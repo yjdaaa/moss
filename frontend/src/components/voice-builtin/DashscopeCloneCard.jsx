@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { Upload, RefreshCw } from "lucide-react";
-import { aiProviderErrorMessage, fetchAiProviders, selectProviderById, setAiSlotBinding } from "../../aiProviders.js";
+import { aiProviderErrorMessage, bindingScopeStale, fetchAiProviders, selectProviderById, setAiSlotBinding } from "../../aiProviders.js";
 import { applyAiRegistryMutationResult } from "../../aiRegistryStore.js";
 import { voiceApi } from "../../voiceApi.js";
 import { inferDashscopeVoiceTargetModel, isDashscopeMultimodalTtsModel, voiceErrorText } from "../../voiceState.js";
@@ -22,13 +22,15 @@ async function bindVoice(binding, voice) {
   ) {
     throw new Error("模型配置已变化，请刷新后重新选择音色");
   }
+  // 换音色不能顺带认下供应商的新地址
+  if (bindingScopeStale(slot, provider)) throw new Error("供应商地址改过，请先点「使用这个模型」确认新地址，再选音色");
   const saved = await setAiSlotBinding(
     "voice_tts",
     {
       mode: "registry_ref",
       provider_id: slot.provider_id,
       model_id: slot.model_id,
-      expected_binding_scope: provider.binding_scope,
+      expected_binding_scope: slot.expected_binding_scope,
       extras: { ...slot.extras, voice },
     },
     registry_revision,
@@ -101,7 +103,7 @@ export function DashscopeCloneCard({ binding, builtin }) {
         }
       }
       const saved = await bindVoice(binding, voice);
-      await applyAiRegistryMutationResult(saved, { sync: false });
+      await applyAiRegistryMutationResult(saved, { sync: false, slot: "voice_tts" });
       setMessage(`已将复刻音色 ${voice} 保存并绑定`);
       await builtin.refresh?.();
     } catch (err) {

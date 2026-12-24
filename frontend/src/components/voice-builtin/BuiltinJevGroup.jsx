@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Cloud, Cpu, Download, SlidersHorizontal } from "lucide-react";
+import { Check, Cpu, Download, SlidersHorizontal } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
   builtinSectionSourceView,
-  builtinSourceSwitchPatch,
   canonicalLocalJevModel,
   formatBytes,
   isJevUnfinishedHoldSupported,
@@ -13,14 +12,13 @@ import {
   localModelView,
   localSettingsForm,
   savedNoteText,
-  voiceBindingReady,
   voiceErrorText,
 } from "../../voiceState.js";
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 import { VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
-import { VoiceBinding } from "./BuiltinModelGroup.jsx";
-import { focusJevSwitch, restartEffect } from "./shared.js";
+import { FEEDBACK_IDLE_TEXT, voiceIdleReason, focusJevSwitch, restartEffect } from "./shared.js";
+import { applyBuiltinSources } from "./sourceSwitch.js";
 
 export function BuiltinJevGroup({ builtin }) {
   const { status, setStatus, refresh } = builtin;
@@ -31,7 +29,6 @@ export function BuiltinJevGroup({ builtin }) {
   const feedback = jevFeedbackView(status);
   const enabled = view.source !== "off";
   const isLocalActive = view.localOn;
-  const [jevTab, setJevTab] = useState(() => (isLocalActive ? "local" : "cloud"));
   const [feedbackConfigOpen, setFeedbackConfigOpen] = useState(
     () => Boolean(status.jev?.feedback_enabled && !feedback.ready),
   );
@@ -47,10 +44,6 @@ export function BuiltinJevGroup({ builtin }) {
   }, []);
 
   useEffect(() => {
-    if (jevTab !== "cloud") setJevDraftDirty(false);
-  }, [jevTab]);
-
-  useEffect(() => {
     if (!feedbackConfigOpen) setFeedbackDraftDirty(false);
   }, [feedbackConfigOpen]);
 
@@ -61,29 +54,6 @@ export function BuiltinJevGroup({ builtin }) {
   const handleFeedbackDraftChange = useCallback((draft) => {
     setFeedbackDraftDirty(Boolean(draft?.dirty));
   }, []);
-
-  const requestJevTabSwitch = (nextTab) => {
-    if (nextTab === jevTab) return;
-    if (!(jevTab === "cloud" && jevDraftDirty)) {
-      setJevTab(nextTab);
-      return;
-    }
-    void (async () => {
-      const ok = await showConfirm(
-        "有尚未确认的云端 Jev 模型切换，切换页签会放弃该选择，确定继续吗？",
-        {
-          title: "放弃未确认的选择",
-          tone: "warning",
-          confirmText: "放弃并切换",
-          cancelText: "留在这里",
-          defaultFocus: "cancel",
-        },
-      );
-      if (!ok || !mountedRef.current) return;
-      setJevDraftDirty(false);
-      setJevTab(nextTab);
-    })();
-  };
 
   const requestToggleFeedbackConfig = () => {
     if (!feedbackConfigOpen) {
@@ -119,7 +89,6 @@ export function BuiltinJevGroup({ builtin }) {
       .filter((m) => m && m.kind === "jev")
       .sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)));
   }, [status?.local?.models]);
-  const cloudReady = voiceBindingReady(status.registry_bindings?.voice_jev);
 
   const applyDetail = async (key, value) => {
     builtin.setBusy(`local-save-jev-${key}`);
@@ -142,41 +111,11 @@ export function BuiltinJevGroup({ builtin }) {
   };
 
   const switchLocalJev = async (modelId) => {
-    if (sectionBusy) return;
-    const patch = builtinSourceSwitchPatch(status, "jev", `local:${modelId}`);
-    if (!patch) return;
-    builtin.setBusy(`local-save-jev-model-${modelId}`);
-    setDetailResult(null);
-    try {
-      const next = await voiceApi.localSave(patch);
-      setStatus(next);
-      const item = localJevModels.find((m) => m.id === modelId);
-      setDetailResult({
-        ok: true,
-        text: `已切换为本地决策模型「${item?.label || modelId}」 · ${restartEffect(next)}`,
-      });
-    } catch (error) {
-      setDetailResult({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
-    } finally {
-      builtin.setBusy("");
-    }
-  };
-
-  const switchCloudJev = async () => {
-    if (sectionBusy || !cloudReady) return;
-    const patch = builtinSourceSwitchPatch(status, "jev", "cloud");
-    if (!patch) return;
-    builtin.setBusy("local-save-jev-cloud");
-    setDetailResult(null);
-    try {
-      const next = await voiceApi.localSave(patch);
-      setStatus(next);
-      setDetailResult({ ok: true, text: `已切换为云端 Jev · ${restartEffect(next)}` });
-    } catch (error) {
-      setDetailResult({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
-    } finally {
-      builtin.setBusy("");
-    }
+    const result = await applyBuiltinSources(builtin, [{ section: "jev", source: `local:${modelId}` }]);
+    const item = localJevModels.find((m) => m.id === modelId);
+    return result.ok
+      ? { ok: true, text: `已换成本地决策模型「${item?.label || modelId}」 · ${result.text}` }
+      : { ok: false, text: `没切换成功：${result.text}` };
   };
 
   const downloadJevModel = async (model) => {
@@ -194,36 +133,115 @@ export function BuiltinJevGroup({ builtin }) {
   const activeLocalId = canonicalLocalJevModel(detailSettings.jev_model || status?.jev?.model);
   const cleanSummary = `语音 ${view.activeText} · 加工反馈${status.jev?.feedback_enabled ? "开" : "关"}`;
   const anyDraftDirty = jevDraftDirty || feedbackDraftDirty;
-  const jevBinding = status.registry_bindings?.voice_jev;
-  const switchingToCloud = builtin.busy === "local-save-jev-cloud";
-  const cloudSwitchDisabledReason = cloudReady
-    ? ""
-    : jevBinding?.binding_mode === "registry_ref" && jevBinding.reason
-      ? `云端 Jev 暂不可用（${jevBinding.reason}），请先在下方修复后再切换`
-      : "请先在下方选好并确认可用的云端 Jev 模型与密钥";
   const jevRuntimeOverride = useMemo(() => {
+    if (!enabled) {
+      return {
+        active: true,
+        text: "语音前置粗筛没开启",
+        canSwitchToCloud: true,
+        impact: "选用后会同时开启语音前置粗筛",
+      };
+    }
     if (!isLocalActive) return null;
     return {
       active: true,
-      label: "本地决策模型",
-      detail: view.selectedLocalModel?.label || "",
+      text: `${status.running ? "当前实际用" : "当前选的是"}本地决策模型（${view.selectedLocalModel?.label || activeLocalId}）`,
       canSwitchToCloud: true,
-      switchDisabled: !cloudReady || (sectionBusy && !switchingToCloud),
-      switchDisabledReason: !cloudReady
-        ? cloudSwitchDisabledReason
-        : sectionBusy && !switchingToCloud
-          ? "请等待当前操作完成后再切换"
-          : "",
-      switching: switchingToCloud,
     };
-  }, [
-    isLocalActive,
-    view.selectedLocalModel?.label,
-    cloudReady,
-    cloudSwitchDisabledReason,
-    sectionBusy,
-    switchingToCloud,
-  ]);
+  }, [enabled, isLocalActive, view.selectedLocalModel?.label, activeLocalId, status.running]);
+
+  const renderLocalJev = ({ applySource, busy, stateLabel }) => (
+    <div className="voice-stack" id="voice-jev-local-pane">
+      {localJevModels.length > 0 ? (
+        <div className="voice-local-pick-list" role="radiogroup" aria-label="本地 Jev 决策模型">
+          {localJevModels.map((model) => {
+            const mv = localModelView(model);
+            const chosen = Boolean(enabled && isLocalActive && activeLocalId === model.id);
+            const canPick = Boolean(model.installed && !model.runtime_missing && !busy);
+            return (
+              <div
+                key={model.id}
+                className={`voice-local-pick-row${chosen ? " is-selected" : ""}`}
+                data-local-jev={model.id}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={chosen}
+                  className="voice-local-pick-btn"
+                  disabled={!canPick}
+                  onClick={() => void applySource(() => switchLocalJev(model.id))}
+                >
+                  <span className="voice-local-pick-radio" aria-hidden="true">
+                    <Check size={10} strokeWidth={3} />
+                  </span>
+                  <span className="voice-local-pick-tx">
+                    <span className="voice-local-pick-name">
+                      <b>{model.label}</b>
+                      <span className="ob-pill ob-pill--info voice-tag">
+                        {model.id === "laya_multilingual" ? "需 Python 环境" : "免 Python"}
+                      </span>
+                    </span>
+                    {model.note && <small className="voice-muted">{model.note}</small>}
+                  </span>
+                </button>
+                <span className="mono voice-local-pick-size">{formatBytes(model.size)}</span>
+                <span className="voice-local-pick-ops">
+                  {chosen ? (
+                    <span className="voice-inuse-pill">{stateLabel}</span>
+                  ) : model.installed && !model.runtime_missing ? (
+                    <span className="voice-muted">已安装</span>
+                  ) : mv.canCancel ? (
+                    <span className="voice-muted">{mv.text}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={sectionBusy}
+                      onClick={() => void downloadJevModel(model)}
+                    >
+                      <Download size={12} aria-hidden="true" /> 下载
+                    </button>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="voice-muted">在下方「本地模型与磁盘」中下载 OneJev 或 Laya 后即可离线使用，免密钥。</p>
+      )}
+      <div className="voice-inline">
+        {status?.local?.onejev_env?.summary && (
+          <span className="voice-muted">{status.local.onejev_env.summary}</span>
+        )}
+        <button
+          type="button"
+          className="voice-link-btn"
+          onClick={() => focusVoiceGroup("local-models", "voice-group-local-models")}
+        >
+          去本地模型管理
+        </button>
+      </div>
+    </div>
+  );
+
+  const localJevId = view.installedLocalModel?.id;
+  const jevLocalSources = [{
+    id: "local",
+    name: "本地 OneJev / Laya",
+    Icon: Cpu,
+    sub: [
+      (isLocalActive ? view.selectedLocalModel : view.installedLocalModel)?.label,
+      `已装 ${localJevModels.filter((m) => m.installed && !m.runtime_missing).length} 个`,
+      "免密钥",
+    ].filter(Boolean).join(" · "),
+    warn: isLocalActive && !view.localReady,
+    problem: isLocalActive && !view.localReady ? "未就绪" : "",
+    active: isLocalActive,
+    onUse: localJevId ? () => switchLocalJev(localJevId) : undefined,
+    renderDetail: renderLocalJev,
+  }];
 
   return (
     <VoiceGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
@@ -245,128 +263,23 @@ export function BuiltinJevGroup({ builtin }) {
           </button>
         </div>
 
-        <div className="voice-seg-tabs" role="tablist" aria-label="语音前置粗筛运行方式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={jevTab === "local"}
-            className={`voice-seg-tab${jevTab === "local" ? " is-active" : ""}`}
-            id="voice-jev-tab-local"
-            onClick={() => requestJevTabSwitch("local")}
-          >
-            <Cpu size={13} aria-hidden="true" />
-            <span>本地 OneJev / Laya</span>
-            {enabled && isLocalActive && <small>在用</small>}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={jevTab === "cloud"}
-            className={`voice-seg-tab${jevTab === "cloud" ? " is-active" : ""}`}
-            id="voice-jev-tab-cloud"
-            onClick={() => requestJevTabSwitch("cloud")}
-          >
-            <Cloud size={13} aria-hidden="true" />
-            <span>云端服务商</span>
-            {enabled && !isLocalActive && <small>在用</small>}
-          </button>
+        <div className="voice-inline-slot-wrap">
+          <InlineSlotConfigurator
+            slotId="voice_jev"
+            compact
+            localSources={jevLocalSources}
+            onChanged={() => void refresh?.()}
+            onOpenKeyManager={() => openKeyManagerDrawer()}
+            onDraftChange={handleJevDraftChange}
+            runtimeOverride={jevRuntimeOverride}
+            onSwitchToCloud={(target) => applyBuiltinSources(builtin, [{ section: "jev", source: "cloud", target }])}
+            idleReason={voiceIdleReason(status)}
+            externalBusy={sectionBusy}
+            onBusyChange={(on) => builtin.setBusy(on ? "slot-jev" : "")}
+            runtimeBinding={status.registry_bindings?.voice_jev}
+            runtimeSync={status.voice_sync}
+          />
         </div>
-
-        {jevTab === "local" ? (
-          <div className="voice-stack" id="voice-jev-local-pane">
-            {localJevModels.length > 0 ? (
-              <div className="voice-local-pick-list" role="radiogroup" aria-label="本地 Jev 决策模型">
-                {localJevModels.map((model) => {
-                  const mv = localModelView(model);
-                  const chosen = Boolean(enabled && isLocalActive && activeLocalId === model.id);
-                  const canPick = Boolean(model.installed && !model.runtime_missing && !sectionBusy);
-                  return (
-                    <div
-                      key={model.id}
-                      className={`voice-local-pick-row${chosen ? " is-selected" : ""}`}
-                      data-local-jev={model.id}
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={chosen}
-                        className="voice-local-pick-btn"
-                        disabled={!canPick}
-                        onClick={() => void switchLocalJev(model.id)}
-                      >
-                        <span className="voice-local-pick-radio" aria-hidden="true">
-                          <Check size={10} strokeWidth={3} />
-                        </span>
-                        <span className="voice-local-pick-tx">
-                          <span className="voice-local-pick-name">
-                            <b>{model.label}</b>
-                            <span className="ob-pill ob-pill--info voice-tag">
-                              {model.id === "laya_multilingual" ? "需 Python 环境" : "免 Python"}
-                            </span>
-                          </span>
-                          {model.note && <small className="voice-muted">{model.note}</small>}
-                        </span>
-                      </button>
-                      <span className="mono voice-local-pick-size">{formatBytes(model.size)}</span>
-                      <span className="voice-local-pick-ops">
-                        {chosen ? (
-                          <span className="voice-inuse-pill">正在用</span>
-                        ) : model.installed && !model.runtime_missing ? (
-                          <span className="voice-muted">已安装</span>
-                        ) : mv.canCancel ? (
-                          <span className="voice-muted">{mv.text}</span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            disabled={sectionBusy}
-                            onClick={() => void downloadJevModel(model)}
-                          >
-                            <Download size={12} aria-hidden="true" /> 下载
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="voice-muted">在下方「本地模型与磁盘」中下载 OneJev 或 Laya 后即可离线使用，免密钥。</p>
-            )}
-            <div className="voice-inline">
-              {status?.local?.onejev_env?.summary && (
-                <span className="voice-muted">{status.local.onejev_env.summary}</span>
-              )}
-              <button
-                type="button"
-                className="voice-link-btn"
-                onClick={() => focusVoiceGroup("local-models", "voice-group-local-models")}
-              >
-                去本地模型管理
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="voice-stack" id="voice-jev-cloud-pane">
-            {isLocalActive && !cloudReady && (
-              <div className="voice-hint voice-inline" role="status">
-                <span>当前语音粗筛正在使用本地模型。在下方选好并保存云端 Jev 后，可一键切到云端运行。</span>
-              </div>
-            )}
-            <VoiceBinding section="jev" binding={status.registry_bindings?.voice_jev} />
-            <div className="voice-inline-slot-wrap">
-              <InlineSlotConfigurator
-                slotId="voice_jev"
-                compact
-                onChanged={() => void refresh?.()}
-                onOpenKeyManager={() => openKeyManagerDrawer()}
-                onDraftChange={handleJevDraftChange}
-                runtimeOverride={jevRuntimeOverride}
-                onSwitchToCloud={isLocalActive ? switchCloudJev : undefined}
-              />
-            </div>
-          </div>
-        )}
       </div>
 
       {/* 分区 2：加工反馈判断（laser_feedback 原地配置） */}
@@ -404,6 +317,10 @@ export function BuiltinJevGroup({ builtin }) {
               onChanged={() => void refresh?.()}
               onOpenKeyManager={() => openKeyManagerDrawer()}
               onDraftChange={handleFeedbackDraftChange}
+              idleReason={status.jev?.feedback_enabled ? "" : FEEDBACK_IDLE_TEXT}
+              runtimeBinding={status.jev?.feedback_enabled ? { valid: feedback.ready, reason: feedback.reason, model_id: feedback.ready && feedback.model } : null}
+              externalBusy={sectionBusy}
+              onBusyChange={(on) => builtin.setBusy(on ? "slot-laser-feedback" : "")}
             />
           </div>
         )}

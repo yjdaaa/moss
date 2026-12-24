@@ -203,8 +203,9 @@ try {
     },
     voice_vision_save: ({ input }) => {
       assert.deepEqual(Object.keys(input), ["settings"]);
-      assert.deepEqual(Object.keys(input.settings).sort(), ["enabled", "keep_in_history", "local_model", "source", "use_dialog_llm", "voice_cameras"]);
-      state.vision.settings = structuredClone(input.settings);
+      assert.deepEqual(Object.keys(input.settings).sort(), ["enabled", "keep_in_history", "local_model", "source", "use_dialog_llm", ...(input.settings.voice_cameras ? ["voice_cameras"] : [])]);
+      // 与后端一致：不带 voice_cameras 时保留已保存的摄像头
+      state.vision.settings = { ...state.vision.settings, ...structuredClone(input.settings) };
       state.vision.source = input.settings.source;
       state.vision.ready = input.settings.enabled;
       return structuredClone(state.vision);
@@ -873,6 +874,7 @@ try {
     }
     if (target.pathname === "/api/ai/providers" && route.request().method() === "GET") {
       const tts = state.builtin.registry_bindings.voice_tts;
+      const aliScope = { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" };
       return route.fulfill({ json: { success: true, result: {
         registry_revision: tts.registry_revision + (state.staleRegistry ? 1 : 0),
         providers: [{
@@ -882,12 +884,15 @@ try {
           enabled: true,
           has_key: true,
           key_hint: "sk-ab••••9f2c",
-          models: [],
-          binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" },
+          models: [
+            { id: tts.model_id, detected_capabilities: ["tts"], capability_overrides: null },
+            { id: "qwen-vl-max", detected_capabilities: ["chat", "vision"], capability_overrides: null },
+          ],
+          binding_scope: state.aliMoved ? { ...aliScope, canonical_origin: "https://moved.example:443" } : aliScope,
         }],
         slots: {
-          voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, extras: { speed: tts.speed, voice: tts.voice } },
-          voice_vision: { mode: "registry_ref", provider_id: "ali", model_id: "qwen-vl-max", extras: {} },
+          voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, expected_binding_scope: aliScope, extras: { speed: tts.speed, voice: tts.voice } },
+          voice_vision: { mode: "registry_ref", provider_id: "ali", model_id: "qwen-vl-max", expected_binding_scope: aliScope, extras: {} },
         },
       } } });
     }
@@ -898,7 +903,7 @@ try {
       const tts = state.builtin.registry_bindings.voice_tts;
       tts.voice = body.binding.extras.voice;
       tts.registry_revision++;
-      return route.fulfill({ json: { success: true, result: {} } });
+      return route.fulfill({ json: { success: true, result: { registry_revision: tts.registry_revision, data: body.binding } } });
     }
     if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/jev/status" && route.request().method() === "GET") {
       return route.fulfill({
@@ -1021,10 +1026,12 @@ try {
     const offsets = await page.locator(`.ob-main ${selector}`).evaluate((bar) => {
       const main = bar.closest(".ob-main");
       const previous = main.scrollTop;
-      // 让表单只露出开头一段，确认底栏能从下方滚出屏幕的表单中浮上来。
-      main.scrollTop += bar.parentElement.getBoundingClientRect().top + bar.offsetHeight + 32 - innerHeight;
+      // 页签吸附要在滚过页签原位后才成立，与表单排在第几张卡无关，所以滚到底单独量。
+      main.scrollTop = main.scrollHeight;
       const tabs = main.querySelector(".voice-pagetabs");
       const tabGap = tabs.getBoundingClientRect().top - main.querySelector(".ob-top").getBoundingClientRect().bottom;
+      // 让表单只露出开头一段，确认底栏能从下方滚出屏幕的表单中浮上来。
+      main.scrollTop += bar.parentElement.getBoundingClientRect().top + bar.offsetHeight + 32 - innerHeight;
       const bottomGap = innerHeight - bar.getBoundingClientRect().bottom;
       main.scrollTop = previous;
       return { tabGap, bottomGap };
@@ -1304,16 +1311,18 @@ try {
   assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端识别卡默认收起");
   assert.equal(await page.locator("#voice-group-builtin-model-tts > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端合成卡默认收起");
   await openGroup("builtin-model-llm");
-  assert.match(await page.locator("#voice-registry-banner-llm").innerText(), /未绑定/);
-  assert.doesNotMatch(await page.locator("#voice-registry-banner-llm").innerText(), /账本/, "零“账本”黑话");
+  const llmHeader = page.locator("#voice-group-builtin-model-llm > .voice-group-h");
+  assert.match(await llmHeader.innerText(), /未绑定/);
+  assert.doesNotMatch(await page.locator("#voice-group-builtin-model-llm").innerText(), /账本/, "零“账本”黑话");
   assert.equal(await page.locator("#voice-registry-goto-llm").count(), 0, "不再跨页跳转去账本绑定");
   assert.equal(await page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]').count(), 1, "大模型卡原地嵌入 InlineSlotConfigurator");
   state.builtin.registry_bindings.voice_llm = {
     binding_mode: "registry_ref", provider_name: "本机", provider_id: "gw", protocol: "local_gateway", model_id: "fake-model", valid: true,
   };
   await page.clock.fastForward(4100);
-  await page.locator("#voice-registry-banner-llm").filter({ hasText: "fake-model" }).waitFor();
+  await llmHeader.filter({ hasText: "fake-model" }).waitFor();
   await openGroup("builtin-model-tts");
+  await page.locator('#voice-group-builtin-model-tts [data-open-source="ali"]').click();
   await checkStickyBar('[data-anchor-bar="voice_tts"]', 0);
   const clone = page.locator("#voice-dashscope-clone");
   await clone.getByText("读取复刻音色").click();
@@ -1328,6 +1337,12 @@ try {
   await clone.getByRole("alert").filter({ hasText: "模型配置已变化" }).waitFor();
   assert.equal(state.ttsWrites, undefined);
   state.staleRegistry = false;
+  // 供应商地址改过、还没重新确认：换音色不能顺带认下新地址
+  state.aliMoved = true;
+  await voices.selectOption({ index: 1 });
+  await clone.getByRole("alert").filter({ hasText: "供应商地址改过" }).waitFor();
+  assert.equal(state.ttsWrites, undefined);
+  state.aliMoved = false;
   await page.locator("#voice-builtin-voice-clone-input-tts").setInputFiles({
     name: "moss-sample.wav",
     mimeType: "audio/wav",
@@ -1346,7 +1361,7 @@ try {
       extras: { voice: "qwen-tts-vc-mossclone-voice-001", speed: 1.25 },
     },
   }]);
-  await page.locator("#voice-registry-banner-tts").filter({ hasText: "mossclone" }).waitFor();
+  await clone.locator(".voice-inuse-pill").filter({ hasText: "mossclone" }).waitFor();
   // 5c. 顶部四栏自由混搭下拉框（大模型 + 语音识别 + 语音合成 + 拾音判停）：直接在顶部下拉框选本地合成与本地判停，下方卡片原地配置模型或下载
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:kokoro");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为本地语音合成" }).waitFor();
@@ -1507,7 +1522,7 @@ try {
   assert.match(await page.locator("#voice-local-onejev-env-hint").innerText(), /Apple Metal GPU 加速/);
   assert.match(await page.locator("#voice-local-jev-runtime").innerText(), /本地 Jev 启动失败：OneJev 模型加载超时/);
   await page.locator("#voice-local-jev-goto").click();
-  await page.locator("#voice-registry-banner-jev").waitFor();
+  await page.locator('#voice-group-builtin-model-jev [data-slot-configurator="voice_jev"]').waitFor();
   assert.equal(await page.locator('#voice-group-builtin-model-jev [data-slot-configurator="voice_jev"]').count(), 1, "Jev 卡云端模式原地嵌入 voice_jev 配置器");
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_0_8b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 0.8B" }).waitFor();
@@ -1790,83 +1805,90 @@ try {
   assert.deepEqual(last("voice_local_save").args.settings, { persona_risk_notes: false });
   // 视觉只保存本地设置，测试只针对已生效目标。
   await openGroup("vision");
-  assert.equal(await page.locator("#voice-vision-source").inputValue(), "auto", "未配置视觉时默认显示为自动模式（总开关仍关闭）");
+  const visionCfg = page.locator('#voice-group-vision [data-slot-configurator="voice_vision"]');
+  const visionRow = (key) => visionCfg.locator(`[data-use-source="${key}"]`);
+  const pickVision = async (key) => {
+    await visionRow(key).click();
+    await visionCfg.locator(`[data-use-source="${key}"][aria-checked="true"]`).waitFor();
+  };
+  const backToSources = () => visionCfg.locator("[data-source-back]").click();
+  const visionStatus = (text) => page.locator("#voice-group-vision [role=status]").filter({ hasText: text }).waitFor();
+  assert.equal(await visionRow("local:auto").getAttribute("aria-checked"), "true", "未配置视觉时默认是自动选择（总开关仍关闭）");
+  await visionCfg.locator('[data-open-source="local:auto"]').click();
   await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已下载的本地视觉模型.*Qwen3-VL · 4B/ }).waitFor();
-  await page.locator("#voice-vision-source").selectOption("cloud");
-  assert.equal(await page.locator("#voice-vision-key-input, #voice-vision-url").count(), 0);
-  await page.locator('#voice-vision-cloud-config [data-slot-configurator="voice_vision"]').waitFor();
-  assert.equal(await page.locator("#voice-registry-goto-vision").count(), 0, "视觉云端模式不再跳转账本，改为原地配置");
-  await page.locator("#voice-vision-source").selectOption("local");
-  assert.equal(await page.locator("#voice-vision-local-model").inputValue(), "qwen3_vl_4b", "切到本地时优先选已下载的模型");
-  assert.equal(await page.locator("#voice-vision-key-input").count(), 0, "本地视觉不显示云端密钥输入框");
-  assert.equal(await page.locator("#voice-vision-url").count(), 0, "本地视觉不显示云端地址输入框");
-  await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_2b");
-  await page.locator("#voice-vision-local-missing").filter({ hasText: "还没下载" }).waitFor();
-  await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_4b");
-  assert.equal(await page.locator("#voice-vision-local-missing").count(), 0);
+  await backToSources();
+  assert.equal(await page.locator("#voice-vision-key-input, #voice-vision-url, #voice-registry-goto-vision").count(), 0);
+  // 本地视觉：没下载的不能选，点选用时取已下载的那个；切换来源只写来源，不动开关与摄像头
+  await visionCfg.locator('[data-open-source="local:local"]').click();
+  assert.equal(await visionCfg.locator('[data-local-vision="qwen3_vl_2b"] button[role="radio"]').isDisabled(), true);
+  assert.equal(await visionCfg.locator('[data-local-vision-goto="qwen3_vl_2b"]').count(), 1);
+  await backToSources();
+  await pickVision("local:local");
+  assert.deepEqual(last("voice_vision_save").args.input, {
+    settings: { enabled: false, source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "qwen3_vl_4b" },
+  });
   await page.locator("#voice-vision-enabled").check();
   const beforeVision = calls.length;
   await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await visionStatus("已保存视觉设置");
   await page.locator("#voice-vision-test").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "测试通过" }).waitFor();
+  await visionStatus("测试通过");
   assert.deepEqual(calls.slice(beforeVision).filter((c) => ["voice_vision_test", "voice_vision_save"].includes(c.command)).map((c) => c.command),
     ["voice_vision_save", "voice_vision_test"]);
   assert.deepEqual(last("voice_vision_test").args, {});
-  assert.equal(await page.locator("#voice-vision-test").count(), 1, "本地视觉保留卡片上的测试当前模型");
-  await page.locator("#voice-vision-source").selectOption("cloud");
-  await page.locator('#voice-vision-cloud-config [data-slot-configurator="voice_vision"]').waitFor();
-  assert.equal(await page.locator("#voice-vision-test").count(), 0, "云端专用时隐藏卡片上的旧测试按钮");
-  const cloudVisionProbe = page.locator('#voice-vision-cloud-config [data-slot-test-btn="true"]');
-  await cloudVisionProbe.waitFor();
-  assert.match((await cloudVisionProbe.innerText()) || "", /测试这个模型/);
-  assert.equal(await cloudVisionProbe.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，只测这一个，不保存");
-  await page.locator("#voice-vision-source").selectOption("auto");
-  assert.equal(await page.locator("#voice-vision-test").count(), 1, "自动模式恢复卡片测试按钮");
-  await page.locator("#voice-vision-source").selectOption("dialog");
-  assert.equal(await page.locator("#voice-vision-test").count(), 1, "对话模型模式保留卡片测试按钮");
-  await page.locator("#voice-vision-source").selectOption("local");
-  assert.equal(await page.locator("#voice-vision-test").count(), 1, "切回本地后卡片测试按钮仍在");
   const visionSaved = last("voice_vision_save").args.input;
   assert.equal(visionSaved.settings.local_model, "qwen3_vl_4b");
   assert.equal(visionSaved.settings.use_dialog_llm, false);
   assert.deepEqual(Object.keys(visionSaved), ["settings"]);
   assert.match(await page.locator("#voice-group-vision > .voice-group-h").innerText(), /本地 Qwen3-VL · 4B/);
-  await page.locator("#voice-vision-source").selectOption("dialog");
-  assert.equal(await page.locator("#voice-vision-local-model").count(), 0, "切到对话大模型后不再显示本地模型");
+  // 云端供应商与本地来源在同一张列表里，详情里有自己的测试按钮
+  await visionCfg.locator('[data-open-source="ali"]').click();
+  const cloudVisionProbe = visionCfg.locator('[data-slot-test-btn="true"]');
+  await cloudVisionProbe.waitFor();
+  assert.match((await cloudVisionProbe.innerText()) || "", /测试这个模型/);
+  assert.equal(await cloudVisionProbe.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，只测这一个，不保存");
+  await backToSources();
+  await pickVision("local:auto");
+  assert.equal(await page.locator("#voice-vision-test").count(), 1, "自动选择时保留卡片测试按钮");
+  // 对话模型还没配置：不能选用，进去能看到原因
+  assert.equal(await visionRow("local:dialog").isDisabled(), true);
+  await visionCfg.locator('[data-open-source="local:dialog"]').click();
+  await page.locator("#voice-vision-dialog-status").filter({ hasText: "还没有可用的对话模型" }).waitFor();
+  await backToSources();
   // n229 P1：曾勾过留图入上下文后，对话模型探针标为 text_only 时，测试后即时刷新提示不支持看图、禁用留图入上下文，
   // 且保存其他改动时强制提交 keep_in_history: false，绝不会把用户死锁在 400
-  await page.locator("#voice-vision-source").selectOption("local");
+  await pickVision("local:local");
   await page.locator("#voice-vision-keep-image").check();
   await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await visionStatus("已保存视觉设置");
   assert.equal(last("voice_vision_save").args.input.settings.keep_in_history, true, "前置状态应真实保存过 keep_in_history=true");
   const prevDialogLlm = structuredClone(state.vision.dialog_llm);
   const prevResolvedTarget = structuredClone(state.vision.resolved_target);
   state.vision.dialog_llm = { configured: true, url: "https://api.deepseek.com/v1", model: "deepseek-chat", vision_support: "text_only" };
   state.vision.resolved_target = { kind: "dialog_text_only", model: "deepseek-chat", label: "deepseek-chat", vision_support: "text_only", reason: "dialog_text_only" };
   await page.locator("#voice-vision-test").click();
-  await page.locator("#voice-vision-source").selectOption("dialog");
+  await visionCfg.locator('[data-source-row="local:dialog"]').filter({ hasText: /deepseek-chat · 不支持看图/ }).waitFor();
+  assert.equal(await visionRow("local:dialog").isDisabled(), true, "纯文本对话模型不能选来看图");
+  await visionCfg.locator('[data-open-source="local:dialog"]').click();
   await page.locator("#voice-vision-dialog-status").filter({ hasText: /deepseek-chat.*不支持看图/ }).waitFor();
+  await backToSources();
   assert.equal(await page.locator("#voice-vision-keep-image").isDisabled(), true, "纯文本对话模型必须禁用把照片留在对话上下文");
   assert.equal(await page.locator("#voice-vision-keep-image").isChecked(), false, "纯文本对话模型下留图勾选框必须显示为未勾选");
-  // 切回自动模式并点「只保存」：即使历史设置里曾存过 keep_in_history: true，提交负载仍必须覆盖为 false；
+  // 切回自动：即使历史设置里曾存过 keep_in_history: true，提交负载仍必须覆盖为 false；
   // 且后端返回 resolved_target 时，自动模式提示优先以后端 resolved_target 为准
   state.vision.resolved_target = { kind: "cloud", model: "qwen3-vl-plus", label: "百炼专用视觉", reason: null };
-  await page.locator("#voice-vision-source").selectOption("auto");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await pickVision("local:auto");
   assert.equal(
     last("voice_vision_save").args.input.settings.keep_in_history,
     false,
     "dialog_llm 为 text_only 时保存请求必须将 keep_in_history 强制清为 false，防止 400 死锁",
   );
+  await visionCfg.locator('[data-open-source="local:auto"]').click();
   await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已配置的专用云端视觉模型（百炼专用视觉）/ }).waitFor();
+  await backToSources();
   state.vision.dialog_llm = prevDialogLlm;
   state.vision.resolved_target = prevResolvedTarget;
-  await page.locator("#voice-vision-source").selectOption("local");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await pickVision("local:local");
 
   // 6g. 点击合成模型包名称弹出语言包与本机缓存音色试听弹窗，支持筛选、播放缓存试听、一键选用音色且不误带未保存的 tts_speed 草稿，按 Escape 关闭
   await page.locator("#voice-local-tts-open-kokoro").click();

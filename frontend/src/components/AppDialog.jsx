@@ -46,7 +46,8 @@ export function isTopmostModalBackdrop(backdropEl, doc = globalThis.document, wi
   if (!backdropEl || !doc) return true;
   if (doc.querySelector?.('[data-testid="app-dialog"]')) return false;
   const topmost = getTopmostModalContainer(doc, win);
-  if (!topmost) return true;
+  // 自己被隐藏（例如画板切到别的页面）时不算顶层，不响应按键
+  if (!topmost) return win?.getComputedStyle?.(backdropEl)?.display !== "none";
   return topmost === backdropEl;
 }
 

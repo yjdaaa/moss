@@ -1,6 +1,6 @@
 // 内置服务模型来源：混搭环节、推荐本地模型、模型搭配与来源切换。
 
-import { localModelView, localSettingsForm, localSettingsPayload, selectLocalModel } from "./localModels.js";
+import { isAudioCppTtsModel, localModelView, localSettingsForm, localSettingsPayload, selectLocalModel } from "./localModels.js";
 import {
   DEFAULT_JEV_MODEL,
   LOCAL_JEV_FALLBACK_MODELS,
@@ -457,10 +457,12 @@ export function builtinSectionSourceView(section, status) {
   const kindModels = allLocal.filter((item) => item && item.kind === section);
   const selectedId = localSettings[`${section}_model`];
   const selectedLocalModel = kindModels.find((item) => item.id === selectedId) || kindModels[0] || null;
+  // Qwen3-TTS 克隆模型归「本机声音克隆」，不作为普通本地模型的默认切换目标
+  const plainModels = kindModels.filter((item) => !isAudioCppTtsModel(item));
   const installedLocalModel =
-    selectedLocalModel && selectedLocalModel.installed
-      ? selectedLocalModel
-      : kindModels.find((item) => item.installed) || null;
+    plainModels.find((item) => item.installed && item.id === selectedLocalModel?.id) ||
+    plainModels.find((item) => item.installed) ||
+    null;
   if (section === "tts" && colabActive) {
     return {
       section,
@@ -481,6 +483,8 @@ export function builtinSectionSourceView(section, status) {
   const managedIndex = Boolean(managedClone);
   const localReady = managedIndex ? managedClone.ready : Boolean(localOn && selectedLocalModel?.installed && !selectedLocalModel?.runtime_missing);
   const source = managedIndex ? "managed_index" : localOn ? "local" : defaultValue;
+  // 本机来源在用时属于哪一行：普通本地模型，或声音克隆（受管引擎与 Qwen3-TTS 克隆模型）
+  const localKind = managedIndex || (localOn && isAudioCppTtsModel(selectedLocalModel)) ? "clone" : localOn ? "model" : "";
   const activeText = managedIndex ? (localReady ? `本机声音克隆（${managedClone.name}）` : `本机声音克隆（${managedClone.name} · 需重新准备）`) : localOn
     ? selectedLocalModel?.installed
       ? `本地（${selectedLocalModel.label}${selectedLocalModel.runtime_missing ? " · 缺少推理组件" : ""}）`
@@ -514,6 +518,7 @@ export function builtinSectionSourceView(section, status) {
     section,
     canUseLocal: true,
     source,
+    localKind,
     localOn,
     localReady,
     cloudConfigured,

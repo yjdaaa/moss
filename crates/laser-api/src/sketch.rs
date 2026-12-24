@@ -3,8 +3,8 @@
 //! 画板是 Excalidraw，元素本身就是矢量：这里把场景里的元素换成刀路几何（画板坐标，y 向下），
 //! 再由调用方按成品尺寸换算到毫米、交给 [`laser_core::vector_plan`] 规划：
 //! - 手绘笔画（`freedraw`）按中心线一笔刻，不闭合（原先导出成图片再描边，一笔会被描成两条边）；
-//! - 直线 / 箭头（`line` / `arrow`）按点连线，首尾相接的多边形算闭合；箭头补两笔箭头头部；
-//! - 矩形 / 菱形 / 椭圆按形状描边（圆角按直角处理）；元素的旋转角一并换算；
+//! - 直线 / 箭头（`line` / `arrow`）按点连线，设了圆角的按画板同款曲线走，首尾相接的多边形算闭合；箭头补两笔箭头头部；
+//! - 矩形 / 菱形 / 椭圆按形状描边，圆角与画板显示一致；元素的旋转角一并换算；
 //! - 有填充色（`backgroundColor` 不透明）的闭合图形用矢量排线填满；
 //! - 文字元素用系统字体转成字形轮廓，先焊接（交叠笔画合成一笔，2026-11-17 技术书 r44），再填满并描边
 //!   （画板手写体换成系统字体，字形会不同）；
@@ -190,6 +190,153 @@ fn closed_polyline(points: &[Point]) -> bool {
         let (a, b) = (points[0], points[points.len() - 1]);
         (a.0 - b.0).hypot(a.1 - b.1) < 1e-6
     }
+}
+
+/// 曲线拆折线的最大弦高误差（画板单位；默认 0.1 mm/单位时为 0.005 mm）。
+const CURVE_TOLERANCE: f64 = 0.05;
+
+/// 一个场景里曲线拆出的点数上限：异常文件的几万个点会放大几百倍，不拦会让规划卡死或耗尽内存。
+const MAX_CURVE_POINTS: usize = 400_000;
+
+/// 画板拒绝显示坐标超过这个范围的折角箭头（Excalidraw `generateElementShape`），看不见的图形不刻。
+const MAX_ELBOW_COORDINATE: f64 = 1e6;
+
+/// 三次贝塞尔拆成折线追加到 `out`（不含起点 `p0`）；段数按二阶差分上界取，保证弦高误差不超限。
+fn push_cubic(out: &mut Vec<Point>, p0: Point, c1: Point, c2: Point, p1: Point) {
+    let bend = |a: Point, b: Point, c: Point| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
+    let deviation = 0.75 * bend(p0, c1, c2).max(bend(c1, c2, p1));
+    let steps = (deviation / CURVE_TOLERANCE)
+        .sqrt()
+        .ceil()
+        .clamp(1.0, 256.0) as usize;
+    for i in 1..steps {
+        let t = i as f64 / steps as f64;
+        let u = 1.0 - t;
+        let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+        out.push((
+            a * p0.0 + b * c1.0 + c * c2.0 + d * p1.0,
+            a * p0.1 + b * c1.1 + c * c2.1 + d * p1.1,
+        ));
+    }
+    out.push(p1);
+}
+
+/// 二次贝塞尔，等价升阶为三次。
+fn push_quad(out: &mut Vec<Point>, p0: Point, c: Point, p1: Point) {
+    let toward = |p: Point| (p.0 + (c.0 - p.0) * 2.0 / 3.0, p.1 + (c.1 - p.1) * 2.0 / 3.0);
+    push_cubic(out, p0, toward(p0), toward(p1), p1);
+}
+
+fn has_roundness(element: &Value) -> bool {
+    element.get("roundness").is_some_and(|r| !r.is_null())
+}
+
+/// 圆角尺寸，与 Excalidraw `getCornerRadius` 一致：类型 1 / 2 取边长的 25%，
+/// 类型 3 同样取 25% 但不超过 `value`（默认 32）；`roundness` 为空是直角。
+fn corner_radius(side: f64, element: &Value) -> f64 {
+    let Some(roundness) = element.get("roundness") else {
+        return 0.0;
+    };
+    match roundness.get("type").and_then(Value::as_u64) {
+        Some(1 | 2) => side * 0.25,
+        Some(3) => {
+            let limit = roundness
+                .get("value")
+                .and_then(Value::as_f64)
+                .filter(|v| *v >= 0.0)
+                .unwrap_or(32.0);
+            (side * 0.25).min(limit)
+        }
+        _ => 0.0,
+    }
+}
+
+/// 圆角矩形（画板同款：每个角一段以角点为控制点的二次曲线），首尾点相同。
+fn rounded_rectangle((x, y): Point, w: f64, h: f64, r: f64) -> Vec<Point> {
+    let (x1, y1) = (x + w, y + h);
+    let corners = [
+        ((x1 - r, y), (x1, y), (x1, y + r)),
+        ((x1, y1 - r), (x1, y1), (x1 - r, y1)),
+        ((x + r, y1), (x, y1), (x, y1 - r)),
+        ((x, y + r), (x, y), (x + r, y)),
+    ];
+    let mut ring = vec![(x + r, y)];
+    for (start, corner, end) in corners {
+        ring.push(start);
+        push_quad(&mut ring, start, corner, end);
+    }
+    ring
+}
+
+/// 圆角菱形（画板同款：每个角一段两个控制点都在角点上的三次曲线），首尾点相同。
+/// `rx` / `ry` 是角点到曲线两端的水平 / 垂直距离。画板显示时把顶点取整并偏移最多 1 个单位，这里用真正的中点，
+/// 刻出来左右、上下对称。
+fn rounded_diamond((x, y): Point, w: f64, h: f64, rx: f64, ry: f64) -> Vec<Point> {
+    let (cx, cy, x1, y1) = (x + w / 2.0, y + h / 2.0, x + w, y + h);
+    let corners = [
+        ((x1 - rx, cy - ry), (x1, cy), (x1 - rx, cy + ry)),
+        ((cx + rx, y1 - ry), (cx, y1), (cx - rx, y1 - ry)),
+        ((x + rx, cy + ry), (x, cy), (x + rx, cy - ry)),
+        ((cx - rx, y + ry), (cx, y), (cx + rx, y + ry)),
+    ];
+    let mut ring = vec![(cx + rx, y + ry)];
+    for (start, corner, end) in corners {
+        ring.push(start);
+        push_cubic(&mut ring, start, corner, corner, end);
+    }
+    ring
+}
+
+/// 圆滑直线 / 箭头：穿过每个点的 Catmull-Rom 曲线，两端点各重复一次（画板所用 roughjs `curve` 的算法）。
+/// 连续重复的点先合并：原样计算会在重复处多绕一个小圈，切割时就是一道多余的切痕。
+/// `budget` 是场景里还能拆出的点数，用完报错。
+fn smooth_through(mut points: Vec<Point>, budget: &mut usize) -> Result<Vec<Point>, String> {
+    points.dedup();
+    if let [only] = points[..] {
+        // 所有点重合：没有曲线可走，仍按两个点交出去，后面画箭头要用首尾两点
+        return Ok(vec![only, only]);
+    }
+    let last = points.len() - 1;
+    let mut out = vec![points[0]];
+    for i in 0..last {
+        let (before, a) = (points[i.saturating_sub(1)], points[i]);
+        let (b, after) = (points[i + 1], points[(i + 2).min(last)]);
+        let c1 = (a.0 + (b.0 - before.0) / 6.0, a.1 + (b.1 - before.1) / 6.0);
+        let c2 = (b.0 - (after.0 - a.0) / 6.0, b.1 - (after.1 - a.1) / 6.0);
+        let before_len = out.len();
+        push_cubic(&mut out, a, c1, c2, b);
+        *budget = budget
+            .checked_sub(out.len() - before_len)
+            .ok_or("画板曲线的点太多，请删减或拆成几次生成")?;
+    }
+    Ok(out)
+}
+
+/// 折角箭头（`elbowed`）：画板固定按 16 倒圆，不看 `roundness`；相邻线段短时取线段一半。
+fn rounded_elbow(points: &[Point]) -> Vec<Point> {
+    let mut out = vec![points[0]];
+    for corner in points.windows(3) {
+        let (prev, p, next) = (corner[0], corner[1], corner[2]);
+        let (to_prev, to_next) = ((prev.0 - p.0, prev.1 - p.1), (next.0 - p.0, next.1 - p.1));
+        let (len_prev, len_next) = (to_prev.0.hypot(to_prev.1), to_next.0.hypot(to_next.1));
+        let r = 16.0_f64.min(len_prev / 2.0).min(len_next / 2.0);
+        if r < 1e-9 {
+            out.push(p);
+            continue;
+        }
+        let start = (
+            p.0 + to_prev.0 / len_prev * r,
+            p.1 + to_prev.1 / len_prev * r,
+        );
+        let end = (
+            p.0 + to_next.0 / len_next * r,
+            p.1 + to_next.1 / len_next * r,
+        );
+        out.push(start);
+        push_quad(&mut out, start, p, end);
+    }
+    out.push(points[points.len() - 1]);
+    out
 }
 
 /// 箭头头部：在 `tip` 处朝 `from → tip` 方向画两笔。
@@ -502,6 +649,7 @@ pub(crate) fn sketch_from_scene(
         .or_else(|| scene.as_array())
         .ok_or("画板场景里没有图形")?;
     let mut out = SketchGeometry::default();
+    let mut curve_budget = MAX_CURVE_POINTS;
     for element in elements {
         if element.get("isDeleted").and_then(Value::as_bool) == Some(true)
             || element
@@ -542,6 +690,26 @@ pub(crate) fn sketch_from_scene(
                         out.open.push(vec![p, (p.0 + 0.5, p.1)]);
                     }
                     continue;
+                }
+                let elbowed = kind == "arrow"
+                    && element.get("elbowed").and_then(Value::as_bool) == Some(true);
+                if elbowed
+                    && points.iter().any(|p| {
+                        (p.0 - x).abs() > MAX_ELBOW_COORDINATE
+                            || (p.1 - y).abs() > MAX_ELBOW_COORDINATE
+                    })
+                {
+                    continue;
+                }
+                let points = if elbowed {
+                    rounded_elbow(&points)
+                } else if kind != "freedraw" && points.len() > 2 && has_roundness(element) {
+                    smooth_through(points, &mut curve_budget)?
+                } else {
+                    points
+                };
+                if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+                    return Err("画板图形的坐标超出范围，请删掉后重画".into());
                 }
                 let center = bbox_center(&points);
                 let points = rotate(points, center, angle);
@@ -590,6 +758,16 @@ pub(crate) fn sketch_from_scene(
                 let (x0, y0) = (x.min(x + w), y.min(y + h));
                 let (w, h) = (w.abs(), h.abs());
                 let shape: Vec<Point> = match kind {
+                    "rectangle" if corner_radius(w.min(h), element) > 0.0 => {
+                        rounded_rectangle((x0, y0), w, h, corner_radius(w.min(h), element))
+                    }
+                    "diamond" if corner_radius(w.min(h), element) > 0.0 => rounded_diamond(
+                        (x0, y0),
+                        w,
+                        h,
+                        corner_radius(w / 2.0, element),
+                        corner_radius(h / 2.0, element),
+                    ),
                     "rectangle" => vec![
                         (x0, y0),
                         (x0 + w, y0),
@@ -758,6 +936,175 @@ mod tests {
         .unwrap();
         assert!((min_x - 0.0).abs() < 1e-9 && (max_x - 10.0).abs() < 1e-9);
         assert!((min_y - 0.0).abs() < 1e-9 && (max_y - 10.0).abs() < 1e-9);
+    }
+
+    /// 点到折线的最短距离。
+    fn distance_to(path: &[Point], p: Point) -> f64 {
+        path.windows(2)
+            .map(|s| {
+                let (d, v) = (
+                    (s[1].0 - s[0].0, s[1].1 - s[0].1),
+                    (p.0 - s[0].0, p.1 - s[0].1),
+                );
+                let len2 = d.0 * d.0 + d.1 * d.1;
+                let t = if len2 > 0.0 {
+                    ((v.0 * d.0 + v.1 * d.1) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (v.0 - t * d.0).hypot(v.1 - t * d.1)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// 画板上画成圆角的矩形 / 菱形，刀路也要是圆角（描边与填满同一圈）；直角的不变。
+    #[test]
+    fn rounded_rectangles_and_diamonds_keep_canvas_corners() {
+        let sketch_of = |kind: &str, w: f64, h: f64, roundness: Value| {
+            let scene = json!([{"type": kind, "x": 0, "y": 0, "width": w, "height": h,
+                "roundness": roundness, "strokeColor": "#000", "backgroundColor": "#ffc9c9"}]);
+            let sketch = sketch_from_scene(&scene, &no_font, VectorStyle::Canvas).unwrap();
+            assert_eq!(sketch.closed, sketch.filled_shapes, "描边与填满用同一圈");
+            sketch.closed[0].clone()
+        };
+        // (圆角设置, 宽, 高, 预期圆角)：自适应封顶 32、自适应小图 25%、自定义上限、按比例 25%
+        for (roundness, w, h, r) in [
+            (json!({"type": 3}), 400.0, 200.0, 32.0),
+            (json!({"type": 3}), 80.0, 40.0, 10.0),
+            (json!({"type": 3, "value": 12}), 400.0, 200.0, 12.0),
+            (json!({"type": 2}), 400.0, 200.0, 50.0),
+        ] {
+            let ring = sketch_of("rectangle", w, h, roundness);
+            assert_eq!(ring.first(), ring.last());
+            // 二次曲线中点离角点 r/4；直边原样保留，四角都不再碰到直角顶点
+            let corners = [
+                ((0.0, 0.0), (1.0, 1.0)),
+                ((w, 0.0), (-1.0, 1.0)),
+                ((w, h), (-1.0, -1.0)),
+                ((0.0, h), (1.0, -1.0)),
+            ];
+            for ((cx, cy), (sx, sy)) in corners {
+                let mid = (cx + sx * r / 4.0, cy + sy * r / 4.0);
+                assert!(distance_to(&ring, mid) <= CURVE_TOLERANCE, "r={r} {mid:?}");
+                assert!(distance_to(&ring, (cx, cy)) > r / 4.0);
+                assert!(ring.contains(&(cx + sx * r, cy)) && ring.contains(&(cx, cy + sy * r)));
+            }
+        }
+        for sharp in [json!(null), json!({"type": 9})] {
+            assert_eq!(sketch_of("rectangle", 400.0, 200.0, sharp.clone()).len(), 5);
+            assert_eq!(sketch_of("diamond", 400.0, 200.0, sharp).len(), 5);
+        }
+        // 菱形：两个控制点都在角点上，曲线中点 = 角点 * 3/4 + 两端平均 / 4
+        let ring = sketch_of("diamond", 400.0, 200.0, json!({"type": 2}));
+        assert_eq!(ring.first(), ring.last());
+        for mid in [
+            (200.0, 6.25),
+            (387.5, 100.0),
+            (200.0, 193.75),
+            (12.5, 100.0),
+        ] {
+            assert!(distance_to(&ring, mid) <= CURVE_TOLERANCE, "{mid:?}");
+        }
+    }
+
+    /// 圆滑直线 / 箭头按画板同款曲线走并穿过每个点；折角箭头倒圆；箭头方向跟随曲线末端；直线与手绘不变。
+    #[test]
+    fn rounded_lines_and_arrows_follow_canvas_curves() {
+        let sketch_of = |extra: Value| {
+            let mut element = json!({"type": "line", "x": 0, "y": 0, "points": [[0, 0], [100, 0], [100, 100]],
+                "strokeColor": "#000", "strokeWidth": 1});
+            element
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            sketch_from_scene(&json!([element]), &no_font, VectorStyle::Canvas).unwrap()
+        };
+        let curve = &sketch_of(json!({"roundness": {"type": 2}})).open[0];
+        assert!(curve.contains(&(0.0, 0.0)) && curve.contains(&(100.0, 0.0)));
+        assert_eq!(curve.last(), Some(&(100.0, 100.0)));
+        // 第一段控制点 (16.67, 0)、(83.33, -16.67)，中点 (50, -6.25)
+        assert!(distance_to(curve, (50.0, -6.25)) <= CURVE_TOLERANCE);
+
+        let arrow =
+            sketch_of(json!({"type": "arrow", "roundness": {"type": 2}, "endArrowhead": "arrow"}));
+        assert_eq!(arrow.open.len(), 3);
+        let shaft = arrow.open.iter().find(|p| p.len() > 2).unwrap();
+        let (from, tip) = (shaft[shaft.len() - 2], shaft[shaft.len() - 1]);
+        let wings: Vec<_> = arrow.open.iter().filter(|p| p.len() == 2).collect();
+        let back = (
+            (wings[0][0].0 + wings[1][0].0) / 2.0 - tip.0,
+            (wings[0][0].1 + wings[1][0].1) / 2.0 - tip.1,
+        );
+        let along = (from.0 - tip.0, from.1 - tip.1);
+        assert!(
+            (back.0 * along.1 - back.1 * along.0).abs() < 1e-6,
+            "箭头对准曲线末端"
+        );
+
+        let elbow = &sketch_of(
+            json!({"type": "arrow", "elbowed": true, "roundness": null, "endArrowhead": null}),
+        )
+        .open[0];
+        assert!(elbow.contains(&(84.0, 0.0)) && elbow.contains(&(100.0, 16.0)));
+        assert!(!elbow.contains(&(100.0, 0.0)));
+
+        for straight in [
+            json!({}),
+            json!({"type": "freedraw", "roundness": {"type": 2}}),
+        ] {
+            assert_eq!(
+                sketch_of(straight).open[0],
+                [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]
+            );
+        }
+        let closed = sketch_of(
+            json!({"roundness": {"type": 2}, "points": [[0, 0], [100, 0], [50, 80], [0, 0]]}),
+        );
+        assert_eq!(
+            (closed.closed.len(), closed.open.len()),
+            (1, 0),
+            "首尾相接仍算闭合"
+        );
+    }
+
+    /// 重复点不绕小圈；画板不显示的超大折角箭头不刻；溢出和点数爆炸明确报错，不带着坏坐标往下走。
+    #[test]
+    fn degenerate_curves_never_reach_the_toolpath() {
+        let convert = |extra: Value| {
+            let mut element = json!({"type": "line", "x": 0, "y": 0, "roundness": {"type": 2},
+                "strokeColor": "#000", "strokeWidth": 1});
+            element
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            sketch_from_scene(&json!([element]), &no_font, VectorStyle::Cut)
+        };
+        let clean = convert(json!({"points": [[0, 0], [120, 0], [120, 120]]})).unwrap();
+        for points in [
+            json!([[0, 0], [120, 0], [120, 0], [120, 120]]),
+            json!([[0, 0], [0, 0], [120, 0], [120, 120], [120, 120]]),
+        ] {
+            assert_eq!(convert(json!({"points": points})).unwrap().open, clean.open);
+        }
+        let dot = convert(json!({"points": [[5, 5], [5, 5], [5, 5]]})).unwrap();
+        assert!(dot.open.iter().flatten().all(|p| *p == (5.0, 5.0)));
+
+        let dot_arrow =
+            convert(json!({"type": "arrow", "points": [[5, 5], [5, 5], [5, 5]]})).unwrap();
+        assert!(dot_arrow.open.iter().flatten().all(|p| p.0.is_finite()));
+
+        let elbow = |far: f64| {
+            convert(
+                json!({"type": "arrow", "elbowed": true, "endArrowhead": null,
+                "points": [[0, 0], [far, 0], [far, 50]]}),
+            )
+        };
+        assert_eq!(elbow(1_000_000.0).unwrap().open.len(), 1);
+        assert!(elbow(1_000_001.0).unwrap().open.is_empty());
+
+        assert!(convert(json!({"points": [[-1e308, 0], [1e308, 0], [-1e308, 9]]})).is_err());
+        let zigzag: Vec<_> = (0..5_000).map(|i| json!([(i % 2) * 10_000, 0])).collect();
+        assert!(convert(json!({ "points": zigzag })).is_err());
     }
 
     /// 画板文字转轮廓后先焊接（r44）：输出首尾点相同的闭合轮廓，填满与描边用同一组焊接后的轮廓。

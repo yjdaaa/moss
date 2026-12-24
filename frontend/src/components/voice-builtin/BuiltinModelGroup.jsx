@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Cloud, Cpu, Download, KeyRound, Play, Square, UserRound, Volume2, X } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { Check, Cpu, Download, Play, Square, UserRound, Volume2, X } from "lucide-react";
+import { showAlert } from "../../appDialog.js";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
   MIX_SECTIONS,
   builtinSectionSourceView,
   COLAB_TTS_LOCKED_TEXT,
-  builtinSourceSwitchPatch,
   formatBytes,
   isAsrHotwordsSupported,
   isAudioCppTtsModel,
@@ -17,97 +16,21 @@ import {
   localSettingsForm,
   managedCloneActive,
   voiceBindingReady,
-  voiceBindingSummary,
   voiceErrorText,
 } from "../../voiceState.js";
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { DashscopeCloneCard } from "./DashscopeCloneCard.jsx";
-import { restartEffect } from "./shared.js";
+import { voiceIdleReason } from "./shared.js";
+import { applyBuiltinSources } from "./sourceSwitch.js";
 
-const MODEL_TAB_EVENT = "moss:voice-model-tab";
-
-/** 展开指定语音环节的配置卡片，并切换至目标模式（local / cloud / local_gateway / clone）。 */
-export function focusBuiltinModelTab(section, mode = "") {
-  if (mode && typeof globalThis.dispatchEvent === "function" && typeof CustomEvent === "function") {
-    globalThis.dispatchEvent(new CustomEvent(MODEL_TAB_EVENT, { detail: { section, mode } }));
-  }
+/** 展开指定语音环节的配置卡片；本地与各家供应商都在卡片第一层的来源列表里。 */
+export function focusBuiltinModelGroup(section) {
   focusVoiceGroup(`builtin-model-${section}`, `voice-group-builtin-model-${section}`);
 }
 
-export function VoiceBinding({ section, binding }) {
-  const summary = voiceBindingSummary(binding);
-  const labelPrefix = binding?.protocol === "local_gateway" ? "本机网关" : "云端配置";
-  return (
-    <div className="voice-hint voice-inline voice-binding-bar" id={`voice-registry-banner-${section}`}>
-      <span className="voice-binding-bar-text">
-        {labelPrefix} · {summary}
-        {binding?.fallback?.model_id ? ` · 备用 ${binding.fallback.model_id}` : ""}
-      </span>
-      <button
-        type="button"
-        className="voice-link-btn"
-        id={`voice-key-manager-open-${section}`}
-        onClick={() => openKeyManagerDrawer()}
-      >
-        <KeyRound size={12} aria-hidden="true" />
-        管理全部密钥
-      </button>
-    </div>
-  );
-}
-
-function defaultModeForSection(section, view, binding) {
-  if (section === "llm") {
-    return binding?.protocol === "local_gateway" ? "local_gateway" : "cloud";
-  }
-  if (section === "tts") {
-    if (view.source === "managed_index") return "clone";
-    return view.localOn ? "local" : "cloud";
-  }
-  if (section === "asr") {
-    return view.localOn ? "local" : "cloud";
-  }
-  return "cloud";
-}
-
-function activeModeForSection(section, view, binding) {
-  if (section === "llm") {
-    if (view.source === "colab") return "";
-    if (!voiceBindingReady(binding)) return "";
-    return binding?.protocol === "local_gateway" ? "local_gateway" : "cloud";
-  }
-  if (section === "tts") {
-    if (view.source === "colab") return "";
-    if (view.source === "managed_index") return "clone";
-    if (view.localOn) return "local";
-    return voiceBindingReady(binding) ? "cloud" : "";
-  }
-  if (section === "asr") {
-    if (view.localOn) return "local";
-    return voiceBindingReady(binding) ? "cloud" : "";
-  }
-  return "";
-}
-
-const SECTION_TABS = {
-  asr: [
-    { id: "local", label: "本地模型", Icon: Cpu },
-    { id: "cloud", label: "云端服务商", Icon: Cloud },
-  ],
-  llm: [
-    { id: "local_gateway", label: "本机网关", Icon: Cpu },
-    { id: "cloud", label: "云端服务商", Icon: Cloud },
-  ],
-  tts: [
-    { id: "local", label: "本地模型", Icon: Cpu },
-    { id: "cloud", label: "云端与免费服务", Icon: Cloud },
-    { id: "clone", label: "本机声音克隆", Icon: UserRound },
-  ],
-};
-
 export function BuiltinModelGroup({ section, builtin }) {
-  const { status, setStatus, setBusy, busy, refresh } = builtin;
+  const { status, setStatus, busy, refresh } = builtin;
   const view = builtinSectionSourceView(section, status);
   const binding = status.registry_bindings?.[`voice_${section}`];
   const ready = voiceBindingReady(binding);
@@ -125,63 +48,14 @@ export function BuiltinModelGroup({ section, builtin }) {
       .sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)));
   }, [allLocalModels, section]);
 
-  const initialMode = defaultModeForSection(section, view, binding);
-  const [modeTab, setModeTab] = useState(initialMode);
   const [slotDraftDirty, setSlotDraftDirty] = useState(false);
   const [actionBusy, setActionBusy] = useState("");
-  const [actionNote, setActionNote] = useState(null);
   const [ttsPreviewState, setTtsPreviewState] = useState({ state: "idle", text: "" });
   const audioRef = useRef(null);
-  const mountedRef = useRef(true);
-  const modeTabRef = useRef(modeTab);
-  modeTabRef.current = modeTab;
-  const slotDraftDirtyRef = useRef(slotDraftDirty);
-  slotDraftDirtyRef.current = slotDraftDirty;
   const surfaceVisible = useVoiceSurfaceVisible();
 
   const handleSlotDraftChange = useCallback((draft) => {
     setSlotDraftDirty(Boolean(draft?.dirty));
-  }, []);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (modeTab !== "cloud" && modeTab !== "local_gateway") {
-      setSlotDraftDirty(false);
-    }
-  }, [modeTab]);
-
-  const requestModeTabSwitch = useCallback((targetMode, { clearActionNote = true } = {}) => {
-    if (!targetMode || targetMode === modeTabRef.current) {
-      if (clearActionNote) setActionNote(null);
-      return;
-    }
-    if (!slotDraftDirtyRef.current) {
-      setModeTab(targetMode);
-      if (clearActionNote) setActionNote(null);
-      return;
-    }
-    void (async () => {
-      const ok = await showConfirm(
-        "有尚未确认的模型切换，切换页签会放弃该选择，确定继续吗？",
-        {
-          title: "放弃未确认的选择",
-          tone: "warning",
-          confirmText: "放弃并切换",
-          cancelText: "留在这里",
-          defaultFocus: "cancel",
-        },
-      );
-      if (!ok || !mountedRef.current) return;
-      setSlotDraftDirty(false);
-      setModeTab(targetMode);
-      if (clearActionNote) setActionNote(null);
-    })();
   }, []);
 
   const stopPreviewAudio = useCallback(() => {
@@ -203,72 +77,17 @@ export function BuiltinModelGroup({ section, builtin }) {
 
   useEffect(() => () => stopPreviewAudio(), [stopPreviewAudio]);
 
-  // 响应顶部链路节点 / 快捷方案请求的模式切换
-  useEffect(() => {
-    const onTabSwitch = (event) => {
-      if (event?.detail?.section !== section) return;
-      const targetMode = event?.detail?.mode;
-      if (targetMode && SECTION_TABS[section]?.some((t) => t.id === targetMode)) {
-        requestModeTabSwitch(targetMode, { clearActionNote: false });
-      }
-    };
-    globalThis.addEventListener?.(MODEL_TAB_EVENT, onTabSwitch);
-    return () => globalThis.removeEventListener?.(MODEL_TAB_EVENT, onTabSwitch);
-  }, [section, requestModeTabSwitch]);
-
-  const tabs = SECTION_TABS[section] || [];
-  const inUseTab = activeModeForSection(section, view, binding);
   const locked = Boolean(busy || actionBusy);
 
-  const switchToLocalModel = async (modelId) => {
-    if (locked) return;
-    if (section === "tts" && colabActive) {
-      setActionNote({ ok: false, text: COLAB_TTS_LOCKED_TEXT });
-      return;
-    }
-    const patch = builtinSourceSwitchPatch(status, section, `local:${modelId}`);
-    if (!patch) return;
-    setActionBusy(`local-${modelId}`);
-    setBusy?.(`inline-switch-${section}`);
-    setActionNote(null);
-    try {
-      const next = await voiceApi.localSave(patch);
-      if (next) setStatus?.(next);
-      const picked = sectionLocalModels.find((m) => m.id === modelId);
-      setActionNote({
-        ok: true,
-        text: `已切换为本地模型「${picked?.label || modelId}」 · ${restartEffect(next)}`,
-      });
-    } catch (err) {
-      setActionNote({ ok: false, text: `切换失败：${voiceErrorText(err)}` });
-    } finally {
-      setActionBusy("");
-      setBusy?.("");
-    }
-  };
+  const switchToCloud = (target) => applyBuiltinSources(builtin, [{ section, source: "cloud", target }]);
 
-  const switchToCloudRoute = useCallback(async () => {
-    if (locked || !ready || (section !== "asr" && section !== "tts")) return;
-    setActionBusy("to-cloud");
-    setBusy?.(`inline-switch-cloud-${section}`);
-    setActionNote(null);
-    try {
-      const next = await voiceApi.localSave({ [section]: false });
-      if (!mountedRef.current) return;
-      if (next) setStatus?.(next);
-      setActionNote({
-        ok: true,
-        text: `已切换为云端配置 · ${restartEffect(next)}`,
-      });
-    } catch (err) {
-      if (mountedRef.current) {
-        setActionNote({ ok: false, text: `切换失败：${voiceErrorText(err)}` });
-      }
-    } finally {
-      if (mountedRef.current) setActionBusy("");
-      setBusy?.("");
-    }
-  }, [locked, ready, section, setBusy, setStatus]);
+  const switchToLocalModel = async (modelId) => {
+    const result = await applyBuiltinSources(builtin, [{ section, source: `local:${modelId}` }]);
+    const picked = sectionLocalModels.find((m) => m.id === modelId);
+    return result.ok
+      ? { ok: true, text: `已换成本地模型「${picked?.label || modelId}」 · ${result.text}` }
+      : { ok: false, text: `没切换成功：${result.text}` };
+  };
 
   const downloadLocalModel = async (modelId, label) => {
     if (locked) return;
@@ -328,7 +147,8 @@ export function BuiltinModelGroup({ section, builtin }) {
     : 0;
   const fastReplySupported = section === "llm" ? isLlmFastReplySupported(status) : false;
   const managedClone = section === "tts" ? managedCloneActive(status) : null;
-  const qwenCloneSelected = section === "tts" && localSettings.tts && localSettings.tts_model === "qwen3_tts_1_7b_clone";
+  // 本机声音克隆在用时显示的引擎名：受管引擎，或 Qwen3-TTS 克隆模型
+  const cloneName = view.localKind === "clone" ? managedClone?.name || view.selectedLocalModel.label : "";
   const activeLocalTtsModel =
     section === "tts"
       ? sectionLocalModels.find((m) => m.id === localSettings.tts_model && m.installed) ||
@@ -336,58 +156,210 @@ export function BuiltinModelGroup({ section, builtin }) {
         null
       : null;
 
-  const switchingToCloud = actionBusy === "to-cloud" || busy === `inline-switch-cloud-${section}`;
-  const cloudSwitchDisabledReason = ready
-    ? ""
-    : binding?.binding_mode === "registry_ref" && binding.reason
-      ? `云端模型暂不可用（${binding.reason}），请先在下方修复后再切换`
-      : "请先在下方选好并确认可用的云端模型与密钥";
-
   const runtimeOverride = useMemo(() => {
-    if (section === "llm") {
-      return colabActive
-        ? { active: true, label: "Colab 临时接管", detail: "qwen3-vl-8b", canSwitchToCloud: false }
-        : null;
-    }
-    if (section === "tts" && colabActive) {
-      return { active: true, label: "Colab 临时接管", detail: "550W 克隆声", canSwitchToCloud: false };
-    }
-    if (section === "tts" && view.source === "managed_index") {
+    if (colabActive) {
       return {
         active: true,
-        label: "本机声音克隆",
-        detail: managedClone?.name || "",
+        text: section === "llm" ? "当前实际用 Colab 临时接管（qwen3-vl-8b）" : "当前实际用 Colab 临时接管（550W 克隆声）",
         canSwitchToCloud: false,
+        lockedReason: "关闭 Colab 接管后才会用到这里选的模型",
       };
     }
-    if ((section === "asr" || section === "tts") && view.localOn) {
+    const now = status.running ? "当前实际用" : "当前选的是";
+    if (view.source === "managed_index") {
       return {
         active: true,
-        label: "本地模型",
-        detail: view.selectedLocalModel?.label || "",
+        text: `${now}本机声音克隆（${cloneName}）`,
         canSwitchToCloud: true,
-        switchDisabled: !ready || (locked && !switchingToCloud),
-        switchDisabledReason: !ready
-          ? cloudSwitchDisabledReason
-          : locked && !switchingToCloud
-            ? "请等待当前操作完成后再切换"
-            : "",
-        switching: switchingToCloud,
+        impact: "切换后要换回克隆声，需到「本机声音克隆」重新启用",
+      };
+    }
+    if (view.localOn) {
+      return {
+        active: true,
+        text: cloneName ? `${now}本机声音克隆（${cloneName}）` : `${now}本地模型（${view.selectedLocalModel?.label || "未下载"}）`,
+        canSwitchToCloud: true,
+        impact: status.running ? "切换时内置语音服务可能重启，正在说的话会先播完" : "",
       };
     }
     return null;
-  }, [
-    section,
-    colabActive,
-    view.source,
-    view.localOn,
-    view.selectedLocalModel?.label,
-    managedClone?.name,
-    ready,
-    locked,
-    switchingToCloud,
-    cloudSwitchDisabledReason,
-  ]);
+  }, [section, colabActive, view.source, view.localOn, view.selectedLocalModel?.label, cloneName, status.running]);
+
+  const renderLocalModels = ({ applySource, busy: applying, stateLabel }) => (
+    <div className="voice-stack voice-local-inline-pane" id={`voice-model-local-pane-${section}`}>
+      {sectionLocalModels.length > 0 ? (
+        <div className="voice-local-pick-list" role="radiogroup" aria-label={`本地${sectionLabel}模型`}>
+          {sectionLocalModels.map((model) => {
+            const mv = localModelView(model);
+            const chosen = Boolean(view.localKind === "model" && localSettings[`${section}_model`] === model.id);
+            const canPick = Boolean(model.installed && !model.runtime_missing && !applying);
+            return (
+              <div
+                key={model.id}
+                className={`voice-local-pick-row${chosen ? " is-selected" : ""}`}
+                data-local-model={model.id}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={chosen}
+                  className="voice-local-pick-btn"
+                  disabled={!canPick}
+                  onClick={() => void applySource(() => switchToLocalModel(model.id))}
+                >
+                  <span className="voice-local-pick-radio" aria-hidden="true">
+                    <Check size={10} strokeWidth={3} />
+                  </span>
+                  <span className="voice-local-pick-tx">
+                    <span className="voice-local-pick-name">
+                      <b>{model.label}</b>
+                      {isRecommendedLocalModel(section, model.id) && (
+                        <span className="voice-rec-tag">推荐</span>
+                      )}
+                      {model.streaming && <span className="ob-pill ob-pill--info voice-tag">边说边识别</span>}
+                    </span>
+                    {model.note && <small className="voice-muted">{model.note}</small>}
+                  </span>
+                </button>
+                <span className="mono voice-local-pick-size">{formatBytes(model.size)}</span>
+                <span className="voice-local-pick-ops">
+                  {chosen ? (
+                    <span className="voice-inuse-pill">{stateLabel}</span>
+                  ) : model.installed && !model.runtime_missing ? (
+                    <span className="voice-muted">已安装</span>
+                  ) : mv.canCancel ? (
+                    <span className="voice-inline">
+                      <span className="voice-muted">{mv.text}</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void cancelLocalDownload(model.id)}
+                      >
+                        <X size={12} aria-hidden="true" /> 取消
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={locked}
+                      onClick={() => void downloadLocalModel(model.id, model.label)}
+                    >
+                      <Download size={12} aria-hidden="true" /> 下载
+                    </button>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="voice-muted">正在读取本机可下载模型清单，也可在下方「本地模型与磁盘」管理下载。</p>
+      )}
+      <div className="voice-inline voice-actions">
+        <span className="voice-muted">
+          {section === "asr"
+            ? "本机离线识别，录音不出电脑，无需密钥。"
+            : "本机离线合成，断网可用；音色、语速与批量试听可在「本地模型与磁盘」里细调。"}
+        </span>
+        {section === "tts" && activeLocalTtsModel && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={ttsPreviewState.state === "loading"}
+            onClick={() => void previewLocalTts(activeLocalTtsModel)}
+          >
+            {ttsPreviewState.state === "playing" ? <Square size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+            {ttsPreviewState.state === "playing"
+              ? "停止试听"
+              : ttsPreviewState.state === "loading"
+                ? "合成中…"
+                : `试听 ${activeLocalTtsModel.label}`}
+          </button>
+        )}
+        <button
+          type="button"
+          className="voice-link-btn"
+          onClick={() => focusVoiceGroup("local-models", "voice-group-local-models")}
+        >
+          管理本地模型与磁盘
+        </button>
+      </div>
+      {ttsPreviewState.text && (
+        <span className={ttsPreviewState.state === "error" ? "voice-bad" : "voice-muted"} role="status">
+          {ttsPreviewState.text}
+        </span>
+      )}
+    </div>
+  );
+
+  const renderClone = ({ openAdd, stateLabel }) => (
+    <div className="voice-stack voice-companion-box" id="voice-model-clone-pane-tts">
+      <div className="voice-inline">
+        <Volume2 size={15} className="voice-companion-ico" aria-hidden="true" />
+        <span>
+          {cloneName
+            ? `${stateLabel}：${cloneName}`
+            : "可使用 GPT-SoVITS v2ProPlus / v5、IndexTTS 2.5 或 Qwen3-TTS 1.7B 在本机离线复刻人声；自建局域网 GPT-SoVITS 服务也可按地址接入。"}
+        </span>
+      </div>
+      <div className="voice-actions">
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={() => focusVoiceGroup("managed-clone", "voice-group-managed-clone")}
+        >
+          前往「本机声音克隆」上传录音与启用
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={openAdd}
+        >
+          接入自建 GPT-SoVITS 服务
+        </button>
+      </div>
+    </div>
+  );
+
+  const installedLocal = sectionLocalModels.filter((m) => m.installed && !m.runtime_missing);
+  const useableLocalId = view.installedLocalModel?.runtime_missing ? "" : view.installedLocalModel?.id;
+  const localProblem = view.localKind && !view.localReady ? "未就绪" : "";
+  const localSources = [];
+  if (section === "asr" || section === "tts") {
+    const active = view.localKind === "model";
+    localSources.push({
+      id: "local",
+      name: "本地模型",
+      Icon: Cpu,
+      sub: [
+        (active ? view.selectedLocalModel : useableLocalId && view.installedLocalModel)?.label,
+        `已装 ${installedLocal.length} 个`,
+        "不联网",
+      ].filter(Boolean).join(" · "),
+      warn: active && Boolean(localProblem),
+      problem: localProblem,
+      active,
+      disabledReason: section === "tts" && colabActive ? COLAB_TTS_LOCKED_TEXT : "",
+      // 还没装本地模型时没有 onUse：点选用直接进下载列表
+      onUse: useableLocalId ? () => switchToLocalModel(useableLocalId) : undefined,
+      renderDetail: renderLocalModels,
+    });
+  }
+  if (section === "tts") {
+    const active = view.localKind === "clone";
+    localSources.push({
+      id: "clone",
+      name: "本机声音克隆",
+      Icon: UserRound,
+      sub: active ? cloneName : "上传录音后在本机复刻人声",
+      warn: active && Boolean(localProblem),
+      problem: localProblem && "需重新准备",
+      active,
+      disabledReason: colabActive ? COLAB_TTS_LOCKED_TEXT : "",
+      renderDetail: renderClone,
+    });
+  }
 
   return (
     <VoiceGroup
@@ -416,215 +388,33 @@ export function BuiltinModelGroup({ section, builtin }) {
         </div>
       )}
 
-      {/* Neon 分段切换：本地模型 ↔ 云端服务商（大模型为 本机网关 ↔ 云端服务商，合成增设 本机声音克隆） */}
-      {tabs.length > 0 && (
-        <div className="voice-seg-row">
-          <div className="voice-seg-tabs" role="tablist" aria-label={`${sectionLabel}运行方式`}>
-            {tabs.map(({ id, label, Icon }) => {
-              const selected = modeTab === id;
-              const isCurrent = inUseTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`voice-seg-tab${selected ? " is-active" : ""}`}
-                  id={`voice-model-tab-${section}-${id}`}
-                  onClick={() => requestModeTabSwitch(id)}
-                >
-                  <Icon size={13} aria-hidden="true" />
-                  <span>{label}</span>
-                  {isCurrent && <small>{colabActive ? "已让位" : "在用"}</small>}
-                </button>
-              );
-            })}
-          </div>
-          {actionNote && (
-            <span className={actionNote.ok ? "voice-ok" : "voice-bad"} role={actionNote.ok ? "status" : "alert"}>
-              {actionNote.text}
-            </span>
-          )}
-        </div>
-      )}
+      <div className="voice-inline-slot-wrap">
+        <InlineSlotConfigurator
+          slotId={`voice_${section}`}
+          localSources={localSources}
+          onChanged={() => void refresh?.()}
+          onOpenKeyManager={() => openKeyManagerDrawer()}
+          onDraftChange={handleSlotDraftChange}
+          runtimeOverride={runtimeOverride}
+          onSwitchToCloud={switchToCloud}
+          idleReason={voiceIdleReason(status)}
+          externalBusy={locked}
+          onBusyChange={(on) => builtin.setBusy(on ? `slot-${section}` : "")}
+          runtimeBinding={binding}
+          runtimeSync={status.voice_sync}
+          boundProviderContent={
+            section === "tts" && binding?.binding_mode === "registry_ref" && binding.protocol === "dashscope" ? (
+              <DashscopeCloneCard
+                key={JSON.stringify([binding.provider_id, binding.model_id])}
+                binding={binding}
+                builtin={builtin}
+              />
+            ) : null
+          }
+        />
+      </div>
 
-      {/* 1. 本地模型选择列表（语音识别 / 语音合成） */}
-      {modeTab === "local" && (section === "asr" || section === "tts") && (
-        <div className="voice-stack voice-local-inline-pane" id={`voice-model-local-pane-${section}`}>
-          {sectionLocalModels.length > 0 ? (
-            <div className="voice-local-pick-list" role="radiogroup" aria-label={`本地${sectionLabel}模型`}>
-              {sectionLocalModels.map((model) => {
-                const mv = localModelView(model);
-                const chosen = Boolean(view.localOn && localSettings[`${section}_model`] === model.id);
-                const canPick = Boolean(model.installed && !model.runtime_missing && !locked);
-                return (
-                  <div
-                    key={model.id}
-                    className={`voice-local-pick-row${chosen ? " is-selected" : ""}`}
-                    data-local-model={model.id}
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={chosen}
-                      className="voice-local-pick-btn"
-                      disabled={!canPick}
-                      onClick={() => void switchToLocalModel(model.id)}
-                    >
-                      <span className="voice-local-pick-radio" aria-hidden="true">
-                        <Check size={10} strokeWidth={3} />
-                      </span>
-                      <span className="voice-local-pick-tx">
-                        <span className="voice-local-pick-name">
-                          <b>{model.label}</b>
-                          {isRecommendedLocalModel(section, model.id) && (
-                            <span className="voice-rec-tag">推荐</span>
-                          )}
-                          {model.streaming && <span className="ob-pill ob-pill--info voice-tag">边说边识别</span>}
-                        </span>
-                        {model.note && <small className="voice-muted">{model.note}</small>}
-                      </span>
-                    </button>
-                    <span className="mono voice-local-pick-size">{formatBytes(model.size)}</span>
-                    <span className="voice-local-pick-ops">
-                      {chosen ? (
-                        <span className="voice-inuse-pill">正在用</span>
-                      ) : model.installed && !model.runtime_missing ? (
-                        <span className="voice-muted">已安装</span>
-                      ) : mv.canCancel ? (
-                        <span className="voice-inline">
-                          <span className="voice-muted">{mv.text}</span>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => void cancelLocalDownload(model.id)}
-                          >
-                            <X size={12} aria-hidden="true" /> 取消
-                          </button>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={locked}
-                          onClick={() => void downloadLocalModel(model.id, model.label)}
-                        >
-                          <Download size={12} aria-hidden="true" /> 下载
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="voice-muted">正在读取本机可下载模型清单，也可在下方「本地模型与磁盘」管理下载。</p>
-          )}
-          <div className="voice-inline voice-actions">
-            <span className="voice-muted">
-              {section === "asr"
-                ? "本机离线识别，录音不出电脑，无需密钥。"
-                : "本机离线合成，断网可用；音色、语速与批量试听可在「本地模型与磁盘」里细调。"}
-            </span>
-            {section === "tts" && activeLocalTtsModel && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={ttsPreviewState.state === "loading"}
-                onClick={() => void previewLocalTts(activeLocalTtsModel)}
-              >
-                {ttsPreviewState.state === "playing" ? <Square size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
-                {ttsPreviewState.state === "playing"
-                  ? "停止试听"
-                  : ttsPreviewState.state === "loading"
-                    ? "合成中…"
-                    : `试听 ${activeLocalTtsModel.label}`}
-              </button>
-            )}
-            <button
-              type="button"
-              className="voice-link-btn"
-              onClick={() => focusVoiceGroup("local-models", "voice-group-local-models")}
-            >
-              管理本地模型与磁盘
-            </button>
-          </div>
-          {ttsPreviewState.text && (
-            <span className={ttsPreviewState.state === "error" ? "voice-bad" : "voice-muted"} role="status">
-              {ttsPreviewState.text}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* 2. 云端服务商 / 本机网关：原地 InlineSlotConfigurator */}
-      {(modeTab === "cloud" || modeTab === "local_gateway") && (
-        <div className="voice-stack voice-cloud-inline-pane" id={`voice-model-cloud-pane-${section}`}>
-          {(section === "asr" || section === "tts") && view.localOn && !colabActive && view.source !== "managed_index" && !ready && (
-            <div className="voice-hint voice-inline" role="status">
-              <span>
-                当前{sectionLabel}正在使用本地模型（{view.selectedLocalModel?.label || "本地模型"}）。在下方选好并保存云端模型后，可一键切为云端使用。
-              </span>
-            </div>
-          )}
-
-          <VoiceBinding section={section} binding={binding} />
-
-          <div className="voice-inline-slot-wrap">
-            <InlineSlotConfigurator
-              slotId={`voice_${section}`}
-              filterLocalGatewayOnly={section === "llm" ? modeTab === "local_gateway" : undefined}
-              onChanged={() => void refresh?.()}
-              onOpenKeyManager={() => openKeyManagerDrawer()}
-              onDraftChange={handleSlotDraftChange}
-              runtimeOverride={runtimeOverride}
-              onSwitchToCloud={runtimeOverride?.canSwitchToCloud ? switchToCloudRoute : undefined}
-            />
-          </div>
-
-          {section === "tts" && binding?.binding_mode === "registry_ref" && binding.protocol === "dashscope" && (
-            <DashscopeCloneCard
-              key={JSON.stringify([binding.provider_id, binding.model_id])}
-              binding={binding}
-              builtin={builtin}
-            />
-          )}
-        </div>
-      )}
-
-      {/* 3. 本机声音克隆快捷入口（语音合成） */}
-      {section === "tts" && modeTab === "clone" && (
-        <div className="voice-stack voice-companion-box" id="voice-model-clone-pane-tts">
-          <div className="voice-inline">
-            <Volume2 size={15} className="voice-companion-ico" aria-hidden="true" />
-            <span>
-              {managedClone
-                ? `当前正在使用本机声音克隆：${managedClone.name}${managedClone.ready ? "（已就绪）" : "（需重新准备）"}`
-                : qwenCloneSelected
-                  ? "当前正在使用本地 Qwen3-TTS 1.7B 声音克隆"
-                  : "可使用 GPT-SoVITS v2ProPlus / v5、IndexTTS 2.5 或 Qwen3-TTS 1.7B 在本机离线复刻人声；自建局域网 GPT-SoVITS 服务也可在「云端与免费服务」里按地址接入。"}
-            </span>
-          </div>
-          <div className="voice-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => focusVoiceGroup("managed-clone", "voice-group-managed-clone")}
-            >
-              前往「本机声音克隆」上传录音与启用
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setModeTab("cloud")}
-            >
-              接入自建 GPT-SoVITS 服务
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 4. 各路伴随项摘要与直达入口 */}
+      {/* 各路伴随项摘要与直达入口 */}
       {section === "asr" && (
         <div className="voice-companion-strip" id="voice-asr-companion">
           <span className="voice-muted">

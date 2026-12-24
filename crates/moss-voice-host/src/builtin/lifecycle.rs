@@ -712,6 +712,12 @@ impl BuiltinVoice {
                 }
             }
 
+            // 先记账本修订号再取指纹：启动途中账本又变时，那次同步的修订号更大，不会被这次启动盖掉
+            let startup_revision = self
+                .host
+                .api_service
+                .voice_sync_snapshot()
+                .saved_registry_revision;
             let startup_voice_fp = self.compute_voice_registry_fingerprint();
             let fallback_speed = self.effective_fallback_tts_speed_with_registry(
                 &settings.builtin_local,
@@ -846,6 +852,7 @@ impl BuiltinVoice {
             });
             let server = VoiceServer::start(config, registry)
                 .map_err(|message| CenterError::new("builtin_start_failed", 409, message))?;
+            let started_mode = server.mode();
             self.trace_service_start(&server, local_models, model_labels);
             server.prewarm_speech_cache();
             self.attach_debug_api_if_enabled(&server);
@@ -889,6 +896,18 @@ impl BuiltinVoice {
                 st.last_voice_fingerprint = Some(startup_voice_fp);
                 st.revoked_slots.clear();
                 st.last_sync_error = None;
+            }
+            // 上一次同步的失败或吊销随这次启动结束，否则界面会一直显示旧错误
+            if started_mode == ServerMode::Chat {
+                self.host.api_service.update_voice_sync_state(
+                    laser_runtime::provider_registry::RegistrySyncOutcome {
+                        saved_registry_revision: startup_revision,
+                        applied_voice_registry_revision: startup_revision,
+                        applied_mode: "restarted".into(),
+                        last_sync_error: None,
+                        revoked_slots: Vec::new(),
+                    },
+                );
             }
             local_cleanup.armed = false;
             if let Some(warning) = &next_music_warning {

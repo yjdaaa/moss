@@ -61,6 +61,7 @@ import { isVoiceCenterAvailable } from "./voiceApi.js";
 import { cameraPageAvailable } from "./cameraState.js";
 import { requestVoiceGoto } from "./voiceFocus.js";
 import { KeyManagerDrawer } from "./components/ai/KeyManagerDrawer.jsx";
+import { HostPageContext } from "./hostPage.js";
 import { AlertStack } from "./components/AlertStack.jsx";
 import { dismissOnAction, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
@@ -956,6 +957,7 @@ function App() {
   );
 
   return (
+    <HostPageContext.Provider value={currentPath}>
     <div className={`laser-app-root ob-shell boot-box${sideCollapsed ? " ob-shell--side-collapsed" : ""}`}>
       <CyberBackground />
       <SideNav
@@ -1252,6 +1254,7 @@ function App() {
 
       <AppDialogHost />
     </div>
+    </HostPageContext.Provider>
   );
 }
 

@@ -241,7 +241,7 @@ pub struct ModelProviderRecord {
 > [!IMPORTANT]
 > **密钥存储与归属铁律**：
 > 1. 供应商密钥**唯一**存于 SQLite `app_secrets`（键名 `ai.provider.<provider_id>.api_key`，同事务写入可信范围指纹 `ai.provider.<provider_id>.binding_scope`），**绝不**写入 `settings.json`、`app_log`、`diagnostics_bundle()` 或 `ProcessTrace`。
-> 2. 密钥只进不出。账本返回 `has_key` 与 `key_revision`，无明文回读、掩码或跨槽猜测密钥。
+> 2. 账本快照返回 `has_key`、`key_revision` 与桌面专用的脱敏 `key_hint`，不含明文，不跨槽猜测密钥。2026-12-24 用户确认：桌面主窗口可经 `POST /api/ai/providers/{id}/key/reveal` 查看单个供应商的完整密钥。
 
 1. **写入时绑定范围围栏（Write-Time Binding Scope Fence）**：
    - 后端从用户提交的 `base_url` 与 `protocol` 确定性算出 `next_scope: CredentialBindingScope`（含协议族、规范源站、经批准的服务/租户路径前缀；例如百炼 `dashscope.aliyuncs.com` 与 `token-plan.dashscope.aliyuncs.com`、火山方舟普通路径与 `/api/coding` / `/api/plan`、共用中转域名的 `/tenant-a` 与 `/tenant-b` 均产生不同 `binding_scope`）。

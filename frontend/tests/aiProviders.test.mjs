@@ -85,6 +85,9 @@ import {
 } from "../src/aiRegistryStore.js";
 import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/drawAiGenerate.js";
 
+/** 静态渲染点不了按钮，直接打开某家供应商的第二层。 */
+const atProvider = (id) => ({ initialView: { kind: "provider", id } });
+
 test("RegistryRef 改图授权缓存键隔离同源不同租户路径与协议，expected_target 包含完整四元组", () => {
   const chA = {
     readiness: "ready",
@@ -519,16 +522,13 @@ test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百
     await ssrStore.applyAiRegistryMutationResult(
       {
         registry_revision: 4,
-        data: {
-          slot: "draw_image",
-          binding: { mode: "registry_ref", provider_id: "p_ds_img", model_id: "z-image-turbo", extras: {} },
-        },
+        data: { mode: "registry_ref", provider_id: "p_ds_img", model_id: "z-image-turbo", extras: {} },
       },
-      { sync: false },
+      { sync: false, slot: "draw_image" },
     );
 
     const zImageHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", disabled: false, ...atProvider("p_ds_img") }),
     );
     assert.match(zImageHtml, /z-image-turbo/);
     assert.match(zImageHtml, /未标注改图能力，建议在下方单独选一个可改图模型/);
@@ -960,12 +960,9 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
     await applyAiRegistryMutationResult(
       {
         registry_revision: 6,
-        data: {
-          slot: "voice_llm",
-          binding: { mode: "registry_ref", provider_id: "p_bl", model_id: "qwen-plus", extras: {} },
-        },
+        data: { mode: "registry_ref", provider_id: "p_bl", model_id: "qwen-plus", extras: {} },
       },
-      { sync: false },
+      { sync: false, slot: "voice_llm" },
     );
 
     const st = getAiRegistryState();
@@ -1024,16 +1021,13 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
     await ssrStore.applyAiRegistryMutationResult(
       {
         registry_revision: 6,
-        data: {
-          slot: "voice_llm",
-          binding: { mode: "registry_ref", provider_id: "p_bl", model_id: "qwen-plus", extras: {} },
-        },
+        data: { mode: "registry_ref", provider_id: "p_bl", model_id: "qwen-plus", extras: {} },
       },
-      { sync: false },
+      { sync: false, slot: "voice_llm" },
     );
 
     const cfgHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false, ...atProvider("p_bl") }),
     );
     assert.match(cfgHtml, /阿里云百炼/);
     assert.match(cfgHtml, /sk-ab••••9f2c/);
@@ -1044,7 +1038,21 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
     assert.match(cfgHtml, /qwen-plus/);
     assert.match(cfgHtml, /data-anchor-bar="voice_llm"/);
     assert.match(cfgHtml, /正在用/);
-    assert.match(cfgHtml, /收起模型/);
+    assert.doesNotMatch(cfgHtml, /收起模型|使用云端模型/, "第二层不再有收起或二次确认按钮");
+    assert.ok(
+      cfgHtml.indexOf("data-provider-address") < cfgHtml.indexOf("data-keybar-provider")
+        && cfgHtml.indexOf("data-keybar-provider") < cfgHtml.indexOf("data-model-id"),
+      "自上而下是地址、密钥、模型",
+    );
+
+    const listHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
+    );
+    assert.match(listHtml, /data-source-screen="list"/, "默认先看到供应商列表");
+    assert.match(listHtml, /dashscope\.aliyuncs\.com · 1 个可用模型 · 当前 qwen-plus/);
+    assert.match(listHtml, /sk-ab••••9f2c/);
+    assert.match(listHtml, /aria-checked="true"[^>]*data-use-source="p_bl"/);
+    assert.doesNotMatch(listHtml, /data-model-id=/);
     assert.match(cfgHtml, /还有 1 个没标能力/);
     assert.match(cfgHtml, /已隐藏 1 个不能对话的/);
     assert.match(cfgHtml, /改能力/);
@@ -1052,7 +1060,7 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
     assert.doesNotMatch(cfgHtml, /账本|配置版本 #/, "原地配置器界面严禁出现“账本”或“配置版本 #N”工程黑话");
 
     const readonlyCfgHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: true }),
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: true, ...atProvider("p_bl") }),
     );
     assert.match(readonlyCfgHtml, /仅支持在电脑端主窗口修改/);
     assert.doesNotMatch(readonlyCfgHtml, /替换密钥/);
@@ -1708,7 +1716,7 @@ test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名
     await ssrStore.refreshAiRegistry({ silent: true, includeCatalog: false });
 
     const cfgHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false, ...atProvider("p_or_agg") }),
     );
     assert.match(cfgHtml, /每系最新/);
     assert.match(cfgHtml, /全部/);
@@ -1725,7 +1733,7 @@ test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名
 
     // 未绑定槽位（如 draw_text）渲染同一聚合服务商时：无在用锚点则兜底自动展开第一组 DeepSeek（绝不出现全闭合首屏），并验证旧快照折叠与全展开上下文标签
     const unboundFirstOpenHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false, ...atProvider("p_or_agg") }),
     );
     assert.match(unboundFirstOpenHtml, /data-maker-expanded="true" data-maker-group="DeepSeek"/, "无锚点命中时必须默认展开第一组");
     assert.match(unboundFirstOpenHtml, /data-model-id="deepseek\/deepseek-v3-0324"/);
@@ -2316,6 +2324,27 @@ test("两层收起与先选后确认纯逻辑：-realtime/-filetrans 硬排除�
   });
 
   // (b) 云端主模型 + 云端备用（未做本机出网确认）→ 切至本机主模型时必须自动清空原云端备用并给出预警，防止静默出网
+  // 备用供应商换过地址：旧的外发许可不能沿用到新源站，清掉并说明
+  const cloudScope = { protocol: "openai_compat", canonical_origin: "https://a.example.com:443", approved_service_path_prefix: "" };
+  const gatewayScope = { protocol: "local_gateway", canonical_origin: "http://127.0.0.1:11434", approved_service_path_prefix: "" };
+  const fallbackPlan = (fbProviderScope, fallback = {}) => {
+    const gateway = { id: "p_gw", name: "本机网关", protocol: "local_gateway", binding_scope: gatewayScope };
+    return buildSlotBindingPlan({
+      slotId: "voice_llm",
+      provider: gateway,
+      modelId: "qwen-b",
+      currentBinding: {
+        mode: "registry_ref", provider_id: "p_gw", model_id: "qwen-a", expected_binding_scope: gatewayScope, extras: {},
+        fallback: { provider_id: "p_cloud", model_id: "chat", expected_binding_scope: cloudScope, cloud_egress_confirmed: true, ...fallback },
+      },
+      providers: [gateway, { id: "p_cloud", name: "云端甲", protocol: "openai_compat", binding_scope: fbProviderScope }],
+    });
+  };
+  const movedFallback = fallbackPlan({ ...cloudScope, canonical_origin: "https://b.example.com:443" });
+  assert.equal(movedFallback.binding.fallback, undefined, "备用供应商地址变了，不能带着旧许可指到新源站");
+  assert.match(movedFallback.warnings.join(), /云端甲.*地址改过.*取消备用/);
+  assert.equal(fallbackPlan(cloudScope).binding.fallback.cloud_egress_confirmed, true, "地址没变照旧保留");
+
   const dropUnconfirmedCloudFallback = buildSlotBindingPlan({
     slotId: "voice_llm",
     provider: localProv,
@@ -2579,22 +2608,16 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
     await ssrStore.applyAiRegistryMutationResult(
       {
         registry_revision: 14,
-        data: {
-          slot: "voice_tts",
-          binding: { mode: "registry_ref", provider_id: "p_dash_saved", model_id: "qwen3-tts-flash", extras: {} },
-        },
+        data: { mode: "registry_ref", provider_id: "p_dash_saved", model_id: "qwen3-tts-flash", extras: {} },
       },
-      { sync: false },
+      { sync: false, slot: "voice_tts" },
     );
     await ssrStore.applyAiRegistryMutationResult(
       {
         registry_revision: 15,
-        data: {
-          slot: "voice_llm",
-          binding: { mode: "registry_ref", provider_id: "p_dash_saved", model_id: "qwen-plus", extras: {} },
-        },
+        data: { mode: "registry_ref", provider_id: "p_dash_saved", model_id: "qwen-plus", extras: {} },
       },
-      { sync: false },
+      { sync: false, slot: "voice_llm" },
     );
 
     // voice_asr 下阿里云百炼与 OpenRouter 已存密钥但协议不支持 → 显示安静解释提示
@@ -2604,53 +2627,35 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
     assert.match(asrUnsupportedHtml, /data-unsupported-providers-hint="true"/);
     assert.match(asrUnsupportedHtml, /阿里云百炼、OpenRouter 已存密钥，但 MOSS 的语音识别接不了它们的接口/);
 
-    // voice_tts 本地模型运行态：显示「云端已选」与「当前实际用 本地模型」+ 独立「使用云端模型」，绝不显示假的「正在用」
+    // 本地模型在用：如实写当前实际来源，同一个「使用这个模型」按钮直接用回已保存的云端模型
+    const ttsProviderId = ssrStore.getAiRegistryState().snapshot.slots.voice_tts.provider_id;
     const localOverrideHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, {
         slotId: "voice_tts",
         disabled: false,
-        runtimeOverride: { active: true, label: "本地模型", detail: "Qwen3-TTS 1.7B", canSwitchToCloud: true },
-        onSwitchToCloud() {},
+        ...atProvider(ttsProviderId),
+        runtimeOverride: { active: true, text: "当前实际用本地模型（Qwen3-TTS 1.7B）", canSwitchToCloud: true, impact: "切换时服务可能重启" },
+        async onSwitchToCloud() {},
       }),
     );
     assert.match(localOverrideHtml, /data-anchor-state="override"/);
-    assert.match(localOverrideHtml, /云端已选/);
-    assert.match(localOverrideHtml, /当前实际用 本地模型（Qwen3-TTS 1\.7B）/);
-    assert.match(localOverrideHtml, /data-switch-to-cloud-btn="true"[^>]*>.*使用云端模型/);
-    assert.doesNotMatch(localOverrideHtml, /正在用/, "本地模型实际接管时云端配置器绝不得显示假的「正在用」");
+    assert.match(localOverrideHtml, /已保存/);
+    assert.match(localOverrideHtml, /当前实际用本地模型（Qwen3-TTS 1\.7B） · 切换时服务可能重启/);
+    assert.match(localOverrideHtml, /data-confirm-model-btn="true"[^>]*><span>使用这个模型/);
+    assert.doesNotMatch(localOverrideHtml, /正在用/, "本地模型在用时云端配置器绝不得显示假的「正在用」");
 
-    // M4 SSR 回归：云端绑定未就绪（switchDisabled=true）时，「使用云端模型」按钮禁用并透出 switchDisabledReason
-    const disabledSwitchHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, {
-        slotId: "voice_tts",
-        disabled: false,
-        runtimeOverride: {
-          active: true,
-          label: "本地模型",
-          detail: "Qwen3-TTS 1.7B",
-          canSwitchToCloud: true,
-          switchDisabled: true,
-          switchDisabledReason: "请先在下方选好并确认可用的云端模型与密钥",
-        },
-        onSwitchToCloud() {},
-      }),
-    );
-    assert.match(disabledSwitchHtml, /data-switch-to-cloud-btn="true"[^>]*disabled=""/);
-    assert.match(disabledSwitchHtml, /title="请先在下方选好并确认可用的云端模型与密钥"/);
-    assert.match(disabledSwitchHtml, /当前实际用 本地模型（Qwen3-TTS 1\.7B） · 请先在下方选好并确认可用的云端模型与密钥/);
-
-    // voice_llm Colab 接管态：显示「云端已选」与「当前实际用 Colab 临时接管」，且 canSwitchToCloud=false 不渲染「使用云端模型」
+    // Colab 接管：不能切换，不给切换按钮并讲清原因
     const colabOverrideHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, {
         slotId: "voice_llm",
         disabled: false,
-        runtimeOverride: { active: true, label: "Colab 临时接管", detail: "qwen3-vl-8b", canSwitchToCloud: false },
+        ...atProvider("p_dash_saved"),
+        runtimeOverride: { active: true, text: "当前实际用 Colab 临时接管（qwen3-vl-8b）", canSwitchToCloud: false, lockedReason: "关闭接管后才会用到" },
       }),
     );
     assert.match(colabOverrideHtml, /data-anchor-state="override"/);
-    assert.match(colabOverrideHtml, /云端已选/);
-    assert.match(colabOverrideHtml, /当前实际用 Colab 临时接管（qwen3-vl-8b）/);
-    assert.doesNotMatch(colabOverrideHtml, /data-switch-to-cloud-btn="true"/);
+    assert.match(colabOverrideHtml, /当前实际用 Colab 临时接管（qwen3-vl-8b） · 关闭接管后才会用到/);
+    assert.doesNotMatch(colabOverrideHtml, /data-confirm-model-btn="true"/);
     assert.doesNotMatch(colabOverrideHtml, /正在用/, "Colab 临时接管时绝不得显示假的「正在用」");
   } finally {
     ssrStore.closeKeyManagerDrawer();
@@ -2722,10 +2727,7 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     status: 200,
     data: { success: true, result: { registry_revision: view.revision, data: view.data } },
   });
-  const slotView = (revision, slot, binding) => providerView({
-    revision,
-    data: { slot, binding },
-  });
+  const slotView = (revision, binding) => providerView({ revision, data: binding });
 
   ssrStore.resetAiRegistryStoreForTests();
   try {
@@ -2785,16 +2787,16 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     }
 
     const unboundHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false, ...atProvider("p_ds") }),
     );
     assert.equal(unboundHtml.includes('data-slot-test-btn="true"'), false, "未选模型不得渲染测连按钮");
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(35, "draw_text", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
-      { sync: false },
+      slotView(35, { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
+      { sync: false, slot: "draw_text" },
     );
     const drawTextHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false, ...atProvider("p_ds") }),
     );
     const drawTextBtn = drawTextHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(drawTextBtn, /data-test-provider-id="p_ds"/);
@@ -2809,11 +2811,11 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.doesNotMatch(drawTextBottom, /测试这个模型|检查账号|测试连接/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(36, "draw_image", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-image-2.0-pro", extras: {} }),
-      { sync: false },
+      slotView(36, { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-image-2.0-pro", extras: {} }),
+      { sync: false, slot: "draw_image" },
     );
     const genHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", disabled: false, ...atProvider("p_ds") }),
     );
     const genBtn = genHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(genHtml, /检查账号/);
@@ -2823,13 +2825,13 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.doesNotMatch(genHtml, /测试这个模型/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(37, "draw_image", {
+      slotView(37, {
         mode: "registry_ref",
         provider_id: "p_ds",
         model_id: "qwen-image-2.0-pro",
         extras: { edit_model_id: "qwen-image-edit" },
       }),
-      { sync: false },
+      { sync: false, slot: "draw_image" },
     );
     const editHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, { slotId: "draw_image", forEdit: true, disabled: false }),
@@ -2839,13 +2841,13 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.match(editBtn, /data-test-for-edit="true"/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(38, "draw_image", {
+      slotView(38, {
         mode: "registry_ref",
         provider_id: "p_ds",
         model_id: "qwen-image-2.0-pro",
         extras: { edit_model_id: "" },
       }),
-      { sync: false },
+      { sync: false, slot: "draw_image" },
     );
     const followHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, { slotId: "draw_image", forEdit: true, disabled: false }),
@@ -2855,11 +2857,11 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.match(followBtn, /data-test-for-edit="true"/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(39, "voice_llm", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
-      { sync: false },
+      slotView(39, { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
+      { sync: false, slot: "voice_llm" },
     );
     const voiceLlmHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false, ...atProvider("p_ds") }),
     );
     const voiceLlmBtn = voiceLlmHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(voiceLlmHtml, /测试这个模型/);
@@ -2868,11 +2870,11 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.doesNotMatch(voiceLlmHtml, /检查账号|data-slot-test-unsupported/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(40, "voice_vision", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
-      { sync: false },
+      slotView(40, { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
+      { sync: false, slot: "voice_vision" },
     );
     const voiceVisionHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_vision", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_vision", disabled: false, ...atProvider("p_ds") }),
     );
     const voiceVisionBtn = voiceVisionHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(voiceVisionHtml, /测试这个模型/);
@@ -2881,11 +2883,11 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.doesNotMatch(voiceVisionHtml, /检查账号|data-slot-test-unsupported/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(41, "voice_asr", { mode: "registry_ref", provider_id: "p_db", model_id: "volc.seedasr.sauc.duration", extras: {} }),
-      { sync: false },
+      slotView(41, { mode: "registry_ref", provider_id: "p_db", model_id: "volc.seedasr.sauc.duration", extras: {} }),
+      { sync: false, slot: "voice_asr" },
     );
     const voiceAsrHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_asr", disabled: false }),
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_asr", disabled: false, ...atProvider("p_db") }),
     );
     const voiceAsrBtn = voiceAsrHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(voiceAsrHtml, /测试这个模型/);
@@ -2900,11 +2902,11 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     ];
     for (const [revision, providerId, modelId, title] of ttsProbeCases) {
       await ssrStore.applyAiRegistryMutationResult(
-        slotView(revision, "voice_tts", { mode: "registry_ref", provider_id: providerId, model_id: modelId, extras: {} }),
-        { sync: false },
+        slotView(revision, { mode: "registry_ref", provider_id: providerId, model_id: modelId, extras: {} }),
+        { sync: false, slot: "voice_tts" },
       );
       const html = renderToStaticMarkup(
-        React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false }),
+        React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false, ...atProvider(providerId) }),
       );
       const btn = html.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
       assert.match(html, /测试这个模型/, modelId);

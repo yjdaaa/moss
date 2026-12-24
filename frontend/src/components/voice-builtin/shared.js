@@ -14,6 +14,15 @@ function focusMixSelect(key) {
   gotoVoiceGroup("models", "", `voice-builtin-mix-select-${key}`);
 }
 
+/** 语音服务没在用模型的原因（停着，或三路没配齐只在回声模式）；这时选好的模型只算“已选用”。空串表示正常对话。 */
+function voiceIdleReason(status) {
+  if (!status?.running) return "内置语音服务没在运行，启动后才会用到";
+  return status.mode === "echo" ? "语音服务在回声模式，识别、大模型和合成都配好后才会用到" : "";
+}
+
+/** 加工反馈开关关着时，选好的模型只算“已选用”。 */
+const FEEDBACK_IDLE_TEXT = "加工反馈没开启，开启后才会用到";
+
 const TONE_CLASS = { ok: "ob-pill--ok", info: "ob-pill--info", warn: "ob-pill--warn", bad: "ob-pill--bad", off: "ob-pill--off" };
 const LAYA_HINT_CLASS = { ok: "voice-hint--ok", warn: "voice-hint--warn", bad: "voice-hint--bad" };
 
@@ -67,4 +76,4 @@ function formatTime(seconds) {
   return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export { JEV_GROUP_TITLE, focusJevSwitch, focusMixSelect, TONE_CLASS, LAYA_HINT_CLASS, formatTime, restartEffect, LOCAL_MORE_REVEAL_EVENT, revealLocalMore, consumeLocalMoreReveal, focusLocalModel };
+export { JEV_GROUP_TITLE, FEEDBACK_IDLE_TEXT, voiceIdleReason, focusJevSwitch, focusMixSelect, TONE_CLASS, LAYA_HINT_CLASS, formatTime, restartEffect, LOCAL_MORE_REVEAL_EVENT, revealLocalMore, consumeLocalMoreReveal, focusLocalModel };

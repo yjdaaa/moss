@@ -102,7 +102,7 @@ export function ModelMakerGroups({
     });
   }, [hasSearchQuery, safeGroups.length, effectiveTotal, initialOpenByProvider, providerKey, defaultOpenMakers]);
 
-  // 外部显式触发「换模型」定位时，确保包含目标锚点模型的出品方组处于展开状态
+  // 手填模型添加后定位时，确保包含目标锚点模型的出品方组处于展开状态
   useEffect(() => {
     if (revealNonce <= 0 || revealNonce === prevRevealNonceRef.current) return;
     prevRevealNonceRef.current = revealNonce;
@@ -216,6 +216,7 @@ export function ModelMakerGroups({
           key="active"
           className={`ai-inline-maker-badge${activeSummary.isOverride ? " is-override" : " is-active"}`}
           data-maker-summary={activeSummary.isOverride ? "cloud-selected" : "active"}
+          data-bound-state={tag}
           title={`${tag} · ${activeSummary.label}`}
         >
           {tag} · {activeSummary.label}

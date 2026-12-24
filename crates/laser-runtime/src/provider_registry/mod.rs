@@ -41,8 +41,8 @@ pub use model_catalog_cache::{
 };
 pub use storage::{
     create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
-    merge_provider_models, read_provider_record, read_registry_snapshot, set_slot_binding,
-    update_provider, upsert_provider_model,
+    merge_provider_models, read_provider_record, read_registry_snapshot, reveal_provider_api_key,
+    set_slot_binding, update_provider, upsert_provider_model,
 };
 pub use verify::{
     ResolvedSlotTarget, SlotBindingInspection, SlotResolution, VerifiedOutboundTarget,

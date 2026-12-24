@@ -73,10 +73,11 @@ function formatChannelPill(channel) {
 /**
  * 创作画板「AI 生图」弹窗（DA-09b，设计 §2.1 / §2.2 / §2.6）：
  * 顶部紧凑展示「生图 / 改图 / 文字」当前模型状态条，点一下原地展开 InlineSlotConfigurator 选型，
- * 选完可一键收起回到画图；黑白预设支持本地阈值滑块重调（/api/draw/local-op，不再次调用云端模型）。
+ * 选完可一键收起回到画图；`active` 为假表示用户在别的页面，弹窗只隐藏不卸载（样式见 `data-draw-overlay`），填写与进行中的生成都保留；黑白预设支持本地阈值滑块重调（/api/draw/local-op，不再次调用云端模型）。
  */
 export function AiGenerateModal({
   open,
+  active = true,
   onClose,
   workArea,
   rasterPxPerMm,
@@ -108,7 +109,7 @@ export function AiGenerateModal({
   const openRef = useRef(open);
   openRef.current = open;
 
-  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: closeBtnRef, enabled: open });
+  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: closeBtnRef, enabled: open && active });
 
   const handleModelDraftChange = useCallback((draft) => {
     if (!draft?.dirty) {
@@ -226,6 +227,7 @@ export function AiGenerateModal({
   const activeChannelMeta = CHANNEL_ITEMS.find((item) => item.key === activeConfigSlot) || null;
   const editUsesDedicatedMode = activeConfigSlot === "draw_edit" && status?.draw_image?.binding_mode === "registry_ref";
   const configSlotId = activeConfigSlot === "draw_text" ? "draw_text" : "draw_image";
+  const configChannel = status?.[activeConfigSlot];
 
   const confirmDiscardModelDraft = async (actionNote, confirmText) => {
     const targetName = pendingModelDraft.label || pendingModelDraft.modelId;
@@ -418,6 +420,7 @@ export function AiGenerateModal({
     <div
       ref={backdropRef}
       className="modal-backdrop"
+      data-draw-overlay="true"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !running) requestClose();
       }}
@@ -550,6 +553,13 @@ export function AiGenerateModal({
                 disabled={!canEditModels}
                 onDraftChange={handleModelDraftChange}
                 confirmNudgeNonce={confirmNudgeNonce}
+                runtimeBinding={configChannel?.binding_mode === "registry_ref" ? {
+                  valid: configChannel.readiness === "ready",
+                  reason: configChannel.reason,
+                  provider_id: configChannel.provider_id,
+                  // 改图通道报告的是改图模型，与主模型不是一回事
+                  model_id: activeConfigSlot === "draw_edit" ? undefined : configChannel.model,
+                } : null}
                 onChanged={() => {
                   void loadStatus();
                 }}

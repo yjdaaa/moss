@@ -4111,6 +4111,20 @@ test("本机声音克隆：顶部语音合成显示当前受管引擎并按就�
   assert.equal(builtinSectionSourceView("asr", status({ settings: { managed_gpt_sovits: "gpt_sovits" }, managed_clone_engine: "gpt_sovits" })).source !== "managed_index", true, "只影响语音合成");
 });
 
+test("Qwen3-TTS 1.7B 克隆模型算本机声音克隆：不当普通本地模型选，也不做默认切换目标", () => {
+  const models = [
+    { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen 克隆", installed: true },
+    { id: "kokoro", kind: "tts", label: "Kokoro", installed: true },
+  ];
+  const view = (settings, list = models) => builtinSectionSourceView("tts", { local: { settings, models: list } });
+  const cloning = view({ tts: true, tts_model: "qwen3_tts_1_7b_clone" });
+  assert.equal(cloning.localKind, "clone");
+  assert.equal(cloning.installedLocalModel.id, "kokoro", "普通本地行的默认目标只从普通模型里选");
+  assert.equal(view({ tts: true, tts_model: "kokoro" }).localKind, "model");
+  assert.equal(view({ tts: false, tts_model: "kokoro" }).localKind, "");
+  assert.equal(view({ tts: false, tts_model: "kokoro" }, models.slice(0, 1)).installedLocalModel, null, "只装了克隆模型时没有普通模型可用");
+});
+
 test("本机声音克隆：GPT-SoVITS 版本信息与下载说明", () => {
   const hardware = {
     gpt_sovits_variants: [

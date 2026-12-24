@@ -16,6 +16,8 @@ const PNG_8 =
 const RING_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="30mm" viewBox="0 0 30 30"><path fill="#000000" fill-rule="evenodd" d="M5 5 L25 5 L25 25 L5 25 Z M10 10 L20 10 L20 20 L10 20 Z"/></svg>';
 
+const FAKE_KEY = "sk-or-" + "fakekey-router-0123456789-1234";
+
 const EMPTY_SCENE = JSON.stringify({
   version: 1,
   elements: [],
@@ -30,7 +32,7 @@ try {
     id: "p_router", name: "OpenRouter", vendor_id: "openrouter", protocol: "openrouter", base_url: "https://openrouter.ai/api/v1",
     enabled: true, has_key: true, key_hint: "sk-or••••1234", key_requirement: "required", key_revision: 1,
     binding_scope: { protocol: "openrouter", canonical_origin: "https://openrouter.ai:443", approved_service_path_prefix: "/api/v1" },
-    models: [{ id: "vendor/img", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null, provenance: "upstream_metadata" }],
+    models: ["vendor/img", "vendor/img-2"].map((id) => ({ id, detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null, provenance: "upstream_metadata" })),
   };
   const unbound = { binding_mode: "unbound", readiness: "unconfigured" };
   let binding = { mode: "unbound" };
@@ -40,6 +42,8 @@ try {
   const unexpectedDrawWrites = [];
   const generateRequests = [];
   const localOps = [];
+  const cancelRequests = [];
+  let generateGate = null;
   let drawStateGetHits = 0;
 
   const pageErrors = [];
@@ -90,12 +94,15 @@ try {
       slotWrites.push(body());
       binding = body().binding;
       revision += 1;
-      return json({ success: true, result: { registry_revision: revision, data: { slot: "draw_image", binding } } });
+      return json({ success: true, result: { registry_revision: revision, data: binding } });
     }
+    if (url.pathname === "/api/ai/providers/p_router/key/reveal") return json({ success: true, result: { api_key: FAKE_KEY } });
     if (url.pathname.startsWith("/api/ai/") && req.method() !== "GET") providerWrites.push(url.pathname);
+    if (url.pathname === "/api/draw/ai-cancel") cancelRequests.push(body());
     if (url.pathname === "/api/draw/ai-generate") {
       const request = body();
       generateRequests.push(request);
+      await generateGate;
       if (request.preset === "cut_silhouette") {
         return json({ success: true, result: { preset: "cut_silhouette", layer: "cut", size: { width_mm: 30, height_mm: 30 }, output: { kind: "svg", svg: RING_SVG }, stats: { island_count: 1, removed_island_count: 0, dropout_count: 1 }, model: "vendor/img", warnings: ["沿剪影切割时会掉出 1 块内部（如字母 O 的中间），需要保留的话请改用雕刻"] } });
       }
@@ -146,6 +153,14 @@ try {
     }
     throw new Error(`等待画布状态超时：${label}\n${JSON.stringify(scene).slice(0, 800)}`);
   };
+  /** 不刷新页面切路由：画板常驻隐藏，弹窗挂在 body 上。 */
+  const goto = async (path) => {
+    await page.evaluate((to) => {
+      history.pushState({}, "", to);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, path);
+    await page.locator("#draw-keepalive").waitFor({ state: path === "/draw" ? "visible" : "hidden" });
+  };
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
   // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型；
@@ -157,6 +172,9 @@ try {
   assert.equal(await page.locator("#draw-ai-tab-settings, #draw-ai-tab-registry").count(), 0, "不再展示旧模型设置 / 账号与模型页签");
   assert.equal(await page.locator("#draw-ai-model-bar [data-channel-key]").filter({ hasText: "未设置" }).count(), 3);
 
+  assert.equal(await inlineCfg.getAttribute("data-source-screen"), "list", "先显示供应商列表");
+  const openRouterProvider = () => inlineCfg.locator('[data-open-source="p_router"]').click();
+  await openRouterProvider();
   // 1a) 点选模型仅写入待确认草稿（0 次 PUT），按 Esc 仅取消草稿而不关闭外层 AI 生图弹窗
   await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
@@ -181,7 +199,8 @@ try {
   assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "false");
   assert.equal(slotWrites.length, 0);
 
-  // 1b) 再次点选模型形成待确认草稿 → 填好描述点「生成」必须立即拦截（0 生图请求）并提示先确认 + 脉冲提醒确认条
+  // 1b) 切换生图/改图后回到供应商列表，重新进入再次点选模型形成待确认草稿 → 填好描述点「生成」必须立即拦截（0 生图请求）并提示先确认 + 脉冲提醒确认条
+  await openRouterProvider();
   await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   await page.locator("#draw-ai-preset-line_art").click();
@@ -204,7 +223,7 @@ try {
   assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "true", "取消放弃后待确认草稿必须完整保留");
   assert.equal(slotWrites.length, 0);
 
-  // 1d) 点击「使用这个模型」仅发 1 次 PUT 请求，成功后外层模型区自动收起且拦截提示自动清除
+  // 1d) 点击「使用这个模型」仅发 1 次 PUT 请求，成功后停在当前供应商、模型列表不收起，且拦截提示自动清除
   assert.equal((await inlineCfg.locator('[data-confirm-model-btn="true"]').innerText()).trim(), "使用这个模型", "按钮文字与拦截提示一致");
   await inlineCfg.locator('[data-confirm-model-btn="true"]').click();
   await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
@@ -215,16 +234,77 @@ try {
       expected_binding_scope: provider.binding_scope, extras: {},
     },
   }]);
-  assert.equal(await inlineCfg.getAttribute("data-picker-collapsed"), "true", "无警告时确认保存后应自动收起模型列表");
+  assert.equal(await inlineCfg.locator('[data-model-id="vendor/img"][data-model-state="active"]').isVisible(), true, "确认后模型列表不收起");
   assert.match((await page.locator("#draw-ai-channel-draw_image").textContent()) || "", /OpenRouter · vendor\/img/);
   assert.equal(await page.locator("#draw-ai-channel-draw_edit").getAttribute("data-channel-ready"), "true");
   assert.equal(await page.locator("#draw-ai-channel-draw_text").getAttribute("data-channel-ready"), "false");
+  // 1e) 画板常驻、弹窗挂在 body 上：切到别的页面后完整密钥必须清掉，弹窗里填的描述不能丢
+  await inlineCfg.locator("[data-key-reveal-btn]").click();
+  await inlineCfg.locator('[data-key-value="plain"]').waitFor({ state: "visible" });
+  await goto("/");
+  assert.equal(await page.evaluate((key) => document.documentElement.outerHTML.includes(key), FAKE_KEY), false, "离开画板后完整密钥不能留在页面上");
+  await goto("/draw");
+  assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "一只猫", "清密钥不能丢掉弹窗里的其他填写");
+  assert.equal(await inlineCfg.locator("[data-key-value]").getAttribute("data-key-value"), "masked");
+
+  // 1f) 切到别的页面后弹窗看不见、不挡点击、不抢焦点、不吃快捷键也不锁滚动；待确认草稿、描述和预设回来都还在
+  const modelPick = inlineCfg.locator('[data-model-id="vendor/img-2"] .ai-inline-model-pick');
+  await modelPick.click();
+  await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  await page.locator("#draw-ai-preset-cut_silhouette").click();
+  await goto("/");
+  assert.equal(await page.locator("#draw-ai-modal").isVisible(), false, "别的页面上不能看见 AI 生图弹窗");
+  const { width, height } = page.viewportSize();
+  assert.equal(
+    await page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest(".modal-backdrop")), [width / 2, height / 2]),
+    false,
+    "不能挡住别的页面的点击",
+  );
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest(".modal-backdrop"))), false, "不能占着焦点");
+  const writesBefore = slotWrites.length;
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest(".modal-backdrop"))), false, "Tab 不能跳进看不见的弹窗");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+Enter");
+  assert.equal(await page.evaluate(() => {
+    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    return event.defaultPrevented;
+  }), false, "看不见的弹窗不能拦 Tab");
+  assert.equal(await page.evaluate(() => {
+    const scrollable = [...document.querySelectorAll("*")].find((el) => (
+      /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 40 && el.getClientRects().length > 0
+    ));
+    scrollable.scrollTop = 40;
+    return scrollable.scrollTop;
+  }) > 0, true, "不能锁住别的页面滚动");
+  await goto("/draw");
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  assert.match(await inlineCfg.locator("[data-anchor-bar]").innerText(), /vendor\/img-2/, "待确认草稿要还在");
+  assert.equal(slotWrites.length, writesBefore);
+  assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "一只猫");
+  assert.equal(await page.locator("#draw-ai-preset-cut_silhouette").evaluate((el) => el.classList.contains("is-active") || el.getAttribute("aria-pressed") === "true" || el.getAttribute("aria-checked") === "true"), true, "预设要还在");
+  await page.locator("#draw-ai-preset-line_art").click();
+  await inlineCfg.locator('[data-cancel-model-btn="true"]').click();
+
   await page.locator("#draw-ai-config-collapse").click();
   await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
 
   // 2. 确认后点「生成」正常请求生图 + 阈值滑块只走本地重调
+  let finishGenerate;
+  generateGate = new Promise((resolve) => { finishGenerate = resolve; });
   await page.locator("#draw-ai-generate").click();
+  // 生成途中离开画板：不取消、不重发，回来结果在
+  await page.locator("#draw-ai-message", { hasText: "正在生成" }).waitFor({ state: "visible" });
+  await goto("/");
+  finishGenerate();
+  generateGate = null;
+  await page.locator(".draw-ai-result").first().waitFor({ state: "attached" });
+  assert.equal(await page.locator(".draw-ai-result").first().isVisible(), false, "结果不能弹到别的页面上");
+  await goto("/draw");
   await page.locator(".draw-ai-result").first().waitFor({ state: "visible" });
+  assert.deepEqual(cancelRequests, [], "切页不能取消生成");
   assert.equal(generateRequests.length, 1);
   assert.deepEqual(
     { preset: generateRequests[0].preset, prompt: generateRequests[0].prompt, long: generateRequests[0].target_long_side_mm },
@@ -286,6 +366,31 @@ try {
   // 5. 原地替换密钥拦截跨厂商前缀（0 写入）+ 主动解除绑定后不再发送生成请求
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-channel-draw_image").click();
+  await openRouterProvider();
+  // 5a) 添加供应商：厂商全部展开、只滚动弹窗；内层再限高滚动会把最后一行厂商截掉，看着像被下面的预设盖住
+  await inlineCfg.locator('[data-source-back="true"]').click();
+  await inlineCfg.locator('[data-add-provider-btn="true"]').click();
+  const vendorPicker = inlineCfg.locator(".ai-inline-vendor-picker");
+  await vendorPicker.waitFor({ state: "visible" });
+  const viewport = page.viewportSize();
+  for (const size of [viewport, { width: 620, height: 720 }]) {
+    await page.setViewportSize(size);
+    const layout = await vendorPicker.evaluate((el) => ({
+      hidden: el.scrollHeight - el.clientHeight,
+      sideways: document.querySelector(".draw-ai-modal").scrollWidth - document.querySelector(".draw-ai-modal").clientWidth,
+      gap: document.querySelector(".draw-ai-presets").getBoundingClientRect().top - el.lastElementChild.getBoundingClientRect().bottom,
+    }));
+    assert.ok(layout.hidden <= 1, `${size.width}px 宽：厂商列表有 ${layout.hidden}px 被截掉`);
+    assert.ok(layout.gap > 0, `${size.width}px 宽：工艺预设压住厂商列表 ${-layout.gap}px`);
+    assert.ok(layout.sideways <= 1, `${size.width}px 宽：弹窗不能横向滚动`);
+    if (process.env.MOSS_SHOT_DIR) {
+      await page.locator("#draw-ai-preset-line_art").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.MOSS_SHOT_DIR}/draw-ai-add-${size.width}.png` });
+    }
+  }
+  await page.setViewportSize(viewport);
+  await inlineCfg.locator('[data-source-back="true"]').click();
+  await openRouterProvider();
   await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"]').waitFor({ state: "visible" });
   assert.match((await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"]').textContent()) || "", /sk-or••••1234/);
   await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"] button', { hasText: "替换密钥" }).click();

@@ -61,12 +61,12 @@ import {
   useKeyManagerDrawerState,
 } from "../../aiRegistryStore.js";
 import {
-  InlineKeyReplaceRow,
   ModelCapabilityEditor,
   VendorConnectFlow,
-  VendorMark,
   findBrokenSlotsForModel,
 } from "./InlineSlotConfigurator.jsx";
+import { InlineKeyReplaceRow } from "./InlineKeyReplaceRow.jsx";
+import { VendorMark } from "./VendorMark.jsx";
 import { ModelMakerGroups } from "./ModelMakerGroups.jsx";
 
 function collectProviderActiveModelIds(snapshot, providerId) {

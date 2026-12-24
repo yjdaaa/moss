@@ -295,9 +295,16 @@ export async function refreshAiRegistry({
   const seq = ++refreshRequestSeq;
   const task = (async () => {
     try {
-      const res = await fetchAiProviders();
+      let res = await fetchAiProviders();
       if (seq < latestAppliedRefreshSeq) {
         return registryState.snapshot;
+      }
+      // 版本比页面上的还低：要么这份响应乱序晚到，要么数据库重建过。再问一次，此刻的回答就是现状
+      if (res?.data?.success && res.data.result?.registry_revision < registryState.snapshot?.registry_revision) {
+        res = await fetchAiProviders();
+        if (seq < latestAppliedRefreshSeq) {
+          return registryState.snapshot;
+        }
       }
       if (!res?.ok || !res?.data?.success) {
         latestAppliedRefreshSeq = seq;
@@ -538,7 +545,7 @@ function unwrapMutationPayload(res) {
   return res;
 }
 
-function patchSnapshotWithMutation(prevSnap, payload) {
+function patchSnapshotWithMutation(prevSnap, payload, slot) {
   if (!payload || typeof payload !== "object") return prevSnap;
   const base = prevSnap && typeof prevSnap === "object"
     ? {
@@ -574,7 +581,10 @@ function patchSnapshotWithMutation(prevSnap, payload) {
     else base.providers.push(view);
   };
 
-  if (payload.provider && typeof payload.provider === "object" && payload.provider.id) {
+  // 槽位保存接口的 data 就是绑定本身，不带槽位名，由调用方给出
+  if (slot) {
+    base.slots[slot] = payload.data;
+  } else if (payload.provider && typeof payload.provider === "object" && payload.provider.id) {
     upsertProviderView(payload.provider);
   } else if (payload.data && typeof payload.data === "object") {
     const d = payload.data;
@@ -582,8 +592,6 @@ function patchSnapshotWithMutation(prevSnap, payload) {
       upsertProviderView(d);
     } else if (typeof d.deleted_provider_id === "string" && d.deleted_provider_id) {
       base.providers = base.providers.filter((p) => p && p.id !== d.deleted_provider_id);
-    } else if (typeof d.slot === "string" && d.slot && d.binding && typeof d.binding === "object") {
-      base.slots[d.slot] = d.binding;
     }
   }
 
@@ -593,17 +601,26 @@ function patchSnapshotWithMutation(prevSnap, payload) {
 /**
  * 接收任意写入接口（新增/编辑/删除服务商、换密钥、改能力、刷新模型、绑定槽位、清理旧密钥）的返回结果，
  * 立即增量更新共享快照与 `voiceSync` 提示并通知全部已挂载页面，随后按需静默核对全量快照。
+ * 绑定槽位的结果要传 `slot`。返回值是核对后的快照，核对失败为 null，不代表写入失败。
  */
-export function applyAiRegistryMutationResult(res, { sync = true } = {}) {
+export function applyAiRegistryMutationResult(res, { sync = true, slot = "" } = {}) {
   const payload = unwrapMutationPayload(res);
   if (!payload) return Promise.resolve(registryState.snapshot);
 
-  const nextSnapshot = patchSnapshotWithMutation(registryState.snapshot, payload);
+  // 两次写入的回执乱序到达时，旧回执不能盖掉新快照，直接向后端核对
+  if (payload.registry_revision < registryState.snapshot?.registry_revision) {
+    return refreshAiRegistry({ silent: true, force: true, includeCatalog: false });
+  }
+  // 写入前发出的读取全部作废，不能把刚保存的内容退回去
+  latestAppliedRefreshSeq = ++refreshRequestSeq;
+
+  const nextSnapshot = patchSnapshotWithMutation(registryState.snapshot, payload, slot);
   const nextVoiceSync = payload.voice_sync ?? nextSnapshot?.voice_sync ?? registryState.voiceSync;
   const isPending = nextVoiceSync?.applied_mode === "pending";
 
   setRegistryState({
     snapshot: nextSnapshot,
+    loading: false,
     error: "",
     voiceSync: nextVoiceSync || null,
     voiceSyncTimedOut: false,
@@ -620,7 +637,7 @@ export function applyAiRegistryMutationResult(res, { sync = true } = {}) {
   });
 
   if (sync) {
-    return refreshAiRegistry({ silent: true, includeCatalog: false });
+    return refreshAiRegistry({ silent: true, force: true, includeCatalog: false });
   }
   return Promise.resolve(nextSnapshot);
 }

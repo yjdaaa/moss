@@ -856,6 +856,11 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 10px;
 }
+/* 弹窗自己会滚动，厂商列表不再套一层限高滚动，否则最后一行会被截掉半截 */
+.draw-ai-modal .ai-inline-vendor-picker {
+  max-height: none;
+  overflow: visible;
+}
 .draw-ai-presets {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));

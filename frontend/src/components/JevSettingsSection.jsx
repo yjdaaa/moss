@@ -3,6 +3,7 @@ import { Link2 } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
 import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
+import { FEEDBACK_IDLE_TEXT } from "./voice-builtin/shared.js";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 
@@ -112,6 +113,8 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
           slotId="laser_feedback"
           compact
           disabled={!canEditModels || busy}
+          idleReason={status?.enabled ? "" : FEEDBACK_IDLE_TEXT}
+          runtimeBinding={status?.enabled ? { valid: status.configured, reason: status.reason, model_id: status.configured && status.model } : null}
           onDraftChange={handleSlotDraftChange}
           onChanged={() => {
             void refreshStatus();

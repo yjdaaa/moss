@@ -393,10 +393,10 @@ v11（NV19-04）：外部内容 FTS5 虚表 `context_memories_fts(content)`，`t
 | 列 | 类型 | 说明 |
 |---|---|---|
 | name | TEXT PK | 密钥名称：`jev_api_key`、`draw_ai_api_key`（仅迁移与清理）；统一模型供应商账本 `ai.provider.<id>.api_key` 与 `ai.provider.<id>.binding_scope`（必须成对写入，任一孤儿键都会判为账本损坏并阻断外发）；`camera.mjpeg.basic.v1`（局域网 MJPEG 摄像头 HTTPS Basic Auth JSON 凭据，绑定 `endpoint_sha256` 与配置 `revision`，绝不由接口返回）；`voice.device_token_secret`（内置语音服务签发设备 token 的密钥，首次启动内置服务时随机生成，任何接口都不返回）；仅用于迁移和清理的旧语音键 `voice.llm.main` / `voice.asr.main` / `voice.tts.main`（`moss_voice::settings::builtin_secret_name`）、多供应商档案 `voice.{llm,asr,tts,vision,jev}.profile.<id>`、合成密钥来源 `voice.tts.key_origin` / `voice.tts.key_origin.<id>`、`voice.vision.main`。其他服务包括 `voice.colab.main`、信息插件 `voice.plugin.{weather,search,metaso,exa,keenable,rag}`、声纹标定 `voice.speaker.calibration`；家居 `voice.homeassistant.token`（及 `token_revision`）与同意凭据 `voice.homeassistant.voice_read_consent` / `voice_control_consent`；第三方 MCP 凭据见 §8.1 |
-| value | TEXT | 按用户确认的桌面自用方案保存 API Key 原文；模型账本只报告密钥状态，不返回明文或掩码。例外：`voice.homeassistant.token` 只存按当前系统用户加密的信封（Windows `dpapi-user-v1:`、macOS `keychain-user-v1:`，`laser-runtime::home_secret`），读到旧版明文即报错要求安全迁移，其他平台不支持保存 |
+| value | TEXT | 按用户确认的桌面自用方案保存 API Key 原文；模型账本快照只报告密钥状态与脱敏头尾，不返回明文。例外：`voice.homeassistant.token` 只存按当前系统用户加密的信封（Windows `dpapi-user-v1:`、macOS `keychain-user-v1:`，`laser-runtime::home_secret`），读到旧版明文即报错要求安全迁移，其他平台不支持保存 |
 | updated_at | REAL | Unix 秒时间 |
 
-该表只保存应用密钥，不保存普通界面设置。所有密钥统一实行「只进不出」，不提供明文回读接口（旧 `POST /api/jev/reveal` 已于 2026-12-20 下线）；如需换密请直接重新输入并保存。
+该表只保存应用密钥，不保存普通界面设置。模型供应商密钥可由桌面主窗口经 `POST /api/ai/providers/{id}/key/reveal` 查看（2026-12-24 用户确认，见 [`safety.md`](safety.md) §4.14）；其他密钥仍「只进不出」，换密请直接重新输入并保存。
 
 ### 3.22 `ai_registry_meta` / `ai_providers` / `ai_slots`（schema v28）
 

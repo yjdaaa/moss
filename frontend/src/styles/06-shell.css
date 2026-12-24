@@ -42,6 +42,10 @@
   min-height: 0;
   overflow: hidden;
 }
+/* 画板切页只隐藏不卸载；它挂在 body 上的弹窗（含 Excalidraw 自带的）不在容器里，要跟着一起隐藏 */
+body:has(#draw-keepalive[aria-hidden="true"]) :is([data-draw-overlay], .excalidraw-modal-container) {
+  display: none !important;
+}
 #draw-keepalive.main-content-viewport:not([aria-hidden="true"]) {
   flex: 1 1 0;
   min-height: 0;

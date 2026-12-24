@@ -1387,13 +1387,32 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(empty, /未绑定/);
     assert.match(empty, /aria-expanded="true"/);
     const active = renderBinding({ binding_mode: "registry_ref", valid: true, provider_name: "主账号", model_id: "deepseek-chat", fallback: { model_id: "backup" } });
-    assert.match(active, /主账号 · deepseek-chat · 备用 backup/);
+    assert.match(active, /主账号 · deepseek-chat/);
     assert.match(active, /aria-expanded="false"/);
+    // 备用模型名称显示在来源列表里正在绑定的那一行
+    const registryStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+    const seed = (registry_revision, data, slot) => registryStore.applyAiRegistryMutationResult({ registry_revision, data }, { sync: false, slot });
+    try {
+      await seed(1, {
+        id: "p_main", name: "主账号", protocol: "openai_compat", enabled: true, base_url: "https://main.example/v1",
+        key_requirement: "required", has_key: true, key_hint: null,
+        models: ["deepseek-chat", "backup"].map((id) => ({ id, detected_capabilities: ["chat"], capability_overrides: null })),
+      });
+      await seed(2, {
+        mode: "registry_ref", provider_id: "p_main", model_id: "deepseek-chat", extras: {},
+        fallback: { provider_id: "p_main", model_id: "backup" },
+      }, "voice_llm");
+      const row = renderBinding({ binding_mode: "registry_ref", valid: true, provider_name: "主账号", model_id: "deepseek-chat" })
+        .match(/data-source-row="p_main".*?<\/li>|data-source-row="p_main".*/s)[0];
+      assert.match(row, /备用 backup/, "来源列表要写出备用模型");
+    } finally {
+      registryStore.resetAiRegistryStoreForTests();
+    }
     const broken = renderBinding({ binding_mode: "corrupted", reason: "绑定损坏" });
     assert.match(broken, /绑定损坏/);
     for (const html of [empty, active, broken]) {
       assert.match(html, /data-slot-configurator="voice_llm"/, "大模型卡片原地嵌入 InlineSlotConfigurator");
-      assert.match(html, /voice-key-manager-open-llm/, "保留管理全部密钥抽屉入口");
+      assert.match(html, /管理全部密钥/, "保留管理全部密钥抽屉入口");
       assert.doesNotMatch(html, /voice-registry-goto-llm|去账本|账本|type="password"|测试并使用|新增供应商/);
     }
 

@@ -2,15 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Cpu, Download, KeyRound, Sparkles, Zap } from "lucide-react";
 import {
   aiProtocolInfo,
+  aiProviderErrorMessage,
+  bindingScopeStale,
   createAiProvider,
   isProviderAllowedForSlot,
   partitionSlotModels,
   refreshAiProviderModels,
+  selectProviderById,
   setAiSlotBinding,
 } from "../../aiProviders.js";
-import { openKeyManagerDrawer, useAiRegistry } from "../../aiRegistryStore.js";
+import { getAiRegistryState, openKeyManagerDrawer, useAiRegistry } from "../../aiRegistryStore.js";
+import { boundSlotState, providerNeedsKey, selectedSourceLabel } from "../../slotSourceState.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
+  COLAB_TTS_LOCKED_TEXT,
   SCHEME_NEED_DOWNLOAD_TEXT,
   VOICE_SCHEME_CARDS,
   comboMissingModels,
@@ -24,8 +29,9 @@ import {
   voiceErrorText,
   writeSchemeLatency,
 } from "../../voiceState.js";
-import { focusBuiltinModelTab } from "./BuiltinModelGroup.jsx";
-import { restartEffect } from "./shared.js";
+import { focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
+import { restartEffect, voiceIdleReason } from "./shared.js";
+import { applyBuiltinSources } from "./sourceSwitch.js";
 
 const QUICK_HYBRID_PRESETS = [
   {
@@ -67,21 +73,27 @@ function resolveLocalModelId(preferredId, kind, models) {
   return fallback?.id || preferredId;
 }
 
-function findReadyProviderAndModel(slotId, providers, catalog, { localGatewayOnly = false, preferProtocol = "" } = {}) {
-  if (!Array.isArray(providers)) return null;
-  const candidates = providers.filter((p) => {
-    if (!p || !p.enabled) return false;
-    if (!isProviderAllowedForSlot(slotId, p, catalog)) return false;
-    if (!p.has_key && p.key_requirement !== "optional") return false;
-    if (localGatewayOnly && p.protocol !== "local_gateway") return false;
-    if (!localGatewayOnly && preferProtocol && p.protocol !== preferProtocol) return false;
-    return true;
-  });
-  for (const prov of candidates) {
-    const part = partitionSlotModels(slotId, prov);
-    if (part.matched.length > 0) {
-      return { provider: prov, modelId: part.matched[0].id };
-    }
+const isLocalGateway = (provider) => provider.protocol === "local_gateway";
+const isEdge = (provider) => provider.protocol === "edge_tts";
+/** 方案里某一路要走云端时，哪些供应商算数；本地那几路不在里面。 */
+function cloudRequirements(preset) {
+  return [
+    preset.llmMode === "local_gateway"
+      ? { section: "llm", label: "大模型", missing: "本机网关大模型（如 Ollama）", accepts: isLocalGateway }
+      : { section: "llm", label: "大模型", missing: "云端大模型密钥", accepts: (p) => !isLocalGateway(p) },
+    preset.ttsMode === "edge" ? { section: "tts", label: "语音合成", missing: "", accepts: isEdge } : null,
+    preset.ttsMode === "cloud" ? { section: "tts", label: "语音合成", missing: "云端语音合成密钥", accepts: (p) => !isEdge(p) } : null,
+    preset.asrMode === "cloud" ? { section: "asr", label: "语音识别", missing: "云端语音识别密钥", accepts: () => true } : null,
+  ].filter(Boolean);
+}
+
+/** 已填好密钥、有匹配模型的第一家。 */
+function findReadyProviderAndModel(slotId, providers, catalog, accepts) {
+  for (const provider of providers) {
+    if (!provider.enabled || providerNeedsKey(provider) || !accepts(provider)) continue;
+    if (!isProviderAllowedForSlot(slotId, provider, catalog)) continue;
+    const [model] = partitionSlotModels(slotId, provider).matched;
+    if (model) return { provider, modelId: model.id };
   }
   return null;
 }
@@ -93,7 +105,7 @@ function findReadyProviderAndModel(slotId, providers, catalog, { localGatewayOnl
  */
 export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
   const { status, busy, refresh, setStatus, setBusy } = builtin;
-  const { snapshot, catalog, applyMutationResult } = useAiRegistry({ autoLoad: true });
+  const { snapshot, catalog, refresh: refreshRegistry, applyMutationResult } = useAiRegistry({ autoLoad: true });
   const models = useMemo(() => (Array.isArray(status?.local?.models) ? status.local.models : []), [status?.local?.models]);
   const localSettings = status?.local?.settings || {};
   const bindings = status?.registry_bindings || {};
@@ -154,7 +166,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
 
   // 监听 4 套本地组合后台下载完成或失败，自动套用目标方案
   useEffect(() => {
-    if (!activeBatch || startingId) return;
+    if (!activeBatch || startingId || busy) return;
     const scheme = VOICE_SCHEME_CARDS.find((item) => item.id === activeBatch.id);
     if (!scheme) {
       setActiveBatch(null);
@@ -187,11 +199,11 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       void applySchemeNow(scheme);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, activeBatch, startingId]);
+  }, [status, activeBatch, startingId, busy]);
 
   // 监听 3 条快捷方案本地下载完成，自动收尾套用
   useEffect(() => {
-    if (!quickBatch || quickBusyId) return;
+    if (!quickBatch || quickBusyId || busy) return;
     const list = Array.isArray(status?.local?.models) ? status.local.models : [];
     if (list.length === 0) return;
     const failed = list.find(
@@ -213,10 +225,10 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
     if (!stillMissing) {
       const doneBatch = quickBatch;
       setQuickBatch(null);
-      void commitQuickPreset(doneBatch.preset, doneBatch.skipCloudCheck);
+      void commitQuickPreset(doneBatch.preset, doneBatch.localOnly);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, quickBatch, quickBusyId]);
+  }, [status, quickBatch, quickBusyId, busy]);
 
   const handleUse = async (scheme) => {
     setErrors((prev) => {
@@ -360,54 +372,24 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       }
     }
 
-    // 检查是否缺云端或本机网关配置（仅当快照就绪时精确判断）
-    const missingSlots = [];
-    if (preset.llmMode === "local_gateway") {
-      const boundLocalGw = llmReady && bindings.voice_llm?.protocol === "local_gateway";
-      const availLocalGw = findReadyProviderAndModel("voice_llm", providers, catalog, { localGatewayOnly: true });
-      if (!boundLocalGw && !availLocalGw) {
-        missingSlots.push({ section: "llm", mode: "local_gateway", label: "本机网关大模型（如 Ollama）" });
-      }
-    } else if (preset.llmMode === "cloud") {
-      const boundCloud = llmReady && bindings.voice_llm?.protocol !== "local_gateway";
-      const availCloud = findReadyProviderAndModel("voice_llm", providers, catalog, { localGatewayOnly: false });
-      if (!boundCloud && !availCloud) {
-        missingSlots.push({ section: "llm", mode: "cloud", label: "云端大模型密钥" });
-      }
-    }
-    if (preset.asrMode === "cloud") {
-      const availAsr = asrCloudReady || Boolean(findReadyProviderAndModel("voice_asr", providers, catalog));
-      if (!availAsr) {
-        missingSlots.push({ section: "asr", mode: "cloud", label: "云端语音识别密钥" });
-      }
-    }
-    if (preset.ttsMode === "cloud") {
-      const availTts =
-        (ttsCloudReady && bindings.voice_tts?.protocol !== "edge_tts") ||
-        Boolean(
-          providers.some(
-            (p) =>
-              p?.enabled &&
-              p.protocol !== "edge_tts" &&
-              (p.has_key || p.key_requirement === "optional") &&
-              isProviderAllowedForSlot("voice_tts", p, catalog) &&
-              partitionSlotModels("voice_tts", p).matched.length > 0,
-          ),
-        );
-      if (!availTts) {
-        missingSlots.push({ section: "tts", mode: "cloud", label: "云端语音合成密钥" });
-      }
-    }
+    // 免密 Edge 会自动接入，不算缺
+    const missingSlots = cloudRequirements(preset).filter(({ section, missing, accepts }) => {
+      if (!missing) return false;
+      const slotId = `voice_${section}`;
+      const boundProvider = voiceBindingReady(bindings[slotId]) && selectProviderById(providers, bindings[slotId].provider_id);
+      return !(boundProvider && accepts(boundProvider)) && !findReadyProviderAndModel(slotId, providers, catalog, accepts);
+    });
 
     return { resolvedLocal, localIds, missingLocal, missingBytes, active, missingSlots };
   };
 
-  const commitQuickPreset = async (preset, skipCloudCheck = false) => {
+  const commitQuickPreset = async (preset, localOnly = false) => {
+    if (applyingGuardRef.current) return;
     const info = evaluateQuickPreset(preset);
     setQuickGuide(null);
     setQuickFeedback(null);
 
-    if (!skipCloudCheck && info.missingSlots.length > 0) {
+    if (!localOnly && info.missingSlots.length > 0) {
       setQuickGuide({
         preset,
         missingSlots: info.missingSlots,
@@ -417,7 +399,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
     }
 
     if (info.missingLocal.length > 0 && downloadModel) {
-      setQuickBatch({ id: preset.id, preset, modelIds: info.localIds, skipCloudCheck });
+      setQuickBatch({ id: preset.id, preset, modelIds: info.localIds, localOnly });
       setQuickBusyId(preset.id);
       try {
         const toStart = info.missingLocal.filter((m) => !m.downloading);
@@ -438,134 +420,127 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       return;
     }
 
+    applyingGuardRef.current = true;
     setQuickBusyId(preset.id);
     setBusy(`local-save-quick-${preset.id}`);
     try {
-      let currentRev = Number.isSafeInteger(snapshot?.registry_revision) ? snapshot.registry_revision : 0;
-
-      // 如有需要，先在统一注册表里绑定就绪的本机网关 / 云端 / 免密 Edge
-      const tryBindSlot = async (slotId, target) => {
-        if (!target?.provider || !target.modelId) return;
-        const bindRes = await setAiSlotBinding(
-          slotId,
-          {
-            mode: "registry_ref",
-            provider_id: target.provider.id,
-            model_id: target.modelId,
-            expected_binding_scope: target.provider.binding_scope,
-            extras: {},
-          },
-          currentRev,
-        );
-        if (bindRes?.ok && bindRes.data?.success) {
-          await applyMutationResult(bindRes, { sync: false });
-          if (Number.isSafeInteger(bindRes.data?.result?.registry_revision)) {
-            currentRev = bindRes.data.result.registry_revision;
-          } else {
-            currentRev += 1;
-          }
-        }
-      };
-
-      if (!skipCloudCheck && snapshot) {
-        if (preset.llmMode === "local_gateway" && bindings.voice_llm?.protocol !== "local_gateway") {
-          const target = findReadyProviderAndModel("voice_llm", providers, catalog, { localGatewayOnly: true });
-          await tryBindSlot("voice_llm", target);
-        } else if (preset.llmMode === "cloud" && (!voiceBindingReady(bindings.voice_llm) || bindings.voice_llm?.protocol === "local_gateway")) {
-          const target = findReadyProviderAndModel("voice_llm", providers, catalog, { localGatewayOnly: false });
-          await tryBindSlot("voice_llm", target);
-        }
-
-        if (preset.ttsMode === "edge" && bindings.voice_tts?.protocol !== "edge_tts") {
-          let edgeProv = providers.find((p) => p?.protocol === "edge_tts" && p.enabled);
-          if (!edgeProv) {
-            const createRes = await createAiProvider({
-              name: "微软 Edge 在线朗读",
-              protocol: "edge_tts",
-              vendor_id: "edge_tts",
-              region_id: "default",
-              gateway_preset: null,
-              enabled: true,
-              base_url: aiProtocolInfo("edge_tts")?.defaultBaseUrl || "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
-              key_requirement: "optional",
-              api_key: null,
-              expected_registry_revision: currentRev,
-            });
-            if (createRes?.ok && createRes.data?.success) {
-              edgeProv = createRes.data.result?.data || null;
-              await applyMutationResult(createRes, { sync: false });
-              if (Number.isSafeInteger(createRes.data?.result?.registry_revision)) {
-                currentRev = createRes.data.result.registry_revision;
-              } else {
-                currentRev += 1;
-              }
-              if (edgeProv?.id) {
-                const refRes = await refreshAiProviderModels(edgeProv.id);
-                if (refRes?.ok && refRes.data?.success) {
-                  await applyMutationResult(refRes, { sync: false });
-                }
-              }
-            }
-          }
-          if (edgeProv?.binding_scope) {
-            await tryBindSlot("voice_tts", { provider: edgeProv, modelId: "edge-tts" });
-          }
-        } else if (preset.ttsMode === "cloud" && (!voiceBindingReady(bindings.voice_tts) || bindings.voice_tts?.protocol === "edge_tts")) {
-          const nonEdge = providers.find(
-            (p) =>
-              p?.enabled &&
-              p.protocol !== "edge_tts" &&
-              (p.has_key || p.key_requirement === "optional") &&
-              isProviderAllowedForSlot("voice_tts", p, catalog) &&
-              partitionSlotModels("voice_tts", p).matched.length > 0,
-          );
-          if (nonEdge) {
-            await tryBindSlot("voice_tts", {
-              provider: nonEdge,
-              modelId: partitionSlotModels("voice_tts", nonEdge).matched[0].id,
-            });
-          }
-        }
-
-        if (preset.asrMode === "cloud" && !voiceBindingReady(bindings.voice_asr)) {
-          const target = findReadyProviderAndModel("voice_asr", providers, catalog);
-          await tryBindSlot("voice_asr", target);
-        }
-      }
-
-      const patch = {};
-      if (info.resolvedLocal.vad) {
-        patch.vad = true;
-        patch.vad_model = info.resolvedLocal.vad;
-      }
-      if (preset.asrMode === "local" && info.resolvedLocal.asr) {
-        patch.asr = true;
-        patch.asr_model = info.resolvedLocal.asr;
-      } else if (preset.asrMode === "cloud") {
-        patch.asr = false;
-      }
-      if (preset.ttsMode === "local" && info.resolvedLocal.tts) {
-        patch.tts = true;
-        patch.tts_model = info.resolvedLocal.tts;
-      } else if (preset.ttsMode === "edge" || preset.ttsMode === "cloud") {
-        patch.tts = false;
-      }
-
-      const next = await voiceApi.localSave(patch);
-      if (next) {
-        setStatus(next);
-        onAppliedRef.current?.(next, patch);
-      }
-      setQuickFeedback({
-        ok: true,
-        text: `已套用「${preset.title}」 · ${restartEffect(next)}`,
-      });
+      setQuickFeedback(await runQuickPreset(preset, info.resolvedLocal, localOnly));
     } catch (err) {
       setQuickFeedback({ ok: false, text: `套用失败：${voiceErrorText(err)}` });
     } finally {
+      applyingGuardRef.current = false;
       setQuickBusyId("");
       setBusy("");
     }
+  };
+
+  /**
+   * 按顺序做完一套快捷方案，返回 `{ ok, text }`。每一步都用账本当前的版本写入；
+   * 哪一步没成就停在哪，最后才改运行来源。已经做好的会留着，再点一次从没做的接着来。
+   */
+  const runQuickPreset = async (preset, resolvedLocal, localOnly) => {
+    const changes = Object.entries(resolvedLocal).map(([section, id]) => ({ section, source: `local:${id}` }));
+    const steps = [];
+    let effect = "";
+    const write = async (res, slot) => {
+      if (!res.ok || !res.data?.success) return aiProviderErrorMessage(res);
+      await applyMutationResult(res, { sync: false, slot });
+      return "";
+    };
+    const ledger = () => getAiRegistryState().snapshot;
+
+    if (!localOnly) {
+      if (status.local?.colab?.active) return { ok: false, text: `没有套用「${preset.title}」：${COLAB_TTS_LOCKED_TEXT}` };
+      // 方案卡片上的数据可能已经旧了，先拿最新账本再决定要补哪几步
+      if (!await refreshRegistry({ silent: true, force: true })) {
+        return { ok: false, text: `没有套用「${preset.title}」：读不到最新的模型配置，什么都没改，请重试` };
+      }
+      const edge = ledger().providers.find(isEdge);
+      if (preset.ttsMode === "edge" && !edge) {
+        steps.push({
+          name: "接入微软 Edge 在线朗读",
+          run: async () => write(await createAiProvider({
+            name: "微软 Edge 在线朗读",
+            protocol: "edge_tts",
+            vendor_id: "edge_tts",
+            region_id: "default",
+            gateway_preset: null,
+            enabled: true,
+            base_url: aiProtocolInfo("edge_tts").defaultBaseUrl,
+            key_requirement: "optional",
+            api_key: null,
+            expected_registry_revision: ledger().registry_revision,
+          })),
+        });
+      }
+      if (preset.ttsMode === "edge" && !edge?.models.length) {
+        steps.push({
+          name: "载入 Edge 朗读模型",
+          run: async () => write(await refreshAiProviderModels(ledger().providers.find(isEdge).id)),
+        });
+      }
+      for (const { section, label, accepts } of cloudRequirements(preset)) {
+        const slotId = `voice_${section}`;
+        const change = { section, source: "cloud", target: null };
+        changes.push(change);
+        const targetOf = (binding) => ({ ...binding, registry_revision: ledger().registry_revision });
+        const bound = ledger().slots[slotId];
+        const boundProvider = selectProviderById(ledger().providers, bound?.provider_id);
+        if (boundProvider && accepts(boundProvider)) {
+          // 新地址只能由用户在那张卡片上确认，这里不顺带认下
+          if (bindingScopeStale(bound, boundProvider)) {
+            return { ok: false, text: `没有套用「${preset.title}」：「${boundProvider.name}」的地址改过，请先在「${label}」里点「使用这个模型」确认` };
+          }
+          if (boundSlotState({ slotId, binding: bound, provider: boundProvider, runtime: bindings[slotId] }).selected) {
+            change.target = targetOf(bound);
+            continue;
+          }
+        }
+        steps.push({
+          name: `设置${label}`,
+          run: async () => {
+            const found = findReadyProviderAndModel(slotId, ledger().providers, catalog, accepts);
+            if (!found) return "没有已启用、已填密钥的可用模型";
+            const binding = {
+              mode: "registry_ref",
+              provider_id: found.provider.id,
+              model_id: found.modelId,
+              expected_binding_scope: found.provider.binding_scope,
+              extras: {},
+            };
+            const problem = await write(await setAiSlotBinding(slotId, binding, ledger().registry_revision), slotId);
+            if (!problem) change.target = targetOf(binding);
+            return problem;
+          },
+        });
+      }
+    }
+    steps.push({
+      name: "切换运行来源",
+      run: async () => {
+        const result = await applyBuiltinSources(builtin, changes);
+        if (!result.ok) return result.text;
+        onAppliedRef.current?.(result.status, result.patch);
+        effect = result.text;
+        return "";
+      },
+    });
+
+    for (const [index, step] of steps.entries()) {
+      const problem = await step.run();
+      if (!problem) continue;
+      const names = (list) => list.map((item) => item.name).join("、");
+      return {
+        ok: false,
+        text: [
+          `没有套用「${preset.title}」：${step.name}没成功（${problem}）`,
+          index > 0 ? `已保存：${names(steps.slice(0, index))}` : "",
+          `没做：${names(steps.slice(index))}`,
+          "再点一次会从没做的接着来",
+        ].filter(Boolean).join("；"),
+      };
+    }
+    return { ok: true, text: `已套用「${preset.title}」${localOnly ? "的本机部分" : ""} · ${effect}` };
   };
 
   const localSchemeViews = VOICE_SCHEME_CARDS.map((scheme) =>
@@ -596,17 +571,15 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
           const Icon = preset.Icon;
           const isDownloading = quickBatch?.id === preset.id;
           const isBusy = quickBusyId === preset.id;
-          const btnLabel = info.active
-            ? "正在用"
-            : isDownloading
-              ? "下载中…"
-              : isBusy
-                ? "使用中…"
-                : info.missingSlots.length > 0
-                  ? "补配置并使用"
-                  : info.missingLocal.length > 0
-                    ? `下载 ${formatBytes(info.missingBytes)}`
-                    : "使用这套方案";
+          const btnLabel = isDownloading
+            ? "下载中…"
+            : isBusy
+              ? "使用中…"
+              : info.missingSlots.length > 0
+                ? "补配置并使用"
+                : info.missingLocal.length > 0
+                  ? `下载 ${formatBytes(info.missingBytes)}`
+                  : "使用这套方案";
           return (
             <div
               key={preset.id}
@@ -619,7 +592,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                   <b>{preset.title}</b>
                 </span>
                 {info.active ? (
-                  <span className="voice-inuse-pill">正在用</span>
+                  <span className="voice-inuse-pill">{selectedSourceLabel({ idle: Boolean(voiceIdleReason(status)) })}</span>
                 ) : (
                   <button
                     type="button"
@@ -645,7 +618,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       {quickGuide && (
         <div className="voice-hint voice-hint--warn voice-inline voice-scheme-guide" id="voice-scheme-quick-guide" role="status">
           <span>
-            「{quickGuide.preset.title}」还缺：{quickGuide.missingSlots.map((s) => s.label).join("、")}。
+            「{quickGuide.preset.title}」还缺：{quickGuide.missingSlots.map((s) => s.missing).join("、")}。
           </span>
           <span className="voice-actions">
             <button
@@ -655,7 +628,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
               onClick={() => {
                 const first = quickGuide.missingSlots[0];
                 setQuickGuide(null);
-                if (first) focusBuiltinModelTab(first.section, first.mode);
+                if (first) focusBuiltinModelGroup(first.section);
               }}
             >
               原地去配置

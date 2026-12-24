@@ -1,5 +1,5 @@
 // 原地模型与密钥配置器（Neon 曜石质感）：
-// 为语音中心、创作画板与偏好设置提供统一的原地选厂商、一行换密钥、能力真筛选、原地改能力与槽位专属配置能力。
+// 第一层是来源列表（选实际用哪一家），第二层自上而下是地址、密钥、模型；语音中心、创作画板与偏好设置共用。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OPEN_MENU_ATTR } from "../useMenuEscape.js";
 import {
@@ -9,30 +9,21 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
-  Cloud,
-  Cpu,
-  Globe,
   Info,
-  KeyRound,
   Layers,
-  MessageSquare,
-  Mic,
-  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
-  Sparkles,
   Volume2,
   Wifi,
   Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
+import { boundSlotState, providerNeedsKey, selectedSourceLabel, slotChoiceProblem } from "../../slotSourceState.js";
 import {
   AI_CAPABILITY_KEYS,
   AI_CAPABILITY_LABELS,
@@ -43,11 +34,11 @@ import {
   aiProviderErrorMessage,
   allowedImageDialectsForProtocol,
   allowedProtocolsForSlot,
+  bindingScopeStale,
   buildSlotBindingPlan,
   compactModelCapTags,
   createAiProvider,
   dashscopeTokenPlanKeyError,
-  detectKeyVendorMismatch,
   effectiveModelCapabilities,
   filterLatestPerFamily,
   formatContextWindow,
@@ -68,9 +59,12 @@ import {
   protocolSupportsHttpTest,
   protocolUsesStaticModelPresets,
   providerModelRefreshSummary,
+  providerUpdateBody,
+  providerScopeMayHaveChanged,
   providerUsedSlots,
   refreshAiProviderModels,
   resolveProviderVendorId,
+  sameBindingScope,
   selectProviderById,
   setAiSlotBinding,
   slotAllowsFallback,
@@ -100,36 +94,13 @@ import {
   isDashscopeMultimodalTtsModel,
   isTypeSafeHttpsUrl,
 } from "../../voiceState.js";
+import { readSlotModel, rememberSlotModel } from "../../slotModelMemory.js";
 import { ElevenLabsVoiceField } from "./ElevenLabsVoiceField.jsx";
+import { InlineKeyReplaceRow, validateRawApiKey } from "./InlineKeyReplaceRow.jsx";
 import { ModelMakerGroups } from "./ModelMakerGroups.jsx";
-
-const VENDOR_VISUAL_META = Object.freeze({
-  dashscope: { hue: 24, Icon: Cloud },
-  openrouter: { hue: 252, Icon: Globe },
-  openai: { hue: 162, Icon: Sparkles },
-  gemini: { hue: 224, Icon: Sparkles },
-  deepseek: { hue: 218, Icon: Zap },
-  moonshot: { hue: 204, Icon: MessageSquare },
-  zhipu: { hue: 214, Icon: Layers },
-  minimax: { hue: 282, Icon: Sparkles },
-  volcengine: { hue: 196, Icon: Cloud },
-  xai: { hue: 240, Icon: Zap },
-  groq: { hue: 18, Icon: Zap },
-  siliconflow: { hue: 272, Icon: Layers },
-  typesafe: { hue: 260, Icon: ShieldAlert },
-  doubao: { hue: 186, Icon: Mic },
-  edge_tts: { hue: 200, Icon: Volume2 },
-  deepgram: { hue: 158, Icon: Mic },
-  fish_audio: { hue: 212, Icon: Volume2 },
-  elevenlabs: { hue: 232, Icon: Volume2 },
-  assemblyai: { hue: 142, Icon: Mic },
-  gpt_sovits: { hue: 168, Icon: Volume2 },
-  ollama: { hue: 152, Icon: Cpu },
-  magpie: { hue: 46, Icon: Plug },
-  one_api: { hue: 190, Icon: Layers },
-  custom_loopback: { hue: 248, Icon: Cpu },
-  custom_openai_compat: { hue: 250, Icon: Plug },
-});
+import { ProviderAddressRow } from "./ProviderAddressRow.jsx";
+import { SlotProviderList } from "./SlotProviderList.jsx";
+import { VendorMark } from "./VendorMark.jsx";
 
 const VENDOR_SEARCH_ALIASES = Object.freeze({
   dashscope: "aliyun bailian qwen tongyi 阿里云 百炼 通义 千问",
@@ -213,6 +184,9 @@ function slotServiceNoun(slotId) {
   }
 }
 
+const NO_LOCAL_SOURCES = Object.freeze([]);
+const LIST_VIEW = Object.freeze({ kind: "list" });
+
 const EMPTY_DRAFT = Object.freeze({
   dirty: false,
   providerId: "",
@@ -221,21 +195,9 @@ const EMPTY_DRAFT = Object.freeze({
   label: "",
 });
 
-function hasActiveBindingWarning(snap, targetSlotId, targetForEdit) {
-  const b = snap?.slots?.[targetSlotId];
-  if (!b || b.mode !== "registry_ref" || !b.provider_id) return false;
-  const prov = selectProviderById(snap?.providers, b.provider_id);
-  if (!prov || !prov.enabled) return true;
-  const needsKey = prov.key_requirement === "required"
-    && !prov.has_key
-    && !protocolIsKeyless(prov.protocol);
-  if (needsKey) return true;
-  const targetModelId = targetForEdit ? (b.extras?.edit_model_id || "") : (b.model_id || "");
-  if (!targetModelId) return false;
-  const full = partitionSlotModels(targetSlotId, prov, { forEdit: targetForEdit });
-  const modelObj = [...full.matched, ...full.unknown, ...full.hidden].find((m) => m.id === targetModelId);
-  if (!modelObj) return true;
-  return slotModelMatch(targetSlotId, modelObj, { forEdit: targetForEdit }) !== "match";
+/** 列表里只显示域名（含端口），完整地址在第二层。 */
+function addressHost(baseUrl) {
+  return String(baseUrl || "").replace(/^\w+:\/\//, "").split("/")[0];
 }
 
 function isElementVisible(el) {
@@ -290,21 +252,6 @@ function isOnTopmostSurface(rootEl) {
   return !topSurface || topSurface.contains(rootEl);
 }
 
-export function VendorMark({ vendorId, size = "sm" }) {
-  const meta = VENDOR_VISUAL_META[vendorId] || VENDOR_VISUAL_META.custom_openai_compat;
-  const Icon = meta.Icon;
-  const iconSize = size === "lg" ? 17 : 14;
-  return (
-    <span
-      className={`ai-inline-vmark${size === "lg" ? " is-lg" : ""}`}
-      style={{ "--vmark-h": String(meta.hue) }}
-      aria-hidden="true"
-    >
-      <Icon size={iconSize} strokeWidth={1.9} />
-    </span>
-  );
-}
-
 /** 计算某个 `(providerId, model)` 改能力后会让哪些正在使用它的槽位出现能力不符（仅提醒，绝不自动解绑）。 */
 export function findBrokenSlotsForModel(snapshot, providerId, model) {
   if (!snapshot?.slots || !providerId || !model?.id) return [];
@@ -336,45 +283,6 @@ export function findBrokenSlotsForModel(snapshot, providerId, model) {
   return [...new Set(broken)];
 }
 
-function validateRawApiKey(rawKey, { vendorId, catalog, affectedSlots = [], optional = false }) {
-  const trimmed = String(rawKey || "").trim();
-  if (!trimmed) {
-    return optional
-      ? { ok: true, empty: true, level: "", message: "" }
-      : { ok: false, empty: true, level: "", message: "" };
-  }
-  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
-    return {
-      ok: false,
-      empty: false,
-      level: "warn",
-      message: "密钥中包含空格、换行或控制字符，请检查是否多复制了内容。",
-    };
-  }
-  const vendorMismatch = detectKeyVendorMismatch(trimmed, vendorId, catalog);
-  if (vendorMismatch) {
-    return {
-      ok: false,
-      empty: false,
-      level: "warn",
-      message: `这是 ${vendorMismatch.suggestedVendorName} 的密钥前缀，与当前所选厂商不匹配，已拦截。`,
-    };
-  }
-  const tokenPlanErr = dashscopeTokenPlanKeyError(trimmed, affectedSlots);
-  if (tokenPlanErr) {
-    return {
-      ok: false,
-      empty: false,
-      level: "warn",
-      message: tokenPlanErr,
-    };
-  }
-  if (trimmed.length > 8192) {
-    return { ok: false, empty: false, level: "warn", message: "密钥长度超出上限，请核对后重试。" };
-  }
-  return { ok: true, empty: false, level: "ok", message: "格式校验通过，保存后才会加密写入本机。" };
-}
-
 function resolveKeyInputPlaceholder(vendor, protoInfo, regionId = "") {
   if (protoInfo?.id === "doubao_ws" || vendor?.id === "doubao") {
     return "粘贴 API Key 或旧版 APPID:Token";
@@ -399,223 +307,6 @@ function resolveKeyInputPlaceholder(vendor, protoInfo, regionId = "") {
 function findCatalogVendor(catalog, vendorId) {
   if (!vendorId || !Array.isArray(catalog?.vendors)) return null;
   return catalog.vendors.find((v) => v && v.id === vendorId) || null;
-}
-
-/** 原地一行密钥条（供 InlineSlotConfigurator 与 KeyManagerDrawer 共用，绝不跳抽屉）。 */
-export function InlineKeyReplaceRow({
-  provider,
-  usedSlots = [],
-  currentSlotId = "",
-  catalog,
-  disabled = false,
-  busy = false,
-  flashDone = false,
-  onReplaceKey,
-  onEnableProvider,
-  onClearKey,
-}) {
-  const [editing, setEditing] = useState(false);
-  const [nextKey, setNextKey] = useState("");
-  const inputRef = useRef(null);
-
-  useEffect(() => {
-    setEditing(false);
-    setNextKey("");
-  }, [provider?.id]);
-
-  useEffect(() => {
-    if (editing) {
-      inputRef.current?.focus();
-    }
-  }, [editing]);
-
-  if (!provider) return null;
-
-  const protoInfo = aiProtocolInfo(provider.protocol);
-  const vendorId = resolveProviderVendorId(provider, catalog);
-  const isKeyless = protocolIsKeyless(provider.protocol);
-  const isOptionalNoKey = !provider.has_key && provider.key_requirement === "optional";
-  const otherSlots = usedSlots.filter((u) => u.slotId !== currentSlotId);
-  const allAffectedSlotIds = [
-    ...(currentSlotId ? [currentSlotId] : []),
-    ...usedSlots.map((u) => u.slotId),
-  ];
-
-  if (!provider.enabled) {
-    return (
-      <div className="ai-inline-keybar is-warn" data-keybar-provider={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <AlertTriangle size={14} className="ai-inline-ico-warn" aria-hidden="true" />
-          <span className="ai-inline-keybar-grow">{provider.name} 已停用</span>
-          {!disabled ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => onEnableProvider?.(provider)}
-            >
-              重新启用
-            </button>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
-
-  if (isKeyless) {
-    return (
-      <div className="ai-inline-keybar is-quiet" data-keybar-provider={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <Wifi size={14} className="ai-inline-ico-ok" aria-hidden="true" />
-          <span className="ai-inline-keybar-grow">微软 Edge 在线朗读免密钥，无需填写。</span>
-        </div>
-      </div>
-    );
-  }
-
-  const keyValidation = validateRawApiKey(nextKey, {
-    vendorId,
-    catalog,
-    affectedSlots: allAffectedSlotIds,
-    optional: false,
-  });
-
-  const submitReplace = async () => {
-    if (disabled || busy || !keyValidation.ok || keyValidation.empty) return;
-    const raw = nextKey.trim();
-    const ok = await onReplaceKey?.(provider, raw);
-    if (ok) {
-      setNextKey("");
-      setEditing(false);
-    }
-  };
-
-  const cancelReplace = () => {
-    setNextKey("");
-    setEditing(false);
-  };
-
-  if (editing && !disabled) {
-    const shareText = usedSlots.length > 0
-      ? `替换后「${[...new Set(usedSlots.map((u) => u.label))].join(" / ")}」会一起生效`
-      : "";
-    return (
-      <div className="ai-inline-keybar is-open" data-keybar-provider={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <input
-            ref={inputRef}
-            type="password"
-            className="text-input ai-inline-key-input"
-            autoComplete="new-password"
-            spellCheck={false}
-            aria-label={`${provider.name} 的新密钥`}
-            placeholder="粘贴新密钥，回车保存…"
-            value={nextKey}
-            disabled={busy}
-            onChange={(e) => setNextKey(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void submitReplace();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                cancelReplace();
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={busy || !keyValidation.ok || keyValidation.empty}
-            onClick={() => void submitReplace()}
-          >
-            {busy ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-            保存新密钥
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={busy}
-            onClick={cancelReplace}
-          >
-            取消
-          </button>
-        </div>
-        <div
-          className={`ai-inline-key-hint${keyValidation.level === "warn" ? " is-warn" : keyValidation.level === "ok" ? " is-ok" : ""}`}
-          role="status"
-        >
-          {keyValidation.level === "warn" ? <AlertTriangle size={13} aria-hidden="true" /> : null}
-          <span>
-            {keyValidation.message
-              || (provider.has_key
-                ? `当前密钥：${provider.key_hint || "已存密钥"}`
-                : "输入后回车保存，仅加密存在本机。")}
-            {shareText && keyValidation.level !== "warn" ? ` · ${shareText}` : ""}
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  const maskLabel = provider.has_key
-    ? (provider.key_hint || "已存密钥")
-    : (isOptionalNoKey ? "免密钥运行" : "未填密钥");
-
-  const shareDisplay = flashDone
-    ? "已替换，马上生效"
-    : !currentSlotId
-      ? (provider.base_url || "")
-      : otherSlots.length > 0
-        ? `和「${[...new Set(otherSlots.map((u) => u.label))].join(" / ")}」共用`
-        : usedSlots.length > 0
-          ? "仅这里在用"
-          : (isOptionalNoKey ? (provider.base_url || "本机免密") : "暂未绑定功能");
-
-  return (
-    <div
-      className={`ai-inline-keybar${flashDone ? " is-done" : ""}${!provider.has_key && !isOptionalNoKey ? " is-warn" : ""}`}
-      data-keybar-provider={provider.id}
-    >
-      <div className="ai-inline-keybar-row">
-        <button
-          type="button"
-          className="ai-inline-keymask"
-          disabled={disabled || busy}
-          title={disabled ? undefined : "点一下原地替换密钥"}
-          onClick={() => {
-            if (!disabled) setEditing(true);
-          }}
-        >
-          <KeyRound size={14} className={provider.has_key ? "ai-inline-ico-ok" : "ai-inline-ico-muted"} aria-hidden="true" />
-          <span className="mono">{maskLabel}</span>
-        </button>
-        <span className={`ai-inline-keybar-share${flashDone ? " is-ok" : ""}`} title={shareDisplay}>
-          {shareDisplay}
-        </span>
-        {!disabled && protoInfo?.allowsOptionalKey && provider.has_key && onClearKey ? (
-          <button
-            type="button"
-            className="ai-inline-link-subtle"
-            disabled={busy}
-            onClick={() => void onClearKey(provider)}
-          >
-            清空密钥
-          </button>
-        ) : null}
-        {!disabled ? (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={busy}
-            onClick={() => setEditing(true)}
-          >
-            {provider.has_key ? "替换密钥" : (isOptionalNoKey ? "补充密钥" : "填写密钥")}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
 }
 
 /** 8 项模型能力芯片原地编辑器（点击即调用 upsertAiProviderModel 并全站同步）。 */
@@ -691,18 +382,18 @@ function buildCapabilityBadges(model, requiredCap) {
   }));
 }
 
+const EMPTY_KEY_DRAFT = { value: "", target: null, dropped: false };
+
 /** 选厂商分组搜索 + 首次接入一行表单（供 InlineSlotConfigurator 与 KeyManagerDrawer 共享）。 */
 export function VendorConnectFlow({
   slotId = "",
   catalog,
   snapshot,
   providers = [],
-  filterLocalGatewayOnly,
   disabled = false,
   busy = false,
   onSelectExisting,
   onCreatedProvider,
-  onCancel,
   onOpenKeyManager,
   showFooterLink = false,
 }) {
@@ -712,7 +403,9 @@ export function VendorConnectFlow({
   const [draftNameAuto, setDraftNameAuto] = useState(true);
   const [draftRegionId, setDraftRegionId] = useState("");
   const [draftBaseUrl, setDraftBaseUrl] = useState("");
-  const [draftKey, setDraftKey] = useState("");
+  // 密钥草稿连同填它时的 `{ protocol, base_url }`：地址换到别的范围，这份密钥就不能再用
+  const [keyDraft, setKeyDraft] = useState(EMPTY_KEY_DRAFT);
+  const draftKey = keyDraft.value;
   const [draftGatewayPreset, setDraftGatewayPreset] = useState("ollama");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -745,22 +438,16 @@ export function VendorConnectFlow({
     const base = slotId
       ? vendorsForSlot(effectiveCatalog, slotId).filter((v) => v && v.legacy_protocol != null)
       : allCatalogManagedVendors;
-    if (filterLocalGatewayOnly === true) {
-      return base.filter((v) => v.legacy_protocol === "local_gateway");
-    }
-    if (filterLocalGatewayOnly === false) {
-      return base.filter((v) => v.legacy_protocol !== "local_gateway");
-    }
     return base;
-  }, [slotId, effectiveCatalog, allCatalogManagedVendors, filterLocalGatewayOnly]);
+  }, [slotId, effectiveCatalog, allCatalogManagedVendors]);
 
   const excludedCloudVendors = useMemo(() => {
-    if (!slotId || filterLocalGatewayOnly === true) return [];
+    if (!slotId) return [];
     const allowedIds = new Set(slotEligibleVendors.map((v) => v.id));
     return allCatalogManagedVendors.filter(
       (v) => !allowedIds.has(v.id) && !v.is_local && v.id !== "custom_openai_compat",
     );
-  }, [slotId, filterLocalGatewayOnly, slotEligibleVendors, allCatalogManagedVendors]);
+  }, [slotId, slotEligibleVendors, allCatalogManagedVendors]);
 
   const trimmedQuery = query.trim();
   const keyGuessVendors = useMemo(() => {
@@ -798,14 +485,12 @@ export function VendorConnectFlow({
     if (!slotId) return [];
     return providers.filter((p) => {
       if (!p || !isProviderAllowedForSlot(slotId, p, effectiveCatalog)) return false;
-      if (filterLocalGatewayOnly === true && p.protocol !== "local_gateway") return false;
-      if (filterLocalGatewayOnly === false && p.protocol === "local_gateway") return false;
       if (!p.has_key && p.key_requirement !== "optional") return false;
       const vid = resolveProviderVendorId(p, effectiveCatalog);
       const vObj = findCatalogVendor(effectiveCatalog, vid) || { id: vid, name: p.name };
       return matchesSearch(vObj, p.name);
     });
-  }, [slotId, providers, effectiveCatalog, filterLocalGatewayOnly, matchesSearch]);
+  }, [slotId, providers, effectiveCatalog, matchesSearch]);
 
   const existingVendorIds = useMemo(
     () => new Set(existingReadyProviders.map((p) => resolveProviderVendorId(p, effectiveCatalog))),
@@ -834,11 +519,8 @@ export function VendorConnectFlow({
     [slotEligibleVendors, slotId, existingVendorIds, isKeyPasteQuery, matchesSearch],
   );
 
-  // 4) 自定义 HTTPS 兼容地址（仅当槽位允许 openai_compat 且非纯本机模式时显示）
-  const allowCustomHttps = Boolean(
-    filterLocalGatewayOnly !== true
-      && (!slotAllowedProtocols || slotAllowedProtocols.has("openai_compat")),
-  );
+  // 4) 自定义 HTTPS 兼容地址（仅当槽位允许 openai_compat 时显示）
+  const allowCustomHttps = !slotAllowedProtocols || slotAllowedProtocols.has("openai_compat");
 
   const openVendorForm = (vendorId, { prefillKey = "", prefillUrl = "", prefillRegion = "" } = {}) => {
     const v = findCatalogVendor(effectiveCatalog, vendorId);
@@ -855,7 +537,12 @@ export function VendorConnectFlow({
     setDraftNameAuto(true);
     setDraftRegionId(preferredRegion);
     setDraftBaseUrl(defaultUrl);
-    setDraftKey(prefillKey);
+    // 粘贴识别带来的密钥还不属于任何地址；从别的表单带过来的跟着那边的地址走
+    setKeyDraft({
+      value: prefillKey,
+      target: prefillKey && prefillUrl ? { protocol: v.legacy_protocol, base_url: defaultUrl } : null,
+      dropped: false,
+    });
     setDraftGatewayPreset(v?.gateway_preset || "custom_loopback");
     setSubmitError("");
   };
@@ -957,6 +644,33 @@ export function VendorConnectFlow({
         optional: allowsOptionalKey && (protocol !== "local_gateway" || draftGatewayPreset !== "one_api"),
       });
 
+    /** 草稿地址规范化后的结果；还没填完或不合法时为空串。 */
+    const usableBaseUrl = (rawUrl) => {
+      if (isCustomHttps) return validateCustomHttpsProviderUrl(rawUrl, effectiveCatalog).baseUrl;
+      if (!isLocal) return rawUrl.trim();
+      const check = analyzePastedProviderUrl(effectiveCatalog, rawUrl);
+      return check.ok ? check.base_url : "";
+    };
+    /**
+     * 地址填完（离开输入框、换区域或网关类型、提交前）时核对密钥归属，返回密钥是否还能用。
+     * 先填密钥后填地址时，第一个有效地址就是它的归属；边输入边解析的中间状态不判断。
+     */
+    const settleKeyTarget = (rawUrl) => {
+      const base_url = usableBaseUrl(rawUrl);
+      if (!draftKey || !base_url) return true;
+      const target = { protocol, base_url };
+      if (keyDraft.target && providerScopeMayHaveChanged(keyDraft.target, target)) {
+        setKeyDraft({ ...EMPTY_KEY_DRAFT, dropped: true });
+        return false;
+      }
+      setKeyDraft({ ...keyDraft, target });
+      return true;
+    };
+    const editKey = (value) => {
+      const base_url = usableBaseUrl(draftBaseUrl);
+      setKeyDraft({ value, target: value && base_url ? { protocol, base_url } : null, dropped: false });
+    };
+
     const resolvedName = draftName.trim() || (() => {
       if (isCustomHttps && customUrlCheck?.ok) {
         try {
@@ -972,12 +686,8 @@ export function VendorConnectFlow({
     const isStaticPresets = protocolUsesStaticModelPresets(protocol);
 
     const handleSaveAndFetch = async () => {
-      if (!canSubmit) return;
-      const finalBaseUrl = isCustomHttps
-        ? customUrlCheck.baseUrl
-        : isLocal && localUrlCheck?.ok
-          ? localUrlCheck.base_url
-          : draftBaseUrl.trim();
+      if (!canSubmit || !settleKeyTarget(draftBaseUrl)) return;
+      const finalBaseUrl = usableBaseUrl(draftBaseUrl);
 
       if (protocol === "typesafe" && !isTypeSafeHttpsUrl(finalBaseUrl)) {
         const expectedTypesafeUrl = pickVendorDefaultBaseUrl(vendor, "default") || aiProtocolInfo("typesafe")?.defaultBaseUrl || "";
@@ -1021,7 +731,7 @@ export function VendorConnectFlow({
           return;
         }
         // 保存成功立即清空内存中的明文密钥
-        setDraftKey("");
+        setKeyDraft(EMPTY_KEY_DRAFT);
         const created = res.data?.result?.data || null;
         let refreshRes = null;
         let note = `已接入「${resolvedName}」`;
@@ -1054,7 +764,7 @@ export function VendorConnectFlow({
             className="btn btn-ghost btn-sm"
             disabled={submitting}
             onClick={() => {
-              setDraftKey("");
+              setKeyDraft(EMPTY_KEY_DRAFT);
               setSelectedVendorId("");
               setSubmitError("");
             }}
@@ -1076,7 +786,10 @@ export function VendorConnectFlow({
                   const nextRegion = e.target.value;
                   setDraftRegionId(nextRegion);
                   const nextUrl = pickVendorDefaultBaseUrl(vendor, nextRegion);
-                  if (nextUrl) setDraftBaseUrl(nextUrl);
+                  if (nextUrl) {
+                    setDraftBaseUrl(nextUrl);
+                    settleKeyTarget(nextUrl);
+                  }
                 }}
               >
                 {visibleRegions.map((r) => (
@@ -1095,6 +808,7 @@ export function VendorConnectFlow({
                 value={draftBaseUrl}
                 disabled={disabled || submitting}
                 placeholder={isCustomHttps ? "https://api.example.com/v1" : protoInfo.defaultBaseUrl}
+                onBlur={() => settleKeyTarget(draftBaseUrl)}
                 onChange={(e) => {
                   const val = e.target.value;
                   setDraftBaseUrl(val);
@@ -1143,7 +857,10 @@ export function VendorConnectFlow({
                   const nextPreset = e.target.value;
                   setDraftGatewayPreset(nextPreset);
                   const info = localGatewayPresetInfo(nextPreset);
-                  if (info?.defaultBaseUrl) setDraftBaseUrl(info.defaultBaseUrl);
+                  if (info?.defaultBaseUrl) {
+                    setDraftBaseUrl(info.defaultBaseUrl);
+                    settleKeyTarget(info.defaultBaseUrl);
+                  }
                 }}
               >
                 {LOCAL_GATEWAY_PRESETS.map((g) => (
@@ -1181,7 +898,7 @@ export function VendorConnectFlow({
                   value={draftKey}
                   disabled={disabled || submitting}
                   placeholder={resolveKeyInputPlaceholder(vendor, protoInfo, draftRegionId)}
-                  onChange={(e) => setDraftKey(e.target.value)}
+                  onChange={(e) => editKey(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && canSubmit) {
                       e.preventDefault();
@@ -1216,6 +933,9 @@ export function VendorConnectFlow({
             </div>
           )}
 
+          {keyDraft.dropped ? (
+            <p className="ai-inline-note is-warn" role="alert">服务地址换了，刚才填的密钥不会带过去，请重新填写。</p>
+          ) : null}
           {keyCheck.message ? (
             <p className={`ai-inline-note${keyCheck.level === "warn" ? " is-warn" : keyCheck.level === "ok" ? " is-ok" : ""}`} role="status">
               {keyCheck.message}
@@ -1395,23 +1115,17 @@ export function VendorConnectFlow({
 
       {submitError ? <p className="ai-inline-note is-warn" role="alert">{submitError}</p> : null}
 
-      {showFooterLink || onCancel ? (
+      {showFooterLink ? (
         <div className="ai-inline-vendor-footer">
-          {onCancel ? (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
-              收起
-            </button>
-          ) : <span />}
-          {showFooterLink ? (
-            <button
-              type="button"
-              className="ai-inline-link-accent"
-              onClick={() => (onOpenKeyManager ? onOpenKeyManager() : openKeyManagerDrawer())}
-            >
-              管理全部密钥与服务商
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
-          ) : null}
+          <span />
+          <button
+            type="button"
+            className="ai-inline-link-accent"
+            onClick={() => (onOpenKeyManager ? onOpenKeyManager() : openKeyManagerDrawer())}
+          >
+            管理全部密钥与服务商
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
         </div>
       ) : null}
     </div>
@@ -1478,8 +1192,17 @@ function buildVoiceTtsProbeExtras(provider, modelId, drafts) {
 }
 
 /**
- * 原地单槽位模型配置器（Neon 曜石质感）。
- * 支持两层收起、原地选厂商、原地一行换密钥、能力真筛选、原地改能力、贴底锚点条与先选中再确认闭环。
+ * 单个槽位的两层模型配置：来源列表 → 某家供应商（地址、密钥、模型）。
+ * - `localSources`：不走供应商账本的来源 `{ id, name, Icon, sub, warn, active, problem, disabledReason, onUse?, renderDetail({ openAdd, applySource, busy, stateLabel }) }`；
+ *   `active` 表示实际来源就是它，`problem` 是它选着但用不了时的短标记；`onUse` 返回 `{ ok, text }`，没有 `onUse` 时点选用会进详情。
+ * - `runtimeOverride`：实际没在用云端绑定时传入 `{ active, text, canSwitchToCloud, lockedReason, impact }`。
+ * - `onSwitchToCloud(target)`：确认绑定仍是 `{ provider_id, model_id, expected_binding_scope, registry_revision }` 后把实际来源切到云端，返回 `{ ok, text, changed? }`；
+ *   `changed` 表示前提已变，不能原样重试。与保存绑定合成一次点击。
+ * - `initialView`：打开时直接停在哪一层，默认来源列表（静态渲染测试用它直达第二层）。
+ * - `idleReason`：承载这个槽位的功能没在运行（服务停着、开关关着）时的说明；非空时选好的模型只写“已选用”。
+ * - `runtimeBinding` / `runtimeSync`：用这个槽位的功能报告的可用性与语音服务的同步结果，见 `boundSlotState`。
+ * - `onBusyChange(on)`：一个动作（例如“保存绑定 + 切换来源”）从头到尾占用时通知外层，让其他入口一起禁用。
+ * - `switchEpoch`：这个值变了，之前切换失败留下的重试就作废。
  */
 export function InlineSlotConfigurator({
   slotId,
@@ -1487,16 +1210,23 @@ export function InlineSlotConfigurator({
   compact = false,
   onChanged,
   onVoiceSync,
-  extraContent = null,
   showTestButton = true,
   testHint = "",
-  filterLocalGatewayOnly,
   forEdit = false,
   onOpenKeyManager,
   onDraftChange,
+  localSources = NO_LOCAL_SOURCES,
   runtimeOverride = null,
   onSwitchToCloud,
+  idleReason = "",
+  runtimeBinding = null,
+  runtimeSync = null,
+  switchEpoch = "",
+  externalBusy = false,
+  onBusyChange,
+  boundProviderContent = null,
   confirmNudgeNonce = 0,
+  initialView = LIST_VIEW,
 }) {
   const {
     snapshot,
@@ -1511,9 +1241,10 @@ export function InlineSlotConfigurator({
     retryVoiceSyncPoll,
   } = useAiRegistry({ enabled: !disabled });
 
-  const [selectedProviderId, setSelectedProviderId] = useState("");
-  const [vendorPickerOpen, setVendorPickerOpen] = useState(false);
-  const [pickerCollapsed, setPickerCollapsed] = useState(false);
+  // 当前在哪一层：{ kind: "list" } | { kind: "provider" | "local", id } | { kind: "add" }
+  const [view, setView] = useState(initialView);
+  // 最近一次切换来源的结果：{ ok, text, retry?, epoch? }；retry 是 { target, name, justSaved } 或 { action }
+  const [switchResult, setSwitchResult] = useState(null);
   const [makerManualByProvider, setMakerManualByProvider] = useState({});
   const [pendingSelection, setPendingSelection] = useState(null);
   const [revealAnchorNonce, setRevealAnchorNonce] = useState(0);
@@ -1546,6 +1277,9 @@ export function InlineSlotConfigurator({
   const anchorBarRef = useRef(null);
   const flashTimerRef = useRef(null);
   const nudgeTimerRef = useRef(null);
+  // 一次只执行一个写入动作：状态更新要等下一帧，同一帧的双击只有同步锁挡得住
+  const actionLockRef = useRef(false);
+  const cloudSwitchRef = useRef(null);
   const prevNudgeNonceRef = useRef(confirmNudgeNonce);
   const onDraftChangeRef = useRef(onDraftChange);
   const prevDraftKeyRef = useRef("false||||");
@@ -1597,34 +1331,59 @@ export function InlineSlotConfigurator({
   );
   const isBound = currentBinding?.mode === "registry_ref" && Boolean(currentBinding.provider_id);
   const boundProvider = isBound ? selectProviderById(providers, currentBinding.provider_id) : null;
+  const canSwitchToCloud = Boolean(isRuntimeOverride && runtimeOverride.canSwitchToCloud);
+  const cloudLocked = isRuntimeOverride && !canSwitchToCloud;
+  const controlsBusy = Boolean(busyTag || externalBusy);
+  const scopeStale = bindingScopeStale(currentBinding, boundProvider);
+  // 写入回执和语音服务状态各报一份同步结果，以账本版本更新的那份为准
+  const slotSync = runtimeSync && !(voiceSync?.saved_registry_revision > runtimeSync.saved_registry_revision)
+    ? runtimeSync
+    : voiceSync;
+  const boundState = boundSlotState({
+    slotId,
+    binding: currentBinding,
+    provider: boundProvider,
+    overridden: isRuntimeOverride,
+    idle: Boolean(idleReason),
+    runtime: runtimeBinding,
+    sync: slotId.startsWith("voice_") ? slotSync : null,
+  });
+  // 选中了却没生效的不能用“在用”的绿色，也不算恢复正常
+  const boundLive = boundState.selected && !boundState.problem;
+  useEffect(() => {
+    cloudSwitchRef.current = { canSwitchToCloud, onSwitchToCloud };
+  });
   const effectiveForEdit = Boolean(forEdit && slotId === "draw_image");
   const requiredCap = slotRequiredCapability(slotId, { forEdit: effectiveForEdit });
   const requiredCapLabel = capabilityActionLabel(requiredCap);
 
-  // 过滤该槽位允许展示的已存服务商胶囊
+  // 该槽位能用的已存供应商（停用的也列出，进详情可重新启用）
   const slotProviders = useMemo(() => {
     return providers.filter((p) => {
-      if (!p || !isProviderAllowedForSlot(slotId, p, effectiveCatalog)) return false;
-      if (filterLocalGatewayOnly === true && p.protocol !== "local_gateway") return false;
-      if (filterLocalGatewayOnly === false && p.protocol === "local_gateway") return false;
-      return Boolean(p.enabled || (isBound && currentBinding.provider_id === p.id));
+      return Boolean(p && isProviderAllowedForSlot(slotId, p, effectiveCatalog));
     });
-  }, [providers, slotId, effectiveCatalog, filterLocalGatewayOnly, isBound, currentBinding.provider_id]);
+  }, [providers, slotId, effectiveCatalog]);
+
+  const lastModels = useMemo(
+    () => new Map(slotProviders.map((p) => [
+      p.id,
+      isBound && currentBinding.provider_id === p.id ? currentBinding : readSlotModel(slotId, p.id),
+    ])),
+    [slotProviders, slotId, isBound, currentBinding],
+  );
 
   // 计算已存密钥（或免密）但因协议不支持当前槽位的已启用服务商，给出安静克制的解释
   const unsupportedSavedProviders = useMemo(() => {
     if (effectiveForEdit) return [];
     return providers.filter((p) => {
       if (!p || !p.enabled) return false;
-      if (filterLocalGatewayOnly === true && p.protocol !== "local_gateway") return false;
-      if (filterLocalGatewayOnly === false && p.protocol === "local_gateway") return false;
       const hasCredentialOrKeyless = Boolean(
         p.has_key || p.key_requirement === "optional" || protocolIsKeyless(p.protocol),
       );
       if (!hasCredentialOrKeyless) return false;
       return !isProviderAllowedForSlot(slotId, p, effectiveCatalog);
     });
-  }, [effectiveForEdit, providers, filterLocalGatewayOnly, slotId, effectiveCatalog]);
+  }, [effectiveForEdit, providers, slotId, effectiveCatalog]);
 
   // 切换槽位时重置瞬态 UI 状态与未确认草稿
   useEffect(() => {
@@ -1642,24 +1401,16 @@ export function InlineSlotConfigurator({
     setPreviewPlaying(false);
     setPreviewHint("");
     setLastUndoBinding(null);
-    setVendorPickerOpen(false);
-    setPickerCollapsed(false);
+    setView(initialView);
+    setSwitchResult(null);
     setRevealAnchorNonce(0);
     setPendingSelection(null);
-    setSelectedProviderId("");
-  }, [slotId, effectiveForEdit, filterLocalGatewayOnly, releasePreviewAudio]);
+  }, [slotId, effectiveForEdit, initialView, releasePreviewAudio]);
 
-  // 同步推导当前展示的服务商（首帧即命中，避免闪现厂商选择面板）
-  const effectiveSelectedProviderId = useMemo(() => {
-    if (effectiveForEdit) return boundProvider?.id || "";
-    if (selectedProviderId && slotProviders.some((p) => p.id === selectedProviderId)) {
-      return selectedProviderId;
-    }
-    if (boundProvider && slotProviders.some((p) => p.id === boundProvider.id)) {
-      return boundProvider.id;
-    }
-    return slotProviders[0]?.id || "";
-  }, [effectiveForEdit, boundProvider, selectedProviderId, slotProviders]);
+  // 记下每家供应商在这个槽位上最近用的模型，列表里切走再切回时直接恢复
+  useEffect(() => {
+    if (isBound) rememberSlotModel(slotId, currentBinding);
+  }, [slotId, isBound, currentBinding]);
 
   // 同步 voice_tts 专属草稿（未编辑时跟随快照）
   useEffect(() => {
@@ -1682,7 +1433,27 @@ export function InlineSlotConfigurator({
 
   const activeProvider = effectiveForEdit
     ? boundProvider
-    : (selectProviderById(providers, effectiveSelectedProviderId) || null);
+    : (view.kind === "provider" ? selectProviderById(slotProviders, view.id) : null);
+  const openLocalSource = view.kind === "local" ? localSources.find((s) => s.id === view.id) : null;
+  const hasSources = slotProviders.length + localSources.length > 0;
+  const screen = effectiveForEdit || activeProvider
+    ? "provider"
+    : openLocalSource
+      ? "local"
+      : !isReadonly && !loading && (view.kind === "add" || !hasSources)
+        ? "add"
+        : "list";
+
+  // 进出第二层后把键盘焦点放到返回按钮 / 刚才那一行，不落回页面顶部
+  const prevViewRef = useRef(view);
+  useEffect(() => {
+    const prev = prevViewRef.current;
+    if (prev === view) return;
+    prevViewRef.current = view;
+    const key = prev.kind === "local" ? `local:${prev.id}` : prev.id;
+    const selector = view.kind === "list" ? `[data-open-source="${key}"]` : "[data-source-back]";
+    rootRef.current?.querySelector(selector)?.focus();
+  }, [view]);
 
   const pendingProvider = useMemo(
     () => (pendingSelection ? selectProviderById(providers, pendingSelection.providerId) : null),
@@ -1709,6 +1480,25 @@ export function InlineSlotConfigurator({
       forEdit: Boolean(pendingSelection.forEdit),
     });
   }, [pendingSelection, pendingProvider, slotId, currentBinding, providers, effectiveCatalog]);
+
+  // 确认按钮、快捷键与列表选用共用同一套检查
+  const pendingProblem = pendingSelection
+    ? slotChoiceProblem({
+      slotId,
+      provider: pendingProvider,
+      modelId: pendingSelection.modelId,
+      forEdit: Boolean(pendingSelection.forEdit),
+    }) || pendingPlan?.error || ""
+    : "";
+  // 供应商地址改过后，用回已保存的模型就是认下新地址；要重新生成绑定（备用模型是否保留也在这里判断）
+  const rescopePlan = useMemo(
+    () => (scopeStale
+      ? buildSlotBindingPlan({
+        slotId, provider: boundProvider, modelId: currentBinding.model_id, currentBinding, providers, catalog: effectiveCatalog,
+      })
+      : null),
+    [scopeStale, slotId, boundProvider, currentBinding, providers, effectiveCatalog],
+  );
 
   // 有待确认目标时只测它（停用或方案报错也保持同一目标，只是标成不可测）。
   // 没有待确认草稿时才测已绑定模型。浏览别家服务商不改变目标。
@@ -1866,9 +1656,9 @@ export function InlineSlotConfigurator({
     return pendingSelection.modelId || "";
   }, [pendingSelection, activeProvider, effectiveForEdit]);
 
-  // 点击「换模型」展开时将当前在用/待确认模型滚入视野
+  // 手填模型添加后滚到它所在的行
   useEffect(() => {
-    if (revealAnchorNonce <= 0 || pickerCollapsed || typeof window === "undefined") return undefined;
+    if (revealAnchorNonce <= 0 || typeof window === "undefined") return undefined;
     const targetId = pendingModelIdOnActiveProvider || activeBoundModelId;
     if (!targetId) return undefined;
     let raf2 = 0;
@@ -1889,7 +1679,7 @@ export function InlineSlotConfigurator({
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [revealAnchorNonce, pickerCollapsed, pendingModelIdOnActiveProvider, activeBoundModelId]);
+  }, [revealAnchorNonce, pendingModelIdOnActiveProvider, activeBoundModelId]);
 
   const pinnedMismatchBoundModel = useMemo(() => {
     if (!activeBoundModelId || !activeProvider) return null;
@@ -1909,13 +1699,12 @@ export function InlineSlotConfigurator({
     return { model: modelObj, verdict };
   }, [activeBoundModelId, activeProvider, partition.matched, slotId, effectiveForEdit, modelQuery]);
 
-  const notifyAfterMutation = useCallback(async (res, opts = {}) => {
-    const updatedSnap = await applyMutationResult(res, { sync: true });
+  /** 写入已成功后调用：同步共享快照并通知调用方。随后的整份刷新失败由共享快照自己报错，不影响这次写入的结果。 */
+  const notifyAfterMutation = useCallback(async (res, slot = "") => {
+    const updatedSnap = await applyMutationResult(res, { sync: true, slot });
     const vs = res?.data?.result?.voice_sync ?? updatedSnap?.voice_sync ?? null;
-    onChanged?.(updatedSnap);
+    onChanged?.();
     if (vs) onVoiceSync?.(vs);
-    if (opts.clearUndo) setLastUndoBinding(null);
-    return updatedSnap;
   }, [applyMutationResult, onChanged, onVoiceSync]);
 
   const handleMutationError = useCallback(async (res, prefix) => {
@@ -1927,13 +1716,19 @@ export function InlineSlotConfigurator({
     setErrorMsg(`${prefix}：${aiProviderErrorMessage(res)}`);
   }, [refresh]);
 
+  /** 整个动作（例如“保存 + 切换”）独占执行；已有动作在跑时直接忽略，返回 undefined。 */
   const runAction = async (tag, fn) => {
+    if (actionLockRef.current) return undefined;
+    actionLockRef.current = true;
     setBusyTag(tag);
+    onBusyChange?.(true);
     setErrorMsg("");
     try {
       return await fn();
     } finally {
+      actionLockRef.current = false;
       setBusyTag("");
+      onBusyChange?.(false);
     }
   };
 
@@ -1941,18 +1736,9 @@ export function InlineSlotConfigurator({
   const handleReplaceKey = async (provider, rawKey) => {
     if (isReadonly) return false;
     return runAction(`key-${provider.id}`, async () => {
-      const res = await updateAiProvider(provider.id, {
-        name: provider.name,
-        protocol: provider.protocol,
-        gateway_preset: provider.gateway_preset ?? null,
-        enabled: provider.enabled,
-        base_url: provider.base_url,
-        key_requirement: provider.key_requirement,
+      const res = await updateAiProvider(provider.id, providerUpdateBody(provider, revision, {
         key_action: { action: "set", value: rawKey },
-        ...(provider.vendor_id ? { vendor_id: provider.vendor_id } : {}),
-        ...(provider.vendor_id && provider.region_id ? { region_id: provider.region_id } : {}),
-        expected_registry_revision: revision,
-      });
+      }));
       if (!res.ok || !res.data?.success) {
         await handleMutationError(res, "替换密钥失败");
         return false;
@@ -1974,18 +1760,9 @@ export function InlineSlotConfigurator({
   const handleEnableProvider = async (provider) => {
     if (isReadonly) return;
     await runAction(`enable-${provider.id}`, async () => {
-      const res = await updateAiProvider(provider.id, {
-        name: provider.name,
-        protocol: provider.protocol,
-        gateway_preset: provider.gateway_preset ?? null,
+      const res = await updateAiProvider(provider.id, providerUpdateBody(provider, revision, {
         enabled: true,
-        base_url: provider.base_url,
-        key_requirement: provider.key_requirement,
-        key_action: { action: "keep" },
-        ...(provider.vendor_id ? { vendor_id: provider.vendor_id } : {}),
-        ...(provider.vendor_id && provider.region_id ? { region_id: provider.region_id } : {}),
-        expected_registry_revision: revision,
-      });
+      }));
       if (!res.ok || !res.data?.success) {
         await handleMutationError(res, "重新启用失败");
         return;
@@ -1995,6 +1772,26 @@ export function InlineSlotConfigurator({
     });
   };
 
+  const handleSaveAddress = (provider, { baseUrl, apiKey, clearKey }) => runAction(`address-${provider.id}`, async () => {
+    const res = await updateAiProvider(provider.id, providerUpdateBody(provider, revision, {
+      base_url: baseUrl,
+      region_id: undefined,
+      ...(apiKey ? { key_action: { action: "set", value: apiKey } } : {}),
+      ...(clearKey ? { key_action: { action: "clear" } } : {}),
+    }));
+    if (!res.ok || !res.data?.success) {
+      if (isRegistryConflict(res)) await refresh({ silent: true });
+      return res;
+    }
+    await notifyAfterMutation(res);
+    const used = [...new Set(activeUsedSlots.map((u) => u.label))].join(" / ");
+    const scopeChanged = !sameBindingScope(res.data.result.data.binding_scope, provider.binding_scope);
+    setStatusMsg(used && scopeChanged
+      ? `地址已保存；「${used}」要各自重新点一次「使用这个模型」才会用新地址`
+      : "地址已保存");
+    return res;
+  });
+
   const handleClearKey = async (provider) => {
     if (isReadonly) return;
     const ok = await showConfirm(
@@ -2003,18 +1800,10 @@ export function InlineSlotConfigurator({
     );
     if (!ok) return;
     await runAction(`clear-key-${provider.id}`, async () => {
-      const res = await updateAiProvider(provider.id, {
-        name: provider.name,
-        protocol: provider.protocol,
-        gateway_preset: provider.gateway_preset ?? null,
-        enabled: provider.enabled,
-        base_url: provider.base_url,
+      const res = await updateAiProvider(provider.id, providerUpdateBody(provider, revision, {
         key_requirement: "optional",
         key_action: { action: "clear" },
-        ...(provider.vendor_id ? { vendor_id: provider.vendor_id } : {}),
-        ...(provider.vendor_id && provider.region_id ? { region_id: provider.region_id } : {}),
-        expected_registry_revision: revision,
-      });
+      }));
       if (!res.ok || !res.data?.success) {
         await handleMutationError(res, "清空密钥失败");
         return;
@@ -2068,22 +1857,47 @@ export function InlineSlotConfigurator({
   };
 
   // ── 绑定槽位（保留原 extras，处理 409 与撤销） ──
-  const commitSlotBinding = async (nextBinding, successText, { recordUndo = true } = {}) => {
-    if (isReadonly) return null;
-    const prevSnapshotBinding = currentBinding?.mode === "registry_ref"
+  /** 保存绑定，返回保存后的账本版本，没保存成返回 null；只能在 `runAction` 里调用。 */
+  const putSlotBinding = async (nextBinding, successText, { recordUndo = true } = {}) => {
+    const prevBinding = currentBinding?.mode === "registry_ref"
       ? JSON.parse(JSON.stringify(currentBinding))
       : { mode: "unbound" };
-    return runAction(`bind-${slotId}`, async () => {
-      const res = await setAiSlotBinding(slotId, nextBinding, revision);
-      if (!res.ok || !res.data?.success) {
-        await handleMutationError(res, `切换「${slotDisplayName(slotId)}」模型失败`);
-        return null;
-      }
-      const updatedSnap = await notifyAfterMutation(res);
-      setLastUndoBinding(recordUndo ? prevSnapshotBinding : null);
-      setStatusMsg(successText);
-      return updatedSnap;
-    });
+    const res = await setAiSlotBinding(slotId, nextBinding, revision);
+    if (!res.ok || !res.data?.success) {
+      await handleMutationError(res, `切换「${slotDisplayName(slotId)}」模型失败`);
+      return null;
+    }
+    await notifyAfterMutation(res, slotId);
+    setLastUndoBinding(recordUndo ? prevBinding : null);
+    setStatusMsg(successText);
+    return res.data.result.registry_revision;
+  };
+
+  const commitSlotBinding = async (nextBinding, successText, options) => {
+    if (isReadonly) return false;
+    return runAction(`bind-${slotId}`, () => putSlotBinding(nextBinding, successText, options));
+  };
+
+  /**
+   * 只改当前绑定的附带设置（音色、出图方式、改图模型、备用），主模型的地址范围原样带回。
+   * 供应商地址改过时后端不收旧范围，新范围又只能由「使用这个模型」确认，所以这里直接拦下说明。
+   */
+  const updateBoundSettings = async (changes, successText) => {
+    if (scopeStale) {
+      setErrorMsg("供应商地址改过，请先点「使用这个模型」确认新地址，再改这里的设置");
+      return false;
+    }
+    return commitSlotBinding(
+      {
+        mode: "registry_ref",
+        provider_id: boundProvider.id,
+        model_id: currentBinding.model_id,
+        expected_binding_scope: currentBinding.expected_binding_scope,
+        extras: currentBinding.extras || {},
+        ...changes,
+      },
+      successText,
+    );
   };
 
   // ── 先选中草稿（不直接发 PUT 请求） ──
@@ -2091,6 +1905,7 @@ export function InlineSlotConfigurator({
     if (isReadonly || !provider) return;
     const modelId = String(rawModelId || "").trim();
     setErrorMsg("");
+    setSwitchResult(null);
 
     if (effectiveForEdit) {
       if (!isBound || !boundProvider) return;
@@ -2137,56 +1952,150 @@ export function InlineSlotConfigurator({
     });
   };
 
-  // ── 使用这个模型：真正提交 PUT /api/ai/slots/:slot ──
+  // ── 使用这个模型：保存绑定与切换实际来源合成一次点击，两步结果分开说明 ──
+  /** 把实际来源切到 `target`；只能在 `runAction` 里调用。 */
+  const switchToCloud = async ({ target, name, justSaved }) => {
+    setBusyTag(`switch-${slotId}`);
+    setStatusMsg("");
+    setLastUndoBinding(null);
+    setSwitchResult(null);
+    const result = await cloudSwitchRef.current.onSwitchToCloud(target);
+    if (result.ok) {
+      setSwitchResult({ ok: true, text: `已换成 ${name} · ${result.text}` });
+    } else if (result.changed) {
+      setSwitchResult({ ok: false, text: result.text });
+      await refresh({ silent: true });
+    } else {
+      setSwitchResult({
+        ok: false,
+        text: `${justSaved ? "模型已保存，但没切换成功" : "没切换成功"}：${result.text}`,
+        retry: { target, name, justSaved },
+        epoch: switchEpoch,
+      });
+    }
+  };
+
+  /** `binding` 为空表示要用的就是已保存的绑定，只需切换来源。 */
+  const saveAndUse = ({ binding, name, note = "" }) => runAction(`bind-${slotId}`, async () => {
+    setSwitchResult(null);
+    const { provider_id, model_id, expected_binding_scope } = binding || currentBinding;
+    let savedRevision = revision;
+    if (binding) {
+      savedRevision = await putSlotBinding(
+        binding,
+        cloudLocked ? `已保存 ${name}，${runtimeOverride.lockedReason}${note}` : `已换成 ${name}${note}`,
+      );
+      // 保存失败或 409 冲突：保留待确认草稿，可直接再点一次
+      if (savedRevision === null) return;
+      setPendingSelection(null);
+      if (provider_id !== currentBinding.provider_id) setTtsExtrasDirty(false);
+    }
+    // 保存期间实际来源可能变了，按最新状态决定还要不要切
+    if (cloudSwitchRef.current.canSwitchToCloud) {
+      await switchToCloud({
+        target: { provider_id, model_id, expected_binding_scope, registry_revision: savedRevision },
+        name,
+        justSaved: Boolean(binding),
+      });
+    }
+  });
+
+  /** 备用模型随这次绑定被取消时，补在结果后面的说明。 */
+  const droppedFallbackNote = (binding) => (
+    currentBinding.fallback && !binding.fallback ? "；原来的备用模型不适用，已取消" : ""
+  );
+
   const handleConfirmPending = async () => {
-    if (isReadonly || Boolean(busyTag) || !pendingSelection || !pendingProvider) return;
-    if (!pendingProvider.enabled) {
-      setErrorMsg(`服务商「${pendingProvider.name}」已停用，请先重新启用`);
+    if (isReadonly || controlsBusy || !pendingSelection) return;
+    if (pendingProblem) {
+      setErrorMsg(pendingProblem);
       return;
     }
-    const plan = buildSlotBindingPlan({
-      slotId,
-      provider: pendingProvider,
-      modelId: pendingSelection.modelId,
-      currentBinding,
-      providers,
-      catalog: effectiveCatalog,
-      forEdit: Boolean(pendingSelection.forEdit),
+    const name = pendingSelection.forEdit
+      ? (pendingSelection.modelId ? `改图模型 ${pendingSelection.modelId}` : "跟生图用同一个模型")
+      : `${pendingProvider.name} · ${pendingSelection.modelId}`;
+    await saveAndUse({ binding: pendingPlan.binding, name });
+  };
+
+  // 已保存但没在用（本地来源在用，或地址改过要重新确认）时，直接用回已保存的模型
+  const savedProblem = isBound ? slotChoiceProblem({ slotId, provider: boundProvider }) || rescopePlan?.error || "" : "";
+  const handleUseSaved = async () => {
+    if (savedProblem) {
+      setErrorMsg(savedProblem);
+      return;
+    }
+    await saveAndUse({
+      binding: rescopePlan?.binding || null,
+      name: `${boundProvider.name} · ${currentBinding.model_id}`,
+      note: rescopePlan ? droppedFallbackNote(rescopePlan.binding) : "",
     });
-    if (plan.error || !plan.binding) {
-      setErrorMsg(plan.error || "绑定配置无效");
+  };
+
+  // ── 第一层：切换实际使用的来源 ──
+  const openSource = (key) => {
+    setView(key.startsWith("local:") ? { kind: "local", id: key.slice("local:".length) } : { kind: "provider", id: key });
+    setModelQuery("");
+    setShowAllFamilies(false);
+    setEditingCapModelId("");
+    setManualOpen(false);
+    setErrorMsg("");
+  };
+
+  const applyLocalSource = (action) => runAction("use-local", async () => {
+    setStatusMsg("");
+    setLastUndoBinding(null);
+    setSwitchResult(null);
+    const result = await action();
+    setSwitchResult(result.ok || result.changed
+      ? { ok: result.ok, text: result.text }
+      : { ok: false, text: result.text, retry: { action }, epoch: switchEpoch });
+  });
+
+  const retrySwitch = (retry) => (retry.action
+    ? applyLocalSource(retry.action)
+    : runAction(`switch-${slotId}`, () => switchToCloud(retry)));
+
+  const handleUseSource = async (key) => {
+    if (key.startsWith("local:")) {
+      const source = localSources.find((s) => s.id === key.slice("local:".length));
+      if (!source.onUse) {
+        openSource(key);
+        return;
+      }
+      await applyLocalSource(source.onUse);
       return;
     }
-
-    const isForEditDraft = Boolean(pendingSelection.forEdit);
-    const sameProvider = Boolean(isBound && currentBinding.provider_id === pendingProvider.id);
-    const successText = isForEditDraft
-      ? (pendingSelection.modelId ? `已换成改图模型 ${pendingSelection.modelId}` : "已换成跟生图用同一个模型")
-      : (isRuntimeOverride
-        ? `已保存云端模型：${pendingProvider.name} · ${pendingSelection.modelId}`
-        : `已换成 ${pendingProvider.name} · ${pendingSelection.modelId}`);
-
-    const updatedSnap = await commitSlotBinding(plan.binding, successText);
-    if (!updatedSnap) {
-      // 保存失败或 409 冲突：保留待确认草稿，不收起，让用户可直接再次点击「使用这个模型」
+    const provider = selectProviderById(slotProviders, key);
+    if (slotChoiceProblem({ slotId, provider })) {
+      openSource(key);
       return;
     }
-
-    setPendingSelection(null);
-    if (!isForEditDraft) {
-      setSelectedProviderId(pendingProvider.id);
+    if (boundProvider?.id === key) {
+      // 选着它却用不了：进详情看原因，再点一次选用解决不了
+      if (boundState.reason) openSource(key);
+      else await handleUseSaved();
+      return;
     }
-    if (slotId === "voice_tts" && !sameProvider) {
-      setTtsExtrasDirty(false);
-      setTtsVoiceDraft("");
-      setTtsSpeedDraft("");
-      setTtsPromptDraft("");
+    const last = lastModels.get(key);
+    const lastEditModel = last?.extras?.edit_model_id || "";
+    // 替用户恢复上次的选择时，能力必须明确标着能做；没选过或拿不准就进第二层让用户定，不替用户猜
+    const problem = last && (
+      slotChoiceProblem({ slotId, provider, modelId: last.model_id, auto: true })
+      || (lastEditModel && slotChoiceProblem({ slotId, provider, modelId: lastEditModel, forEdit: true, auto: true }))
+    );
+    const plan = last && !problem
+      ? buildSlotBindingPlan({ slotId, provider, modelId: last.model_id, currentBinding, providers, catalog: effectiveCatalog })
+      : null;
+    if (!plan?.binding) {
+      openSource(key);
+      if (problem) setErrorMsg(`没有自动用回上次的选择：${problem}`);
+      return;
     }
-    // 确认后自动收起模型区；若存在缺密钥、服务商已停用或绑定能力不符则绝不自动收起
-    if (!hasActiveBindingWarning(updatedSnap, slotId, isForEditDraft)) {
-      setPickerCollapsed(true);
-      setRevealAnchorNonce(0);
-    }
+    await saveAndUse({
+      binding: { ...plan.binding, extras: last.extras },
+      name: `${provider.name} · ${last.model_id}`,
+      note: droppedFallbackNote(plan.binding),
+    });
   };
 
   // 存在待确认草稿时的快捷键：⌘/Ctrl + Enter 确认，Esc 取消并阻止外层弹窗关闭
@@ -2280,9 +2189,10 @@ export function InlineSlotConfigurator({
         });
         if (!res.ok || !res.data?.success) {
           await handleMutationError(res, "添加模型失败");
-          return null;
+          return false;
         }
-        return notifyAfterMutation(res);
+        await notifyAfterMutation(res);
+        return true;
       });
       if (!added) return;
     }
@@ -2297,18 +2207,12 @@ export function InlineSlotConfigurator({
 
   const handleUndoLastSwitch = async () => {
     if (!lastUndoBinding || isReadonly) return;
-    const updatedSnap = await commitSlotBinding(lastUndoBinding, "已撤销上一次切换", { recordUndo: false });
-    if (updatedSnap) {
-      setPendingSelection(null);
-    }
+    if (await commitSlotBinding(lastUndoBinding, "已撤销上一次切换", { recordUndo: false })) setPendingSelection(null);
   };
 
   const handleUnbindSlot = async () => {
     if (isReadonly || !isBound) return;
-    const updatedSnap = await commitSlotBinding({ mode: "unbound" }, `已清空「${slotDisplayName(slotId)}」模型绑定`);
-    if (updatedSnap) {
-      setPendingSelection(null);
-    }
+    if (await commitSlotBinding({ mode: "unbound" }, `已清空「${slotDisplayName(slotId)}」模型绑定`)) setPendingSelection(null);
   };
 
   // ── 槽位专属：draw_image 改图模型与出图方式 ──
@@ -2321,16 +2225,7 @@ export function InlineSlotConfigurator({
     } else {
       nextExtras.edit_model_id = trimmed;
     }
-    await commitSlotBinding(
-      {
-        mode: "registry_ref",
-        provider_id: boundProvider.id,
-        model_id: currentBinding.model_id,
-        expected_binding_scope: boundProvider.binding_scope,
-        extras: nextExtras,
-      },
-      trimmed ? `改图模型已设为 ${trimmed}` : "改图已恢复跟随生图模型",
-    );
+    await updateBoundSettings({ extras: nextExtras }, trimmed ? `改图模型已设为 ${trimmed}` : "改图已恢复跟随生图模型");
   };
 
   const handleSaveDrawImageDialect = async (nextDialect) => {
@@ -2341,16 +2236,7 @@ export function InlineSlotConfigurator({
     } else {
       nextExtras.image_dialect = nextDialect;
     }
-    await commitSlotBinding(
-      {
-        mode: "registry_ref",
-        provider_id: boundProvider.id,
-        model_id: currentBinding.model_id,
-        expected_binding_scope: boundProvider.binding_scope,
-        extras: nextExtras,
-      },
-      "已更新出图方式",
-    );
+    await updateBoundSettings({ extras: nextExtras }, "已更新出图方式");
   };
 
   // ── 槽位专属：voice_tts 音色 / 语速 / 参考原话 ──
@@ -2391,16 +2277,7 @@ export function InlineSlotConfigurator({
       delete nextExtras.prompt_text;
     }
 
-    const ok = await commitSlotBinding(
-      {
-        mode: "registry_ref",
-        provider_id: boundProvider.id,
-        model_id: currentBinding.model_id,
-        expected_binding_scope: boundProvider.binding_scope,
-        extras: nextExtras,
-      },
-      "声音设置已保存",
-    );
+    const ok = await updateBoundSettings({ extras: nextExtras }, "声音设置已保存");
     if (ok) setTtsExtrasDirty(false);
   };
 
@@ -2408,16 +2285,7 @@ export function InlineSlotConfigurator({
   const handleSelectFallback = async (encodedValue) => {
     if (isReadonly || !boundProvider || !isBound) return;
     if (!encodedValue) {
-      await commitSlotBinding(
-        {
-          mode: "registry_ref",
-          provider_id: boundProvider.id,
-          model_id: currentBinding.model_id,
-          expected_binding_scope: boundProvider.binding_scope,
-          extras: currentBinding.extras || {},
-        },
-        "已取消备用大模型",
-      );
+      await updateBoundSettings({}, "已取消备用大模型");
       return;
     }
     const sepIdx = encodedValue.indexOf("|");
@@ -2442,13 +2310,8 @@ export function InlineSlotConfigurator({
       if (!ok) return;
     }
 
-    await commitSlotBinding(
+    await updateBoundSettings(
       {
-        mode: "registry_ref",
-        provider_id: boundProvider.id,
-        model_id: currentBinding.model_id,
-        expected_binding_scope: boundProvider.binding_scope,
-        extras: currentBinding.extras || {},
         fallback: {
           provider_id: fbProv.id,
           model_id: fbModelId,
@@ -2624,15 +2487,16 @@ export function InlineSlotConfigurator({
     const modelState = isPending
       ? "pending"
       : isActiveBound
-        ? (isRuntimeOverride ? "cloud-selected" : "active")
+        ? (boundLive ? "active" : "cloud-selected")
         : "idle";
 
     return (
       <div
         key={model.id}
-        className={`ai-inline-model-row${isActiveBound ? " is-selected is-active" : ""}${isActiveBound && isRuntimeOverride ? " is-override" : ""}${isPending ? " is-pending" : ""}${capOpen ? " is-editing" : ""}${isMismatchPinned ? " is-mismatch" : ""}`}
+        className={`ai-inline-model-row${isActiveBound ? " is-selected is-active" : ""}${isActiveBound && !boundLive ? " is-override" : ""}${isPending ? " is-pending" : ""}${capOpen ? " is-editing" : ""}${isMismatchPinned ? " is-mismatch" : ""}`}
         data-model-id={model.id}
         data-model-state={modelState}
+        data-bound-state={isActiveBound ? boundState.label : undefined}
       >
         <div className="ai-inline-model-main">
           <button
@@ -2672,11 +2536,7 @@ export function InlineSlotConfigurator({
             <span className="ai-inline-pending-pill">待确认</span>
           ) : isActiveBound ? (
             verdict === "match" ? (
-              isRuntimeOverride ? (
-                <span className="ai-inline-cloud-selected">云端已选</span>
-              ) : (
-                <span className="ai-inline-inuse">正在用</span>
-              )
+              <span className={boundLive ? "ai-inline-inuse" : "ai-inline-cloud-selected"}>{boundState.label}</span>
             ) : (
               <span className="ai-inline-warn-pill">能力不符</span>
             )
@@ -2733,6 +2593,9 @@ export function InlineSlotConfigurator({
   // ── 槽位专属区渲染 ──
   const renderSlotExtras = () => {
     if (!isBound || !boundProvider || effectiveForEdit) return null;
+    // 备用模型属于整个槽位，两层都显示；音色、改图模型等只属于当前绑定的那一家
+    const onBoundProvider = activeProvider?.id === boundProvider.id;
+    if (!onBoundProvider && !(screen === "list" && slotAllowsFallback(slotId, effectiveCatalog))) return null;
 
     if (slotId === "draw_image") {
       const editPart = partitionSlotModels("draw_image", boundProvider, { forEdit: true });
@@ -2833,7 +2696,7 @@ export function InlineSlotConfigurator({
             <div className="ai-inline-extra-card is-pending-locked" data-tts-extras-locked="true">
               <div className="ai-inline-extra-head">
                 <strong>声音参数</strong>
-                <span className="ai-inline-pending-lock-hint">{isRuntimeOverride ? "保存后可设置音色与语速" : "确认切换模型后可设置音色与语速"}</span>
+                <span className="ai-inline-pending-lock-hint">确认模型后可设置音色与语速</span>
               </div>
             </div>
           </div>
@@ -2963,7 +2826,8 @@ export function InlineSlotConfigurator({
       const hasSavedOptionInGroups = !fbValue || eligibleGroups.some(
         (g) => g.provider.id === fb.provider_id && g.models.some((m) => m.id === fb.model_id),
       );
-      const isCloudEgressActive = Boolean(fbProv && isFallbackCloudEgress(boundProvider, fbProv));
+      const fallbackStale = bindingScopeStale(fb, fbProv);
+      const isCloudEgressActive = Boolean(fbProv && !fallbackStale && isFallbackCloudEgress(boundProvider, fbProv));
       const showReasoningWarning = slotId === "draw_text" && isReasoningModelSelected(boundProvider, currentBinding.model_id);
 
       return (
@@ -3004,6 +2868,24 @@ export function InlineSlotConfigurator({
                 ))}
               </select>
             </label>
+            {fallbackStale ? (
+              <div className="ai-inline-keybar-row" data-fallback-stale="true">
+                <p className="ai-inline-note is-warn ai-inline-keybar-grow" role="status">
+                  备用服务商「{fbProv.name}」的地址改过，重新确认前不会切到它。
+                </p>
+                {!isReadonly ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-reconfirm-fallback="true"
+                    disabled={controlsBusy}
+                    onClick={() => void handleSelectFallback(fbValue)}
+                  >
+                    重新确认备用
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {isCloudEgressActive ? (
               <p className="ai-inline-note is-warn">
                 已确认：本机主模型出错时，本次请求会切换到云端「{fbProv.name}」。
@@ -3019,10 +2901,8 @@ export function InlineSlotConfigurator({
   };
 
   // ── 渲染主体 ──
-  const showVendorPanel = !effectiveForEdit && (vendorPickerOpen || (!activeProvider && !loading));
   const hasActivePendingDraft = Boolean(pendingSelection && pendingProvider);
-  const showAnchorBar = Boolean((!showVendorPanel && activeProvider) || hasActivePendingDraft);
-  const showPickerBody = Boolean(!showVendorPanel && activeProvider && !pickerCollapsed);
+  const showAnchorBar = Boolean(activeProvider || hasActivePendingDraft);
   const totalModelsOnProvider = Array.isArray(activeProvider?.models) ? activeProvider.models.length : 0;
   const trimmedModelQuery = modelQuery.trim();
   const showFamilyToggle = !trimmedModelQuery && partition.matched.length > 24;
@@ -3055,10 +2935,10 @@ export function InlineSlotConfigurator({
     return {
       modelId: activeBoundModelId,
       label: obj ? modelShortDisplayName(obj) : modelShortDisplayName(activeBoundModelId),
-      badgeLabel: isRuntimeOverride ? "云端已选" : "正在用",
-      isOverride: isRuntimeOverride,
+      badgeLabel: boundState.label,
+      isOverride: !boundLive,
     };
-  }, [activeBoundModelId, displayedMatched, isRuntimeOverride]);
+  }, [activeBoundModelId, displayedMatched, boundState.label, boundLive]);
 
   const pendingGroupSummary = useMemo(() => {
     if (!pendingModelIdOnActiveProvider) return null;
@@ -3102,35 +2982,6 @@ export function InlineSlotConfigurator({
     });
   };
 
-  const collapsePicker = () => {
-    setPickerCollapsed(true);
-    setRevealAnchorNonce(0);
-  };
-
-  const handleExpandPicker = () => {
-    setPickerCollapsed(false);
-    setVendorPickerOpen(false);
-    const targetProvId = effectiveForEdit
-      ? (boundProvider?.id || "")
-      : (pendingSelection?.providerId || (isBound ? currentBinding.provider_id : "") || activeProvider?.id || "");
-    if (!effectiveForEdit && targetProvId && slotProviders.some((p) => p.id === targetProvId)) {
-      setSelectedProviderId(targetProvId);
-    }
-    const targetProv = selectProviderById(providers, targetProvId);
-    if (targetProv) {
-      const targetModelIds = [];
-      if (pendingSelection && pendingSelection.providerId === targetProv.id && Boolean(pendingSelection.forEdit) === effectiveForEdit && pendingSelection.modelId) {
-        targetModelIds.push(pendingSelection.modelId);
-      }
-      if (isBound && currentBinding.provider_id === targetProv.id) {
-        const boundId = effectiveForEdit ? (currentBinding.extras?.edit_model_id || "") : (currentBinding.model_id || "");
-        if (boundId) targetModelIds.push(boundId);
-      }
-      ensureMakersExpandedForModels(targetProv, targetModelIds);
-    }
-    setRevealAnchorNonce((n) => n + 1);
-  };
-
   const renderCompactPill = (provider, model, duplicateNames) => {
     const isActiveBound = Boolean(
       isBound
@@ -3156,15 +3007,16 @@ export function InlineSlotConfigurator({
     const modelState = isPending
       ? "pending"
       : isActiveBound
-        ? (isRuntimeOverride ? "cloud-selected" : "active")
+        ? (boundLive ? "active" : "cloud-selected")
         : "idle";
 
     return (
       <div
         key={model.id}
-        className={`ai-inline-mpill${isActiveBound ? " is-selected is-active" : ""}${isActiveBound && isRuntimeOverride ? " is-override" : ""}${isPending ? " is-pending" : ""}${capOpen ? " is-editing" : ""}`}
+        className={`ai-inline-mpill${isActiveBound ? " is-selected is-active" : ""}${isActiveBound && !boundLive ? " is-override" : ""}${isPending ? " is-pending" : ""}${capOpen ? " is-editing" : ""}`}
         data-model-id={model.id}
         data-model-state={modelState}
+        data-bound-state={isActiveBound ? boundState.label : undefined}
         data-compact-pill="true"
       >
         <button
@@ -3182,7 +3034,7 @@ export function InlineSlotConfigurator({
               <Check size={10} strokeWidth={3.2} />
             </span>
           ) : isActiveBound ? (
-            <span className={`ai-inline-mpill-check${isRuntimeOverride ? " is-override" : " is-active"}`} aria-hidden="true">
+            <span className={`ai-inline-mpill-check${boundLive ? " is-active" : " is-override"}`} aria-hidden="true">
               <Check size={10} strokeWidth={3.2} />
             </span>
           ) : null}
@@ -3300,200 +3152,50 @@ export function InlineSlotConfigurator({
     );
   };
 
-  const renderAnchorBar = () => {
-    if (!showAnchorBar) return null;
-    const isConfirming = busyTag === `bind-${slotId}`;
-    const hasPending = Boolean(pendingSelection && pendingProvider);
-    const currentModelText = isBound && boundProvider
-      ? (effectiveForEdit
-        ? (currentBinding.extras?.edit_model_id
-          ? `${boundProvider.name} · ${currentBinding.extras.edit_model_id}`
-          : `${boundProvider.name} · 跟随生图（${currentBinding.model_id}）`)
-        : `${boundProvider.name} · ${currentBinding.model_id}`)
-      : "未设置";
-    const pendingTargetText = hasPending
-      ? (pendingSelection.forEdit && !pendingSelection.modelId
-        ? `跟生图用同一个模型（${currentBinding.model_id}）`
-        : `${pendingProvider.name} · ${pendingSelection.modelId}`)
-      : "";
-    const anchorState = hasPending
-      ? "pending"
-      : isBound && boundProvider
-        ? (isRuntimeOverride ? "override" : "active")
-        : "unbound";
-    const confirmDisabled = Boolean(
-      isReadonly
-        || busyTag
-        || !pendingProvider?.enabled
-        || pendingPlan?.error,
+  /** 保存、切换结果与错误：第二层在底部条里，第一层在列表下方。 */
+  const renderFeedback = (errorText) => {
+    // 可重试的失败只在当时的前提还成立时保留：切换条件变了、云端被锁定、绑定换了目标，或来源已经恢复正常，都作废
+    const retry = switchResult?.retry;
+    const retryExpired = Boolean(retry) && (
+      switchResult.epoch !== switchEpoch
+      || (retry.target && (
+        cloudLocked
+        || retry.target.provider_id !== currentBinding.provider_id
+        || retry.target.model_id !== currentBinding.model_id
+        || (boundLive && !idleReason)
+      ))
     );
-    const switchToCloudDisabled = Boolean(
-      runtimeOverride?.switching
-        || runtimeOverride?.switchDisabled
-        || busyTag,
-    );
-    const switchDisabledReason = runtimeOverride?.canSwitchToCloud && runtimeOverride?.switchDisabled
-      ? String(runtimeOverride.switchDisabledReason || "").trim()
-      : "";
-    const anchorErrorText = errorMsg
-      || (hasPending ? (pendingPlan?.error || (!pendingProvider?.enabled ? `服务商「${pendingProvider.name}」已停用，请先重新启用或取消` : "")) : "");
-
+    const result = retryExpired ? null : switchResult;
     return (
-      <div
-        ref={anchorBarRef}
-        className={`ai-inline-anchor-bar is-${anchorState}${nudgeActive ? " is-nudged" : ""}${pickerCollapsed ? " is-collapsed-picker" : ""}`}
-        data-anchor-bar={slotId}
-        data-anchor-state={anchorState}
-      >
-        <div className="ai-inline-anchor-main">
-          {hasPending ? (
-            <>
-              <div className="ai-inline-anchor-info">
-                <div className="ai-inline-anchor-line">
-                  <span className="ai-inline-anchor-badge is-pending">待确认</span>
-                  <strong className="ai-inline-anchor-primary" title={pendingTargetText}>
-                    {isRuntimeOverride ? "将保存为云端模型" : "将换成"} {pendingTargetText}
-                  </strong>
-                </div>
-                <span className="ai-inline-anchor-sub">当前：{currentModelText}</span>
-              </div>
-              <div className="ai-inline-anchor-actions">
-                {renderSlotTestControl()}
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm ai-inline-confirm-btn"
-                  data-confirm-model-btn="true"
-                  disabled={confirmDisabled}
-                  title="快捷键：⌘/Ctrl + Enter"
-                  onClick={() => void handleConfirmPending()}
-                >
-                  {isConfirming ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-                  <span>
-                    {isConfirming
-                      ? (isRuntimeOverride ? "正在保存…" : "正在切换…")
-                      : (isRuntimeOverride ? "保存为云端模型" : "使用这个模型")}
-                  </span>
-                </button>
-                {isRuntimeOverride ? <span className="ai-inline-anchor-sub" data-save-only-note="true">暂不切换</span> : null}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  data-cancel-model-btn="true"
-                  disabled={Boolean(busyTag)}
-                  title="快捷键：Esc"
-                  onClick={() => {
-                    setPendingSelection(null);
-                    setErrorMsg("");
-                  }}
-                >
-                  取消
-                </button>
-              </div>
-            </>
-          ) : isBound && boundProvider ? (
-            <>
-              <div className="ai-inline-anchor-info">
-                <div className="ai-inline-anchor-line">
-                  <span className={`ai-inline-anchor-badge${isRuntimeOverride ? " is-override" : " is-active"}`}>
-                    {isRuntimeOverride ? "云端已选" : "正在用"}
-                  </span>
-                  <strong className="ai-inline-anchor-primary" title={currentModelText}>
-                    {currentModelText}
-                  </strong>
-                </div>
-                {isRuntimeOverride ? (
-                  <span className="ai-inline-anchor-sub">
-                    当前实际用 {runtimeOverride.label}
-                    {runtimeOverride.detail ? `（${runtimeOverride.detail}）` : ""}
-                    {switchDisabledReason ? ` · ${switchDisabledReason}` : ""}
-                  </span>
-                ) : null}
-              </div>
-              <div className="ai-inline-anchor-actions">
-                {renderSlotTestControl()}
-                {isRuntimeOverride && runtimeOverride.canSwitchToCloud && onSwitchToCloud && !isReadonly ? (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-switch-to-cloud-btn="true"
-                    disabled={switchToCloudDisabled}
-                    title={runtimeOverride.switchDisabledReason || undefined}
-                    onClick={() => {
-                      if (!switchToCloudDisabled) void onSwitchToCloud();
-                    }}
-                  >
-                    {runtimeOverride.switching ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-                    <span>{runtimeOverride.switching ? "切换中…" : "使用云端模型"}</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  data-toggle-picker-btn="true"
-                  aria-expanded={!pickerCollapsed}
-                  onClick={() => (pickerCollapsed ? handleExpandPicker() : collapsePicker())}
-                >
-                  <span>{pickerCollapsed ? "换模型" : "收起模型"}</span>
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="ai-inline-anchor-info">
-                <div className="ai-inline-anchor-line">
-                  <span className="ai-inline-anchor-badge is-unbound">未设置</span>
-                  <strong className="ai-inline-anchor-primary">还没选模型</strong>
-                </div>
-                {isRuntimeOverride ? (
-                  <span className="ai-inline-anchor-sub">
-                    当前实际用 {runtimeOverride.label}
-                    {runtimeOverride.detail ? `（${runtimeOverride.detail}）` : ""}
-                    {switchDisabledReason ? ` · ${switchDisabledReason}` : ""}
-                  </span>
-                ) : null}
-              </div>
-              <div className="ai-inline-anchor-actions">
-                {renderSlotTestControl()}
-                {isRuntimeOverride && runtimeOverride.canSwitchToCloud && onSwitchToCloud && !isReadonly ? (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-switch-to-cloud-btn="true"
-                    disabled={switchToCloudDisabled}
-                    title={runtimeOverride.switchDisabledReason || undefined}
-                    onClick={() => {
-                      if (!switchToCloudDisabled) void onSwitchToCloud();
-                    }}
-                  >
-                    {runtimeOverride.switching ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-                    <span>{runtimeOverride.switching ? "切换中…" : "使用云端模型"}</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  data-toggle-picker-btn="true"
-                  aria-expanded={!pickerCollapsed}
-                  onClick={() => (pickerCollapsed ? handleExpandPicker() : collapsePicker())}
-                >
-                  <span>{pickerCollapsed ? "选模型" : "收起模型"}</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {hasPending && pendingPlan?.warnings?.length > 0 ? (
-          <div className="ai-inline-anchor-warn" role="status" data-anchor-warnings="true">
+      <>
+        {errorText ? (
+          <div className="ai-inline-anchor-err" role="alert">
             <AlertTriangle size={13} aria-hidden="true" />
-            <span>{pendingPlan.warnings.join("；")}</span>
+            <span>{errorText}</span>
           </div>
         ) : null}
 
-        {anchorErrorText ? (
-          <div className="ai-inline-anchor-err" role="alert">
-            <AlertTriangle size={13} aria-hidden="true" />
-            <span>{anchorErrorText}</span>
+        {result ? (
+          <div
+            className={result.ok ? "ai-inline-anchor-status" : "ai-inline-anchor-err"}
+            role={result.ok ? "status" : "alert"}
+            data-switch-result={result.ok ? "ok" : "failed"}
+          >
+            {result.ok
+              ? <CheckCircle2 size={13} className="ai-inline-ico-ok" aria-hidden="true" />
+              : <AlertTriangle size={13} aria-hidden="true" />}
+            <span className="ai-inline-keybar-grow">{result.text}</span>
+            {result.retry && !isReadonly ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                data-retry-switch-btn="true"
+                disabled={controlsBusy}
+                onClick={() => void retrySwitch(result.retry)}
+              >
+                重试
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -3505,7 +3207,7 @@ export function InlineSlotConfigurator({
               <button
                 type="button"
                 className="ai-inline-link-accent"
-                disabled={Boolean(busyTag)}
+                disabled={controlsBusy}
                 onClick={() => void handleUndoLastSwitch()}
               >
                 撤销
@@ -3531,6 +3233,112 @@ export function InlineSlotConfigurator({
             )}
           </div>
         ) : null}
+      </>
+    );
+  };
+
+  const renderAnchorBar = () => {
+    if (!showAnchorBar) return null;
+    const hasPending = hasActivePendingDraft;
+    const savedModelText = isBound && boundProvider
+      ? (effectiveForEdit
+        ? (currentBinding.extras?.edit_model_id
+          ? `${boundProvider.name} · ${currentBinding.extras.edit_model_id}`
+          : `${boundProvider.name} · 跟随生图（${currentBinding.model_id}）`)
+        : `${boundProvider.name} · ${currentBinding.model_id}`)
+      : "";
+    const pendingText = hasPending
+      ? (pendingSelection.forEdit && !pendingSelection.modelId
+        ? `跟生图用同一个模型（${currentBinding.model_id}）`
+        : `${pendingProvider.name} · ${pendingSelection.modelId}`)
+      : "";
+    const anchorState = hasPending
+      ? "pending"
+      : !savedModelText
+        ? "unbound"
+        : boundLive
+          ? "active"
+          : "override";
+    const badge = hasPending ? "待确认" : boundState.label;
+    const primary = hasPending
+      ? `${cloudLocked ? "将保存" : "将换成"} ${pendingText}`
+      : savedModelText || "还没选模型";
+    const details = [
+      isRuntimeOverride ? runtimeOverride.text : (hasPending && savedModelText ? `当前：${savedModelText}` : ""),
+      cloudLocked ? runtimeOverride.lockedReason : "",
+      canSwitchToCloud && (hasPending || savedModelText) ? runtimeOverride.impact : "",
+      scopeStale && (!hasPending || pendingProvider.id === boundProvider.id) ? "供应商地址改过，确认后才会用新地址" : "",
+      isRuntimeOverride ? "" : idleReason,
+      hasPending ? "" : boundState.reason,
+    ].filter(Boolean).join(" · ");
+    // 已保存但没在用时，同一个按钮直接用回它
+    const canUseSaved = !hasPending && Boolean(savedModelText) && (canSwitchToCloud || scopeStale);
+    const targetProblem = hasPending ? pendingProblem : canUseSaved ? savedProblem : "";
+    const warnings = (hasPending ? pendingPlan : canUseSaved ? rescopePlan : null)?.warnings || [];
+    const confirmLabel = busyTag === `switch-${slotId}`
+      ? "正在切换…"
+      : busyTag === `bind-${slotId}`
+        ? (isRuntimeOverride ? "正在保存…" : "正在切换…")
+        : cloudLocked
+          ? "保存这个模型"
+          : "使用这个模型";
+
+    return (
+      <div
+        ref={anchorBarRef}
+        className={`ai-inline-anchor-bar is-${anchorState}${nudgeActive ? " is-nudged" : ""}`}
+        data-anchor-bar={slotId}
+        data-anchor-state={anchorState}
+      >
+        <div className="ai-inline-anchor-main">
+          <div className="ai-inline-anchor-info">
+            <div className="ai-inline-anchor-line">
+              <span className={`ai-inline-anchor-badge is-${anchorState}`} data-bound-state={hasPending ? undefined : badge}>{badge}</span>
+              <strong className="ai-inline-anchor-primary" title={primary}>{primary}</strong>
+            </div>
+            {details ? <span className="ai-inline-anchor-sub">{details}</span> : null}
+          </div>
+          <div className="ai-inline-anchor-actions">
+            {renderSlotTestControl()}
+            {(hasPending || canUseSaved) && !isReadonly ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm ai-inline-confirm-btn"
+                data-confirm-model-btn="true"
+                disabled={controlsBusy || Boolean(targetProblem)}
+                title={hasPending ? "快捷键：⌘/Ctrl + Enter" : undefined}
+                onClick={() => void (hasPending ? handleConfirmPending() : handleUseSaved())}
+              >
+                {confirmLabel.startsWith("正在") ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
+                <span>{confirmLabel}</span>
+              </button>
+            ) : null}
+            {hasPending ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                data-cancel-model-btn="true"
+                disabled={Boolean(busyTag)}
+                title="快捷键：Esc"
+                onClick={() => {
+                  setPendingSelection(null);
+                  setErrorMsg("");
+                }}
+              >
+                取消
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {warnings.length > 0 ? (
+          <div className="ai-inline-anchor-warn" role="status" data-anchor-warnings="true">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>{warnings.join("；")}</span>
+          </div>
+        ) : null}
+
+        {renderFeedback(errorMsg || targetProblem)}
 
         {testResult ? (
           <div
@@ -3551,7 +3359,7 @@ export function InlineSlotConfigurator({
               <span>{testResult.text}</span>
               {isRuntimeOverride ? (
                 <span className="ai-inline-anchor-test-cloud" data-slot-test-cloud-note="true">
-                  （本次测的是云端已选模型，不是当前运行的本地模型）
+                  （本次测的是上面这个模型，不是当前实际在用的）
                 </span>
               ) : null}
             </span>
@@ -3585,6 +3393,77 @@ export function InlineSlotConfigurator({
     );
   };
 
+  const localStateLabel = (source) => (source.active ? selectedSourceLabel({ problem: source.problem, idle: Boolean(idleReason) }) : "");
+  const sourceRows = [
+    ...localSources.map((source) => ({
+      key: `local:${source.id}`,
+      Icon: source.Icon,
+      name: source.name,
+      sub: source.sub,
+      warn: source.warn,
+      checked: source.active,
+      stateText: localStateLabel(source),
+      useDisabled: Boolean(source.disabledReason),
+      useTitle: source.disabledReason || (source.active ? "已选这一家，要换请打开另一行" : `改用${source.name}`),
+    })),
+    ...slotProviders.map((provider) => {
+      const bound = boundProvider?.id === provider.id;
+      const checked = bound && boundState.selected;
+      const last = lastModels.get(provider.id);
+      // 当前绑定的那一行由右侧状态说明问题，其余行在副标题里说
+      const problem = bound
+        ? (scopeStale ? "地址改过" : "")
+        : !provider.enabled
+          ? "已停用"
+          : providerNeedsKey(provider)
+            ? "未填密钥"
+            : "";
+      return {
+        key: provider.id,
+        vendorId: resolveProviderVendorId(provider, effectiveCatalog),
+        name: provider.name,
+        tag: provider.protocol === "local_gateway" ? "本机网关" : "",
+        sub: [
+          problem,
+          addressHost(provider.base_url),
+          `${partitionSlotModels(slotId, provider).matched.length} 个可用模型`,
+          last ? `${bound ? "当前" : "上次用"} ${last.model_id}` : "",
+          bound && currentBinding.fallback ? `备用 ${currentBinding.fallback.model_id}` : "",
+        ].filter(Boolean).join(" · "),
+        warn: Boolean(problem) || (bound && boundState.problem),
+        keyHint: provider.has_key ? provider.key_hint || "已存密钥" : "",
+        checked,
+        stateText: bound ? boundState.label : "",
+        boundState: bound ? boundState.label : undefined,
+        useDisabled: cloudLocked,
+        useTitle: cloudLocked
+          ? runtimeOverride.lockedReason
+          : checked
+            ? "已选这一家，要换请打开另一行"
+            : [last ? `改用 ${last.model_id}` : "先选一个模型", canSwitchToCloud ? runtimeOverride.impact : ""].filter(Boolean).join("；"),
+      };
+    }),
+  ];
+
+  const renderBackHeader = (title, mark) => (
+    <div className="ai-src-head">
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        data-source-back="true"
+        onClick={() => {
+          setView(LIST_VIEW);
+          setErrorMsg("");
+        }}
+      >
+        <ArrowLeft size={13} aria-hidden="true" />
+        返回
+      </button>
+      {mark}
+      <strong>{title}</strong>
+    </div>
+  );
+
   return (
     <div
       ref={rootRef}
@@ -3592,7 +3471,7 @@ export function InlineSlotConfigurator({
       className={`ai-inline-cfg${compact ? " is-compact" : ""}${isReadonly ? " is-readonly" : ""}`}
       data-slot-configurator={slotId}
       data-slot-dirty={draftPayload.dirty ? "true" : "false"}
-      data-picker-collapsed={pickerCollapsed ? "true" : "false"}
+      data-source-screen={screen}
     >
       {isReadonly ? (
         <div className="ai-inline-readonly-banner" role="note">
@@ -3612,158 +3491,66 @@ export function InlineSlotConfigurator({
         <p className="ai-inline-note is-warn" role="alert">{storeError}</p>
       ) : null}
 
-      {!showAnchorBar && errorMsg ? (
-        <p className="ai-inline-note is-warn" role="alert">{errorMsg}</p>
-      ) : null}
-
-      {!showAnchorBar && statusMsg ? (
-        <div className="ai-inline-status-bar" role="status">
-          <CheckCircle2 size={14} className="ai-inline-ico-ok" aria-hidden="true" />
-          <span className="ai-inline-keybar-grow">{statusMsg}</span>
-          {lastUndoBinding && !isReadonly ? (
-            <button
-              type="button"
-              className="ai-inline-link-accent"
-              disabled={Boolean(busyTag)}
-              onClick={() => void handleUndoLastSwitch()}
-            >
-              撤销
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {!showAnchorBar && voiceSync?.applied_mode === "pending" ? (
-        <div className={`ai-inline-sync-bar${voiceSyncTimedOut ? " is-warn" : ""}`} role="status">
-          {voiceSyncTimedOut ? (
-            <>
-              <span>语音服务热同步等待超时，请手动刷新检查。</span>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void retryVoiceSyncPoll()}>
-                立即刷新
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="ai-inline-spin" aria-hidden="true" />
-              <span>语音服务正在同步最新模型配置…</span>
-            </>
-          )}
-        </div>
-      ) : null}
-
-      {/* 1. 选厂商胶囊行（draw_image 改图独立模式共用生图服务商，不另切服务商） */}
-      {!effectiveForEdit ? (
+      {/* 1. 来源列表：选实际用哪一家，点行进详情 */}
+      {screen === "list" ? (
         <>
-          <div className="ai-inline-pills" role="group" aria-label={`${slotDef?.label || slotId} 服务商`}>
-            {slotProviders.map((prov) => {
-              const active = !showVendorPanel && activeProvider?.id === prov.id;
-              const hasPendingHere = Boolean(pendingSelection && pendingSelection.providerId === prov.id);
-              const vid = resolveProviderVendorId(prov, effectiveCatalog);
-              return (
-                <button
-                  key={prov.id}
-                  type="button"
-                  className={`ai-inline-pill${active ? " is-on" : ""}${active && pickerCollapsed ? " is-collapsed" : ""}${hasPendingHere ? " has-pending" : ""}`}
-                  aria-pressed={active}
-                  aria-expanded={active ? !pickerCollapsed : undefined}
-                  title={active ? (pickerCollapsed ? "点击展开模型列表" : "再次点击收起模型列表") : undefined}
-                  onClick={() => {
-                    if (active) {
-                      if (pickerCollapsed) {
-                        setPickerCollapsed(false);
-                      } else {
-                        collapsePicker();
-                      }
-                      return;
-                    }
-                    setSelectedProviderId(prov.id);
-                    setVendorPickerOpen(false);
-                    setPickerCollapsed(false);
-                    setModelQuery("");
-                    setShowAllFamilies(false);
-                    setEditingCapModelId("");
-                    setErrorMsg("");
-                  }}
-                >
-                  <VendorMark vendorId={vid} />
-                  <span>{prov.name}</span>
-                  {prov.has_key ? (
-                    <span className="ai-inline-pill-key" title="已存密钥">
-                      <KeyRound size={12} aria-hidden="true" />
-                    </span>
-                  ) : null}
-                  {hasPendingHere ? (
-                    <span className="ai-inline-pill-pending-dot" title="有待确认模型" aria-hidden="true" />
-                  ) : null}
-                  {!prov.enabled ? <span className="ai-inline-pill-off">已停用</span> : null}
-                  {active ? (
-                    <span className={`ai-inline-pill-caret${pickerCollapsed ? " is-collapsed" : ""}`} aria-hidden="true">
-                      <ChevronUp size={13} />
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-            {!isReadonly ? (
-              <button
-                type="button"
-                className={`ai-inline-pill is-more${showVendorPanel ? " is-on" : ""}`}
-                aria-expanded={showVendorPanel}
-                onClick={() => {
-                  setVendorPickerOpen((prev) => {
-                    const next = !prev;
-                    if (next) setPickerCollapsed(false);
-                    return next;
-                  });
-                  setErrorMsg("");
-                }}
-              >
-                {showVendorPanel && activeProvider ? <X size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
-                <span>
-                  {showVendorPanel && activeProvider
-                    ? "收起"
-                    : filterLocalGatewayOnly === true
-                      ? "其他本机服务"
-                      : "更多厂商"}
-                </span>
-              </button>
-            ) : null}
-          </div>
-          {renderUnsupportedProvidersHint()}
+          {isRuntimeOverride && !localSources.some((source) => source.active) ? (
+            <p className="ai-inline-note" data-runtime-note="true">
+              {[runtimeOverride.text, cloudLocked ? runtimeOverride.lockedReason : ""].filter(Boolean).join(" · ")}
+            </p>
+          ) : null}
+          {hasSources ? (
+            <SlotProviderList
+              label={slotDef?.label || slotId}
+              rows={sourceRows}
+              disabled={isReadonly || controlsBusy}
+              onUse={(key) => void handleUseSource(key)}
+              onOpen={openSource}
+              onAdd={isReadonly ? undefined : () => setView({ kind: "add" })}
+              onManageKeys={isReadonly ? undefined : (onOpenKeyManager || openKeyManagerDrawer)}
+            />
+          ) : null}
         </>
       ) : null}
 
-      {/* 2. 更多厂商分组搜索 & 首次接入表单 */}
-      {showVendorPanel ? (
-        <VendorConnectFlow
-          slotId={slotId}
-          catalog={effectiveCatalog}
-          snapshot={snapshot}
-          providers={providers}
-          filterLocalGatewayOnly={filterLocalGatewayOnly}
-          disabled={isReadonly}
-          busy={Boolean(busyTag)}
-          showFooterLink={!isReadonly}
-          onOpenKeyManager={onOpenKeyManager}
-          onCancel={activeProvider ? () => setVendorPickerOpen(false) : undefined}
-          onSelectExisting={(prov) => {
-            setSelectedProviderId(prov.id);
-            setVendorPickerOpen(false);
-            setPickerCollapsed(false);
-            setModelQuery("");
-            setErrorMsg("");
-          }}
-          onCreatedProvider={async (created, createRes, refreshRes, note) => {
-            await notifyAfterMutation(refreshRes?.ok ? refreshRes : createRes);
-            if (created?.id) {
-              setSelectedProviderId(created.id);
-              setVendorPickerOpen(false);
-              setPickerCollapsed(false);
-            }
-            setStatusMsg(note || "已接入新服务商");
-          }}
-        />
+      {screen === "list" || screen === "add" ? renderUnsupportedProvidersHint() : null}
+
+      {screen === "local" ? (
+        <>
+          {renderBackHeader(openLocalSource.name, <VendorMark Icon={openLocalSource.Icon} />)}
+          {openLocalSource.renderDetail({
+            openAdd: () => setView({ kind: "add" }),
+            applySource: applyLocalSource,
+            busy: isReadonly || controlsBusy,
+            stateLabel: localStateLabel(openLocalSource),
+          })}
+        </>
       ) : null}
+
+      {/* 2. 添加供应商：选厂商与首次接入表单 */}
+      {screen === "add" ? (
+        <>
+          {hasSources ? renderBackHeader("添加供应商", null) : null}
+          <VendorConnectFlow
+            slotId={slotId}
+            catalog={effectiveCatalog}
+            snapshot={snapshot}
+            providers={providers}
+            disabled={isReadonly}
+            busy={Boolean(busyTag)}
+            showFooterLink={!hasSources}
+            onOpenKeyManager={onOpenKeyManager}
+            onSelectExisting={(prov) => openSource(prov.id)}
+            onCreatedProvider={async (created, createRes, refreshRes, note) => {
+              await notifyAfterMutation(refreshRes?.ok ? refreshRes : createRes);
+              if (created?.id) openSource(created.id);
+              setStatusMsg(note || "已接入新服务商");
+            }}
+          />
+        </>
+      ) : null}
+
+      {!showAnchorBar ? renderFeedback(errorMsg) : null}
 
       {/* 3. draw_image 独立改图但尚未选生图模型时的空态 */}
       {effectiveForEdit && !activeProvider ? (
@@ -3773,9 +3560,24 @@ export function InlineSlotConfigurator({
         </div>
       ) : null}
 
-      {/* 4. 选中服务商且未收起外层模型区：原地密钥区 + 能力真筛选模型列表 + 底部轻操作栏 */}
-      {showPickerBody ? (
+      {/* 4. 某家供应商：地址 → 密钥 → 模型 */}
+      {activeProvider ? (
         <>
+          {effectiveForEdit
+            ? null
+            : renderBackHeader(
+              activeProvider.name,
+              <VendorMark vendorId={resolveProviderVendorId(activeProvider, effectiveCatalog)} />,
+            )}
+          <ProviderAddressRow
+            key={activeProvider.id}
+            provider={activeProvider}
+            vendorId={resolveProviderVendorId(activeProvider, effectiveCatalog)}
+            catalog={effectiveCatalog}
+            disabled={isReadonly}
+            busy={Boolean(busyTag)}
+            onSave={(change) => handleSaveAddress(activeProvider, change)}
+          />
           <InlineKeyReplaceRow
             provider={activeProvider}
             usedSlots={activeUsedSlots}
@@ -3860,7 +3662,7 @@ export function InlineSlotConfigurator({
           {pinnedMismatchBoundModel ? (
             <div className="ai-inline-pinned-warn">
               <p className="ai-inline-note is-warn" role="status">
-                当前在用的 <span className="mono">{pinnedMismatchBoundModel.model.id}</span>{" "}
+                已绑定的 <span className="mono">{pinnedMismatchBoundModel.model.id}</span>{" "}
                 {(slotId === "voice_asr" || slotId === "voice_tts") && isDedicatedAudioProtocolModel(pinnedMismatchBoundModel.model.id)
                   ? "需要专用接口，当前槽位不支持"
                   : pinnedMismatchBoundModel.verdict === "unknown"
@@ -3886,8 +3688,9 @@ export function InlineSlotConfigurator({
               const isFollowGenPending = Boolean(pendingSelection?.forEdit && pendingSelection.modelId === "");
               return (
                 <div
-                  className={`ai-inline-model-row${isFollowGenActive ? " is-selected is-active" : ""}${isFollowGenActive && isRuntimeOverride ? " is-override" : ""}${isFollowGenPending ? " is-pending" : ""}`}
+                  className={`ai-inline-model-row${isFollowGenActive ? " is-selected is-active" : ""}${isFollowGenActive && !boundLive ? " is-override" : ""}${isFollowGenPending ? " is-pending" : ""}`}
                   data-model-id=""
+                  data-bound-state={isFollowGenActive ? boundState.label : undefined}
                 >
                   <div className="ai-inline-model-main">
                     <button
@@ -3909,11 +3712,7 @@ export function InlineSlotConfigurator({
                     {isFollowGenPending ? (
                       <span className="ai-inline-pending-pill">待确认</span>
                     ) : isFollowGenActive ? (
-                      isRuntimeOverride ? (
-                        <span className="ai-inline-cloud-selected">云端已选</span>
-                      ) : (
-                        <span className="ai-inline-inuse">正在用</span>
-                      )
+                      <span className={boundLive ? "ai-inline-inuse" : "ai-inline-cloud-selected"}>{boundState.label}</span>
                     ) : null}
                   </div>
                 </div>
@@ -4138,8 +3937,8 @@ export function InlineSlotConfigurator({
       {/* 6. 槽位专属区（改图模型/方言、TTS 声音、单层备用大模型） */}
       {renderSlotExtras()}
 
-      {/* 7. 调用方透传的附加区域 */}
-      {extraContent ? <div className="ai-inline-parent-extra">{extraContent}</div> : null}
+      {/* 7. 调用方给当前绑定供应商附加的设置（如百炼声音克隆） */}
+      {boundProviderContent && activeProvider?.id === boundProvider?.id ? boundProviderContent : null}
     </div>
   );
 }

@@ -544,6 +544,21 @@ export function isProviderAllowedForSlot(slotId, provider, catalog = null) {
 }
 
 /** 主槽为本机网关而备用槽为云端协议时，须显式勾选出网确认（防本机隐私数据静默外泄）。 */
+export function sameBindingScope(a, b) {
+  return a.protocol === b.protocol
+    && a.canonical_origin === b.canonical_origin
+    && a.approved_service_path_prefix === b.approved_service_path_prefix;
+}
+
+/** 供应商地址改过后，后端按旧地址范围拒绝调用，要用户重新确认一次。 */
+export function bindingScopeStale(ref, provider) {
+  return Boolean(
+    provider?.binding_scope
+      && ref?.expected_binding_scope
+      && !sameBindingScope(provider.binding_scope, ref.expected_binding_scope),
+  );
+}
+
 export function isFallbackCloudEgress(primaryProvider, fallbackProvider) {
   return Boolean(
     primaryProvider?.protocol === "local_gateway"
@@ -887,6 +902,9 @@ export function buildSlotBindingPlan({
       warnings.push("切至本机主模型会清空原云端备用，避免本机内容静默出网");
     } else if (isDuplicate) {
       warnings.push("新主模型与原备用模型相同，切换后会清空原备用设置");
+    } else if (fbProv && fbProv.id !== provider.id && bindingScopeStale(fb, fbProv)) {
+      // 外发许可只对用户确认时的那个源站有效
+      warnings.push(`备用服务商「${fbProv.name}」的地址改过，切换后会取消备用，需要时请重新选`);
     } else if (fbProv) {
       nextFallback = {
         provider_id: fb.provider_id,
@@ -1863,6 +1881,28 @@ export function updateAiProvider(providerId, body, options) {
     normalizeProviderMutationBody(body),
     { timeoutMs: 15_000, ...options },
   );
+}
+
+/** 整条更新接口的请求体：沿用已存字段，只改 `changes` 里给出的项；默认保留原密钥。 */
+export function providerUpdateBody(provider, revision, changes = {}) {
+  return {
+    name: provider.name,
+    protocol: provider.protocol,
+    gateway_preset: provider.gateway_preset ?? null,
+    enabled: provider.enabled,
+    base_url: provider.base_url,
+    key_requirement: provider.key_requirement,
+    key_action: { action: "keep" },
+    ...(provider.vendor_id ? { vendor_id: provider.vendor_id } : {}),
+    ...(provider.vendor_id && provider.region_id ? { region_id: provider.region_id } : {}),
+    ...changes,
+    expected_registry_revision: revision,
+  };
+}
+
+/** 读取完整密钥，只在用户点击“显示密钥”时调用；返回值不得写入共享状态、存储或日志。 */
+export function revealAiProviderKey(providerId, options) {
+  return postJson(`/api/ai/providers/${encodeURIComponent(providerId)}/key/reveal`, {}, { timeoutMs: 15_000, ...options });
 }
 
 export function deleteAiProvider(providerId, expectedRegistryRevision, options) {

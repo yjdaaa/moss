@@ -25,10 +25,10 @@ use laser_runtime::provider_registry::{
     delete_provider_model, evaluate_registry_lifecycle, inspect_slot_binding,
     merge_provider_models, now_ms, parse_slot_kind, provider_api_key_secret_name,
     read_cached_model_catalog, read_model_catalog_auto_sync, read_model_catalog_sync_status,
-    read_provider_record, read_registry_snapshot, registry_write_lock, save_cached_model_catalog,
-    set_slot_binding, should_run_model_catalog_auto_sync, touch_model_catalog_last_checked,
-    update_provider, upsert_provider_model, verify_draft_outbound_url,
-    verify_provider_outbound_target, write_model_catalog_auto_sync,
+    read_provider_record, read_registry_snapshot, registry_write_lock, reveal_provider_api_key,
+    save_cached_model_catalog, set_slot_binding, should_run_model_catalog_auto_sync,
+    touch_model_catalog_last_checked, update_provider, upsert_provider_model,
+    verify_draft_outbound_url, verify_provider_outbound_target, write_model_catalog_auto_sync,
 };
 use moss_ai_protocol::capability::{
     ProviderModelEntry, parse_compat_model_entry, parse_ollama_show_capabilities,
@@ -710,6 +710,13 @@ impl ApiService {
                     http_json(405, failure("仅支持 POST 请求", None))
                 });
             }
+            if let Some(provider_id) = rest.strip_suffix("/key/reveal") {
+                return Some(if method == "POST" {
+                    self.handle_ai_provider_key_reveal(provider_id)
+                } else {
+                    http_json(405, failure("仅支持 POST 请求", None))
+                });
+            }
             if let Some((provider_id, encoded_model_id)) = rest.split_once("/models/") {
                 return Some(match method {
                     "PUT" => {
@@ -905,6 +912,21 @@ impl ApiService {
                 }
                 http_json(200, success(val))
             }
+            Err(err) => registry_error_json(&err),
+        }
+    }
+
+    /// 全仓唯一返回密钥明文的出口：只读、不写日志；桌面来源校验在路由入口，`http_json` 统一带 `no-store`。
+    fn handle_ai_provider_key_reveal(&self, provider_id: &str) -> Vec<u8> {
+        let Some(db_mutex) = self.runtime_db.as_ref() else {
+            return http_json(503, failure("运行时数据库未启用", None));
+        };
+        let revealed = match db_mutex.lock() {
+            Ok(db) => reveal_provider_api_key(&db, provider_id),
+            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+        };
+        match revealed {
+            Ok(api_key) => http_json(200, success(json!({"api_key": api_key}))),
             Err(err) => registry_error_json(&err),
         }
     }

@@ -35,7 +35,7 @@ import {
   voiceErrorText,
 } from "../../voiceState.js";
 import { focusLocalModel, restartEffect } from "./shared.js";
-import { BuiltinModelGroup, focusBuiltinModelTab } from "./BuiltinModelGroup.jsx";
+import { BuiltinModelGroup, focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
 import { useMenuEscape } from "../useMenuEscape.js";
 
@@ -195,15 +195,7 @@ export function BuiltinModelGroups({ builtin }) {
       focusConfigGroup("builtin-model-jev", "voice-group-builtin-model-jev");
       return;
     }
-    const targetTab =
-      key === "llm"
-        ? status?.registry_bindings?.voice_llm?.protocol === "local_gateway"
-          ? "local_gateway"
-          : "cloud"
-        : view.localOn
-          ? "local"
-          : "cloud";
-    focusBuiltinModelTab(key, targetTab);
+    focusBuiltinModelGroup(key);
   };
 
   const toggleChainAudio = async (slot, url) => {
@@ -428,7 +420,7 @@ export function BuiltinModelGroups({ builtin }) {
       if (section === "jev") {
         focusConfigGroup("builtin-model-jev", "voice-group-builtin-model-jev");
       } else {
-        focusBuiltinModelTab(section, "cloud");
+        focusBuiltinModelGroup(section);
       }
       setMixNote({ ok: false, text: "请在下方直接选择云端服务商与模型。" });
       return;

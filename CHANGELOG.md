@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+### AI 生图里添加供应商时，最后一行厂商不再被截掉
+
+- **现象**：画板「AI 生图」弹窗里展开厂商列表，最后一行只露出一半，看着像被下面的工艺预设盖住。
+- **根因与修复**：厂商列表自带 440px 限高和滚动条，外面的弹窗也能滚动，两层叠在一起。弹窗内去掉列表自己的限高，只滚动弹窗；其他页面的厂商列表不变。
+- **验证**：`draw-ai-generate.browser.mjs` 新增宽窄两种窗口的检查，修前失败（截掉 65px），修后通过。Windows 界面未测（`unverified`）。
+- **关联**：`frontend/src/styles/15-workbench-draw-lab.css`、`frontend/tests/draw-ai-generate.browser.mjs`。
+
+### 画板上的圆角图形，刀路不再变成直角（r134）
+
+- **现象**：画板里画的是圆角矩形，生成的刀路预览和 G-code 却是直角。圆角菱形、弯曲的直线和箭头、折角箭头同样被拉直。
+- **根因与修复**：`sketch.rs` 转刀路时没读元素的 `roundness`，圆角一律按直角处理。现在按画板 Excalidraw 0.18 的同款曲线换算，拆成折线的误差不超过 0.05 画板单位；描边、填充和切割共用同一圈。重复点先合并，免得多切一个小圈；坐标溢出或曲线点数超过 40 万时报错。直角图形、手绘笔画、接口、默认值和发送门禁不变。已生成的旧刀路要重新生成。
+- **验证**：laser-api 测试 577/577、clippy 通过；新增 `rounded_rectangles_and_diamonds_keep_canvas_corners`、`rounded_lines_and_arrows_follow_canvas_curves`、`degenerate_curves_never_reach_the_toolpath`。未实机出光（`unverified`）。
+- **关联**：`crates/laser-api/src/sketch.rs`、r134。
+
+### 快捷方案没套用成功不再报成功，AI 生图弹窗不再盖住别的页面，换地址后旧密钥会清空（n249、r133）
+
+- **现象**：首次点「免费朗读」快捷方案，新建 Edge 朗读后绑定撞上版本冲突，界面仍报成功，来源也改了。画板「AI 生图」弹窗开着时切页，弹窗盖住别的页面。新建供应商填好密钥再换地址，旧密钥会发到新地址。
+- **根因与修复**：快捷方案一直用点击时的旧版本号，也不看每步结果；现在每步用最新版本，失败就停、不改来源，写明已保存和没做的，再点一次接着做、不重复新建。弹窗挂在 `body` 上，没跟着画板隐藏；现在离开时一起隐藏，回来恢复原样，生成不中断。发送确认框例外：离开画板就关闭，「已移动材料或原点」的勾选作废，回来要重新确认。换到别的源站就清空密钥并提示重填，只改路径或斜杠不清。接口、默认值与安全门禁不变。
+- **验证**：新增 `ai-config-honesty.browser.mjs`、`draw-overlay-visibility.browser.mjs`，`draw-ai-generate.browser.mjs` 加切页与生成中切页，`usability-layout.browser.mjs` 加离开后发送确认作废，均修前失败、修后通过；`verify.mjs --finish` 全绿。全部用假账本和假语音服务，真实账号、桌面实机与 Windows 未测（`unverified`）。
+- **关联**：`SchemeCardsSection.jsx::runQuickPreset`、`InlineSlotConfigurator.jsx`、`AiGenerateModal.jsx`、`DrawPage.jsx`、`AppDialog.jsx`、`ObsidianSelectHost.jsx`、`06-shell.css`、n249、r133。
+
+### 模型配置改成先选供应商再看地址、密钥和模型，「使用这个模型」一次点击就生效（n249、r133）
+
+- **现象**：语音识别选好云端模型后，第一次点击只保存并收起列表，实际仍用本地；再点「使用云端模型」，语音服务重启失败时按钮旁没有提示，几秒后还显示成“正在用”。地址和完整密钥在界面上看不到。
+- **根因与修复**：8 个槽位共用两层界面：列表里直接选实际用哪家，进某家后依次是地址、密钥、模型；视觉的自动、本地与对话模型也在列表里。确认一次完成保存和切换，前后都核对目标，失败写明原因并可重试。各处状态共用一个判断，后端说用不了、同步失败或服务停着时不写“正在用”；旧响应不再盖掉新设置。行为变更：新增仅桌面可用的 `POST /api/ai/providers/{id}/key/reveal`，点眼睛才读取完整密钥，不进过程记录与日志，离开页面、收进托盘即清除；快照、MCP 与远程端仍无明文。换地址源站必须重填密钥并重新确认，备用模型的出网许可不沿用。旧页签、视觉来源下拉和「保存为云端模型」已删除。
+- **验证**：`verify.mjs --finish` 全绿：clippy、nextest **2,671/2,671**、脚本 **186/186**、前端单测 **844/844**、浏览器 **31/31**、E2E、快更。新增 `ai-provider-list.browser.mjs` 7 个用例、`ai-source-switch.browser.mjs` 26 个用例（密钥草稿与明文清除、地址重新确认、状态一致、切换与重试核对目标、视觉来源；修前全部失败）和 `key_reveal_is_desktop_only_no_store_and_never_leaks_elsewhere`。全部用假密钥和假语音服务，真实账号、真实小智与 Windows 未测（`unverified`）。
+- **关联**：`provider_registry/storage.rs::reveal_provider_api_key`、`ai_providers.rs`、`components/ai/{InlineSlotConfigurator,SlotProviderList,ProviderAddressRow,RevealableKey}.jsx`、`voice-builtin/{sourceSwitch.js,BuiltinModelGroup.jsx}`、`VoiceVisionCard.jsx`、`slotSourceState.js`、`slotModelMemory.js`、n249、r133。
+
 ### Deepgram 同一把密钥可做英文朗读，新增 ElevenLabs 合成、AssemblyAI 识别、Exa 与 Keenable 搜索（n248）
 
 - **现象**：Deepgram 密钥只能做识别；手里有 ElevenLabs、AssemblyAI、Exa、Keenable 密钥也没处填。

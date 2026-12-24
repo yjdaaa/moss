@@ -95,6 +95,8 @@ try {
       },
       event: { listen: async () => () => {} },
     };
+    // 上次发送过同一图案：画板发送确认必须再勾「已移动材料或原点」
+    localStorage.setItem("laserLab.repeatSend.v1.lastAcceptedFingerprint", "b".repeat(64));
   });
 
   await context.route("**/*", async (route) => {
@@ -814,6 +816,22 @@ try {
   await sendDialog.waitFor({ state: "detached", timeout: 5_000 });
   await page.locator("#draw-dock-send-btn").click();
   await sendDialog.waitFor({ timeout: 5_000 });
+  // 勾选后离开画板：期间机器可能动过，确认框直接关掉、勾选作废，回来要重新确认
+  const movedAck = sendDialog.getByRole("checkbox", { name: /已移动材料或原点/ });
+  await movedAck.check();
+  for (const path of ["/", "/draw"]) {
+    await page.evaluate((to) => {
+      history.pushState({}, "", to);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, path);
+    await page.locator("#draw-keepalive").waitFor({ state: path === "/draw" ? "visible" : "hidden" });
+    await sendDialog.waitFor({ state: "detached", timeout: 5_000 });
+  }
+  await page.locator("#draw-dock-send-btn").click();
+  await sendDialog.waitFor({ timeout: 5_000 });
+  assert.equal(await movedAck.isChecked(), false, "离开画板后，之前勾的「已移动材料或原点」不能继续有效");
+  assert.equal(await page.locator("#send-confirm-submit-btn").isDisabled(), true, "没重新勾选不能发送");
+  assert.equal(apiCalls.confirmSend, 0);
   await sendDialog.getByRole("button", { name: "取消" }).click();
   await sendDialog.waitFor({ state: "detached", timeout: 5_000 });
 
@@ -997,6 +1015,7 @@ try {
 
   // ---------- 5c. 有待确认模型草稿时，Esc 先关打开的菜单，不清草稿 ----------
   const llmCfg = page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]');
+  await llmCfg.locator('[data-open-source="ali"]').click();
   await llmCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
   const llmPending = llmCfg.locator('[data-anchor-state="pending"]');
   await llmPending.waitFor();

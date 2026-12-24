@@ -616,6 +616,13 @@ export function DrawPage({
     if (active) excalidrawAPI?.refresh?.();
   }, [active, excalidrawAPI]);
 
+  // 离开画板期间机器、材料或原点都可能动过：发送确认作废，回来重新确认（已提交的发送不受影响）
+  useEffect(() => {
+    if (active) return;
+    setConfirmOpen(false);
+    setRepeatSend((current) => setMovedMaterialAcknowledged(current, false));
+  }, [active]);
+
   useEffect(() => {
     const stage = boardStageRef.current;
     if (!stage || !excalidrawAPI || typeof ResizeObserver === "undefined") return undefined;
@@ -1903,6 +1910,7 @@ export function DrawPage({
 
       <AiGenerateModal
         open={aiGenerateOpen}
+        active={active}
         onClose={() => {
           setAiGenerateOpen(false);
           onAiSlotJumpHandled?.();

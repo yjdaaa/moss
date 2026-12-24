@@ -1,6 +1,7 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
+import { HostPageContext } from "../hostPage.js";
 
 /**
  * 拆分选项文本中的主标题与括号说明，例如：
@@ -87,6 +88,14 @@ export function ObsidianSelectHost() {
   const [menu, setMenu] = useState(null);
   const popoverRef = useRef(null);
   const activeSelectRef = useRef(null);
+  const hostPage = useContext(HostPageContext);
+
+  // 换了页面，下拉框所在的画板或弹窗已经看不见，菜单不能留在别的页面上
+  useEffect(() => () => {
+    activeSelectRef.current?.removeAttribute("data-ob-open");
+    activeSelectRef.current = null;
+    setMenu(null);
+  }, [hostPage]);
 
   useEffect(() => {
     let labelMouseHandled = false;

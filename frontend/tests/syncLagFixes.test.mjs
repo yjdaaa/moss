@@ -176,7 +176,7 @@ function createMockWindow({ invoke }) {
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
-test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默刷新，有未保存草稿时只刷新只读状态", async () => {
+test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默刷新，未保存的草稿保留", async () => {
   const server = await createViteSsr();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -269,14 +269,18 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     await tick();
     assert.equal(visionCalls, 5, "本地视觉模型安装态变化后应刷新视觉状态");
 
-    // 3. 用户有未保存改动时：刷新只能更新只读状态（ready / dialog_llm / colab_override / local_models），不能冲掉用户输入
-    const source = findElement(host.tree(), (el) => el.props?.id === "voice-vision-source");
-    source.props.onChange({ target: { value: "dialog" } });
+    // 3. 用户有未保存改动时：刷新只能更新只读状态（ready / dialog_llm / colab_override / local_models），以及点了就保存的来源，不能冲掉用户输入
+    const enabledBox = () => findElement(host.tree(), (el) => el.props?.id === "voice-vision-enabled");
+    const sourceActive = (id) => findElement(host.tree(), (el) => el.props?.slotId === "voice_vision")
+      .props.localSources.find((item) => item.id === id).active;
+    enabledBox().props.onChange({ target: { checked: false } });
     await tick();
+    assert.equal(sourceActive("dialog"), false);
     serverVision = {
       ...serverVision,
+      settings: { ...serverVision.settings, source: "dialog_llm", use_dialog_llm: true },
+      source: "dialog_llm",
       registry_binding: { binding_mode: "corrupted", reason: "绑定损坏" },
-      colab_override: { active: true, url: "https://colab.example", model: "colab-vl" },
       local_models: [{ id: "qwen2-vl", name: "Qwen2-VL", installed: true, size_bytes: 1024 }],
     };
     visible = false;
@@ -287,8 +291,16 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     await tick();
     assert.equal(visionCalls, 6, "有未保存草稿时重新显示仍应拉取只读状态");
 
-    const draft = findElement(host.tree(), (el) => el.props?.id === "voice-vision-source");
-    assert.equal(draft.props.value, "dialog", "刷新不能覆盖尚未保存的看图来源");
+    assert.equal(enabledBox().props.checked, false, "刷新不能覆盖尚未保存的开关");
+    assert.equal(sourceActive("dialog"), true, "看图来源点了就保存，始终跟随后端");
+
+    serverVision = { ...serverVision, colab_override: { active: true, url: "https://colab.example", model: "colab-vl" } };
+    visible = false;
+    host.render({ status: localModelInstalled });
+    await tick();
+    visible = true;
+    host.render({ status: localModelInstalled });
+    await tick();
     const colabNotice = findElement(
       host.tree(),
       (el) => el.props?.id === "voice-vision-colab-override",
@@ -929,28 +941,6 @@ test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-  }
-});
-
-test("语音中心绑定条已改为原地打开密钥总管抽屉且零账本黑话", async () => {
-  const server = await createViteSsr();
-  const prev = globalThis.dispatchEvent;
-  const events = [];
-  try {
-    globalThis.dispatchEvent = (event) => events.push(event);
-    const { VoiceBinding } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
-    const { closeKeyManagerDrawer, getKeyManagerDrawerState } = await server.ssrLoadModule("/src/aiRegistryStore.js");
-    closeKeyManagerDrawer();
-    for (const section of ["asr", "tts", "llm", "jev", "vision"]) {
-      const tree = VoiceBinding({ section, binding: { binding_mode: "unbound" } });
-      assert.doesNotMatch(JSON.stringify(tree), /账本|去账本/, `${section} 绑定条不得出现“账本”黑话`);
-      findElement(tree, (el) => el.type === "button").props.onClick();
-      assert.equal(getKeyManagerDrawerState().open, true, `${section} 点击管理全部密钥应打开全局抽屉`);
-      assert.equal(events.at(-1)?.type, "moss:key-manager-drawer");
-      closeKeyManagerDrawer();
-    }
-  } finally {
-    globalThis.dispatchEvent = prev;
   }
 });
 

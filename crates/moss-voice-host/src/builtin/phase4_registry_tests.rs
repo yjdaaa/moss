@@ -479,6 +479,57 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_vision_cloud_field_guard(
     assert!(built.is_some());
 }
 
+/// 同步失败或吊销只属于当时那次运行：服务重新启动成功后，`voice_sync` 不得还停在旧错误上，
+/// 界面据此判断槽位是否真的在用。启动途中账本又变时，以修订号更大的那次同步为准。
+#[test]
+fn voice_sync_error_clears_after_service_starts_successfully() {
+    use laser_runtime::provider_registry::RegistrySyncOutcome;
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    let (p_id, scope, mut rev) = create_provider(
+        &host,
+        "Local-Voice",
+        "local_gateway",
+        "http://127.0.0.1:9/v1",
+        Some("local-token"),
+        0,
+    );
+    for slot in ["voice_llm", "voice_asr", "voice_tts"] {
+        rev = bind_slot(
+            &host,
+            slot,
+            json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m", "expected_binding_scope": scope, "extras": {} }),
+            rev,
+        );
+    }
+    host.api_service
+        .update_voice_sync_state(RegistrySyncOutcome {
+            saved_registry_revision: rev,
+            applied_voice_registry_revision: rev - 1,
+            applied_mode: "error".into(),
+            last_sync_error: Some("端口被占用".into()),
+            revoked_slots: vec!["voice_asr".into()],
+        });
+
+    builtin.start().expect("服务应成功启动");
+    assert_eq!(builtin.status()["mode"], "chat");
+    let sync = builtin.status()["voice_sync"].clone();
+    assert_eq!(sync["applied_mode"], "restarted", "{sync}");
+    assert_eq!(sync["applied_voice_registry_revision"], rev);
+    assert!(sync.get("last_sync_error").is_none(), "{sync}");
+    assert!(sync.get("revoked_slots").is_none(), "{sync}");
+    let _ = builtin.stop();
+}
+
 /// 停用供应商后运行态即时止血测试：
 /// - 启动真实运行中的 `VoiceServer`（`voice_llm` / `voice_asr` / `voice_tts` 指向本机计数 stub）；
 /// - 调用 `PUT /api/ai/providers/{id}` 停用供应商；

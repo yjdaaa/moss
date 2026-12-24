@@ -222,6 +222,121 @@ fn desktop_only_auth_matrix_and_minimal_readiness_for_lan_and_cli() {
 }
 
 #[test]
+fn key_reveal_is_desktop_only_no_store_and_never_leaks_elsewhere() {
+    let (dir, service) = build_test_service();
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("process_trace_enabled".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    if let Some(trace) = service.process_trace() {
+        trace.invalidate();
+    }
+    let secret = "test-reveal-fake-key-4321";
+    let create = |protocol: &str, base_url: &str, key: Option<&str>, revision: u64| {
+        let (st, created) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers",
+            &json!({
+                "name": protocol,
+                "protocol": protocol,
+                "enabled": true,
+                "base_url": base_url,
+                "key_requirement": if key.is_some() { "required" } else { "optional" },
+                "api_key": key,
+                "expected_registry_revision": revision
+            }),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st, 200, "{created}");
+        created["result"]["data"]["id"].as_str().unwrap().to_owned()
+    };
+    let with_key = create(
+        "openai_compat",
+        "https://relay.example.com/v1",
+        Some(secret),
+        0,
+    );
+    let without_key = create("local_gateway", "http://127.0.0.1:3425/v1", None, 1);
+    let reveal_route = format!("/api/ai/providers/{with_key}/key/reveal");
+
+    // 桌面主窗口拿到完整密钥，且响应明确禁止缓存
+    let raw =
+        service.dispatch_authenticated("POST", &reveal_route, b"{}", &CallerContext::Desktop, None);
+    let raw = String::from_utf8(raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("cache-control: no-store"),
+        "{head}"
+    );
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["result"]["api_key"], secret);
+
+    // 其余来源一律拒绝，拒绝内容里没有明文
+    for ctx in [
+        CallerContext::Lan {
+            pairing_id: "pair-1".into(),
+        },
+        CallerContext::Loopback,
+        CallerContext::McpBridge,
+        CallerContext::Gateway {
+            session_id: "gw-1".into(),
+        },
+    ] {
+        let (st, body) = service.dispatch_json("POST", &reveal_route, &json!({}), ctx.clone());
+        assert_eq!(st, 403, "{ctx:?}: {body}");
+        assert!(!body.to_string().contains(secret));
+    }
+
+    // 不存在、无密钥、方法不对各有明确错误
+    let (st, body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/p_missing/key/reveal",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 404, "{body}");
+    assert_eq!(body["detail"]["error_code"], "provider_not_found");
+    let (st, body) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{without_key}/key/reveal"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 400, "{body}");
+    assert_eq!(body["detail"]["error_code"], "missing_api_key");
+    let (st, _) = service.dispatch_json("GET", &reveal_route, &json!(null), CallerContext::Desktop);
+    assert_eq!(st, 405);
+
+    // 快照与 readiness 仍不含明文
+    for route in ["/api/ai/providers", "/api/ai/readiness"] {
+        let (st, body) = service.dispatch_json("GET", route, &json!(null), CallerContext::Desktop);
+        assert_eq!(st, 200);
+        assert!(!body.to_string().contains(secret), "{route} 泄露了密钥");
+    }
+
+    // 过程记录真实写盘（有对照请求），但没有读取密钥这一步，也没有明文
+    let (st, _) = service.dispatch_json(
+        "POST",
+        "/api/text-origin",
+        &json!({"origin": "lower_left"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 200);
+    service.process_trace().unwrap().flush();
+    let traced: String = walk_files(&dir.path().join("logs").join("process-trace"))
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect();
+    assert!(traced.contains("/api/text-origin"));
+    assert!(!traced.contains(secret));
+    assert!(!traced.contains("key/reveal"));
+}
+
+#[test]
 fn process_trace_excludes_all_ai_provider_and_slot_routes_before_auth_and_parsing() {
     let (dir, service) = build_test_service();
     let settings_file = laser_runtime::settings_store::settings_path(dir.path());

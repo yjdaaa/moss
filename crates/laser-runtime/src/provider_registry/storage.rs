@@ -593,6 +593,20 @@ pub fn read_provider_record(
     Ok(all.into_iter().find(|p| p.id == provider_id))
 }
 
+/// 读取某家供应商已存的完整密钥，只供桌面主窗口在用户点击“显示密钥”时调用；快照与其他只读出口仍不含明文。
+pub fn reveal_provider_api_key(
+    db: &RuntimeDb,
+    provider_id: &str,
+) -> Result<String, ProviderRegistryError> {
+    if read_provider_record(db, provider_id)?.is_none() {
+        return Err(ProviderRegistryError::ProviderNotFound(
+            provider_id.to_owned(),
+        ));
+    }
+    let (api_key, _) = read_provider_secret_and_scope(db, provider_id)?;
+    api_key.ok_or(ProviderRegistryError::MissingApiKey)
+}
+
 /// 读取面向桌面主窗口的完整账本快照（零密钥明文，仅在已存密钥时附带只读头尾提示 `key_hint`，并在视图层动态叠加公开模型能力目录）。
 pub fn read_registry_snapshot(db: &RuntimeDb) -> Result<RegistrySnapshot, ProviderRegistryError> {
     let meta = evaluate_registry_lifecycle(db)?;
