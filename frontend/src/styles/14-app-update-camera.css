@@ -119,7 +119,7 @@
   justify-content: center;
   gap: 4px;
   min-height: 32px;
-  padding: 0 5px;
+  padding: 0 2px;
   border: 1px solid transparent;
   border-radius: var(--ob-radius-control);
   background: transparent;
@@ -130,6 +130,9 @@
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.camera-source-tab > svg {
+  flex: none;
 }
 .camera-source-tab:hover {
   color: var(--ob-ink);
@@ -144,7 +147,8 @@
   outline: 2px solid var(--ob-accent);
   outline-offset: 1px;
 }
-.camera-usb-panel {
+.camera-usb-panel,
+.camera-usb-inner {
   display: flex;
   flex-direction: column;
   gap: 12px;

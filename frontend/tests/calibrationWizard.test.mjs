@@ -181,6 +181,7 @@ test("标定向导面板：列出六步、当前步骤展开、只读时不给�
     assert.match(html, /aria-expanded="true" aria-controls="lab-wizard-body-interval"/);
     assert.equal((html.match(/aria-expanded="false"/g) || []).length, 5);
     assert.match(html, /id="lab-wizard-body-interval"/);
+    assert.equal((html.match(/<span>待做<\/span>/g) || []).length, 5, "其余步骤只显示名称与完成状态");
 
     // 当前步骤是切缝且已生成切缝图案：出现发送（先确认）与测量输入
     let state = normalizeWizardState(null);

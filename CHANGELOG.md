@@ -11,6 +11,13 @@
 - **验证**：新增 `dialog-estop`（60 个弹窗场景）、`phone-layout`、`phone-twin` 浏览器测试与 `phoneLayout` 单测。安卓真机、真实激光机未测（`unverified`）；`--finish` 由总控统一跑。
 - **关联**：`frontend/src/components/DialogEstop.jsx`、`frontend/src/estopBus.js`、`frontend/src/phoneLayout.js`、`frontend/src/styles/19-phone.css`、融合技术书 r135。
 
+### 电脑端没读到状态不再显示绿勾，画板抽屉不挡工具栏，材料库读取失败时不能误写
+
+- **现象**：数字孪生没读到安全开关也是绿勾，语音“小智待命”却是红色；材料库读取失败显示“共 0 种材料”，还能新建和保存；画板抽屉盖住工具栏右端，固定后底部药丸挤成竖条；生成 / 发送、连接设备、标题等多处重复。
+- **根因与修复**：绿色只给确实正常的状态，未知用灰色。材料库没读到时表单里是默认值，保存或新建同名材料会盖掉真实参数，现在停用写入并给「重试」。抽屉改从工具栏下方开始；「刀路与发送」打开时底部不重复生成与发送，收起后恢复。标定向导六步并成一行，材料参数在 1280×760 首屏可见。另修摄像头图标被压扁和字段紧贴、隐私折叠条几乎透明、终端提示太淡，去掉 AI 中心与数字孪生的重复内容，删除无人引用的模型列表缓存。未改急停、发送门禁、审批与后端。
+- **验证**：新增 `desktop-clarity.browser.mjs`（四种宽度、悬浮与固定抽屉）并扩充 `twin-estop`，修前失败、修后通过；`verify.mjs --affected` 与全部浏览器测试通过。未连真实激光机、小智与摄像头，Windows 实机未看（`unverified`）。
+- **关联**：`frontend/src/pages/{TwinPage,MaterialLabPage,DrawPage,AiCenterPage}.jsx`、`frontend/src/components/{CalibrationWizard,LaserBenchSection}.jsx`、`frontend/src/components/draw/DrawBottomDock.jsx`、`frontend/src/components/material-lab/`、`frontend/src/styles/15-workbench-draw-lab.css`、融合技术书 r136。
+
 ### 对话流程栏头只留“试跑整个流程”和“更多”，配好的步骤不再写“去配置”
 
 - **现象**：语音中心「对话流程（5 步）」右上角并排四个按钮，每一步旁边还有「修改 / 去配置」，和点标题的效果一样；用着本地模型也写「去配置」，像没配好。

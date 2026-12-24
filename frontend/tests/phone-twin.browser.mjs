@@ -30,15 +30,16 @@ try {
 
     const cdp = await context.newCDPSession(page);
     const send = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
-    const canvas = page.locator(".twin-webgl-canvas canvas");
+    // 按视口截图：元素截图会先把画面滚进可见区，干扰滚动断言
+    const view = () => page.screenshot({ clip: { x: wrap.x, y: wrap.y, width: wrap.width, height: Math.min(wrap.height, nav.y - wrap.y) } });
     const cx = wrap.x + 100;
     const cy = wrap.y + Math.min(150, wrap.height / 2);
-    const still = await canvas.screenshot();
+    const still = await view();
     await send("touchStart", [[cx, cy]]);
     for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx + i * 3, cy - i * 9]]);
     await send("touchEnd", []);
     await page.waitForTimeout(250);
-    const rotated = await canvas.screenshot();
+    const rotated = await view();
     assert.notDeepEqual(rotated, still, `${vp}：单指旋转了画面`);
     assert.equal(await page.evaluate(() => scrollY), 0, `${vp}：单指没有带动整页`);
 
@@ -46,7 +47,7 @@ try {
     for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx - i * 4, cy], [cx + 40 + i * 4, cy]]);
     await send("touchEnd", []);
     await page.waitForTimeout(250);
-    assert.notDeepEqual(await canvas.screenshot(), rotated, `${vp}：双指缩放了画面`);
+    assert.notDeepEqual(await view(), rotated, `${vp}：双指缩放了画面`);
     assert.deepEqual(await page.evaluate(() => [scrollY, visualViewport.scale]), [0, 1], `${vp}：双指没有滚动或放大整页`);
 
     // 画面旁边的留白照样滚动页面

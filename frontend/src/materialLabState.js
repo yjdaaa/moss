@@ -9,6 +9,9 @@ import { formatDryRunConfirmNotice } from "./laserBenchPrompt.js";
 import { findRegisteredMachine } from "./linkCheck.js";
 import { thicknessesEqual } from "./materialSelectState.js";
 
+/** 材料库还没成功读到时，新建 / 导入 / 保存按钮的禁用原因。 */
+export const LIBRARY_NOT_READY_REASON = "材料库还没读到，先点「重试」读取成功后再改，避免盖掉已有参数";
+
 export const MATRIX_MODE_OPTIONS = [
   { id: "raster", label: "光栅雕刻", code: "Raster" },
   { id: "outline", label: "轮廓扫描", code: "Outline" },

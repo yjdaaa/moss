@@ -1,6 +1,6 @@
 import React from "react";
 import { Plus, Search, X } from "lucide-react";
-import { thicknessChipLabel } from "../../materialLabState.js";
+import { LIBRARY_NOT_READY_REASON, thicknessChipLabel } from "../../materialLabState.js";
 import { FoldHeader } from "../FoldHeader.jsx";
 
 /** 材料实验室 ① 材料库：搜索、新建与材料 / 厚度表。原样搬自 pages/MaterialLabPage.jsx（2026-11-16 按职责拆分） */
@@ -15,6 +15,8 @@ export function LabLibraryPanel({
   handleSelectMaterialAndThick,
   setMaterialModalData,
   setShowMaterialModal,
+  libraryReady = true,
+  loadFailed = false,
 }) {
   return (
     <div className="hud-card ob-card lab-row-2">
@@ -56,7 +58,8 @@ export function LabLibraryPanel({
               setMaterialModalData(null);
               setShowMaterialModal(true);
             }}
-            title="添加新材料到材料库"
+            disabled={!libraryReady}
+            title={libraryReady ? "添加新材料到材料库" : LIBRARY_NOT_READY_REASON}
           >
             <Plus size={13} />
             <span>新建</span>
@@ -76,7 +79,13 @@ export function LabLibraryPanel({
             {filteredMaterials.length === 0 ? (
               <tr>
                 <td colSpan={2} className="lab-box-7">
-                  {Object.keys(materials).length === 0 ? "当前材料库为空，可点击右上角新建或导入" : "无匹配材料"}
+                  {Object.keys(materials).length > 0
+                    ? "无匹配材料"
+                    : loadFailed
+                      ? "没读到材料库，点上方「重试」"
+                      : libraryReady
+                        ? "当前材料库为空，可点击右上角新建或导入"
+                        : "正在读取材料库…"}
                 </td>
               </tr>
             ) : (

@@ -928,12 +928,6 @@
 .ai-center-page .mono {
   font-family: var(--ob-mono);
 }
-.ai-center-lead {
-  margin: 0;
-  font-size: var(--ob-text-sub);
-  line-height: 1.55;
-  color: var(--ob-ink-2);
-}
 .ai-tuning-conn-bar {
   display: flex;
   flex-wrap: wrap;

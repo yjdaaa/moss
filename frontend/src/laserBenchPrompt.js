@@ -73,13 +73,14 @@ export function formatDryRunRemaining(remainingSeconds) {
 
 /** 生成卡片顶部的单行状态，例如“已连接 · 空跑关闭”或“已连接 · 空跑开启（实际下发 F900，200% 倍率下不超过 1800 mm/min · 剩余 58 分钟）”。 */
 export function formatLaserBenchStatusLine({ connected = false, dryRun = null } = {}) {
-  const connText = connected ? "已连接" : "未连接";
+  // 未连接只在 AI 中心顶部「当前雕刻机」那一处说，这里不重复
+  const connText = connected ? "已连接 · " : "";
   if (dryRun?.enabled) {
     const feed = Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED;
     const effFeed = effectiveDryRunFeed(dryRun);
-    return `${connText} · 空跑开启（实际下发 F${effFeed}，200% 倍率下不超过 ${feed} mm/min · 剩余 ${formatDryRunRemaining(dryRun.remaining_seconds)}）`;
+    return `${connText}空跑开启（实际下发 F${effFeed}，200% 倍率下不超过 ${feed} mm/min · 剩余 ${formatDryRunRemaining(dryRun.remaining_seconds)}）`;
   }
-  return `${connText} · 空跑关闭`;
+  return `${connText}空跑关闭`;
 }
 
 /** 顶栏醒目空跑标记文案；关闭时返回空串。 */

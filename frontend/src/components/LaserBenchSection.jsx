@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, FlaskConical, Link2 } from "lucide-react";
+import { Check, Copy, FlaskConical } from "lucide-react";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
@@ -392,17 +392,6 @@ function LaserBenchPanel({
             <span className={`ob-pill ${dryRun.enabled ? "ob-pill--warn" : connected ? "ob-pill--ok" : "ob-pill--off"}`} id="voice-laser-bench-status">
               {statusLine}
             </span>
-            {editable && !connected && typeof onOpenConnection === "function" ? (
-              <button
-                type="button"
-                className="btn btn-ghost voice-inline-btn"
-                id="voice-laser-connect-btn"
-                onClick={onOpenConnection}
-              >
-                <Link2 size={12} aria-hidden="true" />
-                <span>连接设备</span>
-              </button>
-            ) : null}
           </span>
         </div>
         {controlsRow}

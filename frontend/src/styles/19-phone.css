@@ -447,35 +447,6 @@
     text-overflow: ellipsis;
   }
 
-  /* 工作台：连接卡收成一行，去掉标题；顶栏已显示连接状态 */
-  [data-wb-card="link"] .ob-card-h {
-    display: none;
-  }
-  [data-wb-card="link"] .conn-summary-card {
-    display: flex !important;
-    flex-wrap: nowrap;
-    align-items: center;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-  }
-  [data-wb-card="link"] .conn-summary-info {
-    flex: 1 1 0;
-    flex-wrap: nowrap;
-    min-width: 0;
-  }
-  [data-wb-card="link"] :is(.conn-summary-mode, .conn-summary-mode + .conn-summary-sep, .conn-summary-btn > svg) {
-    display: none;
-  }
-  [data-wb-card="link"] .conn-summary-status {
-    flex: none;
-  }
-  [data-wb-card="link"] .conn-summary-actions {
-    flex: none;
-    flex-wrap: nowrap;
-    width: auto;
-  }
   .wb-dispatch-actions .btn:not(.twin-jump-btn) > svg {
     display: none;
   }
@@ -488,7 +459,7 @@
   .material-lab-page > .lab-wizard {
     order: 1;
   }
-  .material-lab-page .ob-toolbar-info > span:first-child {
+  .material-lab-page .ob-toolbar-info {
     display: none;
   }
   .material-lab-page .ob-toolbar,
@@ -533,6 +504,38 @@
   }
   .twin-mode-tab > svg {
     display: none;
+  }
+}
+
+@media (pointer: coarse) and (max-width: 760px) {
+  /* 工作台：连接卡收成一行，去掉标题；顶栏已显示连接状态 */
+  [data-wb-card="link"] .ob-card-h {
+    display: none;
+  }
+  [data-wb-card="link"] .conn-summary-card {
+    display: flex !important;
+    flex-wrap: nowrap;
+    align-items: center;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  [data-wb-card="link"] .conn-summary-info {
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  [data-wb-card="link"] :is(.conn-summary-mode, .conn-summary-mode + .conn-summary-sep, .conn-summary-btn > svg) {
+    display: none;
+  }
+  [data-wb-card="link"] .conn-summary-status {
+    flex: none;
+  }
+  [data-wb-card="link"] .conn-summary-actions {
+    flex: none;
+    flex-wrap: nowrap;
+    width: auto;
   }
 }
 

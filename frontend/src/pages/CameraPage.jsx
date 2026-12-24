@@ -900,7 +900,7 @@ export function CameraPage({
               role={showSourceTabs ? "tabpanel" : undefined}
               aria-labelledby={showSourceTabs ? "camera-source-usb" : undefined}
             >
-              <div id={showSourceTabs ? "camera-usb-panel" : undefined}>
+              <div className="camera-usb-inner" id={showSourceTabs ? "camera-usb-panel" : undefined}>
                 <div className="camera-section-head">
                   <h2>本机摄像头</h2>
                   <span className={`ob-pill ${usbStatusPill.tone}`} id="camera-usb-status-pill">

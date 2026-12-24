@@ -229,6 +229,8 @@
 
 /* ---- 材料实验室 MaterialLabPage（UI-02：原组件内联样式迁移，2026-10-13） ---- */
 .lab-box { margin: 0 0 12px; padding: 8px 12px; border-radius: var(--ob-radius-control); font-size: var(--ob-text-caption); background: rgba(255, 170, 0, 0.08); border: 1px solid rgba(255, 170, 0, 0.25); color: var(--gold); }
+.lab-load-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.lab-label.lab-label.is-disabled { opacity: 0.45; cursor: not-allowed; }
 .lab-row { display: flex; gap: 8px; }
 .lab-icon { margin-right: 0; flex: none; }
 .lab-label.lab-label { cursor: pointer; display: inline-flex; align-items: center; }
@@ -340,7 +342,7 @@
 /* ---- 语音中心「隐私与家居」折叠组（n26 / n67） ---- */
 .voice-private-entry { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: none; margin: 0; padding: 0; min-width: 0; }
 .voice-private-entry > .voice-muted { margin: 2px 0 0; }
-.voice-private-item { border: 1px solid var(--ob-line); border-radius: var(--ob-radius-card); background: rgba(255, 255, 255, 0.02); min-width: 0; }
+.voice-private-item { border: 1px solid var(--ob-line); border-radius: var(--ob-radius-card); background: linear-gradient(180deg, rgba(18, 18, 30, 0.72), rgba(10, 10, 18, 0.80)); min-width: 0; }
 .voice-private-item[open] { border-color: var(--ob-line-2); }
 .voice-private-item > summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--ob-radius-card); list-style: none; cursor: pointer; color: inherit; min-width: 0; }
 .voice-private-item > summary::-webkit-details-marker { display: none; }

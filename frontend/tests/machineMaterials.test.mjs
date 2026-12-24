@@ -337,6 +337,8 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     assert.match(disconnectedLab, /id="lab-dual-params-notice"[^>]*>连上机器后显示这台机器的实测参数</);
     assert.doesNotMatch(disconnectedLab, /lab-clear-machine-|还没在这台机器上实测/);
     assert.match(disconnectedLab, /保存到材料库/);
+    assert.doesNotMatch(disconnectedLab, /通用推荐：/, "来源标签已写“通用推荐”，行内不再重复");
+    assert.match(disconnectedLab, /lab-dual-source-pill[^>]*>通用推荐</);
 
     // 2) 已连已登记机器：显示当前生效、机器名与月/日、通用推荐小字、未实测提示、照片行与清除实测值按钮
     const connectedLab = renderToStaticMarkup(

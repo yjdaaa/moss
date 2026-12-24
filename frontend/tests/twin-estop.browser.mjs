@@ -43,6 +43,16 @@ try {
       if (target.pathname === "/api/workflow" && body.action === "recent") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { workflows: [] } }) });
       }
+      if (target.pathname === "/api/connection/check" && state.connected) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            result: { network_connected: true, summary: "Idle ($32=1)", features: { has_door: true, has_estop_or_fault_pin: true } },
+          }),
+        });
+      }
       if (target.pathname === "/api/safe-action") {
         const result = body.action === "emergency_stop" ? "急停 0x18 已发送到 127.0.0.1:2302" : "<Idle|MPos:0.000,0.000,0.000|FS:0,0>";
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result }) });
@@ -68,6 +78,18 @@ try {
   await page.goto(new URL("twin", local).href, { waitUntil: "domcontentloaded" });
   const pageEstop = page.locator(".btn-estop-large");
   await pageEstop.waitFor({ timeout: 20_000 });
+
+  // 0. 还没读到控制器状态：限位与安全开关只能是灰色中性图标，不得绿字绿勾（r136）
+  const safetySwitch = page.locator("[data-switch-state]");
+  const greenChannelLeads = (el) => {
+    const [r, g, b] = getComputedStyle(el).color.match(/\d+/g).map(Number);
+    return g > r + 40 && g > b;
+  };
+  assert.match(await safetySwitch.innerText(), /尚未读取控制器状态/);
+  assert.equal(await safetySwitch.evaluate(greenChannelLeads), false, "未读到状态不得用绿色");
+  assert.equal(await safetySwitch.locator(".lucide-circle-help").count(), 1);
+  assert.equal(await page.locator("#twin-pose-source").count(), 0, "离线推演下不重复显示信号源");
+  assert.equal(await page.getByRole("button", { name: "返回工作台" }).count(), 0);
 
   // 1. 页面急停：无运行任务时不带旧 job_id，直接按页面连接目标写 0x18
   await pageEstop.click();
@@ -116,6 +138,17 @@ try {
     assert.equal(await slider.count(), 1, `${label} 滑块应存在`);
     for (const value of ["5", "10", "15", "0"]) await slider.fill(value);
   }
+
+  // 3b. 真正读到“正常”后才变绿勾
+  state.connected = true;
+  await page.locator("#twin-open-connection").click();
+  await connModal.locator("#conn-probe-btn").click();
+  await connModal.locator("#conn-probe-status").filter({ hasText: /Idle/ }).waitFor({ timeout: 10_000 });
+  await page.keyboard.press("Escape");
+  await connModal.waitFor({ state: "detached", timeout: 5_000 });
+  await page.locator("#btn-twin-sample-status").click();
+  await safetySwitch.filter({ hasText: "安全门、急停/故障输入正常" }).waitFor({ timeout: 10_000 });
+  assert.equal(await safetySwitch.evaluate(greenChannelLeads), true, "读到正常才用绿色");
 
   const webgl = await page.evaluate(() => Boolean(document.querySelector("canvas")?.getContext?.("webgl2") || document.querySelector("canvas")?.getContext?.("webgl")));
 
