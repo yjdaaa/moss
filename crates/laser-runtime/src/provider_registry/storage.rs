@@ -931,11 +931,13 @@ pub fn update_provider(
     })
 }
 
-/// 删除供应商（单次事务内同时删除 `ai_providers` 与 `app_secrets` 密钥/指纹）；
-/// 若仍有槽位引用该供应商，直接返回 409 `provider_in_use`，绝不静默切回旧独立配置复活旧密钥。
+/// 删除供应商（单次事务内同时删除 `ai_providers` 与 `app_secrets` 密钥/指纹）。
+/// 仍有槽位引用时默认返回 409 `provider_in_use`；用户确认后传 `unbind_in_use`，同一事务里把用它当主模型的槽位
+/// 改为未绑定、用它当备用的只清掉备用，绝不静默切回旧独立配置复活旧密钥。
 pub fn delete_provider(
     db: &RuntimeDb,
     provider_id: &str,
+    unbind_in_use: bool,
     expected_registry_revision: u64,
     now_ms: u64,
 ) -> Result<RegistryMutationResult<String>, ProviderRegistryError> {
@@ -952,27 +954,36 @@ pub fn delete_provider(
         ));
     }
 
-    let slots = load_all_slots_conn(&tx)?;
-    let mut referencing = Vec::new();
-    for (slot_kind, binding) in &slots {
-        if let SlotBinding::RegistryRef {
-            provider_id: pid,
+    let mut released = Vec::new();
+    for (slot_kind, mut binding) in load_all_slots_conn(&tx)? {
+        let SlotBinding::RegistryRef {
+            provider_id: main_id,
             fallback,
             ..
-        } = binding
-            && (pid == provider_id
-                || fallback
-                    .as_ref()
-                    .is_some_and(|fb| fb.provider_id == provider_id))
+        } = &mut binding
+        else {
+            continue;
+        };
+        if main_id == provider_id {
+            released.push((slot_kind, SlotBinding::Unbound {}));
+        } else if fallback
+            .as_ref()
+            .is_some_and(|fb| fb.provider_id == provider_id)
         {
-            referencing.push(*slot_kind);
+            *fallback = None;
+            released.push((slot_kind, binding));
         }
     }
-    if !referencing.is_empty() {
-        return Err(ProviderRegistryError::ProviderInUse { slots: referencing });
+    if !released.is_empty() && !unbind_in_use {
+        return Err(ProviderRegistryError::ProviderInUse {
+            slots: released.into_iter().map(|(slot, _)| slot).collect(),
+        });
     }
 
     let next_revision = bump_revision_tx(&tx, expected_registry_revision, now_ms)?;
+    for (slot_kind, binding) in &released {
+        write_slot_binding_tx(&tx, *slot_kind, binding, now_ms)?;
+    }
     tx.execute("DELETE FROM ai_providers WHERE id = ?1", [provider_id])?;
     delete_secret_tx(&tx, &provider_api_key_secret_name(provider_id))?;
     delete_secret_tx(&tx, &provider_binding_scope_secret_name(provider_id))?;
@@ -981,6 +992,22 @@ pub fn delete_provider(
         registry_revision: next_revision,
         data: provider_id.to_owned(),
     })
+}
+
+fn write_slot_binding_tx(
+    tx: &Transaction<'_>,
+    slot_kind: ModelSlotKind,
+    binding: &SlotBinding,
+    now_ms: u64,
+) -> Result<(), ProviderRegistryError> {
+    let binding_json = serde_json::to_string(binding)
+        .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("槽位绑定序列化失败".into()))?;
+    tx.execute(
+        "INSERT INTO ai_slots(slot_kind, binding_json, updated_at_ms) VALUES(?1, ?2, ?3)
+         ON CONFLICT(slot_kind) DO UPDATE SET binding_json = excluded.binding_json, updated_at_ms = excluded.updated_at_ms",
+        params![slot_kind.as_str(), binding_json, now_ms as i64],
+    )?;
+    Ok(())
 }
 
 fn bound_model_ids_for_provider(
@@ -1274,14 +1301,8 @@ pub fn set_slot_binding(
         }
     };
 
-    let binding_json = serde_json::to_string(&normalized_binding)
-        .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("槽位绑定序列化失败".into()))?;
     let next_revision = bump_revision_tx(&tx, expected_registry_revision, now_ms)?;
-    tx.execute(
-        "INSERT INTO ai_slots(slot_kind, binding_json, updated_at_ms) VALUES(?1, ?2, ?3)
-         ON CONFLICT(slot_kind) DO UPDATE SET binding_json = excluded.binding_json, updated_at_ms = excluded.updated_at_ms",
-        params![slot_kind.as_str(), binding_json, now_ms as i64],
-    )?;
+    write_slot_binding_tx(&tx, slot_kind, &normalized_binding, now_ms)?;
     tx.commit()?;
     Ok(RegistryMutationResult {
         registry_revision: next_revision,

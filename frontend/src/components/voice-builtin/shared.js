@@ -1,14 +1,6 @@
 import { focusVoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import { isFoldedLocalModel, restartEffect } from "../../voiceState.js";
 
-/** Jev 云端配置分组的标题：顶部混搭栏的提示与对话体验里的跳转文字都引用它，改名时只改这里。 */
-const JEV_GROUP_TITLE = "Jev 前置粗筛与加工反馈";
-
-/** 跳到“模型”标签顶部第 3 栏 Jev 下拉框：Jev 开关只在那里切换（n69 去重）。 */
-function focusJevSwitch() {
-  focusMixSelect("jev");
-}
-
 /** 跳到“模型”标签顶部链路栏某一栏的下拉框（n213：来源只在那里选用，其他位置给跳转）。 */
 function focusMixSelect(key) {
   gotoVoiceGroup("models", "", `voice-builtin-mix-select-${key}`);
@@ -76,4 +68,4 @@ function formatTime(seconds) {
   return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export { JEV_GROUP_TITLE, FEEDBACK_IDLE_TEXT, voiceIdleReason, focusJevSwitch, focusMixSelect, TONE_CLASS, LAYA_HINT_CLASS, formatTime, restartEffect, LOCAL_MORE_REVEAL_EVENT, revealLocalMore, consumeLocalMoreReveal, focusLocalModel };
+export { FEEDBACK_IDLE_TEXT, voiceIdleReason, focusMixSelect, TONE_CLASS, LAYA_HINT_CLASS, formatTime, restartEffect, LOCAL_MORE_REVEAL_EVENT, revealLocalMore, consumeLocalMoreReveal, focusLocalModel };

@@ -98,7 +98,7 @@ function ScreenPackPush() {
 }
 
 /**
- * 副屏预览：小智屏幕的一切都在这里（n213 ④）——开始雕刻后是否同步到屏幕、彩屏画风（点选即存，在线设备不用重连）、
+ * 副屏预览：小智屏幕的一切都在这里（n213 ④，雕刻同步自 n253 起固定开启）——彩屏画风（点选即存，在线设备不用重连）、
  * 全屏画风的推送、12 个全屏场景试看。n69 起是 `screen_card_style` 唯一的编辑处。
  * n70（2026-11-08）：刷了全屏画风包的小智按场景铺满整屏、一直显示；没刷的只能中央半屏试看 5 秒。
  */
@@ -133,29 +133,6 @@ export function BuiltinScreenPreview({ builtin }) {
   const onlinePackReady = Boolean(onlineColorDevice) && sessions.some((s) => s.device_id === onlineColorDevice.device_id && s.screen_pack === true);
   const autoKeep = status.local?.settings?.screen_pack_auto_keep === true;
   const alwaysOnline = status.mqtt_port != null;
-  const syncOn = status.local?.settings?.screen_preview_sync !== false;
-
-  // 开始雕刻后同步到小智屏幕：点一下就保存（n213 ⑤ 尽量改动即生效）。该项要重启内置服务才生效，有设备在线时先说清再切
-  const toggleSync = async (on) => {
-    const online = sessions.length;
-    if (status.running && online > 0) {
-      const ok = await showConfirm(
-        `切换后内置语音服务会自动重启一次：在线的 ${online} 台小智会短暂断开、几秒后自动重连，正在进行的对话会中断；设置不会丢。`,
-        { title: on ? "开启雕刻同步到小智屏幕？" : "关闭雕刻同步到小智屏幕？", tone: "warning", confirmText: "切换并重启服务" },
-      );
-      if (!ok) return;
-    }
-    await act(on ? "开启雕刻同步到小智屏幕" : "关闭雕刻同步到小智屏幕", () => voiceApi.localSave({ screen_preview_sync: on }));
-  };
-  const syncToggle = (
-    <label className="voice-check voice-wide" id="voice-screen-sync">
-      <input type="checkbox" id="voice-screen-preview-sync" checked={syncOn} disabled={Boolean(busy)} onChange={(e) => void toggleSync(e.target.checked)} />
-      <span title="彩屏显示这次的刀路与实时进度，等电脑批准、完工、急停、听歌也有对应画面；单色 OLED 显示滚动参数卡；只生成预览时不推。">
-        开始雕刻后同步到小智屏幕
-        <small className="voice-muted">改动立即保存；内置语音服务会自动重启一次。画风在下面选。</small>
-      </span>
-    </label>
-  );
 
   // 2026-11-09 用户决定：自动保持全屏画风（默认关）。开启时确认一次，之后 MOSS 自动给没装好的彩屏小智推送画风包
   const toggleAutoKeep = async (on) => {
@@ -236,10 +213,10 @@ export function BuiltinScreenPreview({ builtin }) {
   };
 
   if (!colorTarget) {
-    // 已连的小智都是单色屏或没屏幕：没有画风和全屏场景可选，只留“雕刻同步”开关（单色 OLED 显示滚动参数卡）
+    // 已连的小智都是单色屏或没屏幕：没有画风和全屏场景可选，只说明会自动显示什么
     return (
-      <VoiceGroup id="screen-preview" title="副屏预览（小智屏幕）" summary={`开始雕刻后同步到小智屏幕：${syncOn ? "开" : "关"}`}>
-        {syncToggle}
+      <VoiceGroup id="screen-preview" title="副屏预览（小智屏幕）" summary="开始雕刻后自动显示进度">
+        <p className="voice-muted" id="voice-screen-mono-note">开始雕刻后，单色屏会自动滚动显示加工参数和进度；换画风和全屏场景需要彩屏小智。</p>
       </VoiceGroup>
     );
   }
@@ -248,9 +225,8 @@ export function BuiltinScreenPreview({ builtin }) {
     <VoiceGroup
       id="screen-preview"
       title="副屏预览（小智屏幕）"
-      summary={`当前画风：${styleLabel} · 12 个全屏场景 · 雕刻同步${syncOn ? "开" : "关"}${onlineColorDevice ? (onlinePackReady ? " · 小智已刷全屏画风" : " · 可推到小智试看") : ""}`}
+      summary={`当前画风：${styleLabel} · 12 个全屏场景${onlineColorDevice ? (onlinePackReady ? " · 小智已刷全屏画风" : " · 可推到小智试看") : ""}`}
     >
-      {syncToggle}
       <div
         className={`voice-bot-showcase ${currentCardStyle === "goggle_bot" ? "voice-bot-showcase--bot" : "voice-bot-showcase--moss"}`}
         id="voice-goggle-bot-card"

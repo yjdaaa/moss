@@ -615,7 +615,7 @@ fn assertion_a05_update_slot_and_delete_roll_back_on_last_write_failure() {
     assert_last_write_rolled_back(
         &db,
         "DELETE ON app_secrets WHEN OLD.name GLOB 'ai.provider.*.binding_scope'",
-        || delete_provider(&db, &pid, rev, 1_700_000_003_000),
+        || delete_provider(&db, &pid, false, rev, 1_700_000_003_000),
     );
 }
 
@@ -883,6 +883,87 @@ fn assertion_a05_sqlite_crash_mid_and_post_commit_recovers_atomically_on_disk() 
     );
 }
 
+/// 用户确认后删除在用的供应商：主绑定改未绑定、只当备用的保留主模型、别家不受影响，密钥一起清掉；
+/// 任何一步失败整体回滚。
+#[test]
+fn delete_provider_with_unbind_releases_every_slot_atomically() {
+    let db = open_db();
+    let (doomed, rev) = create_sample_dashscope(
+        &db,
+        0,
+        "https://relay.example.com/tenant-a/compatible-mode/v1",
+        "sk-doomed",
+    );
+    let (kept, rev) = create_sample_dashscope(
+        &db,
+        rev,
+        "https://relay.example.com/tenant-b/compatible-mode/v1",
+        "sk-kept",
+    );
+    let scope = |id: &str| {
+        read_provider_record(&db, id)
+            .unwrap()
+            .unwrap()
+            .binding_scope
+    };
+    let bind = |id: &str, model: &str, fallback| SlotBinding::RegistryRef {
+        provider_id: id.to_owned(),
+        model_id: model.into(),
+        expected_binding_scope: scope(id),
+        extras: SlotExtras::default(),
+        fallback,
+    };
+    let fallback = FallbackSlotRef {
+        provider_id: doomed.clone(),
+        model_id: "qwen-plus".into(),
+        expected_binding_scope: scope(&doomed),
+        cloud_egress_confirmed: false,
+    };
+    let mut rev = rev;
+    for (slot, binding) in [
+        (
+            ModelSlotKind::DrawImage,
+            bind(&doomed, "qwen-image-2.0-pro", None),
+        ),
+        (
+            ModelSlotKind::VoiceLlm,
+            bind(&kept, "qwen-max", Some(fallback)),
+        ),
+        (ModelSlotKind::DrawText, bind(&kept, "qwen-max", None)),
+    ] {
+        rev = set_slot_binding(&db, slot, binding, rev, 2_000)
+            .unwrap()
+            .registry_revision;
+    }
+
+    let ProviderRegistryError::ProviderInUse { slots } =
+        delete_provider(&db, &doomed, false, rev, 3_000).unwrap_err()
+    else {
+        panic!("没确认解绑时必须拒绝");
+    };
+    assert_eq!(slots.len(), 2, "主绑定和备用都算在用: {slots:?}");
+
+    assert_last_write_rolled_back(
+        &db,
+        "DELETE ON app_secrets WHEN OLD.name GLOB 'ai.provider.*.binding_scope'",
+        || delete_provider(&db, &doomed, true, rev, 3_100),
+    );
+
+    let deleted = delete_provider(&db, &doomed, true, rev, 3_200).unwrap();
+    assert_eq!(deleted.registry_revision, rev + 1);
+    let snapshot = read_registry_snapshot(&db).unwrap();
+    assert_eq!(snapshot.providers.len(), 1);
+    assert_eq!(snapshot.slots["draw_image"], SlotBinding::Unbound {});
+    let kept_binding = bind(&kept, "qwen-max", None);
+    assert_eq!(snapshot.slots["voice_llm"], kept_binding);
+    assert_eq!(snapshot.slots["draw_text"], kept_binding);
+    assert_eq!(
+        db.get_secret(&provider_api_key_secret_name(&doomed))
+            .unwrap(),
+        None
+    );
+}
+
 #[test]
 fn write_time_scope_fence_optimistic_lock_slot_guards_catalog_merge_and_legacy_cleanup() {
     let db = open_db();
@@ -1060,7 +1141,7 @@ fn write_time_scope_fence_optimistic_lock_slot_guards_catalog_merge_and_legacy_c
     .registry_revision;
 
     // 绑定中禁止删除供应商
-    let del_in_use = delete_provider(&db, &pid, rev3, 2_600).unwrap_err();
+    let del_in_use = delete_provider(&db, &pid, false, rev3, 2_600).unwrap_err();
     assert_eq!(del_in_use.status_code(), 409);
     assert_eq!(del_in_use.error_code(), "provider_in_use");
 

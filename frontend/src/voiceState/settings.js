@@ -249,35 +249,22 @@ export function settingsGroupPayload(group, form) {
 
 /**
  * 本地模型设置拆成两组分别保存：模型选择与对话体验。
- * n69（2026-11-07）：`screen_card_style` 只在“设备 › 副屏预览”点选即存，`jev_filter_enabled` 只由“模型”标签顶部第 3 栏切换，
+ * n69（2026-11-07）：`screen_card_style` 只在“设备 › 副屏预览”点选即存，`jev_filter_enabled` 只在“模型”标签（顶部链路栏或 Jev 组）切换，
  * 两者都不再属于对话体验组的草稿与保存载荷（避免两处编辑同一个键）。
  */
 export const LOCAL_MODEL_KEYS = ["vad", "vad_model", "kws", "kws_model", "asr", "asr_model", "tts", "tts_model", "tts_speaker", "tts_speed", "mirror"];
 export const EXPERIENCE_KEYS = [
-  "read_only_shortcuts",
-  "asr_beam_search",
-  "job_done_announce",
-  "ignore_bystanders",
-  "llm_fast_reply",
   "wait_cue_style",
-  "screen_preview_sync",
   "persona_style",
   "persona_prompt",
   "custom_personas",
   "persona_risk_notes",
-  "asr_homophone_fix",
   "custom_asr_corrections",
   "custom_tts_readings",
   "barge_in_mode",
   "barge_in_ms",
   "custom_hotwords",
 ];
-
-/**
- * Jev 细项（n213 ④：并进“模型”标签的 Jev 组，勾选即生效，不再随对话体验保存）。
- * “快捷查询”`read_only_shortcuts` 仍在对话体验，口语快答只在它开着时有用。
- */
-export const JEV_DETAIL_KEYS = ["jev_unfinished_hold", "jev_fast_route", "jev_tool_prune", "jev_memory_filter"];
 
 /** 只取草稿中本组字段，其余用已保存的值，避免保存一组时顺带提交另一组未保存的改动。 */
 export function mergeGroup(baseline, draft, keys) {

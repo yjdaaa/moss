@@ -66,11 +66,9 @@ import { AlertStack } from "./components/AlertStack.jsx";
 import { dismissOnAction, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
 import {
-  readHideTopPills,
   readSideCollapsed,
   readTopCompact,
   writeFoldOpen,
-  writeHideTopPills,
   writeSideCollapsed,
   writeTopCompact,
 } from "./foldState.js";
@@ -320,12 +318,6 @@ function App() {
   const [startupUpdate, setStartupUpdate] = useState(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState("");
   const [focusUpdateSection, setFocusUpdateSection] = useState(false);
-  const [hideTopPills, setHideTopPills] = useState(() => readHideTopPills());
-  const handleHideTopPillsChange = useCallback((next) => {
-    const hidden = Boolean(next);
-    setHideTopPills(hidden);
-    writeHideTopPills(hidden);
-  }, []);
   // 2026-11-09：左侧导航可收起为图标栏、顶栏可精简（急停始终完整显示），记在本机
   const [sideCollapsed, setSideCollapsed] = useState(() => readSideCollapsed());
   const [topCompact, setTopCompact] = useState(() => readTopCompact());
@@ -990,7 +982,6 @@ function App() {
           showApprovals={approvalsEnabled}
           approvalCount={approvalCount}
           onApprovalsClick={openApprovals}
-          hideStatusPills={hideTopPills}
           dryRunStatus={dryRunStatus}
           onDryRunClick={() => {
             navigateTo("/ai");
@@ -1173,8 +1164,6 @@ function App() {
           setShowSettingsModal(false);
           setFocusUpdateSection(false);
         }}
-        hideTopPills={hideTopPills}
-        onHideTopPillsChange={handleHideTopPillsChange}
         initialUpdateReport={startupUpdate}
         focusUpdateSection={focusUpdateSection}
         onUpdateReport={setStartupUpdate}

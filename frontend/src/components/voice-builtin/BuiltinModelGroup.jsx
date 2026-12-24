@@ -10,7 +10,6 @@ import {
   formatBytes,
   isAsrHotwordsSupported,
   isAudioCppTtsModel,
-  isLlmFastReplySupported,
   isRecommendedLocalModel,
   localModelView,
   localSettingsForm,
@@ -134,7 +133,6 @@ export function BuiltinModelGroup({ section, builtin }) {
   const hotwordCount = section === "asr"
     ? String(localSettings.custom_hotwords || "").split(/\r?\n/).filter((line) => line.trim()).length
     : 0;
-  const fastReplySupported = section === "llm" ? isLlmFastReplySupported(status) : false;
   const managedClone = section === "tts" ? managedCloneActive(status) : null;
   // 本机声音克隆在用时显示的引擎名：受管引擎，或 Qwen3-TTS 克隆模型
   const cloneName = view.localKind === "clone" ? managedClone?.name || view.selectedLocalModel.label : "";
@@ -408,15 +406,15 @@ export function BuiltinModelGroup({ section, builtin }) {
         <div className="voice-companion-strip" id="voice-asr-companion">
           <span className="voice-muted">
             {hotwordsSupported
-              ? `当前识别模型支持热词（已配 ${hotwordCount} 条） · 同音纠偏${localSettings.asr_homophone_fix !== false ? "已开启" : "已关闭"}`
-              : `当前识别模型不支持热词，同音纠偏${localSettings.asr_homophone_fix !== false ? "已开启" : "已关闭"}（仍生效）`}
+              ? `当前识别模型支持热词（已配 ${hotwordCount} 条）`
+              : "当前识别模型不支持热词，同音错词仍会自动纠正"}
           </span>
           <button
             type="button"
             className="voice-link-btn"
             onClick={() => focusVoiceGroup("experience", "voice-experience-accuracy")}
           >
-            编辑热词与同音纠偏
+            编辑热词与纠偏
           </button>
         </div>
       )}
@@ -424,9 +422,6 @@ export function BuiltinModelGroup({ section, builtin }) {
       {section === "llm" && (
         <div className="voice-companion-strip" id="voice-llm-companion">
           <span className="voice-muted">
-            {fastReplySupported
-              ? `快速回答（免思考）${localSettings.llm_fast_reply !== false ? "已开启" : "已关闭"} · `
-              : ""}
             想临时借用免费云端显卡同时接管对话、看图与克隆声？
           </span>
           <button

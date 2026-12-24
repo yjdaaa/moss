@@ -143,7 +143,7 @@ impl BuiltinVoice {
         let resolved = self.resolve_voice_llm(colab.as_ref()).ok().flatten()?;
         OpenAiLlm::new(&resolved.url, &resolved.api_key, &resolved.model)
             .ok()
-            .map(|llm| llm.with_fast_reply(settings.builtin_local.llm_fast_reply))
+            .map(|llm| llm.with_fast_reply(true))
             .map(|llm| Arc::new(llm) as Arc<dyn moss_voice_providers::Llm>)
     }
 

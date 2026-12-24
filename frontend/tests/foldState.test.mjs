@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { HIDE_TOP_PILLS_KEY, readFoldOpen, readHideTopPills, writeFoldOpen, writeHideTopPills } from "../src/foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../src/foldState.js";
 
 function memory() {
   const map = new Map();
@@ -26,18 +26,6 @@ test("存储不可用时不抛错，退回默认值", () => {
   const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
   assert.equal(readFoldOpen("x", true, broken), true);
   assert.doesNotThrow(() => writeFoldOpen("x", false, broken));
-  assert.equal(readHideTopPills(broken), false);
-  assert.doesNotThrow(() => writeHideTopPills(true, broken));
-});
-
-test("顶栏右上角状态胶囊隐藏开关：默认 false（不隐藏），开启后记住，关闭后恢复", () => {
-  const storage = memory();
-  assert.equal(HIDE_TOP_PILLS_KEY, "moss_hide_top_pills");
-  assert.equal(readHideTopPills(storage), false);
-  writeHideTopPills(true, storage);
-  assert.equal(readHideTopPills(storage), true);
-  writeHideTopPills(false, storage);
-  assert.equal(readHideTopPills(storage), false);
 });
 
 test("侧栏收起与顶栏精简：默认不收起，读写失败时退回默认（2026-11-09）", async () => {
@@ -72,8 +60,6 @@ test("站点数据被禁用：读取 globalThis.localStorage 本身抛 SecurityE
     assert.equal(readFoldOpen("x", true), true);
     assert.equal(readFoldOpen("x", false), false);
     assert.doesNotThrow(() => writeFoldOpen("x", true));
-    assert.equal(readHideTopPills(), false);
-    assert.doesNotThrow(() => writeHideTopPills(true));
     assert.equal(readSideCollapsed(), false);
     assert.doesNotThrow(() => writeSideCollapsed(true));
     assert.equal(readTopCompact(), false);

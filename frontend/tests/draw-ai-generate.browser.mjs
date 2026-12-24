@@ -164,7 +164,7 @@ try {
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
   // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型；
-  //    验证先选后确认闭环：点选模型 0 次 PUT、Esc 只清草稿不关弹窗、有待确认草稿时点「生成」被拦截提醒、收起弹二次确认、点「使用这个模型」发 1 次 PUT 后才允许生成
+  //    验证先选后确认闭环：点选模型 0 次 PUT、Esc 只清草稿不关弹窗、配置展开时不显示画图表单、有待确认草稿时回到画图先弹二次确认、点「使用这个模型」只发 1 次 PUT
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   const inlineCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]');
@@ -199,21 +199,20 @@ try {
   assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "false");
   assert.equal(slotWrites.length, 0);
 
-  // 1b) 切换生图/改图后回到供应商列表，重新进入再次点选模型形成待确认草稿 → 填好描述点「生成」必须立即拦截（0 生图请求）并提示先确认 + 脉冲提醒确认条
+  // 1b) 配置展开时整块只有模型配置：预设、描述、生成按钮都不出现，不会带着没确认的模型去生成
+  for (const id of ["#draw-ai-preset-line_art", "#draw-ai-prompt", "#draw-ai-generate"]) {
+    assert.equal(await page.locator(id).isVisible(), false, `配置模型时不显示 ${id}`);
+  }
+  await page.locator("#draw-ai-config-collapse").click();
+  await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
+  await page.locator("#draw-ai-preset-line_art").click();
+  await page.locator("#draw-ai-prompt").fill("一只猫");
+  await page.locator("#draw-ai-channel-draw_image").click();
   await openRouterProvider();
   await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
-  await page.locator("#draw-ai-preset-line_art").click();
-  await page.locator("#draw-ai-prompt").fill("一只猫");
-  await page.locator("#draw-ai-generate").click();
-  assert.equal(generateRequests.length, 0, "有待确认模型时点「生成」必须被拦截，绝不得按旧配置或未绑定发起请求");
-  assert.match(
-    (await page.locator("#draw-ai-message").textContent()) || "",
-    /你选了新模型但还没点「使用这个模型」，请先确认或取消后再生成/,
-  );
-  await inlineCfg.locator('[data-anchor-bar="draw_image"].is-nudged').waitFor({ state: "visible" });
 
-  // 1c) 有待确认草稿时点击「收起，回到画图」触发 showConfirm 二次确认，选「留在这里」保留草稿
+  // 1c) 有待确认草稿时点击「回到画图」触发 showConfirm 二次确认，选「留在这里」保留草稿
   await page.locator("#draw-ai-config-collapse").click();
   const discardDialog = page.locator('[data-testid="app-dialog"]');
   await discardDialog.waitFor({ state: "visible" });
@@ -223,8 +222,8 @@ try {
   assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "true", "取消放弃后待确认草稿必须完整保留");
   assert.equal(slotWrites.length, 0);
 
-  // 1d) 点击「使用这个模型」仅发 1 次 PUT 请求，成功后停在当前供应商、模型列表不收起，且拦截提示自动清除
-  assert.equal((await inlineCfg.locator('[data-confirm-model-btn="true"]').innerText()).trim(), "使用这个模型", "按钮文字与拦截提示一致");
+  // 1d) 点击「使用这个模型」仅发 1 次 PUT 请求，成功后停在当前供应商、模型列表不收起
+  assert.equal((await inlineCfg.locator('[data-confirm-model-btn="true"]').innerText()).trim(), "使用这个模型");
   await inlineCfg.locator('[data-confirm-model-btn="true"]').click();
   await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
   assert.deepEqual(slotWrites, [{
@@ -244,14 +243,12 @@ try {
   await goto("/");
   assert.equal(await page.evaluate((key) => document.documentElement.outerHTML.includes(key), FAKE_KEY), false, "离开画板后完整密钥不能留在页面上");
   await goto("/draw");
-  assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "一只猫", "清密钥不能丢掉弹窗里的其他填写");
   assert.equal(await inlineCfg.locator("[data-key-value]").getAttribute("data-key-value"), "masked");
 
-  // 1f) 切到别的页面后弹窗看不见、不挡点击、不抢焦点、不吃快捷键也不锁滚动；待确认草稿、描述和预设回来都还在
+  // 1f) 切到别的页面后弹窗看不见、不挡点击、不抢焦点、不吃快捷键也不锁滚动；待确认草稿和描述回来都还在
   const modelPick = inlineCfg.locator('[data-model-id="vendor/img-2"] .ai-inline-model-pick');
   await modelPick.click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
-  await page.locator("#draw-ai-preset-cut_silhouette").click();
   await goto("/");
   assert.equal(await page.locator("#draw-ai-modal").isVisible(), false, "别的页面上不能看见 AI 生图弹窗");
   const { width, height } = page.viewportSize();
@@ -283,13 +280,12 @@ try {
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   assert.match(await inlineCfg.locator("[data-anchor-bar]").innerText(), /vendor\/img-2/, "待确认草稿要还在");
   assert.equal(slotWrites.length, writesBefore);
-  assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "一只猫");
-  assert.equal(await page.locator("#draw-ai-preset-cut_silhouette").evaluate((el) => el.classList.contains("is-active") || el.getAttribute("aria-pressed") === "true" || el.getAttribute("aria-checked") === "true"), true, "预设要还在");
-  await page.locator("#draw-ai-preset-line_art").click();
   await inlineCfg.locator('[data-cancel-model-btn="true"]').click();
 
   await page.locator("#draw-ai-config-collapse").click();
   await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
+  assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "一只猫", "配置模型、切页、清密钥都不能丢掉已填的描述");
+  assert.match(await page.locator("#draw-ai-preset-line_art").getAttribute("class"), /active|is-on|selected/, "预设也还在");
 
   // 2. 确认后点「生成」正常请求生图 + 阈值滑块只走本地重调
   let finishGenerate;
@@ -367,7 +363,7 @@ try {
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-channel-draw_image").click();
   await openRouterProvider();
-  // 5a) 添加供应商：厂商全部展开、只滚动弹窗；内层再限高滚动会把最后一行厂商截掉，看着像被下面的预设盖住
+  // 5a) 添加供应商：厂商全部展开、只滚动弹窗；内层再限高滚动会把最后一行厂商截掉，看不全
   await inlineCfg.locator('[data-source-back="true"]').click();
   await inlineCfg.locator('[data-add-provider-btn="true"]').click();
   const vendorPicker = inlineCfg.locator(".ai-inline-vendor-picker");
@@ -378,13 +374,11 @@ try {
     const layout = await vendorPicker.evaluate((el) => ({
       hidden: el.scrollHeight - el.clientHeight,
       sideways: document.querySelector(".draw-ai-modal").scrollWidth - document.querySelector(".draw-ai-modal").clientWidth,
-      gap: document.querySelector(".draw-ai-presets").getBoundingClientRect().top - el.lastElementChild.getBoundingClientRect().bottom,
     }));
     assert.ok(layout.hidden <= 1, `${size.width}px 宽：厂商列表有 ${layout.hidden}px 被截掉`);
-    assert.ok(layout.gap > 0, `${size.width}px 宽：工艺预设压住厂商列表 ${-layout.gap}px`);
     assert.ok(layout.sideways <= 1, `${size.width}px 宽：弹窗不能横向滚动`);
     if (process.env.MOSS_SHOT_DIR) {
-      await page.locator("#draw-ai-preset-line_art").scrollIntoViewIfNeeded();
+      await vendorPicker.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${process.env.MOSS_SHOT_DIR}/draw-ai-add-${size.width}.png` });
     }
   }

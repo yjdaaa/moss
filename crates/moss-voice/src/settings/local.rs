@@ -129,16 +129,8 @@ pub struct BuiltinLocal {
     pub barge_in: bool,
     #[serde(default = "default_barge_in_ms")]
     pub barge_in_ms: u32,
-    /// NV8a 体验设置（也应用于云端识别）；停止快路径不可关闭。
-    #[serde(default = "default_on")]
-    pub read_only_shortcuts: bool,
-    #[serde(default = "default_on")]
-    pub asr_beam_search: bool,
     #[serde(default)]
     pub custom_hotwords: Vec<String>,
-    /// 激光行业同音错词 0ms 自动纠偏（默认开）
-    #[serde(default = "default_on")]
-    pub asr_homophone_fix: bool,
     /// 用户自定义同音纠错规则（形如 `错词=正词`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_asr_corrections: Vec<String>,
@@ -157,9 +149,6 @@ pub struct BuiltinLocal {
     /// n75 给加工建议时附上把握高低和主要风险（所有角色可用，默认关；原“MOSS 风险评估”角色）
     #[serde(default)]
     pub persona_risk_notes: bool,
-    /// 生成激光雕刻预览及加工发送期间自动将画面同步到在线小智彩屏（默认开）
-    #[serde(default = "default_on")]
-    pub screen_preview_sync: bool,
     /// 小智彩屏卡片视觉画风（`"moss_hud"` 硬核太空舱 / `"goggle_bot"` 可爱护目镜小机器人；默认 `"moss_hud"`）
     #[serde(default = "default_screen_card_style")]
     pub screen_card_style: String,
@@ -175,19 +164,9 @@ pub struct BuiltinLocal {
     /// 开启后在本机生成 24 小时有效的随机令牌文件并仅在 127.0.0.1 开放受限调试入口，模拟轮次禁止任何物理动作。
     #[serde(default)]
     pub debug_text_inject_enabled: bool,
-    #[serde(default = "default_on")]
-    pub job_done_announce: bool,
-    /// 旁人说话不接话（2026-11-15 n100 / n101，默认开）：自动 / 实时拾音时允许大模型判断“这句不是对小智说的”
-    /// 而不回应（说话中被插话时让暂停的回答接着说）；关掉则每句都回应
-    #[serde(default = "default_on")]
-    pub ignore_bystanders: bool,
     /// n81 保存语音对话记录（说了什么、调了什么工具、回了什么，落盘到本机 `voice_chat_logs`；2026-11-12 用户决定默认开，2026-12-04 n213 起不按条数删，只按 `settings.json` 顶层 `history_retention_days` 的保留时长到期）
     #[serde(default = "default_on")]
     pub chat_log_enabled: bool,
-    /// 快速回答（默认开，2026-11-08 n73）：对认识的服务商请求关闭大模型思考，语音每轮少等数秒；
-    /// 复述确认、审批与急停由代码把关，不依赖模型推理
-    #[serde(default = "default_on")]
-    pub llm_fast_reply: bool,
     /// 等待提示旧布尔字段（兼容旧设置文件；`false` 等同 `wait_cue_style = "off"`，写回时与 `wait_cue_style` 保持一致）
     #[serde(default = "default_on")]
     pub wait_cue: bool,
@@ -200,17 +179,6 @@ pub struct BuiltinLocal {
     /// 选用的 OpenRouter Jev 决策模型（默认 `typesafe/jev-1.14`，可切换 `typesafe/jev-1.13` 等）
     #[serde(default = "default_jev_model")]
     pub jev_model: String,
-    #[serde(default = "default_on")]
-    pub jev_unfinished_hold: bool,
-    /// 开关 B：口语只读状态快答分流（默认开，随总开关生效）
-    #[serde(default = "default_on")]
-    pub jev_fast_route: bool,
-    /// 开关 C：工具组按需剪枝（默认开，随总开关生效）
-    #[serde(default = "default_on")]
-    pub jev_tool_prune: bool,
-    /// 开关 D：长期记忆检索候选撞词过滤（默认开，随总开关生效）
-    #[serde(default = "default_on")]
-    pub jev_memory_filter: bool,
     /// 语音识别用本地模型（代替云端识别）
     #[serde(default)]
     pub asr: bool,
@@ -253,33 +221,22 @@ impl Default for BuiltinLocal {
             barge_in_mode: BargeInMode::Auto,
             barge_in: true,
             barge_in_ms: default_barge_in_ms(),
-            read_only_shortcuts: true,
-            asr_beam_search: true,
             custom_hotwords: Vec::new(),
-            asr_homophone_fix: true,
             custom_asr_corrections: Vec::new(),
             custom_tts_readings: Vec::new(),
             persona_style: default_persona_style(),
             persona_prompt: String::new(),
             custom_personas: Vec::new(),
             persona_risk_notes: false,
-            screen_preview_sync: true,
             screen_card_style: default_screen_card_style(),
             screen_pack_auto_keep: false,
             auto_allow_devices: false,
             debug_text_inject_enabled: false,
-            job_done_announce: true,
-            ignore_bystanders: true,
             chat_log_enabled: true,
-            llm_fast_reply: true,
             wait_cue: true,
             wait_cue_style: default_wait_cue_style(),
             jev_filter_enabled: false,
             jev_model: default_jev_model(),
-            jev_unfinished_hold: true,
-            jev_fast_route: true,
-            jev_tool_prune: true,
-            jev_memory_filter: true,
             asr: false,
             tts: false,
             managed_indextts: false,

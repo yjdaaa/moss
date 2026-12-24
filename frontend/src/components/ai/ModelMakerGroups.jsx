@@ -14,6 +14,7 @@ import { ChevronRight } from "lucide-react";
 export function ModelMakerGroups({
   providerId = "",
   groups = [],
+  summary = "",
   totalCount = 0,
   useCompactPills = false,
   hasSearchQuery = false,
@@ -139,6 +140,9 @@ export function ModelMakerGroups({
         className="ai-inline-maker-group is-single-maker"
         data-single-maker={onlyGroup.maker}
       >
+        {summary ? (
+          <div className="ai-inline-maker-toolbar"><span className="ai-inline-count">{summary}</span></div>
+        ) : null}
         {useCompactPills ? (
           <div className="ai-inline-pill-grid">
             {onlyGroup.models.map((model) => renderModel(model, onlyGroup))}
@@ -250,11 +254,7 @@ export function ModelMakerGroups({
   return (
     <div className="ai-inline-maker-groups" data-maker-groups-provider={providerId || undefined}>
       <div className="ai-inline-maker-toolbar">
-        <span className="ai-inline-maker-toolbar-meta">
-          {hasSearchQuery
-            ? `命中 ${safeGroups.length} 个出品方 · 已自动展开`
-            : `${safeGroups.length} 个出品方`}
-        </span>
+        <span className="ai-inline-count">{summary || `${safeGroups.length} 个出品方`}</span>
         {!hasSearchQuery ? (
           <button
             type="button"

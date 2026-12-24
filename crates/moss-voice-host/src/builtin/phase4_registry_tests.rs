@@ -1096,7 +1096,7 @@ fn fix2_tts_bench_uses_registry_and_blocks_legacy_outbound_when_disabled() {
     let _ = h_legacy.join();
 }
 
-/// P0 审查 #3 回归：纯统一账本用户（无旧 `builtin_models.{asr,llm,tts}`）切换 `llm_fast_reply` 必须热替换，不整机重启。
+/// P0 审查 #3 回归：纯统一账本用户（无旧 `builtin_models.{asr,llm,tts}`）切换 Jev 粗筛必须热替换，不整机重启。
 #[test]
 fn fix3_pure_registry_local_save_hot_swaps_without_restart() {
     let (stub_port, _, _, stop_stub, h_stub) = spawn_recording_openai_stub();
@@ -1137,10 +1137,16 @@ fn fix3_pure_registry_local_save_hot_swaps_without_restart() {
         json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-asr", "expected_binding_scope": scope, "extras": {} }),
         rev,
     );
-    let _rev = bind_slot(
+    let rev = bind_slot(
         &host,
         "voice_tts",
         json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-tts", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let _rev = bind_slot(
+        &host,
+        "voice_jev",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "typesafe/jev-1.14", "expected_binding_scope": scope, "extras": {} }),
         rev,
     );
 
@@ -1149,15 +1155,15 @@ fn fix3_pure_registry_local_save_hot_swaps_without_restart() {
     assert_eq!(builtin.status()["mode"], "chat");
 
     let res = builtin
-        .local_save(&json!({ "llm_fast_reply": true }))
-        .expect("切换 llm_fast_reply 应成功");
+        .local_save(&json!({ "jev_filter_enabled": true }))
+        .expect("切换 Jev 粗筛应成功");
     assert_eq!(
         res["hot_applied"], true,
-        "纯账本用户切换 llm_fast_reply 必须走热替换: {res}"
+        "纯账本用户切换 Jev 粗筛 必须走热替换: {res}"
     );
     assert_eq!(
         res["restarted"], false,
-        "纯账本用户切换 llm_fast_reply 不得触发整机重启: {res}"
+        "纯账本用户切换 Jev 粗筛 不得触发整机重启: {res}"
     );
     assert_eq!(
         builtin.status()["ws_port"].as_u64().unwrap(),
@@ -1624,7 +1630,6 @@ fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() 
         s.builtin_ws_port = 0;
         s.builtin_http_port = 0;
         s.builtin_mqtt_enabled = false;
-        s.builtin_local.read_only_shortcuts = false;
         s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
         s.builtin_vision.keep_in_history = true;
         Ok(())
@@ -1945,7 +1950,7 @@ fn r2_fix1_hot_swap_other_slot_does_not_swallow_concurrent_registry_revocation()
     let swap_outcome = {
         let _life = builtin.lifecycle.lock().unwrap();
         builtin
-            .try_hot_swap_locked(&next_settings, false, false, false, true, false)
+            .try_hot_swap_locked(&next_settings, false, false, true, false)
             .expect("只热换 Jev 开关应成功")
     };
     assert!(
@@ -2055,11 +2060,6 @@ fn typesafe_voice_jev_slot_and_full_voice_jev_filter_with_non_decision_slot_reje
     // 3) 启用 TypeSafe 后与本地 OneJev / OpenRouter 走完全同一套全量 VoiceJevFilter 任务
     let experience = moss_voice::settings::BuiltinLocal {
         jev_filter_enabled: true,
-        jev_unfinished_hold: true,
-        read_only_shortcuts: true,
-        jev_fast_route: true,
-        jev_tool_prune: true,
-        jev_memory_filter: true,
         jev_model: laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.into(),
         ..Default::default()
     };

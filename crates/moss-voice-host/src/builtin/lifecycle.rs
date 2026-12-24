@@ -52,12 +52,7 @@ pub(super) enum AppliedMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsApplyKind {
     None,
-    HotSwap {
-        tts: bool,
-        asr: bool,
-        llm: bool,
-        jev: bool,
-    },
+    HotSwap { tts: bool, asr: bool, jev: bool },
     FullRestart,
 }
 
@@ -1362,12 +1357,6 @@ impl BuiltinVoice {
             || pl.kws_model != nl.kws_model
             || pl.barge_in_mode != nl.barge_in_mode
             || pl.barge_in_ms != nl.barge_in_ms
-            || pl.read_only_shortcuts != nl.read_only_shortcuts
-            || pl.job_done_announce != nl.job_done_announce
-            || pl.ignore_bystanders != nl.ignore_bystanders
-            || pl.screen_preview_sync != nl.screen_preview_sync
-            || pl.asr_homophone_fix != nl.asr_homophone_fix
-            || pl.asr_beam_search != nl.asr_beam_search
             || pl.custom_hotwords != nl.custom_hotwords
             || pl.custom_asr_corrections != nl.custom_asr_corrections
             || pl.custom_tts_readings != nl.custom_tts_readings;
@@ -1394,15 +1383,10 @@ impl BuiltinVoice {
         if llm_reg != Some(true) {
             return SettingsApplyKind::FullRestart;
         }
-        let llm_changed = pl.llm_fast_reply != nl.llm_fast_reply;
 
         // 3) Jev
-        let jev_changed = pl.jev_filter_enabled != nl.jev_filter_enabled
-            || pl.jev_unfinished_hold != nl.jev_unfinished_hold
-            || pl.jev_fast_route != nl.jev_fast_route
-            || pl.jev_tool_prune != nl.jev_tool_prune
-            || pl.jev_memory_filter != nl.jev_memory_filter
-            || pl.jev_model != nl.jev_model;
+        let jev_changed =
+            pl.jev_filter_enabled != nl.jev_filter_enabled || pl.jev_model != nl.jev_model;
 
         // 4) TTS
         let prev_tts = self.effective_tts_backend(prev);
@@ -1461,13 +1445,12 @@ impl BuiltinVoice {
             }
         }
 
-        if !tts_changed && !asr_changed && !llm_changed && !jev_changed {
+        if !tts_changed && !asr_changed && !jev_changed {
             return SettingsApplyKind::None;
         }
         SettingsApplyKind::HotSwap {
             tts: tts_changed,
             asr: asr_changed,
-            llm: llm_changed,
             jev: jev_changed,
         }
     }
@@ -1528,8 +1511,8 @@ impl BuiltinVoice {
                     return Ok(AppliedMode::HotSwapped);
                 }
                 SettingsApplyKind::FullRestart => true,
-                SettingsApplyKind::HotSwap { tts, asr, llm, jev } => {
-                    match self.try_hot_swap_locked(&next, tts, asr, llm, jev, has_active_turn)? {
+                SettingsApplyKind::HotSwap { tts, asr, jev } => {
+                    match self.try_hot_swap_locked(&next, tts, asr, jev, has_active_turn)? {
                         HotSwapOutcome::Applied => {
                             if let Ok(mut slot) = self.applied_runtime.lock() {
                                 *slot = Some(AppliedRuntimeBaseline { settings: next });
@@ -1557,7 +1540,6 @@ impl BuiltinVoice {
         next: &moss_voice::settings::VoiceSettings,
         swap_tts: bool,
         swap_asr: bool,
-        swap_llm: bool,
         swap_jev: bool,
         has_active_turn: bool,
     ) -> Result<HotSwapOutcome, CenterError> {
@@ -1566,7 +1548,7 @@ impl BuiltinVoice {
         let pre_fp = self.compute_voice_registry_fingerprint();
         // 1) 先把所有新组件在内存里完整构造好；任何一步报错直接返回，旧运行态丝毫不动（零成本回滚）
         let mut next_pipeline: Option<moss_voice_server::PipelineBundle> = None;
-        if swap_asr || swap_llm || swap_jev {
+        if swap_asr || swap_jev {
             let current_pipe = {
                 let guard = self
                     .server
@@ -1588,34 +1570,6 @@ impl BuiltinVoice {
                 updated.asr = asr;
                 updated.streaming_asr = streaming_asr;
                 updated.asr_label = Some(asr_label);
-            }
-            if swap_llm {
-                let colab = self.active_colab(next).ok().flatten();
-                let Some(resolved_llm) = self.resolve_voice_llm(colab.as_ref())? else {
-                    return Ok(HotSwapOutcome::FallbackToRestart);
-                };
-                let (llm, background_llm, timeout) = self.build_llm_providers(
-                    &resolved_llm.url,
-                    &resolved_llm.api_key,
-                    &resolved_llm.model,
-                    next.builtin_local.llm_fast_reply,
-                )?;
-                let fallback_llm = resolved_llm
-                    .fallback
-                    .and_then(|(fb_url, fb_key, fb_model)| {
-                        OpenAiLlm::new(&fb_url, &fb_key, &fb_model)
-                            .ok()
-                            .map(|fb| {
-                                fb.with_fast_reply(next.builtin_local.llm_fast_reply)
-                                    .with_web_search_gate(self.llm_web_search_enabled.clone())
-                            })
-                            .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
-                    });
-                updated.llm = llm;
-                updated.background_llm = Some(background_llm);
-                updated.fallback_llm = fallback_llm;
-                updated.llm_first_token_timeout = Some(timeout);
-                updated.llm_label = Some(resolved_llm.diag_label);
             }
             if swap_jev {
                 let (jev_filter, jev_label) =
@@ -1668,11 +1622,9 @@ impl BuiltinVoice {
 
         // 2) 全部构造成果就绪，先记录旧运行态标签再原子切入运行中 VoiceServer（供日志明确写出谁切到了谁）
         let mut old_asr_label: Option<String> = None;
-        let mut old_llm_label: Option<String> = None;
         let mut old_jev_label: Option<String> = None;
         let mut old_tts_label: Option<String> = None;
         let new_asr_label = next_pipeline.as_ref().and_then(|p| p.asr_label.clone());
-        let new_llm_label = next_pipeline.as_ref().and_then(|p| p.llm_label.clone());
         let new_jev_label = next_pipeline
             .as_ref()
             .and_then(|p| p.jev_label.clone().flatten());
@@ -1702,42 +1654,26 @@ impl BuiltinVoice {
             let prev_pipe = server.snapshot_pipeline();
             if let Some(prev_pipe) = prev_pipe.as_ref() {
                 old_asr_label = prev_pipe.asr_label.clone();
-                old_llm_label = prev_pipe.llm_label.clone();
                 old_jev_label = prev_pipe.jev_label.clone().flatten();
             }
             if let Some(prev_tts) = server.snapshot_tts() {
                 old_tts_label = prev_tts.label.clone();
             }
-            if let Some(mut pipeline) = next_pipeline {
-                // Phase 4 / A11：仅当大模型变更时先标旧快照已取代，再切入新管线并推进后置单调代次，
-                // 彻底消除切换窗口内新代次照片反向泄漏给旧模型的竞态。
-                let post_gen = if swap_llm {
-                    if let Some(prev) = prev_pipe.as_ref() {
-                        prev.mark_llm_superseded();
+            if let Some(pipeline) = next_pipeline
+                && !server.replace_pipeline_with_vision_reset(pipeline, false)
+            {
+                if let Some((_, sw, _, aw, _, fb)) = built_tts {
+                    if let Some(fb) = fb {
+                        fb.terminate_all();
                     }
-                    let g = self.vision_auth_tracker.bump();
-                    pipeline.reset_llm_lifecycle(g);
-                    Some(g)
-                } else {
-                    None
-                };
-                if !server.replace_pipeline_with_vision_reset(pipeline, swap_llm) {
-                    if let Some((_, sw, _, aw, _, fb)) = built_tts {
-                        if let Some(fb) = fb {
-                            fb.terminate_all();
-                        }
-                        if let Some(w) = sw {
-                            w.terminate();
-                        }
-                        if let Some(w) = aw {
-                            w.terminate();
-                        }
+                    if let Some(w) = sw {
+                        w.terminate();
                     }
-                    return Ok(HotSwapOutcome::FallbackToRestart);
+                    if let Some(w) = aw {
+                        w.terminate();
+                    }
                 }
-                if let Some(g) = post_gen {
-                    server.invalidate_vision_generation(g);
-                }
+                return Ok(HotSwapOutcome::FallbackToRestart);
             }
             if let Some((
                 bundle,
@@ -1828,9 +1764,6 @@ impl BuiltinVoice {
         if swap_jev {
             push_change("Jev", "jev", old_jev_label, new_jev_label);
         }
-        if swap_llm {
-            push_change("大模型", "llm", old_llm_label, new_llm_label);
-        }
         if swap_tts {
             push_change("合成", "tts", old_tts_label, new_tts_label);
         }
@@ -1851,7 +1784,6 @@ impl BuiltinVoice {
                 json!({
                     "tts": swap_tts,
                     "asr": swap_asr,
-                    "llm": swap_llm,
                     "jev": swap_jev,
                     "changes": changes,
                 }),
@@ -1862,10 +1794,6 @@ impl BuiltinVoice {
         if let Ok(mut st) = self.registry_sync_state.lock()
             && let Some(prev) = st.last_voice_fingerprint.as_mut()
         {
-            if swap_llm {
-                prev.voice_llm = pre_fp.voice_llm;
-                prev.voice_vision = pre_fp.voice_vision;
-            }
             if swap_asr {
                 prev.voice_asr = pre_fp.voice_asr;
             }
@@ -2377,7 +2305,6 @@ impl BuiltinVoice {
                         &resolved.url,
                         &resolved.api_key,
                         &resolved.model,
-                        local.llm_fast_reply,
                     ) {
                         Ok((llm, background_llm, timeout)) => {
                             let fallback_llm =
@@ -2385,10 +2312,9 @@ impl BuiltinVoice {
                                     OpenAiLlm::new(&fb_url, &fb_key, &fb_model)
                                         .ok()
                                         .map(|fb| {
-                                            fb.with_fast_reply(local.llm_fast_reply)
-                                                .with_web_search_gate(
-                                                    self.llm_web_search_enabled.clone(),
-                                                )
+                                            fb.with_fast_reply(true).with_web_search_gate(
+                                                self.llm_web_search_enabled.clone(),
+                                            )
                                         })
                                         .map(|fb| {
                                             Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>

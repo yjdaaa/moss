@@ -1055,17 +1055,19 @@ try {
   await p2Card.locator("text=sk-ne••••7c6d").waitFor({ state: "visible" });
   assert.equal(updateProviderPayloads[0].body.key_action.action, "set");
 
-  // 409 乐观并发冲突：后台 revision +3 → 切换启停触发 409 自动刷新最新状态并允许二次点击成功
+  // 409 乐观并发冲突：别处已停用百炼并让 revision +3 → 保存密钥被拒、自动刷新出「已停用」；没有停用开关，只给「重新启用」
+  assert.equal(await p2Card.locator('[role="switch"]').count(), 0, "供应商卡片不再有启停开关");
   registry.registry_revision += 3;
+  registry.providers.find((p) => p.id === "p_2").enabled = false;
   const bumpedRev = registry.registry_revision;
-  await p2Card.locator('[role="switch"]').click();
+  await p2Card.locator("button", { hasText: "替换密钥" }).click();
+  await p2Card.locator(".ai-inline-key-input").fill("sk-ne" + "wkey7c6d");
+  await p2Card.locator("button", { hasText: "保存新密钥" }).click();
   await drawer.locator('[role="alert"]', { hasText: "配置已在其他位置更新" }).waitFor({ state: "visible" });
-  await p2Card.locator('[role="switch"]').click();
-  await drawer.locator('[role="status"]', { hasText: "已停用" }).waitFor({ state: "visible" });
-  assert.equal(updateProviderPayloads.at(-1).body.expected_registry_revision, bumpedRev);
-  // 重新启用百炼供后续备用测试使用
-  await p2Card.locator('[role="switch"]').click();
+  await p2Card.locator("button", { hasText: "重新启用" }).click();
   await drawer.locator('[role="status"]', { hasText: "已启用" }).waitFor({ state: "visible" });
+  assert.equal(updateProviderPayloads.at(-1).body.expected_registry_revision, bumpedRev);
+  assert.equal(updateProviderPayloads.at(-1).body.enabled, true);
 
   // 展开 Magpie 查看模型 → 手工添加模型校验严格 UpsertProviderModelInput
   const p1Card = drawer.locator('[data-km-provider-id="p_1"]');
@@ -1191,7 +1193,7 @@ try {
   await imgCfg.locator('select[aria-label="出图方式"]').selectOption("chat_multimodal");
   await imgCfg.locator('[role="status"]', { hasText: "已更新出图方式" }).waitFor({ state: "visible" });
   assert.equal(registry.slots.draw_image?.extras?.image_dialect, "chat_multimodal");
-  assert.equal(await imgCfg.locator('select[aria-label="单层备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
+  assert.equal(await imgCfg.locator('select[aria-label="备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
 
   // 改图模式：跟生图同模型时仍传生图模型，且 for_edit=true，0 次出图
   await page.locator("#draw-ai-channel-draw_edit").click();
@@ -1246,7 +1248,9 @@ try {
   assert.equal(slotPutPayloads.length, slotPutsBeforeTxt + 1, "⌘/Ctrl+Enter 使用这个模型应仅发 1 次 PUT");
   assert.equal(registry.slots.draw_text?.model_id, "qwen2.5-local");
 
-  const fbSelect = txtCfg.locator('select[aria-label="单层备用大模型"]');
+  const fbSelect = txtCfg.locator('select[aria-label="备用大模型"]');
+  assert.equal(await fbSelect.count(), 0, "备用大模型和某一家无关，详情页不显示");
+  await txtCfg.locator("[data-source-back]").click();
   await fbSelect.selectOption("p_2|qwen-plus");
   const egressDialog = page.locator('[data-testid="app-dialog"]');
   await egressDialog.waitFor({ state: "visible" });
@@ -1464,13 +1468,12 @@ try {
 
   // 用例 5：手填模型走统一「添加并选中 → 使用这个模型」闭环，绝不静默丢掉已设好的云端备用模型
   await openProvider(txtCfg, "Magpie");
-  await txtCfg.locator("button", { hasText: "手填模型 ID" }).click();
-  await txtCfg.locator(".ai-inline-manual-row input").fill("llama3.3-local-manual");
-  await txtCfg.locator(".ai-inline-manual-row button", { hasText: "添加并选中" }).click();
+  await txtCfg.getByPlaceholder(/搜模型/).fill("llama3.3-local-manual");
+  await txtCfg.locator("button", { hasText: "手动添加并选中" }).click();
   await txtCfg.locator('[data-model-id="llama3.3-local-manual"][data-model-state="pending"]').waitFor({ state: "visible" });
   assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse, "手填「添加并选中」仅入目录并置待确认，确认前不发槽位 PUT");
   assert.equal(await txtCfg.locator('[data-anchor-warnings="true"]').count(), 0, "同网关切换主模型不应误报清空已确认备用");
-  assert.equal(await txtCfg.evaluate((root) => document.activeElement === root), true, "手填行移除后应由配置器根节点接收快捷键");
+  assert.equal(await txtCfg.evaluate((root) => document.activeElement === root), true, "添加按钮消失后应由配置器根节点接收快捷键");
   dashscope.enabled = true;
   await page.keyboard.press("ControlOrMeta+Enter");
   await txtCfg.locator('[role="status"]', { hasText: "已换成 Magpie（本机聚合网关） · llama3.3-local-manual" }).waitFor({ state: "visible" });
@@ -1492,9 +1495,8 @@ try {
   await editProbeCfg.waitFor({ state: "visible" });
   driftDrawImageProviderOnNextGet = true;
   try {
-    await editProbeCfg.locator("button", { hasText: "手填模型 ID" }).click();
-    await editProbeCfg.locator(".ai-inline-manual-row input").fill("edit-only-probe");
-    await editProbeCfg.locator(".ai-inline-manual-row button", { hasText: "添加并选中" }).click();
+    await editProbeCfg.getByPlaceholder(/搜模型/).fill("edit-only-probe");
+    await editProbeCfg.locator("button", { hasText: "手动添加并选中" }).click();
     const blockedEdit = editProbeCfg.locator('[data-slot-test-blocked="true"]');
     await blockedEdit.waitFor({ state: "visible" });
     assert.equal(await blockedEdit.isDisabled(), true);

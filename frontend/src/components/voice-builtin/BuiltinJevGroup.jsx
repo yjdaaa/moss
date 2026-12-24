@@ -6,9 +6,7 @@ import { voiceApi } from "../../voiceApi.js";
 import {
   builtinSectionSourceView,
   canonicalLocalJevModel,
-  displayedCloudTarget,
   formatBytes,
-  isJevUnfinishedHoldSupported,
   jevFeedbackView,
   localModelView,
   localSettingsForm,
@@ -17,15 +15,14 @@ import {
 } from "../../voiceState.js";
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 import { VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
-import { AdvancedFold } from "./AdvancedFold.jsx";
-import { FEEDBACK_IDLE_TEXT, voiceIdleReason, focusJevSwitch, restartEffect } from "./shared.js";
+import { FEEDBACK_IDLE_TEXT, voiceIdleReason, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 
 export function BuiltinJevGroup({ builtin }) {
   const { status, setStatus, refresh } = builtin;
   const sectionBusy = Boolean(builtin.busy);
-  const [detailPending, setDetailPending] = useState({});
-  const [detailResult, setDetailResult] = useState(null);
+  const [feedbackPending, setFeedbackPending] = useState(null);
+  const [saveResult, setSaveResult] = useState(null);
   const view = builtinSectionSourceView("jev", status);
   const feedback = jevFeedbackView(status);
   const enabled = view.source !== "off";
@@ -82,8 +79,6 @@ export function BuiltinJevGroup({ builtin }) {
     })();
   };
 
-  const detailSettings = { ...localSettingsForm(status?.local?.settings), ...detailPending };
-  const unfinishedHoldSupported = isJevUnfinishedHoldSupported(detailSettings, status);
   const localJevModels = useMemo(() => {
     const all = Array.isArray(status?.local?.models) ? status.local.models : [];
     return all
@@ -91,37 +86,24 @@ export function BuiltinJevGroup({ builtin }) {
       .sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)));
   }, [status?.local?.models]);
 
-  const applyDetail = async (key, value) => {
-    builtin.setBusy(`local-save-jev-${key}`);
-    setDetailResult(null);
-    setDetailPending((prev) => ({ ...prev, [key]: value }));
+  const saveJev = async (patch) => {
+    builtin.setBusy("local-save-jev");
+    setSaveResult(null);
     try {
-      const storedModel = localSettingsForm(status?.local?.settings).jev_model || status?.jev?.model;
-      if (key === "jev_filter_enabled" && value === true && !canonicalLocalJevModel(storedModel)) {
-        const target = displayedCloudTarget("jev", status);
-        if (!target) {
-          setDetailResult({ ok: false, text: "请在下方直接选择云端服务商与模型。" });
-          return;
-        }
-        const result = await applyBuiltinSources(builtin, [{ section: "jev", source: "cloud", target }]);
-        setDetailResult(result.ok
-          ? { ok: true, text: savedNoteText("Jev 设置", result.text) }
-          : { ok: false, text: result.changed ? result.text : `保存失败：${result.text}` });
-        return;
-      }
-      const next = await voiceApi.localSave({ [key]: value });
+      const next = await voiceApi.localSave(patch);
       setStatus(next);
-      setDetailResult({ ok: true, text: savedNoteText("Jev 设置", restartEffect(next)) });
+      setSaveResult({ ok: true, text: savedNoteText("Jev 设置", restartEffect(next)) });
     } catch (error) {
-      setDetailResult({ ok: false, text: `保存失败：${voiceErrorText(error)}` });
+      setSaveResult({ ok: false, text: `保存失败：${voiceErrorText(error)}` });
     } finally {
-      setDetailPending((prev) => {
-        const rest = { ...prev };
-        delete rest[key];
-        return rest;
-      });
       builtin.setBusy("");
     }
+  };
+
+  const toggleFeedback = async (on) => {
+    setFeedbackPending(on);
+    await saveJev({ jev_feedback_enabled: on });
+    setFeedbackPending(null);
   };
 
   const switchLocalJev = async (modelId) => {
@@ -144,14 +126,14 @@ export function BuiltinJevGroup({ builtin }) {
     }
   };
 
-  const activeLocalId = canonicalLocalJevModel(detailSettings.jev_model || status?.jev?.model);
+  const activeLocalId = canonicalLocalJevModel(localSettingsForm(status?.local?.settings).jev_model || status?.jev?.model);
   const cleanSummary = `语音 ${view.activeText} · 加工反馈${status.jev?.feedback_enabled ? "开" : "关"}`;
   const anyDraftDirty = jevDraftDirty || feedbackDraftDirty;
   const jevRuntimeOverride = useMemo(() => {
     if (!enabled) {
       return {
         active: true,
-        text: "语音前置粗筛没开启",
+        text: "语音前置粗筛没开启，选一家使用就会开启",
         canSwitchToCloud: true,
         impact: "选用后会同时开启语音前置粗筛",
       };
@@ -262,19 +244,19 @@ export function BuiltinJevGroup({ builtin }) {
       {/* 分区 1：语音前置粗筛（本地 OneJev/Laya ↔ 云端 voice_jev） */}
       <div className="voice-jev-block" id="voice-builtin-jev-voice-block">
         <div className="voice-inline" id="voice-builtin-jev-voice-state">
-          <label className="voice-check">
-            <input
-              type="checkbox"
-              id="voice-builtin-jev-filter-enabled"
+          <b>语音前置粗筛</b>
+          <span className="voice-muted">先用小模型判断意图，回答更快、少抢话</span>
+          {enabled && (
+            <button
+              type="button"
+              className="voice-link-btn voice-push"
+              id="voice-builtin-jev-filter-off"
               disabled={sectionBusy}
-              checked={detailPending.jev_filter_enabled ?? enabled}
-              onChange={(e) => void applyDetail("jev_filter_enabled", e.target.checked)}
-            />
-            语音前置粗筛
-          </label>
-          <button type="button" className="voice-link-btn" onClick={focusJevSwitch} id="voice-builtin-jev-goto-switch">
-            选择语音模型
-          </button>
+              onClick={() => void saveJev({ jev_filter_enabled: false })}
+            >
+              关闭粗筛
+            </button>
+          )}
         </div>
 
         <div className="voice-inline-slot-wrap">
@@ -304,8 +286,8 @@ export function BuiltinJevGroup({ builtin }) {
               type="checkbox"
               id="voice-builtin-jev-feedback-enabled"
               disabled={sectionBusy}
-              checked={detailPending.jev_feedback_enabled ?? Boolean(status.jev?.feedback_enabled)}
-              onChange={(e) => void applyDetail("jev_feedback_enabled", e.target.checked)}
+              checked={feedbackPending ?? Boolean(status.jev?.feedback_enabled)}
+              onChange={(e) => void toggleFeedback(e.target.checked)}
             />
             加工反馈判断
           </label>
@@ -340,62 +322,11 @@ export function BuiltinJevGroup({ builtin }) {
         )}
       </div>
 
-      {detailResult && (
-        <span className={detailResult.ok ? "voice-ok" : "voice-bad"} role={detailResult.ok ? "status" : "alert"} id="voice-jev-detail-result">
-          {detailResult.text}
+      {saveResult && (
+        <span className={saveResult.ok ? "voice-ok" : "voice-bad"} role={saveResult.ok ? "status" : "alert"} id="voice-jev-save-result">
+          {saveResult.text}
         </span>
       )}
-
-      <AdvancedFold id="voice-builtin-jev-details" label="Jev 细项" hint="勾选后立即生效，不用点保存">
-        {enabled ? (
-          <div className="voice-stack" id="voice-jev-suboptions">
-            {unfinishedHoldSupported && (
-              <label className="voice-check voice-wide">
-                <input
-                  type="checkbox"
-                  checked={detailSettings.jev_unfinished_hold}
-                  disabled={sectionBusy}
-                  onChange={(e) => void applyDetail("jev_unfinished_hold", e.target.checked)}
-                  id="voice-jev-unfinished"
-                />
-                <span title="停顿想词时单次最多多等 1.2 秒，并提前缓存本句路由。">半截话不抢话</span>
-              </label>
-            )}
-            <label className="voice-check voice-wide">
-              <input
-                type="checkbox"
-                checked={detailSettings.read_only_shortcuts && detailSettings.jev_fast_route}
-                disabled={sectionBusy || !detailSettings.read_only_shortcuts}
-                onChange={(e) => void applyDetail("jev_fast_route", e.target.checked)}
-                id="voice-jev-fast-route"
-              />
-              <span>口语问状态也直接回答{detailSettings.read_only_shortcuts ? "" : "（需先在“对话体验”里开启快捷查询）"}</span>
-            </label>
-            <label className="voice-check voice-wide">
-              <input
-                type="checkbox"
-                checked={detailSettings.jev_tool_prune}
-                disabled={sectionBusy}
-                onChange={(e) => void applyDetail("jev_tool_prune", e.target.checked)}
-                id="voice-jev-tool-prune"
-              />
-              <span title="内置与扩展工具收拢为 6 个工具组按需挂载；日常闲聊不带工具进大模型，缩短首字延迟。">只给大模型带用得上的工具</span>
-            </label>
-            <label className="voice-check voice-wide">
-              <input
-                type="checkbox"
-                checked={detailSettings.jev_memory_filter}
-                disabled={sectionBusy}
-                onChange={(e) => void applyDetail("jev_memory_filter", e.target.checked)}
-                id="voice-jev-memory-filter"
-              />
-              <span>剔除字面相近但无关的长期记忆</span>
-            </label>
-          </div>
-        ) : (
-          <p className="voice-muted" id="voice-jev-off-note">在本页顶部「对话流程（5 步）」第 3 步开启 Jev 后，这里会出现它的细项。</p>
-        )}
-      </AdvancedFold>
     </VoiceGroup>
   );
 }

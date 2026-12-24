@@ -11,7 +11,6 @@ import {
   Sparkles,
   Square,
   Volume2,
-  X,
 } from "lucide-react";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { showConfirm } from "../../appDialog.js";
@@ -27,7 +26,6 @@ import {
   encodeMonoWavDataUrl,
   isLocalJevModel,
   isLocalOneJevModel,
-  localSettingsForm,
   pipelineTestOutcome,
   pipelineTestPlan,
   pipelineTestSummary,
@@ -181,11 +179,13 @@ export function BuiltinModelGroups({ builtin }) {
   if (!status || status.error) return <p className="voice-muted">{status?.error || "正在读取内置服务状态…"}</p>;
   const views = MIX_SECTIONS.map((item) => ({ ...item, view: builtinSectionSourceView(item.key, status) }));
   const focusConfigGroup = focusVoiceGroup;
-  const localSettings = localSettingsForm(status?.local?.settings);
 
   const openNodeConfig = (key, view) => {
-    setSelectedNode((prev) => (key === "vad" && prev === "vad" ? "" : key));
-    if (key === "vad") return;
+    setSelectedNode(key);
+    if (key === "vad") {
+      focusConfigGroup("local-models", "voice-local-vad-addons");
+      return;
+    }
     if (view.source === "colab") {
       focusConfigGroup("local-models", "voice-local-colab-bridge");
       return;
@@ -551,26 +551,6 @@ export function BuiltinModelGroups({ builtin }) {
     }
   };
 
-  const toggleQuickKws = async (checked) => {
-    if (busy || mixBusy) return;
-    setMixBusy("vad");
-    builtin.setBusy("mix-switch-kws");
-    setMixNote(null);
-    try {
-      const next = await voiceApi.localSave({ kws: checked });
-      setStatus(next);
-      setMixNote({
-        ok: true,
-        text: `${checked ? "已开启" : "已关闭"}命令词抗噪 · ${restartEffect(next)}`,
-      });
-    } catch (error) {
-      setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
-    } finally {
-      setMixBusy("");
-      builtin.setBusy("");
-    }
-  };
-
   const recommended = recommendedModelPlan(status);
   const recommendedAction = recommended.applied.length
     ? "换成推荐模型"
@@ -653,7 +633,6 @@ export function BuiltinModelGroups({ builtin }) {
   const showComboLatencyPill = Boolean(
     comboLatency.mixPillText && !(comboLatency.source === "estimate" && pipeline?.chainMeta?.firstAudioText),
   );
-  const vadView = views.find((item) => item.key === "vad")?.view || null;
   const testBlocked = Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic);
   const colabActive = Boolean(status?.local?.colab?.active);
 
@@ -834,40 +813,6 @@ export function BuiltinModelGroups({ builtin }) {
             );
           })}
         </div>
-
-        {/* 点选第 1 节点「拾音判停」时原地展开精简判停控制条 */}
-        {selectedNode === "vad" && vadView && (
-          <div className="voice-mix-vad-panel" id="voice-builtin-mix-vad-panel">
-            <div className="voice-mix-vad-head">
-              <b>拾音判停与命令词抗噪</b>
-              <span className="voice-muted">仅在本机运行，不上传录音</span>
-              <button
-                type="button"
-                className="voice-link-btn"
-                onClick={() => focusConfigGroup("local-models", "voice-local-vad-addons")}
-              >
-                去本地模型管理
-              </button>
-              <button
-                type="button"
-                className="voice-link-btn"
-                aria-label="收起判停面板"
-                onClick={() => setSelectedNode("")}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-            <label className="voice-check">
-              <input
-                type="checkbox"
-                checked={Boolean(localSettings.kws)}
-                disabled={Boolean(busy || mixBusy)}
-                onChange={(e) => void toggleQuickKws(e.target.checked)}
-              />
-              <span>启用命令词抗噪（配合本地判停模型，机器轰鸣时仍听清“停止”等短指令）</span>
-            </label>
-          </div>
-        )}
 
         {pipeline?.summary && (
           <div className={`voice-hint voice-hint--${pipeline.summary.ok ? "ok" : "warn"}`} role="status" id="voice-builtin-test-summary">

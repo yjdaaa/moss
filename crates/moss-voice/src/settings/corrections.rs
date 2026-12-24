@@ -183,10 +183,7 @@ pub fn effective_tts_readings(custom: &[String]) -> Vec<(String, String)> {
 }
 
 /// 合并自定义纠错与内置激光行业同音词（自定义优先覆盖同错词），按错词字数降序排列避免短词截断长词。
-pub fn effective_asr_corrections(
-    include_builtin: bool,
-    custom: &[String],
-) -> Vec<(String, String)> {
+pub fn effective_asr_corrections(custom: &[String]) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for item in custom {
         if let Ok(Some((w, r))) = parse_correction_pair(item)
@@ -195,11 +192,9 @@ pub fn effective_asr_corrections(
             pairs.push((w, r));
         }
     }
-    if include_builtin {
-        for &(w, r) in BUILTIN_ASR_CORRECTIONS {
-            if !pairs.iter().any(|(ew, _)| ew == w) {
-                pairs.push((w.to_owned(), r.to_owned()));
-            }
+    for &(w, r) in BUILTIN_ASR_CORRECTIONS {
+        if !pairs.iter().any(|(ew, _)| ew == w) {
+            pairs.push((w.to_owned(), r.to_owned()));
         }
     }
     pairs.sort_by_key(|pair| std::cmp::Reverse(pair.0.chars().count()));

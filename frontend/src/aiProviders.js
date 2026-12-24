@@ -1905,10 +1905,11 @@ export function revealAiProviderKey(providerId, options) {
   return postJson(`/api/ai/providers/${encodeURIComponent(providerId)}/key/reveal`, {}, { timeoutMs: 15_000, ...options });
 }
 
-export function deleteAiProvider(providerId, expectedRegistryRevision, options) {
+/** `unbindInUse`：用户已确认，在用它的功能一起改为未设置；不带时后端拒绝删除在用的供应商。 */
+export function deleteAiProvider(providerId, expectedRegistryRevision, { unbindInUse = false, ...options } = {}) {
   return deleteJson(
     `/api/ai/providers/${encodeURIComponent(providerId)}`,
-    { expected_registry_revision: expectedRegistryRevision },
+    { expected_registry_revision: expectedRegistryRevision, ...(unbindInUse ? { unbind_in_use: true } : {}) },
     { timeoutMs: 15_000, ...options },
   );
 }

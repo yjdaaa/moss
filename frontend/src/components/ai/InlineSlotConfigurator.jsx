@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Info,
   Layers,
@@ -17,6 +16,7 @@ import {
   Search,
   ShieldAlert,
   SlidersHorizontal,
+  Trash2,
   Volume2,
   Wifi,
   Wrench,
@@ -32,6 +32,7 @@ import {
   LOCAL_GATEWAY_PRESETS,
   aiProtocolInfo,
   aiProviderErrorMessage,
+  deleteAiProvider,
   allowedImageDialectsForProtocol,
   allowedProtocolsForSlot,
   bindingScopeStale,
@@ -96,6 +97,7 @@ import {
 } from "../../voiceState.js";
 import { readSlotModel, rememberSlotModel } from "../../slotModelMemory.js";
 import { ElevenLabsVoiceField } from "./ElevenLabsVoiceField.jsx";
+import { confirmDeleteProvider } from "./confirmDeleteProvider.js";
 import { InlineKeyReplaceRow, validateRawApiKey } from "./InlineKeyReplaceRow.jsx";
 import { ModelMakerGroups } from "./ModelMakerGroups.jsx";
 import { ProviderAddressRow } from "./ProviderAddressRow.jsx";
@@ -1225,7 +1227,6 @@ export function InlineSlotConfigurator({
   externalBusy = false,
   onBusyChange,
   boundProviderContent = null,
-  confirmNudgeNonce = 0,
   initialView = LIST_VIEW,
 }) {
   const {
@@ -1248,14 +1249,11 @@ export function InlineSlotConfigurator({
   const [makerManualByProvider, setMakerManualByProvider] = useState({});
   const [pendingSelection, setPendingSelection] = useState(null);
   const [revealAnchorNonce, setRevealAnchorNonce] = useState(0);
-  const [nudgeActive, setNudgeActive] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [showAllFamilies, setShowAllFamilies] = useState(false);
   const [unknownOpen, setUnknownOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [editingCapModelId, setEditingCapModelId] = useState("");
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualModelId, setManualModelId] = useState("");
   const [busyTag, setBusyTag] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -1276,11 +1274,9 @@ export function InlineSlotConfigurator({
   const rootRef = useRef(null);
   const anchorBarRef = useRef(null);
   const flashTimerRef = useRef(null);
-  const nudgeTimerRef = useRef(null);
   // 一次只执行一个写入动作：状态更新要等下一帧，同一帧的双击只有同步锁挡得住
   const actionLockRef = useRef(false);
   const cloudSwitchRef = useRef(null);
-  const prevNudgeNonceRef = useRef(confirmNudgeNonce);
   const onDraftChangeRef = useRef(onDraftChange);
   const prevDraftKeyRef = useRef("false||||");
   const testRequestGenRef = useRef(0);
@@ -1306,7 +1302,6 @@ export function InlineSlotConfigurator({
 
   useEffect(() => () => {
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-    if (nudgeTimerRef.current) clearTimeout(nudgeTimerRef.current);
     if (prevDraftKeyRef.current !== "false||||") {
       prevDraftKeyRef.current = "false||||";
       onDraftChangeRef.current?.(EMPTY_DRAFT);
@@ -1392,8 +1387,6 @@ export function InlineSlotConfigurator({
     setUnknownOpen(false);
     setHiddenOpen(false);
     setEditingCapModelId("");
-    setManualOpen(false);
-    setManualModelId("");
     setStatusMsg("");
     setErrorMsg("");
     setTestResult(null);
@@ -1619,17 +1612,6 @@ export function InlineSlotConfigurator({
     rootEl.focus({ preventScroll: true });
   }, [pendingSelection]);
 
-  // 外部递增 confirmNudgeNonce 时定位并脉冲高亮底部确认条
-  useEffect(() => {
-    if (confirmNudgeNonce <= 0 || confirmNudgeNonce === prevNudgeNonceRef.current) return;
-    prevNudgeNonceRef.current = confirmNudgeNonce;
-    if (!pendingSelection || !pendingProvider) return;
-    anchorBarRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-    setNudgeActive(true);
-    if (nudgeTimerRef.current) clearTimeout(nudgeTimerRef.current);
-    nudgeTimerRef.current = setTimeout(() => setNudgeActive(false), 950);
-  }, [confirmNudgeNonce, pendingSelection, pendingProvider]);
-
   const activeUsedSlots = useMemo(
     () => (activeProvider ? providerUsedSlots(snapshot, activeProvider.id) : []),
     [snapshot, activeProvider],
@@ -1810,6 +1792,25 @@ export function InlineSlotConfigurator({
       }
       await notifyAfterMutation(res);
       setStatusMsg(`已清空「${provider.name}」密钥，改为免密运行`);
+    });
+  };
+
+  const handleDeleteProvider = async (provider) => {
+    const used = providerUsedSlots(snapshot, provider.id);
+    if (!(await confirmDeleteProvider(provider, used))) return;
+    await runAction(`delete-${provider.id}`, async () => {
+      const res = await deleteAiProvider(provider.id, revision, { unbindInUse: used.length > 0 });
+      if (!res.ok || !res.data?.success) {
+        await handleMutationError(res, "删除供应商失败");
+        return;
+      }
+      setView(LIST_VIEW);
+      setPendingSelection(null);
+      setLastUndoBinding(null);
+      setTestResult(null);
+      setSwitchResult(null);
+      await notifyAfterMutation(res);
+      setStatusMsg(`已删除「${provider.name}」`);
     });
   };
 
@@ -2037,7 +2038,6 @@ export function InlineSlotConfigurator({
     setModelQuery("");
     setShowAllFamilies(false);
     setEditingCapModelId("");
-    setManualOpen(false);
     setErrorMsg("");
   };
 
@@ -2197,8 +2197,6 @@ export function InlineSlotConfigurator({
       if (!added) return;
     }
 
-    setManualModelId("");
-    setManualOpen(false);
     setModelQuery("");
     handleStageModel(provider, mid);
     ensureMakersExpandedForModels(provider, [mid]);
@@ -2281,7 +2279,7 @@ export function InlineSlotConfigurator({
     if (ok) setTtsExtrasDirty(false);
   };
 
-  // ── 槽位专属：单层备用大模型（本机切云端强制 showConfirm 二次确认） ──
+  // ── 槽位专属：备用大模型（本机切云端强制 showConfirm 二次确认） ──
   const handleSelectFallback = async (encodedValue) => {
     if (isReadonly || !boundProvider || !isBound) return;
     if (!encodedValue) {
@@ -2593,9 +2591,8 @@ export function InlineSlotConfigurator({
   // ── 槽位专属区渲染 ──
   const renderSlotExtras = () => {
     if (!isBound || !boundProvider || effectiveForEdit) return null;
-    // 备用模型属于整个槽位，两层都显示；音色、改图模型等只属于当前绑定的那一家
-    const onBoundProvider = activeProvider?.id === boundProvider.id;
-    if (!onBoundProvider && !(screen === "list" && slotAllowsFallback(slotId, effectiveCatalog))) return null;
+    // 备用模型属于整个槽位，放在供应商列表那一层；音色、改图模型等只属于当前绑定的那一家
+    if (slotAllowsFallback(slotId, effectiveCatalog) ? screen !== "list" : activeProvider?.id !== boundProvider.id) return null;
 
     if (slotId === "draw_image") {
       const editPart = partitionSlotModels("draw_image", boundProvider, { forEdit: true });
@@ -2828,25 +2825,18 @@ export function InlineSlotConfigurator({
       );
       const fallbackStale = bindingScopeStale(fb, fbProv);
       const isCloudEgressActive = Boolean(fbProv && !fallbackStale && isFallbackCloudEgress(boundProvider, fbProv));
-      const showReasoningWarning = slotId === "draw_text" && isReasoningModelSelected(boundProvider, currentBinding.model_id);
 
       return (
         <div className="ai-inline-extras">
-          {showReasoningWarning ? (
-            <p className="ai-inline-note is-warn" role="note">
-              当前为深度思考模型，画板文本生成可能较慢，易触发超时；日常建议优先选轻量对话模型。
-            </p>
-          ) : null}
           <div className="ai-inline-extra-card">
             <div className="ai-inline-extra-head">
-              <strong>单层备用大模型</strong>
-              <span className="ai-inline-note">主模型出错时顶上一次</span>
+              <strong>备用大模型</strong>
+              <span className="ai-inline-note">主模型出错时换它顶上；已经开始回答或动过工具就不换</span>
             </div>
             <label className="ai-inline-field">
-              <span>主模型出错时改用</span>
               <select
                 className="select-input"
-                aria-label="单层备用大模型"
+                aria-label="备用大模型"
                 value={fbValue}
                 disabled={isReadonly || Boolean(busyTag)}
                 onChange={(e) => void handleSelectFallback(e.target.value)}
@@ -2891,7 +2881,6 @@ export function InlineSlotConfigurator({
                 已确认：本机主模型出错时，本次请求会切换到云端「{fbProv.name}」。
               </p>
             ) : null}
-            <p className="ai-inline-note">只切换一层；已经开始回复或执行过工具后不会触发切换，避免重复动作。</p>
           </div>
         </div>
       );
@@ -3050,7 +3039,6 @@ export function InlineSlotConfigurator({
             </span>
           ) : null}
           {ctxLabel ? <span className="ai-inline-mpill-ctx mono">{ctxLabel}</span> : null}
-          {isPending ? <span className="ai-inline-mpill-tag is-pending">待确认</span> : null}
         </button>
         {!isReadonly ? (
           <button
@@ -3270,6 +3258,9 @@ export function InlineSlotConfigurator({
       scopeStale && (!hasPending || pendingProvider.id === boundProvider.id) ? "供应商地址改过，确认后才会用新地址" : "",
       isRuntimeOverride ? "" : idleReason,
       hasPending ? "" : boundState.reason,
+      !hasPending && slotId === "draw_text" && isReasoningModelSelected(boundProvider, currentBinding.model_id)
+        ? "深度思考模型出图较慢，容易超时，建议换轻量对话模型"
+        : "",
     ].filter(Boolean).join(" · ");
     // 已保存但没在用时，同一个按钮直接用回它
     const canUseSaved = !hasPending && Boolean(savedModelText) && (canSwitchToCloud || scopeStale);
@@ -3286,7 +3277,7 @@ export function InlineSlotConfigurator({
     return (
       <div
         ref={anchorBarRef}
-        className={`ai-inline-anchor-bar is-${anchorState}${nudgeActive ? " is-nudged" : ""}`}
+        className={`ai-inline-anchor-bar is-${anchorState}`}
         data-anchor-bar={slotId}
         data-anchor-state={anchorState}
       >
@@ -3331,6 +3322,7 @@ export function InlineSlotConfigurator({
           </div>
         </div>
 
+        <div className="ai-inline-anchor-notes">
         {warnings.length > 0 ? (
           <div className="ai-inline-anchor-warn" role="status" data-anchor-warnings="true">
             <AlertTriangle size={13} aria-hidden="true" />
@@ -3389,6 +3381,7 @@ export function InlineSlotConfigurator({
             ) : null}
           </div>
         ) : null}
+        </div>
       </div>
     );
   };
@@ -3445,7 +3438,7 @@ export function InlineSlotConfigurator({
     }),
   ];
 
-  const renderBackHeader = (title, mark) => (
+  const renderBackHeader = (title, mark, actions = null) => (
     <div className="ai-src-head">
       <button
         type="button"
@@ -3461,6 +3454,7 @@ export function InlineSlotConfigurator({
       </button>
       {mark}
       <strong>{title}</strong>
+      {actions ? <span className="ai-src-head-actions">{actions}</span> : null}
     </div>
   );
 
@@ -3568,7 +3562,34 @@ export function InlineSlotConfigurator({
             : renderBackHeader(
               activeProvider.name,
               <VendorMark vendorId={resolveProviderVendorId(activeProvider, effectiveCatalog)} />,
+              isReadonly ? null : (
+                <>
+                  {boundProvider?.id === activeProvider.id ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-unbind-slot-btn="true"
+                      disabled={controlsBusy}
+                      title={`「${slotDisplayName(slotId)}」不再用这一家，密钥保留`}
+                      onClick={() => void handleUnbindSlot()}
+                    >
+                      暂不使用
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost btn-sm"
+                    data-delete-provider-btn="true"
+                    disabled={controlsBusy}
+                    onClick={() => void handleDeleteProvider(activeProvider)}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    删除
+                  </button>
+                </>
+              ),
             )}
+          <div className="ai-inline-conn">
           <ProviderAddressRow
             key={activeProvider.id}
             provider={activeProvider}
@@ -3590,8 +3611,9 @@ export function InlineSlotConfigurator({
             onEnableProvider={handleEnableProvider}
             onClearKey={handleClearKey}
           />
+          </div>
 
-          {/* 搜索、每系最新/全部切换、能力明确计数与免费刷新 */}
+          {/* 搜索（也用来手动添加模型 ID）、每系最新/全部切换与免费刷新 */}
           <div className="ai-inline-tools">
             <div className="ai-inline-search-wrap">
               <Search size={14} className="ai-inline-search-ico" aria-hidden="true" />
@@ -3635,11 +3657,6 @@ export function InlineSlotConfigurator({
                 </button>
               </div>
             ) : null}
-            <span className="ai-inline-count">
-              {slotCapListLabel(slotId, requiredCapLabel)} · {displayedMatched.length} 个
-              {collapsedOldCount > 0 ? ` · 另有 ${collapsedOldCount} 个旧款` : ""}
-              {partition.hidden.length > 0 ? ` · 已隐藏 ${partition.hidden.length} 个` : ""}
-            </span>
             {!isReadonly ? (
               <button
                 type="button"
@@ -3722,6 +3739,7 @@ export function InlineSlotConfigurator({
             <ModelMakerGroups
               providerId={activeProvider.id}
               groups={matchedMakerGroups}
+              summary={`${slotCapListLabel(slotId, requiredCapLabel)} · ${displayedMatched.length} 个${collapsedOldCount > 0 ? ` · 另有 ${collapsedOldCount} 个旧款` : ""}`}
               totalCount={displayedMatched.length}
               useCompactPills={useCompactPills}
               hasSearchQuery={Boolean(trimmedModelQuery)}
@@ -3795,7 +3813,7 @@ export function InlineSlotConfigurator({
                 <span>
                   {trimmedModelQuery
                     ? "可直接点击下方添加该模型 ID，或在下方折叠区检查未标注模型。"
-                    : "可点上方「刷新列表」、展开下方未标注模型补标能力，或手动输入模型 ID。"}
+                    : "可点上方「刷新列表」、展开下方未标注模型补标能力，或在搜索框输入模型 ID 添加。"}
                 </span>
               </div>
             ) : null}
@@ -3811,7 +3829,6 @@ export function InlineSlotConfigurator({
                 >
                   <Layers size={14} className="ai-inline-fold-ico" aria-hidden="true" />
                   <span>还有 {partition.unknown.length} 个没标能力</span>
-                  <span className="ai-inline-fold-count">{partition.unknown.length}</span>
                   <span className="ai-inline-fold-hint">
                     {effectiveUnknownOpen ? "收起" : `确认可用可一键标为能做${requiredCapLabel}`}
                   </span>
@@ -3840,8 +3857,7 @@ export function InlineSlotConfigurator({
                       ? `已隐藏 ${partition.hidden.length} 个其他对话 / 非 Jev 模型`
                       : `已隐藏 ${partition.hidden.length} 个不能${requiredCapLabel}的`}
                   </span>
-                  <span className="ai-inline-fold-count">{partition.hidden.length}</span>
-                  <span className="ai-inline-fold-hint">{hiddenOpen ? "收起" : "点此展开核对或改能力"}</span>
+                  <span className="ai-inline-fold-hint">{hiddenOpen ? "收起" : "展开核对"}</span>
                   <ChevronRight size={14} className="ai-inline-fold-chev" aria-hidden="true" />
                 </button>
                 {hiddenOpen ? (
@@ -3868,77 +3884,17 @@ export function InlineSlotConfigurator({
             ) : null}
           </div>
 
-          {/* 底部轻操作栏：手填模型 ID 退路 + 清空绑定。测连在贴底锚点条。 */}
-          <div className="ai-inline-bottom-bar">
-            {!isReadonly ? (
-              <button
-                type="button"
-                className="ai-inline-link-subtle"
-                aria-expanded={manualOpen}
-                onClick={() => setManualOpen((prev) => !prev)}
-              >
-                <ChevronDown size={13} className={manualOpen ? "is-rotated" : ""} aria-hidden="true" />
-                <span>手填模型 ID</span>
-              </button>
-            ) : null}
-
-            <span className="ai-inline-keybar-grow" />
-
-            {!isReadonly && isBound && !effectiveForEdit ? (
-              <button
-                type="button"
-                className="ai-inline-link-subtle"
-                disabled={Boolean(busyTag)}
-                onClick={() => void handleUnbindSlot()}
-              >
-                暂不使用
-              </button>
-            ) : null}
-          </div>
-
-          {manualOpen && !isReadonly ? (
-            <div className="ai-inline-manual-row">
-              <input
-                type="text"
-                className="text-input mono"
-                value={manualModelId}
-                disabled={Boolean(busyTag)}
-                placeholder={
-                  activeProvider.protocol === "typesafe"
-                    ? "输入模型 ID，如 jev-latest"
-                    : activeProvider.protocol === "openrouter" && requiredCap === "jev"
-                      ? "输入模型 ID，如 typesafe/jev-1.14"
-                      : "输入完整模型 ID，回车添加并选中"
-                }
-                onChange={(e) => setManualModelId(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && manualModelId.trim()) {
-                    e.preventDefault();
-                    void handleAddAndStageManualModel(activeProvider, manualModelId);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={Boolean(busyTag) || !manualModelId.trim()}
-                onClick={() => void handleAddAndStageManualModel(activeProvider, manualModelId)}
-              >
-                添加并选中
-              </button>
-            </div>
-          ) : null}
         </>
       ) : null}
 
-      {/* 5. 贴底当前模型锚点条（唯一状态与确认入口，不透明曜石底色，零 backdrop-filter） */}
-      {renderAnchorBar()}
-
-      {/* 6. 槽位专属区（改图模型/方言、TTS 声音、单层备用大模型） */}
+      {/* 5. 槽位专属区（改图模型/方言、TTS 声音、备用大模型） */}
       {renderSlotExtras()}
 
-      {/* 7. 调用方给当前绑定供应商附加的设置（如百炼声音克隆） */}
+      {/* 6. 调用方给当前绑定供应商附加的设置（如百炼声音克隆） */}
       {boundProviderContent && activeProvider?.id === boundProvider?.id ? boundProviderContent : null}
+
+      {/* 7. 贴底状态条：当前模型、结果与确认入口，永远在最后，不夹在内容中间 */}
+      {renderAnchorBar()}
     </div>
   );
 }

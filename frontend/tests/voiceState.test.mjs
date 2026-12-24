@@ -11,14 +11,10 @@ function bound(model_id, protocol = "openai_compat", extra = {}) {
 test("NV8a 热词规范化、Unicode 长度、数量和字节上限", () => {
   const form = localSettingsForm({ custom_hotwords: ["椴木", "亚克力"] });
   assert.equal(form.custom_hotwords, "椴木\n亚克力");
-  assert.equal(form.read_only_shortcuts, true);
-  assert.equal(form.asr_beam_search, true);
-  const input = { ...form, custom_hotwords: "  椴木  \r\n\r\n亚克力\n椴木", read_only_shortcuts: false, asr_beam_search: false };
+  const input = { ...form, custom_hotwords: "  椴木  \r\n\r\n亚克力\n椴木" };
   assert.equal(localSettingsError(input), "");
   const payload = localSettingsPayload(input);
   assert.deepEqual(payload.custom_hotwords, ["椴木", "亚克力"]);
-  assert.equal(payload.read_only_shortcuts, false);
-  assert.equal(payload.asr_beam_search, false);
   assert.equal(localSettingsError({ ...form, custom_hotwords: "木".repeat(32) }), "");
   assert.match(localSettingsError({ ...form, custom_hotwords: "木".repeat(33) }), /32/);
   assert.match(localSettingsError({ ...form, custom_hotwords: "bad\tword" }), /控制字符/);
@@ -346,9 +342,9 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.deepEqual(form, {
     asr: true, tts: false, vad: false, kws: false,
     vad_model: "silero_vad", kws_model: "kws_zipformer_zh", asr_model: "sense_voice", tts_model: "kokoro",
-    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: "",
-    asr_homophone_fix: true, custom_asr_corrections: "", custom_tts_readings: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
-    jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
+    wait_cue: true, wait_cue_style: "tone", custom_hotwords: "",
+    custom_asr_corrections: "", custom_tts_readings: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_card_style: "moss_hud",
+    jev_filter_enabled: false, jev_model: "typesafe/jev-1.14",
     barge_in_mode: "auto", barge_in_ms: "400",
     tts_speaker: "3", tts_speed: "1.2", mirror: "",
   });
@@ -359,9 +355,9 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.deepEqual(localSettingsPayload({ ...form, mirror: " https://m.test/x " }), {
     asr: true, tts: false, vad: false, kws: false,
     vad_model: "silero_vad", kws_model: "kws_zipformer_zh", asr_model: "sense_voice", tts_model: "kokoro",
-    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: [],
-    asr_homophone_fix: true, custom_asr_corrections: [], custom_tts_readings: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
-    jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
+    wait_cue: true, wait_cue_style: "tone", custom_hotwords: [],
+    custom_asr_corrections: [], custom_tts_readings: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_card_style: "moss_hud",
+    jev_filter_enabled: false, jev_model: "typesafe/jev-1.14",
     barge_in_mode: "auto", barge_in_ms: 400,
     tts_speaker: 3, tts_speed: 1.2, mirror: "https://m.test/x",
   });
@@ -395,17 +391,20 @@ test("自然插话默认自动（跟随实时模式），旧响应缺字段迁�
   }
 });
 
-test("Jev 语音筛选默认关闭，四个子开关独立往返且耗时阶段可导出", () => {
-  const form = localSettingsForm();
-  assert.equal(form.jev_filter_enabled, false);
-  assert.equal(form.jev_unfinished_hold, true);
-  assert.equal(form.jev_fast_route, true);
-  assert.equal(form.jev_tool_prune, true);
-  assert.equal(form.jev_memory_filter, true);
-  const payload = localSettingsPayload({ ...form, jev_filter_enabled: true, jev_memory_filter: false });
+test("n253 只留重要开关：固定开启的细项不进表单，旧设置里存过关闭也不会再发回去", () => {
+  const removed = [
+    "read_only_shortcuts", "asr_beam_search", "asr_homophone_fix", "screen_preview_sync", "job_done_announce", "ignore_bystanders",
+    "llm_fast_reply", "jev_unfinished_hold", "jev_fast_route", "jev_tool_prune", "jev_memory_filter",
+  ];
+  const form = localSettingsForm(Object.fromEntries(removed.map((key) => [key, false])));
+  assert.equal(form.jev_filter_enabled, false, "Jev 粗筛本身仍默认关闭，由用户选用");
+  const payload = localSettingsPayload({ ...form, jev_filter_enabled: true });
   assert.equal(payload.jev_filter_enabled, true);
-  assert.equal(payload.jev_tool_prune, true);
-  assert.equal(payload.jev_memory_filter, false);
+  for (const key of removed) {
+    assert.equal(key in form, false, key);
+    assert.equal(key in payload, false, key);
+    assert.equal(EXPERIENCE_KEYS.includes(key), false, key);
+  }
 });
 
 test("本地模型可选：分组、改选合成模型换默认音色、按模型检查音色范围", () => {
@@ -1498,8 +1497,6 @@ test("n59：内置 MOSS 角色、自建角色的校验与保存载荷", () => {
 test("n51：助手风格安全校验、同音错词规则与小智硬件在线快捷控制视图", () => {
   const base = localSettingsForm();
   assert.equal(base.persona_style, "workshop");
-  assert.equal(base.asr_homophone_fix, true);
-  assert.equal(base.screen_preview_sync, true);
   assert.equal(base.screen_card_style, "moss_hud");
 
   const station = {
@@ -1743,12 +1740,8 @@ test("内置工具按用途分组、显示中文名与风险标签，未登记�
   }
 });
 
-test("快速回答默认开并随对话体验保存；大模型结果自带分段耗时时不重复补总耗时（n73）", async () => {
-  const { localSettingsForm, localSettingsPayload, EXPERIENCE_KEYS, pipelineTestOutcome } = await import("../src/voiceState.js");
-  assert.equal(localSettingsForm({}).llm_fast_reply, true, "旧设置没有这个键时按开启处理");
-  assert.equal(localSettingsForm({ llm_fast_reply: false }).llm_fast_reply, false);
-  assert.equal(localSettingsPayload(localSettingsForm({ llm_fast_reply: false })).llm_fast_reply, false);
-  assert.ok(EXPERIENCE_KEYS.includes("llm_fast_reply"), "属于对话体验分组");
+test("大模型结果自带分段耗时时不重复补总耗时（n73）", async () => {
+  const { pipelineTestOutcome } = await import("../src/voiceState.js");
   assert.deepEqual(
     pipelineTestOutcome({ ok: true, elapsed_ms: 1500, detail: "连接成功，模型返回了工具调用（tool_calls）；首次响应 0.4 秒，工具调用 1.5 秒" }),
     { ok: true, detail: "连接成功，模型返回了工具调用（tool_calls）；首次响应 0.4 秒，工具调用 1.5 秒" },
@@ -2449,13 +2442,11 @@ test("本地离线声音克隆模型（qwen3_tts_1_7b_clone）：运行时区分
   assert.match(okStep.detail, /moss550w\.wav/);
 });
 
-test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答、热词、Jev 半截话、小智屏幕与 1.7B 指令语速档位", async () => {
+test("n132 全站语音能力门禁：千问克隆/系统音色、热词、小智屏幕与 1.7B 指令语速档位", async () => {
   const {
     canCloneDashscopeModel,
     ttsVoiceOptionsFor,
-    isLlmFastReplySupported,
     isAsrHotwordsSupported,
-    isJevUnfinishedHoldSupported,
     normalizeQwen3Tts17bSpeed,
     QWEN3_TTS_1_7B_SPEED_OPTIONS,
     builtinDeviceControlsView,
@@ -2474,18 +2465,8 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
   );
   assert.deepEqual(ttsVoiceOptionsFor({ kind: "dashscope", model: "cosyvoice-v3.5-flash" }), []);
 
-  // 2. 快速回答门禁对齐 openai.rs::thinking_off_params
-  const withLlm = (protocol, model) => ({ registry_bindings: { voice_llm: bound(model, protocol) } });
-  assert.equal(isLlmFastReplySupported({}), true);
-  assert.equal(isLlmFastReplySupported({ ...withLlm("dashscope", "qwen"), local: { colab: { active: true } } }), false);
-  assert.equal(isLlmFastReplySupported(withLlm("openrouter", "qwen")), true);
-  assert.equal(isLlmFastReplySupported(withLlm("openai_compat", "gpt-5")), true);
-  assert.equal(isLlmFastReplySupported(withLlm("dashscope", "qwq-32b")), false);
-  assert.equal(isLlmFastReplySupported(withLlm("local_gateway", "qwen")), false);
-
-  // 3. 热词门禁覆盖本地 X-ASR 束搜索关闭与云端 SenseVoice / TeleSpeech
-  assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "x_asr_int8", asr_beam_search: true }, null), true);
-  assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "x_asr_int8", asr_beam_search: false }, null), false);
+  // 2. 热词门禁覆盖本地模型与云端 SenseVoice / TeleSpeech
+  assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "x_asr_int8" }, null), true);
   assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "sense_voice" }, null), false);
   assert.equal(
     isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound("FunAudioLLM/SenseVoiceSmall") } }),
@@ -2506,12 +2487,6 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
       model,
     );
   }
-
-  // 4. Jev 半截话不抢话门禁：9B 与 CPU 下的 4B 隐藏
-  assert.equal(isJevUnfinishedHoldSupported({ jev_model: "typesafe/jev-1.14" }, {}), true);
-  assert.equal(isJevUnfinishedHoldSupported({ jev_model: "onejev_1_6_9b" }, {}), false);
-  assert.equal(isJevUnfinishedHoldSupported({ jev_model: "onejev_1_6_4b" }, { local: { onejev_env: { accelerator: "cpu" } } }), false);
-  assert.equal(isJevUnfinishedHoldSupported({ jev_model: "onejev_1_6_4b" }, { local: { onejev_env: { accelerator: "metal" } } }), true);
 
   // 5. 本地 qwen3_tts_1_7b 5 档说话指令语速归一化
   assert.equal(QWEN3_TTS_1_7B_SPEED_OPTIONS.length, 5);

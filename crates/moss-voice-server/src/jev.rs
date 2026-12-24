@@ -68,18 +68,18 @@ const _: () = {
     assert!(MAX_MEMORY_CANDIDATE_CHARS < MAX_CANDIDATE_CHARS);
     assert!(MAX_MCP_SUMMARY_CHARS < MAX_CANDIDATE_CHARS);
 };
-/// 用户可在语音中心自由独立勾选的 Jev 筛选开关。
+/// Jev 筛选范围。用户只决定用不用 Jev（`enabled`）；四项细分默认全开，仅在本地模型来不及判断时由宿主关掉 `unfinished_hold`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JevFilterOptions {
     /// 总开关（默认关闭；开启后语音识别文本将发往 OpenRouter Decisions 接口）
     pub enabled: bool,
-    /// 开关 A：半截话未说完续听防抢话 + 流式中间文本预热
+    /// 半截话未说完续听防抢话 + 流式中间文本预热
     pub unfinished_hold: bool,
-    /// 开关 B：口语只读状态快答路由（命中时不经主大模型）
+    /// 口语只读状态快答路由（命中时不经主大模型）
     pub fast_route: bool,
-    /// 开关 C：6 大工具组精准剪枝（闲聊 0 工具进主模型）
+    /// 6 大工具组精准剪枝（闲聊 0 工具进主模型）
     pub tool_prune: bool,
-    /// 开关 D：长期记忆检索候选相关性过滤
+    /// 长期记忆检索候选相关性过滤
     pub memory_filter: bool,
 }
 
@@ -656,15 +656,15 @@ pub struct JevTurnDecision {
     pub local_bypass: bool,
     /// 是否命中本地 60s 缓存。
     pub cached: bool,
-    /// 开关 A：句子明显尚未说完（用于流式 VAD 续听防抢话）。
+    /// 句子明显尚未说完（用于流式 VAD 续听防抢话）。
     pub unfinished: bool,
-    /// 开关 B：高置信口语只读状态快答意图。
+    /// 高置信口语只读状态快答意图。
     pub fast_read: Option<ReadIntent>,
-    /// 开关 C：允许保留的 6 大内置业务域工具组（`None` 表示不做工具裁剪、全量保留）。
+    /// 允许保留的 6 大内置业务域工具组（`None` 表示不做工具裁剪、全量保留）。
     pub allowed_groups: Option<HashSet<ToolGroup>>,
     /// 开关 C（外部 MCP 扩展）：少量时单开关粗筛，超阈值时按 `<server>` 分组裁剪。
     pub external_mcp: ExternalMcpFilter,
-    /// 开关 D：每条候选记忆是否保留（长度与输入候选一致；为空表示全部保留）。
+    /// 每条候选记忆是否保留（长度与输入候选一致；为空表示全部保留）。
     pub keep_memories: Option<Vec<bool>>,
     /// 纯观测原始概率与元数据（`passthrough()` / `local_bypass()` 为 `None`）。
     pub raw_trace: Option<JevRawTrace>,

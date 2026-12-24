@@ -123,6 +123,7 @@ export function createFixtureState() {
     localSaveEntered: 0,
     slotPuts: [],
     providerPuts: [],
+    providerDeletes: [],
     reveals: [],
     localSaves: [],
     // 每次 voice_local_save 的原始载荷，包含被 409 拦下、没有写入的那一次。
@@ -483,6 +484,23 @@ async function handleApi(route, state) {
     }
     registry.registry_revision += 1;
     return ok({ registry_revision: registry.registry_revision, data: found });
+  }
+  if (providerMatch && method === "DELETE") {
+    const id = decodeURIComponent(providerMatch[1]);
+    const b = body();
+    state.providerDeletes.push({ id, body: b });
+    if (b.expected_registry_revision !== registry.registry_revision) return conflict();
+    const used = Object.entries(registry.slots).filter(([, slot]) => slot.provider_id === id || slot.fallback?.provider_id === id);
+    // 与真实后端一致：在用又没确认解除时拒绝；确认后同一次写入里解除绑定、清掉备用
+    if (used.length > 0 && !b.unbind_in_use) return fail(409, "provider_in_use", "这个服务商正在被使用");
+    for (const [kind, slot] of used) {
+      if (slot.provider_id === id) registry.slots[kind] = { mode: "unbound" };
+      else delete slot.fallback;
+    }
+    registry.providers = registry.providers.filter((p) => p.id !== id);
+    delete state.keys[id];
+    registry.registry_revision += 1;
+    return ok({ registry_revision: registry.registry_revision, data: id });
   }
   return fail(503, "fixture_unavailable", `夹具未实现 ${method} ${pathname}`);
 }

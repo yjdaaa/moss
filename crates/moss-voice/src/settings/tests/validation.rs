@@ -77,16 +77,10 @@ fn barge_settings_default_and_bounds() {
 }
 
 #[test]
-fn jev_voice_filter_defaults_disabled_and_round_trips_subswitches() {
+fn jev_voice_filter_defaults_disabled_and_round_trips() {
     let old: BuiltinLocal = serde_json::from_str("{}").unwrap();
     assert!(!old.jev_filter_enabled);
     assert_eq!(old.jev_model, DEFAULT_JEV_MODEL);
-    assert!(
-        old.jev_unfinished_hold
-            && old.jev_fast_route
-            && old.jev_tool_prune
-            && old.jev_memory_filter
-    );
     assert_eq!(
         validate_jev_model(" typesafe/jev-1.13 ").unwrap(),
         "typesafe/jev-1.13"
@@ -120,12 +114,47 @@ fn jev_voice_filter_defaults_disabled_and_round_trips_subswitches() {
     let custom = BuiltinLocal {
         jev_filter_enabled: true,
         jev_model: "typesafe/jev-1.13".into(),
-        jev_tool_prune: true,
-        jev_memory_filter: false,
         ..Default::default()
     };
     let text = serde_json::to_string(&custom).unwrap();
     assert_eq!(serde_json::from_str::<BuiltinLocal>(&text).unwrap(), custom);
+}
+
+/// n253：这些开关已去掉、固定用默认。旧设置里存过“关”的不能继续悄悄关着，下次保存时一并清掉。
+#[test]
+fn removed_switches_in_old_settings_are_ignored_and_dropped_on_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("settings.json");
+    let removed = [
+        "read_only_shortcuts",
+        "asr_beam_search",
+        "asr_homophone_fix",
+        "screen_preview_sync",
+        "job_done_announce",
+        "ignore_bystanders",
+        "llm_fast_reply",
+        "jev_unfinished_hold",
+        "jev_fast_route",
+        "jev_tool_prune",
+        "jev_memory_filter",
+    ];
+    let mut local = serde_json::json!({ "persona_prompt": "工坊" });
+    for key in removed {
+        local[key] = false.into();
+    }
+    std::fs::write(
+        &file,
+        serde_json::json!({ "voice": { "builtin_local": local } }).to_string(),
+    )
+    .unwrap();
+    let loaded = load(&file);
+    assert_eq!(loaded.builtin_local.persona_prompt, "工坊");
+    save(&file, &loaded).unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for key in removed {
+        assert!(raw["voice"]["builtin_local"].get(key).is_none(), "{key}");
+    }
 }
 
 #[test]

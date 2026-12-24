@@ -65,6 +65,7 @@ import {
   VendorConnectFlow,
   findBrokenSlotsForModel,
 } from "./InlineSlotConfigurator.jsx";
+import { confirmDeleteProvider } from "./confirmDeleteProvider.js";
 import { InlineKeyReplaceRow } from "./InlineKeyReplaceRow.jsx";
 import { VendorMark } from "./VendorMark.jsx";
 import { ModelMakerGroups } from "./ModelMakerGroups.jsx";
@@ -249,30 +250,15 @@ function KeyManagerDrawerBody({
     return snap;
   };
 
-  const handleToggleEnabled = async (provider) => {
+  // 不再提供停用开关（不用了就删除）；旧版停用过的供应商仍能在这里恢复
+  const handleEnableProvider = async (provider) => {
     if (isReadonly) return;
-    const nextEnabled = !provider.enabled;
-    const used = providerUsedSlots(snapshot, provider.id);
-    if (!nextEnabled && used.length > 0) {
-      const names = [...new Set(used.map((u) => u.label))].join(" / ");
-      const ok = await showConfirm(
-        `停用「${provider.name}」后，「${names}」会暂停使用，直到更换其他服务商或重新启用。确认停用吗？`,
-        {
-          title: `停用 ${provider.name}`,
-          tone: "warning",
-          confirmText: "停用",
-          cancelText: "取消",
-          defaultFocus: "cancel",
-        },
-      );
-      if (!ok) return;
-    }
-    await runAction(`toggle-${provider.id}`, async () => {
+    await runAction(`enable-${provider.id}`, async () => {
       const res = await updateAiProvider(provider.id, {
         name: provider.name,
         protocol: provider.protocol,
         gateway_preset: provider.gateway_preset ?? null,
-        enabled: nextEnabled,
+        enabled: true,
         base_url: provider.base_url,
         key_requirement: provider.key_requirement,
         key_action: { action: "keep" },
@@ -281,11 +267,11 @@ function KeyManagerDrawerBody({
         expected_registry_revision: revision,
       });
       if (!res.ok || !res.data?.success) {
-        await handleMutationError(res, nextEnabled ? "启用失败" : "停用失败");
+        await handleMutationError(res, "启用失败");
         return;
       }
       await syncMutation(res);
-      setStatusMsg(`已${nextEnabled ? "启用" : "停用"}「${provider.name}」`);
+      setStatusMsg(`已启用「${provider.name}」`);
     });
   };
 
@@ -348,20 +334,10 @@ function KeyManagerDrawerBody({
 
   const handleDeleteProvider = async (provider) => {
     if (isReadonly) return;
-    const ok = await showConfirm(
-      `确认删除「${provider.name}」及已保存的密钥吗？删除后无法恢复。`,
-      {
-        title: `删除 ${provider.name}`,
-        tone: "warning",
-        danger: true,
-        confirmText: "删除",
-        cancelText: "取消",
-        defaultFocus: "cancel",
-      },
-    );
-    if (!ok) return;
+    const used = providerUsedSlots(snapshot, provider.id);
+    if (!(await confirmDeleteProvider(provider, used))) return;
     await runAction(`del-${provider.id}`, async () => {
-      const res = await deleteAiProvider(provider.id, revision);
+      const res = await deleteAiProvider(provider.id, revision, { unbindInUse: used.length > 0 });
       if (!res.ok || !res.data?.success) {
         await handleMutationError(res, "删除服务商失败");
         return;
@@ -831,17 +807,6 @@ function KeyManagerDrawerBody({
                               : "暂未绑定功能"}
                           </small>
                         </div>
-                        {!protocolIsKeyless(provider.protocol) ? (
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={Boolean(provider.enabled)}
-                            aria-label={`启用 ${provider.name}`}
-                            className={`ai-inline-switch${provider.enabled ? " is-on" : ""}`}
-                            disabled={isReadonly || Boolean(busyTag)}
-                            onClick={() => void handleToggleEnabled(provider)}
-                          />
-                        ) : null}
                       </div>
 
                       {inUse ? (
@@ -878,7 +843,7 @@ function KeyManagerDrawerBody({
                         busy={Boolean(busyTag)}
                         flashDone={flashKeyProviderId === provider.id}
                         onReplaceKey={handleReplaceKey}
-                        onEnableProvider={handleToggleEnabled}
+                        onEnableProvider={handleEnableProvider}
                         onClearKey={handleClearKey}
                       />
 
@@ -943,8 +908,8 @@ function KeyManagerDrawerBody({
                           <button
                             type="button"
                             className="btn btn-danger-ghost btn-sm ai-km-action-delete"
-                            disabled={Boolean(busyTag) || inUse}
-                            title={inUse ? "仍有功能正在使用，请先切换掉再删除" : `删除 ${provider.name}`}
+                            disabled={Boolean(busyTag)}
+                            title={`删除 ${provider.name}`}
                             onClick={() => void handleDeleteProvider(provider)}
                           >
                             <Trash2 size={13} aria-hidden="true" />
@@ -952,10 +917,6 @@ function KeyManagerDrawerBody({
                           </button>
                         ) : null}
                       </div>
-
-                      {inUse && !isReadonly ? (
-                        <p className="ai-km-inuse-hint">仍在被上述功能使用，先换掉才能删除。</p>
-                      ) : null}
 
                       {testRes ? (
                         <p className={`ai-inline-note${testRes.ok ? " is-ok" : " is-warn"}`} role="status">

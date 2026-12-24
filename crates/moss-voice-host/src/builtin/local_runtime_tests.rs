@@ -1147,10 +1147,6 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
         builtin
             .local_save(&serde_json::json!({
                 "jev_filter_enabled": true,
-                "jev_unfinished_hold": true,
-                "jev_fast_route": true,
-                "jev_tool_prune": false,
-                "jev_memory_filter": false,
                 "custom_asr_corrections": ["机=鸡"]
             }))
             .unwrap();
@@ -1443,7 +1439,7 @@ fn local_tts_voices_list_and_preview_serve_cached_wav_and_clean_on_delete() {
 
 /// n101：命令词抗噪（只认命令词类模型；n111 起新安装默认开，老用户默认值仍是关）与“旁人说话不接话”（默认开）都能保存并读回。
 #[test]
-fn command_keywords_and_bystander_settings_save_and_persist() {
+fn command_keyword_settings_save_and_persist() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -1458,7 +1454,6 @@ fn command_keywords_and_bystander_settings_save_and_persist() {
         "老用户没写 builtin_local 时仍按原默认值关闭"
     );
     assert_eq!(defaults.kws_model, "kws_zipformer_zh");
-    assert!(defaults.ignore_bystanders, "旁人说话不接话默认开");
     assert!(
         builtin
             .local_save(&serde_json::json!({ "kws_model": "silero_vad" }))
@@ -1469,18 +1464,15 @@ fn command_keywords_and_bystander_settings_save_and_persist() {
         .local_save(&serde_json::json!({
             "kws": false,
             "kws_model": "kws_zipformer_zh",
-            "ignore_bystanders": false,
         }))
         .unwrap();
     let local = &saved["local"]["settings"];
     assert_eq!(local["kws"], false);
     assert_eq!(local["kws_model"], "kws_zipformer_zh");
-    assert_eq!(local["ignore_bystanders"], false);
     assert!(
         !builtin.settings().builtin_local.kws,
         "用户关掉后按用户的来"
     );
-    assert!(!builtin.settings().builtin_local.ignore_bystanders);
 }
 
 #[test]
@@ -2797,7 +2789,6 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
-            llm: false,
             jev: false
         }
     );
@@ -2816,7 +2807,6 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
-            llm: false,
             jev: false
         },
         "Qwen3-TTS 切到云端 Edge 即使有在途对话也应走热替换"
@@ -2834,7 +2824,6 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
-            llm: false,
             jev: false,
         },
         "主合成为云端时修改本地兜底模型必须触发 TTS 热替换"
@@ -2846,7 +2835,6 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
-            llm: false,
             jev: false,
         },
         "主合成为云端时修改本地兜底音色必须触发 TTS 热替换"
@@ -2883,18 +2871,17 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         Some("TTS:edge/zh-CN-XiaoxiaoNeural"),
         "热替换构建失败时原运行中 Edge TTS 必须完整保留"
     );
-    let drift_check = builtin.local_save(&serde_json::json!({ "llm_fast_reply": true }));
+    let drift_check = builtin.local_save(&serde_json::json!({ "jev_filter_enabled": false }));
     assert!(
         drift_check.is_err(),
-        "上次 TTS 热替换失败后，下次仅改 LLM 开关仍须以运行态基线尝试对齐未生效的 TTS，避免运行态与 settings.json 静默漂移"
+        "上次 TTS 热替换失败后，下次只保存无关设置仍须以运行态基线尝试对齐未生效的 TTS，避免运行态与 settings.json 静默漂移"
     );
-    // 恢复本地 tts=false 后，连带未生效的 llm_fast_reply 改动一并热换成功且不断连
+    // 恢复本地 tts=false 后热换成功且不断连
     let recovered = builtin
         .local_save(&serde_json::json!({ "tts": false }))
         .unwrap();
     assert_eq!(recovered["hot_applied"], true);
     assert_eq!(recovered["restarted"], false);
-    assert_eq!(recovered["local"]["settings"]["llm_fast_reply"], true);
     assert!(
         !builtin.has_conflicting_heavy_gpu_tts(),
         "无重型 GPU 合成、无加载中重型兜底、无保活受管克隆时无显存冲突"
