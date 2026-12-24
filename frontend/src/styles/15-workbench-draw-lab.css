@@ -230,17 +230,15 @@ button.conn-pill:hover {
 .lab-wizard > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; cursor: pointer; }
 .lab-wizard-title { font-weight: 600; }
 .lab-wizard-progress { font-size: var(--ob-text-caption); color: var(--ink-dim); }
-.lab-wizard-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.lab-wizard-step { border: 1px solid var(--ob-line, rgba(255, 255, 255, 0.1)); border-radius: 4px; }
-.lab-wizard-step.on { border-color: var(--ob-line-2, rgba(140, 175, 255, 0.55)); }
+/* 六步标题并成一行，点开的那一步内容整行排在下面（r136） */
+.lab-wizard-steps { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.lab-wizard-step { display: contents; }
+.lab-wizard-step.on .lab-wizard-step-head { border-color: rgba(139, 123, 255, 0.48); background: var(--ob-accent-bg); }
 .lab-wizard-step.done .lab-wizard-step-head span { color: var(--ob-green); }
-.lab-wizard-step-head { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 6px 10px; background: none; border: 0; color: inherit; text-align: left; cursor: pointer; }
+.lab-wizard-step-head { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 9px; background: none; border: 1px solid var(--ob-line); border-radius: var(--ob-radius-control); color: inherit; font-size: var(--ob-text-caption); white-space: nowrap; cursor: pointer; }
 .lab-wizard-step-head span { font-size: var(--ob-text-caption); color: var(--ink-dim); }
-.lab-wizard-step-head span { display: inline-flex; align-items: center; gap: 4px; }
-.lab-wizard-chevron { flex: none; transition: transform 0.15s; }
-.lab-wizard-step-head[aria-expanded="true"] .lab-wizard-chevron { transform: rotate(180deg); }
 .lab-wizard-step-head:focus-visible { outline: 2px solid var(--ob-accent-2, #8b7bff); outline-offset: -2px; }
-.lab-wizard-body { padding: 0 10px 10px; font-size: var(--ob-text-caption); line-height: 1.5; }
+.lab-wizard-body { order: 1; flex: 1 0 100%; min-width: 0; padding: 0 2px; font-size: var(--ob-text-caption); line-height: 1.5; }
 .lab-wizard-body p { margin: 6px 0; }
 .lab-wizard-status { font-size: var(--ob-text-caption); color: var(--ink-dim); }
 .lab-wizard-actions, .lab-wizard-measure { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 6px; }
@@ -978,10 +976,13 @@ button.conn-pill:hover {
   bottom: 62px;
 }
 @media (min-width: 1121px) {
-  .ob-draw-stage-shell.is-drawer-pinned .draw-bottom-dock-wrap {
-    left: 224px;
+  /* 固定并排时画布已让宽，不再右让 414px（选择器须压过上面的悬浮规则，否则药丸被挤成竖条） */
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .draw-bottom-dock-wrap {
     right: 16px;
-    bottom: 62px;
+  }
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
+    left: 10px;
+    right: 10px;
   }
 }
 .draw-board-action-bar {
@@ -1070,7 +1071,8 @@ button.conn-pill:hover {
 /* 右侧按需滑出双抽屉（默认收起零占位；支持图钉固定并排；不加 backdrop-filter 严守渲染预算） */
 .draw-drawer {
   position: absolute;
-  top: 10px;
+  /* 从画布工具栏（下沿 60px）下方开始，工具栏右端始终露出、位置不跳 */
+  top: 66px;
   right: 10px;
   bottom: 10px;
   z-index: 20;
@@ -1095,7 +1097,31 @@ button.conn-pill:hover {
   visibility: visible;
   pointer-events: auto;
 }
+/* 抽屉自带同名页签：打开期间隐去右上开关。悬浮时留住占位，工具栏不左右跳 */
+.ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-top-right-tabs {
+  visibility: hidden;
+}
+/* 工具栏「更多工具」下拉默认贴右端展开，会伸到悬浮抽屉下面，整体左移 */
+.ob-draw-stage-shell:not(.is-drawer-pinned):has(> .draw-drawer.is-open) .excalidraw:not(.excalidraw--mobile) .App-toolbar__extra-tools-dropdown {
+  right: 56px;
+}
+@media (max-width: 1279px) {
+  .ob-draw-stage-shell:not(.is-drawer-pinned):has(> .draw-drawer.is-open) .excalidraw:not(.excalidraw--mobile) .App-toolbar__extra-tools-dropdown {
+    right: 176px;
+  }
+}
 @media (min-width: 1121px) {
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .draw-top-right-tabs {
+    display: none;
+  }
+  /* 固定并排后画布变窄：左侧留出菜单与「AI 生图」，右侧素材库只留图标，工具栏在中间居中，互不叠压 */
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .excalidraw:not(.excalidraw--mobile) .App-menu_top {
+    grid-template-columns: 132px 1fr auto;
+    grid-gap: 8px;
+  }
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .excalidraw .default-sidebar-trigger .sidebar-trigger__label {
+    display: none;
+  }
   .ob-draw-stage-shell.is-drawer-pinned .draw-drawer.is-open {
     position: relative;
     top: auto;
@@ -1108,6 +1134,11 @@ button.conn-pill:hover {
     border-bottom: 0;
     box-shadow: none;
     flex: none;
+  }
+}
+@media (min-width: 1121px) and (max-width: 1400px) {
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .excalidraw:not(.excalidraw--mobile) .App-toolbar {
+    --lg-button-size: 2rem;
   }
 }
 .draw-drawer-head {

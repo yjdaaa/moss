@@ -254,7 +254,7 @@
 }
 
 .console-empty {
-  color: rgba(148, 163, 184, 0.4);
+  color: var(--ob-ink-2);
   font-style: italic;
   padding: 20px 0;
   text-align: center;

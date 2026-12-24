@@ -69,14 +69,6 @@
   box-shadow: 0 0 18px rgba(139, 123, 255, 0.16);
 }
 
-.twin-header-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-.twin-header-meta .btn { padding: 6px 12px; font-size: var(--ob-text-caption); }
-
 .twin-main-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.75fr) minmax(320px, 0.95fr);
@@ -779,11 +771,15 @@ label.twin-metric-box > input.twin-range-slider {
   gap: 6px;
   margin-top: 4px;
 }
-.twin-pin-ok {
+/* 默认中性灰；只有确实读到“正常”才加 is-ok 变绿 */
+.twin-pin-state {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: var(--ob-text-caption);
+  color: var(--ob-ink-2);
+}
+.twin-pin-state.is-ok {
   color: var(--ob-green-2);
 }
 .twin-raw-status {

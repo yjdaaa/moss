@@ -823,7 +823,6 @@ export function VoicePage({
                           <h3 className="voice-section-h">本地模型与声音克隆（断网 / 本机推理）</h3>
                           <LocalModelsGroup builtin={builtin} />
                           <ManagedCloneGroup builtin={builtin} />
-                          <h3 className="voice-section-h">对话体验</h3>
                           <ExperienceGroup builtin={builtin} />
                         </>
                       )}

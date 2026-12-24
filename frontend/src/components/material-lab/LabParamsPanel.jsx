@@ -1,7 +1,7 @@
 import React from "react";
 import { RotateCcw, Save, Settings2, Trash2 } from "lucide-react";
 import { buildMaterialDualRows } from "../../machineMaterials.js";
-import { formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../../materialLabState.js";
+import { LIBRARY_NOT_READY_REASON, formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../../materialLabState.js";
 import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";
@@ -40,6 +40,7 @@ export function LabParamsPanel({
   registeredMachine = null,
   clearingMode = "",
   onClearMachineParam = null,
+  libraryReady = true,
 }) {
   const modeOptions = modeOptionsForThickness(selectedThickness);
   const dualView = buildMaterialDualRows({
@@ -54,8 +55,8 @@ export function LabParamsPanel({
       <div className="lab-row-5">
         <h3 className="lab-heading">
           <span>{selectedMaterial ? `${selectedMaterial} · ${thicknessChipLabel(selectedThickness)}` : "未选择材料"}</span>
-          <small className={`lab-heading-tag${!readOnly && isDirty ? " is-dirty" : ""}`} id="lab-params-state-tag">
-            {readOnly ? "只读参数" : isDirty ? "● 未保存修改" : hasSavedCell ? "已存参数" : "该模式未存（初始值）"}
+          <small className={`lab-heading-tag${libraryReady && !readOnly && isDirty ? " is-dirty" : ""}`} id="lab-params-state-tag">
+            {!libraryReady ? "未读到材料库" : readOnly ? "只读参数" : isDirty ? "● 未保存修改" : hasSavedCell ? "已存参数" : "该模式未存（初始值）"}
           </small>
         </h3>
         <div className="lab-row-6">
@@ -68,7 +69,7 @@ export function LabParamsPanel({
               {editorStatus}
             </span>
           )}
-          {!readOnly && selectedMaterial && currentMatThicknesses.length > 1 && (
+          {libraryReady && !readOnly && selectedMaterial && currentMatThicknesses.length > 1 && (
             <button
               type="button"
               className="btn btn-ghost lab-btn-2"
@@ -79,7 +80,7 @@ export function LabParamsPanel({
               <span>删此厚度</span>
             </button>
           )}
-          {!readOnly && selectedMaterial && (
+          {libraryReady && !readOnly && selectedMaterial && (
             <button
               type="button"
               className="btn btn-ghost lab-btn-2"
@@ -114,7 +115,7 @@ export function LabParamsPanel({
       </div>
 
       {/* 当前材料各用途两份参数总览（r111：连着已登记机器时显示当前生效与通用推荐，未连只显示通用推荐） */}
-      {selectedMaterial ? (
+      {libraryReady && selectedMaterial ? (
         <div className="lab-dual-section" id="lab-dual-params-list" aria-label="当前材料参数对比">
           {dualView.headerNotice ? (
             <div className="lab-dual-notice" id="lab-dual-params-notice" role="note">
@@ -144,7 +145,7 @@ export function LabParamsPanel({
                     </span>
                   </div>
                   <div className="lab-dual-effective">
-                    {dualView.connectedRegistered ? "当前生效：" : "通用推荐："}
+                    {dualView.connectedRegistered ? "当前生效：" : null}
                     <span className="mono">{row.effectiveText}</span>
                   </div>
                   {row.libraryFallbackText ? (
@@ -300,7 +301,8 @@ export function LabParamsPanel({
             id="lab-save-params"
             className="btn btn-primary lab-btn-3"
             onClick={() => handleSaveParams(false)}
-            disabled={!selectedMaterial}
+            disabled={!libraryReady || !selectedMaterial}
+            title={libraryReady ? undefined : LIBRARY_NOT_READY_REASON}
           >
             <Save size={14} className="lab-icon" />
             {dualView.connectedRegistered ? "保存参数" : "保存到材料库"}
@@ -310,13 +312,17 @@ export function LabParamsPanel({
               type="button"
               className="btn btn-ghost lab-btn-3"
               onClick={() => handleSaveParams(true)}
-              disabled={!selectedMaterial}
-              title="存为不分厚度的表面雕刻条目：任何厚度在没有同厚度参数时都用它（切割仍按真实厚度）"
+              disabled={!libraryReady || !selectedMaterial}
+              title={
+                libraryReady
+                  ? "存为不分厚度的表面雕刻条目：任何厚度在没有同厚度参数时都用它（切割仍按真实厚度）"
+                  : LIBRARY_NOT_READY_REASON
+              }
             >
               存为表面通用
             </button>
           )}
-          {isDirty && handleResetParams && (
+          {libraryReady && isDirty && handleResetParams && (
             <button
               type="button"
               id="lab-reset-params"

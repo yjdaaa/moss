@@ -1777,6 +1777,7 @@ export function DrawPage({
             openSendConfirmation={openSendConfirmation}
             canConfirmSend={canConfirmSend}
             summaryAllowsSend={summaryAllowsSend}
+            sendDrawerOpen={drawerOpen && drawerTab === "send"}
           />
         </div>
 

@@ -773,6 +773,12 @@ try {
   const dxfElement = (apiCalls.lastDrawPreviewBody?.scene_json?.elements || []).find((el) => el.customData?.source_name === "plate.dxf");
   assert.deepEqual(dxfElement?.customData?.moss_vector?.size, [30, 15], "DXF 也以矢量图片元素随场景发送");
   assert.equal(dxfElement.customData.moss_vector.paths[0].rings.length, 2, "外框与圆孔两个环");
+  // r136：预览后自动滑出「刀路与发送」，它的脚栏已有生成 / 发送，底部药丸不再重复；收起后恢复
+  await page.locator("#draw-drawer.is-open").waitFor({ timeout: 5_000 });
+  assert.equal(await page.locator("#draw-dock-preview-btn, #draw-dock-send-btn").count(), 0, "发送抽屉打开时底部不重复生成与发送");
+  assert.equal(await page.locator("#draw-confirm-send-btn").isVisible(), true, "发送按钮仍在抽屉脚栏");
+  await page.locator("#draw-drawer-close").click();
+  await page.locator("#draw-dock-send-btn").waitFor({ state: "visible", timeout: 5_000 });
   assert.match(await page.locator("#draw-dock-preview-summary").innerText(), /50×35mm · 约 12s/, "首屏吸底条应展示预览尺寸与预估耗时摘要");
   assert.match(await page.locator("#draw-dock-send-btn").innerText(), /请先配置连接/, "未配连接时吸底条发送按钮应明确提示请先配置连接");
   assert.equal(await page.locator("#draw-dock-send-btn").isDisabled(), false, "未配连接时点击吸底条按钮应可唤起连接弹窗");

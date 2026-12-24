@@ -401,9 +401,10 @@
   padding: 3px 9px;
   border-radius: 999px;
   font-size: var(--ob-text-caption);
-  background: rgba(255, 59, 92, 0.12);
-  border: 1px solid rgba(255, 59, 92, 0.32);
-  color: #ffd6de;
+  /* 默认色即正常态（待命 / 已连 / 播报中）；听、想、执行、待批准、等连接、未连接各有自己的颜色 */
+  background: var(--ob-green-bg);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: var(--ob-green-2);
 }
 .moss-twin-state-pill small {
   font-size: var(--ob-text-caption);
@@ -413,8 +414,8 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #ff3b5c;
-  box-shadow: 0 0 8px #ff3b5c;
+  background: var(--ob-green);
+  box-shadow: 0 0 8px var(--ob-green);
 }
 .moss-twin--listening .moss-twin-state-pill {
   background: rgba(56, 189, 248, 0.12);

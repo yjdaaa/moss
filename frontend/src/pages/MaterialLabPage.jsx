@@ -27,6 +27,7 @@ import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardw
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../materialSelectState.js";
 import {
+  LIBRARY_NOT_READY_REASON,
   MATERIAL_LAB_INTENT_EVENT,
   resolveMaterialLabSelection,
   resolveCellEditorValues,
@@ -110,6 +111,10 @@ export function MaterialLabPage({
   const [materialModalData, setMaterialModalData] = useState(null);
   const [machinesStatus, setMachinesStatus] = useState(null);
   const [loadError, setLoadError] = useState("");
+  const [libraryLoaded, setLibraryLoaded] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  // 没读到真实材料库时表单里是默认值：此时新建 / 保存会用默认值盖掉库里同名条目，所以一律先停用
+  const libraryReady = libraryLoaded && !loadError;
   const [machinesLoadError, setMachinesLoadError] = useState("");
   const [clearingMode, setClearingMode] = useState("");
   const [saveTargetPrompt, setSaveTargetPrompt] = useState(null);
@@ -399,6 +404,7 @@ export function MaterialLabPage({
     if (!mountedRef.current || seq !== bootstrapSeqRef.current) return;
     if (res.ok && res.data?.success) {
       setLoadError("");
+      setLibraryLoaded(true);
       const result = res.data.result || {};
       setSourcePath(result.source_path || "");
       const mats = result.materials?.materials || {};
@@ -422,6 +428,12 @@ export function MaterialLabPage({
       setLoadError(`材料库读取失败：${res.data?.result || `HTTP ${res.status || 0}`}`);
     }
   }, [applyEditorState, clampSurfaceMatrixMode]);
+
+  const handleRetryLoad = async () => {
+    setRetrying(true);
+    await loadBootstrap();
+    if (mountedRef.current) setRetrying(false);
+  };
 
   const refreshMachines = useCallback(async () => {
     const res = await getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
@@ -1409,8 +1421,11 @@ export function MaterialLabPage({
         </div>
       )}
       {loadError && (
-        <div role="alert" className="lab-box">
-          {loadError}
+        <div role="alert" className="lab-box lab-load-error" id="lab-load-error">
+          <span>{loadError}{readOnly ? "" : "。读到之前先停用新建、导入和保存，避免盖掉已有参数。"}</span>
+          <button type="button" className="btn btn-ghost" id="lab-load-retry" onClick={() => void handleRetryLoad()} disabled={retrying}>
+            {retrying ? "正在读取…" : "重试"}
+          </button>
         </div>
       )}
       {machinesLoadError && (
@@ -1421,7 +1436,9 @@ export function MaterialLabPage({
       {/* 工具条：页面标题已在顶栏；展示当前库内材料数量，文件路径放悬停提示 */}
       <div className="ob-toolbar">
         <div className="ob-toolbar-info" title={sourcePath ? `材料库文件：${sourcePath}` : undefined}>
-          <span>共 {Object.keys(materials).length} 种材料{selectedMaterial ? ` · 当前：${selectedMaterial}` : ""}</span>
+          {libraryReady ? (
+            <span>共 {Object.keys(materials).length} 种材料{selectedMaterial ? ` · 当前：${selectedMaterial}` : ""}</span>
+          ) : null}
         </div>
 
         <div className="lab-row">
@@ -1437,7 +1454,13 @@ export function MaterialLabPage({
             </button>
           )}
           {!readOnly && (
-            <button type="button" className="btn btn-ghost" onClick={handleSaveRecent} title="从最近的工作流提取真实加工参数">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={handleSaveRecent}
+              disabled={!libraryReady}
+              title={libraryReady ? "从最近的工作流提取真实加工参数" : LIBRARY_NOT_READY_REASON}
+            >
               <Bookmark size={13} className="lab-icon" />
               套用最近
             </button>
@@ -1447,10 +1470,14 @@ export function MaterialLabPage({
             导出库
           </button>
           {!readOnly && (
-            <label className="btn btn-ghost lab-label" title="导入外部材料库（支持合并或整库替换）">
+            <label
+              className={`btn btn-ghost lab-label${libraryReady ? "" : " is-disabled"}`}
+              aria-disabled={!libraryReady}
+              title={libraryReady ? "导入外部材料库（支持合并或整库替换）" : LIBRARY_NOT_READY_REASON}
+            >
               <Upload size={13} className="lab-icon" />
               导入
-              <input type="file" accept=".json,application/json" onChange={handleImportFile} className="lab-field" />
+              <input type="file" accept=".json,application/json" onChange={handleImportFile} disabled={!libraryReady} className="lab-field" />
             </label>
           )}
         </div>
@@ -1486,6 +1513,8 @@ export function MaterialLabPage({
           handleSelectMaterialAndThick={handleSelectMaterialAndThick}
           setMaterialModalData={setMaterialModalData}
           setShowMaterialModal={setShowMaterialModal}
+          libraryReady={libraryReady}
+          loadFailed={Boolean(loadError)}
         />
 
         {/* Middle Column: Parameter Editor */}
@@ -1528,6 +1557,7 @@ export function MaterialLabPage({
           registeredMachine={registeredMachine}
           clearingMode={clearingMode}
           onClearMachineParam={handleClearMachineParam}
+          libraryReady={libraryReady}
         />
 
         {/* Right Column: Calibration Grid Matrix */}

@@ -204,7 +204,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     assert.match(busyHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
 
-    // 3) AI 中心页包含顶行说明与 ai-tuning / ai-testing 两个分组；AI 调机顶部统一展示连接状态与唯一连接入口，无重复按钮
+    // 3) AI 中心页包含 ai-tuning / ai-testing 两个分组；AI 调机顶部统一展示连接状态与唯一连接入口，无重复按钮
     const webAiPageHtml = renderToStaticMarkup(
       React.createElement(AiCenterPage, {
         voiceEnabled: false,
@@ -214,7 +214,9 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
         onOpenConnection: () => {},
       }),
     );
-    assert.match(webAiPageHtml, /AI 中心集中放 AI 调机与测试相关功能，激光与语音都在这里。/);
+    assert.doesNotMatch(webAiPageHtml, /ai-center-lead|AI 中心集中放/, "不放介绍空话（r136）");
+    assert.equal((webAiPageHtml.match(/>连接设备</g) || []).length, 1, "整页只留一个连接设备按钮");
+    assert.equal((webAiPageHtml.match(/>未连接</g) || []).length, 1, "整页只有一处未连接状态");
     assert.match(webAiPageHtml, /id="voice-group-ai-tuning"/);
     assert.match(webAiPageHtml, /id="voice-group-ai-testing"/);
     assert.match(webAiPageHtml, /id="ai-tuning-connection-bar"/);
@@ -241,7 +243,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     // 2026-12-23：联调内容直接平铺在「AI 测试与验收」内，不再套第二层分组框与重复标题；状态摘要显示在外层组头
     assert.doesNotMatch(webAiPageHtml, /id="voice-group-ai-bench-hub"|AI 联调与测试/);
-    assert.match(webAiPageHtml, /id="voice-group-ai-testing"[\s\S]*?voice-group-summary">激光雕刻机测试 · 未连接 · 空跑关闭<[\s\S]*?id="voice-ai-bench-card"/);
+    assert.match(webAiPageHtml, /id="voice-group-ai-testing"[\s\S]*?voice-group-summary">激光雕刻机测试 · 空跑关闭<[\s\S]*?id="voice-ai-bench-card"/);
     assert.match(webAiPageHtml, /id="voice-laser-bench-box"/);
     assert.doesNotMatch(webAiPageHtml, /voice-ai-bench-checklist|voice-debug-inject-switch/);
 

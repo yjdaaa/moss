@@ -6,6 +6,7 @@ import { DrawSelectionAiBar } from "./DrawSelectionAiBar.jsx";
 import { drawOriginNote } from "../../registrationState.js";
 import { drawTargetMissingText } from "../../drawConnection.js";
 
+/** `sendDrawerOpen`：「刀路与发送」抽屉脚栏已有生成 / 发送按钮，打开期间底部不再重复（r136）。 */
 export function DrawBottomDock({
   hasSelection,
   selectionAi,
@@ -36,6 +37,7 @@ export function DrawBottomDock({
   openSendConfirmation,
   canConfirmSend,
   summaryAllowsSend,
+  sendDrawerOpen,
 }) {
   return (
     <div className="draw-bottom-dock-wrap">
@@ -59,7 +61,7 @@ export function DrawBottomDock({
             selectedLayerKind={selectedLayerKind}
             onAssignLayer={handleAssignLayer}
             onUnassignSelected={handleUnassignSelected}
-            onPreview={generatePreview}
+            onPreview={sendDrawerOpen ? null : generatePreview}
             previewDisabled={busy || !excalidrawAPI}
             previewBusy={busy}
             hasWorkflow={Boolean(workflowId)}
@@ -119,17 +121,21 @@ export function DrawBottomDock({
                 <span>撤回本次修改{selectionAi.undoLabel ? `（${selectionAi.undoLabel}）` : ""}</span>
               </button>
             ) : null}
-            <span className="draw-dock-sep" aria-hidden="true" />
-            <button
-              type="button"
-              id="draw-dock-preview-btn"
-              className="primary-button draw-dock-btn"
-              onClick={generatePreview}
-              disabled={busy || !excalidrawAPI}
-            >
-              <UploadCloud size={15} aria-hidden="true" />
-              <span>{busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}</span>
-            </button>
+            {sendDrawerOpen ? null : (
+              <>
+                <span className="draw-dock-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  id="draw-dock-preview-btn"
+                  className="primary-button draw-dock-btn"
+                  onClick={generatePreview}
+                  disabled={busy || !excalidrawAPI}
+                >
+                  <UploadCloud size={15} aria-hidden="true" />
+                  <span>{busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}</span>
+                </button>
+              </>
+            )}
             {canActOnWorkflow && !previewStale && Boolean(jobSummary?.actual_width_mm) ? (
               <button
                 type="button"
@@ -155,44 +161,46 @@ export function DrawBottomDock({
                 <span>先走边框</span>
               </button>
             ) : null}
-            <button
-              type="button"
-              id="draw-dock-send-btn"
-              className={dockNeedsConn ? "btn btn-ghost draw-dock-btn" : "btn btn-hud-fire draw-dock-btn"}
-              onClick={() => {
-                if (dockNeedsConn) {
-                  if (onOpenConnection) onOpenConnection();
-                  else openSendConfirmation();
-                } else {
-                  openSendConfirmation();
+            {sendDrawerOpen ? null : (
+              <button
+                type="button"
+                id="draw-dock-send-btn"
+                className={dockNeedsConn ? "btn btn-ghost draw-dock-btn" : "btn btn-hud-fire draw-dock-btn"}
+                onClick={() => {
+                  if (dockNeedsConn) {
+                    if (onOpenConnection) onOpenConnection();
+                    else openSendConfirmation();
+                  } else {
+                    openSendConfirmation();
+                  }
+                }}
+                disabled={busy || externalBusy || (!canConfirmSend && !dockNeedsConn)}
+                title={
+                  externalBusy
+                    ? externalReason
+                    : !canActOnWorkflow
+                      ? "请先点击「生成预览」"
+                      : previewStale
+                        ? "画布或参数已修改，请先重新生成预览"
+                        : dockNeedsConn
+                          ? `${drawTargetMissingText(form)}（点击打开设备连接面板）`
+                          : !summaryAllowsSend
+                            ? "当前不可发送：请检查材料厚度参数与确认权限"
+                            : undefined
                 }
-              }}
-              disabled={busy || externalBusy || (!canConfirmSend && !dockNeedsConn)}
-              title={
-                externalBusy
-                  ? externalReason
-                  : !canActOnWorkflow
-                    ? "请先点击「生成预览」"
+              >
+                <Send size={15} aria-hidden="true" />
+                <span>
+                  {externalBusy
+                    ? "激光机运行中"
                     : previewStale
-                      ? "画布或参数已修改，请先重新生成预览"
+                      ? "参数已改 · 请先重算"
                       : dockNeedsConn
-                        ? `${drawTargetMissingText(form)}（点击打开设备连接面板）`
-                        : !summaryAllowsSend
-                          ? "当前不可发送：请检查材料厚度参数与确认权限"
-                          : undefined
-              }
-            >
-              <Send size={15} aria-hidden="true" />
-              <span>
-                {externalBusy
-                  ? "激光机运行中"
-                  : previewStale
-                    ? "参数已改 · 请先重算"
-                    : dockNeedsConn
-                      ? "请先配置连接"
-                      : "确认发送"}
-              </span>
-            </button>
+                        ? "请先配置连接"
+                        : "确认发送"}
+                </span>
+              </button>
+            )}
           </>
         )}
       </div>

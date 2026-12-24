@@ -1155,7 +1155,9 @@ try {
   const officialDryRunToggle = page.locator("#voice-group-ai-testing #voice-laser-dry-run-toggle");
   assert.equal(await officialDryRunToggle.isChecked(), false, "空跑开关默认关闭");
   assert.equal(await officialDryRunToggle.isDisabled(), true, "r79：未连接激光机时必须禁用空跑开关");
-  assert.equal(await page.locator("#voice-laser-connect-btn").isVisible(), true, "未连接时卡片就地提供连接设备按钮");
+  assert.equal(await page.locator("#ai-center-page").getByRole("button", { name: "连接设备" }).count(), 1, "未连接时整页只留顶部一个「连接设备」");
+  assert.equal(await page.locator("#ai-center-page").getByText("未连接", { exact: true }).count(), 1, "未连接状态只显示一处");
+  assert.doesNotMatch(await page.locator("#voice-laser-bench-status").innerText(), /未连接/);
   assert.match(await page.locator("#voice-laser-bench-hint").innerText(), /请先连接激光雕刻机后再开启真机空跑/);
   // 未连接时用真实鼠标坐标直接点击被禁用的「允许 AI 真机空跑测试」复选框（含 input 小方块位置），验证穿透触发提示且点「去连接设备」直达统一连接弹窗
   const dryRunLabelBox = await page.locator("#voice-group-ai-testing label.voice-check").boundingBox();
@@ -1612,8 +1614,8 @@ try {
   const modelHeadings = await page.locator("#voice-builtin-models-panel > .voice-section-h").allInnerTexts();
   assert.deepEqual(
     modelHeadings,
-    ["云端与自建服务", "本地模型与声音克隆（断网 / 本机推理）", "对话体验"],
-    "模型标签三段小节标题齐全",
+    ["云端与自建服务", "本地模型与声音克隆（断网 / 本机推理）"],
+    "两段小节标题齐全；对话体验卡片自带标题，外层不再重复",
   );
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
   // 6. 本地模型与对话体验分开保存：Neon 平铺展示容量条、紧凑方案条、分类胶囊、平铺模型表与单行底栏

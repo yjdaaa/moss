@@ -214,9 +214,6 @@ export function AiCenterPage({
     <VoiceDirtyProvider report={NOOP_DIRTY_REPORT}>
       <div className="ob-page ai-center-page" id="ai-center-page">
         <section className="ob-card ai-center-shell">
-          <p className="ai-center-lead" id="ai-center-lead">
-            AI 中心集中放 AI 调机与测试相关功能，激光与语音都在这里。
-          </p>
           <div className="voice-stack">
             <VoiceGroup
               id="ai-tuning"

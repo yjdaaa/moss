@@ -13,7 +13,7 @@ import {
   CheckCircle2,
   ShieldAlert,
   Flame,
-  ArrowUpRight,
+  CircleHelp,
   ChevronUp,
   ChevronDown,
   Settings2,
@@ -144,7 +144,7 @@ const DEMO_GCODE = [
   "G0 X0 Y0",
 ].join("\n");
 
-export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, onOpenConnection = null }) {
+export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnection = null }) {
   const {
     connectionMode,
     serialPort,
@@ -1074,21 +1074,16 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
           </button>
         </div>
 
-        <div className="twin-header-meta">
-          <span className={`ob-pill ${activePose.isLiveHardware ? "ob-pill--ok" : "ob-pill--info"}`}>
-            <Radio size={12} />
-            <span>信号源：{activePose.sourceLabel}</span>
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => onNavigate?.("/")}
-            title="前往雕刻工作台创建或下发任务"
+        {/* 只有“加工下发同步”下坐标可能来自实机、下发进度或断点记录，标签看不出来；另两种模式与标签同义，不重复 */}
+        {driveMode === "job" ? (
+          <span
+            className={`ob-pill ${activePose.isLiveHardware ? "ob-pill--ok" : "ob-pill--info"}`}
+            id="twin-pose-source"
           >
-            <span>返回工作台</span>
-            <ArrowUpRight size={13} />
-          </button>
-        </div>
+            <Radio size={12} />
+            <span>{activePose.sourceLabel}</span>
+          </span>
+        ) : null}
       </div>
 
       {/* 主体双栏：左侧 3D 立体机台视口 + 仿真时间轴；右侧三张遥测与控制卡片 */}
@@ -1786,8 +1781,11 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                     ))}
                   </div>
                 ) : (
-                  <div className="twin-pin-ok" data-switch-state={safetySwitchStatus.state}>
-                    <CheckCircle2 size={13} />
+                  <div
+                    className={`twin-pin-state${safetySwitchStatus.state === "ok" ? " is-ok" : ""}`}
+                    data-switch-state={safetySwitchStatus.state}
+                  >
+                    {safetySwitchStatus.state === "ok" ? <CheckCircle2 size={13} /> : <CircleHelp size={13} />}
                     <span>{safetySwitchStatus.text}</span>
                   </div>
                 )}
@@ -1796,7 +1794,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
               {peripherals && (
                 <div className="twin-pins-box" id="twin-machine-peripherals">
                   <span className="twin-field-label">固件外设与功率映射</span>
-                  <div className="twin-pin-ok">
+                  <div className="twin-pin-state">
                     <span>
                       {peripherals.airAssistLabel ? `气泵：${peripherals.airAssistLabel}` : ""}
                       {peripherals.airAssistLabel && peripherals.speedMap ? " · " : ""}
@@ -1937,10 +1935,15 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   <ShieldAlert size={15} />
                   <span>{boundsWarning}</span>
                 </div>
-              ) : (
+              ) : hasToolpathGeometry(toolpath) ? (
                 <div className="twin-bounds-ok">
                   <CheckCircle2 size={14} />
                   <span>刀路包络完全处于机台有效行程范围内</span>
+                </div>
+              ) : (
+                <div className="twin-pin-state" id="twin-bounds-empty">
+                  <CircleHelp size={13} />
+                  <span>还没有刀路，未检查行程</span>
                 </div>
               )}
 

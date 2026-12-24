@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { notifyMaterialsUpdated } from "../materialSelectState.js";
@@ -494,14 +493,12 @@ export function CalibrationWizard({
                     className="lab-wizard-step-head"
                     aria-expanded={isActive}
                     aria-controls={`lab-wizard-body-${step.id}`}
-                    title={isActive ? "收起这一步" : "展开这一步"}
+                    title={`${isActive ? "收起" : "展开"}这一步（结果${step.scope === "machine" ? "跟机器" : "跟材料"}走）`}
                     onClick={() => setOpenStep(toggleWizardStep(active, step.id))}
                   >
                     <b>{index + 1}. {step.title}</b>
                     <span>
                       {record?.status === "done" ? "已完成" : record?.status === "skipped" ? "已跳过" : step.id === current ? "当前" : "待做"}
-                      {step.scope === "machine" ? " · 跟机器" : " · 跟材料"}
-                      <ChevronDown size={14} className="lab-wizard-chevron" aria-hidden="true" />
                     </span>
                   </button>
                   {isActive ? (
