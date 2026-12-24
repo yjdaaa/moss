@@ -246,8 +246,20 @@ export function CyberBackground() {
 
     const markState = () => {
       root.dataset.state = reduceMotion ? "static" : isVisible ? "running" : "paused";
-      // 整个应用在后台时，页面上的 CSS 循环动画也一起暂停（styles.css `[data-app-active="false"]`）
       document.documentElement.dataset.appActive = isVisible ? "true" : "false";
+      syncLoopAnimations();
+    };
+    // 整个应用在后台时，页面上的 CSS 循环动画也一起暂停，回到前台从原处继续：SVG 小动画在 WebKit 上每帧都要重算样式，单个就占约 10% CPU。
+    // 只停循环动画：入场动画停在第一帧就是全透明，安卓刚打开（还没拿到焦点）时整页空白
+    const syncLoopAnimations = () => {
+      for (const animation of document.getAnimations()) {
+        if (animation.effect?.getTiming().iterations !== Infinity) continue;
+        if (isVisible) animation.play();
+        else animation.pause();
+      }
+    };
+    const onAnimationStart = () => {
+      if (!isVisible) syncLoopAnimations();
     };
     const onVisibility = () => {
       isVisible = !document.hidden && focused;
@@ -311,6 +323,7 @@ export function CyberBackground() {
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
+    document.addEventListener("animationstart", onAnimationStart);
     markState();
     if (reduceMotion) {
       drawFrame(0, false);
@@ -328,6 +341,7 @@ export function CyberBackground() {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("animationstart", onAnimationStart);
       delete document.documentElement.dataset.appActive;
       delete document.documentElement.dataset.scrolling;
       plasma?.dispose();

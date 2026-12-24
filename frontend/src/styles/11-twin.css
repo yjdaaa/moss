@@ -267,14 +267,6 @@
 .twin-laser-badge.is-firing .twin-laser-dot {
   color: #a78bfa;
 }
-/* 应用在后台（窗口失焦、最小化、收进托盘）时暂停所有 CSS 循环动画，回到前台从原处继续（2026-11-08）。
-   开关由 CyberBackground 写在 <html> 上；页面里的 SVG 小动画在 WebKit 上每帧都要重算样式，单个就占约 10% CPU */
-:root[data-app-active="false"] *,
-:root[data-app-active="false"] *::before,
-:root[data-app-active="false"] *::after {
-  animation-play-state: paused !important;
-}
-
 /* 出光脉冲只动 transform / opacity，交给合成器（2026-11-08）：此前动画 box-shadow 每帧重绘，
    叠在 3D 画面上连带整块画面重新合成，推演暂停时也占约 13%～25% CPU */
 .twin-laser-dot.is-firing::after,

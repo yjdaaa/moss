@@ -2,19 +2,39 @@ package com.moss.laser
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    // 界面固定深色，状态栏与手势条用浅色图标
+    val bars = SystemBarStyle.dark(Color.TRANSPARENT)
+    enableEdgeToEdge(bars, bars)
     super.onCreate(savedInstanceState)
+    // Android 15 起强制铺满全屏，WebView 又读不到系统栏边距：在这里统一让开状态栏、手势条、刘海与软键盘，
+    // 否则状态栏会压住急停，键盘会挡住输入框
+    val content = findViewById<View>(android.R.id.content)
+    content.setBackgroundColor(Color.rgb(9, 9, 11))
+    ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+      val safe = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or
+          WindowInsetsCompat.Type.displayCutout() or
+          WindowInsetsCompat.Type.ime()
+      )
+      view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+      WindowInsetsCompat.CONSUMED
+    }
   }
 }
 
