@@ -35,8 +35,17 @@ struct EnableTask {
 
 struct Stopped {
     message: String,
-    /// 模型装好后这条说明就没用了（下载失败、取消、改选）；装好却没能启用的要留着。
-    until_ready: bool,
+    until: Until,
+}
+
+/// 这条说明留到什么时候。用户又改选或另起下载时一律清掉。
+enum Until {
+    /// 模型装好（下载失败、取消、改选）
+    ModelReady,
+    /// 运行中的服务真的用上它（已写入设置，但当时没切成）
+    ServiceUsesIt,
+    /// 用户另作选择（装好却没写入设置，如 Colab 接管）
+    ChoiceChanged,
 }
 
 type CloudBinding = Option<(String, String, SlotExtras)>;
@@ -151,7 +160,6 @@ impl BuiltinVoice {
             ));
         }
         let choice = self.saved_choice(spec.kind)?;
-        let ready = self.model_ready(spec.id);
         let generation = {
             // 从开始下载到记下意图一直拿着锁：下得再快，完成钩子也要等意图记好才能取。
             let mut tasks = self.lock_enable_after_download();
@@ -160,9 +168,10 @@ impl BuiltinVoice {
                 .download_state(spec.id)
                 .filter(|(_, progress)| ModelManager::busy(progress))
                 .map(|(generation, _)| generation);
+            // 先看下载任务、再看装没装好：下载是先装好再撤任务的，反过来读会漏掉刚装完的那一刻
             let generation = match running {
                 Some(generation) => generation,
-                None if ready => 0,
+                None if self.model_ready(spec.id) => 0,
                 None => {
                     let base = settings
                         .builtin_local
@@ -207,7 +216,7 @@ impl BuiltinVoice {
         {
             task.stopped = Some(Stopped {
                 message: CANCELLED.to_owned(),
-                until_ready: true,
+                until: Until::ModelReady,
             });
         }
     }
@@ -242,7 +251,7 @@ impl BuiltinVoice {
                 Err(message) => {
                     task.stopped = Some(Stopped {
                         message,
-                        until_ready: false,
+                        until: Until::ChoiceChanged,
                     });
                     return;
                 }
@@ -254,7 +263,7 @@ impl BuiltinVoice {
             self.sync_local_vision(true);
             Ok(())
         } else {
-            self.apply_settings_change(&prev).map(|_| ())
+            self.apply_enabled_tts(&prev, spec, speaker)
         };
         let Err(error) = applied else {
             self.diagnostics.push_from(
@@ -282,7 +291,7 @@ impl BuiltinVoice {
                     choice,
                     stopped: Some(Stopped {
                         message: format!("已选用，但语音服务没切换成功（{}）", error.message),
-                        until_ready: false,
+                        until: Until::ServiceUsesIt,
                     }),
                 });
         }
@@ -343,7 +352,13 @@ impl BuiltinVoice {
             let ready = self.model_ready(task.model_id);
             if let Some(stopped) = &task.stopped {
                 let replaced = download.is_some() && !same_download;
-                if choice != task.choice || replaced || (stopped.until_ready && ready) {
+                let outdated = match stopped.until {
+                    Until::ModelReady => ready,
+                    Until::ServiceUsesIt => local_models::spec(task.model_id)
+                        .is_some_and(|spec| self.running_uses_local_tts(spec, task.speaker)),
+                    Until::ChoiceChanged => false,
+                };
+                if choice != task.choice || replaced || outdated {
                     *slot = None;
                 }
                 continue;
@@ -366,7 +381,7 @@ impl BuiltinVoice {
             };
             task.stopped = Some(Stopped {
                 message,
-                until_ready: true,
+                until: Until::ModelReady,
             });
         }
     }

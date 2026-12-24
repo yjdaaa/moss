@@ -55,6 +55,7 @@ pub(super) struct LocalParts {
 /// n229 P1 热替换 TTS 构造结果。
 pub(super) enum HotSwapTtsBuild {
     Ready {
+        backend: EffectiveTtsBackend,
         bundle: moss_voice_server::TtsBundle,
         next_speech_worker: Option<SpeechCppWorker>,
         reused_speech_worker: bool,
@@ -1969,6 +1970,11 @@ impl BuiltinVoice {
                 .path_if_installed(spec.id)
                 .map(|dir| (spec, dir))
         });
+        let backend = selected_local_tts
+            .as_ref()
+            .map_or(EffectiveTtsBackend::Cloud, |(spec, _)| {
+                EffectiveTtsBackend::of_local_model(spec)
+            });
 
         let mut next_speech_worker: Option<SpeechCppWorker> = None;
         let mut reused_speech_worker = false;
@@ -2181,6 +2187,7 @@ impl BuiltinVoice {
         bundle.playback_start_ms = Some(playback_start_ms);
         bundle.label = Some(tts_label);
         Ok(HotSwapTtsBuild::Ready {
+            backend,
             bundle,
             next_speech_worker,
             reused_speech_worker,

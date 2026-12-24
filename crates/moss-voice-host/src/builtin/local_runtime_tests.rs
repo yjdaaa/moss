@@ -2732,7 +2732,13 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         };
     barge_next.builtin_local.barge_in = barge_next.builtin_local.barge_in_mode.is_auto();
     assert_eq!(
-        builtin.classify_settings_change(&base, &barge_next, ServerMode::Chat, false),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&base),
+            &barge_next,
+            ServerMode::Chat,
+            false,
+            false
+        ),
         SettingsApplyKind::FullRestart
     );
     // 安装两个假 Helper TTS 与两个重型 GPU TTS 目录验证分流边界
@@ -2780,12 +2786,24 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut helper_b = helper_a.clone();
     helper_b.builtin_local.tts_model = "matcha_zh_en".into();
     assert_eq!(
-        builtin.classify_settings_change(&helper_a, &helper_b, ServerMode::Chat, true),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&helper_a),
+            &helper_b,
+            ServerMode::Chat,
+            true,
+            false
+        ),
         SettingsApplyKind::FullRestart,
         "在途播报期间切换不同 Helper TTS 必须退回 P0 护栏重启"
     );
     assert_eq!(
-        builtin.classify_settings_change(&helper_a, &helper_b, ServerMode::Chat, false),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&helper_a),
+            &helper_b,
+            ServerMode::Chat,
+            false,
+            false
+        ),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2798,12 +2816,24 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut gpu_b = gpu_a.clone();
     gpu_b.builtin_local.tts_model = "qwen3_tts_1_7b".into();
     assert_eq!(
-        builtin.classify_settings_change(&gpu_a, &gpu_b, ServerMode::Chat, false),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&gpu_a),
+            &gpu_b,
+            ServerMode::Chat,
+            false,
+            false
+        ),
         SettingsApplyKind::FullRestart,
         "不同重型 GPU TTS 互换必须走 P0 护栏重启，避免 8 GB 显存双份常驻"
     );
     assert_eq!(
-        builtin.classify_settings_change(&gpu_a, &base, ServerMode::Chat, true),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&gpu_a),
+            &base,
+            ServerMode::Chat,
+            true,
+            false
+        ),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2820,7 +2850,13 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut fb_next_model = fb_prev.clone();
     fb_next_model.builtin_local.tts_model = "matcha_zh_en".into();
     assert_eq!(
-        builtin.classify_settings_change(&fb_prev, &fb_next_model, ServerMode::Chat, false),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&fb_prev),
+            &fb_next_model,
+            ServerMode::Chat,
+            false,
+            false
+        ),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2831,7 +2867,13 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut fb_next_spk = fb_prev.clone();
     fb_next_spk.builtin_local.tts_speaker = 45;
     assert_eq!(
-        builtin.classify_settings_change(&fb_prev, &fb_next_spk, ServerMode::Chat, false),
+        builtin.classify_settings_change(
+            &builtin.runtime_baseline_of(&fb_prev),
+            &fb_next_spk,
+            ServerMode::Chat,
+            false,
+            false
+        ),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,

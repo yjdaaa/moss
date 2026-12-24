@@ -104,13 +104,10 @@ export function VoiceCameraSwitch({ source, access, usbWatch = null, usbLabel = 
       return;
     }
     const { external } = partitionExternalUsbDevices(result.devices);
-    if (!allowed && !pickedId) {
-      const savedId = cameras.usb_device_id;
-      const reopen = savedId ? !external.some((item) => item.id === savedId) : external.length === 0;
-      if (reopen) {
-        await openWithoutDevice(savedId ? usbName : "", result.permission);
-        return;
-      }
+    // 插着别的外置时不能沿用旧编号：用户看着的是现在这台
+    if (!allowed && !pickedId && external.length === 0) {
+      await openWithoutDevice(cameras.usb_device_id ? usbName : "", result.permission);
+      return;
     }
     const match = pickedId
       ? { device: external.find((item) => item.id === pickedId) || null, reason: "gone" }
@@ -129,7 +126,7 @@ export function VoiceCameraSwitch({ source, access, usbWatch = null, usbLabel = 
     if (await usbWatch.bind(match.device, result.permission, "允许小智用这个 USB 摄像头？") && mountedRef.current) setChoices(null);
   };
 
-  /** 摄像头没插着时先打开：以前选过的沿用那台，从没选过的等插上再问。 */
+  /** 一台外置都没插时先打开：以前选过的沿用那台，从没选过的等插上再问。 */
   const openWithoutDevice = async (savedName, permission) => {
     if (savedName && permission !== "authorized") {
       const ok = await showConfirm(

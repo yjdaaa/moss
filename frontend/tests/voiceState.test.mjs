@@ -4407,6 +4407,8 @@ test("voiceUsbPending：先打开的 USB 还差哪一步，权限问题不说成
   assert.equal(view(bound, [c920]), null);
   assert.deepEqual(view(bound, [builtin]), ["unplugged", null]);
   assert.deepEqual(view(bound, [usb("other", "别的摄像头")]), ["unplugged", null], "插了别的不顶替");
+  const unplugged = voiceUsbPending(bound, { permission: "authorized", devices: [builtin, usb("other", "别的摄像头")] });
+  assert.deepEqual(unplugged.external.map((item) => item.id), ["other"], "插着的其他外置可以手动改选，内置的不列");
   assert.deepEqual(view(bound, [usb("logi-port-2", "Logitech C920")]), ["choose", "logi-port-2"], "换口后要重新确认");
   for (const permission of ["denied", "restricted", "unsupported"]) {
     assert.deepEqual(view(on, [], { permission }), ["blocked", null]);

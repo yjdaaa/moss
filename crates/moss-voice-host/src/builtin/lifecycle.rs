@@ -39,6 +39,12 @@ impl RetiringTtsResources {
 #[derive(Clone)]
 pub(super) struct AppliedRuntimeBaseline {
     pub(super) settings: moss_voice::settings::VoiceSettings,
+    /// 装配时实际选中的合成。只看设置推不出来：选用的模型可能那时还没装好，走的是云端。
+    pub(super) tts: EffectiveTtsBackend,
+    /// `tts` 没能启动，出声的是备用本地合成。
+    pub(super) tts_on_fallback: bool,
+    /// 装配时实际加载的本地识别；`None` 表示在用云端。
+    pub(super) local_asr: Option<&'static str>,
 }
 
 /// 本次保存后运行态实际采取的生效方式。
@@ -57,7 +63,7 @@ pub(super) enum SettingsApplyKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EffectiveTtsBackend {
+pub(super) enum EffectiveTtsBackend {
     None,
     Cloud,
     Helper(&'static str),
@@ -67,6 +73,16 @@ enum EffectiveTtsBackend {
 }
 
 impl EffectiveTtsBackend {
+    pub(super) fn of_local_model(spec: &local_models::ModelSpec) -> Self {
+        if spec.engine.uses_speech_runtime() {
+            Self::SpeechCpp(spec.id)
+        } else if spec.engine.uses_audiocpp_runtime() {
+            Self::AudioCpp(spec.id)
+        } else {
+            Self::Helper(spec.id)
+        }
+    }
+
     fn is_heavy_gpu(self) -> bool {
         matches!(
             self,
@@ -763,6 +779,23 @@ impl BuiltinVoice {
                     index.clone(),
                 ));
             }
+            // 按这次真正装配的部件记，不重新看磁盘：启动途中模型可能刚好装完
+            let started_tts = if colab.is_none() && settings.builtin_local.managed_clone_active() {
+                EffectiveTtsBackend::ManagedClone
+            } else {
+                settings
+                    .builtin_local
+                    .selected(ModelKind::Tts)
+                    .filter(|_| has_local_tts)
+                    .map_or(
+                        EffectiveTtsBackend::Cloud,
+                        EffectiveTtsBackend::of_local_model,
+                    )
+            };
+            let started_local_asr = running_spec
+                .as_ref()
+                .and_then(|spec| spec.asr.as_ref())
+                .map(|(id, ..)| *id);
             let model_labels = conversation
                 .as_ref()
                 .map(|(chat, _)| chat.settings.model_labels.clone());
@@ -887,6 +920,9 @@ impl BuiltinVoice {
             if let Ok(mut slot) = self.applied_runtime.lock() {
                 *slot = Some(AppliedRuntimeBaseline {
                     settings: settings.clone(),
+                    tts: started_tts,
+                    tts_on_fallback: local.tts_promoted_fallback,
+                    local_asr: started_local_asr,
                 });
             }
             if let Ok(mut st) = self.registry_sync_state.lock() {
@@ -1301,13 +1337,7 @@ impl BuiltinVoice {
             .selected(ModelKind::Tts)
             .filter(|spec| self.models.path_if_installed(spec.id).is_some())
         {
-            if spec.engine.uses_speech_runtime() {
-                return EffectiveTtsBackend::SpeechCpp(spec.id);
-            }
-            if spec.engine.uses_audiocpp_runtime() {
-                return EffectiveTtsBackend::AudioCpp(spec.id);
-            }
-            return EffectiveTtsBackend::Helper(spec.id);
+            return EffectiveTtsBackend::of_local_model(spec);
         }
         match self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts) {
             Some(true) => EffectiveTtsBackend::Cloud,
@@ -1326,15 +1356,32 @@ impl BuiltinVoice {
             .map(|spec| spec.id)
     }
 
+    /// 按现在的安装与绑定情况推出 `settings` 对应的基线。
+    pub(super) fn runtime_baseline_of(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> AppliedRuntimeBaseline {
+        AppliedRuntimeBaseline {
+            settings: settings.clone(),
+            tts: self.effective_tts_backend(settings),
+            tts_on_fallback: false,
+            local_asr: self.effective_asr_is_local(settings),
+        }
+    }
+
     /// 分类前后设置差异：能热替换的（本地 TTS / 快答开关 / Jev 开关）绝不重启服务不断连小智；
     /// 涉及本地 ASR/VAD/KWS、端口/MQTT、重型 GPU TTS 互换、受管克隆或回声↔对话模式切换时回退 P0 护栏重启。
+    /// 选用的本地模型是后来才装好的，不算差异：保存无关设置不能因此重启或换声音。
+    /// `enable_tts`：用户正要启用选用的合成，设置没变也要换上，上次没启动成、正用备用出声的也重新启动。
     pub(super) fn classify_settings_change(
         &self,
-        prev: &moss_voice::settings::VoiceSettings,
+        baseline: &AppliedRuntimeBaseline,
         next: &moss_voice::settings::VoiceSettings,
         server_mode: ServerMode,
         has_active_turn: bool,
+        enable_tts: bool,
     ) -> SettingsApplyKind {
+        let prev = &baseline.settings;
         if server_mode != ServerMode::Chat {
             return SettingsApplyKind::FullRestart;
         }
@@ -1365,11 +1412,12 @@ impl BuiltinVoice {
         }
 
         // 1) ASR
-        let prev_local_asr = self.effective_asr_is_local(prev);
+        let asr_reselected =
+            pl.selected(ModelKind::Asr).map(|s| s.id) != nl.selected(ModelKind::Asr).map(|s| s.id);
         let next_local_asr = self.effective_asr_is_local(next);
         let asr_reg =
             self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr);
-        let asr_changed = if prev_local_asr != next_local_asr {
+        let asr_changed = if asr_reselected && baseline.local_asr != next_local_asr {
             return SettingsApplyKind::FullRestart;
         } else if next_local_asr.is_some() || asr_reg == Some(true) {
             false
@@ -1389,8 +1437,10 @@ impl BuiltinVoice {
             pl.jev_filter_enabled != nl.jev_filter_enabled || pl.jev_model != nl.jev_model;
 
         // 4) TTS
-        let prev_tts = self.effective_tts_backend(prev);
+        let prev_tts = baseline.tts;
         let next_tts = self.effective_tts_backend(next);
+        let tts_reselected =
+            pl.selected(ModelKind::Tts).map(|s| s.id) != nl.selected(ModelKind::Tts).map(|s| s.id);
         if matches!(prev_tts, EffectiveTtsBackend::ManagedClone)
             || matches!(next_tts, EffectiveTtsBackend::ManagedClone)
         {
@@ -1417,7 +1467,8 @@ impl BuiltinVoice {
                 .collect()
             };
         let fallback_changed = fallback_sig(pl) != fallback_sig(nl);
-        let tts_changed = prev_tts != next_tts
+        let tts_changed = (prev_tts != next_tts && (tts_reselected || enable_tts))
+            || (enable_tts && baseline.tts_on_fallback)
             || fallback_changed
             || (prev_fb_speed - next_fb_speed).abs() > f32::EPSILON
             || match next_tts {
@@ -1460,6 +1511,64 @@ impl BuiltinVoice {
         &self,
         prev: &moss_voice::settings::VoiceSettings,
     ) -> Result<AppliedMode, CenterError> {
+        self.apply_settings_change_with(prev, false)
+    }
+
+    /// 切到刚启用的本地合成，并核对运行中的服务真的换过去了；服务没运行时下次启动自然生效。
+    pub(super) fn apply_enabled_tts(
+        &self,
+        prev: &moss_voice::settings::VoiceSettings,
+        spec: &'static local_models::ModelSpec,
+        speaker: i32,
+    ) -> Result<(), CenterError> {
+        self.apply_settings_change_with(prev, true)?;
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.running() || self.running_uses_local_tts(spec, speaker) {
+            return Ok(());
+        }
+        let settings = self.settings();
+        let local = &settings.builtin_local;
+        // 切换期间用户又改选了别的，或 Colab 接管了：以那次为准，不算没切成
+        if settings.builtin_colab.active(self.has_colab_secret())
+            || local.managed_clone_active()
+            || local
+                .selected(ModelKind::Tts)
+                .is_none_or(|selected| selected.id != spec.id)
+            || local.tts_speaker != speaker
+        {
+            return Ok(());
+        }
+        let reason = self.tts_warning.lock().ok().and_then(|slot| slot.clone());
+        Err(start_error(reason.unwrap_or_else(|| {
+            "运行中的服务还在用原来的合成".to_owned()
+        })))
+    }
+
+    /// 运行中的服务是否正用这个本地合成模型与音色出声（备用合成顶替的不算）。
+    pub(super) fn running_uses_local_tts(
+        &self,
+        spec: &local_models::ModelSpec,
+        speaker: i32,
+    ) -> bool {
+        self.applied_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|baseline| {
+                baseline.tts == EffectiveTtsBackend::of_local_model(spec)
+                    && !baseline.tts_on_fallback
+                    && baseline.settings.builtin_local.tts_speaker == speaker
+            })
+    }
+
+    fn apply_settings_change_with(
+        &self,
+        prev: &moss_voice::settings::VoiceSettings,
+        enable_tts: bool,
+    ) -> Result<AppliedMode, CenterError> {
         if !self.running() {
             let _lifecycle = self
                 .lifecycle
@@ -1488,35 +1597,36 @@ impl BuiltinVoice {
             };
             self.reap_retired_tts(false);
             let next = self.settings();
-            let effective_prev = {
-                let slot = self
-                    .applied_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match slot.as_ref() {
-                    Some(baseline) => baseline.settings.clone(),
-                    None => prev.clone(),
+            let baseline = self
+                .applied_runtime
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(|| self.runtime_baseline_of(prev))
+                .clone();
+            // 实际在用的合成与识别只在真的换掉时由 `try_hot_swap_locked` 更新
+            let record_settings = |settings| {
+                if let Ok(mut slot) = self.applied_runtime.lock()
+                    && let Some(baseline) = slot.as_mut()
+                {
+                    baseline.settings = settings;
                 }
             };
             match self.classify_settings_change(
-                &effective_prev,
+                &baseline,
                 &next,
                 server_mode,
                 has_active_turn,
+                enable_tts,
             ) {
                 SettingsApplyKind::None => {
-                    if let Ok(mut slot) = self.applied_runtime.lock() {
-                        *slot = Some(AppliedRuntimeBaseline { settings: next });
-                    }
+                    record_settings(next);
                     return Ok(AppliedMode::HotSwapped);
                 }
                 SettingsApplyKind::FullRestart => true,
                 SettingsApplyKind::HotSwap { tts, asr, jev } => {
                     match self.try_hot_swap_locked(&next, tts, asr, jev, has_active_turn)? {
                         HotSwapOutcome::Applied => {
-                            if let Ok(mut slot) = self.applied_runtime.lock() {
-                                *slot = Some(AppliedRuntimeBaseline { settings: next });
-                            }
+                            record_settings(next);
                             return Ok(AppliedMode::HotSwapped);
                         }
                         HotSwapOutcome::FallbackToRestart => true,
@@ -1580,6 +1690,7 @@ impl BuiltinVoice {
             next_pipeline = Some(updated);
         }
 
+        let mut next_backend = None;
         let built_tts = if swap_tts {
             // 热换 TTS 前先驱逐未使用的受管克隆保活进程（如试听残留的 3.8 GB IndexTTS），避免与新合成争显存
             self.evict_unused_warm_clone(false);
@@ -1588,20 +1699,24 @@ impl BuiltinVoice {
                     return Ok(HotSwapOutcome::FallbackToRestart);
                 }
                 Ok(HotSwapTtsBuild::Ready {
+                    backend,
                     bundle,
                     next_speech_worker,
                     reused_speech_worker,
                     next_audiocpp_worker,
                     reused_audiocpp_worker,
                     next_fallback_tts,
-                }) => Some((
-                    bundle,
-                    next_speech_worker,
-                    reused_speech_worker,
-                    next_audiocpp_worker,
-                    reused_audiocpp_worker,
-                    next_fallback_tts,
-                )),
+                }) => {
+                    next_backend = Some(backend);
+                    Some((
+                        bundle,
+                        next_speech_worker,
+                        reused_speech_worker,
+                        next_audiocpp_worker,
+                        reused_audiocpp_worker,
+                        next_fallback_tts,
+                    ))
+                }
                 Err(err) => {
                     self.diagnostics.push_from(
                         moss_voice_server::DiagSource::Moss,
@@ -1735,6 +1850,9 @@ impl BuiltinVoice {
             if let Ok(mut slot) = self.tts_warning.lock() {
                 *slot = None;
             }
+            if let Some(backend) = next_backend {
+                self.record_running_tts(backend);
+            }
             self.retire_tts_resources(old_weak, retiring);
         }
 
@@ -1789,8 +1907,10 @@ impl BuiltinVoice {
                 }),
             );
         }
-        let swapped_cloud_tts =
-            swap_tts && matches!(self.effective_tts_backend(next), EffectiveTtsBackend::Cloud);
+        if swap_asr {
+            self.record_running_cloud_asr();
+        }
+        let swapped_cloud_tts = next_backend == Some(EffectiveTtsBackend::Cloud);
         if let Ok(mut st) = self.registry_sync_state.lock()
             && let Some(prev) = st.last_voice_fingerprint.as_mut()
         {
@@ -1805,6 +1925,25 @@ impl BuiltinVoice {
             }
         }
         Ok(HotSwapOutcome::Applied)
+    }
+
+    /// 运行中的合成换掉后更新基线。
+    fn record_running_tts(&self, backend: EffectiveTtsBackend) {
+        if let Ok(mut slot) = self.applied_runtime.lock()
+            && let Some(baseline) = slot.as_mut()
+        {
+            baseline.tts = backend;
+            baseline.tts_on_fallback = false;
+        }
+    }
+
+    /// 运行中的识别换成云端（或吊销）后更新基线；换成本地识别只会经过重启。
+    fn record_running_cloud_asr(&self) {
+        if let Ok(mut slot) = self.applied_runtime.lock()
+            && let Some(baseline) = slot.as_mut()
+        {
+            baseline.local_asr = None;
+        }
     }
 
     /// 完整过程记录打开时返回记录器（关着时为 `None`，调用方什么都不做）。
@@ -2294,6 +2433,19 @@ impl BuiltinVoice {
             .collect();
         let mut errors: Vec<String> = Vec::new();
 
+        // 本地模型装好不等于在用：服务可能是在它装好之前启动的，那时云端的改动与停用仍要生效
+        let (running_local_asr, running_local_tts) = self
+            .applied_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map_or((false, false), |baseline| {
+                (
+                    baseline.local_asr.is_some(),
+                    baseline.tts != EffectiveTtsBackend::Cloud,
+                )
+            });
+
         let mut next_pipeline =
             (llm_changed || asr_changed || jev_changed).then(|| (*current_pipe).clone());
 
@@ -2362,8 +2514,9 @@ impl BuiltinVoice {
         }
 
         // 2) voice_asr（仅当 voice_asr 变动且非本地 ASR 接管时热换）
-        let local_asr_active =
-            local.asr && self.models.path_if_installed(&local.asr_model).is_some();
+        let local_asr_active = running_local_asr
+            && local.asr
+            && self.models.path_if_installed(&local.asr_model).is_some();
         if asr_changed
             && !local_asr_active
             && let Some(updated) = next_pipeline.as_mut()
@@ -2411,7 +2564,9 @@ impl BuiltinVoice {
         // 4) voice_tts（仅当 voice_tts 变动且非 Colab / 非受管克隆 / 非本地 TTS 接管时热换；绝不触发云端收费预热）
         let local_tts_active = colab.is_some()
             || local.managed_clone_active()
-            || (local.tts && self.models.path_if_installed(&local.tts_model).is_some());
+            || (running_local_tts
+                && local.tts
+                && self.models.path_if_installed(&local.tts_model).is_some());
         let next_tts_bundle: Option<moss_voice_server::TtsBundle> = if tts_changed
             && !local_tts_active
         {
@@ -2452,6 +2607,8 @@ impl BuiltinVoice {
         };
 
         // 5) 原子切入运行中 VoiceServer；新管线切入后再推进一次后置视觉代次（A11 反向泄漏闭环）
+        let swapped_to_cloud_asr = asr_changed && !local_asr_active;
+        let swapped_to_cloud_tts = next_tts_bundle.is_some();
         let applied = {
             let guard = self
                 .server
@@ -2485,6 +2642,12 @@ impl BuiltinVoice {
         };
         if !applied {
             return RegistrySyncAction::Done(RegistrySyncOutcome::not_running(saved_revision));
+        }
+        if swapped_to_cloud_asr {
+            self.record_running_cloud_asr();
+        }
+        if swapped_to_cloud_tts {
+            self.record_running_tts(EffectiveTtsBackend::Cloud);
         }
 
         let last_sync_error = (!errors.is_empty()).then(|| errors.join("；"));

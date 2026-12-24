@@ -85,6 +85,8 @@ async function open({ cameras = {}, webDevices = [web("w-c920", "Logitech C920")
       enumerateDevices: async () => window.__WEB_DEVICES__.map((item) => ({ ...item })),
       addEventListener() {}, removeEventListener() {},
     } });
+    const listeners = new Set();
+    window.__EMIT_TAURI_EVENT__ = (name) => [...listeners].filter((item) => item.name === name).forEach((item) => item.cb({ event: name }));
     window.__TAURI__ = {
       core: { invoke: async (command, args) => {
         if (command === "get_backend_origin") return window.location.origin;
@@ -93,7 +95,11 @@ async function open({ cameras = {}, webDevices = [web("w-c920", "Logitech C920")
         if (error) throw error;
         return value;
       } },
-      event: { listen: async () => () => {} },
+      event: { listen: async (name, cb) => {
+        const entry = { name, cb };
+        listeners.add(entry);
+        return () => listeners.delete(entry);
+      } },
     };
   }, webDevices);
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }, pageProps) => {
@@ -282,6 +288,60 @@ scenario("USB：以前选过的没插着也能重新打开，插回即恢复，�
   assert.match(await page.locator("#camera-usb-voice-device").innerText(), /Logitech C920/);
   assert.equal(await dialog.count(), 0);
   assert.equal(saves().length, 1);
+});
+
+const SAVED_A = { usb_device_id: "sys-a", usb_device_name: "旧摄像头 A" };
+
+scenario("USB：以前选过 A，现在插着 B：打开时只问 B，不会直接启用 A", { cameras: SAVED_A }, async ({ page, saves, answer }) => {
+  await page.locator(usbSwitch).click();
+  assert.match(await answer("取消"), /Logitech C920/);
+  assert.deepEqual(saves(), [], "没允许就什么都不保存");
+  await page.locator(usbSwitch).click();
+  await answer("允许");
+  await page.locator("#camera-usb-voice-device").filter({ hasText: "Logitech C920" }).waitFor();
+  assert.deepEqual(saves(), [BOUND]);
+});
+
+scenario("USB：以前选过 A，现在插着认不准的外置：让用户选", { cameras: SAVED_A, sysDevices: [FACETIME, C920, { ...C920, id: "sys-c920-b" }] }, async ({ page, saves, dialog, answer, note }) => {
+  await page.locator(usbSwitch).click();
+  await note("warn").filter({ hasText: "认不准" }).waitFor();
+  assert.equal(await dialog.count(), 0);
+  assert.deepEqual(saves(), []);
+  await page.locator("#camera-usb-voice-choice").selectOption("sys-c920-b");
+  await answer("允许");
+  await note("ok").waitFor();
+  assert.equal(saves().at(-1).voice_cameras.usb_device_id, "sys-c920-b");
+});
+
+scenario("USB：已打开的 A 不在、插着 B：不追问，但能手动改选 B", { cameras: { ...SAVED_A, usb_enabled: true } }, async ({ page, saves, dialog, answer }) => {
+  await page.locator(pendingLine).filter({ hasText: "「旧摄像头 A」没插着" }).waitFor();
+  assert.deepEqual(await page.locator("#camera-usb-voice-choice option").allInnerTexts(), ["请选择", "Logitech C920"]);
+  await page.waitForTimeout(300);
+  assert.equal(await dialog.count(), 0, "用户选的是 A，不能一插 B 就问");
+  assert.deepEqual(saves(), []);
+  await page.locator("#camera-usb-voice-choice").selectOption("sys-c920");
+  await answer("允许");
+  await page.locator(pendingLine).waitFor({ state: "detached" });
+  assert.deepEqual(saves(), [BOUND]);
+});
+
+scenario("USB：收进托盘后不再读设备列表，重新显示时马上再查", { cameras: { usb_enabled: true }, sysDevices: [FACETIME], webDevices: [] }, async ({ page, backend, count }) => {
+  await page.locator(pendingLine).filter({ hasText: "等待插入" }).waitFor();
+  await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
+  await page.waitForTimeout(200);
+  const before = count("voice_camera_devices");
+  backend.sysDevices = [FACETIME, C920, DESK];
+  await page.waitForTimeout(5_500);
+  assert.equal(count("voice_camera_devices"), before, "收进托盘后还在读设备列表");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator(pendingLine).filter({ hasText: "插了多台" }).waitFor({ timeout: 1_500 });
+  const shown = count("voice_camera_devices");
+  assert.equal(shown, before + 1, "重新显示时只查一次");
+  const deadline = Date.now() + 6_000;
+  while (count("voice_camera_devices") === shown) {
+    assert.ok(Date.now() < deadline, "重新显示后没有继续盯着");
+    await page.waitForTimeout(50);
+  }
 });
 
 scenario("USB：换口后编号变了、名字没变，要确认一次才改绑", {

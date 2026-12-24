@@ -471,7 +471,8 @@ export function voiceUsbBound(cameras) {
 
 /**
  * USB 开关已打开时还差哪一步（n254）；一切就绪或没打开时返回 `null`。
- * `result` 是 `voice_camera_devices` 的返回；`candidate` 是可以主动问一次的那台，多台或已拒绝过时为 `null`。
+ * `result` 是 `voice_camera_devices` 的返回；`candidate` 是可以主动问一次的那台，多台或已拒绝过时为 `null`；
+ * 选定的那台不在、插着别的外置时只列进 `external` 供手动改选，不主动问。
  * 只认系统编号：换了 USB 口编号变了、名字没变的，也要用户再确认一次。
  */
 export function voiceUsbPending(cameras, result, declined = []) {
@@ -491,7 +492,8 @@ export function voiceUsbPending(cameras, result, declined = []) {
     const name = cameras.usb_device_name || "已选定的 USB 摄像头";
     const renumbered = external.filter((item) => sameCameraName(item.name, name));
     if (renumbered.length > 0) return ask(renumbered, `「${name}」可能换了 USB 口，请重新确认一次。`);
-    return { state: "unplugged", text: `「${name}」没插着，插回就能用。`, external: [], candidate: null };
+    const text = `「${name}」没插着，插回就能用${external.length > 0 ? "；也可以改选现在插着的" : ""}。`;
+    return { state: "unplugged", text, external, candidate: null };
   }
   if (external.length === 0) return { state: "waiting", text: "已打开，等待插入 USB 摄像头", external: [], candidate: null };
   return ask(external, external.length === 1 ? `「${external[0].name}」已插上，还没给小智用。` : "插了多台外置 USB 摄像头，请选给小智用的那台。");

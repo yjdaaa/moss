@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { showConfirm } from "./appDialog.js";
 import { voiceApi } from "./voiceApi.js";
+import { listenWindowHidden } from "./windowHidden.js";
 import { partitionExternalUsbDevices, voiceCameraPermissionView, voiceErrorText, voiceUsbPending } from "./voiceState.js";
 
 const WATCH_MS = 2500;
@@ -59,22 +60,39 @@ export function useVoiceUsbWatch(access) {
   // 选定的那台插着就不用一直盯，页面重新可见或系统报设备变化时再看一眼
   const settled = enabled && result !== null && pending === null;
 
+  // 收进托盘时 `document.hidden` 不一定变；Rust 重新显示主窗口后会给它焦点，以此恢复
+  const inTrayRef = useRef(false);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const tray = listenWindowHidden(() => { inTrayRef.current = true; });
+    return tray.stop;
+  }, [enabled]);
+
   useEffect(() => {
     if (!enabled) return undefined;
     let inflight = false;
     const tick = async () => {
-      if (document.hidden || inflight) return;
+      if (document.hidden || inTrayRef.current || inflight) return;
       inflight = true;
       await check();
       inflight = false;
     };
+    const onVisibility = () => {
+      if (!document.hidden) inTrayRef.current = false;
+      void tick();
+    };
+    const onFocus = () => {
+      if (inTrayRef.current) onVisibility();
+    };
     if (!settled) void tick();
     const timer = settled ? 0 : setInterval(tick, WATCH_MS);
-    document.addEventListener("visibilitychange", tick);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
     navigator.mediaDevices?.addEventListener?.("devicechange", tick);
     return () => {
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
       navigator.mediaDevices?.removeEventListener?.("devicechange", tick);
     };
   }, [enabled, settled, check]);
