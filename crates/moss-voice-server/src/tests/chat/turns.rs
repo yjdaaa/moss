@@ -4164,3 +4164,64 @@ async fn n229_hot_swap_pipeline_switches_llm_asr_and_labels_cleanly() {
         ["旧模型回答。", "新模型回答。"]
     );
 }
+
+/// r137：核对急停用的时刻从开始说这句话算起——说完到断句之间按的急停拦得住；接着说合并时取前半句的开头；
+/// 急停之后新说的一句不受影响。
+#[test]
+fn tool_calls_carry_when_the_sentence_began_and_merges_keep_the_earliest() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call("get_time"),
+            say(&["第一句好了。"]),
+            Round::Reply {
+                deltas: vec!["只听到半句的回答。"],
+                calls: Vec::new(),
+                delay_ms: 3000,
+            },
+            call("get_time"),
+            say(&["第二句好了。"]),
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, fakes) = start_chat(
+        llm,
+        &["开始雕刻", "帮我把功率", "帮我把功率调到八十"],
+        Duration::from_secs(120),
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    let listen = r#"{"type":"listen","state":"start","mode":"auto"}"#;
+    let voice = || uplink(&tone(UP, 300.0, 600, 8000.0));
+    let quiet = || uplink(&silence(UP, 600));
+    let pause = || std::thread::sleep(Duration::from_millis(150));
+
+    send_json(&mut device, listen);
+    pause();
+    send_audio(&mut device, 1, &voice());
+    pause();
+    // 说完了、还没断句：这时按的急停必须晚于这句话的时刻
+    let before_endpoint = Instant::now();
+    pause();
+    send_audio(&mut device, 1, &quiet());
+    collect_items(&mut device);
+    let first = fakes.tools.requested_at.lock().unwrap()[0];
+    assert!(first < before_endpoint, "断句前按的急停要拦得住");
+
+    // 急停之后新说的一句，前半句被判停、接着说完合并
+    pause();
+    let after_estop = Instant::now();
+    pause();
+    send_json(&mut device, listen);
+    pause();
+    send_audio(&mut device, 1, &voice());
+    pause();
+    let between_halves = Instant::now();
+    send_audio(&mut device, 1, &quiet());
+    assert_eq!(read_json(&mut device)["text"], "帮我把功率");
+    send_audio(&mut device, 1, &voice());
+    send_audio(&mut device, 1, &quiet());
+    collect_items(&mut device);
+    let requested = fakes.tools.requested_at.lock().unwrap().clone();
+    assert_eq!(requested.len(), 2);
+    assert!(requested[1] > after_estop, "急停之后新说的话不能被误拦");
+    assert!(requested[1] < between_halves, "合并后按前半句的开头算");
+}

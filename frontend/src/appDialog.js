@@ -115,7 +115,8 @@ export function showDialog(options = {}) {
 /** 急停结果排在所有普通弹窗前面；没停住的排在已发送的前面，“还没返回”的提示排最后。 */
 function insertEstopResult(dialog) {
   const { run, pending } = dialog.estop;
-  const replaced = queue.filter(({ estop }) => estop && (estop.pending || (!pending && estop.run < run)));
+  const replaced = queue.filter(({ estop }) =>
+    estop && (estop.pending || (!pending && (estop.run < run || (estop.interim && estop.run === run)))));
   removeDialogs(replaced);
   const rank = ({ estop, tone }) => (!estop ? 3 : estop.pending ? 2 : tone === "error" ? 0 : 1);
   const index = queue.findIndex((item) => rank(item) > rank(dialog));
@@ -124,10 +125,18 @@ function insertEstopResult(dialog) {
 
 /**
  * 急停结果提示：按下急停的广播清不掉它，只有新一轮急停的结果能顶替。
- * `run` 取自急停发出时的 `beginEstopRun()` / `currentEstopRun()`；`pending` 表示请求还没返回，任何一轮的结果都能顶替它。
+ * - `run` 取自急停发出时的 `beginEstopRun()` / `currentEstopRun()`；
+ * - `interim`：先给出的提示，同一轮补发的结果到了就顶替它；
+ * - `pending`：请求还没返回。这一轮已经有结果摆着时不再插入，任何结果都能顶替，全部返回后由 `clearEstopPending` 清掉。
  */
-export function showEstopResult(message, { run, pending = false, ...options }) {
-  return showAlert(message, { ...options, estop: { run, pending } });
+export function showEstopResult(message, { run, pending = false, interim = false, ...options }) {
+  if (pending && queue.some(({ estop }) => estop && !estop.pending && estop.run === run)) return Promise.resolve();
+  return showAlert(message, { ...options, estop: { run, pending, interim } });
+}
+
+/** 急停请求已全部返回：“还没有返回”的提示不再成立。 */
+export function clearEstopPending() {
+  removeAndNotify((dialog) => dialog.estop?.pending);
 }
 
 /**
@@ -209,8 +218,12 @@ export function resolveDialog(id, value) {
 
 /** 按下急停：等待确认的弹窗全部作废（等同取消），急停结果留着。 */
 export function abandonDialogs() {
+  removeAndNotify((dialog) => !dialog.estop);
+}
+
+function removeAndNotify(predicate) {
   const head = queue[0];
-  removeDialogs(queue.filter((dialog) => !dialog.estop));
+  removeDialogs(queue.filter(predicate));
   if (queue[0] !== head) notify();
 }
 

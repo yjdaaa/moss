@@ -48,17 +48,20 @@ function measure() {
  */
 export function DialogEstop() {
   const [box, setBox] = useState(null);
-  const releaseRef = useRef(null);
+  const clickRef = useRef(null);
   useLayoutEffect(() => {
     let frame = 0;
     let styleTimer = 0;
     let lastUpdate = -Infinity;
     // 按下补位按钮到松手期间钉住它：下拉菜单按下就收起，按钮跟着消失的话这一下就按空了
-    let held = false;
+    // 只认按下补位按钮的那根手指，另一根手指碰哪里都不影响它
+    let held = null;
     let releaseTimer = 0;
+    // 触屏同时按着两根手指时浏览器不派发 click：手指在按钮内抬起就触发，随后若有 click 不再算一次
+    let fired = false;
     const update = () => {
       frame = 0;
-      if (held) return;
+      if (held !== null) return;
       lastUpdate = performance.now();
       const next = measure();
       setBox((prev) =>
@@ -78,24 +81,42 @@ export function DialogEstop() {
     };
     const release = () => {
       clearTimeout(releaseTimer);
-      held = false;
+      releaseTimer = 0;
+      held = null;
+      fired = false;
       schedule();
     };
-    releaseRef.current = release;
-    const press = (event) => {
-      clearTimeout(releaseTimer);
-      held = Boolean(event.target?.closest?.(`#${PROXY_ID}`));
-      if (!held) schedule();
+    clickRef.current = () => {
+      if (!fired) document.getElementById("nav-estop").click();
+      release();
     };
-    const lift = () => {
-      if (!held) return;
+    const press = (event) => {
+      const onProxy = Boolean(event.target?.closest?.(`#${PROXY_ID}`));
+      if (onProxy && (held === null || releaseTimer)) {
+        clearTimeout(releaseTimer);
+        releaseTimer = 0;
+        fired = false;
+        held = event.pointerId;
+      } else if (!onProxy && (held === null || held === event.pointerId)) {
+        release();
+      }
+    };
+    const lift = (event) => {
+      if (event.pointerId !== held) return;
       clearTimeout(releaseTimer);
       releaseTimer = setTimeout(release, CLICK_GRACE_MS);
+      if (event.pointerType === "mouse") return;
+      if (!document.elementFromPoint(event.clientX, event.clientY)?.closest(`#${PROXY_ID}`)) return;
+      fired = true;
+      document.getElementById("nav-estop").click();
+    };
+    const cancel = (event) => {
+      if (event.pointerId === held) release();
     };
     // 捕获阶段最先登记：必须赶在“按下即关闭”的浮层收起之前钉住
     window.addEventListener("pointerdown", press, true);
     window.addEventListener("pointerup", lift, true);
-    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("pointercancel", cancel, true);
     window.addEventListener("blur", release);
     update();
     // 弹窗都挂在 body 上：挂上的同一刻就补位，不留一帧按不到急停的空档；页面内部的变化合并到下一帧
@@ -123,7 +144,7 @@ export function DialogEstop() {
       clearTimeout(releaseTimer);
       window.removeEventListener("pointerdown", press, true);
       window.removeEventListener("pointerup", lift, true);
-      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("pointercancel", cancel, true);
       window.removeEventListener("blur", release);
       mutations.disconnect();
       sizes.disconnect();
@@ -145,10 +166,7 @@ export function DialogEstop() {
       style={box}
       // 不抢弹窗里的焦点，回车仍归弹窗处理
       onMouseDown={(e) => e.preventDefault()}
-      onClick={() => {
-        document.getElementById("nav-estop").click();
-        releaseRef.current();
-      }}
+      onClick={() => clickRef.current()}
       title="急停 0x18（与顶栏急停为同一动作）；不能替代控制器硬件急停"
     >
       <OctagonAlert size={16} aria-hidden="true" />

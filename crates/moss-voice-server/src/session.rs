@@ -189,6 +189,9 @@ struct Listening {
     speech_began_at: Option<Instant>,
     /// VC3 本轮确认开始说话的 Unix 毫秒时间戳（供拾音判停归因与外放时间轴对齐）
     speech_began_at_ms: Option<u64>,
+    /// 插话或接着说时，这句话真正开始的时刻（合并前半句则取前半句的），核对急停用（r137）；
+    /// 平常为空，用 `speech_began_at`。插话的 `speech_began_at` 含开头安静的预录，会偏早
+    requested_from: Option<Instant>,
     /// VAD 判定说完的 Unix 毫秒时间戳（续听再次开口时重置；无 VAD 时由松键收口时刻补齐）
     speech_end_at_ms: Option<u64>,
     /// VC2/VC3 本轮拾音期间上行峰值音量（0..=100）
@@ -973,6 +976,14 @@ async fn next_device_call(device: &mut Option<DeviceMcp>) -> Option<DeviceCall> 
 
 /// 等对话任务的下一个事件；没有进行中的对话时永远等待（用于 `select!`）。
 /// 一帧 PCM 的均方根幅度（满幅 32767）。
+/// 开头连续安静的采样数（逐 20 ms 看音量）。
+fn leading_quiet_samples(pcm: &[i16], sample_rate: u32, start_rms: f64) -> usize {
+    pcm.chunks((sample_rate as usize / 50).max(1))
+        .take_while(|window| frame_rms(window) < start_rms)
+        .map(<[i16]>::len)
+        .sum()
+}
+
 fn frame_rms(pcm: &[i16]) -> f64 {
     if pcm.is_empty() {
         return 0.0;
@@ -1145,6 +1156,8 @@ struct ListenAndBargeState {
     last_utterance: Option<Vec<i16>>,
     /// `last_utterance` 捕获时是否处于测试时间窗（`take_over` 合并续话时继承）
     last_utterance_bench_window: bool,
+    /// `last_utterance` 是什么时候开始说的（合并过则取最早一段）
+    last_utterance_began: Option<Instant>,
     /// 当前连续「思考中用户接着说」已合并的次数（n230：超过 [`MAX_FOLLOW_UP_MERGES`] 或累计时长达 [`MAX_FOLLOW_UP_AUDIO_MS`] 时封顶，避免滚雪球拖超时）
     follow_up_merges: u8,
     /// 当前轮次达到续说合并上限时是否已写过一次提示事件（避免每帧刷屏）
@@ -1244,6 +1257,8 @@ struct Session<'a> {
     /// VC2/VC3 最近 3 秒上行音量窗口与移交到 `start_turn` 的拾音墙钟时间/峰值音量
     recent_uplink_levels: VecDeque<(Instant, u8)>,
     pending_speech_began_at_ms: Option<u64>,
+    /// 这段话开始说的时刻，交给下一轮核对急停用（r137）
+    pending_requested_at: Option<Instant>,
     pending_speech_end_at_ms: Option<u64>,
     pending_peak_uplink_level: Option<u8>,
     /// VC2 测试时间窗内按帧喂入的数字音频队列与待回执通道

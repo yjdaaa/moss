@@ -180,12 +180,19 @@ impl<'a> Session<'a> {
             (None, None)
         };
         let tool_latch = gated_answer.then_some(tool_latch);
+        // 从开始说这句话算起：说完到断句之间按的急停也要拦住这句话要的运动
+        let began_at = self
+            .pending_requested_at
+            .take()
+            .filter(|_| matches!(input, TurnInput::Utterance { .. }));
+        let requested_at = began_at.unwrap_or_else(Instant::now);
         self.listen.last_utterance = match &input {
             TurnInput::Utterance { pcm, .. } if silence_ended => Some(pcm.clone()),
             _ => None,
         };
         self.listen.last_utterance_bench_window =
             self.listen.last_utterance.is_some() && in_bench_window;
+        self.listen.last_utterance_began = self.listen.last_utterance.as_ref().and(began_at);
         // 上一轮还没收尾就被这一轮接上：先把它已合成的语音与结果记下
         self.trace_turn_end("replaced");
         self.turn_number += 1;
@@ -276,7 +283,7 @@ impl<'a> Session<'a> {
         let context = ToolContext {
             device_id: self.device_id.to_owned(),
             session_id: self.session_id.to_owned(),
-            requested_at: std::time::Instant::now(),
+            requested_at: requested_at.into_std(),
         };
         // 仅做无锁原子检查：若热换对话大模型已递增 `strip_images_epoch`，立即清空本地暂存与历史图片；
         // `keep_in_history()` 的磁盘/SQLite 复核放到 `Turn::answer` / `Turn::report` 的 `spawn_blocking` 中执行，

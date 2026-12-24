@@ -1703,3 +1703,88 @@ fn ultra_faint_speech_reports_low_volume_in_events() {
         },
     );
 }
+
+/// r137：打断正在播的回答时，保留的开头里有一段安静的预录；急停之后才说的插话不能因此被算成急停之前说的。
+#[test]
+fn barge_in_after_an_estop_counts_from_its_own_voice_not_the_quiet_preroll() {
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("讲个故事".into()),
+            Ok("别讲了开始雕刻".into()),
+        ])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            say(&[
+                "从前有座山。",
+                "山里有座庙。",
+                "庙里有个老和尚。",
+                "他在讲故事。",
+            ]),
+            call("get_time"),
+            say(&["好的。"]),
+        ])),
+        ..Default::default()
+    });
+    let tools = Arc::new(FakeTools::default());
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(LongTts),
+        tools.clone(),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            barge_in: true,
+            barge_in_ms: 400,
+            ..Default::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let mut device = chat_device(&server, &registry, 1);
+    // 按设备的真实节奏上传：时刻是按收到的音频长度倒推的
+    let paced = |device: &mut Device, pcm: Vec<i16>| {
+        for frame in uplink(&pcm) {
+            send_audio(device, 1, &[frame]);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    };
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+    let mut first = tone(UP, 300.0, 600, 8000.0);
+    first.extend(silence(UP, 600));
+    send_audio(&mut device, 1, &uplink(&first));
+    while read_json(&mut device)["state"] != "sentence_start" {}
+    paced(&mut device, silence(UP, 1200));
+    let estop_at = Instant::now();
+    let mut barge = silence(UP, 120);
+    barge.extend(tone(UP, 300.0, 900, 8000.0));
+    barge.extend(silence(UP, 720));
+    paced(&mut device, barge);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while tools.requested_at.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "插话没有执行工具");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let requested = tools.requested_at.lock().unwrap()[0];
+    let events = server.status().events;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.text.starts_with("听到插话，先暂停播放")),
+        "要测的是播放中的插话: {:?}",
+        events.iter().map(|event| &event.text).collect::<Vec<_>>()
+    );
+    assert!(requested > estop_at, "急停之后的插话被误算到急停之前");
+}

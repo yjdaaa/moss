@@ -251,6 +251,120 @@ async function dropdownCoversEstop(pointer) {
   }
 }
 
+/** 一根手指按住补位急停，另一根手指碰到别处再抬起：按钮不消失，先按的手指松开后只触发一次。 */
+async function secondFingerDoesNotCancel() {
+  const { page, st, context, open } = await openApp(env, { viewport: PHONES.tablet });
+  try {
+    await open("/");
+    await page.evaluate(() => {
+      window.presses = 0;
+      window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
+      const mask = document.createElement("div");
+      mask.id = "closes-on-press";
+      mask.style.cssText = "position:fixed;inset:0;z-index:99999;background:#000";
+      mask.addEventListener("touchstart", () => mask.remove());
+      document.body.append(mask);
+    });
+    const proxy = page.locator("#app-dialog-estop");
+    await proxy.waitFor();
+    const box = await proxy.boundingBox();
+    const first = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
+    const second = { x: 200, y: 700, id: 2 };
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await touch("touchStart", [first]);
+    await touch("touchStart", [first, second]);
+    await page.locator("#closes-on-press").waitFor({ state: "detached" });
+    await page.waitForTimeout(150);
+    assert.equal(await proxy.count(), 1, "第二根手指碰别处，补位按钮还在");
+    // touchEnd 里列的是抬起的手指
+    await touch("touchEnd", [second]);
+    await page.waitForTimeout(500);
+    assert.equal(await proxy.count(), 1, "第二根手指抬起，补位按钮还在");
+    await touch("touchEnd", [first]);
+    await dialog(page).filter({ hasText: /急停|停止/ }).waitFor({ timeout: 3_000 });
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => window.presses), 1, "两指同按只触发一次急停");
+    assert.ok(st.posts.some(isEstop));
+  } finally {
+    await context.close();
+  }
+}
+
+/** 界面不知道该停哪台：先立刻提示用实体急停，补发的结果回来再顶替，并说明失败原因。 */
+async function unknownTargetWarnsImmediately() {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
+    handler: async (p, body) => {
+      if (!isEstop({ path: p, body })) return null;
+      await hold;
+      return { httpStatus: 400, body: { success: false, result: "没有可用的设备地址" } };
+    },
+  });
+  try {
+    await open("/ai");
+    await page.waitForTimeout(500);
+    const began = Date.now();
+    await page.locator("#nav-estop").click();
+    await dialog(page).filter({ hasText: "请立即使用实体急停" }).waitFor({ timeout: 2_000 });
+    assert.ok(Date.now() - began < 1_500, "补发挂着也要立刻提示");
+    assert.equal(st.posts.filter(isEstop).length, 1, "同时已补发");
+    assert.equal(await dialog(page).filter({ hasText: "没有可用的设备地址" }).count(), 0);
+    release();
+    const final = dialog(page).filter({ hasText: "没有可用的设备地址" });
+    await final.waitFor({ timeout: 2_000 });
+    assert.match(await final.innerText(), /实体急停/);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(150);
+    assert.equal(await dialog(page).count(), 0, "先前的提示已被顶替，没有排在后面");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 本页已停住、顶栏还在查任务时再按一次：关掉结果后不得再冒出“还没有返回”。 */
+async function noStaleWaitingNotice() {
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p) => {
+      if (p === "/api/jobs/stop-targets" && slow) await new Promise((resolve) => setTimeout(resolve, 1_450));
+      return null;
+    },
+  });
+  let slow = false;
+  try {
+    await open("/");
+    await page.waitForTimeout(500);
+    slow = true;
+    // 查询还剩几百毫秒才返回，第二次按下在页面里紧跟着结果发出，不受测试工具的等待影响
+    await page.evaluate(() => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="app-dialog"]')?.innerText.includes("停止请求已发送")) return;
+        watch.disconnect();
+        document.getElementById("nav-estop").click();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    });
+    await page.locator("#nav-estop").click();
+    const sent = dialog(page).filter({ hasText: "停止请求已发送" });
+    await sent.waitFor({ timeout: 3_000 });
+    await page.waitForTimeout(1_200);
+    assert.ok(await sent.isVisible(), "真实结果还在");
+    for (let i = 0; i < 4 && await dialog(page).count(); i += 1) {
+      assert.equal(await dialog(page).filter({ hasText: "还没有返回" }).count(), 0, "请求都返回了，不得再说还没有返回");
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(120);
+    }
+    assert.equal(await dialog(page).count(), 0);
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 /** 急停没停住的提示不能被下一次按下清掉；上一次请求没返回时再按，明说还没停。 */
 async function estopResultsSurviveAnotherPress() {
   let reply = null;
@@ -414,6 +528,7 @@ try {
   if (only?.includes("presses")) {
     const results = await Promise.allSettled([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay()]));
+    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
     const failed = results.filter((item) => item.status === "rejected").map((item) => item.reason.message.split("\n").slice(0, 5).join(" | "));
     assert.deepEqual(failed, []);
   }
@@ -487,6 +602,7 @@ try {
 
     await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     await Promise.all([resumeHandshake(), styleOnlyOverlay()]);
+    await Promise.all([secondFingerDoesNotCancel(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
   }
   console.log(`DIALOG_ESTOP_BROWSER_TEST=PASS scenes=${total}`);
 } finally {

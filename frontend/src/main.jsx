@@ -8,7 +8,7 @@ import {
   resolveConnectedFallbackEstopTarget,
   triggerTopbarEmergencyStop,
 } from "./globalEstop.js";
-import { sendEstopRequest, warnIfEstopUnanswered } from "./usePageEstop.js";
+import { sendEstopRequest, trackEstop, warnIfEstopUnanswered } from "./usePageEstop.js";
 import { createPollRunner } from "./pollGuard.js";
 import { normalizeLiveMachineStatus } from "./state/hardwareStatus.js";
 import { installCardSpotlight } from "./spotlight.js";
@@ -785,13 +785,13 @@ function App() {
   const handleGlobalEmergencyStop = useCallback(async () => {
     // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
     announceEstopPressed();
-    warnIfEstopUnanswered(estopBusy.current);
+    warnIfEstopUnanswered();
     if (estopBusy.current) return;
     estopBusy.current = true;
     const run = beginEstopRun();
     let outcome;
     try {
-      outcome = await triggerTopbarEmergencyStop(
+      outcome = await trackEstop(() => triggerTopbarEmergencyStop(
         (path) => getJson(path, { timeoutMs: ESTOP_LOOKUP_TIMEOUT_MS }),
         sendEstopRequest,
         (opts) => requestEmergencyStop(opts),
@@ -801,10 +801,28 @@ function App() {
             readUnifiedConnection(),
           ),
         },
-      );
+      ));
     } finally {
       // 请求结束即释放，提示框打开期间再次按急停也能立即重发
       estopBusy.current = false;
+    }
+    if (outcome.untargeted) {
+      // 一台都没停到：先提示用实体急停，补发的结果回来再顶替
+      const several = outcome.kind === "ambiguous";
+      const notice = several
+        ? `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`
+        : outcome.kind === "none"
+          ? "没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。"
+          : "无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。";
+      const title = several ? "多个停止目标" : "停止状态未知";
+      void showEstopResult(notice, { run, interim: true, title, tone: "warning" });
+      const late = await trackEstop(() => outcome.untargeted);
+      if (late.kind === "sent") {
+        await showEstopResult(`${late.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。${several ? notice : ""}`, { run, title: "已发送急停", tone: "warning" });
+      } else {
+        await showEstopResult(`${notice}\n补发急停没有成功：${late.message || "后端没有说明原因"}`, { run, title, tone: "error" });
+      }
+      return;
     }
     const fallback = outcome.connectedFallback;
     const fallbackSent = fallback?.kind === "sent";
@@ -834,20 +852,6 @@ function App() {
     } else if (fallbackSent) {
       const prefix = outcome.kind === "none" ? "" : "无法查询后端当前任务，已按当前已连接设备补发：";
       await showEstopResult(`${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { run, title: "已发送急停", tone: "warning" });
-    } else if (fallback) {
-      // 补发失败已提示
-    } else if (outcome.kind === "none") {
-      await showEstopResult("没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。", {
-        run,
-        title: "停止状态未知",
-        tone: "warning",
-      });
-    } else {
-      await showEstopResult("无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。", {
-        run,
-        title: "停止状态未知",
-        tone: "warning",
-      });
     }
   }, []);
 

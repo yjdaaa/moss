@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { postJson } from "./api/client.js";
-import { showEstopResult } from "./appDialog.js";
+import { clearEstopPending, showEstopResult } from "./appDialog.js";
 import { announceEstopPressed, beginEstopRun, currentEstopRun, onEmergencyStop, onEstopPressed } from "./estopBus.js";
 import {
   createPageEstopResponder,
@@ -10,20 +10,26 @@ import {
 } from "./globalEstop.js";
 
 /** 急停写出请求：只走 `/api/safe-action`，带短时限，挂起时也能尽快轮到下一条通道（2026-11-05）。 */
-export async function sendEstopRequest(path, body) {
-  inFlight += 1;
+export function sendEstopRequest(path, body) {
+  return postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS });
+}
+
+let unanswered = 0;
+
+/** 跑完一次急停（可能依次试几条通道）；全部跑完就撤掉“还没有返回”的提示。 */
+export async function trackEstop(flow) {
+  unanswered += 1;
   try {
-    return await postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS });
+    return await flow();
   } finally {
-    inFlight -= 1;
+    unanswered -= 1;
+    if (unanswered === 0) clearEstopPending();
   }
 }
 
-let inFlight = 0;
-
-/** 再次按下急停时，上一次的请求还没返回：明说还不能确认已停，任何一次的真实结果到了都会顶替它。 */
-export function warnIfEstopUnanswered(busy = false) {
-  if (!busy && inFlight === 0) return;
+/** 再次按下急停时，上一次还没跑完：明说还不能确认已停。 */
+export function warnIfEstopUnanswered() {
+  if (unanswered === 0) return;
   void showEstopResult("上一次急停请求还没有返回，不能确认机器已停。如设备仍在运动或出光，请立即使用实体急停。", {
     run: currentEstopRun(),
     pending: true,
@@ -53,7 +59,7 @@ export function usePageEmergencyStop(getContext, report) {
 
   const run = useCallback(async (context) => {
     const estopRun = currentEstopRun();
-    const outcome = await stopPageTarget(sendEstopRequest, context || {});
+    const outcome = await trackEstop(() => stopPageTarget(sendEstopRequest, context || {}));
     await latest.current.report?.(outcome, estopRun);
     return outcome;
   }, []);
@@ -73,7 +79,7 @@ export function usePageEmergencyStop(getContext, report) {
       .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));
     if (contexts.length <= 1) return run(contexts[0] || {});
     const outcome = mergePageEstopOutcomes(
-      await Promise.all(contexts.map((context) => stopPageTarget(sendEstopRequest, context))),
+      await trackEstop(() => Promise.all(contexts.map((context) => stopPageTarget(sendEstopRequest, context)))),
     );
     await latest.current.report?.(outcome, estopRun);
     return outcome;

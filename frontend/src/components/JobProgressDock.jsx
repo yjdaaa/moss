@@ -5,7 +5,7 @@ import { getCurrentDialog, showAlert, showConfirm, showEstopResult } from "../ap
 import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
 import { usePhoneShort } from "../phoneLayout.js";
 import { resolveLiveFirstEstopTarget } from "../globalEstop.js";
-import { sendEstopRequest } from "../usePageEstop.js";
+import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { runExclusive } from "../workbenchParams.js";
@@ -320,7 +320,7 @@ export function JobProgressDock({
     setNote("");
     announceEstopPressed();
     const run = beginEstopRun();
-    const res = await sendEstopRequest("/api/safe-action", estopPayload(view));
+    const res = await trackEstop(() => sendEstopRequest("/api/safe-action", estopPayload(view)));
     // 请求成功只证明实时指令已写出，不证明物理停机
     reportEstop(res, run);
   }, [reportEstop]);
@@ -405,7 +405,7 @@ export function JobProgressDock({
     setNote("");
     announceEstopPressed();
     const run = beginEstopRun();
-    const res = await sendEstopRequest("/api/safe-action", { action: "emergency_stop", confirmed: true, ...targetArgs });
+    const res = await trackEstop(() => sendEstopRequest("/api/safe-action", { action: "emergency_stop", confirmed: true, ...targetArgs }));
     reportEstop(res, run);
   }, [connectionForm, liveMachineStatus?.target_key, reportEstop]);
 

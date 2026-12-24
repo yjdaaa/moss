@@ -385,3 +385,193 @@ fn http_request_still_uploading_when_estop_is_pressed_is_rejected() {
     assert_eq!(json["detail"]["error_code"], "estop_pressed", "{json}");
     assert_nothing_written(&rig, "上传中的请求");
 }
+
+/// 设备 B 正在上传脱机文件时，只带任务编号急停设备 A：A 收到 0x18，B 照常启动、不收 0x18。
+#[test]
+fn estop_by_job_id_only_touches_the_device_running_that_job() {
+    use std::io::{Read, Write};
+
+    #[derive(Clone, Default)]
+    struct SdGrbl {
+        state: Arc<Mutex<(std::collections::VecDeque<String>, Vec<String>, Vec<u8>)>>,
+        sha: Arc<Mutex<String>>,
+    }
+    impl laser_device::DeviceTransport for SdGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut state = self.state.lock().unwrap();
+            state.1.push(line.to_owned());
+            if line == "$$" {
+                state.0.extend(["$30=1000", "$32=1"].map(str::to_owned));
+            } else if line.starts_with("$File/ShowHash=") {
+                let sha = self.sha.lock().unwrap().clone();
+                state.0.push_back(format!(
+                    "{{\"signature\":{{\"algorithm\":\"SHA2-256\",\"value\":\"{sha}\"}},\"path\":\"x\"}}"
+                ));
+            } else if line.starts_with("$SD/Run=") {
+                return Ok(());
+            }
+            state.0.push_back("ok".into());
+            Ok(())
+        }
+        fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+            let mut state = self.state.lock().unwrap();
+            if command == laser_device::RealtimeCommand::StatusQuery {
+                let running = state.1.iter().any(|line| line.starts_with("$SD/Run="));
+                state.0.push_back(
+                    if running {
+                        "<Run|MPos:0,0,0|FS:0,0|SD:10.00,/sd/x.gcode>"
+                    } else {
+                        "<Idle|MPos:0,0,0|FS:0,0>"
+                    }
+                    .into(),
+                );
+            } else {
+                state.2.push(command as u8);
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            Ok(self.state.lock().unwrap().0.pop_front())
+        }
+    }
+
+    // 传卡端口：收完请求先不回应，等急停按过再放行
+    let upload = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_port = upload.local_addr().unwrap().port();
+    let (uploading_tx, uploading) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let upload_thread = std::thread::spawn(move || {
+        let (mut stream, _) = upload.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut body = Vec::new();
+        let _ = stream.read_to_end(&mut body);
+        uploading_tx.send(body).unwrap();
+        released.recv().unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("wait.gcode"), GCODE).unwrap();
+    let device_b = SdGrbl::default();
+    let for_factory = device_b.clone();
+    let rig = Rig {
+        service: Arc::new(
+            ApiService::new(
+                test_loopback_settings(),
+                laser_contracts::builtin_material_library(),
+            )
+            .with_generated_root(temp.path().to_path_buf())
+            .with_store(Arc::new(laser_runtime::MemoryStore::new()))
+            .with_transport_factory(Arc::new(move |_| {
+                Ok(Box::new(for_factory.clone()) as Box<dyn laser_device::DeviceTransport>)
+            })),
+        ),
+        written: Default::default(),
+        _temp: temp,
+    };
+    let device_a = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let job_a = Arc::new(ActiveJob {
+        workflow_id: "wf-a".into(),
+        mode: "network",
+        target: "127.0.0.1:2301".into(),
+        cancel: Default::default(),
+        progress: Default::default(),
+        transport: Arc::new(device_a.clone()),
+        started_at: Instant::now(),
+        spec: None,
+    });
+    rig.service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-a".into(), job_a.clone());
+
+    put_workflow(&rig, "wf-b", "preview_ready");
+    let mut body = workflow_body("wf-b", "confirm_send");
+    body["network_telnet_port"] = serde_json::json!(2302);
+    body["network_http_port"] = serde_json::json!(http_port);
+    body["offline_sd"] = serde_json::json!(true);
+    let (code, sent) = desktop(&rig.service, "/api/workflow", body);
+    assert_eq!(code, 200, "{sent}");
+    let uploaded = uploading.recv_timeout(Duration::from_secs(5)).unwrap();
+    let split = |bytes: &[u8]| {
+        bytes
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap()
+            + 4
+    };
+    let part = &uploaded[split(&uploaded)..];
+    let file = &part[split(part)..];
+    let end = file
+        .windows(4)
+        .rposition(|window| window == b"\r\n--")
+        .unwrap();
+    *device_b.sha.lock().unwrap() = hex::encode(sha2::Sha256::digest(&file[..end]));
+
+    let (code, stopped) = desktop(
+        &rig.service,
+        "/api/safe-action",
+        serde_json::json!({"action": "emergency_stop", "confirmed": true, "job_id": "wf-a"}),
+    );
+    assert_eq!(code, 200, "{stopped}");
+    assert_eq!(device_a.realtime(), vec![0x18], "A 收到急停");
+    assert!(job_a.cancel.is_cancelled());
+
+    release.send(()).unwrap();
+    upload_thread.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = device_b.state.lock().unwrap();
+        assert!(
+            !state
+                .2
+                .contains(&(laser_device::RealtimeCommand::EmergencyStop as u8)),
+            "B 不得收到 0x18: {:?}",
+            state.1
+        );
+        if state.1.iter().any(|line| line.starts_with("$SD/Run=")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "B 应照常启动: {:?}", state.1);
+        drop(state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // 收尾：停掉 B
+    estop(
+        &rig.service,
+        serde_json::json!({"connection_mode": "network", "host": "127.0.0.1", "telnet_port": 2302}),
+    );
+}
+
+/// 任务编号三种落点：启动预约里的只停那台、预约还没绑定设备的直接取消、查无此任务才对所有设备生效。
+#[test]
+fn estop_by_job_id_resolves_launching_jobs_and_falls_back_when_unknown() {
+    let rig = rig(false);
+    let epoch =
+        |target| crate::jobs::current_target_estop_epoch(&rig.service.target_estop_epochs, target);
+    let (bound, unbound) = (
+        laser_device::CancellationToken::default(),
+        laser_device::CancellationToken::default(),
+    );
+    {
+        let mut launching = rig.service.launching_workflows.lock().unwrap();
+        launching.active.insert("wf-bound".into(), bound.clone());
+        launching
+            .active_targets
+            .insert("wf-bound".into(), "127.0.0.1:2301".into());
+        launching.active.insert("cal-new".into(), unbound.clone());
+    }
+    estop(&rig.service, serde_json::json!({"job_id": "wf-bound"}));
+    assert!(bound.is_cancelled());
+    assert_eq!((epoch("127.0.0.1:2301"), epoch("127.0.0.1:2302")), (1, 0));
+    estop(&rig.service, serde_json::json!({"job_id": "cal-new"}));
+    assert!(unbound.is_cancelled());
+    assert_eq!((epoch("127.0.0.1:2301"), epoch("127.0.0.1:2302")), (1, 0));
+    estop(&rig.service, serde_json::json!({"job_id": "wf-gone"}));
+    assert_eq!((epoch("127.0.0.1:2301"), epoch("127.0.0.1:2302")), (2, 1));
+}

@@ -6,6 +6,7 @@ import {
   isHostMounted,
   parseLegacyMessage,
   abandonDialogs,
+  clearEstopPending,
   resetDialogs,
   showEstopResult,
   resolveDialog,
@@ -227,6 +228,27 @@ test("按下急停只作废等待确认的弹窗，急停结果只被新一轮�
     void showEstopResult("C 已发送", { run: 2, tone: "warning" });
     assert.equal(getCurrentDialog().message, "C 已发送", "新一轮结果顶替旧结果和等待提示");
     resolveDialog(getCurrentDialog().id, true);
+    assert.equal(getCurrentDialog(), null);
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});
+
+test("先给的急停提示由同一轮补发结果顶替；等待提示在请求都返回后清掉，已有结果时不插入", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showEstopResult("请用实体急停", { run: 1, interim: true, tone: "warning" });
+    void showEstopResult("还没返回", { run: 1, pending: true, tone: "error" });
+    void showEstopResult("补发没成功：超时", { run: 1, tone: "error" });
+    assert.equal(getCurrentDialog().message, "补发没成功：超时");
+    resolveDialog(getCurrentDialog().id, true);
+    assert.equal(getCurrentDialog(), null, "先给的提示已被顶替，等待提示没有插入");
+
+    void showEstopResult("还没返回", { run: 2, pending: true, tone: "error" });
+    assert.equal(getCurrentDialog().message, "还没返回");
+    clearEstopPending();
     assert.equal(getCurrentDialog(), null);
   } finally {
     resetDialogs();

@@ -8,7 +8,7 @@ import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
-import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
+import { sendEstopRequest, trackEstop, useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
 import {
@@ -561,9 +561,9 @@ export function AiPreviewCenter({
     if (!current?.id) return;
     const id = current.id;
     const run = currentEstopRun();
-    const { kind, message: text } = await stopPageTarget(sendEstopRequest, {
+    const { kind, message: text } = await trackEstop(() => stopPageTarget(sendEstopRequest, {
       jobId: id, target: estopTargetFromDescription(current.target),
-    });
+    }));
     if (kind === "sent") {
       setJob((current) => markStopRequested(current, id));
       void showEstopResult(`${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`, { run, title: "已发送急停 0x18", tone: "warning" });
