@@ -187,6 +187,16 @@ pub const LINUX_FONT_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
 ];
 
+/// 安卓自带字体（手机上单独用时由本机算刀路）。各厂商改自己的界面字体，但都保留 Noto CJK 兜底；
+/// 后两个中文文件名是安卓 5～6 的旧名字。
+pub const ANDROID_FONT_CANDIDATES: &[&str] = &[
+    "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/NotoSansSC-Regular.otf",
+    "/system/fonts/NotoSansHans-Regular.otf",
+    "/system/fonts/DroidSansFallback.ttf",
+    "/system/fonts/Roboto-Regular.ttf",
+];
+
 fn push_unique_path(list: &mut Vec<std::path::PathBuf>, candidate: std::path::PathBuf) {
     if !list.iter().any(|existing| existing == &candidate) {
         list.push(candidate);
@@ -280,13 +290,38 @@ pub fn system_font_candidates() -> Vec<std::path::PathBuf> {
             })
             .clone()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        ANDROID_FONT_CANDIDATES
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
     {
         LINUX_FONT_CANDIDATES
             .iter()
             .map(std::path::PathBuf::from)
             .collect()
     }
+}
+
+/// 字体合集里该用第几套字形。Noto / 思源 CJK 合集把日文排在第一套，“直、骨、令”等字会刻成日文写法，
+/// 所以挑名字带 `CJK SC` 的简体那套；其他字体用第一套。
+pub fn preferred_face_index(data: &[u8]) -> u32 {
+    let count = ttf_parser::fonts_in_collection(data).unwrap_or(1);
+    (0..count)
+        .find(|&index| {
+            Face::parse(data, index).is_ok_and(|face| {
+                face.names().into_iter().any(|name| {
+                    name.name_id == ttf_parser::name_id::FAMILY
+                        && name
+                            .to_string()
+                            .is_some_and(|family| family.contains("CJK SC"))
+                })
+            })
+        })
+        .unwrap_or(0)
 }
 
 pub(crate) fn select_font_from_candidates(
@@ -492,7 +527,13 @@ pub fn layout_text_file(
     spacing_mm: f64,
 ) -> Result<TextLayout, &'static str> {
     let data = load_font_bytes(path.as_ref()).map_err(|_| "font file cannot be read")?;
-    layout_text(&data, 0, text, height_mm, spacing_mm)
+    layout_text(
+        &data,
+        preferred_face_index(&data),
+        text,
+        height_mm,
+        spacing_mm,
+    )
 }
 
 pub fn wrap_text_lines(
@@ -708,6 +749,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wrapped.glyphs, 4);
+    }
+
+    /// 用几何测试字体拼一个字体合集，每套只有家族名不同。
+    fn collection_with_families(families: &[&str]) -> Vec<u8> {
+        let base = include_bytes!("../../../tests/fixtures/fonts/geometry.ttf");
+        let u16_at = |at: usize| u16::from_be_bytes([base[at], base[at + 1]]);
+        let u32_at = |at: usize| u32::from_be_bytes(base[at..at + 4].try_into().unwrap());
+        let mut out = b"ttcf\0\x01\0\0".to_vec();
+        out.extend((families.len() as u32).to_be_bytes());
+        let offsets_at = out.len();
+        out.resize(offsets_at + 4 * families.len(), 0);
+        for (index, family) in families.iter().enumerate() {
+            let utf16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let mut name = Vec::new();
+            // 版本 0、1 条记录、字符串从 18 开始；记录：Windows / Unicode BMP / 英文 / 家族名
+            for value in [0, 1, 18, 3, 1, 0x409, 1, utf16.len() as u16, 0] {
+                name.extend(u16::to_be_bytes(value));
+            }
+            name.extend(&utf16);
+            let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..usize::from(u16_at(4)))
+                .map(|table| 12 + 16 * table)
+                .map(|at| {
+                    let start = u32_at(at + 8) as usize;
+                    let len = u32_at(at + 12) as usize;
+                    (
+                        base[at..at + 4].try_into().unwrap(),
+                        base[start..start + len].to_vec(),
+                    )
+                })
+                .filter(|(tag, _)| tag != b"name")
+                .collect();
+            tables.push((*b"name", name));
+            tables.sort_by_key(|(tag, _)| *tag);
+
+            let directory = out.len();
+            out[offsets_at + 4 * index..offsets_at + 4 * index + 4]
+                .copy_from_slice(&(directory as u32).to_be_bytes());
+            out.extend(&base[..4]);
+            out.extend((tables.len() as u16).to_be_bytes());
+            out.extend([0; 6]);
+            let mut data_at = directory + 12 + 16 * tables.len();
+            for (tag, data) in &tables {
+                out.extend(tag);
+                out.extend([0; 4]);
+                out.extend((data_at as u32).to_be_bytes());
+                out.extend((data.len() as u32).to_be_bytes());
+                data_at += data.len().next_multiple_of(4);
+            }
+            for (_, data) in &tables {
+                out.extend(data);
+                out.resize(out.len().next_multiple_of(4), 0);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn cjk_collections_use_the_simplified_chinese_face() {
+        let noto = collection_with_families(&[
+            "Noto Sans CJK JP",
+            "Noto Sans CJK KR",
+            "Noto Sans CJK SC",
+            "Noto Sans CJK TC",
+        ]);
+        assert_eq!(preferred_face_index(&noto), 2);
+        assert!(layout_text(&noto, 2, "A", 10.0, 0.0).is_ok());
+
+        let other = collection_with_families(&["Heiti TC", "Heiti SC"]);
+        assert_eq!(preferred_face_index(&other), 0, "其他合集不改原来的字形");
+        let single = include_bytes!("../../../tests/fixtures/fonts/geometry.ttf");
+        assert_eq!(preferred_face_index(single), 0);
     }
 
     #[test]

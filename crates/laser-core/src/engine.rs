@@ -231,7 +231,7 @@ fn layout(
 ) -> Result<(Paths, f64, f64, usize), String> {
     let layout = font::layout_text_advanced(
         data,
-        0,
+        font::preferred_face_index(data),
         spec.text,
         &font::TextLayoutOptions {
             height_mm: size,

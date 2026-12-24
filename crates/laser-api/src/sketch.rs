@@ -827,7 +827,7 @@ pub(crate) fn sketch_from_scene(
                     .map_err(|_| "画板文字的字体读不出来")?;
                 let layout = laser_core::font::layout_text_advanced(
                     &data,
-                    0,
+                    laser_core::font::preferred_face_index(&data),
                     text,
                     &laser_core::font::TextLayoutOptions {
                         height_mm: font_size,

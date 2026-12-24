@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 手机单独用时能算文字刀路，中文按简体字形刻
+
+- **现象**：安卓 App 不连电脑单独用时，工作台点「计算加工轨迹」报“font_path 必须指向可读的 TTF/TTC 字体”，画板里的文字也转不成刀路。
+- **根因与修复**：系统字体清单只有 Windows、macOS 和 Linux 的路径，补上安卓自带字体。Noto CJK 字体合集第一套是日文字形，“直、令、骨”会刻成日文写法，**行为变更**：遇到这类合集改用简体那套（Linux 同样受益），Windows 与 macOS 自带字体的字形不变。发送门禁未改。
+- **验证**：新增 `cjk_collections_use_the_simplified_chinese_face`；用安卓 16 系统字体实画对比过字形，模拟器里算出刀路。实体手机与真实激光机未测（`unverified`）。
+- **关联**：`crates/laser-core/src/font.rs`（`ANDROID_FONT_CANDIDATES`、`preferred_face_index`）、`crates/laser-core/src/engine.rs`、`crates/laser-api/src/sketch.rs`。
+
 ### 安卓横屏不再混进电脑排版，返回键先关弹窗，不再直接退出
 
 - **现象**：手机横放宽 915，工作台出现布局锁和大块空白，画板菜单栏整行空着；按返回键直接退出 App，开着弹窗或加工中也一样；点选图形会误触刚冒出的「加粗线条」；AI 中心边距偏大，厚度“1.5 mm”折行。
