@@ -1238,6 +1238,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
     let ctx = ToolContext {
         device_id: "d-n162".into(),
         session_id: "s-n162".into(),
+        requested_at: std::time::Instant::now(),
     };
     let fast_settings = ConversationSettings {
         llm_first_token_timeout: Duration::from_millis(100),
@@ -1451,6 +1452,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
         ToolContext {
             device_id: "dev-photo-privacy".into(),
             session_id: "s-photo-privacy".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -1544,6 +1546,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
         ToolContext {
             device_id: "dev-strip".into(),
             session_id: "s-strip".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -1906,6 +1909,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
     let ctx = ToolContext {
         device_id: "d-cue".into(),
         session_id: "s-cue".into(),
+        requested_at: std::time::Instant::now(),
     };
     let mk_gate = |released: bool| {
         let (tx, rx) = tokio::sync::watch::channel(released);
@@ -2311,6 +2315,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
     let ctx = ToolContext {
         device_id: "d-n177".into(),
         session_id: "s-n177".into(),
+        requested_at: std::time::Instant::now(),
     };
     let run_one = || async {
         let (_tx, rx) = tokio::sync::watch::channel(true);
@@ -3203,6 +3208,7 @@ async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_aban
     let ctx = ToolContext {
         device_id: DEVICE.into(),
         session_id: "s-n171-gate".into(),
+        requested_at: std::time::Instant::now(),
     };
     let prev_history = vec![
         ChatMessage::user("功率多少"),
@@ -3960,6 +3966,7 @@ async fn n229_hot_swap_tts_preserves_in_flight_turn_drops_weak_and_invalidates_c
     let ctx = ToolContext {
         device_id: "dev-hot".into(),
         session_id: "sess-hot".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (h1, mut rx1) = spawn_turn(
         conv.clone(),
@@ -4086,6 +4093,7 @@ async fn n229_hot_swap_pipeline_switches_llm_asr_and_labels_cleanly() {
     let ctx = ToolContext {
         device_id: "dev-pipe".into(),
         session_id: "sess-pipe".into(),
+        requested_at: std::time::Instant::now(),
     };
 
     // 第 1 轮走旧 ASR / LLM
@@ -4155,4 +4163,65 @@ async fn n229_hot_swap_pipeline_switches_llm_asr_and_labels_cleanly() {
         tts.said.lock().unwrap().as_slice(),
         ["旧模型回答。", "新模型回答。"]
     );
+}
+
+/// r137：核对急停用的时刻从开始说这句话算起——说完到断句之间按的急停拦得住；接着说合并时取前半句的开头；
+/// 急停之后新说的一句不受影响。
+#[test]
+fn tool_calls_carry_when_the_sentence_began_and_merges_keep_the_earliest() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call("get_time"),
+            say(&["第一句好了。"]),
+            Round::Reply {
+                deltas: vec!["只听到半句的回答。"],
+                calls: Vec::new(),
+                delay_ms: 3000,
+            },
+            call("get_time"),
+            say(&["第二句好了。"]),
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, fakes) = start_chat(
+        llm,
+        &["开始雕刻", "帮我把功率", "帮我把功率调到八十"],
+        Duration::from_secs(120),
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    let listen = r#"{"type":"listen","state":"start","mode":"auto"}"#;
+    let voice = || uplink(&tone(UP, 300.0, 600, 8000.0));
+    let quiet = || uplink(&silence(UP, 600));
+    let pause = || std::thread::sleep(Duration::from_millis(150));
+
+    send_json(&mut device, listen);
+    pause();
+    send_audio(&mut device, 1, &voice());
+    pause();
+    // 说完了、还没断句：这时按的急停必须晚于这句话的时刻
+    let before_endpoint = Instant::now();
+    pause();
+    send_audio(&mut device, 1, &quiet());
+    collect_items(&mut device);
+    let first = fakes.tools.requested_at.lock().unwrap()[0];
+    assert!(first < before_endpoint, "断句前按的急停要拦得住");
+
+    // 急停之后新说的一句，前半句被判停、接着说完合并
+    pause();
+    let after_estop = Instant::now();
+    pause();
+    send_json(&mut device, listen);
+    pause();
+    send_audio(&mut device, 1, &voice());
+    pause();
+    let between_halves = Instant::now();
+    send_audio(&mut device, 1, &quiet());
+    assert_eq!(read_json(&mut device)["text"], "帮我把功率");
+    send_audio(&mut device, 1, &voice());
+    send_audio(&mut device, 1, &quiet());
+    collect_items(&mut device);
+    let requested = fakes.tools.requested_at.lock().unwrap().clone();
+    assert_eq!(requested.len(), 2);
+    assert!(requested[1] > after_estop, "急停之后新说的话不能被误拦");
+    assert!(requested[1] < between_halves, "合并后按前半句的开头算");
 }

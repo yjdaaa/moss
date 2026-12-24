@@ -5,7 +5,10 @@ import {
   getCurrentDialog,
   isHostMounted,
   parseLegacyMessage,
+  abandonDialogs,
+  clearEstopPending,
   resetDialogs,
+  showEstopResult,
   resolveDialog,
   showAlert,
   showChoice,
@@ -205,4 +208,50 @@ test("AppDialogHost 的回车处理走 enterKeyOutcome，弹窗容器可接收�
   assert.match(source, /outcome === "focus-cancel"[\s\S]{0,80}cancelRef\.current\?\.focus\(\)/);
   assert.match(source, /tabIndex=\{-1\}/, "点说明文字时焦点留在弹窗容器内，不掉到 body");
   assert.match(source, /trapTabTarget\(/);
+});
+
+test("按下急停只作废等待确认的弹窗，急停结果只被新一轮结果顶替，没停住的排最前", async () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    const pending = showConfirm("开始雕刻？");
+    void showAlert("普通提示");
+    void showEstopResult("A 已发送", { run: 1, tone: "warning" });
+    void showEstopResult("B 没停住", { run: 1, tone: "error" });
+    assert.equal(getCurrentDialog().message, "B 没停住", "急停结果排在普通弹窗前，没停住的最先看到");
+    abandonDialogs();
+    assert.equal(await pending, false, "等待确认的发送作废");
+    assert.equal(getCurrentDialog().message, "B 没停住");
+
+    void showEstopResult("还没返回", { run: 1, pending: true, tone: "error" });
+    assert.equal(getCurrentDialog().message, "B 没停住", "等待提示不顶替真正的结果");
+    void showEstopResult("C 已发送", { run: 2, tone: "warning" });
+    assert.equal(getCurrentDialog().message, "C 已发送", "新一轮结果顶替旧结果和等待提示");
+    resolveDialog(getCurrentDialog().id, true);
+    assert.equal(getCurrentDialog(), null);
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});
+
+test("先给的急停提示由同一轮补发结果顶替；等待提示在请求都返回后清掉，已有结果时不插入", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showEstopResult("请用实体急停", { run: 1, interim: true, tone: "warning" });
+    void showEstopResult("还没返回", { run: 1, pending: true, tone: "error" });
+    void showEstopResult("补发没成功：超时", { run: 1, tone: "error" });
+    assert.equal(getCurrentDialog().message, "补发没成功：超时");
+    resolveDialog(getCurrentDialog().id, true);
+    assert.equal(getCurrentDialog(), null, "先给的提示已被顶替，等待提示没有插入");
+
+    void showEstopResult("还没返回", { run: 2, pending: true, tone: "error" });
+    assert.equal(getCurrentDialog().message, "还没返回");
+    clearEstopPending();
+    assert.equal(getCurrentDialog(), null);
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
 });

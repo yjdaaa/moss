@@ -134,6 +134,7 @@ async fn final_and_interim_fast_stop_never_wait_for_slow_identity() {
     let ctx = ToolContext {
         device_id: "synthetic-device".into(),
         session_id: "synthetic-session".into(),
+        requested_at: std::time::Instant::now(),
     };
     let began = Instant::now();
     let (handle, mut rx) = crate::conversation::spawn_turn(

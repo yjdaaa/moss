@@ -165,6 +165,8 @@ impl Tts for FakeTts {
 #[derive(Default)]
 struct FakeTools {
     calls: Mutex<Vec<(String, String)>>,
+    /// 每次调用时上下文带来的“这句话什么时候开始说的”
+    requested_at: Mutex<Vec<Instant>>,
 }
 
 #[derive(Default)]
@@ -243,6 +245,7 @@ impl ToolExecutor for FakeTools {
                 .lock()
                 .unwrap()
                 .push((name.to_owned(), context.device_id.clone()));
+            self.requested_at.lock().unwrap().push(context.requested_at);
             match name {
                 "announce" => ToolOutcome::Speak("已经播报".into()),
                 _ => ToolOutcome::Reply("12:00".into()),

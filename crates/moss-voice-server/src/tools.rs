@@ -359,6 +359,7 @@ mod tests {
         ToolContext {
             device_id: "aa:bb".into(),
             session_id: "s1".into(),
+            requested_at: std::time::Instant::now(),
         }
     }
 

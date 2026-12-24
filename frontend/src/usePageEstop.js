@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { postJson } from "./api/client.js";
-import { announceEstopPressed, onEmergencyStop, onEstopPressed } from "./estopBus.js";
+import { clearEstopPending, showEstopResult } from "./appDialog.js";
+import { announceEstopPressed, beginEstopRun, currentEstopRun, onEmergencyStop, onEstopPressed } from "./estopBus.js";
 import {
   createPageEstopResponder,
   ESTOP_SEND_TIMEOUT_MS,
@@ -11,6 +12,30 @@ import {
 /** 急停写出请求：只走 `/api/safe-action`，带短时限，挂起时也能尽快轮到下一条通道（2026-11-05）。 */
 export function sendEstopRequest(path, body) {
   return postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS });
+}
+
+let unanswered = 0;
+
+/** 跑完一次急停（可能依次试几条通道）；全部跑完就撤掉“还没有返回”的提示。 */
+export async function trackEstop(flow) {
+  unanswered += 1;
+  try {
+    return await flow();
+  } finally {
+    unanswered -= 1;
+    if (unanswered === 0) clearEstopPending();
+  }
+}
+
+/** 再次按下急停时，上一次还没跑完：明说还不能确认已停。 */
+export function warnIfEstopUnanswered() {
+  if (unanswered === 0) return;
+  void showEstopResult("上一次急停请求还没有返回，不能确认机器已停。如设备仍在运动或出光，请立即使用实体急停。", {
+    run: currentEstopRun(),
+    pending: true,
+    title: "急停未确认",
+    tone: "error",
+  });
 }
 
 /** 急停按下时放弃本弹窗里还没发出去的操作；`handler` 只收起界面，不发任何请求。 */
@@ -24,7 +49,7 @@ export function useEstopAbandon(handler) {
  * 页面急停（工作台 / 画板 / 数字孪生共用，2026-11-05）：
  * - `getContext()` 返回 `{ jobId, target }`（`target` 为 `estopTargetArgs` 形状或 null），或这样的数组（如再加上
  *   `withConnectedEstopTarget` 补的实际已连接设备）：按钮并行向每个目标发急停，结果合并后报告一次；
- * - `report(outcome)` 展示 `stopPageTarget` 的结果；
+ * - `report(outcome, run)` 展示 `stopPageTarget` 的结果，`run` 原样交给 `showEstopResult`；
  * - 返回的函数供页面急停按钮直接调用；同时注册顶栏急停事件，按同一机制补发 0x18。
  * 不加确认框：急停路径不得多一步。
  */
@@ -33,8 +58,9 @@ export function usePageEmergencyStop(getContext, report) {
   latest.current = { getContext, report };
 
   const run = useCallback(async (context) => {
-    const outcome = await stopPageTarget(sendEstopRequest, context || {});
-    await latest.current.report?.(outcome);
+    const estopRun = currentEstopRun();
+    const outcome = await trackEstop(() => stopPageTarget(sendEstopRequest, context || {}));
+    await latest.current.report?.(outcome, estopRun);
     return outcome;
   }, []);
 
@@ -46,14 +72,16 @@ export function usePageEmergencyStop(getContext, report) {
   // 按钮 onClick 会传入事件对象，这里忽略参数、每次读取最新的页面目标
   return useCallback(async () => {
     announceEstopPressed();
+    warnIfEstopUnanswered();
+    const estopRun = beginEstopRun();
     const contexts = [latest.current.getContext?.() || {}]
       .flat()
       .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));
     if (contexts.length <= 1) return run(contexts[0] || {});
     const outcome = mergePageEstopOutcomes(
-      await Promise.all(contexts.map((context) => stopPageTarget(sendEstopRequest, context))),
+      await trackEstop(() => Promise.all(contexts.map((context) => stopPageTarget(sendEstopRequest, context)))),
     );
-    await latest.current.report?.(outcome);
+    await latest.current.report?.(outcome, estopRun);
     return outcome;
   }, [run]);
 }

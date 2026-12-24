@@ -7,6 +7,7 @@ mod draw_ai;
 mod draw_ai_cloud;
 mod draw_ai_phase3;
 mod engrave_route;
+mod estop_waits;
 mod golden;
 mod material_routes;
 mod material_test_routes;

@@ -86,7 +86,7 @@ export function showDialog(options = {}) {
   }
 
   return new Promise((resolve) => {
-    queue.push({
+    const dialog = {
       id: ++seq,
       kind,
       tone,
@@ -100,10 +100,43 @@ export function showDialog(options = {}) {
       // "cancel"：打开后焦点落在取消按钮（危险确认用，防止回车误确认）；默认落在确认按钮
       defaultFocus: options.defaultFocus === "cancel" ? "cancel" : "confirm",
       origin: options.origin || null,
+      estop: options.estop || null,
       resolve,
-    });
-    if (queue.length === 1) notify();
+    };
+    if (dialog.estop) {
+      insertEstopResult(dialog);
+    } else {
+      queue.push(dialog);
+    }
+    if (queue[0] === dialog) notify();
   });
+}
+
+/** 急停结果排在所有普通弹窗前面；没停住的排在已发送的前面，“还没返回”的提示排最后。 */
+function insertEstopResult(dialog) {
+  const { run, pending } = dialog.estop;
+  const replaced = queue.filter(({ estop }) =>
+    estop && (estop.pending || (!pending && (estop.run < run || (estop.interim && estop.run === run)))));
+  removeDialogs(replaced);
+  const rank = ({ estop, tone }) => (!estop ? 3 : estop.pending ? 2 : tone === "error" ? 0 : 1);
+  const index = queue.findIndex((item) => rank(item) > rank(dialog));
+  queue.splice(index === -1 ? queue.length : index, 0, dialog);
+}
+
+/**
+ * 急停结果提示：按下急停的广播清不掉它，只有新一轮急停的结果能顶替。
+ * - `run` 取自急停发出时的 `beginEstopRun()` / `currentEstopRun()`；
+ * - `interim`：先给出的提示，同一轮补发的结果到了就顶替它；
+ * - `pending`：请求还没返回。这一轮已经有结果摆着时不再插入，任何结果都能顶替，全部返回后由 `clearEstopPending` 清掉。
+ */
+export function showEstopResult(message, { run, pending = false, interim = false, ...options }) {
+  if (pending && queue.some(({ estop }) => estop && !estop.pending && estop.run === run)) return Promise.resolve();
+  return showAlert(message, { ...options, estop: { run, pending, interim } });
+}
+
+/** 急停请求已全部返回：“还没有返回”的提示不再成立。 */
+export function clearEstopPending() {
+  removeAndNotify((dialog) => dialog.estop?.pending);
 }
 
 /**
@@ -183,10 +216,26 @@ export function resolveDialog(id, value) {
   return true;
 }
 
-/** 清空所有挂起对话框，全部按取消处理（按下急停、测试与热重载用）。 */
+/** 按下急停：等待确认的弹窗全部作废（等同取消），急停结果留着。 */
+export function abandonDialogs() {
+  removeAndNotify((dialog) => !dialog.estop);
+}
+
+function removeAndNotify(predicate) {
+  const head = queue[0];
+  removeDialogs(queue.filter(predicate));
+  if (queue[0] !== head) notify();
+}
+
+/** 清空所有挂起对话框，全部按取消处理（测试与热重载用）。 */
 export function resetDialogs() {
-  while (queue.length) {
-    const dialog = queue.shift();
+  removeDialogs([...queue]);
+  notify();
+}
+
+function removeDialogs(dialogs) {
+  for (const dialog of dialogs) {
+    queue.splice(queue.indexOf(dialog), 1);
     dialog.resolve(
       dialog.kind === "confirm"
         ? false
@@ -197,7 +246,6 @@ export function resetDialogs() {
             : true,
     );
   }
-  notify();
 }
 
 function defaultTitle(kind, tone) {

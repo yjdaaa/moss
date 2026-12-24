@@ -305,6 +305,11 @@ impl crate::ApiService {
         };
         // 记录已删除、刀路不可用等都会让摘要算不出来，按“不一致”处理
         let current = self.current_approval_digest(&stored).unwrap_or_default();
+        // 重算摘要可能等过刀路落盘：期间按过急停就不批准，审批仍留在待处理里，重新核对后可再批
+        if let Some((status, mut body)) = self.approval_estop_rejection(&stored) {
+            body["detail"]["approval"] = approval_view(&stored);
+            return crate::http_json(status, body);
+        }
         let approved = match service.approve(approval_id, submitted, &current) {
             Ok(record) => record,
             Err(error) => {
@@ -360,6 +365,21 @@ impl crate::ApiService {
                 ),
             )
         }
+    }
+
+    /// 点批准之后审批的目标设备被急停过时，返回拒绝响应。与激光无关的审批（家居、本机 Agent、外部工具）不受影响。
+    fn approval_estop_rejection(&self, record: &ApprovalRecord) -> Option<(u16, Value)> {
+        let connection = record.connection.as_ref().filter(|connection| {
+            matches!(
+                connection,
+                ApprovalConnection::Serial { .. } | ApprovalConnection::Network { .. }
+            )
+        })?;
+        let spec = self
+            .connection_spec_from_request(&object_with_connection(&Map::new(), connection))
+            .ok()?;
+        self.estopped_since_request(&spec.canonical_target_key())
+            .then(|| crate::jobs::EstoppedSinceRequest.into_error())
     }
 
     /// 按当前记录、审批保存的执行参数与连接重算摘要（批准时，技术书 §5.4）。

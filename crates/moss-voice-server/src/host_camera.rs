@@ -432,6 +432,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "dev-1".into(),
             session_id: "sess-1".into(),
+            requested_at: std::time::Instant::now(),
         };
         let direct = rt.block_on(tools.call(&ctx, CAMERA_LOOK_TOOL_NAME, r#"{"source":"usb"}"#));
         assert_eq!(

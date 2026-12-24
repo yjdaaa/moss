@@ -272,6 +272,7 @@ async fn n59_persona_tool_switches_lists_and_never_lets_others_impersonate_it() 
     let ctx = ToolContext {
         device_id: "fake-device".into(),
         session_id: "mock-session".into(),
+        requested_at: std::time::Instant::now(),
     };
     assert!(
         matches!(tools.call(&ctx, "get_time", "{}").await, ToolOutcome::Reply(r) if r == "original:get_time")
@@ -470,6 +471,7 @@ async fn revoked_voice_session_cannot_switch_persona() {
     let ctx = ToolContext {
         device_id: "dev-1".into(),
         session_id: "sess-1".into(),
+        requested_at: std::time::Instant::now(),
     };
     let res = tools
         .call(

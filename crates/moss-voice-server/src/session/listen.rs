@@ -70,6 +70,7 @@ impl<'a> Session<'a> {
             speaking: false,
             speech_began_at: manual.then(Instant::now),
             speech_began_at_ms: manual.then(crate::unix_now_ms),
+            requested_from: None,
             speech_end_at_ms: None,
             peak_uplink_level: 0,
             voiced_samples: 0,
@@ -670,17 +671,19 @@ impl<'a> Session<'a> {
             self.digital_feed = None;
             self.next_turn_is_digital = true;
         }
-        let (stream, began_ms, vad_end_ms, peak_lvl, latched_bench) =
+        let (stream, began_at, began_ms, vad_end_ms, peak_lvl, latched_bench) =
             match std::mem::replace(&mut self.phase, Phase::Idle) {
                 Phase::Listening(mut listening) => (
                     listening.stream.take().map(|(stream, _)| stream),
+                    listening.requested_from.or(listening.speech_began_at),
                     listening.speech_began_at_ms,
                     listening.speech_end_at_ms,
                     (listening.peak_uplink_level > 0).then_some(listening.peak_uplink_level),
                     listening.bench_window,
                 ),
-                _ => (None, None, None, None, false),
+                _ => (None, None, None, None, None, false),
             };
+        self.pending_requested_at = began_at;
         self.pending_speech_began_at_ms = began_ms;
         self.pending_speech_end_at_ms = Some(vad_end_ms.unwrap_or_else(crate::unix_now_ms));
         self.pending_peak_uplink_level = peak_lvl;

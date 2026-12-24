@@ -248,6 +248,8 @@ const DEADLINE = Symbol("estop-page-deadline");
  * 2026-12-11：`options.connectedTarget`（实际已连接设备，见 `connectedEstopTarget`）在通知页面的同一时刻复核——
  * 页面认领的目标与后端停下的 running 任务都没覆盖它时，顶栏直接向它补发 0x18，结果放在 `connectedFallback`。
  * 页面表单选中的通道可能不是实际连接的通道，页面接手不能代表已连接设备收到了急停。
+ *
+ * 2026-12-24：谁都没停到时另发一次不带目标的急停，`untargeted` 是它的结果（Promise，未等待；没发则为 null）。
  */
 export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPage, options = {}) {
   const pageDeadlineMs = Number(options.pageDeadlineMs ?? ESTOP_PAGE_DEADLINE_MS);
@@ -295,11 +297,29 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   }
   const outcome = await known;
   notify(outcome.kind === "sent" ? outcome.job : null);
+  // 界面不知道该停哪台：仍告诉后端按过急停，正在等刀路落盘、还没发到机器的请求才会作废；
+  // 后端认得出设备（唯一任务或已配置的目标）时会照常写 0x18。不等它返回，调用方先把“请用实体急停”显示出来
+  const untargeted = ["sent", "failed"].includes(outcome.kind) || pageHandled || connectedFallback
+    ? null
+    : sendUntargetedEstop(sendStop);
   return {
     ...outcome,
     pageHandled,
     pageNotifiedEarly,
     connectedFallback: connectedFallback ? await connectedFallback : null,
+    untargeted,
   };
+}
+
+async function sendUntargetedEstop(sendStop) {
+  try {
+    const response = await sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true });
+    return {
+      kind: response?.ok && response?.data?.success ? "sent" : "failed",
+      message: typeof response?.data?.result === "string" ? response.data.result : "",
+    };
+  } catch (error) {
+    return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+  }
 }
 

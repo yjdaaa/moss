@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
-import { enterKeyOutcome, resetDialogs, resolveDialog, subscribe, trapTabTarget } from "../appDialog.js";
+import { abandonDialogs, enterKeyOutcome, resolveDialog, subscribe, trapTabTarget } from "../appDialog.js";
 import { useEstopAbandon } from "../usePageEstop.js";
 import { OriginBadge } from "./OriginBadge.jsx";
 
@@ -65,8 +65,8 @@ export function AppDialogHost() {
   const dialogRef = useRef(null);
 
   useEffect(() => subscribe(setDialog), []);
-  // 按下急停即放弃全部排队中的对话框（等同 Esc），急停结果提示才不会排在它们后面看不见
-  useEstopAbandon(resetDialogs);
+  // 按下急停即放弃排队中等待确认的对话框（等同 Esc）；上一次的急停结果留着，直到新结果顶替
+  useEstopAbandon(abandonDialogs);
 
   useEffect(() => {
     if (!dialog) return undefined;

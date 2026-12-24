@@ -826,8 +826,42 @@ impl UncertainJob {
 pub type UncertainJobs = std::sync::Arc<JobRegistry<UncertainJob>>;
 pub(crate) type TargetOpenLocks =
     std::sync::Arc<std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>>;
-pub(crate) type TargetEstopEpochs =
-    std::sync::Arc<std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>>>;
+pub(crate) type TargetEstopEpochs = std::sync::Arc<std::sync::Mutex<EstopEpochTable>>;
+
+#[derive(Clone, Copy, Default)]
+struct EstopMark {
+    count: u64,
+    last_at: Option<std::time::Instant>,
+}
+
+impl EstopMark {
+    fn bump(&mut self) {
+        self.count += 1;
+        self.last_at = Some(std::time::Instant::now());
+    }
+}
+
+/// 每台设备被急停的次数与最近一次的时刻。没说明目标的急停（语音“停”、退出停机、界面不知道目标设备）
+/// 单独记一份，对所有设备都算数：宁可多拦一次还没启动的请求，也不漏拦。
+#[derive(Default)]
+pub(crate) struct EstopEpochTable {
+    targets: HashMap<String, EstopMark>,
+    untargeted: EstopMark,
+}
+
+impl EstopEpochTable {
+    fn mark(&self, target: &str) -> EstopMark {
+        let own = self
+            .targets
+            .get(&laser_device::canonicalize_target_key(target))
+            .copied()
+            .unwrap_or_default();
+        EstopMark {
+            count: own.count + self.untargeted.count,
+            last_at: own.last_at.max(self.untargeted.last_at),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct ShortIoEntry {
@@ -1041,25 +1075,59 @@ pub(crate) fn cancel_launching_workflows_for_target(
     }
 }
 
-pub(crate) fn target_estop_epoch_counter(
-    epochs: &TargetEstopEpochs,
-    target: &str,
-) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-    let key = laser_device::canonicalize_target_key(target);
-    let mut map = epochs
+fn lock_estop_epochs(epochs: &TargetEstopEpochs) -> std::sync::MutexGuard<'_, EstopEpochTable> {
+    epochs
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    map.entry(key)
-        .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)))
-        .clone()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub(crate) fn current_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) -> u64 {
-    target_estop_epoch_counter(epochs, target).load(std::sync::atomic::Ordering::Acquire)
+    lock_estop_epochs(epochs).mark(target).count
 }
 
-pub(crate) fn bump_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) -> u64 {
-    target_estop_epoch_counter(epochs, target).fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+pub(crate) fn bump_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) {
+    lock_estop_epochs(epochs)
+        .targets
+        .entry(laser_device::canonicalize_target_key(target))
+        .or_default()
+        .bump();
+}
+
+/// 没有说明目标设备的急停：所有设备还没启动的请求都作废。
+pub(crate) fn bump_untargeted_estop_epoch(epochs: &TargetEstopEpochs) {
+    lock_estop_epochs(epochs).untargeted.bump();
+}
+
+/// 请求收到之后目标设备被急停过：等待期间按的急停不能被漏掉。
+pub(crate) struct EstoppedSinceRequest;
+
+pub(crate) const ESTOP_PRESSED_CODE: &str = "estop_pressed";
+pub(crate) const ESTOP_PRESSED_MSG: &str = "已按急停，本次未发送，请重新确认";
+
+impl EstoppedSinceRequest {
+    pub(crate) fn into_error(self) -> (u16, serde_json::Value) {
+        (
+            409,
+            failure(
+                ESTOP_PRESSED_MSG,
+                Some(serde_json::json!({"error_code": ESTOP_PRESSED_CODE})),
+            ),
+        )
+    }
+}
+
+/// 启动运动或出光前取急停计数，供后续每一步复核；请求收到之后已按过急停时直接拒绝。
+/// 收到时刻由请求入口在任何等待之前登记（`laser_contracts::request_scope`），所以不要求入口就知道目标设备。
+pub(crate) fn launch_estop_epoch(
+    epochs: &TargetEstopEpochs,
+    target: &str,
+    received_at: Option<std::time::Instant>,
+) -> Result<u64, EstoppedSinceRequest> {
+    let mark = lock_estop_epochs(epochs).mark(target);
+    match (mark.last_at, received_at) {
+        (Some(estopped), Some(received)) if estopped >= received => Err(EstoppedSinceRequest),
+        _ => Ok(mark.count),
+    }
 }
 
 pub(crate) fn cancel_and_estop_active_for_target(
@@ -1200,37 +1268,7 @@ impl ApiService {
             for token in launching.active.values() {
                 token.cancel();
             }
-            let mut known_targets: std::collections::HashSet<String> = launching
-                .active_targets
-                .values()
-                .chain(jobs_guard.values().map(|j| &j.target))
-                .chain(uncertain_guard.values().map(|u| &u.target))
-                .map(|t| laser_device::canonicalize_target_key(t))
-                .collect();
-            if let Ok(short_io) = self.short_io_targets.lock() {
-                known_targets.extend(
-                    short_io
-                        .keys()
-                        .map(|t| laser_device::canonicalize_target_key(t)),
-                );
-            }
-            if let Ok(open_locks) = self.target_open_locks.lock() {
-                known_targets.extend(
-                    open_locks
-                        .keys()
-                        .map(|t| laser_device::canonicalize_target_key(t)),
-                );
-            }
-            if let Ok(epochs) = self.target_estop_epochs.lock() {
-                known_targets.extend(
-                    epochs
-                        .keys()
-                        .map(|t| laser_device::canonicalize_target_key(t)),
-                );
-            }
-            for target in known_targets {
-                bump_target_estop_epoch(&self.target_estop_epochs, &target);
-            }
+            bump_untargeted_estop_epoch(&self.target_estop_epochs);
             (
                 jobs_guard.values().cloned().collect::<Vec<_>>(),
                 uncertain_guard.values().cloned().collect::<Vec<_>>(),

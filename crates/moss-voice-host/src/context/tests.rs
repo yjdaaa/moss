@@ -217,6 +217,7 @@ fn nv19_revoked_device_and_switched_project_make_old_scopes_stale() {
             &ToolContext {
                 device_id: device.into(),
                 session_id: "s".into(),
+                requested_at: std::time::Instant::now(),
             },
             None,
         )
@@ -289,6 +290,7 @@ fn nv19_knowledge_experience_and_resume_through_the_host() {
             &ToolContext {
                 device_id: DEVICE.into(),
                 session_id: "s".into(),
+                requested_at: std::time::Instant::now(),
             },
             None,
         )
@@ -442,6 +444,7 @@ fn nv19_calibrated_speakers_connect_to_voice_access_and_private_owner() {
     let ctx = ToolContext {
         device_id: DEVICE.into(),
         session_id: "s-1".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (uncalibrated, _) = VoiceAccess(host.trust.clone())
         .access(&ctx, Some(&alice))
@@ -551,6 +554,7 @@ fn nv19_personal_mode_isolates_device_preferences_while_keeping_hardware_facts()
     let ctx = ToolContext {
         device_id: DEVICE.into(),
         session_id: "s-personal".into(),
+        requested_at: std::time::Instant::now(),
     };
     let alice = PersonScope::candidate("spk_alice", 2, 1).unwrap();
     let bob = PersonScope::candidate("spk_bob", 1, 1).unwrap();

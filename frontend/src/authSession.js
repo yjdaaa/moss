@@ -1,3 +1,4 @@
+import { estopPressCount } from "./estopBus.js";
 import { probeRemoteOrigin, readRemoteOrigin } from "./remoteHost.js";
 
 export const AUTH_TOKEN_KEY = "laserLab.authToken";
@@ -206,15 +207,37 @@ async function isDesktopSessionRejected(response) {
   }
 }
 
+const SAFE_RETRY_ACTIONS = {
+  // 停机、停下来和只读查询
+  "/api/safe-action": new Set(["emergency_stop", "soft_reset", "laser_off", "pause", "stop_framing", "status"]),
+  "/api/workflow": new Set(["cancel", "status", "recent"]),
+};
+
+/** 按过急停后仍可重试：只读方法，以及明确只会停机或查询的动作。认不出的写请求一律当作会让机器动。 */
+function canRetryAfterEstop(input, init) {
+  const method = String(init.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD") return true;
+  const actions = SAFE_RETRY_ACTIONS[String(input).split("?")[0]];
+  if (!actions || typeof init.body !== "string") return false;
+  try {
+    return actions.has(JSON.parse(init.body)?.action);
+  } catch (_error) {
+    return false;
+  }
+}
+
 /**
  * 带桌面会话的请求：后端以 403 `desktop_session_invalid` 拒绝时（例如后端重启换了会话），
  * 重新取一次会话并只重试一次；仍失败就把响应交给调用方，不循环。
+ * 等待期间按过急停时，可能让机器动的请求不再补发，把原来的 403 交给调用方；急停自身照常重试。
  */
 export async function fetchWithDesktopSession(fetchImpl, input, init = {}, storage = tokenStorage()) {
+  const pressCount = estopPressCount();
   const response = await fetchWithAuth(fetchImpl, input, init, storage);
   if (!desktopSession || !(await isDesktopSessionRejected(response))) {
     return response;
   }
   await refreshDesktopSession();
+  if (estopPressCount() !== pressCount && !canRetryAfterEstop(input, init)) return response;
   return fetchWithAuth(fetchImpl, input, init, storage);
 }

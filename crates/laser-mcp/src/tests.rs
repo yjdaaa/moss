@@ -2005,3 +2005,86 @@ fn r77_capabilities_latest_upload_image_and_status_remaining_time_in_mcp() {
     assert_eq!(calls[2].2["image_mode"], "jarvis");
     assert_eq!(calls[2].2["line_interval_scale"], 0.8);
 }
+
+/// 上一条工具调用还没处理完时到达的消息，按连续处理的起点算收到时刻：排队期间按的急停拦得住它。
+#[test]
+fn queued_messages_count_from_when_the_bridge_became_busy() {
+    let _telemetry_lock = ENDPOINT_TELEMETRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    use std::time::Instant;
+
+    #[derive(Default)]
+    struct SlowBackend(std::sync::Mutex<Vec<(Instant, Instant)>>);
+    impl HostBackend for SlowBackend {
+        fn request(
+            &self,
+            _method: &str,
+            _route: &str,
+            _body: &serde_json::Value,
+        ) -> Result<(u16, serde_json::Value), String> {
+            let received = laser_contracts::request_scope::received_at().expect("已登记收到时刻");
+            self.0.lock().unwrap().push((received, Instant::now()));
+            std::thread::sleep(Duration::from_millis(300));
+            Ok((200, serde_json::json!({"success": true, "result": "ok"})))
+        }
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let call = |id: u32| {
+            tungstenite::Message::Text(
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {"name": "laser_safe_action_tool", "arguments": {"action": "status"}}
+                })
+                .to_string()
+                .into(),
+            )
+        };
+        socket.send(call(1)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        socket.send(call(2)).unwrap();
+        for _ in 0..2 {
+            while !socket.read().unwrap().is_text() {}
+        }
+        // 队列已空，隔一会儿再来的是新请求
+        std::thread::sleep(Duration::from_millis(100));
+        socket.send(call(3)).unwrap();
+        while !socket.read().unwrap().is_text() {}
+        socket
+    });
+    let backend = Arc::new(SlowBackend::default());
+    let shared: crate::SharedBackend = backend.clone();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_for_bridge = shutdown.clone();
+    let bridge = std::thread::spawn(move || {
+        run_bridge_timed(
+            "test-queued",
+            &format!("ws://127.0.0.1:{port}/"),
+            Some(shared),
+            false,
+            &shutdown_for_bridge,
+            &BridgeStats::default(),
+            BridgeTiming {
+                poll: Duration::from_millis(50),
+                ..BridgeTiming::default()
+            },
+        )
+    });
+    let socket = server.join().unwrap();
+    shutdown.store(true, Ordering::SeqCst);
+    drop(socket);
+    bridge.join().unwrap();
+    let seen = backend.0.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[1].0, seen[0].0, "排队的消息沿用忙碌起点");
+    assert!(
+        seen[2].1.duration_since(seen[2].0) < Duration::from_millis(100),
+        "空闲后到达的消息按到达时刻算"
+    );
+    assert!(seen[2].0 > seen[1].1);
+}

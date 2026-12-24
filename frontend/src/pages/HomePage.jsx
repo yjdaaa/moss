@@ -44,7 +44,7 @@ import {
 import { framingRequest, framingShapeText } from "../aiPreviewState.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady, machineParamSignature } from "../drawConnection.js";
 import { exportFile } from "../saveFile.js";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
 import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { estopPressCount } from "../estopBus.js";
@@ -1568,14 +1568,14 @@ export function HomePage({
       visibleEstopContext(currentWorkflow?.workflow_id, estopTarget(), sendProgress?.target),
       connectionStatusRef.current,
     ),
-    (outcome) => {
+    (outcome, run) => {
       const sent = outcome.kind === "sent";
       const message = sent
         ? `${outcome.message || "急停 0x18 已发送"}。停止请求已发送，但尚未确认设备已停止。请到设备旁确认，软件复位不能代替实体急停。`
         : `${outcome.message || "停止请求发送失败"}。请立即使用实体急停。`;
       setPollSafetyNotice(message);
       addLog("ESTOP", message, sent ? "warn" : "error");
-      showAlert(message, { title:sent ? "停止请求已发送" : "停止未确认", tone:sent ? "warning" : "error" });
+      void showEstopResult(message, { run, title:sent ? "停止请求已发送" : "停止未确认", tone:sent ? "warning" : "error" });
     },
   );
 

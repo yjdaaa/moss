@@ -372,13 +372,7 @@ impl<'a> Session<'a> {
         }
         let rate = u64::from(self.uplink_rate.max(1));
         let head_ms = head.len() as u64 * 1000 / rate;
-        let window = (self.uplink_rate as usize / 50).max(1);
-        let start_rms = self.shared.config.vad.start_rms;
-        let quiet = head
-            .chunks(window)
-            .take_while(|w| frame_rms(w) < start_rms)
-            .map(<[i16]>::len)
-            .sum::<usize>();
+        let quiet = leading_quiet_samples(head, self.uplink_rate, self.shared.config.vad.start_rms);
         let voiced_ms = head.len().saturating_sub(quiet) as u64 * 1000 / rate;
         let since_turn_ms = turn.started.elapsed().as_millis() as u64;
         let (text_wait_ms, total_wait_ms) = turn.endpoint_wait.unzip();
@@ -409,6 +403,16 @@ impl<'a> Session<'a> {
         may_follow_up: bool,
         probe_bench: bool,
     ) -> Result<(), String> {
+        // 保留的开头带最多 1 秒预录：安静的那段不是这句话，否则急停之后才说的话会被算成急停之前
+        let quiet =
+            leading_quiet_samples(&head, self.uplink_rate, self.shared.config.vad.start_rms);
+        let voiced = if quiet < head.len() {
+            head.len() - quiet
+        } else {
+            head.len()
+        };
+        let voice_began = Instant::now()
+            - Duration::from_millis(voiced as u64 * 1000 / u64::from(self.uplink_rate.max(1)));
         let elapsed = self
             .listen
             .playback_started
@@ -427,16 +431,17 @@ impl<'a> Session<'a> {
         if may_follow_up && !abandoned {
             return Ok(());
         }
-        let (earlier, earlier_bench) = if abandoned {
+        let (earlier, earlier_bench, merged_from) = if abandoned {
             if let Some(turn) = self.turn.as_mut() {
                 turn.user = None;
             }
             (
                 self.listen.last_utterance.take(),
                 std::mem::take(&mut self.listen.last_utterance_bench_window),
+                self.listen.last_utterance_began.take(),
             )
         } else {
-            (None, false)
+            (None, false, None)
         };
         let follow_up = earlier.is_some();
         // 在 pause / interrupt().await 之前先锁存测试时间窗，防止等待打断期间关窗导致已采集音频脱锁
@@ -518,6 +523,8 @@ impl<'a> Session<'a> {
             recording.speaking = true;
             recording.bench_window |= latched_bench;
             recording.speech_began_at = Some(self.recording_started);
+            recording.requested_from =
+                Some(merged_from.map_or(voice_began, |at| at.min(voice_began)));
             recording.speech_began_at_ms = Some(crate::unix_now_ms().saturating_sub(head_ms));
             recording.peak_uplink_level = head_level;
             recording.voiced_samples = head.len();

@@ -3,12 +3,12 @@ import { createPortal } from "react-dom";
 import { Sparkles, X } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../authSession.js";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
-import { onEmergencyStop } from "../estopBus.js";
+import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
-import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
+import { sendEstopRequest, trackEstop, useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
 import {
@@ -560,14 +560,15 @@ export function AiPreviewCenter({
     const current = jobRef.current;
     if (!current?.id) return;
     const id = current.id;
-    const { kind, message: text } = await stopPageTarget(sendEstopRequest, {
+    const run = currentEstopRun();
+    const { kind, message: text } = await trackEstop(() => stopPageTarget(sendEstopRequest, {
       jobId: id, target: estopTargetFromDescription(current.target),
-    });
+    }));
     if (kind === "sent") {
       setJob((current) => markStopRequested(current, id));
-      void showAlert(`${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`, { title: "已发送急停 0x18", tone: "warning" });
+      void showEstopResult(`${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`, { run, title: "已发送急停 0x18", tone: "warning" });
     } else {
-      void showAlert(`${text || "急停发送失败"}。如设备仍在运动或出光，请立即按控制器上的硬件急停。`, { title: "急停未确认", tone: "error" });
+      void showEstopResult(`${text || "急停发送失败"}。如设备仍在运动或出光，请立即按控制器上的硬件急停。`, { run, title: "急停未确认", tone: "error" });
     }
   }, []);
 

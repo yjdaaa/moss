@@ -432,6 +432,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "a".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         for (name, args) in [
             ("get_lunar", json!({"date":42})),
@@ -522,6 +523,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "a".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         assert_eq!(
             info.call_info(&ctx, "get_news", &json!({"source":"allowed"}))["ok"],
@@ -588,6 +590,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "a".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         let response = info.call_info(&ctx, "search_rag", &json!({"question":"query"}));
         server.join().unwrap();
@@ -679,6 +682,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "a".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -710,6 +714,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "a".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         let ToolOutcome::Reply(body) = runtime.block_on(info.call(&ctx, "get_lunar", "{}")) else {
             panic!()
@@ -758,6 +763,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "a".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         // 1. 默认（未开启 lunar_timezone_custom）：始终读取本机系统当前日期，忽略残留的 lunar_utc_offset_minutes
         let sys_info = InfoTools::new(Arc::new(TzHost {

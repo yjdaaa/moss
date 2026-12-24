@@ -2,13 +2,13 @@ import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useCallbac
 import { createRoot } from "react-dom/client";
 import { Navbar } from "./components/Navbar.jsx";
 import { SideNav } from "./components/SideNav.jsx";
-import { announceEstopPressed, requestEmergencyStop } from "./estopBus.js";
+import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "./estopBus.js";
 import {
   ESTOP_LOOKUP_TIMEOUT_MS,
-  ESTOP_SEND_TIMEOUT_MS,
   resolveConnectedFallbackEstopTarget,
   triggerTopbarEmergencyStop,
 } from "./globalEstop.js";
+import { sendEstopRequest, trackEstop, warnIfEstopUnanswered } from "./usePageEstop.js";
 import { createPollRunner } from "./pollGuard.js";
 import { normalizeLiveMachineStatus } from "./state/hardwareStatus.js";
 import { installCardSpotlight } from "./spotlight.js";
@@ -48,7 +48,7 @@ import { DialogEstop } from "./components/DialogEstop.jsx";
 import { closeTopLayer } from "./backNavigation.js";
 import { installPhoneLayout, usePhoneLayout } from "./phoneLayout.js";
 import { ObsidianSelectHost } from "./components/ObsidianSelectHost.jsx";
-import { showAlert, showConfirm } from "./appDialog.js";
+import { showAlert, showConfirm, showEstopResult } from "./appDialog.js";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "./api/client.js";
 import { backendStartupErrorText, hasDesktopSession, initializeBackendOrigin, isReadOnlyReferenceClient, isRemoteMode, refreshDesktopSession } from "./authSession.js";
 import { ApprovalCenter } from "./components/ApprovalCenter.jsx";
@@ -785,13 +785,15 @@ function App() {
   const handleGlobalEmergencyStop = useCallback(async () => {
     // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
     announceEstopPressed();
+    warnIfEstopUnanswered();
     if (estopBusy.current) return;
     estopBusy.current = true;
+    const run = beginEstopRun();
     let outcome;
     try {
-      outcome = await triggerTopbarEmergencyStop(
+      outcome = await trackEstop(() => triggerTopbarEmergencyStop(
         (path) => getJson(path, { timeoutMs: ESTOP_LOOKUP_TIMEOUT_MS }),
-        (path, body) => postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS }),
+        sendEstopRequest,
         (opts) => requestEmergencyStop(opts),
         {
           connectedTarget: resolveConnectedFallbackEstopTarget(
@@ -799,24 +801,42 @@ function App() {
             readUnifiedConnection(),
           ),
         },
-      );
+      ));
     } finally {
       // 请求结束即释放，提示框打开期间再次按急停也能立即重发
       estopBusy.current = false;
+    }
+    if (outcome.untargeted) {
+      // 一台都没停到：先提示用实体急停，补发的结果回来再顶替
+      const several = outcome.kind === "ambiguous";
+      const notice = several
+        ? `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`
+        : outcome.kind === "none"
+          ? "没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。"
+          : "无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。";
+      const title = several ? "多个停止目标" : "停止状态未知";
+      void showEstopResult(notice, { run, interim: true, title, tone: "warning" });
+      const late = await trackEstop(() => outcome.untargeted);
+      if (late.kind === "sent") {
+        await showEstopResult(`${late.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。${several ? notice : ""}`, { run, title: "已发送急停", tone: "warning" });
+      } else {
+        await showEstopResult(`${notice}\n补发急停没有成功：${late.message || "后端没有说明原因"}`, { run, title, tone: "error" });
+      }
+      return;
     }
     const fallback = outcome.connectedFallback;
     const fallbackSent = fallback?.kind === "sent";
     const fallbackMessage = fallback?.message || (fallbackSent ? "急停 0x18 已写出" : "急停发送失败");
     if (fallback && !fallbackSent) {
-      await showAlert(`当前已连接设备：${fallbackMessage}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
+      await showEstopResult(`当前已连接设备：${fallbackMessage}。请立即使用实体急停，并检查设备连接。`, { run, title: "急停未确认", tone: "error" });
     }
     if (outcome.kind === "ambiguous") {
       // 本页即便已按自己的设备目标补发，其他任务仍未停止，必须提示
-      await showAlert(
+      await showEstopResult(
         outcome.pageHandled || fallbackSent
           ? `已按当前页面 / 已连接设备补发急停 0x18；另检测到 ${outcome.jobs.length} 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。`
           : `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`,
-        { title: "多个停止目标", tone: "warning" },
+        { run, title: "多个停止目标", tone: "warning" },
       );
       return;
     }
@@ -826,24 +846,12 @@ function App() {
     }
     const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackMessage}` : "";
     if (outcome.kind === "sent") {
-      await showAlert(`${outcome.message || "急停 0x18 已写出"}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
+      await showEstopResult(`${outcome.message || "急停 0x18 已写出"}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { run, title: "已发送急停", tone: "warning" });
     } else if (outcome.kind === "failed") {
-      await showAlert(`${outcome.message || "急停发送失败"}${alsoConnected}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
+      await showEstopResult(`${outcome.message || "急停发送失败"}${alsoConnected}。请立即使用实体急停，并检查设备连接。`, { run, title: "急停未确认", tone: "error" });
     } else if (fallbackSent) {
       const prefix = outcome.kind === "none" ? "" : "无法查询后端当前任务，已按当前已连接设备补发：";
-      await showAlert(`${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
-    } else if (fallback) {
-      // 补发失败已提示
-    } else if (outcome.kind === "none") {
-      await showAlert("没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。", {
-        title: "停止状态未知",
-        tone: "warning",
-      });
-    } else {
-      await showAlert("无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。", {
-        title: "停止状态未知",
-        tone: "warning",
-      });
+      await showEstopResult(`${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { run, title: "已发送急停", tone: "warning" });
     }
   }, []);
 

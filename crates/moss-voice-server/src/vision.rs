@@ -4068,6 +4068,7 @@ mod http_tests {
         let ctx = crate::conversation::ToolContext {
             device_id: DEVICE.into(),
             session_id: "sess-host-1".into(),
+            requested_at: std::time::Instant::now(),
         };
         let latch = crate::conversation::CameraTurnLatch::new();
         let sticky = crate::conversation::SessionCameraSticky::new();
@@ -4236,6 +4237,7 @@ mod http_tests {
         let ctx_ok = crate::conversation::ToolContext {
             device_id: "dev-allowed".into(),
             session_id: "s1".into(),
+            requested_at: std::time::Instant::now(),
         };
         let latch = crate::conversation::CameraTurnLatch::new();
         let sticky = crate::conversation::SessionCameraSticky::new();
@@ -4264,6 +4266,7 @@ mod http_tests {
         let ctx_denied = crate::conversation::ToolContext {
             device_id: "dev-stranger".into(),
             session_id: "s2".into(),
+            requested_at: std::time::Instant::now(),
         };
         let out = runtime.block_on(host_look.execute_camera_look(
             &ctx_denied,
@@ -4372,6 +4375,7 @@ mod http_tests {
                 let ctx = crate::conversation::ToolContext {
                     device_id: DEVICE.into(),
                     session_id: "s-cancel".into(),
+                    requested_at: std::time::Instant::now(),
                 };
                 let latch = crate::conversation::CameraTurnLatch::new();
                 let sticky = crate::conversation::SessionCameraSticky::new();
@@ -4635,6 +4639,7 @@ mod http_tests {
         let ctx = crate::conversation::ToolContext {
             device_id: DEVICE.into(),
             session_id: "sess-host-usage".into(),
+            requested_at: std::time::Instant::now(),
         };
         let frame = crate::host_camera::HostCameraFrame {
             kind: crate::host_camera::HostCameraKind::Usb,
@@ -5050,6 +5055,7 @@ mod http_tests {
         let ctx_on = crate::conversation::ToolContext {
             device_id: DEVICE.into(),
             session_id: "sess-thumb-host-on".into(),
+            requested_at: std::time::Instant::now(),
         };
         let frame_on = crate::host_camera::HostCameraFrame {
             kind: crate::host_camera::HostCameraKind::Usb,
@@ -5103,6 +5109,7 @@ mod http_tests {
         let ctx_off = crate::conversation::ToolContext {
             device_id: DEVICE.into(),
             session_id: "sess-thumb-host-off".into(),
+            requested_at: std::time::Instant::now(),
         };
         let frame_off = crate::host_camera::HostCameraFrame {
             kind: crate::host_camera::HostCameraKind::Usb,

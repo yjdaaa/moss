@@ -296,6 +296,7 @@ impl<'a> Session<'a> {
                 last_loud: None,
                 last_utterance: None,
                 last_utterance_bench_window: false,
+                last_utterance_began: None,
                 follow_up_merges: 0,
                 follow_up_cap_logged: false,
                 last_silenced_utterance: None,
@@ -339,6 +340,7 @@ impl<'a> Session<'a> {
             pending_fast_stop_pcm: None,
             recent_uplink_levels: VecDeque::new(),
             pending_speech_began_at_ms: None,
+            pending_requested_at: None,
             pending_speech_end_at_ms: None,
             pending_peak_uplink_level: None,
             digital_feed: None,
@@ -491,6 +493,7 @@ impl<'a> Session<'a> {
             self.listen.hold_check = None;
             self.pending_fast_stop_pcm = None;
             self.pending_speech_began_at_ms = None;
+            self.pending_requested_at = None;
             self.pending_speech_end_at_ms = None;
             self.pending_peak_uplink_level = None;
             self.pending_bench_window = false;
@@ -757,6 +760,7 @@ impl<'a> Session<'a> {
         let end_ctx = ToolContext {
             device_id: self.device_id.to_owned(),
             session_id: self.session_id.to_owned(),
+            requested_at: std::time::Instant::now(),
         };
         if let Some(personal) = &conversation.personal_context {
             let person_histories = personal.session_closed(

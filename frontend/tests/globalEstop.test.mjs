@@ -474,10 +474,15 @@ test("双设备切页急停：隐藏画板有在途任务时补发，空闲时�
     await flushAsync();
     assert.equal(voiceNoJob.kind, "none");
     assert.equal(voiceNoJob.pageHandled, false);
-    assert.equal(calls.length, 0, "隐藏画板不得在无目标页面下拦截并触发设备 A 急停");
+    assert.deepEqual(
+      calls,
+      [{ path: "/api/safe-action", data: { action: "emergency_stop", confirmed: true } }],
+      "隐藏画板不得在无目标页面下拦截并触发设备 A 急停；只告诉后端按过急停，不带任何设备地址",
+    );
 
     // 5. 切回画板（drawActive=true）：画板恢复响应顶栏急停
     drawActive = true;
+    calls.length = 0;
     const backToDraw = await triggerTopbarEmergencyStop(getTargets, sendStop, notifyPage);
     await flushAsync();
     assert.equal(backToDraw.pageHandled, true);

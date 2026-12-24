@@ -99,6 +99,7 @@ fn context() -> ToolContext {
     ToolContext {
         device_id: "synthetic-device".into(),
         session_id: "synthetic-session".into(),
+        requested_at: std::time::Instant::now(),
     }
 }
 struct SummaryLlm {

@@ -117,6 +117,11 @@ impl MaterializationSlot {
             .unwrap_or_else(|| "该预览已取消或被新预览取代，请重新生成预览".to_owned())
     }
 
+    #[cfg(test)]
+    pub(crate) fn finish_ready_for_test(&self) {
+        self.finish(SlotState::Ready, 1);
+    }
+
     fn finish(&self, next: SlotState, seq: u64) {
         let mut guard = self
             .state

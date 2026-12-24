@@ -293,6 +293,8 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         meta: DispatchMeta<'_>,
     ) -> RawHttpResponse {
+        // 先于一切等待登记收到时刻；HTTP 与语音入口已登记更早的时刻时沿用那个
+        let _request_scope = laser_contracts::request_scope::enter(std::time::Instant::now());
         let _bench_scope = crate::process_trace::enter_bench_trace_scope(meta.bench_source);
         let route = path.split('?').next().unwrap_or(path);
         let began = std::time::Instant::now();

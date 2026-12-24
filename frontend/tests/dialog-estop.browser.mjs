@@ -16,6 +16,7 @@ const APPROVAL = () => ({
 });
 const isMotion = ({ path: p, body }) =>
   p === "/api/device/framing"
+  || p === "/api/device/pointer-fire"
   || /\/approve$/.test(p)
   || p === "/api/material-lab/send"
   || (p === "/api/workflow" && ["confirm_send", "resume"].includes(body.action))
@@ -35,18 +36,17 @@ const preview = async (page) => {
   throw new Error("画板预览没有就绪");
 };
 const calculate = async (page) => {
-  await page.locator("select").filter({ hasText: "椴木" }).first().waitFor();
-  const ready = page.locator("#wb-btn-framing:enabled");
+  await page.locator("#wb-select-material, select").filter({ hasText: "椴木" }).first().waitFor();
+  // 连接状态稍后才读回来，会让刚算好的刀路过期：过期就重算，直到稳定可发送
+  const ready = page.locator("#wb-btn-send:enabled");
   for (let attempt = 0; attempt < 5; attempt += 1) {
+    await page.waitForTimeout(300);
+    await page.getByRole("button", { name: /计算加工|重新生成轨迹/ }).first().click();
+    if (!(await ready.waitFor({ timeout: 3_000 }).then(() => true, () => false))) continue;
     await page.waitForTimeout(400);
-    await page.getByRole("button", { name: /计算加工|重新生成/ }).first().click();
-    // 点得太早时推荐参数还在路上，回来后预览会被判过期，再算一次即可
-    if (await ready.waitFor({ timeout: 2_000 }).then(() => true, () => false)) {
-      await page.waitForTimeout(300);
-      if (await ready.count()) return;
-    }
+    if (await ready.count()) return;
   }
-  throw new Error("工作台预览没有就绪");
+  throw new Error("工作台刀路没有就绪");
 };
 const openSettings = (page) => page.locator('#nav-settings, .ob-side-foot button:has-text("偏好设置")').first().click();
 
@@ -190,9 +190,395 @@ async function runCase(env, item, kind, vpName, viewport) {
   }
 }
 
+/** 展开的下拉菜单盖住急停：菜单按下就收起，补位按钮必须撑到松手，这一下才算数，而且只算一次。 */
+async function dropdownCoversEstop(pointer) {
+  const { page, st, context, open } = await openApp(env, {
+    kind: pointer === "touch" ? "local" : "desktop",
+    viewport: pointer === "touch" ? PHONES.tablet : { width: 1440, height: 900 },
+  });
+  try {
+    await open("/");
+    await page.evaluate(() => {
+      window.presses = 0;
+      window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
+    });
+    const cover = async () => {
+      const select = page.locator("select").filter({ hasText: "椴木" }).first();
+      // 聚焦引起的滚动会收起菜单，先滚到位
+      await select.focus();
+      await page.waitForTimeout(150);
+      await select.dispatchEvent("mousedown", { button: 0, bubbles: true });
+      const popover = page.locator(".ob-select-popover");
+      await popover.waitFor();
+      // 菜单位置随页面布局变，这里直接把它挪到急停上面
+      await popover.evaluate((el) => {
+        const r = document.getElementById("nav-estop").getBoundingClientRect();
+        el.style.cssText = `left:${r.left - 20}px;top:${r.top - 5}px;width:${r.width + 40}px;height:200px;max-height:none;`;
+      });
+      await page.locator("#app-dialog-estop").waitFor();
+      return page.locator("#app-dialog-estop").boundingBox();
+    };
+    let box = await cover();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    if (pointer === "mouse") {
+      // 按下后拖到别处再松手：与普通按钮一样不触发，松手后补位随菜单一起撤掉
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.locator(".ob-select-popover").waitFor({ state: "detached" });
+      await page.waitForTimeout(150);
+      const heldBox = await page.locator("#app-dialog-estop").boundingBox();
+      // 悬停样式自带 1px 上浮
+      assert.ok(Math.abs(heldBox.x - box.x) < 1.5 && Math.abs(heldBox.y - box.y) < 1.5, `按住期间补位按钮不消失、不移位 ${JSON.stringify([box, heldBox])}`);
+      await page.mouse.move(x, y + 300);
+      await page.mouse.up();
+      await page.locator("#app-dialog-estop").waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => window.presses), 0, "拖离后松手不触发急停");
+      box = await cover();
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.waitForTimeout(120);
+      await page.mouse.up();
+    } else {
+      await page.touchscreen.tap(x, y);
+    }
+    await dialog(page).filter({ hasText: /急停|停止/ }).waitFor();
+    assert.ok(st.posts.some(isEstop), `${pointer}：第一次按下就发出急停`);
+    assert.equal(await page.evaluate(() => window.presses), 1, `${pointer}：一次按下只触发一次急停`);
+    assert.equal(await page.locator(".ob-select-popover").count(), 0);
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 一根手指按住补位急停，另一根手指碰到别处再抬起：按钮不消失，先按的手指松开后只触发一次。 */
+async function secondFingerDoesNotCancel() {
+  const { page, st, context, open } = await openApp(env, { viewport: PHONES.tablet });
+  try {
+    await open("/");
+    await page.evaluate(() => {
+      window.presses = 0;
+      window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
+      const mask = document.createElement("div");
+      mask.id = "closes-on-press";
+      mask.style.cssText = "position:fixed;inset:0;z-index:99999;background:#000";
+      mask.addEventListener("touchstart", () => mask.remove());
+      document.body.append(mask);
+    });
+    const proxy = page.locator("#app-dialog-estop");
+    await proxy.waitFor();
+    const box = await proxy.boundingBox();
+    const first = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
+    const second = { x: 200, y: 700, id: 2 };
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await touch("touchStart", [first]);
+    await touch("touchStart", [first, second]);
+    await page.locator("#closes-on-press").waitFor({ state: "detached" });
+    await page.waitForTimeout(150);
+    assert.equal(await proxy.count(), 1, "第二根手指碰别处，补位按钮还在");
+    // touchEnd 里列的是抬起的手指
+    await touch("touchEnd", [second]);
+    await page.waitForTimeout(500);
+    assert.equal(await proxy.count(), 1, "第二根手指抬起，补位按钮还在");
+    await touch("touchEnd", [first]);
+    await dialog(page).filter({ hasText: /急停|停止/ }).waitFor({ timeout: 3_000 });
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => window.presses), 1, "两指同按只触发一次急停");
+    assert.ok(st.posts.some(isEstop));
+  } finally {
+    await context.close();
+  }
+}
+
+/** 没有弹窗时按顶栏急停：另有手指按着屏幕、按得久都算数，普通轻点只算一次，滑出按钮再松手不算。 */
+async function topbarEstopByTouch() {
+  const { page, st, context, open } = await openApp(env, { viewport: PHONES.portrait });
+  try {
+    await open("/");
+    await page.evaluate(() => {
+      window.presses = 0;
+      window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
+    });
+    const box = await page.locator("#nav-estop").boundingBox();
+    const thumb = { x: 6, y: 500, id: 1 };
+    const finger = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 2 };
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const presses = async () => {
+      await page.waitForTimeout(500);
+      const count = await page.evaluate(() => { const n = window.presses; window.presses = 0; return n; });
+      await page.keyboard.press("Escape");
+      await dialog(page).waitFor({ state: "detached" });
+      return count;
+    };
+
+    await touch("touchStart", [thumb]);
+    await touch("touchStart", [thumb, finger]);
+    await touch("touchEnd", [finger]);
+    await touch("touchEnd", [thumb]);
+    assert.equal(await presses(), 1, "拇指搭着屏幕时，按急停照样触发");
+    assert.ok(st.posts.some(isEstop));
+
+    await touch("touchStart", [finger]);
+    await page.waitForTimeout(1_200);
+    await touch("touchEnd", [finger]);
+    assert.equal(await presses(), 1, "按得久也触发");
+
+    await page.touchscreen.tap(finger.x, finger.y);
+    assert.equal(await presses(), 1, "普通轻点只触发一次");
+
+    await touch("touchStart", [finger]);
+    await touch("touchMove", [{ ...finger, y: finger.y + 300 }]);
+    await touch("touchEnd", [{ ...finger, y: finger.y + 300 }]);
+    assert.equal(await presses(), 0, "滑出按钮再松手不触发");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 界面不知道该停哪台：先立刻提示用实体急停，补发的结果回来再顶替，并说明失败原因。 */
+async function unknownTargetWarnsImmediately() {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
+    handler: async (p, body) => {
+      if (!isEstop({ path: p, body })) return null;
+      await hold;
+      return { httpStatus: 400, body: { success: false, result: "没有可用的设备地址" } };
+    },
+  });
+  try {
+    await open("/ai");
+    await page.waitForTimeout(500);
+    const began = Date.now();
+    await page.locator("#nav-estop").click();
+    await dialog(page).filter({ hasText: "请立即使用实体急停" }).waitFor({ timeout: 2_000 });
+    assert.ok(Date.now() - began < 1_500, "补发挂着也要立刻提示");
+    assert.equal(st.posts.filter(isEstop).length, 1, "同时已补发");
+    assert.equal(await dialog(page).filter({ hasText: "没有可用的设备地址" }).count(), 0);
+    release();
+    const final = dialog(page).filter({ hasText: "没有可用的设备地址" });
+    await final.waitFor({ timeout: 2_000 });
+    assert.match(await final.innerText(), /实体急停/);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(150);
+    assert.equal(await dialog(page).count(), 0, "先前的提示已被顶替，没有排在后面");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 本页已停住、顶栏还在查任务时再按一次：关掉结果后不得再冒出“还没有返回”。 */
+async function noStaleWaitingNotice() {
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p) => {
+      if (p === "/api/jobs/stop-targets" && slow) await new Promise((resolve) => setTimeout(resolve, 1_450));
+      return null;
+    },
+  });
+  let slow = false;
+  try {
+    await open("/");
+    await page.waitForTimeout(500);
+    slow = true;
+    // 查询还剩几百毫秒才返回，第二次按下在页面里紧跟着结果发出，不受测试工具的等待影响
+    await page.evaluate(() => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="app-dialog"]')?.innerText.includes("停止请求已发送")) return;
+        watch.disconnect();
+        document.getElementById("nav-estop").click();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    });
+    await page.locator("#nav-estop").click();
+    const sent = dialog(page).filter({ hasText: "停止请求已发送" });
+    await sent.waitFor({ timeout: 3_000 });
+    await page.waitForTimeout(1_200);
+    assert.ok(await sent.isVisible(), "真实结果还在");
+    for (let i = 0; i < 4 && await dialog(page).count(); i += 1) {
+      assert.equal(await dialog(page).filter({ hasText: "还没有返回" }).count(), 0, "请求都返回了，不得再说还没有返回");
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(120);
+    }
+    assert.equal(await dialog(page).count(), 0);
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 急停没停住的提示不能被下一次按下清掉；上一次请求没返回时再按，明说还没停。 */
+async function estopResultsSurviveAnotherPress() {
+  let reply = null;
+  const failed = { httpStatus: 400, body: { success: false, result: "串口已断开" } };
+  const app = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p, body) => (isEstop({ path: p, body }) ? await reply() : null),
+  });
+  const { page, st, context, open } = app;
+  try {
+    await open("/");
+    await page.waitForTimeout(500);
+    reply = async () => failed;
+    await page.locator("#nav-estop").click();
+    const failure = dialog(page).filter({ hasText: "串口已断开" });
+    await failure.waitFor();
+    // 第二次的请求挂着：旧的失败提示一直在
+    let release;
+    const hold = new Promise((resolve) => { release = resolve; });
+    reply = async () => { await hold; return failed; };
+    const sent = st.posts.filter(isEstop).length;
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
+    await page.waitForTimeout(400);
+    assert.ok(await failure.isVisible(), "再按一次急停，失败提示仍在");
+    assert.ok(st.posts.filter(isEstop).length > sent, "第二次按下照样发出急停");
+    // 用户关掉旧提示后第三次按下，上一次还没返回：明说不能确认已停
+    await page.keyboard.press("Escape");
+    await page.locator("#nav-estop").click();
+    const waiting = dialog(page).filter({ hasText: "还没有返回" });
+    await waiting.waitFor();
+    assert.match(await waiting.innerText(), /实体急停/);
+    release();
+    await failure.waitFor();
+    assert.equal(await waiting.count(), 0, "真正的结果顶替等待提示");
+    // 新的结果顶替旧的
+    await page.waitForTimeout(300);
+    reply = async () => null;
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
+    await dialog(page).filter({ hasText: "停止请求已发送" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    assert.equal(await dialog(page).count(), 0, "旧的失败提示已被新结果顶替，没有排在后面");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 断点续雕确认后正在自动握手时按急停：握手成功也不续雕，重新确认后照常续雕。 */
+async function resumeHandshake() {
+  const progress = { success: false, running: false, target: "192.0.2.10:23", lines_sent: 40, lines_completed: 40, resumable_from_line: 40, total_lines: 100, can_resume: true, resume_boundary_source: "device_hold_ln", mode: "network" };
+  let sentOnce = false;
+  let release = null;
+  const app = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p, body, st) => {
+      if (p === "/api/workflow" && body.action === "confirm_send") sentOnce = true;
+      if (p === "/api/workflow" && body.action === "status" && sentOnce) {
+        return { ...st.workflow(body.workflow_id), status: "cancelled", send_result: progress };
+      }
+      if (p === "/api/workflow" && body.action === "resume") {
+        return { workflow_id: body.workflow_id, status: "sending", send_result: { running: true, target: progress.target, lines_sent: 40, total_lines: 100 } };
+      }
+      if (p === "/api/connection/check" && release) await release.promise;
+      return null;
+    },
+  });
+  const { page, st, context, open } = app;
+  const isResume = ({ path: p, body }) => p === "/api/workflow" && body.action === "resume";
+  try {
+    await open("/");
+    await page.locator("#nav-hardware-status", { hasText: "已连接" }).waitFor();
+    await calculate(page);
+    await page.locator("#wb-btn-send").click();
+    await dialog(page).locator('[data-dialog-action="confirm"]').click();
+    const resume = page.locator("#wb-btn-send:enabled").filter({ hasText: /续雕/ });
+    await resume.waitFor();
+    while (await dialog(page).count()) { await page.keyboard.press("Escape"); await page.waitForTimeout(60); }
+    await page.locator("#wb-quick-disconnect").click();
+    await page.locator("#nav-hardware-status", { hasText: "未连接" }).waitFor();
+    release = {};
+    release.promise = new Promise((resolve) => { release.done = resolve; });
+    const before = st.posts.length;
+    await resume.click();
+    await dialog(page).locator('[data-dialog-action="confirm"]').click();
+    await page.waitForTimeout(200);
+    assert.ok(st.posts.slice(before).some((post) => post.path === "/api/connection/check"), "续雕前正在自动握手");
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
+    release.done();
+    await page.waitForTimeout(700);
+    assert.deepEqual(st.posts.slice(before).filter(isMotion), [], "续雕握手期间按过急停，不再续雕");
+    while (await dialog(page).count()) { await page.keyboard.press("Escape"); await page.waitForTimeout(60); }
+    await resume.click();
+    await dialog(page).locator('[data-dialog-action="confirm"]').click();
+    await page.waitForTimeout(500);
+    assert.equal(st.posts.slice(before).filter(isResume).length, 1, "重新确认后照常续雕");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+/** 只靠改 style 显示出来的浮层也要补位；持续改 style 的动画不能让测量每帧都跑。 */
+async function styleOnlyOverlay() {
+  const { page, context, open } = await openApp(env, { kind: "desktop", viewport: { width: 1440, height: 900 } });
+  try {
+    await open("/");
+    await page.waitForTimeout(500);
+    const proxy = page.locator("#app-dialog-estop");
+    await page.evaluate(() => {
+      const mask = document.createElement("div");
+      mask.id = "style-overlay";
+      mask.style.cssText = "display:none;position:fixed;inset:0;z-index:99999;background:#000";
+      document.body.append(mask);
+    });
+    await page.waitForTimeout(200);
+    assert.equal(await proxy.count(), 0);
+    await page.evaluate(() => { document.getElementById("style-overlay").style.display = "block"; });
+    await proxy.waitFor({ timeout: 1_000 });
+    await page.evaluate(() => { document.getElementById("style-overlay").style.display = "none"; });
+    await proxy.waitFor({ state: "detached", timeout: 1_000 });
+    const cost = await page.evaluate(async () => {
+      const original = document.elementsFromPoint.bind(document);
+      const nav = document.getElementById("nav-estop");
+      const rectOf = nav.getBoundingClientRect.bind(nav);
+      let measures = 0;
+      let spent = 0;
+      let began = 0;
+      nav.getBoundingClientRect = () => { measures += 1; began = performance.now(); return rectOf(); };
+      document.elementsFromPoint = (x, y) => { const hit = original(x, y); spent += performance.now() - began; began = performance.now(); return hit; };
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:0;bottom:0;width:4px;height:4px";
+      document.querySelector(".ob-main").append(box);
+      const start = performance.now();
+      let frames = 0;
+      await new Promise((resolve) => {
+        const step = () => {
+          frames += 1;
+          box.style.transform = `translateX(${frames % 50}px)`;
+          if (performance.now() - start < 2_000) requestAnimationFrame(step); else resolve();
+        };
+        requestAnimationFrame(step);
+      });
+      const seconds = (performance.now() - start) / 1000;
+      document.elementsFromPoint = original;
+      delete nav.getBoundingClientRect;
+      box.remove();
+      return { frames, measures, msPerMeasure: spent / measures, msPerSecond: spent / seconds };
+    });
+    console.log(`style 动画开销：${JSON.stringify(cost)}`);
+    assert.ok(cost.frames > 40 && cost.measures <= 24, `连续改 style 时每秒最多量 10 次左右：${JSON.stringify(cost)}`);
+  } finally {
+    await context.close();
+  }
+}
+
 const env = await openAppEnv();
 try {
+  // CASE=名字,名字 只跑列出的弹窗；CASE=presses 只跑按下过程与急停结果这几项
   const only = process.env.CASE?.split(",");
+  if (only?.includes("presses")) {
+    const results = await Promise.allSettled([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
+    results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay()]));
+    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
+    const failed = results.filter((item) => item.status === "rejected").map((item) => item.reason.message.split("\n").slice(0, 5).join(" | "));
+    assert.deepEqual(failed, []);
+  }
   const jobs = [];
   for (const item of CASES) {
     if (only && !only.includes(item.name)) continue;
@@ -260,6 +646,10 @@ try {
     await late.page.waitForTimeout(700);
     assert.deepEqual(late.st.posts.filter(isMotion), [], "握手期间按过急停，不再继续发送");
     await late.context.close();
+
+    await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
+    await Promise.all([resumeHandshake(), styleOnlyOverlay()]);
+    await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
   }
   console.log(`DIALOG_ESTOP_BROWSER_TEST=PASS scenes=${total}`);
 } finally {

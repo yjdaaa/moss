@@ -731,6 +731,7 @@ mod tests {
         ToolContext {
             device_id: dev.into(),
             session_id: format!("sess-{dev}"),
+            requested_at: std::time::Instant::now(),
         }
     }
 

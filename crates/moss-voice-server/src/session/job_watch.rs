@@ -69,6 +69,7 @@ impl<'a> Session<'a> {
         let context = ToolContext {
             device_id: self.device_id.to_owned(),
             session_id: self.session_id.to_owned(),
+            requested_at: std::time::Instant::now(),
         };
         let snap = self
             .notices
