@@ -45,6 +45,21 @@ export function announceEstopPressed(target = globalThis.window) {
   target?.dispatchEvent?.(new Event(ESTOP_PRESSED_EVENT));
 }
 
+/**
+ * 一次真正发出去的急停算一轮（上一轮还没返回时再按不算新的一轮）。结果弹窗据此判断新旧：
+ * 新一轮的结果顶替旧结果，同一轮里不同设备的结果互不顶替。
+ */
+let runId = 0;
+
+export function beginEstopRun() {
+  runId += 1;
+  return runId;
+}
+
+export function currentEstopRun() {
+  return runId;
+}
+
 export function estopPressCount() {
   return pressCount;
 }

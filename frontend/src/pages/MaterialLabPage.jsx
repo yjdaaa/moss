@@ -13,7 +13,7 @@ import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/cli
 import { isReadOnlyReferenceClient } from "../authSession.js";
 import { usePhoneLayout } from "../phoneLayout.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
-import { showAlert, showChoice, showConfirm } from "../appDialog.js";
+import { showAlert, showChoice, showConfirm, showEstopResult } from "../appDialog.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { CalibrationWizard } from "../components/CalibrationWizard.jsx";
@@ -495,12 +495,13 @@ export function MaterialLabPage({
       ),
       connectionStatus,
     ),
-    (outcome) => {
+    (outcome, run) => {
       const msg = outcome.kind === "sent"
         ? `${outcome.message || "急停 0x18 已发送"}。软件急停不代表物理停机，请现场核实机器状态；必要时按实体急停。`
         : `${outcome.message || "急停发送失败"}。请立即按控制器实体急停按钮！`;
       setMatrixStatus(msg);
-      void showAlert(msg, {
+      void showEstopResult(msg, {
+        run,
         title: outcome.kind === "sent" ? "已发送急停 0x18" : "急停未确认",
         tone: outcome.kind === "sent" ? "warning" : "error",
       });

@@ -1238,6 +1238,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
     let ctx = ToolContext {
         device_id: "d-n162".into(),
         session_id: "s-n162".into(),
+        requested_at: std::time::Instant::now(),
     };
     let fast_settings = ConversationSettings {
         llm_first_token_timeout: Duration::from_millis(100),
@@ -1451,6 +1452,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
         ToolContext {
             device_id: "dev-photo-privacy".into(),
             session_id: "s-photo-privacy".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -1544,6 +1546,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
         ToolContext {
             device_id: "dev-strip".into(),
             session_id: "s-strip".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -1906,6 +1909,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
     let ctx = ToolContext {
         device_id: "d-cue".into(),
         session_id: "s-cue".into(),
+        requested_at: std::time::Instant::now(),
     };
     let mk_gate = |released: bool| {
         let (tx, rx) = tokio::sync::watch::channel(released);
@@ -2311,6 +2315,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
     let ctx = ToolContext {
         device_id: "d-n177".into(),
         session_id: "s-n177".into(),
+        requested_at: std::time::Instant::now(),
     };
     let run_one = || async {
         let (_tx, rx) = tokio::sync::watch::channel(true);
@@ -3203,6 +3208,7 @@ async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_aban
     let ctx = ToolContext {
         device_id: DEVICE.into(),
         session_id: "s-n171-gate".into(),
+        requested_at: std::time::Instant::now(),
     };
     let prev_history = vec![
         ChatMessage::user("功率多少"),
@@ -3960,6 +3966,7 @@ async fn n229_hot_swap_tts_preserves_in_flight_turn_drops_weak_and_invalidates_c
     let ctx = ToolContext {
         device_id: "dev-hot".into(),
         session_id: "sess-hot".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (h1, mut rx1) = spawn_turn(
         conv.clone(),
@@ -4086,6 +4093,7 @@ async fn n229_hot_swap_pipeline_switches_llm_asr_and_labels_cleanly() {
     let ctx = ToolContext {
         device_id: "dev-pipe".into(),
         session_id: "sess-pipe".into(),
+        requested_at: std::time::Instant::now(),
     };
 
     // 第 1 轮走旧 ASR / LLM

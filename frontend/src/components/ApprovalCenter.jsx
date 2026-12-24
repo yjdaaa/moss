@@ -4,10 +4,10 @@ import { HOME_APPROVALS, requestVoiceFocus } from "../voiceFocus.js";
 import { ShieldAlert, X } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../authSession.js";
-import { showAlert } from "../appDialog.js";
+import { showAlert, showEstopResult } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
-import { onEmergencyStop } from "../estopBus.js";
+import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
 import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
@@ -248,13 +248,16 @@ export function ApprovalCenter({
     removeShown(shown.approval_id);
   }, [remaining, shown, failure, busy, removeShown]);
 
+  const approvingRef = useRef(false);
   const handleApprove = async () => {
     if (!shown || !canApprove({ checked, busy, failed: Boolean(failure), remaining })) return;
     const approval = shown;
     setBusy(true);
+    approvingRef.current = true;
     const res = await postJson(`/v1/approvals/${encodeURIComponent(approval.approval_id)}/approve`, {
       digest: approval.digest,
     });
+    approvingRef.current = false;
     setBusy(false);
     if (!(res.ok && res.data?.success)) {
       const code = res.data?.detail?.error_code || null;
@@ -352,17 +355,20 @@ export function ApprovalCenter({
     const current = jobRef.current;
     if (!current?.id) return;
     const id = current.id;
+    const run = currentEstopRun();
     const { kind, message: text } = await stopPageTarget(sendEstopRequest, {
       jobId: id, target: estopTargetFromDescription(current.target),
     });
     if (kind === "sent") {
       setJob((current) => markStopRequested(current, id));
-      void showAlert(`${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`, {
+      void showEstopResult(`${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`, {
+        run,
         title: "已发送急停 0x18",
         tone: "warning",
       });
     } else {
-      void showAlert(`${text || "急停发送失败"}。如设备仍在运动或出光，请立即按控制器上的硬件急停。`, {
+      void showEstopResult(`${text || "急停发送失败"}。如设备仍在运动或出光，请立即按控制器上的硬件急停。`, {
+        run,
         title: "急停未确认",
         tone: "error",
       });
@@ -399,6 +405,8 @@ export function ApprovalCenter({
 
   // 急停后这张卡视为放弃：收起并清掉现场确认勾选，请求仍留在顶栏“审批”里，要继续必须重新核对
   useEstopAbandon(() => {
+    // 批准已提交、还在等刀路落盘：审批卡拿不到设备地址，页面急停的目标也可能是另一台，单独让后端作废它
+    if (approvingRef.current) void sendEstopRequest("/api/safe-action", { action: "emergency_stop", confirmed: true });
     setChecked(false);
     onOpenChange?.(false);
   });

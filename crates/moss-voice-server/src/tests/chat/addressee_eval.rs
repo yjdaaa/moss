@@ -78,6 +78,7 @@ fn real_llm_addressee_eval() {
                 ToolContext {
                     device_id: "eval".into(),
                     session_id: "eval".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Utterance {
                     pcm: vec![0; 1600],

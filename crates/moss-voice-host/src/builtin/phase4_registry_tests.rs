@@ -1761,6 +1761,7 @@ fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() 
                 ToolContext {
                     device_id: "dev-a11".into(),
                     session_id: "sess-a11".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Text {
                     text: "帮我描述一下刚才的图片".into(),

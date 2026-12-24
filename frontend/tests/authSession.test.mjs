@@ -166,3 +166,72 @@ test("desktop session is memory-only, sent only to relative API paths, and refre
     globalThis.window = previousWindow;
   }
 });
+
+test("会话失效重试期间按过急停：运动请求不再补发，急停自身与只读请求照常重试", async () => {
+  const { clearDesktopSession, fetchWithDesktopSession, refreshDesktopSession } = await import("../src/authSession.js");
+  const { announceEstopPressed } = await import("../src/estopBus.js");
+  const previousWindow = globalThis.window;
+  const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
+  const sent = [];
+  let generation = 0;
+  let valid = "";
+  let pressDuringRefresh = false;
+  const token = () => String(generation).padStart(64, "0");
+  const backend = async (url, init) => {
+    const ok = init.headers.get("X-Moss-Desktop-Session") === valid;
+    sent.push(`${JSON.parse(init.body || "{}").action || url}:${ok ? 200 : 403}`);
+    return {
+      status: ok ? 200 : 403,
+      ok,
+      clone: () => ({ json: async () => ({ detail: { error_code: "desktop_session_invalid" } }) }),
+    };
+  };
+  const motion = [
+    ["/api/workflow", post({ action: "confirm_send" })],
+    ["/api/workflow", post({ action: "resume" })],
+    ["/api/safe-action", post({ action: "home" })],
+    ["/api/safe-action", post({ action: "resume" })],
+    ["/api/device/framing", post({ power: 0 })],
+    ["/api/device/pointer-fire", post({ power: 5 })],
+    ["/api/material-lab/send", post({ calibration_id: "c" })],
+    ["/v1/approvals/ap-1/approve", post({ digest: "d" })],
+    ["/api/unknown-write", post({})],
+  ];
+  const safe = [
+    ["/api/safe-action", post({ action: "emergency_stop" })],
+    ["/api/safe-action", post({ action: "stop_framing" })],
+    ["/api/workflow", post({ action: "cancel" })],
+    ["/api/jobs/stop-targets", { method: "GET" }],
+    ["/api/system/info", {}],
+  ];
+  const run = async ([url, init], pressed) => {
+    // 后端重启换了会话：内存里的已失效，重新取到的才有效
+    globalThis.window.__TAURI__.core.invoke = async () => token();
+    await refreshDesktopSession();
+    generation += 1;
+    valid = token();
+    pressDuringRefresh = pressed;
+    globalThis.window.__TAURI__.core.invoke = async () => {
+      if (pressDuringRefresh) announceEstopPressed(null);
+      return token();
+    };
+    sent.length = 0;
+    return fetchWithDesktopSession(backend, url, init, storage());
+  };
+  try {
+    globalThis.window = { __TAURI__: { core: {} }, location: { hostname: "127.0.0.1", port: "9666", protocol: "http:" } };
+    for (const request of motion) {
+      const response = await run(request, true);
+      assert.equal(response.status, 403, `${request[0]} ${request[1].body}：把原来的 403 交给调用方`);
+      assert.equal(sent.length, 1, `${request[0]} ${request[1].body}：急停之后不得补发`);
+      assert.equal((await run(request, false)).status, 200, `${request[0]}：没按急停时照常重试`);
+    }
+    for (const request of safe) {
+      assert.equal((await run(request, true)).status, 200, `${request[0]}：急停之后仍要重试成功`);
+      assert.equal(sent.length, 2);
+    }
+  } finally {
+    clearDesktopSession();
+    globalThis.window = previousWindow;
+  }
+});

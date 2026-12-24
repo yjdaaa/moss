@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Check, Cpu, Flame, UploadCloud } from "lucide-react";
 import { getSendOverlayStage } from "../state/statusNormalize.js";
-import { announceEstopPressed } from "../estopBus.js";
+import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 
@@ -165,6 +165,7 @@ function SendOverlayDialog({
             id="send-estop"
             onClick={() => {
               announceEstopPressed();
+              beginEstopRun();
               onEmergencyStop();
             }}
           >

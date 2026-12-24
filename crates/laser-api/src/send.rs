@@ -1921,8 +1921,12 @@ impl ApiService {
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
         use std::sync::atomic::Ordering;
         let plan = self.validate_send_launch_plan(object)?;
-        let estop_epoch =
-            crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target);
+        let estop_epoch = crate::jobs::launch_estop_epoch(
+            &self.target_estop_epochs,
+            &plan.target,
+            laser_contracts::request_scope::received_at(),
+        )
+        .map_err(crate::jobs::EstoppedSinceRequest::into_error)?;
         let (cancel, _owned_reservation) = self.reserve_send_launch(workflow_id, &plan.target)?;
         if self.is_shutdown_requested() {
             return Err((

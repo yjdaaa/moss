@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
-import { announceEstopPressed } from "../estopBus.js";
+import { getCurrentDialog, showAlert, showConfirm, showEstopResult } from "../appDialog.js";
+import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
 import { usePhoneShort } from "../phoneLayout.js";
-import { ESTOP_SEND_TIMEOUT_MS, resolveLiveFirstEstopTarget } from "../globalEstop.js";
+import { resolveLiveFirstEstopTarget } from "../globalEstop.js";
+import { sendEstopRequest } from "../usePageEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { runExclusive } from "../workbenchParams.js";
@@ -290,9 +291,24 @@ export function JobProgressDock({
     }
   }, []);
 
+  // 浮层的小字会随任务消失或收成胶囊，没停住必须弹出来
+  const reportEstop = useCallback((res, run) => {
+    const sent = Boolean(res?.ok && res?.data?.success);
+    const reason = res?.data?.result || "请用实体急停";
+    setNote(sent ? "已发出急停指令，请到设备旁确认已停" : `急停失败：${reason}`);
+    // 已发送只留小字，不多一步关闭；但若上一次的失败提示还开着，要用新结果顶替它
+    if (sent && !getCurrentDialog()?.estop) return;
+    void showEstopResult(
+      sent
+        ? "急停 0x18 已发出，停止尚未确认。请到设备旁确认机器已停；必要时按实体急停。"
+        : `${reason}。请立即使用实体急停，并检查设备连接。`,
+      { run, title: sent ? "已发送急停" : "急停未确认", tone: sent ? "warning" : "error" },
+    );
+  }, []);
+
   const estop = useCallback(async (view) => {
     if (!view.canEstop) {
-      await showAlert("这条任务缺少任务编号，请直接用机器上的实体急停。", { title: "无法急停", tone: "error" });
+      await showEstopResult("这条任务缺少任务编号，请直接用机器上的实体急停。", { run: beginEstopRun(), title: "无法急停", tone: "error" });
       return;
     }
     const ok = await showConfirm(
@@ -303,10 +319,11 @@ export function JobProgressDock({
     // 急停不进入 busy：取消 / 确认停稳等请求挂起时也必须能立即再发 0x18
     setNote("");
     announceEstopPressed();
-    const res = await postJson("/api/safe-action", estopPayload(view));
+    const run = beginEstopRun();
+    const res = await sendEstopRequest("/api/safe-action", estopPayload(view));
     // 请求成功只证明实时指令已写出，不证明物理停机
-    setNote(res?.ok && res?.data?.success ? "已发出急停指令，请到设备旁确认已停" : `急停失败：${res?.data?.result || "请用实体急停"}`);
-  }, []);
+    reportEstop(res, run);
+  }, [reportEstop]);
 
   const acknowledgeStop = useCallback(async (view) => {
     if (!view.jobId) return;
@@ -377,7 +394,7 @@ export function JobProgressDock({
     // 实时连接目标优先：表单选中的通道可能与当前真实连接的通道不同
     const targetArgs = resolveLiveFirstEstopTarget(liveMachineStatus?.target_key, connectionForm);
     if (!targetArgs) {
-      await showAlert("当前未获取到设备连接地址，请立即使用机器上的实体急停。", { title: "无法急停", tone: "error" });
+      await showEstopResult("当前未获取到设备连接地址，请立即使用机器上的实体急停。", { run: beginEstopRun(), title: "无法急停", tone: "error" });
       return;
     }
     const ok = await showConfirm(
@@ -387,13 +404,10 @@ export function JobProgressDock({
     if (!ok) return;
     setNote("");
     announceEstopPressed();
-    const res = await postJson(
-      "/api/safe-action",
-      { action: "emergency_stop", confirmed: true, ...targetArgs },
-      { timeoutMs: ESTOP_SEND_TIMEOUT_MS },
-    );
-    setNote(res?.ok && res?.data?.success ? "已发出急停指令，请到设备旁确认已停" : `急停失败：${res?.data?.result || "请用实体急停"}`);
-  }, [connectionForm, liveMachineStatus?.target_key]);
+    const run = beginEstopRun();
+    const res = await sendEstopRequest("/api/safe-action", { action: "emergency_stop", confirmed: true, ...targetArgs });
+    reportEstop(res, run);
+  }, [connectionForm, liveMachineStatus?.target_key, reportEstop]);
 
   const hasAirAlerts = airAlerts.length > 0;
   const hasViews = views.length > 0;

@@ -641,6 +641,7 @@ async fn turn_events(
         ToolContext {
             device_id: "dev".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         },
         input,
         Vec::new(),

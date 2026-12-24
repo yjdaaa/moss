@@ -556,8 +556,11 @@ fn voice_frame_call(
             }
         }
         let watch_guard = FinishWatchOnDrop(watch.clone());
+        let received_at =
+            laser_contracts::request_scope::received_at().unwrap_or_else(Instant::now);
         std::thread::spawn(move || {
             let _guard = watch_guard;
+            let _request_scope = laser_contracts::request_scope::enter(received_at);
             let result = laser_mcp::dispatch_tool_call_with(
                 "laser_workflow_tool",
                 &arguments,

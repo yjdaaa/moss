@@ -295,6 +295,17 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   }
   const outcome = await known;
   notify(outcome.kind === "sent" ? outcome.job : null);
+  if (!["sent", "failed"].includes(outcome.kind) && !pageHandled && !connectedFallback) {
+    // 界面不知道该停哪台：仍告诉后端按过急停，正在等刀路落盘、还没发到机器的请求才会作废。
+    // 后端认得出设备（唯一任务或已配置的目标）时会照常写 0x18
+    await sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true })
+      .then((response) => {
+        if (response?.ok && response?.data?.success) {
+          connectedFallback = { kind: "sent", message: typeof response.data.result === "string" ? response.data.result : "" };
+        }
+      })
+      .catch(() => {});
+  }
   return {
     ...outcome,
     pageHandled,

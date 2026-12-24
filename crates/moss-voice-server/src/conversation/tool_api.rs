@@ -5,6 +5,8 @@ use super::*;
 pub struct ToolContext {
     pub device_id: String,
     pub session_id: String,
+    /// 这一轮对话开始的时刻：此后按过急停，这一轮里的运动请求一律不执行（2026-12-24，技术书 r137）
+    pub requested_at: std::time::Instant,
 }
 
 /// 工具执行结果的处理方式（esp32-server 的 `Action`）。

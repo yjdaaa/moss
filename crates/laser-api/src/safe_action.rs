@@ -1,6 +1,24 @@
 use super::*;
 
+fn estop_pressed_result() -> laser_contracts::ToolCallResult {
+    laser_contracts::ToolCallResult::with_detail(
+        false,
+        crate::jobs::ESTOP_PRESSED_MSG,
+        crate::jobs::ESTOP_PRESSED_CODE,
+    )
+}
+
 impl ApiService {
+    /// 当前请求收到之后，这台设备有没有被急停过。
+    pub(crate) fn estopped_since_request(&self, target: &str) -> bool {
+        crate::jobs::launch_estop_epoch(
+            &self.target_estop_epochs,
+            target,
+            laser_contracts::request_scope::received_at(),
+        )
+        .is_err()
+    }
+
     /// 处理安全动作请求：优先复用当前正在运行的任务信道（边刻边调/急停），
     /// 避免正在雕刻时重新打开串口/网络引发的设备冲突。
     pub fn handle_safe_action(
@@ -96,11 +114,35 @@ impl ApiService {
             )
             .ok()
         });
-        let entry_target_epoch = entry_resolved_spec.as_ref().map(|spec| {
+        // 实时字节命令（急停、软复位、倍率）与查询不占互斥任务位；分类只看 `laser_tools::realtime_action` 一张表
+        let is_mutating_sequential =
+            action != "status" && realtime_cmd_info.is_none() && args.dry_run != Some(true);
+        // 急停先记账再找目标：任务编号对不上、目标不明确而没能写出 0x18 时，还没启动的请求也必须作废
+        if alters_alarm && args.dry_run != Some(true) {
+            match explicit_target.as_deref() {
+                Some(target) => {
+                    crate::jobs::bump_target_estop_epoch(&self.target_estop_epochs, target);
+                }
+                None => crate::jobs::bump_untargeted_estop_epoch(&self.target_estop_epochs),
+            }
+        }
+        // 关激光只会让机器更安全，急停之后仍照常执行；其余会改变机器状态的动作核对请求收到之后有没有按过急停
+        let received_at = if action == "laser_off" {
+            None
+        } else {
+            laser_contracts::request_scope::received_at()
+        };
+        let entry_target_epoch = if is_mutating_sequential
+            && let Some(spec) = entry_resolved_spec.as_ref()
+        {
             let target = spec.canonical_target_key();
-            let epoch = crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target);
-            (target, epoch)
-        });
+            match crate::jobs::launch_estop_epoch(&self.target_estop_epochs, &target, received_at) {
+                Ok(epoch) => Some((target, epoch)),
+                Err(_) => return estop_pressed_result(),
+            }
+        } else {
+            None
+        };
         enum StopTarget {
             Running(std::sync::Arc<ActiveJob>),
             Uncertain(std::sync::Arc<UncertainJob>),
@@ -290,6 +332,11 @@ impl ApiService {
                             job.target
                         ));
                     }
+                    if laser_contracts::safe_action_requires_approval(action)
+                        && self.estopped_since_request(&job.target)
+                    {
+                        return estop_pressed_result();
+                    }
                     match job.transport.write_realtime(cmd) {
                         Ok(()) => {
                             return laser_contracts::ToolCallResult::ok(format!(
@@ -420,9 +467,6 @@ impl ApiService {
                 }
             }
         };
-        // 实时字节命令（急停、软复位、倍率）与查询不占互斥任务位；分类只看 `laser_tools::realtime_action` 一张表
-        let is_mutating_sequential =
-            action != "status" && realtime_cmd_info.is_none() && args.dry_run != Some(true);
         let cancel = laser_device::CancellationToken::default();
         let safe_job_id = job_id
             .map(str::to_owned)
@@ -789,16 +833,18 @@ impl ApiService {
                     return Ok(Box::new(transport_arc) as Box<dyn laser_device::DeviceTransport>);
                 }
 
-                let epoch_before = entry_epoch_for_opener
+                let epoch_before = match entry_epoch_for_opener
                     .as_ref()
                     .filter(|(t, _)| laser_device::targets_match_canonical(t, &target_desc))
-                    .map(|(_, ep)| *ep)
-                    .unwrap_or_else(|| {
-                        crate::jobs::current_target_estop_epoch(
-                            &estop_epochs_for_opener,
-                            &target_desc,
-                        )
-                    });
+                {
+                    Some((_, epoch)) => *epoch,
+                    None => crate::jobs::launch_estop_epoch(
+                        &estop_epochs_for_opener,
+                        &target_desc,
+                        received_at.filter(|_| is_mutating_sequential),
+                    )
+                    .map_err(|_| crate::jobs::ESTOP_PRESSED_MSG.to_owned())?,
+                };
                 if is_mutating_sequential {
                     crate::jobs::bind_launch_target(
                         &launching_for_opener,
@@ -1288,6 +1334,9 @@ impl ApiService {
                         "继续走边框会让机器运动：先问用户“确认继续走边框吗”，同意后再带 confirmed=true",
                         "confirmation_required",
                     );
+                }
+                if self.estopped_since_request(&job.target) {
+                    return estop_pressed_result();
                 }
                 match job
                     .transport
@@ -2174,8 +2223,17 @@ impl ApiService {
             }
         };
         let target = spec.canonical_target_key();
-        let estop_epoch =
-            crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target);
+        let estop_epoch = match crate::jobs::launch_estop_epoch(
+            &self.target_estop_epochs,
+            &target,
+            laser_contracts::request_scope::received_at(),
+        ) {
+            Ok(epoch) => epoch,
+            Err(estopped) => {
+                let (status, body) = estopped.into_error();
+                return Err(http_json(status, body));
+            }
+        };
         if let Ok(jobs) = self.active_jobs.lock()
             && let Some(job) = jobs
                 .values()

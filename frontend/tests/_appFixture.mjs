@@ -27,7 +27,8 @@ export const openAppEnv = ({ webgl = false } = {}) =>
 
 /**
  * 打开整站。`kind`：local（手机 App 本机）| remote（手机连电脑）| desktop（桌面主窗口）。
- * `touch` 决定触屏与手机布局；`handler(path, body, state)` 可接管单个接口，返回值即 result。
+ * `touch` 决定触屏与手机布局；`handler(path, body, state)` 可接管单个接口，返回值即 result；
+ * 返回 `{ httpStatus, body }` 时按原样回复（模拟失败响应）。
  */
 export async function openApp(env, { kind = "local", viewport, touch = kind !== "desktop", connected = true, jobs = [], approvals = [], recent = null, handler = null } = {}) {
   const base = env.base;
@@ -75,6 +76,7 @@ export async function openApp(env, { kind = "local", viewport, touch = kind !== 
     let body = {}; try { body = JSON.parse(req.postData() || "{}"); } catch {}
     if (req.method() !== "GET") st.posts.push({ path: p, body });
     const custom = await handler?.(p, body, st);
+    if (custom?.httpStatus) return route.fulfill({ status: custom.httpStatus, headers, contentType: "application/json", body: JSON.stringify(custom.body) });
     if (custom) return json(custom);
     switch (p) {
       case "/api/health": return json({ ok: true });

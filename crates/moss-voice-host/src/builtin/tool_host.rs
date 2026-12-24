@@ -265,6 +265,8 @@ impl ToolHost for DesktopToolHost {
     }
 
     fn call(&self, context: &ToolContext, name: &str, arguments: &Value) -> ToolHostResult {
+        // 从这一轮对话开始算起：模型思考、等用户把话说完期间按的急停，都要拦住随后的运动请求
+        let _request_scope = laser_contracts::request_scope::enter(context.requested_at);
         let result = if matches!(name, "agent_codex" | "agent_claude_code") {
             let caller = laser_contracts::CallerContext::Voice {
                 device_id: context.device_id.clone(),
@@ -330,5 +332,59 @@ impl ToolHost for DesktopToolHost {
         std::fs::read(resolved).ok().filter(|b| {
             !b.is_empty() && b.len() <= moss_voice_server::preview_push::MAX_SOURCE_IMAGE_BYTES
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// 急停之前开始的那轮对话，模型想完再调运动工具时不执行；新开始的一轮照常走到设备连接这一步。
+    #[test]
+    fn motion_tools_of_a_turn_started_before_the_estop_are_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let (device, session) = ("aa:bb:cc:dd:ee:77", "s-estop");
+        {
+            let db = host.db.lock().unwrap();
+            db.voice_device_seen(device, "client", "", "", "", 0.0)
+                .unwrap();
+            db.set_voice_device_status(device, laser_runtime::VOICE_DEVICE_ALLOWED, 0.0)
+                .unwrap();
+        }
+        host.api_service
+            .register_voice_session(device, "client", session)
+            .unwrap();
+        // 占一个端口再放掉：没人监听，不会碰到任何真实设备
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let tools = DesktopToolHost { host };
+        let call = |requested_at: Instant, action: &str| {
+            tools.call(
+                &ToolContext {
+                    device_id: device.into(),
+                    session_id: session.into(),
+                    requested_at,
+                },
+                "laser_safe_action_tool",
+                &serde_json::json!({
+                    "action": action, "confirmed": true, "connection_mode": "network",
+                    "host": "127.0.0.1", "telnet_port": port
+                }),
+            )
+        };
+        let turn_started = Instant::now();
+        let _ = call(Instant::now(), "emergency_stop");
+        let old = call(turn_started, "home");
+        assert!(!old.success);
+        assert!(old.result.contains("已按急停"), "{old:?}");
+        let fresh = call(Instant::now(), "home");
+        assert!(!fresh.result.contains("已按急停"), "{fresh:?}");
     }
 }

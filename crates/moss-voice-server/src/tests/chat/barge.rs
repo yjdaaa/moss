@@ -954,6 +954,7 @@ fn ultra_faint_far_field_drops_bystander_chatter_but_never_swallows_stop_or_addr
                 ToolContext {
                     device_id: "far-field-test".into(),
                     session_id: "s1".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Utterance {
                     pcm,
@@ -1105,6 +1106,7 @@ fn asr_template_hallucinations_are_ignored_before_llm_while_tagged_real_text_is_
                 ToolContext {
                     device_id: "asr-clean-test".into(),
                     session_id: "s1".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Utterance {
                     pcm: tone(UP, 300.0, 240, 8000.0),
@@ -1155,6 +1157,7 @@ fn asr_template_hallucinations_are_ignored_before_llm_while_tagged_real_text_is_
             ToolContext {
                 device_id: "asr-clean-test".into(),
                 session_id: "s2".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::Utterance {
                 pcm: tone(UP, 300.0, 240, 8000.0),
@@ -1203,6 +1206,7 @@ fn tagged_fast_stop_and_kws_stop_with_template_artifact_still_trigger_emergency_
             ToolContext {
                 device_id: "fast-stop-tag".into(),
                 session_id: "s1".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::FastStop {
                 text: "<|asr_text|>停".into(),
@@ -1256,6 +1260,7 @@ fn tagged_fast_stop_and_kws_stop_with_template_artifact_still_trigger_emergency_
                 ToolContext {
                     device_id: "kws-rescue-tag".into(),
                     session_id: "s2".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Utterance {
                     // 哪怕在极低电平远场下，KWS 救回的急停也必须 100% 放行
@@ -1456,6 +1461,7 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
             ToolContext {
                 device_id: "ws-gate-1".into(),
                 session_id: "s1".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::Utterance {
                 pcm: tone(UP, 300.0, 240, 6000.0),
@@ -1518,6 +1524,7 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
             ToolContext {
                 device_id: "ws-gate-2".into(),
                 session_id: "s2".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::Utterance {
                 pcm: tone(UP, 300.0, 240, 6000.0),
@@ -1627,6 +1634,7 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
             ToolContext {
                 device_id: "ws-gate-3".into(),
                 session_id: "s3".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::Utterance {
                 pcm: tone(UP, 300.0, 240, 6000.0),

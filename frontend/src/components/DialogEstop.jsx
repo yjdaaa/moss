@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { OctagonAlert } from "lucide-react";
 
@@ -6,6 +6,10 @@ const PROXY_ID = "app-dialog-estop";
 const EDGE_INSET = 8;
 /** 弹窗内容让到急停下边缘之后再留这么多空隙 */
 const SAFE_GAP = 8;
+/** 松手到 click 之间最多等这么久：触屏的 mousedown / click 在手指离开之后才补发 */
+const CLICK_GRACE_MS = 400;
+/** 动画会每帧改 style：这类变化两次重算至少隔这么久，头一次与停下来那次都不漏 */
+const STYLE_GAP_MS = 100;
 
 /** 按钮中心与四角是否都能直接点到（不算补位按钮自己）。 */
 function isReachable(button, rect) {
@@ -44,10 +48,18 @@ function measure() {
  */
 export function DialogEstop() {
   const [box, setBox] = useState(null);
+  const releaseRef = useRef(null);
   useLayoutEffect(() => {
     let frame = 0;
+    let styleTimer = 0;
+    let lastUpdate = -Infinity;
+    // 按下补位按钮到松手期间钉住它：下拉菜单按下就收起，按钮跟着消失的话这一下就按空了
+    let held = false;
+    let releaseTimer = 0;
     const update = () => {
       frame = 0;
+      if (held) return;
+      lastUpdate = performance.now();
       const next = measure();
       setBox((prev) =>
         prev && next && Object.keys(next).every((key) => prev[key] === next[key]) ? prev : next);
@@ -55,17 +67,48 @@ export function DialogEstop() {
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(update);
     };
+    const scheduleForStyle = () => {
+      if (frame || styleTimer) return;
+      const wait = lastUpdate + STYLE_GAP_MS - performance.now();
+      if (wait <= 0) return schedule();
+      styleTimer = setTimeout(() => {
+        styleTimer = 0;
+        schedule();
+      }, wait);
+    };
+    const release = () => {
+      clearTimeout(releaseTimer);
+      held = false;
+      schedule();
+    };
+    releaseRef.current = release;
+    const press = (event) => {
+      clearTimeout(releaseTimer);
+      held = Boolean(event.target?.closest?.(`#${PROXY_ID}`));
+      if (!held) schedule();
+    };
+    const lift = () => {
+      if (!held) return;
+      clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(release, CLICK_GRACE_MS);
+    };
+    // 捕获阶段最先登记：必须赶在“按下即关闭”的浮层收起之前钉住
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
     update();
     // 弹窗都挂在 body 上：挂上的同一刻就补位，不留一帧按不到急停的空档；页面内部的变化合并到下一帧
     const mutations = new MutationObserver((records) => {
       if (records.some((record) => record.target === document.body && record.type === "childList")) update();
-      else schedule();
+      else if (records.some((record) => record.attributeName !== "style")) schedule();
+      else scheduleForStyle();
     });
     mutations.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["class", "hidden", "aria-hidden", "open"],
+      attributeFilter: ["class", "hidden", "aria-hidden", "open", "style"],
     });
     // 顶栏换行、侧栏收起都会挪动急停
     const sizes = new ResizeObserver(schedule);
@@ -76,6 +119,12 @@ export function DialogEstop() {
     document.addEventListener("animationend", schedule, true);
     return () => {
       cancelAnimationFrame(frame);
+      clearTimeout(styleTimer);
+      clearTimeout(releaseTimer);
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
       mutations.disconnect();
       sizes.disconnect();
       window.removeEventListener("resize", schedule);
@@ -96,7 +145,10 @@ export function DialogEstop() {
       style={box}
       // 不抢弹窗里的焦点，回车仍归弹窗处理
       onMouseDown={(e) => e.preventDefault()}
-      onClick={() => document.getElementById("nav-estop").click()}
+      onClick={() => {
+        document.getElementById("nav-estop").click();
+        releaseRef.current();
+      }}
       title="急停 0x18（与顶栏急停为同一动作）；不能替代控制器硬件急停"
     >
       <OctagonAlert size={16} aria-hidden="true" />

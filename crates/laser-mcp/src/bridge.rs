@@ -240,6 +240,10 @@ fn serve_one_connection(
     }
     let mut last_seen = Instant::now();
     let mut last_ping = Instant::now();
+    // 上一条消息还在处理时到达的后续消息，读出来的时刻晚于真正到达：按连续处理的起点算，
+    // 排队期间按的急停才拦得住（r137）。读取时等过数据就说明队列已空
+    const QUEUED_READ: std::time::Duration = std::time::Duration::from_millis(5);
+    let mut busy_since: Option<Instant> = None;
     loop {
         if shutdown.load(Ordering::SeqCst) {
             let _ = socket.close(None);
@@ -258,6 +262,7 @@ fn serve_one_connection(
                 .map_err(|e| format!("发送心跳失败: {e}"))?;
             last_ping = Instant::now();
         }
+        let read_began = Instant::now();
         let message = match socket.read() {
             Ok(message) => {
                 last_seen = Instant::now();
@@ -269,6 +274,7 @@ fn serve_one_connection(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
+                busy_since = None;
                 let _ = socket.flush();
                 continue;
             }
@@ -278,6 +284,11 @@ fn serve_one_connection(
             Message::Text(text) => {
                 stats.messages_in.fetch_add(1, Ordering::Relaxed);
                 telemetry.record_message();
+                let received_at = busy_since
+                    .filter(|_| last_seen.duration_since(read_began) < QUEUED_READ)
+                    .unwrap_or(last_seen);
+                busy_since = Some(received_at);
+                let _request_scope = laser_contracts::request_scope::enter(received_at);
                 let response = match serde_json::from_str::<serde_json::Value>(&text) {
                     Ok(message) => {
                         if message.get("method").and_then(serde_json::Value::as_str)

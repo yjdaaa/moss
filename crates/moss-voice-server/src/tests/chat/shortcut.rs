@@ -31,6 +31,7 @@ async fn fixed_routes_skip_llm_keep_full_progress_and_report_failure() {
         let context = ToolContext {
             device_id: "fake-device".into(),
             session_id: "fake-session".into(),
+            requested_at: std::time::Instant::now(),
         };
         let (handle, mut events) = spawn_turn(
             conversation,
@@ -103,6 +104,7 @@ async fn fixed_routes_skip_llm_keep_full_progress_and_report_failure() {
             ToolContext {
                 device_id: "d".into(),
                 session_id: "s".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::Utterance {
                 pcm: vec![0; 960],
@@ -187,6 +189,7 @@ async fn progress_shortcut_reports_terminal_state_after_job_ends() {
         let context = ToolContext {
             device_id: "d".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         };
         let (handle, mut events) = spawn_turn(
             conversation,
@@ -514,6 +517,7 @@ async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
     let ctx = ToolContext {
         device_id: "d-cache".into(),
         session_id: "s-cache".into(),
+        requested_at: std::time::Instant::now(),
     };
 
     // 触发慢查询：应先收到缓存垫音（属于 SLOW_QUERY_FILLER 组），再收到模型最终回答；且垫音不写入历史且不重调 TTS
@@ -700,6 +704,7 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
     let ctx = ToolContext {
         device_id: "d-filler".into(),
         session_id: "s-filler".into(),
+        requested_at: std::time::Instant::now(),
     };
     // 两个工具都只要 400 ms：生成预览照样先应一声（属于 SLOW_GENERATE_FILLER），查询不说垫音
     for expect_filler in [true, false] {

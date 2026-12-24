@@ -127,6 +127,7 @@ async fn jev_filter_routes_colloquial_status_without_llm_and_prunes_unrelated_to
     let ctx = ToolContext {
         device_id: "d-jev".into(),
         session_id: "s-jev".into(),
+        requested_at: std::time::Instant::now(),
     };
 
     // 第 1 轮断言：走 fast_route，LLM 调用次数为 0，播报真实 40% 进度

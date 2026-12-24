@@ -142,6 +142,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "fake".into(),
             session_id: "fake".into(),
+            requested_at: std::time::Instant::now(),
         };
         assert!(tools.tools().iter().any(|tool| tool.name == PLAY));
         let selected = rt.block_on(tools.call(&ctx, PLAY, r#"{"query":"夜雨"}"#));
@@ -242,6 +243,7 @@ mod tests {
         let ctx = ToolContext {
             device_id: "dev-1".into(),
             session_id: "sess-1".into(),
+            requested_at: std::time::Instant::now(),
         };
         let mut poller = crate::jobs::JobWatcher::new();
         assert!(

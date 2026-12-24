@@ -757,6 +757,7 @@ impl<'a> Session<'a> {
         let end_ctx = ToolContext {
             device_id: self.device_id.to_owned(),
             session_id: self.session_id.to_owned(),
+            requested_at: std::time::Instant::now(),
         };
         if let Some(personal) = &conversation.personal_context {
             let person_histories = personal.session_closed(

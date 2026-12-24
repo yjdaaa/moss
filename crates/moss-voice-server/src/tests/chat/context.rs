@@ -74,6 +74,7 @@ async fn nv19_context_retrieval_hook_injects_memory_only_for_questions() {
         let context = ToolContext {
             device_id: "fake-device".into(),
             session_id: "fake-session".into(),
+            requested_at: std::time::Instant::now(),
         };
         let (handle, mut events) = spawn_turn(
             Arc::new(conversation),
@@ -183,6 +184,7 @@ async fn nv19_retrieval_on_replaces_the_nv10_device_summary() {
         let context = ToolContext {
             device_id: "fake-device".into(),
             session_id: "fake-session".into(),
+            requested_at: std::time::Instant::now(),
         };
         let (handle, mut events) = spawn_turn(
             Arc::new(conversation),
@@ -263,6 +265,7 @@ async fn n59_spoken_persona_switch_changes_the_next_turn_prompt_and_keeps_safety
     let context = ToolContext {
         device_id: "fake-device".into(),
         session_id: "fake-session".into(),
+        requested_at: std::time::Instant::now(),
     };
     let mut spoken = Vec::new();
     for _ in 0..2 {
@@ -1254,6 +1257,7 @@ async fn n175_dynamic_tail_system_message_respects_clock_and_memory_toggles() {
             ToolContext {
                 device_id: "dev-toggle".into(),
                 session_id: "s-toggle".into(),
+                requested_at: std::time::Instant::now(),
             },
             TurnInput::Utterance {
                 pcm: vec![1200; 960],
@@ -1376,6 +1380,7 @@ async fn n187_camera_tool_guide_attaches_only_when_camera_present_and_preserves_
                 ToolContext {
                     device_id: "dev-cam".into(),
                     session_id: "s-cam".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Utterance {
                     pcm: vec![1200; 960],
@@ -1763,6 +1768,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
                 ToolContext {
                     device_id: "dev-cam".into(),
                     session_id: "sess-1".into(),
+                    requested_at: std::time::Instant::now(),
                 },
                 TurnInput::Text {
                     text,

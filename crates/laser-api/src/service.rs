@@ -226,7 +226,7 @@ impl ApiService {
                 LaunchReservationState::default(),
             )),
             target_open_locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-            target_estop_epochs: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+            target_estop_epochs: Default::default(),
             short_io_targets: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             material_write_lock: std::sync::Mutex::new(()),
             feedback_adoption: std::sync::Mutex::new(()),

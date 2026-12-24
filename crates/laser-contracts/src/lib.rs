@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod approval;
 pub mod draw_ai;
 pub mod geometry;
+pub mod request_scope;
 pub mod risk;
 
 pub use risk::{

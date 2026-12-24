@@ -60,11 +60,13 @@ impl ApiService {
                         } else {
                             std::time::Duration::from_secs(5)
                         };
-                        let Ok(request) =
+                        let Ok((request, received_at)) =
                             read_http_request_buffered(&mut stream, &mut carry, idle_timeout)
                         else {
                             break;
                         };
+                        // 请求体可能传很久：以第一个字节到达为准，传输期间按的急停同样拦得住
+                        let _request_scope = laser_contracts::request_scope::enter(received_at);
                         if request.is_empty() {
                             break;
                         }
@@ -772,6 +774,7 @@ pub(crate) fn missing_host_rejection(request: &[u8], loopback: bool) -> Option<V
 pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> std::io::Result<Vec<u8>> {
     let mut carry = Vec::with_capacity(4096);
     read_http_request_buffered(stream, &mut carry, std::time::Duration::from_secs(10))
+        .map(|(request, _)| request)
 }
 
 const HTTP_KEEP_ALIVE_MAX_REQUESTS: usize = 64;
@@ -886,11 +889,12 @@ pub(crate) fn write_http_response_vectored<W: std::io::Write>(
     Ok(false)
 }
 
+/// 读一个完整请求，连同它第一个字节到达的时刻。
 fn read_http_request_buffered(
     stream: &mut std::net::TcpStream,
     buffer: &mut Vec<u8>,
     idle_timeout: std::time::Duration,
-) -> std::io::Result<Vec<u8>> {
+) -> std::io::Result<(Vec<u8>, std::time::Instant)> {
     const PER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
     const TOTAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
     const MAX_HEADER_SIZE: usize = 64 * 1024;
@@ -943,7 +947,7 @@ fn read_http_request_buffered(
                     // 头已完整但 framing 非法/不支持：交给 route_http 返回 400/501 并由连接循环断开
                     let request = buffer[..end].to_vec();
                     buffer.clear();
-                    return Ok(request);
+                    return Ok((request, started.unwrap_or_else(std::time::Instant::now)));
                 }
                 None => 0,
             };
@@ -957,7 +961,7 @@ fn read_http_request_buffered(
             if buffer.len() >= needed {
                 let rest = buffer.split_off(needed);
                 let request = std::mem::replace(buffer, rest);
-                return Ok(request);
+                return Ok((request, started.unwrap_or_else(std::time::Instant::now)));
             }
         }
 
@@ -981,7 +985,7 @@ fn read_http_request_buffered(
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             let drained = std::mem::take(buffer);
-            return Ok(drained);
+            return Ok((drained, started.unwrap_or_else(std::time::Instant::now)));
         }
         if started.is_none() {
             started = Some(std::time::Instant::now());

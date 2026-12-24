@@ -594,6 +594,7 @@ async fn nv19_session_close_hook_uses_host_access_and_respects_the_switch() {
     let context = ToolContext {
         device_id: "dev-a".into(),
         session_id: "s1".into(),
+        requested_at: std::time::Instant::now(),
     };
     let denied = ContextExtraction {
         extractor: extractor.clone(),

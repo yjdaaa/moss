@@ -503,6 +503,7 @@ async fn tools_start_without_waiting_for_the_preamble_to_be_synthesized() {
         ToolContext {
             device_id: "d".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -622,6 +623,7 @@ async fn think_blocks_in_the_reply_are_neither_spoken_nor_kept_in_history() {
         ToolContext {
             device_id: "d".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -676,6 +678,7 @@ async fn a_reply_cut_by_an_llm_error_keeps_the_spoken_half_in_history() {
         ToolContext {
             device_id: "d".into(),
             session_id: "s".into(),
+            requested_at: std::time::Instant::now(),
         },
         TurnInput::Utterance {
             pcm: vec![0; 960],
@@ -841,6 +844,7 @@ async fn streaming_tts_preserves_mid_sentence_pause_and_trims_only_true_sentence
     let ctx = crate::ToolContext {
         device_id: "dev-pause".into(),
         session_id: "sess-pause".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (handle, mut rx) = spawn_turn(
         conversation.clone(),

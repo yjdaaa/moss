@@ -95,6 +95,7 @@ async fn assertion_a07_http_400_error_body_timeout_triggers_zero_fallback_calls(
     let ctx = ToolContext {
         device_id: "d-a07".into(),
         session_id: "s-a07".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (handle, mut rx) = spawn_turn(
         conv,
@@ -191,6 +192,7 @@ async fn assertion_a08_tool_executed_then_round2_timeout_triggers_zero_fallback_
     let ctx = ToolContext {
         device_id: "d-a08".into(),
         session_id: "s-a08".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (handle, mut rx) = spawn_turn(
         conv,
@@ -264,6 +266,7 @@ async fn failover_ledger_allows_stateless_429_and_blocks_after_delta_or_image() 
     let ctx = ToolContext {
         device_id: "d-fb".into(),
         session_id: "s-fb".into(),
+        requested_at: std::time::Instant::now(),
     };
     let (h1, mut rx1) = spawn_turn(
         conv1,
@@ -487,6 +490,7 @@ async fn assertion_a11_vision_three_checkpoint_generation_blocks_stale_photo() {
     let ctx = ToolContext {
         device_id: "dev-a11".into(),
         session_id: "s-a11".into(),
+        requested_at: std::time::Instant::now(),
     };
     let tts = conv.snapshot_tts();
     let pipeline = conv.snapshot_pipeline();

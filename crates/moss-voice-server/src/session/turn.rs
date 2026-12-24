@@ -276,6 +276,7 @@ impl<'a> Session<'a> {
         let context = ToolContext {
             device_id: self.device_id.to_owned(),
             session_id: self.session_id.to_owned(),
+            requested_at: std::time::Instant::now(),
         };
         // 仅做无锁原子检查：若热换对话大模型已递增 `strip_images_epoch`，立即清空本地暂存与历史图片；
         // `keep_in_history()` 的磁盘/SQLite 复核放到 `Turn::answer` / `Turn::report` 的 `spawn_blocking` 中执行，
@@ -1631,6 +1632,7 @@ impl<'a> Session<'a> {
                         &ToolContext {
                             device_id: self.device_id.into(),
                             session_id: self.session_id.into(),
+                            requested_at: std::time::Instant::now(),
                         },
                         commit_scope,
                         messages,
@@ -1673,6 +1675,7 @@ impl<'a> Session<'a> {
                 let turn_ctx = ToolContext {
                     device_id: self.device_id.into(),
                     session_id: self.session_id.into(),
+                    requested_at: std::time::Instant::now(),
                 };
                 if let Some(personal) = &conversation.personal_context {
                     let commit_scope = turn.person_scope.as_ref().filter(|_| turn.person_verified);
@@ -2139,6 +2142,7 @@ impl<'a> Session<'a> {
             let ctx = ToolContext {
                 device_id: self.device_id.to_owned(),
                 session_id: self.session_id.to_owned(),
+                requested_at: std::time::Instant::now(),
             };
             if self
                 .last_verified_person
@@ -2207,6 +2211,7 @@ impl<'a> Session<'a> {
                         &ToolContext {
                             device_id: self.device_id.into(),
                             session_id: self.session_id.into(),
+                            requested_at: std::time::Instant::now(),
                         },
                         commit_scope,
                         messages,

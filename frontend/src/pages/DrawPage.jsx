@@ -29,7 +29,7 @@ import {
   extractConfirmSendWarnings,
   parseConfirmSendError,
 } from "../confirmSend.js";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
 import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
@@ -1426,12 +1426,12 @@ export function DrawPage({
   // 隐藏画板只补发给尚在提交或跟踪中的原设备，当前页面仍可同时处理自己的设备。
   usePageEmergencyStop(
     () => drawEstopContexts({ active, target: estopTargetArgs(form), connectionStatus, inFlight: inFlightJobsRef.current.values() }),
-    (outcome) => {
+    (outcome, run) => {
       const message = outcome.kind === "sent"
         ? `${outcome.message || "急停 0x18 已发送"}。软件急停不代表物理停机，请到设备旁确认；必要时按实体急停。`
         : `${outcome.message || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`;
       setStatus(message);
-      void showAlert(message, { title: outcome.kind === "sent" ? "已发送急停" : "急停未确认", tone: outcome.kind === "sent" ? "warning" : "error" });
+      void showEstopResult(message, { run, title: outcome.kind === "sent" ? "已发送急停" : "急停未确认", tone: outcome.kind === "sent" ? "warning" : "error" });
     },
   );
 

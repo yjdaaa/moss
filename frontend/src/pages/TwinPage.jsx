@@ -54,7 +54,7 @@ import { recordControllerOverride } from "../workbenchParams.js";
 import { withConnectedEstopTarget } from "../globalEstop.js";
 import { TERMINAL_STATUSES, normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";
-import { showAlert } from "../appDialog.js";
+import { showAlert, showEstopResult } from "../appDialog.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import {
   MACHINE_FEATURES_EVENT,
@@ -996,14 +996,15 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
       }),
       connectionStatus,
     ),
-    async (outcome) => {
+    async (outcome, run) => {
       const sent = outcome.kind === "sent";
       const msg = sent
         ? `${outcome.message || "0x18 软件复位已发送"}。请立即在现场核对机器物理状态，软件急停不能替代实体急停按钮。`
         : outcome.kind === "no_target"
           ? "没有运行中的任务，也没有填写设备连接目标，未发送急停。请立即按下机器上的实体急停开关！"
           : `${outcome.message || "急停请求发送失败"}。请立即按下机器上的实体急停开关！`;
-      await showAlert(msg, {
+      await showEstopResult(msg, {
+        run,
         title: sent ? "已发送 0x18 急停" : "急停未确认",
         tone: sent ? "warning" : "error",
       });

@@ -302,6 +302,7 @@ mod tests {
         ToolContext {
             device_id: "fake-device".into(),
             session_id: "mock-session".into(),
+            requested_at: std::time::Instant::now(),
         }
     }
     #[tokio::test]
