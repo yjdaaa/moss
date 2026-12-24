@@ -169,6 +169,85 @@ fn joins_chinese_directly_and_english_with_space() {
     assert_eq!(join("你好", ""), "你好");
 }
 
+fn aura(root: &str, model: &str, speed: f32) -> DeepgramTts {
+    DeepgramTts::new(&format!("{root}/v1/speak"), "dg-key", model, speed).unwrap()
+}
+
+#[tokio::test]
+async fn aura_uses_token_header_and_returns_wav_samples() {
+    let wav = crate::wav::encode_wav(&[1, 2, 3], 16_000);
+    let (root, server) =
+        crate::test_http::fake_server("200 OK", "content-type: audio/wav\r\n", vec![wav]).await;
+    let pcm = aura(&root, "aura-2-thalia-en", 9.0)
+        .synthesize("Hello")
+        .await
+        .unwrap();
+    assert_eq!(
+        (pcm.samples.as_slice(), pcm.sample_rate),
+        (&[1, 2, 3][..], 16_000)
+    );
+    let request = server.await.unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with(
+        "POST /v1/speak?model=aura-2-thalia-en&encoding=linear16&container=wav&sample_rate=16000&speed=1.50 "
+    ));
+    let auth: Vec<&str> = head
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+        .collect();
+    assert_eq!(auth.len(), 1);
+    assert!(auth[0].ends_with(": Token dg-key"), "不能用 Bearer");
+    assert_eq!(body, r#"{"text":"Hello"}"#);
+}
+
+#[tokio::test]
+async fn aura_errors_are_classified_and_bad_audio_is_rejected() {
+    for (status, category) in [
+        ("401 Unauthorized", DiagCategory::Auth),
+        ("402 Payment Required", DiagCategory::Quota),
+        ("429 Too Many Requests", DiagCategory::Quota),
+        ("400 Bad Request", DiagCategory::Config),
+        ("503 Service Unavailable", DiagCategory::Model),
+    ] {
+        let body = br#"{"err_code":"X","err_msg":"nope"}"#.to_vec();
+        let (root, _server) = crate::test_http::fake_server(status, "", vec![body]).await;
+        let error = aura(&root, "aura-asteria-en", 1.0)
+            .synthesize("Hello")
+            .await
+            .unwrap_err();
+        assert_eq!(error.category, category, "{status}");
+        assert!(error.detail.as_deref().unwrap_or_default().contains("nope"));
+        assert!(!format!("{error:?}").contains("dg-key"));
+    }
+    for body in [b"{}".to_vec(), crate::wav::encode_wav(&[], 16_000)] {
+        let (root, _server) = crate::test_http::fake_server("200 OK", "", vec![body]).await;
+        assert!(
+            aura(&root, "aura-asteria-en", 1.0)
+                .synthesize("Hello")
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn aura_speed_follows_official_range_and_only_for_aura_2() {
+    let url = |model, speed| aura("https://api.deepgram.com", model, speed).url;
+    assert!(url("aura-2-thalia-en", 0.1).ends_with("&speed=0.70"));
+    assert!(url("aura-2-thalia-en", 1.13).ends_with("&speed=1.15"));
+    assert!(!url("aura-2-thalia-en", 1.0).contains("speed"));
+    assert!(!url("aura-asteria-en", 1.3).contains("speed"));
+    assert!(
+        DeepgramTts::new(
+            "wss://api.deepgram.com/v1/speak",
+            "k",
+            "aura-2-thalia-en",
+            1.0
+        )
+        .is_err()
+    );
+}
+
 /// 真实接口（手动跑）：`DEEPGRAM_API_KEY=… MOSS_TEST_WAV=<16k 单声道 wav> cargo test -p moss-voice-providers deepgram_live -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "调用真实 Deepgram 接口，需要密钥"]

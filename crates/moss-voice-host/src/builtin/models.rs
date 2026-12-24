@@ -1179,6 +1179,58 @@ impl BuiltinVoice {
         }
     }
 
+    /// 语音合成页「刷新音色」：按供应商协议拉取账号里的音色（ElevenLabs 全部可用音色 / 千问复刻音色）。
+    /// 只在用户点击时调用，不产生合成费用；密钥只从账本取，结果不含密钥。
+    pub fn tts_voices_list(&self, input: &Value) -> Result<Value, CenterError> {
+        let provider_id = input
+            .get("provider_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let forbid_ports = self.registry_forbid_ports();
+        let elevenlabs = {
+            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            let map_err = |err: laser_runtime::provider_registry::ProviderRegistryError| {
+                CenterError::new(err.error_code(), err.status_code(), err.user_message())
+            };
+            let record = laser_runtime::provider_registry::read_provider_record(&db, provider_id)
+                .map_err(map_err)?;
+            match record {
+                Some(record)
+                    if record.protocol
+                        == moss_ai_protocol::registry::ProviderProtocolFamily::ElevenLabs =>
+                {
+                    let url = moss_ai_protocol::catalog::elevenlabs_voices_url(&record.base_url)
+                        .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
+                    let verified =
+                        laser_runtime::provider_registry::verify_provider_outbound_target(
+                            &db,
+                            provider_id,
+                            &url,
+                            &forbid_ports,
+                            true,
+                        )
+                        .map_err(map_err)?;
+                    Some((url, verified.api_key().unwrap_or_default().to_owned()))
+                }
+                _ => None,
+            }
+        };
+        let Some((url, api_key)) = elevenlabs else {
+            return self.tts_cloned_voices_list(input);
+        };
+        match crate::block_on(moss_voice_providers::elevenlabs::list_voices(
+            &url, &api_key,
+        )) {
+            Ok(voices) => Ok(serde_json::json!({"ok": true, "voices": voices})),
+            Err(err) => Ok(serde_json::json!({
+                "ok": false,
+                "voices": [],
+                "detail": moss_voice::redact::redact_line(&err.to_string()),
+            })),
+        }
+    }
+
     /// 查询千问 / 百炼账本供应商下已创建的复刻音色列表（密钥仅从账本 `provider_id` 经核验取得，结果不含密钥）。
     pub fn tts_cloned_voices_list(&self, input: &Value) -> Result<Value, CenterError> {
         let provider_id = input

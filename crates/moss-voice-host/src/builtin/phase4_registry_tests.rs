@@ -3206,3 +3206,159 @@ fn unbound_slots_with_legacy_config_and_secrets_present_are_not_ready_and_zero_o
     stop_stub.store(true, Ordering::Release);
     let _ = h_stub.join();
 }
+
+/// Deepgram / ElevenLabs / AssemblyAI：账本绑定后走各自官方路径，每次请求只带自己那一种鉴权头；
+/// Deepgram 识别与朗读共用同一条账本，绑朗读不用重填密钥。
+#[test]
+fn native_voice_vendors_use_own_paths_and_single_auth_header() {
+    let (port, captured, stop, handle) = spawn_ws_handshake_header_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let bind = |slot: &str, id: &str, scope: &Value, model: &str, extras: Value, rev: u64| {
+        bind_slot(
+            &host,
+            slot,
+            json!({
+                "mode": "registry_ref",
+                "provider_id": id,
+                "model_id": model,
+                "expected_binding_scope": scope,
+                "extras": extras,
+            }),
+            rev,
+        )
+    };
+    let recognize = || {
+        let (asr, streaming, ..) = builtin.resolve_cloud_voice_asr(&[]).unwrap().unwrap();
+        assert!(streaming.is_some(), "必须支持边说边识别");
+        let _ = crate::block_on(asr.transcribe(&[0i16; 320], 16_000));
+    };
+    let speak = || {
+        let (tts, ..) = builtin.resolve_cloud_voice_tts().unwrap().unwrap();
+        let _ = crate::block_on(tts.synthesize("Hello"));
+    };
+
+    let (deepgram, scope, rev) = create_provider(
+        &host,
+        "Deepgram",
+        "deepgram",
+        &format!("ws://127.0.0.1:{port}/v1/listen"),
+        Some("dg-key"),
+        0,
+    );
+    let rev = bind("voice_asr", &deepgram, &scope, "nova-2", json!({}), rev);
+    let rev = bind(
+        "voice_tts",
+        &deepgram,
+        &scope,
+        "aura-2-thalia-en",
+        json!({}),
+        rev,
+    );
+    recognize();
+    speak();
+
+    let (elevenlabs, scope, rev) = create_provider(
+        &host,
+        "ElevenLabs",
+        "elevenlabs",
+        &format!("http://127.0.0.1:{port}"),
+        Some("el-key"),
+        rev,
+    );
+    let model = "eleven_multilingual_v2";
+    let rev = bind("voice_tts", &elevenlabs, &scope, model, json!({}), rev);
+    speak();
+    let rev = bind(
+        "voice_tts",
+        &elevenlabs,
+        &scope,
+        model,
+        json!({"voice": "MyVoice1"}),
+        rev,
+    );
+    speak();
+    let listed = builtin
+        .tts_voices_list(&json!({"provider_id": elevenlabs}))
+        .unwrap();
+    assert_eq!(listed["ok"], false, "假服务只记录请求，不返回音色");
+    assert!(!listed.to_string().contains("el-key"));
+    let rev = bind(
+        "voice_tts",
+        &elevenlabs,
+        &scope,
+        model,
+        json!({"voice": "../user"}),
+        rev,
+    );
+    assert!(
+        builtin.resolve_cloud_voice_tts().is_err(),
+        "会拼进路径的音色必须先校验"
+    );
+
+    let (assemblyai, scope, rev) = create_provider(
+        &host,
+        "AssemblyAI",
+        "assemblyai",
+        &format!("ws://127.0.0.1:{port}/v3/ws"),
+        Some("aai-key"),
+        rev,
+    );
+    bind(
+        "voice_asr",
+        &assemblyai,
+        &scope,
+        "assemblyai-stt-3-7-realtime-agent",
+        json!({}),
+        rev,
+    );
+    recognize();
+
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+    let default_voice = moss_ai_protocol::catalog::elevenlabs_default_voice_id(
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs(),
+    );
+    let expected = [
+        (
+            "GET /v1/listen?".to_owned(),
+            "authorization",
+            "Token dg-key",
+        ),
+        (
+            "POST /v1/speak?".to_owned(),
+            "authorization",
+            "Token dg-key",
+        ),
+        (
+            format!("POST /v1/text-to-speech/{default_voice}?"),
+            "xi-api-key",
+            "el-key",
+        ),
+        (
+            "POST /v1/text-to-speech/MyVoice1?".to_owned(),
+            "xi-api-key",
+            "el-key",
+        ),
+        ("GET /v1/voices ".to_owned(), "xi-api-key", "el-key"),
+        ("GET /v3/ws?".to_owned(), "authorization", "aai-key"),
+    ];
+    let captured = captured.lock().unwrap();
+    assert_eq!(captured.len(), expected.len(), "{captured:?}");
+    for ((line, headers), (path, header, value)) in captured.iter().zip(expected) {
+        assert!(line.starts_with(&path), "{line} 应为 {path}");
+        let auth: Vec<(&str, &str)> = headers
+            .iter()
+            .filter(|(name, _)| {
+                ["authorization", "xi-api-key", "x-api-key"].contains(&name.as_str())
+            })
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(auth, [(header, value)], "{line}");
+    }
+}

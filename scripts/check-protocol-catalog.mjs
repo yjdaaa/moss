@@ -3,7 +3,7 @@
 // 1. 校验 crates/moss-ai-protocol/src/catalog.rs 的 SLOTS（8 槽位 ID + accepted_legacy_protocols + SupportsSingleLayerFallback）
 //    与 frontend/src/aiCatalog.js 的 FALLBACK_AI_CATALOG.slots 完全一致；
 // 2. 校验 catalog.rs 的 VENDORS 与 frontend/src/aiCatalog.js 的 FALLBACK_AI_CATALOG.vendors 中 auth_scheme 由协议族唯一确定；
-// 3. 扫描 crates/ 与 frontend/src/，拦截同一请求构建函数内混用 bearer_auth( / Authorization 与 x-api-key / x-goog-api-key / x-api-access-key
+// 3. 扫描 crates/ 与 frontend/src/，拦截同一请求构建函数内混用 bearer_auth( / Authorization 与 x-api-key / xi-api-key / x-goog-api-key / x-api-access-key
 //    或同时喷多个密钥请求头（doubao.rs 与 async_upstream.rs 白名单函数强制校验显式互斥分支）；
 // 4. 扫描 crates/ 与 frontend/src/，拦截除现存历史合法位置白名单外任何新增硬编码受控厂商官方主机名。
 // 用法：node scripts/check-protocol-catalog.mjs
@@ -86,6 +86,8 @@ export const RUST_PROTOCOL_TO_WIRE = Object.freeze({
   GptSovits: "gpt_sovits",
   Deepgram: "deepgram",
   FishAudio: "fish_audio",
+  ElevenLabs: "elevenlabs",
+  AssemblyAi: "assemblyai",
 });
 
 /** 协议族 → 唯一合法鉴权头方案映射（严禁任一厂商条目偏离协议族唯一鉴权头或留空）。 */
@@ -101,11 +103,15 @@ export const PROTOCOL_TO_AUTH_SCHEME = Object.freeze({
   gpt_sovits: "authorization_bearer",
   deepgram: "authorization_token",
   fish_audio: "authorization_bearer",
+  elevenlabs: "xi_api_key",
+  assemblyai: "authorization_raw",
 });
 
 const RUST_AUTH_SCHEME_TO_WIRE = Object.freeze({
   AuthorizationBearer: "authorization_bearer",
   AuthorizationToken: "authorization_token",
+  AuthorizationRaw: "authorization_raw",
+  XiApiKey: "xi_api_key",
   XGoogApiKey: "x_goog_api_key",
   DoubaoApiKeyOrPair: "doubao_api_key_or_pair",
   None: "none",
@@ -1416,11 +1422,12 @@ export function checkVendorHostDrift({
   return violations;
 }
 
-const QUICK_AUTH_HEADER_PRECHECK_RE = /x-api-key|x-goog-api-key|x-api-access-key/i;
+const QUICK_AUTH_HEADER_PRECHECK_RE = /x-api-key|xi-api-key|x-goog-api-key|x-api-access-key/i;
 
 const BEARER_AUTH_EMIT_RE =
   /\bbearer_auth\s*\(|(?:\.\s*(?:header|insert|append|set)\s*\(\s*(?:["']authorization["']|(?:[A-Za-z0-9_]+::)*AUTHORIZATION\b))|(?:(?:["']authorization["']|\bauthorization)\s*:\s*(?:`Bearer\b|["']Bearer\b))/i;
 const X_API_KEY_LITERAL_RE = /["']x-api-key["']/i;
+const XI_API_KEY_LITERAL_RE = /["']xi-api-key["']/i;
 const X_GOOG_API_KEY_LITERAL_RE = /["']x-goog-api-key["']/i;
 const X_API_ACCESS_KEY_LITERAL_RE = /["']x-api-access-key["']/i;
 const REQUEST_BUILDER_CONTEXT_RE =
@@ -1702,6 +1709,7 @@ function detectAuthSchemesInCode(code) {
   const schemes = [];
   if (BEARER_AUTH_EMIT_RE.test(code)) schemes.push("bearer_auth");
   if (X_API_KEY_LITERAL_RE.test(code)) schemes.push("x-api-key");
+  if (XI_API_KEY_LITERAL_RE.test(code)) schemes.push("xi-api-key");
   if (X_GOOG_API_KEY_LITERAL_RE.test(code)) schemes.push("x-goog-api-key");
   if (X_API_ACCESS_KEY_LITERAL_RE.test(code)) schemes.push("x-api-access-key");
   return schemes;

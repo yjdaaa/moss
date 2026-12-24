@@ -1,0 +1,19 @@
+{
+  "requestId": "synthetic-request",
+  "resolvedSearchType": "auto",
+  "results": [
+    {
+      "id": "https://source.example.test/article",
+      "title": "合成来源",
+      "url": "https://source.example.test/article",
+      "publishedDate": "2026-01-01T00:00:00.000Z",
+      "author": null,
+      "highlights": ["合成摘录一", "合成摘录二"],
+      "highlightScores": [0.8, 0.6],
+      "text": "must-not-expose"
+    }
+  ],
+  "costDollars": {
+    "total": 0.007
+  }
+}

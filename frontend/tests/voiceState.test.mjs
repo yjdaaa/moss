@@ -2496,9 +2496,13 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
     isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound("volc.bigasr", "doubao_ws") } }),
     true,
   );
-  for (const [model, supported] of [["nova-3", true], ["nova-2", false]]) {
+  for (const [model, supported, protocol] of [
+    ["nova-3", true, "deepgram"],
+    ["nova-2", false, "deepgram"],
+    ["assemblyai-stt-3-7-realtime-agent", true, "assemblyai"],
+  ]) {
     assert.equal(
-      isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound(model, "deepgram") } }),
+      isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound(model, protocol) } }),
       supported,
       model,
     );

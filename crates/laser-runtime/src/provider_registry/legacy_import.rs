@@ -731,6 +731,8 @@ fn display_name_for_candidate(
         ProviderProtocolFamily::GptSovits => "自建声音克隆",
         ProviderProtocolFamily::Deepgram => "Deepgram",
         ProviderProtocolFamily::FishAudio => "Fish Audio",
+        ProviderProtocolFamily::ElevenLabs => "ElevenLabs",
+        ProviderProtocolFamily::AssemblyAi => "AssemblyAI",
     };
     let host = scope
         .canonical_origin

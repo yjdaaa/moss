@@ -274,10 +274,16 @@ fn provider_test_endpoint(
             "自建克隆（GPT-SoVITS / IndexTTS）无免付费健康检查端点，不支持通用 HTTP 测试连接，请在语音设置中试听验证",
         )),
         ProviderProtocolFamily::Deepgram => Err(ProviderTestEndpointError::Unsupported(
-            "Deepgram 请在「语音识别」里点「测试模型」验证：会发 1 秒测试音频，费用极少",
+            "Deepgram 请在「语音识别」或「语音合成」里点「测试模型」验证：会发 1 秒测试音频或合成一个单词，费用极少",
         )),
         ProviderProtocolFamily::FishAudio => Err(ProviderTestEndpointError::Unsupported(
             "Fish Audio 请在「语音合成」里点「测试模型」试听验证：会合成“你好”两个字",
+        )),
+        ProviderProtocolFamily::ElevenLabs => Err(ProviderTestEndpointError::Unsupported(
+            "ElevenLabs 请在「语音合成」里点「测试模型」试听验证：会合成“你好”两个字",
+        )),
+        ProviderProtocolFamily::AssemblyAi => Err(ProviderTestEndpointError::Unsupported(
+            "AssemblyAI 请在「语音识别」里点「测试模型」验证：会发 1 秒测试音频，费用极少",
         )),
     }
 }
@@ -312,7 +318,9 @@ fn provider_models_base(protocol: ProviderProtocolFamily, base_url: &str) -> Str
         | ProviderProtocolFamily::EdgeTts
         | ProviderProtocolFamily::GptSovits
         | ProviderProtocolFamily::Deepgram
-        | ProviderProtocolFamily::FishAudio => trimmed.to_owned(),
+        | ProviderProtocolFamily::FishAudio
+        | ProviderProtocolFamily::ElevenLabs
+        | ProviderProtocolFamily::AssemblyAi => trimmed.to_owned(),
     }
 }
 
@@ -1371,7 +1379,9 @@ impl ApiService {
                         | ProviderProtocolFamily::EdgeTts
                         | ProviderProtocolFamily::GptSovits
                         | ProviderProtocolFamily::Deepgram
-                        | ProviderProtocolFamily::FishAudio => {
+                        | ProviderProtocolFamily::FishAudio
+                        | ProviderProtocolFamily::ElevenLabs
+                        | ProviderProtocolFamily::AssemblyAi => {
                             Err((None, "当前协议不支持通用 HTTP 测试连接".to_owned()))
                         }
                         ProviderProtocolFamily::OpenRouter
@@ -2609,7 +2619,9 @@ impl ApiService {
                 | ProviderProtocolFamily::EdgeTts
                 | ProviderProtocolFamily::GptSovits
                 | ProviderProtocolFamily::Deepgram
-                | ProviderProtocolFamily::FishAudio => record.base_url.clone(),
+                | ProviderProtocolFamily::FishAudio
+                | ProviderProtocolFamily::ElevenLabs
+                | ProviderProtocolFamily::AssemblyAi => record.base_url.clone(),
                 ProviderProtocolFamily::GeminiNative => format!(
                     "{}/v1beta/models",
                     provider_models_base(record.protocol, &record.base_url)
@@ -3801,7 +3813,9 @@ fn image_catalog_url(
         | ProviderProtocolFamily::EdgeTts
         | ProviderProtocolFamily::GptSovits
         | ProviderProtocolFamily::Deepgram
-        | ProviderProtocolFamily::FishAudio => Err("当前协议不支持生图模型列表检查".into()),
+        | ProviderProtocolFamily::FishAudio
+        | ProviderProtocolFamily::ElevenLabs
+        | ProviderProtocolFamily::AssemblyAi => Err("当前协议不支持生图模型列表检查".into()),
     }
 }
 
@@ -4298,6 +4312,14 @@ where
         ProviderProtocolFamily::FishAudio => {
             let _ = verify_hop(base_url)?;
             Ok((catalog_static_model_entries("fish_audio"), false))
+        }
+        ProviderProtocolFamily::ElevenLabs => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("elevenlabs"), false))
+        }
+        ProviderProtocolFamily::AssemblyAi => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("assemblyai"), false))
         }
         ProviderProtocolFamily::OpenRouter => {
             let or_deadline = (Instant::now() + OPENROUTER_REFRESH_BUDGET).min(total_deadline);

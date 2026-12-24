@@ -30,8 +30,8 @@ const INITIAL = {
   search_enabled: false, search_provider: "tavily", search_host: "https://api.tavily.com", metaso_host: "https://metaso.cn",
   rag_enabled: false, rag_host: "", rag_dataset_ids: [],
 };
-const KEY_KINDS = ["weather", "search", "metaso", "rag"];
-const KEY_LABEL = { metaso: "秘塔", search: "Tavily", weather: "天气", rag: "RAGFlow" };
+const KEY_KINDS = ["weather", "search", "metaso", "exa", "keenable", "rag"];
+const KEY_LABEL = { metaso: "秘塔", search: "Tavily", exa: "Exa", keenable: "Keenable", weather: "天气", rag: "RAGFlow" };
 const emptyKeys = () => Object.fromEntries(KEY_KINDS.map((kind) => [kind, { action: "keep", value: "" }]));
 const parseLines = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
   const index = line.indexOf("|");
@@ -357,19 +357,22 @@ export default function VoicePluginsCard({ active = true, status = null }) {
         onToggle={(e) => setSearchOpen(Boolean(e.currentTarget.open))}
       >
         <summary>
-          第三方联网搜索补充（Tavily / 秘塔 · 供无原生联网的大模型使用{config.search_enabled ? " · 已启用" : ""}）
+          第三方联网搜索补充（Tavily / 秘塔 / Exa / Keenable · 供无原生联网的大模型使用{config.search_enabled ? " · 已启用" : ""}）
         </summary>
         {searchOpen && <div className="voice-private-service">
           {toggle("search_enabled", "启用联网搜索")}
           <label className="voice-form-group">搜索服务
             <select className="select-input" aria-label="搜索服务" value={config.search_provider} disabled={saving} onChange={(e) => set("search_provider", e.target.value)}>
               <option value="tavily">Tavily</option><option value="metaso">秘塔 Metaso</option>
+              <option value="exa">Exa</option><option value="keenable">Keenable</option>
             </select>
           </label>
           {config.search_provider === "metaso" ? <>
             {field("metaso_host", "秘塔 API 地址", "https://metaso.cn")}
             {keyField("metaso", "秘塔 API 密钥")}
-          </> : <>
+          </> : config.search_provider === "exa" ? keyField("exa", "Exa API 密钥")
+            : config.search_provider === "keenable" ? keyField("keenable", "Keenable API 密钥")
+            : <>
             {field("search_host", "Tavily API 地址", "https://api.tavily.com")}
             {keyField("search", "Tavily API 密钥")}
           </>}

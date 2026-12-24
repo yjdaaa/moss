@@ -7,23 +7,29 @@
 //! - [`wav`]：WAV 编解码（识别上传、合成结果解析）；
 //! - [`local`]：本地模型辅助程序 `moss-voice-local` 的客户端（NV6：Silero 判停、SenseVoice 识别、Kokoro 合成）；
 //! - [`doubao`]：豆包（火山引擎）流式识别与双向流式合成（NV7，协议移植自 univoice `021113f`，MIT）；
-//! - [`deepgram`]：Deepgram 流式识别；[`fish`]：Fish Audio 流式合成（官方 HTTP 接口）；
+//! - [`deepgram`]：Deepgram 流式识别与 Aura 朗读；[`assemblyai`]：AssemblyAI v3 流式识别；
+//! - [`fish`]：Fish Audio 流式合成；[`elevenlabs`]：ElevenLabs 流式合成与音色列表（均为官方 HTTP 接口）；
 //! - [`resample`]：线性插值重采样（会话与豆包识别共用）。
 //!
 //! 错误信息只描述原因，**不含地址与密钥**（不使用 reqwest 的原始错误描述，它会带上完整地址）。
 
+pub mod assemblyai;
 pub mod audio_cpp;
 pub mod dashscope;
 pub mod deepgram;
 pub mod doubao;
 pub mod edge;
+pub mod elevenlabs;
 pub mod fish;
 pub mod gpt_sovits;
 mod history;
 pub mod local;
 pub mod openai;
+mod pcm_stream;
 pub mod resample;
 pub mod speech_cpp;
+#[cfg(test)]
+mod test_http;
 pub mod text;
 pub mod vision;
 pub mod wav;

@@ -263,12 +263,15 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     "edge_tts",
     "gpt_sovits",
     "fish_audio",
+    "deepgram",
+    "elevenlabs",
   ]);
   assert.deepEqual(allowedProtocolsForSlot("voice_asr"), [
     "openai_compat",
     "local_gateway",
     "doubao_ws",
     "deepgram",
+    "assemblyai",
   ]);
   assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "dashscope" }), false, "voice_asr 排除无 /audio/transcriptions 的百炼协议");
   assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "edge_tts" }), false);
@@ -595,7 +598,7 @@ test("aiRegistryStore 总管抽屉全局控制支持跨页定位服务商、直�
 
 test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服务端目录并向后兼容静态回退，create/update 透传 vendor_id/region_id，清理与解绑严格限制请求字段", async () => {
   // 不传 catalog 时完全沿用静态回退表
-  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway", "doubao_ws", "deepgram"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway", "doubao_ws", "deepgram", "assemblyai"]);
   assert.equal(slotAllowsFallback("draw_text"), true);
   assert.equal(slotAllowsFallback("voice_llm"), true);
   assert.equal(slotAllowsFallback("draw_image"), false);
@@ -2200,6 +2203,25 @@ test("两层收起与先选后确认纯逻辑：-realtime/-filetrans 硬排除�
   assert.equal(isDedicatedAudioProtocolModel("openai/gpt-4o-realtime-preview"), true);
   assert.equal(isDedicatedAudioProtocolModel("distil-whisper-large-v3"), false);
   assert.equal(isDedicatedAudioProtocolModel("indextts-2"), false);
+  assert.equal(isDedicatedAudioProtocolModel("assemblyai-stt-3-7-realtime"), false, "AssemblyAI 走专用流式协议，官方模型名自带 -realtime");
+
+  // Deepgram 同一账号在识别与合成槽只列对应方向；ElevenLabs / AssemblyAI 预设齐全且不被隐藏
+  const presetIds = (slotId, protocol) => {
+    const vendor = FALLBACK_AI_CATALOG.vendors.find((v) => v.id === protocol);
+    const models = vendor.static_models.map(({ id, label, capabilities }) => ({
+      id, display_name: label, detected_capabilities: capabilities, capability_overrides: null,
+    }));
+    const { matched } = partitionSlotModels(slotId, { id: "p", protocol, models });
+    return matched.map((m) => m.id).sort();
+  };
+  assert.deepEqual(presetIds("voice_asr", "deepgram"), ["nova-2", "nova-3"]);
+  assert.deepEqual(presetIds("voice_tts", "deepgram"), [
+    "aura-2-andromeda-en", "aura-2-apollo-en", "aura-2-arcas-en", "aura-2-helena-en", "aura-2-thalia-en", "aura-asteria-en",
+  ]);
+  assert.deepEqual(presetIds("voice_tts", "elevenlabs"), ["eleven_flash_v2_5", "eleven_multilingual_v2"]);
+  assert.deepEqual(presetIds("voice_asr", "assemblyai"), [
+    "assemblyai-stt-3-7-realtime", "assemblyai-stt-3-7-realtime-agent", "universal-3-6-pro",
+  ]);
 
   for (const [slotId, cap] of [["voice_asr", "asr"], ["voice_tts", "tts"]]) {
     for (const badId of ["qwen-asr-realtime", "paraformer-filetrans", "indextts-2-realtime"]) {

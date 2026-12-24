@@ -481,6 +481,9 @@
 .ai-inline-field > select {
   width: 100%;
 }
+.ai-inline-field > .btn {
+  align-self: flex-start;
+}
 
 .ai-inline-key-submit-row {
   display: flex;

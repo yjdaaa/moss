@@ -33,12 +33,18 @@ pub enum ProviderProtocolFamily {
     EdgeTts,
     #[serde(rename = "gpt_sovits")]
     GptSovits,
-    /// Deepgram 流式语音识别（仅 `voice_asr`）。
+    /// Deepgram 流式识别与 Aura 朗读（`voice_asr` / `voice_tts`，两条线共用一个密钥）。
     #[serde(rename = "deepgram")]
     Deepgram,
     /// Fish Audio 语音合成（仅 `voice_tts`）。
     #[serde(rename = "fish_audio")]
     FishAudio,
+    /// ElevenLabs 语音合成（仅 `voice_tts`）。
+    #[serde(rename = "elevenlabs")]
+    ElevenLabs,
+    /// AssemblyAI v3 流式语音识别（仅 `voice_asr`）。
+    #[serde(rename = "assemblyai")]
+    AssemblyAi,
 }
 
 impl ProviderProtocolFamily {
@@ -55,6 +61,8 @@ impl ProviderProtocolFamily {
             Self::GptSovits => "gpt_sovits",
             Self::Deepgram => "deepgram",
             Self::FishAudio => "fish_audio",
+            Self::ElevenLabs => "elevenlabs",
+            Self::AssemblyAi => "assemblyai",
         }
     }
 
@@ -65,6 +73,8 @@ impl ProviderProtocolFamily {
             Self::DoubaoWs => AuthHeaderScheme::DoubaoApiKeyOrPair,
             Self::EdgeTts => AuthHeaderScheme::None,
             Self::Deepgram => AuthHeaderScheme::AuthorizationToken,
+            Self::ElevenLabs => AuthHeaderScheme::XiApiKey,
+            Self::AssemblyAi => AuthHeaderScheme::AuthorizationRaw,
             Self::OpenRouter
             | Self::TypeSafe
             | Self::OpenAiCompat
@@ -94,6 +104,8 @@ impl ProviderProtocolFamily {
             Self::GptSovits => "http://127.0.0.1:9880",
             Self::Deepgram => "wss://api.deepgram.com/v1/listen",
             Self::FishAudio => "https://api.fish.audio",
+            Self::ElevenLabs => "https://api.elevenlabs.io",
+            Self::AssemblyAi => "wss://streaming.assemblyai.com/v3/ws",
         }
     }
 }
@@ -146,6 +158,12 @@ pub enum AuthHeaderScheme {
     /// Deepgram 专用：`Authorization: Token <key>`（用 Bearer 会被判为临时令牌而返回 401）。
     #[serde(rename = "authorization_token")]
     AuthorizationToken,
+    /// AssemblyAI 专用：`Authorization: <key>`，不带任何前缀。
+    #[serde(rename = "authorization_raw")]
+    AuthorizationRaw,
+    /// ElevenLabs 专用：`xi-api-key: <key>`。
+    #[serde(rename = "xi_api_key")]
+    XiApiKey,
     #[serde(rename = "x_goog_api_key")]
     XGoogApiKey,
     /// 豆包单框密钥方案：新版 API Key 走 `X-Api-Key`，旧版纯数字 `APPID:Token` 拆为互斥的 `X-Api-App-Key` + `X-Api-Access-Key`。

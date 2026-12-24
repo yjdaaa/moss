@@ -39,6 +39,9 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
     "edge_tts",
     "deepgram_asr_ws",
     "fish_tts",
+    "deepgram_tts",
+    "elevenlabs_tts",
+    "assemblyai_asr_ws",
     "local_engine",
     "decide_openrouter",
     "decide_systemone",
@@ -413,7 +416,7 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
     },
     {
       id: "deepgram",
-      name: "Deepgram 语音识别",
+      name: "Deepgram",
       legacy_protocol: "deepgram",
       keys_url: null,
       auth_scheme: "authorization_token",
@@ -427,13 +430,22 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
         {
           id: "default",
           label: "官方（api.deepgram.com）",
-          endpoints: [{ wire: "deepgram_asr_ws", base_url: "wss://api.deepgram.com/v1/listen" }],
+          endpoints: [
+            { wire: "deepgram_asr_ws", base_url: "wss://api.deepgram.com/v1/listen" },
+            { wire: "deepgram_tts", base_url: "https://api.deepgram.com/v1/speak" },
+          ],
           extra_allowed_origins: ["https://api.deepgram.com"],
         },
       ],
       static_models: [
         { id: "nova-2", label: "Nova-2（中文流式识别）", capabilities: ["asr"] },
         { id: "nova-3", label: "Nova-3（中文流式识别，支持热词）", capabilities: ["asr"] },
+        { id: "aura-2-thalia-en", label: "Aura-2 Thalia（英文朗读 · 女声）", capabilities: ["tts"] },
+        { id: "aura-2-andromeda-en", label: "Aura-2 Andromeda（英文朗读 · 女声）", capabilities: ["tts"] },
+        { id: "aura-2-helena-en", label: "Aura-2 Helena（英文朗读 · 女声）", capabilities: ["tts"] },
+        { id: "aura-2-apollo-en", label: "Aura-2 Apollo（英文朗读 · 男声）", capabilities: ["tts"] },
+        { id: "aura-2-arcas-en", label: "Aura-2 Arcas（英文朗读 · 男声）", capabilities: ["tts"] },
+        { id: "aura-asteria-en", label: "Aura-1 Asteria（英文朗读 · 女声）", capabilities: ["tts"] },
       ],
     },
     {
@@ -461,6 +473,57 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
         { id: "s3-pro", label: "S3 Pro（付费）", capabilities: ["tts"] },
         { id: "s2.1-pro-free", label: "S2.1 Pro 免费版", capabilities: ["tts"] },
         { id: "s2.1-pro", label: "S2.1 Pro（付费）", capabilities: ["tts"] },
+      ],
+    },
+    {
+      id: "elevenlabs",
+      name: "ElevenLabs 语音合成",
+      legacy_protocol: "elevenlabs",
+      keys_url: null,
+      auth_scheme: "xi_api_key",
+      key_shape: "api_key",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: true,
+      is_local: false,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "default",
+          label: "官方（api.elevenlabs.io）",
+          endpoints: [{ wire: "elevenlabs_tts", base_url: "https://api.elevenlabs.io" }],
+          extra_allowed_origins: [],
+        },
+      ],
+      static_models: [
+        { id: "eleven_multilingual_v2", label: "Multilingual v2（多语言，含中文）", capabilities: ["tts"] },
+        { id: "eleven_flash_v2_5", label: "Flash v2.5（低延迟，含中文）", capabilities: ["tts"] },
+      ],
+    },
+    {
+      id: "assemblyai",
+      name: "AssemblyAI 语音识别",
+      legacy_protocol: "assemblyai",
+      keys_url: null,
+      auth_scheme: "authorization_raw",
+      key_shape: "api_key",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: true,
+      is_local: false,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "default",
+          label: "官方（streaming.assemblyai.com）",
+          endpoints: [{ wire: "assemblyai_asr_ws", base_url: "wss://streaming.assemblyai.com/v3/ws" }],
+          extra_allowed_origins: ["https://api.assemblyai.com"],
+        },
+      ],
+      static_models: [
+        { id: "assemblyai-stt-3-7-realtime-agent", label: "STT 3.7 Realtime Agent（中文流式识别，推荐）", capabilities: ["asr"] },
+        { id: "assemblyai-stt-3-7-realtime", label: "STT 3.7 Realtime（中文流式识别）", capabilities: ["asr"] },
+        { id: "universal-3-6-pro", label: "Universal 3.6 Pro（中文流式识别）", capabilities: ["asr"] },
       ],
     },
     {
@@ -528,15 +591,15 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
     {
       id: "voice_tts",
       label: "语音合成 TTS",
-      accepted_wires: ["openai_speech", "dashscope_tts", "doubao_tts_ws", "edge_tts", "fish_tts", "local_engine"],
-      accepted_legacy_protocols: ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits", "fish_audio"],
+      accepted_wires: ["openai_speech", "dashscope_tts", "doubao_tts_ws", "edge_tts", "fish_tts", "deepgram_tts", "elevenlabs_tts", "local_engine"],
+      accepted_legacy_protocols: ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits", "fish_audio", "deepgram", "elevenlabs"],
       policies: ["no_chat_only_gateway", "no_token_plan_credential", "no_fallback"],
     },
     {
       id: "voice_asr",
       label: "语音识别 ASR",
-      accepted_wires: ["openai_transcribe", "dashscope_asr", "doubao_asr_ws", "deepgram_asr_ws", "local_engine"],
-      accepted_legacy_protocols: ["openai_compat", "local_gateway", "doubao_ws", "deepgram"],
+      accepted_wires: ["openai_transcribe", "dashscope_asr", "doubao_asr_ws", "deepgram_asr_ws", "assemblyai_asr_ws", "local_engine"],
+      accepted_legacy_protocols: ["openai_compat", "local_gateway", "doubao_ws", "deepgram", "assemblyai"],
       policies: ["no_chat_only_gateway", "no_token_plan_credential", "no_fallback"],
     },
     {
@@ -1012,6 +1075,8 @@ function summarizeMatchedVendor(vendor, region) {
     || vendor.legacy_protocol === "gpt_sovits"
     || vendor.legacy_protocol === "deepgram"
     || vendor.legacy_protocol === "fish_audio"
+    || vendor.legacy_protocol === "elevenlabs"
+    || vendor.legacy_protocol === "assemblyai"
   ) {
     return `已识别：${vendor.name}${regionText}（模型列表读取内置预设，不自动发网络请求）`;
   }
@@ -1116,6 +1181,9 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
       normalizedUrl = matchedEp ? matchedEp.base_url : (defaultUrl || `${parsed.origin}${cleanInPath}`);
     } else if (vendor.legacy_protocol === "gpt_sovits") {
       normalizedUrl = `${parsed.origin}${stripGptSovitsSuffix(parsed.pathname)}`;
+    } else if (vendor.legacy_protocol === "assemblyai") {
+      // 粘贴的是整段识别域名（api.assemblyai.com）时，保存流式识别地址
+      normalizedUrl = defaultUrl;
     } else if (defaultUrl) {
       try {
         const defParsed = new URL(defaultUrl);

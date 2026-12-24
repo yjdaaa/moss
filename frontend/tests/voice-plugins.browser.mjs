@@ -24,7 +24,7 @@ try {
     // Older settings intentionally lack Metaso & llm_web_search fields; status contains bools,
     // never existing credential text.
     let settings=JSON.parse(sessionStorage.getItem('__mock_settings')||'null')||{search_host:'https://api.tavily.com',search_enabled:false};
-    let keys={weather:false,search:true,metaso:false,rag:false};
+    let keys={weather:false,search:true,metaso:false,exa:false,keenable:false,rag:false};
     let llm_native_search={configured:true,supported:true,vendor:'阿里云百炼 / 千问',model:'qwen-plus',unsupported_observed:false};
     window.__setLlmNativeSearch=(next)=>{llm_native_search=next;};
     window.__setLegacyWeather=(enabled)=>{settings={...settings,weather_enabled:enabled,weather_host:enabled?'https://weather.example.org':''};sessionStorage.setItem('__mock_settings',JSON.stringify(settings));};
@@ -68,6 +68,15 @@ try {
   await page.getByLabel('搜索服务').waitFor();
   assert.equal(await page.getByLabel('搜索服务').inputValue(),'tavily');
   assert.equal(await page.getByLabel('秘塔 API 地址',{exact:true}).count(),0,'未选择的服务商不显示输入框');
+  // Exa / Keenable 只有官方地址，只填各自密钥，来回切换草稿互不覆盖
+  for(const [id,name] of [['exa','Exa'],['keenable','Keenable']]){
+    await page.getByLabel('搜索服务').selectOption(id);
+    assert.equal(await page.getByLabel(/API 地址/).count(),0,`${name} 不显示地址输入框`);
+    await page.getByLabel(`${name} API 密钥 密钥操作`).selectOption('set');
+    await page.getByLabel(`${name} API 密钥 新密钥`).fill(`FAKE_${id}_ONLY`);
+  }
+  await page.getByLabel('搜索服务').selectOption('exa');
+  assert.equal(await page.getByLabel('Exa API 密钥 新密钥').inputValue(),'FAKE_exa_ONLY');
   await page.getByLabel('搜索服务').selectOption('metaso');
   assert.equal(await page.getByLabel('秘塔 API 地址',{exact:true}).inputValue(),'https://metaso.cn');
   assert.equal(await page.getByLabel('Tavily API 地址').count(),0);
@@ -83,6 +92,8 @@ try {
   assert.equal(payload.settings.llm_web_search,true);
   assert.equal(payload.settings.search_provider,'metaso');
   assert.deepEqual(payload.keys.metaso,{action:'set',value:'NV11_FAKE_METASO_ONLY'});
+  assert.deepEqual(payload.keys.exa,{action:'set',value:'FAKE_exa_ONLY'});
+  assert.deepEqual(payload.keys.keenable,{action:'set',value:'FAKE_keenable_ONLY'});
   assert.deepEqual(payload.keys.search,{action:'keep',value:''});
   assert(!JSON.stringify(payload.settings).includes('NV11_FAKE_METASO_ONLY'));
 

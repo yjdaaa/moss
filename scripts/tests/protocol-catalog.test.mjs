@@ -284,12 +284,14 @@ test("checkProtocolCatalog 在临时工作区端到端拦截新增违规文件",
   }
 });
 
-test("目录 auth_scheme 唯一确定性：校验 11 协议 1:1 鉴权头映射、拦截悬空/错配/内置引擎越权与前后端漂移", () => {
+test("目录 auth_scheme 唯一确定性：校验 13 协议 1:1 鉴权头映射、拦截悬空/错配/内置引擎越权与前后端漂移", () => {
   assert.deepEqual(Object.keys(PROTOCOL_TO_AUTH_SCHEME).sort(), [
+    "assemblyai",
     "dashscope",
     "deepgram",
     "doubao_ws",
     "edge_tts",
+    "elevenlabs",
     "fish_audio",
     "gemini_native",
     "gpt_sovits",
@@ -347,7 +349,7 @@ test("目录 auth_scheme 唯一确定性：校验 11 协议 1:1 鉴权头映射�
 
 test("单一鉴权头扫描：拦截同一请求构建函数内双头并喷，并对分函数/生命周期/注释测试/纯脱敏/白名单互斥分支零误报", () => {
   // 1) 拦截 bearer_auth( 与 x-api-key / x-goog-api-key / x-api-access-key 同函数双喷
-  for (const customHeader of ["x-api-key", "x-goog-api-key", "x-api-access-key"]) {
+  for (const customHeader of ["x-api-key", "xi-api-key", "x-goog-api-key", "x-api-access-key"]) {
     const badRust = [
       "pub fn build_bad_req(client: &reqwest::Client, url: &str, key: &str) -> reqwest::RequestBuilder {",
       "    client",

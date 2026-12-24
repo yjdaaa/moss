@@ -350,9 +350,64 @@ pub fn is_edge_tts_official_wss_url(url: &str) -> bool {
     path.is_empty() || path == "/consumer/speech/synthesize/readaloud/edge/v1"
 }
 
-/// 严格判断目标地址是否属于官方 `wss://api.deepgram.com:443` 源。
-pub fn is_deepgram_official_wss_url(url: &str) -> bool {
+/// 严格判断目标地址是否属于 Deepgram 官方源：识别走 `wss://api.deepgram.com:443`，朗读走 `https://api.deepgram.com:443`。
+pub fn is_deepgram_official_url(url: &str) -> bool {
     is_official_host(url, "wss", "api.deepgram.com")
+        || is_official_host(url, "https", "api.deepgram.com")
+}
+
+/// AssemblyAI 流式识别官方主机名。
+const ASSEMBLYAI_STREAMING_HOST: &str = "streaming.assemblyai.com";
+/// AssemblyAI 官方文档里整段识别用的主机名：粘贴它也认得出来，发送时统一走流式主机。
+const ASSEMBLYAI_API_HOST: &str = "api.assemblyai.com";
+
+/// 严格判断目标地址是否属于 AssemblyAI 官方源（流式 `wss://streaming.assemblyai.com`，或粘贴来的 `https://api.assemblyai.com`）。
+pub fn is_assemblyai_official_url(url: &str) -> bool {
+    is_official_host(url, "wss", ASSEMBLYAI_STREAMING_HOST)
+        || is_official_host(url, "https", ASSEMBLYAI_API_HOST)
+}
+
+/// 严格判断目标地址是否属于官方 `https://api.elevenlabs.io:443` 源。
+pub fn is_elevenlabs_official_https_url(url: &str) -> bool {
+    is_official_host(url, "https", "api.elevenlabs.io")
+}
+
+/// ElevenLabs 音色 ID 会拼进请求路径，只放行官方格式的 ASCII 字母数字。
+pub fn validate_elevenlabs_voice_id(voice_id: &str) -> Result<&str, &'static str> {
+    let trimmed = voice_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err("ElevenLabs 音色 ID 长度须在 1 到 64 个字符之间");
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("ElevenLabs 音色 ID 只能包含字母和数字，请从音色列表选择或粘贴 voice_id");
+    }
+    Ok(trimmed)
+}
+
+/// 一把密钥同时走 WebSocket 与 HTTPS 的协议：两种协议头都收，凭据范围统一按 WebSocket 源计算。
+fn accepts_ws_and_http(protocol: ProviderProtocolFamily) -> bool {
+    matches!(
+        protocol,
+        ProviderProtocolFamily::Deepgram | ProviderProtocolFamily::AssemblyAi
+    )
+}
+
+/// 替换地址的协议头，其余部分原样保留（`https` ↔ `wss`、`http` ↔ `ws`）。
+pub(crate) fn with_ws_scheme(cleaned: &str) -> String {
+    match cleaned.split_once("://") {
+        Some(("https", rest)) => format!("wss://{rest}"),
+        Some(("http", rest)) => format!("ws://{rest}"),
+        _ => cleaned.to_owned(),
+    }
+}
+
+/// [`with_ws_scheme`] 的反向替换。
+pub(crate) fn with_http_scheme(cleaned: &str) -> String {
+    match cleaned.split_once("://") {
+        Some(("wss", rest)) => format!("https://{rest}"),
+        Some(("ws", rest)) => format!("http://{rest}"),
+        _ => cleaned.to_owned(),
+    }
 }
 
 /// 严格判断目标地址是否属于官方 `https://api.fish.audio:443` 源。
@@ -623,6 +678,25 @@ pub fn canonical_origin(parsed: &Url) -> Result<String, UrlValidationError> {
     Ok(format!("{scheme}://{host}:{port}"))
 }
 
+/// 凭据绑定用的源站：识别与朗读共用密钥的协议，HTTP(S) 地址先换成对应的 WS(S) 再取指纹，
+/// 这样已按 `wss://` 源保存的密钥换到 `https://` 朗读端点时无需重填。
+fn credential_origin(
+    protocol: ProviderProtocolFamily,
+    parsed: &Url,
+) -> Result<String, UrlValidationError> {
+    let origin = canonical_origin(parsed)?;
+    if !accepts_ws_and_http(protocol) {
+        return Ok(origin);
+    }
+    let origin = with_ws_scheme(&origin);
+    if protocol == ProviderProtocolFamily::AssemblyAi
+        && origin == format!("wss://{ASSEMBLYAI_API_HOST}:443")
+    {
+        return Ok(format!("wss://{ASSEMBLYAI_STREAMING_HOST}:443"));
+    }
+    Ok(origin)
+}
+
 fn reject_malformed_url_rest(
     rest: &str,
     forbid_encoded_slash: bool,
@@ -727,10 +801,11 @@ fn validate_common_url(
     }
     let is_ws_protocol = matches!(
         protocol,
-        ProviderProtocolFamily::DoubaoWs
-            | ProviderProtocolFamily::EdgeTts
-            | ProviderProtocolFamily::Deepgram
-    );
+        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts
+    ) || (accepts_ws_and_http(protocol)
+        && trimmed
+            .get(..2)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ws")));
     if is_ws_protocol {
         reject_malformed_or_dot_ws_url(trimmed, true)?;
     } else {
@@ -766,9 +841,13 @@ fn validate_common_url(
     match protocol {
         ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::Deepgram => {
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::AssemblyAi => {
             if scheme == "ws" && !is_loopback_host(host) {
                 return Err(UrlValidationError::NonLoopbackWsNotAllowed);
+            }
+            if scheme == "http" && !is_loopback_host(host) {
+                return Err(UrlValidationError::NonLoopbackHttpNotAllowed);
             }
         }
         ProviderProtocolFamily::GptSovits => {
@@ -782,7 +861,8 @@ fn validate_common_url(
         | ProviderProtocolFamily::DashScope
         | ProviderProtocolFamily::GeminiNative
         | ProviderProtocolFamily::LocalGateway
-        | ProviderProtocolFamily::FishAudio => {
+        | ProviderProtocolFamily::FishAudio
+        | ProviderProtocolFamily::ElevenLabs => {
             if scheme == "http" && !is_loopback_host(host) {
                 return Err(UrlValidationError::NonLoopbackHttpNotAllowed);
             }
@@ -792,7 +872,7 @@ fn validate_common_url(
 }
 
 /// 严格校验要落盘保存的供应商 `base_url`（禁止查询参数、片段、账号密码、路径跳转；
-/// 仅 `GptSovits` 放行私网/回环 `http://`，`DoubaoWs`/`EdgeTts`/`Deepgram` 须用 `wss://` 或回环 `ws://`，其余 HTTP 协议仅回环允许 `http://`）。
+/// 仅 `GptSovits` 放行私网/回环 `http://`，`DoubaoWs`/`EdgeTts` 须用 `wss://` 或回环 `ws://`，`Deepgram`/`AssemblyAi` 收 `wss://`、`https://` 或回环明文地址，其余 HTTP 协议仅回环允许 `http://`）。
 pub fn validate_provider_base_url(
     protocol: ProviderProtocolFamily,
     raw: &str,
@@ -955,13 +1035,34 @@ fn normalize_service_path_prefix(
             }
             path.to_owned()
         }
-        ProviderProtocolFamily::Deepgram => ["/v1/listen", "/v1"]
+        ProviderProtocolFamily::Deepgram => ["/v1/listen", "/v1/speak", "/v1"]
             .into_iter()
             .find_map(|suffix| path.strip_suffix(suffix))
             .unwrap_or(path)
             .trim_end_matches('/')
             .to_owned(),
         ProviderProtocolFamily::FishAudio => ["/v1/tts", "/v1"]
+            .into_iter()
+            .find_map(|suffix| path.strip_suffix(suffix))
+            .unwrap_or(path)
+            .trim_end_matches('/')
+            .to_owned(),
+        ProviderProtocolFamily::ElevenLabs => {
+            // 合成地址末段是音色 ID，先去掉它再剥固定后缀，换音色不会变成另一个凭据范围。
+            if let Some((prefix, voice)) = path.rsplit_once('/')
+                && prefix.ends_with("/v1/text-to-speech")
+                && validate_elevenlabs_voice_id(voice).is_ok()
+            {
+                path = prefix;
+            }
+            ["/v1/text-to-speech", "/v1/voices", "/v1"]
+                .into_iter()
+                .find_map(|suffix| path.strip_suffix(suffix))
+                .unwrap_or(path)
+                .trim_end_matches('/')
+                .to_owned()
+        }
+        ProviderProtocolFamily::AssemblyAi => ["/v3/ws", "/v3", "/v2/transcript", "/v2"]
             .into_iter()
             .find_map(|suffix| path.strip_suffix(suffix))
             .unwrap_or(path)
@@ -976,7 +1077,7 @@ pub fn compute_binding_scope(
     raw_base_url: &str,
 ) -> Result<CredentialBindingScope, UrlValidationError> {
     let parsed = validate_provider_base_url(protocol, raw_base_url)?;
-    let canonical_origin = canonical_origin(&parsed)?;
+    let canonical_origin = credential_origin(protocol, &parsed)?;
     let approved_service_path_prefix =
         normalize_service_path_prefix(protocol, parsed.path(), false);
     Ok(CredentialBindingScope {
@@ -993,7 +1094,7 @@ pub fn compute_effective_request_scope(
     effective_request_url: &str,
 ) -> Result<CredentialBindingScope, UrlValidationError> {
     let parsed = validate_common_url(protocol, effective_request_url, true)?;
-    let canonical_origin = canonical_origin(&parsed)?;
+    let canonical_origin = credential_origin(protocol, &parsed)?;
     let approved_service_path_prefix = normalize_service_path_prefix(protocol, parsed.path(), true);
     Ok(CredentialBindingScope {
         protocol,

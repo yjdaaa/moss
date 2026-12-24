@@ -364,6 +364,9 @@ pub(crate) fn error_upstream(bytes: &[u8]) -> Option<String> {
                 .or_else(|| value.pointer("/data/message"))
                 .or_else(|| value.get("err_msg"))
                 .or_else(|| value.get("error"))
+                // ElevenLabs：一般错误是 `detail.message`，参数校验错误（422）是 `detail[0].msg`
+                .or_else(|| value.pointer("/detail/message"))
+                .or_else(|| value.pointer("/detail/0/msg"))
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })

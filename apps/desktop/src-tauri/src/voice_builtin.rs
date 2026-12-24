@@ -395,7 +395,7 @@ pub async fn voice_managed_clone(
     result
 }
 
-/// 读取内置服务的本地合成音色或千问复刻音色列表（`local_tts` / `tts_voices`）。
+/// 读取内置服务的本地合成音色、ElevenLabs 音色或千问复刻音色列表（`local_tts` / `tts_voices`）。
 #[tauri::command]
 pub async fn voice_builtin_models_list(
     app: tauri::AppHandle,
@@ -408,7 +408,7 @@ pub async fn voice_builtin_models_list(
     #[cfg(desktop)]
     let result = imp::run(app, move |builtin| match section.trim() {
         "local_tts" => builtin.local_tts_voices_list(&input),
-        "tts_voices" => builtin.tts_cloned_voices_list(&input),
+        "tts_voices" => builtin.tts_voices_list(&input),
         _ => Err(moss_voice::CenterError::new(
             "model_input_invalid",
             400,

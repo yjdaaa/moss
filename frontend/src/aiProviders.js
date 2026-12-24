@@ -104,7 +104,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   },
   {
     id: "deepgram",
-    label: "Deepgram 语音识别",
+    label: "Deepgram",
     shortLabel: "Deepgram",
     defaultBaseUrl: "wss://api.deepgram.com/v1/listen",
     allowsOptionalKey: false,
@@ -121,6 +121,26 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     supportsHttpTest: false,
     usesStaticPresetModels: true,
     keyPlaceholder: "输入 Fish Audio API Key",
+  },
+  {
+    id: "elevenlabs",
+    label: "ElevenLabs 语音合成",
+    shortLabel: "ElevenLabs",
+    defaultBaseUrl: "https://api.elevenlabs.io",
+    allowsOptionalKey: false,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "输入 ElevenLabs API Key",
+  },
+  {
+    id: "assemblyai",
+    label: "AssemblyAI 语音识别",
+    shortLabel: "AssemblyAI",
+    defaultBaseUrl: "wss://streaming.assemblyai.com/v3/ws",
+    allowsOptionalKey: false,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "输入 AssemblyAI API Key",
   },
 ]);
 
@@ -151,6 +171,8 @@ export function protocolUsesStaticModelPresets(protocol) {
     || protocol === "gpt_sovits"
     || protocol === "deepgram"
     || protocol === "fish_audio"
+    || protocol === "elevenlabs"
+    || protocol === "assemblyai"
   );
 }
 
@@ -269,9 +291,29 @@ export const EDGE_TTS_BUILTIN_MODELS = Object.freeze([
   { id: "edge-tts", display_name: "微软 Edge 在线朗读（免密钥）", detected_capabilities: ["tts"], capability_overrides: null },
 ]);
 
-export const DEEPGRAM_BUILTIN_MODELS = Object.freeze([
+export const DEEPGRAM_BUILTIN_ASR_MODELS = Object.freeze([
   { id: "nova-2", display_name: "Nova-2（中文流式识别）", detected_capabilities: ["asr"], capability_overrides: null },
   { id: "nova-3", display_name: "Nova-3（中文流式识别，支持热词）", detected_capabilities: ["asr"], capability_overrides: null },
+]);
+
+export const DEEPGRAM_BUILTIN_TTS_MODELS = Object.freeze([
+  { id: "aura-2-thalia-en", display_name: "Aura-2 Thalia（英文朗读 · 女声）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "aura-2-andromeda-en", display_name: "Aura-2 Andromeda（英文朗读 · 女声）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "aura-2-helena-en", display_name: "Aura-2 Helena（英文朗读 · 女声）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "aura-2-apollo-en", display_name: "Aura-2 Apollo（英文朗读 · 男声）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "aura-2-arcas-en", display_name: "Aura-2 Arcas（英文朗读 · 男声）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "aura-asteria-en", display_name: "Aura-1 Asteria（英文朗读 · 女声）", detected_capabilities: ["tts"], capability_overrides: null },
+]);
+
+export const ELEVENLABS_BUILTIN_MODELS = Object.freeze([
+  { id: "eleven_multilingual_v2", display_name: "Multilingual v2（多语言，含中文）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "eleven_flash_v2_5", display_name: "Flash v2.5（低延迟，含中文）", detected_capabilities: ["tts"], capability_overrides: null },
+]);
+
+export const ASSEMBLYAI_BUILTIN_MODELS = Object.freeze([
+  { id: "assemblyai-stt-3-7-realtime-agent", display_name: "STT 3.7 Realtime Agent（中文流式识别，推荐）", detected_capabilities: ["asr"], capability_overrides: null },
+  { id: "assemblyai-stt-3-7-realtime", display_name: "STT 3.7 Realtime（中文流式识别）", detected_capabilities: ["asr"], capability_overrides: null },
+  { id: "universal-3-6-pro", display_name: "Universal 3.6 Pro（中文流式识别）", detected_capabilities: ["asr"], capability_overrides: null },
 ]);
 
 export const FISH_AUDIO_BUILTIN_MODELS = Object.freeze([
@@ -395,9 +437,9 @@ export function allowedProtocolsForSlot(slotId, catalog = null) {
     case "voice_jev":
       return ["openrouter", "typesafe", "local_gateway"];
     case "voice_tts":
-      return ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits", "fish_audio"];
+      return ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits", "fish_audio", "deepgram", "elevenlabs"];
     case "voice_asr":
-      return ["openai_compat", "local_gateway", "doubao_ws", "deepgram"];
+      return ["openai_compat", "local_gateway", "doubao_ws", "deepgram", "assemblyai"];
     case "voice_llm":
     case "voice_vision":
       return ["openrouter", "dashscope", "openai_compat", "local_gateway"];
@@ -565,10 +607,12 @@ export function isJevModelId(modelId) {
 
 /**
  * 判断模型 ID 是否为实时会话（`-realtime`）或文件转写（`-filetrans`）等需要专用接口的音频模型。
- * 与后端 `moss_ai_protocol::url::validate_http_audio_model` 严格对齐。
+ * 与后端 `moss_ai_protocol::url::validate_http_audio_model` 严格对齐；AssemblyAI 走自己的流式协议，
+ * 官方流式模型名本身就带 `-realtime`，不在此列。
  */
 export function isDedicatedAudioProtocolModel(modelId) {
   const lower = String(modelId || "").trim().toLowerCase();
+  if (lower.startsWith("assemblyai-")) return false;
   return lower.includes("-realtime") || lower.includes("-filetrans");
 }
 
@@ -1315,12 +1359,16 @@ function mergeSlotModelsForProvider(slotId, provider) {
   } else if (slotId === "voice_asr" && provider?.protocol === "doubao_ws") {
     appendPresets = DOUBAO_BUILTIN_ASR_MODELS;
   } else if (slotId === "voice_asr" && provider?.protocol === "deepgram") {
-    appendPresets = DEEPGRAM_BUILTIN_MODELS;
+    appendPresets = DEEPGRAM_BUILTIN_ASR_MODELS;
+  } else if (slotId === "voice_asr" && provider?.protocol === "assemblyai") {
+    appendPresets = ASSEMBLYAI_BUILTIN_MODELS;
   } else if (slotId === "voice_tts") {
     if (provider?.protocol === "doubao_ws") appendPresets = DOUBAO_BUILTIN_TTS_MODELS;
     else if (provider?.protocol === "edge_tts") appendPresets = EDGE_TTS_BUILTIN_MODELS;
     else if (provider?.protocol === "gpt_sovits") appendPresets = GPT_SOVITS_BUILTIN_MODELS;
     else if (provider?.protocol === "fish_audio") appendPresets = FISH_AUDIO_BUILTIN_MODELS;
+    else if (provider?.protocol === "deepgram") appendPresets = DEEPGRAM_BUILTIN_TTS_MODELS;
+    else if (provider?.protocol === "elevenlabs") appendPresets = ELEVENLABS_BUILTIN_MODELS;
   }
 
   for (const m of baseModels) {
@@ -1348,8 +1396,8 @@ function mergeSlotModelsForProvider(slotId, provider) {
     }
   }
 
-  // 豆包同一账号同时涵盖 ASR 与 TTS 资源 ID，在对应槽位过滤掉仅声明另一方向的静态条目以免误选
-  if (provider?.protocol === "doubao_ws" && (slotId === "voice_asr" || slotId === "voice_tts")) {
+  // 豆包与 Deepgram 同一账号同时涵盖识别与合成模型，在对应槽位过滤掉仅声明另一方向的静态条目以免误选
+  if ((provider?.protocol === "doubao_ws" || provider?.protocol === "deepgram") && (slotId === "voice_asr" || slotId === "voice_tts")) {
     return merged.filter((m) => {
       const caps = effectiveModelCapabilities(m);
       if (caps.length === 0) return true;
@@ -1507,6 +1555,10 @@ export function resolveProviderVendorId(provider, catalog = null) {
       return "deepgram";
     case "fish_audio":
       return "fish_audio";
+    case "elevenlabs":
+      return "elevenlabs";
+    case "assemblyai":
+      return "assemblyai";
     case "local_gateway":
       return provider.gateway_preset || "custom_loopback";
     case "openai_compat":

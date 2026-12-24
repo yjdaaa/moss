@@ -3146,7 +3146,7 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
     let sample_url = "http://127.0.0.1:9/probe";
     let secret = "single-auth-secret-token";
 
-    // 1) 穷举全部 11 个协议族：apply_protocol_auth 严格复用 protocol.auth_header_scheme()，
+    // 1) 穷举全部 13 个协议族：apply_protocol_auth 严格复用 protocol.auth_header_scheme()，
     //    绝不双头并喷；None 零鉴权头；DoubaoApiKeyOrPair 显式拒绝（无论有无密钥）。
     let all_protocols = [
         ProviderProtocolFamily::OpenRouter,
@@ -3160,6 +3160,8 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
         ProviderProtocolFamily::GptSovits,
         ProviderProtocolFamily::Deepgram,
         ProviderProtocolFamily::FishAudio,
+        ProviderProtocolFamily::ElevenLabs,
+        ProviderProtocolFamily::AssemblyAi,
     ];
 
     for protocol in all_protocols {
@@ -3216,14 +3218,17 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
                     );
                 }
             }
-            AuthHeaderScheme::DoubaoApiKeyOrPair | AuthHeaderScheme::AuthorizationToken => {
-                let err = built.expect_err("语音 WebSocket 协议不走 HTTP 上游鉴权，必须拒绝");
+            AuthHeaderScheme::DoubaoApiKeyOrPair
+            | AuthHeaderScheme::AuthorizationToken
+            | AuthHeaderScheme::AuthorizationRaw
+            | AuthHeaderScheme::XiApiKey => {
+                let err = built.expect_err("专用语音协议不走通用 HTTP 上游鉴权，必须拒绝");
                 assert_eq!(
                     err.code,
                     laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
                 );
                 let err_no_key = apply_protocol_auth(client.get(sample_url), protocol, None)
-                    .expect_err("语音 WebSocket 协议即使无密钥也不得放行 HTTP 上游");
+                    .expect_err("专用语音协议即使无密钥也不得放行 HTTP 上游");
                 assert_eq!(
                     err_no_key.code,
                     laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
@@ -5747,9 +5752,9 @@ fn model_catalog_routes_leave_zero_process_trace_and_auto_sync_works_offline_saf
     );
 }
 
-/// Deepgram / Fish Audio：只填密钥即可建账号；刷新读内置预设、账号检查给出指引，两者都不发网；各限本槽位，Fish 未知模型拦在绑定前。
+/// Deepgram / Fish Audio / ElevenLabs / AssemblyAI：只填密钥即可建账号；刷新读内置预设、账号检查给出指引，两者都不发网；各限本槽位，Fish 未知模型拦在绑定前。
 #[test]
-fn deepgram_and_fish_audio_setup_is_offline_and_slot_scoped() {
+fn native_voice_vendors_setup_is_offline_and_slot_scoped() {
     let (_dir, service) = build_test_service();
     let call = |method: &str, path: &str, body: serde_json::Value| {
         service.dispatch_json(method, path, &body, CallerContext::Desktop)
@@ -5760,9 +5765,9 @@ fn deepgram_and_fish_audio_setup_is_offline_and_slot_scoped() {
             "deepgram",
             "wss://api.deepgram.com/v1/listen",
             "voice_asr",
-            "voice_tts",
+            "voice_llm",
             "nova-2",
-            2,
+            8,
         ),
         (
             "fish_audio",
@@ -5771,6 +5776,22 @@ fn deepgram_and_fish_audio_setup_is_offline_and_slot_scoped() {
             "voice_asr",
             "s3-pro-free",
             4,
+        ),
+        (
+            "elevenlabs",
+            "https://api.elevenlabs.io",
+            "voice_tts",
+            "voice_asr",
+            "eleven_multilingual_v2",
+            2,
+        ),
+        (
+            "assemblyai",
+            "wss://streaming.assemblyai.com/v3/ws",
+            "voice_asr",
+            "voice_tts",
+            "assemblyai-stt-3-7-realtime-agent",
+            3,
         ),
     ] {
         let (status, created) = call(
@@ -5828,5 +5849,18 @@ fn deepgram_and_fish_audio_setup_is_offline_and_slot_scoped() {
         let (status, bound) = bind(slot, model);
         assert_eq!(status, 200, "{bound}");
         rev = bound["result"]["registry_revision"].as_u64().unwrap();
+        if protocol == "deepgram" {
+            // 同一条账本、同一个凭据范围：识别绑好后直接再绑朗读，不用重填密钥
+            let (status, bound) = call(
+                "PUT",
+                "/api/ai/slots/voice_tts",
+                json!({
+                    "binding": {"mode": "registry_ref", "provider_id": id, "model_id": "aura-2-thalia-en", "expected_binding_scope": scope},
+                    "expected_registry_revision": rev
+                }),
+            );
+            assert_eq!(status, 200, "{bound}");
+            rev = bound["result"]["registry_revision"].as_u64().unwrap();
+        }
     }
 }

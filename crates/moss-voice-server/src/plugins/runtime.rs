@@ -1,6 +1,6 @@
 //! NV11: opt-in info tool routing. Host injects settings and credentials at call time.
 use super::cache::PluginCache;
-use super::{http, lunar, metaso, news, newsnow, rag, search, weather};
+use super::{exa, http, keenable, lunar, metaso, news, newsnow, rag, search, weather};
 use crate::conversation::{ToolContext, ToolExecutor, ToolOutcome};
 use chrono::{FixedOffset, Utc};
 use moss_voice_providers::{BoxFuture, ToolSpec};
@@ -46,6 +46,8 @@ impl InfoTools {
         match config["search_provider"].as_str().unwrap_or("tavily") {
             "tavily" => Some(("search", config["search_host"].as_str()?)),
             "metaso" => Some(("metaso", config["metaso_host"].as_str()?)),
+            "exa" => Some(("exa", exa::OFFICIAL_HOST)),
+            "keenable" => Some(("keenable", keenable::OFFICIAL_HOST)),
             _ => None,
         }
     }
@@ -234,10 +236,12 @@ impl InfoTools {
                     let (kind, host) =
                         Self::search_route(&config).ok_or(http::FetchError::InvalidResponse)?;
                     let query = arguments["query"].as_str().unwrap_or("");
-                    if kind == "metaso" {
-                        metaso::search(&client, host, credential.as_deref().unwrap_or(""), query)
-                    } else {
-                        search::search(&client, host, credential.as_deref().unwrap_or(""), query)
+                    let token = credential.as_deref().unwrap_or("");
+                    match kind {
+                        "metaso" => metaso::search(&client, host, token, query),
+                        "exa" => exa::search(&client, host, token, query),
+                        "keenable" => keenable::search(&client, host, token, query),
+                        _ => search::search(&client, host, token, query),
                     }
                 }
                 "search_rag" => {
@@ -592,23 +596,41 @@ mod tests {
     }
     #[test]
     fn search_selection_never_reuses_another_provider_key() {
-        struct Host;
+        struct Host {
+            provider: &'static str,
+            saved_kind: &'static str,
+        }
         impl PluginHost for Host {
             fn config(&self) -> Value {
-                json!({"search_enabled":true,"search_provider":"metaso","metaso_host":"https://metaso.cn","search_host":"https://api.tavily.com"})
+                json!({"search_enabled":true,"search_provider":self.provider,"metaso_host":"https://metaso.cn","search_host":"https://api.tavily.com"})
             }
             fn secret(&self, kind: &str) -> Option<String> {
-                (kind == "search").then(|| "tavily-fixture".into())
+                (kind == self.saved_kind).then(|| "fixture".into())
             }
             fn permitted(&self, _: &ToolContext) -> bool {
                 true
             }
         }
-        let info = InfoTools::new(Arc::new(Host)).unwrap();
-        assert!(
-            info.tools().is_empty(),
-            "Tavily credential must not enable Metaso"
-        );
+        let kinds = [
+            ("tavily", "search"),
+            ("metaso", "metaso"),
+            ("exa", "exa"),
+            ("keenable", "keenable"),
+        ];
+        for (provider, own_kind) in kinds {
+            for (_, saved_kind) in kinds {
+                let info = InfoTools::new(Arc::new(Host {
+                    provider,
+                    saved_kind,
+                }))
+                .unwrap();
+                assert_eq!(
+                    !info.tools().is_empty(),
+                    own_kind == saved_kind,
+                    "{provider} 只能用自己的密钥，不能借用 {saved_kind}"
+                );
+            }
+        }
         let config = json!({"search_provider":"invalid","search_host":"https://api.tavily.com"});
         assert!(InfoTools::search_route(&config).is_none());
     }

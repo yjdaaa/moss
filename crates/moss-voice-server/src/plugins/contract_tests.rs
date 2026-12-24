@@ -23,14 +23,18 @@ enum Provider {
     Weather,
     Tavily,
     Metaso,
+    Exa,
+    Keenable,
     Rag,
     NewsNow,
     Rss,
 }
-const PROVIDERS: [Provider; 6] = [
+const PROVIDERS: [Provider; 8] = [
     Provider::Weather,
     Provider::Tavily,
     Provider::Metaso,
+    Provider::Exa,
+    Provider::Keenable,
     Provider::Rag,
     Provider::NewsNow,
     Provider::Rss,
@@ -41,6 +45,8 @@ impl Provider {
             Self::Weather => include_str!("../../tests/fixtures/nv11/qweather-current.json"),
             Self::Tavily => include_str!("../../tests/fixtures/nv11/tavily-search.json"),
             Self::Metaso => include_str!("../../tests/fixtures/nv11/metaso-search.json"),
+            Self::Exa => include_str!("../../tests/fixtures/nv11/exa-search.json"),
+            Self::Keenable => include_str!("../../tests/fixtures/nv11/keenable-search.json"),
             Self::Rag => include_str!("../../tests/fixtures/nv11/ragflow-retrieval.json"),
             Self::NewsNow => include_str!("../../tests/fixtures/nv11/newsnow-source.json"),
             Self::Rss => include_str!("../../tests/fixtures/nv11/rss-news.xml"),
@@ -51,6 +57,8 @@ impl Provider {
             Self::Weather => weather::current(client, base, KEY, "api_key", 39.9, 116.4),
             Self::Tavily => search::search(client, base, KEY, "合成问题"),
             Self::Metaso => metaso::search(client, base, KEY, "合成问题"),
+            Self::Exa => exa::search(client, base, KEY, "合成问题"),
+            Self::Keenable => keenable::search(client, base, KEY, "合成问题"),
             Self::Rag => rag::retrieve(client, base, KEY, &["allowed".into()], "合成问题"),
             Self::NewsNow => newsnow::fetch(client, base, "synthetic-source", 3),
             Self::Rss => news::fetch_rss(client, base, 3),
@@ -299,6 +307,24 @@ fn all_provider_requests_and_success_fixtures_roundtrip_over_verified_tls() {
                     json!({"question":"合成问题","lang":"zh","stream":false,"enableMix":false,"newEngine":false})
                 );
             }
+            Provider::Exa => {
+                assert!(head.starts_with("POST /search HTTP/1.1"));
+                assert_eq!(
+                    serde_json::from_str::<Value>(body).unwrap(),
+                    json!({"query":"合成问题","type":"auto","numResults":5,"contents":{"highlights":true}})
+                );
+                assert_eq!(value["results"][0]["content"], "合成摘录一 … 合成摘录二");
+            }
+            Provider::Keenable => {
+                assert!(head.starts_with("POST /v1/search HTTP/1.1"));
+                assert_eq!(
+                    serde_json::from_str::<Value>(body).unwrap(),
+                    json!({"query":"合成问题","max_results":5,"snippet_max_length":500})
+                );
+                assert!(headers.contains(&format!("x-api-key: {}", KEY.to_lowercase())));
+                assert!(!headers.contains("authorization:"));
+                assert_eq!(value["results"][0]["content"], "合成摘要");
+            }
             Provider::Rag => {
                 assert!(head.starts_with("POST /api/v1/retrieval HTTP/1.1"));
                 assert_eq!(
@@ -323,7 +349,7 @@ fn all_provider_requests_and_success_fixtures_roundtrip_over_verified_tls() {
         }
         if matches!(
             provider,
-            Provider::Tavily | Provider::Metaso | Provider::Rag
+            Provider::Tavily | Provider::Metaso | Provider::Exa | Provider::Rag
         ) {
             assert!(headers.contains(&format!("authorization: bearer {}", KEY.to_lowercase())));
         }
@@ -343,6 +369,7 @@ fn each_provider_rejects_auth_rate_quota_server_and_redirect_errors_without_leak
             (401, FetchError::Unauthorized),
             (403, FetchError::Unauthorized),
             (429, FetchError::RateLimited),
+            (402, FetchError::QuotaExceeded),
             (432, FetchError::QuotaExceeded),
             (433, FetchError::QuotaExceeded),
             (500, FetchError::Network),
@@ -443,6 +470,8 @@ fn each_provider_rejects_malformed_or_missing_payload_instead_of_empty_success()
     }
     for (provider, body) in [
         (Provider::Tavily, r#"{"results":[]}"#),
+        (Provider::Exa, r#"{"results":[]}"#),
+        (Provider::Keenable, r#"{"results":[]}"#),
         (Provider::Rag, r#"{"code":0,"data":{"chunks":[]}}"#),
         (
             Provider::NewsNow,
@@ -589,5 +618,35 @@ fn metaso_http200_application_errors_are_classified_and_never_echoed() {
         ) {
             assert_eq!(error.result()["error"]["retryable"], false);
         }
+    }
+}
+
+/// 真实接口（手动跑）：`EXA_API_KEY=… KEENABLE_API_KEY=… cargo test -p moss-voice-server search_live -- --ignored --nocapture`
+#[test]
+#[ignore = "调用真实 Exa 与 Keenable 接口，需要密钥"]
+fn search_live() {
+    let client = http::client().unwrap();
+    let key = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("需要 {name}"));
+    let query = "What is the capital city of Australia?";
+    for (name, result) in [
+        (
+            "Exa",
+            exa::search(&client, exa::OFFICIAL_HOST, &key("EXA_API_KEY"), query),
+        ),
+        (
+            "Keenable",
+            keenable::search(
+                &client,
+                keenable::OFFICIAL_HOST,
+                &key("KEENABLE_API_KEY"),
+                query,
+            ),
+        ),
+    ] {
+        let text = result
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+            .to_string();
+        println!("{name}：{}", text.chars().take(400).collect::<String>());
+        assert!(text.contains("Canberra"), "{name}");
     }
 }

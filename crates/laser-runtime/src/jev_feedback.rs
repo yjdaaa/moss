@@ -657,7 +657,9 @@ where
                     | ProviderProtocolFamily::EdgeTts
                     | ProviderProtocolFamily::GptSovits
                     | ProviderProtocolFamily::Deepgram
-                    | ProviderProtocolFamily::FishAudio => Ok(JevFeedbackConfig {
+                    | ProviderProtocolFamily::FishAudio
+                    | ProviderProtocolFamily::ElevenLabs
+                    | ProviderProtocolFamily::AssemblyAi => Ok(JevFeedbackConfig {
                         enabled,
                         source: JevFeedbackSource::Unconfigured,
                         endpoint: DEFAULT_JEV_ENDPOINT.to_owned(),

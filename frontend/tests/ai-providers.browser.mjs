@@ -544,7 +544,7 @@ try {
               provenance: "heuristic_rule",
             },
           ];
-        } else if (found.protocol === "deepgram" || found.protocol === "fish_audio") {
+        } else if (["deepgram", "fish_audio", "elevenlabs", "assemblyai"].includes(found.protocol)) {
           const { static_models } = FALLBACK_AI_CATALOG.vendors.find((vendor) => vendor.id === found.protocol);
           found.models = static_models.map(({ id, label, capabilities }) => ({
             id, display_name: label, detected_capabilities: capabilities, capability_overrides: null, provenance: "heuristic_rule",
@@ -1768,10 +1768,12 @@ try {
   assert.equal(await sovitsCard.locator("button", { hasText: "检查账号" }).count(), 0, "gpt_sovits 不得渲染死掉的检查账号按钮");
   assert.match((await sovitsCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
 
-  // Deepgram / Fish Audio：只填密钥即可保存，地址自动带出，密钥必填
+  // Deepgram / Fish Audio / ElevenLabs / AssemblyAI：只填密钥即可保存，地址自动带出，密钥必填
   for (const [vendorId, label, baseUrl] of [
     ["deepgram", "Deepgram", "wss://api.deepgram.com/v1/listen"],
     ["fish_audio", "Fish Audio", "https://api.fish.audio"],
+    ["elevenlabs", "ElevenLabs", "https://api.elevenlabs.io"],
+    ["assemblyai", "AssemblyAI", "wss://streaming.assemblyai.com/v3/ws"],
   ]) {
     await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
     await drawer.locator(".ai-inline-vcard", { hasText: label }).click();
@@ -1837,6 +1839,10 @@ try {
             if (command === "voice_local_save") {
               window.__mossVoiceLocalSaves.push(args);
               return { running: false, local: { settings: { tts: false, asr: false } } };
+            }
+            if (command === "voice_builtin_models_list" && args.section === "tts_voices") {
+              window.__voiceListCalls = [...(window.__voiceListCalls || []), args.input];
+              return { ok: true, voices: [{ voice_id: "fixtureVoice01", name: "我的音色 A" }] };
             }
             if (command === "get_export_settings") {
               return { dir: null, effective_dir: "<downloads>", available: true, ask_each_time: false };
@@ -2010,7 +2016,52 @@ try {
       body: { provider_id: "p_4", model_id: "seed-tts-2.0", extras: {} },
     });
 
-    assert.equal(await ttsCfg.locator(".ai-inline-pill", { hasText: "Deepgram" }).count(), 0, "Deepgram 只做识别，合成槽不得出现");
+    const ttsAsrCfg = voiceTtsPage.locator('#fixture-voice-asr-probe [data-slot-configurator="voice_asr"]');
+    assert.equal(await ttsCfg.locator(".ai-inline-pill", { hasText: "AssemblyAI" }).count(), 0, "AssemblyAI 只做识别，合成槽不得出现");
+    assert.equal(await ttsAsrCfg.locator(".ai-inline-pill", { hasText: "AssemblyAI" }).count(), 1);
+    assert.equal(await ttsAsrCfg.locator(".ai-inline-pill", { hasText: "ElevenLabs" }).count(), 0, "ElevenLabs 只做合成，识别槽不得出现");
+    assert.equal(await ttsAsrCfg.locator(".ai-inline-pill", { hasText: "Deepgram" }).count(), 1);
+
+    // Deepgram 同一账号也能合成：只列英文朗读音色，识别模型不混进来
+    await ttsCfg.locator(".ai-inline-pill", { hasText: "Deepgram" }).click();
+    assert.equal(await ttsCfg.locator('[data-model-id="nova-2"]').count(), 0, "识别模型不得出现在合成槽");
+    const auraRow = ttsCfg.locator('[data-model-id="aura-2-thalia-en"]');
+    assert.match((await auraRow.textContent()) || "", /英文朗读/);
+    await auraRow.locator(".ai-inline-model-pick").click();
+    await ttsCfg.locator('[data-model-id="aura-2-thalia-en"][data-model-state="pending"]').waitFor({ state: "visible" });
+    const auraProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
+    assert.match((await auraProbe.getAttribute("title")) || "", /Hello/);
+    await auraProbe.click();
+    await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: registry.providers.find((p) => p.protocol === "deepgram").id, model_id: "aura-2-thalia-en", extras: {} },
+    });
+
+    // ElevenLabs：确认使用后才显示音色；点「刷新音色」才读列表，选中的音色随测试与保存带上
+    const elevenId = registry.providers.find((p) => p.protocol === "elevenlabs").id;
+    await ttsCfg.locator(".ai-inline-pill", { hasText: "ElevenLabs" }).click();
+    await ttsCfg.locator('[data-model-id="eleven_multilingual_v2"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
+    const voiceField = ttsCfg.getByLabel("音色", { exact: true });
+    await voiceField.waitFor({ state: "visible" });
+    assert.match((await voiceField.getAttribute("placeholder")) || "", /默认音色/);
+    assert.equal(await voiceTtsPage.evaluate(() => window.__voiceListCalls), undefined, "未点刷新不得读取音色");
+    await ttsCfg.locator("button", { hasText: "刷新音色" }).click();
+    await ttsCfg.locator("option", { hasText: "我的音色 A" }).waitFor({ state: "attached" });
+    assert.deepEqual(await voiceTtsPage.evaluate(() => window.__voiceListCalls), [{ provider_id: elevenId }]);
+    await voiceField.selectOption("fixtureVoice01");
+    await ttsCfg.locator('[data-slot-test-btn="true"]').click();
+    await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: elevenId, model_id: "eleven_multilingual_v2", extras: { voice: "fixtureVoice01" } },
+    });
+    await ttsCfg.locator("button", { hasText: "保存声音设置" }).click();
+    await ttsCfg.locator('[role="status"]', { hasText: "声音设置已保存" }).waitFor({ state: "visible" });
+    assert.equal(registry.slots.voice_tts?.extras?.voice, "fixtureVoice01");
+
+    const slotTestsBeforeFish = slotTestPayloads.length;
     await ttsCfg.locator(".ai-inline-pill", { hasText: "Fish Audio" }).click();
     await ttsCfg.locator('[data-model-id="s3-pro-free"] .ai-inline-model-pick').click();
     await ttsCfg.locator('[data-model-id="s3-pro-free"][data-model-state="pending"]').waitFor({ state: "visible" });
@@ -2048,7 +2099,8 @@ try {
       "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存",
     );
     assert.equal(testProviderPayloads.length, accountChecksBeforeVoiceProto, "语音槽位真推理不得发账号检查");
-    assert.equal(slotTestPayloads.length, slotTestsBeforeVoiceProto + 3);
+    assert.equal(slotTestPayloads.length, slotTestsBeforeFish + 2);
+    assert.equal(slotTestsBeforeFish, slotTestsBeforeVoiceProto + 3);
     await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     const promptInput = ttsCfg.locator("label", { hasText: "参考原话" }).locator("input");
     await promptInput.waitFor({ state: "visible" });

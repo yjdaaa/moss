@@ -28,10 +28,11 @@ use crate::ssrf::is_loopback_host;
 use crate::url::{
     asr_full_url, chat_only_gateway_name, clean_scheme_and_whitespace, dashscope_api_base_url,
     dashscope_tts_url_for_model, gpt_sovits_tts_url, has_forbidden_secret_query,
-    is_deepgram_official_wss_url, is_edge_tts_official_wss_url, is_fish_audio_official_https_url,
-    is_openrouter_https_url, is_token_plan_host, is_typesafe_https_url, llm_base_url,
-    raw_path_has_traversal, tts_full_url, validate_fish_audio_model, validate_http_audio_model,
-    validate_provider_base_url, validate_whisper_endpoint,
+    is_assemblyai_official_url, is_deepgram_official_url, is_edge_tts_official_wss_url,
+    is_elevenlabs_official_https_url, is_fish_audio_official_https_url, is_openrouter_https_url,
+    is_token_plan_host, is_typesafe_https_url, llm_base_url, raw_path_has_traversal, tts_full_url,
+    validate_fish_audio_model, validate_http_audio_model, validate_provider_base_url,
+    validate_whisper_endpoint, with_http_scheme, with_ws_scheme,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -52,8 +53,30 @@ const EDGE_TTS_OFFICIAL_URL: &str =
 /// Deepgram 流式识别官方端点（唯一真源常量）。
 const DEEPGRAM_LISTEN_URL: &str = "wss://api.deepgram.com/v1/listen";
 
+/// Deepgram Aura 朗读官方端点（唯一真源常量）。
+const DEEPGRAM_SPEAK_URL: &str = "https://api.deepgram.com/v1/speak";
+
 /// Fish Audio 语音合成官方端点（唯一真源常量）。
 const FISH_AUDIO_TTS_URL: &str = "https://api.fish.audio/v1/tts";
+
+/// ElevenLabs 官方接口根地址（唯一真源常量；音色 ID 由语音客户端拼在路径末段）。
+const ELEVENLABS_API_URL: &str = "https://api.elevenlabs.io";
+
+/// AssemblyAI v3 流式识别官方端点（唯一真源常量）。
+const ASSEMBLYAI_STREAM_URL: &str = "wss://streaming.assemblyai.com/v3/ws";
+
+/// 官方停用 Sarah 等旧预置音色的日期：2026-12-31（UTC 零点）。
+const ELEVENLABS_PREMADE_VOICES_END_UNIX: u64 = 1_798_675_200;
+
+/// ElevenLabs 默认音色。停用日之前用 Sarah，免费账号也能调；之后换成官方替换表里她的接替者 Talia，
+/// 免费账号调不了 Talia（实测 HTTP 402），要在界面里另选音色。
+pub fn elevenlabs_default_voice_id(now_unix_secs: u64) -> &'static str {
+    if now_unix_secs < ELEVENLABS_PREMADE_VOICES_END_UNIX {
+        "EXAVITQu4vr4xnSDxMaL"
+    } else {
+        "OZ0L6eISlOejga3XjDFt"
+    }
+}
 
 /// 离线密钥前缀提示的最小输入长度（短于此长度不给出猜测建议）。
 const MIN_KEY_PREFIX_INPUT_LEN: usize = 4;
@@ -87,6 +110,12 @@ pub enum WireKind {
     DeepgramAsrWs,
     #[serde(rename = "fish_tts")]
     FishTts,
+    #[serde(rename = "deepgram_tts")]
+    DeepgramTts,
+    #[serde(rename = "elevenlabs_tts")]
+    ElevenLabsTts,
+    #[serde(rename = "assemblyai_asr_ws")]
+    AssemblyAiAsrWs,
     #[serde(rename = "local_engine")]
     LocalEngine,
     #[serde(rename = "decide_openrouter")]
@@ -111,6 +140,9 @@ impl WireKind {
             Self::EdgeTts => "edge_tts",
             Self::DeepgramAsrWs => "deepgram_asr_ws",
             Self::FishTts => "fish_tts",
+            Self::DeepgramTts => "deepgram_tts",
+            Self::ElevenLabsTts => "elevenlabs_tts",
+            Self::AssemblyAiAsrWs => "assemblyai_asr_ws",
             Self::LocalEngine => "local_engine",
             Self::DecideOpenRouter => "decide_openrouter",
             Self::DecideSystemOne => "decide_systemone",
@@ -120,12 +152,16 @@ impl WireKind {
     pub const fn is_websocket(self) -> bool {
         matches!(
             self,
-            Self::DoubaoAsrWs | Self::DoubaoTtsWs | Self::EdgeTts | Self::DeepgramAsrWs
+            Self::DoubaoAsrWs
+                | Self::DoubaoTtsWs
+                | Self::EdgeTts
+                | Self::DeepgramAsrWs
+                | Self::AssemblyAiAsrWs
         )
     }
 }
 
-/// 全部协议线型清单（固定顺序，共 16 项）。
+/// 全部协议线型清单（固定顺序，共 19 项）。
 pub const ALL_WIRES: &[WireKind] = &[
     WireKind::OpenAiChat,
     WireKind::OpenAiImages,
@@ -140,6 +176,9 @@ pub const ALL_WIRES: &[WireKind] = &[
     WireKind::EdgeTts,
     WireKind::DeepgramAsrWs,
     WireKind::FishTts,
+    WireKind::DeepgramTts,
+    WireKind::ElevenLabsTts,
+    WireKind::AssemblyAiAsrWs,
     WireKind::LocalEngine,
     WireKind::DecideOpenRouter,
     WireKind::DecideSystemOne,
@@ -904,11 +943,17 @@ const EDGE_TTS_STATIC_MODELS: &[StaticModelSpec] = &[StaticModelSpec {
 const DEEPGRAM_REGIONS: &[VendorRegion] = &[VendorRegion {
     id: "default",
     label: "官方（api.deepgram.com）",
-    endpoints: &[VendorEndpoint {
-        wire: WireKind::DeepgramAsrWs,
-        base_url: "wss://api.deepgram.com/v1/listen",
-    }],
-    // 官方文档里整段识别用 https 地址，粘贴它也认得出来，保存时仍归一到上面的 wss 地址
+    endpoints: &[
+        VendorEndpoint {
+            wire: WireKind::DeepgramAsrWs,
+            base_url: DEEPGRAM_LISTEN_URL,
+        },
+        VendorEndpoint {
+            wire: WireKind::DeepgramTts,
+            base_url: DEEPGRAM_SPEAK_URL,
+        },
+    ],
+    // 粘贴 https 根地址或整段识别地址也认得出来
     extra_allowed_origins: &["https://api.deepgram.com"],
 }];
 
@@ -921,6 +966,88 @@ const DEEPGRAM_STATIC_MODELS: &[StaticModelSpec] = &[
     StaticModelSpec {
         id: "nova-3",
         label: "Nova-3（中文流式识别，支持热词）",
+        capabilities: &["asr"],
+    },
+    StaticModelSpec {
+        id: "aura-2-thalia-en",
+        label: "Aura-2 Thalia（英文朗读 · 女声）",
+        capabilities: &["tts"],
+    },
+    StaticModelSpec {
+        id: "aura-2-andromeda-en",
+        label: "Aura-2 Andromeda（英文朗读 · 女声）",
+        capabilities: &["tts"],
+    },
+    StaticModelSpec {
+        id: "aura-2-helena-en",
+        label: "Aura-2 Helena（英文朗读 · 女声）",
+        capabilities: &["tts"],
+    },
+    StaticModelSpec {
+        id: "aura-2-apollo-en",
+        label: "Aura-2 Apollo（英文朗读 · 男声）",
+        capabilities: &["tts"],
+    },
+    StaticModelSpec {
+        id: "aura-2-arcas-en",
+        label: "Aura-2 Arcas（英文朗读 · 男声）",
+        capabilities: &["tts"],
+    },
+    StaticModelSpec {
+        id: "aura-asteria-en",
+        label: "Aura-1 Asteria（英文朗读 · 女声）",
+        capabilities: &["tts"],
+    },
+];
+
+const ELEVENLABS_REGIONS: &[VendorRegion] = &[VendorRegion {
+    id: "default",
+    label: "官方（api.elevenlabs.io）",
+    endpoints: &[VendorEndpoint {
+        wire: WireKind::ElevenLabsTts,
+        base_url: ELEVENLABS_API_URL,
+    }],
+    extra_allowed_origins: &[],
+}];
+
+const ELEVENLABS_STATIC_MODELS: &[StaticModelSpec] = &[
+    StaticModelSpec {
+        id: "eleven_multilingual_v2",
+        label: "Multilingual v2（多语言，含中文）",
+        capabilities: &["tts"],
+    },
+    StaticModelSpec {
+        id: "eleven_flash_v2_5",
+        label: "Flash v2.5（低延迟，含中文）",
+        capabilities: &["tts"],
+    },
+];
+
+const ASSEMBLYAI_REGIONS: &[VendorRegion] = &[VendorRegion {
+    id: "default",
+    label: "官方（streaming.assemblyai.com）",
+    endpoints: &[VendorEndpoint {
+        wire: WireKind::AssemblyAiAsrWs,
+        base_url: ASSEMBLYAI_STREAM_URL,
+    }],
+    // 官方文档里整段识别用这个地址，粘贴它也认得出来，发送时统一走流式端点
+    extra_allowed_origins: &["https://api.assemblyai.com"],
+}];
+
+const ASSEMBLYAI_STATIC_MODELS: &[StaticModelSpec] = &[
+    StaticModelSpec {
+        id: "assemblyai-stt-3-7-realtime-agent",
+        label: "STT 3.7 Realtime Agent（中文流式识别，推荐）",
+        capabilities: &["asr"],
+    },
+    StaticModelSpec {
+        id: "assemblyai-stt-3-7-realtime",
+        label: "STT 3.7 Realtime（中文流式识别）",
+        capabilities: &["asr"],
+    },
+    StaticModelSpec {
+        id: "universal-3-6-pro",
+        label: "Universal 3.6 Pro（中文流式识别）",
         capabilities: &["asr"],
     },
 ];
@@ -1400,7 +1527,7 @@ pub const VENDORS: &[VendorSpec] = &[
     },
     VendorSpec {
         id: "deepgram",
-        name: "Deepgram 语音识别",
+        name: "Deepgram",
         legacy_protocol: Some(ProviderProtocolFamily::Deepgram),
         keys_url: None,
         auth_scheme: Some(AuthHeaderScheme::AuthorizationToken),
@@ -1427,6 +1554,36 @@ pub const VENDORS: &[VendorSpec] = &[
         gateway_preset: None,
         regions: FISH_AUDIO_REGIONS,
         static_models: FISH_AUDIO_STATIC_MODELS,
+    },
+    VendorSpec {
+        id: "elevenlabs",
+        name: "ElevenLabs 语音合成",
+        legacy_protocol: Some(ProviderProtocolFamily::ElevenLabs),
+        keys_url: None,
+        auth_scheme: Some(AuthHeaderScheme::XiApiKey),
+        key_shape: KeyShape::ApiKey,
+        key_prefix_hints: &[],
+        discovery: ModelDiscoveryMode::StaticList,
+        official_only: true,
+        is_local: false,
+        gateway_preset: None,
+        regions: ELEVENLABS_REGIONS,
+        static_models: ELEVENLABS_STATIC_MODELS,
+    },
+    VendorSpec {
+        id: "assemblyai",
+        name: "AssemblyAI 语音识别",
+        legacy_protocol: Some(ProviderProtocolFamily::AssemblyAi),
+        keys_url: None,
+        auth_scheme: Some(AuthHeaderScheme::AuthorizationRaw),
+        key_shape: KeyShape::ApiKey,
+        key_prefix_hints: &[],
+        discovery: ModelDiscoveryMode::StaticList,
+        official_only: true,
+        is_local: false,
+        gateway_preset: None,
+        regions: ASSEMBLYAI_REGIONS,
+        static_models: ASSEMBLYAI_STATIC_MODELS,
     },
     VendorSpec {
         id: "local_onejev",
@@ -1578,6 +1735,8 @@ const SLOT_VOICE_TTS: SlotSpec = SlotSpec {
         WireKind::DoubaoTtsWs,
         WireKind::EdgeTts,
         WireKind::FishTts,
+        WireKind::DeepgramTts,
+        WireKind::ElevenLabsTts,
         WireKind::LocalEngine,
     ],
     accepted_legacy_protocols: &[
@@ -1588,6 +1747,8 @@ const SLOT_VOICE_TTS: SlotSpec = SlotSpec {
         ProviderProtocolFamily::EdgeTts,
         ProviderProtocolFamily::GptSovits,
         ProviderProtocolFamily::FishAudio,
+        ProviderProtocolFamily::Deepgram,
+        ProviderProtocolFamily::ElevenLabs,
     ],
     policies: &[
         SlotPolicy::NoChatOnlyGateway,
@@ -1604,6 +1765,7 @@ const SLOT_VOICE_ASR: SlotSpec = SlotSpec {
         WireKind::DashScopeAsr,
         WireKind::DoubaoAsrWs,
         WireKind::DeepgramAsrWs,
+        WireKind::AssemblyAiAsrWs,
         WireKind::LocalEngine,
     ],
     // 按 `n240` (`url.rs` + `storage.rs`)，`voice_asr` 拒绝 `DashScope`（无 `/audio/transcriptions`）。
@@ -1612,6 +1774,7 @@ const SLOT_VOICE_ASR: SlotSpec = SlotSpec {
         ProviderProtocolFamily::LocalGateway,
         ProviderProtocolFamily::DoubaoWs,
         ProviderProtocolFamily::Deepgram,
+        ProviderProtocolFamily::AssemblyAi,
     ],
     policies: &[
         SlotPolicy::NoChatOnlyGateway,
@@ -1775,13 +1938,25 @@ fn rejected_slot_protocol_message(
         }
         ProviderProtocolFamily::Deepgram => {
             return format!(
-                "Deepgram 仅支持语音识别槽位（voice_asr），不能绑定到 {}",
+                "Deepgram 仅支持语音识别与合成槽位（voice_asr / voice_tts），不能绑定到 {}",
                 slot.as_str()
             );
         }
         ProviderProtocolFamily::FishAudio => {
             return format!(
                 "Fish Audio 仅支持语音合成槽位（voice_tts），不能绑定到 {}",
+                slot.as_str()
+            );
+        }
+        ProviderProtocolFamily::ElevenLabs => {
+            return format!(
+                "ElevenLabs 仅支持语音合成槽位（voice_tts），不能绑定到 {}",
+                slot.as_str()
+            );
+        }
+        ProviderProtocolFamily::AssemblyAi => {
+            return format!(
+                "AssemblyAI 仅支持语音识别槽位（voice_asr），不能绑定到 {}",
                 slot.as_str()
             );
         }
@@ -1838,11 +2013,11 @@ fn rejected_slot_protocol_message(
 /// 纯协议与基础端点槽位准入校验（不依赖 `model_id`，适用于尚未选择模型时的就绪态检查与前置门禁）。
 ///
 /// 校验项目（编译期穷举全部 8 个 `ModelSlotKind`）：
-/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机，`EdgeTts` / `Deepgram` / `FishAudio` 强制官方源站或回环测试地址）；
+/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机，`EdgeTts` / `Deepgram` / `FishAudio` / `ElevenLabs` / `AssemblyAi` 强制官方源站或回环测试地址）；
 /// 2. 协议族白名单（`slot_spec(slot).accepted_legacy_protocols`）；
 /// 3. `SlotPolicy::OfficialOrLoopbackOnly` 源站规则（`OpenRouter` 官方源站、`TypeSafe` 官方源站、
 ///    `LocalGateway` 拒绝操作后缀）；
-/// 4. `VoiceAsr` HTTP Whisper 端点白名单（`validate_whisper_endpoint`，`DoubaoWs` / `Deepgram` 走专用流式协议不适用）；
+/// 4. `VoiceAsr` HTTP Whisper 端点白名单（`validate_whisper_endpoint`，`DoubaoWs` / `Deepgram` / `AssemblyAi` 走专用流式协议不适用）；
 /// 5. `SlotPolicy::NoChatOnlyGateway` 纯对话网关拦截；
 /// 6. `requires_no_token_plan_for(slot, protocol)` 对应的 `token-plan.*` 主机拦截。
 pub fn validate_slot_protocol(
@@ -1879,9 +2054,26 @@ pub fn validate_slot_protocol(
     let is_loopback = parsed.host_str().is_some_and(is_loopback_host);
     if protocol == ProviderProtocolFamily::Deepgram
         && !is_loopback
-        && !is_deepgram_official_wss_url(base_url)
+        && !is_deepgram_official_url(base_url)
     {
-        return Err("Deepgram 仅允许官方 wss://api.deepgram.com 源站或本机回环测试地址".into());
+        return Err(
+            "Deepgram 仅允许官方 api.deepgram.com 源站（wss:// 或 https://）或本机回环测试地址"
+                .into(),
+        );
+    }
+    if protocol == ProviderProtocolFamily::ElevenLabs
+        && !is_loopback
+        && !is_elevenlabs_official_https_url(base_url)
+    {
+        return Err(
+            "ElevenLabs 仅允许官方 https://api.elevenlabs.io 源站或本机回环测试地址".into(),
+        );
+    }
+    if protocol == ProviderProtocolFamily::AssemblyAi
+        && !is_loopback
+        && !is_assemblyai_official_url(base_url)
+    {
+        return Err("AssemblyAI 仅允许官方 wss://streaming.assemblyai.com、https://api.assemblyai.com 源站或本机回环测试地址".into());
     }
     if protocol == ProviderProtocolFamily::FishAudio
         && !is_loopback
@@ -1929,7 +2121,9 @@ pub fn validate_slot_protocol(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
-            | ProviderProtocolFamily::FishAudio => {
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi => {
                 return Err(format!(
                     "{slot_name}仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
                 ));
@@ -1940,7 +2134,9 @@ pub fn validate_slot_protocol(
     if slot == ModelSlotKind::VoiceAsr
         && !matches!(
             protocol,
-            ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::Deepgram
+            ProviderProtocolFamily::DoubaoWs
+                | ProviderProtocolFamily::Deepgram
+                | ProviderProtocolFamily::AssemblyAi
         )
     {
         validate_whisper_endpoint(protocol, base_url).map_err(str::to_owned)?;
@@ -1972,7 +2168,7 @@ pub fn validate_slot_protocol(
 /// 2. 通用 `model_id` 安全校验（`validate_model_id`）；
 /// 3. `GeminiNative` 单段模型名校验（`validate_gemini_model_id`）；
 /// 4. `SlotPolicy::OfficialOrLoopbackOnly` 对应的官方决策模型前缀校验（`OpenRouter` `typesafe/jev-*`、`TypeSafe` `jev-*`）；
-/// 5. 语音 `VoiceAsr`/`VoiceTts` 音频模型门禁（`validate_http_audio_model`）；`FishAudio` 另查官方模型枚举，防未知模型名按付费模型扣费。
+/// 5. 语音 `VoiceAsr`/`VoiceTts` 音频模型门禁（`validate_http_audio_model`）；`FishAudio` 另查官方模型枚举，防未知模型名按付费模型扣费，`Deepgram` 另查识别 / 朗读模型没有选反。
 pub fn validate_slot_admission(
     slot: ModelSlotKind,
     protocol: ProviderProtocolFamily,
@@ -2004,16 +2200,36 @@ pub fn validate_slot_admission(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
-            | ProviderProtocolFamily::FishAudio => {}
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi => {}
         }
     }
 
-    if matches!(slot, ModelSlotKind::VoiceAsr | ModelSlotKind::VoiceTts) {
+    // AssemblyAI 走自己的流式协议，官方流式模型名本身就带 `-realtime`。
+    if matches!(slot, ModelSlotKind::VoiceAsr | ModelSlotKind::VoiceTts)
+        && protocol != ProviderProtocolFamily::AssemblyAi
+    {
         validate_http_audio_model(valid_model).map_err(str::to_owned)?;
     }
 
     if protocol == ProviderProtocolFamily::FishAudio {
         validate_fish_audio_model(valid_model)?;
+    }
+
+    // Deepgram 一张卡管两个用途，模型名决定用途：`aura-*` 只会朗读，其余只会识别。
+    if protocol == ProviderProtocolFamily::Deepgram {
+        let is_aura = valid_model.starts_with("aura-");
+        if slot == ModelSlotKind::VoiceTts && !is_aura {
+            return Err(format!(
+                "Deepgram 朗读须选 aura- 开头的模型，{valid_model} 是识别模型"
+            ));
+        }
+        if slot == ModelSlotKind::VoiceAsr && is_aura {
+            return Err(format!(
+                "{valid_model} 是 Deepgram 朗读模型，语音识别请选 nova-2 或 nova-3"
+            ));
+        }
     }
 
     Ok(())
@@ -2047,11 +2263,33 @@ fn compat_chat_completions_url(
         | ProviderProtocolFamily::EdgeTts
         | ProviderProtocolFamily::GptSovits
         | ProviderProtocolFamily::Deepgram
-        | ProviderProtocolFamily::FishAudio => Err(format!(
+        | ProviderProtocolFamily::FishAudio
+        | ProviderProtocolFamily::ElevenLabs
+        | ProviderProtocolFamily::AssemblyAi => Err(format!(
             "协议 {} 不支持 OpenAI 兼容 /chat/completions 端点",
             protocol.as_str()
         )),
     }
+}
+
+/// ElevenLabs 音色列表地址。
+pub fn elevenlabs_voices_url(base_url: &str) -> Result<String, String> {
+    elevenlabs_endpoint_url(base_url, "/voices")
+}
+
+fn elevenlabs_endpoint_url(base_url: &str, operation: &str) -> Result<String, String> {
+    validate_slot_protocol(
+        ModelSlotKind::VoiceTts,
+        ProviderProtocolFamily::ElevenLabs,
+        base_url,
+    )?;
+    let cleaned = clean_scheme_and_whitespace(base_url);
+    let root = if is_elevenlabs_official_https_url(&cleaned) {
+        ELEVENLABS_API_URL
+    } else {
+        &cleaned
+    };
+    Ok(versioned_endpoint_url(root, operation))
 }
 
 /// 本机回环测试地址补齐 `/v1<operation>`（已带 `/v1` 或完整端点时不重复追加）。
@@ -2061,6 +2299,15 @@ fn versioned_endpoint_url(cleaned_base_url: &str, operation: &str) -> String {
         .unwrap_or(cleaned_base_url);
     let base = base.strip_suffix("/v1").unwrap_or(base);
     format!("{}/v1{operation}", base.trim_end_matches('/'))
+}
+
+/// Deepgram 识别与朗读共用一条账本地址：先去掉另一条线的操作后缀，再补本条线的。
+fn deepgram_loopback_url(cleaned_base_url: &str, operation: &str) -> String {
+    let base = ["/v1/listen", "/v1/speak"]
+        .into_iter()
+        .find_map(|suffix| cleaned_base_url.strip_suffix(suffix))
+        .unwrap_or(cleaned_base_url);
+    versioned_endpoint_url(base, operation)
 }
 
 const DOUBAO_ASR_WS_SUFFIXES: &[&str] = &[
@@ -2217,7 +2464,9 @@ pub fn resolve_slot_effective_url(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
-            | ProviderProtocolFamily::FishAudio => Err(format!(
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -2232,10 +2481,20 @@ pub fn resolve_slot_effective_url(
                 Ok(full)
             }
             ProviderProtocolFamily::DoubaoWs => doubao_ws_effective_url(&cleaned, slot),
-            ProviderProtocolFamily::Deepgram => Ok(if is_deepgram_official_wss_url(&cleaned) {
+            ProviderProtocolFamily::Deepgram => Ok(if is_deepgram_official_url(&cleaned) {
                 DEEPGRAM_LISTEN_URL.to_owned()
             } else {
-                versioned_endpoint_url(&cleaned, "/listen")
+                deepgram_loopback_url(&with_ws_scheme(&cleaned), "/listen")
+            }),
+            ProviderProtocolFamily::AssemblyAi => Ok(if is_assemblyai_official_url(&cleaned) {
+                ASSEMBLYAI_STREAM_URL.to_owned()
+            } else {
+                let base = with_ws_scheme(&cleaned);
+                let base = ["/v3/ws", "/v3"]
+                    .into_iter()
+                    .find_map(|suffix| base.strip_suffix(suffix))
+                    .unwrap_or(&base);
+                format!("{}/v3/ws", base.trim_end_matches('/'))
             }),
             ProviderProtocolFamily::OpenRouter
             | ProviderProtocolFamily::TypeSafe
@@ -2243,7 +2502,8 @@ pub fn resolve_slot_effective_url(
             | ProviderProtocolFamily::GeminiNative
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
-            | ProviderProtocolFamily::FishAudio => Err(format!(
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -2286,10 +2546,18 @@ pub fn resolve_slot_effective_url(
                     versioned_endpoint_url(&cleaned, "/tts")
                 })
             }
+            ProviderProtocolFamily::Deepgram => Ok(if is_deepgram_official_url(&cleaned) {
+                DEEPGRAM_SPEAK_URL.to_owned()
+            } else {
+                deepgram_loopback_url(&with_http_scheme(&cleaned), "/speak")
+            }),
+            ProviderProtocolFamily::ElevenLabs => {
+                elevenlabs_endpoint_url(&cleaned, "/text-to-speech")
+            }
             ProviderProtocolFamily::OpenRouter
             | ProviderProtocolFamily::TypeSafe
             | ProviderProtocolFamily::GeminiNative
-            | ProviderProtocolFamily::Deepgram => Err(format!(
+            | ProviderProtocolFamily::AssemblyAi => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -2310,7 +2578,9 @@ pub fn resolve_slot_effective_url(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
-            | ProviderProtocolFamily::FishAudio => Err(format!(
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -2329,7 +2599,9 @@ pub fn resolve_slot_effective_url(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
-            | ProviderProtocolFamily::FishAudio => Err(format!(
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -2571,6 +2843,8 @@ pub fn infer_vendor_and_region(
         ProviderProtocolFamily::GptSovits => (Some("gpt_sovits"), None),
         ProviderProtocolFamily::Deepgram => (Some("deepgram"), None),
         ProviderProtocolFamily::FishAudio => (Some("fish_audio"), None),
+        ProviderProtocolFamily::ElevenLabs => (Some("elevenlabs"), None),
+        ProviderProtocolFamily::AssemblyAi => (Some("assemblyai"), None),
         ProviderProtocolFamily::LocalGateway => match gateway_preset {
             Some(LocalGatewayPreset::Magpie) => (Some("magpie"), None),
             Some(LocalGatewayPreset::Ollama) => (Some("ollama"), None),
@@ -2741,7 +3015,7 @@ mod tests {
                 wire.as_str()
             );
         }
-        assert_eq!(wires().len(), 16);
+        assert_eq!(wires().len(), 19);
 
         let doubao = find_vendor("doubao").expect("doubao 厂商必须存在");
         let doubao_wires: Vec<WireKind> = doubao
@@ -2846,8 +3120,8 @@ mod tests {
     #[test]
     fn eight_slots_match_catalog_and_contract_admission_matrix() {
         use ProviderProtocolFamily::{
-            DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits,
-            LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            AssemblyAi, DashScope, Deepgram, DoubaoWs, EdgeTts, ElevenLabs, FishAudio,
+            GeminiNative, GptSovits, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
         };
 
         let expected: &[(&str, ModelSlotKind, &[ProviderProtocolFamily], bool)] = &[
@@ -2904,13 +3178,15 @@ mod tests {
                     EdgeTts,
                     GptSovits,
                     FishAudio,
+                    Deepgram,
+                    ElevenLabs,
                 ],
                 false,
             ),
             (
                 "voice_asr",
                 ModelSlotKind::VoiceAsr,
-                &[OpenAiCompat, LocalGateway, DoubaoWs, Deepgram],
+                &[OpenAiCompat, LocalGateway, DoubaoWs, Deepgram, AssemblyAi],
                 false,
             ),
             (
@@ -3189,16 +3465,16 @@ mod tests {
     fn catalog_snapshot_serializes_cleanly_with_expected_wire_names() {
         let snapshot = catalog_snapshot();
         assert_eq!(snapshot.version, 1);
-        assert_eq!(snapshot.vendors.len(), 26);
+        assert_eq!(snapshot.vendors.len(), 28);
         assert_eq!(snapshot.slots.len(), 8);
-        assert_eq!(snapshot.wires.len(), 16);
+        assert_eq!(snapshot.wires.len(), 19);
 
         let value =
             serde_json::to_value(snapshot).expect("CatalogSnapshot 必须能完整序列化为 JSON");
         assert_eq!(value["version"], 1);
-        assert_eq!(value["vendors"].as_array().map(Vec::len), Some(26));
+        assert_eq!(value["vendors"].as_array().map(Vec::len), Some(28));
         assert_eq!(value["slots"].as_array().map(Vec::len), Some(8));
-        assert_eq!(value["wires"].as_array().map(Vec::len), Some(16));
+        assert_eq!(value["wires"].as_array().map(Vec::len), Some(19));
 
         // 核验全部枚举的显式 snake_case 序列化名
         assert_eq!(
@@ -3217,6 +3493,9 @@ mod tests {
                 "edge_tts",
                 "deepgram_asr_ws",
                 "fish_tts",
+                "deepgram_tts",
+                "elevenlabs_tts",
+                "assemblyai_asr_ws",
                 "local_engine",
                 "decide_openrouter",
                 "decide_systemone"
@@ -3386,7 +3665,8 @@ mod tests {
         for (slot, protocol, base) in [
             (VoiceAsr, Deepgram, "wss://api.deepgram.com.evil.example"),
             (VoiceAsr, Deepgram, "wss://api.deepgram.com:8443"),
-            (VoiceAsr, Deepgram, "https://api.deepgram.com"),
+            (VoiceAsr, Deepgram, "https://api.deepgram.com.evil.example"),
+            (VoiceTts, Deepgram, "http://api.deepgram.com"),
             (VoiceAsr, Deepgram, "ws://api.deepgram.com"),
             (VoiceTts, FishAudio, "https://fish.audio.evil.example"),
             (VoiceTts, FishAudio, "http://api.fish.audio"),
@@ -3402,6 +3682,13 @@ mod tests {
                 "{base}"
             );
         }
+        for (slot, model) in [(VoiceTts, "nova-2"), (VoiceAsr, "aura-2-thalia-en")] {
+            assert!(
+                validate_slot_admission(slot, Deepgram, "wss://api.deepgram.com/v1/listen", model)
+                    .is_err(),
+                "识别与朗读模型不能选反: {model}"
+            );
+        }
         let err =
             validate_slot_admission(VoiceTts, FishAudio, "https://api.fish.audio", "s3-pro-fre")
                 .unwrap_err();
@@ -3409,13 +3696,191 @@ mod tests {
     }
 
     #[test]
-    fn slot_spec_and_requires_no_token_plan_for_exhaust_all_eight_slots_and_eleven_protocols() {
+    fn deepgram_listen_and_speak_share_one_credential_scope() {
+        use crate::url::{compute_binding_scope, compute_effective_request_scope};
+        use ProviderProtocolFamily::Deepgram;
+
+        // 已有用户按识别地址存了密钥，指纹必须保持 wss 源不变，换到朗读不用重填。
+        let official = compute_binding_scope(Deepgram, DEEPGRAM_LISTEN_URL).unwrap();
+        assert_eq!(official.canonical_origin, "wss://api.deepgram.com:443");
+        assert_eq!(official.approved_service_path_prefix, "");
+        for (base, listen, speak) in [
+            (
+                "wss://api.deepgram.com/v1/listen",
+                DEEPGRAM_LISTEN_URL,
+                DEEPGRAM_SPEAK_URL,
+            ),
+            (
+                "https://api.deepgram.com/v1/speak",
+                DEEPGRAM_LISTEN_URL,
+                DEEPGRAM_SPEAK_URL,
+            ),
+            (
+                "https://api.deepgram.com",
+                DEEPGRAM_LISTEN_URL,
+                DEEPGRAM_SPEAK_URL,
+            ),
+            (
+                "ws://127.0.0.1:9/v1/listen",
+                "ws://127.0.0.1:9/v1/listen",
+                "http://127.0.0.1:9/v1/speak",
+            ),
+            (
+                "http://127.0.0.1:9",
+                "ws://127.0.0.1:9/v1/listen",
+                "http://127.0.0.1:9/v1/speak",
+            ),
+        ] {
+            let saved = compute_binding_scope(Deepgram, base).unwrap();
+            for (slot, model, effective) in [
+                (ModelSlotKind::VoiceAsr, "nova-2", listen),
+                (ModelSlotKind::VoiceTts, "aura-2-thalia-en", speak),
+            ] {
+                assert_eq!(
+                    resolve_slot_effective_url(slot, Deepgram, base, model).unwrap(),
+                    effective,
+                    "{base}"
+                );
+                assert_eq!(
+                    compute_effective_request_scope(Deepgram, effective).unwrap(),
+                    saved,
+                    "{base} → {effective}"
+                );
+            }
+        }
+        assert_ne!(
+            compute_binding_scope(Deepgram, "ws://127.0.0.1:9").unwrap(),
+            official
+        );
+    }
+
+    #[test]
+    fn elevenlabs_and_assemblyai_only_reach_official_hosts_in_their_own_slot() {
+        use crate::url::{compute_binding_scope, compute_effective_request_scope};
+        use ModelSlotKind::{VoiceAsr, VoiceTts};
+        use ProviderProtocolFamily::{AssemblyAi, ElevenLabs};
+
+        let speech = |root: &str| format!("{root}/v1/text-to-speech");
+        for (slot, protocol, base, effective) in [
+            (
+                VoiceTts,
+                ElevenLabs,
+                "https://api.elevenlabs.io",
+                speech(ELEVENLABS_API_URL),
+            ),
+            (
+                VoiceTts,
+                ElevenLabs,
+                "https://api.elevenlabs.io/v1",
+                speech(ELEVENLABS_API_URL),
+            ),
+            (
+                VoiceTts,
+                ElevenLabs,
+                "http://127.0.0.1:9",
+                speech("http://127.0.0.1:9"),
+            ),
+            (
+                VoiceAsr,
+                AssemblyAi,
+                "wss://streaming.assemblyai.com",
+                ASSEMBLYAI_STREAM_URL.to_owned(),
+            ),
+            (
+                VoiceAsr,
+                AssemblyAi,
+                "https://api.assemblyai.com/v2/transcript",
+                ASSEMBLYAI_STREAM_URL.to_owned(),
+            ),
+            (
+                VoiceAsr,
+                AssemblyAi,
+                "http://127.0.0.1:9",
+                "ws://127.0.0.1:9/v3/ws".to_owned(),
+            ),
+            (
+                VoiceAsr,
+                AssemblyAi,
+                "ws://127.0.0.1:9/v3/ws",
+                "ws://127.0.0.1:9/v3/ws".to_owned(),
+            ),
+        ] {
+            let model = "some-model";
+            assert_eq!(
+                resolve_slot_effective_url(slot, protocol, base, model).unwrap(),
+                effective
+            );
+            assert_eq!(
+                compute_binding_scope(protocol, base).unwrap(),
+                compute_effective_request_scope(protocol, &effective).unwrap(),
+                "{base}"
+            );
+        }
+        assert_eq!(
+            compute_binding_scope(ElevenLabs, "https://api.elevenlabs.io").unwrap(),
+            compute_effective_request_scope(
+                ElevenLabs,
+                &elevenlabs_voices_url("https://api.elevenlabs.io").unwrap()
+            )
+            .unwrap()
+        );
+        for (slot, protocol, base) in [
+            (VoiceAsr, ElevenLabs, "https://api.elevenlabs.io"),
+            (
+                VoiceTts,
+                ElevenLabs,
+                "https://api.elevenlabs.io.evil.example",
+            ),
+            (VoiceTts, ElevenLabs, "https://api.elevenlabs.io:8443"),
+            (VoiceTts, ElevenLabs, "http://api.elevenlabs.io"),
+            (VoiceTts, ElevenLabs, "wss://api.elevenlabs.io"),
+            (VoiceTts, AssemblyAi, "wss://streaming.assemblyai.com"),
+            (VoiceAsr, AssemblyAi, "wss://api.assemblyai.com"),
+            (VoiceAsr, AssemblyAi, "ws://streaming.assemblyai.com"),
+            (
+                VoiceAsr,
+                AssemblyAi,
+                "wss://streaming.assemblyai.com.evil.example",
+            ),
+        ] {
+            assert!(
+                validate_slot_admission(slot, protocol, base, "some-model").is_err(),
+                "{slot:?} {base}"
+            );
+        }
+        // 真正请求的地址末段是音色 ID，换音色不能变成另一个凭据范围
+        assert_eq!(
+            compute_binding_scope(ElevenLabs, "https://api.elevenlabs.io").unwrap(),
+            compute_effective_request_scope(
+                ElevenLabs,
+                &format!(
+                    "{}/voice1?output_format=pcm_16000",
+                    speech(ELEVENLABS_API_URL)
+                )
+            )
+            .unwrap()
+        );
+        for bad in ["", "../v1/user", "abc/def", "a b", "音色", "abc?x=1"] {
+            assert!(
+                crate::url::validate_elevenlabs_voice_id(bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(elevenlabs_voices_url("https://evil.example").is_err());
+        // 停用日当天换成接替者
+        let end = ELEVENLABS_PREMADE_VOICES_END_UNIX;
+        assert_eq!(elevenlabs_default_voice_id(end - 1), "EXAVITQu4vr4xnSDxMaL");
+        assert_eq!(elevenlabs_default_voice_id(end), "OZ0L6eISlOejga3XjDFt");
+    }
+
+    #[test]
+    fn slot_spec_and_requires_no_token_plan_for_exhaust_all_eight_slots_and_thirteen_protocols() {
         use ModelSlotKind::{
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits,
-            LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            AssemblyAi, DashScope, Deepgram, DoubaoWs, EdgeTts, ElevenLabs, FishAudio,
+            GeminiNative, GptSovits, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
         };
 
         const ALL_SLOTS: [ModelSlotKind; 8] = [
@@ -3428,7 +3893,7 @@ mod tests {
             VoiceAsr,
             VoiceJev,
         ];
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 11] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 13] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
@@ -3440,6 +3905,8 @@ mod tests {
             GptSovits,
             Deepgram,
             FishAudio,
+            ElevenLabs,
+            AssemblyAi,
         ];
 
         for (idx, slot) in ALL_SLOTS.iter().copied().enumerate() {
@@ -3461,13 +3928,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_slot_admission_enforces_88_cell_matrix_and_c4_c5_token_plan_and_official_rules() {
+    fn validate_slot_admission_enforces_104_cell_matrix_and_c4_c5_token_plan_and_official_rules() {
         use ModelSlotKind::{
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits,
-            LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            AssemblyAi, DashScope, Deepgram, DoubaoWs, EdgeTts, ElevenLabs, FishAudio,
+            GeminiNative, GptSovits, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
         };
 
         const ALL_SLOTS: [ModelSlotKind; 8] = [
@@ -3480,7 +3947,7 @@ mod tests {
             VoiceAsr,
             VoiceJev,
         ];
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 11] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 13] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
@@ -3492,6 +3959,8 @@ mod tests {
             GptSovits,
             Deepgram,
             FishAudio,
+            ElevenLabs,
+            AssemblyAi,
         ];
 
         let sample_model =
@@ -3505,7 +3974,10 @@ mod tests {
                 (DoubaoWs, _) => "seed-tts-2.0",
                 (EdgeTts, _) => "edge-tts",
                 (GptSovits, _) => "gpt-sovits",
+                (Deepgram, VoiceTts) => "aura-2-thalia-en",
                 (Deepgram, _) => "nova-2",
+                (ElevenLabs, _) => "eleven_multilingual_v2",
+                (AssemblyAi, _) => "assemblyai-stt-3-7-realtime-agent",
                 (FishAudio, _) => "s3-pro-free",
                 (_, VoiceTts) => "tts-1",
                 (_, VoiceAsr) => "whisper-1",
@@ -3527,7 +3999,7 @@ mod tests {
                 assert_eq!(
                     res.is_ok(),
                     should_allow,
-                    "88 格准入矩阵失配 ({protocol:?} × {slot:?}, model={model}): {res:?}"
+                    "104 格准入矩阵失配 ({protocol:?} × {slot:?}, model={model}): {res:?}"
                 );
                 if should_allow {
                     allowed += 1;
@@ -3536,9 +4008,9 @@ mod tests {
                 }
             }
         }
-        // 11 协议 × 8 槽位 = 88 格：既有 29 放行 + DoubaoWs(2) + EdgeTts / GptSovits / Deepgram / FishAudio 各 1 = 35 放行 + 53 拒绝
-        assert_eq!(allowed, 35);
-        assert_eq!(rejected, 53);
+        // 13 协议 × 8 槽位 = 104 格：既有 29 放行 + DoubaoWs(2) + Deepgram(2) + EdgeTts / GptSovits / FishAudio / ElevenLabs / AssemblyAi 各 1 = 38 放行 + 66 拒绝
+        assert_eq!(allowed, 38);
+        assert_eq!(rejected, 66);
 
         // 3 个新增语音协议的协议、TLS、official_only 与私网 HTTP 边界
         assert!(
@@ -4403,13 +4875,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_slot_protocol_covers_88_cells_and_endpoint_policies_without_model_placeholder() {
+    fn validate_slot_protocol_covers_104_cells_and_endpoint_policies_without_model_placeholder() {
         use ModelSlotKind::{
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits,
-            LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            AssemblyAi, DashScope, Deepgram, DoubaoWs, EdgeTts, ElevenLabs, FishAudio,
+            GeminiNative, GptSovits, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
         };
 
         const ALL_SLOTS: [ModelSlotKind; 8] = [
@@ -4422,7 +4894,7 @@ mod tests {
             VoiceAsr,
             VoiceJev,
         ];
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 11] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 13] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
@@ -4434,6 +4906,8 @@ mod tests {
             GptSovits,
             Deepgram,
             FishAudio,
+            ElevenLabs,
+            AssemblyAi,
         ];
 
         for protocol in ALL_PROTOCOLS {
@@ -4869,11 +5343,11 @@ mod tests {
      {
         use LocalGatewayPreset::{CustomLoopback, Magpie, Ollama, OneApi};
         use ProviderProtocolFamily::{
-            DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits,
-            LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            AssemblyAi, DashScope, Deepgram, DoubaoWs, EdgeTts, ElevenLabs, FishAudio,
+            GeminiNative, GptSovits, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
         };
 
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 11] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 13] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
@@ -4885,6 +5359,8 @@ mod tests {
             GptSovits,
             Deepgram,
             FishAudio,
+            ElevenLabs,
+            AssemblyAi,
         ];
         const ALL_PRESETS: [Option<LocalGatewayPreset>; 5] = [
             None,
@@ -5038,10 +5514,10 @@ mod tests {
     fn magpie_sourced_vendors_and_siliconflow_intl_match_switch_and_validate() {
         use ProviderProtocolFamily::{DashScope, LocalGateway, OpenAiCompat, OpenRouter};
 
-        // 1) 目录总数（26 厂商、33 区域）与零推广参数核验
-        assert_eq!(vendors().len(), 26);
+        // 1) 目录总数（28 厂商、35 区域）与零推广参数核验
+        assert_eq!(vendors().len(), 28);
         let total_regions: usize = vendors().iter().map(|v| v.regions.len()).sum();
-        assert_eq!(total_regions, 33);
+        assert_eq!(total_regions, 35);
         for vendor in vendors() {
             assert!(vendor.keys_url.is_none());
             for region in vendor.regions {

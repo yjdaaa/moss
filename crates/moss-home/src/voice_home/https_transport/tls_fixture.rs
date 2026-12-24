@@ -109,7 +109,7 @@ fn fake_ha_https(
         let _ = ready_tx.send(());
         let (socket, _) = listener.accept().unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         socket
             .set_write_timeout(Some(Duration::from_secs(5)))
@@ -151,8 +151,10 @@ fn fake_ha_https(
         .redirect(Policy::none())
         .resolve("ha.example.test", addr)
         .add_root_certificate(reqwest::Certificate::from_der(&cert_der).unwrap())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(7))
+        // 只用于预热握手的防挂死兜底，断言用的是各请求自己的时限：满载并行时每个进程加载根证书
+        // 会把 5 秒吃光而误报失败（2026-12-23），与搜索插件夹具同样放宽到 10 秒
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
     let origin = Url::parse(&format!("https://ha.example.test:{}/", addr.port())).unwrap();
@@ -160,7 +162,7 @@ fn fake_ha_https(
         let warm_url = origin.join("/warmup").unwrap();
         let warm_resp = client
             .head(warm_url)
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
             .send()
             .unwrap();
         assert_eq!(warm_resp.status(), StatusCode::OK);

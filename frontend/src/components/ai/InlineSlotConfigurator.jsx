@@ -100,6 +100,7 @@ import {
   isDashscopeMultimodalTtsModel,
   isTypeSafeHttpsUrl,
 } from "../../voiceState.js";
+import { ElevenLabsVoiceField } from "./ElevenLabsVoiceField.jsx";
 import { ModelMakerGroups } from "./ModelMakerGroups.jsx";
 
 const VENDOR_VISUAL_META = Object.freeze({
@@ -120,6 +121,8 @@ const VENDOR_VISUAL_META = Object.freeze({
   edge_tts: { hue: 200, Icon: Volume2 },
   deepgram: { hue: 158, Icon: Mic },
   fish_audio: { hue: 212, Icon: Volume2 },
+  elevenlabs: { hue: 232, Icon: Volume2 },
+  assemblyai: { hue: 142, Icon: Mic },
   gpt_sovits: { hue: 168, Icon: Volume2 },
   ollama: { hue: 152, Icon: Cpu },
   magpie: { hue: 46, Icon: Plug },
@@ -144,8 +147,10 @@ const VENDOR_SEARCH_ALIASES = Object.freeze({
   typesafe: "jev 决策 官方直连",
   doubao: "volc openspeech 火山 豆包 语音",
   edge_tts: "microsoft 微软 免费 朗读",
-  deepgram: "asr nova 海外 识别",
+  deepgram: "asr tts nova aura 海外 识别 英文 朗读",
   fish_audio: "fishaudio tts 海外 朗读 合成",
+  elevenlabs: "eleven labs 11labs tts 海外 朗读 合成",
+  assemblyai: "assembly ai asr stt 海外 识别",
   gpt_sovits: "indextts 克隆 自建",
   ollama: "local 本机 本地",
   magpie: "local 本机 聚合 网关",
@@ -1437,6 +1442,7 @@ const PREVIEW_AUDIO_DATA_URL = /^data:audio\/[a-z0-9.+-]+;base64,/;
 
 function slotProbeTitle(slotId, protocol) {
   if (slotId === "voice_tts") {
+    if (protocol === "deepgram") return "手动合成「Hello」测试当前英文音色，只测这一个，不保存";
     return protocol === "edge_tts"
       ? "手动合成「你好」测试当前朗读音色（免费），只测这一个，不保存"
       : "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存";
@@ -2862,20 +2868,33 @@ export function InlineSlotConfigurator({
               ) : null}
             </div>
             <div className="ai-inline-extra-grid">
-              <label className="ai-inline-field">
-                <span>音色</span>
-                <input
-                  type="text"
-                  className="text-input"
+              {boundProvider.protocol === "elevenlabs" ? (
+                <ElevenLabsVoiceField
+                  key={boundProvider.id}
+                  providerId={boundProvider.id}
                   value={ttsVoiceDraft}
-                  placeholder={voicePlaceholder}
                   disabled={isReadonly || Boolean(busyTag)}
-                  onChange={(e) => {
-                    setTtsVoiceDraft(e.target.value);
+                  onChange={(voice) => {
+                    setTtsVoiceDraft(voice);
                     setTtsExtrasDirty(true);
                   }}
                 />
-              </label>
+              ) : boundProvider.protocol === "deepgram" ? null : (
+                <label className="ai-inline-field">
+                  <span>音色</span>
+                  <input
+                    type="text"
+                    className="text-input"
+                    value={ttsVoiceDraft}
+                    placeholder={voicePlaceholder}
+                    disabled={isReadonly || Boolean(busyTag)}
+                    onChange={(e) => {
+                      setTtsVoiceDraft(e.target.value);
+                      setTtsExtrasDirty(true);
+                    }}
+                  />
+                </label>
+              )}
               <label className="ai-inline-field">
                 <span>语速（0.5 ～ 2.0）</span>
                 <input
@@ -2909,6 +2928,12 @@ export function InlineSlotConfigurator({
                   }}
                 />
               </label>
+            ) : null}
+            {boundProvider.protocol === "deepgram" ? (
+              <p className="ai-inline-note is-warn">Deepgram 只有英文朗读，念不了中文；换音色请在上方换模型。</p>
+            ) : null}
+            {boundProvider.protocol === "elevenlabs" ? (
+              <p className="ai-inline-note">语速实际范围 0.7 ～ 1.2；免费账号用不了音色库里的音色，提示用不了时请刷新后另选。</p>
             ) : null}
             {speedFixed ? (
               <p className="ai-inline-note">该模型仅支持系统音色，语速调节不生效。</p>
@@ -3536,7 +3561,7 @@ export function InlineSlotConfigurator({
                 className="btn btn-ghost btn-sm ai-inline-preview-btn"
                 data-slot-test-preview="true"
                 aria-pressed={previewPlaying}
-                title={previewPlaying ? "停止试听" : "试听刚才合成的「你好」"}
+                title={previewPlaying ? "停止试听" : "试听刚才合成的声音"}
                 onClick={() => {
                   if (previewPlaying) {
                     releasePreviewAudio();

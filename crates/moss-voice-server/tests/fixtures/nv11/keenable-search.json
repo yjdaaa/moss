@@ -1,0 +1,13 @@
+{
+  "query": "合成问题",
+  "mode": "must-not-expose",
+  "results": [
+    {
+      "title": "合成来源",
+      "url": "https://source.example.test/article",
+      "snippet": "合成摘要",
+      "published_at": "2026-01-01T00:00:00Z",
+      "acquired_at": "2026-01-02T00:00:00Z"
+    }
+  ]
+}

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Deepgram 同一把密钥可做英文朗读，新增 ElevenLabs 合成、AssemblyAI 识别、Exa 与 Keenable 搜索（n248）
+
+- **现象**：Deepgram 密钥只能做识别；手里有 ElevenLabs、AssemblyAI、Exa、Keenable 密钥也没处填。
+- **根因与修复**：四家都按官方原生接口直连，不走 OpenAI 兼容中转。Deepgram 识别与合成共用一个账号和密钥范围，合成只有英文音色。ElevenLabs 只在合成页，点「刷新音色」才读音色列表。AssemblyAI 只在识别页，走官方中文流式接口。Exa、Keenable 地址写死官方源，密钥各存各的，默认仍是 Tavily。新增协议 `elevenlabs`、`assemblyai`；每个请求只带一种鉴权头，不自动付费探测，在用的绑定不变。
+- **验证**：`verify.mjs --finish` 一次全绿（**193.9s**：clippy/nextest **2,666/2,666**/脚本 **186/186**/前端单测 **840/840**/浏览器 **27/27**/E2E/快更，签后 `moss-desktop` SHA-256 `e9662dd5…`）；此前两次因家居 TLS 夹具满载握手超时失败，已把夹具预热时限放宽到 10 秒，断言未动。真实密钥实测（脱敏）：Deepgram 念英文再识别，逐字一致；ElevenLabs 念中文由 Deepgram 听回，AssemblyAI 3 个模型听 Fish `s3-pro-free` 的中文，均正确；Exa、Keenable 都搜到正确答案；桌面界面各页选项正确。真实小智与 Windows 未测（`unverified`）。
+- **关联**：`moss-ai-protocol/src/{catalog,registry,url}.rs`、`moss-voice-providers/src/{deepgram,elevenlabs,assemblyai,pcm_stream}.rs`、`moss-voice-server/src/plugins/{exa,keenable}.rs`、`builtin/{registry_bridge,slot_probe,models}.rs`、`aiCatalog.js`、`ElevenLabsVoiceField.jsx`、`VoicePluginsCard.jsx`、n248。
+
 ### 切换运行方式与试跑提示改用现在的按钮名，卡内小格圆角统一为 8px（n247、r132）
 
 - **现象**：切换确认框仍写“语音链路”，试跑失败提示仍指向已改名的「录真话测」。部分选项和列表小格用 12px 圆角，比外层 8px 面板还圆。摄像头「保存」没写保存什么。

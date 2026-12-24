@@ -1,9 +1,11 @@
-//! Deepgram 流式语音识别（2026-12-23）。协议按官方文档 `/v1/listen` 实现：
+//! Deepgram 流式语音识别与 Aura 朗读（2026-12-23）。识别按官方文档 `/v1/listen` 实现：
 //!
 //! - 鉴权头是 `Authorization: Token <key>`；密钥只进请求头，不进地址、日志与错误说明；
 //! - 参数都在查询串里，音频直接发 16 kHz 单声道 PCM 二进制帧；
 //! - 服务端把一段话切成多个 `Results`：`is_final` 的片段不再变化，逐段累加；未定稿的片段每次整体替换；
 //! - 说完发 `CloseStream`，服务端吐完剩余结果后发 `Metadata` 收尾。
+//!
+//! 朗读按 `POST /v1/speak` 实现，与识别共用同一个密钥和同一种鉴权头；要 16 kHz WAV，一句一次请求，不自动重试。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,9 +20,12 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{self, Message as WsMessage};
 
 use crate::doubao::{ASR_SAMPLE_RATE, network_drop, open_ws, send_binary};
-use crate::openai::{classify_http_status, error_upstream};
+use crate::openai::{
+    MAX_AUDIO_BYTES, check_status, classify_http_status, describe_send_error, error_upstream,
+    no_retry_client_for_url, read_body,
+};
 use crate::resample::Resampler;
-use crate::{Asr, AsrStream, BoxFuture, DiagCategory, ProviderError, StreamingAsr};
+use crate::{Asr, AsrStream, BoxFuture, DiagCategory, Pcm, ProviderError, StreamingAsr, Tts};
 
 const LABEL: &str = "Deepgram 识别";
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,20 +65,7 @@ impl DeepgramAsr {
         model: &str,
         hotwords: &[String],
     ) -> Result<Self, ProviderError> {
-        let api_key = api_key.trim();
-        if api_key.is_empty() {
-            return Err(ProviderError::with_category(
-                DiagCategory::Auth,
-                "Deepgram 需要填写密钥（API Key）",
-            ));
-        }
-        let mut auth = HeaderValue::from_str(&format!("Token {api_key}")).map_err(|_| {
-            ProviderError::with_category(
-                DiagCategory::Config,
-                "Deepgram 密钥含有不能放进请求头的字符",
-            )
-        })?;
-        auth.set_sensitive(true);
+        let auth = auth_header("Deepgram", "Token ", api_key)?;
         let mut url = reqwest::Url::parse(url.trim())
             .ok()
             .filter(|url| matches!(url.scheme(), "ws" | "wss"))
@@ -110,6 +102,29 @@ impl DeepgramAsr {
     }
 }
 
+/// 生成 `Authorization` 头的值：`prefix` 加密钥（AssemblyAI 不带前缀）；`Debug` 输出时隐藏。
+pub(crate) fn auth_header(
+    vendor: &str,
+    prefix: &str,
+    api_key: &str,
+) -> Result<HeaderValue, ProviderError> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err(ProviderError::with_category(
+            DiagCategory::Auth,
+            format!("{vendor} 需要填写密钥（API Key）"),
+        ));
+    }
+    let mut auth = HeaderValue::from_str(&format!("{prefix}{api_key}")).map_err(|_| {
+        ProviderError::with_category(
+            DiagCategory::Config,
+            format!("{vendor} 密钥含有不能放进请求头的字符"),
+        )
+    })?;
+    auth.set_sensitive(true);
+    Ok(auth)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type")]
 enum ServerMessage {
@@ -138,7 +153,7 @@ struct Alternative {
 }
 
 /// 拼接两段文字：两侧都是英文或数字时补空格，中文直接相连。
-fn join(left: &str, right: &str) -> String {
+pub(crate) fn join(left: &str, right: &str) -> String {
     let right = right.trim();
     let ascii_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     if ascii_word(left.chars().last()) && ascii_word(right.chars().next()) {
@@ -148,7 +163,7 @@ fn join(left: &str, right: &str) -> String {
     }
 }
 
-fn describe_handshake(label: &str, error: tungstenite::Error) -> ProviderError {
+pub(crate) fn describe_handshake(label: &str, error: tungstenite::Error) -> ProviderError {
     match error {
         tungstenite::Error::Http(response) => classify_http_status(
             label,
@@ -299,6 +314,113 @@ impl Asr for DeepgramAsr {
                 ))
             })
         })
+    }
+}
+
+const SPEAK_LABEL: &str = "Deepgram 朗读";
+/// 一句话朗读的总上限（含收完声音）
+const SPEAK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Deepgram Aura 朗读（官方音色按模型名区分，目前没有中文音色）。`Debug` 不输出密钥。
+pub struct DeepgramTts {
+    client: reqwest::Client,
+    /// 已带好全部查询参数
+    url: String,
+    auth: HeaderValue,
+    model: String,
+    speed: f32,
+}
+
+impl std::fmt::Debug for DeepgramTts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeepgramTts")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeepgramTts {
+    /// `url` 为完整的 `/v1/speak` 地址；`model` 是 `aura-*`，音色已包含在模型名里。
+    pub fn new(url: &str, api_key: &str, model: &str, speed: f32) -> Result<Self, ProviderError> {
+        let auth = auth_header("Deepgram", "Token ", api_key)?;
+        let model = model.trim();
+        // 语速只有 Aura-2 支持，官方范围 0.7–1.5、步长 0.05；不合规的值会被直接退回
+        let speed = if model.starts_with("aura-2-") {
+            (speed.clamp(0.7, 1.5) * 20.0).round() / 20.0
+        } else {
+            1.0
+        };
+        let mut url = reqwest::Url::parse(url.trim())
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .ok_or_else(|| {
+                ProviderError::with_category(
+                    DiagCategory::Config,
+                    "Deepgram 朗读地址须以 https:// 开头",
+                )
+            })?;
+        url.query_pairs_mut()
+            .append_pair("model", model)
+            .append_pair("encoding", "linear16")
+            .append_pair("container", "wav")
+            .append_pair("sample_rate", "16000");
+        if speed != 1.0 {
+            url.query_pairs_mut()
+                .append_pair("speed", &format!("{speed:.2}"));
+        }
+        Ok(Self {
+            client: no_retry_client_for_url(url.as_str())?,
+            url: url.into(),
+            auth,
+            model: model.to_owned(),
+            speed,
+        })
+    }
+}
+
+impl Tts for DeepgramTts {
+    fn voice_identity(&self) -> Option<String> {
+        crate::cloud_voice_identity(&self.url, &self.model, "", self.speed)
+    }
+
+    fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .post(&self.url)
+                .header(reqwest::header::AUTHORIZATION, self.auth.clone())
+                .timeout(SPEAK_TIMEOUT)
+                .json(&serde_json::json!({"text": text}))
+                .send()
+                .await
+                .map_err(|error| describe_send_error(SPEAK_LABEL, &error))?;
+            let response = check_status(SPEAK_LABEL, response).await?;
+            let pcm =
+                crate::wav::decode_wav(&read_body(SPEAK_LABEL, response, MAX_AUDIO_BYTES).await?)
+                    .map_err(|error| {
+                    ProviderError::with_category(
+                        DiagCategory::Audio,
+                        format!("{SPEAK_LABEL}返回的不是可播放的 WAV 声音"),
+                    )
+                    .detail(error.to_string())
+                })?;
+            if pcm.samples.is_empty() {
+                return Err(ProviderError::with_category(
+                    DiagCategory::Audio,
+                    format!("{SPEAK_LABEL}没有返回声音"),
+                ));
+            }
+            Ok(pcm)
+        })
+    }
+
+    fn model_name(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
+    /// 固定话术都是中文，Aura 只会念英文：启动时批量预合成只会白花额度。
+    fn supports_startup_prewarm(&self) -> bool {
+        false
     }
 }
 

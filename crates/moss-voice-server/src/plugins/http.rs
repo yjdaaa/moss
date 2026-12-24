@@ -64,6 +64,20 @@ pub fn validate_endpoint(endpoint: &str, allow_private_http: bool) -> Result<Url
     }
 }
 
+/// 搜索结果里的来源链接：只接受不带账号信息的公开 http(s) 地址，原样返回给模型引用。
+pub(crate) fn public_result_url(value: &Value) -> Result<&str, FetchError> {
+    let target = value.as_str().ok_or(FetchError::InvalidResponse)?;
+    let url = Url::parse(target).map_err(|_| FetchError::InvalidResponse)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(FetchError::InvalidResponse);
+    }
+    Ok(target)
+}
+
 pub fn client() -> Result<Client, FetchError> {
     client_builder().build().map_err(|_| FetchError::Network)
 }
@@ -84,9 +98,9 @@ pub fn read_bounded(mut response: Response) -> Result<Vec<u8>, FetchError> {
     if code == 429 {
         return Err(FetchError::RateLimited);
     }
-    // Tavily uses these statuses for plan/pay-as-you-go quota exhaustion.
+    // Tavily uses 432/433 for plan/pay-as-you-go quota exhaustion; Exa and Keenable use 402.
     // Retrying the same billable query cannot restore quota.
-    if code == 432 || code == 433 {
+    if matches!(code, 402 | 432 | 433) {
         return Err(FetchError::QuotaExceeded);
     }
     if !(200..300).contains(&code) {

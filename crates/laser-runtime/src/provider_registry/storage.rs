@@ -525,7 +525,9 @@ fn validate_provider_fields(
         | ProviderProtocolFamily::EdgeTts
         | ProviderProtocolFamily::GptSovits
         | ProviderProtocolFamily::Deepgram
-        | ProviderProtocolFamily::FishAudio => {
+        | ProviderProtocolFamily::FishAudio
+        | ProviderProtocolFamily::ElevenLabs
+        | ProviderProtocolFamily::AssemblyAi => {
             if gateway_preset.is_some() {
                 return Err(ProviderRegistryError::InvalidInput(
                     "仅 local_gateway 协议族允许设置 gateway_preset".into(),

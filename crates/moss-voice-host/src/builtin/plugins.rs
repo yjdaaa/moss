@@ -81,6 +81,8 @@ impl PluginHost for DesktopInfoHost {
             "weather" => "voice.plugin.weather",
             "search" => "voice.plugin.search",
             "metaso" => "voice.plugin.metaso",
+            "exa" => "voice.plugin.exa",
+            "keenable" => "voice.plugin.keenable",
             "rag" => "voice.plugin.rag",
             _ => return None,
         };
@@ -168,7 +170,7 @@ impl BuiltinVoice {
             },
         };
         let mut keys = serde_json::Map::new();
-        for kind in ["weather", "search", "metaso", "rag"] {
+        for kind in ["weather", "search", "metaso", "exa", "keenable", "rag"] {
             let name = format!("voice.plugin.{kind}");
             let found = self
                 .host
@@ -189,7 +191,7 @@ impl BuiltinVoice {
     }
 
     pub fn plugins_save(&self, input: &Value) -> Result<Value, CenterError> {
-        use moss_voice::settings::BuiltinPlugins;
+        use moss_voice::settings::{BuiltinPlugins, SearchProvider};
         use moss_voice_server::plugins::http;
         let invalid = |message: &str| CenterError::new("plugin_config_invalid", 400, message);
         let config: BuiltinPlugins =
@@ -260,8 +262,10 @@ impl BuiltinVoice {
         }
         if config.search_enabled {
             let host = match config.search_provider {
-                moss_voice::settings::SearchProvider::Tavily => &config.search_host,
-                moss_voice::settings::SearchProvider::Metaso => &config.metaso_host,
+                SearchProvider::Tavily => config.search_host.as_str(),
+                SearchProvider::Metaso => config.metaso_host.as_str(),
+                SearchProvider::Exa => moss_voice_server::plugins::exa::OFFICIAL_HOST,
+                SearchProvider::Keenable => moss_voice_server::plugins::keenable::OFFICIAL_HOST,
             };
             http::validate_endpoint(host, false)
                 .map_err(|_| invalid("联网搜索必须使用 HTTPS 服务地址"))?;
@@ -284,18 +288,13 @@ impl BuiltinVoice {
         let keys = &input["keys"];
         let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
         let mut operations = Vec::<(String, Option<String>)>::new();
+        let searches_with = |provider| config.search_enabled && config.search_provider == provider;
         for (kind, enabled) in [
             ("weather", config.weather_enabled),
-            (
-                "search",
-                config.search_enabled
-                    && config.search_provider == moss_voice::settings::SearchProvider::Tavily,
-            ),
-            (
-                "metaso",
-                config.search_enabled
-                    && config.search_provider == moss_voice::settings::SearchProvider::Metaso,
-            ),
+            ("search", searches_with(SearchProvider::Tavily)),
+            ("metaso", searches_with(SearchProvider::Metaso)),
+            ("exa", searches_with(SearchProvider::Exa)),
+            ("keenable", searches_with(SearchProvider::Keenable)),
             ("rag", config.rag_enabled),
         ] {
             let name = format!("voice.plugin.{kind}");
@@ -345,6 +344,56 @@ mod tests {
     use super::*;
     use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn switching_search_provider_keeps_every_saved_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+        let mut settings = builtin.plugins_status()["settings"].clone();
+        assert_eq!(settings["search_provider"], "tavily", "默认仍是 Tavily");
+        settings["search_enabled"] = Value::Bool(true);
+        let secret = |kind: &str| {
+            let db = host.db.lock().unwrap();
+            db.get_secret(&format!("voice.plugin.{kind}")).unwrap()
+        };
+        let providers = [
+            ("tavily", "search"),
+            ("metaso", "metaso"),
+            ("exa", "exa"),
+            ("keenable", "keenable"),
+        ];
+        for (index, (provider, kind)) in providers.into_iter().enumerate() {
+            settings["search_provider"] = provider.into();
+            let error = builtin
+                .plugins_save(&serde_json::json!({"settings": settings, "keys": {}}))
+                .unwrap_err();
+            assert_eq!(error.status, 400, "{provider} 没有自己的密钥时不能开启");
+            let saved = builtin
+                .plugins_save(&serde_json::json!({
+                    "settings": settings,
+                    "keys": {kind: {"action": "set", "value": format!("fixture-{kind}")}},
+                }))
+                .unwrap();
+            assert_eq!(saved["settings"]["search_provider"], provider);
+            assert!(!saved.to_string().contains("fixture-"), "状态不回显密钥");
+            for (_, earlier) in &providers[..=index] {
+                assert_eq!(saved["keys"][*earlier], true);
+                assert_eq!(secret(earlier), Some(format!("fixture-{earlier}")));
+            }
+        }
+        // 切回 Tavily 不用重填
+        settings["search_provider"] = "tavily".into();
+        builtin
+            .plugins_save(&serde_json::json!({"settings": settings, "keys": {}}))
+            .unwrap();
+        let info = DesktopInfoHost { host: host.clone() };
+        assert_eq!(info.secret("search").as_deref(), Some("fixture-search"));
+        assert_eq!(info.secret("exa").as_deref(), Some("fixture-exa"));
+        assert_eq!(info.secret("keenable").as_deref(), Some("fixture-keenable"));
+    }
 
     #[test]
     fn plugins_status_reports_native_llm_search_support_and_hot_toggles_gate_without_leaking_url() {

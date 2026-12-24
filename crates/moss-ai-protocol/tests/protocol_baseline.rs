@@ -35,17 +35,17 @@ struct ProtocolFamilySnapshot {
 }
 
 #[test]
-fn protocol_family_golden_snapshot_covers_all_eleven_variants() {
+fn protocol_family_golden_snapshot_covers_all_thirteen_variants() {
     use AuthHeaderScheme::{
-        AuthorizationBearer, AuthorizationToken, DoubaoApiKeyOrPair, None as NoAuthHeader,
-        XGoogApiKey,
+        AuthorizationBearer, AuthorizationRaw, AuthorizationToken, DoubaoApiKeyOrPair,
+        None as NoAuthHeader, XGoogApiKey, XiApiKey,
     };
     use ProviderProtocolFamily::{
-        DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits, LocalGateway,
-        OpenAiCompat, OpenRouter, TypeSafe,
+        AssemblyAi, DashScope, Deepgram, DoubaoWs, EdgeTts, ElevenLabs, FishAudio, GeminiNative,
+        GptSovits, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
     };
 
-    const TABLE: [ProtocolFamilySnapshot; 11] = [
+    const TABLE: [ProtocolFamilySnapshot; 13] = [
         ProtocolFamilySnapshot {
             family: OpenRouter,
             as_str: "openrouter",
@@ -145,6 +145,24 @@ fn protocol_family_golden_snapshot_covers_all_eleven_variants() {
             default_base_url: "https://api.fish.audio",
             serde_json: "\"fish_audio\"",
         },
+        ProtocolFamilySnapshot {
+            family: ElevenLabs,
+            as_str: "elevenlabs",
+            auth_header_scheme: XiApiKey,
+            auth_header_json: "\"xi_api_key\"",
+            allows_optional_key: false,
+            default_base_url: "https://api.elevenlabs.io",
+            serde_json: "\"elevenlabs\"",
+        },
+        ProtocolFamilySnapshot {
+            family: AssemblyAi,
+            as_str: "assemblyai",
+            auth_header_scheme: AuthorizationRaw,
+            auth_header_json: "\"authorization_raw\"",
+            allows_optional_key: false,
+            default_base_url: "wss://streaming.assemblyai.com/v3/ws",
+            serde_json: "\"assemblyai\"",
+        },
     ];
 
     let mut seen_mask: u16 = 0;
@@ -162,6 +180,8 @@ fn protocol_family_golden_snapshot_covers_all_eleven_variants() {
             GptSovits => 1 << 8,
             Deepgram => 1 << 9,
             FishAudio => 1 << 10,
+            ElevenLabs => 1 << 11,
+            AssemblyAi => 1 << 12,
         };
         assert_eq!(seen_mask & bit, 0, "重复快照协议族: {:?}", row.family);
         seen_mask |= bit;
@@ -172,6 +192,8 @@ fn protocol_family_golden_snapshot_covers_all_eleven_variants() {
             DoubaoApiKeyOrPair => 1 << 2,
             NoAuthHeader => 1 << 3,
             AuthorizationToken => 1 << 4,
+            AuthorizationRaw => 1 << 5,
+            XiApiKey => 1 << 6,
         };
         seen_auth_mask |= auth_bit;
 
@@ -190,8 +212,11 @@ fn protocol_family_golden_snapshot_covers_all_eleven_variants() {
         let decoded: ProviderProtocolFamily = serde_json::from_str(row.serde_json).unwrap();
         assert_eq!(decoded, row.family);
     }
-    assert_eq!(seen_mask, 0b111_1111_1111, "必须穷举全部 11 个协议族");
-    assert_eq!(seen_auth_mask, 0b1_1111, "必须覆盖全部 5 种单一鉴权头方案");
+    assert_eq!(seen_mask, 0b1_1111_1111_1111, "必须穷举全部 13 个协议族");
+    assert_eq!(
+        seen_auth_mask, 0b111_1111,
+        "必须覆盖全部 7 种单一鉴权头方案"
+    );
 }
 
 struct LocalGatewayPresetSnapshot {

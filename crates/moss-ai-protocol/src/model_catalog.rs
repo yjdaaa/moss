@@ -3,7 +3,7 @@
 //! 职责与安全红线：
 //! - 仅存储概念能力（`ModelCapability`）、显示名、家族、发布日期与上下文窗口，**绝不包含 `ModelEndpointKind`**；
 //! - `enrich_provider_model_for_view` 只在读取视图层做动态叠加，绝不修改 `supported_endpoints` 或 `capability_overrides`，
-//!   绝不覆盖 `DoubaoWs` / `EdgeTts` / `GptSovits` / `Deepgram` / `FishAudio` / `TypeSafe` 专用协议的能力；
+//!   绝不覆盖 `DoubaoWs` / `EdgeTts` / `GptSovits` / `Deepgram` / `FishAudio` / `ElevenLabs` / `AssemblyAi` / `TypeSafe` 专用协议的能力；
 //! - `context_window` 仅在当前 `vendor_id` 精确命中或所有来源一致时返回 `Some(ctx)`，冲突时返回 `None` 绝不臆断；
 //! - `parse_models_dev_api_json` 与 `scripts/sync-model-catalog-snapshot.mjs` 保持严格同口径，供后续在线同步直接复用。
 
@@ -1243,7 +1243,7 @@ fn effective_vendor_for_lookup(
 /// 在视图层动态叠加公开模型能力目录，产出 `ProviderModelView`（零落库、零改端点）。
 ///
 /// 严格优先级与安全红线：
-/// 1. `DoubaoWs` / `EdgeTts` / `GptSovits` / `Deepgram` / `FishAudio` / `TypeSafe` 专用协议绝不改写能力（仍填 `maker`）；
+/// 1. `DoubaoWs` / `EdgeTts` / `GptSovits` / `Deepgram` / `FishAudio` / `ElevenLabs` / `AssemblyAi` / `TypeSafe` 专用协议绝不改写能力（仍填 `maker`）；
 /// 2. `supported_endpoints` 与 `capability_overrides` 原样透传，绝不篡改；
 /// 3. `user_override > 权威上游 > public_catalog > 泛化家族规则 > unknown`；
 /// 4. 粗粒度上游（如仅标 `chat`）由公开目录补齐 `vision`/`tool_use`/`reasoning`，
@@ -1262,6 +1262,8 @@ pub fn enrich_provider_model_for_view(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi
             | ProviderProtocolFamily::FishAudio
             | ProviderProtocolFamily::TypeSafe
     ) {

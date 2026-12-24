@@ -205,11 +205,20 @@ pub(crate) fn default_registry_tts_voice(protocol: ProviderProtocolFamily) -> &'
         ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::GptSovits => "",
         // 留空时用模型自带的默认音色
         ProviderProtocolFamily::FishAudio => "",
+        ProviderProtocolFamily::ElevenLabs => {
+            moss_ai_protocol::catalog::elevenlabs_default_voice_id(
+                std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs(),
+            )
+        }
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => "alloy",
         ProviderProtocolFamily::OpenRouter
         | ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::GeminiNative
-        | ProviderProtocolFamily::Deepgram => "",
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::AssemblyAi => "",
     }
 }
 
@@ -254,6 +263,12 @@ fn registry_tts_extras_ready(
             }
             Ok(())
         }
+        ProviderProtocolFamily::ElevenLabs => {
+            if !voice.is_empty() {
+                moss_ai_protocol::url::validate_elevenlabs_voice_id(voice)?;
+            }
+            Ok(())
+        }
         ProviderProtocolFamily::DashScope
         | ProviderProtocolFamily::OpenAiCompat
         | ProviderProtocolFamily::LocalGateway
@@ -261,6 +276,7 @@ fn registry_tts_extras_ready(
         | ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::GeminiNative
         | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::AssemblyAi
         | ProviderProtocolFamily::FishAudio => Ok(()),
     }
 }
@@ -472,6 +488,25 @@ impl BuiltinVoice {
                             target.model_id,
                         )))
                     }
+                    ProviderProtocolFamily::AssemblyAi => {
+                        let assemblyai = Arc::new(
+                            AssemblyAiAsr::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                hotwords,
+                            )
+                            .map_err(invalid)?,
+                        );
+                        let streaming: Arc<dyn StreamingAsr> = assemblyai.clone();
+                        Ok(Some((
+                            assemblyai,
+                            Some(streaming),
+                            diag_label,
+                            display_label,
+                            target.model_id,
+                        )))
+                    }
                     ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
                         let asr = Arc::new(
                             OpenAiAsr::new(
@@ -497,6 +532,7 @@ impl BuiltinVoice {
                     | ProviderProtocolFamily::GeminiNative
                     | ProviderProtocolFamily::EdgeTts
                     | ProviderProtocolFamily::GptSovits
+                    | ProviderProtocolFamily::ElevenLabs
                     | ProviderProtocolFamily::FishAudio => Err(CenterError::new(
                         "builtin_models_invalid",
                         400,
@@ -594,6 +630,31 @@ impl BuiltinVoice {
                         ),
                         true,
                     ),
+                    ProviderProtocolFamily::ElevenLabs => (
+                        Arc::new(
+                            ElevenLabsTts::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                &voice,
+                                speed,
+                            )
+                            .map_err(invalid)?,
+                        ),
+                        true,
+                    ),
+                    ProviderProtocolFamily::Deepgram => (
+                        Arc::new(
+                            DeepgramTts::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                speed,
+                            )
+                            .map_err(invalid)?,
+                        ),
+                        false,
+                    ),
                     ProviderProtocolFamily::EdgeTts => (
                         Arc::new(
                             EdgeTts::new(&target.outbound.effective_url, &voice, speed)
@@ -641,7 +702,7 @@ impl BuiltinVoice {
                     ProviderProtocolFamily::OpenRouter
                     | ProviderProtocolFamily::TypeSafe
                     | ProviderProtocolFamily::GeminiNative
-                    | ProviderProtocolFamily::Deepgram => {
+                    | ProviderProtocolFamily::AssemblyAi => {
                         return Err(CenterError::new(
                             "builtin_models_invalid",
                             400,

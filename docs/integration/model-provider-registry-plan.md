@@ -23,7 +23,7 @@
 | 5 | **Colab T4 远程自建联动**（n80） | `voice.builtin_colab`：`crates/moss-voice/src/colab.rs` 中的 `BuiltinColab` | `voice.colab.main`（`colab.rs::COLAB_SECRET_NAME`） | 属于运行时**临时接管**覆盖机制（见 `colab_runner.rs:697–719`、`conversation.rs:2330–2473`），不应与永久供应商账本混为一谈 |
 
 > [!NOTE]
-> 非模型类外部服务凭据——包括 NV11 信息插件 `voice.plugin.{weather,search,metaso,rag}`、NV15 家居控制密封令牌 `voice.homeassistant.token`（`crates/laser-runtime/src/db/secrets.rs`）以及局域网摄像头 `camera.mjpeg.basic.v1`（`crates/laser-api/src/camera/mod.rs`）——职责与威胁模型同 AI 模型供应商完全正交，**不纳入**本供应商账本合并范围，维持各自现有安全门禁不变。
+> 非模型类外部服务凭据——包括 NV11 信息插件 `voice.plugin.{weather,search,metaso,exa,keenable,rag}`、NV15 家居控制密封令牌 `voice.homeassistant.token`（`crates/laser-runtime/src/db/secrets.rs`）以及局域网摄像头 `camera.mjpeg.basic.v1`（`crates/laser-api/src/camera/mod.rs`）——职责与威胁模型同 AI 模型供应商完全正交，**不纳入**本供应商账本合并范围，维持各自现有安全门禁不变。
 
 ### 1.2 两套重复的 HTTP / 方言 / 防护实现与已知语义差异
 
@@ -269,8 +269,8 @@ pub struct ModelProviderRecord {
 | `laser_feedback` | 激光加工反馈 Jev 调参 | 顶层 `jev_enabled`（默认 `false`） | **Phase 2** | 云端支持官方 TypeSafe（`jev-*`）与 OpenRouter（`https://openrouter.ai:443` + `typesafe/jev-*`），保留本地 OneJev/Laya 通道，绝不借用自定义中转密钥 |
 | `voice_llm` | 内置语音对话大模型（兼供 NV19 长期记忆、后台模型与信息插件） | `voice.mode == "builtin"` | **Phase 4** | 支持流式对话与工具调用；保留 `models/http.rs:125–166` 对按量地址与 `sk-sp-` 套餐密钥混填的校验提示 |
 | `voice_vision` | 小智拍照看图（NV12） | `voice.builtin_vision.enabled`（默认 `false`） | **Phase 4** | 保留 `VisionSource::{Auto, Dedicated, DialogLlm}` 与独立字段 `builtin_vision.local_model` 语义，以及 `32×32` 真实合成图探针门禁 |
-| `voice_tts` | 云端语音合成（百炼原生 SSE 或 OpenAI `/audio/speech`） | `!local_tts_ready && !managed_clone` | **Phase 4** | 拦截纯对话网关（`chat_only_gateway_name`）并保留 `models/url.rs:249–267` 对 `token-plan.*` 与 `sk-sp-` 的拒绝；账本支持 `edge_tts`、`doubao_ws`、`gpt_sovits` 与 `fish_audio` |
-| `voice_asr` | 云端语音识别（OpenAI `/audio/transcriptions`） | `!local_asr_ready` | **Phase 4** | 同上，拦截无语音端点网关；豆包流式 WS 绑定 `doubao_ws`，Deepgram 流式 WS 绑定 `deepgram`，本地识别保持原通道 |
+| `voice_tts` | 云端语音合成（百炼原生 SSE 或 OpenAI `/audio/speech`） | `!local_tts_ready && !managed_clone` | **Phase 4** | 拦截纯对话网关（`chat_only_gateway_name`）并保留 `models/url.rs:249–267` 对 `token-plan.*` 与 `sk-sp-` 的拒绝；账本支持 `edge_tts`、`doubao_ws`、`gpt_sovits`、`fish_audio`、`deepgram`（Aura，只有英文）与 `elevenlabs` |
+| `voice_asr` | 云端语音识别（OpenAI `/audio/transcriptions`） | `!local_asr_ready` | **Phase 4** | 同上，拦截无语音端点网关；豆包流式 WS 绑定 `doubao_ws`，Deepgram 流式 WS 绑定 `deepgram`，AssemblyAI v3 流式 WS 绑定 `assemblyai`，本地识别保持原通道 |
 | `voice_jev` | 内置语音 Jev 路由与低价值筛选 | `voice.builtin_local.jev_filter_enabled`（默认 `false`） | **Phase 4** | 允许官方 OpenRouter、官方 TypeSafe、本机回环网关或本地 OneJev/Laya |
 
 ```rust

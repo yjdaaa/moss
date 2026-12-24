@@ -251,7 +251,9 @@ fn validate_image_dialect_for_protocol(
             | ProviderProtocolFamily::EdgeTts
             | ProviderProtocolFamily::GptSovits
             | ProviderProtocolFamily::Deepgram
-            | ProviderProtocolFamily::FishAudio,
+            | ProviderProtocolFamily::FishAudio
+            | ProviderProtocolFamily::ElevenLabs
+            | ProviderProtocolFamily::AssemblyAi,
             _,
         ) => Err("专用语音协议仅用于内置语音识别或合成槽位，不支持画板生图或改图".into()),
         (_, ImageApiDialect::Auto) => Ok(()),
@@ -695,7 +697,9 @@ impl ApiService {
                     | ProviderProtocolFamily::EdgeTts
                     | ProviderProtocolFamily::GptSovits
                     | ProviderProtocolFamily::Deepgram
-                    | ProviderProtocolFamily::FishAudio,
+                    | ProviderProtocolFamily::FishAudio
+                    | ProviderProtocolFamily::ElevenLabs
+                    | ProviderProtocolFamily::AssemblyAi,
                     _,
                 ) => Err(
                     laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
@@ -846,7 +850,7 @@ impl ApiService {
                         | ProviderProtocolFamily::EdgeTts
                         | ProviderProtocolFamily::GptSovits
                         | ProviderProtocolFamily::Deepgram
-                        | ProviderProtocolFamily::FishAudio => Err(
+                        | ProviderProtocolFamily::FishAudio | ProviderProtocolFamily::ElevenLabs | ProviderProtocolFamily::AssemblyAi => Err(
                             laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
                                 "专用语音协议不支持画板文本备用槽位".into(),
                             ),

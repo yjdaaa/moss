@@ -7,10 +7,12 @@ use laser_runtime::provider_registry::{
     VoiceSlotProbeError, VoiceSlotProbeRequest, VoiceSlotProbeResult, VoiceSlotProbeRunner,
 };
 use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+use moss_voice_providers::assemblyai::AssemblyAiAsr;
 use moss_voice_providers::dashscope::DashscopeTts;
-use moss_voice_providers::deepgram::DeepgramAsr;
+use moss_voice_providers::deepgram::{DeepgramAsr, DeepgramTts};
 use moss_voice_providers::doubao::{DoubaoAsr, DoubaoTts};
 use moss_voice_providers::edge::EdgeTts;
+use moss_voice_providers::elevenlabs::ElevenLabsTts;
 use moss_voice_providers::fish::FishTts;
 use moss_voice_providers::gpt_sovits::GptSovitsTts;
 use moss_voice_providers::openai::{OpenAiAsr, OpenAiTts};
@@ -189,6 +191,17 @@ async fn probe_asr(
             )
             .await?;
         }
+        // AssemblyAI 走单次 WebSocket，没有 reqwest 自动重试。
+        ProviderProtocolFamily::AssemblyAi => {
+            let asr = AssemblyAiAsr::new(&request.effective_url, &api_key, &request.model_id, &[])
+                .map_err(|err| from_provider(err, &api_key))?;
+            within(
+                request.timeout,
+                &api_key,
+                asr.transcribe(&pcm.samples, pcm.sample_rate),
+            )
+            .await?;
+        }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做语音识别测试")),
     }
     Ok(VoiceSlotProbeResult {
@@ -282,6 +295,23 @@ async fn probe_tts(
             )
             .map_err(|err| from_provider(err, &api_key))?;
             within(request.timeout, &api_key, tts.synthesize("你好")).await?
+        }
+        ProviderProtocolFamily::ElevenLabs => {
+            let tts = ElevenLabsTts::new(
+                &request.effective_url,
+                &api_key,
+                &request.model_id,
+                &voice,
+                speed,
+            )
+            .map_err(|err| from_provider(err, &api_key))?;
+            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+        }
+        // Aura 只有英文音色，试听也用英文。
+        ProviderProtocolFamily::Deepgram => {
+            let tts = DeepgramTts::new(&request.effective_url, &api_key, &request.model_id, speed)
+                .map_err(|err| from_provider(err, &api_key))?;
+            within(request.timeout, &api_key, tts.synthesize("Hello")).await?
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做朗读测试")),
     };
@@ -723,6 +753,47 @@ mod tests {
         fish.protocol = ProviderProtocolFamily::FishAudio;
         assert!(run(fish).expect_err("未知模型").message.contains("扣费"));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn elevenlabs_and_deepgram_tts_probes_return_playable_audio() {
+        let pcm = vec![1, 0, 2, 0];
+        let wav = moss_voice_providers::wav::encode_wav(&[1, 2], 16_000);
+        for (protocol, path, model, content_type, body) in [
+            (
+                ProviderProtocolFamily::ElevenLabs,
+                "/v1/text-to-speech",
+                "eleven_multilingual_v2",
+                "audio/pcm",
+                pcm,
+            ),
+            (
+                ProviderProtocolFamily::Deepgram,
+                "/v1/speak",
+                "aura-2-thalia-en",
+                "audio/wav",
+                wav,
+            ),
+        ] {
+            let (base, hits) = spawn_http("HTTP/1.1 200 OK", content_type, body);
+            let mut probe = request(ModelSlotKind::VoiceTts, &format!("{base}{path}"), model);
+            probe.protocol = protocol;
+            // 没选音色时用内置默认音色
+            probe.extras = SlotExtras::default();
+            let hit = run(probe).unwrap_or_else(|err| panic!("{protocol:?}: {}", err.message));
+            assert!(
+                hit.audio_data_url
+                    .unwrap()
+                    .starts_with("data:audio/wav;base64,")
+            );
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
+        let mut wrong = request(ModelSlotKind::VoiceAsr, "http://127.0.0.1:9", "m");
+        wrong.protocol = ProviderProtocolFamily::ElevenLabs;
+        assert!(run(wrong).is_err());
+        let mut wrong = request(ModelSlotKind::VoiceTts, "http://127.0.0.1:9", "m");
+        wrong.protocol = ProviderProtocolFamily::AssemblyAi;
+        assert!(run(wrong).is_err());
     }
 
     #[test]

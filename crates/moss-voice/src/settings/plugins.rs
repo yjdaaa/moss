@@ -127,6 +127,9 @@ pub enum SearchProvider {
     #[default]
     Tavily,
     Metaso,
+    /// Exa 与 Keenable 只走固定的官方地址，不存自定义地址。
+    Exa,
+    Keenable,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewsSource {

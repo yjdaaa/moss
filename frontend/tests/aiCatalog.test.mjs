@@ -346,6 +346,7 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
     "local_gateway",
     "doubao_ws",
     "deepgram",
+    "assemblyai",
   ]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_tts"), [
     "dashscope",
@@ -355,6 +356,8 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
     "edge_tts",
     "gpt_sovits",
     "fish_audio",
+    "deepgram",
+    "elevenlabs",
   ]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "laser_feedback"), ["openrouter", "typesafe", "local_gateway"]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_jev"), ["openrouter", "typesafe", "local_gateway"]);
@@ -393,12 +396,19 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
   assert.ok(ttsVendorIds.includes("gpt_sovits"));
   assert.ok(!ttsVendorIds.includes("openrouter"));
 
-  // Deepgram 只做识别、Fish Audio 只做合成；粘官方文档里的地址就能认出来
-  assert.ok(asrVendorIds.includes("deepgram") && !ttsVendorIds.includes("deepgram"));
+  // Deepgram 一把密钥管识别与合成；Fish Audio、ElevenLabs 只做合成；AssemblyAI 只做识别。粘官方文档里的地址就能认出来
+  assert.ok(asrVendorIds.includes("deepgram") && ttsVendorIds.includes("deepgram"));
+  assert.ok(ttsVendorIds.includes("elevenlabs") && !asrVendorIds.includes("elevenlabs"));
+  assert.ok(asrVendorIds.includes("assemblyai") && !ttsVendorIds.includes("assemblyai"));
   assert.ok(ttsVendorIds.includes("fish_audio") && !asrVendorIds.includes("fish_audio"));
   for (const [url, vendorId, baseUrl] of [
     ["wss://api.deepgram.com/v1/listen", "deepgram", "wss://api.deepgram.com/v1/listen"],
     ["https://api.deepgram.com/v1/listen", "deepgram", "wss://api.deepgram.com/v1/listen"],
+    ["https://api.deepgram.com/v1/speak", "deepgram", "wss://api.deepgram.com/v1/listen"],
+    ["https://api.elevenlabs.io", "elevenlabs", "https://api.elevenlabs.io"],
+    ["https://api.elevenlabs.io/v1/text-to-speech", "elevenlabs", "https://api.elevenlabs.io"],
+    ["wss://streaming.assemblyai.com/v3/ws", "assemblyai", "wss://streaming.assemblyai.com/v3/ws"],
+    ["https://api.assemblyai.com/v2/transcript", "assemblyai", "wss://streaming.assemblyai.com/v3/ws"],
     ["https://api.fish.audio/v1/tts", "fish_audio", "https://api.fish.audio"],
   ]) {
     const matched = analyzePastedProviderUrl(catalog, url);

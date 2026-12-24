@@ -137,6 +137,22 @@ fn search_provider_migration_keeps_tavily_and_separate_metaso_host() {
     assert_eq!(old.search_provider, SearchProvider::Tavily);
     assert_eq!(old.metaso_host, "https://metaso.cn");
     assert_eq!(old.search_host, "https://search.example.org");
+    for (name, provider) in [
+        ("exa", SearchProvider::Exa),
+        ("keenable", SearchProvider::Keenable),
+    ] {
+        let switched = BuiltinPlugins {
+            search_provider: provider,
+            ..old.clone()
+        };
+        let saved = serde_json::to_value(&switched).unwrap();
+        assert_eq!(saved["search_provider"], name);
+        assert_eq!(saved["search_host"], "https://search.example.org");
+        assert_eq!(
+            serde_json::from_value::<BuiltinPlugins>(saved).unwrap(),
+            switched
+        );
+    }
     let metaso = BuiltinPlugins {
         search_provider: SearchProvider::Metaso,
         ..old
