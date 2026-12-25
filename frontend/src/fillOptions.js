@@ -427,22 +427,13 @@ export function cutResultNote(cut) {
   return parts.join("，");
 }
 
-function secondsText(seconds) {
-  const total = Math.max(1, Math.round(seconds));
-  return total < 60 ? `${total} 秒` : `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
-}
-
-/** 实际用的填法；请求“自动选最快”时写明选了哪种、刻一遍多久、一次填完要多久。 */
+/** 实际用的填法；请求“自动选最快”时写明选了哪种、比默认的一次填完省多少（候选秒数是没校准的单遍值，不直接显示）。 */
 function fillGroupingNote(fill) {
   const name = FILL_GROUPING_NAMES[fill.grouping];
   if (fill.grouping_requested !== "auto") return name;
-  const timeOf = (grouping) => {
-    const seconds = fill.grouping_candidates?.find((item) => item.grouping === grouping)?.estimated_seconds;
-    return seconds ? secondsText(seconds) : "";
-  };
-  const chosen = timeOf(fill.grouping);
-  const baseline = fill.grouping === "all" ? "" : timeOf("all");
-  return `自动选最快：${name}${chosen && `，刻一遍约 ${chosen}`}${baseline && `（一次填完约 ${baseline}）`}`;
+  const secondsOf = (grouping) => fill.grouping_candidates?.find((item) => item.grouping === grouping)?.estimated_seconds;
+  const saved = Math.round((1 - secondsOf(fill.grouping) / secondsOf("all")) * 100);
+  return `自动选最快：${name}${saved > 0 ? `，比一次填完约省 ${saved}% 时间` : ""}`;
 }
 
 /** 预览结果里的实际填充设置，转成一句说明（没有填充时返回空串）；带上切割设置的回显。 */

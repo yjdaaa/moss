@@ -176,7 +176,7 @@ test("预览结果说明：沿轮廓填不提扫描；自动选最快写明选�
   ];
   assert.equal(
     fillResultNote({ ...contour, grouping_requested: "auto", grouping_candidates: candidates }),
-    "自动选最快：沿轮廓填，刻一遍约 2 分 15 秒（一次填完约 4 分 41 秒）",
+    "自动选最快：沿轮廓填，比一次填完约省 52% 时间",
   );
   // 一次填完本身就最快：不和自己比，扫描说明照常
   assert.equal(
@@ -184,14 +184,14 @@ test("预览结果说明：沿轮廓填不提扫描；自动选最快写明选�
       grouping: "all", grouping_requested: "auto", bidirectional: true, overscan_mm: 1.3, overscan_auto: true,
       grouping_candidates: [{ grouping: "all", estimated_seconds: 42 }, { grouping: "contour", estimated_seconds: 60 }],
     }),
-    "自动选最快：一次填完，刻一遍约 42 秒，双向，过扫描 1.3 mm（按速度自动）",
+    "自动选最快：一次填完，双向，过扫描 1.3 mm（按速度自动）",
   );
   assert.equal(
     fillResultNote({
       grouping: "individual", grouping_requested: "auto", bidirectional: true, overscan_mm: 0,
       grouping_candidates: [{ grouping: "all", estimated_seconds: 120 }, { grouping: "individual", estimated_seconds: 59.7 }],
     }),
-    "自动选最快：逐块填充，刻一遍约 1 分 0 秒（一次填完约 2 分 0 秒），双向，无过扫描",
+    "自动选最快：逐块填充，比一次填完约省 50% 时间，双向，无过扫描",
   );
   // 材料库只补了对它无效的扫描设置时不提材料库
   assert.equal(fillResultNote({ ...contour, from_material: ["angle_deg", "overscan_mm"] }), "沿轮廓填");
