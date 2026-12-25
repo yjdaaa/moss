@@ -30,6 +30,8 @@ export function useTwinPlayback({
 } = {}) {
   const reducedMotion = respectReducedMotion && prefersReducedMotion();
   const [playing, setPlaying] = useState(() => (reducedMotion ? false : Boolean(initialPlaying)));
+  const playingRef = useRef(reducedMotion ? false : Boolean(initialPlaying));
+  playingRef.current = playing;
   const [loop, setLoop] = useState(() => Boolean(initialLoop));
   const [progress, setProgress] = useState(() => clampProgress(initialProgress));
   const progressRef = useRef(clampProgress(initialProgress));
@@ -47,6 +49,7 @@ export function useTwinPlayback({
   const handleFinished = useCallback(() => {
     progressRef.current = 1;
     setProgress(1);
+    playingRef.current = false;
     setPlaying(false);
   }, []);
 
@@ -55,26 +58,29 @@ export function useTwinPlayback({
       progressRef.current = 0;
       setProgress(0);
     }
+    playingRef.current = true;
     setPlaying(true);
   }, []);
 
   const pause = useCallback(() => {
+    playingRef.current = false;
     setPlaying(false);
     setProgress(clampProgress(progressRef.current));
   }, []);
 
   const toggle = useCallback(() => {
-    setPlaying((prev) => {
-      if (prev) {
-        setProgress(clampProgress(progressRef.current));
-        return false;
-      }
-      if (progressRef.current >= 1) {
-        progressRef.current = 0;
-        setProgress(0);
-      }
-      return true;
-    });
+    if (playingRef.current) {
+      playingRef.current = false;
+      setPlaying(false);
+      setProgress(clampProgress(progressRef.current));
+      return;
+    }
+    if (progressRef.current >= 1) {
+      progressRef.current = 0;
+      setProgress(0);
+    }
+    playingRef.current = true;
+    setPlaying(true);
   }, []);
 
   const seek = useCallback((nextVal) => {

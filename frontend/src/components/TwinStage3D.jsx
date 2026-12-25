@@ -354,35 +354,45 @@ export function TwinStage3D({
     const h = container?.clientHeight || 420;
     const aspect = Math.max(0.45, w / Math.max(1, h));
     // 竖屏窄视口按水平视野自动拉远，避免整机左右导轨或大木板被裁边
-    const narrowFactor = minimal && aspect < 1.12 ? Math.min(1.85, 1.12 / aspect) : 1;
+    const narrowFactor = minimal && aspect < 1.15 ? Math.min(1.82, 1.08 / aspect) : 1;
     let distance;
     let target;
+    let presetTheta = preset.theta;
+    let presetPhi = preset.phi;
     if (key === "fit") {
       const { cx, cy, span } = getFocusBox();
-      const fitScale = minimal ? 2.1 : preset.distScale;
+      const fitScale = minimal ? 2.15 : preset.distScale;
+      if (minimal) {
+        presetTheta = -Math.PI * 0.06;
+        presetPhi = Math.PI * 0.24;
+      }
       distance = Math.max(105, span * fitScale * narrowFactor);
-      target = new THREE.Vector3(cx, matThick + 3, -cy);
+      target = new THREE.Vector3(cx, matThick * 0.5, -cy);
     } else {
       const span = Math.max(xMax, yMax, 110);
-      const isoScale = minimal ? 3.25 : preset.distScale;
+      const isoScale = minimal ? 4.05 : preset.distScale;
+      if (minimal && key === "iso") {
+        presetTheta = -Math.PI * 0.19;
+        presetPhi = Math.PI * 0.31;
+      }
       distance = span * isoScale * narrowFactor;
-      target = new THREE.Vector3(xMax * 0.5, key === "top" ? 0 : minimal ? 22 : 28, -yMax * 0.5);
+      target = new THREE.Vector3(xMax * 0.5, key === "top" ? 0 : minimal ? 10 : 28, -yMax * 0.5);
     }
     const orb = orbitRef.current;
     // 最短路径转到目标方位角，避免绕远圈
-    let theta = preset.theta;
+    let theta = presetTheta;
     while (theta - orb.theta > Math.PI) theta -= Math.PI * 2;
     while (theta - orb.theta < -Math.PI) theta += Math.PI * 2;
     if (instant || !sceneRef.current) {
       orb.goal = null;
       orb.theta = theta;
-      orb.phi = preset.phi;
+      orb.phi = presetPhi;
       orb.distance = distance;
       orb.target.copy(target);
       applyCameraOrbit();
       return;
     }
-    orb.goal = { theta, phi: preset.phi, distance, target };
+    orb.goal = { theta, phi: presetPhi, distance, target };
     sceneRef.current?.requestRender?.();
   }, [xMax, yMax, matThick, minimal, getFocusBox, applyCameraOrbit]);
 
@@ -641,10 +651,13 @@ export function TwinStage3D({
         return;
       }
       let animating = false;
-      pulsePhase += 0.12;
-
       const pb = playbackRef.current;
-      if (pb?.active && !document.hidden) {
+      const advancingPlayback = Boolean(pb?.active && !document.hidden);
+      if (advancingPlayback) {
+        pulsePhase += 0.12;
+      }
+
+      if (advancingPlayback) {
         const tp = toolpathRef.current;
         const totalDur = Math.max(0.05, Number(tp?.estimatedSeconds) || 0.05);
         const dt = lastSimTime > 0 ? Math.min(0.1, Math.max(0, (now - lastSimTime) / 1000)) : 0;
@@ -701,11 +714,14 @@ export function TwinStage3D({
         animating = animating || Boolean(orb.goal);
       }
       if (ctx.laserOn) {
-        // 出光时落点辉光轻微闪烁、散热风扇转动：随推演 / 实时位置更新逐帧推进，暂停时保持静止
-        const flicker = 1 + Math.sin(pulsePhase * 2.7) * 0.08 + Math.sin(pulsePhase * 6.1) * 0.05;
-        const size = (5 + ctx.powerRatio * 6) * flicker;
+        // 出光时落点辉光轻微闪烁、散热风扇转动：仅在推演推进时逐帧变化，暂停时保持完全静止
+        const flicker = advancingPlayback
+          ? 1 + Math.sin(pulsePhase * 2.7) * 0.08 + Math.sin(pulsePhase * 6.1) * 0.05
+          : 1;
+        const artCloseup = Boolean(ctx.minimal && ctx.ghostLevel > 0.55);
+        const size = (artCloseup ? 2.4 + ctx.powerRatio * 2.0 : 5 + ctx.powerRatio * 6) * flicker;
         ctx.spotGlow.scale.set(size, size, 1);
-        if (ctx.fanHubMesh) ctx.fanHubMesh.rotation.z += 0.18;
+        if (advancingPlayback && ctx.fanHubMesh) ctx.fanHubMesh.rotation.z += 0.18;
       }
       if (ctx.ghostMats && ctx.ghostLevel !== ctx.ghostTarget) {
         ctx.ghostLevel += (ctx.ghostTarget - ctx.ghostLevel) * 0.15;
@@ -748,6 +764,9 @@ export function TwinStage3D({
         ctx.requestRender?.();
       },
     });
+    // 立即按当前预设落位相机，兼容 React.StrictMode 双次挂载（新建 camera 默认在原点）
+    latestRef.current?.selectPreset?.(latestRef.current.activePreset, { instant: true });
+    cameraPlacedRef.current = true;
     renderFrame();
 
     const handleVisibility = () => {
@@ -809,6 +828,7 @@ export function TwinStage3D({
         renderer.domElement?.remove?.();
       }
       sceneRef.current = null;
+      cameraPlacedRef.current = false;
       releaseTwinStageOwner(ownerToken);
     };
   }, [applyCameraOrbit, syncStageViewport]);
@@ -1061,11 +1081,13 @@ export function TwinStage3D({
     const beamLen = Math.max(1.5, tipY - surfaceY);
     const midY = surfaceY + beamLen / 2;
 
-    ctx.beamCoreMesh.visible = laserOn;
-    ctx.beamHaloMesh.visible = laserOn;
+    // minimal 弹层切到「看图案」时隐藏龙门与机架，激光束和定位环在无激光头时不悬浮在空中
+    const hideHeadFx = Boolean(ctx.minimal && ctx.ghostLevel > 0.55);
+    ctx.beamCoreMesh.visible = laserOn && !hideHeadFx;
+    ctx.beamHaloMesh.visible = laserOn && !hideHeadFx;
     ctx.spotGlow.visible = laserOn;
-    ctx.spotRingMesh.visible = !laserOn;
-    ctx.spotCenterMesh.visible = !laserOn;
+    ctx.spotRingMesh.visible = !laserOn && !hideHeadFx;
+    ctx.spotCenterMesh.visible = !laserOn && !hideHeadFx;
 
     ctx.spotRingMesh.position.set(px, surfaceY + 0.15, -py);
     ctx.spotCenterMesh.position.set(px, surfaceY + 0.18, -py);

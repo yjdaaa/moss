@@ -200,6 +200,11 @@ html.is-phone .m-twin-view-seg .m-seg-item {
   font-size: var(--m-fs-14);
 }
 
+/* 手机深色弹层抬高时让分段选中块明显亮于槽底 */
+html[data-theme="dark"].is-phone .m-twin-sheet .m-twin-view-seg {
+  --m-seg-on: var(--m-fill-2);
+}
+
 html.is-phone .m-twin-live-status {
   min-height: 44px;
 }

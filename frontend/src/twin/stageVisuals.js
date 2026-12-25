@@ -53,8 +53,8 @@ export function burnStyleFor(name = "", look = null) {
     blend,
     rgb: `${r}, ${g}, ${b}`,
     vec: [r / 255, g / 255, b / 255],
-    base: isLightMark ? 0.55 : 0.62,
-    gain: isLightMark ? 0.42 : 0.36,
+    base: isLightMark ? 0.62 : 0.72,
+    gain: isLightMark ? 0.36 : 0.26,
   };
 }
 
@@ -154,9 +154,36 @@ export function paintMaterialBase(g2d, width, height, name, colorHex) {
 export const GHOST_PRESETS = new Set(["fit", "top"]);
 export const GHOST_FADE = 0.86;
 
-/** level 0 = 实体，1 = 半透明；透明开关变化时才重新编译材质。 */
+/** level 0 = 实体，1 = 半透明；minimal 弹层的「看图案」完全隐去机台与龙门，只留真材木板与雕刻痕迹。 */
 export function applyGhost(ctx, level) {
   if (!ctx?.ghostMats) return;
+  if (ctx.minimal) {
+    const hideMachine = level > 0.55;
+    if (ctx.gantryGroup) ctx.gantryGroup.visible = !hideMachine;
+    if (ctx.frameGroup) ctx.frameGroup.visible = !hideMachine;
+    if (ctx.enclosureGroup) ctx.enclosureGroup.visible = !hideMachine;
+    if (ctx.beamCoreMesh) ctx.beamCoreMesh.visible = Boolean(ctx.laserOn) && !hideMachine;
+    if (ctx.beamHaloMesh) ctx.beamHaloMesh.visible = Boolean(ctx.laserOn) && !hideMachine;
+    if (ctx.spotRingMesh) ctx.spotRingMesh.visible = !ctx.laserOn && !hideMachine;
+    if (ctx.spotCenterMesh) ctx.spotCenterMesh.visible = !ctx.laserOn && !hideMachine;
+    // 过渡段仍对龙门做柔和淡出，切回「看机器」时恢复满实体
+    const fadeLevel = hideMachine ? 1 : level / 0.55;
+    const ghosted = fadeLevel > 0.001;
+    for (const entry of ctx.ghostMats) {
+      const { mat } = entry;
+      const transparent = entry.transparent || ghosted;
+      if (mat.transparent !== transparent) {
+        mat.transparent = transparent;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = entry.opacity * (1 - fadeLevel);
+      mat.depthWrite = ghosted ? false : entry.depthWrite;
+    }
+    for (const entry of ctx.ghostMeshes || []) {
+      entry.mesh.castShadow = entry.castShadow && !ghosted;
+    }
+    return;
+  }
   const ghosted = level > 0.001;
   for (const entry of ctx.ghostMats) {
     const { mat } = entry;
@@ -209,7 +236,7 @@ export function updateBurnSurface(burn, { segs, completed, activeFraction, key, 
   }
   g.globalCompositeOperation = burn.style?.blend === "multiply" ? "multiply" : "source-over";
   g.lineJoin = "round";
-  g.lineWidth = Math.max(2, 0.55 * burn.pxPerMm);
+  g.lineWidth = Math.max(2.4, 0.75 * burn.pxPerMm);
   const target = Math.min(completed, segs.length);
   if (target > burn.drawnSeg) {
     g.lineCap = "round";
