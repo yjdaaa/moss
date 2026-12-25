@@ -16,8 +16,10 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { announceEstopPressed } from "../../estopBus.js";
+import { inFlightContexts } from "../../app/inFlightTargets.js";
+import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "../../estopBus.js";
 import { showConfirm } from "../../appDialog.js";
+import { MakeDemoHost } from "../../features/make/MakeDemoHost.jsx";
 import { TwinSheet } from "../../features/twin/TwinSheet.jsx";
 import { TWIN_GALLERY_PRESETS } from "../../features/twin/twinDemoSources.js";
 import {
@@ -92,6 +94,21 @@ export function GalleryApp() {
   const [nestedPickOpen, setNestedPickOpen] = useState(false);
   const nestedPickRef = useRef(null);
 
+  // 创作弹层演示状态（接假后端夹具，不碰真实设备）
+  const [makeActivated, setMakeActivated] = useState(false);
+  const [makeOpen, setMakeOpen] = useState(false);
+  const [makeTool, setMakeTool] = useState("text");
+  const [makeConnected, setMakeConnected] = useState(true);
+  const [makePreviewFail, setMakePreviewFail] = useState(false);
+  const [makeSlowPreview, setMakeSlowPreview] = useState(false);
+  const [makeRepeatSha, setMakeRepeatSha] = useState(false);
+
+  const openMakeDemo = (toolName) => {
+    setMakeActivated(true);
+    setMakeTool(toolName);
+    setMakeOpen(true);
+  };
+
   // 立体看看弹层演示状态（点击打开后才按需下载三维代码）
   const [twinOpen, setTwinOpen] = useState(false);
   const [twinPresetKey, setTwinPresetKey] = useState("moss");
@@ -118,7 +135,13 @@ export function GalleryApp() {
   const handleEstop = () => {
     announceEstopPressed();
     setEstopCount((n) => n + 1);
-    setLastOutcome("已触发急停广播");
+    if (inFlightContexts().length > 0) {
+      beginEstopRun();
+      requestEmergencyStop();
+      setLastOutcome("已向在途雕刻目标发出急停 0x18");
+    } else {
+      setLastOutcome("已触发急停广播");
+    }
   };
 
   const openConfirmDemo = async () => {
@@ -274,6 +297,87 @@ export function GalleryApp() {
                     { value: "machine", label: "看机器" },
                     { value: "art", label: "看图案" },
                   ]}
+                />
+              }
+            />
+          </Group>
+
+          {/* 1b. 创作弹层演示（写几个字 / 刻张照片 / 打开文件，接假后端夹具） */}
+          <Group
+            label="创作弹层（写几个字 / 刻张照片 / 打开文件 · 假后端夹具）"
+            note="内置隔离假后端，不连真实设备；开刻后弹层收起，外壳层仍保留在途急停目标。"
+          >
+            <CardBlock>
+              <div className="m-gal-wrap">
+                <Button
+                  variant="pri"
+                  icon={<Type aria-hidden="true" />}
+                  data-testid="open-make-text-btn"
+                  onClick={() => openMakeDemo("text")}
+                >
+                  写几个字
+                </Button>
+                <Button
+                  variant="sec"
+                  icon={<ImageIcon aria-hidden="true" />}
+                  data-testid="open-make-photo-btn"
+                  onClick={() => openMakeDemo("image")}
+                >
+                  刻张照片
+                </Button>
+                <Button
+                  variant="sec"
+                  icon={<Layers aria-hidden="true" />}
+                  data-testid="open-make-file-btn"
+                  onClick={() => openMakeDemo("file")}
+                >
+                  打开文件
+                </Button>
+              </div>
+            </CardBlock>
+            <Row
+              title="假后端已连接雕刻机"
+              subtitle="关掉后可体验未连机器也能看效果、主按钮提示先连机器"
+              trailing={
+                <Switch
+                  label="假后端已连接雕刻机"
+                  checked={makeConnected}
+                  onChange={setMakeConnected}
+                  data-testid="toggle-make-connected"
+                />
+              }
+            />
+            <Row
+              title="模拟预览更新失败"
+              trailing={
+                <Switch
+                  label="模拟预览更新失败"
+                  checked={makePreviewFail}
+                  onChange={setMakePreviewFail}
+                  data-testid="toggle-make-fail"
+                />
+              }
+            />
+            <Row
+              title="模拟慢速预览（2.5 秒）"
+              trailing={
+                <Switch
+                  label="模拟慢速预览"
+                  checked={makeSlowPreview}
+                  onChange={setMakeSlowPreview}
+                  data-testid="toggle-make-slow"
+                />
+              }
+            />
+            <Row
+              title="模拟重复刻同一份"
+              subtitle="开刻确认框强制勾选“我已经换了料，或挪了位置”"
+              trailing={
+                <Switch
+                  label="模拟重复刻同一份"
+                  checked={makeRepeatSha}
+                  onChange={setMakeRepeatSha}
+                  data-testid="toggle-make-repeat"
                 />
               }
             />
@@ -687,6 +791,22 @@ export function GalleryApp() {
         onSelect={setSelectedMat}
         data-testid="bottom-picker"
       />
+
+      {makeActivated ? (
+        <MakeDemoHost
+          open={makeOpen}
+          tool={makeTool}
+          onClose={(reason) => {
+            setMakeOpen(false);
+            setLastOutcome(`创作弹层关闭：${reason}`);
+          }}
+          connected={makeConnected}
+          previewDelayMs={makeSlowPreview ? 2500 : 60}
+          previewFail={makePreviewFail}
+          forceRepeatSha={makeRepeatSha}
+          onOutcome={setLastOutcome}
+        />
+      ) : null}
 
       <TwinSheet
         open={twinOpen}
