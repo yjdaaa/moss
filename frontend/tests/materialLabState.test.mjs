@@ -791,10 +791,11 @@ test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数�
     });
     assert.match(manualHtml, /当前生效幅面：手填 250×180 mm/);
 
-  // 页面接线检查
+  // 页面与试刻 hook 接线检查
   const pageSrc = readPageSource("pages/MaterialLabPage.jsx");
-  assert.match(pageSrc, /wizardPatternContextSignature/);
-  assert.match(pageSrc, /isWizardPatternStale/);
+  const testBurnSrc = readPageSource("features/materials/useTestBurn.js");
+  assert.match(testBurnSrc, /wizardPatternContextSignature/);
+  assert.match(testBurnSrc, /isWizardPatternStale/);
   assert.match(pageSrc, /workspaceLimits=\{effectiveWorkspaceLimits\}/);
 });
 
@@ -839,12 +840,9 @@ test("B-3：套用最近工作流映射真实线距/阈值并清空条目标题�
     threshold: 142,
   });
 
-  // 页面 handleSaveRecent 必须清空 entryTitle，避免残留上一条目的标题
-  const pageSrc = readPageSource("pages/MaterialLabPage.jsx");
-  const recentBlock = pageSrc.slice(
-    pageSrc.indexOf("const handleSaveRecent"),
-    pageSrc.indexOf("// Export JSON"),
-  );
+  // useMaterialCell.applyRecent 必须清空 entryTitle，避免残留上一条目的标题
+  const cellSrc = readPageSource("features/materials/useMaterialCell.js");
+  const recentBlock = cellSrc.slice(cellSrc.indexOf("const applyRecent = useCallback("));
   assert.match(recentBlock, /recentWorkflowToEditorState/);
   assert.match(recentBlock, /setEntryTitle\(/);
 });
@@ -852,7 +850,7 @@ test("B-3：套用最近工作流映射真实线距/阈值并清空条目标题�
 test("F6：未连接当前目标时，工作台、画板与材料实验室不带 target、不展示机器来源且不套用旧机激光器类型", () => {
   const workbenchAssets = readPageSource("components/workbench/useWorkbenchAssets.js");
   const drawMaterials = readPageSource("components/draw/useDrawMaterials.js");
-  const labPage = readPageSource("pages/MaterialLabPage.jsx");
+  const testBurnSrc = readPageSource("features/materials/useTestBurn.js");
   assert.match(
     workbenchAssets,
     /target:\s*isCurrentTargetConnected\s*\?\s*currentTarget\s*:\s*""/,
@@ -864,13 +862,13 @@ test("F6：未连接当前目标时，工作台、画板与材料实验室不带
     "useDrawMaterials 只应在 isCurrentTargetConnected 时携带 target",
   );
   assert.match(
-    labPage,
+    testBurnSrc,
     /if\s*\(\s*!isCurrentTargetConnected\s*\)\s*\{[\s\S]*?setMatrixLaserClass\(/,
-    "MaterialLabPage 未连接时不得保留旧机激光器类型预设",
+    "useTestBurn 未连接时不得保留旧机激光器类型预设",
   );
   assert.match(
-    labPage,
-    /isCurrentTargetConnected\s*\?\s*drawConnectionPayload\(labConnectionForm\)\s*:\s*\{\}/,
-    "MaterialLabPage 未连接时预览载荷不附带旧连接目标",
+    testBurnSrc,
+    /isCurrentTargetConnected\s*\?\s*drawConnectionPayload\(labConnectionFormRef\.current\)\s*:\s*\{\}/,
+    "useTestBurn 未连接时预览载荷不附带旧连接目标",
   );
 });

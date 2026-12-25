@@ -785,9 +785,9 @@ test("页面急停目标补上实际已连接设备，同一设备不重复；�
   ]);
   assert.deepEqual(mergePageEstopOutcomes([{ kind: "sent", message: "a" }, { kind: "failed", message: "b" }]), { kind: "failed", message: "a；b" });
   assert.deepEqual(mergePageEstopOutcomes([{ kind: "sent", message: "a" }]), { kind: "sent", message: "a" });
-  for (const page of ["HomePage", "MaterialLabPage", "TwinPage"]) {
-    const source = readFileSync(new URL(`../src/pages/${page}.jsx`, import.meta.url), "utf8");
-    assert.match(source, /usePageEmergencyStop\(\s*\(\) => withConnectedEstopTarget\(/, page);
+  for (const rel of ["pages/HomePage.jsx", "features/materials/useTestBurn.js", "pages/TwinPage.jsx"]) {
+    const source = readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8");
+    assert.match(source, /usePageEmergencyStop\(\s*\(\) => withConnectedEstopTarget\(/, rel);
   }
   // DrawPage 可见时同样补上实际已连接的通道，隐藏时只向本页在途提交目标发急停而不抢占当前页
   const drawFormTarget = estopTargetArgs({ connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" });

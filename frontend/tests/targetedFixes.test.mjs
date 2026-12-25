@@ -879,8 +879,8 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
 });
 
 test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标定矩阵发送先确认，急停路径不加确认", async () => {
-  // 结构安全不变量：四个加工页面必须统一复用 usePageEmergencyStop，严禁自行重复注册 onEmergencyStop
-  for (const file of ["pages/HomePage.jsx", "pages/DrawPage.jsx", "pages/TwinPage.jsx", "pages/MaterialLabPage.jsx"]) {
+  // 结构安全不变量：四个加工入口必须统一复用 usePageEmergencyStop，严禁自行重复注册 onEmergencyStop
+  for (const file of ["pages/HomePage.jsx", "pages/DrawPage.jsx", "pages/TwinPage.jsx", "features/materials/useTestBurn.js"]) {
     const source = readPageSource(file);
     assert.match(source, /usePageEmergencyStop\(/, `${file} 必须复用共享页面急停`);
     assert.doesNotMatch(source, /onEmergencyStop\(/, `${file} 不得自行再注册一份急停监听`);
@@ -957,8 +957,8 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
   assert.match(matrixPrompt.message, /192\.168\.1\.50:23/);
 
   // 3. 安全不变量（括号平衡提取单函数体，不耦合相邻函数名）：标定矩阵与画板/工作台走边框必须先 showConfirm 并判 !confirmed 才下发硬件动作
-  const matLab = readPageSource("pages/MaterialLabPage.jsx");
-  const sendMatrix = extractFunctionBody(matLab, /const handleSendMatrix = async \(\) =>/, "MaterialLabPage.handleSendMatrix");
+  const testBurnSrc = readPageSource("features/materials/useTestBurn.js");
+  const sendMatrix = extractFunctionBody(testBurnSrc, /const handleSendMatrix = useCallback\(/, "useTestBurn.handleSendMatrix");
   assert.ok(
     sendMatrix.indexOf("showConfirm(") > 0 && sendMatrix.indexOf("showConfirm(") < sendMatrix.indexOf('postJson("/api/material-lab/send"'),
     "标定矩阵发送必须先确认再出光",
@@ -1556,8 +1556,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.match(homeSrc, /sendInFlightRef\.current/, "工作台确认开刻后自动握手期间须防重入双发");
   assert.equal((homeSrc.match(/const canonicalTarget = workbenchCanonicalTarget\(deviceConnection\)/g) || []).length, 4, "工作台开刻与续雕的断连、异常四处都须补规范目标");
 
-  const matLabSrc = readFileSync(path.join(srcRoot, "pages/MaterialLabPage.jsx"), "utf8");
-  assert.match(matLabSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,300}if \(outcome\.poll\) startMatrixPolling\(matrixId\)/, "材料矩阵页须按发送结果的 poll 继续轮询原任务");
+  const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
+  assert.match(testBurnSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,600}startMatrixPolling\(activeId/, "材料矩阵试刻须按发送结果的 poll 继续轮询原任务");
 
   const aiPreviewSrc = readFileSync(path.join(srcRoot, "components/AiPreviewCenter.jsx"), "utf8");
   assert.match(aiPreviewSrc, /res\.status === 0[\s\S]{0,600}connectionLost:\s*true/, "AI 预览窗开刻断连须转入跟踪态");

@@ -1438,14 +1438,14 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const tracesSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LiveDebugTraces.jsx"), "utf8");
     assert.match(tracesSrc, /if \(!surfaceVisible\)\s*\{\s*pendingAutoPlayKeyRef\.current = "";\s*return;\s*\}/, "收起状态下禁止自动开播录音");
 
-    const labPageSrc = readFileSync(path.join(srcRoot, "pages/MaterialLabPage.jsx"), "utf8");
-    const sendMatrixFn = labPageSrc.slice(
-      labPageSrc.indexOf("const handleSendMatrix = async () =>"),
-      labPageSrc.indexOf("const startMatrixPolling ="),
+    const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
+    const sendMatrixFn = testBurnSrc.slice(
+      testBurnSrc.indexOf("const handleSendMatrix = useCallback("),
+      testBurnSrc.indexOf("const generateAndSend = useCallback("),
     );
     assert.ok(
       sendMatrixFn.indexOf("await showConfirm(") > 0
-        && sendMatrixFn.indexOf("if (matrixStaleRef.current || matrixIdRef.current !== matrixId)") > sendMatrixFn.indexOf("await showConfirm("),
+        && sendMatrixFn.indexOf("if (matrixStaleRef.current || matrixIdRef.current !== activeId)") > sendMatrixFn.indexOf("await showConfirm("),
       "标定矩阵发送在确认弹窗返回后必须重查 matrixStaleRef",
     );
 
