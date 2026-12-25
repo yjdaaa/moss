@@ -12,6 +12,7 @@ mod estop_waits;
 mod golden;
 mod material_routes;
 mod material_test_routes;
+mod origin_support;
 mod p3_pipeline;
 mod preview;
 mod registration;

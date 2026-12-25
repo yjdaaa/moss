@@ -278,14 +278,11 @@ pub(crate) fn generate_text_artifacts(
         alignment: laser_core::engine::parse_alignment(
             object.get("text_align").and_then(|v| v.as_str()),
         )?,
-        origin: match object
-            .get("origin")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            Some(origin) => laser_core::engine::TextOrigin::parse(Some(origin))?,
-            None => default_origin,
+        origin: match object.get("origin") {
+            None | Some(serde_json::Value::Null) => default_origin,
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => default_origin,
+            Some(serde_json::Value::String(s)) => laser_core::engine::TextOrigin::parse(Some(s))?,
+            Some(_) => return Err("origin 只能是 center / lower_left".into()),
         },
         board_width_mm: optional_number(&["board_width_mm", "width_mm"])?,
         board_height_mm: optional_number(&["board_height_mm", "height_mm"])?,

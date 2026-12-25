@@ -136,14 +136,53 @@ fn shape_previews_route_to_text_generation_and_schemas_list_them() {
             .unwrap()
             .contains(&serde_json::json!("heart"))
     );
-    // r48：起点不写死默认中心，没说就按电脑上的对刀起点
+    // r48 / r139：起点不写死默认值；文字没说按工作台所选，照片没说默认左下角
     let origin = &workflow["origin"];
     assert!(origin.get("default").is_none(), "{origin}");
+    let origin_desc = origin["description"].as_str().unwrap();
+    assert!(origin_desc.contains("没说就不填"), "{origin_desc}");
     assert!(
-        origin["description"]
-            .as_str()
-            .unwrap()
-            .contains("没说就不填")
+        origin_desc.contains("文字按工作台所选") && origin_desc.contains("照片默认左下角"),
+        "{origin_desc}"
+    );
+    // 照片预览转发：显式 origin 透传到 /api/workflow，不填时不注入默认值
+    let img_backend = FakeBackend::new(vec![
+        (200, serde_json::json!({"success": true, "result": {}})),
+        (200, serde_json::json!({"success": true, "result": {}})),
+    ]);
+    dispatch_tool_call_with(
+        "laser_workflow_tool",
+        &serde_json::json!({
+            "action": "preview",
+            "image": "latest_upload",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "origin": "center"
+        }),
+        false,
+        Some(&img_backend),
+    );
+    dispatch_tool_call_with(
+        "laser_workflow_tool",
+        &serde_json::json!({
+            "action": "preview",
+            "image": "latest_upload",
+            "material": "椴木",
+            "thickness_mm": 3
+        }),
+        false,
+        Some(&img_backend),
+    );
+    let img_calls = img_backend.calls();
+    assert_eq!(img_calls[0].1, "/api/workflow");
+    assert_eq!(img_calls[0].2["source_type"], "image");
+    assert_eq!(img_calls[0].2["origin"], "center");
+    assert_eq!(img_calls[1].1, "/api/workflow");
+    assert_eq!(img_calls[1].2["source_type"], "image");
+    assert!(
+        img_calls[1].2.get("origin").is_none(),
+        "{:?}",
+        img_calls[1].2
     );
     assert!(
         props(list, "regenerate_text_laser_task_tool")["shapes"].is_null(),

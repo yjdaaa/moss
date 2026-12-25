@@ -2281,3 +2281,232 @@ fn contours_are_joined_by_g0_with_s0_and_only_the_last_one_ends_with_a_bare_s0()
         .sum();
     assert!((lit - 15.0).abs() < 1e-9, "{lit}");
 }
+
+#[test]
+fn place_at_head_and_at_head_writers_match_parsed_extents_hull_time_and_twin() {
+    use std::sync::atomic::AtomicBool;
+    let no_cancel = AtomicBool::new(false);
+    let profile = MotionProfile::default();
+
+    // 1. 矢量与轮廓 _at_head：单遍/多遍均满足直连工时/凸包/行数与解析结果一致，且结束关光回起点 (0,0)
+    let paths = vec![
+        vec![(2.0, 2.0), (18.0, 2.0), (18.0, 8.0), (2.0, 8.0)],
+        vec![(5.0, 4.0), (15.0, 6.0)],
+    ];
+    let steps = vec![
+        Step::Travel((2.0, 2.0)),
+        Step::Burn((18.0, 2.0)),
+        Step::Burn((18.0, 8.0)),
+        Step::Burn((2.0, 8.0)),
+        Step::Burn((2.0, 2.0)),
+    ];
+    let wopts = WriterOptions {
+        width_mm: 20.0,
+        height_mm: 10.0,
+        power: 450,
+        feed_rate: 1200,
+        auto_close: true,
+        laser_mode: "M4",
+        power_scale: Some(1000),
+    };
+    let head = Some((10.0, 5.0));
+    for passes in [1_u32, 2, 3] {
+        let sb = write_steps_with_analysis_at_head(&steps, &wopts, passes, head, &profile).unwrap();
+        assert_eq!(sb.time_estimate, estimate_time_with(&sb.gcode, &profile));
+        assert_eq!(sb.burn_hull, burn_hull(&sb.gcode));
+        assert_eq!(
+            sb.gcode_lines,
+            sb.gcode.lines().filter(|l| !l.trim().is_empty()).count()
+        );
+        let ext = motion_extents(&sb.gcode).unwrap().unwrap();
+        assert!((ext.min_x - (-8.0)).abs() < 1e-3 && (ext.max_x - 8.0).abs() < 1e-3);
+        assert!((ext.min_y - (-3.0)).abs() < 1e-3 && (ext.max_y - 3.0).abs() < 1e-3);
+        assert!(sb.gcode.ends_with("M5\nG0 X10.000 Y5.000\nM2\n"));
+
+        let ob =
+            write_outline_with_analysis_at_head(&paths, &wopts, passes, head, &profile).unwrap();
+        assert_eq!(ob.time_estimate, estimate_time_with(&ob.gcode, &profile));
+        assert_eq!(ob.burn_hull, burn_hull(&ob.gcode));
+        assert_eq!(
+            ob.gcode_lines,
+            ob.gcode.lines().filter(|l| !l.trim().is_empty()).count()
+        );
+        assert!(ob.gcode.ends_with("M5\nG0 X10.000 Y5.000\nM2\n"));
+    }
+
+    // 2. 二值与灰度光栅（同步 vs 延迟物化）：逐字节等价 + 直连分析/凸包/行程/MTPB 与解析一致
+    let (w, h) = (40_usize, 20_usize);
+    let mut bin = crate::raster::FlatGrid::new(w, h, 255);
+    let mut gray = crate::raster::FlatGrid::new(w, h, 0);
+    for y in 2..h - 2 {
+        for x in 4..w - 4 {
+            if (x + y) % 2 == 0 {
+                bin.data[y * w + x] = 0;
+                gray.data[y * w + x] = ((x + y) % 3 + 1) as u8;
+            }
+        }
+    }
+    let plan = crate::raster::raster_plan_flat(&bin, "horizontal", "scanline").unwrap();
+    let table = [0, 200, 400, 600];
+    for overscan_mm in [0.0_f64, 1.5] {
+        let opts = RasterWriterOptions {
+            pixel_size_mm: 0.2,
+            overscan_mm,
+            work_area_width_mm: 100.0,
+            work_area_height_mm: 100.0,
+            power: 600,
+            feed_rate: 1800,
+            laser_mode: "M4",
+            snake_scan: true,
+            material: Some("椴木".into()),
+            safety_note: None,
+            power_scale: Some(1000),
+            dot_width_mm: 0.0,
+            scan_offset_mm: 0.0,
+            origin_offset_mm: (0.0, 0.0),
+            compact_modal: false,
+        };
+        let cx = overscan_mm + (w as f64 * opts.pixel_size_mm) / 2.0;
+        let cy = (h as f64 * opts.pixel_size_mm) / 2.0;
+        let head = Some((cx, cy));
+        for passes in [1_u32, 2] {
+            let sync_b =
+                write_raster_with_analysis_at_head(&plan, w, h, &opts, passes, head, &profile)
+                    .unwrap();
+            let def_b = prepare_raster_deferred_at_head(&plan, w, h, &opts, passes, head, &profile)
+                .unwrap();
+            let mat_b =
+                String::from_utf8(def_b.materialize_gcode_bytes(&no_cancel).unwrap()).unwrap();
+            assert_eq!(sync_b.gcode, mat_b);
+            assert_eq!(sync_b.gcode_lines, def_b.total_lines);
+            assert_eq!(
+                sync_b.gcode_lines,
+                sync_b
+                    .gcode
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count()
+            );
+            assert_eq!(sync_b.time_estimate, def_b.time_estimate);
+            assert_eq!(
+                sync_b.time_estimate,
+                estimate_time_with(&sync_b.gcode, &profile)
+            );
+            assert_eq!(sync_b.burn_hull, def_b.burn_hull);
+            assert_eq!(sync_b.burn_hull, burn_hull(&sync_b.gcode));
+            assert_eq!(sync_b.extents, motion_extents(&sync_b.gcode).unwrap());
+            assert_eq!(sync_b.twin_bundle, def_b.twin_bundle);
+
+            // 检查直出 MTPB 边界与文本编译一致（中心起刻对称覆盖负正坐标）
+            let direct_mtpb = sync_b.twin_bundle.as_ref().unwrap();
+            let parsed_mtpb = encode_twin_bundle_from_gcode(&sync_b.gcode, 1000.0, &[]);
+            let read_f32 = |bytes: &[u8], off: usize| {
+                f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+            };
+            for i in 0..4 {
+                let a = read_f32(direct_mtpb, 24 + i * 4);
+                let b = read_f32(&parsed_mtpb, 24 + i * 4);
+                assert!(
+                    (a - b).abs() < 0.05,
+                    "MTPB bound[{i}] mismatch: direct={a}, parsed={b}"
+                );
+            }
+
+            let sync_g = write_grayscale_raster_flat_with_analysis_at_head(
+                &gray, &table, &opts, passes, head, &profile,
+            )
+            .unwrap();
+            let def_g = prepare_grayscale_raster_deferred_at_head(
+                &gray, &table, &opts, passes, head, &profile,
+            )
+            .unwrap();
+            let mat_g =
+                String::from_utf8(def_g.materialize_gcode_bytes(&no_cancel).unwrap()).unwrap();
+            assert_eq!(sync_g.gcode, mat_g);
+            assert_eq!(sync_g.gcode_lines, def_g.total_lines);
+            assert_eq!(
+                sync_g.time_estimate,
+                estimate_time_with(&sync_g.gcode, &profile)
+            );
+            assert_eq!(sync_g.burn_hull, burn_hull(&sync_g.gcode));
+            assert_eq!(sync_g.extents, motion_extents(&sync_g.gcode).unwrap());
+        }
+    }
+
+    // 3. 多图层（含/不含气泵）居中起刻：结尾顺序必须是 M5 S0 -> [M9] -> G0 X.. Y.. -> M2，且图层行区间不变
+    let layer_body =
+        write_steps_body_with_analysis(&steps, &wopts, 1, false, (10.0, 5.0), &profile).unwrap();
+    for air in [None, Some(AirAssistCommand::M8)] {
+        let layers = vec![
+            CompactLayerBody::untrusted(
+                LayerKind::Cut,
+                450,
+                1200,
+                2,
+                "M4",
+                air,
+                layer_body.body_bytes.clone(),
+            )
+            .trusted_from_writer(layer_body.code_lines, layer_body.ends_with_s0),
+        ];
+        let (ll_gcode, ll_spans, ll_lines) =
+            write_layered_job_compact_at_head(&layers, Some(1000), false, None).unwrap();
+        let (c_gcode, c_spans, c_lines) =
+            write_layered_job_compact_at_head(&layers, Some(1000), false, Some((10.0, 5.0)))
+                .unwrap();
+        assert_eq!(ll_spans, c_spans, "图层剥注释行号区间不能因居中起刻漂移");
+        assert_eq!(c_lines, ll_lines + 1);
+        assert_eq!(
+            c_lines,
+            c_gcode.lines().filter(|l| !l.trim().is_empty()).count()
+        );
+        let expected_tail = if air.is_some() {
+            "M5 S0\nM9\nG0 X10.000 Y5.000\nM2\n"
+        } else {
+            "M5 S0\nG0 X10.000 Y5.000\nM2\n"
+        };
+        assert!(c_gcode.ends_with(expected_tail), "{c_gcode}");
+        assert!(c_gcode.contains("G92 X10.000 Y5.000 Z0\n"));
+        let _ = ll_gcode;
+    }
+
+    // 4. 满幅非整除像素 + scan_offset 居中起刻：右侧过扫描受 centered cap 钳制，四向均不超 ±50 mm
+    let full_w = 337_usize;
+    let full_h = 4_usize;
+    let full_bin = crate::raster::FlatGrid::new(full_w, full_h, 0);
+    let full_plan = crate::raster::raster_plan_flat(&full_bin, "horizontal", "scanline").unwrap();
+    let full_opts = RasterWriterOptions {
+        pixel_size_mm: 0.29,
+        overscan_mm: 1.0,
+        work_area_width_mm: 100.0,
+        work_area_height_mm: 100.0,
+        power: 500,
+        feed_rate: 1800,
+        laser_mode: "M4",
+        snake_scan: true,
+        material: None,
+        safety_note: None,
+        power_scale: Some(1000),
+        dot_width_mm: 0.0,
+        scan_offset_mm: 0.3,
+        origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
+    };
+    let head_x = 1.0 + (full_w as f64 * 0.29) / 2.0;
+    let head_y = (full_h as f64 * 0.29) / 2.0;
+    let full_bundle = write_raster_with_analysis_at_head(
+        &full_plan,
+        full_w,
+        full_h,
+        &full_opts,
+        1,
+        Some((head_x, head_y)),
+        &profile,
+    )
+    .unwrap();
+    let ext = motion_extents(&full_bundle.gcode).unwrap().unwrap();
+    assert!(
+        ext.min_x >= -50.001 && ext.max_x <= 50.001 && ext.min_y >= -50.001 && ext.max_y <= 50.001,
+        "满幅居中起刻四向都不得超半幅: {ext:?}"
+    );
+}

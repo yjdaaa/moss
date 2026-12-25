@@ -291,6 +291,33 @@ pub(crate) fn compute_workflow_display_name(payload: &serde_json::Value) -> Stri
     }
 }
 
+/// 兼容历史记录：图片或画板老记录缺失 `artifacts.origin` 时按左下角 `"lower_left"` 读，不跟随文字全局设置。
+pub(crate) fn ensure_workflow_artifact_origin(payload: &mut serde_json::Value) {
+    let source_type = payload
+        .get("source_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if !matches!(source_type, "image" | "draw") {
+        return;
+    }
+    let Some(artifacts) = payload
+        .get_mut("artifacts")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    if !artifacts.contains_key("gcode_file") {
+        return;
+    }
+    let has_origin = artifacts
+        .get("origin")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_origin {
+        artifacts.insert("origin".into(), serde_json::json!("lower_left"));
+    }
+}
+
 /// 确保返回给前端的 workflow 记录总是带有清洗后的顶层 `display_name`（兼容未写该字段的老记录）。
 pub(crate) fn ensure_workflow_display_name(payload: &mut serde_json::Value) {
     let source_type = payload
@@ -2208,6 +2235,7 @@ pub(crate) fn handle_workflow_store_request(
                 overlay_live_progress(&mut record.payload, jobs, &record.id);
                 apply_dry_run_resume_visibility(&mut record.payload, ctx.dry_run_active);
                 ensure_workflow_display_name(&mut record.payload);
+                ensure_workflow_artifact_origin(&mut record.payload);
                 record.payload
             })
             .collect::<Vec<_>>();
@@ -2429,6 +2457,7 @@ pub(crate) fn handle_workflow_store_request(
                     overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
                     apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                     ensure_workflow_display_name(&mut stored.payload);
+                    ensure_workflow_artifact_origin(&mut stored.payload);
                     http_json(200, success(stored.payload))
                 }
                 Ok(None) => match store.get(laser_runtime::RecordKind::Calibration, &workflow_id) {
@@ -2492,6 +2521,7 @@ pub(crate) fn handle_workflow_store_request(
                     Ok(Some(mut stored)) => {
                         apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                         ensure_workflow_display_name(&mut stored.payload);
+                        ensure_workflow_artifact_origin(&mut stored.payload);
                         http_json(200, success(stored.payload))
                     }
                     _ => http_json(500, failure("读取 workflow 失败", None)),
@@ -2820,6 +2850,7 @@ pub(crate) fn handle_workflow_store_request(
                 return http_json(status, body);
             }
             ensure_workflow_display_name(&mut response_payload);
+            ensure_workflow_artifact_origin(&mut response_payload);
             http_json(200, success(response_payload))
         }
         "confirm_send" | "send" => {
@@ -3099,6 +3130,7 @@ pub(crate) fn handle_workflow_store_request(
                         return http_json(status, body);
                     }
                     ensure_workflow_display_name(&mut response_payload);
+                    ensure_workflow_artifact_origin(&mut response_payload);
                     http_json(200, success(response_payload))
                 }
                 Ok(None) => http_json(404, failure("未找到 workflow", None)),

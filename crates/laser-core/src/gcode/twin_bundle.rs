@@ -233,6 +233,7 @@ pub(super) struct RasterBundleContext<'a> {
     pub passes: u32,
     pub header_lines: usize,
     pub total_gcode_lines: usize,
+    pub head_origin: Option<(f64, f64)>,
 }
 
 struct RasterMaskInput {
@@ -357,8 +358,11 @@ fn encode_raster_rows_and_serialize(
     let scale = f64::from(options.power_scale.unwrap_or(1000).max(1));
     let feed = f64::from(options.feed_rate.max(1));
     let pixel = options.pixel_size_mm;
-    let origin_x = options.overscan_mm + options.origin_offset_mm.0;
-    let origin_y = options.origin_offset_mm.1;
+    let (hx, hy) = ctx.head_origin.map_or((0.0, 0.0), |(x, y)| {
+        (super::round_head_3(x), super::round_head_3(y))
+    });
+    let origin_x = options.overscan_mm + options.origin_offset_mm.0 - hx;
+    let origin_y = options.origin_offset_mm.1 - hy;
     let width_mm = w as f64 * pixel;
     let height_mm = h as f64 * pixel;
 
@@ -407,11 +411,11 @@ fn encode_raster_rows_and_serialize(
             line_cursor = line_cursor.saturating_add(4 + header_lines.saturating_sub(1) as u32);
         }
         for sl in scanlines {
-            let y_mm = sl.fixed_coord;
+            let y_mm = sl.fixed_coord - hy;
             let (x_start, x_end) = if sl.reverse {
-                (sl.scan_end, sl.scan_start)
+                (sl.scan_end - hx, sl.scan_start - hx)
             } else {
-                (sl.scan_start, sl.scan_end)
+                (sl.scan_start - hx, sl.scan_end - hx)
             };
             touch(cur_x, cur_y);
             touch(x_start, y_mm);
@@ -484,6 +488,16 @@ fn encode_raster_rows_and_serialize(
             });
             cur_x = x_end;
             cur_y = y_mm;
+        }
+    }
+    if ctx.head_origin.is_some() {
+        touch(0.0, 0.0);
+        let ret_len = cur_x.hypot(cur_y);
+        if ret_len > 1e-6 {
+            let dt = ret_len / (DEFAULT_TRAVEL_RATE_MM_MIN / 60.0);
+            rapid_len += ret_len;
+            rapid_sec += dt;
+            cum_sec += dt;
         }
     }
 
