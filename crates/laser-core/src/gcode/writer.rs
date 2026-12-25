@@ -1,4 +1,7 @@
-//! 矢量刀路写出：轮廓与规划步骤（定点字节格式化，与历史输出逐字节一致）。
+//! 矢量刀路写出：轮廓与规划步骤（定点字节格式化）。
+//!
+//! 出光后接空走时把 `S0` 写在 `G0` 同一行（2026-12-25）：FluidNC v3.9.9 / GRBL 1.1h 遇到没有坐标、
+//! 只改 `S` 的行会等运动队列走空，每条轮廓之间都要停一下。程序体末尾没有后续空走，仍单独写一行 `S0` 关光。
 
 use super::estimate::{MotionProfile, estimate_from_segments_raw, summarize_time_estimate};
 use super::framing::{convex_hull_from_points, raw_hull_extreme_points};
@@ -35,6 +38,7 @@ fn write_outline_body_bytes(
     out: &mut Vec<u8>,
 ) -> Result<(), &'static str> {
     let mut need_feed = true;
+    let mut first = true;
     for path in paths {
         if path.is_empty() {
             continue;
@@ -50,7 +54,8 @@ fn write_outline_body_bytes(
         push_f64_3(out, start.0);
         out.extend_from_slice(b" Y");
         push_f64_3(out, start.1);
-        out.push(b'\n');
+        out.extend_from_slice(if first { b"\n" } else { b" S0\n" });
+        first = false;
         for &vertex in path.iter().skip(1) {
             let (x, y) = point(vertex)?;
             out.extend_from_slice(b"G1 X");
@@ -80,6 +85,8 @@ fn write_outline_body_bytes(
             }
             out.push(b'\n');
         }
+    }
+    if !first {
         out.extend_from_slice(b"S0\n");
     }
     Ok(())
@@ -146,15 +153,12 @@ fn write_steps_body_bytes(
         let y = options.height_mm - y;
         match step {
             Step::Travel(_) => {
-                if burning {
-                    out.extend_from_slice(b"S0\n");
-                    burning = false;
-                }
                 out.extend_from_slice(b"G0 X");
                 push_f64_3(out, x);
                 out.extend_from_slice(b" Y");
                 push_f64_3(out, y);
-                out.push(b'\n');
+                out.extend_from_slice(if burning { b" S0\n" } else { b"\n" });
+                burning = false;
             }
             Step::Coast(_) => {
                 burning = false;
@@ -308,16 +312,12 @@ pub fn write_steps_body_with_analysis(
             match step {
                 Step::Travel(_) => {
                     if emit_bytes {
-                        if burning {
-                            body_bytes.extend_from_slice(b"S0\n");
-                            code_lines += 1;
-                            burning = false;
-                        }
                         body_bytes.extend_from_slice(b"G0 X");
                         push_f64_3(&mut body_bytes, x);
                         body_bytes.extend_from_slice(b" Y");
                         push_f64_3(&mut body_bytes, my);
-                        body_bytes.push(b'\n');
+                        body_bytes.extend_from_slice(if burning { b" S0\n" } else { b"\n" });
+                        burning = false;
                         code_lines += 1;
                     }
                     let dx = rx - cur_x;
@@ -551,7 +551,7 @@ pub fn write_outline_with_analysis(
                 push_f64_3(&mut out, start.0);
                 out.extend_from_slice(b" Y");
                 push_f64_3(&mut out, start.1);
-                out.push(b'\n');
+                out.extend_from_slice(if body_lines == 0 { b"\n" } else { b" S0\n" });
                 body_lines += 1;
             }
             let dx = sx_r - cur_x;
@@ -620,11 +620,11 @@ pub fn write_outline_with_analysis(
             if options.auto_close && path.len() > 2 && path.last() != path.first() {
                 emit_burn(start);
             }
-            if emit_bytes {
-                out.extend_from_slice(b"S0\n");
-                body_lines += 1;
-            }
         }
+    }
+    if body_lines > 0 {
+        out.extend_from_slice(b"S0\n");
+        body_lines += 1;
     }
     out.extend_from_slice(b"M5\nM2\n");
     let gcode = String::from_utf8(out).expect("outline gcode is valid UTF-8");

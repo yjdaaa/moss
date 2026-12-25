@@ -2086,3 +2086,69 @@ fn block_delete_slash_and_inline_percent_make_extents_unknown() {
     let e = motion_extents("%\nG1 X10 Y5\n%\n").unwrap().unwrap();
     assert_eq!((e.max_x, e.max_y), (10.0, 5.0));
 }
+
+#[test]
+fn contours_are_joined_by_g0_with_s0_and_only_the_last_one_ends_with_a_bare_s0() {
+    let options = WriterOptions {
+        width_mm: 10.0,
+        height_mm: 10.0,
+        power: 500,
+        feed_rate: 1200,
+        auto_close: false,
+        laser_mode: "M4",
+        power_scale: None,
+    };
+    let paths = vec![
+        vec![(0.0, 0.0), (5.0, 0.0)],
+        vec![(1.0, 2.0), (6.0, 2.0)],
+        vec![(2.0, 4.0), (7.0, 4.0)],
+    ];
+    let steps: Vec<Step> = paths
+        .iter()
+        .flat_map(|p| [Step::Travel(p[0]), Step::Burn(p[1])])
+        .collect();
+    let expected = [
+        "G0 X0.000 Y10.000",
+        "G1 X5.000 Y10.000 S500 F1200",
+        "G0 X1.000 Y8.000 S0",
+        "G1 X6.000 Y8.000 S500",
+        "G0 X2.000 Y6.000 S0",
+        "G1 X7.000 Y6.000 S500",
+        "S0",
+    ];
+    assert_eq!(write_steps_body(&steps, &options).unwrap(), expected);
+    assert_eq!(write_outline_body(&paths, &options).unwrap(), expected);
+
+    let profile = MotionProfile::default();
+    let body =
+        write_steps_body_with_analysis(&steps, &options, 1, false, (0.0, 0.0), &profile).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&body.body_bytes)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(body.ends_with_s0);
+    assert_eq!(body.code_lines, expected.len());
+
+    let outline = write_outline_with_analysis(&paths, &options, 1, &profile).unwrap();
+    assert_eq!(outline.gcode, write_outline(&paths, &options).unwrap());
+    assert_eq!(outline.gcode_lines, outline.gcode.lines().count());
+
+    // M3 恒定功率下按 S 与主轴判断出光：轮廓之间的空走仍须算关光
+    let m3 = write_outline(
+        &paths,
+        &WriterOptions {
+            laser_mode: "M3",
+            ..options
+        },
+    )
+    .unwrap();
+    let lit: f64 = super::parse::motion_segments(&m3, 3000.0)
+        .iter()
+        .filter(|s| s.laser)
+        .map(|s| s.length)
+        .sum();
+    assert!((lit - 15.0).abs() < 1e-9, "{lit}");
+}
