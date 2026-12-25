@@ -3,7 +3,7 @@
 //! 三个阶段全部以强类型不可变 Key 索引，所有影响输出的字段均进入对应阶段 Key，杜绝参数串图：
 //! - `Stage 0`（`raw_sha256`）：原始图片解码并展平白底后的灰度 `FlatGrid`（跳过重复读盘与 PNG/JPEG 解码）；
 //! - `Stage 1`（`raw_sha256, grid_w, grid_h, negative`）：重采样与按需反相后的 `FlatGrid`；
-//! - `Stage 2`（`Stage1Key, requested_mode, threshold, halftone_params, gray_levels, midtone_gamma`）：
+//! - `Stage 2`（`Stage1Key, requested_mode, threshold, halftone_params, gray_levels, midtone_gamma, pass_through`）：
 //!   二值/灰度图 + `RasterPlan` + 1-bit/8-bit 预览 PNG（调功率/速度/遍数/过扫描/双向偏移直命中 Stage 2）。
 //!
 //! 全表共享单把 `RwLock` + 原子递增 LRU 时钟：并发读取仅持共享读锁，写入时按全局最久未用跨阶段淘汰，
@@ -60,6 +60,8 @@ pub(crate) struct Stage2Key {
     pub gray_levels: Option<u8>,
     /// 中间调伽马对所有处理方式都生效，必须进键（融合技术书 r107）
     pub midtone_gamma_bits: u64,
+    /// 直通不把近白当纯白，网格恰好等于原图时与普通抖动的点阵不同，必须进键
+    pub pass_through: bool,
 }
 
 impl Stage2Key {
@@ -98,6 +100,7 @@ impl Stage2Key {
             halftone_pixel_mm_bits,
             gray_levels,
             midtone_gamma_bits: canonical_f64_bits(options.midtone_gamma),
+            pass_through: options.pass_through,
         }
     }
 }
