@@ -1,4 +1,5 @@
 use super::*;
+use crate::safety::SafetyError;
 
 fn square(x: f64, y: f64, size: f64, ccw: bool) -> Vec<Point> {
     let mut points = vec![
@@ -367,4 +368,317 @@ fn option_a_planner_is_deterministic_with_containment_dedup_and_aabb_pruning() {
     let b = plan(units, (0.0, 0.0), &opts).unwrap();
     assert_eq!(a.steps, b.steps, "确定性评估预算下多次规划结果必须完全一致");
     assert!(a.removed_duplicates >= 100, "重复开放边应被分桶去重");
+}
+
+fn contour(rings: &[Vec<Point>], pitch: f64) -> Vec<Unit> {
+    contour_fill(&crate::polygon::normalize(rings, FillRule::NonZero), pitch).unwrap()
+}
+
+fn unit_points(unit: &Unit) -> &[Point] {
+    match unit {
+        Unit::Closed(points) | Unit::Open(points) => points,
+        Unit::Scan(_) => panic!("沿轮廓填没有扫描行"),
+    }
+}
+
+fn bar(length: f64, width: f64) -> Vec<Point> {
+    vec![(0.0, 0.0), (length, 0.0), (length, width), (0.0, width)]
+}
+
+fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let square = dx * dx + dy * dy;
+    let t = if square > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(p, (a.0 + dx * t, a.1 + dy * t))
+}
+
+/// 走刀的每一处都在区域里（容许 0.01 mm），不进孔、不切过凹角。
+fn assert_inside(rings: &[Vec<Point>], units: &[Unit]) {
+    let closed: Vec<Vec<Point>> = rings.iter().filter_map(|r| close_contour(r)).collect();
+    for pair in units.iter().flat_map(|unit| unit_points(unit).windows(2)) {
+        let count = (distance(pair[0], pair[1]) / 0.02).ceil() as usize;
+        for i in 0..=count {
+            let t = i as f64 / count as f64;
+            let p = (
+                pair[0].0 + (pair[1].0 - pair[0].0) * t,
+                pair[0].1 + (pair[1].1 - pair[0].1) * t,
+            );
+            let crossings = closed.iter().filter(|r| point_in_polygon(p, r)).count();
+            let edge = closed
+                .iter()
+                .flat_map(|r| r.windows(2))
+                .map(|w| segment_distance(p, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(crossings % 2 == 1 || edge <= 0.01, "{p:?} 离边 {edge}");
+        }
+    }
+}
+
+/// 竖线 `x` 与走刀的交点，从小到大。
+fn heights_at(x: f64, units: &[Unit]) -> Vec<f64> {
+    let mut hits: Vec<f64> = units
+        .iter()
+        .flat_map(|unit| unit_points(unit).windows(2))
+        .filter(|w| (w[0].0 <= x) != (w[1].0 <= x))
+        .map(|w| w[0].1 + (x - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1))
+        .collect();
+    hits.sort_by(f64::total_cmp);
+    hits
+}
+
+#[test]
+fn contour_fill_leaves_no_gap_wider_than_the_pitch_in_strokes_of_any_width() {
+    let pitch = 0.1;
+    for hundredths in 5..=100 {
+        let width = f64::from(hundredths) / 100.0;
+        let strip = vec![bar(6.0, width)];
+        let units = contour(&strip, pitch);
+        assert_inside(&strip, &units);
+        for x in [0.61, 1.7, 3.013, 5.3] {
+            let lines = heights_at(x, &units);
+            assert!(!lines.is_empty(), "{width} mm 宽的长条不能丢");
+            let widest = lines.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+            assert!(widest <= 1.3 * pitch, "{width} mm：{lines:?}");
+            assert!(
+                lines[0] <= 0.76 * pitch && width - lines[lines.len() - 1] <= 0.76 * pitch,
+                "{width} mm 的边上没刻到：{lines:?}"
+            );
+        }
+        if width < 1.4 * pitch {
+            assert_eq!(units.len(), 1, "{width} mm 只走一道中线");
+        }
+    }
+}
+
+#[test]
+fn contour_fill_stays_inside_sharp_wavy_and_holed_regions() {
+    let polar = |count: usize, center: Point, radius: &dyn Fn(f64) -> f64| -> Vec<Point> {
+        (0..count)
+            .map(|i| {
+                let angle = i as f64 / count as f64 * std::f64::consts::TAU;
+                let r = radius(angle);
+                (center.0 + r * angle.cos(), center.1 + r * angle.sin())
+            })
+            .collect()
+    };
+    // 尖角星：每个角不到 20°
+    let star: Vec<Point> = (0..14)
+        .map(|i| {
+            let angle = f64::from(i) / 14.0 * std::f64::consts::TAU;
+            let r = if i % 2 == 0 { 5.0 } else { 1.5 };
+            (r * angle.cos(), r * angle.sin())
+        })
+        .collect();
+    // 波浪外圈套一个偏心圆孔：最薄处不到一个线距，厚处够走十几圈（会换底子）
+    let wavy = polar(300, (0.0, 0.0), &|a| 4.0 + 0.4 * (9.0 * a).sin());
+    let mut hole = polar(200, (1.3, 0.0), &|_| 2.2);
+    hole.reverse();
+    for rings in [vec![star], vec![wavy, hole]] {
+        for pitch in [0.05, 0.1, 0.3] {
+            let units = contour(&rings, pitch);
+            assert_inside(&rings, &units);
+            // 出光总长 × 线距约等于面积
+            let area = crate::polygon::area(&crate::polygon::normalize(&rings, FillRule::NonZero));
+            let burned: f64 = units
+                .iter()
+                .flat_map(|u| unit_points(u).windows(2))
+                .map(|w| distance(w[0], w[1]) * pitch)
+                .sum();
+            assert!(
+                (burned / area - 1.0).abs() < 0.12,
+                "{pitch}: {burned} / {area}"
+            );
+        }
+    }
+}
+
+#[test]
+fn contour_fill_keeps_dots_smaller_than_the_pitch() {
+    let dot = vec![vec![(1.0, 1.0), (1.08, 1.0), (1.08, 1.08), (1.0, 1.08)]];
+    let units = contour(&dot, 0.1);
+    assert_eq!(units.len(), 1, "{units:?}");
+    assert_inside(&dot, &units);
+}
+
+/// 几个分开的小图形，中间隔着大片空白（像一行稀疏的字）。
+fn sparse() -> Vec<Vec<Point>> {
+    (0..4)
+        .flat_map(|i| {
+            let x = f64::from(i) * 25.0;
+            [
+                square(x, 0.0, 6.0, true),
+                square(x + 1.0, 1.0, 4.0, false),
+                square(x + 8.0, 5.5, 0.4, true),
+            ]
+        })
+        .collect()
+}
+
+/// 慢机器（200 mm/s²）上规划：填充加描边，沿轮廓填时不描边。
+fn plan_on_slow_machine(
+    rings: &[Vec<Point>],
+    requested: &FillOptions,
+    keep_lines: bool,
+) -> Result<FillPlan, SafetyError> {
+    let writer = crate::gcode::WriterOptions {
+        width_mm: 200.0,
+        height_mm: 50.0,
+        power: 400,
+        feed_rate: 1800,
+        auto_close: false,
+        laser_mode: "M4",
+        power_scale: None,
+    };
+    let slow = crate::gcode::MotionProfile {
+        rapid_mm_per_min: 2000.0,
+        accel_x_mm_s2: 200.0,
+        accel_y_mm_s2: 200.0,
+        ..Default::default()
+    };
+    let start = (0.0, writer.height_mm);
+    let plan = plan_fill(
+        requested,
+        keep_lines,
+        start,
+        &PlanOptions::default(),
+        &writer,
+        &slow,
+        |options| {
+            if options.grouping == FillGrouping::Contour {
+                let regions = crate::polygon::normalize(rings, options.rule);
+                return Ok(vec![contour_fill(&regions, options.spacing)?]);
+            }
+            let strokes = rings.iter().cloned().map(Unit::Closed).collect();
+            Ok(vec![scan_fill(rings, options)?, strokes])
+        },
+    )?;
+    if let Some(chosen) = plan
+        .candidates
+        .iter()
+        .find(|c| c.grouping == plan.options.grouping)
+    {
+        // 候选秒数就是写成 G-code 后产品显示的秒数
+        let gcode = crate::gcode::write_steps(&plan.planned.steps, &writer).unwrap();
+        let shown = crate::gcode::estimate_time_with(&gcode, &slow).estimated_seconds;
+        assert!((shown - chosen.estimated_seconds).abs() <= 0.11, "{shown}");
+    }
+    Ok(plan)
+}
+
+fn auto() -> FillOptions {
+    FillOptions {
+        grouping: FillGrouping::Auto,
+        overscan_mm: 2.3,
+        ..fill(0.1)
+    }
+}
+
+#[test]
+fn auto_grouping_picks_the_fastest_candidate_and_is_repeatable() {
+    let dense: Vec<Vec<Point>> = (0..36)
+        .map(|i| square(f64::from(i % 6) * 2.4, f64::from(i / 6) * 2.4, 2.0, true))
+        .collect();
+    for (rings, expected) in [
+        (sparse(), FillGrouping::Contour),
+        (dense, FillGrouping::AllAtOnce),
+    ] {
+        let plan = plan_on_slow_machine(&rings, &auto(), false).unwrap();
+        let order: Vec<&str> = plan
+            .candidates
+            .iter()
+            .map(|c| c.grouping.as_str())
+            .collect();
+        assert_eq!(order, ["all", "individual", "contour"]);
+        assert_eq!(plan.options.grouping, expected, "{:?}", plan.candidates);
+        let seconds = |g| {
+            let found = plan.candidates.iter().find(|c| c.grouping == g);
+            found.unwrap().estimated_seconds
+        };
+        assert!(
+            plan.candidates
+                .iter()
+                .all(|c| seconds(expected) <= c.estimated_seconds)
+        );
+        // 结果就是直接指定那种填法的结果
+        let direct = plan_on_slow_machine(&rings, &auto().with_grouping(expected), false).unwrap();
+        assert_eq!(direct.planned, plan.planned);
+        assert_eq!(direct.options, plan.options);
+        // 换线程数重算，逐步相同
+        let single = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| plan_on_slow_machine(&rings, &auto(), false))
+            .unwrap();
+        assert_eq!(single, plan);
+    }
+}
+
+#[test]
+fn auto_grouping_never_replaces_hatching_with_contours() {
+    let crossed = FillOptions {
+        cross_hatch: true,
+        ..auto()
+    };
+    for (options, keep_lines) in [(auto(), true), (crossed, false)] {
+        let plan = plan_on_slow_machine(&sparse(), &options, keep_lines).unwrap();
+        assert_eq!(plan.candidates.len(), 2, "{:?}", plan.candidates);
+        assert_ne!(plan.options.grouping, FillGrouping::Contour);
+        assert_eq!(plan.options.cross_hatch, options.cross_hatch);
+    }
+}
+
+#[test]
+fn contour_grouping_ignores_scan_settings() {
+    let options = FillOptions {
+        scan_offset_mm: 0.4,
+        cross_hatch: true,
+        ..auto()
+    };
+    let contour = options.with_grouping(FillGrouping::Contour);
+    assert_eq!((contour.overscan_mm, contour.scan_offset_mm), (0.0, 0.0));
+    assert!(!contour.cross_hatch);
+    // 还没换算过的请求也不留边；自动选时版面与默认填法一致
+    let raw = FillOptions {
+        grouping: FillGrouping::Contour,
+        ..options
+    };
+    assert_eq!(raw.extension_mm(), (0.0, 0.0));
+    let all = options.with_grouping(FillGrouping::AllAtOnce);
+    assert_eq!(options.extension_mm(), all.extension_mm());
+}
+
+#[test]
+fn auto_grouping_skips_contours_when_the_shape_is_too_complex() {
+    // 一条边上三万个 0.01 mm 高的细齿
+    let mut teeth: Vec<Point> = (0..30_000)
+        .map(|i| (f64::from(i) * 0.005, f64::from(i % 2) * 0.01))
+        .collect();
+    teeth.extend([(150.0, 5.0), (0.0, 5.0)]);
+    let plan = plan_on_slow_machine(std::slice::from_ref(&teeth), &auto(), false).unwrap();
+    assert_eq!(plan.candidates.len(), 2);
+    let error = plan_on_slow_machine(
+        &[teeth],
+        &auto().with_grouping(FillGrouping::Contour),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.0.contains("一次填完"), "{error}");
+}
+
+#[test]
+fn grouping_names_round_trip_and_unknown_values_list_all_four() {
+    for name in ["all", "individual", "contour", "auto"] {
+        assert_eq!(FillGrouping::parse(Some(name)).unwrap().as_str(), name);
+    }
+    let error = FillGrouping::parse(Some("zigzag")).unwrap_err();
+    assert!(
+        error.contains("all / individual / contour / auto"),
+        "{error}"
+    );
+    assert!(contour_fill(&[], 0.0).is_err());
 }

@@ -827,21 +827,30 @@ pub(super) fn generate_draw_layers_artifacts(
             spacing: fill_spacing,
             ..fill.options
         };
-        let planned = plan_engrave(&mm, current_start, effective_fill, &path_options)?;
-        current_start = planned.exit().unwrap_or(current_start);
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
+        let writer = laser_core::gcode::WriterOptions {
+            width_mm,
+            height_mm,
+            power,
+            feed_rate,
+            auto_close: false,
+            laser_mode: "M4",
+            power_scale: None,
+        };
+        let engraved = plan_engrave(
+            &mm,
+            current_start,
+            effective_fill,
+            &path_options,
+            &writer,
+            &motion.profile,
+        )?;
+        let planned = engraved.planned;
+        current_start = planned.exit().unwrap_or(current_start);
         let bundle = laser_core::gcode::write_steps_body_with_analysis(
             &planned.steps,
-            &laser_core::gcode::WriterOptions {
-                width_mm,
-                height_mm,
-                power,
-                feed_rate,
-                auto_close: false,
-                laser_mode: "M4",
-                power_scale: None,
-            },
+            &writer,
             params.passes,
             false,
             cur_machine_xy,
@@ -864,7 +873,7 @@ pub(super) fn generate_draw_layers_artifacts(
         engrave_extra = Some((
             sketch
                 .has_fills()
-                .then(|| fill_options_json(&effective_fill, &fill)),
+                .then(|| fill_options_json(&engraved.options, &fill, &engraved.candidates)),
             planned.removed_duplicates,
             json!(planned.stats),
         ));

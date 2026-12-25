@@ -1418,6 +1418,89 @@ fn text_board_fill_and_origin_options_reach_the_engine() {
     );
 }
 
+/// 候选按固定顺序列出，实际填法是其中最快的（相同取靠前的）。
+fn assert_grouping_candidates(fill: &serde_json::Value, expected: &[&str]) {
+    let candidates: Vec<(&str, f64)> = fill["grouping_candidates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{fill}"))
+        .iter()
+        .map(|c| {
+            (
+                c["grouping"].as_str().unwrap(),
+                c["estimated_seconds"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    let names: Vec<&str> = candidates.iter().map(|c| c.0).collect();
+    assert_eq!(names, expected);
+    let fastest = candidates
+        .iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert_eq!(fill["grouping"], fastest.0, "{fill}");
+}
+
+/// 画板：单模式与多图层都能沿轮廓填、自动选最快，回显一致。
+#[test]
+fn draw_fill_grouping_contour_and_auto_work_for_single_mode_and_layers() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let square = |id: &str, x: i32, fill: &str| {
+        serde_json::json!({"id": id, "type": "rectangle", "x": x, "y": 0, "width": 20, "height": 20,
+            "strokeColor": "#1e1e1e", "backgroundColor": fill, "strokeWidth": 1})
+    };
+    // 两个填满的小方块隔得很远，中间一个只描边
+    let scene = serde_json::json!({"elements": [
+        square("a", 0, "#ffc9c9"), square("b", 200, "transparent"), square("c", 400, "#ffc9c9"),
+    ]});
+    let generate = |fill_options: serde_json::Value, layers: bool| {
+        let mut body = serde_json::json!({"image_data_url": draw_test_png(), "scene_json": scene,
+            "material": "椴木", "thickness_mm": 3.0, "width_mm": 80, "height_mm": 20,
+            "machine_motion": {"x_accel_mm_s2": 200, "y_accel_mm_s2": 200},
+            "fill_options": fill_options});
+        if layers {
+            body["layers"] = serde_json::json!({"version": 1, "items": [
+                {"kind": "engrave", "element_ids": ["a", "b", "c"], "vector_style": "canvas"}]});
+        } else {
+            body["mode"] = "vector".into();
+        }
+        let response = post_json(&service, "/api/draw/preview", &body);
+        assert_eq!(response["success"], true, "{response}");
+        let artifacts = response["result"]["artifacts"].clone();
+        let file = artifacts["gcode_file"].as_str().unwrap();
+        let gcode = std::fs::read_to_string(temp.path().join(file)).unwrap();
+        (artifacts, gcode)
+    };
+    for layers in [false, true] {
+        let (artifacts, gcode) = generate(serde_json::json!({"grouping": "contour"}), layers);
+        let fill = &artifacts["fill_options"];
+        assert_eq!(fill["grouping"], "contour", "{fill}");
+        assert_eq!(fill["overscan_mm"], 0.0);
+        assert!(
+            !gcode
+                .lines()
+                .any(|l| l.starts_with("G1 ") && l.ends_with(" S0"))
+        );
+
+        let (artifacts, _) = generate(serde_json::json!({"grouping": "auto"}), layers);
+        let fill = &artifacts["fill_options"];
+        assert_eq!(fill["grouping_requested"], "auto");
+        assert_grouping_candidates(fill, &["all", "individual", "contour"]);
+
+        let (artifacts, _) = generate(serde_json::json!({}), layers);
+        let fill = &artifacts["fill_options"];
+        assert_eq!(
+            (&fill["grouping"], &fill["grouping_requested"]),
+            (&"all".into(), &"all".into())
+        );
+        assert!(fill.get("grouping_candidates").is_none());
+    }
+}
+
 /// 2026-11-16：文字填充的扫描设置对齐 LightBurn，经 `fill_options` / `path_options` 传入并在结果里回显。
 #[test]
 fn text_fill_options_follow_lightburn_and_are_echoed() {
@@ -1489,6 +1572,46 @@ fn text_fill_options_follow_lightburn_and_are_echoed() {
     // 描边没有填充设置
     let outline = base(serde_json::json!({"text_fill": "outline"}));
     assert!(outline["result"]["artifacts"]["fill_options"].is_null());
+
+    // 沿轮廓填：没有过扫描、偏移和交叉，回显实际生效的值
+    let contour = base(serde_json::json!({
+        "fill_options": {"grouping": "contour", "scan_offset_mm": 0.1, "cross_hatch": true}
+    }));
+    let fill = &contour["result"]["artifacts"]["fill_options"];
+    assert_eq!(fill["grouping"], "contour", "{contour}");
+    assert_eq!(fill["grouping_requested"], "contour");
+    assert_eq!(
+        (&fill["overscan_mm"], &fill["scan_offset_mm"]),
+        (&0.0.into(), &0.0.into())
+    );
+    assert_eq!(
+        (&fill["overscan_auto"], &fill["cross_hatch"]),
+        (&false.into(), &false.into())
+    );
+    assert!(fill.get("grouping_candidates").is_none(), "{fill}");
+    assert!(
+        !gcode_of(&contour)
+            .lines()
+            .any(|l| l.starts_with("G1 ") && l.ends_with(" S0"))
+    );
+
+    // 自动选最快：回显实际填法、请求值与三种候选的秒数
+    let auto = |fill_options: serde_json::Value| {
+        base(serde_json::json!({
+            "text": "A    B",
+            "machine_motion": {"x_accel_mm_s2": 200, "y_accel_mm_s2": 200},
+            "fill_options": fill_options
+        }))
+    };
+    let picked = auto(serde_json::json!({"grouping": "auto"}));
+    let fill = &picked["result"]["artifacts"]["fill_options"];
+    assert_eq!(fill["grouping_requested"], "auto", "{picked}");
+    assert_grouping_candidates(fill, &["all", "individual", "contour"]);
+    assert_eq!(fill["grouping"], "contour", "{fill}");
+    let crossed = auto(serde_json::json!({"grouping": "auto", "cross_hatch": true}));
+    let fill = &crossed["result"]["artifacts"]["fill_options"];
+    assert_grouping_candidates(fill, &["all", "individual"]);
+    assert_eq!(fill["cross_hatch"], true);
 
     for bad in [
         serde_json::json!({"fill_options": {"grouping": "zigzag"}}),

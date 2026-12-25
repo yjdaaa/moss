@@ -305,6 +305,7 @@ pub(crate) fn generate_text_artifacts(
         text_box,
         weld: parse_bool(object.get("text_weld"), true),
         image,
+        motion: motion.profile,
     };
     // 文字成品超出机器幅面时在预览阶段就拒绝，AI / 界面能立即提示改小字号（2026-11-06）；
     // 2026-11-26（r65）：work_area_* 校验 (0, 2000] 有限数字，非法值直接返回 400
@@ -445,7 +446,7 @@ pub(crate) fn generate_text_artifacts(
         "frame_hull_mm": frame_hull_json(&gcode),
         "glyphs": artifacts.glyphs,
         "path_optimization": artifacts.path_optimization,
-        "fill_options": artifacts.fill_options.map(|options| fill_options_json(&options, &fill)),
+        "fill_options": artifacts.fill_options.map(|options| fill_options_json(&options, &fill, &artifacts.fill_candidates)),
         "cut_options": (is_cut || border_cut).then(|| cut_options_json(&cut, effective_cut_report.as_ref(), &cut_from_material)),
         "removed_duplicates": artifacts.removed_duplicates,
         "engrave_route": if image { "image" } else { "vector" },
