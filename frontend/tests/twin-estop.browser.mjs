@@ -75,7 +75,7 @@ try {
   const estopPosts = () => posts.filter((item) => item.path === "/api/safe-action" && item.body.action === "emergency_stop");
   const expectedTarget = { action: "emergency_stop", confirmed: true, connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 };
 
-  await page.goto(new URL("twin", local).href, { waitUntil: "domcontentloaded" });
+  await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   const pageEstop = page.locator(".btn-estop-large");
   await pageEstop.waitFor({ timeout: 20_000 });
 

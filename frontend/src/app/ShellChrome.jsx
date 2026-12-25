@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { Cpu, Home, Layers, PenTool, Settings } from "lucide-react";
+import { usePhoneLandscape } from "../phoneLayout.js";
 import { MossEye } from "../components/MossEye.jsx";
 import { formatDryRunBannerText } from "../laserBenchPrompt.js";
 import { externalMachineBusyReason, hardwarePillView, isExternalMachineBusy } from "../state/hardwareStatus.js";
@@ -115,6 +116,7 @@ export function ShellTopBar({
 }) {
   const headerRef = useRef(null);
   const statusRowRef = useRef(null);
+  const phoneLandscape = usePhoneLandscape();
 
   // 实时同步 --ob-top-h / --ob-top-bottom，供提示栈 #alert-stack 与旧页面吸顶区精准避让顶栏与急停
   useLayoutEffect(() => {
@@ -157,7 +159,7 @@ export function ShellTopBar({
         window.removeEventListener("resize", schedule);
       }
     };
-  }, [phone, parentPath]);
+  }, [phone, phoneLandscape, parentPath]);
 
   const eye = globalEyeSensorView({
     mcpStatus,
@@ -207,8 +209,21 @@ export function ShellTopBar({
 
   if (phone) {
     const title = PHONE_TOP_TITLES[activeTab] || "MOSS";
-    return (
-      <>
+    const statusButton = (
+      <button
+        type="button"
+        className="m-phone-status-btn"
+        id="nav-hardware-status"
+        title={hardware.title}
+        aria-haspopup="dialog"
+        onClick={onHardwareClick}
+      >
+        <Dot tone={hardware.dotTone} />
+        <span className="m-num">{hardware.text}</span>
+      </button>
+    );
+    if (phoneLandscape) {
+      return (
         <header className="m-top" ref={headerRef} data-estop-anchor="true">
           {parentPath ? (
             <LinkButton back onClick={onGoUp} data-testid="phone-back-btn">
@@ -217,21 +232,30 @@ export function ShellTopBar({
           ) : (
             <h1 className="m-top-phone-title">{title}</h1>
           )}
+          {statusButton}
           <span className="m-top-spacer" aria-hidden="true" />
+          <div className="m-top-flags">{flags}</div>
+          <EstopButton id="nav-estop" onClick={onEmergencyStop} />
+        </header>
+      );
+    }
+    return (
+      <>
+        <header className="m-top" ref={headerRef} data-estop-anchor="true">
+          {parentPath ? (
+            <>
+              <LinkButton back onClick={onGoUp} data-testid="phone-back-btn">
+                {routeLabel(parentPath)}
+              </LinkButton>
+              <span className="m-top-spacer" aria-hidden="true" />
+            </>
+          ) : (
+            <h1 className="m-top-phone-title">{title}</h1>
+          )}
           <EstopButton id="nav-estop" onClick={onEmergencyStop} />
         </header>
         <div className="m-phone-status" ref={statusRowRef}>
-          <button
-            type="button"
-            className="m-phone-status-btn"
-            id="nav-hardware-status"
-            title={hardware.title}
-            aria-haspopup="dialog"
-            onClick={onHardwareClick}
-          >
-            <Dot tone={hardware.dotTone} />
-            <span className="m-num">{hardware.text}</span>
-          </button>
+          {statusButton}
           <span className="m-top-spacer" aria-hidden="true" />
           {flags}
         </div>
@@ -294,8 +318,10 @@ export function ShellTopBar({
           aria-haspopup="dialog"
           onClick={onHardwareClick}
         >
-          <Dot tone={hardware.dotTone} />
-          <span className="m-num">{hardware.text}</span>
+          <span className="m-pill-inner">
+            <Dot tone={hardware.dotTone} />
+            <span className="m-num">{hardware.text}</span>
+          </span>
         </Pill>
         <EstopButton id="nav-estop" onClick={onEmergencyStop} />
       </div>

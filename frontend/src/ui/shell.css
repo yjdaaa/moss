@@ -75,6 +75,16 @@ html[data-theme="dark"]:not(.is-phone) .m-top {
   height: 32px;
 }
 
+.m-brand-eye .moss-eye-halo {
+  display: none;
+}
+
+.m-pill-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
 /* 桌面中间五个页签 */
 .m-ftabs {
   display: flex;
@@ -150,11 +160,16 @@ html[data-theme="dark"]:not(.is-phone) .m-ftab {
   min-width: 0;
 }
 
-/* 顶栏急停始终位于常规弹层之上，且不因顶栏建立层叠上下文而被截断 */
+/* 顶栏急停始终位于常规弹层之上，且不因顶栏建立层叠上下文而被截断；
+   当全屏发送进度浮层 #send-overlay.show 自带 #send-estop 露面时，让位给 #send-estop，保证屏幕有且只有一个可点急停。 */
 .m-top .m-estop {
   position: relative;
   z-index: var(--m-z-nav-estop);
   flex: none;
+}
+
+body:has(#send-overlay.show) .m-top .m-estop {
+  z-index: auto;
 }
 
 /* 窄电脑窗口（960px 等）：顶栏切弹性排布，保证五个页签、状态胶囊与急停同排不挤出视口 */
@@ -244,13 +259,14 @@ html.is-phone .m-top {
   border-bottom: 0;
 }
 
-/* 手机横放（高度 ≤500px，如 844×390、915×364）：压紧上下留白，保证急停 ≥44px 且主内容够高 */
+/* 手机横放（高度 ≤500px，如 844×390、915×364）：标题、状态与急停合成单行，释放纵向空间且急停保持 ≥44px */
 html.is-phone-landscape .m-top {
   min-height: 48px;
   padding: 2px max(14px, env(safe-area-inset-right, 0px)) 2px max(14px, env(safe-area-inset-left, 0px));
 }
 
 html.is-phone-landscape .m-top-phone-title {
+  flex: none;
   font-size: var(--m-fs-22);
 }
 
@@ -388,11 +404,12 @@ html.is-phone .m-page-sub {
 }
 
 html.is-phone-landscape .m-tabbar {
-  padding: 2px max(8px, env(safe-area-inset-right, 0px)) calc(2px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  height: calc(44px + env(safe-area-inset-bottom, 0px));
+  padding: 0 max(8px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(8px, env(safe-area-inset-left, 0px));
 }
 
 html.is-phone-landscape .m-tabbar-item {
-  min-height: 40px;
+  min-height: 43px;
   flex-direction: row;
   gap: 6px;
 }
@@ -464,6 +481,27 @@ html.is-phone .m-legacy-body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+/* 手机竖屏下隐藏旧工作台里仅电脑端需要的卡片布局锁 */
+html.is-handset .m-legacy .wb-layout-actions {
+  display: none;
+}
+
+/* 手机横放数字孪生：确保 3D 视口之外留出充足的可滑动区域 */
+html.is-phone-landscape .m-legacy .twin-stage-wrap {
+  max-height: calc(100dvh - var(--ob-top-h, 48px) - 44px - env(safe-area-inset-bottom, 0px) - 48px);
+}
+
+/* 过渡期旧任务浮层与小智小窗保持深底高对比文字，避免浅色主题下继承黑字落在深灰玻璃上 */
+.m-shell .float-dock-stack {
+  color: var(--ob-ink);
+  color-scheme: dark;
+}
+
+.m-shell .float-dock-stack :is(.job-dock, .voice-dock) {
+  background: var(--ob-bg-2, var(--ob-bg));
+  color: var(--ob-ink);
 }
 
 /* 兼容旧页面里的右侧/右下角浮层与提示栈位置，避免遮挡急停与手机底栏 */

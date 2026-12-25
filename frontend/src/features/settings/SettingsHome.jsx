@@ -303,7 +303,7 @@ function SettingsUpdateSection({
               <p className="m-muted">{installInfo.unsupported_reason}</p>
             ) : null}
             {progressView.text ? (
-              <div className="m-sub-actions" role="status" data-phase={activeProgress?.phase}>
+              <div className="m-sub-actions app-update-progress" role="status" data-phase={activeProgress?.phase}>
                 {installBusy ? (
                   <ProgressBar
                     value={progressView.percent ?? 0}

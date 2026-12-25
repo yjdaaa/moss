@@ -85,8 +85,9 @@ try {
     });
     await page.goto(new URL(scenario.navigateFromHome ? "" : "voice", local).href, {waitUntil: "domcontentloaded"});
     if (scenario.navigateFromHome) {
-      await page.getByRole("navigation").getByRole("button", { name: /语音中心/ }).click();
-      assert.equal(new URL(page.url()).pathname, "/voice", "侧栏应切换到语音中心");
+      await page.getByRole("navigation").getByRole("button", { name: "设备" }).click();
+      await page.locator('[data-testid="device-entry-voice"]').click();
+      assert.equal(new URL(page.url()).pathname, "/device/voice", "从设备页应切换到小智语音中心");
     }
     await page.locator("#voice-mode-card").waitFor();
     const lazyBeforeVisit = await page.locator('section[aria-label="本地音乐"]').count();
@@ -108,7 +109,7 @@ try {
     assert.ok(result.root.length > 0, "整个 React 根节点不应被卸载成黑屏");
     if (scenario.expectFallback) {
       assert.equal(result.fallback, 1, "异常组件应触发可见的语音页隔离提示");
-      assert.equal(await page.locator(".ob-main").count(), 1, "主工作台框架应保留");
+      assert.equal(await page.locator(".m-main").count(), 1, "主外壳框架应保留");
       await page.getByRole("button", { name: "返回工作台" }).click();
       assert.equal(new URL(page.url()).pathname, "/", "用户应能离开故障语音页");
     } else {

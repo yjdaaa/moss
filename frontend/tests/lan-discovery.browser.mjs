@@ -33,8 +33,8 @@ try {
   });
 
   await page.goto(local, { waitUntil: "domcontentloaded" });
-  await page.locator("#wb-open-connection").waitFor({ timeout: 20_000 });
-  await page.locator("#wb-open-connection").click();
+  await page.locator("#nav-hardware-status").waitFor({ timeout: 20_000 });
+  await page.locator("#nav-hardware-status").click();
   const modal = page.locator("#device-connection-modal");
   await modal.waitFor({ timeout: 10_000 });
   const host = modal.locator("#conn-network-host");

@@ -137,9 +137,9 @@ html.is-phone .m-ui {
 
 @media (prefers-reduced-motion: reduce) {
   .m-ui,
-  .m-ui *,
-  .m-ui *::before,
-  .m-ui *::after {
+  .m-ui :where(:not(.m-legacy, .m-legacy *)),
+  .m-ui :where(:not(.m-legacy, .m-legacy *))::before,
+  .m-ui :where(:not(.m-legacy, .m-legacy *))::after {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;

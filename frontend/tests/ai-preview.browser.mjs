@@ -107,7 +107,7 @@ try {
     return json(route, { mcp: {}, approvals: [], jobs: [] });
   });
 
-  await page.goto(local, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}?p=workbench`, { waitUntil: "domcontentloaded" });
 
   // 1. AI 生成的预览在任何页面自动弹出，显示内容、材料、参数、尺寸、时长与工作台保存的设备
   const card = page.locator("#ai-preview-card");

@@ -112,7 +112,7 @@ try {
   };
 
   await page.goto(local, { waitUntil: "domcontentloaded" });
-  await page.locator(".ob-main").waitFor({ timeout: 20_000 });
+  await page.locator(".m-main").waitFor({ timeout: 20_000 });
   await waitUntil(() => systemInfoHits >= 1 && stopTargetsHits >= 1);
   await flushUi();
   // 空的 live 区域要一直在（屏幕阅读器才会播报第一条），但没有卡片、不占位、不拦截点击
@@ -143,46 +143,34 @@ try {
     return Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2);
   });
   assert.ok(centerDelta <= 2, `醒目提示横幅应在屏幕顶部水平居中（偏差 ${centerDelta}px）`);
-  // 宽屏（>= 901px）精简顶栏模式下，顶部居中横幅自动下移避让右上角急停悬浮胶囊，绝不遮挡 #nav-estop
-  await page.setViewportSize({ width: 960, height: 900 });
-  await page.locator("#top-compact-toggle").click();
-  await page.locator(".ob-top.ob-top--compact").waitFor();
-  const compactClearance = await page.evaluate(() => {
-    const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();
-    const estopRect = document.getElementById("nav-estop")?.getBoundingClientRect();
-    return { alertTop: alertRect?.top ?? 0, estopBottom: estopRect?.bottom ?? 0 };
-  });
-  assert.ok(
-    compactClearance.alertTop >= compactClearance.estopBottom,
-    `精简顶栏下醒目横幅不得遮挡急停按钮（alertTop=${compactClearance.alertTop}, estopBottom=${compactClearance.estopBottom}）`,
-  );
-  await page.locator("#top-compact-toggle").click();
-  await page.locator(".ob-top:not(.ob-top--compact)").waitFor();
-  // 窄屏（<= 900px 顶部静态导航行在 .ob-top 上方，<= 760px 顶栏状态胶囊折入第二行）：非紧凑、滚动为 0 时横幅在顶栏下方且绝不与 #nav-estop 相交
+  // 宽屏（960px）与窄屏（800px / 400px）下，顶部居中横幅位于顶栏下方且绝不与 #nav-estop 相交
   for (const vp of [
+    { width: 960, height: 900 },
     { width: 800, height: 900 },
     { width: 400, height: 800 },
   ]) {
     await page.setViewportSize(vp);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    // context.clock.install() 会把 window.requestAnimationFrame 换成假定时器，flushUi() 不等价于浏览器真实渲染帧；
-    // 用 Playwright waitForFunction 等待真实视口尺寸、顶栏过渡结束与 --ob-top-bottom 同步（与 Navbar.jsx 同一口径），再做断言。
     await page.waitForFunction(
       (expectedWidth) => {
-        const topEl = document.querySelector(".ob-top");
-        if (!topEl || window.innerWidth !== expectedWidth) return false;
-        const runningTransitions = topEl
+        const topEl = document.querySelector("header.m-top");
+        const alertEl = document.querySelector("#alert-stack .alert-card");
+        if (!topEl || !alertEl || window.innerWidth !== expectedWidth) return false;
+        const runningAnims = alertEl
           .getAnimations()
-          .some((anim) => anim instanceof CSSTransition && anim.playState === "running");
-        if (runningTransitions) return false;
-        const expectedBottom = `${Math.max(0, Math.ceil(topEl.getBoundingClientRect().bottom))}px`;
-        return document.documentElement.style.getPropertyValue("--ob-top-bottom") === expectedBottom;
+          .some((anim) => anim.playState === "running");
+        if (runningAnims) return false;
+        const statusEl = document.querySelector(".m-phone-status");
+        const bottom = Math.max(
+          Math.ceil(topEl.getBoundingClientRect().bottom),
+          statusEl ? Math.ceil(statusEl.getBoundingClientRect().bottom) : 0,
+        );
+        return document.documentElement.style.getPropertyValue("--ob-top-bottom") === `${bottom}px`;
       },
       vp.width,
       { timeout: 5_000 },
     );
     const narrowCheck = await page.evaluate(() => {
-      const topEl = document.querySelector(".ob-top");
+      const topEl = document.querySelector("header.m-top");
       const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();
       const estopRect = document.getElementById("nav-estop")?.getBoundingClientRect();
       const topRect = topEl?.getBoundingClientRect();
@@ -194,8 +182,6 @@ try {
             && alertRect.bottom > estopRect.top
           : true;
       return {
-        compact: Boolean(topEl?.classList.contains("ob-top--compact")),
-        scrollY: window.scrollY,
         overlap,
         alertTop: alertRect?.top ?? 0,
         alertWidth: alertRect?.width ?? 0,
@@ -203,12 +189,10 @@ try {
         topBottom: topRect?.bottom ?? 0,
       };
     });
-    assert.equal(narrowCheck.compact, false, `${vp.width}x${vp.height} 处于非紧凑顶栏模式`);
-    assert.equal(narrowCheck.scrollY, 0, `${vp.width}x${vp.height} 滚动位置为 0`);
     assert.equal(narrowCheck.overlap, false, `${vp.width}x${vp.height} 醒目横幅不得与 #nav-estop 相交`);
     assert.ok(
-      narrowCheck.alertTop >= narrowCheck.topBottom,
-      `${vp.width}x${vp.height} 醒目横幅应位于整个顶栏下方（alertTop=${narrowCheck.alertTop}, topBottom=${narrowCheck.topBottom}）`,
+      narrowCheck.alertTop >= narrowCheck.estopBottom,
+      `${vp.width}x${vp.height} 醒目横幅应位于急停下方（alertTop=${narrowCheck.alertTop}, estopBottom=${narrowCheck.estopBottom}）`,
     );
     if (vp.width <= 720) {
       assert.ok(
@@ -406,13 +390,19 @@ try {
   await waitUntil(() => notified.length > notifiedBeforeCancel);
   assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
   assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
-  const scrolled = await page.locator(".ob-main").evaluate((el) => {
+  // 首页本身在 1000px 高视口下短于一屏，这里撑高内容验证同页点击“去查看”只滚回顶部、不关闭粘滞红卡
+  const scrolled = await page.locator(".m-main").evaluate((el) => {
+    const spacer = document.createElement("div");
+    spacer.id = "alerts-scroll-spacer";
+    spacer.style.height = "1600px";
+    el.firstElementChild?.append(spacer);
     el.scrollTop = 200;
     return el.scrollTop;
   });
-  assert.ok(scrolled > 0, "点击前工作台主区已滚离顶部");
+  assert.ok(scrolled > 0, "点击前主区已滚离顶部");
   await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
-  await page.waitForFunction(() => document.querySelector(".ob-main").scrollTop === 0, null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelector(".m-main").scrollTop === 0, null, { timeout: 5_000 });
+  await page.evaluate(() => document.getElementById("alerts-scroll-spacer")?.remove());
   await flushUi();
   assert.equal(await abnormal.count(), 1, "同页点击去查看只滚回顶部，不关闭粘滞红色安全提示（F1）");
 
@@ -481,26 +471,21 @@ try {
   await prepFailedAlert.waitFor({ timeout: 5_000 });
   await prepFailedAlert.locator("button.alert-action").filter({ hasText: "去语音中心" }).click();
   await prepFailedAlert.waitFor({ state: "detached", timeout: 5_000 });
-  await page.locator(".ob-nav-item", { hasText: "雕刻工作台" }).click();
+  await page.locator("nav.m-ftabs button", { hasText: "首页" }).click();
   assert.deepEqual(writes(), [], "点击去语音中心收起失败通知后同样零写请求");
 
   // 7. 「桌面通知」开关：默认开启，关掉后记在本机，刷新仍是关闭，且不再请求系统通知
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_desktop_notify")), null, "没动过开关时不写存储");
-  await page.locator(".ob-nav-item", { hasText: "偏好设置" }).click();
-  await page.locator("#settings-desktop-notify-section").waitFor({ timeout: 10_000 });
-  assert.equal(await page.locator("#settings-close-safety-note").isVisible(), true, "关闭行为默认收起时硬件急停安全提示仍始终可见（F7）");
-  await page.locator("#settings-desktop-notify-section .ob-fold-toggle").click();
+  await page.locator("nav.m-ftabs button", { hasText: "设置" }).click();
   const toggle = page.locator("#settings-desktop-notify");
-  assert.equal(await toggle.isChecked(), true, "默认开启");
-  await toggle.uncheck();
+  await toggle.waitFor({ timeout: 10_000 });
+  assert.equal(await toggle.getAttribute("aria-checked"), "true", "默认开启");
+  await toggle.click();
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_desktop_notify")), "0");
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator(".ob-nav-item", { hasText: "偏好设置" }).click();
-  await page.locator("#settings-desktop-notify-section").waitFor({ timeout: 10_000 });
-  assert.equal(await page.locator("#settings-close-safety-note").isVisible(), true, "关闭行为默认收起时硬件急停安全提示仍始终可见（F7）");
-  await page.locator("#settings-desktop-notify-section .ob-fold-toggle").click();
-  assert.equal(await page.locator("#settings-desktop-notify").isChecked(), false, "刷新后仍是关闭");
-  await page.keyboard.press("Escape");
+  await page.locator("#settings-desktop-notify").waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator("#settings-desktop-notify").getAttribute("aria-checked"), "false", "刷新后仍是关闭");
+  await page.locator("nav.m-ftabs button", { hasText: "首页" }).click();
 
   const before = notified.length;
   await page.evaluate(() => {

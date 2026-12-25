@@ -237,15 +237,14 @@ try {
     });
 
     await page.goto(local, { waitUntil: "domcontentloaded" });
-    const banner = page.locator("#app-update-banner");
-    await banner.waitFor({ state: "visible" });
-    assert.match(await banner.textContent(), /MOSS v0\.4\.0/);
-
-    // 点击“立即更新”直接展开设置中的“软件更新”并带入版本信息
-    await page.locator("#app-update-banner-open").click();
+    // 新外壳在“设置”页签上以红点提示有可用更新；点进「设置 › 软件更新」查看与安装
+    await page.locator("nav.m-ftabs .m-tab-dot").waitFor({ state: "visible" });
+    await page.locator("nav.m-ftabs button", { hasText: "设置" }).click();
+    await page.locator('[data-testid="settings-entry-update"]').filter({ hasText: /0\.4\.0/ }).waitFor({ state: "visible" });
+    await page.locator('[data-testid="settings-entry-update"]').click();
     const installBtn = page.locator("#settings-install-update-btn");
     await installBtn.waitFor({ state: "visible" });
-    assert.equal(await page.locator("#settings-auto-check-update").isChecked(), true, "默认勾选启动自动检查更新");
+    assert.equal(await page.locator("#settings-auto-check-update").getAttribute("aria-checked"), "true", "默认开启启动自动检查更新");
 
     if (platform === "macos") {
       assert.match(await installBtn.textContent(), /下载并重启更新/);
@@ -290,7 +289,7 @@ try {
           version: "0.4.0",
         };
       });
-      await page.locator("#settings-check-prerelease").check();
+      await page.locator("#settings-check-prerelease").click();
       await page.locator("#settings-check-update-btn").click();
       await page.waitForFunction(
         () => document.querySelector("#settings-install-update-btn")?.textContent?.includes("下载并安装更新"),
@@ -304,7 +303,9 @@ try {
     }
 
     if (platform === "macos") {
-      // 完整过程记录默认关；打开前先弹确认框说明会保存哪些内容，取消则不保存
+      // 完整过程记录移至「设置 › 高级」；打开前先弹确认框说明会保存哪些内容，取消则不保存
+      await page.locator(".m-page-back .m-link-back").click();
+      await page.locator('[data-testid="settings-entry-advanced"]').click();
       await page.getByRole("button", { name: "完整过程记录" }).click();
       const traceBox = page.locator("#settings-process-trace");
       await traceBox.waitFor({ state: "visible" });
