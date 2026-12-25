@@ -901,19 +901,23 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   });
 
   const home = readPageSource("pages/HomePage.jsx");
+  const sendHook = readPageSource("engrave/useEngraveSend.js");
+  const framingHook = readPageSource("engrave/useEngraveFraming.js");
   assert.doesNotMatch(home, /连接参数已更改，请点击「连接」重新连接设备/, "工作台不得绕过 main.jsx 的通道判断自行清掉连接状态");
-  const gates = home.match(/blockIfConnectedElsewhere\("(?:发送|断点续雕)失败 · 所选通道未连接"\)/g) || [];
-  assert.equal(gates.length, 4, "开刻与续雕在确认前、确认后各拦一次");
-  const sendGate = home.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
-  const sendConnected = home.indexOf("let isConnected = connectionStatusRef.current?.connected;");
+  assert.match(home, /useEngraveSend\(/, "HomePage 开刻与续雕委托给 useEngraveSend");
+  assert.match(home, /useEngraveFraming\(/, "HomePage 走边框委托给 useEngraveFraming");
+  const gates = sendHook.match(/blockIfConnectedElsewhere\("(?:发送|断点续雕)失败 · 所选通道未连接"\)/g) || [];
+  assert.equal(gates.length, 6, "开刻与续雕在确认前、确认后、自动握手后各拦一次");
+  const sendGate = sendHook.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
+  const sendConnected = sendHook.indexOf("let isConnected = connectionStatusRef?.current?.connected;");
   assert.ok(sendGate > 0 && sendGate < sendConnected, "确认后的拦截要在复用“已连接”跳过握手之前");
 
   // 走边框同样会驱动机器：确认前、确认后各拦一次（2026-12-11）
-  const frameGates = home.match(/blockIfConnectedElsewhere\("走边框失败 · 所选通道未连接", "走边框"\)/g) || [];
+  const frameGates = framingHook.match(/blockIfConnectedElsewhere\("走边框失败 · 所选通道未连接", "走边框"\)/g) || [];
   assert.equal(frameGates.length, 2, "走边框在确认前、确认后各拦一次");
-  const frameStart = home.indexOf("const handleFraming = async () => {");
-  const framePost = home.indexOf('postJson("/api/device/framing"', frameStart);
-  const lastFrameGate = home.lastIndexOf('blockIfConnectedElsewhere("走边框失败', framePost);
+  const frameStart = framingHook.indexOf("const framingFlow = useCallback(async () => {");
+  const framePost = framingHook.indexOf('postJsonFn("/api/device/framing"', frameStart);
+  const lastFrameGate = framingHook.lastIndexOf('blockIfConnectedElsewhere("走边框失败', framePost);
   assert.ok(frameStart > 0 && lastFrameGate > frameStart && lastFrameGate < framePost, "走边框的拦截要在发请求之前");
 
   // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
@@ -1084,11 +1088,11 @@ test("dualChannelCardsView 与 connectedChannelTargetChanged 对大小写等价�
 
 test("开刻确认框的目标与确认后复核取自同一时刻；点动解锁绑定确认过的目标，换目标即重新上锁", async () => {
   const { readPageSource } = await import("./pageSource.mjs");
-  const home = readPageSource("pages/HomePage.jsx");
+  const sendHook = readPageSource("engrave/useEngraveSend.js");
   // 等刀路落盘之后再取目标：确认框文字、软限位提示与 expectedTargetKey 都来自同一份 liveForm
   assert.match(
-    home,
-    /const liveForm = connectionFormRef\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\.current\);/,
+    sendHook,
+    /const liveForm = connectionFormRef\?\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\?\.current\);/,
   );
 
   const panel = readPageSource("components/RegistrationPanel.jsx");

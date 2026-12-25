@@ -499,6 +499,7 @@ export function workbenchInputSignature({
   imageHeightMm = "",
   imageMode = "auto",
   imageEngravingMode = "raster",
+  imageOrigin = "",
   imageExtras = DEFAULT_IMAGE_EXTRAS,
   midtoneTouched = false,
   machineMidtoneGamma = null,
@@ -564,6 +565,7 @@ export function workbenchInputSignature({
       heightMm: String(imageHeightMm || "").trim(),
       imageMode: normalizeImageMode(imageMode),
       ...(imageEngravingMode === "outline" ? { engravingMode: "outline" } : {}),
+      ...(imageOrigin === "center" ? { imageOrigin: "center" } : {}),
       // 反相、直通、点宽补偿与当前模式的专属项（隐藏的其他模式输入不影响签名）
       extras: imageExtrasSignature(normalizeImageMode(imageMode), imageExtras, {
         midtoneTouched: imageEngravingMode === "outline" ? false : Boolean(midtoneTouched || imageExtras?.midtoneTouched),

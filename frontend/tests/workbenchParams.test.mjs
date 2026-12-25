@@ -230,10 +230,11 @@ test("工作台上传结果归 HomePage：切换工具标签卸载上传组件�
   assert.equal(beginOwnedUpload({ current: 0 }, null)(), false, "没有存活标志时不写回");
 
   const home = readPageSource("pages/HomePage.jsx");
-  assert.match(home, /uploadSeqRef=\{imageUploadSeqRef\}\s*ownerMountedRef=\{workbenchMountedRef\}/);
-  assert.match(home, /uploadSeqRef=\{gcodeUploadSeqRef\}\s*ownerMountedRef=\{workbenchMountedRef\}/);
-  assert.match(home, /imageUploadSeqRef\.current \+= 1;\s*setUploadedImagePath\(recall\.imagePath\)/, "回填最近任务作废迟到的图片上传");
-  assert.match(home, /gcodeUploadSeqRef\.current \+= 1;\s*setUploadedGcodePath\(recall\.gcodePath\)/, "回填最近任务作废迟到的 G-code 上传");
+  const draftHook = readPageSource("engrave/useEngraveDraft.js");
+  assert.match(home, /uploadSeqRef=\{imageUploadSeqRef\}\s*ownerMountedRef=\{ownerMountedRef\}/);
+  assert.match(home, /uploadSeqRef=\{gcodeUploadSeqRef\}\s*ownerMountedRef=\{ownerMountedRef\}/);
+  assert.match(draftHook, /imageUploadSeqRef\.current \+= 1;\s*setUploadedImagePath\(recall\.imagePath\)/, "回填最近任务作废迟到的图片上传");
+  assert.match(draftHook, /gcodeUploadSeqRef\.current \+= 1;\s*setUploadedGcodePath\(recall\.gcodePath\)/, "回填最近任务作废迟到的 G-code 上传");
 });
 
 test("开刻流程防重入：等刀路落盘 / 确认框期间再点只跑一条流程，结束或抛错后可再次触发", async () => {
@@ -258,9 +259,9 @@ test("开刻流程防重入：等刀路落盘 / 确认框期间再点只跑一�
   assert.equal(flag.current, false, "抛错后必须复位，否则按钮永久失效");
   assert.equal(await runExclusive(flag, async () => 7), 7);
 
-  const home = readPageSource("pages/HomePage.jsx");
-  assert.match(home, /return runExclusive\(confirmSendFlowRef, confirmSendFlow\);/, "工作台开刻按钮须经 runExclusive 防重入");
-  assert.doesNotMatch(home, /const handleConfirmSend = async \(\) => \{\s*if \(!currentWorkflow/, "开刻按钮不得直接进入无防重入的流程");
+  const sendHook = readPageSource("engrave/useEngraveSend.js");
+  assert.match(sendHook, /return runExclusive\(confirmSendFlowRef, confirmSendFlow\);/, "工作台开刻按钮须经 runExclusive 防重入");
+  assert.doesNotMatch(sendHook, /const startSend = async \(\) => \{\s*if \(!currentWorkflow/, "开刻按钮不得直接进入无防重入的流程");
 });
 
 test("开刻二次确认与相同刀路 SHA-256 重发防烧穿提醒、状态大白话文案", () => {
@@ -351,7 +352,8 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   // 回车判定已抽到 appDialog.js 的 enterKeyOutcome（行为见 appDialog.test.mjs）：焦点在取消键 → "cancel"，不在任何按钮 → 危险框不确认
   assert.match(appDialogSrc, /enterKeyOutcome\(dialog, action\)/, "AppDialog 回车必须经 enterKeyOutcome 判定");
   assert.match(appDialogSrc, /outcome === "cancel"/, "AppDialog 聚焦取消按钮按回车不得误判为确认");
-  assert.match(homeSrc, /workbenchResumeSendPrompt\(/, "断点续雕必须先经二次确认");
+  const sendHookSrc = readPageSource("engrave/useEngraveSend.js");
+  assert.match(sendHookSrc, /workbenchResumeSendPrompt\(/, "断点续雕必须先经二次确认");
   assert.match(voiceBuiltinSrc.split('id="voice-colab-cli-install"')[0].slice(-700), /showConfirm\(/, "安装外部 Colab CLI 必须先经二次确认");
 
   const staleAdopt = checkDerivedWorkbenchAdoption({
@@ -380,7 +382,9 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   assert.equal(okAdopt.inheritedSignature, "sig-old");
 
   assert.match(homeSrc, /framingBusy \|\| previewStale/, "工作台预览过期时必须禁用反馈调参");
-  assert.match(homeSrc, /isApprovalRequiredResponse\(res\)/, "工作台走边框与发送必须拦截严格模式 202 待审批");
+  const framingHookSrc = readPageSource("engrave/useEngraveFraming.js");
+  assert.match(sendHookSrc, /isApprovalRequiredResponse\(res\)/, "工作台发送与续雕必须拦截严格模式 202 待审批");
+  assert.match(framingHookSrc, /isApprovalRequiredResponse\(res\)/, "工作台走边框必须拦截严格模式 202 待审批");
   const aiPreviewSrc = readPageSource("components/AiPreviewCenter.jsx");
   assert.match(aiPreviewSrc, /isApprovalRequiredResponse\(res\)/, "AI 预览启动/走边框必须拦截严格模式 202 待审批");
 });
@@ -1045,9 +1049,9 @@ test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回�
   assert.equal(recentTaskRecall(gcodeWf).custom, undefined);
 
   const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const homeSrc = fs.readFileSync(path.join(frontendRoot, "src/pages/HomePage.jsx"), "utf8");
-  const recallStart = homeSrc.indexOf("const handleRecallTask =");
-  const recallBlock = homeSrc.slice(recallStart, homeSrc.indexOf("addLog(", recallStart) + 120);
+  const draftSrc = fs.readFileSync(path.join(frontendRoot, "src/engrave/useEngraveDraft.js"), "utf8");
+  const recallStart = draftSrc.indexOf("const recallFromWorkflow =");
+  const recallBlock = draftSrc.slice(recallStart, draftSrc.indexOf("safeLog(", recallStart) + 120);
   assert.match(recallBlock, /setCustomParams\(false\)/, "回填非自定义/G-code 任务时必须显式关闭自定义参数");
   assert.match(recallBlock, /fillSettingsPatch/, "回填时必须恢复填充/切割/走刀设置");
   assert.match(recallBlock, /engraveRoute/, "回填文字任务时必须恢复雕刻路线");
@@ -1109,7 +1113,8 @@ test("F2：工作台预览签名纳入生效的机器实测来源且处理 409 �
   assert.notEqual(sigA, sigB, "切换 targetKey 必须让工作台预览签名变化");
   assert.equal(isWorkbenchPreviewStale(sigA, sigB), true);
   const { readPageSource } = await import("./pageSource.mjs");
-  const homeSrc = readPageSource("pages/HomePage.jsx");
-  assert.match(homeSrc, /targetKey:\s*machineParamSignature\(paramSource\)/, "HomePage 签名按生效的机器实测来源，而不是裸连接目标");
-  assert.match(homeSrc, /preview_machine_mismatch/, "HomePage 应处理 409 preview_machine_mismatch 提示");
+  const draftSrc = readPageSource("engrave/useEngraveDraft.js");
+  const sendSrc = readPageSource("engrave/useEngraveSend.js");
+  assert.match(draftSrc, /targetKey:\s*machineParamSignature\(paramSource\)/, "工作台签名按生效的机器实测来源，而不是裸连接目标");
+  assert.match(sendSrc, /preview_machine_mismatch/, "useEngraveSend 应处理 409 preview_machine_mismatch 提示");
 });

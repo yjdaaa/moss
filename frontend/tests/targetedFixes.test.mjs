@@ -972,14 +972,16 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
   assert.match(framing, /if \(!confirmed\)/);
   assert.match(framing, /buildDrawFramingPayload\(/, "画板走边框必须经 buildDrawFramingPayload 附带 relative_to_head");
   const home = readPageSource("pages/HomePage.jsx");
-  const wbFramingEntry = extractFunctionBody(home, /const handleFraming = async \(\) =>/, "HomePage.handleFraming");
-  assert.match(wbFramingEntry, /runExclusive\(framingFlowRef,\s*framingFlow\)/, "handleFraming 须经 runExclusive 委托 framingFlow");
-  const wbFraming = extractFunctionBody(home, /const framingFlow = async \(\) =>/, "HomePage.framingFlow");
+  const framingHook = readPageSource("engrave/useEngraveFraming.js");
+  assert.match(home, /useEngraveFraming\(/, "HomePage 走边框委托给 useEngraveFraming");
+  const wbFramingEntry = extractFunctionBody(framingHook, /const runFraming = useCallback\(async \(\) =>/, "useEngraveFraming.runFraming");
+  assert.match(wbFramingEntry, /runExclusive\(framingFlowRef,\s*framingFlow\)/, "runFraming 须经 runExclusive 委托 framingFlow");
+  const wbFraming = extractFunctionBody(framingHook, /const framingFlow = useCallback\(async \(\) =>/, "useEngraveFraming.framingFlow");
   assert.ok(
-    wbFraming.indexOf("showConfirm(") > 0 && wbFraming.indexOf("showConfirm(") < wbFraming.indexOf('postJson("/api/device/framing"'),
+    wbFraming.indexOf("showConfirmFn(") > 0 && wbFraming.indexOf("showConfirmFn(") < wbFraming.indexOf('postJsonFn("/api/device/framing"'),
     "工作台走边框必须先确认再下发",
   );
-  assert.match(wbFraming, /if \(!confirmed\)/);
+  assert.match(wbFraming, /if \(!confirmed/);
 
   // 4. SSR 行为测试：PreviewImage 渲染期不拼接 Date.now() 缓存破坏参数，重复渲染 src 完全稳定
   const [{ PreviewImage }, { SendConfirmDialog }] = await Promise.all([
@@ -1550,11 +1552,11 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
   assert.equal(defaultBaudUnknown.sendState.target, "COM6@115200");
 
-  // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（HomePage / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
-  const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
-  assert.equal((homeSrc.match(/res\.status === 0/g) || []).length >= 2, true, "工作台发送与续雕均须处理 status === 0");
-  assert.match(homeSrc, /sendInFlightRef\.current/, "工作台确认开刻后自动握手期间须防重入双发");
-  assert.equal((homeSrc.match(/const canonicalTarget = workbenchCanonicalTarget\(deviceConnection\)/g) || []).length, 4, "工作台开刻与续雕的断连、异常四处都须补规范目标");
+  // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
+  const engraveSendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
+  assert.equal((engraveSendSrc.match(/res\?\.status === 0/g) || []).length >= 2, true, "工作台发送与续雕均须处理 status === 0");
+  assert.match(engraveSendSrc, /sendInFlightRef\.current/, "工作台确认开刻后自动握手期间须防重入双发");
+  assert.equal((engraveSendSrc.match(/const canonicalTarget = workbenchCanonicalTarget\(deviceConnection\)/g) || []).length, 4, "工作台开刻与续雕的断连、异常四处都须补规范目标");
 
   const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
   assert.match(testBurnSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,600}startMatrixPolling\(activeId/, "材料矩阵试刻须按发送结果的 poll 继续轮询原任务");
@@ -2194,18 +2196,20 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     appDialog.resetDialogs();
   }
 
-  // 结构不变量：HomePage 的 defer_gcode 预览入参、thumb 回收 effect、发送前 ref 复核，WorkbenchImageTool 禁 revokeObjectURL，以及 DrawPage purpose:"draw" 调用点
-  const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
-  assert.match(homeSrc, /defer_gcode:\s*true/, "工作台交互光栅预览可显式 opt-in 后台物化");
+  // 结构不变量：useEngravePreview 的 defer_gcode 预览入参、useEngraveDraft thumb 回收 effect、useEngraveSend 发送前 ref 复核，WorkbenchImageTool 禁 revokeObjectURL，以及 DrawPage purpose:"draw" 调用点
+  const previewSrc = readFileSync(path.join(srcRoot, "engrave/useEngravePreview.js"), "utf8");
+  const draftSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveDraft.js"), "utf8");
+  const sendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
+  assert.match(previewSrc, /defer_gcode:\s*true/, "工作台交互光栅预览可显式 opt-in 后台物化");
   assert.match(
-    homeSrc,
+    draftSrc,
     /URL\.revokeObjectURL\(url\);\s*\}\s*\};\s*\}, \[uploadedImageThumb\]\)/,
-    "HomePage 应统一回收本地 blob: 缩略图，避免切换工具标签时被提前吊销",
+    "useEngraveDraft 应统一回收本地 blob: 缩略图，避免切换工具标签时被提前吊销",
   );
   assert.match(
-    homeSrc,
-    /if \(previewStaleRef\.current \|\| currentWorkflowRef\.current\?\.workflow_id !== expectedWorkflowId\)/,
-    "handleConfirmSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
+    sendSrc,
+    /previewStaleRef\?\.current[\s\S]{0,60}workflowRef\?\.current\?\.workflow_id !== expectedWorkflowId/,
+    "useEngraveSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
   );
   const imgToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchImageTool.jsx"), "utf8");
   assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");

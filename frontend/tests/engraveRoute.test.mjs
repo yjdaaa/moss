@@ -259,14 +259,24 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
 
 test("页面接线：工作台文字不带 engrave_route（跟随全局开关），画板写明实际 mode，图片带扫描子集", () => {
   const home = readPageSource("pages/HomePage.jsx");
-  assert.match(home, /useEngraveRoute\(\)/);
-  const textRequest = home.slice(home.indexOf('postJson("/api/text-task/generate"'), home.indexOf('} else if (activeTool === "image")'));
+  const draftHook = readPageSource("engrave/useEngraveDraft.js");
+  const previewHook = readPageSource("engrave/useEngravePreview.js");
+  assert.match(home, /useEngraveDraft\(/);
+  assert.match(home, /useEngravePreview\(/);
+  assert.match(draftHook, /useEngraveRoute\(\)/);
+  const textRequest = previewHook.slice(
+    previewHook.indexOf('endpoint: "/api/text-task/generate"'),
+    previewHook.indexOf('if (activeTool === "image")'),
+  );
   assert.ok(textRequest.length > 0);
   assert.doesNotMatch(textRequest, /engrave_route/, "工作台文字跟随全局开关，与语音同一条");
-  assert.match(home, /resolveTextStyle\(textStyleEffective\)/);
-  const imageRequest = home.slice(home.indexOf('source_type: "image"'), home.indexOf('} else if (activeTool === "gcode")'));
+  assert.match(previewHook, /resolveTextStyle\(textStyleEffective\)/);
+  const imageRequest = previewHook.slice(
+    previewHook.indexOf('source_type: "image"'),
+    previewHook.indexOf('if (activeTool === "gcode")'),
+  );
   assert.match(imageRequest, /\.\.\.scanPayload/);
-  assert.match(home, /scanSignature: rasterScanSignature\(fillSettings\)/);
+  assert.match(draftHook, /scanSignature: rasterScanSignature\(fillSettings\)/);
   assert.match(home, /routeNote=\{routeNote\}/);
 
   const draw = readPageSource("pages/DrawPage.jsx");
@@ -324,9 +334,9 @@ test("r48 对刀起点：后端一个值，工作台读写、默认木牌中心�
   assert.match(failed.error, /对刀起点没有保存/);
   assert.match(TEXT_ORIGIN_SHARED_HINT, /语音/);
   const { readFileSync } = await import("node:fs");
-  const page = readFileSync(new URL("../src/pages/HomePage.jsx", import.meta.url), "utf8");
-  assert.match(page, /useTextOrigin\(\)/, "工作台对刀起点来自后端全局设置");
-  assert.doesNotMatch(page, /useState\("center"\)/, "不再是只在本页有效的本地状态");
+  const draftHook = readFileSync(new URL("../src/engrave/useEngraveDraft.js", import.meta.url), "utf8");
+  assert.match(draftHook, /useTextOrigin\(\)/, "工作台对刀起点来自后端全局设置");
+  assert.doesNotMatch(draftHook, /useState\("center"\)/, "不再是只在本页有效的本地状态");
 });
 
 test("r49 画板：画布与上次预览本机保存、切页面常驻、发送卡只显示一条最该看的提示", async () => {

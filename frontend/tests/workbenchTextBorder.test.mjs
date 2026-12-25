@@ -65,13 +65,14 @@ test("外框 / 铭牌：无外框不带字段，有外框要木牌尺寸并校�
     { border: { shape: "rounded", style: "single" }, width_mm: 80, height_mm: 40 },
     "N3：表面通用材质（勾选框隐藏）时不得提交 border_cut",
   );
-  const homeSrc = readFileSync(new URL("../src/pages/HomePage.jsx", import.meta.url), "utf8");
+  const draftSrc = readFileSync(new URL("../src/engrave/useEngraveDraft.js", import.meta.url), "utf8");
+  const previewSrc = readFileSync(new URL("../src/engrave/useEngravePreview.js", import.meta.url), "utf8");
   assert.match(
-    homeSrc,
+    draftSrc,
     /textBorderCutAllowed\(\{\s*textIsCut,\s*surfaceOnly:\s*surfaceOnlyMaterial\s*\}\)/,
-    "N3：HomePage 提交 border_cut 必须与勾选框显示条件一致",
+    "N3：useEngraveDraft 提交 border_cut 必须与勾选框显示条件一致",
   );
-  assert.match(homeSrc, /allowCutBorder:\s*canCutBorder/, "N3：HomePage 调 textBorderPayload 必须传入 allowCutBorder");
+  assert.match(previewSrc, /allowCutBorder:\s*canCutBorder/, "N3：useEngravePreview 调 textBorderPayload 必须传入 allowCutBorder");
   assert.match(textBorderPayload({ shape: "rect", boardWidthMm: "80", boardHeightMm: "" }).error, /宽和高/);
   assert.match(textBorderPayload({ shape: "circle", boardWidthMm: "" }).error, /直径/);
   assert.match(textBorderPayload({ shape: "rect", boardWidthMm: "-1", boardHeightMm: "10" }).error, /大于 0/);
