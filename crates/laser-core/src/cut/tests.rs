@@ -349,3 +349,99 @@ fn overcut_does_not_burn_through_a_tab_and_other_steps_are_untouched() {
         .is_err()
     );
 }
+
+/// 极坐标曲线采样成闭合环：`radius(角度)` 给出到 `center` 的距离。
+fn polar(center: Point, steps: usize, ccw: bool, radius: impl Fn(f64) -> f64) -> Vec<Point> {
+    let mut ring: Vec<Point> = (0..steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64 * std::f64::consts::TAU;
+            let r = radius(t);
+            (center.0 + r * t.cos(), center.1 + r * t.sin())
+        })
+        .collect();
+    ring.push(ring[0]);
+    if !ccw {
+        ring.reverse();
+    }
+    ring
+}
+
+/// 云朵：一圈外凸的圆弧，相邻两段在内凹的尖角处相接。
+fn cloud() -> Vec<Point> {
+    let (puffs, ring_radius, puff_radius) = (9, 10.0_f64, 4.0_f64);
+    let half = std::f64::consts::PI / f64::from(puffs);
+    let mut points = Vec::new();
+    for k in 0..puffs {
+        let out = f64::from(k) * 2.0 * half;
+        let center = (ring_radius * out.cos(), ring_radius * out.sin());
+        // 两个相邻小圆的外侧交点在 out ± half 方向上
+        let reach = ring_radius * half.cos()
+            + (puff_radius.powi(2) - (ring_radius * half.sin()).powi(2)).sqrt();
+        let angle_to = |direction: f64| {
+            let p = (reach * direction.cos(), reach * direction.sin());
+            (p.1 - center.1).atan2(p.0 - center.0)
+        };
+        let (from, to) = (angle_to(out - half), angle_to(out + half));
+        let sweep = (to - from).rem_euclid(std::f64::consts::TAU);
+        points.extend((0..120).map(|i| {
+            let a = from + sweep * f64::from(i) / 120.0;
+            (
+                center.0 + puff_radius * a.cos(),
+                center.1 + puff_radius * a.sin(),
+            )
+        }));
+    }
+    points.push(points[0]);
+    points
+}
+
+#[test]
+fn smooth_concave_outlines_keep_every_contour_after_kerf() {
+    let lace = |ccw| polar((0.0, 0.0), 1440, ccw, |t| 20.0 + 1.5 * (16.0 * t).cos());
+    let wavy_hole = polar((1.3, -0.7), 900, false, |t| 9.0 + 1.2 * (7.0 * t).sin());
+    let shapes = [
+        ("花边", vec![lace(true)]),
+        ("云朵", vec![cloud()]),
+        ("带孔的花边", vec![lace(true), wavy_hole]),
+    ];
+    let net_area = |rings: &[Vec<Point>]| -> f64 {
+        rings
+            .iter()
+            .map(|ring| signed_area(&ring[..ring.len() - 1]))
+            .sum()
+    };
+    for (name, contours) in &shapes {
+        let area = net_area(contours);
+        let perimeter: f64 = contours
+            .iter()
+            .flat_map(|ring| ring.windows(2))
+            .map(|w| distance(w[0], w[1]))
+            .sum();
+        for kerf in [0.05, -0.05, 0.1, -0.1, 0.2, -0.2] {
+            let result = offset_contours(contours, kerf)
+                .unwrap_or_else(|e| panic!("{name} 补偿 {kerf}：{e}"));
+            assert_eq!(
+                (result.before, result.after, result.contours.len()),
+                (contours.len(), contours.len(), contours.len()),
+                "{name} 补偿 {kerf} 丢了轮廓"
+            );
+            let expected = area + perimeter * kerf;
+            let got = net_area(&result.contours);
+            assert!(
+                (got - expected).abs() < 0.05 * perimeter * kerf.abs(),
+                "{name} 补偿 {kerf}：面积 {got}，应在 {expected} 附近"
+            );
+        }
+    }
+}
+
+#[test]
+fn shapes_touching_at_a_corner_stay_separate() {
+    let touching = vec![square(0.0, 0.0, 4.0, true), square(4.0, 4.0, 4.0, true)];
+    let result = offset_contours(&touching, 0.0).unwrap();
+    assert_eq!((result.before, result.after), (2, 2));
+    for ring in &result.contours {
+        assert!((signed_area(&ring[..ring.len() - 1]) - 16.0).abs() < 1e-9);
+        assert_eq!(ring.first(), ring.last());
+    }
+}

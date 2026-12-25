@@ -24,9 +24,9 @@ import {
 } from "../calibrationWizard.js";
 import {
   dispatchTimeCalibrationChanged,
-  fillSettingsPayload,
   machineMotionPayload,
   mergeWriteFillSettings,
+  rasterScanPayload,
   readFillSettings,
   readMachineMotion,
 } from "../fillOptions.js";
@@ -125,7 +125,7 @@ export function CalibrationWizard({
   const generate = async (testType) => {
     const targetConn = connectionForm || readUnifiedConnection();
     const settings = readFillSettingsWithMachineCalibration(readFillSettings, targetConn);
-    const fill = testType === "overscan" ? fillSettingsPayload(settings) : null;
+    const fill = testType === "overscan" ? rasterScanPayload(settings) : null;
     if (fill?.error) {
       setNote(`填充设置有误：${fill.error}`);
       return;

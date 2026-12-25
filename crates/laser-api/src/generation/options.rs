@@ -634,7 +634,7 @@ pub(crate) fn merge_layer_options(
 }
 
 /// 解析 `fill_options`（2026-11-16，对齐 LightBurn Fill 模式；全部可省略）：
-/// `grouping`（all 默认 / individual）、`angle_deg`（0 横扫）、`cross_hatch`、`bidirectional`（默认 true）、
+/// `grouping`（all 默认 / individual / contour / auto）、`angle_deg`（0 横扫）、`cross_hatch`、`bidirectional`（默认 true）、
 /// `overscan_mm`（省略或 "auto" 按 v²/2a 自动；0 关闭；上限 20）、`acceleration_mm_s2`（自动过扫描用，默认 1000）、
 /// `scan_offset_mm`（双向扫描错位补偿，±2）、`scan_offset_table`（`[[速度 mm/min, 偏移 mm], …]`，≤32 行，
 /// 按加工速度线性插值、两端取端点值，给了就覆盖 `scan_offset_mm`）。线距与填充规则由调用方按刻法填。
@@ -933,20 +933,24 @@ pub(super) fn parse_path_options(
     })
 }
 
-/// 结果里回显实际使用的填充设置。
+/// 结果里回显实际使用的填充设置；`grouping` 是实际填法，`grouping_requested` 是请求的值，
+/// 自动选填法时 `candidates` 列出比较过的填法与单遍秒数。
 pub(super) fn fill_options_json(
     options: &laser_core::vector_plan::FillOptions,
     parsed: &ParsedFill,
+    candidates: &[laser_core::vector_plan::FillCandidate],
 ) -> serde_json::Value {
     let table = parsed.offset_table.as_ref().map(|rows| {
         rows.iter()
             .map(|&(speed, offset)| [speed, offset])
             .collect::<Vec<_>>()
     });
-    let overscan_auto = parsed.auto;
-    serde_json::json!({
+    let overscan_auto =
+        parsed.auto && options.grouping != laser_core::vector_plan::FillGrouping::Contour;
+    let mut echo = serde_json::json!({
         "spacing_mm": options.spacing,
         "grouping": options.grouping.as_str(),
+        "grouping_requested": parsed.options.grouping.as_str(),
         "angle_deg": options.angle_deg,
         "cross_hatch": options.cross_hatch,
         "bidirectional": options.bidirectional,
@@ -957,5 +961,17 @@ pub(super) fn fill_options_json(
         "scan_offset_origin": parsed.scan_offset_origin,
         "scan_offset_table": table,
         "from_material": parsed.from_material,
-    })
+    });
+    if !candidates.is_empty() {
+        echo["grouping_candidates"] = candidates
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "grouping": c.grouping.as_str(),
+                    "estimated_seconds": c.estimated_seconds,
+                })
+            })
+            .collect();
+    }
+    echo
 }
