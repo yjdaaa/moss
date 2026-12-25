@@ -269,23 +269,6 @@ fn layout(
     Ok((paths, x1 - x0, y1 - y0, layout.glyphs))
 }
 
-/// 把开头的 `G92 X0 Y0 Z0` 改成激光头在图案坐标中的位置，并在结束前关光回到起点。
-fn place_at_head(gcode: &str, start_x: f64, start_y: f64) -> Result<String, String> {
-    const ORIGIN: &str = "G92 X0 Y0 Z0";
-    // 避免把 0 写成 "-0.000"
-    let clean = |v: f64| if v.abs() < 5e-4 { 0.0 } else { v };
-    let (start_x, start_y) = (clean(start_x), clean(start_y));
-    if !gcode.contains(ORIGIN) {
-        return Err("生成的 G-code 缺少原点设定".into());
-    }
-    let placed = gcode.replacen(ORIGIN, &format!("G92 X{start_x:.3} Y{start_y:.3} Z0"), 1);
-    let tail = "M5\nM2\n";
-    let body = placed
-        .strip_suffix(tail)
-        .ok_or("生成的 G-code 结尾格式异常")?;
-    Ok(format!("{body}M5\nG0 X{start_x:.3} Y{start_y:.3}\nM2\n"))
-}
-
 /// 焊接：一组闭合轮廓按非零环绕取并集（对齐 LightBurn “Weld”），返回首尾点相同的闭合轮廓。
 pub fn weld_contours(paths: &Paths) -> Result<(Paths, WeldReport), String> {
     let welded = cut::offset_contours(paths, 0.0).map_err(|e| match e.0 {
@@ -855,7 +838,7 @@ fn execute_prepared_layout(
     } else {
         RgbaImage::new(1, 1)
     };
-    let gcode = place_at_head(&written, prepared.start_x, prepared.start_y)?;
+    let gcode = gcode::place_at_head(&written, prepared.start_x, prepared.start_y)?;
     let artifacts = TextTaskArtifacts {
         gcode,
         preview,
@@ -1340,7 +1323,7 @@ fn rasterize_layout(
     )?;
     // 位图坐标：x 右移一个过扫描，y 与版面（y 向上）相同
     let (start_x, start_y) = (layout.start.0 + overscan, layout.start.1);
-    let gcode = place_at_head(&written, start_x, start_y)?;
+    let gcode = gcode::place_at_head(&written, start_x, start_y)?;
     let preview = if render_preview {
         flat_grid_to_rgba_preview(&bitmap)
     } else {
