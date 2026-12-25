@@ -54,6 +54,7 @@ import { derivePillStatus } from "./app/connectionReducer.js";
 import { useSystemInfo } from "./app/useSystemInfo.js";
 import { useConnectionLifecycle } from "./app/useConnectionLifecycle.js";
 import { useGlobalEstop } from "./app/useGlobalEstop.js";
+import { useInFlightEstop } from "./app/inFlightTargets.js";
 import { useAlertNavigation } from "./app/useAlertNavigation.js";
 import { useWindowClose } from "./app/useWindowClose.js";
 import { useActiveJobs } from "./jobs/useActiveJobs.js";
@@ -99,6 +100,7 @@ function App() {
   }, [cancelStartupProbe]);
 
   const { press: handleGlobalEmergencyStop } = useGlobalEstop({ connectionStatusRef });
+  useInFlightEstop();
   const { open: showCloseModal, close: closeWindowModal, confirm: handleCloseConfirm } = useWindowClose();
 
   const [sideCollapsed, setSideCollapsed] = useState(() => readSideCollapsed());

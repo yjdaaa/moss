@@ -599,7 +599,10 @@ test("同一作业编号和两个明确目标时，各只向匹配的设备写�
 test("确认发送的响应丢失时，画板继续轮询原任务并保留急停目标", () => {
   const source = readPageSource("pages/DrawPage.jsx");
   assert.match(source, /else if \(res.status === 0\) \{[^}]*startDrawJobPolling\(workflowId, inFlight\);/);
-  assert.match(source, /if \(!inFlight.stop\) inFlightJobsRef.current.delete\(workflowId\)/);
+  assert.match(
+    source,
+    /if \(!inFlight\.stop\)\s*\{\s*inFlightJobsRef\.current\.delete\(workflowId\);\s*settleInFlight\(workflowId\);\s*\}/,
+  );
 });
 
 test("后端已连接 target_key 解析急停参数与无任务页已连接兜底目标", () => {

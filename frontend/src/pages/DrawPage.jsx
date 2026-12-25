@@ -30,7 +30,8 @@ import {
   parseConfirmSendError,
 } from "../confirmSend.js";
 import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
-import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
+import { drawEstopContexts, estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
+import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
@@ -780,6 +781,7 @@ export function DrawPage({
             if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
               stop();
               inFlightJobsRef.current.delete(targetWorkflowId);
+              settleInFlight(targetWorkflowId);
             }
             return;
           }
@@ -795,6 +797,7 @@ export function DrawPage({
             if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
               stop();
               inFlightJobsRef.current.delete(targetWorkflowId);
+              settleInFlight(targetWorkflowId);
             }
             return;
           }
@@ -805,6 +808,7 @@ export function DrawPage({
         if (terminal) {
           stop();
           inFlightJobsRef.current.delete(targetWorkflowId);
+          settleInFlight(targetWorkflowId);
         }
         // 换预览只切换展示，原作业仍跟踪到终态，供隐藏画板急停。
         if (workflowIdRef.current !== targetWorkflowId) return;
@@ -865,8 +869,10 @@ export function DrawPage({
       }
       setStatus("桌面审批已批准，正在同步加工进度...");
       const existing = inFlightJobsRef.current.get(targetId);
-      const inFlight = existing || { jobId: targetId, target: estopTargetArgs(formRef.current) };
+      const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target) || estopTargetArgs(formRef.current);
+      const inFlight = existing || { jobId: targetId, target: approvedTarget };
       inFlightJobsRef.current.set(targetId, inFlight);
+      trackInFlight(targetId, inFlight.target);
       startDrawJobPollingRef.current?.(targetId, inFlight);
     };
     window.addEventListener("moss:approval-executed", onApprovalExecuted);
@@ -881,6 +887,7 @@ export function DrawPage({
     if (!matched || inFlightJobsRef.current.has(workflowId)) return;
     const inFlight = { jobId: workflowId, target: estopTargetArgs(formRef.current) };
     inFlightJobsRef.current.set(workflowId, inFlight);
+    trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
   }, [workflowId, activeJobs]);
 
@@ -1161,6 +1168,7 @@ export function DrawPage({
     setStatus(offlineSd ? "提交脱机离线加工..." : "提交确认发送...");
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
     inFlightJobsRef.current.set(workflowId, inFlight);
+    trackInFlight(workflowId, inFlight.target);
     try {
       const res = await postJson(
         "/api/workflow",
@@ -1201,6 +1209,8 @@ export function DrawPage({
           }
         }
         if (res.ok && data.success) {
+          const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
+          if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
           const sendWarnings = extractConfirmSendWarnings(data);
           const baseMsg = data.result?.speech || (offlineSd ? "已启动 SD 脱机加工，正在同步进度..." : "已开始雕刻下发，正在同步进度...");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
@@ -1217,7 +1227,10 @@ export function DrawPage({
       setStatus(`发送请求异常（${error.message || error}），状态未知，正在查询原任务；必要时请点取消任务或顶栏急停。`);
       startDrawJobPolling(workflowId, inFlight);
     } finally {
-      if (!inFlight.stop) inFlightJobsRef.current.delete(workflowId);
+      if (!inFlight.stop) {
+        inFlightJobsRef.current.delete(workflowId);
+        settleInFlight(workflowId);
+      }
       setBusy(false);
     }
   }
@@ -1286,6 +1299,7 @@ export function DrawPage({
     setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
     const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
     inFlightJobsRef.current.set(workflowId, inFlight);
+    trackInFlight(workflowId, inFlight.target);
     try {
       const res = await postJson("/api/workflow", {
         action: "resume",
@@ -1315,6 +1329,8 @@ export function DrawPage({
       setJobStatusUnknown(false);
       setResult(data);
       if (res.ok && data.success) {
+        const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
+        if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
         const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
           ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
           : [];
@@ -1329,7 +1345,10 @@ export function DrawPage({
       setStatus(`断点续雕请求异常（${error.message || error}），状态未知，正在查询原任务；必要时请点取消任务或顶栏急停。`);
       startDrawJobPolling(workflowId, inFlight);
     } finally {
-      if (!inFlight.stop) inFlightJobsRef.current.delete(workflowId);
+      if (!inFlight.stop) {
+        inFlightJobsRef.current.delete(workflowId);
+        settleInFlight(workflowId);
+      }
       setBusy(false);
     }
     });
