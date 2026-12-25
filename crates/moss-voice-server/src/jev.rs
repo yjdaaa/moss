@@ -3572,15 +3572,26 @@ mod tests {
         assert_eq!(h_stop, JevHoldOutcome::default());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
 
-        // 3. 上游超时 -> passthrough，raw_trace 与 hold 观测字段均为 None
+        // 3. 上游超时 -> passthrough，raw_trace 与 hold 观测字段均为 None，并保留结构化 Timeout 失败原因
         let d_timeout = enabled
             .evaluate_turn("查下今天天气", &[], &tools, &[])
             .await;
-        assert!(!d_timeout.applied && !d_timeout.local_bypass && d_timeout.raw_trace.is_none());
+        assert!(
+            !d_timeout.applied
+                && !d_timeout.local_bypass
+                && d_timeout.raw_trace.is_none()
+                && d_timeout.failure == Some(DecisionError::Timeout)
+        );
         let h_timeout = enabled
             .check_unfinished_hold("帮我把功率调到", &[], &tools)
             .await;
-        assert_eq!(h_timeout, JevHoldOutcome::default());
+        assert_eq!(
+            h_timeout,
+            JevHoldOutcome {
+                failure: Some(DecisionError::Timeout),
+                ..JevHoldOutcome::default()
+            }
+        );
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
 
         // 4. 上游响应缺少 answers -> passthrough，raw_trace 为 None
