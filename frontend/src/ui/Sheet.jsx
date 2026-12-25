@@ -75,7 +75,8 @@ export function Sheet({
   useModalFocusTrap({
     backdropRef,
     dialogRef,
-    initialFocusRef,
+    // 未显式指定初始焦点控件时，聚焦面板容器（tabIndex=-1，无蓝圈），按 Tab 后进入内部控件并显示焦点圈
+    initialFocusRef: initialFocusRef || dialogRef,
     enabled: Boolean(open),
     preserveInputFocus,
   });

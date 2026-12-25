@@ -189,6 +189,6 @@ test("S3 接线核对：DrawPage 与 HomePage（经 useEngraveSend）在提交/�
   assert.ok((drawSrc.match(/trackInFlight\(/g) || []).length >= 4, "DrawPage 提交、续雕、审批接管与活动作业接管均须登记");
   assert.ok((drawSrc.match(/settleInFlight\(/g) || []).length >= 4, "DrawPage 终态、审批过期与同步被拒须结清");
   assert.match(homeSrc, /useEngraveSend\(/, "HomePage 须经 useEngraveSend 提交与续雕");
-  assert.ok((engraveSendSrc.match(/trackInFlightFn\(/g) || []).length >= 2, "useEngraveSend 开刻与续雕提交须登记");
-  assert.ok((engraveSendSrc.match(/settleInFlightFn\(/g) || []).length >= 3, "useEngraveSend 拒绝、转审批与轮询终态须结清");
+  assert.ok((engraveSendSrc.match(/trackInFlightRef\.current\(/g) || []).length >= 2, "useEngraveSend 开刻与续雕提交须登记");
+  assert.ok((engraveSendSrc.match(/settleInFlightRef\.current\(/g) || []).length >= 3, "useEngraveSend 拒绝、转审批与轮询终态须结清");
 });

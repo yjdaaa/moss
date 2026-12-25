@@ -75,6 +75,8 @@ export function useEngraveDraft({
   addLog = null,
   initialTool = "text",
   persist = true,
+  defaultImageOrigin = "lower_left",
+  explicitImageOrigin = false,
   calibrationOverride = null,
   assetsOverride = null,
 } = {}) {
@@ -262,6 +264,7 @@ export function useEngraveDraft({
   const [imageWidthMm, setImageWidthMm] = useState("");
   const [imageHeightMm, setImageHeightMm] = useState("");
   const [imageMode, setImageMode] = useState("auto");
+  const [imageOrigin, setImageOrigin] = useState(() => (defaultImageOrigin === "center" ? "center" : "lower_left"));
   const [imageExtras, setImageExtras] = useState(DEFAULT_IMAGE_EXTRAS);
   const [midtoneTouched, setMidtoneTouched] = useState(false);
 
@@ -321,6 +324,7 @@ export function useEngraveDraft({
       imageHeightMm,
       imageEngravingMode,
       imageMode,
+      imageOrigin: explicitImageOrigin ? imageOrigin : "",
       imageExtras,
       midtoneTouched,
       machineMidtoneGamma: recommendedMidtoneGamma,
@@ -356,6 +360,8 @@ export function useEngraveDraft({
       imageHeightMm,
       imageEngravingMode,
       imageMode,
+      explicitImageOrigin,
+      imageOrigin,
       imageExtras,
       midtoneTouched,
       recommendedMidtoneGamma,
@@ -432,6 +438,9 @@ export function useEngraveDraft({
       if (recall.imageHeightMm != null) setImageHeightMm(recall.imageHeightMm);
       if (recall.imageEngravingMode) setImageEngravingMode(recall.imageEngravingMode);
       if (recall.imageMode) setImageMode(recall.imageMode);
+      if (explicitImageOrigin && (workflow?.input?.origin === "center" || workflow?.input?.origin === "lower_left")) {
+        setImageOrigin(workflow.input.origin);
+      }
       if (recall.imageExtras) {
         const explicitRequestMidtone =
           workflow?.artifacts?.midtone_gamma_source === "request"
@@ -499,6 +508,7 @@ export function useEngraveDraft({
       activeTool,
       engraveRoute,
       engraveRouteReadOnly,
+      explicitImageOrigin,
       fillSettings,
       imageEngravingMode,
       materials,
@@ -574,6 +584,9 @@ export function useEngraveDraft({
     setImageEngravingMode,
     imageMode,
     setImageMode,
+    imageOrigin,
+    setImageOrigin,
+    explicitImageOrigin,
     imageExtras,
     setImageExtras,
     setImageExtra,

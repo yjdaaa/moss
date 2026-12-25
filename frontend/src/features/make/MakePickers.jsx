@@ -291,7 +291,7 @@ export function BorderPicker({
   );
 }
 
-/** 起点挑选小窗（仅文字，或开关位放开后的照片/文件）。 */
+/** 起点挑选小窗（文字与照片共用；统一使用“正中间” / “左下角”）。 */
 export function OriginPicker({
   open,
   onClose,
@@ -301,7 +301,7 @@ export function OriginPicker({
   readOnly = false,
 }) {
   const options = [
-    { value: "center", label: "木牌中心", subtitle: "激光头对准木牌正中间" },
+    { value: "center", label: "正中间", subtitle: "激光头对准图案正中间" },
     { value: "lower_left", label: "左下角", subtitle: "激光头对准图案左下角" },
   ];
   return (

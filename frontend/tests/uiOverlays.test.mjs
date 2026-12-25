@@ -114,10 +114,21 @@ test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时�
   assert.match(busyHtml, /m-sheet-md m-raised/);
   assert.match(busyHtml, /aria-label="关闭"[^>]*disabled=""|disabled=""[^>]*aria-label="关闭"/);
 
-  // 源码守卫：abandonOnEstop 订阅 estopBus
+  // 源码守卫：abandonOnEstop 订阅 estopBus；默认聚焦面板容器（无初始按钮蓝圈）且从容器按 Tab/Shift+Tab 进内部控件
   const sheetSrc = readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
   assert.match(sheetSrc, /onEstopPressed\(/);
   assert.match(sheetSrc, /if \(!open \|\| !abandonOnEstop\) return undefined;/);
+  assert.match(sheetSrc, /initialFocusRef:\s*initialFocusRef \|\| dialogRef/);
+
+  const { resolveModalTabWrap } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
+  const btnFirst = { id: "first" };
+  const btnLast = { id: "last" };
+  const fakeSheetDialog = {
+    contains: (el) => el === fakeSheetDialog || el === btnFirst || el === btnLast,
+    querySelectorAll: () => [btnFirst, btnLast],
+  };
+  assert.equal(resolveModalTabWrap({ dialogEl: fakeSheetDialog, activeElement: fakeSheetDialog, shiftKey: false }), btnFirst);
+  assert.equal(resolveModalTabWrap({ dialogEl: fakeSheetDialog, activeElement: fakeSheetDialog, shiftKey: true }), btnLast);
 });
 
 test("Picker 定位纯函数：贴近触发行、近底自动上翻、不越过急停安全线", async () => {

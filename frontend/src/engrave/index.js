@@ -12,10 +12,12 @@ export {
 } from "./useEngraveFeedback.js";
 export { ENGRAVED_STATUS_FILTER, filterEngravedWorks, useRecentWorks } from "./useRecentWorks.js";
 export { useGcodeExport } from "./useGcodeExport.js";
+export { useEngraveSession } from "./useEngraveSession.js";
 export {
   buildMakeConfirmDialogOptions,
   buildMakeFramingDialogOptions,
   buildMakeResumeDialogOptions,
   formatEstimatedDuration,
+  photoCenterOverscanNote,
 } from "./makeConfirmPrompt.js";
 export { MAX_UPLOAD_BYTES, classifyMakeFile, handleMakeDxfFile, routeMakeFile } from "./makeFileRouter.js";

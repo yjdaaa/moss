@@ -42,6 +42,17 @@ html.is-phone .m-scrim {
   animation: mPopIn var(--m-dur-slow) var(--m-ease);
 }
 
+.m-ui .m-sheet[tabindex="-1"]:focus,
+.m-ui .m-sheet[tabindex="-1"]:focus-visible {
+  outline: none;
+  border-radius: var(--m-r-sheet);
+}
+
+html.is-phone .m-ui .m-sheet[tabindex="-1"]:focus,
+html.is-phone .m-ui .m-sheet[tabindex="-1"]:focus-visible {
+  border-radius: var(--m-r-sheet) var(--m-r-sheet) 0 0;
+}
+
 .m-sheet-lg {
   width: min(var(--m-w-sheet), 100%);
   height: min(706px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px));

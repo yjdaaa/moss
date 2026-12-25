@@ -1,16 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FileCode, Image as ImageIcon, Move } from "lucide-react";
 import { showAlert } from "../../appDialog.js";
 import { formatEstimatedDuration } from "../../engrave/makeConfirmPrompt.js";
 import { routeMakeFile } from "../../engrave/makeFileRouter.js";
-import { useEngraveDraft } from "../../engrave/useEngraveDraft.js";
-import { useEngraveFraming } from "../../engrave/useEngraveFraming.js";
-import { useEngravePreview } from "../../engrave/useEngravePreview.js";
-import { useEngraveSend } from "../../engrave/useEngraveSend.js";
-import { useGcodeExport } from "../../engrave/useGcodeExport.js";
-import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import {
-  canResumeJob,
   formatResumeActionLabel,
   getDryRunResumeBlockedMessage,
 } from "../../estopResumeState.js";
@@ -19,7 +12,6 @@ import { materialLook } from "../../materials/materialLook.js";
 import { usePhoneLayout } from "../../phoneLayout.js";
 import { applyFillPreset, detectFillPreset, detectImagePreset } from "../../qualityPresets.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
 import {
   WORKBENCH_TEXT_MAX_CHARS,
   WORKBENCH_TEXT_MAX_LINES,
@@ -32,7 +24,7 @@ import { Button, Group, Row, Segmented, Sheet, Stepper, Swatch, Switch, Tile } f
 import { MakeMoreSheet } from "./MakeMoreSheet.jsx";
 import { BorderPicker, MaterialPicker, OriginPicker, PowerSpeedPicker } from "./MakePickers.jsx";
 import { MakePreviewStage } from "./MakePreviewStage.jsx";
-import { ALLOW_NON_TEXT_CENTER_ORIGIN, resolveMakeOriginPolicy } from "./makeOriginPolicy.js";
+import { resolveMakeOriginPolicy } from "./makeOriginPolicy.js";
 import "./MakeSheet.css";
 
 const TOOL_TITLES = {
@@ -62,7 +54,7 @@ function MakeSheetContent({
   tool = "text",
   onClose,
   engrave,
-  connectionForm,
+  connectionForm: explicitConnectionForm = null,
   connectionStatus = null,
   dryRunStatus = null,
   onNavigate = null,
@@ -71,12 +63,12 @@ function MakeSheetContent({
   onOpenTwin = null,
   onOpenAddMaterial = null,
   onLog = null,
-  allowNonTextCenterOrigin = ALLOW_NON_TEXT_CENTER_ORIGIN,
 }) {
   const isPhone = usePhoneLayout();
   const normalizedTool = tool === "image" ? "image" : tool === "file" ? "file" : "text";
   const mappedDraftTool = normalizedTool === "file" ? "gcode" : normalizedTool;
 
+  const connectionForm = explicitConnectionForm || engrave.connectionForm || null;
   const { draft, preview, framing, send, gcodeExport } = engrave;
   const {
     activeTool,
@@ -109,6 +101,8 @@ function MakeSheetContent({
     imageEngravingMode,
     setImageEngravingMode,
     imageMode,
+    imageOrigin,
+    setImageOrigin,
     imageExtras,
     setImageExtra,
     applyImageQualityPreset,
@@ -177,7 +171,16 @@ function MakeSheetContent({
   } = preview;
 
   const { runFraming, framingBusy } = framing;
-  const { overlayStatus, sendProgress, startSend, resumeSend } = send;
+  const {
+    activeWorkflowId,
+    isPreparing,
+    isJobActive,
+    overlayStatus,
+    sendProgress,
+    canResumeCurrentDraft,
+    startSend,
+    resumeSend,
+  } = send;
   const { exportGcode, exporting } = gcodeExport;
 
   // 打开弹层或切换卡片入口时对齐当前工具，绝不清空未做完的草稿内容
@@ -233,20 +236,17 @@ function MakeSheetContent({
   const originRowRef = useRef(null);
 
   const connected = Boolean(connectionStatus?.connected);
-  const isSendBusy =
-    overlayStatus === "running" || overlayStatus === "sending" || overlayStatus === "preparing";
-  const externalBusy = isExternalMachineBusy(connectionStatus, isSendBusy || framingBusy);
+  const externalBusy = isExternalMachineBusy(connectionStatus, isJobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const sdAvailable = connectionForm?.connection_mode !== "serial" && Boolean(connectionStatus?.isFluidnc);
+  const isDraftMatchingActiveJob = Boolean(workflow?.workflow_id && activeWorkflowId === workflow.workflow_id);
 
   const originPolicy = resolveMakeOriginPolicy({
     tool: normalizedTool,
     textOrigin,
+    imageOrigin,
     textOriginReadOnly,
-    workflowOrigin: workflow?.artifacts?.origin,
-    workflowOriginNote: dimensions?.originNote || workflow?.artifacts?.origin_note || "",
     hasRegistration: Boolean(workflow?.registration),
-    allowNonTextCenterOrigin,
   });
 
   const handleFileChange = async (file, mode) => {
@@ -319,18 +319,17 @@ function MakeSheetContent({
   const textStats = workbenchTextStats(textContent);
   const sizeText = formatDimensions(dimensions, workflow);
   const timeText = formatEstimatedDuration(timeEstimate || workflow?.artifacts?.time_estimate);
-  const canResume =
-    canActOnPreview
-    && !externalBusy
-    && canResumeJob(sendProgress, overlayStatus, dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined);
-  const dryRunResumeBlocked = getDryRunResumeBlockedMessage(
-    sendProgress,
-    overlayStatus,
-    dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined,
-  );
+  const canResume = canActOnPreview && !externalBusy && !isJobActive && canResumeCurrentDraft;
+  const dryRunResumeBlocked = isDraftMatchingActiveJob
+    ? getDryRunResumeBlockedMessage(
+        sendProgress,
+        overlayStatus,
+        dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined,
+      )
+    : "";
   const hasFrameData = Boolean(workflow?.artifacts?.frame_mm);
   const canClickFraming = Boolean(
-    connected && hasDraftContent && hasFrameData && canActOnPreview && !framingBusy && !isSendBusy && !externalBusy,
+    connected && hasDraftContent && hasFrameData && canActOnPreview && !framingBusy && !isJobActive && !externalBusy,
   );
 
   // 底栏提示文字
@@ -338,13 +337,15 @@ function MakeSheetContent({
     ? ""
     : !connected
       ? "可以先看效果，连上雕刻机就能刻"
-      : externalBusy
-        ? externalReason
-        : previewStatus === "error"
-          ? previewError || "预览更新失败，请调整设置或重试"
-          : isUpdatingPreview
-            ? "正在更新预览…"
-            : dryRunResumeBlocked || originPolicy.footerHint;
+      : isJobActive
+        ? "机器正在雕刻上一件，可以先准备这一件，等刻完再开刻"
+        : externalBusy
+          ? externalReason
+          : previewStatus === "error"
+            ? previewError || "预览更新失败，请调整设置或重试"
+            : isUpdatingPreview
+              ? "正在更新预览…"
+              : dryRunResumeBlocked || originPolicy.footerHint;
 
   // 主按钮文案与动作
   const renderPrimaryButton = () => {
@@ -380,6 +381,18 @@ function MakeSheetContent({
         </Button>
       );
     }
+    if (isJobActive) {
+      return (
+        <Button
+          variant="pri"
+          disabled
+          busy={isPreparing}
+          data-testid="make-primary-btn"
+        >
+          {isPreparing ? "正在提交…" : "正在雕刻…"}
+        </Button>
+      );
+    }
     if (externalBusy) {
       return (
         <Button variant="pri" disabled data-testid="make-primary-btn">
@@ -391,8 +404,8 @@ function MakeSheetContent({
       return (
         <Button
           variant="pri"
-          disabled={!canActOnPreview || framingBusy || isSendBusy}
-          busy={isSendBusy}
+          disabled={!canActOnPreview || framingBusy || isPreparing}
+          busy={isPreparing}
           data-testid="make-primary-btn"
           onClick={() => void resumeSend()}
         >
@@ -403,12 +416,12 @@ function MakeSheetContent({
     return (
       <Button
         variant="pri"
-        disabled={!canActOnPreview || framingBusy || isSendBusy || previewStale}
-        busy={isSendBusy}
+        disabled={!canActOnPreview || framingBusy || isPreparing || previewStale}
+        busy={isPreparing}
         data-testid="make-primary-btn"
         onClick={() => void startSend()}
       >
-        {isSendBusy ? "正在雕刻…" : isUpdatingPreview ? "预览更新中…" : "开始雕刻"}
+        {isUpdatingPreview ? "预览更新中…" : "开始雕刻"}
       </Button>
     );
   };
@@ -465,8 +478,8 @@ function MakeSheetContent({
         size="lg"
         closeLabel="收起"
         headerRight={null}
-        canClose={!isSendBusy}
-        initialFocusRef={!isPhone && normalizedTool === "text" ? textInputRef : null}
+        // 只有请求正在发出（preparing）时禁止关闭；running 和结果未知都允许收起，收起后跟踪照旧
+        canClose={!isPreparing}
         bodyClassName="m-make-sheet-body"
         footer={footer}
         style={sheetStyle}
@@ -849,8 +862,11 @@ function MakeSheetContent({
         onClose={() => setActivePicker(null)}
         anchorRef={originRowRef}
         origin={originPolicy.origin}
-        readOnly={textOriginReadOnly}
-        onSelectOrigin={(val) => void setTextOrigin(val)}
+        readOnly={normalizedTool === "text" && textOriginReadOnly}
+        onSelectOrigin={(val) => {
+          if (normalizedTool === "image") setImageOrigin(val);
+          else void setTextOrigin(val);
+        }}
       />
 
       {/* 更多设置二级面板 */}
@@ -869,200 +885,18 @@ function MakeSheetContent({
         onSaveFillToMaterial={handleSaveFillToMaterial}
         onAdoptRegistered={adoptDerivedWorkflow}
         onLog={onLog}
-        disableRegistration={busy || framingBusy || externalBusy || previewStale || isSendBusy}
+        disableRegistration={busy || framingBusy || externalBusy || previewStale || isJobActive}
       />
     </>
   );
 }
 
-/** 独立挂载模式：外部未传外壳层 `engrave` 时，在内部装配完整雕刻 hooks（支持外部传入 `draft`）。 */
-function StandaloneMakeSheet({
-  open,
-  tool,
-  draft: externalDraft,
-  onClose,
-  connectionStatus = null,
-  activeJobs = [],
-  dryRunStatus = null,
-  onNavigate = null,
-  onOpenConnect = null,
-  onOpenJog = null,
-  onOpenTwin = null,
-  onOpenAddMaterial = null,
-  onSendStarted = null,
-  onLog = null,
-  debounceMs = 500,
-  persistDraft = true,
-  allowNonTextCenterOrigin = ALLOW_NON_TEXT_CENTER_ORIGIN,
-}) {
-  const { connectionMode, serialPort, baudrate, networkHost, setNetworkHost, telnetPort } = useDeviceConnection({
-    numeric: true,
-  });
-  const deviceConnection = useMemo(
-    () => ({ connectionMode, serialPort, baudrate, networkHost, telnetPort }),
-    [connectionMode, serialPort, baudrate, networkHost, telnetPort],
-  );
-  const connectionForm = useMemo(
-    () => ({
-      connection_mode: connectionMode,
-      port: serialPort,
-      baudrate: String(baudrate),
-      network_host: networkHost,
-      network_telnet_port: String(telnetPort),
-    }),
-    [connectionMode, serialPort, baudrate, networkHost, telnetPort],
-  );
-  const connectionFormRef = useRef(connectionForm);
-  const deviceConnectionRef = useRef(deviceConnection);
-  const connectionStatusRef = useRef(connectionStatus);
-  connectionFormRef.current = connectionForm;
-  deviceConnectionRef.current = deviceConnection;
-  connectionStatusRef.current = connectionStatus;
-
-  const isExternalDraftController = Boolean(externalDraft && typeof externalDraft.setActiveTool === "function");
-  const internalDraft = useEngraveDraft({
-    connectionTarget: connectionForm,
-    connectionStatus,
-    networkHost,
-    setNetworkHost,
-    addLog: onLog,
-    initialTool: tool === "file" ? "gcode" : tool,
-    persist: persistDraft && !isExternalDraftController,
-  });
-  const draft = isExternalDraftController ? externalDraft : internalDraft;
-
-  // 若外部传入普通草稿/回填快照（非 hook 实例），打开时按回填路径写入表单并触发自动预览
-  const appliedSnapshotRef = useRef(null);
-  useEffect(() => {
-    if (isExternalDraftController || !externalDraft || typeof externalDraft !== "object") return;
-    if (appliedSnapshotRef.current === externalDraft) return;
-    appliedSnapshotRef.current = externalDraft;
-    internalDraft.recallFromWorkflow(externalDraft, externalDraft.workflow || externalDraft);
-  }, [externalDraft, isExternalDraftController, internalDraft]);
-
-  const resetRunStateRef = useRef(null);
-  const handleResetRunState = useCallback(() => resetRunStateRef.current?.(), []);
-
-  const preview = useEngravePreview({
-    draft,
-    deviceConnection,
-    onResetRunState: handleResetRunState,
-    onLog,
-    autoPreview: { enabled: open, debounceMs, useDraft: true },
-  });
-
-  const liveOverride = useLiveOverride({
-    activeJobs,
-    currentWorkflow: preview.workflow,
-    connectionTarget: connectionForm,
-    onLog,
-  });
-
-  const framing = useEngraveFraming({
-    workflowRef: preview.workflowRef,
-    previewStaleRef: preview.previewStaleRef,
-    previewBusyRef: preview.busyRef,
-    currentWorkflowId: preview.workflow?.workflow_id || "",
-    currentSignature: draft.currentSignature,
-    previewStale: preview.previewStale || preview.isUpdatingPreview,
-    dimensions: draft.assets.dimensions,
-    connectionFormRef,
-    connectionStatusRef,
-    framingShape: draft.calibration.framingShape,
-    busy: preview.isUpdatingPreview,
-    confirmStyle: "sheet",
-    onLog,
-  });
-
-  const send = useEngraveSend({
-    workflowRef: preview.workflowRef,
-    setWorkflow: preview.setWorkflow,
-    previewStaleRef: preview.previewStaleRef,
-    previewBusyRef: preview.busyRef,
-    currentWorkflowId: preview.workflow?.workflow_id || "",
-    currentSignature: draft.currentSignature,
-    previewStale: preview.previewStale || preview.isUpdatingPreview,
-    dimensions: draft.assets.dimensions,
-    timeEstimate: draft.assets.timeEstimate,
-    material: draft.selectedMaterial,
-    thickness: draft.selectedThickness,
-    surfaceOnlyMaterial: draft.assets.surfaceOnlyMaterial,
-    gcodeLineCount: draft.assets.gcodeLineCount,
-    connectionFormRef,
-    deviceConnectionRef,
-    connectionStatusRef,
-    controllerOverride: liveOverride.controllerOverride,
-    onControllerOverrideChange: liveOverride.setControllerOverride,
-    dryRunStatus,
-    offlineSd: draft.offlineSd,
-    confirmStyle: "sheet",
-    onSendAccepted: (res) => {
-      preview.clearDraftId();
-      onSendStarted?.(res);
-    },
-    onLog,
-  });
-  resetRunStateRef.current = send.resetRunState;
-
-  const gcodeExport = useGcodeExport({
-    workflow: preview.workflow,
-    gcodeText: draft.assets.gcodeText,
-    ensureGcodeText: draft.assets.ensureGcodeText,
-    onLog,
-  });
-
-  const engrave = useMemo(
-    () => ({ draft, preview, framing, send, gcodeExport, liveOverride }),
-    [draft, preview, framing, send, gcodeExport, liveOverride],
-  );
-
-  return (
-    <MakeSheetContent
-      open={open}
-      tool={tool}
-      onClose={onClose}
-      engrave={engrave}
-      connectionForm={connectionForm}
-      connectionStatus={connectionStatus}
-      dryRunStatus={dryRunStatus}
-      onNavigate={onNavigate}
-      onOpenConnect={onOpenConnect}
-      onOpenJog={onOpenJog}
-      onOpenTwin={onOpenTwin}
-      onOpenAddMaterial={onOpenAddMaterial}
-      onLog={onLog}
-      allowNonTextCenterOrigin={allowNonTextCenterOrigin}
-    />
-  );
-}
-
 /**
  * 新版创作弹层（写几个字 / 刻张照片 / 打开文件）：
- * 约定接口 `{ open, tool: "text" | "image" | "file", draft, onClose }`。
- * 推荐外壳层挂载 `engrave`（`useEngraveDraft` + `useEngravePreview` + `useEngraveSend`），
- * 弹层收起卸载后，草稿、发送跟踪与急停目标都完整保留在外壳层。
+ * 只接收外壳层经 `useEngraveSession` 装配好的 `engrave`；
+ * 弹层收起卸载后，草稿、在途发送跟踪与急停目标都完整保留在外壳层。
  */
-export function MakeSheet({
-  open = false,
-  tool = "text",
-  draft = null,
-  onClose = null,
-  engrave = null,
-  connectionForm = null,
-  ...rest
-}) {
-  if (!open) return null;
-  if (engrave) {
-    return (
-      <MakeSheetContent
-        open={open}
-        tool={tool}
-        onClose={onClose}
-        engrave={engrave}
-        connectionForm={connectionForm}
-        {...rest}
-      />
-    );
-  }
-  return <StandaloneMakeSheet open={open} tool={tool} draft={draft} onClose={onClose} {...rest} />;
+export function MakeSheet({ open = false, tool = "text", engrave = null, onClose = null, ...rest }) {
+  if (!open || !engrave) return null;
+  return <MakeSheetContent open={open} tool={tool} engrave={engrave} onClose={onClose} {...rest} />;
 }

@@ -121,6 +121,8 @@ export function useEngravePreview({
       imageHeightMm,
       imageEngravingMode,
       imageMode,
+      imageOrigin,
+      explicitImageOrigin,
       imageExtras,
       midtoneTouched,
       uploadedGcodePath,
@@ -241,6 +243,8 @@ export function useEngravePreview({
           laser_mode: "engrave",
           engraving_mode: imageEngravingMode === "outline" ? "outline" : "raster",
           ...(imageEngravingMode === "outline" ? {} : { defer_gcode: true }),
+          // 新版创作弹层显式传 origin（后端缺省按左下角）；旧工作台不传以维持原行为
+          ...(explicitImageOrigin ? { origin: imageOrigin === "center" ? "center" : "lower_left" } : {}),
           work_area_width_mm: maxWidthMm,
           work_area_height_mm: maxHeightMm,
           ...workbenchConnectionFields(liveConn),

@@ -255,6 +255,9 @@ export function installMakeDemoFetch(configRef) {
       seq += 1;
       const isImage = body.source_type === "image";
       const isGcode = body.source_type === "gcode";
+      if (isGcode && body.origin === "center") {
+        return jsonResponse("上传的 G-code 刀路起点由文件本身决定，不支持改为中心起刻", 400);
+      }
       const wfId = `wf-demo-${seq}`;
       const imgKey = `${wfId}.svg`;
       const svg = isGcode
@@ -289,14 +292,26 @@ export function installMakeDemoFetch(configRef) {
         widthMm = Math.round(maxLen * fontSize * 0.85);
         heightMm = Math.round(lines.length * fontSize * 1.15);
       }
-      const origin = isImage || isGcode ? "lower_left" : body.origin === "lower_left" ? "lower_left" : "center";
-      const originNote = isGcode
-        ? "开刻前，把激光头移到文件左下角（以 G 码内起点为准）"
+      const isOutlineImg = isImage && body.engraving_mode === "outline";
+      const overscanMm = isImage && !isOutlineImg ? 2.5 : 0;
+      const origin = isGcode
+        ? null
         : isImage
-          ? "开刻前，把激光头移到图片左下角"
+          ? body.origin === "center"
+            ? "center"
+            : "lower_left"
+          : body.origin === "lower_left"
+            ? "lower_left"
+            : "center";
+      const originNote = isGcode
+        ? ""
+        : isImage
+          ? origin === "center"
+            ? "开刻前把激光头移到图片中心"
+            : "开刻前把激光头移到图片左下角"
           : origin === "lower_left"
-            ? "开刻前，把激光头移到图案左下角"
-            : "开刻前，把激光头移到木牌中心";
+            ? "开刻前把激光头移到左下角"
+            : "开刻前把激光头移到木牌中心";
 
       return jsonResponse({
         workflow_id: wfId,
@@ -315,13 +330,24 @@ export function installMakeDemoFetch(configRef) {
           width_mm: widthMm,
           height_mm: heightMm,
           ...(body.width_mm && body.border ? { board_width_mm: Number(body.width_mm), board_height_mm: Number(body.height_mm) || Number(body.width_mm) } : {}),
-          origin,
-          origin_note: originNote,
+          ...(isImage ? { engraving_mode: isOutlineImg ? "outline" : "raster" } : {}),
+          ...(isImage && !isOutlineImg
+            ? {
+                scan_options: {
+                  overscan_mm: overscanMm,
+                  overscan_auto: true,
+                  bidirectional: true,
+                  scan_offset_mm: 0,
+                  from_material: false,
+                },
+              }
+            : {}),
+          ...(origin ? { origin, origin_note: originNote } : {}),
           frame_mm: isGcode
             ? null
             : origin === "center"
               ? { min_x: -widthMm / 2, max_x: widthMm / 2, min_y: -heightMm / 2, max_y: heightMm / 2 }
-              : { min_x: 0, max_x: widthMm, min_y: 0, max_y: heightMm },
+              : { min_x: 0, max_x: widthMm + 2 * overscanMm, min_y: 0, max_y: heightMm },
           frame_hull_mm: isGcode
             ? null
             : [

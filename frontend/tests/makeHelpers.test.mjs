@@ -3,9 +3,7 @@ import test from "node:test";
 import { ssrLoadModule } from "./_viteSsr.mjs";
 
 const { classifyMakeFile, handleMakeDxfFile, routeMakeFile } = await ssrLoadModule("/src/engrave/makeFileRouter.js");
-const { ALLOW_NON_TEXT_CENTER_ORIGIN, resolveMakeOriginPolicy } = await ssrLoadModule(
-  "/src/features/make/makeOriginPolicy.js",
-);
+const { resolveMakeOriginPolicy } = await ssrLoadModule("/src/features/make/makeOriginPolicy.js");
 const { computeSlabLayout } = await ssrLoadModule("/src/features/make/MakePreviewStage.jsx");
 
 const SIMPLE_DXF = [
@@ -125,33 +123,63 @@ test("makeFileRouter：.svg / .dxf 仅本地清洗移交画板、绝不上传；
   assert.equal(uploadCalls, 1);
 });
 
-test("makeOriginPolicy：文字可选正中间/左下角；照片与文件默认锁定左下角并预留开关位", () => {
-  assert.equal(ALLOW_NON_TEXT_CENTER_ORIGIN, false, "后端未放开前默认必须锁定照片/文件左下角");
+test("【安全】回归 2 & 4 & 5：文件起点不可选且按 X0 Y0、无范围不画红十字；照片默认正中间；统一用“正中间”", () => {
+  const filePolicy = resolveMakeOriginPolicy({ tool: "file", textOrigin: "center" });
+  assert.equal(filePolicy.canChoose, false, "打开文件一律不可选起点");
+  assert.equal(filePolicy.origin, "file_defined");
+  assert.match(filePolicy.subtitle, /X0 Y0/);
+  assert.match(filePolicy.footerHint, /X0 Y0/);
+  assert.doesNotMatch(`${filePolicy.valueLabel}${filePolicy.subtitle}${filePolicy.footerHint}`, /左下角|开发中/);
 
-  const textCenter = resolveMakeOriginPolicy({ tool: "text", textOrigin: "center" });
-  assert.equal(textCenter.canChoose, true);
-  assert.equal(textCenter.origin, "center");
-  assert.equal(textCenter.valueLabel, "木牌中心");
-
-  const photoLocked = resolveMakeOriginPolicy({ tool: "image", textOrigin: "center" });
-  assert.equal(photoLocked.canChoose, false);
-  assert.equal(photoLocked.origin, "lower_left");
-  assert.match(photoLocked.subtitle, /左下角/);
-  assert.match(photoLocked.footerHint, /左下角/);
-
-  const fileLocked = resolveMakeOriginPolicy({ tool: "file", textOrigin: "center" });
-  assert.equal(fileLocked.canChoose, false);
-  assert.equal(fileLocked.origin, "lower_left");
-  assert.match(fileLocked.subtitle, /左下角/);
-
-  // 开关位放开后可选择中心起点
-  const photoUnlocked = resolveMakeOriginPolicy({
-    tool: "image",
+  // 即使外部误传额外参数，文件也绝不能放开选择
+  const filePolicyForced = resolveMakeOriginPolicy({
+    tool: "file",
     textOrigin: "center",
     allowNonTextCenterOrigin: true,
   });
-  assert.equal(photoUnlocked.canChoose, true);
-  assert.equal(photoUnlocked.origin, "center");
+  assert.equal(filePolicyForced.canChoose, false);
+
+  // 文件无 frame_mm 时算不出 X0 Y0 位置 -> 不画红十字
+  const gcodeNoFrame = computeSlabLayout({
+    workflow: { source_type: "gcode", artifacts: { width_mm: 54, height_mm: 36 } },
+    origin: "file_defined",
+  });
+  assert.equal(gcodeNoFrame.showOriginCrosshair, false, "算不出 X0 Y0 时不得画红十字");
+
+  // 文件有真实 frame_mm 时按真实 X0 Y0 位置画红十字
+  const gcodeWithFrame = computeSlabLayout({
+    workflow: {
+      source_type: "gcode",
+      artifacts: {
+        width_mm: 40,
+        height_mm: 20,
+        board_width_mm: 80,
+        board_height_mm: 40,
+        frame_mm: { min_x: -10, max_x: 30, min_y: 0, max_y: 20 },
+      },
+    },
+    origin: "file_defined",
+  });
+  assert.equal(gcodeWithFrame.showOriginCrosshair, true);
+  assert.equal(gcodeWithFrame.originXPct, 37.5);
+  assert.equal(gcodeWithFrame.originYPct, 75);
+
+  // 文字与照片统一用“正中间”（不用“木牌中心”），且照片放开选择默认正中间
+  const textCenter = resolveMakeOriginPolicy({
+    tool: "text",
+    textOrigin: "center",
+    workflowOriginNote: "开刻前把激光头移到木牌中心",
+  });
+  assert.equal(textCenter.canChoose, true);
+  assert.equal(textCenter.valueLabel, "正中间");
+  assert.doesNotMatch(textCenter.footerHint, /木牌中心/);
+  assert.match(textCenter.footerHint, /正中间/);
+
+  const photoDefault = resolveMakeOriginPolicy({ tool: "image", imageOrigin: "center" });
+  assert.equal(photoDefault.canChoose, true, "照片应放开选择正中间 / 左下角");
+  assert.equal(photoDefault.origin, "center");
+  assert.equal(photoDefault.valueLabel, "正中间");
+  assert.match(photoDefault.footerHint, /正中间/);
 });
 
 test("computeSlabLayout：按真实数据计算木板比例与起点红十字位置", () => {

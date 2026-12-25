@@ -7,7 +7,9 @@ import { Button, Empty, Pill, Spinner } from "../../ui/index.js";
 
 /**
  * 按真实预览尺寸（mm）与起点计算木板与刻痕的相对位置和红十字坐标（百分比）。
- * 保持刻痕真实宽高比不变形；有木牌外框尺寸时严格按木牌与图案的真实比例排布。
+ * - 保持刻痕真实宽高比不变形；有木牌外框尺寸时严格按木牌与图案的真实比例排布；
+ * - 文件模式（`origin === "file_defined"` 或上传 G-code）仅当后端给了有效 `frame_mm` 且能算出
+ *   真实 X0 Y0 落点时画红十字，算不出就不画，绝不误画在左下角。
  */
 export function computeSlabLayout({ workflow = null, dimensions = null, origin = "center" } = {}) {
   const artW = Number(dimensions?.width ?? workflow?.artifacts?.width_mm);
@@ -44,9 +46,37 @@ export function computeSlabLayout({ workflow = null, dimensions = null, origin =
   const leftPct = (100 - artWidthPct) / 2;
   const topPct = (100 - artHeightPct) / 2;
 
+  let showOriginCrosshair = true;
   let originXPct = 50;
   let originYPct = 50;
-  if (origin === "lower_left") {
+
+  if (origin === "file_defined" || workflow?.source_type === "gcode") {
+    const frame = workflow?.artifacts?.frame_mm;
+    const minX = Number(frame?.min_x);
+    const maxX = Number(frame?.max_x);
+    const minY = Number(frame?.min_y);
+    const maxY = Number(frame?.max_y);
+    if (
+      frame
+      && [minX, maxX, minY, maxY].every(Number.isFinite)
+      && maxX > minX
+      && maxY > minY
+    ) {
+      const fx = (0 - minX) / (maxX - minX);
+      const fy = (maxY - 0) / (maxY - minY);
+      const cx = leftPct + fx * artWidthPct;
+      const cy = topPct + fy * artHeightPct;
+      if (cx >= 0 && cx <= 100 && cy >= 0 && cy <= 100) {
+        originXPct = cx;
+        originYPct = cy;
+        showOriginCrosshair = true;
+      } else {
+        showOriginCrosshair = false;
+      }
+    } else {
+      showOriginCrosshair = false;
+    }
+  } else if (origin === "lower_left") {
     originXPct = leftPct;
     originYPct = topPct + artHeightPct;
   } else if (origin === "point2") {
@@ -65,6 +95,7 @@ export function computeSlabLayout({ workflow = null, dimensions = null, origin =
     topPct: Math.round(topPct * 100) / 100,
     originXPct: Math.round(originXPct * 100) / 100,
     originYPct: Math.round(originYPct * 100) / 100,
+    showOriginCrosshair,
     hasRealArt,
   };
 }
@@ -75,7 +106,9 @@ function OriginCrosshair({ xPct, yPct, origin }) {
       ? "起点：左下角"
       : origin === "point2"
         ? "起点：第 2 个标记点"
-        : "起点：木牌中心";
+        : origin === "file_defined"
+          ? "起点：文件 X0 Y0"
+          : "起点：正中间";
   return (
     <span
       className="m-make-origin"
@@ -133,7 +166,6 @@ export function MakePreviewStage({
   const isError = previewStatus === "error";
   const showBoard = Boolean(hasContent && previewUrl);
 
-  // 数据态属性供行为测试断言，不依赖颜色或类名
   const stageState = !hasContent
     ? "empty"
     : isError
@@ -242,7 +274,9 @@ export function MakePreviewStage({
                     }}
                   />
                 </div>
-                <OriginCrosshair xPct={layout.originXPct} yPct={layout.originYPct} origin={origin} />
+                {layout.showOriginCrosshair ? (
+                  <OriginCrosshair xPct={layout.originXPct} yPct={layout.originYPct} origin={origin} />
+                ) : null}
               </div>
               <span className={`m-make-slab-edge m-make-slab-edge-${look.kind}`} aria-hidden="true" />
             </div>
