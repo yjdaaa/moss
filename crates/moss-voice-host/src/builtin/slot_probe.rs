@@ -67,13 +67,15 @@ async fn probe_llm(
     let connect_timeout = request.connect_timeout;
     let is_loopback = request.is_loopback;
     let key_for_task = api_key.clone();
+    let cancel = request.cancel.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        moss_voice::models::probe_llm_slot_structured(
+        moss_voice::models::probe_llm_slot_structured_cancellable(
             &url,
             &key_for_task,
             &model,
             timeout,
             connect_timeout,
+            cancel.as_deref(),
         )
     })
     .await
@@ -105,6 +107,12 @@ async fn probe_llm(
             })
         }
         Err(err) => {
+            if err.kind == LlmSlotProbeErrorKind::Cancelled {
+                return Err(VoiceSlotProbeError {
+                    cancelled: true,
+                    ..VoiceSlotProbeError::failed("测试已取消")
+                });
+            }
             let category = match err.kind {
                 LlmSlotProbeErrorKind::HttpStatus => err
                     .http_status
@@ -114,7 +122,9 @@ async fn probe_llm(
                 LlmSlotProbeErrorKind::Connectivity => SlotProbeErrorCategory::Connectivity,
                 LlmSlotProbeErrorKind::Application => SlotProbeErrorCategory::Application,
                 LlmSlotProbeErrorKind::Setting => SlotProbeErrorCategory::Setting,
-                LlmSlotProbeErrorKind::Unknown => SlotProbeErrorCategory::Unknown,
+                LlmSlotProbeErrorKind::Cancelled | LlmSlotProbeErrorKind::Unknown => {
+                    SlotProbeErrorCategory::Unknown
+                }
             };
             Err(failed_with_status_and_category(
                 err.http_status,
@@ -293,7 +303,7 @@ async fn probe_tts(
             .map_err(|err| from_provider(err, &api_key))?;
             within(request.timeout, &api_key, tts.synthesize("你好")).await?
         }
-        // 豆包走单次 WebSocket，认证头互斥，没有 reqwest 自动重试。
+        // 豆包走单次 WebSocket，认证头互斥，禁用连接复用重发且没有 reqwest 自动重试。
         ProviderProtocolFamily::DoubaoWs => {
             if voice.is_empty() {
                 return Err(VoiceSlotProbeError::failed("豆包合成需要填写音色"));
@@ -305,7 +315,8 @@ async fn probe_tts(
                 &voice,
                 speed,
             )
-            .map_err(|err| from_provider(err, &api_key))?;
+            .map_err(|err| from_provider(err, &api_key))?
+            .without_connection_reuse();
             within(request.timeout, &api_key, tts.synthesize("你好")).await?
         }
         // Edge 免密，单次 WebSocket，没有 reqwest 自动重试。
@@ -438,7 +449,7 @@ pub(super) fn provider_error_to_category(err: &ProviderError) -> SlotProbeErrorC
             }
         };
     }
-    if err.first_token_timeout {
+    if err.first_token_timeout || err.transport_timeout {
         return SlotProbeErrorCategory::Timeout;
     }
     match err.category {
@@ -560,6 +571,7 @@ mod tests {
             timeout: Duration::from_secs(5),
             connect_timeout: Duration::from_secs(2),
             is_loopback: true,
+            cancel: None,
         }
     }
 

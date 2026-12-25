@@ -119,6 +119,8 @@ pub struct ProviderError {
     pub detail: Option<String>,
     /// 是否因对话中等待大模型首个输出（含思考内容与工具调用增量）超时而终止（供上层区分 8 秒完全无输出与常规超时）。
     pub first_token_timeout: bool,
+    /// 纯诊断标记：请求发送后发生读超时/总时限超时（仅供测试路径归类 `timeout`，绝不参与 `allows_stateless_failover` / `is_connect_failed`）。
+    pub transport_timeout: bool,
     /// Phase 4 / A07：结构化上游故障分类（精确区分建连失败 / 429 / 5xx / 首字超时 vs 确定性 4xx 与内嵌错误）。
     pub upstream_error: Option<moss_ai_protocol::error::UpstreamError>,
 }
@@ -132,6 +134,7 @@ impl ProviderError {
             hint: None,
             detail: None,
             first_token_timeout: false,
+            transport_timeout: false,
             upstream_error: None,
         }
     }
@@ -145,6 +148,11 @@ impl ProviderError {
 
     pub fn mark_first_token_timeout(mut self) -> Self {
         self.first_token_timeout = true;
+        self
+    }
+
+    pub fn mark_transport_timeout(mut self) -> Self {
+        self.transport_timeout = true;
         self
     }
 

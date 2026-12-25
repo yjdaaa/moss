@@ -201,8 +201,9 @@ impl DesktopTtsBenchControl {
         })?;
         if let Some((c, c_key)) = colab {
             let speed = speed_override.unwrap_or(c.tts_speed).clamp(0.5, 2.0);
-            let tts =
-                OpenAiTts::new(&c.url, &c_key, &c.tts_model, &c.tts_voice, speed).map_err(|e| {
+            let tts = OpenAiTts::new(&c.url, &c_key, &c.tts_model, &c.tts_voice, speed)
+                .and_then(OpenAiTts::without_http_retries)
+                .map_err(|e| {
                     DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
                         .with_category(classify_tts_failure(&e).as_str())
                 })?;
@@ -215,24 +216,20 @@ impl DesktopTtsBenchControl {
                 false,
             ));
         }
-        let is_free = matches!(
-            builtin.inspect_voice_slot_binding(moss_ai_protocol::registry::ModelSlotKind::VoiceTts),
-            Ok(
-                laser_runtime::provider_registry::SlotBindingInspection::RegistryRef {
-                    protocol: moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts,
-                    ..
-                }
-            )
-        );
-        match builtin.resolve_cloud_voice_tts_with_speed(speed_override) {
-            Ok(Some(resolved)) => Ok((
-                resolved.tts,
-                resolved.bench_label,
-                "cloud".to_owned(),
-                resolved.voice,
-                resolved.speed,
-                is_free,
-            )),
+        match builtin.resolve_cloud_voice_tts_detailed(speed_override, true) {
+            Ok(Some(resolved)) => {
+                // 使用同一次账本解析结果判断免计费，彻底消除两次读库之间的 TOCTOU
+                let is_free = resolved.protocol
+                    == moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts;
+                Ok((
+                    resolved.tts,
+                    resolved.bench_label,
+                    "cloud".to_owned(),
+                    resolved.voice,
+                    resolved.speed,
+                    is_free,
+                ))
+            }
             Ok(None) => Err(DebugTtsBenchError::new(
                 404,
                 "cloud_tts_unconfigured",

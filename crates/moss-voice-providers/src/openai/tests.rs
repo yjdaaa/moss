@@ -2153,6 +2153,38 @@ async fn p3_llm_dialect_cache_isolates_same_url_different_keys_automatically() {
     server.await.unwrap();
 }
 
+#[test]
+fn post_send_transport_errors_never_allow_failover_or_spoof_connect_failed() {
+    use super::classify_transport_error as classify;
+
+    for (timeout, connect, chain, label) in [
+        (false, false, "connection reset by peer", "reset"),
+        (false, false, "unexpected eof while reading body", "eof"),
+        (
+            false,
+            false,
+            "tls close_notify received",
+            "tls close_notify",
+        ),
+        (false, false, "dns error: failed to lookup address", "dns"),
+        (true, false, "operation timed out", "read timeout"),
+    ] {
+        let err = classify("大模型", timeout, connect, chain);
+        assert!(
+            err.upstream_error.is_none(),
+            "{label} 不得附加 upstream_error，以免改变真实对话切备与联网计费语义：{err:?}"
+        );
+        assert!(
+            !err.allows_stateless_failover(),
+            "{label} 绝不允许无状态切备：{err:?}"
+        );
+        assert!(
+            !err.is_connect_failed(),
+            "{label} 绝不能伪报建连失败（否则联网搜索会漏记账）：{err:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2219,6 +2251,46 @@ async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() 
         (1..=3).contains(&llm_hits),
         "LLM 禁重试后实际请求 {llm_hits} 不得超过预扣 3"
     );
+
+    // 4. DashscopeTts::without_http_retries -> 503 仅 1 次（<= 预扣 1）
+    hits.store(0, Ordering::SeqCst);
+    let ds =
+        crate::dashscope::DashscopeTts::new(&base_url, "k", "cosyvoice-v2", "longxiaochun", 1.0)
+            .unwrap()
+            .without_http_retries()
+            .unwrap();
+    assert!(ds.synthesize("测试").await.is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "百炼合成禁重试后仅发 1 次");
+
+    // 5. FishTts / ElevenLabsTts / DeepgramTts（默认均使用 no_retry_client_for_url）-> 503 各仅 1 次
+    hits.store(0, Ordering::SeqCst);
+    let fish =
+        crate::fish::FishTts::new(&format!("http://{addr}/v1/tts"), "k", "s1", "", 1.0).unwrap();
+    assert!(fish.synthesize("测试").await.is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "Fish 合成仅发 1 次");
+
+    hits.store(0, Ordering::SeqCst);
+    let el = crate::elevenlabs::ElevenLabsTts::new(
+        &format!("http://{addr}/v1/text-to-speech"),
+        "k",
+        "eleven_multilingual_v2",
+        "EXAVITQu4vr4xnSDxMaL",
+        1.0,
+    )
+    .unwrap();
+    assert!(el.synthesize("测试").await.is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "ElevenLabs 合成仅发 1 次");
+
+    hits.store(0, Ordering::SeqCst);
+    let dg = crate::deepgram::DeepgramTts::new(
+        &format!("http://{addr}/v1/speak"),
+        "k",
+        "aura-2-thalia-en",
+        1.0,
+    )
+    .unwrap();
+    assert!(dg.synthesize("Hello").await.is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "Deepgram 合成仅发 1 次");
 
     server.abort();
 }

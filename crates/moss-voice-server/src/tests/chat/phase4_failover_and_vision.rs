@@ -527,3 +527,133 @@ async fn assertion_a11_vision_three_checkpoint_generation_blocks_stale_photo() {
         "A11 关卡 3：旧代次照片在发往 LLM 前必须被剥离，不能泄漏到新供应商"
     );
 }
+
+#[tokio::test]
+async fn post_send_reset_eof_tls_and_timeout_do_not_failover_and_mark_native_search_billed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 包装真实 OpenAiLlm 并显式声明启用原生联网搜索（回环地址下 OpenAiLlm 默认不识外网搜索端点），
+    /// 用来核验 turn_llm 的 `attempted_native_search && !err.is_connect_failed()` 计费台账。
+    struct NativeSearchLlm {
+        inner: Arc<dyn Llm>,
+    }
+    impl Llm for NativeSearchLlm {
+        fn chat<'a>(
+            &'a self,
+            messages: &'a [ChatMessage],
+            tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            self.inner.chat(messages, tools, deltas)
+        }
+        fn chat_dialog_gated<'a>(
+            &'a self,
+            messages: &'a [ChatMessage],
+            tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+            first_token_timeout: Duration,
+            allow_web_search: bool,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            self.inner.chat_dialog_gated(
+                messages,
+                tools,
+                deltas,
+                first_token_timeout,
+                allow_web_search,
+            )
+        }
+        fn uses_native_web_search(&self) -> bool {
+            true
+        }
+    }
+
+    // 场景 1 & 2：真实 OpenAiLlm 对接假 TCP 服务端：
+    // - eof（首字前直接断开）：不带联网搜索也不得切备；带联网搜索同样记为已计费且不切备
+    // - read_timeout（收到 200 头后挂起超时）：带联网搜索时 !is_connect_failed() 触发 mark_web_search_billed，绝不切备重复计费
+    for (mode, with_search) in [("eof", false), ("eof", true), ("read_timeout", true)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                if mode == "eof" {
+                    let _ = sock.shutdown().await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        });
+
+        let base_url = format!("http://{addr}/v1");
+        let real_llm = Arc::new(
+            moss_voice_providers::openai::OpenAiLlm::new(&base_url, "sk-search-live", "gpt-4o")
+                .unwrap()
+                .with_first_token_timeout(Duration::from_millis(120)),
+        );
+        if mode == "eof" && !with_search {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let err = real_llm
+                .chat(&[ChatMessage::user("查一下最新汇率")], &[], tx)
+                .await
+                .unwrap_err();
+            assert!(
+                !err.is_connect_failed(),
+                "首字前 EOF 绝不能判成建连失败（否则联网搜索漏记账）：{err:?}"
+            );
+            assert!(
+                !err.allows_stateless_failover(),
+                "首字前 EOF 绝不能触发无状态切备：{err:?}"
+            );
+        }
+
+        let primary: Arc<dyn Llm> = if with_search {
+            Arc::new(NativeSearchLlm { inner: real_llm })
+        } else {
+            real_llm
+        };
+        let backup = Arc::new(CountingBackupLlm {
+            calls: AtomicUsize::new(0),
+        });
+        let conv = Arc::new(
+            Conversation::new(
+                Arc::new(FakeAsr {
+                    replies: Mutex::new(VecDeque::from([Ok("今天美元汇率多少".into())])),
+                    ..Default::default()
+                }),
+                primary,
+                Arc::new(FakeTts::default()),
+                Arc::new(FakeTools::default()),
+                ConversationSettings::default(),
+            )
+            .with_fallback_llm(backup.clone()),
+        );
+        let ctx = ToolContext {
+            device_id: format!("dev-bill-{mode}-{with_search}"),
+            session_id: format!("s-bill-{mode}-{with_search}"),
+            requested_at: std::time::Instant::now(),
+        };
+        let (h, mut rx) = spawn_turn(
+            conv,
+            ctx,
+            TurnInput::Utterance {
+                pcm: vec![0; 960],
+                sample_rate: UP,
+                stream: None,
+            },
+            vec![],
+            None,
+        );
+        while rx.recv().await.is_some() {}
+        h.await.unwrap();
+        assert_eq!(
+            backup.calls.load(Ordering::SeqCst),
+            0,
+            "{mode} (search={with_search}) 下真实对话不得切备造成重复计费"
+        );
+        server.abort();
+    }
+}

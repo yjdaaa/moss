@@ -907,3 +907,87 @@ fn probe_llm_slot_retries_max_tokens_once_and_never_retries_status_or_loopback_t
         assert_eq!(seen.lock().unwrap().len(), 1, "{status} 不得重发");
     }
 }
+
+#[test]
+fn probe_llm_slot_structured_classifies_stream_read_timeout_as_timeout() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(600));
+        }
+    });
+
+    let err = probe_llm_slot_structured(
+        &format!("http://{addr}/v1/chat/completions"),
+        "",
+        "slow-stream-model",
+        Duration::from_millis(180),
+        Duration::from_millis(150),
+    )
+    .expect_err("读流超时应返回错误");
+    assert_eq!(
+        err.kind,
+        LlmSlotProbeErrorKind::Timeout,
+        "读流超时必须归类为 Timeout，实际：{err:?}"
+    );
+    let _ = handle.join();
+}
+
+#[test]
+fn probe_llm_slot_structured_cancellable_stops_before_400_retry() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_bg = cancel.clone();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        if let Some(mut stream) = listener.incoming().flatten().next() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            // 收到第 1 次 400 响应前模拟取消置位，验证绝不再发改参重试的第 2 次请求
+            cancel_bg.store(true, Ordering::Release);
+            let body = br#"{"error":{"message":"max_tokens is not supported, use max_completion_tokens"}}"#;
+            let resp = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+
+    let err = probe_llm_slot_structured_cancellable(
+        &format!("http://{addr}/v1/chat/completions"),
+        "",
+        "retry-cancel-model",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+        Some(&cancel),
+    )
+    .expect_err("取消后应立即中止");
+    assert_eq!(err.kind, LlmSlotProbeErrorKind::Cancelled, "{err:?}");
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "取消后 400/422 绝不能发第二次改参请求"
+    );
+    let _ = handle.join();
+}

@@ -1,3 +1,4 @@
+use super::http::{ReadStreamError, io_error_is_timeout, read_limited_bytes_structured};
 use super::*;
 
 pub(super) fn chat_completions_payload(value: &serde_json::Value) -> &serde_json::Value {
@@ -170,12 +171,14 @@ pub(super) fn chunk_texts(value: &serde_json::Value) -> (bool, String) {
     (reasoning, text("content"))
 }
 
-pub(super) fn parse_sse_lines<R: BufRead>(
+fn parse_sse_lines_structured<R: BufRead>(
     mut reader: R,
     secret: Option<&str>,
     started: Instant,
     stats: &mut ProbeStats,
-) -> Result<LlmProbeOutcome, String> {
+    deadline: Option<Instant>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<LlmProbeOutcome, ReadStreamError> {
     let mut total_bytes: u64 = 0;
     let mut line = String::new();
     let mut saw_sse = false;
@@ -184,16 +187,26 @@ pub(super) fn parse_sse_lines<R: BufRead>(
     let mut answer_chars = 0usize;
     let mut in_think_tag = false;
     loop {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(ReadStreamError::Io("测试已取消".to_owned()));
+        }
+        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return Err(ReadStreamError::Timeout);
+        }
         line.clear();
-        let count = reader
-            .read_line(&mut line)
-            .map_err(|_| "响应读取失败".to_owned())?;
+        let count = reader.read_line(&mut line).map_err(|err| {
+            if io_error_is_timeout(&err) || deadline.is_some_and(|dl| Instant::now() >= dl) {
+                ReadStreamError::Timeout
+            } else {
+                ReadStreamError::Io("响应读取失败".to_owned())
+            }
+        })?;
         if count == 0 {
             break;
         }
         total_bytes += count as u64;
         if total_bytes > MAX_RESPONSE_BYTES {
-            return Err("响应内容过大".into());
+            return Err(ReadStreamError::Oversize);
         }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with(':') || trimmed.starts_with("event:") {
@@ -277,15 +290,30 @@ pub(super) fn probe_llm_response(
     started: Instant,
     stats: &mut ProbeStats,
 ) -> Result<LlmProbeOutcome, String> {
+    probe_llm_response_structured(response, content_type, secret, started, stats, None, None)
+        .map_err(ReadStreamError::into_message)
+}
+
+fn probe_llm_response_structured(
+    response: reqwest::blocking::Response,
+    content_type: &str,
+    secret: Option<&str>,
+    started: Instant,
+    stats: &mut ProbeStats,
+    deadline: Option<Instant>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<LlmProbeOutcome, ReadStreamError> {
     if content_type.contains("text/event-stream") {
-        return parse_sse_lines(
+        return parse_sse_lines_structured(
             BufReader::new(response.take(MAX_RESPONSE_BYTES + 1)),
             secret,
             started,
             stats,
+            deadline,
+            cancel,
         );
     }
-    let bytes = read_limited(response)?;
+    let bytes = read_limited_bytes_structured(response, MAX_RESPONSE_BYTES, deadline)?;
     let trimmed_ascii = bytes
         .iter()
         .copied()
@@ -293,11 +321,13 @@ pub(super) fn probe_llm_response(
         .take(5)
         .collect::<Vec<_>>();
     if trimmed_ascii.eq_ignore_ascii_case(b"data:") || trimmed_ascii.starts_with(b"event") {
-        return parse_sse_lines(
+        return parse_sse_lines_structured(
             BufReader::new(std::io::Cursor::new(bytes)),
             secret,
             started,
             stats,
+            deadline,
+            cancel,
         );
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -694,6 +724,7 @@ pub enum LlmSlotProbeErrorKind {
     Connectivity,
     Application,
     Setting,
+    Cancelled,
     Unknown,
 }
 
@@ -728,6 +759,19 @@ pub fn probe_llm_slot_structured(
     timeout: Duration,
     connect_timeout: Duration,
 ) -> Result<LlmSlotProbeOutcome, LlmSlotProbeFailure> {
+    probe_llm_slot_structured_cancellable(url, api_key, model, timeout, connect_timeout, None)
+}
+
+/// 支持取消检查的对话槽真测：在发起请求前、400/422 改参重试前及 SSE 读流期间检查 `cancel`，已取消立即停止不再发第二次请求。
+pub fn probe_llm_slot_structured_cancellable(
+    url: &str,
+    api_key: &str,
+    model: &str,
+    timeout: Duration,
+    connect_timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<LlmSlotProbeOutcome, LlmSlotProbeFailure> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
     let started = Instant::now();
     let scrub = |text: String| {
         if api_key.is_empty() {
@@ -742,6 +786,13 @@ pub fn probe_llm_slot_structured(
             kind,
             message: scrub(msg),
         };
+    if is_cancelled() {
+        return Err(fail(
+            None,
+            LlmSlotProbeErrorKind::Cancelled,
+            "测试已取消".into(),
+        ));
+    }
     let no_proxy = reqwest::Url::parse(url.trim())
         .ok()
         .and_then(|parsed| {
@@ -793,6 +844,13 @@ pub fn probe_llm_slot_structured(
         let drop_thinking = thinking.is_some()
             && moss_ai_protocol::dialect::error_rejects_thinking_param(&err_text);
         if switch_max || drop_thinking {
+            if is_cancelled() {
+                return Err(fail(
+                    None,
+                    LlmSlotProbeErrorKind::Cancelled,
+                    "测试已取消".into(),
+                ));
+            }
             use_max_completion |= switch_max;
             if drop_thinking {
                 thinking = None;
@@ -850,14 +908,33 @@ pub fn probe_llm_slot_structured(
         headers_ms: Some(headers_ms),
         ..ProbeStats::default()
     };
-    let outcome = probe_llm_response(
+    let outcome = probe_llm_response_structured(
         response,
         &content_type,
         Some(api_key).filter(|key| !key.is_empty()),
         started,
         &mut stats,
+        Some(deadline),
+        cancel,
     )
-    .map_err(|detail| fail(Some(code), LlmSlotProbeErrorKind::Connectivity, detail))?;
+    .map_err(|err| {
+        if is_cancelled() {
+            return fail(None, LlmSlotProbeErrorKind::Cancelled, "测试已取消".into());
+        }
+        match err {
+            ReadStreamError::Timeout => fail(
+                Some(code),
+                LlmSlotProbeErrorKind::Timeout,
+                err.into_message(),
+            ),
+            ReadStreamError::Oversize => fail(
+                Some(code),
+                LlmSlotProbeErrorKind::Application,
+                err.into_message(),
+            ),
+            ReadStreamError::Io(msg) => fail(Some(code), LlmSlotProbeErrorKind::Connectivity, msg),
+        }
+    })?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match outcome {
         LlmProbeOutcome::ToolCall => Ok(LlmSlotProbeOutcome {

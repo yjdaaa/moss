@@ -110,6 +110,7 @@ pub struct VoiceSlotProbeRequest {
     pub timeout: std::time::Duration,
     pub connect_timeout: std::time::Duration,
     pub is_loopback: bool,
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl fmt::Debug for VoiceSlotProbeRequest {

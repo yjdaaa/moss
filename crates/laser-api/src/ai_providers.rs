@@ -2215,6 +2215,11 @@ impl ApiService {
             return Err(SlotProbeFailure::Http(voice_probe_unavailable()));
         };
         let budget = Duration::from_secs(timeout_secs);
+        let cancel_flag = std::sync::Arc::new(AtomicBool::new(voice_probe_cancelled(
+            cancel_rx,
+            disconnect_rx,
+            shutdown,
+        )));
         let request = VoiceSlotProbeRequest {
             slot,
             protocol: loaded.protocol,
@@ -2226,10 +2231,48 @@ impl ApiService {
             timeout: budget,
             connect_timeout: VOICE_PROBE_CONNECT_TIMEOUT.min(budget),
             is_loopback: loopback_base(&loaded.official_url),
+            cancel: Some(std::sync::Arc::clone(&cancel_flag)),
         };
         let result = if slot == ModelSlotKind::VoiceLlm {
-            // 对话探针在阻塞线程里跑完才放行。断连也要等它结束，避免许可先还、请求还在飞。
+            // 桥接异步取消/断连/停机信号到阻塞线程原子标志，确保 400/422 改参重试前即时中止不再发第二次请求；
+            // 同时仍等待阻塞线程结束才归还许可，保持原并发语义不变。
+            let flag_bg = std::sync::Arc::clone(&cancel_flag);
+            let mut cancel_watch = cancel_rx.clone();
+            let mut disconnect_watch = disconnect_rx.clone();
+            let shutdown_bg = std::sync::Arc::clone(shutdown);
+            let watcher = tokio::spawn(async move {
+                loop {
+                    if *cancel_watch.borrow()
+                        || disconnect_watch.as_ref().is_some_and(|rx| *rx.borrow())
+                        || shutdown_bg.load(Ordering::Acquire)
+                    {
+                        flag_bg.store(true, Ordering::Release);
+                        break;
+                    }
+                    tokio::select! {
+                        changed = cancel_watch.changed() => {
+                            if changed.is_err() || *cancel_watch.borrow() {
+                                flag_bg.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                        changed = async {
+                            match disconnect_watch.as_mut() {
+                                Some(rx) => rx.changed().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            if changed.is_err() || disconnect_watch.as_ref().is_some_and(|rx| *rx.borrow()) {
+                                flag_bg.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                }
+            });
             let result = runner.run(request).await;
+            watcher.abort();
             if voice_probe_cancelled(cancel_rx, disconnect_rx, shutdown) {
                 return Err(SlotProbeFailure::Probe(voice_probe_cancelled_error()));
             }

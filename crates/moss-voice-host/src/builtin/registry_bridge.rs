@@ -138,6 +138,7 @@ pub(super) struct ResolvedCloudVoiceAsr {
 
 /// 解析后的云端语音合成提供方（`conversation()`、热换、整链与 `tts_bench` 共用）。
 pub(super) struct ResolvedCloudVoiceTts {
+    pub(super) protocol: ProviderProtocolFamily,
     pub(super) provider_id: String,
     pub(super) provider_name: String,
     pub(super) model_id: String,
@@ -647,19 +648,20 @@ impl BuiltinVoice {
                         }
                         (Arc::new(client), true)
                     }
-                    ProviderProtocolFamily::DoubaoWs => (
-                        Arc::new(
-                            DoubaoTts::new(
-                                &target.outbound.effective_url,
-                                api_key,
-                                &model_id,
-                                &voice,
-                                speed,
-                            )
-                            .map_err(invalid)?,
-                        ),
-                        true,
-                    ),
+                    ProviderProtocolFamily::DoubaoWs => {
+                        let mut client = DoubaoTts::new(
+                            &target.outbound.effective_url,
+                            api_key,
+                            &model_id,
+                            &voice,
+                            speed,
+                        )
+                        .map_err(invalid)?;
+                        if disable_http_retries {
+                            client = client.without_connection_reuse();
+                        }
+                        (Arc::new(client), true)
+                    }
                     ProviderProtocolFamily::FishAudio => (
                         Arc::new(
                             FishTts::new(
@@ -712,20 +714,19 @@ impl BuiltinVoice {
                             .as_deref()
                             .map(str::trim)
                             .unwrap_or_default();
-                        (
-                            Arc::new(
-                                GptSovitsTts::new(
-                                    &target.outbound.effective_url,
-                                    api_key,
-                                    &model_id,
-                                    &voice,
-                                    prompt_text,
-                                    speed,
-                                )
-                                .map_err(invalid)?,
-                            ),
-                            true,
+                        let mut client = GptSovitsTts::new(
+                            &target.outbound.effective_url,
+                            api_key,
+                            &model_id,
+                            &voice,
+                            prompt_text,
+                            speed,
                         )
+                        .map_err(invalid)?;
+                        if disable_http_retries {
+                            client = client.without_http_retries().map_err(invalid)?;
+                        }
+                        (Arc::new(client), true)
                     }
                     ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
                         let mut client = OpenAiTts::new(
@@ -753,6 +754,7 @@ impl BuiltinVoice {
                     }
                 };
                 Ok(Some(ResolvedCloudVoiceTts {
+                    protocol,
                     provider_id,
                     provider_name,
                     model_id,

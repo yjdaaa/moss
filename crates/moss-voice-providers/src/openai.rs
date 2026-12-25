@@ -242,18 +242,12 @@ pub(crate) fn classify_transport_error(
     ]) {
         ProviderError::with_category(Network, format!("{label}找不到服务器：域名解析失败"))
             .hint("检查地址里的域名有没有拼错，电脑能不能正常上网；用了代理或公司网络时确认它没有拦截这个域名")
-            .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
-                format!("{label}域名解析失败"),
-            ))
     } else if has(&["certificate", "tls", "ssl", "handshake"]) {
         ProviderError::with_category(
             Network,
             format!("{label}安全连接失败：TLS 握手或证书校验没通过"),
         )
         .hint("确认地址是 https:// 且证书有效；电脑时间不对、代理软件替换了证书时也会这样")
-        .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
-            format!("{label}TLS 握手失败"),
-        ))
     } else if has(&["refused"]) {
         ProviderError::with_category(
             Network,
@@ -281,18 +275,13 @@ pub(crate) fn classify_transport_error(
     } else if timeout {
         ProviderError::with_category(Network, format!("{label}请求超时：对方服务器太久没有回应"))
             .hint("检查电脑网络是否通畅；服务方繁忙时稍后再试，一直超时就换一个更近或更稳定的服务地址")
-            .with_upstream_error(moss_ai_protocol::error::UpstreamError::deadline_exceeded(
-                format!("{label}请求超时"),
-            ))
+            .mark_transport_timeout()
     } else if has(&["reset", "broken pipe", "closed", "eof", "incomplete"]) {
         ProviderError::with_category(
             Network,
             format!("{label}连接中途断开：数据还没收完对方就断了"),
         )
         .hint("多半是网络不稳或服务方主动断开；稍后再试，一直这样就换个网络或服务地址")
-        .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
-            format!("{label}连接中途断开"),
-        ))
     } else {
         ProviderError::with_category(Network, format!("{label}请求失败：网络传输出错"))
             .hint("检查电脑网络后再试；具体原因见技术细节")
@@ -419,7 +408,9 @@ async fn read_body_until(
         let now = Instant::now();
         let total_rem = total_deadline.saturating_duration_since(now);
         if total_rem.is_zero() {
-            return Err(ProviderError::new("大模型生成超时（超过 120 秒）"));
+            return Err(
+                ProviderError::new("大模型生成超时（超过 120 秒）").mark_transport_timeout()
+            );
         }
         let (wait, hit_first_limit) = if let Some((first_limit, first_dl)) = first_deadline {
             let first_rem = first_dl.saturating_duration_since(now);
@@ -440,9 +431,9 @@ async fn read_body_until(
             .map_err(|_| match hit_first_limit {
                 Some(first_limit) => llm_first_token_timeout_error(first_limit),
                 None if total_rem <= ERROR_BODY_IDLE_TIMEOUT => {
-                    ProviderError::new("大模型生成超时（超过 120 秒）")
+                    ProviderError::new("大模型生成超时（超过 120 秒）").mark_transport_timeout()
                 }
-                None => ProviderError::new("大模型错误响应读取超时"),
+                None => ProviderError::new("大模型错误响应读取超时").mark_transport_timeout(),
             })?
             .map_err(|error| describe_send_error(label, &error))?;
         let Some(chunk) = next else {
