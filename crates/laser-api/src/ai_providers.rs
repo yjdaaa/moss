@@ -463,6 +463,20 @@ enum CatalogHop {
     },
 }
 
+impl CatalogHop {
+    fn failed_err(
+        http_status: Option<u16>,
+        category: SlotProbeErrorCategory,
+        err: laser_contracts::draw_ai::DrawAiError,
+    ) -> SlotProbeFailure {
+        SlotProbeFailure::Upstream {
+            http_status,
+            category,
+            message: err.message,
+        }
+    }
+}
+
 struct ImageCatalogProbe {
     status: u16,
     in_catalog: bool,
@@ -1724,6 +1738,7 @@ impl ApiService {
         slot: ModelSlotKind,
         provider_id: &str,
         model_id: &str,
+        expected_registry_revision: Option<u64>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<TrustedSlotTestReport, TrustedSlotTestReject> {
         let provider_id = provider_id.trim();
@@ -1737,7 +1752,13 @@ impl ApiService {
             });
         }
         let loaded = self
-            .load_slot_probe_target(provider_id, slot, model_id, false, None)
+            .load_slot_probe_target(
+                provider_id,
+                slot,
+                model_id,
+                false,
+                expected_registry_revision,
+            )
             .map_err(http_bytes_to_trusted_reject)?;
         let extras = if is_voice_model_slot(slot) {
             if !self.voice_probe_runner_mounted() {
@@ -2388,7 +2409,7 @@ impl ApiService {
             shutdown,
             async move {
                 Ok(
-                    crate::draw_ai_cloud::async_upstream::async_probe_post_json_with_client(
+                    crate::draw_ai_cloud::async_upstream::async_probe_post_json_structured(
                         &client,
                         &send_url,
                         fresh.auth_scheme,
@@ -2405,17 +2426,9 @@ impl ApiService {
         .await?;
         match raw_result {
             Ok(pair) => Ok(pair),
-            Err((status, detail)) => {
+            Err(probe_err) => {
+                let (status, category, detail) = probe_err.into_parts();
                 let err = slot_upstream_error(status, detail);
-                let category = status
-                    .map(|code| {
-                        if (200..=299).contains(&code) {
-                            SlotProbeErrorCategory::Application
-                        } else {
-                            SlotProbeErrorCategory::from_http_status(code)
-                        }
-                    })
-                    .unwrap_or(SlotProbeErrorCategory::Unknown);
                 Err(SlotProbeFailure::Upstream {
                     http_status: status,
                     category,
@@ -2454,40 +2467,33 @@ impl ApiService {
         let fresh = self
             .refresh_slot_probe_secret(provider_id, official_url, None)
             .map_err(SlotProbeFailure::Http)?;
-        let fetched: Result<(u16, Value), (Option<u16>, String)> =
-            crate::draw_ai_cloud::async_upstream::run_cancellable(
-                cancel_rx,
-                disconnect_rx,
-                shutdown,
-                async move {
-                    Ok(
-                        crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
-                            &client,
-                            &send_url,
-                            fresh.auth_scheme,
-                            fresh.api_key.as_deref(),
-                            deadline,
-                            timeout_secs,
-                            MAX_REFRESH_RESPONSE_BYTES,
-                        )
-                        .await,
+        let fetched = crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx,
+            disconnect_rx,
+            shutdown,
+            async move {
+                Ok(
+                    crate::draw_ai_cloud::async_upstream::async_probe_get_structured(
+                        &client,
+                        &send_url,
+                        fresh.auth_scheme,
+                        fresh.api_key.as_deref(),
+                        deadline,
+                        timeout_secs,
+                        MAX_REFRESH_RESPONSE_BYTES,
                     )
-                },
-            )
-            .await?;
+                    .await,
+                )
+            },
+        )
+        .await?;
         Ok(match fetched {
             Ok((status, value)) => CatalogHop::Body(status, value),
-            Err((Some(404), _)) if missing_on_404 => CatalogHop::Missing,
-            Err((status, detail)) => {
-                let category = status
-                    .map(|code| {
-                        if (200..=299).contains(&code) {
-                            SlotProbeErrorCategory::Application
-                        } else {
-                            SlotProbeErrorCategory::from_http_status(code)
-                        }
-                    })
-                    .unwrap_or(SlotProbeErrorCategory::Unknown);
+            Err(probe_err) if missing_on_404 && probe_err.http_status() == Some(404) => {
+                CatalogHop::Missing
+            }
+            Err(probe_err) => {
+                let (status, category, detail) = probe_err.into_parts();
                 CatalogHop::Failed {
                     http_status: status,
                     category,
@@ -2536,13 +2542,7 @@ impl ApiService {
                 http_status,
                 category,
                 err,
-            } => {
-                return Err(SlotProbeFailure::Upstream {
-                    http_status,
-                    category,
-                    message: err.message,
-                });
-            }
+            } => return Err(CatalogHop::failed_err(http_status, category, err)),
         }
         let images_url = format!("{base}/images/models");
         match self
@@ -2589,11 +2589,7 @@ impl ApiService {
                         http_status,
                         category,
                         err,
-                    } => Err(SlotProbeFailure::Upstream {
-                        http_status,
-                        category,
-                        message: err.message,
-                    }),
+                    } => Err(CatalogHop::failed_err(http_status, category, err)),
                 }
             }
         }
@@ -2676,13 +2672,7 @@ impl ApiService {
                     http_status,
                     category,
                     err,
-                } if page == 0 => {
-                    return Err(SlotProbeFailure::Upstream {
-                        http_status,
-                        category,
-                        message: err.message,
-                    });
-                }
+                } if page == 0 => return Err(CatalogHop::failed_err(http_status, category, err)),
                 CatalogHop::Missing | CatalogHop::Failed { .. } => {
                     list_incomplete = true;
                     break;
@@ -5596,8 +5586,26 @@ mod tests {
         let rev1 = created["result"]["registry_revision"].as_u64().unwrap();
 
         let (_tx1, rx1) = tokio::sync::watch::channel(false);
+        // 传入过期 revision 应立即 409 拒绝且 0 外发
+        let stale_err = service
+            .run_trusted_ai_slot_test(
+                ModelSlotKind::VoiceJev,
+                &pid_401,
+                "onejev_1_6_4b",
+                Some(rev1.saturating_add(99)),
+                rx1.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(stale_err.http_status, 409);
+
         let report = service
-            .run_trusted_ai_slot_test(ModelSlotKind::VoiceJev, &pid_401, "onejev_1_6_4b", rx1)
+            .run_trusted_ai_slot_test(
+                ModelSlotKind::VoiceJev,
+                &pid_401,
+                "onejev_1_6_4b",
+                Some(rev1),
+                rx1,
+            )
             .expect("已发网的 401 失败应返回结构化报告");
         assert!(!report.ok);
         assert_eq!(report.provider_id, pid_401);
@@ -5654,6 +5662,7 @@ mod tests {
                 ModelSlotKind::VoiceJev,
                 &pid_bg,
                 "onejev_1_6_4b",
+                None,
                 cancel_rx,
             )
         });

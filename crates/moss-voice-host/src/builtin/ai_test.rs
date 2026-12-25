@@ -22,8 +22,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, SlotBindingInspection, inspect_slot_binding, parse_slot_kind,
-    provider_api_key_secret_name, provider_binding_scope_secret_name, read_provider_record,
-    read_registry_snapshot, verify_provider_outbound_target,
+    provider_api_key_secret_name, provider_binding_scope_secret_name, read_registry_snapshot,
+    verify_provider_outbound_target,
 };
 use moss_ai_protocol::capability::ModelCapability;
 use moss_ai_protocol::catalog::{
@@ -154,32 +154,100 @@ pub(super) fn scrub_and_truncate_debug_text(raw: &str, max_chars: usize) -> Stri
     }
 }
 
+fn is_path_or_url_delimiter(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '"' | '\''
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | ','
+                | ';'
+                | '（'
+                | '）'
+                | '，'
+                | '。'
+                | '；'
+                | '：'
+                | '、'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+        )
+}
+
+fn match_url_prefix(rest: &str) -> bool {
+    let lower = rest.as_bytes();
+    for prefix in [b"http://".as_slice(), b"https://", b"ws://", b"wss://"] {
+        if lower.len() >= prefix.len() && lower[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+fn match_local_path_prefix(rest: &str) -> bool {
+    for prefix in ["/Users/", "/home/", "/private/", "/var/", "/tmp/"] {
+        if rest.starts_with(prefix) {
+            return true;
+        }
+    }
+    let bytes = rest.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// 扫描并替换任意位置（含中文冒号、括号、引号、等号粘连写法）的 URL、Unix 路径与 Windows 盘符路径。
 fn strip_urls_and_local_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for (idx, token) in input.split_whitespace().enumerate() {
-        if idx > 0 {
-            out.push(' ');
-        }
-        let lower = token.to_ascii_lowercase();
-        if lower.contains("http://")
-            || lower.contains("https://")
-            || lower.contains("ws://")
-            || lower.contains("wss://")
-        {
-            out.push_str("<url>");
-        } else if token.starts_with("/Users/")
-            || token.starts_with("/home/")
-            || token.starts_with("/private/")
-            || token.starts_with("/var/")
-            || token.starts_with("/tmp/")
-            || (token.len() >= 3
-                && token.as_bytes()[0].is_ascii_alphabetic()
-                && token.as_bytes()[1] == b':'
-                && matches!(token.as_bytes()[2], b'\\' | b'/'))
-        {
-            out.push_str("<path>");
+    let mut idx = 0usize;
+    while idx < input.len() {
+        let rest = &input[idx..];
+        let replacement = if match_url_prefix(rest) {
+            Some("<url>")
+        } else if match_local_path_prefix(rest) {
+            // 避免把英文字母单词中间的 "a:/..." 误判（要求前一个字符不是 ASCII 字母数字）
+            let prev_alnum = out
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+            if rest.as_bytes()[0].is_ascii_alphabetic() && prev_alnum {
+                None
+            } else {
+                Some("<path>")
+            }
         } else {
-            out.push_str(token);
+            None
+        };
+        if let Some(tag) = replacement {
+            out.push_str(tag);
+            // 吃掉 URL/路径本体，直到空白或定界标点（或非 ASCII 汉字粘连）
+            let mut end = idx;
+            for (rel, ch) in rest.char_indices() {
+                if is_path_or_url_delimiter(ch) || !ch.is_ascii() {
+                    break;
+                }
+                end = idx + rel + ch.len_utf8();
+            }
+            if end == idx {
+                let ch = rest.chars().next().unwrap();
+                idx += ch.len_utf8();
+            } else {
+                idx = end;
+            }
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            idx += ch.len_utf8();
         }
     }
     out
@@ -348,6 +416,17 @@ impl HostAiTestState {
             .into_response()
         })
     }
+}
+
+#[derive(Debug, Clone)]
+struct SlotCandidateModel {
+    provider_id: String,
+    provider_name: String,
+    model_id: String,
+    protocol: ProviderProtocolFamily,
+    base_url: String,
+    may_bill: &'static str,
+    reserve: u32,
 }
 
 #[derive(Deserialize)]
@@ -978,6 +1057,22 @@ impl BuiltinVoice {
 
         let (chain_avail, chain_reason, chain_next, chain_bill, chain_reserve) =
             self.preview_chain_test_plan(None, false, false);
+        let (tts_test_may_bill, tts_test_reserve) = {
+            let st = self.settings();
+            if self.active_colab(&st).ok().flatten().is_some() {
+                ("yes", 1u32)
+            } else {
+                match self.inspect_voice_slot_binding(ModelSlotKind::VoiceTts) {
+                    Ok(SlotBindingInspection::RegistryRef {
+                        valid: true,
+                        protocol,
+                        base_url,
+                        ..
+                    }) => slot_may_bill_and_reserve(ModelSlotKind::VoiceTts, protocol, &base_url),
+                    _ => ("no", 0u32),
+                }
+            }
+        };
         let voice_unavailable = (!voice_running).then(|| "内置语音服务未运行".to_owned());
         let voice_next_step = (!voice_running)
             .then(|| "请在 MOSS 桌面端「语音中心 › 服务」启动内置语音服务。".to_owned());
@@ -1013,8 +1108,8 @@ impl BuiltinVoice {
                 "method": "POST",
                 "path": "/debug/v1/tts/synthesize",
                 "risk": "safe",
-                "may_bill": "no",
-                "reserve": 0,
+                "may_bill": tts_test_may_bill,
+                "reserve": tts_test_reserve,
                 "available": voice_running,
                 "unavailable_reason": voice_unavailable,
                 "next_step": voice_next_step,
@@ -1049,20 +1144,13 @@ impl BuiltinVoice {
         })
     }
 
-    pub(super) fn list_debug_slot_models(
-        &self,
+    /// `list_debug_slot_models` 与 `execute_debug_slot_test` 显式目标校验共用的单一候选判定函数。
+    /// 返回 `(registry_revision, candidates)`，保证显式 `(provider_id, model_id)` 严格受同一候选集合约束。
+    fn collect_slot_candidate_models(
+        db: &laser_runtime::RuntimeDb,
         slot: ModelSlotKind,
-    ) -> Result<Value, DebugApiReject> {
-        let db = self.host.db.lock().map_err(|_| {
-            DebugApiReject::new(
-                500,
-                "db_lock_failed",
-                "运行时数据库锁失败",
-                "请重试。",
-                true,
-            )
-        })?;
-        let snapshot = read_registry_snapshot(&db).map_err(|err| {
+    ) -> Result<(u64, Vec<SlotCandidateModel>), DebugApiReject> {
+        let snapshot = read_registry_snapshot(db).map_err(|err| {
             DebugApiReject::new(
                 503,
                 "registry_corrupted",
@@ -1071,11 +1159,9 @@ impl BuiltinVoice {
                 false,
             )
         })?;
+        let rev = snapshot.registry_revision;
         if snapshot.lifecycle == RegistryLifecycleState::Uninitialized {
-            return Ok(json!({
-                "slot": slot.as_str(),
-                "models": [],
-            }));
+            return Ok((rev, Vec::new()));
         }
 
         let bound_pair: Option<(String, String)> = match snapshot.slots.get(slot.as_str()) {
@@ -1093,7 +1179,7 @@ impl BuiltinVoice {
             if !record.enabled {
                 continue;
             }
-            if !provider_credential_usable_for_slot(&db, slot, record).unwrap_or(false) {
+            if !provider_credential_usable_for_slot(db, slot, record).unwrap_or(false) {
                 continue;
             }
             let (may_bill, reserve) =
@@ -1123,14 +1209,15 @@ impl BuiltinVoice {
                 if !model_matches_slot_capability(slot, record.protocol, caps, is_manual_or_bound) {
                     return;
                 }
-                models.push(json!({
-                    "provider_id": record.id,
-                    "provider_name": record.name,
-                    "model_id": model_id,
-                    "protocol": record.protocol.as_str(),
-                    "may_bill": may_bill,
-                    "reserve": reserve,
-                }));
+                models.push(SlotCandidateModel {
+                    provider_id: record.id.clone(),
+                    provider_name: record.name.clone(),
+                    model_id: model_id.to_owned(),
+                    protocol: record.protocol,
+                    base_url: record.base_url.clone(),
+                    may_bill,
+                    reserve,
+                });
             };
 
             for m in &provider.models {
@@ -1152,6 +1239,36 @@ impl BuiltinVoice {
             }
         }
 
+        Ok((rev, models))
+    }
+
+    pub(super) fn list_debug_slot_models(
+        &self,
+        slot: ModelSlotKind,
+    ) -> Result<Value, DebugApiReject> {
+        let db = self.host.db.lock().map_err(|_| {
+            DebugApiReject::new(
+                500,
+                "db_lock_failed",
+                "运行时数据库锁失败",
+                "请重试。",
+                true,
+            )
+        })?;
+        let (_, candidates) = Self::collect_slot_candidate_models(&db, slot)?;
+        let models: Vec<Value> = candidates
+            .into_iter()
+            .map(|c| {
+                json!({
+                    "provider_id": c.provider_id,
+                    "provider_name": c.provider_name,
+                    "model_id": c.model_id,
+                    "protocol": c.protocol.as_str(),
+                    "may_bill": c.may_bill,
+                    "reserve": c.reserve,
+                })
+            })
+            .collect();
         Ok(json!({
             "slot": slot.as_str(),
             "models": models,
@@ -1168,8 +1285,8 @@ impl BuiltinVoice {
         let _busy_guard = self.try_acquire_ai_test_guard()?;
         self.check_no_active_laser_or_voice()?;
 
-        // 1. 解析并核验目标供应商与模型（纯本地校验，0 次发网、0 次预扣）
-        let (provider_id, model_id, protocol, base_url) = {
+        // 1. 解析并核验目标供应商与模型，并锁定同一账本版本（纯本地校验，0 次发网、0 次预扣）
+        let (provider_id, model_id, may_bill, reserve, expected_registry_revision) = {
             let db = self.host.db.lock().map_err(|_| {
                 DebugApiReject::new(
                     500,
@@ -1181,92 +1298,71 @@ impl BuiltinVoice {
             })?;
             let forbid_ports = self.host.api_service.forbid_loopback_ports();
             if let Some((req_pid, req_mid)) = explicit_target {
-                let record = read_provider_record(&db, &req_pid)
-                    .map_err(|err| {
-                        DebugApiReject::new(
-                            400,
-                            "invalid_request",
-                            scrub_and_truncate_debug_text(&err.user_message(), 200),
-                            "请核对 provider_id 格式后重试。",
-                            false,
-                        )
-                    })?
+                let (rev, candidates) = Self::collect_slot_candidate_models(&db, slot)?;
+                let matched = candidates
+                    .into_iter()
+                    .find(|c| c.provider_id == req_pid && c.model_id == req_mid)
                     .ok_or_else(|| {
                         DebugApiReject::new(
                             404,
                             "model_not_found",
-                            format!("找不到供应商 {req_pid}"),
-                            "可调用 GET /debug/v1/ai/models?slot=... 查看可用供应商与模型。",
+                            format!(
+                                "槽位 {} 的可用候选列表中找不到供应商 {req_pid} 的模型 {req_mid}",
+                                slot.as_str()
+                            ),
+                            "可调用 GET /debug/v1/ai/models?slot=... 查看该槽位已登记或已绑定的可用模型。",
                             false,
                         )
                     })?;
-                if !record.enabled {
-                    return Err(DebugApiReject::new(
-                        409,
-                        "slot_unavailable",
-                        format!("供应商「{}」已停用", record.name),
-                        "请在 MOSS 桌面端「AI 中心」启用该供应商或换用其他可用供应商。",
-                        false,
-                    ));
-                }
-                if let Err(msg) =
-                    validate_slot_admission(slot, record.protocol, &record.base_url, &req_mid)
-                {
-                    return Err(DebugApiReject::new(
+                let eff_url = resolve_slot_effective_url(
+                    slot,
+                    matched.protocol,
+                    &matched.base_url,
+                    &matched.model_id,
+                )
+                .map_err(|msg| {
+                    DebugApiReject::new(
                         400,
                         "invalid_request",
                         scrub_and_truncate_debug_text(&msg, 200),
-                        "可调用 GET /debug/v1/ai/models?slot=... 查看可用于该槽位的模型。",
+                        "请检查供应商基础地址与模型名称。",
                         false,
-                    ));
-                }
-                if slot == ModelSlotKind::DrawImage
-                    && record.protocol == ProviderProtocolFamily::DashScope
-                    && let Err(msg) =
-                        moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
-                            &req_mid, false,
-                        )
-                {
-                    return Err(DebugApiReject::new(
-                        400,
-                        "invalid_request",
-                        scrub_and_truncate_debug_text(&msg, 200),
-                        "该模型不支持作为画板生图槽位模型。",
-                        false,
-                    ));
-                }
-                if !provider_credential_usable_for_slot(&db, slot, &record).unwrap_or(false) {
-                    return Err(DebugApiReject::new(
+                    )
+                })?;
+                verify_provider_outbound_target(
+                    &db,
+                    &matched.provider_id,
+                    &eff_url,
+                    &forbid_ports,
+                    true,
+                )
+                .map_err(|err| {
+                    DebugApiReject::new(
                         409,
                         "slot_unavailable",
-                        "供应商缺少可用密钥、密钥范围不一致或不支持该槽位的套餐密钥",
-                        "请在 MOSS 桌面端「AI 中心」检查该供应商的密钥与地址设置。",
+                        scrub_and_truncate_debug_text(&err.user_message(), 200),
+                        "请检查供应商地址、密钥或本机自环端口设置。",
                         false,
-                    ));
-                }
-                let eff_url =
-                    resolve_slot_effective_url(slot, record.protocol, &record.base_url, &req_mid)
-                        .map_err(|msg| {
-                        DebugApiReject::new(
-                            400,
-                            "invalid_request",
-                            scrub_and_truncate_debug_text(&msg, 200),
-                            "请检查供应商基础地址与模型名称。",
-                            false,
-                        )
-                    })?;
-                verify_provider_outbound_target(&db, &record.id, &eff_url, &forbid_ports, true)
-                    .map_err(|err| {
-                        DebugApiReject::new(
-                            409,
-                            "slot_unavailable",
-                            scrub_and_truncate_debug_text(&err.user_message(), 200),
-                            "请检查供应商地址、密钥或本机自环端口设置。",
-                            false,
-                        )
-                    })?;
-                (record.id, req_mid, record.protocol, record.base_url)
+                    )
+                })?;
+                (
+                    matched.provider_id,
+                    matched.model_id,
+                    matched.may_bill,
+                    matched.reserve,
+                    rev,
+                )
             } else {
+                let snapshot = read_registry_snapshot(&db).map_err(|err| {
+                    DebugApiReject::new(
+                        503,
+                        "registry_corrupted",
+                        scrub_and_truncate_debug_text(&err.user_message(), 200),
+                        "请在 MOSS 桌面端「AI 中心」修复供应商账本。",
+                        false,
+                    )
+                })?;
+                let rev = snapshot.registry_revision;
                 match inspect_slot_binding(&db, slot) {
                     Ok(SlotBindingInspection::Unbound { .. }) => {
                         return Err(DebugApiReject::new(
@@ -1328,7 +1424,8 @@ impl BuiltinVoice {
                                 false,
                             )
                         })?;
-                        (provider_id, model_id, protocol, base_url)
+                        let (bill, resv) = slot_may_bill_and_reserve(slot, protocol, &base_url);
+                        (provider_id, model_id, bill, resv, rev)
                     }
                     Err(err) => {
                         return Err(DebugApiReject::new(
@@ -1344,7 +1441,6 @@ impl BuiltinVoice {
         };
 
         // 2. 计费确认 + 原子预扣配额（落盘成功才允许发网；预扣不退）
-        let (may_bill, reserve) = slot_may_bill_and_reserve(slot, protocol, &base_url);
         if may_bill != "no" && !accept_cost {
             return Err(DebugApiReject::new(
                 403,
@@ -1359,11 +1455,17 @@ impl BuiltinVoice {
         }
         let quota_after = self.reserve_debug_quota(reserve)?;
 
-        // 3. 经 `laser-api` 窄公开方法执行实测（不借 Desktop 通用路由）
+        // 3. 经 `laser-api` 窄公开方法执行实测（绑定 expected_registry_revision，账本变更即 409 拒发）
         let report = self
             .host
             .api_service
-            .run_trusted_ai_slot_test(slot, &provider_id, &model_id, cancel_rx)
+            .run_trusted_ai_slot_test(
+                slot,
+                &provider_id,
+                &model_id,
+                Some(expected_registry_revision),
+                cancel_rx,
+            )
             .map_err(|reject| {
                 let code: &'static str = match reject.code.as_str() {
                     "test_busy" => "test_busy",
@@ -1508,7 +1610,13 @@ impl BuiltinVoice {
             ));
         }
 
-        // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，保证显存冲突返 409 且 0 预扣。
+        // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号与语音设置未发生并发漂移。
+        let expected_rev = self.host.db.lock().ok().and_then(|db| {
+            read_registry_snapshot(&db)
+                .ok()
+                .map(|s| s.registry_revision)
+        });
+        let expected_settings_json = serde_json::to_string(&settings).ok();
         let quota_slot: Arc<Mutex<Option<Result<DebugQuotaSnapshot, DebugApiReject>>>> =
             Arc::new(Mutex::new(None));
         let quota_slot_hook = quota_slot.clone();
@@ -1521,6 +1629,26 @@ impl BuiltinVoice {
                     "MOSS 语音宿主正在关闭或未初始化",
                 ));
             };
+            let current_rev = host_builtin.host.db.lock().ok().and_then(|db| {
+                read_registry_snapshot(&db)
+                    .ok()
+                    .map(|s| s.registry_revision)
+            });
+            let current_settings_json = serde_json::to_string(&host_builtin.settings()).ok();
+            if current_rev != expected_rev || current_settings_json != expected_settings_json {
+                let reject = DebugApiReject::new(
+                    409,
+                    "config_changed",
+                    "预扣校验与执行之间账本或语音设置已变更，已中止本次整链测试（0 外发、0 预扣）",
+                    "请重新发起整链测试以按最新配置核验费用。",
+                    true,
+                );
+                let err = CenterError::new(reject.code, reject.http_status, reject.message.clone());
+                if let Ok(mut slot) = quota_slot_hook.lock() {
+                    *slot = Some(Err(reject));
+                }
+                return Err(err);
+            }
             match host_builtin.reserve_debug_quota(reserve) {
                 Ok(snap) => {
                     if let Ok(mut slot) = quota_slot_hook.lock() {
@@ -1792,7 +1920,7 @@ impl BuiltinVoice {
         }
     }
 
-    /// 桌面主窗口重新开启调试开关时（签发新令牌）创建全新配额文件（0600 原子写、绑定令牌指纹）。
+    /// 桌面主窗口重新开启调试开关时（签发新令牌）创建全新配额文件（0600 原子写、绑定令牌指纹）并重置内存高水位。
     pub(super) fn reset_debug_quota_file(
         &self,
         token: &str,
@@ -1803,15 +1931,33 @@ impl BuiltinVoice {
             .debug_quota_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fp = token_fingerprint_hex(token);
         let file = DebugQuotaFile {
             schema_version: DEBUG_QUOTA_SCHEMA_VERSION,
-            token_sha256: token_fingerprint_hex(token),
+            token_sha256: fp.clone(),
             limit: DEBUG_QUOTA_LIMIT,
             reserved: 0,
             issued_at,
             expires_at,
         };
-        write_debug_json_0600(&self.debug_dir(), &self.debug_quota_path(), &file)
+        write_debug_json_0600(&self.debug_dir(), &self.debug_quota_path(), &file)?;
+        if let Ok(mut hw) = self.debug_quota_high_water.lock() {
+            *hw = Some((fp, 0));
+        }
+        Ok(())
+    }
+
+    fn apply_quota_high_water_locked(&self, fp: &str, disk_reserved: u32) -> u32 {
+        let mut hw = self
+            .debug_quota_high_water
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let effective = match hw.as_ref() {
+            Some((saved_fp, saved_max)) if saved_fp == fp => disk_reserved.max(*saved_max),
+            _ => disk_reserved,
+        };
+        *hw = Some((fp.to_owned(), effective));
+        effective
     }
 
     /// 在持有 `debug_quota_lock` 的前提下严格读取并校验配额文件；缺失、符号链接、损坏或指纹不符一律返回 `None`。
@@ -1826,7 +1972,7 @@ impl BuiltinVoice {
             return None;
         }
         let raw = fs::read_to_string(&path).ok()?;
-        let parsed: DebugQuotaFile = serde_json::from_str(&raw).ok()?;
+        let mut parsed: DebugQuotaFile = serde_json::from_str(&raw).ok()?;
         if parsed.schema_version != DEBUG_QUOTA_SCHEMA_VERSION
             || parsed.limit != DEBUG_QUOTA_LIMIT
             || parsed.reserved > parsed.limit
@@ -1837,6 +1983,10 @@ impl BuiltinVoice {
         if parsed.token_sha256 != expected_fp {
             return None;
         }
+        // 取磁盘值与本进程内存高水位的较大者，防止外部把配额文件改小来回退已用次数
+        parsed.reserved = self
+            .apply_quota_high_water_locked(&expected_fp, parsed.reserved)
+            .min(parsed.limit);
         Some(parsed)
     }
 
@@ -1935,6 +2085,7 @@ impl BuiltinVoice {
                 false,
             ));
         }
+        self.apply_quota_high_water_locked(&file.token_sha256, file.reserved);
         Ok(DebugQuotaSnapshot::from_reserved(file.limit, file.reserved))
     }
 
@@ -2683,13 +2834,38 @@ mod stage1_tests {
         assert_eq!(llm_body["quota"]["reserved"], 2);
         assert_eq!(llm_body["quota"]["remaining"], 98);
 
-        // 7. 上游 401 失败 -> 仍返回 HTTP 200，ok=false，带 elapsed_ms、http_status=401、category=authentication，且响应脱敏
+        // 7. 上游 401 失败（先登记并绑定 bad-key-model 使之位于合法候选集内）-> 仍返回 HTTP 200，ok=false，带 elapsed_ms、http_status=401、category=authentication，且响应脱敏
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &base_fake,
+            Some(&test_secret),
+            "bad-key-model",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        let bad_models: Value = client
+            .get(format!("{base}/debug/v1/ai/models?slot=voice_llm"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let bad_pid = bad_models["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["model_id"] == "bad-key-model")
+            .unwrap()["provider_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let llm_401 = client
             .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
             .header("Authorization", format!("Bearer {token}"))
             .json(&serde_json::json!({
                 "accept_cost": true,
-                "provider_id": bound_pid,
+                "provider_id": bad_pid,
                 "model_id": "bad-key-model",
             }))
             .send()
@@ -4155,6 +4331,264 @@ mod stage1_tests {
             tts_step.source,
             Some("local"),
             "本地/受管克隆合成构造失败时 source 必须如实标为 local，实际：{tts_step:?}"
+        );
+
+        builtin.shutdown();
+    }
+
+    #[test]
+    fn item8_explicit_slot_model_must_be_in_shared_candidate_list_else_404_zero_outbound() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let sse =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &format!("http://{addr}/v1"),
+            None,
+            "registered-model-a",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        let st = builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+        let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+        let token = read_debug_token(temp.path());
+        let base = format!("http://127.0.0.1:{port}");
+        let client = blocking_client();
+
+        let listed: Value = client
+            .get(format!("{base}/debug/v1/ai/models?slot=voice_llm"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let pid = listed["models"][0]["provider_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // 指定未登记在账本或绑定中的任意模型名 -> 404 model_not_found，0 外发、0 预扣
+        let bad = client
+            .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({
+                "accept_cost": true,
+                "provider_id": pid,
+                "model_id": "unregistered-random-model-xyz",
+            }))
+            .send()
+            .unwrap();
+        assert_eq!(
+            bad.status(),
+            404,
+            "未登记在候选列表里的模型必须返回 404 model_not_found，实际：{}",
+            bad.status()
+        );
+        assert_eq!(bad.json::<Value>().unwrap()["error"], "model_not_found");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "拒测必须 0 外发");
+        assert_eq!(
+            builtin.status()["debug_inject"]["quota"]["reserved"],
+            0,
+            "拒测必须 0 预扣"
+        );
+
+        builtin.shutdown();
+    }
+
+    #[test]
+    fn polish_glued_path_redaction_quota_high_water_and_token_restore_bounds() {
+        // 1. 粘连路径与 Windows 路径脱敏
+        let glued = scrub_and_truncate_debug_text(
+            r#"读取失败：/Users/alice/secret.txt 与(/home/bob/data.db)及路径:C:\Users\alice\cfg.json和"D:/private/a.txt"，访问(https://secret.example.com/v1/x)"#,
+            240,
+        );
+        assert!(
+            !glued.contains("/Users/alice"),
+            "未脱敏 macOS 粘连路径：{glued}"
+        );
+        assert!(
+            !glued.contains("/home/bob"),
+            "未脱敏 Linux 括号粘连路径：{glued}"
+        );
+        assert!(
+            !glued.contains("C:\\Users\\alice"),
+            "未脱敏 Windows 粘连路径：{glued}"
+        );
+        assert!(
+            !glued.contains("D:/private"),
+            "未脱敏 Windows 正斜杠路径：{glued}"
+        );
+        assert!(
+            !glued.contains("secret.example.com"),
+            "未脱敏括号粘连 URL：{glued}"
+        );
+
+        // 2. 配额内存高水位：磁盘文件被改小（reserved 从 12 改为 1）时取大值，绝不倒退
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+        builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+        assert_eq!(builtin.reserve_debug_quota(12).unwrap().reserved, 12);
+
+        let quota_path = temp.path().join(DEBUG_QUOTA_REL);
+        let mut q: Value = serde_json::from_slice(&fs::read(&quota_path).unwrap()).unwrap();
+        q["reserved"] = serde_json::json!(1);
+        fs::write(&quota_path, serde_json::to_vec(&q).unwrap()).unwrap();
+
+        let after_tamper = builtin.reserve_debug_quota(1).unwrap();
+        assert_eq!(
+            after_tamper.reserved, 13,
+            "配额文件被改小时必须取内存高水位（12）再加 1 = 13，实际：{after_tamper:?}"
+        );
+
+        // 3. 令牌恢复时间边界：未来 issued_at 或有效期超过 24 小时一律拒绝恢复
+        builtin.shutdown();
+        let now = unix_now_secs();
+        for (issued_at, expires_at, label) in [
+            (now + 3600, now + 7200, "未来 issued_at"),
+            (
+                now.saturating_sub(10),
+                now + 48 * 3600,
+                "有效期超过 24 小时",
+            ),
+        ] {
+            let meta_path = temp.path().join(DEBUG_META_REL);
+            let bad_meta = serde_json::json!({
+                "host": "127.0.0.1",
+                "port": 18009,
+                "issued_at": issued_at,
+                "expires_at": expires_at,
+                "token_file": DEBUG_TOKEN_REL,
+            });
+            fs::write(&meta_path, serde_json::to_vec(&bad_meta).unwrap()).unwrap();
+            let host_bad = Arc::new(
+                laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+            );
+            let b_bad = init(Some(host_bad)).0.unwrap();
+            assert_eq!(
+                b_bad.status()["debug_inject"]["enabled"],
+                false,
+                "{label} 必须拒绝恢复并作废令牌"
+            );
+            b_bad.shutdown();
+            // 重写设置与令牌供下一轮测试
+            let _ = moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+                s.builtin_local.debug_text_inject_enabled = true;
+                Ok(())
+            });
+            let _ = fs::create_dir_all(temp.path().join(DEBUG_DIR_REL));
+            let _ = fs::write(
+                temp.path().join(DEBUG_TOKEN_REL),
+                format!("{}\n", "b".repeat(64)),
+            );
+        }
+    }
+
+    #[test]
+    fn polish_jev_connectivity_vs_timeout_and_manifest_tts_paid_consistency() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+
+        // 绑定 LocalGateway 到 voice_tts -> tts_bench 列表与 manifest voice.tts 必须均视为可能计费（paid=true / reserve=1）
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::LocalGateway,
+            "http://127.0.0.1:9/v1",
+            None,
+            "tts-1",
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+        use moss_voice_server::DebugTtsBenchControl as _;
+        let ctrl = super::tts_bench::DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
+        let overview = ctrl.list_models().unwrap();
+        let cloud_entry = overview.models.iter().find(|m| m.id == "cloud").unwrap();
+        assert!(
+            cloud_entry.paid,
+            "离线合成列表中的 LocalGateway 必须与实际预扣一致标为 paid=true"
+        );
+
+        let manifest = builtin.build_debug_manifest();
+        let tts_test = manifest["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "voice.tts")
+            .unwrap();
+        assert_ne!(
+            tts_test["may_bill"], "no",
+            "已配置付费/未知计费云端合成时，manifest voice.tts 必须如实标注可能收费：{tts_test}"
+        );
+        assert_eq!(tts_test["reserve"], 1, "{tts_test}");
+
+        // Jev 连接被拒 -> 结构化分类必须为 connectivity（不能落成 unknown）
+        let dead_port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceJev,
+            ProviderProtocolFamily::LocalGateway,
+            &format!("http://127.0.0.1:{dead_port}/v1"),
+            None,
+            "onejev_1_6_4b",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        let st = builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+        let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+        let token = read_debug_token(temp.path());
+        let jev_res: Value = blocking_client()
+            .post(format!(
+                "http://127.0.0.1:{port}/debug/v1/ai/slots/voice_jev/test"
+            ))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(jev_res["ok"], false);
+        assert_eq!(
+            jev_res["error"]["category"], "connectivity",
+            "Jev 连不上必须归类 connectivity 而非 unknown：{jev_res}"
         );
 
         builtin.shutdown();

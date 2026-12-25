@@ -726,11 +726,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         speed_adjustable: true,
                         is_primary: !local.tts,
                         is_fallback: false,
-                        paid: !matches!(
-                            *protocol,
-                            moss_ai_protocol::registry::ProviderProtocolFamily::LocalGateway
-                                | moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts
-                        ),
+                        paid: *protocol
+                            != moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts,
                     });
                 }
                 Err(err) => {

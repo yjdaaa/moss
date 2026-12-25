@@ -484,6 +484,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 ai_test_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 active_ai_test_cancels: Mutex::new(Vec::new()),
                 debug_quota_lock: Arc::new(Mutex::new(())),
+                debug_quota_high_water: Mutex::new(None),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,

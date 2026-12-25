@@ -152,6 +152,8 @@ pub struct BuiltinVoice {
     active_ai_test_cancels: Mutex<Vec<tokio::sync::watch::Sender<bool>>>,
     /// 24 小时调试配额文件读写与原子预扣串行锁
     debug_quota_lock: Arc<Mutex<()>>,
+    /// 当前令牌在进程内存中的配额最高已用水位（`(token_sha256, max_reserved)`），防止手动改小磁盘配额文件绕过上限
+    debug_quota_high_water: Mutex<Option<(String, u32)>>,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,

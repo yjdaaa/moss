@@ -389,7 +389,10 @@ impl BuiltinVoice {
                     .ok()
                     .and_then(|s| serde_json::from_str::<DebugMetaFile>(&s).ok());
                 if let (Some(token), Some(meta)) = (token, meta)
+                    && meta.issued_at > 0
+                    && meta.issued_at <= now
                     && meta.expires_at > now
+                    && meta.expires_at.saturating_sub(meta.issued_at) <= DEBUG_TOKEN_TTL_SECS
                 {
                     guard.token = Some(token);
                     guard.issued_at = meta.issued_at;
