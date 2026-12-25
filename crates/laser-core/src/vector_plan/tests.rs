@@ -504,6 +504,44 @@ fn contour_fill_keeps_dots_smaller_than_the_pitch() {
     assert_inside(&dot, &units);
 }
 
+/// 细长尖角和不到两个线距长的小碎块也要刻到（2 mm 高的小字全是这种地方），只许漏掉尖头一点点。
+#[test]
+fn contour_fill_reaches_sharp_tips_and_short_stubs() {
+    let pitch = 0.1;
+    let wedge = vec![(0.0, 0.0), (3.0, 0.0), (0.0, 0.9)];
+    let stub = vec![(0.0, 0.0), (0.16, 0.0), (0.16, 0.07), (0.0, 0.07)];
+    let arrow = vec![(0.0, 0.0), (0.5, 0.17), (0.0, 0.34), (0.12, 0.17)];
+    for shape in [wedge, stub, arrow] {
+        let rings = vec![shape];
+        let units = contour(&rings, pitch);
+        assert_inside(&rings, &units);
+        let hi = rings[0]
+            .iter()
+            .fold((0.0, 0.0), |m: Point, p| (m.0.max(p.0), m.1.max(p.1)));
+        let outline = close_contour(&rings[0]).unwrap();
+        let (mut inside, mut missed) = (0, 0);
+        for i in 0..(hi.0 / 0.01) as usize {
+            for j in 0..(hi.1 / 0.01) as usize {
+                let p = (0.005 + i as f64 * 0.01, 0.005 + j as f64 * 0.01);
+                if !point_in_polygon(p, &outline) {
+                    continue;
+                }
+                inside += 1;
+                let nearest = units
+                    .iter()
+                    .flat_map(|u| unit_points(u).windows(2))
+                    .map(|w| segment_distance(p, w[0], w[1]))
+                    .fold(f64::INFINITY, f64::min);
+                missed += usize::from(nearest > pitch);
+            }
+        }
+        assert!(
+            missed * 30 <= inside,
+            "{rings:?}：{inside} 处里有 {missed} 处没刻到"
+        );
+    }
+}
+
 /// 几个分开的小图形，中间隔着大片空白（像一行稀疏的字）。
 fn sparse() -> Vec<Vec<Point>> {
     (0..4)

@@ -24,8 +24,11 @@ const CLEARANCE: f64 = 0.5;
 /// 两边相距不超过这么多个线距才算窄处。
 const NARROW: f64 = 1.6;
 
-/// 短于这么多个线距的中线、窄块不走。
+/// 短于这么多个线距的中线，只有离别的线远（见 [`ISOLATED`]）才走，否则只会在转接处叠出深点。
 const MIN_LINE: f64 = 2.0;
+
+/// 离最近的线超过这么多个线距就是没刻到：尖角、小分叉里的短中线不能省。
+const ISOLATED: f64 = 1.0;
 
 /// 圈的折线化简误差（mm）。
 const RING_TOLERANCE_MM: f64 = 0.004;
@@ -149,7 +152,7 @@ fn fill_shape(shape: &Shape, pitch: f64, total: &AtomicUsize) -> Result<Vec<Unit
         };
         for part in &narrow {
             let (lo, hi) = bounds(&part[0]);
-            if distance(lo, hi) < MIN_LINE * pitch {
+            if distance(lo, hi) < ISOLATED * pitch {
                 continue;
             }
             let near_rings = rings_around(&level_rings, (lo, hi), pitch, &mut budget)?;
@@ -229,10 +232,15 @@ impl Near {
     }
 
     fn hit(&self, p: Point) -> bool {
-        neighbours(cell(p, self.radius)).any(|key| {
+        self.within(p, self.radius)
+    }
+
+    fn within(&self, p: Point, reach: f64) -> bool {
+        let corner = |sign: f64| (p.0 + sign * reach, p.1 + sign * reach);
+        box_cells(corner(-1.0), corner(1.0), self.radius).any(|key| {
             self.cells
                 .get(&key)
-                .is_some_and(|points| points.iter().any(|&q| distance(p, q) < self.radius))
+                .is_some_and(|points| points.iter().any(|&q| distance(p, q) < reach))
         })
     }
 }
@@ -252,9 +260,9 @@ fn rings_around(
     pitch: f64,
     budget: &mut Budget<'_>,
 ) -> Result<Near, SafetyError> {
-    let reach = CLEARANCE * pitch;
+    let reach = ISOLATED * pitch;
     let (lo, hi) = ((lo.0 - reach, lo.1 - reach), (hi.0 + reach, hi.1 + reach));
-    let mut near = Near::new(reach);
+    let mut near = Near::new(CLEARANCE * pitch);
     for pair in rings.iter().flat_map(|ring| ring.windows(2)) {
         let (a, b) = (pair[0], pair[1]);
         // 先裁到外框里：大图形一圈很长，窄块往往只占一个角
@@ -376,12 +384,14 @@ fn centre_lines(
                     .shoot(from, inward, NARROW * pitch)
                     .map(|gap| (from.0 + inward.0 * gap / 2.0, from.1 + inward.1 * gap / 2.0));
                 let accepted = middle.filter(|&m| {
-                    // 紧跟着的前几个点本来就挨着，不算重复
+                    // 紧跟着的前几个点本来就挨着，不算重复；边走了一段、中点却没动，是绕过尖角又往回走
                     let repeated = neighbours(cell(m, near)).any(|key| {
                         kept.get(&key).is_some_and(|points| {
                             points.iter().any(|&(q, ring, when)| {
                                 distance(q, m) < near
-                                    && (ring != ring_index || at - when > 3.0 * pitch)
+                                    && (ring != ring_index
+                                        || at - when > 3.0 * pitch
+                                        || distance(q, m) < 0.4 * (at - when))
                             })
                         })
                     });
@@ -406,12 +416,29 @@ fn centre_lines(
         }
         lines.push(current);
     }
-    Ok(lines
+    let length = |line: &[Point]| -> f64 { line.windows(2).map(|w| distance(w[0], w[1])).sum() };
+    let (mut chosen, mut short): (Vec<_>, Vec<_>) = lines
         .into_iter()
-        .filter(|line| {
-            line.windows(2).map(|w| distance(w[0], w[1])).sum::<f64>() >= MIN_LINE * pitch
-        })
-        .map(|line| simplify(&line, 0.1 * pitch))
+        .filter(|line| line.len() >= 2)
+        .partition(|line| length(line) >= MIN_LINE * pitch);
+    let mut own = Near::new(near);
+    for line in &chosen {
+        own.add_path(line);
+    }
+    short.sort_by(|a, b| length(b).total_cmp(&length(a)));
+    for line in short {
+        let reach = ISOLATED * pitch;
+        if line
+            .iter()
+            .any(|&p| ![rings, drawn, &own].iter().any(|l| l.within(p, reach)))
+        {
+            own.add_path(&line);
+            chosen.push(line);
+        }
+    }
+    Ok(chosen
+        .iter()
+        .map(|line| simplify(line, 0.1 * pitch))
         .collect())
 }
 
