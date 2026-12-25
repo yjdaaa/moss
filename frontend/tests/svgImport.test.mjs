@@ -7,6 +7,7 @@ import {
   SKIPPED_TEXT_GUIDANCE,
   SVG_IMPORT_LIMITS,
   buildVectorData,
+  isWhitePaint,
   checkSvgGeometryBudget,
   computeSymbolViewBoxTransform,
   countVectorPoints,
@@ -250,6 +251,24 @@ test("矢量数据平移到左上角原点、闭合环首尾相同，空图形�
   assert.deepEqual(data.paths[0].open[0], [[0, 15], [4.123, 15]], "坐标保留 3 位小数");
   assert.equal(countVectorPoints(data), 6);
   assert.equal(buildVectorData([{ rings: [], open: [], fill: true, stroke: true }]), null);
+});
+
+test("白色填充与描边单独标记，透明与彩色不标", () => {
+  assert.ok(isWhitePaint("rgb(255, 255, 255)") && isWhitePaint("rgba(250, 248, 246, 0.9)"));
+  assert.ok(!isWhitePaint("rgb(245, 255, 255)") && !isWhitePaint("rgb(0, 0, 0)") && !isWhitePaint("none"));
+  const ring = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+  const paint = { fill: true, stroke: true, evenOdd: false, closeGap: 0.1, strokeWidthMm: 0.51234 };
+  const data = buildVectorData([
+    shapeFromSubpaths([ring], { ...paint, fillWhite: true, strokeWhite: false }),
+    shapeFromSubpaths([ring], { ...paint, fillWhite: false, strokeWhite: true }),
+    shapeFromSubpaths([ring], { ...paint, fill: false, fillWhite: true, strokeWhite: false }),
+  ]);
+  const marks = data.paths.map(({ rings: _rings, open: _open, ...rest }) => rest);
+  assert.deepEqual(marks, [
+    { fill: true, stroke: true, fill_white: true },
+    { fill: true, stroke: true, stroke_white: true, stroke_width: 0.512 },
+    { fill: false, stroke: true },
+  ]);
 });
 
 test("样式清洗去掉外链与 @import；r80 统一导入提示区分展开、丢弃原因与跳过文字", () => {

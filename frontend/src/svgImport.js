@@ -809,7 +809,7 @@ export function orientForEvenOdd(rings) {
 }
 
 /** 由采样得到的子路径（已是毫米坐标）整理成一个图形：填充图形的子路径一律闭合；开放线只在描边时保留。 */
-export function shapeFromSubpaths(subpaths, { fill, stroke, evenOdd, closeGap }) {
+export function shapeFromSubpaths(subpaths, { fill, stroke, evenOdd, closeGap, ...paint }) {
   const rings = [];
   const open = [];
   for (const sub of subpaths) {
@@ -825,7 +825,7 @@ export function shapeFromSubpaths(subpaths, { fill, stroke, evenOdd, closeGap })
       open.push(sub);
     }
   }
-  return { rings: evenOdd ? orientForEvenOdd(rings) : rings, open, fill, stroke };
+  return { rings: evenOdd ? orientForEvenOdd(rings) : rings, open, fill, stroke, ...paint };
 }
 
 const round = (value) => Math.round(value * 1000) / 1000;
@@ -862,6 +862,9 @@ export function buildVectorData(shapes) {
       open: shape.open.map(move),
       fill: Boolean(shape.fill),
       stroke: Boolean(shape.stroke),
+      // 白色表示不刻：后端据此把它盖住的内容扣掉
+      ...(shape.fill && shape.fillWhite ? { fill_white: true } : {}),
+      ...(shape.stroke && shape.strokeWhite ? { stroke_white: true, stroke_width: round(shape.strokeWidthMm) } : {}),
     }));
   return { version: 1, size: [round(maxX - minX), round(maxY - minY)], paths };
 }
@@ -914,6 +917,12 @@ function visiblePaint(value) {
   if (!paint || paint === "none" || paint === "transparent") return false;
   if (/^rgba\(.*,\s*0(\.0+)?\s*\)$/.test(paint)) return false;
   return true;
+}
+
+/** 计算后的颜色（`rgb(…)` / `rgba(…)`）是不是白色：三个通道都大于 245，与后端 `sketch.rs::paint` 一致。 */
+export function isWhitePaint(value) {
+  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(String(value ?? "").trim().toLowerCase());
+  return Boolean(rgb) && rgb.slice(1, 4).every((channel) => Number(channel) > 245);
 }
 
 /**
@@ -972,11 +981,24 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
       // 变换后的最大伸缩倍数，换算采样间距
       const stretch = Math.max(Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d)) || 1;
       totalLengthMm += length * stretch * unitMm;
-      measured.push({ el, matrix, length, stretch, fill, stroke, evenOdd: style.fillRule === "evenodd" });
+      measured.push({
+        el,
+        matrix,
+        length,
+        stretch,
+        paint: {
+          fill,
+          stroke,
+          evenOdd: style.fillRule === "evenodd",
+          fillWhite: isWhitePaint(style.fill),
+          strokeWhite: isWhitePaint(style.stroke),
+          strokeWidthMm: (parseFloat(style.strokeWidth) || 0) * stretch * unitMm,
+        },
+      });
     }
     const stepMm = Math.max(effectiveLimits.sampleStepMm, totalLengthMm / (effectiveLimits.maxPoints * 0.9));
     const shapes = [];
-    for (const { el, matrix, length, stretch, fill, stroke, evenOdd } of measured) {
+    for (const { el, matrix, length, stretch, paint } of measured) {
       const stepUser = stepMm / (stretch * unitMm);
       const count = Math.max(2, Math.ceil(length / stepUser));
       const points = [];
@@ -986,7 +1008,7 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
       }
       const gap = stepMm * 1.5 + 1e-6;
       const subpaths = splitAtJumps(points, gap).map((sub) => simplifyPolyline(sub, effectiveLimits.simplifyMm));
-      shapes.push(shapeFromSubpaths(subpaths, { fill, stroke, evenOdd, closeGap: gap }));
+      shapes.push(shapeFromSubpaths(subpaths, { ...paint, closeGap: gap }));
     }
     const data = buildVectorData(shapes);
     if (!data) {
