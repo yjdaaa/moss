@@ -22,6 +22,7 @@ use super::*;
 pub const DEBUG_DIR_REL: &str = "debug";
 pub const DEBUG_TOKEN_REL: &str = "debug/voice-debug.token";
 pub const DEBUG_META_REL: &str = "debug/voice-debug.json";
+pub const DEBUG_QUOTA_REL: &str = "debug/voice-debug-quota.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DebugMetaFile {
@@ -103,7 +104,7 @@ fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn reject_symlink(path: &Path) -> Result<(), String> {
+pub(super) fn reject_symlink(path: &Path) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && is_link_or_reparse(&meta)
     {
@@ -112,7 +113,7 @@ fn reject_symlink(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_private_debug_dir(dir: &Path) -> Result<(), String> {
+pub(super) fn ensure_private_debug_dir(dir: &Path) -> Result<(), String> {
     reject_symlink(dir)?;
     if let Some(parent) = dir.parent() {
         reject_symlink(parent)?;
@@ -196,13 +197,17 @@ fn write_token_file_0600(dir: &Path, token_path: &Path, token: &str) -> Result<(
     Ok(())
 }
 
-fn write_meta_file(dir: &Path, meta_path: &Path, meta: &DebugMetaFile) -> Result<(), String> {
+pub(super) fn write_debug_json_0600<T: Serialize>(
+    dir: &Path,
+    target_path: &Path,
+    value: &T,
+) -> Result<(), String> {
     use std::io::Write;
     ensure_private_debug_dir(dir)?;
-    reject_symlink(meta_path)?;
+    reject_symlink(target_path)?;
     let body =
-        serde_json::to_string_pretty(meta).map_err(|e| format!("序列化调试入口信息失败：{e}"))?;
-    let tmp = unique_debug_tmp(meta_path)?;
+        serde_json::to_string_pretty(value).map_err(|e| format!("序列化调试状态文件失败：{e}"))?;
+    let tmp = unique_debug_tmp(target_path)?;
     let write_res: Result<(), String> = (|| {
         let mut opts = fs::OpenOptions::new();
         opts.create_new(true).write(true);
@@ -213,31 +218,48 @@ fn write_meta_file(dir: &Path, meta_path: &Path, meta: &DebugMetaFile) -> Result
         }
         let mut file = opts
             .open(&tmp)
-            .map_err(|e| format!("写入调试入口信息失败：{e}"))?;
+            .map_err(|e| format!("写入调试状态临时文件失败：{e}"))?;
         file.write_all(body.as_bytes())
-            .map_err(|e| format!("写入调试入口信息失败：{e}"))?;
+            .map_err(|e| format!("写入调试状态文件失败：{e}"))?;
         file.sync_all()
-            .map_err(|e| format!("落盘调试入口信息失败：{e}"))?;
+            .map_err(|e| format!("落盘调试状态文件失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("设置调试状态文件权限 0600 失败：{e}"))?;
+        }
         Ok(())
     })();
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&tmp, meta_path) {
+    if let Err(err) = fs::rename(&tmp, target_path) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("替换调试入口信息失败：{err}"));
+        return Err(format!("替换调试状态文件失败：{err}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(target_path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("确认调试状态文件权限 0600 失败：{e}"))?;
     }
     Ok(())
+}
+
+fn write_meta_file(dir: &Path, meta_path: &Path, meta: &DebugMetaFile) -> Result<(), String> {
+    write_debug_json_0600(dir, meta_path, meta)
 }
 
 fn remove_debug_files(runtime_dir: &Path) {
     let _ = fs::remove_file(runtime_dir.join(DEBUG_TOKEN_REL));
     let _ = fs::remove_file(runtime_dir.join(DEBUG_META_REL));
+    let _ = fs::remove_file(runtime_dir.join(DEBUG_QUOTA_REL));
 }
 
 impl BuiltinVoice {
-    fn debug_dir(&self) -> PathBuf {
+    pub(super) fn debug_dir(&self) -> PathBuf {
         self.host.runtime_root.path.join(DEBUG_DIR_REL)
     }
 
@@ -247,6 +269,10 @@ impl BuiltinVoice {
 
     pub(super) fn debug_meta_path(&self) -> PathBuf {
         self.host.runtime_root.path.join(DEBUG_META_REL)
+    }
+
+    pub(super) fn debug_quota_path(&self) -> PathBuf {
+        self.host.runtime_root.path.join(DEBUG_QUOTA_REL)
     }
 
     /// 同步当前运行中 `VoiceServer` 与宿主持有的调试入口全部实际监听端口到 `ApiService`，
@@ -456,6 +482,10 @@ impl BuiltinVoice {
         let token = generate_random_token().map_err(internal)?;
         write_token_file_0600(&self.debug_dir(), &self.debug_token_path(), &token)
             .map_err(internal)?;
+        if let Err(err) = self.reset_debug_quota_file(&token, issued_at, expires_at) {
+            remove_debug_files(&self.host.runtime_root.path);
+            return Err(internal(err));
+        }
 
         let rollback = |server_opt: Option<&VoiceServer>, slot: &mut DebugInjectRuntime| {
             self.debug_gate.disable();
@@ -580,6 +610,10 @@ impl BuiltinVoice {
             .and_then(|g| g.as_ref().map(VoiceServer::bench_windows))
             .unwrap_or_default();
         let enabled = active.is_some();
+        let quota = active
+            .as_ref()
+            .and_then(|a| a.token.as_deref())
+            .map(|token| self.read_debug_quota_snapshot_for_token(token));
         json!({
             "enabled": enabled,
             "active": enabled && port.is_some(),
@@ -590,6 +624,7 @@ impl BuiltinVoice {
             "ttl_hours": DEBUG_TOKEN_TTL_SECS / 3600,
             "token_file_rel": DEBUG_TOKEN_REL,
             "meta_file_rel": DEBUG_META_REL,
+            "quota": quota,
             "bench_windows": bench_windows,
         })
     }

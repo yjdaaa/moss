@@ -173,11 +173,13 @@ impl DesktopTtsBenchControl {
         .map(|cand| cand.id)
     }
 
+    /// 返回 `(tts, label, kind, voice, speed, is_free)`。
+    /// 其中 `is_free` 仅在明确免费协议（`EdgeTts`）时为 `true`，`LocalGateway` 等无法确认计费的协议按收费处理。
     fn build_cloud_tts(
         builtin: &BuiltinVoice,
         settings: &moss_voice::settings::VoiceSettings,
         speed_override: Option<f32>,
-    ) -> Result<(Arc<dyn Tts>, String, String, String, f32), DebugTtsBenchError> {
+    ) -> Result<(Arc<dyn Tts>, String, String, String, f32, bool), DebugTtsBenchError> {
         let colab = builtin.active_colab(settings).map_err(|e| {
             DebugTtsBenchError::new(
                 400,
@@ -198,8 +200,18 @@ impl DesktopTtsBenchControl {
                 "colab".to_owned(),
                 c.tts_voice,
                 speed,
+                false,
             ));
         }
+        let is_free = matches!(
+            builtin.inspect_voice_slot_binding(moss_ai_protocol::registry::ModelSlotKind::VoiceTts),
+            Ok(
+                laser_runtime::provider_registry::SlotBindingInspection::RegistryRef {
+                    protocol: moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts,
+                    ..
+                }
+            )
+        );
         match builtin.resolve_cloud_voice_tts_with_speed(speed_override) {
             Ok(Some(resolved)) => Ok((
                 resolved.tts,
@@ -207,6 +219,7 @@ impl DesktopTtsBenchControl {
                 "cloud".to_owned(),
                 resolved.voice,
                 resolved.speed,
+                is_free,
             )),
             Ok(None) => Err(DebugTtsBenchError::new(
                 404,
@@ -659,8 +672,11 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         speed_adjustable: true,
                         is_primary: !local.tts,
                         is_fallback: false,
-                        paid: *protocol
-                            != moss_ai_protocol::registry::ProviderProtocolFamily::LocalGateway,
+                        paid: !matches!(
+                            *protocol,
+                            moss_ai_protocol::registry::ProviderProtocolFamily::LocalGateway
+                                | moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts
+                        ),
                     });
                 }
                 Err(err) => {
@@ -726,8 +742,34 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         };
 
         if resolved_id == "cloud" {
-            let (tts, label, kind, voice, speed) =
+            // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
+            let (tts, label, kind, voice, speed, is_free) =
                 Self::build_cloud_tts(&builtin, &settings, req.speed)?;
+            let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
+                DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                    .with_next_step(reject.next_step, reject.retryable)
+            })?;
+            if !is_free {
+                if !req.accept_cost {
+                    return Err(DebugTtsBenchError::new(
+                        403,
+                        "cost_not_accepted",
+                        "云端语音合成可能产生上游费用，须显式传 accept_cost: true 后才能执行",
+                    )
+                    .with_next_step(
+                        "征得用户同意后，传入 accept_cost: true（或使用 tts-bench.mjs --models cloud）重试。",
+                        false,
+                    ));
+                }
+                builtin.check_no_active_laser_or_voice().map_err(|reject| {
+                    DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                        .with_next_step(reject.next_step, reject.retryable)
+                })?;
+                let _quota = builtin.reserve_debug_quota(1).map_err(|reject| {
+                    DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                        .with_next_step(reject.next_step, reject.retryable)
+                })?;
+            }
             let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) =
                 Self::run_stream_synth(tts, &req.text)?;
             return Ok(DebugTtsSynthOutput {
@@ -743,6 +785,11 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 samples,
             });
         }
+
+        let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
+            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                .with_next_step(reject.next_step, reject.retryable)
+        })?;
 
         let spec = local_models::spec_of(&resolved_id, ModelKind::Tts).ok_or_else(|| {
             DebugTtsBenchError::new(

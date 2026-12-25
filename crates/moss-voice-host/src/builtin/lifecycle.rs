@@ -480,6 +480,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 debug_gate: Arc::new(moss_voice_server::debug_api::DebugApiGate::new()),
                 debug_listener: Mutex::new(None),
                 debug_listener_live_port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
+                ai_test_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                debug_quota_lock: Arc::new(Mutex::new(())),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,
@@ -1129,7 +1131,7 @@ impl BuiltinVoice {
         self.status()
     }
 
-    fn has_active_voice_turn(&self) -> bool {
+    pub(super) fn has_active_voice_turn(&self) -> bool {
         self.server
             .lock()
             .ok()

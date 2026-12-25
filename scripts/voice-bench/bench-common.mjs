@@ -412,12 +412,13 @@ export function listDebugTtsModels(baseUrl, token, { timeoutMs = 15_000 } = {}) 
 export function synthesizeDebugTts(
   baseUrl,
   token,
-  { modelId, text, format = "wav", speed = undefined, speaker = undefined },
+  { modelId, text, format = "wav", speed = undefined, speaker = undefined, acceptCost = false },
   { timeoutMs = 120_000 } = {},
 ) {
   const body = { model_id: modelId, text, format };
   if (typeof speed === "number" && Number.isFinite(speed)) body.speed = speed;
   if (Number.isInteger(speaker)) body.speaker = speaker;
+  if (acceptCost === true) body.accept_cost = true;
   return debugFetch(baseUrl, token, "/debug/v1/tts/synthesize", {
     method: "POST",
     body,

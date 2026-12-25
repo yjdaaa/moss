@@ -144,6 +144,10 @@ pub struct BuiltinVoice {
     debug_listener: Mutex<Option<ai_test::DebugListenerHandle>>,
     /// 调试监听器真实持有 OS 套接字期间的端口（监听器任务真正退出 Drop 时清零，供自环 SSRF 拦截集合持续覆盖）
     debug_listener_live_port: Arc<std::sync::atomic::AtomicU16>,
+    /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
+    ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// 24 小时调试配额文件读写与原子预扣串行锁
+    debug_quota_lock: Arc<Mutex<()>>,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,
