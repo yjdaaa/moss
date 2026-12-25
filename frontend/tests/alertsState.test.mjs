@@ -1380,6 +1380,9 @@ test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump 
   });
 
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv()), true);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/device/voice" })), true);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/device/voice/model" })), true);
+  assert.equal(TARGETS.camera.path, "/device/camera");
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/" })), false);
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ focused: false })), false);
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ open: false })), false);

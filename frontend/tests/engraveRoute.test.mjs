@@ -363,9 +363,9 @@ test("r49 画板：画布与上次预览本机保存、切页面常驻、发送�
   assert.equal(drawSendNotice({ ...base, canActOnWorkflow: false }), null);
 
   const { readFileSync } = await import("node:fs");
-  const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(main, /id="draw-keepalive"/, "创作画板常驻");
-  assert.match(main, /style=\{drawActive \? undefined : \{ display: "none" \}\}/, "切走只隐藏不卸载");
+  const shell = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
+  assert.match(shell, /id="draw-keepalive"/, "创作画板常驻");
+  assert.match(shell, /style=\{drawActive \? undefined : \{ display: "none" \}\}/, "切走只隐藏不卸载");
   const page = readPageSource("pages/DrawPage.jsx");
   assert.match(page, /initialData=\{initialScene \?/, "打开时恢复上次的画布");
   assert.match(page, /DRAW_LAST_PREVIEW_KEY/, "记住上次预览");

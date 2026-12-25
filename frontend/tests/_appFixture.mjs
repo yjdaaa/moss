@@ -32,18 +32,34 @@ export const openAppEnv = ({ webgl = false } = {}) =>
  * `touch` 决定触屏与手机布局；`handler(path, body, state)` 可接管单个接口，返回值即 result；
  * 返回 `{ httpStatus, body }` 时按原样回复（模拟失败响应）。
  */
-export async function openApp(env, { kind = "local", viewport, touch = kind !== "desktop", connected = true, jobs = [], approvals = [], recent = null, handler = null } = {}) {
+export async function openApp(
+  env,
+  {
+    kind = "local",
+    viewport,
+    touch = kind !== "desktop",
+    connected = true,
+    jobs = [],
+    approvals = [],
+    recent = null,
+    theme = null,
+    live = null,
+    airOff = [],
+    handler = null,
+  } = {},
+) {
   const base = env.base;
   const context = await env.newContext({
     viewport,
     locale: "zh-CN",
-    // 动态背景在软件渲染下很吃 CPU，测试只关心布局与交互
+    ...(theme ? { colorScheme: theme } : {}),
+    // 禁用多余动效，测试只关心布局与交互
     reducedMotion: "reduce",
     ...(touch ? { userAgent: ANDROID_UA, isMobile: true, hasTouch: true } : {}),
   });
-  const st = { connected, jobs, approvals, recent, posts: [], errors: [] };
+  const st = { connected, jobs, approvals, recent, live, airOff, posts: [], errors: [] };
   const origin = kind === "remote" ? "http://192.0.2.20:9666" : "http://127.0.0.1:9666";
-  await context.addInitScript(({ mode }) => {
+  await context.addInitScript(({ mode, prefTheme }) => {
     window.__TAURI__ = {
       core: {
         invoke: async (command) => {
@@ -55,6 +71,9 @@ export async function openApp(env, { kind = "local", viewport, touch = kind !== 
       },
       event: { listen: async () => () => {} },
     };
+    if (prefTheme && !localStorage.getItem("moss_theme")) {
+      localStorage.setItem("moss_theme", prefTheme);
+    }
     if (mode === "remote") {
       localStorage.setItem("moss.remoteHost", "192.0.2.20:9666");
       localStorage.setItem("laserLab.authToken", "t".repeat(32));
@@ -62,7 +81,7 @@ export async function openApp(env, { kind = "local", viewport, touch = kind !== 
     localStorage.setItem("laser-forge-conn-mode", "network");
     localStorage.setItem("laser-forge-host", "192.0.2.10");
     localStorage.setItem("laser-forge-telnet-port", "23");
-  }, { mode: kind });
+  }, { mode: kind, prefTheme: theme });
   const wf = (id, extra = {}) => ({ workflow_id: id, status: "preview_ready", source_type: "text", origin: "desktop", created_at: 1766500000, updated_at: 1766500000, next_actions: ["status", "cancel", "confirm_send"], input: { text: "张三", material: "椴木", thickness_mm: 3, origin: "center" },
     artifacts: { mode: "vector", gcode_file: id + ".gcode", gcode_sha256: "a".repeat(64), path_preview_file: id + ".path.png", image_file: id + ".png", width_mm: 40, height_mm: 15, origin: "center", origin_note: "开刻前把激光头移到木牌中心", frame_mm: { min_x: -20, max_x: 20, min_y: -7.5, max_y: 7.5 }, actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 }, time_estimate: { estimated_seconds: 318, estimated_minutes: 5.3 } },
     web: { gcode_preview_url: "/preview?path=" + id + ".path.png", image_preview_url: "/preview?path=" + id + ".png", gcode_download_url: "/preview?path=" + id + ".gcode&download=1" }, ...extra });
@@ -82,7 +101,7 @@ export async function openApp(env, { kind = "local", viewport, touch = kind !== 
     if (custom) return json(custom);
     switch (p) {
       case "/api/health": return json({ ok: true });
-      case "/api/system/info": return json({ version: "0.6.0", mcp: { connected: false }, voice: { mode: "official", phase: "idle", level: 0 }, active_job_count: st.jobs.length, pending_approval_sig: st.approvals.map((item) => item.approval_id).join(), ai_preview_sig: "", can_edit_operator_settings: kind !== "remote", can_write_reference_data: kind !== "remote", can_acknowledge_stop: true, machine_profiles: { targets: {} }, laser_framing_shape: "box", laser_engrave_route: "vector", laser_text_origin: "center", ...(st.connected ? { laser_connected: true, laser_connected_target_key: "net:192.0.2.10:23", laser_live_status: { state: "Idle", raw: "<Idle>" } } : {}) });
+      case "/api/system/info": return json({ version: "0.6.0", mcp: { connected: false }, voice: { mode: "official", phase: "idle", level: 0 }, active_job_count: st.jobs.length, pending_approval_sig: st.approvals.map((item) => item.approval_id).join(), ai_preview_sig: "", can_edit_operator_settings: kind !== "remote", can_write_reference_data: kind !== "remote", can_acknowledge_stop: true, machine_profiles: { targets: {} }, laser_framing_shape: "box", laser_engrave_route: "vector", laser_text_origin: "center", ...(st.connected ? { laser_connected: true, laser_connected_target_key: "network:192.0.2.10:23", laser_live_status: st.live || { state: "Idle", raw: "<Idle>" }, verified_connection_capabilities: { target_key: "network:192.0.2.10:23", verified_at: 1766500000, machine_limits: { x_travel_mm: 200, y_travel_mm: 200 } } } : {}) });
       case "/api/connection/check": st.connected = true; return json({ connected: true, network_connected: true, serial_connected: false, summary: "控制器已连接", machine_limits: { x_travel_mm: 200, y_travel_mm: 200 }, features: { has_air_assist: true }, capabilities: {} });
       case "/api/connection/disconnect": st.connected = false; return json({ connected: false });
       case "/api/engrave-route": return json({ route: "vector" });
@@ -100,7 +119,7 @@ export async function openApp(env, { kind = "local", viewport, touch = kind !== 
         if (body.action === "status") return json(wf(body.workflow_id));
         if (body.action === "confirm_send") return json({ workflow_id: body.workflow_id, status: "sending", send_result: { running: true, target: "192.0.2.10:23", lines_sent: 10, total_lines: 100 } });
         return json({ workflow_id: body.workflow_id, status: "cancelled", workflows: [] });
-      case "/api/jobs/stop-targets": return json({ jobs: st.jobs, manual_air_off_alerts: [], can_acknowledge_stop: true });
+      case "/api/jobs/stop-targets": return json({ jobs: st.jobs, manual_air_off_alerts: st.airOff || [], can_acknowledge_stop: true });
       case "/api/safe-action": return json({ ok: true, message: "急停 0x18 已写出" });
       case "/v1/approvals": return json({ approvals: st.approvals, server_time: Math.floor(Date.now() / 1000), ttl_seconds: 120 });
       case "/api/ai/providers": return json({ initialized: true, lifecycle: "registry_active", registry_revision: 1, providers: [{ id: "ali", name: "百炼", protocol: "dashscope", enabled: true, has_key: true, key_hint: "sk-ab••••9f2c", models: [{ id: "qwen-plus", display_name: "Qwen Plus", detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "heuristic_rule" }], binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" } }], slots: {} });

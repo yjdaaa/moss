@@ -182,9 +182,9 @@ test("S3【安全】：inFlightContexts consume:false 不抢占当前可见页�
 test("S3 接线核对：DrawPage 与 HomePage 在提交/续雕均登记 trackInFlight 并在终态 settleInFlight", () => {
   const drawSrc = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
   const homeSrc = readFileSync(new URL("../src/pages/HomePage.jsx", import.meta.url), "utf8");
-  const mainSrc = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
+  const shellSrc = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
 
-  assert.match(mainSrc, /useInFlightEstop\(\)/, "main.jsx 应挂载 App 级在途急停兜底");
+  assert.match(shellSrc, /useInFlightEstop\(/, "AppShell.jsx 应挂载 App 级在途急停兜底");
   assert.ok((drawSrc.match(/trackInFlight\(/g) || []).length >= 4, "DrawPage 提交、续雕、审批接管与活动作业接管均须登记");
   assert.ok((drawSrc.match(/settleInFlight\(/g) || []).length >= 4, "DrawPage 终态、审批过期与同步被拒须结清");
   assert.ok((homeSrc.match(/trackInFlight\(/g) || []).length >= 2, "HomePage 开刻与续雕提交须登记");

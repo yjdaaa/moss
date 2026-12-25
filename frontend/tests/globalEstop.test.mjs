@@ -498,8 +498,8 @@ test("双设备切页急停：隐藏画板有在途任务时补发，空闲时�
 
 test("DrawPage 隐藏时沿用提交时的目标，当前浏览器设置仅供空闲可见画板使用", () => {
   const drawSource = readPageSource("pages/DrawPage.jsx");
-  const mainSource = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(mainSource, /<DrawPage[^>]*\bactive=\{drawActive\}/);
+  const shellSource = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
+  assert.match(shellSource, /<DrawPage[^>]*\bactive=\{drawActive\}/);
   assert.match(drawSource, /usePageEmergencyStop\(\s*\(\) => drawEstopContexts\(\{[^}]*inFlight: inFlightJobsRef\.current\.values/);
   assert.match(drawSource, /const inFlight = \{ jobId: workflowId, target: estopTargetArgs\(form\) \}/);
 });

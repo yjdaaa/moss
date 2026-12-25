@@ -138,7 +138,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
     const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
     const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/materialLabState.js");
-    const { SideNav } = await server.ssrLoadModule("/src/components/SideNav.jsx");
+    const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { FoldHeader } = await server.ssrLoadModule("/src/components/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/components/ConsoleDrawer.jsx");
     const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx");
@@ -201,7 +201,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     let navHtmlCache;
     const getNavHtml = () => (navHtmlCache ??= renderToStaticMarkup(
-      React.createElement(SideNav, { currentPath: "/", onNavigate: () => {}, showVoice: true }),
+      React.createElement(ShellTopBar, { activeTab: "home", onNavigate: () => {}, onEmergencyStop: () => {} }),
     ));
 
     let monitorHtmlCache;
@@ -421,8 +421,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinHtml, /id="twin-conn-summary"/);
     assert.match(twinHtml, /id="twin-open-connection"[\s\S]*?修改连接/);
     assert.match(twinHtml, /已连接/);
-    const mainSrc = readFileSync(path.join(srcRoot, "main.jsx"), "utf8");
-    assert.match(mainSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
+    const shellSrc = readFileSync(path.join(srcRoot, "app/AppShell.jsx"), "utf8");
+    assert.match(shellSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
     });
 
     // ---------- B5 ----------
@@ -649,7 +649,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const twinHtml = getTwinHtml();
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
-    const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
+    const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { SendOverlay } = await server.ssrLoadModule("/src/components/SendOverlay.jsx");
     const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
 
@@ -700,11 +700,11 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(closeModalHtml, /左侧栏底部的「偏好设置」/);
     assert.doesNotMatch(navHtml, /窗口右上角/);
 
-    // 4. 顶栏、实验室与发送覆盖层去掉重复英文小标，画板根节点不再嵌套 <main>
+    // 4. 新外壳顶栏、实验室与发送覆盖层去掉重复英文小标，画板根节点不再嵌套 <main>
     const topHtml = renderToStaticMarkup(
-      React.createElement(Navbar, { currentPath: "/twin", onNavigate: () => {}, onEmergencyStop: () => {} }),
+      React.createElement(ShellTopBar, { activeTab: "device", onNavigate: () => {}, onEmergencyStop: () => {} }),
     );
-    assert.match(topHtml, /<h1 class="ob-title">数字孪生舱<\/h1>/);
+    assert.match(topHtml, /id="nav-estop"/);
     assert.doesNotMatch(topHtml, /DIGITAL TWIN 3D|LASER FORGE/);
     assert.doesNotMatch(paramsHtml, />(Raster|Outline|Cut)<\/small>|Passes/);
     assert.match(paramsHtml, /加工遍数/);
@@ -715,24 +715,24 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(overlaySendingHtml, /正在与控制器通信，请勿关闭页面/);
     assert.doesNotMatch(drawSrc, /<main\s+className="app-shell/);
 
-    // 5. 选择框、侧栏待审批徽标、底部抽屉可折叠与加工内容按钮对齐
+    // 5. 选择框、顶栏待审批提醒胶囊、底部抽屉可折叠与加工内容按钮对齐
     const localModelsSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LocalModelsGroup.jsx"), "utf8");
     const consoleSrc = readFileSync(path.join(srcRoot, "components/ConsoleDrawer.jsx"), "utf8");
 
     assert.match(localModelsSrc, /<SchemeCardsSection/, "本地模型顶部统一由 SchemeCardsSection 提供整套方案切换");
     assert.doesNotMatch(localModelsSrc, /ModelPairingGuide/, "旧版重复的按场景选模型折叠条已收口至一键套用方案");
 
-    const sideBadgeHtml = renderToStaticMarkup(
-      React.createElement(SideNav, {
-        currentPath: "/",
+    const topBadgeHtml = renderToStaticMarkup(
+      React.createElement(ShellTopBar, {
+        activeTab: "home",
         onNavigate: () => {},
-        showVoice: true,
+        onEmergencyStop: () => {},
+        approvalsEnabled: true,
         approvalCount: 3,
-        collapsed: true,
       }),
     );
-    assert.match(sideBadgeHtml, /class="ob-nav-badge"[^>]*>3</, "侧栏语音中心展示待审批徽标");
-    assert.match(sideBadgeHtml, /语音中心（3 项待审批）/, "收起侧栏时悬停标题附带待审批数量");
+    assert.match(topBadgeHtml, /id="nav-approvals"/, "新顶栏在有待审批请求时展示醒目提醒胶囊");
+    assert.match(topBadgeHtml, /3 个请求等你同意/, "待审批胶囊清晰显示数量");
 
     const drawerTabsHtml = renderToStaticMarkup(
       React.createElement(ConsoleDrawer, { logs: [], onClear: () => {}, mcpStatus: { configured: true, connected: true } }),

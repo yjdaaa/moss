@@ -92,13 +92,45 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
     redirect: "/",
   });
 
-  // parentOf
+  // 多级下级页解析与层级返回（如 /device/voice/model、/settings/ai/add）
+  assert.deepEqual(resolveRoute("/device/voice/model", desktop), {
+    tab: "device",
+    page: "device-voice-model",
+    params: { section: "voice", subpath: "model" },
+  });
+  assert.deepEqual(resolveRoute("/device/voice/model/asr", desktop), {
+    tab: "device",
+    page: "device-voice-model-asr",
+    params: { section: "voice", subpath: "model/asr" },
+  });
+  assert.deepEqual(resolveRoute("/settings/ai/add", desktop), {
+    tab: "settings",
+    page: "settings-ai-add",
+    params: { section: "ai", subpath: "add" },
+  });
+  assert.deepEqual(resolveRoute("/?p=workbench&tool=image", desktop), {
+    tab: "home",
+    page: "workbench",
+    params: { p: "workbench", tool: "image" },
+  });
+
+  // parentOf 同时支持 page 名与多级路径
   assert.equal(parentOf("works"), "/");
+  assert.equal(parentOf("/?p=works"), "/");
+  assert.equal(parentOf("/?p=workbench&tool=text"), "/");
   assert.equal(parentOf("device-laser"), "/device");
   assert.equal(parentOf("device-voice"), "/device");
   assert.equal(parentOf("device-camera"), "/device");
+  assert.equal(parentOf("device-voice-model"), "/device/voice");
+  assert.equal(parentOf("/device/voice/model/asr"), "/device/voice/model");
+  assert.equal(parentOf("/device/voice/model"), "/device/voice");
+  assert.equal(parentOf("/device/voice"), "/device");
+  assert.equal(parentOf("/device"), null);
   assert.equal(parentOf("settings-phone"), "/settings");
   assert.equal(parentOf("settings-advanced"), "/settings");
+  assert.equal(parentOf("/settings/ai/add"), "/settings/ai");
+  assert.equal(parentOf("/settings/ai"), "/settings");
+  assert.equal(parentOf("/settings"), null);
   assert.equal(parentOf("home"), null);
   assert.equal(parentOf("device"), null);
   assert.equal(parentOf("settings"), null);
@@ -188,23 +220,59 @@ test("useAppRouter：导航、popstate 补序号、滚动恢复、__mossHandleBa
       // 首页无弹层时返回键返 false（交安卓外壳退后台，不杀进程）
       assert.equal(win.__mossHandleBack(), false);
 
-      // 模拟审批卡自行 pushState({}) 无 obIndex 再派发 popstate
+      // 模拟审批卡自行 pushState({}) 无 obIndex 再派发 popstate：旧地址 /voice 自动重定向到 /device/voice
       win.history.pushState({}, "", "/voice");
       win.dispatchEvent(new Event("popstate"));
       await flushTick(10);
-      assert.equal(host.current().path, "/voice");
+      assert.equal(host.current().path, "/device/voice");
+      assert.equal(win.location.pathname, "/device/voice");
       assert.equal(typeof win.history.state?.obIndex, "number");
 
-      // replace 原地换地址不涨 index
+      // 多级下级页按层级逐级回上一层
+      host.current().navigate("/device/voice/model");
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice/model");
+      assert.equal(host.current().parentPath, "/device/voice");
+      assert.equal(host.current().goUp(), true);
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice");
+      assert.equal(host.current().goUp(), true);
+      await flushTick(10);
+      assert.equal(host.current().path, "/device");
+
+      // replace 原地换地址不涨 index，旧地址 /ai 自动重定向到 /settings/advanced
       const idxBeforeReplace = host.current().index;
       host.current().replace("/ai");
       await flushTick(10);
-      assert.equal(host.current().path, "/ai");
+      assert.equal(host.current().path, "/settings/advanced");
       assert.equal(host.current().index, idxBeforeReplace);
     } finally {
       host.unmount();
     }
     assert.equal(win.__mossHandleBack, undefined, "卸载后清理 __mossHandleBack");
+  });
+
+  // 直接打开/刷新在多级深层页（无历史栈）：安卓返回键按层级逐级回上一层，不一步跳回首页
+  await withMockBrowser({ pathname: "/device/voice/model" }, async ({ win }) => {
+    const mainRef = { current: { scrollTop: 0, focus() {} } };
+    const host = createHookHost(() =>
+      useAppRouter({
+        voiceEnabled: true,
+        cameraEnabled: true,
+        mainRef,
+        preloadFn: () => Promise.resolve(),
+        closeTopLayerFn: () => "none",
+      }),
+    );
+    try {
+      host.render({});
+      assert.equal(host.current().path, "/device/voice/model", "刷新停在原页");
+      assert.equal(win.__mossHandleBack(), true);
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice", "深层页按层级回上一层");
+    } finally {
+      host.unmount();
+    }
   });
 });
 
@@ -770,7 +838,7 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       assert.deepEqual(navigated, ["/draw"]);
 
       host.current().go({ kind: "voice", tab: "models", group: "local-models" });
-      assert.equal(navigated.at(-1), "/voice");
+      assert.equal(navigated.at(-1), "/device/voice");
       assert.deepEqual(takeVoiceGoto(sessionStorage), { tab: "models", group: "local-models", target: "" });
 
       host.current().go({ kind: "ack-air-off", jobIds: ["job-1", "  "] });
@@ -783,7 +851,7 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       assert.equal(navigated.at(-1), "/draw");
 
       host.current().jumpToSlot("voice_llm");
-      assert.equal(navigated.at(-1), "/voice");
+      assert.equal(navigated.at(-1), "/device/voice");
       assert.deepEqual(takeVoiceGoto(sessionStorage), { tab: "models", group: "builtin-model-llm", target: "" });
     } finally {
       host.unmount();

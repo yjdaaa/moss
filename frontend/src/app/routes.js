@@ -1,7 +1,7 @@
 import { isReadOnlyReferenceClient } from "../authSession.js";
 import { cameraPageAvailable } from "../cameraState.js";
 
-/** 新外壳顶层页签表（按 shell.md 3.1；旧外壳暂仍用 legacyPathToRoute）。 */
+/** 新外壳顶层页签表（按 shell.md 3.1）。 */
 export const TABS = Object.freeze([
   Object.freeze({ id: "home", path: "/", label: "首页" }),
   Object.freeze({ id: "draw", path: "/draw", label: "画板" }),
@@ -10,18 +10,27 @@ export const TABS = Object.freeze([
   Object.freeze({ id: "settings", path: "/settings", label: "设置" }),
 ]);
 
+const DEVICE_SECTIONS = new Set(["laser", "voice", "camera", "twin"]);
 const SETTINGS_SECTIONS = new Set(["phone", "ai", "out", "update", "advanced"]);
+const MAKE_TOOLS = new Set(["text", "image", "gcode"]);
 
-const PAGE_PARENTS = Object.freeze({
-  works: "/",
-  "device-laser": "/device",
-  "device-voice": "/device",
-  "device-camera": "/device",
-  "settings-phone": "/settings",
-  "settings-ai": "/settings",
-  "settings-out": "/settings",
-  "settings-update": "/settings",
-  "settings-advanced": "/settings",
+const ROUTE_TITLES = Object.freeze({
+  "/": "首页",
+  "/?p=works": "全部作品",
+  "/?p=workbench": "雕刻工作台",
+  "/draw": "画板",
+  "/material-lab": "材料",
+  "/device": "设备",
+  "/device/laser": "雕刻机",
+  "/device/voice": "小智",
+  "/device/camera": "摄像头",
+  "/device/twin": "立体看看",
+  "/settings": "设置",
+  "/settings/phone": "用手机控制",
+  "/settings/ai": "AI 账号",
+  "/settings/out": "导出到哪里",
+  "/settings/update": "软件更新",
+  "/settings/advanced": "高级",
 });
 
 export function isAndroidClient() {
@@ -42,7 +51,7 @@ export function detectCameraEnabled(voiceEnabled) {
   });
 }
 
-/** 旧外壳路由判定（原 main.jsx pathToRoute），保持旧地址行为不变。 */
+/** 旧外壳路由判定（保留供兼容测试调用）。 */
 export function legacyPathToRoute(pathname, voiceEnabled, cameraEnabled = voiceEnabled) {
   if (pathname.startsWith("/material-lab")) return "/material-lab";
   if (pathname.startsWith("/draw")) return "/draw";
@@ -73,9 +82,51 @@ function matchesPrefix(pathname, prefix) {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
 }
 
+function splitSegments(pathname) {
+  return normalizePathname(pathname)
+    .split("/")
+    .filter(Boolean);
+}
+
+function resolveDevicePath(segments, { voiceEnabled, cameraEnabled }) {
+  if (segments.length === 1) {
+    return { tab: "device", page: "device", params: {} };
+  }
+  const section = segments[1];
+  if (!DEVICE_SECTIONS.has(section)) {
+    return { tab: "home", page: "home", params: {}, redirect: "/" };
+  }
+  if (section === "voice" && !voiceEnabled) {
+    return { tab: "home", page: "home", params: {}, redirect: "/" };
+  }
+  if (section === "camera" && !cameraEnabled) {
+    return { tab: "home", page: "home", params: {}, redirect: "/" };
+  }
+  const rest = segments.slice(2);
+  const page = ["device", section, ...rest].join("-");
+  const params = rest.length > 0 ? { section, subpath: rest.join("/") } : {};
+  return { tab: "device", page, params };
+}
+
+function resolveSettingsPath(segments) {
+  if (segments.length === 1) {
+    return { tab: "settings", page: "settings", params: {} };
+  }
+  const section = segments[1];
+  if (!SETTINGS_SECTIONS.has(section)) {
+    return { tab: "home", page: "home", params: {}, redirect: "/" };
+  }
+  const rest = segments.slice(2);
+  const page = ["settings", section, ...rest].join("-");
+  const params = rest.length > 0 ? { section, subpath: rest.join("/") } : { section };
+  return { tab: "settings", page, params };
+}
+
 /**
- * 新地址表与旧地址跳转解析（shell.md 3.1）。
- * @param {string} input pathname 或带 query 的路径（如 "/?p=works"、"/voice"）
+ * 新地址表、多级下级页与旧地址跳转解析（shell.md 3.1）。
+ * 支持多级路径（如 `/device/voice/model`、`/settings/ai/add`、`/material-lab/basswood/edit`）。
+ *
+ * @param {string} input pathname 或带 query 的路径（如 "/?p=works"、"/voice"、"/device/voice/model"）
  * @param {{ voiceEnabled?: boolean, cameraEnabled?: boolean }} [caps]
  * @returns {{ tab: string, page: string, params: Record<string, any>, redirect?: string }}
  */
@@ -84,74 +135,144 @@ export function resolveRoute(input, caps = {}) {
   const cameraEnabled = caps?.cameraEnabled === undefined ? voiceEnabled : Boolean(caps.cameraEnabled);
   const url = parseInputUrl(input);
   const pathname = normalizePathname(url.pathname);
+  const segments = splitSegments(pathname);
 
   // 旧地址跳转到新位置，书签和旧通知不失效
   if (matchesPrefix(pathname, "/twin")) {
     return { tab: "home", page: "home", params: { open3d: true }, redirect: "/" };
   }
   if (matchesPrefix(pathname, "/voice")) {
-    if (voiceEnabled) {
-      return { tab: "device", page: "device-voice", params: {}, redirect: "/device/voice" };
+    if (!voiceEnabled) {
+      return { tab: "home", page: "home", params: {}, redirect: "/" };
     }
-    return { tab: "home", page: "home", params: {}, redirect: "/" };
+    const rest = segments.slice(1);
+    const targetPath = rest.length > 0 ? `/device/voice/${rest.join("/")}` : "/device/voice";
+    const resolved = resolveDevicePath(["device", "voice", ...rest], { voiceEnabled, cameraEnabled });
+    return { ...resolved, redirect: targetPath };
   }
   if (matchesPrefix(pathname, "/camera")) {
-    if (cameraEnabled) {
-      return { tab: "device", page: "device-camera", params: {}, redirect: "/device/camera" };
+    if (!cameraEnabled) {
+      return { tab: "home", page: "home", params: {}, redirect: "/" };
     }
-    return { tab: "home", page: "home", params: {}, redirect: "/" };
+    const rest = segments.slice(1);
+    const targetPath = rest.length > 0 ? `/device/camera/${rest.join("/")}` : "/device/camera";
+    const resolved = resolveDevicePath(["device", "camera", ...rest], { voiceEnabled, cameraEnabled });
+    return { ...resolved, redirect: targetPath };
   }
   if (matchesPrefix(pathname, "/ai")) {
-    return { tab: "settings", page: "settings-advanced", params: { section: "advanced" }, redirect: "/settings/advanced" };
+    return {
+      tab: "settings",
+      page: "settings-advanced",
+      params: { section: "advanced" },
+      redirect: "/settings/advanced",
+    };
   }
 
   // 新地址表
   if (pathname === "/") {
-    if (url.searchParams.get("p") === "works") {
+    const p = url.searchParams.get("p");
+    if (p === "works") {
       return { tab: "home", page: "works", params: { p: "works" } };
+    }
+    if (p === "workbench") {
+      const rawTool = url.searchParams.get("tool");
+      const tool = MAKE_TOOLS.has(rawTool) ? rawTool : null;
+      return {
+        tab: "home",
+        page: "workbench",
+        params: tool ? { p: "workbench", tool } : { p: "workbench" },
+      };
     }
     return { tab: "home", page: "home", params: {} };
   }
   if (matchesPrefix(pathname, "/draw")) {
-    const subpath = pathname.length > 5 ? pathname.slice(6) : "";
+    const subpath = segments.slice(1).join("/");
     return { tab: "draw", page: "draw", params: subpath ? { subpath } : {} };
   }
   if (matchesPrefix(pathname, "/material-lab")) {
-    const subpath = pathname.length > 13 ? pathname.slice(14) : "";
+    const subpath = segments.slice(1).join("/");
     return { tab: "materials", page: "material-lab", params: subpath ? { subpath } : {} };
   }
-  if (pathname === "/device") {
-    return { tab: "device", page: "device", params: {} };
+  if (segments[0] === "device") {
+    return resolveDevicePath(segments, { voiceEnabled, cameraEnabled });
   }
-  if (pathname === "/device/laser") {
-    return { tab: "device", page: "device-laser", params: {} };
-  }
-  if (pathname === "/device/voice") {
-    if (voiceEnabled) {
-      return { tab: "device", page: "device-voice", params: {} };
-    }
-    return { tab: "home", page: "home", params: {}, redirect: "/" };
-  }
-  if (pathname === "/device/camera") {
-    if (cameraEnabled) {
-      return { tab: "device", page: "device-camera", params: {} };
-    }
-    return { tab: "home", page: "home", params: {}, redirect: "/" };
-  }
-  if (pathname === "/settings") {
-    return { tab: "settings", page: "settings", params: {} };
-  }
-  if (pathname.startsWith("/settings/")) {
-    const section = pathname.slice("/settings/".length);
-    if (SETTINGS_SECTIONS.has(section)) {
-      return { tab: "settings", page: `settings-${section}`, params: { section } };
-    }
+  if (segments[0] === "settings") {
+    return resolveSettingsPath(segments);
   }
 
   return { tab: "home", page: "home", params: {}, redirect: "/" };
 }
 
-/** 返回子页对应的父级地址；顶层页返回 null。 */
-export function parentOf(page) {
-  return PAGE_PARENTS[page] ?? null;
+/** 规范化任意可进入的地址（旧地址会被替换成新地址）。 */
+export function canonicalRoutePath(input, caps = {}) {
+  const resolved = resolveRoute(input, caps);
+  if (resolved.redirect) return resolved.redirect;
+  const url = parseInputUrl(input);
+  const pathname = normalizePathname(url.pathname);
+  if (pathname === "/") {
+    const p = url.searchParams.get("p");
+    if (p === "works") return "/?p=works";
+    if (p === "workbench") {
+      const rawTool = url.searchParams.get("tool");
+      return MAKE_TOOLS.has(rawTool) ? `/?p=workbench&tool=${rawTool}` : "/?p=workbench";
+    }
+    return "/";
+  }
+  return pathname;
+}
+
+/**
+ * 返回子页对应的上一层地址；顶层页返回 null。
+ * 同时兼容 page 名（如 `"device-voice"`、`"device-voice-model"`、`"works"`）与完整路径（如 `"/device/voice/model"`、`"/device/voice"`、`"/?p=works"`）。
+ */
+export function parentOf(pageOrPath) {
+  if (!pageOrPath || typeof pageOrPath !== "string") return null;
+  const raw = pageOrPath.trim();
+  if (!raw) return null;
+
+  if (raw.startsWith("/")) {
+    const url = parseInputUrl(raw);
+    const pathname = normalizePathname(url.pathname);
+    if (pathname === "/") {
+      const p = url.searchParams.get("p");
+      return p === "works" || p === "workbench" ? "/" : null;
+    }
+    const segments = splitSegments(pathname);
+    if (segments.length <= 1) return null;
+    return `/${segments.slice(0, -1).join("/")}`;
+  }
+
+  if (raw === "works" || raw === "workbench") return "/";
+  if (raw === "home" || raw === "draw" || raw === "material-lab" || raw === "device" || raw === "settings") {
+    return null;
+  }
+  if (raw.startsWith("device-") || raw.startsWith("settings-")) {
+    const parts = raw.split("-").filter(Boolean);
+    if (parts.length <= 1) return null;
+    return `/${parts.slice(0, -1).join("/")}`;
+  }
+  return null;
+}
+
+/** 页面或路径的人话标题，用于顶部返回链接文案（如 `< 设备`、`< 小智`）。 */
+export function routeLabel(path) {
+  if (!path || typeof path !== "string") return "首页";
+  const url = parseInputUrl(path);
+  const pathname = normalizePathname(url.pathname);
+  if (pathname === "/") {
+    const p = url.searchParams.get("p");
+    if (p === "works") return ROUTE_TITLES["/?p=works"];
+    if (p === "workbench") return ROUTE_TITLES["/?p=workbench"];
+    return ROUTE_TITLES["/"];
+  }
+  if (ROUTE_TITLES[pathname]) return ROUTE_TITLES[pathname];
+  const segments = splitSegments(pathname);
+  if (segments.length >= 2) {
+    const twoLevel = `/${segments[0]}/${segments[1]}`;
+    if (ROUTE_TITLES[twoLevel]) return ROUTE_TITLES[twoLevel];
+  }
+  if (segments.length >= 1 && ROUTE_TITLES[`/${segments[0]}`]) {
+    return ROUTE_TITLES[`/${segments[0]}`];
+  }
+  return "返回";
 }

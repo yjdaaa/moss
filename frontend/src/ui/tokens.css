@@ -97,6 +97,16 @@ html[data-theme="light"] {
   --m-tile-gray-bg: linear-gradient(160deg, #A5A5AC, #7C7C82);
   --m-tile-gray-ink: #FFFFFF;
   --m-tile-gray-bd: transparent;
+  --m-ftabs-sh: 0 2px 14px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(60, 60, 67, 0.10);
+  --m-ftab-on-sh: none;
+  --m-make-h-sh: 0 12px 28px -12px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(60, 60, 67, 0.12);
+  --m-make-art-bg: #F3F3F7;
+  --m-make-art-sh: inset 0 0 0 0.5px rgba(60, 60, 67, 0.06);
+  --m-cover-sh: 0 10px 22px -12px rgba(0, 0, 0, 0.38), 0 2px 6px -2px rgba(0, 0, 0, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.32);
+  --m-cover-h-sh: 0 16px 30px -12px rgba(0, 0, 0, 0.42), 0 3px 8px -2px rgba(0, 0, 0, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.38);
+  --m-cover-badge-bg: rgba(20, 20, 24, 0.86);
+  --m-cover-badge-ink: #FFFFFF;
+  --m-bad-sh: 0 4px 18px -6px rgba(224, 24, 46, 0.16), 0 0 0 0.5px rgba(224, 24, 46, 0.24);
 }
 
 /* ---------- 2. 电脑深色 ---------- */
@@ -183,6 +193,16 @@ html[data-theme="dark"] {
   --m-tile-gray-bg: #1F1F24;
   --m-tile-gray-ink: #A1A1AA;
   --m-tile-gray-bd: #2E2E35;
+  --m-ftabs-sh: 0 0 0 1px #242428;
+  --m-ftab-on-sh: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --m-make-h-sh: 0 12px 30px -12px rgba(0, 0, 0, 0.70), 0 0 0 1px #36363E;
+  --m-make-art-bg: #101014;
+  --m-make-art-sh: inset 0 0 0 1px #222227;
+  --m-cover-sh: 0 12px 28px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px #26262B;
+  --m-cover-h-sh: 0 16px 34px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px #36363E;
+  --m-cover-badge-bg: rgba(20, 20, 24, 0.88);
+  --m-cover-badge-ink: #FFFFFF;
+  --m-bad-sh: 0 0 0 1px rgba(248, 113, 113, 0.32);
 }
 
 /* ---------- 3. 手机深色 ---------- */
@@ -269,6 +289,16 @@ html[data-theme="dark"].is-phone {
   --m-tile-gray-bg: linear-gradient(160deg, #A5A5AC, #7C7C82);
   --m-tile-gray-ink: #FFFFFF;
   --m-tile-gray-bd: transparent;
+  --m-ftabs-sh: 0 0 0 0.5px rgba(84, 84, 88, 0.52);
+  --m-ftab-on-sh: none;
+  --m-make-h-sh: 0 12px 30px -12px rgba(0, 0, 0, 0.70);
+  --m-make-art-bg: #141416;
+  --m-make-art-sh: inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --m-cover-sh: 0 12px 28px -12px rgba(0, 0, 0, 0.78), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --m-cover-h-sh: 0 16px 34px -12px rgba(0, 0, 0, 0.85);
+  --m-cover-badge-bg: rgba(20, 20, 24, 0.88);
+  --m-cover-badge-ink: #FFFFFF;
+  --m-bad-sh: 0 0 0 1px rgba(255, 69, 58, 0.32);
 }
 
 /* ---------- 4. 电脑深色 · 弹层抬高 ---------- */
@@ -324,6 +354,12 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-r-chip: 11px;
   --m-r-check: 6px;
   --m-r-empty: 14px;
+  --m-r-cover: 14px;
+  --m-r-art: 14px;
+  --m-r-banner: 18px;
+  --m-r-ftabs: 999px;
+  --m-r-ftab: 999px;
+  --m-r-badge: 7px;
 
   /* 高度与宽度 */
   --m-h-top: 64px;
@@ -378,6 +414,7 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-z-auth: 132;
   --m-z-close: 140;
   --m-z-dialog: 150;
+  --m-z-nav-estop: 200;
   --m-z-pop: 9999;
   --m-z-estop: 2147483000;
 }
@@ -388,6 +425,11 @@ html[data-theme="dark"]:not(.is-phone) {
   --m-r-big: 14px;
   --m-r-sheet: 16px;
   --m-r-estop: 8px;
+  --m-r-cover: 11px;
+  --m-r-art: 10px;
+  --m-r-banner: 14px;
+  --m-r-ftabs: 10px;
+  --m-r-ftab: 7px;
   --m-h-top: 60px;
   --m-h-estop: 36px;
   --m-fs-h1: 32px;
@@ -405,6 +447,9 @@ html.is-phone {
   --m-r-tile: 7px;
   --m-r-tile-lg: 9px;
   --m-r-sw-lg: 8px;
+  --m-r-cover: 12px;
+  --m-r-art: 11px;
+  --m-r-banner: 16px;
   --m-h-top: auto;
   --m-h-estop: 44px;
   --m-h-btn: 50px;

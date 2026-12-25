@@ -37,7 +37,7 @@ export const TARGETS = Object.freeze({
   workbench: Object.freeze({ kind: "path", path: "/" }),
   draw: Object.freeze({ kind: "path", path: "/draw" }),
   materialLab: Object.freeze({ kind: "path", path: "/material-lab" }),
-  camera: Object.freeze({ kind: "path", path: "/camera" }),
+  camera: Object.freeze({ kind: "path", path: "/device/camera" }),
   voiceService: Object.freeze({ kind: "voice", tab: "service", group: "builtin-service" }),
   voiceClone: Object.freeze({ kind: "voice", tab: "models", group: "managed-clone" }),
   voiceModels: Object.freeze({ kind: "voice", tab: "models", group: "local-models" }),
@@ -145,7 +145,8 @@ export function dismissOnAction(item) {
 export function isTargetGroupVisibleInFront(target, { doc = globalThis.document, win = globalThis.window } = {}) {
   if (!target || target.kind !== "voice" || !target.group) return false;
   if (!doc || !win || !windowInFront(doc)) return false;
-  if (win.location?.pathname !== "/voice") return false;
+  const pathname = win.location?.pathname || "";
+  if (pathname !== "/voice" && pathname !== "/device/voice" && !pathname.startsWith("/device/voice/")) return false;
   const groupEl = doc.getElementById?.(`voice-group-${target.group}`);
   if (!groupEl || !groupEl.classList?.contains?.("open")) return false;
   const rect = groupEl.getBoundingClientRect?.();
