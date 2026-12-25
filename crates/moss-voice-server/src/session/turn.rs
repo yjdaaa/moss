@@ -51,6 +51,15 @@ impl<'a> Session<'a> {
     }
 
     pub(super) fn start_turn(&mut self, input: TurnInput, kind: TurnKind) {
+        self.start_turn_with_jev(input, kind, None);
+    }
+
+    pub(super) fn start_turn_with_jev(
+        &mut self,
+        input: TurnInput,
+        kind: TurnKind,
+        manual_jev: Option<crate::jev::ManualJev>,
+    ) {
         let Some(conversation) = self.conversation.clone() else {
             return;
         };
@@ -464,6 +473,7 @@ impl<'a> Session<'a> {
             self.shared.host_look.clone(),
             Some(self.camera_sticky.clone()),
             Some(self.permission.clone()),
+            manual_jev,
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(
