@@ -11,6 +11,13 @@
 - **验证**：新增 `bench_dry_run_gate` 8 项 Rust 测试（覆盖空跑关闭 409 零写入、全入口与建连间隙 TOCTOU、审批重放、锁存后关开关及无标签回归）与 `laser-bench.test.mjs`、`asr-bench.test.mjs` 单测，修前复现失败、修后全绿；本机 macOS 通过 `verify.mjs --finish --no-update` 全工作区静态门禁、clippy、单测、前端校验与 E2E。未接真实激光机，Windows 待 CI 验证（`unverified`）。
 - **关联**：`crates/laser-device/src/{transport,dry_run}.rs`、`crates/laser-api/src/{access,routes,send,safe_action,workflow,jobs}.rs`、`crates/laser-api/src/{routes/device,approval/desktop}.rs`、`scripts/laser-bench/laser-dryrun-bench.mjs`、`scripts/voice-bench/asr-bench.mjs`、融合技术书 r138。
 
+### 新增 AI 自主测试统一命令 `scripts/ai-test.mjs`、清单、脱敏归档与操作手册
+
+- **现象**：本机 AI 排查模型、语音整链、激光或界面问题时缺少统一入口，难以在开测前判断前提、费用与真机边界，各子脚本退出码与归档结构也不统一。
+- **根因与修复**：新增 `scripts/ai-test.mjs` 及 `scripts/ai-test/{registry.json,runners.mjs,archive.mjs,stats.mjs}`，提供 `list`/`describe`/`doctor`/`run`/`compare` 与 `--json`；强制点名运行、白名单拦截选设备/地址参数与仓库内归档、付费项缺 `--accept-cost` 零请求拦截、统一 0～4 退出码与真实性规则（未连即 `not_tested` 退出 3、零样本不通过、中途断连作废、统计分档与归因诊断）、前 8 列兼容桌面导出的 `samples.csv`；补齐 `.agents/skills/moss-test/SKILL.md` 及文档入口。未改 Rust 与前端代码，安全门禁不变。
+- **验证**：新增 `scripts/tests/ai-test.test.mjs`（34 项，含防过期、本地假服务、响应边界契约校验、脱敏与退出码翻译），在临时空运行目录实跑 `list`/`doctor`/`run ai.slot --slot voice_llm`/`run laser.readonly` 核验未连退出 3；未连真实运行中 MOSS、真实激光机、真实小智与真实付费接口（`unverified`）。
+- **关联**：`scripts/ai-test.mjs`、`scripts/ai-test/{registry.json,runners.mjs,archive.mjs,stats.mjs}`、`scripts/tests/ai-test.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`AGENTS.md`、`docs/README.md`、`docs/developer/standards.md`。
+
 ### 按键松手复用 Jev 改用 750 毫秒时限，修正 Colab 备用合成统计与悬停预连提示
 
 - **现象**：按键说话期间发起的 Jev 预热仍卡在 360 毫秒续听时限，360～750 毫秒的云端响应会被判超时并整轮跳过；Colab 接管合成时触发本地备用合成仍被记成 Colab；悬停或聚焦 `voice_jev` 测试按钮预连失败会在点击前弹出黄色告警条。
