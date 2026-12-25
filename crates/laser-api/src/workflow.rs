@@ -2125,15 +2125,17 @@ pub(crate) fn handle_workflow_store_request(
         } else {
             summarize_recent_workflows(&workflows)
         };
-        return http_json(
-            200,
-            success(serde_json::json!({
-                "workflows": workflows,
-                "speech": speech,
-                "limit": requested_limit,
-                "has_more": has_more
-            })),
-        );
+        let mut body = serde_json::json!({
+            "workflows": workflows,
+            "speech": speech
+        });
+        if action == "recent"
+            && let Some(map) = body.as_object_mut()
+        {
+            map.insert("limit".into(), serde_json::json!(requested_limit));
+            map.insert("has_more".into(), serde_json::json!(has_more));
+        }
+        return http_json(200, success(body));
     }
     match action {
         "preview" | "plan" | "create" => {

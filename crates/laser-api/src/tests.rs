@@ -3,6 +3,7 @@ use super::*;
 mod ai_providers;
 mod calibration_wizard;
 mod camera;
+mod draft_and_recent;
 mod draw_ai;
 mod draw_ai_cloud;
 mod draw_ai_phase3;
