@@ -312,6 +312,23 @@ test("useEngravePreview：自动草稿预览 500ms 防抖、更新期间禁发�
       assert.equal(host.current().previewStatus, "error");
       assert.match(host.current().previewError, /设备正忙/);
       assert.equal(host.current().canActOnPreview, false);
+
+      // 4) 从刚落地的 "C" 改成 "E"（在途）后迅速改回 "C"：中止 "E"、复位 busy 并恢复 fresh，晚到 "E" 不覆盖 "C"
+      host.render({ draft: makeDraft("C") });
+      await flushTick(15);
+      assert.equal(host.current().previewStatus, "fresh");
+      host.render({ draft: makeDraft("E") });
+      await flushTick(50);
+      assert.equal(calls.length, 6);
+      assert.equal(host.current().busy, true);
+      host.render({ draft: makeDraft("C") });
+      await flushTick(15);
+      assert.equal(calls[5].aborted(), true, "改回原签名必须中止在途请求");
+      assert.equal(host.current().busy, false, "改回原签名后 busy 必须复位");
+      assert.equal(host.current().previewStatus, "fresh");
+      resolvers[5]({ ok: true, status: 200, data: { success: true, result: sampleWorkflow("wf-E-late") } });
+      await flushTick(15);
+      assert.equal(host.current().workflow?.workflow_id, "wf-C", "晚到的 E 响应绝不能覆盖已恢复的 C");
     } finally {
       host.unmount();
     }

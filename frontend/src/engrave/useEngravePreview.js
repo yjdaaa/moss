@@ -431,15 +431,24 @@ export function useEngravePreview({
       return undefined;
     }
 
-    // 当前签名已与落地预览一致，无需再发请求
+    // 当前签名已与落地预览一致，中止可能残留的旧请求并立即回到 fresh
     if (workflowRef.current?.workflow_id && previewSignatureRef.current === currentSignature) {
+      previewSeqRef.current += 1;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
+      busyRef.current = false;
+      setBusy(false);
+      setPreviewError("");
       setPreviewStatus("fresh");
       return undefined;
     }
 
-    // 输入刚变化：立刻标 pending 并中止上一条在途请求，确保从变化到新预览落地之间操作按钮全部禁用
+    // 输入刚变化：立刻递增序号、中止上一条在途请求并标 pending，确保从变化到新预览落地之间操作按钮全部禁用
+    previewSeqRef.current += 1;
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
+    busyRef.current = false;
+    setBusy(false);
     setPreviewError("");
     setPreviewStatus("pending");
 

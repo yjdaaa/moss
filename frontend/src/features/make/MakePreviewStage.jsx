@@ -26,16 +26,16 @@ export function computeSlabLayout({ workflow = null, dimensions = null, origin =
     boardW = Math.max(rawBoardW, safeArtW);
     boardH = Math.max(rawBoardH, safeArtH);
   } else {
-    const padX = Math.max(10, safeArtW * 0.24);
-    const padY = Math.max(9, safeArtH * 0.34);
-    boardW = Math.max(64, safeArtW + padX * 2);
-    boardH = Math.max(40, safeArtH + padY * 2);
+    const padX = Math.max(8, safeArtW * 0.22);
+    const padY = Math.max(7, safeArtH * 0.34);
+    boardW = Math.max(58, safeArtW + padX * 2);
+    boardH = Math.max(36, safeArtH + padY * 2);
     // 防止极扁/极瘦的文字把整块木板拉得难以辨认：只扩宽板子留白，不压扁刻痕比例
     const ratio = boardW / boardH;
-    if (ratio > 2.2) {
-      boardH = boardW / 2.2;
-    } else if (ratio < 0.6) {
-      boardW = boardH * 0.6;
+    if (ratio > 1.85) {
+      boardH = boardW / 1.85;
+    } else if (ratio < 0.72) {
+      boardW = boardH * 0.72;
     }
   }
 
@@ -208,7 +208,10 @@ export function MakePreviewStage({
           <div className={`m-make-slab-stage${isUpdating ? " is-updating" : ""}`}>
             <div
               className="m-make-slab-wrap"
-              style={{ aspectRatio: `${layout.boardW} / ${layout.boardH}` }}
+              style={{
+                "--slab-ratio": String(layout.boardW / layout.boardH),
+                aspectRatio: `${layout.boardW} / ${layout.boardH}`,
+              }}
             >
               <div
                 className={`m-make-slab m-make-slab-${look.kind}`}

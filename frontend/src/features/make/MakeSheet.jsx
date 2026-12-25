@@ -466,6 +466,7 @@ function MakeSheetContent({
         closeLabel="收起"
         headerRight={null}
         canClose={!isSendBusy}
+        initialFocusRef={!isPhone && normalizedTool === "text" ? textInputRef : null}
         bodyClassName="m-make-sheet-body"
         footer={footer}
         style={sheetStyle}

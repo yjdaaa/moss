@@ -103,7 +103,9 @@ export function buildMakeConfirmDialogOptions({
 
   const isDryRun = Boolean(dryRunStatus?.enabled);
   const isGcode = workflow?.source_type === "gcode";
-  const actualLine = actualParamsText(workflow, { includeSource: false });
+  const actualLine = actualParamsText(workflow, { includeSource: false })
+    .replace(/^轮廓描边 · /, "")
+    .replace(/^功率 /, "");
   const paramsDisplay = actualLine || (isGcode ? "按文件内参数" : "未知");
   const durationText = formatEstimatedDuration(timeEstimate || workflow?.artifacts?.time_estimate) || "未知";
 
@@ -146,7 +148,8 @@ export function buildMakeConfirmDialogOptions({
   const safetyLine = isDryRun
     ? "激光头会实际移动，请确认机器周围无障碍物，手和工具远离台面。"
     : "请确认你在机器旁边，材料放稳，排风已开，戴好护目镜。";
-  const warningText = [...riskWarnings, safetyLine].join("\n");
+  const formatSentence = (s) => (/[。！？]$/.test(s) ? s : `${s}。`);
+  const warningText = [...riskWarnings.map(formatSentence), safetyLine].join("\n");
 
   return {
     title: isDryRun ? "开始空跑？" : isRepeat ? "相同内容再次雕刻？" : "开始雕刻？",
