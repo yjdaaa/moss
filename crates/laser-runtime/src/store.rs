@@ -949,19 +949,18 @@ impl SqliteStore<'_> {
                     hook_fired = true;
                     hook();
                 }
+                // 读不出来的行不知道引用了谁：报错让调用方整批不删，不能当成没有引用
                 if let Some(path) = row
-                    .get_ref(0)
-                    .ok()
-                    .and_then(|v| v.as_str_or_null().ok().flatten())
+                    .get_ref(0)?
+                    .as_str_or_null()
+                    .map_err(rusqlite::Error::from)?
                 {
                     record_matching_ref(path, &target_set, &mut found);
                     if found.len() == target_set.len() {
                         return Ok(found);
                     }
                 }
-                let Some(raw) = row.get_ref(1).ok().and_then(|v| v.as_str().ok()) else {
-                    continue;
-                };
+                let raw = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
                 if !unique
                     .iter()
                     .any(|name| !found.contains(*name) && raw.contains(*name))
@@ -2055,6 +2054,28 @@ mod tests {
                     .delete_draft_if_eligible("wf-cancelled-draft", Some(100.0))
                     .unwrap()
                     .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn artifact_reference_scan_fails_instead_of_skipping_unreadable_rows() {
+        for (gcode_path, payload) in [
+            ("NULL", "CAST(x'ff' AS TEXT)"),
+            ("CAST(x'ff' AS TEXT)", "'{}'"),
+        ] {
+            let db = RuntimeDb::open_memory().unwrap();
+            db.connection
+                .execute_batch(&format!(
+                    "INSERT INTO workflows(workflow_id,status,created_at,updated_at,gcode_path,payload) \
+                     VALUES('wf-broken','completed',1,1,{gcode_path},{payload});"
+                ))
+                .unwrap();
+            // 读不出来就不知道它引用了谁：必须报错让调用方整批不删，不能当成没有引用
+            assert!(
+                SqliteStore::new(&db)
+                    .find_referenced_artifact_names(&["text-1.gcode".into()])
+                    .is_err()
             );
         }
     }

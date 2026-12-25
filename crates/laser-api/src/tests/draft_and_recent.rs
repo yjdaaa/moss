@@ -2544,6 +2544,82 @@ fn failed_confirm_send_rolls_back_draft_promotion_for_unreachable_sha_and_machin
 }
 
 #[test]
+fn draft_cancelled_while_connecting_is_restored_as_cancelled_draft() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _db, _uploads, _gen_dir) = sqlite_test_service(&temp);
+    let (connecting_tx, connecting_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let connecting_tx = std::sync::Mutex::new(connecting_tx);
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let factory: TransportFactory = Arc::new(move |_spec| {
+        let _ = connecting_tx.lock().unwrap().send(());
+        let _ = release_rx.lock().unwrap().recv();
+        Err("simulated connection refused".into())
+    });
+    let service = service.with_transport_factory(factory);
+    let (_, draft) = post_status(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({"text": "连接途中取消", "material": "椴木", "thickness_mm": 3.0, "draft": true}),
+    );
+    let id = draft["result"]["workflow_id"].as_str().unwrap().to_owned();
+
+    let send_status = std::thread::scope(|scope| {
+        let send = scope.spawn(|| {
+            post_status(
+                &service,
+                "/api/workflow",
+                &serde_json::json!({"action": "confirm_send", "workflow_id": id, "confirmed": true,
+                    "connection_mode": "network", "network_host": "127.0.0.1"}),
+            )
+            .0
+        });
+        connecting_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("开刻应当走到连接设备这一步");
+        let (cancel_status, cancel) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "cancel", "workflow_id": id}),
+        );
+        // 先放行再断言，断言失败时发送线程也能退出
+        drop(release_tx);
+        assert_eq!(cancel_status, 200, "{cancel}");
+        send.join().unwrap()
+    });
+    assert_ne!(send_status, 200, "取消后不得开始发送");
+
+    let (_, after) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": id}),
+    );
+    assert_eq!(
+        after["result"]["status"], "cancelled",
+        "取消状态不能被改回可发送: {after}"
+    );
+    assert_eq!(
+        after["result"]["draft"], true,
+        "从没刻过，应恢复成草稿: {after}"
+    );
+    assert!(after["result"].get("promoted_at").is_none(), "{after}");
+    let (_, recent) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+    );
+    assert!(
+        recent["result"]["workflows"].as_array().unwrap().is_empty(),
+        "{recent}"
+    );
+    assert_eq!(
+        service.prune_expired_drafts_at(unix_seconds() + 10, 1, 30),
+        1,
+        "过期后应能自动清理"
+    );
+}
+
+#[test]
 fn cancelled_unsent_draft_is_pruned_and_its_unreferenced_files_are_cleaned() {
     let temp = tempfile::tempdir().unwrap();
     let (service, _db, _uploads, gen_dir) = sqlite_test_service(&temp);

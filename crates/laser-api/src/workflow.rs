@@ -994,11 +994,22 @@ impl Drop for DraftPromotionRollbackGuard<'_> {
             return;
         };
         let _transition = record_transition_guard_for(self.workflow_id);
-        let Ok(Some(mut latest)) = self
+        let mut latest = match self
             .store
             .get(laser_runtime::RecordKind::Workflow, self.workflow_id)
-        else {
-            return;
+        {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(error) => {
+                laser_runtime::app_log::warn(
+                    "laser-api",
+                    format!(
+                        "任务 {} 没开始刻，恢复草稿时读库失败: {error:?}",
+                        self.workflow_id
+                    ),
+                );
+                return;
+            }
         };
         let status = latest
             .status
@@ -1006,7 +1017,14 @@ impl Drop for DraftPromotionRollbackGuard<'_> {
             .filter(|s| !s.is_empty())
             .or_else(|| latest.payload.get("status").and_then(|v| v.as_str()))
             .unwrap_or("");
-        let matches_this_promotion = status == "preview_ready"
+        // 连接途中被取消的也从没刻过：恢复草稿标记以便自动清理，但保持 cancelled，不能变回可发送
+        let never_sent = status == "preview_ready"
+            || (status == "cancelled"
+                && latest
+                    .payload
+                    .get("send_result")
+                    .is_none_or(serde_json::Value::is_null));
+        let matches_this_promotion = never_sent
             && !laser_runtime::store::is_workflow_draft(&latest.payload)
             && latest
                 .payload
@@ -1021,7 +1039,15 @@ impl Drop for DraftPromotionRollbackGuard<'_> {
             map.remove("promoted_at");
             map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
         }
-        let _ = self.store.put(&latest);
+        if let Err(error) = self.store.put(&latest) {
+            laser_runtime::app_log::warn(
+                "laser-api",
+                format!(
+                    "任务 {} 没开始刻，恢复草稿时写库失败: {error:?}",
+                    self.workflow_id
+                ),
+            );
+        }
     }
 }
 
