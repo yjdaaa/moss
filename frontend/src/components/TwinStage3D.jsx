@@ -20,7 +20,7 @@ import {
 } from "../twin/stageVisuals.js";
 import { rebuildMachineScene } from "../twin/buildMachineScene.js";
 import { rebuildToolpathLines } from "../twin/buildToolpathLines.js";
-import { resolvePoseAtProgress } from "../twinState.js";
+import { isDirectHardwarePose, resolvePoseAtProgress } from "../twinState.js";
 
 function resetBurnCanvasToBase(burn, key) {
   if (!burn?.g2d || !burn.base) return;
@@ -892,7 +892,7 @@ export function TwinStage3D({
 
     // 实机遥测回传的 MPos/WPos 已是机台真实物理坐标，不再二次乘虚拟缩放或叠加虚拟木牌偏置；
     // 离线推演与纯断点行号映射才是相对木牌左下角的刀路局部坐标。
-    const isDirectHardwareCoord = Boolean(targetPose?.isLiveHardware && String(targetPose?.sourceLabel || "").includes("坐标"));
+    const isDirectHardwareCoord = isDirectHardwarePose(targetPose);
     const localX = isDirectHardwareCoord ? (Number(targetPose?.x) || 0) : (Number(targetPose?.x) || 0) * curTpScaleX;
     const localY = isDirectHardwareCoord ? (Number(targetPose?.y) || 0) : (Number(targetPose?.y) || 0) * curTpScaleY;
     const pz = Number(targetPose?.z) || 0;
@@ -1209,9 +1209,7 @@ export function TwinStage3D({
     return nodes;
   }, [webglError, toolpath, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, yMax]);
 
-  const isDirectHardwareCoord = Boolean(
-    pose?.isLiveHardware && String(pose?.sourceLabel || "").includes("坐标"),
-  );
+  const isDirectHardwareCoord = isDirectHardwarePose(pose);
   const readoutX = isDirectHardwareCoord
     ? Number(pose?.x ?? 0)
     : Number(pose?.x ?? 0) * toolpathScaleX + toolpathOffsetX;

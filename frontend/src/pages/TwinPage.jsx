@@ -18,17 +18,17 @@ import {
   ChevronDown,
   Settings2,
 } from "lucide-react";
-import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewText, fetchTwinBundle, openTwinEventStream, postJson } from "../api/client.js";
+import { DEFAULT_READ_TIMEOUT_MS, postJson } from "../api/client.js";
 import { DraftNumberInput } from "../components/DraftNumberInput.jsx";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 import { TwinStage3D } from "../components/TwinStage3D.jsx";
-import { decodeTwinBundle } from "../twin/twinBundle.js";
 import { parseGcodeAsync } from "../twin/gcodeWorkerClient.js";
+import { useTwinToolpath } from "../features/twin/useTwinToolpath.js";
+import { useTwinPlayback } from "../features/twin/useTwinPlayback.js";
+import { useTwinJobStream } from "../features/twin/useTwinJobStream.js";
 import {
-  parseGcodeToolpath,
   hasToolpathGeometry,
-  computeStepTargetProgress,
   formatDurationSeconds,
   resolvePoseAtLine,
   resolvePoseAtProgress,
@@ -52,7 +52,7 @@ import {
 } from "../twinState.js";
 import { recordControllerOverride } from "../workbenchParams.js";
 import { withConnectedEstopTarget } from "../globalEstop.js";
-import { TERMINAL_STATUSES, normalizeWorkflowStatus } from "../state/statusNormalize.js";
+import { normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";
 import { showAlert, showEstopResult } from "../appDialog.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
@@ -116,6 +116,18 @@ export function formatTwinWorkflowLabel(wf, { includeStatus = false } = {}) {
   return parts.join(" · ") || "激光任务";
 }
 
+const EMPTY_TOOLPATH = Object.freeze({
+  totalLines: 0,
+  segments: [],
+  bounds: Object.freeze({ minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0, widthMm: 0, heightMm: 0 }),
+  totalLengthMm: 0,
+  rapidLengthMm: 0,
+  cutLengthMm: 0,
+  estimatedSeconds: 0,
+  cutSeconds: 0,
+  rapidSeconds: 0,
+});
+
 // 面向大鱼 DIY 翼宿 V1.0 (100×100mm 行程) 的内置演示刀路（60×60mm 标准铭牌 + 内框几何，起点对齐 (0,0)）
 const DEMO_GCODE = [
   "; MOSS Yisu V1.0 (100x100mm) Demo Toolpath (60x60mm)",
@@ -165,37 +177,48 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
   // 驱动模式：sim (离线刀路推演) | job (加工下发同步) | telemetry (实机坐标映射)
   const [driveMode, setDriveMode] = useState("sim");
 
-  // 工作流与刀路数据（workflow、gcodeText 与 prebuiltToolpath 原子成对更新，杜绝切任务时旧刀路被重复解析）
+  // 工作流与刀路数据（由 useTwinToolpath 统一管理二进制优先、文本回退、序号守卫与原子提交）
   const [recentWorkflows, setRecentWorkflows] = useState([]);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState("");
-  const [loadedSource, setLoadedSource] = useState(() => ({
-    workflow: null,
-    gcodeText: DEMO_GCODE,
-    prebuiltToolpath: null,
-  }));
-  const activeWorkflow = loadedSource.workflow;
-  const gcodeText = loadedSource.gcodeText;
   const [gcodeSourceLabel, setGcodeSourceLabel] = useState("内置演示刀路 (60×60mm)");
-  const [loadingWorkflow, setLoadingWorkflow] = useState(false);
+  const {
+    workflow: activeWorkflow,
+    toolpath: rawToolpath,
+    loading: loadingWorkflow,
+    loadWorkflow: loadToolpathWorkflow,
+    setManualSource,
+    invalidatePendingLoads,
+  } = useTwinToolpath(null, {
+    initialSource: {
+      workflow: null,
+      gcodeText: DEMO_GCODE,
+      prebuiltToolpath: null,
+    },
+    preserveOnError: true,
+  });
+  const toolpath = rawToolpath || EMPTY_TOOLPATH;
 
-  // 仿真播放器状态（3D 视口内 60fps Ref 驱动零 React 重渲，此处仅 5Hz 同步时间轴与坐标读数）
-  const [simPlaying, setSimPlaying] = useState(true);
-  const [simLoop, setSimLoop] = useState(false);
-  const [simProgress, setSimProgress] = useState(0); // 0..1 (严格对应 0..estimatedSeconds)
-  const simProgressRef = useRef(0);
-  const setSimProgressImmediate = useCallback((nextVal) => {
-    const clamped = Math.min(1, Math.max(0, Number(nextVal) || 0));
-    simProgressRef.current = clamped;
-    setSimProgress(clamped);
-  }, []);
-  const handleSimProgressSync = useCallback((nextVal) => {
-    setSimProgress(Math.min(1, Math.max(0, Number(nextVal) || 0)));
-  }, []);
-  const handleSimFinished = useCallback(() => {
-    simProgressRef.current = 1;
-    setSimProgress(1);
-    setSimPlaying(false);
-  }, []);
+  // 仿真播放器状态（由 useTwinPlayback 封装 60fps Ref 驱动与 5Hz UI 同步）
+  const {
+    playing: simPlaying,
+    setPlaying: setSimPlaying,
+    loop: simLoop,
+    toggleLoop: handleToggleSimLoop,
+    progress: simProgress,
+    setProgressImmediate: setSimProgressImmediate,
+    pause: pauseSim,
+    toggle: toggleSimPlay,
+    seek: seekSim,
+    step: stepSim,
+    playback: stagePlayback,
+  } = useTwinPlayback({
+    toolpath,
+    enabled: driveMode === "sim",
+    initialPlaying: true,
+    initialProgress: 0,
+    loop: false,
+    respectReducedMotion: false,
+  });
   const [showRapid, setShowRapid] = useState(true);
   const [followHead, setFollowHead] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(() => readFoldOpen("twin-timeline", true));
@@ -207,9 +230,6 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
       return next;
     });
   }, []);
-  // 任务实时下发同步状态
-  const [jobSendResult, setJobSendResult] = useState(null);
-  const [jobStatus, setJobStatus] = useState("preview_ready");
 
   // 控制器硬件行程与固件能力（同一连接目标按“手填 → 固件 → 默认 100×100mm”取值）
   const currentConnForm = useMemo(
@@ -382,6 +402,26 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
   const [probingDevice, setProbingDevice] = useState(false);
   const [lastTelemetryAt, setLastTelemetryAt] = useState(null);
 
+  // 任务实时下发同步状态（由 useTwinJobStream 统一管理 SSE 订阅与 1s 轮询降级）
+  const {
+    status: jobStatus,
+    setStatus: setJobStatus,
+    sendResult: jobSendResult,
+    setSendResult: setJobSendResult,
+    isRunning: isJobRunning,
+  } = useTwinJobStream({
+    workflowId: selectedWorkflowId,
+    enabled: driveMode === "job",
+    enabledWhenRunning: driveMode === "telemetry",
+    initialStatus: "preview_ready",
+    initialSendResult: null,
+    getConnectionStatus: () => connectionStatusRef.current,
+    onTelemetry: (parsed) => {
+      setTelemetry((prev) => (prev?.raw === parsed.raw ? prev : parsed));
+      setLastTelemetryAt(new Date().toLocaleTimeString());
+    },
+  });
+
   // 多设备同连单台激光机时，仅在所选通道与已连接目标一致时同步后台单字节 `?` 的实时 `<...>` 报文；
   // 切到未连接通道或断开连接时清空实时坐标与外设并停掉自动刷新，避免跨通道串台。
   useEffect(() => {
@@ -414,16 +454,6 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
     });
   }, []);
 
-  // 解析三维刀路（优先复用二进制 MTPB 解码结果或 Worker 解析产物，免主线程重复解析）
-  const toolpath = useMemo(() => {
-    if (loadedSource.prebuiltToolpath) return loadedSource.prebuiltToolpath;
-    const scale = activeWorkflow?.artifacts?.actual_params?.power_scale || 1000;
-    return parseGcodeToolpath(gcodeText, {
-      powerScale: scale,
-      layers: activeWorkflow?.artifacts?.layers,
-    });
-  }, [loadedSource, gcodeText, activeWorkflow]);
-
   // 计算三维机台工作区包络、板材外框尺寸与工作原点偏置
   const workspace = useMemo(
     () => resolveMachineWorkspace(machineLimits, toolpath.bounds, activeWorkflow?.artifacts, materialConfig),
@@ -440,8 +470,6 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
     const sentLines = jobSendResult?.lines_sent ?? 0;
     return resolvePoseAtLine(toolpath, sentLines);
   }, [toolpath, jobSendResult]);
-
-  const isJobRunning = jobStatus === "sending" || jobStatus === "running" || Boolean(jobSendResult?.running);
 
   const effectiveTelemetry = useMemo(
     () => (channelSync.channelConnected ? telemetry : parseGrblStatusReport("")),
@@ -503,105 +531,52 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
     return "";
   }, [toolpath, workspace]);
 
+  const localImportSeqRef = useRef(0);
   const resetToDemoToolpath = useCallback(() => {
     if (!canResetTwinToDemo({ jobStatus, jobSendResult })) return false;
-    workflowLoadSeqRef.current += 1;
-    setLoadingWorkflow(false);
+    localImportSeqRef.current += 1;
     setSelectedWorkflowId("");
     setJobStatus("preview_ready");
     setJobSendResult(null);
-    setLoadedSource({ workflow: null, gcodeText: DEMO_GCODE, prebuiltToolpath: null });
+    setManualSource({ workflow: null, gcodeText: DEMO_GCODE, prebuiltToolpath: null });
     setGcodeSourceLabel("内置演示刀路 (60×60mm)");
     setSimProgressImmediate(0);
     setSimPlaying(true);
     setDriveMode("sim");
     return true;
-  }, [jobStatus, jobSendResult, setSimProgressImmediate]);
+  }, [jobStatus, jobSendResult, setJobStatus, setJobSendResult, setManualSource, setSimProgressImmediate, setSimPlaying]);
 
-  // 加载指定 workflow 的刀路：优先直拉规范二进制包 GET /api/twin/bundle（免数十 MB 文本下载与解析），
-  // 不可用时平滑回退 /preview + Web Worker 后台解析。请求序号守卫防旧回包覆盖新选中任务。
-  const workflowLoadSeqRef = useRef(0);
+  // 加载指定 workflow 的刀路（委托给 useTwinToolpath，提交时同步选中任务与状态快照）
   const loadWorkflowToolpath = useCallback(async (wf) => {
     if (!wf) return false;
-    const seq = ++workflowLoadSeqRef.current;
-    const gcodeFile = wf.artifacts?.gcode_file || wf.gcode_file;
-    if (!gcodeFile && !wf.workflow_id) {
-      setLoadingWorkflow(false);
-      return false;
-    }
-
-    const commitLoaded = (nextSource) => {
-      setSelectedWorkflowId(wf.workflow_id || "");
-      setJobStatus(wf.status || "preview_ready");
-      setMaterialConfig((prev) => ({
-        ...prev,
-        thicknessMm: Number(wf.artifacts?.thickness_mm || wf.thickness_mm) || prev.thicknessMm || 3,
-      }));
-      if (wf.send_result) {
-        setJobSendResult(wf.send_result);
-        if (wf.send_result.last_status_report) {
-          const parsed = parseGrblStatusReport(wf.send_result.last_status_report);
-          recordControllerOverride(wf.send_result.target || readUnifiedConnection(), parsed);
-          if (parsed.online) {
-            setTelemetry(parsed);
-            setLastTelemetryAt(new Date().toLocaleTimeString());
-          }
-        }
-      } else {
-        setJobSendResult(null);
-      }
-      setLoadedSource(nextSource);
-      setGcodeSourceLabel(formatTwinWorkflowLabel(wf));
-      setSimProgressImmediate(0);
-      setSimPlaying(true);
-      return true;
-    };
-
-    setLoadingWorkflow(true);
-    try {
-      // 1. 优先拉取后端 MTPB v1 二进制刀路包（2000² 光栅仅 ~560 KB，解码 ~2 ms）
-      if (wf.workflow_id) {
-        const bundleRes = await fetchTwinBundle(wf.workflow_id, { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-        if (seq !== workflowLoadSeqRef.current) return false;
-        if (bundleRes.ok && bundleRes.buffer) {
-          try {
-            const decoded = decodeTwinBundle(bundleRes.buffer, { layers: wf.artifacts?.layers });
-            // 外部上传的 `.gcode` 绝不把不可信注释写入后端 `artifacts.layers`（防审批卡欺骗），
-            // 若二进制段标记含 `; LAYER` 图层号（`!== 15`），则透明回退后台 Worker 仅在孪生视图恢复图层徽章
-            const missingCommentLayerMeta =
-              gcodeFile &&
-              (!Array.isArray(wf.artifacts?.layers) || wf.artifacts.layers.length === 0) &&
-              decoded.packed?.count > 0 &&
-              decoded.packed.flagsU8.some((fl) => (fl >>> 4) !== 15);
-            if (!missingCommentLayerMeta && hasToolpathGeometry(decoded)) {
-              return commitLoaded({ workflow: wf, gcodeText: "", prebuiltToolpath: decoded });
+    localImportSeqRef.current += 1;
+    return loadToolpathWorkflow(wf, {
+      onCommitted: (committedWf) => {
+        setSelectedWorkflowId(committedWf.workflow_id || "");
+        setJobStatus(committedWf.status || "preview_ready");
+        setMaterialConfig((prev) => ({
+          ...prev,
+          thicknessMm: Number(committedWf.artifacts?.thickness_mm || committedWf.thickness_mm) || prev.thicknessMm || 3,
+        }));
+        if (committedWf.send_result) {
+          setJobSendResult(committedWf.send_result);
+          if (committedWf.send_result.last_status_report) {
+            const parsed = parseGrblStatusReport(committedWf.send_result.last_status_report);
+            recordControllerOverride(committedWf.send_result.target || readUnifiedConnection(), parsed);
+            if (parsed.online) {
+              setTelemetry(parsed);
+              setLastTelemetryAt(new Date().toLocaleTimeString());
             }
-          } catch {
-            // 二进制包异常时透明回退文本解析
           }
+        } else {
+          setJobSendResult(null);
         }
-      }
-      if (!gcodeFile) return false;
-
-      // 2. 回退文本预览 + 后台 Web Worker 紧缩解析
-      const res = await fetchPreviewText(gcodeFile);
-      if (seq !== workflowLoadSeqRef.current) return false;
-      const text = res.ok ? res.text : "";
-      if (text && text.trim().length > 0) {
-        const scale = wf.artifacts?.actual_params?.power_scale || 1000;
-        const parsed = await parseGcodeAsync(text, {
-          powerScale: scale,
-          layers: wf.artifacts?.layers,
-        });
-        if (seq !== workflowLoadSeqRef.current) return false;
-        return commitLoaded({ workflow: wf, gcodeText: text, prebuiltToolpath: parsed });
-      }
-      // 读取失败时完整保留当前刀路、选中任务与状态一致，不把新任务进度错配到旧刀路上
-      return false;
-    } finally {
-      if (seq === workflowLoadSeqRef.current) setLoadingWorkflow(false);
-    }
-  }, [setSimProgressImmediate]);
+        setGcodeSourceLabel(formatTwinWorkflowLabel(committedWf));
+        setSimProgressImmediate(0);
+        setSimPlaying(true);
+      },
+    });
+  }, [loadToolpathWorkflow, setJobStatus, setJobSendResult, setSimProgressImmediate, setSimPlaying]);
 
   // 拉取最近的工作流列表
   const fetchRecentWorkflows = useCallback(async () => {
@@ -638,124 +613,6 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
   useEffect(() => {
     void fetchRecentRef.current();
   }, []);
-
-  // 传给 3D 视口的 60fps Ref 驱动播放配置（播放循环完全在 TwinStage3D 内部 rAF 推进，避免整页高频 React 重渲）
-  const stagePlayback = useMemo(
-    () => ({
-      active: simPlaying && driveMode === "sim",
-      loop: simLoop,
-      progressRef: simProgressRef,
-      onProgressSync: handleSimProgressSync,
-      onFinished: handleSimFinished,
-    }),
-    [simPlaying, driveMode, simLoop, handleSimProgressSync, handleSimFinished],
-  );
-
-  // 当处于“加工下发同步”模式且有选定 workflow 时，优先订阅流式 SSE（GET /v1/events?stream=1），
-  // 不可用或异常断链时平滑回退 1s /api/workflow status 轮询。
-  // 用稳定布尔开关 needJobStream 作依赖，避免 job 模式下 isJobRunning 翻转导致无谓断连重连。
-  const needJobStream = Boolean(
-    selectedWorkflowId && (driveMode === "job" || (driveMode === "telemetry" && isJobRunning)),
-  );
-  useEffect(() => {
-    if (!needJobStream) {
-      return undefined;
-    }
-    let cancelled = false;
-    let timer = null;
-    let pollGen = 0;
-    let sseHandle = null;
-    let usingFallbackPoll = false;
-
-    const applyJobUpdate = (wf) => {
-      if (!wf || cancelled) return false;
-      if (wf.status) setJobStatus(wf.status);
-      if (wf.send_result) {
-        setJobSendResult(wf.send_result);
-        if (wf.send_result.last_status_report) {
-          const parsed = parseGrblStatusReport(wf.send_result.last_status_report);
-          recordControllerOverride(wf.send_result.target || readUnifiedConnection(), parsed);
-          if (
-            parsed.online
-            && resolveTwinChannelSyncState(connectionStatusRef.current, readUnifiedConnection()).channelConnected
-          ) {
-            setTelemetry(parsed);
-            setLastTelemetryAt(new Date().toLocaleTimeString());
-          }
-        }
-      }
-      if (
-        wf.live_status?.raw
-        && resolveTwinChannelSyncState(connectionStatusRef.current, readUnifiedConnection()).channelConnected
-      ) {
-        const parsed = parseGrblStatusReport(wf.live_status.raw);
-        if (parsed.online) {
-          setTelemetry((prev) => (prev?.raw === parsed.raw ? prev : parsed));
-          setLastTelemetryAt(new Date().toLocaleTimeString());
-        }
-      }
-      return Boolean(TERMINAL_STATUSES.has(wf.status) && !wf.send_result?.running);
-    };
-
-    const pollWorkflow = async () => {
-      const myGen = ++pollGen;
-      clearTimeout(timer);
-      try {
-        const res = await postJson("/api/workflow", {
-          action: "status",
-          workflow_id: selectedWorkflowId,
-        });
-        if (cancelled || myGen !== pollGen) return;
-        if (res.ok && res.data?.success) {
-          if (applyJobUpdate(res.data.result)) return;
-        }
-      } catch (_e) {
-        if (cancelled || myGen !== pollGen) return;
-      }
-      if (!cancelled && myGen === pollGen && !document.hidden) {
-        clearTimeout(timer);
-        timer = setTimeout(pollWorkflow, 1000);
-      }
-    };
-
-    const startFallbackPoll = () => {
-      if (cancelled || usingFallbackPoll) return;
-      usingFallbackPoll = true;
-      sseHandle?.close?.();
-      sseHandle = null;
-      void pollWorkflow();
-    };
-
-    sseHandle = openTwinEventStream(selectedWorkflowId, {
-      onReady: (data) => {
-        applyJobUpdate(data);
-      },
-      onUpdate: (data) => {
-        applyJobUpdate(data);
-      },
-      onDone: (data) => {
-        // done 之后流即关闭；若此刻作业仍未终态（如 send_result.running 仍为 true），转轮询避免状态冻结
-        if (!applyJobUpdate(data)) startFallbackPoll();
-      },
-      onError: () => {
-        startFallbackPoll();
-      },
-    });
-
-    const onVisibility = () => {
-      if (!cancelled && !document.hidden && usingFallbackPoll) {
-        void pollWorkflow();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      cancelled = true;
-      pollGen += 1;
-      sseHandle?.close?.();
-      if (timer) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [needJobStream, selectedWorkflowId]);
 
   const mountedRef = useRef(true);
   const telemetrySeqRef = useRef(0);
@@ -961,21 +818,19 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
         return;
       }
       // 作废仍在途的任务刀路请求，避免其晚到后覆盖本地文件
-      const seq = ++workflowLoadSeqRef.current;
-      setLoadingWorkflow(true);
-      try {
-        const parsed = await parseGcodeAsync(content, { powerScale: 1000 });
-        if (seq !== workflowLoadSeqRef.current) return;
-        setSelectedWorkflowId("");
-        setLoadedSource({ workflow: null, gcodeText: content, prebuiltToolpath: parsed });
-        setGcodeSourceLabel(`本地文件 · ${file.name}`);
-        updateMaterialConfig({ autoSize: true });
-        setSimProgressImmediate(0);
-        setSimPlaying(true);
-        setDriveMode("sim");
-      } finally {
-        if (seq === workflowLoadSeqRef.current) setLoadingWorkflow(false);
-      }
+      const localSeq = ++localImportSeqRef.current;
+      invalidatePendingLoads();
+      const parsed = await parseGcodeAsync(content, { powerScale: 1000 });
+      if (localSeq !== localImportSeqRef.current) return;
+      setSelectedWorkflowId("");
+      setJobStatus("preview_ready");
+      setJobSendResult(null);
+      setManualSource({ workflow: null, gcodeText: content, prebuiltToolpath: parsed });
+      setGcodeSourceLabel(`本地文件 · ${file.name}`);
+      updateMaterialConfig({ autoSize: true });
+      setSimProgressImmediate(0);
+      setSimPlaying(true);
+      setDriveMode("sim");
     };
     reader.onerror = () => {
       void showAlert("读取本地 G-code 文件失败", { title: "导入失败", tone: "error" });
@@ -1011,12 +866,10 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
     },
   );
 
-  // 单步前/后移动一段或一行（从实时 ref 计算目标进度，同时兼容光栅、紧缩矢量与小文件 segments）
+  // 单步前/后移动一段或一行（由 useTwinPlayback 统一计算目标进度，兼容光栅、紧缩矢量与小文件）
   const stepByLine = (delta) => {
     setDriveMode("sim");
-    setSimPlaying(false);
-    const ratio = computeStepTargetProgress(toolpath, simProgressRef.current, delta);
-    setSimProgressImmediate(ratio);
+    stepSim(delta);
   };
 
   const hasZAxis = resolveTwinHasZAxis({ workspace, machineLimits, machineFeatures, telemetry: effectiveTelemetry });
@@ -1049,8 +902,7 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
             aria-selected={driveMode === "job"}
             className={`twin-mode-tab ${driveMode === "job" ? "active" : ""}`}
             onClick={() => {
-              setSimPlaying(false);
-              setSimProgress(simProgressRef.current);
+              pauseSim();
               setDriveMode("job");
             }}
           >
@@ -1064,8 +916,7 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
             aria-selected={driveMode === "telemetry"}
             className={`twin-mode-tab ${driveMode === "telemetry" ? "active" : ""}`}
             onClick={() => {
-              setSimPlaying(false);
-              setSimProgress(simProgressRef.current);
+              pauseSim();
               setDriveMode("telemetry");
               void sampleControllerStatus(false);
             }}
@@ -1113,15 +964,7 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
                       className="btn btn-hud-primary twin-play-btn"
                       onClick={() => {
                         if (driveMode !== "sim") setDriveMode("sim");
-                        if (simPlaying) {
-                          setSimPlaying(false);
-                          setSimProgress(simProgressRef.current);
-                        } else {
-                          if (simProgressRef.current >= 1 || simProgress >= 1) {
-                            setSimProgressImmediate(0);
-                          }
-                          setSimPlaying(true);
-                        }
+                        toggleSimPlay();
                       }}
                       id="btn-twin-play"
                     >
@@ -1164,14 +1007,7 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
                       id="btn-twin-loop"
                       aria-pressed={simLoop}
                       className={`btn btn-ghost twin-speed-btn twin-loop-btn ${simLoop ? "active is-looping" : ""}`}
-                      onClick={() => {
-                        const nextLoop = !simLoop;
-                        setSimLoop(nextLoop);
-                        if (nextLoop && driveMode === "sim" && !simPlaying && (simProgressRef.current >= 1 || simProgress >= 1)) {
-                          setSimProgressImmediate(0);
-                          setSimPlaying(true);
-                        }
-                      }}
+                      onClick={handleToggleSimLoop}
                       title={simLoop ? "当前已开启循环推演，点击关闭循环" : "当前为单次推演，点击开启循环推演"}
                     >
                       <RefreshCw size={12} />
@@ -1256,8 +1092,7 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
                       value={Math.round((activePose.progressRatio || 0) * 1000)}
                       onChange={(e) => {
                         setDriveMode("sim");
-                        setSimPlaying(false);
-                        setSimProgressImmediate(Number(e.target.value) / 1000);
+                        seekSim(Number(e.target.value) / 1000);
                       }}
                       className="twin-range-slider"
                       aria-label="刀路仿真时间进度条"
