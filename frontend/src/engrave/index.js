@@ -18,3 +18,4 @@ export {
   buildMakeResumeDialogOptions,
   formatEstimatedDuration,
 } from "./makeConfirmPrompt.js";
+export { MAX_UPLOAD_BYTES, classifyMakeFile, handleMakeDxfFile, routeMakeFile } from "./makeFileRouter.js";
