@@ -999,6 +999,12 @@ impl OpenAiAsr {
         Ok(asr)
     }
 
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.url)?;
+        Ok(self)
+    }
+
     pub fn with_hotwords(mut self, words: &[String]) -> Self {
         let prompt = words
             .iter()
@@ -1156,6 +1162,12 @@ impl OpenAiTts {
         tts.client = no_retry_client_for_url(&tts.url)?;
         tts.request_timeout = timeout;
         Ok(tts)
+    }
+
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.url)?;
+        Ok(self)
     }
 }
 
@@ -1580,6 +1592,12 @@ impl OpenAiLlm {
     pub fn with_first_token_timeout(mut self, timeout: Duration) -> Self {
         self.first_token_timeout = Some(timeout);
         self
+    }
+
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.base_url)?;
+        Ok(self)
     }
 
     /// 供短预算或已显式构造的测试验证。

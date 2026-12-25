@@ -105,6 +105,18 @@ impl DesktopTtsBenchControl {
             .is_some()
     }
 
+    /// 离线横评单槽缓存里是否正运行着重型 GPU 合成子进程（Qwen3-TTS / 声音克隆），用于防显存冲突。
+    pub(super) fn has_alive_heavy_worker(&self) -> bool {
+        self.worker.lock().ok().is_some_and(|slot| {
+            slot.as_ref().is_some_and(|w| {
+                matches!(
+                    w.runner,
+                    CachedBenchRunner::SpeechCpp(_) | CachedBenchRunner::AudioCpp(_)
+                ) && w.runner.is_alive()
+            })
+        })
+    }
+
     fn upgrade(&self) -> Result<Arc<BuiltinVoice>, DebugTtsBenchError> {
         self.builtin.upgrade().ok_or_else(|| {
             DebugTtsBenchError::new(503, "builtin_unavailable", "内置语音宿主已停止")

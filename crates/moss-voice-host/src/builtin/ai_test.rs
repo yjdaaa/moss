@@ -40,10 +40,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use super::chain_test::{
+    ChainTestOptions, apply_chain_test_local_override, decode_chain_test_recording_wav,
+};
 use super::*;
 
 pub(super) const DEBUG_QUOTA_LIMIT: u32 = 100;
 const DEBUG_QUOTA_SCHEMA_VERSION: u32 = 1;
+const DEBUG_CHAIN_BODY_LIMIT: usize = 8 * 1024 * 1024;
+const DEBUG_CHAIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(180);
+const DEBUG_CHAIN_MAX_TTS_SENTENCES: usize = 3;
 pub(super) const QUOTA_REOPEN_NEXT_STEP: &str = "24 小时 100 次调试配额已用完或配额文件异常，请在 MOSS 桌面端「AI 中心 › AI 测试与验收」重新打开「允许本机 AI 调试注入」开关以重置配额。";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,6 +367,19 @@ struct DebugSlotTestRequest {
     model_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DebugChainTestRequest {
+    #[serde(default)]
+    accept_cost: bool,
+    #[serde(default)]
+    audio_wav_base64: Option<String>,
+    #[serde(default)]
+    prompt_text: Option<String>,
+    #[serde(default)]
+    local_override: Option<Value>,
+}
+
 async fn get_manifest(State(state): State<HostAiTestState>) -> Response {
     let builtin = match state.upgrade() {
         Ok(b) => b,
@@ -509,6 +528,43 @@ async fn post_ai_slot_test(
     }
 }
 
+async fn post_voice_chain_test(State(state): State<HostAiTestState>, body: Bytes) -> Response {
+    let builtin = match state.upgrade() {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let req: DebugChainTestRequest = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return DebugApiReject::new(
+                400,
+                "invalid_request",
+                format!("请求体 JSON 不合法或包含未知字段：{err}"),
+                "请仅传入 {accept_cost, audio_wav_base64?, prompt_text?, local_override?}。",
+                false,
+            )
+            .into_response();
+        }
+    };
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx);
+
+    match tokio::task::spawn_blocking(move || builtin.execute_debug_chain_test(req, cancel_rx))
+        .await
+    {
+        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
+        Ok(Err(reject)) => reject.into_response(),
+        Err(_) => DebugApiReject::new(
+            500,
+            "chain_test_aborted",
+            "语音整链测试任务异常中断",
+            "请重试。",
+            true,
+        )
+        .into_response(),
+    }
+}
+
 pub(super) struct AiTestBusyGuard {
     flag: Arc<AtomicBool>,
 }
@@ -593,11 +649,15 @@ impl BuiltinVoice {
         let host_state = HostAiTestState {
             builtin: self.self_weak.clone(),
         };
+        let chain_route = Router::new()
+            .route("/debug/v1/voice/chain-test", post(post_voice_chain_test))
+            .layer(DefaultBodyLimit::max(DEBUG_CHAIN_BODY_LIMIT));
         let host_routes = Router::new()
             .route("/debug/v1/manifest", get(get_manifest))
             .route("/debug/v1/ai/models", get(get_ai_models))
             .route("/debug/v1/ai/slots/{slot}/test", post(post_ai_slot_test))
             .layer(DefaultBodyLimit::max(DEBUG_JSON_BODY_LIMIT))
+            .merge(chain_route)
             .with_state(host_state);
         let routes = host_routes.merge(voice_routes(voice_provider));
         wrap_debug_router(routes, self.debug_gate.clone(), actual_port)
@@ -1331,6 +1391,156 @@ impl BuiltinVoice {
             "http_status": report.http_status,
             "warning": warning_val,
             "error": error_val,
+            "quota": quota_after,
+        }))
+    }
+
+    fn execute_debug_chain_test(
+        &self,
+        req: DebugChainTestRequest,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Value, DebugApiReject> {
+        let mut input_map = serde_json::Map::new();
+        let raw_audio = req
+            .audio_wav_base64
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(audio_b64) = raw_audio {
+            decode_chain_test_recording_wav(audio_b64).map_err(|err| {
+                DebugApiReject::new(
+                    400,
+                    "invalid_audio",
+                    scrub_and_truncate_debug_text(&err.message, 200),
+                    "请传入合法的 16-bit PCM WAV Base64（时长 0.2~15 秒）。",
+                    false,
+                )
+            })?;
+            input_map.insert(
+                "audio_wav_base64".into(),
+                Value::String(audio_b64.to_owned()),
+            );
+        }
+        if let Some(prompt) = req
+            .prompt_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            input_map.insert("prompt_text".into(), Value::String(prompt.to_owned()));
+        }
+        if let Some(ov) = req.local_override {
+            input_map.insert("local_override".into(), ov);
+        }
+        let input_json = Value::Object(input_map);
+
+        let settings = self.settings();
+        let (effective_local, override_forces_local_tts) =
+            apply_chain_test_local_override(&settings.builtin_local, &input_json).map_err(
+                |err| {
+                    DebugApiReject::new(
+                        400,
+                        "invalid_request",
+                        scrub_and_truncate_debug_text(&err.message, 200),
+                        "请检查 local_override 中的本地模型编号是否合法。",
+                        false,
+                    )
+                },
+            )?;
+
+        // 单飞互斥 + 激光/真实语音对话互斥（均在预扣前检查，0 外发、0 预扣）
+        let _busy_guard = self.try_acquire_ai_test_guard()?;
+        self.check_no_active_laser_or_voice()?;
+
+        let colab = self.active_colab(&settings).ok().flatten();
+        let colab_takes_tts = colab.is_some() && !override_forces_local_tts;
+        self.precheck_chain_vram_conflict(&effective_local, colab_takes_tts)
+            .map_err(|err| {
+                DebugApiReject::new(
+                    409,
+                    "vram_conflict",
+                    scrub_and_truncate_debug_text(&err.message, 200),
+                    "已有重型本地合成模型正在占用显存，请等待或切换非重型合成后再试。",
+                    true,
+                )
+            })?;
+
+        let has_recording = raw_audio.is_some();
+        let (available, unavailable_reason, next_step, may_bill, reserve) = self
+            .preview_chain_test_plan(
+                Some(&effective_local),
+                override_forces_local_tts,
+                has_recording,
+            );
+        if !available {
+            return Err(DebugApiReject::new(
+                409,
+                "slot_unavailable",
+                unavailable_reason.unwrap_or_else(|| "语音整链所需槽位未配置完成".into()),
+                next_step.unwrap_or_else(|| {
+                    "请在 MOSS 桌面端「AI 中心」或「语音中心」补齐识别、大模型与合成配置。".into()
+                }),
+                false,
+            ));
+        }
+
+        if may_bill != "no" && !req.accept_cost {
+            return Err(DebugApiReject::new(
+                403,
+                "cost_not_accepted",
+                format!(
+                    "语音 5 步整链（may_bill={may_bill}，本次最坏预扣 {reserve} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝发网"
+                ),
+                "征得用户同意后传入 accept_cost: true 重新运行。",
+                false,
+            ));
+        }
+        let quota_after = self.reserve_debug_quota(reserve)?;
+
+        let outcome = self
+            .run_chain_test_with_options(
+                &input_json,
+                ChainTestOptions {
+                    max_tts_sentences: Some(DEBUG_CHAIN_MAX_TTS_SENTENCES),
+                    total_timeout: Some(DEBUG_CHAIN_TOTAL_TIMEOUT),
+                    cancel_rx: Some(cancel_rx),
+                    record_scheme_latency: false,
+                    disable_http_retries: true,
+                    skip_unbound_jev: true,
+                },
+            )
+            .map_err(|err| {
+                let code: &'static str = match err.code.as_str() {
+                    "chain_test_busy" => "test_busy",
+                    "test_cancelled" => "test_cancelled",
+                    "vram_conflict" => "vram_conflict",
+                    "model_input_invalid" => "invalid_request",
+                    _ => "chain_test_failed",
+                };
+                DebugApiReject::new(
+                    err.status,
+                    code,
+                    scrub_and_truncate_debug_text(&err.message, 200),
+                    if err.status == 409 {
+                        "请稍后重试。"
+                    } else {
+                        "请检查整链配置后重试。"
+                    },
+                    err.status == 409 && code != "test_cancelled",
+                )
+            })?;
+
+        let st = outcome.structured;
+        Ok(json!({
+            "ok": st.ok,
+            "failed_step": st.failed_step,
+            "total_ms": st.total_ms,
+            "prepare_ms": st.prepare_ms,
+            "first_audio_ms": st.first_audio_ms,
+            "input_source": st.input_source,
+            "steps": st.steps,
+            "recognized_chars": st.recognized_chars,
+            "reply_chars": st.reply_chars,
             "quota": quota_after,
         }))
     }
@@ -2409,6 +2619,47 @@ mod stage1_tests {
         }
         *builtin.laser_job_probe_override.lock().unwrap() = None;
 
+        // 9b. 有进行中的真实语音对话时拒绝（409 voice_turn_active，0 外发、0 预扣）
+        builtin
+            .active_voice_turn_for_test
+            .store(true, Ordering::Release);
+        let hits_before_voice = hits.load(Ordering::SeqCst);
+        let m_voice: Value = client
+            .get(format!("{base}/debug/v1/manifest"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(m_voice["busy"]["voice_turn_active"], true);
+        let slot_voice_busy = client
+            .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap();
+        assert_eq!(slot_voice_busy.status(), 409);
+        assert_eq!(
+            slot_voice_busy.json::<Value>().unwrap()["error"],
+            "voice_turn_active"
+        );
+        let chain_voice_busy = client
+            .post(format!("{base}/debug/v1/voice/chain-test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap();
+        assert_eq!(chain_voice_busy.status(), 409);
+        assert_eq!(
+            chain_voice_busy.json::<Value>().unwrap()["error"],
+            "voice_turn_active"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_voice);
+        assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 4);
+        builtin
+            .active_voice_turn_for_test
+            .store(false, Ordering::Release);
+
         // 10. 客户端中途断开连接：立即触发取消并释放 test_busy 锁，后续请求不再报 409 test_busy
         let hang_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let hang_addr = hang_listener.local_addr().unwrap();
@@ -2462,6 +2713,650 @@ mod stage1_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         hang_release.store(true, Ordering::SeqCst);
+
+        builtin.shutdown();
+    }
+
+    fn make_speech_like_wav(sample_rate: u32, duration_ms: u64) -> Vec<u8> {
+        let count = ((u64::from(sample_rate) * duration_ms) / 1000) as usize;
+        let samples: Vec<i16> = (0..count)
+            .map(|i| {
+                let phase = 2.0 * std::f32::consts::PI * 300.0 * (i as f32) / (sample_rate as f32);
+                (phase.sin() * 12_000.0).round() as i16
+            })
+            .collect();
+        moss_voice_providers::wav::encode_wav(&samples, sample_rate)
+    }
+
+    #[test]
+    fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desktop_unchanged()
+    {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+
+        let asr_hits = Arc::new(AtomicUsize::new(0));
+        let jev_hits = Arc::new(AtomicUsize::new(0));
+        let llm_hits = Arc::new(AtomicUsize::new(0));
+        let tts_hits = Arc::new(AtomicUsize::new(0));
+        let fail_tts_seed = Arc::new(AtomicBool::new(false));
+        let slow_llm = Arc::new(AtomicBool::new(false));
+
+        let asr_h = asr_hits.clone();
+        let jev_h = jev_hits.clone();
+        let llm_h = llm_hits.clone();
+        let tts_h = tts_hits.clone();
+        let fail_seed_bg = fail_tts_seed.clone();
+        let slow_llm_bg = slow_llm.clone();
+        let wav_bytes = make_speech_like_wav(16_000, 600);
+
+        let fake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fake_addr = fake_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in fake_listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break 0;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                if header_end == 0 {
+                    continue;
+                }
+                let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let first_line = head.lines().next().unwrap_or("");
+                if first_line.contains("/audio/speech") {
+                    tts_h.fetch_add(1, Ordering::SeqCst);
+                    if fail_seed_bg.load(Ordering::Acquire) {
+                        let body = br#"{"error":{"message":"tts down"}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                    } else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            wav_bytes.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(&wav_bytes);
+                    }
+                } else if first_line.contains("/audio/transcriptions") {
+                    asr_h.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"text":"你好，三毫米椴木刻字一般要注意什么？"}"#.as_bytes();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else if first_line.contains("/systemone") || first_line.contains("/decisions") {
+                    jev_h.fetch_add(1, Ordering::SeqCst);
+                    let body = serde_json::json!({
+                        "answers": {
+                            "quick_read": {"type": "choice", "choice": "none", "confidence": 0.99},
+                            "tool_laser_query": {"type": "noul", "noul": 0.1},
+                            "tool_laser_generate": {"type": "noul", "noul": 0.1},
+                            "tool_laser_control": {"type": "noul", "noul": 0.1},
+                            "tool_info_plugin": {"type": "noul", "noul": 0.1},
+                            "tool_home_agent": {"type": "noul", "noul": 0.1},
+                            "tool_music_device": {"type": "noul", "noul": 0.1},
+                            "mem_0": {"type": "noul", "noul": 0.8},
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                } else if first_line.contains("/chat/completions") {
+                    llm_h.fetch_add(1, Ordering::SeqCst);
+                    if slow_llm_bg.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    // 返回 5 句明显分隔的中文长句，检验 AI 模式最多合成 3 句、桌面模式不截断
+                    let content = "第一句请注意调好焦距并放平木板。第二句三毫米椴木刻字建议中等速度和较低功率。第三句记得先走边框确认图案不会超界。第四句雕刻时打开排风并戴好护目镜。第五句结束后检查边缘有没有焦痕。";
+                    let sse = format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{content}\"}}}}]}}\n\ndata: [DONE]\n\n"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        sse.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(sse.as_bytes());
+                }
+            }
+        });
+
+        let fake_base = format!("http://{fake_addr}/v1");
+        let settings_file = builtin.host.runtime_root.path.join("settings.json");
+        let mut vs = moss_voice::settings::load(&settings_file);
+        vs.builtin_local.vad = false;
+        vs.builtin_local.asr = false;
+        vs.builtin_local.tts = false;
+        vs.builtin_local.jev_filter_enabled = true;
+        vs.builtin_local.jev_model = "typesafe/jev-1.14".into();
+        moss_voice::settings::save(&settings_file, &vs).unwrap();
+
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceAsr,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            "whisper-1",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceJev,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            "onejev_1_6_4b",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            "chain-llm",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            "tts-1",
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+
+        let enabled = builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+        let port = enabled["debug_inject"]["port"].as_u64().unwrap() as u16;
+        let token = read_debug_token(temp.path());
+        let base = format!("http://127.0.0.1:{port}");
+        let client = blocking_client();
+
+        // 1. manifest 中 ai.chain 全云端预扣 10（种子 1 + 识别 2 + 粗筛 1 + 大模型 3 + 合成 3）
+        let manifest: Value = client
+            .get(format!("{base}/debug/v1/manifest"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let chain_meta = manifest["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "ai.chain")
+            .unwrap();
+        assert_eq!(chain_meta["available"], true);
+        assert_eq!(chain_meta["reserve"], 10);
+
+        // 2. 不传 accept_cost -> 403 cost_not_accepted，0 外发、0 预扣
+        let no_cost = client
+            .post(format!("{base}/debug/v1/voice/chain-test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": false}))
+            .send()
+            .unwrap();
+        assert_eq!(no_cost.status(), 403);
+        assert_eq!(
+            no_cost.json::<Value>().unwrap()["error"],
+            "cost_not_accepted"
+        );
+        assert_eq!(asr_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(tts_hits.load(Ordering::SeqCst), 0);
+
+        // 3. 带 accept_cost:true 跑免麦全云端整链：
+        //    - HTTP 200，ok=true，恰好 5 步，含 prepare_ms / first_audio_ms / llm.first_token_ms / recognized_chars / reply_chars
+        //    - 不含音频、识别原文、回复原文、URL
+        //    - 尾步 TTS 最多 3 句（含种子 1 次共 ≤ 4 次），总上游请求 <= 预扣 10 次
+        //    - 不写 voice-scheme-latencies.json
+        let scheme_file = temp.path().join("voice-scheme-latencies.json");
+        assert!(!scheme_file.exists());
+        let ok_res = client
+            .post(format!("{base}/debug/v1/voice/chain-test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap();
+        assert_eq!(ok_res.status(), 200);
+        let body: Value = ok_res.json().unwrap();
+        let body_text = serde_json::to_string(&body).unwrap();
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["failed_step"], Value::Null);
+        assert_eq!(body["input_source"], "synthesized");
+        assert!(body["prepare_ms"].as_u64().is_some());
+        assert!(body["first_audio_ms"].as_u64().is_some());
+        assert!(body["recognized_chars"].as_u64().unwrap() > 0);
+        assert!(body["reply_chars"].as_u64().unwrap() > 0);
+        assert_eq!(body["quota"]["reserved"], 10);
+        assert_eq!(body["quota"]["remaining"], 90);
+        let steps = body["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 5);
+        assert_eq!(
+            steps
+                .iter()
+                .map(|s| s["key"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["vad", "asr", "jev", "llm", "tts"]
+        );
+        for st in steps {
+            assert_eq!(st["status"], "passed", "{st}");
+        }
+        assert!(
+            steps[3]["first_token_ms"].as_u64().is_some(),
+            "llm 应给出结构化首字耗时"
+        );
+        assert!(
+            steps[4]["first_token_ms"].as_u64().is_some(),
+            "tts 应给出首块耗时"
+        );
+        // 脱敏校验：不含音频、原文或 URL
+        assert!(!body_text.contains("第一句请注意"), "绝不能返回回复原文");
+        assert!(!body_text.contains("三毫米椴木刻字"), "绝不能返回识别原文");
+        assert!(!body_text.contains("data:audio"), "绝不能返回音频");
+        assert!(!body_text.contains(&fake_base), "绝不能返回上游 URL");
+        // 实际请求次数 <= 预扣（种子 1 + 尾步最多 3 句 = 4 次 TTS；ASR 1；Jev 1；LLM 1；合计 7 <= 10）
+        let tts_count = tts_hits.load(Ordering::SeqCst);
+        assert!(
+            tts_count <= 4,
+            "AI 整链尾步最多合成 3 句（含种子共 ≤ 4 次），实际 TTS 请求 {tts_count}"
+        );
+        let total_upstream = asr_hits.load(Ordering::SeqCst)
+            + jev_hits.load(Ordering::SeqCst)
+            + llm_hits.load(Ordering::SeqCst)
+            + tts_count;
+        assert!(
+            total_upstream <= 10,
+            "总上游请求 {total_upstream} 不得超过预扣 10"
+        );
+        assert!(
+            !scheme_file.exists(),
+            "AI 整链不得写入 voice-scheme-latencies.json"
+        );
+
+        // 4. 种子录音失败：单独表达 failed_step: "seed"，五步全部 not_run
+        fail_tts_seed.store(true, Ordering::Release);
+        let seed_fail = client
+            .post(format!("{base}/debug/v1/voice/chain-test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap();
+        assert_eq!(seed_fail.status(), 200);
+        let seed_body: Value = seed_fail.json().unwrap();
+        assert_eq!(seed_body["ok"], false);
+        assert_eq!(seed_body["failed_step"], "seed");
+        for st in seed_body["steps"].as_array().unwrap() {
+            assert_eq!(
+                st["status"], "not_run",
+                "种子失败时五步均须为 not_run：{st}"
+            );
+        }
+        fail_tts_seed.store(false, Ordering::Release);
+
+        // 5. 总时限超时：短总时限在 slow_llm 期间中断并返回 category = timeout
+        slow_llm.store(true, Ordering::Release);
+        let timeout_out = builtin
+            .run_chain_test_with_options(
+                &serde_json::json!({}),
+                ChainTestOptions {
+                    max_tts_sentences: Some(3),
+                    total_timeout: Some(Duration::from_millis(120)),
+                    cancel_rx: None,
+                    record_scheme_latency: false,
+                    disable_http_retries: true,
+                    skip_unbound_jev: true,
+                },
+            )
+            .unwrap();
+        assert!(!timeout_out.structured.ok);
+        let failed_key = timeout_out.structured.failed_step.as_deref().unwrap();
+        let failed_step = timeout_out
+            .structured
+            .steps
+            .iter()
+            .find(|s| s.key == failed_key)
+            .unwrap();
+        assert_eq!(
+            failed_step.category,
+            Some(laser_runtime::provider_registry::SlotProbeErrorCategory::Timeout)
+        );
+        slow_llm.store(false, Ordering::Release);
+
+        // 6. 显存冲突保护：已有重型合成占用显存时返回 409 vram_conflict（0 预扣）
+        let mut vs_clone = moss_voice::settings::load(&settings_file);
+        vs_clone.builtin_local.managed_indextts = true;
+        moss_voice::settings::save(&settings_file, &vs_clone).unwrap();
+        builtin
+            .heavy_tts_conflict_for_test
+            .store(true, Ordering::Release);
+        let quota_before_vram = builtin.status()["debug_inject"]["quota"]["reserved"]
+            .as_u64()
+            .unwrap();
+        let vram_res = client
+            .post(format!("{base}/debug/v1/voice/chain-test"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap();
+        assert_eq!(vram_res.status(), 409);
+        assert_eq!(vram_res.json::<Value>().unwrap()["error"], "vram_conflict");
+        assert_eq!(
+            builtin.status()["debug_inject"]["quota"]["reserved"]
+                .as_u64()
+                .unwrap(),
+            quota_before_vram
+        );
+        builtin
+            .heavy_tts_conflict_for_test
+            .store(false, Ordering::Release);
+        vs_clone.builtin_local.managed_indextts = false;
+        moss_voice::settings::save(&settings_file, &vs_clone).unwrap();
+
+        // 7. 桌面按钮 chain_test 原行为与返回字段不变（含 audio_data_url、reply_text、recognized_text，且写方案估算文件）
+        let tts_before_desktop = tts_hits.load(Ordering::SeqCst);
+        let desktop_out = builtin.chain_test(&serde_json::json!({})).unwrap();
+        assert_eq!(desktop_out["section"], "chain");
+        assert_eq!(desktop_out["ok"], true, "{desktop_out}");
+        assert!(
+            desktop_out["reply_text"]
+                .as_str()
+                .unwrap()
+                .contains("第一句请注意")
+        );
+        assert!(
+            desktop_out["recognized_text"]
+                .as_str()
+                .unwrap()
+                .contains("三毫米椴木")
+        );
+        assert!(
+            desktop_out["reply_audio_data_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:audio/wav;base64,")
+        );
+        assert!(desktop_out["steps"]["vad"]["ok"].as_bool().unwrap());
+        assert!(desktop_out["steps"]["tts"]["ok"].as_bool().unwrap());
+        assert!(
+            tts_hits.load(Ordering::SeqCst) - tts_before_desktop >= 5,
+            "桌面按钮不截断 3 句上限（种子 1 + 全部 5 句）"
+        );
+        assert!(
+            scheme_file.is_file(),
+            "桌面按钮照常写回 voice-scheme-latencies.json"
+        );
+
+        builtin.shutdown();
+    }
+
+    /// 端到端联调：用真实宿主 127.0.0.1 调试监听 + 假上游运行真实 `node scripts/ai-test.mjs run ai.slot` 与 `run ai.chain`，
+    /// 证明 CLI 命令、validateDebugResponse 契约校验与后端真实实现完全对齐（仅联调证据，非真实云端实测）。
+    #[test]
+    fn e2e_real_host_listener_with_ai_test_cli_slot_and_chain() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::process::Command;
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+
+        let wav_bytes = make_speech_like_wav(16_000, 600);
+        let fake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fake_addr = fake_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in fake_listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break 0;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                if header_end == 0 {
+                    continue;
+                }
+                let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let first_line = head.lines().next().unwrap_or("");
+                let req_body = String::from_utf8_lossy(&buf[header_end..]);
+                if first_line.starts_with("GET /v1/models") {
+                    let body = br#"{"data":[{"id":"demo-img"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else if first_line.contains("/audio/speech") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        wav_bytes.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(&wav_bytes);
+                } else if first_line.contains("/audio/transcriptions") {
+                    let body = r#"{"text":"你好，三毫米椴木怎么刻字？"}"#.as_bytes();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else if first_line.contains("/systemone") || first_line.contains("/decisions") {
+                    let body = serde_json::json!({
+                        "answers": {
+                            "quick_read": {"type": "choice", "choice": "none", "confidence": 0.99},
+                            "tool_laser_query": {"type": "noul", "noul": 0.1},
+                            "tool_laser_generate": {"type": "noul", "noul": 0.1},
+                            "tool_laser_control": {"type": "noul", "noul": 0.1},
+                            "tool_info_plugin": {"type": "noul", "noul": 0.1},
+                            "tool_home_agent": {"type": "noul", "noul": 0.1},
+                            "tool_music_device": {"type": "noul", "noul": 0.1},
+                            "mem_0": {"type": "noul", "noul": 0.8},
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                } else if first_line.contains("/chat/completions") {
+                    let sse = if req_body.contains("get_time") {
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"\"}}]}}]}\n\ndata: [DONE]\n\n"
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"三毫米椴木刻字建议用中等速度并保持通风。\"}}]}\n\ndata: [DONE]\n\n"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        sse.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(sse.as_bytes());
+                }
+            }
+        });
+
+        let fake_base = format!("http://{fake_addr}/v1");
+        let settings_file = builtin.host.runtime_root.path.join("settings.json");
+        let mut vs = moss_voice::settings::load(&settings_file);
+        vs.builtin_local.vad = false;
+        vs.builtin_local.asr = false;
+        vs.builtin_local.tts = false;
+        vs.builtin_local.jev_filter_enabled = true;
+        vs.builtin_local.jev_model = "typesafe/jev-1.14".into();
+        moss_voice::settings::save(&settings_file, &vs).unwrap();
+
+        for (slot, model) in [
+            (ModelSlotKind::DrawImage, "demo-img"),
+            (ModelSlotKind::VoiceLlm, "e2e-llm"),
+            (ModelSlotKind::VoiceAsr, "whisper-1"),
+            (ModelSlotKind::VoiceJev, "onejev_1_6_4b"),
+            (ModelSlotKind::VoiceTts, "tts-1"),
+        ] {
+            super::super::registry_bridge::test_bind_quick_slot(
+                &host,
+                slot,
+                ProviderProtocolFamily::LocalGateway,
+                &fake_base,
+                None,
+                model,
+                if slot == ModelSlotKind::VoiceTts {
+                    moss_ai_protocol::registry::SlotExtras {
+                        voice: Some("alloy".into()),
+                        speed: Some(1.0),
+                        ..Default::default()
+                    }
+                } else {
+                    moss_ai_protocol::registry::SlotExtras::default()
+                },
+            );
+        }
+
+        builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let script = repo_root.join("scripts/ai-test.mjs");
+
+        // 1. node scripts/ai-test.mjs run ai.slot --slot voice_llm --count 2 --accept-cost --json
+        let slot_out = Command::new("node")
+            .arg(&script)
+            .args([
+                "run",
+                "ai.slot",
+                "--slot",
+                "voice_llm",
+                "--count",
+                "2",
+                "--accept-cost",
+                "--runtime-dir",
+                temp.path().to_str().unwrap(),
+                "--json",
+            ])
+            .current_dir(repo_root)
+            .output()
+            .expect("spawn node ai-test.mjs ai.slot");
+        let slot_stdout = String::from_utf8_lossy(&slot_out.stdout);
+        let slot_stderr = String::from_utf8_lossy(&slot_out.stderr);
+        assert!(
+            slot_out.status.success(),
+            "ai.slot CLI 失败（code={:?}）\nstdout: {slot_stdout}\nstderr: {slot_stderr}",
+            slot_out.status.code()
+        );
+        let slot_json: Value = serde_json::from_str(slot_stdout.trim()).unwrap();
+        println!("E2E ai.slot stdout: {}", slot_stdout.trim());
+        assert_eq!(slot_json["exit_code"], 0, "{slot_stdout}");
+        assert_eq!(slot_json["results"][0]["status"], "passed");
+        assert_eq!(slot_json["results"][0]["passed_samples"], 2);
+
+        // 2. node scripts/ai-test.mjs run ai.chain --count 1 --accept-cost --json
+        let chain_out = Command::new("node")
+            .arg(&script)
+            .args([
+                "run",
+                "ai.chain",
+                "--count",
+                "1",
+                "--accept-cost",
+                "--runtime-dir",
+                temp.path().to_str().unwrap(),
+                "--json",
+            ])
+            .current_dir(repo_root)
+            .output()
+            .expect("spawn node ai-test.mjs ai.chain");
+        let chain_stdout = String::from_utf8_lossy(&chain_out.stdout);
+        let chain_stderr = String::from_utf8_lossy(&chain_out.stderr);
+        assert!(
+            chain_out.status.success(),
+            "ai.chain CLI 失败（code={:?}）\nstdout: {chain_stdout}\nstderr: {chain_stderr}",
+            chain_out.status.code()
+        );
+        let chain_json: Value = serde_json::from_str(chain_stdout.trim()).unwrap();
+        println!("E2E ai.chain stdout: {}", chain_stdout.trim());
+        assert_eq!(chain_json["exit_code"], 0, "{chain_stdout}");
+        assert_eq!(chain_json["results"][0]["status"], "passed");
+        assert_eq!(chain_json["results"][0]["passed_samples"], 1);
 
         builtin.shutdown();
     }

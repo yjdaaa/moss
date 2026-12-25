@@ -2152,3 +2152,73 @@ async fn p3_llm_dialect_cache_isolates_same_url_different_keys_automatically() {
     assert_eq!(credential_fingerprint(""), 0);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let body = br#"{"error":{"message":"unsupported parameter or busy"}}"#;
+            let resp = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.write_all(body).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1");
+
+    // 1. OpenAiTts::without_http_retries -> 503 仅 1 次（<= 预扣 1）
+    hits.store(0, Ordering::SeqCst);
+    let tts = OpenAiTts::new(&base_url, "", "tts-1", "alloy", 1.0)
+        .unwrap()
+        .without_http_retries()
+        .unwrap();
+    assert!(tts.synthesize("测试").await.is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "TTS 禁重试后仅发 1 次");
+
+    // 2. OpenAiAsr::without_http_retries -> 503 至多 2 次（<= 预扣 2）
+    hits.store(0, Ordering::SeqCst);
+    let asr = OpenAiAsr::new(&base_url, "", "whisper-1", None)
+        .unwrap()
+        .without_http_retries()
+        .unwrap();
+    let pcm = vec![0i16; 1600];
+    assert!(asr.transcribe(&pcm, 16_000).await.is_err());
+    let asr_hits = hits.load(Ordering::SeqCst);
+    assert!(
+        (1..=2).contains(&asr_hits),
+        "ASR 禁重试后实际请求 {asr_hits} 不得超过预扣 2"
+    );
+
+    // 3. OpenAiLlm::without_http_retries -> 503 至多 3 次（<= 预扣 3）
+    hits.store(0, Ordering::SeqCst);
+    let llm = OpenAiLlm::new(&base_url, "", "no-retry-model")
+        .unwrap()
+        .without_http_retries()
+        .unwrap();
+    let msg = [ChatMessage::user("hello")];
+    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+    assert!(llm.chat(&msg, &[], tx).await.is_err());
+    let llm_hits = hits.load(Ordering::SeqCst);
+    assert!(
+        (1..=3).contains(&llm_hits),
+        "LLM 禁重试后实际请求 {llm_hits} 不得超过预扣 3"
+    );
+
+    server.abort();
+}

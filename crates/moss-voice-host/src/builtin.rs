@@ -178,6 +178,12 @@ pub struct BuiltinVoice {
     /// 测试用：覆盖激光任务状态探测（验证有任务 Some(true) 与未知 None 均拒绝测试）
     #[cfg(test)]
     laser_job_probe_override: Mutex<Option<Option<bool>>>,
+    /// 测试用：模拟已有重型本地语音合成占用显存
+    #[cfg(test)]
+    heavy_tts_conflict_for_test: std::sync::atomic::AtomicBool,
+    /// 测试用：模拟存在进行中的真实语音对话
+    #[cfg(test)]
+    active_voice_turn_for_test: std::sync::atomic::AtomicBool,
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
     #[cfg(test)]
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,

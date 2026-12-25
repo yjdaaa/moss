@@ -68,6 +68,23 @@ pub(super) struct ManagedCloneState {
 }
 
 impl ManagedCloneState {
+    pub(super) fn has_alive_warm_clone_other_than(
+        &self,
+        requested: Option<runtime::Engine>,
+    ) -> bool {
+        let Ok(slots) = self.warm_clone.lock() else {
+            return false;
+        };
+        let is_other_alive = |w: &WarmCloneWorker| {
+            w.is_alive() && requested.is_none_or(|engine| !w.matches_engine(engine))
+        };
+        slots.active.as_ref().is_some_and(is_other_alive)
+            || slots
+                .tested
+                .as_ref()
+                .is_some_and(|t| is_other_alive(&t.worker))
+    }
+
     pub(super) fn new() -> Self {
         Self {
             clone_setup: Mutex::default(),

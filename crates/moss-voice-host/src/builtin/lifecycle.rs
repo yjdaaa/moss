@@ -497,6 +497,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 #[cfg(test)]
                 laser_job_probe_override: Mutex::new(None),
                 #[cfg(test)]
+                heavy_tts_conflict_for_test: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                active_voice_turn_for_test: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
                 laya_root_for_test: Mutex::new(None),
                 helper: Mutex::new(None),
                 speech_worker: Mutex::new(None),
@@ -1134,6 +1138,13 @@ impl BuiltinVoice {
     }
 
     pub(super) fn has_active_voice_turn(&self) -> bool {
+        #[cfg(test)]
+        if self
+            .active_voice_turn_for_test
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return true;
+        }
         self.server
             .lock()
             .ok()
