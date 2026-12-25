@@ -4,6 +4,7 @@
 
 - 增删改 MCP 工具、Tauri 命令、数据库迁移或前端弹窗前，先读 [`standards.md`](docs/developer/standards.md)。
 - 改 `laser-device`、`laser-api`（发送门禁 / 审批 / CORS）、`laser-host`、`moss-voice-server`、`moss-mcp-client` 或 `apps/desktop/src-tauri` 前，先读 [`safety.md`](docs/developer/safety.md)。这些代码直接驱动激光机，出错会伤人或损坏设备。
+- AI 自主测试模型、语音链路、激光或界面前，先读 [`moss-test`](.agents/skills/moss-test/SKILL.md) 并通过 `node scripts/ai-test.mjs` 执行（单测 / lint / 构建仍走 `scripts/verify.mjs`）。
 
 ## 项目
 

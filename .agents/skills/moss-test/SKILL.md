@@ -1,0 +1,104 @@
+---
+name: moss-test
+description: 在本机安全选择、检查前提、运行 MOSS AI 自主测试并按真实性原则输出归因诊断报告
+---
+
+# MOSS AI 自主测试操作手册
+
+仓库安全与验证规则以根目录 [`AGENTS.md`](../../../AGENTS.md) 与 [`safety.md`](../../../docs/developer/safety.md) 为唯一规则源；本手册只列操作步骤。
+
+## 1. 先查环境再选测试
+
+先运行只读摸底，不要猜本机状态：
+
+```bash
+node scripts/ai-test.mjs list
+node scripts/ai-test.mjs doctor
+node scripts/ai-test.mjs describe ai.slot
+```
+
+按目标点名选测试（不提供“全部跑一遍”）：
+
+| 需求 | 测试 ID | 说明 |
+| --- | --- | --- |
+| 激光模拟机全套（26 场景 + 12 不变量） | `laser.sim` | 完全隔离，零费用 |
+| 刀路生成（文字/图片/画板/矩阵/向导） | `laser.gcode` | 复用 L0 的 `gen_*` 5 场景，零费用 |
+| 界面交互 / 端到端全栈 | `ui.browser` / `ui.e2e` | Playwright 与隔离 FakeGrbl，零费用 |
+| 单模型测速与连通（8 槽） | `ai.slot` | 必带 `--slot <槽位>`；`draw_image` 只做免费账号检查 |
+| 内置语音 5 步整链（VAD→ASR→Jev→LLM→TTS） | `ai.chain` | 优先用本机真人录音，无录音才用合成音 |
+| 离线识别 / 离线合成横评 | `voice.asr` / `voice.tts` | 默认只测本地；测云端须 `--models cloud --accept-cost` |
+| 静音判停复盘 | `voice.endpoint_review` | 只读分析 `logs/process-trace` |
+| 真小智联调 / 外放全链 / 问题回归 | `voice.live` / `voice.e2e` / `voice.regression` | 真机项；`voice.regression --asr-only` 可离线仅测本地识别 |
+| 激光真机只读核对 / 空跑 | `laser.readonly` / `laser.dryrun` | 真机项；L2 须用户手动开空跑开关 |
+| 摄像头 / 声纹 / 长期记忆 | `camera.capture` / `voice.speaker` / `voice.memory` | `planned`，运行固定返回“还没做，没测”与退出码 3 |
+
+- 单测、lint 与构建只走 `node scripts/verify.mjs --affected --fmt-write`（收尾用 `--finish`），`ai-test.mjs` 不重跑。
+
+## 2. 哪些必须先问用户
+
+1. **付费项**（`may_bill` 非 `no`）：先告知预计最多上游请求次数（默认 `ai.slot` 3 次、`ai.chain` 2 次）与剩余配额（开启调试开关后 24 小时最多 100 次），用户同意后再加 `--accept-cost`。不加 `--accept-cost` 时命令只报预估、发 0 次请求并退出 3。
+2. **真小智测试**（`voice.live`、`voice.e2e`、非 `--asr-only` 的 `voice.regression`）：**不受 100 次调试配额限制**，且会走真实语音链路可能扣费，必须先征得用户同意再加 `--accept-cost`。
+3. **激光真机项**（`laser.readonly`、`laser.dryrun`）：必须单独点名，不进任何默认组合；L2 空跑须由用户亲自在桌面开开关。
+
+## 3. 连接与前提表（用 `doctor` 核对）
+
+| 测试类别 | 必备前提 | 谁来解决 |
+| --- | --- | --- |
+| `laser.sim` / `laser.gcode` / `ui.e2e` | 已构建 `moss-host`（`cargo build -p moss-host --release`） | AI / 开发者 |
+| `ui.browser` / `ui.e2e` | `frontend/node_modules/playwright` 已安装 | AI / 开发者 |
+| `ai.slot` / `ai.chain` / `voice.tts` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（后两项另需启动内置语音服务） | 用户 |
+| `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料 | 用户（语料/模型）+ AI（helper） |
+| `voice.live` / `voice.e2e` / `voice.regression` | 上述语音前提 + 真小智在线（`voice.e2e` 另需真人录音与外放播放器） | 用户 |
+| `laser.readonly` / `laser.dryrun` | MOSS 运行中 + 激光机已连接且无活动/待确认停机任务（L2 另需手动开空跑开关） | 用户 |
+
+## 4. 运行、对比与退出码
+
+```bash
+node scripts/ai-test.mjs run laser.gcode
+node scripts/ai-test.mjs run ai.slot --slot draw_image
+node scripts/ai-test.mjs run ai.slot --slot voice_llm --count 3 --accept-cost
+node scripts/ai-test.mjs run ai.chain --count 2 --accept-cost
+node scripts/ai-test.mjs run laser.readonly --json
+node scripts/ai-test.mjs compare <dirA> <dirB>
+```
+
+- 并发恒为 1；遇 401/403/余额不足/配额用尽立即停止余下样本不重试；遇 409 忙只等一次再试一次。
+- 加 `--json` 时 stdout 只输出单行 JSON，日志全部走 stderr。
+- 归档默认落在 `<runtime>/ai-test/<run-id>/`（含 `run.json`、`samples.jsonl`、`samples.csv`、`summary.json`、`report.md`），不混入桌面 `localStorage`，`--out-dir` 禁止指向仓库内。
+- 统一退出码：`0` 通过且有效样本 ≥1；`1` 未通过或工具出错；`2` 违反安全检查；`3` 没测（未连接/未授权/缺 `--accept-cost`/配额用尽/未实现）；`4` 参数写错。
+
+## 5. 归因规则（只看实证，不猜）
+
+- **第三方**：上游 5xx，或首包/首字慢而本机其余耗时小。
+- **待定 / MOSS（429）**：先查本侧是否多发或并发；单并发无多发线索标“待定”。
+- **账号配置**：401 / 403 / 权限不足 / 余额或账户配额不足。
+- **MOSS**：400 / 422、单模型测试通而整链失败、或整链未归因耗时偏大。
+- **MOSS 设置**：整链粗筛（`jev`）超 750 ms（注明真实对话会自动放行，不中断回答）。
+- **无法区分**：连不上或超时且缺少状态码与分段证据。
+- 必注口径：`voice_asr` 单测发 440 Hz 音，只说明通和快、不说明准；整链若无本机真人录音改用合成音，报告须醒目标注。
+
+## 6. 诊断报告模板
+
+向用户汇报时沿用归档 `report.md` 结构，第一段必先写没测什么：
+
+```markdown
+1. 未测项目与原因：<先列全部 not_tested 项、缺失前提与下一步>
+2. 已测结论与证据：<每项给 status、evidence 等级、n、时间、子归档相对路径>
+3. 延迟统计：<始终写 n；cold 单列不丢弃；n<5 仅给 min/median/max；n≥20 才给 P95；备用合成单独归组>
+4. 归因与依据：<第三方 / MOSS / MOSS 设置 / 账号配置 / 待定 / 无法区分，逐条附数字或状态码依据>
+```
+
+## 7. 真实性硬规则
+
+1. **没连就是没测**：开测前真实查询/握手，没连上返回 `not_tested`（退出 3）并写清要连什么、怎么连。
+2. **中途断开作废**：请求中途断连标 `voided`，不计入通过。
+3. **不顶替**：模拟机不冒充真机，备用模型不冒充主模型，旧结果不冒充本次。
+4. **不编数字**：没测到写 `null` 并附原因，不填 0，不估算。
+5. **证据等级与零样本拦截**：每个通过必须带 `evidence`（`simulated`/`software`/`local_real`/`cloud_real`/`device_real`/`device_readonly`/`device_dryrun`）、时间、次数与相对归档路径；有效样本为 0 绝不通过。
+6. **四种结论**：只用 `passed` / `failed` / `not_tested` / `error`。
+
+## 8. 禁止事项
+
+- 绝不开放或绕路执行：**真机出光**、**固件/唤醒词推送**、**USB 写入配网**、**家居控制**、**真的生成或改图**。
+- 绝不透传选设备或选地址参数（`--url`、`--host`、`--telnet-port`、`--port`、`--serial-port`、`--mode`、`--baudrate`、`--token-file`）。
+- 绝不代开空跑开关或调试开关；绝不把假服务或模拟机结果写成实机验收；归档与汇报中不出现真实密钥、令牌、设备 IP、串口名或本机绝对路径。
