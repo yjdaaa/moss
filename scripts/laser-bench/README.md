@@ -5,8 +5,8 @@
 | 级别 | 脚本 | 目标与安全边界 |
 | --- | --- | --- |
 | **L0 模拟机全自动** | `laser-sim-bench.mjs` | 完全隔离：临时运行目录 + 独立 `moss-host serve` + 回环 GRBL/FluidNC 模拟器（`127.0.0.1` 随机端口），不碰用户运行目录或真实设备 |
-| **L1 真机只读核对** | `laser-readonly-check.mjs` | 连用户本机运行中 MOSS 回环接口；强白名单仅放行握手探测（`$$`/`$CD`/`$I`）与状态查询（`?`），忙碌立即阻断；请求带 `X-Moss-Bench: readonly` |
-| **L2 真机空跑** | `laser-dryrun-bench.mjs` | 需用户先在 MOSS 桌面端连接机器并打开「允许 AI 真机空跑测试（不出光、限速）」开关（60 分钟自动关闭）；后端最底层强制 `S0` 与限速，请求带 `X-Moss-Bench: dryrun` |
+| **L1 真机只读核对** | `laser-readonly-check.mjs` | 连用户本机运行中 MOSS 回环接口；强白名单仅放行握手探测（`$$`/`$CD`/`$I`）与状态查询（`?`），忙碌立即阻断；请求带 `X-Moss-Bench: readonly`（后端只收紧不授权，遇运动/发送直接 409 `bench_readonly_blocked`） |
+| **L2 真机空跑** | `laser-dryrun-bench.mjs` | 需用户先在 MOSS 桌面端连接机器并打开「允许 AI 真机空跑测试（不出光、限速）」开关（60 分钟自动关闭）；后端最底层强制 `S0` 与限速，请求带 `X-Moss-Bench: dryrun`（空跑未开或到期直接 409 `dry_run_required` 且设备零写入） |
 | **真机出光** | — | **永远由用户手动执行**，不交给任何测试脚本或 AI |
 
 ## 1. L0 模拟机全自动（`laser-sim-bench.mjs`）
@@ -52,10 +52,11 @@ node scripts/laser-bench/laser-sim-bench.mjs --out-dir /path/to/out
 
 ```bash
 node scripts/laser-bench/laser-readonly-check.mjs
-node scripts/laser-bench/laser-readonly-check.mjs --port 9666 --out-dir /path/to/out
+node scripts/laser-bench/laser-readonly-check.mjs --url http://127.0.0.1:9666 --out-dir /path/to/out
+# 如需显式指定串口目标，--port 传串口名（如 <serial-port>），网页回环地址用 --url
 ```
 
-所有请求均先过 `assertReadOnlyRequest` 白名单校验，并附带请求头 `X-Moss-Bench: readonly`（仅作 `ProcessTrace` 来源标签，不授予任何权限）。
+所有请求均先过 `assertReadOnlyRequest` 白名单校验，并附带请求头 `X-Moss-Bench: readonly`（记录 `ProcessTrace` 来源并由后端只收紧、不授权：遇运动/出光/发送直接返回 409 `bench_readonly_blocked` 且设备零写入，急停 `0x18` / 停止 / 取消 / 只读 `status` 照常放行）。
 
 ## 3. L2 真机空跑测试（`laser-dryrun-bench.mjs`）
 
@@ -71,7 +72,8 @@ node scripts/laser-bench/laser-dryrun-bench.mjs --scenario dryrun_framing,dryrun
 - 后端最底层（`DryRunTransport` + 发送预检 + SD 上传路径）强制所有 `S` 改写为 `S0`、任务开头补 `G21 G94 G1 M5 S0 F<折算上限>`、`G0`（含 `G53 G0`）改写为 `G1 F<折算上限> S0`、裸 `G53` 与复位后裸坐标行补 `G1`、`F` 钳在折算上限（`dry_run_max_feed_mm_min / 2`，留足 200% 最大进给倍率余量）；急停 `0x18` 与实时倍率照常可用；行程与越界检查照常生效。
 - 空跑期间，发送预检直接拒绝含 `G28` / `G30`（回预存位置，按快速速度移动；返回 `dry_run_rapid_home_blocked`）、`G93`（反时间进给）、`G20`（英制单位）或外部固件文件/宏执行（`$LocalFS/Run`、`$Macro`、`$RM`、`$N0=`/`$N1=`、外部 `$SD/Run`）的文件，传输层兜底遇到时替换为无运动注释 `; dry-run blocked <code>` 并记录带来源标签的告警；仅保存坐标不运动的 `G28.1` / `G30.1` 放行。
 - **`$H` 机械回零说明**：`$H` 按固件自身配置的回零速度移动，空跑模式下保持放行（前提是固件 `$22=1`；FluidNC 固件内配置的 `macros.after_homing` 等本地宏受控制器自身配置约束）。
-- 全部请求附带 `X-Moss-Bench: dryrun`，在完整过程记录中标为 `source: "ai_laser_bench_dryrun"` /「AI 激光测试 · 空跑」；空跑开启期间所有激光记录（含手动操作）另标 `dry_run: true` /「空跑模式」。
+- 全部请求附带 `X-Moss-Bench: dryrun`，在完整过程记录中标为 `source: "ai_laser_bench_dryrun"` /「AI 激光测试 · 空跑」并由后端强制收紧：若空跑开关未开、满 60 分钟到期或中途被用户关闭，后端对一切运动、出光与发送动作（含建连后复核防间隙）返回 409 `dry_run_required` 且设备零写入；脚本收到 `dry_run_required` 时立即中止余下场景并在报告首部写明“空跑中途关闭，未继续”；空跑开启期间所有激光记录（含手动操作）另标 `dry_run: true` /「空跑模式」。
+- 脚本严格校验命令行参数：不认识的参数、缺值的 `--scenario` 或不存在的场景名会直接报错退出且不碰设备；实际执行场景数为 0 时按非 0 退出。
 - 覆盖场景：走边框（含暂停/继续）、约 `20×10 mm` 原点附近小文字任务、取消与断点续雕、点动与回原点、机械回零（仅 `$22=1` 时）、实时倍率；自动核对 `FS:` 功率恒为 0、速度不超上限、坐标不超行程、结束后回到 `Idle`。
 
 ## 4. 归档结构与退出码

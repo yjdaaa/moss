@@ -455,3 +455,98 @@ test("握手协议版本跟随 moss-voice-local-proto", () => {
   const expected = Number(src.match(/pub const PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/)[1]);
   assert.equal(LOCAL_PROTO_VERSION, expected);
 });
+
+test("云端 ASR 默认不调用：未传 --models 仅测本地并提示无本地模型，显式 --models cloud 或具体 id 才测云端", async () => {
+  const http = await import("node:http");
+  const tmp = mkdtempSync(join(tmpdir(), "moss-asr-cloud-optin-"));
+  const dayDir = join(tmp, "asr-corpus", "2026-12-25");
+  mkdirSync(dayDir, { recursive: true });
+  writeSyntheticWav16k(join(dayDir, "c1.wav"));
+  writeFileSync(
+    join(dayDir, "c1.json"),
+    JSON.stringify({ turn_id: "c1", date: "2026-12-25", simulated: false, raw_text: "椴木" }),
+    "utf8",
+  );
+  writeFileSync(
+    join(dayDir, "c1.label.json"),
+    JSON.stringify({ turn_id: "c1", date: "2026-12-25", reference_text: "椴木", verified_correct: true, tags: [] }),
+    "utf8",
+  );
+
+  let cloudHits = 0;
+  const server = http.createServer((req, res) => {
+    cloudHits += 1;
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "椴木" }));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+
+  writeFileSync(
+    join(tmp, "settings.json"),
+    JSON.stringify({
+      voice: {
+        builtin_models: {
+          asr: {
+            kind: "openai",
+            url: `http://127.0.0.1:${port}/v1`,
+            model: "whisper-test",
+          },
+        },
+      },
+    }),
+    "utf8",
+  );
+
+  const prevKey = process.env.MOSS_ASR_API_KEY;
+  process.env.MOSS_ASR_API_KEY = ["sk", "test-cloud-optin-key-123456"].join("-");
+  try {
+    // 1. 不传 --models：绝不调用已配置的云端 ASR，并给出明确“无本地模型”提示
+    const defaultRes = await runAsrBench({
+      runtimeDir: tmp,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(cloudHits, 0, "未传 --models 时绝不得调用云端 ASR");
+    assert.notEqual(defaultRes.exitCode, 0);
+    assert.match(defaultRes.errorMessage || "", /本地.*模型/, `应明确提示无本地模型，实际：${defaultRes.errorMessage}`);
+
+    // 2. 显式 --models cloud：允许调用已配置的云端 ASR
+    const cloudRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(cloudRes.exitCode, 0, cloudRes.errorMessage || "");
+    assert.equal(cloudHits, 1, "显式 --models cloud 应调用云端 ASR");
+
+    // 3. 显式 --models cloud:openai:whisper-test（精确 id）：允许调用
+    const idRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud:openai:whisper-test",
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(idRes.exitCode, 0, idRes.errorMessage || "");
+    assert.equal(cloudHits, 2, "显式传具体云端 id 应调用云端 ASR");
+
+    // 4. 显式传不匹配的云端 id：不得调用
+    const wrongIdRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud:openai:other-model",
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.notEqual(wrongIdRes.exitCode, 0);
+    assert.equal(cloudHits, 2, "不匹配的云端 id 不得调用云端 ASR");
+  } finally {
+    if (prevKey === undefined) delete process.env.MOSS_ASR_API_KEY;
+    else process.env.MOSS_ASR_API_KEY = prevKey;
+    await new Promise((r) => server.close(r));
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

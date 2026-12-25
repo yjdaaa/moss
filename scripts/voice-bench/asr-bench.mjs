@@ -1835,10 +1835,17 @@ export async function runAsrBench(options = {}) {
         }
       }
 
-      // 2. 已配置的云端识别模型（读取 settings.json + app_secrets，绝不打印密钥）
-      const cloud = loadConfiguredCloudAsr(runtimeDir, options.pythonBin || "python3");
-      if (cloud && (!requestedModels || requestedModels.includes(cloud.id) || requestedModels.includes("cloud"))) {
-        if (cloud.kind === "openai") {
+      // 2. 云端识别模型默认不测，仅在征得用户同意后通过 --models cloud 或具体云端 id 显式点名才测（绝不打印密钥）
+      const explicitCloudRequested =
+        Array.isArray(requestedModels) &&
+        (requestedModels.includes("cloud") || requestedModels.some((id) => id.startsWith("cloud:")));
+      if (explicitCloudRequested) {
+        const cloud = loadConfiguredCloudAsr(runtimeDir, options.pythonBin || "python3");
+        if (
+          cloud &&
+          cloud.kind === "openai" &&
+          (requestedModels.includes("cloud") || requestedModels.includes(cloud.id))
+        ) {
           const rec = createOpenAiCloudRecognizer(cloud);
           secretsToRedact.push(cloud.apiKey);
           recognizers.push(rec);
@@ -1848,7 +1855,9 @@ export async function runAsrBench(options = {}) {
       if (recognizers.length === 0) {
         return {
           exitCode: 1,
-          errorMessage: "未找到可用的本地或云端识别模型（请先安装本地 ASR 模型或配置云端 OpenAI 兼容 ASR）",
+          errorMessage: requestedModels
+            ? "未找到匹配 --models 的可用识别模型（请确认已安装对应本地 ASR 模型；测云端需先配置并在征得用户同意后传 --models cloud 或具体云端 id）"
+            : "未找到已安装的本地识别模型（默认仅测本地模型；请先安装本地 ASR 模型，或在征得用户同意后显式传入 --models cloud 测云端模型）",
         };
       }
     }
@@ -2007,7 +2016,7 @@ if (isMain) {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(
-      "用法: node scripts/voice-bench/asr-bench.mjs [--corpus-dir <path>] [--runtime-dir <path>] [--noise-levels 0,888,999] [--models sense_voice,qwen3_asr_0_6b] [--helper <path>] [--out-dir <path>]",
+      "用法: node scripts/voice-bench/asr-bench.mjs [--corpus-dir <path>] [--runtime-dir <path>] [--noise-levels 0,888,999] [--models sense_voice,qwen3_asr_0_6b（默认仅测本地；测云端须显式含 cloud 或具体云端 id）] [--helper <path>] [--out-dir <path>]",
     );
     process.exit(0);
   }

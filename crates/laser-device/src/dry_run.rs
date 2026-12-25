@@ -480,6 +480,10 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
         self.effective_policy()
     }
 
+    fn is_dry_run_latched(&self) -> bool {
+        self.latched.is_some()
+    }
+
     fn is_shared_realtime_only(&self) -> bool {
         self.inner.is_shared_realtime_only()
     }

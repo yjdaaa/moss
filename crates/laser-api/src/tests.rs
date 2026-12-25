@@ -1,6 +1,7 @@
 use super::*;
 
 mod ai_providers;
+mod bench_dry_run_gate;
 mod calibration_wizard;
 mod camera;
 mod draw_ai;

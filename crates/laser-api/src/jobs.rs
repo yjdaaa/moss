@@ -358,6 +358,10 @@ impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
         self.inner.dry_run_policy()
     }
 
+    fn is_dry_run_latched(&self) -> bool {
+        self.inner.is_dry_run_latched()
+    }
+
     fn is_shared_realtime_only(&self) -> bool {
         true
     }
@@ -420,6 +424,10 @@ impl laser_device::DeviceTransport for FallbackEstopTransport {
 
     fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
         self.inner.dry_run_policy()
+    }
+
+    fn is_dry_run_latched(&self) -> bool {
+        self.inner.is_dry_run_latched()
     }
 
     fn is_estop_latched(&self) -> bool {
@@ -498,6 +506,10 @@ impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
 
     fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
         self.inner.dry_run_policy()
+    }
+
+    fn is_dry_run_latched(&self) -> bool {
+        self.inner.is_dry_run_latched()
     }
 
     fn is_estop_latched(&self) -> bool {

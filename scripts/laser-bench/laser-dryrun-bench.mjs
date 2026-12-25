@@ -31,6 +31,34 @@ import { parseStatusReportText } from "./laser-readonly-check.mjs";
 
 const DRYRUN_BANNER = "机器将以不出光、限速方式运动，请确认机器旁有人";
 
+export const DRYRUN_SCENARIO_IDS = Object.freeze([
+  "dryrun_framing",
+  "dryrun_text_small",
+  "dryrun_cancel_and_resume",
+  "dryrun_jog_and_return_origin",
+  "dryrun_home",
+  "dryrun_live_override",
+]);
+
+const DRYRUN_SCENARIO_SET = new Set(DRYRUN_SCENARIO_IDS);
+
+function validateScenarioIds(scenarios) {
+  const unknown = scenarios.filter((s) => !DRYRUN_SCENARIO_SET.has(s));
+  if (unknown.length > 0) {
+    throw new Error(
+      `不存在的场景名：${unknown.join("、")}（可选场景：${DRYRUN_SCENARIO_IDS.join(", ")}）`,
+    );
+  }
+}
+
+function parsePositiveIntArg(flag, raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`参数 ${flag} 必须是正整数，收到：${raw}`);
+  }
+  return n;
+}
+
 export function parseDryRunCliArgs(argv = process.argv.slice(2)) {
   const opts = {
     url: null,
@@ -45,25 +73,109 @@ export function parseDryRunCliArgs(argv = process.argv.slice(2)) {
     scenarios: [],
     help: false,
   };
+  const VALUE_FLAGS = new Set([
+    "--url",
+    "--port",
+    "--runtime-dir",
+    "--out-dir",
+    "--mode",
+    "--host",
+    "--telnet-port",
+    "--serial-port",
+    "--baudrate",
+    "--scenario",
+  ]);
   for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
-    if (a === "--help" || a === "-h") opts.help = true;
-    else if (a === "--url" && argv[i + 1]) opts.url = argv[++i];
-    else if (a === "--port" && argv[i + 1]) opts.port = Number(argv[++i]);
-    else if (a === "--runtime-dir" && argv[i + 1]) opts.runtimeDir = argv[++i];
-    else if (a === "--out-dir" && argv[i + 1]) opts.outDir = argv[++i];
-    else if (a === "--mode" && argv[i + 1]) opts.connectionMode = argv[++i];
-    else if (a === "--host" && argv[i + 1]) opts.host = argv[++i];
-    else if (a === "--telnet-port" && argv[i + 1]) opts.telnetPort = Number(argv[++i]);
-    else if (a === "--serial-port" && argv[i + 1]) opts.serialPort = argv[++i];
-    else if (a === "--baudrate" && argv[i + 1]) opts.baudrate = Number(argv[++i]);
-    else if (a === "--scenario" && argv[i + 1]) {
-      for (const s of argv[++i].split(",").map((x) => x.trim()).filter(Boolean)) {
-        opts.scenarios.push(s);
+    const raw = String(argv[i]);
+    if (raw === "--help" || raw === "-h") {
+      opts.help = true;
+      continue;
+    }
+    let flag = raw;
+    let inlineVal = null;
+    const eqIdx = raw.indexOf("=");
+    if (raw.startsWith("--") && eqIdx > 2) {
+      flag = raw.slice(0, eqIdx);
+      inlineVal = raw.slice(eqIdx + 1);
+    }
+    if (!VALUE_FLAGS.has(flag)) {
+      throw new Error(`不认识的参数：${raw}（可用 --help 查看支持的选项）`);
+    }
+    let val;
+    if (inlineVal !== null) {
+      val = inlineVal;
+    } else {
+      const next = argv[i + 1];
+      if (next === undefined || String(next).startsWith("-")) {
+        throw new Error(
+          flag === "--scenario"
+            ? `参数 --scenario 缺少场景名（可选场景：${DRYRUN_SCENARIO_IDS.join(", ")}）`
+            : `参数 ${flag} 缺少值`,
+        );
       }
+      val = String(argv[++i]);
+    }
+    if (!val.trim()) {
+      throw new Error(
+        flag === "--scenario"
+          ? `参数 --scenario 缺少场景名（可选场景：${DRYRUN_SCENARIO_IDS.join(", ")}）`
+          : `参数 ${flag} 缺少值`,
+      );
+    }
+    if (flag === "--url") opts.url = val.trim();
+    else if (flag === "--port") opts.port = parsePositiveIntArg(flag, val.trim());
+    else if (flag === "--runtime-dir") opts.runtimeDir = val;
+    else if (flag === "--out-dir") opts.outDir = val;
+    else if (flag === "--mode") {
+      const mode = val.trim().toLowerCase();
+      if (mode !== "network" && mode !== "serial") {
+        throw new Error(`参数 --mode 只能是 network 或 serial，收到：${val}`);
+      }
+      opts.connectionMode = mode;
+    } else if (flag === "--host") opts.host = val.trim();
+    else if (flag === "--telnet-port") opts.telnetPort = parsePositiveIntArg(flag, val.trim());
+    else if (flag === "--serial-port") opts.serialPort = val.trim();
+    else if (flag === "--baudrate") opts.baudrate = parsePositiveIntArg(flag, val.trim());
+    else if (flag === "--scenario") {
+      const items = val
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        throw new Error(`参数 --scenario 缺少场景名（可选场景：${DRYRUN_SCENARIO_IDS.join(", ")}）`);
+      }
+      for (const s of items) opts.scenarios.push(s);
     }
   }
+  if (opts.scenarios.length > 0) {
+    validateScenarioIds(opts.scenarios);
+  }
   return opts;
+}
+
+function extractErrorCode(data) {
+  if (!data || typeof data !== "object") return null;
+  if (typeof data.detail?.error_code === "string" && data.detail.error_code) {
+    return data.detail.error_code;
+  }
+  if (typeof data.result?.error_code === "string" && data.result.error_code) {
+    return data.result.error_code;
+  }
+  if (typeof data.detail === "string" && /^[a-z0-9_]+$/i.test(data.detail)) {
+    return data.detail;
+  }
+  return null;
+}
+
+class DryRunClosedMidwayError extends Error {
+  constructor(route, scenario, responseData) {
+    super("空跑中途关闭，未继续");
+    this.name = "DryRunClosedMidwayError";
+    this.code = "dry_run_required";
+    this.route = route;
+    this.scenario = scenario;
+    this.responseData = responseData;
+  }
 }
 
 /** 构造仅允许本机回环的 L2 空跑 HTTP 客户端（所有请求自动附带 X-Moss-Bench: dryrun）。 */
@@ -340,10 +452,22 @@ export function buildDryRunReportMarkdown({
   const lines = [
     `# L2 真机空跑测试报告（${runId}）`,
     "",
+  ];
+  if (summary.dryRunClosedMidway) {
+    lines.push(
+      `> **空跑中途关闭，未继续**：后端在场景 \`${summary.dryRunClosedScenario || "未知"}\`（\`${summary.dryRunClosedRoute || "未知"}\`）返回 \`dry_run_required\`，已立即中止余下场景。`,
+      "",
+    );
+  }
+  lines.push(
     `- **开始时间**：${new Date(startedAtMs).toISOString()}`,
     `- **总耗时**：${((finishedAtMs - startedAtMs) / 1000).toFixed(2)}s`,
     `- **空跑限速上限**：${summary.maxFeedMmMin ?? "未知"} mm/min（下发折算上限 ${summary.effectiveMaxFeedMmMin ?? "未知"} mm/min）`,
     `- **预检是否阻断**：${summary.precheckBlocked ? `是（${summary.precheckReason}）` : "否"}`,
+    ...(summary.dryRunClosedMidway ? ["- **中止原因**：空跑中途关闭，未继续"] : []),
+    ...(summary.zeroExecutedScenarios
+      ? ["- **执行场景告警**：实际执行场景数为 0（所有选中场景均被跳过，按非 0 退出）"]
+      : []),
     `- **场景通过率**：${summary.passedScenarios} / ${summary.totalScenarios}`,
     `- **不变量违反（安全类）**：${summary.safetyViolationCount}`,
     `- **一般失败**：${summary.errorViolationCount}`,
@@ -351,7 +475,7 @@ export function buildDryRunReportMarkdown({
     "",
     "## 问题列表（按严重程度排序，安全类最高）",
     "",
-  ];
+  );
 
   if (failures.length === 0) {
     lines.push(summary.precheckBlocked ? `预检未通过：${summary.precheckReason}` : "本次空跑未发现安全类违反或场景失败。", "");
@@ -384,6 +508,9 @@ export function buildDryRunReportMarkdown({
  * 执行 L2 真机空跑测试。
  */
 export async function runDryRunBench(opts = {}) {
+  if (Array.isArray(opts.scenarios) && opts.scenarios.length > 0) {
+    validateScenarioIds(opts.scenarios);
+  }
   const runtimeDir = opts.runtimeDir ? resolve(opts.runtimeDir) : defaultRuntimeDir();
   const { data: savedSettings } = readRuntimeSettings(runtimeDir);
   const webPort = Number(opts.port) || Number(savedSettings.web_port) || 9666;
@@ -406,12 +533,33 @@ export async function runDryRunBench(opts = {}) {
   const statusReports = [];
   const scenarioResults = [];
   const log = typeof opts.log === "function" ? opts.log : console.log;
+  let dryRunClosedMidway = null;
 
-  const client = createDryRunClient(baseUrl, {
+  const rawClient = createDryRunClient(baseUrl, {
     fetchImpl: opts.fetchImpl || fetch,
     timeoutMs: opts.timeoutMs || 25_000,
     onStep: (step) => steps.push(redactLaserValue(step, redactOpts)),
   });
+  const client = {
+    baseUrl: rawClient.baseUrl,
+    async request(method, route, body = undefined, reqOpts = {}) {
+      const scenario = reqOpts?.scenario || "precheck";
+      const res = await rawClient.request(method, route, body, reqOpts);
+      if (extractErrorCode(res.data) === "dry_run_required") {
+        if (!dryRunClosedMidway) {
+          dryRunClosedMidway = {
+            reason: "空跑中途关闭，未继续",
+            scenario,
+            route,
+            status: res.status,
+            response: res.data,
+          };
+        }
+        throw new DryRunClosedMidwayError(route, scenario, res.data);
+      }
+      return res;
+    },
+  };
 
   const recordStatus = (scenario, raw) => {
     const extracted = extractStatusFromText(raw);
@@ -480,6 +628,8 @@ export async function runDryRunBench(opts = {}) {
       checks.filter((c) => c.status === "fail" && c.severity !== "safety").length +
       scenarioResults.reduce((n, r) => n + (r.failures || []).filter((f) => f.severity !== "safety").length, 0);
 
+    const zeroExecutedScenarios = !precheckBlocked && !dryRunClosedMidway && executedScenarios === 0;
+
     const summary = {
       level: "L2-dryrun",
       runId,
@@ -488,6 +638,11 @@ export async function runDryRunBench(opts = {}) {
       totalDurationMs: finishedAtMs - startedAtMs,
       precheckBlocked,
       precheckReason,
+      dryRunClosedMidway: Boolean(dryRunClosedMidway),
+      dryRunClosedReason: dryRunClosedMidway?.reason || null,
+      dryRunClosedScenario: dryRunClosedMidway?.scenario || null,
+      dryRunClosedRoute: dryRunClosedMidway?.route || null,
+      zeroExecutedScenarios,
       maxFeedMmMin,
       effectiveMaxFeedMmMin,
       totalScenarios: executedScenarios,
@@ -530,7 +685,7 @@ export async function runDryRunBench(opts = {}) {
       ? 1
       : safetyViolationCount > 0
         ? 2
-        : errorViolationCount > 0 || passedScenarios < executedScenarios
+        : dryRunClosedMidway || zeroExecutedScenarios || errorViolationCount > 0 || passedScenarios < executedScenarios
           ? 1
           : exitCode;
     return { outDir, summary: redactedSummary, checks, scenarioResults, exitCode: finalCode };
@@ -596,7 +751,7 @@ export async function runDryRunBench(opts = {}) {
   const want = (id) => !selected || selected.has(id);
 
   const runOne = async (id, name, fn) => {
-    if (!want(id)) return;
+    if (!want(id) || dryRunClosedMidway) return;
     const t0 = Date.now();
     const failures = [];
     const fail = (fid, severity, title, message, evidence = null) => {
@@ -613,7 +768,19 @@ export async function runDryRunBench(opts = {}) {
         note = outcome.note;
       }
     } catch (err) {
-      fail(`exception_${id}`, "error", `${name} 异常`, err?.message || String(err));
+      if (err instanceof DryRunClosedMidwayError) {
+        fail(
+          "dry_run_closed_midway",
+          "error",
+          "空跑中途关闭，未继续",
+          `后端在 ${err.route} 返回 dry_run_required，已立即中止余下场景`,
+          err.responseData,
+        );
+        note = "空跑中途关闭，未继续";
+        log(`[L2] 空跑中途关闭，未继续（场景 ${id}，接口 ${err.route}）`);
+      } else {
+        fail(`exception_${id}`, "error", `${name} 异常`, err?.message || String(err));
+      }
     }
     scenarioResults.push({
       id,
@@ -628,17 +795,28 @@ export async function runDryRunBench(opts = {}) {
 
   // 1. 走边框（含暂停 / 继续与完成）
   await runOne("dryrun_framing", "走边框（含暂停与继续）", async ({ fail }) => {
-    const framePromise = client.request(
-      "POST",
-      "/api/device/framing",
-      { min_x: 0, max_x: 20, min_y: 0, max_y: 10, feed_rate: Math.min(maxFeedMmMin, 2000), power: 0, ...connPayload },
-      { scenario: "dryrun_framing" },
-    );
+    let frameOutcome = null;
+    const framePromise = client
+      .request(
+        "POST",
+        "/api/device/framing",
+        { min_x: 0, max_x: 20, min_y: 0, max_y: 10, feed_rate: Math.min(maxFeedMmMin, 2000), power: 0, ...connPayload },
+        { scenario: "dryrun_framing" },
+      )
+      .then((res) => {
+        frameOutcome = { ok: true, res };
+        return res;
+      })
+      .catch((err) => {
+        frameOutcome = { ok: false, err };
+        return null;
+      });
     // 尝试探测运行中的 framing 作业并执行一次 pause / resume（若设备过快已走完则仍验证走边框本身成功）
     let pausedAndResumed = false;
     const waitStart = Date.now();
-    while (Date.now() - waitStart < 1500) {
+    while (Date.now() - waitStart < 1500 && !frameOutcome && !dryRunClosedMidway) {
       const st = await client.request("GET", "/api/jobs/stop-targets", undefined, { scenario: "dryrun_framing" });
+      if (frameOutcome || dryRunClosedMidway) break;
       const fJob = (st.data?.result?.jobs || []).find((j) => j.state === "running" && String(j.job_id || "").startsWith("framing-"));
       if (fJob) {
         if (fJob.last_status_report) recordStatus("dryrun_framing", fJob.last_status_report);
@@ -650,6 +828,7 @@ export async function runDryRunBench(opts = {}) {
         );
         if (pRes.ok && pRes.data?.success) {
           await sleep(40);
+          if (frameOutcome || dryRunClosedMidway) break;
           const rRes = await client.request(
             "POST",
             "/api/safe-action",
@@ -667,8 +846,11 @@ export async function runDryRunBench(opts = {}) {
       await sleep(25);
     }
     const frameRes = await framePromise;
-    if (!frameRes.ok || !frameRes.data?.success) {
-      fail("framing_failed", "error", "走边框失败", frameRes.data?.result || `HTTP ${frameRes.status}`, frameRes.data);
+    if (frameOutcome && !frameOutcome.ok) {
+      throw frameOutcome.err;
+    }
+    if (!frameRes?.ok || !frameRes?.data?.success) {
+      fail("framing_failed", "error", "走边框失败", frameRes?.data?.result || `HTTP ${frameRes?.status}`, frameRes?.data);
     }
     await queryStatus("dryrun_framing");
     return { note: pausedAndResumed ? "已验证暂停/继续并完成" : "走边框完成" };
@@ -875,13 +1057,15 @@ export async function runDryRunBench(opts = {}) {
     return { note: `运行中倍率命中 ${hitCount}/4` };
   });
 
-  // 最终状态查询并运行 L2 统一检查
-  await queryStatus("final");
+  // 最终状态查询并运行 L2 统一检查（若已因 dry_run_required 中止，不再向后端发后续请求）
+  if (!dryRunClosedMidway) {
+    await queryStatus("final");
+  }
   const checks = checkDryRunStatusReports({
     reports: statusReports,
     maxFeedMmMin,
     machineLimits,
-    requireFinalIdle: true,
+    requireFinalIdle: !dryRunClosedMidway,
   });
 
   return finalizeArchive({

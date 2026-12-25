@@ -799,7 +799,8 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
     }
 }
 
-/// LB4：测试脚本通过请求头 `X-Moss-Bench` 传递的过程记录来源标签（仅作标签，绝不授予任何权限）。
+/// LB4 / r138：测试脚本通过请求头 `X-Moss-Bench` 传递的来源标签：
+/// 记录过程来源并只收紧运动/出光/发送门禁（`dryrun` 须空跑开启，`readonly` 禁止运动/发送），绝不授予任何权限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BenchTraceSource {
     Readonly,

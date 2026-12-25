@@ -295,7 +295,11 @@ impl ApiService {
     ) -> RawHttpResponse {
         // 先于一切等待登记收到时刻；HTTP 与语音入口已登记更早的时刻时沿用那个
         let _request_scope = laser_contracts::request_scope::enter(std::time::Instant::now());
-        let _bench_scope = crate::process_trace::enter_bench_trace_scope(meta.bench_source);
+        // 嵌套分发（如审批重放）沿用外层请求的 X-Moss-Bench 标签，避免重放时丢失收紧约束
+        let effective_bench_source = meta
+            .bench_source
+            .or_else(crate::process_trace::current_bench_source);
+        let _bench_scope = crate::process_trace::enter_bench_trace_scope(effective_bench_source);
         let route = path.split('?').next().unwrap_or(path);
         let began = std::time::Instant::now();
         if crate::process_trace::must_run_before_trace(route, body) {
@@ -390,6 +394,19 @@ impl ApiService {
                     Some(serde_json::json!({"error_code": "lan_read_only"})),
                 ),
             ));
+        }
+        // r138：X-Moss-Bench 标签只收紧、绝不授予权限——凡运动、出光或发送请求均在此统一拦截；
+        // 急停 0x18、软复位、停止/暂停、取消、关激光与只读 status 照常放行；不带标签行为不变。
+        if let Some(bench_source) = crate::process_trace::current_bench_source()
+            && crate::access::is_bench_motion_or_send_request(
+                method,
+                route,
+                body,
+                pre_parsed_body.as_ref(),
+            )
+            && let Err(rejection) = self.check_bench_motion_allowed(Some(bench_source))
+        {
+            return RawHttpResponse::from_combined(rejection.into_http_response());
         }
         if route == "/v1/approvals" || route.starts_with("/v1/approvals/") {
             let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");

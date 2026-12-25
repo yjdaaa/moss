@@ -6,6 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   checkEstopRealtimeNotQueued,
@@ -28,7 +29,11 @@ import {
   createReadOnlyClient,
   runReadOnlyCheck,
 } from "../laser-bench/laser-readonly-check.mjs";
-import { checkDryRunStatusReports, runDryRunBench } from "../laser-bench/laser-dryrun-bench.mjs";
+import {
+  checkDryRunStatusReports,
+  parseDryRunCliArgs,
+  runDryRunBench,
+} from "../laser-bench/laser-dryrun-bench.mjs";
 import { resolveHostBinary } from "../laser-bench/bench-common.mjs";
 import { buildSimReportMarkdown, computeExitCode, runLaserSimBench } from "../laser-bench/laser-sim-bench.mjs";
 import { startGrblSimulator } from "../laser-bench/sim-grbl.mjs";
@@ -1426,7 +1431,7 @@ test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings
           success: true,
           result: {
             connected: json.port === fakeSerialPort,
-            homing_enabled: false,
+            homing_enabled: true,
             soft_limits_enabled: true,
             machine_limits: { x_travel_mm: 300, y_travel_mm: 300 },
             summary: `串口握手成功 (${fakeSerialPort}@115200)`
@@ -1435,6 +1440,12 @@ test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings
       }
       if (req.method === "POST" && url.pathname === "/api/safe-action") {
         safeBodies.push(json);
+        if (json.action === "home") {
+          return reply(200, {
+            success: true,
+            result: "机械回零完成",
+          });
+        }
         return reply(200, {
           success: true,
           result: "设备状态: Idle",
@@ -1480,6 +1491,167 @@ test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings
     assert.ok(!stepsText.includes(fakeSerialPort), "归档不得泄露真实串口名");
   } finally {
     await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("r138: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退出，并在 dry_run_required 时立即中止写报告首部", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+  const dryrunScript = fileURLToPath(new URL("../laser-bench/laser-dryrun-bench.mjs", import.meta.url));
+
+  // 1) 不认识的参数、缺值的 --scenario、不存在的场景名全部直接抛错
+  assert.throws(() => parseDryRunCliArgs(["--unknown-flag"]), /不认识的参数|未知/);
+  assert.throws(() => parseDryRunCliArgs(["positional-typo"]), /不认识的参数|未知/);
+  assert.throws(() => parseDryRunCliArgs(["--scenario"]), /--scenario.*缺|缺少/);
+  assert.throws(() => parseDryRunCliArgs(["--scenario", "--port", "9666"]), /--scenario.*缺|缺少/);
+  assert.throws(() => parseDryRunCliArgs(["--scenario", ""]), /--scenario.*缺|缺少/);
+  assert.throws(() => parseDryRunCliArgs(["--scenario", "no_such_scenario"]), /不存在的场景/);
+
+  // 2) CLI 子进程传入非法参数直接非 0 退出且不碰后端/设备
+  let cliHits = 0;
+  const guardServer = http.createServer((req, res) => {
+    cliHits += 1;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: true, result: {} }));
+  });
+  await new Promise((r) => guardServer.listen(0, "127.0.0.1", r));
+  const guardPort = guardServer.address().port;
+  try {
+    for (const badArgs of [
+      ["--url", `http://127.0.0.1:${guardPort}`, "--bogus"],
+      ["--url", `http://127.0.0.1:${guardPort}`, "--scenario"],
+      ["--url", `http://127.0.0.1:${guardPort}`, "--scenario", "does_not_exist"],
+    ]) {
+      let failed = null;
+      try {
+        await execFileAsync(process.execPath, [dryrunScript, ...badArgs], { encoding: "utf8" });
+      } catch (err) {
+        failed = err;
+      }
+      assert.ok(failed && failed.code !== 0, `非法参数 ${badArgs.join(" ")} 必须非 0 退出`);
+    }
+    assert.equal(cliHits, 0, "参数校验失败绝不得向后端或设备发出任何请求");
+  } finally {
+    await new Promise((r) => guardServer.close(r));
+  }
+
+  // 3) 执行场景数为 0（如仅选 dryrun_home 且固件 $22=0 被跳过）不得退出 0
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-r138-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  let mode = "zero_executed";
+  const seenRoutesAfterDryRunOff = [];
+  let sawDryRunRequired = false;
+  const mockServer = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (sawDryRunRequired) {
+        seenRoutesAfterDryRunOff.push(`${req.method} ${url.pathname} ${json.action || ""}`.trim());
+      }
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, {
+          success: true,
+          result: {
+            laser_dry_run_enabled: true,
+            dry_run_max_feed_mm_min: 2000,
+            laser_dry_run_effective_max_feed_mm_min: 1000,
+          },
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        return reply(200, { success: true, result: { jobs: [] } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        return reply(200, {
+          success: true,
+          result: {
+            connected: true,
+            homing_enabled: mode === "zero_executed" ? false : true,
+            machine_limits: { x_travel_mm: 300, y_travel_mm: 200 },
+            summary: "握手成功",
+          },
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/device/framing") {
+        return reply(200, { success: true, result: { message: "走边框完成", job_id: "framing-1" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+        return reply(200, { success: true, result: { workflow_id: "wf-midway-1", status: "preview_ready" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/workflow" && json.action === "confirm_send") {
+        sawDryRunRequired = true;
+        return reply(409, {
+          success: false,
+          result: "空跑模式未开启或已到期，已拒绝发送",
+          detail: { error_code: "dry_run_required" },
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action" && json.action === "status") {
+        return reply(200, {
+          success: true,
+          result: "设备状态: Idle",
+          detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>",
+        });
+      }
+      return reply(200, { success: true, result: {} });
+    });
+  });
+  await new Promise((r) => mockServer.listen(0, "127.0.0.1", r));
+  const mockPort = mockServer.address().port;
+  try {
+    const zeroRes = await runDryRunBench({
+      url: `http://127.0.0.1:${mockPort}`,
+      runtimeDir,
+      outDir: join(tempRoot, "out-zero"),
+      host: "127.0.0.1",
+      telnetPort: 23,
+      scenarios: ["dryrun_home"],
+      log: () => {},
+    });
+    assert.equal(zeroRes.summary.totalScenarios, 0);
+    assert.notEqual(zeroRes.exitCode, 0, "执行场景数为 0 时绝不得退出 0");
+
+    // 4) 后端在第二个场景返回 409 dry_run_required：立即中止余下场景，报告首部写明“空跑中途关闭，未继续”
+    mode = "midway_off";
+    const midwayOut = join(tempRoot, "out-midway");
+    const midwayRes = await runDryRunBench({
+      url: `http://127.0.0.1:${mockPort}`,
+      runtimeDir,
+      outDir: midwayOut,
+      host: "127.0.0.1",
+      telnetPort: 23,
+      log: () => {},
+    });
+    assert.notEqual(midwayRes.exitCode, 0, "空跑中途关闭必须非 0 退出");
+    assert.equal(midwayRes.summary.dryRunClosedMidway, true);
+    assert.deepEqual(
+      seenRoutesAfterDryRunOff,
+      [],
+      `收到 dry_run_required 后不得继续发后续请求，实际发出：${seenRoutesAfterDryRunOff.join(", ")}`,
+    );
+    const ranIds = midwayRes.scenarioResults.map((r) => r.id);
+    assert.deepEqual(
+      ranIds,
+      ["dryrun_framing", "dryrun_text_small"],
+      `收到 dry_run_required 后应立即中止余下场景，实际运行：${ranIds.join(", ")}`,
+    );
+    const reportMd = readFileSync(join(midwayOut, "report.md"), "utf8");
+    const headerSlice = reportMd.split("## 场景结果总览")[0];
+    assert.ok(
+      headerSlice.includes("空跑中途关闭，未继续"),
+      `报告首部必须写明“空跑中途关闭，未继续”，实际首部：\n${headerSlice}`,
+    );
+  } finally {
+    await new Promise((r) => mockServer.close(r));
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });

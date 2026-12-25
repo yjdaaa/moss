@@ -1260,6 +1260,14 @@ pub(crate) fn handle_workflow_store_request(
                             ),
                         ));
                     }
+                    if !ctx.dry_run_active
+                        && crate::process_trace::current_bench_source()
+                            == Some(crate::process_trace::BenchTraceSource::Dryrun)
+                    {
+                        return Err(
+                            crate::access::BenchMotionRejection::DryRunRequired.into_http_error()
+                        );
+                    }
                     if send_result.get("dry_run").and_then(|v| v.as_bool()) == Some(true)
                         && !ctx.dry_run_active
                     {
@@ -1416,6 +1424,8 @@ pub(crate) fn handle_workflow_store_request(
                 .pointer("/send_result/dry_run")
                 .and_then(|v| v.as_bool())
                 == Some(true)
+                || crate::process_trace::current_bench_source()
+                    == Some(crate::process_trace::BenchTraceSource::Dryrun)
             {
                 resume_object.insert("_require_dry_run".into(), serde_json::json!(true));
             }

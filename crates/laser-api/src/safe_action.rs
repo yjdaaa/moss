@@ -102,6 +102,12 @@ impl ApiService {
         // 与 laser-tools 一致：动作名大小写不敏感，避免 "Emergency_Stop" 落空而不发 0x18（2026-11-05）。
         let action_owned = args.action.trim().to_ascii_lowercase();
         let action = action_owned.as_str();
+        let bench_source = crate::process_trace::current_bench_source();
+        if crate::access::is_bench_gated_safe_action(action, args.dry_run == Some(true))
+            && let Err(rejection) = self.check_bench_motion_allowed(bench_source)
+        {
+            return rejection.into_tool_result();
+        }
         if matches!(action, "pause" | "resume" | "stop_framing") {
             return self.control_framing(action, args, job_id);
         }
@@ -379,6 +385,17 @@ impl ApiService {
                     {
                         return estop_pressed_result();
                     }
+                    if let Err(rejection) =
+                        self.check_bench_motion_allowed(bench_source)
+                            .and_then(|()| {
+                                self.verify_bench_transport_latched(
+                                    bench_source,
+                                    job.transport.as_ref(),
+                                )
+                            })
+                    {
+                        return rejection.into_tool_result();
+                    }
                     match job.transport.write_realtime(cmd) {
                         Ok(()) => {
                             return laser_contracts::ToolCallResult::ok(format!(
@@ -590,6 +607,12 @@ impl ApiService {
         let mutating_epoch_for_opener = mutating_epoch_slot.clone();
         let entry_epoch_for_opener = entry_target_epoch;
         let job_id_for_opener = safe_job_id.clone();
+        let require_bench_latched =
+            is_mutating_sequential && crate::access::is_bench_gated_safe_action(action, false);
+        let bench_rejected_slot: std::sync::Arc<
+            std::sync::Mutex<Option<crate::access::BenchMotionRejection>>,
+        > = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let bench_rejected_for_opener = bench_rejected_slot.clone();
 
         let opener: laser_tools::TransportOpener = std::sync::Arc::new(
             move |spec: &laser_device::ConnectionSpec, timeout: std::time::Duration| {
@@ -760,6 +783,9 @@ impl ApiService {
                                     }
                                     fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
                                         self.0.dry_run_policy()
+                                    }
+                                    fn is_dry_run_latched(&self) -> bool {
+                                        self.0.is_dry_run_latched()
                                     }
                                     fn is_shared_realtime_only(&self) -> bool {
                                         self.0.is_shared_realtime_only()
@@ -991,6 +1017,17 @@ impl ApiService {
                         None,
                     )
                 };
+                if require_bench_latched
+                    && let Err(rejection) = crate::access::verify_bench_transport_latched_for(
+                        bench_source,
+                        opened.as_ref(),
+                    )
+                {
+                    *bench_rejected_for_opener
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rejection);
+                    return Err(rejection.message().to_owned());
+                }
                 if let Some(raw) = maybe_recyclable {
                     *recyclable_for_opener
                         .lock()
@@ -1203,6 +1240,13 @@ impl ApiService {
             is_mutating_sequential.then_some(dispatched.as_ref()),
             Some(&channel_clean),
         );
+        if let Some(rejection) = bench_rejected_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            return rejection.into_tool_result();
+        }
         let channel_clean = channel_clean.load(std::sync::atomic::Ordering::Acquire);
         cleanup.succeeded = result.success;
         if !channel_clean {
@@ -1379,6 +1423,18 @@ impl ApiService {
                 }
                 if self.estopped_since_request(&job.target) {
                     return estop_pressed_result();
+                }
+                let bench_source = crate::process_trace::current_bench_source();
+                if let Err(rejection) =
+                    self.check_bench_motion_allowed(bench_source)
+                        .and_then(|()| {
+                            self.verify_bench_transport_latched(
+                                bench_source,
+                                job.transport.as_ref(),
+                            )
+                        })
+                {
+                    return rejection.into_tool_result();
                 }
                 match job
                     .transport
@@ -2249,6 +2305,10 @@ impl ApiService {
                 "host_shutting_down",
             );
         }
+        let bench_source = crate::process_trace::current_bench_source();
+        if let Err(rejection) = self.check_bench_motion_allowed(bench_source) {
+            return Err(rejection.into_http_response());
+        }
         if self.is_dry_run_active()
             && let Err(hit) = laser_device::check_gcode_lines_for_dry_run(&lines)
         {
@@ -2382,6 +2442,12 @@ impl ApiService {
                     );
                 }
             };
+            // r138 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与握手发字节前复核 bench 空跑策略
+            if let Err(rejection) =
+                self.verify_bench_transport_latched(bench_source, transport.as_ref())
+            {
+                return Err(rejection.into_http_response());
+            }
             let job = std::sync::Arc::new(ActiveJob {
                 workflow_id: job_id.clone(),
                 mode: spec.mode(),

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 测试标签只收紧不授权以防空跑中途变真出光，离线 ASR 测评默认仅测本地模型
+
+- **现象**：L2 空跑脚本仅开跑前读一次空跑开关，途中满 60 分钟到期或被用户关闭后（且严格模式关闭），后续发送会按正常功率真出光，且不认识参数或空场景会漏检或退出 0；离线 `asr-bench.mjs` 不传 `--models` 时会自动调用已配置的云端付费识别。
+- **根因与修复**：`X-Moss-Bench: dryrun|readonly` 原仅作过程记录标签。现由后端统一在入口与建连锁存 `DryRunTransport` 后双重校验（`DeviceTransport::is_dry_run_latched`）：`dryrun` 遇运动、出光、发送、续雕或审批重放须空跑开启并锁存，否则 409 `dry_run_required` 且零写入；`readonly` 一律 409 `bench_readonly_blocked`；急停 `0x18`、停止、取消、关激光、只读 `status` 及无标签请求行为不变。`laser-dryrun-bench.mjs` 拒收未知参数/缺值 `--scenario`/无效场景名、0 执行场景非 0 退出，遇 `dry_run_required` 立即中止并在报告首部注明“空跑中途关闭，未继续”；`asr-bench.mjs` 默认仅测本地模型，云端须显式传 `--models cloud` 或具体 id；同步修正 `README.md` L1 `--url` 示例与安全/契约文档。
+- **验证**：新增 `bench_dry_run_gate` 8 项 Rust 测试（覆盖空跑关闭 409 零写入、全入口与建连间隙 TOCTOU、审批重放、锁存后关开关及无标签回归）与 `laser-bench.test.mjs`、`asr-bench.test.mjs` 单测，修前复现失败、修后全绿；本机 macOS 通过 `verify.mjs --finish --no-update` 全工作区静态门禁、clippy、单测、前端校验与 E2E。未接真实激光机，Windows 待 CI 验证（`unverified`）。
+- **关联**：`crates/laser-device/src/{transport,dry_run}.rs`、`crates/laser-api/src/{access,routes,send,safe_action,workflow,jobs}.rs`、`crates/laser-api/src/{routes/device,approval/desktop}.rs`、`scripts/laser-bench/laser-dryrun-bench.mjs`、`scripts/voice-bench/asr-bench.mjs`、融合技术书 r138。
+
 ### 按键松手复用 Jev 改用 750 毫秒时限，修正 Colab 备用合成统计与悬停预连提示
 
 - **现象**：按键说话期间发起的 Jev 预热仍卡在 360 毫秒续听时限，360～750 毫秒的云端响应会被判超时并整轮跳过；Colab 接管合成时触发本地备用合成仍被记成 Colab；悬停或聚焦 `voice_jev` 测试按钮预连失败会在点击前弹出黄色告警条。
