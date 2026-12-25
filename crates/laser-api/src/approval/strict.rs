@@ -210,6 +210,20 @@ impl crate::ApiService {
             }
             return Err(strict_blocked());
         };
+        // r138：带 X-Moss-Bench 头的请求不得创建审批，避免审批记录丢掉测试标签并在空跑到期后被桌面正常批准成真出光
+        if crate::process_trace::current_bench_state()
+            != crate::process_trace::BenchHeaderState::Absent
+        {
+            return Err((
+                409,
+                crate::failure(
+                    crate::access::BENCH_APPROVAL_NOT_SUPPORTED_MSG,
+                    Some(serde_json::json!({
+                        "error_code": crate::access::BENCH_APPROVAL_NOT_SUPPORTED_CODE
+                    })),
+                ),
+            ));
+        }
         let service = self.approval_service()?;
         let connection = resolve_approval_target_from_env(action.request)
             .map_err(|error| error_response(&error))?;

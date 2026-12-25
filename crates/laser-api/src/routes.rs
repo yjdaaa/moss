@@ -14,7 +14,7 @@ pub(crate) struct RawUploadHeaders {
 #[derive(Default)]
 pub(super) struct DispatchMeta<'a> {
     pub(super) short_job_watch: Option<&'a std::sync::Arc<ShortJobWatch>>,
-    pub(super) bench_source: Option<crate::process_trace::BenchTraceSource>,
+    pub(super) bench_state: crate::process_trace::BenchHeaderState,
     pub(super) raw_upload_headers: Option<&'a RawUploadHeaders>,
 }
 
@@ -231,9 +231,8 @@ impl ApiService {
             Ok(desktop) => desktop,
             Err(response) => return RawHttpResponse::from_combined(response),
         };
-        // LB4：解析测试脚本来源标签 `X-Moss-Bench`（仅作过程记录标签，绝不授予任何权限）
-        let bench_source = header_value(&head, "x-moss-bench")
-            .and_then(|value| crate::process_trace::BenchTraceSource::from_header(&value));
+        // LB4 / r138：解析测试脚本来源头 `X-Moss-Bench`（记录来源并只收紧运动/发送门禁，无效/重复头按 fail-closed 拦截，绝不授予权限）
+        let bench_state = crate::process_trace::parse_bench_header(&head);
         // 调用方上下文只由入口构造（技术书 §6.4）：进程内调用方显式声明优先，其次桌面会话
         let ctx = if desktop && ctx_override.is_none() {
             laser_contracts::CallerContext::Desktop
@@ -255,7 +254,7 @@ impl ApiService {
             &ctx,
             DispatchMeta {
                 short_job_watch: None,
-                bench_source,
+                bench_state,
                 raw_upload_headers: raw_upload_headers.as_ref(),
             },
         )
@@ -278,7 +277,7 @@ impl ApiService {
             ctx,
             DispatchMeta {
                 short_job_watch,
-                bench_source: None,
+                bench_state: crate::process_trace::BenchHeaderState::Absent,
                 raw_upload_headers: None,
             },
         )
@@ -295,11 +294,14 @@ impl ApiService {
     ) -> RawHttpResponse {
         // 先于一切等待登记收到时刻；HTTP 与语音入口已登记更早的时刻时沿用那个
         let _request_scope = laser_contracts::request_scope::enter(std::time::Instant::now());
-        // 嵌套分发（如审批重放）沿用外层请求的 X-Moss-Bench 标签，避免重放时丢失收紧约束
-        let effective_bench_source = meta
-            .bench_source
-            .or_else(crate::process_trace::current_bench_source);
-        let _bench_scope = crate::process_trace::enter_bench_trace_scope(effective_bench_source);
+        // 嵌套分发（如审批重放）沿用外层请求的 X-Moss-Bench 状态，避免重放时丢失收紧约束
+        let effective_bench_state = match meta.bench_state {
+            crate::process_trace::BenchHeaderState::Absent => {
+                crate::process_trace::current_bench_state()
+            }
+            other => other,
+        };
+        let _bench_scope = crate::process_trace::enter_bench_state_scope(effective_bench_state);
         let route = path.split('?').next().unwrap_or(path);
         let began = std::time::Instant::now();
         if crate::process_trace::must_run_before_trace(route, body) {
@@ -395,16 +397,15 @@ impl ApiService {
                 ),
             ));
         }
-        // r138：X-Moss-Bench 标签只收紧、绝不授予权限——凡运动、出光或发送请求均在此统一拦截；
-        // 急停 0x18、软复位、停止/暂停、取消、关激光与只读 status 照常放行；不带标签行为不变。
-        if let Some(bench_source) = crate::process_trace::current_bench_source()
+        let bench_state = crate::process_trace::current_bench_state();
+        if bench_state != crate::process_trace::BenchHeaderState::Absent
             && crate::access::is_bench_motion_or_send_request(
                 method,
                 route,
                 body,
                 pre_parsed_body.as_ref(),
             )
-            && let Err(rejection) = self.check_bench_motion_allowed(Some(bench_source))
+            && let Err(rejection) = self.check_bench_motion_allowed(bench_state)
         {
             return RawHttpResponse::from_combined(rejection.into_http_response());
         }

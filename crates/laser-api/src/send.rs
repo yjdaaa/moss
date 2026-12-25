@@ -1610,8 +1610,8 @@ impl ApiService {
         let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from(opened);
         // r138 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与发任何字节前复核 bench 空跑要求
-        self.verify_bench_transport_latched(
-            crate::process_trace::current_bench_source(),
+        crate::access::verify_bench_transport_latched(
+            crate::process_trace::current_bench_state(),
             transport.as_ref(),
         )
         .map_err(crate::access::BenchMotionRejection::into_http_error)?;
@@ -1973,8 +1973,8 @@ impl ApiService {
                 ),
             ));
         }
-        let bench_source = crate::process_trace::current_bench_source();
-        self.check_bench_motion_allowed(bench_source)
+        let bench_state = crate::process_trace::current_bench_state();
+        self.check_bench_motion_allowed(bench_state)
             .map_err(crate::access::BenchMotionRejection::into_http_error)?;
         let require_dry_run =
             object.get("_require_dry_run").and_then(|v| v.as_bool()) == Some(true);
@@ -2003,10 +2003,8 @@ impl ApiService {
                 &cancel,
                 estop_epoch,
             )?;
-        // r112 / r138 防 TOCTOU：建连并锁存 DryRunTransport 后再次确认传输层已锁存空跑策略，
-        // 避免校验到建连间隙空跑过期/关闭导致真出光发送或续雕。
-        self.verify_bench_transport_latched(bench_source, transport.as_ref())
-            .map_err(crate::access::BenchMotionRejection::into_http_error)?;
+        // r112 防 TOCTOU：空跑断点续雕（无 bench 标签）在建连后复核已锁存空跑策略；
+        // 带 bench 标签的复核已由 open_and_register_send_job 在登记 active_jobs 前单点完成。
         if require_dry_run && !transport.is_dry_run_latched() {
             return Err((
                 400,
