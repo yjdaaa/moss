@@ -495,6 +495,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                     moss_voice::laya_env::SystemHost,
                 )),
                 #[cfg(test)]
+                laser_job_probe_override: Mutex::new(None),
+                #[cfg(test)]
                 laya_root_for_test: Mutex::new(None),
                 helper: Mutex::new(None),
                 speech_worker: Mutex::new(None),

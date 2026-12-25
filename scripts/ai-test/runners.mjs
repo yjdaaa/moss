@@ -500,7 +500,11 @@ export async function runAiSlotTest({
   if (slot === "draw_image") notes.push("draw_image 生图槽仅执行免费账号与连通检查，未触发真实付费生图。");
   let sawLocalGateway = targetMeta.protocol === "local_gateway";
 
-  const body = { accept_cost: acceptCost, ...(providerOverride ? { provider_id: providerOverride } : {}), ...(modelOverride ? { model_id: modelOverride } : {}) };
+  const hasExplicitTarget = Boolean(providerOverride || modelOverride);
+  const body = {
+    accept_cost: acceptCost,
+    ...(hasExplicitTarget ? { provider_id: targetMeta.provider_id, model_id: targetMeta.model_id } : {}),
+  };
   const initialEvidence = sawLocalGateway ? "local_real" : "cloud_real";
 
   const res = await runDebugSamplingLoop({

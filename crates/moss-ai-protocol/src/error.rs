@@ -133,6 +133,18 @@ impl UpstreamError {
         }
     }
 
+    pub fn deadline_exceeded(message: impl Into<String>) -> Self {
+        Self {
+            kind: UpstreamErrorKind::DeadlineExceeded,
+            raw_status: None,
+            failure_stage: FailureStage::ResponseHeaders,
+            may_have_been_accepted: true,
+            emitted_output: false,
+            external_side_effect: false,
+            message: message.into(),
+        }
+    }
+
     pub fn cancelled(failure_stage: FailureStage, may_have_been_accepted: bool) -> Self {
         Self {
             kind: UpstreamErrorKind::Cancelled,

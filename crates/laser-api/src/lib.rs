@@ -84,6 +84,7 @@ mod update;
 mod workflow;
 
 pub use access::*;
+pub use ai_providers::{TrustedSlotTestError, TrustedSlotTestReject, TrustedSlotTestReport};
 pub use auth::*;
 pub use camera::{VoiceCameraError, VoiceCameraFrame, VoiceCameraMjpegStatus};
 pub use connection::*;

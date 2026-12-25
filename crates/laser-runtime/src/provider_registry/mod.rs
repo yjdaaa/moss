@@ -129,6 +129,66 @@ impl fmt::Debug for VoiceSlotProbeRequest {
     }
 }
 
+/// 大模型槽位探针的结构化分段计时（毫秒，自请求发出起算）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotProbeStages {
+    pub headers_ms: Option<u64>,
+    pub first_reasoning_ms: Option<u64>,
+    pub tool_call_ms: Option<u64>,
+}
+
+/// 调试模型测试与整链测试的结构化故障分类（闭集 12 项，完全由状态码或错误类型得出，不靠匹配中文文案）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotProbeErrorCategory {
+    #[default]
+    Unknown,
+    Authentication,
+    Authorization,
+    InvalidRequest,
+    RateLimit,
+    Quota,
+    Connectivity,
+    Timeout,
+    Server,
+    Application,
+    ContentFiltered,
+    Setting,
+}
+
+impl SlotProbeErrorCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Authentication => "authentication",
+            Self::Authorization => "authorization",
+            Self::InvalidRequest => "invalid_request",
+            Self::RateLimit => "rate_limit",
+            Self::Quota => "quota",
+            Self::Connectivity => "connectivity",
+            Self::Timeout => "timeout",
+            Self::Server => "server",
+            Self::Application => "application",
+            Self::ContentFiltered => "content_filtered",
+            Self::Setting => "setting",
+        }
+    }
+
+    pub const fn from_http_status(status: u16) -> Self {
+        match status {
+            401 => Self::Authentication,
+            403 => Self::Authorization,
+            402 => Self::Quota,
+            429 => Self::RateLimit,
+            408 | 504 => Self::Timeout,
+            400 | 404 | 405 | 409 | 413 | 415 | 422 => Self::InvalidRequest,
+            300..=399 => Self::Setting,
+            500..=599 => Self::Server,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// 语音四槽真测成功结果。`audio_data_url` 仅 `voice_tts` 可能有值，且不得含密钥。
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoiceSlotProbeResult {
@@ -137,12 +197,14 @@ pub struct VoiceSlotProbeResult {
     pub message: String,
     pub warning: Option<String>,
     pub audio_data_url: Option<String>,
+    pub stages: Option<SlotProbeStages>,
 }
 
 /// 语音四槽真测失败。`cancelled` 为真时调用方按用户取消处理，不把文案当成上游故障。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceSlotProbeError {
     pub http_status: Option<u16>,
+    pub category: SlotProbeErrorCategory,
     pub message: String,
     pub cancelled: bool,
 }
@@ -151,6 +213,7 @@ impl VoiceSlotProbeError {
     pub fn failed(message: impl Into<String>) -> Self {
         Self {
             http_status: None,
+            category: SlotProbeErrorCategory::Unknown,
             message: message.into(),
             cancelled: false,
         }
@@ -158,6 +221,14 @@ impl VoiceSlotProbeError {
 
     pub fn with_status(mut self, status: u16) -> Self {
         self.http_status = Some(status);
+        if self.category == SlotProbeErrorCategory::Unknown {
+            self.category = SlotProbeErrorCategory::from_http_status(status);
+        }
+        self
+    }
+
+    pub fn with_category(mut self, category: SlotProbeErrorCategory) -> Self {
+        self.category = category;
         self
     }
 }

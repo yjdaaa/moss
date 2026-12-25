@@ -679,8 +679,29 @@ pub fn test_section_with(
 pub struct LlmSlotProbeOutcome {
     pub http_status: Option<u16>,
     pub elapsed_ms: u64,
+    pub headers_ms: Option<u64>,
+    pub first_reasoning_ms: Option<u64>,
+    pub tool_call_ms: Option<u64>,
     pub message: String,
     pub warning: Option<String>,
+}
+
+/// 大模型槽位探针的结构化错误类型（避免调用方靠匹配中文文案归类）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmSlotProbeErrorKind {
+    HttpStatus,
+    Timeout,
+    Connectivity,
+    Application,
+    Setting,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmSlotProbeFailure {
+    pub http_status: Option<u16>,
+    pub kind: LlmSlotProbeErrorKind,
+    pub message: String,
 }
 
 const LLM_SLOT_NO_TOOL_WARNING: &str = "能聊天，但未触发工具调用，可能不支持或不稳定使用工具";
@@ -695,6 +716,18 @@ pub fn probe_llm_slot(
     timeout: Duration,
     connect_timeout: Duration,
 ) -> Result<LlmSlotProbeOutcome, (Option<u16>, String)> {
+    probe_llm_slot_structured(url, api_key, model, timeout, connect_timeout)
+        .map_err(|err| (err.http_status, err.message))
+}
+
+/// 同 [`probe_llm_slot`]，但失败时返回结构化错误类别，供调试接口按状态码与传输类型归类。
+pub fn probe_llm_slot_structured(
+    url: &str,
+    api_key: &str,
+    model: &str,
+    timeout: Duration,
+    connect_timeout: Duration,
+) -> Result<LlmSlotProbeOutcome, LlmSlotProbeFailure> {
     let started = Instant::now();
     let scrub = |text: String| {
         if api_key.is_empty() {
@@ -703,6 +736,12 @@ pub fn probe_llm_slot(
             text.replace(api_key, "***")
         }
     };
+    let fail =
+        |http_status: Option<u16>, kind: LlmSlotProbeErrorKind, msg: String| LlmSlotProbeFailure {
+            http_status,
+            kind,
+            message: scrub(msg),
+        };
     let no_proxy = reqwest::Url::parse(url.trim())
         .ok()
         .and_then(|parsed| {
@@ -712,13 +751,14 @@ pub fn probe_llm_slot(
         })
         .unwrap_or(false);
     let client = blocking_client_with_timeout(no_proxy, connect_timeout, timeout)
-        .map_err(|detail| (None, scrub(detail)))?;
+        .map_err(|detail| fail(None, LlmSlotProbeErrorKind::Setting, detail))?;
     let deadline = started + timeout;
     let send =
-        |body: &serde_json::Value| -> Result<reqwest::blocking::Response, (Option<u16>, String)> {
+        |body: &serde_json::Value| -> Result<reqwest::blocking::Response, LlmSlotProbeFailure> {
             let Some(budget) = deadline.checked_duration_since(Instant::now()) else {
-                return Err((
+                return Err(fail(
                     None,
+                    LlmSlotProbeErrorKind::Timeout,
                     format!("连接超时（{} 秒内没有返回）", timeout.as_secs()),
                 ));
             };
@@ -726,7 +766,16 @@ pub fn probe_llm_slot(
                 .timeout(budget)
                 .json(body)
                 .send()
-                .map_err(|error| (None, scrub(describe_send_error(&error))))
+                .map_err(|error| {
+                    let kind = if error.is_connect() {
+                        LlmSlotProbeErrorKind::Connectivity
+                    } else if error.is_timeout() {
+                        LlmSlotProbeErrorKind::Timeout
+                    } else {
+                        LlmSlotProbeErrorKind::Connectivity
+                    };
+                    fail(None, kind, describe_send_error(&error))
+                })
         };
     let mut use_max_completion = probe_prefers_max_completion_tokens(url, model);
     let mut thinking = moss_ai_protocol::dialect::thinking_off_params_pure(url, model);
@@ -737,7 +786,8 @@ pub fn probe_llm_slot(
     ))?;
     if matches!(response.status().as_u16(), 400 | 422) {
         let code = response.status().as_u16();
-        let err_bytes = read_limited(response).map_err(|detail| (Some(code), scrub(detail)))?;
+        let err_bytes = read_limited(response)
+            .map_err(|detail| fail(Some(code), LlmSlotProbeErrorKind::HttpStatus, detail))?;
         let err_text = String::from_utf8_lossy(&err_bytes);
         let switch_max = !use_max_completion && probe_error_rejects_max_tokens(&err_bytes);
         let drop_thinking = thinking.is_some()
@@ -754,27 +804,20 @@ pub fn probe_llm_slot(
             ))?;
             if matches!(response.status().as_u16(), 400 | 422) {
                 let code = response.status().as_u16();
-                let err_bytes =
-                    read_limited(response).map_err(|detail| (Some(code), scrub(detail)))?;
-                return Err((
+                let err_bytes = read_limited(response).map_err(|detail| {
+                    fail(Some(code), LlmSlotProbeErrorKind::HttpStatus, detail)
+                })?;
+                return Err(fail(
                     Some(code),
-                    scrub(http_error_detail_for_url(
-                        code,
-                        &err_bytes,
-                        Some(api_key),
-                        Some(url),
-                    )),
+                    LlmSlotProbeErrorKind::HttpStatus,
+                    http_error_detail_for_url(code, &err_bytes, Some(api_key), Some(url)),
                 ));
             }
         } else {
-            return Err((
+            return Err(fail(
                 Some(code),
-                scrub(http_error_detail_for_url(
-                    code,
-                    &err_bytes,
-                    Some(api_key),
-                    Some(url),
-                )),
+                LlmSlotProbeErrorKind::HttpStatus,
+                http_error_detail_for_url(code, &err_bytes, Some(api_key), Some(url)),
             ));
         }
     }
@@ -782,8 +825,9 @@ pub fn probe_llm_slot(
     let status = response.status();
     let code = status.as_u16();
     if status.is_redirection() {
-        return Err((
+        return Err(fail(
             Some(code),
+            LlmSlotProbeErrorKind::Setting,
             format!("服务器返回重定向（HTTP {code}），按规则不跟随，请填写最终地址"),
         ));
     }
@@ -794,15 +838,12 @@ pub fn probe_llm_slot(
         .unwrap_or("")
         .to_ascii_lowercase();
     if !status.is_success() {
-        let bytes = read_limited(response).map_err(|detail| (Some(code), scrub(detail)))?;
-        return Err((
+        let bytes = read_limited(response)
+            .map_err(|detail| fail(Some(code), LlmSlotProbeErrorKind::HttpStatus, detail))?;
+        return Err(fail(
             Some(code),
-            scrub(http_error_detail_for_url(
-                code,
-                &bytes,
-                Some(api_key),
-                Some(url),
-            )),
+            LlmSlotProbeErrorKind::HttpStatus,
+            http_error_detail_for_url(code, &bytes, Some(api_key), Some(url)),
         ));
     }
     let mut stats = ProbeStats {
@@ -816,12 +857,15 @@ pub fn probe_llm_slot(
         started,
         &mut stats,
     )
-    .map_err(|detail| (Some(code), scrub(detail)))?;
+    .map_err(|detail| fail(Some(code), LlmSlotProbeErrorKind::Connectivity, detail))?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match outcome {
         LlmProbeOutcome::ToolCall => Ok(LlmSlotProbeOutcome {
             http_status: Some(code),
             elapsed_ms,
+            headers_ms: stats.headers_ms,
+            first_reasoning_ms: stats.first_reasoning_ms,
+            tool_call_ms: stats.tool_call_ms,
             message: "模型可用".into(),
             warning: None,
         }),
@@ -829,6 +873,9 @@ pub fn probe_llm_slot(
             Ok(LlmSlotProbeOutcome {
                 http_status: Some(code),
                 elapsed_ms,
+                headers_ms: stats.headers_ms,
+                first_reasoning_ms: stats.first_reasoning_ms,
+                tool_call_ms: stats.tool_call_ms,
                 message: "模型可用".into(),
                 warning: Some(LLM_SLOT_NO_TOOL_WARNING.into()),
             })
@@ -837,19 +884,31 @@ pub fn probe_llm_slot(
             Ok(LlmSlotProbeOutcome {
                 http_status: Some(code),
                 elapsed_ms,
+                headers_ms: stats.headers_ms,
+                first_reasoning_ms: stats.first_reasoning_ms,
+                tool_call_ms: stats.tool_call_ms,
                 message: "模型可用".into(),
                 warning: Some(LLM_SLOT_REASONING_WARNING.into()),
             })
         }
-        LlmProbeOutcome::MessageWithoutToolCall => {
-            Err((Some(code), "连接成功，但模型没有返回正文或工具调用".into()))
-        }
-        LlmProbeOutcome::StreamError(err) => {
-            Err((Some(code), scrub(format!("模型流式响应报错：{err}"))))
-        }
-        LlmProbeOutcome::InvalidFormat => Err((Some(code), "返回格式不是 chat/completions".into())),
-        LlmProbeOutcome::NotJson => Err((
+        LlmProbeOutcome::MessageWithoutToolCall => Err(fail(
             Some(code),
+            LlmSlotProbeErrorKind::Application,
+            "连接成功，但模型没有返回正文或工具调用".into(),
+        )),
+        LlmProbeOutcome::StreamError(err) => Err(fail(
+            Some(code),
+            LlmSlotProbeErrorKind::Application,
+            format!("模型流式响应报错：{err}"),
+        )),
+        LlmProbeOutcome::InvalidFormat => Err(fail(
+            Some(code),
+            LlmSlotProbeErrorKind::Application,
+            "返回格式不是 chat/completions".into(),
+        )),
+        LlmProbeOutcome::NotJson => Err(fail(
+            Some(code),
+            LlmSlotProbeErrorKind::Application,
             "返回的不是 JSON（地址可能不是 OpenAI 兼容接口）".into(),
         )),
     }

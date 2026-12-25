@@ -1451,6 +1451,7 @@ impl laser_runtime::provider_registry::VoiceSlotProbeRunner for RecordingVoicePr
                 } else {
                     None
                 },
+                stages: None,
             })
         })
     }
@@ -2588,6 +2589,7 @@ impl laser_runtime::provider_registry::VoiceSlotProbeRunner for BlockingVoicePro
                 message: "模型可用".into(),
                 warning: None,
                 audio_data_url: None,
+                stages: None,
             })
         })
     }

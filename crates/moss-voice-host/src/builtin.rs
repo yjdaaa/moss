@@ -175,6 +175,9 @@ pub struct BuiltinVoice {
     managed_clone: ManagedCloneState,
     /// Laya 的 Python 运行环境自动准备（2026-11-07：点下载 Laya 时在软件目录创建虚拟环境并安装 laya[serve]）
     laya_setup: moss_voice::laya_env::LayaSetup,
+    /// 测试用：覆盖激光任务状态探测（验证有任务 Some(true) 与未知 None 均拒绝测试）
+    #[cfg(test)]
+    laser_job_probe_override: Mutex<Option<Option<bool>>>,
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
     #[cfg(test)]
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,
