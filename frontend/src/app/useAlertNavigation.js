@@ -70,7 +70,7 @@ export function useAlertNavigation({
       navigateRef.current?.(target.path);
     } else if (target.kind === "voice") {
       requestVoiceGoto({ tab: target.tab, group: target.group, target: target.target });
-      navigateRef.current?.("/voice");
+      navigateRef.current?.("/device/voice");
     }
   }, []);
 
@@ -91,13 +91,17 @@ export function useAlertNavigation({
               ? { tab: "service", group: "official-jev" }
               : { tab: "models", group: "builtin-model-jev" },
           );
-          navigateRef.current?.("/voice");
+          navigateRef.current?.("/device/voice");
         } else {
           writeFoldOpen("settings-jev", true);
-          setShowSettingsModal?.(true);
-          requestAnimationFrame(() => {
-            document.getElementById("settings-jev")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          });
+          if (setShowSettingsModal) {
+            setShowSettingsModal(true);
+            requestAnimationFrame(() => {
+              document.getElementById("settings-jev")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            });
+          } else {
+            navigateRef.current?.("/settings/ai");
+          }
         }
         return;
       }
@@ -105,7 +109,7 @@ export function useAlertNavigation({
         const group = VOICE_SLOT_GROUP_MAP[slotId];
         if (group) {
           requestVoiceGoto({ tab: "models", group });
-          navigateRef.current?.("/voice");
+          navigateRef.current?.("/device/voice");
         }
       }
     },
