@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { materialKind } from "../materials/materialKind.js";
 
 // 视角预设（2026-11-07 视口改版）：默认“整机”斜 45° 看全机；切换时相机平滑过渡
 export const CAMERA_PRESETS = {
@@ -11,31 +12,113 @@ export const CAMERA_PRESETS = {
 };
 export const DEFAULT_PRESET = "iso";
 
+// 与 src/materials/materialLook.js 保持同一套 10 种材料刻痕与侧面色口径（不静态导入 .webp，兼容 Node 单测）
+const MATERIAL_LOOK_FALLBACK = {
+  basswood: { ink: "#4a2a10", blend: "multiply", sideHex: 0xd9bc8c },
+  walnut: { ink: "#24130a", blend: "multiply", sideHex: 0x6b472d },
+  bamboo: { ink: "#4a2a10", blend: "multiply", sideHex: 0xcfb47e },
+  cherry: { ink: "#3f1d0c", blend: "multiply", sideHex: 0xb16f45 },
+  cork: { ink: "#2f190c", blend: "multiply", sideHex: 0xbc9163 },
+  cardboard: { ink: "#4a2f17", blend: "multiply", sideHex: 0xb38e60 },
+  leather: { ink: "#291206", blend: "multiply", sideHex: 0x8a5430 },
+  acrylic: { ink: "#ffffff", blend: "normal", sideHex: 0xcbdbe6 },
+  anodized: { ink: "#e4e8ee", blend: "normal", sideHex: 0x353942 },
+  steel: { ink: "#2b2e33", blend: "multiply", sideHex: 0x9aa2ad },
+};
+
+function parseHexToRgb(hex, fallback = [74, 42, 16]) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return fallback;
+  const n = Number.parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 /** 圆角盒体：打印件、电机与板材统一用小圆角，靠光照表现体积，避免“线框积木”观感。 */
 export function rbox(w, h, d, r = 1.2) {
   const radius = Math.max(0.01, Math.min(r, Math.min(w, h, d) * 0.45));
   return new RoundedBoxGeometry(w, h, d, 3, radius);
 }
 
-/** 材料烧灼颜色：木材 / 皮革 / 纸为深褐碳化，亚克力为雾白，金属为浅灰白。 */
-export function burnStyleFor(name = "") {
-  const s = String(name);
-  if (s.includes("亚克力") || s.toLowerCase().includes("acrylic")) {
-    return { rgb: "236, 240, 255", vec: [236 / 255, 240 / 255, 255 / 255], base: 0.35, gain: 0.45 };
-  }
-  if (s.includes("金属") || s.includes("钢") || s.includes("铝")) {
-    return { rgb: "226, 232, 240", vec: [226 / 255, 232 / 255, 240 / 255], base: 0.4, gain: 0.5 };
-  }
-  return { rgb: "46, 24, 10", vec: [46 / 255, 24 / 255, 10 / 255], base: 0.5, gain: 0.45 };
+/** 材料烧灼颜色与叠色方式：优先取 materials/materialLook.js 的真实 ink 与 blend。 */
+export function burnStyleFor(name = "", look = null) {
+  const kind = look?.kind || materialKind(name);
+  const preset = MATERIAL_LOOK_FALLBACK[kind] || MATERIAL_LOOK_FALLBACK.basswood;
+  const ink = look?.ink || preset.ink;
+  const blend = look?.blend || preset.blend;
+  const [r, g, b] = parseHexToRgb(ink);
+  const isLightMark = blend === "normal";
+  return {
+    kind,
+    ink,
+    blend,
+    rgb: `${r}, ${g}, ${b}`,
+    vec: [r / 255, g / 255, b / 255],
+    base: isLightMark ? 0.55 : 0.62,
+    gain: isLightMark ? 0.42 : 0.36,
+  };
 }
 
-/** 生成板材表面底纹：木材画年轮纹理，其他材料为均匀底色加轻微噪点。 */
+/** 按 cover 方式将已加载的材质底图铺满目标画布，保持真实纹理纵横比不变形。 */
+export function drawImageCover(g2d, img, width, height) {
+  if (!g2d || !img) return false;
+  const iw = img.naturalWidth || img.width || 0;
+  const ih = img.naturalHeight || img.height || 0;
+  if (!(iw > 0 && ih > 0 && width > 0 && height > 0)) return false;
+  const scale = Math.max(width / iw, height / ih);
+  const sw = width / scale;
+  const sh = height / scale;
+  const sx = (iw - sw) / 2;
+  const sy = (ih - sh) / 2;
+  g2d.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+  return true;
+}
+
+// 已加载的材质底图内存缓存（同一材质第二次打开同步直绘，不闪烁）
+const materialImageCache = new Map();
+
+/**
+ * 加载本地 Vite 打包的真实材质底图（零网络请求）：
+ * - 已缓存直接同步回调并返回 true；
+ * - 首次加载走浏览器 Image 解码，完成后触发 onReady；
+ * - SSR / Node 测试环境无 Image 时安全返回 false，由底色纹理兜底。
+ */
+export function loadMaterialTextureImage(url, onReady) {
+  if (!url || typeof url !== "string" || typeof Image === "undefined") return false;
+  const cached = materialImageCache.get(url);
+  if (cached?.status === "loaded" && cached.img) {
+    onReady?.(cached.img);
+    return true;
+  }
+  if (cached?.status === "error") return false;
+  if (cached?.status === "loading") {
+    if (onReady) cached.waiters.push(onReady);
+    return false;
+  }
+  const entry = { status: "loading", img: null, waiters: onReady ? [onReady] : [] };
+  materialImageCache.set(url, entry);
+  const img = new Image();
+  img.decoding = "async";
+  img.onload = () => {
+    entry.status = "loaded";
+    entry.img = img;
+    const waiters = entry.waiters.splice(0);
+    for (const cb of waiters) cb(img);
+  };
+  img.onerror = () => {
+    entry.status = "error";
+    entry.waiters.length = 0;
+  };
+  img.src = url;
+  return false;
+}
+
+/** 生成板材表面底纹兜底（图片解码前或无 DOM Image 环境下显示）。 */
 export function paintMaterialBase(g2d, width, height, name, colorHex) {
   const base = new THREE.Color(colorHex);
   g2d.fillStyle = `#${base.getHexString()}`;
   g2d.fillRect(0, 0, width, height);
-  const s = String(name);
-  const isWood = !(s.includes("亚克力") || s.toLowerCase().includes("acrylic") || s.includes("金属") || s.includes("钢") || s.includes("铝"));
+  const kind = materialKind(name);
+  const isWood = kind === "basswood" || kind === "walnut" || kind === "bamboo" || kind === "cherry";
   // 固定种子的伪随机，保证同一块板每次重建纹理一致
   let seed = 7;
   const rand = () => {
@@ -50,8 +133,8 @@ export function paintMaterialBase(g2d, width, height, name, colorHex) {
       const freq = 0.004 + rand() * 0.01;
       const phase = rand() * Math.PI * 2;
       const dark = rand() < 0.5;
-      g2d.strokeStyle = dark ? `rgba(80, 45, 18, ${0.08 + rand() * 0.12})` : `rgba(255, 228, 190, ${0.05 + rand() * 0.08})`;
-      g2d.lineWidth = 0.8 + rand() * 2.2;
+      g2d.strokeStyle = dark ? `rgba(80, 45, 18, ${0.07 + rand() * 0.09})` : `rgba(255, 228, 190, ${0.04 + rand() * 0.06})`;
+      g2d.lineWidth = 0.8 + rand() * 2.0;
       g2d.beginPath();
       for (let x = 0; x <= width; x += 8) {
         const y = y0 + Math.sin(x * freq + phase) * amp;
@@ -61,8 +144,8 @@ export function paintMaterialBase(g2d, width, height, name, colorHex) {
       g2d.stroke();
     }
   }
-  for (let i = 0; i < (width * height) / 90; i++) {
-    g2d.fillStyle = rand() < 0.5 ? "rgba(0,0,0,0.05)" : "rgba(255,255,255,0.04)";
+  for (let i = 0; i < (width * height) / 110; i++) {
+    g2d.fillStyle = rand() < 0.5 ? "rgba(0,0,0,0.035)" : "rgba(255,255,255,0.03)";
     g2d.fillRect(rand() * width, rand() * height, 1.5, 1.5);
   }
 }
@@ -106,6 +189,7 @@ export function burnStroke(burn, powerRatio) {
 /**
  * 把已完成的出光段增量画到板面画布上（2026-11-07）。
  * 只画新增部分；进度倒退、换刀路或改偏置时先铺回底纹再从头画。当前段只画到激光头所在位置。
+ * 根据材料 `blend`（木头/皮革用 multiply 透出木纹，亚克力/氧化铝用 source-over 打白）叠色。
  */
 export function updateBurnSurface(burn, { segs, completed, activeFraction, key, mapX, mapY }) {
   const g = burn?.g2d;
@@ -123,8 +207,9 @@ export function updateBurnSurface(burn, { segs, completed, activeFraction, key, 
     burn.partialFrac = 0;
     dirty = true;
   }
+  g.globalCompositeOperation = burn.style?.blend === "multiply" ? "multiply" : "source-over";
   g.lineJoin = "round";
-  g.lineWidth = Math.max(2, 0.5 * burn.pxPerMm);
+  g.lineWidth = Math.max(2, 0.55 * burn.pxPerMm);
   const target = Math.min(completed, segs.length);
   if (target > burn.drawnSeg) {
     g.lineCap = "round";
@@ -169,6 +254,7 @@ export function updateBurnSurface(burn, { segs, completed, activeFraction, key, 
     burn.partialFrac = activeFraction;
     dirty = true;
   }
+  g.globalCompositeOperation = "source-over";
   if (dirty) burn.texture.needsUpdate = true;
 }
 
@@ -205,6 +291,35 @@ export function acquireTwinRenderer() {
   return sharedTwinRenderer;
 }
 
+// 共享 WebGL 画布所有权栈：旧 /twin 页与新 TwinSheet 弹层并存期互斥，后挂载者接管、关闭后自动归还给下层。
+const stageOwnerStack = [];
+
+export function claimTwinStageOwner(owner, { onDisplaced, onReclaim } = {}) {
+  const prevTop = stageOwnerStack[stageOwnerStack.length - 1];
+  if (prevTop && prevTop.owner !== owner) {
+    prevTop.onDisplaced?.();
+  }
+  const existingIdx = stageOwnerStack.findIndex((item) => item.owner === owner);
+  if (existingIdx !== -1) stageOwnerStack.splice(existingIdx, 1);
+  stageOwnerStack.push({ owner, onDisplaced, onReclaim });
+}
+
+export function releaseTwinStageOwner(owner) {
+  const idx = stageOwnerStack.findIndex((item) => item.owner === owner);
+  if (idx === -1) return;
+  const wasTop = idx === stageOwnerStack.length - 1;
+  stageOwnerStack.splice(idx, 1);
+  if (wasTop) {
+    const nextTop = stageOwnerStack[stageOwnerStack.length - 1];
+    nextTop?.onReclaim?.();
+  }
+}
+
+export function isActiveTwinStageOwner(owner) {
+  const top = stageOwnerStack[stageOwnerStack.length - 1];
+  return Boolean(top && top.owner === owner);
+}
+
 /**
  * WebGL 上下文丢失 / 恢复（GPU 重置、系统回收）：丢失时必须 preventDefault 才允许浏览器恢复；
  * 孪生按需渲染（无持续动画循环），恢复后若不主动请求一帧，画布会一直空白。
@@ -238,12 +353,9 @@ export function releaseCanvas(canvas) {
   canvas.height = 0;
 }
 
-export function materialColorHex(name = "") {
-  const s = String(name);
-  if (s.includes("亚克力") || s.toLowerCase().includes("acrylic")) return 0x2563eb;
-  if (s.includes("金属") || s.includes("钢") || s.includes("铝")) return 0x64748b;
-  if (s.includes("皮") || s.includes("纸")) return 0xa16207;
-  return 0xb47b44; // 椴木板温润木色
+export function materialColorHex(name = "", look = null) {
+  const kind = look?.kind || materialKind(name);
+  return (MATERIAL_LOOK_FALLBACK[kind] || MATERIAL_LOOK_FALLBACK.basswood).sideHex;
 }
 
 export function addMeshWithEdges(group, geometry, material, edgeColor = 0x94a3b8, edgeOpacity = 0.55) {
@@ -274,7 +386,7 @@ export function placeOffsetObjects(ctx, { offsetX, offsetY, toolpathOffsetX, too
   if (!ctx) return;
   ctx.slabMesh?.position.set(offsetX + matWidth / 2, matThick / 2, -(offsetY + matHeight / 2));
   ctx.originMarker?.position.set(toolpathOffsetX, 0, -toolpathOffsetY);
-  if (ctx.homeRing) ctx.homeRing.visible = toolpathOffsetX > 0.01 || toolpathOffsetY > 0.01;
+  if (ctx.homeRing) ctx.homeRing.visible = !ctx.minimal && (toolpathOffsetX > 0.01 || toolpathOffsetY > 0.01);
 }
 
 export function clampCoord(v, min, max) {

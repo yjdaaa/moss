@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import {
+  Box,
   Camera,
   Cpu,
   Flame,
@@ -17,6 +18,8 @@ import {
 } from "lucide-react";
 import { announceEstopPressed } from "../../estopBus.js";
 import { showConfirm } from "../../appDialog.js";
+import { TwinSheet } from "../../features/twin/TwinSheet.jsx";
+import { TWIN_GALLERY_PRESETS } from "../../features/twin/twinDemoSources.js";
 import {
   Button,
   CardBlock,
@@ -88,6 +91,12 @@ export function GalleryApp() {
   const [sheetDraft, setSheetDraft] = useState("张三的名牌");
   const [nestedPickOpen, setNestedPickOpen] = useState(false);
   const nestedPickRef = useRef(null);
+
+  // 立体看看弹层演示状态（点击打开后才按需下载三维代码）
+  const [twinOpen, setTwinOpen] = useState(false);
+  const [twinPresetKey, setTwinPresetKey] = useState("moss");
+  const [twinInitialView, setTwinInitialView] = useState("machine");
+  const activeTwinPreset = TWIN_GALLERY_PRESETS[twinPresetKey] || TWIN_GALLERY_PRESETS.moss;
 
   const [pickOpen, setPickOpen] = useState(false);
   const [bottomPickOpen, setBottomPickOpen] = useState(false);
@@ -179,6 +188,14 @@ export function GalleryApp() {
                 <Button variant="pri" data-testid="open-sheet-btn" onClick={() => setSheetOpen(true)}>
                   打开面板
                 </Button>
+                <Button
+                  variant="sec"
+                  icon={<Box aria-hidden="true" />}
+                  data-testid="open-twin-sheet-btn"
+                  onClick={() => setTwinOpen(true)}
+                >
+                  立体看看
+                </Button>
                 <Button variant="sec" data-testid="open-dialog-btn" onClick={openConfirmDemo}>
                   打开确认框
                 </Button>
@@ -224,6 +241,39 @@ export function GalleryApp() {
                   checked={sheetAbandonEstop}
                   onChange={setSheetAbandonEstop}
                   data-testid="toggle-abandon-estop"
+                />
+              }
+            />
+            <Row
+              title="立体看看演示数据"
+              subtitle="未打开弹层前不下载三维代码；按急停不关弹层但会停播"
+              trailing={
+                <Segmented
+                  size="sm"
+                  label="立体看看演示数据"
+                  value={twinPresetKey}
+                  onChange={setTwinPresetKey}
+                  data-testid="gallery-twin-preset"
+                  options={Object.entries(TWIN_GALLERY_PRESETS).map(([key, item]) => ({
+                    value: key,
+                    label: item.label,
+                  }))}
+                />
+              }
+            />
+            <Row
+              title="立体看看初始视角"
+              trailing={
+                <Segmented
+                  size="sm"
+                  label="立体看看初始视角"
+                  value={twinInitialView}
+                  onChange={setTwinInitialView}
+                  data-testid="gallery-twin-view"
+                  options={[
+                    { value: "machine", label: "看机器" },
+                    { value: "art", label: "看图案" },
+                  ]}
                 />
               }
             />
@@ -636,6 +686,16 @@ export function GalleryApp() {
         value={selectedMat}
         onSelect={setSelectedMat}
         data-testid="bottom-picker"
+      />
+
+      <TwinSheet
+        open={twinOpen}
+        onClose={(reason) => {
+          setTwinOpen(false);
+          setLastOutcome(`立体看看关闭：${reason}`);
+        }}
+        source={activeTwinPreset.source}
+        initialView={twinInitialView}
       />
 
       <ToastStack
