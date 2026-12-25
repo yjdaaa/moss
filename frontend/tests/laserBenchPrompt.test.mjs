@@ -105,7 +105,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
   const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
     const { AiBenchAssistantCard } = await server.ssrLoadModule("/src/components/voice-builtin/AiBenchAssistantCard.jsx");
     const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
-    const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
+    const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
 
     // 1) embedded 模式关闭态渲染：只含 3 样核心元素（状态行、空跑开关与限速、复制按钮），不含 L0/L1/L2 分级与多余按钮
     const offHtml = renderToStaticMarkup(
@@ -316,21 +316,22 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.doesNotMatch(recordsTab, /voice-ai-bench-moved/);
     assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/);
 
-    // 8) 顶栏在空跑开启时显示醒目标记，关闭时不显示
+    // 8) 新外壳顶栏在空跑开启时显示醒目标记，关闭时不显示
     const navOn = renderToStaticMarkup(
-      React.createElement(Navbar, {
-        currentPath: "/",
+      React.createElement(ShellTopBar, {
+        activeTab: "home",
         onNavigate: () => {},
         connectionStatus: { connected: true },
         dryRunStatus: { enabled: true, max_feed_mm_min: 1800, remaining_seconds: 3000 },
       }),
     );
     assert.match(navOn, /id="nav-dry-run-badge"/);
+    assert.match(navOn, /空跑中，激光不亮/);
     assert.match(navOn, /空跑模式（不出光 · 最快 900 mm\/min · 剩余 50 分钟）/);
 
     const navOff = renderToStaticMarkup(
-      React.createElement(Navbar, {
-        currentPath: "/",
+      React.createElement(ShellTopBar, {
+        activeTab: "home",
         onNavigate: () => {},
         connectionStatus: { connected: true },
         dryRunStatus: { enabled: false, max_feed_mm_min: 1800, remaining_seconds: 0 },
@@ -427,10 +428,10 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
     assert.match(benchHtml, /200% 倍率下不超过 2000 mm\/min/);
 
   // 5. 全站接线与点射/走边框空跑回执提示检查
-  const mainSrc = readFileSync(path.join(FRONTEND_ROOT, "src/main.jsx"), "utf8");
-  assert.match(mainSrc, /<MaterialLabPage[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
-  assert.match(mainSrc, /<ApprovalCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
-  assert.match(mainSrc, /<AiPreviewCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  const shellSrc = readFileSync(path.join(FRONTEND_ROOT, "src/app/AppShell.jsx"), "utf8");
+  assert.match(shellSrc, /<MaterialLabPage[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(shellSrc, /<ApprovalCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(shellSrc, /<AiPreviewCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
   const aiPreviewSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/AiPreviewCenter.jsx"), "utf8");
   assert.match(aiPreviewSrc, /id="ai-preview-dry-run-notice"/);
   const approvalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ApprovalCenter.jsx"), "utf8");

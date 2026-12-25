@@ -168,7 +168,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     const { LabMatrixGrid } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
     const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/materialLabState.js");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
-    const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
+    const { resolveRoute } = await server.ssrLoadModule("/src/app/routes.js");
 
     // 1) 未连接时机器体检子卡只显示提示，不重复画连接设备按钮（由 AI 调机顶部统一栏提供）
     const disconnectedHtml = renderToStaticMarkup(
@@ -374,15 +374,10 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.doesNotMatch(modalSrc, /postJson\([^)]*\/api\/device\/link-check/);
     assert.doesNotMatch(modalSrc, /conn-link-check-btn/);
 
-    // 5) 顶栏 /ai 标题为「AI 中心」
-    const navAiHtml = renderToStaticMarkup(
-      React.createElement(Navbar, {
-        currentPath: "/ai",
-        onNavigate: () => {},
-        connectionStatus: { connected: false },
-      }),
-    );
-    assert.match(navAiHtml, /<h1[^>]*>AI 中心<\/h1>/);
+    // 5) 旧地址 /ai 跳转到新「设置 › 高级」（承接 AI 中心与通信体检）
+    const aiRoute = resolveRoute("/ai", { voiceEnabled: false, cameraEnabled: false });
+    assert.equal(aiRoute.redirect, "/settings/advanced");
+    assert.equal(aiRoute.page, "settings-advanced");
   } finally {
     globalThis.localStorage = prevStorage;
   }

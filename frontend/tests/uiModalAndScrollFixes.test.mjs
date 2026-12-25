@@ -133,11 +133,16 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     "ObsidianSelectHost 须渲染 <optgroup> 分组小标题，避免本地音色语种与方言分组在浮层中丢失",
   );
 
-  const sideNavSrc = fs.readFileSync(path.join(SRC_DIR, "components/SideNav.jsx"), "utf8");
+  const shellChromeSrc = fs.readFileSync(path.join(SRC_DIR, "app/ShellChrome.jsx"), "utf8");
   assert.match(
-    sideNavSrc,
-    /aria-label=\{collapsed \? (?:collapsedLabel|item\.label) : undefined\}/,
-    "侧栏收起隐藏文字后须保留按钮无障碍名称",
+    shellChromeSrc,
+    /aria-label="主导航"/,
+    "新外壳顶栏与手机底栏导航须保留无障碍导航名称",
+  );
+  assert.match(
+    shellChromeSrc,
+    /aria-current=\{active \? "page" : undefined\}/,
+    "新外壳导航当前页签须标注 aria-current=page",
   );
 });
 

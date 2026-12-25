@@ -283,7 +283,7 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
   const bodyText = alertsMod.notifyBody("voice-camera", 1);
   assert.equal(bodyText, "已按语音指令用摄像头拍了一张");
   assert.ok(bodyText.length > 0 && bodyText.length <= 24);
-  assert.deepEqual(alertsMod.TARGETS.camera, { kind: "path", path: "/camera" });
+  assert.deepEqual(alertsMod.TARGETS.camera, { kind: "path", path: "/device/camera" });
   assert.deepEqual(alertsMod.notifyTarget("voice-camera"), alertsMod.TARGETS.camera);
 });
 
