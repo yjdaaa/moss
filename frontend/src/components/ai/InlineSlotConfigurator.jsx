@@ -240,7 +240,7 @@ function isOnTopmostSurface(rootEl) {
   const openMenus = Array.from(document.querySelectorAll(`[${OPEN_MENU_ATTR}]`));
   if (openMenus.some((node) => isElementVisible(node) && !node.contains(rootEl))) return false;
   const surfaces = Array.from(
-    document.querySelectorAll('.mat-modal-backdrop, .modal-backdrop, .send-overlay.show, [role="dialog"]'),
+    document.querySelectorAll('.mat-modal-backdrop, .modal-backdrop, .send-overlay.show, [data-modal-layer], [role="dialog"]'),
   ).filter((node) => isElementVisible(node));
   if (surfaces.length === 0) return true;
   let topSurface = null;

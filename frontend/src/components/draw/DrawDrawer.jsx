@@ -26,7 +26,7 @@ export function DrawDrawer({
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         if (event.defaultPrevented || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-        if (document.querySelector(".ob-select-popover, .mat-modal-backdrop, .modal-backdrop, .send-overlay.show")) return;
+        if (document.querySelector(".ob-select-popover, .mat-modal-backdrop, .modal-backdrop, .send-overlay.show, [data-modal-layer]")) return;
         event.stopPropagation();
         closeDrawer({ restoreFocus: true });
       }}

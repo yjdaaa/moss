@@ -61,6 +61,52 @@ export function isHostMounted() {
   return hostMounted;
 }
 
+function normalizeItems(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const normalized = [];
+  for (const entry of items) {
+    if (Array.isArray(entry) && entry.length >= 2) {
+      normalized.push({ label: String(entry[0] ?? ""), value: String(entry[1] ?? ""), mono: Boolean(entry[2]) });
+    } else if (entry && typeof entry === "object") {
+      normalized.push({
+        label: String(entry.label ?? ""),
+        value: String(entry.value ?? ""),
+        mono: Boolean(entry.mono),
+      });
+    }
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
+function normalizeWarning(warning) {
+  if (!warning) return null;
+  if (typeof warning === "string") {
+    const text = warning.trim();
+    return text ? { text, tone: "warn", title: "" } : null;
+  }
+  if (typeof warning === "object") {
+    const text = String(warning.text ?? "").trim();
+    if (!text) return null;
+    const tone = warning.tone === "error" || warning.tone === "info" ? warning.tone : "warn";
+    return { text, tone, title: String(warning.title ?? "").trim() };
+  }
+  return null;
+}
+
+function normalizeRequireCheck(requireCheck) {
+  if (!requireCheck) return null;
+  if (typeof requireCheck === "string") {
+    const label = requireCheck.trim();
+    return label ? { label, description: "" } : null;
+  }
+  if (typeof requireCheck === "object") {
+    const label = String(requireCheck.label ?? "").trim();
+    if (!label) return null;
+    return { label, description: String(requireCheck.description ?? "").trim() };
+  }
+  return null;
+}
+
 /**
  * 通用入口。options:
  *  - kind: "alert" | "confirm" | "choice"（choice 区分“确认 / 取消按钮 / 直接关闭”三种结果）
@@ -69,6 +115,9 @@ export function isHostMounted() {
  *  - danger: 确认按钮是否使用危险样式
  *  - confirmsEstop: 确认按钮就是急停，触屏按急停按钮的规则触发（见 estopTouch.js）
  *  - defaultFocus: "cancel" 时默认焦点在取消按钮（仅 confirm / choice / prompt 有取消按钮）
+ *  - items: 清单行 `[[标签, 值], ...]` 或 `[{ label, value, mono? }, ...]`
+ *  - warning: 警告条文字或 `{ text, tone?, title? }`
+ *  - requireCheck: 勾选后才能确认的说明文字或 `{ label, description? }`
  */
 export function showDialog(options = {}) {
   const kind =
@@ -81,6 +130,9 @@ export function showDialog(options = {}) {
   const message = options.title ? String(options.message ?? "").trim() : parsed.body;
   const defaultValue = options.defaultValue == null ? "" : String(options.defaultValue);
   const placeholder = options.placeholder == null ? "" : String(options.placeholder);
+  const items = normalizeItems(options.items);
+  const warning = normalizeWarning(options.warning);
+  const requireCheck = normalizeRequireCheck(options.requireCheck);
 
   if (!hostMounted) {
     return Promise.resolve(fallbackNative(kind, title, message, defaultValue));
@@ -93,6 +145,9 @@ export function showDialog(options = {}) {
       tone,
       title,
       message,
+      items,
+      warning,
+      requireCheck,
       defaultValue,
       placeholder,
       confirmText: options.confirmText || "确定",
@@ -149,8 +204,11 @@ export function clearEstopPending() {
  * - 焦点不在任何按钮上：`defaultFocus === "cancel"` 或 `danger` 为真（危险确认）时回车什么也不确认，
  *   只把焦点拉回取消键（`"focus-cancel"`）；普通确认框仍按“确认”；输入框弹窗在输入框里回车就是提交。
  */
-export function enterKeyOutcome(dialog, action) {
-  if (action === "confirm" || action === "cancel" || action === "dismiss") return action;
+export function enterKeyOutcome(dialog, action, { checked = true } = {}) {
+  if (action === "cancel" || action === "dismiss") return action;
+  const locked = Boolean(dialog?.requireCheck) && !checked;
+  if (action === "confirm") return locked ? "focus-check" : "confirm";
+  if (locked) return "focus-check";
   if (
     dialog?.kind !== "prompt" &&
     dialog?.kind !== "alert" &&
