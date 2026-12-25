@@ -119,6 +119,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     }
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
+    let origin = parse_pattern_origin(object)?;
     let has_image_data_url = object
         .get("image_data_url")
         .and_then(|value| value.as_str())
@@ -387,6 +388,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     let mut cut_json = None;
     let mut precomputed_twin_bundle: Option<Vec<u8>> = None;
     let mut deferred_gcode: Option<laser_core::gcode::DeferredRasterGcode> = None;
+    let mut raster_pattern_size: Option<(f64, f64)> = None;
     let (sync_gcode, estimate, burn_hull, reported_lines) = if let (Some(sketch), "vector") =
         (&sketch, mode)
     {
@@ -472,7 +474,8 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             false,
         )?;
         save_fast_rgba_png(&preview_rgba, &root.join(&path_preview_name))?;
-        let bundle = laser_core::gcode::write_steps_with_analysis(
+        let head_origin = pattern_head_origin(origin, width_mm, height_mm, 0.0);
+        let bundle = laser_core::gcode::write_steps_with_analysis_at_head(
             &planned.steps,
             &laser_core::gcode::WriterOptions {
                 width_mm,
@@ -480,6 +483,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
                 ..writer
             },
             params.passes,
+            head_origin,
             &motion.profile,
         )?;
         (
@@ -529,7 +533,8 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             height_mm,
         )?;
         save_fast_rgba_png(&outline_rgba, &root.join(&path_preview_name))?;
-        let bundle = laser_core::gcode::write_outline_with_analysis(
+        let head_origin = pattern_head_origin(origin, width_mm, height_mm, 0.0);
+        let bundle = laser_core::gcode::write_outline_with_analysis_at_head(
             &optimized.paths,
             &laser_core::gcode::WriterOptions {
                 width_mm,
@@ -541,6 +546,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
                 power_scale: None,
             },
             params.passes,
+            head_origin,
             &motion.profile,
         )?;
         (
@@ -602,6 +608,13 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             &root.join(&path_preview_name),
             &stage2.preview_png,
         )?;
+        raster_pattern_size = Some((spec.width_mm, spec.height_mm));
+        let head_origin = pattern_head_origin(
+            origin,
+            spec.width_mm,
+            spec.height_mm,
+            scan.options.overscan_mm,
+        );
         let write_params = super::image_upload::RasterWriteParams {
             extras: &extras,
             scan,
@@ -611,6 +624,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             passes: params.passes,
             work_area: (area_w, area_h),
             origin_offset_mm: (0.0, 0.0),
+            head_origin,
         };
         if defer_gcode {
             let (mut deferred, gray_power) = super::image_upload::prepare_stage2_raster_deferred(
@@ -668,16 +682,9 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             };
             (reported_lines, None, None, Some(pending))
         } else {
-            let gcode_str = feedback::repeat_generated(
-                &sync_gcode.expect("同步画板路径已产出 G-code"),
-                params.passes,
-            );
+            let gcode_str = sync_gcode.expect("同步画板路径已产出 G-code");
             crate::files::write_file_atomic(&gcode_path, gcode_str.as_bytes())?;
-            let gcode_lines = if params.passes <= 1 {
-                reported_lines
-            } else {
-                gcode_line_count(&gcode_str)
-            };
+            let gcode_lines = reported_lines;
             let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
             if let (Some(cache), Some(twin_bytes)) = (caches.twin_bundle, precomputed_twin_bundle) {
                 cache.insert(
@@ -788,24 +795,26 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         "engrave_route".into(),
         serde_json::json!(if mode == "vector" { "vector" } else { "image" }),
     );
-    res_map.insert("origin".into(), serde_json::json!("lower_left"));
+    res_map.insert("origin".into(), serde_json::json!(origin.as_str()));
     res_map.insert(
         "origin_note".into(),
-        serde_json::json!("开刻前把激光头移到图案左下角"),
+        serde_json::json!(match origin {
+            laser_core::engine::TextOrigin::Center => "开刻前把激光头移到图案中心",
+            laser_core::engine::TextOrigin::LowerLeft => "开刻前把激光头移到图案左下角",
+        }),
     );
-    let frame_max_x = if mode == "outline" || mode == "vector" {
-        width_mm
+    let (frame_w, frame_h) = match (origin, raster_pattern_size) {
+        (laser_core::engine::TextOrigin::Center, Some(size)) => size,
+        _ => (width_mm, height_mm),
+    };
+    let lower_left_extra_x = if mode == "outline" || mode == "vector" {
+        0.0
     } else {
-        width_mm + 2.0 * raster_overscan
+        2.0 * raster_overscan
     };
     res_map.insert(
         "frame_mm".into(),
-        serde_json::json!({
-            "min_x": 0.0,
-            "max_x": frame_max_x,
-            "min_y": 0.0,
-            "max_y": height_mm,
-        }),
+        pattern_frame_mm(origin, frame_w, frame_h, lower_left_extra_x),
     );
     res_map.insert("frame_hull_mm".into(), frame_hull_val);
     res_map.insert(
