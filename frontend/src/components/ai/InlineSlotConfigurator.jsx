@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OPEN_MENU_ATTR } from "../useMenuEscape.js";
 import { measureModel } from "../../modelTestHistory.js";
-import { voiceApi } from "../../voiceApi.js";
+import { isVoiceCenterAvailable, voiceApi } from "../../voiceApi.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -3112,15 +3112,10 @@ export function InlineSlotConfigurator({
       );
     }
     const preconnect = slotId === "voice_jev" && testTarget.provider.protocol === "typesafe"
-      && testTarget.provider.id === currentBinding.provider_id
+      && testTarget.provider.id === currentBinding.provider_id && isVoiceCenterAvailable()
       ? () => {
         if (testAbortRef.current) return;
-        const gen = testRequestGenRef.current;
-        void voiceApi.builtinModelsTest("jev_preconnect", {}).catch(() => {
-          if (gen === testRequestGenRef.current) {
-            setTestResult(prev => prev ?? { tone: "warn", text: "未能启动预连，仍可测试模型" });
-          }
-        });
+        void voiceApi.builtinModelsTest("jev_preconnect", {}).catch(() => {});
       } : undefined;
     const defaultTitle = !probe
       ? "仅发 1 次免费只读请求检查该服务商账号"

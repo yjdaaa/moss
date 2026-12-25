@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { batchTargets, chainSamples, measureModel, saveTests, summarizeTests, testHistory, testsCsv } from "../src/modelTestHistory.js";
+import { builtinSectionSourceView } from "../src/voiceState/modelSources.js";
 
 const sample = { mode: "single", slot: "voice_jev", provider: "TypeSafe", providerId: "p", model: "jev-latest", ok: true, ms: 15 };
 const binding = { provider_id: "p", model_id: sample.model, provider_name: sample.provider };
@@ -40,6 +41,29 @@ test("本机克隆与备用合成不计入云端绑定", () => {
     assert.equal(row.providerId, "local");
     assert.equal(row.model, fallback ? "备用合成" : "indextts");
   }
+});
+
+test("Colab 接管合成时正常样本归入 Colab，备用合成归入本机", () => {
+  const status = {
+    local: {
+      settings: { tts: false },
+      colab: {
+        enabled: true,
+        active: true,
+        url: "https://demo-t4.trycloudflare.com/v1",
+        llm_model: "qwen3-vl-8b",
+        tts_model: "qwen3-tts",
+        tts_voice: "moss",
+        key_configured: true,
+      },
+    },
+    registry_bindings: { voice_tts: binding },
+  };
+  assert.equal(builtinSectionSourceView("tts", status).source, "colab");
+  const [normal] = chainSamples(status, { steps: { tts: { ok: true, elapsed_ms: 9, fallback: false } } });
+  assert.deepEqual([normal.providerId, normal.provider, normal.model], ["Colab", "Colab", "qwen3-tts"]);
+  const [fallback] = chainSamples(status, { steps: { tts: { ok: true, elapsed_ms: 9, fallback: true } } });
+  assert.deepEqual([fallback.providerId, fallback.provider, fallback.model], ["local", "本机", "备用合成"]);
 });
 
 test("CSV 转义引号、逗号、换行与公式前缀", () => {

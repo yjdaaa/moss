@@ -119,7 +119,7 @@ try {
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("#draw-tab-send-btn").evaluate((el) => el.click());
+  await page.locator(".excalidraw.excalidraw--mobile #draw-tab-send-btn").evaluate((el) => el.click());
   await page.locator("#draw-drawer.is-open").waitFor();
   await settle();
   const footer = drawer.locator(".draw-send-footer button");

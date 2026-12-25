@@ -1207,10 +1207,11 @@ impl VoiceJevFilter {
     }
 
     fn hold_key(&self, text: &str, history: &[ChatMessage], tools: &[ToolSpec]) -> u64 {
+        let utterance_truncated = text.chars().count() > MAX_UTTERANCE_CHARS;
         compute_cache_key(
             text,
             self.options,
-            self.options.fast_route && text_allows_single_intent(text),
+            !utterance_truncated && self.options.fast_route && text_allows_single_intent(text),
             &available_groups(tools),
             &build_external_mcp_plan(tools).summaries,
             history,
@@ -1243,7 +1244,7 @@ impl VoiceJevFilter {
             && pending.key == self.hold_key(text, history, tools)
         {
             // 只等同一请求的剩余时间。即使失败，也不为这一句立即重发。
-            return match tokio::time::timeout(self.hold_timeout, &mut pending.task).await {
+            return match tokio::time::timeout(self.turn_timeout, &mut pending.task).await {
                 Ok(Ok(outcome)) if outcome.applied => self
                     .get_cached(pending.key)
                     .unwrap_or_else(JevTurnDecision::passthrough),
@@ -1431,7 +1432,8 @@ impl VoiceJevFilter {
         {
             return JevTurnDecision::passthrough();
         }
-        let timeout = if include_unfinished {
+        let hold_check = include_unfinished && dispatch.is_none();
+        let timeout = if hold_check {
             self.hold_timeout
         } else {
             self.turn_timeout
@@ -1439,11 +1441,11 @@ impl VoiceJevFilter {
         let started = Instant::now();
         let response = match self.client.decide(&payload, timeout).await {
             Ok(resp) => {
-                self.record_outcome(None, include_unfinished);
+                self.record_outcome(None, hold_check);
                 resp
             }
             Err(err) => {
-                self.record_outcome(Some(&err), include_unfinished);
+                self.record_outcome(Some(&err), hold_check);
                 return JevTurnDecision::passthrough();
             }
         };
@@ -2431,6 +2433,194 @@ mod tests {
             assert!(abort.is_finished());
         }
         assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn manual_prewarm_uses_turn_timeout_while_auto_hold_keeps_hold_timeout() {
+        struct TimedDecisionClient {
+            calls: AtomicUsize,
+            seen_timeouts: Mutex<Vec<Duration>>,
+            started: tokio::sync::Notify,
+            delays: Mutex<VecDeque<Duration>>,
+            response: Value,
+        }
+
+        impl DecisionClient for TimedDecisionClient {
+            fn decide<'a>(
+                &'a self,
+                _payload: &'a Value,
+                timeout: Duration,
+            ) -> BoxFuture<'a, Result<Value, DecisionError>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.seen_timeouts.lock().unwrap().push(timeout);
+                let delay = self
+                    .delays
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Duration::from_millis(120));
+                let response = self.response.clone();
+                self.started.notify_one();
+                Box::pin(async move {
+                    match tokio::time::timeout(timeout, tokio::time::sleep(delay)).await {
+                        Ok(()) => Ok(response),
+                        Err(_) => Err(DecisionError::Timeout),
+                    }
+                })
+            }
+        }
+
+        let response = json!({
+            "answers": {
+                "unfinished": {"type": "noul", "noul": 0.15},
+                "quick_read": {
+                    "type": "choice",
+                    "choice": "connection",
+                    "confidence": 0.94,
+                    "probabilities": {"connection": 0.95, "none": 0.05}
+                },
+                "tool_laser_query": {"type": "noul", "noul": 0.91},
+                "tool_laser_generate": {"type": "noul", "noul": 0.02},
+                "tool_laser_control": {"type": "noul", "noul": 0.02},
+                "tool_info_plugin": {"type": "noul", "noul": 0.01},
+                "tool_home_agent": {"type": "noul", "noul": 0.01},
+                "tool_music_device": {"type": "noul", "noul": 0.01}
+            }
+        });
+        let client = Arc::new(TimedDecisionClient {
+            calls: AtomicUsize::new(0),
+            seen_timeouts: Mutex::new(Vec::new()),
+            started: tokio::sync::Notify::new(),
+            delays: Mutex::new(VecDeque::from([
+                Duration::from_millis(120),
+                Duration::from_millis(120),
+            ])),
+            response: response.clone(),
+        });
+        let opts = JevFilterOptions {
+            enabled: true,
+            ..Default::default()
+        };
+        let filter = Arc::new(
+            VoiceJevFilter::new(client.clone(), opts)
+                .with_timeouts(Duration::from_millis(300), Duration::from_millis(50)),
+        );
+        let tools = sample_tools();
+
+        // 1. 按键说话预热：~120ms 响应介于 hold_timeout(50ms) 与 turn_timeout(300ms) 之间，松手后复用同一次请求成功返回
+        let manual_text = "看看激光头那边在线没";
+        let dispatch = JevDispatch::new(&filter);
+        let task = {
+            let filter = filter.clone();
+            let dispatch = dispatch.clone();
+            let tools = tools.clone();
+            tokio::spawn(async move {
+                filter
+                    .check_streaming_hold(manual_text, &[], &tools, Some(&dispatch))
+                    .await
+            })
+        };
+        client.started.notified().await;
+        let pending = dispatch.release(task);
+        assert!(pending.is_some());
+        let manual_turn = filter
+            .evaluate_after_release(manual_text, &[], &tools, &[], pending)
+            .await;
+        assert!(manual_turn.applied && manual_turn.cached);
+        assert_eq!(manual_turn.fast_read, Some(ReadIntent::Connection));
+        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+
+        // 2. 自动模式静音续听：仍受 hold_timeout(50ms) 约束超时跳过，且紧随其后的同句 evaluate_turn 命中 hold_busy_until 跳过
+        let auto_text = "帮我把雕刻功率调到";
+        let auto_hold = filter.check_unfinished_hold(auto_text, &[], &tools).await;
+        assert!(!auto_hold.applied && !auto_hold.unfinished);
+        assert_eq!(client.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *client.seen_timeouts.lock().unwrap(),
+            vec![Duration::from_millis(300), Duration::from_millis(50)]
+        );
+        let auto_turn = filter.evaluate_turn(auto_text, &[], &tools, &[]).await;
+        assert!(!auto_turn.applied);
+        assert_eq!(client.calls.load(Ordering::SeqCst), 2);
+
+        // 3. 按键预热若超过 turn_timeout 超时，不污染下一句的 hold_busy_until
+        let manual_timeout_client = Arc::new(TimedDecisionClient {
+            calls: AtomicUsize::new(0),
+            seen_timeouts: Mutex::new(Vec::new()),
+            started: tokio::sync::Notify::new(),
+            delays: Mutex::new(VecDeque::from([
+                Duration::from_millis(140),
+                Duration::from_millis(10),
+            ])),
+            response,
+        });
+        let manual_timeout_filter = Arc::new(
+            VoiceJevFilter::new(manual_timeout_client.clone(), opts)
+                .with_timeouts(Duration::from_millis(80), Duration::from_millis(30)),
+        );
+        let slow_dispatch = JevDispatch::new(&manual_timeout_filter);
+        let slow_hold = manual_timeout_filter
+            .check_streaming_hold("第一句慢预热", &[], &tools, Some(&slow_dispatch))
+            .await;
+        assert!(!slow_hold.applied);
+        let slow_task = tokio::spawn(async move { slow_hold });
+        let slow_turn = manual_timeout_filter
+            .evaluate_after_release(
+                "第一句慢预热",
+                &[],
+                &tools,
+                &[],
+                slow_dispatch.release(slow_task),
+            )
+            .await;
+        assert!(!slow_turn.applied);
+        let next_turn = manual_timeout_filter
+            .evaluate_turn("看看激光头那边在线没", &[], &tools, &[])
+            .await;
+        assert!(next_turn.applied && !next_turn.cached);
+        assert_eq!(manual_timeout_client.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn manual_prewarm_matches_hold_key_for_utterance_over_max_chars_without_duplicate_call() {
+        let fake = FakeDecisionClient::new([Ok(json!({
+            "answers": {
+                "unfinished": {"type": "noul", "noul": 0.12}
+            }
+        }))]);
+        let filter = Arc::new(VoiceJevFilter::new(
+            fake.clone(),
+            JevFilterOptions {
+                enabled: true,
+                ..Default::default()
+            },
+        ));
+        let tools = sample_tools();
+        let long_text = "今天我们来详细核对一下三毫米椴木板雕刻与切割参数细节".repeat(22);
+        assert!(long_text.chars().count() > MAX_UTTERANCE_CHARS);
+        assert!(crate::fast::is_single_clause(&long_text));
+
+        let dispatch = JevDispatch::new(&filter);
+        let hold = filter
+            .check_streaming_hold(&long_text, &[], &tools, Some(&dispatch))
+            .await;
+        assert!(hold.applied && !hold.unfinished);
+        let task = tokio::spawn(async move { hold });
+        let pending = dispatch.release(task);
+        assert_eq!(
+            pending.as_ref().map(|p| p.key),
+            Some(filter.hold_key(&long_text, &[], &tools))
+        );
+        let turn = filter
+            .evaluate_after_release(&long_text, &[], &tools, &[], pending)
+            .await;
+        assert!(turn.applied && turn.cached);
+        assert_eq!(turn.fast_read, None);
+        assert_eq!(
+            turn.filter_tools(&tools, &long_text, &[]).len(),
+            tools.len()
+        );
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -103,14 +103,14 @@ export function chainSamples(status, result, override = {}) {
       provider = "本机";
     }
     if (view.source === "managed_index" && !override.tts) model = managedCloneActive(status)?.engine;
+    if (view.source === "colab" && !override[key]) {
+      providerId = provider = "Colab";
+      model = view.cloudModel;
+    }
     if (key === "tts" && step.fallback) {
       providerId = "local";
       provider = "本机";
       model = "备用合成";
-    }
-    if (view.source === "colab" && !override[key]) {
-      providerId = provider = "Colab";
-      model = view.cloudModel;
     }
     if (!model || !providerId) continue;
     samples.push({ mode: "chain", slot, providerId, provider, model, ok: step.ok, ms: step.elapsed_ms });
