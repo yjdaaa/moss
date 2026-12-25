@@ -1988,5 +1988,129 @@ test("r138 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
     }
   }
 
+  // E) 停止后查不到真实状态（接口报错 / 后端标记 unknown 待人工确认）时，不得写成已停止，也不得继续后面的运动场景
+  for (const [label, stopTargets] of [
+    ["stop-targets-500", { status: 500, body: { success: false, result: "内部错误" } }],
+    ["state-unknown", { status: 200, body: { success: true, result: { jobs: [{ job_id: "framing-owned-1", state: "unknown" }] } } }],
+  ]) {
+    const mock = createMockBackend({ scenarioMode: "framing_resume_409" });
+    await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
+    let stopSent = false;
+    const fetchImpl = async (url, init) => {
+      if (stopSent && String(url).endsWith("/api/jobs/stop-targets")) {
+        return new Response(JSON.stringify(stopTargets.body), { status: stopTargets.status });
+      }
+      if (init?.body && JSON.parse(init.body).action === "stop_framing") stopSent = true;
+      return fetch(url, init);
+    };
+    try {
+      const outDir = join(tempRoot, `out-${label}`);
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${mock.server.address().port}`,
+        runtimeDir,
+        outDir,
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_framing"],
+        fetchImpl,
+        cleanupTimeoutMs: 300,
+        log: () => {},
+      });
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false, `${label}：${JSON.stringify(res.summary.cleanup)}`);
+      assert.ok(readFileSync(join(outDir, "report.md"), "utf8").includes("机器可能仍在运动，请人工确认"), label);
+    } finally {
+      mock.forceClosePending();
+      mock.server.closeAllConnections?.();
+      await new Promise((r) => mock.server.close(r));
+    }
+  }
+
+  // F) 前一个场景异常清理过之后，后面场景启动的作业再出问题仍要清理；前一个没停稳则不再启动后面的场景
+  for (const firstCancelFails of [false, true]) {
+    const mock = createMockBackend({ scenarioMode: "override_409" });
+    await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
+    let sends = 0;
+    let cancels = 0;
+    let statusTripped = false;
+    let overrideCalls = 0;
+    const fetchImpl = async (url, init) => {
+      const action = init?.body ? JSON.parse(init.body).action : null;
+      if (action === "confirm_send") sends += 1;
+      if (action === "cancel") {
+        cancels += 1;
+        if (firstCancelFails) return new Response(JSON.stringify({ success: false, result: "未能取消" }), { status: 500 });
+      }
+      if (action === "status" && String(url).endsWith("/api/workflow") && sends === 1 && !statusTripped) {
+        statusTripped = true;
+        throw new Error("simulated network reset");
+      }
+      if (action === "feed_override_plus_10") {
+        // 第一次是空闲时的拒绝检查，第二次才是任务运行中
+        if (++overrideCalls === 1) return new Response(JSON.stringify({ success: false, detail: "no_active_job" }), { status: 400 });
+        throw new Error("simulated network reset");
+      }
+      return fetch(url, init);
+    };
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${mock.server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, `out-second-cleanup-${firstCancelFails}`),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_text_small", "dryrun_live_override"],
+        fetchImpl,
+        cleanupTimeoutMs: 300,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      if (firstCancelFails) {
+        assert.equal(sends, 1, "前一个作业没停稳时不得再启动后面的运动场景");
+        assert.equal(res.summary.cleanup?.allConfirmedStopped, false);
+      } else {
+        assert.equal(sends, 2);
+        assert.equal(cancels, 2, "第二个场景的作业也必须被清理");
+        assert.equal(res.summary.cleanup?.allConfirmedStopped, true, JSON.stringify(res.summary.cleanup));
+      }
+    } finally {
+      mock.forceClosePending();
+      mock.server.closeAllConnections?.();
+      await new Promise((r) => mock.server.close(r));
+    }
+  }
+
+  // G) confirm_send 已到达后端但回包丢失时，作业可能已启动，也必须清理
+  {
+    const mock = createMockBackend({ scenarioMode: "override_409" });
+    await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
+    let cancelled = false;
+    const fetchImpl = async (url, init) => {
+      const action = init?.body ? JSON.parse(init.body).action : null;
+      if (action === "cancel") cancelled = true;
+      const res = await fetch(url, init);
+      if (action === "confirm_send") throw new Error("simulated lost response");
+      return res;
+    };
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${mock.server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-lost-send-response"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_text_small"],
+        fetchImpl,
+        cleanupTimeoutMs: 300,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.equal(cancelled, true, "发送回包丢失时也必须对该作业发 cancel");
+    } finally {
+      mock.forceClosePending();
+      mock.server.closeAllConnections?.();
+      await new Promise((r) => mock.server.close(r));
+    }
+  }
+
   rmSync(tempRoot, { recursive: true, force: true });
 });

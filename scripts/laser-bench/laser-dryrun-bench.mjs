@@ -575,7 +575,11 @@ export async function runDryRunBench(opts = {}) {
     baseUrl: rawClient.baseUrl,
     async request(method, route, body = undefined, reqOpts = {}) {
       const scenario = reqOpts?.scenario || "precheck";
+      // 发送前先登记：回包丢失时作业可能已经启动，仍要能清理；后端明确拒绝才撤销登记
+      const startsJob = route === "/api/workflow" && ["confirm_send", "resume"].includes(body?.action);
+      if (startsJob) ownedJobs.set(body.workflow_id, { id: body.workflow_id, kind: "workflow", scenario });
       const res = await rawClient.request(method, route, body, reqOpts);
+      if (startsJob && !(res.ok && res.data?.success)) ownedJobs.delete(body.workflow_id);
       if (extractErrorCode(res.data) === "dry_run_required") {
         if (!dryRunClosedMidway) {
           dryRunClosedMidway = {
@@ -637,14 +641,22 @@ export async function runDryRunBench(opts = {}) {
                 const st = await rawClient.request("GET", "/api/jobs/stop-targets", undefined, {
                   scenario: "abort_cleanup",
                 });
-                const matched = (st.data?.result?.jobs || []).find((j) => j.job_id === job.id);
-                if (!matched || matched.state !== "running") {
-                  stillRunning = false;
-                  confirmedStopped = true;
-                  detail = matched
-                    ? `已发送 stop_framing，作业已退出运行（state=${matched.state}）`
-                    : "已发送 stop_framing 并确认结束";
-                  break;
+                const jobs = st.ok ? st.data?.result?.jobs : null;
+                // 查询失败时状态未知，继续等到超时，不能当成任务已消失
+                if (Array.isArray(jobs)) {
+                  const matched = jobs.find((j) => j.job_id === job.id);
+                  if (!matched) {
+                    stillRunning = false;
+                    confirmedStopped = true;
+                    detail = "已发送 stop_framing 并确认结束";
+                    break;
+                  }
+                  if (matched.state !== "running") {
+                    // 非 running 即后端标记的“待人工确认停机”
+                    stillRunning = false;
+                    detail = `已发送 stop_framing，但停机结果待人工确认（state=${matched.state}）`;
+                    break;
+                  }
                 }
                 if (Date.now() >= deadline) break;
                 await sleep(50);
@@ -706,11 +718,13 @@ export async function runDryRunBench(opts = {}) {
           results.push({ id: job.id, kind: "workflow", scenario: job.scenario, confirmedStopped, detail });
         }
       }
-      const unconfirmedCount = results.filter((r) => !r.confirmedStopped).length;
+      const cleanedIds = new Set(results.map((r) => r.id));
+      const allResults = [...(cleanupSummary?.jobs || []).filter((r) => !cleanedIds.has(r.id)), ...results];
+      const unconfirmedCount = allResults.filter((r) => !r.confirmedStopped).length;
       cleanupSummary = {
         triggered: true,
         reason,
-        jobs: results,
+        jobs: allResults,
         allConfirmedStopped: unconfirmedCount === 0,
         unconfirmedCount,
       };
@@ -718,9 +732,13 @@ export async function runDryRunBench(opts = {}) {
         log("[L2] 警告：机器可能仍在运动，请人工确认");
       }
       return cleanupSummary;
-    })();
+    })().finally(() => {
+      cleanupPromise = null;
+    });
     return cleanupPromise;
   };
+  const hasUncleanedJobs = () =>
+    [...ownedJobs.keys()].some((id) => !(cleanupSummary?.jobs || []).some((j) => j.id === id));
 
   const recordStatus = (scenario, raw) => {
     const extracted = extractStatusFromText(raw);
@@ -919,7 +937,8 @@ export async function runDryRunBench(opts = {}) {
   const want = (id) => !selected || selected.has(id);
 
   const runOne = async (id, name, fn) => {
-    if (!want(id) || dryRunClosedMidway || interruptedSignal) return;
+    // 前面启动的作业没确认停稳时，不再启动任何运动场景
+    if (!want(id) || dryRunClosedMidway || interruptedSignal || cleanupSummary?.allConfirmedStopped === false) return;
     const t0 = Date.now();
     const failures = [];
     const fail = (fid, severity, title, message, evidence = null) => {
@@ -1103,7 +1122,6 @@ export async function runDryRunBench(opts = {}) {
         fail("text_send_failed", "error", "小文字任务发送启动失败", send.data?.result || `HTTP ${send.status}`, send.data);
         return {};
       }
-      ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_text_small" });
       const fin = await pollWorkflow("dryrun_text_small", wfId, ["completed", "failed", "cancelled"], 45_000);
       if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
         ownedJobs.delete(wfId);
@@ -1145,7 +1163,6 @@ export async function runDryRunBench(opts = {}) {
         fail("cancel_send_failed", "error", "续雕测试首轮发送失败", send.data?.result || `HTTP ${send.status}`);
         return {};
       }
-      ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_cancel_and_resume" });
       await pollWorkflow(
         "dryrun_cancel_and_resume",
         wfId,
@@ -1176,7 +1193,6 @@ export async function runDryRunBench(opts = {}) {
         if (!resumed.ok || !resumed.data?.success) {
           fail("resume_failed", "error", "断点续雕启动失败", resumed.data?.result || `HTTP ${resumed.status}`, resumed.data);
         } else {
-          ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_cancel_and_resume" });
           const fin = await pollWorkflow("dryrun_cancel_and_resume", wfId, ["completed", "failed", "cancelled"], 45_000);
           if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
             ownedJobs.delete(wfId);
@@ -1272,7 +1288,6 @@ export async function runDryRunBench(opts = {}) {
         fail("override_send_failed", "error", "倍率测试任务发送失败", send.data?.result || `HTTP ${send.status}`);
         return {};
       }
-      ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_live_override" });
       // 立即下发进给 +10% 与复位 100%，以及功率 -10% 与复位 100%
       let hitCount = 0;
       for (const action of ["feed_override_plus_10", "feed_override_reset", "power_override_minus_10", "power_override_reset"]) {
@@ -1291,7 +1306,7 @@ export async function runDryRunBench(opts = {}) {
     });
 
     // 若仍有未收尾的本脚本作业，兜底清理
-    if (ownedJobs.size > 0) {
+    if (hasUncleanedJobs()) {
       await cleanupOwnedJobs(dryRunClosedMidway ? "dry_run_required" : "unfinished_owned_jobs");
     }
 
@@ -1318,7 +1333,7 @@ export async function runDryRunBench(opts = {}) {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
     }
-    if (ownedJobs.size > 0 && !signalCleanupTriggered) {
+    if (hasUncleanedJobs() && !signalCleanupTriggered) {
       await cleanupOwnedJobs("finally_cleanup").catch(() => null);
     }
   }
