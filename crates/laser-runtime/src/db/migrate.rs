@@ -727,6 +727,33 @@ impl RuntimeDb {
                  INSERT INTO schema_version(version,applied_at) VALUES(28,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 29 {
+            // 2026-12-25：workflows 增量新增 is_draft 列（0/1）并建立仅覆盖草稿行的部分索引，
+            // 使草稿过期检查、超额统计与清理只扫极少量草稿行，不扫全表正式记录。
+            let existing = {
+                let mut statement =
+                    tx.prepare("SELECT name FROM pragma_table_info('workflows')")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            if !existing.iter().any(|name| name == "is_draft") {
+                tx.execute_batch(
+                    "ALTER TABLE workflows ADD COLUMN is_draft INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            tx.execute_batch(
+                "UPDATE workflows
+                 SET is_draft = CASE
+                     WHEN json_valid(payload) AND json_type(payload,'$.draft') = 'true' THEN 1
+                     ELSE 0
+                 END;
+                 CREATE INDEX IF NOT EXISTS workflows_draft_updated
+                     ON workflows(updated_at DESC, workflow_id ASC)
+                     WHERE is_draft = 1;
+                 INSERT INTO schema_version(version,applied_at) VALUES(29,unixepoch());",
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

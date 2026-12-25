@@ -457,17 +457,29 @@ pub(crate) fn collect_cleanable_draft_artifact_files(payload: &serde_json::Value
     out
 }
 
-/// 在不持有状态转移锁的情况下，清理已删除草稿登记在 `generated_root` 内且不再被任何存活记录引用的产物文件。
-pub(crate) fn cleanup_unreferenced_draft_files(
+/// 在不持有状态转移锁的情况下，批量清理已删除草稿登记在 `generated_root` 内且不再被任何存活记录引用的产物文件。
+///
+/// 并发窗口说明（审稿第 6/7 条）：只读引用扫描 `find_referenced_artifact_names` 与 `remove_file` 之间存在极短窗口，
+/// 但这是安全的：① 新预览均使用单调递增/纳秒级独立文件名且内容寻址缓存永不参与删除，不会被新预览撞名复用；
+/// ② 即便极端情况下并发读取/派生/过程记录附件遇到文件被删，所有发送、走边框与对位门禁都会重读物理文件并校验 SHA-256，
+/// 缺文件直接拒绝且绝不出光，过程记录附件本身为尽力记录且失败可容忍。
+pub(crate) fn cleanup_unreferenced_draft_files_batch(
     store: &dyn laser_runtime::RuntimeStore,
     generated_root: Option<&std::path::Path>,
     upload_root: Option<&std::path::Path>,
-    payload: &serde_json::Value,
+    payloads: &[&serde_json::Value],
 ) -> usize {
     let Some(gen_root) = generated_root else {
         return 0;
     };
-    let candidates = collect_cleanable_draft_artifact_files(payload);
+    let mut candidates = Vec::new();
+    for payload in payloads {
+        for name in collect_cleanable_draft_artifact_files(payload) {
+            if !candidates.contains(&name) {
+                candidates.push(name);
+            }
+        }
+    }
     if candidates.is_empty() {
         return 0;
     }
@@ -512,6 +524,15 @@ pub(crate) fn cleanup_unreferenced_draft_files(
     removed
 }
 
+pub(crate) fn cleanup_unreferenced_draft_files(
+    store: &dyn laser_runtime::RuntimeStore,
+    generated_root: Option<&std::path::Path>,
+    upload_root: Option<&std::path::Path>,
+    payload: &serde_json::Value,
+) -> usize {
+    cleanup_unreferenced_draft_files_batch(store, generated_root, upload_root, &[payload])
+}
+
 pub(crate) struct DraftPruneContext<'a> {
     pub(crate) jobs: &'a ActiveJobs,
     pub(crate) reservations: &'a LaunchReservations,
@@ -541,7 +562,14 @@ pub(crate) fn prune_expired_drafts_with_store(
     if let Ok(guard) = ctx.reservations.lock() {
         exclude_ids.extend(guard.active.keys().cloned());
     }
-    let Ok(candidates) = store.list_prunable_draft_ids(cutoff_unix, max_keep, &exclude_ids) else {
+    let effective_max_keep = if keep_id.is_some() {
+        max_keep.saturating_sub(1)
+    } else {
+        max_keep
+    };
+    let Ok(candidates) =
+        store.list_prunable_draft_ids(cutoff_unix, effective_max_keep, &exclude_ids)
+    else {
         return 0;
     };
     if candidates.is_empty() {
@@ -574,9 +602,13 @@ pub(crate) fn prune_expired_drafts_with_store(
         }
     }
     let count = deleted.len();
-    for rec in deleted {
-        cleanup_unreferenced_draft_files(store, ctx.generated_root, ctx.upload_root, &rec.payload);
-    }
+    let payload_refs: Vec<&serde_json::Value> = deleted.iter().map(|rec| &rec.payload).collect();
+    cleanup_unreferenced_draft_files_batch(
+        store,
+        ctx.generated_root,
+        ctx.upload_root,
+        &payload_refs,
+    );
     count
 }
 
@@ -745,65 +777,45 @@ pub(crate) fn commit_preview_record(
         );
     }
     if ctx.draft_opts.is_draft {
-        prune_expired_drafts_with_store(
-            store,
-            &DraftPruneContext {
-                jobs: ctx.jobs,
-                reservations: ctx.reservations,
-                materializer: ctx.materializer,
-                twin_bundle_cache: ctx.twin_bundle_cache,
-                generated_root: ctx.generated_root,
-                upload_root: ctx.upload_root,
-            },
-            unix_seconds(),
-            laser_runtime::store::DRAFT_TTL_SECS,
-            laser_runtime::store::MAX_RETAINED_DRAFTS,
-            Some(&stored.id),
-        );
+        let now_unix = unix_seconds();
+        let periodic_due = store
+            .claim_draft_prune_window(now_unix, laser_runtime::store::DRAFT_PRUNE_INTERVAL_SECS);
+        let over_quota = ctx.draft_opts.replace_draft_id.is_none()
+            && store.count_prunable_drafts().unwrap_or(0)
+                > laser_runtime::store::MAX_RETAINED_DRAFTS;
+        if periodic_due || over_quota {
+            prune_expired_drafts_with_store(
+                store,
+                &DraftPruneContext {
+                    jobs: ctx.jobs,
+                    reservations: ctx.reservations,
+                    materializer: ctx.materializer,
+                    twin_bundle_cache: ctx.twin_bundle_cache,
+                    generated_root: ctx.generated_root,
+                    upload_root: ctx.upload_root,
+                },
+                now_unix,
+                laser_runtime::store::DRAFT_TTL_SECS,
+                laser_runtime::store::MAX_RETAINED_DRAFTS,
+                Some(&stored.id),
+            );
+        }
     }
     Ok(response)
 }
 
-/// 解析 `recent` / 无 `workflow_id` `status` 的分页与筛选条件。
+/// 解析 `recent` 的分页与筛选条件：
+/// - 使用 `status_filter` / `origin_filter` / `source_filter` 避免与 `laser_workflow_tool` 既有的 `origin`（对刀起点）/ `status` / `source_type` 撞名；
+/// - `limit` 非法值（越界、非整数、字符串等）一律回退默认 50，不报 400。
 pub(crate) fn parse_recent_workflow_query(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<laser_runtime::store::WorkflowQuery, (u16, serde_json::Value)> {
-    let limit = match object.get("limit") {
-        None | Some(serde_json::Value::Null) => DEFAULT_RECENT_WORKFLOWS_LIMIT,
-        Some(serde_json::Value::Number(num)) => {
-            let valid = num
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|&v| (1..=laser_runtime::store::RECENT_WORKFLOWS_MAX_LIMIT).contains(&v));
-            match valid {
-                Some(v) => v,
-                None => {
-                    return Err((
-                        400,
-                        failure(
-                            format!(
-                                "limit 必须是 1 到 {} 之间的整数",
-                                laser_runtime::store::RECENT_WORKFLOWS_MAX_LIMIT
-                            ),
-                            Some(serde_json::json!({"error_code": "invalid_limit"})),
-                        ),
-                    ));
-                }
-            }
-        }
-        Some(_) => {
-            return Err((
-                400,
-                failure(
-                    format!(
-                        "limit 必须是 1 到 {} 之间的整数",
-                        laser_runtime::store::RECENT_WORKFLOWS_MAX_LIMIT
-                    ),
-                    Some(serde_json::json!({"error_code": "invalid_limit"})),
-                ),
-            ));
-        }
-    };
+    let limit = object
+        .get("limit")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| (1..=laser_runtime::store::RECENT_WORKFLOWS_MAX_LIMIT).contains(&v))
+        .unwrap_or(DEFAULT_RECENT_WORKFLOWS_LIMIT);
     let include_drafts = match object.get("include_drafts") {
         None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Bool(flag)) => *flag,
@@ -873,7 +885,7 @@ pub(crate) fn parse_recent_workflow_query(
         }
     };
 
-    let raw_statuses = parse_str_or_array("status")?;
+    let raw_statuses = parse_str_or_array("status_filter")?;
     let mut statuses = Vec::new();
     for s in raw_statuses {
         if !matches!(
@@ -883,7 +895,7 @@ pub(crate) fn parse_recent_workflow_query(
             return Err((
                 400,
                 failure(
-                    format!("不支持的 status 筛选值: {s}"),
+                    format!("不支持的 status_filter 筛选值: {s}"),
                     Some(serde_json::json!({"error_code": "invalid_recent_filter"})),
                 ),
             ));
@@ -893,7 +905,7 @@ pub(crate) fn parse_recent_workflow_query(
         }
     }
 
-    let raw_origins = parse_str_or_array("origin")?;
+    let raw_origins = parse_str_or_array("origin_filter")?;
     let mut origins = Vec::new();
     for o in raw_origins {
         match o.as_str() {
@@ -914,7 +926,7 @@ pub(crate) fn parse_recent_workflow_query(
                 return Err((
                     400,
                     failure(
-                        format!("不支持的 origin 筛选值: {o}"),
+                        format!("不支持的 origin_filter 筛选值: {o}"),
                         Some(serde_json::json!({"error_code": "invalid_recent_filter"})),
                     ),
                 ));
@@ -922,14 +934,14 @@ pub(crate) fn parse_recent_workflow_query(
         }
     }
 
-    let raw_source_types = parse_str_or_array("source_type")?;
+    let raw_source_types = parse_str_or_array("source_filter")?;
     let mut source_types = Vec::new();
     for st in raw_source_types {
         if !matches!(st.as_str(), "text" | "image" | "gcode" | "draw") {
             return Err((
                 400,
                 failure(
-                    format!("不支持的 source_type 筛选值: {st}"),
+                    format!("不支持的 source_filter 筛选值: {st}"),
                     Some(serde_json::json!({"error_code": "invalid_recent_filter"})),
                 ),
             ));
@@ -946,6 +958,71 @@ pub(crate) fn parse_recent_workflow_query(
         origins,
         source_types,
     })
+}
+
+/// RAII 草稿转正回滚守卫：
+/// 必须声明在 `_launch_guard` 之后、发送线程真正启动或返回 202 待审批前；
+/// 任何失败提前返回时，Rust 按逆序先执行本守卫的 `Drop`（持分片锁把本次转正且仍为 `preview_ready` 的记录恢复成草稿并去掉 `promoted_at`），
+/// 再释放 `_launch_guard`，保证恢复完成前并发的 `replace_draft_id` 与第二次 `confirm_send` 均被 `device_busy` 挡在外面。
+struct DraftPromotionRollbackGuard<'a> {
+    store: &'a dyn laser_runtime::RuntimeStore,
+    workflow_id: &'a str,
+    promoted_at: Option<u64>,
+}
+
+impl<'a> DraftPromotionRollbackGuard<'a> {
+    fn disarmed(store: &'a dyn laser_runtime::RuntimeStore, workflow_id: &'a str) -> Self {
+        Self {
+            store,
+            workflow_id,
+            promoted_at: None,
+        }
+    }
+
+    fn arm(&mut self, promoted_at: u64) {
+        self.promoted_at = Some(promoted_at);
+    }
+
+    fn disarm(&mut self) {
+        self.promoted_at = None;
+    }
+}
+
+impl Drop for DraftPromotionRollbackGuard<'_> {
+    fn drop(&mut self) {
+        let Some(expected_promoted_at) = self.promoted_at.take() else {
+            return;
+        };
+        let _transition = record_transition_guard_for(self.workflow_id);
+        let Ok(Some(mut latest)) = self
+            .store
+            .get(laser_runtime::RecordKind::Workflow, self.workflow_id)
+        else {
+            return;
+        };
+        let status = latest
+            .status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| latest.payload.get("status").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let matches_this_promotion = status == "preview_ready"
+            && !laser_runtime::store::is_workflow_draft(&latest.payload)
+            && latest
+                .payload
+                .get("promoted_at")
+                .and_then(serde_json::Value::as_u64)
+                == Some(expected_promoted_at);
+        if !matches_this_promotion {
+            return;
+        }
+        if let Some(map) = latest.payload.as_object_mut() {
+            map.insert("draft".into(), serde_json::json!(true));
+            map.remove("promoted_at");
+            map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
+        }
+        let _ = self.store.put(&latest);
+    }
 }
 
 pub(crate) fn workflow_send_blocked_reason(status: Option<&str>) -> Option<&'static str> {
@@ -1417,8 +1494,11 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
                 .unwrap_or(0.0)
         };
         let eligible = guard.get(draft_id).is_some_and(|payload| {
-            payload.get("status").and_then(serde_json::Value::as_str) == Some("preview_ready")
-                && laser_runtime::store::is_workflow_draft(payload)
+            let status = payload
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            laser_runtime::store::is_prunable_unsent_draft(status, payload)
                 && max_updated_at.is_none_or(|cutoff| ts(payload) < cutoff)
         });
         if !eligible {
@@ -1427,10 +1507,14 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
         let old_payload = guard
             .remove(draft_id)
             .expect("eligible draft checked above");
+        let old_status = old_payload
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Ok(Some(laser_runtime::StoredRecord {
             kind: laser_runtime::RecordKind::Workflow,
             id: draft_id.to_owned(),
-            status: Some("preview_ready".into()),
+            status: old_status,
             payload: old_payload,
         }))
     }
@@ -1454,10 +1538,12 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
         let mut drafts: Vec<(f64, String)> = guard
             .iter()
             .filter(|(id, payload)| {
+                let status = payload
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
                 !exclude_ids.iter().any(|ex| ex == *id)
-                    && payload.get("status").and_then(serde_json::Value::as_str)
-                        == Some("preview_ready")
-                    && laser_runtime::store::is_workflow_draft(payload)
+                    && laser_runtime::store::is_prunable_unsent_draft(status, payload)
             })
             .map(|(id, payload)| (ts(payload), id.clone()))
             .collect();
@@ -1488,10 +1574,34 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
                 .unwrap_or(0.0)
         };
         Ok(guard.values().any(|payload| {
-            payload.get("status").and_then(serde_json::Value::as_str) == Some("preview_ready")
-                && laser_runtime::store::is_workflow_draft(payload)
+            let status = payload
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            laser_runtime::store::is_prunable_unsent_draft(status, payload)
                 && ts(payload) < cutoff_unix
         }))
+    }
+
+    fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+        let guard = self
+            .workflows
+            .lock()
+            .map_err(|_| laser_runtime::SchemaError::Busy)?;
+        Ok(guard
+            .values()
+            .filter(|payload| {
+                let status = payload
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                laser_runtime::store::is_prunable_unsent_draft(status, payload)
+            })
+            .count())
+    }
+
+    fn claim_draft_prune_window(&self, _now_unix: u64, _interval_secs: u64) -> bool {
+        true
     }
 
     fn find_referenced_artifact_names(
@@ -2023,14 +2133,25 @@ pub(crate) fn handle_workflow_store_request(
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned);
     if action == "recent" || (action == "status" && requested_id.is_none()) {
-        let mut query = match parse_recent_workflow_query(object) {
-            Ok(q) => q,
-            Err((status, body)) => return http_json(status, body),
+        // 不带编号的 `status` 完全不解析筛选与 limit 字段，固定按默认返回并忽略未知参数，避免与语音工具旧参数撞名
+        let mut query = if action == "recent" {
+            match parse_recent_workflow_query(object) {
+                Ok(q) => q,
+                Err((status, body)) => return http_json(status, body),
+            }
+        } else {
+            laser_runtime::store::WorkflowQuery {
+                limit: DEFAULT_RECENT_WORKFLOWS_LIMIT,
+                include_drafts: false,
+                ..Default::default()
+            }
         };
-        // 启动后首次或长时空闲后若库里存在过期草稿（只读快速检查命中），顺手清理，无过期草稿时零写锁
+        // 按 10 分钟周期限频检查过期草稿（首次启动后立即可检查一次，命中草稿部分索引，无过期草稿时零写锁）
         let now_unix = unix_seconds();
         let cutoff = now_unix.saturating_sub(laser_runtime::store::DRAFT_TTL_SECS) as f64;
-        if store.has_expired_drafts(cutoff).unwrap_or(false) {
+        if store.claim_draft_prune_window(now_unix, laser_runtime::store::DRAFT_PRUNE_INTERVAL_SECS)
+            && store.has_expired_drafts(cutoff).unwrap_or(false)
+        {
             let _ = prune_expired_drafts_with_store(
                 store,
                 &DraftPruneContext {
@@ -2746,109 +2867,119 @@ pub(crate) fn handle_workflow_store_request(
                             ),
                         );
                     }
-                    let transition = record_transition_guard_for(&workflow_id);
-                    let _launch_guard = match reserve_workflow_launch(
-                        jobs,
-                        reservations,
-                        &workflow_id,
-                        Some(cancel_epoch_before),
-                    ) {
-                        Ok(guard) => guard,
-                        Err(ReserveLaunchError::Busy) => {
-                            return http_json(
-                                409,
-                                failure(
-                                    "该 workflow 正在启动或发送中，禁止重复操作",
-                                    Some(serde_json::json!({"error_code": "device_busy"})),
-                                ),
-                            );
-                        }
-                        Err(ReserveLaunchError::Cancelled) => {
-                            return http_json(
-                                409,
-                                failure(
-                                    "任务已被取消，未开始发送",
-                                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
-                                ),
-                            );
-                        }
-                    };
-                    match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
-                        Ok(Some(mut fresh)) => {
-                            let fresh_has_gcode =
-                                has_frozen_snapshot(fresh.payload.get("confirmation_snapshot"))
-                                    || has_frozen_snapshot(fresh.payload.get("artifacts"));
-                            if !fresh_has_gcode {
+                    // `_launch_guard` 必须先于 `promotion_guard` 声明：任一发送前门禁失败返回时，
+                    // 先在 `_launch_guard` 仍持有的受保护窗口内由 `promotion_guard` 回滚草稿，再释放 `_launch_guard`。
+                    let _launch_guard;
+                    let mut promotion_guard =
+                        DraftPromotionRollbackGuard::disarmed(store, &workflow_id);
+                    {
+                        let _transition = record_transition_guard_for(&workflow_id);
+                        _launch_guard = match reserve_workflow_launch(
+                            jobs,
+                            reservations,
+                            &workflow_id,
+                            Some(cancel_epoch_before),
+                        ) {
+                            Ok(guard) => guard,
+                            Err(ReserveLaunchError::Busy) => {
                                 return http_json(
-                                    400,
+                                    409,
                                     failure(
-                                        "当前 workflow 没有有效的冻结 G-code 快照（缺少文件或 64 位 SHA-256 指纹），请重新预览生成",
+                                        "该 workflow 正在启动或发送中，禁止重复操作",
+                                        Some(serde_json::json!({"error_code": "device_busy"})),
+                                    ),
+                                );
+                            }
+                            Err(ReserveLaunchError::Cancelled) => {
+                                return http_json(
+                                    409,
+                                    failure(
+                                        "任务已被取消，未开始发送",
                                         Some(
-                                            serde_json::json!({"error_code": "confirmation_snapshot_missing"}),
+                                            serde_json::json!({"error_code": "workflow_cancelled"}),
                                         ),
                                     ),
                                 );
                             }
-                            if let Err(error) = validate_material_safety_in_payload(&fresh.payload)
-                            {
-                                return http_json(
-                                    400,
-                                    failure(
-                                        error,
-                                        Some(
-                                            serde_json::json!({"error_code": "material_safety_blocked"}),
-                                        ),
-                                    ),
-                                );
-                            }
-                            let fresh_status = fresh
-                                .status
-                                .as_deref()
-                                .or_else(|| fresh.payload.get("status").and_then(|v| v.as_str()));
-                            if let Some(reason) = workflow_send_blocked_reason(fresh_status) {
-                                return http_json(
-                                    400,
-                                    failure(
-                                        reason,
-                                        Some(
-                                            serde_json::json!({"error_code": "workflow_not_sendable"}),
-                                        ),
-                                    ),
-                                );
-                            }
-                            // 用户确认开刻时在分片锁与启动预约下把草稿原子转正，随后继续走全部既有门禁与物理 SHA-256 重算
-                            if laser_runtime::store::is_workflow_draft(&fresh.payload) {
-                                let promoted_now = unix_seconds();
-                                if let Some(map) = fresh.payload.as_object_mut() {
-                                    map.insert("draft".into(), serde_json::json!(false));
-                                    map.insert(
-                                        "promoted_at".into(),
-                                        serde_json::json!(promoted_now),
-                                    );
-                                    map.insert(
-                                        "updated_at".into(),
-                                        serde_json::json!(promoted_now),
-                                    );
-                                }
-                                ensure_workflow_display_name(&mut fresh.payload);
-                                if store.put(&fresh).is_err() {
+                        };
+                        match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
+                            Ok(Some(mut fresh)) => {
+                                let fresh_has_gcode =
+                                    has_frozen_snapshot(fresh.payload.get("confirmation_snapshot"))
+                                        || has_frozen_snapshot(fresh.payload.get("artifacts"));
+                                if !fresh_has_gcode {
                                     return http_json(
-                                        500,
+                                        400,
                                         failure(
-                                            "草稿转正保存失败，未启动发送",
+                                            "当前 workflow 没有有效的冻结 G-code 快照（缺少文件或 64 位 SHA-256 指纹），请重新预览生成",
                                             Some(
-                                                serde_json::json!({"error_code": "workflow_persist_failed"}),
+                                                serde_json::json!({"error_code": "confirmation_snapshot_missing"}),
                                             ),
                                         ),
                                     );
                                 }
+                                if let Err(error) =
+                                    validate_material_safety_in_payload(&fresh.payload)
+                                {
+                                    return http_json(
+                                        400,
+                                        failure(
+                                            error,
+                                            Some(
+                                                serde_json::json!({"error_code": "material_safety_blocked"}),
+                                            ),
+                                        ),
+                                    );
+                                }
+                                let fresh_status = fresh.status.as_deref().or_else(|| {
+                                    fresh.payload.get("status").and_then(|v| v.as_str())
+                                });
+                                if let Some(reason) = workflow_send_blocked_reason(fresh_status) {
+                                    return http_json(
+                                        400,
+                                        failure(
+                                            reason,
+                                            Some(
+                                                serde_json::json!({"error_code": "workflow_not_sendable"}),
+                                            ),
+                                        ),
+                                    );
+                                }
+                                // 用户确认开刻时在分片锁与启动预约下把草稿原子转正，随后继续走全部既有门禁与物理 SHA-256 重算；
+                                // 若后续未真正启动发送且非 202 等待审批，由 `promotion_guard` 自动恢复草稿。
+                                if laser_runtime::store::is_workflow_draft(&fresh.payload) {
+                                    let promoted_now = unix_seconds();
+                                    if let Some(map) = fresh.payload.as_object_mut() {
+                                        map.insert("draft".into(), serde_json::json!(false));
+                                        map.insert(
+                                            "promoted_at".into(),
+                                            serde_json::json!(promoted_now),
+                                        );
+                                        map.insert(
+                                            "updated_at".into(),
+                                            serde_json::json!(promoted_now),
+                                        );
+                                    }
+                                    ensure_workflow_display_name(&mut fresh.payload);
+                                    if store.put(&fresh).is_err() {
+                                        return http_json(
+                                            500,
+                                            failure(
+                                                "草稿转正保存失败，未启动发送",
+                                                Some(
+                                                    serde_json::json!({"error_code": "workflow_persist_failed"}),
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                    promotion_guard.arm(promoted_now);
+                                }
+                                stored = fresh;
                             }
-                            stored = fresh;
+                            Ok(None) => return http_json(404, failure("未找到 workflow", None)),
+                            Err(_) => return http_json(500, failure("读取 workflow 失败", None)),
                         }
-                        Ok(None) => return http_json(404, failure("未找到 workflow", None)),
-                        Err(_) => return http_json(500, failure("读取 workflow 失败", None)),
                     }
-                    drop(transition);
                     let (preflight, gcode_sha, gcode_file) =
                         match build_send_preflight(&stored.payload, send_roots) {
                             Ok(value) => value,
@@ -2894,8 +3025,18 @@ pub(crate) fn handle_workflow_store_request(
                     );
                     let send_result =
                         match launch(&workflow_id, gcode_path, &gcode_sha, &send_object) {
-                            Ok(value) => value,
-                            Err((status, body)) => return http_json(status, body),
+                            Ok(value) => {
+                                // 发送线程已启动：解除回滚守卫，永久保持转正
+                                promotion_guard.disarm();
+                                value
+                            }
+                            Err((status, body)) => {
+                                // 严格模式 202 等待桌面审批：保持转正以保护待批文件，其余失败由守卫恢复草稿
+                                if status == 202 {
+                                    promotion_guard.disarm();
+                                }
+                                return http_json(status, body);
+                            }
                         };
                     let mut response_payload = snapshot_before_launch.clone();
                     if let Some(map) = response_payload.as_object_mut() {

@@ -1840,9 +1840,9 @@ mod tests {
             assert_eq!(db.schema_version().unwrap(), 27);
         }
 
-        // 重开触发 v27 -> v28 升级
+        // 重开触发 v27 -> v28+ 升级
         let upgraded = RuntimeDb::open(&db_path).unwrap();
-        assert_eq!(upgraded.schema_version().unwrap(), 28);
+        assert!(upgraded.schema_version().unwrap() >= 28);
         assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
 
         let raw_draw_text: String = upgraded
@@ -1925,7 +1925,8 @@ mod tests {
 
         // v28 升级不得因坏行而阻断启动（禁用 json_extract），精确匹配行升级，不规范旧行与坏行保持原样
         let upgraded = RuntimeDb::open(&db_path).unwrap();
-        assert_eq!(upgraded.schema_version().unwrap(), 28);
+        assert!(upgraded.schema_version().unwrap() >= 28);
+        assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
 
         let draw_image_raw: String = upgraded
             .connection
@@ -2005,7 +2006,8 @@ mod tests {
         }
 
         let upgraded = RuntimeDb::open(&db_path).unwrap();
-        assert_eq!(upgraded.schema_version().unwrap(), 28);
+        assert!(upgraded.schema_version().unwrap() >= 28);
+        assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(count_receipts_table(&upgraded), 0);
         upgraded.migrate().unwrap();
         assert_eq!(count_receipts_table(&upgraded), 0);

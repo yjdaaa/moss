@@ -762,6 +762,12 @@ impl laser_runtime::RuntimeStore for HookedStore {
     fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, laser_runtime::SchemaError> {
         self.inner.has_expired_drafts(cutoff_unix)
     }
+    fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+        self.inner.count_prunable_drafts()
+    }
+    fn claim_draft_prune_window(&self, now_unix: u64, interval_secs: u64) -> bool {
+        self.inner.claim_draft_prune_window(now_unix, interval_secs)
+    }
     fn find_referenced_artifact_names(
         &self,
         candidates: &[String],
@@ -1866,11 +1872,11 @@ fn recent_filters_by_limit_status_origin_source_type_and_preserves_legacy_record
     assert_eq!(lim["result"]["limit"], 2);
     assert_eq!(lim["result"]["has_more"], true);
 
-    // 3. 按状态筛选（单值 & 数组）
+    // 3. 按状态筛选（单值 & 数组，使用 status_filter；老字段 status 忽略）
     let (_, only_done) = post_status(
         &service,
         "/api/workflow",
-        &serde_json::json!({"action": "recent", "status": "completed"}),
+        &serde_json::json!({"action": "recent", "status_filter": "completed", "status": "running"}),
     );
     assert_eq!(
         only_done["result"]["workflows"]
@@ -1884,7 +1890,7 @@ fn recent_filters_by_limit_status_origin_source_type_and_preserves_legacy_record
     let (_, incomplete) = post_status(
         &service,
         "/api/workflow",
-        &serde_json::json!({"action": "recent", "status": ["cancelled", "failed"]}),
+        &serde_json::json!({"action": "recent", "status_filter": ["cancelled", "failed"]}),
     );
     assert_eq!(
         incomplete["result"]["workflows"]
@@ -1896,11 +1902,11 @@ fn recent_filters_by_limit_status_origin_source_type_and_preserves_legacy_record
         vec!["wf-draw-failed", "wf-mcp-cancelled"]
     );
 
-    // 4. 按发起来源筛选（xiaozhi / ai 聚合 voice+mcp_bridge+gateway）与内容类型 source_type 筛选
+    // 4. 按发起来源筛选（origin_filter 支持 xiaozhi/ai）与内容类型筛选（source_filter）；老字段 origin/source_type 忽略
     let (_, xiaozhi) = post_status(
         &service,
         "/api/workflow",
-        &serde_json::json!({"action": "recent", "origin": "xiaozhi"}),
+        &serde_json::json!({"action": "recent", "origin_filter": "xiaozhi", "origin": "center"}),
     );
     assert_eq!(
         xiaozhi["result"]["workflows"]
@@ -1914,7 +1920,12 @@ fn recent_filters_by_limit_status_origin_source_type_and_preserves_legacy_record
     let (_, draw_only) = post_status(
         &service,
         "/api/workflow",
-        &serde_json::json!({"action": "recent", "source_type": "draw", "origin": "desktop"}),
+        &serde_json::json!({
+            "action": "recent",
+            "source_filter": "draw",
+            "origin_filter": "desktop",
+            "source_type": "text"
+        }),
     );
     assert_eq!(
         draw_only["result"]["workflows"]
@@ -1937,7 +1948,7 @@ fn recent_filters_by_limit_status_origin_source_type_and_preserves_legacy_record
         6
     );
 
-    // 6. 非法 limit 与非法筛选值均返回 400
+    // 6. 非法 limit 回退默认 50 且仍返回 200；非法新筛选字段返回 400 invalid_recent_filter
     for bad_limit in [
         serde_json::json!(0),
         serde_json::json!(-5),
@@ -1950,14 +1961,14 @@ fn recent_filters_by_limit_status_origin_source_type_and_preserves_legacy_record
             "/api/workflow",
             &serde_json::json!({"action": "recent", "limit": bad_limit}),
         );
-        assert_eq!(st_bad, 400, "{bad_limit}: {resp_bad}");
-        assert_eq!(resp_bad["detail"]["error_code"], "invalid_limit");
+        assert_eq!(st_bad, 200, "{bad_limit}: {resp_bad}");
+        assert_eq!(resp_bad["result"]["limit"], 50);
     }
     for bad_filter in [
-        serde_json::json!({"action": "recent", "status": "unknown"}),
-        serde_json::json!({"action": "recent", "status": []}),
-        serde_json::json!({"action": "recent", "origin": "hacker"}),
-        serde_json::json!({"action": "recent", "source_type": "svg"}),
+        serde_json::json!({"action": "recent", "status_filter": "unknown"}),
+        serde_json::json!({"action": "recent", "status_filter": []}),
+        serde_json::json!({"action": "recent", "origin_filter": "hacker"}),
+        serde_json::json!({"action": "recent", "source_filter": "svg"}),
         serde_json::json!({"action": "recent", "include_drafts": "true"}),
     ] {
         let (st_bad, resp_bad) = post_status(&service, "/api/workflow", &bad_filter);
@@ -2205,4 +2216,805 @@ fn draft_defer_gcode_replace_and_symlink_protection_are_safe() {
             "符号链接本身也绝不能被清理逻辑删除"
         );
     }
+}
+
+#[test]
+fn legacy_status_and_recent_ignore_colliding_tool_params_and_invalid_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _db, _uploads, _gen_dir) = sqlite_test_service(&temp);
+
+    let (_, created) = post_status(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "兼容参数测试",
+            "material": "椴木",
+            "thickness_mm": 3.0
+        }),
+    );
+    assert_eq!(created["success"], true, "{created}");
+
+    // 语音/MCP 转发的老调用可能顺手带上 origin:"center"、limit:"10"、status:"running"、source_type:"text"
+    for action in ["status", "recent"] {
+        let (st, resp) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": action,
+                "origin": "center",
+                "limit": "10",
+                "status": "running",
+                "source_type": "text"
+            }),
+        );
+        assert_eq!(st, 200, "action={action} 必须兼容老参数不返回 400: {resp}");
+        assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(
+            resp["result"]["workflows"].as_array().unwrap().len(),
+            1,
+            "action={action} 老参数不应误滤掉记录: {resp}"
+        );
+    }
+
+    // status（无 workflow_id）完全忽略新筛选字段；recent 使用新字段名 origin_filter / status_filter / source_filter
+    let (st_status_extra, status_resp) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "status",
+            "origin_filter": "bogus",
+            "status_filter": "bogus",
+            "source_filter": "bogus",
+            "limit": -99
+        }),
+    );
+    assert_eq!(
+        st_status_extra, 200,
+        "无编号 status 不应解析筛选字段: {status_resp}"
+    );
+
+    let (st_recent_bad_limit, recent_bad_limit) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "recent",
+            "limit": 999
+        }),
+    );
+    assert_eq!(
+        st_recent_bad_limit, 200,
+        "recent 非法 limit 应回退默认 50: {recent_bad_limit}"
+    );
+    assert_eq!(recent_bad_limit["result"]["limit"], 50);
+}
+
+#[test]
+fn failed_confirm_send_rolls_back_draft_promotion_for_unreachable_sha_and_machine_mismatch() {
+    // 1. 设备连不上失败后，草稿恢复为 draft=true、去掉 promoted_at、recent 不含它，且可继续 replace_draft_id
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut service, _db, _uploads, _gen_dir) = sqlite_test_service(&temp);
+        let failing_factory: TransportFactory =
+            Arc::new(|_spec| Err("simulated connection refused".into()));
+        service = service.with_transport_factory(failing_factory);
+
+        let (_, d1) = post_status(
+            &service,
+            "/api/text-task/generate",
+            &serde_json::json!({
+                "text": "连不上回滚",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "draft": true
+            }),
+        );
+        let d1_id = d1["result"]["workflow_id"].as_str().unwrap().to_owned();
+
+        let (st, resp) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": d1_id,
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1"
+            }),
+        );
+        assert_ne!(st, 200, "设备连不上必须失败: {resp}");
+        let (_, after) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "status", "workflow_id": d1_id}),
+        );
+        assert_eq!(
+            after["result"]["draft"], true,
+            "连不上失败后必须恢复为草稿: {after}"
+        );
+        assert!(
+            after["result"].get("promoted_at").is_none(),
+            "恢复后应去掉 promoted_at: {after}"
+        );
+
+        let (_, rec) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "recent"}),
+        );
+        assert!(
+            rec["result"]["workflows"].as_array().unwrap().is_empty(),
+            "recent 不能出现回滚后的草稿: {rec}"
+        );
+
+        let (rep_st, rep_resp) = post_status(
+            &service,
+            "/api/text-task/generate",
+            &serde_json::json!({
+                "text": "回滚后继续替换",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "draft": true,
+                "replace_draft_id": d1_id
+            }),
+        );
+        assert_eq!(
+            rep_st, 200,
+            "回滚后的草稿应允许继续 replace_draft_id: {rep_resp}"
+        );
+    }
+
+    // 2. 物理 SHA 被改失败后，草稿恢复为 draft=true、recent 不含它，且可继续 replace_draft_id
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let (service, _db, _uploads, gen_dir) = sqlite_test_service(&temp);
+        let (_, d1) = post_status(
+            &service,
+            "/api/text-task/generate",
+            &serde_json::json!({
+                "text": "SHA回滚",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "draft": true
+            }),
+        );
+        let d1_id = d1["result"]["workflow_id"].as_str().unwrap().to_owned();
+        let d1_gcode = d1["result"]["artifacts"]["gcode_file"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        std::fs::write(gen_dir.join(&d1_gcode), "G21\nG0 X1 Y1\nM5\n").unwrap();
+
+        let (st, resp) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": d1_id,
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1"
+            }),
+        );
+        assert_eq!(st, 400, "{resp}");
+        assert_eq!(resp["detail"]["error_code"], "send_gate_rejected");
+
+        let (_, after) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "status", "workflow_id": d1_id}),
+        );
+        assert_eq!(
+            after["result"]["draft"], true,
+            "SHA 不符失败后必须恢复为草稿: {after}"
+        );
+        assert!(after["result"].get("promoted_at").is_none());
+
+        let (_, rec) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "recent"}),
+        );
+        assert!(rec["result"]["workflows"].as_array().unwrap().is_empty());
+
+        let (rep_st, rep_resp) = post_status(
+            &service,
+            "/api/text-task/generate",
+            &serde_json::json!({
+                "text": "重生成",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "draft": true,
+                "replace_draft_id": d1_id
+            }),
+        );
+        assert_eq!(rep_st, 200, "{rep_resp}");
+    }
+
+    // 3. 机器绑定不符（409 preview_machine_mismatch）失败后，草稿恢复为 draft=true、recent 不含它，且可继续 replace_draft_id
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut service, _db, _uploads, _gen_dir) = sqlite_test_service(&temp);
+        service = service.with_runtime_path(temp.path().to_path_buf());
+        // 在 settings.json 登记两台不同机器，让预览绑定到 machine-A，开刻却指向 machine-B
+        let settings_json = serde_json::json!({
+            "laser_machines": {
+                "next_id": 3,
+                "machines": {
+                    "m-a": {
+                        "display_name": "机器A",
+                        "identity": {"firmware": "FluidNC", "version": "3.7", "machine_name": "LaserA"},
+                        "addresses": [{"target": "10.0.0.11:23", "kind": "network", "last_seen_at": 1000}],
+                        "materials": {
+                            "椴木|3|outline": {"laser_max_power": 420, "feed_rate": 1600, "passes": 1, "source": "manual", "updated_at": 1000}
+                        },
+                        "created_at": 1000,
+                        "updated_at": 1000
+                    },
+                    "m-b": {
+                        "display_name": "机器B",
+                        "identity": {"firmware": "FluidNC", "version": "3.7", "machine_name": "LaserB"},
+                        "addresses": [{"target": "10.0.0.12:23", "kind": "network", "last_seen_at": 1000}],
+                        "materials": {},
+                        "created_at": 1000,
+                        "updated_at": 1000
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            temp.path().join("settings.json"),
+            serde_json::to_string_pretty(&settings_json).unwrap(),
+        )
+        .unwrap();
+        service.invalidate_runtime_settings_cache();
+        service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+            host: "10.0.0.11".into(),
+            port: 23,
+        });
+
+        let (st_p, d1) = post_status(
+            &service,
+            "/api/text-task/generate",
+            &serde_json::json!({
+                "text": "换机回滚",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "connection_mode": "network",
+                "network_host": "10.0.0.11",
+                "network_telnet_port": 23,
+                "draft": true
+            }),
+        );
+        assert_eq!(st_p, 200, "{d1}");
+        assert!(
+            d1["result"]["artifacts"]["machine_binding"].is_object(),
+            "预览应命中机器A绑定: {d1}"
+        );
+        let d1_id = d1["result"]["workflow_id"].as_str().unwrap().to_owned();
+
+        let (st_send, send_resp) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": d1_id,
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "10.0.0.12",
+                "network_telnet_port": 23
+            }),
+        );
+        assert_eq!(st_send, 409, "{send_resp}");
+        assert_eq!(
+            send_resp["detail"]["error_code"],
+            "preview_machine_mismatch"
+        );
+
+        let (_, after) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "status", "workflow_id": d1_id}),
+        );
+        assert_eq!(
+            after["result"]["draft"], true,
+            "换机失败后必须恢复为草稿: {after}"
+        );
+        assert!(after["result"].get("promoted_at").is_none());
+
+        let (_, rec) = post_status(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "recent"}),
+        );
+        assert!(rec["result"]["workflows"].as_array().unwrap().is_empty());
+
+        let (rep_st, rep_resp) = post_status(
+            &service,
+            "/api/text-task/generate",
+            &serde_json::json!({
+                "text": "换机重做",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "draft": true,
+                "replace_draft_id": d1_id
+            }),
+        );
+        assert_eq!(rep_st, 200, "{rep_resp}");
+    }
+}
+
+#[test]
+fn cancelled_unsent_draft_is_pruned_and_its_unreferenced_files_are_cleaned() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _db, _uploads, gen_dir) = sqlite_test_service(&temp);
+
+    let now = unix_seconds();
+    let expired_ts = now.saturating_sub(48 * 3600);
+    std::fs::write(gen_dir.join("text-cancelled-draft.gcode"), "G21\nM5\n").unwrap();
+    std::fs::write(gen_dir.join("text-cancelled-draft.png"), b"png").unwrap();
+    std::fs::write(gen_dir.join("text-sent-cancelled.gcode"), "G21\nM5\n").unwrap();
+
+    service.with_effective_store(|store| {
+        // 1. 没发送过就被取消的过期草稿（draft=true, status=cancelled, 无 send_result）→ 应被清理
+        store
+            .put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-cancelled-unsent-draft".into(),
+                status: Some("cancelled".into()),
+                payload: serde_json::json!({
+                    "workflow_id": "wf-cancelled-unsent-draft",
+                    "status": "cancelled",
+                    "draft": true,
+                    "source_type": "text",
+                    "artifacts": {
+                        "gcode_file": "text-cancelled-draft.gcode",
+                        "image_file": "text-cancelled-draft.png"
+                    },
+                    "created_at": expired_ts,
+                    "updated_at": expired_ts
+                }),
+            })
+            .unwrap();
+        // 2. 带 send_result 的取消记录（哪怕异常标了 draft=true 也不得被当成未发送草稿清理）
+        store
+            .put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-cancelled-with-send-result".into(),
+                status: Some("cancelled".into()),
+                payload: serde_json::json!({
+                    "workflow_id": "wf-cancelled-with-send-result",
+                    "status": "cancelled",
+                    "draft": true,
+                    "source_type": "text",
+                    "send_result": {"can_resume": true, "lines_completed": 10},
+                    "artifacts": {"gcode_file": "text-sent-cancelled.gcode"},
+                    "created_at": expired_ts,
+                    "updated_at": expired_ts
+                }),
+            })
+            .unwrap();
+    });
+
+    let pruned = service.prune_expired_drafts_at(now, laser_runtime::store::DRAFT_TTL_SECS, 30);
+    assert_eq!(pruned, 1, "应只清理 1 条未发送的已取消草稿");
+    assert!(
+        service
+            .load_record_payload(
+                laser_runtime::RecordKind::Workflow,
+                "wf-cancelled-unsent-draft"
+            )
+            .is_none(),
+        "未发送的已取消草稿必须被回收"
+    );
+    assert!(!gen_dir.join("text-cancelled-draft.gcode").exists());
+    assert!(!gen_dir.join("text-cancelled-draft.png").exists());
+    assert!(
+        service
+            .load_record_payload(
+                laser_runtime::RecordKind::Workflow,
+                "wf-cancelled-with-send-result"
+            )
+            .is_some(),
+        "含 send_result 的取消记录绝不能被清理"
+    );
+    assert!(gen_dir.join("text-sent-cancelled.gcode").exists());
+}
+
+#[test]
+fn draft_rollback_race_with_replace_and_second_confirm_send_stays_safe() {
+    // 确定性验证：confirm_send 失败进入回滚守卫期间（_launch_guard 仍持有）：
+    // - 并发 replace_draft_id 必须被 409 device_busy 拦住，绝不趁回滚窗口偷换；
+    // - 并发第二次 confirm_send 必须被 409 device_busy 拦住；
+    // - 一旦第一次 confirm_send 完成回滚并释放 _launch_guard，后续再次 confirm_send 或 replace_draft_id 均正常恢复可用。
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let fail_first = Arc::new(AtomicBool::new(true));
+    let fail_flag = fail_first.clone();
+    let factory: TransportFactory = Arc::new(move |spec| {
+        if fail_flag.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = release_rx.lock().unwrap().recv();
+            return Err("first attempt unreachable".into());
+        }
+        fake_transport_factory(200_000)(spec)
+    });
+    let db = Arc::new(Mutex::new(
+        laser_runtime::RuntimeDb::open(temp.path().join("moss.db")).unwrap(),
+    ));
+    let service = Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_runtime_db(db)
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![gen_dir.clone()])
+        .with_transport_factory(factory),
+    );
+
+    let (_, draft) = post_status(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "回滚并发",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "draft": true
+        }),
+    );
+    let wf_id = draft["result"]["workflow_id"].as_str().unwrap().to_owned();
+
+    // 线程 1 发起首次 confirm_send，会在 transport_factory 阻塞并随后返回失败触发 RAII 回滚
+    let svc1 = service.clone();
+    let id1 = wf_id.clone();
+    let t1 = std::thread::spawn(move || {
+        post_status(
+            &svc1,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": id1,
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1"
+            }),
+        )
+    });
+    entered_rx.recv().unwrap();
+
+    // 1. 仍在首次开刻/回滚窗口内：并发 replace_draft_id 必遭 409 device_busy 拒绝
+    let (rep_busy_st, rep_busy) = post_status(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "并发替换",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "draft": true,
+            "replace_draft_id": wf_id
+        }),
+    );
+    assert_eq!(rep_busy_st, 409, "{rep_busy}");
+    assert_eq!(rep_busy["detail"]["error_code"], "device_busy");
+
+    // 2. 仍在首次开刻/回滚窗口内：并发第二次 confirm_send 必遭 409 device_busy 拒绝
+    let (cs_busy_st, cs_busy) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(cs_busy_st, 409, "{cs_busy}");
+    assert_eq!(cs_busy["detail"]["error_code"], "device_busy");
+
+    // 放行线程 1：失败并触发 RAII 回滚，完成后草稿恢复为 draft=true 且无 promoted_at
+    release_tx.send(()).unwrap();
+    let (first_st, _) = t1.join().unwrap();
+    assert_ne!(first_st, 200);
+    let (_, after_rollback) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+    );
+    assert_eq!(after_rollback["result"]["draft"], true);
+    assert!(after_rollback["result"].get("promoted_at").is_none());
+
+    // 3. 回滚完成后再次 confirm_send 成功转正并完成加工
+    let (second_st, second_resp) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(second_st, 200, "{second_resp}");
+    assert_eq!(second_resp["result"]["draft"], false);
+    let done = wait_for_status(&service, &wf_id, "completed");
+    assert_eq!(done["result"]["status"], "completed");
+}
+
+#[test]
+fn cancel_during_large_db_artifact_scan_sets_cancel_without_waiting_for_scan() {
+    use laser_runtime::RuntimeStore as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let db_path = temp.path().join("large_scan.db");
+    let db = laser_runtime::RuntimeDb::open(&db_path).unwrap();
+
+    // 构造 5000 条记录的真实磁盘 WAL SQLite 大库
+    {
+        let pad = "p".repeat(4_800);
+        db.with_transaction(|tx_db| -> Result<(), laser_runtime::SchemaError> {
+            let st = laser_runtime::SqliteStore::new(tx_db);
+            for i in 0..5000u64 {
+                let id = format!("wf-bulk-{i:05}");
+                let payload = serde_json::json!({
+                    "workflow_id": id,
+                    "status": "completed",
+                    "draft": false,
+                    "source_type": "text",
+                    "artifacts": {"gcode_file": format!("bulk-{i:05}.gcode"), "pad": pad},
+                    "created_at": 100 + i,
+                    "updated_at": 100 + i
+                });
+                st.put(&laser_runtime::StoredRecord {
+                    kind: laser_runtime::RecordKind::Workflow,
+                    id,
+                    status: Some("completed".into()),
+                    payload,
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    let read_db = db.open_readonly().unwrap().map(|r| Arc::new(Mutex::new(r)));
+    let write_db = Arc::new(Mutex::new(db));
+    let split = Arc::new(laser_runtime::SplitSqliteStore::new(
+        write_db.clone(),
+        read_db,
+    ));
+
+    // 写入一条正在发送的任务与一条已完成的任务
+    split
+        .put(&laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-active-cancel".into(),
+            status: Some("sending".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-active-cancel",
+                "status": "sending",
+                "draft": false,
+                "source_type": "text",
+                "created_at": 9000,
+                "updated_at": 9000
+            }),
+        })
+        .unwrap();
+    split
+        .put(&laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-already-completed".into(),
+            status: Some("completed".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-already-completed",
+                "status": "completed",
+                "draft": false,
+                "source_type": "text",
+                "created_at": 9001,
+                "updated_at": 9001
+            }),
+        })
+        .unwrap();
+
+    let service = Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_store(split.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![gen_dir]),
+    );
+
+    // 登记一个真实在途作业句柄，检验 cancel 立刻置位取消令牌并发出 FeedHold (!)
+    let grbl = Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let cancel_token = laser_device::CancellationToken::default();
+    let active_job = Arc::new(crate::jobs::ActiveJob {
+        workflow_id: "wf-active-cancel".into(),
+        target: "127.0.0.1:23".into(),
+        mode: "network",
+        cancel: cancel_token.clone(),
+        progress: Arc::new(laser_device::JobProgress::default()),
+        transport: grbl.clone(),
+        started_at: std::time::Instant::now(),
+        spec: None,
+    });
+    service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-active-cancel".into(), active_job);
+
+    // 在独立 scan_db 扫描第 100 行时确定性冻结（此时持 scan_db 锁和活游标），直到主线程完成取消才放行
+    let (scan_entered_tx, scan_entered_rx) = mpsc::channel::<()>();
+    let (scan_release_tx, scan_release_rx) = mpsc::channel::<()>();
+    let entered_slot = Arc::new(Mutex::new(Some(scan_entered_tx)));
+    let release_slot = Arc::new(Mutex::new(scan_release_rx));
+    split.set_scan_row_hook_for_test(Some(Arc::new(move || {
+        if let Some(tx) = entered_slot.lock().unwrap().take() {
+            let _ = tx.send(());
+            let _ = release_slot.lock().unwrap().recv();
+        }
+    })));
+
+    let scan_store = split.clone();
+    let scan_thread = std::thread::spawn(move || {
+        scan_store
+            .find_referenced_artifact_names(&[
+                "draft-old.gcode".to_owned(),
+                "draft-old.png".to_owned(),
+            ])
+            .unwrap()
+    });
+
+    // 确定性等到引用扫描已在大库查询中途冻结（持有 scan_db 锁和读事务）
+    scan_entered_rx.recv().unwrap();
+
+    // 关键因果证明：在完全不放行扫描线程的前提下，cancel 必须独立完成读库、置取消令牌、发 !、落库并返回 200
+    let (cancel_done_tx, cancel_done_rx) = mpsc::channel();
+    let svc_cancel = service.clone();
+    let cancel_thread = std::thread::spawn(move || {
+        let res = post_status(
+            &svc_cancel,
+            "/api/workflow",
+            &serde_json::json!({"action": "cancel", "workflow_id": "wf-active-cancel"}),
+        );
+        let _ = cancel_done_tx.send(res);
+    });
+    let (cancel_st, cancel_resp) = cancel_done_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("引用扫描期间 cancel 绝不能阻塞等待扫描线程释放锁");
+    cancel_thread.join().unwrap();
+    assert_eq!(cancel_st, 200, "{cancel_resp}");
+    assert!(
+        cancel_token.is_cancelled(),
+        "扫描冻结期间取消标记必须已立即置位"
+    );
+    assert!(
+        grbl.realtime().contains(&b'!'),
+        "扫描冻结期间必须已立即发出实时 FeedHold (!)"
+    );
+
+    // 同一扫描冻结窗口内：“已完成的不能改成已取消”规则同样照常生效且不阻塞
+    let (done_st, done_resp) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "cancel", "workflow_id": "wf-already-completed"}),
+    );
+    assert_eq!(done_st, 400, "{done_resp}");
+    assert_eq!(done_resp["detail"]["error_code"], "workflow_completed");
+
+    // 最后放行并回收扫描线程，清理测试钩子
+    scan_release_tx.send(()).unwrap();
+    let scan_refs = scan_thread.join().unwrap();
+    assert!(scan_refs.is_empty());
+    split.set_scan_row_hook_for_test(None);
+}
+
+#[test]
+fn draft_prune_is_throttled_to_ten_minutes_unless_new_draft_exceeds_quota() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _db, _uploads, gen_dir) = sqlite_test_service(&temp);
+
+    // 1. 首次 recent 消费掉本周期（10 分钟）清理窗口
+    let (st, _) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+    );
+    assert_eq!(st, 200);
+
+    // 在 10 分钟窗口内再注入一条过期草稿：普通 recent 与单条 replace 不会反复触发过期扫描
+    let now = unix_seconds();
+    let old_ts = now.saturating_sub(48 * 3600);
+    service
+        .with_effective_store(|store| {
+            store.put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-throttled-old".into(),
+                status: Some("preview_ready".into()),
+                payload: serde_json::json!({
+                    "workflow_id": "wf-throttled-old",
+                    "status": "preview_ready",
+                    "draft": true,
+                    "source_type": "text",
+                    "created_at": old_ts,
+                    "updated_at": old_ts
+                }),
+            })
+        })
+        .unwrap();
+
+    let (st2, _) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+    );
+    assert_eq!(st2, 200);
+    assert!(
+        service
+            .load_record_payload(laser_runtime::RecordKind::Workflow, "wf-throttled-old")
+            .is_some(),
+        "10 分钟限频窗口内再次 recent 不应反复触发清理"
+    );
+
+    // 2. 新建草稿使草稿总数超过 MAX_RETAINED_DRAFTS (30) 时，即使在 10 分钟窗口内也立即触发清理
+    service.with_effective_store(|store| {
+        for idx in 1..=laser_runtime::store::MAX_RETAINED_DRAFTS {
+            let fname = format!("text-quota-{idx}.gcode");
+            std::fs::write(gen_dir.join(&fname), "G21\nM5\n").unwrap();
+            store
+                .put(&laser_runtime::StoredRecord {
+                    kind: laser_runtime::RecordKind::Workflow,
+                    id: format!("wf-quota-{idx:02}"),
+                    status: Some("preview_ready".into()),
+                    payload: serde_json::json!({
+                        "workflow_id": format!("wf-quota-{idx:02}"),
+                        "status": "preview_ready",
+                        "draft": true,
+                        "source_type": "text",
+                        "artifacts": {"gcode_file": fname},
+                        "created_at": now + idx as u64,
+                        "updated_at": now + idx as u64
+                    }),
+                })
+                .unwrap();
+        }
+    });
+
+    // 再新建 1 条草稿（无 replace_draft_id），总数 > 30 → 立刻触发清理，过期草稿与超额最旧草稿均被清掉
+    let (st_new, created) = post_status(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "超限触发",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "draft": true
+        }),
+    );
+    assert_eq!(st_new, 200, "{created}");
+    assert!(
+        service
+            .load_record_payload(laser_runtime::RecordKind::Workflow, "wf-throttled-old")
+            .is_none(),
+        "超额新建草稿时应立即触发清理并回收过期草稿"
+    );
+    let remaining = service
+        .with_effective_store(|store| store.count_prunable_drafts())
+        .unwrap();
+    assert!(
+        remaining <= laser_runtime::store::MAX_RETAINED_DRAFTS,
+        "超额清理后剩余草稿应不超过上限 30: remaining={remaining}"
+    );
 }

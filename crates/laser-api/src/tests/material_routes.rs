@@ -1144,6 +1144,12 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         ) -> Result<bool, laser_runtime::SchemaError> {
             Err(laser_runtime::SchemaError::Busy)
         }
+        fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn claim_draft_prune_window(&self, _now_unix: u64, _interval_secs: u64) -> bool {
+            false
+        }
         fn find_referenced_artifact_names(
             &self,
             _candidates: &[String],

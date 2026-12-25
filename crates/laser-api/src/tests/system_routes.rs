@@ -4733,6 +4733,12 @@ fn system_info_poll_signatures_cover_present_empty_and_error_as_null() {
         fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, laser_runtime::SchemaError> {
             self.inner.has_expired_drafts(cutoff_unix)
         }
+        fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+            self.inner.count_prunable_drafts()
+        }
+        fn claim_draft_prune_window(&self, now_unix: u64, interval_secs: u64) -> bool {
+            self.inner.claim_draft_prune_window(now_unix, interval_secs)
+        }
         fn find_referenced_artifact_names(
             &self,
             candidates: &[String],

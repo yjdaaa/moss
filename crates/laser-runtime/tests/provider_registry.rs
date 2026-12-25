@@ -2597,10 +2597,10 @@ fn schema_v27_migrates_v26_ai_providers_idempotently_and_preserves_existing_data
         }
     }
 
-    // 2) 打开磁盘库触发 v26 → v27 → v28 迁移，随后显式再调用一次 migrate() 检验幂等性
+    // 2) 打开磁盘库触发 v26 → v27 → v28+ 迁移，随后显式再调用一次 migrate() 检验幂等性
     let migrated = RuntimeDb::open(&db_path).unwrap();
     migrated.migrate().unwrap();
-    assert_eq!(migrated.schema_version().unwrap(), 28);
+    assert!(migrated.schema_version().unwrap() >= 28);
     assert_eq!(migrated.schema_version().unwrap(), SCHEMA_VERSION);
 
     let snap = read_registry_snapshot(&migrated).unwrap();

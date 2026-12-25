@@ -905,6 +905,14 @@ fn confirm_send_persist_failure_cancels_launched_worker_and_clears_active_jobs()
             self.inner.has_expired_drafts(cutoff_unix)
         }
 
+        fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+            self.inner.count_prunable_drafts()
+        }
+
+        fn claim_draft_prune_window(&self, now_unix: u64, interval_secs: u64) -> bool {
+            self.inner.claim_draft_prune_window(now_unix, interval_secs)
+        }
+
         fn find_referenced_artifact_names(
             &self,
             candidates: &[String],
