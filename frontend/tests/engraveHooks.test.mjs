@@ -191,6 +191,37 @@ test("useEngraveDraft：无无限重渲染、屏蔽表面通用切下外框、�
       }
       assert.ok(revoked.includes("blob:thumb-2"), "卸载时应回收最后的 blob 缩略图");
     });
+
+    // 独立 storagePrefix 与旧工作台 laser-forge-* 本地草稿键互不覆盖
+    await withMockBrowser({}, async ({ storage }) => {
+      storage.setItem("laser-forge-text", "旧工作台文字");
+      storage.setItem("laser-forge-mat", "椴木");
+      storage.setItem("laser-forge-thick", "3");
+      const cal = fakeCalibration();
+      const assets = fakeAssets();
+      const host = createHookHost(() =>
+        useEngraveDraft({
+          persist: true,
+          storagePrefix: "moss-make-v3",
+          calibrationOverride: cal,
+          assetsOverride: assets,
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(15);
+        assert.equal(host.current().selectedMaterial, "椴木", "首次挂载可只读继承已选材料");
+        host.current().setTextContent("新弹层文字");
+        host.current().setSelectedMaterial("阳极氧化铝");
+        await flushTick(15);
+        assert.equal(storage.getItem("moss-make-v3-text"), "新弹层文字");
+        assert.equal(storage.getItem("moss-make-v3-mat"), "阳极氧化铝");
+        assert.equal(storage.getItem("laser-forge-text"), "旧工作台文字", "新弹层绝不能覆盖旧工作台文本草稿键");
+        assert.equal(storage.getItem("laser-forge-mat"), "椴木", "新弹层绝不能覆盖旧工作台材料草稿键");
+      } finally {
+        host.unmount();
+      }
+    });
   } finally {
     URL.revokeObjectURL = origRevoke;
   }
@@ -981,6 +1012,192 @@ test("【安全】回归 4：照片默认正中间显式传 origin 且进签名�
       assert.equal("origin" in sentBodies[1], false, "上传 G-code 预览绝不得带 origin");
     } finally {
       host.unmount();
+    }
+  });
+});
+
+test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 行写明第 40 行，确认期换目标/急停/机器被占拦截，发出前登记且终态结清", async () => {
+  clearInFlightTargets();
+  clearControllerOverridesForTest();
+  await withMockBrowser({}, async () => {
+    const wfRef = { current: null };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const devConnRef = {
+      current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+    };
+    const connStatusRef = {
+      current: { connected: true, targetKey: "network:192.0.2.10:23", liveStatus: { state: "Idle" } },
+    };
+
+    const resumeWorkRecord = sampleWorkflow("wf-resume-40", {
+      status: "cancelled",
+      input: { text: "名牌", material: "椴木", thickness_mm: 3 },
+      artifacts: {
+        material: "椴木",
+        thickness_mm: 3,
+        gcode_lines: 100,
+        actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 },
+      },
+      send_result: {
+        can_resume: true,
+        resume_boundary_source: "device_hold_ln",
+        resumable_from_line: 39,
+        lines_completed: 39,
+        lines_sent: 40,
+        total_lines: 100,
+        mode: "network",
+        target: "192.0.2.10:23",
+      },
+    });
+
+    const posts = [];
+    const alerts = [];
+    let inFlightAtSendTime = [];
+    let pollCallback = null;
+    let pollStopped = false;
+
+    const unsub = appDialog.subscribe(() => {});
+    const host = createHookHost(() =>
+      useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: "",
+        currentSignature: "",
+        previewStale: false,
+        material: "亚克力",
+        thickness: "5",
+        gcodeLineCount: 0,
+        connectionFormRef: connFormRef,
+        deviceConnectionRef: devConnRef,
+        connectionStatusRef: connStatusRef,
+        confirmStyle: "sheet",
+        postJsonFn: async (url, body) => {
+          inFlightAtSendTime = inFlightContexts().map((x) => x.jobId);
+          posts.push({ url, body });
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              result: {
+                workflow_id: body.workflow_id,
+                status: "sending",
+                send_result: { running: true, target: "192.0.2.10:23", lines_sent: 40, total_lines: 100 },
+              },
+            },
+          };
+        },
+        showAlertFn: async (msg, opts) => {
+          alerts.push({ msg, title: opts?.title });
+        },
+        startJobPollingFn: (_fetcher, onRes) => {
+          pollStopped = false;
+          pollCallback = onRes;
+          return () => {
+            pollStopped = true;
+          };
+        },
+      }),
+    );
+
+    try {
+      host.render({});
+
+      // 1) 确认框必须写第 40 行且默认焦点在取消；确认期间换目标绝不发送
+      const pTargetChanged = host.current().resumeSend({
+        workflow: resumeWorkRecord,
+        status: "cancelled",
+      });
+      await flushTick(15);
+      const dlg1 = appDialog.getCurrentDialog();
+      assert.ok(dlg1, "应弹出续刻确认框");
+      assert.equal(dlg1.defaultFocus, "cancel", "续刻确认框默认焦点必须在取消");
+      assert.match(dlg1.confirmText, /第 40 行/, `确认按钮应写明第 40 行，实际 ${dlg1.confirmText}`);
+      const lineRow = dlg1.items?.find((r) => r.label === "续雕位置");
+      assert.ok(lineRow && /第 40\s*\/\s*100 行/.test(lineRow.value), `清单应写明第 40 / 100 行，实际 ${lineRow?.value}`);
+      assert.equal(dlg1.items?.find((r) => r.label === "材料")?.value, "椴木 3 mm", "材料应取自待续刻作品而非当前草稿");
+
+      connFormRef.current = { ...connFormRef.current, network_host: "192.0.2.99" };
+      devConnRef.current = { ...devConnRef.current, networkHost: "192.0.2.99" };
+      appDialog.resolveDialog(dlg1.id, true);
+      assert.equal(await pTargetChanged, false, "确认期间换目标必须拦截");
+      assert.equal(posts.length, 0, "换目标后绝不发送 resume");
+
+      // 恢复原目标
+      connFormRef.current = { ...connFormRef.current, network_host: "192.0.2.10" };
+      devConnRef.current = { ...devConnRef.current, networkHost: "192.0.2.10" };
+
+      // 2) 确认期间按下急停绝不发送
+      const pEstop = host.current().resumeSend({ workflow: resumeWorkRecord, status: "cancelled" });
+      await flushTick(15);
+      const dlg2 = appDialog.getCurrentDialog();
+      assert.ok(dlg2);
+      estopBus.announceEstopPressed();
+      appDialog.resolveDialog(dlg2.id, true);
+      assert.equal(await pEstop, false, "确认期间按急停必须拦截");
+      assert.equal(posts.length, 0, "按急停后绝不发送 resume");
+
+      // 3) 确认期间机器被外部占用绝不发送
+      const pBusy = host.current().resumeSend({ workflow: resumeWorkRecord, status: "cancelled" });
+      await flushTick(15);
+      const dlg3 = appDialog.getCurrentDialog();
+      assert.ok(dlg3);
+      connStatusRef.current = {
+        connected: true,
+        targetKey: "network:192.0.2.10:23",
+        liveStatus: { state: "Run", busy: true, local_active: false, label_zh: "正在运行" },
+      };
+      appDialog.resolveDialog(dlg3.id, true);
+      assert.equal(await pBusy, false, "确认期间机器被外部占用必须拦截");
+      assert.equal(posts.length, 0, "机器被占后绝不发送 resume");
+
+      // 4) 通道失配拦截（连着串口但表单选网口）
+      connStatusRef.current = { connected: true, targetKey: "serial:COM3:115200", liveStatus: { state: "Idle" } };
+      assert.equal(await host.current().resumeSend({ workflow: resumeWorkRecord, status: "cancelled" }), false);
+      assert.equal(posts.length, 0, "通道失配绝不发送");
+
+      // 5) 正常确认：发出请求前即登记急停目标；轮询收到 completed 终态后自动结清
+      connStatusRef.current = { connected: true, targetKey: "network:192.0.2.10:23", liveStatus: { state: "Idle" } };
+      const pOk = host.current().resumeSend({ workflow: resumeWorkRecord, status: "cancelled" });
+      await flushTick(15);
+      const dlg4 = appDialog.getCurrentDialog();
+      assert.ok(dlg4);
+      appDialog.resolveDialog(dlg4.id, true);
+      assert.equal(await pOk, true, "正常确认后应发出续刻请求");
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].body.action, "resume");
+      assert.equal(posts[0].body.workflow_id, "wf-resume-40");
+      assert.equal(posts[0].body.confirmed, true);
+      assert.deepEqual(inFlightAtSendTime, ["wf-resume-40"], "发出 resume 请求前必须先登记在途急停目标");
+      assert.deepEqual(inFlightContexts().map((x) => x.jobId), ["wf-resume-40"]);
+      assert.equal(typeof pollCallback, "function", "续刻启动后必须开始轮询");
+
+      // 模拟轮询返回 completed 终态：停止轮询并结清在途急停目标
+      pollCallback({
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            workflow_id: "wf-resume-40",
+            status: "completed",
+            send_result: { running: false, lines_sent: 100, total_lines: 100, target: "192.0.2.10:23" },
+          },
+        },
+      });
+      await flushTick(15);
+      assert.equal(pollStopped, true, "完成后应停止轮询");
+      assert.deepEqual(inFlightContexts(), [], "完成后必须结清在途急停目标");
+    } finally {
+      host.unmount();
+      appDialog.resetDialogs();
+      unsub();
+      clearInFlightTargets();
     }
   });
 });

@@ -39,6 +39,8 @@ export function FineCalibrationPage({
   dryRunStatus = null,
   initialMaterial = "",
   initialThickness = "",
+  hideInlineBack = false,
+  backLabel = "材料",
   onBack = null,
   onOpenJog = null,
   onOpenConnection = null,
@@ -150,10 +152,10 @@ export function FineCalibrationPage({
       data-cal-thickness={activeThickness}
     >
       <header className="m-mat-head">
-        {onBack ? (
+        {onBack && !hideInlineBack ? (
           <div className="m-mat-head-back">
             <LinkButton back onClick={onBack} data-testid="fine-cal-back">
-              雕刻机
+              {backLabel}
             </LinkButton>
           </div>
         ) : null}

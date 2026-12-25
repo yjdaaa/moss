@@ -24,6 +24,7 @@ export function useEngraveSession({
   autoPreviewEnabled = false,
   debounceMs = 500,
   persist = true,
+  storagePrefix = "laser-forge",
   defaultImageOrigin = "center",
   explicitImageOrigin = true,
   confirmStyle = "sheet",
@@ -76,6 +77,7 @@ export function useEngraveSession({
     addLog: onLog,
     initialTool,
     persist,
+    storagePrefix,
     defaultImageOrigin,
     explicitImageOrigin,
   });

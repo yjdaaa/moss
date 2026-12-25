@@ -427,9 +427,13 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
     assert.match(benchHtml, /实际下发 F1000/);
     assert.match(benchHtml, /200% 倍率下不超过 2000 mm\/min/);
 
-  // 5. 全站接线与点射/走边框空跑回执提示检查
+  // 5. 全站接线与点射/走边框空跑回执提示检查（材料页/试刻弹层/创作会话均接入 dryRunStatus）
   const shellSrc = readFileSync(path.join(FRONTEND_ROOT, "src/app/AppShell.jsx"), "utf8");
-  assert.match(shellSrc, /<MaterialLabPage[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(shellSrc, /useTestBurn\(\{[\s\S]*?dryRunStatus,/);
+  assert.match(shellSrc, /<TestBurnSheet[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(shellSrc, /<FineCalibrationPage[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(shellSrc, /useEngraveSession\(\{[\s\S]*?dryRunStatus,/);
+  assert.match(shellSrc, /<MakeSheet[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
   assert.match(shellSrc, /<ApprovalCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
   assert.match(shellSrc, /<AiPreviewCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
   const aiPreviewSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/AiPreviewCenter.jsx"), "utf8");

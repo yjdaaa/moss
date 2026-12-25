@@ -41,9 +41,9 @@ function writeLocal(key, value) {
   }
 }
 
-function readInitialTextBorder() {
+function readInitialTextBorder(storageKey) {
   try {
-    const saved = JSON.parse(readLocal("laser-forge-text-border", "null"));
+    const saved = JSON.parse(readLocal(storageKey, "null"));
     if (saved && typeof saved === "object") {
       return {
         shape: String(saved.shape || "none"),
@@ -75,11 +75,24 @@ export function useEngraveDraft({
   addLog = null,
   initialTool = "text",
   persist = true,
+  storagePrefix = "laser-forge",
   defaultImageOrigin = "lower_left",
   explicitImageOrigin = false,
   calibrationOverride = null,
   assetsOverride = null,
 } = {}) {
+  const keyPrefix = typeof storagePrefix === "string" && storagePrefix.trim() ? storagePrefix.trim() : "laser-forge";
+  const storageKeys = useMemo(
+    () => ({
+      matKey: `${keyPrefix}-mat`,
+      thickKey: `${keyPrefix}-thick`,
+      textKey: `${keyPrefix}-text`,
+      fontHeightKey: `${keyPrefix}-font-size`,
+      textStyleKey: `${keyPrefix}-text-style`,
+      textBorderKey: `${keyPrefix}-text-border`,
+    }),
+    [keyPrefix],
+  );
   const safeLog = useCallback(
     (tag, message, level = "info") => {
       addLog?.(tag, message, level);
@@ -109,22 +122,22 @@ export function useEngraveDraft({
   // 当前工具：text | image | gcode
   const [activeTool, setActiveTool] = useState(initialTool === "image" || initialTool === "gcode" ? initialTool : "text");
 
-  // 文字输入与外框
+  // 文字输入与外框（按 storagePrefix 隔离本地草稿键，旧工作台与新创作会话互不覆盖）
   const [textContent, setTextContent] = useState(() =>
-    persist ? normalizeWorkbenchText(readLocal("laser-forge-text", "MOSS")) || "MOSS" : "MOSS",
+    persist ? normalizeWorkbenchText(readLocal(storageKeys.textKey, "MOSS")) || "MOSS" : "MOSS",
   );
   const [textBorder, setTextBorder] = useState(() =>
     persist
-      ? readInitialTextBorder()
+      ? readInitialTextBorder(storageKeys.textBorderKey)
       : { shape: "none", double: false, cutBorder: false, boardWidthMm: "", boardHeightMm: "" },
   );
   const [fontSizeMm, setFontSizeMm] = useState(() => {
     if (!persist) return 12;
-    const saved = Number(readLocal("laser-forge-font-size", "12"));
+    const saved = Number(readLocal(storageKeys.fontHeightKey, "12"));
     return Number.isFinite(saved) && saved >= 1 && saved <= 100 ? saved : 12;
   });
   const [textStyle, setTextStyle] = useState(() =>
-    resolveTextStyle(persist ? readLocal("laser-forge-text-style", "outline") : "outline").style,
+    resolveTextStyle(persist ? readLocal(storageKeys.textStyleKey, "outline") : "outline").style,
   );
 
   // 对刀起点（r48）与雕刻路线（r45）：后端全局设置，手机只读端对刀起点仅本次生效
@@ -136,13 +149,19 @@ export function useEngraveDraft({
     readOnly: engraveRouteReadOnly,
   } = useEngraveRoute();
 
-  // 材料与厚度（与材料实验室共用 localStorage）
-  const [selectedMaterial, setSelectedMaterial] = useState(() =>
-    persist ? readLocal("laser-forge-mat", "椴木") || "椴木" : "椴木",
-  );
-  const [selectedThickness, setSelectedThickness] = useState(() =>
-    persist ? normalizeNumericThickness(readLocal("laser-forge-thick", "3"), "3") : "3",
-  );
+  // 材料与厚度（新会话首次未写过独立键时只读继承一次已选材料，后续写入严格留在独立前缀下）
+  const [selectedMaterial, setSelectedMaterial] = useState(() => {
+    if (!persist) return "椴木";
+    const own = keyPrefix !== "laser-forge" ? readLocal(storageKeys.matKey, "") : "";
+    if (own) return own;
+    return readLocal("laser-forge-mat", "椴木") || "椴木";
+  });
+  const [selectedThickness, setSelectedThickness] = useState(() => {
+    if (!persist) return "3";
+    const own = keyPrefix !== "laser-forge" ? readLocal(storageKeys.thickKey, "") : "";
+    if (own) return normalizeNumericThickness(own, "3");
+    return normalizeNumericThickness(readLocal("laser-forge-thick", "3"), "3");
+  });
   const [imageEngravingMode, setImageEngravingMode] = useState("raster");
 
   // 机器行程、运动参数、填充/切割/扫描校准与走边框形状
@@ -386,19 +405,19 @@ export function useEngraveDraft({
   const signatureInputsRef = useRef(signatureInputs);
   signatureInputsRef.current = signatureInputs;
 
-  // 仅在值真变化时写入 localStorage
+  // 仅在值真变化时写入当前前缀下的 localStorage，绝不覆写旧工作台草稿键
   const persistedRef = useRef({});
   useEffect(() => {
     if (!persist) return;
     const entries = [
-      ["laser-forge-mat", selectedMaterial],
-      ["laser-forge-thick", selectedThickness],
-      ["laser-forge-text", textContent],
+      [storageKeys.matKey, selectedMaterial],
+      [storageKeys.thickKey, selectedThickness],
+      [storageKeys.textKey, textContent],
       ...(Number.isFinite(fontSizeMm) && fontSizeMm >= 1 && fontSizeMm <= 100
-        ? [["laser-forge-font-size", String(fontSizeMm)]]
+        ? [[storageKeys.fontHeightKey, String(fontSizeMm)]]
         : []),
-      ["laser-forge-text-style", textStyle],
-      ["laser-forge-text-border", JSON.stringify(textBorder)],
+      [storageKeys.textStyleKey, textStyle],
+      [storageKeys.textBorderKey, JSON.stringify(textBorder)],
     ];
     for (const [key, val] of entries) {
       if (persistedRef.current[key] !== val) {
@@ -406,7 +425,7 @@ export function useEngraveDraft({
         writeLocal(key, val);
       }
     }
-  }, [persist, selectedMaterial, selectedThickness, textContent, fontSizeMm, textStyle, textBorder]);
+  }, [persist, storageKeys, selectedMaterial, selectedThickness, textContent, fontSizeMm, textStyle, textBorder]);
 
   // 最近任务回填：只回填表单并要求重新出预览，绝不跳过预览直接发
   const recallFromWorkflow = useCallback(
@@ -473,6 +492,15 @@ export function useEngraveDraft({
           }
           if (recall.thickness && thick && String(thick) !== String(recall.thickness)) {
             notes.push(`材料库里没有 ${recall.thickness} mm，已选 ${thick} mm`);
+          }
+        } else if (materials.length === 0) {
+          // 首屏材料列表尚未返回时先按作品材料回填，待列表载入后由资产层自动校对
+          nextMaterial = recall.material;
+          setSelectedMaterial(recall.material);
+          if (recall.thickness) {
+            const normThick = normalizeNumericThickness(recall.thickness, selectedThickness);
+            nextThickness = normThick;
+            setSelectedThickness(normThick);
           }
         } else {
           notes.push(`材料库里已没有“${recall.material}”，材料保持不变`);

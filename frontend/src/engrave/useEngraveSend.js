@@ -8,7 +8,7 @@ import { buildConfirmSendPayload, connectedChannelMismatchReason, parseConfirmSe
 import { connectionTargetKey, resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { estopPressCount } from "../estopBus.js";
-import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
+import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
@@ -689,14 +689,30 @@ export function useEngraveSend({
   }, [confirmSendFlow]);
 
   const resumeSendFlow = useCallback(
-    async (explicitWorkflowId = "") => {
-      if (isActiveOverlayStatus(overlayStatusRef.current)) return false;
-      const explicitId = typeof explicitWorkflowId === "string" ? explicitWorkflowId.trim() : "";
+    async (targetInput = "") => {
+      const externalObj = targetInput && typeof targetInput === "object" ? targetInput : null;
+      const externalWorkflow = externalObj
+        ? (externalObj.workflow?.workflow_id ? externalObj.workflow : (externalObj.workflow_id ? externalObj : null))
+        : null;
+      const explicitId = typeof targetInput === "string"
+        ? targetInput.trim()
+        : String(externalWorkflow?.workflow_id || "").trim();
+
+      if (isActiveOverlayStatus(overlayStatusRef.current)) {
+        if (externalWorkflow) {
+          const msg = "上一件任务仍在雕刻（或结果未知待确认），请等它完成或停稳后再继续。";
+          latestRef.current.onLog?.("GATE", `续雕被安全门禁拦截：${msg}`, "warn");
+          void showAlertRef.current(msg, { title: "激光机正在运行", tone: "warning" });
+        }
+        return false;
+      }
+
       const targetWfId = explicitId || activeWorkflowIdRef.current || workflowRef?.current?.workflow_id || "";
       if (!targetWfId) return false;
-      const isSameAsCurrentDraft = workflowRef?.current?.workflow_id === targetWfId;
+      const isSameAsCurrentDraft = Boolean(workflowRef?.current?.workflow_id && workflowRef.current.workflow_id === targetWfId);
       const targetWorkflow =
-        (activeWorkflowRef.current?.workflow_id === targetWfId ? activeWorkflowRef.current : null)
+        externalWorkflow
+        || (activeWorkflowRef.current?.workflow_id === targetWfId ? activeWorkflowRef.current : null)
         || (isSameAsCurrentDraft ? workflowRef?.current : null);
       if (!targetWorkflow) return false;
 
@@ -708,9 +724,31 @@ export function useEngraveSend({
         );
         return false;
       }
+
+      const targetProgress =
+        externalObj?.progress
+        || (externalWorkflow ? sendProgressFromResult(externalWorkflow.send_result) : sendProgressRef.current);
+      const targetStatus =
+        externalObj?.status
+        || (externalWorkflow?.status ? String(externalWorkflow.status).toLowerCase() : overlayStatusRef.current);
+
       const pressCount = estopPressCount();
       const dryRunFlag = latestRef.current.dryRunStatus ? Boolean(latestRef.current.dryRunStatus.enabled) : undefined;
-      if (!canResumeJob(sendProgressRef.current, overlayStatusRef.current, dryRunFlag)) return false;
+      const dryBlocked = getDryRunResumeBlockedMessage(targetProgress, targetStatus, dryRunFlag);
+      if (dryBlocked) {
+        latestRef.current.onLog?.("GATE", `续雕被安全门禁拦截：${dryBlocked}`, "warn");
+        void showAlertRef.current(dryBlocked, { title: "无法接着刻", tone: "warning" });
+        return false;
+      }
+      if (!canResumeJob(targetProgress, targetStatus, dryRunFlag)) {
+        if (externalWorkflow) {
+          void showAlertRef.current("这个任务没有可用的断点记录，请点「从头刻」重新生成预览。", {
+            title: "无法接着刻",
+            tone: "warning",
+          });
+        }
+        return false;
+      }
 
       if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) return false;
       if (isExternalMachineBusy(connectionStatusRef?.current, false)) {
@@ -719,11 +757,15 @@ export function useEngraveSend({
         void showAlertRef.current(reason, { title: "断点续雕失败 · 激光机正在运行", tone: "warning" });
         return false;
       }
+      if (!connectionStatusRef?.current?.connected && typeof latestRef.current.verifyConnectionBeforeSend !== "function") {
+        void showAlertRef.current("请先连接雕刻机，再从断点接着刻。", { title: "未连接雕刻机", tone: "warning" });
+        return false;
+      }
 
       const liveForm = connectionFormRef?.current;
       const expectedTargetKey = connectionTargetKey(liveForm);
-      const startLine = getResumeStartLine(sendProgressRef.current);
-      const totalLines = sendProgressRef.current?.total || 0;
+      const startLine = getResumeStartLine(targetProgress);
+      const totalLines = targetProgress?.total || targetWorkflow.artifacts?.gcode_lines || 0;
       const targetName = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "";
       const safetyWarning = resolveSoftLimitSendWarning(liveForm, undefined, connectionStatusRef?.current);
       const resolvedTargetLabel =
@@ -732,31 +774,36 @@ export function useEngraveSend({
           ? liveForm.port || "未选串口"
           : `${liveForm?.network_host || "未填 IP"}:${liveForm?.network_telnet_port}`);
       const snap = latestRef.current;
+      const resumeMaterial = targetWorkflow.artifacts?.material || targetWorkflow.input?.material || snap.material;
+      const resumeThickness = targetWorkflow.artifacts?.thickness_mm ?? targetWorkflow.input?.thickness_mm ?? snap.thickness;
+      const resumeSurfaceOnly = Boolean(
+        targetWorkflow.artifacts?.surface_entry || (isSameAsCurrentDraft && snap.surfaceOnlyMaterial),
+      );
 
       const resumePrompt =
         snap.confirmStyle === "sheet"
           ? buildMakeResumeDialogOptions({
               workflow: targetWorkflow,
-              material: targetWorkflow.artifacts?.material || snap.material,
-              thickness: targetWorkflow.artifacts?.thickness_mm ?? snap.thickness,
-              surfaceOnly: snap.surfaceOnlyMaterial,
+              material: resumeMaterial,
+              thickness: resumeThickness,
+              surfaceOnly: resumeSurfaceOnly,
               targetLabel: resolvedTargetLabel,
               startLine,
               totalLines,
               safetyWarning,
-              sendWarnings: sendProgressRef.current?.warnings,
+              sendWarnings: targetProgress?.warnings,
               controllerOverride: snap.controllerOverride,
               dryRunStatus: snap.dryRunStatus,
             })
           : workbenchResumeSendPrompt({
               workflow: targetWorkflow,
-              material: targetWorkflow.artifacts?.material || snap.material,
-              thickness: targetWorkflow.artifacts?.thickness_mm ?? snap.thickness,
+              material: resumeMaterial,
+              thickness: resumeThickness,
               targetLabel: resolvedTargetLabel,
               startLine,
               totalLines,
               safetyWarning,
-              sendWarnings: sendProgressRef.current?.warnings,
+              sendWarnings: targetProgress?.warnings,
               controllerOverride: snap.controllerOverride,
               dryRunStatus: snap.dryRunStatus,
             });
@@ -793,6 +840,7 @@ export function useEngraveSend({
         return false;
       }
       if (abandonedByEstop(pressCount, "断点续雕")) return false;
+      if (isActiveOverlayStatus(overlayStatusRef.current)) return false;
       if (
         isSameAsCurrentDraft
         && (previewBusyRef?.current
@@ -807,6 +855,8 @@ export function useEngraveSend({
       if (sendInFlightRef.current) return false;
       sendInFlightRef.current = true;
       const prevOverlayStatus = overlayStatusRef.current;
+      const prevActiveWorkflowId = activeWorkflowIdRef.current;
+      const prevActiveWorkflow = activeWorkflowRef.current;
       overlayStatusRef.current = "preparing";
       setOverlayStatus("preparing");
       try {
@@ -898,6 +948,9 @@ export function useEngraveSend({
         const res = await postJsonRef.current("/api/workflow", payload);
         if (isApprovalRequiredResponse(res)) {
           settleInFlightRef.current(targetWfId);
+          activeWorkflowIdRef.current = prevActiveWorkflowId;
+          activeWorkflowRef.current = prevActiveWorkflow;
+          setActiveWorkflowId(prevActiveWorkflowId);
           const msg = approvalPendingMessage(res, "断点续雕");
           overlayStatusRef.current = prevOverlayStatus;
           setOverlayStatus(prevOverlayStatus);
@@ -909,8 +962,8 @@ export function useEngraveSend({
           const sr = res.data.result?.send_result || {};
           const resolvedTarget = estopTargetFromDescription(sr.target);
           if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);
-          const total = sr.total_lines || sendProgressRef.current?.total || 0;
-          const sent = sr.lines_sent || sendProgressRef.current?.sent || 0;
+          const total = sr.total_lines || targetProgress?.total || sendProgressRef.current?.total || 0;
+          const sent = sr.lines_sent || targetProgress?.sent || sendProgressRef.current?.sent || 0;
           const nextProgress = sendProgressFromResult(sr) || { sent, total, target: sr.target || "" };
           setSendProgress(nextProgress);
           if (Array.isArray(nextProgress.warnings)) {
@@ -927,7 +980,7 @@ export function useEngraveSend({
         }
         if (res?.status === 0) {
           const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
-          setSendProgress((prev) => sendProgressForUnknownResult(prev, latestRef.current.gcodeLineCount, canonicalTarget));
+          setSendProgress((prev) => sendProgressForUnknownResult(prev || targetProgress, totalLines || latestRef.current.gcodeLineCount, canonicalTarget));
           const warn = "断点续雕请求断连或超时，后端可能已恢复加工，正在持续查询原任务状态，请勿重复续雕；必要时请按急停。";
           overlayStatusRef.current = "running";
           setOverlayStatus("running");
@@ -948,7 +1001,7 @@ export function useEngraveSend({
       } catch (e) {
         const deviceConnection = deviceConnectionRef?.current;
         const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
-        setSendProgress((prev) => sendProgressForUnknownResult(prev, latestRef.current.gcodeLineCount, canonicalTarget));
+        setSendProgress((prev) => sendProgressForUnknownResult(prev || targetProgress, totalLines || latestRef.current.gcodeLineCount, canonicalTarget));
         const warn = `恢复发送网络异常（${e.message}），后端可能已启动续雕，正在查询原任务状态，请勿重复续雕。`;
         overlayStatusRef.current = "running";
         setOverlayStatus("running");
@@ -974,9 +1027,9 @@ export function useEngraveSend({
   );
 
   const resumeSend = useCallback(
-    async (explicitWorkflowId = "") => {
+    async (targetInput = "") => {
       if (sendInFlightRef.current) return undefined;
-      return runExclusive(resumeSendFlowRef, () => resumeSendFlow(explicitWorkflowId));
+      return runExclusive(resumeSendFlowRef, () => resumeSendFlow(targetInput));
     },
     [resumeSendFlow],
   );

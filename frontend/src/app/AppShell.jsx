@@ -24,15 +24,27 @@ import { HomePageV3 } from "../features/home/HomePageV3.jsx";
 import { LegacyWorkbenchView } from "../features/home/LegacyWorkbenchView.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
 import {
-  applyDraftToLegacyWorkbenchStorage,
   makeToolTitle,
   normalizeMakeTool,
 } from "../features/home/makeBridge.js";
 import { useHomeData } from "../features/home/useHomeData.js";
+import { MakeSheet } from "../features/make/MakeSheet.jsx";
+import {
+  ACTIVE_TEST_BURN_STORAGE_KEY,
+  FineCalibrationPage,
+  MaterialDetailPage,
+  MaterialsPage,
+  TestBurnSheet,
+  useCurrentMachine,
+  useMaterialLibrary,
+  useTestBurn,
+} from "../features/materials/index.js";
 import { SettingsHome } from "../features/settings/SettingsHome.jsx";
 import { TwinSheet } from "../features/twin/TwinSheet.jsx";
+import { useEngraveSession } from "../engrave/useEngraveSession.js";
 import { useActiveJobs } from "../jobs/useActiveJobs.js";
 import { LinkButton, useTheme } from "../ui/index.js";
+import { recentTaskRecall } from "../workbenchParams.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
@@ -43,7 +55,6 @@ import {
   AiCenterPage,
   CameraPage,
   DrawPage,
-  MaterialLabPage,
   TwinPage,
   VoicePage,
   useAppRouter,
@@ -52,6 +63,23 @@ import { useConnectionLifecycle } from "./useConnectionLifecycle.js";
 import { useGlobalEstop } from "./useGlobalEstop.js";
 import { useSystemInfo } from "./useSystemInfo.js";
 import { useWindowClose } from "./useWindowClose.js";
+
+function safeDecodeSegment(raw) {
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return String(raw);
+  }
+}
+
+function hasStoredActiveTestBurn() {
+  try {
+    return Boolean(globalThis.sessionStorage?.getItem?.(ACTIVE_TEST_BURN_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
 
 function LegacySubpageFrame({ backLabel, title, onBack, phone, children }) {
   return (
@@ -86,15 +114,17 @@ export function AppShell() {
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [drawAiSlotJump, setDrawAiSlotJump] = useState(null);
   const clearDrawAiSlotJump = useCallback(() => setDrawAiSlotJump(null), []);
-  const [pendingMake, setPendingMake] = useState({
-    tool: "text",
-    draft: null,
-    needsDomRecall: false,
-    nonce: 0,
+  const [makeSheet, setMakeSheet] = useState({ open: false, tool: "text" });
+  const [testBurnSheet, setTestBurnSheet] = useState({
+    open: false,
+    material: "椴木",
+    thickness: "3",
+    purpose: "raster",
   });
   const [twinSheetOpen, setTwinSheetOpen] = useState(false);
   const [twinSheetSource, setTwinSheetSource] = useState(null);
   const openTwinWithLatestRef = useRef(null);
+  const homeDataReloadRef = useRef(null);
 
   const handleLegacyRedirect = useCallback((params) => {
     if (params?.open3d) {
@@ -167,6 +197,59 @@ export function AppShell() {
     if (drawActive) setDrawMounted(true);
   }, [drawActive]);
 
+  // 材料库与试刻外壳级常驻：首次进材料页、打开试刻或检测到在途试刻后保持挂载，收起弹层或切页仍继续跟踪与响应急停
+  const [materialsActivated, setMaterialsActivated] = useState(
+    () => resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix" || hasStoredActiveTestBurn(),
+  );
+  useEffect(() => {
+    if (resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix") {
+      setMaterialsActivated(true);
+    }
+  }, [resolvedRoute.tab, resolvedRoute.page]);
+
+  const materialsMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: materialsActivated });
+  const materialsLibrary = useMaterialLibrary({
+    autoLoad: materialsActivated,
+    onExternalUpdate: () => {
+      void materialsMachine.refreshMachines();
+    },
+  });
+  const shellTestBurn = useTestBurn({
+    machine: materialsMachine,
+    connectionStatus,
+    dryRunStatus,
+    materials: materialsLibrary.materials,
+    material: testBurnSheet.material || "椴木",
+    thickness: testBurnSheet.thickness || "3",
+    readOnly: materialsLibrary.readOnly,
+    defaultTestType: "card",
+    restoreActive: materialsActivated,
+    active: testBurnSheet.open || resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix",
+    onReloadLibrary: materialsLibrary.reload,
+  });
+
+  // 创作会话外壳级常驻：与旧工作台隔离本地草稿键（moss-make-v3-*），收起弹层后在途轮询与急停登记完整保留
+  const engrave = useEngraveSession({
+    connectionForm,
+    connectionStatus,
+    activeJobs,
+    dryRunStatus,
+    networkHost: connectionForm.network_host,
+    externalMcpStatus: mcpStatus,
+    autoPreviewEnabled: makeSheet.open,
+    debounceMs: 500,
+    persist: true,
+    storagePrefix: "moss-make-v3",
+    defaultImageOrigin: "center",
+    explicitImageOrigin: true,
+    confirmStyle: "sheet",
+    onSendAccepted: () => {
+      setMakeSheet((prev) => ({ ...prev, open: false }));
+      void homeDataReloadRef.current?.({ silent: true });
+    },
+    onLog: emitDeviceLog,
+  });
+
   const homeData = useHomeData({
     connectionStatus,
     connectionForm,
@@ -174,10 +257,10 @@ export function AppShell() {
     activeJobsState,
     enabled: true,
   });
+  homeDataReloadRef.current = homeData.reload;
 
   /**
-   * 首页与「全部作品」统一的创作入口契约：
-   * 下一步由创作弹层会话直接替换为新弹层，当前过渡期进旧工作台对应工具并按需回填表单（不直接重发）。
+   * 全站统一创作入口：直接打开 MakeSheet；传入作品/草稿时走回填再打开，只出预览绝不重发；画板作品转 /draw。
    */
   const openMake = useCallback(
     (tool, draft = null) => {
@@ -186,19 +269,62 @@ export function AppShell() {
         navigateTo("/draw");
         return;
       }
-      const applied = draft
-        ? applyDraftToLegacyWorkbenchStorage(draft)
-        : { tool: normalized, needsDomRecall: false };
-      const finalTool = applied.tool || normalized;
-      setPendingMake({
-        tool: finalTool,
-        draft: draft || null,
-        needsDomRecall: Boolean(applied.needsDomRecall),
-        nonce: Date.now(),
-      });
-      navigateTo(`/?p=workbench&tool=${finalTool}`);
+      let finalNorm = normalized;
+      if (draft) {
+        const recall = recentTaskRecall(draft);
+        if (recall) {
+          engrave.draft.recallFromWorkflow(recall, draft);
+          if (recall.tool) finalNorm = normalizeMakeTool(recall.tool);
+        }
+      }
+      const sheetTool = finalNorm === "gcode" ? "file" : finalNorm;
+      setMakeSheet({ open: true, tool: sheetTool });
     },
-    [navigateTo],
+    [engrave.draft, navigateTo],
+  );
+
+  // 首页“接着刻”与创作弹层共用同一套 useEngraveSend 续刻门禁、确认框与在途跟踪
+  const handleResumeWork = useCallback(
+    (work, progress = null) => {
+      const wf = work?.workflow;
+      if (!wf?.workflow_id) return;
+      void engrave.send.resumeSend({
+        workflow: wf,
+        progress: progress || undefined,
+        status: wf.status,
+      });
+    },
+    [engrave.send],
+  );
+
+  const openTestBurn = useCallback(({ material = "椴木", thickness = "3", purpose = "raster" } = {}) => {
+    setMaterialsActivated(true);
+    setTestBurnSheet({
+      open: true,
+      material: material || "椴木",
+      thickness: String(thickness || "3"),
+      purpose: purpose || "raster",
+    });
+  }, []);
+
+  const handleUseMaterial = useCallback(
+    ({ material, thickness } = {}) => {
+      if (material) engrave.draft.setSelectedMaterial(material);
+      if (thickness && thickness !== "surface") {
+        engrave.draft.setSelectedThickness(String(thickness));
+      }
+      const curTool = engrave.draft.activeTool === "image" ? "image" : "text";
+      setMakeSheet({ open: true, tool: curTool });
+    },
+    [engrave.draft],
+  );
+
+  const openTwinFromMake = useCallback(
+    (workflow) => {
+      setTwinSheetSource(workflow || engrave.preview.workflow || null);
+      setTwinSheetOpen(true);
+    },
+    [engrave.preview.workflow],
   );
 
   const openTwinWithLatest = useCallback(() => {
@@ -242,8 +368,8 @@ export function AppShell() {
 
   const activeWorkbenchTool =
     resolvedRoute.page === "workbench"
-      ? normalizeMakeTool(resolvedRoute.params?.tool || pendingMake.tool)
-      : pendingMake.tool;
+      ? normalizeMakeTool(resolvedRoute.params?.tool || "text")
+      : "text";
 
   const renderMainPage = () => {
     const { page, params } = resolvedRoute;
@@ -253,6 +379,8 @@ export function AppShell() {
         <HomePageV3
           homeData={homeData}
           hasRunningJob={hasRunningJob}
+          resumeBusy={engrave.send.isPreparing}
+          onResumeWork={handleResumeWork}
           onOpenMake={openMake}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
@@ -280,10 +408,7 @@ export function AppShell() {
           phone={phone}
         >
           <LegacyWorkbenchView
-            key={pendingMake.nonce}
             tool={activeWorkbenchTool}
-            draft={pendingMake.draft}
-            needsDomRecall={pendingMake.needsDomRecall}
             onNavigate={navigateTo}
             connectionStatus={connectionStatus}
             setConnectionStatus={setConnectionStatus}
@@ -298,17 +423,51 @@ export function AppShell() {
       );
     }
 
-    if (page === "material-lab") {
-      return (
-        <div className="m-legacy m-legacy-body">
-          <MaterialLabPage
-            onNavigate={navigateTo}
+    if (resolvedRoute.tab === "materials") {
+      const sub = params?.subpath || "";
+      if (page === "material-lab-fix" || sub === "fix") {
+        return (
+          <FineCalibrationPage
             connectionStatus={connectionStatus}
-            setConnectionStatus={setConnectionStatus}
-            onOpenConnection={openConnectionModal}
             dryRunStatus={dryRunStatus}
+            initialMaterial={params?.mat || ""}
+            library={materialsLibrary}
+            machine={materialsMachine}
+            testBurn={shellTestBurn}
+            hideInlineBack={phone}
+            backLabel="材料"
+            onBack={goUp}
+            onStartTestBurn={openTestBurn}
+            onOpenJog={() => navigateTo("/device/laser")}
+            onOpenConnection={openConnectionModal}
           />
-        </div>
+        );
+      }
+      const detailName = page === "material-lab-detail" ? params?.mat : safeDecodeSegment(sub);
+      if (detailName) {
+        return (
+          <MaterialDetailPage
+            name={detailName}
+            connectionStatus={connectionStatus}
+            library={materialsLibrary}
+            machine={materialsMachine}
+            hideInlineBack={phone}
+            onBack={goUp}
+            onDeleted={() => navigateTo("/material-lab")}
+            onStartTestBurn={openTestBurn}
+            onUseMaterial={handleUseMaterial}
+          />
+        );
+      }
+      return (
+        <MaterialsPage
+          connectionStatus={connectionStatus}
+          library={materialsLibrary}
+          machine={materialsMachine}
+          onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}
+          onStartTestBurn={openTestBurn}
+          onOpenFineCalibration={() => navigateTo("/material-lab?view=fix")}
+        />
       );
     }
 
@@ -328,6 +487,24 @@ export function AppShell() {
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
           onOpenTwinSheet={openTwinWithLatest}
+        />
+      );
+    }
+
+    if (page === "device-laser-fix") {
+      return (
+        <FineCalibrationPage
+          connectionStatus={connectionStatus}
+          dryRunStatus={dryRunStatus}
+          library={materialsLibrary}
+          machine={materialsMachine}
+          testBurn={shellTestBurn}
+          hideInlineBack={phone}
+          backLabel="雕刻机"
+          onBack={goUp}
+          onStartTestBurn={openTestBurn}
+          onOpenJog={() => navigateTo("/device/laser")}
+          onOpenConnection={openConnectionModal}
         />
       );
     }
@@ -555,11 +732,58 @@ export function AppShell() {
           dryRunStatus={dryRunStatus}
         />
         <VoiceDeviceAllowModal voiceEnabled={voiceEnabled} voiceStatus={voiceStatus} currentPath={currentPath} />
+        <MakeSheet
+          open={makeSheet.open}
+          tool={makeSheet.tool}
+          engrave={engrave}
+          onClose={() => setMakeSheet((prev) => ({ ...prev, open: false }))}
+          connectionForm={connectionForm}
+          connectionStatus={connectionStatus}
+          dryRunStatus={dryRunStatus}
+          onNavigate={navigateTo}
+          onOpenConnect={openConnectionModal}
+          onOpenJog={() => {
+            setMakeSheet((prev) => ({ ...prev, open: false }));
+            navigateTo("/device/laser");
+          }}
+          onOpenTwin={openTwinFromMake}
+          onOpenAddMaterial={() => {
+            setMakeSheet((prev) => ({ ...prev, open: false }));
+            navigateTo("/material-lab");
+          }}
+          onLog={emitDeviceLog}
+        />
+        <TestBurnSheet
+          open={testBurnSheet.open}
+          onClose={() => setTestBurnSheet((prev) => ({ ...prev, open: false }))}
+          material={testBurnSheet.material}
+          thickness={testBurnSheet.thickness}
+          purpose={testBurnSheet.purpose}
+          connectionStatus={connectionStatus}
+          dryRunStatus={dryRunStatus}
+          library={materialsLibrary}
+          machine={materialsMachine}
+          testBurn={shellTestBurn}
+          onSelectionChange={({ material, thickness }) =>
+            setTestBurnSheet((prev) => ({
+              ...prev,
+              material: material || prev.material,
+              thickness: thickness != null ? String(thickness) : prev.thickness,
+            }))
+          }
+          onOpenJog={() => {
+            setTestBurnSheet((prev) => ({ ...prev, open: false }));
+            navigateTo("/device/laser");
+          }}
+          onOpenConnection={openConnectionModal}
+          onUseMaterial={handleUseMaterial}
+        />
         <TwinSheet
           open={twinSheetOpen}
           onClose={() => setTwinSheetOpen(false)}
           source={twinSheetSource}
           connectionStatus={connectionStatus}
+          layer={makeSheet.open ? "sheet-2" : "sheet"}
         />
         <DialogEstop />
 

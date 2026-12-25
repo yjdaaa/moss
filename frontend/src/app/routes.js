@@ -191,7 +191,22 @@ export function resolveRoute(input, caps = {}) {
   }
   if (matchesPrefix(pathname, "/material-lab")) {
     const subpath = segments.slice(1).join("/");
-    return { tab: "materials", page: "material-lab", params: subpath ? { subpath } : {} };
+    if (subpath) {
+      return { tab: "materials", page: "material-lab", params: { subpath } };
+    }
+    const view = url.searchParams.get("view");
+    const mat = url.searchParams.get("mat");
+    if (view === "fix") {
+      return {
+        tab: "materials",
+        page: "material-lab-fix",
+        params: mat ? { view: "fix", mat } : { view: "fix" },
+      };
+    }
+    if (mat) {
+      return { tab: "materials", page: "material-lab-detail", params: { mat } };
+    }
+    return { tab: "materials", page: "material-lab", params: {} };
   }
   if (segments[0] === "device") {
     return resolveDevicePath(segments, { voiceEnabled, cameraEnabled });
@@ -218,6 +233,17 @@ export function canonicalRoutePath(input, caps = {}) {
     }
     return "/";
   }
+  if (pathname === "/material-lab") {
+    const view = url.searchParams.get("view");
+    const mat = url.searchParams.get("mat");
+    if (view === "fix") {
+      return mat ? `/material-lab?view=fix&mat=${encodeURIComponent(mat)}` : "/material-lab?view=fix";
+    }
+    if (mat) {
+      return `/material-lab?mat=${encodeURIComponent(mat)}`;
+    }
+    return "/material-lab";
+  }
   return pathname;
 }
 
@@ -237,12 +263,16 @@ export function parentOf(pageOrPath) {
       const p = url.searchParams.get("p");
       return p === "works" || p === "workbench" ? "/" : null;
     }
+    if (pathname === "/material-lab") {
+      return url.searchParams.get("view") === "fix" || url.searchParams.get("mat") ? "/material-lab" : null;
+    }
     const segments = splitSegments(pathname);
     if (segments.length <= 1) return null;
     return `/${segments.slice(0, -1).join("/")}`;
   }
 
   if (raw === "works" || raw === "workbench") return "/";
+  if (raw === "material-lab-detail" || raw === "material-lab-fix") return "/material-lab";
   if (raw === "home" || raw === "draw" || raw === "material-lab" || raw === "device" || raw === "settings") {
     return null;
   }
@@ -264,6 +294,13 @@ export function routeLabel(path) {
     if (p === "works") return ROUTE_TITLES["/?p=works"];
     if (p === "workbench") return ROUTE_TITLES["/?p=workbench"];
     return ROUTE_TITLES["/"];
+  }
+  if (pathname === "/material-lab") {
+    const view = url.searchParams.get("view");
+    const mat = url.searchParams.get("mat");
+    if (view === "fix") return "让它刻得更准";
+    if (mat) return mat;
+    return ROUTE_TITLES["/material-lab"];
   }
   if (ROUTE_TITLES[pathname]) return ROUTE_TITLES[pathname];
   const segments = splitSegments(pathname);

@@ -8,7 +8,7 @@ import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 // ============================================================================
 
 test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权限回退与 parentOf", async () => {
-  const { TABS, resolveRoute, parentOf, legacyPathToRoute } = await ssrLoadModule("/src/app/routes.js");
+  const { TABS, resolveRoute, parentOf, legacyPathToRoute, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
 
   assert.deepEqual(
     TABS.map((t) => [t.id, t.path]),
@@ -32,6 +32,24 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
     page: "material-lab",
     params: { subpath: "basswood" },
   });
+  assert.deepEqual(resolveRoute("/material-lab?mat=%E6%A4%B4%E6%9C%A8", desktop), {
+    tab: "materials",
+    page: "material-lab-detail",
+    params: { mat: "椴木" },
+  });
+  assert.deepEqual(resolveRoute("/material-lab?view=fix", desktop), {
+    tab: "materials",
+    page: "material-lab-fix",
+    params: { view: "fix" },
+  });
+  assert.equal(canonicalRoutePath("/material-lab?mat=%E6%A4%B4%E6%9C%A8", desktop), "/material-lab?mat=%E6%A4%B4%E6%9C%A8");
+  assert.equal(canonicalRoutePath("/material-lab?view=fix", desktop), "/material-lab?view=fix");
+  assert.equal(parentOf("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "/material-lab");
+  assert.equal(parentOf("/material-lab?view=fix"), "/material-lab");
+  assert.equal(parentOf("material-lab-detail"), "/material-lab");
+  assert.equal(parentOf("material-lab-fix"), "/material-lab");
+  assert.equal(routeLabel("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "椴木");
+  assert.equal(routeLabel("/material-lab?view=fix"), "让它刻得更准");
   assert.deepEqual(resolveRoute("/device", desktop), { tab: "device", page: "device", params: {} });
   assert.deepEqual(resolveRoute("/device/laser", desktop), { tab: "device", page: "device-laser", params: {} });
   assert.deepEqual(resolveRoute("/device/voice", desktop), { tab: "device", page: "device-voice", params: {} });

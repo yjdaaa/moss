@@ -321,6 +321,7 @@ function MaterialManageSheet({
 export function MaterialDetailPage({
   name = "",
   connectionStatus = null,
+  hideInlineBack = false,
   onBack = null,
   onStartTestBurn = null,
   onUseMaterial = null,
@@ -417,7 +418,7 @@ export function MaterialDetailPage({
       data-selected-thickness={effectiveThickness}
     >
       <header className="m-mat-head">
-        {onBack ? (
+        {onBack && !hideInlineBack ? (
           <div className="m-mat-head-back">
             <LinkButton back onClick={onBack} data-testid="material-detail-back">
               材料

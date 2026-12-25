@@ -281,7 +281,6 @@ export function useAppRouter({
       if (cameraEnabled) {
         void preloadRef.current("/device/camera");
       }
-      void preloadRef.current("/material-lab");
       void preloadRef.current("/settings/advanced");
     }, 800);
     return () => {

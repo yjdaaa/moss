@@ -27,7 +27,7 @@ function DoneBannerCard({
   onOpenMake,
 }) {
   const work = banner.work;
-  const [step, setStep] = useState("ask"); // ask | ok | loading | suggestion | error
+  const [step, setStep] = useState("ask"); // ask | loading | suggestion | error
   const [suggestion, setSuggestion] = useState(null);
   const [errorText, setErrorText] = useState("");
   const [adopting, setAdopting] = useState(false);
@@ -47,7 +47,7 @@ function DoneBannerCard({
     }
     setErrorText(
       (typeof res?.data?.result === "string" && res.data.result)
-      || "暂时拿不到调整建议，可以进工作台手动调一下参数。",
+      || "暂时拿不到调整建议，可以打开创作界面手动调一下参数。",
     );
     setStep("error");
   };
@@ -78,7 +78,7 @@ function DoneBannerCard({
         return;
       }
       await showAlert(
-        (typeof res?.data?.result === "string" && res.data.result) || "生成新预览失败，请在工作台重试",
+        (typeof res?.data?.result === "string" && res.data.result) || "生成新预览失败，请打开创作界面重试",
         { title: "无法生成新预览", tone: "error" },
       );
     } finally {
@@ -110,7 +110,7 @@ function DoneBannerCard({
           <>
             <small className="m-banner-sub">{banner.detail}</small>
             <div className="m-banner-btns">
-              <Button size="sm" variant="sec" onClick={() => setStep("ok")}>
+              <Button size="sm" variant="sec" onClick={() => onDismiss(work.id)}>
                 刚刚好
               </Button>
               {DONE_SYMPTOMS.map((item) => (
@@ -124,16 +124,6 @@ function DoneBannerCard({
                   {item.label}
                 </Button>
               ))}
-            </div>
-          </>
-        ) : null}
-        {step === "ok" ? (
-          <>
-            <small className="m-banner-sub">记住了，这组参数效果不错。</small>
-            <div className="m-banner-btns">
-              <Button size="sm" variant="pri" onClick={() => onDismiss(work.id)}>
-                好
-              </Button>
             </div>
           </>
         ) : null}
@@ -164,7 +154,7 @@ function DoneBannerCard({
             <small className="m-banner-sub">{errorText}</small>
             <div className="m-banner-btns">
               <Button size="sm" variant="sec" onClick={() => onOpenMake?.(work.sourceType, work.workflow)}>
-                去工作台调整
+                手动调整
               </Button>
               <Button size="sm" variant="sec" onClick={() => onDismiss(work.id)}>
                 关掉
@@ -296,7 +286,7 @@ function BannerItem({
               size="sm"
               variant="pri"
               busy={busyAction === "resume"}
-              onClick={() => void onResumeWork(work)}
+              onClick={() => void onResumeWork?.(work, banner.progress)}
             >
               接着刻
             </Button>

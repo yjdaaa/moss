@@ -59,6 +59,8 @@ const MAKE_CARDS = Object.freeze([
 export function HomePageV3({
   homeData,
   hasRunningJob = false,
+  resumeBusy = false,
+  onResumeWork = null,
   onOpenMake,
   onNavigate,
   onOpenConnection,
@@ -82,7 +84,7 @@ export function HomePageV3({
 
         <HomeBanner
           banners={homeData.banners}
-          busyAction={homeData.busyAction}
+          busyAction={resumeBusy ? "resume" : homeData.busyAction}
           hasRunningJob={hasRunningJob}
           unlockDisabled={homeData.unlockDisabled}
           unlockDisabledReason={homeData.unlockDisabledReason}
@@ -90,7 +92,7 @@ export function HomePageV3({
           onAckAirOff={homeData.acknowledgeAirOff}
           onAckHalt={homeData.acknowledgeHalt}
           onUnlockAlarm={homeData.unlockAlarm}
-          onResumeWork={homeData.resumeWork}
+          onResumeWork={onResumeWork}
           onOpenMake={onOpenMake}
           onDismissStopped={homeData.dismissStopped}
           onDismissDone={homeData.dismissDone}

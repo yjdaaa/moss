@@ -45,6 +45,7 @@ function TwinSheetContent({
   machineLimits,
   connectionStatus,
   stale,
+  layer = "sheet",
 }) {
   const { theme } = useTheme();
   const [view, setView] = useState(initialView === "art" ? "art" : "machine");
@@ -288,6 +289,7 @@ function TwinSheetContent({
       onClose={onClose}
       title={title || "立体看看"}
       size="lg"
+      layer={layer}
       closeLabel="完成"
       headerRight={null}
       abandonOnEstop={false}
@@ -396,6 +398,7 @@ export function TwinSheet({
   machineLimits = null,
   connectionStatus = null,
   stale = false,
+  layer = "sheet",
 }) {
   if (!open) return null;
   return (
@@ -407,6 +410,7 @@ export function TwinSheet({
       machineLimits={machineLimits}
       connectionStatus={connectionStatus}
       stale={stale}
+      layer={layer}
     />
   );
 }

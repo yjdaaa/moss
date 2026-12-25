@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Folder, Layers, Plus } from "lucide-react";
+import { Folder, Layers, Plus, SlidersHorizontal } from "lucide-react";
 import { LIBRARY_NOT_READY_REASON } from "../../materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import {
@@ -30,6 +30,7 @@ export function MaterialsPage({
   connectionStatus = null,
   onSelectMaterial = null,
   onStartTestBurn = null,
+  onOpenFineCalibration = null,
   library: externalLibrary = null,
   machine: externalMachine = null,
 }) {
@@ -210,6 +211,16 @@ export function MaterialsPage({
           onClick={() => setIoOpen(true)}
           data-testid="materials-io-btn"
         />
+        {onOpenFineCalibration ? (
+          <Row
+            tile={<Tile tone="indigo" icon={<SlidersHorizontal />} />}
+            title="让它刻得更准"
+            subtitle="边缘发毛、两头黑点、切下来偏小，按毛病找"
+            chevron
+            onClick={onOpenFineCalibration}
+            data-testid="materials-fine-cal-btn"
+          />
+        ) : null}
       </Group>
 
       <AddMaterialSheet

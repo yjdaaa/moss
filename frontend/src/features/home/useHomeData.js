@@ -1,20 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approvalState.js";
-import { trackInFlight } from "../../app/inFlightTargets.js";
 import { emitDeviceLog } from "../../deviceConnection.js";
-import { drawConnectionPayload, drawTargetLabel } from "../../drawConnection.js";
 import { estopPressCount, onEstopPressed } from "../../estopBus.js";
-import {
-  canResumeJob,
-  getDryRunResumeBlockedMessage,
-  sendProgressFromResult,
-} from "../../estopResumeState.js";
-import { estopTargetArgs } from "../../globalEstop.js";
 import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../registrationState.js";
-import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
-import { runExclusive, workbenchResumeSendPrompt } from "../../workbenchParams.js";
 import {
   RECENT_DRAFTS_REQUEST,
   RECENT_WORKS_REQUEST,
@@ -71,15 +60,8 @@ export function useHomeData({
 
   const postRef = useRef(postJsonFn);
   postRef.current = postJsonFn;
-  const connStatusRef = useRef(connectionStatus);
-  connStatusRef.current = connectionStatus;
-  const connFormRef = useRef(connectionForm);
-  connFormRef.current = connectionForm;
-  const dryRunRef = useRef(dryRunStatus);
-  dryRunRef.current = dryRunStatus;
   const activeJobsRef = useRef(activeJobsState);
   activeJobsRef.current = activeJobsState;
-  const resumeFlowRef = useRef(false);
   const reqSeqRef = useRef(0);
 
   const loadRecent = useCallback(async ({ silent = false } = {}) => {
@@ -240,107 +222,6 @@ export function useHomeData({
     await headRunnerRef.current({ kind: "unlock" }, unlockGuardRef.current);
   }, []);
 
-  // 4. 断点续雕（严格走现有 canResumeJob、外部占用检查、workbenchResumeSendPrompt 二次确认、急停作废复核与在途急停登记）
-  const resumeWork = useCallback(async (work) => {
-    const wf = work?.workflow;
-    if (!wf?.workflow_id) return;
-    await runExclusive(resumeFlowRef, async () => {
-      const dryRunOn = Boolean(dryRunRef.current?.enabled);
-      const progress = sendProgressFromResult(wf.send_result);
-      const dryBlocked = getDryRunResumeBlockedMessage(progress, wf.status, dryRunOn);
-      if (dryBlocked) {
-        await showAlert(dryBlocked, { title: "无法接着刻", tone: "warning" });
-        return;
-      }
-      if (!canResumeJob(progress, wf.status, dryRunOn)) {
-        await showAlert("这个任务没有可用的断点记录，请点「从头刻」重新生成预览。", {
-          title: "无法接着刻",
-          tone: "warning",
-        });
-        return;
-      }
-      const curStatus = connStatusRef.current;
-      const curJobs = activeJobsRef.current?.jobs || [];
-      if (isExternalMachineBusy(curStatus, curJobs.length > 0)) {
-        await showAlert(externalMachineBusyReason(curStatus), { title: "机器忙碌中", tone: "warning" });
-        return;
-      }
-      if (!curStatus?.connected) {
-        await showAlert("请先连接雕刻机，再从断点接着刻。", { title: "未连接雕刻机", tone: "warning" });
-        return;
-      }
-
-      const estopBefore = estopPressCount();
-      const form = connFormRef.current || {};
-      const targetLabel = progress.target || drawTargetLabel(form);
-      const prompt = workbenchResumeSendPrompt({
-        progress,
-        targetLabel,
-        material: work.material,
-        thickness: work.thickness,
-        dryRunStatus: dryRunRef.current,
-      });
-
-      const ok = await showConfirm(prompt.message, {
-        title: prompt.title,
-        tone: "warning",
-        danger: true,
-        defaultFocus: "cancel",
-        confirmText: prompt.confirmText,
-        cancelText: "取消",
-      });
-      if (!ok) return;
-      if (estopPressCount() !== estopBefore) {
-        await showAlert("确认期间按下了急停，已取消续雕。", { title: "已取消续雕", tone: "warning" });
-        return;
-      }
-      if (!connStatusRef.current?.connected) {
-        await showAlert("确认期间设备已断开连接，已取消续雕。", { title: "已取消续雕", tone: "warning" });
-        return;
-      }
-
-      const connPayload = drawConnectionPayload(form);
-      const estopTarget = estopTargetArgs(form);
-      setBusyAction("resume");
-      try {
-        const res = await postRef.current("/api/workflow", {
-          action: "resume",
-          workflow_id: wf.workflow_id,
-          confirmed: true,
-          ...connPayload,
-        });
-        if (isApprovalRequiredResponse(res)) {
-          await showAlert(approvalPendingMessage(res, "断点续雕"), {
-            title: "等待桌面审批",
-            tone: "info",
-          });
-          return;
-        }
-        if (res?.ok && res?.data?.success) {
-          trackInFlight(wf.workflow_id, estopTarget);
-          void loadRecent({ silent: true });
-          return;
-        }
-        if (res?.status === 0) {
-          // 请求无回音按结果未知持续跟踪急停目标，绝不伪报失败
-          trackInFlight(wf.workflow_id, estopTarget);
-          await showAlert(
-            "续雕请求没有收到回音，设备可能已经启动。请以现场机床状态为准，必要时立即按急停。",
-            { title: "续雕状态未知", tone: "warning" },
-          );
-          return;
-        }
-        const reason =
-          (typeof res?.data?.result === "string" && res.data.result)
-          || res?.data?.detail?.message
-          || "后端拒绝了续雕请求";
-        await showAlert(reason, { title: "无法接着刻", tone: "error" });
-      } finally {
-        setBusyAction("");
-      }
-    });
-  }, [loadRecent]);
-
   const banners = useMemo(
     () =>
       resolveHomeBanners({
@@ -387,6 +268,5 @@ export function useHomeData({
     acknowledgeAirOff,
     acknowledgeHalt,
     unlockAlarm,
-    resumeWork,
   };
 }
