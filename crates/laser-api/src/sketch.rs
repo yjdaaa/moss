@@ -68,7 +68,7 @@ pub(crate) struct SketchGeometry {
     pub closed: Vec<Vec<Point>>,
     /// 要描的开放线段
     pub open: Vec<Vec<Point>>,
-    /// 要填满的闭合图形（每个图形单独按奇偶规则填）
+    /// 要填满的闭合图形（每个图形各按奇偶规则；与别的填充图形、文字重叠时合并后只填一次）
     pub filled_shapes: Vec<Vec<Point>>,
     /// 要填满的文字（同一段文字的字形轮廓一起按非零规则填，字里的孔不填）
     pub filled_text: Vec<Vec<Vec<Point>>>,

@@ -1,0 +1,607 @@
+/* ============================================================
+   MOSS 新样式弹层（版本三）：遮罩、面板 Sheet、确认框 Dialog、挑选浮层 Picker、提示 Toast
+   backdrop-filter 仅用于 .m-scrim 与 .m-sf（共 2 条，预留 4 条给后续外壳与 .m-glass）。
+   ============================================================ */
+
+/* ---------- 遮罩与弹层层级 ---------- */
+.m-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--m-z-sheet);
+  display: grid;
+  place-items: center;
+  padding: max(20px, var(--estop-safe-top, 20px)) 20px 20px;
+  background: var(--m-scrim);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  animation: mFadeIn var(--m-dur-mid) ease-out;
+}
+
+.m-scrim-over {
+  z-index: var(--m-z-dialog);
+}
+
+html.is-phone .m-scrim {
+  place-items: end stretch;
+  padding: max(12px, var(--estop-safe-top, 12px)) 0 0;
+}
+
+/* ---------- 面板 Sheet ---------- */
+.m-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--m-w-sheet), 100%);
+  max-height: calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px);
+  border-radius: var(--m-r-sheet);
+  background: var(--m-bg);
+  color: var(--m-ink);
+  box-shadow: var(--m-pop-sh);
+  overflow: hidden;
+  outline: none;
+  animation: mPopIn var(--m-dur-slow) var(--m-ease);
+}
+
+.m-sheet-lg {
+  width: min(var(--m-w-sheet), 100%);
+  height: min(706px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px));
+}
+
+.m-sheet-md {
+  width: min(var(--m-w-sheet-md), 100%);
+}
+
+.m-sheet-sm {
+  width: min(var(--m-w-sheet-sm), 100%);
+}
+
+.m-sheet-np {
+  width: min(var(--m-w-sheet-np), 100%);
+  height: min(726px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px));
+}
+
+.m-sb {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  min-height: 54px;
+  padding: 0 20px;
+}
+
+.m-sb-left {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-theme="dark"]:not(.is-phone) .m-sb .m-link {
+  color: var(--m-muted);
+}
+
+@media (hover: hover) {
+  html[data-theme="dark"]:not(.is-phone) .m-sb .m-link:hover:not(:disabled) {
+    color: var(--m-ink);
+    text-decoration: none;
+  }
+}
+
+.m-sb-title {
+  font-size: var(--m-fs-17);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--m-ink);
+  text-align: center;
+}
+
+.m-sb-right {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 20px 22px;
+}
+
+.m-sf {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--m-line);
+  background: var(--m-tab);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+html:not(.is-phone) .m-sf .m-btn {
+  height: var(--m-h-btn-big);
+  padding: 0 22px;
+  font-size: var(--m-fs-15);
+}
+
+@media (max-width: 820px) {
+  .m-sheet-lg {
+    width: min(var(--m-w-sheet), calc(100vw - 32px));
+  }
+}
+
+html.is-phone .m-sheet {
+  width: 100%;
+  max-height: calc(100dvh - max(12px, var(--estop-safe-top, 12px)));
+  border-radius: var(--m-r-sheet) var(--m-r-sheet) 0 0;
+  animation: mSheetUp var(--m-dur-slow) var(--m-ease-sheet);
+}
+
+html.is-phone .m-sheet::before {
+  content: "";
+  display: block;
+  flex: none;
+  width: 38px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--m-handle-bg);
+  margin: 8px auto 0;
+}
+
+html.is-phone .m-sheet-lg,
+html.is-phone .m-sheet-np {
+  height: 100%;
+}
+
+html.is-phone .m-sb {
+  min-height: 48px;
+  padding: 0 16px;
+}
+
+html.is-phone .m-sheet-body {
+  padding: 0 16px 20px;
+}
+
+html.is-phone .m-sf {
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+/* ---------- 确认框 Dialog（AppDialog 新样式） ---------- */
+.m-dlg {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--m-w-dlg), 100%);
+  max-height: calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px);
+  border-radius: var(--m-r-dlg);
+  background: var(--m-surface);
+  color: var(--m-ink);
+  box-shadow: var(--m-pop-sh);
+  overflow: hidden;
+  outline: none;
+  animation: mPopIn var(--m-dur-slow) var(--m-ease);
+}
+
+.m-dlg-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 20px 4px 22px;
+}
+
+.m-dlg-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.m-dlg-ic {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--m-r-in);
+  flex: none;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+}
+
+.m-dlg-ic svg {
+  width: 17px;
+  height: 17px;
+}
+
+.m-dlg-ic-ok {
+  background: var(--m-green-soft);
+  color: var(--m-green-ink);
+}
+
+.m-dlg-ic-warn {
+  background: var(--m-amber-soft);
+  color: var(--m-amber-ink);
+}
+
+.m-dlg-ic-error {
+  background: var(--m-red-soft);
+  color: var(--m-red-ink);
+}
+
+.m-dlg-title {
+  font-size: var(--m-fs-18);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--m-ink);
+  word-break: break-word;
+}
+
+.m-ui .m-dlg-close.mat-modal-close {
+  width: 30px;
+  height: 30px;
+  margin-top: -2px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--m-fill);
+  color: var(--m-muted);
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .m-ui .m-dlg-close.mat-modal-close:hover:not(:disabled) {
+    background: var(--m-fill-2);
+    color: var(--m-ink);
+  }
+}
+
+html.is-phone .m-ui .m-dlg-close.mat-modal-close {
+  min-width: 44px;
+  min-height: 44px;
+  margin: -8px -8px 0 0;
+}
+
+.m-dlg-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 22px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.m-dlg-msg {
+  font-size: var(--m-fs-14);
+  line-height: 1.55;
+  color: var(--m-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.m-dlg-list {
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+}
+
+.m-dlg-list .m-row {
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+.m-dlg-list .m-row-t {
+  font-size: var(--m-fs-14);
+  font-weight: 400;
+  color: var(--m-muted);
+}
+
+.m-dlg-list .m-row-v {
+  font-size: var(--m-fs-14);
+  font-weight: 500;
+  color: var(--m-ink);
+}
+
+.m-dlg-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 18px 22px 22px;
+}
+
+html.is-phone .m-dlg {
+  width: 100%;
+  max-height: calc(100dvh - max(12px, var(--estop-safe-top, 12px)));
+  border-radius: var(--m-r-dlg) var(--m-r-dlg) 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  animation: mSheetUp var(--m-dur-slow) var(--m-ease-sheet);
+}
+
+html.is-phone .m-dlg-msg {
+  font-size: var(--m-fs-15);
+}
+
+html.is-phone .m-dlg-foot {
+  flex-direction: column-reverse;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+html.is-phone .m-dlg-foot .m-btn {
+  width: 100%;
+}
+
+/* ---------- 挑选浮层 Picker ---------- */
+.m-veil {
+  position: fixed;
+  inset: 0;
+  z-index: var(--m-z-pop);
+  background: transparent;
+}
+
+html.is-phone .m-veil {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding-top: max(12px, var(--estop-safe-top, 12px));
+  background: var(--m-scrim);
+}
+
+.m-pop {
+  position: fixed;
+  width: 308px;
+  max-width: calc(100vw - 24px);
+  max-height: min(420px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 24px));
+  border-radius: var(--m-r-pop);
+  background: var(--m-surface);
+  color: var(--m-ink);
+  box-shadow: var(--m-pop-sh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+  animation: mPopIn var(--m-dur-mid) var(--m-ease);
+}
+
+.m-pop .m-row {
+  min-height: 43px;
+  padding: 7px 14px;
+}
+
+.m-pop .m-row + .m-row::before {
+  left: 14px;
+}
+
+.m-pop .m-row + .m-row.m-row-has-sw::before {
+  left: 50px;
+}
+
+.m-pop-head {
+  display: none;
+}
+
+.m-pop-foot {
+  border-top: 1px solid var(--m-line);
+}
+
+html.is-phone .m-pop {
+  position: relative;
+  left: auto;
+  top: auto;
+  width: 100%;
+  max-width: none;
+  max-height: 100%;
+  border-radius: var(--m-r-pop) var(--m-r-pop) 0 0;
+  background: var(--m-bg);
+  padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  animation: mSheetUp var(--m-dur-mid) var(--m-ease-sheet);
+}
+
+html.is-phone .m-pop::before {
+  content: "";
+  display: block;
+  width: 38px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--m-handle-bg);
+  margin: 0 auto 12px;
+}
+
+html.is-phone .m-pop-head {
+  display: block;
+  font-size: var(--m-fs-17);
+  font-weight: 600;
+  text-align: center;
+  padding-bottom: 14px;
+  color: var(--m-ink);
+}
+
+html.is-phone .m-pop-list {
+  background: var(--m-surface);
+  border-radius: var(--m-r-card);
+  box-shadow: var(--m-card-sh);
+  overflow: hidden;
+}
+
+html.is-phone .m-pop .m-row {
+  min-height: 50px;
+  padding: 7px 16px;
+}
+
+/* ---------- 提示条 Toast（低于急停层级，不遮挡急停） ---------- */
+.m-toast-stack {
+  position: fixed;
+  left: 50%;
+  top: max(12px, var(--estop-safe-top, 12px));
+  transform: translateX(-50%);
+  z-index: var(--m-z-toast);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(460px, calc(100vw - 24px));
+  pointer-events: none;
+}
+
+.m-toast {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface);
+  color: var(--m-ink);
+  box-shadow: var(--m-toast-sh);
+  font-size: var(--m-fs-14);
+  line-height: 1.45;
+  overflow: hidden;
+  pointer-events: auto;
+  animation: mPopIn var(--m-dur-mid) var(--m-ease);
+}
+
+.m-toast-compact {
+  width: auto;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 10px 18px;
+  background: var(--m-ink);
+  color: var(--m-bg);
+  font-weight: 500;
+}
+
+.m-toast-ok {
+  box-shadow: var(--m-toast-sh), inset 0 0 0 1px var(--m-green-line);
+}
+
+.m-toast-warn {
+  box-shadow: var(--m-toast-sh), inset 0 0 0 1px var(--m-amber-line);
+}
+
+.m-toast-bad {
+  box-shadow: var(--m-toast-sh), inset 0 0 0 1px var(--m-bad-line);
+}
+
+.m-toast-ic {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.m-toast-ok .m-toast-ic {
+  color: var(--m-green-ink);
+}
+
+.m-toast-warn .m-toast-ic {
+  color: var(--m-amber-ink);
+}
+
+.m-toast-bad .m-toast-ic {
+  color: var(--m-red-ink);
+}
+
+.m-toast-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-toast-title {
+  font-weight: 600;
+  color: inherit;
+}
+
+.m-toast-detail {
+  margin-top: 2px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+.m-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.m-toast-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--m-green);
+  transform-origin: left center;
+  animation-name: mToastCountdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.m-toast-warn .m-toast-bar {
+  background: var(--m-amber);
+}
+
+.m-toast-bad .m-toast-bar {
+  background: var(--m-red);
+}
+
+/* ---------- 补位急停（新样式，永远最高层） ---------- */
+.m-dialog-estop {
+  position: fixed;
+  z-index: var(--m-z-estop);
+  box-sizing: border-box;
+  padding: 0;
+  justify-content: center;
+}
+
+/* ---------- 弹层进场与倒计时动画（仅动 transform / opacity） ---------- */
+@keyframes mFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mSheetUp {
+  from {
+    opacity: 0.4;
+    transform: translateY(34px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mToastCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

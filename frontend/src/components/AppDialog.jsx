@@ -1,66 +1,39 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
-import { abandonDialogs, enterKeyOutcome, resolveDialog, subscribe, trapTabTarget } from "../appDialog.js";
+import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, subscribe, trapTabTarget } from "../appDialog.js";
 import { useEstopAbandon } from "../usePageEstop.js";
+import { Button } from "../ui/controls/Button.jsx";
+import { Check, Field } from "../ui/controls/Inputs.jsx";
+import { Warn } from "../ui/controls/Display.jsx";
 import { OriginBadge } from "./OriginBadge.jsx";
 
+export { getTopmostModalContainer, isTopmostModalBackdrop } from "../ui/modalStack.js";
+
 const TONE_META = {
-  info: { Icon: Info },
-  success: { Icon: CheckCircle2 },
-  warning: { Icon: AlertTriangle },
-  error: { Icon: ShieldAlert },
+  info: { Icon: Info, cls: "" },
+  success: { Icon: CheckCircle2, cls: "m-dlg-ic-ok" },
+  warning: { Icon: AlertTriangle, cls: "m-dlg-ic-warn" },
+  error: { Icon: ShieldAlert, cls: "m-dlg-ic-error" },
 };
 
-/**
- * 判断给定模态框遮罩是否为当前可见模态栈的最顶层（含跨 Portal 与根层叠比较），
- * 防止多层弹窗叠加时 window 冒泡监听按 FIFO 先关掉底层弹窗。
- */
-export function getTopmostModalContainer(doc = globalThis.document, win = globalThis.window, excludeEl = null) {
-  if (!doc) return null;
-  const appDialog = doc.querySelector?.('[data-testid="app-dialog"]');
-  if (appDialog && appDialog !== excludeEl) return appDialog;
-  const all = Array.from(doc.querySelectorAll?.(".mat-modal-backdrop, .modal-backdrop, .send-overlay.show") || []);
-  const visible = all.filter((el) => {
-    if (el === excludeEl) return false;
-    const style = win?.getComputedStyle?.(el);
-    if (!style) return true;
-    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || "1") > 0;
-  });
-  if (visible.length === 0) return null;
-  let topmost = null;
-  let topZ = -Infinity;
-  for (const el of visible) {
-    const z = el.closest?.(".ob-main")
-      ? 1
-      : Number.parseInt(win?.getComputedStyle?.(el)?.zIndex ?? "0", 10) || 0;
-    if (z >= topZ) {
-      topZ = z;
-      topmost = el;
-    }
-  }
-  return topmost;
-}
-
-export function isTopmostModalBackdrop(backdropEl, doc = globalThis.document, win = globalThis.window) {
-  if (!backdropEl || !doc) return true;
-  if (doc.querySelector?.('[data-testid="app-dialog"]')) return false;
-  const topmost = getTopmostModalContainer(doc, win);
-  // 自己被隐藏（例如画板切到别的页面）时不算顶层，不响应按键
-  if (!topmost) return win?.getComputedStyle?.(backdropEl)?.display !== "none";
-  return topmost === backdropEl;
-}
+const DIALOG_FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * 全局应用内对话框宿主。挂载一次即可；由 appDialog.js 的
- * showAlert / showConfirm 驱动，样式复用 mat-modal 体系。
+ * 全局应用内对话框宿主（版本三新样式）。
+ * 挂载一次即可；由 appDialog.js 的 showAlert / showConfirm / showChoice / showPrompt / showEstopResult 驱动，
+ * 自带 `.m-ui` 与 `.m-raised` 作用域隔离，在旧页面与新页面上均可正常渲染。
  */
 export function AppDialogHost() {
-  const [dialog, setDialog] = useState(null);
+  const [dialog, setDialog] = useState(() => getCurrentDialog());
   const [promptText, setPromptText] = useState("");
+  const [checked, setChecked] = useState(false);
   const promptTextRef = useRef("");
+  const checkedRef = useRef(false);
   const confirmRef = useRef(null);
   const cancelRef = useRef(null);
+  const checkRef = useRef(null);
   const inputRef = useRef(null);
   const dialogRef = useRef(null);
 
@@ -70,19 +43,26 @@ export function AppDialogHost() {
 
   useEffect(() => {
     if (!dialog) return undefined;
+    const previousFocus = typeof document !== "undefined" ? document.activeElement : null;
     const initialText = dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : "";
     setPromptText(initialText);
     promptTextRef.current = initialText;
+    setChecked(false);
+    checkedRef.current = false;
+
     const timer = window.setTimeout(() => {
       if (dialog.kind === "prompt") {
         inputRef.current?.focus();
         inputRef.current?.select?.();
       } else if (dialog.defaultFocus === "cancel" && cancelRef.current) {
         cancelRef.current.focus();
+      } else if (dialog.requireCheck) {
+        (cancelRef.current || checkRef.current)?.focus();
       } else {
         confirmRef.current?.focus();
       }
     }, 30);
+
     const onKey = (e) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
@@ -94,23 +74,25 @@ export function AppDialogHost() {
         const action = e.target?.closest?.("[data-dialog-action]")?.getAttribute("data-dialog-action");
         e.preventDefault();
         e.stopPropagation();
-        // 危险确认框里焦点不在按钮上（点了文字、弹出后 30 ms 内焦点没挪过来）时回车不确认，只把焦点拉回取消键
+        // 危险确认框里焦点不在按钮上（点了文字、弹出后 30 ms 内焦点没挪过来）时回车不确认，只把焦点拉回取消键；
+        // 需要勾选确认时未勾选同样拦下回车。
         const outcome = enterKeyOutcome(dialog, action);
+        const locked = Boolean(dialog.requireCheck) && !checkedRef.current;
         if (outcome === "dismiss") {
           resolveDialog(dialog.id, null);
         } else if (outcome === "cancel") {
           resolveDialog(dialog.id, dialog.kind === "prompt" ? null : false);
         } else if (outcome === "focus-cancel") {
           cancelRef.current?.focus();
+        } else if (locked) {
+          checkRef.current?.focus();
         } else {
           resolveDialog(dialog.id, dialog.kind === "prompt" ? promptTextRef.current : true);
         }
       } else if (e.key === "Tab") {
         // 模态弹窗：焦点在弹窗内循环，不跑到背后的页面
         const root = dialogRef.current;
-        const items = root
-          ? Array.from(root.querySelectorAll("button:not([disabled]), input:not([disabled])"))
-          : [];
+        const items = root ? Array.from(root.querySelectorAll(DIALOG_FOCUSABLE)) : [];
         const target = trapTabTarget(items.length, items.indexOf(document.activeElement), e.shiftKey);
         if (target !== null) {
           e.preventDefault();
@@ -122,109 +104,151 @@ export function AppDialogHost() {
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("keydown", onKey, true);
+      if (
+        previousFocus
+        && typeof document !== "undefined"
+        && document.contains(previousFocus)
+        && typeof previousFocus.focus === "function"
+      ) {
+        previousFocus.focus();
+      }
     };
   }, [dialog]);
 
   if (!dialog) return null;
 
   const meta = TONE_META[dialog.tone] || TONE_META.info;
-  const { Icon } = meta;
+  const { Icon, cls: iconToneClass } = meta;
   const isPrompt = dialog.kind === "prompt";
   const isConfirm = dialog.kind === "confirm" || dialog.kind === "choice" || isPrompt;
-  const confirmClass = dialog.danger
-    ? "btn btn-danger"
-    : dialog.tone === "error"
-      ? "btn btn-danger"
-      : "btn btn-primary";
+  const confirmLocked = Boolean(dialog.requireCheck) && !checked;
+  const confirmVariant = dialog.danger || dialog.tone === "error" ? "danger" : "pri";
 
   const content = (
-    <div className="mat-modal-backdrop app-dialog-backdrop app-dialog-ext-box">
+    <div className="m-ui m-scrim m-scrim-over" data-modal-layer="dialog">
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className={`mat-modal app-dialog app-dialog--${dialog.tone}`}
+        className="m-dlg m-raised"
         role={isConfirm ? "alertdialog" : "dialog"}
         aria-modal="true"
         aria-labelledby={`app-dialog-title-${dialog.id}`}
         data-testid="app-dialog"
+        data-tone={dialog.tone}
       >
-        <div className="mat-modal-head app-dialog-head">
-          <h3 id={`app-dialog-title-${dialog.id}`} className="app-dialog-title">
-            <span className="app-dialog-icon">
-              <Icon size={18} />
-            </span>
-            <span className="app-dialog-title-text">{dialog.title}</span>
+        <div className="m-dlg-head">
+          <h3 id={`app-dialog-title-${dialog.id}`} className="m-dlg-title-wrap">
+            {dialog.tone !== "info" ? (
+              <span className={`m-dlg-ic${iconToneClass ? ` ${iconToneClass}` : ""}`} aria-hidden="true">
+                <Icon />
+              </span>
+            ) : null}
+            <span className="m-dlg-title">{dialog.title}</span>
           </h3>
           <button
             type="button"
-            className="mat-modal-close"
+            className="m-iconbtn m-iconbtn-sm m-dlg-close mat-modal-close"
             data-dialog-action="dismiss"
             onClick={() => resolveDialog(dialog.id, null)}
             title={isConfirm ? "取消" : "关闭"}
             aria-label={isConfirm ? "取消" : "关闭"}
           >
-            <X size={16} />
+            <X aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mat-modal-body app-dialog-body">
-          {dialog.origin ? (
-            <div className="app-dialog-message">
-              {String(dialog.message || "").split("\n").map((line, idx) => {
-                const isOriginLine = line.startsWith("对刀起点：");
-                return (
-                  <div key={idx} className={isOriginLine ? "app-dialog-origin-line" : undefined}>
-                    {isOriginLine ? <OriginBadge origin={dialog.origin} /> : null}
-                    <span>{line}</span>
-                  </div>
-                );
-              })}
+        <div className="m-dlg-body">
+          {dialog.message ? (
+            dialog.origin ? (
+              <div className="m-dlg-msg">
+                {String(dialog.message).split("\n").map((line, idx) => {
+                  const isOriginLine = line.startsWith("对刀起点：");
+                  return (
+                    <div key={idx} className={isOriginLine ? "app-dialog-origin-line" : undefined}>
+                      {isOriginLine ? <OriginBadge origin={dialog.origin} /> : null}
+                      <span>{line}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="m-dlg-msg">{dialog.message}</p>
+            )
+          ) : null}
+
+          {dialog.items ? (
+            <div className="m-dlg-list" data-testid="app-dialog-items">
+              {dialog.items.map((item, idx) => (
+                <div key={idx} className="m-row">
+                  <span className="m-row-t">{item.label}</span>
+                  <span className={`m-row-v ${item.mono ? "m-mono" : "m-num"}`}>{item.value}</span>
+                </div>
+              ))}
             </div>
-          ) : (
-            <p className="app-dialog-message">{dialog.message}</p>
-          )}
-          {isPrompt && (
-            <input
+          ) : null}
+
+          {dialog.warning ? (
+            <Warn tone={dialog.warning.tone} title={dialog.warning.title || null} data-testid="app-dialog-warning">
+              {dialog.warning.text}
+            </Warn>
+          ) : null}
+
+          {dialog.requireCheck ? (
+            <Check
+              ref={checkRef}
+              checked={checked}
+              onChange={(next) => {
+                setChecked(next);
+                checkedRef.current = next;
+              }}
+              label={dialog.requireCheck.label}
+              description={dialog.requireCheck.description || null}
+              data-testid="app-dialog-check"
+            />
+          ) : null}
+
+          {isPrompt ? (
+            <Field
               ref={inputRef}
               type="text"
-              className="text-input mono"
               value={promptText}
               placeholder={dialog.placeholder || ""}
-              onChange={(e) => {
-                setPromptText(e.target.value);
-                promptTextRef.current = e.target.value;
+              inputClassName="m-mono"
+              onChange={(val) => {
+                setPromptText(val);
+                promptTextRef.current = val;
               }}
               data-testid="app-dialog-input"
             />
-          )}
+          ) : null}
         </div>
 
-        <div className="mat-modal-foot app-dialog-foot">
-          {isConfirm && (
-            <button
+        <div className="m-dlg-foot app-dialog-foot">
+          {isConfirm ? (
+            <Button
               ref={cancelRef}
-              type="button"
-              className="btn btn-ghost"
+              variant="sec"
               data-dialog-action="cancel"
               onClick={() => resolveDialog(dialog.id, isPrompt ? null : false)}
             >
               {dialog.cancelText}
-            </button>
-          )}
-          <button
+            </Button>
+          ) : null}
+          <Button
             ref={confirmRef}
-            type="button"
-            className={confirmClass}
+            variant={confirmVariant}
+            disabled={confirmLocked}
             data-dialog-action="confirm"
-            data-estop={dialog.confirmsEstop || undefined}
+            data-estop={dialog.confirmsEstop ? "true" : undefined}
             onClick={() => resolveDialog(dialog.id, isPrompt ? promptText : true)}
           >
             {dialog.confirmText}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
   );
+
   return typeof document !== "undefined" && document.body
     ? createPortal(content, document.body)
     : content;

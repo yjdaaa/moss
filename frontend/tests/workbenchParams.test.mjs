@@ -966,6 +966,10 @@ test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回�
   const recLib = recentTaskRecall(libraryText);
   assert.equal(recLib.custom, undefined, "普通材料库任务回填不得强开自定义参数");
   assert.equal(recLib.engraveRoute, "image", "文字任务回填必须保留原雕刻路线");
+  for (const grouping of ["auto", "contour"]) {
+    const rec = recentTaskRecall({ ...libraryText, input: { ...libraryText.input, fill_options: { grouping } } });
+    assert.equal(rec.fillSettingsPatch.grouping, grouping, "回填请求时选的填法");
+  }
   assert.deepEqual(recLib.fillSettingsPatch, {
     grouping: "individual",
     angleDeg: "45",

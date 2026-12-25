@@ -1,0 +1,205 @@
+/* ============================================================
+   MOSS 立体看看弹层（TwinSheet）样式
+   - 对标版本三原型 d3 / d3-dark 电脑与手机布局；
+   - 不新增 backdrop-filter；所有字号、圆角与常规色均走 --m-* 令牌；
+   - 三维画布锁死 touch-action: none，单指旋转与双指缩放不带动底页滚动。
+   ============================================================ */
+
+.m-twin-sheet-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.m-twin-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 影棚舞台区（深浅两套渐变，切换只变底色） ---------- */
+.m-twin-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  margin: 0 20px;
+  border-radius: var(--m-r-big);
+  background: radial-gradient(110% 85% at 50% 24%, #FFFFFF 0%, #ECECF2 58%, #DFDFE8 100%);
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overscroll-behavior: contain;
+}
+
+html[data-theme="dark"] .m-twin-stage {
+  background: radial-gradient(110% 85% at 50% 22%, #212128 0%, #141418 58%, #0B0B0E 100%);
+  box-shadow: 0 0 0 1px var(--m-line);
+}
+
+.m-twin-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-twin-webgl-canvas {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-twin-webgl-canvas:active {
+  cursor: grabbing;
+}
+
+.m-twin-webgl-canvas canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  touch-action: none;
+}
+
+.m-twin-state {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.m-twin-stale-badge {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  pointer-events: none;
+}
+
+/* ---------- 无 WebGL 时的 2D 平面降级视图 ---------- */
+.m-twin-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+}
+
+.m-twin-fallback-svg {
+  width: 100%;
+  height: calc(100% - 36px);
+  max-width: 560px;
+  display: block;
+}
+
+.m-twin-fallback-note {
+  flex: none;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  text-align: center;
+}
+
+/* ---------- 底部控制栏（视角切换 + 播放/进度/时间 或 实时状态） ---------- */
+.m-twin-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px 20px;
+}
+
+.m-twin-view-seg {
+  flex: none;
+}
+
+.m-ui .m-iconbtn.m-twin-play-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--m-ink);
+  color: var(--m-bg);
+  box-shadow: var(--m-btn-pri-sh);
+}
+
+@media (hover: hover) {
+  .m-ui .m-iconbtn.m-twin-play-btn:hover:not(:disabled) {
+    background: var(--m-ink);
+    color: var(--m-bg);
+    opacity: 0.9;
+  }
+}
+
+.m-ui .m-iconbtn.m-twin-play-btn svg {
+  width: 17px;
+  height: 17px;
+  fill: currentColor;
+}
+
+.m-twin-play-icon {
+  transform: translateX(1px);
+}
+
+.m-twin-scrubber {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-twin-time {
+  flex: none;
+  min-width: 42px;
+  text-align: right;
+  font-size: var(--m-fs-14);
+  font-weight: 500;
+  color: var(--m-muted);
+}
+
+.m-twin-live-status {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--m-fs-14);
+  font-weight: 500;
+  color: var(--m-ink-2);
+}
+
+/* ---------- 手机端适配：顶部舞台留白 16px，底栏自动折两行 ---------- */
+html.is-phone .m-twin-stage {
+  margin: 0 16px;
+}
+
+html.is-phone .m-twin-controls {
+  flex-wrap: wrap;
+  gap: 12px 14px;
+  padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+html.is-phone .m-twin-view-seg {
+  flex: 0 0 100%;
+  display: flex;
+}
+
+html.is-phone .m-twin-view-seg .m-seg-item {
+  flex: 1;
+  min-height: 36px;
+  font-size: var(--m-fs-14);
+}
+
+html.is-phone .m-twin-live-status {
+  min-height: 44px;
+}

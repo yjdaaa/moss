@@ -49,3 +49,28 @@ test("填充与走刀设置面板：切割设置只在外框切割时出现，�
     });
     assert.doesNotMatch(unidirFill, /wb-fill-offset|wb-fill-offset-table|偏移/, "单向扫描时不显示双向扫描偏移与速度表");
 });
+
+test("填充面板：沿轮廓填只留用得上的设置，自动选最快照常显示扫描设置", async () => {
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const render = (props) =>
+    renderToStaticMarkup(
+      React.createElement(FillOptionsPanel, { idPrefix: "wb", onChange: () => {}, ...props }),
+    );
+  const scanIds = ["fill-angle", "fill-bidirectional", "fill-offset", "fill-offset-table", "fill-cross", "fill-overscan-auto", "fill-accel"];
+
+  const contour = render({ settings: { ...DEFAULT_FILL_SETTINGS, grouping: "contour" } });
+  for (const name of scanIds) assert.doesNotMatch(contour, new RegExp(`id="wb-${name}"`), name);
+  assert.doesNotMatch(contour.slice(contour.indexOf("<details")), /过扫描|双向|交叉排线/);
+  assert.match(contour, /id="wb-fill-grouping"/);
+  assert.match(contour, /id="wb-path-corners"/);
+  assert.match(contour, /id="wb-path-overlaps"/);
+  assert.match(contour, /<option value="all">一次填完.*<option value="auto">自动选最快.*<option value="contour" selected="">沿轮廓填.*<option value="individual">逐块填充/s);
+
+  const auto = render({ settings: { ...DEFAULT_FILL_SETTINGS, grouping: "auto" } });
+  for (const name of scanIds) assert.match(auto, new RegExp(`id="wb-${name}"`), name);
+
+  // 位图逐行扫描不看填法：上次选了沿轮廓填也照常显示扫描设置
+  const scanOnly = render({ settings: { ...DEFAULT_FILL_SETTINGS, grouping: "contour" }, scanOnly: true });
+  assert.match(scanOnly, /id="wb-fill-offset"/);
+  assert.match(scanOnly, /id="wb-fill-overscan-auto"/);
+});

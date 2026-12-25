@@ -182,7 +182,7 @@ test("[UI-04] 工作台: 实心扫描填充真实生效 + 先走边框二次确�
     // 先点取消，确认机器不收任何刀路行
     const beforeCancel = rec.events.length;
     await framingBtn.click();
-    await page.getByTestId("app-dialog").locator("button.btn", { hasText: "取消" }).click();
+    await page.getByTestId("app-dialog").locator('[data-dialog-action="cancel"]').click();
     assert.equal(rec.events.slice(beforeCancel).includes("line"), false, "取消走边框不得驱动机器移动");
 
     // 再次点走边框并确认，机器真实收到移动指令；这次勾选“沿外轮廓”（橡皮筋，2026-11-16）
@@ -489,7 +489,7 @@ test("[UI-08] 工作台现场移头与对刀原点: 未探测时按钮禁用，�
     const linesBefore = rec.lines.length;
     await page.locator("#wb-jog-x-plus").click();
     // 弹窗右上角关闭钮的 aria-label 也是“取消”，点底部的取消按钮
-    await page.getByTestId("app-dialog").locator("button.btn", { hasText: "取消" }).click();
+    await page.getByTestId("app-dialog").locator('[data-dialog-action="cancel"]').click();
     await page.getByTestId("app-dialog").waitFor({ state: "detached", timeout: STEP_TIMEOUT_MS });
     assert.deepEqual(rec.lines.slice(linesBefore), [], "取消点动确认不得向模拟器发送任何指令");
 

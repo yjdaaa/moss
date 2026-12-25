@@ -374,6 +374,39 @@ async function unknownTargetWarnsImmediately() {
   }
 }
 
+/** 顶栏正在停一个已登记的任务、还没返回时又按：返回后按任务编号自动再发一次。 */
+async function pressWhileStoppingJobIsResent() {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p, body) => {
+      if (p === "/api/jobs/stop-targets") {
+        return { jobs: [{ job_id: "job-1", state: "running", target: "192.0.2.10:23" }] };
+      }
+      if (isEstop({ path: p, body })) await hold;
+      return null;
+    },
+  });
+  const byJob = () => st.posts.filter((post) => isEstop(post) && post.body.job_id === "job-1").length;
+  try {
+    await open("/ai");
+    await page.waitForTimeout(500);
+    await page.locator("#nav-estop").click();
+    await page.waitForTimeout(200);
+    assert.equal(byJob(), 1);
+    await page.locator("#nav-estop").click();
+    await page.waitForTimeout(200);
+    assert.equal(byJob(), 1, "上一次还没返回，先不叠着发");
+    release();
+    await page.waitForTimeout(700);
+    assert.equal(byJob(), 2, "返回后自动再发一次急停");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 /** 本页已停住、顶栏还在查任务时再按一次：关掉结果后不得再冒出“还没有返回”。 */
 async function noStaleWaitingNotice() {
   const { page, st, context, open } = await openApp(env, {
@@ -441,16 +474,16 @@ async function estopResultsSurviveAnotherPress() {
     assert.ok(st.posts.filter(isEstop).length > sent, "第二次按下照样发出急停");
     // 用户关掉旧提示后第三次按下，上一次还没返回：明说不能确认已停
     await page.keyboard.press("Escape");
+    const beforeThird = st.posts.filter(isEstop).length;
     await page.locator("#nav-estop").click();
     const waiting = dialog(page).filter({ hasText: "还没有返回" });
     await waiting.waitFor();
     assert.match(await waiting.innerText(), /实体急停/);
-    const beforeRelease = st.posts.filter(isEstop).length;
     release();
     await failure.waitFor();
     assert.equal(await waiting.count(), 0, "真正的结果顶替等待提示");
     await page.waitForTimeout(700);
-    assert.ok(st.posts.filter(isEstop).length > beforeRelease, "等返回期间又按过，返回后自动再发一次急停");
+    assert.ok(st.posts.filter(isEstop).length > beforeThird, "上一次没返回时再按，照样又发出一次急停");
     // 新的结果顶替旧的
     await page.waitForTimeout(300);
     reply = async () => null;
@@ -579,7 +612,7 @@ try {
   const only = process.env.CASE?.split(",");
   if (only?.includes("presses")) {
     const results = await Promise.allSettled([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
-    results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay()]));
+    results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent()]));
     results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
     const failed = results.filter((item) => item.status === "rejected").map((item) => item.reason.message.split("\n").slice(0, 5).join(" | "));
     assert.deepEqual(failed, []);
@@ -653,7 +686,7 @@ try {
     await late.context.close();
 
     await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
-    await Promise.all([resumeHandshake(), styleOnlyOverlay()]);
+    await Promise.all([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent()]);
     await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
   }
   console.log(`DIALOG_ESTOP_BROWSER_TEST=PASS scenes=${total}`);

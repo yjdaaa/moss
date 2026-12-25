@@ -1,0 +1,170 @@
+// 开发样张页与回归测试使用的本地内存演示刀路（纯几何 G-code，不联网、不发往设备）。
+
+// 正中间起点的 "MOSS" 铭牌轮廓（宽 56 mm × 高 16 mm，X: [-28, 28], Y: [-8, 8]）
+export const DEMO_MOSS_CENTER_GCODE = [
+  "; MOSS center-origin demo (56x16mm, X[-28..28], Y[-8..8])",
+  "G21 G90",
+  "M5 S0",
+  // M: X[-28..-16]
+  "G0 X-28 Y-8",
+  "M4 S780",
+  "G1 X-28 Y8 F1400",
+  "G1 X-22 Y-1 S780",
+  "G1 X-16 Y8 S780",
+  "G1 X-16 Y-8 S780",
+  "M5 S0",
+  // O: X[-12..0]
+  "G0 X-10 Y-8",
+  "M4 S780",
+  "G1 X-2 Y-8 F1400",
+  "G1 X0 Y-6 S780",
+  "G1 X0 Y6 S780",
+  "G1 X-2 Y8 S780",
+  "G1 X-10 Y8 S780",
+  "G1 X-12 Y6 S780",
+  "G1 X-12 Y-6 S780",
+  "G1 X-10 Y-8 S780",
+  "M5 S0",
+  // S1: X[4..14]
+  "G0 X14 Y6",
+  "M4 S780",
+  "G1 X12 Y8 F1400",
+  "G1 X6 Y8 S780",
+  "G1 X4 Y6 S780",
+  "G1 X4 Y2 S780",
+  "G1 X6 Y0 S780",
+  "G1 X12 Y0 S780",
+  "G1 X14 Y-2 S780",
+  "G1 X14 Y-6 S780",
+  "G1 X12 Y-8 S780",
+  "G1 X6 Y-8 S780",
+  "G1 X4 Y-6 S780",
+  "M5 S0",
+  // S2: X[18..28]
+  "G0 X28 Y6",
+  "M4 S780",
+  "G1 X26 Y8 F1400",
+  "G1 X20 Y8 S780",
+  "G1 X18 Y6 S780",
+  "G1 X18 Y2 S780",
+  "G1 X20 Y0 S780",
+  "G1 X26 Y0 S780",
+  "G1 X28 Y-2 S780",
+  "G1 X28 Y-6 S780",
+  "G1 X26 Y-8 S780",
+  "G1 X20 Y-8 S780",
+  "G1 X18 Y-6 S780",
+  "M5 S0",
+  "G0 X0 Y0",
+].join("\n");
+
+// 严格 90 × 45 mm 真实比例测试图案（正中间起点：X[-45..45], Y[-22.5..22.5]）
+export const DEMO_90MM_CENTER_GCODE = [
+  "; 90x45mm true-scale center-origin demo",
+  "G21 G90",
+  "M5 S0",
+  "G0 X-45 Y-22.5",
+  "M4 S820",
+  "G1 X45 Y-22.5 F1500",
+  "G1 X45 Y22.5 S820",
+  "G1 X-45 Y22.5 S820",
+  "G1 X-45 Y-22.5 S820",
+  "M5 S0",
+  "G0 X-35 Y-12.5",
+  "M4 S700",
+  "G1 X35 Y12.5 F1500",
+  "M5 S0",
+  "G0 X-35 Y12.5",
+  "M4 S700",
+  "G1 X35 Y-12.5 F1500",
+  "M5 S0",
+  "G0 X0 Y0",
+].join("\n");
+
+// 左下角起点图案（宽 60 mm × 高 30 mm，X[0..60], Y[0..30]）
+export const DEMO_BOTTOM_LEFT_GCODE = [
+  "; 60x30mm bottom-left-origin demo",
+  "G21 G90",
+  "M5 S0",
+  "G0 X0 Y0",
+  "M4 S800",
+  "G1 X60 Y0 F1500",
+  "G1 X60 Y30 S800",
+  "G1 X0 Y30 S800",
+  "G1 X0 Y0 S800",
+  "M5 S0",
+  "G0 X10 Y8",
+  "M4 S720",
+  "G1 X50 Y8 F1500",
+  "G1 X30 Y24 S720",
+  "G1 X10 Y8 S720",
+  "M5 S0",
+  "G0 X0 Y0",
+].join("\n");
+
+export const TWIN_GALLERY_PRESETS = Object.freeze({
+  moss: {
+    label: "默认预览",
+    source: {
+      gcodeText: DEMO_MOSS_CENTER_GCODE,
+      material: "椴木",
+      thickness_mm: 3,
+      boardWidthMm: 78,
+      boardHeightMm: 46,
+    },
+  },
+  scale90: {
+    label: "90 mm",
+    source: {
+      gcodeText: DEMO_90MM_CENTER_GCODE,
+      material: "椴木",
+      thickness_mm: 3,
+    },
+  },
+  bottomLeft: {
+    label: "左下角",
+    source: {
+      gcodeText: DEMO_BOTTOM_LEFT_GCODE,
+      material: "樱桃木",
+      thickness_mm: 3,
+    },
+  },
+  live: {
+    label: "在刻实时",
+    source: {
+      gcodeText: DEMO_MOSS_CENTER_GCODE,
+      material: "椴木",
+      thickness_mm: 3,
+      boardWidthMm: 78,
+      boardHeightMm: 46,
+      status: "sending",
+      disableLiveStream: true,
+      send_result: { running: true, lines_sent: 24, total_lines: 48 },
+    },
+  },
+  liveUnknown: {
+    label: "进度未知",
+    source: {
+      gcodeText: DEMO_MOSS_CENTER_GCODE,
+      material: "椴木",
+      thickness_mm: 3,
+      boardWidthMm: 78,
+      boardHeightMm: 46,
+      status: "sending",
+      disableLiveStream: true,
+      progressUnknown: true,
+      send_result: { running: true },
+    },
+  },
+  empty: {
+    label: "无刀路",
+    source: null,
+  },
+  tooLarge: {
+    label: "刀路太大",
+    source: {
+      tooLarge: true,
+      material: "椴木",
+    },
+  },
+});

@@ -9,9 +9,14 @@
 //!     出光结束后才减速，避免线头线尾烧深（GRBL / FluidNC 不会自动做，DSP 控制器才在硬件里做）；
 //!   - 分组 [`FillGrouping`]：`AllAtOnce`（默认，同 LightBurn“一次填完所有形状”）每行横穿所有图形，
 //!     图形之间关光匀速滑过；`Individually`（同“逐个形状填充”）按区块一块块扫完，少走空白；
+//!     `Contour` 不扫描，改用下面的沿轮廓填；`Auto` 由 [`plan_fill`] 在三种里选最快的；
 //!   - 双向扫描偏移 `scan_offset_mm`：双向时来回两行出光错位的补偿（每行逆着自己的行进方向挪一半）；
 //!     错位随速度变化时可给“速度 → 偏移”表 [`scan_offset_at`]（同 LightBurn Scanning Offset Adjustment，
 //!     按加工速度线性插值、两端取端点值）。
+//! - **沿轮廓填** [`contour_fill`]（2026-12-25）：从边往里每隔一个线距走一圈，放不下一圈的窄处沿中线走一道。
+//!   没有扫描线，所以过扫描、扫描角度、交叉、双向与偏移都不起作用；最外圈就是边，不再另外描边。
+//!   机器加速慢、图形之间空白多时，比每行横穿空白快得多；密排的小图形反而更慢，要估时后再选。
+//! - **自动选最快** [`plan_fill`]：把候选填法各规划一遍，用产品自己的估时比整件（填充加描边）的秒数。
 //! - **路线规划** [`plan`] / [`plan_layers`]：把轮廓（闭合，可从任一顶点起刀）、开放线段（可正反走）与
 //!   扫描区块（可从首行或末行开始）排成空走最短的顺序：最近邻贪心 + 2-opt，最后按新顺序重挑起刀点。
 //!   选项对齐 LightBurn 优化设置：内部形状先切 `inside_first`（硬约束，不会被“减少空程”打乱）、
@@ -21,9 +26,13 @@
 //! 输出 [`Planned::steps`] 交给 [`crate::gcode::write_steps`]：`Travel` = `G0` 空走，`Coast` = `G1 … S0`
 //! 匀速关光滑行（过扫描、图形之间），`Burn` = `G1 … S功率` 出光。
 
+mod choose;
+mod contour;
 mod planner;
 mod scan;
 
+pub use choose::{FillCandidate, FillPlan, plan_fill};
+pub use contour::contour_fill;
 pub(crate) use planner::point_in_polygon;
 pub use planner::{
     OVERLAP_TOLERANCE_MM, PlanOptions, Planned, burn_length, burn_paths, plan, plan_layers,
@@ -145,7 +154,7 @@ fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-fn finite(points: &[Point]) -> bool {
+pub(crate) fn finite(points: &[Point]) -> bool {
     points.iter().all(|p| p.0.is_finite() && p.1.is_finite())
 }
 

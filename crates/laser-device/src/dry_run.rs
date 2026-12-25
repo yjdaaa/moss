@@ -1138,6 +1138,8 @@ mod tests {
     fn rewrites_g0_and_clamps_feed_to_override_safe_limit() {
         let p = DryRunPolicy::new(2000); // effective = 1000
         assert_eq!(p.rewrite_line("G0 X10 Y20"), "G1 X10 Y20 F1000 S0");
+        // 矢量刀路两条轮廓之间的空走自带 S0
+        assert_eq!(p.rewrite_line("G0 X10 Y20 S0"), "G1 X10 Y20 S0 F1000");
         assert_eq!(p.rewrite_line("G00 X10 Y20 F6000"), "G1 X10 Y20 F1000 S0");
         assert_eq!(p.rewrite_line("G0 X10 Y20 F500"), "G1 X10 Y20 F500 S0");
         assert_eq!(p.rewrite_line("G0"), "G1 F1000 S0");

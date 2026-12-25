@@ -410,7 +410,9 @@ impl ApiService {
                     pre_parsed_body,
                 ))
             }
-            ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body, pre_parsed_body)),
+            ("POST", "/api/draw/preview") => {
+                Some(self.handle_draw_preview(body, ctx, pre_parsed_body))
+            }
             ("POST", "/api/draw/local-op") => Some(crate::draw_ai::handle_local_op(
                 body,
                 pre_parsed_body,
@@ -481,6 +483,14 @@ impl ApiService {
                     object.get("action").and_then(|v| v.as_str()),
                     Some("preview" | "plan" | "create")
                 ));
+        let draft_opts = if creates_preview {
+            match crate::workflow::parse_draft_options(&mut object) {
+                Ok(opts) => opts,
+                Err((status, body)) => return http_json(status, body),
+            }
+        } else {
+            crate::workflow::DraftOptions::default()
+        };
         if creates_preview {
             object.insert(
                 "_origin".into(),
@@ -508,6 +518,19 @@ impl ApiService {
                     status,
                     failure(msg, Some(serde_json::json!({"error_code": code}))),
                 );
+            }
+        }
+        if creates_preview && let Some(old_draft_id) = draft_opts.replace_draft_id.as_deref() {
+            let _transition = crate::workflow::record_transition_guard_for(old_draft_id);
+            if let Err((status, body)) = self.with_effective_store(|store| {
+                crate::workflow::validate_replaceable_draft(
+                    store,
+                    &self.active_jobs,
+                    &self.launching_workflows,
+                    old_draft_id,
+                )
+            }) {
+                return http_json(status, body);
             }
         }
         let mut pending_gcode_job: Option<crate::gcode_materializer::PendingGcodeJob> = None;
@@ -827,11 +850,16 @@ impl ApiService {
                 &object,
                 crate::workflow::WorkflowStoreRequestContext {
                     send_roots: &send_roots,
+                    generated_root: self.generated_root.as_deref(),
+                    upload_root: self.upload_root.as_deref(),
                     jobs: &self.active_jobs,
                     reservations: &self.launching_workflows,
+                    materializer: &self.gcode_materializer,
+                    twin_bundle_cache: &self.twin_bundle_cache,
                     requested_spec: &requested_spec,
                     launch: &launcher,
                     verify_machine_binding: &verify_machine_binding,
+                    draft_opts: &draft_opts,
                     pending_commit,
                     dry_run_active,
                 },
@@ -878,6 +906,7 @@ impl ApiService {
     fn handle_draw_preview(
         &self,
         body: &[u8],
+        ctx: &laser_contracts::CallerContext,
         pre_parsed_body: Option<serde_json::Value>,
     ) -> Vec<u8> {
         let mut object = match take_or_parse_json_object(body, 20 * 1024 * 1024, pre_parsed_body) {
@@ -895,12 +924,35 @@ impl ApiService {
                 ),
             );
         }
+        strip_identity_fields(&mut object);
+        object.remove("_origin");
         object.remove("_acceleration_origin");
         if let Some(fill) = object
             .get_mut("fill_options")
             .and_then(serde_json::Value::as_object_mut)
         {
             fill.remove("_scan_offset_origin");
+        }
+        let draft_opts = match crate::workflow::parse_draft_options(&mut object) {
+            Ok(opts) => opts,
+            Err((status, body)) => return http_json(status, body),
+        };
+        let draw_name = match crate::workflow::parse_draw_name(&mut object) {
+            Ok(name) => name,
+            Err((status, body)) => return http_json(status, body),
+        };
+        if let Some(old_draft_id) = draft_opts.replace_draft_id.as_deref() {
+            let _transition = crate::workflow::record_transition_guard_for(old_draft_id);
+            if let Err((status, body)) = self.with_effective_store(|store| {
+                crate::workflow::validate_replaceable_draft(
+                    store,
+                    &self.active_jobs,
+                    &self.launching_workflows,
+                    old_draft_id,
+                )
+            }) {
+                return http_json(status, body);
+            }
         }
         let general_library =
             match self.material_library_for_request(&object, MaterialPurpose::General) {
@@ -948,6 +1000,9 @@ impl ApiService {
             } else {
                 input.insert(key.clone(), val.clone());
             }
+        }
+        if let Some(ref clean_name) = draw_name {
+            input.insert("name".into(), serde_json::Value::String(clean_name.clone()));
         }
         self.apply_remembered_work_area(&mut object);
         self.inject_link_capacity_for_request(&object.clone(), &mut object);
@@ -1062,62 +1117,79 @@ impl ApiService {
         {
             snap.insert("machine_binding".into(), binding);
         }
+        let now = unix_seconds();
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",
+            "draft": draft_opts.is_draft,
             "source_type": "draw",
+            "origin": ctx.label(),
             "input": input,
             "material": material,
             "thickness_mm": thickness_mm,
             "artifacts": artifacts,
             "confirmation_snapshot": confirmation_snapshot,
             "next_actions": ["status", "cancel", "confirm_send"],
-            "created_at": unix_seconds(),
-            "updated_at": unix_seconds()
+            "created_at": now,
+            "updated_at": now
         });
+        if let Some(clean_name) = draw_name {
+            record["display_name"] = serde_json::Value::String(clean_name);
+        } else {
+            crate::workflow::ensure_workflow_display_name(&mut record);
+        }
         feedback::add_draw_view(&mut record);
         let stored = laser_runtime::StoredRecord {
             kind: laser_runtime::RecordKind::Workflow,
             id: workflow_id.clone(),
             status: Some("preview_ready".into()),
-            payload: record.clone(),
+            payload: record,
         };
-        let transition = crate::workflow::record_transition_guard_for(&workflow_id);
-        let reserved = if let Some(mut job) = pending_gcode {
-            job.air_assist = record
+        let pending_commit = pending_gcode.map(|mut job| {
+            job.air_assist = stored
+                .payload
                 .get("artifacts")
                 .and_then(|a| a.get("air_assist"))
                 .cloned();
-            let target = self.materialize_store_target();
-            let slot = self
-                .gcode_materializer
-                .reserve_slot(workflow_id.clone(), job.gcode_file.clone());
-            Some((slot, job, target))
-        } else {
-            None
-        };
-        if self
-            .with_effective_store(|store| store.put(&stored))
-            .is_err()
-        {
-            if let Some((slot, _job, target)) = reserved {
-                self.gcode_materializer
-                    .abort_reserved(&slot, &target.twin_bundle_cache);
+            crate::workflow::PendingMaterializationCommit {
+                materializer: &self.gcode_materializer,
+                job: Some(job),
+                target: self.materialize_store_target(),
             }
-            return http_json(500, failure("画板预览保存失败", None));
-        }
-        drop(transition);
-        if let Some((slot, job, target)) = reserved {
-            self.gcode_materializer.enqueue_reserved(slot, job, target);
-        }
+        });
+        let committed = match self.with_effective_store(|store| {
+            crate::workflow::commit_preview_record(
+                store,
+                &stored,
+                crate::workflow::PreviewCommitContext {
+                    jobs: &self.active_jobs,
+                    reservations: &self.launching_workflows,
+                    materializer: &self.gcode_materializer,
+                    twin_bundle_cache: &self.twin_bundle_cache,
+                    generated_root: self.generated_root.as_deref(),
+                    upload_root: self.upload_root.as_deref(),
+                    explicit_id: false,
+                    draft_opts: &draft_opts,
+                    pending_commit,
+                },
+            )
+        }) {
+            Ok(committed) => committed,
+            Err((status, body)) => {
+                if let Some(err) = body.get("result").and_then(|v| v.as_str()) {
+                    self.trace_generation_failed("/api/draw/preview", "draw", &object, err);
+                }
+                return http_json(status, body);
+            }
+        };
         self.trace_generation(
             "/api/draw/preview",
             "draw",
             Some(&workflow_id),
             &object,
-            &record["artifacts"],
+            &committed["artifacts"],
         );
-        http_json(200, success(record))
+        http_json(200, success(committed))
     }
 
     fn upload_result_http_response(

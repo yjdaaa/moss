@@ -1,0 +1,147 @@
+/* ============================================================
+   MOSS 新样式基础重置（严格限定在 .m-ui 作用域内，不污染旧页面）
+   ============================================================ */
+
+.m-ui {
+  color-scheme: light;
+  color: var(--m-ink);
+  font-family: var(--m-font);
+  font-size: var(--m-fs-15);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-theme="dark"] .m-ui {
+  color-scheme: dark;
+}
+
+html.is-phone .m-ui {
+  font-size: var(--m-fs-16);
+}
+
+/* 过渡期在新页面里嵌入旧组件时的隔离容器 */
+.m-legacy {
+  color-scheme: dark;
+  background: var(--ob-bg);
+  color: var(--ob-ink);
+}
+
+.m-ui,
+.m-ui *,
+.m-ui *::before,
+.m-ui *::after {
+  box-sizing: border-box;
+}
+
+:where(button.m-ui, .m-ui button) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  text-align: inherit;
+}
+
+:where(.m-ui input, .m-ui textarea) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  margin: 0;
+  padding: 0;
+}
+
+:where(.m-ui h1, .m-ui h2, .m-ui h3, .m-ui h4, .m-ui p, .m-ui ul, .m-ui ol) {
+  margin: 0;
+}
+
+:where(.m-ui a) {
+  color: var(--m-acc);
+  text-decoration: none;
+}
+
+:where(.m-ui a:hover) {
+  text-decoration: underline;
+}
+
+.m-ui :focus-visible {
+  outline: 2px solid var(--m-acc);
+  outline-offset: 2px;
+  border-radius: var(--m-r-in);
+}
+
+/* 滚动条（作用域内覆盖旧紫色滑块） */
+.m-ui ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.m-ui ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.m-ui ::-webkit-scrollbar-thumb {
+  background: var(--m-line-2);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.m-ui ::-webkit-scrollbar-thumb:hover {
+  background: var(--m-muted);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .m-ui,
+  .m-ui * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--m-line-2) transparent;
+  }
+}
+
+/* 通用排版与辅助类 */
+.m-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.m-mono {
+  font-family: var(--m-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.m-muted {
+  color: var(--m-muted);
+}
+
+.m-acc {
+  color: var(--m-acc);
+}
+
+.m-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-ui,
+  .m-ui *,
+  .m-ui *::before,
+  .m-ui *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -39,6 +39,8 @@ function measure() {
     width: rect.width,
     height: rect.height,
     borderRadius: window.getComputedStyle(button).borderRadius,
+    isNewUi: button.classList.contains("m-estop"),
+    label: button.textContent?.trim() || "急停 0x18",
   };
 }
 
@@ -127,7 +129,7 @@ export function DialogEstop() {
     });
     // 顶栏换行、侧栏收起都会挪动急停
     const sizes = new ResizeObserver(schedule);
-    for (const el of document.querySelectorAll(".ob-top, .ob-side, #nav-estop")) sizes.observe(el);
+    for (const el of document.querySelectorAll(".ob-top, .ob-side, .m-top, [data-estop-anchor], #nav-estop")) sizes.observe(el);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
     document.addEventListener("transitionend", schedule, true);
@@ -152,20 +154,22 @@ export function DialogEstop() {
   }, []);
 
   if (!box) return null;
+  const { isNewUi, label, ...boxStyle } = box;
   return createPortal(
     <button
       type="button"
-      className="ob-estop app-dialog-estop"
+      className={isNewUi ? "m-ui m-estop m-dialog-estop" : "ob-estop app-dialog-estop"}
       id={PROXY_ID}
+      data-estop="true"
       tabIndex={-1}
-      style={box}
+      style={boxStyle}
       // 不抢弹窗里的焦点，回车仍归弹窗处理
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => clickRef.current()}
       title="急停 0x18（与顶栏急停为同一动作）；不能替代控制器硬件急停"
     >
       <OctagonAlert size={16} aria-hidden="true" />
-      <span>急停 0x18</span>
+      <span>{label}</span>
     </button>,
     document.body,
   );

@@ -13,20 +13,20 @@ export const QUALITY_PRESET_OPTIONS = [
 
 /**
  * 矢量填充（工作台文字实心 / 排线填充、创意画板矢量模式）的预设，对齐 LightBurn Fill 的取舍：
- * - 快速：逐块填充（LightBurn “Fill shapes individually”，图形间空白多时少跑空行程），双向出光；
+ * - 快速：自动选最快（后端把几种填法各估一遍时间，用最短的），双向出光；
  * - 均衡：一次填完、双向出光（原默认）；
  * - 精细：只单向出光（来回错位不影响边缘）并加交叉排线（再转 90° 扫一遍，更实更匀），耗时约 3~4 倍。
  * 过扫描、扫描角度、扫描偏移、机器加速度属于“跟机器 / 跟材料 / 跟设计走”的值，预设不改（2026-11-17 技术书 r43：
  * 标定向导量出的固定过扫描存在材料库里，点预设不能把它冲回自动）。
  */
 export const FILL_QUALITY_PRESETS = Object.freeze({
-  fast: Object.freeze({ grouping: "individual", bidirectional: true, crossHatch: false }),
+  fast: Object.freeze({ grouping: "auto", bidirectional: true, crossHatch: false }),
   balanced: Object.freeze({ grouping: "all", bidirectional: true, crossHatch: false }),
   fine: Object.freeze({ grouping: "all", bidirectional: false, crossHatch: true }),
 });
 
 export const FILL_PRESET_HINTS = {
-  fast: "逐块填充、双向出光：空白多的图案更快",
+  fast: "自动选用时最短的填法，双向出光",
   balanced: "一次填完、双向出光（默认）",
   fine: "单向出光 + 交叉排线：更齐更实，约 3~4 倍时间",
 };

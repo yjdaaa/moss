@@ -50,6 +50,16 @@ test("保存到材料库：雕刻只存填充设置（不含扫描偏移与加�
     cut_options: { kerf_mm: 0.12, lead_in_mm: 0, lead_out_mm: 0, lead_angle_deg: 90, overcut_mm: 0, tab_count: 0 },
   });
   assert.match(materialLayerPayload({ ...settings, angleDeg: "999" }).error, /扫描角度/);
+  // 沿轮廓填只并入填法，条目里标定好的过扫描等不能被冲掉；自动选最快整套保存
+  assert.deepEqual(materialLayerPayload({ ...settings, grouping: "contour", angleDeg: "999" }), {
+    fill_options: { grouping: "contour" }, merge: true,
+  });
+  assert.deepEqual(materialLayerPayload({ ...settings, grouping: "auto" }), {
+    fill_options: { grouping: "auto", angle_deg: 90, cross_hatch: false, bidirectional: true, overscan_mm: 2.5 },
+  });
+  for (const grouping of ["auto", "contour", "individual"]) {
+    assert.deepEqual(settingsFromMaterialLayer({ fill_options: { grouping } }), { grouping }, "材料库里的填法原样载入");
+  }
   assert.match(materialLayerPayload(settings, { withFill: false }).error, /没有可存/);
 
   const layer = materialLayerFromRecommendation({

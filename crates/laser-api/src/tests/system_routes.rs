@@ -4697,6 +4697,54 @@ fn system_info_poll_signatures_cover_present_empty_and_error_as_null() {
         ) -> Result<bool, laser_runtime::SchemaError> {
             self.inner.adopt_feedback(workflow_id, feedback, preview)
         }
+        fn list_workflows(
+            &self,
+            query: &laser_runtime::store::WorkflowQuery,
+        ) -> Result<Vec<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            if self.fail_list.load(Ordering::SeqCst) {
+                return Err(laser_runtime::SchemaError::Busy);
+            }
+            self.inner.list_workflows(query)
+        }
+        fn replace_draft(
+            &self,
+            old_id: &str,
+            new_record: &laser_runtime::StoredRecord,
+        ) -> Result<laser_runtime::store::ReplaceDraftOutcome, laser_runtime::SchemaError> {
+            self.inner.replace_draft(old_id, new_record)
+        }
+        fn delete_draft_if_eligible(
+            &self,
+            draft_id: &str,
+            max_updated_at: Option<f64>,
+        ) -> Result<Option<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            self.inner
+                .delete_draft_if_eligible(draft_id, max_updated_at)
+        }
+        fn list_prunable_draft_ids(
+            &self,
+            cutoff_unix: f64,
+            max_keep: usize,
+            exclude_ids: &[String],
+        ) -> Result<Vec<String>, laser_runtime::SchemaError> {
+            self.inner
+                .list_prunable_draft_ids(cutoff_unix, max_keep, exclude_ids)
+        }
+        fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, laser_runtime::SchemaError> {
+            self.inner.has_expired_drafts(cutoff_unix)
+        }
+        fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+            self.inner.count_prunable_drafts()
+        }
+        fn claim_draft_prune_window(&self, now_unix: u64, interval_secs: u64) -> bool {
+            self.inner.claim_draft_prune_window(now_unix, interval_secs)
+        }
+        fn find_referenced_artifact_names(
+            &self,
+            candidates: &[String],
+        ) -> Result<std::collections::HashSet<String>, laser_runtime::SchemaError> {
+            self.inner.find_referenced_artifact_names(candidates)
+        }
     }
 
     let store = std::sync::Arc::new(ToggleFailStore {

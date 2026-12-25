@@ -61,6 +61,7 @@ import { useActiveJobs } from "./jobs/useActiveJobs.js";
 import { BootErrorView, RouteLoadingCard } from "./app/BootErrorView.jsx";
 import { UpdateNoticeBanner } from "./app/UpdateNoticeBanner.jsx";
 import "./styles.css";
+import "./ui/index.css";
 
 function App() {
   // 桌面会话在首次渲染前已取得（见文件末尾），这里只需判断一次

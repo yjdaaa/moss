@@ -1,6 +1,7 @@
 //! 画板预览：光栅、描边与矢量（场景图形规划路线）三种模式。
 
 use super::*;
+use laser_contracts::geometry::Point;
 
 #[cfg(test)]
 pub(crate) fn generate_draw_artifacts(
@@ -423,11 +424,20 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             .then_some(layout.vector_unit_mm)
             .flatten()
             .map(|unit| (unit, (area_w, area_h)));
-        let (planned, cut_report, native_size) = plan_sketch(
-            sketch,
-            layout,
+        let writer = laser_core::gcode::WriterOptions {
             width_mm,
             height_mm,
+            power,
+            feed_rate,
+            auto_close: false,
+            laser_mode: "M4",
+            power_scale: None,
+        };
+        let (engraved, cut_report, native_size) = plan_sketch(
+            sketch,
+            layout,
+            &writer,
+            &motion.profile,
             laser_core::vector_plan::FillOptions {
                 spacing: fill_spacing,
                 ..fill.options
@@ -436,6 +446,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             cut_setup.as_ref().map(|(cut, _)| cut),
             native,
         )?;
+        let planned = engraved.planned;
         if let Some((w, h, shrunk)) = native_size {
             (width_mm, height_mm) = (w, h);
             draw_auto_fitted = shrunk;
@@ -446,15 +457,9 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         }
         path_optimization = Some(planned.stats.clone());
         vector_details = Some((
-            sketch.has_fills().then(|| {
-                fill_options_json(
-                    &laser_core::vector_plan::FillOptions {
-                        spacing: fill_spacing,
-                        ..fill.options
-                    },
-                    &fill,
-                )
-            }),
+            sketch
+                .has_fills()
+                .then(|| fill_options_json(&engraved.options, &fill, &engraved.candidates)),
             planned.removed_duplicates,
         ));
         let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
@@ -472,11 +477,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             &laser_core::gcode::WriterOptions {
                 width_mm,
                 height_mm,
-                power,
-                feed_rate,
-                auto_close: false,
-                laser_mode: "M4",
-                power_scale: None,
+                ..writer
             },
             params.passes,
             &motion.profile,
@@ -950,55 +951,221 @@ impl LayoutTransform {
     }
 }
 
+/// 一起填的一批图形（见 [`cluster_overlapping_fills`]）。
+enum FillCluster {
+    /// 不与别人重叠：第几个图形，照原轮廓填
+    Single(usize),
+    /// 重叠的几个图形并成的区域
+    Merged(Vec<laser_core::polygon::Shape>),
+}
+
+/// 并查集：`root[i]` 总是指向本批里序号最小的图形。
+fn root_of(root: &mut [usize], mut i: usize) -> usize {
+    while root[i] != i {
+        root[i] = root[root[i]];
+        i = root[i];
+    }
+    i
+}
+
+/// 把 `batch` 里互相重叠的图形并成一组：对半分，两半各自查，再查两半之间。
+fn join_overlaps_within(
+    regions: &[Vec<laser_core::polygon::Shape>],
+    batch: &[usize],
+    root: &mut [usize],
+) {
+    if batch.len() > 1 {
+        let (a, b) = batch.split_at(batch.len() / 2);
+        join_overlaps_within(regions, a, root);
+        join_overlaps_within(regions, b, root);
+        join_overlaps_between(regions, a, b, root);
+    }
+}
+
+/// 两批图形整批求一次交，有公共面积才继续对半细分。几千条互不相碰的细斜线外接框全都相交，
+/// 逐对查要几十秒，整批查只要一次。
+fn join_overlaps_between(
+    regions: &[Vec<laser_core::polygon::Shape>],
+    a: &[usize],
+    b: &[usize],
+    root: &mut [usize],
+) {
+    let first = root_of(root, a[0]);
+    if a.iter().chain(b).all(|&i| root_of(root, i) == first) {
+        return;
+    }
+    let together = |batch: &[usize]| -> Vec<laser_core::polygon::Shape> {
+        batch.iter().flat_map(|&i| regions[i].clone()).collect()
+    };
+    if !laser_core::polygon::overlaps(&together(a), &together(b)) {
+        return;
+    }
+    if let ([i], [j]) = (a, b) {
+        let (i, j) = (root_of(root, *i), root_of(root, *j));
+        root[i.max(j)] = i.min(j);
+        return;
+    }
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let (head, tail) = long.split_at(long.len() / 2);
+    join_overlaps_between(regions, head, short, root);
+    join_overlaps_between(regions, tail, short, root);
+}
+
+/// 各自填会把重叠处刻两遍（颜色变深），所以有公共面积的图形（包括一个包住另一个）先求并集再填一次。
+/// `regions` 是每个图形按自己的规则整理好的区域：直接把轮廓拼在一起按奇偶规则填，重叠处会变成空白。
+fn cluster_overlapping_fills(regions: &[Vec<laser_core::polygon::Shape>]) -> Vec<FillCluster> {
+    use laser_core::polygon::normalize;
+    use laser_core::vector_plan::FillRule;
+    let left = |i: usize| -> f64 {
+        let points = regions[i].iter().flatten().flatten();
+        points.map(|p| p.0).fold(f64::INFINITY, f64::min)
+    };
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by(|&a, &b| left(a).total_cmp(&left(b)));
+    let mut root: Vec<usize> = (0..regions.len()).collect();
+    join_overlaps_within(regions, &order, &mut root);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
+    for i in 0..regions.len() {
+        members[root_of(&mut root, i)].push(i);
+    }
+    members
+        .into_iter()
+        .filter(|batch| !batch.is_empty())
+        .map(|batch| match batch[..] {
+            [only] => FillCluster::Single(only),
+            _ => {
+                let rings: Vec<Vec<Point>> = batch
+                    .iter()
+                    .flat_map(|&i| regions[i].iter().flatten().cloned())
+                    .collect();
+                FillCluster::Merged(normalize(&rings, FillRule::NonZero))
+            }
+        })
+        .collect()
+}
+
+/// 同一条描边：坐标逐位相同（填满和描边用的是同一份点，换算也相同）。
+fn ring_key(ring: &[Point]) -> Vec<(u64, u64)> {
+    ring.iter()
+        .map(|p| (p.0.to_bits(), p.1.to_bits()))
+        .collect()
+}
+
+/// 先填满、再描边规划画板图形；`fill.grouping` 为 `Auto` 时按 `writer` 的速度与 `profile` 估时选填法。
+/// 没有要填的图形时 `candidates` 为空、`options` 没有意义。
 pub(super) fn plan_engrave(
     mm: &crate::sketch::SketchGeometry,
     start: laser_contracts::geometry::Point,
     fill: laser_core::vector_plan::FillOptions,
     path_options: &laser_core::vector_plan::PlanOptions,
-) -> Result<laser_core::vector_plan::Planned, String> {
-    use laser_core::vector_plan::{FillOptions, FillRule, Unit, plan_layers, scan_fill};
-    // 扫描角度按机器视角逆时针，画板坐标 y 向下时取反
-    let options = |rule| FillOptions {
-        rule,
-        angle_deg: -fill.angle_deg,
-        ..fill
+    writer: &laser_core::gcode::WriterOptions,
+    profile: &laser_core::gcode::MotionProfile,
+) -> Result<laser_core::vector_plan::FillPlan, String> {
+    use laser_core::polygon::{Shape, normalize};
+    use laser_core::vector_plan::{
+        FillGrouping, FillOptions, FillPlan, FillRule, Unit, contour_fill, plan_fill, plan_layers,
+        scan_fill,
     };
-    let mut fills = Vec::new();
-    for shape in &mm.filled_shapes {
-        fills.extend(
-            scan_fill(std::slice::from_ref(shape), &options(FillRule::EvenOdd))
-                .map_err(|e| e.to_string())?,
-        );
-    }
-    for glyphs in &mm.filled_text {
-        fills.extend(scan_fill(glyphs, &options(FillRule::NonZero)).map_err(|e| e.to_string())?);
-    }
-    let strokes: Vec<Unit> = mm
-        .closed
+    let groups: Vec<(&[Vec<Point>], FillRule)> = mm
+        .filled_shapes
         .iter()
-        .cloned()
-        .map(Unit::Closed)
-        .chain(mm.open.iter().cloned().map(Unit::Open))
+        .map(|shape| (std::slice::from_ref(shape), FillRule::EvenOdd))
+        .chain(
+            mm.filled_text
+                .iter()
+                .map(|glyphs| (glyphs.as_slice(), FillRule::NonZero)),
+        )
         .collect();
-    plan_layers(vec![fills, strokes], start, path_options).map_err(|e| e.to_string())
+    let strokes = |skip: &std::collections::HashSet<Vec<(u64, u64)>>| -> Vec<Unit> {
+        mm.closed
+            .iter()
+            .filter(|ring| skip.is_empty() || !skip.contains(&ring_key(ring)))
+            .cloned()
+            .map(Unit::Closed)
+            .chain(mm.open.iter().cloned().map(Unit::Open))
+            .collect()
+    };
+    if groups.is_empty() {
+        return Ok(FillPlan {
+            planned: plan_layers(vec![strokes(&Default::default())], start, path_options)
+                .map_err(|e| e.to_string())?,
+            options: fill,
+            candidates: Vec::new(),
+        });
+    }
+    if groups
+        .iter()
+        .flat_map(|(contours, _)| contours.iter().flatten())
+        .any(|p| !p.0.is_finite() || !p.1.is_finite())
+    {
+        return Err("填充轮廓含有无效坐标".into());
+    }
+    let regions: Vec<Vec<Shape>> = groups
+        .iter()
+        .map(|(contours, rule)| normalize(contours, *rule))
+        .collect();
+    let clusters = cluster_overlapping_fills(&regions);
+    plan_fill(&fill, false, start, path_options, writer, profile, |fill| {
+        if fill.grouping == FillGrouping::Contour {
+            let areas: Vec<Shape> = clusters
+                .iter()
+                .flat_map(|cluster| match cluster {
+                    FillCluster::Single(index) => regions[*index].iter(),
+                    FillCluster::Merged(merged) => merged.iter(),
+                })
+                .cloned()
+                .collect();
+            // 最外圈就是边，填满的图形不再描；压扁成一条线的图形没有面积可填，描边要留着
+            let edges = groups
+                .iter()
+                .zip(&regions)
+                .filter(|(_, region)| !region.is_empty())
+                .flat_map(|((contours, _), _)| contours.iter())
+                .map(|ring| ring_key(ring))
+                .collect();
+            return Ok(vec![contour_fill(&areas, fill.spacing)?, strokes(&edges)]);
+        }
+        // 扫描角度按机器视角逆时针，画板坐标 y 向下时取反
+        let options = |rule| FillOptions {
+            rule,
+            angle_deg: -fill.angle_deg,
+            ..*fill
+        };
+        let mut fills = Vec::new();
+        for cluster in &clusters {
+            fills.extend(match cluster {
+                FillCluster::Single(index) => {
+                    let (contours, rule) = groups[*index];
+                    scan_fill(contours, &options(rule))
+                }
+                FillCluster::Merged(merged) => scan_fill(
+                    &merged.iter().flatten().cloned().collect::<Vec<_>>(),
+                    &options(FillRule::NonZero),
+                ),
+            }?);
+        }
+        Ok(vec![fills, strokes(&Default::default())])
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn plan_sketch(
     sketch: &crate::sketch::SketchGeometry,
     // 排版（缩放、居中、过扫描留边）按它算：只刻选中图形时是整幅画，否则就是 `sketch`
     layout: &crate::sketch::SketchGeometry,
-    width_mm: f64,
-    height_mm: f64,
+    // 成品尺寸、功率与速度；用原尺寸时其中的宽高换成实际成品
+    writer: &laser_core::gcode::WriterOptions,
+    profile: &laser_core::gcode::MotionProfile,
     fill: laser_core::vector_plan::FillOptions,
     path_options: &laser_core::vector_plan::PlanOptions,
     // 切割刻法（r47）：先内后外切穿，切缝补偿按嵌套层数决定方向，规划后再加桥位、引线、过切
     cut: Option<&laser_core::cut::CutOptions>,
-    // 原尺寸（2026-11-26 r70）：`(每画板单位 mm, 机器幅面)`；给了就忽略 width_mm / height_mm，
+    // 原尺寸（2026-11-26 r70）：`(每画板单位 mm, 机器幅面)`；给了就忽略 `writer` 里的宽高，
     // 按这个比例 1:1 排版、不加四周留边，超出幅面时整体等比缩小
     native: Option<(f64, (f64, f64))>,
 ) -> Result<
     (
-        laser_core::vector_plan::Planned,
+        laser_core::vector_plan::FillPlan,
         Option<laser_core::cut::CutReport>,
         NativeSize,
     ),
@@ -1018,16 +1185,30 @@ fn plan_sketch(
     } else {
         (0.0, 0.0)
     };
-    let transform =
-        LayoutTransform::compute(bounds, (reach_x, reach_y), width_mm, height_mm, native)?;
+    let transform = LayoutTransform::compute(
+        bounds,
+        (reach_x, reach_y),
+        writer.width_mm,
+        writer.height_mm,
+        native,
+    )?;
     let mm = sketch.map(|p| transform.point(p));
     let start = (0.0, transform.height_mm);
     if let Some(cut) = cut {
         let (planned, report) = plan_cut(&mm, start, path_options, cut)?;
-        return Ok((planned, report, transform.native_size));
+        let plan = laser_core::vector_plan::FillPlan {
+            planned,
+            options: fill,
+            candidates: Vec::new(),
+        };
+        return Ok((plan, report, transform.native_size));
     }
     // 激光头起点在左下角：y 向下坐标里是 (0, height)；规划内部自检出光总长度不变
-    let planned = plan_engrave(&mm, start, fill, path_options)?;
+    let writer = laser_core::gcode::WriterOptions {
+        height_mm: transform.height_mm,
+        ..writer.clone()
+    };
+    let planned = plan_engrave(&mm, start, fill, path_options, &writer, profile)?;
     Ok((planned, None, transform.native_size))
 }
 
@@ -1125,4 +1306,211 @@ pub(super) fn plan_cut(
         report.contours = groups.iter().map(Vec::len).sum();
     }
     Ok((planned, cut.is_active().then_some(report)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sketch::SketchGeometry;
+    use laser_contracts::geometry::Point;
+    use laser_core::vector_plan::{
+        FillGrouping, FillOptions, FillPlan, FillRule, PlanOptions, Planned, burn_length,
+        plan_layers, scan_fill,
+    };
+
+    fn square(x: f64, y: f64, size: f64) -> Vec<Point> {
+        vec![
+            (x, y),
+            (x + size, y),
+            (x + size, y + size),
+            (x, y + size),
+            (x, y),
+        ]
+    }
+
+    fn fill_options() -> FillOptions {
+        FillOptions::new(0.1, FillRule::EvenOdd)
+    }
+
+    fn engrave_with(sketch: &SketchGeometry, fill: FillOptions) -> FillPlan {
+        let writer = laser_core::gcode::WriterOptions {
+            width_mm: 100.0,
+            height_mm: 100.0,
+            power: 400,
+            feed_rate: 1800,
+            auto_close: false,
+            laser_mode: "M4",
+            power_scale: None,
+        };
+        let slow = laser_core::gcode::MotionProfile {
+            accel_x_mm_s2: 200.0,
+            accel_y_mm_s2: 200.0,
+            ..Default::default()
+        };
+        plan_engrave(
+            sketch,
+            (0.0, 0.0),
+            fill,
+            &PlanOptions::default(),
+            &writer,
+            &slow,
+        )
+        .unwrap()
+    }
+
+    fn engrave(sketch: &SketchGeometry) -> Planned {
+        engrave_with(sketch, fill_options()).planned
+    }
+
+    fn filled(filled_shapes: Vec<Vec<Point>>, filled_text: Vec<Vec<Vec<Point>>>) -> SketchGeometry {
+        SketchGeometry {
+            filled_shapes,
+            filled_text,
+            ..SketchGeometry::default()
+        }
+    }
+
+    fn assert_burn(sketch: &SketchGeometry, expected: f64) {
+        let length = burn_length(&engrave(sketch).paths);
+        assert!((length - expected).abs() < 1e-6, "{length} ≠ {expected}");
+    }
+
+    #[test]
+    fn overlapping_fills_burn_the_shared_area_once() {
+        assert_burn(
+            &filled(vec![square(0.0, 0.0, 10.0), square(5.0, 0.0, 10.0)], vec![]),
+            1500.0,
+        );
+        // 包住关系也只刻一遍
+        assert_burn(
+            &filled(vec![square(0.0, 0.0, 10.0), square(3.0, 3.0, 4.0)], vec![]),
+            1000.0,
+        );
+        // 图形压住文字的一半：文字的孔（反向轮廓）露在外面的部分仍不填
+        let mut hole = square(12.0, 2.0, 6.0);
+        hole.reverse();
+        assert_burn(
+            &filled(
+                vec![square(0.0, 0.0, 15.0)],
+                vec![vec![square(10.0, 0.0, 10.0), hole]],
+            ),
+            10.0 * (225.0 + 100.0 - 50.0 - 18.0),
+        );
+        // 链式重叠（第一个和第三个不直接相碰）并成一块，旁边分开的图形照旧
+        assert_burn(
+            &filled(
+                vec![
+                    square(0.0, 0.0, 10.0),
+                    square(40.0, 0.0, 3.0),
+                    square(16.0, 0.0, 10.0),
+                    square(8.0, 0.0, 10.0),
+                ],
+                vec![],
+            ),
+            10.0 * (260.0 + 9.0),
+        );
+        // 自交图形按奇偶规则：中间绕两圈的方块是空的，与别的图形合并后仍然是空的
+        let mut twice = square(20.0, 0.0, 10.0);
+        twice.extend(square(20.0, 0.0, 4.0));
+        assert_burn(
+            &filled(vec![twice, square(29.0, 0.0, 10.0)], vec![]),
+            10.0 * (100.0 - 16.0 + 100.0 - 10.0),
+        );
+    }
+
+    /// 外接框全都互相交叉的细斜线里只有一对真重叠：只并这一对。
+    #[test]
+    fn only_the_overlapping_pair_of_slanted_strips_is_merged() {
+        use laser_core::polygon::normalize;
+        let strip = |x: f64| {
+            vec![
+                (x, 0.0),
+                (x + 0.05, 0.0),
+                (x + 200.05, 200.0),
+                (x + 200.0, 200.0),
+            ]
+        };
+        let mut shapes: Vec<Vec<Point>> = (0..600).map(|i| strip(f64::from(i) * 0.1)).collect();
+        shapes.push(strip(30.02));
+        let regions: Vec<_> = shapes
+            .iter()
+            .map(|ring| normalize(std::slice::from_ref(ring), FillRule::EvenOdd))
+            .collect();
+        let clusters = cluster_overlapping_fills(&regions);
+        let merged = clusters
+            .iter()
+            .filter(|c| matches!(c, FillCluster::Merged(_)));
+        assert_eq!((clusters.len(), merged.count()), (600, 1));
+    }
+
+    #[test]
+    fn separate_fills_are_planned_exactly_as_before() {
+        // 分开的、共边的、只碰一个角的都不算重叠
+        let shapes = vec![
+            square(0.0, 0.0, 10.0),
+            square(10.0, 0.0, 10.0),
+            square(20.0, 10.0, 5.0),
+            square(40.0, 0.0, 3.0),
+        ];
+        let text = vec![square(50.0, 0.0, 5.0)];
+        let mut units = Vec::new();
+        for shape in &shapes {
+            units.extend(scan_fill(std::slice::from_ref(shape), &fill_options()).unwrap());
+        }
+        units.extend(scan_fill(&text, &FillOptions::new(0.1, FillRule::NonZero)).unwrap());
+        let expected =
+            plan_layers(vec![units, Vec::new()], (0.0, 0.0), &PlanOptions::default()).unwrap();
+        let planned = engrave(&filled(shapes, vec![text]));
+        assert_eq!(planned.steps, expected.steps);
+    }
+
+    #[test]
+    fn contour_fill_drops_strokes_that_are_the_fill_edges_and_keeps_the_rest() {
+        let fill = |grouping| FillOptions {
+            grouping,
+            overscan_mm: 2.0,
+            ..fill_options()
+        };
+        let line = vec![(0.0, 40.0), (50.0, 40.0)];
+        let flat = vec![(60.0, 0.0), (70.0, 0.0), (60.0, 0.0)];
+        let sketch = SketchGeometry {
+            // 填满并描边的方块、只描边的方块、压扁成线的填充图形
+            closed: vec![square(0.0, 0.0, 5.0), square(30.0, 0.0, 5.0), flat.clone()],
+            open: vec![line.clone()],
+            filled_shapes: vec![square(0.0, 0.0, 5.0), flat],
+            ..SketchGeometry::default()
+        };
+        let plan = engrave_with(&sketch, fill(FillGrouping::Contour));
+        let on_edge = |x: f64| {
+            plan.planned.paths.iter().any(|path| {
+                path.iter()
+                    .all(|p| p.0 >= x - 1e-9 && p.0 <= x + 5.0 + 1e-9)
+                    && path.iter().any(|p| (p.0 - x).abs() < 1e-9)
+            })
+        };
+        assert!(!on_edge(0.0), "填满的方块不再描边");
+        assert!(on_edge(30.0), "没填的方块照旧描");
+        let mut reversed = line.clone();
+        reversed.reverse();
+        assert!(
+            plan.planned.paths.contains(&line) || plan.planned.paths.contains(&reversed),
+            "开放线条照旧描"
+        );
+        // 填充 25 圈（每圈 4 × (5 − (2k+1)·0.1)），加上只描边的方块与直线
+        let rings: f64 = (0..25).map(|k| 4.0 * (4.9 - 0.2 * f64::from(k))).sum();
+        let length = burn_length(&plan.planned.paths);
+        assert!((length - (rings + 20.0 + 50.0)).abs() < 0.2, "{length}");
+        assert_eq!(plan.options.overscan_mm, 0.0);
+        assert!(plan.candidates.is_empty());
+
+        let auto = engrave_with(&sketch, fill(FillGrouping::Auto));
+        let seconds: Vec<f64> = auto
+            .candidates
+            .iter()
+            .map(|c| c.estimated_seconds)
+            .collect();
+        assert_eq!(seconds.len(), 3);
+        assert_eq!(auto.options.grouping, FillGrouping::Contour, "{seconds:?}");
+        assert_eq!(auto.planned.steps, plan.planned.steps);
+    }
 }

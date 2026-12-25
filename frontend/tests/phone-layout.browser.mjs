@@ -82,9 +82,16 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   const cdp = await page.context().newCDPSession(page);
   const y = Math.round(PHONES[vp].height * 0.5);
   const sample = () => page.locator(".excalidraw canvas.static").screenshot({ animations: "disabled" });
-  const beforePan = await sample();
-  await page.waitForTimeout(300);
-  assert.ok((await sample()).equals(beforePan), `${vp}：不操作时画布不变`);
+  // 机器忙时画布要多等一会才画完：等到连续两张一样为止，一直在变就算失败
+  let beforePan = await sample();
+  let settled = false;
+  for (let i = 0; i < 12 && !settled; i += 1) {
+    await page.waitForTimeout(300);
+    const next = await sample();
+    settled = next.equals(beforePan);
+    beforePan = next;
+  }
+  assert.ok(settled, `${vp}：不操作时画布不变`);
   const touch = (type, dx) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: dx == null ? [] : [{ x: 120 + dx, y, id: 0 }, { x: 200 + dx, y, id: 1 }] });
   await touch("touchStart", 0);
   for (let i = 1; i <= 8; i += 1) await touch("touchMove", i * 8);

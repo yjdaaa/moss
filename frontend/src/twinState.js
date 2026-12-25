@@ -1547,6 +1547,17 @@ export function resolveMachineWorkspace(
 }
 
 /**
+ * 判断位姿是否来自实机硬件真实坐标（MPos/WPos），这类坐标不得再叠加虚拟木牌偏置或缩放。
+ * 优先读显式布尔字段 `isDirectHardwareCoord`，兼容未填该字段的旧调用方/测试数据。
+ */
+export function isDirectHardwarePose(pose) {
+  if (typeof pose?.isDirectHardwareCoord === "boolean") {
+    return pose.isDirectHardwareCoord;
+  }
+  return Boolean(pose?.isLiveHardware && String(pose?.sourceLabel || "").includes("坐标"));
+}
+
+/**
  * 融合“离线仿真推演 (sim)”、“加工下发同步 (job)”与“实机状态映射 (telemetry)”三种信号源，
  * 输出最终驱动 3D 龙门架、激光头与光斑的状态，绝不编造硬件在线状态。
  */
@@ -1590,6 +1601,7 @@ export function resolveTwinHeadPose({
       feedRate: feed,
       sourceLabel: "控制器实机坐标 (MPos/WPos)",
       isLiveHardware: true,
+      isDirectHardwareCoord: true,
     };
   }
 
@@ -1610,6 +1622,7 @@ export function resolveTwinHeadPose({
         feedRate: feed,
         sourceLabel: "加工同步 + 实机实时坐标",
         isLiveHardware: true,
+        isDirectHardwareCoord: true,
       };
     }
     return {
@@ -1617,6 +1630,7 @@ export function resolveTwinHeadPose({
       laserOn: Boolean(jobRunning && base.laserOn),
       sourceLabel: jobRunning ? "加工下发实时同步" : "任务记录断点行映射",
       isLiveHardware: Boolean(jobRunning),
+      isDirectHardwareCoord: false,
     };
   }
 
@@ -1624,6 +1638,7 @@ export function resolveTwinHeadPose({
     ...base,
     sourceLabel: "离线 G-code 刀路推演",
     isLiveHardware: false,
+    isDirectHardwareCoord: false,
   };
 }
 

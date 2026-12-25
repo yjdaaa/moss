@@ -23,6 +23,7 @@ use crate::image_job::flatten_on_white;
 use crate::trace::{douglas_peucker, downsample_closed_path, trace_binary};
 
 /// 非二值预设裁白边时视为“白”的灰度下限（AI 图的底色常是 245～254 的米白）。
+/// 图片抖动、网点与变功率灰度清白底也用这条线（`image_job`）。
 pub const NEAR_WHITE_LEVEL: u8 = 245;
 /// 重采样时相对“落画布长边 × 每毫米像素数”的过采样倍数（§2.6 约 2 倍余量）。
 pub const OVERSAMPLE: f64 = 2.0;

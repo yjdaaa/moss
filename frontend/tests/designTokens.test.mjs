@@ -9,9 +9,13 @@ import { fileURLToPath } from "node:url";
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
 const STYLES_DIR = path.join(SRC_DIR, "styles");
+const UI_DIR = path.join(SRC_DIR, "ui");
 
-const FONT_TOKEN = /^var\(\s*--ob-text-(?:caption|sub|body)\s*\)$/;
-const RADIUS_ATOM = /^(?:0|0px|2px|3px|4px|8px|12px|999px|9999px|50%|inherit|var\(\s*--ob-radius(?:-card|-control)?\s*\))$/;
+const FONT_TOKEN = /^var\(\s*(?:--ob-text-(?:caption|sub|body)|--m-fs-[a-z0-9-]+)\s*\)$/;
+const RADIUS_ATOM = /^(?:0|0px|2px|3px|4px|8px|12px|999px|9999px|50%|inherit|var\(\s*(?:--ob-radius(?:-card|-control)?|--m-r-[a-z0-9-]+)\s*\))$/;
+const UI_FONT_TOKEN = /^(?:inherit|var\(\s*--m-fs-[a-z0-9-]+\s*\))$/;
+const UI_RADIUS_ATOM = /^(?:0|0px|50%|999px|inherit|var\(\s*--m-r-[a-z0-9-]+\s*\))$/;
+const UI_COLOR_LITERAL = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lch|lab)\s*\(/g;
 const FONT_PRELUDE = /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)$/;
 const FONT_ENTIRE = /^(?:inherit|initial|unset|revert|revert-layer)$/;
 
@@ -293,6 +297,128 @@ function walk(dir, acc = []) {
   return acc;
 }
 
+function walkCss(dir, acc = []) {
+  if (!fs.existsSync(dir)) return acc;
+  for (const name of fs.readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (fs.statSync(full).isDirectory()) walkCss(full, acc);
+    else if (name.endsWith(".css")) acc.push(full);
+  }
+  return acc;
+}
+
+function uiFontViolations(rel, text) {
+  const css = stripComments(text);
+  const out = [];
+  for (const match of matchesOutsideLiterals(css, /(?:^|[^\w-])font-size\s*:\s*([^;}\n]+)/g)) {
+    const val = match[1].replace(/\s*!important\s*$/, "").trim();
+    if (!UI_FONT_TOKEN.test(val)) out.push(`${rel}: 新样式字号只准用 var(--m-fs-*)，发现 ${val}`);
+  }
+  for (const match of matchesOutsideLiterals(css, /(^|[^\w-])font\s*:\s*([^;}\n]+)/g)) {
+    const val = match[2].replace(/\s*!important\s*$/, "").trim();
+    if (FONT_ENTIRE.test(val)) continue;
+    const tokens = val.match(/"[^"]*"|'[^']*'|\S+/g) || [];
+    let i = 0;
+    while (i < tokens.length && FONT_PRELUDE.test(tokens[i])) i += 1;
+    const sizeToken = (tokens[i] || "").split("/")[0];
+    if (!UI_FONT_TOKEN.test(sizeToken)) out.push(`${rel}: 新样式 font 简写字号只准用 var(--m-fs-*)，发现 ${val}`);
+  }
+  return out;
+}
+
+function uiRadiusViolations(rel, text) {
+  const css = stripComments(text);
+  const out = [];
+  for (const match of matchesOutsideLiterals(css, /border(?:-[a-z]+)*-radius\s*:\s*([^;}\n]+)/g)) {
+    const raw = match[1].replace(/\s*!important\s*$/, "").trim();
+    const atoms = raw.split(/[\s/]+/).filter(Boolean);
+    if (atoms.length === 0 || atoms.some((atom) => !UI_RADIUS_ATOM.test(atom))) {
+      out.push(`${rel}: 新样式圆角只准用 var(--m-r-*)/0/50%/999px/inherit，发现 ${raw}`);
+    }
+  }
+  return out;
+}
+
+function uiColorLiteralViolations(rel, text) {
+  if (rel === "ui/tokens.css") return [];
+  const css = stripComments(text);
+  const out = [];
+  for (const match of css.matchAll(UI_COLOR_LITERAL)) {
+    out.push(`${rel}: 颜色字面量只准出现在 ui/tokens.css，发现 ${match[0]}`);
+  }
+  return out;
+}
+
+function parseTokenBlocks(css) {
+  const clean = stripComments(css).replace(/@font-face\s*\{[^}]*\}/g, "");
+  const blocks = [];
+  for (const match of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = match[1].trim().replace(/\s+/g, " ");
+    const vars = new Map();
+    for (const decl of match[2].matchAll(/(--m-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+      vars.set(decl[1], decl[2].trim());
+    }
+    if (vars.size > 0) blocks.push({ selector, vars });
+  }
+  return blocks;
+}
+
+function parseColor(raw) {
+  const s = String(raw || "").trim();
+  const hex = s.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+  if (hex) {
+    const h = hex[1].length === 3
+      ? hex[1].split("").map((c) => c + c).join("")
+      : hex[1];
+    return {
+      r: Number.parseInt(h.slice(0, 2), 16),
+      g: Number.parseInt(h.slice(2, 4), 16),
+      b: Number.parseInt(h.slice(4, 6), 16),
+      a: 1,
+    };
+  }
+  const rgba = s.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d*(?:\.\d+)?))?\s*\)$/);
+  if (rgba) {
+    return {
+      r: Number(rgba[1]),
+      g: Number(rgba[2]),
+      b: Number(rgba[3]),
+      a: rgba[4] === undefined ? 1 : Number(rgba[4]),
+    };
+  }
+  return null;
+}
+
+function compositeOver(fg, bg) {
+  const a = fg.a;
+  return {
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+    a: 1,
+  };
+}
+
+function relativeLuminance(rgb) {
+  const toLinear = (c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+}
+
+function contrastRatio(fgRaw, bgRaw, baseRaw) {
+  const base = parseColor(baseRaw);
+  let bg = parseColor(bgRaw);
+  let fg = parseColor(fgRaw);
+  assert.ok(base && bg && fg, `无法解析颜色组合 fg=${fgRaw} bg=${bgRaw} base=${baseRaw}`);
+  if (bg.a < 1) bg = compositeOver(bg, base);
+  if (fg.a < 1) fg = compositeOver(fg, bg);
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 test("字号与圆角令牌定义在基础样式里", () => {
   const css = fs.readFileSync(path.join(STYLES_DIR, "01-base.css"), "utf8");
   assert.match(css, /--ob-text-caption:\s*12px;/);
@@ -358,4 +484,91 @@ test("数字、模板字符串、JSX 圆角、font 简写和字符串里的注�
   assert.deepEqual(fontViolations("ok.css", ".a { font: inherit; font-size: var(--ob-text-body); }"), []);
   assert.deepEqual(radiusViolations("r.css", ".a { border-radius: 12px; }"), []);
   assert.deepEqual(radiusViolations("bad.css", ".a { border-radius: 6px; }"), ["bad.css: 圆角 6px"]);
+});
+
+test("新样式目录 src/ui 严格遵守字号令牌、圆角令牌与颜色集中声明规则", () => {
+  const cssFiles = walkCss(UI_DIR);
+  assert.ok(cssFiles.length >= 2, "src/ui 下应包含新样式文件");
+  const violations = [];
+  for (const file of cssFiles) {
+    const rel = path.relative(SRC_DIR, file).replace(/\\/g, "/");
+    const css = fs.readFileSync(file, "utf8");
+    violations.push(
+      ...uiFontViolations(rel, css),
+      ...uiRadiusViolations(rel, css),
+      ...uiColorLiteralViolations(rel, css),
+    );
+  }
+  assert.deepEqual(violations, [], violations.join("\n"));
+
+  const tokensCss = fs.readFileSync(path.join(UI_DIR, "tokens.css"), "utf8");
+  for (const match of stripComments(tokensCss).matchAll(/(--m-fs-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+    const px = match[2].trim().match(/^(\d+)px$/);
+    assert.ok(px && Number(px[1]) >= 12, `新字号令牌 ${match[1]} 必须为 ≥12 的整数 px，发现 ${match[2]}`);
+  }
+});
+
+test("新样式五套颜色令牌集合一致，且正文/说明/主按钮/急停对比度均 ≥4.5", () => {
+  const tokensCss = fs.readFileSync(path.join(UI_DIR, "tokens.css"), "utf8");
+  const blocks = parseTokenBlocks(tokensCss);
+  const bySelector = (sel) => {
+    const found = blocks.find((b) => b.selector === sel);
+    assert.ok(found, `tokens.css 缺少主题块 ${sel}`);
+    return found.vars;
+  };
+
+  const light = bySelector(':root, html[data-theme="light"]');
+  const deskDark = bySelector('html[data-theme="dark"]');
+  const phoneDark = bySelector('html[data-theme="dark"].is-phone');
+  const deskRaised = bySelector('html[data-theme="dark"] .m-raised');
+  const phoneRaised = bySelector('html[data-theme="dark"].is-phone .m-raised');
+
+  const lightKeys = [...light.keys()].sort();
+  assert.deepEqual([...deskDark.keys()].sort(), lightKeys, "电脑深色颜色变量集合须与浅色一致");
+  assert.deepEqual([...phoneDark.keys()].sort(), lightKeys, "手机深色颜色变量集合须与浅色一致");
+  for (const [label, raised] of [["电脑深色弹层", deskRaised], ["手机深色弹层", phoneRaised]]) {
+    const extra = [...raised.keys()].filter((k) => !light.has(k));
+    assert.deepEqual(extra, [], `${label} 出现基础主题未定义的变量：${extra.join(", ")}`);
+  }
+
+  const effectiveThemes = [
+    ["浅色", new Map(light)],
+    ["电脑深色", new Map(deskDark)],
+    ["手机深色", new Map(phoneDark)],
+    ["电脑深色·弹层", new Map([...deskDark, ...deskRaised])],
+    ["手机深色·弹层", new Map([...phoneDark, ...phoneRaised])],
+  ];
+  const pairs = [
+    ["正文/页底", "--m-ink", "--m-bg"],
+    ["正文/卡片", "--m-ink", "--m-surface"],
+    ["正文/次表面", "--m-ink", "--m-surface-2"],
+    ["次正文/卡片", "--m-ink-2", "--m-surface"],
+    ["次正文/填充", "--m-ink-2", "--m-fill"],
+    ["说明/页底", "--m-muted", "--m-bg"],
+    ["说明/卡片", "--m-muted", "--m-surface"],
+    ["说明/次表面", "--m-muted", "--m-surface-2"],
+    ["主按钮", "--m-primary-ink", "--m-primary"],
+    ["急停", "--m-on-red", "--m-red"],
+    ["急停悬停", "--m-on-red", "--m-red-h"],
+    ["成功字/成功底", "--m-green-ink", "--m-green-soft"],
+    ["成功字/卡片", "--m-green-ink", "--m-surface"],
+    ["提醒字/提醒底", "--m-amber-ink", "--m-amber-soft"],
+    ["提醒字/卡片", "--m-amber-ink", "--m-surface"],
+    ["错误字/错误底", "--m-red-ink", "--m-red-soft"],
+    ["错误字/卡片", "--m-red-ink", "--m-surface"],
+    ["强调色/卡片", "--m-acc", "--m-surface"],
+    ["强调色/页底", "--m-acc", "--m-bg"],
+  ];
+
+  const failures = [];
+  for (const [themeName, map] of effectiveThemes) {
+    const baseBg = map.get("--m-bg");
+    for (const [label, fgKey, bgKey] of pairs) {
+      const ratio = contrastRatio(map.get(fgKey), map.get(bgKey), baseBg);
+      if (ratio < 4.5) {
+        failures.push(`${themeName} ${label} (${fgKey}=${map.get(fgKey)} on ${bgKey}=${map.get(bgKey)}): ${ratio.toFixed(2)} < 4.5`);
+      }
+    }
+  }
+  assert.deepEqual(failures, [], `对比度不足：\n${failures.join("\n")}`);
 });
