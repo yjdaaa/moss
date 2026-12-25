@@ -465,12 +465,51 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
   });
   assert.equal(readonlyViews[0].canAcknowledgeStop, false);
 
-  // 结构不变量：ApprovalCenter 的 shown 与 JobProgressDock 的 views 均由挂载后轮询 effect 填充，首屏 SSR 为空
+  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
   const approvalSource = readFileSync(path.join(srcRoot, "components/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
   const dockSource = readFileSync(path.join(srcRoot, "components/JobProgressDock.jsx"), "utf8");
-  assert.match(dockSource, /\/api\/jobs\/acknowledge-stop/);
   assert.match(dockSource, /已确认停稳/);
+  {
+    const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+      ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),
+      import("./_hookHost.mjs"),
+    ]);
+    await withMockBrowser({}, async () => {
+      const ackPosts = [];
+      const host = createHookHost(() =>
+        useActiveJobs({
+          activeJobCount: 0,
+          pollMs: 60_000,
+          getJsonFn: async () => ({
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                can_acknowledge_stop: true,
+                jobs: [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }],
+              },
+            },
+          }),
+          postJsonFn: async (url, body) => {
+            ackPosts.push({ url, body });
+            return { ok: true, data: { success: true, result: "ok" } };
+          },
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(20);
+        assert.equal(host.current().jobs.length, 1);
+        await host.current().acknowledgeStop(host.current().jobs[0]);
+        await flushTick(10);
+        assert.deepEqual(ackPosts, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-unk-1", confirmed: true } }]);
+        assert.equal(host.current().jobs.length, 0);
+      } finally {
+        host.unmount();
+      }
+    });
+  }
 
   const { shouldSyncAgentFormOnPoll } = await ssrServer.ssrLoadModule("/src/components/VoiceAgentCard.jsx");
   const { loadWorkbenchPreviewUrl } = await ssrServer.ssrLoadModule("/src/pages/HomePage.jsx");
@@ -1006,12 +1045,111 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.match(aiPreview, /const liveConn = connectionView\(savedConnectionForm\(\)\)/, "AI 预览窗提交前必须实时复核最新设备连接目标");
   assert.match(aiPreview, /目标设备已变更为/, "设备目标变更时须拦截并要求重新确认");
 
-  const dock = readFileSync(path.join(srcRoot, "components/JobProgressDock.jsx"), "utf8");
-  assert.match(dock, /const myGen = \+\+pollGen/, "进度浮层必须用世代号拦截切窗口时的并发轮询分裂");
-  assert.match(dock, /myGen !== pollGen/);
+  // 行为校验：useActiveJobs 切窗口并发轮询时按世代号丢弃晚到的旧响应，防止进度回退与轮询分裂
+  {
+    const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+      ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),
+      import("./_hookHost.mjs"),
+    ]);
+    await withMockBrowser({}, async ({ doc }) => {
+      let resolveFirst;
+      let pollCalls = 0;
+      const host = createHookHost(() =>
+        useActiveJobs({
+          activeJobCount: 0,
+          pollMs: 60_000,
+          getJsonFn: () => {
+            pollCalls += 1;
+            if (pollCalls === 1) {
+              return new Promise((resolve) => {
+                resolveFirst = resolve;
+              });
+            }
+            return Promise.resolve({
+              ok: true,
+              data: {
+                success: true,
+                result: { jobs: [{ job_id: "job-race", state: "running", lines_sent: 60, total_lines: 100 }] },
+              },
+            });
+          },
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(10);
+        assert.equal(pollCalls, 1);
+        // 切窗口触发新一轮轮询并先返回 60%
+        doc.dispatchEvent(new Event("visibilitychange"));
+        await flushTick(20);
+        assert.equal(pollCalls, 2);
+        assert.equal(host.current().jobs[0]?.percent, 60);
+        // 第 1 轮旧响应晚到（10%）：必须按世代号丢弃，不能覆盖 60%
+        resolveFirst({
+          ok: true,
+          data: {
+            success: true,
+            result: { jobs: [{ job_id: "job-race", state: "running", lines_sent: 10, total_lines: 100 }] },
+          },
+        });
+        await flushTick(20);
+        assert.equal(host.current().jobs[0]?.percent, 60, "晚到的旧轮询响应不得覆盖新进度");
+      } finally {
+        host.unmount();
+      }
+    });
+  }
 
-  const approval = readFileSync(path.join(srcRoot, "components/ApprovalCenter.jsx"), "utf8");
-  assert.match(approval, /if \(!shown \|\| failure \|\| busy \|\| remaining > 0\) return;\s*removeShown\(shown\.approval_id\)/, "倒计时过期移除须经 removeShown 同步顶栏待审批计数");
+  // 行为校验：useApprovalQueue 倒计时归零自动经 removeShown 移除卡片并同步顶栏待审批计数
+  {
+    const [{ useApprovalQueue }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+      ssrServer.ssrLoadModule("/src/approvals/useApprovalQueue.js"),
+      import("./_hookHost.mjs"),
+    ]);
+    await withMockBrowser({}, async () => {
+      const counts = [];
+      const targetUpdates = [];
+      const nowSec = Math.floor(Date.now() / 1000);
+      const host = createHookHost(() =>
+        useApprovalQueue({
+          open: true,
+          enabledOverride: true,
+          onPendingCountChange: (n) => counts.push(n),
+          onPendingTargetsChange: (t) => targetUpdates.push(t),
+          getJsonFn: async () => ({
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                server_time: nowSec,
+                ttl_seconds: 120,
+                approvals: [
+                  {
+                    approval_id: "apr-expired",
+                    kind: "safe_action",
+                    target_record: "act-1",
+                    status: "pending",
+                    expires_at: nowSec - 1,
+                    digest: "b".repeat(64),
+                  },
+                ],
+              },
+            },
+          }),
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(30);
+        assert.equal(host.current().shown, null, "倒计时归零后必须自动移除当前卡片");
+        assert.equal(host.current().pending.length, 0);
+        assert.equal(counts.at(-1), 0, "移除过期卡片后必须同步顶栏待审批计数为 0");
+        assert.deepEqual(targetUpdates.at(-1), [], "移除过期卡片后必须同步清空待批目标");
+      } finally {
+        host.unmount();
+      }
+    });
+  }
 
   // 2026-11-26 Jev 一节抽成 JevSettingsSection（偏好设置与语音中心官方链路共用）
   const settings = readFileSync(path.join(srcRoot, "components/JevSettingsSection.jsx"), "utf8");

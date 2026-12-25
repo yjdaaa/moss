@@ -3,13 +3,11 @@ import { createPortal } from "react-dom";
 import { Sparkles, X } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../authSession.js";
-import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
+import { showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
-import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
-import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
-import { sendEstopRequest, trackEstop, useEstopAbandon } from "../usePageEstop.js";
-import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
+import { useEstopAbandon } from "../usePageEstop.js";
+import { extractWorkflowInfo } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
 import {
   buildConfirmSendPayload,
@@ -44,7 +42,8 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } from "../approvalJobMonitor.js";
+import { jobSafetyNotice } from "../approvalJobMonitor.js";
+import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
 /**
  * 启动 AI 桌面预览窗轮询控制器（导出供单测验证 sig 为 null / 空闲未变 / 变化立即唤醒三类行为）。
@@ -177,7 +176,8 @@ export function AiPreviewCenter({
   const [strict, setStrict] = useState(null);
   const [connection, setConnection] = useState(() => connectionView(savedConnectionForm()));
   const [previewTargetKey, setPreviewTargetKey] = useState("");
-  const [job, setJob] = useState(null);
+  const trackedJob = useTrackedJob();
+  const { job, jobRef, start: startTrackedJob } = trackedJob;
   const dismissedRef = useRef(new Set());
   const watchedRef = useRef(new Map());
   const sinceRef = useRef(Math.floor(Date.now() / 1000) - AI_PREVIEW_LOOKBACK_SECONDS);
@@ -186,8 +186,6 @@ export function AiPreviewCenter({
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
-  const jobRef = useRef(null);
-  jobRef.current = job;
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
   const busyRef = useRef(busy);
@@ -248,7 +246,7 @@ export function AiPreviewCenter({
       getExternalTargets: () => externalTargetsRef.current,
       getHasActiveJob: () => Boolean(jobRef.current),
       getPendingLen: () => pendingLenRef.current,
-      onStartWatchedJob: (nextJob) => setJob(nextJob),
+      onStartWatchedJob: (nextJob) => startTrackedJob(nextJob),
       onPendingList: (list) => {
         // 同步工作台 / 画板刚刚填写或切换的最新设备连接目标（若机器目标变化则要求重新勾选现场确认）
         const latestConn = connectionView(savedConnectionForm());
@@ -281,7 +279,7 @@ export function AiPreviewCenter({
       pollerRef.current = null;
       handle.stop();
     };
-  }, [enabled]);
+  }, [enabled, jobRef, startTrackedJob]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -416,7 +414,7 @@ export function AiPreviewCenter({
           liveConn.payload?.connection_mode === "serial"
             ? `${liveConn.payload.port}@${Number(liveConn.payload.baudrate) || 115200}`
             : liveConn.label;
-        setJob({
+        startTrackedJob({
           kind: "workflow",
           id: record.workflow_id,
           status: "sending",
@@ -438,7 +436,7 @@ export function AiPreviewCenter({
       forget(record.workflow_id);
       const info = extractWorkflowInfo(res.data.result);
       const sendWarnings = extractConfirmSendWarnings(res);
-      setJob({
+      startTrackedJob({
         kind: "workflow",
         id: record.workflow_id,
         status: info.status || "sending",
@@ -542,60 +540,6 @@ export function AiPreviewCenter({
       forget(record.workflow_id);
     });
   };
-
-  // 发送进度轮询（与审批卡同一套：查询失败不等于任务失败）
-  const jobId = job?.id;
-  const jobKind = job?.kind;
-  const jobStatus = job?.status;
-  useEffect(() => {
-    if (!jobId || TERMINAL_STATUSES.has(jobStatus)) return undefined;
-    const [id, kind] = [jobId, jobKind];
-    return startJobPolling(
-      (signal) => postJson("/api/workflow", { action: "status", workflow_id: id }, { signal }),
-      (res) => setJob((current) => applyJobPoll(current, id, kind, res)),
-    );
-  }, [jobId, jobKind, jobStatus]);
-
-  const handleEmergencyStop = useCallback(async () => {
-    const current = jobRef.current;
-    if (!current?.id) return;
-    const id = current.id;
-    const run = currentEstopRun();
-    const { kind, message: text } = await trackEstop(() => stopPageTarget(sendEstopRequest, {
-      jobId: id, target: estopTargetFromDescription(current.target),
-    }));
-    if (kind === "sent") {
-      setJob((current) => markStopRequested(current, id));
-      void showEstopResult(`${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`, { run, title: "已发送急停 0x18", tone: "warning" });
-    } else {
-      void showEstopResult(`${text || "急停发送失败"}。如设备仍在运动或出光，请立即按控制器上的硬件急停。`, { run, title: "急停未确认", tone: "error" });
-    }
-  }, []);
-
-  const handleCancelSend = useCallback(async () => {
-    const id = jobRef.current?.id;
-    if (!id) return;
-    const res = await postJson("/api/workflow", { action: "cancel", workflow_id: id });
-    if (res.ok && res.data?.success) {
-      setJob((current) => markStopRequested(current, id));
-    } else {
-      void showAlert(typeof res.data?.result === "string" ? res.data.result : "取消请求失败", { title: "取消未完成", tone: "error" });
-    }
-  }, []);
-
-  // 顶栏急停在发送覆盖层期间也交给本窗口的任务；按 job:<id> 登记，不拦截不同设备目标的页面急停
-  useEffect(
-    () =>
-      onEmergencyStop((detail) => {
-        const current = jobRef.current;
-        if (!current?.id || current.status === "completed") return false;
-        if (claimEstopContext(detail, { jobId: current.id, target: estopTargetFromDescription(current.target) })) {
-          void handleEmergencyStop();
-        }
-        return false;
-      }, globalThis.window, { byTarget: true }),
-    [handleEmergencyStop],
-  );
 
   // 告诉全局悬浮小窗有几个预览被收起在后台；它只负责把本窗口重新叫出来
   const waitingCount = pending.length > 0 && hidden && !job ? pending.length : 0;
@@ -856,9 +800,9 @@ export function AiPreviewCenter({
         safetyNotice={jobSafetyNotice(job)}
         keepEmergencyStop={Boolean(job)}
         cancelLabel="取消后续发送"
-        onCancel={handleCancelSend}
-        onEmergencyStop={handleEmergencyStop}
-        onClose={() => setJob(null)}
+        onCancel={trackedJob.cancel}
+        onEmergencyStop={trackedJob.emergencyStop}
+        onClose={trackedJob.clear}
       />
     </>
   );

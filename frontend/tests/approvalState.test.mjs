@@ -197,7 +197,7 @@ test("#17 严格模式 HTTP 202 approval_required：即使 success=true 也必�
   assert.equal(isApprovalRequiredResponse(null), false);
 });
 
-test("N5：审批记录缺少 target.fields 时不退回读取当前界面连接预判软限位，但保留后端 warnings", () => {
+test("N5：审批记录缺少 target.fields 时不退回读取当前界面连接预判软限位，但保留后端 warnings", async () => {
   let calledWith = null;
   const softLimitStub = (fields) => {
     calledWith = fields;
@@ -229,10 +229,72 @@ test("N5：审批记录缺少 target.fields 时不退回读取当前界面连接
     [],
   );
 
-  // 源码守卫：ApprovalCenter 不再回退调用 readUnifiedConnection()
+  // 行为校验 + 源码守卫：useApprovalQueue 与 ApprovalCenter 均不得回退读取当前界面连接
   const centerSrc = readFileSync(new URL("../src/components/ApprovalCenter.jsx", import.meta.url), "utf8");
+  const queueSrc = readFileSync(new URL("../src/approvals/useApprovalQueue.js", import.meta.url), "utf8");
   assert.doesNotMatch(centerSrc, /readUnifiedConnection/, "ApprovalCenter 不得退回读取当前界面连接");
-  assert.match(centerSrc, /resolveApprovalWarnings\(/);
+  assert.doesNotMatch(queueSrc, /readUnifiedConnection/, "useApprovalQueue 不得退回读取当前界面连接");
+
+  const [{ ssrLoadModule }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+    import("./_viteSsr.mjs"),
+    import("./_hookHost.mjs"),
+  ]);
+  const { useApprovalQueue } = await ssrLoadModule("/src/approvals/useApprovalQueue.js");
+  await withMockBrowser({}, async ({ storage }) => {
+    // 浏览器里存着一个未开启软限位的串口连接，审批记录无 target.fields 时绝不能拿它来拼软限位警告
+    storage.setItem("laser-forge-conn-mode", "serial");
+    storage.setItem("laser-forge-serial-port", "COM9");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const host = createHookHost(() =>
+      useApprovalQueue({
+        open: true,
+        enabledOverride: true,
+        getJsonFn: async () => ({
+          ok: true,
+          data: {
+            success: true,
+            result: {
+              server_time: nowSec,
+              ttl_seconds: 120,
+              approvals: [
+                {
+                  approval_id: "apr-n5",
+                  kind: "workflow_confirm_send",
+                  target_record: "wf-n5",
+                  status: "pending",
+                  expires_at: nowSec + 90,
+                  digest: "a".repeat(64),
+                  target: { mode: "network", label: "网络设备" },
+                },
+              ],
+            },
+          },
+        }),
+        postJsonFn: async () => ({
+          ok: true,
+          data: {
+            success: true,
+            result: {
+              workflow_id: "wf-n5",
+              artifacts: { warnings: ["后端警告 X"] },
+            },
+          },
+        }),
+        fetchPreviewFn: async () => "",
+      }),
+    );
+    try {
+      host.render({});
+      await flushTick(30);
+      assert.deepEqual(
+        host.current().warnings,
+        ["后端警告 X"],
+        "缺少 target.fields 时只保留后端 warnings，不得退回读当前界面连接",
+      );
+    } finally {
+      host.unmount();
+    }
+  });
 });
 
 test("F2：workflowDetails 刀路预览优先取 path_preview_file，且仅在光栅位图时反色（draw outline 不反色）", () => {

@@ -50,11 +50,13 @@ import {
   preloadRoute,
   useAppRouter,
 } from "./app/useAppRouter.js";
+import { derivePillStatus } from "./app/connectionReducer.js";
 import { useSystemInfo } from "./app/useSystemInfo.js";
 import { useConnectionLifecycle } from "./app/useConnectionLifecycle.js";
 import { useGlobalEstop } from "./app/useGlobalEstop.js";
 import { useAlertNavigation } from "./app/useAlertNavigation.js";
 import { useWindowClose } from "./app/useWindowClose.js";
+import { useActiveJobs } from "./jobs/useActiveJobs.js";
 import { BootErrorView, RouteLoadingCard } from "./app/BootErrorView.jsx";
 import { UpdateNoticeBanner } from "./app/UpdateNoticeBanner.jsx";
 import "./styles.css";
@@ -67,8 +69,6 @@ function App() {
   const phone = usePhoneLayout();
   const { path: currentPath, navigate: navigateTo, preload } = useAppRouter({ voiceEnabled, cameraEnabled, mainRef });
 
-  const [activeJobs, setActiveJobs] = useState([]);
-  const [manualAirOffAlerts, setManualAirOffAlerts] = useState([]);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -78,8 +78,14 @@ function App() {
   const [focusUpdateSection, setFocusUpdateSection] = useState(false);
 
   const connTargetKeyRef = useRef("");
-  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef, activeJobsCount: activeJobs.length });
+  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
   const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
+  const activeJobsState = useActiveJobs({ activeJobCount: sys.hints.activeJobCount });
+  const activeJobs = activeJobsState.jobs;
+  const { hasInflightJob, pillStatus } = derivePillStatus(connectionStatus, {
+    activeJobCount: sys.hints.activeJobCount,
+    activeJobsCount: activeJobs.length,
+  });
   const { connectionForm, cancelStartupProbe } = useConnectionLifecycle({
     connectionStatusRef,
     setConnectionStatus,
@@ -150,7 +156,7 @@ function App() {
     approvalOpen,
     approvalSig: sys.hints.pendingApprovalSig,
     activeJobs,
-    manualAirOffAlerts,
+    manualAirOffAlerts: activeJobsState.airAlerts,
     voiceStatus,
     lowDisk: sys.hints.processTraceLowDisk,
   });
@@ -183,7 +189,7 @@ function App() {
             onHardwareClick={openConnectionModal}
             onMcpClick={() => (voiceEnabled ? navigateTo("/voice") : setShowSettingsModal(true))}
             mcpClickHint={voiceEnabled ? "点击打开语音中心" : "点击打开偏好设置"}
-            connectionStatus={sys.pillStatus}
+            connectionStatus={pillStatus}
             mcpStatus={mcpStatus}
             voiceStatus={voiceStatus}
             onEmergencyStop={handleGlobalEmergencyStop}
@@ -264,7 +270,7 @@ function App() {
                       voiceEnabled={voiceEnabled}
                       voiceMode={voiceStatus?.mode ?? null}
                       connectionStatus={connectionStatus}
-                      hasActiveJob={sys.hasInflightJob}
+                      hasActiveJob={hasInflightJob}
                       dryRunStatus={dryRunStatus}
                       onDryRunChange={sys.setDryRunStatus}
                       onOpenConnection={openConnectionModal}
@@ -315,7 +321,7 @@ function App() {
           connectionStatus={connectionStatus}
           setConnectionStatus={setConnectionStatus}
           onLog={emitDeviceLog}
-          hasActiveJob={sys.hasInflightJob}
+          hasActiveJob={hasInflightJob}
         />
         <SettingsModal
           visible={showSettingsModal}
@@ -359,11 +365,9 @@ function App() {
             onOpenApprovals={openApprovals}
           />
           <JobProgressDock
-            activeJobCount={sys.hints.activeJobCount}
+            activeJobsState={activeJobsState}
             liveMachineStatus={connectionStatus?.connected ? connectionStatus?.liveStatus || null : null}
             connectionForm={connectionForm}
-            onJobsChange={setActiveJobs}
-            onAirAlertsChange={setManualAirOffAlerts}
           />
         </div>
 
