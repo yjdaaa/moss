@@ -67,7 +67,7 @@ try {
       jev: { binding_mode: "registry_ref", model: "typesafe/jev-1.14", voice_enabled: false, feedback_enabled: false, feedback_model: "typesafe/jev-1.13", feedback_ready: true, feedback_source: "registry_openrouter" },
       local: { settings: {}, onejev_env: { ready: true, installed: true, binary_found: true, accelerator: "metal", accelerator_label: "Apple Metal GPU 加速", summary: "OneJev 原生推理引擎已就绪（Apple Metal GPU 加速 · 免装 Python）" }, audiocpp_env: { ready: true, installed: true, binary_found: true, backend: "metal", accelerator_label: "Apple Metal 硬件加速", summary: "audio.cpp 原生克隆引擎已就绪（Apple Metal 硬件加速 · 免装 Python）" }, tts_clone_ref: { configured: false, file_name: "", sample_rate: 0, duration_secs: 0, transcript: "", mode: "none" }, jev_runtime: { model: "onejev_1_6_4b", state: "failed", accelerator: null, error: "OneJev 模型加载超时", notice: null }, laya_env: { ready: true, python_found: true, laya_serve_found: true, accelerator: "mps", cuda_found: false, mps_found: true, summary: "运行环境检测通过（Python + laya[serve] + Apple Metal MPS 加速已就绪），可直接下载并启用。" }, models: [{ id: "silero_vad", kind: "vad", label: "Silero VAD", installed: true }, { id: "ten_vad", kind: "vad", label: "TEN-VAD", installed: false }, { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }, { id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true, voices: { default: 50, max: 53, hint: "45-48" } }, { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆（离线复刻）", size: 2695186240, note: "上传 5～20 秒清晰干声即可断网克隆任意人声。", speed_adjustable: false, installed: true }, { id: "onejev_1_6_0_8b", kind: "jev", label: "OneJev 1.6 0.8B（轻量极速，推荐）", size: 1369128576, note: "Qwen3.5-0.8B 全参微调", installed: true }, { id: "onejev_1_6_4b", kind: "jev", label: "OneJev 1.6 4B（均衡主力）", size: 3328881152, note: "Qwen3.5-4B 全参微调", installed: true }, { id: "onejev_1_6_9b", kind: "jev", label: "OneJev 1.6 9B（高阶旗舰）", size: 6599787584, note: "Qwen3.5-9B 全参微调", installed: false }, { id: "laya_multilingual", kind: "jev", label: "Laya 决策模型（322M 多语种）", size: 1291563689, note: "mDeBERTa + RL", installed: true }, { id: "xiaozhi_noto_v1_full", kind: "font", label: "小智屏幕全量补字库（noto-v1-full · 48,662 字）", size: 17411352, note: "官方三层字库第 3 层（简/繁/日/韩/泰/阿 7 分片 × 4 档字号）。", installed: true }], helper_found: true },
       debug_enabled: true,
-      debug_inject: { enabled: false, active: false, host: "127.0.0.1", port: null, ttl_hours: 24, token_file_rel: "debug/voice-debug.token", bench_windows: [] },
+      debug_inject: { enabled: false, active: false, host: "127.0.0.1", port: null, ttl_hours: 24, token_file_rel: "debug/voice-debug.token", quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 }, bench_windows: [] },
       bench_recordings: { recordings_dir_rel: "voice-bench/recordings", corpus_count: 2, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0, speakers: [] },
       regression: { dir_rel: "voice-bench/regression", total_cases: 0, passed_count: 0, failed_count: 0, untested_count: 0, last_run_at_ms: null },
       debug_traces: [
@@ -633,6 +633,7 @@ try {
           active: Boolean(settings.debug_text_inject_enabled),
           port: settings.debug_text_inject_enabled ? 18009 : null,
           token_file_rel: "debug/voice-debug.token",
+          quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
         };
       }
       const keys = Object.keys(settings || {});
@@ -1148,10 +1149,21 @@ try {
   assert.match(await page.locator("#voice-group-ai-testing > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
   assert.ok(await page.locator("#voice-group-ai-testing #voice-laser-bench-box").isVisible(), "LD：非 builtin 模式显示激光雕刻机测试子块");
   assert.equal(
-    await page.locator("#voice-group-ai-testing #voice-ai-bench-checklist, #voice-group-ai-testing #voice-ai-bench-prompt-actions, #voice-group-ai-testing #voice-bench-recordings-fold, #voice-group-ai-testing #voice-debug-inject-switch").count(),
+    await page.locator("#voice-group-ai-testing #voice-ai-bench-checklist, #voice-group-ai-testing #voice-ai-bench-prompt-actions, #voice-group-ai-testing #voice-bench-recordings-fold").count(),
     0,
-    "LD：非 builtin 模式下不显示语音联调子块",
+    "LD：非 builtin 模式下不显示小智语音联调提示词与录音台",
   );
+  // n259：桌面端官方小智模式下也显示宿主调试开关、已用次数与语音未运行诚实提示
+  const officialDebugSwitch = page.locator("#voice-group-ai-testing #voice-debug-inject-switch");
+  await officialDebugSwitch.waitFor({ state: "visible" });
+  assert.equal(await officialDebugSwitch.isChecked(), false, "官方模式下调试开关默认关闭");
+  await officialDebugSwitch.click();
+  await confirmDialog("开启调试注入");
+  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === true);
+  assert.match(await page.locator("#voice-debug-inject-quota").innerText(), /已用 0\/100/);
+  assert.match(await page.locator("#voice-ai-bench-item-debug_inject").innerText(), /模型测试可用，真小智测试要先启动语音/);
+  await officialDebugSwitch.click();
+  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === false);
   const officialDryRunToggle = page.locator("#voice-group-ai-testing #voice-laser-dry-run-toggle");
   assert.equal(await officialDryRunToggle.isChecked(), false, "空跑开关默认关闭");
   assert.equal(await officialDryRunToggle.isDisabled(), true, "r79：未连接激光机时必须禁用空跑开关");

@@ -51,7 +51,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 | `moss-process` | 第 0 层跨平台子进程生命周期守卫：Windows Job Object（`KILL_ON_JOB_CLOSE`）进程树托管句柄，供 OneJev / 本地视觉 / Laya / `moss-voice-local` / `speech.cpp` 共用；`sysmem` 读取本机物理内存（Windows `GlobalMemoryStatusEx`、Linux `/proc/meminfo`、macOS `sysctl` / `vm_stat`），供加载本地大模型前判断装不装得下 | `JobHandle`、`sysmem::{system_memory, memory_fit, MemoryFit}` |
 | `moss-usb-provision` | 小智 USB 一键配网：串口枚举与激光串口避让、`espflash` 读写 NVS、写后芯片侧 MD5 校验与失败写回、预签设备令牌并登记“已允许”；激光占用、设备密钥由桌面壳传入 | `provision`、`execute_usb_provision_with`、`UsbFlasherSession`、`sweep_usb_temp_dir` |
 | `moss-xiaozhi-display` | 小智彩屏渲染、护目镜小机器人动图、中文字库与 `glyph_push` 动态字模补齐、全屏画风与唤醒词 `assets.bin` 纯构造（承载 4.8 MB 字库与 3.0 MB ESP-SR 模型，零网络与异步依赖） | `glyph_font::GlyphFontService`、`goggle_bot`、`render`、`screen_pack`、`wake_pack` |
-| `moss-voice-host` | 内置语音与长期记忆宿主总装配（零 Tauri/UI 依赖）：`BuiltinVoice` 生命周期、设备登记、本地模型/Colab/视觉/家居/声纹/固件/唤醒词/USB 配网编排、`ContextHost` 长期记忆与资料库 | `BuiltinVoice`、`BuiltinState`、`init`、`autostart`、`record_moss_event`、`context::ContextHost` |
+| `moss-voice-host` | 内置语音与长期记忆宿主总装配（零 Tauri/UI 依赖）：`BuiltinVoice` 生命周期、设备登记、本地模型/Colab/视觉/家居/声纹/固件/唤醒词/USB 配网编排、唯一本机 AI 调试与模型测试入口（`127.0.0.1:18009`，独立于内置语音启停与官方/内置模式，承载 manifest、单槽实测、5 步整链与持久化 24h 配额门禁）、`ContextHost` 长期记忆与资料库 | `BuiltinVoice`、`BuiltinState`、`init`、`autostart`、`record_moss_event`、`ai_test`、`context::ContextHost` |
 
 ## 3. HTTP 服务
 
@@ -131,7 +131,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 以下各项与早期规划或常见假设不同，以本节为准：
 
 - 仓库根目录现在有 `Cargo.toml` 并声明统一 workspace，成员包括 `apps/moss-host`、`apps/desktop/src-tauri` 与 `crates/*`；根级 `Cargo.lock` 和 `target/` 承载 workspace 的统一测试与构建（仅独立 GPL 工作区 `apps/moss-voice-local` 保留独立 `Cargo.lock`，其余子目录不再保留陈旧锁文件；`apps/desktop/src-tauri` 保留 `gen/android` 等 Tauri 子工程生成骨架）。`AGENTS.md`、`README.md`、CI 与 `scripts/start.bat` 中的 `cargo test --workspace`、`cargo build -p …` 均以根 workspace 清单为准。
-- 激光主控制与工具链路（`laser-api` HTTP 主循环与 `laser-mcp` 桥）保持同步实现，不用 axum、tower、clap、tracing、uuid、ab_glyph 或 rmcp；tokio 用于 `laser-api` 的独立慢 AI（2 线程）与 MJPEG 代理（单线程）运行时、`moss-ai-protocol`（`async` 特性）、内置语音（`moss-voice-server`、`moss-voice-providers`）、`moss-mcp-client` 与 `laser-host::external_mcp`，axum 只在 `moss-voice-server`（设备 OTA / WebSocket），rmcp 只在 `moss-mcp-client`。`laser-api` 的 Jev/OpenRouter 反馈客户端使用阻塞式 `reqwest`，判断结果只用于建议，失败时回退本地规则，不直接控制设备；前端 E2E 使用 Playwright。
+- 激光主控制与工具链路（`laser-api` HTTP 主循环与 `laser-mcp` 桥）保持同步实现，不用 axum、tower、clap、tracing、uuid、ab_glyph 或 rmcp；tokio 用于 `laser-api` 的独立慢 AI（2 线程）与 MJPEG 代理（单线程）运行时、`moss-ai-protocol`（`async` 特性）、内置语音（`moss-voice-server`、`moss-voice-providers`）、宿主本机调试入口（`moss-voice-host` `moss-debug-api` 独立运行时）、`moss-mcp-client` 与 `laser-host::external_mcp`，axum 只在 `moss-voice-server`（设备 OTA / WebSocket 与交出给宿主的语音调试子路由）及 `moss-voice-host`（宿主 `127.0.0.1` 本机调试监听），rmcp 只在 `moss-mcp-client`。`laser-api` 的 Jev/OpenRouter 反馈客户端使用阻塞式 `reqwest`，判断结果只用于建议，失败时回退本地规则，不直接控制设备；前端 E2E 使用 Playwright。
 - `/v1/events` 不是持续事件流；`laser-api` 没有 WebSocket 服务端（小智设备 WebSocket 只在内置语音服务，§4c）。
 - `laser-api` 及其他业务 crate 均不直接依赖 `rusqlite`，`RuntimeDb.connection` 收口为 `pub(crate)`，所有 SQLite 读写与事务统一经 `laser-runtime::RuntimeDb` 接口完成（并由 `scripts/check-crate-layers.mjs` 强制把关）。
 - `laser-tools` 是单文件 crate，不是 16 个模块；`apps/mobile/` 不存在，Android 工程在 `apps/desktop/src-tauri/gen/android`。

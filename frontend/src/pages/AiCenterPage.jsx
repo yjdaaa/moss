@@ -27,8 +27,9 @@ import { AiTaskRecordsCard } from "../components/ai/AiTaskRecordsCard.jsx";
 
 const NOOP_DIRTY_REPORT = () => {};
 
-/** 桌面端且为内置语音链路时才挂载并轮询内置语音状态，随页面与分组可见性启停。 */
+/** 桌面端（内置或官方小智模式）挂载并轮询宿主调试与内置语音状态，随页面与分组可见性启停。 */
 function BuiltinAiTestingPanel({
+  mode = "builtin",
   onStatusChange,
   connectionStatus,
   dryRunStatus,
@@ -38,7 +39,8 @@ function BuiltinAiTestingPanel({
   const surfaceVisible = useVoiceSurfaceVisible();
   const builtin = useBuiltinStatus({ pollEnabled: surfaceVisible });
   const hasBenchWindow = Boolean(
-    Array.isArray(builtin.status?.sessions)
+    mode === "builtin"
+    && Array.isArray(builtin.status?.sessions)
     && builtin.status.sessions.some((s) => s?.bench_window?.active === true),
   );
 
@@ -55,7 +57,7 @@ function BuiltinAiTestingPanel({
   return (
     <AiBenchAssistantCard
       embedded
-      mode="builtin"
+      mode={mode}
       builtin={builtin}
       active={surfaceVisible}
       connectionStatus={connectionStatus}
@@ -68,6 +70,7 @@ function BuiltinAiTestingPanel({
 
 /** 「AI 测试与验收」分组：联调内容直接平铺在组内，状态摘要与警告色显示在组头。 */
 function AiTestingGroup({
+  voiceEnabled,
   isDesktopBuiltin,
   connectionStatus,
   dryRunStatus,
@@ -84,8 +87,9 @@ function AiTestingGroup({
 
   return (
     <VoiceGroup id="ai-testing" title="AI 测试与验收" summary={summary} tone={tone} defaultOpen>
-      {isDesktopBuiltin ? (
+      {voiceEnabled ? (
         <BuiltinAiTestingPanel
+          mode={isDesktopBuiltin ? "builtin" : "official"}
           onStatusChange={setBuiltinStatus}
           connectionStatus={connectionStatus}
           dryRunStatus={dryRunStatus}
@@ -260,6 +264,7 @@ export function AiCenterPage({
               />
             </VoiceGroup>
             <AiTestingGroup
+              voiceEnabled={voiceEnabled}
               isDesktopBuiltin={isDesktopBuiltin}
               connectionStatus={connectionStatus}
               dryRunStatus={dryRunStatus}

@@ -51,9 +51,10 @@ export function AiBenchAssistantCard({
   const voiceStatusError = isBuiltin && status?.error ? String(status.error) : "";
   const voiceStatusLoading = isBuiltin && !status;
   const showVoice = isBuiltin && Boolean(status && !status.error);
-  const checklist = showVoice ? aiBenchChecklistView(status) : null;
-  const debugInject = showVoice ? debugInjectStateView(status) : null;
-  const hasBenchWindow = Boolean(checklist?.activeBenchWindows?.length);
+  const showOfficialDebugSwitch = !isBuiltin && Boolean(status && !status.error);
+  const checklist = showVoice || showOfficialDebugSwitch ? aiBenchChecklistView(status) : null;
+  const debugInject = showVoice || showOfficialDebugSwitch ? debugInjectStateView(status) : null;
+  const hasBenchWindow = Boolean(showVoice && checklist?.activeBenchWindows?.length);
   const benchUnconfirmed = benchWindowsUnconfirmed(status);
   const { summary, tone, benchOrDryRunActive } = aiBenchSummaryView({ mode, status, connectionStatus, dryRunStatus });
   useEffect(() => {
@@ -226,15 +227,22 @@ export function AiBenchAssistantCard({
                         <span>{item.statusText}</span>
                       </span>
                       {item.key === "debug_inject" ? (
-                        <input
-                          type="checkbox"
-                          id="voice-debug-inject-switch"
-                          className="ai-bench-toggle"
-                          checked={debugInject.enabled}
-                          disabled={Boolean(busy)}
-                          aria-label="允许本机 AI 联调开关"
-                          onChange={(e) => void toggleDebugInject(e.target.checked)}
-                        />
+                        <>
+                          {debugInject.enabled && (
+                            <span className="voice-muted mono" id="voice-debug-inject-quota">
+                              {debugInject.quotaText}
+                            </span>
+                          )}
+                          <input
+                            type="checkbox"
+                            id="voice-debug-inject-switch"
+                            className="ai-bench-toggle"
+                            checked={debugInject.enabled}
+                            disabled={Boolean(busy)}
+                            aria-label="允许本机 AI 联调开关"
+                            onChange={(e) => void toggleDebugInject(e.target.checked)}
+                          />
+                        </>
                       ) : !visualOk && item.goto ? (
                         <button
                           type="button"
@@ -251,8 +259,8 @@ export function AiBenchAssistantCard({
                     <div className="voice-muted ai-bench-check-meta-line" id="voice-debug-inject-meta">
                       令牌：<code className="mono">{`<运行目录>/${debugInject.tokenFileRel}`}</code>
                       {debugInject.active && debugInject.port
-                        ? ` · 入口 127.0.0.1:${debugInject.port}`
-                        : " · 启动内置服务后开放入口"}
+                        ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
+                        : " · 入口未就绪"}
                       {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
                     </div>
                   )}
@@ -375,8 +383,62 @@ export function AiBenchAssistantCard({
         </div>
       )}
 
+      {showOfficialDebugSwitch && checklist && (() => {
+        const item = checklist.items.find((entry) => entry.key === "debug_inject");
+        if (!item) return null;
+        return (
+          <div className="voice-stack" id="voice-ai-bench-official-debug">
+            <div
+              className={`voice-debug-card ai-bench-check-card${item.ok ? " is-compact" : " is-actionable"}`}
+              id="voice-ai-bench-item-debug_inject"
+              data-ready={item.ok ? "true" : "false"}
+              title={item.fixHint}
+            >
+              <div className="ai-bench-check-head">
+                <span className="ai-bench-check-title">
+                  <b>{item.label}</b>
+                </span>
+                <span className="ai-bench-check-meta">
+                  <span
+                    className={`ob-pill ${item.ok ? "ob-pill--ok" : "ob-pill--off"}`}
+                    aria-label={item.ok ? "已就绪" : "待处理"}
+                  >
+                    {item.ok ? <Check size={12} /> : <X size={12} />}
+                    <span>{item.statusText}</span>
+                  </span>
+                  {debugInject.enabled && (
+                    <span className="voice-muted mono" id="voice-debug-inject-quota">
+                      {debugInject.quotaText}
+                    </span>
+                  )}
+                  <input
+                    type="checkbox"
+                    id="voice-debug-inject-switch"
+                    className="ai-bench-toggle"
+                    checked={debugInject.enabled}
+                    disabled={Boolean(busy)}
+                    aria-label="允许本机 AI 联调开关"
+                    onChange={(e) => void toggleDebugInject(e.target.checked)}
+                  />
+                </span>
+              </div>
+              <div className="voice-muted ai-bench-check-hint">{item.fixHint}</div>
+              {debugInject.enabled && (
+                <div className="voice-muted ai-bench-check-meta-line" id="voice-debug-inject-meta">
+                  令牌：<code className="mono">{`<运行目录>/${debugInject.tokenFileRel}`}</code>
+                  {debugInject.active && debugInject.port
+                    ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
+                    : " · 入口未就绪"}
+                  {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 5. LD（2026-11-28 用户决定）：激光雕刻机测试子块，所有语音链路下始终显示 */}
-      <div className={showVoice || voiceStatusLoading || voiceStatusError ? "ai-bench-laser-divider" : undefined}>
+      <div className={showVoice || showOfficialDebugSwitch || voiceStatusLoading || voiceStatusError ? "ai-bench-laser-divider" : undefined}>
         <LaserBenchSection
           embedded
           connectionStatus={connectionStatus}
