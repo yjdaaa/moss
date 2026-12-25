@@ -1,39 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
-import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
-import { getCurrentDialog, showAlert, showConfirm, showEstopResult } from "../appDialog.js";
+import { getCurrentDialog, showConfirm, showEstopResult } from "../appDialog.js";
 import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
 import { usePhoneLandscape } from "../phoneLayout.js";
 import { resolveLiveFirstEstopTarget } from "../globalEstop.js";
 import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
-import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
-import { runExclusive } from "../workbenchParams.js";
-import {
-  JOB_LINGER_MS,
-  JOB_POLL_MS,
-  acknowledgeAirOffPayload,
-  acknowledgeStopPayload,
-  cancelPayload,
-  dockPillText,
-  estopPayload,
-  framingControlNote,
-  framingControlPayload,
-  jobGcodeUrl,
-  jobsView,
-  manualAirOffAlertsView,
-} from "../jobProgressState.js";
-
-function gcodeFilenameFromUrl(url, fallback) {
-  try {
-    const parsed = new URL(url, "http://localhost");
-    const raw = parsed.searchParams.get("path") || parsed.pathname;
-    const name = raw.split(/[\\/]/).pop();
-    return name && name.includes(".") ? name : fallback;
-  } catch {
-    return fallback;
-  }
-}
+import { dockPillText, estopPayload } from "../jobProgressState.js";
+import { useActiveJobs } from "../jobs/useActiveJobs.js";
 
 function shortTaskId(id) {
   const raw = String(id || "");
@@ -41,12 +15,10 @@ function shortTaskId(id) {
   return `${raw.slice(0, 10)}…${raw.slice(-8)}`;
 }
 
-// 激光任务进度浮层（2026-11-02 用户决定）：挂在 App 级，任何页面都能看见正在雕刻的进度；
-// 数据只读 `/api/jobs/stop-targets`，停止只走既有的 workflow cancel 与 safe-action 急停通道。
-// 不点按钮不发任何写请求；浮层不遮挡顶栏急停。
+// 激光任务进度浮层（2026-11-02 用户决定）：数据与控制由 jobs/useActiveJobs.js 提供（App 级挂一次），
+// 本组件仅负责展示与旧界面浮层急停按钮。
 
 const MINIMIZED_KEY = "moss_job_dock_minimized";
-const JOB_WAKE_GRACE_MS = 3500;
 
 function readMinimized() {
   try {
@@ -66,158 +38,38 @@ function writeMinimized(value) {
 
 export function JobProgressDock({
   activeJobCount = null,
+  activeJobsState = null,
   liveMachineStatus = null,
   connectionForm = null,
   onJobsChange = null,
   onAirAlertsChange = null,
 } = {}) {
-  const [views, setViews] = useState([]);
-  const [airAlerts, setAirAlerts] = useState([]);
-  const [error, setError] = useState("");
+  const localState = useActiveJobs({
+    activeJobCount,
+    enabled: !activeJobsState,
+  });
+  const state = activeJobsState || localState;
+  const {
+    jobs: views,
+    airAlerts,
+    error,
+    lingering,
+    busy,
+    downloading,
+    note,
+    setNote,
+    cancel,
+    controlFraming,
+    acknowledgeStop,
+    acknowledgeAirOff,
+    downloadGcode: download,
+  } = state;
+
   const [savedMinimized, setSavedMinimized] = useState(readMinimized);
   // 手机横放时展开的浮层会盖住大半个页面：默认收成胶囊，展开只管这一次，不改记住的偏好
   const short = usePhoneLandscape();
   const [shortExpanded, setShortExpanded] = useState(false);
   const minimized = short ? !shortExpanded : savedMinimized;
-  const [note, setNote] = useState("");
-  const [lingering, setLingering] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const alive = useRef(true);
-  const lingerTimer = useRef(null);
-  const activeJobCountRef = useRef(activeJobCount);
-  activeJobCountRef.current = activeJobCount;
-  const wakePollRef = useRef(null);
-  const wakeUntilRef = useRef(0);
-  const lastPayloadRef = useRef(null);
-  const layersByWfRef = useRef(new Map());
-  const fetchingLayersRef = useRef(new Set());
-  const resumeFramingFlowRef = useRef(false);
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-
-  const ensureWorkflowLayers = useCallback((jobViews) => {
-    for (const view of jobViews) {
-      const wfId = view.workflowId;
-      if (!wfId || view.framing || view.stateUnknown) continue;
-      if (layersByWfRef.current.has(wfId) || fetchingLayersRef.current.has(wfId)) continue;
-      fetchingLayersRef.current.add(wfId);
-      postJson("/api/workflow", { action: "status", workflow_id: wfId }, { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
-        .then((res) => {
-          fetchingLayersRef.current.delete(wfId);
-          if (!alive.current || !(res?.ok && res?.data?.success)) return;
-          const layers = Array.isArray(res.data.result?.artifacts?.layers)
-            ? res.data.result.artifacts.layers
-            : [];
-          layersByWfRef.current.set(wfId, layers);
-          if (layers.length > 0 && lastPayloadRef.current) {
-            const refreshed = jobsView(lastPayloadRef.current, { workflowLayers: layersByWfRef.current });
-            setViews((prev) => (JSON.stringify(prev) === JSON.stringify(refreshed) ? prev : refreshed));
-          }
-        })
-        .catch(() => {
-          fetchingLayersRef.current.delete(wfId);
-        });
-    }
-  }, []);
-
-  useEffect(() => {
-    alive.current = true;
-    let cancelled = false;
-    let timer;
-    let pollGen = 0;
-    let activeController = null;
-    const poll = async () => {
-      const myGen = ++pollGen;
-      clearTimeout(timer);
-      activeController?.abort();
-      activeController = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const res = await getJson("/api/jobs/stop-targets", {
-        signal: activeController?.signal,
-        timeoutMs: DEFAULT_READ_TIMEOUT_MS,
-      });
-      if (cancelled || !alive.current || myGen !== pollGen) return;
-      const jobs = res?.data?.result?.jobs;
-      let hasJobs = false;
-      let hasAirAlerts = false;
-      let hadError = false;
-      if (res?.ok && res?.data?.success && Array.isArray(jobs)) {
-        lastPayloadRef.current = res.data.result;
-        const next = jobsView(res.data.result, { workflowLayers: layersByWfRef.current });
-        const nextAirAlerts = manualAirOffAlertsView(res.data.result);
-        hasJobs = next.length > 0;
-        hasAirAlerts = nextAirAlerts.length > 0;
-        setError("");
-        setAirAlerts((prev) => (JSON.stringify(prev) === JSON.stringify(nextAirAlerts) ? prev : nextAirAlerts));
-        setViews((previous) => {
-          if (next.length === 0 && previous.length === 0) {
-            return previous;
-          }
-          if (next.length === 0 && previous.length > 0) {
-            if (!hasAirAlerts) {
-              // 任务从运行列表消失：只说“已结束”，不冒充“雕刻成功”
-              setLingering(true);
-              clearTimeout(lingerTimer.current);
-              lingerTimer.current = setTimeout(() => alive.current && setLingering(false), JOB_LINGER_MS);
-            }
-            return next;
-          }
-          if (
-            next.length === previous.length &&
-            JSON.stringify(next) === JSON.stringify(previous)
-          ) {
-            return previous;
-          }
-          return next;
-        });
-        ensureWorkflowLayers(next);
-      } else {
-        // 读取失败时明确说数据可能过期，不把上一次的百分比当成还在跑
-        hadError = true;
-        setError("读取任务进度失败，下面的进度可能已过期");
-      }
-      const hint = activeJobCountRef.current;
-      const keepPolling =
-        hint === null || hint > 0 || hasJobs || hasAirAlerts || hadError || Date.now() < wakeUntilRef.current;
-      if (!cancelled && !document.hidden && keepPolling) {
-        timer = setTimeout(poll, JOB_POLL_MS);
-      }
-    };
-    const wake = () => {
-      if (!document.hidden && !cancelled) {
-        clearTimeout(timer);
-        void poll();
-      }
-    };
-    const onJobWakeup = () => {
-      wakeUntilRef.current = Date.now() + JOB_WAKE_GRACE_MS;
-      wake();
-    };
-    wakePollRef.current = wake;
-    void poll();
-    document.addEventListener("visibilitychange", wake);
-    if (typeof window !== "undefined") {
-      window.addEventListener(JOB_WAKEUP_EVENT, onJobWakeup);
-    }
-    return () => {
-      cancelled = true;
-      alive.current = false;
-      wakePollRef.current = null;
-      activeController?.abort();
-      clearTimeout(timer);
-      clearTimeout(lingerTimer.current);
-      document.removeEventListener("visibilitychange", wake);
-      if (typeof window !== "undefined") {
-        window.removeEventListener(JOB_WAKEUP_EVENT, onJobWakeup);
-      }
-    };
-  }, [ensureWorkflowLayers]);
-
-  useEffect(() => {
-    if (typeof activeJobCount === "number" && activeJobCount > 0) {
-      wakePollRef.current?.();
-    }
-  }, [activeJobCount]);
 
   useEffect(() => {
     if (typeof onJobsChange === "function") {
@@ -242,55 +94,6 @@ export function JobProgressDock({
     });
   }, [short]);
 
-  const cancel = useCallback(async (view) => {
-    if (!view.canCancel) {
-      await showAlert(view.cancelHint, { title: "无法温和取消", tone: "warning" });
-      return;
-    }
-    const ok = await showConfirm(
-      "取消后不再下发后续 G-code，已发位置会被记成断点，可在工作台从断点续雕。",
-      { title: "取消这次加工？", tone: "warning", confirmText: "取消加工" },
-    );
-    if (!ok) return;
-    setBusy(true);
-    setNote("");
-    const res = await postJson("/api/workflow", cancelPayload(view));
-    setBusy(false);
-    setNote(res?.ok && res?.data?.success ? "已请求取消，正在停止下发" : `取消失败：${res?.data?.result || "请重试"}`);
-  }, []);
-
-  // 走边框（2026-11-18）：暂停 / 停止不用确认（只会让机器停下，不走互斥锁）；继续会让机器再动，先确认并防连点重入
-  const controlFraming = useCallback(async (view, action) => {
-    if (action === "resume") {
-      if (busyRef.current) return undefined;
-      return runExclusive(resumeFramingFlowRef, async () => {
-        if (busyRef.current) return;
-        const ok = await showConfirm("激光头会从停下的地方接着沿边框走，走完回到起点（不出光）。请确认机器周围没有障碍。", {
-          title: "继续走边框？",
-          tone: "warning",
-          confirmText: "继续",
-        });
-        if (!ok || busyRef.current) return;
-        setBusy(true);
-        setNote("");
-        try {
-          const res = await postJson("/api/safe-action", framingControlPayload(view, action));
-          setNote(framingControlNote(action, res));
-        } finally {
-          setBusy(false);
-        }
-      });
-    }
-    setBusy(true);
-    setNote("");
-    try {
-      const res = await postJson("/api/safe-action", framingControlPayload(view, action));
-      setNote(framingControlNote(action, res));
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
   // 浮层的小字会随任务消失或收成胶囊，没停住必须弹出来
   const reportEstop = useCallback((res, run) => {
     const sent = Boolean(res?.ok && res?.data?.success);
@@ -304,7 +107,7 @@ export function JobProgressDock({
         : `${reason}。请立即使用实体急停，并检查设备连接。`,
       { run, title: sent ? "已发送急停" : "急停未确认", tone: sent ? "warning" : "error" },
     );
-  }, []);
+  }, [setNote]);
 
   const estop = useCallback(async (view) => {
     if (!view.canEstop) {
@@ -323,72 +126,7 @@ export function JobProgressDock({
     const res = await trackEstop(() => sendEstopRequest("/api/safe-action", estopPayload(view)));
     // 请求成功只证明实时指令已写出，不证明物理停机
     reportEstop(res, run);
-  }, [reportEstop]);
-
-  const acknowledgeStop = useCallback(async (view) => {
-    if (!view.jobId) return;
-    setBusy(true);
-    setNote("");
-    const res = await postJson("/api/jobs/acknowledge-stop", acknowledgeStopPayload(view));
-    setBusy(false);
-    if (res?.ok && res?.data?.success) {
-      setViews((prev) => prev.filter((item) => item.jobId !== view.jobId));
-      setAirAlerts((prev) =>
-        prev.filter((item) => item.jobId !== view.jobId && (!view.target || item.target !== view.target)),
-      );
-      setNote("已确认设备停稳并移除未知状态卡片");
-    } else {
-      setNote(`确认失败：${res?.data?.result || "请重试"}`);
-    }
-  }, []);
-
-  const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return;
-    setBusy(true);
-    setNote("");
-    const res = await postJson("/api/jobs/acknowledge-stop", acknowledgeAirOffPayload(alert));
-    setBusy(false);
-    if (res?.ok && res?.data?.success) {
-      setAirAlerts((prev) =>
-        prev.filter((item) => item.jobId !== alert.jobId && (!alert.target || item.target !== alert.target)),
-      );
-      setViews((prev) => prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)));
-      setNote("已确认手动关闭气泵");
-    } else {
-      setNote(`确认失败：${res?.data?.result || "请重试"}`);
-    }
-  }, []);
-
-  const download = useCallback(async (view) => {
-    if (!view.workflowId) {
-      await showAlert("这条任务没有关联的刀路记录，无法下载 G-code。", { title: "无法下载", tone: "warning" });
-      return;
-    }
-    setDownloading(true);
-    setNote("");
-    try {
-      const res = await postJson("/api/workflow", { action: "status", workflow_id: view.workflowId });
-      const url = jobGcodeUrl(res?.data?.result);
-      if (!url) {
-        await showAlert("这个任务没有可下载的 G-code 文件（例如直接执行的单条指令）。", { title: "没有文件", tone: "info" });
-        return;
-      }
-      const response = await apiFetch(url);
-      if (!response.ok) {
-        throw new Error(`读取文件失败（HTTP ${response.status}）`);
-      }
-      const blob = await response.blob();
-      const filename = gcodeFilenameFromUrl(url, `${view.workflowId}.gcode`);
-      const saved = await exportFile(blob, filename, "G-code ");
-      if (alive.current) setNote(savedMessage("G-code ", saved));
-    } catch (err) {
-      const message = `下载 G-code 失败：${err?.message || err}`;
-      if (alive.current) setNote(message);
-      await showAlert(message, { title: "下载失败", tone: "error" });
-    } finally {
-      if (alive.current) setDownloading(false);
-    }
-  }, []);
+  }, [reportEstop, setNote]);
 
   const estopExternal = useCallback(async () => {
     // 实时连接目标优先：表单选中的通道可能与当前真实连接的通道不同
@@ -407,7 +145,7 @@ export function JobProgressDock({
     const run = beginEstopRun();
     const res = await trackEstop(() => sendEstopRequest("/api/safe-action", { action: "emergency_stop", confirmed: true, ...targetArgs }));
     reportEstop(res, run);
-  }, [connectionForm, liveMachineStatus?.target_key, reportEstop]);
+  }, [connectionForm, liveMachineStatus?.target_key, reportEstop, setNote]);
 
   const hasAirAlerts = airAlerts.length > 0;
   const hasViews = views.length > 0;

@@ -45,7 +45,8 @@ import { framingRequest, framingShapeText } from "../aiPreviewState.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady, machineParamSignature } from "../drawConnection.js";
 import { exportFile } from "../saveFile.js";
 import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
-import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
+import { estopTargetArgs, estopTargetFromDescription, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
+import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { estopPressCount } from "../estopBus.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
@@ -1254,9 +1255,11 @@ export function HomePage({
         currentWorkflow.workflow_id,
         workbenchConnectionFields(liveDeviceConnection),
       );
+      trackInFlight(currentWorkflow.workflow_id, estopTargetArgs(connectionFormRef.current));
 
       const res = await postJson("/api/workflow", payload);
       if (isApprovalRequiredResponse(res)) {
+        settleInFlight(currentWorkflow.workflow_id);
         const msg = approvalPendingMessage(res, "开始雕刻");
         setOverlayStatus("pending");
         addLog("DISPATCH", msg, "warn");
@@ -1271,6 +1274,8 @@ export function HomePage({
           writeLocal("laser-forge-last-sent-sha256", confirmedSha);
         }
         const sr = res.data.result?.send_result || {};
+        const resolvedTarget = estopTargetFromDescription(sr.target);
+        if (resolvedTarget) trackInFlight(currentWorkflow.workflow_id, resolvedTarget);
         const total = sr.total_lines || gcodeLineCount;
         const parsedProgress = sendProgressFromResult(sr);
         const initialProgress = parsedProgress
@@ -1296,6 +1301,7 @@ export function HomePage({
         showAlert(warn, { title: "发送结果未知 · 禁止盲目重发", tone: "warning" });
         startStatusPolling(currentWorkflow.workflow_id);
       } else {
+        settleInFlight(currentWorkflow.workflow_id);
         const sendError = parseConfirmSendError(res, "发送门禁拦截或连接失败");
         const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
         setOverlayStatus(isMachineMismatch ? "pending" : "failed");
@@ -1442,15 +1448,19 @@ export function HomePage({
         confirmed: true,
         ...workbenchConnectionFields(liveDeviceConnection),
       };
+      trackInFlight(currentWorkflow.workflow_id, estopTargetArgs(connectionFormRef.current));
 
       const res = await postJson("/api/workflow", payload);
       if (isApprovalRequiredResponse(res)) {
+        settleInFlight(currentWorkflow.workflow_id);
         const msg = approvalPendingMessage(res, "断点续雕");
         setOverlayStatus(prevOverlayStatus);
         addLog("DISPATCH", msg, "warn");
         showAlert(msg, { title: "等待桌面审批", tone: "info" });
       } else if (res.ok && res.data?.success) {
         const sr = res.data.result?.send_result || {};
+        const resolvedTarget = estopTargetFromDescription(sr.target);
+        if (resolvedTarget) trackInFlight(currentWorkflow.workflow_id, resolvedTarget);
         const total = sr.total_lines || sendProgress?.total || 0;
         const sent = sr.lines_sent || sendProgress?.sent || 0;
         const nextProgress = sendProgressFromResult(sr) || { sent, total, target: sr.target || "" };
@@ -1473,6 +1483,7 @@ export function HomePage({
         showAlert(warn, { title: "续雕结果未知 · 禁止盲目重发", tone: "warning" });
         startStatusPolling(currentWorkflow.workflow_id);
       } else {
+        settleInFlight(currentWorkflow.workflow_id);
         setOverlayStatus("failed");
         const reason = res.data?.result || "断点恢复失败";
         addLog("DISPATCH", reason, "error");
@@ -1541,6 +1552,7 @@ export function HomePage({
         setOverlayStatus(state.status);
         if (TERMINAL_STATUSES.has(state.status)) {
           stop();
+          settleInFlight(workflowId);
           if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
           if (state.status === "completed") {
             addLog("SUCCESS", `[成功] ${sr.total_lines || state.progress?.total || 0} 行已确认，控制器完成状态已核验`, "ok");
