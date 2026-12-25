@@ -140,12 +140,26 @@ fn static_routes_and_sse_have_safe_wire_contracts() {
     assert!(page.contains("/assets/"));
     for route in [
         "/draw",
+        "/draw/new",
         "/material-lab",
         "/voice",
         "/camera",
         "/twin",
         "/ai",
         "/ai/card",
+        "/device",
+        "/device/laser",
+        "/device/laser/size",
+        "/device/voice",
+        "/device/voice/model/asr",
+        "/device/camera",
+        "/settings",
+        "/settings/phone",
+        "/settings/ai",
+        "/settings/ai/add",
+        "/settings/out",
+        "/settings/update",
+        "/settings/advanced",
     ] {
         // 在任一页面按 F5 刷新都应回到前端页面，而不是 404
         let index = service
@@ -173,6 +187,53 @@ fn static_routes_and_sse_have_safe_wire_contracts() {
         assert!(
             String::from_utf8_lossy(&remote_index).contains("text/html"),
             "remote {route}"
+        );
+    }
+    // 放行 /device、/settings 及其下级绝不能让任何接口路径、非 GET 请求、相近前缀或路径穿越免鉴权
+    let auth = std::sync::Arc::new(AuthManager::new());
+    let authed_service = ApiService::new(
+        laser_runtime::LaserSettings {
+            default_connection_mode: "network".into(),
+            engraving_mode: "raster".into(),
+            web_host: "0.0.0.0".into(),
+            web_port: 8766,
+            material_params_file: None,
+        },
+        laser_contracts::builtin_material_library(),
+    )
+    .with_auth(auth);
+    for (method, protected) in [
+        ("GET", "/api/settings"),
+        ("POST", "/api/settings"),
+        ("POST", "/api/device/framing"),
+        ("POST", "/api/device/pointer-fire"),
+        ("POST", "/api/device/link-check"),
+        ("GET", "/api/machines"),
+        ("POST", "/api/workflow"),
+        ("GET", "/api/ai/providers"),
+        ("GET", "/v1/approvals"),
+        ("GET", "/preview?path=test.png"),
+        ("POST", "/device"),
+        ("POST", "/device/laser"),
+        ("POST", "/settings"),
+        ("POST", "/settings/phone"),
+        ("GET", "/device-api"),
+        ("GET", "/settings2"),
+        ("GET", "/device/../api/machines"),
+        ("GET", "/settings/%2e%2e/api/settings"),
+        ("GET", "/device/..%5capi/settings"),
+    ] {
+        assert!(
+            !is_spa_route(protected.split('?').next().unwrap_or(protected)) || method != "GET",
+            "不应将 {method} {protected} 判定为公开 SPA 路由"
+        );
+        let req =
+            format!("{method} {protected} HTTP/1.1\r\nHost: 10.0.0.2\r\nContent-Length: 0\r\n\r\n");
+        let resp = authed_service.handle_http_from(req.as_bytes(), false, "10.0.0.8", None);
+        assert!(
+            String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 401"),
+            "未鉴权局域网访问 {method} {protected} 必须返回 401，实际：{}",
+            String::from_utf8_lossy(&resp)
         );
     }
     let traversal =
