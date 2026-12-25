@@ -347,6 +347,8 @@ async function unknownTargetWarnsImmediately() {
   const { page, st, context, open } = await openApp(env, {
     kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
     handler: async (p, body) => {
+      // 假后端默认一握手就算连上；这里要的是真没连着机器
+      if (p === "/api/connection/check") return { connected: false, network_connected: false, summary: "未连接" };
       if (!isEstop({ path: p, body })) return null;
       await hold;
       return { httpStatus: 400, body: { success: false, result: "没有可用的设备地址" } };
@@ -374,6 +376,45 @@ async function unknownTargetWarnsImmediately() {
   }
 }
 
+/** 等顶栏显示机器已连上再按急停；不等的话测到的是“没连机器”那条路。 */
+const deviceConnected = (page) => page.getByText(/已连接|空闲/).first().waitFor({ timeout: 8_000 });
+
+/** 连着机器：按下立刻发给这台，不等任务查询；机器没回音时马上提示用实体急停，结果回来再顶替。 */
+async function connectedDeviceStopsAtOnce() {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  let lookupHeld = false;
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p, body) => {
+      if (p === "/api/jobs/stop-targets" && lookupHeld) await hold;
+      if (!isEstop({ path: p, body })) return null;
+      await hold;
+      return { success: true, message: "0x18 已写出" };
+    },
+  });
+  try {
+    await open("/voice");
+    await deviceConnected(page);
+    lookupHeld = true;
+    await page.locator("#nav-estop").click();
+    await page.waitForTimeout(300);
+    const stops = st.posts.filter(isEstop);
+    assert.equal(stops.length, 1, "任务查询还没返回，急停已经发出");
+    assert.equal(stops[0].body.host, "192.0.2.10");
+    const waiting = dialog(page).filter({ hasText: "还没有收到回音" });
+    await waiting.waitFor({ timeout: 1_500 });
+    assert.match(await waiting.innerText(), /请立即使用实体急停/);
+    release();
+    await dialog(page).filter({ hasText: "已发送急停" }).waitFor({ timeout: 2_000 });
+    assert.equal(await waiting.count(), 0, "结果到了就撤掉等待提示");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+}
+
 /** 顶栏正在停一个已登记的任务、还没返回时又按：返回后按任务编号自动再发一次。 */
 async function pressWhileStoppingJobIsResent() {
   let release;
@@ -388,19 +429,20 @@ async function pressWhileStoppingJobIsResent() {
       return null;
     },
   });
-  const byJob = () => st.posts.filter((post) => isEstop(post) && post.body.job_id === "job-1").length;
+  // 连着的就是任务所在的设备：按设备直接发，不再另按任务编号发一次
+  const stops = () => st.posts.filter((post) => isEstop(post) && post.body.host === "192.0.2.10").length;
   try {
     await open("/ai");
-    await page.waitForTimeout(500);
+    await deviceConnected(page);
     await page.locator("#nav-estop").click();
     await page.waitForTimeout(200);
-    assert.equal(byJob(), 1);
-    await page.locator("#nav-estop").click();
+    assert.equal(stops(), 1);
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
     await page.waitForTimeout(200);
-    assert.equal(byJob(), 1, "上一次还没返回，先不叠着发");
+    assert.equal(stops(), 1, "上一次还没返回，先不叠着发");
     release();
     await page.waitForTimeout(700);
-    assert.equal(byJob(), 2, "返回后自动再发一次急停");
+    assert.equal(stops(), 2, "返回后自动再发一次急停");
     assert.deepEqual(st.errors, []);
   } finally {
     await context.close();
@@ -472,10 +514,11 @@ async function estopResultsSurviveAnotherPress() {
     await page.waitForTimeout(400);
     assert.ok(await failure.isVisible(), "再按一次急停，失败提示仍在");
     assert.ok(st.posts.filter(isEstop).length > sent, "第二次按下照样发出急停");
-    // 用户关掉旧提示后第三次按下，上一次还没返回：明说不能确认已停
+    // 用户关掉旧提示，第二次仍没回音：继续提醒用实体急停；第三次按下，明说上一次还没返回
     await page.keyboard.press("Escape");
+    await dialog(page).filter({ hasText: "还没有收到回音" }).waitFor({ timeout: 1_500 });
     const beforeThird = st.posts.filter(isEstop).length;
-    await page.locator("#nav-estop").click();
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
     const waiting = dialog(page).filter({ hasText: "还没有返回" });
     await waiting.waitFor();
     assert.match(await waiting.innerText(), /实体急停/);
@@ -613,7 +656,7 @@ try {
   if (only?.includes("presses")) {
     const results = await Promise.allSettled([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent()]));
-    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
+    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]));
     const failed = results.filter((item) => item.status === "rejected").map((item) => item.reason.message.split("\n").slice(0, 5).join(" | "));
     assert.deepEqual(failed, []);
   }
@@ -687,7 +730,7 @@ try {
 
     await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     await Promise.all([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent()]);
-    await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
+    await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]);
   }
   console.log(`DIALOG_ESTOP_BROWSER_TEST=PASS scenes=${total}`);
 } finally {

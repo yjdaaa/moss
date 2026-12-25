@@ -722,6 +722,7 @@ test("顶栏急停：页面按表单通道接手、实际已连接的是另一�
 
 test("顶栏急停：页面已认领或后端已停下同一已连接设备时不重复补发；查询失败时照样补发", async () => {
   const connectedTarget = estopTargetFromDescription("serial:COM3:115200");
+  const serialStop = { action: "emergency_stop", confirmed: true, connection_mode: "serial", port: "COM3", baudrate: 115200 };
   const sendCalls = [];
   const sendStop = async (path, data) => {
     sendCalls.push(data);
@@ -741,10 +742,11 @@ test("顶栏急停：页面已认领或后端已停下同一已连接设备时�
     { connectedTarget },
   );
   off();
-  assert.equal(outcome.connectedFallback, null);
-  assert.equal(sendCalls.length, 0);
+  assert.equal(outcome.connectedFallback, null, "页面认领后由页面报告，顶栏不再多报一份");
+  assert.deepEqual(sendCalls, [serialStop], "按下时已直接发给连着的设备");
 
-  // 后端已按任务停下同一台 running 设备
+  // 后端登记的任务就在这台设备上：直发成功即停下，不再按任务编号重发
+  sendCalls.length = 0;
   outcome = await triggerTopbarEmergencyStop(
     async () => ({ ok: true, data: { success: true, result: { jobs: [{ job_id: "wf-1", target: "serial:COM3:115200", state: "running" }] } } }),
     sendStop,
@@ -753,7 +755,7 @@ test("顶栏急停：页面已认领或后端已停下同一已连接设备时�
   );
   assert.equal(outcome.kind, "sent");
   assert.equal(outcome.connectedFallback, null);
-  assert.equal(sendCalls.length, 1);
+  assert.deepEqual(sendCalls, [serialStop]);
 
   // 查询失败：不只提示，按已连接设备补发
   sendCalls.length = 0;
@@ -765,7 +767,69 @@ test("顶栏急停：页面已认领或后端已停下同一已连接设备时�
   );
   assert.equal(outcome.kind, "lookup_failed");
   assert.equal(outcome.connectedFallback.kind, "sent");
-  assert.deepEqual(sendCalls, [{ action: "emergency_stop", confirmed: true, connection_mode: "serial", port: "COM3", baudrate: 115200 }]);
+  assert.deepEqual(sendCalls, [serialStop]);
+});
+
+const NET_A = "192.0.2.10:23";
+const connectedA = estopTargetFromDescription(NET_A);
+const jobsReply = (...jobs) => async () => ({ ok: true, data: { success: true, result: { jobs } } });
+
+test("顶栏急停：连着哪台就立刻发给哪台，不等任务查询", async () => {
+  const sent = [];
+  let releaseLookup;
+  const pending = triggerTopbarEmergencyStop(
+    () => new Promise((resolve) => { releaseLookup = resolve; }),
+    async (path, data) => { sent.push(data); return { ok: true, data: { success: true, result: "0x18 已写出" } }; },
+    () => false,
+    { connectedTarget: connectedA, pageDeadlineMs: 5_000 },
+  );
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ action: "emergency_stop", confirmed: true, ...connectedA }], "查询还挂着，急停必须已经发出");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  releaseLookup({ ok: false, status: 0, data: { success: false } });
+  const outcome = await pending;
+  assert.equal(outcome.connectedFallback.kind, "sent");
+  assert.equal(sent.length, 1);
+});
+
+test("顶栏急停：几条任务记录都在连着的这台上时不说“多个停止目标”；别的设备上还有任务才提示", async () => {
+  const sent = [];
+  const sendStop = async (path, data) => { sent.push(data); return { ok: true, data: { success: true, result: "0x18 已写出" } }; };
+  const same = await triggerTopbarEmergencyStop(
+    jobsReply({ job_id: "a", target: NET_A, state: "running" }, { job_id: "b", target: NET_A, state: "running" }),
+    sendStop, () => false, { connectedTarget: connectedA },
+  );
+  assert.equal(same.kind, "sent");
+  assert.equal(same.connectedFallback, null, "同一台只报一次");
+  assert.equal(sent.length, 1);
+
+  const mixed = await triggerTopbarEmergencyStop(
+    jobsReply({ job_id: "a", target: NET_A, state: "running" }, { job_id: "b", target: "192.0.2.11:23", state: "running" }),
+    sendStop, () => false, { connectedTarget: connectedA },
+  );
+  assert.equal(mixed.kind, "ambiguous");
+  assert.deepEqual(mixed.jobs.map((job) => job.job_id), ["b"], "只提示没停到的那台");
+  assert.equal(mixed.connectedFallback.kind, "sent");
+});
+
+test("顶栏急停：直发没成功时改按任务编号再试，任一成功即报已发送，都失败只报一次失败", async () => {
+  for (const jobRouteOk of [true, false]) {
+    const sent = [];
+    const outcome = await triggerTopbarEmergencyStop(
+      jobsReply({ job_id: "wf-1", target: NET_A, state: "unknown" }),
+      async (path, data) => {
+        sent.push(data);
+        const ok = Boolean(data.job_id) && jobRouteOk;
+        return { ok, data: { success: ok, result: ok ? "0x18 已写出" : "连接失败" } };
+      },
+      () => false,
+      { connectedTarget: connectedA },
+    );
+    assert.deepEqual(sent.map((body) => body.job_id || ""), ["", "wf-1"]);
+    assert.equal(outcome.kind, jobRouteOk ? "sent" : "failed");
+    assert.equal(outcome.connectedFallback, null);
+    assert.equal(outcome.untargeted, null);
+  }
 });
 
 test("页面急停目标补上实际已连接设备，同一设备不重复；多目标结果任一失败按失败报告", () => {

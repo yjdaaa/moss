@@ -14,16 +14,33 @@ export function sendEstopRequest(path, body) {
   return postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS });
 }
 
-let unanswered = 0;
+/** 急停发出后这么久还没有结果，就先提示用实体急停，不让人干等到请求超时。 */
+const ESTOP_NOTICE_DELAY_MS = 500;
 
-/** 跑完一次急停（可能依次试几条通道）；全部跑完就撤掉“还没有返回”的提示。 */
+let unanswered = 0;
+let noticeTimer = null;
+
+/** 跑完一次急停（可能依次试几条通道）；迟迟没有结果先提示，全部跑完就撤掉提示。 */
 export async function trackEstop(flow) {
   unanswered += 1;
+  if (unanswered === 1) {
+    noticeTimer = setTimeout(() => {
+      void showEstopResult("急停请求还没有收到回音，不能确认机器已停。如设备仍在运动或出光，请立即使用实体急停。", {
+        run: currentEstopRun(),
+        pending: true,
+        title: "急停未确认",
+        tone: "error",
+      });
+    }, ESTOP_NOTICE_DELAY_MS);
+  }
   try {
     return await flow();
   } finally {
     unanswered -= 1;
-    if (unanswered === 0) clearEstopPending();
+    if (unanswered === 0) {
+      clearTimeout(noticeTimer);
+      clearEstopPending();
+    }
   }
 }
 

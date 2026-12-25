@@ -10,16 +10,24 @@ export const ESTOP_PAGE_DEADLINE_MS = 800;
 /**
  * 顶栏急停：直接查询后端持有的原设备任务通道，不依赖当前 React 页面。
  * 多任务时不擅自选择设备；请求成功只证明实时指令已写出，不证明物理停机。
+ *
+ * `connected` 为 `{ target, result }`：这台设备按下时已直接发过急停。任务就在这台上时等它的结果，成功即算停下，
+ * 没成功才按任务编号再试；几条记录都在这台上也不算“多个停止目标”。
  */
-export async function stopKnownJob(getTargets, sendStop) {
+export async function stopKnownJob(getTargets, sendStop, connected = null) {
   const targets = await getTargets("/api/jobs/stop-targets");
   const jobs = targets?.data?.result?.jobs;
   if (!targets?.ok || !targets?.data?.success || !Array.isArray(jobs)) {
     return { kind: "lookup_failed" };
   }
   if (jobs.length === 0) return { kind: "none" };
+  const onConnected = (item) => Boolean(connected) && isSameEstopTarget(connected.target, item?.target);
+  const elsewhere = jobs.filter((item) => !onConnected(item));
+  if (elsewhere.length > 0 && elsewhere.length < jobs.length) return { kind: "ambiguous", jobs: elsewhere };
   let job = jobs[0];
-  if (jobs.length > 1) {
+  if (elsewhere.length === 0) {
+    job = jobs.find((item) => item.state === "running") || job;
+  } else if (jobs.length > 1) {
     const running = jobs.filter((item) => item && item.state === "running");
     const othersAllUnknown = jobs.every(
       (item) => item && (item.state === "running" || item.state === "unknown"),
@@ -41,6 +49,10 @@ export async function stopKnownJob(getTargets, sendStop) {
   }
   if (typeof job.job_id !== "string" || !job.job_id.trim()) {
     return { kind: "lookup_failed" };
+  }
+  if (onConnected(job)) {
+    const direct = await connected.result;
+    if (direct.kind === "sent") return { ...direct, job };
   }
   const response = await sendStop("/api/safe-action", {
     action: "emergency_stop", confirmed: true, job_id: job.job_id,
@@ -245,9 +257,9 @@ const DEADLINE = Symbol("estop-page-deadline");
  * （查询或写出挂起）就立刻通知页面（不带 stoppedJob），页面按本页目标补发；后续结果不再重复通知。
  * 0x18 重复写到同一台设备无害，漏发才危险。
  *
- * 2026-12-11：`options.connectedTarget`（实际已连接设备，见 `connectedEstopTarget`）在通知页面的同一时刻复核——
- * 页面认领的目标与后端停下的 running 任务都没覆盖它时，顶栏直接向它补发 0x18，结果放在 `connectedFallback`。
- * 页面表单选中的通道可能不是实际连接的通道，页面接手不能代表已连接设备收到了急停。
+ * 2026-12-25（用户确认“连着哪台就停哪台”）：`options.connectedTarget`（实际已连接设备，见 `connectedEstopTarget`）
+ * 按下即直接发 0x18，不等任务查询；页面或任务通道没有报告这台设备时，结果放在 `connectedFallback`。
+ * 任务查询照常进行，用来停下不在这台设备上的任务。
  *
  * 2026-12-24：谁都没停到时另发一次不带目标的急停，`untargeted` 是它的结果（Promise，未等待；没发则为 null）。
  */
@@ -260,6 +272,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   let pageHandled = false;
   let pageNotifiedEarly = false;
   let connectedFallback = null;
+  const direct = connectedTarget ? sendEstopOnce(sendStop, connectedTarget) : null;
   const notify = (stoppedJob) => {
     if (notified) return;
     notified = true;
@@ -267,23 +280,11 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
     if (typeof notifyPage === "function") {
       pageHandled = Boolean(notifyPage({ stoppedJob, claimedTargets }));
     }
-    if (
-      connectedTarget
-      && !claimedTargets.has(estopAddressKey(connectedTarget))
-      && !isJobCoveringPageTarget(stoppedJob, { target: connectedTarget })
-    ) {
-      connectedFallback = Promise.resolve()
-        .then(() => sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true, ...connectedTarget }))
-        .then((response) => ({
-          kind: response?.ok && response?.data?.success ? "sent" : "failed",
-          message: typeof response?.data?.result === "string" ? response.data.result : "",
-        }))
-        .catch((error) => ({ kind: "failed", message: error instanceof Error ? error.message : String(error) }));
-    }
+    if (direct && !claimedTargets.has(estopAddressKey(connectedTarget))) connectedFallback = direct;
   };
 
   const known = Promise.resolve()
-    .then(() => stopKnownJob(getTargets, sendStop))
+    .then(() => stopKnownJob(getTargets, sendStop, direct && { target: connectedTarget, result: direct }))
     .catch((error) => ({ kind: "lookup_failed", message: error instanceof Error ? error.message : String(error) }));
   let timer = null;
   const deadline = new Promise((resolve) => {
@@ -297,11 +298,13 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   }
   const outcome = await known;
   notify(outcome.kind === "sent" ? outcome.job : null);
+  // 任务就在已连接设备上：直发与按任务编号发已合并成一个结果，不重复报告
+  if (direct && isSameEstopTarget(connectedTarget, outcome.job?.target)) connectedFallback = null;
   // 界面不知道该停哪台：仍告诉后端按过急停，正在等刀路落盘、还没发到机器的请求才会作废；
   // 后端认得出设备（唯一任务或已配置的目标）时会照常写 0x18。不等它返回，调用方先把“请用实体急停”显示出来
   const untargeted = ["sent", "failed"].includes(outcome.kind) || pageHandled || connectedFallback
     ? null
-    : sendUntargetedEstop(sendStop);
+    : sendEstopOnce(sendStop);
   return {
     ...outcome,
     pageHandled,
@@ -311,9 +314,10 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   };
 }
 
-async function sendUntargetedEstop(sendStop) {
+/** 发一次急停；不给 `target` 时由后端按唯一任务或已配置的设备决定。 */
+async function sendEstopOnce(sendStop, target = null) {
   try {
-    const response = await sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true });
+    const response = await sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true, ...target });
     return {
       kind: response?.ok && response?.data?.success ? "sent" : "failed",
       message: typeof response?.data?.result === "string" ? response.data.result : "",
