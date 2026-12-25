@@ -2942,9 +2942,11 @@ fn lc_dry_run_blocks_g28_g30_in_send_preflight_and_transport_fallback_logs_warni
     //    也不会发运动指令，而是替换为 `; dry-run blocked G28` 并向 ProcessTrace 记告警（带来源标签）
     written.lock().unwrap().clear();
     {
-        let _scope = crate::process_trace::enter_bench_trace_scope(Some(
-            crate::process_trace::BenchTraceSource::Dryrun,
-        ));
+        let _scope = crate::process_trace::enter_bench_state_scope(
+            crate::process_trace::BenchHeaderState::Valid(
+                crate::process_trace::BenchTraceSource::Dryrun,
+            ),
+        );
         let transport = service
             .open_device_transport(&laser_device::ConnectionSpec::Tcp {
                 host: "127.0.0.1".into(),

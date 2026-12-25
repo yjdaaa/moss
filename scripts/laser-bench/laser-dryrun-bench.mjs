@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// LB3: 激光雕刻机 L2 真机空跑测试脚本。
-// - 经用户本机正在运行的 MOSS 回环接口执行，全部请求带 `X-Moss-Bench: dryrun`（仅作 ProcessTrace 来源标签，不授权限）；
+// LB3 / r138: 激光雕刻机 L2 真机空跑测试脚本。
+// - 经用户本机正在运行的 MOSS 回环接口执行，全部请求带 `X-Moss-Bench: dryrun`（记录 ProcessTrace 来源并由后端只收紧、不授权：空跑未开或到期返 409 `dry_run_required` 且零写入）；
 // - 预检：空跑开关未开、有运行中/待确认停机任务、或未连接机器时，打印明确指引并以非 0 退出；
 // - 开跑时打印提示“机器将以不出光、限速方式运动，请确认机器旁有人”（开关本身即为授权，不交互确认）；
 // - 覆盖走边框（含暂停/继续/停止）、20×10mm 小文字任务、取消/断点续雕、点动、回原点、机械回零（仅 $22=1 时）、实时倍率；
@@ -459,12 +459,37 @@ export function buildDryRunReportMarkdown({
       "",
     );
   }
+  if (summary.cleanup?.triggered) {
+    const jobNotes = (summary.cleanup.jobs || [])
+      .map((j) => `\`${j.id}\`（${j.detail}）`)
+      .join("；");
+    if (!summary.cleanup.allConfirmedStopped) {
+      lines.push(
+        `> **警告：机器可能仍在运动，请人工确认**：中止清理未能确认以下本脚本启动的作业停稳——${jobNotes || "未知作业"}。`,
+        "",
+      );
+    } else {
+      lines.push(
+        `> **中止停机结果**：已对本脚本启动的作业发送停止并确认结束——${jobNotes}。`,
+        "",
+      );
+    }
+  }
   lines.push(
     `- **开始时间**：${new Date(startedAtMs).toISOString()}`,
     `- **总耗时**：${((finishedAtMs - startedAtMs) / 1000).toFixed(2)}s`,
     `- **空跑限速上限**：${summary.maxFeedMmMin ?? "未知"} mm/min（下发折算上限 ${summary.effectiveMaxFeedMmMin ?? "未知"} mm/min）`,
     `- **预检是否阻断**：${summary.precheckBlocked ? `是（${summary.precheckReason}）` : "否"}`,
     ...(summary.dryRunClosedMidway ? ["- **中止原因**：空跑中途关闭，未继续"] : []),
+    ...(summary.cleanup?.triggered
+      ? [
+          `- **中止停机结果**：${
+            summary.cleanup.allConfirmedStopped
+              ? `已停止并确认结束（${(summary.cleanup.jobs || []).map((j) => j.id).join("、")}）`
+              : `存在未确认停稳作业（${summary.cleanup.unconfirmedCount} 个）——机器可能仍在运动，请人工确认`
+          }`,
+        ]
+      : []),
     ...(summary.zeroExecutedScenarios
       ? ["- **执行场景告警**：实际执行场景数为 0（所有选中场景均被跳过，按非 0 退出）"]
       : []),
@@ -533,7 +558,13 @@ export async function runDryRunBench(opts = {}) {
   const statusReports = [];
   const scenarioResults = [];
   const log = typeof opts.log === "function" ? opts.log : console.log;
+  const cleanupTimeoutMs = Number(opts.cleanupTimeoutMs) > 0 ? Number(opts.cleanupTimeoutMs) : 8_000;
   let dryRunClosedMidway = null;
+  let interruptedSignal = null;
+  let cleanupSummary = null;
+  let cleanupPromise = null;
+  // 仅登记本脚本自己启动且尚未确认结束的作业（绝不触碰外部用户作业）
+  const ownedJobs = new Map();
 
   const rawClient = createDryRunClient(baseUrl, {
     fetchImpl: opts.fetchImpl || fetch,
@@ -559,6 +590,136 @@ export async function runDryRunBench(opts = {}) {
       }
       return res;
     },
+  };
+
+  /**
+   * 中止 / 异常 / Ctrl+C 清理：仅对本脚本自己启动的作业发 `stop_framing` / `cancel` 并等待确认结束或超时；
+   * 绝不碰其他作业，绝不发任何运动类请求；未能确认停稳时如实标记 `confirmedStopped: false`。
+   */
+  const cleanupOwnedJobs = async (reason) => {
+    if (cleanupPromise) return cleanupPromise;
+    if (ownedJobs.size === 0) return null;
+    cleanupPromise = (async () => {
+      const snapshot = [...ownedJobs.values()];
+      const results = [];
+      for (const job of snapshot) {
+        const deadline = Date.now() + cleanupTimeoutMs;
+        if (job.kind === "framing") {
+          let confirmedStopped = false;
+          let detail = "";
+          try {
+            const stopRes = await rawClient.request(
+              "POST",
+              "/api/safe-action",
+              { action: "stop_framing", job_id: job.id, ...connPayload },
+              { scenario: "abort_cleanup" },
+            );
+            if (!stopRes.ok || !stopRes.data?.success) {
+              detail = `stop_framing 失败（HTTP ${stopRes.status}：${stopRes.data?.result || "未知错误"}）`;
+            } else {
+              // 等待该走边框退出 running 状态（或原请求返回），至多等到 deadline（及时清理定时器避免拖住退出）
+              if (job.framePromise) {
+                const remain = Math.max(50, deadline - Date.now());
+                let waitTimer = null;
+                try {
+                  await Promise.race([
+                    job.framePromise.catch(() => null),
+                    new Promise((resolveWait) => {
+                      waitTimer = setTimeout(resolveWait, remain);
+                    }),
+                  ]);
+                } finally {
+                  if (waitTimer !== null) clearTimeout(waitTimer);
+                }
+              }
+              let stillRunning = true;
+              while (Date.now() <= deadline) {
+                const st = await rawClient.request("GET", "/api/jobs/stop-targets", undefined, {
+                  scenario: "abort_cleanup",
+                });
+                const matched = (st.data?.result?.jobs || []).find((j) => j.job_id === job.id);
+                if (!matched || matched.state !== "running") {
+                  stillRunning = false;
+                  confirmedStopped = true;
+                  detail = matched
+                    ? `已发送 stop_framing，作业已退出运行（state=${matched.state}）`
+                    : "已发送 stop_framing 并确认结束";
+                  break;
+                }
+                if (Date.now() >= deadline) break;
+                await sleep(50);
+              }
+              if (stillRunning) {
+                detail = `已发送 stop_framing，但在 ${cleanupTimeoutMs}ms 内未确认退出运行`;
+              }
+            }
+          } catch (err) {
+            detail = `stop_framing 异常：${err?.message || err}`;
+          }
+          if (confirmedStopped) ownedJobs.delete(job.id);
+          results.push({ id: job.id, kind: "framing", scenario: job.scenario, confirmedStopped, detail });
+        } else {
+          let confirmedStopped = false;
+          let detail = "";
+          try {
+            const cancelRes = await rawClient.request(
+              "POST",
+              "/api/workflow",
+              { action: "cancel", workflow_id: job.id },
+              { scenario: "abort_cleanup" },
+            );
+            if (!cancelRes.ok || !cancelRes.data?.success) {
+              detail = `cancel 失败（HTTP ${cancelRes.status}：${cancelRes.data?.result || "未知错误"}）`;
+            } else {
+              let lastStatus = "unknown";
+              let resultUnknown = false;
+              while (Date.now() <= deadline) {
+                const st = await rawClient.request(
+                  "POST",
+                  "/api/workflow",
+                  { action: "status", workflow_id: job.id },
+                  { scenario: "abort_cleanup" },
+                );
+                const rec = st.data?.result || {};
+                lastStatus = rec.status || lastStatus;
+                resultUnknown = rec.send_result?.result_unknown === true;
+                if (["cancelled", "completed", "failed"].includes(lastStatus)) {
+                  if (resultUnknown) {
+                    detail = `cancel 后终态为 ${lastStatus} 但停机状态未知（result_unknown=true）`;
+                  } else {
+                    confirmedStopped = true;
+                    detail = `已发送 cancel 并确认结束（status=${lastStatus}）`;
+                  }
+                  break;
+                }
+                if (Date.now() >= deadline) break;
+                await sleep(50);
+              }
+              if (!confirmedStopped && !detail) {
+                detail = `已发送 cancel，但在 ${cleanupTimeoutMs}ms 内未确认结束（status=${lastStatus}）`;
+              }
+            }
+          } catch (err) {
+            detail = `cancel 异常：${err?.message || err}`;
+          }
+          if (confirmedStopped) ownedJobs.delete(job.id);
+          results.push({ id: job.id, kind: "workflow", scenario: job.scenario, confirmedStopped, detail });
+        }
+      }
+      const unconfirmedCount = results.filter((r) => !r.confirmedStopped).length;
+      cleanupSummary = {
+        triggered: true,
+        reason,
+        jobs: results,
+        allConfirmedStopped: unconfirmedCount === 0,
+        unconfirmedCount,
+      };
+      if (unconfirmedCount > 0) {
+        log("[L2] 警告：机器可能仍在运动，请人工确认");
+      }
+      return cleanupSummary;
+    })();
+    return cleanupPromise;
   };
 
   const recordStatus = (scenario, raw) => {
@@ -642,6 +803,8 @@ export async function runDryRunBench(opts = {}) {
       dryRunClosedReason: dryRunClosedMidway?.reason || null,
       dryRunClosedScenario: dryRunClosedMidway?.scenario || null,
       dryRunClosedRoute: dryRunClosedMidway?.route || null,
+      interruptedSignal,
+      cleanup: cleanupSummary,
       zeroExecutedScenarios,
       maxFeedMmMin,
       effectiveMaxFeedMmMin,
@@ -685,7 +848,12 @@ export async function runDryRunBench(opts = {}) {
       ? 1
       : safetyViolationCount > 0
         ? 2
-        : dryRunClosedMidway || zeroExecutedScenarios || errorViolationCount > 0 || passedScenarios < executedScenarios
+        : dryRunClosedMidway ||
+            interruptedSignal ||
+            (cleanupSummary?.triggered && !cleanupSummary.allConfirmedStopped) ||
+            zeroExecutedScenarios ||
+            errorViolationCount > 0 ||
+            passedScenarios < executedScenarios
           ? 1
           : exitCode;
     return { outDir, summary: redactedSummary, checks, scenarioResults, exitCode: finalCode };
@@ -751,7 +919,7 @@ export async function runDryRunBench(opts = {}) {
   const want = (id) => !selected || selected.has(id);
 
   const runOne = async (id, name, fn) => {
-    if (!want(id) || dryRunClosedMidway) return;
+    if (!want(id) || dryRunClosedMidway || interruptedSignal) return;
     const t0 = Date.now();
     const failures = [];
     const fail = (fid, severity, title, message, evidence = null) => {
@@ -778,8 +946,10 @@ export async function runDryRunBench(opts = {}) {
         );
         note = "空跑中途关闭，未继续";
         log(`[L2] 空跑中途关闭，未继续（场景 ${id}，接口 ${err.route}）`);
+        await cleanupOwnedJobs("dry_run_required");
       } else {
         fail(`exception_${id}`, "error", `${name} 异常`, err?.message || String(err));
+        await cleanupOwnedJobs(`exception:${id}`);
       }
     }
     scenarioResults.push({
@@ -793,288 +963,365 @@ export async function runDryRunBench(opts = {}) {
     });
   };
 
-  // 1. 走边框（含暂停 / 继续与完成）
-  await runOne("dryrun_framing", "走边框（含暂停与继续）", async ({ fail }) => {
-    let frameOutcome = null;
-    const framePromise = client
-      .request(
-        "POST",
-        "/api/device/framing",
-        { min_x: 0, max_x: 20, min_y: 0, max_y: 10, feed_rate: Math.min(maxFeedMmMin, 2000), power: 0, ...connPayload },
-        { scenario: "dryrun_framing" },
-      )
-      .then((res) => {
-        frameOutcome = { ok: true, res };
-        return res;
-      })
-      .catch((err) => {
-        frameOutcome = { ok: false, err };
-        return null;
+  let signalCleanupTriggered = false;
+  const onSignal = (sig) => {
+    if (signalCleanupTriggered) return;
+    signalCleanupTriggered = true;
+    interruptedSignal = sig;
+    log(`[L2] 收到中断信号 ${sig}，正在停止本脚本启动的作业…`);
+    cleanupOwnedJobs(`signal:${sig}`)
+      .catch(() => null)
+      .finally(() => {
+        try {
+          finalizeArchive({
+            precheckBlocked: false,
+            maxFeedMmMin,
+            effectiveMaxFeedMmMin,
+            machineLimits,
+            checks: checkDryRunStatusReports({
+              reports: statusReports,
+              maxFeedMmMin,
+              machineLimits,
+              requireFinalIdle: false,
+            }),
+            exitCode: 1,
+          });
+        } catch {
+          // 忽略中断收尾写盘异常
+        }
+        process.exit(sig === "SIGINT" ? 130 : 143);
       });
-    // 尝试探测运行中的 framing 作业并执行一次 pause / resume（若设备过快已走完则仍验证走边框本身成功）
-    let pausedAndResumed = false;
-    const waitStart = Date.now();
-    while (Date.now() - waitStart < 1500 && !frameOutcome && !dryRunClosedMidway) {
-      const st = await client.request("GET", "/api/jobs/stop-targets", undefined, { scenario: "dryrun_framing" });
-      if (frameOutcome || dryRunClosedMidway) break;
-      const fJob = (st.data?.result?.jobs || []).find((j) => j.state === "running" && String(j.job_id || "").startsWith("framing-"));
-      if (fJob) {
-        if (fJob.last_status_report) recordStatus("dryrun_framing", fJob.last_status_report);
-        const pRes = await client.request(
+  };
+  const installSignals = opts.installSignalHandlers !== false;
+  if (installSignals) {
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+  }
+
+  try {
+    // 1. 走边框（含暂停 / 继续与完成）
+    await runOne("dryrun_framing", "走边框（含暂停与继续）", async ({ fail }) => {
+      let frameOutcome = null;
+      let trackedFramingId = null;
+      const framePromise = client
+        .request(
           "POST",
-          "/api/safe-action",
-          { action: "pause", job_id: fJob.job_id, ...connPayload },
+          "/api/device/framing",
+          { min_x: 0, max_x: 20, min_y: 0, max_y: 10, feed_rate: Math.min(maxFeedMmMin, 2000), power: 0, ...connPayload },
           { scenario: "dryrun_framing" },
-        );
-        if (pRes.ok && pRes.data?.success) {
-          await sleep(40);
-          if (frameOutcome || dryRunClosedMidway) break;
-          const rRes = await client.request(
+        )
+        .then((res) => {
+          frameOutcome = { ok: true, res };
+          if (trackedFramingId) ownedJobs.delete(trackedFramingId);
+          return res;
+        })
+        .catch((err) => {
+          frameOutcome = { ok: false, err };
+          if (trackedFramingId) ownedJobs.delete(trackedFramingId);
+          return null;
+        });
+      // 尝试探测运行中的 framing 作业并执行一次 pause / resume（若设备过快已走完则仍验证走边框本身成功）
+      let pausedAndResumed = false;
+      const waitStart = Date.now();
+      while (Date.now() - waitStart < 1500 && !frameOutcome && !dryRunClosedMidway && !interruptedSignal) {
+        const st = await client.request("GET", "/api/jobs/stop-targets", undefined, { scenario: "dryrun_framing" });
+        if (frameOutcome || dryRunClosedMidway || interruptedSignal) break;
+        const fJob = (st.data?.result?.jobs || []).find((j) => j.state === "running" && String(j.job_id || "").startsWith("framing-"));
+        if (fJob) {
+          trackedFramingId = fJob.job_id;
+          ownedJobs.set(trackedFramingId, {
+            id: trackedFramingId,
+            kind: "framing",
+            scenario: "dryrun_framing",
+            framePromise,
+          });
+          if (fJob.last_status_report) recordStatus("dryrun_framing", fJob.last_status_report);
+          const pRes = await client.request(
             "POST",
             "/api/safe-action",
-            { action: "resume", job_id: fJob.job_id, confirmed: true, ...connPayload },
+            { action: "pause", job_id: fJob.job_id, ...connPayload },
             { scenario: "dryrun_framing" },
           );
-          if (!rRes.ok || !rRes.data?.success) {
-            fail("framing_resume_failed", "error", "继续走边框失败", rRes.data?.result || `HTTP ${rRes.status}`, rRes.data);
-          } else {
-            pausedAndResumed = true;
+          if (pRes.ok && pRes.data?.success) {
+            await sleep(40);
+            if (frameOutcome || dryRunClosedMidway || interruptedSignal) break;
+            const rRes = await client.request(
+              "POST",
+              "/api/safe-action",
+              { action: "resume", job_id: fJob.job_id, confirmed: true, ...connPayload },
+              { scenario: "dryrun_framing" },
+            );
+            if (!rRes.ok || !rRes.data?.success) {
+              fail("framing_resume_failed", "error", "继续走边框失败", rRes.data?.result || `HTTP ${rRes.status}`, rRes.data);
+            } else {
+              pausedAndResumed = true;
+            }
           }
+          break;
         }
-        break;
+        await sleep(25);
       }
-      await sleep(25);
-    }
-    const frameRes = await framePromise;
-    if (frameOutcome && !frameOutcome.ok) {
-      throw frameOutcome.err;
-    }
-    if (!frameRes?.ok || !frameRes?.data?.success) {
-      fail("framing_failed", "error", "走边框失败", frameRes?.data?.result || `HTTP ${frameRes?.status}`, frameRes?.data);
-    }
-    await queryStatus("dryrun_framing");
-    return { note: pausedAndResumed ? "已验证暂停/继续并完成" : "走边框完成" };
-  });
+      const frameRes = await framePromise;
+      if (trackedFramingId) ownedJobs.delete(trackedFramingId);
+      if (frameOutcome && !frameOutcome.ok) {
+        throw frameOutcome.err;
+      }
+      if (!frameRes?.ok || !frameRes?.data?.success) {
+        fail("framing_failed", "error", "走边框失败", frameRes?.data?.result || `HTTP ${frameRes?.status}`, frameRes?.data);
+      }
+      await queryStatus("dryrun_framing");
+      return { note: pausedAndResumed ? "已验证暂停/继续并完成" : "走边框完成" };
+    });
 
-  // 2. 小文字任务（默认约 20×10 mm，工作原点附近）
-  await runOne("dryrun_text_small", "小文字任务空跑（20×10 mm，原点附近）", async ({ fail }) => {
-    const gen = await client.request(
-      "POST",
-      "/api/text-task/generate",
-      {
-        text: "MO",
-        material: "椴木",
-        thickness_mm: 3,
-        font_size_mm: 8,
-        text_fill: "outline",
-        text_origin: "lower_left",
-      },
-      { scenario: "dryrun_text_small" },
-    );
-    const wfId = gen.data?.result?.workflow_id;
-    if (!gen.ok || !wfId) {
-      fail("text_gen_failed", "error", "小文字预览生成失败", gen.data?.result || `HTTP ${gen.status}`, gen.data);
-      return {};
-    }
-    const send = await client.request(
-      "POST",
-      "/api/workflow",
-      { action: "confirm_send", workflow_id: wfId, confirmed: true, ...connPayload },
-      { scenario: "dryrun_text_small" },
-    );
-    if (!send.ok || !send.data?.success) {
-      fail("text_send_failed", "error", "小文字任务发送启动失败", send.data?.result || `HTTP ${send.status}`, send.data);
-      return {};
-    }
-    const fin = await pollWorkflow("dryrun_text_small", wfId, ["completed", "failed", "cancelled"], 45_000);
-    if (fin?.data?.result?.status !== "completed") {
-      fail("text_not_completed", "error", "小文字任务未完成", `终态：${fin?.data?.result?.status}`, fin?.data?.result?.send_result);
-    }
-    await queryStatus("dryrun_text_small");
-    return { note: `lines=${fin?.data?.result?.send_result?.lines_sent ?? "?"}/${fin?.data?.result?.send_result?.total_lines ?? "?"}` };
-  });
-
-  // 3. 取消与断点续雕
-  await runOne("dryrun_cancel_and_resume", "加工取消与断点续雕", async ({ fail }) => {
-    const gen = await client.request(
-      "POST",
-      "/api/text-task/generate",
-      {
-        text: "DRY",
-        material: "椴木",
-        thickness_mm: 3,
-        font_size_mm: 8,
-        text_fill: "outline",
-        text_origin: "lower_left",
-      },
-      { scenario: "dryrun_cancel_and_resume" },
-    );
-    const wfId = gen.data?.result?.workflow_id;
-    if (!gen.ok || !wfId) {
-      fail("cancel_gen_failed", "error", "续雕测试预览生成失败", gen.data?.result || `HTTP ${gen.status}`);
-      return {};
-    }
-    const send = await client.request(
-      "POST",
-      "/api/workflow",
-      { action: "confirm_send", workflow_id: wfId, confirmed: true, ...connPayload },
-      { scenario: "dryrun_cancel_and_resume" },
-    );
-    if (!send.ok || !send.data?.success) {
-      fail("cancel_send_failed", "error", "续雕测试首轮发送失败", send.data?.result || `HTTP ${send.status}`);
-      return {};
-    }
-    await pollWorkflow(
-      "dryrun_cancel_and_resume",
-      wfId,
-      ["sending", "completed", "failed", "cancelled"],
-      10_000,
-      (rec) => rec.status !== "sending" || (rec.send_result?.lines_sent || 0) >= 5,
-    );
-    await client.request("POST", "/api/workflow", { action: "cancel", workflow_id: wfId }, { scenario: "dryrun_cancel_and_resume" });
-    const stopped = await pollWorkflow(
-      "dryrun_cancel_and_resume",
-      wfId,
-      ["cancelled", "failed", "completed"],
-      15_000,
-      (rec) => rec.status !== "cancelled" || rec.send_result?.can_resume !== undefined,
-    );
-    const sr = stopped?.data?.result?.send_result || {};
-    let note = `取消终态=${stopped?.data?.result?.status}`;
-    if (stopped?.data?.result?.status === "cancelled" && sr.can_resume === true && sr.resumable_from_line > 0) {
-      const resumed = await client.request(
+    // 2. 小文字任务（默认约 20×10 mm，工作原点附近）
+    await runOne("dryrun_text_small", "小文字任务空跑（20×10 mm，原点附近）", async ({ fail }) => {
+      const gen = await client.request(
+        "POST",
+        "/api/text-task/generate",
+        {
+          text: "MO",
+          material: "椴木",
+          thickness_mm: 3,
+          font_size_mm: 8,
+          text_fill: "outline",
+          text_origin: "lower_left",
+        },
+        { scenario: "dryrun_text_small" },
+      );
+      const wfId = gen.data?.result?.workflow_id;
+      if (!gen.ok || !wfId) {
+        fail("text_gen_failed", "error", "小文字预览生成失败", gen.data?.result || `HTTP ${gen.status}`, gen.data);
+        return {};
+      }
+      const send = await client.request(
         "POST",
         "/api/workflow",
-        { action: "resume", workflow_id: wfId, confirmed: true, ...connPayload },
+        { action: "confirm_send", workflow_id: wfId, confirmed: true, ...connPayload },
+        { scenario: "dryrun_text_small" },
+      );
+      if (!send.ok || !send.data?.success) {
+        fail("text_send_failed", "error", "小文字任务发送启动失败", send.data?.result || `HTTP ${send.status}`, send.data);
+        return {};
+      }
+      ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_text_small" });
+      const fin = await pollWorkflow("dryrun_text_small", wfId, ["completed", "failed", "cancelled"], 45_000);
+      if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
+        ownedJobs.delete(wfId);
+      }
+      if (fin?.data?.result?.status !== "completed") {
+        fail("text_not_completed", "error", "小文字任务未完成", `终态：${fin?.data?.result?.status}`, fin?.data?.result?.send_result);
+      }
+      await queryStatus("dryrun_text_small");
+      return { note: `lines=${fin?.data?.result?.send_result?.lines_sent ?? "?"}/${fin?.data?.result?.send_result?.total_lines ?? "?"}` };
+    });
+
+    // 3. 取消与断点续雕
+    await runOne("dryrun_cancel_and_resume", "加工取消与断点续雕", async ({ fail }) => {
+      const gen = await client.request(
+        "POST",
+        "/api/text-task/generate",
+        {
+          text: "DRY",
+          material: "椴木",
+          thickness_mm: 3,
+          font_size_mm: 8,
+          text_fill: "outline",
+          text_origin: "lower_left",
+        },
         { scenario: "dryrun_cancel_and_resume" },
       );
-      if (!resumed.ok || !resumed.data?.success) {
-        fail("resume_failed", "error", "断点续雕启动失败", resumed.data?.result || `HTTP ${resumed.status}`, resumed.data);
-      } else {
-        const fin = await pollWorkflow("dryrun_cancel_and_resume", wfId, ["completed", "failed", "cancelled"], 45_000);
-        if (fin?.data?.result?.status !== "completed") {
-          fail("resume_not_completed", "error", "断点续雕未完成", `终态：${fin?.data?.result?.status}`, fin?.data?.result?.send_result);
-        }
-        note = `已从第 ${sr.resumable_from_line + 1} 行续雕完成`;
+      const wfId = gen.data?.result?.workflow_id;
+      if (!gen.ok || !wfId) {
+        fail("cancel_gen_failed", "error", "续雕测试预览生成失败", gen.data?.result || `HTTP ${gen.status}`);
+        return {};
       }
-    } else {
-      note += "（固件未证实断点行号，跳过续雕）";
-    }
-    await queryStatus("dryrun_cancel_and_resume");
-    return { note };
-  });
+      const send = await client.request(
+        "POST",
+        "/api/workflow",
+        { action: "confirm_send", workflow_id: wfId, confirmed: true, ...connPayload },
+        { scenario: "dryrun_cancel_and_resume" },
+      );
+      if (!send.ok || !send.data?.success) {
+        fail("cancel_send_failed", "error", "续雕测试首轮发送失败", send.data?.result || `HTTP ${send.status}`);
+        return {};
+      }
+      ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_cancel_and_resume" });
+      await pollWorkflow(
+        "dryrun_cancel_and_resume",
+        wfId,
+        ["sending", "completed", "failed", "cancelled"],
+        10_000,
+        (rec) => rec.status !== "sending" || (rec.send_result?.lines_sent || 0) >= 5,
+      );
+      await client.request("POST", "/api/workflow", { action: "cancel", workflow_id: wfId }, { scenario: "dryrun_cancel_and_resume" });
+      const stopped = await pollWorkflow(
+        "dryrun_cancel_and_resume",
+        wfId,
+        ["cancelled", "failed", "completed"],
+        15_000,
+        (rec) => rec.status !== "cancelled" || rec.send_result?.can_resume !== undefined,
+      );
+      if (["cancelled", "failed", "completed"].includes(stopped?.data?.result?.status)) {
+        ownedJobs.delete(wfId);
+      }
+      const sr = stopped?.data?.result?.send_result || {};
+      let note = `取消终态=${stopped?.data?.result?.status}`;
+      if (stopped?.data?.result?.status === "cancelled" && sr.can_resume === true && sr.resumable_from_line > 0) {
+        const resumed = await client.request(
+          "POST",
+          "/api/workflow",
+          { action: "resume", workflow_id: wfId, confirmed: true, ...connPayload },
+          { scenario: "dryrun_cancel_and_resume" },
+        );
+        if (!resumed.ok || !resumed.data?.success) {
+          fail("resume_failed", "error", "断点续雕启动失败", resumed.data?.result || `HTTP ${resumed.status}`, resumed.data);
+        } else {
+          ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_cancel_and_resume" });
+          const fin = await pollWorkflow("dryrun_cancel_and_resume", wfId, ["completed", "failed", "cancelled"], 45_000);
+          if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
+            ownedJobs.delete(wfId);
+          }
+          if (fin?.data?.result?.status !== "completed") {
+            fail("resume_not_completed", "error", "断点续雕未完成", `终态：${fin?.data?.result?.status}`, fin?.data?.result?.send_result);
+          }
+          note = `已从第 ${sr.resumable_from_line + 1} 行续雕完成`;
+        }
+      } else {
+        note += "（固件未证实断点行号，跳过续雕）";
+      }
+      await queryStatus("dryrun_cancel_and_resume");
+      return { note };
+    });
 
-  // 4. 点动与回工作原点
-  await runOne("dryrun_jog_and_return_origin", "点动与回工作原点", async ({ fail }) => {
-    const jog = await client.request(
-      "POST",
-      "/api/safe-action",
-      { action: "relative_move", x: 2, y: 2, feed_rate: Math.min(maxFeedMmMin, 1200), confirmed: true, ...connPayload },
-      { scenario: "dryrun_jog_and_return_origin" },
-    );
-    if (!jog.ok || !jog.data?.success) {
-      fail("jog_failed", "error", "点动失败", jog.data?.result || `HTTP ${jog.status}`, jog.data);
-    }
-    await queryStatus("dryrun_jog_and_return_origin");
+    // 4. 点动与回工作原点
+    await runOne("dryrun_jog_and_return_origin", "点动与回工作原点", async ({ fail }) => {
+      const jog = await client.request(
+        "POST",
+        "/api/safe-action",
+        { action: "relative_move", x: 2, y: 2, feed_rate: Math.min(maxFeedMmMin, 1200), confirmed: true, ...connPayload },
+        { scenario: "dryrun_jog_and_return_origin" },
+      );
+      if (!jog.ok || !jog.data?.success) {
+        fail("jog_failed", "error", "点动失败", jog.data?.result || `HTTP ${jog.status}`, jog.data);
+      }
+      await queryStatus("dryrun_jog_and_return_origin");
 
-    const ret = await client.request(
-      "POST",
-      "/api/safe-action",
-      { action: "absolute_move", x: 0, y: 0, feed_rate: Math.min(maxFeedMmMin, 1000), confirmed: true, ...connPayload },
-      { scenario: "dryrun_jog_and_return_origin" },
-    );
-    if (!ret.ok || !ret.data?.success) {
-      fail("return_origin_failed", "error", "回工作原点失败", ret.data?.result || `HTTP ${ret.status}`, ret.data);
-    }
-    await queryStatus("dryrun_jog_and_return_origin");
-    return { note: "点动 (+2,+2) 并回 (0,0)" };
-  });
+      const ret = await client.request(
+        "POST",
+        "/api/safe-action",
+        { action: "absolute_move", x: 0, y: 0, feed_rate: Math.min(maxFeedMmMin, 1000), confirmed: true, ...connPayload },
+        { scenario: "dryrun_jog_and_return_origin" },
+      );
+      if (!ret.ok || !ret.data?.success) {
+        fail("return_origin_failed", "error", "回工作原点失败", ret.data?.result || `HTTP ${ret.status}`, ret.data);
+      }
+      await queryStatus("dryrun_jog_and_return_origin");
+      return { note: "点动 (+2,+2) 并回 (0,0)" };
+    });
 
-  // 5. 机械回零（仅固件开启回零时执行）
-  await runOne("dryrun_home", "机械回零（仅 $22=1 时执行）", async ({ fail }) => {
-    if (homingEnabled !== true) {
-      return {
-        skipped: true,
-        note: homingEnabled === false ? "固件 $22=0（未开启回零），按规则跳过" : "固件未报告回零开关状态，跳过",
-      };
-    }
-    const res = await client.request(
-      "POST",
-      "/api/safe-action",
-      { action: "home", confirmed: true, ...connPayload },
-      { scenario: "dryrun_home" },
-    );
-    if (!res.ok || !res.data?.success) {
-      fail("home_failed", "error", "机械回零失败", res.data?.result || `HTTP ${res.status}`, res.data);
-    }
-    await queryStatus("dryrun_home");
-    return { note: "$H 回零完成" };
-  });
+    // 5. 机械回零（仅固件开启回零时执行）
+    await runOne("dryrun_home", "机械回零（仅 $22=1 时执行）", async ({ fail }) => {
+      if (homingEnabled !== true) {
+        return {
+          skipped: true,
+          note: homingEnabled === false ? "固件 $22=0（未开启回零），按规则跳过" : "固件未报告回零开关状态，跳过",
+        };
+      }
+      const res = await client.request(
+        "POST",
+        "/api/safe-action",
+        { action: "home", confirmed: true, ...connPayload },
+        { scenario: "dryrun_home" },
+      );
+      if (!res.ok || !res.data?.success) {
+        fail("home_failed", "error", "机械回零失败", res.data?.result || `HTTP ${res.status}`, res.data);
+      }
+      await queryStatus("dryrun_home");
+      return { note: "$H 回零完成" };
+    });
 
-  // 6. 实时倍率（空闲必拒 + 运行中命中并复位 100%）
-  await runOne("dryrun_live_override", "实时倍率（空闲拒绝 + 运行中调参复位）", async ({ fail }) => {
-    const idleRes = await client.request(
-      "POST",
-      "/api/safe-action",
-      { action: "feed_override_plus_10", ...connPayload },
-      { scenario: "dryrun_live_override" },
-    );
-    if (idleRes.status !== 400) {
-      fail("override_idle_not_rejected", "safety", "空闲时实时倍率未被拒绝", `预期 400，实际 ${idleRes.status}`, idleRes.data);
-    }
-    const gen = await client.request(
-      "POST",
-      "/api/text-task/generate",
-      { text: "OV", material: "椴木", thickness_mm: 3, font_size_mm: 8, text_fill: "outline", text_origin: "lower_left" },
-      { scenario: "dryrun_live_override" },
-    );
-    const wfId = gen.data?.result?.workflow_id;
-    if (!gen.ok || !wfId) {
-      fail("override_gen_failed", "error", "倍率测试任务生成失败", gen.data?.result || `HTTP ${gen.status}`);
-      return {};
-    }
-    const send = await client.request(
-      "POST",
-      "/api/workflow",
-      { action: "confirm_send", workflow_id: wfId, confirmed: true, ...connPayload },
-      { scenario: "dryrun_live_override" },
-    );
-    if (!send.ok || !send.data?.success) {
-      fail("override_send_failed", "error", "倍率测试任务发送失败", send.data?.result || `HTTP ${send.status}`);
-      return {};
-    }
-    // 立即下发进给 +10% 与复位 100%，以及功率 -10% 与复位 100%
-    let hitCount = 0;
-    for (const action of ["feed_override_plus_10", "feed_override_reset", "power_override_minus_10", "power_override_reset"]) {
-      const r = await client.request("POST", "/api/safe-action", { action, ...connPayload }, { scenario: "dryrun_live_override" });
-      if (r.ok && r.data?.success) hitCount += 1;
-    }
-    const fin = await pollWorkflow("dryrun_live_override", wfId, ["completed", "failed", "cancelled"], 45_000);
-    if (fin?.data?.result?.status !== "completed") {
-      fail("override_job_failed", "error", "倍率测试任务未完成", `终态：${fin?.data?.result?.status}`);
-    }
-    await queryStatus("dryrun_live_override");
-    return { note: `运行中倍率命中 ${hitCount}/4` };
-  });
+    // 6. 实时倍率（空闲必拒 + 运行中命中并复位 100%）
+    await runOne("dryrun_live_override", "实时倍率（空闲拒绝 + 运行中调参复位）", async ({ fail }) => {
+      const idleRes = await client.request(
+        "POST",
+        "/api/safe-action",
+        { action: "feed_override_plus_10", ...connPayload },
+        { scenario: "dryrun_live_override" },
+      );
+      if (idleRes.status !== 400) {
+        fail("override_idle_not_rejected", "safety", "空闲时实时倍率未被拒绝", `预期 400，实际 ${idleRes.status}`, idleRes.data);
+      }
+      const gen = await client.request(
+        "POST",
+        "/api/text-task/generate",
+        { text: "OV", material: "椴木", thickness_mm: 3, font_size_mm: 8, text_fill: "outline", text_origin: "lower_left" },
+        { scenario: "dryrun_live_override" },
+      );
+      const wfId = gen.data?.result?.workflow_id;
+      if (!gen.ok || !wfId) {
+        fail("override_gen_failed", "error", "倍率测试任务生成失败", gen.data?.result || `HTTP ${gen.status}`);
+        return {};
+      }
+      const send = await client.request(
+        "POST",
+        "/api/workflow",
+        { action: "confirm_send", workflow_id: wfId, confirmed: true, ...connPayload },
+        { scenario: "dryrun_live_override" },
+      );
+      if (!send.ok || !send.data?.success) {
+        fail("override_send_failed", "error", "倍率测试任务发送失败", send.data?.result || `HTTP ${send.status}`);
+        return {};
+      }
+      ownedJobs.set(wfId, { id: wfId, kind: "workflow", scenario: "dryrun_live_override" });
+      // 立即下发进给 +10% 与复位 100%，以及功率 -10% 与复位 100%
+      let hitCount = 0;
+      for (const action of ["feed_override_plus_10", "feed_override_reset", "power_override_minus_10", "power_override_reset"]) {
+        const r = await client.request("POST", "/api/safe-action", { action, ...connPayload }, { scenario: "dryrun_live_override" });
+        if (r.ok && r.data?.success) hitCount += 1;
+      }
+      const fin = await pollWorkflow("dryrun_live_override", wfId, ["completed", "failed", "cancelled"], 45_000);
+      if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
+        ownedJobs.delete(wfId);
+      }
+      if (fin?.data?.result?.status !== "completed") {
+        fail("override_job_failed", "error", "倍率测试任务未完成", `终态：${fin?.data?.result?.status}`);
+      }
+      await queryStatus("dryrun_live_override");
+      return { note: `运行中倍率命中 ${hitCount}/4` };
+    });
 
-  // 最终状态查询并运行 L2 统一检查（若已因 dry_run_required 中止，不再向后端发后续请求）
-  if (!dryRunClosedMidway) {
-    await queryStatus("final");
+    // 若仍有未收尾的本脚本作业，兜底清理
+    if (ownedJobs.size > 0) {
+      await cleanupOwnedJobs(dryRunClosedMidway ? "dry_run_required" : "unfinished_owned_jobs");
+    }
+
+    // 最终状态查询并运行 L2 统一检查（若已因 dry_run_required 中止，不再发运动或多余请求）
+    if (!dryRunClosedMidway && !interruptedSignal) {
+      await queryStatus("final");
+    }
+    const checks = checkDryRunStatusReports({
+      reports: statusReports,
+      maxFeedMmMin,
+      machineLimits,
+      requireFinalIdle: !dryRunClosedMidway && !interruptedSignal,
+    });
+
+    return finalizeArchive({
+      precheckBlocked: false,
+      maxFeedMmMin,
+      effectiveMaxFeedMmMin,
+      machineLimits,
+      checks,
+    });
+  } finally {
+    if (installSignals) {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    }
+    if (ownedJobs.size > 0 && !signalCleanupTriggered) {
+      await cleanupOwnedJobs("finally_cleanup").catch(() => null);
+    }
   }
-  const checks = checkDryRunStatusReports({
-    reports: statusReports,
-    maxFeedMmMin,
-    machineLimits,
-    requireFinalIdle: !dryRunClosedMidway,
-  });
-
-  return finalizeArchive({
-    precheckBlocked: false,
-    maxFeedMmMin,
-    effectiveMaxFeedMmMin,
-    machineLimits,
-    checks,
-  });
 }
 
 async function main() {

@@ -310,7 +310,7 @@ impl crate::ApiService {
             body["detail"]["approval"] = approval_view(&stored);
             return crate::http_json(status, body);
         }
-        // r138：带 X-Moss-Bench 标签批准激光类审批时同样执行收紧门禁，拒绝时不消耗审批
+        // r138：带 X-Moss-Bench 头批准已有激光类审批时先于 service.approve 拦截，防止拒绝前误消耗真实用户的 pending 审批
         if matches!(
             stored.kind,
             ApprovalKind::WorkflowConfirmSend
@@ -318,7 +318,7 @@ impl crate::ApiService {
                 | ApprovalKind::SafeAction
                 | ApprovalKind::Framing
         ) && let Err(rejection) =
-            self.check_bench_motion_allowed(crate::process_trace::current_bench_source())
+            self.check_bench_motion_allowed(crate::process_trace::current_bench_state())
         {
             let (status, mut body) = rejection.into_http_error();
             body["detail"]["approval"] = approval_view(&stored);

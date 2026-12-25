@@ -102,9 +102,9 @@ impl ApiService {
         // 与 laser-tools 一致：动作名大小写不敏感，避免 "Emergency_Stop" 落空而不发 0x18（2026-11-05）。
         let action_owned = args.action.trim().to_ascii_lowercase();
         let action = action_owned.as_str();
-        let bench_source = crate::process_trace::current_bench_source();
+        let bench_state = crate::process_trace::current_bench_state();
         if crate::access::is_bench_gated_safe_action(action, args.dry_run == Some(true))
-            && let Err(rejection) = self.check_bench_motion_allowed(bench_source)
+            && let Err(rejection) = self.check_bench_motion_allowed(bench_state)
         {
             return rejection.into_tool_result();
         }
@@ -385,15 +385,10 @@ impl ApiService {
                     {
                         return estop_pressed_result();
                     }
-                    if let Err(rejection) =
-                        self.check_bench_motion_allowed(bench_source)
-                            .and_then(|()| {
-                                self.verify_bench_transport_latched(
-                                    bench_source,
-                                    job.transport.as_ref(),
-                                )
-                            })
-                    {
+                    if let Err(rejection) = crate::access::verify_bench_transport_latched(
+                        bench_state,
+                        job.transport.as_ref(),
+                    ) {
                         return rejection.into_tool_result();
                     }
                     match job.transport.write_realtime(cmd) {
@@ -1018,10 +1013,8 @@ impl ApiService {
                     )
                 };
                 if require_bench_latched
-                    && let Err(rejection) = crate::access::verify_bench_transport_latched_for(
-                        bench_source,
-                        opened.as_ref(),
-                    )
+                    && let Err(rejection) =
+                        crate::access::verify_bench_transport_latched(bench_state, opened.as_ref())
                 {
                     *bench_rejected_for_opener
                         .lock()
@@ -1424,16 +1417,11 @@ impl ApiService {
                 if self.estopped_since_request(&job.target) {
                     return estop_pressed_result();
                 }
-                let bench_source = crate::process_trace::current_bench_source();
-                if let Err(rejection) =
-                    self.check_bench_motion_allowed(bench_source)
-                        .and_then(|()| {
-                            self.verify_bench_transport_latched(
-                                bench_source,
-                                job.transport.as_ref(),
-                            )
-                        })
-                {
+                let bench_state = crate::process_trace::current_bench_state();
+                if let Err(rejection) = crate::access::verify_bench_transport_latched(
+                    bench_state,
+                    job.transport.as_ref(),
+                ) {
                     return rejection.into_tool_result();
                 }
                 match job
@@ -2305,8 +2293,8 @@ impl ApiService {
                 "host_shutting_down",
             );
         }
-        let bench_source = crate::process_trace::current_bench_source();
-        if let Err(rejection) = self.check_bench_motion_allowed(bench_source) {
+        let bench_state = crate::process_trace::current_bench_state();
+        if let Err(rejection) = self.check_bench_motion_allowed(bench_state) {
             return Err(rejection.into_http_response());
         }
         if self.is_dry_run_active()
@@ -2444,7 +2432,7 @@ impl ApiService {
             };
             // r138 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与握手发字节前复核 bench 空跑策略
             if let Err(rejection) =
-                self.verify_bench_transport_latched(bench_source, transport.as_ref())
+                crate::access::verify_bench_transport_latched(bench_state, transport.as_ref())
             {
                 return Err(rejection.into_http_response());
             }

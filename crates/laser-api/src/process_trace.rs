@@ -831,27 +831,77 @@ impl BenchTraceSource {
     }
 }
 
+/// LB4 / r138：`X-Moss-Bench` 请求头解析三态（`routes.rs` 与 `server.rs` 共用唯一解析入口）。
+/// - `Absent`：未携带该头，正常请求行为不变；
+/// - `Valid(src)`：携带单个合法值（`readonly` 或 `dryrun`）；
+/// - `Invalid`：头存在但值为空、无法识别、含逗号多值或出现多个头（fail-closed：拒绝运动/发送，急停/停止/取消/只读照常）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BenchHeaderState {
+    #[default]
+    Absent,
+    Valid(BenchTraceSource),
+    Invalid,
+}
+
+impl BenchHeaderState {
+    pub(crate) const fn valid_source(self) -> Option<BenchTraceSource> {
+        match self {
+            Self::Valid(src) => Some(src),
+            Self::Absent | Self::Invalid => None,
+        }
+    }
+}
+
+/// 统一解析 HTTP 请求头中的 `X-Moss-Bench`（供 `routes.rs` 与 `server.rs` 共用）。
+pub(crate) fn parse_bench_header(head: &str) -> BenchHeaderState {
+    let mut found: Option<&str> = None;
+    for line in head.lines().skip(1) {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("x-moss-bench") {
+            continue;
+        }
+        if found.is_some() {
+            return BenchHeaderState::Invalid;
+        }
+        found = Some(value.trim());
+    }
+    match found {
+        None => BenchHeaderState::Absent,
+        Some(raw) if raw.is_empty() || raw.contains(',') => BenchHeaderState::Invalid,
+        Some(raw) => match BenchTraceSource::from_header(raw) {
+            Some(src) => BenchHeaderState::Valid(src),
+            None => BenchHeaderState::Invalid,
+        },
+    }
+}
+
 thread_local! {
-    static CURRENT_BENCH_SOURCE: std::cell::Cell<Option<BenchTraceSource>> = const { std::cell::Cell::new(None) };
+    static CURRENT_BENCH_STATE: std::cell::Cell<BenchHeaderState> = const { std::cell::Cell::new(BenchHeaderState::Absent) };
 }
 
 pub(crate) struct BenchTraceScope {
-    prev: Option<BenchTraceSource>,
+    prev: BenchHeaderState,
 }
 
 impl Drop for BenchTraceScope {
     fn drop(&mut self) {
-        CURRENT_BENCH_SOURCE.with(|cell| cell.set(self.prev));
+        CURRENT_BENCH_STATE.with(|cell| cell.set(self.prev));
     }
 }
 
-pub(crate) fn enter_bench_trace_scope(source: Option<BenchTraceSource>) -> BenchTraceScope {
-    let prev = CURRENT_BENCH_SOURCE.with(|cell| cell.replace(source));
+pub(crate) fn enter_bench_state_scope(state: BenchHeaderState) -> BenchTraceScope {
+    let prev = CURRENT_BENCH_STATE.with(|cell| cell.replace(state));
     BenchTraceScope { prev }
 }
 
+pub(crate) fn current_bench_state() -> BenchHeaderState {
+    CURRENT_BENCH_STATE.with(std::cell::Cell::get)
+}
+
 pub(crate) fn current_bench_source() -> Option<BenchTraceSource> {
-    CURRENT_BENCH_SOURCE.with(std::cell::Cell::get)
+    current_bench_state().valid_source()
 }
 
 /// LB4：按请求头来源与当前空跑模式，为激光记录补齐 `source` / `dry_run` 字段与 `timeline.txt` 可读前缀。
