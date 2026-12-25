@@ -1,0 +1,388 @@
+import { canResumeJob, sendProgressFromResult } from "../../estopResumeState.js";
+import { materialLook } from "../../materials/materialLook.js";
+
+/** 总则第 18 条：「最近刻过」后端筛选请求体。 */
+export const RECENT_WORKS_REQUEST = Object.freeze({
+  action: "recent",
+  status_filter: Object.freeze(["sending", "completed", "cancelled", "failed"]),
+  include_drafts: false,
+  limit: 50,
+});
+
+/** 首页最低优先级“有没做完的草稿”横条查询请求体。 */
+export const RECENT_DRAFTS_REQUEST = Object.freeze({
+  action: "recent",
+  status_filter: Object.freeze(["preview_ready"]),
+  include_drafts: true,
+  limit: 6,
+});
+
+const AI_ORIGINS = new Set(["voice", "mcp_bridge", "gateway"]);
+const SOURCE_FALLBACK_NAME = Object.freeze({
+  text: "文字作品",
+  image: "图片作品",
+  draw: "画板作品",
+  gcode: "G 码作品",
+});
+
+const WEEKDAYS_ZH = Object.freeze(["周日", "周一", "周二", "周三", "周四", "周五", "周六"]);
+export const RECENT_DONE_WINDOW_MS = 30 * 60 * 1000;
+
+export function isAiOrigin(workflow) {
+  return AI_ORIGINS.has(String(workflow?.origin || "").toLowerCase());
+}
+
+/**
+ * 按总则第 18 条筛选「最近刻过」：
+ * 仅保留 sending / completed / failed，以及带 send_result 的 cancelled（等待批准时取消的没有 send_result，不算刻过）；
+ * 同时排除草稿与 preview_ready。
+ */
+export function filterEngravedWorks(workflows) {
+  if (!Array.isArray(workflows)) return [];
+  return workflows.filter((wf) => {
+    if (!wf || typeof wf !== "object" || !wf.workflow_id) return false;
+    if (wf.draft === true) return false;
+    const status = String(wf.status || "").toLowerCase();
+    if (status === "sending" || status === "completed" || status === "failed") return true;
+    if (status === "cancelled") {
+      return Boolean(wf.send_result && typeof wf.send_result === "object");
+    }
+    return false;
+  });
+}
+
+/** 从草稿 / preview_ready 列表里挑最新一条非 AI、未收起的未刻草稿。 */
+export function findLatestDraft(workflows, dismissedIds = null) {
+  if (!Array.isArray(workflows)) return null;
+  const candidates = workflows.filter((wf) => {
+    if (!wf || typeof wf !== "object" || !wf.workflow_id) return false;
+    if (String(wf.status || "").toLowerCase() !== "preview_ready") return false;
+    if (isAiOrigin(wf)) return false;
+    if (dismissedIds?.has?.(wf.workflow_id)) return false;
+    return true;
+  });
+  if (candidates.length === 0) return null;
+  return candidates.find((wf) => wf.draft === true) || candidates[0];
+}
+
+function stripUploadPrefix(rawPath) {
+  const base = String(rawPath || "").split(/[\\/]/).pop() || "";
+  if (!base) return "";
+  const stripped = base.replace(/^\d+_[0-9a-f]{6,16}_/i, "");
+  return stripped.trim();
+}
+
+export function cleanWorkName(workflow) {
+  if (!workflow || typeof workflow !== "object") return "雕刻作品";
+  if (typeof workflow.display_name === "string" && workflow.display_name.trim()) {
+    return workflow.display_name.trim();
+  }
+  const input = workflow.input || {};
+  const sourceType = String(workflow.source_type || "").toLowerCase();
+  if (sourceType === "text" && typeof input.text === "string" && input.text.trim()) {
+    const firstLine = input.text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
+    const chars = Array.from(firstLine);
+    return chars.length > 20 ? `${chars.slice(0, 20).join("")}…` : firstLine;
+  }
+  const uploadedName = workflow.artifacts?.uploaded_image?.display_name;
+  if (typeof uploadedName === "string" && uploadedName.trim()) {
+    return uploadedName.trim();
+  }
+  const fileCandidate =
+    input.image_file || input.image_path || input.gcode_file || input.gcode_path || "";
+  const cleanedFile = stripUploadPrefix(fileCandidate);
+  if (cleanedFile) return cleanedFile;
+  return SOURCE_FALLBACK_NAME[sourceType] || "雕刻作品";
+}
+
+export function extractWorkMaterial(workflow) {
+  if (!workflow || typeof workflow !== "object") return "";
+  const raw =
+    workflow.input?.material
+    || workflow.material
+    || workflow.artifacts?.material
+    || workflow.confirmation_snapshot?.material
+    || "";
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+export function extractWorkThickness(workflow) {
+  if (!workflow || typeof workflow !== "object") return "";
+  const raw = Number(
+    workflow.input?.thickness_mm
+      ?? workflow.thickness_mm
+      ?? workflow.artifacts?.thickness_mm
+      ?? workflow.confirmation_snapshot?.thickness_mm,
+  );
+  return Number.isFinite(raw) && raw > 0 ? `${raw} mm` : "";
+}
+
+export function extractWorkThumbPath(workflow) {
+  if (!workflow || typeof workflow !== "object") return "";
+  const candidates = [
+    workflow.artifacts?.image_file,
+    workflow.artifacts?.path_preview_file,
+    workflow.web?.image_preview_url,
+    workflow.web?.gcode_preview_url,
+  ];
+  for (const item of candidates) {
+    if (typeof item === "string" && item.trim()) return item.trim();
+  }
+  return "";
+}
+
+export function formatRelativeTime(unixSec, nowMs = Date.now()) {
+  const sec = Number(unixSec);
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  const tsMs = sec * 1000;
+  const diffMs = nowMs - tsMs;
+  if (diffMs < 0) return "刚刚";
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 1) return "刚刚";
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const target = new Date(tsMs);
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const dayGap = Math.round((startOfToday - startOfTarget) / 86_400_000);
+  if (dayGap === 0) return `${Math.floor(diffMin / 60)} 小时前`;
+  if (dayGap === 1) return "昨天";
+  if (dayGap > 1 && dayGap < 7) return WEEKDAYS_ZH[target.getDay()];
+  return `${target.getMonth() + 1} 月 ${target.getDate()} 日`;
+}
+
+export function workBadge(workflow) {
+  const status = String(workflow?.status || "").toLowerCase();
+  if (status === "sending") return "正在刻";
+  if (status === "cancelled") return "没刻完";
+  if (status === "failed") return "未完成";
+  if (isAiOrigin(workflow)) return "小智刻的";
+  return null;
+}
+
+export function formatWorkCard(workflow, nowMs = Date.now()) {
+  const material = extractWorkMaterial(workflow);
+  const thickness = extractWorkThickness(workflow);
+  const when = formatRelativeTime(workflow?.updated_at ?? workflow?.created_at, nowMs);
+  const look = materialLook(material);
+  return {
+    id: String(workflow?.workflow_id || ""),
+    workflow,
+    name: cleanWorkName(workflow),
+    sourceType: String(workflow?.source_type || "text").toLowerCase(),
+    status: String(workflow?.status || "").toLowerCase(),
+    isAi: isAiOrigin(workflow),
+    material,
+    thickness,
+    meta: [material, when].filter(Boolean).join(" · "),
+    thumbPath: extractWorkThumbPath(workflow),
+    badge: workBadge(workflow),
+    look,
+  };
+}
+
+export function filterWorksByTab(works, tab) {
+  if (!Array.isArray(works)) return [];
+  if (tab === "completed") return works.filter((w) => w.status === "completed");
+  if (tab === "incomplete") return works.filter((w) => w.status === "cancelled" || w.status === "failed");
+  if (tab === "ai") return works.filter((w) => w.isAi);
+  return works;
+}
+
+/** 仅按控制器真实上报的 pins 推导报警线索；拿不到原因返回空串，绝不编造。 */
+export function resolveAlarmReason(liveStatus) {
+  const pins = typeof liveStatus?.pins === "string" ? liveStatus.pins.toUpperCase() : "";
+  if (pins.includes("E")) return "检测到急停信号";
+  if (pins.includes("D")) return "检测到安全门打开";
+  if (/[XYZ]/.test(pins)) return "触发限位开关";
+  return "";
+}
+
+function resumablePercent(sendProgress) {
+  const total = Number(sendProgress?.total) || 0;
+  const done = Number(sendProgress?.resumable_from_line) || 0;
+  if (total <= 0 || done <= 0) return null;
+  return Math.max(1, Math.min(99, Math.floor((done / total) * 100)));
+}
+
+function jobLooksLikeEstop(job, wf, estopCount) {
+  if (estopCount > 0) return true;
+  const err = String(wf?.send_result?.error || wf?.send_result?.reason || job?.phaseText || "");
+  return /急停|0x18|estop/i.test(err);
+}
+
+/**
+ * 首页顶部横条优先级队列（按重要程度只展示第一条，其余收成“还有 N 条”）：
+ * 1. 手动关气泵（air-off）
+ * 2. 按过急停 / 停机未确认要确认停稳（halt）
+ * 3. 机器报警（alarm）
+ * 4. 停在 N% 可以接着刻（stopped）
+ * 5. 没连机器（disconnected）
+ * 6. 刻好了（done）
+ * 7. 有没做完的草稿（draft）
+ *
+ * 区分“停下来可续雕”与“按过急停 / 未确认停机”时，严格结合记录状态 `status === "cancelled"` 与 `canResumeJob`，
+ * 不单看 `stop-targets` 里是否有未知任务。
+ */
+export function resolveHomeBanners({
+  airAlerts = [],
+  activeJobs = [],
+  connectionStatus = null,
+  recentWorks = [],
+  latestDraft = null,
+  dryRunEnabled = false,
+  estopCount = 0,
+  justCompletedId = "",
+  dismissedStoppedIds = null,
+  dismissedDoneIds = null,
+  dismissedDraftIds = null,
+  nowMs = Date.now(),
+  recentDoneWindowMs = RECENT_DONE_WINDOW_MS,
+} = {}) {
+  const items = [];
+  const worksById = new Map();
+  for (const wf of Array.isArray(recentWorks) ? recentWorks : []) {
+    if (wf?.workflow_id) worksById.set(wf.workflow_id, wf);
+  }
+  const hasRunningJob = Array.isArray(activeJobs) && activeJobs.some((j) => j && !j.stateUnknown);
+  const unknownJobs = Array.isArray(activeJobs) ? activeJobs.filter((j) => j?.stateUnknown) : [];
+
+  const isResumableCancelWorkflow = (wf) => {
+    if (!wf || String(wf.status || "").toLowerCase() !== "cancelled") return false;
+    if (dismissedStoppedIds?.has?.(wf.workflow_id)) return false;
+    const progress = sendProgressFromResult(wf.send_result);
+    return canResumeJob(progress, "cancelled", dryRunEnabled);
+  };
+
+  // 1. 手动关气泵
+  if (Array.isArray(airAlerts) && airAlerts.length > 0) {
+    const first = airAlerts[0];
+    items.push({
+      id: `air-off:${first.jobId}`,
+      kind: "air-off",
+      bad: true,
+      title: "请手动关闭气泵",
+      detail: first.hint,
+      alert: first,
+      canAcknowledge: first.canAcknowledge !== false,
+    });
+  }
+
+  // 2. 按过急停 / 停机未确认要确认停稳（排除已证实为温和取消可续雕的那一条）
+  const haltJobs = unknownJobs.filter((job) => {
+    const matchedWf = job.workflowId ? worksById.get(job.workflowId) : null;
+    return !isResumableCancelWorkflow(matchedWf);
+  });
+  if (haltJobs.length > 0) {
+    const first = haltJobs[0];
+    const matchedWf = first.workflowId ? worksById.get(first.workflowId) : null;
+    const isEstop = jobLooksLikeEstop(first, matchedWf, estopCount);
+    items.push({
+      id: `halt:${first.jobId}`,
+      kind: "halt",
+      bad: true,
+      title: isEstop ? "已经按了急停" : "停机结果未确认",
+      detail: "请到机器旁看看，激光灭了、激光头停稳了，再点「已经停稳」。",
+      job: first,
+      canAcknowledge: first.canAcknowledgeStop !== false,
+    });
+  }
+
+  // 3. 机器报警（拿不到原因只说“雕刻机报警了”，不编造）
+  if (connectionStatus?.connected === true && connectionStatus?.liveStatus?.state === "Alarm") {
+    const reason = resolveAlarmReason(connectionStatus.liveStatus);
+    items.push({
+      id: "alarm",
+      kind: "alarm",
+      bad: true,
+      title: reason ? `雕刻机报警了：${reason}` : "雕刻机报警了",
+      detail: "先看看激光头有没有卡住东西，再解除。解除后位置会丢，要重新对准。",
+    });
+  }
+
+  // 4. 停在 N% 可以接着刻（最新一条已刻记录为可续雕的温和取消，或未知任务对应可续雕的温和取消）
+  let stoppedWf = null;
+  if (!hasRunningJob) {
+    const fromUnknown = unknownJobs
+      .map((job) => (job.workflowId ? worksById.get(job.workflowId) : null))
+      .find((wf) => isResumableCancelWorkflow(wf));
+    if (fromUnknown) {
+      stoppedWf = fromUnknown;
+    } else if (recentWorks.length > 0 && isResumableCancelWorkflow(recentWorks[0])) {
+      stoppedWf = recentWorks[0];
+    }
+  }
+  if (stoppedWf) {
+    const progress = sendProgressFromResult(stoppedWf.send_result);
+    const pct = resumablePercent(progress);
+    const card = formatWorkCard(stoppedWf, nowMs);
+    items.push({
+      id: `stopped:${stoppedWf.workflow_id}`,
+      kind: "stopped",
+      bad: false,
+      title: pct !== null ? `「${card.name}」停在 ${pct}%` : `「${card.name}」停在半路`,
+      detail: progress?.dry_run
+        ? "空跑模式下停下来的，材料没挪动就能接着空跑。"
+        : "材料没挪动，就能接着刻。",
+      percent: pct,
+      work: card,
+      progress,
+    });
+  }
+
+  // 5. 没连机器（仅明确 connected === false 时显示；状态未知 connected === null 时不误报未连接）
+  if (connectionStatus?.connected === false) {
+    items.push({
+      id: "disconnected",
+      kind: "disconnected",
+      bad: false,
+      title: "先连上雕刻机",
+      detail: "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线。也可以先看效果，回头再连。",
+    });
+  }
+
+  // 6. 刻好了（最新一条刚完成且尚未收起）
+  const newest = recentWorks[0];
+  if (
+    !hasRunningJob
+    && newest
+    && String(newest.status || "").toLowerCase() === "completed"
+    && !dismissedDoneIds?.has?.(newest.workflow_id)
+  ) {
+    const updatedMs = Number(newest.updated_at ?? newest.created_at) * 1000;
+    const isFresh =
+      (justCompletedId && justCompletedId === newest.workflow_id)
+      || (Number.isFinite(updatedMs) && updatedMs > 0 && nowMs - updatedMs <= recentDoneWindowMs);
+    if (isFresh) {
+      const card = formatWorkCard(newest, nowMs);
+      items.push({
+        id: `done:${newest.workflow_id}`,
+        kind: "done",
+        bad: false,
+        title: `「${card.name}」刻好了`,
+        detail: "等冷却再取。刻得怎么样？",
+        work: card,
+      });
+    }
+  }
+
+  // 7. 有没做完的草稿
+  if (latestDraft && !dismissedDraftIds?.has?.(latestDraft.workflow_id)) {
+    const card = formatWorkCard(latestDraft, nowMs);
+    const matLabel = [card.material, card.thickness].filter(Boolean).join(" ");
+    items.push({
+      id: `draft:${latestDraft.workflow_id}`,
+      kind: "draft",
+      bad: false,
+      title: `接着做「${card.name}」`,
+      detail: [matLabel, "还没刻，内容都留着"].filter(Boolean).join(" · "),
+      work: card,
+    });
+  }
+
+  return {
+    primary: items[0] || null,
+    rest: items.slice(1),
+    all: items,
+  };
+}
