@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 照片和画板后端支持从木牌中心起刻，与文字对刀习惯统一
+
+- **现象**：此前只有文字支持从木牌正中心起刻，照片与画板（含多图层）固定左下角，按同一习惯把激光头放中间容易刻歪或刻出材料。
+- **根因与修复**：将对刀起点改写统一收到 `laser_core::gcode::{place_at_head, repeat_at_head}` 及各 `_at_head` 写出器：刀路坐标不变，开头 `G92` 声明激光头在所见图案（不含过扫描）中的位置，多遍遍间与结束前关光回到起点；`origin`、`origin_note`、`frame_mm`、`frame_hull_mm` 与直连 `MTPB` 孪生包同步以起点为零点，满幅居中钳制右过扫描防越界。**行为变更**：照片（光栅/轮廓/直通/延迟落盘）与画板（矢量/轮廓/光栅/多图层）预览新增可选 `origin`（`center` / `lower_left`），省略时仍默认左下角且逐字节不变、不跟随全局文字起点；非法值（含文字非字符串）及上传 G-code 传 `center` 返回 400；老记录缺失 `origin` 按左下角读。行程复核与机械坐标告警补写各向差额，维持 r68 ② 只警告语义，发送门禁、SHA-256 与急停未改。
+- **验证**：`laser-core`、`laser-api`（含 `origin_support` 改动前逐字节基线、全矩阵严格关光模拟、满幅贴边、多遍照片与多图层逐行及 `FakeGrbl` 续雕）与 `laser-mcp` 测试全绿，`verify.mjs --affected` 通过。未接真实激光机出光（`unverified`）。
+- **关联**：`crates/laser-core/src/gcode/{mod,writer,raster,job,twin_bundle,estimate}.rs`、`crates/laser-api/src/generation/{mod,image_upload,draw,draw_layers,text}.rs`、`crates/laser-api/src/{feedback,workflow,engrave_route}.rs`、`tests/golden/mcp_tools.json`、融合技术书 r139。
+
 ### “快速”改成自动选最快，新增沿轮廓填，实心字省 25%～59% 时间
 
 - **现象**：实心字选“快速”反而最慢：加速度 200 mm/s² 的机器刻 10 mm 高的一行 8 个字，默认约 4 分 40 秒，“快速”要 11 分钟左右。

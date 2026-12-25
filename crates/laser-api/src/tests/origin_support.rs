@@ -100,21 +100,37 @@ fn sample_layered_scene() -> serde_json::Value {
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct BurnSegment {
+    start: (f64, f64),
+    end: (f64, f64),
+    power: f64,
+    air_on: bool,
+    line_index: usize,
+}
+
 #[derive(Debug)]
 struct SimulatedGcode {
     final_pos: (f64, f64),
     final_laser_on: bool,
     final_air_on: bool,
-    burn_segments: Vec<((f64, f64), (f64, f64), f64)>,
+    burn_segments: Vec<BurnSegment>,
     burn_bounds: Option<(f64, f64, f64, f64)>,
     motion_bounds: (f64, f64, f64, f64),
+    pos_after_line: Vec<(f64, f64)>,
     rapid_with_laser_on: bool,
+    burn_without_feed: bool,
     move_after_m2: bool,
 }
 
-/// 真实按 GRBL/FluidNC 语义逐行解析执行 G-code（跟踪 G20/G21、G90/G91、G92、M3/M4/M5、M7/M8/M9、S、G0/G1）。
-fn simulate_gcode(gcode: &str) -> SimulatedGcode {
-    let (mut px, mut py) = (0.0_f64, 0.0_f64);
+/// 真实按 GRBL/FluidNC 语义逐行解析执行 G-code（跟踪 G20/G21、G90/G91、G92、M3/M4/M5、M7/M8/M9、S、F、G0/G1）：
+/// - 每条 `G0` 移动时必须 `S=0` 或已 `M5`（哪怕处于 `M4` 动态模式，带 `S>0` 空走也判违规）；
+/// - 关光/关气泵状态在执行 `M2`/`M30` 之前采样，避免被 `M2` 隐式复位掩盖漏写 `M5`/`M9`。
+fn simulate_gcode_from<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    initial_mpos: (f64, f64),
+) -> SimulatedGcode {
+    let (mut px, mut py) = initial_mpos;
     let (mut ox, mut oy) = (0.0_f64, 0.0_f64);
     let mut unit = 1.0_f64;
     let mut absolute = true;
@@ -122,17 +138,28 @@ fn simulate_gcode(gcode: &str) -> SimulatedGcode {
     let mut spindle = 5_i32;
     let mut power = 0.0_f64;
     let mut air_on = false;
+    let mut feed_rate: Option<f64> = None;
     let mut ended = false;
+    let mut laser_on_before_m2: Option<bool> = None;
+    let mut air_on_before_m2: Option<bool> = None;
     let mut rapid_with_laser_on = false;
+    let mut burn_without_feed = false;
     let mut move_after_m2 = false;
     let mut burn_segments = Vec::new();
     let mut burn_bounds: Option<(f64, f64, f64, f64)> = None;
-    let mut motion_bounds = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut motion_bounds = (
+        initial_mpos.0,
+        initial_mpos.0,
+        initial_mpos.1,
+        initial_mpos.1,
+    );
+    let mut pos_after_line = Vec::new();
 
-    for line in gcode.lines() {
+    for (line_index, line) in lines.into_iter().enumerate() {
         let mut any = false;
         let mut has_g92 = false;
         let mut has_g92_reset = false;
+        let mut has_m2 = false;
         let mut x: Option<f64> = None;
         let mut y: Option<f64> = None;
         let mut has_z = false;
@@ -161,12 +188,7 @@ fn simulate_gcode(gcode: &str) -> SimulatedGcode {
                     let r = val.round() as i32;
                     if (val - f64::from(r)).abs() < 1e-9 {
                         match r {
-                            2 | 30 => {
-                                spindle = 5;
-                                power = 0.0;
-                                air_on = false;
-                                ended = true;
-                            }
+                            2 | 30 => has_m2 = true,
                             3 => spindle = 3,
                             4 => spindle = 4,
                             5 => spindle = 5,
@@ -177,85 +199,173 @@ fn simulate_gcode(gcode: &str) -> SimulatedGcode {
                     }
                 }
                 b'S' => power = val,
+                b'F' if val > 0.0 => feed_rate = Some(val),
                 b'X' => x = Some(val),
                 b'Y' => y = Some(val),
                 b'Z' => has_z = true,
                 _ => {}
             }
         });
-        if !any {
-            continue;
-        }
-        if has_g92_reset {
-            ox = 0.0;
-            oy = 0.0;
-            continue;
-        }
-        if has_g92 {
-            if let Some(vx) = x {
-                ox = px - vx * unit;
+        if any {
+            if has_g92_reset {
+                ox = 0.0;
+                oy = 0.0;
+            } else if has_g92 {
+                if let Some(vx) = x {
+                    ox = px - vx * unit;
+                }
+                if let Some(vy) = y {
+                    oy = py - vy * unit;
+                }
+                if x.is_none() && y.is_none() && !has_z {
+                    ox = px;
+                    oy = py;
+                }
+            } else if x.is_some() || y.is_some() {
+                if ended {
+                    move_after_m2 = true;
+                }
+                let nx = match x {
+                    None => px,
+                    Some(v) if absolute => ox + v * unit,
+                    Some(v) => px + v * unit,
+                };
+                let ny = match y {
+                    None => py,
+                    Some(v) if absolute => oy + v * unit,
+                    Some(v) => py + v * unit,
+                };
+                motion_bounds.0 = motion_bounds.0.min(nx);
+                motion_bounds.1 = motion_bounds.1.max(nx);
+                motion_bounds.2 = motion_bounds.2.min(ny);
+                motion_bounds.3 = motion_bounds.3.max(ny);
+                // 每条 G0 移动时必须 S=0 或已 M5，避免依赖控制器 M4 隐式关光
+                if motion == 0 && spindle != 5 && power > 0.0 {
+                    rapid_with_laser_on = true;
+                }
+                let len = (nx - px).hypot(ny - py);
+                if len > 1e-9 {
+                    let laser_on = power > 0.0 && (spindle == 3 || (spindle == 4 && motion != 0));
+                    if laser_on {
+                        if feed_rate.is_none() {
+                            burn_without_feed = true;
+                        }
+                        burn_segments.push(BurnSegment {
+                            start: (px, py),
+                            end: (nx, ny),
+                            power,
+                            air_on,
+                            line_index,
+                        });
+                        burn_bounds = Some(match burn_bounds {
+                            None => (px.min(nx), px.max(nx), py.min(ny), py.max(ny)),
+                            Some((x0, x1, y0, y1)) => (
+                                x0.min(px).min(nx),
+                                x1.max(px).max(nx),
+                                y0.min(py).min(ny),
+                                y1.max(py).max(ny),
+                            ),
+                        });
+                    }
+                }
+                px = nx;
+                py = ny;
             }
-            if let Some(vy) = y {
-                oy = py - vy * unit;
-            }
-            if x.is_none() && y.is_none() && !has_z {
-                ox = px;
-                oy = py;
-            }
-            continue;
-        }
-        if x.is_none() && y.is_none() {
-            continue;
-        }
-        if ended {
-            move_after_m2 = true;
-        }
-        let nx = match x {
-            None => px,
-            Some(v) if absolute => ox + v * unit,
-            Some(v) => px + v * unit,
-        };
-        let ny = match y {
-            None => py,
-            Some(v) if absolute => oy + v * unit,
-            Some(v) => py + v * unit,
-        };
-        motion_bounds.0 = motion_bounds.0.min(nx);
-        motion_bounds.1 = motion_bounds.1.max(nx);
-        motion_bounds.2 = motion_bounds.2.min(ny);
-        motion_bounds.3 = motion_bounds.3.max(ny);
-        let len = (nx - px).hypot(ny - py);
-        if len > 1e-9 {
-            let laser_on = power > 0.0 && (spindle == 3 || (spindle == 4 && motion != 0));
-            if motion == 0 && laser_on {
-                rapid_with_laser_on = true;
-            }
-            if laser_on {
-                burn_segments.push(((px, py), (nx, ny), power));
-                burn_bounds = Some(match burn_bounds {
-                    None => (px.min(nx), px.max(nx), py.min(ny), py.max(ny)),
-                    Some((x0, x1, y0, y1)) => (
-                        x0.min(px).min(nx),
-                        x1.max(px).max(nx),
-                        y0.min(py).min(ny),
-                        y1.max(py).max(ny),
-                    ),
-                });
+            if has_m2 {
+                // 在执行 M2 之前取关光与关气泵状态，漏写 M5/M9 必被捕获
+                if laser_on_before_m2.is_none() {
+                    laser_on_before_m2 = Some(spindle != 5);
+                    air_on_before_m2 = Some(air_on);
+                }
+                spindle = 5;
+                power = 0.0;
+                air_on = false;
+                ended = true;
             }
         }
-        px = nx;
-        py = ny;
+        pos_after_line.push((px, py));
     }
 
     SimulatedGcode {
         final_pos: (px, py),
-        final_laser_on: spindle != 5 && power > 0.0,
-        final_air_on: air_on,
+        final_laser_on: laser_on_before_m2.unwrap_or(false) || spindle != 5,
+        final_air_on: air_on_before_m2.unwrap_or(false) || air_on,
         burn_segments,
         burn_bounds,
         motion_bounds,
+        pos_after_line,
         rapid_with_laser_on,
+        burn_without_feed,
         move_after_m2,
+    }
+}
+
+fn simulate_gcode(gcode: &str) -> SimulatedGcode {
+    simulate_gcode_from(gcode.lines(), (0.0, 0.0))
+}
+
+/// 独立核对续雕程序：预期出光段与终点完全来自原刀路独立模拟结果，绝不调用 `build_resume_plan` 算预期。
+fn assert_resume_matches_original(
+    label: &str,
+    orig_sim: &SimulatedGcode,
+    resume_line: usize,
+    origin_mpos: (f64, f64),
+    resumed_lines: &[String],
+    decel_mpos: (f64, f64),
+) {
+    let expected: Vec<&BurnSegment> = orig_sim
+        .burn_segments
+        .iter()
+        .filter(|seg| seg.line_index >= resume_line)
+        .collect();
+    let resumed = simulate_gcode_from(resumed_lines.iter().map(String::as_str), decel_mpos);
+    assert!(
+        !resumed.rapid_with_laser_on,
+        "{label} (line={resume_line}) 续雕过程 G0 必须 S=0 或已 M5"
+    );
+    assert!(
+        !resumed.move_after_m2,
+        "{label} (line={resume_line}) 续雕 M2 后不得移动"
+    );
+    assert!(
+        !resumed.final_laser_on,
+        "{label} (line={resume_line}) 续雕 M2 前必须已 M5 关光"
+    );
+    assert!(
+        !resumed.final_air_on,
+        "{label} (line={resume_line}) 续雕 M2 前必须已关气泵"
+    );
+    assert!(
+        !resumed.burn_without_feed,
+        "{label} (line={resume_line}) 续雕出光段缺少模态进给率 F"
+    );
+    assert!(
+        (resumed.final_pos.0 - origin_mpos.0).abs() < 0.002
+            && (resumed.final_pos.1 - origin_mpos.1).abs() < 0.002,
+        "{label} (line={resume_line}) 续雕结束未回到起点 {origin_mpos:?}，实际 {:?}",
+        resumed.final_pos
+    );
+    assert_eq!(
+        resumed.burn_segments.len(),
+        expected.len(),
+        "{label} (line={resume_line}) 续雕出光段数与原刀路剩余段数不一致: resumed={}, expected={}",
+        resumed.burn_segments.len(),
+        expected.len()
+    );
+    for (idx, (exp, act)) in expected
+        .iter()
+        .zip(resumed.burn_segments.iter())
+        .enumerate()
+    {
+        assert!(
+            (exp.start.0 - act.start.0).abs() < 0.002
+                && (exp.start.1 - act.start.1).abs() < 0.002
+                && (exp.end.0 - act.end.0).abs() < 0.002
+                && (exp.end.1 - act.end.1).abs() < 0.002
+                && (exp.power - act.power).abs() < 1e-6
+                && exp.air_on == act.air_on,
+            "{label} (line={resume_line}) seg[{idx}] 续雕物理出光段偏离原刀路剩余段:\n  expected={exp:?}\n  actual  ={act:?}"
+        );
     }
 }
 
@@ -971,11 +1081,12 @@ fn all_write_paths_origin_matrix_verified_by_gcode_parser() {
             .enumerate()
         {
             assert!(
-                ((ll.0.0 - c.0.0) - sx).abs() < 0.002
-                    && ((ll.0.1 - c.0.1) - sy).abs() < 0.002
-                    && ((ll.1.0 - c.1.0) - sx).abs() < 0.002
-                    && ((ll.1.1 - c.1.1) - sy).abs() < 0.002
-                    && (ll.2 - c.2).abs() < 1e-6,
+                ((ll.start.0 - c.start.0) - sx).abs() < 0.002
+                    && ((ll.start.1 - c.start.1) - sy).abs() < 0.002
+                    && ((ll.end.0 - c.end.0) - sx).abs() < 0.002
+                    && ((ll.end.1 - c.end.1) - sy).abs() < 0.002
+                    && (ll.power - c.power).abs() < 1e-6
+                    && ll.air_on == c.air_on,
                 "{} seg[{idx}] 平移不等价: ll={ll:?}, c={c:?}, expected_shift=({sx},{sy})",
                 case.name
             );
@@ -1359,276 +1470,356 @@ fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
         }
     }
 
-    for (kind_label, route, extra_body, origin_mpos, decel_mpos) in [
+    // 1. 端到端 FakeGrbl 取消后续雕（多遍照片 × 含遍间返回/结束返回；多图层画板含 M8 气泵 × 含气泵层内/结束返回），
+    //    以及逐行全断点独立核对：预期一律由原刀路独立模拟器算出，绝不调用 build_resume_plan 算预期。
+    let e2e_cases: [(&str, &str, serde_json::Value, (f64, f64)); 2] = [
         (
-            "image_center",
+            "image_multipass_center",
             "/api/workflow",
             serde_json::json!({
                 "action": "preview", "source_type": "image", "image_file": "sample.png",
-                "material": "椴木", "thickness_mm": 3.0, "width_mm": 20.0, "height_mm": 15.0,
-                "pixel_size_mm": 0.5, "image_mode": "threshold", "origin": "center",
+                "material": "椴木", "thickness_mm": 3.0, "width_mm": 12.0, "height_mm": 9.0,
+                "pixel_size_mm": 1.0, "image_mode": "threshold", "origin": "center",
                 "fill_options": {"overscan_mm": 1.0},
-                "manual_params": {"power_percent": 50, "feed_rate": 1800, "passes": 1}
+                "manual_params": {"power_percent": 50, "feed_rate": 1800, "passes": 2}
             }),
             (100.0_f64, 80.0_f64),
-            (103.5_f64, 73.2_f64),
         ),
         (
-            "draw_vector_center",
-            "/api/draw/preview",
-            serde_json::json!({
-                "image_data_url": "__DATA_URL__", "scene_json": sample_draw_scene(),
-                "material": "椴木", "thickness_mm": 3.0, "mode": "vector",
-                "width_mm": 40.0, "height_mm": 30.0, "origin": "center",
-                "fill_options": {"overscan_mm": 1.0},
-                "manual_params": {"power_percent": 50, "feed_rate": 1500, "passes": 1}
-            }),
-            (110.0_f64, 85.0_f64),
-            (108.2_f64, 86.1_f64),
-        ),
-        (
-            "draw_layered_center",
+            "draw_layered_multipass_center",
             "/api/draw/preview",
             serde_json::json!({
                 "image_data_url": "__DATA_URL__", "scene_json": sample_layered_scene(),
                 "material": "椴木", "thickness_mm": 3.0,
-                "width_mm": 50.0, "height_mm": 30.0, "origin": "center",
+                "width_mm": 20.0, "height_mm": 12.0, "pixel_size_mm": 1.0, "origin": "center",
                 "fill_options": {"overscan_mm": 1.0},
                 "layers": {
                     "version": 1,
                     "raster_image_data_url": "__DATA_URL__",
                     "raster_frame": {"x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0},
                     "items": [
-                        {"kind": "image", "element_ids": ["img-layer"], "power_percent": 40, "feed_rate": 1800, "passes": 1, "air": false},
-                        {"kind": "cut", "element_ids": ["cut-layer"], "power_percent": 90, "feed_rate": 400, "passes": 1, "air": true}
+                        {"kind": "image", "element_ids": ["img-layer"], "power_percent": 40, "feed_rate": 1800, "passes": 2, "air": false},
+                        {"kind": "engrave", "element_ids": ["eng-layer"], "vector_style": "canvas", "power_percent": 50, "feed_rate": 1500, "passes": 2, "air": false},
+                        {"kind": "cut", "element_ids": ["cut-layer"], "power_percent": 90, "feed_rate": 400, "passes": 2, "air": true}
                     ]
                 }
             }),
             (120.0_f64, 90.0_f64),
-            (116.0_f64, 88.5_f64),
         ),
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let (base_service, gen_dir, data_url) = build_origin_test_service(
-            &temp,
+    ];
+
+    for (kind_label, route, extra_body, origin_mpos) in e2e_cases {
+        // 先生成一次居中起刻刀路，做独立全量模拟并找出遍间返回/气泵层/结束返回行号
+        let probe_temp = tempfile::tempdir().unwrap();
+        let (probe_service, probe_gen_dir, probe_data_url) = build_origin_test_service(
+            &probe_temp,
             laser_contracts::AirAssistCapability::Present {
                 command: laser_contracts::AirAssistCommand::M8,
             },
         );
-        let mut body = extra_body.clone();
-        if body["image_data_url"].as_str() == Some("__DATA_URL__") {
-            body["image_data_url"] = serde_json::json!(data_url);
-            if body.get("layers").is_some_and(serde_json::Value::is_object) {
-                body["layers"]["raster_image_data_url"] = serde_json::json!(data_url);
+        let mut probe_body = extra_body.clone();
+        if probe_body["image_data_url"].as_str() == Some("__DATA_URL__") {
+            probe_body["image_data_url"] = serde_json::json!(probe_data_url);
+            if probe_body
+                .get("layers")
+                .is_some_and(serde_json::Value::is_object)
+            {
+                probe_body["layers"]["raster_image_data_url"] = serde_json::json!(probe_data_url);
             }
         }
-
-        let run1_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let run2_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let open_count = Arc::new(AtomicUsize::new(0));
-        let cancel_gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let hold_ln_run1 = Arc::new(AtomicUsize::new(0));
-        let mpos_run1 = Arc::new(std::sync::Mutex::new(format!(
-            "{:.3},{:.3},0.000",
-            origin_mpos.0, origin_mpos.1
-        )));
-        let decel_mpos_str = format!("{:.3},{:.3},0.000", decel_mpos.0, decel_mpos.1);
-
-        let r1_l = run1_lines.clone();
-        let r2_l = run2_lines.clone();
-        let oc = open_count.clone();
-        let cg = cancel_gate.clone();
-        let h1 = hold_ln_run1.clone();
-        let m1 = mpos_run1.clone();
-        let decel_clone = decel_mpos_str.clone();
-        let service = base_service.with_transport_factory(Arc::new(move |_| {
-            let idx = oc.fetch_add(1, Ordering::AcqRel);
-            if idx == 0 {
-                Ok(Box::new(ResumeFakeTransport {
-                    lines: r1_l.clone(),
-                    realtime: Arc::new(std::sync::Mutex::new(Vec::new())),
-                    responses: Arc::new(std::sync::Mutex::new(Default::default())),
-                    mpos: m1.clone(),
-                    hold_ln: h1.clone(),
-                    cancel_gate: Some(cg.clone()),
-                    trigger_after_n: 14,
-                    sent_n_count: Arc::new(AtomicUsize::new(0)),
-                }))
-            } else {
-                Ok(Box::new(ResumeFakeTransport {
-                    lines: r2_l.clone(),
-                    realtime: Arc::new(std::sync::Mutex::new(Vec::new())),
-                    responses: Arc::new(std::sync::Mutex::new(Default::default())),
-                    mpos: Arc::new(std::sync::Mutex::new(decel_clone.clone())),
-                    hold_ln: Arc::new(AtomicUsize::new(0)),
-                    cancel_gate: None,
-                    trigger_after_n: usize::MAX,
-                    sent_n_count: Arc::new(AtomicUsize::new(0)),
-                }))
-            }
-        }));
-
-        // 1. 生成居中起刻预览
-        let preview = post_json(&service, route, &body);
-        assert_eq!(preview["success"], true, "{kind_label}: {preview}");
-        let wf_id = preview["result"]["workflow_id"]
+        let probe_preview = post_json(&probe_service, route, &probe_body);
+        assert_eq!(
+            probe_preview["success"], true,
+            "{kind_label}: {probe_preview}"
+        );
+        let probe_gcode_file = probe_preview["result"]["artifacts"]["gcode_file"]
             .as_str()
-            .unwrap()
-            .to_owned();
-        let gcode_file = preview["result"]["artifacts"]["gcode_file"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let gcode_text = std::fs::read_to_string(gen_dir.join(&gcode_file)).unwrap();
+            .unwrap();
+        let gcode_text = std::fs::read_to_string(probe_gen_dir.join(probe_gcode_file)).unwrap();
         let prepared = laser_device::prepare_gcode_lines(&gcode_text)
             .unwrap()
             .lines;
-        let break_line = 12_usize.min(prepared.len() - 4);
+        let orig_sim = simulate_gcode_from(prepared.iter().map(String::as_str), origin_mpos);
         assert!(
-            break_line >= 8,
-            "{kind_label} 刀路行数太少: {}",
-            prepared.len()
+            !orig_sim.burn_segments.is_empty(),
+            "{kind_label} 必须有出光段"
         );
-
-        // 2. 启动发送，在第 8 行写入后立刻置位 Hold:0|Ln:(break_line+1) 并取消任务
-        let send_resp = post_json(
-            &service,
-            "/api/workflow",
-            &serde_json::json!({
-                "action": "confirm_send", "workflow_id": wf_id, "confirmed": true,
-                "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23
-            }),
-        );
-        assert_eq!(send_resp["success"], true, "{kind_label} send: {send_resp}");
-        {
-            let (lk, cv) = &*cancel_gate;
-            let guard = lk.lock().unwrap();
-            let (ready, _) = cv
-                .wait_timeout_while(guard, std::time::Duration::from_secs(5), |flag| !*flag)
-                .unwrap();
-            assert!(*ready, "{kind_label} 发送线程未在 5s 内写入前 8 行");
-        }
-        hold_ln_run1.store(break_line + 1, Ordering::Release);
-        *mpos_run1.lock().unwrap() = decel_mpos_str.clone();
-        let cancel_resp = post_json(
-            &service,
-            "/api/workflow",
-            &serde_json::json!({"action": "cancel", "workflow_id": wf_id}),
-        );
-        assert_eq!(
-            cancel_resp["success"], true,
-            "{kind_label} cancel: {cancel_resp}"
-        );
-
-        // 等待后台发送线程落盘 cancelled + can_resume=true + device_hold_ln
-        let mut resumable_from = None;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            let st = post_json(
-                &service,
-                "/api/workflow",
-                &serde_json::json!({"action": "status", "workflow_id": wf_id}),
-            );
-            let sr = &st["result"]["send_result"];
-            if st["result"]["status"] == "cancelled"
-                && sr["running"] == false
-                && sr["can_resume"] == true
-            {
-                resumable_from = sr["resumable_from_line"].as_u64().map(|v| v as usize);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-        let resume_line = resumable_from.unwrap_or_else(|| {
-            let st = post_json(
-                &service,
-                "/api/workflow",
-                &serde_json::json!({"action": "status", "workflow_id": wf_id}),
-            );
-            panic!("{kind_label} 未进入可续雕状态: {st}")
-        });
-        assert_eq!(resume_line, break_line, "{kind_label} 断点行必须等于 Ln-1");
-
-        // 3. 断点续雕（携带减速停稳后的 decel_mpos）
-        let resume_resp = post_json(
-            &service,
-            "/api/workflow",
-            &serde_json::json!({
-                "action": "resume", "workflow_id": wf_id, "confirmed": true,
-                "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23
-            }),
-        );
-        assert_eq!(
-            resume_resp["success"], true,
-            "{kind_label} resume: {resume_resp}"
-        );
-
-        // 等待续雕完成
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut completed = false;
-        while std::time::Instant::now() < deadline {
-            let st = post_json(
-                &service,
-                "/api/workflow",
-                &serde_json::json!({"action": "status", "workflow_id": wf_id}),
-            );
-            if st["result"]["status"] == "completed" {
-                completed = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-        assert!(completed, "{kind_label} 续雕未在超时内完成");
-
-        // 4. 核对续雕下发的精确 G92 重建、无光回到断点坐标、以及从断点行衔接剩余刀路
-        let expected_plan = crate::resume::build_resume_plan(
-            &prepared[..resume_line],
-            Some((origin_mpos.0, origin_mpos.1, 0.0)),
-            Some((decel_mpos.0, decel_mpos.1, 0.0)),
-        );
-        let expected_g92 = expected_plan
-            .preamble
-            .iter()
-            .find(|l| l.starts_with("G92 "))
-            .expect("居中起刻续雕必含重建 G92")
-            .clone();
-        let expected_g0 = expected_plan
-            .preamble
-            .iter()
-            .find(|l| l.starts_with("G0 "))
-            .expect("居中起刻续雕必含无光预定位 G0")
-            .clone();
-        let sent_run2 = run2_lines.lock().unwrap().clone();
-        let g92_pos = sent_run2
-            .iter()
-            .position(|l| l == &expected_g92)
-            .unwrap_or_else(|| {
-                panic!("{kind_label} 续雕未发送重建的 `{expected_g92}`: {sent_run2:?}")
-            });
-        let g0_pos = sent_run2
-            .iter()
-            .position(|l| l == &expected_g0)
-            .unwrap_or_else(|| {
-                panic!("{kind_label} 续雕未发送断点预定位 `{expected_g0}`: {sent_run2:?}")
-            });
-        assert!(g92_pos < g0_pos, "{kind_label} 必须先重建 G92 再 G0 定位");
-        let last_n = format!("N{}", prepared.len() - resume_line);
         assert!(
-            sent_run2
+            !orig_sim.rapid_with_laser_on
+                && !orig_sim.final_laser_on
+                && !orig_sim.final_air_on
+                && !orig_sim.burn_without_feed
+                && (orig_sim.final_pos.0 - origin_mpos.0).abs() < 0.002
+                && (orig_sim.final_pos.1 - origin_mpos.1).abs() < 0.002,
+            "{kind_label} 原刀路独立模拟异常: {orig_sim:?}"
+        );
+
+        // 定位结束返回行（M2 之前的 G0 X.. Y..）
+        let m2_idx = prepared
+            .iter()
+            .rposition(|l| l.trim() == "M2")
+            .expect("必须有 M2");
+        let final_return_idx = m2_idx - 1;
+        assert!(
+            prepared[final_return_idx].starts_with("G0 X"),
+            "{kind_label} M2 前一行必须是居中回起点 G0: {:?}",
+            &prepared[prepared.len().saturating_sub(5)..]
+        );
+
+        // 选出端到端 FakeGrbl 必测断点（均满足 break_line <= prepared.len() - 2）
+        let mut e2e_breakpoints: Vec<(&str, usize)> = Vec::new();
+        if kind_label == "image_multipass_center" {
+            // 找出遍间返回（pass 1 结束后、pass 2 开始前的 G0 X.. Y..）
+            let g92_line = prepared
                 .iter()
-                .any(|l| l.starts_with(&last_n) && l.ends_with("M2")),
-            "{kind_label} 续雕必须完整发到末行 M2 (expected {last_n}): {:?}",
-            &sent_run2[sent_run2.len().saturating_sub(5)..]
-        );
-        // 同时核对剩余首行正文与原刀路 prepared[resume_line] 一致（N1 对应续雕后的第 1 条剩余行）
-        assert!(
-            sent_run2.iter().any(|l| l.starts_with("N1 ")
-                && l.contains(prepared[resume_line].split_whitespace().next().unwrap())),
-            "{kind_label} 续雕首行应接在 prepared[{resume_line}]={}: {:?}",
-            prepared[resume_line],
-            &sent_run2[..sent_run2.len().min(30)]
-        );
-        let _ = run1_lines;
+                .find(|l| l.starts_with("G92 "))
+                .expect("必须有 G92");
+            let return_g0_target = g92_line
+                .strip_prefix("G92 ")
+                .unwrap()
+                .strip_suffix(" Z0")
+                .unwrap();
+            let return_g0 = format!("G0 {return_g0_target}");
+            let between_return_idx = prepared[..final_return_idx]
+                .iter()
+                .position(|l| l.trim() == return_g0)
+                .unwrap_or_else(|| panic!("{kind_label} 2 遍刀路必须包含遍间回起点 `{return_g0}`"));
+            let first_burn_line = orig_sim.burn_segments[0].line_index;
+            e2e_breakpoints.push(("pass1_burn", first_burn_line + 1));
+            e2e_breakpoints.push(("between_pass_return", between_return_idx));
+            e2e_breakpoints.push(("final_return", final_return_idx));
+        } else {
+            let m8_idx = prepared
+                .iter()
+                .position(|l| l.trim() == "M8")
+                .expect("多图层必须含 M8 开气泵层");
+            let cut_burn_line = orig_sim
+                .burn_segments
+                .iter()
+                .find(|s| s.air_on && s.line_index > m8_idx)
+                .expect("必须含气泵开启的切割出光段")
+                .line_index;
+            e2e_breakpoints.push(("cut_layer_with_m8", cut_burn_line));
+            e2e_breakpoints.push(("final_return", final_return_idx));
+        }
+
+        // A. 逐行全断点测试：在 1..prepared.len() 的每一行断开（覆盖开头、出光中、遍间返回途中、气泵层、结束返回途中与 M2 前）
+        for break_line in 1..prepared.len() {
+            let break_mpos = orig_sim.pos_after_line[break_line - 1];
+            // 注入非零减速滑行偏移，强制验证 G92 重建与 G0 预定位
+            let decel_mpos = (break_mpos.0 + 1.37, break_mpos.1 - 0.83);
+            let plan = crate::resume::build_resume_plan(
+                &prepared[..break_line],
+                Some((origin_mpos.0, origin_mpos.1, 0.0)),
+                Some((decel_mpos.0, decel_mpos.1, 0.0)),
+            );
+            let mut remaining = prepared[break_line..].to_vec();
+            crate::resume::apply_resume_modals_to_remaining(
+                &mut remaining,
+                plan.modal_spindle_s,
+                plan.modal_arc_mode,
+                plan.resume_in_cut_motion,
+            );
+            let mut resumed_program = plan.preamble;
+            resumed_program.extend(remaining);
+            assert_resume_matches_original(
+                &format!("{kind_label}/every_line"),
+                &orig_sim,
+                break_line,
+                origin_mpos,
+                &resumed_program,
+                decel_mpos,
+            );
+        }
+
+        // B. 端到端 FakeGrbl HTTP confirm_send -> cancel -> resume：直接核对 run2 发给设备的真实行流
+        for (phase_tag, break_line) in e2e_breakpoints {
+            assert!(
+                break_line >= 1 && break_line + 2 <= prepared.len(),
+                "{kind_label}/{phase_tag}: break_line={break_line}, total={}",
+                prepared.len()
+            );
+            let break_mpos = orig_sim.pos_after_line[break_line - 1];
+            let decel_mpos = (break_mpos.0 + 1.25, break_mpos.1 - 0.75);
+
+            let temp = tempfile::tempdir().unwrap();
+            let (base_service, _gen_dir, data_url) = build_origin_test_service(
+                &temp,
+                laser_contracts::AirAssistCapability::Present {
+                    command: laser_contracts::AirAssistCommand::M8,
+                },
+            );
+            let mut body = extra_body.clone();
+            if body["image_data_url"].as_str() == Some("__DATA_URL__") {
+                body["image_data_url"] = serde_json::json!(data_url);
+                if body.get("layers").is_some_and(serde_json::Value::is_object) {
+                    body["layers"]["raster_image_data_url"] = serde_json::json!(data_url);
+                }
+            }
+
+            let run1_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let run2_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let open_count = Arc::new(AtomicUsize::new(0));
+            let cancel_gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let hold_ln_run1 = Arc::new(AtomicUsize::new(0));
+            let mpos_run1 = Arc::new(std::sync::Mutex::new(format!(
+                "{:.3},{:.3},0.000",
+                origin_mpos.0, origin_mpos.1
+            )));
+            let decel_mpos_str = format!("{:.3},{:.3},0.000", decel_mpos.0, decel_mpos.1);
+
+            let r1_l = run1_lines.clone();
+            let r2_l = run2_lines.clone();
+            let oc = open_count.clone();
+            let cg = cancel_gate.clone();
+            let h1 = hold_ln_run1.clone();
+            let m1 = mpos_run1.clone();
+            let decel_clone = decel_mpos_str.clone();
+            let trigger_n = break_line + 2;
+            let service = base_service.with_transport_factory(Arc::new(move |_| {
+                let idx = oc.fetch_add(1, Ordering::AcqRel);
+                if idx == 0 {
+                    Ok(Box::new(ResumeFakeTransport {
+                        lines: r1_l.clone(),
+                        realtime: Arc::new(std::sync::Mutex::new(Vec::new())),
+                        responses: Arc::new(std::sync::Mutex::new(Default::default())),
+                        mpos: m1.clone(),
+                        hold_ln: h1.clone(),
+                        cancel_gate: Some(cg.clone()),
+                        trigger_after_n: trigger_n,
+                        sent_n_count: Arc::new(AtomicUsize::new(0)),
+                    }))
+                } else {
+                    Ok(Box::new(ResumeFakeTransport {
+                        lines: r2_l.clone(),
+                        realtime: Arc::new(std::sync::Mutex::new(Vec::new())),
+                        responses: Arc::new(std::sync::Mutex::new(Default::default())),
+                        mpos: Arc::new(std::sync::Mutex::new(decel_clone.clone())),
+                        hold_ln: Arc::new(AtomicUsize::new(0)),
+                        cancel_gate: None,
+                        trigger_after_n: usize::MAX,
+                        sent_n_count: Arc::new(AtomicUsize::new(0)),
+                    }))
+                }
+            }));
+
+            let preview = post_json(&service, route, &body);
+            assert_eq!(
+                preview["success"], true,
+                "{kind_label}/{phase_tag}: {preview}"
+            );
+            let wf_id = preview["result"]["workflow_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+
+            let send_resp = post_json(
+                &service,
+                "/api/workflow",
+                &serde_json::json!({
+                    "action": "confirm_send", "workflow_id": wf_id, "confirmed": true,
+                    "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23
+                }),
+            );
+            assert_eq!(
+                send_resp["success"], true,
+                "{kind_label}/{phase_tag} send: {send_resp}"
+            );
+            {
+                let (lk, cv) = &*cancel_gate;
+                let guard = lk.lock().unwrap();
+                let (ready, _) = cv
+                    .wait_timeout_while(guard, std::time::Duration::from_secs(5), |flag| !*flag)
+                    .unwrap();
+                assert!(
+                    *ready,
+                    "{kind_label}/{phase_tag} 发送线程未在 5s 内写入到 N{trigger_n}"
+                );
+            }
+            hold_ln_run1.store(break_line + 1, Ordering::Release);
+            *mpos_run1.lock().unwrap() = decel_mpos_str.clone();
+            let cancel_resp = post_json(
+                &service,
+                "/api/workflow",
+                &serde_json::json!({"action": "cancel", "workflow_id": wf_id}),
+            );
+            assert_eq!(
+                cancel_resp["success"], true,
+                "{kind_label}/{phase_tag} cancel: {cancel_resp}"
+            );
+
+            let mut resumable_from = None;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                let st = post_json(
+                    &service,
+                    "/api/workflow",
+                    &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+                );
+                let sr = &st["result"]["send_result"];
+                if st["result"]["status"] == "cancelled"
+                    && sr["running"] == false
+                    && sr["can_resume"] == true
+                {
+                    resumable_from = sr["resumable_from_line"].as_u64().map(|v| v as usize);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let resume_line = resumable_from.unwrap_or_else(|| {
+                let st = post_json(
+                    &service,
+                    "/api/workflow",
+                    &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+                );
+                panic!("{kind_label}/{phase_tag} 未进入可续雕状态: {st}")
+            });
+            assert_eq!(
+                resume_line, break_line,
+                "{kind_label}/{phase_tag} 断点行必须等于 Ln-1"
+            );
+
+            let resume_resp = post_json(
+                &service,
+                "/api/workflow",
+                &serde_json::json!({
+                    "action": "resume", "workflow_id": wf_id, "confirmed": true,
+                    "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23
+                }),
+            );
+            assert_eq!(
+                resume_resp["success"], true,
+                "{kind_label}/{phase_tag} resume: {resume_resp}"
+            );
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut completed = false;
+            while std::time::Instant::now() < deadline {
+                let st = post_json(
+                    &service,
+                    "/api/workflow",
+                    &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+                );
+                if st["result"]["status"] == "completed" {
+                    completed = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            assert!(completed, "{kind_label}/{phase_tag} 续雕未在超时内完成");
+
+            // 直接用独立模拟器核对 FakeGrbl 在 run2 实际收到的完整指令流（与原刀路剩余出光段与终点比对）
+            let sent_run2 = run2_lines.lock().unwrap().clone();
+            assert_resume_matches_original(
+                &format!("{kind_label}/e2e/{phase_tag}"),
+                &orig_sim,
+                resume_line,
+                origin_mpos,
+                &sent_run2,
+                decel_mpos,
+            );
+            let _ = run1_lines;
+        }
     }
 }
 

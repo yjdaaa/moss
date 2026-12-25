@@ -460,7 +460,7 @@ IPv6 网络目标显示为 `[<device-ip>]:<端口>`。续雕比对同一地址�
 | engraving_mode | string | 否 | 只用于判断是否切割（`cut`）；不再决定文字刻法（此前写 `raster` 也只描轮廓） |
 | text_fill | string | 否 | `outline`（默认，2026-11-06 用户决定）只描字的轮廓，取材料库 outline 参数；`fill` 实心填充：2026-11-16 起改为矢量扫描线（线距 `pixel_size_mm`，从轮廓精确求交，不经过位图；扫描设置见 `fill_options`，默认一次填完、双向、过扫描自动；最后描一遍轮廓），取 raster 参数；`hatch` 排线填充，线距为 `pixel_size_mm` 的 3 倍并描边，取 outline 参数；切割（`laser_mode` / `engraving_mode` 为 `cut`）时闭合轮廓先内后外。填充按非零环绕规则，字内孔不填 |
 | text_align | string | 否 | `center`（默认）/ `left` / `right`；文字里的换行即分行 |
-| origin | string | 否 | 2026-11-17 技术书 r48 起缺省时按全局对刀起点（§3.10c `/api/text-origin`，未设置为 `center`）；`center`（用户决定的默认）开刻前激光头对准木牌（图案）中心；`lower_left` 对准木牌左下角（无木牌为文字左下角）。只改开头 `G92` 声明的激光头位置，结束时关光回到起点 |
+| origin | string | 否 | 2026-11-17 技术书 r48 起缺省时按全局对刀起点（§3.10c `/api/text-origin`，未设置为 `center`）；`center`（用户决定的默认）开刻前激光头对准木牌（图案）中心；`lower_left` 对准木牌左下角（无木牌为文字左下角）。只改开头 `G92` 声明的激光头位置，结束时关光回到起点；`origin` 不是字符串或非 `center` / `lower_left` 时返回 400（省略、`null` 或空串按全局对刀起点） |
 | width_mm / height_mm（别名 board_width_mm / board_height_mm） | float | 否 | 木牌尺寸，可只给一边；没给 `font_size_mm` 时自动取能放下的最大字号并居中，给了字号但放不下 400 `…放不进 … 的木牌` |
 | safe_margin_mm（别名 margin_mm） | float | 否 | 2；放进木牌时四周留边 |
 | pixel_size_mm | float | 否 | 材料库对应参数（0.05～1）；`fill` 的扫描行距与 `hatch` 的排线间距 |
@@ -675,7 +675,7 @@ Rust 实现：`cell_number` 必须在 1..cell_count；缺省的 material/thickne
 - `POST {route:"vector"|"image"}`：保存并返回 `{route}`；其他值 400；局域网连接只读（`lan_read_only`）；语音与 AI 工具没有改它的入口。
 - 生成时的用法：§3.4 文字任务请求没写 `engrave_route` 时按它（工作台不传、始终跟开关；语音 / AI 生成同一条）；§3.2 画板请求没写 `mode` 时按它（矢量 → `vector`，转图片 → `raster`）。采用反馈建议重新生成时沿用原任务 `artifacts.engrave_route` 与起点（原任务缺省时才回退当前全局开关），落盘前剥离内部 `_*` 注入键。
 
-**文字对刀起点 `/api/text-origin`**（r48，2026-11-17 用户决定：“就按照这么做”——把对刀起点做成后端全局设置，语音没明确说起点时按它）：存运行目录 `settings.json` 的 `laser_text_origin`（`"center"` 默认 / `"lower_left"`，缺省或无效按中心）。`GET` 返回 `{origin}`；`POST {origin}` 保存并返回 `{origin}`，其他值 400，局域网只读（`lan_read_only`）。§3.4 文字任务请求没写 `origin` 时按它（工作台显式发送当前选择，即它的值；语音 / AI 没说起点就不填），写了就按请求。创作画板与图片任务（r139 起支持在各自预览请求中显式传 `origin="center"` 或 `"lower_left"`）**不跟随本全局设置**，省略时仍默认左下角。工具 `laser_workflow_tool` 的 `origin` 不再写死默认值，说明为“用户没说就不填”。
+**文字对刀起点 `/api/text-origin`**（r48，2026-11-17 用户决定：“就按照这么做”——把对刀起点做成后端全局设置，语音没明确说起点时按它）：存运行目录 `settings.json` 的 `laser_text_origin`（`"center"` 默认 / `"lower_left"`，缺省或无效按中心）。`GET` 返回 `{origin}`；`POST {origin}` 保存并返回 `{origin}`，其他值 400，局域网只读（`lan_read_only`）。§3.4 文字任务请求没写 `origin` 时按它（工作台显式发送当前选择，即它的值；语音 / AI 没说起点就不填），写了就按请求。创作画板与图片任务（r139 起支持在各自预览请求中显式传 `origin="center"` 或 `"lower_left"`）**不跟随本全局设置**，省略时仍默认左下角。工具 `laser_workflow_tool` 的 `origin` 不再写死默认值，说明为“用户没说就不填（文字按工作台所选，照片默认左下角）”。
 
 ### 3.11 `/api/material-lab/recent`
 
