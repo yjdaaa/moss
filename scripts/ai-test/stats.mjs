@@ -191,6 +191,26 @@ export function diagnoseSamples(samples, context = {}) {
   for (const s of samples) {
     if (!s || s.status === "not_tested") continue;
 
+    if (s.voided) {
+      const vTarget = s.slot ? `${s.slot}(${s.provider_name || s.provider_id || "未知"}/${s.model_id || "未知"})` : s.test_id;
+      if (s.error?.code === "contract_mismatch") {
+        push({
+          owner: "moss", label: "MOSS", code: "contract_mismatch", target: vTarget,
+          summary: `后端响应不符合契约：${s.error.message || "字段校验失败"}`,
+          evidence: ["voided=true", "error_code=contract_mismatch", ...(s.error.message ? [s.error.message] : [])],
+          next_step: "检查 MOSS 后端调试接口返回字段与身份一致性（不归咎模型供应商）。",
+        });
+      } else {
+        push({
+          owner: "indeterminate", label: "无法区分", code: "mid_run_disconnect", target: vTarget,
+          summary: "请求中途断开，该条样本已作废；仅凭断连无法区分本机网络/代理与上游故障",
+          evidence: ["voided=true", `error=${s.error?.message || s.error?.code || "connection dropped"}`],
+          next_step: "检查本机网络与代理稳定性后重测。",
+        });
+      }
+      continue;
+    }
+
     if (s.mode === "chain" && Array.isArray(s.steps)) {
       const executed = s.steps.filter((st) => st && st.status !== "not_run");
       const stepSumMs = executed.reduce((acc, st) => acc + (numOrNull(st.elapsed_ms) ?? 0), 0);
@@ -266,15 +286,6 @@ export function diagnoseSamples(samples, context = {}) {
     }
 
     const target = s.slot ? `${s.slot}(${s.provider_name || s.provider_id || "未知"}/${s.model_id || "未知"})` : s.test_id;
-    if (s.voided) {
-      push({
-        owner: "indeterminate", label: "无法区分", code: "mid_run_disconnect", target,
-        summary: "请求中途断开，该条样本已作废；仅凭断连无法区分本机网络/代理与上游故障",
-        evidence: [`voided=true`, `error=${s.error?.message || s.error?.code || "connection dropped"}`],
-        next_step: "检查本机网络与代理稳定性后重测。",
-      });
-      continue;
-    }
 
     // 首包 / 首思考归因：headers_ms 含网络与上游，不能写死“属第三方因素”
     const elapsedMs = numOrNull(s.elapsed_ms);

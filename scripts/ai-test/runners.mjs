@@ -46,6 +46,60 @@ const BOOLEAN_PASSTHROUGH_FLAGS = new Set([
   "--asr-only", "--include-device-corpus", "--compare-digital", "--skip-calibration",
 ]);
 const QUOTA_REOPEN_HINT = "由用户在桌面重新打开开关（「允许本机 AI 调试注入」）。";
+const CHAIN_STEP_KEYS = ["vad", "asr", "jev", "llm", "tts"];
+
+/**
+ * 响应边界契约校验（单模型与整链共用唯一入口）。
+ * 任何缺字段、身份顶替、缺少耗时或整链未跑满五步均判不符，不替后端补证。
+ */
+export function validateDebugResponse(kind, d, expected = {}) {
+  if (!d || typeof d !== "object" || Array.isArray(d)) return { ok: false, reason: "响应体不是 JSON 对象" };
+  if (typeof d.ok !== "boolean") return { ok: false, reason: `缺少布尔字段 ok（实际：${typeof d.ok}）` };
+
+  if (kind === "ai_slot") {
+    if (typeof d.slot !== "string" || !d.slot || d.slot !== expected.slot) {
+      return { ok: false, reason: `slot 缺失或不匹配（预期 ${expected.slot}，实际 ${d.slot ?? "缺失"}）` };
+    }
+    if (typeof d.provider_id !== "string" || !d.provider_id) return { ok: false, reason: "响应缺少 provider_id" };
+    if (expected.provider_id && d.provider_id !== expected.provider_id) {
+      return { ok: false, reason: `provider_id 不匹配（预期 ${expected.provider_id}，实际 ${d.provider_id}）` };
+    }
+    if (typeof d.model_id !== "string" || !d.model_id) return { ok: false, reason: "响应缺少 model_id" };
+    if (expected.model_id && d.model_id !== expected.model_id) {
+      return { ok: false, reason: `model_id 不匹配（预期 ${expected.model_id}，实际 ${d.model_id}）` };
+    }
+    if (d.ok && !(typeof d.elapsed_ms === "number" && Number.isFinite(d.elapsed_ms) && d.elapsed_ms >= 0)) {
+      return { ok: false, reason: `ok=true 时缺少非负有限的 elapsed_ms（实际 ${d.elapsed_ms ?? "缺失"}）` };
+    }
+    return { ok: true, notes: [] };
+  }
+
+  if (kind === "ai_chain") {
+    if (!Array.isArray(d.steps)) return { ok: false, reason: "响应缺少 steps 数组" };
+    const keys = d.steps.map((st) => st?.key);
+    const keySet = new Set(keys);
+    if (d.steps.length !== CHAIN_STEP_KEYS.length || CHAIN_STEP_KEYS.some((k) => !keySet.has(k))) {
+      return { ok: false, reason: `steps 必须恰好包含 ${CHAIN_STEP_KEYS.join("/")} 五步（实际：[${keys.join(",")}]）` };
+    }
+    const extraNotes = [];
+    if (d.ok) {
+      if (!(typeof d.total_ms === "number" && Number.isFinite(d.total_ms) && d.total_ms >= 0)) {
+        return { ok: false, reason: `ok=true 时缺少非负有限的 total_ms（实际 ${d.total_ms ?? "缺失"}）` };
+      }
+      for (const st of d.steps) {
+        if (st.key === "jev" && st.status === "not_run" && !expected.jevBound) {
+          extraNotes.push("粗筛没绑定，没测");
+          continue;
+        }
+        if (st.status !== "passed") {
+          return { ok: false, reason: `ok=true 但步骤 ${st.key} 状态为 ${st.status ?? "缺失"}（须为 passed）` };
+        }
+      }
+    }
+    return { ok: true, notes: extraNotes };
+  }
+  return { ok: true, notes: [] };
+}
 
 let cachedRegistry = null;
 
@@ -276,11 +330,11 @@ async function postWithSingleBusyRetry({ baseUrl, token, path, body, timeoutMs, 
   return debugFetch(baseUrl, token, path, { method: "POST", body, timeoutMs });
 }
 
-/** 单模型与整链共用的串行采样循环（并发恒为 1）及统一收尾判定。 */
+/** 单模型与整链共用的串行采样循环（并发恒为 1）、唯一响应契约校验入口及统一收尾判定。 */
 async function runDebugSamplingLoop({
   testDef, title, startedAt, t0, count, baseUrl, token, path, body, timeoutMs, busyRetryDelayMs,
   mayBill, reservePerCall, quotaLimit, initialQuota, initialEvidence, notes, archive, logStderr,
-  buildSample, buildVoidSample, onSampleFatal, resolveEvidence,
+  contractKind, contractExpected, buildSample, buildVoidSample, onSampleFatal, resolveEvidence,
 }) {
   const samples = [];
   let quotaAfter = initialQuota ?? null;
@@ -308,7 +362,25 @@ async function runDebugSamplingLoop({
       break;
     }
 
-    const d = res.data || {};
+    const d = res.data;
+    const check = validateDebugResponse(contractKind, d, contractExpected);
+    if (!check.ok) {
+      const mismatchSample = {
+        ...buildVoidSample(idx, new Error(check.reason)),
+        provider_id: typeof d?.provider_id === "string" && d.provider_id ? d.provider_id : null,
+        provider_name: typeof d?.provider_name === "string" && d.provider_name ? d.provider_name : null,
+        model_id: typeof d?.model_id === "string" && d.model_id ? d.model_id : null,
+        protocol: typeof d?.protocol === "string" && d.protocol ? d.protocol : null,
+        category: "application",
+        error: { code: "contract_mismatch", category: "application", message: check.reason },
+      };
+      samples.push(archive ? archive.appendSample(mismatchSample) : mismatchSample);
+      stopReason = `第 ${idx} 次响应不符合契约（contract_mismatch）：${check.reason}`;
+      stopNextStep = "检查 MOSS 后端调试接口返回字段是否符合契约，问题归属 MOSS。";
+      break;
+    }
+    for (const n of check.notes) if (!notes.includes(n)) notes.push(n);
+
     if (d.quota) quotaAfter = d.quota;
     const sample = buildSample(idx, d);
     samples.push(archive ? archive.appendSample(sample) : sample);
@@ -435,11 +507,12 @@ export async function runAiSlotTest({
     testDef, title, startedAt, t0, count, baseUrl, token,
     path: `/debug/v1/ai/slots/${encodeURIComponent(slot)}/test`, body, timeoutMs, busyRetryDelayMs,
     mayBill, reservePerCall: reserve, quotaLimit, initialQuota: manifest?.quota, initialEvidence, notes, archive, logStderr,
+    contractKind: "ai_slot",
+    contractExpected: { slot, provider_id: targetMeta.provider_id || null, model_id: targetMeta.model_id || null },
     buildVoidSample: (idx, err) => ({
       schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
       mode: slot === "draw_image" ? "account" : "single", slot,
-      provider_id: targetMeta.provider_id ?? null, provider_name: targetMeta.provider_name ?? null,
-      model_id: targetMeta.model_id ?? null, protocol: targetMeta.protocol ?? null,
+      provider_id: null, provider_name: null, model_id: null, protocol: null,
       sample_index: idx, cold: idx === 1, status: "error", ok: false, voided: true, evidence: initialEvidence,
       elapsed_ms: null, stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
       tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
@@ -448,14 +521,14 @@ export async function runAiSlotTest({
       warning: null, child_archive_rel: null,
     }),
     buildSample: (idx, d) => {
-      const proto = d.protocol ?? targetMeta.protocol ?? null;
+      const proto = d.protocol ?? null;
       if (proto === "local_gateway") sawLocalGateway = true;
       return {
         schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
-        mode: slot === "draw_image" ? "account" : "single", slot: d.slot || slot,
-        provider_id: d.provider_id ?? targetMeta.provider_id ?? null,
-        provider_name: d.provider_name ?? targetMeta.provider_name ?? null,
-        model_id: d.model_id ?? targetMeta.model_id ?? null,
+        mode: slot === "draw_image" ? "account" : "single", slot: d.slot,
+        provider_id: d.provider_id,
+        provider_name: d.provider_name ?? null,
+        model_id: d.model_id,
         protocol: proto, sample_index: idx, cold: idx === 1,
         status: d.ok ? "passed" : "failed", ok: Boolean(d.ok), voided: false,
         evidence: proto === "local_gateway" ? "local_real" : "cloud_real",
@@ -540,10 +613,15 @@ export async function runAiChainTest({
   let usedSynthesized = !picked.found;
   let sawFallback = false;
 
+  const jevSlot = (manifest?.slots || []).find((s) => s.slot === "voice_jev");
+  const jevBound = jevSlot ? Boolean(jevSlot.bound) : true;
+
   const res = await runDebugSamplingLoop({
     testDef, title: testDef.title, startedAt, t0, count, baseUrl, token,
     path: "/debug/v1/voice/chain-test", body, timeoutMs, busyRetryDelayMs,
     mayBill, reservePerCall: reserve, quotaLimit, initialQuota: manifest?.quota, initialEvidence: "cloud_real", notes, archive, logStderr,
+    contractKind: "ai_chain",
+    contractExpected: { jevBound },
     buildVoidSample: (idx, err) => ({
       schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
       mode: "chain", slot: "voice_chain", provider_id: "chain", provider_name: "整链", model_id: picked.input_source,
@@ -813,7 +891,9 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   const validatedScenarios = resolveValidatedScenarios(testDef, parsedFlags);
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
-  const notTested = (reason, nextStep, extra = {}) => makeTargetResult(testDef, startedAt, { reason, next_step: nextStep, ...extra });
+  const baseNotes = kind === "voice_live" ? ["文字注入，没有经过麦克风"] : [];
+  const notTested = (reason, nextStep, extra = {}) =>
+    makeTargetResult(testDef, startedAt, { reason, next_step: nextStep, ...extra, notes: [...baseNotes, ...(extra.notes || [])] });
 
   // 1. 前提与费用门禁（未过门禁 0 次子进程、0 次上游请求）
   if ((kind === "laser_sim" || kind === "laser_gcode" || kind === "ui_e2e") && !hasHostBinary()) {
@@ -955,6 +1035,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     duration_ms: translated.status === "not_tested" ? null : elapsedMs,
     child_archive_rel: childRel,
     reason: translated.reason ? redactAiText(translated.reason, redactOpts) : null,
+    notes: baseNotes,
     samples,
   });
 }

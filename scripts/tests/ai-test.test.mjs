@@ -458,7 +458,9 @@ test("假服务：单模型串行测速（并发=1）、cold 单列、440Hz 说�
   const server = await startFakeDebugServer(async (rec, _req, res) => {
     if (rec.path === "/debug/v1/manifest") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(sampleManifest()));
+      const m = sampleManifest();
+      m.slots = m.slots.map((s) => (s.slot === "voice_asr" ? { ...s, model_id: "+asr-model" } : s));
+      res.end(JSON.stringify(m));
       return;
     }
     if (rec.path === "/debug/v1/ai/slots/voice_asr/test") {
@@ -1158,7 +1160,10 @@ test("续修 #2：first_token_ms 不造假，headers_ms/first_reasoning_ms/first
           input_source: "synthesized",
           steps: [
             { key: "vad", status: "passed", elapsed_ms: 30, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "silero", source: "local", fallback: false, category: null },
+            { key: "asr", status: "passed", elapsed_ms: 120, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "sense_voice", source: "local", fallback: false, category: null },
+            { key: "jev", status: "passed", elapsed_ms: 110, first_token_ms: null, provider_id: "p_jev", provider_name: "TypeSafe", model_id: "jev-1.14", source: "cloud", fallback: false, category: null },
             { key: "llm", status: "passed", elapsed_ms: 500, first_token_ms: 190, provider_id: "p_llm", provider_name: "假对话", model_id: "llm-fast", source: "cloud", fallback: false, category: null },
+            { key: "tts", status: "passed", elapsed_ms: 200, first_token_ms: 60, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: false, category: null },
           ],
           recognized_chars: 6,
           reply_chars: 10,
@@ -1226,6 +1231,9 @@ test("续修 #3：整链 fallback=true（备用合成顶替）不算主链通过
           first_audio_ms: 950,
           input_source: "synthesized",
           steps: [
+            { key: "vad", status: "passed", elapsed_ms: 20, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "silero", source: "local", fallback: false, category: null },
+            { key: "asr", status: "passed", elapsed_ms: 120, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "sense_voice", source: "local", fallback: false, category: null },
+            { key: "jev", status: "passed", elapsed_ms: 100, first_token_ms: null, provider_id: "p_jev", provider_name: "TypeSafe", model_id: "jev-1.14", source: "cloud", fallback: false, category: null },
             { key: "llm", status: "passed", elapsed_ms: 400, first_token_ms: 180, provider_id: "p_llm", provider_name: "假对话", model_id: "llm-fast", source: "cloud", fallback: false, category: null },
             { key: "tts", status: "passed", elapsed_ms: 200, first_token_ms: 70, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: true, category: null },
           ],
@@ -1396,7 +1404,10 @@ test("续修 #6：ai.chain 不要求 voice_service_running，只看 manifest ava
           first_audio_ms: 700,
           input_source: "synthesized",
           steps: [
+            { key: "vad", status: "passed", elapsed_ms: 20, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "silero", source: "local", fallback: false, category: null },
             { key: "asr", status: "passed", elapsed_ms: 200, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "sense_voice", source: "local", fallback: false, category: null },
+            { key: "jev", status: "passed", elapsed_ms: 80, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "jev-local", source: "local", fallback: false, category: null },
+            { key: "llm", status: "passed", elapsed_ms: 150, first_token_ms: 50, provider_id: "local", provider_name: "本机", model_id: "llm-local", source: "local", fallback: false, category: null },
             { key: "tts", status: "passed", elapsed_ms: 300, first_token_ms: 80, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: false, category: null },
           ],
           recognized_chars: 4,
@@ -1573,5 +1584,185 @@ test("续修 #9：SKILL.md description 在前 200 字含触发词且 ≤1024 字
   const head200 = [...desc].slice(0, 200).join("");
   for (const kw of ["测试", "测速", "延迟", "语音慢", "整链", "模拟机", "空跑", "摄像头", "声纹", "记忆"]) {
     assert.ok(head200.includes(kw), `SKILL description 前 200 字缺少触发词：${kw}`);
+  }
+});
+
+// ---------- 9. 续修第 3 轮：响应边界契约校验与 voice.live 说明 ----------
+
+function fivePassedSteps(overrides = {}) {
+  const base = [
+    { key: "vad", status: "passed", elapsed_ms: 20, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "silero", source: "local", fallback: false, category: null },
+    { key: "asr", status: "passed", elapsed_ms: 120, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "sense_voice", source: "local", fallback: false, category: null },
+    { key: "jev", status: "passed", elapsed_ms: 150, first_token_ms: null, provider_id: "p_jev", provider_name: "TypeSafe", model_id: "jev-1.14", source: "cloud", fallback: false, category: null },
+    { key: "llm", status: "passed", elapsed_ms: 300, first_token_ms: 120, provider_id: "p_llm", provider_name: "假对话", model_id: "llm-fast", source: "cloud", fallback: false, category: null },
+    { key: "tts", status: "passed", elapsed_ms: 180, first_token_ms: 60, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: false, category: null },
+  ];
+  return base.map((st) => (overrides[st.key] ? { ...st, ...overrides[st.key] } : st));
+}
+
+async function runContractCase({ path, responseBody, cliArgs, manifestOverrides = {} }) {
+  const rtDir = makeTempDir("moss-contract-");
+  let postCount = 0;
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sampleManifest(manifestOverrides)));
+      return;
+    }
+    if (rec.path === path) {
+      postCount += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(responseBody));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const res = await executeAiTest([...cliArgs, "--runtime-dir", rtDir], { silent: true });
+    const jsonlRaw = readFileSync(join(res.archiveDir, "samples.jsonl"), "utf8").trim();
+    const samples = jsonlRaw ? jsonlRaw.split("\n").map((l) => JSON.parse(l)) : [];
+    return { res, postCount, samples };
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+}
+
+test("契约校验 #1：ai.slot 返回 ok:true 但缺 elapsed_ms -> error/退出1/作废/停余下请求/归因 MOSS", async () => {
+  const { res, postCount, samples } = await runContractCase({
+    path: "/debug/v1/ai/slots/voice_llm/test",
+    responseBody: { ok: true, slot: "voice_llm", provider_id: "p_llm", provider_name: "假对话供应商", model_id: "llm-fast", protocol: "openai_compat" },
+    cliArgs: ["run", "ai.slot", "--slot", "voice_llm", "--count", "3", "--accept-cost"],
+  });
+  assert.equal(postCount, 1, "契约不符必须立即停止余下请求");
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.payload.status, "error");
+  assert.equal(res.payload.results[0].valid_samples, 0);
+  assert.equal(samples[0].voided, true);
+  assert.equal(samples[0].error?.code, "contract_mismatch");
+  assert.match(samples[0].error?.message || "", /elapsed_ms/);
+  assert.ok(res.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+});
+
+test("契约校验 #2：ai.slot 返回了别的 provider_id/model_id -> error/退出1/contract_mismatch/归因 MOSS", async () => {
+  const { res, postCount, samples } = await runContractCase({
+    path: "/debug/v1/ai/slots/voice_llm/test",
+    responseBody: { ok: true, slot: "voice_llm", provider_id: "pX", provider_name: "别的供应商", model_id: "mX", protocol: "openai_compat", elapsed_ms: 88 },
+    cliArgs: ["run", "ai.slot", "--slot", "voice_llm", "--count", "3", "--accept-cost"],
+  });
+  assert.equal(postCount, 1);
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.payload.status, "error");
+  assert.equal(samples[0].voided, true);
+  assert.equal(samples[0].error?.code, "contract_mismatch");
+  assert.match(samples[0].error?.message || "", /provider_id|model_id/);
+  assert.ok(res.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+});
+
+test("契约校验 #3：ai.slot 返回缺 provider_id/model_id -> 不得用 targetMeta 补上，直接 contract_mismatch", async () => {
+  const { res, postCount, samples } = await runContractCase({
+    path: "/debug/v1/ai/slots/voice_llm/test",
+    responseBody: { ok: true, slot: "voice_llm", elapsed_ms: 75 },
+    cliArgs: ["run", "ai.slot", "--slot", "voice_llm", "--count", "3", "--accept-cost"],
+  });
+  assert.equal(postCount, 1);
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.payload.status, "error");
+  assert.equal(samples[0].voided, true);
+  assert.equal(samples[0].error?.code, "contract_mismatch");
+  assert.equal(samples[0].provider_id, null, "样本中不得用 targetMeta 替后端补 provider_id");
+  assert.equal(samples[0].model_id, null, "样本中不得用 targetMeta 替后端补 model_id");
+  assert.ok(res.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+});
+
+test("契约校验 #4：ai.chain 返回 ok:true 但后三步为 not_run -> error/退出1/contract_mismatch/归因 MOSS", async () => {
+  const { res, postCount, samples } = await runContractCase({
+    path: "/debug/v1/voice/chain-test",
+    responseBody: {
+      ok: true,
+      total_ms: 500,
+      prepare_ms: 100,
+      first_audio_ms: null,
+      input_source: "synthesized",
+      steps: fivePassedSteps({
+        jev: { status: "not_run", elapsed_ms: null },
+        llm: { status: "not_run", elapsed_ms: null },
+        tts: { status: "not_run", elapsed_ms: null },
+      }),
+    },
+    cliArgs: ["run", "ai.chain", "--count", "2", "--accept-cost"],
+  });
+  assert.equal(postCount, 1);
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.payload.status, "error");
+  assert.equal(samples[0].voided, true);
+  assert.equal(samples[0].error?.code, "contract_mismatch");
+  assert.ok(res.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+});
+
+test("契约校验 #5：ai.chain 返回 ok:true 且 steps:[] -> error/退出1/contract_mismatch/归因 MOSS", async () => {
+  const { res, postCount, samples } = await runContractCase({
+    path: "/debug/v1/voice/chain-test",
+    responseBody: { ok: true, total_ms: 200, prepare_ms: 50, first_audio_ms: null, input_source: "synthesized", steps: [] },
+    cliArgs: ["run", "ai.chain", "--count", "2", "--accept-cost"],
+  });
+  assert.equal(postCount, 1);
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.payload.status, "error");
+  assert.equal(samples[0].voided, true);
+  assert.equal(samples[0].error?.code, "contract_mismatch");
+  assert.ok(res.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+});
+
+test("契约校验 #6：ai.slot 返回 200 {} -> 只发 1 次、0 有效样本、作废并归因 MOSS（不怪模型）", async () => {
+  const { res, postCount, samples } = await runContractCase({
+    path: "/debug/v1/ai/slots/voice_llm/test",
+    responseBody: {},
+    cliArgs: ["run", "ai.slot", "--slot", "voice_llm", "--count", "3", "--accept-cost"],
+  });
+  assert.equal(postCount, 1, "200 {} 不得继续发第 2、3 次请求");
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.payload.status, "error");
+  assert.equal(res.payload.results[0].valid_samples, 0);
+  assert.equal(res.payload.results[0].failed_samples, 0);
+  assert.equal(res.payload.results[0].voided_samples, 1);
+  assert.equal(samples[0].voided, true);
+  assert.equal(samples[0].error?.code, "contract_mismatch");
+  assert.equal(res.payload.diagnosis.length, 1);
+  assert.equal(res.payload.diagnosis[0].owner, "moss");
+});
+
+test("契约例外与 voice.live 说明：jev 未绑定返回 not_run 放行并标注；voice.live 必带文字注入说明", async () => {
+  const { res } = await runContractCase({
+    path: "/debug/v1/voice/chain-test",
+    responseBody: {
+      ok: true,
+      total_ms: 900,
+      prepare_ms: 100,
+      first_audio_ms: 750,
+      input_source: "synthesized",
+      steps: fivePassedSteps({ jev: { status: "not_run", elapsed_ms: null, provider_id: null, provider_name: null, model_id: null, source: null } }),
+    },
+    cliArgs: ["run", "ai.chain", "--count", "1", "--accept-cost"],
+    manifestOverrides: {
+      slots: [
+        ...sampleManifest().slots,
+        { slot: "voice_jev", bound: false, provider_id: null, provider_name: null, model_id: null, protocol: null, may_bill: "no", reserve: 0, available: false, unavailable_reason: "未绑定", next_step: null },
+      ],
+    },
+  });
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.payload.status, "passed");
+  assert.match(res.reportMd, /粗筛没绑定，没测/);
+
+  const rtDir = makeTempDir("moss-live-note-");
+  try {
+    const liveRes = await executeAiTest(["run", "voice.live", "--runtime-dir", rtDir], { silent: true });
+    assert.ok(liveRes.payload.notes.some((n) => n.includes("文字注入，没有经过麦克风")));
+    assert.match(liveRes.reportMd, /文字注入，没有经过麦克风/);
+  } finally {
+    rmSync(rtDir, { recursive: true, force: true });
   }
 });
