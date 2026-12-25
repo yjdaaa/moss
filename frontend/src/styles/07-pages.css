@@ -174,7 +174,7 @@
 }
 
 /* 未写 type 的文本输入（如创作画板的设备地址）与其他文本框同样式 */
-input:not([type]) {
+input:not([type]):where(:not(.m-ui, .m-ui *), .m-legacy *) {
   background: var(--ob-well) !important;
   border: 1px solid var(--ob-line-2) !important;
   border-radius: var(--ob-radius-control);
@@ -184,7 +184,7 @@ input:not([type]) {
   line-height: 20px;
   outline: none;
 }
-input:not([type]):focus {
+input:not([type]):focus:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   border-color: var(--ob-accent) !important;
   box-shadow: 0 0 0 4px rgba(139, 123, 255, 0.18) !important;
 }

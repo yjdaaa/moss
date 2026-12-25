@@ -77,6 +77,7 @@ import {
 } from "./foldState.js";
 import { appUpdateAvailable } from "./appUpdate.js";
 import "./styles.css";
+import "./ui/index.css";
 
 const routePromiseCache = new Map();
 function loadRouteModule(path, factory) {

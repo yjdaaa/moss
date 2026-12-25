@@ -128,8 +128,8 @@
   transform: translateY(-1px);
 }
 
-button:disabled,
-.btn:disabled {
+button:disabled:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.btn:disabled:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   opacity: 0.35 !important;
   cursor: not-allowed !important;
   box-shadow: none !important;
@@ -141,13 +141,13 @@ button:disabled,
 /* ============================================================
    输入控件与曜石自定义下拉框（Obsidian Select & Popover）
    ============================================================ */
-input:not([type]),
-input[type="text"],
-input[type="number"],
-input[type="password"],
-input[type="search"],
-textarea,
-.text-input:not(select) {
+input:not([type]):where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="text"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="number"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="password"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="search"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+textarea:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.text-input:not(select):where(:not(.m-ui, .m-ui *), .m-legacy *) {
   background: var(--ob-well) !important;
   border: 1px solid var(--ob-line-2) !important;
   border-radius: var(--ob-radius-control);
@@ -159,15 +159,15 @@ textarea,
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-textarea,
-textarea.text-input {
+textarea:where(:not(.m-ui, .m-ui *), .m-legacy *),
+textarea.text-input:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   padding: 9px 12px;
   line-height: 1.5;
 }
 
-select,
-select.text-input,
-.select-input {
+select:where(:not(.m-ui, .m-ui *), .m-legacy *),
+select.text-input:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.select-input:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   appearance: none !important;
   -webkit-appearance: none !important;
   background-color: rgba(16, 16, 24, 0.36) !important;
@@ -195,17 +195,17 @@ select.text-input,
   transition: border-color 0.18s var(--ob-ease), box-shadow 0.18s var(--ob-ease), background-color 0.18s var(--ob-ease);
 }
 
-input:not([type]):hover,
-input[type="text"]:hover,
-input[type="number"]:hover,
-textarea:hover,
-.text-input:not(select):hover {
+input:not([type]):hover:where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="text"]:hover:where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="number"]:hover:where(:not(.m-ui, .m-ui *), .m-legacy *),
+textarea:hover:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.text-input:not(select):hover:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   border-color: var(--ob-line-3) !important;
 }
 
-select:hover:not(:disabled),
-select.text-input:hover:not(:disabled),
-.select-input:hover:not(:disabled) {
+select:hover:not(:disabled):where(:not(.m-ui, .m-ui *), .m-legacy *),
+select.text-input:hover:not(:disabled):where(:not(.m-ui, .m-ui *), .m-legacy *),
+.select-input:hover:not(:disabled):where(:not(.m-ui, .m-ui *), .m-legacy *) {
   background-color: rgba(139, 123, 255, 0.12) !important;
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23c4b5fd' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"),
@@ -213,9 +213,9 @@ select.text-input:hover:not(:disabled),
   border-color: rgba(139, 123, 255, 0.45) !important;
 }
 
-select[data-ob-open="true"],
-select.text-input[data-ob-open="true"],
-.select-input[data-ob-open="true"] {
+select[data-ob-open="true"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+select.text-input[data-ob-open="true"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.select-input[data-ob-open="true"]:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   background-color: rgba(139, 123, 255, 0.16) !important;
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23b7acff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m18 15-6-6-6 6'/%3E%3C/svg%3E"),
@@ -224,35 +224,35 @@ select.text-input[data-ob-open="true"],
   box-shadow: 0 0 0 3px rgba(139, 123, 255, 0.22), 0 8px 20px rgba(0, 0, 0, 0.35) !important;
 }
 
-select:disabled,
-select.text-input:disabled,
-.select-input:disabled {
+select:disabled:where(:not(.m-ui, .m-ui *), .m-legacy *),
+select.text-input:disabled:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.select-input:disabled:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   opacity: 0.52;
   cursor: not-allowed;
 }
 
-select option,
-select optgroup {
+select:where(:not(.m-ui, .m-ui *), .m-legacy *) option,
+select:where(:not(.m-ui, .m-ui *), .m-legacy *) optgroup {
   background-color: #121218;
   color: var(--ob-ink);
   padding: 8px 10px;
 }
 
-input::placeholder,
-textarea::placeholder {
+input:where(:not(.m-ui, .m-ui *), .m-legacy *)::placeholder,
+textarea:where(:not(.m-ui, .m-ui *), .m-legacy *)::placeholder {
   color: #858592;
 }
 
-input:focus,
-select:focus,
-textarea:focus,
-.text-input:focus,
-.select-input:focus {
+input:focus:where(:not(.m-ui, .m-ui *), .m-legacy *),
+select:focus:where(:not(.m-ui, .m-ui *), .m-legacy *),
+textarea:focus:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.text-input:focus:where(:not(.m-ui, .m-ui *), .m-legacy *),
+.select-input:focus:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   border-color: var(--ob-accent) !important;
   box-shadow: 0 0 0 4px rgba(139, 123, 255, 0.18) !important;
 }
-input[type="checkbox"],
-input[type="radio"] {
+input[type="checkbox"]:where(:not(.m-ui, .m-ui *), .m-legacy *),
+input[type="radio"]:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   accent-color: var(--ob-accent);
 }
 .checkbox-row {
