@@ -410,6 +410,7 @@ fn bench_text_and_font() {
         text_box: None,
         weld: true,
         image: false,
+        motion: Default::default(),
     };
 
     let t_gen = Instant::now();

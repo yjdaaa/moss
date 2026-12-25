@@ -9,6 +9,7 @@ pub mod image;
 pub mod image_job;
 pub mod material;
 pub mod path_opt;
+pub mod polygon;
 pub mod pycompat;
 pub mod raster;
 pub mod registration;

@@ -26,7 +26,10 @@ test("填充预设：默认即均衡，套用后只改预设字段，并进入�
   assert.equal(detectFillPreset(fast), "fast");
   assert.equal(fast.angleDeg, "45");
   assert.equal(fast.kerfMm, "0.1");
-  assert.equal(fillSettingsPayload(fast).fill_options.grouping, "individual");
+  assert.equal(fillSettingsPayload(fast).fill_options.grouping, "auto", "快速 = 让后端自动选用时最短的填法");
+  assert.equal(fast.bidirectional, true);
+  assert.equal(fast.crossHatch, false);
+  assert.equal(detectFillPreset({ ...fast, grouping: "individual" }), CUSTOM_PRESET, "手动选逐块填充不再算快速");
 
   const fine = applyFillPreset(DEFAULT_FILL_SETTINGS, "fine");
   assert.equal(detectFillPreset(fine), "fine");
