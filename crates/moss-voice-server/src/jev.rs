@@ -120,6 +120,8 @@ pub enum DecisionError {
 
 /// 抽象底层决策请求（生产走异步长连接 OpenRouter，测试走内存确定性桩）。
 pub trait DecisionClient: Send + Sync {
+    fn preconnect(&self) {}
+
     fn decide<'a>(
         &'a self,
         payload: &'a Value,
@@ -206,7 +208,30 @@ fn is_loopback_endpoint(endpoint: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
+pub fn preconnect(endpoint: &str, runtime: &tokio::runtime::Handle) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if endpoint != moss_ai_protocol::catalog::TYPESAFE_SYSTEMONE_URL {
+        return;
+    }
+    let mut last = LAST.lock().expect("TypeSafe preconnect clock");
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    drop(last);
+    // 不等预连、不重试；401/403 也要读完短响应，让连接回池。
+    runtime.spawn(async {
+        if let Err(reason) = moss_ai_protocol::http_client::typesafe::warm_pool().await {
+            laser_runtime::app_log::warn("moss-voice", format!("TypeSafe 预连未完成：{reason}"));
+        }
+    });
+}
+
 fn shared_http_client(endpoint: &str) -> Result<reqwest::Client, DecisionError> {
+    if endpoint == moss_ai_protocol::catalog::TYPESAFE_SYSTEMONE_URL {
+        return moss_ai_protocol::http_client::typesafe::client()
+            .map_err(|_| DecisionError::Failed);
+    }
     if is_loopback_endpoint(endpoint) {
         static LOOPBACK_CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> =
             std::sync::OnceLock::new();
@@ -242,6 +267,10 @@ fn shared_http_client(endpoint: &str) -> Result<reqwest::Client, DecisionError> 
 }
 
 impl DecisionClient for OpenRouterDecisionClient {
+    fn preconnect(&self) {
+        preconnect(&self.endpoint, &tokio::runtime::Handle::current());
+    }
+
     fn model_name(&self) -> Option<&str> {
         Some(&self.model)
     }
@@ -915,6 +944,49 @@ pub struct JevHoldOutcome {
     pub model: Option<String>,
 }
 
+/// 松键只接管已经开始的同句判断。若松键先于防抖结束，封住发网入口。
+#[derive(Clone)]
+pub(crate) struct JevDispatch {
+    filter: std::sync::Weak<VoiceJevFilter>,
+    key: Arc<std::sync::OnceLock<Option<u64>>>,
+}
+
+impl JevDispatch {
+    pub(crate) fn new(filter: &Arc<VoiceJevFilter>) -> Self {
+        Self {
+            filter: Arc::downgrade(filter),
+            key: Arc::default(),
+        }
+    }
+
+    pub(crate) fn release(
+        self,
+        task: tokio::task::JoinHandle<JevHoldOutcome>,
+    ) -> Option<ManualJev> {
+        let Some(key) = *self.key.get_or_init(|| None) else {
+            task.abort();
+            return None;
+        };
+        Some(ManualJev {
+            filter: self.filter,
+            key,
+            task,
+        })
+    }
+}
+
+pub(crate) struct ManualJev {
+    filter: std::sync::Weak<VoiceJevFilter>,
+    key: u64,
+    task: tokio::task::JoinHandle<JevHoldOutcome>,
+}
+
+impl Drop for ManualJev {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 struct CacheEntry {
     key: u64,
     at: Instant,
@@ -951,6 +1023,12 @@ impl std::fmt::Debug for VoiceJevFilter {
 }
 
 impl VoiceJevFilter {
+    pub(crate) fn preconnect(&self) {
+        if self.options.active() && !self.in_cooldown(false) {
+            self.client.preconnect();
+        }
+    }
+
     pub fn new(client: Arc<dyn DecisionClient>, options: JevFilterOptions) -> Self {
         Self {
             client,
@@ -1066,6 +1144,17 @@ impl VoiceJevFilter {
         history: &[ChatMessage],
         tools: &[ToolSpec],
     ) -> JevHoldOutcome {
+        self.check_streaming_hold(interim_text, history, tools, None)
+            .await
+    }
+
+    pub(crate) async fn check_streaming_hold(
+        &self,
+        interim_text: &str,
+        history: &[ChatMessage],
+        tools: &[ToolSpec],
+        dispatch: Option<&JevDispatch>,
+    ) -> JevHoldOutcome {
         if !self.options.enabled || !self.options.unfinished_hold {
             return JevHoldOutcome::default();
         }
@@ -1079,7 +1168,7 @@ impl VoiceJevFilter {
         }
         // 抢跑时顺便把快答路由和工具筛选一起带上并写入 60s 缓存；若最终识别文本一致，正轮直接 0ms 命中缓存
         let decision = self
-            .evaluate_internal(interim_text, history, tools, &[], true, self.hold_timeout)
+            .evaluate_internal(interim_text, history, tools, &[], true, dispatch)
             .await;
         let raw = decision.raw_trace;
         JevHoldOutcome {
@@ -1113,6 +1202,31 @@ impl VoiceJevFilter {
         tools: &[ToolSpec],
         memory_candidates: &[String],
     ) -> JevTurnDecision {
+        self.evaluate_after_release(text, history, tools, memory_candidates, None)
+            .await
+    }
+
+    fn hold_key(&self, text: &str, history: &[ChatMessage], tools: &[ToolSpec]) -> u64 {
+        compute_cache_key(
+            text,
+            self.options,
+            self.options.fast_route && text_allows_single_intent(text),
+            &available_groups(tools),
+            &build_external_mcp_plan(tools).summaries,
+            history,
+            &[],
+            true,
+        )
+    }
+
+    pub(crate) async fn evaluate_after_release(
+        &self,
+        text: &str,
+        history: &[ChatMessage],
+        tools: &[ToolSpec],
+        memory_candidates: &[String],
+        pending: Option<ManualJev>,
+    ) -> JevTurnDecision {
         if !self.options.active() {
             return JevTurnDecision::local_bypass();
         }
@@ -1124,15 +1238,21 @@ impl VoiceJevFilter {
         {
             return JevTurnDecision::local_bypass();
         }
-        self.evaluate_internal(
-            text,
-            history,
-            tools,
-            memory_candidates,
-            false,
-            self.turn_timeout,
-        )
-        .await
+        if let Some(mut pending) = pending
+            && std::ptr::eq(pending.filter.as_ptr(), self)
+            && pending.key == self.hold_key(text, history, tools)
+        {
+            // 只等同一请求的剩余时间。即使失败，也不为这一句立即重发。
+            return match tokio::time::timeout(self.hold_timeout, &mut pending.task).await {
+                Ok(Ok(outcome)) if outcome.applied => self
+                    .get_cached(pending.key)
+                    .unwrap_or_else(JevTurnDecision::passthrough),
+                Ok(Err(err)) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+                _ => JevTurnDecision::passthrough(),
+            };
+        }
+        self.evaluate_internal(text, history, tools, memory_candidates, false, None)
+            .await
     }
 
     async fn evaluate_internal(
@@ -1142,7 +1262,7 @@ impl VoiceJevFilter {
         tools: &[ToolSpec],
         memory_candidates: &[String],
         include_unfinished: bool,
-        timeout: Duration,
+        dispatch: Option<&JevDispatch>,
     ) -> JevTurnDecision {
         let utterance_truncated = text.chars().count() > MAX_UTTERANCE_CHARS;
         let present_groups = available_groups(tools);
@@ -1162,6 +1282,22 @@ impl VoiceJevFilter {
             include_unfinished,
         );
         if let Some(cached) = self.get_cached(cache_key) {
+            return cached;
+        }
+        // 提前判断没有发送记忆。仅复用同一上下文的路由，不把旧位置的筛选标记套给新候选。
+        if !include_unfinished
+            && !memory_candidates.is_empty()
+            && let Some(cached) = self.get_cached(compute_cache_key(
+                text,
+                self.options,
+                ask_fast_route,
+                &present_groups,
+                &mcp_plan.summaries,
+                history,
+                &[],
+                true,
+            ))
+        {
             return cached;
         }
         if self.in_cooldown(include_unfinished) {
@@ -1289,6 +1425,17 @@ impl VoiceJevFilter {
             "state": Value::Object(state),
             "questions": Value::Object(questions),
         });
+        // 预热名额用尽或尚未发网时，松键仍应走正式判断。只有这里能接管计费请求。
+        if let Some(dispatch) = dispatch
+            && dispatch.key.set(Some(cache_key)).is_err()
+        {
+            return JevTurnDecision::passthrough();
+        }
+        let timeout = if include_unfinished {
+            self.hold_timeout
+        } else {
+            self.turn_timeout
+        };
         let started = Instant::now();
         let response = match self.client.decide(&payload, timeout).await {
             Ok(resp) => {
@@ -1814,7 +1961,7 @@ fn truncate_tail_chars(text: &str, max: usize) -> String {
     out
 }
 
-fn canonical_cache_text(text: &str) -> &str {
+pub(crate) fn canonical_cache_text(text: &str) -> &str {
     text.trim()
         .trim_end_matches(['。', '？', '?', '！', '!', ' ', '\t'])
 }
@@ -2155,6 +2302,135 @@ mod tests {
         assert!(turn.applied && turn.cached);
         assert_eq!(turn.fast_read, Some(ReadIntent::Connection));
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn new_memories_reuse_only_matching_hold_route_and_never_inherit_an_index_mask() {
+        let fake = FakeDecisionClient::new([
+            Ok(json!({"answers":{"unfinished":{"type":"noul","noul":0.0}}})),
+            Ok(json!({"answers":{"mem_0":{"type":"noul","noul":0.01}}})),
+            Ok(json!({"answers":{"mem_0":{"type":"noul","noul":0.99}}})),
+        ]);
+        let filter = VoiceJevFilter::new(
+            fake.clone(),
+            JevFilterOptions {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let txt = "这个材料适合什么字";
+        let tools = sample_tools();
+        let mem = ["材料甲".to_owned(), "材料乙".to_owned()];
+        assert!(filter.check_unfinished_hold(txt, &[], &tools).await.applied);
+        for candidates in [mem.to_vec(), vec![mem[1].clone(), mem[0].clone()]] {
+            let d = filter.evaluate_turn(txt, &[], &tools, &candidates).await;
+            assert!(d.cached && d.applied);
+            assert_eq!(d.keep_memories, None);
+            assert_eq!(d.raw_trace.unwrap().memory_probs, None);
+        }
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+        assert!(
+            fake.seen_payloads.lock().unwrap()[0]["state"]
+                .get("memory_candidates")
+                .is_none()
+        );
+        let history = [ChatMessage::user("上次是别的材料")];
+        let other = filter.evaluate_turn(txt, &history, &tools, &mem[..1]).await;
+        assert!(!other.cached);
+        assert_eq!(other.keep_memories, Some(vec![false]));
+        let changed = filter.evaluate_turn(txt, &[], &[], &mem[1..]).await;
+        assert!(!changed.cached);
+        assert_eq!(changed.keep_memories, Some(vec![true]));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn manual_release_during_debounce_closes_dispatch_and_drops_cancelled_tasks() {
+        let filter = Arc::new(VoiceJevFilter::new(
+            FakeDecisionClient::new([]),
+            JevFilterOptions::default(),
+        ));
+        let dispatch = JevDispatch::new(&filter);
+        let worker = dispatch.clone();
+        let task = tokio::spawn(std::future::pending());
+        let abort = task.abort_handle();
+        assert!(dispatch.release(task).is_none());
+        assert!(worker.key.set(Some(1)).is_err());
+        tokio::task::yield_now().await;
+        assert!(abort.is_finished());
+    }
+
+    #[tokio::test]
+    async fn manual_release_when_prewarm_capacity_is_full_uses_regular_turn_once() {
+        let fake = FakeDecisionClient::new([Ok(json!({"answers":{}}))]);
+        let filter = Arc::new(VoiceJevFilter::new(
+            fake.clone(),
+            JevFilterOptions {
+                enabled: true,
+                ..Default::default()
+            },
+        ));
+        let _permits = filter
+            .prewarm_in_flight
+            .try_acquire_many(MAX_PREWARM_IN_FLIGHT as u32)
+            .unwrap();
+        let dispatch = JevDispatch::new(&filter);
+        let txt = "我想了解木板刻字";
+        let hold = filter
+            .check_streaming_hold(txt, &[], &[], Some(&dispatch))
+            .await;
+        assert!(!hold.applied);
+        let task = tokio::spawn(async move { hold });
+        let pending = dispatch.release(task);
+        assert!(pending.is_none());
+        let d = filter
+            .evaluate_after_release(txt, &[], &[], &[], pending)
+            .await;
+        assert!(d.applied && !d.cached);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_release_does_not_retry_failed_hold_or_reuse_stale_text_or_filter() {
+        let fake = FakeDecisionClient::new([
+            Err(DecisionError::Failed),
+            Ok(json!({"answers":{}})),
+            Ok(json!({"answers":{}})),
+        ]);
+        let opts = JevFilterOptions {
+            enabled: true,
+            ..Default::default()
+        };
+        let filter = Arc::new(VoiceJevFilter::new(fake.clone(), opts));
+        let txt = "我想了解木板刻字";
+        let dispatch = JevDispatch::new(&filter);
+        let hold = filter
+            .check_streaming_hold(txt, &[], &[], Some(&dispatch))
+            .await;
+        let task = tokio::spawn(async move { hold });
+        let d = filter
+            .evaluate_after_release(txt, &[], &[], &[], dispatch.release(task))
+            .await;
+        assert!(!d.applied);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+        let replaced = VoiceJevFilter::new(fake.clone(), opts);
+        for (owner, final_text) in [(filter.as_ref(), "我想了解木板切割"), (&replaced, txt)]
+        {
+            let dispatch = JevDispatch::new(&filter);
+            dispatch
+                .key
+                .set(Some(filter.hold_key(txt, &[], &[])))
+                .unwrap();
+            let task = tokio::spawn(std::future::pending());
+            let abort = task.abort_handle();
+            let d = owner
+                .evaluate_after_release(final_text, &[], &[], &[], dispatch.release(task))
+                .await;
+            assert!(d.applied && !d.cached);
+            tokio::task::yield_now().await;
+            assert!(abort.is_finished());
+        }
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

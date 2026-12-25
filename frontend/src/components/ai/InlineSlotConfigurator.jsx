@@ -2,6 +2,8 @@
 // 第一层是来源列表（选实际用哪一家），第二层自上而下是地址、密钥、模型；语音中心、创作画板与偏好设置共用。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OPEN_MENU_ATTR } from "../useMenuEscape.js";
+import { measureModel } from "../../modelTestHistory.js";
+import { voiceApi } from "../../voiceApi.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -74,7 +76,6 @@ import {
   slotRequiredCapability,
   slotSupportsModelProbe,
   testAiProvider,
-  testAiSlotModel,
   updateAiProvider,
   upsertAiProviderModel,
   validateCustomHttpsProviderUrl,
@@ -2428,7 +2429,7 @@ export function InlineSlotConfigurator({
         : { provider_id: target.provider.id, model_id: target.modelId };
     try {
       const res = probe
-        ? await testAiSlotModel(slotId, payload, { signal: controller.signal })
+        ? await measureModel(slotId, payload, target.provider, "single", controller.signal)
         : await testAiProvider(
           { provider_id: target.provider.id },
           { signal: controller.signal },
@@ -3110,6 +3111,17 @@ export function InlineSlotConfigurator({
         </span>
       );
     }
+    const preconnect = slotId === "voice_jev" && testTarget.provider.protocol === "typesafe"
+      && testTarget.provider.id === currentBinding.provider_id
+      ? () => {
+        if (testAbortRef.current) return;
+        const gen = testRequestGenRef.current;
+        void voiceApi.builtinModelsTest("jev_preconnect", {}).catch(() => {
+          if (gen === testRequestGenRef.current) {
+            setTestResult(prev => prev ?? { tone: "warn", text: "未能启动预连，仍可测试模型" });
+          }
+        });
+      } : undefined;
     const defaultTitle = !probe
       ? "仅发 1 次免费只读请求检查该服务商账号"
       : slotId === "draw_image"
@@ -3121,6 +3133,8 @@ export function InlineSlotConfigurator({
         className="btn btn-ghost btn-sm"
         data-slot-test-btn="true"
         data-slot-test-running={testingThisTarget ? "true" : "false"}
+        onPointerEnter={preconnect}
+        onFocus={preconnect}
         data-test-provider-id={testTarget.provider.id}
         data-test-model-id={testTarget.modelId}
         data-test-for-edit={testTarget.forEdit ? "true" : "false"}

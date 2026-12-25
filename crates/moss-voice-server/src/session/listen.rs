@@ -10,6 +10,10 @@ impl<'a> Session<'a> {
     /// 开始一段流式识别（没有配置流式识别时为空）。
     pub(super) fn open_stream(&self) -> Option<(AsrStream, Option<Resampler>)> {
         let pipeline = self.conversation.as_ref()?.snapshot_pipeline();
+        // 与说话和识别并行。离线识别没有流式 ASR，也需要给云端 Jev 留出建连时间。
+        if let Some(filter) = &pipeline.jev_filter {
+            filter.preconnect();
+        }
         let streaming = pipeline.streaming_asr.as_ref()?;
         let resampler = (self.uplink_rate != STREAM_ASR_RATE)
             .then(|| Resampler::new(self.uplink_rate, STREAM_ASR_RATE));
@@ -366,10 +370,12 @@ impl<'a> Session<'a> {
             let Phase::Listening(listening) = &mut self.phase else {
                 return Ok(());
             };
-            if listening.last_interim != corrected {
-                listening.last_interim.clone_from(&corrected);
-                if let Some((_, _, prev)) = listening.prewarm_task.take() {
-                    prev.abort();
+            let changed = crate::jev::canonical_cache_text(&listening.last_interim)
+                != crate::jev::canonical_cache_text(&corrected);
+            listening.last_interim.clone_from(&corrected);
+            if changed {
+                if let Some(prev) = listening.prewarm_task.take() {
+                    prev.task.abort();
                 }
                 if let Some(jev) = conversation
                     .snapshot_pipeline()
@@ -388,6 +394,8 @@ impl<'a> Session<'a> {
                     let prewarm_text = corrected.clone();
                     let flush = Arc::new(tokio::sync::Notify::new());
                     let flush_wait = flush.clone();
+                    let dispatch = crate::jev::JevDispatch::new(&jev);
+                    let on_manual = listening.manual.then(|| dispatch.clone());
                     let handle = tokio::spawn(async move {
                         tokio::select! {
                             _ = tokio::time::sleep(INTERIM_PREWARM_DEBOUNCE) => {}
@@ -398,10 +406,20 @@ impl<'a> Session<'a> {
                             .await
                             .unwrap_or_default();
                         tools.extend(device_specs);
-                        jev.check_unfinished_hold(&prewarm_text, &history, &tools)
-                            .await
+                        jev.check_streaming_hold(
+                            &prewarm_text,
+                            &history,
+                            &tools,
+                            on_manual.as_ref(),
+                        )
+                        .await
                     });
-                    listening.prewarm_task = Some((corrected.clone(), flush, handle));
+                    listening.prewarm_task = Some(JevPrewarm {
+                        text: corrected.clone(),
+                        flush,
+                        dispatch,
+                        task: handle,
+                    });
                 }
             }
             let now = Instant::now();
@@ -514,13 +532,16 @@ impl<'a> Session<'a> {
                     let checking = latest.clone();
                     // 若说话期间的同句预热已在跑或刚算完，唤醒其防抖并直接复用该任务，避免自杀重发撞上本地单槽推理。
                     let task = match prewarm {
-                        Some((prewarm_text, flush, handle)) if prewarm_text == latest => {
-                            flush.notify_one();
-                            handle
+                        Some(pending)
+                            if crate::jev::canonical_cache_text(&pending.text)
+                                == crate::jev::canonical_cache_text(&latest) =>
+                        {
+                            pending.flush.notify_one();
+                            pending.task
                         }
                         other => {
-                            if let Some((_, _, stale)) = other {
-                                stale.abort();
+                            if let Some(stale) = other {
+                                stale.task.abort();
                             }
                             let history = Self::jev_prewarm_history(
                                 &self.shared.vision_photos,
@@ -550,8 +571,8 @@ impl<'a> Session<'a> {
                     self.trace_record("jev_hold_check", serde_json::json!({"text": checking}));
                     return Ok(());
                 }
-                if let Some((_, _, stale)) = prewarm {
-                    stale.abort();
+                if let Some(stale) = prewarm {
+                    stale.task.abort();
                 }
             }
         }
@@ -670,15 +691,24 @@ impl<'a> Session<'a> {
             self.digital_feed = None;
             self.next_turn_is_digital = true;
         }
+        let mut manual_jev = None;
         let (stream, began_ms, vad_end_ms, peak_lvl, latched_bench) =
             match std::mem::replace(&mut self.phase, Phase::Idle) {
-                Phase::Listening(mut listening) => (
-                    listening.stream.take().map(|(stream, _)| stream),
-                    listening.speech_began_at_ms,
-                    listening.speech_end_at_ms,
-                    (listening.peak_uplink_level > 0).then_some(listening.peak_uplink_level),
-                    listening.bench_window,
-                ),
+                Phase::Listening(mut listening) => {
+                    if listening.manual
+                        && !pcm.is_empty()
+                        && let Some(pending) = listening.prewarm_task.take()
+                    {
+                        manual_jev = pending.dispatch.release(pending.task);
+                    }
+                    (
+                        listening.stream.take().map(|(stream, _)| stream),
+                        listening.speech_began_at_ms,
+                        listening.speech_end_at_ms,
+                        (listening.peak_uplink_level > 0).then_some(listening.peak_uplink_level),
+                        listening.bench_window,
+                    )
+                }
                 _ => (None, None, None, None, false),
             };
         self.pending_speech_began_at_ms = began_ms;
@@ -728,13 +758,14 @@ impl<'a> Session<'a> {
         {
             self.listen.kws_tail_until = Some(Instant::now() + KWS_TAIL);
         }
-        self.start_turn(
+        self.start_turn_with_jev(
             TurnInput::Utterance {
                 pcm,
                 sample_rate,
                 stream,
             },
             TurnKind::Answer,
+            manual_jev,
         );
         Ok(())
     }

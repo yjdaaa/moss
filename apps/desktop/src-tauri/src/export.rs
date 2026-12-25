@@ -8,8 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// 前端导出文件允许的扩展名（画板 PNG / 场景 JSON、材料库 JSON、G-code）。不允许写可执行文件。
-pub(crate) const EXPORT_EXTENSIONS: [&str; 5] = ["png", "json", "gcode", "nc", "txt"];
+/// 画板、材料库、G-code 及模型测试统计。不允许写可执行文件。
+pub(crate) const EXPORT_EXTENSIONS: [&str; 6] = ["png", "json", "gcode", "nc", "txt", "csv"];
 pub(crate) const EXPORT_MAX_BYTES: usize = 50 * 1024 * 1024;
 /// 自定义导出目录不可用时返回给前端的错误前缀
 pub(crate) const EXPORT_DIR_UNAVAILABLE: &str = "export_dir_unavailable:";
@@ -512,6 +512,10 @@ mod tests {
         );
         assert_eq!(sanitize_export_name("a:b?.gcode").unwrap(), "a_b_.gcode");
         assert_eq!(sanitize_export_name("材料库.JSON").unwrap(), "材料库.JSON");
+        assert_eq!(
+            sanitize_export_name("模型测试.csv").unwrap(),
+            "模型测试.csv"
+        );
         assert!(sanitize_export_name("run.exe").is_err());
         assert!(sanitize_export_name("noext").is_err());
         assert!(sanitize_export_name("   ").is_err());

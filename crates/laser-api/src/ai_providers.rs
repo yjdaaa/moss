@@ -353,6 +353,7 @@ pub(crate) struct PreparedAiProvidersTest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SlotTestRequest {
+    expected_registry_revision: Option<u64>,
     provider_id: String,
     model_id: String,
     #[serde(default)]
@@ -362,6 +363,7 @@ struct SlotTestRequest {
 }
 
 pub(crate) struct PreparedSlotTest {
+    expected_registry_revision: Option<u64>,
     slot: ModelSlotKind,
     provider_id: String,
     model_id: String,
@@ -371,6 +373,7 @@ pub(crate) struct PreparedSlotTest {
 }
 
 struct LoadedSlotProbe {
+    expected_registry_revision: Option<u64>,
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
     base_url: String,
@@ -1534,7 +1537,13 @@ impl ApiService {
             ));
         }
         // 准入、套餐密钥与出站地址在抢许可前核完。这一步不发网。
-        let loaded = self.load_slot_probe_target(&provider_id, slot, &model_id, req.for_edit)?;
+        let loaded = self.load_slot_probe_target(
+            &provider_id,
+            slot,
+            &model_id,
+            req.for_edit,
+            req.expected_registry_revision,
+        )?;
         let extras = if is_voice_model_slot(slot) {
             let extras = parse_voice_probe_extras(slot, loaded.protocol, &model_id, req.extras)?;
             if !self.voice_probe_runner_mounted() {
@@ -1554,6 +1563,7 @@ impl ApiService {
             ));
         };
         Ok(PreparedSlotTest {
+            expected_registry_revision: req.expected_registry_revision,
             slot,
             provider_id,
             model_id,
@@ -1570,6 +1580,7 @@ impl ApiService {
         disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Vec<u8> {
         let PreparedSlotTest {
+            expected_registry_revision,
             slot,
             provider_id,
             model_id,
@@ -1593,8 +1604,13 @@ impl ApiService {
 
         let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
             let _permit = permit;
-            let loaded = match self.load_slot_probe_target(&provider_id, slot, &model_id, for_edit)
-            {
+            let loaded = match self.load_slot_probe_target(
+                &provider_id,
+                slot,
+                &model_id,
+                for_edit,
+                expected_registry_revision,
+            ) {
                 Ok(loaded) => loaded,
                 Err(reject) => return Err(reject),
             };
@@ -1655,6 +1671,7 @@ impl ApiService {
         slot: ModelSlotKind,
         model_id: &str,
         for_edit: bool,
+        expected_registry_revision: Option<u64>,
     ) -> Result<LoadedSlotProbe, Vec<u8>> {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return Err(http_json(503, failure("运行时数据库未启用", None)));
@@ -1665,6 +1682,7 @@ impl ApiService {
         if let Err(err) = evaluate_registry_lifecycle(&db) {
             return Err(registry_error_json(&err));
         }
+        check_probe_revision(&db, expected_registry_revision)?;
         let record = match read_provider_record(&db, provider_id) {
             Ok(Some(record)) => record,
             Ok(None) => {
@@ -1742,6 +1760,7 @@ impl ApiService {
         verify_provider_outbound_target(&db, provider_id, &official_url, &forbid_ports, true)
             .map_err(|err| registry_error_json(&err))?;
         Ok(LoadedSlotProbe {
+            expected_registry_revision,
             protocol: record.protocol,
             gateway_preset: record.gateway_preset,
             base_url: record.base_url,
@@ -1755,6 +1774,7 @@ impl ApiService {
         &self,
         provider_id: &str,
         official_url: &str,
+        expected_registry_revision: Option<u64>,
     ) -> Result<RefreshedSlotSecret, Vec<u8>> {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return Err(http_json(503, failure("运行时数据库未启用", None)));
@@ -1762,6 +1782,7 @@ impl ApiService {
         let db = db_mutex
             .lock()
             .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+        check_probe_revision(&db, expected_registry_revision)?;
         let live_ports = self.self_forbid_loopback_ports();
         let target =
             verify_provider_outbound_target(&db, provider_id, official_url, &live_ports, true)
@@ -1796,7 +1817,11 @@ impl ApiService {
         match slot {
             ModelSlotKind::DrawText => {
                 let fresh = self
-                    .refresh_slot_probe_secret(provider_id, &loaded.official_url)
+                    .refresh_slot_probe_secret(
+                        provider_id,
+                        &loaded.official_url,
+                        loaded.expected_registry_revision,
+                    )
                     .map_err(SlotProbeFailure::Http)?;
                 let target = draw_text_probe_target(
                     &loaded,
@@ -1921,7 +1946,11 @@ impl ApiService {
         shutdown: &std::sync::Arc<AtomicBool>,
     ) -> Result<SlotProbeHit, SlotProbeFailure> {
         let fresh = self
-            .refresh_slot_probe_secret(provider_id, &loaded.official_url)
+            .refresh_slot_probe_secret(
+                provider_id,
+                &loaded.official_url,
+                loaded.expected_registry_revision,
+            )
             .map_err(SlotProbeFailure::Http)?;
         let runner = self
             .voice_slot_probe_runner
@@ -2021,20 +2050,29 @@ impl ApiService {
         shutdown: std::sync::Arc<AtomicBool>,
     ) -> Result<(u16, Value), SlotProbeFailure> {
         let send_url = probe_transport_url(&loaded.official_url, transport_override);
-        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
-            cancel_rx.clone(),
-            disconnect_rx.clone(),
-            std::sync::Arc::clone(&shutdown),
-            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
-                &send_url,
-                deadline,
-                timeout_secs,
-                true,
-            ),
-        )
-        .await?;
+        let client = if send_url == moss_ai_protocol::catalog::TYPESAFE_SYSTEMONE_URL {
+            moss_ai_protocol::http_client::typesafe::client()
+                .map_err(|msg| slot_upstream_error(None, msg.to_owned()))?
+        } else {
+            crate::draw_ai_cloud::async_upstream::run_cancellable(
+                cancel_rx.clone(),
+                disconnect_rx.clone(),
+                std::sync::Arc::clone(&shutdown),
+                crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                    &send_url,
+                    deadline,
+                    timeout_secs,
+                    true,
+                ),
+            )
+            .await?
+        };
         let fresh = self
-            .refresh_slot_probe_secret(provider_id, &loaded.official_url)
+            .refresh_slot_probe_secret(
+                provider_id,
+                &loaded.official_url,
+                loaded.expected_registry_revision,
+            )
             .map_err(SlotProbeFailure::Http)?;
         crate::draw_ai_cloud::async_upstream::run_cancellable(
             cancel_rx,
@@ -2086,7 +2124,7 @@ impl ApiService {
         .await?;
         // 每次发网前按最终 URL 再核验启用态、绑定范围、密钥代次与自环端口（单鉴权头、禁重定向由客户端保证）。
         let fresh = self
-            .refresh_slot_probe_secret(provider_id, official_url)
+            .refresh_slot_probe_secret(provider_id, official_url, None)
             .map_err(SlotProbeFailure::Http)?;
         let fetched: Result<(u16, Value), (Option<u16>, String)> =
             crate::draw_ai_cloud::async_upstream::run_cancellable(
@@ -3869,6 +3907,23 @@ fn draw_text_probe_target(
         #[cfg(test)]
         poll_interval_override_ms: poll_override,
     }
+}
+
+fn check_probe_revision(
+    db: &laser_runtime::RuntimeDb,
+    expected: Option<u64>,
+) -> Result<(), Vec<u8>> {
+    if let Some(expected) = expected {
+        let current_revision = read_registry_snapshot(db)
+            .map_err(|err| registry_error_json(&err))?
+            .registry_revision;
+        if current_revision != expected {
+            return Err(registry_error_json(
+                &ProviderRegistryError::RevisionConflict { current_revision },
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn voice_jev_probe_payload(model: &str) -> Value {

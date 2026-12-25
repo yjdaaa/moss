@@ -896,12 +896,22 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
 
 #[test]
 fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_duplicate_call() {
+    check_jev_interim_reuse(false);
+}
+
+#[test]
+fn manual_release_keeps_same_inflight_jev_and_does_not_wait_on_exit() {
+    check_jev_interim_reuse(true);
+}
+
+fn check_jev_interim_reuse(manual: bool) {
     use crate::jev::{DecisionClient, DecisionError, JevFilterOptions, VoiceJevFilter};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct ScriptedInterimAsr {
         scripts: Mutex<VecDeque<&'static str>>,
         interims_sent: Arc<AtomicUsize>,
+        client: Arc<CountingJev>,
     }
     impl StreamingAsr for ScriptedInterimAsr {
         fn start(&self) -> AsrStream {
@@ -910,6 +920,7 @@ fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_d
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             let (interim_tx, interim_rx) = tokio::sync::watch::channel(String::new());
+            *self.client.1.lock().unwrap() = Some(interim_tx.clone());
             let handle = tokio::spawn(async move {
                 let mut pushed = false;
                 while rx.recv().await.is_some() {
@@ -919,19 +930,29 @@ fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_d
                         interims_sent.fetch_add(1, Ordering::SeqCst);
                     }
                 }
-                let _ = done_tx.send(Ok(text.into()));
+                let _ = done_tx.send(Ok(interim_tx.borrow().clone()));
             });
             AsrStream::new(tx, done_rx, handle).with_interim(interim_rx)
         }
     }
 
-    struct CountingJev(AtomicUsize);
+    struct CountingJev(
+        AtomicUsize,
+        Mutex<Option<tokio::sync::watch::Sender<String>>>,
+    );
     impl DecisionClient for CountingJev {
         fn decide<'a>(
             &'a self,
             _payload: &'a Value,
             _timeout: Duration,
         ) -> BoxFuture<'a, Result<Value, DecisionError>> {
+            // 请求已发出后 ASR 只补标点，不能取消当前请求再付费。
+            self.1
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .send_replace("你是什么？".into());
             self.0.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(80)).await;
@@ -951,7 +972,7 @@ fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_d
     }
 
     let interims_sent = Arc::new(AtomicUsize::new(0));
-    let jev_client = Arc::new(CountingJev(AtomicUsize::new(0)));
+    let jev_client = Arc::new(CountingJev(AtomicUsize::new(0), Mutex::new(None)));
     let filter = Arc::new(VoiceJevFilter::new(
         jev_client.clone(),
         JevFilterOptions {
@@ -972,6 +993,7 @@ fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_d
     .with_streaming_asr(Arc::new(ScriptedInterimAsr {
         scripts: Mutex::new(VecDeque::from(["你是什么", "退下退下"])),
         interims_sent: interims_sent.clone(),
+        client: jev_client.clone(),
     }))
     .with_jev_filter(filter);
 
@@ -990,16 +1012,22 @@ fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_d
     .unwrap();
     let mut device = chat_device(&server, &registry, 1);
 
-    // 第 1 轮：“你是什么”在说话期已起预热，静音判停直接复用同一请求并写缓存，整轮 Jev 只请求 1 次
-    send_json(
-        &mut device,
-        r#"{"type":"listen","state":"start","mode":"auto"}"#,
-    );
+    let start = if manual {
+        r#"{"type":"listen","state":"start","mode":"manual"}"#
+    } else {
+        r#"{"type":"listen","state":"start","mode":"auto"}"#
+    };
+    // 第 1 轮：说话期已起预热，静音判停或按键松手都只请求一次。
+    send_json(&mut device, start);
     send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 360, 8000.0)));
     wait_until("说话期防抖预热已发起 Jev 请求", || {
         jev_client.0.load(Ordering::SeqCst) >= 1
     });
-    send_audio(&mut device, 1, &uplink(&silence(UP, 460)));
+    if manual {
+        send_json(&mut device, r#"{"type":"listen","state":"stop"}"#);
+    } else {
+        send_audio(&mut device, 1, &uplink(&silence(UP, 460)));
+    }
     let _ = collect_items(&mut device);
     assert_eq!(
         jev_client.0.load(Ordering::SeqCst),
@@ -1009,15 +1037,16 @@ fn reduplicated_exit_skips_jev_hold_and_same_interim_prewarm_is_reused_without_d
     assert_eq!(llm.seen.lock().unwrap().len(), 1);
 
     // 第 2 轮：“退下退下”走整句退出快路径，0 次 Jev、0 次新增大模型请求，播完再见断开
-    send_json(
-        &mut device,
-        r#"{"type":"listen","state":"start","mode":"auto"}"#,
-    );
+    send_json(&mut device, start);
     send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 320, 8000.0)));
     wait_until("第 2 轮连说退出词中间结果已发出", || {
         interims_sent.load(Ordering::SeqCst) >= 2
     });
-    send_audio(&mut device, 1, &uplink(&silence(UP, 460)));
+    if manual {
+        send_json(&mut device, r#"{"type":"listen","state":"stop"}"#);
+    } else {
+        send_audio(&mut device, 1, &uplink(&silence(UP, 460)));
+    }
     let exit_items = texts(&collect_items(&mut device));
     assert!(
         exit_items.contains(&"听:退下退下".to_owned()),
