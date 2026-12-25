@@ -44,7 +44,8 @@ pub const CATALOG_VERSION: u32 = 1;
 const OPENROUTER_DECISIONS_URL: &str = "https://openrouter.ai/api/alpha/decisions";
 
 /// 官方 TypeSafe System One 决策端点（唯一真源常量）。
-const TYPESAFE_SYSTEMONE_URL: &str = "https://api.typesafe.ai/v1/systemone";
+pub const TYPESAFE_SYSTEMONE_URL: &str = "https://api.typesafe.ai/v1/systemone";
+pub const TYPESAFE_MODELS_URL: &str = "https://api.typesafe.ai/v1/models";
 
 /// 微软 Edge 在线朗读官方 WebSocket 端点（唯一真源常量）。
 const EDGE_TTS_OFFICIAL_URL: &str =

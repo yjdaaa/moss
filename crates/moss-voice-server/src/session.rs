@@ -207,11 +207,7 @@ struct Listening {
     /// 最新流式中间识别文字（用于半截话防抢话判定与路由预热）
     last_interim: String,
     /// 防抖中的流式预热任务（新 interim 到达时替换；同句进入静音判停时直接唤醒复用，避免自撞单槽推理）
-    prewarm_task: Option<(
-        String,
-        Arc<tokio::sync::Notify>,
-        tokio::task::JoinHandle<crate::jev::JevHoldOutcome>,
-    )>,
+    prewarm_task: Option<JevPrewarm>,
     /// 每轮拾音最多允许一次半截话续听延长，防止背景人声无限挂起
     hold_used: bool,
     /// 半截话续听宽限窗截止时刻（自首次静音判停时刻起算 1.2 秒）
@@ -222,10 +218,17 @@ struct Listening {
     bench_window: bool,
 }
 
+struct JevPrewarm {
+    text: String,
+    flush: Arc<tokio::sync::Notify>,
+    dispatch: crate::jev::JevDispatch,
+    task: tokio::task::JoinHandle<crate::jev::JevHoldOutcome>,
+}
+
 impl Drop for Listening {
     fn drop(&mut self) {
-        if let Some((_, _, task)) = self.prewarm_task.take() {
-            task.abort();
+        if let Some(pending) = self.prewarm_task.take() {
+            pending.task.abort();
         }
     }
 }

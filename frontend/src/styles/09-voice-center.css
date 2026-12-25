@@ -432,6 +432,12 @@
 .voice-block-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .voice-block-h h3 { margin: 0; font-size: var(--ob-text-body); font-weight: 600; color: var(--ob-ink); }
 .voice-table-wrap { overflow-x: auto; }
+.voice-test-history { margin-top: 10px; font-size: var(--ob-text-caption); }
+.voice-test-history summary { cursor: pointer; color: var(--ob-ink-2); padding: 6px 0; }
+.voice-test-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+.voice-test-history .voice-table-wrap { max-height: 320px; }
+.voice-test-history .voice-table { width: 100%; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.voice-test-history .voice-table td { border-top: 1px solid var(--ob-line); }
 .voice-table { border-collapse: collapse; font-size: var(--ob-text-caption); }
 .voice-table th, .voice-table td { padding: 4px 12px 4px 0; text-align: left; }
 .voice-agent-run { padding: 6px 0; border-bottom: 1px solid var(--ob-line); }

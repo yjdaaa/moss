@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 按键松手复用 Jev 改用 750 毫秒时限，修正 Colab 备用合成统计与悬停预连提示
+
+- **现象**：按键说话期间发起的 Jev 预热仍卡在 360 毫秒续听时限，360～750 毫秒的云端响应会被判超时并整轮跳过；Colab 接管合成时触发本地备用合成仍被记成 Colab；悬停或聚焦 `voice_jev` 测试按钮预连失败会在点击前弹出黄色告警条。
+- **根因与修复**：`VoiceJevFilter` 区分自动模式续听（`dispatch.is_none()`，维持 360 毫秒与 `hold_busy_until`）与按键预热（`dispatch.is_some()`，改用 750 毫秒 `turn_timeout` 且不污染下一句）；`hold_key()` 显式补齐 `!utterance_truncated` 对齐 500 字截断语义防退化；`chainSamples` 将 `steps.tts.fallback` 置后避免被 Colab 覆写；悬停预连加 `isVoiceCenterAvailable()` 门禁并静默忽略失败；顺手修复 `desktop-clarity.browser.mjs` 窄屏切换未等 `.excalidraw--mobile` 挂载完成就点击的偶发竞态。
+- **验证**：新增 `manual_prewarm_uses_turn_timeout_while_auto_hold_keeps_hold_timeout`、`manual_prewarm_matches_hold_key_for_utterance_over_max_chars_without_duplicate_call` 及 Colab 备用合成统计单测；本机 macOS 完成 `verify.mjs --finish` 全仓验证与桌面快更。真实小智设备、真实 TypeSafe 账号、Colab 实机与 Windows 未测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/jev.rs`、`frontend/src/modelTestHistory.js`、`frontend/src/components/ai/InlineSlotConfigurator.jsx`、`frontend/tests/modelTestHistory.test.mjs`、`frontend/tests/desktop-clarity.browser.mjs`、内置语音技术书 n258。
+
+### 语音 Jev 在按键松手或新增记忆时复用同句提前判断
+
+- **现象**：按键松手、识别补标点或正式轮新增记忆时，提前判断可能作废，同一句话再次请求 Jev。
+- **根因与修复**：松手会取消在途请求，缓存又要求记忆完全一致。改为接管同句在途请求，新增记忆沿用本机权限和检索上限，不复用旧记忆的筛选标记。保留预连和原有时限。
+- **验证**：语音服务单测 576 项通过，11 项默认忽略，Clippy 通过。仓库整体验证受存量路径与未跟踪文件阻塞。
+- **关联**：`JevDispatch`、`VoiceJevFilter::evaluate_after_release`、`session/listen.rs`、`turn_answer.rs`、内置语音技术书 n257。
+
+### Jev 提前建连，模型测试可按用途统计并导出 CSV
+
+- **现象**：TypeSafe 首次建连容易耗尽语音判断的 750 毫秒，模型测试结果也不方便跨次比较。
+- **根因与修复**：单项测试每次新建客户端。现在提前匿名预连并共享连接池，保留语音时限与逐请求鉴权。批量实测由用户确认后执行，本机保留最近 2000 条测试明细。
+- **验证**：Rust 定向 50 项、前端 851 项（含统计 6 项）、浏览器 2 项通过。独立客户端预连后原句筛选 5 次均在 750 毫秒内，整体验证受存量路径和未跟踪文件阻塞。
+- **关联**：`moss-ai-protocol::http_client::typesafe`、`moss-voice-server::jev`、`modelTestHistory.js`、`ModelTestHistory.jsx`、内置语音技术书 n256。
+
 ### 手机单独用时能算文字刀路，中文按简体字形刻
 
 - **现象**：安卓 App 不连电脑单独用时，工作台点「计算加工轨迹」报“font_path 必须指向可读的 TTF/TTC 字体”，画板里的文字也转不成刀路。

@@ -14,6 +14,7 @@ import {
 import { getAiRegistryState, openKeyManagerDrawer, useAiRegistry } from "../../aiRegistryStore.js";
 import { boundSlotState, providerNeedsKey, selectedSourceLabel } from "../../slotSourceState.js";
 import { voiceApi } from "../../voiceApi.js";
+import { chainSamples, saveTests } from "../../modelTestHistory.js";
 import {
   COLAB_TTS_LOCKED_TEXT,
   SCHEME_NEED_DOWNLOAD_TEXT,
@@ -302,6 +303,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
     setTestingId(scheme.id);
     try {
       const res = await voiceApi.builtinModelsTest("chain", { local_override: comboPatch(scheme) });
+      saveTests(chainSamples(status, res, comboPatch(scheme)));
       if (res?.ok && typeof res.first_audio_ms === "number" && Number.isFinite(res.first_audio_ms)) {
         const key =
           typeof res.combo_key === "string" && res.combo_key.trim()

@@ -3,6 +3,17 @@
 use super::*;
 
 impl BuiltinVoice {
+    /// 仅使用当前账本里的语音槽位，前端不能指定预连地址。
+    pub fn preconnect_voice_jev(&self) -> Result<Value, CenterError> {
+        if let Some(target) = self.resolve_cloud_voice_jev()? {
+            moss_voice_server::jev::preconnect(
+                &target.endpoint,
+                crate::fallback_runtime().handle(),
+            );
+        }
+        Ok(Value::Null)
+    }
+
     /// 整条语音链路端到端连贯试跑（2026-11-11）：
     /// `测试录音 → 1. 拾音判停 → 2. 语音识别（本地模型也真实推理） → 3. Jev 粗筛 → 4. 大模型回复 → 5. 语音合成`。
     ///
@@ -392,6 +403,14 @@ impl BuiltinVoice {
                 Some(data_url),
             )
         };
+
+        if experience.jev_filter_enabled
+            && moss_voice::settings::canonical_local_jev_model(&experience.jev_model).is_none()
+            && let Err(err) = self.preconnect_voice_jev()
+        {
+            // 此处只预连。识别完成后仍按当时的账本重新解析目标和密钥。
+            laser_runtime::app_log::warn("moss-voice", format!("Jev 预连已跳过：{}", err.code));
+        }
 
         // ---------------- 第 1 棒：1. 拾音判停 (VAD + 命令词抗噪) ----------------
         let vad_started = std::time::Instant::now();
@@ -1330,7 +1349,7 @@ impl BuiltinVoice {
                 let msg = "语音合成返回了空音频".to_owned();
                 steps.insert(
                         "tts".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": tts_ms, "detail": msg }),
+                        serde_json::json!({ "ok": false, "skipped": false, "fallback": tts_diag_tag.is_none(), "elapsed_ms": tts_ms, "detail": msg }),
                     );
                 return Ok(make_response(
                     false,
@@ -1350,7 +1369,7 @@ impl BuiltinVoice {
                 let msg = e.to_string();
                 steps.insert(
                         "tts".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": tts_ms, "detail": msg }),
+                        serde_json::json!({ "ok": false, "skipped": false, "fallback": tts_diag_tag.is_none(), "elapsed_ms": tts_ms, "detail": msg }),
                     );
                 return Ok(make_response(
                     false,
@@ -1385,7 +1404,7 @@ impl BuiltinVoice {
             serde_json::json!({
                 "ok": true,
                 "skipped": false,
-                "elapsed_ms": tts_ms,
+                "fallback": tts_diag_tag.is_none(), "elapsed_ms": tts_ms,
                 "detail": format!("{tts_label} → 合成 {reply_secs:.1} 秒语音{clause_note}（{tts_ms} ms）"),
             }),
         );

@@ -356,6 +356,7 @@ pub async fn voice_builtin_models_test(
     #[cfg(desktop)]
     let result = imp::run(app, move |builtin| match section.trim() {
         "colab" => builtin.colab_test(&input),
+        "jev_preconnect" => builtin.preconnect_voice_jev(),
         "chain" => builtin.chain_test(&input),
         "local_tts" => builtin.local_tts_preview(&input),
         "tts_clone" => builtin.tts_voice_clone(&input),

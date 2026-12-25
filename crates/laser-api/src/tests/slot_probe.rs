@@ -714,6 +714,12 @@ fn voice_jev_and_laser_feedback_probe_without_rebinding() {
     );
     let saved = anchor(&service);
 
+    let mut stale = probe_body(&typesafe_id, "jev-latest");
+    stale["expected_registry_revision"] = json!(rev);
+    let (code, _) = post_slot(&service, "voice_jev", stale);
+    assert_eq!(code, 409);
+    assert!(stub.captured().is_empty());
+
     let cases = [
         (
             "voice_jev",

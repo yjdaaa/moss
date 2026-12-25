@@ -16,6 +16,8 @@ import {
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
+import { chainSamples, saveTests } from "../../modelTestHistory.js";
+import { ModelTestHistory } from "./ModelTestHistory.jsx";
 import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   MIX_SECTIONS,
@@ -291,6 +293,7 @@ export function BuiltinModelGroups({ builtin }) {
       let err = null;
       try {
         res = await voiceApi.builtinModelsTest("chain", payload);
+        saveTests(chainSamples(status, res));
       } catch (error) {
         err = error;
       }
@@ -880,6 +883,7 @@ export function BuiltinModelGroups({ builtin }) {
             )}
           </div>
         )}
+        <ModelTestHistory disabled={testBlocked} />
         <EnableWaitingLines status={status} setStatus={setStatus} />
         {mixBusy && (
           <div className="voice-hint" role="status" aria-live="polite" id="voice-builtin-mix-busy">

@@ -167,6 +167,7 @@ pub fn spawn_turn_with_camera(
         host_look,
         camera_sticky,
         permission,
+        None,
     )
 }
 
@@ -214,6 +215,7 @@ pub(crate) fn spawn_turn_traced(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -239,6 +241,7 @@ pub(crate) fn spawn_turn_traced_with_camera(
     host_look: Option<Arc<crate::vision::HostLook>>,
     camera_sticky: Option<Arc<SessionCameraSticky>>,
     permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+    manual_jev: Option<crate::jev::ManualJev>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -315,8 +318,13 @@ pub(crate) fn spawn_turn_traced_with_camera(
                 pcm,
                 sample_rate,
                 stream,
-            } => turn.answer(pcm, sample_rate, stream, history).await,
-            TurnInput::Text { text, .. } => turn.answer_from_text(text, history, None, None).await,
+            } => {
+                turn.answer(pcm, sample_rate, stream, history, manual_jev)
+                    .await
+            }
+            TurnInput::Text { text, .. } => {
+                turn.answer_from_text(text, history, None, None, None).await
+            }
             TurnInput::Report { question, results } => {
                 turn.report(question, results, history).await
             }

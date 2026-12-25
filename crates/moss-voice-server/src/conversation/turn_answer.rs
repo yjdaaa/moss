@@ -185,6 +185,7 @@ impl Turn {
         sample_rate: u32,
         stream: Option<AsrStream>,
         history: Vec<ChatMessage>,
+        manual_jev: Option<crate::jev::ManualJev>,
     ) {
         let settings = &self.conversation.settings;
         let identity = if self.simulated {
@@ -216,7 +217,7 @@ impl Turn {
             }
         };
         self.timing("final_asr");
-        self.answer_from_text(text, history, identity, loudness)
+        self.answer_from_text(text, history, identity, loudness, manual_jev)
             .await;
     }
 
@@ -228,6 +229,7 @@ impl Turn {
         mut history: Vec<ChatMessage>,
         mut identity: Option<crate::person_context::IdentityTask>,
         loudness: Option<crate::audio::UtteranceLoudness>,
+        manual_jev: Option<crate::jev::ManualJev>,
     ) {
         let settings = &self.conversation.settings;
         let cleaned_raw = crate::fast::strip_asr_control_tags(&raw_text);
@@ -570,7 +572,8 @@ impl Turn {
                     None
                 }
             };
-            let jev_fut = jev.evaluate_turn(&text, &history, &tools, &mem_texts);
+            let jev_fut =
+                jev.evaluate_after_release(&text, &history, &tools, &mem_texts, manual_jev);
             let (summary_block, decision) = tokio::join!(summary_fut, jev_fut);
             if decision.applied {
                 self.timing("jev_filter");
