@@ -34,7 +34,7 @@ html.is-phone .m-ui {
   box-sizing: border-box;
 }
 
-:where(.m-ui button) {
+:where(button.m-ui, .m-ui button) {
   font: inherit;
   color: inherit;
   background: transparent;

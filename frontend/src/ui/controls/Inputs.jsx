@@ -1,7 +1,8 @@
-import React, { useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check as CheckIcon, Eye, EyeOff, Loader2, Minus, Plus, Search, X } from "lucide-react";
 
 const cx = (...parts) => parts.filter(Boolean).join(" ");
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 function stepDecimals(step) {
   if (!Number.isFinite(step) || step <= 0) return 0;
@@ -151,6 +152,17 @@ export function Stepper({
   const [draft, setDraft] = useState("");
   const inputRef = useRef(null);
   const valBtnRef = useRef(null);
+  const restoreFocusRef = useRef(false);
+
+  useIsomorphicLayoutEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    } else if (restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      valBtnRef.current?.focus();
+    }
+  }, [editing]);
 
   const atMin = disabled || value <= min;
   const atMax = disabled || value >= max;
@@ -160,21 +172,18 @@ export function Stepper({
     if (disabled) return;
     setDraft(String(value));
     setEditing(true);
-    window.setTimeout(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    }, 0);
   };
 
-  const commitDraft = () => {
+  const commitDraft = (restoreFocus = false) => {
     const next = clampStepperValue(draft, { min, max, step, fallback: value });
+    restoreFocusRef.current = restoreFocus;
     setEditing(false);
     if (next !== value) onChange?.(next);
   };
 
   const cancelEdit = () => {
+    restoreFocusRef.current = true;
     setEditing(false);
-    window.setTimeout(() => valBtnRef.current?.focus(), 0);
   };
 
   return (
@@ -197,14 +206,13 @@ export function Stepper({
           className="m-stepper-input m-num"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={commitDraft}
+          onBlur={() => commitDraft(false)}
           onKeyDown={(e) => {
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
               e.stopPropagation();
-              commitDraft();
-              window.setTimeout(() => valBtnRef.current?.focus(), 0);
+              commitDraft(true);
             } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();

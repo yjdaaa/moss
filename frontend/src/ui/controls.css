@@ -51,6 +51,10 @@
   place-items: center;
 }
 
+.m-btn-spin .m-spinner-ic {
+  color: currentColor;
+}
+
 .m-btn-pri {
   background: var(--m-primary);
   color: var(--m-primary-ink);
@@ -254,13 +258,16 @@ html.is-phone .m-link-back {
   gap: 7px;
   height: var(--m-h-estop);
   padding: 0 16px;
+  border: 0;
   border-radius: var(--m-r-estop);
   background: var(--m-red);
   color: var(--m-on-red);
+  font-family: var(--m-font);
   font-size: var(--m-fs-14);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+  cursor: pointer;
   box-shadow: var(--m-estop-sh);
   touch-action: none;
   user-select: none;
@@ -372,6 +379,11 @@ html.is-phone .m-row + .m-row.m-row-has-tile::before {
 
 .m-row-btn:active:not(:disabled) {
   background: var(--m-fill);
+}
+
+.m-card .m-row-btn:focus-visible,
+.m-pop .m-row-btn:focus-visible {
+  outline-offset: -2px;
 }
 
 @media (hover: hover) {
