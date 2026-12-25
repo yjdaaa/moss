@@ -887,6 +887,135 @@ fn raster_scan_offset_shifts_alternate_rows_against_travel() {
     assert!(write_raster(&plan, 4, 2, &options(2.2)).is_err());
 }
 
+/// 图案占满幅面时，扫描偏移只缩短行首行尾的关光滑行：不写负坐标、不超幅面，出光坐标照样错开半个偏移。
+#[test]
+fn raster_scan_offset_never_leaves_the_work_area() {
+    use crate::raster::{FlatGrid, grayscale_power_table, raster_plan_flat};
+
+    let options = |offset: f64| RasterWriterOptions {
+        pixel_size_mm: 1.0,
+        overscan_mm: 3.0,
+        work_area_width_mm: 100.0,
+        work_area_height_mm: 100.0,
+        power: 500,
+        feed_rate: 1000,
+        laser_mode: "M4",
+        snake_scan: true,
+        material: None,
+        safety_note: None,
+        power_scale: None,
+        dot_width_mm: 0.0,
+        scan_offset_mm: offset,
+        origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
+    };
+    let moves = |options: &RasterWriterOptions| -> Vec<String> {
+        let plan = raster_plan_flat(&FlatGrid::new(94, 2, 0), "horizontal", "scanline").unwrap();
+        write_raster_body(&plan, 94, 2, options).unwrap()
+    };
+    assert_eq!(
+        moves(&options(0.3)),
+        [
+            "G0 X0.000 Y0.000",
+            "G1 X2.850 S0 F1000",
+            "G1 X96.850 S500",
+            "G1 X99.850 S0",
+            "G0 X100.000 Y1.000",
+            "G1 X97.150 S0",
+            "G1 X3.150 S500",
+            "G1 X0.150 S0",
+        ]
+    );
+    // 单向扫描没有来回错位，偏移不起作用
+    let one_way = |offset: f64| RasterWriterOptions {
+        snake_scan: false,
+        ..options(offset)
+    };
+    assert_eq!(moves(&one_way(0.3)), moves(&one_way(0.0)));
+
+    let profile = MotionProfile::default();
+    let table = grayscale_power_table(4, 100, 500);
+    // (出光起止 x, 功率)，按写出顺序
+    let burns = |gcode: &str| -> Vec<(f64, f64)> {
+        let mut at = (0.0, 0.0);
+        let mut out = Vec::new();
+        for m in parse_moves(gcode) {
+            let to = (m.x.unwrap_or(at.0), m.y.unwrap_or(at.1));
+            if m.power.unwrap_or(0.0) > 0.0 {
+                out.push(if to.1 == at.1 {
+                    (at.0, to.0)
+                } else {
+                    (at.1, to.1)
+                });
+            }
+            at = to;
+        }
+        out
+    };
+    for offset in [0.3, -0.3] {
+        for origin in [(0.0, 0.0), (10.0, 20.0)] {
+            for axis in ["horizontal", "vertical", "merged", "grayscale"] {
+                let label = format!("{axis} offset={offset} origin={origin:?}");
+                let vertical = axis == "vertical";
+                let free = 94 - if vertical { origin.1 } else { origin.0 } as usize;
+                let (w, h) = if vertical { (3, free) } else { (free, 3) };
+                let write = |scan_offset_mm: f64| -> RasterGcodeBundle {
+                    let options = RasterWriterOptions {
+                        scan_offset_mm,
+                        origin_offset_mm: origin,
+                        ..options(0.0)
+                    };
+                    if axis == "grayscale" {
+                        let levels = FlatGrid::new(w, h, 2);
+                        return write_grayscale_raster_flat_with_analysis(
+                            &levels, &table, &options, 1, &profile,
+                        )
+                        .unwrap();
+                    }
+                    let direction = if vertical { "vertical" } else { "horizontal" };
+                    let plan =
+                        raster_plan_flat(&FlatGrid::new(w, h, 0), direction, "scanline").unwrap();
+                    // 网格高度报少一行时最下两行落到同一个 Y，走同 Y 合并的分支
+                    let grid_height = if axis == "merged" { h - 1 } else { h };
+                    write_raster_with_analysis(&plan, w, grid_height, &options, 1, &profile)
+                        .unwrap()
+                };
+                let shifted = write(offset);
+                let extents = motion_extents(&shifted.gcode).unwrap().unwrap();
+                assert!(
+                    extents.min_x >= 0.0 && extents.min_y >= 0.0,
+                    "{label}: {extents:?}"
+                );
+                let reach = if vertical {
+                    extents.max_y
+                } else {
+                    extents.max_x
+                };
+                assert_eq!(reach, 100.0, "{label}");
+                assert_eq!(shifted.extents, Some(extents), "{label}：分析与文本要一致");
+                let reference = estimate_time_with(&shifted.gcode, &profile);
+                assert!(
+                    (shifted.time_estimate.estimated_seconds - reference.estimated_seconds).abs()
+                        <= 0.1 + 1e-9,
+                    "{label}"
+                );
+
+                let plain = burns(&write(0.0).gcode);
+                let moved = burns(&shifted.gcode);
+                assert_eq!(plain.len(), moved.len(), "{label}");
+                for (a, b) in plain.iter().zip(&moved) {
+                    let against_travel = -offset / 2.0 * (a.1 - a.0).signum();
+                    assert!(
+                        (b.0 - a.0 - against_travel).abs() < 1e-9
+                            && (b.1 - a.1 - against_travel).abs() < 1e-9,
+                        "{label}: {a:?} → {b:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn p1_fast_f64_3_and_fast_writers_match_format_reference_byte_for_byte() {
     let cases = [

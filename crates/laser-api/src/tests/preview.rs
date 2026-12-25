@@ -1083,6 +1083,55 @@ fn oversized_image_is_fitted_and_oversized_gcode_is_refused_before_sending() {
     assert_eq!(send["detail"]["error_code"], "job_exceeds_travel", "{send}");
 }
 
+/// 占满行程宽度的图片带上扫描偏移后，仍要在行程内、不写负坐标，能通过发送前的行程检查。
+#[test]
+fn full_width_image_with_scan_offset_passes_the_travel_check() {
+    let temp = tempfile::tempdir().unwrap();
+    image::GrayImage::from_pixel(1200, 60, image::Luma([0]))
+        .save(temp.path().join("full.png"))
+        .unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_store(std::sync::Arc::new(laser_runtime::MemoryStore::new()))
+    .with_generated_root(temp.path().to_path_buf())
+    .with_preview_roots(vec![temp.path().to_path_buf()]);
+    let limits = laser_device::MachineLimits {
+        x_travel_mm: Some(100.0),
+        y_travel_mm: Some(100.0),
+        ..Default::default()
+    };
+    for mode in ["threshold", "grayscale"] {
+        for offset in [0.3, -0.3] {
+            let preview = post_json(
+                &service,
+                "/api/workflow",
+                &serde_json::json!({
+                    "action": "preview", "source_type": "image", "image_file": "full.png",
+                    "material": "椴木", "thickness_mm": 3, "image_mode": mode,
+                    "work_area_width_mm": 100, "work_area_height_mm": 100,
+                    "fill_options": {"scan_offset_mm": offset}
+                }),
+            );
+            assert_eq!(preview["success"], true, "{preview}");
+            let artifacts = &preview["result"]["artifacts"];
+            assert_eq!(artifacts["scan_options"]["scan_offset_mm"], offset);
+            let gcode = std::fs::read_to_string(
+                temp.path().join(artifacts["gcode_file"].as_str().unwrap()),
+            )
+            .unwrap();
+            let extents = laser_core::gcode::motion_extents(&gcode).unwrap().unwrap();
+            assert_eq!(
+                (extents.min_x, extents.max_x),
+                (0.0, 100.0),
+                "{mode} {offset}"
+            );
+            check_job_fits_machine(&gcode, &limits).unwrap();
+        }
+    }
+}
+
 /// 2026-11-16（技术书 r38）：图片模式对齐 LightBurn Image Mode——新字段生效、在产物中回显、非法值中文 400。
 #[test]
 fn image_preview_supports_lightburn_image_modes() {

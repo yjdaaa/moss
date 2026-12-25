@@ -106,7 +106,7 @@ pub struct RasterWriterOptions {
     pub dot_width_mm: f64,
     /// 双向扫描偏移（mm，LightBurn Scanning Offset，2026-11-17 技术书 r45）：蛇形扫描时每行逆着自己的
     /// 行进方向挪一半，来回两行的出光错位正好抵消（与矢量填充相同）；0 表示不补偿。
-    /// 一半不能超过过扫描距离（整行平移后不会越过起点）。
+    /// 一半不能超过过扫描距离（出光段平移后不会越过起点）；行首行尾的关光滑行夹在幅面内。
     pub scan_offset_mm: f64,
     /// 图层排版偏移（mm，`(ox, oy)`，默认 `(0.0, 0.0)`）：所有写出的机器 X / Y 坐标平移该偏移量。
     pub origin_offset_mm: (f64, f64),
@@ -140,6 +140,21 @@ fn row_shift(options: &RasterWriterOptions, reverse: bool) -> f64 {
     } else {
         -options.scan_offset_mm / 2.0
     }
+}
+
+/// 一行扫描的起止位置（mm，未加图层排版偏移）：出光段先平移再各让出一个过扫描，最后夹进幅面。
+/// 夹取必须在平移之后，否则占满幅面的图会越过起点或右边界半个偏移。
+fn scan_bounds(
+    min_start: f64,
+    max_end: f64,
+    shift: f64,
+    max_sweep_mm: f64,
+    options: &RasterWriterOptions,
+) -> (f64, f64) {
+    (
+        (min_start - options.overscan_mm + shift).max(0.0),
+        (max_end + options.overscan_mm + shift).min(max_sweep_mm),
+    )
 }
 
 fn validate_raster_options(
@@ -278,14 +293,13 @@ pub(super) fn build_raster_scanlines(
                             options.power,
                         ));
                     }
-                    let scan_start = add_sweep((min_start - options.overscan_mm).max(0.0) + shift);
-                    let scan_end =
-                        add_sweep((max_end + options.overscan_mm).min(max_sweep_mm) + shift);
+                    let (scan_start, scan_end) =
+                        scan_bounds(min_start, max_end, shift, max_sweep_mm, options);
                     PreparedScanline {
                         is_vertical: false,
                         fixed_coord: add_fixed(y_mm),
-                        scan_start,
-                        scan_end,
+                        scan_start: add_sweep(scan_start),
+                        scan_end: add_sweep(scan_end),
                         reverse,
                         runs: shifted,
                     }
@@ -343,9 +357,8 @@ pub(super) fn build_raster_scanlines(
                     let min_start = runs.first().map_or(0.0, |r| r.0);
                     let max_end = runs.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
                     let shift = row_shift(options, reverse);
-                    let scan_start = add_sweep((min_start - options.overscan_mm).max(0.0) + shift);
-                    let scan_end =
-                        add_sweep((max_end + options.overscan_mm).min(max_sweep_mm) + shift);
+                    let (scan_start, scan_end) =
+                        scan_bounds(min_start, max_end, shift, max_sweep_mm, options);
                     let shifted: Vec<(f64, f64, i32)> = runs
                         .into_iter()
                         .map(|(s, e)| {
@@ -359,8 +372,8 @@ pub(super) fn build_raster_scanlines(
                     PreparedScanline {
                         is_vertical: false,
                         fixed_coord: add_fixed(y_mm),
-                        scan_start,
-                        scan_end,
+                        scan_start: add_sweep(scan_start),
+                        scan_end: add_sweep(scan_end),
                         reverse,
                         runs: shifted,
                     }
@@ -468,8 +481,8 @@ pub(super) fn build_raster_scanlines(
                 .map(|(_, e)| *e)
                 .fold(f64::NEG_INFINITY, f64::max);
             let shift = row_shift(options, reverse);
-            let scan_start = add_sweep((min_start - options.overscan_mm).max(0.0) + shift);
-            let scan_end = add_sweep((max_end + options.overscan_mm).min(max_sweep_mm) + shift);
+            let (scan_start, scan_end) =
+                scan_bounds(min_start, max_end, shift, max_sweep_mm, options);
             let runs: Vec<(f64, f64, i32)> = shifted_runs
                 .into_iter()
                 .map(|(s, e)| {
@@ -483,8 +496,8 @@ pub(super) fn build_raster_scanlines(
             PreparedScanline {
                 is_vertical,
                 fixed_coord: add_fixed(fixed_coord),
-                scan_start,
-                scan_end,
+                scan_start: add_sweep(scan_start),
+                scan_end: add_sweep(scan_end),
                 reverse,
                 runs,
             }
@@ -1042,8 +1055,11 @@ where
         if runs.is_empty() {
             continue;
         }
-        let scan_start = (runs[0].0 - options.overscan_mm).max(0.0);
-        let scan_end = (runs[runs.len() - 1].1 + options.overscan_mm).min(max_x_mm);
+        let reverse = options.snake_scan && emitted_lines % 2 == 1;
+        emitted_lines += 1;
+        let shift = row_shift(options, reverse);
+        let (scan_start, scan_end) =
+            scan_bounds(runs[0].0, runs[runs.len() - 1].1, shift, max_x_mm, options);
         if trim > 0.0 {
             for index in 0..runs.len() {
                 let joined_before = index > 0 && (runs[index - 1].1 - runs[index].0).abs() < 1e-9;
@@ -1058,10 +1074,6 @@ where
             }
         }
         let y = add_y((height_mm - pixel - line as f64 * pixel).max(0.0));
-        let reverse = options.snake_scan && emitted_lines % 2 == 1;
-        emitted_lines += 1;
-        let shift = row_shift(options, reverse);
-        let (scan_start, scan_end) = (add_x(scan_start + shift), add_x(scan_end + shift));
         for run in &mut runs {
             run.0 = add_x(run.0 + shift);
             run.1 = add_x(run.1 + shift);
@@ -1069,8 +1081,8 @@ where
         scanlines.push(PreparedScanline {
             is_vertical: false,
             fixed_coord: y,
-            scan_start,
-            scan_end,
+            scan_start: add_x(scan_start),
+            scan_end: add_x(scan_end),
             reverse,
             runs,
         });
