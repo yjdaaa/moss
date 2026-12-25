@@ -8,7 +8,7 @@
 
 - **现象**：本机 AI 排查模型、语音整链、激光或界面问题时缺少统一入口，难以在开测前判断前提、费用与真机边界，各子脚本退出码与归档结构也不统一。
 - **根因与修复**：新增 `scripts/ai-test.mjs` 及 `scripts/ai-test/{registry.json,runners.mjs,archive.mjs,stats.mjs}`，提供 `list`/`describe`/`doctor`/`run`/`compare` 与 `--json`；强制点名运行、白名单拦截选设备/地址参数与仓库内归档、付费项缺 `--accept-cost` 零请求拦截、统一 0～4 退出码与真实性规则（未连即 `not_tested` 退出 3、零样本不通过、中途断连作废、统计分档与归因诊断）、前 8 列兼容桌面导出的 `samples.csv`；补齐 `.agents/skills/moss-test/SKILL.md` 及文档入口。未改 Rust 与前端代码，安全门禁不变。
-- **验证**：新增 `scripts/tests/ai-test.test.mjs`（18 项，含防过期、本地假服务、脱敏与退出码翻译），在临时空运行目录实跑 `list`/`doctor`/`run ai.slot --slot voice_llm`/`run laser.readonly` 核验未连退出 3；未连真实运行中 MOSS、真实激光机、真实小智与真实付费接口（`unverified`）。
+- **验证**：新增 `scripts/tests/ai-test.test.mjs`（27 项，含防过期、本地假服务、脱敏、退出码翻译与续修回归），在临时空运行目录实跑 `list`/`doctor`/`run ai.slot --slot voice_llm`/`run laser.readonly` 核验未连退出 3；未连真实运行中 MOSS、真实激光机、真实小智与真实付费接口（`unverified`）。
 - **关联**：`scripts/ai-test.mjs`、`scripts/ai-test/{registry.json,runners.mjs,archive.mjs,stats.mjs}`、`scripts/tests/ai-test.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`AGENTS.md`、`docs/README.md`、`docs/developer/standards.md`。
 
 ### 按键松手复用 Jev 改用 750 毫秒时限，修正 Colab 备用合成统计与悬停预连提示

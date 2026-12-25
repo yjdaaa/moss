@@ -17,6 +17,7 @@ import {
   L0_SCENARIOS_PATH,
   REGISTRY_PATH,
   loadRegistry,
+  probeLocalLaserWeb,
   translateChildScriptOutcome,
 } from "../ai-test/runners.mjs";
 import { computeLatencyStats, diagnoseSamples, summarizeSampleGroups } from "../ai-test/stats.mjs";
@@ -751,14 +752,15 @@ test("假服务：ai.chain 优先选本机真人录音、无录音醒目标明�
           ok: true,
           failed_step: null,
           total_ms: 2600,
+          prepare_ms: 200,
           first_audio_ms: 2300,
           input_source: hasAudio ? "recording" : "synthesized",
           steps: [
-            { key: "vad", status: "passed", elapsed_ms: 30, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "energy", source: "local", fallback: false, category: null },
+            { key: "vad", status: "passed", elapsed_ms: 30, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "silero", source: "local", fallback: false, category: null },
             { key: "asr", status: "passed", elapsed_ms: 150, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "sense_voice", source: "local", fallback: false, category: null },
             { key: "jev", status: "passed", elapsed_ms: 820, first_token_ms: null, provider_id: "p_jev", provider_name: "TypeSafe", model_id: "jev-1.14", source: "cloud", fallback: false, category: null },
             { key: "llm", status: "passed", elapsed_ms: 500, first_token_ms: 200, provider_id: "p_llm", provider_name: "假对话", model_id: "llm-fast", source: "cloud", fallback: false, category: null },
-            { key: "tts", status: "passed", elapsed_ms: 200, first_token_ms: 80, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: true, category: null },
+            { key: "tts", status: "passed", elapsed_ms: 200, first_token_ms: 80, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: !hasAudio, category: null },
           ],
           recognized_chars: 8,
           reply_chars: 12,
@@ -775,14 +777,15 @@ test("假服务：ai.chain 优先选本机真人录音、无录音醒目标明�
     writeFakeDebugRuntime(rtNoRec, server.port);
     writeFakeDebugRuntime(rtWithRec, server.port);
 
-    // 1. 无录音 -> 改用合成音并醒目标明；Jev > 750ms -> MOSS 设置；未归因 2600-1700=900ms -> MOSS；备用合成单独归组
+    // 1. 无录音 + 备用合成顶替 -> 改用合成音并醒目标明、备用合成不算主链通过（exit 1）、Jev > 750ms -> MOSS 设置、扣除 prepare_ms 后未归因 700ms -> MOSS、备用合成单独归组
     const resSynth = await executeAiTest(
       ["run", "ai.chain", "--count", "1", "--accept-cost", "--runtime-dir", rtNoRec],
       { silent: true },
     );
-    assert.equal(resSynth.exitCode, 0);
+    assert.equal(resSynth.exitCode, 1);
     assert.equal(seenBodies[0].audio_wav_base64, undefined);
     assert.match(resSynth.reportMd, /合成声音/);
+    assert.match(resSynth.reportMd, /主合成未通过，由备用合成顶替/);
     assert.ok(resSynth.payload.stats_by_group.some((g) => g.slot === "voice_tts" && g.fallback === true));
     assert.ok(
       resSynth.payload.diagnosis.some((d) => d.owner === "moss_setting" && d.code === "jev_exceeds_750ms"),
@@ -849,7 +852,7 @@ test("归因：覆盖 5xx/首字慢第三方、429 待定/多发、401/403 账�
   assert.equal(diag5xx[0].owner, "third_party");
 
   const diagSlow = diagnoseSamples([
-    { mode: "single", slot: "voice_llm", ok: true, voided: false, elapsed_ms: 2100, stages: { headers_ms: 1950, first_reasoning_ms: null, tool_call_ms: null } },
+    { mode: "single", slot: "voice_llm", provider_id: "p1", model_id: "m1", ok: true, voided: false, elapsed_ms: 2100, stages: { headers_ms: 120, first_reasoning_ms: 1950, tool_call_ms: null } },
   ]);
   assert.equal(diagSlow[0].owner, "third_party");
 
@@ -871,13 +874,14 @@ test("归因：覆盖 5xx/首字慢第三方、429 待定/多发、401/403 账�
   assert.equal(diag422[0].owner, "moss");
 
   const diagSinglePassChainFail = diagnoseSamples([
-    { mode: "single", slot: "voice_llm", ok: true, voided: false, elapsed_ms: 150 },
+    { mode: "single", slot: "voice_llm", provider_id: "p1", model_id: "m1", ok: true, voided: false, elapsed_ms: 150 },
     {
       mode: "chain",
       ok: false,
       voided: false,
       elapsed_ms: 400,
-      steps: [{ key: "llm", status: "failed", elapsed_ms: 200, source: "cloud", fallback: false, category: "application" }],
+      prepare_ms: 50,
+      steps: [{ key: "llm", status: "failed", provider_id: "p1", model_id: "m1", elapsed_ms: 200, source: "cloud", fallback: false, category: "application" }],
     },
   ]);
   assert.ok(diagSinglePassChainFail.some((d) => d.owner === "moss" && d.code === "single_pass_chain_fail"));
@@ -1046,4 +1050,528 @@ test("CSV 导出：无耗时样本写空串绝不写 0，且严格保持前 8 �
   const cols = lines[1].split(",");
   assert.equal(cols[6], '"失败"');
   assert.equal(cols[7], '""', "未测到耗时应为空串，绝不能填 0");
+});
+
+// ---------- 8. 续修回归测试（1–9 条） ----------
+
+test("续修 #1：probeLocalLaserWeb 只认 laser_connected===true，请求失败不冒充空闲", async () => {
+  const rtDir = makeTempDir("moss-probe-laser-");
+  let stopStatus = 200;
+  let sysStatus = 200;
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/api/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (rec.path === "/api/system/info") {
+      res.writeHead(sysStatus, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          result: {
+            laser_connected: false,
+            laser_verified_connection: { mode: "network", fields: { network_host: "192.168.1.9" } },
+            laser_dry_run_enabled: false,
+          },
+        }),
+      );
+      return;
+    }
+    if (rec.path === "/api/jobs/stop-targets") {
+      res.writeHead(stopStatus, { "Content-Type": "application/json" });
+      res.end(stopStatus === 200 ? JSON.stringify({ result: { jobs: [] } }) : "error");
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFileSync(
+      join(rtDir, "settings.json"),
+      JSON.stringify({
+        web_port: server.port,
+        laser_verified_connection: { mode: "network", fields: { network_host: "192.168.1.9" } },
+      }),
+      "utf8",
+    );
+
+    // 仅记住过历史连接但当前 laser_connected=false -> 必须判未连接
+    const p1 = await probeLocalLaserWeb({ runtimeDir: rtDir });
+    assert.equal(p1.laser_connected, false, "历史 laser_verified_connection 绝不能冒充当前已连接");
+
+    // /api/jobs/stop-targets 请求失败 -> laser_idle 必须为 null（未知），绝不能判为 true
+    stopStatus = 500;
+    const p2 = await probeLocalLaserWeb({ runtimeDir: rtDir });
+    assert.equal(p2.laser_idle, null, "stop-targets 失败时不得假定空闲");
+
+    // /api/system/info 失败 -> laser_connected 必须为 null，laser.readonly 必须退出 3
+    sysStatus = 500;
+    const p3 = await probeLocalLaserWeb({ runtimeDir: rtDir });
+    assert.equal(p3.laser_connected, null);
+    const l1 = await executeAiTest(["run", "laser.readonly", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(l1.exitCode, 3);
+    assert.equal(l1.payload.status, "not_tested");
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("续修 #2：first_token_ms 不造假，headers_ms/first_reasoning_ms/first_audio_ms/prepare_ms 各自本名成列", async () => {
+  const rtDir = makeTempDir("moss-no-fake-ft-");
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sampleManifest()));
+      return;
+    }
+    if (rec.path === "/debug/v1/ai/slots/voice_llm/test") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          slot: "voice_llm",
+          provider_id: "p_llm",
+          provider_name: "假对话",
+          model_id: "llm-fast",
+          protocol: "openai_compat",
+          elapsed_ms: 420,
+          stages: { headers_ms: 85, first_reasoning_ms: 210, tool_call_ms: null },
+          http_status: 200,
+          warning: null,
+          error: null,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 1, remaining: 99 },
+        }),
+      );
+      return;
+    }
+    if (rec.path === "/debug/v1/voice/chain-test") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          failed_step: null,
+          total_ms: 1400,
+          prepare_ms: 200,
+          first_audio_ms: 1100,
+          input_source: "synthesized",
+          steps: [
+            { key: "vad", status: "passed", elapsed_ms: 30, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "silero", source: "local", fallback: false, category: null },
+            { key: "llm", status: "passed", elapsed_ms: 500, first_token_ms: 190, provider_id: "p_llm", provider_name: "假对话", model_id: "llm-fast", source: "cloud", fallback: false, category: null },
+          ],
+          recognized_chars: 6,
+          reply_chars: 10,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const slotRes = await executeAiTest(
+      ["run", "ai.slot", "--slot", "voice_llm", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    const slotSample = JSON.parse(readFileSync(join(slotRes.archiveDir, "samples.jsonl"), "utf8").trim());
+    assert.equal(slotSample.first_token_ms, null, "单模型不得用 headers_ms 或 first_reasoning_ms 冒充 first_token_ms");
+    assert.equal(slotSample.headers_ms, 85);
+    assert.equal(slotSample.first_reasoning_ms, 210);
+    assert.equal(slotRes.payload.stats_by_group[0].cold_sample.first_token_ms, null);
+
+    const slotCsv = readFileSync(join(slotRes.archiveDir, "samples.csv"), "utf8").replace(/^\uFEFF/, "").trim().split("\r\n");
+    const headers = slotCsv[0].split(",");
+    for (const col of ["first_token_ms", "headers_ms", "first_reasoning_ms", "first_audio_ms", "prepare_ms"]) {
+      assert.ok(headers.includes(col), `CSV 缺少独立列 ${col}`);
+    }
+    const rowCols = slotCsv[1].split(",");
+    assert.equal(rowCols[headers.indexOf("first_token_ms")], '""');
+    assert.equal(rowCols[headers.indexOf("headers_ms")], '"85"');
+    assert.equal(rowCols[headers.indexOf("first_reasoning_ms")], '"210"');
+
+    const chainRes = await executeAiTest(
+      ["run", "ai.chain", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    const chainSample = JSON.parse(readFileSync(join(chainRes.archiveDir, "samples.jsonl"), "utf8").trim());
+    assert.equal(chainSample.first_token_ms, null, "整链不得把 first_audio_ms 填进 first_token_ms");
+    assert.equal(chainSample.first_audio_ms, 1100);
+    assert.equal(chainSample.prepare_ms, 200);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("续修 #3：整链 fallback=true（备用合成顶替）不算主链通过，写明原因", async () => {
+  const rtDir = makeTempDir("moss-chain-fallback-");
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sampleManifest()));
+      return;
+    }
+    if (rec.path === "/debug/v1/voice/chain-test") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          failed_step: null,
+          total_ms: 1200,
+          prepare_ms: 100,
+          first_audio_ms: 950,
+          input_source: "synthesized",
+          steps: [
+            { key: "llm", status: "passed", elapsed_ms: 400, first_token_ms: 180, provider_id: "p_llm", provider_name: "假对话", model_id: "llm-fast", source: "cloud", fallback: false, category: null },
+            { key: "tts", status: "passed", elapsed_ms: 200, first_token_ms: 70, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: true, category: null },
+          ],
+          recognized_chars: 5,
+          reply_chars: 8,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const res = await executeAiTest(
+      ["run", "ai.chain", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(res.exitCode, 1, "备用合成顶替主合成时绝不能退出 0");
+    assert.equal(res.payload.status, "failed");
+    assert.equal(res.payload.results[0].passed_samples, 0);
+    assert.equal(res.payload.results[0].failed_samples, 1);
+    assert.match(res.reportMd, /主合成未通过，由备用合成顶替/);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("续修 #4：未知模型名写“未知”不写死默认名，local_gateway 注明无法确认是否在本机", async () => {
+  const rtDir = makeTempDir("moss-unknown-model-");
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify(
+          sampleManifest({
+            slots: [
+              {
+                slot: "voice_llm",
+                bound: true,
+                provider_id: "gw1",
+                provider_name: "本机网关",
+                model_id: "qwen3:8b",
+                protocol: "local_gateway",
+                may_bill: "no",
+                reserve: 0,
+                available: true,
+                unavailable_reason: null,
+                next_step: null,
+              },
+            ],
+          }),
+        ),
+      );
+      return;
+    }
+    if (rec.path === "/debug/v1/ai/slots/voice_llm/test") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          slot: "voice_llm",
+          provider_id: "gw1",
+          provider_name: "本机网关",
+          model_id: "qwen3:8b",
+          protocol: "local_gateway",
+          elapsed_ms: 120,
+          stages: null,
+          http_status: 200,
+          warning: null,
+          error: null,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const gwRes = await executeAiTest(
+      ["run", "ai.slot", "--slot", "voice_llm", "--count", "1", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(gwRes.exitCode, 0);
+    assert.match(gwRes.reportMd, /经本机网关，无法确认实际模型是否在本机/);
+
+    // 后端未给模型名时应写“未知”，绝不写死 energy 或 备用合成
+    const unknownChainSamples = [
+      {
+        at: "2026-12-25T10:00:00Z",
+        test_id: "ai.chain",
+        mode: "chain",
+        ok: false,
+        voided: false,
+        cold: true,
+        elapsed_ms: 500,
+        evidence: "local_real",
+        steps: [
+          { key: "vad", status: "passed", elapsed_ms: 10, provider_id: null, provider_name: null, model_id: null, source: "local", fallback: false },
+          { key: "tts", status: "passed", elapsed_ms: 120, provider_id: null, provider_name: null, model_id: null, source: "local", fallback: true },
+        ],
+      },
+    ];
+    const groups = summarizeSampleGroups(unknownChainSamples);
+    const vadGroup = groups.find((g) => g.slot === "voice_vad");
+    const ttsGroup = groups.find((g) => g.slot === "voice_tts");
+    assert.equal(vadGroup.model_id, "未知", "缺失 VAD model_id 不得写死 energy");
+    assert.equal(ttsGroup.model_id, "未知", "缺失备用合成 model_id 不得写死 备用合成");
+    const csv = buildSamplesCsv(unknownChainSamples);
+    assert.ok(!csv.includes('"energy"'), "CSV 不得伪造 energy 模型名");
+    assert.ok(!csv.includes('"备用合成"'), "CSV 模型列不得伪造 备用合成");
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("续修 #5：voice_asr 部分样本出错或坏 JSON 行均不能判 passed，且写明数量", () => {
+  const partialFail = translateChildScriptOutcome({
+    kind: "voice_asr",
+    childExitCode: 0,
+    resultsJsonlCount: 5,
+    resultsJsonlOkCount: 4,
+    resultsJsonlBadLines: 0,
+  });
+  assert.equal(partialFail.status, "failed");
+  assert.equal(partialFail.exit_code, 1);
+  assert.match(partialFail.reason, /失败 1/);
+
+  const badJson = translateChildScriptOutcome({
+    kind: "voice_asr",
+    childExitCode: 0,
+    resultsJsonlCount: 4,
+    resultsJsonlOkCount: 4,
+    resultsJsonlBadLines: 2,
+  });
+  assert.equal(badJson.status, "failed");
+  assert.equal(badJson.exit_code, 1);
+  assert.match(badJson.reason, /坏行 2/);
+});
+
+test("续修 #6：ai.chain 不要求 voice_service_running，只看 manifest available", async () => {
+  const reg = loadRegistry();
+  const chainDef = reg.tests.find((t) => t.id === "ai.chain");
+  assert.ok(!chainDef.requires.includes("voice_service_running"), "registry 中 ai.chain 不应要求 voice_service_running");
+
+  const rtDir = makeTempDir("moss-chain-nosvc-");
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sampleManifest({ voice_service_running: false })));
+      return;
+    }
+    if (rec.path === "/debug/v1/voice/chain-test") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          failed_step: null,
+          total_ms: 900,
+          prepare_ms: 150,
+          first_audio_ms: 700,
+          input_source: "synthesized",
+          steps: [
+            { key: "asr", status: "passed", elapsed_ms: 200, first_token_ms: null, provider_id: "local", provider_name: "本机", model_id: "sense_voice", source: "local", fallback: false, category: null },
+            { key: "tts", status: "passed", elapsed_ms: 300, first_token_ms: 80, provider_id: "local", provider_name: "本机", model_id: "kokoro", source: "local", fallback: false, category: null },
+          ],
+          recognized_chars: 4,
+          reply_chars: 6,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const res = await executeAiTest(
+      ["run", "ai.chain", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(res.exitCode, 0, "voice_service_running=false 时只要 manifest available=true 应允许执行整链");
+    assert.equal(res.payload.status, "passed");
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("续修 #7：409 laser_job_active 直接停止不重试；配额用尽提示重开开关；整链默认超时 200 秒", async () => {
+  const runnersMod = await import("../ai-test/runners.mjs");
+  assert.equal(runnersMod.DEFAULT_CHAIN_TIMEOUT_MS, 200_000, "整链默认客户端超时应为 200 秒（大于后端 180 秒上限）");
+
+  const rtDir = makeTempDir("moss-laser-busy-");
+  let postCount = 0;
+  let remainingQuota = 100;
+
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify(
+          sampleManifest({
+            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - remainingQuota, remaining: remainingQuota },
+          }),
+        ),
+      );
+      return;
+    }
+    if (rec.path === "/debug/v1/ai/slots/voice_llm/test") {
+      postCount += 1;
+      res.writeHead(409, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "laser_job_active", message: "激光加工中", next_step: "等加工完成", retryable: false }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const busyRes = await executeAiTest(
+      ["run", "ai.slot", "--slot", "voice_llm", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true, busyRetryDelayMs: 5 },
+    );
+    assert.equal(busyRes.exitCode, 3);
+    assert.equal(postCount, 1, "409 laser_job_active 必须直接停止，绝不重试");
+
+    remainingQuota = 0;
+    const quotaRes = await executeAiTest(
+      ["run", "ai.slot", "--slot", "voice_llm", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(quotaRes.exitCode, 3);
+    assert.doesNotMatch(quotaRes.payload.not_tested[0].next_step, /等待 24 小时配额重置/);
+    assert.match(quotaRes.payload.not_tested[0].next_step, /重新打开开关/);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("续修 #8：prepare_ms 扣除与 null 保护、single_pass_chain_fail 严格比对 provider+model、headers_ms 归因不写死第三方", () => {
+  // prepare_ms=null 时不得产出未归因->MOSS
+  const noPrep = diagnoseSamples([
+    {
+      mode: "chain",
+      ok: true,
+      voided: false,
+      elapsed_ms: 2600,
+      prepare_ms: null,
+      steps: [{ key: "llm", status: "passed", elapsed_ms: 1000, source: "cloud", fallback: false }],
+    },
+  ]);
+  assert.ok(!noPrep.some((d) => d.code === "unattributed_chain_overhead"), "prepare_ms 为 null 时不得误判未归因->MOSS");
+
+  // 扣除 prepare_ms 后差值仅 100ms -> 不报错
+  const smallGap = diagnoseSamples([
+    {
+      mode: "chain",
+      ok: true,
+      voided: false,
+      elapsed_ms: 2600,
+      prepare_ms: 1500,
+      steps: [{ key: "llm", status: "passed", elapsed_ms: 1000, source: "cloud", fallback: false }],
+    },
+  ]);
+  assert.ok(!smallGap.some((d) => d.code === "unattributed_chain_overhead"));
+
+  // 扣除 prepare_ms 后仍剩 900ms -> 报 MOSS 并列 prepare_ms 依据
+  const bigGap = diagnoseSamples([
+    {
+      mode: "chain",
+      ok: true,
+      voided: false,
+      elapsed_ms: 2600,
+      prepare_ms: 700,
+      steps: [{ key: "llm", status: "passed", elapsed_ms: 1000, source: "cloud", fallback: false }],
+    },
+  ]);
+  const gapFinding = bigGap.find((d) => d.code === "unattributed_chain_overhead");
+  assert.ok(gapFinding && gapFinding.owner === "moss");
+  assert.ok(gapFinding.evidence.some((e) => e.includes("prepare_ms=700")));
+
+  // single_pass_chain_fail：provider_id 或 model_id 不同时不成立
+  const diffModel = diagnoseSamples([
+    { mode: "single", slot: "voice_llm", provider_id: "pA", model_id: "mA", ok: true, voided: false, elapsed_ms: 120 },
+    {
+      mode: "chain",
+      ok: false,
+      voided: false,
+      elapsed_ms: 400,
+      prepare_ms: 50,
+      steps: [{ key: "llm", status: "failed", provider_id: "pB", model_id: "mB", elapsed_ms: 200, source: "cloud", fallback: false, category: "application" }],
+    },
+  ]);
+  assert.ok(!diffModel.some((d) => d.code === "single_pass_chain_fail"), "不同 provider/model 不得判为单测通而整链失败");
+
+  const sameModel = diagnoseSamples([
+    { mode: "single", slot: "voice_llm", provider_id: "pA", model_id: "mA", ok: true, voided: false, elapsed_ms: 120 },
+    {
+      mode: "chain",
+      ok: false,
+      voided: false,
+      elapsed_ms: 400,
+      prepare_ms: 50,
+      steps: [{ key: "llm", status: "failed", provider_id: "pA", model_id: "mA", elapsed_ms: 200, source: "cloud", fallback: false, category: "application" }],
+    },
+  ]);
+  assert.ok(sameModel.some((d) => d.code === "single_pass_chain_fail" && d.owner === "moss"));
+
+  // 仅凭 headers_ms 慢不能写死属第三方，应写“对方或网络，无法再细分”
+  const headersOnly = diagnoseSamples([
+    {
+      mode: "single",
+      slot: "voice_llm",
+      provider_id: "pA",
+      model_id: "mA",
+      ok: true,
+      voided: false,
+      elapsed_ms: 2100,
+      stages: { headers_ms: 1950, first_reasoning_ms: null, tool_call_ms: null },
+    },
+  ]);
+  assert.ok(headersOnly.length >= 1);
+  assert.notEqual(headersOnly[0].owner, "third_party", "仅凭 headers_ms 不得写死属第三方");
+  assert.match(headersOnly[0].summary, /对方或网络，无法再细分/);
+});
+
+test("续修 #9：SKILL.md description 在前 200 字含触发词且 ≤1024 字符", () => {
+  const skillText = readFileSync(SKILL_PATH, "utf8");
+  const descMatch = skillText.match(/^description:\s*(.+)$/m);
+  assert.ok(descMatch);
+  const desc = descMatch[1].trim();
+  assert.ok([...desc].length <= 1024, `description 长度 ${[...desc].length} 超过 1024`);
+  const head200 = [...desc].slice(0, 200).join("");
+  for (const kw of ["测试", "测速", "延迟", "语音慢", "整链", "模拟机", "空跑", "摄像头", "声纹", "记忆"]) {
+    assert.ok(head200.includes(kw), `SKILL description 前 200 字缺少触发词：${kw}`);
+  }
 });
