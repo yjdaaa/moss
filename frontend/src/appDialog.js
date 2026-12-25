@@ -135,7 +135,7 @@ export function showDialog(options = {}) {
   const requireCheck = normalizeRequireCheck(options.requireCheck);
 
   if (!hostMounted) {
-    return Promise.resolve(fallbackNative(kind, title, message, defaultValue));
+    return Promise.resolve(fallbackNative(kind, title, message, defaultValue, { items, warning, requireCheck }));
   }
 
   return new Promise((resolve) => {
@@ -327,10 +327,21 @@ function defaultTitle(kind, tone) {
  * 原生降级。桌面端 Tauri 的对话框插件把 window.confirm 换成了返回 Promise 的异步函数，
  * 直接当布尔值用会永远判为“确认”（2026-10-15 实机发现）；所以一律 await，出错按取消处理。
  */
-async function fallbackNative(kind, title, message, defaultValue = "") {
-  const text = title && message ? `${title}\n\n${message}` : title || message;
+async function fallbackNative(kind, title, message, defaultValue = "", { items, warning, requireCheck } = {}) {
+  const text = [title, message, items?.map((row) => `${row.label}：${row.value}`).join("\n"), warning?.text]
+    .filter(Boolean)
+    .join("\n\n");
   if (typeof window === "undefined") {
     return kind === "confirm" ? false : kind === "choice" ? "dismiss" : kind === "prompt" ? null : true;
+  }
+  // 原生弹窗没有勾选框，不能把“确定”当成已勾选：说明原因后按取消处理
+  if (requireCheck) {
+    try {
+      await window.alert?.(`${text}\n\n需要先勾选「${requireCheck.label}」才能继续，请等界面加载完再试。`);
+    } catch (_error) {
+      // 提示失败也不放行
+    }
+    return kind === "choice" ? "dismiss" : kind === "prompt" ? null : false;
   }
   if (kind === "prompt") {
     if (typeof window.prompt !== "function") return null;

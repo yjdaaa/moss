@@ -118,6 +118,24 @@ test("原生降级会等待异步 confirm，并在出错时按取消处理", asy
   }
 });
 
+test("原生降级：清单和警告照样看得到，要勾选的确认一律不放行", async () => {
+  const saved = globalThis.window;
+  const asked = [];
+  const told = [];
+  globalThis.window = { confirm: async (text) => { asked.push(text); return true; }, alert: async (text) => { told.push(text); } };
+  try {
+    assert.equal(await showConfirm("激光马上会亮", { title: "开始雕刻？", items: [["材料", "椴木 3 mm"]], warning: "戴好护目镜" }), true);
+    assert.match(asked[0], /材料：椴木 3 mm/);
+    assert.match(asked[0], /戴好护目镜/);
+
+    assert.equal(await showConfirm("激光马上会亮", { title: "开始雕刻？", requireCheck: "我已经换了料" }), false);
+    assert.equal(asked.length, 1, "原生弹窗没有勾选框，不能拿“确定”当作已勾选");
+    assert.match(told[0], /我已经换了料/);
+  } finally {
+    globalThis.window = saved;
+  }
+});
+
 test("defaultFocus 只认 cancel，默认仍落在确认按钮", () => {
   resetDialogs();
   const unsubscribe = subscribe(() => {});
