@@ -152,61 +152,15 @@ fn unique_debug_tmp(path: &Path) -> Result<PathBuf, String> {
     )))
 }
 
-fn write_token_file_0600(dir: &Path, token_path: &Path, token: &str) -> Result<(), String> {
-    use std::io::Write;
-    ensure_private_debug_dir(dir)?;
-    reject_symlink(token_path)?;
-    let tmp = unique_debug_tmp(token_path)?;
-    let write_res: Result<(), String> = (|| {
-        let mut opts = fs::OpenOptions::new();
-        opts.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp)
-            .map_err(|e| format!("创建调试令牌临时文件失败：{e}"))?;
-        file.write_all(format!("{token}\n").as_bytes())
-            .map_err(|e| format!("写入调试令牌失败：{e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("落盘调试令牌失败：{e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("设置调试令牌文件权限失败：{e}"))?;
-        }
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, token_path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("替换调试令牌文件失败：{err}"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(token_path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("确认调试令牌权限 0600 失败：{e}"))?;
-    }
-    Ok(())
-}
-
-pub(super) fn write_debug_json_0600<T: Serialize>(
+fn write_debug_file_0600(
     dir: &Path,
     target_path: &Path,
-    value: &T,
+    bytes: &[u8],
+    label: &str,
 ) -> Result<(), String> {
     use std::io::Write;
     ensure_private_debug_dir(dir)?;
     reject_symlink(target_path)?;
-    let body =
-        serde_json::to_string_pretty(value).map_err(|e| format!("序列化调试状态文件失败：{e}"))?;
     let tmp = unique_debug_tmp(target_path)?;
     let write_res: Result<(), String> = (|| {
         let mut opts = fs::OpenOptions::new();
@@ -218,16 +172,16 @@ pub(super) fn write_debug_json_0600<T: Serialize>(
         }
         let mut file = opts
             .open(&tmp)
-            .map_err(|e| format!("写入调试状态临时文件失败：{e}"))?;
-        file.write_all(body.as_bytes())
-            .map_err(|e| format!("写入调试状态文件失败：{e}"))?;
+            .map_err(|e| format!("创建{label}临时文件失败：{e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("写入{label}失败：{e}"))?;
         file.sync_all()
-            .map_err(|e| format!("落盘调试状态文件失败：{e}"))?;
+            .map_err(|e| format!("落盘{label}失败：{e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("设置调试状态文件权限 0600 失败：{e}"))?;
+                .map_err(|e| format!("设置{label}权限 0600 失败：{e}"))?;
         }
         Ok(())
     })();
@@ -237,15 +191,29 @@ pub(super) fn write_debug_json_0600<T: Serialize>(
     }
     if let Err(err) = fs::rename(&tmp, target_path) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("替换调试状态文件失败：{err}"));
+        return Err(format!("替换{label}失败：{err}"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(target_path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("确认调试状态文件权限 0600 失败：{e}"))?;
+            .map_err(|e| format!("确认{label}权限 0600 失败：{e}"))?;
     }
     Ok(())
+}
+
+fn write_token_file_0600(dir: &Path, token_path: &Path, token: &str) -> Result<(), String> {
+    write_debug_file_0600(dir, token_path, format!("{token}\n").as_bytes(), "调试令牌")
+}
+
+pub(super) fn write_debug_json_0600<T: Serialize>(
+    dir: &Path,
+    target_path: &Path,
+    value: &T,
+) -> Result<(), String> {
+    let body =
+        serde_json::to_string_pretty(value).map_err(|e| format!("序列化调试状态文件失败：{e}"))?;
+    write_debug_file_0600(dir, target_path, body.as_bytes(), "调试状态文件")
 }
 
 fn write_meta_file(dir: &Path, meta_path: &Path, meta: &DebugMetaFile) -> Result<(), String> {

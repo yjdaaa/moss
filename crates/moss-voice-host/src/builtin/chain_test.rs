@@ -91,6 +91,26 @@ struct StepIdentity {
     source: Option<&'static str>,
 }
 
+impl StepIdentity {
+    fn local(model_id: Option<String>) -> Self {
+        Self {
+            provider_id: None,
+            provider_name: None,
+            model_id,
+            source: Some("local"),
+        }
+    }
+
+    fn cloud_only() -> Self {
+        Self {
+            provider_id: None,
+            provider_name: None,
+            model_id: None,
+            source: Some("cloud"),
+        }
+    }
+}
+
 /// 整链试跑的结构化结果（供 `/debug/v1/voice/chain-test` 脱敏组装）。
 #[derive(Debug, Clone)]
 pub(super) struct ChainTestStructured {
@@ -108,6 +128,288 @@ pub(super) struct ChainTestStructured {
 pub(super) struct ChainTestOutcome {
     pub(super) desktop_json: Value,
     pub(super) structured: ChainTestStructured,
+}
+
+/// 统一收口整链 5 步的成功/跳过/失败记录与返回构建，消除重复样板并保持桌面与 AI 返回字段严格一致。
+struct ChainRunTracker {
+    started_all: std::time::Instant,
+    input_source: &'static str,
+    prepare_ms: Option<u64>,
+    seed_source: String,
+    input_audio_url: Option<String>,
+    recognized: Option<String>,
+    reply: Option<String>,
+    steps: serde_json::Map<String, Value>,
+    structured_steps: Vec<ChainStepStructured>,
+}
+
+impl ChainRunTracker {
+    fn new(started_all: std::time::Instant, input_source: &'static str) -> Self {
+        Self {
+            started_all,
+            input_source,
+            prepare_ms: None,
+            seed_source: String::new(),
+            input_audio_url: None,
+            recognized: None,
+            reply: None,
+            steps: serde_json::Map::new(),
+            structured_steps: CHAIN_STEP_KEYS
+                .into_iter()
+                .map(ChainStepStructured::not_run)
+                .collect(),
+        }
+    }
+
+    fn set_structured(&mut self, key: &'static str, step: ChainStepStructured) {
+        if let Some(slot) = self.structured_steps.iter_mut().find(|s| s.key == key) {
+            *slot = step;
+        }
+    }
+
+    fn insert_desktop_step(
+        &mut self,
+        key: &'static str,
+        ok: bool,
+        skipped: bool,
+        elapsed_ms: u64,
+        fallback: Option<bool>,
+        detail: impl Into<String>,
+    ) {
+        let mut obj = serde_json::json!({
+            "ok": ok,
+            "skipped": skipped,
+            "elapsed_ms": elapsed_ms,
+            "detail": detail.into(),
+        });
+        if let (Some(fb), Some(map)) = (fallback, obj.as_object_mut()) {
+            map.insert("fallback".into(), Value::Bool(fb));
+        }
+        self.steps.insert(key.to_owned(), obj);
+    }
+
+    fn skip_step(&mut self, key: &'static str, elapsed_ms: u64, detail: impl Into<String>) {
+        self.insert_desktop_step(key, true, true, elapsed_ms, None, detail);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass_step(
+        &mut self,
+        key: &'static str,
+        elapsed_ms: u64,
+        first_token_ms: Option<u64>,
+        identity: StepIdentity,
+        desktop_fallback: Option<bool>,
+        detail: impl Into<String>,
+    ) {
+        let fallback = desktop_fallback.unwrap_or(false);
+        self.insert_desktop_step(key, true, false, elapsed_ms, desktop_fallback, detail);
+        self.set_structured(
+            key,
+            ChainStepStructured {
+                key,
+                status: "passed",
+                elapsed_ms: Some(elapsed_ms),
+                first_token_ms,
+                provider_id: identity.provider_id,
+                provider_name: identity.provider_name,
+                model_id: identity.model_id,
+                source: identity.source,
+                fallback,
+                category: None,
+            },
+        );
+    }
+
+    fn build_outcome(
+        &self,
+        ok: bool,
+        desktop_failed_step: Option<&str>,
+        structured_failed_step: Option<&str>,
+        total_ms: u64,
+        prepare_ms: Option<u64>,
+        first_audio_ms: Option<u64>,
+        reply_audio: Option<String>,
+        summary: String,
+    ) -> ChainTestOutcome {
+        let mut full_steps = self.steps.clone();
+        for key in CHAIN_STEP_KEYS {
+            full_steps.entry(key.to_owned()).or_insert_with(|| {
+                serde_json::json!({
+                    "ok": true,
+                    "skipped": true,
+                    "elapsed_ms": 0,
+                    "detail": "未执行（前序环节未通过）",
+                })
+            });
+        }
+        let recognized_chars = self.recognized.as_ref().map(|t| t.chars().count());
+        let reply_chars = self.reply.as_ref().map(|t| t.chars().count());
+        let desktop_json = serde_json::json!({
+            "section": "chain",
+            "ok": ok,
+            "failed_step": desktop_failed_step,
+            "total_ms": total_ms,
+            "first_audio_ms": Value::Null,
+            "first_audio_breakdown": Value::Null,
+            "seed_source": self.seed_source,
+            "input_audio_data_url": self.input_audio_url,
+            "recognized_text": self.recognized,
+            "reply_text": self.reply,
+            "reply_audio_data_url": reply_audio,
+            "steps": full_steps,
+            "detail": summary,
+        });
+        let structured = ChainTestStructured {
+            ok,
+            failed_step: structured_failed_step.map(str::to_owned),
+            total_ms,
+            prepare_ms,
+            first_audio_ms,
+            input_source: self.input_source,
+            steps: self.structured_steps.clone(),
+            recognized_chars,
+            reply_chars,
+        };
+        ChainTestOutcome {
+            desktop_json,
+            structured,
+        }
+    }
+
+    /// 种子录音失败：桌面记为 `failed_step: "tts"`，AI 结构化单独记为 `failed_step: "seed"` 且五步均为 `not_run`。
+    fn fail_seed(
+        &mut self,
+        desktop_elapsed_ms: u64,
+        desktop_detail: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> ChainTestOutcome {
+        let prep_ms = self.started_all.elapsed().as_millis() as u64;
+        self.insert_desktop_step(
+            "tts",
+            false,
+            false,
+            desktop_elapsed_ms,
+            None,
+            desktop_detail,
+        );
+        self.build_outcome(
+            false,
+            Some("tts"),
+            Some("seed"),
+            prep_ms,
+            Some(prep_ms),
+            None,
+            None,
+            summary.into(),
+        )
+    }
+
+    /// 本地模型预准备阶段失败（尚无 `prepare_ms`，以当前耗时同时记作 `total_ms` 与 `prepare_ms`）。
+    fn fail_prepare(
+        &mut self,
+        key: &'static str,
+        step_elapsed_ms: u64,
+        category: SlotProbeErrorCategory,
+        step_detail: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> ChainTestOutcome {
+        let prep_ms = self.started_all.elapsed().as_millis() as u64;
+        self.insert_desktop_step(key, false, false, step_elapsed_ms, None, step_detail);
+        self.set_structured(
+            key,
+            ChainStepStructured {
+                key,
+                status: "failed",
+                elapsed_ms: Some(step_elapsed_ms),
+                first_token_ms: None,
+                provider_id: None,
+                provider_name: None,
+                model_id: None,
+                source: Some("local"),
+                fallback: false,
+                category: Some(category),
+            },
+        );
+        self.build_outcome(
+            false,
+            Some(key),
+            Some(key),
+            prep_ms,
+            Some(prep_ms),
+            None,
+            None,
+            summary.into(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fail_step(
+        &mut self,
+        key: &'static str,
+        elapsed_ms: u64,
+        first_token_ms: Option<u64>,
+        identity: StepIdentity,
+        desktop_fallback: Option<bool>,
+        category: SlotProbeErrorCategory,
+        step_detail: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> ChainTestOutcome {
+        let fallback = desktop_fallback.unwrap_or(false);
+        self.insert_desktop_step(key, false, false, elapsed_ms, desktop_fallback, step_detail);
+        self.set_structured(
+            key,
+            ChainStepStructured {
+                key,
+                status: "failed",
+                elapsed_ms: Some(elapsed_ms),
+                first_token_ms,
+                provider_id: identity.provider_id,
+                provider_name: identity.provider_name,
+                model_id: identity.model_id,
+                source: identity.source,
+                fallback,
+                category: Some(category),
+            },
+        );
+        self.build_outcome(
+            false,
+            Some(key),
+            Some(key),
+            self.started_all.elapsed().as_millis() as u64,
+            self.prepare_ms,
+            None,
+            None,
+            summary.into(),
+        )
+    }
+
+    fn finish_already_failed(&self, key: &'static str, summary: String) -> ChainTestOutcome {
+        self.build_outcome(
+            false,
+            Some(key),
+            Some(key),
+            self.started_all.elapsed().as_millis() as u64,
+            self.prepare_ms,
+            None,
+            None,
+            summary,
+        )
+    }
+
+    fn finish_ok(&self, first_audio_ms: u64, reply_audio_url: String) -> ChainTestOutcome {
+        let total_ms = self.started_all.elapsed().as_millis() as u64;
+        self.build_outcome(
+            true,
+            None,
+            None,
+            total_ms,
+            self.prepare_ms,
+            Some(first_audio_ms),
+            Some(reply_audio_url),
+            format!("五步流程全部试跑通过（总耗时 {total_ms} ms），可点击下方按钮试听合成回复"),
+        )
+    }
 }
 
 enum AwaitControl<T> {
@@ -310,78 +612,7 @@ impl BuiltinVoice {
         } else {
             "synthesized"
         };
-
-        let mut steps = serde_json::Map::new();
-        let mut structured_steps: Vec<ChainStepStructured> = CHAIN_STEP_KEYS
-            .into_iter()
-            .map(ChainStepStructured::not_run)
-            .collect();
-        let set_structured =
-            |list: &mut [ChainStepStructured], key: &'static str, step: ChainStepStructured| {
-                if let Some(slot) = list.iter_mut().find(|s| s.key == key) {
-                    *slot = step;
-                }
-            };
-
-        let make_outcome = |ok: bool,
-                            desktop_failed_step: Option<&str>,
-                            structured_failed_step: Option<&str>,
-                            total_ms: u64,
-                            prepare_ms: Option<u64>,
-                            first_audio_ms: Option<u64>,
-                            seed_source: &str,
-                            input_audio: Option<String>,
-                            recognized: Option<String>,
-                            reply: Option<String>,
-                            reply_audio: Option<String>,
-                            steps: &serde_json::Map<String, Value>,
-                            structured_steps: &[ChainStepStructured],
-                            summary: String|
-         -> ChainTestOutcome {
-            let mut full_steps = steps.clone();
-            for key in CHAIN_STEP_KEYS {
-                full_steps.entry(key.to_owned()).or_insert_with(|| {
-                    serde_json::json!({
-                        "ok": true,
-                        "skipped": true,
-                        "elapsed_ms": 0,
-                        "detail": "未执行（前序环节未通过）",
-                    })
-                });
-            }
-            let recognized_chars = recognized.as_ref().map(|t| t.chars().count());
-            let reply_chars = reply.as_ref().map(|t| t.chars().count());
-            let desktop_json = serde_json::json!({
-                "section": "chain",
-                "ok": ok,
-                "failed_step": desktop_failed_step,
-                "total_ms": total_ms,
-                "first_audio_ms": Value::Null,
-                "first_audio_breakdown": Value::Null,
-                "seed_source": seed_source,
-                "input_audio_data_url": input_audio,
-                "recognized_text": recognized,
-                "reply_text": reply,
-                "reply_audio_data_url": reply_audio,
-                "steps": full_steps,
-                "detail": summary,
-            });
-            let structured = ChainTestStructured {
-                ok,
-                failed_step: structured_failed_step.map(str::to_owned),
-                total_ms,
-                prepare_ms,
-                first_audio_ms,
-                input_source,
-                steps: structured_steps.to_vec(),
-                recognized_chars,
-                reply_chars,
-            };
-            ChainTestOutcome {
-                desktop_json,
-                structured,
-            }
-        };
+        let mut tracker = ChainRunTracker::new(started_all, input_source);
 
         if check_cancelled(cancel_rx.as_ref()) {
             return Err(cancelled_center_error());
@@ -462,8 +693,6 @@ impl BuiltinVoice {
                         .selected(kind)
                         .is_some_and(|spec| self.models.path_if_installed(spec.id).is_some())
                 };
-                let vad_uses_local = installed(ModelKind::Vad);
-                let asr_uses_local = installed(ModelKind::Asr);
                 let target = if msg.contains("本地判停") || msg.contains("命令词抗噪") {
                     "vad"
                 } else if msg.contains("本地识别") {
@@ -476,48 +705,18 @@ impl BuiltinVoice {
                     || msg.contains("克隆")
                 {
                     "tts"
-                } else if vad_uses_local {
+                } else if installed(ModelKind::Vad) {
                     "vad"
-                } else if asr_uses_local {
+                } else if installed(ModelKind::Asr) {
                     "asr"
                 } else {
                     "tts"
                 };
-                let prep_ms = started_all.elapsed().as_millis() as u64;
-                steps.insert(
-                        target.to_owned(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_prepare(
                     target,
-                    ChainStepStructured {
-                        key: target,
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: None,
-                        source: Some("local"),
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Setting),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some(target),
-                    Some(target),
-                    prep_ms,
-                    Some(prep_ms),
-                    None,
-                    "",
-                    None,
-                    None,
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
+                    0,
+                    SlotProbeErrorCategory::Setting,
+                    &msg,
                     format!("本地模型加载未通过：{msg}"),
                 ));
             }
@@ -528,41 +727,12 @@ impl BuiltinVoice {
         }
         if check_timed_out(deadline) {
             let prep_ms = started_all.elapsed().as_millis() as u64;
-            let msg = "本地模型加载超时（超出整链总时限）".to_owned();
-            steps.insert(
-                "vad".into(),
-                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": prep_ms, "detail": msg }),
-            );
-            set_structured(
-                &mut structured_steps,
+            let msg = "本地模型加载超时（超出整链总时限）";
+            return Ok(tracker.fail_prepare(
                 "vad",
-                ChainStepStructured {
-                    key: "vad",
-                    status: "failed",
-                    elapsed_ms: Some(prep_ms),
-                    first_token_ms: None,
-                    provider_id: None,
-                    provider_name: None,
-                    model_id: None,
-                    source: Some("local"),
-                    fallback: false,
-                    category: Some(SlotProbeErrorCategory::Timeout),
-                },
-            );
-            return Ok(make_outcome(
-                false,
-                Some("vad"),
-                Some("vad"),
                 prep_ms,
-                Some(prep_ms),
-                None,
-                "",
-                None,
-                None,
-                None,
-                None,
-                &steps,
-                &structured_steps,
+                SlotProbeErrorCategory::Timeout,
+                msg,
                 msg,
             ));
         }
@@ -583,23 +753,12 @@ impl BuiltinVoice {
                 source: Some("local"),
             }
         } else if experience.tts {
-            StepIdentity {
-                provider_id: None,
-                provider_name: None,
-                model_id: Some(experience.tts_model.clone()),
-                source: Some("local"),
-            }
+            StepIdentity::local(Some(experience.tts_model.clone()))
         } else {
-            StepIdentity {
-                provider_id: None,
-                provider_name: None,
-                model_id: None,
-                source: Some("cloud"),
-            }
+            StepIdentity::cloud_only()
         };
 
         // 提前构造主 TTS（第 5 棒必用；免麦模式下第 0 棒也可借它生成真实中文人声种子录音）
-        // 返回 `(tts, 中文展示标签, 用于组合键的诊断标签, 结构化身份)`。
         let local_tts_taken = local_parts.tts.take();
         let build_main_tts =
             || -> Result<(Arc<dyn Tts>, String, Option<String>, StepIdentity), String> {
@@ -631,12 +790,7 @@ impl BuiltinVoice {
                             tts,
                             format!("本地 {label}"),
                             Some(label.clone()),
-                            StepIdentity {
-                                provider_id: None,
-                                provider_name: None,
-                                model_id: Some(label),
-                                source: Some("local"),
-                            },
+                            StepIdentity::local(Some(label)),
                         )),
                         Err(error) => local_parts
                             .fallback_tts
@@ -646,12 +800,7 @@ impl BuiltinVoice {
                                     tts,
                                     format!("本地备用合成（{engine} 启动失败：{}）", error.message),
                                     None,
-                                    StepIdentity {
-                                        provider_id: None,
-                                        provider_name: None,
-                                        model_id: Some("local_fallback".into()),
-                                        source: Some("local"),
-                                    },
+                                    StepIdentity::local(Some("local_fallback".into())),
                                 )
                             })
                             .ok_or(error.message),
@@ -667,17 +816,11 @@ impl BuiltinVoice {
                             "本地语音合成模型“{label}”尚未下载：请到下方“本地模型”下载，或在顶部切换为云端"
                         ));
                     };
-                    let diag_tag = Some(experience.tts_model.clone());
                     return Ok((
                         t.clone(),
                         format!("本地 {label}"),
-                        diag_tag,
-                        StepIdentity {
-                            provider_id: None,
-                            provider_name: None,
-                            model_id: Some(experience.tts_model.clone()),
-                            source: Some("local"),
-                        },
+                        Some(experience.tts_model.clone()),
+                        StepIdentity::local(Some(experience.tts_model.clone())),
                     ));
                 }
                 match self.resolve_cloud_voice_tts_detailed(None, opts.disable_http_retries) {
@@ -715,39 +858,19 @@ impl BuiltinVoice {
             .map(|s| s.chars().take(80).collect::<String>())
             .unwrap_or_else(|| DEFAULT_CHAIN_PROMPT.to_owned());
 
-        let (test_pcm_16k, seed_source, input_audio_url) = if let Some(b64_input) = raw_b64 {
+        let test_pcm_16k = if let Some(b64_input) = raw_b64 {
             let (framed, source_label, data_url) = decode_chain_test_recording_wav(b64_input)?;
-            (framed, source_label, Some(data_url))
+            tracker.seed_source = source_label;
+            tracker.input_audio_url = Some(data_url);
+            framed
         } else {
             let seed_tts: Arc<dyn Tts> = match (&main_tts, &fallback_seed_tts) {
                 (Ok((t, _, _, _)), _) => t.clone(),
                 (Err(_), Some(fb)) => fb.clone(),
                 (Err(err_msg), None) => {
-                    let prep_ms = started_all.elapsed().as_millis() as u64;
-                    steps.insert(
-                        "tts".into(),
-                        serde_json::json!({
-                            "ok": false,
-                            "skipped": false,
-                            "elapsed_ms": 0,
-                            "detail": err_msg,
-                        }),
-                    );
-                    // AI 结构化返回中，种子录音失败单独表达为 failed_step: "seed"，五步均保持 not_run
-                    return Ok(make_outcome(
-                        false,
-                        Some("tts"),
-                        Some("seed"),
-                        prep_ms,
-                        Some(prep_ms),
-                        None,
-                        "",
-                        None,
-                        None,
-                        None,
-                        None,
-                        &steps,
-                        &structured_steps,
+                    return Ok(tracker.fail_seed(
+                        0,
+                        err_msg.as_str(),
                         format!(
                             "无法生成免麦测试人声（{err_msg}）；请先配置好语音合成，或直接点「更多 → 用麦克风试跑」测试前四步"
                         ),
@@ -763,77 +886,21 @@ impl BuiltinVoice {
                 AwaitControl::Cancelled => return Err(cancelled_center_error()),
                 AwaitControl::TimedOut => {
                     let prep_ms = started_all.elapsed().as_millis() as u64;
-                    let msg = "生成测试录音超时（超出整链总时限）".to_owned();
-                    steps.insert(
-                        "tts".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": prep_ms, "detail": msg }),
-                    );
-                    return Ok(make_outcome(
-                        false,
-                        Some("tts"),
-                        Some("seed"),
-                        prep_ms,
-                        Some(prep_ms),
-                        None,
-                        "",
-                        None,
-                        None,
-                        None,
-                        None,
-                        &steps,
-                        &structured_steps,
-                        msg,
-                    ));
+                    let msg = "生成测试录音超时（超出整链总时限）";
+                    return Ok(tracker.fail_seed(prep_ms, msg, msg));
                 }
                 AwaitControl::Ready(Ok(pcm)) if !pcm.samples.is_empty() && pcm.sample_rate > 0 => {
                     pcm
                 }
                 AwaitControl::Ready(Ok(_)) => {
-                    let prep_ms = started_all.elapsed().as_millis() as u64;
-                    let msg = "生成测试录音失败：语音合成返回了空音频".to_owned();
-                    steps.insert(
-                        "tts".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                    return Ok(make_outcome(
-                        false,
-                        Some("tts"),
-                        Some("seed"),
-                        prep_ms,
-                        Some(prep_ms),
-                        None,
-                        "",
-                        None,
-                        None,
-                        None,
-                        None,
-                        &steps,
-                        &structured_steps,
-                        msg,
-                    ));
+                    let msg = "生成测试录音失败：语音合成返回了空音频";
+                    return Ok(tracker.fail_seed(0, msg, msg));
                 }
                 AwaitControl::Ready(Err(e)) => {
-                    let prep_ms = started_all.elapsed().as_millis() as u64;
-                    let msg = format!("生成测试录音失败（语音合成不通）：{e}");
-                    steps.insert(
-                        "tts".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": e.to_string() }),
-                    );
-                    return Ok(make_outcome(
-                        false,
-                        Some("tts"),
-                        Some("seed"),
-                        prep_ms,
-                        Some(prep_ms),
-                        None,
-                        "",
-                        None,
-                        None,
-                        None,
-                        None,
-                        &steps,
-                        &structured_steps,
-                        msg,
+                    return Ok(tracker.fail_seed(
+                        0,
+                        e.to_string(),
+                        format!("生成测试录音失败（语音合成不通）：{e}"),
                     ));
                 }
             };
@@ -849,11 +916,9 @@ impl BuiltinVoice {
             framed.resize(8_000, 0i16);
             framed.extend_from_slice(&mono_16k);
             framed.resize(framed.len() + 12_800, 0i16);
-            (
-                framed,
-                format!("内置测试人声：“{}”", truncate_chars(&prompt_text, 24)),
-                Some(data_url),
-            )
+            tracker.seed_source = format!("内置测试人声：“{}”", truncate_chars(&prompt_text, 24));
+            tracker.input_audio_url = Some(data_url);
+            framed
         };
 
         if experience.jev_filter_enabled
@@ -864,7 +929,7 @@ impl BuiltinVoice {
             laser_runtime::app_log::warn("moss-voice", format!("Jev 预连已跳过：{}", err.code));
         }
 
-        let prepare_ms = Some(started_all.elapsed().as_millis() as u64);
+        tracker.prepare_ms = Some(started_all.elapsed().as_millis() as u64);
 
         if check_cancelled(cancel_rx.as_ref()) {
             return Err(cancelled_center_error());
@@ -888,80 +953,28 @@ impl BuiltinVoice {
                 let msg = format!(
                     "本地判停模型“{label}”尚未下载：请到下方“本地模型”下载，或在顶部改回内置能量判停"
                 );
-                steps.insert(
-                    "vad".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "vad",
-                    ChainStepStructured {
-                        key: "vad",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: Some(experience.vad_model.clone()),
-                        source: Some("local"),
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Setting),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("vad"),
-                    Some("vad"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    0,
                     None,
-                    &seed_source,
-                    input_audio_url,
+                    StepIdentity::local(Some(experience.vad_model.clone())),
                     None,
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
-                    msg,
+                    SlotProbeErrorCategory::Setting,
+                    &msg,
+                    &msg,
                 ));
             };
             let Some(instance) = factory.create(16_000, &VadConfig::default()) else {
                 let msg = format!("本地判停模型“{label}”初始化流失败");
-                steps.insert(
-                    "vad".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "vad",
-                    ChainStepStructured {
-                        key: "vad",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: Some(experience.vad_model.clone()),
-                        source: Some("local"),
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Application),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("vad"),
-                    Some("vad"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    0,
                     None,
-                    &seed_source,
-                    input_audio_url,
+                    StepIdentity::local(Some(experience.vad_model.clone())),
                     None,
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
-                    msg,
+                    SlotProbeErrorCategory::Application,
+                    &msg,
+                    &msg,
                 ));
             };
             (
@@ -1018,79 +1031,27 @@ impl BuiltinVoice {
         let vad_ms = vad_started.elapsed().as_millis() as u64;
         if let Some(notice) = vad_error_notice {
             let msg = format!("本地判停推理异常：{notice}");
-            steps.insert(
-                "vad".into(),
-                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": vad_ms, "detail": msg }),
-            );
-            set_structured(
-                &mut structured_steps,
+            return Ok(tracker.fail_step(
                 "vad",
-                ChainStepStructured {
-                    key: "vad",
-                    status: "failed",
-                    elapsed_ms: Some(vad_ms),
-                    first_token_ms: None,
-                    provider_id: None,
-                    provider_name: None,
-                    model_id: Some(vad_model_id),
-                    source: Some("local"),
-                    fallback: false,
-                    category: Some(SlotProbeErrorCategory::Application),
-                },
-            );
-            return Ok(make_outcome(
-                false,
-                Some("vad"),
-                Some("vad"),
-                started_all.elapsed().as_millis() as u64,
-                prepare_ms,
+                vad_ms,
                 None,
-                &seed_source,
-                input_audio_url,
+                StepIdentity::local(Some(vad_model_id)),
                 None,
-                None,
-                None,
-                &steps,
-                &structured_steps,
-                msg,
+                SlotProbeErrorCategory::Application,
+                &msg,
+                &msg,
             ));
         }
         let Some(start_idx) = speech_start_idx else {
-            let msg = "判停未检测到有效人声（录音音量过低或全为静音）".to_owned();
-            steps.insert(
-                "vad".into(),
-                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": vad_ms, "detail": msg }),
-            );
-            set_structured(
-                &mut structured_steps,
+            let msg = "判停未检测到有效人声（录音音量过低或全为静音）";
+            return Ok(tracker.fail_step(
                 "vad",
-                ChainStepStructured {
-                    key: "vad",
-                    status: "failed",
-                    elapsed_ms: Some(vad_ms),
-                    first_token_ms: None,
-                    provider_id: None,
-                    provider_name: None,
-                    model_id: Some(vad_model_id),
-                    source: Some("local"),
-                    fallback: false,
-                    category: Some(SlotProbeErrorCategory::Application),
-                },
-            );
-            return Ok(make_outcome(
-                false,
-                Some("vad"),
-                Some("vad"),
-                started_all.elapsed().as_millis() as u64,
-                prepare_ms,
+                vad_ms,
                 None,
-                &seed_source,
-                input_audio_url,
+                StepIdentity::local(Some(vad_model_id)),
                 None,
-                None,
-                None,
-                &steps,
-                &structured_steps,
+                SlotProbeErrorCategory::Application,
+                msg,
                 msg,
             ));
         };
@@ -1111,32 +1072,15 @@ impl BuiltinVoice {
         } else {
             "（至音频末尾）".to_owned()
         };
-        steps.insert(
-            "vad".into(),
-            serde_json::json!({
-                "ok": true,
-                "skipped": false,
-                "elapsed_ms": vad_ms,
-                "detail": format!(
-                    "{vad_label}：检出语音 {start_ms_audio}→{end_ms_audio} ms{merge_note}（耗时 {vad_ms} ms）"
-                ),
-            }),
-        );
-        set_structured(
-            &mut structured_steps,
+        tracker.pass_step(
             "vad",
-            ChainStepStructured {
-                key: "vad",
-                status: "passed",
-                elapsed_ms: Some(vad_ms),
-                first_token_ms: None,
-                provider_id: None,
-                provider_name: None,
-                model_id: Some(vad_model_id),
-                source: Some("local"),
-                fallback: false,
-                category: None,
-            },
+            vad_ms,
+            None,
+            StepIdentity::local(Some(vad_model_id)),
+            None,
+            format!(
+                "{vad_label}：检出语音 {start_ms_audio}→{end_ms_audio} ms{merge_note}（耗时 {vad_ms} ms）"
+            ),
         );
 
         if check_cancelled(cancel_rx.as_ref()) {
@@ -1161,41 +1105,15 @@ impl BuiltinVoice {
                 let msg = format!(
                     "本地语音识别模型“{label}”尚未下载：请到下方“本地模型”下载，或在顶部切换为云端"
                 );
-                steps.insert(
-                    "asr".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "asr",
-                    ChainStepStructured {
-                        key: "asr",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: Some(experience.asr_model.clone()),
-                        source: Some("local"),
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Setting),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("asr"),
-                    Some("asr"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    0,
                     None,
-                    &seed_source,
-                    input_audio_url,
+                    StepIdentity::local(Some(experience.asr_model.clone())),
                     None,
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
-                    msg,
+                    SlotProbeErrorCategory::Setting,
+                    &msg,
+                    &msg,
                 ));
             };
             streaming_asr = local_parts.streaming_asr.take();
@@ -1203,12 +1121,7 @@ impl BuiltinVoice {
                 Arc::new(local_asr),
                 format!("本地 {label}"),
                 experience.asr_model.clone(),
-                StepIdentity {
-                    provider_id: None,
-                    provider_name: None,
-                    model_id: Some(experience.asr_model.clone()),
-                    source: Some("local"),
-                },
+                StepIdentity::local(Some(experience.asr_model.clone())),
             )
         } else {
             match self.resolve_cloud_voice_asr_detailed(&hotwords, opts.disable_http_retries) {
@@ -1233,80 +1146,28 @@ impl BuiltinVoice {
                         ),
                         None => "云端语音识别尚未配置：请在统一模型供应商账本绑定语音识别，或在顶部切换为本地模型".to_owned(),
                     };
-                    steps.insert(
-                        "asr".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                    set_structured(
-                        &mut structured_steps,
+                    return Ok(tracker.fail_step(
                         "asr",
-                        ChainStepStructured {
-                            key: "asr",
-                            status: "failed",
-                            elapsed_ms: Some(0),
-                            first_token_ms: None,
-                            provider_id: None,
-                            provider_name: None,
-                            model_id: None,
-                            source: Some("cloud"),
-                            fallback: false,
-                            category: Some(SlotProbeErrorCategory::Setting),
-                        },
-                    );
-                    return Ok(make_outcome(
-                        false,
-                        Some("asr"),
-                        Some("asr"),
-                        started_all.elapsed().as_millis() as u64,
-                        prepare_ms,
+                        0,
                         None,
-                        &seed_source,
-                        input_audio_url,
+                        StepIdentity::cloud_only(),
                         None,
-                        None,
-                        None,
-                        &steps,
-                        &structured_steps,
-                        msg,
+                        SlotProbeErrorCategory::Setting,
+                        &msg,
+                        &msg,
                     ));
                 }
                 Err(err) => {
                     let msg = err.message;
-                    steps.insert(
-                        "asr".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                    set_structured(
-                        &mut structured_steps,
+                    return Ok(tracker.fail_step(
                         "asr",
-                        ChainStepStructured {
-                            key: "asr",
-                            status: "failed",
-                            elapsed_ms: Some(0),
-                            first_token_ms: None,
-                            provider_id: None,
-                            provider_name: None,
-                            model_id: None,
-                            source: Some("cloud"),
-                            fallback: false,
-                            category: Some(SlotProbeErrorCategory::Setting),
-                        },
-                    );
-                    return Ok(make_outcome(
-                        false,
-                        Some("asr"),
-                        Some("asr"),
-                        started_all.elapsed().as_millis() as u64,
-                        prepare_ms,
+                        0,
                         None,
-                        &seed_source,
-                        input_audio_url,
+                        StepIdentity::cloud_only(),
                         None,
-                        None,
-                        None,
-                        &steps,
-                        &structured_steps,
-                        msg,
+                        SlotProbeErrorCategory::Setting,
+                        &msg,
+                        &msg,
                     ));
                 }
             }
@@ -1334,41 +1195,15 @@ impl BuiltinVoice {
             AwaitControl::Cancelled => return Err(cancelled_center_error()),
             AwaitControl::TimedOut => {
                 let asr_ms = asr_started.elapsed().as_millis() as u64;
-                let msg = "语音识别超时（超出整链总时限）".to_owned();
-                steps.insert(
-                    "asr".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": asr_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                let msg = "语音识别超时（超出整链总时限）";
+                return Ok(tracker.fail_step(
                     "asr",
-                    ChainStepStructured {
-                        key: "asr",
-                        status: "failed",
-                        elapsed_ms: Some(asr_ms),
-                        first_token_ms: None,
-                        provider_id: asr_identity.provider_id,
-                        provider_name: asr_identity.provider_name,
-                        model_id: asr_identity.model_id,
-                        source: asr_identity.source,
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Timeout),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("asr"),
-                    Some("asr"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    asr_ms,
                     None,
-                    &seed_source,
-                    input_audio_url,
+                    asr_identity,
                     None,
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
+                    SlotProbeErrorCategory::Timeout,
+                    msg,
                     msg,
                 ));
             }
@@ -1377,40 +1212,14 @@ impl BuiltinVoice {
                 let asr_ms = asr_started.elapsed().as_millis() as u64;
                 let category = provider_error_to_category(&err);
                 let msg = err.to_string();
-                steps.insert(
-                    "asr".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": asr_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "asr",
-                    ChainStepStructured {
-                        key: "asr",
-                        status: "failed",
-                        elapsed_ms: Some(asr_ms),
-                        first_token_ms: None,
-                        provider_id: asr_identity.provider_id,
-                        provider_name: asr_identity.provider_name,
-                        model_id: asr_identity.model_id,
-                        source: asr_identity.source,
-                        fallback: false,
-                        category: Some(category),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("asr"),
-                    Some("asr"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    asr_ms,
                     None,
-                    &seed_source,
-                    input_audio_url,
+                    asr_identity,
                     None,
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
+                    category,
+                    &msg,
                     format!("语音识别未通过：{msg}"),
                 ));
             }
@@ -1431,71 +1240,29 @@ impl BuiltinVoice {
         if !moss_voice_providers::text::speakable(&recognized_text)
             || moss_voice_server::fast::is_noise_filler(&recognized_text)
         {
-            let msg = "识别结果为空或仅为语气杂音（未能从该段语音识别出有效文字）".to_owned();
-            steps.insert(
-                "asr".into(),
-                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": asr_ms, "detail": msg }),
-            );
-            set_structured(
-                &mut structured_steps,
+            let msg = "识别结果为空或仅为语气杂音（未能从该段语音识别出有效文字）";
+            return Ok(tracker.fail_step(
                 "asr",
-                ChainStepStructured {
-                    key: "asr",
-                    status: "failed",
-                    elapsed_ms: Some(asr_ms),
-                    first_token_ms: None,
-                    provider_id: asr_identity.provider_id,
-                    provider_name: asr_identity.provider_name,
-                    model_id: asr_identity.model_id,
-                    source: asr_identity.source,
-                    fallback: false,
-                    category: Some(SlotProbeErrorCategory::Application),
-                },
-            );
-            return Ok(make_outcome(
-                false,
-                Some("asr"),
-                Some("asr"),
-                started_all.elapsed().as_millis() as u64,
-                prepare_ms,
+                asr_ms,
                 None,
-                &seed_source,
-                input_audio_url,
+                asr_identity,
                 None,
-                None,
-                None,
-                &steps,
-                &structured_steps,
+                SlotProbeErrorCategory::Application,
+                msg,
                 msg,
             ));
         }
-        steps.insert(
-            "asr".into(),
-            serde_json::json!({
-                "ok": true,
-                "skipped": false,
-                "elapsed_ms": asr_ms,
-                "detail": format!(
-                    "{asr_label} → “{}”{kws_fused_note}（{asr_ms} ms）",
-                    truncate_chars(&recognized_text, 22)
-                ),
-            }),
-        );
-        set_structured(
-            &mut structured_steps,
+        tracker.recognized = Some(recognized_text.clone());
+        tracker.pass_step(
             "asr",
-            ChainStepStructured {
-                key: "asr",
-                status: "passed",
-                elapsed_ms: Some(asr_ms),
-                first_token_ms: None,
-                provider_id: asr_identity.provider_id,
-                provider_name: asr_identity.provider_name,
-                model_id: asr_identity.model_id,
-                source: asr_identity.source,
-                fallback: false,
-                category: None,
-            },
+            asr_ms,
+            None,
+            asr_identity,
+            None,
+            format!(
+                "{asr_label} → “{}”{kws_fused_note}（{asr_ms} ms）",
+                truncate_chars(&recognized_text, 22)
+            ),
         );
 
         if check_cancelled(cancel_rx.as_ref()) {
@@ -1514,45 +1281,13 @@ impl BuiltinVoice {
             ..JevFilterOptions::default()
         };
         if !jev_options.active() {
-            steps.insert(
-                "jev".into(),
-                serde_json::json!({
-                    "ok": true,
-                    "skipped": true,
-                    "elapsed_ms": 0,
-                    "detail": "已关闭，识别文本直通大模型",
-                }),
-            );
+            tracker.skip_step("jev", 0, "已关闭，识别文本直通大模型");
         } else if moss_voice_server::fast::is_stop(&recognized_text) {
-            steps.insert(
-                "jev".into(),
-                serde_json::json!({
-                    "ok": true,
-                    "skipped": true,
-                    "elapsed_ms": 0,
-                    "detail": "命中急停短令，按真机快路径免 Jev 直通",
-                }),
-            );
+            tracker.skip_step("jev", 0, "命中急停短令，按真机快路径免 Jev 直通");
         } else if moss_voice_server::conversation::is_default_exit_phrase(&recognized_text) {
-            steps.insert(
-                "jev".into(),
-                serde_json::json!({
-                    "ok": true,
-                    "skipped": true,
-                    "elapsed_ms": 0,
-                    "detail": "命中退出短令，按真机快路径免 Jev 直通",
-                }),
-            );
+            tracker.skip_step("jev", 0, "命中退出短令，按真机快路径免 Jev 直通");
         } else if moss_voice_server::fast::read_intent(&recognized_text).is_some() {
-            steps.insert(
-                "jev".into(),
-                serde_json::json!({
-                    "ok": true,
-                    "skipped": true,
-                    "elapsed_ms": 0,
-                    "detail": "命中本地只读快答，按真机快路径免 Jev 直通",
-                }),
-            );
+            tracker.skip_step("jev", 0, "命中本地只读快答，按真机快路径免 Jev 直通");
         } else {
             let jev_started = std::time::Instant::now();
             enum JevInit {
@@ -1561,12 +1296,7 @@ impl BuiltinVoice {
                 Failed(String, StepIdentity),
             }
             let jev_init = if let Some(local_id) = local_jev_id {
-                let id_info = StepIdentity {
-                    provider_id: None,
-                    provider_name: None,
-                    model_id: Some(local_id.to_owned()),
-                    source: Some("local"),
-                };
+                let id_info = StepIdentity::local(Some(local_id.to_owned()));
                 if self.models.path_if_installed(local_id).is_none() {
                     JevInit::Failed(format!("本地决策模型“{local_id}”尚未下载"), id_info)
                 } else if let Err(msg) = self.ensure_local_jev_running_for(local_id, true) {
@@ -1622,212 +1352,106 @@ impl BuiltinVoice {
                     Ok(None) => JevInit::Failed(
                         "尚未在统一模型供应商账本绑定语音 Jev 槽位：请前往统一模型供应商账本绑定，或在顶部关闭 Jev"
                             .into(),
-                        StepIdentity {
-                            source: Some("cloud"),
-                            ..StepIdentity::default()
-                        },
+                        StepIdentity::cloud_only(),
                     ),
-                    Err(err) => JevInit::Failed(
-                        err.message,
-                        StepIdentity {
-                            source: Some("cloud"),
-                            ..StepIdentity::default()
-                        },
-                    ),
+                    Err(err) => JevInit::Failed(err.message, StepIdentity::cloud_only()),
                 }
             };
             match jev_init {
                 JevInit::SkipUnbound => {
-                    steps.insert(
-                        "jev".into(),
-                        serde_json::json!({
-                            "ok": true,
-                            "skipped": true,
-                            "elapsed_ms": 0,
-                            "detail": "未绑定语音 Jev 槽位，直通大模型",
-                        }),
-                    );
+                    tracker.skip_step("jev", 0, "未绑定语音 Jev 槽位，直通大模型");
                 }
                 JevInit::Failed(msg, jev_id) => {
                     let jev_ms = jev_started.elapsed().as_millis() as u64;
-                    steps.insert(
-                        "jev".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": jev_ms, "detail": msg }),
-                    );
-                    set_structured(
-                        &mut structured_steps,
+                    return Ok(tracker.fail_step(
                         "jev",
-                        ChainStepStructured {
-                            key: "jev",
-                            status: "failed",
-                            elapsed_ms: Some(jev_ms),
-                            first_token_ms: None,
-                            provider_id: jev_id.provider_id,
-                            provider_name: jev_id.provider_name,
-                            model_id: jev_id.model_id,
-                            source: jev_id.source,
-                            fallback: false,
-                            category: Some(SlotProbeErrorCategory::Setting),
-                        },
-                    );
-                    return Ok(make_outcome(
-                        false,
-                        Some("jev"),
-                        Some("jev"),
-                        started_all.elapsed().as_millis() as u64,
-                        prepare_ms,
+                        jev_ms,
                         None,
-                        &seed_source,
-                        input_audio_url,
-                        Some(recognized_text),
+                        jev_id,
                         None,
-                        None,
-                        &steps,
-                        &structured_steps,
+                        SlotProbeErrorCategory::Setting,
+                        &msg,
                         format!("Jev 前置粗筛未通过：{msg}"),
                     ));
                 }
                 JevInit::Ready(filter, jev_id) => {
                     let specs = self.jev_tool_specs(&settings.builtin_music)?;
                     let total_specs = specs.len();
-                    let run_hold = |steps: &mut serde_json::Map<String, Value>,
-                                    structured_steps: &mut [ChainStepStructured]|
-                     -> Result<(), Result<String, CenterError>> {
-                        if moss_voice_server::fast::normalized(&recognized_text)
-                            .chars()
-                            .count()
-                            < 2
-                        {
-                            steps.insert(
-                                "jev".into(),
-                                serde_json::json!({
-                                    "ok": true,
-                                    "skipped": true,
-                                    "elapsed_ms": 0,
-                                    "detail": "单字短句按真机规则免查尾音续听",
-                                }),
-                            );
-                            return Ok(());
-                        }
-                        let hold_ctl = crate::block_on(await_with_control(
-                            filter.check_unfinished_hold(&recognized_text, &[], &specs),
-                            cancel_rx.clone(),
-                            deadline,
-                        ));
-                        let jev_ms = jev_started.elapsed().as_millis() as u64;
-                        let hold = match hold_ctl {
-                            AwaitControl::Cancelled => return Err(Err(cancelled_center_error())),
-                            AwaitControl::TimedOut => {
-                                let msg = "Jev 尾音续听检测超时（超出整链总时限）".to_owned();
-                                steps.insert(
-                                    "jev".into(),
-                                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": jev_ms, "detail": msg }),
+                    let run_hold =
+                        |tracker: &mut ChainRunTracker| -> Result<(), Result<String, CenterError>> {
+                            if moss_voice_server::fast::normalized(&recognized_text)
+                                .chars()
+                                .count()
+                                < 2
+                            {
+                                tracker.skip_step("jev", 0, "单字短句按真机规则免查尾音续听");
+                                return Ok(());
+                            }
+                            let hold_ctl = crate::block_on(await_with_control(
+                                filter.check_unfinished_hold(&recognized_text, &[], &specs),
+                                cancel_rx.clone(),
+                                deadline,
+                            ));
+                            let jev_ms = jev_started.elapsed().as_millis() as u64;
+                            let hold = match hold_ctl {
+                                AwaitControl::Cancelled => {
+                                    return Err(Err(cancelled_center_error()));
+                                }
+                                AwaitControl::TimedOut => {
+                                    let msg = "Jev 尾音续听检测超时（超出整链总时限）".to_owned();
+                                    let _ = tracker.fail_step(
+                                        "jev",
+                                        jev_ms,
+                                        None,
+                                        jev_id.clone(),
+                                        None,
+                                        SlotProbeErrorCategory::Timeout,
+                                        &msg,
+                                        &msg,
+                                    );
+                                    return Err(Ok(msg));
+                                }
+                                AwaitControl::Ready(h) => h,
+                            };
+                            if !hold.applied {
+                                let msg = format!(
+                                    "Jev（{jev_model}）请求超时或未返回有效判断，请检查密钥、余额或本地进程状态"
                                 );
-                                set_structured(
-                                    structured_steps,
+                                let _ = tracker.fail_step(
                                     "jev",
-                                    ChainStepStructured {
-                                        key: "jev",
-                                        status: "failed",
-                                        elapsed_ms: Some(jev_ms),
-                                        first_token_ms: None,
-                                        provider_id: jev_id.provider_id.clone(),
-                                        provider_name: jev_id.provider_name.clone(),
-                                        model_id: jev_id.model_id.clone(),
-                                        source: jev_id.source,
-                                        fallback: false,
-                                        category: Some(SlotProbeErrorCategory::Timeout),
-                                    },
+                                    jev_ms,
+                                    None,
+                                    jev_id.clone(),
+                                    None,
+                                    decision_error_to_category(hold.failure.as_ref()),
+                                    &msg,
+                                    &msg,
                                 );
                                 return Err(Ok(msg));
                             }
-                            AwaitControl::Ready(h) => h,
-                        };
-                        if !hold.applied {
-                            let msg = format!(
-                                "Jev（{jev_model}）请求超时或未返回有效判断，请检查密钥、余额或本地进程状态"
-                            );
-                            steps.insert(
-                                "jev".into(),
-                                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": jev_ms, "detail": msg }),
-                            );
-                            set_structured(
-                                structured_steps,
+                            let state_label = if hold.unfinished {
+                                "未说完续听"
+                            } else {
+                                "已说完放行"
+                            };
+                            tracker.pass_step(
                                 "jev",
-                                ChainStepStructured {
-                                    key: "jev",
-                                    status: "failed",
-                                    elapsed_ms: Some(jev_ms),
-                                    first_token_ms: None,
-                                    provider_id: jev_id.provider_id.clone(),
-                                    provider_name: jev_id.provider_name.clone(),
-                                    model_id: jev_id.model_id.clone(),
-                                    source: jev_id.source,
-                                    fallback: false,
-                                    category: Some(decision_error_to_category(
-                                        hold.failure.as_ref(),
-                                    )),
-                                },
+                                jev_ms,
+                                None,
+                                jev_id.clone(),
+                                None,
+                                format!("尾音续听检测：{state_label}（{jev_ms} ms）"),
                             );
-                            return Err(Ok(msg));
-                        }
-                        let state_label = if hold.unfinished {
-                            "未说完续听"
-                        } else {
-                            "已说完放行"
+                            Ok(())
                         };
-                        steps.insert(
-                            "jev".into(),
-                            serde_json::json!({
-                                "ok": true,
-                                "skipped": false,
-                                "elapsed_ms": jev_ms,
-                                "detail": format!("尾音续听检测：{state_label}（{jev_ms} ms）"),
-                            }),
-                        );
-                        set_structured(
-                            structured_steps,
-                            "jev",
-                            ChainStepStructured {
-                                key: "jev",
-                                status: "passed",
-                                elapsed_ms: Some(jev_ms),
-                                first_token_ms: None,
-                                provider_id: jev_id.provider_id.clone(),
-                                provider_name: jev_id.provider_name.clone(),
-                                model_id: jev_id.model_id.clone(),
-                                source: jev_id.source,
-                                fallback: false,
-                                category: None,
-                            },
-                        );
-                        Ok(())
-                    };
                     if !jev_options.tool_prune
                         && !jev_options.fast_route
                         && !jev_options.memory_filter
                     {
-                        match run_hold(&mut steps, &mut structured_steps) {
+                        match run_hold(&mut tracker) {
                             Ok(()) => {}
                             Err(Err(cancel_err)) => return Err(cancel_err),
-                            Err(Ok(msg)) => {
-                                return Ok(make_outcome(
-                                    false,
-                                    Some("jev"),
-                                    Some("jev"),
-                                    started_all.elapsed().as_millis() as u64,
-                                    prepare_ms,
-                                    None,
-                                    &seed_source,
-                                    input_audio_url,
-                                    Some(recognized_text),
-                                    None,
-                                    None,
-                                    &steps,
-                                    &structured_steps,
-                                    msg,
-                                ));
-                            }
+                            Err(Ok(msg)) => return Ok(tracker.finish_already_failed("jev", msg)),
                         }
                     } else {
                         let sample_memories = if jev_options.memory_filter {
@@ -1846,41 +1470,15 @@ impl BuiltinVoice {
                         let decision = match dec_ctl {
                             AwaitControl::Cancelled => return Err(cancelled_center_error()),
                             AwaitControl::TimedOut => {
-                                let msg = "Jev 粗筛超时（超出整链总时限）".to_owned();
-                                steps.insert(
-                                    "jev".into(),
-                                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": jev_ms, "detail": msg }),
-                                );
-                                set_structured(
-                                    &mut structured_steps,
+                                let msg = "Jev 粗筛超时（超出整链总时限）";
+                                return Ok(tracker.fail_step(
                                     "jev",
-                                    ChainStepStructured {
-                                        key: "jev",
-                                        status: "failed",
-                                        elapsed_ms: Some(jev_ms),
-                                        first_token_ms: None,
-                                        provider_id: jev_id.provider_id,
-                                        provider_name: jev_id.provider_name,
-                                        model_id: jev_id.model_id,
-                                        source: jev_id.source,
-                                        fallback: false,
-                                        category: Some(SlotProbeErrorCategory::Timeout),
-                                    },
-                                );
-                                return Ok(make_outcome(
-                                    false,
-                                    Some("jev"),
-                                    Some("jev"),
-                                    started_all.elapsed().as_millis() as u64,
-                                    prepare_ms,
+                                    jev_ms,
                                     None,
-                                    &seed_source,
-                                    input_audio_url,
-                                    Some(recognized_text),
+                                    jev_id,
                                     None,
-                                    None,
-                                    &steps,
-                                    &structured_steps,
+                                    SlotProbeErrorCategory::Timeout,
+                                    msg,
                                     msg,
                                 ));
                             }
@@ -1888,80 +1486,33 @@ impl BuiltinVoice {
                         };
                         if decision.local_bypass {
                             if jev_options.unfinished_hold {
-                                match run_hold(&mut steps, &mut structured_steps) {
+                                match run_hold(&mut tracker) {
                                     Ok(()) => {}
                                     Err(Err(cancel_err)) => return Err(cancel_err),
                                     Err(Ok(msg)) => {
-                                        return Ok(make_outcome(
-                                            false,
-                                            Some("jev"),
-                                            Some("jev"),
-                                            started_all.elapsed().as_millis() as u64,
-                                            prepare_ms,
-                                            None,
-                                            &seed_source,
-                                            input_audio_url,
-                                            Some(recognized_text),
-                                            None,
-                                            None,
-                                            &steps,
-                                            &structured_steps,
-                                            msg,
-                                        ));
+                                        return Ok(tracker.finish_already_failed("jev", msg));
                                     }
                                 }
                             } else {
-                                steps.insert(
-                                    "jev".into(),
-                                    serde_json::json!({
-                                        "ok": true,
-                                        "skipped": true,
-                                        "elapsed_ms": jev_ms,
-                                        "detail": "当前句式按真机规则本地直通大模型",
-                                    }),
+                                tracker.skip_step(
+                                    "jev",
+                                    jev_ms,
+                                    "当前句式按真机规则本地直通大模型",
                                 );
                             }
                         } else if !decision.applied {
                             let msg = format!(
                                 "Jev（{jev_model}）请求超时或未返回有效判断，请检查密钥、余额或本地进程状态"
                             );
-                            steps.insert(
-                                "jev".into(),
-                                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": jev_ms, "detail": msg }),
-                            );
-                            set_structured(
-                                &mut structured_steps,
+                            return Ok(tracker.fail_step(
                                 "jev",
-                                ChainStepStructured {
-                                    key: "jev",
-                                    status: "failed",
-                                    elapsed_ms: Some(jev_ms),
-                                    first_token_ms: None,
-                                    provider_id: jev_id.provider_id,
-                                    provider_name: jev_id.provider_name,
-                                    model_id: jev_id.model_id,
-                                    source: jev_id.source,
-                                    fallback: false,
-                                    category: Some(decision_error_to_category(
-                                        decision.failure.as_ref(),
-                                    )),
-                                },
-                            );
-                            return Ok(make_outcome(
-                                false,
-                                Some("jev"),
-                                Some("jev"),
-                                started_all.elapsed().as_millis() as u64,
-                                prepare_ms,
+                                jev_ms,
                                 None,
-                                &seed_source,
-                                input_audio_url,
-                                Some(recognized_text),
+                                jev_id,
                                 None,
-                                None,
-                                &steps,
-                                &structured_steps,
-                                msg,
+                                decision_error_to_category(decision.failure.as_ref()),
+                                &msg,
+                                &msg,
                             ));
                         } else {
                             let kept_specs =
@@ -1971,30 +1522,13 @@ impl BuiltinVoice {
                             } else {
                                 "常规对话路由"
                             };
-                            steps.insert(
-                                "jev".into(),
-                                serde_json::json!({
-                                    "ok": true,
-                                    "skipped": false,
-                                    "elapsed_ms": jev_ms,
-                                    "detail": format!("{route_note} · 工具保留 {kept_specs}/{total_specs}（{jev_ms} ms）"),
-                                }),
-                            );
-                            set_structured(
-                                &mut structured_steps,
+                            tracker.pass_step(
                                 "jev",
-                                ChainStepStructured {
-                                    key: "jev",
-                                    status: "passed",
-                                    elapsed_ms: Some(jev_ms),
-                                    first_token_ms: None,
-                                    provider_id: jev_id.provider_id,
-                                    provider_name: jev_id.provider_name,
-                                    model_id: jev_id.model_id,
-                                    source: jev_id.source,
-                                    fallback: false,
-                                    category: None,
-                                },
+                                jev_ms,
+                                None,
+                                jev_id,
+                                None,
+                                format!("{route_note} · 工具保留 {kept_specs}/{total_specs}（{jev_ms} ms）"),
                             );
                         }
                     }
@@ -2008,100 +1542,47 @@ impl BuiltinVoice {
 
         // ---------------- 第 4 棒：4. 大模型回复 (LLM) ----------------
         let llm_started = std::time::Instant::now();
-        let (llm_url, llm_key, llm_model, llm_label, llm_identity) = match self
-            .resolve_voice_llm(colab.as_ref())
-        {
-            Ok(Some(resolved)) => (
-                resolved.url,
-                resolved.api_key,
-                resolved.model.clone(),
-                resolved.display_label,
-                StepIdentity {
-                    provider_id: resolved.provider_id,
-                    provider_name: resolved.provider_name,
-                    model_id: Some(resolved.model),
-                    source: Some(if colab.is_some() { "colab" } else { "cloud" }),
-                },
-            ),
-            Ok(None) => {
-                let msg = "云端大模型尚未配置：请在统一模型供应商账本绑定语音对话模型".to_owned();
-                steps.insert(
-                        "llm".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                set_structured(
-                    &mut structured_steps,
-                    "llm",
-                    ChainStepStructured {
-                        key: "llm",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: None,
-                        source: Some("cloud"),
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Setting),
+        let (llm_url, llm_key, llm_model, llm_label, llm_identity) =
+            match self.resolve_voice_llm(colab.as_ref()) {
+                Ok(Some(resolved)) => (
+                    resolved.url,
+                    resolved.api_key,
+                    resolved.model.clone(),
+                    resolved.display_label,
+                    StepIdentity {
+                        provider_id: resolved.provider_id,
+                        provider_name: resolved.provider_name,
+                        model_id: Some(resolved.model),
+                        source: Some(if colab.is_some() { "colab" } else { "cloud" }),
                     },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("llm"),
-                    Some("llm"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
-                    None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
-                    msg,
-                ));
-            }
-            Err(err) => {
-                let msg = err.message;
-                steps.insert(
-                        "llm".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                set_structured(
-                    &mut structured_steps,
-                    "llm",
-                    ChainStepStructured {
-                        key: "llm",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: None,
-                        source: Some("cloud"),
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Setting),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("llm"),
-                    Some("llm"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
-                    None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
-                    msg,
-                ));
-            }
-        };
+                ),
+                Ok(None) => {
+                    let msg = "云端大模型尚未配置：请在统一模型供应商账本绑定语音对话模型";
+                    return Ok(tracker.fail_step(
+                        "llm",
+                        0,
+                        None,
+                        StepIdentity::cloud_only(),
+                        None,
+                        SlotProbeErrorCategory::Setting,
+                        msg,
+                        msg,
+                    ));
+                }
+                Err(err) => {
+                    let msg = err.message;
+                    return Ok(tracker.fail_step(
+                        "llm",
+                        0,
+                        None,
+                        StepIdentity::cloud_only(),
+                        None,
+                        SlotProbeErrorCategory::Setting,
+                        &msg,
+                        &msg,
+                    ));
+                }
+            };
         let llm_client = match OpenAiLlm::new(&llm_url, &llm_key, &llm_model).and_then(|c| {
             let c = c
                 .with_fast_reply(true)
@@ -2116,40 +1597,14 @@ impl BuiltinVoice {
             Err(e) => {
                 let msg = e.to_string();
                 let category = provider_error_to_category(&e);
-                steps.insert(
-                    "llm".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "llm",
-                    ChainStepStructured {
-                        key: "llm",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: llm_identity.provider_id,
-                        provider_name: llm_identity.provider_name,
-                        model_id: llm_identity.model_id,
-                        source: llm_identity.source,
-                        fallback: false,
-                        category: Some(category),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("llm"),
-                    Some("llm"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    0,
                     None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
+                    llm_identity,
                     None,
-                    None,
-                    &steps,
-                    &structured_steps,
+                    category,
+                    &msg,
                     format!("大模型初始化失败：{msg}"),
                 ));
             }
@@ -2165,7 +1620,7 @@ impl BuiltinVoice {
         );
         let messages = vec![
             ChatMessage::system(sys_prompt),
-            ChatMessage::user(recognized_text.clone()),
+            ChatMessage::user(recognized_text),
         ];
         let first_pause_min = main_tts
             .as_ref()
@@ -2240,41 +1695,15 @@ impl BuiltinVoice {
             AwaitControl::Cancelled => return Err(cancelled_center_error()),
             AwaitControl::TimedOut => {
                 let llm_ms = llm_started.elapsed().as_millis() as u64;
-                let msg = "大模型请求超时（超出整链总时限）".to_owned();
-                steps.insert(
-                    "llm".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": llm_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                let msg = "大模型请求超时（超出整链总时限）";
+                return Ok(tracker.fail_step(
                     "llm",
-                    ChainStepStructured {
-                        key: "llm",
-                        status: "failed",
-                        elapsed_ms: Some(llm_ms),
-                        first_token_ms: None,
-                        provider_id: llm_identity.provider_id,
-                        provider_name: llm_identity.provider_name,
-                        model_id: llm_identity.model_id,
-                        source: llm_identity.source,
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Timeout),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("llm"),
-                    Some("llm"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    llm_ms,
                     None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
+                    llm_identity,
                     None,
-                    None,
-                    &steps,
-                    &structured_steps,
+                    SlotProbeErrorCategory::Timeout,
+                    msg,
                     msg,
                 ));
             }
@@ -2289,114 +1718,46 @@ impl BuiltinVoice {
             Err(e) => {
                 let category = provider_error_to_category(&e);
                 let msg = e.to_string();
-                steps.insert(
-                    "llm".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": llm_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "llm",
-                    ChainStepStructured {
-                        key: "llm",
-                        status: "failed",
-                        elapsed_ms: Some(llm_ms),
-                        first_token_ms: first_delta_ms,
-                        provider_id: llm_identity.provider_id,
-                        provider_name: llm_identity.provider_name,
-                        model_id: llm_identity.model_id,
-                        source: llm_identity.source,
-                        fallback: false,
-                        category: Some(category),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("llm"),
-                    Some("llm"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    llm_ms,
+                    first_delta_ms,
+                    llm_identity,
                     None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    None,
-                    None,
-                    &steps,
-                    &structured_steps,
+                    category,
+                    &msg,
                     format!("大模型请求未通过：{msg}"),
                 ));
             }
         };
         let reply_text = strip_leading_screen_emoji(&raw_reply_text);
         if reply_text.is_empty() {
-            let msg = "大模型未返回可读回复内容".to_owned();
-            steps.insert(
-                "llm".into(),
-                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": llm_ms, "detail": msg }),
-            );
-            set_structured(
-                &mut structured_steps,
+            let msg = "大模型未返回可读回复内容";
+            return Ok(tracker.fail_step(
                 "llm",
-                ChainStepStructured {
-                    key: "llm",
-                    status: "failed",
-                    elapsed_ms: Some(llm_ms),
-                    first_token_ms: first_delta_ms,
-                    provider_id: llm_identity.provider_id,
-                    provider_name: llm_identity.provider_name,
-                    model_id: llm_identity.model_id,
-                    source: llm_identity.source,
-                    fallback: false,
-                    category: Some(SlotProbeErrorCategory::Application),
-                },
-            );
-            return Ok(make_outcome(
-                false,
-                Some("llm"),
-                Some("llm"),
-                started_all.elapsed().as_millis() as u64,
-                prepare_ms,
+                llm_ms,
+                first_delta_ms,
+                llm_identity,
                 None,
-                &seed_source,
-                input_audio_url,
-                Some(recognized_text),
-                None,
-                None,
-                &steps,
-                &structured_steps,
+                SlotProbeErrorCategory::Application,
+                msg,
                 msg,
             ));
         }
         let first_note = first_delta_ms
             .map(|ms| format!("首字 {ms} ms · "))
             .unwrap_or_default();
-        steps.insert(
-            "llm".into(),
-            serde_json::json!({
-                "ok": true,
-                "skipped": false,
-                "elapsed_ms": llm_ms,
-                "detail": format!(
-                    "{llm_label} → “{}”（{first_note}共 {llm_ms} ms）",
-                    truncate_chars(&reply_text, 22)
-                ),
-            }),
-        );
-        set_structured(
-            &mut structured_steps,
+        tracker.reply = Some(reply_text.clone());
+        tracker.pass_step(
             "llm",
-            ChainStepStructured {
-                key: "llm",
-                status: "passed",
-                elapsed_ms: Some(llm_ms),
-                first_token_ms: first_delta_ms,
-                provider_id: llm_identity.provider_id,
-                provider_name: llm_identity.provider_name,
-                model_id: llm_identity.model_id,
-                source: llm_identity.source,
-                fallback: false,
-                category: None,
-            },
+            llm_ms,
+            first_delta_ms,
+            llm_identity,
+            None,
+            format!(
+                "{llm_label} → “{}”（{first_note}共 {llm_ms} ms）",
+                truncate_chars(&reply_text, 22)
+            ),
         );
 
         if check_cancelled(cancel_rx.as_ref()) {
@@ -2408,41 +1769,15 @@ impl BuiltinVoice {
         let (tts_provider, tts_label, tts_diag_tag, tts_identity) = match main_tts {
             Ok(quad) => quad,
             Err(msg) => {
-                steps.insert(
-                    "tts".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "tts",
-                    ChainStepStructured {
-                        key: "tts",
-                        status: "failed",
-                        elapsed_ms: Some(0),
-                        first_token_ms: None,
-                        provider_id: expected_tts_identity.provider_id,
-                        provider_name: expected_tts_identity.provider_name,
-                        model_id: expected_tts_identity.model_id,
-                        source: expected_tts_identity.source,
-                        fallback: false,
-                        category: Some(SlotProbeErrorCategory::Setting),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("tts"),
-                    Some("tts"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
+                    0,
                     None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    Some(reply_text),
+                    expected_tts_identity,
                     None,
-                    &steps,
-                    &structured_steps,
-                    msg,
+                    SlotProbeErrorCategory::Setting,
+                    &msg,
+                    &msg,
                 ));
             }
         };
@@ -2532,86 +1867,35 @@ impl BuiltinVoice {
             cancel_rx.clone(),
             deadline,
         ));
+        let tts_is_fallback = tts_diag_tag.is_none();
         let reply_pcm = match tts_ctl {
             AwaitControl::Cancelled => return Err(cancelled_center_error()),
             AwaitControl::TimedOut => {
                 let tts_ms = tts_started.elapsed().as_millis() as u64;
-                let msg = "语音合成超时（超出整链总时限）".to_owned();
-                steps.insert(
-                    "tts".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "fallback": tts_diag_tag.is_none(), "elapsed_ms": tts_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                let msg = "语音合成超时（超出整链总时限）";
+                return Ok(tracker.fail_step(
                     "tts",
-                    ChainStepStructured {
-                        key: "tts",
-                        status: "failed",
-                        elapsed_ms: Some(tts_ms),
-                        first_token_ms: tts_first_chunk_ms,
-                        provider_id: tts_identity.provider_id,
-                        provider_name: tts_identity.provider_name,
-                        model_id: tts_identity.model_id,
-                        source: tts_identity.source,
-                        fallback: tts_diag_tag.is_none(),
-                        category: Some(SlotProbeErrorCategory::Timeout),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("tts"),
-                    Some("tts"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
-                    None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    Some(reply_text),
-                    None,
-                    &steps,
-                    &structured_steps,
+                    tts_ms,
+                    tts_first_chunk_ms,
+                    tts_identity,
+                    Some(tts_is_fallback),
+                    SlotProbeErrorCategory::Timeout,
+                    msg,
                     msg,
                 ));
             }
             AwaitControl::Ready(Ok(pcm)) if !pcm.samples.is_empty() && pcm.sample_rate > 0 => pcm,
             AwaitControl::Ready(Ok(_)) => {
                 let tts_ms = tts_started.elapsed().as_millis() as u64;
-                let msg = "语音合成返回了空音频".to_owned();
-                steps.insert(
-                    "tts".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "fallback": tts_diag_tag.is_none(), "elapsed_ms": tts_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                let msg = "语音合成返回了空音频";
+                return Ok(tracker.fail_step(
                     "tts",
-                    ChainStepStructured {
-                        key: "tts",
-                        status: "failed",
-                        elapsed_ms: Some(tts_ms),
-                        first_token_ms: tts_first_chunk_ms,
-                        provider_id: tts_identity.provider_id,
-                        provider_name: tts_identity.provider_name,
-                        model_id: tts_identity.model_id,
-                        source: tts_identity.source,
-                        fallback: tts_diag_tag.is_none(),
-                        category: Some(SlotProbeErrorCategory::Application),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("tts"),
-                    Some("tts"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
-                    None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    Some(reply_text),
-                    None,
-                    &steps,
-                    &structured_steps,
+                    tts_ms,
+                    tts_first_chunk_ms,
+                    tts_identity,
+                    Some(tts_is_fallback),
+                    SlotProbeErrorCategory::Application,
+                    msg,
                     msg,
                 ));
             }
@@ -2619,40 +1903,14 @@ impl BuiltinVoice {
                 let tts_ms = tts_started.elapsed().as_millis() as u64;
                 let category = provider_error_to_category(&e);
                 let msg = e.to_string();
-                steps.insert(
-                    "tts".into(),
-                    serde_json::json!({ "ok": false, "skipped": false, "fallback": tts_diag_tag.is_none(), "elapsed_ms": tts_ms, "detail": msg }),
-                );
-                set_structured(
-                    &mut structured_steps,
+                return Ok(tracker.fail_step(
                     "tts",
-                    ChainStepStructured {
-                        key: "tts",
-                        status: "failed",
-                        elapsed_ms: Some(tts_ms),
-                        first_token_ms: tts_first_chunk_ms,
-                        provider_id: tts_identity.provider_id,
-                        provider_name: tts_identity.provider_name,
-                        model_id: tts_identity.model_id,
-                        source: tts_identity.source,
-                        fallback: tts_diag_tag.is_none(),
-                        category: Some(category),
-                    },
-                );
-                return Ok(make_outcome(
-                    false,
-                    Some("tts"),
-                    Some("tts"),
-                    started_all.elapsed().as_millis() as u64,
-                    prepare_ms,
-                    None,
-                    &seed_source,
-                    input_audio_url,
-                    Some(recognized_text),
-                    Some(reply_text),
-                    None,
-                    &steps,
-                    &structured_steps,
+                    tts_ms,
+                    tts_first_chunk_ms,
+                    tts_identity,
+                    Some(tts_is_fallback),
+                    category,
+                    &msg,
                     format!("语音合成未通过：{msg}"),
                 ));
             }
@@ -2671,50 +1929,16 @@ impl BuiltinVoice {
         } else {
             String::new()
         };
-        steps.insert(
-            "tts".into(),
-            serde_json::json!({
-                "ok": true,
-                "skipped": false,
-                "fallback": tts_diag_tag.is_none(),
-                "elapsed_ms": tts_ms,
-                "detail": format!("{tts_label} → 合成 {reply_secs:.1} 秒语音{clause_note}（{tts_ms} ms）"),
-            }),
-        );
-        set_structured(
-            &mut structured_steps,
+        tracker.pass_step(
             "tts",
-            ChainStepStructured {
-                key: "tts",
-                status: "passed",
-                elapsed_ms: Some(tts_ms),
-                first_token_ms: Some(tts_first_chunk_ms),
-                provider_id: tts_identity.provider_id,
-                provider_name: tts_identity.provider_name,
-                model_id: tts_identity.model_id,
-                source: tts_identity.source,
-                fallback: tts_diag_tag.is_none(),
-                category: None,
-            },
+            tts_ms,
+            Some(tts_first_chunk_ms),
+            tts_identity,
+            Some(tts_is_fallback),
+            format!("{tts_label} → 合成 {reply_secs:.1} 秒语音{clause_note}（{tts_ms} ms）"),
         );
 
-        let total_ms = started_all.elapsed().as_millis() as u64;
-        let mut outcome = make_outcome(
-            true,
-            None,
-            None,
-            total_ms,
-            prepare_ms,
-            Some(first_audio_ms),
-            &seed_source,
-            input_audio_url,
-            Some(recognized_text),
-            Some(reply_text),
-            Some(reply_audio_url),
-            &steps,
-            &structured_steps,
-            format!("五步流程全部试跑通过（总耗时 {total_ms} ms），可点击下方按钮试听合成回复"),
-        );
+        let mut outcome = tracker.finish_ok(first_audio_ms, reply_audio_url);
         if let Some(obj) = outcome.desktop_json.as_object_mut() {
             obj.insert("first_audio_ms".into(), serde_json::json!(first_audio_ms));
             obj.insert(
