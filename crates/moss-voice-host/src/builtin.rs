@@ -48,6 +48,7 @@ use moss_voice_server::persona::{
     CustomRole, PersonaConfig, PersonaStore, PersonaSwitch, PersonaTools,
 };
 
+mod ai_test;
 mod asr_corpus;
 mod bench_recordings;
 mod camera_host;
@@ -137,6 +138,12 @@ pub struct BuiltinVoice {
     chat_log_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// VA2 #4 本机 AI 调试注入令牌与端口运行态（随开关热启停、24 小时自动作废）
     debug_inject: Arc<Mutex<DebugInjectRuntime>>,
+    /// 宿主持有的唯一调试入口门禁（由宿主启停与计时过期，语音服务启动时共享同一实例）
+    debug_gate: Arc<moss_voice_server::debug_api::DebugApiGate>,
+    /// 宿主持有的唯一 `127.0.0.1` 调试 HTTP 监听句柄（与语音服务启停独立）
+    debug_listener: Mutex<Option<ai_test::DebugListenerHandle>>,
+    /// 调试监听器真实持有 OS 套接字期间的端口（监听器任务真正退出 Drop 时清零，供自环 SSRF 拦截集合持续覆盖）
+    debug_listener_live_port: Arc<std::sync::atomic::AtomicU16>,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,
@@ -383,6 +390,7 @@ impl BuiltinVoice {
         self.laya_setup.cancel_and_wait();
         self.stop_all_tts_preview_warmups();
         self.stop();
+        self.stop_debug_api_listener_for_shutdown();
         self.wait_clone_setup_shutdown();
         self.wait_managed_clone_bg_loads();
         self.clear_warm_clone();

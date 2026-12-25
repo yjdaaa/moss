@@ -904,6 +904,7 @@ mod tests {
                 text: "测试主合成别名拦截".into(),
                 speed: None,
                 speaker: None,
+                accept_cost: false,
             })
             .expect_err("本地合成关闭时 primary 解析为付费云端必须拒绝");
         assert_eq!(err.http_status, 403);

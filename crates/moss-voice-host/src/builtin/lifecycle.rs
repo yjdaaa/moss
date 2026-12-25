@@ -477,6 +477,9 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 )),
                 chat_log_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 debug_inject: Arc::new(Mutex::new(DebugInjectRuntime::default())),
+                debug_gate: Arc::new(moss_voice_server::debug_api::DebugApiGate::new()),
+                debug_listener: Mutex::new(None),
+                debug_listener_live_port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,
@@ -560,6 +563,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 .host
                 .api_service
                 .set_voice_slot_probe_runner(Arc::new(super::slot_probe::HostVoiceSlotProbe));
+            builtin.restore_debug_api_on_startup();
             builtin
         }))
 }
@@ -869,6 +873,7 @@ impl BuiltinVoice {
                 })),
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
+                debug_gate: Some(self.debug_gate.clone()),
                 timers,
                 bind_retry_attempts,
                 ..defaults
@@ -885,7 +890,6 @@ impl BuiltinVoice {
             let started_mode = server.mode();
             self.trace_service_start(&server, local_models, model_labels);
             server.prewarm_speech_cache();
-            self.attach_debug_api_if_enabled(&server);
             self.sync_live_voice_ports_for(Some(&server));
             {
                 let mut guard = self
