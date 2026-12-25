@@ -1,0 +1,689 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
+import { ssrLoadModule } from "./_viteSsr.mjs";
+
+const {
+  useEngraveDraft,
+  useEngravePreview,
+  shouldRetryWithoutReplaceDraft,
+  useEngraveFraming,
+  useEngraveSend,
+  useLiveOverride,
+  useEngraveFeedback,
+  useRecentWorks,
+  filterEngravedWorks,
+  useGcodeExport,
+  buildMakeConfirmDialogOptions,
+} = await ssrLoadModule("/src/engrave/index.js");
+
+const appDialog = await ssrLoadModule("/src/appDialog.js");
+const estopBus = await ssrLoadModule("/src/estopBus.js");
+const { clearInFlightTargets, inFlightContexts } = await ssrLoadModule("/src/app/inFlightTargets.js");
+const { clearControllerOverridesForTest } = await ssrLoadModule("/src/workbenchParams.js");
+
+function fakeCalibration(overrides = {}) {
+  let fill = {
+    grouping: "all",
+    angleDeg: 0,
+    crossHatch: false,
+    bidirectional: true,
+    overscanAuto: true,
+    overscanMm: 0,
+    accelerationMmS2: "",
+    scanOffsetMm: 0,
+    scanOffsetTable: [],
+    preferCorners: true,
+    removeOverlaps: true,
+    kerfMm: 0,
+    tabMode: "off",
+    tabCount: 2,
+    tabSpacingMm: 50,
+    tabWidthMm: 0.5,
+    tabsSkipInner: true,
+    leadInMm: 0,
+    leadOutMm: 0,
+    leadAngleDeg: 90,
+    overcutMm: 0,
+  };
+  return {
+    fillSettings: fill,
+    setFillSettings: (next) => {
+      fill = typeof next === "function" ? next(fill) : next;
+    },
+    updateFillSettings: (next) => {
+      fill = next;
+    },
+    materialLayer: null,
+    materialApplied: [],
+    applyRecommendationLayer: () => {},
+    clearRecommendationLayer: () => {},
+    saveLayerOptionsToMaterial: async () => {},
+    maxWidthMm: 200,
+    maxHeightMm: 200,
+    canEditProfiles: true,
+    motionPayload: {},
+    framingShape: "box",
+    handleFramingShapeChange: () => {},
+    ...overrides,
+  };
+}
+
+function fakeAssets(overrides = {}) {
+  return {
+    materials: [
+      { name: "椴木", thicknesses: [3, 5], surface: false },
+      { name: "阳极氧化铝", thicknesses: [], surface: true },
+    ],
+    availableThicknesses: [3, 5],
+    surfaceOnlyMaterial: false,
+    textStyleEffective: "outline",
+    powerPercent: 42,
+    recommendedFeedRate: 1800,
+    recommendedPasses: 1,
+    recommendedPixelSizeMm: 0.1,
+    hasRecommendation: true,
+    paramSource: { kind: "library" },
+    recommendedMidtoneGamma: null,
+    connectedMachine: null,
+    bumpRecRefresh: () => {},
+    loadMaterials: async () => {},
+    mcpStatus: null,
+    previewUrl: "",
+    gcodeText: "",
+    gcodeLineCount: 120,
+    gcodeLoading: false,
+    ensureGcodeText: async () => "G21\nG90\nM5 S0\n",
+    timeEstimate: { estimated_seconds: 164, estimated_minutes: 2.7 },
+    dimensions: { width: 36, height: 12, originNote: "开刻前把激光头移到木牌中心" },
+    fitNote: "",
+    fillNote: "",
+    routeNote: "",
+    hydrateGeneratedWorkflowAssets: async () => {},
+    hydrateDerivedWorkflowAssets: async () => {},
+    ...overrides,
+  };
+}
+
+function sampleWorkflow(id = "wf-1", extra = {}) {
+  return {
+    workflow_id: id,
+    status: "preview_ready",
+    source_type: "text",
+    draft: true,
+    confirmation_snapshot: { gcode_sha256: "a".repeat(64) },
+    artifacts: {
+      gcode_file: `${id}.gcode`,
+      gcode_sha256: "a".repeat(64),
+      gcode_lines: 120,
+      image_file: `${id}.png`,
+      width_mm: 36,
+      height_mm: 12,
+      origin: "center",
+      origin_note: "开刻前把激光头移到木牌中心",
+      frame_mm: { min_x: -18, max_x: 18, min_y: -6, max_y: 6 },
+      actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 },
+      time_estimate: { estimated_seconds: 164, estimated_minutes: 2.7 },
+      ...(extra.artifacts || {}),
+    },
+    ...extra,
+  };
+}
+
+test("useEngraveDraft：无无限重渲染、屏蔽表面通用切下外框、回填关闭自定义并作废在途上传、卸载回收 blob URL", async () => {
+  const revoked = [];
+  const origRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (u) => revoked.push(u);
+  try {
+    await withMockBrowser({}, async ({ storage }) => {
+      storage.setItem("laser-forge-thick", "surface");
+      const cal = fakeCalibration();
+      const assets = fakeAssets({ surfaceOnlyMaterial: true });
+
+      const host = createHookHost((props) =>
+        useEngraveDraft({
+          // 故意每次渲染传入全新对象，验证不会无限重渲染
+          connectionTarget: {
+            connection_mode: "network",
+            port: "",
+            baudrate: "115200",
+            network_host: props.host || "192.0.2.10",
+            network_telnet_port: "23",
+          },
+          calibrationOverride: cal,
+          assetsOverride: assets,
+        }),
+      );
+      try {
+        host.render({ host: "192.0.2.10" });
+        await flushTick(15);
+        assert.equal(host.current().selectedThickness, "3", "surface 厚度应规整为默认数值厚度 3");
+
+        // 表面通用材质必须屏蔽 cutBorder
+        host.current().setTextBorder({ shape: "rect", double: true, cutBorder: true, boardWidthMm: "60", boardHeightMm: "30" });
+        await flushTick(10);
+        assert.equal(host.current().canCutBorder, false);
+        assert.equal(host.current().effectiveTextBorder.cutBorder, false);
+
+        // blob 缩略图替换与卸载时回收
+        host.current().setUploadedImageThumb("blob:thumb-1");
+        await flushTick(10);
+        host.current().setUploadedImageThumb("blob:thumb-2");
+        await flushTick(10);
+        assert.deepEqual(revoked, ["blob:thumb-1"]);
+
+        // 回填普通任务关闭自定义参数并递增上传序号
+        host.current().setCustomParams(true);
+        const seqBefore = host.current().imageUploadSeqRef.current;
+        await flushTick(5);
+        host.current().recallFromWorkflow(
+          { tool: "image", imagePath: "uploads/a.png", imageName: "a.png", material: "椴木", thickness: "5" },
+          { workflow_id: "wf-old", source_type: "image", input: { image_file: "uploads/a.png" } },
+        );
+        await flushTick(10);
+        assert.equal(host.current().customParams, false, "无自定义参数的回填必须显式关闭 customParams");
+        assert.equal(host.current().imageUploadSeqRef.current, seqBefore + 1, "回填图片必须递增上传序号作废迟到上传");
+        assert.ok(host.renderCount() < 20, `渲染次数应受控，实际 ${host.renderCount()}`);
+      } finally {
+        host.unmount();
+      }
+      assert.ok(revoked.includes("blob:thumb-2"), "卸载时应回收最后的 blob 缩略图");
+    });
+  } finally {
+    URL.revokeObjectURL = origRevoke;
+  }
+});
+
+test("useEngravePreview：自动草稿预览 500ms 防抖、更新期间禁发、晚到旧响应丢弃、404/409 重建与 device_busy 不重试", async () => {
+  assert.equal(shouldRetryWithoutReplaceDraft({ ok: false, status: 404, data: { detail: { error_code: "draft_not_found" } } }), true);
+  assert.equal(shouldRetryWithoutReplaceDraft({ ok: false, status: 409, data: { detail: { error_code: "workflow_id_conflict" } } }), true);
+  assert.equal(shouldRetryWithoutReplaceDraft({ ok: false, status: 409, data: { detail: { error_code: "device_busy" } } }), false);
+
+  await withMockBrowser({}, async () => {
+    const calls = [];
+    const resolvers = [];
+    const postJsonFn = (url, body, opts) => {
+      calls.push({ url, body, aborted: () => Boolean(opts?.signal?.aborted) });
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    };
+
+    const cal = fakeCalibration();
+    const assets = fakeAssets();
+    const makeDraft = (text) => ({
+      activeTool: "text",
+      textContent: text,
+      fontSizeMm: 12,
+      effectiveTextBorder: { shape: "none", double: false, cutBorder: false, boardWidthMm: "", boardHeightMm: "" },
+      canCutBorder: true,
+      textStyleEffective: "outline",
+      textOrigin: "center",
+      engraveRoute: "vector",
+      uploadedImagePath: "",
+      imageWidthMm: "",
+      imageHeightMm: "",
+      imageEngravingMode: "raster",
+      imageMode: "auto",
+      imageExtras: {},
+      midtoneTouched: false,
+      uploadedGcodePath: "",
+      selectedMaterial: "椴木",
+      selectedThickness: "3",
+      customParams: false,
+      customPower: "50",
+      customFeed: "1200",
+      customPasses: "1",
+      calibration: cal,
+      assets,
+      currentSignature: `sig:${text}`,
+      signatureInputsRef: { current: { activeTool: "text", textContent: text } },
+      hasDraftContent: Boolean(text.trim()),
+      setCustomParams: () => {},
+      setCustomPower: () => {},
+      setCustomFeed: () => {},
+      setCustomPasses: () => {},
+    });
+
+    const host = createHookHost((props) =>
+      useEngravePreview({
+        draft: props.draft,
+        deviceConnection: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+        autoPreview: { enabled: true, debounceMs: 30, useDraft: true },
+        postJsonFn,
+        showAlertFn: async () => {},
+      }),
+    );
+
+    try {
+      // 1) 初次渲染：进入防抖 pending，此时 canActOnPreview 为 false
+      host.render({ draft: makeDraft("A") });
+      await flushTick(10);
+      assert.equal(host.current().previewStatus, "pending");
+      assert.equal(host.current().canActOnPreview, false, "防抖期间必须禁用操作按钮");
+
+      // 等待防抖触发第 1 次草稿请求
+      await flushTick(45);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].body.draft, true);
+      assert.equal(calls[0].body.replace_draft_id, undefined);
+      assert.equal(host.current().previewStatus, "updating");
+      assert.equal(host.current().canActOnPreview, false, "更新中必须禁用操作按钮");
+
+      // 在第 1 次请求未返回前改字为 "B"：第 1 次请求被中止，触发第 2 次请求
+      host.render({ draft: makeDraft("B") });
+      await flushTick(50);
+      assert.equal(calls[0].aborted(), true, "输入变化后旧请求应收到中止信号");
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].body.text, "B");
+
+      // 第 2 次响应先回来 -> 落地 B
+      resolvers[1]({ ok: true, status: 200, data: { success: true, result: sampleWorkflow("wf-B") } });
+      await flushTick(15);
+      assert.equal(host.current().workflow?.workflow_id, "wf-B");
+      assert.equal(host.current().canActOnPreview, true);
+
+      // 第 1 次旧响应晚到 -> 必须被丢弃，绝不覆盖 wf-B
+      resolvers[0]({ ok: true, status: 200, data: { success: true, result: sampleWorkflow("wf-A-late") } });
+      await flushTick(15);
+      assert.equal(host.current().workflow?.workflow_id, "wf-B", "晚到旧响应绝不能覆盖新预览");
+
+      // 2) 再改成 "C"：携带 replace_draft_id="wf-B"，模拟 404 draft_not_found 自动丢旧草稿号重建
+      host.render({ draft: makeDraft("C") });
+      await flushTick(50);
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2].body.replace_draft_id, "wf-B");
+      resolvers[2]({ ok: false, status: 404, data: { success: false, detail: { error_code: "draft_not_found" }, result: "草稿不存在" } });
+      await flushTick(15);
+      assert.equal(calls.length, 4, "404 draft_not_found 应丢弃旧草稿号重建一次");
+      assert.equal(calls[3].body.draft, true);
+      assert.equal(calls[3].body.replace_draft_id, undefined);
+      resolvers[3]({ ok: true, status: 200, data: { success: true, result: sampleWorkflow("wf-C") } });
+      await flushTick(15);
+      assert.equal(host.current().workflow?.workflow_id, "wf-C");
+
+      // 3) 改成 "D"：模拟 409 device_busy -> 严禁重试，报错停在 error 态
+      host.render({ draft: makeDraft("D") });
+      await flushTick(50);
+      assert.equal(calls.length, 5);
+      resolvers[4]({ ok: false, status: 409, data: { success: false, detail: { error_code: "device_busy" }, result: "设备正忙" } });
+      await flushTick(15);
+      assert.equal(calls.length, 5, "409 device_busy 绝不能自动重试");
+      assert.equal(host.current().previewStatus, "error");
+      assert.match(host.current().previewError, /设备正忙/);
+      assert.equal(host.current().canActOnPreview, false);
+    } finally {
+      host.unmount();
+    }
+  });
+});
+
+test("useEngraveFraming：固定不出光、无边框数据拒走、确认框开着预览变则确认作废、确认后复查目标变化", async () => {
+  await withMockBrowser({}, async () => {
+    const posts = [];
+    const alerts = [];
+    const wfRef = { current: sampleWorkflow("wf-f1") };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+
+    const unsub = appDialog.subscribe(() => {});
+    const host = createHookHost((props) =>
+      useEngraveFraming({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: props.wfId,
+        currentSignature: props.sig,
+        previewStale: props.stale,
+        connectionFormRef: connFormRef,
+        connectionStatusRef: connStatusRef,
+        confirmStyle: "sheet",
+        postJsonFn: async (url, body) => {
+          posts.push({ url, body });
+          return { ok: true, status: 200, data: { success: true, result: { ok: true } } };
+        },
+        showAlertFn: async (msg) => {
+          alerts.push(msg);
+        },
+      }),
+    );
+
+    try {
+      host.render({ wfId: "wf-f1", sig: "s1", stale: false });
+
+      // 1) 无 frame_mm 的外部 G-code 不给走边框
+      wfRef.current = sampleWorkflow("wf-gcode", { artifacts: { frame_mm: null } });
+      await host.current().runFraming();
+      assert.equal(posts.length, 0);
+      assert.ok(alerts.some((m) => m.includes("边框")));
+
+      // 2) 确认框开着时预览变了 -> 确认自动作废，零请求
+      wfRef.current = sampleWorkflow("wf-f1");
+      const p1 = host.current().runFraming();
+      await flushTick(10);
+      assert.ok(appDialog.getCurrentDialog(), "应打开走边框确认框");
+      staleRef.current = true;
+      host.render({ wfId: "wf-f1", sig: "s2", stale: true });
+      await flushTick(10);
+      await p1;
+      assert.equal(appDialog.getCurrentDialog(), null, "预览变化时走边框确认框应自动关闭作废");
+      assert.equal(posts.length, 0);
+
+      // 3) 正常确认 -> 固定 power: 0, relative_to_head: true
+      staleRef.current = false;
+      host.render({ wfId: "wf-f1", sig: "s2", stale: false });
+      const p2 = host.current().runFraming();
+      await flushTick(10);
+      const dlg = appDialog.getCurrentDialog();
+      assert.ok(dlg);
+      appDialog.resolveDialog(dlg.id, true);
+      await p2;
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].url, "/api/device/framing");
+      assert.equal(posts[0].body.power, 0, "走边框必须固定不出光");
+      assert.equal(posts[0].body.relative_to_head, true);
+    } finally {
+      host.unmount();
+      appDialog.resetDialogs();
+      unsub();
+    }
+  });
+});
+
+test("useEngraveSend：三点复查、确认中预览变作废、重复刻强勾选、status===0 结果未知不报失败且保留急停目标", async () => {
+  clearInFlightTargets();
+  clearControllerOverridesForTest();
+  await withMockBrowser({}, async ({ storage }) => {
+    const wf = sampleWorkflow("wf-send-1");
+    const wfRef = { current: wf };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const devConnRef = {
+      current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+    };
+    const connStatusRef = { current: { connected: false, targetKey: "" } };
+
+    const posts = [];
+    const alerts = [];
+    let pollStarted = 0;
+    let nextSendResp = { ok: true, status: 0, data: { success: false, result: "timeout" } };
+    let verifyHook = async () => {
+      connStatusRef.current = { connected: true, targetKey: "network:192.0.2.10:23" };
+      return true;
+    };
+
+    const unsub = appDialog.subscribe(() => {});
+    const host = createHookHost((props) =>
+      useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: props.wfId,
+        currentSignature: props.sig,
+        previewStale: props.stale,
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 120,
+        dimensions: { width: 36, height: 12, originNote: "开刻前把激光头移到木牌中心" },
+        timeEstimate: { estimated_seconds: 164, estimated_minutes: 2.7 },
+        connectionFormRef: connFormRef,
+        deviceConnectionRef: devConnRef,
+        connectionStatusRef: connStatusRef,
+        verifyConnectionBeforeSend: () => verifyHook(),
+        confirmStyle: "sheet",
+        postJsonFn: async (url, body) => {
+          posts.push({ url, body });
+          return nextSendResp;
+        },
+        showAlertFn: async (msg, opts) => {
+          alerts.push({ msg, title: opts?.title });
+        },
+        startJobPollingFn: () => {
+          pollStarted += 1;
+          return () => {};
+        },
+      }),
+    );
+
+    try {
+      // 1) 确认框开着时预览变了 -> 自动作废，不发送
+      host.render({ wfId: "wf-send-1", sig: "sig-1", stale: false });
+      const run1 = host.current().startSend();
+      await flushTick(10);
+      const dlg1 = appDialog.getCurrentDialog();
+      assert.ok(dlg1, "应弹出开刻确认框");
+      assert.equal(dlg1.defaultFocus, "cancel");
+      assert.ok(dlg1.items.some((r) => r.label === "材料"));
+      assert.ok(dlg1.items.some((r) => r.label === "目标设备"));
+      staleRef.current = true;
+      host.render({ wfId: "wf-send-1", sig: "sig-2", stale: true });
+      await flushTick(10);
+      await run1;
+      assert.equal(appDialog.getCurrentDialog(), null, "确认期间预览变动必须立即作废关闭确认框");
+      assert.equal(posts.length, 0);
+
+      // 2) 自动连接期间按下急停 -> 即使握手成功也绝不发送
+      staleRef.current = false;
+      host.render({ wfId: "wf-send-1", sig: "sig-2", stale: false });
+      verifyHook = async () => {
+        estopBus.announceEstopPressed();
+        connStatusRef.current = { connected: true, targetKey: "network:192.0.2.10:23" };
+        return true;
+      };
+      const run2 = host.current().startSend();
+      await flushTick(10);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await run2;
+      assert.equal(posts.length, 0, "自动握手期间按过急停绝不能接着发");
+
+      // 3) 确认发送返回 status === 0（请求无回音）：按结果未知处理，不报失败，保留急停目标并轮询
+      connStatusRef.current = { connected: true, targetKey: "network:192.0.2.10:23" };
+      nextSendResp = { ok: false, status: 0, data: { success: false, result: "网络连接失败" } };
+      const run3 = host.current().startSend();
+      await flushTick(10);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await run3;
+      await flushTick(10);
+      assert.equal(posts.length, 1);
+      assert.equal(host.current().overlayStatus, "running", "status===0 必须转 running 禁止重发，绝不标 failed");
+      assert.match(host.current().pollSafetyNotice, /结果未知|断连或超时/);
+      assert.equal(pollStarted, 1, "结果未知必须启动原任务状态轮询");
+      assert.equal(inFlightContexts().length, 1, "结果未知必须保留在途急停目标登记");
+      assert.equal(inFlightContexts()[0].jobId, "wf-send-1");
+
+      // 4) 重复刻同一份 SHA：确认框必须强制勾选
+      const repeatOpts = buildMakeConfirmDialogOptions({
+        workflow: wf,
+        material: "椴木",
+        thickness: "3",
+        targetLabel: "网络 192.0.2.10:23",
+        dimensions: { width: 36, height: 12 },
+        timeEstimate: { estimated_seconds: 164 },
+        lastSentSha256: "a".repeat(64),
+        safetyWarning: "固件未开启软限位",
+        controllerOverride: { feed: 110, rapid: 100, spindle: 90 },
+        dryRunStatus: { enabled: true, max_feed_mm_min: 2000 },
+      });
+      assert.equal(repeatOpts.isRepeat, true);
+      assert.match(repeatOpts.requireCheck, /我已经换了料，或挪了位置/);
+      assert.match(repeatOpts.warning.text, /空跑/);
+      assert.match(repeatOpts.warning.text, /软限位/);
+      assert.match(repeatOpts.warning.text, /倍率/);
+
+      // 5) SHA 尚未冻结无法比对：明说无法比对
+      const unreadyOpts = buildMakeConfirmDialogOptions({
+        workflow: sampleWorkflow("wf-defer", {
+          confirmation_snapshot: {},
+          artifacts: { gcode_sha256: "", gcode_materializing: true, air_assist_notice: "文件含气泵指令 M8，固件未报告气泵", warnings: ["雕刻速度超速"] },
+        }),
+        material: "椴木",
+        thickness: "3",
+        lastSentSha256: "a".repeat(64),
+      });
+      assert.equal(unreadyOpts.repeatUnknown, true);
+      assert.match(unreadyOpts.warning.text, /SHA-256/);
+      assert.match(unreadyOpts.warning.text, /气泵/);
+      assert.match(unreadyOpts.warning.text, /超速/);
+
+      void storage;
+    } finally {
+      host.unmount();
+      appDialog.resetDialogs();
+      unsub();
+      clearInFlightTargets();
+    }
+  });
+});
+
+test("useLiveOverride / useEngraveFeedback / useRecentWorks / useGcodeExport 行为校验", async () => {
+  clearControllerOverridesForTest();
+  await withMockBrowser({}, async () => {
+    // 1) useLiveOverride 只走运行任务原通道
+    const overridePosts = [];
+    const loHost = createHookHost(() =>
+      useLiveOverride({
+        sendProgress: { sent: 10, total: 100, target: "192.0.2.99:23" },
+        overlayStatus: "running",
+        connectionTarget: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" },
+        postJsonFn: async (url, body) => {
+          overridePosts.push({ url, body });
+          return { ok: true, status: 200, data: { success: true, result: "ok" } };
+        },
+      }),
+    );
+    loHost.render({});
+    assert.equal(loHost.current().canOverride, true);
+    await loHost.current().sendOverride("power_override_minus_10");
+    assert.equal(overridePosts.length, 1);
+    assert.equal(overridePosts[0].body.host, "192.0.2.99", "实时倍率必须走运行任务原通道，绝不跟连接表单走");
+    loHost.unmount();
+
+    // 2) useRecentWorks engravedOnly 过滤规则（00-总则 #18）
+    const filtered = filterEngravedWorks([
+      { workflow_id: "wf-1", status: "completed" },
+      { workflow_id: "wf-2", status: "preview_ready" },
+      { workflow_id: "wf-3", status: "cancelled", send_result: null },
+      { workflow_id: "wf-4", status: "cancelled", send_result: { lines_completed: 20 } },
+      { workflow_id: "wf-5", status: "failed" },
+    ]);
+    assert.deepEqual(
+      filtered.map((w) => w.workflow_id),
+      ["wf-1", "wf-4", "wf-5"],
+      "cancelled 必须有 send_result 才算刻过，preview_ready 必须排除",
+    );
+
+    const recentCalls = [];
+    const rwHost = createHookHost(() =>
+      useRecentWorks({
+        engravedOnly: true,
+        recallableOnly: false,
+        postJsonFn: async (url, body) => {
+          recentCalls.push({ url, body });
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              result: {
+                workflows: [
+                  { workflow_id: "wf-ok", status: "completed" },
+                  { workflow_id: "wf-cancel-no-send", status: "cancelled" },
+                ],
+              },
+            },
+          };
+        },
+      }),
+    );
+    rwHost.render({});
+    const loaded = await rwHost.current().reload();
+    assert.deepEqual(recentCalls[0].body.status_filter, ["sending", "completed", "cancelled", "failed"]);
+    assert.deepEqual(loaded.map((w) => w.workflow_id), ["wf-ok"]);
+    rwHost.unmount();
+
+    // 3) useEngraveFeedback 切换任务丢旧响应，采用只生成新预览不发送
+    const fbPosts = [];
+    let adoptedWf = null;
+    const unsub = appDialog.subscribe(() => {});
+    const fbHost = createHookHost((props) =>
+      useEngraveFeedback({
+        workflowId: props.wfId,
+        onAdopt: (wf) => {
+          adoptedWf = wf;
+        },
+        getJsonFn: async () => ({ ok: true, status: 200, data: { success: true, result: { feedback_history: [] } } }),
+        postJsonFn: async (url, body) => {
+          fbPosts.push({ url, body });
+          if (url === "/api/feedback") {
+            return {
+              ok: true,
+              status: 200,
+              data: {
+                success: true,
+                result: {
+                  feedback_id: "fb-1",
+                  workflow_id: body.workflow_id,
+                  feedback_text: body.feedback_text,
+                  can_adopt: true,
+                  suggested_params: { laser_max_power: 480, power_scale: 1000, feed_rate: 1800, passes: 1 },
+                },
+              },
+            };
+          }
+          if (url === "/api/feedback/accept") {
+            return { ok: true, status: 200, data: { success: true, result: { feedback_id: "fb-1", adopted_workflow_id: "wf-new" } } };
+          }
+          return { ok: true, status: 200, data: { success: true, result: sampleWorkflow("wf-new") } };
+        },
+      }),
+    );
+    fbHost.render({ wfId: "wf-fb" });
+    await flushTick(15);
+    const entry = await fbHost.current().submit("刻太浅");
+    assert.equal(entry?.feedback_id, "fb-1");
+    const adoptP = fbHost.current().adopt(entry);
+    await flushTick(10);
+    appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+    await adoptP;
+    assert.equal(adoptedWf?.workflow_id, "wf-new");
+    assert.equal(fbPosts.some((p) => p.body?.action === "confirm_send"), false, "反馈采用绝不自动发送");
+    fbHost.unmount();
+    appDialog.resetDialogs();
+    unsub();
+
+    // 4) useGcodeExport 懒拉取并防连点重入
+    let exportedCount = 0;
+    let releaseExport;
+    const expHost = createHookHost(() =>
+      useGcodeExport({
+        workflow: sampleWorkflow("wf-exp"),
+        gcodeText: "",
+        ensureGcodeText: async () => {
+          await new Promise((r) => {
+            releaseExport = r;
+          });
+          return "G21\nM5 S0\n";
+        },
+        exportFileFn: async (_blob, filename) => {
+          exportedCount += 1;
+          return { path: filename };
+        },
+      }),
+    );
+    expHost.render({});
+    const e1 = expHost.current().exportGcode();
+    const e2 = expHost.current().exportGcode();
+    assert.equal(await e2, null, "连点导出应防重入");
+    releaseExport();
+    await e1;
+    assert.equal(exportedCount, 1);
+    expHost.unmount();
+  });
+});

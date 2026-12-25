@@ -555,8 +555,8 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
   });
   assert.equal(q.get("thickness_mm"), "3", "surface 厚度规整为正数后再发推荐接口，不再触发 400");
 
-  const homeSrc = readPageSource("pages/HomePage.jsx");
-  assert.match(homeSrc, /normalizeNumericThickness\(readLocal\("laser-forge-thick"/);
+  const draftSrc = readPageSource("engrave/useEngraveDraft.js");
+  assert.match(draftSrc, /normalizeNumericThickness\(readLocal\("laser-forge-thick"/);
 
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
