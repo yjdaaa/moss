@@ -294,7 +294,7 @@ struct EdgeGrid {
 }
 
 impl EdgeGrid {
-    fn new(part: &Shape, size: f64) -> Self {
+    fn new(part: &Shape, size: f64, budget: &mut Budget<'_>) -> Result<Self, SafetyError> {
         let edges: Vec<(Point, Point)> = part
             .iter()
             .flat_map(|ring| {
@@ -307,6 +307,7 @@ impl EdgeGrid {
         for (index, &(a, b)) in edges.iter().enumerate() {
             // 每小段不超过一格，只会落进它外框占的几格
             let count = (distance(a, b) / size).ceil().max(1.0);
+            budget.spend(count as usize)?;
             for i in 0..count as usize {
                 let (p, q) = (
                     lerp(a, b, i as f64 / count),
@@ -317,7 +318,7 @@ impl EdgeGrid {
                 }
             }
         }
-        Self { size, edges, cells }
+        Ok(Self { size, edges, cells })
     }
 
     /// 从 `p` 沿单位向量 `n` 走多远碰到边；`reach` 以内没有就是 `None`。
@@ -359,7 +360,7 @@ fn centre_lines(
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Vec<Point>>, SafetyError> {
     let near = CLEARANCE * pitch;
-    let edges = EdgeGrid::new(part, NARROW * pitch);
+    let edges = EdgeGrid::new(part, NARROW * pitch, budget)?;
     // 本块已取的中点：(位置, 第几条环, 在环上走了多远)
     let mut kept: HashMap<(i64, i64), Vec<(Point, usize, f64)>> = HashMap::new();
     let mut lines: Vec<Vec<Point>> = Vec::new();
@@ -488,4 +489,29 @@ fn simplify(points: &[Point], tolerance: f64) -> Vec<Point> {
         .zip(keep)
         .filter_map(|(&p, kept)| kept.then_some(p))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 边不多但总长惊人的细带：分格前就要扣计算量，否则先占掉几十 GB 内存才轮到后面的上限。
+    #[test]
+    fn long_edges_are_charged_before_the_grid_is_built() {
+        let ribbon = vec![vec![
+            (0.0, 0.0),
+            (2000.0, 0.0),
+            (2000.0, 0.002),
+            (0.0, 0.002),
+        ]];
+        let total = AtomicUsize::new(MAX_TOTAL_WORK - 10_000);
+        let mut budget = Budget {
+            total: &total,
+            shape: 0,
+        };
+        assert_eq!(
+            EdgeGrid::new(&ribbon, 0.08, &mut budget).err(),
+            Some(TOO_COMPLEX)
+        );
+    }
 }

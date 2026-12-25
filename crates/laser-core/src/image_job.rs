@@ -417,6 +417,14 @@ fn positive(value: Option<f64>, name: &str) -> Result<Option<f64>, String> {
 }
 
 /// 计算成品尺寸（mm）与是否自动缩放；显式尺寸超出幅面返回错误。
+/// 图片最大能刻多宽、多高：宽度两侧各让出一个过扫描。
+fn usable_area(options: &ImageRasterOptions) -> (f64, f64) {
+    (
+        options.work_area_width_mm - 2.0 * options.scan_overscan_mm,
+        options.work_area_height_mm,
+    )
+}
+
 fn target_size(
     source_w: u32,
     source_h: u32,
@@ -426,10 +434,7 @@ fn target_size(
     if !(overscan.is_finite() && overscan >= 0.0) {
         return Err("过扫描距离必须是不小于 0 的数字".into());
     }
-    let (area_w, area_h) = (
-        options.work_area_width_mm - 2.0 * overscan,
-        options.work_area_height_mm,
-    );
+    let (area_w, area_h) = usable_area(options);
     if !(area_w.is_finite() && area_w > 0.0 && area_h.is_finite() && area_h > 0.0) {
         return Err("机器幅面必须大于两侧过扫描余量".into());
     }
@@ -533,8 +538,15 @@ pub fn resolve_raster_grid_spec(
         })
     } else {
         let pixel = options.pixel_size_mm;
-        let grid_width = ((width_mm / pixel).round() as u32).max(1);
-        let grid_height = ((height_mm / pixel).round() as u32).max(1);
+        // 四舍五入可能多出半个像素：占满幅面时就越界了，改成少一个像素
+        let cells = |size: f64, limit: f64| {
+            let count = (size / pixel).round();
+            let fits = count * pixel <= limit + 1e-6;
+            (if fits { count } else { count - 1.0 } as u32).max(1)
+        };
+        let (area_w, area_h) = usable_area(options);
+        let grid_width = cells(width_mm, area_w);
+        let grid_height = cells(height_mm, area_h);
         Ok(RasterGridSpec {
             pixel_size_mm: pixel,
             grid_width,
@@ -1379,6 +1391,25 @@ mod tests {
                     staged, direct,
                     "staged pipeline mismatch for mode={mode:?}, negative={negative}"
                 );
+            }
+        }
+    }
+
+    /// 可刻宽度不是像素的整数倍时少一个像素，不能四舍五入到幅面外面。
+    #[test]
+    fn full_bed_images_never_round_up_past_the_work_area() {
+        for (overscan, pixel) in [(0.25, 0.2), (1.0, 0.3), (0.0, 0.1), (2.25, 0.07)] {
+            let opts = ImageRasterOptions {
+                scan_overscan_mm: overscan,
+                ..ImageRasterOptions::new(pixel, 100.0, 100.0)
+            };
+            for (w, h) in [(4000, 400), (400, 4000)] {
+                let spec = resolve_raster_grid_spec(w, h, &opts).unwrap();
+                let (area_w, area_h) = usable_area(&opts);
+                assert!(spec.width_mm <= area_w + 1e-6, "{spec:?}");
+                assert!(spec.height_mm <= area_h + 1e-6, "{spec:?}");
+                let spare = (area_w - spec.width_mm).min(area_h - spec.height_mm);
+                assert!(spare < pixel, "最多少一个像素：{spec:?}");
             }
         }
     }

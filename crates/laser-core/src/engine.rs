@@ -215,6 +215,17 @@ pub struct BorderCutArtifacts {
 
 pub struct TextTaskEngine;
 
+/// 压扁成一条线的填充轮廓没有面积可填，沿轮廓填时描边要留着，否则整笔消失。
+fn encloses_area(unit: &vector_plan::Unit) -> bool {
+    match unit {
+        vector_plan::Unit::Closed(ring) => {
+            !polygon::normalize(std::slice::from_ref(ring), vector_plan::FillRule::NonZero)
+                .is_empty()
+        }
+        _ => false,
+    }
+}
+
 const LINE_SPACING_RATIO: f64 = 0.2;
 const MIN_FONT_SIZE_MM: f64 = 1.0;
 
@@ -799,7 +810,7 @@ fn execute_prepared_layout(
                 let edge_done = options.grouping == vector_plan::FillGrouping::Contour;
                 let strokes = contours
                     .iter()
-                    .filter(|(_, filled)| !(edge_done && *filled))
+                    .filter(|(unit, filled)| !(edge_done && *filled && encloses_area(unit)))
                     .map(|(unit, _)| unit.clone())
                     .collect();
                 Ok(vec![fill_units, strokes])
@@ -2261,6 +2272,28 @@ mod tests {
         let scanned = TextTaskEngine::generate(&slow_fill("AB", FillGrouping::AllAtOnce)).unwrap();
         let ratio = burn_len(&job.gcode) / (burn_len(&scanned.gcode) - burn_len(&outline.gcode));
         assert!((0.9..=1.1).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn flat_filled_outlines_count_as_having_no_area() {
+        let closed = |ring: &[(f64, f64)]| vector_plan::Unit::Closed(ring.to_vec());
+        assert!(!encloses_area(&closed(&[
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (0.0, 0.0)
+        ])));
+        assert!(encloses_area(&closed(&[
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (0.0, 1.0)
+        ])));
+        // 8 字形正反抵消，净面积为 0，但两边都能填
+        assert!(encloses_area(&closed(&[
+            (0.0, 0.0),
+            (2.0, 2.0),
+            (2.0, 0.0),
+            (0.0, 2.0)
+        ])));
     }
 
     #[test]

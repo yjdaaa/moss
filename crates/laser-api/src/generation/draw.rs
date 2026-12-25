@@ -959,75 +959,87 @@ enum FillCluster {
     Merged(Vec<laser_core::polygon::Shape>),
 }
 
+/// 并查集：`root[i]` 总是指向本批里序号最小的图形。
+fn root_of(root: &mut [usize], mut i: usize) -> usize {
+    while root[i] != i {
+        root[i] = root[root[i]];
+        i = root[i];
+    }
+    i
+}
+
+/// 把 `batch` 里互相重叠的图形并成一组：对半分，两半各自查，再查两半之间。
+fn join_overlaps_within(
+    regions: &[Vec<laser_core::polygon::Shape>],
+    batch: &[usize],
+    root: &mut [usize],
+) {
+    if batch.len() > 1 {
+        let (a, b) = batch.split_at(batch.len() / 2);
+        join_overlaps_within(regions, a, root);
+        join_overlaps_within(regions, b, root);
+        join_overlaps_between(regions, a, b, root);
+    }
+}
+
+/// 两批图形整批求一次交，有公共面积才继续对半细分。几千条互不相碰的细斜线外接框全都相交，
+/// 逐对查要几十秒，整批查只要一次。
+fn join_overlaps_between(
+    regions: &[Vec<laser_core::polygon::Shape>],
+    a: &[usize],
+    b: &[usize],
+    root: &mut [usize],
+) {
+    let first = root_of(root, a[0]);
+    if a.iter().chain(b).all(|&i| root_of(root, i) == first) {
+        return;
+    }
+    let together = |batch: &[usize]| -> Vec<laser_core::polygon::Shape> {
+        batch.iter().flat_map(|&i| regions[i].clone()).collect()
+    };
+    if !laser_core::polygon::overlaps(&together(a), &together(b)) {
+        return;
+    }
+    if let ([i], [j]) = (a, b) {
+        let (i, j) = (root_of(root, *i), root_of(root, *j));
+        root[i.max(j)] = i.min(j);
+        return;
+    }
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let (head, tail) = long.split_at(long.len() / 2);
+    join_overlaps_between(regions, head, short, root);
+    join_overlaps_between(regions, tail, short, root);
+}
+
 /// 各自填会把重叠处刻两遍（颜色变深），所以有公共面积的图形（包括一个包住另一个）先求并集再填一次。
 /// `regions` 是每个图形按自己的规则整理好的区域：直接把轮廓拼在一起按奇偶规则填，重叠处会变成空白。
 fn cluster_overlapping_fills(regions: &[Vec<laser_core::polygon::Shape>]) -> Vec<FillCluster> {
-    use laser_core::polygon::{Shape, area, normalize, overlaps};
+    use laser_core::polygon::normalize;
     use laser_core::vector_plan::FillRule;
-    let union_of = |batch: &[usize]| -> Vec<Shape> {
-        let rings: Vec<Vec<Point>> = batch
-            .iter()
-            .flat_map(|&i| regions[i].iter().flatten().cloned())
-            .collect();
-        normalize(&rings, FillRule::NonZero)
+    let left = |i: usize| -> f64 {
+        let points = regions[i].iter().flatten().flatten();
+        points.map(|p| p.0).fold(f64::INFINITY, f64::min)
     };
     let mut order: Vec<usize> = (0..regions.len()).collect();
-    // 并起来面积没变少就是谁也没压着谁：几千条互不相碰的细斜线外接框全都相交，逐对查要几十秒
-    let separate: f64 = regions.iter().map(|region| area(region)).sum();
-    if separate - area(&union_of(&order)) < 1e-6 {
-        return order.into_iter().map(FillCluster::Single).collect();
-    }
-    let bounds: Vec<(Point, Point)> = regions
-        .iter()
-        .map(|region| {
-            region.iter().flatten().flatten().fold(
-                (
-                    (f64::INFINITY, f64::INFINITY),
-                    (f64::NEG_INFINITY, f64::NEG_INFINITY),
-                ),
-                |(lo, hi), p| {
-                    (
-                        (lo.0.min(p.0), lo.1.min(p.1)),
-                        (hi.0.max(p.0), hi.1.max(p.1)),
-                    )
-                },
-            )
-        })
-        .collect();
-    // 并查集：`root[i]` 总是指向本批里序号最小的图形
-    let mut root = order.clone();
-    fn find(root: &mut [usize], mut i: usize) -> usize {
-        while root[i] != i {
-            root[i] = root[root[i]];
-            i = root[i];
-        }
-        i
-    }
-    order.sort_by(|&a, &b| bounds[a].0.0.total_cmp(&bounds[b].0.0));
-    for (k, &i) in order.iter().enumerate() {
-        for &j in &order[k + 1..] {
-            if bounds[j].0.0 >= bounds[i].1.0 {
-                break;
-            }
-            if bounds[j].0.1 >= bounds[i].1.1 || bounds[i].0.1 >= bounds[j].1.1 {
-                continue;
-            }
-            let (a, b) = (find(&mut root, i), find(&mut root, j));
-            if a != b && overlaps(&regions[i], &regions[j]) {
-                root[a.max(b)] = a.min(b);
-            }
-        }
-    }
+    order.sort_by(|&a, &b| left(a).total_cmp(&left(b)));
+    let mut root: Vec<usize> = (0..regions.len()).collect();
+    join_overlaps_within(regions, &order, &mut root);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
     for i in 0..regions.len() {
-        members[find(&mut root, i)].push(i);
+        members[root_of(&mut root, i)].push(i);
     }
     members
         .into_iter()
         .filter(|batch| !batch.is_empty())
         .map(|batch| match batch[..] {
             [only] => FillCluster::Single(only),
-            _ => FillCluster::Merged(union_of(&batch)),
+            _ => {
+                let rings: Vec<Vec<Point>> = batch
+                    .iter()
+                    .flat_map(|&i| regions[i].iter().flatten().cloned())
+                    .collect();
+                FillCluster::Merged(normalize(&rings, FillRule::NonZero))
+            }
         })
         .collect()
 }
@@ -1404,6 +1416,31 @@ mod tests {
             &filled(vec![twice, square(29.0, 0.0, 10.0)], vec![]),
             10.0 * (100.0 - 16.0 + 100.0 - 10.0),
         );
+    }
+
+    /// 外接框全都互相交叉的细斜线里只有一对真重叠：只并这一对。
+    #[test]
+    fn only_the_overlapping_pair_of_slanted_strips_is_merged() {
+        use laser_core::polygon::normalize;
+        let strip = |x: f64| {
+            vec![
+                (x, 0.0),
+                (x + 0.05, 0.0),
+                (x + 200.05, 200.0),
+                (x + 200.0, 200.0),
+            ]
+        };
+        let mut shapes: Vec<Vec<Point>> = (0..600).map(|i| strip(f64::from(i) * 0.1)).collect();
+        shapes.push(strip(30.02));
+        let regions: Vec<_> = shapes
+            .iter()
+            .map(|ring| normalize(std::slice::from_ref(ring), FillRule::EvenOdd))
+            .collect();
+        let clusters = cluster_overlapping_fills(&regions);
+        let merged = clusters
+            .iter()
+            .filter(|c| matches!(c, FillCluster::Merged(_)));
+        assert_eq!((clusters.len(), merged.count()), (600, 1));
     }
 
     #[test]
