@@ -1102,6 +1102,46 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         ) -> Result<bool, laser_runtime::SchemaError> {
             Err(laser_runtime::SchemaError::Busy)
         }
+        fn list_workflows(
+            &self,
+            _query: &laser_runtime::store::WorkflowQuery,
+        ) -> Result<Vec<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn replace_draft(
+            &self,
+            _old_id: &str,
+            _new_record: &laser_runtime::StoredRecord,
+        ) -> Result<laser_runtime::store::ReplaceDraftOutcome, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn delete_draft_if_eligible(
+            &self,
+            _draft_id: &str,
+            _max_updated_at: Option<f64>,
+        ) -> Result<Option<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn list_prunable_draft_ids(
+            &self,
+            _cutoff_unix: f64,
+            _max_keep: usize,
+            _exclude_ids: &[String],
+        ) -> Result<Vec<String>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn has_expired_drafts(
+            &self,
+            _cutoff_unix: f64,
+        ) -> Result<bool, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn find_referenced_artifact_names(
+            &self,
+            _candidates: &[String],
+        ) -> Result<std::collections::HashSet<String>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
     }
     let grbl = std::sync::Arc::new(laser_device::FakeGrbl::new(std::iter::empty::<String>()));
     let active_cancel = laser_device::CancellationToken::default();

@@ -1,9 +1,139 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
 use crate::db::{RuntimeDb, SchemaError};
 use laser_contracts::{CalibrationRecord, WorkflowRecord};
+
+/// 未发送草稿默认过期时间（24 小时）：启动或新建草稿时清理超过该时长且未在发送中的草稿。
+pub const DRAFT_TTL_SECS: u64 = 24 * 60 * 60;
+/// 未发送草稿同时保留的数量上限：超出时按最旧 `updated_at` 淘汰多余草稿，避免无限堆积。
+pub const MAX_RETAINED_DRAFTS: usize = 30;
+/// `recent` 查询单次返回条数上限。
+pub const RECENT_WORKFLOWS_MAX_LIMIT: usize = 200;
+
+/// workflow 列表筛选条件（用于 `recent` / 无 `workflow_id` 的 `status` 查询）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowQuery {
+    pub limit: usize,
+    pub include_drafts: bool,
+    pub statuses: Vec<String>,
+    pub origins: Vec<String>,
+    pub source_types: Vec<String>,
+}
+
+/// 原子替换草稿的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReplaceDraftOutcome {
+    /// 替换成功，返回被原子删除的旧草稿记录（供调用方清理其未被引用的生成文件）。
+    Replaced(StoredRecord),
+    /// 目标草稿不存在（从未存在、已被并发替换或已过期清理）。
+    NotFound,
+    /// 目标记录存在但不满足可替换草稿条件（非 `preview_ready` 或本身不是草稿）。
+    NotReplaceable { status: String, is_draft: bool },
+}
+
+/// 判断一条 workflow 载荷是否属于尚未转正的草稿。
+pub fn is_workflow_draft(payload: &Value) -> bool {
+    payload.get("draft").and_then(Value::as_bool) == Some(true)
+}
+
+/// 判断一条内存中的 workflow 记录是否满足 [`WorkflowQuery`] 筛选条件。
+pub fn matches_workflow_query(record: &StoredRecord, query: &WorkflowQuery) -> bool {
+    if record.kind != RecordKind::Workflow {
+        return false;
+    }
+    if !query.include_drafts && is_workflow_draft(&record.payload) {
+        return false;
+    }
+    if !query.statuses.is_empty() {
+        let status = record
+            .status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| record.payload.get("status").and_then(Value::as_str))
+            .unwrap_or("");
+        if !query.statuses.iter().any(|allowed| allowed == status) {
+            return false;
+        }
+    }
+    if !query.origins.is_empty() {
+        let origin = record
+            .payload
+            .get("origin")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !query.origins.iter().any(|allowed| allowed == origin) {
+            return false;
+        }
+    }
+    if !query.source_types.is_empty() {
+        let source_type = record
+            .payload
+            .get("source_type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !query
+            .source_types
+            .iter()
+            .any(|allowed| allowed == source_type)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn record_matching_ref(raw: &str, candidates: &HashSet<&str>, found: &mut HashSet<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 {
+        return;
+    }
+    if let Some(base) = trimmed.rsplit(['/', '\\']).next()
+        && candidates.contains(base)
+    {
+        found.insert(base.to_owned());
+    }
+    if let Some((_, after_path)) = trimmed.split_once("path=") {
+        let path_val = after_path.split('&').next().unwrap_or(after_path).trim();
+        if let Some(base) = path_val.rsplit(['/', '\\']).next()
+            && candidates.contains(base)
+        {
+            found.insert(base.to_owned());
+        }
+    }
+}
+
+/// 从任意 JSON 载荷中提取命中 `candidates`（按 basename 比对）的文件引用名。
+pub fn collect_matching_artifact_refs(
+    val: &Value,
+    candidates: &HashSet<&str>,
+    found: &mut HashSet<String>,
+) {
+    if found.len() == candidates.len() {
+        return;
+    }
+    match val {
+        Value::String(s) => record_matching_ref(s, candidates, found),
+        Value::Array(items) => {
+            for item in items {
+                collect_matching_artifact_refs(item, candidates, found);
+                if found.len() == candidates.len() {
+                    break;
+                }
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_matching_artifact_refs(v, candidates, found);
+                if found.len() == candidates.len() {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecordKind {
@@ -48,6 +178,37 @@ pub trait RuntimeStore {
         feedback: &Value,
         preview: &StoredRecord,
     ) -> Result<bool, SchemaError>;
+    /// 按条件筛选并列出最近的 workflow 记录（按 `updated_at DESC, workflow_id ASC` 排序）。
+    fn list_workflows(&self, query: &WorkflowQuery) -> Result<Vec<StoredRecord>, SchemaError>;
+    /// 原子替换草稿：要求 `old_id` 当前存在、`status == "preview_ready"` 且 `draft == true`，
+    /// 在同一事务/锁内写入 `new_record` 并删除 `old_id`。
+    fn replace_draft(
+        &self,
+        old_id: &str,
+        new_record: &StoredRecord,
+    ) -> Result<ReplaceDraftOutcome, SchemaError>;
+    /// 原子删除一条仍可安全清理的未发送草稿（`status == "preview_ready"` 且 `draft == true`；
+    /// 若给定 `max_updated_at`，还要求 `updated_at < max_updated_at`）。
+    fn delete_draft_if_eligible(
+        &self,
+        draft_id: &str,
+        max_updated_at: Option<f64>,
+    ) -> Result<Option<StoredRecord>, SchemaError>;
+    /// 只读列出已过期（`updated_at < cutoff_unix`）或超出保留上限 `max_keep` 的未发送草稿 ID，
+    /// 跳过 `exclude_ids` 中的记录（供调用方逐条持分片锁安全清理）。
+    fn list_prunable_draft_ids(
+        &self,
+        cutoff_unix: f64,
+        max_keep: usize,
+        exclude_ids: &[String],
+    ) -> Result<Vec<String>, SchemaError>;
+    /// 快速只读检查是否存在已过期的未发送草稿（避免无过期草稿时获取写锁）。
+    fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, SchemaError>;
+    /// 检查给定候选产物文件名中，有哪些仍被存活的 workflow 或 calibration 记录引用。
+    fn find_referenced_artifact_names(
+        &self,
+        candidates: &[String],
+    ) -> Result<HashSet<String>, SchemaError>;
 }
 
 #[derive(Debug, Default)]
@@ -150,6 +311,146 @@ impl RuntimeStore for MemoryStore {
         });
         records.truncate(limit);
         Ok(records)
+    }
+
+    fn list_workflows(&self, query: &WorkflowQuery) -> Result<Vec<StoredRecord>, SchemaError> {
+        let mut records: Vec<_> = self
+            .records
+            .lock()
+            .map_err(|_| SchemaError::Busy)?
+            .values()
+            .filter(|record| matches_workflow_query(record, query))
+            .cloned()
+            .collect();
+        records.sort_by(|a, b| {
+            updated_at(&b.payload)
+                .total_cmp(&updated_at(&a.payload))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        records.truncate(query.limit);
+        Ok(records)
+    }
+
+    fn replace_draft(
+        &self,
+        old_id: &str,
+        new_record: &StoredRecord,
+    ) -> Result<ReplaceDraftOutcome, SchemaError> {
+        let mut records = self.records.lock().map_err(|_| SchemaError::Busy)?;
+        let Some(existing) = records.get(&(RecordKind::Workflow, old_id.to_owned())) else {
+            return Ok(ReplaceDraftOutcome::NotFound);
+        };
+        let status = existing
+            .status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| existing.payload.get("status").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_owned();
+        let is_draft = is_workflow_draft(&existing.payload);
+        if status != "preview_ready" || !is_draft {
+            return Ok(ReplaceDraftOutcome::NotReplaceable { status, is_draft });
+        }
+        let old = records
+            .remove(&(RecordKind::Workflow, old_id.to_owned()))
+            .expect("existing draft checked above");
+        records.insert((new_record.kind, new_record.id.clone()), new_record.clone());
+        Ok(ReplaceDraftOutcome::Replaced(old))
+    }
+
+    fn delete_draft_if_eligible(
+        &self,
+        draft_id: &str,
+        max_updated_at: Option<f64>,
+    ) -> Result<Option<StoredRecord>, SchemaError> {
+        let mut records = self.records.lock().map_err(|_| SchemaError::Busy)?;
+        let key = (RecordKind::Workflow, draft_id.to_owned());
+        let eligible = records.get(&key).is_some_and(|existing| {
+            let status = existing
+                .status
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| existing.payload.get("status").and_then(Value::as_str))
+                .unwrap_or("");
+            status == "preview_ready"
+                && is_workflow_draft(&existing.payload)
+                && max_updated_at.is_none_or(|cutoff| updated_at(&existing.payload) < cutoff)
+        });
+        if !eligible {
+            return Ok(None);
+        }
+        Ok(records.remove(&key))
+    }
+
+    fn list_prunable_draft_ids(
+        &self,
+        cutoff_unix: f64,
+        max_keep: usize,
+        exclude_ids: &[String],
+    ) -> Result<Vec<String>, SchemaError> {
+        let records = self.records.lock().map_err(|_| SchemaError::Busy)?;
+        let mut drafts: Vec<(f64, String)> = records
+            .values()
+            .filter(|rec| {
+                rec.kind == RecordKind::Workflow
+                    && !exclude_ids.iter().any(|ex| ex == &rec.id)
+                    && rec
+                        .status
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| rec.payload.get("status").and_then(Value::as_str))
+                        == Some("preview_ready")
+                    && is_workflow_draft(&rec.payload)
+            })
+            .map(|rec| (updated_at(&rec.payload), rec.id.clone()))
+            .collect();
+        drafts.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut out = Vec::new();
+        let mut kept_fresh = 0usize;
+        for (ts, id) in drafts {
+            if ts < cutoff_unix {
+                out.push(id);
+            } else if kept_fresh < max_keep {
+                kept_fresh += 1;
+            } else {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, SchemaError> {
+        let records = self.records.lock().map_err(|_| SchemaError::Busy)?;
+        Ok(records.values().any(|rec| {
+            rec.kind == RecordKind::Workflow
+                && rec
+                    .status
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| rec.payload.get("status").and_then(Value::as_str))
+                    == Some("preview_ready")
+                && is_workflow_draft(&rec.payload)
+                && updated_at(&rec.payload) < cutoff_unix
+        }))
+    }
+
+    fn find_referenced_artifact_names(
+        &self,
+        candidates: &[String],
+    ) -> Result<HashSet<String>, SchemaError> {
+        if candidates.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let candidate_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+        let mut found = HashSet::new();
+        let records = self.records.lock().map_err(|_| SchemaError::Busy)?;
+        for rec in records.values() {
+            collect_matching_artifact_refs(&rec.payload, &candidate_set, &mut found);
+            if found.len() == candidate_set.len() {
+                break;
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -296,6 +597,257 @@ impl RuntimeStore for SqliteStore<'_> {
         }
         Ok(records)
     }
+
+    fn list_workflows(&self, query: &WorkflowQuery) -> Result<Vec<StoredRecord>, SchemaError> {
+        use rusqlite::types::Value as SqlValue;
+        let mut clauses: Vec<String> = Vec::new();
+        let mut params: Vec<SqlValue> = Vec::new();
+        if !query.include_drafts {
+            clauses.push("COALESCE(json_type(payload,'$.draft'),'') <> 'true'".into());
+        }
+        if !query.statuses.is_empty() {
+            let placeholders = (0..query.statuses.len())
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(",");
+            clauses.push(format!(
+                "COALESCE(NULLIF(status,''), json_extract(payload,'$.status')) IN ({placeholders})"
+            ));
+            for s in &query.statuses {
+                params.push(SqlValue::Text(s.clone()));
+            }
+        }
+        if !query.origins.is_empty() {
+            let placeholders = (0..query.origins.len())
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(",");
+            clauses.push(format!(
+                "json_extract(payload,'$.origin') IN ({placeholders})"
+            ));
+            for o in &query.origins {
+                params.push(SqlValue::Text(o.clone()));
+            }
+        }
+        if !query.source_types.is_empty() {
+            let placeholders = (0..query.source_types.len())
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(",");
+            clauses.push(format!(
+                "COALESCE(NULLIF(source_type,''), json_extract(payload,'$.source_type')) IN ({placeholders})"
+            ));
+            for st in &query.source_types {
+                params.push(SqlValue::Text(st.clone()));
+            }
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        params.push(SqlValue::Integer(query.limit as i64));
+        let sql = format!(
+            "SELECT workflow_id, payload, status FROM workflows{where_sql} \
+             ORDER BY updated_at DESC, workflow_id ASC LIMIT ?"
+        );
+        let mut statement = self.db.connection.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
+            let id: String = row.get(0)?;
+            let payload: String = row.get(1)?;
+            let status: Option<String> = row.get(2)?;
+            Ok((id, payload, status))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, payload, status) = row?;
+            let payload: Value = serde_json::from_str(&payload)?;
+            records.push(StoredRecord {
+                kind: RecordKind::Workflow,
+                id,
+                status,
+                payload,
+            });
+        }
+        Ok(records)
+    }
+
+    fn replace_draft(
+        &self,
+        old_id: &str,
+        new_record: &StoredRecord,
+    ) -> Result<ReplaceDraftOutcome, SchemaError> {
+        let tx = self.db.connection.unchecked_transaction()?;
+        // 先用空写语句获取写锁，消除先读后写 TOCTOU
+        let changed = tx.execute(
+            "UPDATE workflows SET payload=payload WHERE workflow_id=?1",
+            [old_id],
+        )?;
+        if changed == 0 {
+            return Ok(ReplaceDraftOutcome::NotFound);
+        }
+        let (raw_payload, col_status): (String, Option<String>) = tx.query_row(
+            "SELECT payload, status FROM workflows WHERE workflow_id=?1",
+            [old_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let old_payload: Value = serde_json::from_str(&raw_payload)?;
+        let status = col_status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| old_payload.get("status").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_owned();
+        let is_draft = is_workflow_draft(&old_payload);
+        if status != "preview_ready" || !is_draft {
+            return Ok(ReplaceDraftOutcome::NotReplaceable { status, is_draft });
+        }
+        put_record(&tx, new_record)?;
+        tx.execute("DELETE FROM workflows WHERE workflow_id=?1", [old_id])?;
+        tx.commit()?;
+        Ok(ReplaceDraftOutcome::Replaced(StoredRecord {
+            kind: RecordKind::Workflow,
+            id: old_id.to_owned(),
+            status: col_status,
+            payload: old_payload,
+        }))
+    }
+
+    fn delete_draft_if_eligible(
+        &self,
+        draft_id: &str,
+        max_updated_at: Option<f64>,
+    ) -> Result<Option<StoredRecord>, SchemaError> {
+        let tx = self.db.connection.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE workflows SET payload=payload WHERE workflow_id=?1",
+            [draft_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let (raw_payload, col_status): (String, Option<String>) = tx.query_row(
+            "SELECT payload, status FROM workflows WHERE workflow_id=?1",
+            [draft_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let payload: Value = serde_json::from_str(&raw_payload)?;
+        let status = col_status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| payload.get("status").and_then(Value::as_str))
+            .unwrap_or("");
+        if status != "preview_ready"
+            || !is_workflow_draft(&payload)
+            || max_updated_at.is_some_and(|cutoff| updated_at(&payload) >= cutoff)
+        {
+            return Ok(None);
+        }
+        tx.execute("DELETE FROM workflows WHERE workflow_id=?1", [draft_id])?;
+        tx.commit()?;
+        Ok(Some(StoredRecord {
+            kind: RecordKind::Workflow,
+            id: draft_id.to_owned(),
+            status: col_status,
+            payload,
+        }))
+    }
+
+    fn list_prunable_draft_ids(
+        &self,
+        cutoff_unix: f64,
+        max_keep: usize,
+        exclude_ids: &[String],
+    ) -> Result<Vec<String>, SchemaError> {
+        let mut statement = self.db.connection.prepare_cached(
+            "SELECT workflow_id, updated_at FROM workflows \
+             WHERE COALESCE(NULLIF(status,''), json_extract(payload,'$.status'))='preview_ready' \
+               AND json_type(payload,'$.draft')='true' \
+             ORDER BY updated_at DESC, workflow_id ASC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let id: String = row.get(0)?;
+            let ts: f64 = row.get(1)?;
+            Ok((id, ts))
+        })?;
+        let mut out = Vec::new();
+        let mut kept_fresh = 0usize;
+        for row in rows {
+            let (id, ts) = row?;
+            if exclude_ids.iter().any(|ex| ex == &id) {
+                continue;
+            }
+            if ts < cutoff_unix {
+                out.push(id);
+            } else if kept_fresh < max_keep {
+                kept_fresh += 1;
+            } else {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, SchemaError> {
+        use rusqlite::OptionalExtension;
+        let mut statement = self.db.connection.prepare_cached(
+            "SELECT 1 FROM workflows \
+             WHERE COALESCE(NULLIF(status,''), json_extract(payload,'$.status'))='preview_ready' \
+               AND json_type(payload,'$.draft')='true' \
+               AND updated_at < ?1 \
+             LIMIT 1",
+        )?;
+        let hit: Option<i64> = statement
+            .query_row([cutoff_unix], |row| row.get(0))
+            .optional()?;
+        Ok(hit.is_some())
+    }
+
+    fn find_referenced_artifact_names(
+        &self,
+        candidates: &[String],
+    ) -> Result<HashSet<String>, SchemaError> {
+        if candidates.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut found = HashSet::new();
+        for candidate in candidates {
+            if found.contains(candidate) {
+                continue;
+            }
+            let single: HashSet<&str> = std::iter::once(candidate.as_str()).collect();
+            for sql in [
+                "SELECT gcode_path, payload FROM workflows WHERE gcode_path=?1 OR instr(payload,?1) > 0",
+                "SELECT gcode_path, payload FROM calibrations WHERE gcode_path=?1 OR instr(payload,?1) > 0",
+            ] {
+                let mut stmt = self.db.connection.prepare_cached(sql)?;
+                let mut rows = stmt.query([candidate.as_str()])?;
+                while let Some(row) = rows.next()? {
+                    if let Some(path) = row.get::<_, Option<String>>(0)? {
+                        record_matching_ref(&path, &single, &mut found);
+                    }
+                    if found.contains(candidate) {
+                        break;
+                    }
+                    let raw: String = row.get(1)?;
+                    match serde_json::from_str::<Value>(&raw) {
+                        Ok(parsed) => collect_matching_artifact_refs(&parsed, &single, &mut found),
+                        // 解析失败时保守按已引用处理，绝不误删
+                        Err(_) => {
+                            found.insert(candidate.clone());
+                        }
+                    }
+                    if found.contains(candidate) {
+                        break;
+                    }
+                }
+                if found.contains(candidate) {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
 }
 
 /// 读写分离 SQLite 存储：写操作走主连接锁，纯只读操作（`get`、`list_recent`）优先走独立 WAL 只读连接，
@@ -370,6 +922,52 @@ impl RuntimeStore for SplitSqliteStore {
         let db = self.lock_read()?;
         SqliteStore::new(&db).list_recent(kind, limit)
     }
+
+    fn list_workflows(&self, query: &WorkflowQuery) -> Result<Vec<StoredRecord>, SchemaError> {
+        let db = self.lock_read()?;
+        SqliteStore::new(&db).list_workflows(query)
+    }
+
+    fn replace_draft(
+        &self,
+        old_id: &str,
+        new_record: &StoredRecord,
+    ) -> Result<ReplaceDraftOutcome, SchemaError> {
+        let db = self.lock_write()?;
+        SqliteStore::new(&db).replace_draft(old_id, new_record)
+    }
+
+    fn delete_draft_if_eligible(
+        &self,
+        draft_id: &str,
+        max_updated_at: Option<f64>,
+    ) -> Result<Option<StoredRecord>, SchemaError> {
+        let db = self.lock_write()?;
+        SqliteStore::new(&db).delete_draft_if_eligible(draft_id, max_updated_at)
+    }
+
+    fn list_prunable_draft_ids(
+        &self,
+        cutoff_unix: f64,
+        max_keep: usize,
+        exclude_ids: &[String],
+    ) -> Result<Vec<String>, SchemaError> {
+        let db = self.lock_read()?;
+        SqliteStore::new(&db).list_prunable_draft_ids(cutoff_unix, max_keep, exclude_ids)
+    }
+
+    fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, SchemaError> {
+        let db = self.lock_read()?;
+        SqliteStore::new(&db).has_expired_drafts(cutoff_unix)
+    }
+
+    fn find_referenced_artifact_names(
+        &self,
+        candidates: &[String],
+    ) -> Result<HashSet<String>, SchemaError> {
+        let db = self.lock_write()?;
+        SqliteStore::new(&db).find_referenced_artifact_names(candidates)
+    }
 }
 
 impl RuntimeStore for std::sync::Mutex<RuntimeDb> {
@@ -414,6 +1012,52 @@ impl RuntimeStore for std::sync::Mutex<RuntimeDb> {
     ) -> Result<Vec<StoredRecord>, SchemaError> {
         let db = self.lock().map_err(|_| SchemaError::Busy)?;
         SqliteStore::new(&db).list_recent(kind, limit)
+    }
+
+    fn list_workflows(&self, query: &WorkflowQuery) -> Result<Vec<StoredRecord>, SchemaError> {
+        let db = self.lock().map_err(|_| SchemaError::Busy)?;
+        SqliteStore::new(&db).list_workflows(query)
+    }
+
+    fn replace_draft(
+        &self,
+        old_id: &str,
+        new_record: &StoredRecord,
+    ) -> Result<ReplaceDraftOutcome, SchemaError> {
+        let db = self.lock().map_err(|_| SchemaError::Busy)?;
+        SqliteStore::new(&db).replace_draft(old_id, new_record)
+    }
+
+    fn delete_draft_if_eligible(
+        &self,
+        draft_id: &str,
+        max_updated_at: Option<f64>,
+    ) -> Result<Option<StoredRecord>, SchemaError> {
+        let db = self.lock().map_err(|_| SchemaError::Busy)?;
+        SqliteStore::new(&db).delete_draft_if_eligible(draft_id, max_updated_at)
+    }
+
+    fn list_prunable_draft_ids(
+        &self,
+        cutoff_unix: f64,
+        max_keep: usize,
+        exclude_ids: &[String],
+    ) -> Result<Vec<String>, SchemaError> {
+        let db = self.lock().map_err(|_| SchemaError::Busy)?;
+        SqliteStore::new(&db).list_prunable_draft_ids(cutoff_unix, max_keep, exclude_ids)
+    }
+
+    fn has_expired_drafts(&self, cutoff_unix: f64) -> Result<bool, SchemaError> {
+        let db = self.lock().map_err(|_| SchemaError::Busy)?;
+        SqliteStore::new(&db).has_expired_drafts(cutoff_unix)
+    }
+
+    fn find_referenced_artifact_names(
+        &self,
+        candidates: &[String],
+    ) -> Result<HashSet<String>, SchemaError> {
+        let db = self.lock().map_err(|_| SchemaError::Busy)?;
+        SqliteStore::new(&db).find_referenced_artifact_names(candidates)
     }
 }
 
@@ -972,5 +1616,202 @@ mod tests {
             store.list_recent(RecordKind::Workflow, 10),
             Err(SchemaError::Busy)
         ));
+    }
+
+    #[test]
+    fn draft_replace_prune_filter_and_artifact_refs_work_consistently_in_all_stores() {
+        let db = RuntimeDb::open_memory().unwrap();
+        let stores: Vec<Box<dyn RuntimeStore + '_>> = vec![
+            Box::new(MemoryStore::new()),
+            Box::new(SqliteStore::new(&db)),
+        ];
+        for store in stores {
+            let mk = |id: &str,
+                      status: &str,
+                      draft: Option<bool>,
+                      origin: &str,
+                      src: &str,
+                      ts: f64,
+                      file: &str| {
+                let mut payload = serde_json::json!({
+                    "workflow_id": id,
+                    "status": status,
+                    "source_type": src,
+                    "origin": origin,
+                    "artifacts": {"gcode_file": file},
+                    "created_at": ts,
+                    "updated_at": ts,
+                });
+                if let Some(d) = draft {
+                    payload["draft"] = serde_json::json!(d);
+                }
+                StoredRecord {
+                    kind: RecordKind::Workflow,
+                    id: id.into(),
+                    status: Some(status.into()),
+                    payload,
+                }
+            };
+            store
+                .put(&mk(
+                    "wf-old-legacy",
+                    "completed",
+                    None,
+                    "desktop",
+                    "text",
+                    100.0,
+                    "a.gcode",
+                ))
+                .unwrap();
+            store
+                .put(&mk(
+                    "wf-voice-done",
+                    "completed",
+                    Some(false),
+                    "voice",
+                    "image",
+                    200.0,
+                    "b.gcode",
+                ))
+                .unwrap();
+            store
+                .put(&mk(
+                    "wf-draft-1",
+                    "preview_ready",
+                    Some(true),
+                    "desktop",
+                    "text",
+                    300.0,
+                    "d1.gcode",
+                ))
+                .unwrap();
+            store
+                .put(&mk(
+                    "wf-draft-stale",
+                    "preview_ready",
+                    Some(true),
+                    "desktop",
+                    "draw",
+                    10.0,
+                    "stale.gcode",
+                ))
+                .unwrap();
+            store
+                .put(&mk(
+                    "wf-cancelled",
+                    "cancelled",
+                    Some(false),
+                    "desktop",
+                    "draw",
+                    250.0,
+                    "c.gcode",
+                ))
+                .unwrap();
+
+            // 1. 默认列表排除未发送草稿，保留无 draft 字段的老记录
+            let default_list = store
+                .list_workflows(&WorkflowQuery {
+                    limit: 50,
+                    ..Default::default()
+                })
+                .unwrap();
+            let ids: Vec<&str> = default_list.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(ids, vec!["wf-cancelled", "wf-voice-done", "wf-old-legacy"]);
+
+            // 2. 状态、origin、source_type 与 limit 筛选
+            let voice_only = store
+                .list_workflows(&WorkflowQuery {
+                    limit: 10,
+                    statuses: vec!["completed".into()],
+                    origins: vec!["voice".into()],
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(voice_only.len(), 1);
+            assert_eq!(voice_only[0].id, "wf-voice-done");
+
+            let draw_only = store
+                .list_workflows(&WorkflowQuery {
+                    limit: 10,
+                    include_drafts: true,
+                    source_types: vec!["draw".into()],
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                draw_only.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+                vec!["wf-cancelled", "wf-draft-stale"]
+            );
+
+            // 3. 原子替换草稿：非草稿 / 已完成 / 不存在均拒绝，草稿成功并删除旧记录
+            let next_draft = mk(
+                "wf-draft-2",
+                "preview_ready",
+                Some(true),
+                "desktop",
+                "text",
+                400.0,
+                "d2.gcode",
+            );
+            assert!(matches!(
+                store.replace_draft("wf-old-legacy", &next_draft).unwrap(),
+                ReplaceDraftOutcome::NotReplaceable {
+                    is_draft: false,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                store.replace_draft("missing", &next_draft).unwrap(),
+                ReplaceDraftOutcome::NotFound
+            ));
+            let replaced = store.replace_draft("wf-draft-1", &next_draft).unwrap();
+            assert!(
+                matches!(replaced, ReplaceDraftOutcome::Replaced(ref old) if old.id == "wf-draft-1")
+            );
+            assert!(
+                store
+                    .get(RecordKind::Workflow, "wf-draft-1")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                store
+                    .get(RecordKind::Workflow, "wf-draft-2")
+                    .unwrap()
+                    .is_some()
+            );
+
+            // 4. 引用检查：命中存活记录的不删，已删除草稿的文件不命中
+            let refs = store
+                .find_referenced_artifact_names(&[
+                    "d1.gcode".into(),
+                    "d2.gcode".into(),
+                    "a.gcode".into(),
+                ])
+                .unwrap();
+            assert!(!refs.contains("d1.gcode"));
+            assert!(refs.contains("d2.gcode"));
+            assert!(refs.contains("a.gcode"));
+
+            // 5. 过期草稿检测与清理
+            assert!(store.has_expired_drafts(100.0).unwrap());
+            let prunable = store.list_prunable_draft_ids(100.0, 30, &[]).unwrap();
+            assert_eq!(prunable, vec!["wf-draft-stale"]);
+            // 非过期草稿在带截止时间时不会被删
+            assert!(
+                store
+                    .delete_draft_if_eligible("wf-draft-2", Some(100.0))
+                    .unwrap()
+                    .is_none()
+            );
+            // 过期草稿被原子删除
+            assert!(
+                store
+                    .delete_draft_if_eligible("wf-draft-stale", Some(100.0))
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(!store.has_expired_drafts(100.0).unwrap());
+        }
     }
 }

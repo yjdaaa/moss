@@ -1,12 +1,23 @@
 use super::*;
 
 /// 前端页面路由：刷新这些地址时返回 index.html，由前端决定显示哪一页（摄像头与语音中心只在桌面端显示）。
+/// 只允许纯静态页面前缀，并对剩余路径做路径穿越与控制字符校验，避免任何 `/api/*` 或穿越地址借此免鉴权。
 pub(crate) fn is_spa_route(route: &str) -> bool {
-    matches!(
+    let matches_prefix = matches!(
         route,
-        "/draw" | "/material-lab" | "/voice" | "/camera" | "/twin" | "/ai"
+        "/draw"
+            | "/material-lab"
+            | "/voice"
+            | "/camera"
+            | "/twin"
+            | "/ai"
+            | "/device"
+            | "/settings"
     ) || route.starts_with("/draw/")
         || route.starts_with("/ai/")
+        || route.starts_with("/device/")
+        || route.starts_with("/settings/");
+    matches_prefix && route.strip_prefix('/').and_then(safe_asset_path).is_some()
 }
 
 const PREVIEW_SUFFIXES: [&str; 9] = [
@@ -326,7 +337,7 @@ pub enum LatestUploadError {
     },
 }
 
-fn parse_saved_upload_meta(filename: &str) -> Option<(u64, String)> {
+pub(crate) fn parse_saved_upload_meta(filename: &str) -> Option<(u64, String)> {
     let (ts_part, rest) = filename.split_once('_')?;
     let ts = ts_part.parse::<u64>().ok()?;
     let (hash_part, display) = rest.split_once('_')?;
