@@ -1022,6 +1022,9 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         .insert("wf-done-race".into(), dummy_job);
     let reservations: LaunchReservations =
         std::sync::Arc::new(std::sync::Mutex::new(LaunchReservationState::default()));
+    let materializer = crate::gcode_materializer::GcodeMaterializer::new();
+    let twin_cache = crate::twin_bundle_cache::TwinBundleCache::new();
+    let default_draft = crate::workflow::DraftOptions::default();
     let cancel_bytes = handle_workflow_store_request(
         store.as_ref(),
         "/api/workflow",
@@ -1030,14 +1033,19 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
             .unwrap(),
         crate::workflow::WorkflowStoreRequestContext {
             send_roots: &[],
+            generated_root: None,
+            upload_root: None,
             jobs: &jobs,
             reservations: &reservations,
+            materializer: &materializer,
+            twin_bundle_cache: &twin_cache,
             requested_spec: &Ok(laser_device::ConnectionSpec::Tcp {
                 host: "127.0.0.1".into(),
                 port: 23,
             }),
             launch: &|_, _, _, _| unreachable!(),
             verify_machine_binding: &|_, _| Ok(()),
+            draft_opts: &default_draft,
             pending_commit: None,
             dry_run_active: false,
         },
@@ -1170,14 +1178,19 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
             .unwrap(),
         crate::workflow::WorkflowStoreRequestContext {
             send_roots: &[],
+            generated_root: None,
+            upload_root: None,
             jobs: &err_jobs,
             reservations: &err_reservations,
+            materializer: &materializer,
+            twin_bundle_cache: &twin_cache,
             requested_spec: &Ok(laser_device::ConnectionSpec::Tcp {
                 host: "127.0.0.1".into(),
                 port: 23,
             }),
             launch: &|_, _, _, _| unreachable!(),
             verify_machine_binding: &|_, _| Ok(()),
+            draft_opts: &default_draft,
             pending_commit: None,
             dry_run_active: false,
         },
