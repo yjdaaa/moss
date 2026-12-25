@@ -79,7 +79,7 @@ impl ProcessTraceControl for DesktopProcessTraceControl {
     }
 }
 
-fn unix_now_secs() -> u64 {
+pub(super) fn unix_now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -258,6 +258,34 @@ fn remove_debug_files(runtime_dir: &Path) {
     let _ = fs::remove_file(runtime_dir.join(DEBUG_QUOTA_REL));
 }
 
+fn collect_live_voice_ports(
+    server: Option<&VoiceServer>,
+    debug_ports: impl IntoIterator<Item = u16>,
+) -> Vec<u16> {
+    let mut ports = Vec::new();
+    if let Some(s) = server {
+        for p in [
+            Some(s.ws_port()),
+            Some(s.http_port()),
+            s.mqtt_ports().map(|m| m.port),
+            s.mqtt_ports().map(|m| m.udp_port),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if p > 0 && !ports.contains(&p) {
+                ports.push(p);
+            }
+        }
+    }
+    for p in debug_ports {
+        if p > 0 && !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    ports
+}
+
 impl BuiltinVoice {
     pub(super) fn debug_dir(&self) -> PathBuf {
         self.host.runtime_root.path.join(DEBUG_DIR_REL)
@@ -277,67 +305,35 @@ impl BuiltinVoice {
 
     /// 同步当前运行中 `VoiceServer` 与宿主持有的调试入口全部实际监听端口到 `ApiService`，
     /// 供统一供应商账本自环端口 SSRF 拦截实时复核（§4.4 #2 / I1）。
-    /// 停语音服务时（`server = None`）必须始终保留宿主持有的测试入口端口。
+    /// 停语音服务时（`server = None`）必须始终保留宿主持有的测试入口端口（含仍在排空的旧代端口）。
     pub(super) fn sync_live_voice_ports_for(&self, server: Option<&VoiceServer>) {
-        let mut ports = Vec::new();
-        if let Some(s) = server {
-            for p in [
-                Some(s.ws_port()),
-                Some(s.http_port()),
-                s.mqtt_ports().map(|m| m.port),
-                s.mqtt_ports().map(|m| m.udp_port),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if p > 0 && !ports.contains(&p) {
-                    ports.push(p);
-                }
-            }
-        }
-        if let Some(debug_port) = self.bound_host_debug_api_port()
-            && debug_port > 0
-            && !ports.contains(&debug_port)
-        {
-            ports.push(debug_port);
-        }
+        let debug_ports = self.all_live_host_debug_ports();
+        let ports = collect_live_voice_ports(server, debug_ports);
         self.host.api_service.set_live_voice_ports(ports);
     }
 
-    /// 供宿主调试监听器真正退出释放套接字时异步刷新自环拦截端口集合，覆盖手动关闭、过期、重启与回滚（I1）。
+    /// 供宿主调试监听器真正退出释放套接字时异步刷新自环拦截端口集合，按当前全部存活代次重算。
     pub(super) fn make_on_listener_exit_callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let server_slot = self.server.clone();
-        let live_debug_port = self.debug_listener_live_port.clone();
+        let live_ports_map = self.debug_listener_live_ports.clone();
         let api_service = self.host.api_service.clone();
         Arc::new(move || {
             let server_slot = server_slot.clone();
-            let live_debug_port = live_debug_port.clone();
+            let live_ports_map = live_ports_map.clone();
             let api_service = api_service.clone();
             let _ = std::thread::Builder::new()
                 .name("moss-debug-port-sync".into())
                 .spawn(move || {
-                    let mut ports = Vec::new();
-                    if let Ok(guard) = server_slot.lock()
-                        && let Some(s) = guard.as_ref()
-                    {
-                        for p in [
-                            Some(s.ws_port()),
-                            Some(s.http_port()),
-                            s.mqtt_ports().map(|m| m.port),
-                            s.mqtt_ports().map(|m| m.udp_port),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            if p > 0 && !ports.contains(&p) {
-                                ports.push(p);
-                            }
-                        }
-                    }
-                    let debug_port = live_debug_port.load(std::sync::atomic::Ordering::SeqCst);
-                    if debug_port > 0 && !ports.contains(&debug_port) {
-                        ports.push(debug_port);
-                    }
+                    let debug_ports: Vec<u16> = live_ports_map
+                        .lock()
+                        .ok()
+                        .map(|m| m.values().copied().collect())
+                        .unwrap_or_default();
+                    let ports = if let Ok(guard) = server_slot.lock() {
+                        collect_live_voice_ports(guard.as_ref(), debug_ports)
+                    } else {
+                        collect_live_voice_ports(None, debug_ports)
+                    };
                     api_service.set_live_voice_ports(ports);
                 });
         })

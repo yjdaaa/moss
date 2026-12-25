@@ -269,6 +269,24 @@ impl DesktopTtsBenchControl {
             .as_ref()
             .is_some_and(|w| w.model_id == spec.id && w.dir == dir && w.runner.is_alive());
         if !reusable {
+            if spec.engine.uses_audiocpp_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let voice_dir =
+                    moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
+                builtin
+                    .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::AudioCpp(
+                        &model_file,
+                        &voice_dir,
+                    ))
+                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+            } else if spec.engine.uses_speech_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                builtin
+                    .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::SpeechCpp(
+                        &model_file,
+                    ))
+                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+            }
             *slot = None;
             let runner = if spec.engine.uses_audiocpp_runtime() {
                 let voice_dir =
@@ -413,6 +431,7 @@ impl DesktopTtsBenchControl {
     fn run_stream_synth(
         tts: Arc<dyn Tts>,
         text: &str,
+        mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(Vec<i16>, u32, u64, u64, bool), DebugTtsBenchError> {
         let input = text.to_owned();
         crate::block_on(async move {
@@ -426,20 +445,46 @@ impl DesktopTtsBenchControl {
             let mut sample_rate = 0u32;
             let mut first_chunk_ms: Option<u64> = None;
             let mut rate_changed = false;
-            while let Some(chunk) = rx.recv().await {
-                if chunk.samples.is_empty() || chunk.sample_rate == 0 {
-                    continue;
+            loop {
+                if *cancel_rx.borrow() {
+                    handle.abort();
+                    return Err(DebugTtsBenchError::new(
+                        409,
+                        "test_cancelled",
+                        "调试开关已关闭或测试已取消",
+                    ));
                 }
-                if first_chunk_ms.is_none() {
-                    first_chunk_ms = Some(started.elapsed().as_millis() as u64);
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.changed() => {
+                        if changed.is_ok() && *cancel_rx.borrow() {
+                            handle.abort();
+                            return Err(DebugTtsBenchError::new(
+                                409,
+                                "test_cancelled",
+                                "调试开关已关闭或测试已取消",
+                            ));
+                        }
+                    }
+                    chunk = rx.recv() => {
+                        let Some(chunk) = chunk else {
+                            break;
+                        };
+                        if chunk.samples.is_empty() || chunk.sample_rate == 0 {
+                            continue;
+                        }
+                        if first_chunk_ms.is_none() {
+                            first_chunk_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                        if sample_rate == 0 {
+                            sample_rate = chunk.sample_rate;
+                        } else if chunk.sample_rate != sample_rate {
+                            rate_changed = true;
+                            sample_rate = chunk.sample_rate;
+                        }
+                        samples.extend_from_slice(&chunk.samples);
+                    }
                 }
-                if sample_rate == 0 {
-                    sample_rate = chunk.sample_rate;
-                } else if chunk.sample_rate != sample_rate {
-                    rate_changed = true;
-                    sample_rate = chunk.sample_rate;
-                }
-                samples.extend_from_slice(&chunk.samples);
             }
             let synth_res = handle.await.map_err(|_| {
                 DebugTtsBenchError::new(500, "tts_task_aborted", "离线合成任务异常中断")
@@ -750,14 +795,22 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
             other => other.to_owned(),
         };
 
+        let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
+            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                .with_next_step(reject.next_step, reject.retryable)
+        })?;
+        // 所有离线合成路径（Edge、本地、云端、Colab）拿到单飞锁后统一校验激光与真实对话互斥
+        builtin.check_no_active_laser_or_voice().map_err(|reject| {
+            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                .with_next_step(reject.next_step, reject.retryable)
+        })?;
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx);
+
         if resolved_id == "cloud" {
             // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
             let (tts, label, kind, voice, speed, is_free) =
                 Self::build_cloud_tts(&builtin, &settings, req.speed)?;
-            let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
-                DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                    .with_next_step(reject.next_step, reject.retryable)
-            })?;
             if !is_free {
                 if !req.accept_cost {
                     return Err(DebugTtsBenchError::new(
@@ -770,17 +823,13 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         false,
                     ));
                 }
-                builtin.check_no_active_laser_or_voice().map_err(|reject| {
-                    DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                        .with_next_step(reject.next_step, reject.retryable)
-                })?;
                 let _quota = builtin.reserve_debug_quota(1).map_err(|reject| {
                     DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
                         .with_next_step(reject.next_step, reject.retryable)
                 })?;
             }
             let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) =
-                Self::run_stream_synth(tts, &req.text)?;
+                Self::run_stream_synth(tts, &req.text, cancel_rx)?;
             return Ok(DebugTtsSynthOutput {
                 model_id: "cloud".to_owned(),
                 label,
@@ -794,11 +843,6 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 samples,
             });
         }
-
-        let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
-            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                .with_next_step(reject.next_step, reject.retryable)
-        })?;
 
         let spec = local_models::spec_of(&resolved_id, ModelKind::Tts).ok_or_else(|| {
             DebugTtsBenchError::new(
@@ -829,7 +873,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         });
         let (tts, voice_label, effective_speed) =
             self.build_local_tts(&builtin, spec, speaker, requested_speed, &preview_guard)?;
-        let synth_res = Self::run_stream_synth(tts, &req.text);
+        let synth_res = Self::run_stream_synth(tts, &req.text, cancel_rx);
         if synth_res.is_ok() && !preview_guard.is_cancelled() {
             preview_guard.detach_helper();
         } else {

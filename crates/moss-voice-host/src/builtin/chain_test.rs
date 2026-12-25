@@ -30,6 +30,10 @@ pub(super) struct ChainTestOptions {
     pub(super) disable_http_retries: bool,
     /// 云端 Jev 未绑定时按 `not_run` 跳过而非中断整链（桌面 `false`；AI 调试入口 `true`）。
     pub(super) skip_unbound_jev: bool,
+    /// 是否执行重型本地合成显存冲突预检（桌面 `false` 保持原行为不变；AI 调试入口 `true`，全仓仅此一处检查）。
+    pub(super) check_vram_conflict: bool,
+    /// 在完成显存冲突预检后、任何本地进程启动与上游外发前执行的钩子（AI 调试入口用于原子预扣配额）。
+    pub(super) before_outbound: Option<Box<dyn FnOnce() -> Result<(), CenterError>>>,
 }
 
 impl ChainTestOptions {
@@ -41,6 +45,8 @@ impl ChainTestOptions {
             record_scheme_latency: true,
             disable_http_retries: false,
             skip_unbound_jev: false,
+            check_vram_conflict: false,
+            before_outbound: None,
         }
     }
 }
@@ -388,8 +394,41 @@ impl BuiltinVoice {
         let colab = self.active_colab(&settings)?;
         let colab_takes_tts = colab.is_some() && !override_forces_local_tts;
 
-        // 显存冲突保护：已有重型本地合成在用且本次需再起另一个重型合成时直接返回 409，避免 OOM
-        self.precheck_chain_vram_conflict(experience, colab_takes_tts)?;
+        // 显存冲突保护仅在 AI 调试入口启用（全仓整链唯一预检点），桌面按钮行为保持不变
+        if opts.check_vram_conflict {
+            self.precheck_chain_vram_conflict(experience, colab_takes_tts)?;
+        }
+        if let Some(hook) = opts.before_outbound {
+            hook()?;
+        }
+
+        // 将取消信号与总时限截止桥接到原子布尔，供 AudioCpp / 受管克隆加载阶段即时中断；
+        // LocalHelper / SpeechCpp 等阻塞启动无法中途中断，但在返回后立刻复查并回收子进程、绝不再外发。
+        let load_abort = Arc::new(std::sync::atomic::AtomicBool::new(
+            check_cancelled(cancel_rx.as_ref()) || check_timed_out(deadline),
+        ));
+        let load_watcher = if cancel_rx.is_some() || deadline.is_some() {
+            let flag = load_abort.clone();
+            let c_rx = cancel_rx.clone();
+            Some(crate::fallback_runtime().spawn(async move {
+                tokio::select! {
+                    _ = wait_for_cancel(c_rx) => {}
+                    _ = wait_for_deadline(deadline) => {}
+                }
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }))
+        } else {
+            None
+        };
+        struct AbortWatcherOnDrop(Option<tokio::task::JoinHandle<()>>);
+        impl Drop for AbortWatcherOnDrop {
+            fn drop(&mut self) {
+                if let Some(h) = self.0.take() {
+                    h.abort();
+                }
+            }
+        }
+        let _load_watcher_guard = AbortWatcherOnDrop(load_watcher);
 
         let missing_local = |on: bool, id: &str, kind: ModelKind| -> Option<String> {
             let spec = local_models::spec_of(id, kind)?;
@@ -412,6 +451,7 @@ impl BuiltinVoice {
             experience,
             colab_takes_tts,
             fallback_speed,
+            (cancel_rx.is_some() || deadline.is_some()).then_some(&load_abort),
         ) {
             Ok(pair) => pair,
             Err(err) if err.code == "vram_conflict" => return Err(err),
@@ -486,11 +526,81 @@ impl BuiltinVoice {
         if check_cancelled(cancel_rx.as_ref()) {
             return Err(cancelled_center_error());
         }
+        if check_timed_out(deadline) {
+            let prep_ms = started_all.elapsed().as_millis() as u64;
+            let msg = "本地模型加载超时（超出整链总时限）".to_owned();
+            steps.insert(
+                "vad".into(),
+                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": prep_ms, "detail": msg }),
+            );
+            set_structured(
+                &mut structured_steps,
+                "vad",
+                ChainStepStructured {
+                    key: "vad",
+                    status: "failed",
+                    elapsed_ms: Some(prep_ms),
+                    first_token_ms: None,
+                    provider_id: None,
+                    provider_name: None,
+                    model_id: None,
+                    source: Some("local"),
+                    fallback: false,
+                    category: Some(SlotProbeErrorCategory::Timeout),
+                },
+            );
+            return Ok(make_outcome(
+                false,
+                Some("vad"),
+                Some("vad"),
+                prep_ms,
+                Some(prep_ms),
+                None,
+                "",
+                None,
+                None,
+                None,
+                None,
+                &steps,
+                &structured_steps,
+                msg,
+            ));
+        }
+
+        // 预先记录本次配置预期使用的合成来源，供构造失败时如实上报（绝不把本地/克隆失败误标成 cloud）
+        let expected_tts_identity = if colab_takes_tts && let Some((c, _)) = colab.as_ref() {
+            StepIdentity {
+                provider_id: None,
+                provider_name: Some("Colab".into()),
+                model_id: Some(c.tts_model.clone()),
+                source: Some("colab"),
+            }
+        } else if let Some(engine) = experience.managed_clone_engine() {
+            StepIdentity {
+                provider_id: None,
+                provider_name: Some("本机克隆".into()),
+                model_id: Some(engine.to_owned()),
+                source: Some("local"),
+            }
+        } else if experience.tts {
+            StepIdentity {
+                provider_id: None,
+                provider_name: None,
+                model_id: Some(experience.tts_model.clone()),
+                source: Some("local"),
+            }
+        } else {
+            StepIdentity {
+                provider_id: None,
+                provider_name: None,
+                model_id: None,
+                source: Some("cloud"),
+            }
+        };
 
         // 提前构造主 TTS（第 5 棒必用；免麦模式下第 0 棒也可借它生成真实中文人声种子录音）
-        // 返回 `(tts, 中文展示标签, 用于组合键的诊断标签, 结构化身份)`；兜底降级时诊断标签为 `None` 以防误记估算。
+        // 返回 `(tts, 中文展示标签, 用于组合键的诊断标签, 结构化身份)`。
         let local_tts_taken = local_parts.tts.take();
-        let tts_promoted_fallback = local_parts.tts_promoted_fallback;
         let build_main_tts =
             || -> Result<(Arc<dyn Tts>, String, Option<String>, StepIdentity), String> {
                 if colab_takes_tts && let Some((c, c_key)) = colab.as_ref() {
@@ -512,11 +622,7 @@ impl BuiltinVoice {
                         },
                     ));
                 }
-                if let Some(managed) = self.managed_clone_tts(
-                    experience,
-                    &std::sync::atomic::AtomicBool::new(false),
-                    false,
-                ) {
+                if let Some(managed) = self.managed_clone_tts(experience, &load_abort, false) {
                     let engine = experience
                         .managed_gpt_sovits
                         .map_or("IndexTTS", |variant| variant.label());
@@ -561,7 +667,7 @@ impl BuiltinVoice {
                             "本地语音合成模型“{label}”尚未下载：请到下方“本地模型”下载，或在顶部切换为云端"
                         ));
                     };
-                    let diag_tag = (!tts_promoted_fallback).then(|| experience.tts_model.clone());
+                    let diag_tag = Some(experience.tts_model.clone());
                     return Ok((
                         t.clone(),
                         format!("本地 {label}"),
@@ -2314,10 +2420,10 @@ impl BuiltinVoice {
                         status: "failed",
                         elapsed_ms: Some(0),
                         first_token_ms: None,
-                        provider_id: None,
-                        provider_name: None,
-                        model_id: None,
-                        source: Some("cloud"),
+                        provider_id: expected_tts_identity.provider_id,
+                        provider_name: expected_tts_identity.provider_name,
+                        model_id: expected_tts_identity.model_id,
+                        source: expected_tts_identity.source,
                         fallback: false,
                         category: Some(SlotProbeErrorCategory::Setting),
                     },

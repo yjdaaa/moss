@@ -445,7 +445,7 @@ enum SlotProbeHit {
     },
     Voice {
         protocol: ProviderProtocolFamily,
-        http_status: u16,
+        http_status: Option<u16>,
         message: String,
         warning: Option<String>,
         audio_data_url: Option<String>,
@@ -2331,10 +2331,9 @@ impl ApiService {
                 message,
             ))
         })?;
-        let http_status = result.http_status.unwrap_or(200);
         Ok(SlotProbeHit::Voice {
             protocol: loaded.protocol,
-            http_status,
+            http_status: result.http_status,
             message: result.message,
             warning: result.warning,
             audio_data_url: if slot == ModelSlotKind::VoiceTts {
@@ -4220,7 +4219,7 @@ fn build_trusted_slot_test_ok(
             warning,
             stages,
             ..
-        } => (protocol, Some(http_status), warning, stages),
+        } => (protocol, http_status, warning, stages),
     };
     TrustedSlotTestReport {
         ok: true,
@@ -4631,7 +4630,7 @@ fn render_slot_probe(
             (
                 protocol,
                 "model_probe",
-                http_status,
+                http_status.unwrap_or(200),
                 "模型可用",
                 warning,
                 None,

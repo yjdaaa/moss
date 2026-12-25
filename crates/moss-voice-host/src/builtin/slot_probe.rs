@@ -261,8 +261,13 @@ async fn probe_asr(
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做语音识别测试")),
     }
+    let http_status = matches!(
+        request.protocol,
+        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway
+    )
+    .then_some(200);
     Ok(VoiceSlotProbeResult {
-        http_status: Some(200),
+        http_status,
         elapsed_ms: elapsed_ms(started),
         message: "模型可用".into(),
         warning: None,
@@ -374,9 +379,14 @@ async fn probe_tts(
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做朗读测试")),
     };
+    let http_status = (!matches!(
+        request.protocol,
+        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts
+    ))
+    .then_some(200);
     let audio_data_url = wav_data_url(&pcm)?;
     Ok(VoiceSlotProbeResult {
-        http_status: Some(200),
+        http_status,
         elapsed_ms: elapsed_ms(started),
         message: "模型可用".into(),
         warning: None,

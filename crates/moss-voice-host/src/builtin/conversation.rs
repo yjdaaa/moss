@@ -1574,6 +1574,7 @@ impl BuiltinVoice {
         local: &BuiltinLocal,
         colab_tts_override: bool,
         fallback_speed: f32,
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<(LocalParts, ChainTestLocalGuard), CenterError> {
         let pick = |kind| {
             local.selected(kind).and_then(|spec| {
@@ -1726,9 +1727,6 @@ impl BuiltinVoice {
                 let worker = match reusable_worker {
                     Some(w) => w,
                     None => {
-                        self.check_heavy_tts_vram_conflict(HeavyTtsRequest::SpeechCpp(
-                            &model_file,
-                        ))?;
                         let speech_exe = moss_voice::speech_cpp::resolve_speech_binary(
                             self.models.root_for(spec.id),
                         )
@@ -1768,10 +1766,6 @@ impl BuiltinVoice {
                 let worker = match reusable_worker {
                     Some(w) => w,
                     None => {
-                        self.check_heavy_tts_vram_conflict(HeavyTtsRequest::AudioCpp(
-                            &model_file,
-                            &voice_dir,
-                        ))?;
                         let audiocpp_exe = moss_voice::audio_cpp::resolve_audiocpp_binary(
                             self.models.root_for(spec.id),
                         )
@@ -1780,11 +1774,24 @@ impl BuiltinVoice {
                         })?;
                         let backend =
                             moss_voice::audio_cpp::recommended_audiocpp_backend(&audiocpp_exe);
-                        let spawned =
+                        let spawned = if let Some(cancel_flag) = cancel {
+                            AudioCppWorker::spawn_as_cancellable(
+                                &audiocpp_exe,
+                                &model_file,
+                                &voice_dir,
+                                backend,
+                                "整链声音克隆程序",
+                                &|| cancel_flag.load(std::sync::atomic::Ordering::Acquire),
+                            )
+                            .map_err(|error| {
+                                start_error(format!("本地合成（{}）：{}", spec.label, error))
+                            })?
+                        } else {
                             AudioCppWorker::spawn(&audiocpp_exe, &model_file, &voice_dir, backend)
                                 .map_err(|error| {
-                                    start_error(format!("本地合成（{}）：{}", spec.label, error))
-                                })?;
+                                start_error(format!("本地合成（{}）：{}", spec.label, error))
+                            })?
+                        };
                         guard.audiocpp_worker = Some(spawned.clone());
                         spawned
                     }
@@ -1799,14 +1806,6 @@ impl BuiltinVoice {
             self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
             guard.fallback_tts = parts.fallback_tts_handle.take();
             return Ok((parts, guard));
-        }
-        if let Some((spec, dir)) = &speech_tts {
-            let model_file = resolve_model_entry_file(dir, spec);
-            self.check_heavy_tts_vram_conflict(HeavyTtsRequest::SpeechCpp(&model_file))?;
-        } else if let Some((spec, dir)) = &audiocpp_tts {
-            let model_file = resolve_model_entry_file(dir, spec);
-            let voice_dir = moss_voice::audio_cpp::clone_voices_dir(&self.local_clone_root());
-            self.check_heavy_tts_vram_conflict(HeavyTtsRequest::AudioCpp(&model_file, &voice_dir))?;
         }
         let (mut parts, spawned) =
             self.local_parts_inner(local, colab_tts_override, fallback_speed, true)?;

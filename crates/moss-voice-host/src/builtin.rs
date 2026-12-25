@@ -141,11 +141,15 @@ pub struct BuiltinVoice {
     /// 宿主持有的唯一调试入口门禁（由宿主启停与计时过期，语音服务启动时共享同一实例）
     debug_gate: Arc<moss_voice_server::debug_api::DebugApiGate>,
     /// 宿主持有的唯一 `127.0.0.1` 调试 HTTP 监听句柄（与语音服务启停独立）
-    debug_listener: Mutex<Option<ai_test::DebugListenerHandle>>,
-    /// 调试监听器真实持有 OS 套接字期间的端口（监听器任务真正退出 Drop 时清零，供自环 SSRF 拦截集合持续覆盖）
-    debug_listener_live_port: Arc<std::sync::atomic::AtomicU16>,
+    debug_listener: Arc<Mutex<Option<ai_test::DebugListenerHandle>>>,
+    /// 调试监听器代次号（单调递增，确保旧监听收尾退出绝不清掉新监听的自环保护与句柄槽）
+    debug_listener_gen_seq: std::sync::atomic::AtomicU64,
+    /// 所有仍持有 OS 套接字（含正在排空的旧代）的调试监听端口集合（`generation -> port`）
+    debug_listener_live_ports: Arc<Mutex<std::collections::HashMap<u64, u16>>>,
     /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
     ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// 活跃调试测试（槽位/整链/离线合成）的取消广播发送端：关开关、过期或退出桌面时立即通知中止
+    active_ai_test_cancels: Mutex<Vec<tokio::sync::watch::Sender<bool>>>,
     /// 24 小时调试配额文件读写与原子预扣串行锁
     debug_quota_lock: Arc<Mutex<()>>,
     memory: Arc<MemoryService>,
