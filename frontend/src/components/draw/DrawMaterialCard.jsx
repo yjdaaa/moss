@@ -29,6 +29,7 @@ import { DrawLayersPanel } from "./DrawLayersPanel.jsx";
 import {
   CUT_MATERIAL_SETTING_KEYS,
   SCAN_MATERIAL_SETTING_KEYS,
+  fillPanelShowsScan,
   resolveEngraveLayerVectorStyle,
 } from "../../drawLayers.js";
 
@@ -493,7 +494,7 @@ export function DrawMaterialCard({
               />
             </label>
           ) : null}
-          {(!hasAssignedLayers || !((layersMembership?.counts?.engrave || 0) > 0 && engraveLayerStyle === "fill")) ? (
+          {(!hasAssignedLayers || !fillPanelShowsScan(fillSettings, (layersMembership?.counts?.engrave || 0) > 0 && engraveLayerStyle === "fill")) ? (
             <FillOptionsPanel
               idPrefix="draw-scan"
               settings={fillSettings}

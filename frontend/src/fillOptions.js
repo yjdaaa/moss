@@ -29,8 +29,12 @@ export function registerBackendMotionManualReader(reader) {
 
 export const FILL_GROUPING_OPTIONS = [
   { value: "all", label: "一次填完（每行横穿所有图形，速度均匀，默认）" },
+  { value: "auto", label: "自动选最快（几种填法各估一遍时间，用最短的）" },
+  { value: "contour", label: "沿轮廓填（顺着笔画走，适合小字和细线条）" },
   { value: "individual", label: "逐块填充（一块块扫完，空白多时更快）" },
 ];
+
+const FILL_GROUPING_NAMES = { all: "一次填完", auto: "自动选最快", contour: "沿轮廓填", individual: "逐块填充" };
 
 export const TAB_MODE_OPTIONS = [
   { value: "off", label: "不加桥位" },
@@ -107,10 +111,20 @@ export function normalizeFillSettings(raw) {
   };
 }
 
+/**
+ * 2026-12-25 前的“快速”预设存成“逐块填充 + 双向 + 不交叉”，现在“快速”是自动选最快，读到旧值就换过去。
+ * 写回时带上 `fastIsAuto`，有这个标记的逐块填充是用户在新版里自己选的，不再改。
+ */
+function upgradeOldFastPreset(stored) {
+  const oldFast = stored && !stored.fastIsAuto
+    && stored.grouping === "individual" && stored.bidirectional === true && stored.crossHatch === false;
+  return oldFast ? { ...stored, grouping: "auto" } : stored;
+}
+
 export function readFillSettings(storage = globalThis.localStorage) {
   try {
     const raw = storage?.getItem(FILL_SETTINGS_KEY);
-    return normalizeFillSettings(raw ? JSON.parse(raw) : null);
+    return normalizeFillSettings(raw ? upgradeOldFastPreset(JSON.parse(raw)) : null);
   } catch {
     return normalizeFillSettings(null);
   }
@@ -146,7 +160,7 @@ export function diffFillSettingsPatch(prev, next) {
 export function writeFillSettings(settings, storage = globalThis.localStorage, { target = globalThis.window } = {}) {
   const normalized = normalizeFillSettings(settings);
   try {
-    storage?.setItem(FILL_SETTINGS_KEY, JSON.stringify(normalized));
+    storage?.setItem(FILL_SETTINGS_KEY, JSON.stringify({ ...normalized, fastIsAuto: true }));
   } catch {
     // 存储被禁用时只是不记住，不影响本次生成
   }
@@ -264,6 +278,8 @@ export function fillSettingsPayload(settings, { withFill = true, withCut = false
   if (cut?.error) return { error: cut.error };
   const cutPart = cut ? { cut_options: cut.value } : {};
   if (!withFill) return { path_options, ...cutPart };
+  // 沿轮廓填用不上扫描设置，面板也不显示它们：不带、也不校验
+  if (s.grouping === "contour") return { fill_options: { grouping: s.grouping }, path_options, ...cutPart };
   const angle = numberField(s.angleDeg, "扫描角度", { min: -360, max: 360 });
   if (angle.error) return { error: angle.error };
   const scan = scanOptionsPart(s);
@@ -351,9 +367,9 @@ export function fillSettingsSignature(settings, { withFill = true, withCut = fal
   if (!withFill) return `path:${s.preferCorners}/${s.removeOverlaps}${cutSig}`;
   const fillOnly = {
     grouping: s.grouping,
-    angleDeg: s.angleDeg,
-    crossHatch: s.crossHatch,
-    scan: activeScanSignatureValues(s),
+    ...(s.grouping === "contour"
+      ? {}
+      : { angleDeg: s.angleDeg, crossHatch: s.crossHatch, scan: activeScanSignatureValues(s) }),
     preferCorners: s.preferCorners,
     removeOverlaps: s.removeOverlaps,
   };
@@ -379,7 +395,9 @@ export function fillSettingsSummary(settings, { withFill = true, withCut = false
   const parts = [];
   if (withCut) parts.push(...cutSummaryParts(s));
   if (withFill) {
-    parts.push(s.grouping === "individual" ? "逐块" : "一次填完");
+    parts.push(FILL_GROUPING_NAMES[s.grouping]);
+  }
+  if (withFill && s.grouping !== "contour") {
     const angle = Number(s.angleDeg) || 0;
     parts.push(angle === 0 ? "横扫" : angle === 90 ? "竖扫" : `${angle}°`);
     if (s.crossHatch) parts.push("交叉");
@@ -409,15 +427,37 @@ export function cutResultNote(cut) {
   return parts.join("，");
 }
 
+function secondsText(seconds) {
+  const total = Math.max(1, Math.round(seconds));
+  return total < 60 ? `${total} 秒` : `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+}
+
+/** 实际用的填法；请求“自动选最快”时写明选了哪种、刻一遍多久、一次填完要多久。 */
+function fillGroupingNote(fill) {
+  const name = FILL_GROUPING_NAMES[fill.grouping];
+  if (fill.grouping_requested !== "auto") return name;
+  const timeOf = (grouping) => {
+    const seconds = fill.grouping_candidates?.find((item) => item.grouping === grouping)?.estimated_seconds;
+    return seconds ? secondsText(seconds) : "";
+  };
+  const chosen = timeOf(fill.grouping);
+  const baseline = fill.grouping === "all" ? "" : timeOf("all");
+  return `自动选最快：${name}${chosen && `，刻一遍约 ${chosen}`}${baseline && `（一次填完约 ${baseline}）`}`;
+}
+
 /** 预览结果里的实际填充设置，转成一句说明（没有填充时返回空串）；带上切割设置的回显。 */
 export function fillResultNote(fill, removedDuplicates = 0, cut = null) {
   const notes = [];
-  if (fill && typeof fill === "object") {
+  if (fill && fill.grouping === "contour") {
+    // 扫描设置对它无效，材料库只补了那些时不提
+    const fromMaterial = Array.isArray(fill.from_material) && fill.from_material.includes("grouping");
+    notes.push(`${fillGroupingNote(fill)}${fromMaterial ? "，部分设置取自材料库" : ""}`);
+  } else if (fill && typeof fill === "object") {
     const over = Number(fill.overscan_mm);
     const overText = Number.isFinite(over) && over > 0
       ? `过扫描 ${over.toFixed(1)} mm${fill.overscan_auto ? "（按速度自动）" : ""}`
       : "无过扫描";
-    let line = `${fill.grouping === "individual" ? "逐块填充" : "一次填完"}，${fill.bidirectional === false ? "单向" : "双向"}，${overText}`;
+    let line = `${fillGroupingNote(fill)}，${fill.bidirectional === false ? "单向" : "双向"}，${overText}`;
     const offset = Number(fill.scan_offset_mm);
     if (fill.scan_offset_source === "table" && Number.isFinite(offset)) {
       line += `，扫描偏移 ${offset.toFixed(3)} mm（按速度表）`;
@@ -787,7 +827,8 @@ export function materialLayerHint(applied, entryLabel = "") {
 
 /**
  * “保存到材料库”要提交的值：雕刻条目存 `fill_options`（不含扫描偏移与加速度），切割条目存 `cut_options`
- * （不加桥位时记 `tab_count: 0`，载入时据此关掉桥位）。填写有误返回 `{ error }`。
+ * （不加桥位时记 `tab_count: 0`，载入时据此关掉桥位）。沿轮廓填只把填法并进原条目（`merge`），
+ * 整体替换会冲掉条目里标定好的过扫描。填写有误返回 `{ error }`。
  */
 export function materialLayerPayload(settings, { withFill = true, withCut = false } = {}) {
   const s = normalizeFillSettings(settings);
@@ -799,6 +840,7 @@ export function materialLayerPayload(settings, { withFill = true, withCut = fals
     return { cut_options };
   }
   if (!withFill) return { error: "当前刻法没有可存进材料库的填充或切割设置" };
+  if (s.grouping === "contour") return { fill_options: { grouping: s.grouping }, merge: true };
   const angle = numberField(s.angleDeg, "扫描角度", { min: -360, max: 360 });
   if (angle.error) return { error: angle.error };
   const fill_options = {

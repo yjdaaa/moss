@@ -695,9 +695,14 @@ function isUntouchedDefaultCutSettings(fillSettings, materialApplied) {
   );
 }
 
+/** 矢量填充设置里是否已经包含扫描设置（没有矢量填充、或选了沿轮廓填时都不包含，图片层要另给一份）。 */
+export function fillPanelShowsScan(fillSettings, hasVectorFill) {
+  return hasVectorFill && fillSettings?.grouping !== "contour";
+}
+
 /**
  * 多图层场景组装 `fill_options` / `path_options` / `cut_options`：
- * - 有矢量填充层时走完整填充；仅有图片层 + 切割 / 矢量轮廓层时并入 `rasterScanPayload`，避免图片层丢失双向偏移与过扫描；
+ * - 有矢量填充层时走完整填充（沿轮廓填不带扫描设置，同场的图片层仍要用，另行并入）；仅有图片层 + 切割 / 矢量轮廓层时并入 `rasterScanPayload`，避免图片层丢失双向偏移与过扫描；
  * - 用户未改默认切割设置且当前未套用材料库切割项时省略 `cut_options`，交由后端回退材料库切缝补偿等值，不写死 0 覆盖。
  */
 export function drawLayersFillPayload(
@@ -714,10 +719,10 @@ export function drawLayersFillPayload(
     if (hasCutLayer && isUntouchedDefaultCutSettings(fillSettings, materialApplied)) {
       delete base.cut_options;
     }
-    if (hasImageLayer && !hasVectorFill) {
+    if (hasImageLayer && !fillPanelShowsScan(fillSettings, hasVectorFill)) {
       const scan = rasterScanPayload(fillSettings);
       if (scan.error) return scan;
-      return { ...base, ...scan };
+      return { ...base, fill_options: { ...base.fill_options, ...scan.fill_options } };
     }
     return base;
   }
@@ -738,7 +743,7 @@ export function drawLayersFillSignature(
       withFill: hasVectorFill,
       withCut: hasCutLayer,
     });
-    return hasImageLayer && !hasVectorFill ? `${base}|${rasterScanSignature(fillSettings)}` : base;
+    return hasImageLayer && !fillPanelShowsScan(fillSettings, hasVectorFill) ? `${base}|${rasterScanSignature(fillSettings)}` : base;
   }
   if (hasImageLayer) {
     return rasterScanSignature(fillSettings);
