@@ -16,10 +16,19 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { announceEstopPressed } from "../../estopBus.js";
+import { announceEstopPressed, requestEmergencyStop } from "../../estopBus.js";
 import { showConfirm } from "../../appDialog.js";
 import { TwinSheet } from "../../features/twin/TwinSheet.jsx";
 import { TWIN_GALLERY_PRESETS } from "../../features/twin/twinDemoSources.js";
+import {
+  FineCalibrationPage,
+  MaterialDetailPage,
+  MaterialsPage,
+  TestBurnSheet,
+  useCurrentMachine,
+  useMaterialLibrary,
+  useTestBurn,
+} from "../../features/materials/index.js";
 import {
   Button,
   CardBlock,
@@ -61,10 +70,151 @@ const MATERIAL_OPTIONS = [
   { value: "alu", label: "阳极氧化铝", subtitle: "表面打标 · 80% / 900", color: "#383C43" },
 ];
 
+const DEMO_CONNECTED_STATUS = Object.freeze({
+  connected: true,
+  targetKey: "network:192.0.2.10:23",
+  machine: Object.freeze({ id: "m-demo", display_name: "工坊 10W" }),
+});
+const DEMO_DISCONNECTED_STATUS = Object.freeze({ connected: false, targetKey: "" });
+const DEMO_DRY_RUN_STATUS = Object.freeze({ active: true, enabled: true });
+
+function readGalleryInitialView() {
+  if (typeof window === "undefined") {
+    return { view: "controls", mat: "椴木", connected: false, dryRun: false, testOpen: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawView = params.get("view") || "controls";
+  const view = ["materials", "material-detail", "fine-cal"].includes(rawView) ? rawView : "controls";
+  return {
+    view,
+    mat: params.get("mat") || "椴木",
+    connected: params.get("connected") === "1",
+    dryRun: params.get("dryRun") === "1",
+    testOpen: params.get("testOpen") === "1",
+  };
+}
+
+/** 材料 / 试刻 / 精细校准样张工作区：把 useTestBurn 挂在外壳层，弹层关掉再打开能接上正在刻的那块。 */
+function MaterialsGalleryWorkspace({
+  view,
+  setView,
+  selectedMat,
+  setSelectedMat,
+  testSheetState,
+  setTestSheetState,
+  connectionStatus,
+  dryRunStatus,
+  onOutcome,
+}) {
+  const machine = useCurrentMachine(connectionStatus);
+  const library = useMaterialLibrary({
+    onExternalUpdate: () => {
+      void machine.refreshMachines();
+    },
+  });
+  const shellTestBurn = useTestBurn({
+    machine,
+    connectionStatus,
+    dryRunStatus,
+    materials: library.materials,
+    material: testSheetState.material || selectedMat || "椴木",
+    thickness: testSheetState.thickness || "3",
+    readOnly: library.readOnly,
+    defaultTestType: "card",
+    restoreActive: true,
+    onReloadLibrary: library.reload,
+  });
+
+  const openTestBurn = ({ material = "椴木", thickness = "3", purpose = "raster" } = {}) => {
+    setTestSheetState({ open: true, material, thickness: String(thickness || "3"), purpose });
+  };
+
+  return (
+    <>
+      {view === "materials" ? (
+        <MaterialsPage
+          connectionStatus={connectionStatus}
+          library={library}
+          machine={machine}
+          onSelectMaterial={(name) => {
+            setSelectedMat(name);
+            setView("material-detail");
+          }}
+          onStartTestBurn={openTestBurn}
+        />
+      ) : null}
+
+      {view === "material-detail" ? (
+        <MaterialDetailPage
+          name={selectedMat}
+          connectionStatus={connectionStatus}
+          library={library}
+          machine={machine}
+          onBack={() => setView("materials")}
+          onStartTestBurn={openTestBurn}
+          onUseMaterial={({ material, thickness }) => {
+            onOutcome?.(`已选用 ${material} ${thickness} mm 前往刻东西`);
+          }}
+        />
+      ) : null}
+
+      {view === "fine-cal" ? (
+        <FineCalibrationPage
+          connectionStatus={connectionStatus}
+          dryRunStatus={dryRunStatus}
+          initialMaterial={selectedMat}
+          library={library}
+          machine={machine}
+          testBurn={shellTestBurn}
+          onBack={() => setView("materials")}
+          onStartTestBurn={openTestBurn}
+          onOpenJog={() => onOutcome?.("打开移动激光头弹层")}
+          onOpenConnection={() => onOutcome?.("打开连接雕刻机弹层")}
+        />
+      ) : null}
+
+      <TestBurnSheet
+        open={testSheetState.open}
+        onClose={(reason) => {
+          setTestSheetState((prev) => ({ ...prev, open: false }));
+          onOutcome?.(`试刻弹层关闭：${reason}`);
+        }}
+        material={testSheetState.material}
+        thickness={testSheetState.thickness}
+        purpose={testSheetState.purpose}
+        connectionStatus={connectionStatus}
+        dryRunStatus={dryRunStatus}
+        library={library}
+        machine={machine}
+        testBurn={shellTestBurn}
+        onOpenJog={() => onOutcome?.("打开移动激光头弹层")}
+        onOpenConnection={() => onOutcome?.("打开连接雕刻机弹层")}
+        onUseMaterial={({ material, thickness }) => {
+          onOutcome?.(`已选用 ${material} ${thickness} mm 前往刻东西`);
+        }}
+      />
+    </>
+  );
+}
+
 export function GalleryApp() {
+  const initCfg = readGalleryInitialView();
   const { pref, theme, setPref } = useTheme();
   const [estopCount, setEstopCount] = useState(0);
   const [lastOutcome, setLastOutcome] = useState("尚未操作");
+  const [galleryView, setGalleryView] = useState(initCfg.view);
+  const [galleryMatName, setGalleryMatName] = useState(initCfg.mat);
+  const [galleryTestSheet, setGalleryTestSheet] = useState({
+    open: initCfg.testOpen,
+    material: initCfg.mat,
+    thickness: "3",
+    purpose: "raster",
+  });
+  const [galleryConnected, setGalleryConnected] = useState(initCfg.connected);
+  const [galleryDryRun, setGalleryDryRun] = useState(initCfg.dryRun);
+
+  const galleryConnectionStatus = galleryConnected ? DEMO_CONNECTED_STATUS : DEMO_DISCONNECTED_STATUS;
+  const galleryDryRunStatus = galleryDryRun ? DEMO_DRY_RUN_STATUS : null;
 
   // 基础控件交互状态
   const [swAuto, setSwAuto] = useState(true);
@@ -117,6 +267,9 @@ export function GalleryApp() {
 
   const handleEstop = () => {
     announceEstopPressed();
+    if (galleryView !== "controls" || galleryTestSheet.open) {
+      requestEmergencyStop();
+    }
     setEstopCount((n) => n + 1);
     setLastOutcome("已触发急停广播");
   };
@@ -154,8 +307,13 @@ export function GalleryApp() {
       <header className="m-top m-gal-top" data-estop-anchor="true">
         <div className="m-gal-top-left">
           <span className="m-gal-brand">MOSS 控件样张</span>
+          {galleryView !== "controls" ? (
+            <LinkButton onClick={() => setGalleryView("controls")} data-testid="gallery-back-controls">
+              回控件样张
+            </LinkButton>
+          ) : null}
           <Pill tone="ok" dot data-testid="gallery-status-pill">
-            已连接 · {theme === "dark" ? "深色" : "浅色"}
+            {galleryView === "controls" || galleryConnected ? "已连接" : "未连接"} · {theme === "dark" ? "深色" : "浅色"}
           </Pill>
         </div>
         <div className="m-gal-top-right">
@@ -174,12 +332,91 @@ export function GalleryApp() {
         </div>
       </header>
 
+      {galleryView !== "controls" || galleryTestSheet.open ? (
+        <main className="m-gal-scroll">
+          <MaterialsGalleryWorkspace
+            view={galleryView}
+            setView={setGalleryView}
+            selectedMat={galleryMatName}
+            setSelectedMat={setGalleryMatName}
+            testSheetState={galleryTestSheet}
+            setTestSheetState={setGalleryTestSheet}
+            connectionStatus={galleryConnectionStatus}
+            dryRunStatus={galleryDryRunStatus}
+            onOutcome={setLastOutcome}
+          />
+        </main>
+      ) : (
       <main className="m-gal-scroll">
         <div className="m-gal-inner">
           <h1 className="m-gal-h1">新样式地基</h1>
           <p className="m-gal-sub" data-testid="gallery-outcome">
             急停按下次数：<span className="m-num" data-testid="gallery-estop-count">{estopCount}</span> · 最近动作：{lastOutcome}
           </p>
+
+          {/* 0. 材料、试刻与精细校准新页面入口 */}
+          <Group label="材料、试刻与让它刻得更准（独立页面与弹层）" note="进入后通过前端接口读取材料库，联调与截图时由假后端或本机开发代理提供数据。">
+            <CardBlock>
+              <div className="m-gal-wrap">
+                <Button
+                  variant="pri"
+                  data-testid="open-materials-page-btn"
+                  onClick={() => setGalleryView("materials")}
+                >
+                  材料列表
+                </Button>
+                <Button
+                  variant="sec"
+                  data-testid="open-material-detail-btn"
+                  onClick={() => {
+                    setGalleryMatName("椴木");
+                    setGalleryView("material-detail");
+                  }}
+                >
+                  材料详情（椴木）
+                </Button>
+                <Button
+                  variant="sec"
+                  data-testid="open-test-burn-sheet-btn"
+                  onClick={() => {
+                    setGalleryView("material-detail");
+                    setGalleryTestSheet({ open: true, material: "椴木", thickness: "3", purpose: "raster" });
+                  }}
+                >
+                  试刻弹层（四步）
+                </Button>
+                <Button
+                  variant="sec"
+                  data-testid="open-fine-cal-page-btn"
+                  onClick={() => setGalleryView("fine-cal")}
+                >
+                  让它刻得更准
+                </Button>
+              </div>
+            </CardBlock>
+            <Row
+              title="模拟已连接已登记雕刻机"
+              subtitle="开启后材料详情与改参数会展示机器实测来源与「存给谁用」必选框"
+              trailing={
+                <Switch
+                  label="模拟已连接机器"
+                  checked={galleryConnected}
+                  onChange={setGalleryConnected}
+                />
+              }
+            />
+            <Row
+              title="模拟空跑模式开启"
+              subtitle="开启后试刻确认框会显示空跑状态（激光不出光）"
+              trailing={
+                <Switch
+                  label="模拟空跑模式"
+                  checked={galleryDryRun}
+                  onChange={setGalleryDryRun}
+                />
+              }
+            />
+          </Group>
 
           {/* 1. 弹层交互演示 */}
           <Group label="弹层与浮层（面板、确认框、挑选浮层、提示条）" note="任何弹层打开时，右上角急停必须中心和四角都能直接点到，焦点可循环并在关闭后归还。">
@@ -579,6 +816,7 @@ export function GalleryApp() {
           </Group>
         </div>
       </main>
+      )}
 
       {/* 演示面板 Sheet */}
       <Sheet
