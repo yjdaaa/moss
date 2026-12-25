@@ -6,18 +6,32 @@ pub(crate) const BENCH_DRY_RUN_REQUIRED_MSG: &str =
 pub(crate) const BENCH_READONLY_BLOCKED_CODE: &str = "bench_readonly_blocked";
 pub(crate) const BENCH_READONLY_BLOCKED_MSG: &str =
     "只读测试标签（X-Moss-Bench: readonly）禁止执行运动、出光或发送操作（未向设备写入）";
+pub(crate) const BENCH_TAG_INVALID_CODE: &str = "bench_tag_invalid";
+pub(crate) const BENCH_TAG_INVALID_MSG: &str = "X-Moss-Bench 请求头无效（仅支持单个 readonly 或 dryrun），已拒绝运动、出光或发送操作（未向设备写入）";
+pub(crate) const BENCH_APPROVAL_NOT_SUPPORTED_CODE: &str = "bench_approval_not_supported";
+pub(crate) const BENCH_APPROVAL_NOT_SUPPORTED_MSG: &str =
+    "带 X-Moss-Bench 测试标签的运动或发送请求不支持创建桌面审批，请关闭严格模式或在桌面端手动操作";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BenchMotionRejection {
     DryRunRequired,
     ReadonlyBlocked,
+    TagInvalid,
 }
 
 impl BenchMotionRejection {
+    pub(crate) const fn http_status(self) -> u16 {
+        match self {
+            Self::DryRunRequired | Self::ReadonlyBlocked => 409,
+            Self::TagInvalid => 400,
+        }
+    }
+
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::DryRunRequired => BENCH_DRY_RUN_REQUIRED_CODE,
             Self::ReadonlyBlocked => BENCH_READONLY_BLOCKED_CODE,
+            Self::TagInvalid => BENCH_TAG_INVALID_CODE,
         }
     }
 
@@ -25,12 +39,13 @@ impl BenchMotionRejection {
         match self {
             Self::DryRunRequired => BENCH_DRY_RUN_REQUIRED_MSG,
             Self::ReadonlyBlocked => BENCH_READONLY_BLOCKED_MSG,
+            Self::TagInvalid => BENCH_TAG_INVALID_MSG,
         }
     }
 
     pub(crate) fn into_http_error(self) -> (u16, serde_json::Value) {
         (
-            409,
+            self.http_status(),
             failure(
                 self.message(),
                 Some(serde_json::json!({ "error_code": self.code() })),
@@ -48,7 +63,7 @@ impl BenchMotionRejection {
     }
 }
 
-/// `/api/safe-action` 中受 `X-Moss-Bench: dryrun|readonly` 收紧门禁约束的动作：
+/// `/api/safe-action` 中受 `X-Moss-Bench` 收紧门禁约束的动作：
 /// 仅放行只读 `status`、急停 `emergency_stop`、软复位 `soft_reset`、暂停 `pause`、
 /// 停止走边框 `stop_framing`、关激光 `laser_off` 以及不碰设备的 `dry_run=true` 计划预览；
 /// 其余会运动、解锁、设原点、继续走边框或调节倍率的动作一律按需收紧（含未知动作，默认拒绝）。
@@ -124,17 +139,20 @@ pub(crate) fn is_bench_motion_or_send_request(
 }
 
 /// 建连并包裹 `DryRunTransport` 后复核：带 `X-Moss-Bench: dryrun` 时传输句柄必须已锁存空跑策略，
-/// 带 `X-Moss-Bench: readonly` 时一律拒绝；防止“入口检查 → 建连”间隙空跑到期或被用户关闭。
-pub(crate) fn verify_bench_transport_latched_for(
-    bench_source: Option<crate::process_trace::BenchTraceSource>,
+/// 带 `X-Moss-Bench: readonly` 或无效头时一律拒绝；防止“入口检查 → 建连”间隙空跑到期或被用户关闭。
+pub(crate) fn verify_bench_transport_latched(
+    bench_state: crate::process_trace::BenchHeaderState,
     transport: &dyn laser_device::DeviceTransport,
 ) -> Result<(), BenchMotionRejection> {
-    match bench_source {
-        None => Ok(()),
-        Some(crate::process_trace::BenchTraceSource::Readonly) => {
-            Err(BenchMotionRejection::ReadonlyBlocked)
-        }
-        Some(crate::process_trace::BenchTraceSource::Dryrun) => {
+    match bench_state {
+        crate::process_trace::BenchHeaderState::Absent => Ok(()),
+        crate::process_trace::BenchHeaderState::Invalid => Err(BenchMotionRejection::TagInvalid),
+        crate::process_trace::BenchHeaderState::Valid(
+            crate::process_trace::BenchTraceSource::Readonly,
+        ) => Err(BenchMotionRejection::ReadonlyBlocked),
+        crate::process_trace::BenchHeaderState::Valid(
+            crate::process_trace::BenchTraceSource::Dryrun,
+        ) => {
             if transport.is_dry_run_latched() {
                 Ok(())
             } else {
@@ -145,18 +163,23 @@ pub(crate) fn verify_bench_transport_latched_for(
 }
 
 impl ApiService {
-    /// 统一收紧判断：仅对携带 `X-Moss-Bench` 标签的运动、出光或发送请求生效；
-    /// 标签只收紧、绝不授予权限；不带标签直接放行。
+    /// 统一收紧判断：仅对携带 `X-Moss-Bench` 请求头的运动、出光或发送请求生效；
+    /// 标签只收紧、绝不授予权限；不带标签直接放行；头无效/重复按 400 `bench_tag_invalid` 拒绝。
     pub(crate) fn check_bench_motion_allowed(
         &self,
-        bench_source: Option<crate::process_trace::BenchTraceSource>,
+        bench_state: crate::process_trace::BenchHeaderState,
     ) -> Result<(), BenchMotionRejection> {
-        match bench_source {
-            None => Ok(()),
-            Some(crate::process_trace::BenchTraceSource::Readonly) => {
-                Err(BenchMotionRejection::ReadonlyBlocked)
+        match bench_state {
+            crate::process_trace::BenchHeaderState::Absent => Ok(()),
+            crate::process_trace::BenchHeaderState::Invalid => {
+                Err(BenchMotionRejection::TagInvalid)
             }
-            Some(crate::process_trace::BenchTraceSource::Dryrun) => {
+            crate::process_trace::BenchHeaderState::Valid(
+                crate::process_trace::BenchTraceSource::Readonly,
+            ) => Err(BenchMotionRejection::ReadonlyBlocked),
+            crate::process_trace::BenchHeaderState::Valid(
+                crate::process_trace::BenchTraceSource::Dryrun,
+            ) => {
                 if self.is_dry_run_active() {
                     Ok(())
                 } else {
@@ -164,14 +187,6 @@ impl ApiService {
                 }
             }
         }
-    }
-
-    pub(crate) fn verify_bench_transport_latched(
-        &self,
-        bench_source: Option<crate::process_trace::BenchTraceSource>,
-        transport: &dyn laser_device::DeviceTransport,
-    ) -> Result<(), BenchMotionRejection> {
-        verify_bench_transport_latched_for(bench_source, transport)
     }
 
     /// 系统设置与 Jev 密钥查看/测试门禁：禁止语音、MCP 桥、网关与局域网会话调用；桌面会话启用后仅允许受信任桌面端调用。

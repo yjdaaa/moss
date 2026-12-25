@@ -209,14 +209,16 @@ impl ApiService {
             });
         }
         if !res.success
-            && let Some(code) = res.detail.as_deref().filter(|code| {
-                *code == crate::access::BENCH_DRY_RUN_REQUIRED_CODE
-                    || *code == crate::access::BENCH_READONLY_BLOCKED_CODE
+            && let Some((status, code)) = res.detail.as_deref().and_then(|code| match code {
+                crate::access::BENCH_DRY_RUN_REQUIRED_CODE
+                | crate::access::BENCH_READONLY_BLOCKED_CODE => Some((409, code)),
+                crate::access::BENCH_TAG_INVALID_CODE => Some((400, code)),
+                _ => None,
             })
         {
             let body = failure(res.result, Some(serde_json::json!({ "error_code": code })));
-            self.finish_r3_authority(&authority, &Err((409, body.clone())), None);
-            return http_json(409, body);
+            self.finish_r3_authority(&authority, &Err((status, body.clone())), None);
+            return http_json(status, body);
         }
         let outcome: Result<serde_json::Value, (u16, serde_json::Value)> = if res.success {
             Ok(serde_json::Value::Null)

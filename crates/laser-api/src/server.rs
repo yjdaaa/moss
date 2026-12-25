@@ -178,7 +178,7 @@ struct SlowAiPlan {
     route: String,
     begun_trace: Option<crate::process_trace::ApiTraceCall>,
     began: std::time::Instant,
-    bench_source: Option<crate::process_trace::BenchTraceSource>,
+    bench_state: crate::process_trace::BenchHeaderState,
     allowed_origin: Option<String>,
 }
 
@@ -538,8 +538,7 @@ impl ApiService {
             Ok(v) => v,
             Err(resp) => return Some(Err(wrap_cors(resp))),
         };
-        let bench_source = header_value(&head, "x-moss-bench")
-            .and_then(|value| crate::process_trace::BenchTraceSource::from_header(&value));
+        let bench_state = crate::process_trace::parse_bench_header(&head);
         let ctx = if desktop {
             laser_contracts::CallerContext::Desktop
         } else {
@@ -566,7 +565,7 @@ impl ApiService {
             ))));
         }
 
-        let _bench_scope = crate::process_trace::enter_bench_trace_scope(bench_source);
+        let _bench_scope = crate::process_trace::enter_bench_state_scope(bench_state);
         let began = std::time::Instant::now();
         let begun_trace = self.trace_api_begin("POST", route, body, &ctx, None);
 
@@ -621,14 +620,14 @@ impl ApiService {
             route: route.to_owned(),
             begun_trace,
             began,
-            bench_source,
+            bench_state,
             allowed_origin,
         }))
     }
 
     /// 在普通 HTTP `ConnPermit` 已归还后执行慢 AI 异步请求，并通过轻量级 TCP 对端探活线程实时感知客户端断连。
     fn run_slow_ai_request(&self, stream: &mut std::net::TcpStream, plan: SlowAiPlan) {
-        let _bench_scope = crate::process_trace::enter_bench_trace_scope(plan.bench_source);
+        let _bench_scope = crate::process_trace::enter_bench_state_scope(plan.bench_state);
         let began = plan.began;
         let begun_trace = plan.begun_trace;
 

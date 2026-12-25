@@ -265,6 +265,35 @@ impl BenchRig {
             self.service.active_jobs.lock().unwrap().is_empty(),
             "{context}：不得残留 active_jobs"
         );
+        assert!(
+            self.service.uncertain_jobs.lock().unwrap().is_empty(),
+            "{context}：不得残留 uncertain_jobs"
+        );
+        assert!(
+            self.service
+                .launching_workflows
+                .lock()
+                .unwrap()
+                .active
+                .is_empty(),
+            "{context}：不得残留 launching_workflows"
+        );
+    }
+
+    fn assert_workflow_status(&self, id: &str, expected: &str) {
+        let rec = self
+            .service
+            .store
+            .as_ref()
+            .unwrap()
+            .get(laser_runtime::RecordKind::Workflow, id)
+            .unwrap()
+            .expect("workflow exists");
+        assert_eq!(
+            rec.payload["status"], expected,
+            "被拒绝后 workflow {id} 状态不得被篡改，实际：{}",
+            rec.payload["status"]
+        );
     }
 }
 
@@ -322,6 +351,7 @@ fn dryrun_tag_confirm_send_after_dry_run_disabled_returns_409_and_writes_zero_by
     assert_eq!(body["success"], false, "{body}");
     assert_eq!(body["detail"]["error_code"], "dry_run_required", "{body}");
     rig.assert_zero_device_writes("空跑关闭后带 dryrun confirm_send");
+    rig.assert_workflow_status("wf-dry-off", "preview_ready");
 }
 
 /// 所有运动、出光与发送入口在 `X-Moss-Bench: dryrun`（空跑关）返 409 `dry_run_required`，
@@ -455,6 +485,8 @@ fn bench_tags_block_all_motion_and_send_entries_with_zero_writes() {
         );
     }
     rig.assert_zero_device_writes("dryrun 全入口拦截");
+    rig.assert_workflow_status("wf-send", "preview_ready");
+    rig.assert_workflow_status("wf-resume", "cancelled");
 
     // 开启空跑后，readonly 标签仍必须全部返回 409 bench_readonly_blocked 且零写入
     rig.connect_and_set_dry_run(true);
@@ -467,6 +499,8 @@ fn bench_tags_block_all_motion_and_send_entries_with_zero_writes() {
         );
     }
     rig.assert_zero_device_writes("readonly 全入口拦截");
+    rig.assert_workflow_status("wf-send", "preview_ready");
+    rig.assert_workflow_status("wf-resume", "cancelled");
 }
 
 /// TOCTOU：请求入口时空跑仍开启，但建连拿到传输句柄前空跑关闭/到期——
@@ -546,6 +580,8 @@ fn dryrun_tag_toctou_disabled_during_connect_blocks_all_paths_with_zero_writes()
         );
         rig.assert_zero_device_writes(&format!("TOCTOU {label}"));
     }
+    rig.assert_workflow_status("wf-toctou-send", "preview_ready");
+    rig.assert_workflow_status("wf-toctou-resume", "cancelled");
 }
 
 /// 急停 0x18、软复位、关激光、只读 status、取消、连接检查在空跑关闭与 readonly 标签下必须照常放行；
@@ -1098,4 +1134,431 @@ fn dryrun_tag_checks_latched_policy_on_active_job_overrides_and_framing_control(
     );
     assert_eq!(st, 200, "空跑关闭后 stop_framing 必须放行: {body}");
     rig.service.active_jobs.lock().unwrap().clear();
+    rig.clear_written();
+
+    // 3) 登记一条“非空跑”走边框作业（未锁存 DryRunTransport），此时空跑开关是开启的；
+    //    带 dryrun 标签调用 resume 必须被 control_framing 内的锁存复核拦截返回 409 dry_run_required，绝不发 ~
+    let raw_non_dry_framing: Arc<dyn laser_device::DeviceTransport> = Arc::new(RecordedTransport {
+        responses: Mutex::new(VecDeque::new()),
+        written_lines: rig.written_lines.clone(),
+        written_realtime: rig.written_realtime.clone(),
+        remaining: AtomicUsize::new(100),
+    });
+    let manual_framing_job = Arc::new(ActiveJob {
+        workflow_id: "framing-manual-1".into(),
+        mode: "network",
+        target: "127.0.0.1:23".into(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: Arc::new(laser_device::JobProgress::default()),
+        transport: raw_non_dry_framing,
+        started_at: Instant::now(),
+        spec: Some(laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 23,
+        }),
+    });
+    rig.service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("framing-manual-1".into(), manual_framing_job);
+    rig.connect_and_set_dry_run(true);
+
+    let (st, body) = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action": "resume", "job_id": "framing-manual-1", "confirmed": true}),
+        ),
+        Some("dryrun"),
+        None,
+    );
+    assert_eq!(st, 409, "对非空跑走边框发 dryrun resume 必须 409: {body}");
+    assert_eq!(body["detail"]["error_code"], "dry_run_required", "{body}");
+    assert!(
+        !rig.written_realtime
+            .lock()
+            .unwrap()
+            .contains(&laser_device::RealtimeCommand::Resume),
+        "对非空跑走边框被拒的 resume 不得发出 ~ 字节"
+    );
+    rig.service.active_jobs.lock().unwrap().clear();
+}
+
+/// 续修 #1：严格模式 + 空跑开时，带 `X-Moss-Bench` 标签且会触发审批的运动/发送请求不得创建审批
+/// （防止审批记录丢掉标签，空跑到期后桌面正常批准变成真出光），直接返回 409 `bench_approval_not_supported`。
+#[test]
+fn bench_tag_strict_mode_rejects_creating_approval_with_409_bench_approval_not_supported() {
+    let rig = BenchRig::new(true);
+    rig.connect_and_set_dry_run(true);
+    rig.put_workflow("wf-strict-lan", "preview_ready", false);
+    rig.put_calibration("cal-strict-lan");
+
+    let lan_ctx = laser_contracts::CallerContext::Lan {
+        pairing_id: "pair-lan-1".into(),
+    };
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "/api/workflow",
+            merge(
+                net_conn(),
+                serde_json::json!({"action": "confirm_send", "workflow_id": "wf-strict-lan", "confirmed": true}),
+            ),
+        ),
+        (
+            "/api/material-lab/send",
+            merge(
+                net_conn(),
+                serde_json::json!({"calibration_id": "cal-strict-lan", "confirmed": true}),
+            ),
+        ),
+        (
+            "/api/device/framing",
+            merge(
+                net_conn(),
+                serde_json::json!({"min_x": 0, "max_x": 10, "min_y": 0, "max_y": 10, "feed_rate": 1000, "power": 0}),
+            ),
+        ),
+        (
+            "/api/safe-action",
+            merge(
+                safe_conn(),
+                serde_json::json!({"action": "relative_move", "x": 2, "y": 0, "confirmed": true}),
+            ),
+        ),
+    ];
+
+    for (route, body) in &cases {
+        let payload = body.to_string();
+        let req = format!(
+            "POST {route} HTTP/1.1\r\nHost: localhost\r\nX-Moss-Bench: dryrun\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        );
+        let raw = rig
+            .service
+            .route_http_wire(req.as_bytes(), true, "127.0.0.1", Some(lan_ctx.clone()))
+            .into_bytes();
+        let (st, resp) = parse_http_status_and_json(&raw);
+        assert_eq!(
+            st, 409,
+            "严格模式带 dryrun 标签不得创建审批: {route} => {resp}"
+        );
+        assert_eq!(
+            resp["detail"]["error_code"], "bench_approval_not_supported",
+            "{route} => {resp}"
+        );
+    }
+    let approvals = rig
+        .service
+        .approvals
+        .as_ref()
+        .unwrap()
+        .list(None, 50)
+        .unwrap();
+    assert!(
+        approvals.is_empty(),
+        "绝不得创建任何审批记录，实际：{approvals:?}"
+    );
+    rig.assert_zero_device_writes("严格模式带 dryrun 标签拒建审批");
+}
+
+/// 续修 #3：`X-Moss-Bench` 头存在但值未知、为空或出现多个头时，对运动/发送类请求返回 400 `bench_tag_invalid` 且设备零写入；
+/// 急停、停止、取消、只读 `status` 与生成照常放行；开关空跑仍被拒绝。
+#[test]
+fn invalid_or_duplicate_bench_header_blocks_motion_with_400_and_allows_stop_and_readonly() {
+    let rig = BenchRig::new(false);
+    let desktop_token = rig.service.enable_desktop_session().unwrap();
+    rig.connect_and_set_dry_run(true);
+    rig.put_workflow("wf-bad-hdr", "preview_ready", false);
+
+    let send_raw = |route: &str, body: &serde_json::Value, extra_headers: &str| {
+        let payload = body.to_string();
+        let req = format!(
+            "POST {route} HTTP/1.1\r\nHost: localhost\r\n{extra_headers}Content-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        );
+        parse_http_status_and_json(&rig.service.handle_http(req.as_bytes()))
+    };
+
+    let bad_headers = [
+        ("typo", "X-Moss-Bench: dry-run\r\n"),
+        ("empty", "X-Moss-Bench:   \r\n"),
+        (
+            "dup_same",
+            "X-Moss-Bench: dryrun\r\nX-Moss-Bench: dryrun\r\n",
+        ),
+        (
+            "dup_diff",
+            "X-Moss-Bench: dryrun\r\nX-Moss-Bench: readonly\r\n",
+        ),
+        ("comma_multi", "X-Moss-Bench: dryrun, readonly\r\n"),
+    ];
+
+    let motion_cases: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "/api/workflow",
+            merge(
+                net_conn(),
+                serde_json::json!({"action": "confirm_send", "workflow_id": "wf-bad-hdr", "confirmed": true}),
+            ),
+        ),
+        (
+            "/api/device/framing",
+            merge(
+                net_conn(),
+                serde_json::json!({"min_x": 0, "max_x": 10, "min_y": 0, "max_y": 10, "feed_rate": 1000, "power": 0}),
+            ),
+        ),
+        (
+            "/api/safe-action",
+            merge(
+                safe_conn(),
+                serde_json::json!({"action": "relative_move", "x": 2, "y": 0, "confirmed": true}),
+            ),
+        ),
+    ];
+
+    for (label, hdr) in bad_headers {
+        for (route, body) in &motion_cases {
+            let (st, resp) = send_raw(route, body, hdr);
+            assert_eq!(st, 400, "非法头 {label} 在 {route} 必须返 400: {resp}");
+            assert_eq!(
+                resp["detail"]["error_code"], "bench_tag_invalid",
+                "非法头 {label} 在 {route}: {resp}"
+            );
+        }
+        // 非法标签同样不能开关空跑设置
+        let (st, resp) = send_raw(
+            "/api/settings",
+            &serde_json::json!({"laser_dry_run_enabled": false}),
+            &format!("X-Moss-Desktop-Session: {desktop_token}\r\n{hdr}"),
+        );
+        assert_eq!(st, 403, "非法头 {label} 不得开关空跑: {resp}");
+        assert_eq!(
+            resp["detail"]["error_code"], "bench_cannot_toggle_dry_run",
+            "{label}: {resp}"
+        );
+    }
+    rig.assert_zero_device_writes("非法/重复 X-Moss-Bench 拦截");
+
+    // 急停、只读 status、关激光、取消在非法头下照常放行
+    let (st, body) = send_raw(
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action": "emergency_stop", "confirmed": true}),
+        ),
+        "X-Moss-Bench: dry-run\r\n",
+    );
+    assert_eq!(st, 200, "非法头急停必须照常放行: {body}");
+    assert!(
+        rig.written_realtime
+            .lock()
+            .unwrap()
+            .contains(&laser_device::RealtimeCommand::EmergencyStop)
+    );
+
+    let (st, body) = send_raw(
+        "/api/safe-action",
+        &merge(safe_conn(), serde_json::json!({"action": "status"})),
+        "X-Moss-Bench: dry-run\r\n",
+    );
+    assert_eq!(st, 200, "非法头 status 必须照常放行: {body}");
+
+    let (st, body) = send_raw(
+        "/api/workflow",
+        &serde_json::json!({"action": "cancel", "workflow_id": "wf-bad-hdr"}),
+        "X-Moss-Bench: dry-run\r\n",
+    );
+    assert_eq!(st, 200, "非法头 cancel 必须照常放行: {body}");
+}
+
+/// 续修 #4：持久长连接复用分支（`!has_custom_transport_factory`：`open_or_checkout_device_transport` 与
+/// `safe_action` 借出已有 `persistent_session`）的建连间隙 TOCTOU 复核：
+/// 利用 `target_open_mutex` 确定性停住入口通过后的请求，期间关闭空跑，再放行借出长连接，
+/// 必须返回 409 `dry_run_required`、零字节写入持久句柄、无残留活动/待确认/预约任务且预览状态不变。
+#[test]
+fn dryrun_tag_persistent_session_reuse_toctou_blocks_with_zero_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("hot.gcode"), HOT_GCODE).unwrap();
+    let written_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let written_realtime = Arc::new(Mutex::new(Vec::<laser_device::RealtimeCommand>::new()));
+    let wl = written_lines.clone();
+    let wr = written_realtime.clone();
+    let factory: TransportFactory = Arc::new(move |_spec| {
+        Ok(Box::new(RecordedTransport {
+            responses: Mutex::new(VecDeque::new()),
+            written_lines: wl.clone(),
+            written_realtime: wr.clone(),
+            remaining: AtomicUsize::new(200_000),
+        }) as Box<dyn laser_device::DeviceTransport>)
+    });
+
+    let service = Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_runtime_path(temp.path().to_path_buf())
+        .with_generated_root(temp.path().to_path_buf())
+        .with_preview_roots(vec![temp.path().to_path_buf()])
+        .with_persistent_transport_factory(factory)
+        .with_store(Arc::new(laser_runtime::MemoryStore::new())),
+    );
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 23,
+    };
+    let target = spec.canonical_target_key();
+    service.set_laser_connected_spec(&spec);
+
+    let sha = hex::encode(sha2::Sha256::digest(HOT_GCODE.as_bytes()));
+    let files = serde_json::json!({
+        "gcode_file": "hot.gcode",
+        "gcode_sha256": sha,
+        "frame_mm": {"min_x": 0.0, "max_x": 10.0, "min_y": 0.0, "max_y": 10.0},
+    });
+    service
+        .store
+        .as_ref()
+        .unwrap()
+        .put(&laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-persist-toctou".into(),
+            status: Some("preview_ready".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-persist-toctou",
+                "status": "preview_ready",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "artifacts": files,
+                "confirmation_snapshot": files,
+            }),
+        })
+        .unwrap();
+
+    let paths: Vec<(&str, &str, serde_json::Value)> = vec![
+        (
+            "persistent_confirm_send",
+            "/api/workflow",
+            merge(
+                net_conn(),
+                serde_json::json!({"action": "confirm_send", "workflow_id": "wf-persist-toctou", "confirmed": true}),
+            ),
+        ),
+        (
+            "persistent_framing",
+            "/api/device/framing",
+            merge(
+                net_conn(),
+                serde_json::json!({"min_x": 0, "max_x": 10, "min_y": 0, "max_y": 10, "feed_rate": 1000, "power": 0}),
+            ),
+        ),
+        (
+            "persistent_relative_move",
+            "/api/safe-action",
+            merge(
+                safe_conn(),
+                serde_json::json!({"action": "relative_move", "x": 2, "y": 0, "confirmed": true}),
+            ),
+        ),
+    ];
+
+    for (label, route, body) in paths {
+        // 先放入一条真实的持久长连接会话并开启空跑
+        let raw_persistent: Arc<dyn laser_device::DeviceTransport> = Arc::new(RecordedTransport {
+            responses: Mutex::new(VecDeque::new()),
+            written_lines: written_lines.clone(),
+            written_realtime: written_realtime.clone(),
+            remaining: AtomicUsize::new(200_000),
+        });
+        service.store_persistent_session(crate::service::PersistentTargetSession {
+            target_key: crate::machine_profiles::connection_target_key(&spec),
+            canonical_target: target.clone(),
+            raw_transport: raw_persistent,
+            deferred_handshake: false,
+        });
+        let (st, _) = service.dispatch_json(
+            "POST",
+            "/api/settings",
+            &serde_json::json!({"laser_dry_run_enabled": true, "dry_run_max_feed_mm_min": 2000}),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st, 200);
+        written_lines.lock().unwrap().clear();
+        written_realtime.lock().unwrap().clear();
+
+        // 持住 target_open_mutex，让请求通过入口门禁后确定性停在建连锁前
+        let open_mutex = crate::target_open_mutex(&service.target_open_locks, &target);
+        let guard = open_mutex.lock().unwrap();
+        let svc_for_thread = service.clone();
+        let route_owned = route.to_owned();
+        let body_owned = body.clone();
+        let handle = std::thread::spawn(move || {
+            post_http(
+                &svc_for_thread,
+                &route_owned,
+                &body_owned,
+                Some("dryrun"),
+                None,
+            )
+        });
+        // 等待请求登记启动预约（已过入口门禁，正等 target_open_mutex）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service
+            .launching_workflows
+            .lock()
+            .unwrap()
+            .active
+            .is_empty()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "{label}: 请求未在预期时间内到达建连锁"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // 在借出持久长连接并包裹 DryRunTransport 之前关闭空跑开关
+        service.dry_run.disable();
+        drop(guard);
+
+        let (resp_st, resp_body) = handle.join().unwrap();
+        assert_eq!(
+            resp_st, 409,
+            "{label} 持久长连接 TOCTOU 必须返回 409: {resp_body}"
+        );
+        assert_eq!(
+            resp_body["detail"]["error_code"], "dry_run_required",
+            "{label}: {resp_body}"
+        );
+        assert!(
+            written_lines.lock().unwrap().is_empty(),
+            "{label}: 持久长连接不得写入任何 G-code 行，实际：{:?}",
+            *written_lines.lock().unwrap()
+        );
+        assert!(
+            written_realtime.lock().unwrap().is_empty(),
+            "{label}: 持久长连接不得写入任何实时字节"
+        );
+        assert!(service.active_jobs.lock().unwrap().is_empty());
+        assert!(service.uncertain_jobs.lock().unwrap().is_empty());
+        assert!(
+            service
+                .launching_workflows
+                .lock()
+                .unwrap()
+                .active
+                .is_empty()
+        );
+    }
+
+    let rec = service
+        .store
+        .as_ref()
+        .unwrap()
+        .get(laser_runtime::RecordKind::Workflow, "wf-persist-toctou")
+        .unwrap()
+        .unwrap();
+    assert_eq!(rec.payload["status"], "preview_ready");
 }

@@ -742,10 +742,13 @@ impl ApiService {
                 Some(serde_json::json!(enabled)),
             ));
         }
-        // LB2：空跑模式开关与限速上限仅允许桌面操作者修改；带 X-Moss-Bench 头的测试脚本一律禁止开关。
+        // LB2 / r138：空跑模式开关与限速上限仅允许桌面操作者修改；携带任何 X-Moss-Bench 头（含无效/重复头）一律禁止开关。
         let touches_dry_run = object.contains_key("laser_dry_run_enabled")
             || object.contains_key("dry_run_max_feed_mm_min");
-        if touches_dry_run && crate::process_trace::current_bench_source().is_some() {
+        if touches_dry_run
+            && crate::process_trace::current_bench_state()
+                != crate::process_trace::BenchHeaderState::Absent
+        {
             return http_json(
                 403,
                 failure(
