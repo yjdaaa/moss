@@ -696,13 +696,18 @@ pub(super) fn generate_draw_layers_artifacts(
     ) = (image_setup, &raster_decoded)
     {
         let (rx_mm, ry_down_mm, rw_mm, rh_mm) = layout.rect(*frame);
+        let overscan_mm = scan.options.overscan_mm;
+        let rect_machine_y = (height_mm - (ry_down_mm + rh_mm)).max(0.0);
+        let origin_offset_mm = ((rx_mm - overscan_mm).max(0.0), rect_machine_y);
+        // 图片只能用它右边、上边剩下的幅面，贴边时像素取整才不会越界
+        let room = |area: f64, offset: f64, needed: f64| (area - offset).max(needed).min(area);
         let raster_options = laser_core::image_job::ImageRasterOptions {
             pixel_size_mm: base_spacing * interval_scale.unwrap_or(1.0),
             width_mm: Some(rw_mm),
             height_mm: Some(rh_mm),
-            work_area_width_mm: area_w,
-            work_area_height_mm: area_h,
-            scan_overscan_mm: scan.options.overscan_mm,
+            work_area_width_mm: room(area_w, origin_offset_mm.0, rw_mm + 2.0 * overscan_mm),
+            work_area_height_mm: room(area_h, origin_offset_mm.1, rh_mm),
+            scan_overscan_mm: overscan_mm,
             mode: tone_mode,
             threshold,
             negative: extras.negative,
@@ -721,12 +726,6 @@ pub(super) fn generate_draw_layers_artifacts(
         )?;
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
-        let rect_machine_x = rx_mm;
-        let rect_machine_y = (height_mm - (ry_down_mm + rh_mm)).max(0.0);
-        let origin_offset_mm = (
-            (rect_machine_x - scan.options.overscan_mm).max(0.0),
-            rect_machine_y,
-        );
         let write_params = RasterWriteParams {
             extras: &extras,
             scan: &scan,

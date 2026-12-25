@@ -2818,6 +2818,64 @@ fn solid_black_png(width: u32, height: u32) -> String {
     )
 }
 
+/// 图片层贴着幅面右边、上边时，像素取整和扫描偏移都不能让它越界。
+#[test]
+fn image_layer_against_the_far_edges_stays_on_the_bed() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    // 画板四周固定留 16 个单位，场景放大后留边可以忽略
+    let scene = serde_json::json!({"elements": [
+        {"id": "left", "type": "rectangle", "x": 0, "y": 0, "width": 40000, "height": 100000, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 1},
+        {"id": "img-1", "type": "image", "x": 50000, "y": 0, "width": 50000, "height": 100000},
+    ]});
+    let limits = laser_device::MachineLimits {
+        x_travel_mm: Some(100.0),
+        y_travel_mm: Some(100.0),
+        ..Default::default()
+    };
+    for interval in [1.0, 1.3, 2.0, 2.3, 2.9] {
+        let response = post_json(
+            &service,
+            "/api/draw/preview",
+            &serde_json::json!({
+                "image_data_url": solid_black_png(200, 200), "scene_json": scene,
+                "material": "椴木", "thickness_mm": 3.0, "width_mm": 100.0, "height_mm": 100.0,
+                "work_area_width_mm": 100, "work_area_height_mm": 100,
+                "line_interval_scale": interval,
+                "fill_options": {"overscan_mm": 0.25, "scan_offset_mm": 0.45},
+                "layers": {
+                    "version": 1,
+                    "raster_image_data_url": solid_black_png(50, 100),
+                    "raster_frame": {"x": 50000, "y": 0, "width": 50000, "height": 100000},
+                    "items": [
+                        {"kind": "engrave", "element_ids": ["left"], "vector_style": "canvas"},
+                        {"kind": "image", "element_ids": ["img-1"]}
+                    ]
+                }
+            }),
+        );
+        assert_eq!(response["success"], true, "{response}");
+        let file = response["result"]["artifacts"]["gcode_file"]
+            .as_str()
+            .unwrap();
+        let gcode = std::fs::read_to_string(temp.path().join(file)).unwrap();
+        let extents = laser_core::gcode::motion_extents(&gcode).unwrap().unwrap();
+        assert!(extents.max_x > 98.0, "图片要真的贴着右边：{extents:?}");
+        assert!(
+            extents.min_x >= 0.0
+                && extents.min_y >= 0.0
+                && extents.max_x <= 100.0
+                && extents.max_y <= 100.0,
+            "{interval}: {extents:?}"
+        );
+        check_job_fits_machine(&gcode, &limits).unwrap();
+    }
+}
+
 #[test]
 fn layers_image_plus_red_rect_generates_raster_then_cut() {
     let temp = tempfile::tempdir().unwrap();
