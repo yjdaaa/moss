@@ -681,18 +681,21 @@ try {
       assert.match(dlgText, /空跑中/, "确认框必列空跑状态");
       assert.match(dlgText, /护目镜/, "确认框必含护目镜安全提示");
       assert.match(dlgText, /高功率格可能出现边缘焦化/, "确认框必含风险提示");
+      assert.doesNotMatch(dlgText, /G92 X0 Y0/, "试刻确认框不含行话 G92 X0 Y0");
       await assertEstopReachableAndNoOverflow(page, "试刻确认框");
 
-      // 取消零发送
-      await dlg.locator('[data-dialog-action="cancel"]').click();
+      // 默认焦点在取消，按回车不得直接出光
+      await page.waitForTimeout(80);
+      await page.keyboard.press("Enter");
       await dlg.waitFor({ state: "detached" });
-      assert.equal(backend.state.posts.filter((p) => p.path === "/api/material-lab/send").length, 0);
+      assert.equal(backend.state.posts.filter((p) => p.path === "/api/material-lab/send").length, 0, "试刻确认框默认焦点必须在取消，按回车不得出光");
 
       // 再次点击确认发送 → 第 2 步正在试刻
       await page.locator('[data-testid="test-burn-start-btn"]').click();
       await dlg.waitFor();
       await dlg.locator('[data-dialog-action="confirm"]').click();
       await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor({ timeout: 10_000 });
+      assert.doesNotMatch(await page.locator('[data-testid="test-burn-sheet"]').innerText(), /正在逐行下发/, "运行中提示不得含行话");
       await assertEstopReachableAndNoOverflow(page, "试刻第 2 步");
       await snap(page, "test-2-desk-light.png");
 
@@ -715,9 +718,10 @@ try {
       }
       assert.equal(await page.locator('[data-testid="test-burn-sheet"]').getAttribute("data-test-step"), "1", "按停止不得立刻退回第 1 步");
 
-      // 后端落定完成 → 自动进入第 3 步挑格 & 拍照读卡
+      // 后端落定完成 → 自动进入第 3 步挑格 & 拍照读卡，状态为大白话
       backend.state.sendStatusMode = "completed";
       await page.locator('[data-testid="test-burn-sheet"][data-test-step="2"]').waitFor({ timeout: 10_000 });
+      assert.equal(await page.locator('[data-testid="test-burn-status"]').innerText(), "刻好了，挑一格最好看的");
       // 验证格子显示方向：第一行是 row 5（板子顶部），编号不变（21..25）
       const firstRowCells = await page.locator('[data-testid="test-burn-cell"]').evaluateAll((els) =>
         els.slice(0, 5).map((el) => ({ row: Number(el.dataset.cellRow), num: Number(el.dataset.cellNumber) })),
@@ -825,6 +829,13 @@ try {
       await dlg.waitFor();
       await dlg.locator('[data-dialog-action="confirm"]').click();
       await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
+      if (combo.phone) {
+        const vpW = page.viewportSize().width;
+        const stopBox = await page.locator('[data-testid="test-burn-stop-btn"]').boundingBox();
+        const minBox = await page.locator('[data-testid="test-burn-minimize-btn"]').boundingBox();
+        assert.ok(stopBox.x >= 0 && stopBox.x + stopBox.width <= vpW + 1, `${combo.tag} 停止按钮完整在屏内 ${JSON.stringify(stopBox)}`);
+        assert.ok(minBox.x >= 0 && minBox.x + minBox.width <= vpW + 1, `${combo.tag} 收起按钮完整在屏内 ${JSON.stringify(minBox)}`);
+      }
       await snap(page, `test-2-${combo.tag}.png`);
 
       backend.state.sendStatusMode = "completed";

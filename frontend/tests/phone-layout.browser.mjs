@@ -56,7 +56,7 @@ const layoutScene = (vp) => scene(`布局 ${vp}`, { kind: "remote", viewport: PH
   }
   // 页面末尾内容不被导航盖住；切页回到顶部
   await page.locator(`${TABBAR} button`, { hasText: "材料" }).click();
-  await page.locator(".material-lab-page").waitFor();
+  await page.locator('[data-testid="materials-page"]').waitFor();
   await page.waitForTimeout(300);
   await page.evaluate(() => {
     const main = document.querySelector(".m-main");
@@ -64,8 +64,8 @@ const layoutScene = (vp) => scene(`布局 ${vp}`, { kind: "remote", viewport: PH
     else document.scrollingElement.scrollTop = 1e6;
   });
   await page.waitForTimeout(150);
-  const wizard = await box(page, "#lab-wizard");
-  assert.ok(wizard.y + wizard.height <= (await box(page, TABBAR)).y + 1, `${vp}：最后一张卡片能完整滚出导航`);
+  const lastBtn = await box(page, '[data-testid="materials-fine-cal-btn"]');
+  assert.ok(lastBtn.y + lastBtn.height <= (await box(page, TABBAR)).y + 1, `${vp}：材料页末行能完整滚出导航`);
   await page.locator(`${TABBAR} button`, { hasText: "首页" }).click();
   await page.locator('[data-page="home"]').waitFor();
   assert.equal(await page.evaluate(() => document.querySelector(".m-main")?.scrollTop ?? document.scrollingElement.scrollTop), 0, `${vp}：切页回到顶部`);
@@ -197,9 +197,19 @@ const keyboardScene = () => scene("软键盘", { viewport: PHONES.portrait }, as
   await page.locator(TABBAR).waitFor({ state: "visible" });
 });
 
-const homeScene = () => scene("新首页与工作台", { viewport: PHONES.small }, async ({ page, open }) => {
+const homeScene = () => scene("新首页、创作弹层与工作台", { viewport: PHONES.small }, async ({ page, open }) => {
   await open("/");
   await page.locator('[data-testid="home-make-text"]').click();
+  await page.locator('[data-testid="make-sheet"]').waitFor();
+  await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+  assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 360, "360 宽下创作弹层不溢出");
+  const primaryBox = await box(page, '[data-testid="make-primary-btn"]');
+  assert.ok(primaryBox.height >= 44 && primaryBox.x + primaryBox.width <= 360, `创作主按钮完整可点 ${JSON.stringify(primaryBox)}`);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
+
+  // 过渡期旧工作台（/?p=workbench）在 360 宽下仍保持不溢出与大按钮
+  await open("/?p=workbench");
   await page.locator(".home-page").waitFor();
   assert.equal(await page.locator("#wb-layout-lock:visible").count(), 0, "竖屏没有布局锁");
   assert.equal(await page.locator(".job-dispatch-card").evaluate((el) => getComputedStyle(el).position), "static", "操作卡不吸底");
@@ -212,20 +222,26 @@ const homeScene = () => scene("新首页与工作台", { viewport: PHONES.small 
   await shot(page, "home-jog-small");
 });
 
-const labScene = () => scene("材料实验室", { viewport: PHONES.small }, async ({ page, open }) => {
+const labScene = () => scene("新材料页与 360 宽试刻停止按钮", { viewport: PHONES.small }, async ({ page, open }) => {
   await open("/material-lab");
-  await page.locator(".ob-mtbl tbody tr").first().waitFor();
-  assert.equal(await page.locator("#lab-wizard").getAttribute("data-open"), "false", "向导默认收起");
-  const tops = await page.evaluate(() => [".ob-mtbl", "#lab-wizard"].map((s) => document.querySelector(s).getBoundingClientRect().top));
-  assert.ok(tops[0] < tops[1], "先选材料，向导在后");
-  assert.equal(await page.locator(".lab-more").isVisible(), false);
-  await page.locator(".lab-more-toggle").click();
-  assert.ok(await page.getByRole("button", { name: "导出库" }).isVisible(), "导出在更多里");
-  await page.locator("#lab-wizard-toggle").click();
-  await page.locator("#lab-wizard-steps").waitFor();
-  assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 360, "向导展开不溢出");
-  await page.locator("#lab-wizard").scrollIntoViewIfNeeded();
-  await shot(page, "lab-wizard-small");
+  await page.locator('[data-testid="material-item"][data-material-name="椴木"]').waitFor();
+  assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 360, "材料列表 360 宽不溢出");
+  await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+  await page.locator('[data-testid="material-detail-page"]').waitFor();
+  assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 360, "材料详情 360 宽不溢出");
+  await page.locator('[data-testid="material-detail-test-btn"]').click();
+  await page.locator('[data-testid="test-burn-sheet"][data-test-step="0"]').waitFor();
+  await page.locator('[data-testid="test-burn-start-btn"]').click();
+  const dlg = page.locator('[data-testid="app-dialog"]');
+  await dlg.waitFor();
+  await dlg.locator('[data-dialog-action="confirm"]').click();
+  await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
+  const stopBox = await box(page, '[data-testid="test-burn-stop-btn"]');
+  const minBox = await box(page, '[data-testid="test-burn-minimize-btn"]');
+  assert.ok(minBox.x >= 0 && minBox.x + minBox.width <= 360 && minBox.height >= 44, `360 宽收起按钮完整可点 ${JSON.stringify(minBox)}`);
+  assert.ok(stopBox.x >= 0 && stopBox.x + stopBox.width <= 360 && stopBox.height >= 44, `360 宽停止按钮不得被裁切 ${JSON.stringify(stopBox)}`);
+  assert.ok(await hit(page, '[data-testid="test-burn-stop-btn"]'), "360 宽停止按钮中心直接可点");
+  await shot(page, "lab-test-run-small");
 });
 
 const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], jobs: [JOB] }, async ({ page, st, open }) => {
@@ -335,18 +351,18 @@ const backScene = () => scene("返回键", { viewport: PHONES.portrait }, async 
   assert.equal(await back(), true);
   assert.equal(await page.locator("#device-connection-modal").count(), 0, "设备连接弹窗关掉");
 
-  // 待确认的发送按取消处理
+  // 待确认的发送按取消处理（新版创作弹层 → 开刻确认框 → 返回先关确认框、再关弹层回首页）
+  await page.getByText(/雕刻机已连接|正在雕刻/).first().waitFor({ timeout: 8_000 });
   await page.locator('[data-testid="home-make-text"]').click();
-  await page.locator("select").filter({ hasText: "椴木" }).first().waitFor();
-  await page.waitForTimeout(300);
-  await page.getByRole("button", { name: /计算加工/ }).first().click();
-  await page.locator("#wb-btn-framing:enabled").waitFor();
-  await page.locator("#wb-btn-send").dispatchEvent("click");
+  await page.locator('[data-testid="make-sheet"]').waitFor();
+  await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+  await page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" }).click();
   await page.locator('[data-testid="app-dialog"]').waitFor();
   assert.equal(await back(), true);
   assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0);
   assert.equal(st.posts.some((post) => post.body.action === "confirm_send"), false, "返回键不会确认发送");
-  assert.equal(await back(), true, "从旧工作台回首页");
+  assert.equal(await back(), true, "再按返回关掉创作弹层");
+  assert.equal(await page.locator('[data-testid="make-sheet"]').count(), 0);
   assert.equal(pathname(), "/");
 
   await page.locator(`${TABBAR} button`, { hasText: "画板" }).click();
@@ -400,10 +416,10 @@ const backScene = () => scene("返回键", { viewport: PHONES.portrait }, async 
 
 const desktopScene = () => scene("电脑布局不变", { kind: "desktop", viewport: { width: 1440, height: 900 } }, async ({ page, open }) => {
   await open("/material-lab");
-  await page.locator(".ob-mtbl").waitFor();
+  await page.locator('[data-testid="materials-page"]').waitFor();
   assert.equal(await page.locator(TABBAR).count(), 0);
-  assert.ok(await page.getByRole("button", { name: "导出库" }).isVisible());
-  assert.equal(await page.locator(".lab-more-toggle").isVisible(), false);
+  assert.ok(await page.locator('[data-testid="materials-io-btn"]').isVisible());
+  assert.ok(await page.locator('[data-testid="materials-fine-cal-btn"]').isVisible());
   await open("/draw");
   await page.locator("#draw-tab-craft-btn").waitFor();
   assert.equal(await page.locator(".draw-drawer-entries").isVisible(), false);

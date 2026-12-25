@@ -124,6 +124,50 @@ export async function openApp(
       case "/v1/approvals": return json({ approvals: st.approvals, server_time: Math.floor(Date.now() / 1000), ttl_seconds: 120 });
       case "/api/ai/providers": return json({ initialized: true, lifecycle: "registry_active", registry_revision: 1, providers: [{ id: "ali", name: "百炼", protocol: "dashscope", enabled: true, has_key: true, key_hint: "sk-ab••••9f2c", models: [{ id: "qwen-plus", display_name: "Qwen Plus", detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "heuristic_rule" }], binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" } }], slots: {} });
       case "/api/material-lab/calibrations": return json({ calibrations: [] });
+      case "/api/material-lab/preview": {
+        const cells = Array.from({ length: 25 }, (_, i) => ({
+          cell_number: i + 1,
+          row: Math.floor(i / 5) + 1,
+          column: (i % 5) + 1,
+          power: 150 + (i % 5) * 140,
+          speed: 600 + Math.floor(i / 5) * 450,
+          passes: 1,
+          line_interval_mm: 0.1,
+        }));
+        return json({
+          calibration_id: "cal-fixture-1",
+          material: body.material || "椴木",
+          thickness_mm: body.thickness_mm ?? 3,
+          surface_entry: body.surface === true,
+          test_type: body.test_type || "card",
+          laser_mode: body.laser_mode || "engrave",
+          engraving_mode: body.engraving_mode || "raster",
+          laser_class: body.laser_class || "diode_low",
+          rows: 5,
+          columns: 5,
+          width_mm: 82,
+          height_mm: 86,
+          cell_count: cells.length,
+          power_min: 150,
+          power_max: 710,
+          speed_min: 600,
+          speed_max: 2400,
+          time_estimate: { estimated_seconds: 150, estimated_minutes: 2.5 },
+          cells,
+          status: "prepared",
+        });
+      }
+      case "/api/material-lab/send":
+        return json({ send_result: { running: true, lines_sent: 0, total_lines: 100, target: "192.0.2.10:23" } });
+      case "/api/material-lab/status":
+        return json({
+          calibration_id: body.calibration_id || "cal-fixture-1",
+          material: "椴木",
+          thickness_mm: 3,
+          test_type: "card",
+          status: "sending",
+          send_result: { status: "sending", running: true, lines_sent: 42, total_lines: 100, target: "192.0.2.10:23" },
+        });
       case "/preview": return (url.searchParams.get("path") || "").endsWith(".gcode") ? route.fulfill({ status: 200, headers, contentType: "text/plain", body: GCODE }) : route.fulfill({ status: 200, headers, contentType: "image/svg+xml", body: PNG_SVG });
     }
     if (p.endsWith("/material-lab/bootstrap")) return json({ materials: { power_scale: 1000, materials: { 椴木: { aliases: ["木板"], thicknesses: { 3: raster(500, 1800), 5: raster(620, 1500) } }, 亚克力: { aliases: [], thicknesses: { 3: raster(600, 1200) } }, 阳极氧化铝: { aliases: [], thicknesses: { 0: raster(800, 900) } } } } });

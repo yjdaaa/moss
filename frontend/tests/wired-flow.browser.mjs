@@ -1,0 +1,532 @@
+// 整站接线贯通浏览器测试（版本三）：
+// 1. 首页 → 写字 → 开刻 → 收起 → 再准备一张照片 → 急停（含本地草稿键不覆盖旧工作台）；
+// 2. 首页 → 接着刻（单轨续刻，第 40 行确认框、默认焦点取消、完成后结清）+ 首页“刻好了”横条点“刚刚好”不说假话；
+// 3. 材料 → 详情（刷新驻留与逐层返回）→ 试刻 → 收起切页仍跟踪 → 停止（360px 窄屏完整可点）→ 让它刻得更准；
+// 4. 最近刻过/草稿/从头刻回填不重发、立体看看开 TwinSheet、先连接雕刻机开连接弹窗、移动激光头去 /device/laser、SVG 转画板零上传；
+// 5. 设置 MOSS_WIRED_SHOT_DIR 时输出电脑 & 手机 × 浅色 & 深色全套集成截图。
+// Run: node tests/wired-flow.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
+
+const shotDir = process.env.MOSS_WIRED_SHOT_DIR || "";
+if (shotDir) mkdirSync(shotDir, { recursive: true });
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const SIMPLE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" width="40mm" height="20mm"><rect x="2" y="2" width="36" height="16" fill="none" stroke="#000"/></svg>';
+
+const deviceConnected = (page) => page.getByText(/雕刻机已连接|正在雕刻/).first().waitFor({ timeout: 8_000 });
+const estopButton = (page) => page.locator("#nav-estop, #app-dialog-estop").last();
+const isEstop = ({ path: p, body }) => p === "/api/safe-action" && body.action === "emergency_stop";
+
+async function snap(page, filename) {
+  if (!shotDir) return;
+  await page.waitForTimeout(160);
+  await page.screenshot({ path: path.join(shotDir, filename), animations: "disabled" });
+}
+
+const env = await openAppEnv();
+try {
+  // ========== 1. 首页 → 写字 → 开刻 → 收起 → 再准备一张照片 → 急停 ==========
+  {
+    let seq = 0;
+    const uploads = [];
+    const statusPolls = [];
+    const app = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      theme: "light",
+      handler: (p, body, st) => {
+        if (p === "/api/upload/raw" || p === "/api/upload") {
+          uploads.push(p);
+          return { file_path: "uploads/photo-1.png", preview_url: "" };
+        }
+        if (p === "/api/text-task/generate") {
+          seq += 1;
+          return st.workflow(`wf-text-${seq}`, {
+            draft: Boolean(body.draft),
+            input: { text: body.text || "MOSS", material: body.material || "椴木", thickness_mm: body.thickness_mm || 3, origin: body.origin || "center" },
+          });
+        }
+        if (p === "/api/workflow" && body.action === "preview") {
+          seq += 1;
+          return st.workflow(`wf-img-${seq}`, {
+            source_type: body.source_type || "image",
+            draft: Boolean(body.draft),
+            input: body,
+            artifacts: {
+              ...st.workflow("tmp").artifacts,
+              origin: body.origin || "center",
+              engraving_mode: body.engraving_mode || "raster",
+              scan_options: { overscan_mm: 2.5, overscan_auto: true },
+            },
+          });
+        }
+        if (p === "/api/workflow" && body.action === "confirm_send") {
+          return {
+            workflow_id: body.workflow_id,
+            status: "sending",
+            send_result: { running: true, target: "192.0.2.10:23", lines_sent: 8, total_lines: 100 },
+          };
+        }
+        if (p === "/api/workflow" && body.action === "status") {
+          statusPolls.push(body.workflow_id);
+          return {
+            ...st.workflow(body.workflow_id),
+            status: "sending",
+            send_result: { running: true, target: "192.0.2.10:23", lines_sent: 24, total_lines: 100 },
+          };
+        }
+        return null;
+      },
+    });
+    const { context, page, st, open } = app;
+    try {
+      await page.addInitScript(() => {
+        localStorage.setItem("laser-forge-text", "旧工作台保留字");
+      });
+      await open("/");
+      await deviceConnected(page);
+
+      // 首页 → 写几个字（直接开 MakeSheet，不跳旧工作台）
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-sheet"][data-make-tool="text"]').waitFor();
+      assert.equal(new URL(page.url()).search, "", "首页点写几个字不得跳转到旧工作台地址");
+
+      await page.locator('[data-testid="make-text-input"]').fill("名牌A");
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+
+      // 核对本地草稿键隔离：新会话写 moss-make-v3-*，不覆盖旧工作台 laser-forge-text
+      assert.equal(await page.evaluate(() => localStorage.getItem("moss-make-v3-text")), "名牌A");
+      assert.equal(await page.evaluate(() => localStorage.getItem("laser-forge-text")), "旧工作台保留字", "新创作会话不得覆盖旧工作台本地草稿键");
+
+      // 点“立体看看”打开 TwinSheet（叠在创作弹层之上），Esc 仅关立体看看
+      await page.locator('[data-testid="make-open-twin"]').click();
+      await page.locator('[data-testid="twin-sheet"]').waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator('[data-testid="twin-sheet"]').waitFor({ state: "detached" });
+      assert.equal(await page.locator('[data-testid="make-sheet"]').isVisible(), true, "关掉立体看看后创作弹层应仍在");
+
+      // 开刻确认（默认焦点取消，回车不发）→ 点确认开刻 → 弹层自动收起
+      await page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" }).click();
+      const dlg = page.locator('[data-testid="app-dialog"]');
+      await dlg.waitFor();
+      await page.waitForTimeout(80);
+      await page.keyboard.press("Enter");
+      await dlg.waitFor({ state: "detached" });
+      assert.equal(st.posts.filter((p) => p.body?.action === "confirm_send").length, 0, "开刻确认默认焦点在取消，回车不得直接出光");
+
+      await page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" }).click();
+      await dlg.waitFor();
+      await dlg.locator('[data-dialog-action="confirm"]').click();
+      await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
+      const sentJob = st.posts.find((p) => p.body?.action === "confirm_send");
+      assert.ok(sentJob, "确认后应提交 confirm_send");
+
+      // 收起后从首页打开“刻张照片”准备下一件：上传照片出预览，此时上一件仍在刻，主按钮必须禁用
+      await page.locator('[data-testid="home-make-image"]').click();
+      await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
+      await page.locator('[data-testid="make-image-file-input"]').setInputFiles({
+        name: "snow.png",
+        mimeType: "image/png",
+        buffer: TINY_PNG,
+      });
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      assert.equal(uploads.length, 1);
+      assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "上一件正在刻时，新准备的照片主按钮必须禁用");
+
+      // 按急停：立发 emergency_stop 停到原设备并弹窗报告
+      const estopBefore = st.posts.filter(isEstop).length;
+      await estopButton(page).click();
+      await page.locator('[data-testid="app-dialog"]').filter({ hasText: /急停|停止/ }).waitFor({ timeout: 5_000 });
+      const estops = st.posts.filter(isEstop);
+      assert.ok(estops.length > estopBefore, "在刻准备照片期间按急停必须发出 emergency_stop");
+      assert.ok(estops.some((e) => e.body.host === "192.0.2.10" || e.body.job_id === sentJob.body.workflow_id));
+      assert.ok(statusPolls.includes(sentJob.body.workflow_id), "收起弹层并切到照片后外壳仍应持续轮询任务 A");
+      assert.deepEqual(st.errors, []);
+      console.log("PASS 1/4: 首页→写字→立体看看→开刻收起→再准备照片→急停 + 草稿键隔离");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // ========== 2. 首页 → 接着刻（第 40 行单轨续刻）+ 首页“刻好了”点“刚刚好”不说假话 ==========
+  {
+    const nowSec = Math.floor(Date.now() / 1000);
+    let resumePollPhase = "sending";
+    let recentState = "stopped";
+    const app = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      theme: "light",
+      handler: (p, body, st) => {
+        if (p === "/api/workflow" && body.action === "recent") {
+          if (body.include_drafts) return { workflows: [] };
+          if (recentState === "stopped") {
+            return {
+              workflows: [
+                st.workflow("wf-stop-40", {
+                  status: "cancelled",
+                  display_name: "门牌续刻",
+                  updated_at: nowSec - 30,
+                  input: { text: "门牌续刻", material: "椴木", thickness_mm: 3 },
+                  send_result: {
+                    can_resume: true,
+                    resume_boundary_source: "device_hold_ln",
+                    resumable_from_line: 39,
+                    lines_completed: 39,
+                    lines_sent: 40,
+                    total_lines: 100,
+                    mode: "network",
+                    target: "192.0.2.10:23",
+                  },
+                }),
+              ],
+            };
+          }
+          return {
+            workflows: [
+              st.workflow("wf-stop-40", {
+                status: "completed",
+                display_name: "门牌续刻",
+                updated_at: nowSec,
+                input: { text: "门牌续刻", material: "椴木", thickness_mm: 3 },
+                send_result: { running: false, lines_sent: 100, total_lines: 100, target: "192.0.2.10:23" },
+              }),
+            ],
+          };
+        }
+        if (p === "/api/workflow" && body.action === "resume") {
+          return {
+            workflow_id: body.workflow_id,
+            status: "sending",
+            send_result: { running: true, target: "192.0.2.10:23", lines_sent: 40, total_lines: 100 },
+          };
+        }
+        if (p === "/api/workflow" && body.action === "status" && body.workflow_id === "wf-stop-40") {
+          const done = resumePollPhase === "completed";
+          return {
+            ...st.workflow("wf-stop-40"),
+            status: done ? "completed" : "sending",
+            send_result: { running: !done, lines_sent: done ? 100 : 65, total_lines: 100, target: "192.0.2.10:23" },
+          };
+        }
+        return null;
+      },
+    });
+    const { context, page, st, open } = app;
+    try {
+      await open("/");
+      await deviceConnected(page);
+
+      const stoppedBanner = page.locator('[data-testid="home-banner"][data-banner-kind="stopped"]');
+      await stoppedBanner.waitFor();
+      assert.match(await stoppedBanner.innerText(), /停在 39%/);
+
+      // 点“接着刻”：确认框必须写第 40 行且默认焦点在取消（回车不发）
+      await stoppedBanner.getByRole("button", { name: "接着刻" }).click();
+      const dlg = page.locator('[data-testid="app-dialog"]');
+      await dlg.waitFor();
+      const dlgText = await dlg.innerText();
+      assert.match(dlgText, /第 40\s*\/\s*100 行/, `续刻确认框必须写第 40 / 100 行，实际:\n${dlgText}`);
+      assert.match(dlgText, /确认从第 40 行续雕/, "续刻按钮必须写确认从第 40 行续雕");
+      await snap(page, "resume-confirm-desk-light.png");
+
+      await page.waitForTimeout(80);
+      await page.keyboard.press("Enter");
+      await dlg.waitFor({ state: "detached" });
+      assert.equal(st.posts.filter((p) => p.body?.action === "resume").length, 0, "续刻确认默认焦点在取消，回车不得直接续雕");
+
+      // 再次点击并确认续刻
+      await stoppedBanner.getByRole("button", { name: "接着刻" }).click();
+      await dlg.waitFor();
+      await dlg.locator('[data-dialog-action="confirm"]').click();
+      await dlg.waitFor({ state: "detached" });
+      await page.waitForTimeout(200);
+      const resumeReq = st.posts.find((p) => p.body?.action === "resume");
+      assert.ok(resumeReq && resumeReq.body.workflow_id === "wf-stop-40" && resumeReq.body.confirmed === true);
+
+      // 后端轮询进入 completed，刷新首页看到“刻好了”横条
+      resumePollPhase = "completed";
+      recentState = "completed";
+      await page.waitForTimeout(1_100);
+      await open("/");
+      const doneBanner = page.locator('[data-testid="home-banner"][data-banner-kind="done"]');
+      await doneBanner.waitFor();
+      const postsBeforeGood = st.posts.length;
+      await doneBanner.getByRole("button", { name: "刚刚好" }).click();
+      await doneBanner.waitFor({ state: "detached" });
+      assert.doesNotMatch(await page.locator("body").innerText(), /记住了，这组参数/, "点刚刚好绝不说假话“记住了”");
+      assert.equal(
+        st.posts.slice(postsBeforeGood).filter((p) => p.path === "/api/feedback" || p.path === "/api/material-lab/manage").length,
+        0,
+        "点刚刚好不发假写入请求",
+      );
+      assert.deepEqual(st.errors, []);
+      console.log("PASS 2/4: 首页→第40行单轨续刻 + 刻好了横条点刚刚好不说假话");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // ========== 3. 材料 → 详情 → 试刻 → 收起切页仍跟踪 → 停止 & 刷新逐层返回 ==========
+  {
+    let burnStatusPolls = 0;
+    const app = await openApp(env, {
+      kind: "local",
+      viewport: PHONES.small, // 360×740 同步严检窄手机试刻停止按钮！
+      theme: "light",
+      handler: (p, body) => {
+        if (p === "/api/material-lab/status") {
+          burnStatusPolls += 1;
+          return {
+            calibration_id: body.calibration_id || "cal-fixture-1",
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            status: "sending",
+            send_result: { status: "sending", running: true, lines_sent: 48, total_lines: 100, target: "192.0.2.10:23" },
+          };
+        }
+        return null;
+      },
+    });
+    const { context, page, st, open } = app;
+    try {
+      await open("/material-lab");
+      await page.locator('[data-testid="material-item"][data-material-name="椴木"]').waitFor();
+      await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+      await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
+
+      // 详情页刷新驻留
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
+
+      // 打开试刻 → 点开始试刻 → 确认框默认焦点在取消（回车不发）→ 确认开始试刻
+      await page.locator('[data-testid="material-detail-test-btn"]').click();
+      await page.locator('[data-testid="test-burn-sheet"][data-test-step="0"]').waitFor();
+      await page.locator('[data-testid="test-burn-start-btn"]').click();
+      const dlg = page.locator('[data-testid="app-dialog"]');
+      await dlg.waitFor();
+      await page.waitForTimeout(80);
+      await page.keyboard.press("Enter");
+      await dlg.waitFor({ state: "detached" });
+      assert.equal(st.posts.filter((p) => p.path === "/api/material-lab/send").length, 0, "试刻确认默认焦点取消，回车不出光");
+
+      await page.locator('[data-testid="test-burn-start-btn"]').click();
+      await dlg.waitFor();
+      await dlg.locator('[data-dialog-action="confirm"]').click();
+      await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
+
+      // 360px 窄屏停止按钮必须完整可点，绝不被切掉
+      const stopBox = await page.locator('[data-testid="test-burn-stop-btn"]').boundingBox();
+      assert.ok(stopBox && stopBox.x >= 0 && stopBox.x + stopBox.width <= 360 && stopBox.height >= 44, `360 宽停止按钮必须完整可点 ${JSON.stringify(stopBox)}`);
+      await snap(page, "test-burn-run-phone360-light.png");
+
+      // 收起并切到首页，外壳仍继续跟踪轮询
+      await page.locator('[data-testid="test-burn-minimize-btn"]').click();
+      await page.locator('[data-testid="test-burn-sheet"]').waitFor({ state: "detached" });
+      await page.locator('[data-testid="phone-tabbar"] button', { hasText: "首页" }).click();
+      await page.locator('[data-page="home"]').waitFor();
+      const pollsAfterNav = burnStatusPolls;
+      await page.waitForTimeout(1_100);
+      assert.ok(burnStatusPolls > pollsAfterNav, "切回首页后外壳 useTestBurn 必须继续跟踪轮询");
+
+      // 回到材料页重开试刻直接接上第 2 步，点停止直发 emergency_stop（无确认框）
+      await page.locator('[data-testid="phone-tabbar"] button', { hasText: "材料" }).click();
+      await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+      await page.locator('[data-testid="material-detail-test-btn"]').click();
+      await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
+      const estopBefore = st.posts.filter(isEstop).length;
+      await page.locator('[data-testid="test-burn-stop-btn"]').click();
+      await page.waitForTimeout(200);
+      assert.ok(st.posts.filter(isEstop).length > estopBefore, "试刻停止必须立即发出 emergency_stop");
+      if (await dlg.count()) {
+        await dlg.locator('[data-dialog-action="confirm"]').click();
+        await dlg.waitFor({ state: "detached" });
+      }
+      assert.equal(await page.locator('[data-testid="test-burn-sheet"]').getAttribute("data-test-step"), "1", "停止后等待后端终态不退回第 1 步");
+
+      // 关弹层测试手机顶部返回逐层回到材料列表，再进让它刻得更准刷新并返回
+      await page.locator('[data-testid="test-burn-minimize-btn"]').click();
+      await page.locator('[data-testid="phone-back-btn"]').click();
+      await page.locator('[data-testid="materials-page"]').waitFor();
+      await page.locator('[data-testid="materials-fine-cal-btn"]').click();
+      await page.locator('[data-testid="fine-cal-page"]').waitFor();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="fine-cal-page"]').waitFor();
+      await page.locator('[data-testid="phone-back-btn"]').click();
+      await page.locator('[data-testid="materials-page"]').waitFor();
+      assert.deepEqual(st.errors, []);
+      console.log("PASS 3/4: 材料→详情刷新→360宽试刻→收起切页跟踪→停止→让它刻得更准逐层返回");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // ========== 4. 辅入口：未连机器点先连接、已连点移动激光头、SVG 转画板零上传、最近刻过/草稿回填不重发 ==========
+  {
+    const uploads = [];
+    const app = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      connected: false,
+      theme: "light",
+      handler: (p, body, st) => {
+        if (p === "/api/connection/check") return { connected: false, network_connected: false, summary: "未连接" };
+        if (p.startsWith("/api/upload")) {
+          uploads.push(p);
+          return { file_path: "uploads/bad.svg" };
+        }
+        if (p === "/api/workflow" && body.action === "recent") {
+          if (body.include_drafts) {
+            return {
+              workflows: [
+                st.workflow("wf-draft-1", {
+                  draft: true,
+                  status: "preview_ready",
+                  display_name: "草稿祝福",
+                  input: { text: "草稿祝福", material: "椴木", thickness_mm: 3 },
+                }),
+              ],
+            };
+          }
+          return {
+            workflows: [
+              st.workflow("wf-recent-x", {
+                status: "completed",
+                display_name: "老作品",
+                input: { text: "老作品", material: "椴木", thickness_mm: 3 },
+              }),
+            ],
+          };
+        }
+        return null;
+      },
+    });
+    const { context, page, st, open } = app;
+    try {
+      await open("/");
+      // 点最近刻过 → 回填文字并开 MakeSheet，绝不重发
+      await page.locator('[data-testid="work-item"][data-work-id="wf-recent-x"]').click();
+      await page.locator('[data-testid="make-sheet"]').waitFor();
+      assert.equal(await page.locator('[data-testid="make-text-input"]').inputValue(), "老作品");
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      assert.equal(st.posts.filter((p) => p.body?.action === "confirm_send").length, 0);
+
+      // 未连机器点“先连接雕刻机” → 打开连接弹窗
+      await page.locator('[data-testid="make-primary-btn"]').filter({ hasText: "先连接雕刻机" }).click();
+      await page.locator("#device-connection-modal").waitFor();
+      await page.locator("#device-conn-close").click();
+      await page.locator("#device-connection-modal").waitFor({ state: "detached" });
+
+      // 关弹层，点首页草稿横条 → 回填“草稿祝福”
+      await page.keyboard.press("Escape");
+      await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
+      await page.locator('[data-testid="home-banner-more"]').click();
+      const draftBanner = page.locator('[data-testid="home-banner"][data-banner-kind="draft"]');
+      await draftBanner.waitFor();
+      await draftBanner.click();
+      await page.locator('[data-testid="make-sheet"]').waitFor();
+      assert.equal(await page.locator('[data-testid="make-text-input"]').inputValue(), "草稿祝福");
+      await page.keyboard.press("Escape");
+
+      // 打开文件选 SVG → 零上传转入画板 /draw
+      await page.locator('[data-testid="home-make-gcode"]').click();
+      await page.locator('[data-testid="make-sheet"][data-make-tool="file"]').waitFor();
+      await page.locator('[data-testid="make-open-file-input"]').setInputFiles({
+        name: "shape.svg",
+        mimeType: "image/svg+xml",
+        buffer: Buffer.from(SIMPLE_SVG, "utf8"),
+      });
+      await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 8_000 });
+      assert.equal(uploads.length, 0, "SVG 必须本地清洗转画板，绝不上传后端");
+
+      // 连上机器后，创作弹层点“移动激光头”跳转到 /device/laser
+      st.connected = true;
+      await open("/");
+      await deviceConnected(page);
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-sheet"]').waitFor();
+      await page.locator('[data-testid="make-sheet"]').getByText("移动激光头").click();
+      await page.waitForFunction(() => location.pathname === "/device/laser", null, { timeout: 5_000 });
+      assert.deepEqual(st.errors, []);
+      console.log("PASS 4/4: 辅入口（最近刻过/草稿回填、先连接、移动激光头、SVG转画板零上传）");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // ========== 5. 截图验收矩阵（电脑 & 手机 × 浅色 & 深色） ==========
+  if (shotDir) {
+    const combos = [
+      { tag: "desk-light", kind: "desktop", viewport: { width: 1440, height: 900 }, theme: "light" },
+      { tag: "desk-dark", kind: "desktop", viewport: { width: 1440, height: 900 }, theme: "dark" },
+      { tag: "phone-light", kind: "local", viewport: PHONES.portrait, theme: "light" },
+      { tag: "phone-dark", kind: "local", viewport: PHONES.portrait, theme: "dark" },
+    ];
+    for (const c of combos) {
+      const app = await openApp(env, { kind: c.kind, viewport: c.viewport, theme: c.theme });
+      const { context, page, open } = app;
+      try {
+        await open("/");
+        await deviceConnected(page);
+        await snap(page, `home-${c.tag}.png`);
+
+        await page.locator('[data-testid="home-make-text"]').click();
+        await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+        await snap(page, `make-text-${c.tag}.png`);
+        await page.keyboard.press("Escape");
+        await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
+
+        await open("/material-lab");
+        await page.locator('[data-testid="material-item"]').first().waitFor();
+        await snap(page, `materials-${c.tag}.png`);
+
+        await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+        await page.locator('[data-testid="material-detail-page"]').waitFor();
+        await snap(page, `material-detail-${c.tag}.png`);
+
+        await page.locator('[data-testid="material-detail-test-btn"]').click();
+        await page.locator('[data-testid="test-burn-sheet"][data-test-step="0"]').waitFor();
+        await page.locator('[data-testid="test-burn-start-btn"]').click();
+        const dlg = page.locator('[data-testid="app-dialog"]');
+        await dlg.waitFor();
+        await dlg.locator('[data-dialog-action="confirm"]').click();
+        await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
+        await snap(page, `test-burn-run-${c.tag}.png`);
+        await page.locator('[data-testid="test-burn-minimize-btn"]').click();
+
+        await open("/material-lab?view=fix");
+        await page.locator('[data-testid="fine-cal-page"]').waitFor();
+        await snap(page, `fine-cal-${c.tag}.png`);
+      } finally {
+        await context.close();
+      }
+    }
+    // 额外补拍 360px 窄手机深色试刻第 2 步
+    const narrowDark = await openApp(env, { kind: "local", viewport: PHONES.small, theme: "dark" });
+    try {
+      await narrowDark.open("/material-lab");
+      await narrowDark.page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+      await narrowDark.page.locator('[data-testid="material-detail-test-btn"]').click();
+      await narrowDark.page.locator('[data-testid="test-burn-start-btn"]').click();
+      const dlg = narrowDark.page.locator('[data-testid="app-dialog"]');
+      await dlg.waitFor();
+      await dlg.locator('[data-dialog-action="confirm"]').click();
+      await narrowDark.page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
+      await snap(narrowDark.page, "test-burn-run-phone360-dark.png");
+    } finally {
+      await narrowDark.context.close();
+    }
+  }
+
+  console.log("WIRED_FLOW_BROWSER_TEST=PASS");
+} finally {
+  await env.close();
+}

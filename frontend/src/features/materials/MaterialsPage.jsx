@@ -28,6 +28,7 @@ import "./materials.css";
  */
 export function MaterialsPage({
   connectionStatus = null,
+  hidePageTitle = false,
   onSelectMaterial = null,
   onStartTestBurn = null,
   onOpenFineCalibration = null,
@@ -69,7 +70,7 @@ export function MaterialsPage({
   return (
     <div className="m-mat-page" data-testid="materials-page" data-library-ready={ready ? "true" : "false"}>
       <header className="m-mat-head">
-        <h1 className="m-mat-h1">材料</h1>
+        {!hidePageTitle ? <h1 className="m-mat-h1">材料</h1> : null}
         <p className="m-mat-sub">软件按材料自动选功率和速度，你不用记。</p>
       </header>
 

@@ -49,8 +49,28 @@ const calculate = async (page) => {
   throw new Error("工作台刀路没有就绪");
 };
 const openTwinSheet = (page) => page.locator('[data-testid="device-entry-twin-sheet"]').click();
+/** 等顶栏显示机器已连上再按急停；不等的话测到的是“没连机器”那条路。 */
+const deviceConnected = (page) => page.getByText(/雕刻机已连接|正在雕刻/).first().waitFor({ timeout: 8_000 });
 
-/** 每种弹窗：怎么打开、弹窗本体、急停后应当消失（abandon）还是留着并保留内容（keep）。共 60 个场景一个不减。 */
+const RESUMABLE_CANCEL_40 = (st) => [
+  st.workflow("wf-stop-40", {
+    status: "cancelled",
+    display_name: "断点名牌",
+    input: { text: "断点名牌", material: "椴木", thickness_mm: 3, origin: "center" },
+    send_result: {
+      can_resume: true,
+      resume_boundary_source: "device_hold_ln",
+      resumable_from_line: 39,
+      lines_completed: 39,
+      lines_sent: 40,
+      total_lines: 100,
+      mode: "network",
+      target: "192.0.2.10:23",
+    },
+  }),
+];
+
+/** 每种弹窗：怎么打开、弹窗本体、急停后应当消失（abandon）还是留着并保留内容（keep）。在原 13 种基础上新增首页三种创作弹层、开刻确认、续刻确认与试刻弹层，场景只增不减。 */
 const CASES = [
   {
     name: "send-confirm", path: "/draw", box: ".send-confirm-dialog", close: ".icon-button", after: "abandon",
@@ -75,9 +95,62 @@ const CASES = [
     open: openTwinSheet,
   },
   {
-    name: "material", path: "/material-lab", box: "#mat-modal .mat-modal", close: ".mat-modal-close", after: "keep",
-    open: async (page) => { await page.locator('button[title="添加新材料到材料库"]').click(); await page.locator("#mat-f-name").fill("胡桃木"); },
-    kept: async (page) => assert.equal(await page.locator("#mat-f-name").inputValue(), "胡桃木"),
+    name: "material", path: "/material-lab", box: '[data-testid="add-material-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="materials-add-btn"]:enabled').click();
+      await page.locator('[data-testid="add-material-name"]').fill("胡桃木");
+    },
+    kept: async (page) => assert.equal(await page.locator('[data-testid="add-material-name"]').inputValue(), "胡桃木"),
+  },
+  {
+    name: "make-text", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-text-input"]').fill("急停保留草稿");
+    },
+    kept: async (page) => assert.equal(await page.locator('[data-testid="make-text-input"]').inputValue(), "急停保留草稿"),
+  },
+  {
+    name: "make-image", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="home-make-image"]').click();
+      await page.locator('[data-make-tool="image"]').waitFor();
+    },
+  },
+  {
+    name: "make-file", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="home-make-gcode"]').click();
+      await page.locator('[data-make-tool="file"]').waitFor();
+    },
+  },
+  {
+    name: "make-send-confirm", path: "/", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    open: async (page) => {
+      await deviceConnected(page);
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      const btn = page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" });
+      await btn.waitFor();
+      await btn.click();
+    },
+  },
+  {
+    name: "home-resume-confirm", path: "/", resumable: true, box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    open: async (page) => {
+      await deviceConnected(page);
+      const banner = page.locator('[data-testid="home-banner"][data-banner-kind="stopped"]');
+      await banner.waitFor();
+      await banner.getByRole("button", { name: "接着刻" }).click();
+      await page.locator('[data-testid="app-dialog"]').filter({ hasText: /第 40/ }).waitFor();
+    },
+  },
+  {
+    name: "test-burn", path: "/material-lab", box: '[data-testid="test-burn-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+      await page.locator('[data-testid="material-detail-test-btn"]').click();
+    },
   },
   {
     name: "auth", path: "/settings", kinds: ["local"], box: ".auth-box-2", close: ".mat-modal-close", after: "keep",
@@ -184,6 +257,7 @@ async function runCase(env, item, kind, vpName, viewport) {
   const app = await openApp(env, { kind, viewport, approvals: item.approvals?.() || [], recent });
   const { page, st, context, open } = app;
   if (item.recent) st.recent = [st.workflow("wf-ai", { origin: "voice", created_at: now() + 5, updated_at: now() + 5 })];
+  if (item.resumable) st.recent = RESUMABLE_CANCEL_40(st);
   try {
     await open(item.path);
     await item.open(page);
@@ -417,9 +491,6 @@ async function unknownTargetWarnsImmediately() {
     await context.close();
   }
 }
-
-/** 等顶栏显示机器已连上再按急停；不等的话测到的是“没连机器”那条路。 */
-const deviceConnected = (page) => page.getByText(/雕刻机已连接|正在雕刻/).first().waitFor({ timeout: 8_000 });
 
 /** 连着机器：按下立刻发给这台，不等任务查询；机器没回音时马上提示用实体急停，结果回来再顶替。 */
 async function connectedDeviceStopsAtOnce() {

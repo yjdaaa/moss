@@ -462,6 +462,7 @@ export function AppShell() {
       return (
         <MaterialsPage
           connectionStatus={connectionStatus}
+          hidePageTitle={phone}
           library={materialsLibrary}
           machine={materialsMachine}
           onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}

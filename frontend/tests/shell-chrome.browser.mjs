@@ -39,7 +39,7 @@ try {
     assert.equal(topStyle.backdropFilter, "none", "顶栏不设 backdrop-filter");
     assert.equal(topStyle.zIndex, "auto", "顶栏不设 z-index");
 
-    // 2. 首页四卡与「最近刻过」→「全部」进 /?p=works，点一件回填到旧工作台且不直接发送
+    // 2. 首页四卡与「最近刻过」→「全部」进 /?p=works，点一件回填并打开新创作弹层，只出预览绝不直接重发
     for (const tool of ["text", "image", "draw", "gcode"]) {
       await page.locator(`[data-testid="home-make-${tool}"]`).waitFor({ state: "visible" });
     }
@@ -52,14 +52,19 @@ try {
     assert.equal(await page.evaluate(() => `${location.pathname}${location.search}`), "/?p=works");
     const postsBeforeRecall = st.posts.filter((p) => p.body?.action === "confirm_send").length;
     await page.locator('[data-testid="work-item"]').first().click();
-    await page.locator(".home-page").waitFor();
+    await page.locator('[data-testid="make-sheet"]').waitFor();
+    await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
     assert.equal(
       st.posts.filter((p) => p.body?.action === "confirm_send").length,
       postsBeforeRecall,
-      "点历史作品只回填工作台，绝不直接重发",
+      "点历史作品只回填创作弹层出预览，绝不直接重发",
     );
+    await page.keyboard.press("Escape");
+    await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
 
-    // 3. 主区独立纵向滚动、PageDown 翻动、后退/前进恢复滚位
+    // 3. 主区独立纵向滚动、PageDown 翻动、后退/前进恢复滚位（并验证新材料页列表/详情/校准刷新与返回）
+    await open("/?p=workbench");
+    await page.locator(".home-page").waitFor();
     await page.setViewportSize({ width: 960, height: 640 });
     await waitFrames();
     // 960 宽窗口下顶栏五个页签与急停全部留在单行视口内且不横向溢出
@@ -85,18 +90,33 @@ try {
     assert.ok(savedWbTop >= 100, `旧工作台主区可滚动（${savedWbTop}）`);
 
     await page.locator("nav.m-ftabs button", { hasText: "材料" }).click();
-    await page.locator(".material-lab-page").waitFor();
+    await page.locator('[data-testid="materials-page"]').waitFor();
     await waitFrames();
     assert.equal(await mainTop(), 0, "切到新页签应回顶");
-    await main.evaluate((el) => { el.scrollTop = 240; });
+    await main.evaluate((el) => { el.scrollTop = 140; });
+    const savedMatTop = await mainTop();
     await page.goBack();
     await page.locator(".home-page").waitFor();
     await waitFrames();
     assert.equal(await mainTop(), savedWbTop, "后退恢复上一页滚位");
     await page.goForward();
-    await page.locator(".material-lab-page").waitFor();
+    await page.locator('[data-testid="materials-page"]').waitFor();
     await waitFrames();
-    assert.equal(await mainTop(), 240, "前进恢复材料页滚位");
+    assert.equal(await mainTop(), savedMatTop, "前进恢复材料页滚位");
+
+    // 材料下级页（详情 / 让它刻得更准）刷新驻留与逐层返回
+    await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+    await page.locator('[data-testid="material-detail-page"]').waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
+    await page.locator('[data-testid="material-detail-back"]').click();
+    await page.locator('[data-testid="materials-page"]').waitFor();
+    await page.locator('[data-testid="materials-fine-cal-btn"]').click();
+    await page.locator('[data-testid="fine-cal-page"]').waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="fine-cal-page"]').waitFor();
+    await page.locator('[data-testid="fine-cal-back"]').click();
+    await page.locator('[data-testid="materials-page"]').waitFor();
 
     // 4. 旧地址重定向（/voice、/camera、/ai、/twin）与多级路由层级返回、刷新驻留
     await open("/ai");
