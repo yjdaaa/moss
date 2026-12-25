@@ -734,6 +734,7 @@ export function useTestBurn({
         : targetTestType === "card"
           ? "综合测试卡"
           : `「${modeInfo.label}」标定矩阵`;
+    matrixBusyRef.current = true;
     startMatrixBusy(`正在生成${testLabel} G-code 与预览...`);
 
     try {
@@ -756,6 +757,7 @@ export function useTestBurn({
             : resData.test_type === "card"
               ? "综合测试卡"
               : `${modeInfo.label}矩阵`;
+        matrixBusyRef.current = false;
         applyPreviewGenerated({
           calibrationId: resData.calibration_id,
           preview: resData,
@@ -778,6 +780,7 @@ export function useTestBurn({
         }
         return { record: resData, signature: sigSnapshot };
       }
+      matrixBusyRef.current = false;
       if (res.ok && res.data?.success) {
         finishMatrixBusy("生成失败：服务端未返回标定编号，请重启或更新 MOSS");
       } else {
@@ -785,6 +788,7 @@ export function useTestBurn({
       }
       return null;
     } catch (e) {
+      matrixBusyRef.current = false;
       const msg = e instanceof Error ? e.message : String(e);
       finishMatrixBusy(`矩阵生成网络异常: ${msg}`);
       return null;
@@ -830,6 +834,7 @@ export function useTestBurn({
   const generateWizardPattern = useCallback(
     async (payload) => {
       const wizardCtxSnapshot = currentWizardContextSig;
+      matrixBusyRef.current = true;
       startMatrixBusy("正在生成向导测试刀路...");
       try {
         const res = await postJson("/api/material-lab/preview", {
@@ -848,6 +853,7 @@ export function useTestBurn({
             ? record.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];
           const warnStr = warnList.length > 0 ? `；⚠️ ${warnList.join("；")}` : "";
+          matrixBusyRef.current = false;
           applyPreviewGenerated({
             calibrationId: record.calibration_id,
             preview: record,
@@ -860,13 +866,16 @@ export function useTestBurn({
           matrixStaleRef.current = false;
           return record;
         }
+        matrixBusyRef.current = false;
         finishMatrixBusy(`生成失败: ${res.data?.result || res.error || "校验未通过"}`);
         return null;
       } catch (e) {
+        matrixBusyRef.current = false;
         const msg = e instanceof Error ? e.message : String(e);
         finishMatrixBusy(`生成网络异常: ${msg}`);
         return null;
       } finally {
+        matrixBusyRef.current = false;
         if (mountedRef.current) setMatrixBusy(false);
       }
     },
@@ -1018,13 +1027,16 @@ export function useTestBurn({
           return { ok: false, reason: "target_changed" };
         }
 
+        matrixBusyRef.current = true;
         startMatrixBusy(`正在握手并向 ${built.targetLabel} 下发标定矩阵...`);
         trackInFlight(activeId, built.estopForm);
         try {
           const res = await postJson("/api/material-lab/send", built.payload);
           const outcome = matrixSendOutcome(res, built);
+          matrixBusyRef.current = false;
           applySendOutcome(outcome);
           if (outcome.poll) {
+            startMatrixPolling(activeId, { initialTarget: built.estopForm, persist: restoreActive });
             if (restoreActive) {
               writeStoredTestBurn({
                 calibrationId: activeId,
@@ -1037,7 +1049,6 @@ export function useTestBurn({
                 running: true,
               });
             }
-            startMatrixPolling(activeId, { initialTarget: built.estopForm, persist: restoreActive });
           } else {
             settleInFlight(activeId);
           }
@@ -1049,6 +1060,7 @@ export function useTestBurn({
           }
           return { ok: outcome.kind === "sending" || outcome.kind === "unknown", outcome };
         } catch (e) {
+          matrixBusyRef.current = false;
           settleInFlight(activeId);
           const msg = e instanceof Error ? e.message : String(e);
           finishMatrixBusy(`发送网络异常: ${msg}`);

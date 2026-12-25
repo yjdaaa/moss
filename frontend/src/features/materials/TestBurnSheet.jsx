@@ -161,6 +161,7 @@ export function TestBurnSheet({
   const [pickedCellIndex, setPickedCellIndex] = useState(null);
   const [manualSaveTo, setManualSaveTo] = useState("");
   const [historyMode, setHistoryMode] = useState(false);
+  const [matPickerOpen, setMatPickerOpen] = useState(false);
   const [savedSummary, setSavedSummary] = useState(null);
   const photoInputRef = useRef(null);
 
@@ -453,32 +454,35 @@ export function TestBurnSheet({
                 swatch={<Swatch image={materialLook(activeMaterial).swatch} />}
                 title={activeMaterial}
                 subtitle={`厚度 ${thicknessChipLabel(activeThickness)}`}
-                value={materialNames.length > 1 ? "点选切换" : undefined}
+                value={materialNames.length > 1 || thicknessKeys.length > 1 ? (matPickerOpen ? "收起" : "换材料") : undefined}
+                chevron={materialNames.length > 1 || thicknessKeys.length > 1}
+                onClick={
+                  materialNames.length > 1 || thicknessKeys.length > 1
+                    ? () => setMatPickerOpen((prev) => !prev)
+                    : undefined
+                }
+                data-testid="test-burn-material-row"
               />
-              {materialNames.length > 1 ? (
+              {matPickerOpen && (materialNames.length > 1 || thicknessKeys.length > 1) ? (
                 <CardBlock className="m-mat-stack">
-                  <Field
-                    label="材料"
-                    value={activeMaterial}
-                    readOnly
-                    hint="在下方切换材料或厚度后，旧测试图会自动作废并重新生成"
-                  />
-                  <div className="m-mat-inline-actions">
-                    {materialNames.slice(0, 8).map((mat) => (
-                      <Button
-                        key={mat}
-                        variant={mat === activeMaterial ? "pri" : "sec"}
-                        size="sm"
-                        onClick={() => {
-                          setSelectedMaterial(mat);
-                          const nextKeys = sortedThicknessKeys(library.materials?.[mat]);
-                          if (nextKeys.length > 0) setSelectedThickness(nextKeys[0]);
-                        }}
-                      >
-                        {mat}
-                      </Button>
-                    ))}
-                  </div>
+                  {materialNames.length > 1 ? (
+                    <div className="m-mat-inline-actions">
+                      {materialNames.slice(0, 8).map((mat) => (
+                        <Button
+                          key={mat}
+                          variant={mat === activeMaterial ? "pri" : "sec"}
+                          size="sm"
+                          onClick={() => {
+                            setSelectedMaterial(mat);
+                            const nextKeys = sortedThicknessKeys(library.materials?.[mat]);
+                            if (nextKeys.length > 0) setSelectedThickness(nextKeys[0]);
+                          }}
+                        >
+                          {mat}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                   {thicknessKeys.length > 1 ? (
                     <Segmented
                       size="sm"

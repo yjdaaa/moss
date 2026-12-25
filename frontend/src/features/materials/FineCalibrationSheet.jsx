@@ -254,14 +254,14 @@ export function FineCalibrationSheet({
 
         {externalBusy ? <Warn tone="warn">{externalReason}</Warn> : null}
 
-        {cal.note ? (
+        {cal.note && (cal.note.includes("失败") || cal.note.includes("有误") || !testBurn.matrixStatus || kind === "time") ? (
           <Warn tone={cal.note.includes("失败") || cal.note.includes("有误") ? "error" : "info"} data-testid="fine-cal-note">
             {cal.note}
           </Warn>
         ) : null}
 
         {testBurn.matrixStatus && kind !== "time" ? (
-          <Warn tone="info" data-testid="fine-cal-burn-status">
+          <Warn tone={testBurn.matrixStatus.includes("失败") ? "error" : "info"} data-testid="fine-cal-burn-status">
             {testBurn.matrixStatus}
           </Warn>
         ) : null}

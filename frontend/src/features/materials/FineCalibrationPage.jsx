@@ -93,6 +93,7 @@ export function FineCalibrationPage({
 
   const [activeCalKind, setActiveCalKind] = useState("");
   const [localTestBurnPurpose, setLocalTestBurnPurpose] = useState("");
+  const [matPickerOpen, setMatPickerOpen] = useState(false);
 
   const cal = useFineCalibration({
     material: activeMaterial,
@@ -174,8 +175,15 @@ export function FineCalibrationPage({
             swatch={<Swatch image={materialLook(activeMaterial).swatch} />}
             title={activeMaterial}
             subtitle={`厚度 ${thicknessChipLabel(activeThickness)}${surface ? " · 表面通用不支持后三项实测" : ""}`}
+            value={materialNames.length > 1 || thicknessKeys.length > 1 ? (matPickerOpen ? "收起" : "换材料") : undefined}
+            chevron={materialNames.length > 1 || thicknessKeys.length > 1}
+            onClick={
+              materialNames.length > 1 || thicknessKeys.length > 1
+                ? () => setMatPickerOpen((prev) => !prev)
+                : undefined
+            }
           />
-          {materialNames.length > 1 || thicknessKeys.length > 1 ? (
+          {matPickerOpen && (materialNames.length > 1 || thicknessKeys.length > 1) ? (
             <CardBlock className="m-mat-stack">
               {materialNames.length > 1 ? (
                 <div className="m-mat-inline-actions">

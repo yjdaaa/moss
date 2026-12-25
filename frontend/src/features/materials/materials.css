@@ -224,7 +224,7 @@ html.is-phone .m-test-board-pv {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: var(--m-surface);
+  background: transparent;
   color: var(--m-ink);
   cursor: default;
   overflow: hidden;
@@ -289,9 +289,9 @@ html.is-phone .m-test-board-pv {
   gap: 2px;
   height: 10px;
   margin-top: 4px;
-  padding: 2px;
+  padding: 1px;
   border-radius: var(--m-r-sw-sm);
-  background: var(--m-glass);
+  background: transparent;
 }
 
 .m-test-gray-step {
