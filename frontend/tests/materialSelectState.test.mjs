@@ -466,7 +466,7 @@ test("surface-only material is preserved by normalizeMaterialOptions and keeps p
   assert.equal(pickThicknessForMaterial(materials[1], "5"), "5");
 });
 
-test("A2-4：轮询 material_write_generation 首轮记基线不触发，代数变化时通知刷新材料库", () => {
+test("A2-4：轮询 material_write_generation 首轮记基线不触发，代数变化时通知刷新材料库", async () => {
   assert.equal(typeof materialSelectMod.advanceMaterialWriteGeneration, "function");
   const { advanceMaterialWriteGeneration } = materialSelectMod;
 
@@ -486,9 +486,58 @@ test("A2-4：轮询 material_write_generation 首轮记基线不触发，代数�
   const s4 = advanceMaterialWriteGeneration(s3.next, null);
   assert.deepEqual(s4, { next: 6, changed: false });
 
-  const mainSrc = readPageSource("main.jsx");
-  assert.match(mainSrc, /advanceMaterialWriteGeneration/, "main.jsx 应追踪 material_write_generation");
-  assert.match(mainSrc, /notifyMaterialsUpdated/, "main.jsx 在代数变化时应调用 notifyMaterialsUpdated()");
+  // 行为校验：useSystemInfo 首轮只记基线不广播，代数不变不广播，递增后真实广播材料库更新
+  const { createHookHost, flushTick, withMockBrowser } = await import("./_hookHost.mjs");
+  const { useSystemInfo } = await ssrLoadModule("/src/app/useSystemInfo.js");
+  const { JOB_WAKEUP_EVENT } = await ssrLoadModule("/src/api/client.js");
+  const postedMessages = [];
+  const prevBC = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class FakeBC {
+    constructor(name) {
+      this.name = name;
+    }
+    postMessage(msg) {
+      postedMessages.push({ channel: this.name, msg });
+    }
+    close() {}
+  };
+  try {
+    await withMockBrowser({}, async ({ win }) => {
+      const gens = [5, 5, 6];
+      let callIdx = 0;
+      const host = createHookHost(() =>
+        useSystemInfo({
+          getJsonFn: async () => ({
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                mcp: { configured: false, connected: false },
+                material_write_generation: gens[Math.min(callIdx++, gens.length - 1)],
+              },
+            },
+          }),
+          postJsonFn: async () => ({ ok: true, data: { success: true, result: {} } }),
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(20);
+        assert.equal(postedMessages.length, 0, "首轮仅记基线，不得广播刷新");
+        win.dispatchEvent(new Event(JOB_WAKEUP_EVENT));
+        await flushTick(20);
+        assert.equal(postedMessages.length, 0, "代数未变不得广播刷新");
+        win.dispatchEvent(new Event(JOB_WAKEUP_EVENT));
+        await flushTick(20);
+        assert.equal(postedMessages.length, 1, "代数递增后应广播一次材料库刷新");
+        assert.equal(postedMessages[0].msg.type, "materials-updated");
+      } finally {
+        host.unmount();
+      }
+    });
+  } finally {
+    globalThis.BroadcastChannel = prevBC;
+  }
 });
 
 test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，MaterialModal 原位编辑 surface 条目不新建 3mm 档", async () => {

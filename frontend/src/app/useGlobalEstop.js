@@ -1,0 +1,210 @@
+import { useCallback, useRef } from "react";
+import { getJson } from "../api/client.js";
+import { showEstopResult } from "../appDialog.js";
+import { readUnifiedConnection } from "../deviceConnection.js";
+import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "../estopBus.js";
+import {
+  ESTOP_LOOKUP_TIMEOUT_MS,
+  resolveConnectedFallbackEstopTarget,
+  triggerTopbarEmergencyStop,
+} from "../globalEstop.js";
+import { sendEstopRequest, trackEstop, warnIfEstopUnanswered } from "../usePageEstop.js";
+
+/**
+ * 顶栏急停结果弹窗文案（纯函数，保留全部 9 个结果分支，文案一字不改，shell.md 3.4）。
+ *
+ * - `outcome.untargeted` 为真且未传 `lateOutcome` 时，返回先弹出的临时提醒（`interim: true`）；
+ * - 传入 `lateOutcome` 后，返回补发结果对应的最终弹窗。
+ * - 非 `untargeted` 路径返回按展示顺序排列的弹窗条目数组。
+ *
+ * @param {object} outcome `triggerTopbarEmergencyStop` 返回值
+ * @param {{ kind?: string, message?: string }} [lateOutcome] `await outcome.untargeted` 的结果
+ * @returns {Array<{ message: string, title: string, tone: string, interim: boolean }>}
+ */
+export function estopResultView(outcome, lateOutcome = undefined) {
+  if (!outcome || typeof outcome !== "object") return [];
+
+  if (outcome.untargeted) {
+    // 一台都没停到：先提示用实体急停，补发的结果回来再顶替
+    const several = outcome.kind === "ambiguous";
+    const notice = several
+      ? `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`
+      : outcome.kind === "none"
+        ? "没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。"
+        : "无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。";
+    const title = several ? "多个停止目标" : "停止状态未知";
+    if (lateOutcome === undefined) {
+      return [{ message: notice, title, tone: "warning", interim: true }];
+    }
+    if (lateOutcome?.kind === "sent") {
+      return [
+        {
+          message: `${lateOutcome.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。${several ? notice : ""}`,
+          title: "已发送急停",
+          tone: "warning",
+          interim: false,
+        },
+      ];
+    }
+    return [
+      {
+        message: `${notice}\n补发急停没有成功：${lateOutcome?.message || "后端没有说明原因"}`,
+        title,
+        tone: "error",
+        interim: false,
+      },
+    ];
+  }
+
+  const dialogs = [];
+  const fallback = outcome.connectedFallback;
+  const fallbackSent = fallback?.kind === "sent";
+  const fallbackMessage = fallback?.message || (fallbackSent ? "急停 0x18 已写出" : "急停发送失败");
+  if (fallback && !fallbackSent) {
+    dialogs.push({
+      message: `当前已连接设备：${fallbackMessage}。请立即使用实体急停，并检查设备连接。`,
+      title: "急停未确认",
+      tone: "error",
+      interim: false,
+    });
+  }
+  if (outcome.kind === "ambiguous") {
+    // 本页即便已按自己的设备目标补发，其他任务仍未停止，必须提示
+    dialogs.push({
+      message:
+        outcome.pageHandled || fallbackSent
+          ? `已按当前页面 / 已连接设备补发急停 0x18；另检测到 ${outcome.jobs.length} 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。`
+          : `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`,
+      title: "多个停止目标",
+      tone: "warning",
+      interim: false,
+    });
+    return dialogs;
+  }
+  if (outcome.pageHandled) {
+    // 页面自己报告结果；已连接设备补发失败已在上面提示
+    return dialogs;
+  }
+  const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackMessage}` : "";
+  if (outcome.kind === "sent") {
+    dialogs.push({
+      message: `${outcome.message || "急停 0x18 已写出"}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+      title: "已发送急停",
+      tone: "warning",
+      interim: false,
+    });
+  } else if (outcome.kind === "failed") {
+    dialogs.push({
+      message: `${outcome.message || "急停发送失败"}${alsoConnected}。请立即使用实体急停，并检查设备连接。`,
+      title: "急停未确认",
+      tone: "error",
+      interim: false,
+    });
+  } else if (fallbackSent) {
+    const prefix = outcome.kind === "none" ? "" : "无法查询后端当前任务，已按当前已连接设备补发：";
+    dialogs.push({
+      message: `${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+      title: "已发送急停",
+      tone: "warning",
+      interim: false,
+    });
+  }
+  return dialogs;
+}
+
+/**
+ * 顶栏全局急停编排（【安全】，shell.md 3.4）。
+ * press 顺序固定：广播作废 → 提示上一轮没返回 → 忙则记一次重按，否则发送。
+ */
+export function useGlobalEstop({
+  connectionStatusRef,
+  getTargetsFn = (path) => getJson(path, { timeoutMs: ESTOP_LOOKUP_TIMEOUT_MS }),
+  sendStopFn = sendEstopRequest,
+  notifyPageFn = (opts) => requestEmergencyStop(opts),
+  readConnectionFn = readUnifiedConnection,
+  announceFn = announceEstopPressed,
+  warnUnansweredFn = warnIfEstopUnanswered,
+  beginRunFn = beginEstopRun,
+  trackFn = trackEstop,
+  showResultFn = showEstopResult,
+  triggerFn = triggerTopbarEmergencyStop,
+} = {}) {
+  const estopBusy = useRef(false);
+  const estopPressedAgain = useRef(false);
+  const depsRef = useRef(null);
+  depsRef.current = {
+    connectionStatusRef,
+    getTargetsFn,
+    sendStopFn,
+    notifyPageFn,
+    readConnectionFn,
+    announceFn,
+    warnUnansweredFn,
+    beginRunFn,
+    trackFn,
+    showResultFn,
+    triggerFn,
+  };
+
+  const runTopbarEstop = useCallback(async () => {
+    const deps = depsRef.current;
+    estopBusy.current = true;
+    const run = deps.beginRunFn();
+    let outcome;
+    try {
+      outcome = await deps.trackFn(() =>
+        deps.triggerFn(deps.getTargetsFn, deps.sendStopFn, deps.notifyPageFn, {
+          connectedTarget: resolveConnectedFallbackEstopTarget(
+            deps.connectionStatusRef?.current,
+            deps.readConnectionFn(),
+          ),
+        }),
+      );
+    } finally {
+      // 请求结束即释放，提示框打开期间再次按急停也能立即重发
+      estopBusy.current = false;
+      // 等返回期间又按过：替用户再发一轮，不能只提示“还没有返回”就没了下文
+      if (estopPressedAgain.current) {
+        estopPressedAgain.current = false;
+        void runTopbarEstop();
+      }
+    }
+    if (outcome.untargeted) {
+      for (const dialog of estopResultView(outcome)) {
+        void deps.showResultFn(dialog.message, {
+          run,
+          interim: true,
+          title: dialog.title,
+          tone: dialog.tone,
+        });
+      }
+      const late = await deps.trackFn(() => outcome.untargeted);
+      for (const dialog of estopResultView(outcome, late)) {
+        await deps.showResultFn(dialog.message, {
+          run,
+          title: dialog.title,
+          tone: dialog.tone,
+        });
+      }
+      return;
+    }
+    for (const dialog of estopResultView(outcome)) {
+      await deps.showResultFn(dialog.message, {
+        run,
+        title: dialog.title,
+        tone: dialog.tone,
+      });
+    }
+  }, []);
+
+  const press = useCallback(() => {
+    const deps = depsRef.current;
+    // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
+    deps.announceFn();
+    deps.warnUnansweredFn();
+    if (estopBusy.current) estopPressedAgain.current = true;
+    else void runTopbarEstop();
+  }, [runTopbarEstop]);
+
+  return { press };
+}
