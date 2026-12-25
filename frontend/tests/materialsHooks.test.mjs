@@ -904,3 +904,223 @@ test("安全行为测试：useCardReading 上传带 purpose=card、409 跨机确
     globalThis.fetch = prevFetch;
   }
 });
+
+test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handleSendMatrix 异常按结果未知保急停并继续轮询、主界面大白话无行话", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const prevFetch = globalThis.fetch;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const [{ useTestBurn, buildTestBurnConfirmDialog: buildDlg }, appDialog, inFlight] = await Promise.all([
+    server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
+    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/app/inFlightTargets.js"),
+  ]);
+  inFlight.clearInFlightTargets();
+
+  // 1) buildTestBurnConfirmDialog 必须设 defaultFocus: "cancel"，防止回车直接出光，且不含行话 G92 / S / F
+  const cardDlg = buildDlg({
+    preview: {
+      test_type: "card",
+      material: "椴木",
+      thickness_mm: 3,
+      width_mm: 82,
+      height_mm: 86,
+      cell_count: 25,
+      power_min: 150,
+      power_max: 700,
+      speed_min: 600,
+      speed_max: 2400,
+      time_estimate: { estimated_seconds: 150 },
+    },
+    targetLabel: "192.0.2.10:23",
+  });
+  assert.equal(cardDlg.defaultFocus, "cancel", "试刻确认框默认焦点必须在取消");
+  assert.equal(
+    appDialog.enterKeyOutcome({ kind: "confirm", defaultFocus: cardDlg.defaultFocus }, ""),
+    "focus-cancel",
+    "焦点不在按钮上时按回车必须拉回取消而非直接出光",
+  );
+  const allItemText = cardDlg.items.map((i) => `${i.label}:${i.value}`).join("\n");
+  assert.doesNotMatch(allItemText, /G92 X0 Y0/, "确认框起点不再显示行话 G92 X0 Y0");
+  assert.doesNotMatch(allItemText, /S150~S700/, "确认框功率不再显示行话 S150~S700");
+
+  const kerfDlg = buildDlg({
+    preview: {
+      wizard_pattern: true,
+      test_type: "kerf",
+      material: "椴木",
+      thickness_mm: 3,
+      width_mm: 20,
+      height_mm: 20,
+      square_mm: 20,
+      cells: [{ power: 850, speed: 300, passes: 2 }],
+      power_min: 850,
+      power_max: 850,
+      speed_min: 300,
+      speed_max: 300,
+      time_estimate: { estimated_seconds: 40 },
+    },
+    targetLabel: "192.0.2.10:23",
+  });
+  assert.equal(kerfDlg.defaultFocus, "cancel", "切缝确认框默认焦点必须在取消");
+  assert.doesNotMatch(kerfDlg.items.map((i) => i.value).join("\n"), /\bS850\b|\bF300\b/, "切缝测试说明不显示行话 S/F");
+
+  // 2) handleSendMatrix 发出请求后 catch 到异常：必须与 status 0 一样按结果未知继续跟踪，绝不结清急停目标、绝不报失败
+  let statusMode = "sending";
+  let pendingDialog = null;
+  const unsubDlg = appDialog.subscribe((dlg) => {
+    pendingDialog = dlg;
+  });
+
+  const postJsonStub = async (url, body) => {
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-throw-1",
+            material: body.material,
+            thickness_mm: body.thickness_mm,
+            test_type: body.test_type || "card",
+            wizard_pattern: body.test_type === "kerf",
+            laser_mode: body.test_type === "kerf" ? "cut" : "engrave",
+            engraving_mode: body.test_type === "kerf" ? "" : "raster",
+            width_mm: 82,
+            height_mm: 86,
+            rows: 2,
+            columns: 2,
+            cell_count: 4,
+            power_min: 150,
+            power_max: 700,
+            speed_min: 600,
+            speed_max: 2400,
+            time_estimate: { estimated_seconds: 120 },
+            cells: [{ cell_number: 1, row: 1, column: 1, power: 200, speed: 600, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      throw new TypeError("socket hang up after write");
+    }
+    if (url === "/api/material-lab/status") {
+      const done = statusMode === "completed";
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            status: done ? "completed" : "sending",
+            send_result: {
+              status: done ? "completed" : "sending",
+              running: !done,
+              lines_sent: done ? 100 : 42,
+              total_lines: 100,
+              target: "192.0.2.10:23",
+            },
+          },
+        },
+      };
+    }
+    return { ok: true, status: 200, data: { success: true, result: {} } };
+  };
+
+  const machine = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function ThrowProbe() {
+    burn = useTestBurn({
+      machine,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: true,
+      postJsonFn: postJsonStub,
+    });
+    return null;
+  }
+
+  const host = createHookHost(ThrowProbe);
+  try {
+    host.render({});
+    await tick(20);
+
+    // 验证向导生成文案不含行话“向导测试已生成”
+    await burn.generateWizardPattern({ material: "椴木", thickness_mm: 3, test_type: "kerf" });
+    await tick(20);
+    assert.doesNotMatch(burn.matrixStatus, /向导测试已生成/, "向导生成文案不得含行话“向导测试已生成”");
+
+    // 生成普通测试卡并触发发送异常
+    await burn.generate();
+    await tick(20);
+    const sendPromise = burn.confirmAndSend();
+    await tick(15);
+    assert.ok(pendingDialog, "应弹出试刻确认框");
+    assert.equal(pendingDialog.defaultFocus, "cancel", "实际弹出的试刻确认框默认焦点必须在取消");
+    appDialog.resolveDialog(pendingDialog.id, true);
+    const sendRes = await sendPromise;
+    await tick(20);
+
+    assert.equal(sendRes.ok, true, "发送异常按结果未知跟踪，不伪报失败");
+    assert.equal(burn.running, true, "发送异常后必须保持 running 跟踪态");
+    assert.equal(burn.matrixSendState?.connectionLost, true, "发送异常后必须标记结果未知");
+    assert.deepEqual(
+      inFlight.inFlightContexts().map((x) => x.jobId),
+      ["cal-throw-1"],
+      "发送异常绝不能结清急停目标",
+    );
+
+    // 轮询拿到进行中进度：大白话不含“正在逐行下发”
+    await tick(900);
+    assert.doesNotMatch(burn.matrixStatus, /正在逐行下发/, "进行中状态不得含行话“正在逐行下发”");
+
+    // 轮询拿到完成终态：大白话提示“刻好了，挑一格最好看的”，并结清急停目标
+    statusMode = "completed";
+    await tick(1100);
+    assert.equal(burn.matrixStatus, "刻好了，挑一格最好看的");
+    assert.deepEqual(inFlight.inFlightContexts(), [], "试刻完成后必须结清急停目标");
+  } finally {
+    host.unmount();
+    unsubDlg();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+    globalThis.fetch = prevFetch;
+  }
+});

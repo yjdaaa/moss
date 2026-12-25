@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { cellAxisText, powerScaleToPercent } from "../../materialLabState.js";
+import { powerScaleToPercent } from "../../materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { PreviewBox } from "../../ui/index.js";
 import { arrangeCellsForBoard } from "./materialHelpers.js";
@@ -191,13 +191,21 @@ export function TestBurnBoard({
           {(() => {
             const hit = rawCells.find((c, i) => (Math.round(Number(c?.cell_number)) || i + 1) === selectedCellNumber);
             if (!hit) return `已选第 ${selectedCellNumber} 格`;
-            const xTxt = preview.x_axis ? cellAxisText(hit, preview.x_axis, "x") : `${powerScaleToPercent(hit.power)}%`;
-            const yTxt = preview.test_type === "interval"
-              ? `线距 ${hit.line_interval_mm ?? "-"} mm`
-              : preview.y_axis
-                ? cellAxisText(hit, preview.y_axis, "y")
-                : `${hit.speed ?? "-"} mm/min`;
-            return `已选第 #${selectedCellNumber} 格：${xTxt}${preview.test_type === "interval" ? ` · ${yTxt}` : ` · ${yTxt}`}`;
+            const formatAxis = (axis) => {
+              if (axis === "power") return `功率 ${powerScaleToPercent(hit.power)}%`;
+              if (axis === "speed") return `速度 ${hit.speed ?? "-"} mm/min`;
+              if (axis === "interval") return `线距 ${hit.line_interval_mm ?? "-"} mm`;
+              if (axis === "passes") return `${hit.passes ?? 1} 遍`;
+              return "";
+            };
+            if (preview.test_type === "interval") {
+              return `已选第 ${selectedCellNumber} 格：线距 ${hit.line_interval_mm ?? "-"} mm`;
+            }
+            const parts = [
+              formatAxis(preview.x_axis || "power"),
+              formatAxis(preview.y_axis || "speed"),
+            ].filter(Boolean);
+            return `已选第 ${selectedCellNumber} 格：${parts.join(" · ")}`;
           })()}
         </p>
       ) : null}

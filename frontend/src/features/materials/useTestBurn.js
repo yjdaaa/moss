@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
+import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson as defaultPostJson } from "../../api/client.js";
 import { showAlert, showConfirm, showEstopResult } from "../../appDialog.js";
 import { applyJobPoll, startJobPolling } from "../../approvalJobMonitor.js";
 import { settleInFlight, trackInFlight } from "../../app/inFlightTargets.js";
@@ -35,7 +35,6 @@ import {
   resolveMatrixModeParams,
   takeMaterialLabIntent,
   wizardPatternContextSignature,
-  wizardPatternLine,
 } from "../../materialLabState.js";
 import { notifyMaterialsUpdated } from "../../materialSelectState.js";
 import { exportFile, savedMessage } from "../../saveFile.js";
@@ -99,9 +98,88 @@ export function formatEstimatedDuration(timeEstimate) {
   return "未知";
 }
 
+function friendlyWizardPatternLine(preview) {
+  if (!preview?.wizard_pattern) return "";
+  const cells = Array.isArray(preview.cells) ? preview.cells : [];
+  if (preview.test_type === "scan_offset") {
+    return `来回对齐测试：${cells.length} 个实心小方块，速度 ${cells.map((c) => c.speed).join(" / ")} mm/min`;
+  }
+  if (preview.test_type === "overscan") {
+    const over = Number(cells[1]?.overscan_mm);
+    return `两头多走一点对比：左块不加过扫描，右块 ${Number.isFinite(over) ? over.toFixed(1) : "-"} mm`;
+  }
+  if (preview.test_type === "kerf") {
+    const cell = cells[0] || {};
+    const powerText = cell.power != null ? `${powerScaleToPercent(cell.power)}%` : "按切割参数";
+    return `切缝测试：功率 ${powerText} · 速度 ${cell.speed ?? "-"} mm/min × ${cell.passes ?? 1} 遍，切一个 ${preview.square_mm ?? 20} mm 方块，会切穿材料`;
+  }
+  return "";
+}
+
+function friendlySendOutcome(outcome) {
+  if (!outcome) return outcome;
+  if (outcome.kind === "sending") {
+    const total = outcome.sendState?.total_lines || 0;
+    const warns = Array.isArray(outcome.sendState?.warnings) ? outcome.sendState.warnings : [];
+    const warnSuffix = warns.length > 0 ? `；注意：${warns.join("；")}` : "";
+    return {
+      ...outcome,
+      status: total > 0 ? `正在试刻（0 / ${total} 行）…${warnSuffix}` : `正在试刻…${warnSuffix}`,
+    };
+  }
+  if (outcome.kind === "unknown") {
+    return {
+      ...outcome,
+      status: "结果未知（连接中断或超时），正在查询机器状态，请不要重复开始；需要停机请按急停。",
+    };
+  }
+  if (outcome.kind === "failed") {
+    const reason = String(outcome.status || "").replace(/^发送失败:\s*/, "");
+    return {
+      ...outcome,
+      status: `没能开始试刻：${reason || "条件未满足"}`,
+    };
+  }
+  return outcome;
+}
+
+function friendlyPollOutcome(outcome, job, res, { isWizard = false } = {}) {
+  if (!outcome) return outcome;
+  if (job?.connectionLost) {
+    return {
+      ...outcome,
+      status: "暂时查不到机器状态，正在重试；机器可能还在刻，请到机器旁确认。",
+    };
+  }
+  const sr = res?.data?.result?.send_result || {};
+  if (outcome.terminal) {
+    if (job.status === "completed") {
+      return {
+        ...outcome,
+        status: isWizard ? "刻好了，用尺量一下再填数" : "刻好了，挑一格最好看的",
+      };
+    }
+    const errSuffix = sr.error ? `（${sr.error}）` : "";
+    return {
+      ...outcome,
+      status:
+        job.status === "cancelled"
+          ? `试刻已停下来，请到机器旁确认状态${errSuffix}`
+          : `试刻没完成，请到机器旁确认状态${errSuffix}`,
+    };
+  }
+  const sent = job.progress?.sent ?? outcome.sendState?.lines_sent ?? 0;
+  const total = job.progress?.total ?? outcome.sendState?.total_lines ?? 0;
+  return {
+    ...outcome,
+    status: total > 0 ? `正在试刻（${sent} / ${total} 行）…` : "正在试刻…",
+  };
+}
+
 /**
  * 构造发送试刻 / 校准图案前的完整二次确认框配置（对齐安全底线与 AppDialog 结构化清单）。
- * 必列：目标设备、尺寸、功率与速度范围、预计时间、风险、空跑状态、护目镜；切缝测试写明“会切穿材料”。
+ * 必列：目标设备、尺寸、功率与速度范围、预计时间、风险、空跑状态、护目镜；默认焦点在“取消”防回车出光；
+ * 切缝测试写明“会切穿材料”。
  */
 export function buildTestBurnConfirmDialog({
   preview,
@@ -135,7 +213,7 @@ export function buildTestBurnConfirmDialog({
   const pMin = preview?.power_min;
   const pMax = preview?.power_max;
   const powerText = Number.isFinite(Number(pMin)) && Number.isFinite(Number(pMax))
-    ? `${powerScaleToPercent(pMin)}% ~ ${powerScaleToPercent(pMax)}%（S${pMin}~S${pMax}）`
+    ? `${powerScaleToPercent(pMin)}% ~ ${powerScaleToPercent(pMax)}%`
     : "按图案参数";
   const sMin = preview?.speed_min;
   const sMax = preview?.speed_max;
@@ -146,7 +224,7 @@ export function buildTestBurnConfirmDialog({
   const dryRunActive = Boolean(dryRunStatus?.active || dryRunStatus?.enabled);
   const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   const dryRunLabel = dryRunActive ? "空跑中（激光不出光）" : "正常出光";
-  const patternLine = wizardPatternLine(preview);
+  const patternLine = friendlyWizardPatternLine(preview);
   const isKerf = preview?.wizard_pattern && preview?.test_type === "kerf";
   const isCard = preview?.test_type === "card";
   const isInterval = preview?.test_type === "interval";
@@ -157,7 +235,7 @@ export function buildTestBurnConfirmDialog({
       ? `综合测试卡（${laserClassLabel(preview?.laser_class)} · ${cellCount} 格 + 灰阶条）`
       : isInterval
         ? `线距测试（${preview?.interval_min_mm ?? "-"} ~ ${preview?.interval_max_mm ?? "-"} mm · ${cellCount} 块）`
-        : `${modeInfo.label}参数网格（${cellCount} 格）`;
+        : `${modeInfo.label}试刻格子（${cellCount} 格）`;
 
   const items = [
     { label: "目标设备", value: targetLabel || "未指定", mono: true },
@@ -168,7 +246,7 @@ export function buildTestBurnConfirmDialog({
     { label: "速度范围", value: speedText, mono: true },
     { label: "预计时间", value: durationText },
     { label: "空跑状态", value: dryRunLabel },
-    { label: "从哪里开始", value: "当前激光头位置（左下角，G92 X0 Y0）" },
+    { label: "从哪里开始", value: "当前激光头位置（左下角）" },
   ];
 
   const warningParts = [];
@@ -183,10 +261,13 @@ export function buildTestBurnConfirmDialog({
   return {
     title: isKerf
       ? "确认开始切缝测试（会切穿材料）"
-      : legacy.title,
-    confirmText: legacy.confirmText,
+      : isCard
+        ? "确认开始试刻测试卡"
+        : "确认开始试刻",
+    confirmText: "确认开始试刻",
     cancelText: "取消",
     tone: "warning",
+    defaultFocus: "cancel",
     message: dryRunNotice
       ? `${dryRunNotice}`
       : isKerf
@@ -205,7 +286,7 @@ export function buildTestBurnConfirmDialog({
 /**
  * 试刻与校准测试图案的生成、确认发送、轮询、急停、导出刀路与选格写回 hook（material.md §3.5）。
  * - 可挂在外壳层：通过 `sessionStorage` 记 `calibration_id`，弹层关掉再打开能无缝接上正在刻的那块；
- * - 完整守卫过期、目标变更、通道失配、设备忙、确认到发送之间按急停、409 机器不匹配与 status 0 断连；
+ * - 完整守卫过期、目标变更、通道失配、设备忙、确认到发送之间按急停、409 机器不匹配与 status 0 / 网络异常结果未知；
  * - 选格写回始终取测试记录里的材料/厚度/用途，不用当前选中项。
  */
 export function useTestBurn({
@@ -218,6 +299,8 @@ export function useTestBurn({
   readOnly = false,
   defaultTestType = null,
   restoreActive = false,
+  active = true,
+  postJsonFn = defaultPostJson,
   askSaveTarget = null,
   onWizardChange = null,
   onSelectModeAfterSave = null,
@@ -297,12 +380,14 @@ export function useTestBurn({
   const onReloadLibraryRef = useRef(onReloadLibrary);
   const onIntentAppliedRef = useRef(onIntentApplied);
   const machineRef = useRef(machine);
+  const postJsonRef = useRef(postJsonFn);
   askSaveTargetRef.current = askSaveTarget;
   onWizardChangeRef.current = onWizardChange;
   onSelectModeAfterSaveRef.current = onSelectModeAfterSave;
   onReloadLibraryRef.current = onReloadLibrary;
   onIntentAppliedRef.current = onIntentApplied;
   machineRef.current = machine;
+  postJsonRef.current = postJsonFn;
 
   const currentLabTarget = machine?.target || "";
   const currentTargetKey = machine?.targetKey || "";
@@ -381,30 +466,35 @@ export function useTestBurn({
     };
   }, []);
 
-  // 顶栏常驻急停与「停止测试」共用：按 calibration_id 停，并补上已连接设备目标；不伪造 cancelled，等后端落定终态
+  // 顶栏常驻急停与「停止」共用：仅在试刻进行中或材料/试刻界面可见时认领，避免常驻外壳时干扰其他页的未连接急停判定
   const handleStopMatrix = usePageEmergencyStop(
     () => withConnectedEstopTarget(
-      visibleEstopContext(
-        isMatrixRunning ? matrixId : "",
-        estopTargetArgs({
-          connection_mode: machine?.connectionMode,
-          port: machine?.serialPort,
-          baudrate: machine?.baudrate,
-          network_host: machine?.networkHost,
-          network_telnet_port: machine?.telnetPort,
-        }),
-        matrixSendState?.target,
-      ),
-      connectionStatus,
+      active || isMatrixRunning
+        ? {
+            ...visibleEstopContext(
+              isMatrixRunning ? matrixId : "",
+              estopTargetArgs({
+                connection_mode: machine?.connectionMode,
+                port: machine?.serialPort,
+                baudrate: machine?.baudrate,
+                network_host: machine?.networkHost,
+                network_telnet_port: machine?.telnetPort,
+              }),
+              matrixSendState?.target,
+            ),
+            ...(active ? {} : { consume: false }),
+          }
+        : [],
+      active ? connectionStatus : null,
     ),
     (outcome, run) => {
       const msg = outcome.kind === "sent"
-        ? `${outcome.message || "急停 0x18 已发送"}。软件急停不代表物理停机，请现场核实机器状态；必要时按实体急停。`
-        : `${outcome.message || "急停发送失败"}。请立即按控制器实体急停按钮！`;
+        ? `${outcome.message || "急停已发送"}。软件停止不等于断电，请到机器旁确认；必要时按实体急停。`
+        : `${outcome.message || "停止发送失败"}。请立即按机器实体急停按钮！`;
       setMatrixStatus(msg);
       void showEstopResult(msg, {
         run,
-        title: outcome.kind === "sent" ? "已发送急停 0x18" : "急停未确认",
+        title: outcome.kind === "sent" ? "已发送急停" : "急停未确认",
         tone: outcome.kind === "sent" ? "warning" : "error",
       });
     },
@@ -452,12 +542,14 @@ export function useTestBurn({
       trackInFlight(calibrationId, initialTarget || null);
       let state = { id: calibrationId, kind: "calibration", status: "sending", progress: null };
       const stop = startJobPolling(
-        (signal) => postJson("/api/material-lab/status", { calibration_id: calibrationId }, { signal }),
+        (signal) => postJsonRef.current("/api/material-lab/status", { calibration_id: calibrationId }, { signal }),
         (res) => {
           if (!mountedRef.current) return;
           state = applyJobPoll(state, calibrationId, "calibration", res);
-          const outcome = matrixPollOutcome(null, state, res);
-          applyPollResult(state, res);
+          const rawOutcome = matrixPollOutcome(matrixSendStateRef.current, state, res);
+          const isWizard = Boolean(matrixPreviewRef.current?.wizard_pattern || res?.data?.result?.wizard_pattern);
+          const outcome = friendlyPollOutcome(rawOutcome, state, res, { isWizard });
+          applyPollResult(state, res, outcome);
           if (outcome.terminal) {
             stop();
             matrixPollRef.current = null;
@@ -489,7 +581,7 @@ export function useTestBurn({
   const restoreFromStorage = useCallback(async () => {
     const stored = readStoredTestBurn();
     if (!stored?.calibrationId) return null;
-    const res = await postJson(
+    const res = await postJsonRef.current(
       "/api/material-lab/status",
       { calibration_id: stored.calibrationId },
       { timeoutMs: DEFAULT_READ_TIMEOUT_MS },
@@ -536,9 +628,9 @@ export function useTestBurn({
       }),
       wizardContextSig: rec.wizard_pattern ? currentWizardContextSig : "",
       status: running
-        ? `已接上正在进行的试刻（${sr?.lines_sent || 0}/${sr?.total_lines || 0} 行）…`
+        ? `已接上正在进行的试刻（${sr?.lines_sent || 0} / ${sr?.total_lines || 0} 行）…`
         : recStatus === "completed"
-          ? "上次试刻已完成，请拍照自动挑或点选最好看的一格"
+          ? "刻好了，挑一格最好看的"
           : "已恢复上次生成的试刻记录",
     });
     if (sr || recStatus) {
@@ -552,9 +644,9 @@ export function useTestBurn({
           error: sr?.error,
         },
         status: running
-          ? `已接上正在进行的试刻（${sr?.lines_sent || 0}/${sr?.total_lines || 0} 行）…`
+          ? `已接上正在进行的试刻（${sr?.lines_sent || 0} / ${sr?.total_lines || 0} 行）…`
           : recStatus === "completed"
-            ? "上次试刻已完成，请拍照自动挑或点选最好看的一格"
+            ? "刻好了，挑一格最好看的"
             : undefined,
       });
     }
@@ -608,7 +700,7 @@ export function useTestBurn({
       laserClassEditedRef.current = true;
       setMatrixLaserClass(nextClass);
       if (readOnly || !isCurrentTargetConnected || !currentLabTarget) return;
-      void postJson("/api/machines", {
+      void postJsonRef.current("/api/machines", {
         action: "set_laser_class",
         target: currentLabTarget,
         laser_class: nextClass,
@@ -733,37 +825,37 @@ export function useTestBurn({
         ? "线距测试"
         : targetTestType === "card"
           ? "综合测试卡"
-          : `「${modeInfo.label}」标定矩阵`;
+          : `「${modeInfo.label}」试刻格子`;
     matrixBusyRef.current = true;
-    startMatrixBusy(`正在生成${testLabel} G-code 与预览...`);
+    startMatrixBusy(`正在准备${testLabel}预览…`);
 
     try {
-      const res = await postJson("/api/material-lab/preview", payload);
+      const res = await postJsonRef.current("/api/material-lab/preview", payload);
       if (res.ok && res.data?.success && res.data.result?.calibration_id) {
         const resData = res.data.result;
         matrixPollRef.current?.();
         matrixPollRef.current = null;
-        const est = resData.time_estimate?.estimated_minutes;
+        const estText = resData.time_estimate ? formatEstimatedDuration(resData.time_estimate) : "";
         const sizeStr = resData.width_mm && resData.height_mm
-          ? `，外框 ${Number(resData.width_mm).toFixed(0)}×${Number(resData.height_mm).toFixed(0)} mm`
+          ? `，约 ${Number(resData.width_mm).toFixed(0)}×${Number(resData.height_mm).toFixed(0)} mm`
           : "";
         const warnList = Array.isArray(resData.warnings)
           ? resData.warnings.filter((w) => typeof w === "string" && w.trim())
           : [];
-        const warnStr = warnList.length > 0 ? `；⚠️ ${warnList.join("；")}` : "";
+        const warnStr = warnList.length > 0 ? `；注意：${warnList.join("；")}` : "";
         const generatedLabel =
           resData.test_type === "interval"
             ? "线距测试"
             : resData.test_type === "card"
               ? "综合测试卡"
-              : `${modeInfo.label}矩阵`;
+              : `${modeInfo.label}试刻格子`;
         matrixBusyRef.current = false;
         applyPreviewGenerated({
           calibrationId: resData.calibration_id,
           preview: resData,
           matrixSignature: sigSnapshot,
           wizardContextSig: "",
-          status: `${generatedLabel}已生成（${resData.cell_count || 0} 格${sizeStr}${typeof est === "number" ? `，约 ${est.toFixed(1)} 分钟` : ""}）；发送实机测试后点选最佳格${warnStr}`,
+          status: `${generatedLabel}准备好了（${resData.cell_count || 0} 格${sizeStr}${estText && estText !== "未知" ? `，${estText}` : ""}），放好材料就能开始${warnStr}`,
         });
         matrixIdRef.current = resData.calibration_id;
         matrixPreviewRef.current = resData;
@@ -835,9 +927,9 @@ export function useTestBurn({
     async (payload) => {
       const wizardCtxSnapshot = currentWizardContextSig;
       matrixBusyRef.current = true;
-      startMatrixBusy("正在生成向导测试刀路...");
+      startMatrixBusy("正在准备测试方块…");
       try {
-        const res = await postJson("/api/material-lab/preview", {
+        const res = await postJsonRef.current("/api/material-lab/preview", {
           ...payload,
           work_area_width_mm: effectiveWorkspaceLimits.x_travel_mm,
           work_area_height_mm: effectiveWorkspaceLimits.y_travel_mm,
@@ -848,18 +940,18 @@ export function useTestBurn({
           const record = res.data.result;
           matrixPollRef.current?.();
           matrixPollRef.current = null;
-          const est = record.time_estimate?.estimated_minutes;
+          const estText = record.time_estimate ? formatEstimatedDuration(record.time_estimate) : "";
           const warnList = Array.isArray(record.warnings)
             ? record.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];
-          const warnStr = warnList.length > 0 ? `；⚠️ ${warnList.join("；")}` : "";
+          const warnStr = warnList.length > 0 ? `；注意：${warnList.join("；")}` : "";
           matrixBusyRef.current = false;
           applyPreviewGenerated({
             calibrationId: record.calibration_id,
             preview: record,
             matrixSignature: currentMatrixSig,
             wizardContextSig: wizardCtxSnapshot,
-            status: `向导测试已生成（${record.cell_count || 0} 块，外框 ${Number(record.width_mm || 0).toFixed(0)}×${Number(record.height_mm || 0).toFixed(0)} mm${typeof est === "number" ? `，约 ${est.toFixed(1)} 分钟` : ""}）；放好样板后点【发送测试】${warnStr}`,
+            status: `测试方块准备好了（${record.cell_count || 0} 块，${Number(record.width_mm || 0).toFixed(0)}×${Number(record.height_mm || 0).toFixed(0)} mm${estText && estText !== "未知" ? `，${estText}` : ""}），放好材料就能开始${warnStr}`,
           });
           matrixIdRef.current = record.calibration_id;
           matrixPreviewRef.current = record;
@@ -950,8 +1042,8 @@ export function useTestBurn({
         const activeId = overrideRecord?.calibration_id || matrixIdRef.current;
         const activePreview = overrideRecord || matrixPreviewRef.current;
         if (!overrideRecord && matrixStaleRef.current) {
-          showAlert("矩阵参数或目标材料已修改，请先点击【生成矩阵】更新刀路后再发送。", {
-            title: "标定矩阵已过期",
+          showAlert("材料或参数改过了，请先重新生成预览再开始。", {
+            title: "测试图已过期",
             tone: "warning",
           });
           return { ok: false, reason: "stale" };
@@ -998,12 +1090,14 @@ export function useTestBurn({
                 warning: dialog.warning,
                 confirmText: dialog.confirmText,
                 cancelText: dialog.cancelText,
+                defaultFocus: dialog.defaultFocus || "cancel",
               }
             : {
                 title: dialog.title,
                 tone: "warning",
                 confirmText: dialog.confirmText,
                 cancelText: "取消",
+                defaultFocus: "cancel",
               },
         );
         if (!confirmed) return { ok: false, reason: "cancelled" };
@@ -1013,8 +1107,8 @@ export function useTestBurn({
           return { ok: false, reason: "estop" };
         }
         if (matrixStaleRef.current || matrixIdRef.current !== activeId) {
-          showAlert("确认期间矩阵参数或目标材料已修改，已拦截发送，请先重新生成矩阵。", {
-            title: "标定矩阵已过期",
+          showAlert("确认期间材料或参数改过了，已拦截发送，请重新生成预览。", {
+            title: "测试图已过期",
             tone: "warning",
           });
           return { ok: false, reason: "stale_during_confirm" };
@@ -1027,28 +1121,32 @@ export function useTestBurn({
           return { ok: false, reason: "target_changed" };
         }
 
+        const persistRunning = () => {
+          if (!restoreActive) return;
+          writeStoredTestBurn({
+            calibrationId: activeId,
+            material: activePreview?.material || material,
+            thickness: activePreview?.surface_entry
+              ? "surface"
+              : String(activePreview?.thickness_mm ?? thickness),
+            mode: matrixMode,
+            testType: activePreview?.test_type || matrixTestType,
+            running: true,
+          });
+        };
+
         matrixBusyRef.current = true;
-        startMatrixBusy(`正在握手并向 ${built.targetLabel} 下发标定矩阵...`);
+        startMatrixBusy(`正在连接 ${built.targetLabel} 并准备试刻…`);
         trackInFlight(activeId, built.estopForm);
         try {
+          const postJson = postJsonRef.current;
           const res = await postJson("/api/material-lab/send", built.payload);
-          const outcome = matrixSendOutcome(res, built);
+          const outcome = friendlySendOutcome(matrixSendOutcome(res, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
           if (outcome.poll) {
             startMatrixPolling(activeId, { initialTarget: built.estopForm, persist: restoreActive });
-            if (restoreActive) {
-              writeStoredTestBurn({
-                calibrationId: activeId,
-                material: activePreview?.material || material,
-                thickness: activePreview?.surface_entry
-                  ? "surface"
-                  : String(activePreview?.thickness_mm ?? thickness),
-                mode: matrixMode,
-                testType: activePreview?.test_type || matrixTestType,
-                running: true,
-              });
-            }
+            persistRunning();
           } else {
             settleInFlight(activeId);
           }
@@ -1059,12 +1157,14 @@ export function useTestBurn({
             });
           }
           return { ok: outcome.kind === "sending" || outcome.kind === "unknown", outcome };
-        } catch (e) {
+        } catch {
+          // 请求可能已发出：与 status 0 一样按“结果未知”持续跟踪，绝不报失败、绝不结清急停目标
+          const outcome = friendlySendOutcome(matrixSendOutcome({ ok: false, status: 0, data: null }, built));
           matrixBusyRef.current = false;
-          settleInFlight(activeId);
-          const msg = e instanceof Error ? e.message : String(e);
-          finishMatrixBusy(`发送网络异常: ${msg}`);
-          return { ok: false, reason: "network_error", error: msg };
+          applySendOutcome(outcome);
+          startMatrixPolling(activeId, { initialTarget: built.estopForm, persist: restoreActive });
+          persistRunning();
+          return { ok: true, outcome };
         }
       });
     },
@@ -1079,7 +1179,6 @@ export function useTestBurn({
       startMatrixBusy,
       applySendOutcome,
       startMatrixPolling,
-      finishMatrixBusy,
       setMatrixStatus,
     ],
   );
@@ -1164,7 +1263,7 @@ export function useTestBurn({
       beginSaveCell(cellNumber);
 
       try {
-        const res = await postJson("/api/material-lab/select-cell", {
+        const res = await postJsonRef.current("/api/material-lab/select-cell", {
           calibration_id: activeId,
           cell_number: cellNumber,
           material: targetMat,
@@ -1175,13 +1274,13 @@ export function useTestBurn({
         });
         if (res.ok && res.data?.success) {
           const savedSurface = res.data.result?.selected_cell?.surface === true || activePreview?.surface_entry === true;
-          const thickDesc = savedSurface ? "表面通用" : `${targetThick}mm`;
+          const thickDesc = savedSurface ? "表面通用" : `${targetThick} mm`;
           if (saveTo === "machine") {
-            setMatrixStatus(`已将单元格 #${cellNumber} 存为这台机器（${machineLabel}）的「${targetMat} ${thickDesc}」实测参数！`);
+            setMatrixStatus(`已把第 ${cellNumber} 格存给这台机器（${machineLabel}）的「${targetMat} ${thickDesc}」`);
           } else if (saveTo === "both") {
-            setMatrixStatus(`已将单元格 #${cellNumber} 同时存为这台机器实测与「${targetMat} ${thickDesc}」通用推荐！`);
+            setMatrixStatus(`已把第 ${cellNumber} 格同时存给这台机器和「${targetMat} ${thickDesc}」通用推荐`);
           } else {
-            setMatrixStatus(`已将单元格 #${cellNumber} 保存为「${targetMat} ${thickDesc}」推荐参数！`);
+            setMatrixStatus(`已把第 ${cellNumber} 格存为「${targetMat} ${thickDesc}」通用推荐`);
           }
           onSelectModeAfterSaveRef.current?.(targetUiMode);
 

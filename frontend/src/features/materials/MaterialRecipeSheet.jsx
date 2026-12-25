@@ -193,7 +193,6 @@ export function MaterialRecipeSheet({
               }}
               data-testid="recipe-power-range"
             />
-            <p className="m-mat-inline-note">{formatPowerScaleHint(cell.maxPower, { withScale: true })}</p>
 
             <Range
               label="速度"
@@ -369,6 +368,7 @@ export function MaterialRecipeSheet({
                   label="精确功率"
                   type="number"
                   unit="%"
+                  hint={formatPowerScaleHint(cell.maxPower, { withScale: true })}
                   value={String(powerPct)}
                   readOnly={readOnly}
                   onChange={(val) => {

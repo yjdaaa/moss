@@ -106,19 +106,19 @@ const SHEET_META = {
     title: "来回对齐（扫描偏移）",
     symptom: "两行对不齐，涂满或文字边缘像锯齿一样发毛",
     how: "按几种速度各刻一个实心小方块，刻完用尺看每块左右边错开多少 mm，填进偏移表（跟机器走）。",
-    genLabel: "生成测试方块",
+    genLabel: "生成方块",
   },
   overscan: {
     title: "两头多走一点（过扫描）",
     symptom: "涂满图案的左右两头颜色发黑、像黑点",
     how: "刻左右两块：左块不过扫描，右块用当前设置。如果右块两头仍发黑，加大过扫描存进材料库。",
-    genLabel: "生成对比方块",
+    genLabel: "生成对比块",
   },
   kerf: {
     title: "切缝补偿",
     symptom: "切下来的零件比设计尺寸小一圈、拼插太松",
     how: "按切割参数切一个 20 mm 方块（会切穿材料），用卡尺量实际边长，软件自动算出每边切缝补偿。",
-    genLabel: "生成 20 mm 切缝方块",
+    genLabel: "生成切缝块",
   },
   time: {
     title: "预计时间校准",
@@ -199,10 +199,11 @@ export function FineCalibrationSheet({
               variant="danger"
               icon={<Square aria-hidden="true" />}
               data-estop="true"
+              aria-label="立即停止（急停 0x18）"
               onClick={testBurn.stop}
               data-testid="fine-cal-stop-btn"
             >
-              停止（急停 0x18）
+              立即停止
             </Button>
           </div>
         ) : (
@@ -229,7 +230,7 @@ export function FineCalibrationSheet({
               }}
               data-testid="fine-cal-send-btn"
             >
-              {pattern && !testBurn.stale ? "发送测试（先确认）" : "生成并试刻"}
+              {pattern && !testBurn.stale ? "开始试刻" : "生成并试刻"}
             </Button>
           </div>
         )
@@ -292,7 +293,7 @@ export function FineCalibrationSheet({
         </Group>
 
         {isRunning ? (
-          <Group label="正在下发测试">
+          <Group label="正在试刻">
             <CardBlock className="m-mat-stack">
               <div className="m-test-prg">
                 <b className="m-test-prg-pct m-num">{progressPct}%</b>

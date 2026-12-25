@@ -160,7 +160,7 @@ export function useFineCalibration({
       const record = await onGeneratePatternRef.current?.(built.payload);
       if (record) {
         setMeasured({});
-        setNote("测试刀路已生成（只生成，不出光）。确认样板放好后点「发送测试」，会先弹出确认框。");
+        setNote("测试方块准备好了（还没出光）。确认材料放好后就能开始试刻。");
       }
       return record || null;
     },

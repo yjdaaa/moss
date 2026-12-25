@@ -65,6 +65,7 @@ export function TestBurnSheet({
   onOpenConnection = null,
   onUseMaterial = null,
   onWizardChange = null,
+  onSelectionChange = null,
   testBurn: externalTestBurn = null,
   library: externalLibrary = null,
   machine: externalMachine = null,
@@ -216,7 +217,7 @@ export function TestBurnSheet({
     setSavedSummary(null);
     setStepOverride(null);
     if (!testBurn.matrixId || testBurn.stale) {
-      await testBurn.generateAndSend();
+      await testBurn.generateAndSend({ material: activeMaterial, thickness: activeThickness });
     } else {
       await testBurn.confirmAndSend({ structuredDialog: true });
     }
@@ -341,16 +342,17 @@ export function TestBurnSheet({
       return (
         <div className="m-mat-sheet-foot-wide">
           <Button variant="sec" onClick={() => handleClose("minimize")} data-testid="test-burn-minimize-btn">
-            收起（后台继续）
+            先收起
           </Button>
           <Button
             variant="danger"
             icon={<Square aria-hidden="true" />}
             data-estop="true"
+            aria-label="立即停止（急停 0x18）"
             onClick={testBurn.stop}
             data-testid="test-burn-stop-btn"
           >
-            停止（急停 0x18）
+            立即停止
           </Button>
         </div>
       );
@@ -475,7 +477,9 @@ export function TestBurnSheet({
                           onClick={() => {
                             setSelectedMaterial(mat);
                             const nextKeys = sortedThicknessKeys(library.materials?.[mat]);
-                            if (nextKeys.length > 0) setSelectedThickness(nextKeys[0]);
+                            const nextThick = nextKeys.length > 0 ? nextKeys[0] : activeThickness;
+                            if (nextKeys.length > 0) setSelectedThickness(nextThick);
+                            onSelectionChange?.({ material: mat, thickness: nextThick });
                           }}
                         >
                           {mat}
@@ -488,7 +492,10 @@ export function TestBurnSheet({
                       size="sm"
                       label="试刻厚度"
                       value={activeThickness}
-                      onChange={setSelectedThickness}
+                      onChange={(val) => {
+                        setSelectedThickness(val);
+                        onSelectionChange?.({ material: activeMaterial, thickness: val });
+                      }}
                       options={thicknessKeys.map((k) => ({
                         value: k,
                         label: isSurfaceKey(k) ? "表面" : `${k} mm`,
@@ -523,7 +530,7 @@ export function TestBurnSheet({
                 title={machine.connected ? "移动激光头" : "先连接雕刻机"}
                 subtitle={
                   machine.connected
-                    ? "对准边角料的左下角（起点 G92 X0 Y0）"
+                    ? "把激光头移到边角料的左下角"
                     : "连上机器后才能移动激光头与开始试刻"
                 }
                 chevron
@@ -744,7 +751,7 @@ export function TestBurnSheet({
                       size="sm"
                       icon={<SlidersHorizontal aria-hidden="true" />}
                       busy={testBurn.matrixBusy}
-                      onClick={() => void testBurn.generate()}
+                      onClick={() => void testBurn.generate({ material: activeMaterial, thickness: activeThickness })}
                       data-testid="test-burn-preview-only-btn"
                     >
                       先生成预览
@@ -821,7 +828,7 @@ export function TestBurnSheet({
               </Warn>
             ) : (
               <p className="m-mat-inline-note">
-                按「停止」会立即发送急停 0x18（不加确认），并等待机器返回终态；软件急停不等于断电。
+                收起后会在后台继续刻；点「立即停止」会马上停机，不需要再确认，软件停止不等于断电。
               </p>
             )}
           </>

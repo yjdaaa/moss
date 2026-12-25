@@ -144,7 +144,14 @@ html.is-phone .m-mat-th-add {
 }
 
 .m-mat-sheet-foot-wide .m-btn {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 12px;
+}
+
+html.is-phone .m-mat-sheet-foot-wide .m-btn {
+  font-size: var(--m-fs-15);
+  padding: 0 10px;
 }
 
 .m-mat-diff-list {
