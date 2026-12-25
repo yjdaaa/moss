@@ -37,6 +37,7 @@ export const WEBGL_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/layered-s4.browser.mjs",
   "tests/twin-estop.browser.mjs",
   "tests/phone-twin.browser.mjs",
+  "tests/twin-sheet.browser.mjs",
 ]);
 // voice-center.browser.mjs 不使用 WebGL，但在 2-vCPU CI（jobs <= 2）下会与 WebGL 争抢 CPU；
 // 高并发本机（jobs >= 4）下允许它与 WebGL/普通测试并行，消除阻塞队尾造成的空等。
