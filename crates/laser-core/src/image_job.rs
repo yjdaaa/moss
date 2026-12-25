@@ -6,7 +6,9 @@
 //! 2. 成品尺寸按用户给的宽 / 高（mm）确定，同时给宽高时按比例放进这个框；都没给时按材料像素间距
 //!    换算原图尺寸，超出机器幅面就按比例缩到幅面内并标记 `auto_fitted`；显式尺寸超出幅面直接拒绝；
 //! 3. 按材料像素间距重采样到雕刻网格；
-//! 4. 照片类（中间灰度多）用 Floyd–Steinberg 抖动，线稿类用 Otsu 阈值；也可显式指定。
+//! 4. 照片类（中间灰度多）用 Floyd–Steinberg 抖动，线稿类用 Otsu 阈值；也可显式指定；
+//! 5. 抖动、网点与变功率灰度把近白（灰度大于 [`NEAR_WHITE_LEVEL`]，反相后、中间调之前）当纯白，
+//!    白底不出光；阈值、边缘与直通不处理。245 及以下的浅灰底仍按灰度出光。
 //!
 //! 2026-11-16（技术书 r38）对齐 LightBurn Image Mode：另可选 Jarvis / Stucki / Atkinson 误差扩散、
 //! Ordered 有序抖动、Newsprint / Halftone 网点、Sketch 边缘、Grayscale 变功率，以及反相与直通（不重采样）。
@@ -15,6 +17,7 @@
 use image::{DynamicImage, GrayImage};
 use rayon::prelude::*;
 
+use crate::craft_post::NEAR_WHITE_LEVEL;
 use crate::image::{resize, resize_area};
 use crate::raster::{
     DitherAlgorithm, FlatGrid, apply_tone_gamma, dither_u8_flat, dither_u8_flat_serpentine,
@@ -663,6 +666,19 @@ pub fn prepare_raster_from_stage1(
     } else {
         None
     };
+    // 照片、扫描件的白底常是 246～254，抖动会撒出零星出光点、让机器每行扫满整幅，所以当纯白。
+    // 阈值与边缘要看原始灰度，直通要求原样，这三种不处理；明暗按中间调之前的灰度判断。
+    let whitened: Vec<u8>;
+    let raw = if options.pass_through || matches!(mode, ToneMode::Threshold | ToneMode::Sketch) {
+        raw
+    } else {
+        whitened = raw
+            .iter()
+            .zip(&resampled.data)
+            .map(|(&tone, &source)| if source > NEAR_WHITE_LEVEL { 255 } else { tone })
+            .collect();
+        &whitened
+    };
     let (w, h) = (grid_w as usize, grid_h as usize);
     let mut threshold = None;
     let mut levels = None;
@@ -786,6 +802,132 @@ mod tests {
         for (a, b) in normal.bitmap.data.iter().zip(negative.bitmap.data.iter()) {
             assert_ne!(a, b, "反相后每个像素出光与否对调");
         }
+    }
+
+    const DARK: u8 = 40;
+
+    /// 中间一块深色主体（120×120 里的 40..80），四周底色由 `background(x, y)` 给出。
+    fn subject_on(background: impl Fn(u32, u32) -> u8) -> GrayImage {
+        GrayImage::from_fn(120, 120, |x, y| {
+            let inside = (40..80).contains(&x) && (40..80).contains(&y);
+            Luma([if inside { DARK } else { background(x, y) }])
+        })
+    }
+
+    /// 246 ~ 254 的近白噪声
+    fn near_white_noise(x: u32, y: u32) -> u8 {
+        246 + ((x * 37 + y * 101 + x * y) % 9) as u8
+    }
+
+    const TONED_MODES: [ToneMode; 8] = [
+        ToneMode::Dither,
+        ToneMode::Atkinson,
+        ToneMode::Jarvis,
+        ToneMode::Stucki,
+        ToneMode::Ordered,
+        ToneMode::Newsprint,
+        ToneMode::Halftone,
+        ToneMode::Grayscale,
+    ];
+
+    #[test]
+    fn near_white_background_burns_nothing_and_leaves_the_subject_unchanged() {
+        for mode in TONED_MODES {
+            for negative in [false, true] {
+                for midtone_gamma in [1.0, 2.5] {
+                    let opts = ImageRasterOptions {
+                        mode,
+                        negative,
+                        midtone_gamma,
+                        gray_levels: MAX_GRAY_LEVELS,
+                        ..options()
+                    };
+                    let run = |background: &dyn Fn(u32, u32) -> u8| {
+                        let mut image = subject_on(background);
+                        if negative {
+                            image.pixels_mut().for_each(|p| p.0[0] = 255 - p.0[0]);
+                        }
+                        prepare_raster(&image, &opts).unwrap()
+                    };
+                    let noisy = run(&near_white_noise);
+                    let label = format!("{mode:?} negative={negative} gamma={midtone_gamma}");
+                    // 网点按格取平均、误差扩散会带出主体几个像素，离主体 8 像素外才算背景
+                    let stray = noisy
+                        .bitmap
+                        .rows()
+                        .enumerate()
+                        .flat_map(|(y, row)| row.iter().enumerate().map(move |(x, v)| (x, y, *v)))
+                        .filter(|&(x, y, v)| {
+                            v == 0 && !((32..88).contains(&x) && (32..88).contains(&y))
+                        })
+                        .count();
+                    assert_eq!(stray, 0, "{label}：近白底不应出光");
+                    assert!(burned(&noisy) > 800, "{label}：主体要照常出光");
+                    assert_eq!(noisy, run(&|_, _| 255), "{label}：应与纯白底逐点相同");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_white_cutoff_keeps_245_and_clears_246() {
+        let flat = |level: u8, mode: ToneMode| {
+            let image = GrayImage::from_pixel(200, 200, Luma([level]));
+            let opts = ImageRasterOptions {
+                mode,
+                gray_levels: MAX_GRAY_LEVELS,
+                ..options()
+            };
+            burned(&prepare_raster(&image, &opts).unwrap())
+        };
+        for mode in [ToneMode::Dither, ToneMode::Jarvis, ToneMode::Grayscale] {
+            assert_eq!(flat(246, mode), 0, "{mode:?}");
+            assert!(flat(245, mode) > 500, "{mode:?}：245 仍按浅灰处理");
+        }
+    }
+
+    #[test]
+    fn threshold_sketch_and_pass_through_still_see_the_raw_near_white() {
+        let image = subject_on(near_white_noise);
+        let raw = image.as_raw();
+        let run = |change: ImageRasterOptions| prepare_raster(&image, &change).unwrap();
+        let hard =
+            |value: u8| dither_u8_flat(raw, 120, 120, DitherAlgorithm::Threshold, f64::from(value));
+        // 阈值设在近白区间里：低于它的近白像素照旧出光
+        let explicit = run(ImageRasterOptions {
+            mode: ToneMode::Threshold,
+            threshold: Some(250),
+            ..options()
+        });
+        assert_eq!(explicit.bitmap, hard(250));
+        assert!(burned(&explicit) > 40 * 40);
+        // 自动识别成线稿、自动阈值
+        let auto = run(options());
+        assert_eq!(auto.mode, ToneMode::Threshold);
+        assert_eq!(auto.threshold, Some(otsu_threshold_raw(raw)));
+        assert_eq!(auto.bitmap, hard(otsu_threshold_raw(raw)));
+        let sketch = run(ImageRasterOptions {
+            mode: ToneMode::Sketch,
+            ..options()
+        });
+        assert_eq!(sketch.bitmap, sketch_edges_u8_flat(raw, 120, 120));
+        // 直通要求原样：近白照旧参与抖动
+        let direct = run(ImageRasterOptions {
+            mode: ToneMode::Dither,
+            pass_through: true,
+            ..options()
+        });
+        assert_eq!(
+            direct.bitmap,
+            dither_u8_flat_serpentine(raw, 120, 120, DitherAlgorithm::FloydSteinberg, 128.0)
+        );
+        assert!(
+            burned(&direct)
+                > burned(&run(ImageRasterOptions {
+                    mode: ToneMode::Dither,
+                    ..options()
+                }))
+        );
     }
 
     #[test]
