@@ -15,6 +15,7 @@ impl ApprovalService {
             db,
             read_db,
             ttl_seconds: approval_ttl_seconds(raw.as_deref()),
+            started_at: system_clock()(),
             clock: system_clock(),
             wake_hook: std::sync::OnceLock::new(),
         }
@@ -41,6 +42,7 @@ impl ApprovalService {
     }
 
     pub fn with_clock(mut self, clock: ApprovalClock) -> Self {
+        self.started_at = clock();
         self.clock = clock;
         self
     }
@@ -405,8 +407,23 @@ impl ApprovalService {
         if let Some(request_id) = request_id.as_deref()
             && let Some(existing) = db.find_approval_by_request(request.source, request_id)?
         {
-            if existing.digest != digest || existing.request.as_ref() != Some(&request.request) {
+            let without_launch = |request: Option<&Map<String, Value>>| {
+                let mut request = request.cloned();
+                if let Some(map) = request.as_mut() {
+                    map.remove(APPROVAL_LAUNCH_ID_KEY);
+                }
+                request
+            };
+            if existing.digest != digest
+                || without_launch(existing.request.as_ref())
+                    != without_launch(Some(&request.request))
+            {
                 return Err(ApprovalError::RequestConflict);
+            }
+            // 审批与启动编号一对一：第二个编号不能顶掉原来的，否则原编号会被误答成没启动
+            let incoming = bound_launch_id(Some(&request.request));
+            if incoming.is_some() && incoming != bound_launch_id(existing.request.as_ref()) {
+                return Err(ApprovalError::LaunchConflict);
             }
             if existing.is_expired_at(now) {
                 self.expire_one(&db, &existing, now)?;
@@ -530,7 +547,7 @@ impl ApprovalService {
                 return Err(ApprovalError::Consumed);
             }
         }
-        if record.is_expired_at(now) {
+        if record.is_expired_at(now) || record.created_at < self.started_at {
             self.expire_one(&db, &record, now)?;
             return Err(ApprovalError::Expired);
         }

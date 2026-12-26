@@ -4,7 +4,7 @@
 //! 3. 说不准刻没刻过就答 `indeterminate`；
 //! 4. 审批与启动编号一对一，审批失败后以数据库里的真实状态为准。
 
-use super::launch_void::*;
+use super::{launch_void::*, unix_millis};
 use laser_runtime::{RecordKind, RuntimeStore, SchemaError, StoredRecord};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -21,6 +21,8 @@ struct FaultStore {
     before_get: Mutex<Option<GetHook>>,
     before_put: Mutex<Option<PutHook>>,
     after_put: Mutex<Option<PutHook>>,
+    /// 下一次读取改为：停在这里，放行后返回停下之前的旧记录。
+    stale_get: Mutex<Option<(StoredRecord, Box<dyn FnOnce() + Send>)>>,
 }
 
 impl FaultStore {
@@ -42,10 +44,18 @@ impl FaultStore {
     ) {
         *self.after_put.lock().unwrap() = Some(Arc::new(hook));
     }
+    fn after_get_once(&self, stale: StoredRecord, pause: impl FnOnce() + Send + 'static) {
+        *self.stale_get.lock().unwrap() = Some((stale, Box::new(pause)));
+    }
 }
 
 impl RuntimeStore for FaultStore {
     fn get(&self, kind: RecordKind, id: &str) -> Result<Option<StoredRecord>, SchemaError> {
+        let stale = self.stale_get.lock().unwrap().take();
+        if let Some((record, pause)) = stale {
+            pause();
+            return Ok(Some(record));
+        }
         let hook = self.before_get.lock().unwrap().clone();
         if let Some(hook) = hook {
             hook(kind, id)?;
@@ -374,4 +384,444 @@ fn void_during_the_save_restores_the_record_and_sends_nothing() {
             "{entry:?}：没刻过，记录与断点原样还原"
         );
     }
+}
+
+// ---------------------------------------------------------------- 规矩二、三
+
+fn void(rig: &Rig, launch_id: &str, record_id: Option<&str>) -> serde_json::Value {
+    rig.service.void_launch(launch_id, record_id).unwrap()
+}
+
+fn remembered(rig: &Rig, launch_id: &str) -> bool {
+    rig.service
+        .launching_workflows
+        .lock()
+        .unwrap()
+        .launches
+        .contains_key(launch_id)
+}
+
+fn evict(rig: &Rig, launch_id: &str) {
+    let mut state = rig.service.launching_workflows.lock().unwrap();
+    // 与容量淘汰走同一个函数：上限压到 0 条
+    state.set_max_launch_records(0);
+    state.prune_launches(std::time::Instant::now());
+    state.set_max_launch_records(64);
+    assert!(!state.launches.contains_key(launch_id));
+}
+
+/// 换一个进程：同一份记录，内存登记全丢，启动时间在旧编号之后。
+fn restart(store: &Arc<FaultStore>) -> Rig {
+    let rig = rig_with(
+        false,
+        store.clone(),
+        Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap())),
+    );
+    rig.service
+        .set_service_started_at_ms_for_test(unix_millis() + 1);
+    rig
+}
+
+#[test]
+fn requests_sent_before_a_restart_never_launch_and_never_hide_the_finished_record() {
+    for entry in ENTRIES {
+        // 已作废的编号：重启后旧请求再到，设备一行都不能收到
+        let (rig, store) = fault_rig(false);
+        entry.prepare(&rig, "rec-1");
+        let voided = fresh_launch_id("prevoided");
+        assert_eq!(void(&rig, &voided, Some("rec-1"))["state"], "voided");
+        let rig = restart(&store);
+        let (code, body) = entry.start(&rig, "rec-1", Some(&voided));
+        assert_eq!(code, 409, "{entry:?}: {body}");
+        assert_eq!(body["detail"]["error_code"], "launch_before_restart");
+        assert_device_zero_lines(&rig, "重启前的开刻请求");
+        assert!(!remembered(&rig, &voided), "{entry:?}：不得登记进内存");
+
+        // 已刻完的编号：重复提交被拒后，查询仍如实答刻完
+        let (rig, store) = fault_rig(false);
+        entry.prepare(&rig, "rec-1");
+        let done = fresh_launch_id("predone01");
+        assert_eq!(entry.start(&rig, "rec-1", Some(&done)).0, 200);
+        wait_idle(&rig.service);
+        let rig = restart(&store);
+        let (code, body) = entry.start(&rig, "rec-1", Some(&done));
+        assert_eq!(code, 409, "{entry:?}: {body}");
+        for view in [
+            status_of(&rig, &done, Some("rec-1")),
+            void(&rig, &done, Some("rec-1")),
+        ] {
+            assert_eq!(view["state"], "finished", "{entry:?}: {view}");
+            assert_eq!(view["terminal_status"], "completed", "{entry:?}: {view}");
+        }
+        assert_device_zero_lines(&rig, "重启后重复提交已刻完的请求");
+    }
+}
+
+#[test]
+fn void_registers_only_when_never_started_is_provable() {
+    let (rig, store) = fault_rig(false);
+    put_workflow(&rig, "rec-1", "preview_ready");
+    let assert_unsure = |launch_id: &str, record_id: Option<&str>, label: &str| {
+        for view in [
+            status_of(&rig, launch_id, record_id),
+            void(&rig, launch_id, record_id),
+        ] {
+            assert_eq!(view["state"], "indeterminate", "{label}: {view}");
+            assert_eq!(view["voided"], false, "{label}: {view}");
+        }
+        assert!(!remembered(&rig, launch_id), "{label}：说不准时不登记作废");
+    };
+    assert_unsure(&fresh_launch_id("norecord1"), None, "没带 record_id");
+    assert_unsure(
+        &fresh_launch_id("missing01"),
+        Some("rec-gone"),
+        "任务记录不存在",
+    );
+    store.on_get(|_, _| Err(SchemaError::Busy));
+    assert_unsure(&fresh_launch_id("readerr01"), Some("rec-1"), "读库出错");
+    store.on_get(|_, _| Ok(()));
+    // 条件都齐时照旧能确认没启动
+    let provable = fresh_launch_id("provable1");
+    assert_eq!(void(&rig, &provable, Some("rec-1"))["state"], "voided");
+}
+
+#[test]
+fn evicted_finished_launch_is_never_reported_as_not_started_nor_restarted() {
+    let (rig, _store) = fault_rig(false);
+    put_workflow(&rig, "rec-1", "preview_ready");
+    put_workflow(&rig, "rec-other", "preview_ready");
+    let done = fresh_launch_id("evicted01");
+    assert_eq!(Entry::Send.start(&rig, "rec-1", Some(&done)).0, 200);
+    wait_idle(&rig.service);
+    evict(&rig, &done);
+    // 记录编号给错了：曾淘汰过同时段的已结束记录，不能说没启动
+    for view in [
+        status_of(&rig, &done, Some("rec-other")),
+        void(&rig, &done, Some("rec-other")),
+    ] {
+        assert_eq!(view["state"], "indeterminate", "{view}");
+    }
+    // 同一请求再到也不能重新登记
+    let (code, body) = Entry::Send.start(&rig, "rec-1", Some(&done));
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "launch_already_settled");
+    assert!(!remembered(&rig, &done));
+    assert_eq!(
+        status_of(&rig, &done, Some("rec-1"))["terminal_status"],
+        "completed"
+    );
+}
+
+#[test]
+fn eviction_while_void_is_reading_the_record_stays_unsure() {
+    // 第一次加锁时编号不在，读记录期间它登记、刻完、又被淘汰，且读到的是开刻前的旧记录
+    let (rig, store) = fault_rig(false);
+    put_workflow(&rig, "rec-1", "preview_ready");
+    let launch_id = fresh_launch_id("racing001");
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Mutex::new(Some(go_rx));
+    let stale = store
+        .inner
+        .get(RecordKind::Workflow, "rec-1")
+        .unwrap()
+        .unwrap();
+    store.after_get_once(stale, move || {
+        let gate = go_rx.lock().unwrap().take().unwrap();
+        paused_tx.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    let service = rig.service.clone();
+    let lid = launch_id.clone();
+    let voider = std::thread::spawn(move || service.void_launch(&lid, Some("rec-1")).unwrap());
+    paused_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(Entry::Send.start(&rig, "rec-1", Some(&launch_id)).0, 200);
+    wait_idle(&rig.service);
+    evict(&rig, &launch_id);
+    go_tx.send(()).unwrap();
+    let view = voider.join().unwrap();
+    assert_eq!(view["state"], "indeterminate", "{view}");
+    assert!(!remembered(&rig, &launch_id));
+}
+
+#[test]
+fn eviction_while_void_waits_for_connecting_is_not_reported_as_voided() {
+    let (rig, _store) = fault_rig(false);
+    let launch_id = fresh_launch_id("connwait1");
+    let guard = rig
+        .service
+        .begin_launch(
+            &launch_id,
+            Some("rec-1".into()),
+            crate::jobs::LaunchPhase::Connecting,
+        )
+        .unwrap();
+    let service = rig.service.clone();
+    let lid = launch_id.clone();
+    let voider = std::thread::spawn(move || service.void_launch(&lid, Some("rec-1")).unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let mut state = rig.service.launching_workflows.lock().unwrap();
+        if state.launches[&launch_id].void_requested {
+            // 等待期间这条登记整个没了：不能凭空造一条“已作废”
+            state.launches.remove(&launch_id);
+            rig.service.launch_cv.notify_all();
+            break;
+        }
+        drop(state);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let view = voider.join().unwrap();
+    assert_eq!(view["state"], "indeterminate", "{view}");
+    drop(guard);
+}
+
+#[test]
+fn older_launch_never_borrows_the_result_of_a_later_resume() {
+    let (rig, store) = fault_rig(false);
+    put_workflow(&rig, "rec-1", "cancelled");
+    let first = fresh_launch_id("firstrun1");
+    let mut record = store
+        .inner
+        .get(RecordKind::Workflow, "rec-1")
+        .unwrap()
+        .unwrap();
+    record.payload["send_result"]["launch_id"] = serde_json::json!(first);
+    store.inner.put(&record).unwrap();
+    for second in [Some(fresh_launch_id("secondrun")), None] {
+        store.inner.put(&record).unwrap();
+        let (code, body) = Entry::Resume.start(&rig, "rec-1", second.as_deref());
+        assert_eq!(code, 200, "{body}");
+        wait_idle(&rig.service);
+        let restarted = restart(&store);
+        let view = status_of(&restarted, &first, Some("rec-1"));
+        assert_eq!(view["state"], "finished", "{view}");
+        assert_eq!(view["voided"], false, "{view}");
+        assert!(view["terminal_status"].is_null(), "{view}");
+        assert_eq!(view["error_code"], "launch_terminal_unavailable", "{view}");
+        assert!(view["send_result"].is_null(), "不借用后一次的进度: {view}");
+        if let Some(second) = second {
+            let view = status_of(&restarted, &second, Some("rec-1"));
+            assert_eq!(view["terminal_status"], "completed", "{view}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 规矩四：审批与启动编号
+
+fn lan() -> laser_contracts::CallerContext {
+    laser_contracts::CallerContext::Lan {
+        pairing_id: "lan-1".into(),
+    }
+}
+
+/// 局域网发起一次要审批的开刻，返回（状态码，响应）。
+fn ask(
+    rig: &Rig,
+    record_id: &str,
+    launch_id: Option<&str>,
+    request_id: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut body = send_body(record_id, "confirm_send", launch_id);
+    if let Some(request_id) = request_id {
+        body["request_id"] = serde_json::json!(request_id);
+    }
+    rig.service
+        .dispatch_json("POST", "/api/workflow", &body, lan())
+}
+
+fn approval_id_of(body: &serde_json::Value) -> String {
+    body["result"]["approval_id"].as_str().unwrap().to_owned()
+}
+
+fn approve(rig: &Rig, approval_id: &str) -> (u16, serde_json::Value) {
+    let digest = rig
+        .service
+        .approvals()
+        .unwrap()
+        .get(approval_id)
+        .unwrap()
+        .digest;
+    desktop(
+        &rig.service,
+        &format!("/v1/approvals/{approval_id}/approve"),
+        serde_json::json!({ "digest": digest }),
+    )
+}
+
+fn approval_status(rig: &Rig, approval_id: &str) -> laser_contracts::ApprovalStatus {
+    rig.service
+        .approvals()
+        .unwrap()
+        .get(approval_id)
+        .unwrap()
+        .status
+}
+
+fn strict_rig() -> (Rig, Arc<FaultStore>, Arc<Mutex<laser_runtime::RuntimeDb>>) {
+    let store = Arc::new(FaultStore::default());
+    let db = Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap()));
+    let rig = rig_with(true, store.clone(), db.clone());
+    put_workflow(&rig, "rec-1", "preview_ready");
+    (rig, store, db)
+}
+
+#[test]
+fn rolled_back_approval_keeps_its_launch_waiting_and_can_be_approved_again() {
+    let (rig, _store, db) = strict_rig();
+    let launch_id = fresh_launch_id("rollback1");
+    let (code, body) = ask(&rig, "rec-1", Some(&launch_id), None);
+    assert_eq!(code, 202, "{body}");
+    let approval_id = approval_id_of(&body);
+    // 审计写不进去：批准事务整体回滚，数据库里仍是待批
+    db.lock()
+        .unwrap()
+        .test_execute_batch(
+            "CREATE TRIGGER no_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+    let (code, body) = approve(&rig, &approval_id);
+    assert_eq!(code, 503, "{body}");
+    assert_eq!(
+        approval_status(&rig, &approval_id),
+        laser_contracts::ApprovalStatus::Pending
+    );
+    let view = status_of(&rig, &launch_id, Some("rec-1"));
+    assert_eq!(view["state"], "waiting_approval", "{view}");
+    assert_eq!(view["voided"], false, "{view}");
+    assert_device_zero_lines(&rig, "批准回滚");
+    db.lock()
+        .unwrap()
+        .test_execute_batch("DROP TRIGGER no_audit;")
+        .unwrap();
+    let (code, body) = approve(&rig, &approval_id);
+    assert_eq!(code, 200, "{body}");
+    wait_idle(&rig.service);
+    let view = status_of(&rig, &launch_id, Some("rec-1"));
+    assert_eq!(view["state"], "finished", "{view}");
+}
+
+#[test]
+fn approval_failure_with_unreadable_database_stays_unsure() {
+    let (rig, store, db) = strict_rig();
+    let launch_id = fresh_launch_id("unread001");
+    let (_, body) = ask(&rig, "rec-1", Some(&launch_id), None);
+    let approval_id = approval_id_of(&body);
+    // 卡在重算摘要那一步把审批表弄没：批准失败，之后也查不到真实状态
+    let broken = db.clone();
+    let once = std::sync::Once::new();
+    store.on_get(move |_, _| {
+        once.call_once(|| {
+            broken
+                .lock()
+                .unwrap()
+                .test_execute_batch("ALTER TABLE approvals RENAME TO approvals_gone;")
+                .unwrap();
+        });
+        Ok(())
+    });
+    let (code, body) = approve(&rig, &approval_id);
+    assert_eq!(code, 503, "{body}");
+    let view = status_of(&rig, &launch_id, Some("rec-1"));
+    assert_eq!(view["state"], "waiting_approval", "{view}");
+    assert_eq!(view["voided"], false, "{view}");
+    db.lock()
+        .unwrap()
+        .test_execute_batch("ALTER TABLE approvals_gone RENAME TO approvals;")
+        .unwrap();
+    assert_device_zero_lines(&rig, "审批库不可读");
+    assert_eq!(approve(&rig, &approval_id).0, 200);
+}
+
+#[test]
+fn approval_whose_launch_was_rejected_or_lost_never_runs_without_it() {
+    for lost in [false, true] {
+        let (rig, _store, _db) = strict_rig();
+        let launch_id = fresh_launch_id("orphaned1");
+        let (_, body) = ask(&rig, "rec-1", Some(&launch_id), None);
+        let approval_id = approval_id_of(&body);
+        {
+            let mut state = rig.service.launching_workflows.lock().unwrap();
+            if lost {
+                state.launches.remove(&launch_id);
+                state.prune_launches(std::time::Instant::now());
+            } else {
+                state.launches.get_mut(&launch_id).unwrap().phase =
+                    crate::jobs::LaunchPhase::Rejected;
+            }
+        }
+        let (code, body) = approve(&rig, &approval_id);
+        assert_eq!(code, 409, "lost={lost}: {body}");
+        assert_eq!(
+            body["detail"]["error_code"], "launch_not_pending",
+            "lost={lost}: {body}"
+        );
+        assert_device_zero_lines(&rig, "启动编号已拒绝或登记丢失");
+        assert_eq!(
+            approval_status(&rig, &approval_id),
+            laser_contracts::ApprovalStatus::Rejected,
+            "lost={lost}：这张审批已经没用，不再留在待批里"
+        );
+    }
+}
+
+#[test]
+fn one_approval_keeps_its_first_launch_id() {
+    let (rig, _store, _db) = strict_rig();
+    let first = fresh_launch_id("bindfirst");
+    let second = fresh_launch_id("bindsecnd");
+    let (code, body) = ask(&rig, "rec-1", Some(&first), Some("R"));
+    assert_eq!(code, 202, "{body}");
+    let approval_id = approval_id_of(&body);
+    let (code, body) = ask(&rig, "rec-1", Some(&second), Some("R"));
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "approval_launch_conflict");
+    assert_eq!(
+        status_of(&rig, &first, Some("rec-1"))["state"],
+        "waiting_approval"
+    );
+    assert_eq!(status_of(&rig, &second, Some("rec-1"))["state"], "rejected");
+    // 不带编号的同一请求仍按幂等返回原审批
+    let (code, body) = ask(&rig, "rec-1", None, Some("R"));
+    assert_eq!(code, 202, "{body}");
+    assert_eq!(approval_id_of(&body), approval_id);
+
+    assert_eq!(approve(&rig, &approval_id).0, 200);
+    wait_idle(&rig.service);
+    let view = void(&rig, &first, Some("rec-1"));
+    assert_eq!(view["state"], "finished", "执行的是第一个编号: {view}");
+    assert_eq!(view["terminal_status"], "completed", "{view}");
+}
+
+#[test]
+fn approval_bound_to_a_launch_cannot_run_after_restart_even_if_recovery_was_skipped() {
+    let (rig, store, db) = strict_rig();
+    let launch_id = fresh_launch_id("aprboot01");
+    let (_, body) = ask(&rig, "rec-1", Some(&launch_id), None);
+    let approval_id = approval_id_of(&body);
+    let restarted = rig_with(true, store, db);
+    let (code, body) = approve(&restarted, &approval_id);
+    assert!(code == 409 || code == 410, "{code} {body}");
+    assert_device_zero_lines(&restarted, "重启前的审批");
+}
+
+#[test]
+fn waiting_launch_whose_approval_already_ran_is_reported_as_unsure() {
+    let (rig, _store, _db) = strict_rig();
+    let launch_id = fresh_launch_id("aprran001");
+    let (_, body) = ask(&rig, "rec-1", Some(&launch_id), None);
+    assert_eq!(approve(&rig, &approval_id_of(&body)).0, 200);
+    wait_idle(&rig.service);
+    rig.service
+        .launching_workflows
+        .lock()
+        .unwrap()
+        .launches
+        .get_mut(&launch_id)
+        .unwrap()
+        .phase = crate::jobs::LaunchPhase::WaitingApproval;
+    let view = status_of(&rig, &launch_id, Some("rec-1"));
+    assert_eq!(view["state"], "indeterminate", "{view}");
+    assert_eq!(view["voided"], false, "{view}");
 }
