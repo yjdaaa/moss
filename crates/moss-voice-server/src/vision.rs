@@ -555,77 +555,120 @@ fn remember_expired_ticket(
     map.insert(device, expires_at);
 }
 
-/// 固件上传不携带工具调用 ID。收回许可后仍须辨认迟到照片，直到下一次真实拍照或过期。
-#[derive(Default)]
-pub(crate) struct SimulatedCameraExplainTickets {
-    pending: Mutex<std::collections::HashMap<String, Arc<PendingExplain>>>,
+// 小智固件把 question 原样带回。仅在设备链路加票，模型与过程记录始终使用原问题。
+const SIMULATED_CAMERA_PREFIX: &str = "__moss_camera_simulated__:";
+
+fn camera_ticket() -> Result<String, String> {
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).map_err(|_| "无法生成摄像头抓拍票据".to_owned())?;
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-struct PendingExplain {
-    session_id: String,
-    expires: Instant,
-    active: std::sync::atomic::AtomicBool,
-    consumed: std::sync::atomic::AtomicBool,
+/// 唯一强引用由等待设备回答的工具持有。打断、超时或返回即销毁票据和问题。
+pub(crate) struct SimulatedCameraRequest {
+    ticket: String,
+    question: String,
 }
 
-pub(crate) struct SimulatedCameraExplainLease(Arc<PendingExplain>);
-
-impl Drop for SimulatedCameraExplainLease {
-    fn drop(&mut self) {
-        self.0
-            .active
-            .store(false, std::sync::atomic::Ordering::Release);
+impl SimulatedCameraRequest {
+    pub(crate) fn new(arguments: &Value) -> Result<Arc<Self>, String> {
+        let question = arguments
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if question.trim().is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
+            return Err("拍照问题为空或过长".into());
+        }
+        Ok(Arc::new(Self {
+            ticket: camera_ticket()?,
+            question: question.to_owned(),
+        }))
     }
+
+    // 固件报错可能回显请求。仅移除这次下发的票据，保留用户自己提到的相似文字。
+    pub(crate) fn clean_reply(&self, text: &str) -> String {
+        text.replace(&format!("{SIMULATED_CAMERA_PREFIX}{}:", self.ticket), "")
+            .replace(&self.ticket, "")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SimulatedCameraExplainTickets(
+    Mutex<std::collections::HashMap<String, SimulatedPhoto>>,
+);
+
+#[derive(Clone)]
+struct SimulatedPhoto {
+    session: String,
+    turn: u64,
+    grant: crate::debug_api::DebugAuthGrant,
+    expires: Instant,
+    waiting: std::sync::Weak<SimulatedCameraRequest>,
 }
 
 impl SimulatedCameraExplainTickets {
-    pub(crate) fn dispatch(
+    pub(crate) fn issue(
         &self,
         device: &str,
         session: &str,
-        simulated: bool,
-    ) -> Result<Option<SimulatedCameraExplainLease>, &'static str> {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        turn: u64,
+        grant: crate::debug_api::DebugAuthGrant,
+        waiting: std::sync::Weak<SimulatedCameraRequest>,
+        consume: &crate::SimulatedCameraConsentConsumer,
+    ) -> Option<String> {
+        let request = waiting.upgrade()?;
+        let tagged = format!(
+            "{SIMULATED_CAMERA_PREFIX}{}:{}",
+            request.ticket, request.question
+        );
+        drop(request);
+        if waiting.strong_count() == 0 || !consume() {
+            return None;
+        }
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        pending.retain(|_, item| item.expires > now);
-        if !simulated {
-            pending.remove(device);
-            return Ok(None);
-        }
-        // 旧照片尚未抵达时，无法区分它和下一次模拟请求的上传。
-        if pending
-            .get(device)
-            .is_some_and(|item| !item.consumed.load(std::sync::atomic::Ordering::Acquire))
+        pending.retain(|_, item| item.expires > now && item.waiting.strong_count() != 0);
+        pending.insert(
+            device.to_owned(),
+            SimulatedPhoto {
+                session: session.to_owned(),
+                turn,
+                grant,
+                expires: now + Duration::from_secs(CAMERA_TICKET_TTL_SECS),
+                waiting,
+            },
+        );
+        Some(tagged)
+    }
+
+    fn redeem(
+        &self,
+        device: &str,
+        session: &str,
+        tagged: &str,
+        generation: u64,
+    ) -> Option<(String, SimulatedPhoto)> {
+        let (ticket, question) = tagged.split_once(':')?;
+        let mut pending = self.0.lock().ok()?;
+        let item = pending.get(device)?;
+        let request = item.waiting.upgrade()?;
+        if !constant_time_ticket_eq(&request.ticket, ticket)
+            || item.session != session
+            || item.grant.generation != generation
+            || item.expires <= Instant::now()
+            || request.question != question
         {
-            return Err("上一次模拟拍照尚未收到照片，请稍后再试。");
+            return None;
         }
-        let item = Arc::new(PendingExplain {
-            session_id: session.to_owned(),
-            // 覆盖完整工具超时及其后一个设备上传窗口。
-            expires: now
-                + crate::host_camera::CAMERA_TOOL_TIMEOUT
-                + Duration::from_secs(CAMERA_TICKET_TTL_SECS),
-            active: std::sync::atomic::AtomicBool::new(true),
-            consumed: std::sync::atomic::AtomicBool::new(false),
-        });
-        pending.insert(device.to_owned(), item.clone());
-        Ok(Some(SimulatedCameraExplainLease(item)))
+        Some((question.to_owned(), pending.remove(device)?))
     }
+}
 
-    fn pending_for(&self, device: &str) -> Option<Arc<PendingExplain>> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(device)
-            .filter(|item| item.expires > Instant::now())
-            .cloned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_active(&self, device: &str) -> bool {
-        self.pending_for(device)
-            .is_some_and(|item| item.active.load(std::sync::atomic::Ordering::Acquire))
-    }
+// 真实问题以保留前缀开头时仅转义一次，包括用户自己输入的转义符。
+pub(crate) fn camera_question_needs_escape(question: &str) -> bool {
+    question
+        .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\\')
+        .starts_with(SIMULATED_CAMERA_PREFIX)
 }
 
 #[derive(Default)]
@@ -644,9 +687,7 @@ fn constant_time_ticket_eq(a: &str, b: &str) -> bool {
 
 impl CameraPreviewStore {
     pub fn issue_ticket(&self, device: &str, now: u64) -> Result<(String, u64), String> {
-        let mut raw = [0u8; 16];
-        getrandom::fill(&mut raw).map_err(|_| "无法生成摄像头抓拍票据".to_owned())?;
-        let ticket: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let ticket = camera_ticket()?;
         let mut inner = self
             .0
             .lock()
@@ -1335,9 +1376,9 @@ enum VisionAuthGuard {
     Http(HttpDevicePermit),
     SimulatedUpload {
         permit: HttpDevicePermit,
-        gate: Arc<crate::debug_api::DebugApiGate>,
+        shared: Arc<Shared>,
         grant: crate::debug_api::DebugAuthGrant,
-        ticket: Option<Arc<PendingExplain>>,
+        ticket: Option<SimulatedPhoto>,
     },
     Session(Arc<std::sync::atomic::AtomicBool>),
     AlwaysAllowed,
@@ -1349,15 +1390,18 @@ impl VisionAuthGuard {
             Self::Http(permit) => permit.current().await,
             Self::SimulatedUpload {
                 permit,
-                gate,
+                shared,
                 grant,
                 ticket,
             } => {
                 permit.current().await
-                    && gate.verify_grant(*grant).is_ok()
+                    && shared.debug_gate.verify_grant(*grant).is_ok()
                     && ticket.as_ref().is_none_or(|t| {
-                        t.active.load(std::sync::atomic::Ordering::Acquire)
-                            && Instant::now() < t.expires
+                        t.waiting.strong_count() != 0
+                            && shared.device_requests.lock().is_ok_and(|map| {
+                                map.get(&permit.device)
+                                    .is_some_and(|h| h.session_id == t.session && h.turn == t.turn)
+                            })
                     })
             }
             Self::Session(flag) => flag.load(std::sync::atomic::Ordering::Acquire),
@@ -1715,10 +1759,7 @@ async fn explain(
         .lock()
         .ok()
         .and_then(|map| map.get(&permit.device).map(|h| h.session_id.clone()));
-    // 收正文和准备图像可能跨越打断、断线、关窗或下一次拍照，不能事后把旧上传认作真实照片。
-    let pending = shared
-        .simulated_camera_explain_tickets
-        .pending_for(&permit.device);
+    // 收正文可能跨越关窗或令牌换代。
     let debug_generation = shared.debug_gate.snapshot().generation;
     let was_simulated = shared.is_bench_window_active(&permit.device)
         || shared.is_device_in_simulated_turn(&permit.device);
@@ -1761,7 +1802,11 @@ async fn explain(
                         return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_question_invalid");
                     }
                 };
-                if text.trim().is_empty() || text.chars().count() > MAX_QUESTION_CHARS {
+                // 包装长度不挤占原问题的 2000 字限额，拆票后另验正文。
+                if text.trim().is_empty()
+                    || text.chars().count()
+                        > MAX_QUESTION_CHARS + SIMULATED_CAMERA_PREFIX.len() + 33
+                {
                     record_bad_image(Some(&text));
                     return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_question_invalid");
                 }
@@ -1861,6 +1906,31 @@ async fn explain(
             json!({"success":true,"text":"画面已同步到 MOSS 桌面端"}),
         );
     }
+    let (question, ticket) =
+        if let Some(tagged) = question.trim_start().strip_prefix(SIMULATED_CAMERA_PREFIX) {
+            // 保留前缀只进入验票分支，绝不降级成真实上传或另外消费桌面许可。
+            let photo = captured_session_id.as_deref().and_then(|session| {
+                shared.simulated_camera_explain_tickets.redeem(
+                    &permit.device,
+                    session,
+                    tagged,
+                    debug_generation,
+                )
+            });
+            let Some((original, photo)) = photo else {
+                return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
+            };
+            (original, Some(photo))
+        } else {
+            let literal = question
+                .strip_prefix('\\')
+                .filter(|q| camera_question_needs_escape(q))
+                .unwrap_or(&question);
+            if literal.chars().count() > MAX_QUESTION_CHARS {
+                return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_question_invalid");
+            }
+            (literal.to_owned(), None)
+        };
     let prepared = match prepare_model_image_async(&mime, &bytes).await {
         Ok(prepared) => prepared,
         Err(status) => {
@@ -1875,31 +1945,33 @@ async fn explain(
     }
     let in_simulated_or_bench = shared.is_bench_window_active(&permit.device)
         || shared.is_device_in_simulated_turn(&permit.device);
-    let current = shared
-        .simulated_camera_explain_tickets
-        .pending_for(&permit.device);
-    let allowed = match (&pending, &current) {
-        (Some(start), Some(active)) => {
-            in_simulated_or_bench
-                && shared.debug_gate.is_enabled_valid()
-                && Arc::ptr_eq(start, active)
-                && captured_session_id.as_deref() == Some(active.session_id.as_str())
-                && active.active.load(std::sync::atomic::Ordering::Acquire)
-                && !active
-                    .consumed
-                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+    let simulated_upload = ticket.is_some() || was_simulated || in_simulated_or_bench;
+    let auth = if simulated_upload {
+        let grant = crate::debug_api::DebugAuthGrant {
+            generation: debug_generation,
+        };
+        if shared.debug_gate.verify_grant(grant).is_err() {
+            return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
         }
-        (None, None) if in_simulated_or_bench => shared
-            .config
-            .simulated_camera_consent
-            .as_ref()
-            .is_some_and(|consume| consume()),
-        (None, None) => !was_simulated,
-        _ => false,
+        if ticket.is_none()
+            && (!in_simulated_or_bench
+                || !shared
+                    .config
+                    .simulated_camera_consent
+                    .as_ref()
+                    .is_some_and(|consume| consume()))
+        {
+            return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
+        }
+        VisionAuthGuard::SimulatedUpload {
+            permit: permit.clone(),
+            shared: shared.clone(),
+            grant,
+            ticket,
+        }
+    } else {
+        VisionAuthGuard::Http(permit.clone())
     };
-    if !allowed {
-        return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
-    }
     let Some(factory) = shared.config.vision.clone() else {
         shared
             .vision_failures
@@ -1954,23 +2026,10 @@ async fn explain(
             trace.record("voice", &flow, "vision_start", &step, data);
             (trace, turn, flow)
         });
-    let auth = if in_simulated_or_bench {
-        let guard = VisionAuthGuard::SimulatedUpload {
-            permit: permit.clone(),
-            gate: shared.debug_gate.clone(),
-            grant: crate::debug_api::DebugAuthGrant {
-                generation: debug_generation,
-            },
-            ticket: pending,
-        };
-        // 打开视觉模型可能阻塞，此时工具可能已超时或被打断。
-        if !guard.is_current().await {
-            return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
-        }
-        guard
-    } else {
-        VisionAuthGuard::Http(permit.clone())
-    };
+    // 打开视觉模型可能阻塞，此时工具可能已超时或被打断。
+    if simulated_upload && !auth.is_current().await {
+        return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
+    }
     let inference =
         run_guarded_vision_inference(&snapshot, &auth, &factory, &question, &model, MODEL_TIMEOUT)
             .await;
@@ -2112,7 +2171,7 @@ async fn explain(
                 permit.device.clone(),
                 captured_session_id.clone(),
                 history_draft,
-                !in_simulated_or_bench && session_still_matches && ok.trusted_for_capability_probe,
+                !simulated_upload && session_still_matches && ok.trusted_for_capability_probe,
             )
             .await;
             if !permit.current().await {
@@ -2808,7 +2867,7 @@ impl HostLook {
         permission: Option<Arc<std::sync::atomic::AtomicBool>>,
         turn_trace: Option<crate::conversation::TurnTrace>,
         simulated: bool,
-        tickets: Option<&Arc<SimulatedCameraExplainTickets>>,
+        consent: Option<&crate::SimulatedCameraConsentConsumer>,
     ) -> crate::conversation::ToolOutcome {
         use crate::conversation::{
             CameraRouteDecision, CameraSource, CameraSourceRequest, ToolOutcome,
@@ -2929,16 +2988,22 @@ impl HostLook {
                         "小智自带摄像头当前不可用：当前会话未启用设备端拍照工具。".to_owned(),
                     );
                 };
+                if simulated && original_name != "self.camera.take_photo" {
+                    return ToolOutcome::Reply(
+                        crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned(),
+                    );
+                }
                 let args_str = json!({ "question": question }).to_string();
-                let outcome = dev
-                    .call(original_name, &args_str, context, simulated, tickets)
-                    .await;
+                let outcome = dev.call(original_name, &args_str, simulated).await;
                 let raw = match outcome {
                     ToolOutcome::Reply(s) | ToolOutcome::Speak(s) => s,
                     ToolOutcome::PlayMusic { .. } => {
                         return ToolOutcome::Speak("小智自带摄像头返回了异常结果。".to_owned());
                     }
                 };
+                if simulated && raw == crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON {
+                    return ToolOutcome::Reply(raw);
+                }
                 match classify_xiaozhi_camera_result(&raw) {
                     Ok(answer) => {
                         if record_sticky {
@@ -2958,6 +3023,11 @@ impl HostLook {
                     .expect("Lan/Usb always map to HostCameraKind");
                 if kind == HostCameraKind::Usb && policy.usb_device_id.trim().is_empty() {
                     return ToolOutcome::Speak(HostCameraError::NotConfigured.to_spoken_zh(kind));
+                }
+                if simulated && !consent.is_some_and(|consume| consume()) {
+                    return ToolOutcome::Reply(
+                        crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned(),
+                    );
                 }
                 let capture_timeout = kind.capture_timeout();
                 let capture_began = Instant::now();
@@ -3609,6 +3679,40 @@ mod http_tests {
         registry.update(false);
         registry.update(true);
         assert_eq!(worker.join().unwrap(), 403);
+    }
+
+    #[test]
+    fn simulated_camera_ticket_binds_session_generation_question_and_waiter() {
+        let tickets = SimulatedCameraExplainTickets::default();
+        let grant = crate::debug_api::DebugAuthGrant { generation: 7 };
+        let consent: crate::SimulatedCameraConsentConsumer = Arc::new(|| true);
+        let issue = || {
+            let request = SimulatedCameraRequest::new(&json!({"question":"看:这里"})).unwrap();
+            let wire = tickets
+                .issue("a", "s", 1, grant, Arc::downgrade(&request), &consent)
+                .unwrap();
+            (
+                request,
+                wire.strip_prefix(SIMULATED_CAMERA_PREFIX)
+                    .unwrap()
+                    .to_owned(),
+            )
+        };
+        let (_first, tag) = issue();
+        assert!(tickets.redeem("b", "s", &tag, 7).is_none());
+        assert!(tickets.redeem("a", "other", &tag, 7).is_none());
+        assert!(tickets.redeem("a", "s", &tag, 8).is_none());
+        assert!(tickets.redeem("a", "s", &format!("{tag}！"), 7).is_none());
+        assert_eq!(tickets.redeem("a", "s", &tag, 7).unwrap().0, "看:这里");
+        assert!(tickets.redeem("a", "s", &tag, 7).is_none());
+
+        let (cancelled, second) = issue();
+        assert_ne!(tag, second);
+        drop(cancelled);
+        assert!(tickets.redeem("a", "s", &second, 7).is_none());
+        let (_live, third) = issue();
+        tickets.0.lock().unwrap().get_mut("a").unwrap().expires = Instant::now();
+        assert!(tickets.redeem("a", "s", &third, 7).is_none());
     }
 
     #[test]

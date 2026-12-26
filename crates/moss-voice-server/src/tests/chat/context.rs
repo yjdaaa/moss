@@ -1602,8 +1602,6 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     let sample_jpeg = jpeg_buf.into_inner();
 
     struct StubHostCam {
-        tickets: Arc<crate::vision::SimulatedCameraExplainTickets>,
-        leaked: AtomicBool,
         usb_calls: AtomicUsize,
         lan_calls: AtomicUsize,
         fail_usb: AtomicBool,
@@ -1625,9 +1623,6 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
             _: Duration,
             _: Arc<AtomicBool>,
         ) -> moss_voice_providers::BoxFuture<'a, Result<HostCameraFrame, HostCameraError>> {
-            if self.tickets.has_active("dev-cam") {
-                self.leaked.store(true, Ordering::Release);
-            }
             match kind {
                 HostCameraKind::Usb => {
                     self.usb_calls.fetch_add(1, Ordering::SeqCst);
@@ -1659,8 +1654,6 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
         Arc::new(move || slot.lock().unwrap().clone())
     };
     let host_cam = Arc::new(StubHostCam {
-        tickets: Arc::default(),
-        leaked: AtomicBool::new(false),
         usb_calls: AtomicUsize::new(0),
         lan_calls: AtomicUsize::new(0),
         fail_usb: AtomicBool::new(false),
@@ -2188,7 +2181,9 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
         0,
         "模拟轮次未获桌面一次性许可时，小智自带摄像头也必须默认拒绝"
     );
-    for source in ["usb", "lan"] {
+    for source in ["usb", "lan", "invalid"] {
+        let consumed = Arc::new(AtomicUsize::new(0));
+        let tally = consumed.clone();
         let before =
             host_cam.usb_calls.load(Ordering::SeqCst) + host_cam.lan_calls.load(Ordering::SeqCst);
         let conv = make_conv(Arc::new(CapturingLlm {
@@ -2199,7 +2194,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
             )])])),
             ..Default::default()
         }));
-        let (dev, _) = make_device();
+        let (dev, xz_calls) = make_device();
         let (task, mut events) = crate::conversation::spawn_turn_traced_with_camera(
             conv.clone(),
             conv.snapshot_tts(),
@@ -2230,19 +2225,28 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
             None,
             Some(Arc::new(AtomicBool::new(true))),
             None,
-            Some(Arc::new(|| true)),
-            Some(host_cam.tickets.clone()),
+            Some(Arc::new(move || {
+                tally.fetch_add(1, Ordering::SeqCst);
+                true
+            })),
         );
         while events.recv().await.is_some() {}
         task.await.unwrap();
+        let expected = usize::from(source != "invalid");
+        assert_eq!(
+            consumed.load(Ordering::SeqCst),
+            expected,
+            "选源失败不能消耗许可"
+        );
         assert_eq!(
             host_cam.usb_calls.load(Ordering::SeqCst) + host_cam.lan_calls.load(Ordering::SeqCst),
-            before + 1,
+            before + expected,
             "{source}"
         );
-        assert!(
-            !host_cam.leaked.load(Ordering::Acquire),
-            "{source} 不能签发小智上传票据"
+        assert_eq!(
+            xz_calls.load(Ordering::SeqCst),
+            0,
+            "{source} 不能下发小智拍照"
         );
     }
 }

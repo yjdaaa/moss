@@ -711,8 +711,8 @@ pub(crate) struct Shared {
     pub camera_preview: Arc<vision::CameraPreviewStore>,
     /// n235 统一语音多源看图执行器（仅在宿主挂载 `ServerConfig::camera_capture` 时启用）。
     pub host_look: Option<Arc<vision::HostLook>>,
-    /// 模拟轮次已消费一次性看图许可后签发给 `/mcp/vision/explain` 的一次性上传票据（用后即消，RAII 防残留）。
-    pub simulated_camera_explain_tickets: Arc<vision::SimulatedCameraExplainTickets>,
+    /// 模拟拍照上传票据只在设备下发和 HTTP 验票时访问，等待拍照的工具结束即失效。
+    pub simulated_camera_explain_tickets: vision::SimulatedCameraExplainTickets,
     pub preview_store: Arc<preview_push::PreviewStore>,
     /// n61：待设备下载的唤醒词资源包（只在内存里，30 分钟过期）
     pub assets_store: wake_assets::AssetsStore,
@@ -1803,9 +1803,7 @@ impl VoiceServer {
             vision_failures: Arc::new(vision::VisionFailureStore::default()),
             camera_preview,
             host_look,
-            simulated_camera_explain_tickets: Arc::new(
-                vision::SimulatedCameraExplainTickets::default(),
-            ),
+            simulated_camera_explain_tickets: vision::SimulatedCameraExplainTickets::default(),
             preview_store: Arc::new(preview_push::PreviewStore::default()),
             assets_store: wake_assets::AssetsStore::default(),
             notify_store: Default::default(),

@@ -298,6 +298,8 @@ pub struct DeviceCall {
     pub name: String,
     pub arguments: Value,
     pub reply: oneshot::Sender<String>,
+    /// 仅模拟拍照携带。工具等待方被打断、超时或收到答复后，弱引用立即失效。
+    pub(crate) simulated_camera: Option<std::sync::Weak<crate::vision::SimulatedCameraRequest>>,
 }
 
 /// 设备自带的 MCP 工具（内置语音技术书 §5.3）。工具名加 `device__` 前缀，并把模型接口不接受的字符
@@ -362,9 +364,7 @@ impl DeviceTools {
         &self,
         original: &str,
         arguments: &str,
-        context: &ToolContext,
         simulated: bool,
-        tickets: Option<&Arc<crate::vision::SimulatedCameraExplainTickets>>,
     ) -> ToolOutcome {
         let arguments = if arguments.trim().is_empty() {
             "{}"
@@ -374,13 +374,10 @@ impl DeviceTools {
         let Ok(arguments) = serde_json::from_str::<Value>(arguments) else {
             return ToolOutcome::Reply(format!("调用设备工具 {original} 的参数不是合法的 JSON"));
         };
-        // 统一选源和旧设备工具都在这里实际下发。主机镜头不会走到此处。
-        let _lease = if original == "self.camera.take_photo"
-            && let Some(tickets) = tickets
-        {
-            match tickets.dispatch(&context.device_id, &context.session_id, simulated) {
-                Ok(lease) => lease,
-                Err(reason) => return ToolOutcome::Reply(reason.into()),
+        let camera = if simulated && original == "self.camera.take_photo" {
+            match crate::vision::SimulatedCameraRequest::new(&arguments) {
+                Ok(request) => Some(request),
+                Err(reason) => return ToolOutcome::Reply(reason),
             }
         } else {
             None
@@ -390,6 +387,7 @@ impl DeviceTools {
             .calls
             .send(DeviceCall {
                 name: original.to_owned(),
+                simulated_camera: camera.as_ref().map(Arc::downgrade),
                 arguments,
                 reply,
             })
