@@ -1933,6 +1933,10 @@ pub(crate) fn preview_workflow_id_conflict(
 /// r112：空跑断点在关闭空跑或到期后禁止转为真出光续雕。
 pub(crate) const DRY_RUN_RESUME_BLOCKED_CODE: &str = "resume_from_dry_run_blocked";
 pub(crate) const DRY_RUN_RESUME_BLOCKED_MSG: &str = "这个断点是空跑时记的，请从头重新发送";
+/// 用户在空跑确认框中确认“激光不会亮”后，若开刻/试刻启动时空跑已关闭或到期，拒绝转为真出光。
+pub(crate) const DRY_RUN_REQUIRED_BLOCKED_CODE: &str = "dry_run_required_but_disabled";
+pub(crate) const DRY_RUN_REQUIRED_BLOCKED_MSG: &str =
+    "空跑模式已关闭或到期，已取消本次空跑发送，未向设备发送任何指令；请重新核对确认后再操作";
 
 /// 对外透出 `send_result` 时按当前空跑状态校正空跑断点的续雕资格：
 /// 原断点为空跑且当前不在空跑时，将对外 `can_resume` 设为 `false` 并附带阻断码与中文原因。

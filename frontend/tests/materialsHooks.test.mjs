@@ -1124,3 +1124,491 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
     globalThis.fetch = prevFetch;
   }
 });
+
+test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibrationPage 不再建第二份急停实例，且恢复在途试刻使用 sr.target", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const prevFetch = globalThis.fetch;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const estopMod = await server.ssrLoadModule("/src/estopBus.js");
+  const inFlightMod = await server.ssrLoadModule("/src/app/inFlightTargets.js");
+  const { useTestBurn, ACTIVE_TEST_BURN_STORAGE_KEY } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+  const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
+  const { FineCalibrationPage } = await server.ssrLoadModule("/src/features/materials/FineCalibrationPage.jsx");
+
+  const statusPosts = [];
+  const estopPosts = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (u.includes("/api/material-lab/status")) {
+      statusPosts.push(body);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            status: "sending",
+            send_result: {
+              status: "sending",
+              running: true,
+              lines_sent: 15,
+              total_lines: 100,
+              target: "192.0.2.88:23",
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes("/api/safe-action")) {
+      estopPosts.push(body);
+      return new Response(JSON.stringify({ success: true, result: "0x18 已写出" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, result: { targets: [] } }), { status: 200 });
+  };
+
+  // 本地表单存的是另一台旧设备 192.0.2.99:23，且当前未连接机器
+  const formMachine = {
+    form: { connection_mode: "network", network_host: "192.0.2.99", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.99",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.99:23",
+    targetKey: "network:192.0.2.99:23",
+    connected: false,
+    registeredMachine: null,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+  const sharedLibrary = {
+    materials: SAMPLE_MATERIALS,
+    readOnly: false,
+    reload: async () => null,
+  };
+
+  let shellBurn = null;
+  function ShellBurnProbe() {
+    shellBurn = useTestBurn({
+      machine: formMachine,
+      connectionStatus: { connected: false, summary: "未连接" },
+      materials: sharedLibrary.materials,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      active: false,
+    });
+    return null;
+  }
+
+  inFlightMod.clearInFlightTargets();
+  const shellHost = createHookHost(ShellBurnProbe);
+  let sheetHost = null;
+  let sheetChildHost = null;
+  let fineHost = null;
+  let fineChildHost = null;
+  try {
+    win.sessionStorage.setItem(
+      ACTIVE_TEST_BURN_STORAGE_KEY,
+      JSON.stringify({ calibrationId: "cal-restore-1", material: "椴木", thickness: "3", mode: "raster", testType: "card", running: true }),
+    );
+    shellHost.render({});
+    await tick(20);
+
+    // 场景 A：外壳已传 testBurn(active=false) 且弹层未打开，挂载 TestBurnSheet 绝不能建第二份急停/恢复实例
+    const sheetProps = {
+      open: false,
+      material: "椴木",
+      thickness: "3",
+      connectionStatus: { connected: false, summary: "未连接" },
+      library: sharedLibrary,
+      machine: formMachine,
+      testBurn: shellBurn,
+    };
+    sheetHost = createHookHost(TestBurnSheet);
+    const sheetEl = sheetHost.render(sheetProps);
+    if (sheetEl && typeof sheetEl.type === "function") {
+      sheetChildHost = createHookHost(sheetEl.type);
+      sheetChildHost.render(sheetEl.props);
+    }
+    await tick(30);
+    assert.equal(statusPosts.length, 0, "外壳已传 testBurn 时，关闭的 TestBurnSheet 绝不得私自建第二份去恢复任务");
+    const claimedClosed = estopMod.requestEmergencyStop(win);
+    await tick(30);
+    assert.equal(claimedClosed, false, "未连接且弹层未开时，TestBurnSheet 绝不得抢着认领急停");
+    assert.equal(estopPosts.length, 0, "未连接时绝不得按旧表单地址发 0x18");
+
+    // 场景 B：挂载 FineCalibrationPage 并传入外壳 testBurn(active=false)，同样不得建第二份急停/恢复实例
+    const fineProps = {
+      connectionStatus: { connected: false, summary: "未连接" },
+      library: sharedLibrary,
+      machine: formMachine,
+      testBurn: shellBurn,
+    };
+    fineHost = createHookHost(FineCalibrationPage);
+    const fineEl = fineHost.render(fineProps);
+    if (fineEl && typeof fineEl.type === "function") {
+      fineChildHost = createHookHost(fineEl.type);
+      fineChildHost.render(fineEl.props);
+    }
+    await tick(30);
+    assert.equal(statusPosts.length, 0, "外壳已传 testBurn 时，FineCalibrationPage 绝不得私自建第二份去恢复任务");
+    const claimedFineCal = estopMod.requestEmergencyStop(win);
+    await tick(30);
+    assert.equal(claimedFineCal, false, "FineCalibrationPage 传入外部 testBurn 时绝不得私自注册第二份急停");
+    assert.equal(estopPosts.length, 0);
+
+    // 场景 C（第 7 条）：显式恢复在途试刻时，急停目标必须取记录里的 sr.target（192.0.2.88:23），绝不用当前表单（192.0.2.99:23）
+    await shellBurn.restoreFromStorage();
+    await tick(30);
+    const tracked = inFlightMod.inFlightContexts();
+    assert.equal(tracked.length, 1);
+    assert.equal(tracked[0].jobId, "cal-restore-1");
+    assert.deepEqual(
+      tracked[0].target,
+      { connection_mode: "network", host: "192.0.2.88", telnet_port: 23 },
+      "恢复在途试刻必须用 sr.target，绝不能用当前表单地址 192.0.2.99:23",
+    );
+  } finally {
+    fineChildHost?.unmount();
+    fineHost?.unmount();
+    sheetChildHost?.unmount();
+    sheetHost?.unmount();
+    shellHost.unmount();
+    inFlightMod.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("【安全】试刻空跑确认框防真出光：确认框开着期间空跑关闭必须拦截，保持空跑则带 require_dry_run: true", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
+  const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+
+  const sendPosts = [];
+  const postJsonStub = async (url, body) => {
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-dry-guard-1",
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            laser_mode: "engrave",
+            engraving_mode: "raster",
+            width_mm: 82,
+            height_mm: 86,
+            rows: 2,
+            columns: 2,
+            cell_count: 4,
+            power_min: 150,
+            power_max: 700,
+            speed_min: 600,
+            speed_max: 2400,
+            time_estimate: { estimated_seconds: 120 },
+            cells: [{ cell_number: 1, row: 1, column: 1, power: 200, speed: 600, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      sendPosts.push(body);
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            status: "sending",
+            send_result: { running: true, lines_sent: 0, total_lines: 100, target: "192.0.2.10:23", dry_run: true },
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/status") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            status: "completed",
+            send_result: { running: false, lines_sent: 100, total_lines: 100, target: "192.0.2.10:23" },
+          },
+        },
+      };
+    }
+    return { ok: true, status: 200, data: { success: true, result: {} } };
+  };
+
+  const machine = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function DryBurnProbe({ dryRunStatus }) {
+    burn = useTestBurn({
+      machine,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      dryRunStatus,
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      postJsonFn: postJsonStub,
+    });
+    return null;
+  }
+
+  let currentDialog = null;
+  const unsub = appDialog.subscribe((dlg) => {
+    currentDialog = dlg;
+  });
+  const host = createHookHost(DryBurnProbe);
+  inFlight.clearInFlightTargets();
+  try {
+    host.render({ dryRunStatus: { enabled: true, remaining_seconds: 12 } });
+    await tick(20);
+    await burn.generate();
+    await tick(20);
+
+    // 1) 空跑开着弹确认框，确认前空跑被关掉 -> 必须拦截不发 /api/material-lab/send
+    const p1 = burn.confirmAndSend();
+    await tick(15);
+    assert.ok(currentDialog && currentDialog.kind === "confirm", "应弹出试刻空跑确认框");
+    host.render({ dryRunStatus: { enabled: false, remaining_seconds: 0 } });
+    appDialog.resolveDialog(currentDialog.id, true);
+    const r1 = await p1;
+    await tick(15);
+    assert.equal(r1?.ok, false, "确认期间空跑关闭必须作废试刻发送");
+    assert.equal(r1?.reason, "dry_run_changed");
+    assert.equal(sendPosts.length, 0, "空跑关闭后绝不得发出 /api/material-lab/send");
+    assert.match(burn.matrixStatus, /空跑/);
+    // 关闭提示弹窗
+    if (appDialog.getCurrentDialog()) appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+
+    // 2) 空跑保持开启 -> 确认后发出 /api/material-lab/send 必须带 require_dry_run: true
+    host.render({ dryRunStatus: { enabled: true, remaining_seconds: 600 } });
+    const p2 = burn.confirmAndSend();
+    await tick(15);
+    assert.ok(currentDialog && currentDialog.kind === "confirm");
+    appDialog.resolveDialog(currentDialog.id, true);
+    const r2 = await p2;
+    assert.equal(r2?.ok, true);
+    assert.equal(sendPosts.length, 1);
+    assert.equal(sendPosts[0].require_dry_run, true, "空跑确认试刻必须携带 require_dry_run: true");
+  } finally {
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});
+
+test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口返回 prepared 后结清急停并恢复可重试，查不到仍维持结果未知", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
+  const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+
+  let nowMs = 10_000;
+  let pollCallback = null;
+  let pollStopped = false;
+  const postJsonStub = async (url, body) => {
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-not-sent-1",
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            laser_mode: "engrave",
+            engraving_mode: "raster",
+            width_mm: 82,
+            height_mm: 86,
+            rows: 2,
+            columns: 2,
+            cell_count: 4,
+            power_min: 150,
+            power_max: 700,
+            speed_min: 600,
+            speed_max: 2400,
+            time_estimate: { estimated_seconds: 120 },
+            cells: [{ cell_number: 1, row: 1, column: 1, power: 200, speed: 600, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      return { ok: false, status: 0, data: null };
+    }
+    return { ok: true, status: 200, data: { success: true, result: { calibration_id: body?.calibration_id, status: "prepared" } } };
+  };
+
+  const machine = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function NotStartedProbe() {
+    burn = useTestBurn({
+      machine,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      postJsonFn: postJsonStub,
+      nowFn: () => nowMs,
+      startJobPollingFn: (_req, onRes) => {
+        pollStopped = false;
+        pollCallback = onRes;
+        return () => {
+          pollStopped = true;
+        };
+      },
+    });
+    return null;
+  }
+
+  const unsub = appDialog.subscribe(() => {});
+  const host = createHookHost(NotStartedProbe);
+  inFlight.clearInFlightTargets();
+  try {
+    host.render({});
+    await tick(20);
+    await burn.generate();
+    await tick(20);
+
+    const pSend = burn.confirmAndSend();
+    await tick(15);
+    appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+    await pSend;
+    await tick(15);
+
+    assert.equal(burn.running, true);
+    assert.deepEqual(inFlight.inFlightContexts().map((x) => x.jobId), ["cal-not-sent-1"]);
+    const preparedReply = { ok: true, status: 200, data: { success: true, result: { calibration_id: "cal-not-sent-1", status: "prepared" } } };
+
+    // 未满观察窗口（+1s/+2s/+3s）不得解除锁定
+    nowMs = 11_000; pollCallback(preparedReply);
+    nowMs = 12_000; pollCallback(preparedReply);
+    nowMs = 13_000; pollCallback(preparedReply);
+    await tick(15);
+    assert.equal(burn.running, true, "观察窗口未满不得解除试刻锁定");
+    assert.equal(pollStopped, false);
+
+    // 查不到/断连计数归零，仍按结果未知处理
+    nowMs = 19_000; pollCallback({ ok: false, status: 0, data: null });
+    await tick(15);
+    assert.equal(burn.running, true);
+
+    // 归零后再满 3 次且超过 8 秒 -> 结清急停并恢复可重试
+    nowMs = 20_000; pollCallback(preparedReply);
+    nowMs = 21_000; pollCallback(preparedReply);
+    await tick(15);
+    assert.equal(burn.running, true, "查询失败归零后未满连续 3 次不得解除");
+    nowMs = 22_000; pollCallback(preparedReply);
+    await tick(15);
+
+    assert.equal(pollStopped, true, "确认未启动后必须停止轮询");
+    assert.equal(burn.running, false, "确认未启动后试刻必须恢复可重试");
+    assert.deepEqual(inFlight.inFlightContexts(), [], "确认未启动后必须结清急停登记");
+    assert.match(burn.matrixStatus, /没有发出去.*可以重试/);
+  } finally {
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});

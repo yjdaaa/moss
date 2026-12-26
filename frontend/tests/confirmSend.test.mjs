@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   PREVIEW_MACHINE_MISMATCH_CODE,
   PREVIEW_MACHINE_MISMATCH_TITLE,
   buildConfirmSendPayload,
   connectedChannelMismatchReason,
+  dryRunChangedDuringConfirmReason,
   extractConfirmSendWarnings,
+  isDryRunEnabled,
   parseConfirmSendError,
 } from "../src/confirmSend.js";
 
@@ -175,4 +178,27 @@ test("extractConfirmSendWarnings 兼容响应外层与 data 对象并过滤非�
   );
   assert.deepEqual(extractConfirmSendWarnings({ result: {} }), []);
   assert.deepEqual(extractConfirmSendWarnings(null), []);
+});
+
+test("【安全】空跑状态辅助与各发送入口 require_dry_run 接线", () => {
+  assert.equal(isDryRunEnabled(null), false);
+  assert.equal(isDryRunEnabled({ enabled: false }), false);
+  assert.equal(isDryRunEnabled({ enabled: true }), true);
+  assert.equal(isDryRunEnabled({ active: true }), true);
+
+  // 空跑状态一致时不拦截
+  assert.equal(dryRunChangedDuringConfirmReason(true, { enabled: true }), "");
+  assert.equal(dryRunChangedDuringConfirmReason(false, { enabled: false }), "");
+  // 空跑从开变关：明确警告可能真出光
+  assert.match(dryRunChangedDuringConfirmReason(true, { enabled: false }), /空跑.*关闭或到期/);
+  // 空跑从关变开：同样要求重新确认
+  assert.match(dryRunChangedDuringConfirmReason(false, { enabled: true }), /空跑.*开启/);
+
+  // 画板与 AI 预览窗均复查空跑并在空跑时携带 require_dry_run: true
+  const drawSrc = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const aiSrc = readFileSync(new URL("../src/components/AiPreviewCenter.jsx", import.meta.url), "utf8");
+  assert.match(drawSrc, /require_dry_run:\s*true/);
+  assert.match(drawSrc, /dryRunChangedDuringConfirmReason/);
+  assert.match(aiSrc, /require_dry_run:\s*true/);
+  assert.match(aiSrc, /dryRunChangedDuringConfirmReason/);
 });

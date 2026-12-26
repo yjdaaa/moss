@@ -109,17 +109,10 @@ export function reduceConnection(
       ? verifiedAirForTarget(info.verified_connection_capabilities, connectedTargetKey)
       : undefined;
 
-    if (
-      !cur?.connected
-      && newerThanLocalCheck
-      && connectedTargetKey
-      && backendTargetMatchesLocal(connectedTargetKey, localTargetKey, {
-        allowEmptyLocalTarget: false,
-      })
-    ) {
+    if (!cur?.connected && newerThanLocalCheck && connectedTargetKey) {
+      // 以后端报告的实际连接 target_key 为准（例如另一客户端连上了设备），避免急停发错或漏发
       return {
         next: {
-          ...(cur || {}),
           connected: true,
           checkedAt: now,
           mode: connectedTargetKey.startsWith("serial:") ? "serial" : "network",
@@ -128,19 +121,40 @@ export function reduceConnection(
           syncedOffline: false,
           liveStatus: nextLive,
           ...(matchedVerifiedAir ? { airAssist: matchedVerifiedAir } : {}),
+          ...(nextLive?.deferred_handshake ? { deferredHandshake: true } : {}),
         },
         log: null,
         lastDisconnectAt,
       };
     }
 
-    if (
-      cur?.connected
-      && (!connectedTargetKey
+    if (cur?.connected) {
+      const sameTarget =
+        !connectedTargetKey
         || backendTargetMatchesLocal(connectedTargetKey, cur.targetKey || localTargetKey, {
           allowEmptyLocalTarget: true,
-        }))
-    ) {
+        });
+      if (!sameTarget) {
+        if (!newerThanLocalCheck) {
+          return { next: cur, log: null, lastDisconnectAt };
+        }
+        // 别的客户端已切换连接到另一台设备：立即切到后端报告的 target_key，并清掉旧设备的能力缓存
+        return {
+          next: {
+            connected: true,
+            checkedAt: now,
+            mode: connectedTargetKey.startsWith("serial:") ? "serial" : "network",
+            targetKey: connectedTargetKey,
+            summary: "已连接",
+            syncedOffline: false,
+            liveStatus: nextLive,
+            ...(matchedVerifiedAir ? { airAssist: matchedVerifiedAir } : {}),
+            ...(nextLive?.deferred_handshake ? { deferredHandshake: true } : {}),
+          },
+          log: null,
+          lastDisconnectAt,
+        };
+      }
       const liveUnchanged = sameLiveStatus(cur.liveStatus || null, nextLive);
       const airChanged = Boolean(
         matchedVerifiedAir
@@ -148,12 +162,19 @@ export function reduceConnection(
           || cur.airAssist?.command !== matchedVerifiedAir.command),
       );
       const clearedDeferred = Boolean(cur.deferredHandshake && nextLive && !nextLive.deferred_handshake);
-      if (liveUnchanged && !airChanged && !clearedDeferred) {
+      const needsTargetKey = Boolean(connectedTargetKey && !cur.targetKey);
+      if (liveUnchanged && !airChanged && !clearedDeferred && !needsTargetKey) {
         return { next: cur, log: null, lastDisconnectAt };
       }
       return {
         next: {
           ...cur,
+          ...(needsTargetKey
+            ? {
+                targetKey: connectedTargetKey,
+                mode: connectedTargetKey.startsWith("serial:") ? "serial" : "network",
+              }
+            : {}),
           liveStatus: nextLive,
           ...(clearedDeferred ? { deferredHandshake: false } : {}),
           ...(airChanged ? { airAssist: matchedVerifiedAir } : {}),

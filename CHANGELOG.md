@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复急停误抢占与漏报、空跑确认防真出光、未启动锁死与新弹层状态拦截
+
+- **现象**：试刻弹层未打开时仍在全站抢着处理急停（导致未连机器时向旧表单发 `0x18` 并抢走数字孪生急停弹窗）；多设备急停时页面认领另一台会吞掉未停住设备或 `lookup_failed`；空跑确认框开着期间空跑过期/关闭会转为真出光；发送请求未送达后端时界面永久锁死；开刻新任务会串上一件断点；另端切机后本机急停仍指旧设备；新创作弹层不显示状态未知提示且未拦语音/试刻/重启前在跑任务。
+- **根因与修复**：拆分 `TestBurnSheet`/`FineCalibrationPage` 实例与展示层，有外壳 `testBurn` 时不再建第二份 `useTestBurn`，恢复试刻用 `sr.target`；`globalEstop`/`useGlobalEstop` 按目标去重，任一失败必报设备与实体急停，`lookup_failed` 明说他机未知；**行为变更**：`confirm_send`/`resume`/`/api/material-lab/send` 新增可选 `require_dry_run: true`，后端建连前与锁存空跑后发首行前双核对，空跑已关返 400 `dry_run_required_but_disabled` 且零写入（不带时不变），前端确认后与自动连接后复查；`approvalJobMonitor` 连续 3 次且满 8 秒确认 `preview_ready`/`prepared` 后结清恢复；`useEngraveSend` 开刻前清旧断点，`connectionReducer` 以后端 `target_key` 为准，`MakeSheet` 底栏显 `pollSafetyNotice` 并按 `activeJobs` 禁发。
+- **验证**：后端 `laser-api` 616+3 项（含 `FakeGrbl` 证明空跑已关设备 0 行收到与 TOCTOU 拦截）与 `laser-mcp` 33 项及 clippy 全绿；前端 lint、单测 938 项、生产构建与 10 项浏览器回归（`dialog-estop` 96 场景、`twin-estop`、`phone-twin`、`wired-flow`、`make-sheet`、`materials-v3`、`shell-chrome`、`job-dock`、`draw-overlay-visibility`、`ai-preview`）全部通过。未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{send.rs,workflow.rs,routes/material.rs,material_lab/dispatch.rs}`、`frontend/src/{globalEstop.js,app/useGlobalEstop.js,app/connectionReducer.js,approvalJobMonitor.js,confirmSend.js,engrave/useEngraveSend.js,features/make/MakeSheet.jsx,features/materials/{TestBurnSheet.jsx,FineCalibrationPage.jsx,useTestBurn.js},pages/DrawPage.jsx,components/AiPreviewCenter.jsx}`、`docs/developer/{api-contracts.md,safety.md}`。
+
 ### 连着哪台就立刻停哪台，急停没回音时半秒内提示用实体急停
 
 - **现象**：软件已连着雕刻机时按顶栏急停，要先查有哪些任务，最多等 0.8 秒才发给这台；机器没有回音时，界面最多 4 秒没有任何提示。

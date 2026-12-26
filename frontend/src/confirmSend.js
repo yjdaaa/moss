@@ -18,6 +18,25 @@ function isPlainRecord(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
+/** 当前是否处于空跑模式（兼容 `enabled` 与 `active` 两种字段名）。 */
+export function isDryRunEnabled(dryRunStatus) {
+  return Boolean(dryRunStatus?.enabled || dryRunStatus?.active);
+}
+
+/**
+ * 确认框打开期间或自动连接期间空跑状态发生变化时的拦截说明；一致返回空串。
+ * 空跑从开变关会直接变成真出光，必须作废重确认；从关变开同样与确认内容不符，要求重确认。
+ */
+export function dryRunChangedDuringConfirmReason(dryRunAtConfirm, currentDryRunStatus) {
+  const expected = Boolean(dryRunAtConfirm);
+  const current = isDryRunEnabled(currentDryRunStatus);
+  if (expected === current) return "";
+  if (expected && !current) {
+    return "确认期间空跑模式已关闭或到期，本次发送已作废以避免真出光；请重新核对确认后再操作。";
+  }
+  return "确认期间空跑模式已开启，与确认时的状态不一致，本次发送已作废；请重新核对确认后再操作。";
+}
+
 /**
  * 构造 `/api/workflow` 的 `confirm_send` 载荷：锁定 `action: "confirm_send"`、`workflow_id` 与 `confirmed: true`，
  * 防止透传字段误覆盖门禁标志。各调用方在进入发送 `try` 前已完成空 `workflow_id` 校验，这里不抛错以免被 `catch` 误判为“状态未知”。

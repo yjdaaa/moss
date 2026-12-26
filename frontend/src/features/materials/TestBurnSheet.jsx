@@ -53,73 +53,30 @@ const STEP_TITLES = ["放好材料", "正在试刻", "挑最好看的一格", "�
  * - 第 3 步支持拍照自动读卡、手动点选格子（方向与实物一致、编号不变、写回记录里的材料和厚度）与“读以前的卡”；
  * - 第 4 步如实列本次实际更新了哪几项。
  */
-export function TestBurnSheet({
+function TestBurnSheetView({
   open = false,
   onClose = null,
-  material: propMaterial = "",
-  thickness: propThickness = "",
   purpose = "raster",
   connectionStatus = null,
-  dryRunStatus = null,
   onOpenJog = null,
   onOpenConnection = null,
   onUseMaterial = null,
-  onWizardChange = null,
   onSelectionChange = null,
-  testBurn: externalTestBurn = null,
-  library: externalLibrary = null,
-  machine: externalMachine = null,
+  testBurn,
+  library,
+  machine,
+  setSelectedMaterial,
+  setSelectedThickness,
+  materialNames,
+  activeMaterial,
+  thicknessKeys,
+  activeThickness,
 }) {
-  const internalMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: !externalMachine });
-  const machine = externalMachine || internalMachine;
-
-  const internalLibrary = useMaterialLibrary({
-    autoLoad: !externalLibrary && open,
-    onExternalUpdate: () => {
-      void machine.refreshMachines();
-    },
-  });
-  const library = externalLibrary || internalLibrary;
-
-  const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
-  const [selectedMaterial, setSelectedMaterial] = useState(propMaterial || "椴木");
-  const [selectedThickness, setSelectedThickness] = useState(propThickness || "3");
-
-  // 弹层打开时同步外部传入的材料和厚度（但若已有正在进行的试刻则保持在刻记录）
-  useEffect(() => {
-    if (!open) return;
-    if (propMaterial) setSelectedMaterial(propMaterial);
-    if (propThickness) setSelectedThickness(String(propThickness));
-  }, [open, propMaterial, propThickness]);
-
-  const activeMaterial = selectedMaterial || materialNames[0] || "椴木";
-  const thicknessKeys = useMemo(
-    () => sortedThicknessKeys(library.materials?.[activeMaterial]),
-    [library.materials, activeMaterial],
-  );
-  const activeThickness = selectedThickness || thicknessKeys[0] || "3";
-
-  const internalTestBurn = useTestBurn({
-    machine,
-    connectionStatus,
-    dryRunStatus,
-    materials: library.materials,
-    material: activeMaterial,
-    thickness: activeThickness,
-    readOnly: library.readOnly,
-    defaultTestType: purpose === "interval" ? "interval" : purpose === "outline" || purpose === "cut" ? "matrix" : "card",
-    restoreActive: true,
-    onWizardChange,
-    onReloadLibrary: library.reload,
-  });
-  const testBurn = externalTestBurn || internalTestBurn;
-
   const {
     running: burnRunning,
     matrixId: burnMatrixId,
     changeMatrixMode: burnChangeMode,
     setMatrixTestType: burnSetTestType,
-    restoreFromStorage: burnRestoreFromStorage,
   } = testBurn;
 
   // 同步外部传入的 purpose 到未在刻时的测试类型/模式
@@ -143,20 +100,6 @@ export function TestBurnSheet({
       }
     }
   }, [open, purpose, activeThickness, burnRunning, burnMatrixId, burnChangeMode, burnSetTestType]);
-
-  // 弹层打开且未绑定外部 testBurn 时尝试接上 sessionStorage 里正在刻或待选格的试刻
-  const restoredForOpenRef = useRef(false);
-  useEffect(() => {
-    if (!open) {
-      restoredForOpenRef.current = false;
-      return;
-    }
-    if (externalTestBurn || restoredForOpenRef.current) return;
-    restoredForOpenRef.current = true;
-    if (!burnMatrixId) {
-      void burnRestoreFromStorage();
-    }
-  }, [open, externalTestBurn, burnMatrixId, burnRestoreFromStorage]);
 
   const [stepOverride, setStepOverride] = useState(null); // null | 0 | 2 | 3
   const [pickedCellIndex, setPickedCellIndex] = useState(null);
@@ -979,4 +922,177 @@ export function TestBurnSheet({
       </div>
     </Sheet>
   );
+}
+
+function useTestBurnSelection({ open, propMaterial, propThickness, library }) {
+  const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
+  const [selectedMaterial, setSelectedMaterial] = useState(propMaterial || "椴木");
+  const [selectedThickness, setSelectedThickness] = useState(propThickness || "3");
+
+  // 弹层打开时同步外部传入的材料和厚度（但若已有正在进行的试刻则保持在刻记录）
+  useEffect(() => {
+    if (!open) return;
+    if (propMaterial) setSelectedMaterial(propMaterial);
+    if (propThickness) setSelectedThickness(String(propThickness));
+  }, [open, propMaterial, propThickness]);
+
+  const activeMaterial = selectedMaterial || materialNames[0] || "椴木";
+  const thicknessKeys = useMemo(
+    () => sortedThicknessKeys(library.materials?.[activeMaterial]),
+    [library.materials, activeMaterial],
+  );
+  const activeThickness = selectedThickness || thicknessKeys[0] || "3";
+
+  return {
+    materialNames,
+    setSelectedMaterial,
+    setSelectedThickness,
+    activeMaterial,
+    thicknessKeys,
+    activeThickness,
+  };
+}
+
+function BoundTestBurnSheet({
+  open = false,
+  material = "",
+  thickness = "",
+  library,
+  machine,
+  testBurn,
+  ...rest
+}) {
+  const sel = useTestBurnSelection({
+    open,
+    propMaterial: material,
+    propThickness: thickness,
+    library,
+  });
+  return (
+    <TestBurnSheetView
+      open={open}
+      library={library}
+      machine={machine}
+      testBurn={testBurn}
+      {...sel}
+      {...rest}
+    />
+  );
+}
+
+function BoundTestBurnSheetWithEnv({
+  open = false,
+  connectionStatus = null,
+  library: externalLibrary = null,
+  machine: externalMachine = null,
+  testBurn,
+  ...rest
+}) {
+  const internalMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: !externalMachine });
+  const machine = externalMachine || internalMachine;
+  const internalLibrary = useMaterialLibrary({
+    autoLoad: !externalLibrary && open,
+    onExternalUpdate: () => {
+      void machine.refreshMachines();
+    },
+  });
+  const library = externalLibrary || internalLibrary;
+  return (
+    <BoundTestBurnSheet
+      open={open}
+      connectionStatus={connectionStatus}
+      library={library}
+      machine={machine}
+      testBurn={testBurn}
+      {...rest}
+    />
+  );
+}
+
+function StandaloneTestBurnSheet({
+  open = false,
+  material = "",
+  thickness = "",
+  purpose = "raster",
+  connectionStatus = null,
+  dryRunStatus = null,
+  onWizardChange = null,
+  library: externalLibrary = null,
+  machine: externalMachine = null,
+  ...rest
+}) {
+  const internalMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: !externalMachine });
+  const machine = externalMachine || internalMachine;
+  const internalLibrary = useMaterialLibrary({
+    autoLoad: !externalLibrary && open,
+    onExternalUpdate: () => {
+      void machine.refreshMachines();
+    },
+  });
+  const library = externalLibrary || internalLibrary;
+  const sel = useTestBurnSelection({
+    open,
+    propMaterial: material,
+    propThickness: thickness,
+    library,
+  });
+  const testBurn = useTestBurn({
+    machine,
+    connectionStatus,
+    dryRunStatus,
+    materials: library.materials,
+    material: sel.activeMaterial,
+    thickness: sel.activeThickness,
+    readOnly: library.readOnly,
+    defaultTestType: purpose === "interval" ? "interval" : purpose === "outline" || purpose === "cut" ? "matrix" : "card",
+    restoreActive: open,
+    active: open,
+    onWizardChange,
+    onReloadLibrary: library.reload,
+  });
+  const { matrixId: burnMatrixId, restoreFromStorage: burnRestoreFromStorage } = testBurn;
+  const restoredForOpenRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      restoredForOpenRef.current = false;
+      return;
+    }
+    if (restoredForOpenRef.current) return;
+    restoredForOpenRef.current = true;
+    if (!burnMatrixId) {
+      void burnRestoreFromStorage();
+    }
+  }, [open, burnMatrixId, burnRestoreFromStorage]);
+
+  return (
+    <TestBurnSheetView
+      open={open}
+      purpose={purpose}
+      connectionStatus={connectionStatus}
+      library={library}
+      machine={machine}
+      testBurn={testBurn}
+      {...sel}
+      {...rest}
+    />
+  );
+}
+
+/**
+ * 试刻四步弹层入口：
+ * - 外壳已传入共享 `testBurn` 时绝不再建第二份会注册急停、恢复任务的 `useTestBurn`；
+ *   弹层未打开时不挂载内部视图，与 `MakeSheet` 保持同一生命周期边界；
+ * - 未传 `testBurn` 的独立调用方才走 `StandaloneTestBurnSheet` 按 `open` 状态自建实例。
+ */
+export function TestBurnSheet(props) {
+  const { open = false, testBurn = null, library = null, machine = null } = props;
+  if (testBurn) {
+    if (!open) return null;
+    if (library && machine) {
+      return <BoundTestBurnSheet {...props} open={open} testBurn={testBurn} library={library} machine={machine} />;
+    }
+    return <BoundTestBurnSheetWithEnv {...props} open={open} testBurn={testBurn} library={library} machine={machine} />;
+  }
+  if (!open) return null;
+  return <StandaloneTestBurnSheet {...props} open={open} />;
 }

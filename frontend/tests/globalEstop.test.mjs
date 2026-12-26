@@ -867,3 +867,126 @@ test("页面急停目标补上实际已连接设备，同一设备不重复；�
     [],
   );
 });
+
+test("【安全】多设备急停失败与未知组合：页面/在途认领另一台时绝不吞掉失败或 lookup_failed，同一台不重复报", async () => {
+  const { estopResultView } = await import("../src/app/useGlobalEstop.js");
+  const targetA = estopTargetFromDescription("192.0.2.10:23");
+  const targetB = estopTargetFromDescription("192.0.2.11:23");
+
+  // 1. 连着 A、任务在 B，B 写出失败，页面认领了 A（pageHandled=true）：必须明确报告 B 没停住、请用实体急停
+  {
+    const bus = new EventTarget();
+    const offPageA = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "", target: targetA }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        jobsReply({ job_id: "wf-b", target: "192.0.2.11:23", state: "running" }),
+        async (_path, body) => {
+          const isA = body.host === "192.0.2.10";
+          return {
+            ok: isA,
+            data: { success: isA, result: isA ? "0x18 已写出到 A" : "写入超时" },
+          };
+        },
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "failed");
+      assert.equal(outcome.pageHandled, true);
+      const dialogs = estopResultView(outcome);
+      assert.equal(dialogs.length, 1, `必须弹出 B 失败提示，实际 ${JSON.stringify(dialogs)}`);
+      assert.equal(outcome.outcomeTargetClaimed, false, "B 未被页面认领，绝不能被 pageHandled 吞掉");
+      assert.equal(dialogs[0].tone, "error");
+      assert.match(dialogs[0].message, /192\.0\.2\.11:23/, "必须明确说出是哪台设备没停住");
+      assert.match(dialogs[0].message, /实体急停/);
+    } finally {
+      offPageA();
+    }
+  }
+
+  // 2. 连着 A，A 的直发和按任务编号都失败，另一在途目标 B 成功：绝不丢掉 A 的失败
+  {
+    const bus = new EventTarget();
+    const offInFlightB = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "wf-b", target: targetB, consume: false }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        jobsReply({ job_id: "wf-a", target: "192.0.2.10:23", state: "running" }),
+        async (_path, body) => {
+          const isB = body.host === "192.0.2.11";
+          return {
+            ok: isB,
+            data: { success: isB, result: isB ? "0x18 已写出到 B" : "连接拒绝" },
+          };
+        },
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "failed");
+      assert.equal(outcome.pageHandled, true);
+      assert.equal(outcome.outcomeTargetClaimed, false, "A 未被页面认领，绝不能丢掉 A 的失败");
+      const dialogs = estopResultView(outcome);
+      assert.equal(dialogs.length, 1, `必须弹出 A 失败提示，实际 ${JSON.stringify(dialogs)}`);
+      assert.equal(dialogs[0].tone, "error");
+      assert.match(dialogs[0].message, /192\.0\.2\.10:23/, "必须明确说出是 A 没停住");
+      assert.match(dialogs[0].message, /实体急停/);
+    } finally {
+      offInFlightB();
+    }
+  }
+
+  // 3. lookup_failed 且页面认领了 A（pageHandled=true）：必须明确说明其他设备的任务状态未知
+  {
+    const bus = new EventTarget();
+    const offPageA = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "", target: targetA }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        async () => ({ ok: false, status: 500, data: { success: false } }),
+        async () => ({ ok: true, data: { success: true, result: "0x18 已写出到 A" } }),
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "lookup_failed");
+      assert.equal(outcome.pageHandled, true);
+      const dialogs = estopResultView(outcome);
+      assert.equal(dialogs.length, 1, `lookup_failed 必须提示其他设备状态未知，实际 ${JSON.stringify(dialogs)}`);
+      assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+      assert.match(dialogs[0].message, /实体急停/);
+    } finally {
+      offPageA();
+    }
+  }
+
+  // 4. 同一台设备 A 失败但已被页面认领接手重试报告：顶栏不重复报同一台
+  {
+    const bus = new EventTarget();
+    const offPageA = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "wf-a", target: targetA }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        jobsReply({ job_id: "wf-a", target: "192.0.2.10:23", state: "running" }),
+        async () => ({ ok: false, data: { success: false, result: "连接拒绝" } }),
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "failed");
+      assert.equal(outcome.outcomeTargetClaimed, true, "同一台 A 已被页面认领");
+      assert.deepEqual(estopResultView(outcome), [], "同一台已由页面接手报告，顶栏不重复报");
+    } finally {
+      offPageA();
+    }
+  }
+});
