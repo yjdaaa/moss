@@ -155,6 +155,7 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 .m-draw-confirm { display: grid; gap: 12px; }
 .m-draw-confirm #draw-confirm-origin .m-row-v { display: inline-flex; align-items: center; gap: 6px; }
 .m-draw-confirm .m-row-v { white-space: normal; text-align: right; overflow-wrap: anywhere; flex: 0 1 auto; }
+.m-draw-confirm #draw-confirm-items .m-row-t { flex: 1 0 auto; }
 .m-draw-confirm #job-summary-layers .m-row-t { color: var(--m-ink); }
 .m-draw-confirm #job-summary-layers .is-cut .m-row-t { color: var(--m-red-ink); }
 .m-draw-confirm .m-warn-body { white-space: pre-line; }

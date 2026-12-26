@@ -57,7 +57,7 @@ export function DrawJog({ connectionForm, connectionStatus, busy, framingBusy, j
           })}
         </div>
       </CardBlock>
-      <p className="m-gnote">每次移动都会先问一遍。{!guard.disabled && guard.homingDisabled ? guard.homingReason : ""}</p>
+      <p className="m-gnote">每次移动都会先问一遍。{!guard.disabled && guard.homingDisabled ? "这台机器没开机械回零，用箭头移过去再点“设为起点”就行。" : ""}</p>
     </Disclosure>
   );
 }
