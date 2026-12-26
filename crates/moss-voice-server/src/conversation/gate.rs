@@ -164,7 +164,6 @@ impl Turn {
                 } else {
                     false
                 };
-                let mut _simulated_explain_lease = None;
                 let blocked_reason = if effective_simulated {
                     if is_camera_tool {
                         if look_disabled {
@@ -174,10 +173,6 @@ impl Turn {
                             .as_ref()
                             .is_some_and(|consume| consume())
                         {
-                            if let Some(tickets) = simulated_camera_explain_tickets.as_ref() {
-                                _simulated_explain_lease =
-                                    Some(tickets.issue(&context.device_id));
-                            }
                             None
                         } else {
                             Some(crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned())
@@ -215,7 +210,6 @@ impl Turn {
                     let forced_source = redirect_legacy_camera.then_some(CameraSource::Xiaozhi);
                     // 仅真实对话中用户经 camera_look_tool 显式点名才允许写 sticky；历史残留旧工具转发与模拟轮次绝不写 sticky
                     let allow_record_sticky = !redirect_legacy_camera && !effective_simulated;
-                    let allow_history_write = !effective_simulated;
                     tokio::time::timeout(
                         camera_timeout,
                         hl.execute_camera_look_with_trace(
@@ -228,7 +222,8 @@ impl Turn {
                             &camera_sticky,
                             permission.clone(),
                             turn_trace.clone(),
-                            allow_history_write,
+                            effective_simulated,
+                            simulated_camera_explain_tickets.as_ref(),
                         ),
                     )
                     .await
@@ -268,7 +263,7 @@ impl Turn {
                     let work = async {
                         match device_target {
                             Some((device, original)) => {
-                                device.call(original, &call.function.arguments).await
+                                device.call(original, &call.function.arguments, &context, effective_simulated, simulated_camera_explain_tickets.as_ref()).await
                             }
                             None => {
                                 tools

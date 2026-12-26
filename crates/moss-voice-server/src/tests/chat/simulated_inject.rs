@@ -1169,6 +1169,57 @@ fn vc1_bench_window_auto_closes_on_timeout_disconnect_disable_and_token_expiry()
 /// VC2 + VC5：数字音频注入仅允许在测试时间窗内使用（窗外 403）、新接口全部经过鉴权与 Origin 校验，
 /// 且数字音频注入走完整 VAD/ASR/对话链路。
 #[test]
+fn silent_injection_does_not_interrupt_the_next_real_answer_on_debug_disable() {
+    let (server, registry, fakes) = start_chat(
+        FakeLlm {
+            rounds: Mutex::new(VecDeque::from([Round::Reply {
+                deltas: vec!["这是真实回答。"],
+                calls: vec![],
+                delay_ms: 400,
+            }])),
+            ..Default::default()
+        },
+        &["今天怎么安排"],
+        Duration::from_secs(60),
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    let debug = TestDebugHost::for_server(&server);
+    let now = crate::unix_now();
+    let token = "tok_silent_injection_0123456789abcdef";
+    let port = debug.enable(&server, token, now, now + 3600);
+    server.open_bench_window(DEVICE, 5).unwrap();
+    let response = reqwest::blocking::Client::builder().no_proxy().build().unwrap()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/devices/{DEVICE}/inject-audio"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({"pcm_base64": "AAAA".repeat(3200), "sample_rate":16000, "frame_ms":60}))
+        .send().unwrap();
+    assert_eq!(
+        response.json::<Value>().unwrap()["error"],
+        "no_speech_detected"
+    );
+    server.close_bench_window(
+        DEVICE,
+        crate::BenchWindowCloseReason::ScriptClosed,
+        "结束测试",
+    );
+    speak_manual(&mut device, 1, 480);
+    wait_until("真实回答开始生成", || {
+        !fakes.llm.seen.lock().unwrap().is_empty()
+    });
+    debug.disable(&server);
+    wait_until("真实回答结束", || {
+        server
+            .turn_details_for_device(DEVICE, 1)
+            .first()
+            .is_some_and(|d| d.finished_at_ms.is_some())
+    });
+    let turns = server.turn_details_for_device(DEVICE, 1);
+    assert!(!turns[0].simulated);
+    assert_eq!(turns[0].outcome, "done");
+    server.stop();
+}
+
+#[test]
 fn vc2_digital_audio_inject_requires_bench_window_and_enforces_auth() {
     fn encode_base64_for_test(bytes: &[u8]) -> String {
         const TABLE: &[u8; 64] =
@@ -3927,6 +3978,70 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
         "M5：一次性许可消费后第 2 次拍照工具必须被拒绝：{:?}",
         d2.tools
     );
+
+    // 在实际下发点截住设备调用，分别模拟正常上传和工具中断后才上传。
+    let tickets = &server.shared.simulated_camera_explain_tickets;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let device = crate::conversation::DeviceTools::new(&[], tx);
+    let context = ToolContext {
+        device_id: DEVICE.into(),
+        session_id: ack1.session_id.clone(),
+        requested_at: Instant::now(),
+    };
+    let dispatch = |simulated| {
+        let device = device.clone();
+        let context = context.clone();
+        let tickets = tickets.clone();
+        debug_host.rt.spawn(async move {
+            device
+                .call(
+                    "self.camera.take_photo",
+                    "{}",
+                    &context,
+                    simulated,
+                    Some(&tickets),
+                )
+                .await
+        })
+    };
+    server.open_bench_window(DEVICE, 5).unwrap();
+    let task = dispatch(true);
+    let call = rx.blocking_recv().unwrap();
+    assert_eq!(post_explain().status(), 200);
+    assert_eq!(post_explain().status(), 403);
+    assert!(server.shared.vision_photos.take(DEVICE).is_none());
+    call.reply.send("完成".into()).unwrap();
+    debug_host.rt.block_on(task).unwrap();
+
+    let task = dispatch(true);
+    let _call = rx.blocking_recv().unwrap();
+    task.abort();
+    assert!(debug_host.rt.block_on(task).unwrap_err().is_cancelled());
+    one_shot_grant.store(true, Ordering::Release);
+    let before = vision_calls.load(Ordering::SeqCst);
+    let retry = dispatch(true);
+    debug_host.rt.block_on(async {
+        tokio::select! {
+            _ = rx.recv() => panic!("未结的模拟拍照不能被新票据覆盖"),
+            result = retry => { result.unwrap(); }
+        }
+    });
+    assert_eq!(post_explain().status(), 403, "迟到照片不能消费新的许可");
+    assert!(one_shot_grant.load(Ordering::Acquire));
+    debug_host.disable(&server);
+    assert_eq!(
+        post_explain().status(),
+        403,
+        "迟到的模拟照片不得转成真实照片"
+    );
+    assert_eq!(vision_calls.load(Ordering::SeqCst), before);
+    assert!(server.shared.vision_photos.take(DEVICE).is_none());
+    let task = dispatch(false);
+    let call = rx.blocking_recv().unwrap();
+    assert_eq!(post_explain().status(), 200, "真实拍照重新放行");
+    assert_eq!(vision_calls.load(Ordering::SeqCst), before + 1);
+    call.reply.send("完成".into()).unwrap();
+    debug_host.rt.block_on(task).unwrap();
 
     server.stop();
 }

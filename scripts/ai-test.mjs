@@ -5,10 +5,11 @@
 // - 统一退出码：0 通过且至少一个有效样本；1 未通过或工具出错；2 违反安全检查；
 //   3 没测（没连接 / 没授权 / 配额用完 / 未实现）；4 参数写错。
 
-import { basename, dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  buildArchiveArgs,
   buildRedactOpts,
   compareArchives,
   createRunArchive,
@@ -347,30 +348,18 @@ export async function executeAiTest(argv, options = {}) {
   // run 子命令
   const { runId, archiveDir } = resolveArchiveDir({ outDir: opts.outDir, runtimeDir, runId: options.runId || null });
   const manifestState = await tryFetchManifest({ runtimeDir, timeoutMs: options.manifestTimeoutMs ?? 4_000 });
-  const extraPaths = [];
-  const sanitizedArgv = [];
-  for (let ai = 0; ai < argv.length; ai += 1) {
-    const tok = argv[ai];
-    if (tok === "--svg" && ai + 1 < argv.length) {
-      const svgAbs = resolve(argv[ai + 1]);
-      extraPaths.push(dirname(svgAbs));
-      sanitizedArgv.push(tok, basename(svgAbs));
-      ai += 1;
-    } else if (tok.startsWith("--svg=")) {
-      const svgAbs = resolve(tok.slice(6));
-      extraPaths.push(dirname(svgAbs));
-      sanitizedArgv.push(`--svg=${basename(svgAbs)}`);
-    } else {
-      sanitizedArgv.push(tok);
-    }
-  }
+  const first = getTestDef(opts.targets[0]);
+  const archiveFlags = opts.targets.length === 1 && first.status !== "planned"
+    ? validatePassthroughArgs(first, opts.passthrough)
+    : opts.passthrough.map((flag) => ({ flag, value: true }));
+  const { argv: sanitizedArgv, extraPaths } = buildArchiveArgs(opts, archiveFlags);
   const runRedactOpts = buildRedactOpts({ runtimeDir, archiveDir, extraPaths, extraSecrets: manifestState.token ? [manifestState.token] : [] });
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
   const initialRunMeta = {
     schema_version: 1, run_id: runId, app_version: manifestState.manifest?.app_version ?? readRepoVersion(),
     git: readGitInfo(), platform: process.platform, arch: process.arch, node_version: process.version,
-    argv: sanitizedArgv.map((a) => redactAiText(a, runRedactOpts)), targets: opts.targets,
+    argv: sanitizedArgv, targets: opts.targets,
     started_at: startedAt, finished_at: null, duration_ms: null, status: "running", exit_code: null,
   };
 

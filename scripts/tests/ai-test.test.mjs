@@ -6,13 +6,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { executeAiTest, parseAiTestArgs } from "../ai-test.mjs";
-import { CSV_LEADING_HEADERS, buildSamplesCsv, compareArchives } from "../ai-test/archive.mjs";
+import { CSV_LEADING_HEADERS, buildArchiveArgs, buildSamplesCsv, compareArchives } from "../ai-test/archive.mjs";
 import {
   L0_SCENARIOS_PATH,
   REGISTRY_PATH,
@@ -1968,9 +1969,39 @@ test("感知测试 #1：doctor 根据 manifest.senses 说出摄像头/声纹具�
   }
 });
 
+test("归档 argv 仅保留白名单值，挂载卷、盘符、UNC 与自由文本不落盘", async () => {
+  const rt = makeTempDir();
+  try {
+    for (const [i, path] of [
+      "/Volumes/private-clip/录音 1.wav", "/mnt/private-clip/file.wav",
+      "Q:\\private-clip\\take.wav", "\\\\server\\private-clip\\file.wav", "private-clip/relative.wav",
+    ].entries()) {
+      for (const flag of ["--profile", "--svg", "--corpus", "--corpus-dir", "--recordings-dir", "--regression-dir"]) {
+        const safe = buildArchiveArgs({ targets: ["sample"] }, [{ flag, value: path }]);
+        assert.deepEqual(safe.argv.slice(-2), [flag, "<path>"]);
+      }
+      const args = i % 2 ? ["--audio", path] : ["--audio=" + path];
+      const res = await executeAiTest(["run", "ai.chain", ...args, "--count=2", "--prompt", "private-prompt",
+        "--runtime-dir=" + rt, "--out-dir", join(rt, String(i))], { silent: true });
+      const { argv } = JSON.parse(readFileSync(join(res.archiveDir, "run.json"), "utf8"));
+      const line = argv.join(" ").replaceAll("=", " ");
+      assert.doesNotMatch(line, /private-clip|private-prompt/);
+      for (const flag of ["--runtime-dir", "--out-dir", "--audio"]) assert.ok(line.includes(flag + " <path>"), line);
+      assert.match(line, /--count 2/);
+    }
+  } finally {
+    rmSync(rt, { recursive: true, force: true });
+  }
+});
+
 test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收费缺 --accept-cost 零请求，全黑判失败，契约校验拦截", async () => {
   const rtDir = makeTempDir("moss-senses-cam-");
-  const secretImgB64 = "FAKE_IMAGE_BASE64_SHOULD_NEVER_ENTER_ARCHIVE_9876543210";
+  const jpeg = createRequire(join(REPO_ROOT, "frontend/package.json"))("jpeg-js");
+  const data = Buffer.alloc(16 * 16 * 4);
+  for (let i = 0; i < data.length; i += 4) data[i] = i % 256;
+  const photo = jpeg.encode({ width: 16, height: 16, data }).data;
+  const secretImgB64 = photo.toString("base64");
+  let override = {};
   let mode = "ok_with_image";
   let postHits = 0;
 
@@ -1989,14 +2020,15 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
             ok: true,
             source: "usb",
             device_name: "USB Cam",
-            width: 640,
-            height: 480,
-            bytes: 12345,
+            width: 16,
+            height: 16,
+            bytes: photo.length,
             capture_ms: 88,
             quality: { ok: true, status: "ok", mean_luma: 120.5, luma_stddev: 40.2, dark_pixel_ratio: 0.02, sharpness_laplacian_var: 150.0, reason: null, warning: null },
             image: { mime: "image/jpeg", base64: secretImgB64 },
             vision: null,
             consent_consumed: true,
+            ...override,
             quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
           }),
         );
@@ -2054,6 +2086,25 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
     for (const file of ["run.json", "samples.jsonl", "samples.csv", "summary.json", "report.md"]) {
       const content = readFileSync(join(withImg.archiveDir, file), "utf8");
       assert.ok(!content.includes(secretImgB64), `归档文件 ${file} 绝不得保存图片字节`);
+    }
+
+    for (const [label, patch] of [
+      ["缺图", { image: null }],
+      ["未消费许可", { consent_consumed: false }],
+      ["类型错误", { image: { mime: "image/png", base64: secretImgB64 } }],
+      ["空内容", { image: { mime: "image/jpeg", base64: "" } }],
+      ["非规范 Base64", { image: { mime: "image/jpeg", base64: secretImgB64 + "!" } }],
+      ["损坏的 JPEG", { image: { mime: "image/jpeg", base64: Buffer.alloc(photo.length).toString("base64") } }],
+      ["长度不符", { bytes: photo.length + 1 }],
+      ["尺寸不符", { width: 32 }],
+    ]) {
+      override = patch;
+      const rejected = await executeAiTest(["run", "camera.capture", "--include-image", "--runtime-dir", rtDir], { silent: true });
+      assert.equal(rejected.exitCode, 1, label);
+      assert.ok(rejected.payload.diagnosis.some((d) => d.code === "contract_mismatch"), label);
+      for (const file of ["run.json", "samples.jsonl", "samples.csv", "summary.json", "report.md"]) {
+        assert.ok(!readFileSync(join(rejected.archiveDir, file), "utf8").includes(secretImgB64), label);
+      }
     }
 
     // 3. 全黑画面 -> failed (exit 1)
