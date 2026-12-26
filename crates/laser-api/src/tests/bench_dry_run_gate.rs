@@ -2040,3 +2040,183 @@ fn bench_run_checkpoint_needs_operator_and_fresh_authorization() {
     assert_eq!(st, 200, "{body}");
     assert_ne!(body["result"]["run_id"], id);
 }
+
+/// 入队即返回 ok，包括最后的 G90；只有实时查询能分辨规划器是否仍在运动。
+struct JogTransport {
+    inner: RecordedTransport,
+    moving_until: Mutex<Option<Instant>>,
+}
+
+impl laser_device::DeviceTransport for JogTransport {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        if line.contains('X') && line.contains('Y') {
+            *self.moving_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(6));
+        }
+        self.inner.write_line(line)
+    }
+
+    fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+        use laser_device::RealtimeCommand::{EmergencyStop, StatusQuery};
+        let mut until = self.moving_until.lock().unwrap();
+        if cmd == StatusQuery && until.is_some_and(|t| Instant::now() < t) {
+            self.inner.written_realtime.lock().unwrap().push(cmd);
+            self.inner
+                .responses
+                .lock()
+                .unwrap()
+                .push_back("<Run|MPos:1,1,0|FS:600,0>".into());
+            return Ok(());
+        }
+        if cmd == EmergencyStop {
+            *until = None;
+        }
+        self.inner.write_realtime(cmd)
+    }
+
+    fn read_line(&self) -> Result<Option<String>, String> {
+        match self.inner.read_line()? {
+            None => Err("等待下一次状态轮询".into()),
+            line => Ok(line),
+        }
+    }
+}
+
+fn jog_after_start(busy: bool) -> (BenchRig, String, (u16, serde_json::Value)) {
+    let mut rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.clear_written();
+    let lines = rig.written_lines.clone();
+    let rt = rig.written_realtime.clone();
+    Arc::get_mut(&mut rig.service).unwrap().transport_factory = Arc::new(move |_| {
+        Ok(Box::new(JogTransport {
+            inner: RecordedTransport {
+                responses: Mutex::default(),
+                written_lines: lines.clone(),
+                written_realtime: rt.clone(),
+                remaining: AtomicUsize::new(100),
+            },
+            moving_until: Mutex::new(busy.then(|| Instant::now() + Duration::from_secs(6))),
+        }))
+    });
+    let reply = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action":"relative_move","x":2,"y":2,"feed_rate":600,"confirmed":true}),
+        ),
+        Some(&bench_tag(&id)),
+        None,
+    );
+    (rig, id, reply)
+}
+
+#[test]
+fn bench_jog_ack_is_not_idle_when_lease_expires() {
+    let (rig, id, (status, body)) = jog_after_start(false);
+    let lines = rig.written_lines.lock().unwrap();
+    assert!(
+        lines.iter().any(|l| l.contains('X') && l.contains('Y')),
+        "未实际写入点动行 {lines:?}"
+    );
+    let (_, state) = run_request(&rig.service, "status", Some(&id));
+    assert_eq!(
+        state["result"]["stopped"], false,
+        "点动只回了 ok，仍在运动，不能确认停稳"
+    );
+    assert_eq!(state["result"]["actions"][0]["stopped"], false);
+    assert_eq!(state["result"]["reason"], "heartbeat_timeout");
+    assert_ne!(status, 200, "{body}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("G4 P0")),
+        "缺少同步指令 {lines:?}"
+    );
+    assert!(
+        rig.written_realtime
+            .lock()
+            .unwrap()
+            .contains(&laser_device::RealtimeCommand::EmergencyStop),
+        "点动租约到期未收到 0x18"
+    );
+    assert_eq!(rig.service.uncertain_jobs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn bench_watchdog_resets_without_a_cooperating_worker() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    // 仅登记真实取消令牌和传输句柄，不启动 JobWorker，保证没有其他线程替监护任务发停止。
+    let job = bind_simulated_job(&rig, &id);
+    rig.clear_written();
+    let started = Instant::now();
+    let (status, body) = run_request(&rig.service, "end", Some(&id));
+    assert_eq!(status, 200, "{body}");
+    assert!(job.cancel.is_cancelled());
+    let deadline = started + Duration::from_secs(2);
+    while !rig
+        .written_realtime
+        .lock()
+        .unwrap()
+        .contains(&laser_device::RealtimeCommand::EmergencyStop)
+    {
+        assert!(Instant::now() < deadline, "仅有取消位，监护任务未补发 0x18");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(started.elapsed() >= Duration::from_millis(800));
+    assert_eq!(
+        run_request(&rig.service, "status", Some(&id)).1["result"]["stopped"],
+        false
+    );
+}
+
+#[test]
+fn bench_busy_after_start_blocks_jog_before_any_line() {
+    let (rig, _id, (status, body)) = jog_after_start(true);
+    assert_eq!(
+        rig.written_lines.lock().unwrap().as_slice(),
+        &[] as &[String],
+        "机器仍在 Run，点动前不得写入顺序指令"
+    );
+    assert_eq!(
+        rig.written_realtime.lock().unwrap().as_slice(),
+        &[laser_device::RealtimeCommand::StatusQuery]
+    );
+    assert_ne!(status, 200, "{body}");
+}
+
+#[test]
+fn bench_each_write_rechecks_the_original_lease() {
+    use laser_device::RealtimeCommand;
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let _scope = crate::bench_run::enter(&format!("POST / HTTP/1.1\r\nX-Moss-Bench-Run: {id}\r\n"));
+    rig.service
+        .check_bench_motion_allowed(crate::bench_run::DRYRUN)
+        .unwrap();
+    let spec = rig
+        .service
+        .connected_target_snapshot()
+        .unwrap()
+        .spec
+        .unwrap();
+    let (transport, _) = rig
+        .service
+        .open_or_checkout_device_transport(&spec)
+        .unwrap();
+    // 直接复用已经锁存的通道，绕开作业线程和取消令牌，单独验证最终写入点。
+    transport.write_line("G1 X1 F600 S0").unwrap();
+    assert_eq!(rig.written_lines.lock().unwrap().len(), 1);
+    assert_eq!(run_request(&rig.service, "end", Some(&id)).0, 200);
+    assert!(
+        transport.write_line("G1 X2 F600 S0").is_err(),
+        "授权作废后同一传输仍接受了下一行"
+    );
+    assert_eq!(rig.written_lines.lock().unwrap().len(), 1);
+    assert!(transport.write_realtime(RealtimeCommand::Resume).is_err());
+    transport
+        .write_realtime(RealtimeCommand::EmergencyStop)
+        .unwrap();
+}
