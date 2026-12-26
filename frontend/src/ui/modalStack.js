@@ -37,7 +37,9 @@ export function getTopmostModalContainer(doc = globalThis.document, win = global
     if (isExcluded(el, excludeEl)) return false;
     const style = win?.getComputedStyle?.(el);
     if (!style) return true;
-    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || "1") > 0;
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    // 带 data-modal-layer 的弹层关闭即卸载，全透明只说明淡入刚开始；此时漏掉它，Esc 会落到下面一层
+    return el.hasAttribute?.(MODAL_LAYER_ATTR) || Number(style.opacity || "1") > 0;
   });
   if (visible.length === 0) return null;
 

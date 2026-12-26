@@ -52,6 +52,13 @@ test("modalStack 统一识别旧弹窗与新 data-modal-layer，并正确比较�
   assert.equal(isTopmostModalBackdrop(newSheet, makeDoc([newSheet, newPicker]), mockWin), false);
   assert.equal(isTopmostModalBackdrop(newPicker, makeDoc([newSheet, newPicker]), mockWin), true);
 
+  // 新弹层刚打开、淡入还在全透明时也算最顶层；旧弹窗全透明仍视为没显示
+  const fadingSheet = { id: "fading", z: "115", opacity: "0", hasAttribute: (name) => name === MODAL_LAYER_ATTR, closest: () => null };
+  const transparentOld = { id: "transparent-old", z: "115", opacity: "0", hasAttribute: () => false, closest: () => null };
+  assert.equal(getTopmostModalContainer(makeDoc([newSheet, fadingSheet]), mockWin), fadingSheet);
+  assert.equal(isTopmostModalBackdrop(newSheet, makeDoc([newSheet, fadingSheet]), mockWin), false);
+  assert.equal(getTopmostModalContainer(makeDoc([newSheet, transparentOld]), mockWin), newSheet);
+
   // .ob-main 内部弹窗降级为 1，低于 Portal 弹层
   assert.equal(getTopmostModalContainer(makeDoc([inObMain, newSheet]), mockWin), newSheet);
 

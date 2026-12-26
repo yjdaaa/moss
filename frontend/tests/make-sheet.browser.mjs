@@ -1097,6 +1097,16 @@ try {
       await page.keyboard.press("Escape");
       await page.locator('[data-testid="make-more-sheet"]').waitFor({ state: "detached" });
 
+      // 刚打开、淡入还停在全透明那一帧就按 Esc：只关“更多设置”，不得连创作弹层一起关掉
+      const frozen = await page.addStyleTag({ content: '.m-scrim:has([data-testid="make-more-sheet"]) { opacity: 0 !important; }' });
+      await page.locator('[data-testid="make-row-more"]').click();
+      const more = page.locator(".m-scrim", { has: page.locator('[data-testid="make-more-sheet"]') });
+      await more.waitFor({ state: "attached" });
+      await page.keyboard.press("Escape");
+      await more.waitFor({ state: "detached" });
+      assert.equal(await page.locator('[data-testid="make-sheet"]').count(), 1, "一次 Esc 只关最上面一层");
+      await frozen.evaluate((el) => el.remove());
+
       st.previewFail = true;
       await page.locator('[data-testid="make-text-input"]').fill("失败测试");
       await page.locator('[data-testid="make-preview-error"]').waitFor({ state: "visible" });
