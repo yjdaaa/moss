@@ -548,6 +548,30 @@ async function mountMakeShell(env, {
   return { context, page, st };
 }
 
+/** 等待符合条件的预览生成请求发出，避免读取旧的 data-preview-state="fresh"。 */
+function waitPreviewRequest(page, matcher) {
+  return page.waitForRequest((req) => {
+    if (req.method() !== "POST") return false;
+    const pathname = new URL(req.url()).pathname;
+    if (pathname !== "/api/text-task/generate" && pathname !== "/api/workflow") return false;
+    try {
+      const body = req.postDataJSON();
+      if (pathname === "/api/workflow" && body?.action !== "preview") return false;
+      return Boolean(matcher(body, pathname));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** 等待应用内确认框中的指定元素成为当前焦点。 */
+async function waitDialogFocus(page, selector) {
+  await page.waitForFunction((sel) => {
+    const el = document.querySelector(`[data-testid="app-dialog"] ${sel}`);
+    return Boolean(el && document.activeElement === el);
+  }, selector);
+}
+
 /** 验证最上层有且只有一个中心与四角全可点的急停，且不与指定弹层重叠。 */
 async function assertEstopReachable(page, overlaySelector, label) {
   const res = await page.evaluate(({ selector }) => {
@@ -714,9 +738,11 @@ try {
 
       // 改字期间按钮立即禁用
       st.previewDelayMs = 240;
+      const renameReq = waitPreviewRequest(page, (body) => body?.text === "张三的名牌");
       await page.locator('[data-testid="make-text-input"]').fill("张三的名牌");
       assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "改字后主按钮须立即禁用");
       assert.equal(await page.locator('[data-testid="make-framing-btn"]').isDisabled(), true, "改字后走边框须立即禁用");
+      await (await renameReq).response();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), false);
       st.previewDelayMs = 10;
@@ -747,17 +773,44 @@ try {
         await page.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
       }
 
-      // 重复刻同一份：强制勾选
+      // 重复刻同一份：强制勾选（拆成两个确定的焦点回车场景）
       st.fixedSha = "e".repeat(64);
       await page.evaluate((sha) => window.__MAKE_CTRL__.setLastSentSha(sha), "e".repeat(64));
+      const repeatReq = waitPreviewRequest(page, (body) => body?.text === "重复测试");
       await page.locator('[data-testid="make-text-input"]').fill("重复测试");
+      await (await repeatReq).response();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+
+      const sendsBeforeRepeat = st.posts.filter((p) => p.body?.action === "confirm_send").length;
+      const confirmBtn = page.locator('[data-dialog-action="confirm"]');
+
+      // 场景 1：等“取消”获得焦点后按回车，弹窗关闭且没有触发 confirm_send
       await page.locator('[data-testid="make-primary-btn"]').click();
       await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
-      const confirmBtn = page.locator('[data-dialog-action="confirm"]');
+      await waitDialogFocus(page, '[data-dialog-action="cancel"]');
       assert.equal(await confirmBtn.isDisabled(), true);
       await page.keyboard.press("Enter");
-      assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 1);
+      await page.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
+      assert.equal(
+        st.posts.filter((p) => p.body?.action === "confirm_send").length,
+        sendsBeforeRepeat,
+        "焦点在取消键时按回车应关闭弹窗且不得触发 confirm_send",
+      );
+
+      // 场景 2：重新打开，等“取消”获得焦点后再把焦点移到勾选框按回车，弹窗仍在、确认按钮仍禁用、没有确认
+      await page.locator('[data-testid="make-primary-btn"]').click();
+      await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
+      await waitDialogFocus(page, '[data-dialog-action="cancel"]');
+      await page.locator('[data-testid="app-dialog-check"]').focus();
+      await waitDialogFocus(page, '[data-testid="app-dialog-check"]');
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 1, "未勾选时在勾选框上按回车不得关闭弹窗");
+      assert.equal(await confirmBtn.isDisabled(), true, "未勾选时在勾选框上按回车确认按钮仍须禁用");
+      assert.equal(
+        st.posts.filter((p) => p.body?.action === "confirm_send").length,
+        sendsBeforeRepeat,
+        "未勾选时在勾选框上按回车不得触发 confirm_send",
+      );
       await page.locator('[data-testid="app-dialog-check"]').check();
       assert.equal(await confirmBtn.isDisabled(), false);
 
@@ -770,7 +823,9 @@ try {
       await page.locator('[data-testid="reopen-make"]').click();
       await page.locator('[data-testid="make-sheet"]').waitFor({ state: "visible" });
       st.fixedSha = "";
+      const nextJobReq = waitPreviewRequest(page, (body) => body?.text === "准备下一件B");
       await page.locator('[data-testid="make-text-input"]').fill("准备下一件B");
+      await (await nextJobReq).response();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "A 正在刻时新草稿 B 不能开刻");
       assert.equal(await page.evaluate(() => window.__MAKE_CTRL__.getActiveWorkflowId()), jobAId, "生成 B 预览不得覆盖 A 的任务跟踪");
@@ -779,8 +834,9 @@ try {
       await page.getByRole("button", { name: "收起" }).click();
       await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
       const estopsBefore = st.estops.length;
+      const estopReq = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/safe-action");
       await page.locator("#nav-estop").click();
-      await page.waitForTimeout(250);
+      await (await estopReq).response();
       assert.ok(st.estops.length > estopsBefore, "弹层收起后急停仍必须发出 emergency_stop");
       const lastEstop = st.estops.at(-1);
       assert.equal(lastEstop.host, "192.0.2.10");
@@ -796,6 +852,10 @@ try {
   // === 2. 旧响应晚到不覆盖新预览 ===
   {
     let releaseFirst = null;
+    let firstArrivedResolve = null;
+    const firstArrived = new Promise((resolve) => {
+      firstArrivedResolve = resolve;
+    });
     let callIdx = 0;
     const { context, page, st } = await mountMakeShell(env, {
       initialTool: "text",
@@ -804,6 +864,7 @@ try {
         if (p !== "/api/text-task/generate") return false;
         callIdx += 1;
         if (callIdx === 2) {
+          firstArrivedResolve?.();
           await new Promise((resolve) => {
             releaseFirst = resolve;
           });
@@ -856,8 +917,10 @@ try {
     try {
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       await page.locator('[data-testid="make-text-input"]').fill("旧响应");
-      await page.waitForTimeout(140);
+      await firstArrived;
+      const freshReq = waitPreviewRequest(page, (body) => body?.text === "最新");
       await page.locator('[data-testid="make-text-input"]').fill("最新");
+      await (await freshReq).response();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       assert.equal(await page.locator('[data-testid="make-size"]').innerText(), "42 × 14 mm");
       releaseFirst?.();
@@ -904,7 +967,12 @@ try {
       // 切照片起点到左下角：发新请求 origin: "lower_left"，红十字移到左下角
       await page.locator('[data-testid="make-row-origin"]').click();
       await page.locator('[data-testid="make-picker-origin"]').waitFor({ state: "visible" });
+      const lowerLeftReq = waitPreviewRequest(
+        page,
+        (body) => body?.source_type === "image" && body?.origin === "lower_left",
+      );
       await page.locator('[data-testid="make-picker-origin"]').getByRole("option", { name: /左下角/ }).click();
+      await (await lowerLeftReq).response();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       assert.equal(
         await page.locator('[data-testid="make-origin-crosshair"]').getAttribute("data-origin"),
@@ -919,7 +987,7 @@ try {
         mimeType: "image/svg+xml",
         buffer: Buffer.from(SIMPLE_SVG, "utf8"),
       });
-      await page.waitForTimeout(150);
+      await page.waitForFunction(() => window.__MAKE_NAV__.length === 1);
       assert.equal(st.uploads.length, 0);
       assert.deepEqual(await page.evaluate(() => window.__MAKE_NAV__), ["/draw"]);
 
@@ -929,15 +997,18 @@ try {
         mimeType: "application/dxf",
         buffer: Buffer.from(SIMPLE_DXF, "utf8"),
       });
-      await page.waitForTimeout(150);
+      await page.waitForFunction(() => window.__MAKE_NAV__.length === 2);
       assert.equal(st.uploads.length, 0);
+      assert.deepEqual(await page.evaluate(() => window.__MAKE_NAV__), ["/draw", "/draw"]);
 
       await page.evaluate(() => window.__MAKE_CTRL__.openTool("file"));
+      const gcodeReq = waitPreviewRequest(page, (body) => body?.source_type === "gcode");
       await page.locator('[data-testid="make-open-file-input"]').setInputFiles({
         name: "part.gcode",
         mimeType: "text/plain",
         buffer: Buffer.from("G21\nG90\nG1 X20 Y10 S300 F1500\nM5 S0\n", "utf8"),
       });
+      await (await gcodeReq).response();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       assert.equal(st.uploads.length, 1);
       assert.equal(await page.locator('[data-testid="make-framing-btn"]').count(), 0);
@@ -984,8 +1055,9 @@ try {
       await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
 
       // 收起后按急停仍停到 192.0.2.10:23
+      const estopReq = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/safe-action");
       await page.locator("#nav-estop").click();
-      await page.waitForTimeout(250);
+      await (await estopReq).response();
       assert.ok(st.estops.some((e) => e.host === "192.0.2.10" && e.telnet_port === 23), "结果未知收起后急停仍须停到原设备");
       assert.deepEqual(st.errors, []);
       console.log("PASS 4/5: 结果未知时弹层可收起且收起后急停仍有效");
@@ -1078,7 +1150,9 @@ try {
 
         st.fixedSha = "f".repeat(64);
         await page.evaluate((sha) => window.__MAKE_CTRL__.setLastSentSha(sha), "f".repeat(64));
+        const repeatShotReq = waitPreviewRequest(page, (body) => body?.text === "张三");
         await page.locator('[data-testid="make-text-input"]').fill("张三");
+        await (await repeatShotReq).response();
         await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
         await page.locator('[data-testid="make-primary-btn"]').click();
         await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });

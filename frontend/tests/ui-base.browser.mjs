@@ -73,9 +73,20 @@ async function inspectEstopAndOverlay(page, overlaySelector) {
   }, { selector: overlaySelector });
 }
 
+/** 等待应用内确认框中的指定元素成为当前焦点。 */
+async function waitDialogFocus(page, selector) {
+  await page.waitForFunction((sel) => {
+    const el = document.querySelector(`[data-testid="app-dialog"] ${sel}`);
+    return Boolean(el && document.activeElement === el);
+  }, selector);
+}
+
 /** 验证 Tab 与 Shift+Tab 焦点循环始终留在弹层容器内部。 */
 async function assertFocusTrap(page, overlaySelector, label) {
-  await page.waitForTimeout(60);
+  await page.waitForFunction((sel) => {
+    const el = document.querySelector(sel);
+    return Boolean(el && el.contains(document.activeElement));
+  }, overlaySelector);
   const insideInitially = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
     return Boolean(el && el.contains(document.activeElement));
@@ -283,12 +294,34 @@ try {
       await page.locator('[data-testid="gallery-sheet"]').waitFor({ state: "detached" });
       assert.equal(await page.locator('[data-testid="gallery-estop-count"]').innerText(), "1");
 
-      // 2c. AppDialog 勾选解锁与确认
+      // 2c. AppDialog 勾选解锁与确认：拆成两个确定的焦点回车场景
+      // 场景 1：等“取消”获得焦点后按回车，弹窗关闭且没有确认
       await page.locator('[data-testid="open-dialog-btn"]').click();
       await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
+      await waitDialogFocus(page, '[data-dialog-action="cancel"]');
       assert.equal(await page.locator('[data-dialog-action="confirm"]').isDisabled(), true);
       await page.keyboard.press("Enter");
-      assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 1, "未勾选时按回车不能确认");
+      await page.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
+      assert.doesNotMatch(
+        await page.locator('[data-testid="gallery-outcome"]').innerText(),
+        /已确认开刻/,
+        "焦点在取消键时按回车不得确认开刻",
+      );
+
+      // 场景 2：重新打开，等“取消”获得焦点后再把焦点移到勾选框按回车，弹窗仍在且确认按钮仍禁用
+      await page.locator('[data-testid="open-dialog-btn"]').click();
+      await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
+      await waitDialogFocus(page, '[data-dialog-action="cancel"]');
+      await page.locator('[data-testid="app-dialog-check"]').focus();
+      await waitDialogFocus(page, '[data-testid="app-dialog-check"]');
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 1, "未勾选时在勾选框上按回车不得关闭弹窗");
+      assert.equal(await page.locator('[data-dialog-action="confirm"]').isDisabled(), true, "未勾选时在勾选框上按回车确认按钮仍须禁用");
+      assert.doesNotMatch(
+        await page.locator('[data-testid="gallery-outcome"]').innerText(),
+        /已确认开刻/,
+        "未勾选时在勾选框上按回车不得确认开刻",
+      );
       await page.locator('[data-testid="app-dialog-check"]').check();
       assert.equal(await page.locator('[data-dialog-action="confirm"]').isDisabled(), false);
       await page.locator('[data-dialog-action="confirm"]').click();
