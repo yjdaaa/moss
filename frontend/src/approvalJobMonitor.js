@@ -281,7 +281,9 @@ export function watchApprovedLaunch({ design, expiresAt = 0, postJsonFn, startPo
   nowMs = Date.now, onResolved, calibration = false }) {
   const { workflowId, launchId } = design;
   if (approvalWatches.has(launchId)) return approvalWatches.get(launchId);
-  const deadline = expiresAt > 0 ? expiresAt * 1000 : nowMs() + 15 * 60_000;
+  // 审批最长 10 分钟。后端审批库一直读不出来时会一直答 waiting_approval，到这里不再等
+  const giveUpAt = nowMs() + 15 * 60_000;
+  const deadline = expiresAt > 0 ? expiresAt * 1000 : giveUpAt;
   const stop = () => {
     approvalWatches.delete(launchId);
     cancel();
@@ -295,7 +297,8 @@ export function watchApprovedLaunch({ design, expiresAt = 0, postJsonFn, startPo
       const launch = record?.launch;
       const state = !launch?.launch_id || launch.launch_id === launchId ? launch?.state : "";
       if (!["started", "finished", "indeterminate", "rejected", "voided"].includes(state)) {
-        if (nowMs() < deadline || state === "connecting" || state === "materializing") return;
+        // 后端明确还在等批准时由后端判到期，本机时钟只用于查不到状态的情况
+        if (nowMs() < (state === "waiting_approval" ? giveUpAt : deadline) || state === "connecting" || state === "materializing") return;
         res = { ok: true, data: { success: true, result: { launch: { launch_id: launchId, state: "indeterminate" } } } };
       }
       stop();

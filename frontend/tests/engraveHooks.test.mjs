@@ -1925,6 +1925,82 @@ test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清
   }
 });
 
+test("【安全】说不准的任务重新开刻成功后，取消再接着刻不得要求换料或挪位置", async () => {
+  const { syncLaunchGeneration } = await ssrLoadModule("/src/approvalJobMonitor.js");
+  for (const mode of ["direct", "lost", "approval"]) {
+    syncLaunchGeneration("a".repeat(32));
+    await withMockBrowser({}, async () => {
+      const id = `wf-reburn-${mode}`;
+      const sha = "5".repeat(64);
+      const wf = sampleWorkflow(id, { status: "preview_ready", confirmation_snapshot: { gcode_sha256: sha }, artifacts: { gcode_sha256: sha, gcode_lines: 100 } });
+      const halted = {
+        can_resume: true, resumable_from_line: 30, resume_boundary_source: "device_hold_ln",
+        lines_sent: 30, lines_completed: 30, total_lines: 100, target: "192.0.2.10:23",
+      };
+      const ok = (result, status = 200) => ({ ok: true, status, data: { success: true, result } });
+      const replies = {
+        direct: ok({ ...wf, status: "sending", send_result: { success: true, running: true, total_lines: 100, target: "192.0.2.10:23" } }),
+        lost: { ok: false, status: 0, data: null },
+        approval: ok({ status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 }, 202),
+      };
+      let sendReply = { ok: false, status: 409, data: { success: false, detail: { error_code: "launch_before_restart" } } };
+      let launch = { state: "indeterminate" };
+      const polls = [];
+      const unsub = appDialog.subscribe(() => {});
+      const host = createHookHost(() => useEngraveSend({
+        workflowRef: { current: wf },
+        previewStaleRef: { current: false },
+        previewBusyRef: { current: false },
+        currentWorkflowId: id,
+        currentSignature: "sig",
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 100,
+        connectionFormRef: { current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" } },
+        deviceConnectionRef: { current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 } },
+        connectionStatusRef: { current: { connected: true, targetKey: "network:192.0.2.10:23" } },
+        confirmStyle: "sheet",
+        postJsonFn: async (_url, body) => (body.action === "confirm_send" ? sendReply : ok({ workflow_id: id, status: "cancelled", launch })),
+        showAlertFn: async () => {},
+        startJobPollingFn: (fetchFn, onRes) => {
+          polls.push(async () => onRes(await fetchFn()));
+          return () => {};
+        },
+      }));
+      const send = async () => {
+        const pending = host.current().startSend();
+        await flushTick(10);
+        const dialog = appDialog.getCurrentDialog();
+        appDialog.resolveDialog(dialog.id, true);
+        await pending;
+        await polls.at(-1)();
+        await flushTick(5);
+        return dialog;
+      };
+      try {
+        host.render({});
+        await send();
+        syncLaunchGeneration("b".repeat(32));
+        sendReply = replies[mode];
+        launch = { state: "finished", terminal_status: "cancelled", send_result: halted };
+        assert.ok((await send()).requireCheck, `${mode}：说不准时重新开刻必须勾选`);
+
+        const resume = host.current().resumeSend({ workflow: { ...wf, status: "cancelled", send_result: halted }, status: "cancelled" });
+        await flushTick(10);
+        const dialog = appDialog.getCurrentDialog();
+        assert.ok(dialog, `${mode}：应弹出接着刻确认框`);
+        assert.equal(dialog.requireCheck || null, null, `${mode}：接着刻必须保持原位，不能让用户挪料`);
+        appDialog.resolveDialog(dialog.id, false);
+        await resume;
+      } finally {
+        host.unmount();
+        unsub();
+        appDialog.resetDialogs();
+      }
+    });
+  }
+});
+
 test("启动编号使用服务代次", async () => {
   const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
 

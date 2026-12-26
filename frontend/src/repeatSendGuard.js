@@ -129,7 +129,9 @@ export function isRepeatDesign({ workflowId, fingerprint, gcodeSha }, previous =
  */
 export function registerLaunchedDesign(design, record = null) {
   if (!design) return;
-  if (record?.launch?.state === "indeterminate") history().add("uncertain:" + design.workflowId);
+  const uncertainKey = "uncertain:" + design.workflowId;
+  if (record?.launch?.state === "indeterminate") history().add(uncertainKey);
+  else history().delete(uncertainKey); // 已确认开刻：接着刻要保持原位，不能再要求挪料
   if (design.registered) return;
   if (!design.fingerprint) design.fingerprint = normalizeContentFingerprint(record?.draw_lab?.content_fingerprint);
   if (!design.gcodeSha) design.gcodeSha = recordGcodeSha(record);

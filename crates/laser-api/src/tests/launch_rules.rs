@@ -1154,3 +1154,31 @@ fn truth_spawn_failure_is_repaired_by_status_without_overwriting_later_fields() 
         }
     }
 }
+
+#[test]
+fn truth_failed_restore_is_repaired_by_starting_again() {
+    for entry in ENTRIES {
+        for with_id in [true, false] {
+            let (rig, store) = fault_rig(false);
+            entry.prepare(&rig, "rec-1");
+            store.on_put(|r| {
+                if r.status.as_deref() == Some("sending") {
+                    Ok(())
+                } else {
+                    Err(SchemaError::Busy)
+                }
+            });
+            rig.service
+                .fail_next_send_spawn
+                .store(true, std::sync::atomic::Ordering::Release);
+            assert_eq!(entry.start(&rig, "rec-1", None).0, 500, "{entry:?}");
+            assert_eq!(job_lines(&rig.written), 0);
+            store.on_put(|_| Ok(()));
+            // 中间不查状态，直接再点开始
+            let lid = with_id.then(|| fresh_launch_id(&rig, "startagain"));
+            let (code, body) = entry.start(&rig, "rec-1", lid.as_deref());
+            assert_eq!(code, 200, "{entry:?} {with_id}: {body}");
+            wait_idle(&rig.service);
+        }
+    }
+}

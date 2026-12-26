@@ -147,7 +147,6 @@ export function useEngraveSend({
   const pollingCleanupRef = useRef(null);
   const lastLoggedPctRef = useRef(-1);
   const activeConfirmRef = useRef(null);
-  const indeterminateWorkflowIdsRef = useRef(new Set());
 
   const postJsonRef = useRef(postJsonFn);
   const showConfirmRef = useRef(showConfirmFn);
@@ -305,7 +304,6 @@ export function useEngraveSend({
           if (state.launchIndeterminate) {
             stop();
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
-            indeterminateWorkflowIdsRef.current.add(workflowId);
             if (resumeFallback) {
               overlayStatusRef.current = resumeFallback.status || "cancelled";
               activeWorkflowIdRef.current = workflowId;
@@ -547,7 +545,7 @@ export function useEngraveSend({
     const useOfflineSd = Boolean(snap.offlineSd && liveForm?.connection_mode === "network");
 
     const design = freezeLaunchedDesign({ workflowId: expectedWorkflowId, record: workflowForPrompt });
-    const needsRepeat = () => indeterminateWorkflowIdsRef.current.has(expectedWorkflowId) || isRepeatDesign(design, latestRef.current.lastSentSha256);
+    const needsRepeat = () => isRepeatDesign(design, latestRef.current.lastSentSha256);
     const forceRepeat = needsRepeat();
     const prompt =
       snap.confirmStyle === "sheet"
@@ -802,7 +800,6 @@ export function useEngraveSend({
           return false;
         }
         if (res?.ok && res.data?.success) {
-          indeterminateWorkflowIdsRef.current.delete(expectedWorkflowId);
           registerLaunchedDesign(design, res.data.result);
           const sr = res.data.result?.send_result || {};
           const total = sr.total_lines || latestRef.current.gcodeLineCount;
@@ -994,7 +991,7 @@ export function useEngraveSend({
 
       const design = freezeLaunchedDesign({ workflowId: targetWfId, record: targetWorkflow });
       // 续雕沿用已证实的断点与原位，只有执行结果不明时追加核实。
-      const needsRepeat = () => indeterminateWorkflowIdsRef.current.has(targetWfId) || isUncertainDesign(design);
+      const needsRepeat = () => isUncertainDesign(design);
       const forceRepeatResume = needsRepeat();
       const resumePrompt =
         snap.confirmStyle === "sheet"
@@ -1223,7 +1220,6 @@ export function useEngraveSend({
             return false;
           }
           if (res?.ok && res.data?.success) {
-            indeterminateWorkflowIdsRef.current.delete(targetWfId);
             registerLaunchedDesign(design, res.data.result);
             const sr = res.data.result?.send_result || {};
             const total = sr.total_lines || targetProgress?.total || sendProgressRef.current?.total || 0;

@@ -28,8 +28,8 @@
 ### 开刻编号绑定服务代次，审批与重复刻按后端记录核实，补齐空跑与多设备急停检查
 
 - **现象**：客户端时钟超前时，重启后可能重放已作废的开刻请求。重复批准、并行审批、选格回填和还原失败可能掩盖真实执行结果，另有多设备急停漏停、停错和空跑下继续带光走边框的风险。
-- **根因与修复**：**行为变更**（技术书 r142）将启动编号绑定本次服务代次并保留结论，异代拒发且查询答 `indeterminate`，无编号旧调用及表结构不变。启动前先存 `sending`，试刻持锁局部写回，未启动的还原失败由查询重试。重复批准查库并带回原结果，各编号独立监听，三处按指纹或刀路 SHA 复核重复刻。走边框继续须证明不出光，急停按用户 2026-12-26 决定改由后端选机器：不指明机器就停下所有相关设备（另一台正常在刻的也会停），逐台返回结果，界面按一次只发一次请求。
-- **验证**：本轮 `laser-api` 690+3、`laser-mcp` 33、`laser-runtime` 163 项通过，忽略 1 项手工性能基准，clippy 无警告。`launch_rules` 23 项覆盖重启重放、审批结果、并发选格、还原失败和进度隔离。急停另有后端 `estop_targets` 21 项（两台以上 `FakeGrbl`，先红后绿）与前端 `pressEstop` 13 项。前端 lint、948 项单测、构建、45 项浏览器测试通过，正式版宿主配模拟机端到端 41 项连续 3 轮通过。未连真实激光机（`unverified`）。
+- **根因与修复**：**行为变更**（技术书 r142）将启动编号绑定本次服务代次并保留结论，异代拒发且查询答 `indeterminate`，无编号旧调用及表结构不变。启动前先存 `sending`，试刻持锁局部写回，未启动的还原失败由查询或再次开刻重试。重复批准查库并带回原结果，各编号独立监听且由后端判到期，明确开刻后清除“说不准”，三处按指纹或刀路 SHA 复核重复刻。走边框继续须证明不出光，急停按用户 2026-12-26 决定改由后端选机器：不指明机器就停下所有相关设备（另一台正常在刻的也会停），逐台返回结果，界面按一次只发一次请求。
+- **验证**：本轮 `laser-api` 691+3、`laser-mcp` 33、`laser-runtime` 163 项通过，忽略 1 项手工性能基准，clippy 无警告。`launch_rules` 24 项覆盖重启重放、审批结果、并发选格、还原失败和进度隔离。急停另有后端 `estop_targets` 21 项（两台以上 `FakeGrbl`，先红后绿）与前端 `pressEstop` 13 项。前端 lint、952 项单测通过。构建、45 项浏览器测试、正式版宿主配模拟机端到端 41 项 3 轮在最后三处小修前通过，小修后重跑相关浏览器 4 项通过。未连真实激光机（`unverified`）。
 - **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action}.rs`、`approval/{desktop,lifecycle,strict}.rs`、`estop.rs`、`tests/{launch_rules,estop_targets}.rs`、`material_lab::write_calibration`、`laser-device::is_dry_run_latched`、`frontend/src/{globalEstop,usePageEstop,appDialog,approvalJobMonitor,repeatSendGuard}.js`、`app/useConnectionLifecycle.js`、`features/draw/useDrawJob.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、融合技术书 r142。
 
 ### 小智首页按任务分层，硬件逐台管理，隐私设置单独进入

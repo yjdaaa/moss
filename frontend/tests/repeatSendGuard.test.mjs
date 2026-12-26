@@ -144,3 +144,16 @@ test("换任务号后图案指纹和刀路分别独立命中，交错执行不�
   assert.ok(isRepeatDesign({ workflowId: "x2", fingerprint: FP_A }));
   assert.ok(isRepeatDesign({ workflowId: "x3", gcodeSha: FP_B }));
 });
+
+test("明确开刻成功后清掉这个任务的“说不准”，别的任务和图案指纹不动", async () => {
+  const { isRepeatDesign, isUncertainDesign } = await import("../src/repeatSendGuard.js");
+  const unsure = { launch: { state: "indeterminate" } };
+  const sha = "f".repeat(64);
+  registerLaunchedDesign({ workflowId: "unsure-1", gcodeSha: sha }, unsure);
+  registerLaunchedDesign({ workflowId: "unsure-2" }, unsure);
+  assert.ok(isUncertainDesign({ workflowId: "unsure-1" }));
+  registerLaunchedDesign({ workflowId: "unsure-1", gcodeSha: sha }, { launch: { state: "started" } });
+  assert.equal(isUncertainDesign({ workflowId: "unsure-1" }), false);
+  assert.ok(isUncertainDesign({ workflowId: "unsure-2" }));
+  assert.ok(isRepeatDesign({ workflowId: "other", gcodeSha: sha }), "同一刀路再从头刻仍要勾选");
+});
