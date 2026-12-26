@@ -29,8 +29,8 @@
 
 - **现象**：落盘挂起或丢包时靠“3 次+8 秒”猜未启动会过早解锁，淘汰、重启、写库失败的交叉处会把刻过的误判为没刻，或从旧断点重复刻；同一审批可重复执行或换绑编号；急停会发给表单里的旧设备或后来才连上的机器；带光走边框暂停后打开空跑仍能带光继续。
 - **根因与修复**：**行为变更**（技术书 r142）：内存登记与任务记录各说各话，改为四条规矩——启动线程前先把记录写成 `sending`，存不下返回 500 且 0 行写出；重启前的开刻请求与审批一律作废；说不准就答 `indeterminate` 并强制勾选换料；急停只发给按下时连着的机器和正在刻的设备；刚打开还没连上时按急停，按用户 2026-12-26 决定“连上再发”，连不上就提示按实体急停，以后手动连上不补发。审批与 `launch_id` 一对一并落库，走边框继续须证明不出光，图案指纹在点开刻时冻结并统一登记。旧调用不带 `launch_id` 时接口不变，表结构不变。
-- **验证**：`laser-api` 660+3、`laser-device` 122、`laser-mcp` 33、`laser-runtime` 全过，clippy 干净；新增 `launch_rules` 16 项用写库 / 读库失败、起线程前卡点、淘汰卡点与模拟重启注入故障，并有 `framing_resume_under_dry_run_requires_a_proven_dark_run`。前端 lint、单测 980 项、生产构建与 `dialog-estop`、`wired-flow`、`twin-estop` 等 9 项浏览器测试通过。只用模拟设备，未连真实激光机（`unverified`）。
-- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action}.rs`、`approval/{desktop,lifecycle,strict}.rs`、`tests/launch_rules.rs`、`laser-device::is_dry_run_latched`、`frontend/src/{globalEstop,usePageEstop,appDialog,approvalJobMonitor,repeatSendGuard}.js`、`app/useGlobalEstop.js`、`features/draw/useDrawJob.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、融合技术书 r142。
+- **验证**：`laser-api` 664+3、`laser-device` 122、`laser-mcp` 33、`laser-runtime` 全过，clippy 干净；新增 `launch_rules` 16 项用写库 / 读库失败、起线程前卡点、淘汰卡点与模拟重启注入故障，并有 `framing_resume_under_dry_run_requires_a_proven_dark_run`。前端 lint、单测 993 项、生产构建与 `dialog-estop`、`wired-flow`、`twin-estop` 等 9 项浏览器测试通过。“连上再发”另有 `startupEstop` 13 项，真后端配模拟机核对四种情形，端到端 41 条连跑 5 遍通过。只用模拟设备，未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action}.rs`、`approval/{desktop,lifecycle,strict}.rs`、`tests/launch_rules.rs`、`laser-device::is_dry_run_latched`、`frontend/src/{globalEstop,usePageEstop,appDialog,approvalJobMonitor,repeatSendGuard}.js`、`startupEstop.js`、`app/{useGlobalEstop,useConnectionLifecycle}.js`、`features/draw/useDrawJob.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、融合技术书 r142。
 
 ### 小智首页按任务分层，硬件逐台管理，隐私设置单独进入
 
