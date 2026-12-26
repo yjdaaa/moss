@@ -316,7 +316,12 @@ impl crate::ApiService {
     ) -> Vec<u8> {
         let mut approval_launch = match self.begin_approval_launch(approval_id) {
             Ok(guard) => guard,
-            Err((status, body)) => return crate::http_json(status, body),
+            Err((status, mut body)) => {
+                if let Ok(latest) = service.get(approval_id) {
+                    body["detail"]["approval"] = approval_view(&latest);
+                }
+                return crate::http_json(status, body);
+            }
         };
         let revert_pending = |guard: &mut Option<crate::jobs::ApprovalLaunchGuard>| {
             if let Some(g) = guard.as_mut()
@@ -407,8 +412,12 @@ impl crate::ApiService {
         let approved = match service.approve(approval_id, submitted, &current) {
             Ok(record) => record,
             Err(error) => {
-                revert_pending(&mut approval_launch);
                 let (status, mut body) = error_response(&error);
+                if matches!(error, ApprovalError::Mismatch) {
+                    revert_pending(&mut approval_launch);
+                } else if let Some(ref mut g) = approval_launch {
+                    g.finish_after_execute(status, &body);
+                }
                 if let Ok(latest) = service.get(approval_id) {
                     body["detail"]["approval"] = approval_view(&latest);
                 }

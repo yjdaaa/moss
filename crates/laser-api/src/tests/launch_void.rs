@@ -1071,3 +1071,149 @@ fn restart_and_expired_unseen_launches_return_indeterminate_while_fresh_unseen_s
     assert_eq!(late_b["detail"]["error_code"], "launch_voided");
     assert_device_zero_lines(&rig, "有效期内作废后晚到请求必须被拒");
 }
+
+#[test]
+fn concurrent_duplicate_approval_rejects_second_with_409_and_executes_once_consistently() {
+    // 1. 确定性验证：关联 launch 已处于 Connecting 时，第二次批准必须直接返回 409，绝不执行也不消费审批
+    {
+        let rig = rig(true);
+        put_workflow(&rig, "wf-dup-det", "preview_ready");
+        let launch_id = fresh_launch_id("dupdet001");
+        let (code, created) = rig.service.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &send_body("wf-dup-det", "confirm_send", Some(&launch_id)),
+            laser_contracts::CallerContext::Lan {
+                pairing_id: "lan-dup".into(),
+            },
+        );
+        assert_eq!(code, 202, "{created}");
+        let approval_id = created["result"]["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (_, listed) = rig.service.dispatch_json(
+            "GET",
+            "/v1/approvals?status=pending",
+            &serde_json::Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        );
+        let digest = listed["result"]["approvals"][0]["digest"].clone();
+
+        // 模拟第一路批准已切入 Connecting 临界窗口
+        let mut first_guard = rig
+            .service
+            .begin_approval_launch(&approval_id)
+            .expect("first begin")
+            .expect("must hold guard");
+
+        // 第二路并发批准必须立即返回 409，不执行、设备 0 行
+        let (dup_code, dup_body) = desktop(
+            &rig.service,
+            &format!("/v1/approvals/{approval_id}/approve"),
+            serde_json::json!({"digest": digest}),
+        );
+        assert_eq!(
+            dup_code, 409,
+            "登记已是 Connecting 时第二次批准必须直接返回 409: {dup_body}"
+        );
+        assert_device_zero_lines(&rig, "Connecting 期间第二次批准不得执行");
+
+        let _ = first_guard.revert_to_pending_if_not_voided();
+    }
+
+    // 2. 30 轮真实并发双批准：每轮设备只执行一次，恰好一路 200 一路 409，启动登记与实际终态完全一致
+    for round in 0..30usize {
+        let rig = rig(true);
+        let wf_id = format!("wf-dup-apr-{round}");
+        put_workflow(&rig, &wf_id, "preview_ready");
+        let launch_id = fresh_launch_id(&format!("dupapr{round:03}"));
+
+        let (code, created) = rig.service.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &send_body(&wf_id, "confirm_send", Some(&launch_id)),
+            laser_contracts::CallerContext::Lan {
+                pairing_id: "lan-dup".into(),
+            },
+        );
+        assert_eq!(code, 202, "round {round}: {created}");
+        let approval_id = created["result"]["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (_, listed) = rig.service.dispatch_json(
+            "GET",
+            "/v1/approvals?status=pending",
+            &serde_json::Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        );
+        let digest = listed["result"]["approvals"][0]["digest"].clone();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let route = format!("/v1/approvals/{approval_id}/approve");
+
+        let svc1 = rig.service.clone();
+        let b1 = barrier.clone();
+        let r1 = route.clone();
+        let d1 = digest.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            desktop(&svc1, &r1, serde_json::json!({"digest": d1}))
+        });
+
+        let svc2 = rig.service.clone();
+        let b2 = barrier.clone();
+        let r2 = route.clone();
+        let d2 = digest.clone();
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            desktop(&svc2, &r2, serde_json::json!({"digest": d2}))
+        });
+
+        let (c1, b1_resp) = t1.join().unwrap();
+        let (c2, b2_resp) = t2.join().unwrap();
+        wait_idle(&rig.service);
+
+        let mut codes = vec![c1, c2];
+        codes.sort_unstable();
+        assert_eq!(
+            codes,
+            vec![200, 409],
+            "round {round}: 并发双批准必须恰好一路 200 一路 409: r1=({c1}, {b1_resp}), r2=({c2}, {b2_resp})"
+        );
+
+        let exec_count = rig
+            .written
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.trim() == "G1 X10 Y10 F1000")
+            .count();
+        assert_eq!(
+            exec_count, 1,
+            "round {round}: 设备必须且只能执行一次（实际 {exec_count} 次）"
+        );
+
+        // 启动登记必须与设备已执行完成完全一致，绝不能滞留在 waiting_approval / connecting / rejected
+        let (st_code, st_body) = rig.service.dispatch_json(
+            "GET",
+            &format!("/api/launches/status?launch_id={launch_id}&record_id={wf_id}"),
+            &serde_json::Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_code, 200, "round {round}: {st_body}");
+        assert_eq!(
+            st_body["result"]["state"], "finished",
+            "round {round}: 启动登记必须与实际完成一致: {st_body}"
+        );
+        assert_eq!(
+            st_body["result"]["voided"], false,
+            "round {round}: {st_body}"
+        );
+        assert_eq!(
+            st_body["result"]["terminal_status"], "completed",
+            "round {round}: {st_body}"
+        );
+    }
+}

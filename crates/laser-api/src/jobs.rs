@@ -2130,7 +2130,10 @@ impl ApiService {
     }
 
     /// 桌面端点击批准前，在启动互斥锁下原子检查关联的 `launch_id`：
-    /// 若已作废则直接拒绝批准；若仍在等审批则切到 `Connecting` 阻止并发 `void` 误报“已作废”。
+    /// - 已作废：拒绝批准（409 `launch_voided`）；
+    /// - 已在 `Connecting`/`Materializing`（另一路批准正在执行）：直接返回 409 `launch_in_progress`，绝不并发放行；
+    /// - 已 `Started`/`Finished`：直接返回 409 `approval_consumed`；
+    /// - 仍在 `WaitingApproval`：原子切到 `Connecting` 并返回守卫，阻止并发 `void` 与并发双批准。
     pub(crate) fn begin_approval_launch(
         &self,
         approval_id: &str,
@@ -2148,19 +2151,36 @@ impl ApiService {
         if rec.phase == LaunchPhase::Voided || rec.void_requested || rec.cancel.is_cancelled() {
             return Err(launch_voided_error());
         }
-        if rec.phase != LaunchPhase::WaitingApproval {
-            return Ok(None);
+        match rec.phase {
+            LaunchPhase::WaitingApproval => {
+                rec.phase = LaunchPhase::Connecting;
+                rec.updated_at = std::time::Instant::now();
+                self.launch_cv.notify_all();
+                Ok(Some(ApprovalLaunchGuard {
+                    reservations: self.launching_workflows.clone(),
+                    launch_cv: self.launch_cv.clone(),
+                    launch_id,
+                    approval_id: approval_id.to_owned(),
+                    armed: true,
+                }))
+            }
+            LaunchPhase::Connecting | LaunchPhase::Materializing => Err((
+                409,
+                failure(
+                    "该审批正在批准执行中，请勿重复操作",
+                    Some(serde_json::json!({"error_code": "launch_in_progress"})),
+                ),
+            )),
+            LaunchPhase::Started | LaunchPhase::Finished => Err((
+                409,
+                failure(
+                    "该审批已执行，请勿重复批准",
+                    Some(serde_json::json!({"error_code": "approval_consumed"})),
+                ),
+            )),
+            LaunchPhase::Voided => Err(launch_voided_error()),
+            LaunchPhase::Rejected => Ok(None),
         }
-        rec.phase = LaunchPhase::Connecting;
-        rec.updated_at = std::time::Instant::now();
-        self.launch_cv.notify_all();
-        Ok(Some(ApprovalLaunchGuard {
-            reservations: self.launching_workflows.clone(),
-            launch_cv: self.launch_cv.clone(),
-            launch_id,
-            approval_id: approval_id.to_owned(),
-            armed: true,
-        }))
     }
 
     /// 桌面端拒绝审批时同步更新关联的启动编号为 `Rejected`。
