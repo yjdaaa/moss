@@ -31,15 +31,9 @@ import {
   svgDataUrl,
   takeDrawVector,
 } from "../../svgImport.js";
+import { blobToDataUrl } from "../../features/draw/blobToDataUrl.js";
 
-export function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error || new Error("读取 PNG 失败"));
-    reader.readAsDataURL(blob);
-  });
-}
+export { blobToDataUrl };
 
 /** 从 `/preview?path=...` 下载地址取出文件名；取不到时用默认名 */
 export function fileNameFromUrl(url, fallback) {

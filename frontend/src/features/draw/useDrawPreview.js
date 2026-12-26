@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson, uploadRawFile } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
-import { blobToDataUrl } from "../../components/draw/useDrawBoardIO.js";
+import { blobToDataUrl } from "./blobToDataUrl.js";
 import {
   computeSceneRevision,
   drawGenerationSignature,
