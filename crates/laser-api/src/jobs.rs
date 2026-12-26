@@ -1983,7 +1983,12 @@ impl ApiService {
             && let Ok(apr) = service.get(aid)
         {
             // 审批已经放行执行：以现在的登记为准（刚批准时会先切到建连中）；仍停在等待批准才算说不准
-            if apr.status == laser_contracts::ApprovalStatus::Executed {
+            if matches!(
+                apr.status,
+                laser_contracts::ApprovalStatus::Executed
+                    | laser_contracts::ApprovalStatus::Failed
+                    | laser_contracts::ApprovalStatus::Approved
+            ) {
                 let state = self
                     .launching_workflows
                     .lock()
@@ -2006,9 +2011,6 @@ impl ApiService {
                 }
                 laser_contracts::ApprovalStatus::Rejected => {
                     Some(("approval_rejected", "该请求已被拒绝"))
-                }
-                laser_contracts::ApprovalStatus::Failed => {
-                    Some(("approval_consumed", "该审批执行失败，未完成加工"))
                 }
                 _ => None,
             };

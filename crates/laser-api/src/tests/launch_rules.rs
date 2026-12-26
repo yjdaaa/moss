@@ -723,6 +723,7 @@ fn approval_failure_with_unreadable_database_stays_unsure() {
     });
     let (code, body) = approve(&rig, &approval_id);
     assert_eq!(code, 503, "{body}");
+    assert_eq!(body["detail"]["state"], "indeterminate");
     let view = status_of(&rig, &launch_id, Some("rec-1"));
     assert_eq!(view["state"], "waiting_approval", "{view}");
     assert_eq!(view["voided"], false, "{view}");
@@ -952,4 +953,31 @@ fn truth_preflight_cannot_overlay_history() {
     let view = &queried.get().unwrap()["result"];
     assert_ne!(view["launch"]["state"], "started", "{view}");
     assert!(view["send_result"].is_null(), "{view}");
+}
+#[test]
+fn truth_replayed_approval_reports_execution_after_restart() {
+    let (rig, store, db) = strict_rig();
+    let lid = fresh_launch_id(&rig, "replayed1");
+    let (_, request) = ask(&rig, "rec-1", Some(&lid), None);
+    let id = approval_id_of(&request);
+    assert_eq!(approve(&rig, &id).0, 200);
+    wait_idle(&rig.service);
+    let restarted = rig_with(true, store, db);
+    let result = restarted
+        .service
+        .approvals()
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .outcome;
+    assert!(result.is_some());
+    let (code, body) = approve(&restarted, &id);
+    assert_eq!(code, 409);
+    assert_eq!(body["detail"]["error_code"], "approval_consumed", "{body}");
+    assert_eq!(
+        body["detail"]["approval"]["outcome"],
+        serde_json::json!(result.unwrap())
+    );
+    assert!(body["result"].as_str().unwrap().contains("已经执行过"));
+    assert_device_zero_lines(&restarted, "已经执行过");
 }
