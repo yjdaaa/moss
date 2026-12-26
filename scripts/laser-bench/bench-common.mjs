@@ -5,7 +5,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -122,13 +122,15 @@ export function defaultBenchRoot(runtimeDir = null) {
   }
 }
 
-/** 解析本机已构建的 moss-host 可执行文件路径（优先 release，其次 debug）。 */
+/** 解析本机已构建的 moss-host 可执行文件路径：release 与 debug 都在时用最新编译的，免得拿旧程序测新代码。 */
 export function resolveHostBinary(rootDir = REPO_ROOT) {
   const binName = process.platform === "win32" ? "moss-host.exe" : "moss-host";
   const releaseExe = join(rootDir, "target", "release", binName);
   const debugExe = join(rootDir, "target", "debug", binName);
-  if (existsSync(releaseExe)) return releaseExe;
-  if (existsSync(debugExe)) return debugExe;
+  const newest = [releaseExe, debugExe]
+    .filter((path) => existsSync(path))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (newest) return newest;
   throw new Error(
     `找不到 moss-host 可执行文件（已检查 ${releaseExe} 与 ${debugExe}）；请先执行 cargo build -p moss-host --release`,
   );

@@ -11,6 +11,13 @@
 - **验证**：后端 760 项通过，另跑发送、急停、走边框、语音停止和审批相关 224 项通过。隔离宿主与模拟机完成 6 项空跑，六处各测急停、Ctrl+C、强杀与脚本断网，24 组均收到 0x18，作废后未收到新运动。设备侧断开 TCP 另测 6 组，重连只发 0x18。普通模拟机 26 项通过。连续发送在心跳过期前仍可推进，未接真机，Windows 待 CI。
 - **关联**：`laser-api/src/{bench_run,access,safe_action,send}.rs`、`laser-device/src/dry_run.rs`、`scripts/laser-bench/laser-dryrun-bench.mjs`、`scripts/ai-test.mjs`、融合技术书 r144。
 
+### 调试拍照撤权即作废，修复静音注入打断真实回答与云端识别混算
+
+- **现象**：换摄像头、撤权或工具中断后旧照片仍可能送识图，缺图误报成功。静音注入可能打断下次回答，真实轮中途开窗漏查授权，识别对比可能混算，响应和归档可能泄露名称或路径。
+- **根因与修复**：调试抓拍按授权代次和设备复核，许可与预扣不退。仅小智拍照签发单次上传票据并拒收迟到照片，验图不存图。注入标记与代次一同清理，真实轮仍复查授权。识别名称脱敏，逐条核对模型与供应商，归档参数按白名单保留。24 小时 100 次仅限可能收费的模型请求，下载合成结果不计。
+- **验证**：9 项回归先红后绿，含 `silent_injection_does_not_interrupt_the_next_real_answer_on_debug_disable`、撤权换机、迟到上传、缺图及跨平台路径。仅用临时目录和假服务，未连真机或付费接口。
+- **关联**：`moss-voice-host::builtin::{ai_test_senses,ai_test_asr,camera_host}`、`laser-api::camera`、`moss-voice-server::{session,conversation,vision}`、`scripts/ai-test.mjs`、`scripts/voice-bench/asr-bench.mjs`、内置语音技术书 n262。
+
 ### 云端语音识别对比改走本机调试入口计入百次上限，补齐漏测与结果契约校验
 
 - **现象**：`scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs` 的云端语音识别绕开本机 AI 调试入口，直接读 `settings.json` 与 `moss.sqlite` 密钥外发，不计入 24 小时 100 次配额；同时 `voice.asr` 在点名模型漏跑、部分样本失败、返回缺 `text` 字段或空文字时可能误报通过。
@@ -18,18 +25,18 @@
 - **验证**：新增 `moss-voice-host` 云端识别门禁测试 8 项（覆盖无令牌、无 `accept_cost`、未登记模型、剩余不足、5xx/WS 单次外发、空文字、同口径热词采样率、预扣前/外发前改绑定、关开关中止、重开旧令牌被拒、脱敏、激光/对话忙与未绑定）、脚本测试 56 项全绿及 `verify.mjs --affected --fmt-write` 全绿。上游均用本机假服务验证，未调用真实云端付费接口（`unverified`）。
 - **关联**：`moss-voice-host::builtin::{ai_test_asr,ai_test,chain_test,registry_bridge}`、`moss-voice-providers::doubao`、`scripts/voice-bench/{asr-bench,regression-replay,bench-common}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`docs/developer/{safety,api-contracts}.md`、`.agents/skills/moss-test/SKILL.md`、内置语音技术书 n261。
 
-### 画板重叠填充合并后只描合并外边界与孔，不再重复刻内部边
+### 画板重叠填充不再重复刻内部边，留白和没描边的图形也不会多描
 
 - **现象**：画板里两个重叠的填充图形在扫描填充下虽已合并填充区域，收尾描边仍各自描完整一圈，落在已填满重叠区内部的边会被刻第二遍、实物留下深线。
-- **根因与修复**：补全 r138 ②：`draw.rs::plan_engrave` 原在沿轮廓填下跳过填充边，但在扫描填下仍全量输出原轮廓 `all_strokes`。改为记录 `FillCluster::Merged { members, shapes }`，扫描填时对已合并且含描边的填充组仅描 `shapes` 合并后的外边界与孔；不重叠图形、只描边不填充、压在填充上的用户线条、白色遮挡（r139）、轮廓/切割刻法与安全门禁均不变。
-- **验证**：`draw.rs` 新增 `merged_fill_strokes_outline_only_merged_boundary_and_holes`（覆盖部分重叠、包住、三连/四连合围成孔、白块隔开、压在填充上的用户线、不重叠逐字节不变），`laser-api` 全部测试通过；`laser.geometry` 的 `draw_overlap_fill` 先红（内部重复描线 32.25 mm/4 段）后绿（0.00 mm/0 段，总出光减少 32.57 mm，差异图复核无内线）。未实机出光（`unverified`）。
-- **关联**：`crates/laser-api/src/generation/draw.rs`（`FillCluster`、`cluster_overlapping_fills`、`plan_engrave`）、融合技术书 r143。
+- **根因与修复**：补全 r138 ②：`draw.rs::plan_engrave` 原在沿轮廓填下跳过填充边，但在扫描填下仍全量输出原轮廓 `all_strokes`。改为由 `strokes_outside_merged_fills` 沿合并后的边界只描有图形要求描的部分（`polygon::boundary_along`，从左往右扫一遍，几百个重叠图形也不会拖慢预览），共用边只描一次，没要描边的底板和白色留白四周不多描；不重叠图形、只描边不填充、压在填充上的用户线条、白色遮挡（r139）、轮廓/切割刻法与安全门禁均不变。
+- **验证**：`draw.rs` 新增 `merged_fill_strokes_outline_only_merged_boundary_and_holes`（覆盖部分重叠、包住、三连/四连合围成孔、白块隔开、压在填充上的用户线、不重叠逐字节不变）与 `merged_fill_keeps_white_gaps_and_unstroked_shapes_without_extra_outline`（白块、无描边底板、共用边、与白块齐平的边、自带孔）、`merged_fill_keeps_a_spur_that_sticks_out`、`hundreds_of_overlapping_fills_under_white_stay_fast`；`laser.geometry` 的 `draw_overlap_fill` 先红（内部重复描线 32.25 mm/4 段）后绿（0.00 mm/0 段，总出光减少 32.57 mm，差异图复核无内线），新增的压白块、无描边底板两例在修前分别多描 18.39 mm 与 63.60 mm、修后通过。未实机出光（`unverified`）。
+- **关联**：`crates/laser-api/src/generation/draw.rs`（`strokes_outside_merged_fills`、`plan_engrave`）、`crates/laser-core/src/polygon.rs`（`boundary_along`）、融合技术书 r143。
 
 ### 新增 `laser.geometry` 激光雕刻图形几何准确性自动比对（画板 / SVG / 文字 / 图片）
 
 - **现象**：`ai-test.mjs` 原有的 `laser.gcode` 仅校验刀路文件生成与 SHA-256，图形镜像、上下颠倒、缩放偏移、孔洞被填、白色遮挡失效、填充内部重描或 SVG 局部漏刻均无法检出。
-- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，遇未知运动指令报错）、基于精确 2D EDT 的比对引擎（`geometry-compare.mjs`，核对尺寸/位置/D4 方向/轮廓双向距离、按光斑半宽外扩填充参照物并将总面积容差收紧至 4%/文字 5%、平行等距扫描线分离以拦截任意方向内部重复描线、孔洞与 r139 白遮挡留白及三联分色差异图）、22 项内置用例与隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，支持 `--svg` 跳过内容列为「没刻，原因是…」、`--self-check` 真实 G-code 破坏自检、过期 `moss-host` 阻断退 3）。登记 `laser.geometry` 并升级 `doctor` 真实检测浏览器与产物新鲜度；保留 `laser.gcode`。
-- **验证**：`laser-geometry.test.mjs` 12 项与 `ai-test.test.mjs` 41 项全绿；重编 `moss-host` 后实跑 `ai-test.mjs run laser.geometry --self-check` 22/22 通过、真实 G-code 破坏自检抓错 102/102（跳过 8 项左右对称图形镜像），旧产物与缺浏览器均退 3；经 `verify.mjs --affected --fmt-write` 全绿。未连真机出光（`unverified`），Windows/Linux 字体与浏览器分支待 CI。
+- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，遇未知运动指令报错）、基于精确 2D EDT 的比对引擎（`geometry-compare.mjs`，核对尺寸/位置/D4 方向/轮廓双向距离、按光斑半宽外扩填充参照物并将总面积容差收紧至 4%/文字 5%、平行等距扫描线分离以拦截任意方向内部重复描线、多余描边单独报出、孔洞与 r139 白遮挡留白及三联分色差异图）、24 项内置用例与隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，支持 `--svg` 跳过内容列为「没刻，原因是…」、`--self-check` 真实 G-code 破坏自检、过期 `moss-host` 阻断退 3）。登记 `laser.geometry` 并升级 `doctor` 真实检测浏览器与产物新鲜度；保留 `laser.gcode`。
+- **验证**：`laser-geometry.test.mjs` 12 项与 `ai-test.test.mjs` 41 项全绿；重编 `moss-host` 后实跑 `ai-test.mjs run laser.geometry --self-check` 24/24 通过、真实 G-code 破坏自检抓错 112/112（跳过 8 项左右对称图形镜像），旧产物与缺浏览器均退 3；经 `verify.mjs --affected --fmt-write` 全绿。未连真机出光（`unverified`），Windows/Linux 字体与浏览器分支待 CI。
 - **关联**：`scripts/laser-bench/{gcode-geometry,geometry-compare,geometry-cases,laser-geometry-bench}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`scripts/tests/{laser-geometry,ai-test}.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`scripts/laser-bench/README.md`、`docs/README.md`。
 
 ### 本机 AI 调试入口接入摄像头、声纹与长期记忆三项真实测试及统一命令

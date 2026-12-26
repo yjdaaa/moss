@@ -4,6 +4,7 @@
 // - `script` 执行器：白名单参数与场景名预校验、显式隔离付费模型、表驱动翻译子脚本退出码与 summary；
 // - `doctor` 诊断：纯只读检查前提，绝不在空临时目录探测默认 9666 端口，激光连接只认 `laser_connected === true`。
 
+import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -134,7 +135,27 @@ export function validateDebugResponse(kind, d, expected = {}) {
     if (d.ok && !d.quality.ok) {
       return { ok: false, reason: "quality.ok=false（如全黑或纯色）但顶层 ok=true" };
     }
-    if (!expected.includeImage && d.image !== null && d.image !== undefined) {
+    if (expected.includeImage) {
+      if (d.consent_consumed !== true) return { ok: false, reason: "未确认消费一次性看图许可" };
+      const encoded = d.image?.base64;
+      if (d.image?.mime !== "image/jpeg" || typeof encoded !== "string" || !encoded) {
+        return { ok: false, reason: "请求了照片但缺少 JPEG 图片" };
+      }
+      // Buffer.from 会忽略非法字符，回编码后必须逐字相同。
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.length !== d.bytes || bytes.toString("base64") !== encoded) {
+        return { ok: false, reason: "照片 Base64 或字节数不符" };
+      }
+      const jpeg = createRequire(join(REPO_ROOT, "frontend/package.json"))("jpeg-js");
+      try {
+        const frame = jpeg.decode(bytes, { tolerantDecoding: false });
+        if (frame.width !== d.width || frame.height !== d.height) {
+          return { ok: false, reason: "照片尺寸与响应不符" };
+        }
+      } catch {
+        return { ok: false, reason: "照片无法解码为 JPEG" };
+      }
+    } else if (d.image !== null && d.image !== undefined) {
       return { ok: false, reason: "未请求 include_image 但响应夹带了图片数据" };
     }
     if (expected.describe && d.ok) {

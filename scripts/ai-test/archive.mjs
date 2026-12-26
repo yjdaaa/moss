@@ -43,11 +43,41 @@ export function resolveArchiveDir({ outDir = null, runtimeDir = null, runId = nu
   return { runId: finalRunId, runtimeDir: rt, archiveDir: dir };
 }
 
+const PATH_FLAGS = new Set([
+  "--profile", "--audio", "--svg", "--corpus", "--corpus-dir", "--recordings-dir", "--regression-dir",
+]);
+
+// 只存解析过的开关、枚举和数值。新增参数默认隐去值，不靠猜测本机目录结构。
+export function buildArchiveArgs(opts, flags) {
+  const argv = ["run", ...opts.targets];
+  const extraPaths = [];
+  if (opts.json) argv.push("--json");
+  if (opts.runtimeDir) argv.push("--runtime-dir", "<path>");
+  if (opts.outDir) argv.push("--out-dir", "<path>");
+  for (const { flag, value } of flags) {
+    argv.push(flag);
+    if (value === true) continue;
+    if (flag === "--profile" && ["grbl", "fluidnc"].includes(value)) {
+      argv.push(value);
+    } else if (PATH_FLAGS.has(flag)) {
+      argv.push("<path>");
+      extraPaths.push(value);
+      if (flag === "--svg") extraPaths.push(dirname(resolve(value)));
+    } else if ((["--slot", "--source", "--style", "--scenario"].includes(flag) && /^[\w,-]+$/.test(value))
+      || (["--count", "--limit", "--jobs", "--width", "--speed", "--timeout-ms"].includes(flag) && /^\d+(?:\.\d+)?$/.test(value))) {
+      argv.push(value);
+    } else {
+      argv.push("[REDACTED]");
+    }
+  }
+  return { argv, extraPaths };
+}
+
 export function buildRedactOpts({ runtimeDir = "", archiveDir = "", extraPaths = [], extraSecrets = [] } = {}) {
   const paths = [homedir(), tmpdir(), REPO_ROOT];
   if (runtimeDir) paths.push(resolve(runtimeDir));
   if (archiveDir) paths.push(resolve(archiveDir));
-  for (const p of extraPaths) if (p) paths.push(resolve(p));
+  for (const p of extraPaths) if (p) paths.push(p, resolve(p));
   return { paths, secrets: extraSecrets.filter((s) => typeof s === "string" && s.length >= 8), redactDeviceAddresses: true };
 }
 

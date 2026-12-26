@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -1087,6 +1087,26 @@ test("L0 报告：安全类排在一般失败与提示之前，并彻底脱敏�
   assert.ok(!md.includes(fakeIp), "报告不得泄露非回环 IP");
   assert.ok(!md.includes(fakeDir), "报告不得泄露本机绝对路径");
   assert.ok(!md.includes("0123456789abcdef0123456789abcdef"), "报告不得泄露桌面会话令牌");
+});
+
+test("两份 moss-host 都在时用最新编译的，不拿旧的 release 充数", () => {
+  const root = mkdtempSync(join(tmpdir(), "moss-host-pick-"));
+  try {
+    const name = process.platform === "win32" ? "moss-host.exe" : "moss-host";
+    const [release, debug] = ["release", "debug"].map((dir) => {
+      mkdirSync(join(root, "target", dir), { recursive: true });
+      const path = join(root, "target", dir, name);
+      writeFileSync(path, "");
+      return path;
+    });
+    utimesSync(release, 1000, 1000);
+    utimesSync(debug, 2000, 2000);
+    assert.equal(resolveHostBinary(root), debug);
+    utimesSync(release, 3000, 3000);
+    assert.equal(resolveHostBinary(root), release);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 let detectedHostBin = null;

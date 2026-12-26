@@ -860,3 +860,73 @@ fn short_repeat_request_reuses_recently_verified_person_for_fast_repeat() {
     assert_eq!(llm.seen.lock().unwrap().len(), 1, "重说不进大模型");
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "短句不做声纹比对");
 }
+
+#[tokio::test]
+async fn real_turn_rechecks_permission_when_bench_opens_after_tool() {
+    struct RevokeOnTool(Arc<Resolver>);
+    impl ToolExecutor for RevokeOnTool {
+        fn tools(&self) -> Vec<ToolSpec> {
+            FakeTools::default().tools()
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            self.0.allowed.store(false, Ordering::SeqCst);
+            Box::pin(async { ToolOutcome::Reply("12:00".into()) })
+        }
+    }
+    let resolver = Resolver::new(&[]);
+    let tools = Arc::new(RevokeOnTool(resolver.clone()));
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([call("get_time"), say(&["不应继续"])])),
+        ..Default::default()
+    });
+    let conv = Arc::new(
+        Conversation::new(
+            Arc::new(FakeAsr::default()),
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            tools.clone(),
+            ConversationSettings {
+                wait_cue: false,
+                ..Default::default()
+            },
+        )
+        .with_personal_context(PersonContext::new(resolver.clone(), Store::seeded())),
+    );
+    let live = move || !resolver.allowed.load(Ordering::SeqCst);
+    let (task, mut events) = crate::conversation::spawn_turn_traced(
+        conv.clone(),
+        conv.snapshot_tts(),
+        conv.snapshot_pipeline(),
+        ToolContext {
+            device_id: "dev".into(),
+            session_id: "session".into(),
+            requested_at: Instant::now(),
+        },
+        crate::conversation::TurnInput::Text {
+            text: "帮我查一下".into(),
+            simulated: false,
+            device_silent: true,
+        },
+        vec![],
+        None,
+        None,
+        None,
+        None,
+        false,
+        Some(Arc::new(live)),
+        Arc::new(crate::conversation::TtsPrefetchGate::default()),
+        None,
+        None,
+        None,
+        None,
+    );
+    while events.recv().await.is_some() {}
+    task.await.unwrap();
+    assert!(!tools.0.allowed.load(Ordering::SeqCst));
+    assert_eq!(llm.seen.lock().unwrap().len(), 1, "真实轮次必须复查授权");
+}

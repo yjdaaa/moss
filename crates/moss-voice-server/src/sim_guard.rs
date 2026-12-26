@@ -458,7 +458,7 @@ mod tests {
         );
         assert!(check_simulated_tool("voice_timer_tool", None, "{}", false).is_err());
 
-        // n261（取代 n235 ③ / n252 ⑦）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
+        // n262（取代 n235 ③ / n252 ⑦）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
         // 仅桌面主窗口一次性看图许可有效时由工具执行入口当场消费并放行一次。
         let device_cam_err = check_simulated_tool(
             "device__self_camera_take_photo",

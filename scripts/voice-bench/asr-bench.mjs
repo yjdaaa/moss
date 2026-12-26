@@ -1164,9 +1164,14 @@ export function validateRecognizerOutput(out) {
   return { ok: true, text: trimmed, finalMs: Math.round(out.finalMs) };
 }
 
-function validateDebugAsrResponse(data, expected = {}) {
+function validateDebugAsrResponse(data, expected) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return { ok: false, reason: "调试识别接口响应体不是 JSON 对象" };
+  }
+  for (const [field, id] of [["provider_id", expected.providerId], ["model_id", expected.modelId]]) {
+    if (data[field] !== id) {
+      return { ok: false, changed: true, reason: field + " 与开跑时不一致，已停止对比" };
+    }
   }
   if (typeof data.ok !== "boolean") {
     return { ok: false, reason: `缺少布尔字段 ok（实际：${typeof data.ok}）` };
@@ -1177,23 +1182,11 @@ function validateDebugAsrResponse(data, expected = {}) {
   if (!(typeof data.elapsed_ms === "number" && Number.isFinite(data.elapsed_ms) && data.elapsed_ms >= 0)) {
     return { ok: false, reason: `响应缺少有效非负耗时 elapsed_ms（实际：${data.elapsed_ms ?? "缺失"}）` };
   }
-  if (typeof data.provider_id !== "string" || !data.provider_id) {
-    return { ok: false, reason: "响应缺少 provider_id" };
-  }
-  if (typeof data.model_id !== "string" || !data.model_id) {
-    return { ok: false, reason: "响应缺少 model_id" };
-  }
   if (!VALID_REMOTE_ASR_SOURCES.has(data.source)) {
     return { ok: false, reason: `响应 source 非法（实际：${data.source ?? "缺失"}）` };
   }
   if (data.http_status !== null && !(typeof data.http_status === "number" && Number.isInteger(data.http_status))) {
     return { ok: false, reason: `响应 http_status 非法（实际：${data.http_status}）` };
-  }
-  if (expected.providerId && data.provider_id !== expected.providerId) {
-    return { ok: false, reason: `provider_id 不匹配（预期 ${expected.providerId}，实际 ${data.provider_id}）` };
-  }
-  if (expected.modelId && data.model_id !== expected.modelId) {
-    return { ok: false, reason: `model_id 不匹配（预期 ${expected.modelId}，实际 ${data.model_id}）` };
   }
   return { ok: true };
 }
@@ -1354,7 +1347,7 @@ export async function prepareCloudAsrRecognizers({
   const missingModels = [];
   for (const spec of parsedTokens) {
     if (!spec.explicit) {
-      if (!asrSlot?.bound || asrSlot.available === false || asrTestEntry?.available === false) {
+      if (!asrSlot?.bound || !asrSlot.provider_id || !asrSlot.model_id || asrSlot.available === false || asrTestEntry?.available === false) {
         missingModels.push({
           id: spec.token,
           reason:
@@ -1369,14 +1362,14 @@ export async function prepareCloudAsrRecognizers({
       resolvedTargets.push({
         requestedToken: spec.token,
         explicit: false,
-        providerId: asrSlot.provider_id || null,
+        providerId: asrSlot.provider_id,
         providerName: asrSlot.provider_name || asrSlot.provider_id || "云端",
-        modelId: asrSlot.model_id || "unknown",
+        modelId: asrSlot.model_id,
         protocol: asrSlot.protocol || null,
         source,
         reserve,
-        id: `cloud:${asrSlot.provider_id || "bound"}:${asrSlot.model_id || "unknown"}`,
-        label: `${source === "local_gateway" ? "网关" : "云端"} ${asrSlot.provider_name || asrSlot.provider_id || ""} / ${asrSlot.model_id || "unknown"}`.trim(),
+        id: `cloud:${asrSlot.provider_id}:${asrSlot.model_id}`,
+        label: `${source === "local_gateway" ? "网关" : "云端"} ${asrSlot.provider_name || asrSlot.provider_id || ""} / ${asrSlot.model_id}`.trim(),
       });
     } else {
       const found = (candidateModels || []).find(
@@ -1481,12 +1474,11 @@ export async function prepareCloudAsrRecognizers({
       }
 
       const d = res.data;
-      const check = validateDebugAsrResponse(d, {
-        providerId: target.explicit ? target.providerId : null,
-        modelId: target.explicit ? target.modelId : null,
-      });
+      const check = validateDebugAsrResponse(d, target);
       if (!check.ok) {
-        const err = new Error(`调试识别接口响应不符合契约（contract_mismatch）：${check.reason}`);
+        const message = `调试识别接口响应不符合契约（contract_mismatch）：${check.reason}`;
+        if (check.changed) throw makeStopError(message, { code: "config_changed", quota: d.quota });
+        const err = new Error(message);
         err.contractError = true;
         err.quota = d?.quota ?? null;
         throw err;
@@ -2429,6 +2421,10 @@ export async function runAsrBench(options = {}) {
     const wavMap = await mixer(samples, noiseLevels, tempDir, options.pythonBin || "python3");
 
     for (const rec of recognizers) {
+      if (stoppedEarly) {
+        untestedByModel.set(rec.id, (untestedByModel.get(rec.id) || 0) + clipsPerModel);
+        continue;
+      }
       const recSource = rec.source || (String(rec.id).startsWith("cloud:") ? "cloud" : "local");
       const tasks = [];
       for (const level of noiseLevels) {

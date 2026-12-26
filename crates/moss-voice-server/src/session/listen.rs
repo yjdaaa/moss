@@ -726,13 +726,10 @@ impl<'a> Session<'a> {
         }
         if pcm.is_empty() {
             // 手动模式松开或数字注入未触发有效语音：设备已回到空闲
-            if let Some(tx) = self.pending_digital_ack.take() {
-                let _ = tx.send(Err(crate::InjectTurnError::conflict(
-                    "no_speech_detected",
-                    "数字音频未触发有效语音识别",
-                )));
-            }
-            self.next_turn_is_digital = false;
+            self.cancel_digital_feed_with_error(crate::InjectTurnError::conflict(
+                "no_speech_detected",
+                "数字音频未触发有效语音识别",
+            ));
             self.pending_bench_window = false;
             return Ok(());
         }

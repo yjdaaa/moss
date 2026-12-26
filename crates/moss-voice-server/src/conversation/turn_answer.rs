@@ -721,7 +721,8 @@ impl Turn {
         let mut filler_spoken = false;
         let mut rounds = 0;
         loop {
-            if !self.is_effectively_simulated()
+            // 轮中开窗不会撤回已经读入的个人上下文，真实轮次仍须逐次复查。
+            if !self.simulated
                 && self
                     .conversation
                     .personal_context

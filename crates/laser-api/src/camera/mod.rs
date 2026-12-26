@@ -38,6 +38,8 @@ const MAX_PASSWORD_LEN: usize = 256;
 /// 供 `moss-voice-host` 在本地选源阶段只读检查局域网摄像头是否已配置且可安全连接（零网络外发、零地址/凭据泄露）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceCameraMjpegStatus {
+    /// 就绪时的配置修订号，供宿主作废换机前的在途照片，不暴露地址。
+    pub revision: Option<u64>,
     /// 是否已在设置中保存过局域网摄像头配置（未配置或已清除为 `false`）。
     pub configured: bool,
     /// 本地配置、凭据完整性与当前直连局域网子网白名单校验是否全部通过。
@@ -405,6 +407,7 @@ impl ApiService {
             Ok((Some(cfg), _)) => cfg,
             Ok((None, _)) => {
                 return VoiceCameraMjpegStatus {
+                    revision: None,
                     configured: false,
                     ready: false,
                     reason: Some(VoiceCameraError::NotConfigured.message_zh().to_owned()),
@@ -412,6 +415,7 @@ impl ApiService {
             }
             Err(_) => {
                 return VoiceCameraMjpegStatus {
+                    revision: None,
                     configured: true,
                     ready: false,
                     reason: Some(VoiceCameraError::InvalidConfig.message_zh().to_owned()),
@@ -422,6 +426,7 @@ impl ApiService {
             Ok(v) => v,
             Err(_) => {
                 return VoiceCameraMjpegStatus {
+                    revision: None,
                     configured: true,
                     ready: false,
                     reason: Some(VoiceCameraError::AddressBlocked.message_zh().to_owned()),
@@ -431,6 +436,7 @@ impl ApiService {
         if cfg.auth == CameraAuthMode::Basic {
             if validated.scheme != CameraScheme::Https {
                 return VoiceCameraMjpegStatus {
+                    revision: None,
                     configured: true,
                     ready: false,
                     reason: Some(VoiceCameraError::InvalidConfig.message_zh().to_owned()),
@@ -441,6 +447,7 @@ impl ApiService {
             });
             if !secret_ok {
                 return VoiceCameraMjpegStatus {
+                    revision: None,
                     configured: true,
                     ready: false,
                     reason: Some(VoiceCameraError::InvalidConfig.message_zh().to_owned()),
@@ -448,6 +455,7 @@ impl ApiService {
             }
         }
         VoiceCameraMjpegStatus {
+            revision: Some(cfg.revision),
             configured: true,
             ready: true,
             reason: None,

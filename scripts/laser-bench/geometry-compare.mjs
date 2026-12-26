@@ -791,10 +791,12 @@ export function detectInteriorNonScanlineStrokes(segments, {
   const sampleStepMm = Math.min(pixelMm, 0.05);
   let interiorStrokeLengthMm = 0;
   const interiorStrokeSegments = [];
+  const strokeSegments = [];
 
   for (let i = 0; i < n; i += 1) {
     if (isScanline[i]) continue;
     const s = segments[i];
+    strokeSegments.push(s);
     const len = segMeta[i].len;
     if (len <= 1e-6) continue;
     const steps = Math.max(1, Math.ceil(len / sampleStepMm));
@@ -842,8 +844,37 @@ export function detectInteriorNonScanlineStrokes(segments, {
     nonScanlineCount,
     interiorStrokeLengthMm: Number(interiorStrokeLengthMm.toFixed(4)),
     interiorStrokeSegments,
+    strokeSegments,
     basis: `主扫描角 ${((scanAngle * 180) / Math.PI).toFixed(1)}°（${onLatticeRow.size} 条间距 ${lineSpacingMm.toFixed(2)} mm 等距行族，扫描段 ${scanlineCount} 条 / 非扫描段 ${nonScanlineCount} 条）；非扫描段距合并外边界 > ${edgeBandMm.toFixed(2)} mm 判内部重复描线`,
   };
+}
+
+/** 描边里离每一条“该描的线”都超过容差的部分：没要描边的图形被描了，或白色留白四周多描了一圈。 */
+export function detectUnexpectedStrokes(strokeSegments, expectedStrokes, { toleranceMm, stepMm = 0.05 }) {
+  const edges = expectedStrokes.flatMap((line) => line.slice(1).map((end, i) => [line[i], end]));
+  const nearExpected = (x, y) =>
+    edges.some(([[x1, y1], [x2, y2]]) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 0 ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / lenSq)) : 0;
+      return Math.hypot(x - x1 - t * dx, y - y1 - t * dy) <= toleranceMm;
+    });
+  let lengthMm = 0;
+  const unexpected = [];
+  for (const s of strokeSegments) {
+    const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+    const steps = Math.max(1, Math.ceil(len / stepMm));
+    const at = (t) => [s.x1 + (s.x2 - s.x1) * t, s.y1 + (s.y2 - s.y1) * t];
+    for (let k = 0; k < steps; k += 1) {
+      if (nearExpected(...at((k + 0.5) / steps))) continue;
+      lengthMm += len / steps;
+      const [x1, y1] = at(k / steps);
+      const [x2, y2] = at((k + 1) / steps);
+      unexpected.push({ x1, y1, x2, y2 });
+    }
+  }
+  return { lengthMm: Number(lengthMm.toFixed(4)), segments: unexpected };
 }
 
 // ---------- 6. 容差定义（含明确物理/算法依据，绝不为了通过而放宽） ----------
@@ -1488,9 +1519,22 @@ export function compareGeometry({
       `检测到填充内部重复描线：非扫描出光线落在已填满区域内部 ${interiorStroke.interiorStrokeLengthMm.toFixed(2)} mm（共 ${interiorStroke.interiorStrokeSegments.length} 段，上限 ${interiorStrokeLimitMm.toFixed(2)} mm；${interiorStroke.basis}）`,
     );
   }
+  // 参照物写明了哪些边该描时，多出来的描边单独报：它贴着填充边走，只比面积看不出来
+  let unexpectedStroke = null;
+  if (expected.strokePolylines && interiorStroke?.hasScanlinePattern) {
+    unexpectedStroke = detectUnexpectedStrokes(interiorStroke.strokeSegments, expected.strokePolylines, {
+      toleranceMm: tolerances.edgeBandMm,
+    });
+    if (unexpectedStroke.lengthMm > interiorStrokeLimitMm) {
+      failures.push(
+        `检测到多余描边：${unexpectedStroke.lengthMm.toFixed(2)} mm 描边不在任何要求描边的图形边上（上限 ${interiorStrokeLimitMm.toFixed(2)} mm）`,
+      );
+    }
+  }
   const allHighlightedDupSegments = [
     ...effectiveDupSegments,
     ...(interiorStroke?.interiorStrokeSegments || []),
+    ...(unexpectedStroke?.segments || []),
   ];
 
   return {

@@ -1602,6 +1602,8 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     let sample_jpeg = jpeg_buf.into_inner();
 
     struct StubHostCam {
+        tickets: Arc<crate::vision::SimulatedCameraExplainTickets>,
+        leaked: AtomicBool,
         usb_calls: AtomicUsize,
         lan_calls: AtomicUsize,
         fail_usb: AtomicBool,
@@ -1623,6 +1625,9 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
             _: Duration,
             _: Arc<AtomicBool>,
         ) -> moss_voice_providers::BoxFuture<'a, Result<HostCameraFrame, HostCameraError>> {
+            if self.tickets.has_active("dev-cam") {
+                self.leaked.store(true, Ordering::Release);
+            }
             match kind {
                 HostCameraKind::Usb => {
                     self.usb_calls.fetch_add(1, Ordering::SeqCst);
@@ -1654,6 +1659,8 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
         Arc::new(move || slot.lock().unwrap().clone())
     };
     let host_cam = Arc::new(StubHostCam {
+        tickets: Arc::default(),
+        leaked: AtomicBool::new(false),
         usb_calls: AtomicUsize::new(0),
         lan_calls: AtomicUsize::new(0),
         fail_usb: AtomicBool::new(false),
@@ -2137,7 +2144,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     );
     host_cam.fail_usb.store(false, Ordering::Release);
 
-    // 5) 模拟轮次（n261 取代 n235 ③ / n252 ⑦）：未获桌面主窗口一次性看图许可时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
+    // 5) 模拟轮次（n262 取代 n235 ③ / n252 ⑦）：未获桌面主窗口一次性看图许可时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
     let llm_sim = Arc::new(CapturingLlm {
         rounds: Mutex::new(VecDeque::from([
             call_round(vec![
@@ -2181,4 +2188,61 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
         0,
         "模拟轮次未获桌面一次性许可时，小智自带摄像头也必须默认拒绝"
     );
+    for source in ["usb", "lan"] {
+        let before =
+            host_cam.usb_calls.load(Ordering::SeqCst) + host_cam.lan_calls.load(Ordering::SeqCst);
+        let conv = make_conv(Arc::new(CapturingLlm {
+            rounds: Mutex::new(VecDeque::from([call_round(vec![ToolCall::new(
+                "host-only",
+                CAMERA_LOOK_TOOL_NAME,
+                serde_json::json!({"source":source,"question":"看木板"}).to_string(),
+            )])])),
+            ..Default::default()
+        }));
+        let (dev, _) = make_device();
+        let (task, mut events) = crate::conversation::spawn_turn_traced_with_camera(
+            conv.clone(),
+            conv.snapshot_tts(),
+            conv.snapshot_pipeline(),
+            ToolContext {
+                device_id: "dev-cam".into(),
+                session_id: "sess-1".into(),
+                requested_at: Instant::now(),
+            },
+            TurnInput::Text {
+                text: "看木板".into(),
+                simulated: true,
+                device_silent: true,
+            },
+            vec![],
+            Some(dev),
+            None,
+            None,
+            None,
+            true,
+            None,
+            Arc::new(crate::conversation::TtsPrefetchGate::default()),
+            None,
+            None,
+            None,
+            Some(vision_factory.clone()),
+            Some(host_look.clone()),
+            None,
+            Some(Arc::new(AtomicBool::new(true))),
+            None,
+            Some(Arc::new(|| true)),
+            Some(host_cam.tickets.clone()),
+        );
+        while events.recv().await.is_some() {}
+        task.await.unwrap();
+        assert_eq!(
+            host_cam.usb_calls.load(Ordering::SeqCst) + host_cam.lan_calls.load(Ordering::SeqCst),
+            before + 1,
+            "{source}"
+        );
+        assert!(
+            !host_cam.leaked.load(Ordering::Acquire),
+            "{source} 不能签发小智上传票据"
+        );
+    }
 }

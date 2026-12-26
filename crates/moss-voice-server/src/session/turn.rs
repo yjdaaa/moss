@@ -110,12 +110,10 @@ impl<'a> Session<'a> {
                 || self
                     .shared
                     .is_bench_window_active_for_session(self.device_id, self.session_id));
-        let digital_audio =
-            kind == TurnKind::Answer && std::mem::take(&mut self.next_turn_is_digital);
-        let debug_auth = if kind == TurnKind::Answer {
-            self.next_turn_debug_auth.take()
+        let (digital_audio, debug_auth) = if kind == TurnKind::Answer {
+            self.take_turn_injection()
         } else {
-            None
+            (false, None)
         };
         if let Some(grant) = debug_auth
             && let Err(gate_err) = self.shared.debug_gate.verify_grant(grant)

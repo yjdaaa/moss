@@ -497,13 +497,22 @@ impl<'a> Session<'a> {
         ));
     }
 
+    /// 无论成功交接还是取消，都同时取走注入标记与代次，不能留给下一句真实语音。
+    pub(super) fn take_turn_injection(
+        &mut self,
+    ) -> (bool, Option<crate::debug_api::DebugAuthGrant>) {
+        (
+            std::mem::take(&mut self.next_turn_is_digital),
+            self.next_turn_debug_auth.take(),
+        )
+    }
+
     pub(super) fn cancel_digital_feed_with_error(&mut self, err: crate::InjectTurnError) {
         let had_digital = self.digital_feed.is_some()
             || self.next_turn_is_digital
             || self.pending_digital_ack.is_some();
         self.digital_feed = None;
-        self.next_turn_is_digital = false;
-        self.next_turn_debug_auth = None;
+        self.take_turn_injection();
         if let Some(tx) = self.pending_digital_ack.take() {
             let _ = tx.send(Err(err));
         }
