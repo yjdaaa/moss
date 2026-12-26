@@ -101,10 +101,10 @@ try {
   assert.equal(await page.locator("#twin-pose-source").count(), 0, "离线推演下不重复显示信号源");
   assert.equal(await page.getByRole("button", { name: "返回工作台" }).count(), 0);
 
-  // 1a. 没连着机器：表单里填着地址也不能发给它，只告诉后端按过急停
+  // 1a. 这次打开后还没连上过：页面急停也“连上再发”，带启动要连的那台地址并标明 startup_target，只发一次
   await pageEstop.click();
-  await dismissAlert("已发送 0x18 急停");
-  assert.deepEqual(estopPosts().map((item) => item.body), [{ action: "emergency_stop", confirmed: true }]);
+  await dismissAlert("已发送急停");
+  assert.deepEqual(estopPosts().map((item) => item.body), [{ ...expectedTarget, startup_target: true }]);
 
   // 1b. 连着机器：无运行任务时不带旧 job_id，直接发给连着的那台
   state.online = true;

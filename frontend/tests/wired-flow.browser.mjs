@@ -438,6 +438,9 @@ try {
       handler: (p, body, st) => {
         if (p === "/api/connection/check") return { connected: false, network_connected: false, summary: "未连接" };
         if (p === "/api/safe-action" && body.action === "emergency_stop") {
+          if (body.startup_target) {
+            return { httpStatus: 400, body: { success: false, result: "设备连接失败", target: `${body.host}:${body.telnet_port}` } };
+          }
           if (!body.host && !body.port && !body.job_id) {
             return { httpStatus: 400, body: { success: false, result: "未指定目标设备且无运行中任务" } };
           }
@@ -476,22 +479,22 @@ try {
     const { context, page, st, open } = app;
     try {
       await open("/");
-      // 4a. 没连机器在首页按急停：绝不发往表单里存的旧地址 192.0.2.10，必须提示“没有找到正在下发的任务，请立即使用实体急停”
+      // 4a. 启动自动连接已失败、还没连上过时按急停：仍去连启动那台 192.0.2.10 发一次，没发成就明说并请按实体急停
       await page.waitForTimeout(800); // 等 600ms 启动探测返回未连接
       const estopCountBeforeUnconnected = st.posts.filter(isEstop).length;
       await estopButton(page).click();
-      const unconnectedDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "停止状态未知" });
+      const unconnectedDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "急停没有发出去" });
       await unconnectedDlg.waitFor({ timeout: 5_000 });
       const unconnectedText = await unconnectedDlg.innerText();
-      assert.match(unconnectedText, /没有找到正在下发的任务.*实体急停/, `未连机器首页急停提示不符: ${unconnectedText}`);
+      assert.match(unconnectedText, /没连上 192\.0\.2\.10:\d+，急停没有发出去，请按机器上的实体急停/, `未连机器首页急停提示不符: ${unconnectedText}`);
       assert.doesNotMatch(unconnectedText, /已发送急停/);
       await unconnectedDlg.locator('[data-dialog-action="confirm"]').click();
       await unconnectedDlg.waitFor({ state: "detached" });
       const unconnectedEstops = st.posts.filter(isEstop).slice(estopCountBeforeUnconnected);
-      assert.equal(
-        unconnectedEstops.some((e) => Boolean(e.body.host || e.body.port)),
-        false,
-        `没连机器在首页按急停绝不得把 0x18 发给旧表单地址: ${JSON.stringify(unconnectedEstops)}`,
+      assert.deepEqual(
+        unconnectedEstops.map((e) => [e.body.host, e.body.startup_target]),
+        [["192.0.2.10", true]],
+        "自动连接已经失败，只发这一次，不排队等以后补发",
       );
 
       // 点最近刻过 → 回填文字并开 MakeSheet，绝不重发
