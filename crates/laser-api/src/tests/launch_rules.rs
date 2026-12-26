@@ -492,16 +492,18 @@ fn finished_launch_is_never_reported_as_not_started_nor_restarted() {
     let (rig, _store) = fault_rig(false);
     put_workflow(&rig, "rec-1", "preview_ready");
     put_workflow(&rig, "rec-other", "preview_ready");
-    let done = fresh_launch_id(&rig, "evicted01");
+    let done = fresh_launch_id(&rig, "finished1");
     assert_eq!(Entry::Send.start(&rig, "rec-1", Some(&done)).0, 200);
     wait_idle(&rig.service);
 
-    // 记录编号给错也不会覆盖已知结论
+    // 编号与记录冲突时不能把进度贴给另一个任务，也不能覆盖原本的结论
     for view in [
         status_of(&rig, &done, Some("rec-other")),
         void(&rig, &done, Some("rec-other")),
     ] {
-        assert_eq!(view["state"], "finished", "{view}");
+        assert_eq!(view["state"], "indeterminate", "{view}");
+        assert!(view["send_result"].is_null());
+        assert_eq!(view["voided"], false);
     }
     // 同一请求再到也不能重新登记
     let (code, body) = Entry::Send.start(&rig, "rec-1", Some(&done));
@@ -546,7 +548,7 @@ fn finished_while_void_reads_stale_record_stays_finished() {
 }
 
 #[test]
-fn eviction_while_void_waits_for_connecting_is_not_reported_as_voided() {
+fn missing_registration_while_void_waits_for_connecting_is_not_reported_as_voided() {
     let (rig, _store) = fault_rig(false);
     let launch_id = fresh_launch_id(&rig, "connwait1");
     let guard = rig
@@ -1025,6 +1027,7 @@ fn truth_preflight_cannot_overlay_history() {
     assert_ne!(view["launch"]["state"], "started", "{view}");
     assert!(view["send_result"].is_null(), "{view}");
 }
+
 #[test]
 fn truth_replayed_approval_reports_execution_after_restart() {
     let (rig, store, db) = strict_rig();

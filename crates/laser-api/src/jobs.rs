@@ -1215,6 +1215,13 @@ pub(crate) struct LaunchRecord {
 }
 
 impl LaunchRecord {
+    fn conflicts_with_record(&self, requested: Option<&str>) -> bool {
+        self.record_id
+            .as_deref()
+            .zip(requested)
+            .is_some_and(|(actual, id)| actual != id)
+    }
+
     fn to_json(&self, live_send_result: Option<serde_json::Value>) -> serde_json::Value {
         let voided = matches!(self.phase, LaunchPhase::Voided | LaunchPhase::Rejected);
         let send_result = live_send_result.or_else(|| self.terminal_send_result.clone());
@@ -2174,20 +2181,26 @@ impl ApiService {
             self.retry_unlaunched_restore(id);
         }
         let remembered = || {
-            self.launching_workflows
+            let rec = self
+                .launching_workflows
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .launches
                 .get(launch_id)
-                .cloned()
+                .cloned()?;
+            Some(if rec.conflicts_with_record(normalized_record_id) {
+                indeterminate_launch_json(launch_id, normalized_record_id, None, None)
+            } else {
+                self.enrich_launch_snapshot(rec)
+            })
         };
-        if let Some(rec) = remembered() {
-            return Ok(self.enrich_launch_snapshot(rec));
+        if let Some(view) = remembered() {
+            return Ok(view);
         }
         let lookup = self.look_up_launch_record(launch_id, normalized_record_id);
         // 读库期间可能刚登记或落盘，提交前的 sending 不能当成已经启动。
-        if let Some(rec) = remembered() {
-            return Ok(self.enrich_launch_snapshot(rec));
+        if let Some(view) = remembered() {
+            return Ok(view);
         }
         if let LaunchRecordLookup::Found(view) = lookup {
             return Ok(view);
@@ -2216,7 +2229,7 @@ impl ApiService {
 
     /// 原子作废启动编号：
     /// - 内存已存在：按当前阶段原子处理（等落盘/等审批取消作废、建连中有界等待、已启动/已结束如实返回）；
-    /// - 内存不存在：先核对任务记录，对得上就如实返回 `started`/`finished`；
+    /// - 本代次无登记时核对任务记录，只在能确认结束时返回 `finished`；
     /// - 只有本代次未见过、任务记录读取成功且对不上，
     ///   才登记作废并返回 `voided`；其余一律返回 `indeterminate` 且不登记。
     pub(crate) fn void_launch(
@@ -2239,8 +2252,11 @@ impl ApiService {
                 .launching_workflows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let phase_opt = state.launches.get(&launch_id).map(|rec| rec.phase);
-            break match phase_opt {
+            let existing = state.launches.get(&launch_id);
+            if existing.is_some_and(|rec| rec.conflicts_with_record(normalized_record_id)) {
+                return Ok(indeterminate());
+            }
+            break match existing.map(|rec| rec.phase) {
                 None => {
                     match lookup {
                         // 不持启动锁读库；读完回到开头，以那时的登记为准
