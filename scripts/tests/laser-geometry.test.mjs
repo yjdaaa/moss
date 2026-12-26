@@ -5,7 +5,8 @@
 // - 验证三联分色差异图 PNG 输出合法。
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -28,6 +29,7 @@ import {
 import {
   detectPlaywrightBrowser,
   extractSkippedSvgItems,
+  inspectHostBinaryFreshness,
   parseGeometryCliArgs,
 } from "../laser-bench/laser-geometry-bench.mjs";
 
@@ -507,4 +509,31 @@ test("CLI 参数校验、SVG 跳过内容提取与浏览器不可用检测", () 
   assert.equal(disabled.available, false);
   const badExe = detectPlaywrightBrowser({ env: { PLAYWRIGHT_EXECUTABLE_PATH: "/nonexistent/chromium-missing-bin" } });
   assert.equal(badExe.available, false);
+
+  // M3：旧 moss-host 产物对比源码时间戳的过期判定
+  const fakeRoot = mkdtempSync(join(tmpdir(), "moss-m3-fresh-"));
+  try {
+    mkdirSync(join(fakeRoot, "crates", "laser-api", "src"), { recursive: true });
+    mkdirSync(join(fakeRoot, "target", "debug"), { recursive: true });
+    const srcFile = join(fakeRoot, "crates", "laser-api", "src", "lib.rs");
+    const binFile = join(fakeRoot, "target", "debug", "moss-host");
+    writeFileSync(srcFile, "// src\n", "utf8");
+    writeFileSync(binFile, "bin", "utf8");
+
+    const tOld = new Date("2026-12-26T01:00:00Z");
+    const tNew = new Date("2026-12-26T02:00:00Z");
+    utimesSync(binFile, tOld, tOld);
+    utimesSync(srcFile, tNew, tNew);
+    const stale = inspectHostBinaryFreshness(binFile, fakeRoot);
+    assert.equal(stale.fresh, false, "源码比二进制新时必须判过期");
+    assert.equal(stale.newestSourceRel, "crates/laser-api/src/lib.rs");
+    assert.match(stale.reason, /已过期/);
+
+    utimesSync(binFile, tNew, tNew);
+    utimesSync(srcFile, tOld, tOld);
+    const fresh = inspectHostBinaryFreshness(binFile, fakeRoot);
+    assert.equal(fresh.fresh, true, "二进制不早于全部源码时判最新");
+  } finally {
+    rmSync(fakeRoot, { recursive: true, force: true });
+  }
 });

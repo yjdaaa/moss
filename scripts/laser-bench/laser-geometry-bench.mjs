@@ -8,11 +8,11 @@
 //
 // 退出码：0 全部通过（且有效用例 >= 1）；1 存在比对不通过或运行错误；3 没测（缺浏览器或 moss-host）；4 参数错。
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -119,6 +119,85 @@ export function parseGeometryCliArgs(argv = process.argv.slice(2)) {
     }
   }
   return opts;
+}
+
+/**
+ * 检查 moss-host 构建产物的新鲜度（M3）：
+ * 记录二进制构建时间；若 crates/、apps/moss-host 或根 Cargo.toml/Cargo.lock 中有比它更新的源码，
+ * 判定为已过期（fresh: false），绝不能拿旧程序充当本次测试结果。
+ */
+export function inspectHostBinaryFreshness(exePath, repoRoot = REPO_ROOT) {
+  const absExe = resolve(exePath);
+  const absRoot = resolve(repoRoot);
+  if (!existsSync(absExe)) {
+    return {
+      exists: false,
+      fresh: false,
+      relPath: null,
+      builtAt: null,
+      binMtimeMs: null,
+      newestSourceRel: null,
+      newestSourceAt: null,
+      newestSourceMtimeMs: null,
+      reason: "找不到 moss-host 可执行文件",
+      howToFix: "请先执行 cargo build -p moss-host（或 cargo build -p moss-host --release）。",
+    };
+  }
+  const binMtimeMs = statSync(absExe).mtimeMs;
+  const builtAt = new Date(binMtimeMs).toISOString();
+  const rawRel = relative(absRoot, absExe).replace(/\\/g, "/");
+  const relPath = rawRel && !rawRel.startsWith("..") && !isAbsolute(rawRel) ? rawRel : basename(absExe);
+
+  let newestSourceMtimeMs = 0;
+  let newestSourceRel = null;
+  const checkFile = (absFile) => {
+    try {
+      const st = statSync(absFile);
+      if (!st.isFile()) return;
+      if (st.mtimeMs > newestSourceMtimeMs) {
+        newestSourceMtimeMs = st.mtimeMs;
+        newestSourceRel = relative(absRoot, absFile).replace(/\\/g, "/");
+      }
+    } catch { /* ignore */ }
+  };
+  const walkSourceDir = (dir) => {
+    if (!existsSync(dir)) return;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const name = ent.name;
+      if (name === "target" || name === "node_modules" || name === ".git") continue;
+      const full = join(dir, name);
+      if (ent.isDirectory()) {
+        walkSourceDir(full);
+      } else if (ent.isFile() && (name.endsWith(".rs") || name === "Cargo.toml")) {
+        checkFile(full);
+      }
+    }
+  };
+
+  walkSourceDir(join(absRoot, "crates"));
+  walkSourceDir(join(absRoot, "apps", "moss-host"));
+  checkFile(join(absRoot, "Cargo.toml"));
+  checkFile(join(absRoot, "Cargo.lock"));
+
+  const newestSourceAt = newestSourceMtimeMs > 0 ? new Date(newestSourceMtimeMs).toISOString() : null;
+  const fresh = newestSourceMtimeMs <= binMtimeMs;
+  return {
+    exists: true,
+    fresh,
+    relPath,
+    builtAt,
+    binMtimeMs,
+    newestSourceRel,
+    newestSourceAt,
+    newestSourceMtimeMs: newestSourceMtimeMs || null,
+    reason: fresh
+      ? null
+      : `moss-host 构建产物已过期（${relPath} 构建于 ${builtAt}，但源码 ${newestSourceRel} 更新于 ${newestSourceAt}），不能拿旧程序充当本次结果`,
+    howToFix: fresh ? null : "请先重新编译：cargo build -p moss-host（或 cargo build -p moss-host --release）后再运行。",
+  };
 }
 
 /**
@@ -1277,6 +1356,7 @@ function buildGeometryReportMd(summary) {
     "",
     `- **总体结论**：\`${summary.status}\`（通过 ${summary.passedCases}/${summary.totalCases}，失败 ${summary.failedCases}，出错 ${summary.errorCases}，未测 ${summary.notTestedCases}）`,
     `- **执行时间**：${summary.startedAt} ~ ${summary.finishedAt}（总耗时 ${summary.durationMs} ms）`,
+    `- **所用程序**：${summary.hostBinary?.relPath ? `\`${summary.hostBinary.relPath}\`（构建于 ${summary.hostBinary.builtAt}，${summary.hostBinary.fresh ? "最新" : "已过期"}）` : "未知"}`,
     `- **运行环境**：独立隔离 \`moss-host\` + 真实 Chromium 浏览器独立参照物（未碰真机、未联网计费）`,
     "",
   ];
@@ -1339,7 +1419,8 @@ function buildGeometryReportMd(summary) {
     "## 3. 容差依据说明",
     "",
     "- 轮廓类（双向最大距离）：画板 ≤ 0.30 mm、SVG/图片 ≤ 0.40 mm、文字 ≤ 0.45 mm（含采样分辨率 ~0.05 mm/px、曲线拆折线误差 ≤ 0.02 mm、SVG 0.05 mm 采样 + 0.01 mm 简化与浏览器抗锯齿边缘）。",
-    "- 填充/光栅类：按光斑直径（默认 `max(线间距×1.2, 0.12 mm)`）还原实刻区域；总漏刻/多刻面积占比 ≤ 8%（文字 ≤ 12%），边缘带外内部漏刻/外部多刻 ≤ 1.5%（文字 ≤ 3%），封闭孔洞与白色遮挡留白内允许刻入 ≤ 5%（文字 ≤ 8%）。",
+    "- 填充/光栅类（M5 光斑口径对齐）：实刻按光斑直径（`max(线间距×1.2, 0.12 mm)`）还原，应刻参照物同步按光斑半宽（`spotWidthMm / 2`）外扩后再比面积，抵消正常边界光斑外扩；总漏刻/多刻面积占比收紧至 ≤ 4%（文字 ≤ 5%），边缘带外内部漏刻/外部多刻 ≤ 1.5%（文字 ≤ 3%），封闭孔洞与白色遮挡留白内允许刻入 ≤ 5%（文字 ≤ 8%）。",
+    "- 填充内部重复描线（M1）：通过长度加权主扫描角 + 多方向连续链排除 + `lineSpacingMm` 等距行族识别扫描线；非扫描出光线落在合并后外边界内部（距外边界 > 边缘带）上限 0.50 mm，方向不限；紧贴外框豁免仅限真正贴着合并后外边界的 2 重扫描/描边。",
     "- 尺寸与位置：尺寸容差 `max(0.20~0.30 mm, 1.5%~2.0%)`，中心位置容差 `0.30~0.40 mm`；D4 对称检测识别左右镜像、上下颠倒与 90°/180° 旋转；单遍共线重迭重复刻上限 `max(0.50 mm, 总出光 2%)`。",
     "",
   );
@@ -1400,7 +1481,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
   const startedAt = new Date(startedAtMs).toISOString();
   const redactOpts = defaultRedactOpts({ extraPaths: [outDir, REPO_ROOT, ...extraRedactPaths] });
 
-  const writeBlockedSummary = (reason, nextStep) => {
+  const writeBlockedSummary = (reason, nextStep, hostBinaryMeta = null) => {
     const summary = redactLaserValue(
       {
         schemaVersion: 1,
@@ -1412,6 +1493,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
         precheckBlocked: true,
         blockReason: reason,
         nextStep,
+        hostBinary: hostBinaryMeta,
         totalCases: 0,
         passedCases: 0,
         failedCases: 0,
@@ -1427,7 +1509,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
     return { exitCode: 3, summary, outDir };
   };
 
-  // 前提 1：moss-host 可执行文件
+  // 前提 1：moss-host 可执行文件存在且非过期旧产物（M3）
   let hostExe;
   try {
     hostExe = opts.hostBin || resolveHostBinary(REPO_ROOT);
@@ -1438,11 +1520,22 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
       "请先执行 cargo build -p moss-host --release 或 cargo build -p moss-host。",
     );
   }
+  const freshness = inspectHostBinaryFreshness(hostExe, REPO_ROOT);
+  const hostBinaryMeta = {
+    relPath: freshness.relPath,
+    builtAt: freshness.builtAt,
+    fresh: freshness.fresh,
+    newestSourceRel: freshness.newestSourceRel,
+    newestSourceAt: freshness.newestSourceAt,
+  };
+  if (!freshness.fresh) {
+    return writeBlockedSummary(freshness.reason, freshness.howToFix, hostBinaryMeta);
+  }
 
   // 前提 2：真实浏览器可用性
   const browserCheck = detectPlaywrightBrowser();
   if (!browserCheck.available) {
-    return writeBlockedSummary(browserCheck.reason, browserCheck.howToFix);
+    return writeBlockedSummary(browserCheck.reason, browserCheck.howToFix, hostBinaryMeta);
   }
 
   // 组装待测用例列表
@@ -1588,6 +1681,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
         status: overallStatus,
         precheckBlocked: false,
         blockReason: null,
+        hostBinary: hostBinaryMeta,
         totalCases: safeResults.length,
         passedCases,
         failedCases,

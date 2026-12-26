@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readRuntimeSettings, resolveHostBinary } from "../laser-bench/bench-common.mjs";
-import { detectPlaywrightBrowser, parseGeometryCliArgs } from "../laser-bench/laser-geometry-bench.mjs";
+import { detectPlaywrightBrowser, inspectHostBinaryFreshness, parseGeometryCliArgs } from "../laser-bench/laser-geometry-bench.mjs";
 import {
   LOCAL_ASR_CATALOG,
   discoverInstalledLocalModels,
@@ -1407,6 +1407,12 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   if ((kind === "laser_sim" || kind === "laser_gcode" || kind === "laser_geometry" || kind === "ui_e2e") && !hasHostBinary()) {
     return notTested("找不到已构建的 moss-host 可执行文件", "先执行 cargo build -p moss-host --release。");
   }
+  if (kind === "laser_geometry") {
+    const freshness = inspectHostBinaryFreshness(resolveHostBinary(REPO_ROOT), REPO_ROOT);
+    if (!freshness.fresh) {
+      return notTested(freshness.reason, freshness.howToFix);
+    }
+  }
   if (kind === "laser_geometry" || kind === "ui_browser" || (kind === "ui_e2e" && !flagMap.get("--api-only"))) {
     const browserState = detectPlaywrightBrowser();
     if (!browserState.available) {
@@ -1568,6 +1574,7 @@ export async function runDoctor({ runtimeDir = null } = {}) {
   }
 
   const hostBin = hasHostBinary();
+  const hostFreshness = hostBin ? inspectHostBinaryFreshness(resolveHostBinary(REPO_ROOT), REPO_ROOT) : null;
   const helperBin = Boolean(resolveHelperExe(""));
   const pwReady = hasPlaywrightInstalled();
   const browserState = detectPlaywrightBrowser();
@@ -1593,7 +1600,16 @@ export async function runDoctor({ runtimeDir = null } = {}) {
     laser_connected: chk(laserWeb.reachable && laserWeb.laser_connected === true, "user", laserWeb.reachable ? (laserWeb.laser_connected === true ? "激光雕刻机实时已连接" : laserWeb.laser_connected === false ? "激光机未连接（laser_connected=false）" : laserWeb.reason) : laserWeb.reason, "请用户在桌面工作台连接激光雕刻机并完成握手。"),
     laser_idle: chk(laserWeb.reachable && laserWeb.laser_idle === true, "wait", laserWeb.reachable ? (laserWeb.laser_idle === true ? "无活动或待确认停机任务" : laserWeb.laser_idle === false ? `存在 ${laserWeb.busy_jobs.length} 个活动/待确认停机任务` : laserWeb.reason) : "未连 MOSS，空闲状态未知", "等待当前激光任务完成或确认停机。"),
     laser_dry_run_switch: chk(laserWeb.reachable && laserWeb.laser_dry_run_enabled === true, "user", laserWeb.reachable ? (laserWeb.laser_dry_run_enabled === true ? "L2 空跑开关已开启" : laserWeb.laser_dry_run_enabled === false ? "L2 空跑开关关闭" : laserWeb.reason) : "未连 MOSS，开关状态未知", "请用户在桌面「AI 中心 › 激光雕刻机测试」手动打开空跑开关。"),
-    moss_host_binary: chk(hostBin, "ai", hostBin ? "已找到 moss-host 可执行文件" : "缺少 moss-host 构建产物", "由 AI 或开发者运行 cargo build -p moss-host --release。"),
+    moss_host_binary: chk(
+      hostBin && hostFreshness?.fresh !== false,
+      "ai",
+      !hostBin
+        ? "缺少 moss-host 构建产物"
+        : hostFreshness?.fresh === false
+          ? hostFreshness.reason
+          : `已找到最新 moss-host（${hostFreshness.relPath}，构建于 ${hostFreshness.builtAt}）`,
+      "由 AI 或开发者运行 cargo build -p moss-host --release（或 cargo build -p moss-host）。",
+    ),
     voice_helper_binary: chk(helperBin, "ai", helperBin ? "已找到 moss-voice-local" : "未找到 moss-voice-local", "由 AI 或开发者构建或安装 moss-voice-local。"),
     local_asr_models: chk(localAsr.length > 0, "user", localAsr.length ? `已安装 ${localAsr.join(", ")}` : "未安装本地 ASR 模型", "请用户在语音中心下载本地识别模型。"),
     asr_corpus: chk(corpusCount > 0, "user", corpusCount ? `已找到 ${corpusCount} 条真值标注语料` : "未找到 .label.json 标注语料", "请用户开启过程记录与录音并完成真值标注。"),

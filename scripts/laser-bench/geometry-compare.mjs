@@ -875,8 +875,10 @@ export function buildTolerances({
         ? 0.40
         : 0.30;
   const edgeBandMm = Number((Math.max(lineSpacingMm, spotWidthMm) + pixelMm * 2).toFixed(4));
-  const fillMissingRatio = isText ? 0.12 : 0.08;
-  const fillExtraRatio = isText ? 0.12 : 0.08;
+  // M5：填充参照物已按光斑半宽（spotWidthMm / 2）外扩以抵消正常边界光斑外扩，
+  // 因此总漏刻/多刻面积容差可收紧至 4%（文字受跨引擎字形微调影响取 5%），不再用 12% 宽松线掩盖细笔画真多刻。
+  const fillMissingRatio = isText ? 0.05 : 0.04;
+  const fillExtraRatio = isText ? 0.05 : 0.04;
   const interiorMissingRatio = isText ? 0.03 : 0.015;
   const exteriorExtraRatio = isText ? 0.03 : 0.015;
   const fillMaxExtraDistMm = isText ? 0.55 : 0.45;
@@ -909,7 +911,7 @@ export function buildTolerances({
     duplicateMinMm,
     basis: [
       `采样分辨率 ${pixelMm.toFixed(3)} mm/px`,
-      `光斑宽度 ${spotWidthMm.toFixed(2)} mm / 线间距 ${lineSpacingMm.toFixed(2)} mm`,
+      `光斑宽度 ${spotWidthMm.toFixed(2)} mm（填充参照物先按半宽 ${(spotWidthMm / 2).toFixed(3)} mm 外扩后再比总面积，总面积容差 ${(fillExtraRatio * 100).toFixed(0)}%）/ 线间距 ${lineSpacingMm.toFixed(2)} mm`,
       isSvg
         ? "SVG 路径采样 0.05 mm + 折线简化 0.01 mm + 浏览器抗锯齿边缘"
         : isText
@@ -1136,6 +1138,7 @@ export function compareGeometry({
   let fillMetrics = null;
   let holeReports = [];
   let whiteOcclusionReport = null;
+  let expectedBurnMask = expectedMask;
 
   if (expected.kind === "outline") {
     const expToAct = [];
@@ -1189,12 +1192,20 @@ export function compareGeometry({
       );
     }
   } else {
-    // 填充 / 光栅模式
+    // 填充 / 光栅模式：
+    // M5：把有限光斑半宽（spotRadiusMm）外扩算进应刻参照物（expectedBurnMask），
+    // 使双方都在同一光斑口径下比对漏刻/多刻总面积；外部越界距离、内部漏刻与孔洞仍严格对照未外扩的原始几何 expectedMask。
+    expectedBurnMask = new Uint8Array(expectedMask.length);
+    for (let i = 0; i < expectedMask.length; i += 1) {
+      if (distToExpectedPx[i] <= spotRadPx) expectedBurnMask[i] = 1;
+    }
+
     const invExpected = new Uint8Array(expectedMask.length);
     for (let i = 0; i < expectedMask.length; i += 1) invExpected[i] = expectedMask[i] ? 0 : 1;
     const distInsideExpectedPx = exactEuclideanDistanceTransform(invExpected, width, height);
     const distToActualBurnPx = exactEuclideanDistanceTransform(actualBurnMask, width, height);
 
+    let rawExpectedPx = 0;
     let expectedPx = 0;
     let actualPx = 0;
     let matchedPx = 0;
@@ -1208,10 +1219,11 @@ export function compareGeometry({
 
     const edgeBandPx = tolerances.edgeBandMm * grid.pxPerMm;
     for (let i = 0; i < expectedMask.length; i += 1) {
-      const e = expectedMask[i] === 1;
+      const eRaw = expectedMask[i] === 1;
+      const eBurn = expectedBurnMask[i] === 1;
       const a = actualBurnMask[i] === 1;
-      if (e) {
-        expectedPx += 1;
+      if (eRaw) {
+        rawExpectedPx += 1;
         const dMiss = distToActualBurnPx[i] * pixelMm;
         if (dMiss > maxMissingDistMm) maxMissingDistMm = dMiss;
         if (distInsideExpectedPx[i] > edgeBandPx) {
@@ -1219,19 +1231,21 @@ export function compareGeometry({
           if (!a) interiorMissingPx += 1;
         }
       }
+      if (eBurn) expectedPx += 1;
       if (a) actualPx += 1;
-      if (e && a) matchedPx += 1;
-      else if (e && !a) missingPx += 1;
-      else if (!e && a) {
+      if (eBurn && a) matchedPx += 1;
+      else if (eBurn && !a) missingPx += 1;
+      else if (!eBurn && a) {
         extraPx += 1;
         if (distToExpectedPx[i] > edgeBandPx) exteriorExtraPx += 1;
       }
-      if (actualCenterMask[i] && !e) {
+      if (actualCenterMask[i] && !eRaw) {
         const dExt = distToExpectedPx[i] * pixelMm;
         if (dExt > maxExtraDistMm) maxExtraDistMm = dExt;
       }
     }
 
+    const rawExpectedAreaMm2 = rawExpectedPx * pxAreaMm2;
     const expectedAreaMm2 = expectedPx * pxAreaMm2;
     const actualAreaMm2 = actualPx * pxAreaMm2;
     const missingAreaMm2 = missingPx * pxAreaMm2;
@@ -1245,6 +1259,7 @@ export function compareGeometry({
     const iou = unionPx > 0 ? matchedPx / unionPx : 0;
 
     fillMetrics = {
+      rawExpectedAreaMm2: Number(rawExpectedAreaMm2.toFixed(3)),
       expectedAreaMm2: Number(expectedAreaMm2.toFixed(3)),
       actualAreaMm2: Number(actualAreaMm2.toFixed(3)),
       missingAreaMm2: Number(missingAreaMm2.toFixed(3)),
@@ -1257,6 +1272,7 @@ export function compareGeometry({
       maxMissingDistMm: Number(maxMissingDistMm.toFixed(3)),
       maxExtraDistMm: Number(maxExtraDistMm.toFixed(3)),
       iou: Number(iou.toFixed(4)),
+      spotDilatedRadiusMm: Number(spotRadiusMm.toFixed(4)),
     };
 
     if (missingRatio > tolerances.fillMissingRatio) {
@@ -1538,7 +1554,7 @@ export function compareGeometry({
     diffData: {
       grid,
       compareKind: expected.kind,
-      expectedMask,
+      expectedMask: expected.kind === "fill" ? expectedBurnMask : expectedMask,
       actualMask: actCompareMask,
       actualCenterMask,
       distToExpectedPx,
