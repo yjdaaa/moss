@@ -511,14 +511,14 @@ impl HostAiTestState {
 }
 
 #[derive(Debug, Clone)]
-struct SlotCandidateModel {
-    provider_id: String,
-    provider_name: String,
-    model_id: String,
-    protocol: ProviderProtocolFamily,
-    base_url: String,
-    may_bill: &'static str,
-    reserve: u32,
+pub(super) struct SlotCandidateModel {
+    pub(super) provider_id: String,
+    pub(super) provider_name: String,
+    pub(super) model_id: String,
+    pub(super) protocol: ProviderProtocolFamily,
+    pub(super) base_url: String,
+    pub(super) may_bill: &'static str,
+    pub(super) reserve: u32,
 }
 
 #[derive(Deserialize)]
@@ -927,6 +927,10 @@ impl BuiltinVoice {
         };
         let chain_route = Router::new()
             .route("/debug/v1/voice/chain-test", post(post_voice_chain_test))
+            .route(
+                "/debug/v1/asr/transcribe",
+                post(super::ai_test_asr::post_asr_transcribe),
+            )
             .layer(DefaultBodyLimit::max(DEBUG_CHAIN_BODY_LIMIT));
         let host_routes = Router::new()
             .route("/debug/v1/manifest", get(get_manifest))
@@ -1311,6 +1315,7 @@ impl BuiltinVoice {
                 "next_step": voice_next_step,
             }),
         ];
+        tests.push(self.build_asr_debug_manifest_entry());
         let (senses_entries, senses_snapshot) = self.build_senses_manifest();
         tests.extend(senses_entries);
 
@@ -1333,7 +1338,7 @@ impl BuiltinVoice {
 
     /// `list_debug_slot_models` 与 `execute_debug_slot_test` 显式目标校验共用的单一候选判定函数。
     /// 返回 `(registry_revision, candidates)`，保证显式 `(provider_id, model_id)` 严格受同一候选集合约束。
-    fn collect_slot_candidate_models(
+    pub(super) fn collect_slot_candidate_models(
         db: &laser_runtime::RuntimeDb,
         slot: ModelSlotKind,
     ) -> Result<(u64, Vec<SlotCandidateModel>), DebugApiReject> {

@@ -142,10 +142,10 @@
       "id": "voice.asr",
       "domain": "voice",
       "title": "离线语音识别（ASR）测评与候选词产出",
-      "description": "用本机已标注语料与多档噪声测评本地识别模型（默认显式只传已安装本地模型；测云端须 --models cloud --accept-cost）。",
+      "description": "用本机已标注语料与多档噪声测评本地与云端识别模型并输出同一张对比表（默认只测本地；测云端走本机调试入口计入 24h 100 次上限，须 --models cloud --accept-cost，可用 --limit 限条数）。",
       "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
       "requires": ["asr_corpus", "local_asr_models", "voice_helper_binary"], "evidence": "local_real", "status": "ready",
-      "runner": { "type": "script", "kind": "voice_asr", "script": "scripts/voice-bench/asr-bench.mjs", "allowed_args": ["--corpus-dir", "--noise-levels", "--models", "--accept-cost"] },
+      "runner": { "type": "script", "kind": "voice_asr", "script": "scripts/voice-bench/asr-bench.mjs", "allowed_args": ["--corpus-dir", "--noise-levels", "--models", "--limit", "--accept-cost"] },
       "docs": ["scripts/voice-bench/README.md", "docs/developer/safety.md"]
     },
     {

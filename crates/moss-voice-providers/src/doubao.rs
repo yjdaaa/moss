@@ -204,11 +204,14 @@ pub(crate) fn describe_connect_error(label: &str, error: tungstenite::Error) -> 
                 ),
                 _ => (Network, "", "具体原因见技术细节"),
             };
-            let error = ProviderError::with_category(
-                category,
-                format!("{label}连接被拒绝（HTTP {status}{reason}）"),
-            )
-            .hint(hint);
+            let msg = format!("{label}连接被拒绝（HTTP {status}{reason}）");
+            let error = ProviderError::with_category(category, msg.clone())
+                .hint(hint)
+                .with_upstream_error(moss_ai_protocol::error::UpstreamError::http_status(
+                    status,
+                    moss_ai_protocol::error::FailureStage::ResponseHeaders,
+                    msg,
+                ));
             match upstream {
                 Some(text) => error.detail(format!("服务方原话：{text}")),
                 None => error,

@@ -83,25 +83,32 @@ node scripts/voice-bench/asr-bench.mjs
 | 参数 | 说明 | 默认值 |
 | --- | --- | --- |
 | `--corpus-dir <path>` | 显式指定单一已标注语料目录（传入时仅扫描该目录） | 同时扫描 `<runtime>/asr-corpus` 与 `<runtime>/logs/process-trace`（自动读取自定义过程记录目录） |
-| `--runtime-dir <path>` | MOSS 运行目录（用于发现已安装本地模型、云端配置与写出归档） | 系统默认运行目录 |
+| `--runtime-dir <path>` | MOSS 运行目录（用于发现已安装本地模型、读取本机调试令牌与写出归档） | 系统默认运行目录 |
 | `--noise-levels <list>` | 噪声档位（复用 `chain_clips.py`，经 `python3 -I` 混噪；未安装 `python3` 时自动切 Node 原生混噪）：`0`/`clean` 安静、`888`/`fan`/`machine` 排风扇气泵持续噪声、`999`/`pump`/`burst` 气泵咔嗒敲击突发噪声 | `0,888,999` |
-| `--models <list>` | 指定要测的模型 ID（逗号分隔），如仅测本地模型传 `sense_voice,sense_voice_2025,x_asr_streaming,paraformer_streaming,qwen3_asr_0_6b,firered_asr2_ctc`；测云端须先征得用户同意并显式传 `cloud` 或具体云端 ID（如 `cloud:openai:<model>`） | 仅测试本机已安装的本地 ASR 模型（不含云端；无本地模型时明确提示并非 0 退出） |
+| `--limit <n>` | 限制最多取前 `n` 条已标注语料（便于控制云端 100 次调试配额消耗） | 不限（全部语料） |
+| `--models <list>` | 指定要测的模型 ID（逗号分隔），本地如 `sense_voice,qwen3_asr_0_6b`；测云端走本机 `127.0.0.1` 调试入口 `POST /debug/v1/asr/transcribe`（计入 24 小时 100 次上限，不再读取数据库或密钥），须征得用户同意并显式传 `cloud` 或 `cloud:<provider_id>:<model_id>` 及 `--accept-cost`；可与本地模型同传生成同一张对比表 | 仅测试本机已安装的本地 ASR 模型（不含云端；无本地模型时明确提示并以退出码 3 退出） |
+| `--accept-cost` | 确认云端语音识别可能产生上游费用并消耗 24 小时 100 次调试配额（测云端必填，缺省退出 3 不开跑） | 关闭 |
+| `--url http://127.0.0.1:<port>` | 显式指定本机回环调试入口地址（仅测云端时生效） | 读取 `<runtime>/debug/voice-debug.json` |
+| `--token-file <path>` | 显式指定调试令牌文件（仅测云端时生效） | `<runtime>/debug/voice-debug.token` |
 | `--helper <path>` | `moss-voice-local` 可执行文件路径 | 自动探测 |
 | `--out-dir <path>` | 显式指定归档输出目录 | `<runtime>/voice-bench/asr-<run-id>/` |
 
 ## 输出与安全规则
 
-每次运行在 `<runtime>/voice-bench/asr-<run-id>/` 生成 3 个脱敏文件（绝不含 API 密钥、令牌与本机绝对路径）：
+每次运行在 `<runtime>/voice-bench/asr-<run-id>/` 生成 4 个脱敏文件（绝不含 API 密钥、令牌与本机绝对路径）：
 
-- `results.jsonl`：每条语料 × 每模型 × 每噪声档位一行（原文、识别结果、CER、首中间结果延迟、最终延迟）；
-- `report.md`：按模型与噪声汇总的 CER/退化/延迟表、命令词（停/停止/退下）召回与误报表、数字单位与材料术语准确率、拦截说明以及错得最多的前 30 个片段；
+- `summary.json`：样本数、噪声档位、点名模型与实际执行模型核对、配额前后快照、以及本地与云端统一对比表（含样本集合一致性判定）；
+- `results.jsonl`：每条语料 × 每模型 × 每噪声档位一行（原文、识别结果、CER、首中间结果延迟、最终延迟、来源与 HTTP 状态码）；
+- `report.md`：顶部为**本地与云端识别对比总表**（每模型的来源、样本批次、成功/失败/未测、CER、中位耗时、最慢耗时；样本集合不同时醒目标明），随后为按模型与噪声汇总、命令词召回与误报、数字单位与材料术语准确率、拦截说明及错得最多的前 30 个片段；
 - `suggestions.json`：三类候选（`hotword_candidates`、`homophone_correction_candidates`、`number_unit_normalization_candidates`）以及被命令词安全规则拦截的 `discarded_candidates`。
 
-**安全规则**：
+**安全与真实性规则**：
+- 云端识别统一经本机 `POST /debug/v1/asr/transcribe` 执行，脚本绝不读取数据库或 API 密钥；开跑前按「语料条数 × 噪声档 × 最坏次数」预估并核对剩余配额，超过剩余次数、缺 `--accept-cost`、开关未开、令牌过期或未配置云端识别时均直接以退出码 `3`（没测）退出不开跑；中途配额用尽立即停止并写清已测/没测条数（退出码 `1`，不算通过）。
+- 逐个核对点名模型与实际执行模型，漏跑任一点名模型、任意条数失败、返回缺 `text`/缺耗时或空文字均不得判通过。
 - 同音纠错候选严禁把任何内容映射成停止/退出等命令词，也不允许改写命令词本身；违规候选直接丢弃并在报告里注明。
 - 所有候选只写入 `suggestions.json`，脚本绝不自动修改代码或 `settings.json`；是否采纳由人或 AI 复核并补测试决定。
 - 若语料中包含不同语音来源，报告按“网上真人（`online-human`）/ 我的录音（`human-recording`）/ 小智实时说话（`live_mic`）/ 数字直通（`digital_inject`）”分组统计，并注明网上语音的指标只反映通用识别能力、不代表用户本人的识别效果。
-- 脚本退出前打印归档目录路径；未找到任何已标注语料时提示先开采集与标注，并返回非 `0` 状态码。
+- 统一命令入口：`node scripts/ai-test.mjs run voice.asr --models cloud --limit 5 --accept-cost`。
 
 ---
 
@@ -263,8 +270,9 @@ node scripts/voice-bench/regression-replay.mjs --asr-only
 
 | 参数 | 说明 | 默认值 |
 | --- | --- | --- |
-| `--asr-only` | 离线仅跑识别层对比（不需小智在线、不需调试开关与令牌；复用 `asr-bench.mjs` 本地识别器） | 关闭 |
-| `--models <list>` | 仅 `--asr-only` 生效：逗号分隔模型 ID（云端 `--models cloud` 会产生费用，须先征得用户同意） | 本机全部已安装本地 ASR 模型 |
+| `--asr-only` | 离线仅跑识别层对比（本地识别不需小智在线或调试令牌；若指定 `--models cloud` 测云端则走本机调试入口 `POST /debug/v1/asr/transcribe` 并须带 `--accept-cost`） | 关闭 |
+| `--models <list>` | 仅 `--asr-only` 生效：逗号分隔模型 ID（云端 `--models cloud` 或 `cloud:<provider_id>:<model_id>` 走本机调试入口计入 100 次上限，须先征得用户同意并带 `--accept-cost`） | 本机全部已安装本地 ASR 模型 |
+| `--accept-cost` | 仅 `--asr-only` 测云端时生效：确认云端识别费用并计入 24 小时 100 次配额 | 关闭 |
 | `--case <id1,id2>` | 仅回放指定的回归用例编号 | 全部回归用例 |
 | `--device <id>` | 指定目标在线设备 ID | 自动选用唯一或首个在线设备 |
 | `--max-cer <0..1>` | 期望文字允许的最大字错率（经三端统一规范化比对） | `0`（精确匹配） |

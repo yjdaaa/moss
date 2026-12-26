@@ -509,6 +509,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 #[cfg(test)]
                 on_chain_step_resolved_for_test: Mutex::new(None),
                 #[cfg(test)]
+                on_asr_debug_stage_for_test: Mutex::new(None),
+                #[cfg(test)]
                 camera_test_overrides: Mutex::new(None),
                 #[cfg(test)]
                 last_memory_temp_dir_for_test: Mutex::new(None),
