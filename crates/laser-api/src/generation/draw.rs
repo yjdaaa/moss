@@ -355,7 +355,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         .as_ref()
         .map_or(IMAGE_OVERSCAN_MM, |scan| scan.options.overscan_mm);
 
-    // 成品尺寸：填了宽 / 高按填的尺寸（锁定比例，取能放进去的最大尺寸）；都没填按导出图 0.1 mm/像素。
+    // 成品尺寸：填了宽 / 高按填的尺寸（锁定比例，取能放进去的最大尺寸）；都没填优先用导入比例，旧图片请求按 0.1 mm/像素。
     // 2026-11-06 起按机器幅面（默认 100 mm，请求可传 work_area_*，上限 2000 mm）而不是 400 mm 画布限制；光栅模式宽度另留两侧过扫描
     let (area_w, area_h) = (
         parse_work_area_mm(object.get("work_area_width_mm"), "work_area_width_mm")?,
@@ -368,16 +368,43 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     };
     let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
     let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
+    let image_frame = parse_image_frame(object)?;
+    let native_mm = if let Some((w, h)) = image_frame
+        && mode != "vector"
+        && width_given.is_none()
+        && height_given.is_none()
+    {
+        // 矢量回退已解析过场景，直接复用；其余图片路径只读比例。
+        let unit = if let Some(sketch) = &sketch {
+            sketch.vector_unit_mm
+        } else {
+            let parsed;
+            let scene = match object.get("scene_json") {
+                Some(serde_json::Value::String(raw)) => {
+                    parsed = serde_json::from_str(raw)
+                        .map_err(|e| format!("scene_json 解析失败: {e}"))?;
+                    &parsed
+                }
+                Some(scene) => scene,
+                None => &serde_json::Value::Null,
+            };
+            let elements = scene.get("elements").unwrap_or(scene).as_array();
+            crate::sketch::imported_unit_mm(elements.map_or(&[], Vec::as_slice))?
+        };
+        unit.map(|u| (w * u, h * u))
+    } else {
+        None
+    };
     let (mut width_mm, mut height_mm, mut draw_auto_fitted) = draw_target_size_mm(
-        img_w,
-        img_h,
+        (img_w, img_h),
+        native_mm,
         width_given,
         height_given,
         (usable_w, area_h),
         (area_w, area_h),
     )?;
     // 原尺寸排版结果（r70）：None = 没用；Some(false) = 1:1；Some(true) = 超出幅面已等比缩小
-    let mut native_layout: Option<bool> = None;
+    let mut native_layout = native_mm.map(|_| draw_auto_fitted);
     let mut path_preview_name = format!("{id}.path.png");
     let fill_spacing = recommendation
         .as_ref()

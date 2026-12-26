@@ -1,6 +1,6 @@
 import { fitDrawContent } from "../../features/draw/fitDrawContent.js";
 import { useCallback, useEffect } from "react";
-import { convertToExcalidrawElements, exportToBlob, newElementWith } from "@excalidraw/excalidraw";
+import { convertToExcalidrawElements, exportToBlob, getCommonBounds, newElementWith, restoreElements } from "@excalidraw/excalidraw";
 import { apiFetch } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
 import {
@@ -17,7 +17,7 @@ import {
   stripTemporaryDrawReferences,
   takeDrawReference,
 } from "../../drawReference.js";
-import { computeDrawElementsBounds, serializeDrawLayersState } from "../../drawLayers.js";
+import { computeDrawElementsBounds, needsDrawImageFrame, serializeDrawLayersState } from "../../drawLayers.js";
 import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
 import { getLaserExportDimensions } from "../../laserExportDimensions.js";
 import { prepareRasterExportElements } from "../../rasterInkElements.js";
@@ -35,6 +35,37 @@ import {
 import { blobToDataUrl } from "../../features/draw/blobToDataUrl.js";
 
 export { blobToDataUrl };
+
+/**
+ * 元素外框只到线条中心，留白要补上越出去的部分（画板单位，4 单位 = 1 mm）。只有图片和文字时不留白。
+ * 普通线条是半个线宽；手写笔迹压得最重时半径约 4.1 倍线宽；箭头头部和手绘抖动再各留一点。
+ * 宁可多留零点几毫米，也不切线。
+ */
+function strokePadding(elements) {
+  return elements.reduce((padding, el) => {
+    if (el.type === "image" || el.type === "text") return padding;
+    if (el.type === "freedraw") return Math.max(padding, 4.25 * el.strokeWidth);
+    const dash = el.strokeStyle === "solid" ? 0 : 0.5;
+    const head = el.startArrowhead || el.endArrowhead ? 10 : 0;
+    return Math.max(padding, el.strokeWidth / 2 + dash + head + 3 * (el.roughness || 0));
+  }, 0);
+}
+
+async function exportFramedImage(options) {
+  const elements = restoreElements(options.elements, null);
+  const bounds = getCommonBounds(elements);
+  const exportPadding = strokePadding(elements);
+  let frame;
+  const blob = await exportToBlob({
+    ...options,
+    exportPadding,
+    getDimensions(width, height) {
+      frame = { x: bounds[0] - exportPadding, y: bounds[1] - exportPadding, width, height };
+      return getLaserExportDimensions(width, height);
+    },
+  });
+  return { blob, frame };
+}
 
 /** 从 `/preview?path=...` 下载地址取出文件名；取不到时用默认名 */
 export function fileNameFromUrl(url, fallback) {
@@ -266,6 +297,7 @@ export function useDrawBoardIO({
 
   const exportScene = async ({
     forLaser = false,
+    previewForm = null,
     exportElementsOverride = null,
     rasterLayerElements = null,
   } = {}) => {
@@ -287,6 +319,7 @@ export function useDrawBoardIO({
     if (forLaser && laserElements.length === 0) {
       throw new Error("画板里只有摄像头参考底图，没有要刻的图形");
     }
+    const framed = forLaser && needsDrawImageFrame(laserElements, drawMode, previewForm, rasterLayerElements);
     const exportElements = forLaser
       ? prepareRasterExportElements(laserElements, drawInkExportMode(drawMode, imageMode))
       : activeElements;
@@ -296,32 +329,27 @@ export function useDrawBoardIO({
       exportWithDarkMode: false,
       viewBackgroundColor: "#ffffff",
     };
-    const blob = await exportToBlob({
-      elements: exportElements,
-      appState: exportAppState,
-      files,
-      mimeType: "image/png",
-      quality: 1,
-      exportPadding: 16,
-      ...(forLaser ? { getDimensions: getLaserExportDimensions } : {}),
-    });
+    const options = { elements: exportElements, appState: exportAppState, files, mimeType: "image/png", quality: 1 };
+    const { blob, frame: imageFrame } = framed
+      ? await exportFramedImage(options)
+      : { blob: await exportToBlob({
+          ...options,
+          exportPadding: 16,
+          ...(forLaser ? { getDimensions: getLaserExportDimensions } : {}),
+        }), frame: null };
     let rasterBlob = null;
     let rasterFrame = null;
-    if (forLaser && Array.isArray(rasterLayerElements) && rasterLayerElements.length > 0) {
-      rasterFrame = computeDrawElementsBounds(rasterLayerElements);
-      const rasterExportElements = prepareRasterExportElements(
-        rasterLayerElements,
-        drawInkExportMode("raster", imageMode),
-      );
-      rasterBlob = await exportToBlob({
-        elements: rasterExportElements,
-        appState: exportAppState,
-        files,
-        mimeType: "image/png",
-        quality: 1,
-        exportPadding: 0,
-        getDimensions: getLaserExportDimensions,
-      });
+    if (forLaser && rasterLayerElements?.length) {
+      const rasterOptions = {
+        ...options,
+        elements: prepareRasterExportElements(rasterLayerElements, drawInkExportMode("raster", imageMode)),
+      };
+      if (framed) {
+        ({ blob: rasterBlob, frame: rasterFrame } = await exportFramedImage(rasterOptions));
+      } else {
+        rasterFrame = computeDrawElementsBounds(rasterLayerElements);
+        rasterBlob = await exportToBlob({ ...rasterOptions, exportPadding: 0, getDimensions: getLaserExportDimensions });
+      }
     }
     const serializedLayers = !forLaser ? serializeDrawLayersState(layersState) : null;
     const stripped = stripTemporaryDrawReferences(elements, files);
@@ -338,7 +366,7 @@ export function useDrawBoardIO({
       files: stripped.files,
       ...(serializedLayers ? { moss_layers: serializedLayers } : {}),
     };
-    return { blob, scene, activeElements, rasterBlob, rasterFrame };
+    return { blob, scene, activeElements, imageFrame, rasterBlob, rasterFrame };
   };
 
   const downloadPng = async () => {

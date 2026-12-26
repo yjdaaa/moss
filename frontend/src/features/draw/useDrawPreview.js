@@ -292,8 +292,9 @@ export function useDrawPreview({
     try {
       const liveSceneElements = excalidrawAPI?.getSceneElements?.() || canvasElements;
       const liveMembership = resolveDrawLayersMembership(layersStateRef.current, liveSceneElements);
-      const { blob, scene, activeElements, rasterBlob, rasterFrame } = await exportScene({
+      const { blob, scene, activeElements, imageFrame, rasterBlob, rasterFrame } = await exportScene({
         forLaser: true,
+        previewForm: form,
         ...(liveMembership.hasAssignedLayers
           ? {
               exportElementsOverride: liveMembership.assignedElements,
@@ -330,6 +331,7 @@ export function useDrawPreview({
         maxHeightMm,
         imageDataUrl: mainImageInput.dataUrl,
         imageFile: mainImageInput.file,
+        imageFrame,
         scene,
         elements: activeElements,
         layersState: layersStateRef.current,

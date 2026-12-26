@@ -557,6 +557,16 @@ function rotatePoint(px, py, cx, cy, angle) {
   return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos];
 }
 
+/** 主图只有在按导入比例加工图片时才改用实际导出范围。 */
+export function needsDrawImageFrame(elements, mode, form, rasterLayerElements = null) {
+  if (!form || drawSizeValue(form.width_mm) || drawSizeValue(form.height_mm)) return false;
+  const visible = (el) => isLaserCanvasElement(el) && Number(el.opacity ?? 100) > 0;
+  const imported = (el) => visible(el) && isVectorImageElement(el);
+  if (Array.isArray(rasterLayerElements)) return rasterLayerElements.some(imported);
+  return elements.some(imported)
+    && (mode !== "vector" || elements.some((el) => visible(el) && isBitmapDrawElement(el)));
+}
+
 /** 计算一组 Excalidraw 元素在画板坐标系下的紧致外框 `{ x, y, width, height }`，供图片层 `raster_frame` 对齐。 */
 export function computeDrawElementsBounds(elements) {
   let minX = Infinity;
@@ -802,6 +812,7 @@ export function buildDrawPreviewRequest({
   maxHeightMm = 100,
   imageDataUrl,
   imageFile = null,
+  imageFrame = null,
   scene,
   elements = [],
   layersState = null,
@@ -822,6 +833,7 @@ export function buildDrawPreviewRequest({
   const imageSourceField = (typeof imageFile === "string" && imageFile.trim())
     ? { image_file: imageFile.trim() }
     : { image_data_url: imageDataUrl };
+  if (imageFrame) imageSourceField.image_frame = imageFrame;
   if (!membership.hasAssignedLayers) {
     const payload = {
       ...imageSourceField,

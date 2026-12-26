@@ -17,6 +17,7 @@ import {
   buildDrawPreviewRequest,
   computeDrawElementsBounds,
   createEmptyDrawLayersState,
+  needsDrawImageFrame,
   drawLayersSignature,
   effectiveLayerAir,
   isBitmapDrawElement,
@@ -727,4 +728,34 @@ test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜�
     assert.doesNotMatch(html, /id="draw-layer-feed-cut"[^>]*value="400"/, "无推荐时不得显示兜底 400");
     assert.match(html, /id="draw-layer-manual-engrave"[^>]*> · 已手动改/);
     assert.match(html, /id="draw-layer-reset-engrave"[\s\S]*?恢复推荐值/);
+});
+
+test("导入图形按图片加工才带紧致 image_frame，手填与纯手绘保留旧请求", () => {
+  const [bitmap, svg, rect, text, , reference] = SAMPLE_ELEMENTS;
+  const form = { ...BASE_FORM, width_mm: "" };
+  const tight = { x: 80, y: 20, width: 40, height: 40 };
+  const request = (mode, elements, sizes = {}) => buildDrawPreviewRequest({
+    form: { ...form, ...sizes }, mode, elements, imageFile: "draw.png",
+    imageFrame: needsDrawImageFrame(elements, mode, { ...form, ...sizes }) ? computeDrawElementsBounds(elements) : null,
+  }).payload;
+  for (const mode of ["raster", "outline"]) {
+    assert.deepEqual(request(mode, [svg]).image_frame, tight);
+    for (const sizes of [{ width_mm: "80" }, { height_mm: "40" }]) {
+      assert.ok(!("image_frame" in request(mode, [svg], sizes)));
+    }
+    assert.ok(!("image_frame" in request(mode, [bitmap, rect, text, reference])));
+  }
+  assert.ok(!("image_frame" in request("vector", [svg, reference])));
+  assert.deepEqual(request("vector", [bitmap, svg]).image_frame, { x: 10, y: 20, width: 110, height: 40 });
+  assert.ok(!("image_frame" in request("raster", [{ ...svg, opacity: 0 }, text])));
+  assert.equal(needsDrawImageFrame([svg, bitmap], "vector", form, [bitmap]), false);
+  assert.equal(needsDrawImageFrame([svg], "vector", form, [svg]), true);
+  const layersState = assignElementsToDrawLayer(createEmptyDrawLayersState(), [svg], [svg.id], "image").state;
+  const built = buildDrawPreviewRequest({
+    form, elements: [svg], layersState, layerRecs: SAMPLE_RECS,
+    imageFrame: tight, imageFile: "draw.png",
+    rasterImageFile: "layer.png", rasterFrame: tight,
+  });
+  assert.deepEqual(built.payload.image_frame, tight);
+  assert.deepEqual(built.payload.layers.raster_frame, tight);
 });

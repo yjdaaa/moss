@@ -2084,3 +2084,17 @@ test("启动编号使用服务代次", async () => {
     }
   });
 });
+
+test("多图层确认清单列出实际功率、速度、遍数和吹气，缺失值不显示", () => {
+  const layers = [
+    { label: "图案", kind: "image", power: 350, feed_rate: 2400, passes: 2, air: true, air_command: "M8" },
+    { label: "外框", kind: "cut", feed_rate: 430 },
+    { label: "空层" },
+  ];
+  const { items } = buildMakeConfirmDialogOptions({ workflow: { source_type: "draw", artifacts: { layers } } });
+  const value = (label) => items.find((item) => item.label.includes(label))?.value;
+  assert.match(value("图案"), /35%.*2400 mm\/min.*2 遍.*M8/);
+  assert.match(value("外框"), /430 mm\/min/);
+  assert.doesNotMatch(value("外框"), /—|undefined|功率|遍|吹气/);
+  assert.equal(value("空层"), undefined);
+});
