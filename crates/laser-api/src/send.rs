@@ -160,6 +160,8 @@ struct SendWorkerParams {
         std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     active_jobs: ActiveJobs,
     uncertain_jobs: UncertainJobs,
+    launching_workflows: LaunchReservations,
+    launch_cv: std::sync::Arc<std::sync::Condvar>,
     manual_air_off_alerts: ManualAirOffAlerts,
     target_estop_epochs: TargetEstopEpochs,
     estop_epoch: u64,
@@ -1197,6 +1199,10 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         &params.event_sink,
         job_terminal_event(&params.workflow_id, status, &send_result),
     );
+    let launch_reservations = params.launching_workflows.clone();
+    let launch_cv = params.launch_cv.clone();
+    let finished_wf_id = params.workflow_id.clone();
+    let final_send_result_for_launch = send_result.clone();
     finalize_workflow_record(
         params.store.as_deref(),
         &params.workflows,
@@ -1206,6 +1212,13 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         &params.workflow_id,
         status,
         send_result,
+    );
+    crate::jobs::finish_launch_for_record(
+        &launch_reservations,
+        &launch_cv,
+        &finished_wf_id,
+        status,
+        &final_send_result_for_launch,
     );
     let twin_event_wake = params.twin_event_wake.clone();
     finish_active_send_job(
@@ -1292,7 +1305,7 @@ impl ApiService {
         };
         let facts = self.send_digest_facts(kind, expected_sha, workflow_id, object);
         let summary = send_approval_summary(label, workflow_id, &facts);
-        let authority = self.require_r3_authority(
+        let authority = match self.require_r3_authority(
             ctx,
             approval::R3Action {
                 kind: approval_kind,
@@ -1301,7 +1314,18 @@ impl ApiService {
                 request: object,
                 summary,
             },
-        )?;
+        ) {
+            Ok(authority) => authority,
+            Err((status, body)) => {
+                if status == 202
+                    && let Some(lid) = object.get("_launch_id").and_then(|v| v.as_str())
+                    && let Some(aid) = body.pointer("/result/approval_id").and_then(|v| v.as_str())
+                {
+                    self.mark_launch_waiting_approval(lid, aid)?;
+                }
+                return Err((status, body));
+            }
+        };
         let result = (|| match &authority {
             approval::R3Authority::Approval(record) => match record.connection.as_ref() {
                 Some(connection) => {
@@ -1450,6 +1474,7 @@ impl ApiService {
         &self,
         workflow_id: &str,
         target: &str,
+        launch_id: Option<&str>,
     ) -> Result<
         (
             laser_device::CancellationToken,
@@ -1481,13 +1506,28 @@ impl ApiService {
             .launching_workflows
             .lock()
             .map_err(|_| (500, failure("发送预约表不可用", None)))?;
+        let launch_token = if let Some(lid) = launch_id {
+            if let Some(rec) = reservations.launches.get(lid) {
+                if rec.phase == crate::jobs::LaunchPhase::Voided
+                    || rec.void_requested
+                    || rec.cancel.is_cancelled()
+                {
+                    return Err(crate::jobs::launch_voided_error());
+                }
+                Some(rec.cancel.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if let Some(existing) = reservations.active.get(workflow_id).cloned() {
             reservations
                 .active_targets
                 .insert(workflow_id.to_owned(), canonical_target);
             Ok((existing, None))
         } else {
-            let token = laser_device::CancellationToken::default();
+            let token = launch_token.unwrap_or_default();
             reservations
                 .active
                 .insert(workflow_id.to_owned(), token.clone());
@@ -1927,7 +1967,9 @@ impl ApiService {
             laser_contracts::request_scope::received_at(),
         )
         .map_err(crate::jobs::EstoppedSinceRequest::into_error)?;
-        let (cancel, _owned_reservation) = self.reserve_send_launch(workflow_id, &plan.target)?;
+        let launch_id = object.get("_launch_id").and_then(|v| v.as_str());
+        let (cancel, _owned_reservation) =
+            self.reserve_send_launch(workflow_id, &plan.target, launch_id)?;
         if self.is_shutdown_requested() {
             return Err((
                 503,
@@ -2108,6 +2150,11 @@ impl ApiService {
             dry_run_policy,
         );
         let cleared_uncertain = self.clear_uncertain_for_launch(&plan.target, &cancel)?;
+        // 原子提交点（r142）：在释放预检守卫并启动工作线程之前，以启动互斥锁与并发 `void` 严格排他——
+        // 若期间已请求作废则此处拒发（0 行 G-code 写出），否则原子落定为 `Started`。
+        if let Some(lid) = launch_id {
+            self.commit_launch_started(lid, workflow_id, &plan.target)?;
+        }
         preflight_guard.armed = false;
         drop(cleared_uncertain);
         drop(transport);
@@ -2164,6 +2211,8 @@ impl ApiService {
             calibrations: self.calibrations.clone(),
             active_jobs: self.active_jobs.clone(),
             uncertain_jobs: self.uncertain_jobs.clone(),
+            launching_workflows: self.launching_workflows.clone(),
+            launch_cv: self.launch_cv.clone(),
             manual_air_off_alerts: self.manual_air_off_alerts.clone(),
             target_estop_epochs: self.target_estop_epochs.clone(),
             estop_epoch,
@@ -2211,6 +2260,13 @@ impl ApiService {
             .map_err(|e| {
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(workflow_id);
+                }
+                if let Some(lid) = launch_id {
+                    self.rollback_launch_spawn_failed(
+                        lid,
+                        workflow_id,
+                        &format!("无法启动发送线程: {e}"),
+                    );
                 }
                 (500, failure(format!("无法启动发送线程: {e}"), None))
             })?;
@@ -2464,6 +2520,8 @@ mod tests {
             calibrations: Default::default(),
             active_jobs: Default::default(),
             uncertain_jobs: Default::default(),
+            launching_workflows: Default::default(),
+            launch_cv: Default::default(),
             manual_air_off_alerts: Default::default(),
             target_estop_epochs: Default::default(),
             estop_epoch: 0,

@@ -42,9 +42,25 @@ impl ApiService {
                 .launching_workflows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut matched_launching = false;
+            for rec in launching.launches.values() {
+                if rec.record_id.as_deref() == Some(id)
+                    && matches!(
+                        rec.phase,
+                        crate::jobs::LaunchPhase::Materializing
+                            | crate::jobs::LaunchPhase::Connecting
+                    )
+                {
+                    rec.cancel.cancel();
+                    matched_launching = true;
+                }
+            }
             if let Some(token) = launching.active.get(id) {
                 token.cancel();
                 return Some(launching.active_targets.get(id).cloned());
+            }
+            if matched_launching {
+                return Some(None);
             }
         }
         let running = self

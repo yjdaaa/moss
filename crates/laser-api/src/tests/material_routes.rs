@@ -1048,6 +1048,7 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
             draft_opts: &default_draft,
             pending_commit: None,
             dry_run_active: false,
+            launch_view: None,
         },
     );
     let cancel_str = String::from_utf8_lossy(&cancel_bytes);
@@ -1199,6 +1200,7 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
             draft_opts: &default_draft,
             pending_commit: None,
             dry_run_active: false,
+            launch_view: None,
         },
     );
     assert!(String::from_utf8_lossy(&err_bytes).starts_with("HTTP/1.1 500"));

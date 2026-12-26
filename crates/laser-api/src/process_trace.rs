@@ -1016,7 +1016,7 @@ fn save_large_body(
 /// 执行前不读开关、不抢记录锁、不解析请求体（n110 审查修复：记录不能排在 `0x18` 前面）。
 pub(crate) fn must_run_before_trace(route: &str, body: &[u8]) -> bool {
     match route {
-        "/api/safe-action" | "/api/jobs/acknowledge-stop" => true,
+        "/api/safe-action" | "/api/jobs/acknowledge-stop" | "/api/launches/void" => true,
         "/api/workflow" => body.windows(8).any(|w| w == b"\"cancel\""),
         _ => false,
     }

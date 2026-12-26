@@ -2161,6 +2161,7 @@ pub(crate) struct WorkflowStoreRequestContext<'a> {
     pub(crate) draft_opts: &'a DraftOptions,
     pub(crate) pending_commit: Option<PendingMaterializationCommit<'a>>,
     pub(crate) dry_run_active: bool,
+    pub(crate) launch_view: Option<serde_json::Value>,
 }
 
 pub(crate) fn handle_workflow_store_request(
@@ -2456,18 +2457,26 @@ pub(crate) fn handle_workflow_store_request(
             let Some(workflow_id) = requested_id else {
                 return http_json(400, failure("workflow_id 不能为空", None));
             };
+            let attach_launch = |payload: &mut serde_json::Value,
+                                 view: Option<serde_json::Value>| {
+                if let (Some(v), Some(map)) = (view, payload.as_object_mut()) {
+                    map.insert("launch".into(), v);
+                }
+            };
             match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
                 Ok(Some(mut stored)) => {
                     overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
                     apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                     ensure_workflow_display_name(&mut stored.payload);
                     ensure_workflow_artifact_origin(&mut stored.payload);
+                    attach_launch(&mut stored.payload, ctx.launch_view);
                     http_json(200, success(stored.payload))
                 }
                 Ok(None) => match store.get(laser_runtime::RecordKind::Calibration, &workflow_id) {
                     Ok(Some(mut stored)) => {
                         overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
                         apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
+                        attach_launch(&mut stored.payload, ctx.launch_view);
                         http_json(200, success(stored.payload))
                     }
                     Ok(None) => {
@@ -2480,6 +2489,7 @@ pub(crate) fn handle_workflow_store_request(
                                 "send_result": job.live_send_result(),
                             });
                             enrich_progress_timing(&mut payload);
+                            attach_launch(&mut payload, ctx.launch_view);
                             return http_json(200, success(payload));
                         }
                         http_json(404, failure("未找到 workflow", None))
@@ -2728,11 +2738,13 @@ pub(crate) fn handle_workflow_store_request(
                 return http_json(status, body);
             }
 
-            let _launch_guard = match reserve_workflow_launch(
+            let launch_id = object.get("_launch_id").and_then(|v| v.as_str());
+            let _launch_guard = match reserve_workflow_launch_with_launch_id(
                 jobs,
                 reservations,
                 &workflow_id,
                 Some(cancel_epoch_before),
+                launch_id,
             ) {
                 Ok(guard) => guard,
                 Err(ReserveLaunchError::Busy) => {
@@ -2752,6 +2764,10 @@ pub(crate) fn handle_workflow_store_request(
                             Some(serde_json::json!({"error_code": "workflow_cancelled"})),
                         ),
                     );
+                }
+                Err(ReserveLaunchError::Voided) => {
+                    let (status, body) = launch_voided_error();
+                    return http_json(status, body);
                 }
             };
             // 持预约锁后重新读取记录并完整复核续雕资格与断点行，杜绝并发续雕或失败/急停后的 TOCTOU 复放旧行号
@@ -2930,16 +2946,18 @@ pub(crate) fn handle_workflow_store_request(
                     }
                     // `_launch_guard` 必须先于 `promotion_guard` 声明：任一发送前门禁失败返回时，
                     // 先在 `_launch_guard` 仍持有的受保护窗口内由 `promotion_guard` 回滚草稿，再释放 `_launch_guard`。
+                    let launch_id = object.get("_launch_id").and_then(|v| v.as_str());
                     let _launch_guard;
                     let mut promotion_guard =
                         DraftPromotionRollbackGuard::disarmed(store, &workflow_id);
                     {
                         let _transition = record_transition_guard_for(&workflow_id);
-                        _launch_guard = match reserve_workflow_launch(
+                        _launch_guard = match reserve_workflow_launch_with_launch_id(
                             jobs,
                             reservations,
                             &workflow_id,
                             Some(cancel_epoch_before),
+                            launch_id,
                         ) {
                             Ok(guard) => guard,
                             Err(ReserveLaunchError::Busy) => {
@@ -2961,6 +2979,10 @@ pub(crate) fn handle_workflow_store_request(
                                         ),
                                     ),
                                 );
+                            }
+                            Err(ReserveLaunchError::Voided) => {
+                                let (status, body) = launch_voided_error();
+                                return http_json(status, body);
                             }
                         };
                         match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {

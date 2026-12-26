@@ -469,6 +469,9 @@ impl ApiService {
         object.remove("_origin_mpos");
         object.remove("_air_gate_policy");
         object.remove("_require_dry_run");
+        if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
+            object.remove("_launch_id");
+        }
         object.remove("_artifacts");
         object.remove("_acceleration_origin");
         if let Some(fill) = object
@@ -791,7 +794,8 @@ impl ApiService {
                 }
             }
         }
-        // 发送/续雕门禁前置：若目标 workflow 仍在 `defer_gcode=true` 后台物化中，先阻塞等待原子落盘并冻结 SHA-256，
+        // 发送/续雕门禁前置：收到带 `launch_id` 的请求先于任何等待登记启动状态（r142），
+        // 再阻塞等待 `defer_gcode=true` 后台物化原子落盘并冻结 SHA-256，
         // 随后由既有 `build_send_preflight` + `authorize_send` 重读物理文件重算 SHA-256 执行全部发送门禁
         let requires_materialized_gcode = route == "/api/text-task/send"
             || (route == "/api/workflow"
@@ -799,17 +803,72 @@ impl ApiService {
                     object.get("action").and_then(|v| v.as_str()),
                     Some("confirm_send" | "send" | "resume")
                 ));
+        let target_wf_id_for_launch = object
+            .get("workflow_id")
+            .or_else(|| object.get("task_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut launch_guard: Option<crate::jobs::LaunchRequestGuard> = None;
         if requires_materialized_gcode
-            && let Some(target_wf_id) = object
-                .get("workflow_id")
-                .or_else(|| object.get("task_id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            && let Err((status, body)) = self.ensure_gcode_materialized(target_wf_id)
+            && !matches!(ctx, laser_contracts::CallerContext::Approval { .. })
         {
-            return http_json(status, body);
+            match crate::jobs::extract_optional_launch_id(&object) {
+                Ok(Some(lid)) => {
+                    match self.begin_launch(
+                        &lid,
+                        target_wf_id_for_launch.clone(),
+                        crate::jobs::LaunchPhase::Materializing,
+                    ) {
+                        Ok(guard) => {
+                            object.insert(
+                                "_launch_id".into(),
+                                serde_json::Value::String(guard.launch_id().to_owned()),
+                            );
+                            launch_guard = Some(guard);
+                        }
+                        Err((status, body)) => return http_json(status, body),
+                    }
+                }
+                Ok(None) => {}
+                Err((status, body)) => return http_json(status, body),
+            }
         }
+        if requires_materialized_gcode
+            && let Some(target_wf_id) = target_wf_id_for_launch.as_deref()
+            && let Err((status, body)) = self.ensure_gcode_materialized_cancellable(
+                target_wf_id,
+                launch_guard.as_ref().map(|g| g.cancel_token()),
+            )
+        {
+            let reply = http_json(status, body);
+            if let Some(ref mut g) = launch_guard {
+                g.finish_from_http_response(&reply);
+            }
+            return reply;
+        }
+        if let Some(ref mut g) = launch_guard
+            && let Err((status, body)) = g.transition_to_connecting()
+        {
+            let reply = http_json(status, body);
+            g.finish_from_http_response(&reply);
+            return reply;
+        }
+        let launch_view = if route == "/api/workflow"
+            && object.get("action").and_then(|v| v.as_str()) == Some("status")
+        {
+            match crate::jobs::extract_optional_launch_id(&object) {
+                Ok(Some(lid)) => match self.launch_status_json(&lid) {
+                    Ok(view) => Some(view),
+                    Err((status, body)) => return http_json(status, body),
+                },
+                Ok(None) => None,
+                Err((status, body)) => return http_json(status, body),
+            }
+        } else {
+            None
+        };
         let send_roots = self.send_gcode_roots();
         let requested_spec =
             if let Some(rejected) = self.reject_disconnected_non_workbench(&object, ctx) {
@@ -862,9 +921,13 @@ impl ApiService {
                     draft_opts: &draft_opts,
                     pending_commit,
                     dry_run_active,
+                    launch_view,
                 },
             )
         });
+        if let Some(ref mut g) = launch_guard {
+            g.finish_from_http_response(&response);
+        }
         // 完整过程记录（默认关）：生成了预览产物的请求记下参数、发起方与产物
         if creates_preview && let Some(artifacts) = object.get("_artifacts") {
             if let Some(error) = crate::process_trace::response_failure(&response) {

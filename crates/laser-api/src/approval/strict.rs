@@ -84,6 +84,8 @@ fn stored_request(request: &Map<String, Value>) -> Map<String, Value> {
         stored.remove(key);
     }
     stored.remove("request_id");
+    stored.remove("launch_id");
+    stored.remove("_launch_id");
     stored.remove("_air_gate_policy");
     stored.remove("_require_dry_run");
     // 调用方自报的确认不构成授权（技术书 §4.3 r5 说明）；批准后执行时由桌面批准提供 confirmed=true

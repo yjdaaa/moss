@@ -73,6 +73,8 @@ impl ApiService {
             ("POST", "/api/jobs/acknowledge-stop") => {
                 Some(self.handle_jobs_acknowledge_stop(body, ctx))
             }
+            ("GET", "/api/launches/status") => Some(self.handle_launch_status(path)),
+            ("POST", "/api/launches/void") => Some(self.handle_launch_void(body)),
             ("GET", "/api/system/info") => Some(self.handle_system_info(ctx)),
             ("GET", "/api/jev/status") => Some(self.handle_jev_status(ctx)),
             ("POST", "/api/jev/test") => Some(self.handle_jev_test(ctx)),
@@ -99,6 +101,51 @@ impl ApiService {
             ("GET", "/api/machines") => Some(http_json(200, success(self.machines_status()))),
             ("POST", "/api/machines") => Some(self.handle_machines_update(body, ctx)),
             _ => None,
+        }
+    }
+
+    fn handle_launch_status(&self, path: &str) -> Vec<u8> {
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let Some(launch_id) = query_param(query, "launch_id")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        else {
+            return http_json(
+                400,
+                failure(
+                    "缺少 launch_id 参数",
+                    Some(serde_json::json!({"error_code": "invalid_launch_id"})),
+                ),
+            );
+        };
+        match self.launch_status_json(&launch_id) {
+            Ok(view) => http_json(200, success(view)),
+            Err((status, body)) => http_json(status, body),
+        }
+    }
+
+    fn handle_launch_void(&self, body: &[u8]) -> Vec<u8> {
+        let object = match parse_json_object(body, 16 * 1024) {
+            Ok(value) => value,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        let Some(launch_id) = object
+            .get("launch_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return http_json(
+                400,
+                failure(
+                    "launch_id 不能为空",
+                    Some(serde_json::json!({"error_code": "invalid_launch_id"})),
+                ),
+            );
+        };
+        match self.void_launch(launch_id) {
+            Ok(view) => http_json(200, success(view)),
+            Err((status, body)) => http_json(status, body),
         }
     }
 
@@ -492,6 +539,7 @@ impl ApiService {
             200,
             success(serde_json::json!({
                 "version": current_moss_version(),
+                "server_time_ms": unix_millis(),
                 "auto_check_update": auto_check_update,
                 "check_prerelease": check_prerelease,
                 "process_trace_enabled": process_trace_enabled,
