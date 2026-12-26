@@ -314,12 +314,56 @@ impl crate::ApiService {
         submitted: &str,
         expected_dry_run: Option<bool>,
     ) -> Vec<u8> {
+        let unsure = || {
+            crate::http_json(
+                503,
+                crate::failure(
+                    "无法核实审批执行结果，请先核实现场，勿重复操作",
+                    Some(
+                        serde_json::json!({"error_code":"approval_indeterminate","state":"indeterminate"}),
+                    ),
+                ),
+            )
+        };
+        let settled = |record: &ApprovalRecord| {
+            let (status, mut body) = match record.status {
+                ApprovalStatus::Expired => error_response(&ApprovalError::Expired),
+                ApprovalStatus::Rejected => error_response(&ApprovalError::Rejected),
+                ApprovalStatus::Pending => return unsure(),
+                status => {
+                    let (_, mut body) = error_response(&ApprovalError::Consumed);
+                    if status == ApprovalStatus::Executed {
+                        body["result"] = serde_json::json!("该审批已经执行过，不能重复执行");
+                    } else {
+                        body["result"] =
+                            serde_json::json!("该审批已处理，无法确认执行结果，请核实现场");
+                        body["detail"]["state"] = serde_json::json!("indeterminate");
+                    }
+                    (409, body)
+                }
+            };
+            body["detail"]["approval"] = approval_view(record);
+            crate::http_json(status, body)
+        };
+        let stored = match service.get(approval_id) {
+            Ok(record) if record.status == ApprovalStatus::Pending => record,
+            Ok(record) => return settled(&record),
+            Err(ApprovalError::NotFound) => {
+                let (status, body) = error_response(&ApprovalError::NotFound);
+                return crate::http_json(status, body);
+            }
+            Err(_) => return unsure(),
+        };
         let mut approval_launch = match self.begin_approval_launch(approval_id) {
             Ok(guard) => guard,
             Err((status, mut body)) => {
-                if let Ok(latest) = service.get(approval_id) {
-                    body["detail"]["approval"] = approval_view(&latest);
+                let Ok(latest) = service.get(approval_id) else {
+                    return unsure();
+                };
+                if latest.status != ApprovalStatus::Pending {
+                    return settled(&latest);
                 }
+                body["detail"]["approval"] = approval_view(&latest);
                 return crate::http_json(status, body);
             }
         };
@@ -330,19 +374,18 @@ impl crate::ApiService {
                 let _ = service.reject(&aid, Some("发起方已作废本次启动请求"));
             }
         };
-        let stored = match service.get(approval_id) {
-            Ok(record) => record,
-            Err(error) => {
-                revert_pending(&mut approval_launch);
-                let (status, body) = error_response(&error);
-                return crate::http_json(status, body);
-            }
-        };
         // 关联过启动编号、但登记已拒绝或已丢失（发起方得到的是没启动或说不准）：不能退回“没有编号照样执行”
         if approval_launch.is_none() && bound_launch_id(stored.request.as_ref()).is_some() {
-            let latest = service
+            let latest = match service
                 .reject(approval_id, Some("对应的开刻请求已经失效，请重新发起"))
-                .unwrap_or(stored);
+            {
+                Ok(rejected) => rejected,
+                Err(_) => {
+                    return service
+                        .get(approval_id)
+                        .map_or_else(|_| unsure(), |r| settled(&r));
+                }
+            };
             return crate::http_json(
                 409,
                 crate::failure(
@@ -441,9 +484,13 @@ impl crate::ApiService {
                         }
                     }
                 }
-                if let Some(latest) = latest {
-                    body["detail"]["approval"] = approval_view(&latest);
+                let Some(latest) = latest else {
+                    return unsure();
+                };
+                if latest.status == ApprovalStatus::Executed {
+                    return settled(&latest);
                 }
+                body["detail"]["approval"] = approval_view(&latest);
                 return crate::http_json(status, body);
             }
         };

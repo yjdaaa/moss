@@ -811,6 +811,9 @@ impl ApiService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        if let Some(id) = &target_wf_id_for_launch {
+            self.retry_unlaunched_restore(id);
+        }
         let mut launch_guard: Option<crate::jobs::LaunchRequestGuard> = None;
         if requires_materialized_gcode
             && !matches!(ctx, laser_contracts::CallerContext::Approval { .. })

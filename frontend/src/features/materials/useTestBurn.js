@@ -4,10 +4,12 @@ import { showAlert, showConfirm } from "../../appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
+  GENERATION_UNAVAILABLE,
   launchIndeterminateMessage,
   launchNotStartedMessage,
   pollLaunchStatusAndVoid,
   startJobPolling,
+  watchApprovedLaunch,
 } from "../../approvalJobMonitor.js";
 import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "../../calibrationWizard.js";
 import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../confirmSend.js";
@@ -330,7 +332,6 @@ export function useTestBurn({
   active = true,
   postJsonFn = defaultPostJson,
   startJobPollingFn = startJobPolling,
-  nowFn = null,
   askSaveTarget = null,
   onWizardChange = null,
   onSelectModeAfterSave = null,
@@ -414,7 +415,6 @@ export function useTestBurn({
   const machineRef = useRef(machine);
   const postJsonRef = useRef(postJsonFn);
   const startJobPollingRef = useRef(startJobPollingFn);
-  const nowRef = useRef(nowFn);
   askSaveTargetRef.current = askSaveTarget;
   onWizardChangeRef.current = onWizardChange;
   onSelectModeAfterSaveRef.current = onSelectModeAfterSave;
@@ -423,7 +423,6 @@ export function useTestBurn({
   machineRef.current = machine;
   postJsonRef.current = postJsonFn;
   startJobPollingRef.current = startJobPollingFn;
-  nowRef.current = nowFn;
 
   const currentLabTarget = machine?.target || "";
   const currentTargetKey = machine?.targetKey || "";
@@ -1201,6 +1200,11 @@ export function useTestBurn({
               },
         );
         if (!confirmed) return { ok: false, reason: "cancelled" };
+        const launchId = await createLaunchId();
+        if (!launchId) {
+          setMatrixStatus(GENERATION_UNAVAILABLE);
+          return { ok: false, reason: "generation_unavailable" };
+        }
         if (estopPressCount() !== estopCountBeforeConfirm) {
           const msg = "确认期间按下了急停，已拦截本次试刻发送。";
           setMatrixStatus(msg);
@@ -1250,9 +1254,6 @@ export function useTestBurn({
 
         matrixBusyRef.current = true;
         startMatrixBusy(`正在连接 ${built.targetLabel} 并准备试刻…`);
-        const launchId = typeof nowRef.current === "function"
-          ? createLaunchId(nowRef.current)
-          : createLaunchId();
         try {
           const postJson = postJsonRef.current;
           const sendPayload = {
@@ -1275,6 +1276,21 @@ export function useTestBurn({
               awaitingLaunch: outcome.kind === "unknown",
             });
             persistRunning();
+          }
+          if (outcome.kind === "approval") {
+            watchApprovedLaunch({
+              design: { launchId, workflowId: activeId, gcodeSha: activeSha },
+              calibration: true,
+              expiresAt: Number(res.data?.result?.expires_at),
+              postJsonFn: postJsonRef.current,
+              startPollingFn: startJobPollingRef.current,
+              onResolved: (reply) => {
+                if (reply.data.result.launch.state === "indeterminate") {
+                  indeterminateIdsRef.current.add(activeId);
+                  if (activeSha) indeterminateIdsRef.current.add(activeSha);
+                }
+              },
+            });
           }
           if (res.status === 409 && res.data?.detail?.error_code === "preview_machine_mismatch") {
             void showAlert(res.data?.result || outcome.status, {

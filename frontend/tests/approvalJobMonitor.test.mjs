@@ -88,8 +88,9 @@ test("A1/A2/A3 启动编号替代 3 次+8 秒计时：落盘/审批/建连绝不
   assert.equal(typeof monitor.createLaunchId, "function");
   assert.equal(typeof monitor.pollLaunchStatusAndVoid, "function");
 
-  const launchId = monitor.createLaunchId();
-  assert.match(launchId, /^lnch-\d{10,16}-[a-z0-9_-]{8,64}$/i);
+  monitor.syncLaunchGeneration("a".repeat(32));
+  const launchId = await monitor.createLaunchId();
+  assert.match(launchId, /^lnch-a{32}-[a-z0-9_-]{8,64}$/i);
 
   // 1. 落盘/审批/建连期间即使连续查 10 次 preview_ready 或旧 cancelled，仍必须锁定并保留“状态未知”提示
   let wf = {
@@ -250,7 +251,8 @@ test("【安全】接着刻：查询时记录还是上一次的 cancelled，作�
 });
 
 test("【安全】50% 进度后收到 unknown 不得作废也不得变成 not_started；收到 indeterminate 结清并提示到机器旁查看", async () => {
-  const launchId = monitor.createLaunchId();
+  monitor.syncLaunchGeneration("a".repeat(32));
+  const launchId = await monitor.createLaunchId();
   let state = {
     id: "wf-mid",
     kind: "workflow",
@@ -344,4 +346,38 @@ test("【安全】50% 进度后收到 unknown 不得作废也不得变成 not_st
     monitor.launchIndeterminateMessage(indetState),
     "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻",
   );
+});
+
+test("历史编号查不到终态时清空后一次的进度", () => {
+  const launch = { state: "finished", error_code: "launch_terminal_unavailable", error: "查不到", send_result: null };
+  const data = { success: true, result: { status: "completed", send_result: { lines_sent: 88 }, launch } };
+  const state = applyJobPoll(job(), "wf1", "workflow", { ok: true, data });
+  assert.equal(monitor.pollDisplayData(data, state).result.send_result, null);
+  assert.equal(state.progress, null);
+  assert.equal(state.launchError, "查不到");
+  launch.state = "indeterminate";
+  const unsure = applyJobPoll(job(), "wf1", "workflow", { ok: true, data });
+  assert.equal(unsure.progress, null);
+  assert.equal(monitor.pollDisplayData(data, unsure).result.send_result, null);
+});
+
+test("等待审批断网到期登记冻结的指纹与刀路", async () => {
+  const design = { launchId: "offline", workflowId: "x", fingerprint: "1".repeat(64), gcodeSha: "2".repeat(64) };
+  let tick, stopped = false, now = 0;
+  monitor.watchApprovedLaunch({ design, expiresAt: 10, nowMs: () => now,
+    startPollingFn: (_, notify) => { tick = notify; return () => { stopped = true; }; } });
+  now = 41000;
+  tick({ ok: false });
+  assert.equal(stopped, true);
+  assert.equal(design.registered, true);
+});
+
+
+test("首次确认补取代次，重启响应使旧代次失效，绝不自动重发", async () => {
+  monitor.syncLaunchGeneration("");
+  const fetchGeneration = async () => ({ ok: true, data: { success: true, result: { launch_generation: "c".repeat(32) } } });
+  assert.equal(await monitor.createLaunchId(async () => ({ ok: false })), "");
+  assert.match(await monitor.createLaunchId(fetchGeneration), /^lnch-c{32}-/);
+  monitor.isLaunchResultUnsure({ status: 409, data: { detail: { error_code: "launch_before_restart" } } });
+  assert.equal(await monitor.createLaunchId(async () => ({ ok: false })), "");
 });

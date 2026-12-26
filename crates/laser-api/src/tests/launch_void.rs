@@ -1,7 +1,7 @@
 //! 启动编号（`launch_id`）与原子作废（技术书 r142）：
 //! 1. 落盘挂起、审批挂起、请求晚到三种情况下，作废确认后设备一行都不能收到；
 //! 2. 接着刻（resume）与试刻（material-lab/send）接入同一套启动编号；
-//! 3. 作废表数量上限淘汰与时长上限淘汰后，旧请求仍不能启动；
+//! 3. 大量后续作废之后，旧请求仍不能启动；
 //! 4. 并发作废与启动同时发生时，只会得到“已作废且不启动”或“已启动且如实返回”两种结果；
 //! 5. 不带 `launch_id` 的旧调用行为不变。
 
@@ -34,7 +34,10 @@ pub(super) fn rig_with(
     std::fs::write(temp.path().join("job.gcode"), GCODE).unwrap();
     let written = Arc::new(Mutex::new(Vec::new()));
     let service = ApiService::new(
-        test_loopback_settings(),
+        laser_runtime::LaserSettings {
+            material_params_file: Some(temp.path().join("materials.json").display().to_string()),
+            ..test_loopback_settings()
+        },
         laser_contracts::builtin_material_library(),
     )
     .with_generated_root(temp.path().to_path_buf())
@@ -53,8 +56,8 @@ pub(super) fn rig_with(
     }
 }
 
-pub(super) fn fresh_launch_id(suffix: &str) -> String {
-    format!("lnch-{}-{suffix}", unix_millis())
+pub(super) fn fresh_launch_id(rig: &Rig, suffix: &str) -> String {
+    format!("lnch-{}-{suffix}", rig.service.launch_generation)
 }
 
 pub(super) fn put_workflow(rig: &Rig, id: &str, status: &str) {
@@ -174,7 +177,7 @@ pub(super) fn assert_device_zero_lines(rig: &Rig, label: &str) {
 fn a1_materializing_hang_tracks_launch_and_void_blocks_device_completely() {
     let rig = rig(false);
     put_workflow(&rig, "wf-mat", "preview_ready");
-    let launch_id = fresh_launch_id("matblock01");
+    let launch_id = fresh_launch_id(&rig, "matblock01");
 
     let slot = rig
         .service
@@ -229,7 +232,7 @@ fn a1_materializing_hang_tracks_launch_and_void_blocks_device_completely() {
 fn a1_strict_approval_pending_tracks_launch_and_void_cancels_approval_with_zero_lines() {
     let rig = rig(true);
     put_workflow(&rig, "wf-apr", "preview_ready");
-    let launch_id = fresh_launch_id("aprblock01");
+    let launch_id = fresh_launch_id(&rig, "aprblock01");
 
     // 模拟局域网客户端在严格模式下提交开刻（假设 202 回包丢失）
     let (code, created) = rig.service.dispatch_json(
@@ -292,7 +295,7 @@ fn a1_strict_approval_pending_tracks_launch_and_void_cancels_approval_with_zero_
 fn a1_late_request_after_void_is_rejected_with_zero_lines() {
     let rig = rig(false);
     put_workflow(&rig, "wf-late", "preview_ready");
-    let launch_id = fresh_launch_id("latearr01");
+    let launch_id = fresh_launch_id(&rig, "latearr01");
 
     // 1. 后端尚未收到请求，查状态明确返回 unknown
     let (st_code, st_body) = desktop(
@@ -324,7 +327,7 @@ fn a1_late_request_after_void_is_rejected_with_zero_lines() {
     assert_device_zero_lines(&rig, "请求晚到被作废拦截");
 
     // 4. 用户换新启动编号重试：照常启动成功
-    let retry_id = fresh_launch_id("lateretry2");
+    let retry_id = fresh_launch_id(&rig, "lateretry2");
     let (ok_code, ok_body) = desktop(
         &rig.service,
         "/api/workflow",
@@ -339,7 +342,7 @@ fn a1_late_request_after_void_is_rejected_with_zero_lines() {
 fn a2_resume_launch_id_prevents_old_cancelled_from_masquerading_and_blocks_voided_resume() {
     let rig = rig(false);
     put_workflow(&rig, "wf-res", "cancelled");
-    let launch_id = fresh_launch_id("resumeblk1");
+    let launch_id = fresh_launch_id(&rig, "resumeblk1");
 
     // 1. 落盘挂起中的 resume：workflow 本身是旧的 cancelled，但 launch 明确返回 materializing
     let slot = rig
@@ -386,7 +389,7 @@ fn a2_resume_launch_id_prevents_old_cancelled_from_masquerading_and_blocks_voide
     assert_device_zero_lines(&rig, "接着刻落盘挂起后作废");
 
     // 3. 请求未到时先作废，再晚到的 resume 也必须被拒、设备 0 行
-    let late_resume_id = fresh_launch_id("resumelate2");
+    let late_resume_id = fresh_launch_id(&rig, "resumelate2");
     let (v2, _) = desktop(
         &rig.service,
         "/api/launches/void",
@@ -407,7 +410,7 @@ fn a2_resume_launch_id_prevents_old_cancelled_from_masquerading_and_blocks_voide
 fn calibration_send_supports_launch_id_status_and_void() {
     let rig = rig(false);
     put_calibration(&rig, "cal-1");
-    let launch_id = fresh_launch_id("callate01");
+    let launch_id = fresh_launch_id(&rig, "callate01");
 
     // 未见过时查状态返回 unknown
     let (st_code, st_body) = desktop(
@@ -445,96 +448,25 @@ fn calibration_send_supports_launch_id_status_and_void() {
 }
 
 #[test]
-fn evicted_void_records_by_capacity_or_ttl_still_block_old_launch_requests() {
-    let rig_cap = rig(false);
-    put_workflow(&rig_cap, "wf-evict", "preview_ready");
-
-    // 1. 数量上限淘汰：把表容量压到 4，先作废一个旧编号，再填满更新的作废将其挤出表，旧编号仍绝不能启动
-    let now_ms = unix_millis();
-    rig_cap
-        .service
-        .set_service_started_at_ms_for_test(now_ms.saturating_sub(60_000));
-    rig_cap.service.set_launch_limits_for_test(
-        4,
-        Duration::from_secs(600),
-        5 * 60 * 1000,
-        5 * 60 * 1000,
-    );
-    let old_voided_id = format!("lnch-{}-oldvoid01", now_ms.saturating_sub(10_000));
-    let (vc, vb) = desktop(
-        &rig_cap.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": old_voided_id, "record_id": "wf-evict"}),
-    );
-    assert_eq!(vc, 200, "{vb}");
-    for i in 0..8u64 {
-        let newer_id = format!("lnch-{}-fill{i:04}", now_ms.saturating_sub(5_000) + i * 10);
-        let (c, _) = desktop(
-            &rig_cap.service,
-            "/api/launches/void",
-            serde_json::json!({"launch_id": newer_id, "record_id": "wf-evict"}),
+fn voids_are_never_forgotten() {
+    let rig = rig(false);
+    put_workflow(&rig, "w", "preview_ready");
+    for i in 0..520 {
+        let lid = fresh_launch_id(&rig, &format!("void{i:05}"));
+        assert_eq!(
+            rig.service.void_launch(&lid, Some("w")).unwrap()["state"],
+            "voided"
         );
-        assert_eq!(c, 200);
     }
-    let (ev_code, ev_body) = desktop(
-        &rig_cap.service,
+    let id = fresh_launch_id(&rig, "void00000");
+    let (code, body) = desktop(
+        &rig.service,
         "/api/workflow",
-        send_body("wf-evict", "confirm_send", Some(&old_voided_id)),
+        send_body("w", "confirm_send", Some(&id)),
     );
-    assert_eq!(ev_code, 409, "数量淘汰后旧作废编号仍必须拒发: {ev_body}");
-    assert_eq!(ev_body["detail"]["error_code"], "launch_voided");
-    assert_device_zero_lines(&rig_cap, "数量上限淘汰后拦截");
-
-    // 2. 收到时刻早于已淘汰作废的请求：即便编号时间戳更新，也必须被拒
-    let received_before_eviction = Instant::now() - Duration::from_secs(1);
-    let fresh_after_eviction_id = format!("lnch-{}-inFlight01", now_ms + 1_000);
-    let (in_code, in_body) = {
-        let _scope = laser_contracts::request_scope::enter(received_before_eviction);
-        desktop(
-            &rig_cap.service,
-            "/api/workflow",
-            send_body("wf-evict", "confirm_send", Some(&fresh_after_eviction_id)),
-        )
-    };
-    assert_eq!(in_code, 409, "收到早于被淘汰作废的请求必须拒发: {in_body}");
-    assert_eq!(in_body["detail"]["error_code"], "launch_voided");
-    assert_device_zero_lines(&rig_cap, "早于淘汰作废收到的请求拦截");
-
-    // 3. 时长上限淘汰：超过有效期的旧时间戳编号，即使作废记录已因 TTL 淘汰，仍因时间判断拒发
-    let rig_ttl = rig(false);
-    put_workflow(&rig_ttl, "wf-ttl", "preview_ready");
-    rig_ttl.service.set_launch_limits_for_test(
-        64,
-        Duration::from_millis(5),
-        1_000, // 1 秒最大有效龄
-        5 * 60 * 1000,
-    );
-    let expired_ts = unix_millis().saturating_sub(5_000);
-    rig_ttl
-        .service
-        .set_service_started_at_ms_for_test(expired_ts - 1_000);
-    let expired_id = format!("lnch-{expired_ts}-ttlvoid01");
-    let (tv_code, _) = desktop(
-        &rig_ttl.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": expired_id, "record_id": "wf-ttl"}),
-    );
-    assert_eq!(tv_code, 200);
-    std::thread::sleep(Duration::from_millis(15));
-    let (ttl_code, ttl_body) = desktop(
-        &rig_ttl.service,
-        "/api/workflow",
-        send_body("wf-ttl", "confirm_send", Some(&expired_id)),
-    );
-    assert_eq!(ttl_code, 409, "TTL 淘汰后过期旧编号仍必须拒发: {ttl_body}");
-    assert!(
-        matches!(
-            ttl_body["detail"]["error_code"].as_str(),
-            Some("launch_expired" | "launch_voided")
-        ),
-        "{ttl_body}"
-    );
-    assert_device_zero_lines(&rig_ttl, "TTL 淘汰后拦截");
+    assert_eq!(code, 409);
+    assert_eq!(body["detail"]["error_code"], "launch_voided");
+    assert_device_zero_lines(&rig, "大量作废");
 }
 
 #[test]
@@ -552,7 +484,7 @@ fn concurrent_launch_and_void_strictly_yields_either_voided_zero_lines_or_starte
         let rig = rig(false);
         let wf_id = format!("wf-race-{round}");
         put_workflow(&rig, &wf_id, "preview_ready");
-        let launch_id = fresh_launch_id(&format!("race{round:04}"));
+        let launch_id = fresh_launch_id(&rig, &format!("race{round:04}"));
         let barrier = Arc::new(Barrier::new(2));
 
         let svc1 = rig.service.clone();
@@ -642,7 +574,7 @@ fn concurrent_approval_approve_and_void_is_strictly_mutually_exclusive() {
         let rig = rig(true);
         let wf_id = format!("wf-aprrace-{round}");
         put_workflow(&rig, &wf_id, "preview_ready");
-        let launch_id = fresh_launch_id(&format!("aprrace{round:03}"));
+        let launch_id = fresh_launch_id(&rig, &format!("aprrace{round:03}"));
 
         let (code, created) = rig.service.dispatch_json(
             "POST",
@@ -879,207 +811,32 @@ fn a4_approval_created_with_require_dry_run_remains_blocked_when_dry_run_turned_
 }
 
 #[test]
-fn expired_completed_launch_reports_finished_from_record_and_never_voids() {
-    let rig = rig(false);
-    put_workflow(&rig, "wf-exp-done", "preview_ready");
-    put_calibration(&rig, "cal-exp-done");
-    let wf_lid = fresh_launch_id("expwfdone1");
-    let cal_lid = fresh_launch_id("expcaldon1");
-
-    // 1. 正式任务与试刻都带 launch_id 正常跑完为 completed
-    let (c1, b1) = desktop(
-        &rig.service,
-        "/api/workflow",
-        send_body("wf-exp-done", "confirm_send", Some(&wf_lid)),
-    );
-    assert_eq!(c1, 200, "{b1}");
-    wait_idle(&rig.service);
-    let written_after_wf = rig.written.lock().unwrap().len();
-    assert!(written_after_wf > 0);
-
-    let (c2, b2) = desktop(
-        &rig.service,
-        "/api/material-lab/send",
-        serde_json::json!({
-            "calibration_id": "cal-exp-done",
-            "confirmed": true,
-            "launch_id": cal_lid,
-            "connection_mode": "network",
-            "network_host": "127.0.0.1",
-            "network_telnet_port": 23
-        }),
-    );
-    assert_eq!(c2, 200, "{b2}");
-    wait_idle(&rig.service);
-    let written_after_both = rig.written.lock().unwrap().len();
-    assert!(written_after_both > written_after_wf);
-
-    // 2. 通过极短终态 TTL 触发真实的 prune_launches 淘汰内存登记（模拟 15 分钟后过期清理）
-    rig.service.set_launch_limits_for_test(
-        64,
-        Duration::from_millis(5),
-        5 * 60 * 1000,
-        5 * 60 * 1000,
-    );
-    std::thread::sleep(Duration::from_millis(15));
-    {
-        let mut state = rig.service.launching_workflows.lock().unwrap();
-        state.prune_launches(Instant::now());
-        assert!(
-            !state.launches.contains_key(&wf_lid) && !state.launches.contains_key(&cal_lid),
-            "prune_launches 应已将终态登记清理出内存"
-        );
-    }
-
-    // 3. 正式任务：状态查询（workflow status & /api/launches/status）和作废都必须如实答 finished（completed），绝不登记作废，设备 0 次新写入
-    let (st_c, st_b) = desktop(
-        &rig.service,
-        "/api/workflow",
-        serde_json::json!({"action": "status", "workflow_id": "wf-exp-done", "launch_id": wf_lid}),
-    );
-    assert_eq!(st_c, 200, "{st_b}");
-    assert_eq!(st_b["result"]["status"], "completed");
-    assert_eq!(
-        st_b["result"]["launch"]["state"], "finished",
-        "内存登记过期后状态查询必须对照任务记录返回 finished: {st_b}"
-    );
-    assert_eq!(st_b["result"]["launch"]["voided"], false);
-    assert_eq!(st_b["result"]["launch"]["terminal_status"], "completed");
-
-    let (ls_c, ls_b) = rig.service.dispatch_json(
-        "GET",
-        &format!("/api/launches/status?launch_id={wf_lid}&record_id=wf-exp-done"),
-        &serde_json::Value::Null,
-        laser_contracts::CallerContext::Desktop,
-    );
-    assert_eq!(ls_c, 200, "{ls_b}");
-    assert_eq!(ls_b["result"]["state"], "finished", "{ls_b}");
-    assert_eq!(ls_b["result"]["terminal_status"], "completed", "{ls_b}");
-
-    let (v_c, v_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": wf_lid, "record_id": "wf-exp-done"}),
-    );
-    assert_eq!(v_c, 200, "{v_b}");
-    assert_eq!(
-        v_b["result"]["state"], "finished",
-        "刻完的任务登记过期后作废必须答 finished 绝不能答 voided: {v_b}"
-    );
-    assert_eq!(v_b["result"]["voided"], false, "{v_b}");
-    assert_eq!(v_b["result"]["terminal_status"], "completed", "{v_b}");
-    assert!(
-        !rig.service
-            .launching_workflows
-            .lock()
-            .unwrap()
-            .launches
-            .contains_key(&wf_lid),
-        "已对照记录确认结束的编号不得登记为作废"
-    );
-
-    // 4. 试刻记录同样：状态和作废都答 finished（completed）
-    let (cs_c, cs_b) = desktop(
-        &rig.service,
-        "/api/material-lab/status",
-        serde_json::json!({"calibration_id": "cal-exp-done", "launch_id": cal_lid}),
-    );
-    assert_eq!(cs_c, 200, "{cs_b}");
-    assert_eq!(cs_b["result"]["launch"]["state"], "finished", "{cs_b}");
-    assert_eq!(cs_b["result"]["launch"]["voided"], false, "{cs_b}");
-    assert_eq!(
-        cs_b["result"]["launch"]["terminal_status"], "completed",
-        "{cs_b}"
-    );
-
-    let (cv_c, cv_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": cal_lid, "record_id": "cal-exp-done"}),
-    );
-    assert_eq!(cv_c, 200, "{cv_b}");
-    assert_eq!(cv_b["result"]["state"], "finished", "{cv_b}");
-    assert_eq!(cv_b["result"]["voided"], false, "{cv_b}");
-    assert_eq!(cv_b["result"]["terminal_status"], "completed", "{cv_b}");
-
-    // 设备 0 次新写入
-    assert_eq!(
-        rig.written.lock().unwrap().len(),
-        written_after_both,
-        "查询和作废期间设备必须 0 次新写入"
-    );
-}
-
-#[test]
-fn restart_and_expired_unseen_launches_return_indeterminate_while_fresh_unseen_still_voids() {
+fn restart_and_foreign_unseen_launches_return_indeterminate_while_fresh_unseen_still_voids() {
     let rig = rig(false);
     put_workflow(&rig, "wf-unstarted", "preview_ready");
-    let now_ms = unix_millis();
-
-    // 1. 模拟服务重启后的旧编号（编号时间早于本次服务启动，且任务记录里没对上）
-    let before_restart_lid = format!("lnch-{}-oldboot01", now_ms.saturating_sub(30_000));
-    let (st_c, st_b) = desktop(
-        &rig.service,
-        "/api/workflow",
-        serde_json::json!({
-            "action": "status",
-            "workflow_id": "wf-unstarted",
-            "launch_id": before_restart_lid
-        }),
-    );
-    assert_eq!(st_c, 200, "{st_b}");
-    assert_eq!(
-        st_b["result"]["launch"]["state"], "indeterminate",
-        "服务重启后早于启动时刻的旧编号必须答 indeterminate: {st_b}"
-    );
-    assert_eq!(st_b["result"]["launch"]["voided"], false);
-
-    let (v_c, v_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": before_restart_lid, "record_id": "wf-unstarted"}),
-    );
-    assert_eq!(v_c, 200, "{v_b}");
-    assert_eq!(
-        v_b["result"]["state"], "indeterminate",
-        "服务重启后旧编号作废必须答 indeterminate，绝不能说未启动: {v_b}"
-    );
-    assert_eq!(v_b["result"]["voided"], false, "{v_b}");
-
-    // 2. 超过 5 分钟有效期的旧编号同样答 indeterminate（即使不带 record_id）
-    let expired_lid = format!("lnch-{}-over5min1", now_ms.saturating_sub(6 * 60 * 1000));
-    let (ev_c, ev_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": expired_lid}),
-    );
-    assert_eq!(ev_c, 200, "{ev_b}");
-    assert_eq!(ev_b["result"]["state"], "indeterminate", "{ev_b}");
-    assert_eq!(ev_b["result"]["voided"], false, "{ev_b}");
-
-    // 3. 有效期内、晚于本次服务启动且确实没见过的编号，仍正常登记作废并返回 voided，且晚到请求被拒
-    let fresh_lid = fresh_launch_id("freshvoid1");
-    let (fs_c, fs_b) = desktop(
-        &rig.service,
-        "/api/workflow",
-        serde_json::json!({
-            "action": "status",
-            "workflow_id": "wf-unstarted",
-            "launch_id": fresh_lid
-        }),
-    );
-    assert_eq!(fs_c, 200, "{fs_b}");
-    assert_eq!(fs_b["result"]["launch"]["state"], "unknown", "{fs_b}");
-
-    let (fv_c, fv_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": fresh_lid, "record_id": "wf-unstarted"}),
-    );
-    assert_eq!(fv_c, 200, "{fv_b}");
-    assert_eq!(fv_b["result"]["state"], "voided", "{fv_b}");
-    assert_eq!(fv_b["result"]["voided"], true, "{fv_b}");
-
+    let before_restart_lid = format!("lnch-{}-oldboot01", unix_millis() + 90_000);
+    let fresh_lid = fresh_launch_id(&rig, "freshvoid1");
+    for (id, initial, settled) in [
+        (&before_restart_lid, "indeterminate", "indeterminate"),
+        (&fresh_lid, "unknown", "voided"),
+    ] {
+        let (code, status) = desktop(
+            &rig.service,
+            "/api/workflow",
+            serde_json::json!({"action":"status","workflow_id":"wf-unstarted","launch_id":id}),
+        );
+        assert_eq!(code, 200, "{status}");
+        assert_eq!(status["result"]["launch"]["state"], initial);
+        assert_eq!(status["result"]["launch"]["voided"], false);
+        let (code, result) = desktop(
+            &rig.service,
+            "/api/launches/void",
+            serde_json::json!({"launch_id":id,"record_id":"wf-unstarted"}),
+        );
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["result"]["state"], settled);
+        assert_eq!(result["result"]["voided"], settled == "voided");
+    }
     let (late_c, late_b) = desktop(
         &rig.service,
         "/api/workflow",
@@ -1087,7 +844,7 @@ fn restart_and_expired_unseen_launches_return_indeterminate_while_fresh_unseen_s
     );
     assert_eq!(late_c, 409, "{late_b}");
     assert_eq!(late_b["detail"]["error_code"], "launch_voided");
-    assert_device_zero_lines(&rig, "有效期内作废后晚到请求必须被拒");
+    assert_device_zero_lines(&rig, "本代次作废后晚到请求必须被拒");
 }
 
 #[test]
@@ -1096,7 +853,7 @@ fn concurrent_duplicate_approval_rejects_second_with_409_and_executes_once_consi
     {
         let rig = rig(true);
         put_workflow(&rig, "wf-dup-det", "preview_ready");
-        let launch_id = fresh_launch_id("dupdet001");
+        let launch_id = fresh_launch_id(&rig, "dupdet001");
         let (code, created) = rig.service.dispatch_json(
             "POST",
             "/api/workflow",
@@ -1145,7 +902,7 @@ fn concurrent_duplicate_approval_rejects_second_with_409_and_executes_once_consi
         let rig = rig(true);
         let wf_id = format!("wf-dup-apr-{round}");
         put_workflow(&rig, &wf_id, "preview_ready");
-        let launch_id = fresh_launch_id(&format!("dupapr{round:03}"));
+        let launch_id = fresh_launch_id(&rig, &format!("dupapr{round:03}"));
 
         let (code, created) = rig.service.dispatch_json(
             "POST",

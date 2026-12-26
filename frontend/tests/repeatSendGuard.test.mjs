@@ -134,3 +134,13 @@ test("开刻登记：只认点开刻时冻结的那份，同一份只登记一�
     else delete globalThis.localStorage;
   }
 });
+
+
+test("换任务号后图案指纹和刀路分别独立命中，交错执行不丢第一份", async () => {
+  const { isRepeatDesign } = await import("../src/repeatSendGuard.js");
+  const x = { workflowId: "x", fingerprint: FP_A, gcodeSha: FP_B };
+  registerLaunchedDesign(x);
+  registerLaunchedDesign({ workflowId: "y", fingerprint: "c".repeat(64), gcodeSha: "d".repeat(64) });
+  assert.ok(isRepeatDesign({ workflowId: "x2", fingerprint: FP_A }));
+  assert.ok(isRepeatDesign({ workflowId: "x3", gcodeSha: FP_B }));
+});

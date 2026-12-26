@@ -1,3 +1,4 @@
+import { freezeLaunchedDesign, isRepeatDesign } from "./repeatSendGuard.js";
 // n73（2026-11-08 用户决定）：工作台“这次自定义功率和速度”。只影响这一次生成的刀路，不写回材料库；
 // 范围与后端 `manual_params` 校验一致（功率 1~100%、速度 100~6000 mm/min、遍数 1~5）。
 // 2026-11-11 增补：文字刻法映射（对齐后端 `text_fill`）、图片尺寸/算法校验、左侧参数改动后的预览过期判定与开刻前确认文案。
@@ -833,10 +834,9 @@ export function workbenchConfirmSendPrompt({
   controllerOverride = null,
   dryRunStatus = null,
 } = {}) {
-  const sha256 = String(
-    workflow?.confirmation_snapshot?.gcode_sha256 || workflow?.artifacts?.gcode_sha256 || "",
-  ).trim();
-  const isRepeat = Boolean(forceRepeat || (sha256 && lastSentSha256 && sha256 === lastSentSha256));
+  const design = freezeLaunchedDesign({ record: workflow });
+  const sha256 = design.gcodeSha;
+  const isRepeat = forceRepeat || isRepeatDesign(design, lastSentSha256);
   // 后台落盘（defer_gcode）等待超时仍拿不到 SHA-256 时无法比对，必须明说，不能静默跳过防重刻提醒
   const repeatUnknown = Boolean(!sha256 && lastSentSha256);
   const sizeLine =

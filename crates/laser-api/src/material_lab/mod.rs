@@ -6,30 +6,54 @@ mod card_read;
 mod dispatch;
 mod preview;
 
+pub(crate) enum CalibrationChange<'a> {
+    Create(&'a serde_json::Value),
+    Selection(&'a serde_json::Value),
+    Reading(&'a serde_json::Value),
+}
+
 impl ApiService {
     pub(crate) fn load_calibration(&self, calibration_id: &str) -> Option<serde_json::Value> {
         self.load_record_payload(laser_runtime::RecordKind::Calibration, calibration_id)
     }
 
-    /// 写入标定矩阵记录（SQLite 优先，否则内存兼容表）。
-    pub(crate) fn save_calibration(&self, record: &serde_json::Value) -> Result<(), String> {
-        let calibration_id = record
-            .get("calibration_id")
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .ok_or("calibration_id 缺失")?;
-        let status = record
-            .get("status")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-        let stored = laser_runtime::StoredRecord {
-            kind: laser_runtime::RecordKind::Calibration,
-            id: calibration_id.to_owned(),
-            status,
-            payload: record.clone(),
-        };
-        self.with_effective_store(|store| store.put(&stored))
-            .map_err(|e| format!("{e:?}"))
+    /// 标定的创建与局部更新都与发送、终态写入共用同一分片锁。
+    pub(crate) fn write_calibration(
+        &self,
+        id: &str,
+        change: CalibrationChange<'_>,
+    ) -> Result<(), String> {
+        let _guard = crate::workflow::record_transition_guard_for(id);
+        self.with_effective_store(|store| {
+            let kind = laser_runtime::RecordKind::Calibration;
+            let latest = store.get(kind, id).map_err(|e| format!("{e:?}"))?;
+            let record = match (latest, change) {
+                (None, CalibrationChange::Create(payload)) => laser_runtime::StoredRecord {
+                    kind,
+                    id: id.into(),
+                    status: Some("prepared".into()),
+                    payload: payload.clone(),
+                },
+                (Some(_), CalibrationChange::Create(_)) => return Err("标定编号已存在".into()),
+                (None, _) => return Err("标定记录不存在".into()),
+                (Some(mut record), update) => {
+                    let map = record.payload.as_object_mut().ok_or("标定记录损坏")?;
+                    match update {
+                        CalibrationChange::Selection(cell) => {
+                            map.insert("selected_cell_number".into(), cell["cell_number"].clone());
+                            map.insert("selected_cell".into(), cell.clone());
+                        }
+                        CalibrationChange::Reading(reading) => {
+                            map.insert("card_reading".into(), reading.clone());
+                        }
+                        CalibrationChange::Create(_) => unreachable!(),
+                    }
+                    map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
+                    record
+                }
+            };
+            store.put(&record).map_err(|e| format!("{e:?}"))
+        })
     }
 
     /// 列出最近的标定记录轻量摘要（`GET /api/material-lab/calibrations`）：

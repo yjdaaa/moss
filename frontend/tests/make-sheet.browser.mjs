@@ -405,7 +405,7 @@ async function mountMakeShell(env, {
       return json({ laser_max_power: hit.p, feed_rate: hit.f, passes: 1, pixel_size_mm: 0.1, param_source: hit.src });
     }
     if (p === "/api/ui/runtime-config") return json({ connection: { network: { default_host: "192.0.2.10" } } });
-    if (p === "/api/system/info") return json({ version: "0.6.0", can_edit_operator_settings: true, laser_engrave_route: "vector", laser_text_origin: "center", laser_framing_shape: "box" });
+    if (p === "/api/system/info") return json({ launch_generation: "a".repeat(32), version: "0.6.0", can_edit_operator_settings: true, laser_engrave_route: "vector", laser_text_origin: "center", laser_framing_shape: "box" });
     if (p === "/api/machines") return json({ machines: [{ machine_id: "m1", display_name: "FluidNC", target: "192.0.2.10:23" }] });
     if (p === "/api/text-origin") return json({ origin: body.origin || "center" });
     if (p === "/api/engrave-route") return json({ route: body.route || "vector" });

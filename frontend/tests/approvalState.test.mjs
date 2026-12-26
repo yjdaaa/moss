@@ -384,3 +384,7 @@ test("F2：workflowDetails 刀路预览优先取 path_preview_file，且仅在�
   assert.equal(withPreviewFile.previewPath, "styled.png");
   assert.equal(withPreviewFile.previewInvert, false);
 });
+
+test("重复批准采用后端核实的执行结论", () => {
+  assert.equal(approvalErrorText("approval_consumed", "已经执行过"), "已经执行过");
+});

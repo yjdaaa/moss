@@ -1,3 +1,4 @@
+import { getJson, DEFAULT_READ_TIMEOUT_MS } from "./api/client.js";
 import { registerLaunchedDesign } from "./repeatSendGuard.js";
 import { extractWorkflowInfo, normalizeWorkflowStatus } from "./state/statusNormalize.js";
 
@@ -5,41 +6,22 @@ const VALID = new Set(["pending", "preparing", "running", "sending", "completed"
 const LAUNCH_RUNNING_STATUSES = new Set(["preparing", "running", "sending"]);
 const LAUNCH_IN_FLIGHT_STATES = new Set(["materializing", "waiting_approval", "connecting", "unknown"]);
 
-let serverClockOffsetMs = 0;
+let generation = "";
+export const GENERATION_UNAVAILABLE = "未取得服务启动代次，请检查连接后重新确认开刻。";
 
-/** 用 `/api/system/info` 返回的 `server_time_ms` 对齐本机时钟偏移，使局域网手机也能生成与后端一致的启动时间戳。 */
-export function syncServerClockOffset(serverTimeMs, nowMs = Date.now()) {
-  if (typeof serverTimeMs === "number" && Number.isFinite(serverTimeMs) && serverTimeMs > 0) {
-    serverClockOffsetMs = serverTimeMs - nowMs;
-  }
+export function syncLaunchGeneration(value) {
+  generation = typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : "";
 }
 
-/**
- * 为每次开刻、接着刻、试刻生成唯一启动编号：`lnch-<unix_ms>-<random>`。
- * 真实调用一律走经 `server_time_ms` 校准后的时间；测试可传入本地时钟函数（或本地毫秒数）以固定时间，
- * 但始终叠加 `serverClockOffsetMs` 校准偏移，绝不绕过校准。
- * 后端从收到请求起按此编号登记真实进度，作废记录过期淘汰后也靠时间戳兜底拦截旧请求（技术书 r142）。
- */
-export function createLaunchId(clockOrLocalNowMs = undefined) {
-  const localMs = typeof clockOrLocalNowMs === "function"
-    ? clockOrLocalNowMs()
-    : typeof clockOrLocalNowMs === "number" && Number.isFinite(clockOrLocalNowMs)
-      ? clockOrLocalNowMs
-      : Date.now();
-  const calibrated = typeof localMs === "number" && Number.isFinite(localMs)
-    ? Math.floor(localMs + serverClockOffsetMs)
-    : Math.floor(Date.now() + serverClockOffsetMs);
-  const ts = calibrated >= 1_000_000_000_000 ? calibrated : Math.floor(Date.now() + serverClockOffsetMs);
-  let nonce = "";
-  const cryptoObj = globalThis.crypto;
-  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
-    const bytes = new Uint8Array(8);
-    cryptoObj.getRandomValues(bytes);
-    nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  } else {
-    nonce = `${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(0, 16).padEnd(16, "0");
+export async function createLaunchId(fetchInfo = getJson) {
+  if (!generation) {
+    const info = await fetchInfo("/api/system/info", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+    if (info?.ok && info.data?.success) syncLaunchGeneration(info.data.result?.launch_generation);
   }
-  return `lnch-${ts}-${nonce}`;
+  if (!generation) return "";
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return "lnch-" + generation + "-" + nonce;
 }
 
 /** 后端说这个启动编号在重启前发出、已经处理过或正在处理：同一请求可能已经开刻过，不能当成“没发出去”。 */
@@ -47,7 +29,10 @@ const LAUNCH_RESULT_UNSURE_CODES = new Set(["launch_before_restart", "launch_alr
 
 /** 开刻请求的结果说不准（没有回音，或后端认出是重复的编号）：按启动编号核实，不报失败、不放开重发。 */
 export function isLaunchResultUnsure(res) {
-  return res?.status === 0 || LAUNCH_RESULT_UNSURE_CODES.has(res?.data?.detail?.error_code);
+  const code = res?.data?.detail?.error_code;
+  // 下一次确认前从系统信息刷新，不重放旧请求。
+  if (code === "launch_before_restart") generation = "";
+  return res?.status === 0 || LAUNCH_RESULT_UNSURE_CODES.has(code);
 }
 
 function normalizeProgress(send, fallback) {
@@ -106,9 +91,7 @@ export function applyJobPoll(current, id, kind, response) {
       const started = state === "started";
       // 同一任务后来又刻过：记录里的状态和进度是后一次的，不能拿来当这一次的
       const terminalUnavailable = !started && launch.error_code === "launch_terminal_unavailable";
-      const send = launch.send_result
-        || (terminalUnavailable || (started && !record?.send_result?.running) ? null : record?.send_result)
-        || {};
+      const send = launch.send_result || {};
       const status = normalizeWorkflowStatus(
         started
           ? kind === "calibration" ? record?.status : extractWorkflowInfo(record).rawStatus
@@ -130,16 +113,17 @@ export function applyJobPoll(current, id, kind, response) {
         launchIndeterminate: false,
         ...(terminalUnavailable && launch.error ? { launchError: String(launch.error) } : {}),
         target: send.target || launch.target || current.target,
-        progress: normalizeProgress(send, current.progress),
+        progress: terminalUnavailable ? null : normalizeProgress(send, current.progress),
         ...(manualAirOffHint ? { manualAirOffHint } : {}),
         ...(Array.isArray(warnings) && warnings.length > 0 ? { warnings } : {}),
       };
     }
-    if (!alreadyStarted) {
+    if (!alreadyStarted || state === "indeterminate") {
       if (state === "indeterminate") {
         return {
           ...current,
           status: "launch_indeterminate",
+          progress: null,
           connectionLost: false,
           pollFailures: 0,
           awaitingLaunch: false,
@@ -183,7 +167,9 @@ export function applyJobPoll(current, id, kind, response) {
         };
       }
     }
-    // 一旦此前已确认 started / finished，遇到过期后的 unknown 等状态绝不改判未启动，直接回落读取任务记录真实状态
+    if (record.send_result?.launch_id && record.send_result.launch_id !== current.launchId) {
+      return { ...current, connectionLost: true };
+    }
   }
 
   const raw = kind === "calibration" ? record?.status : extractWorkflowInfo(record).rawStatus;
@@ -264,7 +250,7 @@ export async function pollLaunchStatusAndVoid({
       result: {
         ...prevResult,
         ...(launch.terminal_status ? { status: launch.terminal_status } : {}),
-        ...(launch.send_result ? { send_result: launch.send_result } : {}),
+        send_result: launch.send_result ?? null,
         launch,
       },
     },
@@ -277,44 +263,48 @@ export async function pollLaunchStatusAndVoid({
  */
 export function pollDisplayData(data, state) {
   const launch = data?.result?.launch;
-  if (launch?.state !== "started" && launch?.state !== "finished") return data;
+  if (!["started", "finished", "indeterminate"].includes(launch?.state)) return data;
   return {
     ...data,
     result: {
       ...data.result,
       status: state.status,
-      ...(launch.send_result ? { send_result: launch.send_result } : {}),
+      send_result: launch.send_result ?? null,
     },
   };
 }
 
-/**
- * 发起方只拿到“等待桌面审批”时，后台等审批真正执行：确认开始刻过（或说不准）就把这份图案登记下来。
- * 只查询，不作废、不改界面状态。
- */
-export function watchApprovedLaunch({ design, expiresAt = 0, postJsonFn, startPollingFn = startJobPolling, nowMs = () => Date.now() }) {
-  const giveUpAt = nowMs() + 15 * 60_000;
-  const stop = startPollingFn(
-    (signal) =>
-      postJsonFn(
-        "/api/workflow",
-        { action: "status", workflow_id: design.workflowId, launch_id: design.launchId },
-        { signal },
-      ),
+// 同一编号只有一条审批监听，页面切换不影响已经提交的请求。
+const approvalWatches = new Map();
+
+export function watchApprovedLaunch({ design, expiresAt = 0, postJsonFn, startPollingFn = startJobPolling,
+  nowMs = Date.now, onResolved, calibration = false }) {
+  const { workflowId, launchId } = design;
+  if (approvalWatches.has(launchId)) return approvalWatches.get(launchId);
+  const deadline = expiresAt > 0 ? expiresAt * 1000 : nowMs() + 15 * 60_000;
+  const stop = () => {
+    approvalWatches.delete(launchId);
+    cancel();
+  };
+  const cancel = startPollingFn(
+    (signal) => calibration
+      ? postJsonFn("/api/material-lab/status", { calibration_id: workflowId, launch_id: launchId }, { signal })
+      : postJsonFn("/api/workflow", { action: "status", workflow_id: workflowId, launch_id: launchId }, { signal }),
     (res) => {
       const record = res?.ok && res.data?.success ? res.data.result : null;
-      const state = record?.launch?.state;
-      if (state === "started" || state === "finished" || state === "indeterminate") {
-        registerLaunchedDesign(design, record);
-        stop();
-      } else if (state === "rejected" || state === "voided") {
-        stop();
-      } else if ((expiresAt > 0 && nowMs() / 1000 > expiresAt + 30) || nowMs() > giveUpAt) {
-        stop();
+      const launch = record?.launch;
+      const state = !launch?.launch_id || launch.launch_id === launchId ? launch?.state : "";
+      if (!["started", "finished", "indeterminate", "rejected", "voided"].includes(state)) {
+        if (nowMs() < deadline || state === "connecting" || state === "materializing") return;
+        res = { ok: true, data: { success: true, result: { launch: { launch_id: launchId, state: "indeterminate" } } } };
       }
+      stop();
+      if (state !== "rejected" && state !== "voided") registerLaunchedDesign(design, res.data.result);
+      onResolved?.(res);
     },
     { intervalMs: 2000 },
   );
+  approvalWatches.set(launchId, stop);
   return stop;
 }
 

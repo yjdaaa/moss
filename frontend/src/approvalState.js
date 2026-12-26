@@ -56,6 +56,7 @@ export function approvalErrorText(code, fallback = "", kind = "") {
     const messages = { approval_mismatch: "第三方配置、凭据、权限或参数已经变化，未执行；请重新发起。", approval_expired: "本次授权已过期，未执行；请重新发起。", approval_unavailable: "审批或审计不可用，未调用第三方工具。", result_unknown: "第三方执行结果未知，不会自动重试，请先核实结果。" };
     if (messages[code]) return messages[code];
   }
+  if (code === "approval_consumed" && fallback) return fallback;
   if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
   return fallback || "批准未完成。";
 }
