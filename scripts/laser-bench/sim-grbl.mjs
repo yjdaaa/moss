@@ -789,7 +789,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
       ? 0
       : Math.max(0, Number(faults.ackDelayMs ?? profile.ackDelayMs ?? 2));
 
-    if (exec.moved) {
+    if (exec.moved && !machine.state.startsWith("Hold")) {
       machine.state = "Run";
     }
 
@@ -816,7 +816,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
     };
 
     // 按 FIFO 顺序排队回 ACK（贴近真实 GRBL/FluidNC 顺序解析器；G4 P0 同步排在前序行之后）
-    if (ackDelay <= 0 && connState.ackQueue.length === 0 && !connState.ackTimer && !machine.state.startsWith("Hold")) {
+    if (ackDelay <= 0 && connState.ackQueue.length === 0 && !connState.ackTimer && !ackPaused()) {
       emitAck();
     } else {
       connState.ackQueue.push({ delayMs: ackDelay, emitAck });
@@ -824,10 +824,16 @@ export function startGrblSimulator(profileOrOpts = {}) {
     }
   }
 
+  function ackPaused() {
+    // 模拟入队回执时，! 只保持运动，已排队的 ok 到 0x18 才清空。
+    return machine.state === "Alarm" || machine.state.startsWith("Door")
+      || (machine.state.startsWith("Hold") && !(faults.motionAfterAckMs > 0));
+  }
+
   function pumpAckQueue(connState) {
     if (connState.socket.destroyed) return;
     if (connState.ackTimer || connState.ackQueue.length === 0) return;
-    if (machine.state.startsWith("Hold") || machine.state === "Alarm" || machine.state.startsWith("Door")) return;
+    if (ackPaused()) return;
 
     const next = connState.ackQueue[0];
     if (next.delayMs <= 0) {
@@ -841,9 +847,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
         timers.delete(connState.ackTimer);
         connState.ackTimer = null;
         if (connState.socket.destroyed) return;
-        if (machine.state.startsWith("Hold") || machine.state === "Alarm" || machine.state.startsWith("Door")) {
-          return;
-        }
+        if (ackPaused()) return;
         const item = connState.ackQueue.shift();
         if (item) item.emitAck();
         pumpAckQueue(connState);
@@ -965,13 +969,13 @@ export function startGrblSimulator(profileOrOpts = {}) {
           }
           continue;
         }
-        connState.buffer += String.fromCharCode(b);
-      }
-
-      let nl;
-      while ((nl = connState.buffer.indexOf("\n")) >= 0) {
-        const line = connState.buffer.slice(0, nl).replace(/\r$/, "");
-        connState.buffer = connState.buffer.slice(nl + 1);
+        // 按线上顺序登记完整行，避免同一 TCP 包里后到的 ! 或 0x18 跑到运动行前面。
+        if (b !== 0x0a) {
+          connState.buffer += String.fromCharCode(b);
+          continue;
+        }
+        const line = connState.buffer.replace(/\r$/, "");
+        connState.buffer = "";
         if (line.trim().length > 0) {
           connInfo.lineCount += 1;
           handleSequentialLine(connState, line);

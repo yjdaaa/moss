@@ -156,6 +156,27 @@ test("模拟器：实时字节 (? / ! / ~ / 0x18 / 0x90–0x9B) 即时生效、�
   }
 });
 
+test("模拟器在空跑中断测试中保持 Hold 并继续回入队 ACK，直到复位", async () => {
+  const sim = await startGrblSimulator({ profile: "fluidnc", ackDelayMs: 30, faults: { motionAfterAckMs: 6000 } });
+  let client;
+  try {
+    client = await connectTcp(sim.port);
+    client.socket.write("G1 X1 F600 S0\nG1 X2 F600 S0\n!?");
+    assert.match(await client.readLine(), /^<Hold:0\|/);
+    assert.equal(await client.readLine(), "ok");
+    assert.equal(await client.readLine(), "ok");
+    const order = sim.events.filter((e) => e.type === "line" || e.byte === 0x21 || e.type === "motion_ack");
+    assert.deepEqual(order.map((e) => e.type), ["line", "line", "realtime", "motion_ack", "motion_ack"]);
+    assert.equal(sim.snapshot().machine.state, "Hold:0");
+    client.socket.write(Buffer.from([0x18]));
+    await client.readUntil((line) => line.includes("FluidNC"));
+    assert.equal(sim.snapshot().machine.state, "Idle");
+  } finally {
+    client?.socket.destroy();
+    await sim.close();
+  }
+});
+
 test("模拟器：故障注入（ALARM:1 / ALARM:2 / Pn:D 门开 / 断连 / 不报行程 / $22=0 拒 $H）", async () => {
   // 1) ALARM:1
   const simAlarm = await startGrblSimulator({
@@ -1790,10 +1811,19 @@ async function interruptAt(point, kind) {
       assert.ok(beforeReset.some((e) => e.type === "line" && isMotionGcodeLine(e.line)), "在途发送没有继续推进");
     }
     assert.deepEqual(beforeReset.filter((e) => e.byte === 0x7e || isOverrideRealtimeByte(e.byte)), []);
+    const hold = beforeReset.findIndex((e) => e.byte === 0x21);
+    if (hold >= 0) {
+      assert.deepEqual(beforeReset.slice(hold + 1).filter((e) => e.type === "line" && isMotionGcodeLine(e.line)), [],
+        "保持后到复位前不得再发运动行");
+    }
     const extra = sim.events.slice(resetIndex + 1).filter((e) => e.type === "line" && isMotionGcodeLine(e.line)
       || e.type === "realtime" && (e.byte === 0x7e || isOverrideRealtimeByte(e.byte)));
     assert.deepEqual(extra, [], "收到 0x18 后不允许出现新运动、继续或倍率字节");
     assert.ok(sim.serialLog.some((l) => l.dir === "rx" && l.tsMs >= at && l.connId === reset.connId && l.hex.split(" ").includes("18")));
+    const log = readFileSync(join(env.host.mossDir(), "logs", "app", "moss.log"), "utf8");
+    const benchLines = log.split(/\r?\n/).filter((line) => line.includes("[laser-bench]"));
+    assert.ok(benchLines.some((line) => line.endsWith(`空跑授权作废，原因 ${state.reason}`)), "缺少本轮作废原因");
+    assert.ok(benchLines.every((line) => !line.includes(relay.lease) && !line.includes(sim.host)), "空跑日志泄露了授权编号或设备地址");
     const jobs = (await api(env, "/api/jobs/stop-targets")).jobs;
     assert.ok(jobs.some((j) => j.state === "unknown" && j.job_id === state.actions.at(-1).job_id), JSON.stringify(jobs));
     console.log(`空跑中断 ${point} ${kind} ${state.reason} 0x18=${reset.tsMs - at}ms 停前运动ACK=${advancing} 后续运动=${extra.length} 待确认=1`);

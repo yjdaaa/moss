@@ -2041,15 +2041,32 @@ fn bench_run_checkpoint_needs_operator_and_fresh_authorization() {
     assert_ne!(body["result"]["run_id"], id);
 }
 
+#[derive(Clone, Copy)]
+enum JogCase {
+    BusyBeforeJog,
+    MovingAfterAck,
+    MotionWriteFailed,
+}
+
 /// 入队即返回 ok，包括最后的 G90；只有实时查询能分辨规划器是否仍在运动。
 struct JogTransport {
     inner: RecordedTransport,
     moving_until: Mutex<Option<Instant>>,
+    case: JogCase,
 }
 
 impl laser_device::DeviceTransport for JogTransport {
     fn write_line(&self, line: &str) -> Result<(), String> {
         if line.contains('X') && line.contains('Y') {
+            if matches!(self.case, JogCase::MotionWriteFailed) {
+                // 写失败时，调用方无法知道设备收到了多少字节。
+                self.inner
+                    .written_lines
+                    .lock()
+                    .unwrap()
+                    .push(line.to_owned());
+                return Err("写入点动行时连接中断".to_owned());
+            }
             *self.moving_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(6));
         }
         self.inner.write_line(line)
@@ -2081,7 +2098,7 @@ impl laser_device::DeviceTransport for JogTransport {
     }
 }
 
-fn jog_after_start(busy: bool) -> (BenchRig, String, (u16, serde_json::Value)) {
+fn jog_after_start(case: JogCase) -> (BenchRig, String, (u16, serde_json::Value)) {
     let mut rig = BenchRig::new(false);
     rig.connect_and_set_dry_run(true);
     let id = begin_run(&rig.service);
@@ -2096,7 +2113,11 @@ fn jog_after_start(busy: bool) -> (BenchRig, String, (u16, serde_json::Value)) {
                 written_realtime: rt.clone(),
                 remaining: AtomicUsize::new(100),
             },
-            moving_until: Mutex::new(busy.then(|| Instant::now() + Duration::from_secs(6))),
+            moving_until: Mutex::new(
+                matches!(case, JogCase::BusyBeforeJog)
+                    .then(|| Instant::now() + Duration::from_secs(6)),
+            ),
+            case,
         }))
     });
     let reply = post_http(
@@ -2114,7 +2135,7 @@ fn jog_after_start(busy: bool) -> (BenchRig, String, (u16, serde_json::Value)) {
 
 #[test]
 fn bench_jog_ack_is_not_idle_when_lease_expires() {
-    let (rig, id, (status, body)) = jog_after_start(false);
+    let (rig, id, (status, body)) = jog_after_start(JogCase::MovingAfterAck);
     let lines = rig.written_lines.lock().unwrap();
     assert!(
         lines.iter().any(|l| l.contains('X') && l.contains('Y')),
@@ -2173,7 +2194,7 @@ fn bench_watchdog_resets_without_a_cooperating_worker() {
 
 #[test]
 fn bench_busy_after_start_blocks_jog_before_any_line() {
-    let (rig, id, (status, body)) = jog_after_start(true);
+    let (rig, id, (status, body)) = jog_after_start(JogCase::BusyBeforeJog);
     assert_eq!(
         rig.written_lines.lock().unwrap().as_slice(),
         &[] as &[String],
@@ -2193,6 +2214,20 @@ fn bench_busy_after_start_blocks_jog_before_any_line() {
     assert_eq!(state["result"]["actions"], serde_json::json!([]));
     assert_eq!(state["result"]["stopped"], true);
     assert!(rig.service.uncertain_jobs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn bench_failed_jog_write_keeps_stop_unconfirmed() {
+    let (rig, id, (status, body)) = jog_after_start(JogCase::MotionWriteFailed);
+    assert_ne!(status, 200, "{body}");
+    let message = body["result"].as_str().unwrap();
+    assert!(message.contains("写入点动行时连接中断"), "{body}");
+    assert!(!message.contains("没有发送"), "{body}");
+    let (_, state) = run_request(&rig.service, "status", Some(&id));
+    assert_eq!(state["result"]["valid"], false);
+    assert_eq!(state["result"]["stopped"], false);
+    assert_eq!(state["result"]["actions"][0]["stopped"], false);
+    assert_eq!(rig.service.uncertain_jobs.lock().unwrap().len(), 1);
 }
 
 #[test]
