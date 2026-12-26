@@ -6631,6 +6631,19 @@ fn draw_image_frame_layers_and_legacy() {
     assert_eq!(a["width_mm"], 100.0);
     assert_eq!(a["height_mm"], 50.0);
     assert_eq!(a["native_size"], true);
+    // 默认过扫描占机器行程，但不能被报成图案宽度。
+    req.as_object_mut().unwrap().remove("fill_options");
+    let auto = preview(&req);
+    let over = auto["scan_options"]["overscan_mm"].as_f64().unwrap();
+    assert!(over > 0.);
+    assert_eq!(auto["width_mm"], 100.0);
+    assert_eq!(auto["height_mm"], 50.0);
+    assert_eq!(auto["frame_mm"]["max_x"], 100.0 + 2.0 * over);
+    assert!(auto["fit_note"].as_str().unwrap().contains("100.0 × 50.0"));
+    req["origin"] = json!("center");
+    let centered = preview(&req);
+    assert_eq!(centered["frame_mm"]["min_x"], -50.0);
+    assert_eq!(centered["frame_mm"]["max_x"], 50.0);
     req.as_object_mut().unwrap().remove("image_frame");
     assert!(preview(&req).get("native_size").is_none());
     for mode in ["raster", "outline"] {

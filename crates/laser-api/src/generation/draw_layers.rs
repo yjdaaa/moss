@@ -1096,6 +1096,14 @@ pub(super) fn generate_draw_layers_artifacts(
     res_map.insert("path_preview_file".into(), Value::String(path_preview_name));
     res_map.insert("material".into(), Value::String(material.to_string()));
     res_map.insert("thickness_mm".into(), json!(thickness));
+    // 仅图片层按导入比例排版时，成品同单层光栅。上面的刀路和行程校验保留两侧关光滑行。
+    let has_engrave = engrave_extra.is_some();
+    let lower_left_extra_x = if image_unit.is_some() && !has_engrave && !has_cut {
+        2.0 * image_overscan
+    } else {
+        0.0
+    };
+    let width_mm = width_mm - lower_left_extra_x;
     res_map.insert("width_mm".into(), json!(width_mm));
     res_map.insert("height_mm".into(), json!(height_mm));
     res_map.insert("auto_fitted".into(), json!(draw_auto_fitted));
@@ -1126,7 +1134,6 @@ pub(super) fn generate_draw_layers_artifacts(
             json!(format!("已忽略空图层：{}", ignored_labels.join("、"))),
         );
     }
-    let has_engrave = engrave_extra.is_some();
     if let Some((fill_val, removed, stats)) = engrave_extra {
         res_map.insert("path_optimization".into(), stats);
         res_map.insert("fill_options".into(), json!(fill_val));
@@ -1163,7 +1170,7 @@ pub(super) fn generate_draw_layers_artifacts(
     );
     res_map.insert(
         "frame_mm".into(),
-        pattern_frame_mm(origin, width_mm, height_mm, 0.0),
+        pattern_frame_mm(origin, width_mm, height_mm, lower_left_extra_x),
     );
     res_map.insert(
         "frame_hull_mm".into(),
