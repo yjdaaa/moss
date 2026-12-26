@@ -11,6 +11,13 @@
 - **验证**：新增 `moss-voice-host` 云端识别门禁测试 8 项（覆盖无令牌、无 `accept_cost`、未登记模型、剩余不足、5xx/WS 单次外发、空文字、同口径热词采样率、预扣前/外发前改绑定、关开关中止、重开旧令牌被拒、脱敏、激光/对话忙与未绑定）、脚本测试 56 项全绿及 `verify.mjs --affected --fmt-write` 全绿。上游均用本机假服务验证，未调用真实云端付费接口（`unverified`）。
 - **关联**：`moss-voice-host::builtin::{ai_test_asr,ai_test,chain_test,registry_bridge}`、`moss-voice-providers::doubao`、`scripts/voice-bench/{asr-bench,regression-replay,bench-common}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`docs/developer/{safety,api-contracts}.md`、`.agents/skills/moss-test/SKILL.md`、内置语音技术书 n261。
 
+### 补齐激光 L2 空跑脚本旧版后端阻断、停稳核验、运动中止锁与防误报校验
+
+- **现象**：新 L2 空跑脚本连旧版 MOSS 时预检会放行（空跑到期后可能变真出光）；脚本错查不存在的 `result_unknown` 导致取消/失败且留在后端待确认列表的作业被写成已停稳；走边框断线或早中断会丢登记或误认他人作业；收到中断后仍可能发出续雕等运动请求；无功率/速度样本、末次状态查询失败、轮询超时、断点不可用或倍率漏命中时仍可能判通过。
+- **根因与修复**：后端 `/api/system/info` 与 `/api/settings` 新增能力字段 `laser_bench_dry_run_enforced: true`（后端既有门禁判定不变），L2 预检与 `ai-test.mjs` 缺该字段或非真一律阻断并提示更新 MOSS。L2 改为：以 `/api/jobs/stop-targets` 且 `send_result.phase !== "result_unknown"` 为唯一停稳依据，未停稳即锁死后续场景；走边框发请求前预登记且 `.catch()` 不删登记，仅按差集与规范化目标唯一认领；统一请求入口在中断/空跑关闭/未停稳时即锁死运动并退出轮询，清理仅用停止/只读白名单客户端；`parseStatusReportText` 严判 `FS:`/`F:`，有效功率与速度样本分别计数且任一为 0 不通过；专门保存末次状态查询，绝不用历史 `Idle` 充数；超时、倍率未全中判失败，未测项统一标 `not_tested` 并同步汇报 `ai-test.mjs`。
+- **验证**：7 项（M1–M7）均先红后绿，`bench_dry_run_gate` 12 项、`laser-bench.test.mjs` 与 `ai-test.test.mjs` 全部通过；另以隔离 `moss-host` + 回环模拟机实跑完整 L2（6/6，零出光）及走边框 Ctrl+C、取消后续雕前 Ctrl+C、作业中断连三类中止，核对模拟机停机后零运动指令且报告醒目提示人工确认；`verify.mjs --affected --fmt-write` 通过。均为模拟机与替身结果，未连真机，Windows 待 CI（`unverified`）。
+- **关联**：`crates/laser-api/src/{routes/system.rs,tests/bench_dry_run_gate.rs}`、`scripts/laser-bench/{laser-dryrun-bench.mjs,laser-readonly-check.mjs,README.md}`、`scripts/ai-test/runners.mjs`、`scripts/tests/{laser-bench.test.mjs,ai-test.test.mjs}`、`docs/developer/{safety.md,api-contracts.md}`。
+
 ### 本机 AI 调试入口接入摄像头、声纹与长期记忆三项真实测试及统一命令
 
 - **现象**：`scripts/ai-test/registry.json` 中 `camera.capture`、`voice.speaker`、`voice.memory` 仍为 `planned`，缺少真实的摄像头画面质量与识图、声纹只读校验和长期记忆隔离/提取测试接口。

@@ -170,20 +170,56 @@ export function createReadOnlyClient(baseUrl, { fetchImpl = fetch, timeoutMs = 1
   };
 }
 
-/** 解析 `<State|MPos:...|Bf:...|Ov:...|Pn:...>` 状态报告。 */
+function parseStrictNumberList(raw) {
+  const parts = String(raw ?? "").split(",");
+  if (parts.length === 0) return null;
+  const nums = [];
+  for (const part of parts) {
+    const t = part.trim();
+    if (!t) return null;
+    const n = Number(t);
+    if (!Number.isFinite(n)) return null;
+    nums.push(n);
+  }
+  return nums;
+}
+
+/** 解析 `<State|MPos:...|Bf:...|FS:...|F:...|Ov:...|Pn:...>` 状态报告（空字段绝不静默转成 0）。 */
 export function parseStatusReportText(raw) {
   const trimmed = String(raw || "").trim();
   const m = /^<([^>]+)>$/.exec(trimmed);
   if (!m) return null;
   const parts = m[1].split("|");
   const state = parts[0]?.trim() || "Unknown";
-  const out = { state, mpos: null, wpos: null, bf: null, fs: null, ov: null, pins: "", raw: trimmed };
+  const out = {
+    state,
+    mpos: null,
+    wpos: null,
+    bf: null,
+    fs: null,
+    feed: null,
+    spindle: null,
+    ov: null,
+    pins: "",
+    raw: trimmed,
+  };
   for (const field of parts.slice(1)) {
-    if (field.startsWith("MPos:")) out.mpos = field.slice(5).split(",").map(Number);
-    else if (field.startsWith("WPos:")) out.wpos = field.slice(5).split(",").map(Number);
-    else if (field.startsWith("Bf:")) out.bf = field.slice(3).split(",").map(Number);
-    else if (field.startsWith("FS:")) out.fs = field.slice(3).split(",").map(Number);
-    else if (field.startsWith("Ov:")) out.ov = field.slice(3).split(",").map(Number);
+    if (field.startsWith("MPos:")) out.mpos = parseStrictNumberList(field.slice(5));
+    else if (field.startsWith("WPos:")) out.wpos = parseStrictNumberList(field.slice(5));
+    else if (field.startsWith("Bf:")) out.bf = parseStrictNumberList(field.slice(3));
+    else if (field.startsWith("FS:")) {
+      const nums = parseStrictNumberList(field.slice(3));
+      if (nums && nums.length >= 2) {
+        out.fs = [nums[0], nums[1]];
+        out.feed = nums[0];
+        out.spindle = nums[1];
+      }
+    } else if (field.startsWith("F:")) {
+      const nums = parseStrictNumberList(field.slice(2));
+      if (nums && nums.length === 1) {
+        out.feed = nums[0];
+      }
+    } else if (field.startsWith("Ov:")) out.ov = parseStrictNumberList(field.slice(3));
     else if (field.startsWith("Pn:")) out.pins = field.slice(3).trim();
   }
   return out;

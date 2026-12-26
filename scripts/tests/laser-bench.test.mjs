@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -27,16 +28,18 @@ import {
   analyzeReadOnlySnapshot,
   assertReadOnlyRequest,
   createReadOnlyClient,
+  parseStatusReportText,
   runReadOnlyCheck,
 } from "../laser-bench/laser-readonly-check.mjs";
 import {
   checkDryRunStatusReports,
+  isMotionOrControlRequest,
   parseDryRunCliArgs,
   runDryRunBench,
 } from "../laser-bench/laser-dryrun-bench.mjs";
-import { resolveHostBinary } from "../laser-bench/bench-common.mjs";
+import { resolveHostBinary, startIsolatedHost } from "../laser-bench/bench-common.mjs";
 import { buildSimReportMarkdown, computeExitCode, runLaserSimBench } from "../laser-bench/laser-sim-bench.mjs";
-import { startGrblSimulator } from "../laser-bench/sim-grbl.mjs";
+import { isOverrideRealtimeByte, startGrblSimulator } from "../laser-bench/sim-grbl.mjs";
 
 function connectTcp(port) {
   return new Promise((resolvePromise, reject) => {
@@ -1241,6 +1244,7 @@ test("LB3: laser-dryrun-bench 预检失败非 0 退出，开启空跑后经模�
           success: true,
           result: {
             laser_dry_run_enabled: dryRunEnabled,
+            laser_bench_dry_run_enforced: true,
             dry_run_max_feed_mm_min: 2000,
             laser_dry_run_effective_max_feed_mm_min: 1000,
             laser_dry_run_remaining_seconds: dryRunEnabled ? 3500 : 0,
@@ -1416,6 +1420,7 @@ test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings
           success: true,
           result: {
             laser_dry_run_enabled: true,
+            laser_bench_dry_run_enforced: true,
             dry_run_max_feed_mm_min: 2000,
             laser_dry_run_effective_max_feed_mm_min: 1000,
             laser_dry_run_remaining_seconds: 3500,
@@ -1562,6 +1567,7 @@ test("r140: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退
           success: true,
           result: {
             laser_dry_run_enabled: true,
+            laser_bench_dry_run_enforced: true,
             dry_run_max_feed_mm_min: 2000,
             laser_dry_run_effective_max_feed_mm_min: 1000,
           },
@@ -1668,13 +1674,14 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
   const runtimeDir = join(tempRoot, "runtime");
   mkdirSync(runtimeDir, { recursive: true });
 
-  const createMockBackend = ({ scenarioMode }) => {
+  const createMockBackend = ({ scenarioMode, completeOnCancel = false }) => {
     const postAbortCalls = [];
     let aborted = false;
-    let framingRunning = false;
+    let framingState = null; // null | "running" | "unknown"
     let framingRelease = null;
     let ownedWfId = null;
     let wfStatus = "preview_ready";
+    let wfStopTargetState = null; // null | "running" | "unknown"
     const foreignJobId = "wf-foreign-other-user";
 
     const server = http.createServer((req, res) => {
@@ -1701,6 +1708,7 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
             success: true,
             result: {
               laser_dry_run_enabled: true,
+              laser_bench_dry_run_enforced: true,
               dry_run_max_feed_mm_min: 2000,
               laser_dry_run_effective_max_feed_mm_min: 1000,
             },
@@ -1708,12 +1716,15 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
         }
         if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
           const jobs = [];
-          if (framingRunning) {
-            jobs.push({ job_id: "framing-owned-1", state: "running" });
+          if (framingState) {
+            jobs.push({ job_id: "framing-owned-1", target: "127.0.0.1:23", state: framingState });
+          }
+          if (wfStopTargetState && ownedWfId) {
+            jobs.push({ job_id: ownedWfId, target: "127.0.0.1:23", state: wfStopTargetState });
           }
           // 模拟外部任务在测试开始后出现（绝不能被本脚本清理碰到）
           if (aborted) {
-            jobs.push({ job_id: foreignJobId, state: "running" });
+            jobs.push({ job_id: foreignJobId, target: "192.168.1.99:23", state: "running" });
           }
           return reply(200, { success: true, result: { jobs } });
         }
@@ -1729,9 +1740,8 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
           });
         }
         if (req.method === "POST" && url.pathname === "/api/device/framing") {
-          framingRunning = true;
+          framingState = "running";
           framingRelease = (code, payload) => {
-            framingRunning = false;
             reply(code, payload);
           };
           return;
@@ -1739,27 +1749,41 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
         if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
           ownedWfId = "wf-owned-override-1";
           wfStatus = "preview_ready";
+          wfStopTargetState = null;
           return reply(200, { success: true, result: { workflow_id: ownedWfId, status: "preview_ready" } });
         }
         if (req.method === "POST" && url.pathname === "/api/workflow") {
           if (json.action === "confirm_send") {
             wfStatus = "sending";
+            wfStopTargetState = "running";
             return reply(200, { success: true, result: { workflow_id: json.workflow_id, status: "sending" } });
           }
           if (json.action === "cancel") {
             if (scenarioMode === "cancel_fails") {
               return reply(500, { success: false, result: "串口写入失败，未能取消" });
             }
-            wfStatus = "cancelled";
-            return reply(200, { success: true, result: { workflow_id: json.workflow_id, status: "cancelled" } });
+            if (completeOnCancel) {
+              // 任务恰好在取消前正常跑完，按真实后端语义清除 stop-targets
+              wfStatus = "completed";
+              wfStopTargetState = null;
+            } else {
+              // 真实后端契约（send.rs:888）：cancelled 作业从 active_jobs 迁入 uncertain_jobs（stop-targets state="unknown"）
+              wfStatus = "cancelled";
+              wfStopTargetState = "unknown";
+            }
+            return reply(200, { success: true, result: { workflow_id: json.workflow_id, status: wfStatus } });
           }
           if (json.action === "status") {
+            const sendResult =
+              wfStatus === "completed"
+                ? { success: true, running: false, phase: "completed", lines_sent: 10, total_lines: 10 }
+                : { success: false, running: wfStatus === "sending", cancelled: wfStatus === "cancelled", lines_sent: 1, total_lines: 10 };
             return reply(200, {
               success: true,
               result: {
                 workflow_id: json.workflow_id,
                 status: wfStatus,
-                send_result: { lines_sent: 1, total_lines: 10 },
+                send_result: sendResult,
               },
             });
           }
@@ -1784,7 +1808,8 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
             });
           }
           if (json.action === "stop_framing") {
-            framingRunning = false;
+            // 真实后端契约：stop_framing 后走边框转入 uncertain_jobs（stop-targets state="unknown"）
+            framingState = "unknown";
             if (framingRelease) {
               const release = framingRelease;
               framingRelease = null;
@@ -1825,7 +1850,8 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
     };
   };
 
-  // A) 走边框暂停后 resume 遇 409 dry_run_required：必须只对 framing-owned-1 发 stop_framing，绝不碰外部任务或发运动请求
+  // A) 走边框暂停后 resume 遇 409 dry_run_required：只对 framing-owned-1 发 stop_framing，绝不碰外部任务或发运动请求；
+  //    真实后端将 stop_framing 转入 stop-targets(unknown)，脚本必须如实标未确认停稳
   {
     const mock = createMockBackend({ scenarioMode: "framing_resume_409" });
     await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
@@ -1844,6 +1870,7 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
       });
       assert.notEqual(res.exitCode, 0);
       assert.equal(res.summary.dryRunClosedMidway, true);
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false, JSON.stringify(res.summary.cleanup));
       const calls = mock.getPostAbortCalls();
       assert.ok(
         calls.some((c) => c.route === "/api/safe-action" && c.action === "stop_framing" && c.job_id === "framing-owned-1"),
@@ -1863,6 +1890,7 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
       const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
       assert.ok(reportMd.includes("空跑中途关闭，未继续"), reportMd);
       assert.ok(reportMd.includes("framing-owned-1"), reportMd);
+      assert.ok(reportMd.includes("机器可能仍在运动，请人工确认"), reportMd);
     } finally {
       mock.forceClosePending();
       mock.server.closeAllConnections?.();
@@ -1870,7 +1898,8 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
     }
   }
 
-  // B) 倍率场景 confirm_send 成功后倍率遇 409 dry_run_required：只对本脚本启动的 wf-owned-override-1 发 cancel 并确认结束
+  // B) 倍率场景 confirm_send 成功后倍率遇 409 dry_run_required：只对本脚本启动的 wf-owned-override-1 发 cancel；
+  //    按真实后端契约 cancel 后进 stop-targets(unknown)，不得误报已停稳，必须醒目提示人工确认
   {
     const mock = createMockBackend({ scenarioMode: "override_409" });
     await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
@@ -1893,9 +1922,10 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
         calls.some((c) => c.route === "/api/workflow" && c.action === "cancel" && c.workflow_id === "wf-owned-override-1"),
         `倍率场景运行中任务必须发 cancel，实际：${JSON.stringify(calls)}`,
       );
-      assert.equal(res.summary.cleanup?.allConfirmedStopped, true, JSON.stringify(res.summary.cleanup));
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false, JSON.stringify(res.summary.cleanup));
       const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
       assert.ok(reportMd.includes("wf-owned-override-1"), reportMd);
+      assert.ok(reportMd.includes("机器可能仍在运动，请人工确认"), reportMd);
     } finally {
       mock.forceClosePending();
       mock.server.closeAllConnections?.();
@@ -1938,17 +1968,15 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
     }
   }
 
-  // D) 场景中途抛非 dry_run_required 异常时，也必须对本脚本已启动的作业发 cancel 清理
+  // D) 场景中途抛非 dry_run_required 异常时，也必须对本脚本已启动的作业发 cancel 清理；
+  //    仅当 stop-targets 确认清空且终态为 completed 时才算 confirmedStopped=true
   {
-    const mock = createMockBackend({ scenarioMode: "override_409" });
+    const mock = createMockBackend({ scenarioMode: "override_409", completeOnCancel: true });
     await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
     const port = mock.server.address().port;
     let cancelSeen = false;
     const wrappedFetch = async (url, init) => {
       const bodyObj = init?.body ? JSON.parse(init.body) : {};
-      if (String(url).endsWith("/api/safe-action") && bodyObj.action === "feed_override_plus_10" && bodyObj._trip !== true) {
-        // 首次空闲倍率正常发；启动任务后再对第二次倍率模拟网络断开异常
-      }
       if (String(url).endsWith("/api/workflow") && bodyObj.action === "cancel" && bodyObj.workflow_id === "wf-owned-override-1") {
         cancelSeen = true;
       }
@@ -1991,7 +2019,7 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
   // E) 停止后查不到真实状态（接口报错 / 后端标记 unknown 待人工确认）时，不得写成已停止，也不得继续后面的运动场景
   for (const [label, stopTargets] of [
     ["stop-targets-500", { status: 500, body: { success: false, result: "内部错误" } }],
-    ["state-unknown", { status: 200, body: { success: true, result: { jobs: [{ job_id: "framing-owned-1", state: "unknown" }] } } }],
+    ["state-unknown", { status: 200, body: { success: true, result: { jobs: [{ job_id: "framing-owned-1", target: "127.0.0.1:23", state: "unknown" }] } } }],
   ]) {
     const mock = createMockBackend({ scenarioMode: "framing_resume_409" });
     await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
@@ -2025,14 +2053,13 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
     }
   }
 
-  // F) 前一个场景异常清理过之后，后面场景启动的作业再出问题仍要清理；前一个没停稳则不再启动后面的场景
+  // F) 前一个场景异常清理后：若已进入中止清理锁，绝不得再启动后面的运动场景（无论取消成败）
   for (const firstCancelFails of [false, true]) {
     const mock = createMockBackend({ scenarioMode: "override_409" });
     await new Promise((r) => mock.server.listen(0, "127.0.0.1", r));
     let sends = 0;
     let cancels = 0;
     let statusTripped = false;
-    let overrideCalls = 0;
     const fetchImpl = async (url, init) => {
       const action = init?.body ? JSON.parse(init.body).action : null;
       if (action === "confirm_send") sends += 1;
@@ -2042,11 +2069,6 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
       }
       if (action === "status" && String(url).endsWith("/api/workflow") && sends === 1 && !statusTripped) {
         statusTripped = true;
-        throw new Error("simulated network reset");
-      }
-      if (action === "feed_override_plus_10") {
-        // 第一次是空闲时的拒绝检查，第二次才是任务运行中
-        if (++overrideCalls === 1) return new Response(JSON.stringify({ success: false, detail: "no_active_job" }), { status: 400 });
         throw new Error("simulated network reset");
       }
       return fetch(url, init);
@@ -2064,14 +2086,9 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
         log: () => {},
       });
       assert.notEqual(res.exitCode, 0);
-      if (firstCancelFails) {
-        assert.equal(sends, 1, "前一个作业没停稳时不得再启动后面的运动场景");
-        assert.equal(res.summary.cleanup?.allConfirmedStopped, false);
-      } else {
-        assert.equal(sends, 2);
-        assert.equal(cancels, 2, "第二个场景的作业也必须被清理");
-        assert.equal(res.summary.cleanup?.allConfirmedStopped, true, JSON.stringify(res.summary.cleanup));
-      }
+      assert.equal(sends, 1, "触发异常清理锁后绝不得再启动后面的运动场景");
+      assert.equal(cancels, 1, "必须对已启动的第一个作业发 cancel");
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false);
     } finally {
       mock.forceClosePending();
       mock.server.closeAllConnections?.();
@@ -2114,3 +2131,1289 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
 
   rmSync(tempRoot, { recursive: true, force: true });
 });
+
+test("M1: 新 L2 脚本连旧版 MOSS（缺 laser_bench_dry_run_enforced 或为 false）直接预检阻断，提示更新 MOSS，零运动请求", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m1-old-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+
+  for (const [label, capabilityField] of [
+    ["missing", undefined],
+    ["false", false],
+  ]) {
+    const motionOrProbeHits = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      req.resume();
+      req.on("end", () => {
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          const result = {
+            version: "0.6.0-old",
+            laser_connected: true,
+            laser_dry_run_enabled: true,
+            dry_run_max_feed_mm_min: 2000,
+            laser_dry_run_effective_max_feed_mm_min: 1000,
+          };
+          if (capabilityField !== undefined) {
+            result.laser_bench_dry_run_enforced = capabilityField;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: true, result }));
+          return;
+        }
+        motionOrProbeHits.push(`${req.method} ${url.pathname}`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, result: { jobs: [], connected: true } }));
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${port}`,
+        runtimeDir,
+        outDir: join(tempRoot, `out-${label}`),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, `${label}: 连旧版 MOSS 绝不得退出 0`);
+      assert.equal(res.summary.precheckBlocked, true, `${label}: 必须在预检直接阻断`);
+      assert.match(
+        res.summary.precheckReason || "",
+        /请先更新\s*MOSS/,
+        `${label}: 阻断原因必须提示更新 MOSS，实际：${res.summary.precheckReason}`,
+      );
+      assert.deepEqual(
+        motionOrProbeHits,
+        [],
+        `${label}: 预检阻断后绝不得发出任何设备探测或运动类请求，实际：${motionOrProbeHits.join(", ")}`,
+      );
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+  rmSync(tempRoot, { recursive: true, force: true });
+});
+
+test("M2: 取消/失败作业按真实后端契约（stop-targets 与 send_result.phase=result_unknown）判定停稳，未停稳则禁止后续场景", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m2-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+
+  // M2a: 清理 cancel 后后端按真实契约把作业放进 stop-targets(state=unknown) 或 send_result.phase="result_unknown"（无 result_unknown 布尔字段）
+  // 场景 3（dryrun_cancel_and_resume）在 resume 遇 409 dry_run_required 后触发清理，必须判未停稳且禁止场景 4（dryrun_jog_and_return_origin）运行
+  for (const variant of ["stop_targets_unknown", "phase_result_unknown", "stop_targets_missing_jobs"]) {
+    let wfId = null;
+    let wfStatus = "preview_ready";
+    let inStopTargets = false;
+    let jogHits = 0;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, {
+            success: true,
+            result: {
+              laser_dry_run_enabled: true,
+              laser_bench_dry_run_enforced: true,
+              dry_run_max_feed_mm_min: 2000,
+              laser_dry_run_effective_max_feed_mm_min: 1000,
+            },
+          });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          if (inStopTargets && variant === "stop_targets_missing_jobs") {
+            return reply(200, { success: true, result: {} });
+          }
+          const jobs =
+            inStopTargets && variant === "stop_targets_unknown"
+              ? [{ job_id: wfId, target: "127.0.0.1:23", state: "unknown" }]
+              : [];
+          return reply(200, { success: true, result: { jobs } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, {
+            success: true,
+            result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" },
+          });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = `wf-m2-${variant}`;
+          wfStatus = "preview_ready";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") {
+            wfStatus = "sending";
+            inStopTargets = true;
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          }
+          if (json.action === "cancel") {
+            wfStatus = variant === "phase_result_unknown" ? "failed" : "cancelled";
+            return reply(200, { success: true, result: { workflow_id: wfId, status: wfStatus } });
+          }
+          if (json.action === "resume") {
+            return reply(409, { success: false, result: "空跑已关闭", detail: { error_code: "dry_run_required" } });
+          }
+          if (json.action === "status") {
+            if (wfStatus === "sending") {
+              return reply(200, { success: true, result: { workflow_id: wfId, status: "sending", send_result: { lines_sent: 6, total_lines: 20 } } });
+            }
+            const sendResult =
+              variant === "phase_result_unknown"
+                ? { success: false, running: false, phase: "result_unknown", lines_sent: 6, total_lines: 20, can_resume: true, resumable_from_line: 3 }
+                : { success: false, running: false, cancelled: true, lines_sent: 6, total_lines: 20, can_resume: true, resumable_from_line: 3 };
+            return reply(200, { success: true, result: { workflow_id: wfId, status: wfStatus, send_result: sendResult } });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action") {
+          if (json.action === "status") {
+            return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>" });
+          }
+          if (json.action === "relative_move") {
+            jogHits += 1;
+            return reply(200, { success: true, result: "ok" });
+          }
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const outDir = join(tempRoot, `out-${variant}`);
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir,
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_cancel_and_resume", "dryrun_jog_and_return_origin"],
+        cleanupTimeoutMs: 250,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, variant);
+      assert.equal(
+        res.summary.cleanup?.allConfirmedStopped,
+        false,
+        `${variant} 绝不能判为已停稳：${JSON.stringify(res.summary.cleanup)}`,
+      );
+      assert.equal(jogHits, 0, `${variant}: 未停稳时绝不得继续运行后续运动场景`);
+      const md = readFileSync(join(outDir, "report.md"), "utf8");
+      assert.ok(md.includes("机器可能仍在运动，请人工确认"), `${variant}: 报告必须醒目告警\n${md}`);
+      assert.ok(!md.includes("已停止并确认结束"), `${variant}: 不得写成已停止\n${md}`);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  // M2b: 正常运行中的场景（如 dryrun_text_small）终态为 failed 且停留在 stop-targets(state=unknown) 时，
+  // 不得删登记，必须判未停稳并停止后续场景（dryrun_jog_and_return_origin 不得运行）
+  {
+    let wfId = null;
+    let wfFailedInStopTargets = false;
+    let jogHits = 0;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, {
+            success: true,
+            result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 },
+          });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          const jobs = wfFailedInStopTargets ? [{ job_id: wfId, target: "127.0.0.1:23", state: "unknown" }] : [];
+          return reply(200, { success: true, result: { jobs } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m2b-failed";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") {
+            wfFailedInStopTargets = true;
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          }
+          if (json.action === "status") {
+            return reply(200, {
+              success: true,
+              result: {
+                workflow_id: wfId,
+                status: "failed",
+                send_result: { success: false, running: false, lines_sent: 2, total_lines: 10, error: "模拟掉线" },
+              },
+            });
+          }
+          if (json.action === "cancel") {
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "failed" } });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action") {
+          if (json.action === "status") {
+            return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>" });
+          }
+          if (json.action === "relative_move") {
+            jogHits += 1;
+            return reply(200, { success: true, result: "ok" });
+          }
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const outDir = join(tempRoot, "out-m2b-failed");
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir,
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_text_small", "dryrun_jog_and_return_origin"],
+        cleanupTimeoutMs: 250,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.equal(jogHits, 0, "前一个作业失败留在 stop-targets(unknown) 时，绝不得再跑后续点动场景");
+      const md = readFileSync(join(outDir, "report.md"), "utf8");
+      assert.ok(md.includes("机器可能仍在运动，请人工确认"), `必须醒目标注未停稳\n${md}`);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  rmSync(tempRoot, { recursive: true, force: true });
+});
+
+test("M3: 走边框请求超时/断线不丢登记，按差集+目标唯一认领并停止，归属不明时绝不误停他人作业", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m3-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+
+  // M3a: POST /api/device/framing 发出后断线/超时（尚未识别 job_id），后端实际已启动 framing-new-1（目标匹配）-> 清理必须找到它并发 stop_framing
+  {
+    let framingStarted = false;
+    const stopFramingIds = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, {
+            success: true,
+            result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 },
+          });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          const jobs = framingStarted
+            ? [{ job_id: "framing-new-1", target: "127.0.0.1:23", state: stopFramingIds.length ? "unknown" : "running" }]
+            : [];
+          return reply(200, { success: true, result: { jobs } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/device/framing") {
+          framingStarted = true;
+          // 模拟连接直接断开导致客户端 fetch 抛错，后端作业仍在跑
+          req.socket.destroy();
+          return;
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action") {
+          if (json.action === "status") {
+            return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>" });
+          }
+          if (json.action === "stop_framing") {
+            stopFramingIds.push(json.job_id);
+            return reply(200, { success: true, result: "已停止走边框" });
+          }
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const outDir = join(tempRoot, "out-m3a");
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir,
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_framing", "dryrun_jog_and_return_origin"],
+        cleanupTimeoutMs: 300,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.deepEqual(
+        stopFramingIds,
+        ["framing-new-1"],
+        `走边框断线后不得在 .catch() 删登记，清理必须按差集+目标识别 framing-new-1 并发 stop_framing，实际：${JSON.stringify(stopFramingIds)}`,
+      );
+      const md = readFileSync(join(outDir, "report.md"), "utf8");
+      assert.ok(md.includes("机器可能仍在运动，请人工确认"), md);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  // M3b: 出现两个新增 framing 作业或目标不匹配（他人机器的 framing）时，归属不明，绝不误停他人作业，且报告醒目提示人工确认
+  {
+    let framingSent = false;
+    const touchedIds = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, {
+            success: true,
+            result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 },
+          });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          const jobs = framingSent
+            ? [{ job_id: "framing-other-machine", target: "192.168.1.99:23", state: "running" }]
+            : [];
+          return reply(200, { success: true, result: { jobs } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/device/framing") {
+          framingSent = true;
+          req.socket.destroy();
+          return;
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action") {
+          if (json.action === "status") {
+            return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>" });
+          }
+          touchedIds.push({ action: json.action, job_id: json.job_id });
+          return reply(200, { success: true, result: "ok" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const outDir = join(tempRoot, "out-m3b");
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir,
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_framing", "dryrun_jog_and_return_origin"],
+        cleanupTimeoutMs: 250,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.deepEqual(
+        touchedIds,
+        [],
+        `目标不匹配的他人走边框绝不能被 pause/resume/stop_framing，实际：${JSON.stringify(touchedIds)}`,
+      );
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false);
+      const md = readFileSync(join(outDir, "report.md"), "utf8");
+      assert.ok(md.includes("机器可能仍在运动，请人工确认"), md);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  rmSync(tempRoot, { recursive: true, force: true });
+});
+
+test("M4: 中断信号触发后立即在统一请求层锁死所有运动/续雕请求，取消后续雕前中断绝不发 resume", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m4-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const abortCtrl = new AbortController();
+  let wfId = null;
+  let wfStatus = "preview_ready";
+  let inStopTargets = false;
+  let resumeHits = 0;
+  let statusPollsAfterCancel = 0;
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, {
+          success: true,
+          result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 },
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        const jobs = inStopTargets ? [{ job_id: wfId, target: "127.0.0.1:23", state: wfStatus === "sending" ? "running" : "unknown" }] : [];
+        return reply(200, { success: true, result: { jobs } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+        wfId = "wf-m4-cancel-before-resume";
+        wfStatus = "preview_ready";
+        return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/workflow") {
+        if (json.action === "confirm_send") {
+          wfStatus = "sending";
+          inStopTargets = true;
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+        }
+        if (json.action === "cancel") {
+          wfStatus = "cancelled";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "cancelled" } });
+        }
+        if (json.action === "resume") {
+          resumeHits += 1;
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+        }
+        if (json.action === "status") {
+          if (wfStatus === "sending") {
+            return reply(200, {
+              success: true,
+              result: { workflow_id: wfId, status: "sending", send_result: { lines_sent: 6, total_lines: 20 } },
+            });
+          }
+          statusPollsAfterCancel += 1;
+          // 在取消确认可续雕返回的那一刻触发中断信号，验证绝不会继续发出 resume
+          if (statusPollsAfterCancel === 1 && !abortCtrl.signal.aborted) {
+            abortCtrl.abort("SIGINT");
+          }
+          return reply(200, {
+            success: true,
+            result: {
+              workflow_id: wfId,
+              status: "cancelled",
+              send_result: { lines_sent: 6, total_lines: 20, can_resume: true, resumable_from_line: 3 },
+            },
+          });
+        }
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action" && json.action === "status") {
+        return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>" });
+      }
+      return reply(404, { success: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const outDir = join(tempRoot, "out-m4");
+    const res = await runDryRunBench({
+      url: `http://127.0.0.1:${server.address().port}`,
+      runtimeDir,
+      outDir,
+      host: "127.0.0.1",
+      telnetPort: 23,
+      scenarios: ["dryrun_cancel_and_resume", "dryrun_jog_and_return_origin"],
+      abortSignal: abortCtrl.signal,
+      cleanupTimeoutMs: 250,
+      log: () => {},
+    });
+    assert.notEqual(res.exitCode, 0);
+    assert.equal(resumeHits, 0, "收到中断信号后统一请求层必须立刻锁死运动，绝不得发出 resume");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("M5: 空 FS:/缺功率或速度样本绝不判通过，严格区分有效功率样本数与速度样本数", async () => {
+  // 1) parseStatusReportText 拒绝空字段变 0（Number("") === 0 漏洞）
+  const emptyFs = parseStatusReportText("<Idle|MPos:0,0,0|FS:,>");
+  assert.equal(emptyFs?.fs, null, `FS:, 绝不能解析出 0：${JSON.stringify(emptyFs)}`);
+  const missingSpindle = parseStatusReportText("<Run|MPos:1,2,0|FS:800,>");
+  assert.equal(missingSpindle?.fs, null, `FS:800, 缺功率绝不能补成 0：${JSON.stringify(missingSpindle)}`);
+  const feedOnly = parseStatusReportText("<Run|MPos:1,2,0|F:800|Ov:100,100,100>");
+  assert.equal(feedOnly?.feed, 800);
+  assert.equal(feedOnly?.spindle, null);
+  assert.equal(feedOnly?.fs, null);
+
+  // 2) 全程无 FS:/F: -> 功率与速度检查均必须失败（不得 pass）
+  const noFsChecks = checkDryRunStatusReports({
+    reports: ["<Idle|MPos:0,0,0|Ov:100,100,100>"],
+    maxFeedMmMin: 2000,
+    requireFinalIdle: false,
+  });
+  assert.equal(noFsChecks.find((c) => c.id === "dryrun_laser_power_zero")?.status, "fail");
+  assert.equal(noFsChecks.find((c) => c.id === "dryrun_feed_within_limit")?.status, "fail");
+
+  // 3) 仅有 F: 速度样本、无功率样本 -> 速度通过，但功率样本数为 0 必须判失败
+  const feedOnlyChecks = checkDryRunStatusReports({
+    reports: ["<Run|MPos:1,0,0|F:800>", "<Idle|MPos:0,0,0|F:0>"],
+    maxFeedMmMin: 2000,
+    requireFinalIdle: false,
+  });
+  assert.equal(feedOnlyChecks.find((c) => c.id === "dryrun_feed_within_limit")?.status, "pass");
+  assert.equal(feedOnlyChecks.find((c) => c.id === "dryrun_laser_power_zero")?.status, "fail");
+
+  // 4) 端到端 L2：状态报告不含 FS: 时整次不得退出 0
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m5-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        return reply(200, { success: true, result: { jobs: [] } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action") {
+        if (json.action === "status") {
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|Ov:100,100,100>" });
+        }
+        return reply(200, { success: true, result: "ok" });
+      }
+      return reply(404, { success: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const res = await runDryRunBench({
+      url: `http://127.0.0.1:${server.address().port}`,
+      runtimeDir,
+      outDir: join(tempRoot, "out-m5"),
+      host: "127.0.0.1",
+      telnetPort: 23,
+      scenarios: ["dryrun_jog_and_return_origin"],
+      log: () => {},
+    });
+    assert.notEqual(res.exitCode, 0, "无功率/速度样本时整次绝不得判通过");
+    assert.equal(res.summary.powerSampleCount, 0);
+    assert.equal(res.summary.feedSampleCount, 0);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("M6: 最终状态查询失败、解析失败或早于最后一次动作时绝不能用历史 Idle 充数通过", async () => {
+  const histReports = ["<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>"];
+  const lastActionAtMs = 1_700_000_005_000;
+  const idleParsed = parseStatusReportText("<Idle|MPos:0,0,0|FS:0,0>");
+  for (const [label, finalStatus] of [
+    ["http_failed", { httpOk: false, apiSuccess: false, raw: "", parsed: null, queriedAtMs: lastActionAtMs + 50, error: "HTTP 500" }],
+    ["api_failed", { httpOk: true, apiSuccess: false, raw: "<Idle|MPos:0,0,0|FS:0,0>", parsed: idleParsed, queriedAtMs: lastActionAtMs + 50 }],
+    ["parse_failed", { httpOk: true, apiSuccess: true, raw: "garbage", parsed: null, queriedAtMs: lastActionAtMs + 50 }],
+    ["stale_timestamp", { httpOk: true, apiSuccess: true, raw: "<Idle|MPos:0,0,0|FS:0,0>", parsed: idleParsed, queriedAtMs: lastActionAtMs - 10 }],
+  ]) {
+    const checks = checkDryRunStatusReports({
+      reports: histReports,
+      maxFeedMmMin: 2000,
+      requireFinalIdle: true,
+      finalStatus,
+      lastActionAtMs,
+    });
+    assert.equal(
+      checks.find((c) => c.id === "dryrun_idle_after_finish")?.status,
+      "fail",
+      `${label} 绝不能借历史 Idle 通过：${JSON.stringify(checks)}`,
+    );
+  }
+
+  // 端到端 L2：前面状态查询全是 Idle，但最后一次 final 状态查询失败（HTTP 500）-> 整次必须失败
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m6-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  let statusCalls = 0;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        return reply(200, { success: true, result: { jobs: [] } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action") {
+        if (json.action === "status") {
+          statusCalls += 1;
+          // 第 1 次 precheck，第 2 次 relative_move 后，第 3 次 absolute_move 后，第 4 次 final 故意返回 500
+          if (statusCalls >= 4) {
+            return reply(500, { success: false, result: "设备超时无响应" });
+          }
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+        }
+        return reply(200, { success: true, result: "ok" });
+      }
+      return reply(404, { success: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const res = await runDryRunBench({
+      url: `http://127.0.0.1:${server.address().port}`,
+      runtimeDir,
+      outDir: join(tempRoot, "out-m6"),
+      host: "127.0.0.1",
+      telnetPort: 23,
+      scenarios: ["dryrun_jog_and_return_origin"],
+      log: () => {},
+    });
+    assert.notEqual(res.exitCode, 0, "final 状态查询失败时绝不得用历史 Idle 判通过");
+    assert.equal(res.checks.find((c) => c.id === "dryrun_idle_after_finish")?.status, "fail");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("M7: pollWorkflow 超时显式失败、断点不可用按没测（不判通过）、4 次倍率逐项校验成功", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m7-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+
+  // M7a: 断点不可用（任务在取消生效前已完成，未执行续雕）-> 按 not_tested 处理，绝不判通过，单测该场景时 exitCode !== 0
+  {
+    let wfId = null;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          return reply(200, { success: true, result: { jobs: [] } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m7-no-resume";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          if (json.action === "cancel") return reply(200, { success: true, result: { workflow_id: wfId, status: "completed" } });
+          if (json.action === "status") {
+            return reply(200, {
+              success: true,
+              result: {
+                workflow_id: wfId,
+                status: "completed",
+                send_result: { success: true, running: false, phase: "completed", can_resume: false, lines_sent: 10, total_lines: 10 },
+              },
+            });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action" && json.action === "status") {
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-m7a"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_cancel_and_resume"],
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, "未执行续雕时绝不能退出 0");
+      assert.equal(res.summary.scenarios[0].status, "not_tested", JSON.stringify(res.summary.scenarios[0]));
+      assert.equal(res.summary.passedScenarios, 0);
+      assert.equal(res.summary.notTestedScenarios, 1);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  // M7b: 4 次实时倍率中有 2 次失败（no_active_job）-> 绝不能算通过
+  {
+    let wfId = null;
+    let idleChecked = false;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          return reply(200, { success: true, result: { jobs: [] } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m7-partial-ov";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          if (json.action === "status") {
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "completed", send_result: { success: true, running: false, phase: "completed", lines_sent: 10, total_lines: 10 } } });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action") {
+          if (json.action === "status") {
+            return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+          }
+          if (json.action === "feed_override_plus_10" && !idleChecked) {
+            idleChecked = true;
+            return reply(400, { success: false, result: "idle", detail: "no_active_job" });
+          }
+          if (json.action === "feed_override_plus_10" || json.action === "feed_override_reset") {
+            return reply(200, { success: true, result: "ok" });
+          }
+          // 后两次倍率失败
+          return reply(400, { success: false, result: "当前没有运行中任务", detail: "no_active_job" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-m7b"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_live_override"],
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, "4 次倍率未全部成功绝不得判通过");
+      assert.equal(res.summary.scenarios[0].status, "failed", JSON.stringify(res.summary.scenarios[0]));
+      assert.equal(res.summary.passedScenarios, 0);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  // M7c: pollWorkflow 超时必须显式报错失败（且尝试清理在途作业）
+  {
+    let wfId = null;
+    let cancelSeen = false;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          const jobs = wfId ? [{ job_id: wfId, target: "127.0.0.1:23", state: cancelSeen ? "unknown" : "running" }] : [];
+          return reply(200, { success: true, result: { jobs } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m7-timeout";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          if (json.action === "cancel") {
+            cancelSeen = true;
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "cancelled" } });
+          }
+          if (json.action === "status") {
+            return reply(200, { success: true, result: { workflow_id: wfId, status: cancelSeen ? "cancelled" : "sending", send_result: { lines_sent: 1, total_lines: 10 } } });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action" && json.action === "status") {
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-m7c"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_text_small"],
+        pollTimeoutMs: 180,
+        cleanupTimeoutMs: 200,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.equal(res.summary.scenarios[0].status, "failed");
+      assert.ok(
+        res.scenarioResults[0].failures.some((f) => /timeout|超时/i.test(`${f.id} ${f.title} ${f.message}`)),
+        `pollWorkflow 超时必须显式记为超时失败：${JSON.stringify(res.scenarioResults[0].failures)}`,
+      );
+      assert.equal(cancelSeen, true, "超时后仍在运行的作业必须触发清理 cancel");
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  rmSync(tempRoot, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// 5. 隔离真实 moss-host + 回环模拟机（sim-grbl）实跑完整 L2 与三类中断/断连验证
+//    （声明：全程为回环模拟机结果，不等同于真机实测）
+// ---------------------------------------------------------------------------
+
+const DRYRUN_BENCH_SCRIPT = resolve(fileURLToPath(new URL("../laser-bench/laser-dryrun-bench.mjs", import.meta.url)));
+
+function isMotionGcodeLine(rawLine) {
+  const s = String(rawLine || "").trim();
+  if (!s || s.startsWith(";") || s.startsWith("(")) return false;
+  if (/^\$H\b/i.test(s) || /^\$J=/i.test(s)) return true;
+  if (/^\$/.test(s)) return false;
+  const clean = s.split(";")[0].replace(/\([^)]*\)/g, "").trim();
+  if (!clean) return false;
+  if (/\bG92\b/i.test(clean)) return false;
+  if (/^(?:N\d+\s+)?(?:M5(?:\s+S0)?|G4\s*P0(?:\.0*)?|G21|G90|G91|G94)$/i.test(clean)) return false;
+  return /\bG0?[0-3]\b|\b[XYZ][+-]?\d/i.test(clean);
+}
+
+async function setupIsolatedDryRunHost({ ackDelayMs = 8, profile = "fluidnc", faults = {}, maxFeedMmMin = 2000 } = {}) {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-real-host-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const sim = await startGrblSimulator({ profile, ackDelayMs, faults });
+  let host = null;
+  try {
+    host = await startIsolatedHost({
+      exePath: detectedHostBin,
+      runtimeDir,
+      enableProcessTrace: false,
+    });
+    const connBody = {
+      connection_mode: "network",
+      network_host: "127.0.0.1",
+      network_telnet_port: sim.port,
+    };
+    const checkRes = await fetch(`${host.baseUrl}/api/connection/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(connBody),
+    });
+    const checkJson = await checkRes.json();
+    assert.equal(checkRes.ok && checkJson?.result?.connected === true, true, `隔离 moss-host 握手模拟机失败：${JSON.stringify(checkJson)}`);
+
+    const setRes = await fetch(`${host.baseUrl}/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ laser_dry_run_enabled: true, dry_run_max_feed_mm_min: maxFeedMmMin }),
+    });
+    const setJson = await setRes.json();
+    assert.equal(setRes.ok && setJson?.success === true, true, `开启空跑失败：${JSON.stringify(setJson)}`);
+
+    const infoRes = await fetch(`${host.baseUrl}/api/system/info`);
+    const infoJson = await infoRes.json();
+    assert.equal(infoJson?.result?.laser_bench_dry_run_enforced, true, "真实后端必须返回 laser_bench_dry_run_enforced=true");
+    assert.equal(infoJson?.result?.laser_dry_run_enabled, true);
+
+    return {
+      tempRoot,
+      runtimeDir,
+      sim,
+      host,
+      connOpts: { connectionMode: "network", host: "127.0.0.1", telnetPort: sim.port },
+      async close() {
+        await host?.stop().catch(() => null);
+        await sim.close().catch(() => null);
+        rmSync(tempRoot, { recursive: true, force: true });
+      },
+    };
+  } catch (err) {
+    await host?.stop().catch(() => null);
+    await sim.close().catch(() => null);
+    rmSync(tempRoot, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+function readStepsJsonl(outDir) {
+  const file = join(outDir, "steps.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+async function waitForCondition(predicate, timeoutMs = 15_000, intervalMs = 20) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return null;
+}
+
+function waitForChildExit(child, timeoutMs = 15_000) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      rejectPromise(new Error(`子进程未在 ${timeoutMs}ms 内退出`));
+    }, timeoutMs);
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolvePromise({ code, signal });
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      rejectPromise(err);
+    });
+  });
+}
+
+test(
+  "真实隔离 moss-host + sim-grbl：完整 L2 空跑全部 6 场景通过、零出光且样本齐全（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    // 使用 25ms ACK 模拟物理运动窗口，使走边框暂停/继续、取消续雕与运行中 4 次倍率均稳定落在运行期内
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 25, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      const outDir = join(env.tempRoot, "out-full-l2");
+      const res = await runDryRunBench({
+        url: env.host.baseUrl,
+        runtimeDir: env.runtimeDir,
+        outDir,
+        ...env.connOpts,
+        installSignalHandlers: false,
+        log: () => {},
+      });
+      assert.equal(
+        res.exitCode,
+        0,
+        `完整 L2 应退出 0，实际 ${res.exitCode}；scenarioResults=${JSON.stringify(res.scenarioResults)}；checks=${JSON.stringify(res.checks)}`,
+      );
+      assert.equal(res.summary.passedScenarios, 6, `全部 6 场景应通过：${JSON.stringify(res.summary.scenarios)}`);
+      assert.equal(res.summary.failedScenarios, 0);
+      assert.equal(res.summary.notTestedScenarios, 0);
+      assert.equal(res.summary.safetyViolationCount, 0);
+      assert.equal(res.summary.errorViolationCount, 0);
+      assert.ok(res.summary.powerSampleCount > 0, `必须有有效功率样本：${res.summary.powerSampleCount}`);
+      assert.ok(res.summary.feedSampleCount > 0, `必须有有效速度样本：${res.summary.feedSampleCount}`);
+      const scById = Object.fromEntries(res.summary.scenarios.map((s) => [s.id, s]));
+      assert.match(scById.dryrun_framing.note, /已验证暂停\/继续并完成/, `走边框场景须真实验证暂停与继续：${JSON.stringify(scById.dryrun_framing)}`);
+      assert.match(scById.dryrun_cancel_and_resume.note, /已从第 \d+ 行续雕完成/, `续雕场景必须真实执行续雕：${JSON.stringify(scById.dryrun_cancel_and_resume)}`);
+      assert.match(scById.dryrun_live_override.note, /运行中倍率命中 4\/4/, `倍率场景必须 4/4 命中：${JSON.stringify(scById.dryrun_live_override)}`);
+
+      // 核对模拟机线缆层：全程零 S>0 出光段，所有切削速度不超空跑上限
+      const snap = env.sim.snapshot();
+      const litSegments = snap.segments.filter((s) => s.laserOn || s.sValue > 0);
+      assert.equal(litSegments.length, 0, `空跑模式模拟机绝不能出现 S>0 或出光段：${JSON.stringify(litSegments.slice(0, 3))}`);
+      const overFeed = snap.segments.filter((s) => s.motionMode !== "G0" && s.feedRate > 2005);
+      assert.equal(overFeed.length, 0, `空跑模式模拟机速度不得超限：${JSON.stringify(overFeed.slice(0, 3))}`);
+      // 核对模拟机收到全部 4 项实时倍率字节（0x91/0x90/0x9B/0x99）
+      const rtBytes = new Set(snap.events.filter((e) => e.type === "realtime").map((e) => e.byte));
+      for (const expectedByte of [0x91, 0x90, 0x9b, 0x99]) {
+        assert.ok(rtBytes.has(expectedByte), `模拟机应收到实时倍率字节 0x${expectedByte.toString(16)}`);
+      }
+    } finally {
+      await env.close();
+    }
+  },
+);
+
+test(
+  "真实隔离 moss-host + sim-grbl：走边框途中 Ctrl+C（SIGINT）——中止后模拟机零运动指令且报告醒目提示人工确认（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 60, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      const outDir = join(env.tempRoot, "out-sigint-framing");
+      const child = spawn(
+        process.execPath,
+        [
+          DRYRUN_BENCH_SCRIPT,
+          "--url", env.host.baseUrl,
+          "--runtime-dir", env.runtimeDir,
+          "--out-dir", outDir,
+          "--mode", "network",
+          "--host", "127.0.0.1",
+          "--telnet-port", String(env.sim.port),
+          "--scenario", "dryrun_framing,dryrun_jog_and_return_origin",
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += String(d); });
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      const exitPromise = waitForChildExit(child, 15_000);
+
+      // 等走边框已向模拟机发出首条运动指令，再发真实 Ctrl+C (SIGINT)
+      const firstMotion = await waitForCondition(
+        () => env.sim.lines.find((l) => isMotionGcodeLine(l.line)),
+        15_000,
+        15,
+      );
+      assert.ok(firstMotion, `未等到走边框运动指令；stdout=${stdout} stderr=${stderr}`);
+      const sigintAtMs = Date.now();
+      child.kill("SIGINT");
+
+      const exit = await exitPromise;
+      assert.notEqual(exit.code, 0, `SIGINT 中止必须非 0 退出：${JSON.stringify(exit)}`);
+
+      // 核对归档与醒目告警
+      const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
+      const summary = JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8"));
+      const steps = readStepsJsonl(outDir);
+      assert.equal(summary.interruptedSignal, "SIGINT");
+      assert.equal(summary.cleanup?.triggered, true, `必须触发走边框清理：${JSON.stringify(summary.cleanup)}`);
+      assert.equal(summary.cleanup?.allConfirmedStopped, false, `真实后端 stop_framing 进待确认列表，不得判为已停稳：${JSON.stringify(summary.cleanup)}`);
+      assert.ok(
+        steps.some((s) => s.route === "/api/safe-action" && s.request?.action === "stop_framing"),
+        `走边框中断清理必须调用 stop_framing：${JSON.stringify(steps.filter((s) => s.scenario === "abort_cleanup"))}`,
+      );
+      assert.match(reportMd, /机器可能仍在运动，请人工确认/, `报告首部必须醒目标注人工确认：${reportMd.slice(0, 600)}`);
+
+      // HTTP 层：SIGINT 之后零运动请求（后续 dryrun_jog_and_return_origin 未启动）
+      const motionStepsAfterSigint = steps.filter(
+        (s) => s.tsMs >= sigintAtMs && isMotionOrControlRequest(s.method, s.route, s.request),
+      );
+      assert.equal(motionStepsAfterSigint.length, 0, `SIGINT 后绝不能再发运动 HTTP 请求：${JSON.stringify(motionStepsAfterSigint)}`);
+      assert.equal(
+        steps.some((s) => s.scenario === "dryrun_jog_and_return_origin"),
+        false,
+        "后续点动场景绝不能启动",
+      );
+
+      // 模拟机线缆层：收到 0x18 停止字节，且停机字节之后模拟机收到 0 条运动指令、0 次恢复(~)与 0 次倍率字节
+      const snap = env.sim.snapshot();
+      const resetAfterSigint = snap.events.find((e) => e.type === "realtime" && e.byte === 0x18 && e.tsMs >= sigintAtMs - 100);
+      assert.ok(resetAfterSigint, `走边框清理须向模拟机发出 0x18 急停/停机：${JSON.stringify(snap.events.filter((e) => e.type === "realtime"))}`);
+      const resetIdx = snap.events.indexOf(resetAfterSigint);
+      const wireAfterStop = snap.events.slice(resetIdx + 1);
+      const motionLinesAfterStop = wireAfterStop.filter((e) => e.type === "line" && isMotionGcodeLine(e.line));
+      const resumeOrOverrideAfterStop = wireAfterStop.filter(
+        (e) => e.type === "realtime" && (e.byte === 0x7e || isOverrideRealtimeByte(e.byte)),
+      );
+      assert.equal(motionLinesAfterStop.length, 0, `停机后模拟机收到多余运动指令：${JSON.stringify(motionLinesAfterStop)}`);
+      assert.equal(resumeOrOverrideAfterStop.length, 0, `停机后模拟机收到恢复或倍率字节：${JSON.stringify(resumeOrOverrideAfterStop)}`);
+    } finally {
+      await env.close();
+    }
+  },
+);
+
+test(
+  "真实隔离 moss-host + sim-grbl：取消后续雕前 Ctrl+C（SIGINT）——绝不发 resume、模拟机零后续运动指令且报告醒目提示（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 15, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      const outDir = join(env.tempRoot, "out-sigint-before-resume");
+      const child = spawn(
+        process.execPath,
+        [
+          DRYRUN_BENCH_SCRIPT,
+          "--url", env.host.baseUrl,
+          "--runtime-dir", env.runtimeDir,
+          "--out-dir", outDir,
+          "--mode", "network",
+          "--host", "127.0.0.1",
+          "--telnet-port", String(env.sim.port),
+          "--scenario", "dryrun_cancel_and_resume,dryrun_jog_and_return_origin",
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += String(d); });
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      const exitPromise = waitForChildExit(child, 15_000);
+
+      // 等取消动作向模拟机发出 0x21 (FeedHold) 或 0x18 (SoftReset)，立即在续雕前送出 SIGINT
+      const cancelResetEvent = await waitForCondition(
+        () => env.sim.events.find((e) => e.type === "realtime" && (e.byte === 0x21 || e.byte === 0x18)),
+        15_000,
+        10,
+      );
+      assert.ok(cancelResetEvent, `未等到取消阶段的实时停机字节；stdout=${stdout} stderr=${stderr}`);
+      const sigintAtMs = Date.now();
+      child.kill("SIGINT");
+
+      const exit = await exitPromise;
+      assert.notEqual(exit.code, 0, `SIGINT 中止必须非 0 退出：${JSON.stringify(exit)}`);
+
+      const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
+      const summary = JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8"));
+      const steps = readStepsJsonl(outDir);
+
+      // 绝不发出 resume，也绝不启动后续点动场景
+      const resumeSteps = steps.filter((s) => s.route === "/api/workflow" && s.request?.action === "resume");
+      assert.equal(resumeSteps.length, 0, `SIGINT 后绝不能发出 resume：${JSON.stringify(resumeSteps)}`);
+      assert.equal(steps.some((s) => s.scenario === "dryrun_jog_and_return_origin"), false);
+      assert.equal(summary.interruptedSignal, "SIGINT");
+      assert.equal(summary.cleanup?.triggered, true);
+      assert.equal(summary.cleanup?.allConfirmedStopped, false, `取消作业在 stop-targets 中为 unknown，不得判停稳：${JSON.stringify(summary.cleanup)}`);
+      assert.match(reportMd, /机器可能仍在运动，请人工确认/, `报告须醒目提示人工确认：${reportMd.slice(0, 600)}`);
+
+      // 模拟机线缆层：取消软复位 0x18 之后，模拟机收到 0 条运动指令
+      const snap = env.sim.snapshot();
+      const lastReset = [...snap.events].reverse().find((e) => e.type === "realtime" && e.byte === 0x18);
+      assert.ok(lastReset, `取消流程应向模拟机发出 0x18：${JSON.stringify(snap.events.filter((e) => e.type === "realtime"))}`);
+      const wireAfterCancelReset = snap.events.slice(snap.events.indexOf(lastReset) + 1);
+      const motionLinesAfterCancel = wireAfterCancelReset.filter((e) => e.type === "line" && isMotionGcodeLine(e.line));
+      assert.equal(motionLinesAfterCancel.length, 0, `取消+SIGINT 后模拟机绝不得再收到运动指令：${JSON.stringify(motionLinesAfterCancel)}`);
+      assert.ok(sigintAtMs > 0);
+    } finally {
+      await env.close();
+    }
+  },
+);
+
+test(
+  "真实隔离 moss-host + sim-grbl：作业运行中断开模拟机——锁死后续场景、模拟机零后续运动指令且报告醒目提示（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 15, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      // 握手与开空跑完成后，再注入「执行第 6 行 G-code 时强制断开 TCP 连接」故障
+      env.sim.setFaults({ disconnectAfterLines: 6 });
+
+      const outDir = join(env.tempRoot, "out-sim-disconnect");
+      const res = await runDryRunBench({
+        url: env.host.baseUrl,
+        runtimeDir: env.runtimeDir,
+        outDir,
+        ...env.connOpts,
+        scenarios: ["dryrun_text_small", "dryrun_jog_and_return_origin"],
+        installSignalHandlers: false,
+        log: () => {},
+      });
+
+      assert.notEqual(res.exitCode, 0, "模拟机中途断开必须非 0 退出");
+      assert.equal(res.summary.scenarios.length, 1, `前序作业停机未确认后不得运行后续场景：${JSON.stringify(res.summary.scenarios)}`);
+      assert.equal(res.summary.scenarios[0].id, "dryrun_text_small");
+      assert.equal(res.summary.scenarios[0].status, "failed");
+      assert.equal(res.summary.cleanup?.triggered, true);
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false, `断连作业在 stop-targets 为 unknown，不得判停稳：${JSON.stringify(res.summary.cleanup)}`);
+      assert.ok(res.summary.motionLockReason, "断连后必须锁死后续运动请求");
+
+      const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
+      assert.match(reportMd, /机器可能仍在运动，请人工确认/, `报告首部必须醒目标注人工确认：${reportMd.slice(0, 600)}`);
+
+      const steps = readStepsJsonl(outDir);
+      assert.equal(
+        steps.some((s) => s.scenario === "dryrun_jog_and_return_origin"),
+        false,
+        "后续点动场景绝不能发起任何请求",
+      );
+
+      // 模拟机线缆层：注入 disconnect 故障并断开连接之后，模拟机绝不再收到任何运动指令（含新连接）
+      const snap = env.sim.snapshot();
+      const faultEvent = snap.events.find((e) => e.type === "fault" && e.fault === "disconnect");
+      assert.ok(faultEvent, "应实际触发模拟机中途断开故障");
+      const disconnectEvent = snap.events.find((e) => e.type === "disconnect" && e.connId === faultEvent.connId);
+      assert.ok(disconnectEvent, "应记录原连接断开事件");
+      const wireAfterDisconnect = snap.events.slice(snap.events.indexOf(disconnectEvent) + 1);
+      const motionLinesAfterDisconnect = wireAfterDisconnect.filter((e) => e.type === "line" && isMotionGcodeLine(e.line));
+      const newConnMotion = snap.events.filter((e) => e.connId > faultEvent.connId && e.type === "line" && isMotionGcodeLine(e.line));
+      assert.equal(
+        motionLinesAfterDisconnect.length,
+        0,
+        `模拟机中途断开后绝不得再收到运动指令：${JSON.stringify(motionLinesAfterDisconnect)}`,
+      );
+      assert.equal(
+        newConnMotion.length,
+        0,
+        `模拟机中途断开后绝不得重连下发新运动指令：${JSON.stringify(newConnMotion)}`,
+      );
+    } finally {
+      await env.close();
+    }
+  },
+);

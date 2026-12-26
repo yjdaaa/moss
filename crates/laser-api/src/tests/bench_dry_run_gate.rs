@@ -1562,3 +1562,38 @@ fn dryrun_tag_persistent_session_reuse_toctou_blocks_with_zero_writes() {
         .unwrap();
     assert_eq!(rec.payload["status"], "preview_ready");
 }
+
+/// M1：`/api/system/info` 与 `POST /api/settings` 必须声明 `laser_bench_dry_run_enforced: true`，
+/// 供新 L2 脚本与统一命令识别后端是否支持强制空跑门禁，拒绝误连旧版 MOSS。
+#[test]
+fn system_info_and_settings_report_laser_bench_dry_run_enforced_true() {
+    let rig = BenchRig::new(false);
+    let (info_st, info_body) = rig.service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert_eq!(info_st, 200, "{info_body}");
+    assert_eq!(
+        info_body["result"]["laser_bench_dry_run_enforced"], true,
+        "/api/system/info 必须显式返回 laser_bench_dry_run_enforced: true: {info_body}"
+    );
+
+    rig.service
+        .set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 23,
+        });
+    let (set_st, set_body) = rig.service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": true}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(set_st, 200, "{set_body}");
+    assert_eq!(
+        set_body["result"]["laser_bench_dry_run_enforced"], true,
+        "/api/settings 必须显式返回 laser_bench_dry_run_enforced: true: {set_body}"
+    );
+}

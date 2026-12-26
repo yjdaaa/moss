@@ -301,7 +301,7 @@ export async function probeLocalLaserWeb({ runtimeDir = null, timeoutMs = 2_500 
   const rt = runtimeDir ? resolve(runtimeDir) : defaultRuntimeDir();
   const empty = {
     initialized: false, reachable: false, port: null,
-    laser_connected: null, laser_idle: null, laser_dry_run_enabled: null, busy_jobs: null,
+    laser_connected: null, laser_idle: null, laser_dry_run_enabled: null, laser_bench_dry_run_enforced: null, busy_jobs: null,
   };
   if (!isRuntimeDirInitialized(rt)) {
     return { ...empty, reason_code: "moss_not_running", reason: "当前运行目录未初始化（MOSS 未在此运行目录启动，未探测默认端口）", next_step: "请先启动 MOSS 桌面端并在工作台连接激光雕刻机。" };
@@ -341,6 +341,7 @@ export async function probeLocalLaserWeb({ runtimeDir = null, timeoutMs = 2_500 
       laser_connected: sysValid ? sys.laser_connected === true : null,
       laser_idle: stopJobs !== null ? stopJobs.length === 0 : null,
       laser_dry_run_enabled: sysValid ? sys.laser_dry_run_enabled === true : null,
+      laser_bench_dry_run_enforced: sysValid ? sys.laser_bench_dry_run_enforced === true : null,
       busy_jobs: stopJobs,
       reason_code: !sysValid ? "system_info_unavailable" : stopJobs === null ? "stop_targets_unavailable" : null,
       reason: !sysValid ? "无法读取 /api/system/info，激光连接状态未知" : stopJobs === null ? "无法读取 /api/jobs/stop-targets，激光空闲状态未知" : null,
@@ -1185,7 +1186,20 @@ const CHILD_TRANSLATORS = {
   },
 
   laser_dryrun: ({ childExitCode, summary }) => {
-    if (summary?.precheckBlocked === true) return childOut("not_tested", 3, "device_dryrun", 0, 0, 0, summary.precheckReason || summary.blockReason || "L2 空跑预检未通过（未触碰设备）", "确认激光机已连且空闲，并由用户在桌面手动打开空跑开关。");
+    if (summary?.precheckBlocked === true) {
+      return childOut(
+        "not_tested",
+        3,
+        "device_dryrun",
+        0,
+        0,
+        0,
+        summary.precheckReason || summary.blockReason || "L2 空跑预检未通过（未触碰设备）",
+        /请先更新\s*MOSS/.test(summary.precheckReason || "")
+          ? "请先更新 MOSS 桌面端后再运行 L2 空跑。"
+          : "确认激光机已连且空闲，并由用户在桌面手动打开空跑开关。",
+      );
+    }
     if (childExitCode === 2 || (summary?.safetyViolationCount ?? 0) > 0) {
       const total = Number(summary?.totalScenarios) || 0;
       const passed = Number(summary?.passedScenarios) || 0;
@@ -1194,11 +1208,56 @@ const CHILD_TRANSLATORS = {
     if (!summary) return childOut("error", 1, "device_dryrun", 0, 0, 0, `L2 脚本未生成 summary.json（exit=${childExitCode}）`, "检查 MOSS 运行状态与 stderr。");
     const total = Number(summary.totalScenarios) || 0;
     const passed = Number(summary.passedScenarios) || 0;
-    if (total === 0) return childOut("error", 1, "device_dryrun", 0, 0, 0, "L2 实际执行场景数为 0，拒绝判为通过", "核对 --scenario 名称与机器状态。");
-    if (childExitCode !== 0 || passed < total || (summary.errorViolationCount ?? 0) > 0) {
-      return childOut("failed", 1, "device_dryrun", total, passed, Math.max(1, total - passed), `L2 空跑存在失败场景（通过 ${passed}/${total}，一般失败 ${summary.errorViolationCount ?? 0}）`, "查看子归档 report.md。");
+    const failed = Number(summary.failedScenarios) || Math.max(0, total - passed);
+    const notTestedCount = Number(summary.notTestedScenarios ?? summary.skippedScenarios) || 0;
+    const notTestedIds = Array.isArray(summary.scenarios)
+      ? summary.scenarios.filter((s) => s.status === "not_tested" || s.notTested || s.skipped).map((s) => s.id)
+      : [];
+    if (summary.cleanup?.triggered && summary.cleanup.allConfirmedStopped === false) {
+      return childOut(
+        "failed",
+        1,
+        "device_dryrun",
+        total,
+        passed,
+        Math.max(1, failed),
+        `L2 中止清理存在 ${summary.cleanup.unconfirmedCount ?? 1} 个未确认停稳作业——机器可能仍在运动，请人工确认`,
+        "立即到激光机旁确认机器已停止并核查子归档 report.md。",
+      );
     }
-    return childOut("passed", 0, "device_dryrun", passed, passed, 0);
+    if (total === 0) {
+      if (notTestedCount > 0 && (summary.errorViolationCount ?? 0) === 0 && !summary.dryRunClosedMidway && !summary.interruptedSignal) {
+        return childOut(
+          "not_tested",
+          3,
+          "device_dryrun",
+          0,
+          0,
+          0,
+          `L2 选中场景均未测到（未测 ${notTestedCount} 项${notTestedIds.length ? `：${notTestedIds.join("、")}` : ""}），未计为通过`,
+          "核对固件能力（如 $22 回零、FluidNC 行号断点）与场景配置后重试。",
+        );
+      }
+      return childOut("error", 1, "device_dryrun", 0, 0, 0, "L2 实际执行场景数为 0，拒绝判为通过", "核对 --scenario 名称与机器状态。");
+    }
+    if (childExitCode !== 0 || passed < total || failed > 0 || (summary.errorViolationCount ?? 0) > 0) {
+      const ntNote = notTestedCount > 0 ? `，未测 ${notTestedCount} 项` : "";
+      return childOut(
+        "failed",
+        1,
+        "device_dryrun",
+        total,
+        passed,
+        Math.max(1, failed),
+        `L2 空跑存在失败场景（通过 ${passed}/${total}${ntNote}，一般失败 ${summary.errorViolationCount ?? 0}）`,
+        "查看子归档 report.md。",
+      );
+    }
+    const out = childOut("passed", 0, "device_dryrun", passed, passed, 0);
+    if (notTestedCount > 0) {
+      out.notes = [`存在未测场景（${notTestedCount} 项${notTestedIds.length ? `：${notTestedIds.join("、")}` : ""}），未计入通过。`];
+    }
+    return out;
   },
 
   voice_tts: ({ childExitCode, summary, stderr, combinedOut, cloudIncluded }) => {
@@ -1468,6 +1527,12 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
         "请等待当前任务完成或确认停机，并确保本机 MOSS 接口正常。",
       );
     }
+    if (kind === "laser_dryrun" && probe.laser_bench_dry_run_enforced !== true) {
+      return notTested(
+        "当前运行的 MOSS 版本不支持后端强制空跑门禁（laser_bench_dry_run_enforced 未为 true），拒绝运行 L2 空跑以防空跑到期后变真出光",
+        "请先更新 MOSS 到包含后端强制空跑门禁的版本后再试。",
+      );
+    }
     if (kind === "laser_dryrun" && probe.laser_dry_run_enabled !== true) {
       return notTested("桌面端「允许 AI 真机空跑测试（不出光、限速）」开关未开启（绝不代开开关）", "请用户在桌面「AI 中心 › AI 测试与验收 › 激光雕刻机测试」手动打开空跑开关。");
     }
@@ -1697,7 +1762,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     samples.push(archive ? archive.appendSample(sample) : sample);
   }
 
-  const resultNotes = [...baseNotes];
+  const resultNotes = [...baseNotes, ...(translated.notes || [])];
   if (kind === "voice_asr" && childSummary?.comparison) {
     if (childSummary.comparison.sample_set_note) {
       resultNotes.push(childSummary.comparison.sample_set_note);
@@ -1758,7 +1823,22 @@ export async function runDoctor({ runtimeDir = null } = {}) {
     slot_bound: chk(boundSlots.length > 0, "user", manifestState.connected ? (boundSlots.length ? `已绑定 ${boundSlots.length} 槽（${boundSlots.join(", ")}）` : "无已绑定槽位") : "未连调试入口，无法查询", "请用户在桌面「AI 中心」为目标用途绑定模型。"),
     laser_connected: chk(laserWeb.reachable && laserWeb.laser_connected === true, "user", laserWeb.reachable ? (laserWeb.laser_connected === true ? "激光雕刻机实时已连接" : laserWeb.laser_connected === false ? "激光机未连接（laser_connected=false）" : laserWeb.reason) : laserWeb.reason, "请用户在桌面工作台连接激光雕刻机并完成握手。"),
     laser_idle: chk(laserWeb.reachable && laserWeb.laser_idle === true, "wait", laserWeb.reachable ? (laserWeb.laser_idle === true ? "无活动或待确认停机任务" : laserWeb.laser_idle === false ? `存在 ${laserWeb.busy_jobs.length} 个活动/待确认停机任务` : laserWeb.reason) : "未连 MOSS，空闲状态未知", "等待当前激光任务完成或确认停机。"),
-    laser_dry_run_switch: chk(laserWeb.reachable && laserWeb.laser_dry_run_enabled === true, "user", laserWeb.reachable ? (laserWeb.laser_dry_run_enabled === true ? "L2 空跑开关已开启" : laserWeb.laser_dry_run_enabled === false ? "L2 空跑开关关闭" : laserWeb.reason) : "未连 MOSS，开关状态未知", "请用户在桌面「AI 中心 › 激光雕刻机测试」手动打开空跑开关。"),
+    laser_dry_run_switch: chk(
+      laserWeb.reachable && laserWeb.laser_bench_dry_run_enforced === true && laserWeb.laser_dry_run_enabled === true,
+      "user",
+      laserWeb.reachable
+        ? laserWeb.laser_bench_dry_run_enforced !== true
+          ? "当前运行的 MOSS 版本不支持后端强制空跑门禁，请先更新 MOSS"
+          : laserWeb.laser_dry_run_enabled === true
+            ? "L2 空跑开关已开启（后端强制门禁已就绪）"
+            : laserWeb.laser_dry_run_enabled === false
+              ? "L2 空跑开关关闭"
+              : laserWeb.reason
+        : "未连 MOSS，开关状态未知",
+      laserWeb.reachable && laserWeb.laser_bench_dry_run_enforced !== true
+        ? "请先更新 MOSS 桌面端，再打开空跑开关。"
+        : "请用户在桌面「AI 中心 › 激光雕刻机测试」手动打开空跑开关。",
+    ),
     moss_host_binary: chk(hostBin, "ai", hostBin ? "已找到 moss-host 可执行文件" : "缺少 moss-host 构建产物", "由 AI 或开发者运行 cargo build -p moss-host --release。"),
     voice_helper_binary: chk(helperBin, "ai", helperBin ? "已找到 moss-voice-local" : "未找到 moss-voice-local", "由 AI 或开发者构建或安装 moss-voice-local。"),
     local_asr_models: chk(localAsr.length > 0, "user", localAsr.length ? `已安装 ${localAsr.join(", ")}` : "未安装本地 ASR 模型", "请用户在语音中心下载本地识别模型。"),
