@@ -48,7 +48,7 @@ node scripts/ai-test.mjs describe ai.slot
 | 测试类别 | 必备前提 | 谁来解决 |
 | --- | --- | --- |
 | `laser.sim` / `laser.gcode` / `ui.e2e` | 已构建 `moss-host`（`cargo build -p moss-host --release`） | AI / 开发者 |
-| `laser.geometry` | 已构建 `moss-host` + `frontend/node_modules/playwright` + 可用 Chromium/Chrome/Edge 浏览器 | AI / 开发者 |
+| `laser.geometry` | 最新已构建 `moss-host`（源码更新后须重编）+ `frontend/node_modules/playwright` + 可用 Chromium/Chrome/Edge 浏览器 | AI / 开发者 |
 | `ui.browser` / `ui.e2e` | `frontend/node_modules/playwright` 已安装 | AI / 开发者 |
 | `ai.slot` / `ai.chain` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（内置语音与官方小智模式均可开启；`ai.chain` 不要求内置语音服务运行，看 manifest `available`） | 用户 |
 | `voice.tts` | MOSS 运行中 + 开启调试注入 + 启动内置语音服务 | 用户 |
@@ -64,6 +64,7 @@ node scripts/ai-test.mjs describe ai.slot
 ```bash
 node scripts/ai-test.mjs run laser.gcode
 node scripts/ai-test.mjs run laser.geometry
+node scripts/ai-test.mjs run laser.geometry --self-check
 node scripts/ai-test.mjs run laser.geometry --svg demo.svg --style fill --width 40
 node scripts/ai-test.mjs run ai.slot --slot draw_image
 node scripts/ai-test.mjs run ai.slot --slot voice_llm --count 3 --accept-cost
