@@ -71,6 +71,7 @@ import {
 
 export function DrawPage({
   onOpenTwin,
+  onOpenTwinHistory,
   active = true,
   connectionStatus = null,
   setConnectionStatus = null,
@@ -575,7 +576,7 @@ export function DrawPage({
     : drawMode === "outline" ? "描轮廓"
     : ({ outline: "只描边", fill: "涂满", cut: "切下来" })[effectiveVectorStyle];
   const hasWhite = canvasElements.some((el) => !el.isDeleted && !isDrawReferenceElement(el)
-    && [el.strokeColor, el.backgroundColor].some((value) => /^#(?:fff|ffffff)$/i.test(value)));
+    && [el.strokeColor, el.backgroundColor].some((value) => /^(?:white|#fff|#(?:f[6-9a-f]){3})$/i.test(value)));
   const selectedLayerKind = (() => {
     if (!selectedIdsList.length) return "";
     const byId = new Map(canvasElements.map((el) => [el?.id, el]));
@@ -677,8 +678,8 @@ export function DrawPage({
         hostReady, canConfirmSend, externalBusy, externalReason, openSendConfirmation, runFraming,
         onOpenConnection, generatePreview,
       }} open={setPanel} onAi={() => setAiGenerateOpen(true)} jobActive={localDrawJobActive} />
-      <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin}
-          previewNote={previewStale ? "" : previewNote} status={status} previewError={previewError}
+      <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin} onOpenTwinHistory={onOpenTwinHistory}
+          previewNote={previewNote} status={status} previewError={previewError}
           files={{ importInputRef, importSvgInputRef, downloadScene, downloadPng, hasReferenceBackdrop,
             clearReferenceElements, canUndoClear, undoClearCanvas, clearCanvas }}
           materialCardProps={{
@@ -823,7 +824,7 @@ export function DrawPage({
       {confirmOpen && (
         <SendConfirmDialog
           summary={jobSummary}
-          originNote={drawOriginNote(result?.result)}
+          originNote={drawOriginNote(result?.result, form.origin)}
           target={hostReady ? drawTargetLabel(form) : ""}
           sdAvailable={!isSerial(form) && Boolean(connectionStatus?.isFluidnc)}
           busy={busy}

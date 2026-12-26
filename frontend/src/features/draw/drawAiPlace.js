@@ -1,3 +1,4 @@
+import { fitDrawContent } from "./fitDrawContent.js";
 import { convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import { showConfirm } from "../../appDialog.js";
 import { assignUnlayeredToDefaultLayers } from "../../drawAiEdit.js";
@@ -134,7 +135,7 @@ export async function placeAiResultOnCanvas({
   selectionAi.commitWithUndo(next, { before: [], addedIds: [element.id], layersBefore, layersAfter: layers, label: "AI 生图" });
   if (layers !== layersBefore) setLayersPanelOpen(true);
   setHasSceneImages(hasSceneImageElements(next));
-  setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
+  setTimeout(() => fitDrawContent(api, [element]), 40);
   const text = [
     `已放到画布：${preset.label}（${Number(placedSize.width_mm).toFixed(0)}×${Number(placedSize.height_mm).toFixed(0)} mm）`,
     ...notes,

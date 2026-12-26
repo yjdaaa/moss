@@ -336,7 +336,7 @@ export function useDrawJob({
     if (!workflowId) return;
     if (previewStale) {
       setStatus("画布或参数已改动，请先重新生成预览后再发送");
-      void showAlertFn("画布图形或左侧参数已改动，当前预览仍是上一版旧图；请先点击「重新生成预览」。", {
+      void showAlertFn("画布图形或参数已改动，当前预览仍是上一版旧图；请先点击「重新生成预览」。", {
         title: "预览已过期",
         tone: "warning",
       });
@@ -486,7 +486,7 @@ export function useDrawJob({
       }
       if (previewStale) {
         setStatus("画布或参数已改动，当前中断任务已过期，请先重新生成预览");
-        void showAlertFn("画布或左侧参数已修改，禁止在旧刀路上直接断点续雕！请先点击「重新生成预览」。", {
+        void showAlertFn("画布或参数已修改，禁止在旧刀路上直接断点续雕！请先点击「重新生成预览」。", {
           title: "预览已过期 · 拦截续雕",
           tone: "warning",
         });

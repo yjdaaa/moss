@@ -1,3 +1,4 @@
+import { fitDrawContent } from "./fitDrawContent.js";
 import { DrawStatus } from "./DrawStatus.jsx";
 import React, { useEffect, useState } from "react";
 import { CaptureUpdateAction, convertToExcalidrawElements, newElementWith } from "@excalidraw/excalidraw";
@@ -77,6 +78,7 @@ export function DrawStyle({ api, close }) {
 export function DrawTools({ api, stage, open, onAi, empty, status, warning, alert, undoClear, children }) {
   const touch = useTouchPointer();
   const [tool, setTool] = useState("selection");
+  const [outside, setOutside] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [hint, setHint] = useState("");
   const [history, setHistory] = useState({});
@@ -88,6 +90,7 @@ export function DrawTools({ api, stage, open, onAi, empty, status, warning, aler
         api.setActiveTool({ type: "selection" });
         return;
       }
+      setOutside(state.scrolledOutside);
       setTool(type);
       setZoom(Math.round(state.zoom.value * 100));
       setHint(drawToolHint(state, elements, { touch }));
@@ -132,6 +135,7 @@ export function DrawTools({ api, stage, open, onAi, empty, status, warning, aler
         <Button size="sm" onClick={() => open("import")}>导入图案</Button>
       </div>
     </div> : null}
+    {outside && <Button id="draw-return" onClick={() => api.scrollToContent()}>滚动回到内容</Button>}
     <DrawStatus {...{ status, hint, warning, alert, undoClear }} />
     <div className="m-draw-bottom">
       <div className="m-draw-float">
@@ -141,7 +145,7 @@ export function DrawTools({ api, stage, open, onAi, empty, status, warning, aler
       {children}
       <div className="m-draw-float m-draw-zoom">
         <IconButton label="缩小" onClick={() => click(".zoom-out-button")}><Minus /></IconButton>
-        <button type="button" title="让图案回到画面中间" onClick={() => api?.scrollToContent(undefined, { fitToContent: true })}>{zoom}%</button>
+        <button type="button" title="让图案回到画面中间" onClick={() => api && fitDrawContent(api)}>{zoom}%</button>
         <IconButton label="放大" onClick={() => click(".zoom-in-button")}><Plus /></IconButton>
       </div>
     </div>

@@ -222,13 +222,13 @@ export function pointerFireConfirm({ targetLabel, power, durationMs, first }) {
 // ── 画板入口（2026-11-16）：对位结果沿用画板的作业摘要、确认框与重复发送防呆 ──
 
 /** 画板“开始雕刻”确认框与提示里的对刀起点文字。 */
-export function drawOriginNote(record) {
+export function drawOriginNote(record, fallbackOrigin = "lower_left") {
   if (record?.registration) {
     return typeof record?.artifacts?.origin_note === "string" && record.artifacts.origin_note
       ? record.artifacts.origin_note
       : "开刻前激光头必须停在第 2 个对位标记上（记录第 2 点时的位置）";
   }
-  if (record?.artifacts?.origin === "center") return "开刻前把激光头移到图案中心（走边框与正式开刻共用该起点）";
+  if ((record?.artifacts?.origin ?? fallbackOrigin) === "center") return "开刻前把激光头移到图案中心（走边框与正式开刻共用该起点）";
   return "开刻前把激光头移到作品左下角（走边框与正式开刻共用该起点）";
 }
 
@@ -236,7 +236,7 @@ export function drawOriginNote(record) {
  * 画板走边框范围：优先采用后端计算的 `artifacts.frame_mm`（已含两点对位变换、光栅越界余量与双向扫描偏移）；
  * 仅在无 `frame_mm` 且非对位结果时回退读取作业摘要宽高；缺失或非法时返回 null（绝不静默兜底 100mm）。
  */
-export function drawFramingExtent(record) {
+export function drawFramingExtent(record, fallbackOrigin = "lower_left") {
   const frame = record?.artifacts?.frame_mm;
   const keys = ["min_x", "max_x", "min_y", "max_y"];
   if (frame && keys.every((key) => finite(frame[key]) !== null)) {
@@ -248,7 +248,7 @@ export function drawFramingExtent(record) {
       height: Math.round((box.max_y - box.min_y) * 1000) / 1000,
     };
   }
-  if (record?.registration || record?.artifacts?.origin === "center") {
+  if (record?.registration || (record?.artifacts?.origin ?? fallbackOrigin) === "center") {
     return null;
   }
   const summary = record?.draw_lab?.job_summary;

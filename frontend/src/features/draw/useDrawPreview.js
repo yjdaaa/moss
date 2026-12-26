@@ -167,7 +167,10 @@ export function useDrawPreview({
   const inputKey = JSON.stringify([sceneRev, currentFormSig]);
   const inputRef = useRef(inputKey);
   inputRef.current = inputKey;
+  const recordedOrigin = result?.result?.artifacts?.origin;
+  const wrongOrigin = !result?.result?.registration && recordedOrigin && form.origin && recordedOrigin !== form.origin;
   const previewStale = Boolean(workflowId) && (
+    wrongOrigin ||
     workflowId === invalidatedId || !previewSnap?.formSig ||
     isDrawPreviewStale(previewSnap, { sceneRev, formSig: currentFormSig })
   );
@@ -180,6 +183,7 @@ export function useDrawPreview({
   const jobSummary = rawJobSummary
     ? {
         ...rawJobSummary,
+        thickness_mm: rawJobSummary.thickness_mm ?? rawJobSummary.requested_thickness_mm,
         power_scale:
           rawJobSummary.power_scale
           ?? result?.result?.artifacts?.actual_params?.power_scale
@@ -470,8 +474,9 @@ export function useDrawPreview({
     previewStaleRef,
     previewActionSeqRef,
     previewBusySeqRef,
-    previewNote,
-    previewError,
+    previewNote: workflowId && !previewStale ? previewNote : "",
+    previewError: wrongOrigin && previewSnap?.formSig === currentFormSig
+      ? "预览起点与画板设置不符，请重新生成。" : previewError,
     inputKey,
     currentFormSig,
     buildDrawFormSig,

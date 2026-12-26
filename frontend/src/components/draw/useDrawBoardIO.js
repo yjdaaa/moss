@@ -1,3 +1,4 @@
+import { fitDrawContent } from "../../features/draw/fitDrawContent.js";
 import { useCallback, useEffect } from "react";
 import { convertToExcalidrawElements, exportToBlob, newElementWith } from "@excalidraw/excalidraw";
 import { apiFetch } from "../../api/client.js";
@@ -84,7 +85,7 @@ export function useDrawBoardIO({
         elements: parsed.elements,
         appState: { ...parsed.appState, viewBackgroundColor: "transparent" },
       });
-      setTimeout(() => excalidrawAPI.scrollToContent?.(parsed.elements, { fitToContent: true }), 40);
+      setTimeout(() => fitDrawContent(excalidrawAPI, parsed.elements), 40);
       setSceneRev(computeSceneRevision(parsed.elements));
       setHasSceneImages(hasSceneImageElements(parsed.elements));
       onImportLayers?.(parsed.layers || null, parsed.elements);
@@ -145,7 +146,7 @@ export function useDrawBoardIO({
         sceneDirtyRef.current = true;
       }
       excalidrawAPI.updateScene({ elements: next });
-      setTimeout(() => excalidrawAPI.scrollToContent?.(next.filter((el) => !el.isDeleted), { fitToContent: true }), 40);
+      setTimeout(() => fitDrawContent(excalidrawAPI, next.filter((el) => !el.isDeleted)), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
       setStatus(
         reference.temporary
@@ -202,7 +203,7 @@ export function useDrawBoardIO({
       const next = [...current, element];
       sceneDirtyRef.current = true;
       api.updateScene({ elements: next });
-      setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
+      setTimeout(() => fitDrawContent(api, [element]), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
       setHasSceneImages(hasSceneImageElements(next));
       if (kind === "DXF") {

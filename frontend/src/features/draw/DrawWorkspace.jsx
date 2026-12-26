@@ -1,3 +1,4 @@
+import { fitDrawContent } from "./fitDrawContent.js";
 import React from "react";
 import { Button, Group, LinkButton, Row, Sheet } from "../../ui/index.js";
 import { materialLook } from "../../materials/materialLook.js";
@@ -12,7 +13,7 @@ const titles = {
 };
 
 export function DrawPanels({
-  panel, open, drawSyncWarning, materialCardProps, sendCardProps, files, onOpenTwin, status, previewNote, previewError,
+  panel, open, drawSyncWarning, materialCardProps, sendCardProps, files, onOpenTwin, onOpenTwinHistory, status, previewNote, previewError,
 }) {
   const close = () => open("");
   const { excalidrawAPI: api, busy, result, workflowId, previewStale, jobStatusUnknown } = sendCardProps;
@@ -35,6 +36,8 @@ export function DrawPanels({
             chevron onClick={() => open("send")} />
           <Row id="draw-twin" title="立体看看" disabled={!canPreview} disabledReason="需要当前图案的预览"
             onClick={run(() => onOpenTwin(result.result))} />
+          <Row id="draw-twin-history" title="推演最近的任务" subtitle="选择历史刀路，逐行、循环或分层查看" chevron
+            onClick={run(onOpenTwinHistory)} />
           <Row title="大小和起点" chevron onClick={() => open("size")} />
           <Row title="怎么刻" subtitle="分层、功率和速度" chevron onClick={() => open("craft")} />
           <Row id="draw-dock-connection" title="连接雕刻机" subtitle={sendCardProps.connectionView.targetText} value={sendCardProps.connectionView.statusText}
@@ -55,7 +58,7 @@ export function DrawPanels({
         </Group>
         <Group label="画布">
           <Row title="线条和遮盖" id="draw-style" onClick={() => open("style")} />
-          <Row title="让图案回到画面中间" onClick={run(() => api.scrollToContent(undefined, { fitToContent: true }))} />
+          <Row title="让图案回到画面中间" onClick={run(() => fitDrawContent(api))} />
           <Row title="搜索文字" onClick={run(() => api.toggleSidebar({ name: "default", tab: "search", force: true }))} />
           <Row title="快捷键和帮助" onClick={run(() => api.updateScene({ appState: { openDialog: { name: "help" } } }))} />
         </Group>

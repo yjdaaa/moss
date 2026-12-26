@@ -1,3 +1,5 @@
+/* 叠在任务面板上时，焦点陷阱在首帧就要认出确认框是顶层。保留面板入场动画。 */
+.m-scrim:has(> #draw-confirm) { animation: none; }
 .m-draw {
   flex: 1;
   min-height: 0;
@@ -200,6 +202,8 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 #draw-sync-warning { pointer-events: auto; }
 .m-draw-sheet :is(.job-summary-card.compact, .summary-item) { background: var(--m-surface-2) !important; }
 .m-draw-sheet .job-summary-card.compact .summary-item { background: var(--m-surface) !important; }
+.m-draw-sheet .confirm-device { background: var(--m-surface-2); border-color: var(--m-line); }
+.m-draw-sheet .confirm-device svg { color: var(--m-acc); }
 .m-draw-sheet .draw-label.checkbox-row { color: var(--m-ink) !important; }
 .m-draw-sheet .wb-params { padding: 10px; }
 .m-draw-sheet .summary-badge.ok { color: var(--m-green-ink); background: var(--m-green-soft); }
@@ -208,3 +212,9 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   .m-draw { padding-inline: 4px; }
   .m-draw-tools { max-width: 100%; padding-inline: 0; }
 }
+
+.m-draw-stage .excalidraw .scroll-back-to-content { display: none; }
+#draw-return { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; min-height: 44px; }
+.m-shell.is-draw-active .float-dock-stack { bottom: 100px; }
+html.is-phone .m-shell.is-draw-active .float-dock-stack { bottom: calc(var(--m-h-tabs) + 190px); }
+html.is-phone-landscape .m-shell.is-draw-active .float-dock-stack { bottom: calc(124px + env(safe-area-inset-bottom, 0px)); }

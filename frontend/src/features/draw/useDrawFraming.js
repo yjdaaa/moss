@@ -61,7 +61,7 @@ export function useDrawFraming({
       }
       if (blockIfDrawDeviceUnavailable("走边框失败 · 所选通道未连接")) return;
       const expectedTargetKey = connectionTargetKey(formRef.current);
-      const extent = drawFramingExtent(result?.result);
+      const extent = drawFramingExtent(result?.result, form.origin);
       if (!extent) {
         setStatus("当前任务没有可走的边框范围");
         return;

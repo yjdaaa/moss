@@ -665,8 +665,9 @@ export function AppShell() {
             >
               <Suspense fallback={<RouteLoadingCard />}>
                 <DrawPage
-                  onOpenTwin={openTwinFromMake}
                   active={drawActive}
+                  onOpenTwin={openTwinFromMake}
+                  onOpenTwinHistory={() => navigateTo("/device/twin")}
                   connectionStatus={connectionStatus}
                   setConnectionStatus={setConnectionStatus}
                   onOpenConnection={openConnectionModal}

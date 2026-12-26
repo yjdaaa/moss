@@ -241,7 +241,7 @@ export function DrawSendCard({
         {canActOnWorkflow && !previewStale ? (
           <div className="draw-send-origin wb-origin-inline" id="draw-origin-note">
             <OriginBadge origin={origin} />
-            <span>{drawOriginNote(result?.result)}</span>
+            <span>{drawOriginNote(result?.result, form.origin)}</span>
           </div>
         ) : null}
         {framingNote ? (
@@ -352,7 +352,7 @@ export function DrawSendCard({
           </div>
         ) : null}
 
-        {/* 3 项低频进阶区默认折叠，保持抽屉主次清晰 */}
+        {/* 3 项低频进阶区默认折叠，保持任务面板主次清晰 */}
         <WorkbenchHeadJogPanel
           idPrefix="draw"
           foldId="draw-head-jog"
