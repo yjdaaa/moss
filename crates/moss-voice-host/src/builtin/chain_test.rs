@@ -573,7 +573,7 @@ impl BuiltinVoice {
     /// 整条语音链路端到端连贯试跑（内部完整入口，支持桌面默认与 AI 调试入口选项）：
     /// `测试录音 → 1. 拾音判停 → 2. 语音识别 → 3. Jev 粗筛 → 4. 大模型回复 → 5. 语音合成`。
     #[cfg(test)]
-    fn fire_chain_step_resolved_hook(&self, step: &'static str) {
+    pub(super) fn fire_chain_step_resolved_hook(&self, step: &'static str) {
         let cb = self
             .on_chain_step_resolved_for_test
             .lock()

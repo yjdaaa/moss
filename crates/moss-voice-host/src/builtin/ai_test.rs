@@ -1806,6 +1806,9 @@ impl BuiltinVoice {
             ));
         }
 
+        #[cfg(test)]
+        self.fire_chain_step_resolved_hook("priced");
+
         // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号与语音设置未发生并发漂移。
         let expected_settings_json = serde_json::to_string(&settings).ok();
         let quota_slot: Arc<Mutex<Option<Result<DebugQuotaSnapshot, DebugApiReject>>>> =
@@ -1827,11 +1830,20 @@ impl BuiltinVoice {
                     .map(|s| s.registry_revision)
             });
             let current_settings_json = serde_json::to_string(&host_builtin.settings()).ok();
-            if current_rev != expected_rev || current_settings_json != expected_settings_json {
+            // 此处已持 chain_test_lock（与删除本地模型互斥）：估价后模型被删会改走云端，须按现状重算并比对
+            let (_, _, _, current_bill, current_reserve) = host_builtin.preview_chain_test_plan(
+                Some(&effective_local),
+                override_forces_local_tts,
+                has_recording,
+            );
+            if current_rev != expected_rev
+                || current_settings_json != expected_settings_json
+                || (current_bill, current_reserve) != (may_bill, reserve)
+            {
                 let reject = DebugApiReject::new(
                     409,
                     "config_changed",
-                    "预扣校验与执行之间账本或语音设置已变更，已中止本次整链测试（0 外发、0 预扣）",
+                    "预扣校验与执行之间账本、语音设置或本地模型已变更，已中止本次整链测试（0 外发、0 预扣）",
                     "请重新发起整链测试以按最新配置核验费用。",
                     true,
                 );

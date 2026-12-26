@@ -4028,3 +4028,85 @@ fn round3_loading_fake_speech_exits_on_disable_switch_and_on_voice_stop() {
 
     builtin.shutdown();
 }
+
+/// 估价时合成走本地（不计费），估价后、整链拿到与删除互斥的锁之前模型被删：不得按旧估价改走云端。
+#[test]
+fn chain_test_reprices_under_lock_when_local_model_deleted_after_pricing() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        while listener.accept().is_ok() {
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let tts_model = "qwen3_tts_0_6b";
+    install_stub_tts_model(&builtin, tts_model);
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_local.vad = false;
+    vs.builtin_local.asr = false;
+    vs.builtin_local.tts = true;
+    vs.builtin_local.tts_model = tts_model.into();
+    vs.builtin_local.jev_filter_enabled = false;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    for (slot, model) in [
+        (ModelSlotKind::VoiceAsr, "whisper-1"),
+        (ModelSlotKind::VoiceLlm, "llm"),
+        (ModelSlotKind::VoiceTts, "tts-1"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+    }
+
+    let model_dir = builtin.models.path_if_installed(tts_model).unwrap();
+    let deleted = Arc::new(AtomicBool::new(false));
+    let deleted_hook = deleted.clone();
+    *builtin.on_chain_step_resolved_for_test.lock().unwrap() = Some(Arc::new(move |step| {
+        if step == "priced" {
+            fs::remove_dir_all(&model_dir).unwrap();
+            deleted_hook.store(true, Ordering::SeqCst);
+        }
+    }));
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let res = blocking_client()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/voice/chain-test"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({"accept_cost": true}))
+        .send()
+        .unwrap();
+    let status = res.status();
+    let body = res.json::<Value>().unwrap();
+    assert!(deleted.load(Ordering::SeqCst), "必须先走到估价：{body}");
+    assert_eq!(
+        (status.as_u16(), body["error"].as_str()),
+        (409, Some("config_changed")),
+        "{body}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "估价失效后必须 0 外发");
+    assert_eq!(
+        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
+        0,
+        "估价失效后必须 0 预扣"
+    );
+    builtin.shutdown();
+}
