@@ -306,7 +306,7 @@ try {
                 workflow_id: "wf-recent-1",
                 source_type: "text",
                 status: "completed",
-                updated_at: 1764100000,
+                updated_at: Math.floor(Date.now() / 1000),
                 input: { text: "李四\n2026", font_size_mm: 9, text_fill: "hatch", origin: "center", material: "椴木", thickness_mm: 3 },
                 artifacts: { actual_params: { laser_max_power: 300, power_scale: 1000, feed_rate: 1500, passes: 1 } },
               }],
@@ -326,7 +326,6 @@ try {
       body: JSON.stringify({ success: true, result: { workflows: [], jobs: [], ports: [], mcp: {}, approvals: [] } }),
     });
   });
-
 
   const nav = (name) => page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name, exact: true }).click();
   const navEstop = page.locator("#nav-estop");
@@ -377,8 +376,29 @@ try {
   assert.equal(apiCalls.lastTextBody?.width_mm, 80);
   assert.equal(apiCalls.lastTextBody?.height_mm, 40);
 
+  // 对位移到「更多设置」里，方向键只在开启点动后显示，记录两点前不可生成对位预览。
+  await page.getByTestId("make-row-more").click();
+  await page.getByRole("button", { name: /^对准两个标记点/ }).click();
+  await page.locator("#wb-registration > summary").click();
+  await page.locator("#wb-reg-arm-jog").waitFor();
+  assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
+  const registration = page.locator("#wb-reg-preview");
+  assert.equal(await registration.isDisabled(), true);
+  await registration.scrollIntoViewIfNeeded();
+  await waitFrames();
+  assert.ok(await registration.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }), "对位预览按钮中心不能被底栏或其他面板遮住");
+
   apiCalls.serveRecent = true;
   await page.reload({ waitUntil: "domcontentloaded" });
+  // 快捷反馈现在针对刚完成的作品，随未连接提示折叠在首页。
+  await page.getByRole("button", { name: /还有 \d+ 条/ }).click();
+  const feedback = page.waitForRequest((r) => r.url().endsWith("/api/feedback") && r.method() === "POST");
+  await page.getByRole("button", { name: "太浅了", exact: true }).click();
+  assert.deepEqual((await feedback).postDataJSON(), { workflow_id: "wf-recent-1", feedback_text: "刻得太浅了" });
+  assert.equal(apiCalls.confirmSend, 0, "提交反馈不得发起雕刻");
   await page.locator('[data-work-id="wf-recent-1"]').click();
   assert.equal(await input.inputValue(), "李四\n2026");
   await page.getByTestId("make-sheet").getByText(/当前：排线填充/).waitFor();
@@ -625,7 +645,6 @@ try {
   await sendDialog.getByRole("button", { name: "取消" }).click();
   await sendDialog.waitFor({ state: "detached", timeout: 5_000 });
 
-
   await nav("设备");
   await page.getByRole("button", { name: "自动找机器" }).waitFor();
   await page.waitForTimeout(700);
@@ -649,6 +668,12 @@ try {
   await page.getByTestId("app-dialog").getByRole("button", { name: "断开", exact: true }).click();
   await hwPill.filter({ hasText: "未连接雕刻机" }).waitFor();
   assert.equal(apiCalls.connectionDisconnect, 1);
+  // 终端随「雕刻机」进入设备子页，先前在连接面板发生的握手也要能回看。
+  await page.getByTestId("device-entry-laser").click();
+  if (await page.locator("#tab-console-feed").getAttribute("aria-selected") !== "true") {
+    await page.locator("#tab-console-feed").click();
+  }
+  await page.locator("#consoleFeed").filter({ hasText: "语音和 AI 发送时没指定串口或 IP 就用这个连接" }).waitFor({ timeout: 5000 });
   await page.evaluate(() => {
     localStorage.setItem("laser-forge-conn-mode", "serial");
     localStorage.setItem("laser-forge-serial-port", "/dev/ttyUSB-SAVED-LASER");
@@ -667,7 +692,6 @@ try {
   assert.equal(await connModal.locator("#conn-serial-port").inputValue(), "/dev/ttyUSB-SAVED-LASER", "刷新串口列表不得覆盖已存的非空串口号");
   await page.keyboard.press("Escape");
   await connModal.waitFor({ state: "detached", timeout: 5_000 });
-
 
   // 严格模式的警告常驻在工具页，选择运行方式已拆成独立页面。
   const voice = async (section) => {
@@ -835,7 +859,6 @@ try {
   await nav("首页");
   await page.waitForTimeout(750);
   assert.equal(apiCalls.connectionCheck, 1, "从其他页面切回工作台不得重复自动握手");
-
 
   const positions = new Map();
   for (const [dryRun, update] of [[false, false], [true, false], [false, true], [true, true]]) {
