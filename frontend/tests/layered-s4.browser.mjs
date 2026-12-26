@@ -250,7 +250,7 @@ try {
         can_acknowledge_stop: true,
         machine_profiles: { targets: {} },
         laser_framing_shape: "box",
-        mcp: { connected: false },
+        launch_generation: "a".repeat(32), mcp: { connected: false },
         voice: { mode: "official", phase: "idle", level: 0 },
       });
     }

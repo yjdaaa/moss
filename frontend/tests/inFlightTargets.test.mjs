@@ -3,6 +3,11 @@ import test from "node:test";
 import { ssrLoadModule } from "./_viteSsr.mjs";
 import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 
+test.beforeEach(async () => {
+  const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
+  monitor.syncLaunchGeneration("a".repeat(32));
+});
+
 test("S3【安全】对照：组件卸载后旧模式急停漏掉 SD 脱机设备，接入 inFlightTargets 后仍能精准停机", async () => {
   const [
     { trackInFlight, settleInFlight, clearInFlightTargets, useInFlightEstop },

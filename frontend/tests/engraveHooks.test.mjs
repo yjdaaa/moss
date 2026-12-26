@@ -132,6 +132,11 @@ function sampleWorkflow(id = "wf-1", extra = {}) {
   };
 }
 
+test.beforeEach(async () => {
+  const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
+  monitor.syncLaunchGeneration("a".repeat(32));
+});
+
 test("useEngraveDraft：无无限重渲染、屏蔽表面通用切下外框、回填关闭自定义并作废在途上传、卸载回收 blob URL", async () => {
   const revoked = [];
   const origRevoke = URL.revokeObjectURL;
@@ -895,7 +900,7 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
       // 7) A1：请求无回音时带 launch_id 查询——落盘/审批/建连期间即使反复返回 preview_ready 也不解锁；
       //    后端说不认识（unknown）时先调 /api/launches/void，只有后端确认 voided 才结清并解锁重试
       const confirmReqB = posts.filter((p) => p.body?.action === "confirm_send").at(-1);
-      assert.match(confirmReqB?.body?.launch_id || "", /^lnch-\d+-[a-z0-9_-]+$/i, "开刻请求必须带 launch_id");
+      assert.match(confirmReqB?.body?.launch_id || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]+$/i, "开刻请求必须带 launch_id");
       const launchIdB = confirmReqB.body.launch_id;
 
       // 后端仍在落盘 / 等待审批：无论查多少次、过多久，绝不解锁
@@ -1599,7 +1604,7 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
 
       const resumeReq = posts.find((p) => p.body?.action === "resume");
       assert.ok(resumeReq, "应发出 resume 请求");
-      assert.match(resumeReq.body.launch_id || "", /^lnch-\d+-[a-z0-9_-]+$/i, "resume 必须携带 launch_id");
+      assert.match(resumeReq.body.launch_id || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]+$/i, "resume 必须携带 launch_id");
       const lid = resumeReq.body.launch_id;
 
       // A5：结果未知时进度必须取目标任务 B（15 / 200），绝不能串上一件 A 的 88 / 100！
@@ -1655,6 +1660,7 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
   const { LAST_SENT_SHA_KEY } = await ssrLoadModule("/src/repeatSendGuard.js");
   const SHA_X = "7".repeat(64);
   for (const mode of ["lost", "restarted", "approval"]) {
+    (await ssrLoadModule("/src/approvalJobMonitor.js")).syncLaunchGeneration("a".repeat(32));
     await withMockBrowser({}, async ({ storage }) => {
       clearInFlightTargets();
       const wf = sampleWorkflow("wf-x", {
@@ -1711,6 +1717,18 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
 
         // 用户已经换成下一件
         wfRef.current = sampleWorkflow("wf-next", { confirmation_snapshot: { gcode_sha256: "8".repeat(64) } });
+        if (mode === "approval") {
+          host.render({});
+          const next = host.current().startSend();
+          await flushTick(10);
+          appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+          await next;
+          assert.equal(polls.length, 2);
+          assert.equal(polls[0].stopped, false, "第二张卡不能取消第一张监听");
+          statusLaunch = { state: "rejected" };
+          await polls[1].tick();
+          assert.equal(polls[1].stopped, true);
+        }
         statusLaunch = { state: "finished", terminal_status: "completed", send_result: { success: true, lines_sent: 5, total_lines: 5 } };
         await polls[0].tick();
         await flushTick(5);
@@ -1718,6 +1736,16 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
         assert.equal(storage.getItem(LAST_SENT_SHA_KEY), SHA_X, `${mode}：登记原来那份`);
         host.render({});
         assert.equal(host.current().lastSentSha256, SHA_X, mode);
+        if (mode === "approval") {
+          const guard = await ssrLoadModule("/src/repeatSendGuard.js");
+          const sending = host.current().startSend();
+          await flushTick(10);
+          const dialog = appDialog.getCurrentDialog();
+          guard.registerLaunchedDesign({ workflowId: "wf-other", gcodeSha: "8".repeat(64) });
+          appDialog.resolveDialog(dialog.id, true);
+          await sending;
+          assert.equal(polls.length, 2, "确认期间刚刻过相同刀路，必须拦截并重新确认");
+        }
       } finally {
         host.unmount();
         unsub();
@@ -1940,9 +1968,8 @@ test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清
   }
 });
 
-test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id 都已按服务器时间校准，注入时钟也不绕过校准", async () => {
+test("启动编号使用服务代次", async () => {
   const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
-  const TEN_MIN_MS = 10 * 60 * 1000;
 
   await withMockBrowser({}, async () => {
     clearInFlightTargets();
@@ -1976,7 +2003,7 @@ test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id �
     const posts = [];
     const unsub = appDialog.subscribe(() => {});
 
-    const host = createHookHost((props) =>
+    const host = createHookHost(() =>
       useEngraveSend({
         workflowRef: wfRef,
         previewStaleRef: staleRef,
@@ -1991,7 +2018,6 @@ test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id �
         deviceConnectionRef: devConnRef,
         connectionStatusRef: connStatusRef,
         confirmStyle: "sheet",
-        ...(props.nowFn ? { nowFn: props.nowFn } : {}),
         postJsonFn: async (url, body) => {
           posts.push({ url, body });
           return { ok: false, status: 400, data: { success: false, result: "stop" } };
@@ -2001,51 +2027,25 @@ test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id �
       }),
     );
 
-    const parseTs = (lid) => Number(String(lid || "").split("-")[1]);
     try {
-      const localBase = Date.now();
-      monitor.syncServerClockOffset(localBase + TEN_MIN_MS, localBase);
+      monitor.syncLaunchGeneration("b".repeat(32));
       host.render({});
-
-      // 1. 真实调用开刻（不传 nowFn）：必须带 +10 分钟校准
       const p1 = host.current().startSend();
       await flushTick(10);
       appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
       await p1;
       await flushTick(10);
       const sendLid = posts.find((p) => p.body?.action === "confirm_send")?.body?.launch_id;
-      const sendTs = parseTs(sendLid);
-      assert.ok(
-        Math.abs(sendTs - (Date.now() + TEN_MIN_MS)) < 5000,
-        `开刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${sendLid}, now=${Date.now()}`,
-      );
-
-      // 2. 真实调用接着刻（不传 nowFn）：同样必须带 +10 分钟校准
+      assert.match(sendLid, /^lnch-b{32}-/);
       const p2 = host.current().resumeSend({ workflow: wfRes, status: "cancelled" });
       await flushTick(10);
       appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
       await p2;
       await flushTick(10);
       const resumeLid = posts.find((p) => p.body?.action === "resume")?.body?.launch_id;
-      const resumeTs = parseTs(resumeLid);
-      assert.ok(
-        Math.abs(resumeTs - (Date.now() + TEN_MIN_MS)) < 5000,
-        `接着刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${resumeLid}, now=${Date.now()}`,
-      );
-
-      // 3. 测试注入固定时钟 nowFn：仍叠加校准偏移，绝不绕过校准
-      const fixedLocal = 1_750_000_000_000;
-      monitor.syncServerClockOffset(fixedLocal + TEN_MIN_MS, fixedLocal);
-      host.render({ nowFn: () => fixedLocal });
-      const p3 = host.current().startSend();
-      await flushTick(10);
-      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
-      await p3;
-      await flushTick(10);
-      const injectedLid = posts.filter((p) => p.body?.action === "confirm_send").at(-1)?.body?.launch_id;
-      assert.equal(parseTs(injectedLid), fixedLocal + TEN_MIN_MS, "注入固定时钟时也必须叠加时钟校准偏移");
+      assert.match(resumeLid, /^lnch-b{32}-/);
+      assert.notEqual(sendLid, resumeLid);
     } finally {
-      monitor.syncServerClockOffset(Date.now(), Date.now());
       host.unmount();
       appDialog.resetDialogs();
       unsub();

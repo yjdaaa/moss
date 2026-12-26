@@ -614,6 +614,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       // 7) 409 preview_machine_mismatch 保留原预览不覆盖 result 并弹警告
       workflowIdRef.current = "wf-mm";
       const originalMmResult = makePreviewResult("wf-mm");
+      originalMmResult.result.draw_lab.content_fingerprint = FP_B;
       resultVal = originalMmResult;
       host.render(renderProps({ active: true, workflowId: "wf-mm", result: originalMmResult }));
       host.current().setRepeatSend({ currentFingerprint: FP_B, lastAcceptedFingerprint: FP_A, movedMaterialAcknowledged: false });
@@ -665,6 +666,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
             success: true,
             result: {
               workflow_id: "wf-approval",
+              launch: { state: "started", launch_id: "launch-test-1", send_result: { running: true, lines_sent: 30, total_lines: 100 } },
               status: "sending",
               send_result: { running: true, lines_sent: 30, total_lines: 100 },
             },
@@ -733,7 +735,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
 
 test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时那份图案；用户在画下一件时也不登记成新图；终态与轮询同一份", async () => {
   const FP_NEXT = "9".repeat(64);
-  for (const mode of ["lost", "restarted", "approval", "direct"]) {
+  for (const mode of ["lost", "restarted", "approval", "direct", "rejected"]) {
     clearInFlightTargets();
     await withMockBrowser({}, async ({ storage }) => {
       const pollDriver = makeManualPollDriver();
@@ -750,7 +752,7 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
         restarted: { ok: false, status: 409, data: { success: false, result: "MOSS 重启过", detail: { error_code: "launch_before_restart" } } },
         approval: { ok: true, status: 202, data: { success: true, result: { status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 } } },
         direct: { ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-x", status: "sending", send_result: { success: true, running: true, target: "192.0.2.10:23" } } } },
-      }[mode];
+      }[mode === "rejected" ? "approval" : mode];
       const host = createHookHost(() => useDrawJob({
         active: true,
         form,
@@ -785,6 +787,13 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
         await flushTick(5);
         assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY) || "", mode === "direct" ? FP_A : "", `${mode}：没确认开刻前不登记`);
 
+        if (mode === "rejected") {
+          statusRecord = { ...resultVal.result, status: "preview_ready", launch: { launch_id: "launch-x", state: "rejected" } };
+          await pollDriver.latest().tick();
+          assert.equal(host.current().inFlightJobsRef.current.has("wf-x"), false);
+          assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), null);
+          return;
+        }
         // 用户已经在画下一件
         workflowIdRef.current = "wf-next";
         resultVal = { success: true, result: { workflow_id: "wf-next", status: "preview_ready", draw_lab: { content_fingerprint: FP_NEXT } } };

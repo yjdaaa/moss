@@ -228,6 +228,11 @@ const REGISTERED_MACHINE = {
   },
 };
 
+test.beforeEach(async () => {
+  const monitor = await (await getViteSsrServer()).ssrLoadModule("/src/approvalJobMonitor.js");
+  monitor.syncLaunchGeneration("a".repeat(32));
+});
+
 test("纯逻辑：材料来源三态、详情四行、借用相近参数、格子视觉方向与编号、导入差异与诚实完成汇总", () => {
   // 1. 来源三态按真实数据判断
   assert.deepEqual(resolveMaterialListSource("椴木", SAMPLE_MATERIALS.椴木, REGISTERED_MACHINE), {
@@ -1595,7 +1600,7 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
     await tick(15);
 
     const sendCall = sentRequests.find((r) => r.url === "/api/material-lab/send");
-    assert.match(sendCall?.body?.launch_id || "", /^lnch-\d+-[a-z0-9_-]+$/i, "试刻请求必须带 launch_id");
+    assert.match(sendCall?.body?.launch_id || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]+$/i, "试刻请求必须带 launch_id");
     const launchId = sendCall.body.launch_id;
 
     assert.equal(burn.running, true);
@@ -2082,7 +2087,7 @@ test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeter
   }
 });
 
-test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务器时间校准", async () => {
+test("启动编号使用服务代次", async () => {
   const prevWin = globalThis.window;
   const prevLocal = globalThis.localStorage;
   const prevSession = globalThis.sessionStorage;
@@ -2100,7 +2105,6 @@ test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务�
   ]);
   inFlight.clearInFlightTargets();
 
-  const TEN_MIN_MS = 10 * 60 * 1000;
   const sentPayloads = [];
   const postJsonStub = async (url, body) => {
     if (url === "/api/material-lab/preview") {
@@ -2172,8 +2176,7 @@ test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务�
   const unsub = appDialog.subscribe(() => {});
   const host = createHookHost(Probe);
   try {
-    const localBase = Date.now();
-    monitor.syncServerClockOffset(localBase + TEN_MIN_MS, localBase);
+    monitor.syncLaunchGeneration("b".repeat(32));
     host.render({});
     await tick(20);
     await burn.generate();
@@ -2186,13 +2189,8 @@ test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务�
     await tick(15);
 
     const lid = sentPayloads[0]?.launch_id;
-    const ts = Number(String(lid || "").split("-")[1]);
-    assert.ok(
-      Math.abs(ts - (Date.now() + TEN_MIN_MS)) < 5000,
-      `试刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${lid}, now=${Date.now()}`,
-    );
+    assert.match(lid, /^lnch-b{32}-/);
   } finally {
-    monitor.syncServerClockOffset(Date.now(), Date.now());
     host.unmount();
     unsub();
     appDialog.resetDialogs();

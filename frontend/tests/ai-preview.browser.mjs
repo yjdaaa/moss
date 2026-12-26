@@ -25,6 +25,7 @@ try {
     created_at: now,
     input: { text: "生日快乐", material: "椴木", thickness_mm: 3 },
     artifacts: {
+      gcode_sha256: ["wf-ai-1", "wf-ai-2"].includes(id) ? "f".repeat(64) : "",
       image_file: `${id}.png`,
       width_mm: 60,
       height_mm: 20,
@@ -82,7 +83,7 @@ try {
     if (request.method() === "POST") posts.push({ path: target.pathname, body });
     if (target.pathname === "/api/system/info") {
       return json(route, {
-        mcp: { connected: false },
+        launch_generation: "a".repeat(32), mcp: { connected: false },
         voice: { mode: "official", phase: "idle", level: 0 },
         pending_approval_sig: state.approvals.map((item) => item.approval_id).join(","),
         ai_preview_sig: state.workflows.map((item) => `${item.workflow_id}:${item.status}`).join(","),
@@ -160,7 +161,7 @@ try {
   assert.match(await page.locator("#send-title").innerText(), /AI 任务/);
   const send = posts.find((item) => item.body.action === "confirm_send");
   const { launch_id: launchId, ...sendRest } = send.body;
-  assert.match(launchId || "", /^lnch-\d{10,16}-[a-z0-9_-]{8,64}$/i, "AI 预览开刻必须带合法 launch_id");
+  assert.match(launchId || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]{8,64}$/i, "AI 预览开刻必须带合法 launch_id");
   assert.deepEqual(sendRest, {
     action: "confirm_send",
     workflow_id: "wf-ai-1",
@@ -201,6 +202,9 @@ try {
   await page.keyboard.press(" ");
   assert.equal(await page.locator("#ai-preview-card").count(), 1, "继续输入空格不会误点关闭按钮收起 AI 预览窗（F4）");
   await page.locator("#ai-preview-strict-hint").filter({ hasText: "口头确认不会直接开刻" }).waitFor();
+  await page.locator("#ai-preview-site-check").check();
+  assert.equal(await page.locator("#ai-preview-repeat-check").count(), 1, "新编号同刀路也需勾选换料");
+  assert.equal(await page.locator("#ai-preview-start").isDisabled(), true);
   await page.locator("#ai-preview-discard").click();
   await card.waitFor({ state: "detached", timeout: 10_000 });
   assert.deepEqual(posts.filter((item) => item.body.action === "cancel").map((item) => item.body), [{ action: "cancel", workflow_id: "wf-ai-2" }]);

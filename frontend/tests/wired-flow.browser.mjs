@@ -560,7 +560,7 @@ try {
         if (p === "/api/system/info") {
           return {
             version: "0.6.0",
-            mcp: { connected: false },
+            launch_generation: "a".repeat(32), mcp: { connected: false },
             voice: { mode: "official", phase: "idle", level: 0 },
             active_job_count: st.jobs.length,
             pending_approval_sig: "",
