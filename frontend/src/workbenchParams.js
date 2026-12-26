@@ -827,6 +827,7 @@ export function workbenchConfirmSendPrompt({
   targetLabel,
   dimensions,
   lastSentSha256 = "",
+  forceRepeat = false,
   safetyWarning = "",
   sendWarnings = [],
   controllerOverride = null,
@@ -835,7 +836,7 @@ export function workbenchConfirmSendPrompt({
   const sha256 = String(
     workflow?.confirmation_snapshot?.gcode_sha256 || workflow?.artifacts?.gcode_sha256 || "",
   ).trim();
-  const isRepeat = Boolean(sha256 && lastSentSha256 && sha256 === lastSentSha256);
+  const isRepeat = Boolean(forceRepeat || (sha256 && lastSentSha256 && sha256 === lastSentSha256));
   // 后台落盘（defer_gcode）等待超时仍拿不到 SHA-256 时无法比对，必须明说，不能静默跳过防重刻提醒
   const repeatUnknown = Boolean(!sha256 && lastSentSha256);
   const sizeLine =
@@ -886,6 +887,7 @@ export function workbenchConfirmSendPrompt({
     message: lines.join("\n"),
     confirmText: isRepeat ? "已挪动材料，确认开刻" : "确认开刻",
     danger: isRepeat,
+    requireCheck: isRepeat ? "这份刚刻过。我已经换了料，或挪了位置" : null,
     sha256,
     repeatUnknown,
     origin,
@@ -962,6 +964,7 @@ export function workbenchResumeSendPrompt({
   sendWarnings = [],
   controllerOverride = null,
   dryRunStatus = null,
+  forceRepeat = false,
 } = {}) {
   const safeStart = Math.max(1, Number(startLine) || 1);
   const safeTotal = Number(totalLines) || 0;
@@ -986,7 +989,8 @@ export function workbenchResumeSendPrompt({
     title: "确认断点续雕",
     message: lines.join("\n"),
     confirmText: `确认从第 ${safeStart} 行续雕`,
-    danger: false,
+    danger: Boolean(forceRepeat),
+    ...(forceRepeat ? { requireCheck: "上次可能已刻过。我已经换了料，或挪了位置" } : {}),
     warnings: riskWarnings,
   };
 }

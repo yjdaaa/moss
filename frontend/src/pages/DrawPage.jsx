@@ -13,6 +13,7 @@ import {
 import { extractUploadedAirAssistNotice, summaryAllowsConfirmSend } from "../jobSummaryView.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
+  LAST_ACCEPTED_FINGERPRINT_KEY,
   applyConfirmSendResponse,
   applyPreviewFingerprintSuccess,
   canSubmitConfirmSend,
@@ -39,6 +40,7 @@ import {
   applyJobPoll,
   createLaunchId,
   jobSafetyNotice,
+  launchIndeterminateMessage,
   launchNotStartedMessage,
   pollLaunchStatusAndVoid,
   startJobPolling,
@@ -265,6 +267,9 @@ export function DrawPage({
     }));
   };
   const [repeatSend, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
+  const [indeterminateWorkflowIds, setIndeterminateWorkflowIds] = useState(() => new Set());
+  const indeterminateWorkflowIdsRef = useRef(indeterminateWorkflowIds);
+  indeterminateWorkflowIdsRef.current = indeterminateWorkflowIds;
   const {
     fillSettings,
     updateFillSettings,
@@ -791,12 +796,14 @@ export function DrawPage({
       progress: null,
       launchId,
       awaitingLaunch: Boolean(inFlight.awaitingLaunch),
+      launchConfirmedStarted: !inFlight.awaitingLaunch && !awaitingApproval,
       connectionLost: Boolean(inFlight.awaitingLaunch),
     };
     const stop = startJobPolling(
       (signal) =>
         pollLaunchStatusAndVoid({
           launchId: awaitingApproval ? "" : launchId,
+          allowVoid: Boolean(!awaitingApproval && pollState.awaitingLaunch && !pollState.launchConfirmedStarted),
           signal,
           fetchStatus: (sig) =>
             postJson(
@@ -808,7 +815,8 @@ export function DrawPage({
               },
               { signal: sig },
             ),
-          voidLaunch: (lid, sig) => postJson("/api/launches/void", { launch_id: lid }, { signal: sig }),
+          voidLaunch: (lid, sig) =>
+            postJson("/api/launches/void", { launch_id: lid, record_id: targetWorkflowId }, { signal: sig }),
         }),
       (res) => {
         if (awaitingApproval) {
@@ -840,6 +848,41 @@ export function DrawPage({
           awaitingApproval = false;
         }
         pollState = applyJobPoll(pollState, targetWorkflowId, "workflow", res);
+        if (pollState.launchIndeterminate) {
+          stop();
+          inFlightJobsRef.current.delete(targetWorkflowId);
+          settleInFlight(targetWorkflowId);
+          setIndeterminateWorkflowIds((prev) => {
+            const next = new Set(prev);
+            next.add(targetWorkflowId);
+            return next;
+          });
+          setRepeatSend((current) => {
+            const fp = String(
+              res?.data?.result?.draw_lab?.content_fingerprint
+              || result?.result?.draw_lab?.content_fingerprint
+              || current.currentFingerprint
+              || "",
+            ).trim().toLowerCase();
+            if (/^[0-9a-f]{64}$/.test(fp)) {
+              const storage = safeBrowserStorage();
+              try {
+                storage?.setItem?.(LAST_ACCEPTED_FINGERPRINT_KEY, fp);
+              } catch {
+                // ignore storage errors
+              }
+              return { ...current, lastAcceptedFingerprint: fp, movedMaterialAcknowledged: false };
+            }
+            return { ...current, movedMaterialAcknowledged: false };
+          });
+          if (workflowIdRef.current === targetWorkflowId) {
+            setJobStatusUnknown(false);
+            const msg = launchIndeterminateMessage(pollState);
+            setStatus(msg);
+            void showAlert(msg, { title: "无法确认是否启动 · 请现场核实", tone: "warning" });
+          }
+          return;
+        }
         if (pollState.launchVoidConfirmed) {
           stop();
           inFlightJobsRef.current.delete(targetWorkflowId);
@@ -1187,8 +1230,8 @@ export function DrawPage({
       return;
     }
     if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) return;
-    if (!canSubmitConfirmSend(repeatSend)) {
-      setStatus("相同图案再次发送前，请勾选“已移动材料或原点”");
+    if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
+      setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
     }
     confirmDryRunRef.current = isDryRunEnabled(dryRunStatusRef.current);
     setConfirmOpen(true);
@@ -1209,8 +1252,8 @@ export function DrawPage({
       setStatus("当前预览不可发送：材料参数未验证或服务端未提供 confirm_send");
       return;
     }
-    if (!canSubmitConfirmSend(repeatSend)) {
-      setStatus("相同图案再次发送前，请勾选“已移动材料或原点”");
+    if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
+      setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
       return;
     }
     const dryRunAtConfirm = confirmDryRunRef.current ?? isDryRunEnabled(dryRunStatusRef.current);
@@ -1278,6 +1321,12 @@ export function DrawPage({
           }
         }
         if (res.ok && data.success) {
+          setIndeterminateWorkflowIds((prev) => {
+            if (!prev.has(workflowId)) return prev;
+            const next = new Set(prev);
+            next.delete(workflowId);
+            return next;
+          });
           const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
           if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
           const sendWarnings = extractConfirmSendWarnings(data);
@@ -1339,11 +1388,13 @@ export function DrawPage({
       safetyWarning,
       sendWarnings: sendProgress?.warnings,
       dryRunStatus,
+      forceRepeat: indeterminateWorkflowIdsRef.current.has(workflowId),
     });
     const confirmed = await showConfirm(resumePrompt.message, {
       title: resumePrompt.title,
       tone: "warning",
       danger: resumePrompt.danger,
+      requireCheck: resumePrompt.requireCheck,
       confirmText: resumePrompt.confirmText,
       cancelText: "取消",
     });
@@ -1412,6 +1463,12 @@ export function DrawPage({
       setJobStatusUnknown(false);
       setResult(data);
       if (res.ok && data.success) {
+        setIndeterminateWorkflowIds((prev) => {
+          if (!prev.has(workflowId)) return prev;
+          const next = new Set(prev);
+          next.delete(workflowId);
+          return next;
+        });
         const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
         if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
         const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
@@ -2052,7 +2109,7 @@ export function DrawPage({
           onCancel={() => setConfirmOpen(false)}
           onConfirm={confirmSend}
           dryRunStatus={dryRunStatus}
-          requireMovedAck={requiresMovedMaterialAcknowledgement(repeatSend)}
+          requireMovedAck={requiresMovedMaterialAcknowledgement(repeatSend) || indeterminateWorkflowIds.has(workflowId)}
           movedAcknowledged={Boolean(repeatSend.movedMaterialAcknowledged)}
           onMovedAckChange={(value) =>
             setRepeatSend((current) => setMovedMaterialAcknowledged(current, value))

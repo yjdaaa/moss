@@ -6,6 +6,7 @@ import {
   applyJobPoll,
   createLaunchId,
   jobSafetyNotice,
+  launchIndeterminateMessage,
   launchNotStartedMessage,
   pollLaunchStatusAndVoid,
   startJobPolling,
@@ -155,6 +156,7 @@ export function useEngraveSend({
   const pollingCleanupRef = useRef(null);
   const lastLoggedPctRef = useRef(-1);
   const activeConfirmRef = useRef(null);
+  const indeterminateWorkflowIdsRef = useRef(new Set());
 
   const postJsonRef = useRef(postJsonFn);
   const showConfirmRef = useRef(showConfirmFn);
@@ -273,12 +275,14 @@ export function useEngraveSend({
         progress: initialProgress,
         launchId: launchId || "",
         awaitingLaunch: Boolean(awaitingLaunch),
+        launchConfirmedStarted: !awaitingLaunch,
         connectionLost: Boolean(awaitingLaunch),
       };
       const stop = startJobPollingRef.current(
         (signal) =>
           pollLaunchStatusAndVoid({
             launchId: state.launchId,
+            allowVoid: Boolean(state.awaitingLaunch && !state.launchConfirmedStarted),
             signal,
             fetchStatus: (sig) =>
               postJsonRef.current(
@@ -291,10 +295,53 @@ export function useEngraveSend({
                 { signal: sig },
               ),
             voidLaunch: (lid, sig) =>
-              postJsonRef.current("/api/launches/void", { launch_id: lid }, { signal: sig }),
+              postJsonRef.current(
+                "/api/launches/void",
+                { launch_id: lid, record_id: workflowId },
+                { signal: sig },
+              ),
           }),
         (res) => {
           state = applyJobPoll(state, workflowId, "workflow", res);
+          if (state.launchIndeterminate) {
+            stop();
+            settleInFlightRef.current(workflowId);
+            if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
+            indeterminateWorkflowIdsRef.current.add(workflowId);
+            const maybeSha = String(
+              activeWorkflowRef.current?.confirmation_snapshot?.gcode_sha256
+              || activeWorkflowRef.current?.artifacts?.gcode_sha256
+              || res?.data?.result?.confirmation_snapshot?.gcode_sha256
+              || res?.data?.result?.artifacts?.gcode_sha256
+              || "",
+            ).trim();
+            if (maybeSha) {
+              setLastSentSha256(maybeSha);
+              persistLastSentSha(maybeSha);
+            }
+            if (resumeFallback) {
+              overlayStatusRef.current = resumeFallback.status || "cancelled";
+              activeWorkflowIdRef.current = workflowId;
+              activeWorkflowRef.current = resumeFallback.workflow || activeWorkflowRef.current;
+              sendProgressRef.current = resumeFallback.progress ?? null;
+              setOverlayStatus(overlayStatusRef.current);
+              setActiveWorkflowId(workflowId);
+              setSendProgress(resumeFallback.progress ?? null);
+            } else {
+              overlayStatusRef.current = "pending";
+              activeWorkflowIdRef.current = "";
+              activeWorkflowRef.current = null;
+              sendProgressRef.current = null;
+              setOverlayStatus("pending");
+              setActiveWorkflowId("");
+              setSendProgress(null);
+            }
+            const msg = launchIndeterminateMessage(state);
+            setPollSafetyNotice(msg);
+            latestRef.current.onLog?.("DISPATCH", msg, "warn");
+            void showAlertRef.current(msg, { title: "无法确认是否启动 · 请现场核实", tone: "warning" });
+            return;
+          }
           if (state.launchVoidConfirmed) {
             stop();
             settleInFlightRef.current(workflowId);
@@ -514,6 +561,7 @@ export function useEngraveSend({
     const dryRunAtConfirm = isDryRunEnabled(snap.dryRunStatus);
     const useOfflineSd = Boolean(snap.offlineSd && liveForm?.connection_mode === "network");
 
+    const forceRepeat = indeterminateWorkflowIdsRef.current.has(expectedWorkflowId);
     const prompt =
       snap.confirmStyle === "sheet"
         ? buildMakeConfirmDialogOptions({
@@ -525,6 +573,7 @@ export function useEngraveSend({
             dimensions: snap.dimensions,
             timeEstimate: snap.timeEstimate,
             lastSentSha256: snap.lastSentSha256,
+            forceRepeat,
             safetyWarning,
             controllerOverride: snap.controllerOverride,
             dryRunStatus: snap.dryRunStatus,
@@ -537,6 +586,7 @@ export function useEngraveSend({
             targetLabel: resolvedTargetLabel,
             dimensions: snap.dimensions,
             lastSentSha256: snap.lastSentSha256,
+            forceRepeat,
             safetyWarning,
             controllerOverride: snap.controllerOverride,
             dryRunStatus: snap.dryRunStatus,
@@ -556,6 +606,7 @@ export function useEngraveSend({
             title: prompt.title,
             tone: "warning",
             danger: prompt.danger,
+            requireCheck: prompt.requireCheck,
             confirmText: prompt.confirmText,
             cancelText: "取消",
             origin: prompt.origin,
@@ -754,6 +805,7 @@ export function useEngraveSend({
           return false;
         }
         if (res?.ok && res.data?.success) {
+          indeterminateWorkflowIdsRef.current.delete(expectedWorkflowId);
           const confirmedSha =
             prompt.sha256
             || res.data.result?.confirmation_snapshot?.gcode_sha256
@@ -953,6 +1005,7 @@ export function useEngraveSend({
         targetWorkflow.artifacts?.surface_entry || (isSameAsCurrentDraft && snap.surfaceOnlyMaterial),
       );
 
+      const forceRepeatResume = indeterminateWorkflowIdsRef.current.has(targetWfId);
       const resumePrompt =
         snap.confirmStyle === "sheet"
           ? buildMakeResumeDialogOptions({
@@ -967,6 +1020,7 @@ export function useEngraveSend({
               sendWarnings: targetProgress?.warnings,
               controllerOverride: snap.controllerOverride,
               dryRunStatus: snap.dryRunStatus,
+              forceRepeat: forceRepeatResume,
             })
           : workbenchResumeSendPrompt({
               workflow: targetWorkflow,
@@ -979,6 +1033,7 @@ export function useEngraveSend({
               sendWarnings: targetProgress?.warnings,
               controllerOverride: snap.controllerOverride,
               dryRunStatus: snap.dryRunStatus,
+              forceRepeat: forceRepeatResume,
             });
 
       const token = {
@@ -995,6 +1050,7 @@ export function useEngraveSend({
               title: resumePrompt.title,
               tone: "warning",
               danger: resumePrompt.danger,
+              requireCheck: resumePrompt.requireCheck,
               confirmText: resumePrompt.confirmText,
               cancelText: "取消",
               defaultFocus: "cancel",
@@ -1167,6 +1223,7 @@ export function useEngraveSend({
             return false;
           }
           if (res?.ok && res.data?.success) {
+            indeterminateWorkflowIdsRef.current.delete(targetWfId);
             const sr = res.data.result?.send_result || {};
             const resolvedTarget = estopTargetFromDescription(sr.target);
             if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);

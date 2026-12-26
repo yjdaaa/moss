@@ -248,3 +248,100 @@ test("【安全】接着刻：查询时记录还是上一次的 cancelled，作�
   const finished = applyJobPoll(waiting, "wf-1", "workflow", await poll({ state: "finished", terminal_status: "completed" }));
   assert.equal(finished.status, "completed");
 });
+
+test("【安全】50% 进度后收到 unknown 不得作废也不得变成 not_started；收到 indeterminate 结清并提示到机器旁查看", async () => {
+  const launchId = monitor.createLaunchId();
+  let state = {
+    id: "wf-mid",
+    kind: "workflow",
+    status: "sending",
+    awaitingLaunch: true,
+    connectionLost: true,
+    launchId,
+    progress: null,
+  };
+
+  // 1. 后端确认已启动并走到 50% 进度
+  state = applyJobPoll(state, "wf-mid", "workflow", {
+    ok: true,
+    status: 200,
+    data: {
+      success: true,
+      result: {
+        workflow_id: "wf-mid",
+        status: "sending",
+        send_result: { running: true, lines_sent: 50, total_lines: 100, target: "127.0.0.1:23" },
+        launch: {
+          launch_id: launchId,
+          state: "started",
+          voided: false,
+          send_result: { running: true, lines_sent: 50, total_lines: 100, target: "127.0.0.1:23" },
+        },
+      },
+    },
+  });
+  assert.equal(state.status, "sending");
+  assert.equal(state.progress?.sent, 50);
+  assert.equal(state.awaitingLaunch, false);
+
+  // 2. 50% 进度后后端登记过期返回 unknown：pollLaunchStatusAndVoid 在已启动后不得再调 voidLaunch
+  const voidCalls = [];
+  const midUnknownRes = await pollLaunchStatusAndVoid({
+    launchId,
+    allowVoid: Boolean(state.awaitingLaunch),
+    fetchStatus: async () => ({
+      ok: true,
+      status: 200,
+      data: {
+        success: true,
+        result: {
+          workflow_id: "wf-mid",
+          status: "completed",
+          send_result: { running: false, lines_sent: 100, total_lines: 100, target: "127.0.0.1:23" },
+          launch: { launch_id: launchId, state: "unknown", voided: false },
+        },
+      },
+    }),
+    voidLaunch: async (lid) => {
+      voidCalls.push(lid);
+      return { ok: true, status: 200, data: { success: true, result: { state: "voided", voided: true } } };
+    },
+  });
+  assert.deepEqual(voidCalls, [], "已确认启动后收到 unknown 不得再带编号作废");
+  const afterUnknown = applyJobPoll(state, "wf-mid", "workflow", midUnknownRes);
+  assert.notEqual(afterUnknown.status, "not_started", "50% 进度后收到 unknown 绝不能变成 not_started");
+  assert.equal(afterUnknown.launchVoidConfirmed, false);
+  assert.equal(afterUnknown.status, "completed", "已确认启动后 unknown 必须按任务记录显示真实结果");
+  assert.equal(afterUnknown.progress?.sent, 100);
+
+  // 3. 尚未确认启动时收到 indeterminate：不得当成 not_started，必须标 launchIndeterminate 并给出现场核实提示
+  const waiting = {
+    id: "wf-indet",
+    kind: "workflow",
+    status: "sending",
+    awaitingLaunch: true,
+    connectionLost: true,
+    launchId,
+    progress: null,
+  };
+  const indetState = applyJobPoll(waiting, "wf-indet", "workflow", {
+    ok: true,
+    status: 200,
+    data: {
+      success: true,
+      result: {
+        workflow_id: "wf-indet",
+        status: "preview_ready",
+        launch: { launch_id: launchId, state: "indeterminate", voided: false },
+      },
+    },
+  });
+  assert.equal(indetState.launchVoidConfirmed, false);
+  assert.equal(indetState.launchIndeterminate, true);
+  assert.equal(indetState.launchState, "indeterminate");
+  assert.equal(indetState.awaitingLaunch, false);
+  assert.equal(
+    monitor.launchIndeterminateMessage(indetState),
+    "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻",
+  );
+});

@@ -107,6 +107,7 @@ export function buildMakeConfirmDialogOptions({
   dimensions = null,
   timeEstimate = null,
   lastSentSha256 = "",
+  forceRepeat = false,
   safetyWarning = "",
   sendWarnings = [],
   controllerOverride = null,
@@ -118,7 +119,7 @@ export function buildMakeConfirmDialogOptions({
   ).trim();
   const sha256 = normalizeContentFingerprint(rawSha) || rawSha;
   const normalizedLast = normalizeContentFingerprint(lastSentSha256) || String(lastSentSha256 || "").trim();
-  const isRepeat = Boolean(sha256 && normalizedLast && sha256.toLowerCase() === normalizedLast.toLowerCase());
+  const isRepeat = Boolean(forceRepeat || (sha256 && normalizedLast && sha256.toLowerCase() === normalizedLast.toLowerCase()));
   const repeatUnknown = Boolean(!sha256 && normalizedLast);
 
   const isDryRun = Boolean(dryRunStatus?.enabled);
@@ -235,6 +236,7 @@ export function buildMakeResumeDialogOptions({
   sendWarnings = [],
   controllerOverride = null,
   dryRunStatus = null,
+  forceRepeat = false,
 } = {}) {
   const safeStart = Math.max(1, Number(startLine) || 1);
   const safeTotal = Number(totalLines) || 0;
@@ -265,6 +267,7 @@ export function buildMakeResumeDialogOptions({
         "请确认材料没有挪动、激光头没有丢步偏移，排风已开并戴好护目镜；如坐标系已偏请点取消重新对刀。",
       ].join("\n"),
     },
+    ...(forceRepeat ? { requireCheck: "上次可能已刻过。我已经换了料，或挪了位置", danger: true } : {}),
     confirmText: `从第 ${safeStart} 行接着刻`,
     cancelText: "取消",
     defaultFocus: "cancel",

@@ -1017,6 +1017,189 @@ pub(crate) const LAUNCH_VOID_CONNECTING_WAIT: std::time::Duration =
 
 pub(crate) const LAUNCH_VOIDED_CODE: &str = "launch_voided";
 pub(crate) const LAUNCH_VOIDED_MSG: &str = "该启动请求已作废，未向设备发送";
+pub(crate) const LAUNCH_INDETERMINATE_CODE: &str = "launch_indeterminate";
+pub(crate) const LAUNCH_INDETERMINATE_MSG: &str =
+    "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻";
+const LAUNCH_RECORD_IDS_CAP: usize = 16;
+
+/// 将本次启动编号写入 `send_result`（不改表结构）；若此前已有不同的启动编号（如接着刻），
+/// 一并保留在 `send_result.launch_ids` 中，确保任一历史启动编号都不会被误判为未启动。
+pub(crate) fn stamp_launch_id_into_send_result(
+    send_result: &mut serde_json::Value,
+    launch_id: &str,
+) {
+    let lid = launch_id.trim();
+    if lid.is_empty() {
+        return;
+    }
+    let Some(map) = send_result.as_object_mut() else {
+        return;
+    };
+    let prev_id = map
+        .get("launch_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut history: Vec<String> = map
+        .get("launch_ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(prev) = prev_id.as_deref()
+        && prev != lid
+        && !history.iter().any(|s| s == prev)
+    {
+        history.push(prev.to_owned());
+    }
+    if !history.is_empty() && !history.iter().any(|s| s == lid) {
+        history.push(lid.to_owned());
+    }
+    if history.len() > LAUNCH_RECORD_IDS_CAP {
+        let drop_n = history.len() - LAUNCH_RECORD_IDS_CAP;
+        history.drain(0..drop_n);
+    }
+    map.insert(
+        "launch_id".into(),
+        serde_json::Value::String(lid.to_owned()),
+    );
+    if !history.is_empty() {
+        map.insert("launch_ids".into(), serde_json::json!(history));
+    }
+}
+
+pub(crate) fn stamp_launch_id_into_payload(payload: &mut serde_json::Value, launch_id: &str) {
+    let lid = launch_id.trim();
+    if lid.is_empty() {
+        return;
+    }
+    let Some(map) = payload.as_object_mut() else {
+        return;
+    };
+    if !map
+        .get("send_result")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        map.insert("send_result".into(), serde_json::json!({}));
+    }
+    if let Some(sr) = map.get_mut("send_result") {
+        stamp_launch_id_into_send_result(sr, lid);
+    }
+}
+
+/// 写回新的 `send_result` 时保留原记录里的启动编号历史（含当前与接着刻前序编号）。
+pub(crate) fn carry_launch_ids_into_send_result(
+    existing_send_result: Option<&serde_json::Value>,
+    next_send_result: &mut serde_json::Value,
+) {
+    let Some(existing) = existing_send_result.and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    let Some(next_map) = next_send_result.as_object_mut() else {
+        return;
+    };
+    let mut prior: Vec<String> = existing
+        .get("launch_ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(prev) = existing
+        .get("launch_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !prior.iter().any(|s| s == prev)
+    {
+        prior.push(prev.to_owned());
+    }
+    if prior.is_empty() {
+        return;
+    }
+    let next_lid = next_map
+        .get("launch_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    match next_lid {
+        Some(lid) => {
+            if prior.iter().any(|s| s != &lid) {
+                if !prior.iter().any(|s| s == &lid) {
+                    prior.push(lid);
+                }
+                if prior.len() > LAUNCH_RECORD_IDS_CAP {
+                    let drop_n = prior.len() - LAUNCH_RECORD_IDS_CAP;
+                    prior.drain(0..drop_n);
+                }
+                next_map.insert("launch_ids".into(), serde_json::json!(prior));
+            }
+        }
+        None => {
+            if let Some(last) = prior.last().cloned() {
+                next_map.insert("launch_id".into(), serde_json::Value::String(last));
+            }
+            if prior.len() > 1 {
+                if prior.len() > LAUNCH_RECORD_IDS_CAP {
+                    let drop_n = prior.len() - LAUNCH_RECORD_IDS_CAP;
+                    prior.drain(0..drop_n);
+                }
+                next_map.insert("launch_ids".into(), serde_json::json!(prior));
+            }
+        }
+    }
+}
+
+pub(crate) fn record_matches_launch_id(payload: &serde_json::Value, launch_id: &str) -> bool {
+    let lid = launch_id.trim();
+    if lid.is_empty() {
+        return false;
+    }
+    if payload
+        .pointer("/send_result/launch_id")
+        .and_then(serde_json::Value::as_str)
+        == Some(lid)
+    {
+        return true;
+    }
+    payload
+        .pointer("/send_result/launch_ids")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(lid)))
+}
+
+fn indeterminate_launch_json(
+    launch_id: &str,
+    record_id: Option<&str>,
+    target: Option<String>,
+    send_result: Option<serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "launch_id": launch_id,
+        "state": "indeterminate",
+        "voided": false,
+        "record_id": record_id,
+        "approval_id": serde_json::Value::Null,
+        "target": target,
+        "error": LAUNCH_INDETERMINATE_MSG,
+        "error_code": LAUNCH_INDETERMINATE_CODE,
+        "terminal_status": serde_json::Value::Null,
+        "send_result": send_result,
+    })
+}
 
 pub(crate) fn launch_voided_error() -> (u16, serde_json::Value) {
     (
@@ -1168,8 +1351,11 @@ pub(crate) struct LaunchReservationState {
     pub(crate) evicted_void_received_cutoff: Option<std::time::Instant>,
     /// 因数量上限被提前淘汰的作废记录中最大的编号时间戳：编号时间不晚于此线的请求一律拒发。
     pub(crate) evicted_void_client_ts_floor: Option<u64>,
+    /// 本次服务启动时的 Unix 毫秒时间戳：早于本次启动且记录里对不上的启动编号一律返回 `indeterminate`。
+    pub(crate) service_started_at_ms: u64,
     max_launch_records: usize,
     launch_void_ttl: std::time::Duration,
+    launch_terminal_ttl: std::time::Duration,
     launch_max_age_ms: u64,
     launch_max_future_skew_ms: u64,
 }
@@ -1185,8 +1371,10 @@ impl Default for LaunchReservationState {
             active_launch_by_record: HashMap::new(),
             evicted_void_received_cutoff: None,
             evicted_void_client_ts_floor: None,
+            service_started_at_ms: unix_millis(),
             max_launch_records: LAUNCH_MAX_RECORDS,
             launch_void_ttl: LAUNCH_VOID_TTL,
+            launch_terminal_ttl: LAUNCH_TERMINAL_TTL,
             launch_max_age_ms: LAUNCH_MAX_AGE_MS,
             launch_max_future_skew_ms: LAUNCH_MAX_FUTURE_SKEW_MS,
         }
@@ -1210,7 +1398,8 @@ impl LaunchReservationState {
                     }
                 }
                 LaunchPhase::Rejected | LaunchPhase::Finished
-                    if now.saturating_duration_since(rec.updated_at) >= LAUNCH_TERMINAL_TTL =>
+                    if now.saturating_duration_since(rec.updated_at)
+                        >= self.launch_terminal_ttl =>
                 {
                     expired_ids.push(id.clone());
                 }
@@ -1780,8 +1969,18 @@ impl ApiService {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.max_launch_records = max_records.max(1);
         state.launch_void_ttl = void_ttl;
+        state.launch_terminal_ttl = void_ttl;
         state.launch_max_age_ms = max_age_ms;
         state.launch_max_future_skew_ms = max_future_skew_ms;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_service_started_at_ms_for_test(&self, ts_ms: u64) {
+        let mut state = self
+            .launching_workflows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.service_started_at_ms = ts_ms;
     }
 
     /// 收到带 `launch_id` 的启动请求时立即登记（先于落盘等待、审批与建连）。
@@ -1990,38 +2189,56 @@ impl ApiService {
     }
 
     /// 原子提交点（紧邻 `run_send_worker` 启动之前）：
-    /// 若期间收到作废或取消，立即标 `Voided` 并拒发（0 行 G-code 写出）；否则原子落定为 `Started`。
+    /// 若期间收到作废或取消，立即标 `Voided` 并拒发（0 行 G-code 写出）；否则原子落定为 `Started`，
+    /// 并同步将 `launch_id` 持久化写入该任务记录的 `send_result`（不改表结构），避免 15 分钟淘汰或重启后误报未启动。
     pub(crate) fn commit_launch_started(
         &self,
         launch_id: &str,
+        kind: laser_runtime::RecordKind,
         record_id: &str,
         target: &str,
     ) -> Result<(), (u16, serde_json::Value)> {
-        let mut state = self
-            .launching_workflows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(rec) = state.launches.get_mut(launch_id) else {
-            return Ok(());
-        };
-        let now = std::time::Instant::now();
-        if rec.phase == LaunchPhase::Voided || rec.void_requested || rec.cancel.is_cancelled() {
-            rec.phase = LaunchPhase::Voided;
-            rec.voided_at.get_or_insert(now);
-            rec.error = Some(LAUNCH_VOIDED_MSG.into());
-            rec.error_code = Some(LAUNCH_VOIDED_CODE.into());
-            rec.updated_at = now;
-            self.launch_cv.notify_all();
-            return Err(launch_voided_error());
+        {
+            let mut state = self
+                .launching_workflows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(rec) = state.launches.get_mut(launch_id) {
+                let now = std::time::Instant::now();
+                if rec.phase == LaunchPhase::Voided
+                    || rec.void_requested
+                    || rec.cancel.is_cancelled()
+                {
+                    rec.phase = LaunchPhase::Voided;
+                    rec.voided_at.get_or_insert(now);
+                    rec.error = Some(LAUNCH_VOIDED_MSG.into());
+                    rec.error_code = Some(LAUNCH_VOIDED_CODE.into());
+                    rec.updated_at = now;
+                    self.launch_cv.notify_all();
+                    return Err(launch_voided_error());
+                }
+                rec.phase = LaunchPhase::Started;
+                rec.record_id = Some(record_id.to_owned());
+                rec.target = Some(target.to_owned());
+                rec.updated_at = now;
+                state
+                    .active_launch_by_record
+                    .insert(record_id.to_owned(), launch_id.to_owned());
+                self.launch_cv.notify_all();
+            }
         }
-        rec.phase = LaunchPhase::Started;
-        rec.record_id = Some(record_id.to_owned());
-        rec.target = Some(target.to_owned());
-        rec.updated_at = now;
-        state
-            .active_launch_by_record
-            .insert(record_id.to_owned(), launch_id.to_owned());
-        self.launch_cv.notify_all();
+        let _transition = crate::workflow::record_transition_guard_for(record_id);
+        self.with_effective_store(|store| {
+            if let Ok(Some(mut stored)) = store.get(kind, record_id) {
+                stamp_launch_id_into_payload(&mut stored.payload, launch_id);
+                if let Err(err) = store.put(&stored) {
+                    laser_runtime::app_log::warn(
+                        "laser-api",
+                        format!("任务 {record_id} 启动编号 {launch_id} 持久写入失败: {err:?}"),
+                    );
+                }
+            }
+        });
         Ok(())
     }
 
@@ -2092,13 +2309,133 @@ impl ApiService {
         snap.to_json(live_send_result)
     }
 
-    /// 查询指定 `launch_id` 的真实阶段（不认识时明确返回 `state: "unknown"`，不触发作废）。
+    /// 内存登记已淘汰或服务重启后，按持久化任务记录（workflow / calibration）核对启动编号：
+    /// 若记录中的 `send_result.launch_id`（或 `launch_ids`）就是该编号，则如实返回 `started` 或 `finished` 及终态，绝不登记作废。
+    fn launch_view_from_record(
+        &self,
+        launch_id: &str,
+        record_id: &str,
+    ) -> Option<serde_json::Value> {
+        let rid = record_id.trim();
+        if rid.is_empty() {
+            return None;
+        }
+        let stored = self.with_effective_store(|store| {
+            [
+                laser_runtime::RecordKind::Workflow,
+                laser_runtime::RecordKind::Calibration,
+            ]
+            .into_iter()
+            .find_map(|kind| store.get(kind, rid).ok().flatten())
+        })?;
+        if !record_matches_launch_id(&stored.payload, launch_id) {
+            return None;
+        }
+        let latest_matches = stored
+            .payload
+            .pointer("/send_result/launch_id")
+            .and_then(serde_json::Value::as_str)
+            == Some(launch_id);
+        let active_job = self
+            .active_jobs
+            .lock()
+            .ok()
+            .and_then(|jobs| jobs.get(rid).cloned());
+        if let Some(job) = active_job {
+            if latest_matches {
+                let mut live = job.live_send_result();
+                carry_launch_ids_into_send_result(stored.payload.get("send_result"), &mut live);
+                return Some(serde_json::json!({
+                    "launch_id": launch_id,
+                    "state": "started",
+                    "voided": false,
+                    "record_id": rid,
+                    "approval_id": serde_json::Value::Null,
+                    "target": job.target,
+                    "error": serde_json::Value::Null,
+                    "error_code": serde_json::Value::Null,
+                    "terminal_status": serde_json::Value::Null,
+                    "send_result": live,
+                }));
+            }
+            // 同记录已被后续接着刻启动：前序 launch_id 早已以 cancelled 结束，绝不报未启动
+            let mut sr = stored.payload.get("send_result").cloned();
+            if let Some(ref mut v) = sr {
+                crate::workflow::apply_dry_run_resume_visibility_to_send_result(
+                    v,
+                    self.is_dry_run_active(),
+                );
+            }
+            return Some(serde_json::json!({
+                "launch_id": launch_id,
+                "state": "finished",
+                "voided": false,
+                "record_id": rid,
+                "approval_id": serde_json::Value::Null,
+                "target": job.target,
+                "error": serde_json::Value::Null,
+                "error_code": serde_json::Value::Null,
+                "terminal_status": "cancelled",
+                "send_result": sr,
+            }));
+        }
+
+        let status = stored
+            .status
+            .as_deref()
+            .or_else(|| {
+                stored
+                    .payload
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .unwrap_or("");
+        let mut sr = stored.payload.get("send_result").cloned();
+        if let Some(ref mut v) = sr {
+            crate::workflow::apply_dry_run_resume_visibility_to_send_result(
+                v,
+                self.is_dry_run_active(),
+            );
+        }
+        let target = sr
+            .as_ref()
+            .and_then(|v| v.get("target"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let error = sr
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if matches!(status, "completed" | "failed" | "cancelled") {
+            return Some(serde_json::json!({
+                "launch_id": launch_id,
+                "state": "finished",
+                "voided": false,
+                "record_id": rid,
+                "approval_id": serde_json::Value::Null,
+                "target": target,
+                "error": error,
+                "error_code": serde_json::Value::Null,
+                "terminal_status": status,
+                "send_result": sr,
+            }));
+        }
+        Some(indeterminate_launch_json(launch_id, Some(rid), target, sr))
+    }
+
+    /// 查询指定 `launch_id` 的真实阶段：
+    /// 1. 内存登记存在 → 如实返回；
+    /// 2. 内存已淘汰或重启 → 若传入 `record_id` 且任务记录的 `send_result.launch_id` 匹配，如实返回 `started`/`finished`；
+    /// 3. 仍对不上 → 编号早于本次服务启动或超过有效期（5 分钟）返回 `indeterminate`（绝不说未启动）；
+    ///    仅有效期内、晚于本次启动且确实没见过的返回 `unknown`。
     pub(crate) fn launch_status_json(
         &self,
         raw_launch_id: &str,
+        record_id: Option<&str>,
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
         let launch_id = raw_launch_id.trim();
-        parse_launch_id(launch_id).map_err(|msg| {
+        let client_ts_ms = parse_launch_id(launch_id).map_err(|msg| {
             (
                 400,
                 failure(
@@ -2107,39 +2444,61 @@ impl ApiService {
                 ),
             )
         })?;
-        let snap = {
+        let normalized_record_id = record_id.map(str::trim).filter(|s| !s.is_empty());
+        let (snap, service_started_at_ms, launch_max_age_ms) = {
             let mut state = self
                 .launching_workflows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.prune_launches(std::time::Instant::now());
-            state.launches.get(launch_id).cloned()
+            (
+                state.launches.get(launch_id).cloned(),
+                state.service_started_at_ms,
+                state.launch_max_age_ms,
+            )
         };
-        match snap {
-            Some(rec) => Ok(self.enrich_launch_snapshot(rec)),
-            None => Ok(serde_json::json!({
-                "launch_id": launch_id,
-                "state": "unknown",
-                "voided": false,
-                "record_id": serde_json::Value::Null,
-                "approval_id": serde_json::Value::Null,
-                "target": serde_json::Value::Null,
-                "error": serde_json::Value::Null,
-                "error_code": serde_json::Value::Null,
-                "terminal_status": serde_json::Value::Null,
-                "send_result": serde_json::Value::Null,
-            })),
+        if let Some(rec) = snap {
+            return Ok(self.enrich_launch_snapshot(rec));
         }
+        if let Some(rid) = normalized_record_id
+            && let Some(view) = self.launch_view_from_record(launch_id, rid)
+        {
+            return Ok(view);
+        }
+        let now_ms = unix_millis();
+        if client_ts_ms < service_started_at_ms
+            || now_ms.saturating_sub(client_ts_ms) > launch_max_age_ms
+        {
+            return Ok(indeterminate_launch_json(
+                launch_id,
+                normalized_record_id,
+                None,
+                None,
+            ));
+        }
+        Ok(serde_json::json!({
+            "launch_id": launch_id,
+            "state": "unknown",
+            "voided": false,
+            "record_id": serde_json::Value::Null,
+            "approval_id": serde_json::Value::Null,
+            "target": serde_json::Value::Null,
+            "error": serde_json::Value::Null,
+            "error_code": serde_json::Value::Null,
+            "terminal_status": serde_json::Value::Null,
+            "send_result": serde_json::Value::Null,
+        }))
     }
 
     /// 原子作废启动编号：
-    /// - 没见过：记下作废，之后晚到的同编号请求一律拒绝；
-    /// - 等落盘 / 等审批：原子标作废并取消令牌/拒绝待审批，保证不再启动；
-    /// - 正在建连：置作废请求并取消令牌，在有界时间内等建连退出或落定，只返回真实终态；
-    /// - 已启动 / 已结束：绝不伪报作废，如实返回当前运行或终态供前端正常跟踪。
+    /// - 内存已存在：按当前阶段原子处理（等落盘/等审批取消作废、建连中有界等待、已启动/已结束如实返回）；
+    /// - 内存不存在：先核对持久化任务记录（若带 `record_id` 且匹配，如实返回 `started`/`finished`，绝不登记作废）；
+    /// - 记录也对不上：若编号早于本次服务启动或超过有效期（5 分钟），返回 `indeterminate` 且不登记作废；
+    /// - 仅在有效期内、晚于本次服务启动、确实没见过时，才登记作废并返回 `voided`。
     pub(crate) fn void_launch(
         &self,
         raw_launch_id: &str,
+        record_id: Option<&str>,
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
         let launch_id = raw_launch_id.trim().to_owned();
         let client_ts_ms = parse_launch_id(&launch_id).map_err(|msg| {
@@ -2151,10 +2510,11 @@ impl ApiService {
                 ),
             )
         })?;
+        let normalized_record_id = record_id.map(str::trim).filter(|s| !s.is_empty());
         let now_ms = unix_millis();
-        let mut approval_to_reject: Option<String> = None;
 
-        let snap = {
+        // 快速预检：校验超前时钟，并检查内存是否已有记录；若没有则释放锁后先核对持久化任务记录。
+        let exists_in_memory = {
             let mut state = self
                 .launching_workflows
                 .lock()
@@ -2168,16 +2528,43 @@ impl ApiService {
                     ),
                 ));
             }
+            state.prune_launches(std::time::Instant::now());
+            state.launches.contains_key(&launch_id)
+        };
+        if !exists_in_memory
+            && let Some(rid) = normalized_record_id
+            && let Some(view) = self.launch_view_from_record(&launch_id, rid)
+        {
+            return Ok(view);
+        }
+
+        let mut approval_to_reject: Option<String> = None;
+        let snap = {
+            let mut state = self
+                .launching_workflows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let now = std::time::Instant::now();
             state.prune_launches(now);
 
             let phase_opt = state.launches.get(&launch_id).map(|rec| rec.phase);
             match phase_opt {
                 None => {
+                    let check_now_ms = unix_millis();
+                    if client_ts_ms < state.service_started_at_ms
+                        || check_now_ms.saturating_sub(client_ts_ms) > state.launch_max_age_ms
+                    {
+                        return Ok(indeterminate_launch_json(
+                            &launch_id,
+                            normalized_record_id,
+                            None,
+                            None,
+                        ));
+                    }
                     let rec = LaunchRecord {
                         launch_id: launch_id.clone(),
                         client_ts_ms,
-                        record_id: None,
+                        record_id: normalized_record_id.map(str::to_owned),
                         phase: LaunchPhase::Voided,
                         approval_id: None,
                         target: None,
@@ -2271,7 +2658,7 @@ impl ApiService {
                         LaunchRecord {
                             launch_id: launch_id.clone(),
                             client_ts_ms,
-                            record_id: None,
+                            record_id: normalized_record_id.map(str::to_owned),
                             phase: LaunchPhase::Voided,
                             approval_id: None,
                             target: None,
@@ -2788,8 +3175,9 @@ pub(crate) fn overlay_live_progress(
         && let Some(job) = jobs.get(workflow_id)
         && let Some(map) = payload.as_object_mut()
     {
-        let prev_warnings = map
-            .get("send_result")
+        let prev_send_result = map.get("send_result").cloned();
+        let prev_warnings = prev_send_result
+            .as_ref()
             .and_then(|sr| sr.get("warnings"))
             .and_then(serde_json::Value::as_array)
             .filter(|arr| !arr.is_empty())
@@ -2798,6 +3186,7 @@ pub(crate) fn overlay_live_progress(
         if let (Some(warnings), Some(live_map)) = (prev_warnings, live.as_object_mut()) {
             live_map.insert("warnings".into(), serde_json::Value::Array(warnings));
         }
+        carry_launch_ids_into_send_result(prev_send_result.as_ref(), &mut live);
         map.insert("send_result".into(), live);
         map.insert("status".into(), serde_json::Value::String("sending".into()));
     }

@@ -44,7 +44,8 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { createLaunchId, jobSafetyNotice } from "../approvalJobMonitor.js";
+import { createLaunchId, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL } from "../approvalJobMonitor.js";
+import { LAST_ACCEPTED_FINGERPRINT_KEY, normalizeContentFingerprint } from "../repeatSendGuard.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
 /**
@@ -178,14 +179,41 @@ export function AiPreviewCenter({
   const [strict, setStrict] = useState(null);
   const [connection, setConnection] = useState(() => connectionView(savedConnectionForm()));
   const [previewTargetKey, setPreviewTargetKey] = useState("");
+  const [indeterminateIds, setIndeterminateIds] = useState(() => new Set());
+  const [repeatAck, setRepeatAck] = useState(false);
   const dismissedRef = useRef(new Set());
   const watchedRef = useRef(new Map());
+  const shownShaByIdRef = useRef(new Map());
   const trackedJob = useTrackedJob({
     onNotStarted: (notStartedJob) => {
       if (notStartedJob?.id) {
         dismissedRef.current.delete(notStartedJob.id);
         void pollerRef.current?.sync();
       }
+    },
+    onIndeterminate: (indetJob) => {
+      if (!indetJob?.id) return;
+      const wid = indetJob.id;
+      setIndeterminateIds((prev) => {
+        const next = new Set(prev);
+        next.add(wid);
+        return next;
+      });
+      setChecked(false);
+      checkedDryRunRef.current = null;
+      setRepeatAck(false);
+      const maybeSha = shownShaByIdRef.current.get(wid) || "";
+      if (maybeSha) {
+        try {
+          globalThis.localStorage?.setItem("laser-forge-last-sent-sha256", maybeSha);
+          const norm = normalizeContentFingerprint(maybeSha);
+          if (norm) globalThis.localStorage?.setItem(LAST_ACCEPTED_FINGERPRINT_KEY, norm);
+        } catch {
+          // 存储不可用时仅在当前会话生效
+        }
+      }
+      dismissedRef.current.delete(wid);
+      void pollerRef.current?.sync();
     },
   });
   const { job, jobRef, start: startTrackedJob } = trackedJob;
@@ -314,9 +342,14 @@ export function AiPreviewCenter({
     setShown(next);
     setChecked(false);
     checkedDryRunRef.current = null;
+    setRepeatAck(false);
     setFailure("");
     setFramingStatus("");
     if (next) {
+      const nextSha = String(
+        next?.confirmation_snapshot?.gcode_sha256 || next?.artifacts?.gcode_sha256 || "",
+      ).trim();
+      if (nextSha) shownShaByIdRef.current.set(next.workflow_id, nextSha);
       const initConn = connectionView(savedConnectionForm());
       setConnection(initConn);
       setPreviewTargetKey(initConn.targetKey);
@@ -402,7 +435,15 @@ export function AiPreviewCenter({
         setFailure(elsewhereStart);
         return;
       }
-      if (!shown || !canStartAiPreview({ checked, busy: busyRef.current, targetReady: liveConn.ready, targetChanged: liveTargetChanged })) return;
+      const requireRepeatForShown = Boolean(shown && indeterminateIds.has(shown.workflow_id));
+      if (!shown || !canStartAiPreview({
+        checked,
+        busy: busyRef.current,
+        targetReady: liveConn.ready,
+        targetChanged: liveTargetChanged,
+        requireRepeatAck: requireRepeatForShown,
+        repeatAck,
+      })) return;
       const dryRunAtCheck = checkedDryRunRef.current ?? isDryRunEnabled(dryRunStatusRef.current);
       const dryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtCheck, dryRunStatusRef.current);
       if (dryRunMismatch) {
@@ -467,6 +508,13 @@ export function AiPreviewCenter({
         return;
       }
       watchedRef.current.delete(record.workflow_id);
+      setIndeterminateIds((prev) => {
+        if (!prev.has(record.workflow_id)) return prev;
+        const next = new Set(prev);
+        next.delete(record.workflow_id);
+        return next;
+      });
+      setRepeatAck(false);
       forget(record.workflow_id);
       const info = extractWorkflowInfo(res.data.result);
       const sendWarnings = extractConfirmSendWarnings(res);
@@ -478,6 +526,7 @@ export function AiPreviewCenter({
         target: res.data.result?.send_result?.target,
         launchId,
         awaitingLaunch: false,
+        launchConfirmedStarted: true,
         ...(sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
       });
     });
@@ -591,6 +640,7 @@ export function AiPreviewCenter({
   useEstopAbandon(() => {
     setChecked(false);
     checkedDryRunRef.current = null;
+    setRepeatAck(false);
     setHidden(true);
   });
 
@@ -601,6 +651,7 @@ export function AiPreviewCenter({
     if (mismatch) {
       setChecked(false);
       checkedDryRunRef.current = null;
+      setRepeatAck(false);
       setFailure(mismatch);
     }
   }, [checked, dryRunEnabled]);
@@ -631,6 +682,7 @@ export function AiPreviewCenter({
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   const targetChanged = Boolean(previewTargetKey && connection.targetKey !== previewTargetKey);
+  const requireRepeatAck = Boolean(shown && indeterminateIds.has(shown.workflow_id));
 
   const content = visible ? (
     <div
@@ -782,6 +834,18 @@ export function AiPreviewCenter({
                 />
                 <span>{SITE_CHECK_TEXT}</span>
               </label>
+              {requireRepeatAck && (
+                <label className="approval-check">
+                  <input
+                    type="checkbox"
+                    id="ai-preview-repeat-check"
+                    checked={repeatAck}
+                    disabled={busy || targetChanged}
+                    onChange={(event) => setRepeatAck(event.target.checked)}
+                  />
+                  <span>上次无法确认是否已开始。{REPEAT_MATERIAL_CHECK_LABEL}</span>
+                </label>
+              )}
               {externalBusy && !failure && (
                 <div className="approval-error" role="status" id="ai-preview-external-busy">{externalReason}</div>
               )}
@@ -817,7 +881,14 @@ export function AiPreviewCenter({
                 className="btn btn-primary"
                 id="ai-preview-start"
                 onClick={handleStart}
-                disabled={externalBusy || !canStartAiPreview({ checked, busy, targetReady: connection.ready, targetChanged })}
+                disabled={externalBusy || !canStartAiPreview({
+                  checked,
+                  busy,
+                  targetReady: connection.ready,
+                  targetChanged,
+                  requireRepeatAck,
+                  repeatAck,
+                })}
                 title={
                   externalBusy
                     ? externalReason
@@ -827,7 +898,9 @@ export function AiPreviewCenter({
                         ? "请先配置目标设备连接"
                         : !checked
                           ? "请先勾选上方现场安全确认"
-                          : undefined
+                          : requireRepeatAck && !repeatAck
+                            ? `请先勾选“${REPEAT_MATERIAL_CHECK_LABEL}”`
+                            : undefined
                 }
               >
                 {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}

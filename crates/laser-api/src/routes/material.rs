@@ -314,7 +314,7 @@ impl ApiService {
             return http_json(400, failure("calibration_id 不能为空", None));
         }
         let launch_view = match crate::jobs::extract_optional_launch_id(&object) {
-            Ok(Some(lid)) => match self.launch_status_json(&lid) {
+            Ok(Some(lid)) => match self.launch_status_json(&lid, Some(calibration_id)) {
                 Ok(view) => Some(view),
                 Err((status, body)) => return http_json(status, body),
             },

@@ -1650,3 +1650,215 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
     }
   });
 });
+
+test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清并强制工作台/创作弹层/接着刻勾选换料", async () => {
+  for (const confirmStyle of ["legacy", "sheet"]) {
+    await withMockBrowser({}, async () => {
+      clearInFlightTargets();
+      const wf = sampleWorkflow(`wf-indet-${confirmStyle}`, {
+        status: "preview_ready",
+        confirmation_snapshot: { gcode_sha256: "c".repeat(64) },
+        artifacts: { gcode_sha256: "c".repeat(64), gcode_lines: 100 },
+      });
+      const wfRef = { current: wf };
+      const staleRef = { current: false };
+      const busyRef = { current: false };
+      const connFormRef = {
+        current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+      };
+      const devConnRef = {
+        current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+      };
+      const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+      const posts = [];
+      const alerts = [];
+      let pollFetch = null;
+      let pollOnRes = null;
+      let pollStopped = false;
+      let nextStatusResp = null;
+
+      const unsub = appDialog.subscribe(() => {});
+      const host = createHookHost(() =>
+        useEngraveSend({
+          workflowRef: wfRef,
+          previewStaleRef: staleRef,
+          previewBusyRef: busyRef,
+          currentWorkflowId: wf.workflow_id,
+          currentSignature: "sig-indet",
+          previewStale: false,
+          material: "椴木",
+          thickness: "3",
+          gcodeLineCount: 100,
+          connectionFormRef: connFormRef,
+          deviceConnectionRef: devConnRef,
+          connectionStatusRef: connStatusRef,
+          confirmStyle,
+          postJsonFn: async (url, body) => {
+            posts.push({ url, body });
+            if (body?.action === "confirm_send" || body?.action === "resume") {
+              return { ok: false, status: 0, data: null };
+            }
+            if (url === "/api/launches/void") {
+              return { ok: true, status: 200, data: { success: true, result: { launch_id: body.launch_id, state: "voided", voided: true } } };
+            }
+            return nextStatusResp;
+          },
+          showAlertFn: async (message, opts) => {
+            alerts.push({ message, ...opts });
+          },
+          startJobPollingFn: (fetchFn, onRes) => {
+            pollStopped = false;
+            pollFetch = fetchFn;
+            pollOnRes = onRes;
+            return () => {
+              pollStopped = true;
+            };
+          },
+        }),
+      );
+
+      try {
+        host.render({});
+
+        // 1. 开刻断连进入 awaitingLaunch -> 收到 indeterminate：停轮询、结清跟踪、弹出核实提示
+        const p1 = host.current().startSend();
+        await flushTick(10);
+        appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+        await p1;
+        await flushTick(10);
+        const lid1 = posts.find((p) => p.body?.action === "confirm_send")?.body?.launch_id;
+        assert.ok(lid1);
+
+        nextStatusResp = {
+          ok: true,
+          status: 200,
+          data: {
+            success: true,
+            result: {
+              workflow_id: wf.workflow_id,
+              status: "preview_ready",
+              launch: { launch_id: lid1, state: "indeterminate", voided: false },
+            },
+          },
+        };
+        pollOnRes(await pollFetch());
+        await flushTick(10);
+        assert.equal(pollStopped, true, `${confirmStyle}: indeterminate 必须停止自动重试`);
+        assert.equal(host.current().overlayStatus, "pending", `${confirmStyle}: indeterminate 必须结清跟踪`);
+        assert.deepEqual(inFlightContexts(), [], `${confirmStyle}: indeterminate 必须结清在途跟踪`);
+        assert.ok(
+          alerts.some((a) => a.message.includes("无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻")),
+          `${confirmStyle}: 必须给出核实提示`,
+        );
+
+        // 2. 再次开刻：必须按重复刻要求勾选“我已经换了料，或挪了位置”
+        const p2 = host.current().startSend();
+        await flushTick(10);
+        const dlg2 = appDialog.getCurrentDialog();
+        assert.ok(dlg2, `${confirmStyle}: 再次开刻应弹确认框`);
+        assert.match(
+          dlg2.requireCheck?.label || "",
+          /我已经换了料，或挪了位置/,
+          `${confirmStyle}: indeterminate 后再次开刻必须要求勾选“我已经换了料，或挪了位置”`,
+        );
+        appDialog.resolveDialog(dlg2.id, true);
+        await p2;
+        await flushTick(10);
+        const lid2 = posts.filter((p) => p.body?.action === "confirm_send").at(-1)?.body?.launch_id;
+
+        // 3. 50% 进度后收到 unknown：不得调作废，不得变成 not_started，按记录收尾为 completed
+        nextStatusResp = {
+          ok: true,
+          status: 200,
+          data: {
+            success: true,
+            result: {
+              workflow_id: wf.workflow_id,
+              status: "sending",
+              send_result: { running: true, lines_sent: 50, total_lines: 100, target: "192.0.2.10:23" },
+              launch: {
+                launch_id: lid2,
+                state: "started",
+                voided: false,
+                send_result: { running: true, lines_sent: 50, total_lines: 100, target: "192.0.2.10:23" },
+              },
+            },
+          },
+        };
+        pollOnRes(await pollFetch());
+        await flushTick(10);
+        assert.equal(host.current().sendProgress?.sent, 50);
+
+        nextStatusResp = {
+          ok: true,
+          status: 200,
+          data: {
+            success: true,
+            result: {
+              workflow_id: wf.workflow_id,
+              status: "completed",
+              send_result: { running: false, lines_sent: 100, total_lines: 100, target: "192.0.2.10:23" },
+              launch: { launch_id: lid2, state: "unknown", voided: false },
+            },
+          },
+        };
+        pollOnRes(await pollFetch());
+        await flushTick(10);
+        assert.equal(posts.some((p) => p.url === "/api/launches/void"), false, `${confirmStyle}: 已到 50% 后收到 unknown 不得作废`);
+        assert.equal(host.current().overlayStatus, "completed", `${confirmStyle}: 50% 后收到 unknown 不得变成 not_started`);
+
+        // 4. 接着刻收到 indeterminate：再次接着刻必须要求勾选“我已经换了料，或挪了位置”
+        const wfRes = sampleWorkflow(`wf-res-indet-${confirmStyle}`, {
+          status: "cancelled",
+          send_result: {
+            can_resume: true,
+            resumable_from_line: 30,
+            resume_boundary_source: "device_hold_ln",
+            lines_sent: 30,
+            lines_completed: 30,
+            total_lines: 100,
+            target: "192.0.2.10:23",
+          },
+        });
+        const pr1 = host.current().resumeSend({ workflow: wfRes, status: "cancelled" });
+        await flushTick(10);
+        appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+        await pr1;
+        await flushTick(10);
+        const rLid = posts.find((p) => p.body?.action === "resume")?.body?.launch_id;
+        nextStatusResp = {
+          ok: true,
+          status: 200,
+          data: {
+            success: true,
+            result: {
+              workflow_id: wfRes.workflow_id,
+              status: "cancelled",
+              launch: { launch_id: rLid, state: "indeterminate", voided: false },
+            },
+          },
+        };
+        pollOnRes(await pollFetch());
+        await flushTick(10);
+        assert.equal(pollStopped, true);
+
+        const pr2 = host.current().resumeSend({ workflow: wfRes, status: "cancelled" });
+        await flushTick(10);
+        const rDlg2 = appDialog.getCurrentDialog();
+        assert.ok(rDlg2);
+        assert.match(
+          rDlg2.requireCheck?.label || "",
+          /我已经换了料，或挪了位置/,
+          `${confirmStyle}: 接着刻 indeterminate 后再次接着刻也必须要求勾选“我已经换了料，或挪了位置”`,
+        );
+        appDialog.resolveDialog(rDlg2.id, false);
+        await pr2;
+      } finally {
+        host.unmount();
+        appDialog.resetDialogs();
+        unsub();
+        clearInFlightTargets();
+      }
+    });
+  }
+});

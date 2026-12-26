@@ -916,6 +916,17 @@ const MATRIX_TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
  * 查询失败（`connectionLost`）时不改发送状态、不当作结束，只提示状态未知；`terminal` 为真时调用方停止轮询。
  */
 export function matrixPollOutcome(previous, job, res) {
+  if (job?.launchIndeterminate) {
+    return {
+      sendState: null,
+      status:
+        typeof job.launchError === "string" && job.launchError.trim()
+          ? job.launchError.trim()
+          : "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻",
+      terminal: true,
+      indeterminate: true,
+    };
+  }
   if (job?.launchVoidConfirmed) {
     return {
       sendState: null,

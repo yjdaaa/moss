@@ -159,7 +159,7 @@ export function SendConfirmDialog({
                 checked={Boolean(movedAcknowledged)}
                 onChange={(event) => onMovedAckChange?.(event.target.checked)}
               />
-              <span>已移动材料或原点（相同图案再次发送前必须勾选）</span>
+              <span>已移动材料或原点：我已经换了料，或挪了位置（相同图案再次发送前必须勾选）</span>
             </label>
           ) : null}
         </div>

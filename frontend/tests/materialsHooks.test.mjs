@@ -1881,3 +1881,203 @@ test("A8 让它刻得更准换了材料也能发测试：外壳 shellTestBurn �
     globalThis.sessionStorage = prevSession;
   }
 });
+
+test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeterminate 结清并强制勾选换料", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const [{ useTestBurn: ssrUseTestBurn }, appDialog, inFlight] = await Promise.all([
+    server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
+    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/app/inFlightTargets.js"),
+  ]);
+  inFlight.clearInFlightTargets();
+
+  const posts = [];
+  let pollFetch = null;
+  let pollOnRes = null;
+  let pollStopped = false;
+  let nextStatusResp = null;
+
+  const postJsonStub = async (url, body) => {
+    posts.push({ url, body });
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-indet-1",
+            test_type: "card",
+            material: "椴木",
+            thickness_mm: 3,
+            laser_mode: "engrave",
+            engraving_mode: "raster",
+            width_mm: 40,
+            height_mm: 40,
+            cell_count: 9,
+            gcode_sha256: "d".repeat(64),
+            time_estimate: { estimated_seconds: 30 },
+            cells: [{ cell_number: 1, speed: 1000, power: 400, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      return { ok: false, status: 0, data: null };
+    }
+    if (url === "/api/launches/void") {
+      return { ok: true, status: 200, data: { success: true, result: { launch_id: body.launch_id, state: "voided", voided: true } } };
+    }
+    return nextStatusResp;
+  };
+
+  const machineState = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill-a",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function Probe() {
+    burn = ssrUseTestBurn({
+      machine: machineState,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      postJsonFn: postJsonStub,
+      startJobPollingFn: (fetchFn, onRes) => {
+        pollStopped = false;
+        pollFetch = fetchFn;
+        pollOnRes = onRes;
+        return () => {
+          pollStopped = true;
+        };
+      },
+    });
+    return null;
+  }
+
+  const unsub = appDialog.subscribe(() => {});
+  const host = createHookHost(Probe);
+  try {
+    host.render({});
+    await tick(20);
+    await burn.generate();
+    await tick(20);
+
+    // 1. 试刻 status 0 后收到 indeterminate -> 停轮询、结清跟踪、弹出核实提示
+    const send1 = burn.confirmAndSend({ structuredDialog: true });
+    await tick(15);
+    appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+    await send1;
+    await tick(15);
+    const lid1 = posts.find((p) => p.url === "/api/material-lab/send")?.body?.launch_id;
+    assert.ok(lid1);
+
+    nextStatusResp = {
+      ok: true,
+      status: 200,
+      data: {
+        success: true,
+        result: {
+          calibration_id: "cal-indet-1",
+          status: "prepared",
+          launch: { launch_id: lid1, state: "indeterminate", voided: false },
+        },
+      },
+    };
+    pollOnRes(await pollFetch());
+    await tick(15);
+    assert.equal(pollStopped, true, "试刻 indeterminate 必须停止自动重试");
+    assert.deepEqual(inFlight.inFlightContexts(), [], "试刻 indeterminate 必须结清在途跟踪");
+    const alertDlg = appDialog.getCurrentDialog();
+    assert.ok(alertDlg && alertDlg.message.includes("无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻"));
+    appDialog.resolveDialog(alertDlg.id, true);
+    await tick(10);
+
+    // 2. 再次试刻必须要求勾选“我已经换了料，或挪了位置”
+    const send2 = burn.confirmAndSend({ structuredDialog: true });
+    await tick(15);
+    const confirm2 = appDialog.getCurrentDialog();
+    assert.ok(confirm2);
+    assert.match(confirm2.requireCheck?.label || "", /我已经换了料，或挪了位置/);
+    appDialog.resolveDialog(confirm2.id, true);
+    await send2;
+    await tick(15);
+    const lid2 = posts.filter((p) => p.url === "/api/material-lab/send").at(-1)?.body?.launch_id;
+
+    // 3. 50% 进度后收到 unknown：不得调作废、按任务记录收尾为 completed
+    nextStatusResp = {
+      ok: true,
+      status: 200,
+      data: {
+        success: true,
+        result: {
+          calibration_id: "cal-indet-1",
+          status: "sending",
+          send_result: { running: true, lines_sent: 50, total_lines: 100, target: "192.0.2.10:23" },
+          launch: {
+            launch_id: lid2,
+            state: "started",
+            voided: false,
+            send_result: { running: true, lines_sent: 50, total_lines: 100, target: "192.0.2.10:23" },
+          },
+        },
+      },
+    };
+    pollOnRes(await pollFetch());
+    await tick(15);
+
+    nextStatusResp = {
+      ok: true,
+      status: 200,
+      data: {
+        success: true,
+        result: {
+          calibration_id: "cal-indet-1",
+          status: "completed",
+          send_result: { running: false, lines_sent: 100, total_lines: 100, target: "192.0.2.10:23" },
+          launch: { launch_id: lid2, state: "unknown", voided: false },
+        },
+      },
+    };
+    pollOnRes(await pollFetch());
+    await tick(15);
+    assert.equal(posts.some((p) => p.url === "/api/launches/void"), false, "试刻到 50% 后收到 unknown 不得作废");
+    assert.equal(burn.matrixSendState?.status, "completed");
+  } finally {
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});

@@ -124,6 +124,7 @@ struct SendPreflightOutcome {
 struct SendWorkerParams {
     kind: laser_runtime::RecordKind,
     workflow_id: String,
+    launch_id: Option<String>,
     mode: &'static str,
     target: String,
     spec: laser_device::ConnectionSpec,
@@ -836,6 +837,9 @@ fn build_terminal_send_outcome(
                 );
             }
         }
+    }
+    if let Some(ref lid) = params.launch_id {
+        crate::jobs::stamp_launch_id_into_send_result(&mut send_result, lid);
     }
     if let (Some((mx, my, mz)), Some(map)) = (params.origin_mpos, send_result.as_object_mut())
         && status != "completed"
@@ -2153,7 +2157,7 @@ impl ApiService {
         // 原子提交点（r142）：在释放预检守卫并启动工作线程之前，以启动互斥锁与并发 `void` 严格排他——
         // 若期间已请求作废则此处拒发（0 行 G-code 写出），否则原子落定为 `Started`。
         if let Some(lid) = launch_id {
-            self.commit_launch_started(lid, workflow_id, &plan.target)?;
+            self.commit_launch_started(lid, kind, workflow_id, &plan.target)?;
         }
         preflight_guard.armed = false;
         drop(cleared_uncertain);
@@ -2180,6 +2184,7 @@ impl ApiService {
         let worker_params = SendWorkerParams {
             kind,
             workflow_id: workflow_id.to_owned(),
+            launch_id: launch_id.map(str::to_owned),
             mode: plan.mode,
             target: plan.target.clone(),
             spec: plan.spec.clone(),
@@ -2281,6 +2286,9 @@ impl ApiService {
             "resumed": plan.start_from_line > 0,
             "elapsed_ms": 0,
         });
+        if let Some(lid) = launch_id {
+            crate::jobs::stamp_launch_id_into_send_result(&mut initial_result, lid);
+        }
         if dry_run_policy.is_some()
             && let Some(map) = initial_result.as_object_mut()
         {
@@ -2485,6 +2493,7 @@ mod tests {
         let params = SendWorkerParams {
             kind: laser_runtime::RecordKind::Workflow,
             workflow_id: "wf-dry-cal".into(),
+            launch_id: None,
             mode: "network",
             target: "10.0.2.10:23".into(),
             spec: laser_device::ConnectionSpec::Tcp {

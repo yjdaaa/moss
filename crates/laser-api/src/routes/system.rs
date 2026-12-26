@@ -118,7 +118,10 @@ impl ApiService {
                 ),
             );
         };
-        match self.launch_status_json(&launch_id) {
+        let record_id = query_param(query, "record_id")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        match self.launch_status_json(&launch_id, record_id.as_deref()) {
             Ok(view) => http_json(200, success(view)),
             Err((status, body)) => http_json(status, body),
         }
@@ -143,7 +146,21 @@ impl ApiService {
                 ),
             );
         };
-        match self.void_launch(launch_id) {
+        let record_id = match object.get("record_id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            }
+            Some(_) => {
+                return http_json(400, failure("record_id 必须是字符串", None));
+            }
+        };
+        match self.void_launch(launch_id, record_id) {
             Ok(view) => http_json(200, success(view)),
             Err((status, body)) => http_json(status, body),
         }

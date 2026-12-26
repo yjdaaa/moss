@@ -598,6 +598,137 @@ test("A3 useTrackedJob：接入 launch_id 轮询——未启动时保留状态�
       assert.equal(notStartedCalls.length, 1);
       assert.equal(notStartedCalls[0].id, "wf-a3-1");
       assert.ok(alerts.some((a) => /没有发出去.*可以重试/.test(a.msg)));
+      assert.ok(
+        calls.some((c) => c.url === "/api/launches/void" && c.body.record_id === "wf-a3-1"),
+        "作废请求必须携带 record_id 供后端对照持久化记录核对",
+      );
+    } finally {
+      host.unmount();
+    }
+  });
+});
+
+test("useTrackedJob：50% 进度后收到 unknown 不作废也不变 not_started；indeterminate 结清并回调 onIndeterminate", async () => {
+  const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
+
+  await withMockBrowser({}, async ({ win }) => {
+    const calls = [];
+    const alerts = [];
+    const indeterminateCalls = [];
+    let pollFetch = null;
+    let pollOnRes = null;
+    let pollResponse = null;
+
+    const host = createHookHost(() =>
+      useTrackedJob({
+        eventTarget: win,
+        onIndeterminate: (j) => indeterminateCalls.push(j),
+        postJsonFn: async (url, body) => {
+          calls.push({ url, body });
+          if (url === "/api/launches/void") {
+            return {
+              ok: true,
+              data: { success: true, result: { launch_id: body.launch_id, state: "voided", voided: true } },
+            };
+          }
+          return pollResponse;
+        },
+        showAlertFn: async (msg, opts) => {
+          alerts.push({ msg, opts });
+        },
+        startPollingFn: (fetchFn, onResult) => {
+          pollFetch = fetchFn;
+          pollOnRes = onResult;
+          return () => {};
+        },
+      }),
+    );
+
+    try {
+      host.render({});
+      const launchId = `lnch-${Date.now()}-track50pct`;
+      host.current().start({
+        kind: "workflow",
+        id: "wf-mid-1",
+        status: "sending",
+        target: "127.0.0.1:2301",
+        connectionLost: true,
+        launchId,
+        awaitingLaunch: true,
+      });
+      await flushTick(10);
+
+      // 1. 收到 started 50% 进度
+      pollResponse = {
+        ok: true,
+        data: {
+          success: true,
+          result: {
+            workflow_id: "wf-mid-1",
+            status: "sending",
+            send_result: { running: true, lines_sent: 50, total_lines: 100, target: "127.0.0.1:2301" },
+            launch: {
+              launch_id: launchId,
+              state: "started",
+              voided: false,
+              send_result: { running: true, lines_sent: 50, total_lines: 100, target: "127.0.0.1:2301" },
+            },
+          },
+        },
+      };
+      pollOnRes(await pollFetch());
+      await flushTick(10);
+      assert.equal(host.current().job?.progress?.sent, 50);
+
+      // 2. 随后收到 unknown（模拟 15 分钟登记过期）：绝不能调 /api/launches/void，按任务记录显示 completed
+      pollResponse = {
+        ok: true,
+        data: {
+          success: true,
+          result: {
+            workflow_id: "wf-mid-1",
+            status: "completed",
+            send_result: { running: false, lines_sent: 100, total_lines: 100, target: "127.0.0.1:2301" },
+            launch: { launch_id: launchId, state: "unknown", voided: false },
+          },
+        },
+      };
+      pollOnRes(await pollFetch());
+      await flushTick(10);
+      assert.equal(calls.some((c) => c.url === "/api/launches/void"), false, "已确认启动后绝不再调用作废");
+      assert.equal(host.current().job?.status, "completed");
+
+      // 3. 新任务等待确认启动时收到 indeterminate：停轮询、清跟踪、回调 onIndeterminate 并提示到机器旁看看
+      const indetId = `lnch-${Date.now()}-indet0001`;
+      host.current().start({
+        kind: "workflow",
+        id: "wf-indet-1",
+        status: "sending",
+        target: "127.0.0.1:2301",
+        connectionLost: true,
+        launchId: indetId,
+        awaitingLaunch: true,
+      });
+      await flushTick(10);
+      pollResponse = {
+        ok: true,
+        data: {
+          success: true,
+          result: {
+            workflow_id: "wf-indet-1",
+            status: "preview_ready",
+            launch: { launch_id: indetId, state: "indeterminate", voided: false },
+          },
+        },
+      };
+      pollOnRes(await pollFetch());
+      await flushTick(10);
+      assert.equal(host.current().job, null, "indeterminate 必须结清跟踪");
+      assert.equal(indeterminateCalls.length, 1);
+      assert.equal(indeterminateCalls[0].id, "wf-indet-1");
+      assert.ok(
+        alerts.some((a) => a.msg.includes("无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻")),
+      );
     } finally {
       host.unmount();
     }

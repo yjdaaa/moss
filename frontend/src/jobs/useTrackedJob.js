@@ -3,6 +3,7 @@ import { postJson } from "../api/client.js";
 import { showAlert, showEstopResult } from "../appDialog.js";
 import {
   applyJobPoll,
+  launchIndeterminateMessage,
   launchNotStartedMessage,
   markStopRequested,
   pollLaunchStatusAndVoid,
@@ -20,6 +21,7 @@ import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
  */
 export function useTrackedJob({
   onNotStarted = null,
+  onIndeterminate = null,
   postJsonFn = postJson,
   sendEstopFn = sendEstopRequest,
   trackEstopFn = trackEstop,
@@ -35,6 +37,7 @@ export function useTrackedJob({
   const depsRef = useRef(null);
   depsRef.current = {
     onNotStarted,
+    onIndeterminate,
     postJsonFn,
     sendEstopFn,
     trackEstopFn,
@@ -55,6 +58,7 @@ export function useTrackedJob({
       (signal) =>
         pollLaunchStatusAndVoid({
           launchId,
+          allowVoid: Boolean(jobRef.current?.awaitingLaunch && !jobRef.current?.launchConfirmedStarted),
           signal,
           fetchStatus: (sig) =>
             kind === "calibration"
@@ -69,11 +73,26 @@ export function useTrackedJob({
                   { signal: sig },
                 ),
           voidLaunch: (lid, sig) =>
-            depsRef.current.postJsonFn("/api/launches/void", { launch_id: lid }, { signal: sig }),
+            depsRef.current.postJsonFn(
+              "/api/launches/void",
+              { launch_id: lid, record_id: id },
+              { signal: sig },
+            ),
         }),
       (res) => {
         const current = jobRef.current;
         const next = applyJobPoll(current, id, kind, res);
+        if (next && next.launchIndeterminate) {
+          jobRef.current = null;
+          setJob(null);
+          depsRef.current.onIndeterminate?.(next);
+          const msg = launchIndeterminateMessage(next);
+          void depsRef.current.showAlertFn(msg, {
+            title: "无法确认是否启动 · 请现场核实",
+            tone: "warning",
+          });
+          return;
+        }
         if (next && next.launchVoidConfirmed) {
           jobRef.current = null;
           setJob(null);

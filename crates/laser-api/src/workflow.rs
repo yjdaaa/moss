@@ -1749,13 +1749,18 @@ pub(crate) fn finalize_workflow_record(
                 status
             };
             stored.status = Some(final_status.into());
+            let mut merged_send_result = send_result;
+            crate::jobs::carry_launch_ids_into_send_result(
+                stored.payload.get("send_result"),
+                &mut merged_send_result,
+            );
             if let Some(map) = stored.payload.as_object_mut() {
                 map.insert(
                     "status".into(),
                     serde_json::Value::String(final_status.into()),
                 );
                 map.insert("updated_at".into(), serde_json::json!(now));
-                map.insert("send_result".into(), send_result);
+                map.insert("send_result".into(), merged_send_result);
             }
             if let Err(error) = effective_store.put(&stored) {
                 laser_runtime::app_log::warn(
@@ -1818,11 +1823,31 @@ pub(crate) fn persist_launched_sending_record(
         laser_runtime::RecordKind::Calibration => ("标定矩阵", "calibration_persist_failed"),
         _ => ("workflow", "workflow_persist_failed"),
     };
+    let committed_launch_id = response_payload
+        .pointer("/send_result/launch_id")
+        .and_then(serde_json::Value::as_str);
+    let expected_with_launch = committed_launch_id.map(|lid| {
+        let mut expected = snapshot_before_launch.clone();
+        crate::jobs::stamp_launch_id_into_payload(&mut expected, lid);
+        expected
+    });
     let abort_reason = match store.get(kind, record_id) {
         Ok(Some(mut latest)) => {
-            if &latest.payload == snapshot_before_launch {
+            let unchanged = &latest.payload == snapshot_before_launch
+                || expected_with_launch
+                    .as_ref()
+                    .is_some_and(|exp| &latest.payload == exp);
+            if unchanged {
+                let prev_send_result = latest.payload.get("send_result").cloned();
                 latest.status = Some("sending".into());
-                latest.payload = response_payload.clone();
+                let mut next_payload = response_payload.clone();
+                if let Some(next_sr) = next_payload.get_mut("send_result") {
+                    crate::jobs::carry_launch_ids_into_send_result(
+                        prev_send_result.as_ref(),
+                        next_sr,
+                    );
+                }
+                latest.payload = next_payload;
             } else if let Some(map) = latest.payload.as_object_mut() {
                 freeze_confirmation_snapshot(map, gcode_file, gcode_sha);
             }

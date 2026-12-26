@@ -4,6 +4,7 @@ import { showAlert, showConfirm, showEstopResult } from "../../appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
+  launchIndeterminateMessage,
   launchNotStartedMessage,
   pollLaunchStatusAndVoid,
   startJobPolling,
@@ -158,6 +159,12 @@ function friendlySendOutcome(outcome) {
 
 function friendlyPollOutcome(outcome, job, res, { isWizard = false } = {}) {
   if (!outcome) return outcome;
+  if (outcome.indeterminate) {
+    return {
+      ...outcome,
+      status: launchIndeterminateMessage(job),
+    };
+  }
   if (outcome.notStarted) {
     return {
       ...outcome,
@@ -215,6 +222,7 @@ export function buildTestBurnConfirmDialog({
   safetyWarning = "",
   sendWarnings = [],
   dryRunStatus = null,
+  requireRepeatCheck = false,
 } = {}) {
   const legacy = buildMatrixConfirmPrompt({
     preview,
@@ -304,6 +312,9 @@ export function buildTestBurnConfirmDialog({
       title: isKerf ? "会切穿材料 · 请戴好护目镜" : "安全提醒",
       text: warningParts.join(" "),
     },
+    ...(requireRepeatCheck
+      ? { requireCheck: "上次可能已刻过。我已经换了料，或挪了位置", danger: true }
+      : {}),
     legacyMessage: legacy.message,
   };
 }
@@ -402,6 +413,7 @@ export function useTestBurn({
   const savingCellRef = useRef(false);
   const matrixPollRef = useRef(null);
   const activeInFlightIdRef = useRef("");
+  const indeterminateIdsRef = useRef(new Set());
 
   const askSaveTargetRef = useRef(askSaveTarget);
   const onWizardChangeRef = useRef(onWizardChange);
@@ -608,12 +620,14 @@ export function useTestBurn({
         progress: null,
         launchId: launchId || "",
         awaitingLaunch: Boolean(awaitingLaunch),
+        launchConfirmedStarted: !awaitingLaunch,
         connectionLost: Boolean(awaitingLaunch),
       };
       const stop = startJobPollingRef.current(
         (signal) =>
           pollLaunchStatusAndVoid({
             launchId: state.launchId,
+            allowVoid: Boolean(state.awaitingLaunch && !state.launchConfirmedStarted),
             signal,
             fetchStatus: (sig) =>
               postJsonRef.current(
@@ -625,7 +639,11 @@ export function useTestBurn({
                 { signal: sig },
               ),
             voidLaunch: (lid, sig) =>
-              postJsonRef.current("/api/launches/void", { launch_id: lid }, { signal: sig }),
+              postJsonRef.current(
+                "/api/launches/void",
+                { launch_id: lid, record_id: calibrationId },
+                { signal: sig },
+              ),
           }),
         (res) => {
           if (!mountedRef.current) return;
@@ -641,11 +659,26 @@ export function useTestBurn({
             if (activeInFlightIdRef.current === calibrationId) {
               activeInFlightIdRef.current = "";
             }
+            if (outcome.indeterminate) {
+              indeterminateIdsRef.current.add(calibrationId);
+              const maybeSha = String(
+                matrixPreviewRef.current?.confirmation_snapshot?.gcode_sha256
+                || matrixPreviewRef.current?.artifacts?.gcode_sha256
+                || matrixPreviewRef.current?.gcode_sha256
+                || res?.data?.result?.gcode_sha256
+                || "",
+              ).trim();
+              if (maybeSha) indeterminateIdsRef.current.add(maybeSha);
+              void showAlert(launchIndeterminateMessage(state), {
+                title: "无法确认是否启动 · 请现场核实",
+                tone: "warning",
+              });
+            }
             if (persist) {
               const prevStored = readStoredTestBurn();
               if (prevStored?.calibrationId === calibrationId) {
                 writeStoredTestBurn(
-                  state.status === "completed" || outcome.notStarted
+                  state.status === "completed" || outcome.notStarted || outcome.indeterminate
                     ? { ...prevStored, running: false }
                     : null,
                 );
@@ -1175,6 +1208,15 @@ export function useTestBurn({
         const dryRunAtConfirm = isDryRunEnabled(dryRunStatusRef.current);
 
         const safetyWarning = resolveSoftLimitSendWarning(liveForm, undefined, connectionStatusRef.current);
+        const activeSha = String(
+          activePreview?.confirmation_snapshot?.gcode_sha256
+          || activePreview?.artifacts?.gcode_sha256
+          || activePreview?.gcode_sha256
+          || "",
+        ).trim();
+        const requireRepeatCheck =
+          indeterminateIdsRef.current.has(activeId)
+          || Boolean(activeSha && indeterminateIdsRef.current.has(activeSha));
         const dialog = buildTestBurnConfirmDialog({
           preview: activePreview,
           material: activePreview?.wizard_pattern ? activePreview.material || material : material,
@@ -1188,6 +1230,7 @@ export function useTestBurn({
           safetyWarning,
           sendWarnings: matrixSendStateRef.current?.warnings,
           dryRunStatus: dryRunStatusRef.current,
+          requireRepeatCheck,
         });
         const confirmed = await showConfirm(
           structuredDialog ? dialog.message : dialog.legacyMessage,
@@ -1197,6 +1240,8 @@ export function useTestBurn({
                 tone: dialog.tone,
                 items: dialog.items,
                 warning: dialog.warning,
+                danger: Boolean(dialog.danger),
+                requireCheck: dialog.requireCheck,
                 confirmText: dialog.confirmText,
                 cancelText: dialog.cancelText,
                 defaultFocus: dialog.defaultFocus || "cancel",
@@ -1204,6 +1249,8 @@ export function useTestBurn({
             : {
                 title: dialog.title,
                 tone: "warning",
+                danger: Boolean(dialog.danger),
+                requireCheck: dialog.requireCheck,
                 confirmText: dialog.confirmText,
                 cancelText: "取消",
                 defaultFocus: "cancel",
@@ -1274,6 +1321,10 @@ export function useTestBurn({
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
           if (outcome.poll) {
+            if (outcome.kind === "sending") {
+              indeterminateIdsRef.current.delete(activeId);
+              if (activeSha) indeterminateIdsRef.current.delete(activeSha);
+            }
             const resolvedTarget = estopTargetFromDescription(res?.data?.result?.send_result?.target) || estopTarget;
             startMatrixPolling(activeId, {
               initialTarget: resolvedTarget,

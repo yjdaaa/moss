@@ -62,6 +62,10 @@ function extractNotices(send, current) {
  *   - `started` / `finished`：后端确认本次启动已跑起或已结束，按本次真实进度/终态跟踪，绝不把旧 `cancelled` 或 `preview_ready` 混为本次结果。
  * - 不含 `launch` 且仍在 `awaitingLaunch` 时，保持“状态未知”不解锁（仅在明确 `running === true` 时跟进）。
  */
+export const LAUNCH_INDETERMINATE_MESSAGE =
+  "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻";
+export const REPEAT_MATERIAL_CHECK_LABEL = "我已经换了料，或挪了位置";
+
 export function applyJobPoll(current, id, kind, response) {
   if (!current || current.id !== id || current.kind !== kind) return current;
   if (!(response?.ok && response?.data?.success)) {
@@ -70,39 +74,17 @@ export function applyJobPoll(current, id, kind, response) {
       connectionLost: true,
       pollFailures: (current.pollFailures || 0) + 1,
       launchVoidConfirmed: false,
+      launchIndeterminate: false,
     };
   }
   const record = response?.data?.result || {};
   const launch = record?.launch && typeof record.launch === "object" && typeof record.launch.state === "string"
     ? record.launch
     : null;
+  const alreadyStarted = Boolean(current.launchConfirmedStarted || !current.awaitingLaunch);
 
   if (launch) {
     const state = launch.state;
-    if (state === "voided" || state === "rejected") {
-      return {
-        ...current,
-        status: state === "voided" ? "not_started" : "launch_rejected",
-        connectionLost: false,
-        pollFailures: 0,
-        awaitingLaunch: false,
-        launchState: state,
-        launchVoidConfirmed: true,
-        launchError: typeof launch.error === "string" ? launch.error.trim() : "",
-        launchErrorCode: typeof launch.error_code === "string" ? launch.error_code.trim() : "",
-      };
-    }
-    if (LAUNCH_IN_FLIGHT_STATES.has(state)) {
-      return {
-        ...current,
-        connectionLost: true,
-        pollFailures: 0,
-        awaitingLaunch: true,
-        launchState: state,
-        launchVoidConfirmed: false,
-        approvalId: typeof launch.approval_id === "string" ? launch.approval_id : current.approvalId || "",
-      };
-    }
     if (state === "started" || state === "finished") {
       // 本次还在跑：记录里可能仍是上一次留下的终态和断点（接着刻），不能拿来当本次结果；结束只认 finished
       const started = state === "started";
@@ -122,14 +104,65 @@ export function applyJobPoll(current, id, kind, response) {
         connectionLost: false,
         pollFailures: 0,
         awaitingLaunch: false,
+        launchConfirmedStarted: true,
         launchState: state,
         launchVoidConfirmed: false,
+        launchIndeterminate: false,
         target: send.target || launch.target || current.target,
         progress: normalizeProgress(send, current.progress),
         ...(manualAirOffHint ? { manualAirOffHint } : {}),
         ...(Array.isArray(warnings) && warnings.length > 0 ? { warnings } : {}),
       };
     }
+    if (!alreadyStarted) {
+      if (state === "indeterminate") {
+        return {
+          ...current,
+          status: "launch_indeterminate",
+          connectionLost: false,
+          pollFailures: 0,
+          awaitingLaunch: false,
+          launchState: "indeterminate",
+          launchVoidConfirmed: false,
+          launchIndeterminate: true,
+          launchError:
+            typeof launch.error === "string" && launch.error.trim()
+              ? launch.error.trim()
+              : LAUNCH_INDETERMINATE_MESSAGE,
+          launchErrorCode:
+            typeof launch.error_code === "string" && launch.error_code.trim()
+              ? launch.error_code.trim()
+              : "launch_indeterminate",
+        };
+      }
+      if (state === "voided" || state === "rejected") {
+        return {
+          ...current,
+          status: state === "voided" ? "not_started" : "launch_rejected",
+          connectionLost: false,
+          pollFailures: 0,
+          awaitingLaunch: false,
+          launchState: state,
+          launchVoidConfirmed: true,
+          launchIndeterminate: false,
+          launchError: typeof launch.error === "string" ? launch.error.trim() : "",
+          launchErrorCode: typeof launch.error_code === "string" ? launch.error_code.trim() : "",
+        };
+      }
+      if (LAUNCH_IN_FLIGHT_STATES.has(state)) {
+        return {
+          ...current,
+          connectionLost: true,
+          pollFailures: 0,
+          awaitingLaunch: true,
+          launchState: state,
+          launchVoidConfirmed: false,
+          launchIndeterminate: false,
+          approvalId: typeof launch.approval_id === "string" ? launch.approval_id : current.approvalId || "",
+        };
+      }
+    }
+    // 一旦此前已确认 started / finished，遇到过期后的 unknown 等状态绝不改判未启动，直接回落读取任务记录真实状态
   }
 
   const raw = kind === "calibration" ? record?.status : extractWorkflowInfo(record).rawStatus;
@@ -142,6 +175,7 @@ export function applyJobPoll(current, id, kind, response) {
         connectionLost: true,
         pollFailures: (current.pollFailures || 0) + 1,
         launchVoidConfirmed: false,
+        launchIndeterminate: false,
       };
     }
   }
@@ -151,6 +185,7 @@ export function applyJobPoll(current, id, kind, response) {
       connectionLost: true,
       pollFailures: (current.pollFailures || 0) + 1,
       launchVoidConfirmed: false,
+      launchIndeterminate: false,
     };
   }
   const send = record?.send_result || {};
@@ -161,7 +196,9 @@ export function applyJobPoll(current, id, kind, response) {
     connectionLost: false,
     pollFailures: 0,
     awaitingLaunch: false,
+    launchConfirmedStarted: true,
     launchVoidConfirmed: false,
+    launchIndeterminate: false,
     target: send.target || current.target,
     progress: normalizeProgress(send, current.progress),
     ...(manualAirOffHint ? { manualAirOffHint } : {}),
@@ -170,14 +207,23 @@ export function applyJobPoll(current, id, kind, response) {
 }
 
 /**
- * 一次带启动编号的状态查询：后端答 `launch.state === "unknown"` 时，立即先请求后端原子作废（`POST /api/launches/void`）。
- * - 作废成功返回 `voided` / `rejected` / `started` / `finished` / `connecting` 时，把作废结果的真实状态合回响应；
+ * 一次带启动编号的状态查询：后端答 `launch.state === "unknown"` 且尚未确认过启动（`allowVoid` 为真）时，
+ * 立即先请求后端原子作废（`POST /api/launches/void`）。
+ * - 一旦后端确认过 `started`/`finished`，调用方传入 `allowVoid: false`，此后不再作废；
+ * - 作废成功返回 `voided` / `rejected` / `started` / `finished` / `connecting` / `indeterminate` 时，把结果合回响应；
  * - 作废请求本身断连/超时/失败时返回 `{ ok: false }`，前端继续保持“状态未知”锁死并重试，绝不提前解锁。
  */
-export async function pollLaunchStatusAndVoid({ fetchStatus, voidLaunch, launchId = "", signal = undefined }) {
+export async function pollLaunchStatusAndVoid({
+  fetchStatus,
+  voidLaunch,
+  launchId = "",
+  allowVoid = true,
+  signal = undefined,
+}) {
   const statusRes = await fetchStatus(signal);
   if (
-    !launchId
+    !allowVoid
+    || !launchId
     || !(statusRes?.ok && statusRes?.data?.success)
     || statusRes?.data?.result?.launch?.state !== "unknown"
   ) {
@@ -213,6 +259,13 @@ export function launchNotStartedMessage(job) {
     return job.launchError.trim();
   }
   return "没有发出去，机器未启动，可以重试。";
+}
+
+export function launchIndeterminateMessage(job) {
+  if (typeof job?.launchError === "string" && job.launchError.trim()) {
+    return job.launchError.trim();
+  }
+  return LAUNCH_INDETERMINATE_MESSAGE;
 }
 
 export function jobSafetyNotice(job) {

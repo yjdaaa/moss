@@ -859,10 +859,12 @@ impl ApiService {
             && object.get("action").and_then(|v| v.as_str()) == Some("status")
         {
             match crate::jobs::extract_optional_launch_id(&object) {
-                Ok(Some(lid)) => match self.launch_status_json(&lid) {
-                    Ok(view) => Some(view),
-                    Err((status, body)) => return http_json(status, body),
-                },
+                Ok(Some(lid)) => {
+                    match self.launch_status_json(&lid, target_wf_id_for_launch.as_deref()) {
+                        Ok(view) => Some(view),
+                        Err((status, body)) => return http_json(status, body),
+                    }
+                }
                 Ok(None) => None,
                 Err((status, body)) => return http_json(status, body),
             }
