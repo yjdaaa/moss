@@ -130,6 +130,15 @@ export function useDrawJob({
     syncDrawStateToBackendRef.current?.({ last_accepted_fingerprint: fingerprint });
   }), [localSessionAcceptedRef, syncDrawStateToBackendRef]);
 
+  function clearIndeterminate(id) {
+    setIndeterminateWorkflowIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
   function startDrawJobPolling(
     targetWorkflowId,
     inFlight,
@@ -187,6 +196,7 @@ export function useDrawJob({
         }
         return;
       }
+      if (pollState.launchConfirmedStarted) clearIndeterminate(targetWorkflowId);
       if (pollState.launchVoidConfirmed) {
         inFlight.stop?.();
         inFlightJobsRef.current.delete(targetWorkflowId);
@@ -431,12 +441,7 @@ export function useDrawJob({
         const safeData = res.ok ? data : { ...data, success: false };
         if (isNestedSenderAccepted(safeData)) registerLaunchedDesign(inFlight.design, safeData.result);
         if (res.ok && data.success) {
-          setIndeterminateWorkflowIds((prev) => {
-            if (!prev.has(workflowId)) return prev;
-            const next = new Set(prev);
-            next.delete(workflowId);
-            return next;
-          });
+          clearIndeterminate(workflowId);
           const sendWarnings = extractConfirmSendWarnings(data);
           const baseMsg = data.result?.speech || (offlineSd ? "已开始从 SD 卡刻" : "已开始刻");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
@@ -573,12 +578,7 @@ export function useDrawJob({
         setJobStatusUnknown(false);
         setResult(data);
         if (res.ok && data.success) {
-          setIndeterminateWorkflowIds((prev) => {
-            if (!prev.has(workflowId)) return prev;
-            const next = new Set(prev);
-            next.delete(workflowId);
-            return next;
-          });
+          clearIndeterminate(workflowId);
           const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
             ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];

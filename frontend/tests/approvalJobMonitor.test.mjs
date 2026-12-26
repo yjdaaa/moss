@@ -373,6 +373,40 @@ test("等待审批断网到期登记冻结的指纹与刀路", async () => {
 });
 
 
+test("后端仍答等待审批时不按本机时钟判到期：等后端给终态，查不到才用本机到期时间，且有上限", () => {
+  const watch = (launchId) => {
+    const design = { launchId, workflowId: launchId, fingerprint: "", gcodeSha: "3".repeat(64) };
+    const w = { design, now: 0, stopped: false, states: [] };
+    monitor.watchApprovedLaunch({ design, expiresAt: 10, nowMs: () => w.now,
+      onResolved: (res) => w.states.push(res.data.result.launch.state),
+      startPollingFn: (_, notify) => { w.tick = notify; return () => { w.stopped = true; }; } });
+    w.reply = (state) => w.tick({ ok: true, data: { success: true, result: { launch: { launch_id: launchId, state } } } });
+    return w;
+  };
+  // 手机时钟偏快：本机已过期，后端还在等
+  const fast = watch("fast-clock");
+  fast.now = 60_000;
+  fast.reply("waiting_approval");
+  assert.equal(fast.stopped, false);
+  fast.reply("rejected");
+  assert.equal(fast.stopped, true);
+  assert.deepEqual(fast.states, ["rejected"]);
+  assert.equal(Boolean(fast.design.registered), false, "过期没刻过的不登记");
+
+  const offline = watch("then-offline");
+  offline.now = 60_000;
+  offline.reply("waiting_approval");
+  offline.tick({ ok: false });
+  assert.deepEqual(offline.states, ["indeterminate"]);
+
+  // 后端审批库一直读不出来，会一直答 waiting_approval
+  const stuck = watch("stuck");
+  stuck.now = 15 * 60_000;
+  stuck.reply("waiting_approval");
+  assert.equal(stuck.stopped, true);
+  assert.deepEqual(stuck.states, ["indeterminate"]);
+});
+
 test("首次确认补取代次，重启响应使旧代次失效，绝不自动重发", async () => {
   monitor.syncLaunchGeneration("");
   const fetchGeneration = async () => ({ ok: true, data: { success: true, result: { launch_generation: "c".repeat(32) } } });

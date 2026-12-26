@@ -693,12 +693,12 @@ GET 与 POST 都接受；忽略请求体（仍受 64 KiB 限制）。从 workflo
 
 为消除开刻/续刻/试刻请求无回音时靠计时猜测“机器未启动”的过早解锁风险，`/api/workflow`（`confirm_send` / `send` / `resume`）、`/api/text-task/send` 与 `/api/material-lab/send` 支持可选 `launch_id`（格式 `lnch-<generation>-<nonce>`，非法返回 400 `invalid_launch_id`；不带时语音、MCP 与旧页面行为不变）：
 
-- **全链路登记与持久核对**（与 `launching_workflows` 同锁复用同一取消令牌，不改数据库表结构）：后端在收到请求即登记 `materializing`（等刀路落盘）→ `waiting_approval`（严格模式 202 待审批）→ `connecting`（正在建连预检）→ `started`（工作线程已提交启动）→ `finished`（已结束，含本次 `terminal_status` 与 `send_result`）或 `rejected` / `voided`。**先存后出光**：首次开刻、续雕、试刻（带不带 `launch_id` 都一样）在启动发送线程之前，持记录转换锁把记录写成 `sending`（本次 `launch_id`、目标、起始行；整份替换上一次的 `send_result`，旧断点同时失效，历史编号留在 `launch_ids`）。读或写失败返回 500 `workflow_persist_failed` / `calibration_persist_failed`，设备收不到任何刀路行，编号记 `rejected`；作废先到或线程创建失败时，仅撤回仍属于本次发送且未被改动的字段。还原失败会在本进程后续查询该记录时重试。试刻创建、选格和读卡均持同一记录转换锁，按最新记录局部写回。
+- **全链路登记与持久核对**（与 `launching_workflows` 同锁复用同一取消令牌，不改数据库表结构）：后端在收到请求即登记 `materializing`（等刀路落盘）→ `waiting_approval`（严格模式 202 待审批）→ `connecting`（正在建连预检）→ `started`（工作线程已提交启动）→ `finished`（已结束，含本次 `terminal_status` 与 `send_result`）或 `rejected` / `voided`。**先存后出光**：首次开刻、续雕、试刻（带不带 `launch_id` 都一样）在启动发送线程之前，持记录转换锁把记录写成 `sending`（本次 `launch_id`、目标、起始行；整份替换上一次的 `send_result`，旧断点同时失效，历史编号留在 `launch_ids`）。读或写失败返回 500 `workflow_persist_failed` / `calibration_persist_failed`，设备收不到任何刀路行，编号记 `rejected`；作废先到或线程创建失败时，仅撤回仍属于本次发送且未被改动的字段。还原失败会在本进程后续查询或再次开刻该记录时重试。试刻创建、选格和读卡均持同一记录转换锁，按最新记录局部写回。
 - **启动代次**。每次启动时服务随机生成 128 位代次，`GET /api/system/info` 的 `result.launch_generation` 返回 32 位小写十六进制串。客户端先取得代次，再为每次请求生成随机串（8～64 位字母、数字、下划线或短横线）。异代编号含旧版时间戳编号，启动返回 409 `launch_before_restart`，查询与作废均答 `indeterminate`，不登记。前端使旧代次失效，须重新确认并取得新代次，不自动重发。未带编号的调用不变。
 - **本代次内保留全部编号的结论**。重复启动返回 409，处理中为 `launch_in_progress`，已拒绝或已结束为 `launch_already_settled`，已作废为 `launch_voided`。内存仅保留最近 512 次结束的完整发送详情，详情缺失时给出 `launch_terminal_unavailable`，`send_result` 为空。编号没有时钟偏移、有效期或淘汰水位。
 - **查询**。`GET /api/launches/status?launch_id=<id>&record_id=<rid>` 的 `record_id` 可选。工作流与试刻状态接口携带 `launch_id` 时按任务编号返回 `result.launch`，字段见 §3.6。实时进度须同时匹配启动编号与活动作业实例。请求的记录号与登记冲突时，查询和作废均答 `indeterminate`，不返回进度，不取消其他任务。历史详情缺失时顶层和内层均清空发送结果，不借用后一次的进度。本代次没有登记时核对持久记录。已结束的返回 `finished`，只剩历史编号时终态与进度均为空。仅在成功读到完整编号历史且确认不含该编号时返回 `unknown`。缺记录编号、读库失败、记录不存在或历史被截断而无法核实时返回 `indeterminate`，`voided` 为 false。
 - **原子作废**。`POST /api/launches/void` 接受 `{launch_id, record_id?}`，局域网已配对客户端可用，不经过程记录排队。未登记且满足上述 `unknown` 条件，或尚在准备、等待审批时才直接作废，并取消关联请求或拒绝待审批。建连中设置作废请求并有界等待，已启动或已结束则如实返回。不能证实未启动时不得宣称已作废。
-- **审批监听与重复刻**。各编号独立跟踪。明确拒绝或作废立即结束，断网到期仍无法核实时按不确定登记。写字照片、画板和 AI 预览窗在确认及提交时均检查冻结的图案指纹和刀路 SHA，任一命中即要求换料或挪位置确认。正常断点续雕仍须原位确认。
+- **审批监听与重复刻**。各编号独立跟踪。明确拒绝或作废立即结束，后端仍答 `waiting_approval` 时由后端判到期（最多等 15 分钟），断网到期仍无法核实时按不确定登记。明确开刻后清除该任务的不确定标记。写字照片、画板和 AI 预览窗在确认及提交时均检查冻结的图案指纹和刀路 SHA，任一命中即要求换料或挪位置确认。正常断点续雕仍须原位确认。
 
 ### 3.12 `/api/device/framing`
 

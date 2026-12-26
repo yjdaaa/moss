@@ -814,6 +814,83 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
   }
 });
 
+test("【安全】useDrawJob：说不准的任务重新开刻成功后，接着刻不得要求换料或挪位置", async () => {
+  for (const mode of ["direct", "lost", "approval"]) {
+    await withMockBrowser({}, async () => {
+      const id = `wf-reburn-${mode}`;
+      const pollDriver = makeManualPollDriver();
+      const form = makeNetworkForm();
+      const connectionStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+      const confirms = [];
+      let resultVal = makePreviewResult(id);
+      const ok = (result, status = 200) => ({ ok: true, status, data: { success: true, result } });
+      let sendReply = { ok: false, status: 0, data: null };
+      let launch = { state: "indeterminate" };
+      const host = createHookHost(() => useDrawJob({
+        active: true,
+        form,
+        formRef: { current: form },
+        connectionStatus: connectionStatusRef.current,
+        connectionStatusRef,
+        dryRunStatus: { enabled: false },
+        workflowId: id,
+        workflowIdRef: { current: id },
+        result: resultVal,
+        setResult: (next) => { resultVal = typeof next === "function" ? next(resultVal) : next; },
+        previewStale: false,
+        previewStaleRef: { current: false },
+        hostReady: true,
+        summaryAllowsSend: true,
+        setBusy: () => {},
+        setStatus: () => {},
+        setFramingNote: () => {},
+        syncDrawStateToBackendRef: { current: () => {} },
+        localSessionAcceptedRef: { current: false },
+        postJsonFn: async (_url, body) => (body.action === "confirm_send" ? sendReply : ok({ workflow_id: id, status: "cancelled", launch })),
+        showAlertFn: async () => {},
+        showConfirmFn: async (_msg, opts) => { confirms.push(opts); return false; },
+        startJobPollingFn: pollDriver.startJobPollingFn,
+        createLaunchIdFn: () => `launch-${mode}-${sendReply.status}`,
+      }));
+      const send = async () => {
+        host.current().openSendConfirmation();
+        await flushTick(5);
+        await host.current().confirmSend(false);
+        await pollDriver.latest().tick();
+        await flushTick(5);
+        host.render({});
+      };
+      try {
+        host.render({});
+        await send();
+        assert.equal(host.current().indeterminateWorkflowIds.has(id), true);
+        host.current().setRepeatSend((cur) => setMovedMaterialAcknowledged(cur, true));
+        host.render({});
+        sendReply = {
+          direct: ok({ workflow_id: id, status: "sending", send_result: { success: true, running: true, target: "192.0.2.10:23" } }),
+          lost: { ok: false, status: 0, data: null },
+          approval: ok({ status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 }, 202),
+        }[mode];
+        launch = {
+          state: "finished",
+          terminal_status: "cancelled",
+          send_result: {
+            can_resume: true, resume_boundary_source: "device_hold_ln", resumable_from_line: 20,
+            lines_sent: 25, lines_completed: 20, total_lines: 100,
+          },
+        };
+        await send();
+        assert.equal(host.current().indeterminateWorkflowIds.has(id), false, `${mode}：确认开刻后清掉说不准`);
+        await host.current().resumeWorkflow();
+        assert.equal(confirms.length, 1, `${mode}：应弹出接着刻确认框`);
+        assert.equal(confirms[0].requireCheck || null, null, `${mode}：接着刻必须保持原位`);
+      } finally {
+        host.unmount();
+      }
+    });
+  }
+});
+
 test("pollDisplayData：启动编号已确认结束时，展示状态与停止轮询用同一份，不再显示发送中", async () => {
   const { applyJobPoll, pollDisplayData } = await ssrLoadModule("/src/approvalJobMonitor.js");
   const { isDrawJobActive } = await ssrLoadModule("/src/components/draw/DrawSendCard.jsx");

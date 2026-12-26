@@ -253,15 +253,18 @@ impl ApiService {
         if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
             object.remove("_launch_id");
         }
+        let cal_id = object
+            .get("calibration_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(id) = &cal_id {
+            self.retry_unlaunched_restore(id);
+        }
         let mut launch_guard = if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
             match crate::jobs::extract_optional_launch_id(&object) {
                 Ok(Some(lid)) => {
-                    let cal_id = object
-                        .get("calibration_id")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
                     match self.begin_launch(&lid, cal_id, crate::jobs::LaunchPhase::Connecting) {
                         Ok(guard) => {
                             object.insert(
