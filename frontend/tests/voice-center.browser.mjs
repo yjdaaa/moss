@@ -1,7 +1,7 @@
 // P4-08 / UI-3 voice center browser test: real React app, isolated Vite loopback server,
 // synthetic stateful Tauri bridge (no real xiaozhi-server, device, model or network).
 // Covers link switching with confirmation, server start/stop, grouped saves that submit
-// only their own fields, unsaved markers that survive tab switches, and narrow layout.
+// only their own fields, unsaved changes guarded on leave, and narrow layout.
 // Run: node tests/voice-center.browser.mjs [--baseline]   (from frontend/; needs Playwright + Edge)
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -144,13 +144,13 @@ try {
   const voiceStatus = (extra = {}) => ({
     // 与 center.rs status() 一致（2026-11-17 删除自建链路后没有 server / endpoint / device / models / strict.locked）
     mode: state.mode, settings: structuredClone(state.settings),
-    bridge: { connected: true }, strict: { enabled: false, from_env: false }, gateway: { enabled: false },
+    bridge: { connected: true }, strict: { enabled: Boolean(state.strict), from_env: false }, gateway: { enabled: false },
     mcp_endpoint: masked,
-    mcp: { endpoints: [{ id: "primary", endpoint: masked, connected: true }], tools: [{ name: "get_status", description: "状态", enabled: true }, { name: "laser_workflow_tool", description: "workflow", enabled: true }], max_extra_endpoints: 4 },
+    mcp: { endpoints: [{ id: "primary", endpoint: masked, connected: true }], tools: [{ name: "laser_safe_action_tool", enabled: true, can_disable: false }, { name: "get_status", description: "状态", enabled: true }, { name: "laser_workflow_tool", description: "workflow", enabled: true }], max_extra_endpoints: 4 },
     ...extra,
   });
   const handlers = {
-    get_backend_origin: () => "http://127.0.0.1:9666",
+    voice_home_status: () => ({ revision: 1, credential_revision: 1, settings: {enabled: false, base_url:"", entities:[]}, key_configured:false, voice_read_enabled:false, voice_control_enabled:false, recovery_only:false }), get_backend_origin: () => "http://127.0.0.1:9666",
     get_desktop_session: () => "a".repeat(64),
     voice_status: () => voiceStatus(),
     // 真实后端的状态只带最近 30 条对话（实时视图），完整历史走 chat_log_list
@@ -191,7 +191,10 @@ try {
         default: return {};
       }
     },
-    voice_strict_set: ({ enabled }) => ({ enabled, applied: true, needs_restart: false, env_file: "C:\\moss\\.env" }),
+    voice_strict_set: ({ enabled }) => {
+      state.strict = enabled;
+      return { enabled, applied: true, needs_restart: false, env_file: "mock.env" };
+    },
     voice_music_status: () => ({
       settings: { enabled: true, directory: "D:\\unplugged-music" },
       track_count: 0,
@@ -1011,58 +1014,50 @@ try {
     await nav("设置");
     await page.getByTestId("settings-entry-advanced").click();
   };
-  const tab = (name) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
   const openGroup = async (id) => {
     const header = page.locator(`#voice-group-${id} > .voice-group-h`);
     if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
   };
-  // n247：逐个标签检查顶栏只有一行、没有整行黄条与重复胶囊，状态卡紧跟在下面；看完回到原来的标签
-  const assertTopbarSingleLine = async (label) => {
-    const startTab = await page.locator(".voice-pagetab[aria-selected=true]").getAttribute("id");
-    for (const id of await page.locator(".voice-pagetab").evaluateAll((els) => els.map((el) => el.id))) {
-      await page.locator(`#${id}`).click();
-      const bar = await page.locator("#voice-mode-card").evaluate((card) => {
-        const row = card.querySelector(".voice-topbar-row");
-        const items = [...row.querySelectorAll("b, button")].map((el) => el.getBoundingClientRect());
-        const outer = row.getBoundingClientRect();
-        const centers = items.map((r) => (r.top + r.bottom) / 2);
-        return {
-          children: card.children.length,
-          height: card.getBoundingClientRect().height,
-          centerSpread: Math.max(...centers) - Math.min(...centers),
-          inside: items.every((r) => r.width > 0 && r.left >= outer.left - 7 && r.right <= outer.right + 1),
-          overlap: items.some((r, i) => i > 0 && r.left < items[i - 1].right - 1),
-          next: card.nextElementSibling?.id,
-          pills: card.querySelectorAll("[id^=voice-status-], #voice-strict-hint").length,
-          strict: card.querySelector("#voice-strict-state")?.innerText.trim(),
-        };
-      });
-      const where = `${label} / ${id}`;
-      assert.equal(bar.children, 1, `${where}：顶栏只有一行内容`);
-      assert.ok(bar.height <= 52, `${where}：顶栏高 ${bar.height}px，不止一行`);
-      assert.ok(bar.centerSpread <= 1.5, `${where}：顶栏内容没有在同一行（${bar.centerSpread}px）`);
-      assert.ok(bar.inside && !bar.overlap, `${where}：顶栏内容溢出或重叠`);
-      assert.equal(bar.next, "voice-moss-twin", `${where}：MOSS 状态卡紧跟顶栏`);
-      assert.equal(bar.pills, 0, `${where}：没有整行严格模式警告与重复状态胶囊`);
-      assert.match(bar.strict, /^严格模式：(已|未)开启$/);
-    }
-    await page.locator(`#${startTab}`).click();
+  const surface = page.locator("[data-voice-page]");
+  const row = (title) => surface.getByRole("button", { name: new RegExp("^" + title) }).first();
+  const onPage = async (name) => {
+    await page.locator('[data-voice-page="' + name + '"]').waitFor();
+    assert.equal(new URL(page.url()).pathname, "/device/voice" + (name === "start" ? "" : "/" + name));
+    assert.equal(await page.locator("#voice-render-error").count(), 0);
+    assert.ok(await page.locator("header[data-estop-anchor]").isVisible());
+  };
+  const home = async () => {
+    if (await page.locator("#voice-mode-card").count()) return;
+    await openVoice();
+  };
+  const visit = async (name, ...titles) => {
+    await home();
+    for (const title of titles) await row(title).click();
+    await onPage(name);
+  };
+  const openModel = async () => {
+    if (!await page.locator("#voice-builtin-models-panel").count()) await visit("model", "用什么模型");
+    await page.locator("#voice-builtin-mix-bar").waitFor();
+  };
+  const back = async () => surface.locator(".m-page-back button").click();
+  const cancel = async () => {
+    const dialog = page.getByRole("alertdialog");
+    await dialog.locator('[data-dialog-action="cancel"]').click();
+    await dialog.waitFor({ state: "detached" });
   };
   const checkStickyBar = async (selector, bottom) => {
     const offsets = await page.locator(`.m-main ${selector}`).evaluate((bar) => {
       const main = bar.closest(".m-main");
       const previous = main.scrollTop;
       // 页签吸附要在滚过页签原位后才成立，与表单排在第几张卡无关，所以滚到底单独量。
-      main.scrollTop = main.scrollHeight;
-      const tabs = main.querySelector(".voice-pagetabs");
-      const tabGap = tabs.getBoundingClientRect().top - document.querySelector("header[data-estop-anchor]").getBoundingClientRect().bottom;
+      const tabGap = document.querySelector("header[data-estop-anchor]").getBoundingClientRect().top;
       // 让表单只露出开头一段，确认底栏能从下方滚出屏幕的表单中浮上来。
       main.scrollTop += bar.parentElement.getBoundingClientRect().top + bar.offsetHeight + 32 - innerHeight;
       const bottomGap = innerHeight - bar.getBoundingClientRect().bottom;
       main.scrollTop = previous;
       return { tabGap, bottomGap };
     });
-    assert.ok(Math.abs(offsets.tabGap) <= 1, `语音页签吸附顶栏下方，间距 ${offsets.tabGap}px`);
+    assert.ok(Math.abs(offsets.tabGap) <= 1, `急停顶栏始终固定，间距 ${offsets.tabGap}px`);
     assert.ok(Math.abs(offsets.bottomGap - bottom) <= 1, `${selector} 贴底间距 ${offsets.bottomGap}px`);
   };
   // n213 ⑤：次要字段收在“高级”折叠里（云端供应商 / 本地模型 / 对话体验 / Jev 共用 AdvancedFold）；测试里需要时先展开
@@ -1076,20 +1071,14 @@ try {
 
   await page.goto(new URL("voice", local).href, { waitUntil: "domcontentloaded" });
   await page.locator("#voice-mode-card").waitFor();
-  assert.equal(await page.getByRole("tab").count(), 4, "官方链路只有 服务 / 设备 / 扩展 / 记录与诊断（n69：唤醒词并入设备）");
-  assert.equal(await page.getByRole("tab", { name: /^唤醒词与音量/ }).count(), 0, "“唤醒词与音量”标签已并入“设备”");
-  assert.equal(await page.locator("#voice-panel-records > *").count(), 0, "未访问过的记录与诊断标签首次进入前不挂载重型子树");
-  await tab("设备").click();
-  assert.match(await page.locator("#voice-wake-volume-mode-hint").innerText(), /页面顶部把“运行方式”切换到“MOSS 内置服务”/, "官方小智下提示到顶部那一行切换运行方式");
-  assert.equal(await page.locator("#voice-group-wake-word").count(), 0, "非内置链路只提示切换，不渲染唤醒词入口");
-  assert.equal(await page.locator("#voice-group-builtin-devices").count(), 0, "非内置链路不渲染内置设备列表");
-  assert.equal(await page.locator("#voice-group-device-usb-provision").count(), 0, "非内置链路不渲染 USB 一键配网");
-  await tab("服务").click();
-  assert.ok((await page.locator("#voice-panel-devices > *").count()) > 0, "已访问过的标签切走后保持挂载不丢草稿");
-  assert.equal(await page.getByRole("tab", { name: /^模型/ }).count(), 0, "官方链路的模型在小智控制台配置");
-  assert.equal(await page.getByRole("tab", { name: /^隐私与家居/ }).count(), 0, "非内置链路不显示隐私与家居标签");
-  // 官方链路没有“模型”标签：加工反馈判断（Jev）在“服务”标签配（2026-11-26 入口收口到语音中心，偏好设置不再重复）
-  assert.ok(await page.locator("#voice-group-official-jev").isVisible(), "官方链路在服务标签显示 Jev 判断服务");
+  await onPage("start");
+  assert.equal(await surface.getByRole("tab").count(), 0);
+  assert.equal(await surface.locator("#voice-live-debug, #xiaozhi-usb-card, #voice-builtin-devices").count(), 0);
+  for (const title of ["用什么模型", "记忆和隐私", "小智硬件", "唤醒词"]) assert.equal(await row(title).count(), 0);
+  await page.locator("#voice-ota-hint-close").click();
+  assert.equal(await page.locator("#voice-ota-hint").count(), 0);
+  await visit("model/more", "加工反馈模型");
+  await page.locator("#voice-group-official-jev").waitFor();
   await nav("设置");
   await page.getByTestId("settings-entry-ai").click();
   await page.locator("#settings-open-key-manager-btn").waitFor();
@@ -1101,9 +1090,9 @@ try {
   );
   await openVoice();
   // LD / AI 中心：语音中心记录与诊断不再挂载 AI 联调与测试、也不显示搬迁提示，经左侧「AI 中心」进入；官方链路下仅渲染激光雕刻机测试子块，开启空跑须二次确认并点亮顶栏标记
-  await tab("记录与诊断").click();
+  await visit("events", "最近发生了什么");
   assert.equal(await page.locator("#voice-ai-bench-moved").count(), 0, "不再显示“已移到 AI 中心”的提示条");
-  assert.equal(await page.locator("#voice-panel-records #voice-group-ai-bench-hub").count(), 0, "语音中心记录与诊断不再直接挂载 AI 联调与测试");
+  assert.equal(await page.locator("#voice-group-ai-bench-hub").count(), 0, "语音中心记录与诊断不再直接挂载 AI 联调与测试");
   await openAdvanced();
   await page.locator("#ai-center-page").waitFor();
   assert.ok(await page.locator("#voice-group-ai-tuning").isVisible(), "AI 中心显示 AI 调机分组");
@@ -1202,103 +1191,48 @@ try {
   await page.locator("#nav-dry-run-badge").waitFor({ state: "detached" });
   await openVoice();
   await page.locator("#voice-mode-card").waitFor();
-  await tab("服务").click();
-  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-mode"), "official", "语音状态条默认跟随官方链路");
-  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "非对话时默认收成单行状态条");
-  assert.match(await page.locator("#voice-moss-twin-source").innerText(), /官方小智/);
-  await page.locator("#voice-moss-twin-toggle").click();
-  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "true", "点击单行状态条展开详情");
-  assert.equal(await page.locator("#voice-moss-twin-metrics .moss-twin-metric").count(), 4, "展开后四项指标齐全");
-  assert.deepEqual(
-    await page.locator("#voice-moss-twin").evaluate((el) => {
-      const css = (sel, prop) => getComputedStyle(sel ? el.querySelector(sel) : el)[prop];
-      return {
-        radius: css("", "borderTopLeftRadius"),
-        metricRadius: css(".moss-twin-metric", "borderTopLeftRadius"),
-        metricValue: css(".moss-twin-metric-v", "fontSize"),
-        metricLabel: css(".moss-twin-metric-k", "fontSize"),
-      };
-    }),
-    { radius: "12px", metricRadius: "8px", metricValue: "13px", metricLabel: "12px" },
-    "状态卡字号与圆角",
-  );
-  // n247：手动展开 / 收起记在本机，刷新后保持
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator("#voice-moss-twin[data-expanded=true]").waitFor();
-  await page.locator("#voice-moss-twin-toggle").click();
-  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "点击收起恢复单行状态条");
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator("#voice-moss-twin").waitFor();
-  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "收起后刷新仍是单行");
-  // 1. 服务：官方链路只显示接入点与地址；其他链路的面板不渲染（不是折叠）
-  await tab("服务").click();
-  // n213 ④：主接入点、附加接入点的增删与各接入点状态都在“服务”标签，设备标签不再有一份
-  assert.ok(await page.locator("#voice-panel-service #voice-group-endpoints").isVisible(), "官方链路在服务标签显示接入点状态与附加接入点");
-  assert.match(await page.locator("#voice-group-endpoints > .voice-group-h").innerText(), /1 \/ 1 已连接/, "接入点状态组摘要显示连接数");
-  await openGroup("endpoints");
+  await onPage("start");
+  assert.match(await page.locator("#voice-live-summary").innerText(), /小智官方/);
+  assert.equal(await surface.locator("[data-metric]:visible").count(), 0);
+  assert.ok(await surface.locator("#voice-live-summary .moss-eye").evaluate(el => el.getBoundingClientRect().width >= 40 && el.getBoundingClientRect().height >= 40));
+  await row("连接详情").click();
+  assert.equal(await surface.locator("[data-metric]").count(), 4);
+  assert.equal(await page.locator("#voice-ota-hint").count(), 0);
+  await visit("mode/off", "官方接入点");
+  assert.match(await surface.innerText(), /主接入点[\s\S]*已连接/);
   await page.locator("#voice-extra-endpoint").waitFor();
-  assert.ok(await page.locator("#voice-extra-endpoint-add").isDisabled(), "没填地址不能添加");
-  assert.equal(await page.locator("#voice-endpoint-primary").count(), 1, "状态表列出主接入点");
-  assert.equal(await page.locator("#voice-builtin-card").count(), 0, "官方链路不渲染内置服务面板");
   await shot("voice-official");
-  await tab("设备").click();
-  assert.equal(await page.locator("#voice-panel-devices #voice-group-endpoints, #voice-panel-devices #voice-extra-endpoint").count(), 0, "n213：附加接入点不再放在设备标签");
-  assert.equal(await page.locator("#voice-panel-devices #voice-group-tools").count(), 0, "n69：内置工具不在设备标签");
-
-  // 1b. 内置工具与第三方 MCP 是两类东西：内置工具只能开关，增删用可复制的 AI 提示词模板（2026-11-02）；n69 起两者都在“扩展”
-  await tab("扩展").click();
-  assert.ok(await page.locator("#voice-panel-features #voice-group-tools").isVisible(), "官方链路在扩展标签渲染工具开关与调用统计");
-  await openGroup("tools");
-  // r76：中文名、按用途分组；不再显示“完整工具（高级）”开关与 advanced 分组
-  await page.locator('#voice-tools-group-job [data-tool="laser_workflow_tool"]').getByText("刻字与图片：预览、发送、进度").waitFor();
+  await visit("tools", "刻东西、查材料、看图");
+  await page.locator('[data-tool="laser_workflow_tool"]').getByText(/刻字与图片/).waitFor();
+  assert.ok(await page.locator("#voice-tool-laser_safe_action_tool").isDisabled());
   assert.equal(await page.locator("#voice-tools-full-switch").count(), 0, "不再显示完整工具（高级）开关");
   assert.equal(await page.locator("#voice-tools-group-advanced").count(), 0, "不再显示高级重复工具分组");
   assert.equal(await page.locator("#voice-tool-prompts").count(), 0, "不再显示面向开发者的施工提示词折叠块");
-  // n213：第三方 MCP 与本机代理默认收在“开发者”下，展开后才看得到
-  assert.equal(await page.locator("#voice-group-developer > .voice-group-h").getAttribute("aria-expanded"), "false", "开发者默认折叠");
-  assert.equal(await page.locator("#voice-group-mcp").isVisible(), false, "开发者折叠时看不到第三方 MCP");
-  await openGroup("developer");
+  assert.equal(await page.locator("#voice-group-mcp, #voice-group-agent").count(), 0);
+  await visit("adv/developer", "高级", "外部工具和本机代理");
   assert.match(await page.locator("#voice-group-mcp > .voice-group-h").innerText(), /第三方 MCP 工具/, "外部工具仍叫第三方 MCP 工具，和内置工具区分开");
   await openGroup("mcp");
   assert.ok(await page.locator("#voice-mcp-card").getByText(/MOSS 内置工具/).isVisible(), "MCP 卡说明与内置工具的区别");
-  await tab("设备").click();
-
-  // 2. 连接：只保存官方接入点这一组；未保存标记在切换标签后仍在，填写不丢
-  await tab("服务").click();
+  await visit("mode/off", "官方接入点");
   assert.equal(await page.locator("#voice-group-settings-builtinAdvanced").count(), 0, "内置端口与常连模式不属于官方链路");
-  await openGroup("settings-official");
   const save = page.locator("#voice-settings-save-official");
   assert.ok(await save.isDisabled(), "没改动不能保存");
   await page.locator("#voice-official-endpoint").fill("wss://api.example.test/mcp/?token=fake-ui-token");
-  assert.ok(await page.locator("#voice-group-settings-official .voice-dirty").isVisible(), "分组显示未保存");
-  await tab("服务").click();
-  assert.ok(await tab("服务").locator(".voice-tab-dot").isVisible(), "标签显示未保存");
-  await tab("服务").click();
+  assert.equal(await page.locator("#voice-official-endpoint").getAttribute("type"), "password");
+  await back();
+  await cancel();
+  await onPage("mode/off");
   assert.equal(await page.locator("#voice-official-endpoint").inputValue(), "wss://api.example.test/mcp/?token=fake-ui-token", "切换标签不丢填写");
   await save.click();
-  await page.locator("#voice-group-settings-official [role=status]").filter({ hasText: "已保存官方接入点" }).filter({ hasText: "正在重新连接小智" }).waitFor();
+  await page.locator("[role=status]").filter({ hasText: "已保存官方接入点" }).filter({ hasText: "正在重新连接小智" }).waitFor();
   assert.deepEqual(last("voice_save_settings").args.settings, { official_mcp_endpoint: "wss://api.example.test/mcp/?token=fake-ui-token" }, "只提交本组字段");
-  assert.equal(await page.locator("#voice-group-settings-official .voice-dirty").count(), 0);
-  assert.equal(await tab("服务").locator(".voice-tab-dot").count(), 0);
+  assert.equal(await page.locator("#voice-official-endpoint").inputValue(), "");
+  assert.ok(await save.isDisabled());
   assert.ok(!(await page.locator("body").innerText()).includes("fake-ui-token"), "令牌不回显");
-
-  // 3. 顶栏任何状态、任何标签都只有一行；点「切换」才弹出两项选择（n247；2026-11-17 删除自建服务端链路）
-  await assertTopbarSingleLine("官方小智");
-  assert.equal(await page.locator("#voice-topbar-todo").count(), 0, "官方小智没有「还差 N 步」");
-  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 0, "没点「切换」时不展示两个选项");
-  assert.equal((await page.locator("#voice-mode-toggle").innerText()).trim(), "切换");
-  const barHeight = () => page.locator("#voice-mode-card").evaluate((el) => el.getBoundingClientRect().height);
-  const closedBarHeight = await barHeight();
-  await page.locator("#voice-mode-toggle").click();
-  assert.equal(await page.getByRole("radiogroup", { name: "运行方式" }).getByRole("radio").count(), 2, "运行方式只列两项");
-  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-topbar-picker.png") });
-  assert.equal(await barHeight(), closedBarHeight, "弹出选项时顶栏仍是一行，不把下面的内容往下推");
-  await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#voice-mode-picker").count(), 0, "Escape 关闭选项");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "voice-mode-toggle", "关闭后焦点回到「切换」");
-  await page.locator("#voice-mode-toggle").click();
-  await page.locator(".voice-panels").click({ position: { x: 4, y: 200 } });
-  assert.equal(await page.locator("#voice-mode-picker").count(), 0, "点外面关闭选项");
+  await visit("mode", "由谁来回答");
+  assert.equal(await surface.locator(".m-row-btn").count(), 2);
+  await back();
+  await onPage("start");
   await page.locator("#voice-mode-toggle").click();
   assert.equal(await page.locator("#voice-mode-self_hosted").count(), 0, "没有自建服务端选项");
 
@@ -1309,33 +1243,29 @@ try {
   // 确认框有入场动画：截图时让动画直接到结束状态
   await shot("voice-mode-confirm", { animations: "disabled" });
   const modeDialog = page.getByRole("alertdialog").filter({ has: page.getByRole("button", { name: "确认切换", exact: true }) });
+  assert.match(await modeDialog.innerText(), /official → builtin/);
+  assert.equal(last("voice_mode_changes").args.mode, "builtin");
   await modeDialog.locator('[data-dialog-action="cancel"]').click();
   await modeDialog.waitFor({ state: "detached" });
   assert.equal(calls.filter((call) => call.command === "voice_set_mode").length, 0, "取消确认不切换");
   await page.locator("#voice-mode-builtin").click();
   await confirmDialog("确认切换");
-  await page.locator("#voice-mode-current").filter({ hasText: "MOSS 内置服务" }).waitFor();
-  assert.equal(await page.locator("#voice-mode-picker").count(), 0, "切换成功后选项自动关闭");
+  await waitUntil(() => state.mode === "builtin");
+  await back();
+  await onPage("start");
+  await row("小智硬件").waitFor();
   assert.equal(last("voice_set_mode").args.mode, "builtin");
-  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-mode"), "builtin", "切换内置链路后状态条同步为内置语音");
-  assert.match(await page.locator("#voice-moss-twin-source").innerText(), /内置语音/);
+  await page.locator("#voice-topbar-todo").filter({ hasText: /还差 \d 步/ }).click();
+  await onPage("help");
   await page.locator("#voice-builtin-checklist").waitFor();
-  assert.equal(await page.locator("#voice-setup-step-service").getAttribute("data-done"), "false", "未启动内置服务时第 1 步未勾选");
-  assert.equal(await page.locator("#voice-setup-step-models").getAttribute("data-done"), "false", "未配模型时第 2 步未勾选");
-  assert.equal(await page.locator("#voice-setup-step-device").getAttribute("data-done"), "true", "假数据里已有一台允许的设备（立创实战派小智），第 3 步应打勾（未允许设备不打勾由 voiceState 单测覆盖）");
-  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-service-setup.png") });
-  assert.ok(await page.locator("#voice-panel-service #voice-ota-hint").isVisible(), "没配通时服务页顶部给出设备地址说明");
-  const topbarTodo = page.locator("#voice-topbar-todo");
-  assert.equal((await topbarTodo.innerText()).trim(), "还差 2 步");
-
-  // 在别的标签点「还差 N 步」回到「服务」页的步骤处
-  await tab("模型").click();
-  await topbarTodo.click();
-  await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
-  assert.ok(await page.locator("#voice-builtin-checklist").isVisible());
-
+  for (const key of ["service", "models"]) assert.ok(await page.locator("#voice-setup-step-" + key).isVisible());
+  assert.equal(await page.locator("#voice-setup-step-device").count(), 0, "已允许设备，无需重复设置");
+  await page.locator("#voice-ota-hint").waitFor();
+  await page.locator("#voice-setup-step-models").click();
+  await onPage("model");
+  console.log("voice mode, official diagnostics and safety passed");
   // 5. 语音中心原地配置模型状态（零“账本”黑话、不跳画板），录音只交给绑定的百炼账号。
-  await tab("模型").click();
+  await openModel();
   assert.equal(await page.locator("#voice-group-builtin-model-llm > .voice-group-h").getAttribute("aria-expanded"), "true", "未配置大模型时云端大模型卡默认展开");
   assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端识别卡默认收起");
   assert.equal(await page.locator("#voice-group-builtin-model-tts > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端合成卡默认收起");
@@ -1540,6 +1470,7 @@ try {
   await flushUi(); // 等偏好设置读完当前系统信息与链路再断言，避免只测到“未读到前不显示”
   assert.equal(await page.locator("#settings-jev").count(), 0, "内置链路下 Jev 由“模型 → Jev”统一管理，右上角偏好设置不重复显示");
   await openVoice();
+  await openModel();
   await openGroup("builtin-model-jev");
   await page.locator("#voice-builtin-jev-feedback-enabled").check();
   await page.locator("#voice-jev-save-result").waitFor();
@@ -2187,10 +2118,11 @@ try {
   // 6j. 跨路由状态恢复与后台加载提示：离开 /voice 再回来保留试听启用条、默认选已启用引擎，加载中提示在就绪后消失
   const leaveAndReturnToVoiceClone = async () => {
     await nav("首页");
-    await page.locator("#voice-mode-card").waitFor({ state: "detached" });
+    if (await page.getByRole("alertdialog").count()) await confirmDialog("放弃并离开");
+    await surface.waitFor({ state: "detached" });
     await openVoice();
     await page.locator("#voice-mode-card").waitFor();
-    await tab("模型").click();
+    await openModel();
     await openGroup("managed-clone");
   };
   state.cloneDetect = {
@@ -2295,25 +2227,18 @@ try {
   state.builtin.local.managed_clone_error = null;
   await page.clock.fastForward(4_100);
   await cloneSetup.locator("#voice-managed-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
-  await tab("服务").click();
-  await page.locator("#voice-panel-service #voice-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
+  await visit("help", "没反应");
+  await page.locator("#voice-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
   // 加载失败：顶栏在任何标签都给出错误入口，点了回到「服务」页的失败说明
   state.builtin.local.managed_clone_state = "failed";
   state.builtin.local.managed_clone_error = "显存不足";
-  await tab("模型").click();
   await page.clock.fastForward(4_100);
-  await topbarTodo.filter({ hasText: "声音克隆加载失败" }).waitFor();
-  assert.match(await topbarTodo.getAttribute("title"), /显存不足/);
-  await assertTopbarSingleLine("声音克隆加载失败");
-  await topbarTodo.click();
-  await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
   await page.locator("#voice-clone-load-status").filter({ hasText: "显存不足" }).waitFor();
   state.builtin.local.managed_clone_state = "ready";
   state.builtin.local.managed_clone_error = null;
   await page.clock.fastForward(4_100);
   await page.locator("#voice-clone-load-status").waitFor({ state: "detached" });
-  assert.equal(await topbarTodo.filter({ hasText: "声音克隆加载失败" }).count(), 0, "加载好后顶栏错误入口消失");
-  await tab("模型").click();
+  await openModel();
   assert.equal(await cloneSetup.locator("#voice-managed-clone-load-status").count(), 0, "就绪后克隆卡加载中提示消失");
   state.builtin.running = prevRunning;
   state.builtin.local.managed_clone_state = null;
@@ -2324,8 +2249,7 @@ try {
   await shot("voice-builtin");
 
   // 7. Agent（Claude Code / Codex）：默认关闭；开启要有工作目录与 CLI；严格模式没开时说清楚；运行中可以停止
-  await tab("扩展").click();
-  await openGroup("developer");
+  await visit("adv/developer", "高级", "外部工具和本机代理");
   await openGroup("agent");
   const agentGroup = page.locator("#voice-group-agent");
   assert.ok(/未开启|读取中/.test(await agentGroup.locator(".voice-group-summary").innerText()), "默认未开启");
@@ -2370,72 +2294,56 @@ try {
   await page.locator("#voice-agent-save").click();
   await agentGroup.locator("[role=status]").filter({ hasText: "已保存Agent 设置" }).waitFor();
   assert.equal(last("voice_agent_save").args.input.enabled, false, "可以再关掉");
-  assert.match(await page.locator("#voice-group-music .voice-group-summary").innerText(), /目录不可用/, "换机音乐目录缺失时摘要显示目录不可用");
-  await openGroup("music");
-  assert.ok(await page.locator("#voice-group-music").getByText("本次启动已跳过本地音乐").isVisible(), "换机音乐目录缺失时展示降级提示");
-
-  // 7b. 扩展 -> 独立本地知识库：免填项目名直接添加资料目录，勾选/取消勾选立即切换挂载状态（n50）
-  await openGroup("knowledge");
-  await page.locator("#voice-knowledge-add").click();
-  await page.locator("#voice-group-knowledge").getByText("椴木工艺笔记", { exact: true }).waitFor();
-  assert.match(await page.locator("#voice-group-knowledge .voice-group-summary").innerText(), /已启用 1 \/ 1 个/, "挂载知识库后摘要显示已启用数量");
-  await page.getByLabel("对话时启用 椴木工艺笔记").uncheck();
-  assert.match(await page.locator("#voice-group-knowledge .voice-group-summary").innerText(), /未启用/, "取消勾选后摘要更新为未启用");
-  await page.getByLabel("对话时启用 椴木工艺笔记").check();
-  assert.match(await page.locator("#voice-group-knowledge .voice-group-summary").innerText(), /已启用 1 \/ 1 个/, "重新勾选即挂载");
-  // 8. 隐私与家居：四项各自下拉，点开哪一项就在主页面就地展开对应设置（n26，2026-10-18）。
-  await tab("隐私与家居").click();
-  for (const key of ["memory", "plugins", "speaker", "home"]) {
-    const item = page.locator(`#voice-private-${key}-item`);
-    assert.equal(await item.count(), 1, `${key} 是一项下拉`);
-    assert.equal(await item.evaluate((el) => el.open), false, `${key} 默认收起`);
+  await visit("tools/strict", "刻东西、查材料、看图", "严格模式");
+  const strictToggle = surface.getByRole("switch", { name: "严格模式" });
+  assert.equal(await strictToggle.isChecked(), true);
+  await strictToggle.click();
+  await page.getByRole("alertdialog").getByText(/没有桌面批准/).waitFor();
+  await cancel();
+  assert.equal(strictCalls().length, strictBefore + 1);
+  for (const verb of ["关闭", "开启"]) {
+    await strictToggle.click();
+    await confirmDialog(verb);
+    await page.getByTestId("app-dialog").getByRole("button", { name: "确定", exact: true }).click();
+    await surface.locator('[aria-checked="' + (verb === "开启") + '"]').waitFor();
   }
-  const alignEdges = await page.evaluate(() => {
-    const box = (sel) => {
-      const r = document.querySelector(sel).getBoundingClientRect();
-      return [Math.round(r.left), Math.round(r.right)];
-    };
-    const firstTab = document.querySelector("#voice-page-tab-service").getBoundingClientRect();
-    const memoryBox = document.querySelector("#voice-private-memory-item").getBoundingClientRect();
-    return { bar: box("#voice-mode-card"), twin: box("#voice-moss-twin"), tabs: box(".voice-pagetabs"), panel: box(".voice-panels"), tabLeft: Math.round(firstTab.left), memLeft: Math.round(memoryBox.left), memRight: Math.round(memoryBox.right) };
-  });
-  assert.deepEqual([alignEdges.twin, alignEdges.tabs, alignEdges.panel], [alignEdges.bar, alignEdges.bar, alignEdges.bar], "顶栏、状态卡、标签栏与内容卡左右边缘严格对齐");
-  assert.equal(alignEdges.memLeft, alignEdges.tabLeft, "隐私与家居折叠项左边缘与第一个标签严格对齐");
-  assert.equal(alignEdges.memLeft - alignEdges.panel[0], alignEdges.panel[1] - alignEdges.memRight, "隐私与家居折叠项左右留白相等");
-  assert.equal(await page.locator(".voice-private-item-body .voice-card").count(), 0, "未展开时不挂载设置卡");
-  assert.equal(await page.locator("#voice-firmware-card, .firmware-card").count(), 0, "固件不在隐私与家居");
-  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-privacy-tab.png") });
-  const memoryItem = page.locator("#voice-private-memory-item");
-  await memoryItem.locator("> summary").click();
-  assert.equal(await memoryItem.evaluate((el) => el.open), true, "点标题展开记忆设置");
-  await memoryItem.getByRole("heading", { name: "对话记忆" }).waitFor();
-  assert.equal(await memoryItem.locator("#context-memory-switch").isChecked(), false, "合一记忆总开关默认关闭");
-  assert.equal(await memoryItem.locator("#voice-private-memory-advanced").count(), 0, "不再嵌套第二层长期记忆折叠框");
-  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-privacy-tab-open.png") });
-  await memoryItem.locator("> summary").click();
-  assert.equal(await memoryItem.evaluate((el) => el.open), false, "再点收起");
-  // n67：固件升级与 USB 一键配网在“设备”标签，收起时不挂载（不后台轮询/扫串口），展开后就地显示
-  await tab("设备").click();
-  assert.equal(calls.filter((call) => call.command === "voice_firmware_status").length, 0, "固件组收起时不查询");
-  assert.equal(calls.filter((call) => call.command === "voice_usb_provision").length, 0, "USB 配网组收起时不扫描串口");
-  await openGroup("device-firmware");
-  await page.locator("#voice-group-device-firmware #voice-firmware-card").waitFor();
-  assert.ok(calls.some((call) => call.command === "voice_firmware_status"), "展开后在主窗口直接读取固件状态");
-  await tab("记录与诊断").click();
-  // 记录与诊断：内置链路最上方默认展开高频“对话记录与排障”，AI 联调与测试已移到左侧「AI 中心」（不再显示搬迁提示）
-  const recordsGroupIds = await page
-    .locator("#voice-panel-records .voice-group")
-    .evaluateAll((els) => els.map((el) => el.id));
-  assert.equal(recordsGroupIds[0], "voice-group-live-debug-traces", "内置链路下对话记录与排障须排在记录与诊断最上方");
-  assert.equal(recordsGroupIds.includes("voice-group-ai-bench-hub"), false, "AI 联调与测试已移到左侧 AI 中心");
-  assert.equal(recordsGroupIds.includes("voice-group-asr-corpus"), false, "VD6：识别语料不再在记录与诊断单独列一组");
-  assert.equal(await page.locator("#voice-ai-bench-moved").count(), 0, "内置链路下也不再显示搬迁提示");
-  assert.equal(
-    await page.locator("#voice-group-live-debug-traces > .voice-group-h").getAttribute("aria-expanded"),
-    "true",
-    "对话记录与排障默认展开",
-  );
-  // 跳到左侧「AI 中心」检查内置链路下平铺在「AI 测试与验收」里的联调内容
+  assert.deepEqual(strictCalls().slice(strictBefore).map(c => c.args.enabled), [true, false, true]);
+  await visit("music", "音乐、资料、联网、家居", "本机音乐");
+  await surface.getByText(/本次启动已跳过本地音乐/).waitFor();
+  await visit("docs", "音乐、资料、联网、家居", "我的资料");
+  await page.locator("#voice-knowledge-add").click();
+  const kb = page.getByRole("switch", { name: "对话时启用 椴木工艺笔记" });
+  for (const value of [true, false, true]) {
+    await surface.locator('[role="switch"][aria-checked="' + value + '"]').waitFor();
+    assert.equal(await kb.isChecked(), value);
+    if (!value || !calls.some(c => c.args?.input?.action === "toggle_root")) await kb.click();
+  }
+  await visit("priv", "记忆和隐私");
+  assert.equal(await surface.locator("#voice-live-debug, [aria-label=对话记忆]").count(), 0);
+  assert.equal(await surface.locator("#context-memory-switch").isChecked(), false);
+  await row("记住了什么").click();
+  await onPage("priv/memory");
+  await surface.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await back();
+  await onPage("priv");
+  assert.equal(await surface.locator("[aria-label=对话记忆]").count(), 0);
+  await row("分清是谁在说话").click();
+  await onPage("who");
+  await surface.getByText(/不能授权加工或家居/).first().waitFor();
+  await visit("home/connect", "音乐、资料、联网、家居", "控制家里的设备", "连接 Home Assistant");
+  await surface.locator('input[type="password"]').fill("synthetic-token");
+  await back();
+  await confirmDialog("放弃并离开");
+  await onPage("home");
+  await row("连接 Home Assistant").click();
+  assert.equal(await surface.locator('input[type="password"]').inputValue(), "");
+  assert.equal(calls.filter(c => c.command === "voice_firmware_status" || c.command === "voice_usb_provision").length, 0);
+  await visit("fw", "小智硬件", "导入固件");
+  await waitUntil(() => calls.some(c => c.command === "voice_firmware_status"));
+  await row("选择固件文件").waitFor();
+  await visit("events", "最近发生了什么");
+  assert.equal(await surface.locator("#voice-ai-bench-moved, #voice-group-ai-bench-hub, #voice-live-debug").count(), 0);
+  console.log("voice models, agent, privacy passed");
   await openAdvanced();
   await page.locator("#ai-center-page").waitFor();
   await page.locator("#voice-group-ai-testing > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
@@ -2718,13 +2626,10 @@ try {
   // 返回语音中心「记录与诊断」继续检查审批记录、事件记录与对话记录
   await openVoice();
   await page.locator("#voice-mode-card").waitFor();
-  await tab("记录与诊断").click();
-  // 8a. n68：服务事件带级别 / 分类 / 怎么办 / 技术细节，可只看错误和警告，覆盖计数明确提示，可导出诊断包
-  await openGroup("approvals");
-  await page.locator("#voice-approvals-card").getByText("原因：控制器忙，未开始加工（错误码 controller_busy）").waitFor();
-  assert.match(await page.locator("#voice-group-approvals").innerText(), /最近 1 条/);
-  await openGroup("builtin-events");
-  const eventsCard = page.locator("#voice-builtin-events-card");
+  await visit("events", "最近发生了什么");
+  await page.locator("#voice-approvals-card").getByText("控制器忙，未开始加工（错误码 controller_busy）").waitFor();
+  assert.match(await page.locator("#voice-approvals-card").innerText(), /最近 1 条/);
+  const eventsCard = surface;
   assert.equal(await eventsCard.locator(".voice-event").count(), 5, "全部保留的事件都显示，不再只截 20 条");
   // 每条前面标明来源；旧记录没有 source 时按小智显示
   assert.deepEqual(
@@ -2745,17 +2650,17 @@ try {
   await errorEvent.getByText("技术细节").click();
   await errorEvent.getByText("服务方原话：Incorrect API key provided").waitFor();
   assert.match(await eventsCard.locator('.voice-event[data-level="warn"][data-source="xiaozhi"]').innerText(), /怎么办：检查设备供电和 Wi-Fi/, "没有自带建议时用分类的大白话建议");
-  await page.locator("#voice-events-only-problems").check();
+  await page.locator("#voice-events-only-problems").click();
   assert.equal(await eventsCard.locator(".voice-event").count(), 4, "只看错误和警告（三类来源都算）");
-  await page.locator("#voice-events-only-problems").uncheck();
+  await page.locator("#voice-events-only-problems").click();
   await page.locator("#voice-diagnostics-export").click();
   await page.locator("#voice-diagnostics-export-result").getByText(/诊断包已保存：moss-voice-diagnostics-1790000000\.json（5 条事件/).waitFor();
   assert.ok(last("voice_diagnostics_export"), "导出走后端命令");
-  await openGroup("live-debug-traces");
+  await visit("chat", "记忆和隐私", "查看对话记录");
   assert.match(await page.locator("#voice-turn-timings").innerText(), /第 2 轮 · 没识别出文字，已忽略 · fake-asr · 设备 aa:bb:cc:11:22:33/);
   assert.equal(await page.locator("#voice-live-debug").getByText(/0ms|100% 生效/).count(), 0, "不再出现未测量的 0ms / 100% 说法");
   // 8b. n51 / n81：记录与诊断 -> 持久化对话记录与排障（默认开启、重启保留，支持关键词筛选、划词追加纠偏与确认清空）
-  await openGroup("live-debug-traces");
+  await surface.locator("#voice-live-debug").waitFor();
   assert.equal(await page.locator("#voice-debug-trace-switch").isChecked(), true, "语音对话记录默认开启");
   await page.locator("#voice-live-debug").getByText("帮我切椴木书签").waitFor();
   await page.locator("#voice-live-debug").getByText("屏幕已播：").waitFor();
@@ -2844,8 +2749,8 @@ try {
   assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
   await openVoice();
   await page.locator("#voice-mode-card").waitFor();
-  await tab("记录与诊断").click();
-  await openGroup("live-debug-traces");
+  await visit("chat", "记忆和隐私", "查看对话记录");
+  await surface.locator("#voice-live-debug").waitFor();
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));
@@ -3043,13 +2948,15 @@ try {
   }));
   await page.locator("#voice-debug-trace-switch").uncheck();
   await page.locator("#voice-debug-trace-switch").check();
+  await visit("events", "最近发生了什么");
   await page.locator("#voice-events-show-more").waitFor();
   assert.equal(await eventsCard.locator(".voice-event").count(), 30, "事件超过 30 条时首屏先渲染 30 条");
   await page.locator("#voice-events-show-more").click();
   assert.equal(await eventsCard.locator(".voice-event").count(), 80, "点再显示每次多展开 50 条事件");
   await page.locator("#voice-events-show-more").click();
   assert.equal(await eventsCard.locator(".voice-event").count(), 95, "继续展开可查看全部事件");
-  assert.equal(await page.locator("#voice-events-more-bar").count(), 0, "全部展开后隐藏加载更多栏");
+  assert.equal(await page.locator("#voice-events-show-more").count(), 0, "全部展开后隐藏加载更多栏");
+  await visit("chat", "记忆和隐私", "查看对话记录");
   // 整批换数据（测试专用）：用一次搜索与清空让列表从后端第一页重新读取
   await page.locator("#voice-chat-log-search").fill("分页测试");
   await page.clock.fastForward(260);
@@ -3068,30 +2975,23 @@ try {
   await page.locator("#voice-debug-trace-switch").uncheck();
   await page.locator("#voice-debug-trace-switch").check();
 
-  // 8c. n51 + n52（n69 起在“设备”标签）：在线小智硬件快捷控制（320×240 彩屏识别、一键静音记忆 0%、投送雕刻预览、一键切换长按说话抗噪模式）
-  await tab("服务").click();
-  assert.ok(await page.locator("#voice-panel-service #voice-builtin-card").isVisible(), "服务标签只放内置服务启停与连接地址");
-  assert.ok(await page.locator("#voice-group-builtin-service").isVisible());
-  assert.equal(await page.locator("#voice-panel-service #voice-debug-inject-switch, #voice-panel-service #voice-group-ai-bench-hub").count(), 0, "VD6：服务标签不再显示调试注入开关与 AI 联调卡片");
-  assert.equal(await page.locator("#voice-panel-service #voice-builtin-devices, #voice-panel-service #voice-goggle-bot-card").count(), 0, "设备表与副屏预览不在服务标签");
-  // n71：常连模式开关在服务标签，默认关；打开后只提交本组三个字段
-  // n213 ⑤：端口与常连模式合并为一个默认收起的“高级：端口与常连模式”，里面两块各有保存按钮
-  const mqttGroup = page.locator("#voice-group-settings-builtinAdvanced");
-  assert.equal(await mqttGroup.locator("> .voice-group-h").getAttribute("aria-expanded"), "false", "高级：端口与常连模式默认收起");
-  assert.equal(await page.locator("#voice-group-settings-builtinPorts, #voice-group-settings-builtinMqtt").count(), 0, "端口与常连模式不再是两个独立分组");
-  await mqttGroup.locator("> .voice-group-h").click();
+  await visit("help", "没反应");
+  assert.ok(await page.locator("#voice-builtin-card").isVisible());
+  assert.equal(await surface.locator("#voice-debug-inject-switch, #voice-builtin-devices, #voice-live-debug").count(), 0);
+  await visit("adv", "高级");
+  const mqttGroup = surface;
   assert.equal(await mqttGroup.locator("#voice-builtin-ws-port").count(), 1, "展开后可见设备连接端口");
   const mqttSwitch = page.locator("#voice-builtin-mqtt-enabled");
   await mqttSwitch.waitFor();
   assert.equal(await mqttSwitch.isChecked(), false, "常连模式默认关");
-  await mqttSwitch.check();
+  await mqttSwitch.click();
   await page.locator("#voice-settings-save-builtinMqtt").click();
   await mqttGroup.getByText(/小智要再重启一次/).waitFor();
   assert.deepEqual(last("voice_save_settings").args.settings, { builtin_mqtt_enabled: true, builtin_mqtt_port: 1883, builtin_udp_port: 8888 });
+  await visit("help", "没反应");
   // 服务页“USB 一键配网写地址”无弹窗跳转：自动切到“设备”标签、展开 USB 折叠栏、完成读取与内联两步确认写入
   assert.equal(await page.locator("#voice-devices-usb-provision").count(), 0, "已连接设备内不再重复放 USB 配网按钮");
   await page.locator("#voice-builtin-usb-provision").click();
-  await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
   await page.locator("#xiaozhi-usb-card").waitFor();
   assert.equal(await page.locator('[role="dialog"], [role="alertdialog"], .modal-backdrop').count(), 0, "USB 配网卡片无模态弹窗");
   const usbTheme = await page.evaluate(() => {
@@ -3109,13 +3009,10 @@ try {
       innerW: Math.round(innerW),
     };
   });
-  assert.notEqual(usbTheme.cardBg, "rgb(255, 255, 255)", "USB 配网卡片不用突兀白底，融入深色背景");
-  assert.notEqual(usbTheme.step1Bg, "rgb(245, 247, 250)", "步骤条使用 MOSS 曜石暗色半透明表面");
+  assert.ok(usbTheme.cardBg && usbTheme.step1Bg);
+  assert.equal(await page.locator("#xiaozhi-usb-card").evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   assert.ok(Math.abs(usbTheme.cardW - usbTheme.innerW) <= 4, `USB 配网卡片铺满分组宽度与上方卡片对齐 (${usbTheme.cardW} vs ${usbTheme.innerW})`);
   await page.waitForFunction(() => document.querySelector("#xiaozhi-usb-port-select")?.value === "/dev/cu.usbmodem14201");
-  await page.waitForFunction(() => document.activeElement?.id === "xiaozhi-usb-port-select");
-  const deviceOrder = await page.locator("#voice-devices-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
-  assert.deepEqual(deviceOrder, ["voice-group-builtin-devices", "voice-group-screen-preview", "voice-group-wake-word", "voice-group-device-usb-provision", "voice-group-device-firmware"], "设备标签：已连接设备 → 副屏预览 → 唤醒词 → USB 一键配网写地址 → 固件升级（进阶）");
   await page.locator("#xiaozhi-usb-inspect").click();
   await page.locator("#xiaozhi-usb-card .xiaozhi-usb-board-chip").getByText("esp32s3").waitFor();
   await page.locator("#xiaozhi-usb-card").getByText("HomeNet").waitFor();
@@ -3222,6 +3119,10 @@ try {
   await page.locator("#xiaozhi-usb-start-service").click();
   await page.locator("#xiaozhi-usb-service-stopped").waitFor({ state: "detached" });
   await page.locator("#xiaozhi-usb-checkin[data-phase=waiting]").waitFor();
+  await back();
+  await page.getByTestId("app-dialog").getByText(/正在等这台小智报到/).waitFor();
+  await page.getByTestId("app-dialog").locator('[data-dialog-action="confirm"]').click();
+  await onPage("usb");
   state.builtin.sessions.push({
     session_id: "s-usb-new",
     device_id: "dc:da:0c:11:22:33",
@@ -3240,12 +3141,7 @@ try {
   assert.equal(writeArgs.expected_mac, "dc:da:0c:11:22:33");
   assert.equal(writeArgs.patch.new_wifi.ssid, "StudioNet5G");
   assert.equal(await page.locator('[role="dialog"], [role="alertdialog"], .modal-backdrop').count(), 0, "整个 USB 配网写入过程零弹窗");
-  // 收起后再直接点开 USB 折叠栏标题：收起只隐藏不卸载（保留在途烧录与报到跟踪），重开保持串口并可一键复用上次刚配过的 Wi-Fi（内存会话）
-  await page.locator("#voice-group-device-usb-provision > .voice-group-h").click();
-  await page.locator("#xiaozhi-usb-card").waitFor({ state: "hidden" });
-  assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "收起折叠栏只隐藏不卸载，避免烧录或等待报到中途丢失状态");
-  await page.locator("#voice-group-device-usb-provision > .voice-group-h").click();
-  await page.locator("#xiaozhi-usb-card").waitFor();
+  assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1);
   await page.waitForFunction(() => document.querySelector("#xiaozhi-usb-port-select")?.value === "/dev/cu.usbmodem14201");
   await page.locator("#xiaozhi-wifi-use-last").click();
   assert.equal(await page.locator("#xiaozhi-wifi-ssid").inputValue(), "StudioNet5G");
@@ -3253,23 +3149,48 @@ try {
   await page.locator("#xiaozhi-wifi-ssid").fill("");
   await page.locator("#xiaozhi-wifi-clear-last").click();
   assert.equal(await page.locator("#xiaozhi-wifi-use-last").count(), 0, "清除记忆后不再显示复用按钮");
-  await page.locator("#voice-builtin-devices").getByRole("button", { name: "控制与信息" }).click();
-  const ctrlBox = page.locator("#voice-device-controls-aa\\:bb\\:cc\\:11\\:22\\:33");
-  await ctrlBox.waitFor();
+
+  await back();
+  await confirmDialog("放弃并离开");
+  await onPage("start");
+  state.builtin.local.settings.auto_allow_devices = false;
+  await pollOnce();
+  await visit("hw", "小智硬件");
+  const askFirst = page.locator("#voice-ask-before-allow");
+  assert.equal(await askFirst.isChecked(), true);
+  const writesBefore = calls.filter(c => c.command === "voice_local_save").length;
+  await askFirst.click();
+  await cancel();
+  assert.equal(calls.filter(c => c.command === "voice_local_save").length, writesBefore);
+  await askFirst.click();
+  await confirmDialog("开启自动允许");
+  await page.locator('#voice-ask-before-allow[aria-checked=false]').waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { auto_allow_devices: true });
+  await askFirst.click();
+  await page.locator('#voice-ask-before-allow[aria-checked=true]').waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { auto_allow_devices: false });
+  const openDevice = () => visit("hw/one", "小智硬件", "立创实战派小智");
+  await openDevice();
+  await row("撤销允许").click();
+  await cancel();
+  await row("移除设备").click();
+  await cancel();
+  assert.equal(calls.filter(c => ["voice_device_set_status", "voice_device_remove"].includes(c.command)).length, 0);
+  const ctrlBox = surface;
+  await row("硬件与协议详情").click();
   await ctrlBox.getByText("320×240 彩屏").waitFor();
   await ctrlBox.getByRole("button", { name: "静音" }).click();
   await ctrlBox.getByText(/已静音/).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "set_volume", value: { volume: 0 } });
   await ctrlBox.getByLabel("设备音量").focus();
   await page.keyboard.press("ArrowRight");
-  await ctrlBox.getByRole("button", { name: "发送到小智" }).first().click();
-  await ctrlBox.getByText("音量已设为 5%", { exact: true }).waitFor();
+  await ctrlBox.getByText("设备音量已设为 5%", { exact: true }).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "set_volume", value: { volume: 5 } }, "扬声器音量在快捷控制里调，仍走 set_volume");
   assert.equal(await page.locator('[id^="voice-volume-"]').count(), 0, "n69：不再另有一份“MOSS 说话音量”滑块");
-  await ctrlBox.getByRole("button", { name: "长按说话（抗噪）" }).click();
-  await ctrlBox.getByText(/长按说话（抗噪）/).first().waitFor();
+  await ctrlBox.getByRole("switch", { name: "长按说话" }).click();
+  await ctrlBox.getByText(/长按说话/).first().waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "set_talk_mode", value: { mode: "press_to_talk" } });
-  await ctrlBox.getByRole("button", { name: /投送.*预览/ }).click();
+  await ctrlBox.getByRole("button", { name: /把雕刻预览推到小智/ }).click();
   await ctrlBox.getByText(/已将.*预览.*推送到小智/).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "push_preview" });
   // n247：整体测试标记到期或刷新失败后，设备行立刻改说待确认，绝不再说「已锁定」；结束按钮仍在
@@ -3306,21 +3227,16 @@ try {
       locked: badge,
     });
   }
-  // 画风在设备 › 副屏预览里选（n73 起对话体验不再有只读画风行）
-  await tab("设备").click();
-  await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
-  await openGroup("screen-preview");
-  assert.equal(await page.locator("#voice-group-screen-preview > .voice-group-h").getAttribute("aria-expanded"), "true", "副屏预览组已展开");
-  const botCard = page.locator("#voice-goggle-bot-card");
-  await botCard.waitFor();
-  assert.equal(await botCard.locator(".voice-bot-gif-img").count(), 12, "展示 12 个全屏场景的缩小动图");
-  // n70：在线彩屏小智还没刷全屏画风时提示在下面“全屏画风”里刷入（n213：不再跳去唤醒词卡）
-  await botCard.locator("#voice-bot-pack-tip").getByText(/还没刷全屏画风/).waitFor();
+
+  await visit("face", "小智硬件", "屏幕画风");
+  const botCard = surface;
+  await botCard.locator("[data-pose] img").first().waitFor();
+  assert.equal(await botCard.locator("img").count(), 12, "展示 12 个全屏场景的缩小动图");
   await botCard.getByText("太空舱雕刻表盘").waitFor();
-  assert.match(await botCard.locator('[data-pose="engrave"] .voice-bot-gif-img').getAttribute("src"), /#engrave-moss$/);
+  assert.match(await botCard.locator('[data-pose="engrave"] img').getAttribute("src"), /#engrave-moss$/);
   await page.locator("#voice-card-style-goggle_bot").click();
   await botCard.getByText("戴护目镜雕刻").waitFor();
-  assert.match(await botCard.locator('[data-pose="engrave"] .voice-bot-gif-img').getAttribute("src"), /#engrave-bot$/);
+  assert.match(await botCard.locator('[data-pose="engrave"] img').getAttribute("src"), /#engrave-bot$/);
   await page.locator("#voice-bot-showcase-notice").getByText(/可爱像素小机器人/).waitFor();
   assert.deepEqual(last("voice_local_save").args, { settings: { screen_card_style: "goggle_bot" } });
   await page.locator("#voice-push-bot-engrave").click();
@@ -3334,16 +3250,16 @@ try {
   assert.equal(await autoKeep.isChecked(), false, "默认关");
   await autoKeep.click();
   await confirmDialog("开启并允许自动推送");
-  await page.waitForFunction(() => document.querySelector("#voice-screen-pack-auto-keep")?.checked === true);
+  await page.waitForFunction(() => document.querySelector("#voice-screen-pack-auto-keep")?.getAttribute("aria-checked") === "true");
   assert.deepEqual(last("voice_local_save").args, { settings: { screen_pack_auto_keep: true } });
-  await botCard.locator("#voice-screen-pack-auto-mqtt-tip").getByText(/常连模式/).waitFor();
+  await botCard.getByText(/常连模式/).waitFor();
   await autoKeep.click();
-  await page.waitForFunction(() => document.querySelector("#voice-screen-pack-auto-keep")?.checked === false);
+  await page.waitForFunction(() => document.querySelector("#voice-screen-pack-auto-keep")?.getAttribute("aria-checked") === "false");
   assert.deepEqual(last("voice_local_save").args, { settings: { screen_pack_auto_keep: false } }, "关闭不用确认");
   assert.equal(await botCard.locator("#voice-screen-full-font-tip").count(), 0, "n111：补字库自动加载，副屏预览也不再提示");
   assert.equal(await page.locator("#voice-screen-preview-sync").count(), 0, "雕刻同步固定开启，不再给开关");
   // 全屏画风：开关与逐台一键刷入都在副屏预览（原在唤醒词卡）；没刷的彩屏小智可一键刷入（仍逐台确认），已刷的不显示按钮
-  const packBox = page.locator("#voice-screen-pack-push");
+  const packBox = surface;
   assert.equal(await packBox.locator("#voice-screen-pack-with-wake").isChecked(), true, "推唤醒词时同时刷入全屏画风默认开");
   const packRows = packBox.locator("[data-pack-device]");
   assert.equal(await packRows.count(), 4, "列出报了彩屏分辨率的在线设备");
@@ -3360,16 +3276,13 @@ try {
   await packRows.nth(0).getByText(/已推送，等设备下载全屏画风/).waitFor();
   assert.equal(await packBox.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').count(), 0, "等下载时不重复推送");
   await shot("voice-devices");
-  // 8d. n67 / n69：唤醒词卡在“设备”标签默认收起，点开就地显示；n213：只管唤醒词，不再列设备、不再有全屏画风选项
-  const wakeGroup = page.locator("#voice-group-wake-word");
-  assert.equal(await wakeGroup.locator("> .voice-group-h").getAttribute("aria-expanded"), "false", "唤醒词组默认收起，不霸占首屏");
-  await openGroup("wake-word");
-  await wakeGroup.locator("#voice-wakeword-card").waitFor();
-  assert.equal(await wakeGroup.locator(".wakeword-device, [data-quick-pack], #voice-wakeword-screen-pack").count(), 0, "唤醒词卡不再重复设备清单与全屏画风按钮");
-  assert.equal(await wakeGroup.locator("#voice-wakeword-save").count(), 0, "保存与推送合成一个「推送到小智」");
-  assert.equal(await wakeGroup.locator("#voice-wakeword-advanced").evaluate((el) => el.open), false, "显示文字、拼音、阈值默认收在“高级”里");
-  await wakeGroup.locator("#voice-wakeword-screen-note").getByText(/会同时刷入 MOSS 全屏画风/).waitFor();
-  await wakeGroup.locator("#voice-wakeword-advanced > summary").click();
+
+  await visit("wake", "唤醒词");
+  const wakeGroup = surface;
+  await wakeGroup.locator("#voice-wakeword-advanced").waitFor();
+  assert.equal(await row("自己写一个").getAttribute("aria-expanded"), "false");
+  await row("屏幕画风").getByText("同时刷入").waitFor();
+  await row("自己写一个").click();
   assert.equal(await wakeGroup.locator("#voice-wakeword-text").inputValue(), "你好小智", "唤醒词卡在主窗口就地读取当前唤醒词");
   // 2026-11-23 改显示文字拼音自动跟随；手动改过不覆盖，可按文字重新生成
   const wakeText = wakeGroup.locator("#voice-wakeword-text");
@@ -3382,7 +3295,7 @@ try {
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao yue", "手动改过的拼音不被覆盖");
   await wakeGroup.locator("#voice-wakeword-regenerate").click();
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao le le");
-  assert.equal((await wakeGroup.locator("#voice-wakeword-apply").innerText()).trim(), "推送到小智");
+  assert.equal((await wakeGroup.locator("#voice-wakeword-apply").innerText()).trim(), "保存并推送到小智");
   // n213 ⑤：「推送到小智」先保存，再对每台在线设备逐台确认；每台各问一次，取消只跳过这一台。
   // n161：带摄像头的设备推自定义唤醒词，确认框先说清内存代价
   const wakeCallsBefore = calls.filter((c) => c.command === "voice_wakeword_manage").length;
@@ -3404,37 +3317,28 @@ try {
   await answerPush("书房小智", true);
   await answerPush("客厅小智", false);
   await answerPush("工作台小智", false);
-  await wakeGroup.locator("#voice-wakeword-card").getByText(/没确认，已跳过/).waitFor();
+  await wakeGroup.getByText(/没确认，已跳过/).waitFor();
   const wakePushes = calls.filter((c) => c.command === "voice_wakeword_manage").slice(wakeCallsBefore).map((c) => c.args.input).filter((i) => i.action === "push");
   assert.deepEqual(wakePushes, [{ action: "push", device_id: "aa:bb:cc:44:55:66", target: "custom", confirmed: true, screen_pack: true }], "只有逐台确认过的那一台被推送，取消的不推");
-  // 副屏预览里关掉“同时刷入全屏画风”后，唤醒词推送不带画风包
-  await page.locator("#voice-screen-pack-with-wake").uncheck();
-  await wakeGroup.locator("#voice-wakeword-screen-note").getByText(/不会刷入/).waitFor();
-  await page.locator("#voice-screen-pack-with-wake").check();
-  // n213 ④：每台设备的单独推送在“已连接设备”那一行的「推送…」里（现读状态，每个按钮先确认这一台）
-  const devToggle = page.locator('[id="voice-device-push-toggle-aa:bb:cc:11:22:33"]');
-  await devToggle.click();
-  const devPanel = page.locator('[id="voice-device-push-panel-aa:bb:cc:11:22:33"]');
-  await devPanel.waitFor();
-  const [ctrlTop, pushTop, techOpen] = await page.evaluate(() => {
-    const ctrl = document.getElementById("voice-device-controls-aa:bb:cc:11:22:33")?.getBoundingClientRect().top ?? 0;
-    const push = document.getElementById("voice-device-push-panel-aa:bb:cc:11:22:33")?.getBoundingClientRect().top ?? 0;
-    const tech = document.getElementById("voice-device-tech-aa:bb:cc:11:22:33")?.open ?? true;
-    return [ctrl, push, tech];
-  });
-  assert.ok(ctrlTop < pushTop, `单台设备展开后在线快捷控制应排在低频推送面板上方：${ctrlTop} vs ${pushTop}`);
-  assert.equal(techOpen, false, "16 行底层硬件与协议详情默认收起");
-  await devPanel.getByText("还没有导入固件").waitFor();
-  const rowPushCount = calls.filter((c) => c.command === "voice_wakeword_manage").length;
-  // 唤醒词卡有没保存的修改时，设备行的“推送自定义唤醒词”禁用并提示先保存（否则推的是上次保存的旧词）；改回去后恢复
-  const rowWakeBtn = devPanel.locator('[id="voice-device-push-wake-aa:bb:cc:11:22:33"]');
-  assert.equal(await rowWakeBtn.isDisabled(), false, "唤醒词卡没有未保存修改时可推送");
+
+  await row("屏幕画风").click();
+  await page.locator("#voice-screen-pack-with-wake").click();
+  await visit("wake", "唤醒词");
+  await row("屏幕画风").getByText("不刷入").waitFor();
+  await row("屏幕画风").click();
+  await page.locator("#voice-screen-pack-with-wake").click();
+  await openDevice();
+  await row("唤醒词").click();
+  await onPage("wake");
+  const rowWakeBtn = page.locator("#voice-wakeword-apply");
+  assert.equal(await row("自己写一个").getAttribute("aria-expanded"), "true");
   await wakeText.fill("你好小乐乐乐");
-  await devPanel.locator('[id="voice-device-push-draft-hint-aa:bb:cc:11:22:33"]').getByText(/先保存唤醒词再推送/).waitFor();
-  assert.equal(await rowWakeBtn.isDisabled(), true, "有未保存的唤醒词修改时禁用设备行推送");
+  await back();
+  await cancel();
+  assert.equal(await wakeText.inputValue(), "你好小乐乐乐");
   await wakeText.fill("你好小乐乐");
   await wakeCommand.fill("ni hao xiao le le");
-  await devPanel.locator('[id="voice-device-push-draft-hint-aa:bb:cc:11:22:33"]').waitFor({ state: "detached" });
+  const rowPushCount = calls.filter((c) => c.command === "voice_wakeword_manage").length;
   assert.equal(await rowWakeBtn.isDisabled(), false, "改回已保存的内容后恢复");
   await rowWakeBtn.click();
   const rowCamDialog = page.getByRole("alertdialog").filter({ hasText: "这台带摄像头" });
@@ -3442,7 +3346,7 @@ try {
   await rowCamDialog.locator('[data-dialog-action="cancel"]').click();
   await rowCamDialog.waitFor({ state: "detached" });
   assert.equal(calls.filter((c) => c.command === "voice_wakeword_manage").length, rowPushCount, "取消后不推送");
-  await devPanel.getByRole("button", { name: "恢复“你好小智”" }).click();
+  await surface.getByRole("button", { name: "恢复“你好小智”" }).click();
   await confirmDialog("确认推送这一台");
   assert.deepEqual(last("voice_wakeword_manage").args.input, { action: "push", device_id: "aa:bb:cc:11:22:33", target: "default", confirmed: true, screen_pack: true });
   // 固件：导入后每台设备的「推送固件」逐台确认；固件卡不再另列设备
@@ -3450,152 +3354,39 @@ try {
     artifacts: [{ sha256: "a".repeat(64), version: "2.5.1", project: "xiaozhi", size: 1_048_576 }],
     devices: [{ device_id: "aa:bb:cc:11:22:33", name: "工坊小智", model: "lichuang-dev", firmware_version: "2.5.0" }],
   };
-  await devToggle.click();
-  await devToggle.click();
-  const fwBtn = page.locator('[id="voice-device-push-panel-aa:bb:cc:11:22:33"] [data-device-push-firmware]');
+
+  await openDevice();
+  await row("更新固件").click();
+  const fwBtn = surface.getByRole("button", { name: "推送固件" });
   await fwBtn.waitFor();
   await fwBtn.click();
   const fwDialog = page.getByRole("alertdialog").filter({ hasText: "推送固件" });
   await fwDialog.getByText(/当前 2\.5\.0/).waitFor();
+  await fwDialog.locator('[data-dialog-action="cancel"]:focus').waitFor();
+  assert.ok(await fwDialog.locator('[data-dialog-action="cancel"]').evaluate(el => el === document.activeElement));
   await fwDialog.locator('[data-dialog-action="cancel"]').click();
   await fwDialog.waitFor({ state: "detached" });
   assert.equal(calls.filter((c) => c.command === "voice_firmware_manage").length, 0, "取消后不推送固件");
   await fwBtn.click();
   await confirmDialog("确认推送这一台");
   assert.deepEqual(last("voice_firmware_manage").args.input, { action: "offer", device_id: "aa:bb:cc:11:22:33", sha256: "a".repeat(64), confirmed: true });
-  await page.locator('[id="voice-device-push-notice-aa:bb:cc:11:22:33"]').getByText(/已推送/).waitFor();
+  await surface.getByText(/已推送/).waitFor();
   state.firmware = null;
-  await devToggle.click();
-  // 8e. 记住的旧标签 "wake" 重新打开时落到“设备”
   state.builtin.local.models.push(
     { id: "silero_vad_v6", kind: "vad", label: "Silero v6.2 判停", size: 2327524, installed: true },
     { id: "sense_voice", kind: "asr", label: "SenseVoice 2024", size: 163002883, installed: false },
   );
   await page.evaluate(() => localStorage.setItem("moss_voice_tab", "wake"));
+  await home();
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
-  await page.locator("#voice-group-builtin-devices").waitFor();
-  // 8e2. 2026-12-05 / 2026-12-06：设备标签里 USB 一键配网的排位——没有任何设备连过（含已撤销）时置顶排第一位并自动展开；
-  // 连过后重进标签移回固件升级之前，但不自动收起（避免 lazy 收起卸载 XiaozhiUsbProvisionCard 冲掉配网草稿与结果）
-  {
-    const usbFoldKey = "moss_ui_fold_voice-device-usb-provision";
-    const usbHeader = page.locator("#voice-group-device-usb-provision > .voice-group-h");
-    const devicesBackup = structuredClone(state.builtin.devices);
-    const deviceGroupIds = () => page.locator("#voice-devices-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
-    const reloadDevicesTab = async () => {
-      await page.evaluate((key) => localStorage.removeItem(key), usbFoldKey);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
-      await page.locator("#voice-group-builtin-devices").waitFor();
-    };
-    const lastOrder = ["voice-group-builtin-devices", "voice-group-screen-preview", "voice-group-wake-word", "voice-group-device-usb-provision", "voice-group-device-firmware"];
-    const firstOrder = ["voice-group-device-usb-provision", "voice-group-builtin-devices", "voice-group-screen-preview", "voice-group-wake-word", "voice-group-device-firmware"];
-    assert.equal((await page.locator("#voice-group-device-firmware .voice-group-title").innerText()).trim(), "固件升级（进阶）", "固件升级标题标明进阶");
-
-    // 没有任何设备：USB 组置顶排第一并自动展开（不写入折叠偏好），空态按钮可再次展开并滚到它
-    state.builtin.devices = [];
-    await reloadDevicesTab();
-    await page.locator("#voice-builtin-devices").getByText("还没有设备连接过").waitFor();
-    assert.deepEqual(await deviceGroupIds(), firstOrder, "没有设备连过：USB 一键配网置顶第一，高频副屏预览在前，进阶固件升级垫底");
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "没有设备连过：USB 一键配网自动展开");
-    await page.locator("#xiaozhi-usb-card").waitFor();
-    assert.equal(await page.evaluate((key) => localStorage.getItem(key), usbFoldKey), null, "自动展开不写入折叠偏好");
-    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "配网卡片只挂载一份");
-    await usbHeader.click();
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false");
-    await page.locator("#voice-devices-empty-usb-provision").click();
-    await page.waitForFunction(() => document.querySelector("#voice-group-device-usb-provision > .voice-group-h")?.getAttribute("aria-expanded") === "true");
-    await page.locator("#xiaozhi-usb-card").waitFor();
-    await page.waitForFunction(() => {
-      const rect = document.getElementById("voice-group-device-usb-provision")?.getBoundingClientRect();
-      return Boolean(rect) && rect.bottom > 0 && rect.top < window.innerHeight;
-    });
-    // 配网中设备连上：排位锁定，不把正在用的卡片挪走；
-    // 重新进入设备标签后回到常规位置（固件升级之前），但不自动收起，防止 lazy 分组收起卸载卡片丢失 Wi-Fi 草稿、日志与写入结果
-    await page.evaluate((key) => localStorage.removeItem(key), usbFoldKey);
-    state.builtin.devices = structuredClone(devicesBackup);
-    await page.clock.fastForward(4_100);
-    await page.locator("#voice-builtin-devices").getByText("立创实战派小智").waitFor({ timeout: 8000 });
-    assert.deepEqual(await deviceGroupIds(), firstOrder, "配网途中设备连上也不挪动 USB 组");
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "配网途中不收起");
-    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "配网卡片仍只有一份");
-    await tab("服务").click();
-    await tab("设备").click();
-    await page.waitForFunction(() => document.querySelector("#voice-devices-panel > .voice-group:first-child")?.id === "voice-group-builtin-devices");
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "重新进入设备标签后按日常高频顺序排位，进阶固件升级垫底");
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "重新进入设备标签后不被自动收起");
-    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "回到常规位置时已展开的配网卡片保持挂载");
-
-    // 在设备标签内设备列表变空：不中途把配网组提上来
-    state.builtin.devices = [];
-    await page.clock.fastForward(4_100);
-    await page.locator("#voice-builtin-devices").getByText("还没有设备连接过").waitFor({ timeout: 8000 });
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "停留在设备标签期间删空设备也不中途提上配网组");
-
-    // 只有一台已撤销设备也算连过：USB 组在常规位置且收起
-    state.builtin.devices = [{ ...structuredClone(devicesBackup[0]), status: "revoked" }];
-    await reloadDevicesTab();
-    await page.locator("#voice-revoked-devices").waitFor();
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "只有已撤销设备：保持常规排位");
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "只有已撤销设备：USB 一键配网收起");
-    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 0, "收起时懒挂载，不渲染配网卡片");
-    assert.equal(await page.locator("#voice-devices-empty-usb-provision").count(), 0, "连过设备后空态不再有配网按钮");
-
-    // 有已允许设备：同样在常规位置且收起；恢复现场
-    state.builtin.devices = structuredClone(devicesBackup);
-    await reloadDevicesTab();
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "有设备连过：按日常高频顺序排位，固件升级垫底");
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "有设备连过：USB 一键配网收起");
-
-    // A7：页面刚重载、无在途推送提醒盯守（useAlerts 无 wake/firmware watch）且收起唤醒词与副屏预览组后，
-    // 只有 DevicePushPanel 会请求唤醒词与固件状态；切到别的标签期间面板仍挂载（hidden）但停止 5 秒轮询
-    for (const groupId of ["voice-group-wake-word", "voice-group-screen-preview"]) {
-      const header = page.locator(`#${groupId} > .voice-group-h`);
-      if ((await header.getAttribute("aria-expanded")) === "true") await header.click();
-    }
-    await devToggle.click();
-    await devPanel.waitFor();
-    await devPanel.getByText("还没有导入固件").waitFor();
-    await tab("服务").click();
-    await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
-    assert.equal(await devPanel.count(), 1, "切换标签只隐藏面板，DevicePushPanel 仍挂载在 DOM 中");
+  await onPage("start");
     const wakePollBeforeHiddenTab = calls.filter((c) => c.command === "voice_wakeword_status").length;
     const fwPollBeforeHiddenTab = calls.filter((c) => c.command === "voice_firmware_status").length;
     await page.clock.fastForward(5_600);
     await flushUi();
     assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询唤醒词状态");
     assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询固件状态");
-    await tab("设备").click();
-    await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
-    await waitUntil(
-      () =>
-        calls.filter((c) => c.command === "voice_wakeword_status").length > wakePollBeforeHiddenTab
-        && calls.filter((c) => c.command === "voice_firmware_status").length > fwPollBeforeHiddenTab,
-    );
-    assert.ok(calls.filter((c) => c.command === "voice_wakeword_status").length > wakePollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读");
-    assert.ok(calls.filter((c) => c.command === "voice_firmware_status").length > fwPollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读固件状态");
-    await devToggle.click();
-
-    // C9：展开唤醒词组与固件升级组后切走标签，两张卡片均保持挂载（保留草稿），但不可见期间暂停后台 5 秒轮询
-    for (const groupId of ["voice-group-wake-word", "voice-group-device-firmware"]) {
-      const header = page.locator(`#${groupId} > .voice-group-h`);
-      if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
-    }
-    await page.locator("#voice-wakeword-text").waitFor();
-    await page.locator("#voice-firmware-card").waitFor();
-    await tab("服务").click();
-    await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
-    assert.equal(await page.locator("#voice-wakeword-text").count(), 1, "离开设备标签后唤醒词卡仍保持挂载");
-    assert.equal(await page.locator("#voice-firmware-card").count(), 1, "离开设备标签后固件卡仍保持挂载");
-    const wakeCardsBeforeHidden = calls.filter((c) => c.command === "voice_wakeword_status").length;
-    const fwCardsBeforeHidden = calls.filter((c) => c.command === "voice_firmware_status").length;
-    await page.clock.fastForward(5_500);
-    await flushUi();
-    assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakeCardsBeforeHidden, "离开标签不可见时唤醒词卡暂停 5 秒轮询");
-    assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwCardsBeforeHidden, "离开标签不可见时固件卡暂停 5 秒轮询");
-  }
-  // 8f. 紧凑低高度版「一键套用方案」：3 条扁平快捷方案条（远小于 280px）+ 折叠的 4 套本地组合（一键下载进度、自动套用、测一下缓存与真机实测）
-  await tab("模型").click();
+  await openModel();
   await page.locator("#voice-scheme-cards").waitFor();
   assert.doesNotMatch(
     await page.locator("#voice-builtin-models-panel").innerText(),
@@ -3607,10 +3398,11 @@ try {
   await page.locator("#voice-local-kws-toggle").waitFor();
   assert.equal(await page.locator("#voice-builtin-mix-vad").locator("..").locator('input[type="checkbox"]').count(), 0);
   // 点击「更多 › 管理全部密钥」原地打开全局抽屉，不离开 /voice
+  const beforeDrawer = page.url();
   await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-open-keys").click();
   await page.locator('[data-testid="key-manager-drawer-root"]').waitFor();
-  assert.equal(await page.evaluate(() => window.location.pathname), "/device/voice", "打开密钥抽屉不跳转离开发音/语音页");
+  assert.equal(page.url(), beforeDrawer);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator('[data-testid="key-manager-drawer-root"]').count(), 0, "按 Escape 关闭密钥总管抽屉");
   assert.equal(await page.locator("#voice-scheme-quick-strips .voice-scheme-strip").count(), 3, "展示 3 条紧凑快捷方案条");
@@ -3720,11 +3512,12 @@ try {
   // 官方链路只保存加工反馈开关，保留语音端的本地模型。
   state.builtin.local.settings.jev_model = "onejev_1_6_0_8b";
   state.builtin.jev.model = "onejev_1_6_0_8b";
-  await page.locator("#voice-mode-toggle").click();
-  await page.locator("#voice-mode-official").click();
+
+  await visit("mode/off", "由谁来回答", "小智官方");
+  await page.locator("#voice-settings-save-official").click();
   await confirmDialog("确认切换");
-  await page.locator("#voice-moss-twin[data-mode=official]").waitFor();
-  await tab("服务").click();
+  await waitUntil(() => state.mode === "official");
+  await visit("model/more", "加工反馈模型");
   await openGroup("official-jev");
   const feedbackSwitch = page.locator("#voice-official-jev-enabled");
   await feedbackSwitch.uncheck();
@@ -3732,11 +3525,11 @@ try {
   assert.deepEqual(state.httpSettingsCalls.at(-1), { jev_enabled: false });
   assert.equal(state.builtin.local.settings.jev_model, "onejev_1_6_0_8b");
   assert.equal(await page.locator("#voice-group-official-jev input[type=password]").count(), 0);
-  await page.locator("#voice-mode-toggle").click();
+  await visit("mode", "由谁来回答");
   await page.locator("#voice-mode-builtin").click();
   await confirmDialog("确认切换");
-  await page.locator("#voice-mode-current").filter({ hasText: "MOSS 内置服务" }).waitFor();
-
+  await waitUntil(() => state.mode === "builtin");
+  await home();
   // n191 / n247：内置服务已配齐并运行中时，顶栏没有待办、服务页没有步骤与提示；已存云端卡片忽略历史展开记忆全部默认收起，点“修改”才展开
   const prevAsr = structuredClone(state.builtin.registry_bindings.voice_asr);
   const prevTts = structuredClone(state.builtin.registry_bindings.voice_tts);
@@ -3750,12 +3543,11 @@ try {
   await page.evaluate(() => localStorage.setItem("moss_ui_fold_voice-builtin-model-llm", "open"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#voice-mode-card").waitFor();
-  await tab("服务").click();
-  await page.locator("#voice-group-builtin-service").waitFor();
+  await visit("help", "没反应");
+  await page.locator("#voice-builtin-card").waitFor();
   assert.equal(await page.locator("#voice-topbar-todo").count(), 0, "都配好后顶栏没有「还差 N 步」");
   assert.equal(await page.locator("#voice-builtin-checklist, #voice-ota-hint, #voice-clone-load-status").count(), 0, "都配好后服务页不再有步骤与提示");
-  await assertTopbarSingleLine("内置服务已配好");
-  await tab("模型").click();
+  await openModel();
   for (const gid of ["builtin-model-llm", "builtin-model-asr", "builtin-model-tts", "vision", "builtin-model-jev"]) {
     assert.equal(
       await page.locator(`#voice-group-${gid} > .voice-group-h`).getAttribute("aria-expanded"),
@@ -3774,23 +3566,18 @@ try {
   state.builtin.local.settings.tts = prevLocalTts;
   await page.evaluate(() => localStorage.removeItem("moss_ui_fold_voice-builtin-model-llm"));
 
-  // 9. 窄屏无横向滚动
-  await page.setViewportSize({ width: 820, height: 1000 });
-  await pollOnce();
-  await topbarTodo.filter({ hasText: /^还差 \d 步$/ }).waitFor();
-  await assertTopbarSingleLine("内置服务未启动 · 820 宽");
-  await page.setViewportSize({ width: 375, height: 844 });
-  await assertTopbarSingleLine("内置服务未启动 · 375 宽");
-  await page.locator("#voice-mode-toggle").click();
-  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-topbar-narrow.png") });
-  const narrowPicker = await page.locator("#voice-mode-picker").boundingBox();
-  assert.ok(narrowPicker.x >= 0 && narrowPicker.x + narrowPicker.width <= 375, "窄屏运行方式选项不出屏");
-  await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: 820, height: 1000 });
-  await tab("设备").click();
-  assert.equal(await page.locator("#voice-group-endpoints").count(), 0, "内置链路不渲染接入点状态");
-  assert.ok(await page.locator("#voice-group-builtin-devices").isVisible(), "内置链路设备标签显示已连接设备");
-  assert.equal(await page.locator("#voice-panel-devices #voice-group-tools").count(), 0, "内置工具在扩展标签");
+
+  await home();
+  for (const width of [820, 375]) {
+    await page.setViewportSize({ width, height: 844 });
+    await pollOnce();
+    for (const [sub, title] of [["start", ""], ["mode", "由谁来回答"], ["hw", "小智硬件"]]) {
+      await visit(sub, ...title ? [title] : []);
+      assert.ok(await surface.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      if (sub === "hw") assert.ok(await page.locator("#voice-builtin-devices").isVisible());
+      if (sub === "mode") assert.ok(await row("小智官方").evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+    }
+  }
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(overflow <= 1, `窄屏横向溢出 ${overflow}px`);
   await shot("voice-narrow");

@@ -1,11 +1,11 @@
-import React from "react";
+import React, { useState } from "react";
 import { CircleHelp, FolderOpen, Globe, House, Volume2 } from "lucide-react";
 import { MossEye } from "../../components/MossEye.jsx";
 import { BuiltinModelGroups, BuiltinJevModelGroup, ExperienceGroup, LocalModelsGroup, ManagedCloneGroup } from "../../components/VoiceBuiltinCard.jsx";
 import VoiceVisionCard from "../../components/VoiceVisionCard.jsx";
 import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
 import { Button, Disclosure, Group, Row, Switch, Tile } from "../../ui/index.js";
-import { builtinDeviceView, mossEyeTwinView } from "../../voiceState.js";
+import { builtinDeviceView, builtinSetupChecklist, dismissVoiceHint, managedCloneLoadNotice, mossEyeTwinView, readDismissedVoiceHints, voiceDeviceHint, voiceTopbarTodo } from "../../voiceState.js";
 import { voiceApi } from "../../voiceApi.js";
 import { useVoiceBuiltin, useVoiceRuntime } from "./VoiceRuntimeProvider.jsx";
 import { requestVoiceGoto } from "./voiceRoutes.js";
@@ -16,6 +16,11 @@ function LiveSummary({ mcpStatus, approvalCount, go }) {
   const builtin = useVoiceBuiltin();
   const data = builtin.status;
   const eye = mossEyeTwinView({ mode, status, mcpStatus, approvalCount, builtinStatus: data, builtinError: data?.error || "" });
+  const [dismissed, setDismissed] = useState(readDismissedVoiceHints);
+  const hint = mode === "official" && voiceDeviceHint({ mode, dismissed });
+  const todo = mode === "builtin" && data && !data.error && voiceTopbarTodo({
+    checklist: builtinSetupChecklist(mode, data), cloneNotice: managedCloneLoadNotice(data),
+  });
   const online = mode === "builtin" ? data?.sessions : null;
   const device = online?.length === 1 ? data?.devices?.find((d) => d.device_id === online[0].device_id) : null;
   return <>
@@ -27,6 +32,9 @@ function LiveSummary({ mcpStatus, approvalCount, go }) {
       {eye.metrics.map(({ label, value }) => <Row key={label} data-metric={label} title={label} value={value} />)}
       {eye.subline && <Row title={eye.subline} />}
     </Disclosure>
+    {hint && <Row id="voice-ota-hint" title="官方接入说明" subtitle={hint.text}
+      trailing={<Button id="voice-ota-hint-close" onClick={() => setDismissed(dismissVoiceHint(dismissed, hint.dismissKey))}>知道了</Button>} />}
+    {todo && <Row id="voice-topbar-todo" title={todo.text} subtitle={todo.title.replace("「服务」页", "查一查")} chevron onClick={() => go("help")} />}
     {device && <VolumeControl device={device} builtin={builtin} />}
     {online?.length > 1 && <Row title="音量" value="选择一台小智" chevron onClick={() => go("hw")} />}
   </>;
