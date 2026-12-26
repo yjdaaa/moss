@@ -6,7 +6,7 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -1705,27 +1705,25 @@ const interruptionCases = {
 };
 
 async function interruptAt(point, kind) {
-  const env = await setupIsolatedDryRunHost({ ackDelayMs: 18, faults: { freezeMotion: point !== "resume" } });
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 55, faults: { motionAfterAckMs: 6000 } });
   const relay = await benchRelay(env);
   const run = launchBench(env, interruptionCases[point], { port: relay.port, direct: kind === "SIGKILL" });
   const { sim } = env;
   try {
     if (point === "resume") {
       await confirmSimulatedCheckpoint(env, run);
-      sim.setFaults({ freezeMotion: true });
     }
     const from = point === "resume" ? sim.events.findIndex((e) => e.byte === 0x18) + 1 : 0;
     const reached = await waitForCondition(() => {
       const part = sim.events.slice(from);
-      const blocked = part.find((e) => e.type === "fault" && e.fault === "freeze_motion");
-      if (!blocked || !part.some((e) => e.type === "line" && isMotionGcodeLine(e.line))) return false;
+      const ack = part.find((e) => e.type === "motion_ack" && isMotionGcodeLine(e.line));
+      if (!ack || !["Run", "Home"].includes(sim.snapshot().machine.state)) return false;
       if (point === "override" && !part.some((e) => e.byte === 0x99)) return false;
       if (point === "framing" && !part.some((e) => e.byte === 0x7e)) return false;
-      return blocked;
+      return ack;
     }, 6000, 8);
     assert.ok(reached, `${point} 未进入运动窗口 ${run.output()} ${JSON.stringify(sim.lines.slice(-6).map((l) => l.line))}`);
-    // 等待同一个发送窗口内已入网的行抵达，模拟机不再 ACK，除实时字节外不能再推进。
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    const streaming = ["send", "resume", "override"].includes(point);
     const marker = sim.events.length;
     const at = Date.now();
     const headers = { "X-Moss-Bench": "dryrun", "X-Moss-Bench-Run": relay.lease };
@@ -1782,15 +1780,23 @@ async function interruptAt(point, kind) {
     });
     assert.equal(denied.status, 409);
     assert.match((await denied.json()).detail.error_code, /^bench_run_(revoked|expired)$/);
-    await new Promise((resolve) => setTimeout(resolve, 180));
-    const after = sim.events.slice(marker);
-    const extra = after.filter((e) => e.type === "line" && isMotionGcodeLine(e.line)
+    // 从实收 0x18 起至少再观察 1.5 秒（超过 25 个 ACK 周期），覆盖原通道和后来打开的连接。
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, reset.tsMs + 1500 - Date.now())));
+    const resetIndex = sim.events.indexOf(reset);
+    const beforeReset = sim.events.slice(marker, resetIndex);
+    const advancing = beforeReset.filter((e) => e.type === "motion_ack").length;
+    if (streaming && (kind === "SIGKILL" || kind === "network")) {
+      assert.ok(advancing >= 3, "租约过期前必须仍有多行运动回 ACK，不能靠冻结作业通过");
+      assert.ok(beforeReset.some((e) => e.type === "line" && isMotionGcodeLine(e.line)), "在途发送没有继续推进");
+    }
+    assert.deepEqual(beforeReset.filter((e) => e.byte === 0x7e || isOverrideRealtimeByte(e.byte)), []);
+    const extra = sim.events.slice(resetIndex + 1).filter((e) => e.type === "line" && isMotionGcodeLine(e.line)
       || e.type === "realtime" && (e.byte === 0x7e || isOverrideRealtimeByte(e.byte)));
-    assert.deepEqual(extra, [], "中断后不允许出现新运动、继续或倍率字节");
+    assert.deepEqual(extra, [], "收到 0x18 后不允许出现新运动、继续或倍率字节");
     assert.ok(sim.serialLog.some((l) => l.dir === "rx" && l.tsMs >= at && l.connId === reset.connId && l.hex.split(" ").includes("18")));
     const jobs = (await api(env, "/api/jobs/stop-targets")).jobs;
     assert.ok(jobs.some((j) => j.state === "unknown" && j.job_id === state.actions.at(-1).job_id), JSON.stringify(jobs));
-    console.log(`空跑中断 ${point} ${kind} ${state.reason} 0x18=${reset.tsMs - at}ms 后续运动=${extra.length} 待确认=1`);
+    console.log(`空跑中断 ${point} ${kind} ${state.reason} 0x18=${reset.tsMs - at}ms 停前运动ACK=${advancing} 后续运动=${extra.length} 待确认=1`);
   } finally {
     if (run.child.exitCode === null && !run.child.signalCode) run.child.kill("SIGKILL");
     await relay.close();
@@ -1798,12 +1804,14 @@ async function interruptAt(point, kind) {
   }
 }
 
-for (const point of Object.keys(interruptionCases)) {
-  test(`设备断线重连只发急停 ${point}`, isolatedOnly, () => interruptAt(point, "device"));
-  for (const kind of ["estop", "SIGINT", "SIGKILL", "network"]) {
-    test(`空跑中断矩阵 ${point} ${kind}`, isolatedOnly, () => interruptAt(point, kind));
+describe("隔离空跑中断", { concurrency: 4 }, () => {
+  for (const point of Object.keys(interruptionCases)) {
+    test(`设备断线重连只发急停 ${point}`, isolatedOnly, () => interruptAt(point, "device"));
+    for (const kind of ["estop", "SIGINT", "SIGKILL", "network"]) {
+      test(`空跑中断矩阵 ${point} ${kind}`, isolatedOnly, () => interruptAt(point, kind));
+    }
   }
-}
+});
 
 test("持续回 ACK 的模拟机上强杀脚本，租约到期后结束在途流且停机后零写入", isolatedOnly, async () => {
   const env = await setupIsolatedDryRunHost({ ackDelayMs: 55 });
@@ -1823,7 +1831,7 @@ test("持续回 ACK 的模拟机上强杀脚本，租约到期后结束在途流
     const state = await api(env, "/api/bench/run/status", {}, headers);
     assert.equal(state.reason, "heartbeat_timeout");
     assert.equal(state.stopped, false);
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     const after = sim.events.slice(marker);
     const hold = after.findIndex((e) => e.byte === 0x21);
     assert.ok(hold >= 0 && after.indexOf(reset) > hold);
@@ -1923,7 +1931,7 @@ test("走边框先结束而没能暂停继续时如实报未测", isolatedOnly, 
 });
 
 test("真实模拟机发送轮询超时后立即结束，后续回零不得启动", isolatedOnly, async () => {
-  const env = await setupIsolatedDryRunHost({ ackDelayMs: 20, faults: { freezeMotion: true } });
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 20, faults: { freezeAfterLines: 6 } });
   try {
     const result = await runDryRunBench({
       url: env.host.baseUrl, runtimeDir: env.runtimeDir, ...env.connOpts, installSignalHandlers: false, log() {},
