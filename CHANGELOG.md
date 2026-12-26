@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 用启动编号与原子作废替代计时猜测，补齐审批空跑核对与多设备急停缺口
+
+- **现象**：刀路落盘挂起或 202 回包丢失时，前端靠“连续 3 次、满 8 秒”猜未启动会过早解锁，导致用户重发后排队请求仍出光；接着刻无回音时旧 `cancelled` 会立刻误解锁并串上一件断点；画板与 AI 预览窗不会确认未启动且丢“状态未知”提示；审批卡写“空跑不出光”但在批准前关空跑会真出光；急停忙时切机重按漏停中间那台、连着设备直发失败遇他机任务不按任务编号补发、材料页非试刻急停发往旧表单地址且失败未写设备名、急停文案在未证实成功或查询失败时不准；“让它刻得更准”换材料后被外壳默认材料误判过期发不出测试。
+- **根因与修复**：**行为变更**（技术书 r142）：开刻/接着刻/试刻新增可选 `launch_id`（`lnch-<unix_ms>-<nonce>`），后端在 `launching_workflows` 同锁登记全生命周期并新增 `GET /api/launches/status`、`POST /api/launches/void`（原子作废，容量 512 / 时长 15 分钟淘汰后靠收到时刻与时间戳水位继续阻断旧请求；不带 `launch_id` 的旧调用不变），前端全线删除 3 次+8 秒计时，仅后端确认作废才解锁；审批批准新增 `expected_dry_run` 核对（不符返 409 留 `pending` 且 0 写入，空跑变化清勾选，通过注入 `require_dry_run: true` 防 TOCTOU）；顶栏急停忙时每次按下立即向当时已连接设备直发并把直发结果交合并查询、`stopKnownJob` 先按任务编号补发已连接设备再报他机、`estopResultView` 仅证实成功写已补发且查询失败一律注明他机状态未知；材料页非试刻只停已连接设备并写明失败设备，接着刻未知进度改用 `targetProgress`，向导图案按自身记录材料判过期。
+- **验证**：后端 `laser-api` 639+3 项（含 `launch_void` 11 项：落盘挂起、审批挂起、晚到、淘汰、40 轮启动/作废与 24 轮审批/作废并发互斥、A4 `FakeGrbl` 零写入）、`laser-mcp` 33 项及 clippy 全绿；前端 lint、单测 952 项（含 A7 40 格表驱动急停矩阵）、生产构建与 8 项浏览器测试（`dialog-estop`、`twin-estop`、`wired-flow`、`make-sheet`、`materials-v3`、`ai-preview`、`job-dock`、`draw-overlay-visibility`）全部通过。未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{jobs.rs,send.rs,workflow.rs,safe_action.rs,gcode_materializer.rs,routes/{system.rs,workflow.rs,material.rs,device.rs},approval/{desktop.rs,strict.rs},material_lab/dispatch.rs}`、`frontend/src/{approvalJobMonitor.js,globalEstop.js,usePageEstop.js,approvalState.js,materialLabState.js,app/{useGlobalEstop.js,useSystemInfo.js},approvals/useApprovalQueue.js,engrave/useEngraveSend.js,jobs/useTrackedJob.js,pages/DrawPage.jsx,components/AiPreviewCenter.jsx,features/materials/{useTestBurn.js,FineCalibrationSheet.jsx}}`、融合技术书 r142。
+
 ### 修复急停误抢占与漏报、空跑确认防真出光、未启动锁死与新弹层状态拦截
 
 - **现象**：试刻弹层未打开时仍在全站抢着处理急停（导致未连机器时向旧表单发 `0x18` 并抢走数字孪生急停弹窗）；多设备急停时页面认领另一台会吞掉未停住设备或 `lookup_failed`；空跑确认框开着期间空跑过期/关闭会转为真出光；发送请求未送达后端时界面永久锁死；开刻新任务会串上一件断点；另端切机后本机急停仍指旧设备；新创作弹层不显示状态未知提示且未拦语音/试刻/重启前在跑任务。
