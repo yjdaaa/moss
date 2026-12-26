@@ -12,7 +12,9 @@ import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, wo
 import {
   buildConfirmSendPayload,
   connectedChannelMismatchReason,
+  dryRunChangedDuringConfirmReason,
   extractConfirmSendWarnings,
+  isDryRunEnabled,
   parseConfirmSendError,
 } from "../confirmSend.js";
 import {
@@ -188,6 +190,10 @@ export function AiPreviewCenter({
   const backdropPressRef = useRef(false);
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
+  const dryRunStatusRef = useRef(dryRunStatus);
+  dryRunStatusRef.current = dryRunStatus;
+  const checkedDryRunRef = useRef(null);
+  const dryRunEnabled = isDryRunEnabled(dryRunStatus);
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const actionFlowRef = useRef(false);
@@ -300,6 +306,7 @@ export function AiPreviewCenter({
     }
     setShown(next);
     setChecked(false);
+    checkedDryRunRef.current = null;
     setFailure("");
     setFramingStatus("");
     if (next) {
@@ -389,6 +396,14 @@ export function AiPreviewCenter({
         return;
       }
       if (!shown || !canStartAiPreview({ checked, busy: busyRef.current, targetReady: liveConn.ready, targetChanged: liveTargetChanged })) return;
+      const dryRunAtCheck = checkedDryRunRef.current ?? isDryRunEnabled(dryRunStatusRef.current);
+      const dryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtCheck, dryRunStatusRef.current);
+      if (dryRunMismatch) {
+        setChecked(false);
+        checkedDryRunRef.current = null;
+        setFailure(dryRunMismatch);
+        return;
+      }
       const record = shown;
       busyRef.current = true;
       setBusy(true);
@@ -397,7 +412,11 @@ export function AiPreviewCenter({
       try {
         res = await postJson(
           "/api/workflow",
-          buildConfirmSendPayload(record.workflow_id, liveConn.payload),
+          buildConfirmSendPayload(
+            record.workflow_id,
+            liveConn.payload,
+            dryRunAtCheck ? { require_dry_run: true } : null,
+          ),
         );
       } finally {
         busyRef.current = false;
@@ -554,8 +573,20 @@ export function AiPreviewCenter({
   // 急停后这份预览视为放弃：收到后台并清掉现场确认勾选，要开刻必须重新打开核对
   useEstopAbandon(() => {
     setChecked(false);
+    checkedDryRunRef.current = null;
     setHidden(true);
   });
+
+  // 预览窗打开且已勾选现场确认期间，空跑模式被关掉或开启时自动作废勾选，避免按“空跑不出光”理解却真出光
+  useEffect(() => {
+    if (!checked || checkedDryRunRef.current === null) return;
+    const mismatch = dryRunChangedDuringConfirmReason(checkedDryRunRef.current, { enabled: dryRunEnabled });
+    if (mismatch) {
+      setChecked(false);
+      checkedDryRunRef.current = null;
+      setFailure(mismatch);
+    }
+  }, [checked, dryRunEnabled]);
 
   const visible = enabled && Boolean(shown) && !hidden && !job;
   useModalFocusTrap({ backdropRef, dialogRef, enabled: visible, preserveInputFocus: true });
@@ -726,7 +757,11 @@ export function AiPreviewCenter({
                   id="ai-preview-site-check"
                   checked={checked}
                   disabled={busy || targetChanged}
-                  onChange={(event) => setChecked(event.target.checked)}
+                  onChange={(event) => {
+                    const nextChecked = event.target.checked;
+                    checkedDryRunRef.current = nextChecked ? isDryRunEnabled(dryRunStatusRef.current) : null;
+                    setChecked(nextChecked);
+                  }}
                 />
                 <span>{SITE_CHECK_TEXT}</span>
               </label>

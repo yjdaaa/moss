@@ -1300,3 +1300,164 @@ test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibra
     globalThis.fetch = prevFetch;
   }
 });
+
+test("【安全】试刻空跑确认框防真出光：确认框开着期间空跑关闭必须拦截，保持空跑则带 require_dry_run: true", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
+  const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+
+  const sendPosts = [];
+  const postJsonStub = async (url, body) => {
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-dry-guard-1",
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            laser_mode: "engrave",
+            engraving_mode: "raster",
+            width_mm: 82,
+            height_mm: 86,
+            rows: 2,
+            columns: 2,
+            cell_count: 4,
+            power_min: 150,
+            power_max: 700,
+            speed_min: 600,
+            speed_max: 2400,
+            time_estimate: { estimated_seconds: 120 },
+            cells: [{ cell_number: 1, row: 1, column: 1, power: 200, speed: 600, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      sendPosts.push(body);
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            status: "sending",
+            send_result: { running: true, lines_sent: 0, total_lines: 100, target: "192.0.2.10:23", dry_run: true },
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/status") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            status: "completed",
+            send_result: { running: false, lines_sent: 100, total_lines: 100, target: "192.0.2.10:23" },
+          },
+        },
+      };
+    }
+    return { ok: true, status: 200, data: { success: true, result: {} } };
+  };
+
+  const machine = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function DryBurnProbe({ dryRunStatus }) {
+    burn = useTestBurn({
+      machine,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      dryRunStatus,
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      postJsonFn: postJsonStub,
+    });
+    return null;
+  }
+
+  let currentDialog = null;
+  const unsub = appDialog.subscribe((dlg) => {
+    currentDialog = dlg;
+  });
+  const host = createHookHost(DryBurnProbe);
+  inFlight.clearInFlightTargets();
+  try {
+    host.render({ dryRunStatus: { enabled: true, remaining_seconds: 12 } });
+    await tick(20);
+    await burn.generate();
+    await tick(20);
+
+    // 1) 空跑开着弹确认框，确认前空跑被关掉 -> 必须拦截不发 /api/material-lab/send
+    const p1 = burn.confirmAndSend();
+    await tick(15);
+    assert.ok(currentDialog && currentDialog.kind === "confirm", "应弹出试刻空跑确认框");
+    host.render({ dryRunStatus: { enabled: false, remaining_seconds: 0 } });
+    appDialog.resolveDialog(currentDialog.id, true);
+    const r1 = await p1;
+    await tick(15);
+    assert.equal(r1?.ok, false, "确认期间空跑关闭必须作废试刻发送");
+    assert.equal(r1?.reason, "dry_run_changed");
+    assert.equal(sendPosts.length, 0, "空跑关闭后绝不得发出 /api/material-lab/send");
+    assert.match(burn.matrixStatus, /空跑/);
+    // 关闭提示弹窗
+    if (appDialog.getCurrentDialog()) appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+
+    // 2) 空跑保持开启 -> 确认后发出 /api/material-lab/send 必须带 require_dry_run: true
+    host.render({ dryRunStatus: { enabled: true, remaining_seconds: 600 } });
+    const p2 = burn.confirmAndSend();
+    await tick(15);
+    assert.ok(currentDialog && currentDialog.kind === "confirm");
+    appDialog.resolveDialog(currentDialog.id, true);
+    const r2 = await p2;
+    assert.equal(r2?.ok, true);
+    assert.equal(sendPosts.length, 1);
+    assert.equal(sendPosts[0].require_dry_run, true, "空跑确认试刻必须携带 require_dry_run: true");
+  } finally {
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});

@@ -806,11 +806,13 @@ export function buildMatrixSendRequest({
   telnetPort = 23,
   serialPort = "",
   baudrate = 115200,
+  requireDryRun = false,
 } = {}) {
   const id = String(calibrationId || "").trim();
   if (!id) {
     return { error: "请先生成测试矩阵" };
   }
+  const dryRunField = requireDryRun ? { require_dry_run: true } : {};
   const mode = connectionMode === "serial" ? "serial" : "network";
   if (mode === "serial") {
     const port = String(serialPort || "").trim();
@@ -821,6 +823,7 @@ export function buildMatrixSendRequest({
       payload: {
         calibration_id: id,
         confirmed: true,
+        ...dryRunField,
         connection_mode: "serial",
         port,
         baudrate: Number(baudrate) || 115200,
@@ -843,6 +846,7 @@ export function buildMatrixSendRequest({
     payload: {
       calibration_id: id,
       confirmed: true,
+      ...dryRunField,
       connection_mode: "network",
       network_host: host,
       network_telnet_port: portNum,

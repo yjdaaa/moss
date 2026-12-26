@@ -4,6 +4,7 @@ import { showAlert, showConfirm, showEstopResult } from "../../appDialog.js";
 import { applyJobPoll, startJobPolling } from "../../approvalJobMonitor.js";
 import { settleInFlight, trackInFlight } from "../../app/inFlightTargets.js";
 import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "../../calibrationWizard.js";
+import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../confirmSend.js";
 import { useLabMatrixState } from "../../components/material-lab/useLabMatrixState.js";
 import {
   connectedTargetMismatch,
@@ -374,6 +375,8 @@ export function useTestBurn({
   labConnectionFormRef.current = machine?.form || {};
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
+  const dryRunStatusRef = useRef(dryRunStatus);
+  dryRunStatusRef.current = dryRunStatus;
   const sendMatrixFlowRef = useRef(false);
   const savingCellRef = useRef(false);
   const matrixPollRef = useRef(null);
@@ -1084,6 +1087,7 @@ export function useTestBurn({
         if (blockIfMatrixDeviceUnavailable()) return { ok: false, reason: "device_unavailable" };
         const expectedTargetKey = connectionTargetKey(liveForm);
         const estopCountBeforeConfirm = estopPressCount();
+        const dryRunAtConfirm = isDryRunEnabled(dryRunStatusRef.current);
 
         const safetyWarning = resolveSoftLimitSendWarning(liveForm, undefined, connectionStatusRef.current);
         const dialog = buildTestBurnConfirmDialog({
@@ -1098,7 +1102,7 @@ export function useTestBurn({
           targetLabel: built.targetLabel,
           safetyWarning,
           sendWarnings: matrixSendStateRef.current?.warnings,
-          dryRunStatus,
+          dryRunStatus: dryRunStatusRef.current,
         });
         const confirmed = await showConfirm(
           structuredDialog ? dialog.message : dialog.legacyMessage,
@@ -1125,6 +1129,12 @@ export function useTestBurn({
           const msg = "确认期间按下了急停，已拦截本次试刻发送。";
           setMatrixStatus(msg);
           return { ok: false, reason: "estop" };
+        }
+        const dryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtConfirm, dryRunStatusRef.current);
+        if (dryRunMismatch) {
+          setMatrixStatus(dryRunMismatch);
+          showAlert(dryRunMismatch, { title: "空跑状态已变化 · 拦截试刻", tone: "warning" });
+          return { ok: false, reason: "dry_run_changed" };
         }
         if (matrixStaleRef.current || matrixIdRef.current !== activeId) {
           showAlert("确认期间材料或参数改过了，已拦截发送，请重新生成预览。", {
@@ -1160,7 +1170,10 @@ export function useTestBurn({
         trackInFlight(activeId, built.estopForm);
         try {
           const postJson = postJsonRef.current;
-          const res = await postJson("/api/material-lab/send", built.payload);
+          const sendPayload = dryRunAtConfirm
+            ? { ...built.payload, require_dry_run: true }
+            : built.payload;
+          const res = await postJson("/api/material-lab/send", sendPayload);
           const outcome = friendlySendOutcome(matrixSendOutcome(res, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
@@ -1193,7 +1206,6 @@ export function useTestBurn({
       thickness,
       matrixMode,
       matrixTestType,
-      dryRunStatus,
       restoreActive,
       blockIfMatrixDeviceUnavailable,
       startMatrixBusy,

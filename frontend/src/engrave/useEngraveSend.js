@@ -4,7 +4,13 @@ import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../appDialog.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
-import { buildConfirmSendPayload, connectedChannelMismatchReason, parseConfirmSendError } from "../confirmSend.js";
+import {
+  buildConfirmSendPayload,
+  connectedChannelMismatchReason,
+  dryRunChangedDuringConfirmReason,
+  isDryRunEnabled,
+  parseConfirmSendError,
+} from "../confirmSend.js";
 import { connectionTargetKey, resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { estopPressCount } from "../estopBus.js";
@@ -401,6 +407,7 @@ export function useEngraveSend({
         ? liveForm.port || "未选串口"
         : `${liveForm?.network_host || "未填 IP"}:${liveForm?.network_telnet_port}`);
     const snap = latestRef.current;
+    const dryRunAtConfirm = isDryRunEnabled(snap.dryRunStatus);
     const useOfflineSd = Boolean(snap.offlineSd && liveForm?.connection_mode === "network");
 
     const prompt =
@@ -470,6 +477,18 @@ export function useEngraveSend({
 
     if (abandonedByEstop(pressCount, "本次发送")) return false;
     if (isActiveOverlayStatus(overlayStatusRef.current)) return false;
+    const dryRunMismatchAfterConfirm = dryRunChangedDuringConfirmReason(
+      dryRunAtConfirm,
+      latestRef.current.dryRunStatus,
+    );
+    if (dryRunMismatchAfterConfirm) {
+      latestRef.current.onLog?.("GATE", dryRunMismatchAfterConfirm, "warn");
+      void showAlertRef.current(dryRunMismatchAfterConfirm, {
+        title: "空跑状态已变化 · 拦截发送",
+        tone: "warning",
+      });
+      return false;
+    }
     if (
       previewBusyRef?.current
       || previewStaleRef?.current
@@ -544,6 +563,20 @@ export function useEngraveSend({
           });
           return false;
         }
+        const dryRunMismatchAfterConnect = dryRunChangedDuringConfirmReason(
+          dryRunAtConfirm,
+          latestRef.current.dryRunStatus,
+        );
+        if (dryRunMismatchAfterConnect) {
+          overlayStatusRef.current = prevOverlayStatus;
+          setOverlayStatus(prevOverlayStatus);
+          latestRef.current.onLog?.("GATE", dryRunMismatchAfterConnect, "warn");
+          void showAlertRef.current(dryRunMismatchAfterConnect, {
+            title: "空跑状态已变化 · 拦截发送",
+            tone: "warning",
+          });
+          return false;
+        }
       }
 
       if (!isConnected) {
@@ -571,10 +604,14 @@ export function useEngraveSend({
       latestRef.current.onLog?.("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
 
       const liveDeviceConnection = deviceConnectionRef?.current;
+      const sendExtras = {
+        ...(useOfflineSd ? { offline_sd: true } : {}),
+        ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
+      };
       const payload = buildConfirmSendPayload(
         expectedWorkflowId,
         workbenchConnectionFields(liveDeviceConnection),
-        useOfflineSd ? { offline_sd: true } : null,
+        Object.keys(sendExtras).length > 0 ? sendExtras : null,
       );
       activeWorkflowIdRef.current = expectedWorkflowId;
       activeWorkflowRef.current = workflowForPrompt;
@@ -774,6 +811,7 @@ export function useEngraveSend({
           ? liveForm.port || "未选串口"
           : `${liveForm?.network_host || "未填 IP"}:${liveForm?.network_telnet_port}`);
       const snap = latestRef.current;
+      const dryRunAtConfirm = isDryRunEnabled(snap.dryRunStatus);
       const resumeMaterial = targetWorkflow.artifacts?.material || targetWorkflow.input?.material || snap.material;
       const resumeThickness = targetWorkflow.artifacts?.thickness_mm ?? targetWorkflow.input?.thickness_mm ?? snap.thickness;
       const resumeSurfaceOnly = Boolean(
@@ -841,6 +879,18 @@ export function useEngraveSend({
       }
       if (abandonedByEstop(pressCount, "断点续雕")) return false;
       if (isActiveOverlayStatus(overlayStatusRef.current)) return false;
+      const resumeDryRunMismatch = dryRunChangedDuringConfirmReason(
+        dryRunAtConfirm,
+        latestRef.current.dryRunStatus,
+      );
+      if (resumeDryRunMismatch) {
+        latestRef.current.onLog?.("GATE", resumeDryRunMismatch, "warn");
+        void showAlertRef.current(resumeDryRunMismatch, {
+          title: "空跑状态已变化 · 拦截续雕",
+          tone: "warning",
+        });
+        return false;
+      }
       if (
         isSameAsCurrentDraft
         && (previewBusyRef?.current
@@ -915,6 +965,20 @@ export function useEngraveSend({
             });
             return false;
           }
+          const resumeDryRunAfterConnect = dryRunChangedDuringConfirmReason(
+            dryRunAtConfirm,
+            latestRef.current.dryRunStatus,
+          );
+          if (resumeDryRunAfterConnect) {
+            overlayStatusRef.current = prevOverlayStatus;
+            setOverlayStatus(prevOverlayStatus);
+            latestRef.current.onLog?.("GATE", resumeDryRunAfterConnect, "warn");
+            void showAlertRef.current(resumeDryRunAfterConnect, {
+              title: "空跑状态已变化 · 拦截续雕",
+              tone: "warning",
+            });
+            return false;
+          }
         }
         if (!isConnected) {
           overlayStatusRef.current = prevOverlayStatus;
@@ -938,6 +1002,7 @@ export function useEngraveSend({
           action: "resume",
           workflow_id: targetWfId,
           confirmed: true,
+          ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
           ...workbenchConnectionFields(liveDeviceConnection),
         };
         activeWorkflowIdRef.current = targetWfId;

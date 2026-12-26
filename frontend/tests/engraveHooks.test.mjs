@@ -1201,3 +1201,125 @@ test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 �
     }
   });
 });
+
+test("【安全】空跑确认框防真出光：确认后/自动连接后空跑关闭均拦截不发，保持空跑则带 require_dry_run: true", async () => {
+  clearInFlightTargets();
+  await withMockBrowser({}, async () => {
+    const wf = sampleWorkflow("wf-dry-guard");
+    const wfRef = { current: wf };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const devConnRef = {
+      current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+    };
+    const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+    const posts = [];
+    const alerts = [];
+    let verifyHook = null;
+
+    const unsub = appDialog.subscribe(() => {});
+    const host = createHookHost((props) =>
+      useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: "wf-dry-guard",
+        currentSignature: "sig-dry",
+        previewStale: false,
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 80,
+        connectionFormRef: connFormRef,
+        deviceConnectionRef: devConnRef,
+        connectionStatusRef: connStatusRef,
+        dryRunStatus: props.dryRunStatus,
+        verifyConnectionBeforeSend: async () => {
+          if (verifyHook) await verifyHook();
+          connStatusRef.current = { connected: true, targetKey: "network:192.0.2.10:23" };
+          return true;
+        },
+        confirmStyle: "sheet",
+        postJsonFn: async (url, body) => {
+          posts.push({ url, body });
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              result: {
+                workflow_id: body.workflow_id,
+                status: "sending",
+                send_result: { running: true, target: "192.0.2.10:23", lines_sent: 1, total_lines: 80, dry_run: true },
+              },
+            },
+          };
+        },
+        showAlertFn: async (message, opts) => {
+          alerts.push({ message, ...opts });
+        },
+        startJobPollingFn: () => () => {},
+      }),
+    );
+
+    try {
+      // 1) 空跑开着点开刻；确认框开着期间空跑到期/被别的客户端关掉 -> 点确认必须作废，零 confirm_send
+      host.render({ dryRunStatus: { enabled: true, remaining_seconds: 10 } });
+      const p1 = host.current().startSend();
+      await flushTick(15);
+      const dlg1 = appDialog.getCurrentDialog();
+      assert.ok(dlg1, "应弹出空跑确认框");
+      // 空跑状态变为关闭
+      host.render({ dryRunStatus: { enabled: false, remaining_seconds: 0 } });
+      appDialog.resolveDialog(dlg1.id, true);
+      assert.equal(await p1, false, "确认期间空跑关闭必须作废本次发送");
+      assert.equal(posts.length, 0, "空跑关闭后绝不得发出 confirm_send");
+      assert.ok(alerts.some((a) => /空跑/.test(a.message)), `必须弹窗说明空跑已变化: ${JSON.stringify(alerts)}`);
+
+      // 2) 自动连接期间空跑被关闭 -> 连接后复查同样拦截，零 confirm_send
+      alerts.length = 0;
+      connStatusRef.current = { connected: false, targetKey: "" };
+      host.render({ dryRunStatus: { enabled: true, remaining_seconds: 5 } });
+      verifyHook = async () => {
+        host.render({ dryRunStatus: { enabled: false, remaining_seconds: 0 } });
+      };
+      const p2 = host.current().startSend();
+      await flushTick(15);
+      const dlg2 = appDialog.getCurrentDialog();
+      assert.ok(dlg2);
+      appDialog.resolveDialog(dlg2.id, true);
+      assert.equal(await p2, false, "自动连接期间空跑关闭必须作废本次发送");
+      assert.equal(posts.length, 0, "自动连接后空跑关闭绝不得发出 confirm_send");
+      assert.ok(alerts.some((a) => /空跑/.test(a.message)));
+
+      // 3) 空跑保持开启 -> 发出 confirm_send 必须带 require_dry_run: true
+      verifyHook = null;
+      connStatusRef.current = { connected: true, targetKey: "network:192.0.2.10:23" };
+      host.render({ dryRunStatus: { enabled: true, remaining_seconds: 300 } });
+      const p3 = host.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      assert.equal(await p3, true);
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].body.require_dry_run, true, "确认空跑发出 confirm_send 必须携带 require_dry_run: true");
+
+      // 4) 正常非空跑发出 -> 不带 require_dry_run 字段
+      host.current().setOverlayStatus("pending");
+      await flushTick(10);
+      host.render({ dryRunStatus: { enabled: false, remaining_seconds: 0 } });
+      const p4 = host.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      assert.equal(await p4, true);
+      assert.equal(posts.length, 2);
+      assert.equal("require_dry_run" in posts[1].body, false, "非空跑时不得带 require_dry_run");
+    } finally {
+      host.unmount();
+      appDialog.resetDialogs();
+      unsub();
+      clearInFlightTargets();
+    }
+  });
+});
