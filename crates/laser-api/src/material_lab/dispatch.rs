@@ -120,7 +120,7 @@ impl ApiService {
                 return Err(launch_voided_error());
             }
         };
-        let mut record = self.load_calibration(&calibration_id).ok_or_else(|| {
+        let record = self.load_calibration(&calibration_id).ok_or_else(|| {
             (
                 404,
                 failure(
@@ -140,8 +140,8 @@ impl ApiService {
             ));
         }
         let send_roots = self.send_gcode_roots();
-        let (preflight, gcode_sha, gcode_file) = build_send_preflight(&record, &send_roots)
-            .map_err(|e| {
+        let (preflight, gcode_sha, _) =
+            build_send_preflight(&record, &send_roots).map_err(|e| {
                 (
                     400,
                     failure(
@@ -163,65 +163,17 @@ impl ApiService {
             self.verify_preview_machine_binding(&record, &send_spec)?;
         }
         let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
-        let snapshot_before_launch = record.clone();
         let mut request = request.clone();
         request.remove("_require_dry_run");
         crate::materials::attach_preview_machine_binding(&mut request, &record);
-        let send_result = self.launch_send_job_for(
+        self.launch_send_job_for(
             laser_runtime::RecordKind::Calibration,
             &calibration_id,
             gcode_path,
             &gcode_sha,
             &request,
             ctx,
-        )?;
-        if let Some(map) = record.as_object_mut() {
-            if let Some(sent_target) = send_result
-                .get("target")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if let Some(m) = self.machine_summary_for_target(sent_target) {
-                    map.insert("machine_id".into(), serde_json::json!(m.id));
-                    map.insert("machine_name".into(), serde_json::json!(m.display_name));
-                } else if map
-                    .get("machine_name")
-                    .and_then(|v| v.as_str())
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    map.insert("machine_name".into(), serde_json::json!(sent_target));
-                }
-            }
-            map.insert("status".into(), serde_json::Value::String("sending".into()));
-            map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
-            map.insert("send_result".into(), send_result);
-            map.insert(
-                "job_id".into(),
-                serde_json::Value::String(calibration_id.clone()),
-            );
-            map.insert(
-                "probe".into(),
-                serde_json::json!({"connected": true, "mode": mode, "summary": "握手通过（$32=1），已开始逐行下发"}),
-            );
-            freeze_confirmation_snapshot(map, &gcode_file, &gcode_sha);
-        }
-        // 与工作流一致：发送线程可能已写入终态或并发收到取消；若状态读写失败则立即请求停机。
-        self.with_effective_store(|store| {
-            persist_launched_sending_record(
-                store,
-                laser_runtime::RecordKind::Calibration,
-                &calibration_id,
-                &snapshot_before_launch,
-                &record,
-                &gcode_file,
-                &gcode_sha,
-                cancel_epoch_before,
-                &self.active_jobs,
-                &self.launching_workflows,
-            )
-        })?;
-        Ok(record)
+        )
     }
 
     /// 选格回填：把标定矩阵中指定单元格的功率/速度/次数写入材料库（文件 + SQLite），

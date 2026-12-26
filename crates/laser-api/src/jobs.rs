@@ -1022,143 +1022,59 @@ pub(crate) const LAUNCH_INDETERMINATE_MSG: &str =
     "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻";
 const LAUNCH_RECORD_IDS_CAP: usize = 16;
 
-/// 将本次启动编号写入 `send_result`（不改表结构）；若此前已有不同的启动编号（如接着刻），
-/// 一并保留在 `send_result.launch_ids` 中，确保任一历史启动编号都不会被误判为未启动。
-pub(crate) fn stamp_launch_id_into_send_result(
-    send_result: &mut serde_json::Value,
-    launch_id: &str,
-) {
-    let lid = launch_id.trim();
-    if lid.is_empty() {
-        return;
-    }
-    let Some(map) = send_result.as_object_mut() else {
-        return;
+/// 取出 `send_result` 里登记过的全部启动编号（历次在前，当前在后，不重复）。
+fn recorded_launch_ids(send_result: Option<&serde_json::Value>) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let Some(sr) = send_result else {
+        return ids;
     };
-    let prev_id = map
-        .get("launch_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let mut history: Vec<String> = map
+    let history = sr
         .get("launch_ids")
         .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(prev) = prev_id.as_deref()
-        && prev != lid
-        && !history.iter().any(|s| s == prev)
-    {
-        history.push(prev.to_owned());
-    }
-    if !history.is_empty() && !history.iter().any(|s| s == lid) {
-        history.push(lid.to_owned());
-    }
-    if history.len() > LAUNCH_RECORD_IDS_CAP {
-        let drop_n = history.len() - LAUNCH_RECORD_IDS_CAP;
-        history.drain(0..drop_n);
-    }
-    map.insert(
-        "launch_id".into(),
-        serde_json::Value::String(lid.to_owned()),
-    );
-    if !history.is_empty() {
-        map.insert("launch_ids".into(), serde_json::json!(history));
-    }
-}
-
-pub(crate) fn stamp_launch_id_into_payload(payload: &mut serde_json::Value, launch_id: &str) {
-    let lid = launch_id.trim();
-    if lid.is_empty() {
-        return;
-    }
-    let Some(map) = payload.as_object_mut() else {
-        return;
-    };
-    if !map
-        .get("send_result")
-        .is_some_and(serde_json::Value::is_object)
-    {
-        map.insert("send_result".into(), serde_json::json!({}));
-    }
-    if let Some(sr) = map.get_mut("send_result") {
-        stamp_launch_id_into_send_result(sr, lid);
-    }
-}
-
-/// 写回新的 `send_result` 时保留原记录里的启动编号历史（含当前与接着刻前序编号）。
-pub(crate) fn carry_launch_ids_into_send_result(
-    existing_send_result: Option<&serde_json::Value>,
-    next_send_result: &mut serde_json::Value,
-) {
-    let Some(existing) = existing_send_result.and_then(serde_json::Value::as_object) else {
-        return;
-    };
-    let Some(next_map) = next_send_result.as_object_mut() else {
-        return;
-    };
-    let mut prior: Vec<String> = existing
-        .get("launch_ids")
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(prev) = existing
-        .get("launch_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && !prior.iter().any(|s| s == prev)
-    {
-        prior.push(prev.to_owned());
-    }
-    if prior.is_empty() {
-        return;
-    }
-    let next_lid = next_map
-        .get("launch_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    match next_lid {
-        Some(lid) => {
-            if prior.iter().any(|s| s != &lid) {
-                if !prior.iter().any(|s| s == &lid) {
-                    prior.push(lid);
-                }
-                if prior.len() > LAUNCH_RECORD_IDS_CAP {
-                    let drop_n = prior.len() - LAUNCH_RECORD_IDS_CAP;
-                    prior.drain(0..drop_n);
-                }
-                next_map.insert("launch_ids".into(), serde_json::json!(prior));
-            }
+        .into_iter()
+        .flatten();
+    for id in history.chain(sr.get("launch_id")) {
+        if let Some(id) = id.as_str().map(str::trim).filter(|s| !s.is_empty())
+            && !ids.iter().any(|seen| seen == id)
+        {
+            ids.push(id.to_owned());
         }
-        None => {
-            if let Some(last) = prior.last().cloned() {
-                next_map.insert("launch_id".into(), serde_json::Value::String(last));
-            }
-            if prior.len() > 1 {
-                if prior.len() > LAUNCH_RECORD_IDS_CAP {
-                    let drop_n = prior.len() - LAUNCH_RECORD_IDS_CAP;
-                    prior.drain(0..drop_n);
-                }
-                next_map.insert("launch_ids".into(), serde_json::json!(prior));
-            }
+    }
+    ids
+}
+
+/// 新一次开刻：`launch_id` 只写本次的（没带就不写，绝不沿用上一次的），此前的编号留在 `launch_ids` 里。
+pub(crate) fn begin_run_launch_ids(
+    previous_send_result: Option<&serde_json::Value>,
+    next: &mut serde_json::Map<String, serde_json::Value>,
+    launch_id: Option<&str>,
+) {
+    let mut ids = recorded_launch_ids(previous_send_result);
+    if let Some(lid) = launch_id {
+        next.insert("launch_id".into(), serde_json::json!(lid));
+        if !ids.is_empty() && !ids.iter().any(|seen| seen == lid) {
+            ids.push(lid.to_owned());
+        }
+    }
+    if ids.len() > LAUNCH_RECORD_IDS_CAP {
+        ids.drain(0..ids.len() - LAUNCH_RECORD_IDS_CAP);
+    }
+    if !ids.is_empty() {
+        next.insert("launch_ids".into(), serde_json::json!(ids));
+    }
+}
+
+/// 同一次开刻更新进度或终态：原样带上开刻时登记的启动编号。
+pub(crate) fn keep_launch_ids(
+    current_send_result: Option<&serde_json::Value>,
+    next: &mut serde_json::Value,
+) {
+    let Some(next) = next.as_object_mut() else {
+        return;
+    };
+    for key in ["launch_id", "launch_ids"] {
+        if let Some(value) = current_send_result.and_then(|sr| sr.get(key)) {
+            next.insert(key.into(), value.clone());
         }
     }
 }
@@ -2208,57 +2124,38 @@ impl ApiService {
         }
     }
 
-    /// 原子提交点（紧邻 `run_send_worker` 启动之前）：
-    /// 若期间收到作废或取消，立即标 `Voided` 并拒发（0 行 G-code 写出）；否则原子落定为 `Started`，
-    /// 并同步将 `launch_id` 持久化写入该任务记录的 `send_result`（不改表结构），避免 15 分钟淘汰或重启后误报未启动。
+    /// 原子提交点：“开始刻”已写进任务记录、发送线程还没启动。
+    /// 若期间收到作废或取消，标 `Voided` 并拒发（0 行 G-code 写出，调用方还原记录）；否则落定为 `Started`。
     pub(crate) fn commit_launch_started(
         &self,
         launch_id: &str,
-        kind: laser_runtime::RecordKind,
         record_id: &str,
         target: &str,
     ) -> Result<(), (u16, serde_json::Value)> {
-        {
-            let mut state = self
-                .launching_workflows
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(rec) = state.launches.get_mut(launch_id) {
-                let now = std::time::Instant::now();
-                if rec.phase == LaunchPhase::Voided
-                    || rec.void_requested
-                    || rec.cancel.is_cancelled()
-                {
-                    rec.phase = LaunchPhase::Voided;
-                    rec.voided_at.get_or_insert(now);
-                    rec.error = Some(LAUNCH_VOIDED_MSG.into());
-                    rec.error_code = Some(LAUNCH_VOIDED_CODE.into());
-                    rec.updated_at = now;
-                    self.launch_cv.notify_all();
-                    return Err(launch_voided_error());
-                }
-                rec.phase = LaunchPhase::Started;
-                rec.record_id = Some(record_id.to_owned());
-                rec.target = Some(target.to_owned());
+        let mut state = self
+            .launching_workflows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(rec) = state.launches.get_mut(launch_id) {
+            let now = std::time::Instant::now();
+            if rec.phase == LaunchPhase::Voided || rec.void_requested || rec.cancel.is_cancelled() {
+                rec.phase = LaunchPhase::Voided;
+                rec.voided_at.get_or_insert(now);
+                rec.error = Some(LAUNCH_VOIDED_MSG.into());
+                rec.error_code = Some(LAUNCH_VOIDED_CODE.into());
                 rec.updated_at = now;
-                state
-                    .active_launch_by_record
-                    .insert(record_id.to_owned(), launch_id.to_owned());
                 self.launch_cv.notify_all();
+                return Err(launch_voided_error());
             }
+            rec.phase = LaunchPhase::Started;
+            rec.record_id = Some(record_id.to_owned());
+            rec.target = Some(target.to_owned());
+            rec.updated_at = now;
+            state
+                .active_launch_by_record
+                .insert(record_id.to_owned(), launch_id.to_owned());
+            self.launch_cv.notify_all();
         }
-        let _transition = crate::workflow::record_transition_guard_for(record_id);
-        self.with_effective_store(|store| {
-            if let Ok(Some(mut stored)) = store.get(kind, record_id) {
-                stamp_launch_id_into_payload(&mut stored.payload, launch_id);
-                if let Err(err) = store.put(&stored) {
-                    laser_runtime::app_log::warn(
-                        "laser-api",
-                        format!("任务 {record_id} 启动编号 {launch_id} 持久写入失败: {err:?}"),
-                    );
-                }
-            }
-        });
         Ok(())
     }
 
@@ -2364,7 +2261,7 @@ impl ApiService {
         if let Some(job) = active_job {
             if latest_matches {
                 let mut live = job.live_send_result();
-                carry_launch_ids_into_send_result(stored.payload.get("send_result"), &mut live);
+                keep_launch_ids(stored.payload.get("send_result"), &mut live);
                 return Some(serde_json::json!({
                     "launch_id": launch_id,
                     "state": "started",
@@ -3206,7 +3103,7 @@ pub(crate) fn overlay_live_progress(
         if let (Some(warnings), Some(live_map)) = (prev_warnings, live.as_object_mut()) {
             live_map.insert("warnings".into(), serde_json::Value::Array(warnings));
         }
-        carry_launch_ids_into_send_result(prev_send_result.as_ref(), &mut live);
+        keep_launch_ids(prev_send_result.as_ref(), &mut live);
         map.insert("send_result".into(), live);
         map.insert("status".into(), serde_json::Value::String("sending".into()));
     }

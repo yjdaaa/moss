@@ -10,6 +10,7 @@ mod draw_ai_phase3;
 mod engrave_route;
 mod estop_waits;
 mod golden;
+mod launch_rules;
 mod launch_void;
 mod material_routes;
 mod material_test_routes;

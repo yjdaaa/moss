@@ -11,19 +11,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-const GCODE: &str = "G21\nG90\nG0 X0 Y0\nG1 X10 Y10 F1000\nM5\n";
+pub(super) const GCODE: &str = "G21\nG90\nG0 X0 Y0\nG1 X10 Y10 F1000\nM5\n";
 
-struct Rig {
-    service: Arc<ApiService>,
-    written: Arc<Mutex<Vec<String>>>,
+pub(super) struct Rig {
+    pub(super) service: Arc<ApiService>,
+    pub(super) written: Arc<Mutex<Vec<String>>>,
     _temp: tempfile::TempDir,
 }
 
-fn rig(strict: bool) -> Rig {
+pub(super) fn rig(strict: bool) -> Rig {
+    let db = Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap()));
+    rig_with(strict, Arc::new(laser_runtime::MemoryStore::new()), db)
+}
+
+/// 可注入记录存储与审批数据库的同一套测试台，供故障注入测试复用。
+pub(super) fn rig_with(
+    strict: bool,
+    store: Arc<dyn laser_runtime::RuntimeStore + Send + Sync>,
+    db: Arc<Mutex<laser_runtime::RuntimeDb>>,
+) -> Rig {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("job.gcode"), GCODE).unwrap();
     let written = Arc::new(Mutex::new(Vec::new()));
-    let db = Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap()));
     let service = ApiService::new(
         test_loopback_settings(),
         laser_contracts::builtin_material_library(),
@@ -31,9 +40,9 @@ fn rig(strict: bool) -> Rig {
     .with_generated_root(temp.path().to_path_buf())
     .with_preview_roots(vec![temp.path().to_path_buf()])
     .with_transport_factory(recording_transport_factory(200_000, written.clone()))
-    .with_store(Arc::new(laser_runtime::MemoryStore::new()))
     .with_strict_mode(strict)
     .with_runtime_db(db.clone())
+    .with_store(store)
     .with_approval_service(Arc::new(
         approval::ApprovalService::new(db).with_ttl_seconds(120),
     ));
@@ -44,11 +53,11 @@ fn rig(strict: bool) -> Rig {
     }
 }
 
-fn fresh_launch_id(suffix: &str) -> String {
+pub(super) fn fresh_launch_id(suffix: &str) -> String {
     format!("lnch-{}-{suffix}", unix_millis())
 }
 
-fn put_workflow(rig: &Rig, id: &str, status: &str) {
+pub(super) fn put_workflow(rig: &Rig, id: &str, status: &str) {
     let sha = hex::encode(sha2::Sha256::digest(GCODE.as_bytes()));
     let files = serde_json::json!({
         "gcode_file": "job.gcode",
@@ -85,7 +94,7 @@ fn put_workflow(rig: &Rig, id: &str, status: &str) {
         .unwrap();
 }
 
-fn put_calibration(rig: &Rig, id: &str) {
+pub(super) fn put_calibration(rig: &Rig, id: &str) {
     let sha = hex::encode(sha2::Sha256::digest(GCODE.as_bytes()));
     let files = serde_json::json!({
         "gcode_file": "job.gcode",
@@ -113,7 +122,11 @@ fn put_calibration(rig: &Rig, id: &str) {
         .unwrap();
 }
 
-fn desktop(service: &ApiService, route: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+pub(super) fn desktop(
+    service: &ApiService,
+    route: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
     service.dispatch_json(
         "POST",
         route,
@@ -122,7 +135,7 @@ fn desktop(service: &ApiService, route: &str, body: serde_json::Value) -> (u16, 
     )
 }
 
-fn send_body(id: &str, action: &str, launch_id: Option<&str>) -> serde_json::Value {
+pub(super) fn send_body(id: &str, action: &str, launch_id: Option<&str>) -> serde_json::Value {
     let mut body = serde_json::json!({
         "action": action,
         "workflow_id": id,
@@ -137,7 +150,7 @@ fn send_body(id: &str, action: &str, launch_id: Option<&str>) -> serde_json::Val
     body
 }
 
-fn wait_idle(service: &ApiService) {
+pub(super) fn wait_idle(service: &ApiService) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !service.active_jobs.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "作业没有收尾");
@@ -145,7 +158,7 @@ fn wait_idle(service: &ApiService) {
     }
 }
 
-fn assert_device_zero_lines(rig: &Rig, label: &str) {
+pub(super) fn assert_device_zero_lines(rig: &Rig, label: &str) {
     assert!(
         rig.service.active_jobs.lock().unwrap().is_empty(),
         "{label}"

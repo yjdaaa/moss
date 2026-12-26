@@ -1750,7 +1750,7 @@ pub(crate) fn finalize_workflow_record(
             };
             stored.status = Some(final_status.into());
             let mut merged_send_result = send_result;
-            crate::jobs::carry_launch_ids_into_send_result(
+            crate::jobs::keep_launch_ids(
                 stored.payload.get("send_result"),
                 &mut merged_send_result,
             );
@@ -1801,76 +1801,41 @@ pub(crate) fn finalize_workflow_record(
     }
 }
 
-/// 发送线程启动后将 `sending` 状态落库；无论是读取还是写回失败，都立即请求停止刚启动的发送并返回 500，
-/// 杜绝状态落库失败却向前端返回 200 并让设备在后台无记录盲刻。
-pub(crate) fn persist_launched_sending_record(
-    store: &dyn laser_runtime::RuntimeStore,
-    kind: laser_runtime::RecordKind,
-    record_id: &str,
-    snapshot_before_launch: &serde_json::Value,
-    response_payload: &serde_json::Value,
-    gcode_file: &str,
+/// 把记录改成“正在刻”：整份替换上一次的 `send_result`，旧断点（`can_resume` 等）随之失去直接复用资格。
+pub(crate) fn apply_sending_state(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    send_result: serde_json::Value,
     gcode_sha: &str,
-    cancel_epoch_before: u64,
-    jobs: &ActiveJobs,
-    reservations: &LaunchReservations,
-) -> Result<(), (u16, serde_json::Value)> {
-    let transition = record_transition_guard_for(record_id);
-    if current_cancel_epoch(reservations, record_id) != cancel_epoch_before {
-        return Ok(());
+) {
+    let notice = send_result.get("air_assist_notice").cloned();
+    map.insert("status".into(), serde_json::json!("sending"));
+    map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
+    map.insert("send_result".into(), send_result);
+    if let Some(gcode_file) = recorded_gcode_file(map).map(str::to_owned) {
+        freeze_confirmation_snapshot(map, &gcode_file, gcode_sha);
     }
-    let (label, error_code) = match kind {
-        laser_runtime::RecordKind::Calibration => ("标定矩阵", "calibration_persist_failed"),
-        _ => ("workflow", "workflow_persist_failed"),
-    };
-    let committed_launch_id = response_payload
-        .pointer("/send_result/launch_id")
-        .and_then(serde_json::Value::as_str);
-    let expected_with_launch = committed_launch_id.map(|lid| {
-        let mut expected = snapshot_before_launch.clone();
-        crate::jobs::stamp_launch_id_into_payload(&mut expected, lid);
-        expected
-    });
-    let abort_reason = match store.get(kind, record_id) {
-        Ok(Some(mut latest)) => {
-            let unchanged = &latest.payload == snapshot_before_launch
-                || expected_with_launch
-                    .as_ref()
-                    .is_some_and(|exp| &latest.payload == exp);
-            if unchanged {
-                let prev_send_result = latest.payload.get("send_result").cloned();
-                latest.status = Some("sending".into());
-                let mut next_payload = response_payload.clone();
-                if let Some(next_sr) = next_payload.get_mut("send_result") {
-                    crate::jobs::carry_launch_ids_into_send_result(
-                        prev_send_result.as_ref(),
-                        next_sr,
-                    );
-                }
-                latest.payload = next_payload;
-            } else if let Some(map) = latest.payload.as_object_mut() {
-                freeze_confirmation_snapshot(map, gcode_file, gcode_sha);
-            }
-            match store.put(&latest) {
-                Ok(()) => return Ok(()),
-                Err(error) => format!("{error:?}"),
-            }
+    if let Some(notice) = notice {
+        if let Some(snapshot) = map
+            .get_mut("confirmation_snapshot")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            snapshot.insert("air_assist_notice".into(), notice.clone());
         }
-        Ok(None) => "记录不存在".into(),
-        Err(error) => format!("{error:?}"),
-    };
-    let (_, job_to_hold) = mark_job_cancelled_in_memory(jobs, reservations, record_id);
-    drop(transition);
-    flush_cancel_feed_hold(job_to_hold);
-    Err((
-        500,
-        failure(
-            format!(
-                "保存 {label} 状态失败（{abort_reason}），已请求停止刚启动的发送，请到设备旁确认"
-            ),
-            Some(serde_json::json!({"error_code": error_code})),
-        ),
-    ))
+        map.insert("air_assist_notice".into(), notice);
+    }
+}
+
+/// 记录里冻结的刀路文件名：优先确认快照，其次预览产物。
+fn recorded_gcode_file(map: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    ["confirmation_snapshot", "artifacts"]
+        .into_iter()
+        .find_map(|key| {
+            map.get(key)?
+                .get("gcode_file")?
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
 }
 
 /// 已全量完成且无活动发送的任务不可再取消：`completed` 是设备逐行确认后的历史记录，
@@ -2807,19 +2772,19 @@ pub(crate) fn handle_workflow_store_request(
                 }
                 _ => return http_json(500, failure("读取 workflow 失败", None)),
             };
-            let (preflight, gcode_sha, gcode_file) =
-                match build_send_preflight(&stored.payload, send_roots) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        return http_json(
-                            400,
-                            failure(
-                                format!("发送安全门禁未通过: {error}"),
-                                Some(serde_json::json!({"error_code": "send_gate_rejected"})),
-                            ),
-                        );
-                    }
-                };
+            let (preflight, gcode_sha, _) = match build_send_preflight(&stored.payload, send_roots)
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    return http_json(
+                        400,
+                        failure(
+                            format!("发送安全门禁未通过: {error}"),
+                            Some(serde_json::json!({"error_code": "send_gate_rejected"})),
+                        ),
+                    );
+                }
+            };
             if let Err(error) = laser_device::authorize_send(&preflight) {
                 return http_json(
                     400,
@@ -2855,45 +2820,11 @@ pub(crate) fn handle_workflow_store_request(
                 "_air_gate_policy".into(),
                 serde_json::Value::String(air_policy.as_internal_tag().into()),
             );
-            let snapshot_before_launch = stored.payload.clone();
-            let send_result = match launch(&workflow_id, gcode_path, &gcode_sha, &resume_object) {
-                Ok(value) => value,
-                Err((status, body)) => return http_json(status, body),
-            };
-            let mut response_payload = snapshot_before_launch.clone();
-            if let Some(map) = response_payload.as_object_mut() {
-                let live_notice = send_result
-                    .get("air_assist_notice")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned);
-                map.insert("status".into(), serde_json::Value::String("sending".into()));
-                map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
-                map.insert("send_result".into(), send_result);
-                freeze_confirmation_snapshot(map, &gcode_file, &gcode_sha);
-                if let Some(notice) = live_notice {
-                    map.insert("air_assist_notice".into(), serde_json::json!(notice));
-                    if let Some(snap) = map
-                        .get_mut("confirmation_snapshot")
-                        .and_then(|v| v.as_object_mut())
-                    {
-                        snap.insert("air_assist_notice".into(), serde_json::json!(notice));
-                    }
-                }
-            }
-            if let Err((status, body)) = persist_launched_sending_record(
-                store,
-                laser_runtime::RecordKind::Workflow,
-                &workflow_id,
-                &snapshot_before_launch,
-                &response_payload,
-                &gcode_file,
-                &gcode_sha,
-                cancel_epoch_before,
-                jobs,
-                reservations,
-            ) {
-                return http_json(status, body);
-            }
+            let mut response_payload =
+                match launch(&workflow_id, gcode_path, &gcode_sha, &resume_object) {
+                    Ok(value) => value,
+                    Err((status, body)) => return http_json(status, body),
+                };
             ensure_workflow_display_name(&mut response_payload);
             ensure_workflow_artifact_origin(&mut response_payload);
             http_json(200, success(response_payload))
@@ -3088,7 +3019,7 @@ pub(crate) fn handle_workflow_store_request(
                             Err(_) => return http_json(500, failure("读取 workflow 失败", None)),
                         }
                     }
-                    let (preflight, gcode_sha, gcode_file) =
+                    let (preflight, gcode_sha, _) =
                         match build_send_preflight(&stored.payload, send_roots) {
                             Ok(value) => value,
                             Err(error) => {
@@ -3120,7 +3051,6 @@ pub(crate) fn handle_workflow_store_request(
                     }
 
                     let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
-                    let snapshot_before_launch = stored.payload.clone();
                     let mut send_object = object.clone();
                     crate::materials::attach_preview_machine_binding(
                         &mut send_object,
@@ -3131,7 +3061,7 @@ pub(crate) fn handle_workflow_store_request(
                         "_air_gate_policy".into(),
                         serde_json::Value::String(air_policy.as_internal_tag().into()),
                     );
-                    let send_result =
+                    let mut response_payload =
                         match launch(&workflow_id, gcode_path, &gcode_sha, &send_object) {
                             Ok(value) => {
                                 // 发送线程已启动：解除回滚守卫，永久保持转正
@@ -3146,40 +3076,6 @@ pub(crate) fn handle_workflow_store_request(
                                 return http_json(status, body);
                             }
                         };
-                    let mut response_payload = snapshot_before_launch.clone();
-                    if let Some(map) = response_payload.as_object_mut() {
-                        let live_notice = send_result
-                            .get("air_assist_notice")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned);
-                        map.insert("status".into(), serde_json::Value::String("sending".into()));
-                        map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
-                        map.insert("send_result".into(), send_result);
-                        freeze_confirmation_snapshot(map, &gcode_file, &gcode_sha);
-                        if let Some(notice) = live_notice {
-                            map.insert("air_assist_notice".into(), serde_json::json!(notice));
-                            if let Some(snap) = map
-                                .get_mut("confirmation_snapshot")
-                                .and_then(|v| v.as_object_mut())
-                            {
-                                snap.insert("air_assist_notice".into(), serde_json::json!(notice));
-                            }
-                        }
-                    }
-                    if let Err((status, body)) = persist_launched_sending_record(
-                        store,
-                        laser_runtime::RecordKind::Workflow,
-                        &workflow_id,
-                        &snapshot_before_launch,
-                        &response_payload,
-                        &gcode_file,
-                        &gcode_sha,
-                        cancel_epoch_before,
-                        jobs,
-                        reservations,
-                    ) {
-                        return http_json(status, body);
-                    }
                     ensure_workflow_display_name(&mut response_payload);
                     ensure_workflow_artifact_origin(&mut response_payload);
                     http_json(200, success(response_payload))
