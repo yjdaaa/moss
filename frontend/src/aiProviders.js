@@ -328,13 +328,6 @@ export const GPT_SOVITS_BUILTIN_MODELS = Object.freeze([
   { id: "indextts", display_name: "IndexTTS / IndexTTS2（自建流式克隆）", detected_capabilities: ["tts"], capability_overrides: null },
 ]);
 
-/** 功能分组（用于把 8 个分配项按用户场景清爽归类）。 */
-export const AI_SLOT_GROUPS = Object.freeze([
-  { id: "draw", label: "画板" },
-  { id: "laser", label: "激光调参" },
-  { id: "voice", label: "小智语音" },
-]);
-
 /** 全部 8 个业务用途槽位定义（Phase 4：画板 2 槽 + 激光反馈 1 槽 + 语音 5 槽全部开放；仅 `draw_text` 与 `voice_llm` 允许单层备用）。 */
 export const AI_SLOT_DEFS = Object.freeze([
   {

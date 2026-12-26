@@ -54,7 +54,6 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
     ".mat-modal-body 须支持内部滚动",
   );
   assert.match(css, /#mat-modal\s*\{\s*z-index:\s*110;\s*\}/, "材料模态框层级应为 110");
-  assert.match(css, /\.settings-box\s*\{\s*z-index:\s*115;\s*\}/, "偏好设置层级应为 115，低于安全审批中心 (125)");
   assert.match(css, /\.device-conn-backdrop\s*\{\s*z-index:\s*126;\s*\}/, "统一设备连接弹窗层级应为 126，高于 AI 预览窗 (125) 以便就地配连接，低于严格模式审批卡 (128)");
   assert.match(css, /\.voice-device-allow-backdrop\s*\{\s*z-index:\s*127;\s*\}/, "小智新设备接入居中弹窗层级应为 127");
   assert.match(css, /\.tts-voices-backdrop\s*\{\s*z-index:\s*115;\s*\}/, "本地合成音色弹窗层级应与设置弹窗对齐为 115");
@@ -84,7 +83,6 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
 
 test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖拽安全背景点击", () => {
   for (const rel of [
-    "components/SettingsModal.jsx",
     "components/DeviceConnectionModal.jsx",
     "components/MaterialModal.jsx",
     "components/AuthModal.jsx",
@@ -103,18 +101,6 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     assert.match(src, /onMouseUp=\{\(e\)\s*=>\s*\{\s*if\s*\(e\.target !== e\.currentTarget\)\s*backdropPressRef\.current = false;/s, `${rel} 从遮罩拖入弹窗内部抬起时不得误关弹窗`);
     assert.match(src, /aria-modal="true"/, `${rel} 对话框须标注 aria-modal="true"`);
   }
-
-  const settingsSrc = fs.readFileSync(path.join(SRC_DIR, "components/SettingsModal.jsx"), "utf8");
-  assert.match(
-    settingsSrc,
-    /className="mat-modal-close"[^>]*disabled=\{modalBusy\}/,
-    "SettingsModal 忙状态须禁用右上角关闭按钮",
-  );
-  assert.match(
-    settingsSrc,
-    /settings-btn-6"[^>]*disabled=\{modalBusy\}/,
-    "SettingsModal 忙状态须禁用底部关闭按钮",
-  );
 
   const selectSrc = fs.readFileSync(path.join(SRC_DIR, "components/ObsidianSelectHost.jsx"), "utf8");
   assert.match(
@@ -152,13 +138,13 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { AuthModal } = await server.ssrLoadModule("/src/components/AuthModal.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
-    const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
+    const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
     const { LocalTtsVoicesModal } = await server.ssrLoadModule("/src/components/LocalTtsVoicesModal.jsx");
 
     // 验证多层模态叠加时仅最顶层遮罩命中 isTopmostModalBackdrop
     const matBackdrop = { z: "110", inObMain: false, closest: () => null };
-    const settingsBackdrop = { z: "115", inObMain: false, closest: () => null };
+    const voicesBackdrop = { z: "115", inObMain: false, closest: () => null };
     const approvalBackdrop = { z: "125", inObMain: false, closest: () => null };
     const deviceConnBackdrop = { z: "126", inObMain: false, closest: () => null };
     const strictApprovalBackdrop = { z: "128", inObMain: false, closest: () => null };
@@ -174,10 +160,10 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
 
     assert.equal(isTopmostModalBackdrop(matBackdrop, mockDoc([matBackdrop, authBackdrop]), mockWin), false);
     assert.equal(isTopmostModalBackdrop(authBackdrop, mockDoc([matBackdrop, authBackdrop]), mockWin), true);
-    assert.equal(isTopmostModalBackdrop(settingsBackdrop, mockDoc([settingsBackdrop, approvalBackdrop]), mockWin), false);
+    assert.equal(isTopmostModalBackdrop(voicesBackdrop, mockDoc([voicesBackdrop, approvalBackdrop]), mockWin), false);
     assert.equal(isTopmostModalBackdrop(deviceConnBackdrop, mockDoc([approvalBackdrop, deviceConnBackdrop]), mockWin), true);
     assert.equal(isTopmostModalBackdrop(deviceConnBackdrop, mockDoc([deviceConnBackdrop, strictApprovalBackdrop]), mockWin), false);
-    assert.equal(isTopmostModalBackdrop(settingsBackdrop, mockDoc([inPageDrawBackdrop, settingsBackdrop]), mockWin), true);
+    assert.equal(isTopmostModalBackdrop(voicesBackdrop, mockDoc([inPageDrawBackdrop, voicesBackdrop]), mockWin), true);
     assert.equal(isTopmostModalBackdrop(authBackdrop, mockDoc([authBackdrop], true), mockWin), false);
 
     const matHtml = renderToStaticMarkup(
@@ -196,11 +182,11 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.match(closeHtml, /关闭主窗口/);
 
     const settingsHtml = renderToStaticMarkup(
-      React.createElement(SettingsModal, { visible: true, onClose: () => {} }),
+      React.createElement(SettingsHome, { section: "update" }),
     );
-    assert.match(settingsHtml, /系统偏好设置/);
+    assert.match(settingsHtml, /软件更新/);
     const { version } = JSON.parse(fs.readFileSync(path.join(TEST_DIR, "../package.json"), "utf8"));
-    assert.ok(settingsHtml.includes(`MOSS v${version}</strong>`), "缺少构建注入时使用包版本");
+    assert.ok(settingsHtml.includes(`现在是 v${version}`), "缺少构建注入时使用包版本");
 
     const ttsVoicesHtml = renderToStaticMarkup(
       React.createElement(LocalTtsVoicesModal, {

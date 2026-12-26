@@ -8,7 +8,7 @@ import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 // ============================================================================
 
 test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权限回退与 parentOf", async () => {
-  const { TABS, resolveRoute, parentOf, legacyPathToRoute, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
+  const { TABS, resolveRoute, parentOf, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
 
   assert.deepEqual(
     TABS.map((t) => [t.id, t.path]),
@@ -152,14 +152,6 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   assert.equal(parentOf("home"), null);
   assert.equal(parentOf("device"), null);
   assert.equal(parentOf("settings"), null);
-
-  // 旧外壳地址判定仍原样保留
-  assert.equal(legacyPathToRoute("/voice", true, true), "/voice");
-  assert.equal(legacyPathToRoute("/voice", false, true), "/");
-  assert.equal(legacyPathToRoute("/camera", false, true), "/camera");
-  assert.equal(legacyPathToRoute("/camera", false, false), "/");
-  assert.equal(legacyPathToRoute("/twin", false, false), "/twin");
-  assert.equal(legacyPathToRoute("/ai", false, false), "/ai");
 });
 
 // ============================================================================
@@ -629,7 +621,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
     win.addEventListener(VOICE_GOTO_EVENT, ({ detail }) => destinations.push(voicePathFor(detail)));
     const posted = [];
     let approvalsOpened = 0;
-    let settingsOpen = false;
     let slotJump = null;
 
     const host = createHookHost(() => {
@@ -641,7 +632,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
         voiceStatusRef: { current: { mode: "builtin" } },
         navigate: (p) => navigated.push(p),
         openApprovals: () => { approvalsOpened += 1; },
-        setShowSettingsModal: (v) => { settingsOpen = v; },
         setDrawAiSlotJump: (v) => { slotJump = v; },
         approvalOpen: false,
         approvalSig: null,
@@ -673,7 +663,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       assert.deepEqual(posted, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-1", confirmed: true } }]);
 
       host.current().jumpToSlot("draw_image");
-      assert.equal(settingsOpen, false);
       assert.equal(slotJump?.slotId, "draw_image");
       assert.equal(navigated.at(-1), "/draw");
 
@@ -766,7 +755,6 @@ test("S1 稳定性：useAlertNavigation 与 useSystemInfo 收到等价新数组�
         voiceStatusRef: { current: null },
         navigate: () => {},
         openApprovals: () => {},
-        setShowSettingsModal: () => {},
         setDrawAiSlotJump: () => {},
         approvalOpen: false,
         approvalSig: null,

@@ -104,7 +104,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
   const server = await getViteSsrServer();
   const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
     const { AiBenchAssistantCard } = await server.ssrLoadModule("/src/components/voice-builtin/AiBenchAssistantCard.jsx");
-    const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
+    const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
 
     // 1) embedded 模式关闭态渲染：只含 3 样核心元素（状态行、空跑开关与限速、复制按钮），不含 L0/L1/L2 分级与多余按钮
@@ -188,7 +188,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
 
     // 5) 偏好设置不再渲染激光测试卡片或空跑开关，完整过程记录保持不变
     const settingsHtml = renderToStaticMarkup(
-      React.createElement(SettingsModal, { visible: true, onClose: () => {} }),
+      React.createElement(SettingsHome, { section: "advanced" }),
     );
     assert.match(settingsHtml, /id="settings-process-trace-section"/, "完整过程记录保持不变");
     assert.doesNotMatch(

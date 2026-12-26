@@ -131,38 +131,16 @@
 .send-overlay-row .send-cancel { margin-top: 0; }
 :is(.send-overlay, body) .send-overlay-btn { border-color: var(--line); }
 
-/* ---- 偏好设置 SettingsModal（UI-02：原组件内联样式迁移，2026-10-13） ---- */
-.settings-box { z-index: 115; }
-.settings-box-2 { max-width: 480px; }
+/* ---- 设备连接与设置分组共用样式 ---- */
 :is(.mat-modal, body) .settings-heading { display: flex; align-items: center; gap: 8px; margin: 0; }
 :is(.mat-modal, body) .settings-icon { color: var(--laser, #8b7bff); }
 .settings-box-3 { margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .settings-box-4 { font-size: var(--ob-text-caption); color: var(--ink-dim); margin-bottom: 12px; }
 .settings-row { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
-:is(.mat-modal, body) .settings-field { width: 130px; height: 36px; box-sizing: border-box; padding: 6px 12px; line-height: 22px; font-family: var(--font-mono); font-weight: 700; }
 :is(.mat-modal, body) .settings-btn { height: 36px; box-sizing: border-box; padding: 0 14px; font-size: var(--ob-text-sub); line-height: 1; }
 .settings-text { font-size: var(--ob-text-caption); color: var(--green); font-weight: 600; }
-.settings-row-3 { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
-:is(.mat-modal, body) .settings-field-2 { flex: 1; min-width: 0; height: 36px; box-sizing: border-box; padding: 6px 12px; line-height: 22px; font-family: var(--font-mono); font-size: var(--ob-text-caption); }
-:is(.mat-modal, body) .settings-btn-2 { height: 36px; box-sizing: border-box; padding: 0 14px; font-size: var(--ob-text-sub); line-height: 1; white-space: nowrap; }
-.settings-box-6 { font-size: var(--ob-text-caption); color: var(--green); font-weight: 600; margin-bottom: 8px; }
-.settings-box-7 { font-size: var(--ob-text-caption); color: var(--ink-dim); line-height: 1.4; }
 :is(.mat-modal, body) .settings-label { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: var(--ob-text-sub); color: var(--ink); }
-.settings-box-8 { font-size: var(--ob-text-caption); margin-bottom: 8px; overflow-wrap: anywhere; }
-.settings-row-4 { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-:is(.mat-modal, body) .settings-btn-4 { width: 36px; height: 36px; box-sizing: border-box; padding: 0; flex: none; color: var(--red, #ff3b5c); }
-.settings-row-5 { display: flex; align-items: center; gap: 10px; }
-:is(.mat-modal, body) .settings-btn-5 { height: 34px; box-sizing: border-box; padding: 0 12px; font-size: var(--ob-text-caption); line-height: 1; }
 .settings-spacer { margin-bottom: 18px; }
-:is(.mat-modal, body) .settings-row-6 { display: flex; flex-direction: column; gap: 8px; }
-:is(.mat-modal, body) .settings-field-3 { margin-top: 3px; }
-.settings-box-9 { font-size: var(--ob-text-sub); font-weight: 600; color: var(--ink); }
-.settings-box-10 { font-size: var(--ob-text-caption); color: var(--ink-dim); }
-.settings-row-7 { padding: 10px 12px; background: rgba(255, 170, 0, 0.08); border: 1px solid rgba(255, 170, 0, 0.2); border-radius: var(--ob-radius-control); display: flex; gap: 8px; align-items: flex-start; }
-:is(.mat-modal, body) .settings-icon-2 { color: var(--gold); flex-shrink: 0; margin-top: 2px; }
-.settings-box-11 { font-size: var(--ob-text-caption); color: var(--gold); line-height: 1.4; }
-:is(.mat-modal, body) .settings-btn-6 { padding: 8px 24px; }
-
 /* ---- 第三方 MCP VoiceMcpCard（UI-02：原组件内联样式迁移，2026-10-13） ---- */
 .voice-mcp-cell { overflow-wrap: anywhere; max-width: 320px; }
 .voice-mcp-cell-2 { overflow-wrap: anywhere; }
@@ -339,24 +317,6 @@
 .lab-action-bar > .btn { flex: 1 1 auto; justify-content: center; }
 .lab-stale-note { margin-bottom: 10px; padding: 6px 10px; border-radius: var(--ob-radius-control); font-size: var(--ob-text-caption); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32); color: #fbbf24; }
 
-/* ---- 语音中心「隐私与家居」折叠组（n26 / n67） ---- */
-.voice-private-entry { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: none; margin: 0; padding: 0; min-width: 0; }
-.voice-private-entry > .voice-muted { margin: 2px 0 0; }
-.voice-private-item { border: 1px solid var(--ob-line); border-radius: var(--ob-radius-card); background: linear-gradient(180deg, rgba(18, 18, 30, 0.72), rgba(10, 10, 18, 0.80)); min-width: 0; }
-.voice-private-item[open] { border-color: var(--ob-line-2); }
-.voice-private-item > summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--ob-radius-card); list-style: none; cursor: pointer; color: inherit; min-width: 0; }
-.voice-private-item > summary::-webkit-details-marker { display: none; }
-.voice-private-item > summary::marker { content: ""; }
-.voice-private-item > summary:hover { background: rgba(255, 255, 255, 0.03); }
-.voice-private-item > summary:focus-visible { outline: 2px solid var(--ob-accent-2); outline-offset: 2px; }
-.voice-private-item > summary strong { flex: none; font-size: var(--ob-text-body); font-weight: 600; color: var(--ob-ink); }
-.voice-private-item > summary small { flex: 1; min-width: 0; margin-left: auto; text-align: right; font-size: var(--ob-text-caption); color: var(--ob-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.voice-private-item[open] > summary { border-bottom: 1px solid var(--ob-line); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.voice-private-item-arrow { flex: none; color: var(--ob-ink-3); transform: rotate(-90deg); transition: transform 0.2s var(--ob-ease); }
-.voice-private-item[open] > summary .voice-private-item-arrow { transform: rotate(0deg); }
-.voice-private-item-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 14px; min-width: 0; }
-.voice-private-item-body > .voice-speaker-card { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; }
-.voice-private-tasks { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .voice-private-more summary:focus-visible { outline: 2px solid var(--ob-accent-2); outline-offset: 2px; }
 /* 对话体验等组里默认收起的小节（2026-11-08 n73） */
 /* 事件来源标签与筛选（2026-11-09）：小智 / 激光雕刻 / MOSS 软件 */
@@ -550,4 +510,3 @@
   .ob-canvas > .hud-card { grid-column: auto !important; grid-row: auto !important; height: auto !important; }
   .wb-card-body { height: auto; overflow: visible; }
 }
-

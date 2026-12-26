@@ -90,7 +90,7 @@ test("私密设置只在对应的内置服务页面挂载", () => {
   assert.doesNotMatch(page.match(/const officialPages = .*/)[0], /priv|home|chat|who/);
   assert.match(page, /blocked[\s\S]*?需要切换[\s\S]+?: <Page /);
   assert.match(frontend("src/components/VoiceFirmwareCard.jsx"), /useVoiceSurfaceVisible\(\)/, "固件卡收起或切走标签时暂停后台轮询");
-  assert.doesNotMatch(frontend("src/features/voice/ExtensionPages.jsx"), /PrivateSettingsEntry/);
+  assert.doesNotMatch(frontend("src/features/voice/ExtensionPages.jsx"), /VoiceContextCard|VoiceHomeApprovalCard|VoiceSpeakerCard/);
   assert.equal(frontendExists("src/components/VoiceMemoryCard.jsx"), false, "薄壳 VoiceMemoryCard 已删除");
   assert.doesNotMatch(frontend("src/pages/VoicePage.jsx"), /VoiceContextCard|contextManage|contextPickFolder/, "长期记忆不挂到整页顶层");
 });

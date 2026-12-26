@@ -641,20 +641,20 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
   }
 });
 
-test("JevSettingsSection 与 SettingsModal 接入原地选型与「模型与密钥」抽屉入口（零账本黑话）", async () => {
+test("JevSettingsSection 与 SettingsHome 接入原地选型与「模型与密钥」抽屉入口（零账本黑话）", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const server = await getViteSsrServer();
   const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
-  const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
+  const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
 
   const jevHtml = renderToStaticMarkup(React.createElement(JevSettingsSection, { frame: "settings" }));
   assert.match(jevHtml, /data-slot-configurator="laser_feedback"/, "JevSettingsSection 须原地嵌入 laser_feedback 配置器");
   assert.doesNotMatch(jevHtml, /去账本绑定|账本/, "JevSettingsSection 不得残留「去账本绑定」旧按钮或「账本」黑话");
 
-  const settingsHtml = renderToStaticMarkup(React.createElement(SettingsModal, { visible: true, onClose() {} }));
-  assert.match(settingsHtml, /id="settings-ai-models-section"/, "偏好设置须包含「模型与密钥」入口区");
+  const settingsHtml = renderToStaticMarkup(React.createElement(SettingsHome, { section: "ai" }));
+  assert.match(settingsHtml, /管理服务商与密钥/, "偏好设置须包含「模型与密钥」入口区");
   assert.match(settingsHtml, /id="settings-open-key-manager-btn"/, "偏好设置须提供呼出总管抽屉按钮");
-  assert.match(settingsHtml, /模型与密钥/);
+  assert.match(settingsHtml, /data-slot-configurator="laser_feedback"/);
   assert.doesNotMatch(settingsHtml, /账本/, "偏好设置不得出现「账本」黑话");
 });

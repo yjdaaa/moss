@@ -4,14 +4,6 @@ import { maskLogLine } from "./diagnostics.js";
 
 // ---------- MOSS 全息机械眼与语音孪生（2026-11-03；2026-11-17 删除自建链路） ----------
 
-const SYMMETRIC_WAVE_WEIGHTS = [0.34, 0.50, 0.68, 0.84, 0.94, 1.0, 1.0, 0.94, 0.84, 0.68, 0.50, 0.34];
-const THINKING_SCAN_BARS = [22, 34, 48, 62, 48, 34, 34, 48, 62, 48, 34, 22];
-const PULSE_EVENT_BARS = [18, 30, 52, 74, 88, 64, 64, 88, 74, 52, 30, 18];
-const ALERT_BARS = [42, 68, 42, 78, 42, 86, 86, 42, 78, 42, 68, 42];
-const IDLE_BARS = [10, 12, 14, 16, 18, 20, 20, 18, 16, 14, 12, 10];
-const WAITING_BARS = [8, 8, 12, 8, 8, 14, 14, 8, 8, 12, 8, 8];
-const OFFLINE_BARS = [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6];
-
 function finiteNonNegativeInt(value, fallback = null) {
   if (value === null || value === undefined || value === "" || typeof value === "boolean") {
     return fallback;
@@ -103,28 +95,6 @@ export function mossEyeCorePalette(visualState = "idle") {
   return MOSS_EYE_PALETTES[visualState] || MOSS_EYE_PALETTES.idle;
 }
 
-/**
- * 生成 12 柱对称声波/指令脉冲高度（0..100，确定性纯函数，绝不生成随机假音频分贝）。
- * - `builtin` 的 `listening` / `speaking` 按真实 60ms PCM RMS 音量 `level` 缩放；
- * - `thinking` / `pulse` / `alert` / `idle` / `offline` 使用固定的状态几何图案。
- */
-export function buildTwinWaveBars(visualState, level = 0) {
-  const rawLevel = finiteNonNegativeInt(level, 0);
-  const clamped = Math.max(0, Math.min(100, rawLevel));
-  if ((visualState === "listening" || visualState === "speaking") && clamped > 0) {
-    return SYMMETRIC_WAVE_WEIGHTS.map((weight) => Math.max(12, Math.min(100, Math.round(10 + clamped * 0.9 * weight))));
-  }
-  if (visualState === "listening" || visualState === "speaking") {
-    return [14, 18, 22, 26, 30, 34, 34, 30, 26, 22, 18, 14];
-  }
-  if (visualState === "thinking") return [...THINKING_SCAN_BARS];
-  if (visualState === "pulse") return [...PULSE_EVENT_BARS];
-  if (visualState === "alert") return [...ALERT_BARS];
-  if (visualState === "idle") return [...IDLE_BARS];
-  if (visualState === "waiting") return [...WAITING_BARS];
-  return [...OFFLINE_BARS];
-}
-
 function sessionPriority(state) {
   if (state === "speaking") return 4;
   if (state === "thinking") return 3;
@@ -142,13 +112,8 @@ function pickPrimarySession(sessions) {
   })[0];
 }
 
-/** 当前是否处于实时对话阶段（拾音 / 思考 / 播报），用于自动展开语音状态条。 */
-export function isMossTwinConversing(visualState) {
-  return visualState === "listening" || visualState === "thinking" || visualState === "speaking";
-}
-
 /**
- * 语音中心顶部「MOSS 全息语音孪生舱」按链路自适应的视图（确定性纯函数）。
+ * 语音中心首页连接摘要按链路自适应的视图（确定性纯函数）。
  * - `builtin`：同步 60ms 真实 PCM 振幅 `level`、会话阶段、识别字数、已播句数与工具调用；
  * - `official`：同步官方云端 MCP 握手状态、累计 JSON-RPC 消息帧数与远端工具调用脉冲。
  * 其他取值（含 2026-11-17 删除的 `self_hosted`）按官方链路显示。
@@ -254,7 +219,6 @@ export function mossEyeTwinView({
       activePolling: running && sessions.some((s) => s?.state === "listening" || s?.state === "thinking" || s?.state === "speaking"),
       headline,
       subline,
-      bars: buildTwinWaveBars(visualState, level),
       metrics: [
         { label: "在线小智", value: serviceState === "loading" || serviceState === "error" ? "—" : `${sessions.length} 台` },
         { label: "实时振幅", value: activeAudio ? `${level}%` : "0% (静音)" },
@@ -319,7 +283,6 @@ export function mossEyeTwinView({
     activePolling: false,
     headline,
     subline,
-    bars: buildTwinWaveBars(visualState, 0),
     metrics: [
       { label: "云端网关", value: bridgeConnected ? "已握手在线" : configured ? "连接中断" : "未配置" },
       { label: "指令帧数", value: `${messagesCount} 帧` },

@@ -64,92 +64,6 @@ export function isRecommendedLocalModel(kind, id) {
   return Boolean(id) && RECOMMENDED_LOCAL_MODELS[kind] === id;
 }
 
-/**
- * 按使用场景推荐的整套本地模型（2026-11-15 整条链路连起来实测，技术书 n99）。大模型一律用云端。
- * `vad: null` 表示内置能量判停（不用本地判停模型）；`kws` 为 null 或不写表示不开
- * （命令词抗噪经小智上行 Opus 后认不出的正好也是通用识别听错的那几句，只多救回一两条、普通说话 0 次误执行，
- * n101 起只放进“车间噪声大”）。
- * 2026-11-24 n111：第一套（`noisy`）即新安装默认组合（`BuiltinLocal::new_install`），标题改为“推荐”；
- * 原“推荐”（`balanced`，SenseVoice）改为“要回得更快”。
- * 2026-11-25 n128：第一套合成改为 Qwen3-TTS 1.7B（与新安装默认一致）。
- * 2026-11-30：补入小智真机（独显 Vulkan + 云端大模型）10 轮真实对话实测速度——关 Jev 说完约 1.7 秒开口、开本地 OneJev 约 2.4 秒。
- */
-export const MODEL_COMBOS = [
-  {
-    id: "noisy",
-    title: "推荐（新安装默认）",
-    fit: "大多数情况，车间里风扇、气泵一直响也听得准",
-    result: "真机实测说完约 1.7 秒开口（开本地 Jev 约 2.4 秒），机器噪声下错字少一半，声音最自然；合成模型约 2.3 GB",
-    vad: "silero_vad_v6",
-    kws: "kws_zipformer_zh",
-    asr: "qwen3_asr_0_6b",
-    tts: "qwen3_tts_1_7b",
-  },
-  {
-    id: "balanced",
-    title: "要回得更快",
-    fit: "环境较安静，或电脑较慢",
-    result: "说完约 1.4 秒听到回答，持续机器噪声下错字多一些",
-    vad: "silero_vad_v6",
-    asr: "sense_voice",
-    tts: "kokoro",
-  },
-  {
-    id: "fast",
-    title: "要回得最快",
-    fit: "电脑较慢，或想更快听到回答",
-    result: "快约 0.5 秒，音色偏平",
-    vad: "silero_vad_v6",
-    asr: "sense_voice",
-    tts: "matcha_zh_en",
-  },
-  {
-    id: "voice",
-    title: "音色更好",
-    fit: "更在意声音好不好听",
-    result: "中文音色更多更自然，回答慢约 0.9 秒",
-    vad: "silero_vad_v6",
-    asr: "sense_voice",
-    tts: "kokoro_v11",
-  },
-  {
-    id: "quiet",
-    title: "房间很安静",
-    fit: "没有机器噪声",
-    result: "快约 0.2 秒；有敲击声、机器声会误触发",
-    vad: null,
-    asr: "sense_voice",
-    tts: "kokoro",
-  },
-];
-
-const COMBO_SHORT_NAMES = {
-  silero_vad_v6: "Silero v6.2",
-  silero_vad: "Silero",
-  ten_vad: "TEN-VAD",
-  sense_voice: "SenseVoice",
-  paraformer_streaming: "Paraformer 流式",
-  qwen3_asr_0_6b: "Qwen3-ASR",
-  firered_asr2_ctc: "FireRedASR2",
-  kokoro: "Kokoro v1.0",
-  kokoro_v11: "Kokoro v1.1",
-  matcha_zh_en: "Matcha",
-  melo_tts_zh_en: "MeloTTS",
-  qwen3_tts_0_6b: "Qwen3-TTS 0.6B",
-  qwen3_tts_1_7b: "Qwen3-TTS 1.7B",
-  qwen3_tts_1_7b_clone: "Qwen3-TTS 1.7B 声音克隆",
-  kws_zipformer_zh: "命令词抗噪",
-};
-
-/** 一套组合的简写：“Silero v6.2 + SenseVoice + Kokoro v1.0”（不用本地判停模型时写“能量判停”）。 */
-export function comboSummary(combo) {
-  const name = (id) => COMBO_SHORT_NAMES[id] || id;
-  return [combo.vad ? name(combo.vad) : "能量判停", combo.kws, combo.asr, combo.tts]
-    .filter(Boolean)
-    .map((id, index) => (index === 0 ? id : name(id)))
-    .join(" + ");
-}
-
 /** 一套组合要用到的本地模型（按判停、命令词、识别、合成的顺序）。 */
 export function comboModelIds(combo) {
   return [combo?.vad, combo?.kws, combo?.asr, combo?.tts].filter(Boolean);
@@ -166,11 +80,6 @@ export function comboMissingModels(combo, models) {
       label: model.label || model.id,
       downloading: localModelView(model).canCancel,
     }));
-}
-
-/** 这套组合里还没下载的模型名称。 */
-export function comboMissing(combo, models) {
-  return comboMissingModels(combo, models).map((model) => model.label);
 }
 
 /** 一次保存整套组合的本地模型设置（合成音色由后端随模型换成该模型的默认音色）。 */
@@ -228,20 +137,17 @@ export function activeManagedCloneEngine(status, hardware = null) {
 
 /**
  * 计算本机声音克隆下拉框应选中的引擎：
- * - 有待处理跳转请求时优先满足请求；
  * - 已挂载重检时保持当前已选引擎；
  * - 首次挂载时依次按待恢复试听引擎 → 当前已启用引擎 → 首个候选引擎。
  */
 export function pickManagedCloneEngine({
   previous = "",
-  pending = "",
   activeEngine = "",
   restoredEngine = "",
   candidates = [],
 } = {}) {
   const list = Array.isArray(candidates) ? candidates : [];
   const has = (id) => Boolean(id && list.some((item) => item?.engine === id));
-  if (has(pending)) return pending;
   if (has(previous)) return previous;
   if (!previous && has(restoredEngine)) return restoredEngine;
   const activeId = managedCloneEngineId(activeEngine);

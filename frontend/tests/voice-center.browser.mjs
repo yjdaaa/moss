@@ -2382,6 +2382,14 @@ try {
   await visit("home/connect", "音乐、资料、联网、家居", "控制家里的设备", "连接 Home Assistant");
   await surface.locator('input[type="password"]').fill("synthetic-token");
   await back();
+  const discard = page.getByRole("alertdialog");
+  await discard.getByText("放弃没保存的修改？").waitFor();
+  assert.doesNotMatch(await discard.innerText(), /synthetic-token/);
+  await discard.locator('[data-dialog-action="cancel"]').click();
+  await discard.waitFor({ state: "detached" });
+  await onPage("home/connect");
+  assert.equal(await surface.locator('input[type="password"]').inputValue(), "synthetic-token");
+  await back();
   await confirmDialog("放弃并离开");
   await onPage("home");
   await row("连接 Home Assistant").click();

@@ -305,7 +305,17 @@ try {
     if (platform === "macos") {
       // 完整过程记录移至「设置 › 高级」；打开前先弹确认框说明会保存哪些内容，取消则不保存
       await page.locator(".m-page-back .m-link-back").click();
+      await page.getByTestId("settings-entry-close-action").click();
+      await page.getByText(/完全退出会停止正在下发的任务.*紧急情况请用实体急停/).waitFor();
+      await page.keyboard.press("Escape");
       await page.locator('[data-testid="settings-entry-advanced"]').click();
+      const port = page.getByPlaceholder("9666", { exact: true });
+      const savePort = page.getByRole("button", { name: "保存端口" });
+      await port.waitFor();
+      for (const value of ["9666", "09666", "9667", "", "9666.5", "9666"]) {
+        await port.fill(value);
+        assert.equal(await savePort.isDisabled(), Number(value) === 9666, value);
+      }
       await page.getByRole("button", { name: "完整过程记录" }).click();
       const traceBox = page.locator("#settings-process-trace");
       await traceBox.waitFor({ state: "visible" });

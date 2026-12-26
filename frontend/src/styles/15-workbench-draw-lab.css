@@ -961,35 +961,6 @@ button.conn-pill:hover {
   background: rgba(255, 59, 92, 0.08);
   border-color: rgba(255, 59, 92, 0.4);
 }
-.settings-port-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--ob-text-caption);
-  padding: 6px 10px;
-  border-radius: 4px;
-  background: rgba(52, 211, 153, 0.08);
-  border: 1px solid rgba(52, 211, 153, 0.25);
-  color: var(--green);
-}
-.settings-port-banner.is-fallback {
-  background: rgba(255, 170, 0, 0.1);
-  border-color: rgba(255, 170, 0, 0.3);
-  color: var(--gold);
-}
-.settings-update-card {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border-radius: var(--ob-radius-control);
-  background: rgba(251, 191, 36, 0.08);
-  border: 1px solid rgba(251, 191, 36, 0.35);
-  font-size: var(--ob-text-caption);
-}
-.settings-update-notes {
-  margin-top: 4px;
-  color: var(--ink-dim);
-  white-space: pre-wrap;
-}
 .approval-head-actions {
   display: inline-flex;
   align-items: center;

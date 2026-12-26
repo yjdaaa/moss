@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 清理已被分层页面替代的前端代码和过期实施资料
+
+- **现象**：搜索设置、语音或画板配置时，仍会找到已经下线的组件、旧表单和历史提示词。
+- **根因与修复**：移除无入口的组件、专用样式和架构图脚本，把有效约定和行为测试移到现行文档与页面。小智提示词只维护最新版，历史从 Git 查阅。
+- **验证**：前端 lint、940 项单测、构建和 45 项浏览器测试通过，覆盖未保存确认、Esc 与密钥遮蔽。脚本测试通过 249 项，未构建 moss-host 跳过 49 项，未连接硬件。
+- **关联**：`frontend/src/features/settings/SettingsHome.jsx`、`frontend/src/voiceState/`、`docs/integration/moss-native-voice-spec.md`、`docs/developer/db-schema.md`。
+
 ### 弹层刚打开就按 Esc 只关最上面一层，不再连下面的一起关掉
 
 - **现象**：在创作弹层里点开“更多设置”后很快按 Esc，两层会一起关掉，像是刚选的材料没生效；端到端 [UI-06] 因此偶发失败。

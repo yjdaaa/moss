@@ -1,5 +1,4 @@
 export {
-  THEME_PREFS,
   THEME_STORAGE_KEY,
   applyTheme,
   getThemePref,

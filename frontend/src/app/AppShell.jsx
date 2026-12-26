@@ -349,7 +349,6 @@ export function AppShell() {
     voiceStatusRef: sys.voiceStatusRef,
     navigate: navigateTo,
     openApprovals,
-    setShowSettingsModal: null,
     setDrawAiSlotJump,
     approvalOpen,
     approvalSig: sys.hints.pendingApprovalSig,

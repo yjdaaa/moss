@@ -1802,12 +1802,12 @@ try {
   await drawer.waitFor({ state: "detached" });
   await navigate(page, "画板");
 
-  // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts") + BuiltinModelGroup 本地/Colab 接管态 + SettingsModal/JevSettingsSection 脏态联动：
+  // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts") + BuiltinModelGroup 本地/Colab 接管态 + 设置页 Jev 草稿：
   // 1) doubao_ws / edge_tts / gpt_sovits 在槽位锚点条走「测试这个模型」（抽屉仍无免费账号检查），edge_tts 不显示密钥输入框；不支持 voice_tts 的已存密钥服务商（TypeSafe）给出温和解释；
   // 2) -realtime / -filetrans 即使有手工 capability_overrides=["tts"] 也硬排除进隐藏区并标「需要专用接口」；
   // 3) gpt_sovits 确认绑定后保存 prompt_text 到 extras.prompt_text；切回阿里云百炼待确认期间不显示原供应商的声音参数并预告清空音色/原话，确认后零残留且语速禁用；
   // 4) 用例 6：BuiltinModelGroup 本地模型 / Colab 接管时不显假「正在用」，「使用这个模型」一次点击切到云端，没切成时说明原因；
-  // 5) 跨片联调：SettingsModal 内 JevSettingsSection 有待确认草稿时标题显「· 未保存」，关闭偏好设置触发丢弃确认框。
+  // 5) 跨片联调：设置页 Jev 有待确认草稿时显示「未保存」，取消后清除提示。
   registry.providers.find((p) => p.id === "p_2")?.models.push({
     id: "qwen-tts-realtime",
     display_name: "Qwen TTS Realtime",
@@ -1830,7 +1830,6 @@ try {
   const voiceTtsPage = await context.newPage();
   const voiceTtsErrors = [];
   const voiceLocalSaves = [];
-  let settingsClosedCount = 0;
   voiceTtsPage.on("pageerror", (err) => voiceTtsErrors.push(err.message));
   try {
     await voiceTtsPage.addInitScript((ttsScope) => {
@@ -1868,12 +1867,12 @@ try {
       await refreshDesktopSession();
       const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
       const { BuiltinModelGroup } = await import("/src/components/voice-builtin/BuiltinModelGroup.jsx");
-      const { SettingsModal } = await import("/src/components/SettingsModal.jsx");
+      const { SettingsHome } = await import("/src/features/settings/SettingsHome.jsx");
+      const { CloseConfirmModal } = await import("/src/components/CloseConfirmModal.jsx");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
 
       function HostHarness() {
-        const [settingsOpen, setSettingsOpen] = useState(false);
-        const [closedHits, setClosedHits] = useState(0);
+        const [closeVisible, setCloseVisible] = useState(false);
         const [rawTtsHidden, setRawTtsHidden] = useState(false);
         const [ttsLocalOn, setTtsLocalOn] = useState(true);
         const [ttsCloudReady, setTtsCloudReady] = useState(false);
@@ -1985,17 +1984,11 @@ try {
           ),
           React.createElement(
             "button",
-            { id: "fixture-open-web-settings", type: "button", onClick: () => setSettingsOpen(true) },
-            `打开无语音中心偏好设置(${closedHits})`,
+            { id: "fixture-open-close", type: "button", onClick: () => setCloseVisible(true) },
+            "打开退出确认",
           ),
-          React.createElement(SettingsModal, {
-            visible: settingsOpen,
-            systemInfo: { version: "0.5.0", preferred_port: 9666, actual_port: 9666, can_edit_operator_settings: true, mcp: {} },
-            onClose: () => {
-              setSettingsOpen(false);
-              setClosedHits((n) => n + 1);
-            },
-          }),
+          React.createElement(CloseConfirmModal, { visible: closeVisible, onClose: () => setCloseVisible(false) }),
+          React.createElement(SettingsHome, { section: "ai" }),
           React.createElement(AppDialogHost),
         );
       }
@@ -2282,18 +2275,18 @@ try {
     assert.match((await ttsCfg.textContent()) || "", /语速调节不生效/);
 
     // M2 回归（上层弹窗与隐藏容器快捷键作用域隔离）：
-    // ① 底层 ttsCfg 存在未确认草稿时，打开顶层 SettingsModal 按 Esc 仅关闭顶层设置窗，绝不先清掉底层草稿；
+    // ① 底层 ttsCfg 存在未确认草稿时，打开退出确认窗按 Esc 仅关闭顶层窗口，绝不先清掉底层草稿；
     // ② 底层 ttsCfg 所在容器被 hidden 隐藏时，按 ⌘/Ctrl+Enter 与 Esc 绝不误触发隐藏草稿确认或清空（0 PUT）。
     await ttsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
     await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     const putsBeforeScopeGuard = slotPutPayloads.length;
 
-    await voiceTtsPage.locator("#fixture-open-web-settings").click();
-    const topSettings = voiceTtsPage.locator(".settings-modal");
-    await topSettings.waitFor({ state: "visible" });
+    await voiceTtsPage.locator("#fixture-open-close").click();
+    const closeDialog = voiceTtsPage.locator(".close-confirm-box");
+    await closeDialog.waitFor({ state: "visible" });
     await voiceTtsPage.keyboard.press("Escape");
-    await topSettings.waitFor({ state: "detached" });
-    assert.equal(await ttsCfg.getAttribute("data-slot-dirty"), "true", "M2: 顶层设置窗打开时按 Esc 必须只关设置窗，不得先清底层草稿");
+    await closeDialog.waitFor({ state: "detached" });
+    assert.equal(await ttsCfg.getAttribute("data-slot-dirty"), "true", "M2: 退出确认窗打开时按 Esc 必须只关确认窗，不得先清底层草稿");
 
     await voiceTtsPage.locator("#fixture-toggle-hide-raw-tts").click();
     await voiceTtsPage.keyboard.press("ControlOrMeta+Enter");
@@ -2502,9 +2495,8 @@ try {
     await voiceJevCfg.locator("[data-slot-test-result]").waitFor({ state: "detached" });
     assert.equal(await voiceJevCfg.getAttribute("data-slot-dirty"), "false");
 
-    // 跨片联调：无语音中心环境下的 SettingsModal 内嵌 JevSettingsSection 有待确认草稿时，外层感知 dirty 并在关闭时弹确认
-    await voiceTtsPage.locator("#fixture-open-web-settings").click();
-    const webSettings = voiceTtsPage.locator(".settings-modal");
+    // 无语音中心时，设置页直接显示加工反馈配置。
+    const webSettings = voiceTtsPage.locator('[data-page="settings-sub"]');
     await webSettings.waitFor({ state: "visible" });
     await webSettings.locator("#settings-jev .ob-fold-toggle").click();
     const jevCfg = webSettings.locator('#settings-jev [data-slot-configurator="laser_feedback"]');
@@ -2518,20 +2510,13 @@ try {
     assert.equal(typesafeRefreshes, 3);
     await jevCfg.locator('[data-model-id="jev-latest"] .ai-inline-model-pick').click();
     await jevCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
-    await webSettings.locator("#settings-jev .ob-fold-summary", { hasText: "未保存" }).waitFor({ state: "visible" });
-    await webSettings.locator(".mat-modal-close").click();
-    const settingsDiscardDialog = voiceTtsPage.locator('[data-testid="app-dialog"]');
-    await settingsDiscardDialog.waitFor({ state: "visible" });
-    assert.match((await settingsDiscardDialog.textContent()) || "", /模型选择草稿/, "Minor #6: 偏好设置关闭确认框须明确点名模型选择草稿");
-    await settingsDiscardDialog.locator("button", { hasText: "取消" }).click();
-    await settingsDiscardDialog.waitFor({ state: "detached" });
-    assert.equal(await webSettings.isVisible(), true, "取消丢弃后偏好设置必须保持打开");
-    await webSettings.locator(".mat-modal-close").click();
-    await settingsDiscardDialog.waitFor({ state: "visible" });
-    await settingsDiscardDialog.locator("button", { hasText: "丢弃并关闭" }).click();
-    await webSettings.waitFor({ state: "detached" });
-    settingsClosedCount = Number(/\((.+)\)/.exec((await voiceTtsPage.locator("#fixture-open-web-settings").textContent()) || "")?.[1] || 0);
-    assert.equal(settingsClosedCount, 2);
+    const dirtySummary = webSettings.locator("#settings-jev .ob-fold-summary", { hasText: "未保存" });
+    await dirtySummary.waitFor({ state: "visible" });
+    const beforeCancel = slotPutPayloads.length;
+    await jevCfg.locator('[data-cancel-model-btn="true"]').click();
+    await dirtySummary.waitFor({ state: "detached" });
+    assert.equal(await jevCfg.getAttribute("data-slot-dirty"), "false");
+    assert.equal(slotPutPayloads.length, beforeCancel);
 
     assert.deepEqual(voiceTtsErrors, [], `voice_tts 与宿主联调夹具页不应抛错: ${voiceTtsErrors.join("; ")}`);
   } finally {

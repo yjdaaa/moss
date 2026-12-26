@@ -450,13 +450,13 @@ body:has(#draw-keepalive[aria-hidden="true"]) :is([data-draw-overlay], .excalidr
   }
 }
 @container ob-top-flow (min-width: 860px) {
-  .ob-top-flow:not(:has(#nav-dry-run-badge, .app-update-banner)) .wb-layout-actions {
+  .ob-top-flow:not(:has(#nav-dry-run-badge)) .wb-layout-actions {
     min-width: 320px;
   }
-  .ob-top-flow:not(:has(#nav-dry-run-badge, .app-update-banner)) .wb-layout-trigger {
+  .ob-top-flow:not(:has(#nav-dry-run-badge)) .wb-layout-trigger {
     padding: 0 11px !important;
   }
-  .ob-top-flow:not(:has(#nav-dry-run-badge, .app-update-banner)) .wb-layout-trigger span {
+  .ob-top-flow:not(:has(#nav-dry-run-badge)) .wb-layout-trigger span {
     display: inline;
   }
 }
@@ -759,7 +759,6 @@ button.ob-pill {
   .ob-top > .ob-title { order: 1; }
   .ob-top > .ob-top-spacer { order: 2; }
   .ob-top > .ob-estop { order: 3; }
-  .ob-top-flow > .app-update-banner { order: 4; flex-basis: 100%; }
   .ob-top-flow > #nav-dry-run-badge { order: 4; }
   .ob-top-flow > .ob-top-status-cluster { order: 5; flex-wrap: wrap; }
   .ob-top-flow > .ob-top-page-actions { order: 6; margin-left: auto; }
@@ -772,4 +771,3 @@ button.ob-pill {
     animation: none !important;
   }
 }
-

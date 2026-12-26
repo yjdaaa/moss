@@ -4,7 +4,6 @@
 
 import { formatLayerSummaryRows } from "../jobSummaryView.js";
 
-export const MTPB_MAGIC = "MTPB";
 export const MTPB_VERSION = 1;
 export const MTPB_HEADER_BYTES = 96;
 
@@ -12,7 +11,6 @@ export const MTPB_FLAG_HAS_RASTER = 1 << 0;
 export const MTPB_FLAG_HAS_VECTOR = 1 << 1;
 export const MTPB_FLAG_USES_AIR_ASSIST = 1 << 2;
 
-export const MTPB_MASK_NONE = 0;
 export const MTPB_MASK_1BIT = 1;
 export const MTPB_MASK_U8 = 2;
 

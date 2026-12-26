@@ -1,5 +1,5 @@
 /**
- * 顶栏“小智”胶囊状态（技术书 §9.5.3，验收 A-73）。
+ * 设备页和控制台的小智连接状态（技术书 §9.5.3，验收 A-73）。
  *
  * 只根据后端真实字段判定，不做任何猜测：
  * - 未配置：没有接入点地址（mcp.configured=false）
@@ -41,94 +41,4 @@ export function mcpPillState(mcp, voice) {
     label,
     text: key === "unconfigured" ? `小智 · ${label}` : `小智 · ${link} · ${label}`,
   };
-}
-
-/**
- * 顶栏状态条的语音胶囊列表（2026-12-12 r103）：
- * - 内置链路拆成「内置服务」与「小智」两颗独立胶囊，一眼区分本机服务运行与小智硬件连接；
- * - 官方链路无法得知小智硬件在线态，展示一颗「官方小智」云端桥胶囊。
- */
-export function topVoicePills(mcp, voice) {
-  if (voice?.mode === "builtin") {
-    const sessions = voice?.device_sessions;
-    const running = typeof sessions === "number";
-    const servicePill = running
-      ? {
-          id: "nav-builtin-service-status",
-          kind: "service",
-          key: "running",
-          tone: "ok",
-          text: "内置服务 · 运行中",
-          title: "MOSS 内置语音服务正在本机运行",
-        }
-      : {
-          id: "nav-builtin-service-status",
-          kind: "service",
-          key: "stopped",
-          tone: "bad",
-          text: "内置服务 · 未启动",
-          title: "MOSS 内置语音服务未启动",
-        };
-    const xiaozhiPill = !running
-      ? {
-          id: "nav-mcp-status",
-          kind: "xiaozhi",
-          key: "disconnected",
-          tone: "off",
-          text: "小智 · 未连接",
-          title: "内置语音服务未启动，小智无法连接",
-        }
-      : sessions > 0
-        ? {
-            id: "nav-mcp-status",
-            kind: "xiaozhi",
-            key: "connected",
-            tone: "ok",
-            text: sessions > 1 ? `小智 · 已连接 (${sessions}台)` : "小智 · 已连接",
-            title: `已连接 ${sessions} 台小智设备`,
-          }
-        : {
-            id: "nav-mcp-status",
-            kind: "xiaozhi",
-            key: "waiting_device",
-            tone: "warn",
-            text: "小智 · 未连接",
-            title: "内置语音服务已启动，等待小智连接",
-          };
-    return [servicePill, xiaozhiPill];
-  }
-
-  const pill = mcpPillState(mcp, voice);
-  if (pill.key === "unconfigured") {
-    return [
-      {
-        id: "nav-mcp-status",
-        kind: "official",
-        key: "unconfigured",
-        tone: "off",
-        text: "官方小智 · 未配置",
-        title: "官方小智 MCP 接入点未配置",
-      },
-    ];
-  }
-  const detail = `${mcp?.client_info ? ` · ${mcp.client_info}` : ""}${mcp?.endpoint ? ` · ${mcp.endpoint}` : ""}`;
-  return [
-    pill.key === "connected"
-      ? {
-          id: "nav-mcp-status",
-          kind: "official",
-          key: "connected",
-          tone: "ok",
-          text: "官方小智 · 已连接",
-          title: `官方小智 MCP 桥：已连接${detail}`,
-        }
-      : {
-          id: "nav-mcp-status",
-          kind: "official",
-          key: "disconnected",
-          tone: "bad",
-          text: "官方小智 · 未连接",
-          title: `官方小智 MCP 桥：未连接${detail}`,
-        },
-  ];
 }

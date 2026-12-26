@@ -1,5 +1,5 @@
 // 语音中心可用性、模型绑定摘要与协议工具。
-import { TYPESAFE_BUILTIN_JEV_MODELS, aiProtocolInfo } from "../aiProviders.js";
+import { aiProtocolInfo } from "../aiProviders.js";
 
 export function voiceBindingReady(binding) {
   return binding?.binding_mode === "registry_ref" && binding.valid === true;
@@ -137,13 +137,6 @@ export const GPT_SOVITS_DEFAULTS = {
     model: "gpt-sovits",
     voice: "default",
   },
-};
-
-export const GPT_SOVITS_MODEL_OPTIONS = {
-  tts: [
-    { id: "gpt-sovits", hint: "GPT-SoVITS api_v2.py · 低延迟流式，需填参考原话" },
-    { id: "indextts", hint: "IndexTTS / IndexTTS2 · 配套 indextts_server.py，参考原话可留空" },
-  ],
 };
 
 export const GPT_SOVITS_BUNDLED_VOICES = [
@@ -910,31 +903,6 @@ export const ARK_PLAN_MODELS = [
 ];
 
 /**
- * 小智官方服务端组件测速报告中的云端大模型“首个 token 时间”（单位：秒）。
- * 来源：https://github.com/xinnan-tech/xiaozhi-performance-research
- * 测试条件：广州联通，2026-08-07，超长角色提示词（非本机实测，仅供参考）。
- */
-export const XIAOZHI_LLM_FIRST_TOKEN_SECONDS = Object.freeze({
-  "qwen3-8b": 0.587,
-  "qwen3.6-flash": 0.6,
-  "qwen-flash-2025-07-28": 0.67,
-  "doubao-seed-2-0-mini-260215": 0.7,
-  "kimi-k2": 0.774,
-  "deepseek-v4-flash": 0.901,
-  "glm-4-flash": 1.112,
-});
-
-/**
- * 若当前选中的云端大模型名在 `XIAOZHI_LLM_FIRST_TOKEN_SECONDS` 测速表内，返回下拉框下方灰色参考小字；不在表内返回空串。
- */
-export function llmBenchmarkHintFor(model) {
-  const key = String(model || "").trim().toLowerCase();
-  if (!key || !Object.hasOwn(XIAOZHI_LLM_FIRST_TOKEN_SECONDS, key)) return "";
-  const seconds = XIAOZHI_LLM_FIRST_TOKEN_SECONDS[key];
-  return `参考：小智测速报告首字约 ${seconds.toFixed(2)} 秒（广州联通 · 长提示词 · 非本机）`;
-}
-
-/**
  * 尚未填写密钥或服务端 `/models` 不可用时，为千问开放平台 / 百炼 / Token Plan / 火山方舟预先提供可选模型列表（对齐 `yetone/magpie` 内置目录与套餐列表）。
  */
 export function presetModelOptionsFor(section, url) {
@@ -1130,68 +1098,6 @@ export function modelsListUrl(url) {
   const base = baseServiceUrl(url);
   return base ? `${base}/models` : "";
 }
-
-/** 对齐 Magpie / Cherry Studio 的常用云端厂商一键预设（覆盖全部 5 个带云端的模块）。 */
-export const CLOUD_VENDOR_PRESETS = Object.freeze({
-  llm: [
-    { id: "deepseek", label: "DeepSeek", name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-    { id: "bailian", label: "阿里云百炼", name: "阿里云百炼", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-flash" },
-    { id: "bailian-plan", label: "百炼套餐", name: "百炼套餐", url: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-flash" },
-    { id: "ark", label: "火山方舟", name: "火山方舟", url: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-mini-260215" },
-    { id: "openrouter", label: "OpenRouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-    { id: "kimi", label: "Kimi", name: "Kimi", url: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview" },
-    { id: "zhipu", label: "智谱 GLM", name: "智谱 GLM", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash" },
-    { id: "siliconflow", label: "硅基流动", name: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-8B" },
-    { id: "ollama", label: "Ollama 本机", name: "Ollama 本机", url: "http://127.0.0.1:11434/v1", model: "" },
-    { id: "custom", label: "自定义", name: "", url: "", model: "" },
-  ],
-  asr: [
-    { id: "doubao-asr", label: "豆包流式", name: "豆包流式", kind: "doubao", url: DOUBAO_DEFAULTS.asr.url, model: DOUBAO_DEFAULTS.asr.model },
-    { id: "siliconflow-asr", label: "硅基流动", name: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall" },
-    { id: "groq-asr", label: "Groq Whisper", name: "Groq", url: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" },
-    { id: "openai-asr", label: "OpenAI", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini-transcribe" },
-    { id: "custom", label: "自定义", name: "", url: "", model: "" },
-  ],
-  tts: [
-    { id: "doubao-tts", label: "豆包流式", name: "豆包流式", kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model, voice: "zh_female_vv_uranus_bigtts" },
-    { id: "dashscope-tts", label: "千问 / 百炼（支持克隆）", name: "千问百炼", kind: "dashscope", url: DASHSCOPE_DEFAULTS.tts.url, model: DASHSCOPE_DEFAULTS.tts.model, voice: "longanhuan_v3.1" },
-    {
-      id: "gpt-sovits-tts",
-      label: "GPT-SoVITS（自建流式）",
-      name: "GPT-SoVITS",
-      kind: "gpt_sovits",
-      url: "http://127.0.0.1:9880",
-      model: "gpt-sovits",
-      voice: GPT_SOVITS_BUNDLED_VOICES[0].id,
-      prompt_text: GPT_SOVITS_BUNDLED_VOICES[0].promptText,
-    },
-    { id: "indextts-tts", label: "IndexTTS（自建流式）", name: "IndexTTS", kind: "gpt_sovits", url: "http://127.0.0.1:9881", model: "indextts", voice: "default" },
-    { id: "edge-tts", label: "微软 Edge（免密钥）", name: "微软 Edge", kind: "edge", url: "", model: EDGE_DEFAULTS.tts.model, voice: EDGE_DEFAULTS.tts.voice },
-    { id: "siliconflow-tts", label: "硅基流动", name: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "FunAudioLLM/CosyVoice2-0.5B:anna" },
-    { id: "openai-tts", label: "OpenAI", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy" },
-    { id: "custom", label: "自定义", name: "", url: "", model: "", voice: "" },
-  ],
-  vision: [
-    { id: "bailian-vl", label: "阿里云百炼", name: "百炼视觉", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3-vl-plus" },
-    { id: "ark-vl", label: "火山方舟", name: "方舟视觉", url: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-mini-260215" },
-    { id: "zhipu-vl", label: "智谱 GLM", name: "智谱视觉", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4v-flash" },
-    { id: "openrouter-vl", label: "OpenRouter", name: "OpenRouter 视觉", url: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-flash" },
-    { id: "siliconflow-vl", label: "硅基流动", name: "硅基视觉", url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-VL-72B-Instruct" },
-    { id: "custom", label: "自定义", name: "", url: "", model: "" },
-  ],
-  jev: [
-    { id: "openrouter-114", label: "OpenRouter · 1.14（推荐）", name: "OpenRouter 1.14", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14" },
-    { id: "openrouter-113", label: "OpenRouter · 1.13", name: "OpenRouter 1.13", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.13" },
-    ...TYPESAFE_BUILTIN_JEV_MODELS.map(({ id: model }) => ({
-      id: model.replace(/^jev-/, "typesafe-"),
-      label: `TypeSafe 官方直连 · ${model}`,
-      name: "TypeSafe Jev",
-      url: `${aiProtocolInfo("typesafe").defaultBaseUrl}/systemone`,
-      model,
-    })),
-    { id: "custom", label: "自定义中转", name: "", url: "", model: "typesafe/jev-1.14" },
-  ],
-});
 
 /** 读取模型列表前的地址检查（不要求提前填写模型名与音色）。 */
 export function modelsListError(form, section = "") {
@@ -1491,79 +1397,4 @@ export function sectionInputError(section, form) {
     if (!(payload.speed >= 0.25 && payload.speed <= 4)) return "语速须在 0.25 ~ 4.0 之间";
   }
   return "";
-}
-
-/**
- * 模型分区的“保存”是否可点：
- * - 免密微软 Edge 与自建流式克隆（IndexTTS / GPT-SoVITS）只要必填项合法即可直接保存（支持服务端未开机时预先落盘）；
- * - 其余需鉴权的云端接口要求最近一次测试成功且测试后无改动（或已存密钥且仅改备注名 `name`）。
- */
-export function canSaveSection(section, form, test, baseline = null, savedProfile = null) {
-  if (isSectionBlank(form) || sectionInputError(section, form)) return false;
-  if (section === "tts" && (isEdge(form) || isGptSovits(form))) return true;
-  if (test && test.ok && test.fingerprint === sectionFingerprint(section, form)) return true;
-  if (
-    baseline &&
-    savedProfile &&
-    savedProfile.key_set &&
-    String(form?.name || "").trim() !== String(baseline?.name || "").trim() &&
-    sectionFingerprint(section, form) === sectionFingerprint(section, baseline)
-  ) {
-    return true;
-  }
-  return false;
-}
-
-export function builtinModelForm(section, entry) {
-  const form = emptyForm(section);
-  if (!entry?.configured) return form;
-  if (entry.kind === "edge") {
-    form.kind = "edge";
-    form.url = entry.url && entry.url !== EDGE_DEFAULTS.tts.url ? entry.url : "";
-    form.model = entry.model || EDGE_DEFAULTS.tts.model;
-  } else if (entry.kind === "gpt_sovits") {
-    form.kind = "gpt_sovits";
-    form.url = gptSovitsBaseUrl(entry.url || "");
-    form.model = entry.model || GPT_SOVITS_DEFAULTS.tts.model;
-  } else {
-    form.url = entry.kind === "dashscope" ? dashscopeApiBaseUrl(entry.url || "") : entry.url || "";
-    form.model = entry.model || "";
-    if (entry.kind === "doubao") form.kind = "doubao";
-    else if (entry.kind === "dashscope") form.kind = "dashscope";
-  }
-  if (section === "tts") {
-    form.voice = entry.voice || "";
-    if (entry.kind === "gpt_sovits") {
-      form.prompt_text = entry.prompt_text || "";
-    }
-    form.speed = String(entry.speed ?? 1);
-  }
-  return form;
-}
-
-/** 密钥输入框的占位文字：已保存（且与当前地址同源）或同源其他分区已存时说明留空即沿用，绝不显示密钥本身。 */
-export function builtinKeyPlaceholder(entry, sameOriginPeer = null, form = null, section = "") {
-  if (ownKeyReusable(entry, form, section)) return "已设置（留空则沿用已保存的密钥）";
-  if (sameOriginPeer?.keySet) return `留空将自动复用“${sameOriginPeer.label}”已保存的密钥`;
-  return "未设置（本地模型服务可以不填）";
-}
-
-/** 内置服务模型分组折叠时的一行摘要。 */
-export function builtinModelSummary(section, entry, localOn = false) {
-  if (localOn && section !== "llm") {
-    return entry?.configured ? `使用本地模型（云端设置作备用）` : "使用本地模型";
-  }
-  if (!entry?.configured) return "未配置";
-  if (entry.kind === "edge") {
-    return ["已配置", "微软 Edge（免费）", entry.voice].filter(Boolean).join(" · ");
-  }
-  const kind =
-    entry.kind === "doubao"
-      ? "豆包流式"
-      : entry.kind === "dashscope"
-        ? "千问 / 百炼"
-        : entry.kind === "gpt_sovits"
-          ? "自建克隆"
-          : "";
-  return ["已配置", kind, entry.model].filter(Boolean).join(" · ");
 }

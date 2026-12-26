@@ -2,7 +2,7 @@
 // 1. 材料库读取失败：不冒充“0 种 / 为空”，写入入口停用，重试成功后恢复；真正为空时提示不变。
 // 2. 六项精细校准分入口，切缝补偿单独打开。
 // 3. 版本三无悬浮/固定抽屉，工具遮挡及预览层防穿透分别由 workbench-layout、usability-layout 守护。
-// 4. 语音状态胶囊：正常为绿，未连接 / 读取失败 / 待批准 / 等待连接都不是绿。
+// 4. 语音首页机械眼区分在线、离线、说话、等待连接与审批。
 // Run: node scripts/test-frontend-browser.mjs tests/desktop-clarity.browser.mjs（仓库根目录）
 import assert from "node:assert/strict";
 import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount } from "./_harness.mjs";
@@ -93,9 +93,11 @@ try {
   assert.equal(await lab.getAttribute("data-library-ready"), "true");
   assert.equal(await add.isEnabled(), true, "真正为空时可以新建");
 
-  // ---- 4. 语音状态胶囊 ----
+  // ---- 4. 语音首页机械眼 ----
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-    const { MossVoiceTwin } = await import("/src/components/MossVoiceTwin.jsx");
+    const { mossEyeTwinView } = await import("/src/voiceState.js");
+    await import("/src/features/voice/voice.css");
+    const { MossEye } = await import("/src/components/MossEye.jsx");
     const session = (state) => ({ running: true, sessions: [{ device_id: "d", state }], events: [] });
     const cases = {
       idle: { mode: "builtin", builtinStatus: session("idle") },
@@ -107,20 +109,19 @@ try {
       waiting: { mode: "builtin", builtinStatus: { running: true, sessions: [] } },
       alert: { mode: "builtin", builtinStatus: session("idle"), approvalCount: 1 },
     };
-    createRoot(rootEl).render(Object.entries(cases).map(([id, props]) =>
-      React.createElement("div", { key: id, "data-case": id }, React.createElement(MossVoiceTwin, props))));
+    createRoot(rootEl).render(Object.entries(cases).map(([id, props]) => {
+      const view = mossEyeTwinView(props);
+      return React.createElement("div", { key: id, className: "m-voice", "data-case": id },
+        React.createElement(MossEye, { state: view.visualState, level: view.level, size: "lg" }));
+    }));
   });
   await page.goto(new URL(FIXTURE_SHELL_PATH, local).href);
-  await page.locator('[data-case="alert"] .moss-twin-dot').waitFor();
-  const greens = await page.locator("[data-case]").evaluateAll((els) => els.filter((el) => {
-    const isGreen = (value) => {
-      const [r, g, b] = value.match(/[\d.]+/g).map(Number);
-      return g > r + 40 && g > b;
-    };
-    const pill = el.querySelector(".moss-twin-state-pill");
-    return isGreen(getComputedStyle(pill).color) && isGreen(getComputedStyle(pill.querySelector(".moss-twin-dot")).backgroundColor);
-  }).map((el) => el.dataset.case));
-  assert.deepEqual(greens, ["idle", "speaking", "cloud"], "只有正常状态是绿色");
+  for (const [id, state] of Object.entries({
+    idle: "idle", speaking: "speaking", cloud: "idle", offline: "offline",
+    stopped: "offline", failed: "offline", waiting: "waiting", alert: "alert",
+  })) {
+    await page.locator(`[data-case="${id}"] .moss-eye--${state}`).waitFor();
+  }
 
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log("DESKTOP_CLARITY_BROWSER_TEST=PASS");

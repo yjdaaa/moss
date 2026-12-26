@@ -37,7 +37,6 @@ export function useAlertNavigation({
   voiceStatusRef,
   navigate,
   openApprovals,
-  setShowSettingsModal,
   setDrawAiSlotJump,
   approvalOpen,
   approvalSig,
@@ -77,7 +76,6 @@ export function useAlertNavigation({
   const jumpToSlot = useCallback(
     (slotId) => {
       if (!slotId) return;
-      setShowSettingsModal?.(false);
       if (slotId === "draw_image" || slotId === "draw_text") {
         setDrawAiSlotJump?.({ slotId, nonce: Date.now() });
         navigateRef.current?.("/draw");
@@ -93,14 +91,7 @@ export function useAlertNavigation({
           );
         } else {
           writeFoldOpen("settings-jev", true);
-          if (setShowSettingsModal) {
-            setShowSettingsModal(true);
-            requestAnimationFrame(() => {
-              document.getElementById("settings-jev")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-            });
-          } else {
-            navigateRef.current?.("/settings/ai");
-          }
+          navigateRef.current?.("/settings/ai");
         }
         return;
       }
@@ -111,7 +102,7 @@ export function useAlertNavigation({
         }
       }
     },
-    [voiceEnabled, voiceStatusRef, setShowSettingsModal, setDrawAiSlotJump],
+    [voiceEnabled, voiceStatusRef, setDrawAiSlotJump],
   );
 
   const stableJobs = useStableList(activeJobs);

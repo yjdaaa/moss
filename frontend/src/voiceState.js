@@ -18,4 +18,3 @@ export * from "./voiceState/twin.js";
 export * from "./voiceState/aiBench.js";
 export * from "./voiceState/benchRecordings.js";
 export * from "./voiceState/schemeCards.js";
-export * from "./voiceState/providerPreset.js";

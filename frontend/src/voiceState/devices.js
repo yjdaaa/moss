@@ -318,11 +318,6 @@ export function hasBuiltinDeviceHistory(status) {
   return Array.isArray(status?.devices) && status.devices.length > 0;
 }
 
-/** 设备标签是否该把 USB 一键配网提到第二位并自动展开：状态已读到、没有任何设备连过。 */
-export function shouldPromoteUsbProvision(status) {
-  return Boolean(status) && !status.error && !hasBuiltinDeviceHistory(status);
-}
-
 /** 移除设备前的确认文字（n134）。 */
 export function removeDeviceConfirmText(device, autoAllow = false) {
   const facts = [

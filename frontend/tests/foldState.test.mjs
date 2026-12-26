@@ -28,27 +28,7 @@ test("存储不可用时不抛错，退回默认值", () => {
   assert.doesNotThrow(() => writeFoldOpen("x", false, broken));
 });
 
-test("侧栏收起与顶栏精简：默认不收起，读写失败时退回默认（2026-11-09）", async () => {
-  const { SIDE_COLLAPSED_KEY, TOP_COMPACT_KEY, readSideCollapsed, writeSideCollapsed, readTopCompact, writeTopCompact } = await import("../src/foldState.js");
-  const data = new Map();
-  const storage = { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => data.set(k, String(v)) };
-  assert.equal(readSideCollapsed(storage), false);
-  assert.equal(readTopCompact(storage), false);
-  writeSideCollapsed(true, storage);
-  writeTopCompact(true, storage);
-  assert.equal(data.get(SIDE_COLLAPSED_KEY), "1");
-  assert.equal(data.get(TOP_COMPACT_KEY), "1");
-  assert.equal(readSideCollapsed(storage), true);
-  assert.equal(readTopCompact(storage), true);
-  writeSideCollapsed(false, storage);
-  assert.equal(readSideCollapsed(storage), false);
-  const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
-  assert.equal(readSideCollapsed(broken), false);
-  assert.doesNotThrow(() => writeTopCompact(true, broken));
-});
-
-test("站点数据被禁用：读取 globalThis.localStorage 本身抛 SecurityError 时退回默认值，不让页面崩掉", async () => {
-  const { readSideCollapsed, writeSideCollapsed, readTopCompact, writeTopCompact } = await import("../src/foldState.js");
+test("站点数据被禁用：读取 globalThis.localStorage 本身抛 SecurityError 时退回默认值，不让页面崩掉", () => {
   const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -60,10 +40,6 @@ test("站点数据被禁用：读取 globalThis.localStorage 本身抛 SecurityE
     assert.equal(readFoldOpen("x", true), true);
     assert.equal(readFoldOpen("x", false), false);
     assert.doesNotThrow(() => writeFoldOpen("x", true));
-    assert.equal(readSideCollapsed(), false);
-    assert.doesNotThrow(() => writeSideCollapsed(true));
-    assert.equal(readTopCompact(), false);
-    assert.doesNotThrow(() => writeTopCompact(true));
   } finally {
     if (prev) Object.defineProperty(globalThis, "localStorage", prev);
     else delete globalThis.localStorage;

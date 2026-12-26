@@ -1,34 +1,10 @@
-/* 应用内更新进度与顶栏提示条（2026-11-07） */
-.app-update-banner {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-width: 0; max-width: 100%;
-  padding: 3px 4px 3px 12px; border-radius: 999px;
-  border: 1px solid rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.1);
-  font-size: var(--ob-text-caption); color: var(--ob-ink); white-space: nowrap;
-}
-.app-update-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.app-update-banner-text strong { color: var(--gold); font-weight: 600; }
-.app-update-banner-btn {
-  padding: 3px 10px; min-height: 24px; border-radius: 999px; border: 0;
-  background: var(--gold, #fbbf24); color: #1a1405; font: inherit; font-weight: 700; cursor: pointer;
-}
-.app-update-banner-dismiss {
-  width: 22px; height: 22px; border-radius: 50%; border: 0; background: transparent;
-  color: var(--ink-dim); font-size: 15px; line-height: 1; cursor: pointer;
-}
-.app-update-banner-dismiss:hover { background: rgba(255, 255, 255, 0.08); color: var(--ob-ink); }
-.app-update-install { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.app-update-install .settings-btn { align-self: flex-start; }
+/* 应用内更新进度（2026-11-07） */
 .app-update-progress { display: flex; flex-direction: column; gap: 6px; font-size: var(--ob-text-caption); color: var(--ink-dim); }
 .app-update-progress[data-phase="error"] { color: var(--danger); }
-.app-update-bar { position: relative; height: 6px; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
-.app-update-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--ob-grad); transition: width 0.3s ease; }
-.app-update-bar[data-indeterminate="true"] > span { width: 35%; animation: app-update-slide 1.2s ease-in-out infinite; }
-@keyframes app-update-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 .spin { animation: app-update-spin 1s linear infinite; }
 @keyframes app-update-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .app-update-bar[data-indeterminate="true"] > span, .spin { animation: none; }
+  .spin { animation: none; }
 }
 
 /* 桌面端左侧栏「摄像头」页（2026-11-07；2026-12-15 撑满视口与低分图等比放大优化） */
@@ -733,4 +709,3 @@
     min-height: 300px;
   }
 }
-

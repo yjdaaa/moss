@@ -58,18 +58,6 @@ export function detectCameraEnabled(voiceEnabled) {
   });
 }
 
-/** 旧外壳路由判定（保留供兼容测试调用）。 */
-export function legacyPathToRoute(pathname, voiceEnabled, cameraEnabled = voiceEnabled) {
-  if (pathname.startsWith("/material-lab")) return "/material-lab";
-  if (pathname.startsWith("/draw")) return "/draw";
-  if (pathname.startsWith("/twin")) return "/twin";
-  if (pathname.startsWith("/ai")) return "/ai";
-  // 摄像头支持桌面端全链路与本机安全浏览器 USB 实时预览；语音中心只在桌面端可用
-  if (pathname.startsWith("/camera") && cameraEnabled) return "/camera";
-  if (pathname.startsWith("/voice") && voiceEnabled) return "/voice";
-  return "/";
-}
-
 function parseInputUrl(input) {
   const raw = typeof input === "string" && input.trim() ? input.trim() : "/";
   const normalized = raw.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) ? raw : `/${raw}`;

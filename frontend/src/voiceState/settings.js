@@ -68,15 +68,6 @@ export const TOOL_GROUPS = [
   { id: "other", title: "其他" },
 ];
 
-export const TOOL_RISK_LABELS = {
-  read: "只读",
-  file: "只生成预览",
-  stop: "停止与调速",
-  confirm: "会让机器动 · 要你确认",
-  voice: "内置语音",
-  desktop: "控制电脑",
-};
-
 export const TOOL_META = {
   check_laser_connection_tool: { label: "检查机器连接与能力", group: "safety", risk: "read", summary: "看激光机连没连上、状态，以及有效行程、能否回零、软限位和功率上限。" },
   laser_safe_action_tool: { label: "停止与机器控制", group: "safety", risk: "confirm", summary: "急停、边刻边调速度和功率不用确认；回零、设原点、移动激光头要你确认。不能关闭。" },
@@ -136,40 +127,6 @@ export function extraEndpointError(url, endpoints = [], max = 4) {
 
 // ---------- 语音中心分组与保存（UI-3，技术书 §9.5.1 r15） ----------
 
-/**
- * 页面标签。**当前链路用不到的部分不渲染**（2026-10-18 用户决定）；切标签不会丢失未保存的填写。
- * n69（2026-11-07 用户决定“完整整理”）：“唤醒词与音量”并入“设备”，“设备与工具”改名“设备”，内置工具移到“扩展”。
- */
-export const VOICE_TABS = [
-  { key: "service", label: "服务" },
-  { key: "devices", label: "设备" },
-  { key: "models", label: "模型" },
-  { key: "features", label: "扩展" },
-  { key: "privacy", label: "隐私与家居" },
-  { key: "records", label: "记录与诊断" },
-];
-
-/** 已取消的旧标签 → 新位置（记住的标签或跳转目标仍指向旧标签时使用）。 */
-const LEGACY_VOICE_TABS = { wake: "devices" };
-
-/** 把记住的 / 外部传来的标签 key 换成现有标签；不认识的返回空串。 */
-export function normalizeVoiceTab(key) {
-  const value = LEGACY_VOICE_TABS[key] || key;
-  return VOICE_TABS.some((item) => item.key === value) ? value : "";
-}
-
-/**
- * 当前链路要显示的标签（2026-10-18 / 2026-11-02 用户决定）：
- * - 官方链路的模型在小智控制台配置，不显示“模型”标签（2026-11-17 删除自建链路后，“模型”只属于内置链路）；
- * - “隐私与家居”四项（对话记忆、信息服务、声纹、家居）均挂在 MOSS 内置语音会话上，只在 `builtin` 链路显示。
- */
-export function voiceTabsFor(mode) {
-  return VOICE_TABS.filter((item) => {
-    if (item.key === "models" && mode !== "builtin") return false;
-    if (item.key === "privacy" && mode !== "builtin") return false;
-    return true;
-  });
-}
 
 /**
  * 右上角偏好设置是否显示“OpenRouter · Jev 判断服务”（加工反馈判断，`/api/jev`）。
@@ -179,15 +136,6 @@ export function voiceTabsFor(mode) {
 export function preferencesShowJev({ hasVoiceCenter }) {
   return !hasVoiceCenter;
 }
-
-/** Jev 判断服务折叠标题上的当前值摘要。 */
-export function jevSettingsSummary({ enabled, maskedKey }) {
-  if (!enabled) return maskedKey ? "未启用（已存密钥）" : "未启用";
-  return maskedKey ? `已启用 · ${maskedKey}` : "已启用 · 未配密钥";
-}
-
-/** 运行方式名称（2026-11-17 删除自建服务端链路，只剩这两条）。 */
-export const VOICE_MODE_LABEL = { official: "官方小智", builtin: "MOSS 内置服务" };
 
 /**
  * 链路与服务端设置拆成独立保存的分组：每组只提交自己的字段（后端按字段合并，见 center.rs save_settings）。
@@ -315,11 +263,6 @@ export function restartEffect(next) {
   if (next?.hot_applied) return "已立即生效，无需重启";
   const mode = builtinModeView(next);
   return next?.restarted ? `内置服务已重启（${mode.text}模式）` : `下次启动内置服务时生效（${mode.text}模式）`;
-}
-
-/** 有未保存改动的分组所在的标签（显示标签上的提示点）。`dirty` 为 {分组 id: 标签 key}。 */
-export function dirtyTabs(dirty) {
-  return new Set(Object.values(dirty || {}).filter(Boolean));
 }
 
 // ---------- n235 语音多源看图（BuiltinVoiceCameras） ----------

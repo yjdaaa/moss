@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 
 export const THEME_STORAGE_KEY = "moss_theme";
-export const THEME_PREFS = Object.freeze(["auto", "light", "dark"]);
 
 const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const TOUCH_MEDIA_QUERY = "(pointer: coarse)";

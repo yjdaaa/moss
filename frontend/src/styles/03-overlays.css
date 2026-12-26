@@ -176,12 +176,6 @@
   overscroll-behavior: contain;
 }
 
-.settings-modal {
-  max-height: calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px);
-  display: flex;
-  flex-direction: column;
-}
-
 .mat-modal-head,
 .confirm-heading {
   flex-shrink: 0;
@@ -201,17 +195,6 @@
 }
 
 .mat-modal-foot {
-  flex-shrink: 0;
-}
-
-.settings-modal .mat-modal-body {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.settings-modal .mat-modal-head,
-.settings-modal .mat-modal-foot {
   flex-shrink: 0;
 }
 
@@ -333,4 +316,3 @@
   background: rgba(52, 211, 153, 0.10);
   box-shadow: 0 0 14px rgba(52, 211, 153, 0.22);
 }
-

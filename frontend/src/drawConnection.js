@@ -12,12 +12,6 @@ import { imageParamsPayload, normalizeImageMode } from "./workbenchParams.js";
 import { isVectorImageElement } from "./svgImport.js";
 import { isDrawReferenceElement } from "./drawReference.js";
 
-/** 转图片方式（雕刻路线为“转图片”时）。 */
-export const DRAW_IMAGE_STRATEGIES = Object.freeze([
-  { value: "outline", label: "轮廓（描出深色边缘）" },
-  { value: "raster", label: "填充（逐行扫描，默认）" },
-]);
-
 /**
  * 矢量刻法（2026-11-17 用户决定，技术书 r46：“轮廓和填充可以选择”）：只影响闭合图形与文字，
  * 手绘、开放直线与箭头始终刻一笔。

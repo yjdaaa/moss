@@ -4,7 +4,6 @@
  */
 
 export const CUSTOM_OPTION_VALUE = "__custom__";
-export const CUSTOM_OPTION_LABEL = "自定义…";
 export const MATERIAL_LIBRARY_CHANNEL = "laser-material-library-v1";
 
 /**

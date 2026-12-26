@@ -38,24 +38,12 @@ const GPT_BACKENDS = { cuda: "显卡加速", cpu: "CPU" };
 const DRIVER_FIXES = ["update_driver"];
 // 检测结果里 GPT-SoVITS 各字段的名字：v2ProPlus 没有后缀，v5 带 _v5
 const gptKey = (engine, field) => (engine === "gpt_sovits_v5" ? `gpt_sovits_v5_${field}` : `gpt_sovits_${field}`);
-const ENGINE_EVENT = "moss-managed-clone-engine";
 const NVIDIA_DRIVER_URL = "https://www.nvidia.cn/drivers/lookup/";
 // 显存被占用时每隔这么久悄悄重新检测一次（测试可在页面里改 window.__MOSS_MANAGED_CLONE_RESCAN_MS）。
 const RESCAN_MS = 10_000;
 
-// 其他卡片“跳到本机声音克隆”前先说想用哪个引擎；本组是懒挂载的，所以既存模块变量也发事件。
-// 请求只在不久之内有效：分组展开前显示的可能还是旧检测结果，展开后会重新检测再兑现。
-const REQUEST_TTL_MS = 30_000;
-let pendingEngine = "";
-let pendingAt = 0;
 // 最近一次试听成功待启用的预览（不含运行态状态，离开 /voice 再回来且后端 detect.tested 仍匹配时恢复启用条）。
 let cachedPreview = null;
-
-export function requestManagedCloneEngine(engine) {
-  pendingEngine = String(engine || "");
-  pendingAt = Date.now();
-  if (pendingEngine && typeof window !== "undefined") window.dispatchEvent(new CustomEvent(ENGINE_EVENT));
-}
 
 function rescanDelay() {
   const override = typeof window !== "undefined" ? Number(window.__MOSS_MANAGED_CLONE_RESCAN_MS) : 0;
@@ -64,21 +52,6 @@ function rescanDelay() {
 
 function reloadEstimateSeconds(backend) {
   return backend === "cpu" ? 40 : 20;
-}
-
-/** 检测结果里该选哪个引擎：待处理请求 → 已挂载保持当前选择 → 重新挂载恢复试听或当前已启用引擎 → candidates[0]。 */
-function pickEngine(previous, candidates, activeEngine = "", restoredEngine = "") {
-  if (pendingEngine && Date.now() - pendingAt > REQUEST_TTL_MS) pendingEngine = "";
-  const list = Array.isArray(candidates) ? candidates : [];
-  const wanted = pendingEngine && list.some((item) => item.engine === pendingEngine) ? pendingEngine : "";
-  if (wanted) pendingEngine = "";
-  return pickManagedCloneEngine({
-    previous,
-    pending: wanted,
-    activeEngine,
-    restoredEngine,
-    candidates: list,
-  });
 }
 
 function ManagedCloneSetup({ builtin }) {
@@ -97,7 +70,7 @@ function ManagedCloneSetup({ builtin }) {
   const [transcript, setTranscript] = useState(savedTranscript);
   useVoiceDirty(refConfigured && transcript.trim() !== savedTranscript.trim());
   const latest = useRef({});
-  latest.current = { engine, hardware, working, status };
+  latest.current = { engine, status };
   const activeEngine = activeManagedCloneEngine(status, hardware);
   const loadNotice = managedCloneLoadNotice(status);
   const indexFix = hardware?.index_fix || null;
@@ -119,12 +92,12 @@ function ManagedCloneSetup({ builtin }) {
         ? cachedPreview
         : null;
       if (!restored) cachedPreview = null;
-      const nextEngine = pickEngine(
-        latest.current.engine,
-        result.candidates,
-        detectedActive,
-        restored ? restored.engine : "",
-      );
+      const nextEngine = pickManagedCloneEngine({
+        previous: latest.current.engine,
+        candidates: result.candidates,
+        activeEngine: detectedActive,
+        restoredEngine: restored?.engine,
+      });
       setHardware(result);
       setEngine(nextEngine);
       if (restored && nextEngine === restored.engine) {
@@ -141,22 +114,6 @@ function ManagedCloneSetup({ builtin }) {
     return () => { disposed = true; };
   }, [visible, scan]);
 
-  // 已经在页面上时，其他卡片发来“想用哪个引擎”的请求。
-  useEffect(() => {
-    const onRequest = () => {
-      const { engine: current, hardware: loaded, working: busyNow, status: curStatus } = latest.current;
-      if (!loaded || busyNow) return;
-      const next = pickEngine(current, loaded.candidates, activeManagedCloneEngine(curStatus, loaded));
-      if (next === current) return;
-      cachedPreview = null;
-      setEngine(next);
-      setPreview(null);
-      setNote(null);
-    };
-    window.addEventListener(ENGINE_EVENT, onRequest);
-    return () => window.removeEventListener(ENGINE_EVENT, onRequest);
-  }, []);
-
   // 显卡空闲显存不够时，用户关掉占用程序后自动重新检测；静默进行，不动试听与提示。
   useEffect(() => {
     if (!visible || !vramBusy || working || busy) return undefined;
@@ -166,7 +123,7 @@ function ManagedCloneSetup({ builtin }) {
         if (disposed) return;
         const detectedActive = activeManagedCloneEngine(latest.current.status, result);
         setHardware(result);
-        setEngine(pickEngine(latest.current.engine, result.candidates, detectedActive));
+        setEngine(pickManagedCloneEngine({ previous: latest.current.engine, candidates: result.candidates, activeEngine: detectedActive }));
       }, () => {
         // 静默重检失败就保持原样，等下一轮。
       });
@@ -216,7 +173,7 @@ function ManagedCloneSetup({ builtin }) {
         voiceApi.managedClone({ action: "detect" }).then((result) => {
           const detectedActive = activeManagedCloneEngine(latest.current.status, result);
           setHardware(result);
-          setEngine(pickEngine(latest.current.engine, result.candidates, detectedActive));
+          setEngine(pickManagedCloneEngine({ previous: latest.current.engine, candidates: result.candidates, activeEngine: detectedActive }));
         }, () => {});
       }
       setWorking("");

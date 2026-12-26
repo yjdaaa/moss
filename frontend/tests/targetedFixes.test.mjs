@@ -1689,18 +1689,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   });
   assert.equal(createPayload.prune_missing_thicknesses, undefined, "新建材料不得带 prune_missing_thicknesses");
 
-  // C-7 行为测试：SettingsModal 与 CloseConfirmModal 外层无 Hook、visible=false 直接返回 null，visible=true 挂载独立内层组件以在关闭时彻底卸载重置状态
-  const [{ SettingsModal }, { CloseConfirmModal }] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/SettingsModal.jsx"),
-    ssrServer.ssrLoadModule("/src/components/CloseConfirmModal.jsx"),
-  ]);
-  assert.equal(SettingsModal({ visible: false, onClose: () => {} }), null, "SettingsModal 关闭时必须卸载内层状态");
-  assert.equal(renderToStaticMarkup(React.createElement(SettingsModal, { visible: false, onClose: () => {} })), "");
-  const settingsOpenEl = SettingsModal({ visible: true, onClose: () => {} });
-  assert.ok(settingsOpenEl && typeof settingsOpenEl.type === "function" && settingsOpenEl.type !== SettingsModal);
-  const settingsHtml = renderToStaticMarkup(React.createElement(SettingsModal, { visible: true, onClose: () => {} }));
-  assert.match(settingsHtml, /role="dialog"/);
 
+  const { CloseConfirmModal } = await ssrServer.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
   assert.equal(CloseConfirmModal({ visible: false, onClose: () => {}, onConfirm: () => {} }), null, "CloseConfirmModal 关闭时必须卸载内层状态");
   assert.equal(renderToStaticMarkup(React.createElement(CloseConfirmModal, { visible: false, onClose: () => {}, onConfirm: () => {} })), "");
   const closeOpenEl = CloseConfirmModal({ visible: true, onClose: () => {}, onConfirm: () => {} });

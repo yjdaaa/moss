@@ -144,7 +144,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx");
     const { WorkbenchHeadJogPanel } = await server.ssrLoadModule("/src/components/workbench/WorkbenchHeadJogPanel.jsx");
     const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
-    const { MossVoiceTwin } = await server.ssrLoadModule("/src/components/MossVoiceTwin.jsx");
     const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
     const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/components/FeedbackPanel.jsx");
     const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/components/OriginBadge.jsx");
@@ -425,74 +424,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(shellSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
     });
 
-    // ---------- B5 ----------
-    await t.test("B5：MOSS 语音数字孪生三态渲染", () => {
-    const idleHtml = renderToStaticMarkup(
-      React.createElement(MossVoiceTwin, {
-        mode: "official",
-        status: { mcp_endpoint: "wss://example.test/mcp", bridge: { connected: true } },
-        mcpStatus: { configured: true, connected: true },
-      }),
-    );
-    assert.match(idleHtml, /data-expanded="false"/);
-    assert.match(idleHtml, /moss-twin--compact/);
-    assert.match(idleHtml, /小智云端连接正常 · 等待语音指令/);
-    assert.match(idleHtml, /官方小智/);
-    assert.doesNotMatch(idleHtml, /id="voice-moss-twin-metrics"/);
-    assert.doesNotMatch(idleHtml, /OPTIC|CLOUD MCP TELEMETRY|REALTIME AUDIO TWIN/);
-
-    const waitingHtml = renderToStaticMarkup(
-      React.createElement(MossVoiceTwin, {
-        mode: "builtin",
-        builtinStatus: { running: true, mode: "chat", sessions: [], events: [] },
-      }),
-    );
-    assert.match(waitingHtml, /data-visual-state="waiting"/);
-    assert.match(waitingHtml, /<b>待连小智<\/b>/);
-    assert.match(waitingHtml, /内置服务运行中 · 等待小智连接/);
-
-    const speakingHtml = renderToStaticMarkup(
-      React.createElement(MossVoiceTwin, {
-        mode: "builtin",
-        builtinStatus: {
-          running: true,
-          mode: "chat",
-          sessions: [{ session_id: "s1", state: "speaking", level: 65, spoken_sentences: 2 }],
-          events: [],
-        },
-      }),
-    );
-    assert.match(speakingHtml, /data-expanded="true"/);
-    assert.doesNotMatch(speakingHtml, /moss-twin--compact/);
-    assert.match(speakingHtml, /id="voice-moss-twin-wave"/);
-    assert.match(speakingHtml, /id="voice-moss-twin-metrics"/);
-    assert.match(speakingHtml, /内置语音/);
-    assert.equal((speakingHtml.match(/class="moss-twin-metric(?:"| )/g) || []).length, 4, "展开后四项指标齐全");
-
-    // n247：手动展开记在本机，重新打开语音中心仍展开；没记过或记为收起时默认单行
-    const renderIdleWithFold = (stored) => {
-      const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-      Object.defineProperty(globalThis, "localStorage", {
-        configurable: true,
-        value: { getItem: (k) => (k === "moss_ui_fold_voice-moss-twin" ? stored : null), setItem() {} },
-      });
-      try {
-        return renderToStaticMarkup(
-          React.createElement(MossVoiceTwin, {
-            mode: "builtin",
-            builtinStatus: { running: true, mode: "chat", sessions: [], events: [] },
-          }),
-        );
-      } finally {
-        if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
-        else delete globalThis.localStorage;
-      }
-    };
-    assert.match(renderIdleWithFold("open"), /data-expanded="true"/);
-    assert.match(renderIdleWithFold("closed"), /data-expanded="false"/);
-    assert.match(renderIdleWithFold(null), /data-expanded="false"/);
-    });
-
     // ---------- B6 ----------
     await t.test("B6：设置分组折叠摘要与 JevSettingsSection SSR 渲染（账本摘要与开关）", async () => {
     const secHtml = renderToStaticMarkup(
@@ -506,10 +437,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     );
     assert.match(secHtml, /<span class="ob-fold-summary">端口 9666<\/span>/);
 
-    const settingsSrc = readFileSync(path.join(srcRoot, "components/SettingsModal.jsx"), "utf8");
-    for (const id of ["settings-port", "settings-mcp", "settings-update", "settings-close"]) {
-      assert.match(settingsSrc, new RegExp(`id="${id}"[^>]*summary=`), `${id} 必须向 FoldHeader 传入当前值摘要`);
-    }
     // Jev 一节抽成独立组件（2026-11-26），核对绑定状态与开关
     const jevInitialHtml = renderToStaticMarkup(
       React.createElement(JevSettingsSection, { frame: "settings" }),
@@ -1322,7 +1249,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     });
 
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
-    await t.test("回归 10–13：跨页排版、可见性上下文、端口脏检查与 F4/F7 护栏", async () => {
+    await t.test("回归 10–13：跨页排版、可见性上下文、F4/F7 护栏", async () => {
     const twinPeripheralsHtml = getTwinPeripheralsHtml();
     const { BuiltinServicePanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx");
     const { voiceBindingSummary } = await server.ssrLoadModule("/src/voiceState/sections.js");
@@ -1356,27 +1283,24 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const twinCss = readFileSync(path.join(srcRoot, "styles/11-twin.css"), "utf8");
     assert.match(twinCss, /label\.twin-metric-box\s*>\s*span\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1/, "数字孪生参数标题独占首行全宽避免省略截断");
 
-    const eyeCss = readFileSync(path.join(srcRoot, "styles/12-job-dock-moss-eye.css"), "utf8");
-    assert.match(eyeCss, /\.moss-twin-state-pill\s*\{[\s\S]*?white-space:\s*nowrap/, "语音状态条胶囊禁止窄窗竖向折字");
-
     // 11. 2026-12-02 前端交互打磨回归：可见性上下文、账本绑定、排障文案、功率映射与机械编号选择器清理
-    const { VoiceTabPanel, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
+    const { VoiceSurfaceVisibleContext, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
     function SurfaceProbe() {
       const vis = useVoiceSurfaceVisible();
       return React.createElement("span", { "data-vis": String(vis) });
     }
     const openGroupHtml = renderToStaticMarkup(
       React.createElement(
-        VoiceTabPanel,
-        { tab: "models", active: true },
+        VoiceSurfaceVisibleContext.Provider,
+        { value: true },
         React.createElement(VoiceGroup, { id: "probe-open", title: "展开分组", defaultOpen: true, persistFold: false }, React.createElement(SurfaceProbe)),
       ),
     );
     assert.match(openGroupHtml, /data-vis="true"/, "可见标签内展开的 VoiceGroup 向子树暴露 visible=true");
     const closedGroupHtml = renderToStaticMarkup(
       React.createElement(
-        VoiceTabPanel,
-        { tab: "models", active: true },
+        VoiceSurfaceVisibleContext.Provider,
+        { value: true },
         React.createElement(VoiceGroup, { id: "probe-closed", title: "测试分组", defaultOpen: false, persistFold: false }, React.createElement(SurfaceProbe)),
       ),
     );
@@ -1420,17 +1344,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     }
 
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
-    assert.doesNotMatch(labCss, /\.settings-btn-2\.settings-btn-2/, "清理三重重复类名机械提权选择器");
 
-    // 12. 体检审查补充：设置端口按数值比较、分组/折叠框收起停麦与不开播、材料矩阵确认后重查过期
-    const { isPortDraftDirty } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
-    assert.equal(isPortDraftDirty("9666", 9666), false);
-    assert.equal(isPortDraftDirty("09666", 9666), false, "前导零等价端口与已保存值视为相同");
-    assert.equal(isPortDraftDirty(" 09666 ", 9666), false);
-    assert.equal(isPortDraftDirty("9667", 9666), true);
-    assert.equal(isPortDraftDirty("", 9666), true);
-    assert.equal(isPortDraftDirty("9666.5", 9666), true);
-
+    // 12. 体检审查补充：分组/折叠框收起停麦与不开播、材料矩阵确认后重查过期
     const benchRecSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/BenchRecordingsSection.jsx"), "utf8");
     assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
     assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
@@ -1499,7 +1414,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.equal(cleanupTarget, sendOverlayEl, "转入 SendOverlay 时聚焦浮层容器本身而非取消按钮");
     assert.equal(attrs.get("tabindex"), "-1", "SendOverlay 容器自动补齐 tabindex=-1");
 
-    const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
+    const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
     const prevTauri = globalThis.window;
     Object.defineProperty(globalThis, "window", {
       configurable: true,
@@ -1510,16 +1425,10 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     });
     try {
       const desktopSettingsHtml = renderToStaticMarkup(
-        React.createElement(SettingsModal, { visible: true, onClose: () => {} }),
+        React.createElement(SettingsHome, { section: "" }),
       );
-      const closeFoldIdx = desktopSettingsHtml.indexOf("窗口关闭行为");
-      const safetyNoteIdx = desktopSettingsHtml.indexOf('id="settings-close-safety-note"');
-      const notifyIdx = desktopSettingsHtml.indexOf('id="settings-desktop-notify-section"');
-      assert.ok(closeFoldIdx > 0 && safetyNoteIdx > closeFoldIdx && notifyIdx > safetyNoteIdx);
-      const between = desktopSettingsHtml.slice(closeFoldIdx, safetyNoteIdx);
-      const closeFoldCloseDivs = (between.match(/<\/div>/g) || []).length;
-      const closeFoldOpenDivs = (between.match(/<div\b/g) || []).length;
-      assert.ok(closeFoldCloseDivs > closeFoldOpenDivs, "F7：完全退出的硬件急停安全提示须位于关闭行为 .ob-fold 容器外部");
+      assert.match(desktopSettingsHtml, /settings-entry-close-action/);
+      assert.match(desktopSettingsHtml, /settings-desktop-notify/);
     } finally {
       if (prevTauri !== undefined) Object.defineProperty(globalThis, "window", { configurable: true, value: prevTauri });
       else delete globalThis.window;

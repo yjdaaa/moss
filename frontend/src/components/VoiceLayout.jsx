@@ -5,11 +5,9 @@ import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 
 // 语音中心的分组与保存栏（UI-3，技术书 §9.5.1 r15）：
 // 每个分组折叠时只显示一行摘要，展开后填写；每组一个保存按钮，按钮写明保存对象；
-// 没改动时不能点；有改动时分组标题与所在标签显示“未保存”；保存结果显示在按钮旁。
-// 未访问过的标签首次进入时挂载，访问后切换标签只隐藏不卸载，保留已填写草稿。
+// 没改动时不能点；有改动时分组标题显示“未保存”；保存结果显示在按钮旁。
 
-/** 当前分组所在标签（由页面提供）、表面可见性与上报未保存改动的回调。 */
-const VoiceTabContext = createContext("");
+/** 分组可见性与上报未保存改动的回调。 */
 export const VoiceSurfaceVisibleContext = createContext(true);
 const VoiceDirtyContext = createContext(() => {});
 
@@ -32,42 +30,6 @@ export function VoiceDirtyProvider({ report, children }) {
   return <VoiceDirtyContext.Provider value={report}>{children}</VoiceDirtyContext.Provider>;
 }
 
-const FrozenTabSubtree = React.memo(
-  function FrozenTabSubtree({ children }) {
-    return children;
-  },
-  (prev, next) => !prev.active && !next.active && prev.freezeKey === next.freezeKey,
-);
-
-export function VoiceTabPanel({ tab, active, freezeKey = "", children }) {
-  const mountedRef = useRef(Boolean(active));
-  const panelRef = useRef(null);
-  const parentVisible = useContext(VoiceSurfaceVisibleContext);
-  const visible = Boolean(parentVisible && active);
-  if (active) mountedRef.current = true;
-  useEffect(() => {
-    if (!visible) pauseDescendantAudio(panelRef.current);
-  }, [visible]);
-  return (
-    <VoiceTabContext.Provider value={tab}>
-      <VoiceSurfaceVisibleContext.Provider value={visible}>
-        <div
-          ref={panelRef}
-          className="voice-tabpanel"
-          role="tabpanel"
-          id={`voice-panel-${tab}`}
-          aria-labelledby={`voice-page-tab-${tab}`}
-          hidden={!active}
-        >
-          <FrozenTabSubtree active={active} freezeKey={freezeKey}>
-            {mountedRef.current ? children : null}
-          </FrozenTabSubtree>
-        </div>
-      </VoiceSurfaceVisibleContext.Provider>
-    </VoiceTabContext.Provider>
-  );
-}
-
 /** 页面内跳转事件（n69）：别的标签里的“去设置”按钮用它切标签并展开目标分组；只是导航，不改任何设置。 */
 export const VOICE_SET_GROUP_OPEN_EVENT = "moss:voice-set-group-open";
 
@@ -87,11 +49,10 @@ export function focusVoiceGroup(group, target = "") {
 /** 向页面上报“本分组有未保存改动”；卸载时自动清除。 */
 export function useVoiceDirty(dirty) {
   const report = useContext(VoiceDirtyContext);
-  const tab = useContext(VoiceTabContext);
   const id = useId();
   useEffect(() => {
-    report(id, dirty ? tab || "?" : "");
-  }, [report, id, tab, dirty]);
+    report(id, dirty ? "?" : "");
+  }, [report, id, dirty]);
   useEffect(() => () => report(id, ""), [report, id]);
 }
 
