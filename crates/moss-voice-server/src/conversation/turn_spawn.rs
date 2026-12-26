@@ -169,7 +169,6 @@ pub fn spawn_turn_with_camera(
         permission,
         None,
         None,
-        None,
     )
 }
 
@@ -219,7 +218,6 @@ pub(crate) fn spawn_turn_traced(
         None,
         None,
         None,
-        None,
     )
 }
 
@@ -247,7 +245,6 @@ pub(crate) fn spawn_turn_traced_with_camera(
     permission: Option<Arc<std::sync::atomic::AtomicBool>>,
     manual_jev: Option<crate::jev::ManualJev>,
     simulated_camera_consent: Option<crate::SimulatedCameraConsentConsumer>,
-    simulated_camera_explain_tickets: Option<Arc<crate::vision::SimulatedCameraExplainTickets>>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -302,7 +299,6 @@ pub(crate) fn spawn_turn_traced_with_camera(
         camera_sticky: camera_sticky.unwrap_or_else(|| Arc::new(SessionCameraSticky::new())),
         permission,
         simulated_camera_consent,
-        simulated_camera_explain_tickets,
     };
     let handle = tokio::spawn(async move {
         match input {

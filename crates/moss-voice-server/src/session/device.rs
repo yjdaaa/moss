@@ -321,8 +321,10 @@ impl<'a> Session<'a> {
             Some(McpPending::Call {
                 reply,
                 camera_dispatched_at,
+                simulated_camera,
             }) => {
-                let mut text = device_result_text(&payload);
+                let camera = simulated_camera.and_then(|waiting| waiting.upgrade());
+                let mut text = device_call_result_text(&payload, camera.as_deref());
                 if let Some(dispatched_at) = camera_dispatched_at {
                     let is_err = payload.get("error").is_some()
                         || payload
@@ -2723,12 +2725,64 @@ impl<'a> Session<'a> {
             self.last_verified_person = None;
             return Err("设备授权已撤销".into());
         }
-        let (Some(call), Some(device)) = (call, self.device_mcp.as_mut()) else {
+        let (Some(mut call), Some(device)) = (call, self.device_mcp.as_mut()) else {
             return Ok(());
         };
         let camera_dispatched_at =
             (call.name == "self.camera.take_photo").then(std::time::Instant::now);
         if camera_dispatched_at.is_some() {
+            if let Some(waiting) = &call.simulated_camera {
+                if call.reply.is_closed() {
+                    return Ok(());
+                }
+                let Some(turn) = self.turn.as_ref() else {
+                    return Ok(());
+                };
+                let gate = &self.shared.debug_gate;
+                let grant = crate::debug_api::DebugAuthGrant {
+                    generation: turn
+                        .debug_auth_generation
+                        .unwrap_or_else(|| gate.snapshot().generation),
+                };
+                let Some(consume) =
+                    self.shared
+                        .config
+                        .simulated_camera_consent
+                        .as_ref()
+                        .filter(|_| {
+                            device.ready
+                                && device.vision_url_sent
+                                && device.has_tool(&call.name)
+                                && gate.verify_grant(grant).is_ok()
+                        })
+                else {
+                    let _ = call
+                        .reply
+                        .send(crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.into());
+                    return Ok(());
+                };
+                let Some(tagged) = self.shared.simulated_camera_explain_tickets.issue(
+                    self.device_id,
+                    self.session_id,
+                    turn.turn_number,
+                    grant,
+                    waiting.clone(),
+                    consume,
+                ) else {
+                    let _ = call
+                        .reply
+                        .send(crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.into());
+                    return Ok(());
+                };
+                if gate.verify_grant(grant).is_err() || call.reply.is_closed() {
+                    return Ok(());
+                }
+                call.arguments["question"] = Value::String(tagged);
+            } else if let Some(question) = call.arguments.get("question").and_then(Value::as_str)
+                && crate::vision::camera_question_needs_escape(question)
+            {
+                call.arguments["question"] = Value::String(format!("\\{question}"));
+            }
             self.shared.vision_failures.clear(self.device_id);
         }
         let params = json!({"name": call.name, "arguments": call.arguments});
@@ -2738,6 +2792,7 @@ impl<'a> Session<'a> {
             McpPending::Call {
                 reply: call.reply,
                 camera_dispatched_at,
+                simulated_camera: call.simulated_camera,
             },
         );
         self.send_mcp(socket, payload).await

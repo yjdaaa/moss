@@ -556,6 +556,7 @@ enum McpPending {
     Call {
         reply: oneshot::Sender<String>,
         camera_dispatched_at: Option<std::time::Instant>,
+        simulated_camera: Option<std::sync::Weak<crate::vision::SimulatedCameraRequest>>,
     },
     /// 桌面端请求 `self.get_device_status`：结果不交给模型，直接写成设备快照
     Snapshot(&'static str),
@@ -895,12 +896,24 @@ impl DeviceMcp {
 
 /// 设备 `tools/call` 响应 → 交给模型的文字。
 pub(crate) fn device_result_text(payload: &Value) -> String {
+    device_call_result_text(payload, None)
+}
+
+fn device_call_result_text(
+    payload: &Value,
+    camera: Option<&crate::vision::SimulatedCameraRequest>,
+) -> String {
+    // 先清除固件回显的票据，截断后可能只剩半截，已无法匹配。
+    let clean = |text: String| match camera {
+        Some(request) => request.clean_reply(&text),
+        None => text,
+    };
     if let Some(error) = payload.get("error") {
         let message = error
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("未知错误");
-        return format!("设备工具出错：{message}");
+        return clean(format!("设备工具出错：{message}"));
     }
     let result = payload.get("result").cloned().unwrap_or(Value::Null);
     let texts: Vec<&str> = result
@@ -918,7 +931,7 @@ pub(crate) fn device_result_text(payload: &Value) -> String {
     } else {
         texts.join("\n")
     };
-    let body: String = body.chars().take(MAX_DEVICE_RESULT_CHARS).collect();
+    let body: String = clean(body).chars().take(MAX_DEVICE_RESULT_CHARS).collect();
     if result
         .get("isError")
         .and_then(Value::as_bool)
@@ -1382,6 +1395,7 @@ mod device_mcp_pending_tests {
             McpPending::Call {
                 reply,
                 camera_dispatched_at: None,
+                simulated_camera: None,
             },
             start,
         );
@@ -1392,6 +1406,7 @@ mod device_mcp_pending_tests {
             McpPending::Call {
                 reply: dropped_reply,
                 camera_dispatched_at: None,
+                simulated_camera: None,
             },
             start,
         );

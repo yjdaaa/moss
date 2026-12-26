@@ -3739,6 +3739,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
 
     struct CountingVisionProvider {
         calls: Arc<AtomicUsize>,
+        questions: Arc<Mutex<Vec<String>>>,
     }
     impl VisionProvider for CountingVisionProvider {
         fn explain<'a>(
@@ -3752,11 +3753,12 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
         }
         fn explain_with_meta<'a>(
             &'a self,
-            _: &'a str,
+            question: &'a str,
             _: &'a str,
             _: &'a [u8],
         ) -> BoxFuture<'a, Result<VisionReply, moss_voice_providers::vision::VisionFailure>>
         {
+            self.questions.lock().unwrap().push(question.to_owned());
             self.calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 Ok(VisionReply {
@@ -3769,6 +3771,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     }
     struct OneShotVisionFactory {
         calls: Arc<AtomicUsize>,
+        questions: Arc<Mutex<Vec<String>>>,
     }
     impl VisionFactory for OneShotVisionFactory {
         fn ready(&self) -> bool {
@@ -3778,6 +3781,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
             Some(VisionSession {
                 provider: Arc::new(CountingVisionProvider {
                     calls: self.calls.clone(),
+                    questions: self.questions.clone(),
                 }),
                 generation: 1,
             })
@@ -3794,34 +3798,22 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     let one_shot_grant = Arc::new(AtomicBool::new(false));
     let grant_for_cfg = one_shot_grant.clone();
 
-    let llm = Arc::new(FakeLlm {
-        rounds: Mutex::new(VecDeque::from([
-            // 第 1 次模拟轮（带一次性许可）：允许调用 1 次设备拍照
-            Round::Reply {
-                deltas: Vec::new(),
-                calls: vec![ToolCall::new(
-                    "c1",
-                    "device__self_camera_take_photo",
-                    r#"{"question":"看看前面"}"#,
-                )],
-                delay_ms: 0,
-            },
-            say(&["第一次看好了。"]),
-            // 第 2 次模拟轮（许可已被消费）：必须被拒绝
-            Round::Reply {
-                deltas: Vec::new(),
-                calls: vec![ToolCall::new(
-                    "c2",
-                    "device__self_camera_take_photo",
-                    r#"{"question":"再拍一张"}"#,
-                )],
-                delay_ms: 0,
-            },
-            say(&["第二次被拒绝了。"]),
-        ])),
-        ..Default::default()
-    });
-    let conversation = Conversation::new(
+    let questions = Arc::new(Mutex::new(Vec::new()));
+    let temp = tempfile::tempdir().unwrap();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(temp.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                Value::Bool(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let trace = laser_runtime::ProcessTrace::new(temp.path());
+    let llm = Arc::new(FakeLlm::default());
+    let mut conversation = Conversation::new(
         Arc::new(FakeAsr::default()),
         llm.clone(),
         Arc::new(FakeTts::default()),
@@ -3831,6 +3823,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
             ..ConversationSettings::default()
         },
     );
+    conversation.process_trace = Some(trace.clone());
     let registry = Arc::new(FakeRegistry::default());
     let server = VoiceServer::start(
         ServerConfig {
@@ -3841,6 +3834,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
             conversation: Some(Arc::new(conversation)),
             vision: Some(Arc::new(OneShotVisionFactory {
                 calls: vision_calls.clone(),
+                questions: questions.clone(),
             })),
             simulated_camera_consent: Some(Arc::new(move || {
                 grant_for_cfg.swap(false, Ordering::AcqRel)
@@ -3851,7 +3845,28 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
         registry.clone(),
     )
     .unwrap();
-    let _device = chat_device(&server, &registry, 1);
+    let mut device = allowed_device_with(&server, &registry, 1, true);
+    let init = read_mcp(&mut device);
+    reply_mcp(
+        &mut device,
+        &init["id"],
+        serde_json::json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}),
+    );
+    assert_eq!(read_mcp(&mut device)["method"], "notifications/initialized");
+    let list = read_mcp(&mut device);
+    reply_mcp(
+        &mut device,
+        &list["id"],
+        serde_json::json!({"tools":[
+            {"name":"self.camera.take_photo","description":"拍照","inputSchema":{"type":"object"}}
+        ]}),
+    );
+    wait_until("上报摄像头", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_tools.iter().any(|t| t == "self.camera.take_photo"))
+    });
 
     // 1) 开启测试时间窗，直接向 /mcp/vision/explain 上传 1x1 PNG：
     //    无一次性许可 -> 403 vision_simulated_consent_required 且 0 次识图外发
@@ -3877,12 +3892,12 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
         .no_proxy()
         .build()
         .unwrap();
-    let post_explain = || {
+    let post_explain = |question: &str| {
         let boundary = "----mossM5ExplainBoundary";
         let mut body = Vec::new();
         body.extend_from_slice(
             format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"question\"\r\n\r\n看看前面\r\n\
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"question\"\r\n\r\n{question}\r\n\
                  --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cam.png\"\r\nContent-Type: image/png\r\n\r\n"
             )
             .as_bytes(),
@@ -3903,7 +3918,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
             .unwrap()
     };
 
-    let denied = post_explain();
+    let denied = post_explain("看看前面");
     assert_eq!(denied.status(), 403);
     assert_eq!(
         denied.json::<Value>().unwrap()["error"]["code"],
@@ -3913,7 +3928,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
 
     // 授予 1 次桌面一次性许可 -> /mcp/vision/explain 放行 1 次、不写入 VisionPhotos，第 2 次立刻被拒
     one_shot_grant.store(true, Ordering::Release);
-    let allowed = post_explain();
+    let allowed = post_explain("看看前面");
     assert_eq!(allowed.status(), 200);
     assert_eq!(vision_calls.load(Ordering::SeqCst), 1);
     assert!(
@@ -3924,7 +3939,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
         server.shared.vision_photos.take(DEVICE).is_none(),
         "M5：测试时间窗内即使获一次性许可，也不得把模拟照片写入 VisionPhotos 留给后续轮次"
     );
-    let second_denied = post_explain();
+    let second_denied = post_explain("看看前面");
     assert_eq!(second_denied.status(), 403);
     assert_eq!(vision_calls.load(Ordering::SeqCst), 1);
 
@@ -3934,115 +3949,225 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
         crate::BenchWindowCloseReason::ScriptClosed,
         "关闭时间窗恢复真实对话",
     );
-    let real_ok = post_explain();
+    let real_ok = post_explain("看看前面");
     assert_eq!(real_ok.status(), 200, "M5：真实对话看图行为不得受影响");
     assert_eq!(vision_calls.load(Ordering::SeqCst), 2);
     let _ = server.shared.vision_photos.take(DEVICE);
 
-    // 2) 模拟轮次工具入口：授予一次性许可 -> 第 1 轮放行并当场消费，第 2 轮自动被模拟门禁拒绝
-    one_shot_grant.store(true, Ordering::Release);
-    let ack1 = server.inject_text(DEVICE, "帮我拍一下", true).unwrap();
-    wait_until("第 1 次模拟拍照轮完成", || {
+    let start = |question: &str, simulated| {
+        *llm.rounds.lock().unwrap() = VecDeque::from([
+            Round::Reply {
+                deltas: vec![],
+                calls: vec![ToolCall::new(
+                    "camera",
+                    "device__self_camera_take_photo",
+                    serde_json::json!({"question": question}).to_string(),
+                )],
+                delay_ms: 0,
+            },
+            say(&["看好了。"]),
+        ]);
         server
-            .shared
-            .state
-            .turn_detail(&ack1.turn_id)
-            .is_some_and(|d| d.status == "done")
-    });
-    assert!(
-        !one_shot_grant.load(Ordering::Acquire),
-        "M5：模拟轮次放行拍照工具时必须当场消费一次性许可"
-    );
-    let d1 = server.shared.state.turn_detail(&ack1.turn_id).unwrap();
-    assert!(
-        d1.tools
-            .iter()
-            .any(|t| t.name == "device__self_camera_take_photo" && !t.blocked),
-        "M5：有效一次性许可下第 1 次拍照工具应放行：{:?}",
-        d1.tools
-    );
-
-    let ack2 = server.inject_text(DEVICE, "再拍一下", true).unwrap();
-    wait_until("第 2 次模拟拍照轮完成", || {
-        server
-            .shared
-            .state
-            .turn_detail(&ack2.turn_id)
-            .is_some_and(|d| d.status == "done")
-    });
-    let d2 = server.shared.state.turn_detail(&ack2.turn_id).unwrap();
-    assert!(
-        d2.tools
-            .iter()
-            .any(|t| t.name == "device__self_camera_take_photo" && t.blocked),
-        "M5：一次性许可消费后第 2 次拍照工具必须被拒绝：{:?}",
-        d2.tools
-    );
-
-    // 在实际下发点截住设备调用，分别模拟正常上传和工具中断后才上传。
-    let tickets = &server.shared.simulated_camera_explain_tickets;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let device = crate::conversation::DeviceTools::new(&[], tx);
-    let context = ToolContext {
-        device_id: DEVICE.into(),
-        session_id: ack1.session_id.clone(),
-        requested_at: Instant::now(),
+            .inject_text(DEVICE, "帮我拍照", simulated)
+            .unwrap()
+            .turn_id
     };
-    let dispatch = |simulated| {
-        let device = device.clone();
-        let context = context.clone();
-        let tickets = tickets.clone();
-        debug_host.rt.spawn(async move {
-            device
-                .call(
-                    "self.camera.take_photo",
-                    "{}",
-                    &context,
-                    simulated,
-                    Some(&tickets),
-                )
-                .await
-        })
-    };
-    server.open_bench_window(DEVICE, 5).unwrap();
-    let task = dispatch(true);
-    let call = rx.blocking_recv().unwrap();
-    assert_eq!(post_explain().status(), 200);
-    assert_eq!(post_explain().status(), 403);
-    assert!(server.shared.vision_photos.take(DEVICE).is_none());
-    call.reply.send("完成".into()).unwrap();
-    debug_host.rt.block_on(task).unwrap();
-
-    let task = dispatch(true);
-    let _call = rx.blocking_recv().unwrap();
-    task.abort();
-    assert!(debug_host.rt.block_on(task).unwrap_err().is_cancelled());
-    one_shot_grant.store(true, Ordering::Release);
-    let before = vision_calls.load(Ordering::SeqCst);
-    let retry = dispatch(true);
-    debug_host.rt.block_on(async {
-        tokio::select! {
-            _ = rx.recv() => panic!("未结的模拟拍照不能被新票据覆盖"),
-            result = retry => { result.unwrap(); }
+    let next_capture = |device: &mut Device| loop {
+        if let Message::Text(text) = device.read().unwrap() {
+            let msg: Value = serde_json::from_str(&text).unwrap();
+            let payload = &msg["payload"];
+            if payload["params"]["name"] == "self.camera.take_photo" {
+                break (
+                    payload["id"].clone(),
+                    payload["params"]["arguments"]["question"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
         }
-    });
-    assert_eq!(post_explain().status(), 403, "迟到照片不能消费新的许可");
-    assert!(one_shot_grant.load(Ordering::Acquire));
-    debug_host.disable(&server);
+    };
+    let finish = |id: &str| {
+        wait_until("拍照轮次结束", || {
+            server
+                .turn_detail(id)
+                .is_some_and(|d| d.finished_at_ms.is_some())
+        });
+        server.turn_detail(id).unwrap()
+    };
+
+    // 模拟拍照下发后打断，真实拍照已下发才收到前一张照片。
+    one_shot_grant.store(true, Ordering::Release);
+    let interrupted = start("旧模拟问题", true);
+    let (_, old) = next_capture(&mut device);
+    assert!(!one_shot_grant.load(Ordering::Acquire));
+    send_json(
+        &mut device,
+        r#"{"type":"abort","reason":"wake_word_detected"}"#,
+    );
+    assert_eq!(finish(&interrupted).outcome, "interrupted");
+    let real_question = "请读出 __moss_camera_simulated__: 这段字";
+    let real = start(real_question, false);
+    let (id, wire) = next_capture(&mut device);
+    assert_eq!(wire, real_question);
+    let before = vision_calls.load(Ordering::SeqCst);
     assert_eq!(
-        post_explain().status(),
+        post_explain(&old).status(),
         403,
-        "迟到的模拟照片不得转成真实照片"
+        "真实拍照已发出，仍须拦截迟到的模拟照片"
     );
     assert_eq!(vision_calls.load(Ordering::SeqCst), before);
     assert!(server.shared.vision_photos.take(DEVICE).is_none());
-    let task = dispatch(false);
-    let call = rx.blocking_recv().unwrap();
-    assert_eq!(post_explain().status(), 200, "真实拍照重新放行");
-    assert_eq!(vision_calls.load(Ordering::SeqCst), before + 1);
-    call.reply.send("完成".into()).unwrap();
-    debug_host.rt.block_on(task).unwrap();
+    assert_eq!(post_explain(&wire).status(), 200);
+    assert_eq!(
+        server.shared.vision_photos.take(DEVICE).unwrap().question,
+        real_question
+    );
+    reply_mcp(
+        &mut device,
+        &id,
+        serde_json::json!({"content":[{"type":"text","text":"真实拍照完成"}]}),
+    );
+    assert_eq!(finish(&real).outcome, "done");
 
+    // 真问题与协议保留字完全撞名时，无损还原一次，不把文字递归当成指令。
+    let literal = "__moss_camera_simulated__:bad:这是用户输入";
+    let real_literal = start(literal, false);
+    let (id, escaped) = next_capture(&mut device);
+    assert_eq!(post_explain(&escaped).status(), 200);
+    assert_eq!(questions.lock().unwrap().last().unwrap(), literal);
+    assert_eq!(
+        server.shared.vision_photos.take(DEVICE).unwrap().question,
+        literal
+    );
+    reply_mcp(
+        &mut device,
+        &id,
+        serde_json::json!({"content":[{"type":"text","text":literal}]}),
+    );
+    assert_eq!(finish(&real_literal).outcome, "done");
+
+    // 参数错误时没有下发，许可应留给下一次实际拍照。
+    one_shot_grant.store(true, Ordering::Release);
+    finish(&start("   ", true));
+    assert!(one_shot_grant.load(Ordering::Acquire));
+
+    // 设备没拍成后可立刻重测，两次实际下发各用一份许可。
+    let failed = start("拍照失败", true);
+    let (id, failed_wire) = next_capture(&mut device);
+    assert!(!one_shot_grant.load(Ordering::Acquire));
+    // 回显跨过设备结果的 1500 字截断点，不能向模型泄露半截票据。
+    let error = format!("Failed to capture photo {}{failed_wire}", "错".repeat(1440));
+    reply_mcp(
+        &mut device,
+        &id,
+        serde_json::json!({"isError":true,"content":[{"type":"text","text":error}]}),
+    );
+    finish(&failed);
+    let partial_ticket = &failed_wire[..32];
+    let seen = format!("{:?}", llm.seen.lock().unwrap());
+    assert!(seen.contains("Failed to capture photo"));
+    assert!(!seen.contains(partial_ticket), "设备回显应在截断前去票");
+    one_shot_grant.store(true, Ordering::Release);
+    let question = "__moss_camera_simulated__:用户自己的文字:看看前面";
+    let retry = start(question, true);
+    let (id, tagged) = next_capture(&mut device);
+    assert!(!one_shot_grant.load(Ordering::Acquire));
+    assert_ne!(tagged, question);
+    assert!(tagged.ends_with(question));
+    assert_eq!(post_explain(&failed_wire).status(), 403);
+    assert_eq!(post_explain(&tagged).status(), 200);
+    assert_eq!(questions.lock().unwrap().last().unwrap(), question);
+    assert_eq!(post_explain(&tagged).status(), 403);
+    assert!(server.shared.vision_photos.take(DEVICE).is_none());
+    reply_mcp(
+        &mut device,
+        &id,
+        serde_json::json!({"content":[{"type":"text","text":tagged}]}),
+    );
+    let detail = finish(&retry);
+    assert!(
+        detail
+            .tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && !t.blocked)
+    );
+    let denied = finish(&start("再拍一张", true));
+    assert!(
+        denied
+            .tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && t.blocked)
+    );
+
+    let prefix = tagged.strip_suffix(question).unwrap();
+    let nonce = prefix
+        .strip_prefix("__moss_camera_simulated__:")
+        .unwrap()
+        .strip_suffix(':')
+        .unwrap();
+    assert_eq!(nonce.len(), 32);
+    assert!(
+        detail
+            .tools
+            .iter()
+            .any(|tool| tool.result.contains(question))
+    );
+    assert!(!format!("{:?}", llm.seen.lock().unwrap()).contains(nonce));
+    assert!(!format!("{detail:?}").contains(nonce));
+    assert!(!format!("{:?}", server.status().events).contains(nonce));
+    trace.flush();
+    let recorded: String =
+        std::fs::read_dir(temp.path().join(laser_runtime::process_trace::TRACE_DIR))
+            .unwrap()
+            .flatten()
+            .filter_map(|day| {
+                std::fs::read_to_string(
+                    day.path()
+                        .join(laser_runtime::process_trace::TIMELINE_JSONL),
+                )
+                .ok()
+            })
+            .collect();
+    assert!(recorded.contains(question));
+    assert!(!recorded.contains(nonce));
+    assert!(!recorded.contains(partial_ticket));
+
+    // 伪造、已撤销、重复的票据均不得消费刚签发的新许可或落入真实分支。
+    one_shot_grant.store(true, Ordering::Release);
+    let before = vision_calls.load(Ordering::SeqCst);
+    for invalid in [
+        &old,
+        &failed_wire,
+        &tagged,
+        "__moss_camera_simulated__:bad:伪造",
+    ] {
+        assert_eq!(post_explain(invalid).status(), 403);
+    }
+    assert!(one_shot_grant.load(Ordering::Acquire));
+    assert_eq!(vision_calls.load(Ordering::SeqCst), before);
+    assert!(server.shared.vision_photos.take(DEVICE).is_none());
+    let switched = start("切换调试授权", true);
+    let (id, stale) = next_capture(&mut device);
+    debug_host.enable(
+        &server,
+        "tok_n263_reopened_0123456789abcdef0123456789",
+        now,
+        now + 3600,
+    );
+    one_shot_grant.store(true, Ordering::Release);
+    assert_eq!(post_explain(&stale).status(), 403);
+    assert!(one_shot_grant.load(Ordering::Acquire));
+    reply_mcp(
+        &mut device,
+        &id,
+        serde_json::json!({"isError":true,"content":[]}),
+    );
+    finish(&switched);
+    debug_host.disable(&server);
+    assert_eq!(post_explain(&stale).status(), 403);
+    assert_eq!(vision_calls.load(Ordering::SeqCst), before);
+    assert!(server.shared.vision_photos.take(DEVICE).is_none());
     server.stop();
 }
 

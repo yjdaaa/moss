@@ -498,7 +498,6 @@ impl<'a> Session<'a> {
             Some(self.permission.clone()),
             manual_jev,
             self.shared.config.simulated_camera_consent.clone(),
-            Some(self.shared.simulated_camera_explain_tickets.clone()),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(

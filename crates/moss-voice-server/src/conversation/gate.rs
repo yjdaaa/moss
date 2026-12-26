@@ -130,7 +130,6 @@ impl Turn {
             let camera_sticky = self.camera_sticky.clone();
             let permission = self.permission.clone();
             let simulated_camera_consent = self.simulated_camera_consent.clone();
-            let simulated_camera_explain_tickets = self.simulated_camera_explain_tickets.clone();
             set.spawn(async move {
                 let began = Instant::now();
                 let device_target = device
@@ -164,19 +163,13 @@ impl Turn {
                 } else {
                     false
                 };
-                let blocked_reason = if effective_simulated {
+                let mut blocked_reason = if effective_simulated {
                     if is_camera_tool {
-                        if look_disabled {
-                            // 看图工具已关闭时不消费桌面一次性看图许可
-                            None
-                        } else if simulated_camera_consent
-                            .as_ref()
-                            .is_some_and(|consume| consume())
-                        {
-                            None
-                        } else {
-                            Some(crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned())
-                        }
+                        // 先确认有受控拍照路径。选源失败、缺设备、未下发都不消费许可。
+                        let routed = ((is_camera_look || redirect_legacy_camera) && host_look.is_some())
+                            || device_target.is_some_and(|(_, name)| name == "self.camera.take_photo");
+                        (!look_disabled && (!routed || simulated_camera_consent.is_none()))
+                            .then(|| crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned())
                     } else {
                         let trusted_ro = tools.trusted_read_only(&call.function.name);
                         crate::sim_guard::check_simulated_tool(
@@ -223,7 +216,7 @@ impl Turn {
                             permission.clone(),
                             turn_trace.clone(),
                             effective_simulated,
-                            simulated_camera_explain_tickets.as_ref(),
+                            simulated_camera_consent.as_ref(),
                         ),
                     )
                     .await
@@ -263,7 +256,7 @@ impl Turn {
                     let work = async {
                         match device_target {
                             Some((device, original)) => {
-                                device.call(original, &call.function.arguments, &context, effective_simulated, simulated_camera_explain_tickets.as_ref()).await
+                                device.call(original, &call.function.arguments, effective_simulated).await
                             }
                             None => {
                                 tools
@@ -281,6 +274,15 @@ impl Turn {
                                 ToolOutcome::Reply(format!("工具 {} 执行超时", call.function.name))
                             }
                         })
+                };
+                let outcome = if effective_simulated && is_camera_tool
+                    && matches!(&outcome, ToolOutcome::Reply(msg) if msg == crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON)
+                {
+                    let reason = crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON;
+                    blocked_reason = Some(reason.to_owned());
+                    ToolOutcome::Reply(crate::sim_guard::blocked_tool_reply(&call.function.name, reason))
+                } else {
+                    outcome
                 };
                 let elapsed_ms = began.elapsed().as_millis() as u64;
                 if let Some(wf_id) = simulated_preview_cancel_id {
