@@ -152,6 +152,8 @@ export function buildReportMarkdown({ runMeta, summary, redactOpts = {} }) {
     "",
   ];
 
+  const stopWarning = summary.results?.find((r) => r.test_id === "laser.dryrun" && r.reason?.includes("可能仍在运动"));
+  if (stopWarning) lines.splice(2, 0, "> **可能仍在运动，请到机器旁确认，必要时按实体急停**", "");
   const notTested = Array.isArray(summary.not_tested) ? summary.not_tested : [];
   if (notTested.length === 0) {
     lines.push("本次点名项目均已执行，无未测项目。", "");

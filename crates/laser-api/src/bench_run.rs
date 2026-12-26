@@ -3,7 +3,7 @@
 use super::*;
 use crate::access::BenchMotionRejection as Reject;
 use crate::process_trace::{BenchHeaderState, BenchTraceSource};
-use laser_device::{ConnectionSpec, RealtimeCommand};
+use laser_device::ConnectionSpec;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -72,8 +72,21 @@ struct Run {
 
 impl Run {
     fn revoke(&mut self, reason: &'static str) {
+        if self.reason == Some("checkpoint")
+            && matches!(
+                reason,
+                "dry_run_closed"
+                    | "shutdown"
+                    | "persist_failed"
+                    | "result_unknown"
+                    | "motion_failed"
+            )
+        {
+            self.reason = Some(reason);
+        }
         if self.reason.is_none() {
             self.reason = Some(reason);
+            self.stop_started = Some(Instant::now());
             if let Some(job) = self.job.upgrade() {
                 job.cancel.cancel();
             }
@@ -120,6 +133,7 @@ impl Run {
             "valid":self.reason.is_none(), "reason":self.reason, "actions":self.actions,
             "stopped":active.is_none() && self.actions.iter().all(|a| a.stopped),
             "active_job_id":active.as_ref().map(|j| &j.workflow_id),
+            "last_status_report":active.as_ref().and_then(|j|j.progress.status_report()),
             "ready":active.is_some_and(|j| !j.progress.preflighting.load(Ordering::Acquire) && !j.cancel.is_cancelled())
         })
     }
@@ -202,9 +216,13 @@ impl BenchRuns {
 
     pub(crate) fn failed_response(&self, data: &Value) {
         if let Ok(run) = Self::current(&mut self.lock()) {
-            let reason = match data["detail"]["error_code"].as_str() {
+            let reason = match data["detail"]["error_code"]
+                .as_str()
+                .or_else(|| data["detail"].as_str())
+            {
                 Some("workflow_persist_failed" | "calibration_persist_failed") => "persist_failed",
                 Some("dry_run_required") => "dry_run_closed",
+                Some("no_active_job") => "no_active_job",
                 _ => "motion_failed",
             };
             run.revoke(reason);
@@ -283,10 +301,7 @@ impl BenchRuns {
                             .stop_started
                             .is_some_and(|t| t.elapsed() >= Duration::from_millis(800))
                     {
-                        Some((job, true))
-                    } else if run.stop_started.is_none() {
-                        run.stop_started = Some(Instant::now());
-                        Some((job, false))
+                        Some(job)
                     } else {
                         None
                     }
@@ -297,13 +312,8 @@ impl BenchRuns {
                     None
                 }
             };
-            if let Some((job, reset)) = stop
-                && (reset
-                    || job
-                        .transport
-                        .write_realtime(RealtimeCommand::FeedHold)
-                        .is_err())
-            {
+            // JobWorker 在看到取消位后自己发 !，监护线程重复发可能晚于 0x18，把已复位的机器又置为 Hold。
+            if let Some(job) = stop {
                 let _ = crate::jobs::send_emergency_stop_transport(job.transport.as_ref());
                 return;
             }
@@ -438,6 +448,19 @@ impl ApiService {
         {
             return reject("bench_run_busy", "设备占用或连接已变化");
         }
+        // 与登记 active_jobs 同序，避免探测结束与签发之间插入用户作业。
+        let active = self.active_jobs.lock().unwrap_or_else(|p| p.into_inner());
+        let pending = self
+            .uncertain_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let launching = self
+            .launching_workflows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !active.is_empty() || !pending.is_empty() || !launching.active.is_empty() {
+            return reject("bench_run_busy", "当前有设备任务，不能开始空跑");
+        }
         let mut guard = self.bench_runs.lock();
         if REQUEST.get().0.is_some() && guard.is_none() {
             return Reject::RunInvalid.into_http_response();
@@ -475,11 +498,11 @@ impl ApiService {
             return e.into_http_response();
         }
         let runs = self.bench_runs.clone();
-        let active = self.active_jobs.clone();
+        let active_jobs = self.active_jobs.clone();
         let uncertain = self.uncertain_jobs.clone();
         if std::thread::Builder::new()
             .name("laser-bench-lease".into())
-            .spawn(move || runs.watch(id, &active, &uncertain))
+            .spawn(move || runs.watch(id, &active_jobs, &uncertain))
             .is_err()
         {
             return http_json(503, failure("无法启动空跑停机监护", None));

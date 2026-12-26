@@ -398,14 +398,25 @@ export async function executeAiTest(argv, options = {}) {
     return archive.finalize({ finalRunMeta, samples: allSamples, summary });
   };
 
+  let interrupted = false;
+  let resolveFinished;
+  const finished = new Promise((resolve) => { resolveFinished = resolve; });
   const unregisterSignals = registerSignalCleanup(async () => {
-    if (activeChild && !activeChild.killed) { try { activeChild.kill("SIGTERM"); } catch { /* ignore */ } }
+    interrupted = true;
+    const child = activeChild;
+    if (child) {
+      // Windows 的 kill("SIGTERM") 会直接强杀 Node 子进程。L2 通过 IPC 主动结束授权。
+      if (child.connected) child.send("stop-bench", () => {});
+      else if (!child.killed && !child.send) child.kill("SIGTERM");
+      await finished;
+    }
     finalizeRun("error", 1);
-  });
+  }, 15_000);
   const logStderr = (msg) => { if (!options.silent) process.stderr.write(`${redactAiText(msg, runRedactOpts)}\n`); };
 
   try {
     for (const targetId of opts.targets) {
+      if (interrupted) break;
       const def = getTestDef(targetId);
       if (def.status === "planned") {
         const now = new Date().toISOString();
@@ -436,7 +447,7 @@ export async function executeAiTest(argv, options = {}) {
       if (Array.isArray(res.samples)) allSamples.push(...res.samples);
     }
 
-    const written = finalizeRun();
+    const written = interrupted ? finalizeRun("error", 1) : finalizeRun();
     const payload = { ...written.summary, archive_dir: redactAiText(archiveDir, buildRedactOpts({})) };
     if (!options.silent) {
       if (opts.json) console.log(JSON.stringify(payload));
@@ -444,6 +455,7 @@ export async function executeAiTest(argv, options = {}) {
     }
     return { exitCode: written.summary.exit_code, payload, archiveDir, reportMd: written.reportMd };
   } finally {
+    resolveFinished();
     unregisterSignals();
   }
 }

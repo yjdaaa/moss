@@ -987,11 +987,11 @@ test("子脚本翻译：L1/L2 precheckBlocked→3、L2 0/0 退出 0 拦截、激
       failedScenarios: 1,
       safetyViolationCount: 0,
       errorViolationCount: 1,
-      cleanup: { triggered: true, allConfirmedStopped: false, unconfirmedCount: 1 },
+      unconfirmedStop: true,
     },
   });
   assert.equal(l2UnconfirmedStop.status, "failed");
-  assert.match(l2UnconfirmedStop.reason || "", /机器可能仍在运动，请人工确认/);
+  assert.match(l2UnconfirmedStop.reason || "", /可能仍在运动，请到机器旁确认，必要时按实体急停/);
 
   // 激光安全违反 -> exit 2
   const l0Safety = translateChildScriptOutcome({
@@ -1180,7 +1180,7 @@ test("续修 #1：probeLocalLaserWeb 只认 laser_connected===true，请求失�
   }
 });
 
-test("M1：旧版 MOSS 缺少 laser_bench_dry_run_enforced=true 时，probeLocalLaserWeb 与 run laser.dryrun 必须拒绝并提示更新 MOSS（零运动请求）", async () => {
+test("M1：旧版 MOSS 缺少 laser_bench_run_lease=true 时，probeLocalLaserWeb 与 run laser.dryrun 必须拒绝并提示更新 MOSS（零运动请求）", async () => {
   const rtDir = makeTempDir("moss-m1-old-laser-");
   const motionHits = [];
   const server = await startFakeDebugServer((rec, _req, res) => {
@@ -1195,7 +1195,7 @@ test("M1：旧版 MOSS 缺少 laser_bench_dry_run_enforced=true 时，probeLocal
         JSON.stringify({
           success: true,
           result: {
-            version: "0.6.0-old",
+            version: "0.6.0-old", laser_bench_dry_run_enforced: true,
             laser_connected: true,
             laser_dry_run_enabled: true,
           },
@@ -1216,7 +1216,7 @@ test("M1：旧版 MOSS 缺少 laser_bench_dry_run_enforced=true 时，probeLocal
     writeFileSync(join(rtDir, "settings.json"), JSON.stringify({ web_port: server.port }), "utf8");
     const probed = await probeLocalLaserWeb({ runtimeDir: rtDir });
     assert.equal(probed.reachable, true);
-    assert.equal(probed.laser_bench_dry_run_enforced, false);
+    assert.equal(probed.laser_bench_run_lease, false);
 
     const runRes = await executeAiTest(["run", "laser.dryrun", "--runtime-dir", rtDir], { silent: true });
     assert.equal(runRes.exitCode, 3, `旧版 MOSS 必须按 not_tested(3) 拒绝，实际：${JSON.stringify(runRes.payload)}`);

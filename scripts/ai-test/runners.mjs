@@ -302,7 +302,7 @@ export async function probeLocalLaserWeb({ runtimeDir = null, timeoutMs = 2_500 
   const rt = runtimeDir ? resolve(runtimeDir) : defaultRuntimeDir();
   const empty = {
     initialized: false, reachable: false, port: null,
-    laser_connected: null, laser_idle: null, laser_dry_run_enabled: null, laser_bench_dry_run_enforced: null, busy_jobs: null,
+    laser_connected: null, laser_idle: null, laser_dry_run_enabled: null, laser_bench_run_lease: null, busy_jobs: null,
   };
   if (!isRuntimeDirInitialized(rt)) {
     return { ...empty, reason_code: "moss_not_running", reason: "当前运行目录未初始化（MOSS 未在此运行目录启动，未探测默认端口）", next_step: "请先启动 MOSS 桌面端并在工作台连接激光雕刻机。" };
@@ -336,13 +336,13 @@ export async function probeLocalLaserWeb({ runtimeDir = null, timeoutMs = 2_500 
     ]);
     const sys = sysRes.ok ? (sysRes.data?.result ?? sysRes.data) : null;
     const sysValid = Boolean(sys && typeof sys === "object");
-    const stopJobs = stopRes.ok && Array.isArray(stopRes.data?.result?.jobs) ? stopRes.data.result.jobs : null;
+    const stopJobs = stopRes.ok && stopRes.data?.success === true && Array.isArray(stopRes.data?.result?.jobs) ? stopRes.data.result.jobs : null;
     return {
       initialized: true, reachable: true, port,
       laser_connected: sysValid ? sys.laser_connected === true : null,
       laser_idle: stopJobs !== null ? stopJobs.length === 0 : null,
       laser_dry_run_enabled: sysValid ? sys.laser_dry_run_enabled === true : null,
-      laser_bench_dry_run_enforced: sysValid ? sys.laser_bench_dry_run_enforced === true : null,
+      laser_bench_run_lease: sysValid ? sys.laser_bench_run_lease === true : null,
       busy_jobs: stopJobs,
       reason_code: !sysValid ? "system_info_unavailable" : stopJobs === null ? "stop_targets_unavailable" : null,
       reason: !sysValid ? "无法读取 /api/system/info，激光连接状态未知" : stopJobs === null ? "无法读取 /api/jobs/stop-targets，激光空闲状态未知" : null,
@@ -1256,12 +1256,17 @@ const CHILD_TRANSLATORS = {
           : "确认激光机已连且空闲，并由用户在桌面手动打开空跑开关。",
       );
     }
+    if (!summary || summary.unconfirmedStop) {
+      const unsafe = childExitCode === 2 || summary?.safetyViolationCount > 0;
+      return childOut("failed", unsafe ? 2 : 1, "device_dryrun", summary?.totalScenarios ?? 0, summary?.passedScenarios ?? 0, 1,
+        `可能仍在运动，请到机器旁确认，必要时按实体急停。${unsafe ? "另有安全检查未通过。" : ""}${summary ? "" : "未取得后端停机结论。"}`,
+        "核实机器已停止后查看空跑报告。");
+    }
     if (childExitCode === 2 || (summary?.safetyViolationCount ?? 0) > 0) {
       const total = Number(summary?.totalScenarios) || 0;
       const passed = Number(summary?.passedScenarios) || 0;
       return childOut("failed", 2, "device_dryrun", total, passed, Math.max(1, total - passed), `L2 真机空跑发现安全类违反（${summary?.safetyViolationCount ?? 1} 项）`, "立即检查子归档 report.md 与 status-reports.jsonl。");
     }
-    if (!summary) return childOut("error", 1, "device_dryrun", 0, 0, 0, `L2 脚本未生成 summary.json（exit=${childExitCode}）`, "检查 MOSS 运行状态与 stderr。");
     const total = Number(summary.totalScenarios) || 0;
     const passed = Number(summary.passedScenarios) || 0;
     const failed = Number(summary.failedScenarios) || Math.max(0, total - passed);
@@ -1269,20 +1274,8 @@ const CHILD_TRANSLATORS = {
     const notTestedIds = Array.isArray(summary.scenarios)
       ? summary.scenarios.filter((s) => s.status === "not_tested" || s.notTested || s.skipped).map((s) => s.id)
       : [];
-    if (summary.cleanup?.triggered && summary.cleanup.allConfirmedStopped === false) {
-      return childOut(
-        "failed",
-        1,
-        "device_dryrun",
-        total,
-        passed,
-        Math.max(1, failed),
-        `L2 中止清理存在 ${summary.cleanup.unconfirmedCount ?? 1} 个未确认停稳作业——机器可能仍在运动，请人工确认`,
-        "立即到激光机旁确认机器已停止并核查子归档 report.md。",
-      );
-    }
     if (total === 0) {
-      if (notTestedCount > 0 && (summary.errorViolationCount ?? 0) === 0 && !summary.dryRunClosedMidway && !summary.interruptedSignal) {
+      if (notTestedCount > 0 && (summary.errorViolationCount ?? 0) === 0 && !summary.abortReason && !summary.interruptedSignal) {
         return childOut(
           "not_tested",
           3,
@@ -1531,15 +1524,15 @@ export function countResultsJsonl(filePath) {
   return { total, ok, failed, badLines, contractErrors, modelsSeen: [...modelsSeen] };
 }
 
-function spawnNodeScript(scriptAbs, args, { cwd = REPO_ROOT, onChild = null, forwardToStderr = false } = {}) {
+function spawnNodeScript(scriptAbs, args, { cwd = REPO_ROOT, onChild = null, bench = false, forwardToStderr = false } = {}) {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [scriptAbs, ...args], { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [scriptAbs, ...args], { cwd, env: process.env, stdio: bench ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"] });
     onChild?.(child);
     let stdout = "", stderr = "";
     child.stdout.on("data", (c) => { const s = String(c); stdout += s; if (forwardToStderr) process.stderr.write(s); });
     child.stderr.on("data", (c) => { const s = String(c); stderr += s; if (forwardToStderr) process.stderr.write(s); });
     child.once("error", (err) => { onChild?.(null); resolvePromise({ code: 1, signal: null, stdout, stderr: `${stderr}\n${err.message}` }); });
-    child.once("exit", (code, signal) => { onChild?.(null); resolvePromise({ code: code ?? 1, signal, stdout, stderr }); });
+    child.once("close", (code, signal) => { onChild?.(null); resolvePromise({ code: code ?? 1, signal, stdout, stderr }); });
   });
 }
 
@@ -1592,10 +1585,10 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
         "请等待当前任务完成或确认停机，并确保本机 MOSS 接口正常。",
       );
     }
-    if (kind === "laser_dryrun" && probe.laser_bench_dry_run_enforced !== true) {
+    if (kind === "laser_dryrun" && probe.laser_bench_run_lease !== true) {
       return notTested(
-        "当前运行的 MOSS 版本不支持后端强制空跑门禁（laser_bench_dry_run_enforced 未为 true），拒绝运行 L2 空跑以防空跑到期后变真出光",
-        "请先更新 MOSS 到包含后端强制空跑门禁的版本后再试。",
+        "当前运行的 MOSS 版本不支持后端一次性空跑授权（laser_bench_run_lease 未为 true），拒绝运行 L2 空跑以防空跑到期后变真出光",
+        "请先更新 MOSS 到包含后端一次性空跑授权的版本后再试。",
       );
     }
     if (kind === "laser_dryrun" && probe.laser_dry_run_enabled !== true) {
@@ -1795,7 +1788,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   if (childOutDir && ["laser_sim", "laser_gcode", "laser_geometry", "laser_readonly", "laser_dryrun", "voice_asr", "voice_tts", "voice_live", "voice_e2e", "voice_regression"].includes(kind)) childArgs.push("--out-dir", childOutDir);
   if (kind === "voice_endpoint_review") childArgs.push("--dir", resolveProcessTraceDir(runtimeDir), "--json");
 
-  const runOut = await spawnNodeScript(scriptAbs, childArgs, { cwd: REPO_ROOT, onChild, forwardToStderr: !jsonMode });
+  const runOut = await spawnNodeScript(scriptAbs, childArgs, { cwd: REPO_ROOT, onChild, bench: kind === "laser_dryrun", forwardToStderr: !jsonMode });
   const childSummary = childOutDir ? readJsonQuiet(join(childOutDir, "summary.json")) : null;
   const rStats = kind === "voice_asr" && childOutDir ? countResultsJsonl(join(childOutDir, "results.jsonl")) : null;
   const translated = translateChildScriptOutcome({
@@ -1891,18 +1884,18 @@ export async function runDoctor({ runtimeDir = null } = {}) {
     laser_connected: chk(laserWeb.reachable && laserWeb.laser_connected === true, "user", laserWeb.reachable ? (laserWeb.laser_connected === true ? "激光雕刻机实时已连接" : laserWeb.laser_connected === false ? "激光机未连接（laser_connected=false）" : laserWeb.reason) : laserWeb.reason, "请用户在桌面工作台连接激光雕刻机并完成握手。"),
     laser_idle: chk(laserWeb.reachable && laserWeb.laser_idle === true, "wait", laserWeb.reachable ? (laserWeb.laser_idle === true ? "无活动或待确认停机任务" : laserWeb.laser_idle === false ? `存在 ${laserWeb.busy_jobs.length} 个活动/待确认停机任务` : laserWeb.reason) : "未连 MOSS，空闲状态未知", "等待当前激光任务完成或确认停机。"),
     laser_dry_run_switch: chk(
-      laserWeb.reachable && laserWeb.laser_bench_dry_run_enforced === true && laserWeb.laser_dry_run_enabled === true,
+      laserWeb.reachable && laserWeb.laser_bench_run_lease === true && laserWeb.laser_dry_run_enabled === true,
       "user",
       laserWeb.reachable
-        ? laserWeb.laser_bench_dry_run_enforced !== true
-          ? "当前运行的 MOSS 版本不支持后端强制空跑门禁，请先更新 MOSS"
+        ? laserWeb.laser_bench_run_lease !== true
+          ? "当前运行的 MOSS 版本不支持后端一次性空跑授权，请先更新 MOSS"
           : laserWeb.laser_dry_run_enabled === true
             ? "L2 空跑开关已开启（后端强制门禁已就绪）"
             : laserWeb.laser_dry_run_enabled === false
               ? "L2 空跑开关关闭"
               : laserWeb.reason
         : "未连 MOSS，开关状态未知",
-      laserWeb.reachable && laserWeb.laser_bench_dry_run_enforced !== true
+      laserWeb.reachable && laserWeb.laser_bench_run_lease !== true
         ? "请先更新 MOSS 桌面端，再打开空跑开关。"
         : "请用户在桌面「AI 中心 › 激光雕刻机测试」手动打开空跑开关。",
     ),

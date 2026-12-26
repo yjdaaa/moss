@@ -462,6 +462,16 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
     }
 
     fn write_realtime(&self, command: RealtimeCommand) -> Result<(), String> {
+        if !matches!(
+            command,
+            RealtimeCommand::EmergencyStop
+                | RealtimeCommand::StatusQuery
+                | RealtimeCommand::FeedHold
+                | RealtimeCommand::JogCancel
+        ) && self.permit.as_ref().is_some_and(|permit| !permit())
+        {
+            return Err("空跑授权已作废，拒绝实时运动控制".into());
+        }
         if matches!(command, RealtimeCommand::EmergencyStop) {
             self.modal_motion_safe.store(false, Ordering::Release);
         }
