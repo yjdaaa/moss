@@ -153,7 +153,8 @@ export async function getJson(path, options = {}) {
  */
 export async function postJson(path, body = {}, options = {}) {
   const wake = shouldWakeJobDock(path, body);
-  if (wake) dispatchJobWakeup();
+  // 刷新会带出几个查询，浏览器对同一地址的连接数有限：急停必须第一个发出去，刷新留到之后
+  if (wake && body?.action !== "emergency_stop") dispatchJobWakeup();
   try {
     return await requestJson(path, {
       method: "POST",

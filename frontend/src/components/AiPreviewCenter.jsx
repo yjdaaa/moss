@@ -6,6 +6,7 @@ import { hasDesktopSession } from "../authSession.js";
 import { showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
+import { estopPressCount } from "../estopBus.js";
 import { useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
@@ -403,7 +404,9 @@ export function AiPreviewCenter({
   const handleStart = async () => {
     if (busyRef.current) return undefined;
     return runExclusive(actionFlowRef, async () => {
+      const pressCount = estopPressCount();
       const launchId = await createLaunchId();
+      if (estopPressCount() !== pressCount) return;
       if (!launchId) return setFailure(GENERATION_UNAVAILABLE);
       if (!shown || shownIdRef.current !== shown.workflow_id) return;
       if (isExternalMachineBusy(connectionStatusRef.current, Boolean(jobRef.current))) {
