@@ -930,7 +930,7 @@ function decodeBase64Mask(b64) {
 
 // ---------- M4：真实 G-code 破坏自检（水平镜像、放大 3%、平移 1 mm、删连续出光、多加一线） ----------
 
-const SELF_CHECK_MUTATIONS = Object.freeze([
+const SELF_CHECK_PERTURBATIONS = Object.freeze([
   { id: "mirror_x", label: "水平镜像" },
   { id: "scale_plus_3pct", label: "放大 3%" },
   { id: "translate_1mm", label: "平移 1 mm" },
@@ -1110,7 +1110,7 @@ export function applyRealGcodeDestructiveMutation(gcodeText, parsed, kind) {
 function runCaseSelfCheck({ caseId, gcodeText, actualParsed, cmp, expected, sourceKind, lineSpacingMm, expectedPasses }) {
   const symmetricX = isExpectedHorizontallySymmetric(cmp.diffData, expected.bounds);
   const outcomes = {};
-  for (const mut of SELF_CHECK_MUTATIONS) {
+  for (const mut of SELF_CHECK_PERTURBATIONS) {
     if (mut.id === "mirror_x" && symmetricX) {
       outcomes[mut.id] = {
         status: "skipped_symmetric",
@@ -1939,7 +1939,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
       }
       selfCheckSummary = {
         enabled: true,
-        mutations: SELF_CHECK_MUTATIONS.map((m) => m.id),
+        mutations: SELF_CHECK_PERTURBATIONS.map((m) => m.id),
         expectedCatchCount,
         caughtCount,
         missedCount,
