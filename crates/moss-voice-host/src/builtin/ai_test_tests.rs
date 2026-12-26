@@ -284,7 +284,8 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
             let mode = fs::metadata(&quota_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "配额文件权限必须为 0600");
         }
-        let after_7 = builtin.reserve_debug_quota(7).unwrap();
+        let auth1 = builtin.current_debug_auth_grant_for_test();
+        let after_7 = builtin.reserve_debug_quota_for(auth1, 7).unwrap();
         assert_eq!(after_7.reserved, 7);
         assert_eq!(after_7.remaining, 93);
         builtin.shutdown();
@@ -301,17 +302,18 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     // 2. 删除 / 写坏 / 篡改指纹 -> 一律按已用完 429 拒绝，绝不当成 0
     let quota_path = temp.path().join(DEBUG_QUOTA_REL);
     let backup = fs::read(&quota_path).unwrap();
+    let auth2 = builtin2.current_debug_auth_grant_for_test();
 
     fs::remove_file(&quota_path).unwrap();
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
         "quota_exhausted"
     );
     assert_eq!(builtin2.status()["debug_inject"]["quota"]["remaining"], 0);
 
     fs::write(&quota_path, "{corrupt json").unwrap();
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
         "quota_exhausted"
     );
 
@@ -319,7 +321,7 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     wrong_fp["token_sha256"] = Value::String("0".repeat(64));
     fs::write(&quota_path, serde_json::to_vec(&wrong_fp).unwrap()).unwrap();
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
         "quota_exhausted"
     );
 
@@ -333,13 +335,14 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
         .unwrap();
     assert_eq!(reopened["debug_inject"]["quota"]["reserved"], 0);
     assert_eq!(reopened["debug_inject"]["quota"]["remaining"], 100);
+    let auth3 = builtin2.current_debug_auth_grant_for_test();
 
     // 4. 并发 16 线程各预扣 10 次 -> 恰好 10 次成功、6 次 429，绝不超扣
     let mut threads = Vec::new();
     for _ in 0..16 {
         let b = builtin2.clone();
         threads.push(std::thread::spawn(move || {
-            b.reserve_debug_quota(10).is_ok()
+            b.reserve_debug_quota_for(auth3, 10).is_ok()
         }));
     }
     let ok_count = threads
@@ -349,7 +352,7 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
         .count();
     assert_eq!(ok_count, 10, "并发预扣最多允许 10 × 10 = 100，绝不能超扣");
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth3, 1).unwrap_err().code,
         "quota_exhausted"
     );
 
@@ -385,7 +388,14 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     builtin2.start().unwrap();
 
     // 先预扣 98 次，剩余 2 次
-    assert_eq!(builtin2.reserve_debug_quota(98).unwrap().remaining, 2);
+    let auth4 = builtin2.current_debug_auth_grant_for_test();
+    assert_eq!(
+        builtin2
+            .reserve_debug_quota_for(auth4, 98)
+            .unwrap()
+            .remaining,
+        2
+    );
 
     let base = format!("http://127.0.0.1:{port}");
     // 未带 accept_cost -> 403 cost_not_accepted，0 外发，剩余仍为 2
@@ -1202,6 +1212,7 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
                 disable_http_retries: true,
                 skip_unbound_jev: true,
                 check_vram_conflict: true,
+                expected_registry_revision: None,
                 before_outbound: None,
             },
         )
@@ -2143,6 +2154,7 @@ fn item7_ws_slot_probe_returns_null_http_status_and_local_tts_error_reports_loca
                 disable_http_retries: true,
                 skip_unbound_jev: true,
                 check_vram_conflict: false,
+                expected_registry_revision: None,
                 before_outbound: None,
             },
         )
@@ -2280,14 +2292,18 @@ fn polish_glued_path_redaction_quota_high_water_and_token_restore_bounds() {
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
         .unwrap();
-    assert_eq!(builtin.reserve_debug_quota(12).unwrap().reserved, 12);
+    let auth = builtin.current_debug_auth_grant_for_test();
+    assert_eq!(
+        builtin.reserve_debug_quota_for(auth, 12).unwrap().reserved,
+        12
+    );
 
     let quota_path = temp.path().join(DEBUG_QUOTA_REL);
     let mut q: Value = serde_json::from_slice(&fs::read(&quota_path).unwrap()).unwrap();
     q["reserved"] = serde_json::json!(1);
     fs::write(&quota_path, serde_json::to_vec(&q).unwrap()).unwrap();
 
-    let after_tamper = builtin.reserve_debug_quota(1).unwrap();
+    let after_tamper = builtin.reserve_debug_quota_for(auth, 1).unwrap();
     assert_eq!(
         after_tamper.reserved, 13,
         "配额文件被改小时必须取内存高水位（12）再加 1 = 13，实际：{after_tamper:?}"
@@ -2412,6 +2428,1163 @@ fn polish_jev_connectivity_vs_timeout_and_manifest_tts_paid_consistency() {
     assert_eq!(
         jev_res["error"]["category"], "connectivity",
         "Jev 连不上必须归类 connectivity 而非 unknown：{jev_res}"
+    );
+
+    builtin.shutdown();
+}
+
+fn install_stub_tts_model(builtin: &BuiltinVoice, model_id: &str) {
+    let spec = local_models::spec(model_id).unwrap();
+    let dir = local_models::install_path(builtin.models.root(), spec);
+    fs::create_dir_all(&dir).unwrap();
+    for rel in spec.required {
+        let f = fs::File::create(dir.join(rel)).unwrap();
+        if *rel == spec.path {
+            f.set_len(spec.size).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn install_fake_speech_script(builtin: &BuiltinVoice, script_body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = builtin.models.speech_runtime_root().join("speech");
+    fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("speech");
+    fs::write(&bin, script_body).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[test]
+fn round2_m1_heavy_local_tts_bench_must_not_deadlock_and_switches_models_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 真实路径：绝不开 heavy_tts_conflict_for_test，安装重型模型 qwen3_tts_0_6b
+    install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
+
+    // 1. 不得自死锁：3 秒内必须返回响应（缺 speech 引擎应返回 409 local_runtime_missing，绝不能卡死）
+    let (tx, rx) = std::sync::mpsc::channel();
+    let base_c = base.clone();
+    let tok_c = token.clone();
+    std::thread::spawn(move || {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let res = client
+            .post(format!("{base_c}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {tok_c}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+            .send()
+            .map(|r| {
+                (
+                    r.status().as_u16(),
+                    r.json::<Value>().unwrap_or(Value::Null),
+                )
+            });
+        let _ = tx.send(res);
+    });
+    let (status, body) = rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("M1：重型本地合成走真实显存冲突检查时卡死（死锁）")
+        .expect("M1：请求超时或断连（疑似死锁）");
+    assert_eq!(status, 409, "无 speech 引擎应返 409：{body}");
+    assert_eq!(body["error"], "local_runtime_missing", "{body}");
+
+    // 2. Unix 下用真子进程桩验证：横评占着重型模型时外部显存检查能看见冲突，横评自己切模型时先放旧再起新不自拦
+    #[cfg(unix)]
+    {
+        install_stub_tts_model(&builtin, "qwen3_tts_1_7b");
+        // 假 speech：devices 立即退出；serve 输出 ready，收到合成请求返回一段合法 24kHz PCM
+        let wav_b64 = {
+            let pcm_bytes: Vec<u8> = vec![0u8; 4800];
+            moss_voice::models::encode_base64(&pcm_bytes)
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
+             printf '{{\"type\":\"ready\"}}\\n'\n\
+             while IFS= read -r line; do\n\
+               id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+               [ -z \"$id\" ] && id=1\n\
+               printf '{{\"type\":\"chunk\",\"id\":\"%s\",\"seq\":0,\"pcm\":\"{wav_b64}\"}}\\n' \"$id\"\n\
+               printf '{{\"type\":\"end\",\"id\":\"%s\"}}\\n' \"$id\"\n\
+             done\n"
+        );
+        install_fake_speech_script(&builtin, &script);
+        let client = blocking_client();
+
+        let r1 = client
+            .post(format!("{base}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+            .send()
+            .unwrap();
+        assert_eq!(
+            r1.status(),
+            200,
+            "首次启动重型本地模型应成功：{}",
+            r1.text().unwrap_or_default()
+        );
+
+        // 外部整链/真实对话视角必须看得到横评正在占用重型显存
+        let ext_local = moss_voice::settings::BuiltinLocal {
+            tts: true,
+            tts_model: "qwen3_tts_1_7b".into(),
+            ..Default::default()
+        };
+        let ext_err = builtin
+            .precheck_chain_vram_conflict(&ext_local, false)
+            .expect_err("横评存活着重型子进程时，外部整链/对话检查必须看到显存冲突");
+        assert_eq!(ext_err.code, "vram_conflict");
+
+        // 横评自己换另一款重型模型：先释放旧进程再起新进程，绝不能误拦自己
+        let r2 = client
+            .post(format!("{base}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_1_7b", "text": "你好"}))
+            .send()
+            .unwrap();
+        assert_eq!(
+            r2.status(),
+            200,
+            "横评自己切换重型模型应先释旧再起新，不能误拦自己：{}",
+            r2.text().unwrap_or_default()
+        );
+    }
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m2_reopen_switch_does_not_permanently_break_heavy_local_tts() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+
+    install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
+    #[cfg(unix)]
+    {
+        let script = "#!/bin/sh\n\
+             if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
+             sleep 0.1\n\
+             printf '{\"type\":\"fatal\",\"error\":{\"message\":\"reached_real_spawn_after_reopen\"}}\\n'\n";
+        install_fake_speech_script(&builtin, script);
+    }
+
+    // 开启 -> 关闭 -> 再开启（不重启语音服务）
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
+        .unwrap();
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+
+    // 跨平台校验 stopping 标志未被关开关永久置真
+    let bench_ctrl = builtin
+        .debug_tts_bench
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("语音运行中应存在 debug_tts_bench");
+    assert!(
+        !bench_ctrl.is_stopping_for_test(),
+        "M2：关闭调试开关绝不能把横评控制器的 stopping 永久置真"
+    );
+    #[cfg(unix)]
+    {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let res = client
+            .post(format!("http://127.0.0.1:{port}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+            .send()
+            .expect("M2：重开后重型合成不得死锁或超时");
+        let body: Value = res.json().unwrap();
+        let msg = body["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("reached_real_spawn_after_reopen"),
+            "M2：关开关后重开，重型合成必须能走到真正启动子进程，不能因残留 stopping 永远报已取消：{body}"
+        );
+    }
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_s2_disable_switch_broadcasts_cancel_and_does_not_hold_server_lock_waiting_worker() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+
+    // 模拟在途测试取消通道 + 正在加载/占用横评 worker 锁的慢任务
+    let auth = builtin.current_debug_auth_grant_for_test();
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let _active_cancel = builtin
+        .register_active_ai_test_cancel_for(auth, cancel_tx)
+        .unwrap();
+    let bench_ctrl = builtin
+        .debug_tts_bench
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("语音运行中应存在 debug_tts_bench");
+    let worker_held = bench_ctrl.lock_worker_for_test();
+
+    let builtin_bg = builtin.clone();
+    let disable_thread = std::thread::spawn(move || {
+        builtin_bg
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
+            .unwrap();
+    });
+
+    // 等待短时间让关开关跑到回收横评进程一步
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !*cancel_rx.borrow() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        *cancel_rx.borrow(),
+        "S2：关开关必须在等待子进程回收前先广播取消信号"
+    );
+    // 即使横评 worker 锁尚未释放，server 锁也必须已经放开（绝不拿着 server 锁等模型加载结束）
+    let mut server_free = false;
+    let server_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < server_deadline {
+        if builtin.server.try_lock().is_ok() {
+            server_free = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(worker_held);
+    disable_thread.join().unwrap();
+    assert!(
+        server_free,
+        "S2：关开关回收子进程期间绝不能持有 server 锁阻塞状态查询与停服"
+    );
+
+    builtin.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn round2_s3_tts_bench_error_messages_are_scrubbed() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+
+    install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
+    let script = "#!/bin/sh\n\
+         if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
+         printf '{\"type\":\"fatal\",\"error\":{\"message\":\"模型文件不存在：/Users/张三/Library/Application Support/MOSS/qwen.gguf\"}}\\n'\n";
+    install_fake_speech_script(&builtin, script);
+
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let res = client
+        .post(format!("http://127.0.0.1:{port}/debug/v1/tts/synthesize"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+        .send()
+        .expect("S3：请求不应超时");
+    assert_eq!(res.status(), 500);
+    let body: Value = res.json().unwrap();
+    let msg = body["message"].as_str().unwrap_or("");
+    assert!(
+        !msg.contains("/Users/")
+            && !msg.contains("张三")
+            && !msg.contains("Application Support")
+            && !msg.contains("qwen.gguf"),
+        "S3：离线合成报错不得原样泄露完整本机路径：{msg}"
+    );
+    assert!(
+        msg.contains("<path>"),
+        "S3：离线合成报错路径应脱敏为 <path>：{msg}"
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m3_listener_exit_callback_waiting_on_server_lock_must_not_overwrite_new_port() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+
+    // 按真实竞态顺序复现：先拿住 server 锁 -> 清空旧代端口 -> 启动退出回调并让它卡在 server 锁上
+    // -> 在持有 server 锁期间登记新代端口并同步 -> 释放 server 锁让旧回调继续跑完 -> 新端口绝不能被旧列表覆盖
+    let server_guard = builtin.server.lock().unwrap();
+    builtin.debug_listener_live_ports.lock().unwrap().clear();
+    let exit_cb = builtin.make_on_listener_exit_callback();
+    exit_cb();
+    // 等待退出回调后台线程启动并阻塞在 server 锁上（旧代码此处已提前把空列表抄走）
+    std::thread::sleep(Duration::from_millis(80));
+
+    let new_port: u16 = 19888;
+    builtin
+        .debug_listener_live_ports
+        .lock()
+        .unwrap()
+        .insert(9999, new_port);
+    builtin.sync_live_voice_ports_for(server_guard.as_ref());
+    assert!(
+        host.api_service.forbid_loopback_ports().contains(&new_port),
+        "新端口刚登记时应在保护集合中"
+    );
+
+    // 放行等待在 server 锁上的旧监听退出回调
+    drop(server_guard);
+    std::thread::sleep(Duration::from_millis(120));
+
+    assert!(
+        host.api_service.forbid_loopback_ports().contains(&new_port),
+        "M3：旧监听退出回调等在 server 锁上放行后，绝不能用旧端口列表覆盖新端口 {new_port}（实际：{:?}）",
+        host.api_service.forbid_loopback_ports()
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m4a_slow_body_upload_across_close_reopen_must_not_spend_new_quota() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    super::super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::LocalGateway,
+        &format!("http://{addr}/v1"),
+        None,
+        "m4-model",
+        moss_ai_protocol::registry::SlotExtras::default(),
+    );
+
+    // 开启第 1 代开关
+    let st1 = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port1 = st1["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token1 = read_debug_token(temp.path());
+
+    // 用第 1 代令牌发请求头 + 半截请求体，让请求通过鉴权中间件后停在读请求体阶段
+    let full_body = r#"{"accept_cost":true}"#;
+    let split = full_body.len() / 2;
+    let mut stream = TcpStream::connect(("127.0.0.1", port1)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let head = format!(
+        "POST /debug/v1/ai/slots/voice_llm/test HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port1}\r\n\
+         Authorization: Bearer {token1}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        full_body.len(),
+        &full_body[..split]
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+
+    // 请求体传到一半时关闭开关再重新开启（签发第 2 代新令牌与新 100 配额）
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
+        .unwrap();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+
+    // 补发剩余半截请求体
+    stream.write_all(&full_body.as_bytes()[split..]).unwrap();
+    stream.flush().unwrap();
+    let mut raw_resp = String::new();
+    let _ = stream.read_to_string(&mut raw_resp);
+
+    assert!(
+        !raw_resp.starts_with("HTTP/1.1 200"),
+        "M4a：旧令牌请求在关后重开后补完请求体绝不能返回 200：{raw_resp}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "M4a：旧令牌请求在关后重开后必须 0 外发，实际：{}",
+        hits.load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        builtin.status()["debug_inject"]["quota"]["reserved"],
+        0,
+        "M4a：旧令牌请求绝不能扣用第 2 代新令牌配额（实际：{}）",
+        builtin.status()["debug_inject"]["quota"]
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m4b_reopen_and_expiry_cleanup_cancel_old_gen_without_touching_new_gen() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    // 第 1 代开启并登记旧代任务取消通道
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let old_token = read_debug_token(temp.path());
+    let old_auth = builtin.current_debug_auth_grant_for_test();
+    let (old_tx, old_rx) = tokio::sync::watch::channel(false);
+    let _old_guard = builtin
+        .register_active_ai_test_cancel_for(old_auth, old_tx)
+        .unwrap();
+
+    // 模拟第 1 代过期后用户抢先重开（不经过关闭，直接开启第 2 代）
+    builtin.expire_debug_inject_for_test();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let new_auth = builtin.current_debug_auth_grant_for_test();
+    assert_ne!(old_auth.generation, new_auth.generation);
+    let (new_tx, new_rx) = tokio::sync::watch::channel(false);
+    let _new_guard = builtin
+        .register_active_ai_test_cancel_for(new_auth, new_tx)
+        .unwrap();
+
+    assert!(
+        *old_rx.borrow(),
+        "M4b：重开开关时必须先取消第 1 代已登记任务"
+    );
+    assert!(!*new_rx.borrow(), "M4b：新代已登记任务绝不能被重开误取消");
+
+    // 模拟旧代过期回调延迟到达时已有新令牌：必须精准取消旧代遗留任务，且绝不动新代任务或新令牌
+    let (late_old_tx, late_old_rx) = tokio::sync::watch::channel(false);
+    builtin
+        .active_ai_test_cancels
+        .lock()
+        .unwrap()
+        .push(ActiveAiTestCancelEntry {
+            generation: old_auth.generation,
+            tx: late_old_tx,
+        });
+    builtin.revoke_debug_inject_after_expiry(
+        Some(&old_token),
+        Some(old_auth.generation),
+        moss_voice_server::BenchWindowCloseReason::TokenExpired,
+        "调试令牌已失效",
+    );
+    assert!(
+        *late_old_rx.borrow(),
+        "M4b：延迟到达的旧代过期清理必须取消旧代已登记任务"
+    );
+    assert!(!*new_rx.borrow(), "M4b：旧代过期清理绝不能动新代已登记任务");
+    assert_eq!(
+        builtin.status()["debug_inject"]["enabled"],
+        true,
+        "M4b：旧代过期清理绝不能关闭已重开的新入口"
+    );
+    // 旧代 auth 试图直接预扣或登记必须被拒绝且 0 预扣
+    assert_eq!(
+        builtin
+            .reserve_debug_quota_for(old_auth, 1)
+            .unwrap_err()
+            .http_status,
+        401
+    );
+    assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 0);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m4c_shutdown_window_disables_gate_before_cancel_and_preserves_disk_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+
+    let token1 = {
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &format!("http://{addr}/v1"),
+            None,
+            "m4c-model",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        let st1 = builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+        let port1 = st1["debug_inject"]["port"].as_u64().unwrap() as u16;
+        let token1 = read_debug_token(temp.path());
+
+        let full_body = r#"{"accept_cost":true}"#;
+        let split = full_body.len() / 2;
+        let mut stream = TcpStream::connect(("127.0.0.1", port1)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let head = format!(
+            "POST /debug/v1/ai/slots/voice_llm/test HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port1}\r\n\
+             Authorization: Bearer {token1}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{}",
+            full_body.len(),
+            &full_body[..split]
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+
+        // 退出窗口：触发 stop_debug_api_listener_for_shutdown（同时半截请求补齐剩余正文）
+        let builtin_sd = builtin.clone();
+        let sd_thread = std::thread::spawn(move || {
+            builtin_sd.stop_debug_api_listener_for_shutdown();
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        stream.write_all(&full_body.as_bytes()[split..]).unwrap();
+        stream.flush().unwrap();
+        let mut raw_resp = String::new();
+        let _ = stream.read_to_string(&mut raw_resp);
+        sd_thread.join().unwrap();
+
+        assert!(
+            !raw_resp.starts_with("HTTP/1.1 200"),
+            "M4c：退出程序窗口内补完的请求绝不能返回 200：{raw_resp}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "M4c：退出窗口内绝不能发出任何上游请求"
+        );
+        builtin.shutdown();
+        token1
+    };
+
+    // 磁盘令牌、元数据与配额文件完整保留，重启仍能恢复且已用为 0
+    assert!(temp.path().join(DEBUG_TOKEN_REL).is_file());
+    assert!(temp.path().join(DEBUG_QUOTA_REL).is_file());
+    let host2 =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin2 = init(Some(host2)).0.unwrap();
+    let st2 = builtin2.status();
+    assert_eq!(st2["debug_inject"]["enabled"], true, "重启后应恢复令牌");
+    assert_eq!(st2["debug_inject"]["quota"]["reserved"], 0);
+    assert_eq!(read_debug_token(temp.path()), token1);
+    builtin2.shutdown();
+}
+
+#[test]
+fn round2_s1_mid_chain_registry_change_aborts_subsequent_cloud_outbound() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 生成合法 16 kHz 人声波形 WAV
+    let mut pcm = vec![0i16; 16_000];
+    for (i, sample) in pcm.iter_mut().enumerate().skip(1600).take(11_200) {
+        let t = i as f32 / 16_000.0;
+        *sample = ((t * 440.0 * std::f32::consts::TAU).sin() * 14_000.0) as i16;
+    }
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&pcm, 16_000);
+    let wav_b64 = moss_voice::models::encode_base64(&wav_bytes);
+
+    let llm_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mutate_on_asr = Arc::new(AtomicBool::new(true));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let fake_base = format!("http://{fake_addr}/v1");
+    let host_bg = host.clone();
+    let fake_base_bg = fake_base.clone();
+    let llm_hits_bg = llm_hits.clone();
+    let mutate_flag = mutate_on_asr.clone();
+    let wav_bg = wav_bytes.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && req_buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req_buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if first_line.contains("/audio/transcriptions") {
+                // 整链中途（ASR 执行期间）篡改账本绑定，触发 registry_revision 递增
+                if mutate_flag.swap(false, Ordering::SeqCst) {
+                    super::super::registry_bridge::test_bind_quick_slot(
+                        &host_bg,
+                        ModelSlotKind::VoiceLlm,
+                        ProviderProtocolFamily::LocalGateway,
+                        &fake_base_bg,
+                        None,
+                        "mutated-mid-chain-llm",
+                        moss_ai_protocol::registry::SlotExtras::default(),
+                    );
+                }
+                let body = r#"{"text":"你好，请简短回答"}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/chat/completions") {
+                llm_hits_bg.fetch_add(1, Ordering::SeqCst);
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到。\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.contains("/audio/speech") {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav_bg.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&wav_bg);
+            }
+        }
+    });
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_local.vad = false;
+    vs.builtin_local.asr = false;
+    vs.builtin_local.tts = false;
+    vs.builtin_local.jev_filter_enabled = false;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    for (slot, model) in [
+        (ModelSlotKind::VoiceAsr, "whisper-1"),
+        (ModelSlotKind::VoiceLlm, "initial-llm"),
+        (ModelSlotKind::VoiceTts, "tts-1"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let res = blocking_client()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/voice/chain-test"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "accept_cost": true,
+            "audio_wav_base64": wav_b64,
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        409,
+        "S1：整链中途账本变更必须中止后续云端外发并返回 409 config_changed，实际：{}",
+        res.status()
+    );
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["error"], "config_changed", "{body}");
+    assert_eq!(
+        llm_hits.load(Ordering::SeqCst),
+        0,
+        "S1：整链中途改绑定后，后续大模型必须 0 外发"
+    );
+
+    // 桌面整链行为不变：即使中途账本变更，桌面按钮仍继续跑完不因 AI 修订锁中断
+    mutate_on_asr.store(true, Ordering::SeqCst);
+    let desktop_out = builtin
+        .chain_test(&serde_json::json!({"audio_wav_base64": wav_b64}))
+        .unwrap();
+    assert_eq!(
+        desktop_out["ok"], true,
+        "S1：桌面整链不受 AI 入口账本修订中止门禁影响：{desktop_out}"
+    );
+    assert!(llm_hits.load(Ordering::SeqCst) >= 1);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_s4_path_redaction_covers_cjk_usernames_and_spaces() {
+    let cases = [
+        (
+            "模型文件不存在：/Users/张三/moss/data.json，请重试",
+            &["张三", "moss", "data.json", "/Users"][..],
+            &["模型文件不存在：", "<path>", "，请重试"][..],
+        ),
+        (
+            "读取 /Users/alice/Library/Application Support/MOSS/models/qwen.gguf 失败",
+            &["alice", "Application", "Support", "MOSS", "qwen.gguf"][..],
+            &["读取 ", "<path>"][..],
+        ),
+        (
+            r"找不到 C:\Users\张三\AppData\Local\My App\bin\speech.exe（错误 2）",
+            &["张三", "AppData", "My App", "speech.exe"][..],
+            &["找不到 ", "<path>", "（错误 2）"][..],
+        ),
+        (
+            r"加载 C:\Program Files (x86)\MOSS\a.bin，请检查",
+            &["Program Files", "(x86)", "MOSS", "a.bin"][..],
+            &["加载 ", "<path>", "，请检查"][..],
+        ),
+        (
+            "错误 (/home/李四/桌面/项目 文件/a.txt)",
+            &["李四", "桌面", "项目", "a.txt"][..],
+            &["(<path>)"][..],
+        ),
+    ];
+    for (raw, forbidden, required) in cases {
+        let out = scrub_and_truncate_debug_text(raw, 240);
+        for bad in forbidden {
+            assert!(
+                !out.contains(bad),
+                "S4：路径脱敏不得残留敏感片段 `{bad}`\n原文：{raw}\n结果：{out}"
+            );
+        }
+        for must in required {
+            assert!(
+                out.contains(must),
+                "S4：路径脱敏应保留上下文或 <path> `{must}`\n原文：{raw}\n结果：{out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn round2_s5_slot_probe_reports_real_http_status_not_hardcoded_200() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 所有 3 个槽位均让假上游返回真实的 HTTP 201 Created，验证后端传真实状态码而非写死 200
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&vec![1000i16; 3200], 16_000);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let wav_bg = wav_bytes.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && req_buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req_buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if first_line.contains("/chat/completions") {
+                let body = r#"{"choices":[{"message":{"content":"OK"}}]}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/audio/transcriptions") {
+                let body = r#"{"text":"你好"}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/audio/speech") {
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav_bg.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&wav_bg);
+            }
+        }
+    });
+
+    let fake_base = format!("http://{fake_addr}/v1");
+    for (slot, model) in [
+        (ModelSlotKind::DrawText, "draw-text-201"),
+        (ModelSlotKind::VoiceAsr, "whisper-201"),
+        (ModelSlotKind::VoiceTts, "tts-201"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let client = blocking_client();
+
+    for slot_name in ["draw_text", "voice_asr", "voice_tts"] {
+        let body: Value = client
+            .post(format!(
+                "http://127.0.0.1:{port}/debug/v1/ai/slots/{slot_name}/test"
+            ))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(body["ok"], true, "{slot_name}: {body}");
+        assert_eq!(
+            body["http_status"], 201,
+            "S5：{slot_name} 必须返回真实状态码 201 而非写死的 200：{body}"
+        );
+    }
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_s6_loopback_gateway_chain_steps_report_local_gateway_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let mut pcm = vec![0i16; 16_000];
+    for (i, sample) in pcm.iter_mut().enumerate().skip(1600).take(11_200) {
+        let t = i as f32 / 16_000.0;
+        *sample = ((t * 440.0 * std::f32::consts::TAU).sin() * 14_000.0) as i16;
+    }
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&pcm, 16_000);
+    let wav_b64 = moss_voice::models::encode_base64(&wav_bytes);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let wav_bg = wav_bytes.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && req_buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req_buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if first_line.contains("/audio/transcriptions") {
+                let body = r#"{"text":"你好，请简短回答"}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/chat/completions") {
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到。\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.contains("/audio/speech") {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav_bg.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&wav_bg);
+            }
+        }
+    });
+
+    let fake_base = format!("http://{fake_addr}/v1");
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_local.vad = false;
+    vs.builtin_local.asr = false;
+    vs.builtin_local.tts = false;
+    vs.builtin_local.jev_filter_enabled = false;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    for (slot, model) in [
+        (ModelSlotKind::VoiceAsr, "whisper-gw"),
+        (ModelSlotKind::VoiceLlm, "llm-gw"),
+        (ModelSlotKind::VoiceTts, "tts-gw"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+
+    // 计费与预扣判断不变（仍为 unknown、仍需预扣）
+    let manifest: Value = blocking_client()
+        .get(format!("http://127.0.0.1:{port}/debug/v1/manifest"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let chain_entry = manifest["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "ai.chain")
+        .unwrap();
+    assert_eq!(chain_entry["may_bill"], "unknown");
+    assert!(chain_entry["reserve"].as_u64().unwrap() > 0);
+
+    let body: Value = blocking_client()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/voice/chain-test"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "accept_cost": true,
+            "audio_wav_base64": wav_b64,
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    let steps = body["steps"].as_array().unwrap();
+    let step_source = |k: &str| {
+        steps
+            .iter()
+            .find(|s| s["key"] == k)
+            .and_then(|s| s["source"].as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert_eq!(step_source("vad"), "local");
+    assert_eq!(
+        step_source("llm"),
+        "local_gateway",
+        "S6：本机回环网关上的大模型来源必须标为 local_gateway，而非 cloud：{body}"
+    );
+    assert_eq!(step_source("asr"), "local_gateway", "{body}");
+    assert_eq!(step_source("tts"), "local_gateway", "{body}");
+    assert!(
+        body["quota"]["reserved"].as_u64().unwrap() > 0,
+        "S6：本机网关预扣配额规则不变：{body}"
     );
 
     builtin.shutdown();

@@ -608,6 +608,13 @@ pub struct DebugTtsModelsOverview {
     pub models: Vec<DebugTtsModelEntry>,
 }
 
+/// 通过 `DebugApiGate` 校验后签发给当前请求的令牌代次凭证（不含令牌原文）。
+/// 所有需要登记取消或扣减配额的调试操作必须核对 `generation` 与当前活跃代次一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DebugAuthGrant {
+    pub generation: u64,
+}
+
 /// n147 只读离线合成请求。
 #[derive(Debug, Clone)]
 pub struct DebugTtsSynthRequest {
@@ -617,6 +624,8 @@ pub struct DebugTtsSynthRequest {
     pub speaker: Option<i32>,
     /// 测付费云端合成时必须显式置 `true`，由宿主核验并预扣 1 次 24 小时配额。
     pub accept_cost: bool,
+    /// 通过门禁中间件时签发的令牌代次凭证；宿主登记取消与预扣配额时必核对一致性。
+    pub auth: DebugAuthGrant,
 }
 
 /// n147 只读离线合成原始产出。
@@ -683,15 +692,23 @@ pub trait DebugTtsBenchControl: Send + Sync {
 pub struct DebugApiAuthState {
     pub enabled: bool,
     pub expired: bool,
+    /// 当前活跃调试令牌的单调递增代次（关闭或过期为 0，每次开启严格递增）。
+    pub generation: u64,
     pub token: Option<String>,
     pub issued_at: u64,
     pub expires_at: u64,
 }
 
+#[derive(Default)]
+struct DebugApiGateInner {
+    state: DebugApiAuthState,
+    on_expired: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
 pub struct DebugApiGate {
-    inner: Mutex<DebugApiAuthState>,
+    inner: Mutex<DebugApiGateInner>,
+    next_generation: std::sync::atomic::AtomicU64,
     now_fn: Arc<dyn Fn() -> u64 + Send + Sync>,
-    on_expired: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Default for DebugApiGate {
@@ -703,72 +720,112 @@ impl Default for DebugApiGate {
 impl DebugApiGate {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(DebugApiAuthState::default()),
+            inner: Mutex::new(DebugApiGateInner::default()),
+            next_generation: std::sync::atomic::AtomicU64::new(0),
             now_fn: Arc::new(crate::unix_now),
-            on_expired: Mutex::new(None),
         }
     }
 
     #[cfg(test)]
     pub fn with_clock(now_fn: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
         Self {
-            inner: Mutex::new(DebugApiAuthState::default()),
+            inner: Mutex::new(DebugApiGateInner::default()),
+            next_generation: std::sync::atomic::AtomicU64::new(0),
             now_fn,
-            on_expired: Mutex::new(None),
         }
     }
 
     pub fn set_on_expired(&self, cb: Option<Arc<dyn Fn() + Send + Sync>>) {
-        if let Ok(mut slot) = self.on_expired.lock() {
-            *slot = cb;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.on_expired = cb;
         }
     }
 
-    pub fn enable(&self, token: String, issued_at: u64, expires_at: u64) {
+    pub fn enable(&self, token: String, issued_at: u64, expires_at: u64) -> u64 {
+        let generation = self
+            .next_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
         if let Ok(mut guard) = self.inner.lock() {
-            guard.enabled = true;
-            guard.expired = false;
-            guard.token = Some(token);
-            guard.issued_at = issued_at;
-            guard.expires_at = expires_at;
+            guard.state.enabled = true;
+            guard.state.expired = false;
+            guard.state.generation = generation;
+            guard.state.token = Some(token);
+            guard.state.issued_at = issued_at;
+            guard.state.expires_at = expires_at;
         }
+        generation
+    }
+
+    /// 原子开启新一代调试令牌并绑定属于该代的过期回调（避免跨代误触发回调）。
+    pub fn enable_with_on_expired<F>(
+        &self,
+        token: String,
+        issued_at: u64,
+        expires_at: u64,
+        make_cb: F,
+    ) -> u64
+    where
+        F: FnOnce(u64) -> Arc<dyn Fn() + Send + Sync>,
+    {
+        let generation = self
+            .next_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let cb = make_cb(generation);
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.state.enabled = true;
+            guard.state.expired = false;
+            guard.state.generation = generation;
+            guard.state.token = Some(token);
+            guard.state.issued_at = issued_at;
+            guard.state.expires_at = expires_at;
+            guard.on_expired = Some(cb);
+        }
+        generation
     }
 
     pub fn disable(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.enabled = false;
-            guard.expired = false;
-            guard.token = None;
-            guard.issued_at = 0;
-            guard.expires_at = 0;
+            guard.state.enabled = false;
+            guard.state.expired = false;
+            guard.state.generation = 0;
+            guard.state.token = None;
+            guard.state.issued_at = 0;
+            guard.state.expires_at = 0;
+            guard.on_expired = None;
         }
     }
 
     pub fn snapshot(&self) -> DebugApiAuthState {
-        self.inner.lock().map(|g| g.clone()).unwrap_or_default()
+        self.inner
+            .lock()
+            .map(|g| g.state.clone())
+            .unwrap_or_default()
     }
 
-    /// 检查 24 小时调试令牌是否已到期；若到期则立即清掉内存状态、触发回调并返回 `true`。
+    /// 检查 24 小时调试令牌是否已到期；若到期则立即清掉内存状态、原子取出属于该代的过期回调并触发。
     pub fn check_expiry(&self) -> bool {
         let now = (self.now_fn)();
-        let expired = {
+        let (expired, cb) = {
             let mut guard = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.enabled && guard.expires_at > 0 && now >= guard.expires_at {
-                guard.enabled = false;
-                guard.expired = true;
-                guard.token = None;
-                guard.issued_at = 0;
-                guard.expires_at = 0;
-                true
+            if guard.state.enabled && guard.state.expires_at > 0 && now >= guard.state.expires_at {
+                guard.state.enabled = false;
+                guard.state.expired = true;
+                guard.state.generation = 0;
+                guard.state.token = None;
+                guard.state.issued_at = 0;
+                guard.state.expires_at = 0;
+                (true, guard.on_expired.take())
             } else {
-                false
+                (false, None)
             }
         };
-        if expired {
-            self.fire_on_expired();
+        if let Some(cb) = cb {
+            std::thread::spawn(move || cb());
         }
         expired
     }
@@ -781,41 +838,87 @@ impl DebugApiGate {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.enabled && guard.token.is_some()
+        guard.state.enabled && guard.state.token.is_some()
     }
 
     pub fn remaining_until_expiry(&self) -> Option<Duration> {
         let now = (self.now_fn)();
         let guard = self.inner.lock().ok()?;
-        if !guard.enabled || guard.expires_at == 0 {
+        if !guard.state.enabled || guard.state.expires_at == 0 {
             return None;
         }
-        Some(Duration::from_secs(guard.expires_at.saturating_sub(now)))
+        Some(Duration::from_secs(
+            guard.state.expires_at.saturating_sub(now),
+        ))
     }
 
     #[cfg(test)]
     pub fn force_expire_for_test(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.expires_at = 1;
+            guard.state.expires_at = 1;
         }
     }
 
-    fn fire_on_expired(&self) {
-        if let Ok(slot) = self.on_expired.lock()
-            && let Some(cb) = slot.as_ref()
-        {
-            let cb = cb.clone();
+    /// 核对请求持有的 `DebugAuthGrant` 是否仍对应当前活跃且未过期的令牌代次。
+    pub fn verify_grant(&self, grant: DebugAuthGrant) -> Result<(), (StatusCode, Value)> {
+        let now = (self.now_fn)();
+        let mut expired_cb = None;
+        let result = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.state.enabled && guard.state.expires_at > 0 && now >= guard.state.expires_at {
+                guard.state.enabled = false;
+                guard.state.expired = true;
+                guard.state.generation = 0;
+                guard.state.token = None;
+                guard.state.issued_at = 0;
+                guard.state.expires_at = 0;
+                expired_cb = guard.on_expired.take();
+            }
+            if guard.state.expired {
+                Err((
+                    StatusCode::UNAUTHORIZED,
+                    json!({
+                        "error": "token_expired",
+                        "message": "调试令牌已满 24 小时自动作废，请在桌面主窗口重新开启"
+                    }),
+                ))
+            } else if !guard.state.enabled || guard.state.generation == 0 {
+                Err((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "debug_disabled",
+                        "message": "本机 AI 调试注入开关未开启"
+                    }),
+                ))
+            } else if grant.generation == 0 || grant.generation != guard.state.generation {
+                Err((
+                    StatusCode::UNAUTHORIZED,
+                    json!({
+                        "error": "unauthorized",
+                        "message": "当前请求使用的旧调试令牌已失效，请使用最新令牌重试"
+                    }),
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(cb) = expired_cb {
             std::thread::spawn(move || cb());
         }
+        result
     }
 
     /// 校验对端回环、`Host`（要求精确匹配本监听端口）、禁 `Origin`、开关未过期及常量时间 Bearer 令牌。
+    /// 校验通过返回绑定本次令牌代次的 [`DebugAuthGrant`]。
     pub fn verify_for_port(
         &self,
         headers: &HeaderMap,
         peer: SocketAddr,
         expected_port: u16,
-    ) -> Result<(), (StatusCode, Value)> {
+    ) -> Result<DebugAuthGrant, (StatusCode, Value)> {
         if !peer.ip().is_loopback() {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -858,12 +961,12 @@ impl DebugApiGate {
             ));
         }
         let now = (self.now_fn)();
-        let expected_token = {
+        let (expected_token, generation) = {
             let mut guard = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.expired {
+            if guard.state.expired {
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     json!({
@@ -872,7 +975,7 @@ impl DebugApiGate {
                     }),
                 ));
             }
-            if !guard.enabled || guard.token.is_none() {
+            if !guard.state.enabled || guard.state.token.is_none() || guard.state.generation == 0 {
                 return Err((
                     StatusCode::FORBIDDEN,
                     json!({
@@ -881,14 +984,18 @@ impl DebugApiGate {
                     }),
                 ));
             }
-            if guard.expires_at > 0 && now >= guard.expires_at {
-                guard.enabled = false;
-                guard.expired = true;
-                guard.token = None;
-                guard.issued_at = 0;
-                guard.expires_at = 0;
+            if guard.state.expires_at > 0 && now >= guard.state.expires_at {
+                guard.state.enabled = false;
+                guard.state.expired = true;
+                guard.state.generation = 0;
+                guard.state.token = None;
+                guard.state.issued_at = 0;
+                guard.state.expires_at = 0;
+                let cb = guard.on_expired.take();
                 drop(guard);
-                self.fire_on_expired();
+                if let Some(cb) = cb {
+                    std::thread::spawn(move || cb());
+                }
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     json!({
@@ -897,7 +1004,10 @@ impl DebugApiGate {
                     }),
                 ));
             }
-            guard.token.clone().unwrap_or_default()
+            (
+                guard.state.token.clone().unwrap_or_default(),
+                guard.state.generation,
+            )
         };
         let provided = headers
             .get(axum::http::header::AUTHORIZATION)
@@ -926,7 +1036,7 @@ impl DebugApiGate {
                 }),
             ));
         }
-        Ok(())
+        Ok(DebugAuthGrant { generation })
     }
 }
 
@@ -1001,12 +1111,13 @@ async fn debug_auth_and_limit_middleware(
         u16,
     )>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
-    if let Err((status, body)) = gate.verify_for_port(req.headers(), peer, expected_port) {
-        return json_error(status, body);
-    }
+    let grant = match gate.verify_for_port(req.headers(), peer, expected_port) {
+        Ok(grant) => grant,
+        Err((status, body)) => return json_error(status, body),
+    };
     let Ok(_permit) = limit.try_acquire_owned() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1016,6 +1127,7 @@ async fn debug_auth_and_limit_middleware(
             }),
         );
     };
+    req.extensions_mut().insert(grant);
     next.run(req).await
 }
 
@@ -1688,6 +1800,7 @@ struct DebugTtsSynthBody {
 
 async fn synthesize_tts_bench(
     State(state): State<VoiceDebugRouteState>,
+    axum::Extension(auth): axum::Extension<DebugAuthGrant>,
     Json(body): Json<DebugTtsSynthBody>,
 ) -> Response {
     let Some(handle) = (state.voice)() else {
@@ -1755,6 +1868,7 @@ async fn synthesize_tts_bench(
         speed: body.speed,
         speaker: body.speaker,
         accept_cost: body.accept_cost,
+        auth,
     };
     let format_owned = format.to_owned();
     let outcome = tokio::task::spawn_blocking(move || control.synthesize(req)).await;

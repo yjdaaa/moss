@@ -219,6 +219,7 @@ impl BuiltinVoice {
         for helper in helpers {
             helper.terminate();
         }
+        // 唯一锁序：在释放 tts_preview_warmer 后再按 debug_tts_bench -> worker 取出并锁外终止横评子进程。
         if let Ok(slot) = self.debug_tts_bench.lock()
             && let Some(ctrl) = slot.as_ref()
         {

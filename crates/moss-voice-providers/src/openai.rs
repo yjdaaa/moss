@@ -1058,6 +1058,55 @@ fn asr_html_error() -> ProviderError {
     )
 }
 
+impl OpenAiAsr {
+    /// 执行一次语音识别并同时返回上游真实 HTTP 状态码（供槽位真测使用，不改变 `Asr::transcribe` 行为）。
+    pub async fn transcribe_with_status(
+        &self,
+        pcm: &[i16],
+        sample_rate: u32,
+    ) -> Result<(u16, String), ProviderError> {
+        const LABEL: &str = "语音识别";
+        let boundary = "moss-voice-7d1a5c0e9b";
+        let body = self.multipart(&encode_wav(pcm, sample_rate), boundary);
+        let request = self
+            .client
+            .post(&self.url)
+            .timeout(self.request_timeout)
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body);
+        let response = with_auth(request, &self.api_key)
+            .send()
+            .await
+            .map_err(|error| describe_send_error(LABEL, &error))?;
+        let response = check_status(LABEL, response).await?;
+        let http_status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let bytes = read_body(LABEL, response, MAX_ERROR_BYTES).await?;
+        // 先认带 text 字段的 JSON。Flask 一类服务会给合法 JSON 标上 text/html，不能先按头拦截。
+        let text = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) => value
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|text| text.trim().to_owned())
+                .ok_or_else(|| ProviderError::new("语音识别返回的结果缺少 text 字段"))?,
+            Err(_) if asr_content_type_is_html(&content_type) || asr_body_is_html(&bytes) => {
+                return Err(asr_html_error());
+            }
+            // response_format=text 的服务直接返回文字
+            Err(_) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+        };
+        Ok((http_status, text))
+    }
+}
+
 impl Asr for OpenAiAsr {
     fn transcribe<'a>(
         &'a self,
@@ -1065,43 +1114,9 @@ impl Asr for OpenAiAsr {
         sample_rate: u32,
     ) -> BoxFuture<'a, Result<String, ProviderError>> {
         Box::pin(async move {
-            const LABEL: &str = "语音识别";
-            let boundary = "moss-voice-7d1a5c0e9b";
-            let body = self.multipart(&encode_wav(pcm, sample_rate), boundary);
-            let request = self
-                .client
-                .post(&self.url)
-                .timeout(self.request_timeout)
-                .header(
-                    "Content-Type",
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(body);
-            let response = with_auth(request, &self.api_key)
-                .send()
+            self.transcribe_with_status(pcm, sample_rate)
                 .await
-                .map_err(|error| describe_send_error(LABEL, &error))?;
-            let response = check_status(LABEL, response).await?;
-            let content_type = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("")
-                .to_owned();
-            let bytes = read_body(LABEL, response, MAX_ERROR_BYTES).await?;
-            // 先认带 text 字段的 JSON。Flask 一类服务会给合法 JSON 标上 text/html，不能先按头拦截。
-            match serde_json::from_slice::<Value>(&bytes) {
-                Ok(value) => value
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(|text| text.trim().to_owned())
-                    .ok_or_else(|| ProviderError::new("语音识别返回的结果缺少 text 字段")),
-                Err(_) if asr_content_type_is_html(&content_type) || asr_body_is_html(&bytes) => {
-                    Err(asr_html_error())
-                }
-                // response_format=text 的服务直接返回文字
-                Err(_) => Ok(String::from_utf8_lossy(&bytes).trim().to_owned()),
-            }
+                .map(|(_, text)| text)
         })
     }
 }
@@ -1160,6 +1175,30 @@ impl OpenAiTts {
         self.client = no_retry_client_for_url(&self.url)?;
         Ok(self)
     }
+    /// 执行一次语音合成并同时返回上游真实 HTTP 状态码（供槽位真测使用，不改变 `Tts::synthesize` 行为）。
+    pub async fn synthesize_with_status(&self, text: &str) -> Result<(u16, Pcm), ProviderError> {
+        const LABEL: &str = "语音合成";
+        let body = json!({
+            "model": self.model,
+            "input": text,
+            "voice": self.voice,
+            "speed": self.speed,
+            "response_format": "wav",
+        });
+        let request = self
+            .client
+            .post(&self.url)
+            .timeout(self.request_timeout)
+            .json(&body);
+        let response = with_auth(request, &self.api_key)
+            .send()
+            .await
+            .map_err(|error| describe_send_error(LABEL, &error))?;
+        let response = check_status(LABEL, response).await?;
+        let http_status = response.status().as_u16();
+        let pcm = decode_wav(&read_body(LABEL, response, MAX_AUDIO_BYTES).await?)?;
+        Ok((http_status, pcm))
+    }
 }
 
 impl Tts for OpenAiTts {
@@ -1168,27 +1207,7 @@ impl Tts for OpenAiTts {
     }
 
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
-        Box::pin(async move {
-            const LABEL: &str = "语音合成";
-            let body = json!({
-                "model": self.model,
-                "input": text,
-                "voice": self.voice,
-                "speed": self.speed,
-                "response_format": "wav",
-            });
-            let request = self
-                .client
-                .post(&self.url)
-                .timeout(self.request_timeout)
-                .json(&body);
-            let response = with_auth(request, &self.api_key)
-                .send()
-                .await
-                .map_err(|error| describe_send_error(LABEL, &error))?;
-            let response = check_status(LABEL, response).await?;
-            decode_wav(&read_body(LABEL, response, MAX_AUDIO_BYTES).await?)
-        })
+        Box::pin(async move { self.synthesize_with_status(text).await.map(|(_, pcm)| pcm) })
     }
 }
 

@@ -111,7 +111,7 @@ export function buildSamplesCsv(samples, redactOpts = {}) {
           s.at || "", slotLabel(`voice_${step.key}`), providerName, modelId, modeLabel("chain"), providerId,
           step.status === "passed" && !voided ? "成功" : "失败", msCell(step.elapsed_ms, voided),
           s.test_id || "ai.chain", s.sample_index ?? "", s.cold ? "true" : "false",
-          step.source === "local" ? "local_real" : (s.evidence || ""), isFallback ? "true" : "false",
+          step.source === "local" || step.source === "local_gateway" ? "local_real" : (s.evidence || ""), isFallback ? "true" : "false",
           msCell(step.first_token_ms, voided), "", "", "", "",
           "", step.category || "", s.input_source || "", stepNotes.join("; "),
         ]);

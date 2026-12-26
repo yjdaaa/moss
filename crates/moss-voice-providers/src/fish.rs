@@ -8,7 +8,7 @@ use serde_json::json;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::openai::no_retry_client_for_url;
-use crate::pcm_stream::{TOTAL_TIMEOUT, collect_pcm, stream_pcm16};
+use crate::pcm_stream::{TOTAL_TIMEOUT, collect_pcm_with_status, stream_pcm16_with_status};
 use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
 
 const LABEL: &str = "Fish Audio 合成";
@@ -64,7 +64,11 @@ impl FishTts {
         })
     }
 
-    async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
+    async fn speak(
+        &self,
+        text: &str,
+        chunks: &UnboundedSender<Pcm>,
+    ) -> Result<Option<u16>, ProviderError> {
         let mut body = json!({
             "text": text,
             "format": "pcm",
@@ -82,7 +86,19 @@ impl FishTts {
             .timeout(TOTAL_TIMEOUT)
             .json(&body)
             .send();
-        stream_pcm16(LABEL, SAMPLE_RATE, request, chunks).await
+        stream_pcm16_with_status(LABEL, SAMPLE_RATE, request, chunks).await
+    }
+
+    /// 槽位真测：合成并返回上游真实 HTTP 状态码。
+    pub async fn synthesize_with_status(
+        &self,
+        text: &str,
+    ) -> Result<(Option<u16>, Pcm), ProviderError> {
+        collect_pcm_with_status(
+            SAMPLE_RATE,
+            move |tx| async move { self.speak(text, &tx).await },
+        )
+        .await
     }
 }
 
@@ -93,9 +109,7 @@ impl Tts for FishTts {
     }
 
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
-        Box::pin(collect_pcm(SAMPLE_RATE, move |tx| async move {
-            self.speak(text, &tx).await
-        }))
+        Box::pin(async move { self.synthesize_with_status(text).await.map(|(_, pcm)| pcm) })
     }
 
     fn synthesize_stream<'a>(
@@ -103,7 +117,7 @@ impl Tts for FishTts {
         text: &'a str,
         chunks: UnboundedSender<Pcm>,
     ) -> BoxFuture<'a, Result<(), ProviderError>> {
-        Box::pin(async move { self.speak(text, &chunks).await })
+        Box::pin(async move { self.speak(text, &chunks).await.map(|_| ()) })
     }
 
     fn model_name(&self) -> Option<String> {

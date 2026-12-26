@@ -51,7 +51,9 @@ export function resolveStepIdentity(step) {
         ? "本机"
         : step?.source === "colab"
           ? "Colab"
-          : "未知";
+          : step?.source === "local_gateway"
+            ? "本机网关"
+            : "未知";
   const modelId = step?.model_id ? String(step.model_id) : "未知";
   return { isFallback, providerId, providerName, modelId };
 }
@@ -107,7 +109,7 @@ export function expandMetricItems(samples) {
           elapsed_ms: voided ? null : numOrNull(step.elapsed_ms),
           first_token_ms: voided ? null : numOrNull(step.first_token_ms),
           headers_ms: null, first_reasoning_ms: null, first_audio_ms: null, prepare_ms: null,
-          evidence: step.source === "local" ? "local_real" : s.evidence,
+          evidence: step.source === "local" || step.source === "local_gateway" ? "local_real" : s.evidence,
         });
       }
       continue;

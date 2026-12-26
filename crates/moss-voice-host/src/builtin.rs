@@ -149,8 +149,8 @@ pub struct BuiltinVoice {
     debug_listener_live_ports: Arc<Mutex<std::collections::HashMap<u64, u16>>>,
     /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
     ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
-    /// 活跃调试测试（槽位/整链/离线合成）的取消广播发送端：关开关、过期或退出桌面时立即通知中止
-    active_ai_test_cancels: Mutex<Vec<tokio::sync::watch::Sender<bool>>>,
+    /// 活跃调试测试（槽位/整链/离线合成）按令牌代次标记的取消广播发送端：关开关、重开、过期或退出桌面时精准中止
+    active_ai_test_cancels: Mutex<Vec<ai_test::ActiveAiTestCancelEntry>>,
     /// 24 小时调试配额文件读写与原子预扣串行锁
     debug_quota_lock: Arc<Mutex<()>>,
     /// 当前令牌在进程内存中的配额最高已用水位（`(token_sha256, max_reserved)`），防止手动改小磁盘配额文件绕过上限

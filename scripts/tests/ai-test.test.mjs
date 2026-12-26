@@ -2106,3 +2106,45 @@ test("感知测试 #4：voice.memory 隔离验证与 --extract 费用门禁及�
     rmSync(rtDir, { recursive: true, force: true });
   }
 });
+
+test("契约校验 #7（S6）：ai.chain 支持 source=local_gateway 并标注无法确认是否在本机，非法 source 判 contract_mismatch", async () => {
+  const okGw = await runContractCase({
+    path: "/debug/v1/voice/chain-test",
+    responseBody: {
+      ok: true,
+      total_ms: 820,
+      prepare_ms: 90,
+      first_audio_ms: 600,
+      input_source: "synthesized",
+      steps: fivePassedSteps({
+        jev: { source: "local_gateway" },
+        llm: { source: "local_gateway" },
+      }),
+    },
+    cliArgs: ["run", "ai.chain", "--count", "1", "--accept-cost"],
+  });
+  assert.equal(okGw.res.exitCode, 0);
+  assert.equal(okGw.res.payload.status, "passed");
+  assert.ok(
+    okGw.res.payload.results[0].notes.some((n) => n.includes("经本机网关，无法确认实际模型是否在本机运行")),
+    `local_gateway 整链必须附带本机网关提示，实际：${JSON.stringify(okGw.res.payload.results[0].notes)}`,
+  );
+
+  const badSource = await runContractCase({
+    path: "/debug/v1/voice/chain-test",
+    responseBody: {
+      ok: true,
+      total_ms: 820,
+      prepare_ms: 90,
+      first_audio_ms: 600,
+      input_source: "synthesized",
+      steps: fivePassedSteps({
+        llm: { source: "mystery_source" },
+      }),
+    },
+    cliArgs: ["run", "ai.chain", "--count", "1", "--accept-cost"],
+  });
+  assert.equal(badSource.res.exitCode, 1);
+  assert.equal(badSource.res.payload.status, "error");
+  assert.equal(badSource.samples[0].error?.code, "contract_mismatch");
+});

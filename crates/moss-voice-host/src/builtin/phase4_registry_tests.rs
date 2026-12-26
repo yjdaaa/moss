@@ -1074,6 +1074,7 @@ fn fix2_tts_bench_uses_registry_and_blocks_legacy_outbound_when_disabled() {
         cloud_entry.label
     );
 
+    let auth = builtin.enable_debug_gate_for_test();
     let synth_err = bench
         .synthesize(DebugTtsSynthRequest {
             model_id: "cloud".into(),
@@ -1081,6 +1082,7 @@ fn fix2_tts_bench_uses_registry_and_blocks_legacy_outbound_when_disabled() {
             speaker: None,
             speed: None,
             accept_cost: true,
+            auth,
         })
         .unwrap_err();
     assert!(
@@ -3155,6 +3157,7 @@ fn unbound_slots_with_legacy_config_and_secrets_present_are_not_ready_and_zero_o
             overview.models.iter().all(|m| m.id != "cloud"),
             "{label}: 未绑定 voice_tts 时 tts_bench 不得把旧配置列成云端模型"
         );
+        let auth = builtin.enable_debug_gate_for_test();
         assert_eq!(
             bench
                 .synthesize(DebugTtsSynthRequest {
@@ -3163,6 +3166,7 @@ fn unbound_slots_with_legacy_config_and_secrets_present_are_not_ready_and_zero_o
                     speaker: None,
                     speed: None,
                     accept_cost: true,
+                    auth,
                 })
                 .unwrap_err()
                 .http_status,

@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -32,6 +31,7 @@ use moss_voice_server::context::{
     AccessContext, Category, MemoryDraft, ScopeKey, ScopeKind, Source, SourceKind, TrustedScope,
     Verification,
 };
+use moss_voice_server::debug_api::DebugAuthGrant;
 use moss_voice_server::person_context::{
     CALIBRATION_MIN_CLIPS, CALIBRATION_MIN_PEOPLE, CalibrationSample, PersonScope, SpeakerTemplate,
     calibrate,
@@ -41,8 +41,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ai_test::{
-    CancelOnDrop, DebugApiReject, HostAiTestState, scrub_and_truncate_debug_text,
-    slot_may_bill_and_reserve, token_fingerprint_hex, url_is_loopback,
+    CancelOnDrop, DebugApiReject, HostAiTestState, VerifiedDebugBytes,
+    scrub_and_truncate_debug_text, slot_may_bill_and_reserve, token_fingerprint_hex,
+    url_is_loopback,
 };
 use super::*;
 
@@ -133,9 +134,10 @@ impl Drop for IsolatedTempDir {
 }
 
 /// 桌面主窗口「允许 AI 看下一张照片」签发的内存态一次性许可。
-/// 绑定当前调试令牌指纹：关开关、24 小时到期、重开开关、重启或满 5 分钟均自动作废；使用一次立即消耗且失败不退。
+/// 绑定当前调试令牌代次与指纹：关开关、24 小时到期、重开开关、重启或满 5 分钟均自动作废；使用一次立即消耗且失败不退。
 #[derive(Debug, Clone)]
 pub(super) struct CameraViewGrant {
+    pub(super) generation: u64,
     pub(super) token_sha256: String,
     pub(super) granted_at: u64,
     pub(super) expires_at: u64,
@@ -456,12 +458,14 @@ enum ResolvedVisionPlan {
 
 pub(super) async fn post_camera_capture(
     State(state): State<HostAiTestState>,
-    body: Bytes,
+    verified: VerifiedDebugBytes,
 ) -> Response {
     let builtin = match state.upgrade() {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    let auth = verified.auth;
+    let body = verified.bytes;
     let req: DebugCameraCaptureRequest = if body.is_empty() {
         DebugCameraCaptureRequest {
             source: None,
@@ -487,11 +491,12 @@ pub(super) async fn post_camera_capture(
     };
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx.clone());
-    let _cancel_on_drop = CancelOnDrop(cancel_tx);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
 
-    match tokio::task::spawn_blocking(move || builtin.execute_debug_camera_capture(req, cancel_rx))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        builtin.execute_debug_camera_capture(auth, req, cancel_tx, cancel_rx)
+    })
+    .await
     {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(reject)) => reject.into_response(),
@@ -508,12 +513,14 @@ pub(super) async fn post_camera_capture(
 
 pub(super) async fn post_speaker_check(
     State(state): State<HostAiTestState>,
-    body: Bytes,
+    verified: VerifiedDebugBytes,
 ) -> Response {
     let builtin = match state.upgrade() {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    let auth = verified.auth;
+    let body = verified.bytes;
     if !body.is_empty()
         && let Err(err) = serde_json::from_slice::<DebugSpeakerCheckRequest>(&body)
     {
@@ -528,10 +535,12 @@ pub(super) async fn post_speaker_check(
     }
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx.clone());
-    let _cancel_on_drop = CancelOnDrop(cancel_tx);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
 
-    match tokio::task::spawn_blocking(move || builtin.execute_debug_speaker_check(cancel_rx)).await
+    match tokio::task::spawn_blocking(move || {
+        builtin.execute_debug_speaker_check(auth, cancel_tx, cancel_rx)
+    })
+    .await
     {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(reject)) => reject.into_response(),
@@ -548,12 +557,14 @@ pub(super) async fn post_speaker_check(
 
 pub(super) async fn post_memory_check(
     State(state): State<HostAiTestState>,
-    body: Bytes,
+    verified: VerifiedDebugBytes,
 ) -> Response {
     let builtin = match state.upgrade() {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    let auth = verified.auth;
+    let body = verified.bytes;
     let req: DebugMemoryCheckRequest = if body.is_empty() {
         DebugMemoryCheckRequest {
             extract: false,
@@ -576,11 +587,12 @@ pub(super) async fn post_memory_check(
     };
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx.clone());
-    let _cancel_on_drop = CancelOnDrop(cancel_tx);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
 
-    match tokio::task::spawn_blocking(move || builtin.execute_debug_memory_check(req, cancel_rx))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        builtin.execute_debug_memory_check(auth, req, cancel_tx, cancel_rx)
+    })
+    .await
     {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(reject)) => reject.into_response(),
@@ -595,15 +607,15 @@ pub(super) async fn post_memory_check(
     }
 }
 
-// ---------- 一次性看图许可（仅桌面主窗口签发） ----------
+// ---------- 一次性看图许可（仅桌面主窗口签发，绑定当前调试令牌代次） ----------
 
 impl BuiltinVoice {
-    fn active_debug_token_fingerprint(&self) -> Option<(String, u64)> {
+    fn active_debug_token_identity(&self) -> Option<(u64, String, u64)> {
         if self.debug_gate.check_expiry() {
             return None;
         }
         let snap = self.debug_gate.snapshot();
-        if !snap.enabled {
+        if !snap.enabled || snap.generation == 0 {
             return None;
         }
         let token = snap.token.as_deref().filter(|t| !t.is_empty())?;
@@ -611,7 +623,11 @@ impl BuiltinVoice {
         if snap.expires_at <= now {
             return None;
         }
-        Some((token_fingerprint_hex(token), snap.expires_at))
+        Some((
+            snap.generation,
+            token_fingerprint_hex(token),
+            snap.expires_at,
+        ))
     }
 
     /// 清除内存中的「允许 AI 看下一张照片」一次性许可（关开关、24h 到期或重开开关时调用）。
@@ -622,7 +638,7 @@ impl BuiltinVoice {
     }
 
     /// 仅供桌面主窗口 Tauri 命令 `voice_debug_camera_view_grant` 调用：
-    /// 签发一次性 5 分钟有效内存许可，允许下一次本机 AI 摄像头请求返回图片或送识图模型。
+    /// 签发一次性 5 分钟有效内存许可，绑定当前调试令牌代次，允许下一次本机 AI 摄像头请求返回图片或送识图模型。
     pub fn grant_debug_camera_view(&self) -> Result<Value, CenterError> {
         let Some(active) = self.sync_debug_inject_expiry() else {
             return Err(CenterError::new(
@@ -631,7 +647,7 @@ impl BuiltinVoice {
                 "请先开启「允许本机 AI 调试注入」开关，再授权 AI 查看下一张照片",
             ));
         };
-        let Some(token) = active.token.as_deref().filter(|t| !t.is_empty()) else {
+        let Some((generation, fp, gate_expires_at)) = self.active_debug_token_identity() else {
             return Err(CenterError::new(
                 "debug_inject_disabled",
                 403,
@@ -641,7 +657,8 @@ impl BuiltinVoice {
         let now = unix_now_secs();
         let expires_at = now
             .saturating_add(CAMERA_VIEW_GRANT_TTL_SECS)
-            .min(active.expires_at);
+            .min(active.expires_at)
+            .min(gate_expires_at);
         if expires_at <= now {
             return Err(CenterError::new(
                 "debug_inject_disabled",
@@ -650,7 +667,8 @@ impl BuiltinVoice {
             ));
         }
         let grant = CameraViewGrant {
-            token_sha256: token_fingerprint_hex(token),
+            generation,
+            token_sha256: fp,
             granted_at: now,
             expires_at,
         };
@@ -660,59 +678,52 @@ impl BuiltinVoice {
         Ok(self.status())
     }
 
+    /// 检查内存中的看图许可是否仍有效且匹配当前活跃令牌（以及可选的请求令牌代次）；失效则顺手清空。
+    fn peek_valid_debug_camera_view_grant(
+        &self,
+        expected_auth: Option<DebugAuthGrant>,
+    ) -> Option<CameraViewGrant> {
+        let Some((active_gen, fp, _)) = self.active_debug_token_identity() else {
+            self.clear_debug_camera_view_grant();
+            return None;
+        };
+        if expected_auth.is_some_and(|a| a.generation != active_gen) {
+            return None;
+        }
+        let now = unix_now_secs();
+        let mut slot = self.debug_camera_view_grant.lock().ok()?;
+        if let Some(grant) = slot.as_ref() {
+            if grant.generation == active_gen && grant.token_sha256 == fp && grant.expires_at > now
+            {
+                return Some(grant.clone());
+            }
+            *slot = None;
+        }
+        None
+    }
+
     /// 只读查看当前一次性看图许可状态（过期或令牌变更时顺手清理）。
     pub(super) fn debug_camera_view_grant_status(&self) -> Value {
-        let Some((fp, _)) = self.active_debug_token_fingerprint() else {
-            self.clear_debug_camera_view_grant();
-            return json!({
+        match self.peek_valid_debug_camera_view_grant(None) {
+            Some(grant) => json!({
+                "granted": true,
+                "granted_at": grant.granted_at,
+                "expires_at": grant.expires_at,
+                "ttl_secs": CAMERA_VIEW_GRANT_TTL_SECS,
+            }),
+            None => json!({
                 "granted": false,
                 "granted_at": Value::Null,
                 "expires_at": Value::Null,
                 "ttl_secs": CAMERA_VIEW_GRANT_TTL_SECS,
-            });
-        };
-        let now = unix_now_secs();
-        if let Ok(mut slot) = self.debug_camera_view_grant.lock()
-            && let Some(grant) = slot.as_ref()
-        {
-            if grant.token_sha256 == fp && grant.expires_at > now {
-                return json!({
-                    "granted": true,
-                    "granted_at": grant.granted_at,
-                    "expires_at": grant.expires_at,
-                    "ttl_secs": CAMERA_VIEW_GRANT_TTL_SECS,
-                });
-            }
-            *slot = None;
+            }),
         }
-        json!({
-            "granted": false,
-            "granted_at": Value::Null,
-            "expires_at": Value::Null,
-            "ttl_secs": CAMERA_VIEW_GRANT_TTL_SECS,
-        })
     }
 
-    fn has_valid_debug_camera_view_grant(&self) -> bool {
-        let Some((fp, _)) = self.active_debug_token_fingerprint() else {
-            self.clear_debug_camera_view_grant();
-            return false;
-        };
-        let now = unix_now_secs();
-        if let Ok(mut slot) = self.debug_camera_view_grant.lock()
-            && let Some(grant) = slot.as_ref()
-        {
-            if grant.token_sha256 == fp && grant.expires_at > now {
-                return true;
-            }
-            *slot = None;
-        }
-        false
-    }
-
-    /// 原子消费一次性看图许可：仅在存在未过期且匹配当前调试令牌的许可时放行并立即清空；失败不退还。
-    fn consume_debug_camera_view_grant(&self) -> Result<(), DebugApiReject> {
-        let Some((fp, _)) = self.active_debug_token_fingerprint() else {
+    /// 原子消费一次性看图许可：仅在存在未过期且匹配 `auth` 代次与当前调试令牌的许可时放行并立即清空；失败不退还。
+    fn consume_debug_camera_view_grant(&self, auth: DebugAuthGrant) -> Result<(), DebugApiReject> {
+        self.verify_debug_auth_grant(auth)?;
+        let Some((active_gen, fp, _)) = self.active_debug_token_identity() else {
             self.clear_debug_camera_view_grant();
             return Err(DebugApiReject::new(
                 403,
@@ -722,6 +733,15 @@ impl BuiltinVoice {
                 false,
             ));
         };
+        if active_gen != auth.generation {
+            return Err(DebugApiReject::new(
+                401,
+                "unauthorized",
+                "当前请求使用的旧调试令牌已失效，照片查看许可已作废",
+                "请使用最新调试令牌并在桌面重新授权后再试。",
+                false,
+            ));
+        }
         let now = unix_now_secs();
         let taken = self
             .debug_camera_view_grant
@@ -729,7 +749,13 @@ impl BuiltinVoice {
             .ok()
             .and_then(|mut slot| slot.take());
         match taken {
-            Some(grant) if grant.token_sha256 == fp && grant.expires_at > now => Ok(()),
+            Some(grant)
+                if grant.generation == auth.generation
+                    && grant.token_sha256 == fp
+                    && grant.expires_at > now =>
+            {
+                Ok(())
+            }
             _ => Err(DebugApiReject::new(
                 403,
                 "camera_view_consent_required",
@@ -1151,9 +1177,11 @@ impl BuiltinVoice {
     }
 
     fn execute_debug_camera_capture(
-        &self,
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
         req: DebugCameraCaptureRequest,
-        mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Value, DebugApiReject> {
         let requested_source = req
             .source
@@ -1187,12 +1215,16 @@ impl BuiltinVoice {
             _ => DEFAULT_CAMERA_DESCRIBE_QUESTION.to_owned(),
         };
 
-        let _busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
+        let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
+        let mut cancel_rx = session.cancel_rx();
 
         let needs_view_grant = req.include_image || req.describe;
         // 无许可时先拒绝且绝不拍照、绝不预扣
-        if needs_view_grant && !self.has_valid_debug_camera_view_grant() {
+        if needs_view_grant
+            && self
+                .peek_valid_debug_camera_view_grant(Some(session.auth()))
+                .is_none()
+        {
             return Err(DebugApiReject::new(
                 403,
                 "camera_view_consent_required",
@@ -1248,40 +1280,27 @@ impl BuiltinVoice {
             _ => 0,
         };
         if reserve_count > 0 {
-            let Some((token_fp_present, _)) = self.active_debug_token_fingerprint() else {
+            let pre_quota = session.reserve_quota(0)?;
+            if pre_quota.remaining < reserve_count {
                 return Err(DebugApiReject::new(
-                    403,
-                    "debug_disabled",
-                    "本机 AI 调试注入开关未开启或令牌已过期",
-                    "请在 MOSS 桌面端「AI 中心 › AI 测试与验收」开启「允许本机 AI 调试注入」。",
+                    429,
+                    "quota_exhausted",
+                    format!(
+                        "24 小时调试配额不足（剩余 {}/{}，本次需预扣 {}）",
+                        pre_quota.remaining, pre_quota.limit, reserve_count
+                    ),
+                    super::ai_test::QUOTA_REOPEN_NEXT_STEP,
                     false,
                 ));
-            };
-            let _ = token_fp_present;
-            let snap = self.debug_gate.snapshot();
-            if let Some(tok) = snap.token.as_deref() {
-                let pre_quota = self.read_debug_quota_snapshot_for_token(tok);
-                if pre_quota.remaining < reserve_count {
-                    return Err(DebugApiReject::new(
-                        429,
-                        "quota_exhausted",
-                        format!(
-                            "24 小时调试配额不足（剩余 {}/{}，本次需预扣 {}）",
-                            pre_quota.remaining, pre_quota.limit, reserve_count
-                        ),
-                        super::ai_test::QUOTA_REOPEN_NEXT_STEP,
-                        false,
-                    ));
-                }
             }
         }
         let consent_consumed = if needs_view_grant {
-            self.consume_debug_camera_view_grant()?;
+            self.consume_debug_camera_view_grant(session.auth())?;
             true
         } else {
             false
         };
-        let quota_after = self.reserve_debug_quota(reserve_count)?;
+        let quota_after = session.reserve_quota(reserve_count)?;
 
         // 执行纯内存抓拍（复用共用抓拍函数，绝不调 request_permission，绝不落盘）
         let cancel_bridge = WatchToAtomicCancelGuard::spawn(cancel_rx.clone());
@@ -1500,12 +1519,14 @@ impl BuiltinVoice {
     // ---------- B. 声纹只读校验 ----------
 
     fn execute_debug_speaker_check(
-        &self,
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Value, DebugApiReject> {
-        let _busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
-        let quota_after = self.reserve_debug_quota(0)?;
+        let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
+        let cancel_rx = session.cancel_rx();
+        let quota_after = session.reserve_quota(0)?;
         if *cancel_rx.borrow() {
             return Err(DebugApiReject::new(
                 409,
@@ -1991,12 +2012,14 @@ impl BuiltinVoice {
     }
 
     fn execute_debug_memory_check(
-        &self,
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
         req: DebugMemoryCheckRequest,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Value, DebugApiReject> {
-        let _busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
+        let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
+        let cancel_rx = session.cancel_rx();
 
         let settings = self.settings();
         let extract_llm_plan = if req.extract {
@@ -2018,14 +2041,14 @@ impl BuiltinVoice {
             None
         };
 
-        // 核验账本快照并在外发前原子预扣（extract=false 时预扣 0，仍校验开关/令牌有效）
+        // 核验令牌代次与账本快照并在外发前原子预扣（extract=false 时预扣 0，仍校验代次/开关/令牌有效）
         let reserve_count = extract_llm_plan.as_ref().map_or(0, |p| p.5);
         let expected_rev = self.host.db.lock().ok().and_then(|db| {
             read_registry_snapshot(&db)
                 .ok()
                 .map(|s| s.registry_revision)
         });
-        let quota_after = self.reserve_debug_quota(reserve_count)?;
+        let quota_after = session.reserve_quota(reserve_count)?;
 
         if *cancel_rx.borrow() {
             return Err(DebugApiReject::new(
