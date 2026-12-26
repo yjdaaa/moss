@@ -880,6 +880,8 @@ pub(crate) struct ShortIoEntry {
     pub id: u64,
     pub transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
     pub estop_written_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// 只是局域网扫描时打开来问一句的：可能是别人的机器，不指明机器的急停不算它。
+    pub scanning: bool,
 }
 
 /// 正在执行只读探测或非变更安全动作（status / 急停直写横幅保持）的独占句柄表。
@@ -965,19 +967,38 @@ pub(crate) fn register_short_io_target(
     target: &str,
     transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
 ) -> ShortIoGuard {
+    insert_short_io(targets, target, transport, false)
+}
+
+/// 局域网扫描确认候选时的占位，见 [`ShortIoEntry::scanning`]。
+pub(crate) fn register_scanned_target(
+    targets: &ShortIoTargets,
+    target: &str,
+    transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+) -> ShortIoGuard {
+    insert_short_io(targets, target, transport, true)
+}
+
+fn insert_short_io(
+    targets: &ShortIoTargets,
+    target: &str,
+    transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    scanning: bool,
+) -> ShortIoGuard {
     let key = laser_device::canonicalize_target_key(target);
     let id = SHORT_IO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut map = targets
+    targets
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    map.insert(
-        key.clone(),
-        ShortIoEntry {
-            id,
-            transport,
-            estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        },
-    );
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            key.clone(),
+            ShortIoEntry {
+                id,
+                transport,
+                estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+                scanning,
+            },
+        );
     ShortIoGuard {
         targets: targets.clone(),
         target: key,
@@ -1004,6 +1025,7 @@ pub(crate) fn register_short_io_target_if_vacant(
             id,
             transport,
             estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            scanning: false,
         },
     );
     Some(ShortIoGuard {

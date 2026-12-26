@@ -487,3 +487,148 @@ fn client_hanging_up_does_not_cut_the_stop_short() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// 会答握手、但不答 `$H` 的机器：回零一直没完成。`silent` 时连握手也不答。
+struct BusyMachine {
+    wire: laser_device::FakeGrbl,
+    replies: Mutex<std::collections::VecDeque<String>>,
+    silent: bool,
+}
+
+impl laser_device::DeviceTransport for BusyMachine {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        self.wire.write_line(line)?;
+        if self.silent || line == "$H" {
+            return Ok(());
+        }
+        let mut replies = self.replies.lock().unwrap();
+        if line == "$$" {
+            replies.extend(["$22=1", "$30=1000", "$32=1"].map(str::to_owned));
+        }
+        replies.push_back("ok".into());
+        Ok(())
+    }
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if command == laser_device::RealtimeCommand::StatusQuery {
+            if !self.silent {
+                self.replies
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0,0,0|FS:0,0>".into());
+            }
+            return Ok(());
+        }
+        self.wire.write_realtime(command)
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        if let Some(line) = self.replies.lock().unwrap().pop_front() {
+            return Ok(Some(line));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        Err("read timed out".into())
+    }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "没等到：{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A 照常在线，B 是 `BusyMachine`，握手也走这里给的假设备。
+fn shop_with_busy_b(
+    silent: bool,
+) -> (
+    Arc<ApiService>,
+    laser_device::FakeGrbl,
+    laser_device::FakeGrbl,
+) {
+    let a = laser_device::FakeGrbl::new(vec!["Grbl 1.1f ['$' for help]".to_owned(); 8]);
+    let b = laser_device::FakeGrbl::new(Vec::new());
+    let (dial_a, dial_b) = (a.clone(), b.clone());
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_persistent_transport_factory(Arc::new(move |spec: &laser_device::ConnectionSpec| {
+        Ok(if spec.canonical_target_key() == A {
+            Box::new(dial_a.clone()) as Box<dyn laser_device::DeviceTransport>
+        } else {
+            Box::new(BusyMachine {
+                wire: dial_b.clone(),
+                replies: Default::default(),
+                silent,
+            })
+        })
+    }));
+    (Arc::new(service), a, b)
+}
+
+#[test]
+fn machine_homing_by_explicit_address_is_stopped_with_the_connected_one() {
+    let (service, a, b) = shop_with_busy_b(false);
+    service.set_laser_connected_spec(&tcp(A));
+    let homing = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            post(
+                &service,
+                "/api/safe-action",
+                serde_json::json!({
+                    "action": "home", "confirmed": true, "connection_mode": "network",
+                    "host": B.trim_end_matches(":23"), "telnet_port": 23
+                }),
+            )
+        })
+    };
+    wait_until("B 开始回零", || {
+        b.lines().iter().any(|line| line == "$H")
+    });
+    let (status, reply) = press(&service);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(per_machine(&reply), all_sent(&[A, B]));
+    assert!(stops(&a) >= 1 && stops(&b) >= 1);
+    assert_ne!(homing.join().unwrap().0, 200, "被急停的回零不能报成功");
+}
+
+#[test]
+fn machine_still_handshaking_is_stopped_when_nothing_is_connected() {
+    let (service, a, b) = shop_with_busy_b(true);
+    let connecting = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            post(
+                &service,
+                "/api/connection/check",
+                serde_json::json!({
+                    "connection_mode": "network",
+                    "network_host": B.trim_end_matches(":23"), "network_telnet_port": 23
+                }),
+            )
+        })
+    };
+    wait_until("B 开始握手", || {
+        crate::jobs::short_io_contains(&service.short_io_targets, B)
+    });
+    assert!(!service.is_laser_connected());
+    let (status, reply) = press(&service);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(per_machine(&reply), all_sent(&[B]));
+    assert_eq!((stops(&a), stops(&b)), (0, 1));
+    let _ = connecting.join();
+}
+
+/// 局域网扫描会顺路问到别人的机器：只是扫描时打开的连接不算相关设备。
+#[test]
+fn machine_merely_seen_by_a_lan_scan_is_left_alone() {
+    let (service, shop) = shop();
+    let (a, b) = (shop.power_on(A), shop.power_on(B));
+    service.set_laser_connected_spec(&tcp(A));
+    let _scan =
+        crate::jobs::register_scanned_target(&service.short_io_targets, B, Arc::new(b.clone()));
+    let (_, reply) = press(&service);
+    assert_eq!(per_machine(&reply), all_sent(&[A]));
+    assert_eq!((stops(&a), stops(&b)), (1, 0));
+}

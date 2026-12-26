@@ -2539,7 +2539,11 @@ pub(crate) fn probe_discovery_candidate(
                 Ok(transport) => std::sync::Arc::from(transport),
                 Err(error) => return Ok(Err(error)),
             };
-        let guard = register_short_io_target(&busy.short_io_targets, &target, transport.clone());
+        let guard = crate::jobs::register_scanned_target(
+            &busy.short_io_targets,
+            &target,
+            transport.clone(),
+        );
         (transport, guard)
     };
     let identity = laser_device::identify_grbl(transport.as_ref(), reply_timeout)

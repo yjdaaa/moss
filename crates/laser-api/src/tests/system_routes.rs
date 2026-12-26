@@ -7870,6 +7870,7 @@ fn f14_active_laser_serial_ports_collects_all_occupied_ports() {
             id: 1,
             transport: std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
             estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            scanning: false,
         },
     );
 

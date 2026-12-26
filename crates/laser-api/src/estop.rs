@@ -96,7 +96,8 @@ pub(crate) fn names_a_machine(args: &laser_contracts::LaserSafeActionArgs) -> bo
 
 impl ApiService {
     /// 不指明机器的急停要停哪几台，只在这里决定：所有相关设备全停——正在刻和走边框的、停机状态不明的、
-    /// 正在建连的，加上现在连着的那台。同一台只算一次，优先走任务自己的通道。
+    /// 正在建连的、正开着短连接的（握手、查状态、单条动作），加上现在连着的那台。
+    /// 同一台只算一次，优先走任务自己的通道；局域网扫描顺路问到的不算，那可能是别人的机器。
     fn machines_to_stop(&self) -> Vec<EstopMachine> {
         let mut machines: Vec<EstopMachine> = Vec::new();
         let mut add = |target: &str, route: EstopRoute| {
@@ -129,6 +130,19 @@ impl ApiService {
                 if let Some(spec) = laser_device::ConnectionSpec::from_target_key(target) {
                     add(target, EstopRoute::Address(spec));
                 }
+            }
+        }
+        // 短连接先看、连着的后看：握手成功是先放掉短连接、再标记连着
+        for (target, entry) in self
+            .short_io_targets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+        {
+            if !entry.scanning
+                && let Some(spec) = laser_device::ConnectionSpec::from_target_key(target)
+            {
+                add(target, EstopRoute::Address(spec));
             }
         }
         if let Some(spec) = self.connected_spec() {
