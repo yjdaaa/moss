@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as monitor from "../src/approvalJobMonitor.js";
-const { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } = monitor;
+const { applyJobPoll, markStopRequested, jobSafetyNotice, pollLaunchStatusAndVoid, startJobPolling } = monitor;
 
 const job = () => ({ id: "wf1", kind: "workflow", status: "sending", progress: { sent: 1, total: 10, target: "" } });
 
@@ -227,4 +227,24 @@ test("A1/A2/A3 启动编号替代 3 次+8 秒计时：落盘/审批/建连绝不
   assert.equal(afterVoided.launchVoidConfirmed, true);
   assert.equal(afterVoided.launchState, "voided");
   assert.equal(afterVoided.status, "not_started");
+});
+
+test("【安全】接着刻：查询时记录还是上一次的 cancelled，作废却得知本次已启动，必须按正在刻跟踪", async () => {
+  const stale = { workflow_id: "wf-1", status: "cancelled", send_result: { running: false, can_resume: true, lines_sent: 40, total_lines: 100 } };
+  const poll = (launch) => pollLaunchStatusAndVoid({
+    launchId: "lnch-1",
+    fetchStatus: async () => ({ ok: true, status: 200, data: { success: true, result: { ...stale, launch: { state: "unknown" } } } }),
+    voidLaunch: async () => ({ ok: true, status: 200, data: { success: true, result: launch } }),
+  });
+  const waiting = { id: "wf-1", kind: "workflow", status: "sending", awaitingLaunch: true, connectionLost: true, progress: { sent: 40, total: 100, target: "" } };
+
+  const started = applyJobPoll(waiting, "wf-1", "workflow", await poll({ state: "started" }));
+  assert.equal(started.status, "sending", "旧的 cancelled 不能当成本次已结束");
+  assert.equal(started.launchVoidConfirmed, false);
+
+  // 直接查到 started 而记录还没来得及改写，同样不能按旧终态收尾；真正结束由 finished 给出
+  const direct = applyJobPoll(waiting, "wf-1", "workflow", { ok: true, data: { success: true, result: { ...stale, launch: { state: "started" } } } });
+  assert.equal(direct.status, "sending");
+  const finished = applyJobPoll(waiting, "wf-1", "workflow", await poll({ state: "finished", terminal_status: "completed" }));
+  assert.equal(finished.status, "completed");
 });

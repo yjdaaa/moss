@@ -118,3 +118,30 @@ test("fetchPreviewText/fetchPreviewBlobUrl 支持有界超时", async () => {
     assert.ok(Date.now() - started < 2000, "预览资源请求超时必须有界");
   });
 });
+
+/** 后端已经处理了请求，但回包正文没收全。 */
+function brokenReply(status, error) {
+  return async () => ({ status, ok: status >= 200 && status < 300, json: async () => { throw error; } });
+}
+
+test("【安全】成功响应的正文断在半路：按没有回音处理，不能当成发送失败", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  for (const error of [new TypeError("network error"), new SyntaxError("Unexpected end of JSON input")]) {
+    globalThis.fetch = brokenReply(200, error);
+    const res = await postJson("/api/workflow", { action: "confirm_send", workflow_id: "wf-1" });
+    assert.equal(res.status, 0, "status 0 才会进入“结果未知”跟踪");
+    assert.equal(res.ok, false);
+    assert.equal(res.data.success, false);
+    assert.equal((await getJson("/api/health")).status, 0);
+  }
+});
+
+test("错误响应没有 JSON 正文时，仍按该状态码报失败", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = brokenReply(502, new SyntaxError("Unexpected token <"));
+  const res = await postJson("/api/workflow", { action: "status" });
+  assert.equal(res.status, 502);
+  assert.match(res.data.result, /502/);
+});

@@ -1,6 +1,7 @@
 import { extractWorkflowInfo, normalizeWorkflowStatus } from "./state/statusNormalize.js";
 
 const VALID = new Set(["pending", "preparing", "running", "sending", "completed", "failed", "cancelled"]);
+const LAUNCH_RUNNING_STATUSES = new Set(["preparing", "running", "sending"]);
 const LAUNCH_IN_FLIGHT_STATES = new Set(["materializing", "waiting_approval", "connecting", "unknown"]);
 
 let serverClockOffsetMs = 0;
@@ -103,16 +104,17 @@ export function applyJobPoll(current, id, kind, response) {
       };
     }
     if (state === "started" || state === "finished") {
-      const send = launch.send_result || record?.send_result || {};
-      const resolvedRaw = state === "finished"
-        ? (launch.terminal_status || record?.status || "failed")
-        : (kind === "calibration" ? record?.status : extractWorkflowInfo(record).rawStatus) || "sending";
-      const resolvedStatus = normalizeWorkflowStatus(resolvedRaw);
-      const nextStatus = VALID.has(resolvedStatus)
-        ? resolvedStatus
-        : state === "finished"
-          ? "failed"
-          : "sending";
+      // 本次还在跑：记录里可能仍是上一次留下的终态和断点（接着刻），不能拿来当本次结果；结束只认 finished
+      const started = state === "started";
+      const send = launch.send_result || (started && !record?.send_result?.running ? null : record?.send_result) || {};
+      const status = normalizeWorkflowStatus(
+        started
+          ? kind === "calibration" ? record?.status : extractWorkflowInfo(record).rawStatus
+          : launch.terminal_status || record?.status,
+      );
+      const nextStatus = started
+        ? LAUNCH_RUNNING_STATUSES.has(status) ? status : "sending"
+        : VALID.has(status) ? status : "failed";
       const { manualAirOffHint, warnings } = extractNotices(send, current);
       return {
         ...current,

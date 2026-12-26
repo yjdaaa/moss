@@ -101,7 +101,8 @@ async function requestJson(path, init, options = {}) {
   try {
     const response = await apiFetch(path, { ...init, signal: request.signal });
     const data = await response.json().catch((error) => {
-      if (request.timedOut()) throw error;
+      // 成功响应的正文没收全（多半是断在半路）：请求可能已经执行，按没有回音报告，不能说成失败
+      if (request.timedOut() || response.ok) throw error;
       return {
         success: false,
         result: `HTTP ${response.status} 响应解析失败`,
