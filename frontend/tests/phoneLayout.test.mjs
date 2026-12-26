@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { resolvePhoneLayout } from "../src/phoneLayout.js";
 import { DRAW_PAN_HINT_TOUCH, drawToolHint } from "../src/drawToolHints.js";
@@ -22,8 +24,21 @@ test("手机布局只有一处判断：触屏加尺寸，横屏手机跨过 900 
 });
 
 test("样式不另写触屏加尺寸的条件", () => {
-  const css = readFileSync(new URL("../src/styles/19-phone.css", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /@media[^{]*pointer: coarse[^{]*(width|height)/);
+  const files = [fileURLToPath(new URL("../src/styles/19-phone.css", import.meta.url))];
+  const uiDir = fileURLToPath(new URL("../src/ui", import.meta.url));
+  const walkCss = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkCss(full);
+      else if (entry.isFile() && entry.name.endsWith(".css")) files.push(full);
+    }
+  };
+  walkCss(uiDir);
+  for (const file of files) {
+    const css = readFileSync(file, "utf8");
+    assert.doesNotMatch(css, /@media[^{]*pointer:\s*coarse[^{]*(width|height)/, `${file} 不得写触屏加尺寸媒体查询，改认 html.is-phone`);
+  }
 });
 
 test("触屏画板提示不出现滚轮、空格和键盘按键", () => {

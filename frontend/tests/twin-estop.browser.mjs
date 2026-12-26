@@ -13,7 +13,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
 
   const posts = [];
-  const state = { hangLookup: false, releaseLookup: null };
+  const state = { hangLookup: false, releaseLookups: [] };
   await page.exposeFunction("__fakeInvoke", async (command) => {
     if (command === "get_backend_origin") return "http://127.0.0.1:9666";
     if (command === "get_desktop_session") return "a".repeat(64);
@@ -36,7 +36,7 @@ try {
       if (request.method() === "POST") posts.push({ path: target.pathname, body, at: Date.now() });
       if (target.pathname === "/api/jobs/stop-targets") {
         if (state.hangLookup) {
-          await new Promise((resolve) => { state.releaseLookup = resolve; });
+          await new Promise((resolve) => { state.releaseLookups.push(resolve); });
         }
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { jobs: [] } }) }).catch(() => {});
       }
@@ -75,7 +75,7 @@ try {
   const estopPosts = () => posts.filter((item) => item.path === "/api/safe-action" && item.body.action === "emergency_stop");
   const expectedTarget = { action: "emergency_stop", confirmed: true, connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 };
 
-  await page.goto(new URL("twin", local).href, { waitUntil: "domcontentloaded" });
+  await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   const pageEstop = page.locator(".btn-estop-large");
   await pageEstop.waitFor({ timeout: 20_000 });
 
@@ -113,7 +113,15 @@ try {
   assert.deepEqual(second.body, expectedTarget);
   assert.ok(second.at - clickedAt < 3000, `页面补发不得排在挂起的查询之后（耗时 ${second.at - clickedAt} ms）`);
   state.hangLookup = false;
-  state.releaseLookup?.();
+  for (const release of state.releaseLookups.splice(0)) release();
+  // 若挂起期间查询已超过 ESTOP_LOOKUP_TIMEOUT_MS（1500 ms），顶栏会按安全规则补弹“停止状态未知”说明其他设备状态未知
+  await page.waitForTimeout(250);
+  const lookupUnknownDialog = page.getByRole("dialog").filter({ hasText: "停止状态未知" });
+  if (await lookupUnknownDialog.count()) {
+    assert.match(await lookupUnknownDialog.innerText(), /其他设备的任务状态未知/);
+    await lookupUnknownDialog.getByRole("button", { name: "确定", exact: true }).click();
+    await lookupUnknownDialog.waitFor({ state: "detached" });
+  }
 
   // 2b. B3（2026-11-23 r60）：控制器实时遥测卡顶部展示与工作台一致的连接摘要，「修改连接」打开统一 DeviceConnectionModal
   const twinConnSummary = page.locator("#twin-conn-summary");

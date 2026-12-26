@@ -26,8 +26,7 @@ function BuiltinEventsInner({ builtin }) {
   const [onlyProblems, setOnlyProblems] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
   const [visibleLimit, setVisibleLimit] = useState(EVENTS_INITIAL_LIMIT);
-  const [exporting, setExporting] = useState(false);
-  const [notice, setNotice] = useState("");
+  const { exporting, notice, exportBundle } = useDiagnosticsExport();
   const filtered = filterVoiceEvents(all, onlyProblems, sourceFilter);
   const shown = filtered.slice(0, visibleLimit).map(voiceEventView);
   const remaining = Math.max(0, filtered.length - shown.length);
@@ -35,19 +34,6 @@ function BuiltinEventsInner({ builtin }) {
   const problems = all.filter((event) => event?.level === "warn" || event?.level === "error").length;
   const drops = voiceEventDropNotices(status?.events_dropped);
   const warnings = Array.isArray(status?.warnings) ? status.warnings : [];
-
-  const exportBundle = async () => {
-    setExporting(true);
-    setNotice("");
-    try {
-      const result = await voiceApi.diagnosticsExport();
-      if (result?.saved) setNotice(`诊断包已保存：${result.file_name}（${result.events} 条事件，${Math.ceil((result.bytes || 0) / 1024)} KB）`);
-    } catch (error) {
-      await showAlert(voiceErrorText(error), { title: "导出诊断包失败", tone: "error" });
-    } finally {
-      setExporting(false);
-    }
-  };
 
   return (
     <VoiceGroup
@@ -157,3 +143,22 @@ export const BuiltinEvents = React.memo(
   BuiltinEventsInner,
   (prev, next) => prev.active === false && next.active === false,
 );
+
+export function useDiagnosticsExport() {
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState("");
+  const exportBundle = async () => {
+    setExporting(true);
+    setNotice("");
+    try {
+      const result = await voiceApi.diagnosticsExport();
+      if (result?.saved) setNotice(`诊断包已保存：${result.file_name}（${result.events} 条事件，${Math.ceil((result.bytes || 0) / 1024)} KB）`);
+    } catch (error) {
+      await showAlert(voiceErrorText(error), { title: "导出诊断包失败", tone: "error" });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return { exporting, notice, exportBundle };
+}

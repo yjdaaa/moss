@@ -24,16 +24,9 @@ const isMotion = ({ path: p, body }) =>
 const isEstop = ({ path: p, body }) => p === "/api/safe-action" && body.action === "emergency_stop";
 
 const dialog = (page) => page.locator('[data-testid="app-dialog"]');
-/** 画布和材料还在载入时点生成会被判为过期，等它稳定下来再继续。 */
 const preview = async (page) => {
-  const ready = page.locator("#draw-dock-send-btn:enabled").filter({ hasText: "确认发送" });
-  await page.waitForTimeout(800);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await page.locator("#draw-dock-preview-btn:enabled").click();
-    await page.locator(".draw-drawer.is-open #draw-drawer-close").click();
-    if (await ready.waitFor({ timeout: 1_500 }).then(() => true, () => false)) return;
-  }
-  throw new Error("画板预览没有就绪");
+  await deviceConnected(page);
+  await page.locator("#draw-dock-send-btn:enabled").filter({ hasText: "开始雕刻" }).waitFor({ timeout: 8000 });
 };
 const calculate = async (page) => {
   await page.locator("#wb-select-material, select").filter({ hasText: "椴木" }).first().waitFor();
@@ -48,17 +41,37 @@ const calculate = async (page) => {
   }
   throw new Error("工作台刀路没有就绪");
 };
-const openSettings = (page) => page.locator('#nav-settings, .ob-side-foot button:has-text("偏好设置")').first().click();
+const openTwinSheet = (page) => page.locator('[data-testid="device-entry-twin-sheet"]').click();
+/** 等顶栏显示机器已连上再按急停；不等的话测到的是“没连机器”那条路。 */
+const deviceConnected = (page) => page.getByText(/雕刻机已连接|正在雕刻/).first().waitFor({ timeout: 8_000 });
 
-/** 每种弹窗：怎么打开、弹窗本体、急停后应当消失（abandon）还是留着并保留内容（keep）。 */
+const RESUMABLE_CANCEL_40 = (st) => [
+  st.workflow("wf-stop-40", {
+    status: "cancelled",
+    display_name: "断点名牌",
+    input: { text: "断点名牌", material: "椴木", thickness_mm: 3, origin: "center" },
+    send_result: {
+      can_resume: true,
+      resume_boundary_source: "device_hold_ln",
+      resumable_from_line: 39,
+      lines_completed: 39,
+      lines_sent: 40,
+      total_lines: 100,
+      mode: "network",
+      target: "192.0.2.10:23",
+    },
+  }),
+];
+
+/** 每种弹窗：怎么打开、弹窗本体、急停后应当消失（abandon）还是留着并保留内容（keep）。在原 13 种基础上新增首页三种创作弹层、开刻确认、续刻确认与试刻弹层，场景只增不减。 */
 const CASES = [
   {
-    name: "send-confirm", path: "/draw", box: ".send-confirm-dialog", close: ".icon-button", after: "abandon",
+    name: "send-confirm", path: "/draw", box: "#draw-confirm", close: "#draw-confirm-cancel", after: "abandon",
     open: async (page) => { await preview(page); await page.locator("#draw-dock-send-btn").click(); },
   },
   {
     name: "draw-framing", path: "/draw", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
-    open: async (page) => { await preview(page); await page.locator("#draw-dock-framing-btn").click(); },
+    open: async (page) => { await preview(page); await page.locator("#draw-frame").click(); },
   },
   {
     name: "ai-generate", path: "/draw", box: "#draw-ai-modal", close: ".icon-button", after: "keep",
@@ -71,28 +84,81 @@ const CASES = [
     kept: async (page) => assert.equal(await page.locator("#conn-telnet-port").inputValue(), "24"),
   },
   {
-    name: "settings", path: "/", box: ".settings-modal", close: ".mat-modal-close", after: "keep",
-    open: openSettings,
+    name: "twin-sheet", path: "/device", emptyRecent: true, box: '[data-testid="twin-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: openTwinSheet,
   },
   {
-    name: "material", path: "/material-lab", box: "#mat-modal .mat-modal", close: ".mat-modal-close", after: "keep",
-    open: async (page) => { await page.locator('button[title="添加新材料到材料库"]').click(); await page.locator("#mat-f-name").fill("胡桃木"); },
-    kept: async (page) => assert.equal(await page.locator("#mat-f-name").inputValue(), "胡桃木"),
+    name: "material", path: "/material-lab", box: '[data-testid="add-material-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="materials-add-btn"]:enabled').click();
+      await page.locator('[data-testid="add-material-name"]').fill("胡桃木");
+    },
+    kept: async (page) => assert.equal(await page.locator('[data-testid="add-material-name"]').inputValue(), "胡桃木"),
   },
   {
-    name: "auth", path: "/", kinds: ["local"], box: ".auth-box-2", close: ".mat-modal-close", after: "keep",
+    name: "make-text", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-text-input"]').fill("急停保留草稿");
+    },
+    kept: async (page) => assert.equal(await page.locator('[data-testid="make-text-input"]').inputValue(), "急停保留草稿"),
+  },
+  {
+    name: "make-image", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="home-make-image"]').click();
+      await page.locator('[data-make-tool="image"]').waitFor();
+    },
+  },
+  {
+    name: "make-file", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="home-make-gcode"]').click();
+      await page.locator('[data-make-tool="file"]').waitFor();
+    },
+  },
+  {
+    name: "make-send-confirm", path: "/", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    open: async (page) => {
+      await deviceConnected(page);
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      const btn = page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" });
+      await btn.waitFor();
+      await btn.click();
+    },
+  },
+  {
+    name: "home-resume-confirm", path: "/", resumable: true, box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    open: async (page) => {
+      await deviceConnected(page);
+      const banner = page.locator('[data-testid="home-banner"][data-banner-kind="stopped"]');
+      await banner.waitFor();
+      await banner.getByRole("button", { name: "接着刻" }).click();
+      await page.locator('[data-testid="app-dialog"]').filter({ hasText: /第 40/ }).waitFor();
+    },
+  },
+  {
+    name: "test-burn", path: "/material-lab", box: '[data-testid="test-burn-sheet"]', close: ".m-sb .m-link", after: "keep",
+    open: async (page) => {
+      await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+      await page.locator('[data-testid="material-detail-test-btn"]').click();
+    },
+  },
+  {
+    name: "auth", path: "/settings", kinds: ["local"], box: ".auth-box-2", close: ".mat-modal-close", after: "keep",
     open: async (page) => { await page.locator("#nav-auth").click(); await page.locator("#auth-code-input").fill("1234"); },
     kept: async (page) => assert.match(await page.locator("#auth-code-input").inputValue(), /1234/),
   },
   {
-    name: "home-framing", path: "/", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    name: "home-framing", path: "/?p=workbench", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
     open: async (page) => {
       await calculate(page);
       await page.locator("#wb-btn-framing").dispatchEvent("click");
     },
   },
   {
-    name: "home-send", path: "/", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    name: "home-send", path: "/?p=workbench", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
     open: async (page) => {
       await calculate(page);
       await page.locator("#wb-btn-send").dispatchEvent("click");
@@ -103,8 +169,8 @@ const CASES = [
     open: (page) => page.evaluate(() => window.dispatchEvent(new Event("moss:close-requested"))),
   },
   {
-    name: "key-drawer", path: "/", kinds: ["desktop"], box: ".ai-km-drawer", close: "header button, .ai-km-head button", after: "keep",
-    open: async (page) => { await openSettings(page); await page.locator("#settings-open-key-manager-btn").click(); },
+    name: "key-drawer", path: "/settings/ai", kinds: ["desktop"], box: ".ai-km-drawer", close: "header button, .ai-km-head button", after: "keep",
+    open: async (page) => { await page.locator("#settings-open-key-manager-btn").click(); },
   },
   {
     name: "approval", path: "/", kinds: ["desktop"], approvals: () => [APPROVAL()], box: "#approval-card", close: ".mat-modal-close", after: "abandon",
@@ -116,12 +182,49 @@ const CASES = [
   },
 ];
 
-/** 可点的急停有几个、补位按钮是否正中可点、弹窗本体与关闭按钮是否压着急停、是否伸出屏幕。 */
+/** 检查按钮中心与四角（内缩 8px）是否全部在屏内且直接点得到。 */
+const inspectFivePoints = (page, selector) => page.evaluate((sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return { found: false, ok: false, rect: null };
+  const r = el.getBoundingClientRect();
+  const inset = Math.min(8, r.width / 4, r.height / 4);
+  const points = [
+    [r.left + r.width / 2, r.top + r.height / 2],
+    [r.left + inset, r.top + inset],
+    [r.right - inset, r.top + inset],
+    [r.left + inset, r.bottom - inset],
+    [r.right - inset, r.bottom - inset],
+  ];
+  const inside = r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+  const hits = points.map(([x, y]) => {
+    const top = document.elementFromPoint(x, y);
+    return Boolean(top) && el.contains(top);
+  });
+  return { found: true, inside, ok: inside && hits.every(Boolean), hits, rect: [r.left, r.top, r.right, r.bottom].map(Math.round) };
+}, selector);
+
+/** 可点的急停有几个、中心与四角是否全可点、弹窗本体与关闭按钮是否压着急停、是否伸出屏幕。 */
 const inspect = (page, box, close) => page.evaluate(({ box, close }) => {
   const reachable = (el) => {
     const r = el.getBoundingClientRect();
     const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
     return x > 0 && y > 0 && x < innerWidth && y < innerHeight && el.contains(document.elementFromPoint(x, y));
+  };
+  const fivePointsOk = (el) => {
+    const r = el.getBoundingClientRect();
+    const inset = Math.min(8, r.width / 4, r.height / 4);
+    const pts = [
+      [r.left + r.width / 2, r.top + r.height / 2],
+      [r.left + inset, r.top + inset],
+      [r.right - inset, r.top + inset],
+      [r.left + inset, r.bottom - inset],
+      [r.right - inset, r.bottom - inset],
+    ];
+    return pts.every(([x, y]) => {
+      if (x <= 0 || y <= 0 || x >= innerWidth || y >= innerHeight) return false;
+      const top = document.elementFromPoint(x, y);
+      return Boolean(top) && el.contains(top);
+    });
   };
   const estops = [...document.querySelectorAll("#nav-estop, #app-dialog-estop, #send-estop")].filter(reachable);
   const rect = estops[0]?.getBoundingClientRect();
@@ -133,6 +236,7 @@ const inspect = (page, box, close) => page.evaluate(({ box, close }) => {
   const b = boxEl.getBoundingClientRect();
   return {
     estops: estops.map((el) => el.id),
+    fivePointsOk: estops.length === 1 && fivePointsOk(estops[0]),
     overlap: overlaps(boxEl),
     closeOk: close ? [...boxEl.querySelectorAll(close)].some(reachable) : true,
     inside: b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1,
@@ -142,25 +246,30 @@ const inspect = (page, box, close) => page.evaluate(({ box, close }) => {
 
 async function runCase(env, item, kind, vpName, viewport) {
   const label = `${item.name} @ ${vpName}`;
-  let recent = null;
+  const recent = item.emptyRecent ? [] : null;
   const app = await openApp(env, { kind, viewport, approvals: item.approvals?.() || [], recent });
   const { page, st, context, open } = app;
   if (item.recent) st.recent = [st.workflow("wf-ai", { origin: "voice", created_at: now() + 5, updated_at: now() + 5 })];
+  if (item.resumable) st.recent = RESUMABLE_CANCEL_40(st);
   try {
     await open(item.path);
     await item.open(page);
     await page.locator(item.box).last().waitFor();
-    await page.waitForFunction(() => document.querySelector("#app-dialog-estop"), null, { timeout: 5_000 });
     await page.waitForTimeout(250);
     const view = await inspect(page, item.box, item.close);
     if (shotDir) await page.screenshot({ path: path.join(shotDir, `estop-${item.name}-${vpName}.png`) });
-    assert.deepEqual(view.estops, ["app-dialog-estop"], `${label}：最上层有且只有一个能点的急停`);
+    assert.equal(view.estops.length, 1, `${label}：最上层有且只有一个能点的急停，实际 ${JSON.stringify(view.estops)}`);
+    assert.ok(
+      view.estops[0] === "nav-estop" || view.estops[0] === "app-dialog-estop",
+      `${label}：唯一可点急停必为顶栏急停或补位急停，实际 ${view.estops[0]}`,
+    );
+    assert.equal(view.fivePointsOk, true, `${label}：急停中心与四角全部直接可点`);
     assert.equal(view.overlap, false, `${label}：弹窗不压急停 ${view.box}`);
     assert.ok(view.closeOk, `${label}：关闭按钮可点`);
     assert.ok(view.inside, `${label}：弹窗完整留在屏幕内 ${view.box}`);
 
     const before = st.posts.length;
-    await page.locator("#app-dialog-estop").click();
+    await page.locator(`#${view.estops[0]}`).click();
     const result = dialog(page).filter({ hasText: /急停|停止/ });
     await result.waitFor({ timeout: 6_000 });
     const top = await result.evaluate((el) => {
@@ -197,7 +306,7 @@ async function dropdownCoversEstop(pointer) {
     viewport: pointer === "touch" ? PHONES.tablet : { width: 1440, height: 900 },
   });
   try {
-    await open("/");
+    await open("/?p=workbench");
     await page.evaluate(() => {
       window.presses = 0;
       window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
@@ -255,7 +364,7 @@ async function dropdownCoversEstop(pointer) {
 async function secondFingerDoesNotCancel() {
   const { page, st, context, open } = await openApp(env, { viewport: PHONES.tablet });
   try {
-    await open("/");
+    await open("/?p=workbench");
     await page.evaluate(() => {
       window.presses = 0;
       window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
@@ -295,7 +404,7 @@ async function secondFingerDoesNotCancel() {
 async function topbarEstopByTouch() {
   const { page, st, context, open } = await openApp(env, { viewport: PHONES.portrait });
   try {
-    await open("/");
+    await open("/?p=workbench");
     await page.evaluate(() => {
       window.presses = 0;
       window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
@@ -347,13 +456,15 @@ async function unknownTargetWarnsImmediately() {
   const { page, st, context, open } = await openApp(env, {
     kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
     handler: async (p, body) => {
+      // 假后端默认一握手就算连上；这里要的是真没连着机器
+      if (p === "/api/connection/check") return { connected: false, network_connected: false, summary: "未连接" };
       if (!isEstop({ path: p, body })) return null;
       await hold;
       return { httpStatus: 400, body: { success: false, result: "没有可用的设备地址" } };
     },
   });
   try {
-    await open("/ai");
+    await open("/settings/advanced");
     await page.waitForTimeout(500);
     const began = Date.now();
     await page.locator("#nav-estop").click();
@@ -374,7 +485,43 @@ async function unknownTargetWarnsImmediately() {
   }
 }
 
-/** 顶栏正在停一个已登记的任务、还没返回时又按：返回后按任务编号自动再发一次。 */
+/** 连着机器：按下立刻发给这台，不等任务查询；机器没回音时马上提示用实体急停，结果回来再顶替。 */
+async function connectedDeviceStopsAtOnce() {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  let lookupHeld = false;
+  const { page, st, context, open } = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: async (p, body) => {
+      if (p === "/api/jobs/stop-targets" && lookupHeld) await hold;
+      if (!isEstop({ path: p, body })) return null;
+      await hold;
+      return { success: true, message: "0x18 已写出" };
+    },
+  });
+  try {
+    await open("/voice");
+    await deviceConnected(page);
+    lookupHeld = true;
+    await page.locator("#nav-estop").click();
+    await page.waitForTimeout(300);
+    const stops = st.posts.filter(isEstop);
+    assert.equal(stops.length, 1, "任务查询还没返回，急停已经发出");
+    assert.equal(stops[0].body.host, "192.0.2.10");
+    const waiting = dialog(page).filter({ hasText: "还没有收到回音" });
+    await waiting.waitFor({ timeout: 1_500 });
+    assert.match(await waiting.innerText(), /请立即使用实体急停/);
+    release();
+    await dialog(page).filter({ hasText: "已发送急停" }).waitFor({ timeout: 2_000 });
+    assert.equal(await waiting.count(), 0, "结果到了就撤掉等待提示");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+}
+
+/** 顶栏正在停已连接设备、还没返回时再按：按 B1 立即直发第二次 0x18（不等上一轮返回），返回后合并任务查询且不重复多发。 */
 async function pressWhileStoppingJobIsResent() {
   let release;
   const hold = new Promise((resolve) => { release = resolve; });
@@ -388,19 +535,20 @@ async function pressWhileStoppingJobIsResent() {
       return null;
     },
   });
-  const byJob = () => st.posts.filter((post) => isEstop(post) && post.body.job_id === "job-1").length;
+  // 连着的就是任务所在的设备：按设备直接发，不再另按任务编号发一次
+  const stops = () => st.posts.filter((post) => isEstop(post) && post.body.host === "192.0.2.10").length;
   try {
-    await open("/ai");
-    await page.waitForTimeout(500);
+    await open("/settings/advanced");
+    await deviceConnected(page);
     await page.locator("#nav-estop").click();
     await page.waitForTimeout(200);
-    assert.equal(byJob(), 1);
-    await page.locator("#nav-estop").click();
+    assert.equal(stops(), 1);
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
     await page.waitForTimeout(200);
-    assert.equal(byJob(), 1, "上一次还没返回，先不叠着发");
+    assert.equal(stops(), 2, "B1：每按一次都立即向当时连着的设备直发，不受上一轮是否返回影响");
     release();
     await page.waitForTimeout(700);
-    assert.equal(byJob(), 2, "返回后自动再发一次急停");
+    assert.equal(stops(), 2, "返回后合并的任务查询复用已直发结果，不重复多发");
     assert.deepEqual(st.errors, []);
   } finally {
     await context.close();
@@ -418,7 +566,7 @@ async function noStaleWaitingNotice() {
   });
   let slow = false;
   try {
-    await open("/");
+    await open("/?p=workbench");
     await page.waitForTimeout(500);
     slow = true;
     // 查询还剩几百毫秒才返回，第二次按下在页面里紧跟着结果发出，不受测试工具的等待影响
@@ -457,7 +605,7 @@ async function estopResultsSurviveAnotherPress() {
   });
   const { page, st, context, open } = app;
   try {
-    await open("/");
+    await open("/?p=workbench");
     await page.waitForTimeout(500);
     reply = async () => failed;
     await page.locator("#nav-estop").click();
@@ -472,10 +620,11 @@ async function estopResultsSurviveAnotherPress() {
     await page.waitForTimeout(400);
     assert.ok(await failure.isVisible(), "再按一次急停，失败提示仍在");
     assert.ok(st.posts.filter(isEstop).length > sent, "第二次按下照样发出急停");
-    // 用户关掉旧提示后第三次按下，上一次还没返回：明说不能确认已停
+    // 用户关掉旧提示，第二次仍没回音：继续提醒用实体急停；第三次按下，明说上一次还没返回
     await page.keyboard.press("Escape");
+    await dialog(page).filter({ hasText: "还没有收到回音" }).waitFor({ timeout: 1_500 });
     const beforeThird = st.posts.filter(isEstop).length;
-    await page.locator("#nav-estop").click();
+    await page.locator("#nav-estop, #app-dialog-estop").last().click();
     const waiting = dialog(page).filter({ hasText: "还没有返回" });
     await waiting.waitFor();
     assert.match(await waiting.innerText(), /实体急停/);
@@ -520,7 +669,7 @@ async function resumeHandshake() {
   const { page, st, context, open } = app;
   const isResume = ({ path: p, body }) => p === "/api/workflow" && body.action === "resume";
   try {
-    await open("/");
+    await open("/?p=workbench");
     await page.locator("#nav-hardware-status", { hasText: "已连接" }).waitFor();
     await calculate(page);
     await page.locator("#wb-btn-send").click();
@@ -582,7 +731,7 @@ async function styleOnlyOverlay() {
       document.elementsFromPoint = (x, y) => { const hit = original(x, y); spent += performance.now() - began; began = performance.now(); return hit; };
       const box = document.createElement("div");
       box.style.cssText = "position:fixed;left:0;bottom:0;width:4px;height:4px";
-      document.querySelector(".ob-main").append(box);
+      (document.querySelector(".m-main") || document.body).append(box);
       const start = performance.now();
       let frames = 0;
       await new Promise((resolve) => {
@@ -606,6 +755,48 @@ async function styleOnlyOverlay() {
   }
 }
 
+/** 新增安全矩阵：每个页签 × 每种窗口大小 × 手机横放 × 软键盘弹出时，急停中心与四角都点得到。 */
+async function allTabsAndViewportsEstopReachable() {
+  const tabs = ["/", "/draw", "/material-lab", "/device", "/settings"];
+  const configs = [
+    { name: "desk-1440", kind: "desktop", viewport: { width: 1440, height: 900 } },
+    { name: "desk-1280", kind: "desktop", viewport: { width: 1280, height: 760 } },
+    { name: "desk-960", kind: "desktop", viewport: { width: 960, height: 640 } },
+    { name: "phone-small", kind: "local", viewport: PHONES.small },
+    { name: "phone-portrait", kind: "local", viewport: PHONES.portrait },
+    { name: "phone-landscape", kind: "local", viewport: PHONES.landscape },
+    { name: "phone-wide", kind: "local", viewport: PHONES.wide },
+    { name: "tablet", kind: "local", viewport: PHONES.tablet },
+  ];
+  for (const cfg of configs) {
+    const { page, st, context, open } = await openApp(env, { kind: cfg.kind, viewport: cfg.viewport });
+    try {
+      for (const tabPath of tabs) {
+        await open(tabPath);
+        await page.waitForTimeout(tabPath === "/draw" ? 300 : 120);
+        const hit = await inspectFivePoints(page, "#nav-estop");
+        assert.equal(
+          hit.ok,
+          true,
+          `${cfg.name} ${tabPath}：急停中心与四角必须全部点得到 ${JSON.stringify(hit)}`,
+        );
+      }
+      if (cfg.name === "phone-portrait") {
+        await open("/?p=workbench");
+        const field = page.locator(".home-page textarea").first();
+        await field.click();
+        await page.setViewportSize({ width: 390, height: 500 });
+        await page.waitForFunction(() => document.documentElement.classList.contains("is-keyboard-open"), null, { timeout: 3_000 });
+        const kbHit = await inspectFivePoints(page, "#nav-estop");
+        assert.equal(kbHit.ok, true, `软键盘弹出时急停中心与四角必须全部点得到 ${JSON.stringify(kbHit)}`);
+      }
+      assert.deepEqual(st.errors, [], `${cfg.name}：页面无异常`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 const env = await openAppEnv();
 try {
   // CASE=名字,名字 只跑列出的弹窗；CASE=presses 只跑按下过程与急停结果这几项
@@ -613,7 +804,7 @@ try {
   if (only?.includes("presses")) {
     const results = await Promise.allSettled([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent()]));
-    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
+    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]));
     const failed = results.filter((item) => item.status === "rejected").map((item) => item.reason.message.split("\n").slice(0, 5).join(" | "));
     assert.deepEqual(failed, []);
   }
@@ -671,7 +862,7 @@ try {
         return { connected: true, network_connected: true, summary: "控制器已连接", machine_limits: {}, features: {}, capabilities: {} };
       },
     });
-    await late.open("/");
+    await late.open("/?p=workbench");
     await late.page.waitForTimeout(900);
     holding = true;
     await calculate(late.page);
@@ -685,9 +876,10 @@ try {
     assert.deepEqual(late.st.posts.filter(isMotion), [], "握手期间按过急停，不再继续发送");
     await late.context.close();
 
+    await allTabsAndViewportsEstopReachable();
     await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     await Promise.all([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent()]);
-    await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
+    await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]);
   }
   console.log(`DIALOG_ESTOP_BROWSER_TEST=PASS scenes=${total}`);
 } finally {

@@ -227,7 +227,7 @@ export function drawFramingOutlineError(width, height, outline = null, frame = n
 
 /**
  * 构造创作画板走边框请求载荷：统一附带 `relative_to_head: true`，
- * 与画板正式雕刻刀路开头的 `G92 X0 Y0 Z0`（以激光头当前位置为左下角起点）保持同一参照系。
+ * 与画板正式雕刻刀路开头的 `G92 X0 Y0 Z0`（以激光头当前位置为起点，使用实际预览包络）保持同一参照系。
  * 附带外轮廓时仅在超出基准框不超过 `HULL_SCAN_OFFSET_SLACK_MM`（2.1 mm）的前提下同步扩包络；超出更多时不放大，交由前端阻断或服务端 400 拒绝。
  */
 export function buildDrawFramingPayload(form, width, height, outline = null, frame = null) {
@@ -308,6 +308,7 @@ export function readDrawDefaultForm(...args) {
   const conn = explicitStorage ? readUnifiedConnection(storage) : readUnifiedConnection();
 
   return {
+    origin: read("laserLab.origin") === "lower_left" ? "lower_left" : "center",
     material: read("laserLab.material") || "椴木",
     thickness_mm: read("laserLab.thickness_mm") || "3",
     width_mm: read("laserLab.width_mm") || "",
@@ -352,7 +353,7 @@ export function framingConfirmText(form, width, height, outlinePoints = 0, regis
   const size = outlinePoints >= 3
     ? `图形外轮廓（${outlinePoints} 个点，范围 ${Number(width).toFixed(1)} × ${Number(height).toFixed(1)} mm）`
     : `${Number(width).toFixed(1)} × ${Number(height).toFixed(1)} mm 的边框`;
-  const start = registered ? "第 2 个对位标记" : "左下角起点";
+  const start = registered ? "第 2 个对位标记" : form.origin === "center" ? "图案正中间" : "左下角起点";
   return `将连接 ${drawTargetLabel(form)}，机器会实际移动，从激光头当前位置（${start}）沿 ${size}走一圈再回到原处。激光保持关闭，只移动激光头。\n请确认行程内无遮挡、手已离开机台；随时可按顶栏急停。`;
 }
 
@@ -390,6 +391,7 @@ export function drawGenerationSignature(form, custom = {}, route = "vector") {
   // targetKey 由页面传入“生效的机器实测来源”签名（见 machineParamSignature）；未传时不按连接目标判过期
   const targetKey = String(custom?.targetKey || "").trim();
   return JSON.stringify({
+    origin: form?.origin === "lower_left" ? "lower_left" : "center",
     material: String(form?.material ?? "").trim(),
     thickness_mm: String(form?.thickness_mm ?? "").trim(),
     width_mm: String(form?.width_mm ?? "").trim(),

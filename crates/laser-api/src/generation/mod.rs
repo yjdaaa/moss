@@ -21,6 +21,65 @@ pub(crate) struct GeneratedArtifacts {
     pub(crate) pending_gcode: Option<crate::gcode_materializer::PendingGcodeJob>,
 }
 
+/// 解析图片 / 画板请求的可选 `origin`（对刀起点）：
+/// 省略、null 或空串默认为 `LowerLeft`（绝不跟随全局文字起点 `laser_text_origin`），
+/// 非字符串或除 `center` / `lower_left` 外的任何值均返回 400。
+pub(super) fn parse_pattern_origin(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<laser_core::engine::TextOrigin, String> {
+    match object.get("origin") {
+        None | Some(serde_json::Value::Null) => Ok(laser_core::engine::TextOrigin::LowerLeft),
+        Some(serde_json::Value::String(s)) if s.trim().is_empty() => {
+            Ok(laser_core::engine::TextOrigin::LowerLeft)
+        }
+        Some(serde_json::Value::String(s)) => laser_core::engine::TextOrigin::parse(Some(s)),
+        Some(_) => Err("origin 只能是 center / lower_left".into()),
+    }
+}
+
+/// 计算激光头在图案机器坐标系中的位置：
+/// - `LowerLeft` → `None`（保持旧 `G92 X0 Y0 Z0` 与结尾格式逐字节一致）；
+/// - `Center` → `Some((left_overscan_mm + width_mm / 2.0, height_mm / 2.0))`，
+///   即用户看到的图案正中心（不含过扫描滑行区）。
+pub(super) fn pattern_head_origin(
+    origin: laser_core::engine::TextOrigin,
+    width_mm: f64,
+    height_mm: f64,
+    left_overscan_mm: f64,
+) -> Option<(f64, f64)> {
+    match origin {
+        laser_core::engine::TextOrigin::LowerLeft => None,
+        laser_core::engine::TextOrigin::Center => {
+            Some((left_overscan_mm + width_mm / 2.0, height_mm / 2.0))
+        }
+    }
+}
+
+/// 输出以激光头起点为零点的 `frame_mm`：
+/// - `LowerLeft`：`0..width_mm + lower_left_extra_x`、`0..height_mm`（与旧输出逐字节一致）；
+/// - `Center`：`-width_mm/2..+width_mm/2`、`-height_mm/2..+height_mm/2`（用户看到的图案范围，不含过扫描）。
+pub(super) fn pattern_frame_mm(
+    origin: laser_core::engine::TextOrigin,
+    width_mm: f64,
+    height_mm: f64,
+    lower_left_extra_x: f64,
+) -> serde_json::Value {
+    match origin {
+        laser_core::engine::TextOrigin::LowerLeft => serde_json::json!({
+            "min_x": 0.0,
+            "max_x": width_mm + lower_left_extra_x,
+            "min_y": 0.0,
+            "max_y": height_mm,
+        }),
+        laser_core::engine::TextOrigin::Center => serde_json::json!({
+            "min_x": -width_mm / 2.0,
+            "max_x": width_mm / 2.0,
+            "min_y": -height_mm / 2.0,
+            "max_y": height_mm / 2.0,
+        }),
+    }
+}
+
 /// 解析可选的后台延迟物化开关（`defer_gcode`，默认 `false`，非布尔报错 400）。
 pub(super) fn parse_defer_gcode(
     object: &serde_json::Map<String, serde_json::Value>,
@@ -214,12 +273,24 @@ pub(crate) fn check_job_fits_machine(
     let over = |size: f64, travel: Option<f64>| travel.is_some_and(|t| size > t + TOLERANCE_MM);
     if over(extents.width(), limits.x_travel_mm) || over(extents.height(), limits.y_travel_mm) {
         let fmt = |travel: Option<f64>| travel.map_or("未知".to_owned(), |t| format!("{t:.0}"));
+        let mut excess = Vec::new();
+        if let Some(tx) = limits.x_travel_mm
+            && extents.width() > tx + TOLERANCE_MM
+        {
+            excess.push(format!("X 轴超出 {:.1} mm", extents.width() - tx));
+        }
+        if let Some(ty) = limits.y_travel_mm
+            && extents.height() > ty + TOLERANCE_MM
+        {
+            excess.push(format!("Y 轴超出 {:.1} mm", extents.height() - ty));
+        }
         return Err(format!(
-            "任务范围 {:.1} × {:.1} mm 超出机器行程 {} × {} mm，已拒绝发送；请缩小尺寸后重新生成预览",
+            "任务范围 {:.1} × {:.1} mm 超出机器行程 {} × {} mm（{}），已拒绝发送；请缩小尺寸后重新生成预览",
             extents.width(),
             extents.height(),
             fmt(limits.x_travel_mm),
             fmt(limits.y_travel_mm),
+            excess.join("，"),
         ));
     }
     Ok(())
@@ -292,18 +363,28 @@ pub(crate) fn estimate_mpos_travel_warning(
     };
 
     let mut overflow_parts = Vec::new();
-    for (axis, origin, rel_min, rel_max) in [
-        ("X", ox, extents.min_x, extents.max_x),
-        ("Y", oy, extents.min_y, extents.max_y),
+    for (axis, neg_dir, pos_dir, origin, rel_min, rel_max) in [
+        ("X", "左", "右", ox, extents.min_x, extents.max_x),
+        ("Y", "下", "上", oy, extents.min_y, extents.max_y),
     ] {
         let Some((bound_min, bound_max)) = axis_bounds(axis, origin) else {
             continue;
         };
         let reach_min = origin + rel_min;
         let reach_max = origin + rel_max;
-        if reach_min < bound_min - TOLERANCE_MM || reach_max > bound_max + TOLERANCE_MM {
+        let neg_short = (bound_min - reach_min).max(0.0);
+        let pos_short = (reach_max - bound_max).max(0.0);
+        if neg_short > TOLERANCE_MM || pos_short > TOLERANCE_MM {
+            let mut shorts = Vec::new();
+            if neg_short > TOLERANCE_MM {
+                shorts.push(format!("向{neg_dir}差 {neg_short:.1} mm"));
+            }
+            if pos_short > TOLERANCE_MM {
+                shorts.push(format!("向{pos_dir}差 {pos_short:.1} mm"));
+            }
             overflow_parts.push(format!(
-                "{axis} 轴预计走到 {reach_min:.1} ~ {reach_max:.1} mm（机械坐标范围 {bound_min:.0} ~ {bound_max:.0} mm）"
+                "{axis} 轴预计走到 {reach_min:.1} ~ {reach_max:.1} mm（机械坐标范围 {bound_min:.0} ~ {bound_max:.0} mm，{}）",
+                shorts.join("、")
             ));
         }
     }

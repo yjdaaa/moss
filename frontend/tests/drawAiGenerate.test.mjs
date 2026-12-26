@@ -173,10 +173,10 @@ test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢
   assert.equal(cutPlan.assign, false, "未确认前不得先开启分层");
 
   const drawPageSrc = readPageSource("pages/DrawPage.jsx");
-  const placeStart = drawPageSrc.indexOf("const placeAiResult =");
-  const placeBlock = drawPageSrc.slice(placeStart, drawPageSrc.indexOf("useEffect(() => {", placeStart));
-  assert.match(placeBlock, /engraveRoute/, "placeAiResult 必须传入当前雕刻路线 engraveRoute");
-  assert.match(placeBlock, /已自动分层：/, "自动开启分层后必须给出“已自动分层：…”提示");
+  const placeSrc = readPageSource("features/draw/drawAiPlace.js");
+  assert.match(drawPageSrc, /placeAiResultOnCanvas\(\{[\s\S]{0,400}engraveRoute/, "DrawPage 必须把 engraveRoute 传给 placeAiResultOnCanvas");
+  assert.match(placeSrc, /engraveRoute/, "placeAiResultOnCanvas 必须传入当前雕刻路线 engraveRoute");
+  assert.match(placeSrc, /已自动分层：/, "自动开启分层后必须给出“已自动分层：…”提示");
 });
 
 test("G3：表面通用材料放剪影切割不先开分层也不留未归层元素，先提示或经确认改放矢量雕刻层", async () => {
@@ -196,15 +196,16 @@ test("G3：表面通用材料放剪影切割不先开分层也不留未归层元
   assert.equal(cutPlan.assign, false, "未确认前不得先开启分层");
 
   const drawPageSrc = readPageSource("pages/DrawPage.jsx");
-  const placeStart = drawPageSrc.indexOf("const placeAiResult =");
-  const placeBlock = drawPageSrc.slice(placeStart, drawPageSrc.indexOf("useEffect(() => {", placeStart));
+  const placeSrc = readPageSource("features/draw/drawAiPlace.js");
+  assert.match(drawPageSrc, /placeAiResultOnCanvas\(\{[\s\S]{0,400}isSurfaceOnlyLibMat/, "DrawPage 必须把 isSurfaceOnlyLibMat 传给 placeAiResultOnCanvas");
+  assert.match(placeSrc, /showConfirmFn\s*=\s*showConfirm/, "placeAiResultOnCanvas 默认确认框必须指向 showConfirm");
   assert.match(
-    placeBlock,
-    /isSurfaceOnlyLibMat[\s\S]{0,400}showConfirm|needsCutFallbackConfirm[\s\S]{0,400}showConfirm/,
+    placeSrc,
+    /isSurfaceOnlyLibMat[\s\S]{0,400}showConfirmFn|needsCutFallbackConfirm[\s\S]{0,400}showConfirmFn/,
     "表面通用材料放切割结果时须在改图层前弹窗提示或询问改放矢量雕刻层",
   );
   assert.doesNotMatch(
-    placeBlock,
+    placeSrc,
     /if \(outcome\.error\) notes\.push\(`没放进图层/,
     "图层归层失败时不得继续提交半成品分层与未归层元素",
   );

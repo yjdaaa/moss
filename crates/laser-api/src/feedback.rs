@@ -163,46 +163,9 @@ fn apply_manual_params(params: &mut Params, value: &Value) -> Result<(), String>
     apply_layer_param_overrides(params, object)
 }
 
-fn parse_g92_xy(line: &str) -> Option<(f64, f64)> {
-    let rest = line.trim().strip_prefix("G92 ")?;
-    let mut x = None;
-    let mut y = None;
-    for token in rest.split_whitespace() {
-        if let Some(v) = token.strip_prefix('X').or_else(|| token.strip_prefix('x')) {
-            x = v.parse::<f64>().ok();
-        } else if let Some(v) = token.strip_prefix('Y').or_else(|| token.strip_prefix('y')) {
-            y = v.parse::<f64>().ok();
-        }
-    }
-    Some((x.unwrap_or(0.0), y.unwrap_or(0.0)))
-}
-
 /// Only for our absolute-coordinate generated programs, never for uploaded G-code.
 pub(super) fn repeat_generated(program: &str, passes: u32) -> String {
-    if passes <= 1 {
-        return program.to_owned();
-    }
-    let origin = program.lines().find_map(parse_g92_xy).unwrap_or((0.0, 0.0));
-    let return_to_origin = if origin.0.abs() < 1e-6 && origin.1.abs() < 1e-6 {
-        "M5\nG90\nG0 X0 Y0\n".to_owned()
-    } else {
-        format!("M5\nG90\nG0 X{:.3} Y{:.3}\n", origin.0, origin.1)
-    };
-    let mut result = String::new();
-    for pass in 0..passes {
-        if pass > 0 {
-            result.push_str(&return_to_origin);
-        }
-        for line in program.lines() {
-            if line.trim() == "M2" || (pass > 0 && line.trim().starts_with("G92 ")) {
-                continue;
-            }
-            result.push_str(line);
-            result.push('\n');
-        }
-    }
-    result.push_str("M5\nM2\n");
-    result
+    laser_core::gcode::repeat_at_head(program, passes, None).unwrap_or_else(|_| program.to_owned())
 }
 
 fn request_payload_for(model: &str, state: &Value) -> Value {
@@ -1004,7 +967,8 @@ impl ApiService {
                 _ => None,
             })
             .unwrap_or_else(|| self.engrave_route());
-        let inherited_origin = workflow
+        let source_type = workflow["source_type"].as_str();
+        let recorded_origin = workflow
             .pointer("/artifacts/origin")
             .and_then(Value::as_str)
             .or_else(|| input.get("origin").and_then(Value::as_str))
@@ -1012,9 +976,13 @@ impl ApiService {
                 "center" => Some(laser_core::engine::TextOrigin::Center),
                 "lower_left" => Some(laser_core::engine::TextOrigin::LowerLeft),
                 _ => None,
-            })
-            .unwrap_or_else(|| self.text_origin());
-        let (mut artifacts, machine_binding) = match workflow["source_type"].as_str() {
+            });
+        // 文字老记录回退全局文字起点；图片/画板老记录缺失 origin 一律按左下角，不跟随文字全局设置
+        let inherited_origin = match source_type {
+            Some("text") => recorded_origin.unwrap_or_else(|| self.text_origin()),
+            _ => recorded_origin.unwrap_or(laser_core::engine::TextOrigin::LowerLeft),
+        };
+        let (mut artifacts, machine_binding) = match source_type {
             Some("text") => {
                 let general_library = self
                     .material_library_for_request(&target_req_snapshot, MaterialPurpose::General)?;
@@ -1076,6 +1044,14 @@ impl ApiService {
                     }
                 }
                 input.remove("defer_gcode");
+                if inherited_origin == laser_core::engine::TextOrigin::Center {
+                    input.insert("origin".into(), json!("center"));
+                } else if input
+                    .get("origin")
+                    .is_some_and(|v| v.as_str() != Some("lower_left"))
+                {
+                    input.remove("origin");
+                }
                 let mut draw_roots = self.preview_roots.clone();
                 for extra in [self.generated_root.as_ref(), self.upload_root.as_ref()]
                     .into_iter()
@@ -1135,6 +1111,14 @@ impl ApiService {
                     }
                 }
                 input.remove("defer_gcode");
+                if inherited_origin == laser_core::engine::TextOrigin::Center {
+                    input.insert("origin".into(), json!("center"));
+                } else if input
+                    .get("origin")
+                    .is_some_and(|v| v.as_str() != Some("lower_left"))
+                {
+                    input.remove("origin");
+                }
                 let photo_library = self
                     .material_library_for_request(&target_req_snapshot, MaterialPurpose::Photo)?;
                 let art = generate_image_or_gcode_artifacts_with_caches(

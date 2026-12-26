@@ -118,6 +118,24 @@ test("原生降级会等待异步 confirm，并在出错时按取消处理", asy
   }
 });
 
+test("原生降级：清单和警告照样看得到，要勾选的确认一律不放行", async () => {
+  const saved = globalThis.window;
+  const asked = [];
+  const told = [];
+  globalThis.window = { confirm: async (text) => { asked.push(text); return true; }, alert: async (text) => { told.push(text); } };
+  try {
+    assert.equal(await showConfirm("激光马上会亮", { title: "开始雕刻？", items: [["材料", "椴木 3 mm"]], warning: "戴好护目镜" }), true);
+    assert.match(asked[0], /材料：椴木 3 mm/);
+    assert.match(asked[0], /戴好护目镜/);
+
+    assert.equal(await showConfirm("激光马上会亮", { title: "开始雕刻？", requireCheck: "我已经换了料" }), false);
+    assert.equal(asked.length, 1, "原生弹窗没有勾选框，不能拿“确定”当作已勾选");
+    assert.match(told[0], /我已经换了料/);
+  } finally {
+    globalThis.window = saved;
+  }
+});
+
 test("defaultFocus 只认 cancel，默认仍落在确认按钮", () => {
   resetDialogs();
   const unsubscribe = subscribe(() => {});
@@ -250,6 +268,46 @@ test("先给的急停提示由同一轮补发结果顶替；等待提示在请�
     assert.equal(getCurrentDialog().message, "还没返回");
     clearEstopPending();
     assert.equal(getCurrentDialog(), null);
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});
+
+test("换机急停：A 失败后 B、C 成功不能顶掉 A 的失败提示，仅同一台设备 A 的新结果才能顶掉", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showEstopResult("当前已连接设备（192.0.2.1:23）：连接断开", {
+      run: 1,
+      tone: "error",
+      target: "tcp:192.0.2.1:23",
+    });
+    void showEstopResult("192.0.2.2:23：急停 0x18 已写出", {
+      run: 2,
+      tone: "warning",
+      target: "tcp:192.0.2.2:23",
+    });
+    void showEstopResult("192.0.2.3:23：急停 0x18 已写出", {
+      run: 3,
+      tone: "warning",
+      target: "tcp:192.0.2.3:23",
+    });
+    assert.match(
+      getCurrentDialog()?.message || "",
+      /192\.0\.2\.1:23/,
+      "B、C 成功后 A 的失败提示必须仍在队头",
+    );
+    assert.equal(getCurrentDialog()?.tone, "error");
+
+    // 仅同一台设备 A 的更新结果可以顶掉 A 的失败提示
+    void showEstopResult("192.0.2.1:23：急停 0x18 已写出", {
+      run: 4,
+      tone: "warning",
+      target: "tcp:192.0.2.1:23",
+    });
+    assert.equal(getCurrentDialog()?.tone, "warning");
+    assert.match(getCurrentDialog()?.message || "", /192\.0\.2\.1:23/);
   } finally {
     resetDialogs();
     unsubscribe();

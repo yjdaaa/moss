@@ -666,11 +666,14 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     assert.match(overrideHtml, /已手动改选[\s\S]*?恢复推荐/);
     assert.match(overrideHtml, /id="ai-card-read-photo-unmet"[\s\S]*?整体偏浅，建议加大功率或降低速度重烧/);
 
-    // 4) 安全守卫：拍照读卡组件绝不调用发送或生成接口、不把照片参数同步进通用库
+    // 4) 安全守卫：拍照读卡组件与 hook 绝不调用发送或生成接口、不把照片参数同步进通用库
     const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
+    const cardReadHookSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useCardReading.js"), "utf8");
     const cardReadLogicSrc = readFileSync(path.join(FRONTEND_ROOT, "src/cardRead.js"), "utf8");
-    assert.doesNotMatch(cardReadSrc, /\/api\/material-lab\/(?:send|preview)/, "拍照读卡不得直接生成或发送出光");
-    assert.doesNotMatch(cardReadSrc, /\/api\/workflow/, "拍照读卡不得直接调用工作流发送");
+    for (const [label, src] of [["CardReadCard", cardReadSrc], ["useCardReading", cardReadHookSrc]]) {
+      assert.doesNotMatch(src, /\/api\/material-lab\/(?:send|preview)/, `${label} 不得直接生成或发送出光`);
+      assert.doesNotMatch(src, /\/api\/workflow/, `${label} 不得直接调用工作流发送`);
+    }
     assert.doesNotMatch(cardReadLogicSrc, /also_update_library/, "照片参数不得传 also_update_library 覆写通用库");
     assert.doesNotMatch(cardReadLogicSrc, /RASTER_MIN_DARKNESS|PHOTO_MIN_DARKNESS/, "深浅门槛只留后端一处，前端不得重复维护");
   } finally {
@@ -701,16 +704,16 @@ test("F5：读卡下拉展示机器名，保存遇 409 card_machine_mismatch 弹
   const label = formatTestCardOptionLabel(summaries[0]);
   assert.match(label, /^椴木 · 3 mm · .+ · Studio-3020$/, `下拉文案应为 材料 · 厚度 · 时间 · 机器名，实际: ${label}`);
 
-  const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
-  assert.match(cardReadSrc, /card_machine_mismatch/, "CardReadCard 必须处理 409 card_machine_mismatch");
-  assert.match(cardReadSrc, /confirm_other_machine:\s*true/, "确认后必须带 confirm_other_machine: true 重发");
-  assert.match(cardReadSrc, /showConfirm/, "必须使用 appDialog showConfirm 弹窗确认");
+  const cardReadHookSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useCardReading.js"), "utf8");
+  assert.match(cardReadHookSrc, /card_machine_mismatch/, "useCardReading 必须处理 409 card_machine_mismatch");
+  assert.match(cardReadHookSrc, /confirm_other_machine:\s*true/, "确认后必须带 confirm_other_machine: true 重发");
+  assert.match(cardReadHookSrc, /showConfirm/, "必须使用 appDialog showConfirm 弹窗确认");
 });
 
-test("F7：CardReadCard 上传读卡照片必须携带 purpose=card 隔离最近上传图片", () => {
-  const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
+test("F7：useCardReading 上传读卡照片必须携带 purpose=card 隔离最近上传图片", () => {
+  const cardReadHookSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useCardReading.js"), "utf8");
   assert.match(
-    cardReadSrc,
+    cardReadHookSrc,
     /uploadRawFile\(\s*file,\s*file\.name,\s*\{\s*purpose:\s*"card"\s*\}\s*\)/,
     "读卡上传照片必须传 { purpose: \"card\" }",
   );

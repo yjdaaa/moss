@@ -61,6 +61,52 @@ export function isHostMounted() {
   return hostMounted;
 }
 
+function normalizeItems(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const normalized = [];
+  for (const entry of items) {
+    if (Array.isArray(entry) && entry.length >= 2) {
+      normalized.push({ label: String(entry[0] ?? ""), value: String(entry[1] ?? ""), mono: Boolean(entry[2]) });
+    } else if (entry && typeof entry === "object") {
+      normalized.push({
+        label: String(entry.label ?? ""),
+        value: String(entry.value ?? ""),
+        mono: Boolean(entry.mono),
+      });
+    }
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
+function normalizeWarning(warning) {
+  if (!warning) return null;
+  if (typeof warning === "string") {
+    const text = warning.trim();
+    return text ? { text, tone: "warn", title: "" } : null;
+  }
+  if (typeof warning === "object") {
+    const text = String(warning.text ?? "").trim();
+    if (!text) return null;
+    const tone = warning.tone === "error" || warning.tone === "info" ? warning.tone : "warn";
+    return { text, tone, title: String(warning.title ?? "").trim() };
+  }
+  return null;
+}
+
+function normalizeRequireCheck(requireCheck) {
+  if (!requireCheck) return null;
+  if (typeof requireCheck === "string") {
+    const label = requireCheck.trim();
+    return label ? { label, description: "" } : null;
+  }
+  if (typeof requireCheck === "object") {
+    const label = String(requireCheck.label ?? "").trim();
+    if (!label) return null;
+    return { label, description: String(requireCheck.description ?? "").trim() };
+  }
+  return null;
+}
+
 /**
  * 通用入口。options:
  *  - kind: "alert" | "confirm" | "choice"（choice 区分“确认 / 取消按钮 / 直接关闭”三种结果）
@@ -69,6 +115,9 @@ export function isHostMounted() {
  *  - danger: 确认按钮是否使用危险样式
  *  - confirmsEstop: 确认按钮就是急停，触屏按急停按钮的规则触发（见 estopTouch.js）
  *  - defaultFocus: "cancel" 时默认焦点在取消按钮（仅 confirm / choice / prompt 有取消按钮）
+ *  - items: 清单行 `[[标签, 值], ...]` 或 `[{ label, value, mono? }, ...]`
+ *  - warning: 警告条文字或 `{ text, tone?, title? }`
+ *  - requireCheck: 勾选后才能确认的说明文字或 `{ label, description? }`
  */
 export function showDialog(options = {}) {
   const kind =
@@ -81,9 +130,12 @@ export function showDialog(options = {}) {
   const message = options.title ? String(options.message ?? "").trim() : parsed.body;
   const defaultValue = options.defaultValue == null ? "" : String(options.defaultValue);
   const placeholder = options.placeholder == null ? "" : String(options.placeholder);
+  const items = normalizeItems(options.items);
+  const warning = normalizeWarning(options.warning);
+  const requireCheck = normalizeRequireCheck(options.requireCheck);
 
   if (!hostMounted) {
-    return Promise.resolve(fallbackNative(kind, title, message, defaultValue));
+    return Promise.resolve(fallbackNative(kind, title, message, defaultValue, { items, warning, requireCheck }));
   }
 
   return new Promise((resolve) => {
@@ -93,6 +145,9 @@ export function showDialog(options = {}) {
       tone,
       title,
       message,
+      items,
+      warning,
+      requireCheck,
       defaultValue,
       placeholder,
       confirmText: options.confirmText || "确定",
@@ -114,11 +169,29 @@ export function showDialog(options = {}) {
   });
 }
 
-/** 急停结果排在所有普通弹窗前面；没停住的排在已发送的前面，“还没返回”的提示排最后。 */
+function normalizeEstopTarget(target) {
+  return typeof target === "string" ? target.trim().toLowerCase() : "";
+}
+
+/**
+ * 急停结果排在所有普通弹窗前面；没停住的排在已发送的前面，“还没返回”的提示排最后。
+ * 失败提示（tone === "error"）只能被同一台设备的更新结果顶掉，绝不被其他设备的成功或失败顶掉。
+ */
 function insertEstopResult(dialog) {
-  const { run, pending } = dialog.estop;
-  const replaced = queue.filter(({ estop }) =>
-    estop && (estop.pending || (!pending && (estop.run < run || (estop.interim && estop.run === run)))));
+  const { run, pending, target } = dialog.estop;
+  const incomingTarget = normalizeEstopTarget(target);
+  const replaced = queue.filter((item) => {
+    const estop = item.estop;
+    if (!estop) return false;
+    if (estop.pending) return true;
+    if (pending) return false;
+    if (estop.interim && estop.run === run) return true;
+    if (estop.run >= run) return false;
+    if (item.tone === "error") {
+      return normalizeEstopTarget(estop.target) === incomingTarget;
+    }
+    return true;
+  });
   removeDialogs(replaced);
   const rank = ({ estop, tone }) => (!estop ? 3 : estop.pending ? 2 : tone === "error" ? 0 : 1);
   const index = queue.findIndex((item) => rank(item) > rank(dialog));
@@ -126,14 +199,19 @@ function insertEstopResult(dialog) {
 }
 
 /**
- * 急停结果提示：按下急停的广播清不掉它，只有新一轮急停的结果能顶替。
+ * 急停结果提示：按下急停的广播清不掉它，只有新一轮急停的结果能顶替；
+ * 失败提示只能被同一台设备的新结果顶掉。
  * - `run` 取自急停发出时的 `beginEstopRun()` / `currentEstopRun()`；
+ * - `target`：规范化的设备标识（如 `tcp:192.0.2.1:23` / `serial:com3@115200`）；
  * - `interim`：先给出的提示，同一轮补发的结果到了就顶替它；
  * - `pending`：请求还没返回。这一轮已经有结果摆着时不再插入，任何结果都能顶替，全部返回后由 `clearEstopPending` 清掉。
  */
-export function showEstopResult(message, { run, pending = false, interim = false, ...options }) {
+export function showEstopResult(message, { run, pending = false, interim = false, target = "", ...options }) {
   if (pending && queue.some(({ estop }) => estop && !estop.pending && estop.run === run)) return Promise.resolve();
-  return showAlert(message, { ...options, estop: { run, pending, interim } });
+  return showAlert(message, {
+    ...options,
+    estop: { run, pending, interim, target: normalizeEstopTarget(target) },
+  });
 }
 
 /** 急停请求已全部返回：“还没有返回”的提示不再成立。 */
@@ -149,8 +227,11 @@ export function clearEstopPending() {
  * - 焦点不在任何按钮上：`defaultFocus === "cancel"` 或 `danger` 为真（危险确认）时回车什么也不确认，
  *   只把焦点拉回取消键（`"focus-cancel"`）；普通确认框仍按“确认”；输入框弹窗在输入框里回车就是提交。
  */
-export function enterKeyOutcome(dialog, action) {
-  if (action === "confirm" || action === "cancel" || action === "dismiss") return action;
+export function enterKeyOutcome(dialog, action, { checked = true } = {}) {
+  if (action === "cancel" || action === "dismiss") return action;
+  const locked = Boolean(dialog?.requireCheck) && !checked;
+  if (action === "confirm") return locked ? "focus-check" : "confirm";
+  if (locked) return "focus-check";
   if (
     dialog?.kind !== "prompt" &&
     dialog?.kind !== "alert" &&
@@ -269,10 +350,21 @@ function defaultTitle(kind, tone) {
  * 原生降级。桌面端 Tauri 的对话框插件把 window.confirm 换成了返回 Promise 的异步函数，
  * 直接当布尔值用会永远判为“确认”（2026-10-15 实机发现）；所以一律 await，出错按取消处理。
  */
-async function fallbackNative(kind, title, message, defaultValue = "") {
-  const text = title && message ? `${title}\n\n${message}` : title || message;
+async function fallbackNative(kind, title, message, defaultValue = "", { items, warning, requireCheck } = {}) {
+  const text = [title, message, items?.map((row) => `${row.label}：${row.value}`).join("\n"), warning?.text]
+    .filter(Boolean)
+    .join("\n\n");
   if (typeof window === "undefined") {
     return kind === "confirm" ? false : kind === "choice" ? "dismiss" : kind === "prompt" ? null : true;
+  }
+  // 原生弹窗没有勾选框，不能把“确定”当成已勾选：说明原因后按取消处理
+  if (requireCheck) {
+    try {
+      await window.alert?.(`${text}\n\n需要先勾选「${requireCheck.label}」才能继续，请等界面加载完再试。`);
+    } catch (_error) {
+      // 提示失败也不放行
+    }
+    return kind === "choice" ? "dismiss" : kind === "prompt" ? null : false;
   }
   if (kind === "prompt") {
     if (typeof window.prompt !== "function") return null;

@@ -1,3 +1,4 @@
+import { fitDrawContent } from "../../features/draw/fitDrawContent.js";
 import { useCallback, useEffect } from "react";
 import { convertToExcalidrawElements, exportToBlob, newElementWith } from "@excalidraw/excalidraw";
 import { apiFetch } from "../../api/client.js";
@@ -27,19 +28,13 @@ import {
   SVG_CANVAS_PX_PER_MM,
   SVG_IMPORT_LIMITS,
   extractSvgVectors,
-  formatSvgImportStatus,
   svgDataUrl,
+  svgImportNotice,
   takeDrawVector,
 } from "../../svgImport.js";
+import { blobToDataUrl } from "../../features/draw/blobToDataUrl.js";
 
-export function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error || new Error("读取 PNG 失败"));
-    reader.readAsDataURL(blob);
-  });
-}
+export { blobToDataUrl };
 
 /** 从 `/preview?path=...` 下载地址取出文件名；取不到时用默认名 */
 export function fileNameFromUrl(url, fallback) {
@@ -88,9 +83,9 @@ export function useDrawBoardIO({
       sceneDirtyRef.current = true;
       excalidrawAPI.updateScene({
         elements: parsed.elements,
-        appState: parsed.appState,
+        appState: { ...parsed.appState, viewBackgroundColor: "transparent" },
       });
-      setTimeout(() => excalidrawAPI.scrollToContent?.(parsed.elements, { fitToContent: true }), 40);
+      setTimeout(() => fitDrawContent(excalidrawAPI, parsed.elements), 40);
       setSceneRev(computeSceneRevision(parsed.elements));
       setHasSceneImages(hasSceneImageElements(parsed.elements));
       onImportLayers?.(parsed.layers || null, parsed.elements);
@@ -151,7 +146,7 @@ export function useDrawBoardIO({
         sceneDirtyRef.current = true;
       }
       excalidrawAPI.updateScene({ elements: next });
-      setTimeout(() => excalidrawAPI.scrollToContent?.(next.filter((el) => !el.isDeleted), { fitToContent: true }), 40);
+      setTimeout(() => fitDrawContent(excalidrawAPI, next.filter((el) => !el.isDeleted)), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
       setStatus(
         reference.temporary
@@ -170,7 +165,7 @@ export function useDrawBoardIO({
 
   /** 只建导入矢量元素（加文件、排位置），不写回画布；AI 生图用它，再经撤销入口一次写回。 */
   const buildImportedVectorElement = useCallback(
-    ({ name, data, sizeMm, svg, api: apiOverride = null }) => {
+    ({ name, data, sizeMm, naturalMm = sizeMm, svg, api: apiOverride = null }) => {
       const api = apiOverride || excalidrawApiRef.current;
       if (!api) return null;
       const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -182,16 +177,22 @@ export function useDrawBoardIO({
         x = Math.max(...live.map((el) => el.x + Math.abs(el.width || 0))) + 40;
         y = Math.min(...live.map((el) => el.y));
       }
+      // 框比图形大一圈线条粗细（`data.size`）；图形本身按 sizeMm 放大缩小
+      const scale = naturalMm.width > 0 ? sizeMm.width / naturalMm.width : sizeMm.height / naturalMm.height;
+      const scaleY = naturalMm.height > 0 ? sizeMm.height / naturalMm.height : scale;
       const [element] = convertToExcalidrawElements([
         {
           type: "image",
           x,
           y,
-          width: Math.max(sizeMm.width, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
-          height: Math.max(sizeMm.height, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
+          width: Math.max(data.size[0] * scale, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
+          height: Math.max(data.size[1] * scaleY, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
           fileId,
           status: "saved",
-          customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: name },
+          customData: {
+            moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM, content_mm: [naturalMm.width, naturalMm.height] },
+            source_name: name,
+          },
         },
       ]);
       return element;
@@ -200,7 +201,7 @@ export function useDrawBoardIO({
   );
 
   const placeImportedVector = useCallback(
-    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
+    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, api: apiOverride = null }) => {
       const api = apiOverride || excalidrawApiRef.current;
       if (!api) return false;
       const element = buildImportedVectorElement({ name, data, sizeMm, svg, api });
@@ -208,19 +209,14 @@ export function useDrawBoardIO({
       const next = [...current, element];
       sceneDirtyRef.current = true;
       api.updateScene({ elements: next });
-      setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
+      setTimeout(() => fitDrawContent(api, [element]), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
       setHasSceneImages(hasSceneImageElements(next));
-      if (kind === "DXF") {
-        const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
-        const ignoredText = ignoredDxfSummary(ignored);
-        const unitNote = units?.assumed ? "；文件没写单位，按毫米算" : "";
-        setStatus(
-          `已导入 DXF：${name}（原始尺寸 ${sizeText}${unitNote}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${ignoredText ? `；${ignoredText}` : ""}`,
-        );
-      } else {
-        setStatus(formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench }));
-      }
+      const notice = kind === "DXF"
+        ? { status: `已导入 ${name}${units?.assumed ? "，文件没写单位，按毫米算" : ""}`, lost: ignoredDxfSummary(ignored) }
+        : svgImportNotice({ name, ignored, report });
+      setStatus(notice.status);
+      if (notice.lost) void showAlert(`${notice.lost}。这些不会刻出来。`, { title: "有内容没导入", tone: "warning" });
       return element;
     },
     [excalidrawApiRef, buildImportedVectorElement, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],

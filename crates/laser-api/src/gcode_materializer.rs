@@ -509,6 +509,15 @@ impl GcodeMaterializer {
         &self,
         workflow_id: &str,
     ) -> Result<(), (u16, serde_json::Value)> {
+        self.ensure_workflow_ready_cancellable(workflow_id, None)
+    }
+
+    /// 可响应外部取消令牌（启动作废 / 急停）的延迟 `.gcode` 物化等待。
+    pub(crate) fn ensure_workflow_ready_cancellable(
+        &self,
+        workflow_id: &str,
+        cancel: Option<&laser_device::CancellationToken>,
+    ) -> Result<(), (u16, serde_json::Value)> {
         let slot = self
             .shared
             .slots
@@ -518,7 +527,7 @@ impl GcodeMaterializer {
         let Some(slot) = slot else {
             return Ok(());
         };
-        wait_for_slot(&slot)
+        wait_for_slot_cancellable(&slot, cancel)
     }
 
     /// 按 `.gcode` 文件名阻塞等待延迟物化完成（供 `/preview?path=*.gcode` 与 `&download=1` 使用）。
@@ -605,12 +614,28 @@ pub(crate) fn wait_frozen_sha256(slot: &MaterializationSlot) -> Result<String, S
 }
 
 fn wait_for_slot(slot: &MaterializationSlot) -> Result<(), (u16, serde_json::Value)> {
+    wait_for_slot_cancellable(slot, None)
+}
+
+fn wait_for_slot_cancellable(
+    slot: &MaterializationSlot,
+    cancel: Option<&laser_device::CancellationToken>,
+) -> Result<(), (u16, serde_json::Value)> {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     let mut guard = slot
         .state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     loop {
+        if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
+            return Err((
+                409,
+                failure(
+                    "启动请求在等待刀路落盘期间已作废或取消，未向设备发送",
+                    Some(serde_json::json!({ "error_code": "launch_voided" })),
+                ),
+            ));
+        }
         match &*guard {
             SlotState::Ready => return Ok(()),
             SlotState::Cancelled(reason) => {
@@ -647,9 +672,14 @@ fn wait_for_slot(slot: &MaterializationSlot) -> Result<(), (u16, serde_json::Val
                     ));
                 }
                 let remaining = deadline.saturating_duration_since(now);
+                let step = if cancel.is_some() {
+                    remaining.min(Duration::from_millis(25))
+                } else {
+                    remaining
+                };
                 let (next, _) = slot
                     .cv
-                    .wait_timeout(guard, remaining)
+                    .wait_timeout(guard, step)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard = next;
             }

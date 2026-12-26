@@ -249,7 +249,41 @@ impl ApiService {
             Err(error) => return http_json(400, failure(error, None)),
         };
         strip_identity_fields(&mut object);
-        match self.material_lab_send(&object, ctx) {
+        object.remove("_require_dry_run");
+        if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
+            object.remove("_launch_id");
+        }
+        let mut launch_guard = if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
+            match crate::jobs::extract_optional_launch_id(&object) {
+                Ok(Some(lid)) => {
+                    let cal_id = object
+                        .get("calibration_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    match self.begin_launch(&lid, cal_id, crate::jobs::LaunchPhase::Connecting) {
+                        Ok(guard) => {
+                            object.insert(
+                                "_launch_id".into(),
+                                serde_json::Value::String(guard.launch_id().to_owned()),
+                            );
+                            Some(guard)
+                        }
+                        Err((status, body)) => return http_json(status, body),
+                    }
+                }
+                Ok(None) => None,
+                Err((status, body)) => return http_json(status, body),
+            }
+        } else {
+            None
+        };
+        let result = self.material_lab_send(&object, ctx);
+        if let Some(ref mut guard) = launch_guard {
+            guard.finish_from_result(&result);
+        }
+        match result {
             Ok(record) => http_json(200, success(record)),
             Err((status, body)) => http_json(status, body),
         }
@@ -279,9 +313,20 @@ impl ApiService {
         if calibration_id.is_empty() {
             return http_json(400, failure("calibration_id 不能为空", None));
         }
+        let launch_view = match crate::jobs::extract_optional_launch_id(&object) {
+            Ok(Some(lid)) => match self.launch_status_json(&lid, Some(calibration_id)) {
+                Ok(view) => Some(view),
+                Err((status, body)) => return http_json(status, body),
+            },
+            Ok(None) => None,
+            Err((status, body)) => return http_json(status, body),
+        };
         match self.load_calibration(calibration_id) {
             Some(mut record) => {
                 overlay_live_progress(&mut record, &self.active_jobs, calibration_id);
+                if let (Some(view), Some(map)) = (launch_view, record.as_object_mut()) {
+                    map.insert("launch".into(), view);
+                }
                 http_json(200, success(record))
             }
             None => http_json(404, failure("未找到标定矩阵", None)),

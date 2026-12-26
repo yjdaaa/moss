@@ -230,6 +230,7 @@ pub(super) fn generate_draw_layers_artifacts(
     }
 
     let motion = parse_machine_motion(object)?;
+    let origin = parse_pattern_origin(object)?;
     let has_image_data_url = object
         .get("image_data_url")
         .and_then(Value::as_str)
@@ -655,11 +656,13 @@ pub(super) fn generate_draw_layers_artifacts(
     }
 
     let path_options = parse_path_options(object)?;
+    let head_origin = pattern_head_origin(origin, width_mm, height_mm, 0.0);
+    let head_xy = head_origin.unwrap_or((0.0, 0.0));
     let mut current_start = (0.0, height_mm);
     let mut layer_bodies: Vec<CompactLayerBody> = Vec::with_capacity(3);
     let mut layer_meta: Vec<Map<String, Value>> = Vec::with_capacity(3);
     let mut warnings: Vec<String> = Vec::new();
-    let mut cur_machine_xy = (0.0_f64, 0.0_f64);
+    let mut cur_machine_xy = head_xy;
     let mut total_raw_timing = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     let mut combined_hull_points: Vec<(f64, f64)> = Vec::new();
 
@@ -744,6 +747,7 @@ pub(super) fn generate_draw_layers_artifacts(
             passes: params.passes,
             work_area: (area_w, area_h),
             origin_offset_mm,
+            head_origin,
         };
         let (bundle, gray_power) = write_stage2_raster_layer_body_with_analysis(
             &spec,
@@ -946,6 +950,7 @@ pub(super) fn generate_draw_layers_artifacts(
             &motion.profile,
         )
         .map_err(|e| e.to_string())?;
+        cur_machine_xy = bundle.last_xy;
         total_raw_timing.0 += bundle.raw_timing.0;
         total_raw_timing.1 += bundle.raw_timing.1;
         total_raw_timing.2 += bundle.raw_timing.2;
@@ -999,12 +1004,30 @@ pub(super) fn generate_draw_layers_artifacts(
     let has_compact_modal = raster_artifacts
         .as_ref()
         .is_some_and(|(_, extras, _, _, _)| extras.compact_modal);
-    let (gcode_str, spans, gcode_lines) = laser_core::gcode::write_layered_job_compact_with_modal(
+    let (gcode_str, spans, gcode_lines) = laser_core::gcode::write_layered_job_compact_at_head(
         &layer_bodies,
         Some(1000),
         has_compact_modal,
+        head_origin,
     )
     .map_err(str::to_owned)?;
+    if let Some((sx, sy)) = head_origin {
+        let round_3 = |v: f64| {
+            let r = (v * 1000.0).round_ties_even() / 1000.0;
+            if r == 0.0 { 0.0 } else { r }
+        };
+        let (hx, hy) = (round_3(sx), round_3(sy));
+        let ret =
+            laser_core::gcode::estimate_rapid_move_raw(cur_machine_xy, (hx, hy), &motion.profile);
+        total_raw_timing.0 += ret.0;
+        total_raw_timing.1 += ret.1;
+        total_raw_timing.2 += ret.2;
+        total_raw_timing.3 += ret.3;
+        for pt in &mut combined_hull_points {
+            pt.0 -= hx;
+            pt.1 -= hy;
+        }
+    }
     for (index, (meta, span)) in layer_meta.iter_mut().zip(spans.iter()).enumerate() {
         debug_assert_eq!(
             meta.get("kind").and_then(Value::as_str),
@@ -1146,16 +1169,17 @@ pub(super) fn generate_draw_layers_artifacts(
             "vector"
         }),
     );
-    res_map.insert("origin".into(), json!("lower_left"));
-    res_map.insert("origin_note".into(), json!("开刻前把激光头移到图案左下角"));
+    res_map.insert("origin".into(), json!(origin.as_str()));
+    res_map.insert(
+        "origin_note".into(),
+        json!(match origin {
+            laser_core::engine::TextOrigin::Center => "开刻前把激光头移到图案中心",
+            laser_core::engine::TextOrigin::LowerLeft => "开刻前把激光头移到图案左下角",
+        }),
+    );
     res_map.insert(
         "frame_mm".into(),
-        json!({
-            "min_x": 0.0,
-            "max_x": width_mm,
-            "min_y": 0.0,
-            "max_y": height_mm,
-        }),
+        pattern_frame_mm(origin, width_mm, height_mm, 0.0),
     );
     res_map.insert(
         "frame_hull_mm".into(),

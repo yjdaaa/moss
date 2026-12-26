@@ -1,3 +1,4 @@
+import { requestVoiceGoto } from "./features/voice/voiceRoutes.js";
 /**
  * NV19 / n50 无感记忆面板的纯逻辑（技术书 §15）：来源标签与范围显示。
  * 不依赖 React，便于单元测试。
@@ -34,11 +35,6 @@ export function scopeOptions(status) {
 /** 「记忆」卡总开关改动后发这个事件，声纹卡的“按人记忆”提示立刻重读，不等轮询。 */
 export const VOICE_MEMORY_CHANGED_EVENT = "moss:voice-memory-changed";
 
-/** 跳到「记忆」折叠项并聚焦总开关；记忆卡随 details 展开才渲染，所以稍等再聚焦。 */
 export function gotoMemoryCard() {
-  const item = document.getElementById("voice-private-memory-item");
-  if (!item) return;
-  item.open = true;
-  item.scrollIntoView?.({ block: "start", behavior: "smooth" });
-  setTimeout(() => document.getElementById("context-memory-switch")?.focus?.(), 250);
+  requestVoiceGoto({ group: "memory", target: "context-memory-switch" });
 }

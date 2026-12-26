@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { offerDrawReference } from "../drawReference.js";
 import { exportFile } from "../saveFile.js";
-import { requestVoiceGoto } from "../voiceFocus.js";
+import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {
   formatBytes,
   voiceErrorText,
@@ -807,7 +807,6 @@ export function CameraPage({
               id="camera-switch-builtin-btn"
               onClick={() => {
                 requestVoiceGoto({ tab: "service" });
-                onNavigate("/voice");
               }}
             >
               前往语音中心切换
@@ -849,7 +848,6 @@ export function CameraPage({
               className="btn btn-ghost"
               onClick={() => {
                 requestVoiceGoto({ tab: "devices", group: "builtin-devices" });
-                onNavigate("/voice");
               }}
             >
               去允许设备
@@ -1305,7 +1303,6 @@ export function CameraPage({
                       className="btn btn-ghost camera-empty-action"
                       onClick={() => {
                         requestVoiceGoto({ tab: "devices", group: "device-usb-provision" });
-                        onNavigate("/voice");
                       }}
                     >
                       <span>去 USB 一键配网</span>
@@ -1376,7 +1373,7 @@ export function CameraPage({
                     type="button"
                     className="btn btn-ghost camera-jump-voice"
                     id="camera-open-voice-center"
-                    onClick={() => onNavigate("/voice")}
+                    onClick={() => onNavigate("/device/voice")}
                   >
                     <span>语音中心</span>
                     <ArrowUpRight size={13} aria-hidden="true" />

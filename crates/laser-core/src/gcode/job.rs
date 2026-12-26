@@ -358,6 +358,19 @@ pub fn write_layered_job_compact_with_modal(
     power_scale: Option<i32>,
     compact_modal: bool,
 ) -> Result<(String, Vec<LayerSpan>, usize), &'static str> {
+    write_layered_job_compact_at_head(layers, power_scale, compact_modal, None)
+}
+
+/// 同 [`write_layered_job_compact_with_modal`]，额外支持 `head_origin`：
+/// - `None`：左下角 `(0, 0)`，写 `G92 X0 Y0 Z0`，结尾 `M5 S0` / 可选 `M9` / `M2`（与旧输出逐字节一致）；
+/// - `Some((sx, sy))`：开头写 `G92 X{sx:.3} Y{sy:.3} Z0`，结尾 `M5 S0` / 可选 `M9` 后关光 `G0 X{sx:.3} Y{sy:.3}` 回起点再 `M2`。
+pub fn write_layered_job_compact_at_head(
+    layers: &[CompactLayerBody],
+    power_scale: Option<i32>,
+    compact_modal: bool,
+    head_origin: Option<(f64, f64)>,
+) -> Result<(String, Vec<LayerSpan>, usize), &'static str> {
+    let head = head_origin.map(super::normalize_head_origin).transpose()?;
     let scale = power_scale.unwrap_or(1000);
     if scale < 1 || layers.is_empty() || layers.len() > 3 {
         return Err("invalid layered job options");
@@ -439,7 +452,11 @@ pub fn write_layered_job_compact_with_modal(
         total_non_empty_lines += 1;
     }
     let any_air = ordered.iter().any(|layer| layer.air.is_some());
-    for header in ["G21", "G90", "G94", "G17", "G92 X0 Y0 Z0"] {
+    let g92_line = match head {
+        None => "G92 X0 Y0 Z0".to_owned(),
+        Some((sx, sy)) => format!("G92 X{sx:.3} Y{sy:.3} Z0"),
+    };
+    for header in ["G21", "G90", "G94", "G17", g92_line.as_str()] {
         append_gcode_line(&mut out, &mut prepared_index, header);
         total_non_empty_lines += 1;
     }
@@ -514,6 +531,11 @@ pub fn write_layered_job_compact_with_modal(
     total_non_empty_lines += 1;
     if any_air {
         append_gcode_line(&mut out, &mut prepared_index, "M9");
+        total_non_empty_lines += 1;
+    }
+    if let Some((sx, sy)) = head {
+        let ret = format!("G0 X{sx:.3} Y{sy:.3}");
+        append_gcode_line(&mut out, &mut prepared_index, &ret);
         total_non_empty_lines += 1;
     }
     append_gcode_line(&mut out, &mut prepared_index, "M2");

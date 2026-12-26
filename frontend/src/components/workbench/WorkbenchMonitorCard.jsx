@@ -1,12 +1,11 @@
-import React, { useState } from "react";
+import React from "react";
 import { AlertTriangle, Box, Clock, Cpu, Download, Flame, PauseCircle, Ruler, Square } from "lucide-react";
-import { postJson, resolveApiUrl } from "../../api/client.js";
-import { showAlert } from "../../appDialog.js";
+import { resolveApiUrl } from "../../api/client.js";
 import { isRemoteMode, readAuthToken } from "../../authSession.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approvalState.js";
+import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import { canResumeJob, formatResumeActionLabel, getDryRunResumeBlockedMessage } from "../../estopResumeState.js";
 import { timeEstimateNote } from "../../fillOptions.js";
-import { LIVE_OVERRIDE_ACTIONS, liveOverrideRequest, resolveLiveOverrideTarget } from "../../registrationState.js";
+import { resolveLiveOverrideTarget } from "../../registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {
   actualParamsText,
@@ -44,41 +43,12 @@ export function LiveOverrideBar({
   target,
   onLog = null,
 }) {
-  const [overrideBusy, setOverrideBusy] = useState("");
-  const [overrideError, setOverrideError] = useState("");
+  const { busyAction: overrideBusy, error: overrideError, sendOverride: handleLiveOverride } = useLiveOverride({
+    explicitTarget: target,
+    onLog,
+  });
 
   if (!target) return null;
-
-  const handleLiveOverride = async (action) => {
-    if (overrideBusy) return;
-    const payload = liveOverrideRequest(target, action);
-    if (!payload) return;
-    const label = LIVE_OVERRIDE_ACTIONS[action] || action;
-    setOverrideBusy(action);
-    setOverrideError("");
-    try {
-      const res = await postJson("/api/safe-action", payload);
-      if (isApprovalRequiredResponse(res)) {
-        const msg = approvalPendingMessage(res, label);
-        onLog?.("SAFE", msg, "warn");
-        await showAlert(msg, { title: "等待桌面审批", tone: "info" });
-        return;
-      }
-      if (res?.ok && res?.data?.success) {
-        onLog?.("SAFE", res.data.result || `${label}已实时发送`, "ok");
-      } else {
-        const reason = res?.data?.result || `${label}发送失败`;
-        setOverrideError(reason);
-        onLog?.("SAFE", reason, "error");
-      }
-    } catch (error) {
-      const reason = `${label}请求异常：${error instanceof Error ? error.message : String(error)}`;
-      setOverrideError(reason);
-      onLog?.("SAFE", reason, "error");
-    } finally {
-      setOverrideBusy("");
-    }
-  };
 
   const id = (suffix) => `${idPrefix}-${suffix}`;
 

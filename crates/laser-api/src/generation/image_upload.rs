@@ -338,6 +338,7 @@ pub(super) struct RasterWriteParams<'a> {
     pub(super) passes: u32,
     pub(super) work_area: (f64, f64),
     pub(super) origin_offset_mm: (f64, f64),
+    pub(super) head_origin: Option<(f64, f64)>,
 }
 
 pub(super) fn prepare_raster_writer_from_spec(
@@ -436,14 +437,16 @@ pub(super) fn write_stage2_raster_layer_body_with_analysis(
         gray_power,
     ) {
         let table = laser_core::raster::grayscale_power_table(count, min_power, write_params.power);
-        let bundle = laser_core::gcode::write_grayscale_raster_layer_body_flat_with_analysis(
-            levels,
-            &table,
-            &writer_options,
-            write_params.passes,
-            profile,
-        )
-        .map_err(|e| e.to_string())?;
+        let bundle =
+            laser_core::gcode::write_grayscale_raster_layer_body_flat_with_analysis_at_head(
+                levels,
+                &table,
+                &writer_options,
+                write_params.passes,
+                write_params.head_origin,
+                profile,
+            )
+            .map_err(|e| e.to_string())?;
         Ok((bundle, gray_power))
     } else {
         let owned_plan;
@@ -456,12 +459,13 @@ pub(super) fn write_stage2_raster_layer_body_with_analysis(
                 &owned_plan
             }
         };
-        let bundle = laser_core::gcode::write_raster_layer_body_with_analysis(
+        let bundle = laser_core::gcode::write_raster_layer_body_with_analysis_at_head(
             plan,
             spec.grid_width as usize,
             spec.grid_height as usize,
             &writer_options,
             write_params.passes,
+            write_params.head_origin,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -488,11 +492,12 @@ pub(super) fn write_stage2_raster_with_analysis(
         gray_power,
     ) {
         let table = laser_core::raster::grayscale_power_table(count, min_power, write_params.power);
-        let bundle = laser_core::gcode::write_grayscale_raster_flat_with_analysis(
+        let bundle = laser_core::gcode::write_grayscale_raster_flat_with_analysis_at_head(
             levels,
             &table,
             &writer_options,
             write_params.passes,
+            write_params.head_origin,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -508,12 +513,13 @@ pub(super) fn write_stage2_raster_with_analysis(
                 &owned_plan
             }
         };
-        let bundle = laser_core::gcode::write_raster_with_analysis(
+        let bundle = laser_core::gcode::write_raster_with_analysis_at_head(
             plan,
             spec.grid_width as usize,
             spec.grid_height as usize,
             &writer_options,
             write_params.passes,
+            write_params.head_origin,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -540,11 +546,12 @@ pub(super) fn prepare_stage2_raster_deferred(
         gray_power,
     ) {
         let table = laser_core::raster::grayscale_power_table(count, min_power, write_params.power);
-        let deferred = laser_core::gcode::prepare_grayscale_raster_deferred(
+        let deferred = laser_core::gcode::prepare_grayscale_raster_deferred_at_head(
             levels,
             &table,
             &writer_options,
             write_params.passes,
+            write_params.head_origin,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -560,12 +567,13 @@ pub(super) fn prepare_stage2_raster_deferred(
                 &owned_plan
             }
         };
-        let deferred = laser_core::gcode::prepare_raster_deferred(
+        let deferred = laser_core::gcode::prepare_raster_deferred_at_head(
             plan,
             spec.grid_width as usize,
             spec.grid_height as usize,
             &writer_options,
             write_params.passes,
+            write_params.head_origin,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -646,6 +654,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
     let defer_gcode = parse_defer_gcode(object)?;
+    let origin = parse_pattern_origin(object)?;
     let source_type = object
         .get("source_type")
         .and_then(|v| v.as_str())
@@ -875,7 +884,8 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
             .map_err(|e| e.to_string())?;
             let outline_img_name = format!("{id}.png");
             save_fast_rgba_png(&outline_img, &root.join(&outline_img_name))?;
-            let bundle = laser_core::gcode::write_outline_with_analysis(
+            let head_origin = pattern_head_origin(origin, width_mm, height_mm, 0.0);
+            let bundle = laser_core::gcode::write_outline_with_analysis_at_head(
                 &optimized.paths,
                 &laser_core::gcode::WriterOptions {
                     width_mm,
@@ -887,6 +897,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                     power_scale: None,
                 },
                 params.passes,
+                head_origin,
                 &motion.profile,
             )
             .map_err(|e| e.to_string())?;
@@ -906,6 +917,8 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
             // Stage 1 + Stage 2 内容寻址 DAG 缓存：调功率/速度/遍数/过扫描/双向偏移直命中 Stage 2
             let (spec, stage2) =
                 resolve_stage2_raster(raw_sha256, &stage0, &raster_options, caches.raster_dag)?;
+            let head_origin =
+                pattern_head_origin(origin, spec.width_mm, spec.height_mm, overscan_mm);
             let write_params = RasterWriteParams {
                 extras: &extras,
                 scan: &scan,
@@ -918,6 +931,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                     raster_options.work_area_height_mm,
                 ),
                 origin_offset_mm: (0.0, 0.0),
+                head_origin,
             };
             // 预览图按内容寻址原子落盘（已存在且字节数一致则零磁盘写入，并获浏览器长缓存）
             let preview_name = stage2.preview_png_name.clone();
@@ -1033,19 +1047,11 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                     Some(pending),
                 )
             } else {
-                let gcode_str = feedback::repeat_generated(
-                    &sync_gcode.expect("同步路径已产出 G-code"),
-                    params.passes,
-                );
+                let gcode_str = sync_gcode.expect("同步路径已产出 G-code");
                 crate::files::write_file_atomic(&gcode_path, gcode_str.as_bytes())?;
                 let (est, hull_val, lines) = match precomputed_analysis {
-                    Some((est, hull, single_pass_lines)) => {
-                        let lines = if params.passes <= 1 {
-                            single_pass_lines
-                        } else {
-                            gcode_line_count(&gcode_str)
-                        };
-                        (est, frame_hull_points_json(hull.as_deref()), lines)
+                    Some((est, hull, total_lines)) => {
+                        (est, frame_hull_points_json(hull.as_deref()), total_lines)
                     }
                     None => (
                         laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile),
@@ -1108,15 +1114,19 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
             res.insert("negative".into(), serde_json::json!(extras.negative));
         }
         res.insert("auto_fitted".into(), serde_json::json!(auto_fitted));
-        // 图片任务以开始时激光头位置为图片左下角（栅格写出器右移一个过扫描距离），走边框按激光头实际经过的范围
-        res.insert("origin".into(), serde_json::json!("lower_left"));
+        // 图片任务支持 lower_left（默认，与旧行为一致）和 center（激光头对准用户看到的图片正中心，不含过扫描）
+        res.insert("origin".into(), serde_json::json!(origin.as_str()));
         res.insert(
             "origin_note".into(),
-            serde_json::json!("开刻前把激光头移到图片左下角"),
+            serde_json::json!(match origin {
+                laser_core::engine::TextOrigin::Center => "开刻前把激光头移到图片中心",
+                laser_core::engine::TextOrigin::LowerLeft => "开刻前把激光头移到图片左下角",
+            }),
         );
-        res.insert("frame_mm".into(), serde_json::json!({
-            "min_x": 0.0, "max_x": width_mm + 2.0 * overscan_mm, "min_y": 0.0, "max_y": height_mm
-        }));
+        res.insert(
+            "frame_mm".into(),
+            pattern_frame_mm(origin, width_mm, height_mm, 2.0 * overscan_mm),
+        );
         res.insert("frame_hull_mm".into(), frame_hull_val);
         if auto_fitted {
             res.insert("fit_note".into(), serde_json::json!(format!(
@@ -1157,6 +1167,9 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
             pending_gcode,
         }));
     } else if source_type == "gcode" {
+        if origin == laser_core::engine::TextOrigin::Center {
+            return Err("上传的 G-code 刀路起点由文件本身决定，不支持改为中心起刻".into());
+        }
         let gcode_file = object
             .get("gcode_file")
             .and_then(|v| v.as_str())

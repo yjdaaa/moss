@@ -1,0 +1,539 @@
+/* ============================================================
+   MOSS 材料、试刻与精细校准界面样式（版本三）
+   - 仅引用 --m-* 颜色 / 字号 / 圆角令牌，不引入颜色字面量与 backdrop-filter；
+   - 对标版本三原型 mat / matd / test / cal（浅色、电脑深色、手机深色）。
+   ============================================================ */
+
+.m-mat-page {
+  width: 100%;
+  max-width: var(--m-w-page);
+  margin: 0 auto;
+  padding: 20px 24px 64px;
+}
+
+html.is-phone .m-mat-page {
+  padding: 12px 16px 48px;
+}
+
+.m-mat-head {
+  margin-bottom: 20px;
+}
+
+.m-mat-head-back {
+  margin-bottom: 6px;
+}
+
+.m-mat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.m-mat-h1 {
+  margin: 0;
+  font-size: var(--m-fs-h1);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--m-ink);
+  word-break: break-word;
+}
+
+.m-mat-sub {
+  margin: 8px 0 0;
+  font-size: var(--m-fs-15);
+  line-height: 1.5;
+  color: var(--m-muted);
+}
+
+.m-mat-search {
+  margin-bottom: 20px;
+}
+
+.m-mat-banner {
+  margin-bottom: 18px;
+}
+
+/* ---------- 材料详情：厚度分段栏 + 添加按钮 ---------- */
+.m-mat-th-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.m-mat-th-bar .m-seg {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.m-mat-th-add {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--m-r-seg);
+  background: var(--m-seg);
+  color: var(--m-ink-2);
+  box-shadow: var(--m-seg-sh);
+  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+}
+
+.m-mat-th-add svg {
+  width: 16px;
+  height: 16px;
+}
+
+.m-mat-th-add:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .m-mat-th-add:hover:not(:disabled) {
+    background: var(--m-fill-2);
+    color: var(--m-ink);
+  }
+}
+
+html.is-phone .m-mat-th-add {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* ---------- 表单排布与操作区 ---------- */
+.m-mat-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.m-mat-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .m-mat-grid2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.m-mat-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.m-mat-sheet-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  width: 100%;
+}
+
+.m-mat-sheet-foot-wide {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+}
+
+.m-mat-sheet-foot-wide .m-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 12px;
+}
+
+html.is-phone .m-mat-sheet-foot-wide .m-btn {
+  font-size: var(--m-fs-15);
+  padding: 0 10px;
+}
+
+.m-mat-diff-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.m-mat-inline-note {
+  margin: 0;
+  font-size: var(--m-fs-13);
+  line-height: 1.5;
+  color: var(--m-muted);
+}
+
+.m-mat-hidden-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- 试刻板预览与互动格子 ---------- */
+.m-test-board-pv {
+  min-height: 248px;
+  padding: 16px;
+  margin-bottom: 18px;
+  border-radius: var(--m-r-big);
+}
+
+html.is-phone .m-test-board-pv {
+  min-height: 212px;
+  padding: 12px;
+}
+
+.m-test-board-slab {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  padding: 16px 14px 14px;
+  border-radius: var(--m-r-card);
+  background-color: var(--m-fill);
+  background-size: cover;
+  background-position: center;
+  box-shadow: var(--m-card-sh);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.m-test-board-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m-test-board-row {
+  display: grid;
+  grid-template-columns: repeat(var(--m-board-cols, 5), minmax(0, 1fr));
+  gap: 6px;
+}
+
+.m-test-cell {
+  position: relative;
+  aspect-ratio: 1.15 / 1;
+  min-height: 30px;
+  border-radius: var(--m-r-sw-sm);
+  border: 0;
+  padding: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--m-ink);
+  cursor: default;
+  overflow: hidden;
+  transition: transform var(--m-dur-fast), box-shadow var(--m-dur-fast);
+}
+
+.m-test-cell-swatch {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.m-test-cell-num {
+  position: relative;
+  z-index: 1;
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: var(--m-r-sw-sm);
+  background: var(--m-glass);
+  color: var(--m-ink);
+}
+
+.m-test-cell.is-interactive {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .m-test-cell.is-interactive:hover:not(:disabled) {
+    transform: scale(1.04);
+  }
+}
+
+.m-test-cell.is-selected {
+  box-shadow: 0 0 0 2px var(--m-surface), 0 0 0 4px var(--m-acc);
+  z-index: 2;
+}
+
+.m-test-cell.is-rec-photo {
+  box-shadow: 0 0 0 2px var(--m-surface), 0 0 0 4px var(--m-amber);
+  z-index: 2;
+}
+
+.m-test-cell-badge {
+  position: relative;
+  z-index: 1;
+  margin-top: 2px;
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  line-height: 1;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: var(--m-primary);
+  color: var(--m-primary-ink);
+}
+
+.m-test-gray-strip {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 2px;
+  height: 10px;
+  margin-top: 4px;
+  padding: 1px;
+  border-radius: var(--m-r-sw-sm);
+  background: transparent;
+}
+
+.m-test-gray-step {
+  border-radius: 0;
+}
+
+.m-test-board-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 10px;
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+/* ---------- 试刻进度与结果 ---------- */
+.m-test-prg {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 2px 10px;
+}
+
+.m-test-prg-pct {
+  font-size: var(--m-fs-28);
+  font-weight: 700;
+  color: var(--m-ink);
+}
+
+.m-test-prg-sub {
+  font-size: var(--m-fs-14);
+  color: var(--m-muted);
+}
+
+.m-test-done {
+  text-align: center;
+  padding: 30px 16px 24px;
+}
+
+.m-test-done-ic {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 16px;
+  background: var(--m-green-soft);
+  color: var(--m-green-ink);
+}
+
+.m-test-done-ic svg {
+  width: 30px;
+  height: 30px;
+}
+
+.m-test-done-title {
+  display: block;
+  font-size: var(--m-fs-20);
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+.m-test-done-desc {
+  margin: 8px 0 0;
+  font-size: var(--m-fs-14);
+  line-height: 1.55;
+  color: var(--m-muted);
+}
+
+/* ---------- 读卡结果摆正图与深浅表 ---------- */
+.m-card-rect-wrap {
+  position: relative;
+  width: 100%;
+  border-radius: var(--m-r-card);
+  overflow: hidden;
+  background: var(--m-pv);
+  box-shadow: inset 0 0 0 1px var(--m-line);
+}
+
+.m-card-rect-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.m-card-rect-overlays {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.m-card-rect-box {
+  position: absolute;
+  border-radius: var(--m-r-sw-sm);
+  box-shadow: 0 0 0 2px var(--m-acc);
+}
+
+.m-card-rect-box.is-photo {
+  box-shadow: 0 0 0 2px var(--m-amber);
+}
+
+.m-card-rect-box-tag {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  padding: 1px 4px;
+  border-radius: var(--m-r-sw-sm);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  background: var(--m-primary);
+  color: var(--m-primary-ink);
+}
+
+.m-card-table-wrap {
+  overflow-x: auto;
+}
+
+.m-card-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--m-fs-13);
+}
+
+.m-card-table th,
+.m-card-table td {
+  padding: 4px;
+  text-align: center;
+}
+
+.m-card-table th {
+  color: var(--m-muted);
+  font-weight: 500;
+}
+
+.m-card-table-btn {
+  width: 100%;
+  min-width: 44px;
+  min-height: 36px;
+  padding: 4px 6px;
+  border-radius: var(--m-r-in);
+  background: var(--m-fill);
+  color: var(--m-ink);
+  font-size: var(--m-fs-12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.m-card-table-btn.is-raster {
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+  box-shadow: inset 0 0 0 1.5px var(--m-acc);
+}
+
+.m-card-table-btn.is-photo {
+  background: var(--m-amber-soft);
+  color: var(--m-amber-ink);
+  box-shadow: inset 0 0 0 1.5px var(--m-amber);
+}
+
+.m-card-table-btn.is-both {
+  background: var(--m-green-soft);
+  color: var(--m-green-ink);
+  box-shadow: inset 0 0 0 1.5px var(--m-green);
+}
+
+/* ---------- 精细校准图示与步骤提示 ---------- */
+.m-cal-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.m-cal-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.m-cal-step-num {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+}
+
+.m-cal-step-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-cal-step-body b {
+  display: block;
+  font-size: var(--m-fs-15);
+  color: var(--m-ink);
+}
+
+.m-cal-step-body small {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--m-fs-13);
+  line-height: 1.45;
+  color: var(--m-muted);
+}
+
+.m-cal-diagram-pv {
+  min-height: 168px;
+  padding: 16px;
+  margin-bottom: 16px;
+  border-radius: var(--m-r-big);
+}
+
+.m-cal-diagram-svg {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  display: block;
+}
+
+.m-mat-context-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+}

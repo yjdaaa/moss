@@ -133,11 +133,16 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     "ObsidianSelectHost 须渲染 <optgroup> 分组小标题，避免本地音色语种与方言分组在浮层中丢失",
   );
 
-  const sideNavSrc = fs.readFileSync(path.join(SRC_DIR, "components/SideNav.jsx"), "utf8");
+  const shellChromeSrc = fs.readFileSync(path.join(SRC_DIR, "app/ShellChrome.jsx"), "utf8");
   assert.match(
-    sideNavSrc,
-    /aria-label=\{collapsed \? (?:collapsedLabel|item\.label) : undefined\}/,
-    "侧栏收起隐藏文字后须保留按钮无障碍名称",
+    shellChromeSrc,
+    /aria-label="主导航"/,
+    "新外壳顶栏与手机底栏导航须保留无障碍导航名称",
+  );
+  assert.match(
+    shellChromeSrc,
+    /aria-current=\{active \? "page" : undefined\}/,
+    "新外壳导航当前页签须标注 aria-current=page",
   );
 });
 
@@ -561,7 +566,7 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
   assert.match(css, /\.btn\s*\{[^}]*line-height:\s*20px;[^}]*padding:\s*8px 15px;/s, "标准 .btn 应为 38px 盒高");
   assert.match(
     css,
-    /select,\s*select\.text-input,\s*\.select-input\s*\{[^}]*padding:\s*8px 34px 8px 12px;\s*font-size:\s*var\(--ob-text-body\);\s*font-weight:\s*500;\s*line-height:\s*20px;/s,
+    /select(?::where\([^{]*?\))?,\s*select\.text-input(?::where\([^{]*?\))?,\s*\.select-input(?::where\([^{]*?\))?\s*\{[^}]*padding:\s*8px 34px 8px 12px;\s*font-size:\s*var\(--ob-text-body\);\s*font-weight:\s*500;\s*line-height:\s*20px;/s,
     "标准 select 应与 .btn / input 同为 38px，字号为正文 14px（--ob-text-body），且 padding 不加 !important 避免压死紧凑下拉框",
   );
   assert.match(css, /\.btn-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;[^}]*padding:\s*0;/s, "纯图标按钮应使用低权重 .btn-icon");

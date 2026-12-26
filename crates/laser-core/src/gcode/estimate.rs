@@ -200,6 +200,35 @@ pub(super) fn estimate_from_segments_raw(
     (laser_s, other_s, laser_d, other_d)
 }
 
+/// 按 GRBL 规划器估算单段关光快移（如多图层结尾回起点）的未舍入 `(laser_s, non_laser_s, laser_d, non_laser_d)`。
+pub fn estimate_rapid_move_raw(
+    from: (f64, f64),
+    to: (f64, f64),
+    profile: &MotionProfile,
+) -> (f64, f64, f64, f64) {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let length = dx.hypot(dy);
+    if !length.is_finite() || length <= 0.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let rapid = if profile.rapid_mm_per_min.is_finite() && profile.rapid_mm_per_min > 0.0 {
+        profile.rapid_mm_per_min
+    } else {
+        3000.0
+    };
+    let seg = MotionSegment {
+        dx,
+        dy,
+        length,
+        rate: rapid,
+        laser: false,
+        stop_before: true,
+        dwell: 0.0,
+    };
+    estimate_from_segments_raw(&[seg], profile)
+}
+
 /// 按 GRBL 规划器直接从运动段估算工时（免重新解析 G-code 文本）。
 pub fn estimate_time_from_segments(
     segments: &[MotionSegment],

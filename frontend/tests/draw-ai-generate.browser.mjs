@@ -136,7 +136,7 @@ try {
   });
 
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
-  await page.locator(".ob-board-stage .excalidraw canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator("#draw-keepalive canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
   for (let i = 0; i < 40 && drawStateGetHits < 1; i += 1) {
     await page.waitForTimeout(25);
   }
@@ -268,6 +268,8 @@ try {
     document.body.dispatchEvent(event);
     return event.defaultPrevented;
   }), false, "看不见的弹窗不能拦 Tab");
+  const homeViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1024, height: 360 });
   assert.equal(await page.evaluate(() => {
     const scrollable = [...document.querySelectorAll("*")].find((el) => (
       /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 40 && el.getClientRects().length > 0
@@ -275,6 +277,7 @@ try {
     scrollable.scrollTop = 40;
     return scrollable.scrollTop;
   }) > 0, true, "不能锁住别的页面滚动");
+  await page.setViewportSize(homeViewport);
   await goto("/draw");
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
@@ -340,7 +343,7 @@ try {
   // 原生撤销：只撤掉刚放的剪影（审查发现过撤成上一步的线稿）
   await page.locator("#draw-ai-modal .icon-button").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
-  const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
+  const canvasBox = await page.locator("#draw-keepalive canvas.interactive").boundingBox();
   await page.mouse.click(canvasBox.x + canvasBox.width - 60, canvasBox.y + canvasBox.height - 60);
   await page.keyboard.press("ControlOrMeta+z");
   scene = await waitScene((s) => live(s).length === 1, "原生撤销剪影");

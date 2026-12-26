@@ -71,8 +71,15 @@ export function strictHintText(strict) {
   return "在这里点「同意开刻」开始；不想刻就点「取消这个任务」。";
 }
 
-export function canStartAiPreview({ checked, busy, targetReady, targetChanged = false }) {
-  return Boolean(checked && !busy && targetReady && !targetChanged);
+export function canStartAiPreview({
+  checked,
+  busy,
+  targetReady,
+  targetChanged = false,
+  requireRepeatAck = false,
+  repeatAck = false,
+}) {
+  return Boolean(checked && !busy && targetReady && !targetChanged && (!requireRepeatAck || repeatAck));
 }
 
 const TEXT_FILL_LABEL = { outline: "只描轮廓", fill: "扫描填充", hatch: "排线填充" };

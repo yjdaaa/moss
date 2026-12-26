@@ -1,3 +1,4 @@
+import { useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Mic, ShieldAlert, Sparkles } from "lucide-react";
 import { createPollRunner } from "../pollGuard.js";
@@ -22,13 +23,13 @@ import {
 export function VoiceActivityDock({
   voiceEnabled = false,
   voiceStatus = null,
-  currentPath = "/",
   jobs = [],
   previewWaiting = 0,
   onOpenPreview = null,
   approvalWaiting = 0,
   onOpenApprovals = null,
 } = {}) {
+  const runtimePolling = useVoiceBuiltin((state) => state.polling);
   const [collapsed, setCollapsed] = useState(readVoiceDockCollapsed);
   const [currentTool, setCurrentTool] = useState("");
   const [activeDeviceTitle, setActiveDeviceTitle] = useState("");
@@ -46,7 +47,7 @@ export function VoiceActivityDock({
     if (label) setRecentTool((prev) => nextRecentTool(prev, label, Date.now()));
   }, []);
 
-  // 订阅全局内置语音状态事件：在 /voice 页或配网弹窗已拉取状态时直接复用，不重复发起 Tauri IPC
+  // 订阅全局内置语音状态事件：在共享轮询或配网弹窗已拉取状态时直接复用，不重复发起 Tauri IPC
   useEffect(() => {
     if (!polling || typeof window === "undefined") return undefined;
     const onStatus = (event) => {
@@ -58,14 +59,14 @@ export function VoiceActivityDock({
     return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
   }, [polling, applyBuiltinSnap]);
 
-  // 小智非空闲且不在 /voice 页（/voice 页已有 140ms 主轮询广播）时读内置语音会话，空闲时不再轮询
+  // 小智非空闲且共享轮询暂停时读内置语音会话，空闲时不再轮询
   useEffect(() => {
     if (!polling) {
       setCurrentTool("");
       setActiveDeviceTitle("");
       return undefined;
     }
-    if (currentPath === "/voice") {
+    if (runtimePolling) {
       return undefined;
     }
     let cancelled = false;
@@ -88,7 +89,7 @@ export function VoiceActivityDock({
       sync.invalidate();
       clearInterval(timer);
     };
-  }, [polling, currentPath, applyBuiltinSnap]);
+  }, [polling, runtimePolling, applyBuiltinSnap]);
 
   // “刚才调用”到期后重绘一次即可消失
   useEffect(() => {

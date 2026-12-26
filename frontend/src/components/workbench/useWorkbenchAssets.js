@@ -76,7 +76,9 @@ export function useWorkbenchAssets({
 }) {
   const [materials, setMaterials] = useState([]);
   const currentMaterialObj = materials.find((m) => m.name === selectedMaterial);
-  const availableThicknesses = currentMaterialObj?.thicknesses || [1, 2, 3, 5];
+  const availableThicknesses = currentMaterialObj
+    ? (Array.isArray(currentMaterialObj.thicknesses) ? currentMaterialObj.thicknesses.filter((t) => Number(t) > 0) : [])
+    : [1, 2, 3, 5];
   const surfaceOnlyMaterial = Boolean(currentMaterialObj && availableThicknesses.length === 0 && currentMaterialObj.surface);
   const textStyleEffective = effectiveTextStyle(textStyle, engraveRoute, { surfaceOnly: surfaceOnlyMaterial });
   const [powerPercent, setPowerPercent] = useState(50);

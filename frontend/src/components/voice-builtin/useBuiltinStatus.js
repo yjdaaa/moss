@@ -11,7 +11,7 @@ import {
 } from "../../voiceState.js";
 
 /** 内置服务状态：每 4 秒刷新（官方小智链路下暂停后台周期轮询，切回内置时立即刷新）；`busy` 在本服务的各部分之间共享，避免并发操作。 */
-export function useBuiltinStatus({ pollEnabled = true } = {}) {
+export function useBuiltinStatus({ pollEnabled = true, initialRefresh = true } = {}) {
   const [status, rawSetStatus] = useState(null);
   const [busy, setBusy] = useState("");
   const mounted = useRef(true);
@@ -110,7 +110,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
 
   useEffect(() => {
     mounted.current = true;
-    void refresh();
+    if (initialRefresh) void refresh();
     const onExternalStatus = (event) => {
       const cmd = event?.detail?.command;
       const next = event?.detail?.status;
@@ -132,7 +132,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
         window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onExternalStatus);
       }
     };
-  }, [refresh, setStatus]);
+  }, [refresh, setStatus, initialRefresh]);
 
   // 测试时间窗进行中即使分组已收起也继续刷新：组头仍在显示“物理动作已锁定”，不能停在旧状态
   const benchWindows = reportedBenchWindows(status);
@@ -165,7 +165,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     };
   }, [polling]);
 
-  const prevPollEnabledRef = useRef(polling);
+  const prevPollEnabledRef = useRef(initialRefresh && polling);
   useEffect(() => {
     if (!polling) {
       prevPollEnabledRef.current = false;
@@ -202,5 +202,5 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     }
   }, [setStatus]);
 
-  return { status, setStatus, busy, setBusy, act, refresh, refreshStatus, benchWindowEnded };
+  return { polling, status, setStatus, busy, setBusy, act, refresh, refreshStatus, benchWindowEnded };
 }

@@ -6,12 +6,15 @@ import {
   applyCoverVisibility,
   applyGhost,
   burnStyleFor,
+  drawImageCover,
+  loadMaterialTextureImage,
   materialColorHex,
   paintMaterialBase,
   placeOffsetObjects,
   rbox,
   releaseCanvas,
 } from "./stageVisuals.js";
+import { stagePalette } from "./stagePalette.js";
 
 /**
  * 将静态同材质子网格与棱线按材质桶合并，大幅削减静态机架/龙门/激光头的 WebGL Draw Calls（~236 → <45），
@@ -205,10 +208,25 @@ export function computeBurnCanvasSpec(matWidth, matHeight) {
  */
 export function rebuildMachineScene(
   ctx,
-  { xMax, yMax, zMax, matWidth, matHeight, matThick, matName, showEnclosure, ghostTarget, offsets },
+  {
+    xMax,
+    yMax,
+    zMax,
+    matWidth,
+    matHeight,
+    matThick,
+    matName,
+    materialLook = null,
+    minimal = false,
+    showEnclosure,
+    ghostTarget,
+    offsets,
+  },
 ) {
   if (!ctx) return;
   const { frameGroup, enclosureGroup, workpieceGroup, cursorGroup, gantryGroup, headGroup } = ctx;
+  ctx.minimal = Boolean(minimal);
+  const palette = ctx.palette || stagePalette(ctx.theme || "dark");
 
   // 重建前先释放旧网格的 GPU 资源（group.clear() 本身不释放显存）
   clearAndDispose(frameGroup);
@@ -225,6 +243,7 @@ export function rebuildMachineScene(
   ctx.slabMesh = null;
   ctx.originMarker = null;
   ctx.homeRing = null;
+  ctx.workAreaMat = null;
 
   const cx = xMax / 2;
   const cz = -yMax / 2;
@@ -405,7 +424,13 @@ export function rebuildMachineScene(
       new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7, depthWrite: false }),
     ),
   );
-  // 有效工作区边界：MOSS 紫细框，一眼看出能刻到哪里
+  // 有效工作区边界：旧页保留显眼描边，极简弹层隐藏以保持真实工作台观感
+  const workAreaMat = new THREE.LineBasicMaterial({
+    color: palette.workAreaColor,
+    transparent: true,
+    opacity: palette.workAreaOpacity,
+    depthWrite: false,
+  });
   const workAreaGeo = new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(0, 0.14, 0),
     new THREE.Vector3(xMax, 0.14, 0),
@@ -413,12 +438,10 @@ export function rebuildMachineScene(
     new THREE.Vector3(0, 0.14, -yMax),
     new THREE.Vector3(0, 0.14, 0),
   ]);
-  frameGroup.add(
-    new THREE.Line(
-      workAreaGeo,
-      new THREE.LineBasicMaterial({ color: 0x8b7bff, transparent: true, opacity: 0.75, depthWrite: false }),
-    ),
-  );
+  const workAreaLine = new THREE.Line(workAreaGeo, workAreaMat);
+  workAreaLine.visible = !minimal;
+  frameGroup.add(workAreaLine);
+  ctx.workAreaMat = workAreaMat;
 
   // 3. 机器零点 (0,0) 基准环与跟随雕刻起点 (toolpathOffsetX, toolpathOffsetY) 移动的醒目坐标轴
   // 零点环只在雕刻起点偏离 (0,0) 时显示；显隐由 placeOffsetObjects 控制，改偏置不重建
@@ -459,6 +482,7 @@ export function rebuildMachineScene(
   );
   originRing.position.set(0, originSurfaceY + 0.03, 0);
   originMarker.add(originRing);
+  originMarker.visible = !minimal;
   workpieceGroup.add(originMarker);
   ctx.originMarker = originMarker;
   // =========================================================================
@@ -698,16 +722,17 @@ export function rebuildMachineScene(
   // 6. 加工板材 (Workpiece Slab) —— 按用户设置的尺寸 (matWidth × matHeight) 与起点坐标 (offsetX, offsetY) 摆放
   // =========================================================================
   const slabGeo = rbox(matWidth, matThick, matHeight, 0.3);
-  const slabColor = new THREE.Color(materialColorHex(matName)).multiplyScalar(0.82);
+  const baseSideHex = materialColorHex(matName, materialLook);
+  const slabColor = new THREE.Color(baseSideHex).multiplyScalar(0.88);
   const slabMat = new THREE.MeshStandardMaterial({
     color: slabColor,
     roughness: 0.78,
     metalness: 0.02,
   });
-  const slabMesh = addMeshWithEdges(workpieceGroup, slabGeo, slabMat, 0xfbbf24, 0.78);
+  const slabMesh = addMeshWithEdges(workpieceGroup, slabGeo, slabMat, 0xfbbf24, minimal ? 0.25 : 0.78);
   ctx.slabMesh = slabMesh;
 
-  // 板材上表面：材料底纹 + 逐段累积的烧灼痕迹（画在同一张画布上，雕刻时能看到逐渐刻出来的样子）
+  // 板材上表面：真实材料底图（来自 materials/materialLook.js）+ 逐段累积的烧灼痕迹
   const {
     pxPerMm,
     pxPerMmX,
@@ -724,7 +749,7 @@ export function rebuildMachineScene(
   baseCanvas.height = burnCanvas.height;
   const baseCtx = baseCanvas.getContext("2d");
   if (burnCtx && baseCtx) {
-    paintMaterialBase(baseCtx, baseCanvas.width, baseCanvas.height, matName, materialColorHex(matName));
+    paintMaterialBase(baseCtx, baseCanvas.width, baseCanvas.height, matName, baseSideHex);
     burnCtx.drawImage(baseCanvas, 0, 0);
     const burnTexture = new THREE.CanvasTexture(burnCanvas);
     burnTexture.colorSpace = THREE.SRGBColorSpace;
@@ -736,7 +761,7 @@ export function rebuildMachineScene(
     surface.position.y = matThick / 2 + 0.02;
     surface.receiveShadow = true;
     slabMesh.add(surface);
-    ctx.burn = {
+    const burnObj = {
       canvas: burnCanvas,
       g2d: burnCtx,
       base: baseCanvas,
@@ -744,15 +769,33 @@ export function rebuildMachineScene(
       pxPerMm,
       pxPerMmX,
       pxPerMmY,
-      style: burnStyleFor(matName),
+      style: burnStyleFor(matName, materialLook),
       key: "",
       drawnSeg: 0,
       partial: null,
+      partialFrac: 0,
     };
+    ctx.burn = burnObj;
+    if (materialLook?.texture) {
+      loadMaterialTextureImage(materialLook.texture, (img) => {
+        // 防止旧板材已释放或已替换后晚到的图片覆写新画布
+        if (ctx.burn !== burnObj || baseCanvas.width === 0 || burnCanvas.width === 0) return;
+        if (!drawImageCover(baseCtx, img, baseCanvas.width, baseCanvas.height)) return;
+        burnObj.key = "";
+        burnObj.drawnSeg = 0;
+        burnObj.partial = null;
+        burnObj.partialFrac = 0;
+        burnCtx.globalCompositeOperation = "source-over";
+        burnCtx.drawImage(baseCanvas, 0, 0);
+        burnTexture.needsUpdate = true;
+        ctx.onBurnBaseUpdated?.();
+        ctx.requestRender?.();
+      });
+    }
   } else {
     ctx.burn = null;
   }
-  // 7. X/Y 动态十字准星投影线（贴在板材上表面，实时标示激光头 X/Y 坐标位置）
+  // 7. X/Y 动态十字准星投影线（旧页展示；极简弹层隐藏，保持简洁木板与光束观感）
   const cursorSurfaceY = matThick + 0.18;
   const xLineGeo = new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(0, cursorSurfaceY, 0),
@@ -763,13 +806,15 @@ export function rebuildMachineScene(
     new THREE.Vector3(0, cursorSurfaceY, -yMax),
   ]);
   const cursorMat = new THREE.LineBasicMaterial({
-    color: 0x7dd3fc,
+    color: palette.cursorIdleColor,
     transparent: true,
     opacity: 0.32,
     depthWrite: false,
   });
   const cursorXLine = new THREE.Line(xLineGeo, cursorMat);
   const cursorYLine = new THREE.Line(yLineGeo, cursorMat);
+  cursorXLine.visible = !minimal;
+  cursorYLine.visible = !minimal;
   cursorGroup.add(cursorXLine);
   cursorGroup.add(cursorYLine);
   ctx.cursorXLine = cursorXLine;

@@ -9,7 +9,7 @@ const EMPTY = { enabled: false, directory: "" };
 // 选了目录就是启用、清空就是停用（n253）；以前停用却留着的目录按没选处理，不会自己变成启用
 const formOf = (settings) => (settings?.enabled ? { ...EMPTY, ...settings } : EMPTY);
 
-export default function VoiceMusicCard() {
+export function useMusic(immediate = false) {
   const [saved, setSaved] = useState(EMPTY);
   const [config, setConfig] = useState(EMPTY);
   const [warning, setWarning] = useState("");
@@ -43,7 +43,10 @@ export default function VoiceMusicCard() {
     setPicking(true);
     try {
       const selected = await voiceApi.musicPickDirectory();
-      if (selected?.directory) changeDirectory(selected.directory);
+      if (selected?.directory) {
+        if (immediate) await save({ enabled: true, directory: selected.directory });
+        else changeDirectory(selected.directory);
+      }
     } catch (e) {
       setResult({ ok: false, text: e?.message || "选择音乐目录失败" });
     } finally {
@@ -51,15 +54,15 @@ export default function VoiceMusicCard() {
     }
   };
 
-  const save = async () => {
+  const save = async (nextConfig = config) => {
     setSaving(true);
     try {
-      const response = await voiceApi.musicSave({ settings: config });
+      const response = await voiceApi.musicSave({ settings: nextConfig });
       const next = formOf(response.settings);
       setSaved(next);
       setConfig(next);
       setWarning(typeof response?.warning === "string" ? response.warning : "");
-      const effect = config.enabled
+      const effect = nextConfig.enabled
         ? `索引 ${response.track_count || 0} 首 · ${response.restarted ? "内置服务已重启" : "启动内置服务后生效"}`
         : `音乐已关闭${response.restarted ? " · 内置服务已重启" : ""}`;
       setResult({ ok: true, text: savedNoteText("音乐设置", effect) });
@@ -70,6 +73,11 @@ export default function VoiceMusicCard() {
     }
   };
 
+  return { saved, config, warning, picking, saving, loadError, result, loaded, busy, dirty, changeDirectory, pick, save };
+}
+
+export default function VoiceMusicCard() {
+  const { saved, config, warning, saving, loadError, result, loaded, busy, dirty, changeDirectory, pick, save } = useMusic();
   const summary = loadError
     ? "读取失败"
     : !loaded
@@ -100,7 +108,7 @@ export default function VoiceMusicCard() {
         busy={busy}
         saving={saving}
         result={result}
-        onSave={save}
+        onSave={() => save()}
       />
     </VoiceGroup>
   );

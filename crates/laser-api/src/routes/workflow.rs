@@ -410,7 +410,9 @@ impl ApiService {
                     pre_parsed_body,
                 ))
             }
-            ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body, pre_parsed_body)),
+            ("POST", "/api/draw/preview") => {
+                Some(self.handle_draw_preview(body, ctx, pre_parsed_body))
+            }
             ("POST", "/api/draw/local-op") => Some(crate::draw_ai::handle_local_op(
                 body,
                 pre_parsed_body,
@@ -467,6 +469,9 @@ impl ApiService {
         object.remove("_origin_mpos");
         object.remove("_air_gate_policy");
         object.remove("_require_dry_run");
+        if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
+            object.remove("_launch_id");
+        }
         object.remove("_artifacts");
         object.remove("_acceleration_origin");
         if let Some(fill) = object
@@ -481,6 +486,14 @@ impl ApiService {
                     object.get("action").and_then(|v| v.as_str()),
                     Some("preview" | "plan" | "create")
                 ));
+        let draft_opts = if creates_preview {
+            match crate::workflow::parse_draft_options(&mut object) {
+                Ok(opts) => opts,
+                Err((status, body)) => return http_json(status, body),
+            }
+        } else {
+            crate::workflow::DraftOptions::default()
+        };
         if creates_preview {
             object.insert(
                 "_origin".into(),
@@ -508,6 +521,19 @@ impl ApiService {
                     status,
                     failure(msg, Some(serde_json::json!({"error_code": code}))),
                 );
+            }
+        }
+        if creates_preview && let Some(old_draft_id) = draft_opts.replace_draft_id.as_deref() {
+            let _transition = crate::workflow::record_transition_guard_for(old_draft_id);
+            if let Err((status, body)) = self.with_effective_store(|store| {
+                crate::workflow::validate_replaceable_draft(
+                    store,
+                    &self.active_jobs,
+                    &self.launching_workflows,
+                    old_draft_id,
+                )
+            }) {
+                return http_json(status, body);
             }
         }
         let mut pending_gcode_job: Option<crate::gcode_materializer::PendingGcodeJob> = None;
@@ -768,7 +794,8 @@ impl ApiService {
                 }
             }
         }
-        // 发送/续雕门禁前置：若目标 workflow 仍在 `defer_gcode=true` 后台物化中，先阻塞等待原子落盘并冻结 SHA-256，
+        // 发送/续雕门禁前置：收到带 `launch_id` 的请求先于任何等待登记启动状态（r142），
+        // 再阻塞等待 `defer_gcode=true` 后台物化原子落盘并冻结 SHA-256，
         // 随后由既有 `build_send_preflight` + `authorize_send` 重读物理文件重算 SHA-256 执行全部发送门禁
         let requires_materialized_gcode = route == "/api/text-task/send"
             || (route == "/api/workflow"
@@ -776,17 +803,74 @@ impl ApiService {
                     object.get("action").and_then(|v| v.as_str()),
                     Some("confirm_send" | "send" | "resume")
                 ));
+        let target_wf_id_for_launch = object
+            .get("workflow_id")
+            .or_else(|| object.get("task_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut launch_guard: Option<crate::jobs::LaunchRequestGuard> = None;
         if requires_materialized_gcode
-            && let Some(target_wf_id) = object
-                .get("workflow_id")
-                .or_else(|| object.get("task_id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            && let Err((status, body)) = self.ensure_gcode_materialized(target_wf_id)
+            && !matches!(ctx, laser_contracts::CallerContext::Approval { .. })
         {
-            return http_json(status, body);
+            match crate::jobs::extract_optional_launch_id(&object) {
+                Ok(Some(lid)) => {
+                    match self.begin_launch(
+                        &lid,
+                        target_wf_id_for_launch.clone(),
+                        crate::jobs::LaunchPhase::Materializing,
+                    ) {
+                        Ok(guard) => {
+                            object.insert(
+                                "_launch_id".into(),
+                                serde_json::Value::String(guard.launch_id().to_owned()),
+                            );
+                            launch_guard = Some(guard);
+                        }
+                        Err((status, body)) => return http_json(status, body),
+                    }
+                }
+                Ok(None) => {}
+                Err((status, body)) => return http_json(status, body),
+            }
         }
+        if requires_materialized_gcode
+            && let Some(target_wf_id) = target_wf_id_for_launch.as_deref()
+            && let Err((status, body)) = self.ensure_gcode_materialized_cancellable(
+                target_wf_id,
+                launch_guard.as_ref().map(|g| g.cancel_token()),
+            )
+        {
+            let reply = http_json(status, body);
+            if let Some(ref mut g) = launch_guard {
+                g.finish_from_http_response(&reply);
+            }
+            return reply;
+        }
+        if let Some(ref mut g) = launch_guard
+            && let Err((status, body)) = g.transition_to_connecting()
+        {
+            let reply = http_json(status, body);
+            g.finish_from_http_response(&reply);
+            return reply;
+        }
+        let launch_view = if route == "/api/workflow"
+            && object.get("action").and_then(|v| v.as_str()) == Some("status")
+        {
+            match crate::jobs::extract_optional_launch_id(&object) {
+                Ok(Some(lid)) => {
+                    match self.launch_status_json(&lid, target_wf_id_for_launch.as_deref()) {
+                        Ok(view) => Some(view),
+                        Err((status, body)) => return http_json(status, body),
+                    }
+                }
+                Ok(None) => None,
+                Err((status, body)) => return http_json(status, body),
+            }
+        } else {
+            None
+        };
         let send_roots = self.send_gcode_roots();
         let requested_spec =
             if let Some(rejected) = self.reject_disconnected_non_workbench(&object, ctx) {
@@ -827,16 +911,25 @@ impl ApiService {
                 &object,
                 crate::workflow::WorkflowStoreRequestContext {
                     send_roots: &send_roots,
+                    generated_root: self.generated_root.as_deref(),
+                    upload_root: self.upload_root.as_deref(),
                     jobs: &self.active_jobs,
                     reservations: &self.launching_workflows,
+                    materializer: &self.gcode_materializer,
+                    twin_bundle_cache: &self.twin_bundle_cache,
                     requested_spec: &requested_spec,
                     launch: &launcher,
                     verify_machine_binding: &verify_machine_binding,
+                    draft_opts: &draft_opts,
                     pending_commit,
                     dry_run_active,
+                    launch_view,
                 },
             )
         });
+        if let Some(ref mut g) = launch_guard {
+            g.finish_from_http_response(&response);
+        }
         // 完整过程记录（默认关）：生成了预览产物的请求记下参数、发起方与产物
         if creates_preview && let Some(artifacts) = object.get("_artifacts") {
             if let Some(error) = crate::process_trace::response_failure(&response) {
@@ -878,6 +971,7 @@ impl ApiService {
     fn handle_draw_preview(
         &self,
         body: &[u8],
+        ctx: &laser_contracts::CallerContext,
         pre_parsed_body: Option<serde_json::Value>,
     ) -> Vec<u8> {
         let mut object = match take_or_parse_json_object(body, 20 * 1024 * 1024, pre_parsed_body) {
@@ -895,12 +989,35 @@ impl ApiService {
                 ),
             );
         }
+        strip_identity_fields(&mut object);
+        object.remove("_origin");
         object.remove("_acceleration_origin");
         if let Some(fill) = object
             .get_mut("fill_options")
             .and_then(serde_json::Value::as_object_mut)
         {
             fill.remove("_scan_offset_origin");
+        }
+        let draft_opts = match crate::workflow::parse_draft_options(&mut object) {
+            Ok(opts) => opts,
+            Err((status, body)) => return http_json(status, body),
+        };
+        let draw_name = match crate::workflow::parse_draw_name(&mut object) {
+            Ok(name) => name,
+            Err((status, body)) => return http_json(status, body),
+        };
+        if let Some(old_draft_id) = draft_opts.replace_draft_id.as_deref() {
+            let _transition = crate::workflow::record_transition_guard_for(old_draft_id);
+            if let Err((status, body)) = self.with_effective_store(|store| {
+                crate::workflow::validate_replaceable_draft(
+                    store,
+                    &self.active_jobs,
+                    &self.launching_workflows,
+                    old_draft_id,
+                )
+            }) {
+                return http_json(status, body);
+            }
         }
         let general_library =
             match self.material_library_for_request(&object, MaterialPurpose::General) {
@@ -948,6 +1065,9 @@ impl ApiService {
             } else {
                 input.insert(key.clone(), val.clone());
             }
+        }
+        if let Some(ref clean_name) = draw_name {
+            input.insert("name".into(), serde_json::Value::String(clean_name.clone()));
         }
         self.apply_remembered_work_area(&mut object);
         self.inject_link_capacity_for_request(&object.clone(), &mut object);
@@ -1062,62 +1182,79 @@ impl ApiService {
         {
             snap.insert("machine_binding".into(), binding);
         }
+        let now = unix_seconds();
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",
+            "draft": draft_opts.is_draft,
             "source_type": "draw",
+            "origin": ctx.label(),
             "input": input,
             "material": material,
             "thickness_mm": thickness_mm,
             "artifacts": artifacts,
             "confirmation_snapshot": confirmation_snapshot,
             "next_actions": ["status", "cancel", "confirm_send"],
-            "created_at": unix_seconds(),
-            "updated_at": unix_seconds()
+            "created_at": now,
+            "updated_at": now
         });
+        if let Some(clean_name) = draw_name {
+            record["display_name"] = serde_json::Value::String(clean_name);
+        } else {
+            crate::workflow::ensure_workflow_display_name(&mut record);
+        }
         feedback::add_draw_view(&mut record);
         let stored = laser_runtime::StoredRecord {
             kind: laser_runtime::RecordKind::Workflow,
             id: workflow_id.clone(),
             status: Some("preview_ready".into()),
-            payload: record.clone(),
+            payload: record,
         };
-        let transition = crate::workflow::record_transition_guard_for(&workflow_id);
-        let reserved = if let Some(mut job) = pending_gcode {
-            job.air_assist = record
+        let pending_commit = pending_gcode.map(|mut job| {
+            job.air_assist = stored
+                .payload
                 .get("artifacts")
                 .and_then(|a| a.get("air_assist"))
                 .cloned();
-            let target = self.materialize_store_target();
-            let slot = self
-                .gcode_materializer
-                .reserve_slot(workflow_id.clone(), job.gcode_file.clone());
-            Some((slot, job, target))
-        } else {
-            None
-        };
-        if self
-            .with_effective_store(|store| store.put(&stored))
-            .is_err()
-        {
-            if let Some((slot, _job, target)) = reserved {
-                self.gcode_materializer
-                    .abort_reserved(&slot, &target.twin_bundle_cache);
+            crate::workflow::PendingMaterializationCommit {
+                materializer: &self.gcode_materializer,
+                job: Some(job),
+                target: self.materialize_store_target(),
             }
-            return http_json(500, failure("画板预览保存失败", None));
-        }
-        drop(transition);
-        if let Some((slot, job, target)) = reserved {
-            self.gcode_materializer.enqueue_reserved(slot, job, target);
-        }
+        });
+        let committed = match self.with_effective_store(|store| {
+            crate::workflow::commit_preview_record(
+                store,
+                &stored,
+                crate::workflow::PreviewCommitContext {
+                    jobs: &self.active_jobs,
+                    reservations: &self.launching_workflows,
+                    materializer: &self.gcode_materializer,
+                    twin_bundle_cache: &self.twin_bundle_cache,
+                    generated_root: self.generated_root.as_deref(),
+                    upload_root: self.upload_root.as_deref(),
+                    explicit_id: false,
+                    draft_opts: &draft_opts,
+                    pending_commit,
+                },
+            )
+        }) {
+            Ok(committed) => committed,
+            Err((status, body)) => {
+                if let Some(err) = body.get("result").and_then(|v| v.as_str()) {
+                    self.trace_generation_failed("/api/draw/preview", "draw", &object, err);
+                }
+                return http_json(status, body);
+            }
+        };
         self.trace_generation(
             "/api/draw/preview",
             "draw",
             Some(&workflow_id),
             &object,
-            &record["artifacts"],
+            &committed["artifacts"],
         );
-        http_json(200, success(record))
+        http_json(200, success(committed))
     }
 
     fn upload_result_http_response(

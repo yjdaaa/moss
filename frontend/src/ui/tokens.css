@@ -1,0 +1,467 @@
+/* ============================================================
+   MOSS 新样式令牌（版本三）
+   颜色五套：浅色、电脑深色、手机深色、电脑深色弹层、手机深色弹层。
+   所有颜色字面量仅允许出现在本文件；其他 src/ui/*.css 只引用 --m-*。
+   ============================================================ */
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* ---------- 1. 浅色 ---------- */
+:root,
+html[data-theme="light"] {
+  --m-bg: #F2F2F7;
+  --m-top: rgba(242, 242, 247, 0.84);
+  --m-tab: rgba(249, 249, 249, 0.80);
+  --m-surface: #FFFFFF;
+  --m-surface-2: #F5F5F9;
+  --m-fill: #EDEDF2;
+  --m-fill-2: #E2E2E8;
+  --m-ink: #1C1C1E;
+  --m-ink-2: #3A3A3C;
+  --m-muted: #636368;
+  --m-faint: #9A9AA0;
+  --m-line: rgba(60, 60, 67, 0.16);
+  --m-line-2: rgba(60, 60, 67, 0.24);
+  --m-acc: #0068D9;
+  --m-primary: #0071E3;
+  --m-primary-ink: #FFFFFF;
+  --m-primary-h: #0062C8;
+  --m-green: #34C759;
+  --m-green-ink: #167934;
+  --m-green-soft: #E6F7EC;
+  --m-green-line: rgba(52, 199, 89, 0.30);
+  --m-amber: #FF9F0A;
+  --m-amber-ink: #7F4C00;
+  --m-amber-soft: #FFF5E2;
+  --m-amber-line: rgba(255, 159, 10, 0.32);
+  --m-red: #E0182E;
+  --m-red-h: #C41125;
+  --m-red-ink: #C91024;
+  --m-red-soft: #FDECEF;
+  --m-on-red: #FFFFFF;
+  --m-sel: rgba(0, 122, 255, 0.11);
+  --m-sel-ink: #0068D9;
+  --m-sw-on: #34C759;
+  --m-sw-off: rgba(120, 120, 128, 0.22);
+  --m-seg: rgba(118, 118, 128, 0.14);
+  --m-seg-on: #FFFFFF;
+  --m-pv: #FAFAFC;
+  --m-dotc: rgba(60, 60, 67, 0.09);
+  --m-scrim: rgba(0, 0, 0, 0.32);
+  --m-card-sh: 0 0 0 0.5px rgba(60, 60, 67, 0.09), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --m-pop-sh: 0 26px 72px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(60, 60, 67, 0.14);
+  --m-glass: rgba(255, 255, 255, 0.86);
+  --m-mini-bg: rgba(255, 255, 255, 0.80);
+  --m-find-bg: rgba(118, 118, 128, 0.12);
+  --m-chev: rgba(60, 60, 67, 0.30);
+  --m-bad-bg: #FDECEF;
+  --m-bad-line: rgba(224, 24, 46, 0.24);
+  --m-knob-bg: #FFFFFF;
+  --m-knob-sh: 0 3px 8px rgba(0, 0, 0, 0.16), 0 1px 1px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --m-thumb-sh: 0 2px 6px rgba(0, 0, 0, 0.26), 0 0 0 0.5px rgba(0, 0, 0, 0.10);
+  --m-btn-pri-sh: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px -2px rgba(0, 113, 227, 0.34);
+  --m-btn-sec-sh: inset 0 0 0 0.5px rgba(60, 60, 67, 0.24), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --m-btn-danger-sh: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px -2px rgba(224, 24, 46, 0.36);
+  --m-estop-sh: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 2px 8px -2px rgba(224, 24, 46, 0.42);
+  --m-seg-sh: inset 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --m-seg-on-sh: 0 2px 6px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.08);
+  --m-sw-track-sh: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --m-sw-swatch-sh: inset 0 0 0 0.75px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(0, 0, 0, 0.06);
+  --m-handle-bg: rgba(60, 60, 67, 0.28);
+  --m-toast-sh: 0 10px 30px rgba(0, 0, 0, 0.22);
+  --m-tile-sh: inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+  --m-tile-blue-bg: linear-gradient(160deg, #3FA4FF, #007AFF);
+  --m-tile-blue-ink: #FFFFFF;
+  --m-tile-blue-bd: transparent;
+  --m-tile-orange-bg: linear-gradient(160deg, #FFB340, #FF9500);
+  --m-tile-orange-ink: #FFFFFF;
+  --m-tile-orange-bd: transparent;
+  --m-tile-indigo-bg: linear-gradient(160deg, #7B7BFF, #5856D6);
+  --m-tile-indigo-ink: #FFFFFF;
+  --m-tile-indigo-bd: transparent;
+  --m-tile-green-bg: linear-gradient(160deg, #52D674, #28A745);
+  --m-tile-green-ink: #FFFFFF;
+  --m-tile-green-bd: transparent;
+  --m-tile-teal-bg: linear-gradient(160deg, #5AC8FA, #0EA5E9);
+  --m-tile-teal-ink: #FFFFFF;
+  --m-tile-teal-bd: transparent;
+  --m-tile-red-bg: linear-gradient(160deg, #FF6E64, #E5283C);
+  --m-tile-red-ink: #FFFFFF;
+  --m-tile-red-bd: transparent;
+  --m-tile-gray-bg: linear-gradient(160deg, #A5A5AC, #7C7C82);
+  --m-tile-gray-ink: #FFFFFF;
+  --m-tile-gray-bd: transparent;
+  --m-ftabs-sh: 0 2px 14px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(60, 60, 67, 0.10);
+  --m-ftab-on-sh: none;
+  --m-make-h-sh: 0 12px 28px -12px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(60, 60, 67, 0.12);
+  --m-make-art-bg: #F3F3F7;
+  --m-make-art-sh: inset 0 0 0 0.5px rgba(60, 60, 67, 0.06);
+  --m-cover-sh: 0 10px 22px -12px rgba(0, 0, 0, 0.38), 0 2px 6px -2px rgba(0, 0, 0, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.32);
+  --m-cover-h-sh: 0 16px 30px -12px rgba(0, 0, 0, 0.42), 0 3px 8px -2px rgba(0, 0, 0, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.38);
+  --m-cover-badge-bg: rgba(20, 20, 24, 0.86);
+  --m-cover-badge-ink: #FFFFFF;
+  --m-bad-sh: 0 4px 18px -6px rgba(224, 24, 46, 0.16), 0 0 0 0.5px rgba(224, 24, 46, 0.24);
+}
+
+/* ---------- 2. 电脑深色 ---------- */
+html[data-theme="dark"] {
+  --m-bg: #09090B;
+  --m-top: rgba(9, 9, 11, 0.90);
+  --m-tab: rgba(16, 16, 18, 0.92);
+  --m-surface: #141416;
+  --m-surface-2: #1A1A1E;
+  --m-fill: #1E1E22;
+  --m-fill-2: #2A2A30;
+  --m-ink: #EDEDEF;
+  --m-ink-2: #D4D4D8;
+  --m-muted: #9A9AA3;
+  --m-faint: #6F6F78;
+  --m-line: #242428;
+  --m-line-2: #34343A;
+  --m-acc: #EDEDEF;
+  --m-primary: #EDEDEF;
+  --m-primary-ink: #09090B;
+  --m-primary-h: #FFFFFF;
+  --m-green: #34D399;
+  --m-green-ink: #6EE7B7;
+  --m-green-soft: rgba(52, 211, 153, 0.11);
+  --m-green-line: rgba(52, 211, 153, 0.26);
+  --m-amber: #FBBF24;
+  --m-amber-ink: #FCD34D;
+  --m-amber-soft: rgba(251, 191, 36, 0.10);
+  --m-amber-line: rgba(251, 191, 36, 0.28);
+  --m-red: #DC2B3F;
+  --m-red-h: #C4213A;
+  --m-red-ink: #FCA5A5;
+  --m-red-soft: rgba(248, 113, 113, 0.11);
+  --m-on-red: #FFFFFF;
+  --m-sel: rgba(255, 255, 255, 0.08);
+  --m-sel-ink: #EDEDEF;
+  --m-sw-on: #34D399;
+  --m-sw-off: #34343A;
+  --m-seg: #101012;
+  --m-seg-on: #2C2C32;
+  --m-pv: #0D0D10;
+  --m-dotc: rgba(255, 255, 255, 0.065);
+  --m-scrim: rgba(0, 0, 0, 0.64);
+  --m-card-sh: 0 0 0 1px #242428;
+  --m-pop-sh: 0 24px 64px -12px rgba(0, 0, 0, 0.88), 0 0 0 1px #323238;
+  --m-glass: rgba(30, 30, 34, 0.88);
+  --m-mini-bg: rgba(20, 20, 24, 0.88);
+  --m-find-bg: #141416;
+  --m-chev: rgba(235, 235, 245, 0.30);
+  --m-bad-bg: #1C1214;
+  --m-bad-line: rgba(248, 113, 113, 0.32);
+  --m-knob-bg: #FFFFFF;
+  --m-knob-sh: 0 2px 6px rgba(0, 0, 0, 0.45);
+  --m-thumb-sh: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --m-btn-pri-sh: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --m-btn-sec-sh: inset 0 0 0 1px #2E2E34;
+  --m-btn-danger-sh: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --m-estop-sh: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px -2px rgba(220, 43, 63, 0.50);
+  --m-seg-sh: inset 0 0 0 1px #242428;
+  --m-seg-on-sh: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --m-sw-track-sh: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --m-sw-swatch-sh: inset 0 0 0 0.75px rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --m-handle-bg: rgba(235, 235, 245, 0.30);
+  --m-toast-sh: 0 14px 36px rgba(0, 0, 0, 0.68), 0 0 0 1px #323238;
+  --m-tile-sh: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --m-tile-blue-bg: rgba(59, 130, 246, 0.15);
+  --m-tile-blue-ink: #60A5FA;
+  --m-tile-blue-bd: rgba(59, 130, 246, 0.28);
+  --m-tile-orange-bg: rgba(251, 191, 36, 0.13);
+  --m-tile-orange-ink: #FBBF24;
+  --m-tile-orange-bd: rgba(251, 191, 36, 0.26);
+  --m-tile-indigo-bg: rgba(129, 140, 248, 0.15);
+  --m-tile-indigo-ink: #A5B4FC;
+  --m-tile-indigo-bd: rgba(129, 140, 248, 0.28);
+  --m-tile-green-bg: rgba(52, 211, 153, 0.13);
+  --m-tile-green-ink: #34D399;
+  --m-tile-green-bd: rgba(52, 211, 153, 0.26);
+  --m-tile-teal-bg: rgba(56, 189, 248, 0.14);
+  --m-tile-teal-ink: #38BDF8;
+  --m-tile-teal-bd: rgba(56, 189, 248, 0.28);
+  --m-tile-red-bg: rgba(248, 113, 113, 0.14);
+  --m-tile-red-ink: #FCA5A5;
+  --m-tile-red-bd: rgba(248, 113, 113, 0.28);
+  --m-tile-gray-bg: #1F1F24;
+  --m-tile-gray-ink: #A1A1AA;
+  --m-tile-gray-bd: #2E2E35;
+  --m-ftabs-sh: 0 0 0 1px #242428;
+  --m-ftab-on-sh: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --m-make-h-sh: 0 12px 30px -12px rgba(0, 0, 0, 0.70), 0 0 0 1px #36363E;
+  --m-make-art-bg: #101014;
+  --m-make-art-sh: inset 0 0 0 1px #222227;
+  --m-cover-sh: 0 12px 28px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px #26262B;
+  --m-cover-h-sh: 0 16px 34px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px #36363E;
+  --m-cover-badge-bg: rgba(20, 20, 24, 0.88);
+  --m-cover-badge-ink: #FFFFFF;
+  --m-bad-sh: 0 0 0 1px rgba(248, 113, 113, 0.32);
+}
+
+/* ---------- 3. 手机深色 ---------- */
+html[data-theme="dark"].is-phone {
+  --m-bg: #000000;
+  --m-top: rgba(0, 0, 0, 0.84);
+  --m-tab: rgba(24, 24, 26, 0.82);
+  --m-surface: #1C1C1E;
+  --m-surface-2: #2C2C2E;
+  --m-fill: #2C2C2E;
+  --m-fill-2: #3A3A3C;
+  --m-ink: #FFFFFF;
+  --m-ink-2: #D6D6DC;
+  --m-muted: #9D9DA5;
+  --m-faint: #6E6E74;
+  --m-line: rgba(84, 84, 88, 0.52);
+  --m-line-2: rgba(84, 84, 88, 0.82);
+  --m-acc: #4DA6FF;
+  --m-primary: #0071E3;
+  --m-primary-ink: #FFFFFF;
+  --m-primary-h: #1680ED;
+  --m-green: #30D158;
+  --m-green-ink: #32D75B;
+  --m-green-soft: rgba(48, 209, 88, 0.17);
+  --m-green-line: rgba(48, 209, 88, 0.30);
+  --m-amber: #FF9F0A;
+  --m-amber-ink: #FFBE55;
+  --m-amber-soft: rgba(255, 159, 10, 0.16);
+  --m-amber-line: rgba(255, 159, 10, 0.32);
+  --m-red: #E0253A;
+  --m-red-h: #CC2036;
+  --m-red-ink: #FF7B73;
+  --m-red-soft: rgba(255, 69, 58, 0.17);
+  --m-on-red: #FFFFFF;
+  --m-sel: rgba(10, 132, 255, 0.20);
+  --m-sel-ink: #5CAEFF;
+  --m-sw-on: #30D158;
+  --m-sw-off: #39393D;
+  --m-seg: #2C2C2E;
+  --m-seg-on: #636366;
+  --m-pv: #111113;
+  --m-dotc: rgba(255, 255, 255, 0.08);
+  --m-scrim: rgba(0, 0, 0, 0.58);
+  --m-card-sh: inset 0 0.5px 0 rgba(255, 255, 255, 0.07);
+  --m-pop-sh: 0 26px 74px rgba(0, 0, 0, 0.78), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  --m-glass: rgba(30, 30, 34, 0.88);
+  --m-mini-bg: rgba(44, 44, 46, 0.82);
+  --m-find-bg: rgba(118, 118, 128, 0.22);
+  --m-chev: rgba(235, 235, 245, 0.30);
+  --m-bad-bg: #271316;
+  --m-bad-line: rgba(255, 69, 58, 0.32);
+  --m-knob-bg: #FFFFFF;
+  --m-knob-sh: 0 3px 8px rgba(0, 0, 0, 0.38), 0 1px 1px rgba(0, 0, 0, 0.28);
+  --m-thumb-sh: 0 2px 6px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  --m-btn-pri-sh: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px -2px rgba(0, 113, 227, 0.42);
+  --m-btn-sec-sh: inset 0 0 0 0.5px rgba(84, 84, 88, 0.82);
+  --m-btn-danger-sh: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px -2px rgba(224, 37, 58, 0.45);
+  --m-estop-sh: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 2px 8px -2px rgba(224, 37, 58, 0.50);
+  --m-seg-sh: inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --m-seg-on-sh: 0 2px 6px rgba(0, 0, 0, 0.32);
+  --m-sw-track-sh: inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --m-sw-swatch-sh: inset 0 0 0 0.75px rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --m-handle-bg: rgba(235, 235, 245, 0.30);
+  --m-toast-sh: 0 14px 36px rgba(0, 0, 0, 0.68), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  --m-tile-sh: inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+  --m-tile-blue-bg: linear-gradient(160deg, #3FA4FF, #007AFF);
+  --m-tile-blue-ink: #FFFFFF;
+  --m-tile-blue-bd: transparent;
+  --m-tile-orange-bg: linear-gradient(160deg, #FFB340, #FF9500);
+  --m-tile-orange-ink: #FFFFFF;
+  --m-tile-orange-bd: transparent;
+  --m-tile-indigo-bg: linear-gradient(160deg, #7B7BFF, #5856D6);
+  --m-tile-indigo-ink: #FFFFFF;
+  --m-tile-indigo-bd: transparent;
+  --m-tile-green-bg: linear-gradient(160deg, #52D674, #28A745);
+  --m-tile-green-ink: #FFFFFF;
+  --m-tile-green-bd: transparent;
+  --m-tile-teal-bg: linear-gradient(160deg, #5AC8FA, #0EA5E9);
+  --m-tile-teal-ink: #FFFFFF;
+  --m-tile-teal-bd: transparent;
+  --m-tile-red-bg: linear-gradient(160deg, #FF6E64, #E5283C);
+  --m-tile-red-ink: #FFFFFF;
+  --m-tile-red-bd: transparent;
+  --m-tile-gray-bg: linear-gradient(160deg, #A5A5AC, #7C7C82);
+  --m-tile-gray-ink: #FFFFFF;
+  --m-tile-gray-bd: transparent;
+  --m-ftabs-sh: 0 0 0 0.5px rgba(84, 84, 88, 0.52);
+  --m-ftab-on-sh: none;
+  --m-make-h-sh: 0 12px 30px -12px rgba(0, 0, 0, 0.70);
+  --m-make-art-bg: #141416;
+  --m-make-art-sh: inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --m-cover-sh: 0 12px 28px -12px rgba(0, 0, 0, 0.78), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --m-cover-h-sh: 0 16px 34px -12px rgba(0, 0, 0, 0.85);
+  --m-cover-badge-bg: rgba(20, 20, 24, 0.88);
+  --m-cover-badge-ink: #FFFFFF;
+  --m-bad-sh: 0 0 0 1px rgba(255, 69, 58, 0.32);
+}
+
+/* ---------- 4. 电脑深色 · 弹层抬高 ---------- */
+html[data-theme="dark"] .m-raised {
+  --m-bg: #121215;
+  --m-tab: rgba(20, 20, 24, 0.94);
+  --m-surface: #18181C;
+  --m-surface-2: #202026;
+  --m-fill: #232329;
+  --m-fill-2: #2F2F37;
+  --m-line: #28282E;
+  --m-line-2: #383842;
+  --m-sw-off: #35353D;
+  --m-seg: #0E0E11;
+  --m-seg-on: #2C2C33;
+  --m-pv: #0B0B0E;
+  --m-card-sh: 0 0 0 1px #28282E;
+  --m-pop-sh: 0 28px 70px -12px rgba(0, 0, 0, 0.90), 0 0 0 1px #32323A, inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* ---------- 5. 手机深色 · 弹层抬高 ---------- */
+html[data-theme="dark"].is-phone .m-raised {
+  --m-bg: #1C1C1E;
+  --m-tab: rgba(36, 36, 38, 0.86);
+  --m-surface: #2C2C2E;
+  --m-surface-2: #363638;
+  --m-fill: #3A3A3C;
+  --m-fill-2: #4A4A4D;
+  --m-muted: #A0A0A8;
+  --m-sw-off: #4A4A4D;
+  --m-seg: #3A3A3C;
+  --m-pv: #121214;
+}
+
+/* ---------- 6. 尺寸、字号、字体、动效、层级（默认：电脑浅色） ---------- */
+:root {
+  /* 圆角 */
+  --m-r-ctl: 12px;
+  --m-r-in: 8px;
+  --m-r-card: 13px;
+  --m-r-big: 20px;
+  --m-r-sheet: 22px;
+  --m-r-dlg: 18px;
+  --m-r-pop: 14px;
+  --m-r-estop: 11px;
+  --m-r-tile: 8px;
+  --m-r-tile-lg: 11px;
+  --m-r-sw: 7px;
+  --m-r-sw-sm: 5px;
+  --m-r-sw-lg: 9px;
+  --m-r-seg: 10px;
+  --m-r-step: 9px;
+  --m-r-chip: 11px;
+  --m-r-check: 6px;
+  --m-r-empty: 14px;
+  --m-r-cover: 14px;
+  --m-r-art: 14px;
+  --m-r-banner: 18px;
+  --m-r-ftabs: 999px;
+  --m-r-ftab: 999px;
+  --m-r-badge: 7px;
+
+  /* 高度与宽度 */
+  --m-h-top: 64px;
+  --m-h-estop: 38px;
+  --m-h-btn: 40px;
+  --m-h-btn-sm: 33px;
+  --m-h-btn-big: 44px;
+  --m-h-row: 52px;
+  --m-h-tabs: calc(54px + env(safe-area-inset-bottom, 0px));
+  --m-w-page: 720px;
+  --m-w-home: 1080px;
+  --m-w-sheet: 950px;
+  --m-w-sheet-md: 568px;
+  --m-w-sheet-sm: 484px;
+  --m-w-sheet-np: 454px;
+  --m-w-dlg: 468px;
+
+  /* 字号（整数档，≥12px） */
+  --m-fs-12: 12px;
+  --m-fs-13: 13px;
+  --m-fs-14: 14px;
+  --m-fs-15: 15px;
+  --m-fs-16: 16px;
+  --m-fs-17: 17px;
+  --m-fs-18: 18px;
+  --m-fs-20: 20px;
+  --m-fs-22: 22px;
+  --m-fs-28: 28px;
+  --m-fs-h1: 36px;
+
+  /* 字体与动效 */
+  --m-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  --m-mono: "Geist Mono", "SF Mono", Menlo, Consolas, monospace;
+  --m-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --m-dur-fast: 0.12s;
+  --m-dur-mid: 0.18s;
+  --m-dur-slow: 0.24s;
+
+  /* 全局层级（与旧弹窗对齐，急停永远最高） */
+  --m-z-sticky: 20;
+  --m-z-tabs: 40;
+  --m-z-mini: 60;
+  --m-z-toast: 95;
+  --m-z-sheet: 115;
+  --m-z-sheet-2: 116;
+  --m-z-send: 120;
+  --m-z-preview: 125;
+  --m-z-conn: 126;
+  --m-z-allow: 127;
+  --m-z-approval: 128;
+  --m-z-auth: 132;
+  --m-z-close: 140;
+  --m-z-dialog: 150;
+  --m-z-nav-estop: 200;
+  --m-z-pop: 9999;
+  --m-z-estop: 2147483000;
+}
+
+/* 电脑深色尺寸微调 */
+html[data-theme="dark"]:not(.is-phone) {
+  --m-r-card: 11px;
+  --m-r-big: 14px;
+  --m-r-sheet: 16px;
+  --m-r-estop: 8px;
+  --m-r-cover: 11px;
+  --m-r-art: 10px;
+  --m-r-banner: 14px;
+  --m-r-ftabs: 10px;
+  --m-r-ftab: 7px;
+  --m-h-top: 60px;
+  --m-h-estop: 36px;
+  --m-fs-h1: 32px;
+}
+
+/* 手机尺寸（深浅通用；急停高度不得低于 44px） */
+html.is-phone {
+  --m-r-ctl: 14px;
+  --m-r-card: 13px;
+  --m-r-big: 16px;
+  --m-r-sheet: 22px;
+  --m-r-dlg: 22px;
+  --m-r-pop: 20px;
+  --m-r-estop: 12px;
+  --m-r-tile: 7px;
+  --m-r-tile-lg: 9px;
+  --m-r-sw-lg: 8px;
+  --m-r-cover: 12px;
+  --m-r-art: 11px;
+  --m-r-banner: 16px;
+  --m-h-top: auto;
+  --m-h-estop: 44px;
+  --m-h-btn: 50px;
+  --m-h-btn-sm: 36px;
+  --m-h-btn-big: 50px;
+  --m-h-row: 50px;
+  --m-w-page: 100%;
+  --m-w-home: 100%;
+  --m-w-sheet: 100%;
+  --m-w-sheet-md: 100%;
+  --m-w-sheet-sm: 100%;
+  --m-w-sheet-np: 100%;
+  --m-w-dlg: 100%;
+  --m-fs-h1: 33px;
+}

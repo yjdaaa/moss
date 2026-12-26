@@ -19,7 +19,7 @@ export const DRAW_AI_PRESETS = Object.freeze([
   { id: "simple_svg", label: "几何标牌", hint: "文本模型直接画 SVG，适合门牌、标牌", layer: "engrave", binary: false },
 ]);
 
-export const DRAW_AI_LAYER_LABELS = Object.freeze({ image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" });
+export const DRAW_AI_LAYER_LABELS = Object.freeze({ image: "图片雕刻", engrave: "线条雕刻", cut: "切割" });
 export const DRAW_AI_PROMPT_MAX = 500;
 /** 落画布默认长边（mm，§2.6 用户确认）。 */
 export const DRAW_AI_DEFAULT_LONG_SIDE_MM = 50;
@@ -131,7 +131,7 @@ export function shouldAssignDrawAiLayer({
 
 /**
  * 规划 AI 结果落画布时的图层处理（G2 / G3）：
- * - 表面通用材料遇到切割结果时，不先改动现有分层，交由界面提示或经确认改放矢量雕刻层；
+ * - 表面通用材料遇到切割结果时，不先改动现有分层，交由界面提示或经确认改放线条雕刻层；
  * - 未分层画布需自动开启分层时，同时给出自动分层原因（cut / route_mismatch / mixed_media）。
  */
 export function planDrawAiLayerAssignment({

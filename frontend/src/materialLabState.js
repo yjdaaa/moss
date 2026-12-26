@@ -806,11 +806,13 @@ export function buildMatrixSendRequest({
   telnetPort = 23,
   serialPort = "",
   baudrate = 115200,
+  requireDryRun = false,
 } = {}) {
   const id = String(calibrationId || "").trim();
   if (!id) {
     return { error: "请先生成测试矩阵" };
   }
+  const dryRunField = requireDryRun ? { require_dry_run: true } : {};
   const mode = connectionMode === "serial" ? "serial" : "network";
   if (mode === "serial") {
     const port = String(serialPort || "").trim();
@@ -821,6 +823,7 @@ export function buildMatrixSendRequest({
       payload: {
         calibration_id: id,
         confirmed: true,
+        ...dryRunField,
         connection_mode: "serial",
         port,
         baudrate: Number(baudrate) || 115200,
@@ -843,6 +846,7 @@ export function buildMatrixSendRequest({
     payload: {
       calibration_id: id,
       confirmed: true,
+      ...dryRunField,
       connection_mode: "network",
       network_host: host,
       network_telnet_port: portNum,
@@ -912,6 +916,35 @@ const MATRIX_TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
  * 查询失败（`connectionLost`）时不改发送状态、不当作结束，只提示状态未知；`terminal` 为真时调用方停止轮询。
  */
 export function matrixPollOutcome(previous, job, res) {
+  if (job?.launchIndeterminate) {
+    return {
+      sendState: null,
+      status:
+        typeof job.launchError === "string" && job.launchError.trim()
+          ? job.launchError.trim()
+          : "无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻",
+      terminal: true,
+      indeterminate: true,
+    };
+  }
+  if (job?.launchVoidConfirmed) {
+    return {
+      sendState: null,
+      status:
+        job.launchState === "rejected" && typeof job.launchError === "string" && job.launchError.trim()
+          ? job.launchError.trim()
+          : "没有发出去，机器未启动，可以重试。",
+      terminal: true,
+      notStarted: true,
+    };
+  }
+  if (job?.awaitingLaunch && job?.connectionLost) {
+    return {
+      sendState: previous ?? null,
+      status: "状态未知：发送结果未知（连接中断或超时），正在按启动编号核实，请勿重复发送；必要时使用顶栏急停。",
+      terminal: false,
+    };
+  }
   if (job?.connectionLost) {
     return {
       sendState: previous ?? null,
@@ -919,7 +952,7 @@ export function matrixPollOutcome(previous, job, res) {
       terminal: false,
     };
   }
-  const sr = res?.data?.result?.send_result || {};
+  const sr = res?.data?.result?.launch?.send_result || res?.data?.result?.send_result || {};
   const sendState = {
     ...previous,
     status: job.status,

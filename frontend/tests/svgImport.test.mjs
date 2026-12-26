@@ -12,7 +12,7 @@ import {
   computeSymbolViewBoxTransform,
   countVectorPoints,
   estimatePathSegments,
-  formatSvgImportStatus,
+  svgImportNotice,
   handleWorkbenchSvgFile,
   ignoredSummary,
   isSvgFile,
@@ -300,7 +300,7 @@ test("样式清洗去掉外链与 @import；r80 统一导入提示区分展开�
   assert.match(summary, /已展开的复用图形 4 个/);
   assert.match(summary, /因外部链接 \/ 超限 \/ 循环丢弃 3 个/);
   assert.match(summary, /非默认缩放对齐已按默认居中处理 1 个/);
-  assert.match(summary, /跳过文字 2 段（「你好世界」、「MOSS」；文字请用工作台『矢量文字』重新添加/);
+  assert.match(summary, /跳过文字 2 段（「你好世界」、「MOSS」；文字请在首页“写几个字”里重新写/);
   assert.match(summary, /已忽略：位图 1 个/);
 });
 
@@ -502,16 +502,11 @@ test("r80 跳过 <text> 记录截断文字摘录并附工作台『矢量文字�
   assert.equal(report.skippedTexts.length, 3, "最多展示前 3 段摘录");
   assert.ok(report.skippedTexts[0].endsWith("…"), `超长文字应截断: ${report.skippedTexts[0]}`);
   assert.equal(report.skippedTexts[1], "副标题");
-  const status = formatSvgImportStatus({
-    name: "card.svg",
-    sizeMm: { width: 20, height: 10 },
-    ignored: report.dropped,
-    report,
-    fromWorkbench: true,
-  });
-  assert.match(status, /已从工作台导入 SVG：card\.svg/);
-  assert.match(status, /跳过文字 4 段（.*「副标题」.*等；/);
-  assert.match(status, new RegExp(SKIPPED_TEXT_GUIDANCE));
+  const notice = svgImportNotice({ name: "card.svg", ignored: report.dropped, report });
+  assert.equal(notice.status, "已导入 card.svg");
+  assert.match(notice.lost, /跳过文字 4 段（.*「副标题」.*等；/);
+  assert.match(notice.lost, new RegExp(SKIPPED_TEXT_GUIDANCE));
+  assert.equal(svgImportNotice({ name: "ok.svg", ignored: {}, report: { dropped: {}, useExpanded: 3 } }).lost, "", "没丢内容就不打扰");
 });
 
 test("r80 工作台 .svg 路由：本地解析并移交画板，绝不上传原始 SVG 到后端", async () => {

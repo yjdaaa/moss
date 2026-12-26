@@ -89,11 +89,13 @@ impl ApiService {
                 ),
             ));
         }
-        let _launch_guard = match reserve_workflow_launch(
+        let launch_id = object.get("_launch_id").and_then(|v| v.as_str());
+        let _launch_guard = match reserve_workflow_launch_with_launch_id(
             &self.active_jobs,
             &self.launching_workflows,
             &calibration_id,
             Some(cancel_epoch_before),
+            launch_id,
         ) {
             Ok(guard) => guard,
             Err(ReserveLaunchError::Busy) => {
@@ -113,6 +115,9 @@ impl ApiService {
                         Some(serde_json::json!({"error_code": "calibration_cancelled"})),
                     ),
                 ));
+            }
+            Err(ReserveLaunchError::Voided) => {
+                return Err(launch_voided_error());
             }
         };
         let mut record = self.load_calibration(&calibration_id).ok_or_else(|| {
@@ -160,6 +165,7 @@ impl ApiService {
         let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
         let snapshot_before_launch = record.clone();
         let mut request = request.clone();
+        request.remove("_require_dry_run");
         crate::materials::attach_preview_machine_binding(&mut request, &record);
         let send_result = self.launch_send_job_for(
             laser_runtime::RecordKind::Calibration,

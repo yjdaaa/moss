@@ -173,6 +173,26 @@ impl ApiService {
                 }
             }
         }
+        let require_dry_run = object
+            .get("require_dry_run")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        if require_dry_run
+            && !laser_contracts::is_safe_action_stop_or_halt(&args.action)
+            && !self.is_dry_run_active()
+        {
+            let err = (
+                400,
+                failure(
+                    crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG,
+                    Some(serde_json::json!({
+                        "error_code": crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE
+                    })),
+                ),
+            );
+            self.finish_r3_authority(&authority, &Err(err.clone()), None);
+            return http_json(err.0, err.1);
+        }
         let job_id = object.get("job_id").and_then(serde_json::Value::as_str);
         let expected_override_job = matches!(ctx, laser_contracts::CallerContext::Approval { .. })
             .then(|| {

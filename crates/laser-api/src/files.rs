@@ -1,12 +1,23 @@
 use super::*;
 
 /// 前端页面路由：刷新这些地址时返回 index.html，由前端决定显示哪一页（摄像头与语音中心只在桌面端显示）。
+/// 只允许纯静态页面前缀，并对剩余路径做路径穿越与控制字符校验，避免任何 `/api/*` 或穿越地址借此免鉴权。
 pub(crate) fn is_spa_route(route: &str) -> bool {
-    matches!(
+    let matches_prefix = matches!(
         route,
-        "/draw" | "/material-lab" | "/voice" | "/camera" | "/twin" | "/ai"
+        "/draw"
+            | "/material-lab"
+            | "/voice"
+            | "/camera"
+            | "/twin"
+            | "/ai"
+            | "/device"
+            | "/settings"
     ) || route.starts_with("/draw/")
         || route.starts_with("/ai/")
+        || route.starts_with("/device/")
+        || route.starts_with("/settings/");
+    matches_prefix && route.strip_prefix('/').and_then(safe_asset_path).is_some()
 }
 
 const PREVIEW_SUFFIXES: [&str; 9] = [
@@ -326,7 +337,103 @@ pub enum LatestUploadError {
     },
 }
 
-fn parse_saved_upload_meta(filename: &str) -> Option<(u64, String)> {
+/// 判断文件名是否属于内容寻址缓存或用户上传素材（草稿替换与过期清理绝不删除这些共享/缓存文件）。
+pub(crate) fn is_content_addressed_or_shared_cache_file(filename: &str) -> bool {
+    filename.starts_with("img-src-")
+        || filename.starts_with("img-pv-")
+        || filename.starts_with("draw-src-")
+        || filename.starts_with("draw-up-")
+        || filename.starts_with("card-up-")
+        || filename.starts_with("card-rect-")
+        || parse_saved_upload_meta(filename).is_some()
+}
+
+/// 统一清洗展示名称（按不可信用户输入处理）：
+/// 替换换行/制表符为空格、剔除其余控制字符、折叠连续空白并限制最大字符数；绝不参与路径拼接。
+pub(crate) fn sanitize_display_name(raw: &str, max_chars: usize) -> Option<String> {
+    if max_chars == 0 {
+        return None;
+    }
+    let mut normalized = String::with_capacity(raw.len().min(max_chars * 4));
+    let mut last_was_space = false;
+    for ch in raw.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            if !last_was_space && !normalized.is_empty() {
+                normalized.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_was_space && !normalized.is_empty() {
+                normalized.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            normalized.push(ch);
+            last_was_space = false;
+        }
+    }
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_owned())
+    } else if max_chars == 1 {
+        Some("…".to_owned())
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars - 1).collect();
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        out.push('…');
+        Some(out)
+    }
+}
+
+/// 从图片或 G-code 路径/保存文件名中提取用户原文件名作为展示名：
+/// 剥离目录路径（`/` 与 `\`）、剥离存盘时的 `<unix>_<sha10>_` 与内部上传前缀、剔除控制字符、拒绝 `.` / `..` 并限长。
+pub(crate) fn extract_upload_display_name(raw: &str, max_chars: usize) -> Option<String> {
+    let without_controls: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = without_controls.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let basename = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    let basename = strip_windows_drive_prefix(basename);
+    if basename.is_empty() || matches!(basename, "." | "..") {
+        return None;
+    }
+    let stripped_internal = basename
+        .strip_prefix("draw-up-")
+        .or_else(|| basename.strip_prefix("card-up-"))
+        .unwrap_or(basename);
+    let original = parse_saved_upload_meta(stripped_internal)
+        .map(|(_, display)| display)
+        .unwrap_or_else(|| stripped_internal.to_owned());
+    let final_base = original.rsplit(['/', '\\']).next().unwrap_or("");
+    let final_base = strip_windows_drive_prefix(final_base).trim();
+    if final_base.is_empty() || matches!(final_base, "." | "..") {
+        return None;
+    }
+    sanitize_display_name(final_base, max_chars)
+}
+
+fn strip_windows_drive_prefix(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        &name[2..]
+    } else {
+        name
+    }
+}
+
+pub(crate) fn parse_saved_upload_meta(filename: &str) -> Option<(u64, String)> {
     let (ts_part, rest) = filename.split_once('_')?;
     let ts = ts_part.parse::<u64>().ok()?;
     let (hash_part, display) = rest.split_once('_')?;

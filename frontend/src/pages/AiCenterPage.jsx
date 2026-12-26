@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link2 } from "lucide-react";
 import { emitDeviceLog } from "../deviceConnection.js";
 import {
@@ -8,17 +8,15 @@ import {
 } from "../deviceConnection.js";
 import { linkCheckTarget, linkMachineName } from "../linkCheck.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
-import { voiceApi } from "../voiceApi.js";
-import { requestVoiceGoto } from "../voiceFocus.js";
+import { useVoiceRuntime, useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { aiBenchSummaryView } from "../voiceState.js";
 import {
-  VOICE_GOTO_EVENT,
   VoiceDirtyProvider,
   VoiceGroup,
   setVoiceGroupOpen,
   useVoiceSurfaceVisible,
 } from "../components/VoiceLayout.jsx";
-import { AiBenchAssistantCard, useBuiltinStatus } from "../components/VoiceBuiltinCard.jsx";
+import { AiBenchAssistantCard } from "../components/VoiceBuiltinCard.jsx";
 import { MachineCheckupCard } from "../components/ai/MachineCheckupCard.jsx";
 import { TestCardCard } from "../components/ai/TestCardCard.jsx";
 import { CardReadCard } from "../components/ai/CardReadCard.jsx";
@@ -37,7 +35,7 @@ function BuiltinAiTestingPanel({
   onOpenConnection,
 }) {
   const surfaceVisible = useVoiceSurfaceVisible();
-  const builtin = useBuiltinStatus({ pollEnabled: surfaceVisible });
+  const builtin = useVoiceBuiltin();
   const hasBenchWindow = Boolean(
     mode === "builtin"
     && Array.isArray(builtin.status?.sessions)
@@ -128,59 +126,14 @@ export function AiCenterPage({
   onOpenConnection = null,
   onLog = emitDeviceLog,
 }) {
-  const [resolvedVoiceMode, setResolvedVoiceMode] = useState(() => (voiceEnabled ? voiceMode : null));
-  const forwardingGotoRef = useRef(false);
-
-  useEffect(() => {
-    if (!voiceEnabled) {
-      setResolvedVoiceMode(null);
-      return;
-    }
-    if (voiceMode) setResolvedVoiceMode(voiceMode);
-  }, [voiceEnabled, voiceMode]);
-
-  useEffect(() => {
-    if (!voiceEnabled) return undefined;
-    let alive = true;
-    voiceApi
-      .status()
-      .then((res) => {
-        if (alive && res?.mode) setResolvedVoiceMode(res.mode);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [voiceEnabled]);
+  const runtime = useVoiceRuntime();
+  const resolvedVoiceMode = voiceEnabled ? runtime?.mode ?? voiceMode : null;
 
   useEffect(() => {
     if (dryRunStatus?.enabled) {
       setVoiceGroupOpen("ai-testing", true, { persist: false });
     }
   }, [dryRunStatus?.enabled]);
-
-  // 卡片里的“去连接 / 去标记”按钮仍调用 gotoVoiceGroup，在这里转发到语音中心对应位置
-  useEffect(() => {
-    if (!voiceEnabled || typeof onNavigate !== "function") return undefined;
-    const onVoiceGoto = (event) => {
-      if (forwardingGotoRef.current) return;
-      const detail = event?.detail;
-      if (!detail || typeof detail.tab !== "string") return;
-      forwardingGotoRef.current = true;
-      try {
-        requestVoiceGoto({
-          tab: detail.tab,
-          group: detail.group || "",
-          target: detail.target || "",
-        });
-        onNavigate("/voice");
-      } finally {
-        forwardingGotoRef.current = false;
-      }
-    };
-    window.addEventListener(VOICE_GOTO_EVENT, onVoiceGoto);
-    return () => window.removeEventListener(VOICE_GOTO_EVENT, onVoiceGoto);
-  }, [voiceEnabled, onNavigate]);
 
   const {
     connectionMode,

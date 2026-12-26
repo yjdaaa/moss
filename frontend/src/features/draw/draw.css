@@ -1,0 +1,207 @@
+/* 叠在任务面板上时，焦点陷阱在首帧就要认出确认框是顶层。保留面板入场动画。 */
+.m-scrim:has(> #draw-confirm) { animation: none; }
+.m-draw {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 24px 18px;
+  color: var(--m-ink);
+}
+.m-draw-stage {
+  position: relative;
+  isolation: isolate;
+  contain: layout paint;
+  overflow: clip;
+  border-radius: 18px;
+  background: radial-gradient(var(--m-dotc) 1px, transparent 1px) center / 20px 20px var(--m-pv);
+  box-shadow: var(--m-card-sh);
+  container-type: size;
+}
+.m-draw-board {
+  position: absolute;
+  width: min(88%, 112cqh, 940px);
+  height: min(68%, 52cqw, 555px);
+  top: 51%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-size: cover;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px var(--m-line-2), 0 7px 0 -1px var(--m-line-2), var(--m-pop-sh);
+}
+.m-draw-stage .excalidraw { background: transparent; height: 100%; touch-action: none; }
+.m-draw-stage .excalidraw :is(.mobile-misc-tools-container, .App-toolbar, .App-toolbar-content, .App-bottom-bar, .HintViewer, .layer-ui__wrapper__footer, .layer-ui__wrapper__top-right, .App-menu_top, .main-menu-trigger, .App-menu_bottom, .help-icon, .App-mobile-menu, .MobileMenu, .Island.App-menu__left) { display: none !important; }
+.m-draw-stage:has(.sidebar, .Modal, .context-menu) :is(.m-draw-tools,.m-draw-bottom,.m-draw-status,.m-draw-empty) { visibility: hidden; }
+html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1px var(--m-muted)); }
+.m-draw-float, .m-draw-bar {
+  background: var(--m-surface);
+  box-shadow: var(--m-ftabs-sh);
+  display: flex;
+  align-items: center;
+  border-radius: 15px;
+  padding: 4px;
+  gap: 2px;
+  max-width: 100%;
+}
+.m-draw-float { flex: none; overflow: auto hidden; scrollbar-width: none; }
+.m-draw-float .m-iconbtn { flex: none; width: 38px; height: 36px; background: transparent; color: var(--m-ink-2); }
+.m-draw-float .m-iconbtn:is(.is-active, :hover) { background: var(--m-sel); color: var(--m-acc); }
+.m-draw-float .m-iconbtn:disabled { opacity: .35; }
+.m-draw-float .m-iconbtn svg { width: 18px; height: 18px; }
+#draw-ai-generate-btn { color: var(--m-acc); }
+.m-draw-tools, .m-draw-bottom, .m-draw-empty, .m-draw-status {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.m-draw-tools { top: 14px; max-width: calc(100% - 12px); }
+.m-draw-bottom {
+  display: flex;
+  width: calc(100% - 28px);
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+  bottom: 14px;
+  align-items: end;
+}
+.m-draw-bottom > * { pointer-events: auto; }
+.m-draw-selection { flex: 0 1 auto; min-width: 0; }
+.m-draw-selection > :is(button, select, span), .m-draw-zoom > button:not(.m-iconbtn) {
+  flex: none;
+  white-space: nowrap;
+  font-size: 13px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--m-ink);
+  background: var(--m-surface);
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.m-draw-selection > button:disabled { opacity: .45; }
+.m-draw-selection > button:hover { background: var(--m-fill); }
+.m-draw-selection svg { color: var(--m-acc); }
+.m-draw-empty { top: 51%; transform: translate(-50%, -50%); display: grid; gap: 16px; justify-items: center; pointer-events: none; }
+.m-draw-empty b { font-size: 24px; color: var(--m-ink); background: var(--m-glass); border-radius: 14px; padding: 6px 12px; }
+.m-draw-empty > div { display: flex; gap: 8px; pointer-events: auto; }
+.m-draw-status {
+  top: 66px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--m-muted);
+  padding: 3px 9px;
+  border-radius: 9px;
+  background: var(--m-mini-bg);
+  font-size: 13px;
+  line-height: 18px;
+  pointer-events: none;
+}
+.m-draw-status > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-draw-status button { pointer-events: auto; color: var(--m-acc); }
+#draw-sync-warning { flex: none; color: var(--m-amber-ink); }
+#draw-status-text { max-width: 420px; }
+.m-draw-bar { gap: 12px; padding: 10px 12px; box-shadow: var(--m-card-sh); }
+.m-draw-chip, .m-draw-size, .m-draw-tip, .m-draw-actions { display: flex; align-items: center; gap: 8px; }
+.m-draw-chip { background: var(--m-fill); border: 1px solid var(--m-line); height: 40px; border-radius: 10px; padding: 0 12px; white-space: nowrap; }
+.m-draw-chip img { height: 19px; width: 19px; border-radius: 5px; }
+#draw-dock-material { min-width: 0; max-width: 25%; }
+#draw-dock-material span { overflow: hidden; text-overflow: ellipsis; }
+.m-draw-size { padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.m-draw-size span, .m-draw-tip { color: var(--m-muted); font-size: 13px; }
+.m-draw-tip { flex: 1; flex-wrap: wrap; gap: 4px; }
+.m-draw-tip button { font-size: 13px; }
+/* ---------- 弹层 ---------- */
+.m-draw-sheet .m-sheet-body > * + *, #draw-material-pane > * + *, .m-draw-send > * + * { margin-top: 16px; }
+.m-draw-sheet .m-disclosure-body { padding: 0 0 8px; }
+.m-draw-sheet .m-disclosure-btn { gap: 8px; }
+.m-draw-sheet .m-disclosure-title { flex: 1 0 auto; }
+.m-draw-sheet .m-disclosure-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.m-draw-sheet .m-disclosure + .m-disclosure, .m-draw-layer { border-top: 1px solid var(--m-line); }
+.m-draw-sheet .m-row-ctrl { max-width: 72%; }
+.m-draw-sheet .m-warn { overflow-wrap: anywhere; }
+.m-draw-sheet .is-warn { color: var(--m-amber-ink); }
+.m-draw-sheet .m-gnote { padding-bottom: 4px; }
+.m-draw-grid3 { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr) minmax(0, 3fr); gap: 10px; padding: 4px 16px 12px; }
+.m-draw-dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--m-muted); }
+.m-draw-assign { display: grid; gap: 8px; font-size: 13px; color: var(--m-muted); }
+.m-draw-assign > div, .m-draw-actions-row, .m-draw-jog > div, .m-draw-feedback > div[role=group] { display: flex; flex-wrap: wrap; gap: 8px; }
+.m-draw-layer .m-row-t > span { color: var(--m-muted); font-size: 13px; }
+.m-draw-jog { display: grid; gap: 12px; justify-items: center; }
+.m-draw-jog > div:first-child {
+  display: grid;
+  grid-template-areas: ". up ." "left . right" ". down .";
+  grid-template-columns: repeat(3, 92px);
+  gap: 6px;
+}
+.m-draw-jog > div:last-child { justify-content: center; }
+.m-draw-feedback { display: grid; gap: 10px; }
+.m-draw-feedback > .m-btn { justify-self: start; }
+.m-draw-progress-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 8px; font-size: 14px; }
+.m-draw-send .preview-box { min-width: 0; margin: 0 16px; }
+#draw-send-status { font-size: 13px; color: var(--m-muted); }
+#draw-burn { border-radius: 14px; background-size: cover; padding: 16px; display: grid; place-items: center; }
+#draw-burn img { width: 100%; height: 200px; object-fit: contain; }
+.draw-ai-bar-form { display: flex; gap: 10px; align-items: center; }
+.draw-ai-bar-form .m-field { flex: 1; }
+
+/* 开刻确认：和写字、照片的确认框同一套清单样式，多出逐层参数和 SD 卡一行 */
+.m-draw-confirm { display: grid; gap: 12px; }
+.m-draw-confirm #draw-confirm-origin .m-row-v { display: inline-flex; align-items: center; gap: 6px; }
+.m-draw-confirm .m-row-v { white-space: normal; text-align: right; overflow-wrap: anywhere; flex: 0 1 auto; }
+.m-draw-confirm #draw-confirm-items .m-row-t { flex: 1 0 auto; }
+.m-draw-confirm #job-summary-layers .m-row-t { color: var(--m-ink); }
+.m-draw-confirm #job-summary-layers .is-cut .m-row-t { color: var(--m-red-ink); }
+.m-draw-confirm .m-warn-body { white-space: pre-line; }
+@media (pointer: coarse), (max-width: 760px) {
+  .m-draw { padding: 4px 12px 10px; gap: 10px; }
+  .m-draw-float .m-iconbtn, .m-draw-selection > :is(button, select), .m-draw :is(.m-btn, .m-draw-chip, .m-draw-size), .m-draw-tip button, .m-draw-status button { min-width: 44px; min-height: 44px; }
+  .m-draw-tools { top: 10px; gap: 0; }
+  .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
+  .m-draw-selection { animation: m-draw-arm .35s step-end; }
+  .m-draw-status:has(#draw-sync-warning) #draw-tool-hint { display: none; }
+  .m-draw-sheet :is(.m-btn, .m-link, .m-chip) { min-height: 44px; }
+  .m-draw-jog > div:first-child { grid-template-columns: repeat(3, 96px); }
+}
+@keyframes m-draw-arm { from { visibility: hidden; } }
+@container (max-width: 730px) { .m-draw-zoom { display: none; } }
+@container (max-height: 300px) {
+  .m-draw-tools { top: 4px; }
+  .m-draw-status { top: 4px; left: 6px; transform: none; max-width: calc(50% - 190px); }
+  .m-draw-bottom { bottom: 4px; }
+  .m-draw-empty b { display: none; }
+}
+@media (max-width: 1100px) { .m-draw-size { flex-direction: column; gap: 2px; justify-content: center; } }
+@media (max-width: 850px) and (min-height: 501px) {
+  .m-draw-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 8px; }
+  .m-draw-chip,.m-draw-size { font-size: 13px; padding: 0 7px; gap: 4px; }
+  #draw-dock-material { max-width: 100%; }
+  .m-draw-tip,.m-draw-actions { grid-column: 1/-1; justify-content: center; }
+  .m-draw-tip:empty { display: none; }
+  .m-draw-actions .m-btn-pri { flex: 1; }
+}
+@media (max-height: 500px) {
+  .m-draw { padding-block: 2px 6px; gap: 5px; }
+  .m-draw-bar { gap: 6px; padding: 4px 8px; }
+  .m-draw-tip > :not(.m-link) { display: none; }
+  .m-draw-chip,.m-draw-size { font-size: 12px; padding: 0 5px; }
+}
+
+#draw-sync-warning { pointer-events: auto; }
+#draw-panel-sync { padding: 4px 10px; border-radius: 10px; font-size: 13px; line-height: 22px; color: var(--m-amber-ink); background: var(--m-amber-soft); }
+@media (max-width: 390px) {
+  .m-draw { padding-inline: 4px; }
+  .m-draw-tools { max-width: 100%; padding-inline: 0; }
+}
+
+.m-draw-stage .excalidraw .scroll-back-to-content { display: none; }
+#draw-return { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; min-height: 44px; }
+.m-shell.is-draw-active .float-dock-stack { bottom: 100px; }
+html.is-phone .m-shell.is-draw-active .float-dock-stack { bottom: calc(var(--m-h-tabs) + 190px); }
+html.is-phone-landscape .m-shell.is-draw-active .float-dock-stack { bottom: calc(124px + env(safe-area-inset-bottom, 0px)); }

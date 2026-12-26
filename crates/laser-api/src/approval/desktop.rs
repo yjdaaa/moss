@@ -263,7 +263,14 @@ impl crate::ApiService {
             "reject" => {
                 let reason = object.get("reason").and_then(Value::as_str);
                 match service.reject(approval_id, reason) {
-                    Ok(record) => crate::http_json(200, crate::success(approval_view(&record))),
+                    Ok(record) => {
+                        self.mark_launch_rejected_by_approval(
+                            approval_id,
+                            "approval_rejected",
+                            "该请求已被拒绝",
+                        );
+                        crate::http_json(200, crate::success(approval_view(&record)))
+                    }
                     Err(error) => {
                         let (status, body) = error_response(&error);
                         crate::http_json(status, body)
@@ -282,59 +289,182 @@ impl crate::ApiService {
                         crate::failure("批准需要提交审批卡上的摘要 digest", None),
                     );
                 };
-                self.approve_and_execute(service, approval_id, submitted)
+                let expected_dry_run = match object.get("expected_dry_run") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(flag)) => Some(*flag),
+                    Some(_) => {
+                        return crate::http_json(
+                            400,
+                            crate::failure("expected_dry_run 必须是布尔值", None),
+                        );
+                    }
+                };
+                self.approve_and_execute(service, approval_id, submitted, expected_dry_run)
             }
             _ => crate::http_json(404, crate::failure("未找到路径", None)),
         }
     }
 
-    /// 批准并立即以审批身份执行（技术书 §4.3 第 6 步）。批准前按当前记录重算摘要；
-    /// 执行走现有路由与全部门禁，由执行入口单次消费授权并写回结果。
+    /// 批准并立即以审批身份执行（技术书 §4.3 第 6 步）。批准前按当前记录重算摘要，
+    /// 并核对审批卡上显示的空跑状态（A4）；执行走现有路由与全部门禁，由执行入口单次消费授权并写回结果。
     fn approve_and_execute(
         &self,
         service: &ApprovalService,
         approval_id: &str,
         submitted: &str,
+        expected_dry_run: Option<bool>,
     ) -> Vec<u8> {
-        let stored = match service.get(approval_id) {
-            Ok(record) => record,
+        // r140：带测试标头的请求先拒，不占启动编号，也不消费用户原先的待审批单
+        let bench_rejection = |record: &ApprovalRecord| {
+            let laser = matches!(
+                record.kind,
+                ApprovalKind::WorkflowConfirmSend
+                    | ApprovalKind::CalibrationSend
+                    | ApprovalKind::SafeAction
+                    | ApprovalKind::Framing
+            );
+            let rejection = laser
+                .then(|| {
+                    self.check_bench_motion_allowed(crate::process_trace::current_bench_state())
+                })?
+                .err()?;
+            let (status, mut body) = rejection.into_http_error();
+            body["detail"]["approval"] = approval_view(record);
+            Some(crate::http_json(status, body))
+        };
+        match service.get(approval_id) {
+            Ok(record) => {
+                if let Some(response) = bench_rejection(&record) {
+                    return response;
+                }
+            }
             Err(error) => {
                 let (status, body) = error_response(&error);
                 return crate::http_json(status, body);
             }
-        };
-        // 记录已删除、刀路不可用等都会让摘要算不出来，按“不一致”处理
-        let current = self.current_approval_digest(&stored).unwrap_or_default();
-        // 重算摘要可能等过刀路落盘：期间按过急停就不批准，审批仍留在待处理里，重新核对后可再批
-        if let Some((status, mut body)) = self.approval_estop_rejection(&stored) {
-            body["detail"]["approval"] = approval_view(&stored);
-            return crate::http_json(status, body);
         }
-        // r140：带 X-Moss-Bench 头批准已有激光类审批时先于 service.approve 拦截，防止拒绝前误消耗真实用户的 pending 审批
-        if matches!(
-            stored.kind,
-            ApprovalKind::WorkflowConfirmSend
-                | ApprovalKind::CalibrationSend
-                | ApprovalKind::SafeAction
-                | ApprovalKind::Framing
-        ) && let Err(rejection) =
-            self.check_bench_motion_allowed(crate::process_trace::current_bench_state())
-        {
-            let (status, mut body) = rejection.into_http_error();
-            body["detail"]["approval"] = approval_view(&stored);
-            return crate::http_json(status, body);
-        }
-        let approved = match service.approve(approval_id, submitted, &current) {
-            Ok(record) => record,
-            Err(error) => {
-                let (status, mut body) = error_response(&error);
+        let mut approval_launch = match self.begin_approval_launch(approval_id) {
+            Ok(guard) => guard,
+            Err((status, mut body)) => {
                 if let Ok(latest) = service.get(approval_id) {
                     body["detail"]["approval"] = approval_view(&latest);
                 }
                 return crate::http_json(status, body);
             }
         };
-        let (status, response) = self.execute_approval(&approved);
+        let revert_pending = |guard: &mut Option<crate::jobs::ApprovalLaunchGuard>| {
+            if let Some(g) = guard.as_mut()
+                && let Some(aid) = g.revert_to_pending_if_not_voided()
+            {
+                let _ = service.reject(&aid, Some("发起方已作废本次启动请求"));
+            }
+        };
+        let stored = match service.get(approval_id) {
+            Ok(record) => record,
+            Err(error) => {
+                revert_pending(&mut approval_launch);
+                let (status, body) = error_response(&error);
+                return crate::http_json(status, body);
+            }
+        };
+        // A4：激光类审批批准前核对审批卡显示的空跑状态；空跑被关掉或状态不符时直接拒批（保持 pending），绝不真出光
+        let is_laser_approval = matches!(
+            stored.kind,
+            ApprovalKind::WorkflowConfirmSend
+                | ApprovalKind::CalibrationSend
+                | ApprovalKind::Framing
+                | ApprovalKind::SafeAction
+        );
+        if is_laser_approval && let Some(expected) = expected_dry_run {
+            let actual = self.is_dry_run_active();
+            if expected != actual {
+                revert_pending(&mut approval_launch);
+                let (code, msg) = if expected {
+                    (
+                        crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+                        "空跑模式已关闭或到期，本次批准已拦截，未向设备发送任何指令；请重新核对确认后再操作",
+                    )
+                } else {
+                    (
+                        "dry_run_state_mismatch",
+                        "空跑模式状态已变化（当前已开启空跑），与审批卡显示不一致，本次批准已拦截；请重新核对确认后再操作",
+                    )
+                };
+                return crate::http_json(
+                    409,
+                    crate::failure(
+                        msg,
+                        Some(serde_json::json!({
+                            "error_code": code,
+                            "approval": approval_view(&stored),
+                        })),
+                    ),
+                );
+            }
+        }
+        // 记录已删除、刀路不可用等都会让摘要算不出来，按“不一致”处理
+        let current = self.current_approval_digest(&stored).unwrap_or_default();
+        // 重算摘要可能等过刀路落盘：期间按过急停就不批准，审批仍留在待处理里，重新核对后可再批
+        if let Some((status, mut body)) = self.approval_estop_rejection(&stored) {
+            revert_pending(&mut approval_launch);
+            body["detail"]["approval"] = approval_view(&stored);
+            return crate::http_json(status, body);
+        }
+        // 重算摘要可能等待了刀路落盘：在正式消费审批前再核对一次空跑状态，防等待窗口内空跑到期
+        if is_laser_approval
+            && let Some(expected) = expected_dry_run
+            && expected != self.is_dry_run_active()
+        {
+            revert_pending(&mut approval_launch);
+            let (code, msg) = if expected {
+                (
+                    crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+                    "空跑模式已关闭或到期，本次批准已拦截，未向设备发送任何指令；请重新核对确认后再操作",
+                )
+            } else {
+                (
+                    "dry_run_state_mismatch",
+                    "空跑模式状态已变化，与审批卡显示不一致，本次批准已拦截；请重新核对确认后再操作",
+                )
+            };
+            return crate::http_json(
+                409,
+                crate::failure(
+                    msg,
+                    Some(serde_json::json!({
+                        "error_code": code,
+                        "approval": approval_view(&stored),
+                    })),
+                ),
+            );
+        }
+        // 等刀路落盘期间授权可能已作废，消费审批前再查一次
+        if let Some(response) = bench_rejection(&stored) {
+            revert_pending(&mut approval_launch);
+            return response;
+        }
+        let approved = match service.approve(approval_id, submitted, &current) {
+            Ok(record) => record,
+            Err(error) => {
+                let (status, mut body) = error_response(&error);
+                if matches!(error, ApprovalError::Mismatch) {
+                    revert_pending(&mut approval_launch);
+                } else if let Some(ref mut g) = approval_launch {
+                    g.finish_after_execute(status, &body);
+                }
+                if let Ok(latest) = service.get(approval_id) {
+                    body["detail"]["approval"] = approval_view(&latest);
+                }
+                return crate::http_json(status, body);
+            }
+        };
+        let launch_id_opt = approval_launch.as_ref().map(|g| g.launch_id().to_owned());
+        let require_dry_run = is_laser_approval && expected_dry_run == Some(true);
+        let (status, response) =
+            self.execute_approval(&approved, launch_id_opt.as_deref(), require_dry_run);
+        if let Some(ref mut g) = approval_launch {
+            g.finish_after_execute(status, &response);
+        }
         let latest = service
             .get(approval_id)
             .map(|record| approval_view(&record))
@@ -465,7 +595,12 @@ impl crate::ApiService {
 
     /// 以 `CallerContext::Approval` 重放原始请求：路由由类别决定，连接参数用审批保存的值，
     /// `confirmed=true` 由桌面批准提供。返回（HTTP 状态，响应体）。
-    fn execute_approval(&self, record: &ApprovalRecord) -> (u16, Value) {
+    fn execute_approval(
+        &self,
+        record: &ApprovalRecord,
+        launch_id: Option<&str>,
+        require_dry_run: bool,
+    ) -> (u16, Value) {
         if record.kind == ApprovalKind::AgentRun {
             return self
                 .agent_runs
@@ -489,6 +624,12 @@ impl crate::ApiService {
         let mut body =
             object_with_connection(&record.request.clone().unwrap_or_default(), connection);
         body.insert("confirmed".into(), Value::Bool(true));
+        if let Some(lid) = launch_id {
+            body.insert("_launch_id".into(), Value::String(lid.to_owned()));
+        }
+        if require_dry_run {
+            body.insert("require_dry_run".into(), Value::Bool(true));
+        }
         let route = match record.kind {
             ApprovalKind::WorkflowConfirmSend => {
                 let action = body.get("action").and_then(Value::as_str).unwrap_or("");

@@ -1239,6 +1239,8 @@ async function runSingleCase(caseSpec, ctx) {
     let lineSpacingMm = 0.1;
     let expectedPasses = 1;
     let skippedContent = [];
+    // 同一请求改成“激光头对准图案正中间”再生成一次；文字用例自带两种起点，不用重跑
+    let centerRequest = null;
 
     if (caseSpec.category === "draw") {
       sourceKind = "draw";
@@ -1258,6 +1260,7 @@ async function runSingleCase(caseSpec, ctx) {
         ...(caseSpec.vectorStyle === "cut" ? { cut_options: { kerf_mm: 0 } } : {}),
       };
       const apiRes = await apiPostJson(baseUrl, "/api/draw/preview", reqBody);
+      centerRequest = { path: "/api/draw/preview", body: { ...reqBody, origin: "center" } };
       if (!apiRes.ok || apiRes.data?.success !== true) {
         throw new Error(`画板预览接口失败（HTTP ${apiRes.status}）：${apiRes.data?.result || apiRes.data?.error || "未知错误"}`);
       }
@@ -1298,8 +1301,9 @@ async function runSingleCase(caseSpec, ctx) {
       }
 
       // 3. 按前端 useDrawBoardIO.js 同款结构送入 /api/draw/preview
-      const wCanvas = Math.max(imported.sizeMm.width, 0.25) * 4;
-      const hCanvas = Math.max(imported.sizeMm.height, 0.25) * 4;
+      // 元素框是 data.size（四周含线条粗细），不是图形净尺寸 sizeMm
+      const wCanvas = Math.max(imported.data.size[0], 0.25) * 4;
+      const hCanvas = Math.max(imported.data.size[1], 0.25) * 4;
       const scene = {
         type: "excalidraw",
         version: 2,
@@ -1335,6 +1339,7 @@ async function runSingleCase(caseSpec, ctx) {
         ...(style === "cut" ? { cut_options: { kerf_mm: 0 } } : {}),
       };
       const apiRes = await apiPostJson(baseUrl, "/api/draw/preview", reqBody);
+      centerRequest = { path: "/api/draw/preview", body: { ...reqBody, origin: "center" } };
       if (!apiRes.ok || apiRes.data?.success !== true) {
         throw new Error(`SVG 画板预览失败（HTTP ${apiRes.status}）：${apiRes.data?.result || apiRes.data?.error || "未知错误"}`);
       }
@@ -1448,7 +1453,7 @@ async function runSingleCase(caseSpec, ctx) {
       if (!up.ok || !up.data?.result?.file_path) {
         throw new Error(`上传测试图片失败（HTTP ${up.status}）`);
       }
-      const prev = await apiPostJson(baseUrl, "/api/workflow", {
+      const previewBody = {
         action: "preview",
         source_type: "image",
         image_file: up.data.result.file_path,
@@ -1460,7 +1465,8 @@ async function runSingleCase(caseSpec, ctx) {
         ...(caseSpec.threshold !== undefined ? { threshold: caseSpec.threshold } : {}),
         work_area_width_mm: DEFAULT_WORK_AREA_W,
         work_area_height_mm: DEFAULT_WORK_AREA_H,
-      });
+      };
+      const prev = await apiPostJson(baseUrl, "/api/workflow", previewBody);
       if (!prev.ok || prev.data?.success !== true) {
         throw new Error(`图片预览失败（HTTP ${prev.status}）：${prev.data?.result || prev.data?.error || "未知错误"}`);
       }
@@ -1474,6 +1480,13 @@ async function runSingleCase(caseSpec, ctx) {
       const targetH = (caseSpec.widthMm * synth.height) / synth.width;
       const overscanMm = isOutline ? 0 : (r.artifacts?.scan_options?.overscan_mm ?? computeSpecAutoOverscanMm(1800, 1000));
       lineSpacingMm = r.artifacts?.pixel_size_mm ?? 0.1;
+
+      centerRequest = {
+        path: "/api/workflow",
+        body: { ...previewBody, origin: "center" },
+        // 图片按整张图的中心算，四周白边也算在内
+        head: [overscanMm + targetW / 2, targetH / 2],
+      };
 
       // 从源图像素独立求紧致墨迹框（不含四周白边）
       let minC = synth.width, maxC = -1, minR = synth.height, maxR = -1;
@@ -1541,6 +1554,27 @@ async function runSingleCase(caseSpec, ctx) {
     baseOut.skippedContent = skippedContent;
     baseOut.failures = [...cmp.failures];
 
+    // 正中间起刻：把刀路挪回左下角坐标后，必须和同一份参照物对得上
+    if (centerRequest) {
+      const centered = await apiPostJson(baseUrl, centerRequest.path, centerRequest.body);
+      const file = centered.data?.result?.artifacts?.gcode_file || centered.data?.result?.gcode_file;
+      if (!centered.ok || centered.data?.success !== true || !file) {
+        throw new Error(`正中间起刻预览失败（HTTP ${centered.status}）：${centered.data?.result || centered.data?.error || "未知错误"}`);
+      }
+      const [headX, headY] = centerRequest.head || [
+        (expected.bounds.minX + expected.bounds.maxX) / 2,
+        (expected.bounds.minY + expected.bounds.maxY) / 2,
+      ];
+      const centeredCmp = compareGeometry({
+        expected,
+        actualParsed: shiftParsedGcode(parseGcodeGeometry((await fetchGcodeText(baseUrl, file)).text), headX, headY),
+        sourceKind,
+        lineSpacingMm,
+        expectedPasses,
+      });
+      baseOut.failures.push(...centeredCmp.failures.map((line) => `正中间起刻：${line}`));
+    }
+
     // 规则 5：被导入功能明确跳过的内容不能算通过也不能悄悄忽略
     if (skippedContent.length > 0) {
       baseOut.failures.push(
@@ -1579,6 +1613,16 @@ async function runSingleCase(caseSpec, ctx) {
   }
   baseOut.elapsedMs = Date.now() - t0;
   return baseOut;
+}
+
+/** 整体平移解析后的刀路（只挪几何，统计不变）。 */
+function shiftParsedGcode(parsed, dx, dy) {
+  const box = (b) => b && { ...b, minX: b.minX + dx, maxX: b.maxX + dx, minY: b.minY + dy, maxY: b.maxY + dy };
+  return {
+    ...parsed,
+    segments: parsed.segments.map((s) => ({ ...s, x1: s.x1 + dx, x2: s.x2 + dx, y1: s.y1 + dy, y2: s.y2 + dy })),
+    bounds: box(parsed.bounds),
+  };
 }
 
 // ---------- 归档报告渲染 ----------

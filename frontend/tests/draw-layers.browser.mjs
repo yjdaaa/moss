@@ -2,10 +2,11 @@
 // 1. 图层面板默认收起；无任何元素归层时点「生成预览」保持旧单一刻法请求（不带 layers）。
 // 2. 气泵开关按设备三态能力显示：Unknown -> 禁用并提示“固件未报告气泵”；Absent -> 禁用并提示“这台机器没有气泵引脚”；
 //    Present(M8) -> 可开关，切割层默认开、雕刻层默认关，并注明空跑模式下气泵照常开关。
-// 3. 选中位图元素时「放入矢量雕刻 / 放入切割」禁用并说明原因，位图只能放入图片雕刻层；矢量元素归入雕刻与切割层，
+// 3. 选中位图元素时「放入线条雕刻 / 放入切割」禁用并说明原因，图片只能放入图片雕刻层；矢量元素归入雕刻与切割层，
 //    未归层元素显示“这些元素没放进任何图层，不会雕刻”；参数越界即时红字提示。
 // 4. 生成多图层预览请求体包含显式 element_ids、逐层功率/速度/遍数/气泵、raster_image_data_url 与 raster_frame，且不含互斥单模式字段。
-// 5. 在画布上删除已归层元素后，该元素立即从图层移出（成员数同步扣减，后续请求不再包含）。
+// 5. 在画布上删除已归层元素后，该元素立即从图层移出（成员数同步扣减，后续请求不再包含）；
+//    删除时还没回来的旧预览不能用来开刻。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-layers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { openTestPage } from "./_harness.mjs";
@@ -110,6 +111,8 @@ try {
     last_accepted_fingerprint: null,
   };
   const previewRequests = [];
+  let holdNextPreview = false;
+  let releasePreview = null;
   let drawStateGetHits = 0;
   let connectionCheckHits = 0;
 
@@ -216,6 +219,10 @@ try {
     if (url.pathname === "/api/draw/preview") {
       const body = JSON.parse(req.postData() || "{}");
       previewRequests.push(body);
+      if (holdNextPreview) {
+        holdNextPreview = false;
+        await new Promise((resolve) => { releasePreview = resolve; });
+      }
       const wfId = `wf-draw-test-${previewRequests.length}`;
       const isLayered = Boolean(body.layers);
       return json({
@@ -277,8 +284,9 @@ try {
   };
 
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
+  await page.locator("#draw-tab-craft-btn").click();
   await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
-  const canvas = page.locator(".ob-board-stage .excalidraw canvas.interactive");
+  const canvas = page.locator("#draw-keepalive .excalidraw canvas.interactive");
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
   // 等待启动静默握手（600ms）与画布状态初始化完成
   await waitUntil(() => drawStateGetHits >= 1 && connectionCheckHits >= 1, "首次启动静默握手与画布状态加载");
@@ -286,55 +294,64 @@ try {
 
   // 1. 图层面板默认收起；未归层时生成预览不带 layers
   assert.equal(
-    await page.locator("#draw-layers-panel").evaluate((el) => el.open),
+    await page.locator("#draw-layers-panel-toggle").evaluate((el) => el.ariaExpanded === "true"),
     false,
     "没有元素归层时图层面板默认收起",
   );
-  await page.locator("#draw-dock-preview-btn").click();
-  await page.waitForFunction(() => document.querySelector("#draw-dock-preview-summary") !== null);
+  await waitUntil(() => previewRequests.length > 0, "自动草稿");
+  assert.equal(previewRequests[0].origin, "center");
+  assert.equal(previewRequests[0].draft, true);
   assert.equal(previewRequests.length, 1);
   assert.equal("layers" in previewRequests[0], false, "无元素归层时不得发送 layers 字段");
   assert.equal(previewRequests[0].mode, "vector");
 
-  // 2. 预览成功后抽屉已打开在发送页：切换到「工艺与图层」标签并展开图层面板（Unknown -> Absent -> Present M8）
-  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
-  await page.locator("#draw-drawer-tab-craft").click();
-  await page.locator("#draw-layers-summary").click();
-  assert.equal(await page.locator("#draw-layers-panel").evaluate((el) => el.open), true);
+  // 2. 自动预览不干扰「怎么刻」。展开图层面板（Unknown -> Absent -> Present M8）
+  await page.locator("#draw-layers-panel-toggle").click();
+  assert.equal(await page.locator("#draw-layers-panel-toggle").evaluate((el) => el.ariaExpanded === "true"), true);
   assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);
-  assert.match(await page.locator("#draw-layers-air-status").innerText(), /固件未报告气泵/);
+  assert.match(await page.locator("#draw-layers-air-status").innerText(), /机器没说有没有气泵，先不能开/);
 
   // 切换固件为 Absent（NO_PIN）并触发一次连接探测
   mockAirCapability = { state: "absent", command: null };
   mockFeatures = { has_air_assist: false, air_assist: mockAirCapability };
-  await page.locator("#draw-dock-connection").click();
+  const connect = async () => {
+    await page.click("#draw-panel-close");
+    await page.click("#draw-more");
+    await page.click("#draw-dock-connection");
+  };
+  await connect();
   const probeBtn = page.getByRole("button", { name: /连接设备|重新检测|握手探测|测试连接/ }).first();
   await probeBtn.waitFor({ state: "visible", timeout: 5_000 });
   await probeBtn.click();
+  await page.locator("#device-conn-close").click();
+  await page.locator("#device-connection-modal").waitFor({ state: "detached" });
+  await page.locator("#draw-tab-craft-btn").click();
   await page.waitForFunction(
-    () => document.querySelector("#draw-layers-air-status")?.textContent?.includes("这台机器没有气泵引脚"),
+    () => document.querySelector("#draw-layers-air-status")?.textContent?.includes("这台机器没有接气泵"),
   );
   assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);
 
   // 切换固件为 Present（M8）并再次握手探测
   mockAirCapability = { state: "present", command: "M8" };
   mockFeatures = { has_air_assist: true, air_assist: mockAirCapability };
+  await connect();
   await probeBtn.click();
+  await page.locator("#device-conn-close").click();
+  await page.locator("#device-connection-modal").waitFor({ state: "detached" });
+  await page.locator("#draw-tab-craft-btn").click();
   await page.waitForFunction(
     () => document.querySelector("#draw-layer-air-cut") && !document.querySelector("#draw-layer-air-cut").disabled,
   );
-  // 关闭连接弹窗（等待探测忙态解除后点击关闭并确认弹窗卸载）
-  await page.locator("#device-conn-close").click();
-  await page.locator("#device-connection-modal").waitFor({ state: "detached" });
   assert.equal(await page.locator("#draw-layer-air-cut").isChecked(), true, "Present 下切割层气泵默认开启");
   assert.equal(await page.locator("#draw-layer-air-image").isChecked(), false, "图片雕刻层气泵默认关闭");
-  assert.equal(await page.locator("#draw-layer-air-engrave").isChecked(), false, "矢量雕刻层气泵默认关闭");
-  assert.match(await page.locator("#draw-layers-air-status").innerText(), /气泵就绪（M8）.*空跑模式下气泵照常开关/);
+  assert.equal(await page.locator("#draw-layer-air-engrave").isChecked(), false, "线条雕刻层气泵默认关闭");
+  assert.match(await page.locator("#draw-layers-air-status").innerText(), /空跑时也会吹（M8）/);
 
   // 3. 在真实画布上点选元素归层，验证位图禁入矢量/切割层与未归层元素提示
-  const clickCanvasAt = async (sceneX, sceneY) => {
+  const clickCanvasAt = async (sceneX, sceneY, reopen = true) => {
+    await page.click("#draw-panel-close");
     await page.evaluate(() => {
-      document.querySelector(".ob-main").scrollTo(0, 0);
+      document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
     });
@@ -342,6 +359,7 @@ try {
     const box = await canvas.boundingBox();
     assert.ok(box, "Excalidraw 交互画布尺寸应可用");
     await page.mouse.click(box.x + sceneX, box.y + sceneY);
+    if (reopen) await page.click("#draw-tab-craft-btn");
   };
 
   // 点击位图 bmp-1 中心 (195, 195)
@@ -351,13 +369,13 @@ try {
     null,
     { timeout: 5_000 },
   );
-  assert.equal(await page.locator("#draw-layer-assign-engrave").isDisabled(), true, "选中位图时矢量雕刻按钮必须禁用");
+  assert.equal(await page.locator("#draw-layer-assign-engrave").isDisabled(), true, "选中位图时线条雕刻按钮必须禁用");
   assert.equal(await page.locator("#draw-layer-assign-cut").isDisabled(), true, "选中位图时切割按钮必须禁用");
-  assert.match(await page.locator("#draw-layer-assign-reason").innerText(), /位图只能放入图片雕刻层/);
+  assert.match(await page.locator("#draw-layer-assign-reason").innerText(), /图片只能放入图片雕刻层/);
   await page.locator("#draw-layer-assign-image").click();
   assert.equal((await page.locator("#draw-layer-count-image").innerText()).trim(), "1 个");
 
-  // 点击矢量矩形 eng-1 中心 (315, 195) -> 放入矢量雕刻
+  // 点击矢量矩形 eng-1 中心 (315, 195) -> 放入线条雕刻
   await clickCanvasAt(315, 195);
   await page.waitForFunction(
     () => document.querySelector("#draw-layer-assign-engrave") && !document.querySelector("#draw-layer-assign-engrave").disabled,
@@ -389,6 +407,7 @@ try {
   await page.locator("#draw-layer-error-cut").waitFor({ state: "visible" });
   assert.match(await page.locator("#draw-layer-error-cut").innerText(), /1 ~ 100%/);
 
+  const beforeEdit = previewRequests.length;
   await page.locator("#draw-layer-power-cut").fill("82");
   assert.equal(await page.locator("#draw-layer-error-cut").count(), 0);
 
@@ -400,9 +419,8 @@ try {
     assert.equal(previewRequests.length, expectedCount);
   };
 
-  await page.locator("#draw-dock-preview-btn").click();
-  await waitForPreviewCount(2);
-  const layeredReq = previewRequests[1];
+  await waitForPreviewCount(beforeEdit + 1);
+  const layeredReq = previewRequests.at(-1);
   assert.equal("mode" in layeredReq, false, "多图层请求不得含单模式 mode");
   assert.equal("vector_style" in layeredReq, false);
   assert.equal("manual_params" in layeredReq, false);
@@ -440,36 +458,64 @@ try {
   const storedScene = await page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
   assert.deepEqual(storedScene.layers?.cut?.elementIds, ["cut-1"], "图层归属应随画布保存在本地状态");
 
-  // 刷新页面后：有元素归层时图层面板应自动展开，打开「工艺与图层」抽屉可见成员数完整恢复
+  // 刷新页面后：有元素归层时图层面板应自动展开，打开「怎么刻」可见成员数完整恢复
   const reloadStateHitsBefore = drawStateGetHits;
+  const beforeReload = previewRequests.length;
   await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#draw-tab-craft-btn").click();
   await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
   await waitUntil(() => drawStateGetHits > reloadStateHitsBefore, "刷新后画布状态加载");
-  await page.waitForFunction(() => document.querySelector("#draw-layers-panel")?.open === true, null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelector("#draw-layers-panel-toggle")?.ariaExpanded === "true", null, { timeout: 5_000 });
   assert.equal(
-    await page.locator("#draw-layers-panel").evaluate((el) => el.open),
+    await page.locator("#draw-layers-panel-toggle").evaluate((el) => el.ariaExpanded === "true"),
     true,
     "有元素归层时图层面板应自动展开",
   );
-  await page.locator("#draw-tab-craft-btn").click();
-  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator('#draw-panel[data-panel="craft"]').waitFor();
   assert.equal((await page.locator("#draw-layer-count-cut").innerText()).trim(), "1 个");
 
-  // 5. 在画布上删除已归层的 cut-1 元素：图层成员数立即变 0，再次生成请求不再含 cut 层
-  await clickCanvasAt(435, 195);
+  // 5. 删除已归层的 cut-1：成员数立即变 0，之后的请求不再含 cut 层。
+  // 刷新后会自动补一次草稿（那时 cut-1 还在），先等它发完，免得把它当成删除后的请求。
+  await waitForPreviewCount(beforeReload + 1);
+  const send = page.locator("#draw-dock-send-btn");
+  await page.locator("#draw-dock-send-btn:enabled").waitFor();
+  // 最容易出错的时刻：带着 cut-1 的预览还没回来就删掉它
+  const beforeHeld = previewRequests.length;
+  holdNextPreview = true;
+  await page.locator("#draw-layer-power-cut").fill("83");
+  await waitForPreviewCount(beforeHeld + 1);
+  assert.deepEqual(previewRequests.at(-1).layers.items.map((it) => it.kind), ["image", "engrave", "cut"]);
+  await clickCanvasAt(435, 195, false);
   await page.keyboard.press("Delete");
+  await page.click("#draw-tab-craft-btn");
   await page.waitForFunction(
     () => document.querySelector("#draw-layer-count-cut")?.textContent?.trim() === "0 个",
   );
-
-  await page.locator("#draw-dock-preview-btn").click();
-  await waitForPreviewCount(3);
+  assert.equal(previewRequests.length, beforeHeld + 1, "旧预览没回来前不重复提交");
+  assert.equal(await send.isDisabled(), true, "删除后旧预览不能开刻");
+  await page.evaluate(() => {
+    const button = document.querySelector("#draw-dock-send-btn");
+    window.__sendLit = 0;
+    new MutationObserver(() => { if (!button.isConnected || !button.disabled) window.__sendLit += 1; })
+      .observe(button, { attributes: true, attributeFilter: ["disabled"] });
+  });
+  holdNextPreview = true;
+  const releaseStale = releasePreview;
+  releasePreview = null;
+  releaseStale();
+  await waitForPreviewCount(beforeHeld + 2);
   assert.deepEqual(
-    previewRequests[2].layers.items.map((it) => it.kind),
+    previewRequests.at(-1).layers.items.map((it) => it.kind),
     ["image", "engrave"],
     "删除画布元素后应同步从切割图层移出",
   );
+  assert.equal(await page.evaluate(() => window.__sendLit), 0, "带着已删图形的旧结果回来时，开刻按钮一次都不能亮");
+  assert.equal(await send.isDisabled(), true);
+  await waitUntil(() => releasePreview, "新预览已到后端");
+  releasePreview();
+  await page.locator("#draw-dock-send-btn:enabled").waitFor();
+  assert.equal(previewRequests.length, beforeHeld + 2);
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
 } finally {

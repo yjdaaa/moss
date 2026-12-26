@@ -19,7 +19,8 @@ try {
         const area = (ring) => mod.signedArea(ring.slice(0, -1));
         return {
           ok: true,
-          size: out.data.size,
+          size: [out.sizeMm.width, out.sizeMm.height],
+          frame: out.data.size,
           paths: out.data.paths.map((p) => ({
             rings: p.rings.length,
             open: p.open.length,
@@ -100,6 +101,34 @@ try {
   assert.match(margin.svg, /width="20mm"/);
   assert.match(margin.svg, /height="10mm"/);
 
+  // 4c. 线条有粗细：最外侧的线（含尖角）必须整条画在框里，否则画布上看着被切掉，转图片雕刻时会真少刻
+  const inked = await page.evaluate(async () => {
+    const mod = await import("/src/svgImport.js");
+    const out = mod.extractSvgVectors(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="30mm" viewBox="0 0 60 30"><g fill="none" stroke="black" stroke-width="2"><path d="M10 20 Q 15 10 20 20 Q 25 10 30 20"/><path d="M35 20 L 40 8 L 45 20"/></g></svg>',
+    );
+    const img = new Image();
+    img.src = mod.svgDataUrl(out.svg);
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(out.data.size[0] * 20);
+    canvas.height = Math.round(out.data.size[1] * 20);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let edge = 0;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if ((x === 0 || y === 0 || x === width - 1 || y === height - 1) && data[(y * width + x) * 4 + 3] > 40) edge += 1;
+      }
+    }
+    return { edge, frame: out.data.size, size: [out.sizeMm.width, out.sizeMm.height], first: out.data.paths[1].open[0][1] };
+  });
+  assert.equal(inked.edge, 0, "线条不能贴着框边被裁掉");
+  assert.ok(Math.abs(inked.size[0] - 35) < 0.05 && Math.abs(inked.size[1] - 12) < 0.05, `图形尺寸不含线条粗细：${inked.size}`);
+  assert.ok(inked.frame[0] < 40 && inked.frame[1] < 18, `只留线条需要的空：${inked.frame}`);
+  assert.ok(inked.first[1] > 0.9, "尖角在框里往下错开");
+
   // 5. 错误提示（纯文字 SVG 给出跳过文字内容与转曲/矢量文字引导）
   const notSvg = await run("<html><body>hi</body></html>");
   assert.equal(notSvg.ok, false);
@@ -107,7 +136,7 @@ try {
   const empty = await run('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="none"/><text>只有文字</text></svg>');
   assert.equal(empty.ok, false);
   assert.match(empty.message, /没有可刻的图形/);
-  assert.match(empty.message, /跳过文字 1 段（「只有文字」；文字请用工作台『矢量文字』重新添加/);
+  assert.match(empty.message, /跳过文字 1 段（「只有文字」；文字请在首页“写几个字”里重新写/);
 
   // 6. r80：带 <use> + <symbol viewBox> + 嵌套 + transform 叠加的 SVG 展开后图形数量与尺寸完全正确
   const useGrid = await run(
@@ -147,7 +176,7 @@ try {
   assert.equal(cyclic.paths.length, 1, "循环引用不生成重复图形，只保留有效矩形");
   assert.ok(cyclic.report.useDroppedCycle >= 2);
   assert.match(cyclic.summary, /因循环丢弃/);
-  assert.match(cyclic.summary, /跳过文字 1 段（「雕刻铭牌标题」；文字请用工作台『矢量文字』重新添加/);
+  assert.match(cyclic.summary, /跳过文字 1 段（「雕刻铭牌标题」；文字请在首页“写几个字”里重新写/);
 
   const bomb = await run(
     '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50">' +

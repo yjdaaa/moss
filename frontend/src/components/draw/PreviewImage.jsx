@@ -53,15 +53,15 @@ export function PreviewImage({
         <div className="preview-legend" id="draw-preview-legend" aria-label="多图层刀路图例">
           <span className="preview-legend-item">
             <i className="preview-legend-swatch is-image" aria-hidden="true" />
-            <span>灰色位图（图片雕刻）</span>
+            <span>灰色：图片雕刻</span>
           </span>
           <span className="preview-legend-item">
             <i className="preview-legend-swatch is-engrave" aria-hidden="true" />
-            <span>蓝色雕刻线（矢量雕刻）</span>
+            <span>蓝色：线条雕刻</span>
           </span>
           <span className="preview-legend-item">
             <i className="preview-legend-swatch is-cut" aria-hidden="true" />
-            <span>红色切割线（切割）</span>
+            <span>红色：切割</span>
           </span>
         </div>
       ) : null}

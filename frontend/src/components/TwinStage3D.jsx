@@ -3,6 +3,7 @@ import { disposeObjectResources } from "../threeDispose.js";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { Route, RotateCcw, Crosshair, Sun, Box, EyeOff, Eye } from "lucide-react";
+import { materialLook } from "../materials/materialLook.js";
 import {
   CAMERA_PRESETS,
   DEFAULT_PRESET,
@@ -12,15 +13,18 @@ import {
   bindContextLossRecovery,
   applyCoverVisibility,
   applyGhost,
+  claimTwinStageOwner,
   clampCoord,
   makeGlowTexture,
   placeOffsetObjects,
   releaseCanvas,
+  releaseTwinStageOwner,
   updateBurnSurface,
 } from "../twin/stageVisuals.js";
+import { applyStagePalette, paintFloorDisc, stagePalette } from "../twin/stagePalette.js";
 import { rebuildMachineScene } from "../twin/buildMachineScene.js";
 import { rebuildToolpathLines } from "../twin/buildToolpathLines.js";
-import { resolvePoseAtProgress } from "../twinState.js";
+import { isDirectHardwarePose, resolvePoseAtProgress } from "../twinState.js";
 
 function resetBurnCanvasToBase(burn, key) {
   if (!burn?.g2d || !burn.base) return;
@@ -92,6 +96,12 @@ function pointerSpread(pointers) {
  * - 3 根 140mm MGN9H 线性导轨 + 2 台 42 步进电机 (40mm) + Ø8×186mm 联动光轴 + 前置惰轮调节块与手拧螺帽
  * - 激光头打印件总成：X轴连接件.STEP + 激光头转接板_5W.STEP + 同步带卡齿.STEP + 线束固定器.STEP + 24V 5W 激光器
  */
+function viewToPreset(view) {
+  if (view === "art") return "fit";
+  if (view === "machine") return "iso";
+  return DEFAULT_PRESET;
+}
+
 export function TwinStage3D({
   workspace,
   toolpath,
@@ -102,15 +112,21 @@ export function TwinStage3D({
   followHead = false,
   onToggleRapid,
   onToggleFollow,
+  minimal = false,
+  view = null,
+  theme = "dark",
 }) {
   const stageWrapRef = useRef(null);
   const mountRef = useRef(null);
   const sceneRef = useRef(null);
+  const initialPreset = view ? viewToPreset(view) : DEFAULT_PRESET;
+  const effectiveTheme = theme === "light" ? "light" : "dark";
   const [webglError, setWebglError] = useState("");
-  const [activePreset, setActivePreset] = useState(DEFAULT_PRESET);
+  const [activePreset, setActivePreset] = useState(initialPreset);
   const [brightMode, setBrightMode] = useState(true);
   const [showEnclosure, setShowEnclosure] = useState(false);
   const [hudCollapsed, setHudCollapsed] = useState(() => {
+    if (minimal) return true;
     try {
       const saved = window.localStorage.getItem("moss_yisu_hud_collapsed_v1");
       if (saved === "1" || saved === "true") return true;
@@ -121,6 +137,7 @@ export function TwinStage3D({
     return false;
   });
   const [stageHeight, setStageHeight] = useState(() => {
+    if (minimal) return null;
     try {
       const raw = window.localStorage.getItem("moss_yisu_stage_height_v1");
       if (raw !== null && raw !== "") {
@@ -139,11 +156,11 @@ export function TwinStage3D({
   const syncStageViewport = useCallback((explicitHeight) => {
     const ctx = sceneRef.current;
     const container = mountRef.current;
-    if (!ctx || !container) return;
-    if (Number.isFinite(explicitHeight) && stageWrapRef.current) {
+    if (!ctx || !container || !ctx.ownsCanvas) return;
+    if (!minimal && Number.isFinite(explicitHeight) && stageWrapRef.current) {
       stageWrapRef.current.style.height = `${explicitHeight}px`;
     }
-    const w = Math.max(280, container.clientWidth || 640);
+    const w = Math.max(240, container.clientWidth || 640);
     const h = Math.max(180, Number.isFinite(explicitHeight) ? explicitHeight : container.clientHeight || 420);
     ctx.camera.aspect = w / h;
     // 往上拉缩小时对垂直视场角做平滑补偿，防止高度变小导致 3D 机台被线性压扁缩得过小
@@ -151,7 +168,7 @@ export function TwinStage3D({
     ctx.camera.updateProjectionMatrix();
     ctx.renderer.setSize(w, h, false);
     ctx.renderer.render(ctx.scene, ctx.camera);
-  }, []);
+  }, [minimal]);
 
   const updateStageHeight = useCallback((nextH) => {
     if (nextH === null) {
@@ -255,12 +272,14 @@ export function TwinStage3D({
   const latestRef = useRef(null);
   const playbackRef = useRef(playback);
   const toolpathRef = useRef(toolpath);
+  const poseRef = useRef(pose);
   const applyPoseToSceneRef = useRef(null);
+  const sceneBuildCountRef = useRef(0);
 
   // 相机轨道参数 ref
   const orbitRef = useRef({
-    theta: CAMERA_PRESETS[DEFAULT_PRESET].theta,
-    phi: CAMERA_PRESETS[DEFAULT_PRESET].phi,
+    theta: CAMERA_PRESETS[initialPreset].theta,
+    phi: CAMERA_PRESETS[initialPreset].phi,
     distance: 340,
     target: new THREE.Vector3(50, 28, -50),
     // 视角切换的目标；动画循环每帧向目标插值，拖拽时清空
@@ -272,6 +291,39 @@ export function TwinStage3D({
     lastX: 0,
     lastY: 0,
   });
+
+  const syncInspectAttributes = useCallback(() => {
+    const el = stageWrapRef.current;
+    const ctx = sceneRef.current;
+    if (!el) return;
+    const orb = orbitRef.current;
+    el.dataset.cameraTheta = orb.theta.toFixed(4);
+    el.dataset.cameraPhi = orb.phi.toFixed(4);
+    el.dataset.cameraDistance = orb.distance.toFixed(2);
+    el.dataset.sceneBuilds = String(sceneBuildCountRef.current);
+    const p = latestRef.current;
+    if (ctx && p) {
+      const sx = ctx.toolpathGroup?.scale?.x ?? p.toolpathScaleX ?? 1;
+      const sy = ctx.toolpathGroup?.scale?.z ?? p.toolpathScaleY ?? 1;
+      const ox = ctx.toolpathGroup?.position?.x ?? p.toolpathOffsetX ?? 0;
+      const oy = -(ctx.toolpathGroup?.position?.z ?? -(p.toolpathOffsetY ?? 0));
+      el.dataset.toolpathScaleX = Number(sx).toFixed(4);
+      el.dataset.toolpathScaleY = Number(sy).toFixed(4);
+      const b = toolpathRef.current?.bounds;
+      if (b) {
+        const wx0 = ox + b.minX * sx;
+        const wx1 = ox + b.maxX * sx;
+        const wy0 = oy + b.minY * sy;
+        const wy1 = oy + b.maxY * sy;
+        el.dataset.toolpathWorldBox = `${wx0.toFixed(2)},${wx1.toFixed(2)},${wy0.toFixed(2)},${wy1.toFixed(2)}`;
+      }
+      const slabX0 = p.offsetX ?? 0;
+      const slabY0 = p.offsetY ?? 0;
+      const slabW = p.matWidth ?? 0;
+      const slabH = p.matHeight ?? 0;
+      el.dataset.slabWorldBox = `${slabX0.toFixed(2)},${(slabX0 + slabW).toFixed(2)},${slabY0.toFixed(2)},${(slabY0 + slabH).toFixed(2)}`;
+    }
+  }, []);
 
   const applyCameraOrbit = useCallback(() => {
     const ctx = sceneRef.current;
@@ -289,41 +341,60 @@ export function TwinStage3D({
       orb.target.z + orb.distance * sinPhi * cosTheta,
     );
     camera.lookAt(orb.target);
+    syncInspectAttributes();
     ctx.requestRender?.();
-  }, []);
+  }, [syncInspectAttributes]);
 
   const selectPreset = useCallback((presetKey, { instant = false } = {}) => {
     const key = CAMERA_PRESETS[presetKey] ? presetKey : DEFAULT_PRESET;
     const preset = CAMERA_PRESETS[key];
     setActivePreset(key);
+    const container = mountRef.current;
+    const w = container?.clientWidth || 640;
+    const h = container?.clientHeight || 420;
+    const aspect = Math.max(0.45, w / Math.max(1, h));
+    // 竖屏窄视口按水平视野自动拉远，避免整机左右导轨或大木板被裁边
+    const narrowFactor = minimal && aspect < 1.15 ? Math.min(1.82, 1.08 / aspect) : 1;
     let distance;
     let target;
+    let presetTheta = preset.theta;
+    let presetPhi = preset.phi;
     if (key === "fit") {
       const { cx, cy, span } = getFocusBox();
-      distance = Math.max(110, span * preset.distScale);
-      target = new THREE.Vector3(cx, matThick + 4, -cy);
+      const fitScale = minimal ? 2.15 : preset.distScale;
+      if (minimal) {
+        presetTheta = -Math.PI * 0.06;
+        presetPhi = Math.PI * 0.24;
+      }
+      distance = Math.max(105, span * fitScale * narrowFactor);
+      target = new THREE.Vector3(cx, matThick * 0.5, -cy);
     } else {
       const span = Math.max(xMax, yMax, 110);
-      distance = span * preset.distScale;
-      target = new THREE.Vector3(xMax * 0.5, key === "top" ? 0 : 28, -yMax * 0.5);
+      const isoScale = minimal ? 4.05 : preset.distScale;
+      if (minimal && key === "iso") {
+        presetTheta = -Math.PI * 0.19;
+        presetPhi = Math.PI * 0.31;
+      }
+      distance = span * isoScale * narrowFactor;
+      target = new THREE.Vector3(xMax * 0.5, key === "top" ? 0 : minimal ? 10 : 28, -yMax * 0.5);
     }
     const orb = orbitRef.current;
     // 最短路径转到目标方位角，避免绕远圈
-    let theta = preset.theta;
+    let theta = presetTheta;
     while (theta - orb.theta > Math.PI) theta -= Math.PI * 2;
     while (theta - orb.theta < -Math.PI) theta += Math.PI * 2;
     if (instant || !sceneRef.current) {
       orb.goal = null;
       orb.theta = theta;
-      orb.phi = preset.phi;
+      orb.phi = presetPhi;
       orb.distance = distance;
       orb.target.copy(target);
       applyCameraOrbit();
       return;
     }
-    orb.goal = { theta, phi: preset.phi, distance, target };
+    orb.goal = { theta, phi: presetPhi, distance, target };
     sceneRef.current?.requestRender?.();
-  }, [xMax, yMax, matThick, getFocusBox, applyCameraOrbit]);
+  }, [xMax, yMax, matThick, minimal, getFocusBox, applyCameraOrbit]);
 
   // 初始化 Three.js 场景与渲染循环
   useEffect(() => {
@@ -394,24 +465,17 @@ export function TwinStage3D({
 
     // 承托地面：只接收阴影的透明平面 + 柔和的圆形影棚地台
     const floorGroup = new THREE.Group();
+    const shadowFloorMat = new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.38 });
     const shadowFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(1400, 1400).rotateX(-Math.PI / 2),
-      new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.38 }),
+      shadowFloorMat,
     );
     shadowFloor.receiveShadow = true;
     floorGroup.add(shadowFloor);
     const floorDiscCanvas = document.createElement("canvas");
     floorDiscCanvas.width = 256;
     floorDiscCanvas.height = 256;
-    const discCtx = floorDiscCanvas.getContext("2d");
-    if (discCtx) {
-      const grad = discCtx.createRadialGradient(128, 128, 0, 128, 128, 128);
-      grad.addColorStop(0, "rgba(148,163,200,0.16)");
-      grad.addColorStop(0.6, "rgba(120,130,170,0.07)");
-      grad.addColorStop(1, "rgba(120,130,170,0)");
-      discCtx.fillStyle = grad;
-      discCtx.fillRect(0, 0, 256, 256);
-    }
+    paintFloorDisc(floorDiscCanvas, stagePalette(latestRef.current?.effectiveTheme || "dark"));
     const floorDiscTex = new THREE.CanvasTexture(floorDiscCanvas);
     floorDiscTex.colorSpace = THREE.SRGBColorSpace;
     const floorDisc = new THREE.Mesh(
@@ -507,6 +571,7 @@ export function TwinStage3D({
     scene.add(spotGlow);
     scene.add(spotPointLight);
 
+    const ownerToken = Symbol("twin-stage");
     sceneRef.current = {
       renderer,
       scene,
@@ -514,6 +579,9 @@ export function TwinStage3D({
       hemiLight,
       keyLight,
       rimLight,
+      shadowFloorMat,
+      floorDiscCanvas,
+      floorDiscTex,
       frameGroup,
       enclosureGroup,
       workpieceGroup,
@@ -529,6 +597,10 @@ export function TwinStage3D({
       spotPointLight,
       laserOn: false,
       powerRatio: 0,
+      theme: latestRef.current?.effectiveTheme || "dark",
+      palette: stagePalette(latestRef.current?.effectiveTheme || "dark"),
+      minimal: Boolean(latestRef.current?.minimal),
+      ownsCanvas: true,
       burn: null,
       cutVertexPrefix: null,
       ghostMats: null,
@@ -541,6 +613,8 @@ export function TwinStage3D({
       todoCutLine: null,
       rapidLine: null,
       arrowLine: null,
+      envelopeLine: null,
+      workAreaMat: null,
       cometLine: null,
       cursorXLine: null,
       cursorYLine: null,
@@ -550,7 +624,19 @@ export function TwinStage3D({
       lastShadowHeadX: NaN,
       lastShadowHeadY: NaN,
       animId: 0,
+      onBurnBaseUpdated: () => {
+        const c = sceneRef.current;
+        if (!c) return;
+        const pb = playbackRef.current;
+        const p = pb?.active
+          ? resolvePoseAtProgress(toolpathRef.current, pb.progressRef?.current ?? 0)
+          : poseRef.current;
+        applyPoseToSceneRef.current?.(c, p);
+      },
     };
+    applyStagePalette(sceneRef.current, latestRef.current?.effectiveTheme || "dark", {
+      brightMode: latestRef.current?.minimal ? true : latestRef.current?.brightMode ?? true,
+    });
 
     // 按需渲染 + 60fps Ref 驱动零 React 重渲染离线推演：
     // - 推演播放时在单条 rAF 内直接更新 Three.js 位姿与 GPU Shader Uniform（60 fps），仅 5 Hz 同步 React 进度条/读数；
@@ -560,12 +646,18 @@ export function TwinStage3D({
     let lastHudSyncAt = 0;
     const renderFrame = (now = performance.now()) => {
       const ctx = sceneRef.current;
-      if (!ctx) return;
+      if (!ctx || !ctx.ownsCanvas) {
+        if (ctx) ctx.animId = 0;
+        return;
+      }
       let animating = false;
-      pulsePhase += 0.12;
-
       const pb = playbackRef.current;
-      if (pb?.active && !document.hidden) {
+      const advancingPlayback = Boolean(pb?.active && !document.hidden);
+      if (advancingPlayback) {
+        pulsePhase += 0.12;
+      }
+
+      if (advancingPlayback) {
         const tp = toolpathRef.current;
         const totalDur = Math.max(0.05, Number(tp?.estimatedSeconds) || 0.05);
         const dt = lastSimTime > 0 ? Math.min(0.1, Math.max(0, (now - lastSimTime) / 1000)) : 0;
@@ -622,11 +714,14 @@ export function TwinStage3D({
         animating = animating || Boolean(orb.goal);
       }
       if (ctx.laserOn) {
-        // 出光时落点辉光轻微闪烁、散热风扇转动：随推演 / 实时位置更新逐帧推进，暂停时保持静止
-        const flicker = 1 + Math.sin(pulsePhase * 2.7) * 0.08 + Math.sin(pulsePhase * 6.1) * 0.05;
-        const size = (5 + ctx.powerRatio * 6) * flicker;
+        // 出光时落点辉光轻微闪烁、散热风扇转动：仅在推演推进时逐帧变化，暂停时保持完全静止
+        const flicker = advancingPlayback
+          ? 1 + Math.sin(pulsePhase * 2.7) * 0.08 + Math.sin(pulsePhase * 6.1) * 0.05
+          : 1;
+        const artCloseup = Boolean(ctx.minimal && ctx.ghostLevel > 0.55);
+        const size = (artCloseup ? 2.4 + ctx.powerRatio * 2.0 : 5 + ctx.powerRatio * 6) * flicker;
         ctx.spotGlow.scale.set(size, size, 1);
-        if (ctx.fanHubMesh) ctx.fanHubMesh.rotation.z += 0.18;
+        if (advancingPlayback && ctx.fanHubMesh) ctx.fanHubMesh.rotation.z += 0.18;
       }
       if (ctx.ghostMats && ctx.ghostLevel !== ctx.ghostTarget) {
         ctx.ghostLevel += (ctx.ghostTarget - ctx.ghostLevel) * 0.15;
@@ -644,8 +739,34 @@ export function TwinStage3D({
     };
     sceneRef.current.requestRender = () => {
       const ctx = sceneRef.current;
-      if (ctx && !ctx.animId) ctx.animId = requestAnimationFrame(renderFrame);
+      if (ctx && ctx.ownsCanvas && !ctx.animId) ctx.animId = requestAnimationFrame(renderFrame);
     };
+    // 互斥占用共享 WebGL 画布：旧 /twin 页与新 TwinSheet 并存时由后挂载者接管，关闭后自动归还
+    claimTwinStageOwner(ownerToken, {
+      onDisplaced: () => {
+        const ctx = sceneRef.current;
+        if (!ctx) return;
+        ctx.ownsCanvas = false;
+        if (ctx.animId) {
+          cancelAnimationFrame(ctx.animId);
+          ctx.animId = 0;
+        }
+      },
+      onReclaim: () => {
+        const ctx = sceneRef.current;
+        const host = mountRef.current;
+        if (!ctx || !host) return;
+        ctx.ownsCanvas = true;
+        host.innerHTML = "";
+        host.appendChild(renderer.domElement);
+        ctx.shadowDirty = true;
+        syncStageViewport();
+        ctx.requestRender?.();
+      },
+    });
+    // 立即按当前预设落位相机，兼容 React.StrictMode 双次挂载（新建 camera 默认在原点）
+    latestRef.current?.selectPreset?.(latestRef.current.activePreset, { instant: true });
+    cameraPlacedRef.current = true;
     renderFrame();
 
     const handleVisibility = () => {
@@ -692,6 +813,7 @@ export function TwinStage3D({
       }
       // 卸载时释放全部几何体 / 材质 / 贴图与阴影贴图；渲染器（WebGL 上下文）摘下画布留给下次复用
       const ctx = sceneRef.current;
+      const hadCanvas = Boolean(ctx?.ownsCanvas);
       disposeObjectResources(scene);
       // 阴影贴图（2048² 渲染目标）不在材质上，要单独释放
       scene.traverse((object) => object.shadow?.dispose?.());
@@ -702,23 +824,29 @@ export function TwinStage3D({
       releaseCanvas(floorDiscCanvas);
       releaseCanvas(glowTexture?.image);
       renderer.renderLists.dispose();
-      renderer.domElement?.remove?.();
+      if (hadCanvas) {
+        renderer.domElement?.remove?.();
+      }
       sceneRef.current = null;
+      cameraPlacedRef.current = false;
+      releaseTwinStageOwner(ownerToken);
     };
   }, [applyCameraOrbit, syncStageViewport]);
 
-  // 切换高对比工程亮色背景 / 深空底色
+  // 深浅主题与灯光切换：仅原地改材质颜色、灯光强度、地台与着色器颜色，绝不重建场景（保留视角与播放进度）
   useEffect(() => {
     const ctx = sceneRef.current;
     if (!ctx) return;
-    // 背景渐变由 CSS 类切换；这里只调灯光与曝光
-    ctx.hemiLight.intensity = brightMode ? 0.75 : 0.4;
-    ctx.keyLight.intensity = brightMode ? 2.2 : 1.5;
-    ctx.rimLight.intensity = brightMode ? 1.1 : 1.4;
-    ctx.scene.environmentIntensity = brightMode ? 0.55 : 0.3;
-    ctx.renderer.toneMappingExposure = brightMode ? 1.05 : 0.85;
-    ctx.requestRender?.();
-  }, [brightMode]);
+    applyStagePalette(ctx, effectiveTheme, { brightMode: minimal ? true : brightMode });
+  }, [effectiveTheme, brightMode, minimal]);
+
+  // 外部受控视角切换（"machine" | "art"）
+  const prevControlledViewRef = useRef(view);
+  useEffect(() => {
+    if (!view || view === prevControlledViewRef.current) return;
+    prevControlledViewRef.current = view;
+    selectPreset(viewToPreset(view));
+  }, [view, selectPreset]);
 
   // 切换半透亚克力护罩（顶盖、前遮光板、上侧框、铰链与卡扣）显隐；背板、风扇、主板盖等实体件始终显示。
   // 默认隐藏护罩（2026-11-07）：橙色亚克力会把整台机器染成褐色并挡住板面
@@ -747,6 +875,8 @@ export function TwinStage3D({
       activePreset,
       offsetX,
       offsetY,
+      matWidth,
+      matHeight,
       toolpathOffsetX,
       toolpathOffsetY,
       toolpathScaleX,
@@ -756,9 +886,14 @@ export function TwinStage3D({
       matThick,
       followHead,
       showRapid,
+      minimal,
+      effectiveTheme,
+      brightMode,
+      syncInspectAttributes,
     };
     playbackRef.current = playback;
     toolpathRef.current = toolpath;
+    poseRef.current = pose;
   });
 
   // 播放状态切为激活时立即启动 60fps 渲染循环；暂停时停帧并把当前进度精确落位
@@ -833,6 +968,7 @@ export function TwinStage3D({
 
   // 按《B站【大鱼DIY】激光雕刻机_翼宿 V1.0 图纸包》构建真实机台、导轨、电机、外壳与激光头打印件总成
   useEffect(() => {
+    sceneBuildCountRef.current += 1;
     rebuildMachineScene(sceneRef.current, {
       xMax,
       yMax,
@@ -841,30 +977,37 @@ export function TwinStage3D({
       matHeight,
       matThick,
       matName,
+      materialLook: materialLook(matName),
+      minimal: Boolean(latestRef.current?.minimal),
       showEnclosure: showEnclosureRef.current,
       ghostTarget: ghostTargetRef.current,
       offsets: latestRef.current,
     });
+    latestRef.current?.syncInspectAttributes?.();
     sceneRef.current?.requestRender?.();
-    // 偏置不在依赖里：只改板材 / 雕刻起点时由下一个 effect 平移对象，不重建机台
+    // 偏置不在依赖里：只改板材 / 雕刻起点时由下一个 effect 平移对象，不重建机台；主题不在依赖里：切主题只改颜色
   }, [xMax, yMax, zMax, matWidth, matHeight, matThick, matName]);
 
   // 板材起点与雕刻起点变化：只平移相关对象（2026-11-05）
   useEffect(() => {
     placeOffsetObjects(sceneRef.current, { offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick });
     if (sceneRef.current) sceneRef.current.shadowDirty = true;
+    syncInspectAttributes();
     sceneRef.current?.requestRender?.();
-  }, [offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick]);
+  }, [offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick, syncInspectAttributes]);
   // 构建三维刀路轨迹：光栅走 2 三角形 GPU 掩码 Shader，矢量走单缓冲 Shader
   useEffect(() => {
     rebuildToolpathLines(sceneRef.current, {
       toolpath,
       matThick,
       matName,
+      materialLook: materialLook(matName),
+      minimal: Boolean(latestRef.current?.minimal),
       showRapid: latestRef.current.showRapid,
     });
+    syncInspectAttributes();
     sceneRef.current?.requestRender?.();
-  }, [toolpath, matThick, matName]);
+  }, [toolpath, matThick, matName, syncInspectAttributes]);
 
   // 同步 G0 空移线与方向箭头显隐
   useEffect(() => {
@@ -892,7 +1035,7 @@ export function TwinStage3D({
 
     // 实机遥测回传的 MPos/WPos 已是机台真实物理坐标，不再二次乘虚拟缩放或叠加虚拟木牌偏置；
     // 离线推演与纯断点行号映射才是相对木牌左下角的刀路局部坐标。
-    const isDirectHardwareCoord = Boolean(targetPose?.isLiveHardware && String(targetPose?.sourceLabel || "").includes("坐标"));
+    const isDirectHardwareCoord = isDirectHardwarePose(targetPose);
     const localX = isDirectHardwareCoord ? (Number(targetPose?.x) || 0) : (Number(targetPose?.x) || 0) * curTpScaleX;
     const localY = isDirectHardwareCoord ? (Number(targetPose?.y) || 0) : (Number(targetPose?.y) || 0) * curTpScaleY;
     const pz = Number(targetPose?.z) || 0;
@@ -907,6 +1050,7 @@ export function TwinStage3D({
       ctx.toolpathGroup.position.set(curTpOffX, 0, -curTpOffY);
       ctx.toolpathGroup.scale.set(curTpScaleX, 1, curTpScaleY);
     }
+    syncInspectAttributes();
 
     ctx.gantryGroup.position.set(0, 0, -py);
     ctx.headGroup.position.set(px, pz, 0);
@@ -922,9 +1066,10 @@ export function TwinStage3D({
     }
 
     if (ctx.cursorXLine && ctx.cursorYLine) {
+      const activePalette = ctx.palette || stagePalette(ctx.theme || "dark");
       ctx.cursorXLine.position.z = -py;
       ctx.cursorYLine.position.x = px;
-      ctx.cursorXLine.material.color.setHex(laserOn ? 0xa78bfa : 0x7dd3fc);
+      ctx.cursorXLine.material.color.setHex(laserOn ? activePalette.cursorFireColor : activePalette.cursorIdleColor);
       ctx.cursorXLine.material.opacity = laserOn ? 0.5 : 0.32;
     }
     if (ctx.headLedMat) {
@@ -936,11 +1081,13 @@ export function TwinStage3D({
     const beamLen = Math.max(1.5, tipY - surfaceY);
     const midY = surfaceY + beamLen / 2;
 
-    ctx.beamCoreMesh.visible = laserOn;
-    ctx.beamHaloMesh.visible = laserOn;
+    // minimal 弹层切到「看图案」时隐藏龙门与机架，激光束和定位环在无激光头时不悬浮在空中
+    const hideHeadFx = Boolean(ctx.minimal && ctx.ghostLevel > 0.55);
+    ctx.beamCoreMesh.visible = laserOn && !hideHeadFx;
+    ctx.beamHaloMesh.visible = laserOn && !hideHeadFx;
     ctx.spotGlow.visible = laserOn;
-    ctx.spotRingMesh.visible = !laserOn;
-    ctx.spotCenterMesh.visible = !laserOn;
+    ctx.spotRingMesh.visible = !laserOn && !hideHeadFx;
+    ctx.spotCenterMesh.visible = !laserOn && !hideHeadFx;
 
     ctx.spotRingMesh.position.set(px, surfaceY + 0.15, -py);
     ctx.spotCenterMesh.position.set(px, surfaceY + 0.18, -py);
@@ -1074,7 +1221,7 @@ export function TwinStage3D({
       orbitRef.current.target.set(px, surfaceY, -py);
       applyCameraOrbit();
     }
-  }, [xMax, yMax, matThick, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyCameraOrbit]);
+  }, [xMax, yMax, matThick, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyCameraOrbit, syncInspectAttributes]);
 
   useEffect(() => {
     applyPoseToSceneRef.current = applyPoseToScene;
@@ -1151,6 +1298,7 @@ export function TwinStage3D({
     }
   };
 
+  const fallbackPalette = stagePalette(effectiveTheme).fallback;
   const fallbackSegmentLines = useMemo(() => {
     if (!webglError) return null;
     if (toolpath?.raster) {
@@ -1161,8 +1309,8 @@ export function TwinStage3D({
           y={yMax - (toolpathOffsetY + (r.originYMm + r.heightMm) * toolpathScaleY)}
           width={Math.max(0.5, r.widthMm * toolpathScaleX)}
           height={Math.max(0.5, r.heightMm * toolpathScaleY)}
-          fill="rgba(56,189,248,0.22)"
-          stroke="#38bdf8"
+          fill={fallbackPalette.rasterFill}
+          stroke={fallbackPalette.rasterStroke}
           strokeWidth="0.9"
         />
       );
@@ -1175,6 +1323,7 @@ export function TwinStage3D({
       for (let i = 0; i < p.count; i += stride) {
         const b6 = i * 6;
         const cut = (p.flagsU8[i] & 1) !== 0;
+        if (minimal && !cut) continue;
         nodes.push(
           <line
             key={i}
@@ -1182,7 +1331,7 @@ export function TwinStage3D({
             y1={yMax - (toolpathOffsetY + p.endpoints[b6 + 1] * toolpathScaleY)}
             x2={toolpathOffsetX + p.endpoints[b6 + 3] * toolpathScaleX}
             y2={yMax - (toolpathOffsetY + p.endpoints[b6 + 4] * toolpathScaleY)}
-            stroke={cut ? "#38bdf8" : "rgba(167,139,250,0.45)"}
+            stroke={cut ? fallbackPalette.cutStroke : fallbackPalette.rapidStroke}
             strokeWidth={cut ? "1.1" : "0.5"}
           />,
         );
@@ -1194,6 +1343,7 @@ export function TwinStage3D({
     const nodes = [];
     for (let i = 0; i < segs.length; i += stride) {
       const seg = segs[i];
+      if (minimal && !seg.laserOn) continue;
       nodes.push(
         <line
           key={seg.index}
@@ -1201,17 +1351,15 @@ export function TwinStage3D({
           y1={yMax - (toolpathOffsetY + seg.from.y * toolpathScaleY)}
           x2={toolpathOffsetX + seg.to.x * toolpathScaleX}
           y2={yMax - (toolpathOffsetY + seg.to.y * toolpathScaleY)}
-          stroke={seg.laserOn ? "#38bdf8" : "rgba(167,139,250,0.45)"}
+          stroke={seg.laserOn ? fallbackPalette.cutStroke : fallbackPalette.rapidStroke}
           strokeWidth={seg.laserOn ? "1.1" : "0.5"}
         />,
       );
     }
     return nodes;
-  }, [webglError, toolpath, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, yMax]);
+  }, [webglError, toolpath, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, yMax, minimal, fallbackPalette]);
 
-  const isDirectHardwareCoord = Boolean(
-    pose?.isLiveHardware && String(pose?.sourceLabel || "").includes("坐标"),
-  );
+  const isDirectHardwareCoord = isDirectHardwarePose(pose);
   const readoutX = isDirectHardwareCoord
     ? Number(pose?.x ?? 0)
     : Number(pose?.x ?? 0) * toolpathScaleX + toolpathOffsetX;
@@ -1223,55 +1371,65 @@ export function TwinStage3D({
   return (
     <div
       ref={stageWrapRef}
-      className={`twin-stage-wrap ${brightMode ? "twin-stage-wrap--bright" : ""} ${resizingStage ? "is-resizing" : ""}`}
-      style={stageHeight !== null ? { height: `${stageHeight}px` } : undefined}
+      data-testid={minimal ? "twin-stage-3d" : undefined}
+      data-theme={effectiveTheme}
+      data-view={activePreset === "fit" ? "art" : "machine"}
+      data-webgl-fallback={webglError ? "true" : "false"}
+      className={
+        minimal
+          ? "m-twin-canvas-wrap"
+          : `twin-stage-wrap ${brightMode ? "twin-stage-wrap--bright" : ""} ${resizingStage ? "is-resizing" : ""}`
+      }
+      style={!minimal && stageHeight !== null ? { height: `${stageHeight}px` } : undefined}
     >
-      {/* 视口浮层（2026-11-07 改版）：左上读数卡、右侧竖排视角栏、底部图例与规格；可整体收起 */}
-      <div className={`twin-hud-top ${hudCollapsed ? "is-collapsed" : ""}`}>
-        {hudCollapsed ? (
-          <button
-            type="button"
-            className="twin-hud-collapse-btn is-collapsed"
-            onClick={toggleHudCollapsed}
-            title="展开浮层：显示坐标、激光状态与视角控制"
-            aria-label="展开浮层"
-          >
-            <Eye size={13} />
-            <span>展开浮层</span>
-            <span className={`twin-laser-dot ${pose?.laserOn ? "is-firing" : ""}`} />
-          </button>
-        ) : (
-          <div className="twin-readout" aria-label={isDirectHardwareCoord ? "激光头实时坐标" : "刀路推演坐标"}>
-            <div className={`twin-laser-badge ${pose?.laserOn ? "is-firing" : ""}`}>
-              <span className="twin-laser-dot" />
-              <span>{pose?.laserOn ? `出光 S${Math.round(pose?.power || 0)}` : "未出光 M5"}</span>
-            </div>
-            <div className="twin-readout-coords">
-              <span className="twin-coord-chip">
-                <span className="twin-coord-axis">X</span>
-                <b>{readoutX.toFixed(2)}</b>
-              </span>
-              <span className="twin-coord-chip">
-                <span className="twin-coord-axis">Y</span>
-                <b>{readoutY.toFixed(2)}</b>
-              </span>
-              {showReadoutZ && (
+      {/* 视口浮层（仅旧 /twin 页展示；新弹层 minimal 模式彻底隐藏） */}
+      {!minimal && (
+        <div className={`twin-hud-top ${hudCollapsed ? "is-collapsed" : ""}`}>
+          {hudCollapsed ? (
+            <button
+              type="button"
+              className="twin-hud-collapse-btn is-collapsed"
+              onClick={toggleHudCollapsed}
+              title="展开浮层：显示坐标、激光状态与视角控制"
+              aria-label="展开浮层"
+            >
+              <Eye size={13} />
+              <span>展开浮层</span>
+              <span className={`twin-laser-dot ${pose?.laserOn ? "is-firing" : ""}`} />
+            </button>
+          ) : (
+            <div className="twin-readout" aria-label={isDirectHardwareCoord ? "激光头实时坐标" : "刀路推演坐标"}>
+              <div className={`twin-laser-badge ${pose?.laserOn ? "is-firing" : ""}`}>
+                <span className="twin-laser-dot" />
+                <span>{pose?.laserOn ? `出光 S${Math.round(pose?.power || 0)}` : "未出光 M5"}</span>
+              </div>
+              <div className="twin-readout-coords">
                 <span className="twin-coord-chip">
-                  <span className="twin-coord-axis">Z</span>
-                  <b>{(pose?.z ?? 0).toFixed(2)}</b>
+                  <span className="twin-coord-axis">X</span>
+                  <b>{readoutX.toFixed(2)}</b>
                 </span>
-              )}
-              <span className="twin-coord-chip twin-feed-chip">
-                <span className="twin-coord-axis">F</span>
-                <b>{Math.round(pose?.feedRate || 0)}</b>
-                <small>mm/min</small>
-              </span>
+                <span className="twin-coord-chip">
+                  <span className="twin-coord-axis">Y</span>
+                  <b>{readoutY.toFixed(2)}</b>
+                </span>
+                {showReadoutZ && (
+                  <span className="twin-coord-chip">
+                    <span className="twin-coord-axis">Z</span>
+                    <b>{(pose?.z ?? 0).toFixed(2)}</b>
+                  </span>
+                )}
+                <span className="twin-coord-chip twin-feed-chip">
+                  <span className="twin-coord-axis">F</span>
+                  <b>{Math.round(pose?.feedRate || 0)}</b>
+                  <small>mm/min</small>
+                </span>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
-      {!hudCollapsed && (
+      {!minimal && !hudCollapsed && (
         <div className="twin-view-rail" role="toolbar" aria-label="三维视角控制">
           <div className="twin-view-group">
             {Object.entries(CAMERA_PRESETS).map(([key, item]) => (
@@ -1358,43 +1516,64 @@ export function TwinStage3D({
         </div>
       )}
 
-      {/* Three.js WebGL 渲染画布（若环境无 WebGL 则展示 2.5D 工程矢量降级画布） */}
+      {/* Three.js WebGL 渲染画布（若环境无 WebGL 则展示 2D 平面降级视图） */}
       {webglError ? (
-        <div className="twin-fallback-stage" role="region" aria-label="2.5D 数字孪生备用画布">
-          <svg viewBox={`-15 -15 ${xMax + 30} ${yMax + 30}`} className="twin-fallback-svg">
-            <rect x="0" y="0" width={xMax} height={yMax} fill="#161d2f" stroke="#64748b" strokeWidth="1.5" />
+        <div
+          className={minimal ? "m-twin-fallback" : "twin-fallback-stage"}
+          role="region"
+          aria-label="平面路线视图"
+          data-testid={minimal ? "twin-webgl-fallback" : undefined}
+        >
+          <svg viewBox={`-12 -12 ${xMax + 24} ${yMax + 24}`} className={minimal ? "m-twin-fallback-svg" : "twin-fallback-svg"}>
+            <rect
+              x="0"
+              y="0"
+              width={xMax}
+              height={yMax}
+              rx="2"
+              fill={fallbackPalette.bedFill}
+              stroke={fallbackPalette.bedStroke}
+              strokeWidth="1.2"
+            />
             <rect
               x={offsetX}
               y={yMax - offsetY - matHeight}
               width={matWidth}
               height={matHeight}
-              fill="rgba(180,123,68,0.45)"
-              stroke="#fbbf24"
+              rx="1.2"
+              fill={fallbackPalette.slabFill}
+              stroke={fallbackPalette.slabStroke}
               strokeWidth="0.9"
             />
             {fallbackSegmentLines}
-            <line
-              x1="0"
-              y1={yMax - (toolpathOffsetY + (pose?.y || 0) * toolpathScaleY)}
-              x2={xMax}
-              y2={yMax - (toolpathOffsetY + (pose?.y || 0) * toolpathScaleY)}
-              stroke="#34d399"
-              strokeWidth="0.8"
-            />
+            {!minimal && (
+              <line
+                x1="0"
+                y1={yMax - (toolpathOffsetY + (pose?.y || 0) * toolpathScaleY)}
+                x2={xMax}
+                y2={yMax - (toolpathOffsetY + (pose?.y || 0) * toolpathScaleY)}
+                stroke={fallbackPalette.crosshair}
+                strokeWidth="0.8"
+              />
+            )}
             <circle
               cx={toolpathOffsetX + (pose?.x || 0) * toolpathScaleX}
               cy={yMax - (toolpathOffsetY + (pose?.y || 0) * toolpathScaleY)}
-              r="3.2"
-              fill={pose?.laserOn ? "#ff3b5c" : "#34d399"}
+              r="2.8"
+              fill={pose?.laserOn ? fallbackPalette.headFire : fallbackPalette.headIdle}
             />
           </svg>
-          <div className="twin-fallback-note">当前环境未启用 WebGL，已自动切换为 2D 矢量孪生视图</div>
+          <div className={minimal ? "m-twin-fallback-note" : "twin-fallback-note"} role="status">
+            {minimal
+              ? "当前浏览器不支持三维画面，已切换为平面路线图"
+              : "当前环境未启用 WebGL，已自动切换为 2D 矢量孪生视图"}
+          </div>
         </div>
       ) : (
         <div
           ref={mountRef}
-          className="twin-webgl-canvas"
-          title="左键拖动旋转 · 右键或 Shift 拖动平移 · 滚轮缩放"
+          className={minimal ? "m-twin-webgl-canvas" : "twin-webgl-canvas"}
+          title={minimal ? "拖动旋转 · 滚轮或双指缩放" : "左键拖动旋转 · 右键或 Shift 拖动平移 · 滚轮缩放"}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -1403,8 +1582,8 @@ export function TwinStage3D({
         />
       )}
 
-      {/* 底部图例与机台规格（收起浮层时一并隐藏） */}
-      {!hudCollapsed && (
+      {/* 底部图例与机台规格（仅旧 /twin 页显示） */}
+      {!minimal && !hudCollapsed && (
         <div className="twin-hud-bottom">
           <div className="twin-legend">
             <span className="twin-legend-item">
@@ -1433,18 +1612,20 @@ export function TwinStage3D({
         </div>
       )}
 
-      {/* 3D 工作台底部可上下拖拽调节高度边框手柄 */}
-      <div
-        className="twin-stage-resize-handle"
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="上下拖动边框放大或缩小 3D 工作台高度"
-        title="按住底部边框上下拖动可放大或缩小 3D 工作台（双击恢复自适应高度）"
-        onPointerDown={handleStageResizeStart}
-        onDoubleClick={() => updateStageHeight(null)}
-      >
-        <span className="twin-stage-resize-grip" />
-      </div>
+      {/* 3D 工作台底部可上下拖拽调节高度边框手柄（仅旧 /twin 页显示） */}
+      {!minimal && (
+        <div
+          className="twin-stage-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="上下拖动边框放大或缩小 3D 工作台高度"
+          title="按住底部边框上下拖动可放大或缩小 3D 工作台（双击恢复自适应高度）"
+          onPointerDown={handleStageResizeStart}
+          onDoubleClick={() => updateStageHeight(null)}
+        >
+          <span className="twin-stage-resize-grip" />
+        </div>
+      )}
     </div>
   );
 }

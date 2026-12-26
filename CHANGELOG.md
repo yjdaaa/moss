@@ -4,6 +4,55 @@
 
 ## [Unreleased]
 
+### 画板弹层去掉旧卡片和行话，开刻确认与写字照片一致，导入图形不再被切边
+
+- **现象**：画板弹层仍是嵌套灰卡片、原生下拉和“在线流式发送”等行话，顶部长提示不消失；导入的 SVG / DXF 最外侧线条在画布上被切掉一半，选“转成图片”时会真的少刻。
+- **根因与修复**：弹层改用统一控件，低频项收进可展开行，确认框复用创作弹层的清单与提醒，发送前检查不变。图形框原来只贴轮廓中心，现按描边宽度留边；按线条刻的刀路不受影响，旧画布里的图形要重新导入才会补全。确认逐层参数时不再依赖共用构造函数里取空的字段。
+- **验证**：前端 lint、单测、生产构建通过，`draw-workspace`、`draw-layers`、`layered-s4`、`wired-flow`、`dialog-estop` 等浏览器测试通过，`draw-layers` 与 `wired-flow` 在并发 3 下各连跑 5 遍通过；真后端配模拟雕刻机截图核对，未连接实机。
+- **关联**：`features/draw`、`components/draw/SendConfirmDialog.jsx`、`components/FillFields.jsx`、`useRegistration.js`、`svgImport.js::strokeMargins`、融合技术书 r144。
+
+### 画板停笔自动更新预览，底栏直接核对材料、尺寸、耗时与起点
+
+- **现象**：画板工具和右侧固定设置挤占画布，改图后还要手动生成刀路才能核对结果。
+- **根因与修复**：常驻画布配合按需打开的材料、刻法和任务面板，停笔约半秒后替换草稿，默认中心起刻，可改左下角。更新时拦截开刻、走边框和续刻，保留重复刻确认与隐藏页急停，状态未知时自动提示。
+- **验证**：前端 lint、968 项单测和生产构建通过，含 `draw-workspace`、`layered-s4` 在内的 12 个浏览器文件及两个综合布局文件的画板段通过。全量浏览器 37/43 通过，6 项旧定位超时（包括两个综合文件的工作台段），真后端截图使用模拟设备，未连接实机。
+- **关联**：`frontend/src/pages/DrawPage.jsx`、`features/draw`、`components/draw`、`features/make`、融合技术书 r143。
+
+### 用启动编号与原子作废替代计时猜测，补齐审批空跑核对与多设备急停缺口
+
+- **现象**：落盘挂起或 202 丢包时靠“3 次+8 秒”猜未启动会过早解锁，任务完结满 15 分钟淘汰或后端重启后又会把刻过的误判为未启动；接着刻无回音时旧 `cancelled` 会误解锁并串断点；画板与 AI 预览窗丢“状态未知”提示；三处开刻/续刻/试刻传本地时间跳过时钟校准；审批空跑核对缺口且同一审批并发批准可重复进入执行；换机连按急停时前一台失败会被后一台成功顶掉，且漏停、缺地址或不准文案仍存在；校准向导换材料被外壳默认材料误判过期。
+- **根因与修复**：**行为变更**（技术书 r142）：开刻/续刻/试刻新增可选 `launch_id`（统一叠加 `server_time_ms` 校准，不带时旧调用不变），后端 `launching_workflows` 同锁登记并新增 `/api/launches/{status,void}`（均支持 `record_id`），`commit_launch_started` 同步把 `launch_id` 持久写入工作流与试刻的 `send_result`；淘汰或重启后先核对记录，匹配返 `started`/`finished` 绝不作废，对不上且早于本次启动或超 5 分钟返 `indeterminate`（前端停重试并按重复刻强制勾选换料/挪位置，已确认启动后不再作废且 `unknown` 按记录显示）；审批新增 `expected_dry_run` 核对（不符返 409、防 TOCTOU）与 `Connecting` 并发双批准 409 拦截；顶栏急停忙时直发已连接设备，失败仅同设备新结果可顶替且成功写明地址，补齐多设备补发、文案、接着刻进度与向导过期判定。
+- **验证**：后端 `laser-api` 642+3 项（含 `launch_void` 14 项：落盘/审批挂起、晚到、淘汰、登记过期对照记录返 `finished`、重启返 `indeterminate`、并发启动/作废与 30 轮双批准互斥、A4 `FakeGrbl` 零写入）、`laser-mcp` 33 项及 clippy 全绿；前端 lint、单测 964 项（含 50% 后 `unknown`、六入口 `indeterminate`、换机急停不顶失败、10 分钟时钟校准与 40 格急停矩阵）、生产构建与 `dialog-estop`/`wired-flow`/`make-sheet`/`materials-v3`/`ai-preview`/`job-dock` 浏览器测试通过。未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action,gcode_materializer}.rs`、`approval/{desktop,strict}.rs`、`routes/{system,workflow,material,device}.rs`、`frontend/src/{approvalJobMonitor,globalEstop,usePageEstop,approvalState}.js`、`frontend/src/app/{useGlobalEstop,useSystemInfo}.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、`features/materials/useTestBurn.js`、融合技术书 r142。
+
+### 小智首页按任务分层，硬件逐台管理，隐私设置单独进入
+
+- **现象**：语音中心把运行、模型、硬件和隐私放在多页签长列表里，入口难找，跨页定位还依赖旧面板。
+- **根因与修复**：小智和联调共用状态，首页保留头像与可展开的四项指标，设备和隐私改为下级页。逐台推送、严格模式、USB 写入与家居审批沿用原门禁，托盘隐藏时停止试听并清理敏感输入，模型暂用原界面。
+- **验证**：合并后前端 lint、945 项单测、生产构建通过。指定浏览器测试通过 7 组（含 96 个急停场景），usability-layout 在旧工作台选择器处超时，未接实机或真实账号（partial）。
+- **关联**：`frontend/src/features/voice/`、`VoicePage.jsx`、`voice-center.browser.mjs`、内置语音技术书 n259。
+
+### 修复急停误抢占与漏报、空跑确认防真出光、未启动锁死与新弹层状态拦截
+
+- **现象**：试刻弹层未打开时仍在全站抢着处理急停（导致未连机器时向旧表单发 `0x18` 并抢走数字孪生急停弹窗）；多设备急停时页面认领另一台会吞掉未停住设备或 `lookup_failed`；空跑确认框开着期间空跑过期/关闭会转为真出光；发送请求未送达后端时界面永久锁死；开刻新任务会串上一件断点；另端切机后本机急停仍指旧设备；新创作弹层不显示状态未知提示且未拦语音/试刻/重启前在跑任务。
+- **根因与修复**：拆分 `TestBurnSheet`/`FineCalibrationPage` 实例与展示层，有外壳 `testBurn` 时不再建第二份 `useTestBurn`，恢复试刻用 `sr.target`；`globalEstop`/`useGlobalEstop` 按目标去重，任一失败必报设备与实体急停，`lookup_failed` 明说他机未知；**行为变更**：`confirm_send`/`resume`/`/api/material-lab/send` 新增可选 `require_dry_run: true`，后端建连前与锁存空跑后发首行前双核对，空跑已关返 400 `dry_run_required_but_disabled` 且零写入（不带时不变），前端确认后与自动连接后复查；`approvalJobMonitor` 连续 3 次且满 8 秒确认 `preview_ready`/`prepared` 后结清恢复；`useEngraveSend` 开刻前清旧断点，`connectionReducer` 以后端 `target_key` 为准，`MakeSheet` 底栏显 `pollSafetyNotice` 并按 `activeJobs` 禁发。
+- **验证**：后端 `laser-api` 616+3 项（含 `FakeGrbl` 证明空跑已关设备 0 行收到与 TOCTOU 拦截）与 `laser-mcp` 33 项及 clippy 全绿；前端 lint、单测 938 项、生产构建与 10 项浏览器回归（`dialog-estop` 96 场景、`twin-estop`、`phone-twin`、`wired-flow`、`make-sheet`、`materials-v3`、`shell-chrome`、`job-dock`、`draw-overlay-visibility`、`ai-preview`）全部通过。未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{send.rs,workflow.rs,routes/material.rs,material_lab/dispatch.rs}`、`frontend/src/{globalEstop.js,app/useGlobalEstop.js,app/connectionReducer.js,approvalJobMonitor.js,confirmSend.js,engrave/useEngraveSend.js,features/make/MakeSheet.jsx,features/materials/{TestBurnSheet.jsx,FineCalibrationPage.jsx,useTestBurn.js},pages/DrawPage.jsx,components/AiPreviewCenter.jsx}`、`docs/developer/{api-contracts.md,safety.md}`。
+
+### 连着哪台就立刻停哪台，急停没回音时半秒内提示用实体急停
+
+- **现象**：软件已连着雕刻机时按顶栏急停，要先查有哪些任务，最多等 0.8 秒才发给这台；机器没有回音时，界面最多 4 秒没有任何提示。
+- **根因与修复**：顶栏急停按“不知道该停哪台”设计，已连接设备排在任务查询之后补发。**行为变更**（用户确认）：按下即直接向已连接设备发 `0x18`，任务查询照常进行；任务就在这台上时只报一次结果，直发没成功才按任务编号再试；几条记录都在这台上时不再说“多个停止目标”，别的设备上还有任务仍会提示。任何急停请求 0.5 秒没有结果就先提示用实体急停，结果到了自动顶替。没连机器时的行为不变，后端未改。
+- **验证**：新增 3 项单测并先红后绿，前端单测 917 项通过；急停弹窗浏览器测试 60 个场景通过，按下过程那组连跑 4 轮通过。未连真机（`unverified`）。
+- **关联**：`frontend/src/globalEstop.js`（`triggerTopbarEmergencyStop`、`stopKnownJob`）、`frontend/src/usePageEstop.js`（`trackEstop`）、融合技术书 r141。
+
+### 照片和画板后端支持从木牌中心起刻，与文字对刀习惯统一
+
+- **现象**：此前只有文字支持从木牌正中心起刻，照片与画板（含多图层）固定左下角，按同一习惯把激光头放中间容易刻歪或刻出材料。
+- **根因与修复**：将对刀起点改写统一收到 `laser_core::gcode::{place_at_head, repeat_at_head}` 及各 `_at_head` 写出器：刀路坐标不变，开头 `G92` 声明激光头在所见图案（不含过扫描）中的位置，多遍遍间与结束前关光回到起点；`origin`、`origin_note`、`frame_mm`、`frame_hull_mm` 与直连 `MTPB` 孪生包同步以起点为零点，满幅居中钳制右过扫描防越界。**行为变更**：照片（光栅/轮廓/直通/延迟落盘）与画板（矢量/轮廓/光栅/多图层）预览新增可选 `origin`（`center` / `lower_left`），省略时仍默认左下角且逐字节不变、不跟随全局文字起点；非法值（含文字非字符串）及上传 G-code 传 `center` 返回 400；老记录缺失 `origin` 按左下角读。行程复核与机械坐标告警补写各向差额，维持 r68 ② 只警告语义，发送门禁、SHA-256 与急停未改。
+- **验证**：`laser-core`、`laser-api`（含 `origin_support` 改动前逐字节基线、全矩阵严格关光模拟、满幅贴边、多遍照片与多图层逐行及 `FakeGrbl` 续雕）与 `laser-mcp` 测试全绿，`verify.mjs --affected` 通过。未接真实激光机出光（`unverified`）。
+- **关联**：`crates/laser-core/src/gcode/{mod,writer,raster,job,twin_bundle,estimate}.rs`、`crates/laser-api/src/generation/{mod,image_upload,draw,draw_layers,text}.rs`、`crates/laser-api/src/{feedback,workflow,engrave_route}.rs`、`tests/golden/mcp_tools.json`、融合技术书 r140。
+
 ### 激光 L2 空跑改由后端一次性授权，失联自动停本轮作业
 
 - **现象**：脚本超时、断线或被强杀后可能继续运动，点动和回零可能漏停，急停后还能发起下一次动作。
@@ -42,7 +91,7 @@
 ### 新增 `laser.geometry` 激光雕刻图形几何准确性自动比对（画板 / SVG / 文字 / 图片）
 
 - **现象**：`ai-test.mjs` 原有的 `laser.gcode` 仅校验刀路文件生成与 SHA-256，图形镜像、上下颠倒、缩放偏移、孔洞被填、白色遮挡失效、填充内部重描或 SVG 局部漏刻均无法检出。
-- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，遇未知运动指令报错）、基于精确 2D EDT 的比对引擎（`geometry-compare.mjs`，核对尺寸/位置/D4 方向/轮廓双向距离、按光斑半宽外扩填充参照物并将总面积容差收紧至 4%/文字 5%、平行等距扫描线分离以拦截任意方向内部重复描线、多余描边单独报出、孔洞与 r139 白遮挡留白及三联分色差异图）、24 项内置用例与隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，支持 `--svg` 跳过内容列为「没刻，原因是…」、`--self-check` 真实 G-code 破坏自检、过期 `moss-host` 阻断退 3）。登记 `laser.geometry` 并升级 `doctor` 真实检测浏览器与产物新鲜度；保留 `laser.gcode`。
+- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，遇未知运动指令报错）、基于精确 2D EDT 的比对引擎（`geometry-compare.mjs`，核对尺寸/位置/D4 方向/轮廓双向距离、按光斑半宽外扩填充参照物并将总面积容差收紧至 4%/文字 5%、平行等距扫描线分离以拦截任意方向内部重复描线、多余描边单独报出、左下角与正中间两种起点都核对、孔洞与 r139 白遮挡留白及三联分色差异图）、24 项内置用例与隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，支持 `--svg` 跳过内容列为「没刻，原因是…」、`--self-check` 真实 G-code 破坏自检、过期 `moss-host` 阻断退 3）。登记 `laser.geometry` 并升级 `doctor` 真实检测浏览器与产物新鲜度；保留 `laser.gcode`。
 - **验证**：`laser-geometry.test.mjs` 12 项与 `ai-test.test.mjs` 41 项全绿；重编 `moss-host` 后实跑 `ai-test.mjs run laser.geometry --self-check` 24/24 通过、真实 G-code 破坏自检抓错 112/112（跳过 8 项左右对称图形镜像），旧产物与缺浏览器均退 3；经 `verify.mjs --affected --fmt-write` 全绿。未连真机出光（`unverified`），Windows/Linux 字体与浏览器分支待 CI。
 - **关联**：`scripts/laser-bench/{gcode-geometry,geometry-compare,geometry-cases,laser-geometry-bench}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`scripts/tests/{laser-geometry,ai-test}.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`scripts/laser-bench/README.md`、`docs/README.md`。
 

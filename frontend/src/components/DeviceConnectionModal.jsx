@@ -307,7 +307,7 @@ function DeviceConnectionModalBody({
     serialAvailable,
   });
 
-  // 机器体检 · 通信速度（r108）：连上这台机器时读一次记下的结果，测量入口在左侧「AI 中心」
+  // 机器体检 · 通信速度（r108）：连上这台机器时读一次记下的结果，测量入口在「设置 › 高级」
   const linkTarget = linkCheckTarget(currentModalTarget);
   useEffect(() => {
     if (!isCurrentTargetConnected) return undefined;
@@ -325,9 +325,9 @@ function DeviceConnectionModalBody({
     if (modalBusy) return;
     onClose?.();
     if (typeof onNavigate === "function") {
-      onNavigate("/ai");
+      onNavigate("/settings/advanced");
     } else if (typeof window !== "undefined") {
-      window.history.pushState({}, "", "/ai");
+      window.history.pushState({}, "", "/settings/advanced");
       window.dispatchEvent(new PopStateEvent("popstate"));
     }
   };

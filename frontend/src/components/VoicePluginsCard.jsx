@@ -1,3 +1,4 @@
+import { listenWindowHidden } from "../windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
 import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
@@ -69,7 +70,7 @@ const describeLlmNativeSearch = (info) => {
   return "支持阿里云百炼 / 千问、智谱 GLM、OpenRouter 等自带联网的大模型，复用现有模型密钥直查天气、新闻与实时信息。";
 };
 
-export default function VoicePluginsCard({ active = true, status = null }) {
+export function useVoicePlugins({ active = true, status = null }) {
   const [config, setConfig] = useState(INITIAL);
   const [llmNativeSearch, setLlmNativeSearch] = useState(null);
   const [systemOffset, setSystemOffset] = useState(browserUtcOffsetMinutes);
@@ -213,6 +214,17 @@ export default function VoicePluginsCard({ active = true, status = null }) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, statusSignal, loading]);
+  useEffect(() => {
+    const clear = () => setKeyChanges(emptyKeys());
+    const tray = listenWindowHidden(clear);
+    const hide = () => { if (document.hidden) clear(); };
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      tray.stop();
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, []);
+
   const set = (name, value) => setConfig((old) => ({ ...old, [name]: value }));
   const keyUpdate = (kind, patch) => setKeyChanges((old) => ({ ...old, [kind]: { ...old[kind], ...patch } }));
   const save = async () => {
@@ -262,6 +274,20 @@ export default function VoicePluginsCard({ active = true, status = null }) {
       setSaving(false);
     }
   };
+
+  return {
+    config, setConfig, llmNativeSearch, systemOffset, searchOpen, setSearchOpen, legacyOpen,
+    setLegacyOpen, savedLegacy, keyStatus, keyChanges, sources, setSources, datasets, setDatasets,
+    loading, saving, error, message, set, keyUpdate, save,
+  };
+}
+
+export default function VoicePluginsCard({ active = true, status = null }) {
+  const {
+    config, setConfig, llmNativeSearch, systemOffset, searchOpen, setSearchOpen, legacyOpen,
+    setLegacyOpen, savedLegacy, keyStatus, keyChanges, sources, setSources, datasets, setDatasets,
+    loading, saving, error, message, set, keyUpdate, save,
+  } = useVoicePlugins({ active, status});
   const field = (name, label, placeholder = "", type = "text") => (
     <label className="voice-form-group" key={name}>
       <span>{label}</span>

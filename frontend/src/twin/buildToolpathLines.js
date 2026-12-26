@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { clearAndDispose } from "../threeDispose.js";
 import { burnStyleFor } from "./stageVisuals.js";
+import { stagePalette } from "./stagePalette.js";
 
 const MAX_RAPID_SEGMENTS = 65_536;
 const MAX_RAPID_ARROWS = 4_000;
@@ -94,7 +95,7 @@ function downsampleMask2x(src, w, h) {
   return { data: dst, width: nw, height: nh };
 }
 
-function addEnvelopeBox(toolpathGroup, bounds, matThick) {
+function addEnvelopeBox(ctx, toolpathGroup, bounds, matThick, palette) {
   if (!bounds || !(bounds.widthMm > 0.5 || bounds.heightMm > 0.5)) return;
   const by = matThick + 0.2;
   const boxGeo = new THREE.BufferGeometry().setFromPoints([
@@ -110,9 +111,9 @@ function addEnvelopeBox(toolpathGroup, bounds, matThick) {
   const boxLine = new THREE.LineSegments(
     boxGeo,
     new THREE.LineDashedMaterial({
-      color: 0xffffff,
+      color: palette.envelopeColor,
       transparent: true,
-      opacity: 0.32,
+      opacity: palette.envelopeOpacity,
       dashSize: 1.6,
       gapSize: 1.2,
       depthWrite: false,
@@ -120,6 +121,7 @@ function addEnvelopeBox(toolpathGroup, bounds, matThick) {
   );
   boxLine.computeLineDistances();
   toolpathGroup.add(boxLine);
+  ctx.envelopeLine = boxLine;
 }
 
 function addCometLine(ctx, toolpathGroup) {
@@ -145,16 +147,16 @@ function addCometLine(ctx, toolpathGroup) {
   ctx.cometLine = cometLine;
 }
 
-function addRapidAndArrowLines(ctx, toolpathGroup, rapidPositions, arrowPositions, showRapid) {
+function addRapidAndArrowLines(ctx, toolpathGroup, rapidPositions, arrowPositions, showRapid, palette) {
   if (rapidPositions && rapidPositions.length > 0) {
     const rapidGeo = new THREE.BufferGeometry();
     rapidGeo.setAttribute("position", new THREE.BufferAttribute(rapidPositions, 3));
     const rapidLine = new THREE.LineSegments(
       rapidGeo,
       new THREE.LineDashedMaterial({
-        color: 0xa78bfa,
+        color: palette.rapidColor,
         transparent: true,
-        opacity: 0.55,
+        opacity: palette.rapidOpacity,
         dashSize: 1.8,
         gapSize: 1.4,
         depthWrite: false,
@@ -171,9 +173,9 @@ function addRapidAndArrowLines(ctx, toolpathGroup, rapidPositions, arrowPosition
     const arrowLine = new THREE.LineSegments(
       arrowGeo,
       new THREE.LineBasicMaterial({
-        color: 0xc4b5fd,
+        color: palette.arrowColor,
         transparent: true,
-        opacity: 0.7,
+        opacity: palette.arrowOpacity,
         depthWrite: false,
       }),
     );
@@ -188,7 +190,10 @@ function addRapidAndArrowLines(ctx, toolpathGroup, rapidPositions, arrowPosition
  * - 光栅刀路（`toolpath.raster`）：单张 2 三角形平面 + `DataTexture(RedFormat)` + GLSL 着色器实时切片烧灼（零 113 MB 线段 VBO、零 Canvas2D 重绘）；
  * - 矢量刀路（`toolpath.packed` / `toolpath.segments`）：单份 `BufferGeometry`（`position + aCumSec + aPower`）+ GLSL 着色器，显存减半且倒拖 O(1)。
  */
-export function rebuildToolpathLines(ctx, { toolpath, matThick, matName = "", showRapid }) {
+export function rebuildToolpathLines(
+  ctx,
+  { toolpath, matThick, matName = "", materialLook = null, minimal = false, showRapid },
+) {
   if (!ctx) return;
   const { toolpathGroup } = ctx;
   clearAndDispose(toolpathGroup);
@@ -198,14 +203,16 @@ export function rebuildToolpathLines(ctx, { toolpath, matThick, matName = "", sh
   ctx.todoCutLine = null;
   ctx.rapidLine = null;
   ctx.arrowLine = null;
+  ctx.envelopeLine = null;
   ctx.cometLine = null;
   ctx.cutVertexPrefix = null;
   ctx.useCanvasBurnForVector = false;
   ctx.toolpathVersion = (ctx.toolpathVersion || 0) + 1;
 
-  const style = burnStyleFor(matName);
+  const palette = ctx.palette || stagePalette(ctx.theme || "dark");
+  const style = burnStyleFor(matName, materialLook);
   const burnColor = new THREE.Vector3(style.vec[0], style.vec[1], style.vec[2]);
-  const todoColor = new THREE.Vector3(0x67 / 255, 0xe8 / 255, 0xf9 / 255);
+  const todoColor = new THREE.Vector3(palette.todoLineRgb[0], palette.todoLineRgb[1], palette.todoLineRgb[2]);
   const surfaceY = matThick + 0.45;
   const rapidY = matThick + 2.0;
 
@@ -213,7 +220,7 @@ export function rebuildToolpathLines(ctx, { toolpath, matThick, matName = "", sh
   // 分支 A：光栅位图 GPU 掩码着色器（仅 2 个三角形 + 1 张 R8 纹理）
   // =========================================================================
   if (toolpath?.raster?.rows?.count > 0) {
-    addEnvelopeBox(toolpathGroup, toolpath.bounds, matThick);
+    if (!minimal) addEnvelopeBox(ctx, toolpathGroup, toolpath.bounds, matThick, palette);
     const r = toolpath.raster;
     const maxTex = Math.max(1024, ctx.renderer?.capabilities?.maxTextureSize || 4096);
     let texData = r.maskU8;
@@ -287,7 +294,7 @@ export function rebuildToolpathLines(ctx, { toolpath, matThick, matName = "", sh
       rapidPos[rPtr++] = rapidY;
       rapidPos[rPtr++] = -rows.yMm[i];
     }
-    addRapidAndArrowLines(ctx, toolpathGroup, rapidPos.subarray(0, rPtr), null, showRapid);
+    addRapidAndArrowLines(ctx, toolpathGroup, rapidPos.subarray(0, rPtr), null, showRapid, palette);
     addCometLine(ctx, toolpathGroup);
     return;
   }
@@ -302,7 +309,7 @@ export function rebuildToolpathLines(ctx, { toolpath, matThick, matName = "", sh
   const totalCount = packed ? packed.count : segments ? segments.length : 0;
   if (totalCount === 0) return;
 
-  addEnvelopeBox(toolpathGroup, toolpath.bounds, matThick);
+  if (!minimal) addEnvelopeBox(ctx, toolpathGroup, toolpath.bounds, matThick, palette);
 
   let cutCount = 0;
   let rapidCount = 0;
@@ -462,6 +469,7 @@ export function rebuildToolpathLines(ctx, { toolpath, matThick, matName = "", sh
     rapidPos ? rapidPos.subarray(0, rPtr) : null,
     arrowBuf ? arrowBuf.subarray(0, aPtr) : null,
     showRapid,
+    palette,
   );
   addCometLine(ctx, toolpathGroup);
 }

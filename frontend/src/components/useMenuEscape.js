@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { getTopmostModalContainer } from "./AppDialog.jsx";
+import { getTopmostModalContainer } from "../ui/modalStack.js";
 
 /**
  * 页面内浮层菜单（切换运行方式、更多）打开时带的属性。

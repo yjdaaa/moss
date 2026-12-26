@@ -1,4 +1,4 @@
-import { getTopmostModalContainer } from "./components/AppDialog.jsx";
+import { getTopmostModalContainer } from "./ui/modalStack.js";
 import { OPEN_MENU_ATTR } from "./components/useMenuEscape.js";
 
 const KEY_DRAWER = '[data-testid="key-manager-drawer-root"]';
@@ -36,8 +36,7 @@ export function closeTopLayer() {
     return pressEscape(dialog.contains(focused) ? focused : dialog) ? "closed" : "blocked";
   }
   const toggle =
-    visible(".draw-drawer.is-open #draw-drawer-close")
-    || visible(EXCALIDRAW_SIDEBAR_CLOSE)
+    visible(EXCALIDRAW_SIDEBAR_CLOSE)
     || (visible(EXCALIDRAW_MAIN_MENU) && visible(EXCALIDRAW_MENU_TOGGLE))
     || (visible(EXCALIDRAW_STYLE_PANEL) && !visible(EXCALIDRAW_TEXT) && visible(EXCALIDRAW_STYLE_TOGGLE));
   // Excalidraw 自己处理 Esc，但不标记 defaultPrevented

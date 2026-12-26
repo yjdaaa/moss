@@ -4,7 +4,7 @@ import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { VoiceGroup } from "./VoiceLayout.jsx";
 
-export default function VoiceKnowledgeCard() {
+export function useKnowledge() {
   const [roots, setRoots] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [busyId, setBusyId] = useState("");
@@ -114,6 +114,11 @@ export default function VoiceKnowledgeCard() {
     }
   };
 
+  return { roots, loaded, busyId, picking, loadError, result, pickFolder, toggleRoot, reindexRoot, removeRoot };
+}
+
+export default function VoiceKnowledgeCard() {
+  const { roots, loaded, busyId, picking, loadError, result, pickFolder, toggleRoot, reindexRoot, removeRoot } = useKnowledge();
   const enabledCount = roots.filter((r) => r.enabled !== false).length;
   const summary = loadError
     ? "读取失败"

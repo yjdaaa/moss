@@ -138,7 +138,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
     const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
     const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/materialLabState.js");
-    const { SideNav } = await server.ssrLoadModule("/src/components/SideNav.jsx");
+    const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { FoldHeader } = await server.ssrLoadModule("/src/components/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/components/ConsoleDrawer.jsx");
     const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx");
@@ -201,7 +201,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     let navHtmlCache;
     const getNavHtml = () => (navHtmlCache ??= renderToStaticMarkup(
-      React.createElement(SideNav, { currentPath: "/", onNavigate: () => {}, showVoice: true }),
+      React.createElement(ShellTopBar, { activeTab: "home", onNavigate: () => {}, onEmergencyStop: () => {} }),
     ));
 
     let monitorHtmlCache;
@@ -421,8 +421,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinHtml, /id="twin-conn-summary"/);
     assert.match(twinHtml, /id="twin-open-connection"[\s\S]*?修改连接/);
     assert.match(twinHtml, /已连接/);
-    const mainSrc = readFileSync(path.join(srcRoot, "main.jsx"), "utf8");
-    assert.match(mainSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
+    const shellSrc = readFileSync(path.join(srcRoot, "app/AppShell.jsx"), "utf8");
+    assert.match(shellSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
     });
 
     // ---------- B5 ----------
@@ -649,7 +649,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const twinHtml = getTwinHtml();
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
-    const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
+    const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { SendOverlay } = await server.ssrLoadModule("/src/components/SendOverlay.jsx");
     const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
 
@@ -700,11 +700,11 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(closeModalHtml, /左侧栏底部的「偏好设置」/);
     assert.doesNotMatch(navHtml, /窗口右上角/);
 
-    // 4. 顶栏、实验室与发送覆盖层去掉重复英文小标，画板根节点不再嵌套 <main>
+    // 4. 新外壳顶栏、实验室与发送覆盖层去掉重复英文小标，画板根节点不再嵌套 <main>
     const topHtml = renderToStaticMarkup(
-      React.createElement(Navbar, { currentPath: "/twin", onNavigate: () => {}, onEmergencyStop: () => {} }),
+      React.createElement(ShellTopBar, { activeTab: "device", onNavigate: () => {}, onEmergencyStop: () => {} }),
     );
-    assert.match(topHtml, /<h1 class="ob-title">数字孪生舱<\/h1>/);
+    assert.match(topHtml, /id="nav-estop"/);
     assert.doesNotMatch(topHtml, /DIGITAL TWIN 3D|LASER FORGE/);
     assert.doesNotMatch(paramsHtml, />(Raster|Outline|Cut)<\/small>|Passes/);
     assert.match(paramsHtml, /加工遍数/);
@@ -715,24 +715,24 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(overlaySendingHtml, /正在与控制器通信，请勿关闭页面/);
     assert.doesNotMatch(drawSrc, /<main\s+className="app-shell/);
 
-    // 5. 选择框、侧栏待审批徽标、底部抽屉可折叠与加工内容按钮对齐
+    // 5. 选择框、顶栏待审批提醒胶囊、底部抽屉可折叠与加工内容按钮对齐
     const localModelsSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LocalModelsGroup.jsx"), "utf8");
     const consoleSrc = readFileSync(path.join(srcRoot, "components/ConsoleDrawer.jsx"), "utf8");
 
     assert.match(localModelsSrc, /<SchemeCardsSection/, "本地模型顶部统一由 SchemeCardsSection 提供整套方案切换");
     assert.doesNotMatch(localModelsSrc, /ModelPairingGuide/, "旧版重复的按场景选模型折叠条已收口至一键套用方案");
 
-    const sideBadgeHtml = renderToStaticMarkup(
-      React.createElement(SideNav, {
-        currentPath: "/",
+    const topBadgeHtml = renderToStaticMarkup(
+      React.createElement(ShellTopBar, {
+        activeTab: "home",
         onNavigate: () => {},
-        showVoice: true,
+        onEmergencyStop: () => {},
+        approvalsEnabled: true,
         approvalCount: 3,
-        collapsed: true,
       }),
     );
-    assert.match(sideBadgeHtml, /class="ob-nav-badge"[^>]*>3</, "侧栏语音中心展示待审批徽标");
-    assert.match(sideBadgeHtml, /语音中心（3 项待审批）/, "收起侧栏时悬停标题附带待审批数量");
+    assert.match(topBadgeHtml, /id="nav-approvals"/, "新顶栏在有待审批请求时展示醒目提醒胶囊");
+    assert.match(topBadgeHtml, /3 个请求等你同意/, "待审批胶囊清晰显示数量");
 
     const drawerTabsHtml = renderToStaticMarkup(
       React.createElement(ConsoleDrawer, { logs: [], onClear: () => {}, mcpStatus: { configured: true, connected: true } }),
@@ -801,9 +801,9 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.doesNotMatch(src, /className="btn-ghost"|className="btn-link"/, `${rel} 不得遗留缺 .btn 基类或未定义的 .btn-link 类名`);
     }
-    const voicePageSrc = readFileSync(path.join(srcRoot, "pages/VoicePage.jsx"), "utf8");
-    assert.match(voicePageSrc, /<VoiceMcpCard defaultOpen=\{false\} active=\{activeTab === "features"\} \/>/);
-    assert.match(voicePageSrc, /<VoiceAgentCard\s+active=\{activeTab === "features"\}\s+strictEnabled=\{[^}]+\}\s+onEnableStrict=\{toggleStrict\}\s*\/>/);
+    const voicePageSrc = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
+    assert.match(voicePageSrc, /<VoiceMcpCard defaultOpen=\{false\} active \/>/);
+    assert.match(voicePageSrc, /<VoiceAgentCard\s+active\s+strictEnabled=\{[^}]+\}\s+onEnableStrict=\{toggleStrict\}\s*\/>/);
     const agentSrc = readFileSync(path.join(srcRoot, "components/VoiceAgentCard.jsx"), "utf8");
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 
@@ -952,6 +952,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     const drawMat220Html = renderToStaticMarkup(
       React.createElement(DrawMaterialCard, {
+        panel: "size",
         form: {
           material: "椴木",
           thickness_mm: "3",
@@ -993,11 +994,12 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         maxHeightMm: 180,
       }),
     );
-    assert.match(drawMat220Html, /id="draw-width-mm"[^>]*max="220"[^>]*placeholder="自动 \(≤220\)"/);
-    assert.match(drawMat220Html, /id="draw-height-mm"[^>]*max="180"[^>]*placeholder="自动 \(≤180\)"/);
+    assert.match(drawMat220Html, /<input(?=[^>]*id="draw-width-mm")(?=[^>]*max="220")[^>]*placeholder="自动 \(≤220\)"/);
+    assert.match(drawMat220Html, /<input(?=[^>]*id="draw-height-mm")(?=[^>]*max="180")[^>]*placeholder="自动 \(≤180\)"/);
 
     const drawMatManualHtml = renderToStaticMarkup(
       React.createElement(DrawMaterialCard, {
+        panel: "size",
         form: {
           material: "椴木",
           thickness_mm: "3",
@@ -1049,7 +1051,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         onResetManualLimits: () => {},
       }),
     );
-    assert.match(drawMatManualHtml, /当前机器行程：手填 400×300 mm/);
+    assert.match(drawMatManualHtml, /当前机器行程[\s\S]*?手填 400×300 mm/);
     assert.match(drawMatManualHtml, /id="draw-restore-hardware-limits"[\s\S]*?恢复为固件值/);
     assert.match(drawMatManualHtml, /大于固件报告的 300×200 mm，发送时仍按固件行程拦截/);
 
@@ -1207,7 +1209,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     );
     assert.match(unknownSendHtml, /id="draw-cancel-job-btn"[\s\S]*?取消任务/, "请求结果未知（HTTP 0 / 轮询失联）时保留取消任务按钮");
     assert.match(unknownSendHtml, /状态未知，请到设备旁确认/, "F6：jobStatusUnknown 时进度头显示状态未知提示");
-    assert.doesNotMatch(unknownSendHtml, /正在流式下发刀路/, "F6：状态未知时不得声称正在流式下发刀路");
+    assert.doesNotMatch(unknownSendHtml, /<b>正在刻<\/b>/, "F6：状态未知时不得声称正在刻");
 
     const explicitUnknownSendHtml = renderToStaticMarkup(
       React.createElement(DrawSendCard, {
@@ -1216,7 +1218,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       }),
     );
     assert.match(explicitUnknownSendHtml, /状态未知，请到设备旁确认/, "F6：status=unknown 时显示状态未知提示");
-    assert.doesNotMatch(explicitUnknownSendHtml, /正在流式下发刀路/);
+    assert.doesNotMatch(explicitUnknownSendHtml, /<b>正在刻<\/b>/);
+    assert.match(runningSendHtml, /<b>正在刻<\/b>/);
 
     const dirtyParamsHtml = renderToStaticMarkup(
       React.createElement(LabParamsPanel, {
@@ -1315,7 +1318,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         maxHeightMm: 100,
       }),
     );
-    assert.match(drawRasterHtml, /class="dimension-grid"[\s\S]*?id="draw-image-mode"[\s\S]*?id="draw-image-interval-scale"/, "画板光栅模式转换方式与行间距倍数并排 2 列对齐");
+    assert.match(drawRasterHtml, /id="draw-image-options"[\s\S]*?id="draw-image-mode"[\s\S]*?id="draw-image-interval-scale"/, "转换方式与行间距倍数收在同一段里");
     });
 
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
@@ -1438,14 +1441,14 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const tracesSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LiveDebugTraces.jsx"), "utf8");
     assert.match(tracesSrc, /if \(!surfaceVisible\)\s*\{\s*pendingAutoPlayKeyRef\.current = "";\s*return;\s*\}/, "收起状态下禁止自动开播录音");
 
-    const labPageSrc = readFileSync(path.join(srcRoot, "pages/MaterialLabPage.jsx"), "utf8");
-    const sendMatrixFn = labPageSrc.slice(
-      labPageSrc.indexOf("const handleSendMatrix = async () =>"),
-      labPageSrc.indexOf("const startMatrixPolling ="),
+    const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
+    const sendMatrixFn = testBurnSrc.slice(
+      testBurnSrc.indexOf("const handleSendMatrix = useCallback("),
+      testBurnSrc.indexOf("const generateAndSend = useCallback("),
     );
     assert.ok(
       sendMatrixFn.indexOf("await showConfirm(") > 0
-        && sendMatrixFn.indexOf("if (matrixStaleRef.current || matrixIdRef.current !== matrixId)") > sendMatrixFn.indexOf("await showConfirm("),
+        && sendMatrixFn.indexOf("if (matrixStaleRef.current || matrixIdRef.current !== activeId)") > sendMatrixFn.indexOf("await showConfirm("),
       "标定矩阵发送在确认弹窗返回后必须重查 matrixStaleRef",
     );
 

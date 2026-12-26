@@ -944,21 +944,16 @@ mod tests {
         ] {
             assert!(builtin_card.contains(card), "主语音页需要 {card}");
         }
+        // 固件与唤醒词改由“显示与声音”各页直接调用同一套受控命令，页面仍挂在主窗口小智页
+        let display_pages =
+            include_str!("../../../../frontend/src/features/voice/DisplayPages.jsx");
+        for hook in ["useFirmware()", "useWakeWord("] {
+            assert!(display_pages.contains(hook), "主语音页需要 {hook}");
+        }
         let voice_page = include_str!("../../../../frontend/src/pages/VoicePage.jsx");
         assert!(
-            voice_page.contains("<VoiceFirmwareCard"),
-            "固件卡挂在“设备”标签"
-        );
-        // n69：“唤醒词与音量”标签并入“设备”，唤醒词卡由 VoiceWakeWordSection 挂载
-        assert!(
-            voice_page.contains("<VoiceWakeWordSection"),
-            "唤醒词区块挂在“设备”标签"
-        );
-        let wake_section =
-            include_str!("../../../../frontend/src/components/VoiceWakeWordSection.jsx");
-        assert!(
-            wake_section.contains("<VoiceWakeWordCard"),
-            "唤醒词卡挂在主窗口语音中心"
+            voice_page.contains("/DisplayPages.jsx"),
+            "固件与唤醒词页挂在主窗口小智页"
         );
     }
 

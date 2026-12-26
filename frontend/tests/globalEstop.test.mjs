@@ -498,8 +498,8 @@ test("双设备切页急停：隐藏画板有在途任务时补发，空闲时�
 
 test("DrawPage 隐藏时沿用提交时的目标，当前浏览器设置仅供空闲可见画板使用", () => {
   const drawSource = readPageSource("pages/DrawPage.jsx");
-  const mainSource = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(mainSource, /<DrawPage[^>]*\bactive=\{drawActive\}/);
+  const shellSource = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
+  assert.match(shellSource, /<DrawPage[^>]*\bactive=\{drawActive\}/);
   assert.match(drawSource, /usePageEmergencyStop\(\s*\(\) => drawEstopContexts\(\{[^}]*inFlight: inFlightJobsRef\.current\.values/);
   assert.match(drawSource, /const inFlight = \{ jobId: workflowId, target: estopTargetArgs\(form\) \}/);
 });
@@ -599,7 +599,10 @@ test("同一作业编号和两个明确目标时，各只向匹配的设备写�
 test("确认发送的响应丢失时，画板继续轮询原任务并保留急停目标", () => {
   const source = readPageSource("pages/DrawPage.jsx");
   assert.match(source, /else if \(res.status === 0\) \{[^}]*startDrawJobPolling\(workflowId, inFlight\);/);
-  assert.match(source, /if \(!inFlight.stop\) inFlightJobsRef.current.delete\(workflowId\)/);
+  assert.match(
+    source,
+    /if \(!inFlight\.stop\)\s*\{\s*inFlightJobsRef\.current\.delete\(workflowId\);\s*settleInFlight\(workflowId\);\s*\}/,
+  );
 });
 
 test("后端已连接 target_key 解析急停参数与无任务页已连接兜底目标", () => {
@@ -719,6 +722,7 @@ test("顶栏急停：页面按表单通道接手、实际已连接的是另一�
 
 test("顶栏急停：页面已认领或后端已停下同一已连接设备时不重复补发；查询失败时照样补发", async () => {
   const connectedTarget = estopTargetFromDescription("serial:COM3:115200");
+  const serialStop = { action: "emergency_stop", confirmed: true, connection_mode: "serial", port: "COM3", baudrate: 115200 };
   const sendCalls = [];
   const sendStop = async (path, data) => {
     sendCalls.push(data);
@@ -738,10 +742,11 @@ test("顶栏急停：页面已认领或后端已停下同一已连接设备时�
     { connectedTarget },
   );
   off();
-  assert.equal(outcome.connectedFallback, null);
-  assert.equal(sendCalls.length, 0);
+  assert.equal(outcome.connectedFallback, null, "页面认领后由页面报告，顶栏不再多报一份");
+  assert.deepEqual(sendCalls, [serialStop], "按下时已直接发给连着的设备");
 
-  // 后端已按任务停下同一台 running 设备
+  // 后端登记的任务就在这台设备上：直发成功即停下，不再按任务编号重发
+  sendCalls.length = 0;
   outcome = await triggerTopbarEmergencyStop(
     async () => ({ ok: true, data: { success: true, result: { jobs: [{ job_id: "wf-1", target: "serial:COM3:115200", state: "running" }] } } }),
     sendStop,
@@ -750,7 +755,7 @@ test("顶栏急停：页面已认领或后端已停下同一已连接设备时�
   );
   assert.equal(outcome.kind, "sent");
   assert.equal(outcome.connectedFallback, null);
-  assert.equal(sendCalls.length, 1);
+  assert.deepEqual(sendCalls, [serialStop]);
 
   // 查询失败：不只提示，按已连接设备补发
   sendCalls.length = 0;
@@ -762,7 +767,69 @@ test("顶栏急停：页面已认领或后端已停下同一已连接设备时�
   );
   assert.equal(outcome.kind, "lookup_failed");
   assert.equal(outcome.connectedFallback.kind, "sent");
-  assert.deepEqual(sendCalls, [{ action: "emergency_stop", confirmed: true, connection_mode: "serial", port: "COM3", baudrate: 115200 }]);
+  assert.deepEqual(sendCalls, [serialStop]);
+});
+
+const NET_A = "192.0.2.10:23";
+const connectedA = estopTargetFromDescription(NET_A);
+const jobsReply = (...jobs) => async () => ({ ok: true, data: { success: true, result: { jobs } } });
+
+test("顶栏急停：连着哪台就立刻发给哪台，不等任务查询", async () => {
+  const sent = [];
+  let releaseLookup;
+  const pending = triggerTopbarEmergencyStop(
+    () => new Promise((resolve) => { releaseLookup = resolve; }),
+    async (path, data) => { sent.push(data); return { ok: true, data: { success: true, result: "0x18 已写出" } }; },
+    () => false,
+    { connectedTarget: connectedA, pageDeadlineMs: 5_000 },
+  );
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ action: "emergency_stop", confirmed: true, ...connectedA }], "查询还挂着，急停必须已经发出");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  releaseLookup({ ok: false, status: 0, data: { success: false } });
+  const outcome = await pending;
+  assert.equal(outcome.connectedFallback.kind, "sent");
+  assert.equal(sent.length, 1);
+});
+
+test("顶栏急停：几条任务记录都在连着的这台上时不说“多个停止目标”；别的设备上还有任务才提示", async () => {
+  const sent = [];
+  const sendStop = async (path, data) => { sent.push(data); return { ok: true, data: { success: true, result: "0x18 已写出" } }; };
+  const same = await triggerTopbarEmergencyStop(
+    jobsReply({ job_id: "a", target: NET_A, state: "running" }, { job_id: "b", target: NET_A, state: "running" }),
+    sendStop, () => false, { connectedTarget: connectedA },
+  );
+  assert.equal(same.kind, "sent");
+  assert.equal(same.connectedFallback, null, "同一台只报一次");
+  assert.equal(sent.length, 1);
+
+  const mixed = await triggerTopbarEmergencyStop(
+    jobsReply({ job_id: "a", target: NET_A, state: "running" }, { job_id: "b", target: "192.0.2.11:23", state: "running" }),
+    sendStop, () => false, { connectedTarget: connectedA },
+  );
+  assert.equal(mixed.kind, "ambiguous");
+  assert.deepEqual(mixed.jobs.map((job) => job.job_id), ["b"], "只提示没停到的那台");
+  assert.equal(mixed.connectedFallback.kind, "sent");
+});
+
+test("顶栏急停：直发没成功时改按任务编号再试，任一成功即报已发送，都失败只报一次失败", async () => {
+  for (const jobRouteOk of [true, false]) {
+    const sent = [];
+    const outcome = await triggerTopbarEmergencyStop(
+      jobsReply({ job_id: "wf-1", target: NET_A, state: "unknown" }),
+      async (path, data) => {
+        sent.push(data);
+        const ok = Boolean(data.job_id) && jobRouteOk;
+        return { ok, data: { success: ok, result: ok ? "0x18 已写出" : "连接失败" } };
+      },
+      () => false,
+      { connectedTarget: connectedA },
+    );
+    assert.deepEqual(sent.map((body) => body.job_id || ""), ["", "wf-1"]);
+    assert.equal(outcome.kind, jobRouteOk ? "sent" : "failed");
+    assert.equal(outcome.connectedFallback, null);
+    assert.equal(outcome.untargeted, null);
+  }
 });
 
 test("页面急停目标补上实际已连接设备，同一设备不重复；多目标结果任一失败按失败报告", () => {
@@ -782,9 +849,9 @@ test("页面急停目标补上实际已连接设备，同一设备不重复；�
   ]);
   assert.deepEqual(mergePageEstopOutcomes([{ kind: "sent", message: "a" }, { kind: "failed", message: "b" }]), { kind: "failed", message: "a；b" });
   assert.deepEqual(mergePageEstopOutcomes([{ kind: "sent", message: "a" }]), { kind: "sent", message: "a" });
-  for (const page of ["HomePage", "MaterialLabPage", "TwinPage"]) {
-    const source = readFileSync(new URL(`../src/pages/${page}.jsx`, import.meta.url), "utf8");
-    assert.match(source, /usePageEmergencyStop\(\s*\(\) => withConnectedEstopTarget\(/, page);
+  for (const rel of ["pages/HomePage.jsx", "features/materials/useTestBurn.js", "pages/TwinPage.jsx"]) {
+    const source = readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8");
+    assert.match(source, /usePageEmergencyStop\(\s*\(\) => withConnectedEstopTarget\(/, rel);
   }
   // DrawPage 可见时同样补上实际已连接的通道，隐藏时只向本页在途提交目标发急停而不抢占当前页
   const drawFormTarget = estopTargetArgs({ connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" });
@@ -799,4 +866,361 @@ test("页面急停目标补上实际已连接设备，同一设备不重复；�
     drawEstopContexts({ active: false, target: drawFormTarget, connectionStatus: status, inFlight: [] }),
     [],
   );
+});
+
+test("【安全】多设备急停失败与未知组合：页面/在途认领另一台时绝不吞掉失败或 lookup_failed，同一台不重复报", async () => {
+  const { estopResultView } = await import("../src/app/useGlobalEstop.js");
+  const targetA = estopTargetFromDescription("192.0.2.10:23");
+  const targetB = estopTargetFromDescription("192.0.2.11:23");
+
+  // 1. 连着 A、任务在 B，B 写出失败，页面认领了 A（pageHandled=true）：必须明确报告 B 没停住、请用实体急停
+  {
+    const bus = new EventTarget();
+    const offPageA = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "", target: targetA }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        jobsReply({ job_id: "wf-b", target: "192.0.2.11:23", state: "running" }),
+        async (_path, body) => {
+          const isA = body.host === "192.0.2.10";
+          return {
+            ok: isA,
+            data: { success: isA, result: isA ? "0x18 已写出到 A" : "写入超时" },
+          };
+        },
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "failed");
+      assert.equal(outcome.pageHandled, true);
+      const dialogs = estopResultView(outcome);
+      assert.equal(dialogs.length, 1, `必须弹出 B 失败提示，实际 ${JSON.stringify(dialogs)}`);
+      assert.equal(outcome.outcomeTargetClaimed, false, "B 未被页面认领，绝不能被 pageHandled 吞掉");
+      assert.equal(dialogs[0].tone, "error");
+      assert.match(dialogs[0].message, /192\.0\.2\.11:23/, "必须明确说出是哪台设备没停住");
+      assert.match(dialogs[0].message, /实体急停/);
+    } finally {
+      offPageA();
+    }
+  }
+
+  // 2. 连着 A，A 的直发和按任务编号都失败，另一在途目标 B 成功：绝不丢掉 A 的失败
+  {
+    const bus = new EventTarget();
+    const offInFlightB = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "wf-b", target: targetB, consume: false }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        jobsReply({ job_id: "wf-a", target: "192.0.2.10:23", state: "running" }),
+        async (_path, body) => {
+          const isB = body.host === "192.0.2.11";
+          return {
+            ok: isB,
+            data: { success: isB, result: isB ? "0x18 已写出到 B" : "连接拒绝" },
+          };
+        },
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "failed");
+      assert.equal(outcome.pageHandled, true);
+      assert.equal(outcome.outcomeTargetClaimed, false, "A 未被页面认领，绝不能丢掉 A 的失败");
+      const dialogs = estopResultView(outcome);
+      assert.equal(dialogs.length, 1, `必须弹出 A 失败提示，实际 ${JSON.stringify(dialogs)}`);
+      assert.equal(dialogs[0].tone, "error");
+      assert.match(dialogs[0].message, /192\.0\.2\.10:23/, "必须明确说出是 A 没停住");
+      assert.match(dialogs[0].message, /实体急停/);
+    } finally {
+      offInFlightB();
+    }
+  }
+
+  // 3. lookup_failed 且页面认领了 A（pageHandled=true）：必须明确说明其他设备的任务状态未知
+  {
+    const bus = new EventTarget();
+    const offPageA = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "", target: targetA }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        async () => ({ ok: false, status: 500, data: { success: false } }),
+        async () => ({ ok: true, data: { success: true, result: "0x18 已写出到 A" } }),
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "lookup_failed");
+      assert.equal(outcome.pageHandled, true);
+      const dialogs = estopResultView(outcome);
+      assert.equal(dialogs.length, 1, `lookup_failed 必须提示其他设备状态未知，实际 ${JSON.stringify(dialogs)}`);
+      assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+      assert.match(dialogs[0].message, /实体急停/);
+    } finally {
+      offPageA();
+    }
+  }
+
+  // 4. 同一台设备 A 失败但已被页面认领接手重试报告：顶栏不重复报同一台
+  {
+    const bus = new EventTarget();
+    const offPageA = onEmergencyStop(
+      createPageEstopResponder(() => ({ jobId: "wf-a", target: targetA }), () => {}),
+      bus,
+      { byTarget: true },
+    );
+    try {
+      const outcome = await triggerTopbarEmergencyStop(
+        jobsReply({ job_id: "wf-a", target: "192.0.2.10:23", state: "running" }),
+        async () => ({ ok: false, data: { success: false, result: "连接拒绝" } }),
+        (opts) => requestEmergencyStop(bus, opts),
+        { connectedTarget: targetA },
+      );
+      assert.equal(outcome.kind, "failed");
+      assert.equal(outcome.outcomeTargetClaimed, true, "同一台 A 已被页面认领");
+      assert.deepEqual(estopResultView(outcome), [], "同一台已由页面接手报告，顶栏不重复报");
+    } finally {
+      offPageA();
+    }
+  }
+});
+
+test("B2 顶栏急停：连着 A 且 A 直发失败、同时别的设备 B 上也有任务记录时，必须先按任务编号给 A 补发再报告 B", async () => {
+  const { estopResultView } = await import("../src/app/useGlobalEstop.js");
+  const targetA = estopTargetFromDescription("192.0.2.10:23");
+
+  // 1. A 直发失败，但按 job_id 补发 A 成功 -> 必须发出 job_id: "wf-a"，最终报 A 已补发 + 提示 B
+  {
+    const calls = [];
+    const outcome = await triggerTopbarEmergencyStop(
+      jobsReply(
+        { job_id: "wf-a", target: "192.0.2.10:23", state: "running" },
+        { job_id: "wf-b", target: "192.0.2.11:23", state: "unknown" },
+      ),
+      async (_path, body) => {
+        calls.push(body);
+        const ok = body.job_id === "wf-a";
+        return { ok, data: { success: ok, result: ok ? "0x18 已经原任务通道写出" : "直连打开失败" } };
+      },
+      () => false,
+      { connectedTarget: targetA },
+    );
+    assert.ok(
+      calls.some((c) => c.job_id === "wf-a"),
+      `B2：直发失败后即使 B 上有任务也必须按 wf-a 给 A 补发，实际 calls=${JSON.stringify(calls)}`,
+    );
+    assert.equal(outcome.kind, "ambiguous");
+    assert.deepEqual(outcome.jobs.map((j) => j.job_id), ["wf-b"]);
+    assert.equal(outcome.connectedFallback?.kind, "sent");
+    const dialogs = estopResultView(outcome);
+    assert.equal(dialogs.length, 1);
+    assert.match(dialogs[0].message, /已向当前已连接设备补发急停 0x18/);
+    assert.match(dialogs[0].message, /1 个可能仍在运行的任务/);
+  }
+
+  // 2. A 直发与按 job_id 补发都失败，且 B 上有任务 -> 先报 A 失败（含地址），再报 B 多个停止目标且绝不写“已补发急停 0x18”
+  {
+    const calls = [];
+    const outcome = await triggerTopbarEmergencyStop(
+      jobsReply(
+        { job_id: "wf-a", target: "192.0.2.10:23", state: "running" },
+        { job_id: "wf-b", target: "192.0.2.11:23", state: "running" },
+      ),
+      async (_path, body) => {
+        calls.push(body);
+        return { ok: false, data: { success: false, result: "连接被拒绝" } };
+      },
+      () => false,
+      { connectedTarget: targetA },
+    );
+    assert.ok(calls.some((c) => c.job_id === "wf-a"), "B2：必须尝试按 job_id 给 A 补发");
+    assert.equal(outcome.connectedFallback?.kind, "failed");
+    const dialogs = estopResultView(outcome);
+    assert.equal(dialogs.length, 2, `应同时报告 A 失败和 B 未知: ${JSON.stringify(dialogs)}`);
+    assert.equal(dialogs[0].tone, "error");
+    assert.match(dialogs[0].message, /192\.0\.2\.10:23/);
+    assert.doesNotMatch(dialogs[1].message, /已.*补发急停 0x18/, "A7：未证实成功绝不能写已补发急停 0x18");
+  }
+});
+
+test("A7 表驱动全组合矩阵：连着 A/没连 × 任务在 A/B/两台/没有/查询失败 × 成功/失败 × 页面认领与否（40 格每格断言最终显示）", async () => {
+  const { estopResultView } = await import("../src/app/useGlobalEstop.js");
+  const targetA = estopTargetFromDescription("192.0.2.10:23");
+
+  const connectedModes = [
+    { key: "connA", connectedTarget: targetA },
+    { key: "noConn", connectedTarget: null },
+  ];
+  const jobModes = [
+    { key: "jobA", getTargets: jobsReply({ job_id: "wf-a", target: "192.0.2.10:23", state: "running" }) },
+    { key: "jobB", getTargets: jobsReply({ job_id: "wf-b", target: "192.0.2.11:23", state: "running" }) },
+    {
+      key: "bothAB",
+      getTargets: jobsReply(
+        { job_id: "wf-a", target: "192.0.2.10:23", state: "running" },
+        { job_id: "wf-b", target: "192.0.2.11:23", state: "running" },
+      ),
+    },
+    { key: "none", getTargets: jobsReply() },
+    { key: "lookupFailed", getTargets: async () => ({ ok: false, status: 500, data: { success: false } }) },
+  ];
+  const sendModes = [
+    { key: "ok", ok: true, msg: "0x18 已写出" },
+    { key: "fail", ok: false, msg: "写入失败" },
+  ];
+  const pageModes = [
+    { key: "noClaim", claimed: false },
+    { key: "claimA", claimed: true },
+  ];
+
+  let checkedCells = 0;
+  for (const conn of connectedModes) {
+    for (const jm of jobModes) {
+      for (const sm of sendModes) {
+        for (const pm of pageModes) {
+          checkedCells += 1;
+          const label = `${conn.key} | ${jm.key} | ${sm.key} | ${pm.key}`;
+          const bus = new EventTarget();
+          const off = pm.claimed
+            ? onEmergencyStop(
+                createPageEstopResponder(() => ({ jobId: "", target: targetA }), () => {}),
+                bus,
+                { byTarget: true },
+              )
+            : () => {};
+          try {
+            const outcome = await triggerTopbarEmergencyStop(
+              jm.getTargets,
+              async () => ({ ok: sm.ok, data: { success: sm.ok, result: sm.msg } }),
+              (opts) => requestEmergencyStop(bus, opts),
+              { connectedTarget: conn.connectedTarget },
+            );
+            const late = outcome.untargeted ? await outcome.untargeted : undefined;
+            const dialogs = estopResultView(outcome, late);
+            const joined = dialogs.map((d) => `${d.title}:${d.tone}:${d.message}`).join("\n");
+
+            // 全局铁律 1：任务查询失败时，最终弹窗一律包含“其他设备的任务状态未知”
+            if (jm.key === "lookupFailed") {
+              assert.ok(dialogs.length >= 1, `[${label}] lookupFailed 必须有弹窗`);
+              assert.match(joined, /其他设备的任务状态未知/, `[${label}] 必须提示其他设备的任务状态未知: ${joined}`);
+            }
+
+            // 全局铁律 2：任何时候若发送失败（sm.key === "fail"），绝不能出现“已补发急停 0x18”或“已向当前已连接设备补发”
+            if (sm.key === "fail") {
+              assert.doesNotMatch(joined, /已.*补发急停 0x18/, `[${label}] 失败时不得谎称已补发: ${joined}`);
+              assert.doesNotMatch(joined, /已按当前已连接设备补发/, `[${label}] 失败时不得谎称已补发: ${joined}`);
+            }
+
+            // 全局铁律 3：按单元格精确验证最终显示内容
+            if (jm.key === "bothAB") {
+              assert.ok(dialogs.length >= 1, `[${label}] bothAB 必须有提示`);
+              assert.match(joined, /检测到 \d+ 个可能仍在运行的任务/, `[${label}] 必须提示检测到多个任务: ${joined}`);
+              if (conn.key === "noConn" && !pm.claimed && sm.key === "ok") {
+                assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+              } else {
+                assert.match(joined, /多个停止目标/, `[${label}] 必须提示多个停止目标: ${joined}`);
+              }
+              const expectFallbackSent = conn.key === "connA" && !pm.claimed && sm.key === "ok";
+              if (expectFallbackSent) {
+                assert.match(joined, /已向当前已连接设备补发急停 0x18/, `[${label}]: ${joined}`);
+              } else {
+                assert.doesNotMatch(joined, /已.*补发急停 0x18/, `[${label}] 未证实补发成功不得写已补发: ${joined}`);
+              }
+              if (conn.key === "connA" && !pm.claimed && sm.key === "fail") {
+                assert.match(joined, /192\.0\.2\.10:23/, `[${label}] 必须点名 A 失败: ${joined}`);
+                assert.ok(dialogs.some((d) => d.tone === "error"), `[${label}]: ${joined}`);
+              }
+            } else if (jm.key === "jobB") {
+              if (sm.key === "ok") {
+                if (pm.claimed && conn.key === "noConn") {
+                  // 页面认领了 A，但任务在 B 且 B 成功：由页面报 A；顶栏仅在未 pageHandled 时报 B，Wait: outcome.pageHandled=true
+                  assert.equal(dialogs.length, 0, `[${label}]: ${joined}`);
+                } else if (pm.claimed && conn.key === "connA") {
+                  assert.equal(dialogs.length, 0, `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                  assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+                  if (conn.key === "connA") {
+                    assert.match(dialogs[0].message, /另已向当前已连接设备补发/, `[${label}]: ${joined}`);
+                  }
+                }
+              } else {
+                // B 失败绝不能被页面认领 A 吞掉
+                assert.ok(dialogs.some((d) => d.tone === "error" && /192\.0\.2\.11:23/.test(d.message)), `[${label}] B 失败必须点名 B: ${joined}`);
+                if (conn.key === "connA" && !pm.claimed) {
+                  assert.ok(dialogs.some((d) => d.tone === "error" && /192\.0\.2\.10:23/.test(d.message)), `[${label}] A 也失败必须点名 A: ${joined}`);
+                }
+              }
+            } else if (jm.key === "jobA") {
+              if (sm.key === "ok") {
+                // connA + jobA 成功时：页面不重复认领（stoppedJob 已覆盖 A），顶栏报告“已发送急停”
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+              } else {
+                if (pm.claimed) {
+                  // 同一台 A 已被页面认领接手重试报告
+                  assert.equal(dialogs.length, 0, `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                  assert.match(dialogs[0].message, /192\.0\.2\.10:23/, `[${label}]: ${joined}`);
+                }
+              }
+            } else if (jm.key === "none") {
+              if (pm.claimed) {
+                assert.equal(dialogs.length, 0, `[${label}] 页面已认领 A 且无任务，由页面自行报告: ${joined}`);
+              } else if (conn.key === "connA") {
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                if (sm.key === "ok") {
+                  assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                  assert.match(dialogs[0].message, /192\.0\.2\.10:23/, `[${label}]: ${joined}`);
+                }
+              } else {
+                // 没连也没认领没任务 -> untargeted 补发结果
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                if (sm.key === "ok") {
+                  assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                  assert.match(dialogs[0].message, /实体急停/, `[${label}]: ${joined}`);
+                }
+              }
+            } else if (jm.key === "lookupFailed") {
+              if (conn.key === "connA" && !pm.claimed && sm.key === "fail") {
+                assert.equal(dialogs.length, 2, `[${label}] 应同时报 A 失败和查询失败状态未知: ${joined}`);
+                assert.equal(dialogs[0].tone, "error");
+                assert.match(dialogs[0].message, /192\.0\.2\.10:23/);
+                assert.match(dialogs[1].message, /其他设备的任务状态未知/);
+              } else if (conn.key === "connA" && !pm.claimed && sm.key === "ok") {
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+                assert.match(dialogs[0].message, /已按当前已连接设备补发/);
+              } else if (pm.claimed) {
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+              } else {
+                // noConn + noClaim + lookupFailed -> untargeted
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+                if (sm.key === "fail") {
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                }
+              }
+            }
+          } finally {
+            off();
+          }
+        }
+      }
+    }
+  }
+  assert.equal(checkedCells, 40, "表驱动矩阵必须覆盖全部 2×5×2×2 = 40 格");
 });

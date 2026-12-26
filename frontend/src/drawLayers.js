@@ -1,7 +1,7 @@
 /**
  * 创作画板多图层单任务（先雕后切 + 气泵 M7/M8/M9）纯逻辑（技术书 r95 / r96，S3）：
- * - 固定三层顺序：图片雕刻 (`image`) → 矢量雕刻 (`engrave`) → 切割 (`cut`)；
- * - 位图只能放图片雕刻层，切割层与矢量雕刻层只接受矢量元素；
+ * - 固定三层顺序：图片雕刻 (`image`) → 线条雕刻 (`engrave`) → 切割 (`cut`)；
+ * - 位图只能放图片雕刻层，切割层与线条雕刻层只接受矢量元素；
  * - 气泵能力完全以固件握手三态（`present` / `absent` / `unknown`）为准，无手动放行；
  * - 没有任何元素归层时不传 `layers`，旧单一刻法请求逐字节不变。
  */
@@ -36,9 +36,9 @@ export const DRAW_LAYER_SPECS = Object.freeze([
   },
   {
     kind: "engrave",
-    label: "矢量雕刻",
-    shortLabel: "雕刻",
-    assignLabel: "放入矢量雕刻",
+    label: "线条雕刻",
+    shortLabel: "线条",
+    assignLabel: "放入线条雕刻",
     defaultAir: false,
   },
   {
@@ -139,18 +139,18 @@ export function isBitmapDrawElement(el) {
   return Boolean(isLaserCanvasElement(el) && el.type === "image" && !isVectorImageElement(el));
 }
 
-/** 矢量雕刻层可用的 `vector_style`（切割由独立切割层承担，不传 `"cut"`）。 */
+/** 线条雕刻层可用的 `vector_style`（切割由独立切割层承担，不传 `"cut"`）。 */
 export function resolveEngraveLayerVectorStyle(rawVectorStyle) {
   return normalizeDrawVectorStyle(rawVectorStyle) === "fill" ? "fill" : "outline";
 }
 
 /** 每行只读刻法说明。 */
 export function layerModeReadonlyLabel(kind, { engraveVectorStyle = "outline" } = {}) {
-  if (kind === "image") return "光栅扫描";
+  if (kind === "image") return "逐行刻";
   if (kind === "engrave") {
-    return resolveEngraveLayerVectorStyle(engraveVectorStyle) === "fill" ? "矢量填充" : "矢量轮廓";
+    return resolveEngraveLayerVectorStyle(engraveVectorStyle) === "fill" ? "涂满" : "只描边";
   }
-  return "矢量切割（先内后外）";
+  return "切穿，先里后外";
 }
 
 /**
@@ -237,15 +237,15 @@ export function resolveLayerAssignmentButtons(
   }
 
   const disableNotice = hasBitmap && surfaceOnlyMaterial
-    ? `选中的元素包含位图图片（只能放入图片雕刻层）；${SURFACE_CUT_DISABLED_REASON}`
+    ? `选中的图形里有图片（只能放入图片雕刻层）；${SURFACE_CUT_DISABLED_REASON}`
     : hasBitmap
-      ? "选中的元素包含位图图片：位图只能放入图片雕刻层"
+      ? "选中的图形里有图片：图片只能放入图片雕刻层"
       : surfaceOnlyMaterial
         ? SURFACE_CUT_DISABLED_REASON
         : "";
   const cutDisabled = hasBitmap || surfaceOnlyMaterial;
   const cutReason = hasBitmap
-    ? "切割层只接受矢量图形，位图只能放入图片雕刻层"
+    ? "切割层只收线条图形，图片只能放入图片雕刻层"
     : surfaceOnlyMaterial
       ? SURFACE_CUT_DISABLED_REASON
       : "";
@@ -258,7 +258,7 @@ export function resolveLayerAssignmentButtons(
     image: { disabled: false, reason: "" },
     engrave: {
       disabled: hasBitmap,
-      reason: hasBitmap ? "位图只能放入图片雕刻层" : "",
+      reason: hasBitmap ? "图片只能放入图片雕刻层" : "",
     },
     cut: {
       disabled: cutDisabled,
@@ -303,8 +303,8 @@ export function assignElementsToDrawLayer(
   }
   if ((targetKind === "engrave" || targetKind === "cut") && chosen.some(isBitmapDrawElement)) {
     const reason = targetKind === "cut"
-      ? "切割层只接受矢量图形，位图只能放入图片雕刻层"
-      : "位图只能放入图片雕刻层，矢量雕刻层不能包含位图";
+      ? "切割层只收线条图形，图片只能放入图片雕刻层"
+      : "图片只能放入图片雕刻层，不能放进线条雕刻层";
     return { state: normalizeDrawLayersState(layersState), error: reason };
   }
   const next = normalizeDrawLayersState(layersState);

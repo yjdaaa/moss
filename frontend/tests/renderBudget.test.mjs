@@ -14,6 +14,9 @@ const REPO_DIR = path.resolve(SRC_DIR, "../..");
 /** backdrop-filter 规则上限（r85 起收紧至 19）。只给吸顶顶栏、弹窗、下拉菜单、固定浮层用；随页面滚动的大卡片与全高侧栏不得使用。 */
 export const BACKDROP_FILTER_RULE_BUDGET = 19;
 
+/** 新样式（src/ui/**）backdrop-filter 规则上限：遮罩、顶栏、底部导航、面板底栏、迷你条、.m-glass。 */
+export const NEW_UI_BACKDROP_FILTER_BUDGET = 6;
+
 /** 随页面滚动的大块流式容器与全高侧栏：不得挂 backdrop-filter（滚轮每动 1px 都会相对固定背景失效并重算数百万像素模糊）。 */
 const FORBIDDEN_SCROLL_FLOW_BLUR = new Set([
   ".hud-card",
@@ -39,10 +42,26 @@ const SMALL_ELEMENT_EXCEPTIONS = new Set([
 /** 循环动画只允许动这些属性：交给合成器，不触发逐帧布局 / 重绘。 */
 const COMPOSITOR_ONLY = new Set(["transform", "opacity"]);
 
+function walkCss(dir, acc = []) {
+  if (!fs.existsSync(dir)) return acc;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkCss(full, acc);
+    else if (entry.isFile() && entry.name.endsWith(".css")) acc.push(full);
+  }
+  return acc;
+}
+
 function readCssFiles() {
-  const dir = path.join(SRC_DIR, "styles");
-  const files = [path.join(SRC_DIR, "styles.css"), ...fs.readdirSync(dir).filter((f) => f.endsWith(".css")).map((f) => path.join(dir, f))];
-  return files.map((file) => ({ file: path.relative(SRC_DIR, file), css: fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "") }));
+  const files = [
+    path.join(SRC_DIR, "styles.css"),
+    ...walkCss(path.join(SRC_DIR, "styles")),
+    ...walkCss(path.join(SRC_DIR, "ui")),
+  ];
+  return files.map((file) => ({
+    file: path.relative(SRC_DIR, file).replace(/\\/g, "/"),
+    css: fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""),
+  }));
 }
 
 const KEYFRAMES = /@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^}]*\})*)\s*\}/g;
@@ -69,11 +88,18 @@ const blurRules = rules.filter(({ body }) => {
 });
 
 test("backdrop-filter rules stay within the render budget", () => {
-  const list = blurRules.map((r) => `${r.file} ${r.selector}`).join("\n");
+  const legacyBlur = blurRules.filter((r) => !r.file.startsWith("ui/"));
+  const newUiBlur = blurRules.filter((r) => r.file.startsWith("ui/"));
+  const legacyList = legacyBlur.map((r) => `${r.file} ${r.selector}`).join("\n");
   assert.ok(
-    blurRules.length <= BACKDROP_FILTER_RULE_BUDGET,
-    `backdrop-filter 规则 ${blurRules.length} 条，超过预算 ${BACKDROP_FILTER_RULE_BUDGET}。每条都是一个随动态背景逐帧重算的模糊图层，` +
-      `优先复用外层卡片 / 面板已有的模糊；确需新增再调高预算并写明原因：\n${list}`,
+    legacyBlur.length <= BACKDROP_FILTER_RULE_BUDGET,
+    `旧样式 backdrop-filter 规则 ${legacyBlur.length} 条，超过预算 ${BACKDROP_FILTER_RULE_BUDGET}。每条都是一个随动态背景逐帧重算的模糊图层，` +
+      `优先复用外层卡片 / 面板已有的模糊；确需新增再调高预算并写明原因：\n${legacyList}`,
+  );
+  const newUiList = newUiBlur.map((r) => `${r.file} ${r.selector}`).join("\n");
+  assert.ok(
+    newUiBlur.length <= NEW_UI_BACKDROP_FILTER_BUDGET,
+    `新样式 src/ui backdrop-filter 规则 ${newUiBlur.length} 条，超过预算 ${NEW_UI_BACKDROP_FILTER_BUDGET}：\n${newUiList}`,
   );
 });
 
@@ -103,18 +129,11 @@ test("scrolling flow cards and full-height side rail do not carry backdrop-filte
   );
 });
 
-test("card spotlight custom properties block subtree inheritance, forward to pseudo-elements, and pause during scroll", () => {
-  const baseCss = fs.readFileSync(path.join(SRC_DIR, "styles/01-base.css"), "utf8");
-  assert.match(baseCss, /@property\s+--mx\s*\{[^}]*inherits:\s*false\s*;/, "--mx 必须声明 inherits: false，避免鼠标移动级联重算整卡子节点样式");
-  assert.match(baseCss, /@property\s+--my\s*\{[^}]*inherits:\s*false\s*;/, "--my 必须声明 inherits: false，避免鼠标移动级联重算整卡子节点样式");
-  assert.match(
-    baseCss,
-    /\.hud-card::before\s*,\s*\.hud-card::after\s*\{[^}]*--mx:\s*inherit\s*;[^}]*--my:\s*inherit\s*;/,
-    "inherits: false 下伪元素需显式声明 --mx/--my: inherit 才能读取卡片内联聚光坐标",
-  );
-  assert.match(baseCss, /\[data-scrolling="true"\]\s*\.hud-card::before/, "滚动期间须关闭卡片聚光伪元素过渡与遮罩重绘");
-  const spotlightSrc = fs.readFileSync(path.join(SRC_DIR, "spotlight.js"), "utf8");
-  assert.match(spotlightSrc, /dataset\?\.scrolling\s*===\s*["']true["']/, "spotlight.js 在滚动期间须跳过布局读取与属性写入");
+test("new shell keeps backdrop-filter off topbar and never mounts card spotlight", () => {
+  const shellCss = fs.readFileSync(path.join(SRC_DIR, "ui/shell.css"), "utf8");
+  const topRule = shellCss.match(/\.m-top\s*\{([^}]*)\}/)?.[1] || "";
+  assert.ok(topRule, "ui/shell.css 应定义 .m-top");
+  assert.doesNotMatch(topRule, /backdrop-filter/, "新顶栏不挂 backdrop-filter，既省渲染预算又避免建立层叠上下文");
 });
 
 test("Windows desktop WebView2 enables high-performance GPU while keeping wry default disabled features", () => {
@@ -177,14 +196,10 @@ test("wheel and touch listeners on window/document never block scrolling", () =>
   assert.deepEqual(offenders, [], "全局非 passive 的滚轮 / 触摸监听会让每次滚动都等主线程；需要拦截时只挂在具体元素上（如 TwinStage3D 视口）");
 });
 
-test("animated background stays cheap: ≤30 fps, half resolution, paused without rAF spin while scrolling", () => {
-  const src = fs.readFileSync(path.join(SRC_DIR, "components/CyberBackground.jsx"), "utf8");
-  const interval = Number(/const FRAME_INTERVAL_MS = (\d+)/.exec(src)?.[1]);
-  assert.ok(interval >= 33, `背景限帧间隔 ${interval}ms，不得低于 33ms（约 30 fps）：背景每变一帧，上面所有毛玻璃都要重算`);
-  assert.match(src, /const scale = lowPower \? 0\.33 : 0\.5;/, "等离子着色器以不高于 50% 分辨率渲染");
-  assert.match(src, /if \(time < scrollUntil\)/, "滚动期间暂停背景重绘");
-  assert.match(src, /cancelAnimationFrame\(animId\)/, "滚动暂停期间应取消 rAF 空转，避免 240Hz 屏每秒空转唤醒主线程");
-  assert.doesNotMatch(src, /powerPreference:\s*["']low-power["']/, "WebGL 不得强制绑定 low-power 核显");
+test("new shell does not load animated WebGL background", () => {
+  const mainSrc = fs.readFileSync(path.join(SRC_DIR, "main.jsx"), "utf8");
+  const shellSrc = fs.readFileSync(path.join(SRC_DIR, "app/AppShell.jsx"), "utf8");
+  assert.doesNotMatch(mainSrc + shellSrc, /CyberBackground/, "新版外壳已彻底移除动态 WebGL 背景");
 });
 
 test("vite config stubs unused Excalidraw mermaid/katex diagram bundle", () => {

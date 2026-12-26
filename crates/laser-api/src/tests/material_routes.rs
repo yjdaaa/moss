@@ -1022,6 +1022,9 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         .insert("wf-done-race".into(), dummy_job);
     let reservations: LaunchReservations =
         std::sync::Arc::new(std::sync::Mutex::new(LaunchReservationState::default()));
+    let materializer = crate::gcode_materializer::GcodeMaterializer::new();
+    let twin_cache = crate::twin_bundle_cache::TwinBundleCache::new();
+    let default_draft = crate::workflow::DraftOptions::default();
     let cancel_bytes = handle_workflow_store_request(
         store.as_ref(),
         "/api/workflow",
@@ -1030,16 +1033,22 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
             .unwrap(),
         crate::workflow::WorkflowStoreRequestContext {
             send_roots: &[],
+            generated_root: None,
+            upload_root: None,
             jobs: &jobs,
             reservations: &reservations,
+            materializer: &materializer,
+            twin_bundle_cache: &twin_cache,
             requested_spec: &Ok(laser_device::ConnectionSpec::Tcp {
                 host: "127.0.0.1".into(),
                 port: 23,
             }),
             launch: &|_, _, _, _| unreachable!(),
             verify_machine_binding: &|_, _| Ok(()),
+            draft_opts: &default_draft,
             pending_commit: None,
             dry_run_active: false,
+            launch_view: None,
         },
     );
     let cancel_str = String::from_utf8_lossy(&cancel_bytes);
@@ -1102,6 +1111,52 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         ) -> Result<bool, laser_runtime::SchemaError> {
             Err(laser_runtime::SchemaError::Busy)
         }
+        fn list_workflows(
+            &self,
+            _query: &laser_runtime::store::WorkflowQuery,
+        ) -> Result<Vec<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn replace_draft(
+            &self,
+            _old_id: &str,
+            _new_record: &laser_runtime::StoredRecord,
+        ) -> Result<laser_runtime::store::ReplaceDraftOutcome, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn delete_draft_if_eligible(
+            &self,
+            _draft_id: &str,
+            _max_updated_at: Option<f64>,
+        ) -> Result<Option<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn list_prunable_draft_ids(
+            &self,
+            _cutoff_unix: f64,
+            _max_keep: usize,
+            _exclude_ids: &[String],
+        ) -> Result<Vec<String>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn has_expired_drafts(
+            &self,
+            _cutoff_unix: f64,
+        ) -> Result<bool, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn count_prunable_drafts(&self) -> Result<usize, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
+        fn claim_draft_prune_window(&self, _now_unix: u64, _interval_secs: u64) -> bool {
+            false
+        }
+        fn find_referenced_artifact_names(
+            &self,
+            _candidates: &[String],
+        ) -> Result<std::collections::HashSet<String>, laser_runtime::SchemaError> {
+            Err(laser_runtime::SchemaError::Busy)
+        }
     }
     let grbl = std::sync::Arc::new(laser_device::FakeGrbl::new(std::iter::empty::<String>()));
     let active_cancel = laser_device::CancellationToken::default();
@@ -1130,16 +1185,22 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
             .unwrap(),
         crate::workflow::WorkflowStoreRequestContext {
             send_roots: &[],
+            generated_root: None,
+            upload_root: None,
             jobs: &err_jobs,
             reservations: &err_reservations,
+            materializer: &materializer,
+            twin_bundle_cache: &twin_cache,
             requested_spec: &Ok(laser_device::ConnectionSpec::Tcp {
                 host: "127.0.0.1".into(),
                 port: 23,
             }),
             launch: &|_, _, _, _| unreachable!(),
             verify_machine_binding: &|_, _| Ok(()),
+            draft_opts: &default_draft,
             pending_commit: None,
             dry_run_active: false,
+            launch_view: None,
         },
     );
     assert!(String::from_utf8_lossy(&err_bytes).starts_with("HTTP/1.1 500"));

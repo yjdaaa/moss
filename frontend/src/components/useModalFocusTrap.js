@@ -113,7 +113,7 @@ export function resolveModalTabWrap({ dialogEl, activeElement, shiftKey = false 
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   const contains = typeof dialogEl.contains === "function" ? dialogEl.contains(activeElement) : focusables.includes(activeElement);
-  if (!contains) {
+  if (!contains || activeElement === dialogEl) {
     return shiftKey ? last : first;
   }
   if (shiftKey && activeElement === first) {

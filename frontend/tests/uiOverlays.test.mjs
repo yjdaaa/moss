@@ -1,0 +1,263 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  MODAL_LAYER_ATTR,
+  MODAL_LAYER_SELECTOR,
+  getTopmostModalContainer,
+  isEscapeKeyEvent,
+  isTopmostModalBackdrop,
+} from "../src/ui/modalStack.js";
+import { getViteSsrServer } from "./_viteSsr.mjs";
+
+const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
+
+test("modalStack 统一识别旧弹窗与新 data-modal-layer，并正确比较层级栈", () => {
+  assert.match(MODAL_LAYER_SELECTOR, new RegExp(`\\[${MODAL_LAYER_ATTR}\\]`));
+
+  const oldSettings = { id: "settings", z: "115", closest: () => null };
+  const newSheet = { id: "sheet", z: "115", closest: () => null };
+  const newSheet2 = { id: "sheet2", z: "116", closest: () => null };
+  const newPicker = { id: "picker", z: "9999", closest: () => null };
+  const hiddenSheet = { id: "hidden", z: "9999", display: "none", closest: () => null };
+  const inObMain = { id: "in-ob-main", z: "200", closest: (s) => (s === ".ob-main" ? {} : null) };
+  const appDialogEl = { id: "app-dialog" };
+  const appDialogScrim = { id: "app-dialog-scrim", z: "150", contains: (child) => child === appDialogEl, closest: () => null };
+
+  const mockWin = {
+    getComputedStyle: (el) => ({
+      zIndex: el.z || "0",
+      display: el.display || "grid",
+      visibility: el.visibility || "visible",
+      opacity: el.opacity ?? "1",
+    }),
+  };
+  const makeDoc = (list, dialog = null) => ({
+    querySelector: (sel) => (sel === '[data-testid="app-dialog"]' ? dialog : null),
+    querySelectorAll: (sel) => (sel === MODAL_LAYER_SELECTOR ? list : []),
+  });
+
+  // 同层级后挂载优先（新 Sheet 在旧设置之后）
+  assert.equal(getTopmostModalContainer(makeDoc([oldSettings, newSheet]), mockWin), newSheet);
+  assert.equal(isTopmostModalBackdrop(newSheet, makeDoc([oldSettings, newSheet]), mockWin), true);
+  assert.equal(isTopmostModalBackdrop(oldSettings, makeDoc([oldSettings, newSheet]), mockWin), false);
+
+  // 叠第二层 Sheet 与 Picker 压在 Sheet 之上
+  assert.equal(getTopmostModalContainer(makeDoc([newSheet, newSheet2]), mockWin), newSheet2);
+  assert.equal(getTopmostModalContainer(makeDoc([newSheet, newPicker, hiddenSheet]), mockWin), newPicker);
+  assert.equal(isTopmostModalBackdrop(newSheet, makeDoc([newSheet, newPicker]), mockWin), false);
+  assert.equal(isTopmostModalBackdrop(newPicker, makeDoc([newSheet, newPicker]), mockWin), true);
+
+  // .ob-main 内部弹窗降级为 1，低于 Portal 弹层
+  assert.equal(getTopmostModalContainer(makeDoc([inObMain, newSheet]), mockWin), newSheet);
+
+  // app-dialog 始终最优先；排除其外层遮罩时不会反过来返回自身内部 app-dialog
+  assert.equal(getTopmostModalContainer(makeDoc([newSheet, appDialogScrim], appDialogEl), mockWin), appDialogEl);
+  assert.equal(isTopmostModalBackdrop(appDialogScrim, makeDoc([newSheet, appDialogScrim], appDialogEl), mockWin), true);
+  assert.equal(isTopmostModalBackdrop(newSheet, makeDoc([newSheet, appDialogScrim], appDialogEl), mockWin), false);
+  assert.equal(getTopmostModalContainer(makeDoc([newSheet, appDialogScrim], appDialogEl), mockWin, appDialogScrim), newSheet);
+});
+
+test("三处最顶层判断源码均已接入 data-modal-layer", () => {
+  const inlineSrc = readFileSync(path.join(SRC_DIR, "components/ai/InlineSlotConfigurator.jsx"), "utf8");
+  const drawSrc = readFileSync(path.join(SRC_DIR, "features/draw/DrawWorkspace.jsx"), "utf8");
+  const backSrc = readFileSync(path.join(SRC_DIR, "backNavigation.js"), "utf8");
+  const menuEscSrc = readFileSync(path.join(SRC_DIR, "components/useMenuEscape.js"), "utf8");
+  assert.match(inlineSrc, /\[data-modal-layer\]/);
+  assert.match(drawSrc, /<Sheet key=\{panel\}/);
+  assert.doesNotMatch(backSrc, /draw-drawer/);
+  assert.match(backSrc, /ui\/modalStack\.js/);
+  assert.match(menuEscSrc, /ui\/modalStack\.js/);
+});
+
+test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时不可关 / 按急停收起", async () => {
+  const server = await getViteSsrServer();
+  const {
+    Sheet,
+    canSheetCloseOnEscape,
+    resolveSheetLayerZIndex,
+    shouldCloseOnBackdropClick,
+  } = await server.ssrLoadModule("/src/ui/Sheet.jsx");
+
+  // Esc 规则
+  assert.equal(isEscapeKeyEvent({ key: "Escape" }), true);
+  assert.equal(isEscapeKeyEvent({ key: "Escape", isComposing: true }), false, "中文输入法组合态忽略 Esc");
+  assert.equal(isEscapeKeyEvent({ key: "Escape", keyCode: 229 }), false, "keyCode 229 忽略 Esc");
+  assert.equal(isEscapeKeyEvent({ key: "Escape", defaultPrevented: true }), false);
+
+  assert.equal(canSheetCloseOnEscape({ key: "Escape" }, { canClose: true, isTopmost: true }), true);
+  assert.equal(canSheetCloseOnEscape({ key: "Escape" }, { canClose: false, isTopmost: true }), false, "忙时不可关");
+  assert.equal(canSheetCloseOnEscape({ key: "Escape" }, { canClose: true, isTopmost: false }), false, "非顶层不关");
+
+  // 遮罩拖选防误关
+  assert.equal(shouldCloseOnBackdropClick({ startedOnBackdrop: true, endedOnBackdrop: true, canClose: true }), true);
+  assert.equal(shouldCloseOnBackdropClick({ startedOnBackdrop: true, endedOnBackdrop: false, canClose: true }), false, "遮罩拖入面板内不误关");
+  assert.equal(shouldCloseOnBackdropClick({ startedOnBackdrop: false, endedOnBackdrop: true, canClose: true }), false, "面板内拖出到遮罩不误关");
+  assert.equal(shouldCloseOnBackdropClick({ startedOnBackdrop: true, endedOnBackdrop: true, canClose: false }), false, "忙时点遮罩不可关");
+
+  // 层级映射
+  assert.equal(resolveSheetLayerZIndex("sheet"), "var(--m-z-sheet)");
+  assert.equal(resolveSheetLayerZIndex("approval"), "var(--m-z-approval)");
+  assert.equal(resolveSheetLayerZIndex("unknown"), "var(--m-z-sheet)");
+
+  // SSR：关闭时不渲染；打开时带 .m-ui、data-modal-layer、忙时禁用关闭钮
+  assert.equal(renderToStaticMarkup(React.createElement(Sheet, { open: false, title: "写几个字" })), "");
+  const busyHtml = renderToStaticMarkup(
+    React.createElement(Sheet, { open: true, title: "写几个字", size: "md", canClose: false }, "正文"),
+  );
+  assert.match(busyHtml, /class="m-ui m-scrim"/);
+  assert.match(busyHtml, /data-modal-layer="sheet"/);
+  assert.match(busyHtml, /role="dialog" aria-modal="true"/);
+  assert.match(busyHtml, /m-sheet-md m-raised/);
+  assert.match(busyHtml, /aria-label="关闭"[^>]*disabled=""|disabled=""[^>]*aria-label="关闭"/);
+
+  // 源码守卫：abandonOnEstop 订阅 estopBus；默认聚焦面板容器（无初始按钮蓝圈）且从容器按 Tab/Shift+Tab 进内部控件
+  const sheetSrc = readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
+  assert.match(sheetSrc, /onEstopPressed\(/);
+  assert.match(sheetSrc, /if \(!open \|\| !abandonOnEstop\) return undefined;/);
+  assert.match(sheetSrc, /initialFocusRef:\s*initialFocusRef \|\| dialogRef/);
+
+  const { resolveModalTabWrap } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
+  const btnFirst = { id: "first" };
+  const btnLast = { id: "last" };
+  const fakeSheetDialog = {
+    contains: (el) => el === fakeSheetDialog || el === btnFirst || el === btnLast,
+    querySelectorAll: () => [btnFirst, btnLast],
+  };
+  assert.equal(resolveModalTabWrap({ dialogEl: fakeSheetDialog, activeElement: fakeSheetDialog, shiftKey: false }), btnFirst);
+  assert.equal(resolveModalTabWrap({ dialogEl: fakeSheetDialog, activeElement: fakeSheetDialog, shiftKey: true }), btnLast);
+});
+
+test("Picker 定位纯函数：贴近触发行、近底自动上翻、不越过急停安全线", async () => {
+  const server = await getViteSsrServer();
+  const { Picker, computePickerPosition } = await server.ssrLoadModule("/src/ui/Picker.jsx");
+
+  // 空间充足：向下右对齐展开
+  const below = computePickerPosition({
+    anchorRect: { left: 600, right: 900, top: 200, bottom: 244 },
+    popSize: { width: 308, height: 220 },
+    viewport: { width: 1440, height: 900 },
+    safeTop: 64,
+  });
+  assert.equal(below.flipped, false);
+  assert.equal(below.top, 250);
+  assert.equal(below.left, 592);
+
+  // 靠近底部：自动上翻
+  const above = computePickerPosition({
+    anchorRect: { left: 600, right: 900, top: 760, bottom: 804 },
+    popSize: { width: 308, height: 220 },
+    viewport: { width: 1440, height: 900 },
+    safeTop: 64,
+  });
+  assert.equal(above.flipped, true);
+  assert.equal(above.top, 534);
+
+  // 窗口很矮：顶部仍不越过急停安全线 safeTop
+  const clamped = computePickerPosition({
+    anchorRect: { left: 20, right: 120, top: 100, bottom: 140 },
+    popSize: { width: 308, height: 400 },
+    viewport: { width: 1440, height: 420 },
+    safeTop: 72,
+  });
+  assert.ok(clamped.top >= 72, `top=${clamped.top} 不得盖过急停安全线 72`);
+  assert.ok(clamped.left >= 12, `left=${clamped.left} 不得伸出左边缘`);
+
+  const popHtml = renderToStaticMarkup(
+    React.createElement(Picker, {
+      open: true,
+      title: "选择材料",
+      value: "wood",
+      options: [
+        { value: "wood", label: "椴木", subtitle: "3 mm" },
+        { value: "acrylic", label: "亚克力", subtitle: "3 mm" },
+      ],
+    }),
+  );
+  assert.match(popHtml, /data-modal-layer="picker"/);
+  assert.match(popHtml, /data-open-menu="true"/);
+  assert.match(popHtml, /role="option"[^>]*aria-selected="true"/);
+});
+
+test("appDialog 新能力：清单、警告条、勾选后才能确认，未勾选时回车不得绕过确认", async () => {
+  const server = await getViteSsrServer();
+  const {
+    enterKeyOutcome,
+    getCurrentDialog,
+    resetDialogs,
+    showConfirm,
+    subscribe,
+  } = await server.ssrLoadModule("/src/appDialog.js");
+  const { AppDialogHost } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
+
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showConfirm("激光马上会亮，请先看一眼。", {
+      title: "开始雕刻？",
+      items: [["材料", "椴木 3 mm"], { label: "大小", value: "40 × 15 mm", mono: true }],
+      warning: "请确认已戴好护目镜，材料放稳。",
+      requireCheck: "这份刚刻过。我已经换了料，或挪了位置",
+      confirmText: "确认开刻",
+    });
+
+    const cur = getCurrentDialog();
+    assert.deepEqual(cur.items, [
+      { label: "材料", value: "椴木 3 mm", mono: false },
+      { label: "大小", value: "40 × 15 mm", mono: true },
+    ]);
+    assert.deepEqual(cur.warning, { text: "请确认已戴好护目镜，材料放稳。", tone: "warn", title: "" });
+    assert.deepEqual(cur.requireCheck, { label: "这份刚刻过。我已经换了料，或挪了位置", description: "" });
+
+    // 未勾选时：无论焦点在空白处还是确认按钮，回车都拦下
+    assert.equal(enterKeyOutcome(cur, undefined, { checked: false }), "focus-check");
+    assert.equal(enterKeyOutcome(cur, "confirm", { checked: false }), "focus-check");
+    assert.equal(enterKeyOutcome(cur, "cancel", { checked: false }), "cancel");
+    // 勾选后放行
+    assert.equal(enterKeyOutcome(cur, "confirm", { checked: true }), "confirm");
+
+    // AppDialogHost SSR 使用新样式并渲染清单/警告/勾选锁
+    const html = renderToStaticMarkup(React.createElement(AppDialogHost));
+    assert.match(html, /class="m-ui m-scrim m-scrim-over"/);
+    assert.match(html, /data-modal-layer="dialog"/);
+    assert.match(html, /data-testid="app-dialog"/);
+    assert.match(html, /data-testid="app-dialog-items"/);
+    assert.match(html, /椴木 3 mm/);
+    assert.match(html, /data-testid="app-dialog-warning"/);
+    assert.match(html, /请确认已戴好护目镜/);
+    assert.match(html, /data-testid="app-dialog-check"/);
+    assert.match(html, /我已经换了料/);
+    assert.match(html, /data-dialog-action="confirm"[^>]*disabled=""|disabled=""[^>]*data-dialog-action="confirm"/, "未勾选前确认按钮须禁用");
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});
+
+test("ToastStack 常驻 live 区域，支持操作按钮、可关闭与错误 alert 语义", async () => {
+  const server = await getViteSsrServer();
+  const { ToastStack } = await server.ssrLoadModule("/src/ui/Toast.jsx");
+
+  const emptyHtml = renderToStaticMarkup(React.createElement(ToastStack, { items: [] }));
+  assert.match(emptyHtml, /aria-live="polite"/);
+
+  const html = renderToStaticMarkup(
+    React.createElement(ToastStack, {
+      items: [
+        { key: "1", tone: "ok", title: "刻好了", detail: "等冷却一会儿再取", actionLabel: "去看看", durationMs: 8000 },
+        { key: "2", tone: "bad", title: "连接已断开", dismissible: false },
+      ],
+      onAction: () => {},
+      onDismiss: () => {},
+    }),
+  );
+  assert.match(html, /role="status"/);
+  assert.match(html, /去看看/);
+  assert.match(html, /animation-duration:8000ms/);
+  assert.match(html, /role="alert"/);
+  assert.match(html, /连接已断开/);
+});

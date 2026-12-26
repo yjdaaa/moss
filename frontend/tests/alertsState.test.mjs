@@ -1364,7 +1364,7 @@ test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump 
   assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "voice-service" }), false);
   assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "low-disk" }), false);
 
-  const makeEnv = ({ pathname = "/voice", visible = true, focused = true, open = true, top = 160, bottom = 520 } = {}) => ({
+  const makeEnv = ({ pathname = "/device/voice/clone", visible = true, focused = true, open = true, top = 160, bottom = 520 } = {}) => ({
     win: { location: { pathname }, innerHeight: 900 },
     doc: {
       visibilityState: visible ? "visible" : "hidden",
@@ -1372,7 +1372,7 @@ test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump 
       getElementById: (id) =>
         id === "voice-group-managed-clone"
           ? {
-              classList: { contains: (cls) => cls === "open" && open },
+              querySelector: (sel) => sel === "[aria-expanded]" && { getAttribute: () => String(open) },
               getBoundingClientRect: () => ({ top, bottom, height: Math.max(0, bottom - top) }),
             }
           : null,
@@ -1380,6 +1380,9 @@ test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump 
   });
 
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv()), true);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/device/voice" })), false);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/device/voice/model" })), false);
+  assert.equal(TARGETS.camera.path, "/device/camera");
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/" })), false);
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ focused: false })), false);
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ open: false })), false);

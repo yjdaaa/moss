@@ -575,7 +575,7 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
       onConfirm: () => {},
     }),
   );
-  assert.match(html, /draw-confirm-soft-limit-warning/);
+  assert.match(html, /id="draw-confirm-warning"/);
   assert.match(html, /固件未报告行程且软限位未开启，越界不会被拦截/);
   assert.match(html, /超过固件最大速度 3000 mm\/min/);
 });
@@ -901,43 +901,140 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   });
 
   const home = readPageSource("pages/HomePage.jsx");
+  const sendHook = readPageSource("engrave/useEngraveSend.js");
+  const framingHook = readPageSource("engrave/useEngraveFraming.js");
   assert.doesNotMatch(home, /连接参数已更改，请点击「连接」重新连接设备/, "工作台不得绕过 main.jsx 的通道判断自行清掉连接状态");
-  const gates = home.match(/blockIfConnectedElsewhere\("(?:发送|断点续雕)失败 · 所选通道未连接"\)/g) || [];
-  assert.equal(gates.length, 4, "开刻与续雕在确认前、确认后各拦一次");
-  const sendGate = home.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
-  const sendConnected = home.indexOf("let isConnected = connectionStatusRef.current?.connected;");
+  assert.match(home, /useEngraveSend\(/, "HomePage 开刻与续雕委托给 useEngraveSend");
+  assert.match(home, /useEngraveFraming\(/, "HomePage 走边框委托给 useEngraveFraming");
+  const gates = sendHook.match(/blockIfConnectedElsewhere\("(?:发送失败|无法接着刻) · 所选通道未连接"\)/g) || [];
+  assert.equal(gates.length, 6, "开刻与续雕在确认前、确认后、自动握手后各拦一次");
+  const sendGate = sendHook.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
+  const sendConnected = sendHook.indexOf("let isConnected = connectionStatusRef?.current?.connected;");
   assert.ok(sendGate > 0 && sendGate < sendConnected, "确认后的拦截要在复用“已连接”跳过握手之前");
 
   // 走边框同样会驱动机器：确认前、确认后各拦一次（2026-12-11）
-  const frameGates = home.match(/blockIfConnectedElsewhere\("走边框失败 · 所选通道未连接", "走边框"\)/g) || [];
+  const frameGates = framingHook.match(/blockIfConnectedElsewhere\("走边框失败 · 所选通道未连接", "走边框"\)/g) || [];
   assert.equal(frameGates.length, 2, "走边框在确认前、确认后各拦一次");
-  const frameStart = home.indexOf("const handleFraming = async () => {");
-  const framePost = home.indexOf('postJson("/api/device/framing"', frameStart);
-  const lastFrameGate = home.lastIndexOf('blockIfConnectedElsewhere("走边框失败', framePost);
+  const frameStart = framingHook.indexOf("const framingFlow = useCallback(async () => {");
+  const framePost = framingHook.indexOf('postJsonFn("/api/device/framing"', frameStart);
+  const lastFrameGate = framingHook.lastIndexOf('blockIfConnectedElsewhere("走边框失败', framePost);
   assert.ok(frameStart > 0 && lastFrameGate > frameStart && lastFrameGate < framePost, "走边框的拦截要在发请求之前");
 
   // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
-  const registration = readPageSource("components/RegistrationPanel.jsx");
+  const registration = readPageSource("useRegistration.js");
   assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
-  for (const caller of ["components/workbench/WorkbenchMonitorCard.jsx", "components/draw/DrawSendCard.jsx"]) {
-    const src = readPageSource(caller);
-    const panel = src.slice(src.indexOf("<RegistrationPanel"), src.indexOf("/>", src.indexOf("<RegistrationPanel")));
-    assert.match(panel, /connectionStatus=\{connectionStatus\}/, `${caller} 要把连接状态交给对位面板`);
-  }
+  const monitor = readPageSource("components/workbench/WorkbenchMonitorCard.jsx");
+  const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
+  assert.match(panel, /connectionStatus=\{connectionStatus\}/, "工作台要把连接状态交给对位面板");
+  const drawSend = readPageSource("components/draw/DrawSendCard.jsx");
+  const drawReg = drawSend.slice(drawSend.indexOf("registration={canActOnWorkflow ? {"), drawSend.indexOf("} : null} />"));
+  assert.match(drawReg, /\n\s+connectionStatus,/, "画板要把连接状态交给对位面板");
+  assert.match(drawReg, /disabled: busy \|\| previewStale \|\| jobActive \|\| externalBusy,/);
   const aiPreview = readPageSource("components/AiPreviewCenter.jsx");
   assert.equal((aiPreview.match(/= connectedElsewhereMessage\(liveConn\.label\);/g) || []).length, 3, "AI 预览开刻一次、走边框确认前后各一次");
 });
 
-test("main.jsx 自动断开：忙碌或失败时恢复原连接状态，不再丢弃断开结果", async () => {
-  const { readFileSync } = await import("node:fs");
-  const source = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(source, /connectedChannelTargetChanged\(\{ prev, next, statusTargetKey: curStatus\?\.targetKey \}\)/);
-  assert.doesNotMatch(source, /void disconnectControllerConnection\(postJson\);/);
-  assert.match(source, /disconnectControllerConnection\(postJson\)\.then\(\(result\) => \{\s*if \(result\?\.ok\) return;/);
-  assert.match(source, /setConnectionStatus\(\(cur\) => \(cur === resetStatus \? curStatus : cur\)\)/);
+test("useConnectionLifecycle 自动断开：只切另一张通道卡不断开；改当前连接通道时忙碌或失败恢复原状态", async () => {
+  const { createHookHost, flushTick, withMockBrowser } = await import("./_hookHost.mjs");
+  const [{ useConnectionLifecycle }, { DEVICE_LOG_EVENT }] = await Promise.all([
+    ssrLoadModule("/src/app/useConnectionLifecycle.js"),
+    ssrLoadModule("/src/deviceConnection.js"),
+  ]);
+
+  await withMockBrowser({}, async ({ win, storage }) => {
+    const logged = [];
+    win.addEventListener(DEVICE_LOG_EVENT, (ev) => {
+      if (ev?.detail) logged.push(ev.detail);
+    });
+    const setConn = (patch) => {
+      const next = { ...readUnifiedConnection(storage), ...patch };
+      writeUnifiedConnection(next, storage);
+      win.dispatchEvent(new Event("storage"));
+    };
+    writeUnifiedConnection(
+      { connection_mode: "serial", port: "COM3", baudrate: "115200", network_host: "<device-ip>", network_telnet_port: "23" },
+      storage,
+    );
+
+    const initialStatus = {
+      connected: true,
+      ownedBySession: true,
+      targetKey: "serial:COM3:115200",
+      summary: "已连接",
+    };
+    let status = initialStatus;
+    const statusRef = { current: initialStatus };
+    const setStatus = (next) => {
+      status = typeof next === "function" ? next(status) : next;
+      statusRef.current = status;
+    };
+    const canEditRef = { current: true };
+    let disconnectMode = "busy";
+    let disconnectCalls = 0;
+
+    const postJsonStub = async (url) => {
+      if (url === "/api/connection/disconnect") {
+        disconnectCalls += 1;
+        if (disconnectMode === "busy") {
+          return { ok: false, status: 409, data: { success: false, result: "有运行中任务", detail: { error_code: "device_busy" } } };
+        }
+        if (disconnectMode === "fail") {
+          throw new Error("boom");
+        }
+        return { ok: true, status: 200, data: { success: true, result: "已断开" } };
+      }
+      return { ok: true, status: 200, data: { success: true, result: {} } };
+    };
+
+    const host = createHookHost(() =>
+      useConnectionLifecycle({
+        connectionStatusRef: statusRef,
+        setConnectionStatus: setStatus,
+        canEditOperatorSettingsRef: canEditRef,
+        probeDelayMs: 60_000,
+        postJsonFn: postJsonStub,
+      }),
+    );
+    try {
+      host.render({});
+      host.current().cancelStartupProbe();
+
+      // 1. 仅切到另一张网络通道卡（纯查看）：不动连接状态，不发断开请求
+      setConn({ connection_mode: "network" });
+      await flushTick(15);
+      assert.equal(disconnectCalls, 0, "切另一通道卡不得自动断开当前已连接串口");
+      assert.equal(status, initialStatus);
+
+      // 2. 改当前已连接串口 COM3 -> COM4，后端忙碌 409：先复位，返回忙碌后恢复原已连接状态并记 warn 日志
+      setConn({ connection_mode: "serial", port: "COM4" });
+      await flushTick(20);
+      assert.equal(disconnectCalls, 1);
+      assert.equal(status, initialStatus, "后端忙碌时必须恢复原连接状态");
+      assert.ok(
+        logged.some((item) => item.level === "warn" && item.message.includes("未断开当前连接")),
+        "忙碌恢复时应记录告警日志",
+      );
+
+      // 3. 改回 COM5，断开请求抛错：同样恢复原已连接状态
+      disconnectMode = "fail";
+      setConn({ connection_mode: "serial", port: "COM5" });
+      await flushTick(20);
+      assert.equal(disconnectCalls, 2);
+      assert.equal(status, initialStatus, "断开失败时必须恢复原连接状态");
+
+      // 4. 改到 COM6，断开成功：保持未连接复位态
+      disconnectMode = "ok";
+      setConn({ connection_mode: "serial", port: "COM6" });
+      await flushTick(20);
+      assert.equal(disconnectCalls, 3);
+      assert.equal(status.connected, false);
+      assert.match(status.summary, /连接参数已更改/);
+    } finally {
+      host.unmount();
+    }
+  });
 
   // 忙碌（409）与失败都不是 ok，调用方据此恢复状态
-  const { disconnectControllerConnection } = await import("../src/deviceConnection.js");
   const busy = await disconnectControllerConnection(async () => ({
     ok: false,
     status: 409,
@@ -993,14 +1090,14 @@ test("dualChannelCardsView 与 connectedChannelTargetChanged 对大小写等价�
 
 test("开刻确认框的目标与确认后复核取自同一时刻；点动解锁绑定确认过的目标，换目标即重新上锁", async () => {
   const { readPageSource } = await import("./pageSource.mjs");
-  const home = readPageSource("pages/HomePage.jsx");
+  const sendHook = readPageSource("engrave/useEngraveSend.js");
   // 等刀路落盘之后再取目标：确认框文字、软限位提示与 expectedTargetKey 都来自同一份 liveForm
   assert.match(
-    home,
-    /const liveForm = connectionFormRef\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\.current\);/,
+    sendHook,
+    /const liveForm = connectionFormRef\?\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\?\.current\);/,
   );
 
-  const panel = readPageSource("components/RegistrationPanel.jsx");
+  const panel = readPageSource("useRegistration.js");
   assert.match(panel, /const jogArmed = Boolean\(jogArmedKey\) && jogArmedKey === currentTargetKey;/);
   assert.match(panel, /if \(jogArmedKey && jogArmedKey !== currentTargetKey\) setJogArmedKey\(""\);/);
   assert.doesNotMatch(panel, /useState\(false\);\s*\n\s*const \[step/, "不得退回与目标无关的布尔解锁状态");
@@ -1206,11 +1303,44 @@ test("C1-2：resolveAirAssistCapability 刷新后回退本地缓存、跨通道�
   assert.equal(limitsAfter.hardware.x, 320);
   assert.equal(limitsAfter.hardware.y, 240);
 
-  // main.jsx 接线检查
-  const { readFileSync } = await import("node:fs");
-  const mainSrc = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(mainSrc, /verified_connection_capabilities/);
-  assert.match(mainSrc, /syncVerifiedCapabilitiesFromSystemInfo/);
+  // 行为校验：useSystemInfo 收到 /api/system/info 的 verified_connection_capabilities 后真实同步本地气泵与行程缓存
+  const { createHookHost, flushTick, withMockBrowser } = await import("./_hookHost.mjs");
+  const { useSystemInfo } = await ssrLoadModule("/src/app/useSystemInfo.js");
+  await withMockBrowser({}, async ({ storage: hookStorage }) => {
+    const hookForm = { connection_mode: "network", network_host: "10.0.5.9", network_telnet_port: "23" };
+    const host = createHookHost(() =>
+      useSystemInfo({
+        targetKeyRef: { current: "network:10.0.5.9:23" },
+        getJsonFn: async () => ({
+          ok: true,
+          data: {
+            success: true,
+            result: {
+              mcp: { configured: false, connected: false },
+              verified_connection_capabilities: {
+                target_key: "network:10.0.5.9:23",
+                verified_at: 1700000456,
+                air_assist: { state: "present", command: "M8" },
+                machine_limits: { x_travel_mm: 410, y_travel_mm: 390 },
+              },
+            },
+          },
+        }),
+        postJsonFn: async () => ({ ok: true, data: { success: true, result: {} } }),
+      }),
+    );
+    try {
+      host.render({});
+      await flushTick(20);
+      const hookFeat = dc.resolveMachineFeaturesForTarget(hookStorage, hookForm);
+      assert.deepEqual(hookFeat.air_assist, { state: "present", command: "M8" });
+      const hookLimits = dc.resolveWorkspaceLimitsForTarget(hookStorage, hookForm);
+      assert.equal(hookLimits.hardware.x, 410);
+      assert.equal(hookLimits.hardware.y, 390);
+    } finally {
+      host.unmount();
+    }
+  });
 });
 
 test("C1-7：同址换机清运动参数广播时叠加后端手填运动参数，且 probeControllerConnection 透出后端换机清档案信号", async () => {

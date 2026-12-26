@@ -1,3 +1,4 @@
+import { useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -229,12 +230,12 @@ export async function executeAllowVoiceDevice({
 export function VoiceDeviceAllowModal({
   voiceEnabled = false,
   voiceStatus = null,
-  currentPath = "/",
   initialStatus = null,
   initialSelectedId = "",
   initialDrafts = null,
   nowSeconds = null,
 }) {
+  const runtimePolling = useVoiceBuiltin((state) => state.polling);
   const [builtinStatus, setBuiltinStatus] = useState(initialStatus);
   const [dismissVersion, setDismissVersion] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState(initialSelectedId);
@@ -252,7 +253,7 @@ export function VoiceDeviceAllowModal({
     };
   }, []);
 
-  // 订阅全局内置语音状态事件（在 /voice 页面时直接复用 useBuiltinStatus 的轮询结果，零额外请求）
+  // 订阅全局内置语音状态事件（在共享轮询生效时直接复用 useBuiltinStatus 的轮询结果，零额外请求）
   useEffect(() => {
     if (!voiceEnabled || typeof window === "undefined") return undefined;
     const onStatus = (event) => {
@@ -265,13 +266,13 @@ export function VoiceDeviceAllowModal({
     return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
   }, [voiceEnabled]);
 
-  // 不在 /voice 页面且内置语音服务处于启用/运行态时，低频轻量同步待允许设备列表；
+  // 共享轮询暂停且内置语音服务处于启用/运行态时，低频轻量同步待允许设备列表；
   // 小智活跃对话期已有 VoiceActivityDock 按高频共享拉取并广播 VOICE_BUILTIN_STATUS_EVENT，避免双路并发轮询
   const activeVoiceDockPolling =
     voiceStatus?.phase === "listening" || voiceStatus?.phase === "thinking" || voiceStatus?.phase === "speaking";
   const shouldPollBackground =
     voiceEnabled &&
-    currentPath !== "/voice" &&
+    !runtimePolling &&
     !activeVoiceDockPolling &&
     (voiceStatus?.mode === "builtin" || voiceStatus?.device_sessions != null);
 

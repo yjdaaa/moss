@@ -1,8 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { listenWindowHidden } from "../windowHidden.js";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { JOB_WAKEUP_EVENT } from "../api/client.js";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../homeSettingsRules.js";
+import { Group, Row, Switch, Warn } from "../ui/index.js";
+import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
+import { useVoiceLeaveGuard } from "../features/voice/voiceLeave.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
 
 function notifyHomeStateChanged(action) {
@@ -113,7 +117,7 @@ function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
   </div>;
 }
 
-export default function VoiceHomeCard({ active = true }) {
+export function useHomeAssistant({ active = true }) {
   const [form, setForm] = useState(EMPTY);
   const [baselineForm, setBaselineForm] = useState(null);
   const [choices, setChoices] = useState(null);
@@ -134,6 +138,16 @@ export default function VoiceHomeCard({ active = true }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  useEffect(() => {
+    const clear = () => setToken("");
+    const tray = listenWindowHidden(clear);
+    const hide = () => { if (document.hidden) clear(); };
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      tray.stop();
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, []);
   const snapForm = (f) => JSON.stringify({
     base_url: String(f?.base_url || "").trim(),
     entities: (f?.entities || []).map((e) => ({
@@ -486,10 +500,58 @@ export default function VoiceHomeCard({ active = true }) {
     }
   };
 
+  return {
+    form, setForm, baselineForm, choices, manualId, setManualId, loaded, revision, recoveryOnly,
+    credentialConfigured, voiceReadEnabled, voiceControlEnabled, portableBackup,
+    setPortableBackup, backupAudit, token, setToken, discovery, syncEnabled, setSyncEnabled,
+    syncedAt, busy, message, error, reload, exportPortable, auditHistoricalBackup,
+    restorePortable, revokeToken, connect, toggleChoice, revokeReadAccess, allowReadOnlyQuery,
+    controlConsent, discover, update, addManual, remove, save,
+  };
+}
+
+export default function VoiceHomeCard({ active = true, section, go }) {
+  const {
+    form, setForm, baselineForm, choices, manualId, setManualId, loaded, revision, recoveryOnly,
+    credentialConfigured, voiceReadEnabled, voiceControlEnabled, portableBackup,
+    setPortableBackup, backupAudit, token, setToken, discovery, syncEnabled, setSyncEnabled,
+    syncedAt, busy, message, error, reload, exportPortable, auditHistoricalBackup,
+    restorePortable, revokeToken, connect, toggleChoice, revokeReadAccess, allowReadOnlyQuery,
+    controlConsent, discover, update, addManual, remove, save,
+  } = useHomeAssistant({ active});
+  const previous = useRef(section);
+  useVoiceLeaveGuard(busy && "正在处理家居设置，请稍等。", true);
+  useEffect(() => {
+    if (previous.current === section) return;
+    previous.current = section;
+    setToken("");
+    setManualId("");
+    setSyncEnabled(false);
+    setPortableBackup("");
+    if (baselineForm) setForm(baselineForm);
+  }, [section, baselineForm, setToken, setManualId, setSyncEnabled, setPortableBackup, setForm]);
   const selectedIds = new Set(form.entities.map((entity) => entity.entity_id));
   const connected = credentialConfigured && Boolean(baselineForm?.base_url);
+  if (section === "home") return <>
+    <Group>
+      <Row title="连接 Home Assistant" value={connected ? "已连接" : "未连接"} chevron onClick={() => go("home/connect")} />
+      <Row title="交给小智的设备" value={form.entities.length + " 台"} chevron onClick={() => go("home/devices")} />
+      <Row title="备份和恢复" chevron onClick={() => go("home/backup")} />
+    </Group>
+    {recoveryOnly && <Warn>旧令牌无法解密。请重新连接或恢复配置。查询和控制已禁用。</Warn>}
+    <Group note="小智只能访问你选的设备。每次操作都要在这台电脑上批准，结果不明时不会自动重发。">
+      <Row title="允许查询设备状态" trailing={<Switch label="允许查询设备状态" checked={voiceReadEnabled}
+        disabled={!loaded || busy || recoveryOnly || !connected} onChange={(on) => on ? allowReadOnlyQuery() : revokeReadAccess()} />} />
+      <Row title="允许语音控制" trailing={<Switch label="允许语音控制" checked={voiceControlEnabled}
+        disabled={!loaded || busy || recoveryOnly || !connected} onChange={controlConsent} />} />
+    </Group>
+    {message && <p role="status">{message}</p>}
+    {error && <Warn tone="error">{error}</Warn>}
+    <Group id="home-approvals" label="等我同意的"><VoiceHomeApprovalCard active={active} /></Group>
+  </>;
   return (
     <section className="voice-card" aria-label="Home Assistant 离线白名单">
+      {(!section || section === "home/connect") && <>
       <h3>连接 Home Assistant</h3>
       <p>填好令牌和地址，点“连接并读取设备”，再勾选要交给小智的设备。语音控制需要你明确开启，每次动作仍须在本机批准。</p>
       {recoveryOnly && <p role="alert">检测到旧 HA 令牌密文无法由当前系统账户解密。设备查询和控制均已禁用。请先使用下方安全配置备份恢复（会撤销旧密文与授权），或重新设置长期访问令牌；不能继续使用旧审批。</p>}
@@ -514,9 +576,11 @@ export default function VoiceHomeCard({ active = true }) {
         </div>
         <p className="voice-muted">令牌只保存在本机，不会回显。点连接才会读取一次设备列表（只读，不控制任何设备）；更换令牌或地址会撤销现有授权。</p>
       </div>
+      {section && choices && <Row title="选择交给小智的设备" chevron onClick={() => go("home/devices")} />}
+      </>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
-      <details className="voice-private-more" open={Boolean(choices) || form.entities.length > 0 || voiceControlEnabled}>
+      {(!section || section === "home/devices") && <details className="voice-private-more" open={Boolean(section) || Boolean(choices) || form.entities.length > 0 || voiceControlEnabled}>
         <summary>选择设备并开启控制{form.entities.length ? `（已选 ${form.entities.length} 台）` : ""}</summary>
         <p>只允许所选设备；每次操作仍须在本机批准。请先用无害设备试用。</p>
         {choices
@@ -573,8 +637,8 @@ export default function VoiceHomeCard({ active = true }) {
         <button type="button" className="btn btn-primary" disabled={!loaded || busy} onClick={() => controlConsent(!voiceControlEnabled)} id="voice-home-control-consent">
           {voiceControlEnabled ? "关闭家居语音控制" : "开启家居语音控制"}
         </button>
-      </details>
-      <details className="voice-private-more" open={recoveryOnly}>
+      </details>}
+      {(!section || section === "home/backup") && <details className="voice-private-more" open={recoveryOnly || Boolean(section)}>
         <summary>备份与迁移</summary>
         <p>这里只导出已保存的 HTTPS 地址和白名单，不导出令牌、本机加密凭据、审批或设备授权；不要直接复制数据库文件当作凭据备份。</p>
         <div className="voice-form-actions">
@@ -589,8 +653,8 @@ export default function VoiceHomeCard({ active = true }) {
             onChange={(event) => setPortableBackup(event.target.value)} />
         </label>
         <p>恢复后所有实体处于未选中状态，控制权限不自动启用，必须重新输入令牌并重新审批。</p>
-      </details>
-      <details className="voice-private-more">
+      </details>}
+      {(!section || section === "home/devices") && <details className="voice-private-more">
         <summary>只读查询与同步</summary>
         <p>只发送 GET 读取白名单设备的当前状态，不自动添加设备、不执行任何动作。</p>
         <p>小智查询家里状态：{voiceReadEnabled ? "已允许" : "未允许"}。该授权绑定当前白名单与令牌版本，任何变更都会使旧授权失效。</p>
@@ -618,7 +682,7 @@ export default function VoiceHomeCard({ active = true }) {
             {entity.actions_available?.length ? " · 可用服务：" + entity.actions_available.join("、") : " · 无可用控制服务"}
           </li>)}
         </ul>}
-      </details>
+      </details>}
     </section>
   );
 }

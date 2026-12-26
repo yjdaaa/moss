@@ -206,7 +206,7 @@ try {
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
-  const canvas = page.locator(".ob-board-stage .excalidraw canvas.interactive");
+  const canvas = page.locator("#draw-keepalive .excalidraw canvas.interactive");
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
   for (let i = 0; i < 40 && drawStateGetHits < 1; i += 1) {
     await page.waitForTimeout(25);
@@ -215,7 +215,7 @@ try {
 
   const clickAt = async (x, y, modifiers = []) => {
     await page.evaluate(() => {
-      document.querySelector(".ob-main").scrollTo(0, 0);
+      document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
     });
@@ -317,6 +317,7 @@ try {
 
   // 6. 一句话输入：本地规则 → 轻量文本模型解析确定性复合动作 → 位图语义重绘
   await clickAt(800, 200);
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("线条加粗一点");
   await page.locator("#draw-ai-bar-run").click();
   await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 5, "一句话加粗矢量 3 → 5（约 1.5 倍）");
@@ -325,6 +326,7 @@ try {
 
   // 复合指令：经 /api/draw/ai-parse-instruction 返回 2 步本地动作并在单次原子撤回内完成
   await clickAt(800, 200);
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("缩到 80mm 宽并挪到切割层");
   await page.locator("#draw-ai-bar-run").click();
   scene = await waitScene(
@@ -341,6 +343,7 @@ try {
   );
 
   await clickAt(800, 200);
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
   await page.locator("#draw-ai-bar-run").click();
   await page.waitForFunction(() => /只能用在图片/.test(document.body.innerText));
@@ -353,13 +356,15 @@ try {
     [{ ...channel, binding_scope: null }, "无法确认改图服务"],
   ]) {
     editChannel = state;
+    await page.locator("#draw-edit").click();
     await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
     await page.locator("#draw-ai-bar-run").click();
-    await page.locator(".draw-status-text").filter({ hasText: reason }).waitFor({ state: "visible" });
+    await page.locator("#draw-status-text").filter({ hasText: reason }).waitFor({ state: "visible" });
     assert.equal(aiEdits.length, 0, "目标不明确时不得上传图片");
     assert.equal(await page.getByRole("button", { name: "发送并修改" }).count(), 0);
   }
   editChannel = channel;
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
   await page.locator("#draw-ai-bar-run").click();
   const confirmBtn = page.getByRole("button", { name: "发送并修改" });
@@ -386,6 +391,7 @@ try {
   await waitScene((s) => byId(s, "bmp-1")?.fileId === "file-bmp-1", "撤回 AI 改图");
 
   await clickAt(640, 200);
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("再画个领结");
   await page.locator("#draw-ai-bar-run").click();
   await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "第二次直接改图");
@@ -393,20 +399,23 @@ try {
 
   // 文本模型解析接口出错或返回未知 route 时直接报错，绝不静默升级为付费云端语义重绘
   await clickAt(640, 200);
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("模拟解析失败宽度改80");
   await page.locator("#draw-ai-bar-run").click();
   await page.waitForFunction(() => /解析指令失败：模型服务出错（HTTP 502）/.test(document.body.innerText));
   assert.equal(aiEdits.length, 2, "解析接口报错绝不静默发图重绘");
 
   await clickAt(640, 200);
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("模拟异常路由宽度改80");
   await page.locator("#draw-ai-bar-run").click();
   await page.waitForFunction(() => /模型没有返回有效的微调指令，未发起重绘/.test(document.body.innerText));
   assert.equal(aiEdits.length, 2, "解析返回非法 route 绝不静默发图重绘");
 
+  await page.locator("#draw-edit").click();
   await page.locator("#draw-ai-bar-input").fill("模拟解绑");
   await page.locator("#draw-ai-bar-run").click();
-  await page.locator(".draw-status-text").filter({ hasText: "未绑定模型" }).waitFor({ state: "visible" });
+  await page.locator("#draw-status-text").filter({ hasText: "未绑定模型" }).waitFor({ state: "visible" });
   assert.equal(aiEdits.length, 3, "409 未配置时不得重试上传");
   for (const edit of aiEdits) assert.deepEqual(edit.expected_target, aiEdits[0].expected_target);
 
@@ -414,10 +423,10 @@ try {
   await clickAt(1000, 500); // 点空白处取消选中
   const statusBar = page.locator("#draw-status-bar");
   const barReport = () => statusBar.evaluate((bar) => {
-    const main = document.querySelector(".ob-main");
+    const main = document.querySelector("#draw-keepalive").parentElement;
     const root = document.scrollingElement;
     const tops = [...bar.children].filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().top));
-    const stage = document.querySelector(".ob-board-stage");
+    const stage = document.querySelector("#draw-keepalive");
     const nativeHint = [...document.querySelectorAll(".excalidraw .HintViewer")].filter((el) => el.offsetParent !== null).length;
     return {
       fontSizes: [...bar.children].map((el) => getComputedStyle(el).fontSize),
@@ -438,14 +447,17 @@ try {
     assert.ok(r.nativeHint === 0 && !r.nativeText, `${label}：Excalidraw 自带提示不得重复出现`);
     assert.ok(r.overflow.every((px) => px <= 0), `${label}：画板不得出现滚动或横向溢出（${r.overflow}）`);
   };
-  const pickTool = (name) => page.locator(`.excalidraw [data-testid="toolbar-${name}"]`).click({ force: true });
-  await page.locator(".draw-status-hint").filter({ hasText: "移动画布：按住滚轮或空格拖动" }).waitFor({ state: "visible", timeout: 5_000 });
-  assert.equal(await page.locator(".draw-status-warn").count(), 0, "同步正常时不渲染告警段");
+  const pickTool = async (name) => {
+    if (name === "rectangle") await page.click("#draw-tool-shape");
+    await page.click(`#draw-tool-${name}`);
+  };
+  await page.locator("#draw-tool-hint").filter({ hasText: "移动画布：按住滚轮或空格拖动" }).waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator("#draw-sync-warning").count(), 0, "同步正常时不渲染告警段");
   await assertBar("同步正常");
   await pickTool("rectangle");
-  await page.locator(".draw-status-hint").filter({ hasText: "拖动画矩形" }).waitFor({ state: "visible" });
+  await page.locator("#draw-tool-hint").filter({ hasText: "拖动画矩形" }).waitFor({ state: "visible" });
   await pickTool("eraser");
-  await page.locator(".draw-status-hint").filter({ hasText: "擦除" }).waitFor({ state: "visible" });
+  await page.locator("#draw-tool-hint").filter({ hasText: "擦除" }).waitFor({ state: "visible" });
 
   // 同步失败：同一行末尾出现告警段，悬停可看完整说明；空间不够先收操作提示，状态与告警保留
   const syncRoute = (route) => (route.request().method() === "POST" ? route.abort() : route.fallback());
@@ -456,9 +468,9 @@ try {
   await page.mouse.down();
   await page.mouse.move(canvasRect.x + 560, canvasRect.y + 470, { steps: 4 });
   await page.mouse.up();
-  const syncWarn = page.locator('.draw-status-warn[role="alert"]');
+  const syncWarn = page.locator('#draw-sync-warning[role="alert"]');
   await syncWarn.waitFor({ state: "visible" });
-  assert.equal(await syncWarn.innerText(), "⚠ 暂未同步到本机服务");
+  assert.equal(await syncWarn.innerText(), "暂未同步到本机服务");
   assert.match(await syncWarn.getAttribute("title"), /画布已保存在本地浏览器，但暂未同步到本机服务/);
   await syncWarn.hover();
   await assertBar("暂未同步");
@@ -472,19 +484,19 @@ try {
       return el.scrollWidth <= el.clientWidth && r.left >= 0 && r.right <= innerWidth;
     });
     assert.ok(warnFits, `${width}px：告警段必须完整可见`);
-    assert.ok(await page.locator(".draw-status-text").isVisible(), `${width}px：状态段必须保留`);
+    assert.ok(await page.locator("#draw-status-text").isVisible(), `${width}px：状态段必须保留`);
   }
-  assert.equal(await page.locator(".draw-status-hint").isVisible(), false, "375px 有告警时先收起操作提示");
+  assert.equal(await page.locator("#draw-tool-hint").isVisible(), false, "375px 有告警时先收起操作提示");
 
-  // 375px 抽屉占满画板：同步告警改在抽屉顶部单行显示且真能看到，关闭后回到画布上方状态条
-  const drawerWarn = page.locator(".draw-drawer-sync-warn");
-  assert.equal(await drawerWarn.isVisible(), false, "抽屉收起时不显示抽屉内告警");
+  // 375px 弹层占满画板：同步告警改在弹层顶部单行显示且真能看到，关闭后回到画布上方状态条
+  const drawerWarn = page.locator("#draw-panel-sync");
+  assert.equal(await drawerWarn.isVisible(), false, "弹层收起时不显示弹层内告警");
   const assertDrawerWarn = async (label) => {
-    await page.waitForFunction(() => document.querySelector("#draw-drawer").getAnimations().length === 0);
+    await page.waitForFunction(() => document.querySelector("#draw-panel").getAnimations().length === 0);
     const r = await drawerWarn.evaluate((el) => {
       const b = el.getBoundingClientRect();
       const hit = (x) => document.elementFromPoint(x, b.top + b.height / 2) === el;
-      const drawer = document.querySelector("#draw-drawer").getBoundingClientRect();
+      const drawer = document.querySelector("#draw-panel").getBoundingClientRect();
       return {
         inView: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight,
         nearTop: b.top - drawer.top <= 70,
@@ -493,32 +505,44 @@ try {
       };
     });
     assert.deepEqual(r, { inView: true, nearTop: true, oneLine: true, hit: true }, label);
-    assert.equal(await drawerWarn.innerText(), "⚠ 暂未同步到本机服务");
+    assert.equal(await drawerWarn.innerText(), "暂未同步到本机服务");
     assert.match(await drawerWarn.getAttribute("title"), /画布已保存在本地浏览器，但暂未同步到本机服务/);
     assert.equal(await syncWarn.isVisible(), false, `${label}：被盖住的状态条不重复播报`);
   };
   await page.locator("#draw-tab-craft-btn").click();
-  await assertDrawerWarn("375px 工艺与图层抽屉");
-  await page.locator("#draw-drawer-tab-send").click();
-  await assertDrawerWarn("375px 刀路与发送抽屉");
-  await page.locator("#draw-drawer-close").click();
+  await assertDrawerWarn("375px 工艺与图层弹层");
+  await page.locator("#draw-panel-close").click();
+  await page.click("#draw-dock-preview-summary");
+  await assertDrawerWarn("375px 刀路与发送弹层");
+  await page.locator("#draw-panel-close").click();
   await syncWarn.waitFor({ state: "visible" });
-  await page.waitForFunction(() => document.querySelector("#draw-drawer").getAnimations().length === 0);
+  await page.locator("#draw-panel").waitFor({ state: "detached" });
   assert.ok(await syncWarn.evaluate((el) => {
     const b = el.getBoundingClientRect();
     return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) === el;
-  }), "关闭抽屉后画布上方告警重新可见");
+  }), "关闭弹层后画布上方告警重新可见");
   await page.setViewportSize(originalViewport);
-  // 宽屏抽屉不盖状态条：告警只在画布上方显示一处
   await page.locator("#draw-tab-craft-btn").click();
-  assert.equal(await drawerWarn.isVisible(), false, "宽屏抽屉内不重复显示告警");
+  await assertDrawerWarn("宽屏也只在弹层内播报一次");
+  await page.locator("#draw-panel-close").click();
   assert.ok(await syncWarn.isVisible());
-  await page.locator("#draw-drawer-close").click();
 
   // 恢复同步后告警段消失
+  // 焦点从弹层回到底栏。先在画板上画一个选中图形，再删除，确认收到新的场景写入。
+  await page.click("#draw-tool-shape");
+  await page.click("#draw-tool-star");
+  await bar.waitFor();
+  const withStar = await waitScene((s) => s.elements?.some((el) => el.type === "line" && el.points?.length === 11), "恢复同步前的星形");
+  const star = withStar.elements.find((el) => el.type === "line" && el.points?.length === 11);
   await context.unroute("**/api/draw/state", syncRoute);
+  const saved = page.waitForResponse((r) => r.url().endsWith("/api/draw/state")
+    && r.request().method() === "POST" && Boolean(r.request().postDataJSON()?.scene) && r.ok());
+  await page.locator("#draw-keepalive .excalidraw").first().focus();
   await page.keyboard.press("Delete");
+  await waitScene((s) => !byId(s, star.id), "删除星形后写入本地");
+  await saved;
   await syncWarn.waitFor({ state: "detached" });
+  assert.equal(byId(JSON.parse(savedDrawState.scene), star.id), undefined);
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");

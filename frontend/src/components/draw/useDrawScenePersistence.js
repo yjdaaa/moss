@@ -40,7 +40,7 @@ import {
 } from "../../repeatSendGuard.js";
 
 const BACKEND_CONFIG_KEYS = DRAW_BACKEND_CONFIG_KEYS;
-const CONFIG_KEYS = BACKEND_CONFIG_KEYS;
+const CONFIG_KEYS = [...BACKEND_CONFIG_KEYS, "origin"];
 
 export function useDrawScenePersistence({
   initialScene,
@@ -73,7 +73,6 @@ export function useDrawScenePersistence({
   setDrawSyncWarning,
   sceneDirtyRef,
   applyHydratedMaterialForm,
-  onExcalidrawOverlayChange,
 }) {
   const [lastPreviewHydrated, setLastPreviewHydrated] = useState(false);
   const appliedSceneRef = useRef(null);
@@ -147,7 +146,7 @@ export function useDrawScenePersistence({
     applyingRemoteSceneRef.current = true;
     try {
       if (fileEntries.length > 0) api.addFiles?.(fileEntries);
-      api.updateScene({ elements: mergedElements, appState: parsed.appState });
+      api.updateScene({ elements: mergedElements, appState: { ...parsed.appState, viewBackgroundColor: "transparent" } });
       appliedSceneRef.current = snapshotDrawScene(
         api.getSceneElements(),
         api.getAppState(),
@@ -485,10 +484,11 @@ export function useDrawScenePersistence({
     setHasSceneImages((prev) => (prev === nextHasImages ? prev : nextHasImages));
     const nextSelection = selectedElementIds(appState).join(",");
     setSelectionKey((prev) => (prev === nextSelection ? prev : nextSelection));
-    onExcalidrawOverlayChange(appState);
+
   };
 
   return {
+    lastPreviewHydrated,
     syncDrawStateToBackend,
     persistLayersWithScene,
     handleExcalidrawChange,

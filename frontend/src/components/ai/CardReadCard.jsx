@@ -1,51 +1,19 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AlertTriangle, Check, Link2, RefreshCw, RotateCcw, Save, Upload } from "lucide-react";
+import { fetchPreviewBlobUrl, previewResourcePath } from "../../api/client.js";
+import { isRemoteMode, readAuthToken, resolveApiUrl } from "../../authSession.js";
 import {
-  DEFAULT_READ_TIMEOUT_MS,
-  fetchPreviewBlobUrl,
-  getJson,
-  postJson,
-  previewResourcePath,
-  uploadRawFile,
-} from "../../api/client.js";
-import { showConfirm } from "../../appDialog.js";
-import {
-  isReadOnlyReferenceClient,
-  isRemoteMode,
-  readAuthToken,
-  resolveApiUrl,
-} from "../../authSession.js";
-import {
-  CARD_CALIBRATIONS_LIST_URL,
-  MAX_UPLOAD_PHOTO_BYTES,
   buildCardCellMatrix,
   buildCardHighlightOverlays,
-  buildCardPhotoSavePayload,
-  buildCardRasterSavePayload,
-  formatCardReadError,
   formatConfidenceSummary,
   formatRecommendationLine,
   formatTestCardOptionLabel,
-  isTouchCameraDevice,
-  normalizeCalibrationSummaries,
   resolveEffectiveRecommendations,
-  summarizeCardSaveOutcome,
 } from "../../cardRead.js";
-import {
-  backendTargetMatchesLocal,
-  connectionTargetKey,
-  isHostSerialAvailable,
-} from "../../deviceConnection.js";
-import {
-  findRegisteredMachine,
-  linkCheckTarget,
-  linkMachineName,
-} from "../../linkCheck.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
+import { useCardReading } from "../../features/materials/useCardReading.js";
 
 /** 摆正后的卡片图与推荐格描框（鉴权取图方式与画板 PreviewImage 一致）。 */
-function RectifiedCardImage({ imageUrl, overlays = [] }) {
+export function RectifiedCardImage({ imageUrl, overlays = [] }) {
   const needsAuthBlob = isRemoteMode() || Boolean(readAuthToken());
   const [blobUrl, setBlobUrl] = useState("");
 
@@ -584,479 +552,20 @@ export function CardReadCard({
   onOpenConnection = null,
   onLog = null,
 }) {
-  const {
-    connectionMode,
-    serialPort,
-    baudrate,
-    networkHost,
-    telnetPort,
-  } = useDeviceConnection({ numeric: true });
-
-  const serialAvailable = isHostSerialAvailable();
-  const effectiveMode = serialAvailable ? connectionMode : "network";
-  const targetForm = {
-    connection_mode: effectiveMode,
-    port: serialPort,
-    baudrate,
-    network_host: networkHost,
-    network_telnet_port: Number(telnetPort) || 23,
-  };
-  const currentTargetKey = connectionTargetKey(targetForm);
-  const linkTarget = linkCheckTarget(targetForm);
-  const isCurrentTargetConnected = Boolean(
-    connectionStatus?.connected
-    && Boolean(linkTarget)
-    && (
-      !connectionStatus.targetKey
-      || (Boolean(currentTargetKey) && backendTargetMatchesLocal(connectionStatus.targetKey, currentTargetKey))
-    ),
-  );
-
-  const readOnly = isReadOnlyReferenceClient();
-  const touchCamera = isTouchCameraDevice();
-
-  const [calibrations, setCalibrations] = useState([]);
-  const [listLoading, setListLoading] = useState(false);
-  const [listLoaded, setListLoaded] = useState(false);
-  const [listError, setListError] = useState("");
-  const [selectedCardId, setSelectedCardId] = useState("");
-  const [activeCardRecord, setActiveCardRecord] = useState(null);
-  const [machinesStatus, setMachinesStatus] = useState(null);
-
-  const [readingBusy, setReadingBusy] = useState(false);
-  const [readError, setReadError] = useState(null);
-  const [readingResult, setReadingResult] = useState(null);
-  const [overrides, setOverrides] = useState({ rasterCellNumber: null, photoCellNumber: null });
-  const [pickTarget, setPickTarget] = useState("raster");
-
-  const [saveRaster, setSaveRaster] = useState(true);
-  const [savePhoto, setSavePhoto] = useState(true);
-  const [alsoUpdateLibrary, setAlsoUpdateLibrary] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveFeedback, setSaveFeedback] = useState(null);
-
-  const mountedRef = useRef(true);
-  const listSeqRef = useRef(0);
-  const readSeqRef = useRef(0);
-  const saveSeqRef = useRef(0);
-  const savingRef = useRef(false);
-  const pendingCardResyncRef = useRef(false);
-  const selectedCardIdRef = useRef("");
-  const userReadForCardRef = useRef("");
-  savingRef.current = saving;
-  selectedCardIdRef.current = selectedCardId;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const loadCalibrations = useCallback(async () => {
-    const seq = ++listSeqRef.current;
-    setListLoading(true);
-    setListError("");
-    try {
-      const res = await getJson(CARD_CALIBRATIONS_LIST_URL, { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-      if (!mountedRef.current || seq !== listSeqRef.current) return;
-      if (res.ok && res.data?.success) {
-        const items = normalizeCalibrationSummaries(res.data.result);
-        setCalibrations(items);
-        setListLoaded(true);
-        setSelectedCardId((prev) => {
-          if (prev && items.some((c) => c.calibration_id === prev)) return prev;
-          if (savingRef.current && prev) {
-            pendingCardResyncRef.current = true;
-            return prev;
-          }
-          return items[0]?.calibration_id || "";
-        });
-      } else {
-        setListError(res.data?.result || `HTTP ${res.status || 0}`);
-        setListLoaded(true);
-      }
-    } catch (error) {
-      if (!mountedRef.current || seq !== listSeqRef.current) return;
-      setListError(error instanceof Error ? error.message : String(error));
-      setListLoaded(true);
-    } finally {
-      if (mountedRef.current && seq === listSeqRef.current) {
-        setListLoading(false);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadCalibrations();
-    const onVisibleOrFocus = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void loadCalibrations();
-    };
-    window.addEventListener("focus", onVisibleOrFocus);
-    document.addEventListener("visibilitychange", onVisibleOrFocus);
-    return () => {
-      window.removeEventListener("focus", onVisibleOrFocus);
-      document.removeEventListener("visibilitychange", onVisibleOrFocus);
-    };
-  }, [loadCalibrations]);
-
-  // 已连接时读取机器名册，用于确认是否已登记及机器名称
-  useEffect(() => {
-    if (!isCurrentTargetConnected || !linkTarget) {
-      setMachinesStatus(null);
-      return undefined;
-    }
-    let alive = true;
-    getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
-      .then((res) => {
-        if (alive && res.ok && res.data?.success) {
-          setMachinesStatus(res.data.result);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [isCurrentTargetConnected, linkTarget]);
-
-  // 选中测试卡变化时拉取服务端完整记录（补齐 card_layout / cells / surface_entry，若已有上次读卡结果则回显）
-  useEffect(() => {
-    if (!selectedCardId) {
-      setActiveCardRecord(null);
-      return undefined;
-    }
-    let alive = true;
-    postJson("/api/material-lab/status", { calibration_id: selectedCardId }, { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
-      .then((res) => {
-        if (!alive || !mountedRef.current) return;
-        if (res.ok && res.data?.success && res.data.result) {
-          const rec = res.data.result;
-          setActiveCardRecord(rec);
-          if (
-            userReadForCardRef.current !== selectedCardId
-            && rec.card_reading
-            && typeof rec.card_reading === "object"
-            && Array.isArray(rec.card_reading.cells)
-          ) {
-            setReadingResult(rec.card_reading);
-            setOverrides({ rasterCellNumber: null, photoCellNumber: null });
-          }
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [selectedCardId]);
-
-  const selectedCardSummary = calibrations.find((c) => c.calibration_id === selectedCardId) || null;
-  const effectiveCardRecord = activeCardRecord?.calibration_id === selectedCardId
-    ? activeCardRecord
-    : selectedCardSummary;
-
-  const registeredFromRoster = isCurrentTargetConnected ? findRegisteredMachine(machinesStatus, linkTarget) : null;
-  const registeredMachine = isCurrentTargetConnected
-    ? (machinesStatus
-      ? registeredFromRoster
-      : (connectionStatus?.machine?.id ? connectionStatus.machine : null))
-    : null;
-  const machineLabel = isCurrentTargetConnected
-    ? linkMachineName(null, linkTarget, registeredMachine || connectionStatus?.machine)
-    : "";
+  const cardRead = useCardReading({
+    connectionStatus,
+    onLog,
+  });
 
   const handleSelectCardChange = (event) => {
-    if (saving) return;
-    const nextId = event.target.value;
-    readSeqRef.current += 1;
-    userReadForCardRef.current = "";
-    setSelectedCardId(nextId);
-    setActiveCardRecord(null);
-    setReadingBusy(false);
-    setReadError(null);
-    setReadingResult(null);
-    setOverrides({ rasterCellNumber: null, photoCellNumber: null });
-    setSaveFeedback(null);
+    cardRead.selectCard(event.target.value);
   };
 
   const handlePhotoSelected = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !selectedCardId || readingBusy || saving) return;
-
-    if (file.size > MAX_UPLOAD_PHOTO_BYTES) {
-      setReadError(
-        formatCardReadError(
-          "card_image_unsupported",
-          "照片文件超过 20 MB，请压缩尺寸或换一张 JPG 照片再传。",
-        ),
-      );
-      return;
-    }
-
-    const seq = ++readSeqRef.current;
-    setReadingBusy(true);
-    setReadError(null);
-    setSaveFeedback(null);
-
-    try {
-      const uploadRes = await uploadRawFile(file, file.name, { purpose: "card" });
-      if (!mountedRef.current || seq !== readSeqRef.current) return;
-      if (!uploadRes.ok || !uploadRes.data?.success) {
-        const errCode = uploadRes.data?.detail?.error_code || "";
-        const errMsg = uploadRes.data?.result || "照片上传失败";
-        setReadError(formatCardReadError(errCode, `上传照片失败：${errMsg}`));
-        return;
-      }
-      const imageFile = uploadRes.data.result?.file_path || uploadRes.data.result?.filename || "";
-      if (!imageFile) {
-        setReadError(formatCardReadError("invalid_image_path", "上传成功但服务端未返回照片路径"));
-        return;
-      }
-
-      const readRes = await postJson("/api/material-lab/read-card", {
-        calibration_id: selectedCardId,
-        image_file: imageFile,
-      });
-      if (!mountedRef.current || seq !== readSeqRef.current) return;
-      if (!readRes.ok || !readRes.data?.success || !readRes.data.result) {
-        const errCode = readRes.data?.detail?.error_code || "";
-        const errMsg = readRes.data?.result || "读卡失败";
-        setReadError(formatCardReadError(errCode, errMsg));
-        onLog?.("MATERIAL", `拍照读卡失败：${errMsg}`, "error");
-        return;
-      }
-
-      userReadForCardRef.current = selectedCardId;
-      setReadingResult(readRes.data.result);
-      setCalibrations((prev) =>
-        prev.map((item) =>
-          item.calibration_id === selectedCardId ? { ...item, has_card_reading: true } : item,
-        ),
-      );
-      setOverrides({ rasterCellNumber: null, photoCellNumber: null });
-      setSaveRaster(true);
-      setSavePhoto(true);
-      setAlsoUpdateLibrary(false);
-      setSaveFeedback(null);
-      onLog?.("MATERIAL", `拍照读卡完成：${readRes.data.result.material || selectedCardId}`, "ok");
-    } catch (error) {
-      if (!mountedRef.current || seq !== readSeqRef.current) return;
-      const msg = error instanceof Error ? error.message : String(error);
-      setReadError(formatCardReadError("", `网络异常：${msg}`));
-    } finally {
-      if (mountedRef.current && seq === readSeqRef.current) {
-        setReadingBusy(false);
-      }
-    }
-  };
-
-  const handleSelectCellOverride = (cellNumber) => {
-    setSaveFeedback(null);
-    setOverrides((prev) => (
-      pickTarget === "photo"
-        ? { ...prev, photoCellNumber: cellNumber }
-        : { ...prev, rasterCellNumber: cellNumber }
-    ));
-  };
-
-  const handleResetOverride = (kind) => {
-    setSaveFeedback(null);
-    setOverrides((prev) => (
-      kind === "photo"
-        ? { ...prev, photoCellNumber: null }
-        : { ...prev, rasterCellNumber: null }
-    ));
-  };
-
-  const handleConfirmSave = async () => {
-    if (saving || readOnly || !isCurrentTargetConnected || !registeredMachine || !linkTarget || !readingResult) {
-      return;
-    }
-
-    const effective = resolveEffectiveRecommendations(readingResult, overrides, effectiveCardRecord);
-    if ((!saveRaster || !effective.raster) && (!savePhoto || !effective.photo)) return;
-    const material = String(readingResult.material || effectiveCardRecord?.material || "").trim();
-    const surfaceEntry = effectiveCardRecord?.surface_entry === true;
-    const thicknessMm = readingResult.thickness_mm || effectiveCardRecord?.thickness_mm || null;
-    const calId = readingResult.calibration_id || selectedCardId;
-    const targetCardId = selectedCardId;
-
-    const tasks = [];
-    // 按 雕刻 → 照片 顺序保存；“同时更新通用推荐”只作用于雕刻参数，照片参数永远只存这台机器
-    if (saveRaster && effective.raster) {
-      const built = buildCardRasterSavePayload({
-        calibrationId: calId,
-        target: linkTarget,
-        material,
-        thicknessMm,
-        surfaceEntry,
-        rec: effective.raster,
-        alsoUpdateLibrary,
-      });
-      if (built.error) {
-        setSaveFeedback({ tone: "bad", text: `雕刻参数不能保存：${built.error}` });
-        return;
-      }
-      tasks.push({
-        key: "raster",
-        label: "雕刻参数",
-        path: "/api/material-lab/select-cell",
-        payload: built.payload,
-        syncedLibrary: Boolean(alsoUpdateLibrary),
-      });
-    }
-    if (savePhoto && effective.photo) {
-      const built = buildCardPhotoSavePayload({
-        calibrationId: calId,
-        target: linkTarget,
-        material,
-        thicknessMm,
-        surfaceEntry,
-        rec: effective.photo,
-      });
-      if (built.error) {
-        setSaveFeedback({ tone: "bad", text: `照片参数不能保存：${built.error}` });
-        return;
-      }
-      tasks.push({
-        key: "photo",
-        label: "照片参数",
-        path: "/api/machines",
-        payload: built.payload,
-        syncedLibrary: false,
-      });
-    }
-
-    const saveSeq = ++saveSeqRef.current;
-    const isCurrentSave = () => (
-      mountedRef.current && saveSeq === saveSeqRef.current && selectedCardIdRef.current === targetCardId
-    );
-    savingRef.current = true;
-    setSaving(true);
-    setSaveFeedback(null);
-    const results = [];
-    let latestMachines = null;
-    let confirmedOtherMachine = false;
-    let abortedByUser = false;
-
-    try {
-      for (const task of tasks) {
-        try {
-          if (
-            task.key === "photo"
-            && !confirmedOtherMachine
-            && effectiveCardRecord?.machine_id
-            && registeredMachine?.id
-            && effectiveCardRecord.machine_id !== registeredMachine.id
-          ) {
-            const cardMachineLabel = String(effectiveCardRecord.machine_name || effectiveCardRecord.machine_id).trim();
-            const targetLabel = registeredMachine.display_name || machineLabel || linkTarget;
-            const ok = await showConfirm(
-              `这张卡是在「${cardMachineLabel}」上烧的，确定存到「${targetLabel}」？`,
-              { title: "测试卡机器不一致", tone: "warning", confirmText: "保存到这台机器", cancelText: "取消" },
-            );
-            if (!mountedRef.current) return;
-            if (!ok) {
-              abortedByUser = true;
-              break;
-            }
-            confirmedOtherMachine = true;
-          }
-          let res = await postJson(task.path, task.payload);
-          if (!mountedRef.current) return;
-          if (
-            task.key === "raster"
-            && res.status === 409
-            && res.data?.detail?.error_code === "card_machine_mismatch"
-          ) {
-            const promptMsg = typeof res.data?.result === "string" && res.data.result
-              ? res.data.result
-              : `这张卡是在「${res.data?.detail?.card_machine_name || "另一台机器"}」上烧的，确定存到「${res.data?.detail?.target_machine_name || registeredMachine.display_name || linkTarget}」？`;
-            const ok = await showConfirm(promptMsg, {
-              title: "测试卡机器不一致",
-              tone: "warning",
-              confirmText: "保存到这台机器",
-              cancelText: "取消",
-            });
-            if (!mountedRef.current) return;
-            if (!ok) {
-              abortedByUser = true;
-              break;
-            }
-            confirmedOtherMachine = true;
-            res = await postJson(task.path, { ...task.payload, confirm_other_machine: true });
-            if (!mountedRef.current) return;
-          }
-          if (res.ok && res.data?.success) {
-            results.push({
-              key: task.key,
-              label: task.label,
-              ok: true,
-              syncedLibrary: task.syncedLibrary,
-            });
-            if (Array.isArray(res.data.result?.machines)) {
-              latestMachines = { machines: res.data.result.machines };
-            }
-          } else {
-            results.push({
-              key: task.key,
-              label: task.label,
-              ok: false,
-              error: res.data?.result || `HTTP ${res.status || 0}`,
-            });
-          }
-        } catch (error) {
-          if (!mountedRef.current) return;
-          results.push({
-            key: task.key,
-            label: task.label,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-
-      if (abortedByUser && results.length === 0) {
-        if (isCurrentSave()) {
-          setSaveFeedback({ tone: "warn", text: "已取消保存：测试卡与当前连接的机器不一致" });
-        }
-        return;
-      }
-
-      const displayName = registeredMachine.display_name || machineLabel || linkTarget;
-      const outcome = summarizeCardSaveOutcome({ machineName: displayName, results });
-
-      if (latestMachines) {
-        setMachinesStatus(latestMachines);
-      } else if (outcome.anySaved) {
-        getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
-          .then((res) => {
-            if (mountedRef.current && res.ok && res.data?.success) {
-              setMachinesStatus(res.data.result);
-            }
-          })
-          .catch(() => {});
-      }
-
-      if (outcome.anySaved) {
-        notifyMaterialsUpdated();
-      }
-
-      if (isCurrentSave()) {
-        setSaveFeedback({ tone: outcome.tone, text: outcome.text });
-      }
-      onLog?.("MATERIAL", outcome.text, outcome.tone === "ok" ? "ok" : "error");
-    } finally {
-      if (mountedRef.current && saveSeq === saveSeqRef.current) {
-        savingRef.current = false;
-        setSaving(false);
-        if (pendingCardResyncRef.current) {
-          pendingCardResyncRef.current = false;
-          void loadCalibrations();
-        }
-      }
-    }
+    if (!file) return;
+    await cardRead.readPhoto(file);
   };
 
   return (
@@ -1065,13 +574,13 @@ export function CardReadCard({
         <div className="device-conn-checkup-text">
           <div className="ai-checkup-head">
             <strong>拍照读卡</strong>
-            {isCurrentTargetConnected && !registeredMachine ? (
+            {cardRead.isCurrentTargetConnected && !cardRead.registeredMachine ? (
               <span
                 id="ai-card-read-machine"
-                className={`ob-pill ob-pill--warn${machineLabel === linkTarget ? " mono" : ""}`}
-                title={machineLabel !== linkTarget ? linkTarget : undefined}
+                className={`ob-pill ob-pill--warn${cardRead.machineLabel === cardRead.linkTarget ? " mono" : ""}`}
+                title={cardRead.machineLabel !== cardRead.linkTarget ? cardRead.linkTarget : undefined}
               >
-                {`${machineLabel}（未登记）`}
+                {`${cardRead.machineLabel}（未登记）`}
               </span>
             ) : null}
           </div>
@@ -1082,56 +591,56 @@ export function CardReadCard({
       </div>
 
       <CardReadControlsView
-        calibrations={calibrations}
-        listLoading={listLoading}
-        listLoaded={listLoaded}
-        listError={listError}
-        selectedCardId={selectedCardId}
-        readingBusy={readingBusy}
-        savingBusy={saving}
-        hasResultOrError={Boolean(readingResult || readError)}
-        touchCamera={touchCamera}
+        calibrations={cardRead.calibrations}
+        listLoading={cardRead.listLoading}
+        listLoaded={cardRead.listLoaded}
+        listError={cardRead.listError}
+        selectedCardId={cardRead.selectedCardId}
+        readingBusy={cardRead.busy}
+        savingBusy={cardRead.saving}
+        hasResultOrError={Boolean(cardRead.reading || cardRead.error)}
+        touchCamera={cardRead.touchCamera}
         onSelectCardChange={handleSelectCardChange}
-        onRefreshList={() => void loadCalibrations()}
+        onRefreshList={() => void cardRead.loadCalibrations()}
         onPhotoSelected={handlePhotoSelected}
       />
 
-      {readingBusy ? (
+      {cardRead.busy ? (
         <div className="voice-hint" id="ai-card-read-loading" role="status">
           正在读卡…
         </div>
       ) : null}
 
-      {readError ? (
+      {cardRead.error ? (
         <div className="voice-hint voice-hint--bad ai-card-read-error" id="ai-card-read-error" role="alert">
-          <strong>{readError.title}</strong>
-          <span>{readError.reason}</span>
-          <span className="ai-card-read-advice">重拍建议：{readError.advice}</span>
+          <strong>{cardRead.error.title}</strong>
+          <span>{cardRead.error.reason}</span>
+          <span className="ai-card-read-advice">重拍建议：{cardRead.error.advice}</span>
         </div>
       ) : null}
 
-      {readingResult ? (
+      {cardRead.reading ? (
         <CardReadResultView
-          reading={readingResult}
-          cardRecord={effectiveCardRecord}
-          overrides={overrides}
-          pickTarget={pickTarget}
-          onPickTargetChange={setPickTarget}
-          onSelectCell={handleSelectCellOverride}
-          onResetOverride={handleResetOverride}
-          readOnly={readOnly}
-          isConnected={isCurrentTargetConnected}
-          registeredMachine={registeredMachine}
-          machineDisplayName={registeredMachine?.display_name || machineLabel}
-          saveRaster={saveRaster}
-          savePhoto={savePhoto}
-          alsoUpdateLibrary={alsoUpdateLibrary}
-          onSaveRasterChange={setSaveRaster}
-          onSavePhotoChange={setSavePhoto}
-          onAlsoUpdateLibraryChange={setAlsoUpdateLibrary}
-          saving={saving}
-          saveFeedback={saveFeedback}
-          onSave={handleConfirmSave}
+          reading={cardRead.reading}
+          cardRecord={cardRead.card}
+          overrides={cardRead.overrides}
+          pickTarget={cardRead.pickTarget}
+          onPickTargetChange={cardRead.setPickTarget}
+          onSelectCell={(cellNumber) => cardRead.pickCell(cellNumber)}
+          onResetOverride={cardRead.resetOverride}
+          readOnly={cardRead.readOnly}
+          isConnected={cardRead.isCurrentTargetConnected}
+          registeredMachine={cardRead.registeredMachine}
+          machineDisplayName={cardRead.registeredMachine?.display_name || cardRead.machineLabel}
+          saveRaster={cardRead.saveRaster}
+          savePhoto={cardRead.savePhoto}
+          alsoUpdateLibrary={cardRead.alsoUpdateLibrary}
+          onSaveRasterChange={cardRead.setSaveRaster}
+          onSavePhotoChange={cardRead.setSavePhoto}
+          onAlsoUpdateLibraryChange={cardRead.setAlsoUpdateLibrary}
+          saving={cardRead.saving}
+          saveFeedback={cardRead.feedback}
+          onSave={() => void cardRead.save()}
           onOpenConnection={onOpenConnection}
         />
       ) : null}

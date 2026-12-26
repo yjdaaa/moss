@@ -86,6 +86,15 @@ test("start needs the on-site check, a device target and no request in flight", 
   assert.equal(canStartAiPreview({ checked: false, busy: false, targetReady: true }), false);
   assert.equal(canStartAiPreview({ checked: true, busy: true, targetReady: true }), false);
   assert.equal(canStartAiPreview({ checked: true, busy: false, targetReady: false }), false);
+  assert.equal(
+    canStartAiPreview({ checked: true, busy: false, targetReady: true, requireRepeatAck: true, repeatAck: false }),
+    false,
+    "indeterminate 标记重复刻后未勾选换料/挪位置不得允许开刻",
+  );
+  assert.equal(
+    canStartAiPreview({ checked: true, busy: false, targetReady: true, requireRepeatAck: true, repeatAck: true }),
+    true,
+  );
 });
 
 test("strict mode hint says whether a spoken confirmation can start the job", () => {

@@ -146,6 +146,8 @@ pub struct ApiService {
     /// 跨后续走边框 / 非气泵作业持续保留的“请手动关闭气泵”提醒表，直至操作者显式确认。
     manual_air_off_alerts: ManualAirOffAlerts,
     launching_workflows: LaunchReservations,
+    /// 启动编号状态变更条件变量（与 `launching_workflows` 互斥锁配对，供并发 `void` 在 `Connecting` 阶段等待原子落定）。
+    launch_cv: std::sync::Arc<std::sync::Condvar>,
     target_open_locks: TargetOpenLocks,
     target_estop_epochs: TargetEstopEpochs,
     bench_runs: bench_run::BenchRuns,
@@ -303,6 +305,16 @@ impl ApiService {
         workflow_id: &str,
     ) -> Result<(), (u16, serde_json::Value)> {
         self.gcode_materializer.ensure_workflow_ready(workflow_id)
+    }
+
+    /// 可响应取消令牌的后台 `.gcode` 物化等待：启动编号作废或急停取消时立即退出等待，绝不拖延请求线程。
+    pub(crate) fn ensure_gcode_materialized_cancellable(
+        &self,
+        workflow_id: &str,
+        cancel: Option<&laser_device::CancellationToken>,
+    ) -> Result<(), (u16, serde_json::Value)> {
+        self.gcode_materializer
+            .ensure_workflow_ready_cancellable(workflow_id, cancel)
     }
 
     /// 按 `.gcode` 文件名等待后台物化完成（供 `/preview?path=*.gcode` 与 `&download=1` 使用）。

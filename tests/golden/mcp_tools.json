@@ -166,7 +166,7 @@
               "center",
               "lower_left"
             ],
-            "description": "preview：开刻前激光头对准木牌中心（center）还是左下角（lower_left）；用户没说就不填，按电脑上工作台选的对刀起点"
+            "description": "preview：开刻前激光头对准中心（center）还是左下角（lower_left）；用户没说就不填（文字按工作台所选，照片默认左下角）"
           },
           "manual_params": {
             "type": "object",

@@ -210,31 +210,34 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(drawVector, /draw-image-strategy|draw-image-mode/);
     // r46：矢量刻法只有轮廓 / 填充（默认轮廓）；轮廓时不显示填充设置，只有走刀
     assert.match(drawVector, /id="draw-vector-style"/);
-    assert.match(drawVector, /<option value="outline" selected="">轮廓/);
-    assert.match(drawVector, /<option value="fill">填充/);
+    const chosen = (html, id) => {
+      const group = new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)</div>`).exec(html)?.[1] || "";
+      return (group.match(/<button[\s\S]*?<\/button>/g) || []).map((b) => (/aria-checked="true"/.test(b) ? "*" : "") + b.replace(/<[^>]+>/g, ""));
+    };
+    assert.deepEqual(chosen(drawVector, "draw-vector-style"), ["*只描边", "涂满", "切下来"]);
+    assert.deepEqual(chosen(drawVector, "draw-engrave-route"), ["*沿线条走", "转成图片"]);
+    assert.match(drawVector, /写字和小智也会跟着改/, "写明这个开关会影响别处");
     assert.doesNotMatch(drawVector, /按画布颜色/);
     assert.doesNotMatch(drawVector, /draw-fill-grouping/);
     const drawVectorCut = card({ vector_style: "cut" }, "vector", "vector");
-    assert.match(drawVectorCut, /<option value="cut" selected="">切割/);
+    assert.deepEqual(chosen(drawVectorCut, "draw-vector-style"), ["只描边", "涂满", "*切下来"]);
     assert.match(drawVectorCut, /id="draw-cut-kerf"/, "切割时显示切缝、桥位等切割设置");
     assert.doesNotMatch(drawVectorCut, /draw-fill-preset|draw-fill-grouping/, "切割不显示填充设置");
-    assert.doesNotMatch(drawRasterNoCut(), /value="cut"/, "转图片时没有切割");
+    assert.doesNotMatch(drawRasterNoCut(), /切下来/, "转图片时没有切割");
     const drawVectorFill = card({ vector_style: "fill" }, "vector", "vector", { materialLayer: { key: "k", label: "椴木 3mm" } });
     assert.match(drawVectorFill, /id="draw-fill-preset"/, "填充时显示填充设置");
     assert.match(drawVectorFill, /id="draw-material-save"/, "填充刻法可保存到材料库");
     const drawVectorOutlineWithLayer = card({ vector_style: "outline" }, "vector", "vector", { materialLayer: { key: "k", label: "椴木 3mm" } });
     assert.doesNotMatch(drawVectorOutlineWithLayer, /id="draw-material-save"/, "纯轮廓刻法无随材料保存字段，隐藏保存到材料库按钮");
     const drawVectorWithBitmap = card({ vector_style: "fill" }, "vector", "vector", { hasSceneImages: true });
-    assert.doesNotMatch(drawVectorWithBitmap, /value="cut"|id="draw-selected-only"/, "画布含位图时隐藏矢量切割与只刻选中图形");
+    assert.doesNotMatch(drawVectorWithBitmap, /切下来|id="draw-selected-only"/, "画布含位图时隐藏矢量切割与只刻选中图形");
     assert.match(drawVectorWithBitmap, /id="draw-vector-image-note"/);
-    assert.match(drawVectorWithBitmap, /id="draw-scan-fill-options"/);
+    assert.match(drawVectorWithBitmap, /id="draw-scan-fill-bidirectional"/);
 
     const drawRaster = card({ image_mode: "jarvis", line_interval_scale: "0.8" }, "raster", "image");
     assert.match(drawRaster, /id="draw-image-strategy"/);
     assert.doesNotMatch(drawRaster, /draw-vector-style/);
-    assert.doesNotMatch(drawRaster, /<option value="vector"/, "转图片方式里没有矢量");
-    assert.match(drawRaster, /<option value="raster" selected="">填充（逐行扫描/);
-    assert.match(drawRaster, /<option value="outline">轮廓（描出深色边缘）/);
+    assert.deepEqual(chosen(drawRaster, "draw-image-strategy"), ["只描边", "*涂满"], "转图片方式里没有矢量");
     // 转图片填充时显示扫描设置（双向、偏移、过扫描）与行间距倍数，不显示矢量的分组 / 角度
     assert.match(drawRaster, /id="draw-scan-fill-offset"/);
     assert.match(drawRaster, /id="draw-image-interval-scale"/);
@@ -245,13 +248,13 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     const drawGrayscale = card({ image_mode: "grayscale" }, "raster", "image");
     assert.match(drawGrayscale, /id="draw-image-gray-min"/);
     assert.match(drawRaster, /id="draw-image-mode"/);
-    assert.match(drawRaster, /<option value="jarvis" selected="">/);
-    assert.match(drawRaster, /aria-checked="true" id="draw-image-preset-fine"/, "Jarvis ×0.8 对应精细预设");
+    assert.match(drawRaster, /id="draw-image-mode"[^>]*data-value="jarvis"/);
+    assert.deepEqual(chosen(drawRaster, "draw-image-preset"), ["快速", "均衡", "*精细"], "Jarvis ×0.8 对应精细预设");
     assert.doesNotMatch(drawRaster, /draw-selected-only/, "只刻选中的图形只在矢量下");
     assert.doesNotMatch(drawRaster, /draw-fill-preset/);
 
     const drawOutline = card({ image_strategy: "outline" }, "outline", "image");
-    assert.match(drawOutline, /<option value="outline" selected="">轮廓（描出深色边缘）/);
+    assert.deepEqual(chosen(drawOutline, "draw-image-strategy"), ["*只描边", "涂满"]);
     assert.doesNotMatch(drawOutline, /draw-scan-fill-offset/, "描深色边缘不扫描");
     assert.match(drawOutline, /轮廓平滑度/);
     assert.doesNotMatch(drawOutline, /draw-image-mode|draw-image-preset/);
@@ -259,14 +262,24 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
 
 test("页面接线：工作台文字不带 engrave_route（跟随全局开关），画板写明实际 mode，图片带扫描子集", () => {
   const home = readPageSource("pages/HomePage.jsx");
-  assert.match(home, /useEngraveRoute\(\)/);
-  const textRequest = home.slice(home.indexOf('postJson("/api/text-task/generate"'), home.indexOf('} else if (activeTool === "image")'));
+  const draftHook = readPageSource("engrave/useEngraveDraft.js");
+  const previewHook = readPageSource("engrave/useEngravePreview.js");
+  assert.match(home, /useEngraveDraft\(/);
+  assert.match(home, /useEngravePreview\(/);
+  assert.match(draftHook, /useEngraveRoute\(\)/);
+  const textRequest = previewHook.slice(
+    previewHook.indexOf('endpoint: "/api/text-task/generate"'),
+    previewHook.indexOf('if (activeTool === "image")'),
+  );
   assert.ok(textRequest.length > 0);
   assert.doesNotMatch(textRequest, /engrave_route/, "工作台文字跟随全局开关，与语音同一条");
-  assert.match(home, /resolveTextStyle\(textStyleEffective\)/);
-  const imageRequest = home.slice(home.indexOf('source_type: "image"'), home.indexOf('} else if (activeTool === "gcode")'));
+  assert.match(previewHook, /resolveTextStyle\(textStyleEffective\)/);
+  const imageRequest = previewHook.slice(
+    previewHook.indexOf('source_type: "image"'),
+    previewHook.indexOf('if (activeTool === "gcode")'),
+  );
   assert.match(imageRequest, /\.\.\.scanPayload/);
-  assert.match(home, /scanSignature: rasterScanSignature\(fillSettings\)/);
+  assert.match(draftHook, /scanSignature: rasterScanSignature\(fillSettings\)/);
   assert.match(home, /routeNote=\{routeNote\}/);
 
   const draw = readPageSource("pages/DrawPage.jsx");
@@ -290,7 +303,7 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
   assert.match(send, /invert=\{result\?\.result\?\.artifacts\?\.mode === "raster"\}/, "只有光栅黑白图反色，矢量发光线原色显示");
   const css = readFileSync(new URL("../src/styles/15-workbench-draw-lab.css", import.meta.url), "utf8");
   assert.match(css, /\.preview-box--dark img \{ background: transparent; max-height: 320px; filter: none; \}/);
-  assert.match(send, /下载 G-code/, "保留下载 G-code");
+  assert.match(send, /导出 G 码文件/, "保留导出 G 码文件");
   assert.equal(
     existsSync(new URL("../src/components/draw/DrawDeviceCard.jsx", import.meta.url)),
     false,
@@ -324,9 +337,9 @@ test("r48 对刀起点：后端一个值，工作台读写、默认木牌中心�
   assert.match(failed.error, /对刀起点没有保存/);
   assert.match(TEXT_ORIGIN_SHARED_HINT, /语音/);
   const { readFileSync } = await import("node:fs");
-  const page = readFileSync(new URL("../src/pages/HomePage.jsx", import.meta.url), "utf8");
-  assert.match(page, /useTextOrigin\(\)/, "工作台对刀起点来自后端全局设置");
-  assert.doesNotMatch(page, /useState\("center"\)/, "不再是只在本页有效的本地状态");
+  const draftHook = readFileSync(new URL("../src/engrave/useEngraveDraft.js", import.meta.url), "utf8");
+  assert.match(draftHook, /useTextOrigin\(\)/, "工作台对刀起点来自后端全局设置");
+  assert.doesNotMatch(draftHook, /useState\("center"\)/, "不再是只在本页有效的本地状态");
 });
 
 test("r49 画板：画布与上次预览本机保存、切页面常驻、发送卡只显示一条最该看的提示", async () => {
@@ -363,20 +376,22 @@ test("r49 画板：画布与上次预览本机保存、切页面常驻、发送�
   assert.equal(drawSendNotice({ ...base, canActOnWorkflow: false }), null);
 
   const { readFileSync } = await import("node:fs");
-  const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(main, /id="draw-keepalive"/, "创作画板常驻");
-  assert.match(main, /style=\{drawActive \? undefined : \{ display: "none" \}\}/, "切走只隐藏不卸载");
+  const shell = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
+  assert.match(shell, /id="draw-keepalive"/, "创作画板常驻");
+  assert.match(shell, /style=\{drawActive \? undefined : \{ display: "none" \}\}/, "切走只隐藏不卸载");
   const page = readPageSource("pages/DrawPage.jsx");
-  assert.match(page, /initialData=\{initialScene \?/, "打开时恢复上次的画布");
+  assert.match(page, /initialData=\{\{[\s\S]*?elements: initialScene\?\.elements[\s\S]*?files: initialScene\?\.files/, "打开时恢复上次的画布");
   assert.match(page, /DRAW_LAST_PREVIEW_KEY/, "记住上次预览");
 });
 
 test("画板一键清空画布：工具栏按钮、先确认、可撤销清空", async () => {
   const page = readPageSource("pages/DrawPage.jsx");
+  const clearHook = readPageSource("features/draw/useDrawClear.js");
   assert.match(page, /id="draw-clear-canvas"/, "工具栏有清空画布按钮");
   assert.match(page, /id="draw-undo-clear"/, "清空后有撤销清空按钮");
-  const fn = page.slice(page.indexOf("async function clearCanvas()"), page.indexOf("function undoClearCanvas()"));
-  assert.ok(fn.indexOf("showConfirm(") > 0 && fn.indexOf("showConfirm(") < fn.indexOf("updateScene("), "清空前必须先确认");
+  assert.match(clearHook, /showConfirmFn\s*=\s*showConfirm/, "useDrawClear 默认确认框必须指向 showConfirm");
+  const fn = clearHook.slice(clearHook.indexOf("async function clearCanvas()"), clearHook.indexOf("function undoClearCanvas()"));
+  assert.ok(fn.indexOf("showConfirmFn(") > 0 && fn.indexOf("showConfirmFn(") < fn.indexOf("updateScene("), "清空前必须先确认");
   assert.match(fn, /if \(!confirmed\) return;/);
   assert.match(fn, /live\.length === 0/, "空画布不弹确认");
   assert.match(fn, /clearedSceneRef\.current = live;/, "清空前记下画布，供撤销");

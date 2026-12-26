@@ -107,7 +107,7 @@ try {
     return json(route, { mcp: {}, approvals: [], jobs: [] });
   });
 
-  await page.goto(local, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}?p=workbench`, { waitUntil: "domcontentloaded" });
 
   // 1. AI 生成的预览在任何页面自动弹出，显示内容、材料、参数、尺寸、时长与工作台保存的设备
   const card = page.locator("#ai-preview-card");
@@ -159,7 +159,9 @@ try {
   assert.equal(posts.filter((item) => item.body.action === "cancel").length, 0, "在发送浮层容器上误按回车不会取消刚开刻的任务（F4）");
   assert.match(await page.locator("#send-title").innerText(), /AI 任务/);
   const send = posts.find((item) => item.body.action === "confirm_send");
-  assert.deepEqual(send.body, {
+  const { launch_id: launchId, ...sendRest } = send.body;
+  assert.match(launchId || "", /^lnch-\d{10,16}-[a-z0-9_-]{8,64}$/i, "AI 预览开刻必须带合法 launch_id");
+  assert.deepEqual(sendRest, {
     action: "confirm_send",
     workflow_id: "wf-ai-1",
     confirmed: true,

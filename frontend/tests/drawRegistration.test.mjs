@@ -122,9 +122,11 @@ test("画板走边框：对位结果按 frame_mm（相对第 2 个标记点，�
     "超出 2.1 mm 上限时不得放大包络",
   );
   const drawPageSrc = readPageSource("pages/DrawPage.jsx");
-  const runFramingSrc = drawPageSrc.slice(
-    drawPageSrc.indexOf("async function runFraming()"),
-    drawPageSrc.indexOf("usePageEmergencyStop("),
+  const drawFramingSrc = readPageSource("features/draw/useDrawFraming.js");
+  assert.match(drawPageSrc, /useDrawFraming\(/, "DrawPage 必须接入 useDrawFraming");
+  const runFramingSrc = drawFramingSrc.slice(
+    drawFramingSrc.indexOf("async function runFraming()"),
+    drawFramingSrc.indexOf("return {", drawFramingSrc.indexOf("async function runFraming()")),
   );
   assert.match(runFramingSrc, /drawFramingOutlineError\(width,\s*height,\s*outline,\s*frame\)/);
   assert.match(runFramingSrc, /framingConfirmText\(form,\s*effectiveWidth,\s*effectiveHeight/);
@@ -181,7 +183,7 @@ test("点射确认：第一次附护目镜与反光等安全提醒，之后每�
 });
 
 test("点射默认关闭、先确认再请求；画板复用对位面板并单独存进度", () => {
-  const panel = readFileSync(path.join(srcRoot, "components/RegistrationPanel.jsx"), "utf8");
+  const panel = readFileSync(path.join(srcRoot, "useRegistration.js"), "utf8");
   assert.match(panel, /const \[pointerEnabled, setPointerEnabled\] = useState\(false\)/, "点射默认关闭");
   const fire = panel.slice(panel.indexOf("const firePointer = async () =>"), panel.indexOf("const readPosition = async () =>"));
   assert.ok(
@@ -192,16 +194,21 @@ test("点射默认关闭、先确认再请求；画板复用对位面板并单�
   assert.match(fire, /pointerFireRequest\(/, "请求体经 pointerFireRequest 卡上限");
 
   const draw = readPageSource("pages/DrawPage.jsx");
-  assert.match(draw, /<RegistrationPanel[\s\S]*?sessionKey=\{REGISTRATION_DRAW_SESSION_KEY\}/);
-  assert.match(draw, /idPrefix="draw-reg"/);
-  assert.match(draw, /onRegistered=\{adoptRegistered\}/);
-  const adopt = draw.slice(draw.indexOf("function adoptRegistered(record)"), draw.indexOf("async function cancelWorkflow("));
+  const adoptionHook = readPageSource("features/draw/useDrawAdoption.js");
+  assert.match(draw, /<DrawRegistration[\s\S]*?sessionKey: REGISTRATION_DRAW_SESSION_KEY/);
+  assert.match(draw, /id="draw-reg-pointer-fire"/);
+  assert.match(draw, /onRegistered: adoptRegistered/);
+  assert.match(draw, /useDrawAdoption\(/);
+  const adopt = adoptionHook.slice(
+    adoptionHook.indexOf("function adoptRegistered(record)"),
+    adoptionHook.indexOf("const adoptFeedbackWorkflow ="),
+  );
   assert.match(
     adopt,
     /adoptRegisteredDrawRecord\(record, registrationSourceRef\.current\)/,
     "迟到的对位结果须核对是否来自当前画板任务",
   );
-  assert.match(draw, /registrationSourceRef\.current = result\?\.result\?\.registered_from \|\| workflowId/);
+  assert.match(adoptionHook, /registrationSourceRef\.current = result\?\.result\?\.registered_from \|\| workflowId/);
   assert.match(adopt, /applyPreviewFingerprintSuccess/, "对位结果换指纹，重复发送防呆照常");
   assert.doesNotMatch(adopt, /confirm_send/, "采用对位结果不得顺带发送");
 });

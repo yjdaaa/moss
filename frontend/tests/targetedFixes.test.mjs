@@ -268,9 +268,9 @@ function extractFunctionBody(source, signaturePattern, label) {
 }
 
 test("画板同步失败或恢复时更新独立告警，保留撤销清空等操作提示", async () => {
-  const [{ useDrawScenePersistence }, { DrawFloatingToolbar }] = await Promise.all([
+  const [{ useDrawScenePersistence }, { DrawStatus }] = await Promise.all([
     ssrServer.ssrLoadModule("/src/components/draw/useDrawScenePersistence.js"),
-    ssrServer.ssrLoadModule("/src/components/draw/DrawFloatingToolbar.jsx"),
+    ssrServer.ssrLoadModule("/src/features/draw/DrawStatus.jsx"),
   ]);
 
   let currentWarning = "";
@@ -356,9 +356,9 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
     console.warn = prevWarn;
   }
 
-  // 5. SSR 验证 DrawFloatingToolbar 将操作提示 role="status" 与同步告警 role="alert" 分轨渲染，且保留撤销清空入口
+  // 5. SSR 验证 DrawStatus 将操作提示 role="status" 与同步告警 role="alert" 分轨渲染，且保留撤销清空入口
   const bothHtml = renderToStaticMarkup(
-    React.createElement(DrawFloatingToolbar, {
+    React.createElement(DrawStatus, {
       busy: false,
       excalidrawAPI: {},
       onOpenAiGenerate: () => {},
@@ -367,17 +367,18 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
       hasReferenceBackdrop: false,
       clearReferenceElements: () => {},
       status: "画布已清空，点工具栏「撤销清空」可找回",
-      drawSyncWarning: currentWarning,
+      warning: currentWarning,
+      undoClear: () => {},
     }),
   );
   assert.match(bothHtml, /role="status">画布已清空，点工具栏「撤销清空」可找回<\/span>/);
   assert.match(bothHtml, /role="alert">[^<]*暂未同步到本机服务[^<]*<\/span>/);
   assert.ok(bothHtml.includes(`title="${currentWarning}" role="alert"`), "同步告警悬停须可见完整说明");
-  assert.match(bothHtml, /role="status">[^<]*<\/span><span class="draw-status-hint">[^<]*<\/span><span class="draw-status-warn"/, "状态、操作提示、告警须在同一行内依次排列");
+  assert.match(bothHtml, /role="status">[^<]*<\/span><span id="draw-tool-hint">[^<]*<\/span><span id="draw-sync-warning"/, "状态、操作提示、告警须在同一行内依次排列");
   assert.match(bothHtml, /id="draw-undo-clear-chip"[^>]*>.*撤销清空/);
 
   const statusOnlyHtml = renderToStaticMarkup(
-    React.createElement(DrawFloatingToolbar, {
+    React.createElement(DrawStatus, {
       busy: false,
       excalidrawAPI: {},
       onOpenAiGenerate: () => {},
@@ -392,16 +393,16 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
   assert.match(statusOnlyHtml, /role="status">画布已恢复<\/span>/);
   assert.doesNotMatch(statusOnlyHtml, /role="alert"/);
 
-  // 结构不变量：DrawPage.clearCanvas 为绑定 Excalidraw 实例的页面内部回调，验证清空时写入“撤销清空”提示
-  const drawPageSource = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8");
-  assert.match(drawPageSource, /setStatus\([^\n]+撤销清空/);
+  // 结构不变量：useDrawClear.clearCanvas 为绑定 Excalidraw 实例的画板清空回调，验证清空时写入“撤销清空”提示
+  const drawClearSource = readFileSync(path.join(srcRoot, "features/draw/useDrawClear.js"), "utf8");
+  assert.match(drawClearSource, /setStatus\([^\n]+撤销清空/);
 });
 
 test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误报未知错误", async () => {
   // 结构不变量：确保 DrawPage 及分片目录直接导入 client.js postJson，禁止重新定义本地重复解包版 postJson
   const drawSource = readPageSource("pages/DrawPage.jsx");
   assert.doesNotMatch(drawSource, /async\s+function\s+postJson\s*\(/, "不得再维护重复解包版 postJson");
-  assert.match(drawSource, /import\s*\{[^}]*\bpostJson\b[^}]*\}\s*from\s*["']\.\.\/api\/client\.js["']/);
+  assert.match(drawSource, /import\s*\{[^}]*\bpostJson\b[^}]*\}\s*from\s*["'](?:\.\.\/)+api\/client\.js["']/);
 
   // 真实链路：client.js postJson 返回的 { status, ok, data } 契约直通 formatFramingStatus
   const { postJson } = await ssrServer.ssrLoadModule("/src/api/client.js");
@@ -436,7 +437,7 @@ test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误
 
 test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
-  const voicePageSource = readFileSync(path.join(srcRoot, "pages/VoicePage.jsx"), "utf8");
+  const voicePageSource = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
   assert.match(voicePageSource, /第三方扩展与本机代理（由 MOSS 内置服务调用）/);
   assert.match(voicePageSource, /第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放/);
@@ -465,12 +466,51 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
   });
   assert.equal(readonlyViews[0].canAcknowledgeStop, false);
 
-  // 结构不变量：ApprovalCenter 的 shown 与 JobProgressDock 的 views 均由挂载后轮询 effect 填充，首屏 SSR 为空
+  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
   const approvalSource = readFileSync(path.join(srcRoot, "components/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
   const dockSource = readFileSync(path.join(srcRoot, "components/JobProgressDock.jsx"), "utf8");
-  assert.match(dockSource, /\/api\/jobs\/acknowledge-stop/);
   assert.match(dockSource, /已确认停稳/);
+  {
+    const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+      ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),
+      import("./_hookHost.mjs"),
+    ]);
+    await withMockBrowser({}, async () => {
+      const ackPosts = [];
+      const host = createHookHost(() =>
+        useActiveJobs({
+          activeJobCount: 0,
+          pollMs: 60_000,
+          getJsonFn: async () => ({
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                can_acknowledge_stop: true,
+                jobs: [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }],
+              },
+            },
+          }),
+          postJsonFn: async (url, body) => {
+            ackPosts.push({ url, body });
+            return { ok: true, data: { success: true, result: "ok" } };
+          },
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(20);
+        assert.equal(host.current().jobs.length, 1);
+        await host.current().acknowledgeStop(host.current().jobs[0]);
+        await flushTick(10);
+        assert.deepEqual(ackPosts, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-unk-1", confirmed: true } }]);
+        assert.equal(host.current().jobs.length, 0);
+      } finally {
+        host.unmount();
+      }
+    });
+  }
 
   const { shouldSyncAgentFormOnPoll } = await ssrServer.ssrLoadModule("/src/components/VoiceAgentCard.jsx");
   const { loadWorkbenchPreviewUrl } = await ssrServer.ssrLoadModule("/src/pages/HomePage.jsx");
@@ -796,26 +836,52 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
     },
   );
 
-  // 结构不变量：TwinPage.loadWorkflowToolpath 为页面内部回调（耦合 Web Worker 解析与页面多态原子提交），验证二进制优先、回退、序号守卫与原子提交接线
+  // 行为与接线测试：useTwinToolpath（原 TwinPage.loadWorkflowToolpath）验证二进制优先、文本回退、序号守卫与原子提交
+  const { loadTwinToolpathSource } = await ssrServer.ssrLoadModule("/src/features/twin/useTwinToolpath.js");
+  const sampleGcode = "G21 G90\nG0 X0 Y0\nM3 S500\nG1 X20 Y0 F1200\nM5 S0\n";
+  const fakeDecoded = {
+    kind: "bundle",
+    totalLines: 5,
+    bounds: { minX: 0, maxX: 20, minY: 0, maxY: 0, widthMm: 20, heightMm: 0 },
+    packed: { count: 1, flagsU8: new Uint8Array([0xf1]) },
+    segments: [],
+  };
+  let textFetchCount = 0;
+  const binRes = await loadTwinToolpathSource(
+    { workflow_id: "wf-bin-1", artifacts: { gcode_file: "a.gcode" } },
+    {
+      fetchBundle: async () => ({ ok: true, status: 200, buffer: new ArrayBuffer(96) }),
+      decodeBundle: () => fakeDecoded,
+      fetchText: async () => { textFetchCount += 1; return { ok: true, status: 200, text: sampleGcode }; },
+    },
+  );
+  assert.equal(binRes.ok, true, "二进制 MTPB 可用时应直接成功提交");
+  assert.equal(textFetchCount, 0, "二进制优先路径不应再发文本预览请求");
+  assert.equal(binRes.loaded.workflow.workflow_id, "wf-bin-1");
+  assert.equal(binRes.loaded.gcodeText, "");
+  assert.equal(binRes.loaded.prebuiltToolpath, fakeDecoded);
+
+  const fallbackRes = await loadTwinToolpathSource(
+    { workflow_id: "wf-fallback-1", artifacts: { gcode_file: "b.gcode" } },
+    {
+      fetchBundle: async () => ({ ok: false, status: 404, buffer: null }),
+      fetchText: async () => ({ ok: true, status: 200, text: sampleGcode }),
+    },
+  );
+  assert.equal(fallbackRes.ok, true, "二进制不可用时应平滑回退文本预览解析");
+  assert.equal(fallbackRes.loaded.workflow.workflow_id, "wf-fallback-1");
+  assert.equal(fallbackRes.loaded.gcodeText, sampleGcode);
+  assert.ok(fallbackRes.loaded.prebuiltToolpath, "文本回退路径须与 workflow 原子产出已解析刀路");
+
   const twin = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
-  assert.match(twin, /fetchTwinBundle\(wf\.workflow_id/, "任务加载应优先走规范二进制刀路包 /api/twin/bundle");
-  assert.match(twin, /fetchPreviewText\(gcodeFile\)/, "二进制包不可用时平滑回退 fetchPreviewText");
-  assert.match(twin, /seq !== workflowLoadSeqRef\.current/, "旧任务刀路响应不得覆盖新选中的任务");
-  assert.match(
-    twin,
-    /commitLoaded\(\{\s*workflow:\s*wf,\s*gcodeText:\s*"",\s*prebuiltToolpath:\s*decoded\s*\}\)/,
-    "二进制刀路加载须与 workflow 原子提交",
-  );
-  assert.match(
-    twin,
-    /commitLoaded\(\{\s*workflow:\s*wf,\s*gcodeText:\s*text,\s*prebuiltToolpath:\s*parsed\s*\}\)/,
-    "文本回退路径须与 workflow 原子提交，避免旧刀路被重复解析",
-  );
+  const hookSrc = readFileSync(path.join(srcRoot, "features/twin/useTwinToolpath.js"), "utf8");
+  assert.match(twin, /useTwinToolpath\(/, "TwinPage 须通过 useTwinToolpath 加载刀路");
+  assert.match(hookSrc, /seq !== loadSeqRef\.current/, "旧任务刀路响应不得覆盖新选中的任务");
 });
 
 test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标定矩阵发送先确认，急停路径不加确认", async () => {
-  // 结构安全不变量：四个加工页面必须统一复用 usePageEmergencyStop，严禁自行重复注册 onEmergencyStop
-  for (const file of ["pages/HomePage.jsx", "pages/DrawPage.jsx", "pages/TwinPage.jsx", "pages/MaterialLabPage.jsx"]) {
+  // 结构安全不变量：四个加工入口必须统一复用 usePageEmergencyStop，严禁自行重复注册 onEmergencyStop
+  for (const file of ["pages/HomePage.jsx", "pages/DrawPage.jsx", "pages/TwinPage.jsx", "features/materials/useTestBurn.js"]) {
     const source = readPageSource(file);
     assert.match(source, /usePageEmergencyStop\(/, `${file} 必须复用共享页面急停`);
     assert.doesNotMatch(source, /onEmergencyStop\(/, `${file} 不得自行再注册一份急停监听`);
@@ -892,29 +958,35 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
   assert.match(matrixPrompt.message, /192\.168\.1\.50:23/);
 
   // 3. 安全不变量（括号平衡提取单函数体，不耦合相邻函数名）：标定矩阵与画板/工作台走边框必须先 showConfirm 并判 !confirmed 才下发硬件动作
-  const matLab = readPageSource("pages/MaterialLabPage.jsx");
-  const sendMatrix = extractFunctionBody(matLab, /const handleSendMatrix = async \(\) =>/, "MaterialLabPage.handleSendMatrix");
+  const testBurnSrc = readPageSource("features/materials/useTestBurn.js");
+  const sendMatrix = extractFunctionBody(testBurnSrc, /const handleSendMatrix = useCallback\(/, "useTestBurn.handleSendMatrix");
   assert.ok(
     sendMatrix.indexOf("showConfirm(") > 0 && sendMatrix.indexOf("showConfirm(") < sendMatrix.indexOf('postJson("/api/material-lab/send"'),
     "标定矩阵发送必须先确认再出光",
   );
   const draw = readPageSource("pages/DrawPage.jsx");
-  const framing = extractFunctionBody(draw, /async function runFraming\s*\(\)/, "DrawPage.runFraming");
+  const drawFramingHook = readPageSource("features/draw/useDrawFraming.js");
+  assert.match(draw, /useDrawFraming\(/, "DrawPage 走边框委托给 useDrawFraming");
+  assert.match(drawFramingHook, /showConfirmFn\s*=\s*showConfirm/, "useDrawFraming 默认确认框必须指向 showConfirm");
+  assert.match(drawFramingHook, /postJsonFn\s*=\s*postJson/, "useDrawFraming 默认请求必须指向 client.js postJson");
+  const framing = extractFunctionBody(drawFramingHook, /async function runFraming\s*\(\)/, "useDrawFraming.runFraming");
   assert.ok(
-    framing.indexOf("showConfirm(") > 0 && framing.indexOf("showConfirm(") < framing.indexOf('postJson("/api/device/framing"'),
+    framing.indexOf("showConfirmFn(") > 0 && framing.indexOf("showConfirmFn(") < framing.indexOf('postJsonFn("/api/device/framing"'),
     "画板走边框必须先确认再下发",
   );
-  assert.match(framing, /if \(!confirmed\)/);
+  assert.match(framing, /if \(!confirmed \|\| press !== estopPressCount\(\)\)/);
   assert.match(framing, /buildDrawFramingPayload\(/, "画板走边框必须经 buildDrawFramingPayload 附带 relative_to_head");
   const home = readPageSource("pages/HomePage.jsx");
-  const wbFramingEntry = extractFunctionBody(home, /const handleFraming = async \(\) =>/, "HomePage.handleFraming");
-  assert.match(wbFramingEntry, /runExclusive\(framingFlowRef,\s*framingFlow\)/, "handleFraming 须经 runExclusive 委托 framingFlow");
-  const wbFraming = extractFunctionBody(home, /const framingFlow = async \(\) =>/, "HomePage.framingFlow");
+  const framingHook = readPageSource("engrave/useEngraveFraming.js");
+  assert.match(home, /useEngraveFraming\(/, "HomePage 走边框委托给 useEngraveFraming");
+  const wbFramingEntry = extractFunctionBody(framingHook, /const runFraming = useCallback\(async \(\) =>/, "useEngraveFraming.runFraming");
+  assert.match(wbFramingEntry, /runExclusive\(framingFlowRef,\s*framingFlow\)/, "runFraming 须经 runExclusive 委托 framingFlow");
+  const wbFraming = extractFunctionBody(framingHook, /const framingFlow = useCallback\(async \(\) =>/, "useEngraveFraming.framingFlow");
   assert.ok(
-    wbFraming.indexOf("showConfirm(") > 0 && wbFraming.indexOf("showConfirm(") < wbFraming.indexOf('postJson("/api/device/framing"'),
+    wbFraming.indexOf("showConfirmFn(") > 0 && wbFraming.indexOf("showConfirmFn(") < wbFraming.indexOf('postJsonFn("/api/device/framing"'),
     "工作台走边框必须先确认再下发",
   );
-  assert.match(wbFraming, /if \(!confirmed\)/);
+  assert.match(wbFraming, /if \(!confirmed/);
 
   // 4. SSR 行为测试：PreviewImage 渲染期不拼接 Date.now() 缓存破坏参数，重复渲染 src 完全稳定
   const [{ PreviewImage }, { SendConfirmDialog }] = await Promise.all([
@@ -945,9 +1017,9 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
       controllerOverride: null,
     }),
   );
-  assert.match(dialogHtml, /<input type="checkbox"\/><span>改用 SD 卡脱机离线加工/, "SD 脱机复选框默认不得勾选");
-  assert.match(dialogHtml, /id="send-confirm-submit-btn"[^>]*>.*在线流式发送<\/button>/, "画板确认弹窗默认按钮须为在线流式发送");
-  assert.doesNotMatch(dialogHtml, /离线脱机发送/);
+  assert.match(dialogHtml, /<button(?=[^>]*id="draw-confirm-sd")(?=[^>]*aria-checked="false")/, "SD 卡开关默认不得打开");
+  assert.match(dialogHtml, /id="send-confirm-submit-btn"[^>]*>(?:<[^>]+>)*确认开刻/, "默认边传边刻，按钮写“确认开刻”");
+  assert.doesNotMatch(dialogHtml, /存到 SD 卡里刻|下发方式/);
 
   // 6. 行为测试 + 顶层防回退：受限存储（localStorage 抛 SecurityError）下不崩且安全回退，且 DrawPage 模块顶层不得直读 localStorage
   const drawPageTop = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8").split("export function DrawPage")[0];
@@ -1006,12 +1078,111 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.match(aiPreview, /const liveConn = connectionView\(savedConnectionForm\(\)\)/, "AI 预览窗提交前必须实时复核最新设备连接目标");
   assert.match(aiPreview, /目标设备已变更为/, "设备目标变更时须拦截并要求重新确认");
 
-  const dock = readFileSync(path.join(srcRoot, "components/JobProgressDock.jsx"), "utf8");
-  assert.match(dock, /const myGen = \+\+pollGen/, "进度浮层必须用世代号拦截切窗口时的并发轮询分裂");
-  assert.match(dock, /myGen !== pollGen/);
+  // 行为校验：useActiveJobs 切窗口并发轮询时按世代号丢弃晚到的旧响应，防止进度回退与轮询分裂
+  {
+    const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+      ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),
+      import("./_hookHost.mjs"),
+    ]);
+    await withMockBrowser({}, async ({ doc }) => {
+      let resolveFirst;
+      let pollCalls = 0;
+      const host = createHookHost(() =>
+        useActiveJobs({
+          activeJobCount: 0,
+          pollMs: 60_000,
+          getJsonFn: () => {
+            pollCalls += 1;
+            if (pollCalls === 1) {
+              return new Promise((resolve) => {
+                resolveFirst = resolve;
+              });
+            }
+            return Promise.resolve({
+              ok: true,
+              data: {
+                success: true,
+                result: { jobs: [{ job_id: "job-race", state: "running", lines_sent: 60, total_lines: 100 }] },
+              },
+            });
+          },
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(10);
+        assert.equal(pollCalls, 1);
+        // 切窗口触发新一轮轮询并先返回 60%
+        doc.dispatchEvent(new Event("visibilitychange"));
+        await flushTick(20);
+        assert.equal(pollCalls, 2);
+        assert.equal(host.current().jobs[0]?.percent, 60);
+        // 第 1 轮旧响应晚到（10%）：必须按世代号丢弃，不能覆盖 60%
+        resolveFirst({
+          ok: true,
+          data: {
+            success: true,
+            result: { jobs: [{ job_id: "job-race", state: "running", lines_sent: 10, total_lines: 100 }] },
+          },
+        });
+        await flushTick(20);
+        assert.equal(host.current().jobs[0]?.percent, 60, "晚到的旧轮询响应不得覆盖新进度");
+      } finally {
+        host.unmount();
+      }
+    });
+  }
 
-  const approval = readFileSync(path.join(srcRoot, "components/ApprovalCenter.jsx"), "utf8");
-  assert.match(approval, /if \(!shown \|\| failure \|\| busy \|\| remaining > 0\) return;\s*removeShown\(shown\.approval_id\)/, "倒计时过期移除须经 removeShown 同步顶栏待审批计数");
+  // 行为校验：useApprovalQueue 倒计时归零自动经 removeShown 移除卡片并同步顶栏待审批计数
+  {
+    const [{ useApprovalQueue }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
+      ssrServer.ssrLoadModule("/src/approvals/useApprovalQueue.js"),
+      import("./_hookHost.mjs"),
+    ]);
+    await withMockBrowser({}, async () => {
+      const counts = [];
+      const targetUpdates = [];
+      const nowSec = Math.floor(Date.now() / 1000);
+      const host = createHookHost(() =>
+        useApprovalQueue({
+          open: true,
+          enabledOverride: true,
+          onPendingCountChange: (n) => counts.push(n),
+          onPendingTargetsChange: (t) => targetUpdates.push(t),
+          getJsonFn: async () => ({
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                server_time: nowSec,
+                ttl_seconds: 120,
+                approvals: [
+                  {
+                    approval_id: "apr-expired",
+                    kind: "safe_action",
+                    target_record: "act-1",
+                    status: "pending",
+                    expires_at: nowSec - 1,
+                    digest: "b".repeat(64),
+                  },
+                ],
+              },
+            },
+          }),
+        }),
+      );
+      try {
+        host.render({});
+        await flushTick(30);
+        assert.equal(host.current().shown, null, "倒计时归零后必须自动移除当前卡片");
+        assert.equal(host.current().pending.length, 0);
+        assert.equal(counts.at(-1), 0, "移除过期卡片后必须同步顶栏待审批计数为 0");
+        assert.deepEqual(targetUpdates.at(-1), [], "移除过期卡片后必须同步清空待批目标");
+      } finally {
+        host.unmount();
+      }
+    });
+  }
 
   // 2026-11-26 Jev 一节抽成 JevSettingsSection（偏好设置与语音中心官方链路共用）
   const settings = readFileSync(path.join(srcRoot, "components/JevSettingsSection.jsx"), "utf8");
@@ -1386,14 +1557,14 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
   assert.equal(defaultBaudUnknown.sendState.target, "COM6@115200");
 
-  // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（HomePage / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
-  const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
-  assert.equal((homeSrc.match(/res\.status === 0/g) || []).length >= 2, true, "工作台发送与续雕均须处理 status === 0");
-  assert.match(homeSrc, /sendInFlightRef\.current/, "工作台确认开刻后自动握手期间须防重入双发");
-  assert.equal((homeSrc.match(/const canonicalTarget = workbenchCanonicalTarget\(deviceConnection\)/g) || []).length, 4, "工作台开刻与续雕的断连、异常四处都须补规范目标");
+  // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
+  const engraveSendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
+  assert.equal((engraveSendSrc.match(/res\?\.status === 0/g) || []).length >= 2, true, "工作台发送与续雕均须处理 status === 0");
+  assert.match(engraveSendSrc, /sendInFlightRef\.current/, "工作台确认开刻后自动握手期间须防重入双发");
+  assert.equal((engraveSendSrc.match(/const canonicalTarget = workbenchCanonicalTarget\(deviceConnection\)/g) || []).length, 4, "工作台开刻与续雕的断连、异常四处都须补规范目标");
 
-  const matLabSrc = readFileSync(path.join(srcRoot, "pages/MaterialLabPage.jsx"), "utf8");
-  assert.match(matLabSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,300}if \(outcome\.poll\) startMatrixPolling\(matrixId\)/, "材料矩阵页须按发送结果的 poll 继续轮询原任务");
+  const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
+  assert.match(testBurnSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,600}startMatrixPolling\(activeId/, "材料矩阵试刻须按发送结果的 poll 继续轮询原任务");
 
   const aiPreviewSrc = readFileSync(path.join(srcRoot, "components/AiPreviewCenter.jsx"), "utf8");
   assert.match(aiPreviewSrc, /res\.status === 0[\s\S]{0,600}connectionLost:\s*true/, "AI 预览窗开刻断连须转入跟踪态");
@@ -1592,6 +1763,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   // Round-1 行为测试：DrawMaterialCard 仅表面通用材料隐藏厚度选择框，常规材料显示厚度选择框
   const { DrawMaterialCard } = await ssrServer.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
   const drawMatBaseProps = {
+    panel: "material",
     updateForm: () => {},
     drawMode: "vector",
     engraveRoute: "vector",
@@ -1636,7 +1808,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
       materialSelectValue: "阳极氧化铝",
     }),
   );
-  assert.doesNotMatch(surfaceOnlyHtml, /draw-thickness-field/, "仅表面通用条目的材料直接隐藏厚度选择框");
+  assert.match(surfaceOnlyHtml, /<button(?=[^>]*aria-pressed="true")[^>]*>(?:(?!<\/button>).)*阳极氧化铝(?:(?!<\/button>).)*只刻表面，不能切/, "仅表面通用条目的材料不给厚度可选");
+  assert.doesNotMatch(surfaceOnlyHtml, /id="draw-thickness"/);
 
   const normalMatHtml = renderToStaticMarkup(
     React.createElement(DrawMaterialCard, {
@@ -1645,9 +1818,9 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
       materialSelectValue: "椴木",
     }),
   );
-  assert.match(normalMatHtml, /draw-thickness-field/, "有厚度档位的材料正常显示厚度选择框");
-  assert.match(normalMatHtml, /<option value="3" selected="">3<\/option>/);
-  assert.match(normalMatHtml, /<option value="5">5<\/option>/);
+  const rowOf = (label) => (normalMatHtml.match(/<button[\s\S]*?<\/button>/g) || []).find((row) => row.includes(label));
+  assert.match(rowOf("厚度 3 mm"), /aria-pressed="true"/, "有厚度档位的材料逐档列出，当前档打勾");
+  assert.match(rowOf("厚度 5 mm"), /aria-pressed="false"/);
 
   // Round-1 行为测试：useWorkbenchAssets 过期序号到达时必须回收过期 blobUrl 并放弃提交（生成与派生两条路径均测）
   const { useWorkbenchAssets } = await ssrServer.ssrLoadModule("/src/components/workbench/useWorkbenchAssets.js");
@@ -1744,7 +1917,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
 
   for (const rel of [
-    "pages/VoicePage.jsx",
+    "features/voice/useVoiceSettings.js",
+    "features/voice/useApprovalHistory.js",
     "components/VoiceFirmwareCard.jsx",
     "components/VoiceWakeWordCard.jsx",
     "components/VoiceAgentCard.jsx",
@@ -2030,21 +2204,26 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     appDialog.resetDialogs();
   }
 
-  // 结构不变量：HomePage 的 defer_gcode 预览入参、thumb 回收 effect、发送前 ref 复核，WorkbenchImageTool 禁 revokeObjectURL，以及 DrawPage purpose:"draw" 调用点
-  const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
-  assert.match(homeSrc, /defer_gcode:\s*true/, "工作台交互光栅预览可显式 opt-in 后台物化");
+  // 结构不变量：useEngravePreview 的 defer_gcode 预览入参、useEngraveDraft thumb 回收 effect、useEngraveSend 发送前 ref 复核，WorkbenchImageTool 禁 revokeObjectURL，以及 DrawPage purpose:"draw" 调用点
+  const previewSrc = readFileSync(path.join(srcRoot, "engrave/useEngravePreview.js"), "utf8");
+  const draftSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveDraft.js"), "utf8");
+  const sendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
+  assert.match(previewSrc, /defer_gcode:\s*true/, "工作台交互光栅预览可显式 opt-in 后台物化");
   assert.match(
-    homeSrc,
+    draftSrc,
     /URL\.revokeObjectURL\(url\);\s*\}\s*\};\s*\}, \[uploadedImageThumb\]\)/,
-    "HomePage 应统一回收本地 blob: 缩略图，避免切换工具标签时被提前吊销",
+    "useEngraveDraft 应统一回收本地 blob: 缩略图，避免切换工具标签时被提前吊销",
   );
   assert.match(
-    homeSrc,
-    /if \(previewStaleRef\.current \|\| currentWorkflowRef\.current\?\.workflow_id !== expectedWorkflowId\)/,
-    "handleConfirmSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
+    sendSrc,
+    /previewStaleRef\?\.current[\s\S]{0,60}workflowRef\?\.current\?\.workflow_id !== expectedWorkflowId/,
+    "useEngraveSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
   );
   const imgToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchImageTool.jsx"), "utf8");
   assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
-  assert.match(drawSrc, /uploadRawFile\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
+  const drawPreviewSrc = readFileSync(path.join(srcRoot, "features/draw/useDrawPreview.js"), "utf8");
+  assert.match(drawSrc, /useDrawPreview\(/, "DrawPage 预览必须委托给 useDrawPreview");
+  assert.match(drawPreviewSrc, /uploadRawFileFn\s*=\s*uploadRawFile/, "useDrawPreview 默认上传函数必须指向 uploadRawFile");
+  assert.match(drawPreviewSrc, /uploadRawFileFn\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
 });

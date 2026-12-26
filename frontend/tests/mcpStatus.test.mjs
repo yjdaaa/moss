@@ -77,11 +77,10 @@ test("r103: 顶栏语音胶囊在内置链路拆成「内置服务」与「小�
   assert.equal(officialOn[0].tone, "ok");
 });
 
-test("n247：语音中心不再重复显示服务 / 小智 / 雕刻机胶囊，状态只看全局顶栏；顶栏小智胶囊提示按实际去向写", () => {
-  const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(main, /mcpClickHint=\{voiceEnabled \? "点击打开语音中心" : "点击打开偏好设置"\}/);
-  const voicePageUse = main.match(/<VoicePage[\s\S]*?\/>/)?.[0] ?? "";
-  assert.ok(voicePageUse, "main.jsx 仍渲染 VoicePage");
+test("n247：语音中心不再重复显示服务 / 小智 / 雕刻机胶囊，AppShell 也不把雕刻机状态传进语音中心", () => {
+  const shell = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
+  const voicePageUse = shell.match(/<VoicePage[\s\S]*?\/>/)?.[0] ?? "";
+  assert.ok(voicePageUse, "AppShell.jsx 仍渲染 VoicePage");
   assert.doesNotMatch(voicePageUse, /laserPillStatus|connectionStatus/, "不再把雕刻机状态传进语音中心重复显示");
   const voicePage = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(voicePage, /hardwarePillView|voice-status-|status-pill/);
@@ -109,6 +108,6 @@ test("语音中心状态舱：检测中、读取失败、已确认停止分开�
   }
   assert.match(mossEyeTwinView({ mode: "builtin", builtinError: "IPC 超时" }).subline, /IPC 超时/, "失败时给出原因");
   assert.equal(mossEyeTwinView({ mode: "builtin", builtinStatus: { running: true, poll_error: "x" } }).serviceState, "running");
-  const voicePage = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
-  assert.match(voicePage, /<MossVoiceTwin[\s\S]*?builtinError=\{builtin\.status\?\.error \|\| ""\}/, "页面把读取失败传给状态舱");
+  const voicePage = readFileSync(new URL("../src/features/voice/VoiceHome.jsx", import.meta.url), "utf8");
+  assert.match(voicePage, /mossEyeTwinView\(\{.*builtinError: data\?\.error \|\| ""/, "页面把读取失败传给状态舱");
 });

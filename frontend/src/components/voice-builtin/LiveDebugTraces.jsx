@@ -78,7 +78,7 @@ const TRACES_INITIAL_LIMIT = 30;
 const TRACES_PAGE_STEP = 50;
 const SEARCH_DEBOUNCE_MS = 250;
 
-function LiveDebugTracesInner({ builtin }) {
+export function useChatLog({ builtin }) {
   const status = builtin?.status;
   // 保存期间先显示目标状态，避免受控复选框在后端返回前弹回；保存结束（成功或失败）后回到后端真实值。
   const [pendingEnabled, setPendingEnabled] = useState(null);
@@ -918,6 +918,33 @@ function LiveDebugTracesInner({ builtin }) {
     }
   };
 
+  return {
+    enabled, processTraceEnabled, hotwordsSupported, timingItems, query, setQuery, appliedQuery,
+    items, hasMore, listState, stats, exporting, selectedWord, setSelectedWord, rightWord,
+    setRightWord, activeTrace, activeSelectionKey, audioUrls, localLabels, localIssues,
+    issueDraftKey, setIssueDraftKey, issueTools, setIssueTools, issueForm, setIssueForm, feedback,
+    saving, rightWordInputRef, audioElsRef, deviceLabel, traceKey, loadFirstPage, loadMorePage,
+    undoable, shownTraces, retentionDays, lowDisk, timingByTurnKey, copyTimings, summaryParts,
+    toggleDebug, toggleProcessTrace, clearDebug, clearProcessTrace, exportHistory,
+    changeRetention, deleteTrace, openSelectionForTrace, cancelSelection, captureSelection,
+    saveTraceGroundTruth, toggleTraceAudio, addCorrection, addHotword, openIssueEditor,
+    saveTraceIssue, unmarkTraceIssue,
+  };
+}
+
+function LiveDebugTracesInner({ builtin }) {
+  const {
+    enabled, processTraceEnabled, hotwordsSupported, timingItems, query, setQuery, appliedQuery,
+    items, hasMore, listState, stats, exporting, selectedWord, setSelectedWord, rightWord,
+    setRightWord, activeTrace, activeSelectionKey, audioUrls, localLabels, localIssues,
+    issueDraftKey, setIssueDraftKey, issueTools, setIssueTools, issueForm, setIssueForm, feedback,
+    saving, rightWordInputRef, audioElsRef, deviceLabel, traceKey, loadFirstPage, loadMorePage,
+    undoable, shownTraces, retentionDays, lowDisk, timingByTurnKey, copyTimings, summaryParts,
+    toggleDebug, toggleProcessTrace, clearDebug, clearProcessTrace, exportHistory,
+    changeRetention, deleteTrace, openSelectionForTrace, cancelSelection, captureSelection,
+    saveTraceGroundTruth, toggleTraceAudio, addCorrection, addHotword, openIssueEditor,
+    saveTraceIssue, unmarkTraceIssue,
+  } = useChatLog({ builtin });
   return (
     <VoiceGroup
       id="live-debug-traces"

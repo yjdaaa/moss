@@ -225,6 +225,7 @@ impl ApiService {
             launching_workflows: std::sync::Arc::new(std::sync::Mutex::new(
                 LaunchReservationState::default(),
             )),
+            launch_cv: std::sync::Arc::new(std::sync::Condvar::new()),
             target_open_locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             target_estop_epochs: Default::default(),
             bench_runs: Default::default(),

@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import { showConfirm } from "../appDialog.js";
 import { cameraDevicesView } from "../cameraState.js";
 import { voiceApi } from "../voiceApi.js";
-import { requestVoiceGoto } from "../voiceFocus.js";
+import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {
   VOICE_CAMERA_DEFAULT_OPTIONS,
   VOICE_CAMERA_SOURCE_LABELS,
@@ -70,7 +70,6 @@ export function VoiceCameraSwitch({ source, access, usbWatch = null, usbLabel = 
   };
   const openVision = () => {
     requestVoiceGoto({ tab: "models", group: "vision" });
-    onNavigate?.("/voice");
   };
 
   const commit = async (patch) => {

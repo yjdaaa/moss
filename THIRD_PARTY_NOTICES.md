@@ -14,6 +14,15 @@ MOSS 内置语音服务（见 `docs/integration/moss-native-voice-spec.md`）借
 
 Geist 与 Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，中文仍回退到系统字体。
 
+## 界面里的材料底图与首页插图
+
+`frontend/src/materials/textures/` 与 `frontend/src/features/home/shots/` 由下列 **CC0 1.0（公有领域，可商用、无需署名）** 素材调色、烘焙或渲染而成，原始文件不随仓库分发：
+
+- [Poly Haven](https://polyhaven.com/license)：`white_maple_veneer`、`natural_walnut_veneer`、`bamboo_veneer`、`cherry_veneer`、`fabric_leather_01`、环境光 `studio_small_09`。
+- [ambientCG](https://docs.ambientcg.com/license/)：`Paper005`、`Cork003`、`Metal009`、`Wood089`。
+- 雪山照片：Jeff Hollett，[StockSnap GPHSEEFYSJ](https://stocksnap.io/photo/snow-mountain-GPHSEEFYSJ)。
+- “小明”字形由 Noto Serif SC（SIL Open Font License 1.1）渲染成图，字体文件不随包。
+
 ## 本地模型辅助程序与模型文件（NV6）
 
 - **辅助程序 `moss-voice-local`**（`apps/moss-voice-local/`）以 **GPL-3.0-or-later** 单独发布，全文见 `apps/moss-voice-local/COPYING`。原因：它静态链接的 sherpa-onnx（Apache-2.0）预编译库包含 espeak-ng（GPL-3.0）。MOSS 本体（MIT）不链接它，只经标准输入输出通信；分发安装包时须一并提供该目录源码与 `COPYING`（技术书 §11.2，V5）。

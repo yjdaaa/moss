@@ -114,7 +114,7 @@ test("无元素归层时请求构造不带 layers，保持单一刻法请求逐�
   );
 });
 
-test("位图只能放入图片雕刻层；导入 SVG 视作矢量可入雕刻或切割层", () => {
+test("图片只能放入图片雕刻层；导入 SVG 视作矢量可入雕刻或切割层", () => {
   assert.equal(isBitmapDrawElement(SAMPLE_ELEMENTS[0]), true, "普通插入图片是位图");
   assert.equal(isBitmapDrawElement(SAMPLE_ELEMENTS[1]), false, "带 moss_vector 的导入 SVG 不是位图");
   assert.equal(isBitmapDrawElement(SAMPLE_ELEMENTS[5]), false, "摄像头参考底图不参与加工");
@@ -129,13 +129,13 @@ test("位图只能放入图片雕刻层；导入 SVG 视作矢量可入雕刻或
   assert.equal(bitmapSelected.image.disabled, false);
   assert.equal(bitmapSelected.engrave.disabled, true);
   assert.equal(bitmapSelected.cut.disabled, true);
-  assert.match(bitmapSelected.engrave.reason, /位图只能放入图片雕刻层/);
-  assert.match(bitmapSelected.cut.reason, /切割层只接受矢量/);
-  assert.match(bitmapSelected.disableNotice, /位图只能放入图片雕刻层/);
+  assert.match(bitmapSelected.engrave.reason, /图片只能放入图片雕刻层/);
+  assert.match(bitmapSelected.cut.reason, /切割层只收线条图形/);
+  assert.match(bitmapSelected.disableNotice, /图片只能放入图片雕刻层/);
 
   const empty = createEmptyDrawLayersState();
   assert.match(assignElementsToDrawLayer(empty, SAMPLE_ELEMENTS, ["bmp-1"], "engrave").error, /图片雕刻层/);
-  assert.match(assignElementsToDrawLayer(empty, SAMPLE_ELEMENTS, ["bmp-1"], "cut").error, /切割层只接受矢量/);
+  assert.match(assignElementsToDrawLayer(empty, SAMPLE_ELEMENTS, ["bmp-1"], "cut").error, /切割层只收线条图形/);
 
   const svgAssigned = assignElementsToDrawLayer(empty, SAMPLE_ELEMENTS, ["svg-1"], "cut");
   assert.equal(svgAssigned.error, "");
@@ -308,10 +308,10 @@ test("参数范围即时校验、删除元素同步移出图层、随画布序�
   assert.match(validateLayerParams({ power: null, feed: null, passes: "0" }, rec).firstError, /1 ~ 5/);
   assert.match(validateLayerParams({ power: null, feed: null, passes: "6" }, rec).firstError, /1 ~ 5/);
 
-  assert.equal(layerModeReadonlyLabel("image"), "光栅扫描");
-  assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "outline" }), "矢量轮廓");
-  assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "fill" }), "矢量填充");
-  assert.equal(layerModeReadonlyLabel("cut"), "矢量切割（先内后外）");
+  assert.equal(layerModeReadonlyLabel("image"), "逐行刻");
+  assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "outline" }), "只描边");
+  assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "fill" }), "涂满");
+  assert.equal(layerModeReadonlyLabel("cut"), "切穿，先里后外");
 
   // 归层 -> 删除元素自动移出；未变时保持同一引用
   let state = createEmptyDrawLayersState();
@@ -573,7 +573,7 @@ test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不
       );
     const htmlImageCut = renderCard();
     assert.match(htmlImageCut, /id="draw-cut-kerf"/, "图片+切割层应显示切割设置");
-    assert.match(htmlImageCut, /id="draw-scan-fill-options"/, "图片+切割层应显示光栅扫描设置");
+    assert.match(htmlImageCut, /id="draw-scan-fill-bidirectional"/, "图片+切割层应显示光栅扫描设置");
     assert.match(htmlImageCut, /id="draw-scan-fill-offset"/, "图片+切割层应显示双向扫描偏移");
 
     let fillState = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["svg-1"], "engrave").state;
@@ -594,7 +594,7 @@ test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不
       layersMembership: fillMembership,
     });
     assert.match(htmlImageFillCut, /id="draw-fill-offset"/, "含矢量填充层时由主面板展示扫描设置");
-    assert.doesNotMatch(htmlImageFillCut, /id="draw-scan-fill-options"/, "含矢量填充层时不重复渲染独立扫描面板");
+    assert.doesNotMatch(htmlImageFillCut, /id="draw-scan-fill-bidirectional"/, "含矢量填充层时不重复渲染独立扫描面板");
 
     // 6) 矢量填充层选沿轮廓填：主面板不显示扫描设置，但图片层仍要用，独立扫描面板、请求与签名都得带上
     const contourSettings = { ...scanFillSettings, grouping: "contour" };
@@ -721,10 +721,10 @@ test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜�
         surfaceOnlyMaterial: true,
       }),
     );
-    assert.match(html, /id="draw-layer-assign-cut"[^>]*disabled/);
+    assert.match(html, /<button(?=[^>]*id="draw-layer-assign-cut")[^>]*disabled=""/);
     assert.match(html, /id="draw-layer-no-rec-cut"[\s\S]*?没有推荐参数/);
     assert.doesNotMatch(html, /id="draw-layer-power-cut"[^>]*value="80"/, "无推荐时不得显示兜底 80%");
     assert.doesNotMatch(html, /id="draw-layer-feed-cut"[^>]*value="400"/, "无推荐时不得显示兜底 400");
-    assert.match(html, /id="draw-layer-manual-engrave"[\s\S]*?已手动改/);
+    assert.match(html, /id="draw-layer-manual-engrave"[^>]*> · 已手动改/);
     assert.match(html, /id="draw-layer-reset-engrave"[\s\S]*?恢复推荐值/);
 });

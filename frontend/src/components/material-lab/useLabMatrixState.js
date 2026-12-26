@@ -165,7 +165,7 @@ export function labMatrixReducer(state, action) {
       };
     }
     case "APPLY_POLL_RESULT": {
-      const outcome = matrixPollOutcome(state.matrixSendState, action.jobState, action.res);
+      const outcome = action.outcome || matrixPollOutcome(state.matrixSendState, action.jobState, action.res);
       return {
         ...state,
         matrixSendState: outcome.sendState,
@@ -235,7 +235,8 @@ export function useLabMatrixState() {
       finishMatrixBusy: (status) => dispatch({ type: "FINISH_BUSY", status }),
       applyPreviewGenerated: (payload) => dispatch({ type: "APPLY_PREVIEW_GENERATED", ...payload }),
       applySendOutcome: (outcome) => dispatch({ type: "APPLY_SEND_OUTCOME", outcome }),
-      applyPollResult: (jobState, res) => dispatch({ type: "APPLY_POLL_RESULT", jobState, res }),
+      applyPollResult: (jobState, res, outcome = null) =>
+        dispatch({ type: "APPLY_POLL_RESULT", jobState, res, outcome }),
       beginSaveCell: (cellNumber) => dispatch({ type: "BEGIN_SAVE_CELL", cellNumber }),
       revertSaveCell: (prevSelectedCellNum, status) => dispatch({
         type: "REVERT_SAVE_CELL",

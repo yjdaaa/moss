@@ -25,6 +25,7 @@ const FIXTURE_SHELL_HTML = `<!doctype html>
       import React from "react";
       import { createRoot } from "react-dom/client";
       import "/src/styles.css";
+      import "/src/ui/index.css";
       if (typeof window.__MOSS_FIXTURE_MOUNT__ === "function") {
         await window.__MOSS_FIXTURE_MOUNT__({
           React,
@@ -52,7 +53,7 @@ function normalizeLocalUrl(raw) {
 
 /**
  * 共享只读单组件夹具壳中间件：
- * 拦截 GET /__moss_fixture.html，经 server.transformIndexHtml 注入 @react-refresh preamble 与 /src/styles.css，
+ * 拦截 GET /__moss_fixture.html，经 server.transformIndexHtml 注入 @react-refresh preamble 与正式入口同序的两份样式，
  * 不在服务端保存任何测试状态，支持多个浏览器测试并发加载与 page.reload()。
  */
 export function createFixtureShellPlugin() {
