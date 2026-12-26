@@ -369,12 +369,11 @@ impl ApiService {
                     deferred_handshake,
                     session,
                     identity,
+                    short_io,
                 } => {
                     self.set_laser_connected_spec_with_deferred(&spec, deferred_handshake);
-                    if let Some(session) = session {
-                        self.store_persistent_session(session);
-                        self.notify_background_guardian();
-                    }
+                    self.park_probed_session(session, short_io);
+                    self.notify_background_guardian();
                     if !deferred_handshake {
                         self.remember_verified_connection_with_capabilities(
                             &spec,

@@ -105,6 +105,34 @@ fn fake_transport_factory_with_settings(
     })
 }
 
+/// 在线但眼下没话说的机器：读空时是超时，不像裸 `FakeGrbl` 那样读空就当对方断开。
+#[derive(Clone)]
+struct OnlineGrbl(laser_device::FakeGrbl);
+
+impl laser_device::DeviceTransport for OnlineGrbl {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        self.0.write_line(line)
+    }
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        self.0.write_realtime(command)
+    }
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        self.0.send_latched_emergency_stop()
+    }
+    fn is_estop_latched(&self) -> bool {
+        self.0.is_estop_latched()
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        match self.0.read_line()? {
+            Some(line) => Ok(Some(line)),
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Err("read timed out".into())
+            }
+        }
+    }
+}
+
 fn recording_transport_factory(
     ok_lines: usize,
     written_lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,

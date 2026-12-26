@@ -264,6 +264,9 @@ pub struct UncertainJob {
     pub spec: Option<laser_device::ConnectionSpec>,
     pub cancel: laser_device::CancellationToken,
     pub transport: std::sync::Mutex<Option<std::sync::Arc<dyn laser_device::DeviceTransport>>>,
+    /// 最近丢掉的断线句柄：串口要等它真正放开才能重开。
+    pub(crate) discarded:
+        std::sync::Mutex<Option<std::sync::Weak<dyn laser_device::DeviceTransport>>>,
     pub banner_wait_active: std::sync::atomic::AtomicBool,
     pub last_banner_outcome: std::sync::Mutex<Option<laser_device::PostResetBannerOutcome>>,
     pub uses_air_assist: bool,
@@ -481,6 +484,7 @@ impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
                 laser_device::PostResetBannerOutcome::Eof,
                 Some(&self.alerts),
             );
+            self.uncertain.discard_handle(&self.inner);
         }
         res
     }
@@ -492,6 +496,7 @@ impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
                 laser_device::PostResetBannerOutcome::Eof,
                 Some(&self.alerts),
             );
+            self.uncertain.discard_handle(&self.inner);
         }
         res
     }
@@ -536,19 +541,22 @@ impl UncertainJob {
         fallback_estop_failed: bool,
     ) -> std::sync::Arc<Self> {
         use std::sync::atomic::Ordering;
+        let connection_lost = job.progress.connection_lost.load(Ordering::Acquire);
         std::sync::Arc::new(Self {
             workflow_id: job.workflow_id.clone(),
             mode: job.mode,
             target: job.target.clone(),
             spec,
             cancel: job.cancel.clone(),
-            transport: std::sync::Mutex::new(Some(job.transport.clone())),
+            // 已知断线的连接不留着，急停直接重连
+            transport: std::sync::Mutex::new((!connection_lost).then(|| job.transport.clone())),
+            discarded: std::sync::Mutex::new(
+                connection_lost.then(|| std::sync::Arc::downgrade(&job.transport)),
+            ),
             banner_wait_active: std::sync::atomic::AtomicBool::new(false),
             last_banner_outcome: std::sync::Mutex::new(None),
             uses_air_assist: job.progress.uses_air_assist.load(Ordering::Acquire),
-            connection_lost: std::sync::atomic::AtomicBool::new(
-                job.progress.connection_lost.load(Ordering::Acquire),
-            ),
+            connection_lost: std::sync::atomic::AtomicBool::new(connection_lost),
             result_unknown,
             fallback_estop_failed,
         })
@@ -607,6 +615,54 @@ impl UncertainJob {
             .take()
     }
 
+    /// 丢掉写不出去或对方已断开的句柄；期间别人换上的新句柄不动。
+    pub(crate) fn discard_handle(&self, dead: &std::sync::Arc<dyn laser_device::DeviceTransport>) {
+        let removed = {
+            let mut slot = self
+                .transport
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|current| std::sync::Arc::ptr_eq(current, dead))
+            {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if removed.is_some() {
+            *self
+                .discarded
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(std::sync::Arc::downgrade(dead));
+        }
+    }
+
+    /// 等丢掉的句柄被所有使用者放开（例如另一次急停还在用它等复位横幅），串口才能重开。
+    fn wait_discarded_released(&self) -> Result<(), String> {
+        let Some(old) = self
+            .discarded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        else {
+            return Ok(());
+        };
+        let deadline = std::time::Instant::now() + laser_device::DEFAULT_TCP_CONNECT_TIMEOUT;
+        while old.strong_count() > 0 {
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "串口 {} 的旧连接一直没放开，急停 0x18 未发出，请立刻按实体急停",
+                    self.target
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     pub(crate) fn current_handle(
         &self,
     ) -> Option<std::sync::Arc<dyn laser_device::DeviceTransport>> {
@@ -635,6 +691,7 @@ impl UncertainJob {
     }
 
     /// 仅当同目标已有活动句柄、本记录现成打开句柄或 `short_io_targets` 在途句柄时立即写出 `0x18`，不触发建连。
+    /// 本记录的句柄写不出去就丢掉，返回 `None` 由调用方重连。
     pub(crate) fn write_estop_if_handle_ready(
         &self,
         active_jobs: &ActiveJobs,
@@ -665,27 +722,24 @@ impl UncertainJob {
             );
         }
         if let Some(transport) = self.current_handle() {
-            let res = send_emergency_stop_transport(transport.as_ref()).map(|()| {
+            if send_emergency_stop_transport(transport.as_ref()).is_ok() {
                 let hold = register_short_io_target_if_vacant(
                     short_io_targets,
                     &self.target,
                     transport.clone(),
                 );
-                (transport, hold)
-            });
-            return Some(res);
+                return Some(Ok((transport, hold)));
+            }
+            self.discard_handle(&transport);
         }
         let in_flight = short_io_get(short_io_targets, &self.target)?;
-        Some(
-            send_emergency_stop_transport(in_flight.transport.as_ref()).map(|()| {
-                *in_flight
-                    .estop_written_at
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some(std::time::Instant::now());
-                (in_flight.transport, None)
-            }),
-        )
+        // 在途短连接也写不出去时同样交给重连
+        send_emergency_stop_transport(in_flight.transport.as_ref()).ok()?;
+        *in_flight
+            .estop_written_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
+        Some(Ok((in_flight.transport, None)))
     }
 
     /// 第一阶段：推进该目标急停纪元并取消在途启动预约，立即向现有句柄（或网络回退连接 / 串口有界轮询句柄）写出 `0x18`，
@@ -764,6 +818,9 @@ impl UncertainJob {
                 return ready;
             }
         }
+        if matches!(spec, laser_device::ConnectionSpec::Serial { .. }) {
+            self.wait_discarded_released()?;
+        }
         let was_fallback = try_open_guard.is_none();
         let reopened: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from((factory)(&spec)?);
@@ -806,6 +863,9 @@ impl UncertainJob {
             laser_device::POST_RESET_BANNER_WAIT_BUDGET,
         );
         self.record_banner_outcome(outcome, manual_air_off_alerts);
+        if outcome == laser_device::PostResetBannerOutcome::Eof {
+            self.discard_handle(transport);
+        }
         drop(wait_guard);
         drop(hold_guard);
         outcome
@@ -822,16 +882,25 @@ impl UncertainJob {
         short_io_targets: &ShortIoTargets,
         manual_air_off_alerts: Option<&ManualAirOffAlerts>,
     ) -> Result<laser_device::PostResetBannerOutcome, String> {
-        let (transport, hold_guard) = self.prepare_and_write_estop(
-            active_jobs,
-            launching_workflows,
-            estop_epochs,
-            factory,
-            open_locks,
-            short_io_targets,
-            "原设备句柄已释放且无重连参数，请使用实体急停",
-        )?;
-        Ok(self.await_reset_after_estop(&transport, hold_guard, manual_air_off_alerts))
+        let write = || {
+            let (transport, hold_guard) = self.prepare_and_write_estop(
+                active_jobs,
+                launching_workflows,
+                estop_epochs,
+                factory,
+                open_locks,
+                short_io_targets,
+                "原设备句柄已释放且无重连参数，请使用实体急停",
+            )?;
+            Ok(self.await_reset_after_estop(&transport, hold_guard, manual_air_off_alerts))
+        };
+        match write()? {
+            // 写出去了但对方其实已断开：旧句柄已丢掉，重连再写一次，只重试这一次
+            laser_device::PostResetBannerOutcome::Eof => write().map_err(|error: String| {
+                format!("连接已被设备关闭，0x18 可能未送达，重连后也没能写出：{error}")
+            }),
+            outcome => Ok(outcome),
+        }
     }
 }
 

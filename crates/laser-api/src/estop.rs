@@ -96,6 +96,41 @@ impl EstopReply {
     }
 }
 
+/// 各台同时执行，到 `deadline` 还没结果的记为 `None`：一台卡住既不耽误别的台写出，也不耽误它们的结果返回。
+pub(crate) fn run_on_each<T, W>(
+    works: Vec<W>,
+    deadline: std::time::Instant,
+    spawn: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) -> Vec<Option<T>>
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Clone + Send + 'static,
+{
+    let (reply_tx, replies) = std::sync::mpsc::channel();
+    let mut results: Vec<Option<T>> = works.iter().map(|_| None).collect();
+    let mut unspawned = Vec::new();
+    for (index, work) in works.into_iter().enumerate() {
+        let (tx, threaded) = (reply_tx.clone(), work.clone());
+        let spawned = spawn(Box::new(move || {
+            let _ = tx.send((index, threaded()));
+        }));
+        if spawned.is_err() {
+            unspawned.push((index, work));
+        }
+    }
+    drop(reply_tx);
+    // 派不出线程的最后才在这里做：它要是卡住，别的台已经各自在写了
+    for (index, work) in unspawned {
+        results[index] = Some(work());
+    }
+    while let Ok((index, result)) =
+        replies.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        results[index] = Some(result);
+    }
+    results
+}
+
 /// 请求里有没有指明机器：当前连接方式对应的地址（网口看 `host`，串口看 `port`）填了才算。
 pub(crate) fn names_a_machine(args: &laser_contracts::LaserSafeActionArgs) -> bool {
     let filled = |value: &Option<String>| value.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -215,37 +250,26 @@ impl ApiService {
 
         let io = self.estop_io();
         let give_up = laser_device::CancellationToken::default();
-        let (reply_tx, replies) = std::sync::mpsc::channel();
-        for (index, machine) in machines.iter().enumerate() {
-            let work = {
-                let (io, args) = (io.clone(), args.clone());
-                let (machine, give_up) = (machine.clone(), give_up.clone());
-                move || io.stop_machine(&args, &machine, dialing, &give_up)
-            };
-            // 各台各用一个线程：一台卡住既不耽误别的台写出，也不耽误它们的结果返回
-            let (tx, threaded) = (reply_tx.clone(), work.clone());
-            let spawned = std::thread::Builder::new()
-                .name("moss-estop".into())
-                .spawn(move || {
-                    let _ = tx.send((index, threaded()));
-                });
-            if spawned.is_err() {
-                let _ = reply_tx.send((index, work()));
-            }
-        }
-        drop(reply_tx);
         let budget = if dialing {
             ESTOP_DIAL_WINDOW + ESTOP_REPLY_BUDGET
         } else {
             ESTOP_REPLY_BUDGET
         };
         let deadline = std::time::Instant::now() + budget;
-        let mut results: Vec<Option<laser_contracts::ToolCallResult>> = vec![None; machines.len()];
-        while let Ok((index, result)) =
-            replies.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        {
-            results[index] = Some(result);
-        }
+        let works = machines
+            .iter()
+            .map(|machine| {
+                let (io, args) = (io.clone(), args.clone());
+                let (machine, give_up) = (machine.clone(), give_up.clone());
+                move || io.stop_machine(&args, &machine, dialing, &give_up)
+            })
+            .collect();
+        let results = run_on_each(works, deadline, |work| {
+            std::thread::Builder::new()
+                .name("moss-estop".into())
+                .spawn(work)
+                .map(drop)
+        });
         // 按启动地址去连只限这一次请求：到点还没连上的，之后连上也不再写
         if dialing {
             give_up.cancel();
@@ -439,6 +463,21 @@ impl EstopIo {
         spec: Option<&laser_device::ConnectionSpec>,
         give_up: &laser_device::CancellationToken,
     ) -> laser_contracts::ToolCallResult {
+        let (result, session_was_dead) = self.stop_address_once(args, spec, give_up);
+        if session_was_dead {
+            // 借来的空闲长连接其实早断了，已经放掉：同一次按下重连再写
+            return self.stop_address_once(args, spec, give_up).0;
+        }
+        result
+    }
+
+    /// 第二项：用的是空闲长连接，而它写不出去或对方已断开。
+    fn stop_address_once(
+        &self,
+        args: &laser_contracts::LaserSafeActionArgs,
+        spec: Option<&laser_device::ConnectionSpec>,
+        give_up: &laser_device::CancellationToken,
+    ) -> (laser_contracts::ToolCallResult, bool) {
         let lease = std::sync::Arc::new(EstopLease::default());
         let opener: laser_tools::TransportOpener = {
             let (io, lease, give_up) = (self.clone(), lease.clone(), give_up.clone());
@@ -455,6 +494,7 @@ impl EstopIo {
             Some(&channel_clean),
         );
         let mut recyclable = None;
+        let mut session_was_dead = false;
         let idle_session = lease
             .idle_session
             .lock()
@@ -463,6 +503,7 @@ impl EstopIo {
         if let Some((spec, raw)) = idle_session {
             let target_key = crate::machine_profiles::connection_target_key(&spec);
             let saw_eof = result.detail.as_deref().is_some_and(|d| d.contains("=eof"));
+            session_was_dead = !result.success || saw_eof;
             let polled = (result.success
                 && channel_clean.load(std::sync::atomic::Ordering::Acquire)
                 && !saw_eof
@@ -522,7 +563,7 @@ impl EstopIo {
                 raw,
             );
         }
-        result
+        (result, session_was_dead)
     }
 
     fn clear_live_status(&self, target_key: &str) {

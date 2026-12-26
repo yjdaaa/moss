@@ -74,7 +74,7 @@ fn shop() -> (Arc<ApiService>, Arc<Shop>) {
         dial.dialed.lock().unwrap().push(target.clone());
         match dial.online.lock().unwrap().get(&target) {
             Some(machine) => {
-                Ok(Box::new(machine.clone()) as Box<dyn laser_device::DeviceTransport>)
+                Ok(Box::new(OnlineGrbl(machine.clone())) as Box<dyn laser_device::DeviceTransport>)
             }
             None => Err("connection refused".into()),
         }
@@ -214,7 +214,7 @@ fn voice_and_mcp_entry_stops_every_related_machine_once() {
     let (a, b) = (shop.power_on(A), shop.power_on(B));
     service.set_laser_connected_spec(&tcp(A));
     run_job(&service, "wf-a", A, Arc::new(a.clone()));
-    let running = run_job(&service, "wf-b", B, Arc::new(b.clone()));
+    let running = run_job(&service, "wf-b", B, Arc::new(OnlineGrbl(b.clone())));
     let unknown = service.active_jobs.lock().unwrap().remove("wf-b").unwrap();
     service.uncertain_jobs.lock().unwrap().insert(
         "wf-b".into(),
@@ -666,4 +666,385 @@ fn machine_merely_seen_by_a_lan_scan_is_left_alone() {
     let (_, reply) = press(&service);
     assert_eq!(per_machine(&reply), all_sent(&[A]));
     assert_eq!((stops(&a), stops(&b)), (1, 0));
+}
+
+/// 握手成功的事件发出时，这台还没标记“已连接”：此刻按急停必须停它，不能去连候选的另一台。
+#[test]
+fn machine_between_handshake_and_connected_mark_is_still_stopped() {
+    let (service, a, b) = shop_with_busy_b(false);
+    let pressed = Arc::new(Mutex::new(None));
+    let (weak, seen) = (Arc::downgrade(&service), pressed.clone());
+    let once = AtomicBool::new(false);
+    service.set_event_sink(Arc::new(move |event| {
+        if event.text.starts_with("握手探测成功") && !once.swap(true, Ordering::AcqRel) {
+            let service = weak.upgrade().unwrap();
+            assert!(
+                !service.is_laser_connected(),
+                "还没标记已连接才是要测的空档"
+            );
+            *seen.lock().unwrap() = Some(press_from_page(&service, A, 0).1);
+        }
+    }));
+    let (status, checked) = check_b(&service, laser_contracts::CallerContext::Desktop);
+    assert_eq!(status, 200, "{checked}");
+    let reply = pressed.lock().unwrap().take().expect("没有走到握手成功");
+    assert_eq!(per_machine(&reply), all_sent(&[B]));
+    assert_eq!((stops(&a), stops(&b)), (0, 1), "候选的 A 不该去连");
+    // 占位已放开，急停锁住的连接也没留在长连接槽里：再按照样停得到
+    assert!(!crate::jobs::short_io_contains(
+        &service.short_io_targets,
+        B
+    ));
+    let (status, reply) = press(&service);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(stops(&b), 2);
+}
+
+fn check_b(
+    service: &ApiService,
+    caller: laser_contracts::CallerContext,
+) -> (u16, serde_json::Value) {
+    service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": B.trim_end_matches(":23"), "network_telnet_port": 23
+        }),
+        caller,
+    )
+}
+
+/// 语音 / MCP 查连接会借走工作台的长连接：放回去之前，短连接登记一直都在。
+#[test]
+fn borrowed_session_stays_registered_until_it_is_back_in_its_slot() {
+    let (service, _a, _b) = shop_with_busy_b(false);
+    assert_eq!(
+        check_b(&service, laser_contracts::CallerContext::Desktop).0,
+        200
+    );
+    assert!(service.has_persistent_session());
+    service.clear_live_machine_status_for_target("network:192.0.2.2:23");
+    // 卡在“握手完、还没放回”之间：拼结果要读机器档案
+    let gate = service.machine_profiles.write().unwrap();
+    let checking = {
+        let service = service.clone();
+        std::thread::spawn(move || check_b(&service, laser_contracts::CallerContext::McpBridge))
+    };
+    wait_until("握手完成", || {
+        service.live_machine_status.read().unwrap().is_some()
+    });
+    assert!(!service.has_persistent_session());
+    assert!(crate::jobs::short_io_contains(&service.short_io_targets, B));
+    drop(gate);
+    assert_eq!(checking.join().unwrap().0, 200);
+    assert!(service.has_persistent_session());
+    assert!(!crate::jobs::short_io_contains(
+        &service.short_io_targets,
+        B
+    ));
+}
+
+/// 已经断掉的旧连接：`refuses` 时写不出去，否则写得出去但一读就是对方已断开。
+/// `open` 记着还有几条旧连接没放开；`on_write` 在写失败前执行一次，用来排出确定的先后。
+struct DeadLink {
+    wire: laser_device::FakeGrbl,
+    refuses: bool,
+    open: Arc<std::sync::atomic::AtomicUsize>,
+    on_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl DeadLink {
+    fn new(refuses: bool) -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let open = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let link = Self {
+            wire: laser_device::FakeGrbl::new(Vec::new()),
+            refuses,
+            open: open.clone(),
+            on_write: Mutex::new(None),
+        };
+        (link, open)
+    }
+}
+
+impl Drop for DeadLink {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl laser_device::DeviceTransport for DeadLink {
+    fn write_line(&self, _line: &str) -> Result<(), String> {
+        Err("broken pipe".into())
+    }
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if let Some(run) = self.on_write.lock().unwrap().take() {
+            run();
+        }
+        if self.refuses {
+            return Err("broken pipe".into());
+        }
+        self.wire.write_realtime(command)
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+/// 停机状态不明的任务，手里还拿着 `transport`。
+fn leave_uncertain(
+    service: &ApiService,
+    target: &str,
+    spec: laser_device::ConnectionSpec,
+    transport: Arc<dyn laser_device::DeviceTransport>,
+    connection_lost: bool,
+) -> Arc<UncertainJob> {
+    let progress = laser_device::JobProgress::default();
+    progress
+        .connection_lost
+        .store(connection_lost, Ordering::Release);
+    let job = ActiveJob {
+        workflow_id: "wf-lost".into(),
+        mode: spec.mode(),
+        target: target.into(),
+        cancel: Default::default(),
+        progress: Arc::new(progress),
+        transport,
+        started_at: Instant::now(),
+        spec: Some(spec.clone()),
+    };
+    let uncertain = UncertainJob::from_active(&job, Some(spec));
+    service
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-lost".into(), uncertain.clone());
+    uncertain
+}
+
+#[test]
+fn uncertain_job_with_a_dead_link_is_redialed_by_the_same_press() {
+    // (写不写得出去, 事先知不知道断线)
+    for (refuses, lost) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (service, shop) = shop();
+        let b = shop.power_on(B);
+        let (link, _) = DeadLink::new(refuses);
+        leave_uncertain(&service, B, tcp(B), Arc::new(link), lost);
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "refuses={refuses} lost={lost} {reply}");
+        assert_eq!(stops(&b), 1, "refuses={refuses} lost={lost}");
+        assert_eq!(shop.dialed(), [B], "只重连一次");
+        // 换上的新连接还能用，再按不必重连
+        assert_eq!(press(&service).0, 200);
+        assert_eq!((stops(&b), shop.dialed().len()), (2, 1));
+    }
+}
+
+#[test]
+fn unreachable_uncertain_machine_is_reported_and_retried_by_the_next_press() {
+    for refuses in [true, false] {
+        let (service, shop) = shop();
+        let (link, _) = DeadLink::new(refuses);
+        leave_uncertain(&service, B, tcp(B), Arc::new(link), false);
+        let (status, reply) = press(&service);
+        assert_eq!(status, 400, "refuses={refuses} {reply}");
+        assert_eq!(per_machine(&reply), [(B.to_owned(), false)]);
+        let b = shop.power_on(B);
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "refuses={refuses} {reply}");
+        assert_eq!(stops(&b), 1);
+    }
+}
+
+const PORT: &str = "COM7@115200";
+
+/// 串口只能开一次：旧连接没放开时重开必定失败。
+fn serial_shop(
+    persistent: bool,
+) -> (
+    Arc<ApiService>,
+    laser_device::FakeGrbl,
+    Arc<Mutex<Option<Arc<std::sync::atomic::AtomicUsize>>>>,
+) {
+    let machine = laser_device::FakeGrbl::new(vec!["Grbl 1.1f ['$' for help]".to_owned(); 8]);
+    let old: Arc<Mutex<Option<Arc<std::sync::atomic::AtomicUsize>>>> = Default::default();
+    let (dial, held) = (machine.clone(), old.clone());
+    let factory: TransportFactory = Arc::new(move |_spec: &laser_device::ConnectionSpec| {
+        let open = held
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .load(Ordering::Acquire);
+        if open > 0 {
+            return Err("串口被占用".into());
+        }
+        Ok(Box::new(OnlineGrbl(dial.clone())) as Box<dyn laser_device::DeviceTransport>)
+    });
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let service = if persistent {
+        service.with_persistent_transport_factory(factory)
+    } else {
+        service.with_transport_factory(factory)
+    };
+    (Arc::new(service), machine, old)
+}
+
+fn serial() -> laser_device::ConnectionSpec {
+    laser_device::ConnectionSpec::Serial {
+        port: "COM7".into(),
+        baud_rate: 115_200,
+    }
+}
+
+#[test]
+fn serial_port_is_released_before_it_is_reopened() {
+    for refuses in [true, false] {
+        let (service, machine, old) = serial_shop(false);
+        let (link, open) = DeadLink::new(refuses);
+        *old.lock().unwrap() = Some(open);
+        let link: Arc<dyn laser_device::DeviceTransport> = Arc::new(link);
+        let job = leave_uncertain(&service, PORT, serial(), link.clone(), false);
+        // 另一处还拿着旧句柄，等任务丢掉它之后才放手
+        let holder = std::thread::spawn(move || {
+            wait_until("任务丢掉旧句柄", || job.current_handle().is_none());
+            drop(link);
+        });
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "refuses={refuses} {reply}");
+        assert_eq!(stops(&machine), 1);
+        holder.join().unwrap();
+    }
+}
+
+#[test]
+fn handle_replaced_by_someone_else_is_kept_and_used() {
+    let (service, shop) = shop();
+    let fresh = laser_device::FakeGrbl::new(vec!["Grbl 1.1f ['$' for help]".to_owned(); 8]);
+    let (link, _) = DeadLink::new(true);
+    let slot: Arc<std::sync::OnceLock<Arc<UncertainJob>>> = Default::default();
+    let (swap, next) = (slot.clone(), fresh.clone());
+    *link.on_write.lock().unwrap() = Some(Box::new(move || {
+        *swap.get().unwrap().transport.lock().unwrap() = Some(Arc::new(OnlineGrbl(next)));
+    }));
+    let job = leave_uncertain(&service, B, tcp(B), Arc::new(link), false);
+    assert!(slot.set(job).is_ok());
+    let (status, reply) = press(&service);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(stops(&fresh), 1);
+    assert!(shop.dialed().is_empty(), "别人刚换上的连接直接用");
+}
+
+#[test]
+fn idle_session_that_died_is_redialed_by_the_same_press() {
+    for refuses in [true, false] {
+        let (service, machine, old) = serial_shop(true);
+        let (link, open) = DeadLink::new(refuses);
+        *old.lock().unwrap() = Some(open);
+        service.set_laser_connected_spec(&serial());
+        service.store_persistent_session(crate::service::PersistentTargetSession {
+            target_key: crate::machine_profiles::connection_target_key(&serial()),
+            canonical_target: PORT.into(),
+            raw_transport: Arc::new(link),
+            deferred_handshake: false,
+        });
+        assert!(service.has_persistent_session());
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "refuses={refuses} {reply}");
+        assert_eq!(stops(&machine), 1, "refuses={refuses}");
+    }
+}
+
+/// 派线程失败的那台恰好卡住时，别的台也已经写出。
+#[test]
+fn a_stuck_machine_without_its_own_thread_does_not_hold_up_the_rest() {
+    let other_done = Arc::new(AtomicBool::new(false));
+    let works: Vec<Box<dyn CloneWork>> = vec![
+        Box::new({
+            let other = other_done.clone();
+            move || {
+                // 卡到另一台写完为止；轮不到另一台就一直卡到放弃
+                let give_up = Instant::now() + Duration::from_secs(2);
+                while !other.load(Ordering::Acquire) && Instant::now() < give_up {
+                    std::thread::yield_now();
+                }
+                other.load(Ordering::Acquire)
+            }
+        }),
+        Box::new({
+            let done = other_done.clone();
+            move || {
+                done.store(true, Ordering::Release);
+                true
+            }
+        }),
+    ];
+    let first = AtomicBool::new(true);
+    let results = crate::estop::run_on_each(
+        works.into_iter().map(|work| move || work.run()).collect(),
+        Instant::now() + Duration::from_secs(5),
+        |work| {
+            if first.swap(false, Ordering::AcqRel) {
+                return Err(std::io::Error::other("线程数已满"));
+            }
+            std::thread::spawn(work);
+            Ok(())
+        },
+    );
+    assert_eq!(results, [Some(true), Some(true)]);
+}
+
+trait CloneWork: Send {
+    fn run(&self) -> bool;
+    fn duplicate(&self) -> Box<dyn CloneWork>;
+}
+
+impl<F: Fn() -> bool + Clone + Send + 'static> CloneWork for F {
+    fn run(&self) -> bool {
+        self()
+    }
+    fn duplicate(&self) -> Box<dyn CloneWork> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for Box<dyn CloneWork> {
+    fn clone(&self) -> Self {
+        (**self).duplicate()
+    }
+}
+
+/// 一次读进来两个请求：后一个的到达时刻是读进来那一刻，不是轮到处理它的那一刻。
+#[test]
+fn request_already_received_keeps_its_arrival_time() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    let request =
+        "POST /api/safe-action HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}";
+    client.write_all(request.repeat(3).as_bytes()).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    // 等三个都进了接收缓冲，保证一次读完
+    let mut peeked = vec![0u8; request.len() * 3];
+    wait_until("三个请求都到了", || {
+        server.peek(&mut peeked).unwrap() == request.len() * 3
+    });
+    let mut carry = Default::default();
+    let idle = Duration::from_secs(1);
+    let mut read = || {
+        let (bytes, at) =
+            crate::server::read_http_request_buffered(&mut server, &mut carry, idle).unwrap();
+        assert_eq!(bytes, request.as_bytes());
+        at
+    };
+    let first = read();
+    let handling_first = Instant::now();
+    while Instant::now() == handling_first {}
+    let (second, third) = (read(), read());
+    assert!(first <= second && second <= handling_first, "第二个记晚了");
+    assert!(third <= handling_first, "第三个记晚了");
 }
