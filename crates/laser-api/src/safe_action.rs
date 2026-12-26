@@ -98,7 +98,7 @@ impl ApiService {
         _ctx: &laser_contracts::CallerContext,
         job_id: Option<&str>,
     ) -> laser_contracts::ToolCallResult {
-        self.handle_safe_action_with_override_job(args, _ctx, job_id, None)
+        self.handle_safe_action_with_override_job(args, _ctx, job_id, None, false)
     }
 
     pub(crate) fn handle_safe_action_with_override_job(
@@ -107,6 +107,7 @@ impl ApiService {
         _ctx: &laser_contracts::CallerContext,
         job_id: Option<&str>,
         expected_override_job: Option<&str>,
+        require_dry_run: bool,
     ) -> laser_contracts::ToolCallResult {
         if !self.voice_caller_allowed(_ctx) {
             return laser_contracts::ToolCallResult::with_detail(
@@ -125,7 +126,7 @@ impl ApiService {
             return rejection.into_tool_result();
         }
         if matches!(action, "pause" | "resume" | "stop_framing") {
-            return self.control_framing(action, args, job_id);
+            return self.control_framing(action, args, job_id, require_dry_run);
         }
         if job_id.is_some() && !matches!(action, "emergency_stop" | "soft_reset" | "status") {
             return laser_contracts::ToolCallResult::err(
@@ -1387,6 +1388,7 @@ impl ApiService {
         action: &str,
         args: &laser_contracts::LaserSafeActionArgs,
         job_id: Option<&str>,
+        require_dry_run: bool,
     ) -> laser_contracts::ToolCallResult {
         use std::sync::atomic::Ordering;
         let confirmed = args.confirmed == Some(true);
@@ -1484,6 +1486,13 @@ impl ApiService {
                     true,
                 ) {
                     return rejection.into_tool_result();
+                }
+                if (require_dry_run || self.is_dry_run_active()) && !framing_runs_dark(&job) {
+                    return laser_contracts::ToolCallResult::with_detail(
+                        false,
+                        FRAMING_RESUME_NOT_DARK_MSG,
+                        FRAMING_RESUME_NOT_DARK_CODE,
+                    );
                 }
                 match job
                     .transport
@@ -1609,6 +1618,14 @@ impl ApiService {
         }) else {
             return Err(refuse("现在没有可以继续的走边框", "no_active_framing"));
         };
+        // 注定不能继续的不建审批；执行处会再核对一次
+        let require_dry_run = object.get("require_dry_run").and_then(|v| v.as_bool()) == Some(true);
+        if (require_dry_run || self.is_dry_run_active()) && !framing_runs_dark(&job) {
+            return Err(refuse(
+                FRAMING_RESUME_NOT_DARK_MSG,
+                FRAMING_RESUME_NOT_DARK_CODE,
+            ));
+        }
         object.insert("job_id".into(), serde_json::json!(job.workflow_id));
         let has_target = ["port", "serial_port", "network_host", "host"]
             .iter()
@@ -2158,6 +2175,7 @@ impl ApiService {
             failed_code: "framing_failed",
             cancelled_code: "framing_cancelled",
             travel_check: Some(&framing_gcode),
+            zero_power: power == 0,
             send_elapsed: None,
         };
         let mark_connected = self.is_manual_workbench_caller(ctx)
@@ -2276,6 +2294,7 @@ impl ApiService {
             failed_code: "pointer_fire_failed",
             cancelled_code: "pointer_fire_cancelled",
             travel_check: None,
+            zero_power: false,
             send_elapsed: None,
         };
         match self.run_short_device_job(
@@ -2429,6 +2448,9 @@ impl ApiService {
         let progress = std::sync::Arc::new(laser_device::JobProgress::default());
         progress.total_lines.store(lines.len(), Ordering::Relaxed);
         progress.preflighting.store(true, Ordering::Relaxed);
+        progress
+            .zero_power
+            .store(job_spec.zero_power, Ordering::Release);
         let (transport, recyclable_raw, job) = {
             let open_mutex = target_open_mutex(&self.target_open_locks, &target);
             let _open_guard = open_mutex
@@ -2921,6 +2943,19 @@ impl ApiService {
 }
 
 /// 走边框 / 点射这类短作业的标签与错误码。
+const FRAMING_RESUME_NOT_DARK_CODE: &str = "framing_resume_not_dark";
+const FRAMING_RESUME_NOT_DARK_MSG: &str = "这次走边框开始时没开空跑，带光的指令已经在机器里，现在打开空跑也关不掉。请先停止走边框，再重新走一遍";
+
+/// 正在走的边框能否证明全程不出光：启动时传输层已锁定空跑，或整段功率为 0。
+/// 不能看 `dry_run_policy()`：它把“现在刚打开”也算进去，而 `~` 只是放行机器里已有的指令，不会再改写。
+fn framing_runs_dark(job: &ActiveJob) -> bool {
+    job.transport.is_dry_run_latched()
+        || job
+            .progress
+            .zero_power
+            .load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub(crate) struct ShortDeviceJob<'a> {
     /// 出现在错误文案里的动作名
     pub label: &'a str,
@@ -2930,6 +2965,8 @@ pub(crate) struct ShortDeviceJob<'a> {
     pub cancelled_code: &'a str,
     /// 需要按固件行程复核范围的 G-code（点射不运动，不复核）
     pub travel_check: Option<&'a str>,
+    /// 整段功率为 0（空跑下能否继续走边框据此判断）
+    pub zero_power: bool,
     /// 需要时记下逐行发送（不含握手与预检）用了多久：测通信速度（r108）用
     pub send_elapsed: Option<&'a std::sync::Mutex<Option<std::time::Duration>>>,
 }

@@ -51,7 +51,7 @@ import {
   twinEstopContext,
 } from "../twinState.js";
 import { recordControllerOverride } from "../workbenchParams.js";
-import { withConnectedEstopTarget } from "../globalEstop.js";
+import { connectedEstopTarget, estopResultTargets, withConnectedEstopTarget } from "../globalEstop.js";
 import { normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";
 import { showAlert, showEstopResult } from "../appDialog.js";
@@ -840,28 +840,28 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
   };
 
   // 页面内急停按钮与顶栏急停（2026-11-05）：与工作台 / 画板共用 `usePageEmergencyStop` 两段式机制——
-  // 运行中先按任务编号走原设备通道，失败或超时再按页面连接目标写 0x18；无运行任务时直接按连接目标急停。
+  // 运行中先按任务编号走原设备通道，失败或超时再按任务记下的设备写 0x18；另发给按下那一刻连着的设备。
   const handleTwinEmergencyStop = usePageEmergencyStop(
-    () => withConnectedEstopTarget(
+    ({ connectedTarget = connectedEstopTarget(connectionStatus) }) => withConnectedEstopTarget(
       twinEstopContext({
         isJobRunning,
         selectedWorkflowId,
-        connectionPayload: getConnectionPayload(),
         recordedTarget: jobSendResult?.target || "",
       }),
-      connectionStatus,
+      connectedTarget,
     ),
-    async (outcome, run) => {
+    async (outcome, run, contexts) => {
       const sent = outcome.kind === "sent";
       const msg = sent
         ? `${outcome.message || "0x18 软件复位已发送"}。请立即在现场核对机器物理状态，软件急停不能替代实体急停按钮。`
         : outcome.kind === "no_target"
-          ? "没有运行中的任务，也没有填写设备连接目标，未发送急停。请立即按下机器上的实体急停开关！"
+          ? "没有运行中的任务，也没有连着机器，未发送急停。请立即按下机器上的实体急停开关！"
           : `${outcome.message || "急停请求发送失败"}。请立即按下机器上的实体急停开关！`;
       await showEstopResult(msg, {
         run,
         title: sent ? "已发送 0x18 急停" : "急停未确认",
         tone: sent ? "warning" : "error",
+        target: estopResultTargets(contexts),
       });
     },
   );

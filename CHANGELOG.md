@@ -20,10 +20,10 @@
 
 ### 用启动编号与原子作废替代计时猜测，补齐审批空跑核对与多设备急停缺口
 
-- **现象**：落盘挂起或 202 丢包时靠“3 次+8 秒”猜未启动会过早解锁，任务完结满 15 分钟淘汰或后端重启后又会把刻过的误判为未启动；接着刻无回音时旧 `cancelled` 会误解锁并串断点；画板与 AI 预览窗丢“状态未知”提示；三处开刻/续刻/试刻传本地时间跳过时钟校准；审批空跑核对缺口且同一审批并发批准可重复进入执行；换机连按急停时前一台失败会被后一台成功顶掉，且漏停、缺地址或不准文案仍存在；校准向导换材料被外壳默认材料误判过期。
-- **根因与修复**：**行为变更**（技术书 r142）：开刻/续刻/试刻新增可选 `launch_id`（统一叠加 `server_time_ms` 校准，不带时旧调用不变），后端 `launching_workflows` 同锁登记并新增 `/api/launches/{status,void}`（均支持 `record_id`），`commit_launch_started` 同步把 `launch_id` 持久写入工作流与试刻的 `send_result`；淘汰或重启后先核对记录，匹配返 `started`/`finished` 绝不作废，对不上且早于本次启动或超 5 分钟返 `indeterminate`（前端停重试并按重复刻强制勾选换料/挪位置，已确认启动后不再作废且 `unknown` 按记录显示）；审批新增 `expected_dry_run` 核对（不符返 409、防 TOCTOU）与 `Connecting` 并发双批准 409 拦截；顶栏急停忙时直发已连接设备，失败仅同设备新结果可顶替且成功写明地址，补齐多设备补发、文案、接着刻进度与向导过期判定。
-- **验证**：后端 `laser-api` 642+3 项（含 `launch_void` 14 项：落盘/审批挂起、晚到、淘汰、登记过期对照记录返 `finished`、重启返 `indeterminate`、并发启动/作废与 30 轮双批准互斥、A4 `FakeGrbl` 零写入）、`laser-mcp` 33 项及 clippy 全绿；前端 lint、单测 964 项（含 50% 后 `unknown`、六入口 `indeterminate`、换机急停不顶失败、10 分钟时钟校准与 40 格急停矩阵）、生产构建与 `dialog-estop`/`wired-flow`/`make-sheet`/`materials-v3`/`ai-preview`/`job-dock` 浏览器测试通过。未连真实激光机（`unverified`）。
-- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action,gcode_materializer}.rs`、`approval/{desktop,strict}.rs`、`routes/{system,workflow,material,device}.rs`、`frontend/src/{approvalJobMonitor,globalEstop,usePageEstop,approvalState}.js`、`frontend/src/app/{useGlobalEstop,useSystemInfo}.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、`features/materials/useTestBurn.js`、融合技术书 r142。
+- **现象**：落盘挂起或丢包时靠“3 次+8 秒”猜未启动会过早解锁，淘汰、重启、写库失败的交叉处会把刻过的误判为没刻，或从旧断点重复刻；同一审批可重复执行或换绑编号；急停会发给表单里的旧设备或后来才连上的机器；带光走边框暂停后打开空跑仍能带光继续。
+- **根因与修复**：**行为变更**（技术书 r142）：内存登记与任务记录各说各话，改为四条规矩——启动线程前先把记录写成 `sending`，存不下返回 500 且 0 行写出；重启前的开刻请求与审批一律作废；说不准就答 `indeterminate` 并强制勾选换料；急停只发给按下时连着的机器和正在刻的设备。审批与 `launch_id` 一对一并落库，走边框继续须证明不出光，图案指纹在点开刻时冻结并统一登记。旧调用不带 `launch_id` 时接口不变，表结构不变。
+- **验证**：`laser-api` 660+3、`laser-device` 122、`laser-mcp` 33、`laser-runtime` 全过，clippy 干净；新增 `launch_rules` 16 项用写库 / 读库失败、起线程前卡点、淘汰卡点与模拟重启注入故障，并有 `framing_resume_under_dry_run_requires_a_proven_dark_run`。前端 lint、单测 980 项、生产构建与 `dialog-estop`、`wired-flow`、`twin-estop` 等 9 项浏览器测试通过。只用模拟设备，未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action}.rs`、`approval/{desktop,lifecycle,strict}.rs`、`tests/launch_rules.rs`、`laser-device::is_dry_run_latched`、`frontend/src/{globalEstop,usePageEstop,appDialog,approvalJobMonitor,repeatSendGuard}.js`、`app/useGlobalEstop.js`、`features/draw/useDrawJob.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、融合技术书 r142。
 
 ### 小智首页按任务分层，硬件逐台管理，隐私设置单独进入
 

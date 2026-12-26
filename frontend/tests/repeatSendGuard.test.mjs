@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
-  applyConfirmSendResponse,
+  LAST_SENT_SHA_KEY,
   applyPreviewFingerprintSuccess,
   canSubmitConfirmSend,
   createRepeatSendState,
+  freezeLaunchedDesign,
   isFullContentFingerprint,
   isNestedSenderAccepted,
+  onLaunchedDesign,
+  registerLaunchedDesign,
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
 } from "../src/repeatSendGuard.js";
@@ -95,32 +98,39 @@ test("nested sender acceptance requires send_result.success and sending/complete
   );
 });
 
-test("only nested acceptance persists last fingerprint; failures keep previous", () => {
+test("开刻登记：只认点开刻时冻结的那份，同一份只登记一次，缺的 SHA 用同一任务的后端记录补", () => {
   const storage = memoryStorage({ [LAST_ACCEPTED_FINGERPRINT_KEY]: FP_A });
-  let state = createRepeatSendState(storage);
-  state = applyPreviewFingerprintSuccess(state, FP_B);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+  const heard = [];
+  const off = onLaunchedDesign((design) => heard.push(design.launchId));
+  try {
+    // 受理但没确认开刻：判断不通过就不登记
+    assert.equal(isNestedSenderAccepted({ success: true, result: { status: "approval_required", approval_id: "apr-9" } }), false);
+    assert.equal(isNestedSenderAccepted({ success: true, result: { status: "failed", send_result: { success: false } } }), false);
+    assert.equal(createRepeatSendState(storage).lastAcceptedFingerprint, FP_A);
 
-  state = applyConfirmSendResponse(
-    state,
-    { success: true, result: { status: "approval_required", approval_id: "apr-9" } },
-    storage,
-  );
-  assert.equal(state.lastAcceptedFingerprint, FP_A);
-  assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), FP_A);
+    const design = freezeLaunchedDesign({ launchId: "L1", workflowId: "wf-1", record: { draw_lab: { content_fingerprint: FP_B } } });
+    registerLaunchedDesign(design, {
+      draw_lab: { content_fingerprint: "c".repeat(64) },
+      artifacts: { gcode_sha256: "d".repeat(64) },
+    });
+    registerLaunchedDesign(design);
+    assert.deepEqual(heard, ["L1"]);
+    assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), FP_B);
+    assert.equal(storage.getItem(LAST_SENT_SHA_KEY), "d".repeat(64));
 
-  state = applyConfirmSendResponse(
-    state,
-    { success: true, result: { status: "failed", send_result: { success: false } } },
-    storage,
-  );
-  assert.equal(state.lastAcceptedFingerprint, FP_A);
-  assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), FP_A);
-
-  state = applyConfirmSendResponse(
-    state,
-    { success: true, result: { status: "sending", send_result: { success: true } } },
-    storage,
-  );
-  assert.equal(state.lastAcceptedFingerprint, FP_B);
-  assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), FP_B);
+    // 没有画板指纹的（写字、照片）按刀路 SHA 登记；什么都没有就先不登记，等后端记录里有了再补
+    const photo = freezeLaunchedDesign({ launchId: "L2", workflowId: "wf-2" });
+    registerLaunchedDesign(photo);
+    assert.deepEqual(heard, ["L1"]);
+    registerLaunchedDesign(photo, { confirmation_snapshot: { gcode_sha256: "e".repeat(64) } });
+    assert.deepEqual(heard, ["L1", "L2"]);
+    assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), "e".repeat(64));
+    registerLaunchedDesign(undefined);
+  } finally {
+    off();
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
 });

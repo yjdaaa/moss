@@ -1,5 +1,5 @@
 // 激光图形几何比对内置用例集与独立参照物构建器（零外部版权素材、零第三方依赖）：
-// - 画板基本图形（12 用例）：矩形、圆、旋转图形、圆角、带孔填充、重叠填充、重叠填充压白块、无描边底板、白色遮挡(fill)、白色轮廓(outline)、白色切割(cut)、开放线条；
+// - 画板基本图形（13 用例）：矩形、圆、旋转图形、圆角、带孔填充、重叠填充、重叠填充压白块、无描边底板、多图层先雕后切、白色遮挡(fill)、白色轮廓(outline)、白色切割(cut)、开放线条；
 // - SVG 矢量（8 用例）：viewBox+毫米、嵌套变换、3层奇偶孔洞、贝塞尔曲线与圆弧、use/symbol、CSS 类样式、镜像变换、带孔切割；
 // - 文字（2 用例）：含封闭孔汉字 + 不对称英文 "回R"（outline + fill），内置跨平台字体探测与 TTC 单面提取器；
 // - 图片（2 用例）：不对称合成 PNG（阈值光栅 + 轮廓描边），独立从源图像素构建参照物。
@@ -219,8 +219,13 @@ export function buildAnalyticDrawOracle(scene, {
   heightMm,
   overscanMm = 1.0,
   spotWidthMm = 0.12,
+  cutIds = [],
 }) {
-  const rawShapes = (scene.elements || []).map(analyticElementPaths).filter(Boolean);
+  // 多图层任务里归“切割”层的图形：只切轮廓，不填
+  const rawShapes = (scene.elements || []).flatMap((el) => {
+    const shape = analyticElementPaths(el);
+    return shape ? [{ ...shape, cut: cutIds.includes(el.id) }] : [];
+  });
 
   // 1. 按 r139 判断哪些元素参与排版（被刻出的元素）
   const activeForLayout = [];
@@ -246,7 +251,7 @@ export function buildAnalyticDrawOracle(scene, {
       } else {
         // fill / canvas
         const fillAll = vectorStyle === "fill";
-        const fillIt = sh.fill === "ink" || (fillAll && sh.fill === "clear" && sh.stroke === "ink");
+        const fillIt = !sh.cut && (sh.fill === "ink" || (fillAll && sh.fill === "clear" && sh.stroke === "ink"));
         const strokeIt = sh.stroke === "ink" || (fillAll && sh.stroke === "clear" && sh.fill === "ink");
         if (fillIt) hasFills = true;
         if (fillIt || strokeIt) activeForLayout.push(sh);
@@ -296,7 +301,7 @@ export function buildAnalyticDrawOracle(scene, {
     const physPts = toPhysical(sh.points);
     if (sh.closed) {
       const fillAll = vectorStyle === "fill";
-      const fillIt = sh.fill === "ink" || (fillAll && sh.fill === "clear" && sh.stroke === "ink");
+      const fillIt = !sh.cut && (sh.fill === "ink" || (fillAll && sh.fill === "clear" && sh.stroke === "ink"));
       const strokeIt = sh.stroke === "ink" || (fillAll && sh.stroke === "clear" && sh.fill === "ink");
       if (fillIt) {
         paintOps.push({ type: "fill", rings: [physPts], rule: "evenodd" });
@@ -778,6 +783,25 @@ export const BUILTIN_GEOMETRY_CASES = Object.freeze([
       elements: [
         baseEl({ id: "plate", type: "rectangle", x: 0, y: 0, width: 100, height: 80, strokeColor: "transparent", backgroundColor: "#111111" }),
         baseEl({ id: "tab", type: "rectangle", x: 70, y: 20, width: 60, height: 36, backgroundColor: "#111111" }),
+      ],
+    },
+  },
+  {
+    id: "draw_layers_engrave_cut",
+    category: "draw",
+    title: "画板多图层：重叠填充压白块先雕，外框后切",
+    vectorStyle: "fill",
+    widthMm: 80,
+    heightMm: 64,
+    cutIds: ["frame"],
+    scene: {
+      type: "excalidraw",
+      version: 2,
+      elements: [
+        baseEl({ id: "frame", type: "rectangle", x: -20, y: -15, width: 175, height: 130 }),
+        baseEl({ id: "a", type: "rectangle", x: 0, y: 0, width: 90, height: 70, backgroundColor: "#111111" }),
+        baseEl({ id: "b", type: "rectangle", x: 45, y: 30, width: 90, height: 70, backgroundColor: "#111111" }),
+        baseEl({ id: "gap", type: "rectangle", x: 52, y: 38, width: 28, height: 20, strokeColor: "transparent", backgroundColor: "#ffffff" }),
       ],
     },
   },

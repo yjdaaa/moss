@@ -77,7 +77,8 @@ const CONNECTION_FIELDS: [&str; 10] = [
     "telnet_port",
 ];
 
-/// 审批保存的执行参数：去掉连接字段（单独保存）与幂等键。身份字段在 HTTP 入口已删除。
+/// 审批保存的执行参数：去掉连接字段（单独保存）与幂等键。身份字段在 HTTP 入口已删除；
+/// 入口登记过的启动编号（`_launch_id`）随审批保存，批准时据此核对登记还在不在。
 fn stored_request(request: &Map<String, Value>) -> Map<String, Value> {
     let mut stored = request.clone();
     for key in CONNECTION_FIELDS {
@@ -85,7 +86,6 @@ fn stored_request(request: &Map<String, Value>) -> Map<String, Value> {
     }
     stored.remove("request_id");
     stored.remove("launch_id");
-    stored.remove("_launch_id");
     stored.remove("_air_gate_policy");
     stored.remove("_require_dry_run");
     // 调用方自报的确认不构成授权（技术书 §4.3 r5 说明）；批准后执行时由桌面批准提供 confirmed=true

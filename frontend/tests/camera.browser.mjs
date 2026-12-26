@@ -1,12 +1,12 @@
-// 左侧导航「摄像头」标签页端到端浏览器实测（含 Phase 1 本机 USB 实时预览 + 小智抓拍回归）
+// 设备 › 摄像头端到端浏览器实测（含 Phase 1 本机 USB 实时预览 + 小智抓拍回归）
 // 验证：
-// 1. 桌面端进入 /camera 默认显示「本机摄像头」，绝不自动调用 getUserMedia 或触发小智拍照/轮询。
+// 1. 桌面端进入 /device/camera 默认显示「本机摄像头」，绝不自动调用 getUserMedia 或触发小智拍照/轮询。
 // 2. USB 实时预览：启动模拟视频流、展示分辨率/状态、切设备先停旧轨再开新轨、镜像/旋转保存真 PNG、
 //    垫入画板带临时标记且不落 localStorage、迟到授权取消自动停轨、拔出(onended)不悄悄换镜头、
 //    桌面收进托盘(moss:window-hidden)立即停流并给出提示。
 // 3. 切到「小智抓拍」回归：抓拍、保存真 PNG、镜像旋转、说话暂缓自动刷新、报错重试、语音问答、
 //    清空画面、关闭报错不反弹、离线实时同步、能力同步自愈、垫入画板。
-// 4. 官方小智链路下 /camera 仍可见且本机 USB 可正常预览，切到小智抓拍展示官方提示且 0 次轮询/直启。
+// 4. 官方小智链路下 /device/camera 仍可见且本机 USB 可正常预览，切到小智抓拍展示官方提示且 0 次轮询/直启。
 // Run: PLAYWRIGHT_CHANNEL=chrome node tests/camera.browser.mjs (from frontend/)
 import assert from "node:assert/strict";
 import { openTestEnv } from "./_harness.mjs";
@@ -607,14 +607,21 @@ try {
   });
 
   await page.goto(local, { waitUntil: "domcontentloaded" });
-  const navBtn = page.getByRole("navigation").getByRole("button", { name: /摄像头/ });
-  await navBtn.waitFor({ state: "visible", timeout: 8000 });
-  await navBtn.click();
-  assert.equal(new URL(page.url()).pathname, "/camera", "点击左侧栏摄像头标签应切换到 /camera");
-
-  await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
-  const topTitle = await page.locator("header.ob-top h1.ob-title").textContent();
-  assert.match(topTitle || "", /摄像头/, "顶栏标题应切换为摄像头而不是工作台");
+  async function openCamera() {
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设备", exact: true }).click();
+    await page.getByTestId("device-entry-camera").click();
+    await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(new URL(page.url()).pathname, "/device/camera");
+    await page.getByRole("main").getByText("摄像头", { exact: true }).waitFor();
+  }
+  async function checkBackdrop(message) {
+    await page.locator("#draw-clear-reference-chip").waitFor({ timeout: 20_000 });
+    // 状态栏优先显示「移除底图」，完整的临时性与标定警告在工艺弹层。
+    await page.locator("#draw-tab-craft-btn").click();
+    await page.locator("#draw-panel").getByRole("status").filter({ hasText: message }).waitFor();
+    await page.locator("#draw-panel-close").click();
+  }
+  await openCamera();
   await page.waitForFunction(
     () =>
       window.__USB_MOCK__.enumerateCalls >= 1
@@ -792,7 +799,7 @@ try {
   await page.locator("#camera-usb-video").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
-  await page.getByText(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
+  await checkBackdrop(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/);
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
   await page.clock.fastForward(900);
   await flushUi();
@@ -801,7 +808,7 @@ try {
   // 移除临时底图应立即隐藏“移除底图”按钮且仍不触发存盘
   await page.locator("#draw-clear-reference-chip").click();
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "hidden", timeout: 5000 });
-  // 离开 /camera 页面后所有 USB 轨道必须已释放
+  // 离开 /device/camera 页面后所有 USB 轨道必须已释放
   assert.equal(
     await page.evaluate(() => window.__USB_MOCK__.activeTracks.every((t) => t.__stopped)),
     true,
@@ -809,7 +816,7 @@ try {
   );
 
   // 1g. 返回摄像头页：验证启动阶段可点「取消打开」且迟到 OverconstrainedError 不会触发第二次降级请求
-  await page.getByRole("navigation").getByRole("button", { name: /摄像头/ }).click();
+  await openCamera();
   await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
   await page.evaluate(() => {
     window.__USB_MOCK__.delayNextGum = true;
@@ -1079,14 +1086,14 @@ try {
   await page.locator("#camera-frame-img").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
-  await page.getByText(/已放入摄像头参考底图（可选中拖动、半透明、不参与雕刻）/).waitFor({ timeout: 20_000 });
+  await checkBackdrop(/已放入摄像头参考底图（可选中拖动、半透明、不参与雕刻）/);
 
-  // 7. 官方小智链路下：/camera 仍可进入且本机 USB 可正常启动预览；切到小智抓拍展示官方提示且 0 次轮询/直启
+  // 7. 官方小智链路下：/device/camera 仍可进入且本机 USB 可正常启动预览；切到小智抓拍展示官方提示且 0 次轮询/直启
   await page.evaluate(() => {
     sessionStorage.setItem("__cam_test_link_mode", "official");
     localStorage.setItem("moss_camera_source_v1", "usb");
   });
-  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}device/camera`, { waitUntil: "domcontentloaded" });
   await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
   assert.equal(await page.locator("#camera-official-banner").count(), 0, "官方链路下切在本机 USB 源时不应弹小智官方横幅");
   await page.locator("#camera-usb-toggle-btn").click();
@@ -1110,7 +1117,7 @@ try {
     sessionStorage.setItem("__cam_test_fail_listen", "1");
     localStorage.setItem("moss_camera_source_v1", "usb");
   });
-  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}device/camera`, { waitUntil: "domcontentloaded" });
   await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-usb-toggle-btn").click();
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
@@ -1123,7 +1130,7 @@ try {
     sessionStorage.setItem("__cam_test_no_event_listen", "1");
     localStorage.setItem("moss_camera_source_v1", "usb");
   });
-  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}device/camera`, { waitUntil: "domcontentloaded" });
   await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-usb-toggle-btn").click();
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
@@ -1141,7 +1148,7 @@ try {
     localStorage.removeItem("moss_camera_view_prefs_v2");
   });
   const mjpegGetsBeforeEnter = mjpegServerState.settingsGets;
-  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}device/camera`, { waitUntil: "domcontentloaded" });
   await page.locator("#camera-mjpeg-panel").waitFor({ state: "visible", timeout: 5000 });
   await waitUntil(() => mjpegServerState.settingsGets > mjpegGetsBeforeEnter);
   await flushUi();
@@ -1209,7 +1216,7 @@ try {
   await page.evaluate(() => localStorage.removeItem("moss.draw.scene.v1"));
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
-  await page.getByText(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
+  await checkBackdrop(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/);
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
   await page.clock.fastForward(950);
   await flushUi();
@@ -1219,7 +1226,7 @@ try {
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "hidden", timeout: 5000 });
 
   // 9e. 返回摄像头页重连，收进托盘（moss:window-hidden）立刻停流并发送 /stop，绝不自动重连
-  await page.getByRole("navigation").getByRole("button", { name: /摄像头/ }).click();
+  await openCamera();
   await page.locator("#camera-mjpeg-panel").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-mjpeg-toggle-btn").click();
   await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
@@ -1674,7 +1681,7 @@ try {
     return route.abort("blockedbyclient");
   });
 
-  await remotePage.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await remotePage.goto(`${local}device/camera`, { waitUntil: "domcontentloaded" });
   await remotePage.locator("#camera-mjpeg-remote-card").waitFor({ state: "visible", timeout: 8000 });
   assert.equal(await remotePage.locator("#camera-source-tabs").count(), 0, "远程手机端只保留分享观看单源，不显示切源标签");
   assert.equal(await remotePage.locator("#camera-mjpeg-url").count(), 0, "远程手机端绝不显示摄像头地址输入框");

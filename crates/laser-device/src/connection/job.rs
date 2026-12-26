@@ -35,6 +35,8 @@ pub struct JobProgress {
     /// 短作业已登记急停目标，握手和预检尚未结束。
     pub preflighting: AtomicBool,
     pub last_status_report: std::sync::Mutex<Option<String>>,
+    /// 启动时就确定整段功率为 0（短作业登记）：没登记一律当作可能带光。
+    pub zero_power: AtomicBool,
     /// 走边框被暂停（进给保持 `!`）还没继续：只用于界面显示（2026-11-18）
     pub paused: AtomicBool,
     /// 当前作业刀路是否包含气泵开启指令（`M7` / `M8`）；预检阶段配置，真正向传输层写出首行加工指令后才置位 `uses_air_assist`。

@@ -2143,6 +2143,140 @@ fn framing_pause_resume_and_stop_only_touch_the_framing_job() {
     );
 }
 
+/// 带光走边框暂停后才打开空跑：出光指令已经在机器里，`~` 会继续带光走，必须拒绝；
+/// 只有启动时已锁定空跑、或整段功率为 0 的走边框能在空跑下继续。
+#[test]
+fn framing_resume_under_dry_run_requires_a_proven_dark_run() {
+    use laser_device::DeviceTransport as _;
+    use std::sync::atomic::Ordering;
+    // (启动时空跑, 功率, 继续时空跑, 能否继续)
+    for (dry_at_start, power, dry_now, allowed) in [
+        (false, 100, true, false),
+        (true, 100, true, true),
+        (false, 0, true, true),
+        (false, 100, false, true),
+    ] {
+        let label = format!("dry_at_start={dry_at_start} power={power} dry_now={dry_now}");
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let realtime = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        struct Recorder {
+            inner: Box<dyn laser_device::DeviceTransport>,
+            realtime: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        }
+        impl laser_device::DeviceTransport for Recorder {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                self.inner.write_line(line)
+            }
+            fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+                self.realtime.lock().unwrap().push(command.byte());
+                self.inner.write_realtime(command)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                self.inner.read_line()
+            }
+        }
+        let inner = gated_transport_factory(gate.clone());
+        let log = realtime.clone();
+        let service = std::sync::Arc::new(new_test_service().with_transport_factory(
+            std::sync::Arc::new(move |spec: &laser_device::ConnectionSpec| {
+                Ok(Box::new(Recorder {
+                    inner: inner(spec)?,
+                    realtime: log.clone(),
+                }) as Box<dyn laser_device::DeviceTransport>)
+            }),
+        ));
+        if dry_at_start {
+            service.dry_run.enable(None).unwrap();
+        }
+        let runner = {
+            let service = service.clone();
+            std::thread::spawn(move || {
+                post_json(
+                    &service,
+                    "/api/device/framing",
+                    &serde_json::json!({
+                        "connection_mode": "network", "network_host": "127.0.0.1",
+                        "max_x": 10, "max_y": 10, "power": power
+                    }),
+                )
+            })
+        };
+        let start = std::time::Instant::now();
+        let job = loop {
+            let running = service
+                .active_jobs
+                .lock()
+                .unwrap()
+                .values()
+                .find(|job| !job.progress.preflighting.load(Ordering::Acquire))
+                .cloned();
+            if let Some(job) = running {
+                break job;
+            }
+            assert!(
+                !runner.is_finished() && start.elapsed() < std::time::Duration::from_secs(5),
+                "{label}：走边框没有开始"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(job.transport.is_dry_run_latched(), dry_at_start, "{label}");
+        let safe = |args: serde_json::Value| post_json(&service, "/api/safe-action", &args);
+        assert_eq!(
+            safe(serde_json::json!({"action": "pause"}))["success"],
+            true
+        );
+        if dry_now {
+            service.dry_run.enable(None).unwrap();
+        } else {
+            service.dry_run.disable();
+        }
+        for body in [
+            serde_json::json!({"action": "resume", "confirmed": true}),
+            serde_json::json!({"action": "resume", "confirmed": true, "require_dry_run": dry_now}),
+        ] {
+            realtime.lock().unwrap().clear();
+            let resumed = safe(body);
+            assert_eq!(resumed["success"], allowed, "{label}: {resumed}");
+            assert_eq!(
+                realtime.lock().unwrap().contains(&b'~'),
+                allowed,
+                "{label}：继续指令"
+            );
+            if !allowed {
+                assert_eq!(
+                    resumed["detail"]["error_code"], "framing_resume_not_dark",
+                    "{label}: {resumed}"
+                );
+            }
+        }
+        // 授权之后、真正写 `~` 之前空跑到期：请求要求空跑，执行处仍要拒绝
+        if !allowed {
+            service.dry_run.disable();
+            let args = laser_contracts::LaserSafeActionArgs {
+                action: "resume".into(),
+                confirmed: Some(true),
+                ..Default::default()
+            };
+            realtime.lock().unwrap().clear();
+            let late = service.handle_safe_action_with_override_job(
+                &args,
+                &laser_contracts::CallerContext::Desktop,
+                Some(&job.workflow_id),
+                None,
+                true,
+            );
+            assert!(!late.success, "{label}");
+            assert!(!realtime.lock().unwrap().contains(&b'~'), "{label}");
+        }
+        assert_eq!(
+            safe(serde_json::json!({"action": "stop_framing"}))["success"],
+            true
+        );
+        gate.store(true, Ordering::SeqCst);
+        runner.join().unwrap();
+    }
+}
+
 /// 真实走边框途中“停止走边框”：作业线程按取消收尾，返回 framing_cancelled，转为待确认停止。
 #[test]
 fn stop_framing_cancels_a_running_framing_job() {

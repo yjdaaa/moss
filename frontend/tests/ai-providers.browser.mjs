@@ -1,5 +1,5 @@
 // 统一模型与密钥双层配置端到端浏览器实测（mock 严格按 Rust 真实序列化 DTO 与 deny_unknown_fields 校验）：
-// 1. 「偏好设置 › 模型与密钥」唤出 KeyManagerDrawer（Esc 只关抽屉不关偏好设置）、未初始化禁用清理、离线前缀识别（0 外网/AI 请求）；
+// 1. 「设置 › AI 账号」唤出 KeyManagerDrawer（Esc 只关抽屉不关偏好设置）、未初始化禁用清理、离线前缀识别（0 外网/AI 请求）；
 // 2. 新增本机 Magpie、阿里云百炼与 TypeSafe（0 自动测连 + TypeSafe「检查账号」无付费提示 + 零「账本」黑话）；
 // 3. 原地一行换密钥（跨厂商前缀拦截 0 写入、保存新密钥后 key_hint 即时更新）、409 乐观并发冲突自动刷新重试、严格 UpsertProviderModelInput；
 // 4. 清理旧密钥 showConfirm 二次确认（只发 expected_registry_revision，不影响现有服务商与槽位）；
@@ -889,23 +889,34 @@ try {
   });
 
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
-  await page.locator(".ob-board-stage .excalidraw canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator("[data-testid=draw-stage] canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
   for (let i = 0; i < 40 && drawStateGetHits < 1; i += 1) {
     await page.waitForTimeout(25);
   }
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-  // ── 1) 「偏好设置 › 模型与密钥」呼出 KeyManagerDrawer + 未初始化禁用清理 + Esc 只关抽屉 + 离线前缀识别 ──
-  await page.locator(".ob-side button", { hasText: "偏好设置" }).click();
-  await page.locator("#settings-ai-models-section").waitFor({ state: "visible" });
-  assert.doesNotMatch((await page.locator(".settings-modal").textContent()) || "", /账本/, "偏好设置不得出现「账本」黑话");
-  const settingsScroll = await page.locator(".settings-modal .mat-modal-body").evaluate((el) => {
+  // ── 1) 「设置 › AI 账号」呼出 KeyManagerDrawer + 未初始化禁用清理 + Esc 只关抽屉 + 离线前缀识别 ──
+  async function navigate(target, name) {
+    await target.getByRole("navigation", { name: "主导航" }).getByRole("button", { name, exact: true }).click();
+  }
+  async function openAccounts(target) {
+    await navigate(target, "设置");
+    await target.getByTestId("settings-entry-ai").click();
+    await target.locator("#settings-open-key-manager-btn").waitFor();
+    assert.equal(new URL(target.url()).pathname, "/settings/ai");
+  }
+  await openAccounts(page);
+  const settings = page.getByRole("main");
+  assert.doesNotMatch(await settings.innerText(), /账本/, "设置不得出现「账本」黑话");
+  const settingsScroll = await settings.evaluate((main) => {
+    let el = main;
+    while (el && !/auto|scroll/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
     const { scrollbarWidth, scrollbarColor } = getComputedStyle(el);
     return { scrollbarWidth, scrollbarColor, hitWidth: getComputedStyle(el, "::-webkit-scrollbar").width };
   });
-  assert.equal(settingsScroll.scrollbarWidth, "auto", "WebView2 设置弹窗不得覆盖全局滚动条宽度");
-  assert.equal(settingsScroll.scrollbarColor, "auto", "WebView2 设置弹窗不得覆盖全局滚动条颜色");
-  assert.equal(settingsScroll.hitWidth, "10px", "设置弹窗沿用全局滚动条命中区");
+  assert.equal(settingsScroll.scrollbarWidth, "auto", "WebView2 设置页不得覆盖全局滚动条宽度");
+  assert.equal(settingsScroll.scrollbarColor, "auto", "WebView2 设置页不得覆盖全局滚动条颜色");
+  assert.equal(settingsScroll.hitWidth, "8px", "设置页沿用全局滚动条命中区");
   await page.locator("#settings-open-key-manager-btn").click();
   const drawer = page.locator('[data-testid="key-manager-drawer-root"]');
   await drawer.waitFor({ state: "visible" });
@@ -963,10 +974,10 @@ try {
     "未初始化时不得清理旧密钥",
   );
 
-  // 按 Escape 仅关闭抽屉，偏好设置弹窗保持打开
+  // 按 Escape 仅关闭抽屉，AI 账号页保持打开
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "detached" });
-  assert.equal(await page.locator("#settings-ai-models-section").isVisible(), true, "Esc 关闭抽屉时不得把底层偏好设置一起关掉");
+  assert.equal(await page.locator("#settings-open-key-manager-btn").isVisible(), true, "Esc 关闭抽屉时不得把底层偏好设置一起关掉");
   await page.locator("#settings-open-key-manager-btn").click();
   await drawer.waitFor({ state: "visible" });
 
@@ -1100,9 +1111,8 @@ try {
   // 关闭抽屉，核对偏好设置中的汇总已即时更新，再关偏好设置
   await drawer.locator('button[aria-label="关闭抽屉"]').click();
   await drawer.waitFor({ state: "detached" });
-  assert.match((await page.locator("#settings-ai-models-summary").textContent()) || "", /已接入 3 家服务商/);
-  await page.locator(".settings-modal .mat-modal-close").click();
-  await page.locator(".settings-modal").waitFor({ state: "detached" });
+  assert.match((await settings.textContent()) || "", /已接入 3 家服务商/);
+  await navigate(page, "画板");
 
   // ── 4) 画板「AI 生图」顶部紧凑模型条 + 原地选型：能力真筛选、未标注一键补标、8 项能力实时同步、409 冲突、出图方言、取消生图 ──
   await page.locator("#draw-ai-generate-btn").click();
@@ -1542,7 +1552,7 @@ try {
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
 
   // ── 6) 抽屉点击在用槽位胶囊（画板生图）自动关闭抽屉并打开 AI 生图对应配置区 ──
-  await page.locator(".ob-side button", { hasText: "偏好设置" }).click();
+  await openAccounts(page);
   await page.locator("#settings-open-key-manager-btn").click();
   await drawer.waitFor({ state: "visible" });
   await drawer.locator(".ai-km-slot-pill.is-clickable", { hasText: "画板生图" }).click();
@@ -1552,13 +1562,20 @@ try {
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
 
   // ── 7) 画板底部选中浮条安全红线（A06 / I11 / P1-B 全部保留） ──
-  const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
+  const canvasBox = await page.locator("[data-testid=draw-stage] canvas.interactive").boundingBox();
   await page.mouse.click(canvasBox.x + 660, canvasBox.y + 200);
-  await page.locator(".draw-ai-bar").waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator("#draw-ai-bar").waitFor({ state: "visible", timeout: 10_000 });
+
+  async function editSelection(instruction) {
+    await page.locator("#draw-edit").click();
+    await page.locator("#draw-ai-bar-input").fill(instruction);
+    await page.locator("#draw-ai-bar-run").click();
+  }
 
   async function assertDrawTextDisabled() {
+    await page.locator("#draw-ai-bar-input").waitFor({ state: "detached" });
     const dialogs = page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible');
-    const status = page.locator('.draw-status-text[role="status"]');
+    const status = page.locator('#draw-status-text[role="status"]');
     await status.filter({ hasText: /已停用/ }).or(dialogs).first().waitFor({ state: "visible", timeout: 5_000 });
     assert.equal(await dialogs.count(), 0, "draw_text 停用时不应弹出上传确认框");
     assert.match(await status.innerText(), /已停用/);
@@ -1590,8 +1607,7 @@ try {
       },
     },
   };
-  await page.locator(".draw-ai-bar-input").fill("给它戴顶草帽");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("给它戴顶草帽");
   await assertDrawTextDisabled();
   assert.equal(aiEditPayloads.length, 0, "draw_text 停用时绝不允许静默穿透到付费 ai-edit");
 
@@ -1601,8 +1617,7 @@ try {
     draw_text: { readiness: "unconfigured", binding_mode: "unbound" },
   };
   simulateNextEditDrift = true;
-  await page.locator(".draw-ai-bar-input").fill("给它戴顶草帽");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("给它戴顶草帽");
   const dialog = page.locator('[data-testid="app-dialog"]');
   await dialog.waitFor({ state: "visible", timeout: 5_000 });
   assert.match((await dialog.textContent()) || "", /\/tenant-a/);
@@ -1624,8 +1639,7 @@ try {
 
   // 7c) I11：409 刷新后发现 draw_text 变为 disabled → 必须直接报错中止，0 次第二次上传
   simulateNextEditDriftToDisabledText = true;
-  await page.locator(".draw-ai-bar-input").fill("再加一点边框");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("再加一点边框");
   await assertDrawTextDisabled();
   assert.equal(aiEditPayloads.length, 3, "I11: 409 刷新发现 draw_text 停用后绝不得再次发起 ai-edit 上传");
 
@@ -1634,8 +1648,7 @@ try {
   simulateNextEditSlow = true;
   const prevEditCount = aiEditPayloads.length;
   const prevCancelCount = aiCancelPayloads.length;
-  await page.locator(".draw-ai-bar-input").fill("改成复古版画风格");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("改成复古版画风格");
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
   const editStartDeadline = Date.now() + 5_000;
   while (aiEditPayloads.length <= prevEditCount && Date.now() < editStartDeadline) {
@@ -1656,8 +1669,7 @@ try {
     page.waitForEvent("requestfailed", { predicate: (req) => isSettingsUrl(req.url()), timeout: 5_000 }),
   ]);
   holdNextSettingsRequest = true;
-  await page.locator(".draw-ai-bar-input").fill("加一点复古花纹");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("加一点复古花纹");
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
   const settingsHitDeadline = Date.now() + 3_000;
   while (settingsSlowHits < 1 && Date.now() < settingsHitDeadline) {
@@ -1675,8 +1687,7 @@ try {
   const editCountBeforeRapidRestart = aiEditPayloads.length;
   const cancelCountBeforeRapidRestart = aiCancelPayloads.length;
   simulateNextEditSlow = true;
-  await page.locator(".draw-ai-bar-input").fill("第一轮慢重绘");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("第一轮慢重绘");
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
   const firstEditDeadline = Date.now() + 5_000;
   while (aiEditPayloads.length <= editCountBeforeRapidRestart && Date.now() < firstEditDeadline) {
@@ -1685,8 +1696,7 @@ try {
   assert.equal(aiEditPayloads.length, editCountBeforeRapidRestart + 1, "第一轮应已进入慢 ai-edit");
   simulateNextEditSlow = true;
   await page.locator("#draw-ai-bar-cancel").click();
-  await page.locator(".draw-ai-bar-input").fill("第二轮紧接着开始");
-  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await editSelection("第二轮紧接着开始");
   const secondEditDeadline = Date.now() + 5_000;
   while (aiEditPayloads.length <= editCountBeforeRapidRestart + 1 && Date.now() < secondEditDeadline) {
     await page.waitForTimeout(20);
@@ -1695,7 +1705,7 @@ try {
   await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 80)));
   assert.equal(await page.locator("#draw-ai-bar-cancel").isVisible(), true, "旧流程收尾绝不得把新一轮的取消按钮清掉");
   assert.match(
-    await page.locator('.draw-status-text[role="status"]').innerText(),
+    await page.locator('#draw-status-text[role="status"]').innerText(),
     /正在进行云端语义重绘/,
     "旧流程取消文案绝不得覆盖新一轮的进行中状态",
   );
@@ -1713,7 +1723,7 @@ try {
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "hidden", timeout: 5_000 });
 
   // ── 7f) 3 个语音协议回归（doubao_ws 禁 HTTP 测连、edge_tts 隐藏密钥框、gpt_sovits prompt_text 保存与切回百炼零外溢） ──
-  await page.locator(".ob-side button", { hasText: "偏好设置" }).click();
+  await openAccounts(page);
   await page.locator("#settings-open-key-manager-btn").click();
   await drawer.waitFor({ state: "visible" });
 
@@ -1790,8 +1800,7 @@ try {
 
   await drawer.locator('button[aria-label="关闭抽屉"]').click();
   await drawer.waitFor({ state: "detached" });
-  await page.locator(".settings-modal .mat-modal-close").click();
-  await page.locator(".settings-modal").waitFor({ state: "detached" });
+  await navigate(page, "画板");
 
   // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts") + BuiltinModelGroup 本地/Colab 接管态 + SettingsModal/JevSettingsSection 脏态联动：
   // 1) doubao_ws / edge_tts / gpt_sovits 在槽位锚点条走「测试这个模型」（抽屉仍无免费账号检查），edge_tts 不显示密钥输入框；不支持 voice_tts 的已存密钥服务商（TypeSafe）给出温和解释；
@@ -2892,12 +2901,12 @@ try {
     });
 
     await roPage.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
-    await roPage.locator(".ob-board-stage .excalidraw canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
+    await roPage.locator("[data-testid=draw-stage] canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
 
     // 只读端偏好设置 → 查看模型与密钥抽屉：只读横幅、无添加/清理按钮、0 次请求 /api/ai/*
-    await roPage.locator(".ob-side button", { hasText: "偏好设置" }).click();
-    await roPage.locator("#settings-ai-models-summary").waitFor({ state: "visible" });
-    assert.match((await roPage.locator("#settings-ai-models-summary").textContent()) || "", /电脑端主窗口/);
+    await openAccounts(roPage);
+    await roPage.getByRole("main").waitFor({ state: "visible" });
+    assert.match((await roPage.getByRole("main").textContent()) || "", /电脑端主窗口/);
     await roPage.locator("#settings-open-key-manager-btn").click();
     const roDrawer = roPage.locator('[data-testid="key-manager-drawer-root"]');
     await roDrawer.waitFor({ state: "visible" });
@@ -2909,8 +2918,7 @@ try {
     assert.equal(await roDrawer.locator("#ai-km-catalog-sync-btn").isDisabled(), true, "只读态必须禁用立即更新按钮");
     await roDrawer.locator('button[aria-label="关闭抽屉"]').click();
     await roDrawer.waitFor({ state: "detached" });
-    await roPage.locator(".settings-modal .mat-modal-close").click();
-    await roPage.locator(".settings-modal").waitFor({ state: "detached" });
+    await navigate(roPage, "画板");
 
     // 只读端 AI 生图弹窗：顶部状态条不可编辑，不挂载原地配置器
     await roPage.locator("#draw-ai-generate-btn").click();

@@ -7,6 +7,7 @@ import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { createSigGatedPoller } from "../pollGuard.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
+import { freezeLaunchedDesign } from "../repeatSendGuard.js";
 import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
 import { voiceApi } from "../voiceApi.js";
 import {
@@ -319,6 +320,8 @@ export function useApprovalQueue({
         status: info.status || "sending",
         progress: null,
         target: result?.send_result?.target,
+        launchConfirmedStarted: true,
+        design: freezeLaunchedDesign({ workflowId: approval.target_record, record: result }),
         ...(Array.isArray(sendWarnings) && sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
       });
       try {

@@ -330,6 +330,7 @@ try {
     });
     const { context, page, st, open } = app;
     try {
+      await context.clock.install();
       await open("/material-lab");
       await page.locator('[data-testid="material-item"][data-material-name="椴木"]').waitFor();
       const aluText = await page.locator('[data-testid="material-item"][data-material-name="阳极氧化铝"]').innerText();
@@ -358,6 +359,13 @@ try {
       await dlg.locator('[data-dialog-action="confirm"]').click();
       await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
 
+      const sentBurn = st.posts.filter((p) => p.path === "/api/material-lab/send");
+      assert.equal(sentBurn.length, 1);
+      const calibrationId = sentBurn[0].body.calibration_id;
+      assert.ok(calibrationId);
+      // 首轮状态确实落地后再切页，避免把还在路上的首轮请求当作后台轮询。
+      await page.getByTestId("test-burn-progress-pct").filter({ hasText: "48%" }).waitFor();
+
       // 360px 窄屏停止按钮必须完整可点，绝不被切掉
       const stopBox = await page.locator('[data-testid="test-burn-stop-btn"]').boundingBox();
       assert.ok(stopBox && stopBox.x >= 0 && stopBox.x + stopBox.width <= 360 && stopBox.height >= 44, `360 宽停止按钮必须完整可点 ${JSON.stringify(stopBox)}`);
@@ -368,8 +376,17 @@ try {
       await page.locator('[data-testid="test-burn-sheet"]').waitFor({ state: "detached" });
       await page.locator('[data-testid="phone-tabbar"] button', { hasText: "首页" }).click();
       await page.locator('[data-page="home"]').waitFor();
+      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 250)));
       const pollsAfterNav = burnStatusPolls;
-      await page.waitForTimeout(1_100);
+      // startJobPolling 在上轮响应处理结束后才排下一个 1 秒定时器。
+      // 浏览器时钟推进原来的 1.1 秒，等这一轮同一任务的响应送达。
+      const [poll] = await Promise.all([
+        page.waitForResponse((res) => res.url().endsWith("/api/material-lab/status")
+          && res.request().postDataJSON()?.calibration_id === calibrationId, { timeout: 1_100 }),
+        page.clock.fastForward(1_100),
+      ]);
+      await page.clock.resume();
+      assert.equal((await poll.json()).result.calibration_id, calibrationId);
       assert.ok(burnStatusPolls > pollsAfterNav, "切回首页后外壳 useTestBurn 必须继续跟踪轮询");
 
       // 回到材料页重开试刻直接接上第 2 步，点停止直发 emergency_stop（无确认框）

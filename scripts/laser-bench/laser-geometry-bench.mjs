@@ -1251,8 +1251,23 @@ async function runSingleCase(caseSpec, ctx) {
         scene_json: caseSpec.scene,
         material: "椴木",
         thickness_mm: 3,
-        mode: "vector",
-        vector_style: caseSpec.vectorStyle,
+        ...(caseSpec.cutIds
+          ? {
+              layers: {
+                version: 1,
+                items: [
+                  {
+                    kind: "engrave",
+                    vector_style: caseSpec.vectorStyle,
+                    passes: 1,
+                    element_ids: caseSpec.scene.elements.map((el) => el.id).filter((id) => !caseSpec.cutIds.includes(id)),
+                  },
+                  { kind: "cut", passes: 1, element_ids: caseSpec.cutIds },
+                ],
+              },
+              cut_options: { kerf_mm: 0 },
+            }
+          : { mode: "vector", vector_style: caseSpec.vectorStyle }),
         width_mm: caseSpec.widthMm,
         height_mm: caseSpec.heightMm,
         work_area_width_mm: DEFAULT_WORK_AREA_W,
@@ -1276,6 +1291,7 @@ async function runSingleCase(caseSpec, ctx) {
         widthMm: caseSpec.widthMm,
         heightMm: caseSpec.heightMm,
         overscanMm: reportedOverscan,
+        cutIds: caseSpec.cutIds,
       });
     } else if (caseSpec.category === "svg") {
       sourceKind = "svg";

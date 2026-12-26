@@ -1559,7 +1559,15 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
 
   // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
   const engraveSendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
-  assert.equal((engraveSendSrc.match(/res\?\.status === 0/g) || []).length >= 2, true, "工作台发送与续雕均须处理 status === 0");
+  const { isLaunchResultUnsure } = await ssrServer.ssrLoadModule("/src/approvalJobMonitor.js");
+  assert.equal(isLaunchResultUnsure({ status: 0 }), true, "没有回音必须按结果未知处理");
+  for (const code of ["launch_before_restart", "launch_already_settled", "launch_in_progress"]) {
+    const res = { ok: false, status: 409, data: { success: false, result: "拒绝", detail: { error_code: code } } };
+    assert.equal(isLaunchResultUnsure(res), true, code);
+    assert.equal(matrixSendOutcome(res, { payload: {}, targetLabel: "x" }).kind, "unknown", code);
+  }
+  assert.equal(isLaunchResultUnsure({ status: 409, data: { detail: { error_code: "device_busy" } } }), false);
+  assert.equal((engraveSendSrc.match(/isLaunchResultUnsure\(res\)/g) || []).length >= 2, true, "工作台发送与续雕均须处理没有回音与重复编号");
   assert.match(engraveSendSrc, /sendInFlightRef\.current/, "工作台确认开刻后自动握手期间须防重入双发");
   assert.equal((engraveSendSrc.match(/const canonicalTarget = workbenchCanonicalTarget\(deviceConnection\)/g) || []).length, 4, "工作台开刻与续雕的断连、异常四处都须补规范目标");
 
@@ -1567,7 +1575,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.match(testBurnSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,600}startMatrixPolling\(activeId/, "材料矩阵试刻须按发送结果的 poll 继续轮询原任务");
 
   const aiPreviewSrc = readFileSync(path.join(srcRoot, "components/AiPreviewCenter.jsx"), "utf8");
-  assert.match(aiPreviewSrc, /res\.status === 0[\s\S]{0,600}connectionLost:\s*true/, "AI 预览窗开刻断连须转入跟踪态");
+  assert.match(aiPreviewSrc, /isLaunchResultUnsure\(res\)[\s\S]{0,600}connectionLost:\s*true/, "AI 预览窗开刻断连须转入跟踪态");
   assert.match(aiPreviewSrc, /const canonicalTarget =[\s\S]{0,160}\$\{liveConn\.payload\.port\}@\$\{Number\(liveConn\.payload\.baudrate\) \|\| 115200\}/);
 
   // C-2 结构不变量：WorkbenchCanvas 拖拽依赖浏览器 PointerEvent 坐标与 capture 阶段 document.addEventListener，无纯 Node 运行时等价

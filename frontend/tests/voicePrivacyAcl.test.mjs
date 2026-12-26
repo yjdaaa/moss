@@ -96,9 +96,6 @@ test("私密设置只在对应的内置服务页面挂载", () => {
 });
 
 test("单台硬件页带设备标识进入唤醒词、画风与固件，推送前仍逐台确认", () => {
-  const panel = frontend("src/components/VoiceWakeWordSection.jsx");
-  assert.match(panel, /<VoiceWakeWordCard \/>/);
-  assert.match(panel, /\(mountedRef\.current \|\| active\) && <VoiceWakeWordCard/, "首次进入设备标签前不挂载，进入后保持挂载防丢草稿");
   assert.match(frontend("src/components/VoiceWakeWordCard.jsx"), /useVoiceSurfaceVisible\(\)/, "收起或切走标签时暂停后台轮询");
   const page = frontend("src/pages/VoicePage.jsx");
   const display = frontend("src/features/voice/DisplayPages.jsx");

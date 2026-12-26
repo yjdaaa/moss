@@ -6,6 +6,7 @@ import {
   createPageEstopResponder,
   ESTOP_SEND_TIMEOUT_MS,
   mergePageEstopOutcomes,
+  sendEstopOnce,
   stopPageTarget,
 } from "./globalEstop.js";
 
@@ -64,9 +65,11 @@ export function useEstopAbandon(handler) {
 
 /**
  * 页面急停（工作台 / 画板 / 数字孪生共用，2026-11-05）：
- * - `getContext()` 返回 `{ jobId, target }`（`target` 为 `estopTargetArgs` 形状或 null），或这样的数组（如再加上
- *   `withConnectedEstopTarget` 补的实际已连接设备）：按钮并行向每个目标发急停，结果合并后报告一次；
- * - `report(outcome, run)` 展示 `stopPageTarget` 的结果，`run` 原样交给 `showEstopResult`；
+ * - `getContext({ connectedTarget })` 返回 `{ jobId, target }`（`target` 为 `estopTargetArgs` 形状或 null），或这样的数组
+ *   （正在刻的设备，再用 `withConnectedEstopTarget` 补上按下那一刻连着的设备）：按钮并行向每个目标发急停，结果合并后报告一次。
+ *   顶栏触发时 `connectedTarget` 是按下时的快照，必须照用；页面按钮触发时为 undefined，页面现读即可；
+ * - `report(outcome, run, contexts)` 展示 `stopPageTarget` 的结果，`run` 原样交给 `showEstopResult`，
+ *   `contexts` 经 `estopResultTargets` 标明是哪几台；
  * - 返回的函数供页面急停按钮直接调用；同时注册顶栏急停事件，按同一机制补发 0x18。
  * 不加确认框：急停路径不得多一步。
  */
@@ -82,7 +85,7 @@ export function usePageEmergencyStop(getContext, report) {
   }, []);
 
   useEffect(
-    () => onEmergencyStop(createPageEstopResponder(() => latest.current.getContext?.(), run), globalThis.window, { byTarget: true }),
+    () => onEmergencyStop(createPageEstopResponder((press) => latest.current.getContext?.(press), run), globalThis.window, { byTarget: true }),
     [run],
   );
 
@@ -91,10 +94,17 @@ export function usePageEmergencyStop(getContext, report) {
     announceEstopPressed();
     warnIfEstopUnanswered();
     const estopRun = beginEstopRun();
-    const contexts = [latest.current.getContext?.() || {}]
+    const contexts = [latest.current.getContext?.({}) || {}]
       .flat()
       .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));
-    if (contexts.length <= 1) return run(contexts[0] || {});
+    if (contexts.length === 0) {
+      // 没连着、也没有正在刻的：不猜设备，但仍告诉后端按过急停，等着启动的请求才会作废
+      const late = await trackEstop(() => sendEstopOnce(sendEstopRequest));
+      const outcome = late.kind === "sent" ? late : { ...late, kind: "no_target" };
+      await latest.current.report?.(outcome, estopRun, []);
+      return outcome;
+    }
+    if (contexts.length === 1) return run(contexts[0]);
     const paired = await trackEstop(() =>
       Promise.all(contexts.map(async (context) => ({ context, outcome: await stopPageTarget(sendEstopRequest, context) }))),
     );

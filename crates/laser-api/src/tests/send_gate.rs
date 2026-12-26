@@ -67,6 +67,20 @@ fn job_launcher_rejects_power_or_busy_state_before_writing_gcode() {
     }
 }
 
+/// 开刻前必须先把记录写成 `sending`，直接调用启动入口的测试也要先有这条记录。
+fn put_bare_workflow(service: &ApiService, id: &str) {
+    service
+        .with_effective_store(|store| {
+            store.put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: id.into(),
+                status: Some("preview_ready".into()),
+                payload: serde_json::json!({"workflow_id": id, "status": "preview_ready"}),
+            })
+        })
+        .unwrap();
+}
+
 #[test]
 fn job_launcher_accepts_255_scale_and_adapts_dynamically() {
     let fake = laser_device::FakeGrbl::new([
@@ -91,6 +105,7 @@ fn job_launcher_accepts_255_scale_and_adapts_dynamically() {
     std::fs::write(&file, "M4 S1000\nG1 X1 F100\nM5\n").unwrap();
     let object = serde_json::json!({"connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23});
     let sha = hex::encode(Sha256::digest(std::fs::read(&file).unwrap()));
+    put_bare_workflow(&service, "test-255-adaptive");
     let res = service
         .launch_send_job(
             "test-255-adaptive",
@@ -100,7 +115,7 @@ fn job_launcher_accepts_255_scale_and_adapts_dynamically() {
             &laser_contracts::CallerContext::Loopback,
         )
         .unwrap();
-    assert_eq!(res["success"], true);
+    assert_eq!(res["send_result"]["success"], true);
 }
 
 /// 融合技术书 r106：工作台完整发送在预检通过、启动发送线程前标记连通并记住读回的行程；
@@ -122,6 +137,7 @@ fn manual_send_marks_and_remembers_connection_unless_another_target_is_connected
         std::fs::write(&file, "M4 S100\nG1 X1 F100\nM5\n").unwrap();
         let object = serde_json::json!({"connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23});
         let sha = hex::encode(Sha256::digest(std::fs::read(&file).unwrap()));
+        put_bare_workflow(service, workflow_id);
         let res = service
             .launch_send_job(
                 workflow_id,
@@ -131,7 +147,7 @@ fn manual_send_marks_and_remembers_connection_unless_another_target_is_connected
                 &laser_contracts::CallerContext::Desktop,
             )
             .unwrap();
-        assert_eq!(res["success"], true, "{res}");
+        assert_eq!(res["send_result"]["success"], true, "{res}");
     }
     let new_service = || {
         let fake = laser_device::FakeGrbl::new([
@@ -796,7 +812,8 @@ fn workflow_routes_persist_when_runtime_db_is_attached() {
 }
 
 #[test]
-fn confirm_send_persist_failure_cancels_launched_worker_and_clears_active_jobs() {
+fn confirm_send_persist_failure_never_launches_worker() {
+    use laser_runtime::RuntimeStore as _;
     use std::sync::atomic::{AtomicU8, Ordering};
 
     struct FaultyStore {
@@ -951,7 +968,7 @@ fn confirm_send_persist_failure_cancels_launched_worker_and_clears_active_jobs()
         assert_eq!(generated["success"], true, "{generated}");
         let wf_id = generated["result"]["workflow_id"].as_str().unwrap();
 
-        // confirm_send 在 launch() 前调用两次 store.get（初读 + 预约后二次复核），launch() 后调用第 3 次 store.get
+        // confirm_send 先读两次记录（初读 + 预约后二次复核），第 3 次是启动线程前存“开始刻”时的读取
         faulty.remaining_ok_gets.store(2, Ordering::SeqCst);
         faulty.mode.store(fail_mode, Ordering::SeqCst);
 
@@ -972,17 +989,24 @@ fn confirm_send_persist_failure_cancels_launched_worker_and_clears_active_jobs()
             "fail_mode={fail_mode}: {resp}"
         );
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !service.active_jobs.lock().unwrap().is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "fail_mode={fail_mode}: active_jobs 未在取消后清空"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
         assert!(
-            service.uncertain_jobs.lock().unwrap().contains_key(wf_id),
-            "fail_mode={fail_mode}: 被紧急中止的后台任务须记入待确认停机表"
+            service.active_jobs.lock().unwrap().is_empty(),
+            "fail_mode={fail_mode}: 没存下就不启动线程，返回时不能还有活动任务"
+        );
+        assert!(
+            service.uncertain_jobs.lock().unwrap().is_empty(),
+            "fail_mode={fail_mode}: 从未启动，不该留下待确认停机"
+        );
+        assert_eq!(
+            faulty
+                .inner
+                .get(laser_runtime::RecordKind::Workflow, wf_id)
+                .unwrap()
+                .unwrap()
+                .status
+                .as_deref(),
+            Some("preview_ready"),
+            "fail_mode={fail_mode}: 没开始刻，记录仍可再次发送"
         );
     }
 
@@ -1042,6 +1066,7 @@ fn send_job_start_and_end_are_traced_when_enabled() {
     std::fs::write(&file, "M4 S100\nG1 X1 F100\nM5\n").unwrap();
     let object = serde_json::json!({"connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23});
     let sha = hex::encode(Sha256::digest(std::fs::read(&file).unwrap()));
+    put_bare_workflow(&service, "wf-traced");
     service
         .launch_send_job(
             "wf-traced",

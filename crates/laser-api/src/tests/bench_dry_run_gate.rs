@@ -1173,57 +1173,62 @@ fn dryrun_tag_checks_latched_policy_on_active_job_overrides_and_framing_control(
     rig.service.active_jobs.lock().unwrap().clear();
     rig.clear_written();
 
-    // 3) 登记一条“非空跑”走边框作业（未锁存 DryRunTransport），此时空跑开关是开启的；
-    //    带 dryrun 标签调用 resume 必须被 control_framing 内的锁存复核拦截返回 409 dry_run_required，绝不发 ~
-    let raw_non_dry_framing: Arc<dyn laser_device::DeviceTransport> = Arc::new(RecordedTransport {
-        responses: Mutex::new(VecDeque::new()),
-        written_lines: rig.written_lines.clone(),
-        written_realtime: rig.written_realtime.clone(),
-        remaining: AtomicUsize::new(100),
-    });
-    let manual_framing_job = Arc::new(ActiveJob {
-        workflow_id: "framing-manual-1".into(),
-        mode: "network",
-        target: "127.0.0.1:23".into(),
-        cancel: laser_device::CancellationToken::default(),
-        progress: Arc::new(laser_device::JobProgress::default()),
-        transport: raw_non_dry_framing,
-        started_at: Instant::now(),
-        spec: Some(laser_device::ConnectionSpec::Tcp {
-            host: "127.0.0.1".into(),
-            port: 23,
-        }),
-    });
-    rig.connect_and_set_dry_run(true);
-    let id = begin_run(&rig.service);
-    rig.clear_written();
-    rig.service
-        .active_jobs
-        .lock()
-        .unwrap()
-        .insert("framing-manual-1".into(), manual_framing_job);
-    rig.connect_and_set_dry_run(true);
-
-    let (st, body) = post_http(
-        &rig.service,
-        "/api/safe-action",
-        &merge(
-            safe_conn(),
-            serde_json::json!({"action": "resume", "job_id": "framing-manual-1", "confirmed": true}),
-        ),
-        Some(&bench_tag(&id)),
-        None,
-    );
-    assert_eq!(st, 409, "对非空跑走边框发 dryrun resume 必须 409: {body}");
-    assert_eq!(body["detail"]["error_code"], "dry_run_required", "{body}");
-    assert!(
-        !rig.written_realtime
+    // 3) 空跑开着，但走边框启动时没锁定空跑：带 dryrun 标签的 resume 一律拒绝，绝不发 ~。
+    //    带光的先被“全程不出光”核对拦下；零功率的过得了那一关，必须由 control_framing 内的锁存复核拦截
+    for (zero_power, status, code) in [
+        (false, 400, "framing_resume_not_dark"),
+        (true, 409, "dry_run_required"),
+    ] {
+        let progress = laser_device::JobProgress::default();
+        progress.zero_power.store(zero_power, Ordering::Release);
+        let manual_framing_job = Arc::new(ActiveJob {
+            workflow_id: "framing-manual-1".into(),
+            mode: "network",
+            target: "127.0.0.1:23".into(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Arc::new(progress),
+            transport: Arc::new(RecordedTransport {
+                responses: Mutex::new(VecDeque::new()),
+                written_lines: rig.written_lines.clone(),
+                written_realtime: rig.written_realtime.clone(),
+                remaining: AtomicUsize::new(100),
+            }),
+            started_at: Instant::now(),
+            spec: Some(laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 23,
+            }),
+        });
+        rig.connect_and_set_dry_run(true);
+        let id = begin_run(&rig.service);
+        rig.clear_written();
+        rig.service
+            .active_jobs
             .lock()
             .unwrap()
-            .contains(&laser_device::RealtimeCommand::Resume),
-        "对非空跑走边框被拒的 resume 不得发出 ~ 字节"
-    );
-    rig.service.active_jobs.lock().unwrap().clear();
+            .insert("framing-manual-1".into(), manual_framing_job);
+
+        let (st, body) = post_http(
+            &rig.service,
+            "/api/safe-action",
+            &merge(
+                safe_conn(),
+                serde_json::json!({"action": "resume", "job_id": "framing-manual-1", "confirmed": true}),
+            ),
+            Some(&bench_tag(&id)),
+            None,
+        );
+        assert_eq!(st, status, "zero_power={zero_power}: {body}");
+        assert_eq!(body["detail"]["error_code"], code, "{body}");
+        assert!(
+            !rig.written_realtime
+                .lock()
+                .unwrap()
+                .contains(&laser_device::RealtimeCommand::Resume),
+            "zero_power={zero_power}：被拒的 resume 不得发出 ~ 字节"
+        );
+        rig.service.active_jobs.lock().unwrap().clear();
+    }
 }
 
 /// 续修 #1：严格模式 + 空跑开时，带 `X-Moss-Bench` 标签且会触发审批的运动/发送请求不得创建审批

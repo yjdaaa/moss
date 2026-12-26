@@ -367,6 +367,22 @@ impl crate::ApiService {
                 return crate::http_json(status, body);
             }
         };
+        // 关联过启动编号、但登记已拒绝或已丢失（发起方得到的是没启动或说不准）：不能退回“没有编号照样执行”
+        if approval_launch.is_none() && bound_launch_id(stored.request.as_ref()).is_some() {
+            let latest = service
+                .reject(approval_id, Some("对应的开刻请求已经失效，请重新发起"))
+                .unwrap_or(stored);
+            return crate::http_json(
+                409,
+                crate::failure(
+                    "对应的开刻请求已经失效，没有执行，请重新发起",
+                    Some(serde_json::json!({
+                        "error_code": "launch_not_pending",
+                        "approval": approval_view(&latest),
+                    })),
+                ),
+            );
+        }
         // A4：激光类审批批准前核对审批卡显示的空跑状态；空跑被关掉或状态不符时直接拒批（保持 pending），绝不真出光
         let is_laser_approval = matches!(
             stored.kind,
@@ -447,12 +463,19 @@ impl crate::ApiService {
             Ok(record) => record,
             Err(error) => {
                 let (status, mut body) = error_response(&error);
-                if matches!(error, ApprovalError::Mismatch) {
-                    revert_pending(&mut approval_launch);
-                } else if let Some(ref mut g) = approval_launch {
-                    g.finish_after_execute(status, &body);
+                // 事务可能已回滚：以数据库里的真实状态为准，查不清就保持等待批准，不能先判成没启动
+                let latest = service.get(approval_id).ok();
+                match latest.as_ref().map(|record| record.status) {
+                    None | Some(ApprovalStatus::Pending | ApprovalStatus::Executed) => {
+                        revert_pending(&mut approval_launch);
+                    }
+                    Some(_) => {
+                        if let Some(ref mut g) = approval_launch {
+                            g.finish_after_execute(status, &body);
+                        }
+                    }
                 }
-                if let Ok(latest) = service.get(approval_id) {
+                if let Some(latest) = latest {
                     body["detail"]["approval"] = approval_view(&latest);
                 }
                 return crate::http_json(status, body);

@@ -234,8 +234,8 @@ test("按下急停只作废等待确认的弹窗，急停结果只被新一轮�
   try {
     const pending = showConfirm("开始雕刻？");
     void showAlert("普通提示");
-    void showEstopResult("A 已发送", { run: 1, tone: "warning" });
-    void showEstopResult("B 没停住", { run: 1, tone: "error" });
+    void showEstopResult("A 已发送", { run: 1, tone: "warning", target: "tcp:a:23" });
+    void showEstopResult("B 没停住", { run: 1, tone: "error", target: "tcp:b:23" });
     assert.equal(getCurrentDialog().message, "B 没停住", "急停结果排在普通弹窗前，没停住的最先看到");
     abandonDialogs();
     assert.equal(await pending, false, "等待确认的发送作废");
@@ -243,10 +243,40 @@ test("按下急停只作废等待确认的弹窗，急停结果只被新一轮�
 
     void showEstopResult("还没返回", { run: 1, pending: true, tone: "error" });
     assert.equal(getCurrentDialog().message, "B 没停住", "等待提示不顶替真正的结果");
-    void showEstopResult("C 已发送", { run: 2, tone: "warning" });
+    void showEstopResult("C 已发送", { run: 2, tone: "warning", target: ["tcp:a:23", "tcp:b:23"] });
     assert.equal(getCurrentDialog().message, "C 已发送", "新一轮结果顶替旧结果和等待提示");
     resolveDialog(getCurrentDialog().id, true);
     assert.equal(getCurrentDialog(), null);
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});
+
+test("不知道是哪台的急停结果互不顶替；一条失败涉及两台时，只停住其中一台不能顶掉", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  const drain = () => {
+    const seen = [];
+    for (let head = getCurrentDialog(); head; head = getCurrentDialog()) {
+      seen.push(head.message);
+      resolveDialog(head.id, true);
+    }
+    return seen;
+  };
+  try {
+    for (const target of ["", [""], ["tcp:a:23", ""], undefined]) {
+      void showEstopResult("失败", { run: 1, tone: "error", target });
+      void showEstopResult("成功", { run: 2, tone: "warning" });
+      assert.deepEqual(drain(), ["失败", "成功"], `说不清是哪台：${JSON.stringify(target)}`);
+    }
+    void showEstopResult("说不清 1", { run: 1, tone: "warning" });
+    void showEstopResult("说不清 2", { run: 2, tone: "warning" });
+    assert.deepEqual(drain(), ["说不清 1", "说不清 2"]);
+
+    void showEstopResult("A、B 没停住", { run: 1, tone: "error", target: ["tcp:a:23", "tcp:b:23"] });
+    void showEstopResult("A 已发送", { run: 2, tone: "warning", target: "tcp:a:23" });
+    assert.deepEqual(drain(), ["A、B 没停住", "A 已发送"]);
   } finally {
     resetDialogs();
     unsubscribe();

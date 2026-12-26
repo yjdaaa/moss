@@ -73,7 +73,7 @@
       "id": "laser.geometry",
       "domain": "laser",
       "title": "激光图形几何准确性比对（画板/SVG/文字/图片）",
-      "description": "在隔离 moss-host 与真实浏览器中运行 24 项内置图形比对（或 --svg 指定单个 SVG），用独立参照物比对实际 G-code 出光段的尺寸、位置、镜像/旋转、双向轮廓距离、光斑填充面积、孔洞与白色遮挡留白及重复刻，产出三联分色差异图；零费用、不碰真机。",
+      "description": "在隔离 moss-host 与真实浏览器中运行 25 项内置图形比对（或 --svg 指定单个 SVG），用独立参照物比对实际 G-code 出光段的尺寸、位置、镜像/旋转、双向轮廓距离、光斑填充面积、孔洞与白色遮挡留白及重复刻，产出三联分色差异图；零费用、不碰真机。",
       "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
       "requires": ["moss_host_binary", "frontend_deps", "playwright_browser"], "evidence": "software", "status": "ready",
       "runner": {

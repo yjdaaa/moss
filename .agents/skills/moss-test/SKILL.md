@@ -23,7 +23,7 @@ node scripts/ai-test.mjs describe ai.slot
 | --- | --- | --- |
 | 激光模拟机全套（26 场景 + 12 不变量） | `laser.sim` | 完全隔离，零费用 |
 | 刀路生成（文字/图片/画板/矩阵/向导） | `laser.gcode` | 复用 L0 的 `gen_*` 5 场景，零费用 |
-| 激光图形几何准确性比对（画板/SVG/文字/图片） | `laser.geometry` | 隔离 `moss-host` + 真实浏览器独立参照物（24 用例或 `--svg` 单文件），产出分色差异图，零费用 |
+| 激光图形几何准确性比对（画板/SVG/文字/图片） | `laser.geometry` | 隔离 `moss-host` + 真实浏览器独立参照物（25 用例或 `--svg` 单文件），产出分色差异图，零费用 |
 | 界面交互 / 端到端全栈 | `ui.browser` / `ui.e2e` | Playwright 与隔离 FakeGrbl，零费用 |
 | 单模型测速与连通（8 槽） | `ai.slot` | 必带 `--slot <槽位>`；`draw_image` 只做免费账号检查 |
 | 内置语音 5 步整链（VAD→ASR→Jev→LLM→TTS） | `ai.chain` | 按需临时起本地模型（不要求语音服务已开）；优先用真人录音 |
