@@ -258,6 +258,7 @@ impl<'a> Session<'a> {
             vad_worker_reported: false,
             vad_engine_traced: false,
             synced_turn: 0,
+            synced_simulated_turn: false,
             pending_listen_stop: false,
             music: shared
                 .config
@@ -346,6 +347,7 @@ impl<'a> Session<'a> {
             digital_feed: None,
             pending_digital_ack: None,
             next_turn_is_digital: false,
+            next_turn_debug_auth: None,
             pending_bench_window: false,
             pending_timers: VecDeque::new(),
             speaking_timer_turn: None,
@@ -475,17 +477,35 @@ impl<'a> Session<'a> {
         self.set_level(level);
     }
 
+    pub(super) fn inject_error_from_gate(
+        (status, body): (axum::http::StatusCode, serde_json::Value),
+    ) -> crate::InjectTurnError {
+        crate::InjectTurnError {
+            code: body["error"].as_str().unwrap_or("unauthorized").to_owned(),
+            http_status: status.as_u16(),
+            message: body["message"]
+                .as_str()
+                .unwrap_or("调试令牌已失效")
+                .to_owned(),
+        }
+    }
+
     pub(super) fn cancel_digital_feed(&mut self, reason: &str) {
+        self.cancel_digital_feed_with_error(crate::InjectTurnError::conflict(
+            "inject_audio_cancelled",
+            reason,
+        ));
+    }
+
+    pub(super) fn cancel_digital_feed_with_error(&mut self, err: crate::InjectTurnError) {
         let had_digital = self.digital_feed.is_some()
             || self.next_turn_is_digital
             || self.pending_digital_ack.is_some();
         self.digital_feed = None;
         self.next_turn_is_digital = false;
+        self.next_turn_debug_auth = None;
         if let Some(tx) = self.pending_digital_ack.take() {
-            let _ = tx.send(Err(crate::InjectTurnError::conflict(
-                "inject_audio_cancelled",
-                reason,
-            )));
+            let _ = tx.send(Err(err));
         }
         if had_digital {
             // 完整拆除数字注入留下的聆听缓冲、流式 ASR 与 VAD 队列，防止残余数字音频在关窗后降级成无门禁真实轮次
@@ -506,6 +526,60 @@ impl<'a> Session<'a> {
                 self.set_state("idle");
             }
         }
+    }
+
+    /// 调试开关关闭、令牌到期或重开换代时：立即作废旧代数字音频喂帧，并中止仍在执行的旧代模拟轮次，
+    /// 绝不影响真实用户对话轮次。
+    pub(super) async fn on_debug_generation_changed(
+        &mut self,
+        socket: &mut crate::link::Link,
+        current_gen: u64,
+    ) -> Result<(), String> {
+        self.shared.sync_bench_windows();
+        let feed_auth = self
+            .digital_feed
+            .as_ref()
+            .and_then(|f| f.auth)
+            .or(self.next_turn_debug_auth);
+        if let Some(grant) = feed_auth
+            && grant.generation != current_gen
+        {
+            let err = match self.shared.debug_gate.verify_grant(grant) {
+                Err(gate_err) => Self::inject_error_from_gate(gate_err),
+                Ok(()) => crate::InjectTurnError::conflict(
+                    "inject_audio_cancelled",
+                    "调试令牌已更换，数字音频注入中止",
+                ),
+            };
+            self.cancel_digital_feed_with_error(err);
+        } else if (self.digital_feed.is_some()
+            || self.next_turn_is_digital
+            || self.pending_digital_ack.is_some())
+            && !self
+                .shared
+                .is_bench_window_active_for_session(self.device_id, self.session_id)
+        {
+            self.cancel_digital_feed("测试时间窗已关闭，数字音频注入中止");
+        }
+        if self
+            .listen
+            .paused
+            .as_ref()
+            .is_some_and(|t| t.debug_auth_generation.is_some_and(|g| g != current_gen))
+        {
+            self.abandon_paused(socket, "调试开关已关闭或令牌已更换")
+                .await?;
+        }
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.debug_auth_generation.is_some_and(|g| g != current_gen))
+        {
+            self.interrupt_current(socket, "调试开关已关闭或令牌已更换")
+                .await?;
+            self.sync_trace_turn();
+        }
+        Ok(())
     }
 
     fn sync_pulse(&self) {
@@ -1113,6 +1187,7 @@ impl<'a> Session<'a> {
         requests: &mut tokio::sync::mpsc::UnboundedReceiver<crate::DeviceRequest>,
     ) -> String {
         let mut shutdown = self.shared.shutdown.clone();
+        let mut debug_gen_rx = self.shared.debug_gate.subscribe_generation();
         let idle_timeout = self.shared.config.idle_timeout;
         let mut requests_closed = false;
         if let Err(reason) = self.start_device_mcp(socket).await {
@@ -1207,6 +1282,10 @@ impl<'a> Session<'a> {
             let result = tokio::select! {
                 biased;
                 _ = shutdown.changed() => return "内置语音服务已停止".into(),
+                Ok(()) = debug_gen_rx.changed() => {
+                    let current_gen = *debug_gen_rx.borrow_and_update();
+                    self.on_debug_generation_changed(socket, current_gen).await
+                },
                 _ = self.shared.bench_window_changed.notified() => {
                     self.shared.sync_bench_windows();
                     if (self.digital_feed.is_some()

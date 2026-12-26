@@ -890,6 +890,7 @@ mod tests {
                 permission: Arc::new(AtomicBool::new(true)),
                 sender: tx_b,
                 turn: 0,
+                simulated_turn: false,
             },
         );
         let requests = Arc::new(Mutex::new(map));

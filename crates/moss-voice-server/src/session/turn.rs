@@ -112,6 +112,17 @@ impl<'a> Session<'a> {
                     .is_bench_window_active_for_session(self.device_id, self.session_id));
         let digital_audio =
             kind == TurnKind::Answer && std::mem::take(&mut self.next_turn_is_digital);
+        let debug_auth = if kind == TurnKind::Answer {
+            self.next_turn_debug_auth.take()
+        } else {
+            None
+        };
+        if let Some(grant) = debug_auth
+            && let Err(gate_err) = self.shared.debug_gate.verify_grant(grant)
+        {
+            self.cancel_digital_feed_with_error(Self::inject_error_from_gate(gate_err));
+            return;
+        }
         let device_silent = matches!(
             &input,
             TurnInput::Text {
@@ -128,6 +139,11 @@ impl<'a> Session<'a> {
                     ..
                 }
             );
+        let debug_auth_generation = debug_auth.map(|g| g.generation).or_else(|| {
+            in_bench_window
+                .then(|| self.shared.debug_gate.snapshot().generation)
+                .filter(|&g| g > 0)
+        });
         let simulated_label = if in_bench_window {
             Some("模拟（整体测试）".to_owned())
         } else if simulated {
@@ -301,7 +317,16 @@ impl<'a> Session<'a> {
         let mut pending_photo = None;
         let history = if kind == TurnKind::Answer {
             if simulated {
-                self.history.clone()
+                // M5：模拟轮次与测试时间窗绝不复用真实对话遗留的历史照片（仅克隆文字历史，不改 self.history）
+                self.history
+                    .iter()
+                    .map(|msg| {
+                        let mut cloned = msg.clone();
+                        cloned.images.clear();
+                        cloned.vision_auth_generation = None;
+                        cloned
+                    })
+                    .collect()
             } else if conversation.personal_context.is_some() {
                 if is_fast_stop {
                     Vec::new()
@@ -474,6 +499,8 @@ impl<'a> Session<'a> {
             Some(self.camera_sticky.clone()),
             Some(self.permission.clone()),
             manual_jev,
+            self.shared.config.simulated_camera_consent.clone(),
+            Some(self.shared.simulated_camera_explain_tickets.clone()),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(
@@ -541,6 +568,7 @@ impl<'a> Session<'a> {
             music_error: None,
             is_timer_reminder: false,
             simulated,
+            debug_auth_generation,
             device_silent,
             bench_window: in_bench_window,
             digital_audio,
@@ -2131,7 +2159,7 @@ impl<'a> Session<'a> {
         self.interrupt_current(socket, reason).await
     }
 
-    async fn interrupt_current(
+    pub(super) async fn interrupt_current(
         &mut self,
         socket: &mut crate::link::Link,
         reason: &str,

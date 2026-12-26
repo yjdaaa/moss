@@ -66,7 +66,7 @@ mod home;
 mod laya_jev;
 mod lifecycle;
 mod managed_clone;
-mod memory;
+pub(crate) mod memory;
 pub use managed_clone::CloneAction;
 mod models;
 mod music;

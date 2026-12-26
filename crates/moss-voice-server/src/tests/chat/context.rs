@@ -2137,7 +2137,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     );
     host_cam.fail_usb.store(false, Ordering::Release);
 
-    // 5) 模拟轮次：拦 usb/lan（0 采集）；没点名时固定用小智自带的，不落到主机摄像头
+    // 5) 模拟轮次（n261 取代 n235 ③ / n252 ⑦）：未获桌面主窗口一次性看图许可时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
     let llm_sim = Arc::new(CapturingLlm {
         rounds: Mutex::new(VecDeque::from([
             call_round(vec![
@@ -2151,8 +2151,13 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
                     CAMERA_LOOK_TOOL_NAME,
                     r#"{"source":"auto","question":"看前面"}"#,
                 ),
+                ToolCall::new(
+                    "s3",
+                    CAMERA_LOOK_TOOL_NAME,
+                    r#"{"source":"xiaozhi","question":"看前面"}"#,
+                ),
             ]),
-            say(&["模拟轮只用了小智自带摄像头。"]),
+            say(&["模拟轮已按默认拒绝拦截拍照。"]),
         ])),
         ..CapturingLlm::default()
     });
@@ -2173,7 +2178,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     );
     assert_eq!(
         xz6.load(Ordering::SeqCst),
-        1,
-        "模拟轮次没点名时必须用小智自带摄像头"
+        0,
+        "模拟轮次未获桌面一次性许可时，小智自带摄像头也必须默认拒绝"
     );
 }

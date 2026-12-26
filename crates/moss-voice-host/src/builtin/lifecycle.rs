@@ -832,6 +832,7 @@ impl BuiltinVoice {
             };
             let active_job_api = self.host.api_service.clone();
             let weak_for_wake_word = self.self_weak.clone();
+            let weak_for_camera_consent = self.self_weak.clone();
             let debug_trace_control = Arc::new(DesktopProcessTraceControl {
                 settings_file: self.settings_file(),
                 trace: self.host.api_service.process_trace().cloned(),
@@ -896,6 +897,11 @@ impl BuiltinVoice {
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
                 debug_gate: Some(self.debug_gate.clone()),
+                simulated_camera_consent: Some(Arc::new(move || {
+                    weak_for_camera_consent.upgrade().is_some_and(|builtin| {
+                        builtin.consume_debug_camera_view_grant_for_simulated_turn()
+                    })
+                })),
                 timers,
                 bind_retry_attempts,
                 ..defaults

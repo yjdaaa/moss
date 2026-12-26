@@ -991,19 +991,25 @@ impl<'a> Session<'a> {
         self.trace_record(kind, data);
     }
 
-    /// 把当前进行中的轮次编号同步给 `device_requests`（没有轮次时为 0），看图等旁路请求据此归到正确的轮次。
-    /// 每次会话循环后调用，只在编号变化时加锁写一次。
+    /// 把当前进行中的轮次编号与模拟标记同步给 `device_requests`（没有轮次时为 0 / false），
+    /// 看图等旁路请求据此归到正确的轮次并核验模拟看图许可。只在变化时加锁写一次。
     pub(super) fn sync_trace_turn(&mut self) {
         let current = self.turn.as_ref().map_or(0, |turn| turn.turn_number);
-        if current == self.synced_turn {
+        let is_simulated = self
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.simulated || turn.bench_window);
+        if current == self.synced_turn && is_simulated == self.synced_simulated_turn {
             return;
         }
         self.synced_turn = current;
+        self.synced_simulated_turn = is_simulated;
         if let Ok(mut map) = self.shared.device_requests.lock()
             && let Some(handle) = map.get_mut(self.device_id)
             && handle.session_id == self.session_id
         {
             handle.turn = current;
+            handle.simulated_turn = is_simulated;
         }
     }
 

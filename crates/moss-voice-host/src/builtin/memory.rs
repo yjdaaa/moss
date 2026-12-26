@@ -2,8 +2,8 @@
 
 use super::*;
 
-pub(super) struct DbMemoryStore {
-    pub(super) db: Arc<Mutex<laser_runtime::RuntimeDb>>,
+pub(crate) struct DbMemoryStore {
+    pub(crate) db: Arc<Mutex<laser_runtime::RuntimeDb>>,
 }
 pub(super) struct DbPersonStore {
     pub(super) db: Arc<Mutex<laser_runtime::RuntimeDb>>,

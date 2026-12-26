@@ -2660,6 +2660,7 @@ fn screen_preview_delivery_requires_matching_ws_pong_distinguishes_sent_vs_confi
             crate::DeviceRequest::InjectText {
                 text: "帮我想想".into(),
                 simulated: true,
+                auth: None,
                 reply: inj_tx,
             },
         )
@@ -2695,6 +2696,7 @@ fn screen_preview_delivery_requires_matching_ws_pong_distinguishes_sent_vs_confi
             crate::DeviceRequest::InjectText {
                 text: "再想一下".into(),
                 simulated: true,
+                auth: None,
                 reply: inj_tx2,
             },
         )

@@ -555,6 +555,71 @@ fn remember_expired_ticket(
     map.insert(device, expires_at);
 }
 
+/// 模拟轮次与测试时间窗已消费桌面一次性看图许可后，签发给 `/mcp/vision/explain` 的一次性上传票据。
+/// 单次工具调用最多允许一次上传识图；未上传就结束或出错时由 RAII 守卫立即收回，绝不残留。
+#[derive(Default)]
+pub(crate) struct SimulatedCameraExplainTickets {
+    next_id: std::sync::atomic::AtomicU64,
+    active: Mutex<std::collections::HashMap<String, Vec<u64>>>,
+}
+
+pub(crate) struct SimulatedCameraExplainLease {
+    tickets: Arc<SimulatedCameraExplainTickets>,
+    device_id: String,
+    id: u64,
+}
+
+impl Drop for SimulatedCameraExplainLease {
+    fn drop(&mut self) {
+        self.tickets.revoke(&self.device_id, self.id);
+    }
+}
+
+impl SimulatedCameraExplainTickets {
+    pub(crate) fn issue(self: &Arc<Self>, device_id: &str) -> SimulatedCameraExplainLease {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if let Ok(mut map) = self.active.lock() {
+            map.entry(device_id.to_owned()).or_default().push(id);
+        }
+        SimulatedCameraExplainLease {
+            tickets: self.clone(),
+            device_id: device_id.to_owned(),
+            id,
+        }
+    }
+
+    pub(crate) fn consume_one(&self, device_id: &str) -> bool {
+        let Ok(mut map) = self.active.lock() else {
+            return false;
+        };
+        let Some(list) = map.get_mut(device_id) else {
+            return false;
+        };
+        let consumed = !list.is_empty();
+        if consumed {
+            list.remove(0);
+        }
+        if list.is_empty() {
+            map.remove(device_id);
+        }
+        consumed
+    }
+
+    fn revoke(&self, device_id: &str, id: u64) {
+        if let Ok(mut map) = self.active.lock()
+            && let Some(list) = map.get_mut(device_id)
+        {
+            list.retain(|&item| item != id);
+            if list.is_empty() {
+                map.remove(device_id);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CameraPreviewStore(Mutex<CameraPreviewInner>);
 
@@ -1774,6 +1839,21 @@ async fn explain(
     if !permit.current().await {
         return fail(StatusCode::FORBIDDEN, "vision_revoked");
     }
+    let in_simulated_or_bench = shared.is_bench_window_active(&permit.device)
+        || shared.is_device_in_simulated_turn(&permit.device);
+    if in_simulated_or_bench {
+        let consented = shared
+            .simulated_camera_explain_tickets
+            .consume_one(&permit.device)
+            || shared
+                .config
+                .simulated_camera_consent
+                .as_ref()
+                .is_some_and(|consume| consume());
+        if !consented {
+            return fail(StatusCode::FORBIDDEN, "vision_simulated_consent_required");
+        }
+    }
     let Some(factory) = shared.config.vision.clone() else {
         shared
             .vision_failures
@@ -1970,7 +2050,7 @@ async fn explain(
                 permit.device.clone(),
                 captured_session_id.clone(),
                 history_draft,
-                session_still_matches && ok.trusted_for_capability_probe,
+                !in_simulated_or_bench && session_still_matches && ok.trusted_for_capability_probe,
             )
             .await;
             if !permit.current().await {
@@ -2373,6 +2453,21 @@ impl HostLook {
         permission: Option<Arc<std::sync::atomic::AtomicBool>>,
         turn_trace: Option<crate::conversation::TurnTrace>,
     ) -> Result<HostExplainSuccess, HostExplainError> {
+        self.explain_host_frame_inner(context, kind, question, frame, permission, turn_trace, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn explain_host_frame_inner(
+        &self,
+        context: &crate::conversation::ToolContext,
+        kind: crate::host_camera::HostCameraKind,
+        question: &str,
+        frame: crate::host_camera::HostCameraFrame,
+        permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+        turn_trace: Option<crate::conversation::TurnTrace>,
+        allow_history_write: bool,
+    ) -> Result<HostExplainSuccess, HostExplainError> {
         let auth = match permission {
             Some(flag) => VisionAuthGuard::Session(flag),
             None => VisionAuthGuard::AlwaysAllowed,
@@ -2496,7 +2591,7 @@ impl HostLook {
                     context.device_id.clone(),
                     Some(context.session_id.clone()),
                     history_draft,
-                    ok.trusted_for_capability_probe,
+                    allow_history_write && ok.trusted_for_capability_probe,
                 )
                 .await;
                 if !auth.is_current().await {
@@ -2632,6 +2727,7 @@ impl HostLook {
             sticky,
             permission,
             None,
+            true,
         )
         .await
     }
@@ -2648,6 +2744,7 @@ impl HostLook {
         sticky: &crate::conversation::SessionCameraSticky,
         permission: Option<Arc<std::sync::atomic::AtomicBool>>,
         turn_trace: Option<crate::conversation::TurnTrace>,
+        allow_history_write: bool,
     ) -> crate::conversation::ToolOutcome {
         use crate::conversation::{
             CameraRouteDecision, CameraSource, CameraSourceRequest, ToolOutcome,
@@ -2853,8 +2950,14 @@ impl HostLook {
                     frame.capture_ms = capture_began.elapsed().as_millis() as u64;
                 }
                 match self
-                    .explain_host_frame_with_trace(
-                        context, kind, &question, frame, permission, turn_trace,
+                    .explain_host_frame_inner(
+                        context,
+                        kind,
+                        &question,
+                        frame,
+                        permission,
+                        turn_trace,
+                        allow_history_write,
                     )
                     .await
                 {
