@@ -7,7 +7,7 @@ import { gotoVoiceGroup, useVoiceDirty } from "./VoiceLayout.jsx";
 
 const MEMORY_POLL_MS = 8000;
 
-export default function VoiceSpeakerCard({ active = true }) {
+export function useSpeaker({ active = true }) {
   const [data,setData]=useState(null),[error,setError]=useState(""),[pollError,setPollError]=useState(""),[busy,setBusy]=useState(false);
   const [name,setName]=useState(""),[session,setSession]=useState("");
   const [drafts,setDrafts]=useState({});
@@ -65,6 +65,20 @@ export default function VoiceSpeakerCard({ active = true }) {
     if(!await showConfirm("接下来90秒内，这台设备说出的三段2～10秒语音将生成声纹向量并存入本机数据库。原始音频不保存。请仅让登记人说话；这不会开启身份识别或获得设备控制权限。",{title:"同意采集声纹？",confirmText:"开始登记"}))return;
     await act({action:"begin",name:name.trim(),device_id:target.device_id,session_id:target.session_id,confirmed:true});
   };
+
+  return {
+    data, error, pollError, busy, name, setName, session, setSession, drafts, setDrafts, act,
+    calibration, memoryOff, needMemory, needSecondPerson, activeTarget, beginTest, calibrate,
+    begin,
+  };
+}
+
+export default function VoiceSpeakerCard({ active = true }) {
+  const {
+    data, error, pollError, busy, name, setName, session, setSession, drafts, setDrafts, act,
+    calibration, memoryOff, needMemory, needSecondPerson, activeTarget, beginTest, calibrate,
+    begin,
+  } = useSpeaker({ active});
   return <section className="voice-card voice-speaker-card">
     <h2>声纹登记</h2>
     <p>声纹只用来区分是谁在说话，让每个人的记忆各记各的；不能授权加工或家居动作，开启前不会生效。</p>

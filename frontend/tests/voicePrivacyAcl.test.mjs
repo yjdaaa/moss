@@ -116,7 +116,8 @@ test("n67 / n69：唤醒词卡与固件卡都挂在主窗口语音中心“设�
   const builtinCard = frontend("src/components/voice-builtin/BuiltinDevicesPanel.jsx");
   const devicesPanel =builtinCard.split("export function BuiltinDevicesPanel")[1].split("\nexport function ")[0];
   assert.match(devicesPanel, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
-  assert.match(devicesPanel, /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
+  assert.match(devicesPanel, /useVoiceDevice\(\{ builtin \}\)/);
+  assert.match(builtinCard.split("export function BuiltinDevicesPanel")[0], /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
   // n213 ④：推送入口收拢到 voice-builtin/devicePush.js：每台设备先弹自己的确认框，确认后才带 confirmed: true 调后端；
   // 唤醒词卡的“应用到设备”、行内“推送…”、副屏预览一键刷入、固件推送都只经这两个函数，不另写不确认的推送路径
   const push = frontend("src/components/voice-builtin/devicePush.js");
@@ -246,7 +247,12 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(aiCenterPage, /id="ai-testing"/, "AI 中心包含 AI 测试与验收分组");
   assert.match(aiCenterPage, /<MachineCheckupCard/, "AI 调机挂载机器体检卡片");
   assert.match(aiCenterPage, /<AiBenchAssistantCard/, "AI 测试与验收挂载原 AI 联调与测试卡片");
-  assert.match(aiCenterPage, /useBuiltinStatus\(\{\s*pollEnabled:\s*surfaceVisible\s*\}\)/, "内置语音状态仅在桌面内置分支且页面可见时轮询");
+  assert.match(aiCenterPage, /const builtin = useVoiceBuiltin\(\)/);
+  assert.doesNotMatch(aiCenterPage, /useBuiltinStatus\(/);
+  const runtime = frontend("src/features/voice/VoiceRuntimeProvider.jsx");
+  assert.match(runtime, /active = enabled &&/);
+  assert.match(runtime, /active && settings.mode === "builtin"/);
+  assert.match(frontend("src/components/voice-builtin/useBuiltinStatus.js"), /if \(!document.hidden\) void pollTick\(\)/);
 });
 
 test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 且固定后端来源，通知与 Info.plist 对齐", async () => {

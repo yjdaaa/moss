@@ -9,7 +9,7 @@ import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLa
 // 唤醒词由小智设备自己识别；MOSS 生成资源包，逐台确认后让设备重启、自己下载写入资源分区。
 // n213 ④⑤（2026-12-04）：选词、保存、推送合成一步“推送到小智”（先保存，再逐台各确认一次）；显示文字 / 拼音 / 阈值收进“高级”；
 // 每台设备的单独推送与全屏画风在“已连接设备”每台的操作里，“同时刷入全屏画风”在“副屏预览”里设置，本卡只管唤醒词。
-export default function VoiceWakeWordCard() {
+export function useWakeWord() {
   const [data, setData] = useState(null);
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState("");
@@ -212,6 +212,20 @@ export default function VoiceWakeWordCard() {
   const pushable = devices.filter((device) => device.supported);
   const hasColorScreen = devices.some((device) => Array.isArray(device.screen_pack_size));
   const base = data?.base;
+
+  return {
+    data, draft, setDraft, error, message, busy, withScreen, advOpen, setAdvOpen, toPinyin, saved,
+    dirty, draftError, apply, restoreDefault, importBase, clearBase, devices, pushable,
+    hasColorScreen, base,
+  };
+}
+
+export default function VoiceWakeWordCard() {
+  const {
+    data, draft, setDraft, error, message, busy, withScreen, advOpen, setAdvOpen, toPinyin, saved,
+    dirty, draftError, apply, restoreDefault, importBase, clearBase, devices, pushable,
+    hasColorScreen, base,
+  } = useWakeWord();
   const presetActive = (preset) => draft && normalizeWakeCommand(draft.command) === preset.command;
   const suggested = draft && toPinyin ? toPinyin(draft.text) : "";
   const canRegenerate = Boolean(suggested) && suggested !== normalizeWakeCommand(draft?.command);

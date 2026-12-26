@@ -21,7 +21,7 @@ import { pushWakeWordToDevice, quickPackTarget, useWakeWithScreen, useWakewordSt
  * 与每台彩屏小智的“一键刷入 / 重刷全屏画风”。每台仍单独确认，沿用这台上次推送的唤醒词（没推过按“你好小智”）。
  * 放在分组内容里，分组收起或标签切走时不再轮询唤醒词状态。
  */
-function ScreenPackPush() {
+export function useScreenPackPush() {
   const visible = useVoiceSurfaceVisible();
   const { data, refresh } = useWakewordStatus(visible);
   const [withScreen, setWithScreen] = useWakeWithScreen();
@@ -50,6 +50,15 @@ function ScreenPackPush() {
     }
   };
 
+  return {
+    data, withScreen, setWithScreen, pushing, notice, devices, quickPack,
+  };
+}
+
+function ScreenPackPush() {
+  const {
+    data, withScreen, setWithScreen, pushing, notice, devices, quickPack,
+  } = useScreenPackPush();
   return (
     <div className="voice-pack-auto" id="voice-screen-pack-push">
       <label className="voice-check">
@@ -102,13 +111,13 @@ function ScreenPackPush() {
  * 全屏画风的推送、12 个全屏场景试看。n69 起是 `screen_card_style` 唯一的编辑处。
  * n70（2026-11-08）：刷了全屏画风包的小智按场景铺满整屏、一直显示；没刷的只能中央半屏试看 5 秒。
  */
-export function BuiltinScreenPreview({ builtin }) {
+export function useScreenStyle({ builtin }) {
   const { status, busy, act } = builtin;
   const [asking, setAsking] = useState("");
   const [botNotice, setBotNotice] = useState("");
   const [optimisticStyle, setOptimisticStyle] = useState("");
   const [lastPushedPose, setLastPushedPose] = useState("");
-  if (!status || status.error) return null;
+  if (!status || status.error) return { status };
   const colorTarget = hasColorScreenPreviewTarget(status);
 
   const devices = Array.isArray(status.devices) ? status.devices : [];
@@ -212,6 +221,20 @@ export function BuiltinScreenPreview({ builtin }) {
     }
   };
 
+  return {
+    busy, asking, botNotice, lastPushedPose, colorTarget, currentCardStyle, legacyBotGifs,
+    activeSceneGifs, onlineColorDevice, styleLabel, onlinePackReady, autoKeep, alwaysOnline,
+    toggleAutoKeep, switchCardStyle, pushBotPose, status,
+  };
+}
+
+export function BuiltinScreenPreview({ builtin }) {
+  const {
+    busy, asking, botNotice, lastPushedPose, colorTarget, currentCardStyle, legacyBotGifs,
+    activeSceneGifs, onlineColorDevice, styleLabel, onlinePackReady, autoKeep, alwaysOnline,
+    toggleAutoKeep, switchCardStyle, pushBotPose, status,
+  } = useScreenStyle({ builtin });
+  if (!status || status.error) return null;
   if (!colorTarget) {
     // 已连的小智都是单色屏或没屏幕：没有画风和全屏场景可选，只说明会自动显示什么
     return (

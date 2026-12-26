@@ -1,0 +1,2 @@
+/* 旧模型页的滚动容器已经在外壳顶栏下方。 */
+.m-legacy-body .voice-page .voice-pagetabs { top: 0; }

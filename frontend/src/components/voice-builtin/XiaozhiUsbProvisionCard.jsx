@@ -69,7 +69,7 @@ const DEVICE_STATUS_LABELS = {
 };
 
 /** 无弹窗内联小智 USB 一键配网写地址卡片（MOSS 曜石暗色双标签风格）。 */
-export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
+export function useUsbProvision({ serviceStatus, onSetStatus }) {
   const surfaceVisible = useVoiceSurfaceVisible();
   const surfaceVisibleRef = useRef(surfaceVisible);
   surfaceVisibleRef.current = surfaceVisible;
@@ -662,6 +662,29 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
     updateDraft((prev) => ({ ...prev, savedSlots: fresh.savedSlots }));
   };
 
+  return {
+    tab, setTab, ports, laserBusy, selectedPort, setSelectedPort, busy, busyElapsedSec, errText,
+    setErrText, noticeText, inspectData, draft, showPassword, setShowPassword, pendingWrite,
+    setPendingWrite, startingService, setCheckin, lastWifi, wifiBusy, wifiNotice, wifiScan,
+    setWifiScan, ssidInputRef, lastWifiActionRef, userPickedPortRef, cardRef, portSelectRef,
+    inspectDataRef, otaTouchedRef, resetBoardDraft, loadPorts, updateDraft, inspectBoard,
+    recognizedXiaozhi, requestWrite, confirmWrite, startBuiltinService, openWifiSettings,
+    queryHostWifi, checkinView, retryCheckin, pickScannedWifi, useLastWrittenWifi, clearLastWifi,
+    resetSavedSlots,
+  };
+}
+
+export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
+  const {
+    tab, setTab, ports, laserBusy, selectedPort, setSelectedPort, busy, busyElapsedSec, errText,
+    setErrText, noticeText, inspectData, draft, showPassword, setShowPassword, pendingWrite,
+    setPendingWrite, startingService, setCheckin, lastWifi, wifiBusy, wifiNotice, wifiScan,
+    setWifiScan, ssidInputRef, lastWifiActionRef, userPickedPortRef, cardRef, portSelectRef,
+    inspectDataRef, otaTouchedRef, resetBoardDraft, loadPorts, updateDraft, inspectBoard,
+    recognizedXiaozhi, requestWrite, confirmWrite, startBuiltinService, openWifiSettings,
+    queryHostWifi, checkinView, retryCheckin, pickScannedWifi, useLastWrittenWifi, clearLastWifi,
+    resetSavedSlots,
+  } = useUsbProvision({ serviceStatus, onSetStatus });
   const renderWriteArea = (buttonId, buttonLabel) => {
     const writeStage = busy === "write" ? usbOperationStageHint("write", busyElapsedSec) : "";
     if (pendingWrite) {

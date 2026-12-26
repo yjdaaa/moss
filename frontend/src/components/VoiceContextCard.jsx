@@ -107,7 +107,7 @@ export function contextBuiltinSignal(builtinStatus) {
   });
 }
 
-export default function VoiceContextCard({ active = true, status: builtinStatus = null } = {}) {
+export function useVoiceContext({ active = true, status: builtinStatus = null } = {}) {
   const surfaceVisible = useVoiceSurfaceVisible();
   const visible = Boolean(active && surfaceVisible);
   const [eventBuiltinStatus, setEventBuiltinStatus] = useState(null);
@@ -308,6 +308,21 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
     setAppliedQuery("");
   };
 
+  return {
+    status, rows, setScopeKey, newContent, setNewContent, query, setQuery, appliedQuery,
+    setAppliedQuery, busy, error, setError, result, handleRowDirtyChange, loadAll, memoryEnabled,
+    retrievalOnly, extractionOnly, writableOptions, selectedScope, multiScope, toggleMaster,
+    handleAdd, handleEdit, undoable, handleDelete, visibleRows, handleClearAll,
+  };
+}
+
+export default function VoiceContextCard({ active = true, status: builtinStatus = null } = {}) {
+  const {
+    status, rows, setScopeKey, newContent, setNewContent, query, setQuery, appliedQuery,
+    setAppliedQuery, busy, error, setError, result, handleRowDirtyChange, loadAll, memoryEnabled,
+    retrievalOnly, extractionOnly, writableOptions, selectedScope, multiScope, toggleMaster,
+    handleAdd, handleEdit, undoable, handleDelete, visibleRows, handleClearAll,
+  } = useVoiceContext({ active, status: builtinStatus});
   return (
     <section className="voice-card" aria-label="对话记忆">
       <h3>对话记忆</h3>

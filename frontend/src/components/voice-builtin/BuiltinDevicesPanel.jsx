@@ -23,7 +23,7 @@ import { formatTime, TONE_CLASS } from "./shared.js";
 import { DevicePushPanel } from "./DevicePushPanel.jsx";
 
 /** 设备：允许 / 撤销 / 移除 / 改名 / 推送（唤醒词、全屏画风、固件）；展开后是在线快捷控制（音量、亮度、深浅屏、投送预览、按键拾音）与设备信息。n69 起放在“设备”标签。 */
-export function BuiltinDevicesPanel({ builtin }) {
+export function useVoiceDevice({ builtin }) {
   const { status, busy, act } = builtin;
   const [editing, setEditing] = useState({ id: "", name: "" });
   const [expanded, setExpanded] = useState("");
@@ -45,8 +45,7 @@ export function BuiltinDevicesPanel({ builtin }) {
   const [injectDrafts, setInjectDrafts] = useState({});
   const [injectNotice, setInjectNotice] = useState({});
   const [infoNotice, setInfoNotice] = useState({});
-  if (!status) return <p className="voice-muted">正在读取内置服务状态…</p>;
-  if (status.error) return <div className="voice-hint voice-hint--bad">{status.error}</div>;
+  if (!status || status.error) return { status };
 
   const devices = Array.isArray(status.devices) ? status.devices : [];
   const { activeDevices, revokedDevices } = partitionBuiltinDevices(devices);
@@ -235,6 +234,27 @@ export function BuiltinDevicesPanel({ builtin }) {
     }
   };
 
+  return {
+    status, busy, editing, setEditing, expanded, setExpanded, pushOpen, setPushOpen, askingMap,
+    controlDrafts, setControlDrafts, appliedControls, controlNotice, injectDrafts,
+    setInjectDrafts, injectNotice, infoNotice, activeDevices, revokedDevices, sessions, autoAllow,
+    debugInject, pending, everConnected, summary, toggleAutoAllow, allow, revoke, remove,
+    saveName, refreshDeviceInfo, rebootDevice, sendDeviceControl, sendDebugInjectText,
+    closeBenchWindow,
+  };
+}
+
+export function BuiltinDevicesPanel({ builtin }) {
+  const {
+    status, busy, editing, setEditing, expanded, setExpanded, pushOpen, setPushOpen, askingMap,
+    controlDrafts, setControlDrafts, appliedControls, controlNotice, injectDrafts,
+    setInjectDrafts, injectNotice, infoNotice, activeDevices, revokedDevices, sessions, autoAllow,
+    debugInject, pending, everConnected, summary, toggleAutoAllow, allow, revoke, remove,
+    saveName, refreshDeviceInfo, rebootDevice, sendDeviceControl, sendDebugInjectText,
+    closeBenchWindow,
+  } = useVoiceDevice({ builtin });
+  if (!status) return <p className="voice-muted">正在读取内置服务状态…</p>;
+  if (status.error) return <div className="voice-hint voice-hint--bad">{status.error}</div>;
   const renderDeviceRow = (device, allowLabel = "允许") => {
     const view = builtinDeviceView(device);
     const session = sessions.find((item) => item.device_id === device.device_id) || null;

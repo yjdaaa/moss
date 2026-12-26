@@ -113,7 +113,7 @@ function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
   </div>;
 }
 
-export default function VoiceHomeCard({ active = true }) {
+export function useHomeAssistant({ active = true }) {
   const [form, setForm] = useState(EMPTY);
   const [baselineForm, setBaselineForm] = useState(null);
   const [choices, setChoices] = useState(null);
@@ -486,6 +486,25 @@ export default function VoiceHomeCard({ active = true }) {
     }
   };
 
+  return {
+    form, setForm, baselineForm, choices, manualId, setManualId, loaded, revision, recoveryOnly,
+    credentialConfigured, voiceReadEnabled, voiceControlEnabled, portableBackup,
+    setPortableBackup, backupAudit, token, setToken, discovery, syncEnabled, setSyncEnabled,
+    syncedAt, busy, message, error, reload, exportPortable, auditHistoricalBackup,
+    restorePortable, revokeToken, connect, toggleChoice, revokeReadAccess, allowReadOnlyQuery,
+    controlConsent, discover, update, addManual, remove, save,
+  };
+}
+
+export default function VoiceHomeCard({ active = true }) {
+  const {
+    form, setForm, baselineForm, choices, manualId, setManualId, loaded, revision, recoveryOnly,
+    credentialConfigured, voiceReadEnabled, voiceControlEnabled, portableBackup,
+    setPortableBackup, backupAudit, token, setToken, discovery, syncEnabled, setSyncEnabled,
+    syncedAt, busy, message, error, reload, exportPortable, auditHistoricalBackup,
+    restorePortable, revokeToken, connect, toggleChoice, revokeReadAccess, allowReadOnlyQuery,
+    controlConsent, discover, update, addManual, remove, save,
+  } = useHomeAssistant({ active});
   const selectedIds = new Set(form.entities.map((entity) => entity.entity_id));
   const connected = credentialConfigured && Boolean(baselineForm?.base_url);
   return (

@@ -1910,7 +1910,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
 
   for (const rel of [
-    "pages/VoicePage.jsx",
+    "features/voice/useVoiceSettings.js",
+    "features/voice/useApprovalHistory.js",
     "components/VoiceFirmwareCard.jsx",
     "components/VoiceWakeWordCard.jsx",
     "components/VoiceAgentCard.jsx",

@@ -1,7 +1,8 @@
+import "../features/voice/voice.css";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Cloud, Cpu, Radio, X } from "lucide-react";
-import { getJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { useVoiceRuntime, useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
+import { useApprovalHistory } from "../features/voice/useApprovalHistory.js";
 import { kindLabel, sourceLabel } from "../approvalState.js";
 import { voiceApi } from "../voiceApi.js";
 import {
@@ -17,7 +18,6 @@ import {
   ManagedCloneGroup,
   PrivateSettingsEntry,
   XiaozhiUsbProvisionCard,
-  useBuiltinStatus,
 } from "../components/VoiceBuiltinCard.jsx";
 import VoiceMusicCard from "../components/VoiceMusicCard.jsx";
 import VoiceFirmwareCard from "../components/VoiceFirmwareCard.jsx";
@@ -36,7 +36,6 @@ import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
 import {
   SETTINGS_GROUPS,
   VOICE_MODE_LABEL,
-  VOICE_POLL_MS,
   VOICE_TABS,
   normalizeVoiceTab,
   voiceTabsFor,
@@ -47,7 +46,6 @@ import {
   dirtyTabs,
   dismissVoiceHint,
   managedCloneLoadNotice,
-  modeConfirmText,
   readDismissedVoiceHints,
   savedNoteText,
   settingsGroupDirty,
@@ -115,18 +113,6 @@ function writeTab(value) {
   }
 }
 
-function settingsForm(status) {
-  const settings = status?.settings || {};
-  return {
-    builtin_ws_port: String(settings.builtin_ws_port || 8000),
-    builtin_http_port: String(settings.builtin_http_port || 8003),
-    builtin_mqtt_enabled: String(settings.builtin_mqtt_enabled === true),
-    builtin_mqtt_port: String(settings.builtin_mqtt_port || 1883),
-    builtin_udp_port: String(settings.builtin_udp_port || 8888),
-    // 带令牌的地址不回填，只显示脱敏后的当前值；留空表示不改
-    official_mcp_endpoint: "",
-  };
-}
 
 /**
  * 按链路摆放的一组内容：当前链路用得到的在前；其他链路的排在后面，默认折叠。
@@ -330,11 +316,9 @@ export function VoicePage({
   approvalCount = 0,
   onNavigate = null,
 }) {
-  const [status, setStatus] = useState(null);
-  const [loadError, setLoadError] = useState("");
-  const [busy, setBusy] = useState("");
-  const [form, setForm] = useState(null);
-  const [baseline, setBaseline] = useState(null);
+  const { status, loadError, form, baseline, busy, setBusy, changeSetting, settingsSaved,
+    run, toggleStrict, switchMode: changeMode } = useVoiceRuntime();
+  const builtin = useVoiceBuiltin();
   // 全局提示“去语音中心”：页面还没打开时由 voiceFocus.requestVoiceGoto 先存目标，这里挂载时读出并清掉（融合技术书 r89）
   const [pendingGoto] = useState(() => takeVoiceGoto());
   const [tab, setTab] = useState(
@@ -393,15 +377,6 @@ export function VoicePage({
     setModePickerOpen(false);
     modeToggleRef.current?.focus();
   });
-  const [approvals, setApprovals] = useState([]);
-  // n68：列表上限与读取失败原因（失败时保留上次列表并明确提示，不悄悄显示旧数据）
-  const [approvalsMeta, setApprovalsMeta] = useState({ limit: 0, error: "" });
-  const mounted = useRef(true);
-  const statusSeqRef = useRef(0);
-  const statusInFlightRef = useRef(false);
-  const approvalsSeqRef = useRef(0);
-  const approvalsInFlightRef = useRef(false);
-  const builtin = useBuiltinStatus({ pollEnabled: !status || status.mode === "builtin" });
 
   const hasUnsavedVoiceDraft = Object.values(dirty).some(Boolean);
   useEffect(() => {
@@ -418,156 +393,18 @@ export function VoicePage({
     setDirty((current) => ((current[id] || "") === where ? current : { ...current, [id]: where }));
   }, []);
 
-  const refresh = useCallback(async ({ fromPoll = false } = {}) => {
-    if (fromPoll && statusInFlightRef.current) return;
-    const seq = ++statusSeqRef.current;
-    statusInFlightRef.current = true;
-    try {
-      const next = await voiceApi.status();
-      if (!mounted.current || seq !== statusSeqRef.current) return;
-      setStatus(next);
-      setLoadError("");
-      setForm((current) => current || settingsForm(next));
-      setBaseline((current) => current || settingsForm(next));
-    } catch (error) {
-      if (mounted.current && seq === statusSeqRef.current) setLoadError(voiceErrorText(error));
-    } finally {
-      if (seq === statusSeqRef.current) statusInFlightRef.current = false;
-    }
-  }, []);
-
-  /// 严格模式开关（技术书 §6.2）：写运行目录 `.env`；开启立即生效，关闭需重启 MOSS。
-  const toggleStrict = async () => {
-    if (!status?.strict) return;
-    const enabled = !status.strict.enabled;
-    const ok = await showConfirm(
-      enabled
-        ? "开启后，小智、局域网与网关要求运动或出光时只生成待批准请求，必须在电脑上批准才执行；急停、取消与降低倍率不受影响。确定开启？"
-        : "关闭后立即生效：语音与局域网在模型带上确认参数时就能直接让机器运动、出光，没有桌面批准。确定关闭？",
-      {
-        title: enabled ? "开启严格模式？" : "关闭严格模式？",
-        tone: enabled ? "warning" : "error",
-        danger: !enabled,
-        confirmText: enabled ? "开启" : "关闭",
-      },
-    );
-    if (!ok) return;
-    try {
-      const result = await voiceApi.strictSet(enabled, true);
-      const text = result?.needs_restart
-        ? `已写入 ${result.env_file}。这次运行仍保持原状态，重启 MOSS 后生效。`
-        : enabled
-          ? "严格模式已开启，立即生效。"
-          : "严格模式已关闭，立即生效。";
-      await showAlert(text, { title: "严格模式", tone: result?.needs_restart ? "warning" : "success" });
-      await refresh();
-    } catch (error) {
-      await showAlert(voiceErrorText(error), { title: "设置失败", tone: "error" });
-    }
-  };
-
-  const refreshApprovals = useCallback(async ({ fromPoll = false } = {}) => {
-    if (fromPoll && approvalsInFlightRef.current) return;
-    const seq = ++approvalsSeqRef.current;
-    approvalsInFlightRef.current = true;
-    let res;
-    try {
-      res = await getJson("/v1/approvals?status=all");
-    } catch (error) {
-      if (mounted.current && seq === approvalsSeqRef.current) {
-        setApprovalsMeta((meta) => ({ ...meta, error: voiceErrorText(error) }));
-      }
-      return;
-    } finally {
-      if (seq === approvalsSeqRef.current) approvalsInFlightRef.current = false;
-    }
-    if (!mounted.current || seq !== approvalsSeqRef.current) return;
-    if (res?.ok && res.data?.success) {
-      setApprovals(Array.isArray(res.data.result?.approvals) ? res.data.result.approvals : []);
-      setApprovalsMeta({ limit: Number(res.data.result?.limit) || 0, error: "" });
-    } else {
-      const result = res?.data?.result;
-      const code = res?.data?.detail?.error_code;
-      const reason = typeof result === "string" && result
-        ? result
-        : code
-          ? `错误码 ${code}`
-          : res?.status
-            ? `后端返回 HTTP ${res.status}`
-            : "没有收到具体原因";
-      setApprovalsMeta((meta) => ({ ...meta, error: reason }));
-    }
-  }, []);
-
   const mode = status?.mode || "official";
   // 当前链路要显示的标签：官方链路没有“模型”标签；记住的标签若当前链路没有，回退到第一个
   const tabs = voiceTabsFor(mode);
   const activeTab = tabs.some((item) => item.key === tab) ? tab : tabs[0].key;
 
-  const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
-
+  const { approvals, approvalsMeta } = useApprovalHistory(activeTab === "records", approvalCount);
   const hasPendingApproval = Boolean(approvalCount > 0 || approvals.some((item) => item?.status === "pending"));
-  useEffect(() => {
-    if (activeTab === "records") {
-      void refreshApprovals();
-    }
-  }, [activeTab, approvalCount, refreshApprovals]);
-
   useEffect(() => {
     if (activeTab === "records" && hasPendingApproval) {
       setVoiceGroupOpen("approvals", true, { persist: false });
     }
   }, [activeTab, hasPendingApproval]);
-
-  useEffect(() => {
-    mounted.current = true;
-    refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden) {
-        refresh({ fromPoll: true });
-        if (activeTabRef.current === "records") {
-          refreshApprovals({ fromPoll: true });
-        }
-      }
-    }, VOICE_POLL_MS);
-    const onVisibility = () => {
-      if (!document.hidden) {
-        refresh({ fromPoll: true });
-        if (activeTabRef.current === "records") {
-          refreshApprovals({ fromPoll: true });
-        }
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      mounted.current = false;
-      statusSeqRef.current += 1;
-      statusInFlightRef.current = false;
-      approvalsSeqRef.current += 1;
-      approvalsInFlightRef.current = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [refresh, refreshApprovals]);
-
-  const run = useCallback(
-    async (label, action, { quiet = false } = {}) => {
-      setBusy(label);
-      try {
-        const result = await action();
-        if (result && result.mode && result.settings) setStatus(result);
-        else if (result?.status?.mode) setStatus(result.status);
-        return result;
-      } catch (error) {
-        if (!quiet) await showAlert(voiceErrorText(error), { title: `${label}失败`, tone: "error" });
-        return null;
-      } finally {
-        if (mounted.current) setBusy("");
-      }
-    },
-    [],
-  );
 
   const selectTab = (key) => {
     setTab(key);
@@ -575,37 +412,7 @@ export function VoicePage({
   };
 
   const switchMode = async (target) => {
-    if (busy) return;
-    if (target === mode) {
-      setModePickerOpen(false);
-      return;
-    }
-    let changes;
-    try {
-      changes = (await voiceApi.modeChanges(target))?.changes || [];
-    } catch (error) {
-      await showAlert(voiceErrorText(error), { title: "无法切换", tone: "warning" });
-      return;
-    }
-    const { title, message } = modeConfirmText(target, changes);
-    if (!(await showConfirm(message, { title, tone: "warning", confirmText: "确认切换" }))) return;
-    const switched = await run("切换运行方式", () => voiceApi.setMode(target));
-    if (switched) setModePickerOpen(false);
-  };
-
-  const changeSetting = (key, value) => setForm((current) => ({ ...current, [key]: value }));
-
-  // 保存一组后只重置这组字段，其他组未保存的填写保留
-  const settingsSaved = (group, next) => {
-    setStatus(next);
-    const fresh = settingsForm(next);
-    const keys = SETTINGS_GROUPS[group].keys;
-    setBaseline(fresh);
-    setForm((current) => {
-      const merged = { ...current };
-      for (const key of keys) merged[key] = fresh[key];
-      return merged;
-    });
+    if (await changeMode(target)) setModePickerOpen(false);
   };
 
   if (!status || !form) {

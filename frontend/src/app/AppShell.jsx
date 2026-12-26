@@ -15,6 +15,7 @@ import { DeviceConnectionModal } from "../components/DeviceConnectionModal.jsx";
 import { DialogEstop } from "../components/DialogEstop.jsx";
 import { JobProgressDock } from "../components/JobProgressDock.jsx";
 import { ObsidianSelectHost } from "../components/ObsidianSelectHost.jsx";
+import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceActivityDock } from "../components/VoiceActivityDock.jsx";
 import { VoiceDeviceAllowModal } from "../components/VoiceDeviceAllowModal.jsx";
 import { VoiceErrorBoundary } from "../components/VoiceErrorBoundary.jsx";
@@ -626,6 +627,7 @@ export function AppShell() {
 
   return (
     <HostPageContext.Provider value={currentPath}>
+      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath}>
       <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
         <ShellTopBar
           activeTab={resolvedRoute.tab}
@@ -732,7 +734,7 @@ export function AppShell() {
           connectionStatus={connectionStatus}
           dryRunStatus={dryRunStatus}
         />
-        <VoiceDeviceAllowModal voiceEnabled={voiceEnabled} voiceStatus={voiceStatus} currentPath={currentPath} />
+        <VoiceDeviceAllowModal voiceEnabled={voiceEnabled} voiceStatus={voiceStatus} />
         <MakeSheet
           open={makeSheet.open}
           tool={makeSheet.tool}
@@ -792,7 +794,6 @@ export function AppShell() {
           <VoiceActivityDock
             voiceEnabled={voiceEnabled}
             voiceStatus={voiceStatus}
-            currentPath={currentPath}
             jobs={activeJobs}
             previewWaiting={aiPreviewWaiting}
             onOpenPreview={reopenAiPreview}
@@ -809,6 +810,7 @@ export function AppShell() {
         <ObsidianSelectHost />
         <AppDialogHost />
       </div>
+      </VoiceRuntimeProvider>
     </HostPageContext.Provider>
   );
 }
