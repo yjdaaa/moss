@@ -521,8 +521,22 @@ impl DesktopTtsBenchControl {
         text: &str,
         mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(Vec<i16>, u32, u64, u64, bool), DebugTtsBenchError> {
+        if *cancel_rx.borrow() {
+            return Err(DebugTtsBenchError::new(
+                409,
+                "test_cancelled",
+                "调试开关已关闭或客户端已断开，合成已取消",
+            ));
+        }
         let input = text.to_owned();
         crate::block_on(async move {
+            if *cancel_rx.borrow() {
+                return Err(DebugTtsBenchError::new(
+                    409,
+                    "test_cancelled",
+                    "调试开关已关闭或客户端已断开，合成已取消",
+                ));
+            }
             let started = Instant::now();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pcm>();
             let synth_tts = tts.clone();
@@ -642,6 +656,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         } else {
             match &tts_registry {
                 Ok(laser_runtime::provider_registry::SlotBindingInspection::RegistryRef {
+                    provider_id,
                     provider_name,
                     protocol,
                     model_id,
@@ -658,9 +673,11 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         .unwrap_or(default_voice)
                         .to_owned();
                     let speed = extras.speed.unwrap_or(1.0).clamp(0.5, 2.0);
+                    let safe_name =
+                        super::ai_test::sanitize_debug_provider_name(provider_name, provider_id);
                     Some(DebugTtsRoleInfo {
                         id: "cloud".to_owned(),
-                        label: format!("云端合成（{provider_name} / {model_id}）"),
+                        label: format!("云端合成（{safe_name} / {model_id}）"),
                         kind: "cloud".to_owned(),
                         provider: protocol.as_str().to_owned(),
                         model: model_id.clone(),
@@ -770,6 +787,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         } else {
             match &tts_registry {
                 Ok(laser_runtime::provider_registry::SlotBindingInspection::RegistryRef {
+                    provider_id,
                     provider_name,
                     protocol,
                     model_id,
@@ -799,9 +817,11 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                             .or_else(|| Some("统一账本语音合成槽已失效".to_owned()))
                     };
                     let ready = *valid && outbound_err.is_none();
+                    let safe_name =
+                        super::ai_test::sanitize_debug_provider_name(provider_name, provider_id);
                     models.push(DebugTtsModelEntry {
                         id: "cloud".to_owned(),
-                        label: format!("云端合成（{provider_name} / {model_id}）"),
+                        label: format!("云端合成（{safe_name} / {model_id}）"),
                         kind: "cloud".to_owned(),
                         provider: protocol.as_str().to_owned(),
                         installed: true,
@@ -903,19 +923,37 @@ impl DesktopTtsBenchControl {
             other => other.to_owned(),
         };
 
-        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道
-        let session = builtin
-            .begin_debug_test_session(req.auth)
-            .map_err(|reject| {
-                DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                    .with_next_step(reject.next_step, reject.retryable)
-            })?;
+        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道（含 HTTP 断连取消）
+        let session = match (req.cancel_tx, req.cancel_rx) {
+            (Some(cancel_tx), Some(cancel_rx)) => {
+                builtin.begin_debug_test_session_with_cancel(req.auth, cancel_tx, cancel_rx)
+            }
+            _ => builtin.begin_debug_test_session(req.auth),
+        }
+        .map_err(|reject| {
+            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                .with_next_step(reject.next_step, reject.retryable)
+        })?;
         let cancel_rx = session.cancel_rx();
+        if *cancel_rx.borrow() {
+            return Err(DebugTtsBenchError::new(
+                409,
+                "test_cancelled",
+                "调试开关已关闭或客户端已断开，合成已取消",
+            ));
+        }
 
         if resolved_id == "cloud" {
             // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
             let (tts, label, kind, voice, speed, is_free) =
                 Self::build_cloud_tts(&builtin, &settings, req.speed)?;
+            if *cancel_rx.borrow() {
+                return Err(DebugTtsBenchError::new(
+                    409,
+                    "test_cancelled",
+                    "调试开关已关闭或客户端已断开，合成已取消",
+                ));
+            }
             if !is_free {
                 if !req.accept_cost {
                     return Err(DebugTtsBenchError::new(
@@ -932,6 +970,13 @@ impl DesktopTtsBenchControl {
                     DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
                         .with_next_step(reject.next_step, reject.retryable)
                 })?;
+            }
+            if *cancel_rx.borrow() {
+                return Err(DebugTtsBenchError::new(
+                    409,
+                    "test_cancelled",
+                    "调试开关已关闭或客户端已断开，合成已取消",
+                ));
             }
             let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) =
                 Self::run_stream_synth(tts, &req.text, cancel_rx)?;
@@ -1111,6 +1156,8 @@ mod tests {
                 speaker: None,
                 accept_cost: false,
                 auth: builtin.enable_debug_gate_for_test(),
+                cancel_tx: None,
+                cancel_rx: None,
             })
             .expect_err("本地合成关闭时 primary 解析为付费云端必须拒绝");
         assert_eq!(err.http_status, 403);

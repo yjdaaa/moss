@@ -41,7 +41,8 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::chain_test::{
-    ChainTestOptions, apply_chain_test_local_override, decode_chain_test_recording_wav,
+    ChainTestOptions, ChainTestSnapshot, apply_chain_test_local_override,
+    decode_chain_test_recording_wav,
 };
 use super::*;
 
@@ -151,6 +152,22 @@ pub(super) fn scrub_and_truncate_debug_text(raw: &str, max_chars: usize) -> Stri
     } else {
         let prefix: String = trimmed.chars().take(max_chars).collect();
         format!("{prefix}…")
+    }
+}
+
+/// 调试响应中供应商显示名统一脱敏（移除凭据、URL、本机路径与非回环 IP）；
+/// 脱敏后若无实质可读名称，则回退为 `fallback_provider_id`。桌面界面原名不受影响。
+pub(super) fn sanitize_debug_provider_name(raw: &str, fallback_provider_id: &str) -> String {
+    let scrubbed = scrub_and_truncate_debug_text(raw, 120);
+    let meaningful = scrubbed
+        .replace("<url>", "")
+        .replace("<path>", "")
+        .replace("<ip>", "")
+        .replace("[REDACTED]", "");
+    if meaningful.trim().is_empty() {
+        fallback_provider_id.trim().to_owned()
+    } else {
+        scrubbed
     }
 }
 
@@ -964,8 +981,24 @@ impl BuiltinVoice {
     ) -> (bool, Option<String>, Option<String>, &'static str, u32) {
         let settings = self.settings();
         let local = local_override.unwrap_or(&settings.builtin_local);
-        let colab = self.active_colab(&settings).ok().flatten();
-        let colab_takes_tts = colab.is_some() && !override_forces_local_tts;
+        let colab_active = self.active_colab(&settings).ok().flatten().is_some();
+        self.preview_chain_test_plan_for(
+            local,
+            override_forces_local_tts,
+            colab_active,
+            has_recording,
+        )
+    }
+
+    /// 基于已冻结的配置快照评估整链可用性与最坏预扣次数（本地模型是否安装按当下磁盘实时重算）。
+    fn preview_chain_test_plan_for(
+        &self,
+        local: &moss_voice::settings::BuiltinLocal,
+        override_forces_local_tts: bool,
+        colab_active: bool,
+        has_recording: bool,
+    ) -> (bool, Option<String>, Option<String>, &'static str, u32) {
+        let colab_takes_tts = colab_active && !override_forces_local_tts;
 
         let installed = |kind: ModelKind, id: &str| {
             local_models::spec_of(id, kind)
@@ -1027,7 +1060,7 @@ impl BuiltinVoice {
         };
 
         // LLM
-        let (llm_ok, llm_err, llm_bill, llm_cost) = if colab.is_some() {
+        let (llm_ok, llm_err, llm_bill, llm_cost) = if colab_active {
             (true, None, "yes", 3u32)
         } else {
             match self.inspect_voice_slot_binding(ModelSlotKind::VoiceLlm) {
@@ -1207,11 +1240,13 @@ impl BuiltinVoice {
                                 "请在 MOSS 桌面端「AI 中心」检查该供应商状态与密钥并重新保存绑定。"
                                     .to_owned()
                             });
+                            let safe_provider_name =
+                                sanitize_debug_provider_name(&provider_name, &provider_id);
                             json!({
                                 "slot": slot.as_str(),
                                 "bound": true,
                                 "provider_id": provider_id,
-                                "provider_name": provider_name,
+                                "provider_name": safe_provider_name,
                                 "model_id": model_id,
                                 "protocol": protocol.as_str(),
                                 "may_bill": may_bill,
@@ -1398,7 +1433,7 @@ impl BuiltinVoice {
                 }
                 models.push(SlotCandidateModel {
                     provider_id: record.id.clone(),
-                    provider_name: record.name.clone(),
+                    provider_name: sanitize_debug_provider_name(&record.name, &record.id),
                     model_id: model_id.to_owned(),
                     protocol: record.protocol,
                     base_url: record.base_url.clone(),
@@ -1694,11 +1729,13 @@ impl BuiltinVoice {
             })
         });
 
+        let safe_provider_name =
+            sanitize_debug_provider_name(&report.provider_name, &report.provider_id);
         Ok(json!({
             "ok": report.ok,
             "slot": report.slot.as_str(),
             "provider_id": report.provider_id,
-            "provider_name": report.provider_name,
+            "provider_name": safe_provider_name,
             "model_id": report.model_id,
             "protocol": report.protocol.as_str(),
             "elapsed_ms": report.elapsed_ms,
@@ -1751,6 +1788,7 @@ impl BuiltinVoice {
         }
         let input_json = Value::Object(input_map);
 
+        // 一次性冻结配置快照（设置、本地覆盖、Colab 凭据），估价、锁内复核与执行严格共用同一份不可变快照
         let settings = self.settings();
         let (effective_local, override_forces_local_tts) =
             apply_chain_test_local_override(&settings.builtin_local, &input_json).map_err(
@@ -1764,6 +1802,21 @@ impl BuiltinVoice {
                     )
                 },
             )?;
+        let colab = self.active_colab(&settings).map_err(|err| {
+            DebugApiReject::new(
+                err.status,
+                "slot_unavailable",
+                scrub_and_truncate_debug_text(&err.message, 200),
+                "请检查 Colab 配置后重试。",
+                false,
+            )
+        })?;
+        let snapshot = ChainTestSnapshot {
+            settings,
+            effective_local,
+            override_forces_local_tts,
+            colab,
+        };
 
         // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道（均在预扣前）
         let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
@@ -1776,9 +1829,10 @@ impl BuiltinVoice {
         });
         let has_recording = raw_audio.is_some();
         let (available, unavailable_reason, next_step, may_bill, reserve) = self
-            .preview_chain_test_plan(
-                Some(&effective_local),
-                override_forces_local_tts,
+            .preview_chain_test_plan_for(
+                &snapshot.effective_local,
+                snapshot.override_forces_local_tts,
+                snapshot.colab.is_some(),
                 has_recording,
             );
         if !available {
@@ -1808,8 +1862,11 @@ impl BuiltinVoice {
         #[cfg(test)]
         self.fire_chain_step_resolved_hook("priced");
 
-        // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号与语音设置未发生并发漂移。
-        let expected_settings_json = serde_json::to_string(&settings).ok();
+        // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号、设置与本地模型安装态未发生并发漂移。
+        let expected_settings_json = serde_json::to_string(&snapshot.settings).ok();
+        let snap_local_for_check = snapshot.effective_local.clone();
+        let snap_force_local_tts = snapshot.override_forces_local_tts;
+        let snap_colab_active = snapshot.colab.is_some();
         let quota_slot: Arc<Mutex<Option<Result<DebugQuotaSnapshot, DebugApiReject>>>> =
             Arc::new(Mutex::new(None));
         let quota_slot_hook = quota_slot.clone();
@@ -1829,12 +1886,14 @@ impl BuiltinVoice {
                     .map(|s| s.registry_revision)
             });
             let current_settings_json = serde_json::to_string(&host_builtin.settings()).ok();
-            // 此处已持 chain_test_lock（与删除本地模型互斥）：估价后模型被删会改走云端，须按现状重算并比对
-            let (_, _, _, current_bill, current_reserve) = host_builtin.preview_chain_test_plan(
-                Some(&effective_local),
-                override_forces_local_tts,
-                has_recording,
-            );
+            // 此处已持 chain_test_lock（与删除本地模型互斥）：用同一份不可变快照重算本地模型是否仍已安装
+            let (_, _, _, current_bill, current_reserve) = host_builtin
+                .preview_chain_test_plan_for(
+                    &snap_local_for_check,
+                    snap_force_local_tts,
+                    snap_colab_active,
+                    has_recording,
+                );
             if current_rev != expected_rev
                 || current_settings_json != expected_settings_json
                 || (current_bill, current_reserve) != (may_bill, reserve)
@@ -1882,6 +1941,7 @@ impl BuiltinVoice {
                     skip_unbound_jev: true,
                     check_vram_conflict: true,
                     expected_registry_revision: expected_rev,
+                    frozen_snapshot: Some(snapshot),
                     before_outbound: Some(before_outbound),
                 },
             )
@@ -1918,7 +1978,17 @@ impl BuiltinVoice {
             .and_then(Result::ok)
             .unwrap_or_else(DebugQuotaSnapshot::exhausted);
 
-        let st = outcome.structured;
+        let mut st = outcome.structured;
+        for step in &mut st.steps {
+            if let Some(raw_name) = step.provider_name.as_deref() {
+                let fallback = step
+                    .provider_id
+                    .as_deref()
+                    .or(step.source)
+                    .unwrap_or(step.key);
+                step.provider_name = Some(sanitize_debug_provider_name(raw_name, fallback));
+            }
+        }
         Ok(json!({
             "ok": st.ok,
             "failed_step": st.failed_step,

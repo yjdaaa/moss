@@ -1839,12 +1839,18 @@ impl BuiltinVoice {
                     false,
                 )
             })?;
+        let safe_provider_name = resolved.provider_name.as_deref().map(|raw| {
+            super::ai_test::sanitize_debug_provider_name(
+                raw,
+                resolved.provider_id.as_deref().unwrap_or("registry"),
+            )
+        });
         Ok(ResolvedMemoryExtractPlan {
             source_kind: "registry",
             url: resolved.url,
             api_key: resolved.api_key,
             model: resolved.model,
-            provider_name: resolved.provider_name,
+            provider_name: safe_provider_name,
             may_bill,
             reserve,
         })

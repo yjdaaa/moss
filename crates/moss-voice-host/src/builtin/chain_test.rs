@@ -16,6 +16,16 @@ const MAX_AUDIO_BASE64_LEN: usize = 6 * 1024 * 1024;
 const PREROLL_SAMPLES_16K: usize = 16_000;
 const TAIL_PAD_SAMPLES_16K: usize = 3_200;
 
+/// AI 调试入口在估价阶段冻结的不可变配置快照（设置、本地覆盖、Colab 凭据），
+/// 保证估价、加锁后重算本地模型安装态与实际执行严格使用同一份配置，免疫 A -> B -> A 并发切换。
+#[derive(Clone)]
+pub(super) struct ChainTestSnapshot {
+    pub(super) settings: moss_voice::settings::VoiceSettings,
+    pub(super) effective_local: moss_voice::settings::BuiltinLocal,
+    pub(super) override_forces_local_tts: bool,
+    pub(super) colab: Option<(moss_voice::colab::BuiltinColab, String)>,
+}
+
 /// 整链试跑内部选项：桌面按钮保持原行为不变；本机 AI 调试入口启用句数上限、总时限、取消与禁写方案估算。
 pub(super) struct ChainTestOptions {
     /// 尾步合成句数上限（桌面 `None` 不限；AI 调试入口 `Some(3)`）。
@@ -34,6 +44,8 @@ pub(super) struct ChainTestOptions {
     pub(super) check_vram_conflict: bool,
     /// AI 调试入口锁定的统一账本修订号：每次云端外发前复核未变更，变更即 409 `config_changed` 中止；桌面为 `None`。
     pub(super) expected_registry_revision: Option<u64>,
+    /// AI 调试入口冻结的不可变配置快照；为 `Some` 时执行器绝不再重读 `settings.json` / Colab（桌面为 `None`）。
+    pub(super) frozen_snapshot: Option<ChainTestSnapshot>,
     /// 在完成显存冲突预检后、任何本地进程启动与上游外发前执行的钩子（AI 调试入口用于原子预扣配额）。
     pub(super) before_outbound: Option<Box<dyn FnOnce() -> Result<(), CenterError>>>,
 }
@@ -49,6 +61,7 @@ impl ChainTestOptions {
             skip_unbound_jev: false,
             check_vram_conflict: false,
             expected_registry_revision: None,
+            frozen_snapshot: None,
             before_outbound: None,
         }
     }
@@ -660,12 +673,25 @@ impl BuiltinVoice {
             return Err(cancelled_center_error());
         }
 
-        let settings = self.settings();
-        let (effective_local, override_forces_local_tts) =
-            apply_chain_test_local_override(&settings.builtin_local, input)?;
+        let (settings, effective_local, override_forces_local_tts, colab) =
+            if let Some(snap) = opts.frozen_snapshot {
+                (
+                    snap.settings,
+                    snap.effective_local,
+                    snap.override_forces_local_tts,
+                    snap.colab,
+                )
+            } else {
+                let settings = self.settings();
+                let (effective_local, override_forces_local_tts) =
+                    apply_chain_test_local_override(&settings.builtin_local, input)?;
+                let colab = self.active_colab(&settings)?;
+                (settings, effective_local, override_forces_local_tts, colab)
+            };
         let experience = &effective_local;
-        let colab = self.active_colab(&settings)?;
         let colab_takes_tts = colab.is_some() && !override_forces_local_tts;
+        #[cfg(test)]
+        self.fire_chain_step_resolved_hook("after_chain_settings_read");
 
         // 显存冲突保护仅在 AI 调试入口启用（全仓整链唯一预检点），桌面按钮行为保持不变
         if opts.check_vram_conflict {

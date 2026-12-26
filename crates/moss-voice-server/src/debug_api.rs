@@ -626,6 +626,9 @@ pub struct DebugTtsSynthRequest {
     pub accept_cost: bool,
     /// 通过门禁中间件时签发的令牌代次凭证；宿主登记取消与预扣配额时必核对一致性。
     pub auth: DebugAuthGrant,
+    /// HTTP 客户端断开时由路由处理器 `CancelOnDrop` 触发的取消通道发送端与接收端。
+    pub cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
+    pub cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 /// n147 只读离线合成原始产出。
@@ -1836,6 +1839,14 @@ struct DebugTtsSynthBody {
     accept_cost: bool,
 }
 
+struct CancelOnDrop(tokio::sync::watch::Sender<bool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
 async fn synthesize_tts_bench(
     State(state): State<VoiceDebugRouteState>,
     axum::Extension(auth): axum::Extension<DebugAuthGrant>,
@@ -1900,6 +1911,8 @@ async fn synthesize_tts_bench(
             }),
         );
     }
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
     let req = DebugTtsSynthRequest {
         model_id: model_id.to_owned(),
         text: text.to_owned(),
@@ -1907,6 +1920,8 @@ async fn synthesize_tts_bench(
         speaker: body.speaker,
         accept_cost: body.accept_cost,
         auth,
+        cancel_tx: Some(cancel_tx),
+        cancel_rx: Some(cancel_rx),
     };
     let format_owned = format.to_owned();
     let outcome = tokio::task::spawn_blocking(move || control.synthesize(req)).await;
