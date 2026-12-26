@@ -1222,6 +1222,16 @@ fn parse_operations(
     Ok(parsed)
 }
 
+/// 本机 AI 调试入口同步验证真实大模型记忆提取的结构化结果（仅用于隔离临时库，不改变日常对话行为）。
+#[derive(Debug, Clone)]
+pub struct ExtractionCheckOutcome {
+    pub added_ids: Vec<String>,
+    pub skipped: Vec<RunSkip>,
+    pub llm_ms: u64,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
 impl ContextExtractor {
     pub fn new(service: Arc<ContextService>) -> Arc<Self> {
         Arc::new(Self {
@@ -1637,15 +1647,229 @@ impl ContextExtractor {
             .collect()
     }
 
+    /// 同步执行一次与正式提取完全同口径的大模型记忆提取并写入当前 `ContextService`（供本机 AI 调试入口在隔离临时库上验证真实提取）。
+    ///
+    /// 与日常对话后台任务 [`Self::spawn`] 的对应关系（为避免改动日常对话行为，两处暂保持独立；改动提取协议时须同步核对）：
+    /// 1. 入口前置：均要求 `Channel::Voice`、存在 `ScopeKind::Device`，并用同一 `bounded_dialog` + `user_quote_corpus` 裁剪对话；
+    /// 2. 门控快照：均读取 `gate.enabled`、`gate.generation` 与 `gate.epochs`（`spawn` 另走 `pending`/`workers`/`in_flight` 后台并发限制）；
+    /// 3. 检索与提问：均在 `spawn_blocking` 中经 `known_for` 构造已有记忆，并发送同一 `PROMPT` + `extraction_input`（30 秒超时）；
+    /// 4. 解析与落库：均拒绝带 `tool_calls` 的回复，经同一 `parse_operations` 与 `commit_returning` 写库；
+    /// 5. 差异仅在调用形态：本函数不后台 `tokio::spawn`，而是监听外部 `cancel_rx` 并同步返回 `ExtractionCheckOutcome`。
+    pub async fn extract_once_for_test(
+        self: &Arc<Self>,
+        access: AccessContext,
+        device: Option<Applicability>,
+        history: &[ChatMessage],
+        llm: Arc<dyn Llm>,
+        mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> ExtractionCheckOutcome {
+        if access.channel() != Channel::Voice {
+            return ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms: 0,
+                error: Some("提取验证仅接受语音访问上下文".into()),
+                cancelled: false,
+            };
+        }
+        let Some(device_key) = access.scope_of(ScopeKind::Device).map(|s| s.key().clone()) else {
+            return ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms: 0,
+                error: Some("缺少设备范围，无法执行提取".into()),
+                cancelled: false,
+            };
+        };
+        let dialog = bounded_dialog(history);
+        let user_quotes = user_quote_corpus(history);
+        if dialog.is_empty() || user_quotes.is_empty() {
+            return ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms: 0,
+                error: Some("测试对话内容为空或不含有效用户发言".into()),
+                cancelled: false,
+            };
+        }
+        let snapshot = {
+            let Ok(gate) = self.gate.lock() else {
+                return ExtractionCheckOutcome {
+                    added_ids: Vec::new(),
+                    skipped: Vec::new(),
+                    llm_ms: 0,
+                    error: Some("记忆提取锁不可用".into()),
+                    cancelled: false,
+                };
+            };
+            if !gate.enabled {
+                return ExtractionCheckOutcome {
+                    added_ids: Vec::new(),
+                    skipped: Vec::new(),
+                    llm_ms: 0,
+                    error: Some("临时库记忆提取开关未启用".into()),
+                    cancelled: false,
+                };
+            }
+            let epochs: Vec<(ScopeKey, u64)> = access
+                .scopes()
+                .iter()
+                .map(|s| (s.key().clone(), *gate.epochs.get(s.key()).unwrap_or(&0)))
+                .collect();
+            (gate.generation, epochs)
+        };
+        if *cancel_rx.borrow() {
+            return ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms: 0,
+                error: Some("提取验证已取消".into()),
+                cancelled: true,
+            };
+        }
+        let known = {
+            let (extractor, access_c, device_c, dialog_c) =
+                (self.clone(), access.clone(), device.clone(), dialog.clone());
+            tokio::task::spawn_blocking(move || {
+                extractor.known_for(&access_c, device_c.as_ref(), &dialog_c, now())
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let messages = [
+            ChatMessage::system(PROMPT),
+            ChatMessage::user(extraction_input(&known, &dialog)),
+        ];
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        let llm_started = std::time::Instant::now();
+        let llm_res = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|cancelled| *cancelled) => {
+                return ExtractionCheckOutcome {
+                    added_ids: Vec::new(),
+                    skipped: Vec::new(),
+                    llm_ms: llm_started.elapsed().as_millis() as u64,
+                    error: Some("提取验证已取消".into()),
+                    cancelled: true,
+                };
+            }
+            res = tokio::time::timeout(Duration::from_secs(30), llm.chat(&messages, &[], sender)) => res,
+        };
+        let llm_ms = llm_started.elapsed().as_millis() as u64;
+        let reply = match llm_res {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(err)) => {
+                return ExtractionCheckOutcome {
+                    added_ids: Vec::new(),
+                    skipped: Vec::new(),
+                    llm_ms,
+                    error: Some(err.to_string()),
+                    cancelled: false,
+                };
+            }
+            Err(_) => {
+                return ExtractionCheckOutcome {
+                    added_ids: Vec::new(),
+                    skipped: Vec::new(),
+                    llm_ms,
+                    error: Some("大模型提取记忆超时（30 秒）".into()),
+                    cancelled: false,
+                };
+            }
+        };
+        if *cancel_rx.borrow() {
+            return ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms,
+                error: Some("提取验证已取消".into()),
+                cancelled: true,
+            };
+        }
+        let Some(id) = run_id() else {
+            return ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms,
+                error: Some("生成提取运行编号失败".into()),
+                cancelled: false,
+            };
+        };
+        let mut run = ExtractionRun {
+            id,
+            scope: device_key,
+            started_at: now(),
+            finished_at: None,
+            adds: Vec::new(),
+            skipped: Vec::new(),
+            reverted_at: None,
+        };
+        let proposals = if reply.tool_calls.is_empty() {
+            parse_operations(&reply.text, &known, &user_quotes)
+        } else {
+            Err("tool_calls_rejected")
+        };
+        let parsed = match proposals {
+            Ok(mut parsed) => {
+                run.skipped = std::mem::take(&mut parsed.skipped);
+                parsed
+            }
+            Err(reason) => {
+                run.skipped.push(skip("output", reason));
+                return ExtractionCheckOutcome {
+                    added_ids: Vec::new(),
+                    skipped: run.skipped,
+                    llm_ms,
+                    error: Some(format!("大模型输出不符合提取格式：{reason}")),
+                    cancelled: false,
+                };
+            }
+        };
+        let this = self.clone();
+        let committed = tokio::task::spawn_blocking(move || {
+            this.commit_returning(access, device, run, parsed, snapshot)
+        })
+        .await;
+        match committed {
+            Ok(run_after) => ExtractionCheckOutcome {
+                added_ids: run_after.adds.into_iter().map(|a| a.id).collect(),
+                skipped: run_after.skipped,
+                llm_ms,
+                error: None,
+                cancelled: false,
+            },
+            Err(_) => ExtractionCheckOutcome {
+                added_ids: Vec::new(),
+                skipped: Vec::new(),
+                llm_ms,
+                error: Some("提交临时库提取结果任务中断".into()),
+                cancelled: false,
+            },
+        }
+    }
+
     fn commit(
+        &self,
+        access: AccessContext,
+        device: Option<Applicability>,
+        run: ExtractionRun,
+        parsed: Parsed,
+        snapshot: (u64, Vec<(ScopeKey, u64)>),
+    ) {
+        let _ = self.commit_returning(access, device, run, parsed, snapshot);
+    }
+
+    fn commit_returning(
         &self,
         access: AccessContext,
         device: Option<Applicability>,
         mut run: ExtractionRun,
         parsed: Parsed,
         snapshot: (u64, Vec<(ScopeKey, u64)>),
-    ) {
-        let Ok(gate) = self.gate.lock() else { return };
+    ) -> ExtractionRun {
+        let Ok(gate) = self.gate.lock() else {
+            return run;
+        };
         let (generation, epochs) = snapshot;
         // Switched off, cleared, deleted, revoked or project switched meanwhile: discard.
         if !gate.enabled
@@ -1654,13 +1878,13 @@ impl ContextExtractor {
                 .iter()
                 .any(|(key, epoch)| gate.epochs.get(key).unwrap_or(&0) != epoch)
         {
-            return;
+            return run;
         }
         let Ok(source) = Source::new(
             SourceKind::ConversationExtraction,
             Some(&format!("extract:{}", run.id)),
         ) else {
-            return;
+            return run;
         };
         let at = now();
         // Proposed again: count it (metadata only; the manifest stays add-only).
@@ -1748,6 +1972,7 @@ impl ContextExtractor {
         let _ = self
             .service
             .commit_extraction(&access, &mut run, drafts, at);
+        run
     }
 }
 

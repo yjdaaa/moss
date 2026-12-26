@@ -30,7 +30,9 @@ node scripts/ai-test.mjs describe ai.slot
 | 静音判停复盘 | `voice.endpoint_review` | 只读分析 `logs/process-trace` |
 | 真小智联调 / 外放全链 / 问题回归 | `voice.live` / `voice.e2e` / `voice.regression` | 真机项；`voice.regression --asr-only` 可离线仅测本地识别 |
 | 激光真机只读核对 / 空跑 | `laser.readonly` / `laser.dryrun` | 真机项；L2 须用户手动开空跑开关 |
-| 摄像头 / 声纹 / 长期记忆 | `camera.capture` / `voice.speaker` / `voice.memory` | `planned`，运行固定返回“还没做，没测”与退出码 3 |
+| 摄像头拍照与识图 | `camera.capture` | 真机项；只用已选外置 USB/局域网摄像头（绝不弹窗、绝不用内置）；默认只报亮度与清晰度；`--include-image`/`--describe` 须先在桌面点「允许 AI 看下一张照片」，归档不存图 |
+| 声纹只读校验 | `voice.speaker` | 纯只读、不写库、匿名序号、不授权动作；仅有上次标定结果不算本次实测通过（退出 3） |
+| 长期记忆隔离与提取 | `voice.memory` | 临时目录新库真实迁移/写入/召回/隔离/删除，正式库纯只读；加 `--extract --accept-cost` 实测大模型提取 |
 
 - 单测、lint 与构建只走 `node scripts/verify.mjs --affected --fmt-write`（收尾用 `--finish`），`ai-test.mjs` 不重跑。
 
@@ -51,6 +53,9 @@ node scripts/ai-test.mjs describe ai.slot
 | `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料 | 用户（语料/模型）+ AI（helper） |
 | `voice.live` / `voice.e2e` / `voice.regression` | 开启调试注入 + 内置语音服务 + 真小智在线（`voice.e2e` 另需真人录音与外放播放器） | 用户 |
 | `laser.readonly` / `laser.dryrun` | MOSS 运行中 + 激光机实时已连接（`laser_connected=true`）且空闲（L2 另需手动开空跑开关） | 用户 |
+| `camera.capture` | 开启调试注入 + 已在桌面连接并授权外置 USB 或局域网摄像头（加 `--include-image`/`--describe` 另需桌面点「允许 AI 看下一张照片」，云端识图须 `--accept-cost`） | 用户 |
+| `voice.speaker` | 开启调试注入 + 已装声纹模型 + 登记 ≥2 人 + 内存具备每人 ≥3 段测试音（仅存上次标定结果时退出 3） | 用户 |
+| `voice.memory` | 开启调试注入（加 `--extract` 另需绑定语音对话大模型并传 `--accept-cost`） | 用户 |
 
 ## 4. 运行、对比与退出码
 
@@ -60,6 +65,10 @@ node scripts/ai-test.mjs run ai.slot --slot draw_image
 node scripts/ai-test.mjs run ai.slot --slot voice_llm --count 3 --accept-cost
 node scripts/ai-test.mjs run ai.chain --count 2 --accept-cost
 node scripts/ai-test.mjs run laser.readonly --json
+node scripts/ai-test.mjs run camera.capture --source auto
+node scripts/ai-test.mjs run camera.capture --describe --accept-cost
+node scripts/ai-test.mjs run voice.speaker
+node scripts/ai-test.mjs run voice.memory --extract --accept-cost
 node scripts/ai-test.mjs compare <dirA> <dirB>
 ```
 

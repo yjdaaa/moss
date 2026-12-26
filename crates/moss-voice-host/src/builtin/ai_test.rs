@@ -133,7 +133,7 @@ impl DebugApiReject {
     }
 }
 
-pub(super) struct CancelOnDrop(tokio::sync::watch::Sender<bool>);
+pub(super) struct CancelOnDrop(pub(super) tokio::sync::watch::Sender<bool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -345,7 +345,7 @@ fn strip_urls_and_local_paths(input: &str) -> String {
     out
 }
 
-fn url_is_loopback(raw: &str) -> bool {
+pub(super) fn url_is_loopback(raw: &str) -> bool {
     reqwest::Url::parse(raw.trim())
         .ok()
         .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
@@ -491,12 +491,12 @@ fn provider_credential_usable_for_slot(
 }
 
 #[derive(Clone)]
-struct HostAiTestState {
-    builtin: std::sync::Weak<BuiltinVoice>,
+pub(super) struct HostAiTestState {
+    pub(super) builtin: std::sync::Weak<BuiltinVoice>,
 }
 
 impl HostAiTestState {
-    fn upgrade(&self) -> Result<Arc<BuiltinVoice>, Response> {
+    pub(super) fn upgrade(&self) -> Result<Arc<BuiltinVoice>, Response> {
         self.builtin.upgrade().ok_or_else(|| {
             DebugApiReject::new(
                 503,
@@ -618,9 +618,9 @@ async fn get_ai_models(
 
 /// 读取请求体后立即复核门禁签发的 [`DebugAuthGrant`] 代次仍与当前活跃令牌一致。
 /// 供现有及后续调试写接口（槽位、整链、摄像头、声纹、记忆等）共用，拦截“慢速上传正文期间关后重开/过期/退出”竞态。
-struct VerifiedDebugBytes {
-    auth: DebugAuthGrant,
-    bytes: Bytes,
+pub(super) struct VerifiedDebugBytes {
+    pub(super) auth: DebugAuthGrant,
+    pub(super) bytes: Bytes,
 }
 
 impl FromRequest<HostAiTestState> for VerifiedDebugBytes {
@@ -794,7 +794,7 @@ impl Drop for AiTestBusyGuard {
     }
 }
 
-fn token_fingerprint_hex(token: &str) -> String {
+pub(super) fn token_fingerprint_hex(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
     let digest = hasher.finalize();
@@ -933,6 +933,18 @@ impl BuiltinVoice {
             .route("/debug/v1/manifest", get(get_manifest))
             .route("/debug/v1/ai/models", get(get_ai_models))
             .route("/debug/v1/ai/slots/{slot}/test", post(post_ai_slot_test))
+            .route(
+                "/debug/v1/camera/capture",
+                post(super::ai_test_senses::post_camera_capture),
+            )
+            .route(
+                "/debug/v1/speaker/check",
+                post(super::ai_test_senses::post_speaker_check),
+            )
+            .route(
+                "/debug/v1/memory/check",
+                post(super::ai_test_senses::post_memory_check),
+            )
             .layer(DefaultBodyLimit::max(DEBUG_JSON_BODY_LIMIT))
             .merge(chain_route)
             .with_state(host_state);
@@ -1250,7 +1262,7 @@ impl BuiltinVoice {
         let voice_next_step = (!voice_running)
             .then(|| "请在 MOSS 桌面端「语音中心 › 服务」启动内置语音服务。".to_owned());
 
-        let tests = vec![
+        let mut tests = vec![
             json!({
                 "id": "ai.slot",
                 "domain": "ai",
@@ -1300,6 +1312,8 @@ impl BuiltinVoice {
                 "next_step": voice_next_step,
             }),
         ];
+        let (senses_entries, senses_snapshot) = self.build_senses_manifest();
+        tests.extend(senses_entries);
 
         json!({
             "schema_version": 1,
@@ -1314,6 +1328,7 @@ impl BuiltinVoice {
             "quota": quota,
             "slots": slots,
             "tests": tests,
+            "senses": senses_snapshot,
         })
     }
 

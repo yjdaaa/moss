@@ -32,6 +32,7 @@ const BUILTIN_STATUS_COMMANDS = new Set([
   "voice_device_rename",
   "voice_device_remove",
   "voice_local_save",
+  "voice_debug_camera_view_grant",
   "voice_local_model_download",
   "voice_local_model_cancel",
   "voice_local_model_delete",
@@ -203,6 +204,7 @@ export const voiceApi = {
   voiceCameraDevices: () => invokeVoice("voice_camera_devices"),
   voiceCameraRequestPermission: () => invokeVoice("voice_camera_request_permission"),
   voiceCameraTest: (input) => invokeVoice("voice_camera_test", { input }),
+  debugCameraViewGrant: () => invokeVoice("voice_debug_camera_view_grant"),
   pluginsStatus: () => invokeVoice("voice_plugins_status"),
   pluginsSave: (input) => invokeVoice("voice_plugins_save", { input }),
   // 内置语音服务（内置语音技术书 NV1；lite=true 时跳过大体积静态 GIF 并复用环境探测短缓存）

@@ -396,7 +396,7 @@ pub(super) fn validate_and_normalize_voice_cameras(
     })
 }
 
-fn find_device_by_id<'a>(
+pub(super) fn find_device_by_id<'a>(
     devices: &'a [LocalCameraDevice],
     target_id: &str,
 ) -> Option<&'a LocalCameraDevice> {
@@ -507,7 +507,7 @@ impl Drop for CancelBridgeGuard {
 }
 
 /// 脱敏标签：用于诊断事件里的安全提示文本，过滤控制字符、限长、不出现路径/URL/硬件序列。
-fn sanitize_camera_display_label(raw: &str) -> String {
+pub(super) fn sanitize_camera_display_label(raw: &str) -> String {
     let clean: String = raw
         .chars()
         .filter(|c| !c.is_control())
@@ -989,10 +989,244 @@ impl BuiltinVoice {
             },
         })
     }
+}
+
+/// 桌面测试按钮与本机 AI 调试入口共用的纯内存抓拍结果（绝不落盘）。
+pub(super) struct CapturedCameraFrameResult {
+    pub(super) source: &'static str,
+    pub(super) device_name: String,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) jpeg_bytes: Vec<u8>,
+    pub(super) capture_ms: u64,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct TestCameraOverrides {
+    pub(super) permission_status: Arc<dyn Fn() -> CameraPermission + Send + Sync>,
+    pub(super) request_permission: Arc<dyn Fn() -> CameraPermission + Send + Sync>,
+    pub(super) list_devices:
+        Arc<dyn Fn() -> Result<Vec<LocalCameraDevice>, CameraError> + Send + Sync>,
+    pub(super) capture_jpeg: Arc<
+        dyn Fn(
+                &str,
+                u32,
+                Duration,
+                &AtomicBool,
+            ) -> Result<moss_local_camera::CapturedFrame, CameraError>
+            + Send
+            + Sync,
+    >,
+    pub(super) lan_status: Option<Arc<dyn Fn() -> laser_api::VoiceCameraMjpegStatus + Send + Sync>>,
+    pub(super) lan_snapshot: Option<
+        Arc<
+            dyn Fn(
+                    Duration,
+                    &AtomicBool,
+                )
+                    -> Result<laser_api::VoiceCameraFrame, laser_api::VoiceCameraError>
+                + Send
+                + Sync,
+        >,
+    >,
+}
+
+impl BuiltinVoice {
+    pub(super) fn usb_camera_permission_status(&self) -> CameraPermission {
+        #[cfg(test)]
+        if let Ok(guard) = self.camera_test_overrides.lock()
+            && let Some(ov) = guard.as_ref()
+        {
+            return (ov.permission_status)();
+        }
+        moss_local_camera::permission_status()
+    }
+
+    fn usb_camera_request_permission_internal(&self) -> CameraPermission {
+        #[cfg(test)]
+        if let Ok(guard) = self.camera_test_overrides.lock()
+            && let Some(ov) = guard.as_ref()
+        {
+            return (ov.request_permission)();
+        }
+        moss_local_camera::request_permission()
+    }
+
+    pub(super) fn usb_camera_list_devices(&self) -> Result<Vec<LocalCameraDevice>, CameraError> {
+        #[cfg(test)]
+        if let Ok(guard) = self.camera_test_overrides.lock()
+            && let Some(ov) = guard.as_ref()
+        {
+            return (ov.list_devices)();
+        }
+        moss_local_camera::list_devices()
+    }
+
+    fn usb_camera_capture_jpeg_internal(
+        &self,
+        device_id: &str,
+        max_edge: u32,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<moss_local_camera::CapturedFrame, CameraError> {
+        #[cfg(test)]
+        if let Ok(guard) = self.camera_test_overrides.lock()
+            && let Some(ov) = guard.as_ref()
+        {
+            return (ov.capture_jpeg)(device_id, max_edge, timeout, cancel);
+        }
+        moss_local_camera::capture_jpeg(device_id, max_edge, timeout, cancel)
+    }
+
+    pub(super) fn lan_camera_mjpeg_status(&self) -> laser_api::VoiceCameraMjpegStatus {
+        #[cfg(test)]
+        if let Ok(guard) = self.camera_test_overrides.lock()
+            && let Some(ov) = guard.as_ref()
+            && let Some(f) = ov.lan_status.as_ref()
+        {
+            return f();
+        }
+        self.host.api_service.voice_camera_mjpeg_status()
+    }
+
+    /// 局域网摄像头共用纯内存抓拍（桌面「测试拍一张」与本机 AI 调试入口共用，绝不落盘）。
+    pub(super) fn capture_lan_camera_frame(
+        &self,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<CapturedCameraFrameResult, CenterError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(CenterError::new("camera_cancelled", 409, "抓拍已取消"));
+        }
+        let started = Instant::now();
+        #[cfg(test)]
+        let override_fn = self
+            .camera_test_overrides
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|ov| ov.lan_snapshot.clone()));
+        #[cfg(test)]
+        let res = match override_fn {
+            Some(f) => f(timeout, cancel),
+            None => self
+                .host
+                .api_service
+                .voice_camera_mjpeg_snapshot(timeout, cancel),
+        };
+        #[cfg(not(test))]
+        let res = self
+            .host
+            .api_service
+            .voice_camera_mjpeg_snapshot(timeout, cancel);
+        let frame =
+            res.map_err(|err| CenterError::new(err.code(), 409, err.message_zh().to_owned()))?;
+        Ok(CapturedCameraFrameResult {
+            source: "lan",
+            device_name: "局域网摄像头".to_owned(),
+            width: frame.width,
+            height: frame.height,
+            jpeg_bytes: frame.jpeg_bytes,
+            capture_ms: started.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// 外置 USB 摄像头共用纯内存抓拍（桌面「测试拍一张」与本机 AI 调试入口共用）：
+    /// - **绝不调用 `request_permission()`**（系统权限弹窗仅由桌面按钮调用方在此之前显式触发）；
+    /// - 严格校验 `permission_status == Authorized`、单飞 `try_lock`、`find_device_by_id` 与 `is_external_usb()`；
+    /// - 绝不调用电脑内置摄像头或虚拟摄像头，绝不回退默认镜头，绝不落盘。
+    pub(super) fn capture_usb_camera_frame_authorized_only(
+        &self,
+        device_id: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<CapturedCameraFrameResult, CenterError> {
+        let trimmed_id = device_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CenterError::new(
+                "camera_test_invalid",
+                400,
+                "请先选择一台外置 USB 摄像头再测试（不会调用电脑内置摄像头）",
+            ));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(CenterError::new("camera_cancelled", 409, "抓拍已取消"));
+        }
+        match self.usb_camera_permission_status() {
+            CameraPermission::Authorized => {}
+            CameraPermission::Unsupported => {
+                return Err(CenterError::new(
+                    "camera_unsupported_platform",
+                    409,
+                    "当前系统不支持原生外置 USB 摄像头采集",
+                ));
+            }
+            CameraPermission::NotDetermined => {
+                return Err(CenterError::new(
+                    "camera_permission_not_determined",
+                    403,
+                    "系统尚未授予 MOSS 摄像头权限，请在桌面主窗口授权后重试",
+                ));
+            }
+            CameraPermission::Denied | CameraPermission::Restricted => {
+                return Err(CenterError::new(
+                    "camera_permission_denied",
+                    403,
+                    "系统尚未授予 MOSS 摄像头权限，请在系统隐私设置中允许 MOSS 访问摄像头后重试",
+                ));
+            }
+        }
+
+        let Ok(_guard) = self.camera_runtime.usb_capture_lock.try_lock() else {
+            return Err(CenterError::new(
+                "camera_busy",
+                409,
+                "外置 USB 摄像头当前正忙，请稍后再试",
+            ));
+        };
+
+        let devices = self.usb_camera_list_devices().map_err(|err| {
+            let mapped = map_local_camera_error(err);
+            CenterError::new(mapped.code(), 500, mapped.to_spoken_zh(HostCameraKind::Usb))
+        })?;
+        let matched = find_device_by_id(&devices, trimmed_id).ok_or_else(|| {
+            CenterError::new(
+                "camera_device_not_found",
+                404,
+                "未找到所选的外置 USB 摄像头，请确认已插好 USB 接口后刷新列表（不会改用电脑内置摄像头）",
+            )
+        })?;
+        if !matched.kind.is_external_usb() {
+            return Err(CenterError::new(
+                "camera_builtin_forbidden",
+                403,
+                "禁止调用电脑内置摄像头、虚拟摄像头或未确认为外置 USB 的镜头",
+            ));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(CenterError::new("camera_cancelled", 409, "抓拍已取消"));
+        }
+
+        let started = Instant::now();
+        let frame = self
+            .usb_camera_capture_jpeg_internal(&matched.id, DEFAULT_MAX_EDGE, timeout, cancel)
+            .map_err(|err| {
+                let mapped = map_local_camera_error(err);
+                CenterError::new(mapped.code(), 409, mapped.to_spoken_zh(HostCameraKind::Usb))
+            })?;
+        Ok(CapturedCameraFrameResult {
+            source: "usb",
+            device_name: matched.name.clone(),
+            width: frame.width,
+            height: frame.height,
+            jpeg_bytes: frame.jpeg_bytes,
+            capture_ms: started.elapsed().as_millis() as u64,
+        })
+    }
 
     /// 仅供桌面主窗口显式按钮调用：请求系统摄像头权限并返回最新权限状态。
     pub fn voice_camera_request_permission(&self) -> Value {
-        let perm = moss_local_camera::request_permission();
+        let perm = self.usb_camera_request_permission_internal();
         self.camera_runtime.invalidate_device_cache();
         json!({
             "permission": permission_str(perm),
@@ -1015,26 +1249,18 @@ impl BuiltinVoice {
         match source {
             "lan" => {
                 let cancel = AtomicBool::new(false);
-                let started = Instant::now();
-                let frame = self
-                    .host
-                    .api_service
-                    .voice_camera_mjpeg_snapshot(LAN_CAPTURE_TIMEOUT, &cancel)
-                    .map_err(|err| {
-                        CenterError::new(err.code(), 409, err.message_zh().to_owned())
-                    })?;
-                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let frame = self.capture_lan_camera_frame(LAN_CAPTURE_TIMEOUT, &cancel)?;
                 let data_url = format!(
                     "data:image/jpeg;base64,{}",
                     base64::engine::general_purpose::STANDARD.encode(&frame.jpeg_bytes)
                 );
                 Ok(json!({
                     "ok": true,
-                    "source": "lan",
+                    "source": frame.source,
                     "width": frame.width,
                     "height": frame.height,
                     "bytes": frame.jpeg_bytes.len(),
-                    "elapsed_ms": elapsed_ms,
+                    "elapsed_ms": frame.capture_ms,
                     "data_url": data_url,
                 }))
             }
@@ -1060,9 +1286,9 @@ impl BuiltinVoice {
                 }
 
                 // 仅此处由桌面主窗口显式测试按钮触发系统权限弹窗
-                let mut perm = moss_local_camera::permission_status();
+                let mut perm = self.usb_camera_permission_status();
                 if perm == CameraPermission::NotDetermined {
-                    perm = moss_local_camera::request_permission();
+                    perm = self.usb_camera_request_permission_internal();
                     self.camera_runtime.invalidate_device_cache();
                 }
                 match perm {
@@ -1085,59 +1311,25 @@ impl BuiltinVoice {
                     }
                 }
 
-                let Ok(_guard) = self.camera_runtime.usb_capture_lock.try_lock() else {
-                    return Err(CenterError::new(
-                        "camera_busy",
-                        409,
-                        "外置 USB 摄像头当前正忙，请稍后再试",
-                    ));
-                };
-
-                let devices = moss_local_camera::list_devices().map_err(|err| {
-                    let mapped = map_local_camera_error(err);
-                    CenterError::new(mapped.code(), 500, mapped.to_spoken_zh(HostCameraKind::Usb))
-                })?;
-                let matched = find_device_by_id(&devices, &device_id).ok_or_else(|| {
-                    CenterError::new(
-                        "camera_device_not_found",
-                        404,
-                        "未找到所选的外置 USB 摄像头，请确认已插好 USB 接口后刷新列表（不会改用电脑内置摄像头）",
-                    )
-                })?;
-                if !matched.kind.is_external_usb() {
-                    return Err(CenterError::new(
-                        "camera_builtin_forbidden",
-                        403,
-                        "禁止调用电脑内置摄像头、虚拟摄像头或未确认为外置 USB 的镜头",
-                    ));
-                }
-
                 let cancel = AtomicBool::new(false);
-                let started = Instant::now();
-                let frame = moss_local_camera::capture_jpeg(
-                    &matched.id,
-                    DEFAULT_MAX_EDGE,
+                let frame = self.capture_usb_camera_frame_authorized_only(
+                    &device_id,
                     USB_CAPTURE_TIMEOUT,
                     &cancel,
-                )
-                .map_err(|err| {
-                    let mapped = map_local_camera_error(err);
-                    CenterError::new(mapped.code(), 409, mapped.to_spoken_zh(HostCameraKind::Usb))
-                })?;
-                let elapsed_ms = started.elapsed().as_millis() as u64;
+                )?;
                 let data_url = format!(
                     "data:image/jpeg;base64,{}",
                     base64::engine::general_purpose::STANDARD.encode(&frame.jpeg_bytes)
                 );
                 Ok(json!({
                     "ok": true,
-                    "source": "usb",
+                    "source": frame.source,
                     "permission": permission_str(perm),
-                    "device_name": matched.name,
+                    "device_name": frame.device_name,
                     "width": frame.width,
                     "height": frame.height,
                     "bytes": frame.jpeg_bytes.len(),
-                    "elapsed_ms": elapsed_ms,
+                    "elapsed_ms": frame.capture_ms,
                     "data_url": data_url,
                 }))
             }

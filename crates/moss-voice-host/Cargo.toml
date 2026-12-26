@@ -25,7 +25,7 @@ chrono = { workspace = true, features = ["clock"] }
 serde_json.workspace = true
 base64.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls"] }
-image = { workspace = true, features = ["png"] }
+image = { workspace = true, features = ["png", "jpeg"] }
 getrandom.workspace = true
 sha2.workspace = true
 axum.workspace = true

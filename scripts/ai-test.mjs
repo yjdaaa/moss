@@ -27,8 +27,11 @@ import {
   resolveValidatedScenarios,
   runAiChainTest,
   runAiSlotTest,
+  runCameraCaptureTest,
   runDoctor,
   runScriptTest,
+  runVoiceMemoryTest,
+  runVoiceSpeakerTest,
   tryFetchManifest,
   validatePassthroughArgs,
 } from "./ai-test/runners.mjs";
@@ -39,6 +42,7 @@ const GLOBAL_VALUE_FLAGS = new Set(["--runtime-dir", "--out-dir"]);
 const BOOL_PASSTHROUGH = new Set([
   "--keep-runtime", "--api-only", "--accept-cost", "--list-models",
   "--asr-only", "--include-device-corpus", "--compare-digital", "--skip-calibration",
+  "--include-image", "--describe", "--extract",
 ]);
 
 function makeArgError(message) {
@@ -136,6 +140,16 @@ export function parseAiTestArgs(argv) {
       }
       const parsedFlags = validatePassthroughArgs(def, out.targets.length === 1 ? out.passthrough : []);
       if (def.runner?.type === "script") resolveValidatedScenarios(def, parsedFlags);
+      if (out.targets.length === 1 && def.runner?.kind === "camera_capture") {
+        const fm = new Map(parsedFlags.map((f) => [f.flag, f.value]));
+        if (fm.has("--source") && !["auto", "usb", "lan"].includes(String(fm.get("--source")).trim())) {
+          throw makeArgError(`--source 仅支持 auto / usb / lan（收到：${fm.get("--source")}）`);
+        }
+        if (fm.has("--question")) {
+          if (!fm.get("--describe")) throw makeArgError("--question 须与 --describe 一起使用");
+          if ([...String(fm.get("--question")).trim()].length > 200) throw makeArgError("--question 最长 200 字");
+        }
+      }
       if (out.targets.length === 1 && (def.runner?.kind === "ai_slot" || def.runner?.kind === "ai_chain")) {
         const fm = new Map(parsedFlags.map((f) => [f.flag, f.value]));
         if (def.runner.kind === "ai_slot") {
@@ -386,6 +400,12 @@ export async function executeAiTest(argv, options = {}) {
         res = await runAiSlotTest({ testDef: def, parsedFlags, archive, manifestState, busyRetryDelayMs: options.busyRetryDelayMs ?? 2_000, timeoutMs: options.requestTimeoutMs ?? DEFAULT_SLOT_TIMEOUT_MS, logStderr });
       } else if (def.runner.kind === "ai_chain") {
         res = await runAiChainTest({ testDef: def, parsedFlags, runtimeDir, archive, manifestState, busyRetryDelayMs: options.busyRetryDelayMs ?? 2_000, timeoutMs: options.requestTimeoutMs ?? DEFAULT_CHAIN_TIMEOUT_MS, logStderr });
+      } else if (def.runner.kind === "camera_capture") {
+        res = await runCameraCaptureTest({ testDef: def, parsedFlags, archive, manifestState, busyRetryDelayMs: options.busyRetryDelayMs ?? 2_000, timeoutMs: options.requestTimeoutMs ?? DEFAULT_SLOT_TIMEOUT_MS, logStderr });
+      } else if (def.runner.kind === "voice_speaker") {
+        res = await runVoiceSpeakerTest({ testDef: def, archive, manifestState, busyRetryDelayMs: options.busyRetryDelayMs ?? 2_000, timeoutMs: options.requestTimeoutMs ?? DEFAULT_SLOT_TIMEOUT_MS, logStderr });
+      } else if (def.runner.kind === "voice_memory") {
+        res = await runVoiceMemoryTest({ testDef: def, parsedFlags, archive, manifestState, busyRetryDelayMs: options.busyRetryDelayMs ?? 2_000, timeoutMs: options.requestTimeoutMs ?? DEFAULT_SLOT_TIMEOUT_MS, logStderr });
       } else {
         res = await runScriptTest({ testDef: def, parsedFlags, runtimeDir, archive, manifestState, redactOpts: runRedactOpts, jsonMode: opts.json, onChild: (c) => { activeChild = c; } });
       }

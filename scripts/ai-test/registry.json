@@ -214,33 +214,42 @@
       "id": "camera.capture",
       "domain": "camera",
       "title": "真实摄像头拍照与识图测试",
-      "description": "验证真实 USB/局域网摄像头拍照与识图链路（后端调试接口待实现）。",
-      "risk": "real_device", "real_device": true, "quota_exempt": false, "may_bill": "unknown",
+      "description": "经本机调试接口从用户已选定的外置 USB 或局域网摄像头真实拍照（绝不弹窗、绝不用电脑内置/虚拟镜头），默认只回尺寸、耗时、亮度与清晰度（全黑/纯色判失败、不落盘）；加 --include-image 或 --describe 须先在桌面点「允许 AI 看下一张照片」（5 分钟单次有效），归档绝不存图；云端识图另须 --accept-cost。",
+      "risk": "real_device", "real_device": true, "quota_exempt": false, "may_bill": "no",
       "requires": ["moss_running", "debug_switch", "camera_connected", "user_confirm"],
-      "evidence": "device_real", "status": "planned",
-      "runner": { "type": "planned", "kind": "planned" },
+      "evidence": "device_real", "status": "ready",
+      "runner": {
+        "type": "debug_api", "kind": "camera_capture", "method": "POST", "path": "/debug/v1/camera/capture",
+        "allowed_args": ["--source", "--include-image", "--describe", "--question", "--accept-cost"]
+      },
       "docs": [".agents/skills/moss-test/SKILL.md", "docs/developer/safety.md"]
     },
     {
       "id": "voice.speaker",
       "domain": "voice",
-      "title": "声纹识别标定与验证测试",
-      "description": "验证本地声纹模型标定阈值与身份候选提示（后端调试接口待实现，声纹永不授权动作）。",
+      "title": "声纹识别只读验证测试",
+      "description": "只读校验本机声纹模型与已登记模板（绝不写库、不泄姓名/标识/向量、不授权动作）：若内存中存在全员测试音则实时重算并报认对/认错/阈值/余量；若因不持久化测试音而仅存上次标定结果，则如实说明并退出 3（不算本次实测通过）。",
       "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
       "requires": ["moss_running", "debug_switch", "speaker_enrollment"],
-      "evidence": "local_real", "status": "planned",
-      "runner": { "type": "planned", "kind": "planned" },
+      "evidence": "local_real", "status": "ready",
+      "runner": {
+        "type": "debug_api", "kind": "voice_speaker", "method": "POST", "path": "/debug/v1/speaker/check",
+        "allowed_args": []
+      },
       "docs": ["docs/integration/speaker-enrollment.md", "docs/developer/safety.md"]
     },
     {
       "id": "voice.memory",
       "domain": "voice",
-      "title": "长期记忆提取与检索隔离测试",
-      "description": "验证内置语音长期记忆提取、检索与模拟轮次隔离（后端调试接口待实现）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "unknown",
+      "title": "长期记忆隔离与提取验证测试",
+      "description": "在系统临时目录新建隔离数据库跑真实迁移、写入、检索召回、设备/说话人隔离与删除遗忘（结束必删临时库），并对正式库只读统计条数与查询耗时；加 --extract 用当前大模型从固定测试对话真实提取入临时库验证（须 --accept-cost）。",
+      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
       "requires": ["moss_running", "debug_switch"],
-      "evidence": "local_real", "status": "planned",
-      "runner": { "type": "planned", "kind": "planned" },
+      "evidence": "local_real", "status": "ready",
+      "runner": {
+        "type": "debug_api", "kind": "voice_memory", "method": "POST", "path": "/debug/v1/memory/check",
+        "allowed_args": ["--extract", "--accept-cost"]
+      },
       "docs": ["docs/integration/moss-native-voice-spec.md", "docs/developer/safety.md"]
     }
   ]

@@ -437,6 +437,7 @@ impl BuiltinVoice {
                 return;
             }
             *slot = DebugInjectRuntime::default();
+            self.clear_debug_camera_view_grant();
             self.debug_gate.disable();
             self.broadcast_cancel_active_ai_tests();
             if let Some(server) = server_guard.as_ref().and_then(|g| g.as_ref()) {
@@ -470,6 +471,7 @@ impl BuiltinVoice {
                     .debug_inject
                     .lock()
                     .map_err(|_| internal("本机调试状态锁失败"))?;
+                self.clear_debug_camera_view_grant();
                 self.debug_gate.disable();
                 self.broadcast_cancel_active_ai_tests();
                 if let Some(server) = server_guard.as_ref() {
@@ -511,6 +513,7 @@ impl BuiltinVoice {
         let issued_at = unix_now_secs();
         let expires_at = issued_at.saturating_add(DEBUG_TOKEN_TTL_SECS);
         let token = generate_random_token().map_err(internal)?;
+        self.clear_debug_camera_view_grant();
         write_token_file_0600(&self.debug_dir(), &self.debug_token_path(), &token)
             .map_err(internal)?;
         if let Err(err) = self.reset_debug_quota_file(&token, issued_at, expires_at) {
@@ -520,6 +523,7 @@ impl BuiltinVoice {
 
         let rollback_in_lock =
             |server_opt: Option<&VoiceServer>, slot: &mut DebugInjectRuntime| -> Option<u64> {
+                self.clear_debug_camera_view_grant();
                 self.debug_gate.disable();
                 self.broadcast_cancel_active_ai_tests();
                 if let Some(server) = server_opt {
@@ -650,6 +654,7 @@ impl BuiltinVoice {
     /// 桌面程序退出时：先在内存里关闭门禁（阻断一切在途请求登记或扣配额），再广播取消与停监听，
     /// 同时保留磁盘上未过期的令牌、元数据与配额文件供下次启动恢复。
     pub(super) fn stop_debug_api_listener_for_shutdown(&self) {
+        self.clear_debug_camera_view_grant();
         self.debug_gate.disable();
         self.stop_host_debug_listener();
         self.sync_live_voice_ports_current();
@@ -674,6 +679,7 @@ impl BuiltinVoice {
             .as_ref()
             .and_then(|a| a.token.as_deref())
             .map(|token| self.read_debug_quota_snapshot_for_token(token));
+        let camera_view_grant = self.debug_camera_view_grant_status();
         json!({
             "enabled": enabled,
             "active": enabled && port.is_some(),
@@ -685,6 +691,7 @@ impl BuiltinVoice {
             "token_file_rel": DEBUG_TOKEN_REL,
             "meta_file_rel": DEBUG_META_REL,
             "quota": quota,
+            "camera_view_grant": camera_view_grant,
             "bench_windows": bench_windows,
         })
     }

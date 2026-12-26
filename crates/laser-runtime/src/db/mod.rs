@@ -284,6 +284,11 @@ impl RuntimeDb {
         }))
     }
 
+    /// 返回当前打开数据库的文件路径（内存库为 `None`）。
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     /// 在单个 SQLite 事务内执行闭包；闭包返回 `Ok` 提交，返回 `Err` 自动回滚。
     pub fn with_transaction<T, E, F>(&self, f: F) -> Result<T, E>
     where

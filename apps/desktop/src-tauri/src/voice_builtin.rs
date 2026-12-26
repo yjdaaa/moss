@@ -1038,6 +1038,21 @@ pub async fn voice_camera_test(
     result
 }
 
+/// 供桌面主窗口点击「允许 AI 看下一张照片」签发一次性 5 分钟有效内存许可（仅主窗口 voice-vision.json）。
+#[tauri::command]
+pub async fn voice_debug_camera_view_grant(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> CmdResult {
+    #[cfg(desktop)]
+    require_main_window(&window)?;
+    #[cfg(desktop)]
+    let result = imp::run(app, |voice| voice.grant_debug_camera_view()).await;
+    #[cfg(mobile)]
+    let result = desktop_only((app, window));
+    result
+}
+
 #[tauri::command]
 pub async fn voice_plugins_status(
     app: tauri::AppHandle,
@@ -1164,7 +1179,7 @@ pub async fn voice_bench_recordings_manage(
 
 /// 前端调用的内置语音命令（build.rs 登记与 capability 授权的测试会核对这张表）。
 #[cfg(test)]
-pub const COMMANDS: [&str; 51] = [
+pub const COMMANDS: [&str; 52] = [
     "voice_firmware_status",
     "voice_firmware_import",
     "voice_firmware_manage",
@@ -1193,6 +1208,7 @@ pub const COMMANDS: [&str; 51] = [
     "voice_camera_devices",
     "voice_camera_request_permission",
     "voice_camera_test",
+    "voice_debug_camera_view_grant",
     "voice_plugins_status",
     "voice_plugins_save",
     "voice_builtin_status",

@@ -4577,3 +4577,26 @@ test("立即结束测试：成功后本地立刻摘掉目标设备的锁定标�
   assert.equal(reportedBenchWindows(status).length, 2, "不改原对象");
   assert.equal(withBenchWindowEnded(null, "d1"), null);
 });
+
+test("一次性看图许可状态视图：仅在调试开关开启且许可有效时为 granted，关闭或缺失一律为 false", async () => {
+  const { debugInjectStateView } = await import("../src/voiceState.js");
+  const granted = debugInjectStateView({
+    debug_inject: {
+      enabled: true,
+      active: true,
+      port: 18009,
+      camera_view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
+    },
+  });
+  assert.equal(granted.cameraViewGrant.granted, true);
+  assert.equal(granted.cameraViewGrant.expiresAt, 1_900_000_300);
+
+  const disabled = debugInjectStateView({
+    debug_inject: {
+      enabled: false,
+      active: false,
+      camera_view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
+    },
+  });
+  assert.equal(disabled.cameraViewGrant.granted, false, "调试开关关闭时许可视图必须为 false");
+});
