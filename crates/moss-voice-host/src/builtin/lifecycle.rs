@@ -1037,7 +1037,7 @@ impl BuiltinVoice {
             server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
             server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
             server.stop();
-            self.sync_live_voice_ports_for(None);
+            self.sync_live_voice_ports_current();
             laser_host::set_voice_device_sessions(&self.host.api_service, None);
             laser_host::set_voice_pulse(&self.host.api_service, None, 0);
         }

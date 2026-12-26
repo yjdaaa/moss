@@ -36,6 +36,7 @@ struct DebugMetaFile {
 #[derive(Debug, Clone, Default)]
 pub(super) struct DebugInjectRuntime {
     pub(super) token: Option<String>,
+    pub(super) generation: u64,
     pub(super) issued_at: u64,
     pub(super) expires_at: u64,
     pub(super) port: Option<u16>,
@@ -273,42 +274,67 @@ impl BuiltinVoice {
 
     /// 同步当前运行中 `VoiceServer` 与宿主持有的调试入口全部实际监听端口到 `ApiService`，
     /// 供统一供应商账本自环端口 SSRF 拦截实时复核（§4.4 #2 / I1）。
-    /// 停语音服务时（`server = None`）必须始终保留宿主持有的测试入口端口（含仍在排空的旧代端口）。
+    /// 必须仅在持有 `self.server` 锁的前提下调用（未持锁时用 [`Self::sync_live_voice_ports_current`]），
+    /// 保证「读取端口集合 + 写入 `api_service`」整体串行，防止旧监听退出用旧列表覆盖新端口。
     pub(super) fn sync_live_voice_ports_for(&self, server: Option<&VoiceServer>) {
         let debug_ports = self.all_live_host_debug_ports();
         let ports = collect_live_voice_ports(server, debug_ports);
         self.host.api_service.set_live_voice_ports(ports);
     }
 
-    /// 供宿主调试监听器真正退出释放套接字时异步刷新自环拦截端口集合，按当前全部存活代次重算。
+    /// 获取 `self.server` 锁后按当前运行态原子重算并写入自环保护端口集合（供所有未持 `server` 锁的出口使用）。
+    pub(super) fn sync_live_voice_ports_current(&self) {
+        let server_guard = self
+            .server
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.sync_live_voice_ports_for(server_guard.as_ref());
+    }
+
+    /// 供宿主调试监听器真正退出释放套接字时异步刷新自环拦截端口集合。
+    /// 严格先拿 `server` 锁，再在锁内读取全部存活代次端口并写入 `api_service`，杜绝旧列表覆盖新端口。
     pub(super) fn make_on_listener_exit_callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let server_slot = self.server.clone();
+        let listener_slot = self.debug_listener.clone();
         let live_ports_map = self.debug_listener_live_ports.clone();
         let api_service = self.host.api_service.clone();
         Arc::new(move || {
             let server_slot = server_slot.clone();
+            let listener_slot = listener_slot.clone();
             let live_ports_map = live_ports_map.clone();
             let api_service = api_service.clone();
             let _ = std::thread::Builder::new()
                 .name("moss-debug-port-sync".into())
                 .spawn(move || {
-                    let debug_ports: Vec<u16> = live_ports_map
+                    let server_guard = server_slot
                         .lock()
-                        .ok()
-                        .map(|m| m.values().copied().collect())
-                        .unwrap_or_default();
-                    let ports = if let Ok(guard) = server_slot.lock() {
-                        collect_live_voice_ports(guard.as_ref(), debug_ports)
-                    } else {
-                        collect_live_voice_ports(None, debug_ports)
-                    };
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut debug_ports = Vec::new();
+                    if let Ok(slot) = listener_slot.lock()
+                        && let Some(handle) = slot.as_ref()
+                        && !handle.is_stopped()
+                    {
+                        debug_ports.push(handle.port);
+                    }
+                    if let Ok(map) = live_ports_map.lock() {
+                        for &p in map.values() {
+                            if p > 0 && !debug_ports.contains(&p) {
+                                debug_ports.push(p);
+                            }
+                        }
+                    }
+                    let ports = collect_live_voice_ports(server_guard.as_ref(), debug_ports);
                     api_service.set_live_voice_ports(ports);
                 });
         })
     }
 
     /// 供 `DebugApiGate` 在令牌满 24 小时过期时回调清理文件、关闭全部测试时间窗、停掉宿主监听器并刷新自环端口。
-    fn make_on_expired_callback(&self, expected_token: String) -> Arc<dyn Fn() + Send + Sync> {
+    fn make_on_expired_callback(
+        &self,
+        expected_token: String,
+        expired_generation: u64,
+    ) -> Arc<dyn Fn() + Send + Sync> {
         let weak = self.self_weak.clone();
         Arc::new(move || {
             let weak = weak.clone();
@@ -322,6 +348,7 @@ impl BuiltinVoice {
                     };
                     builtin.revoke_debug_inject_after_expiry(
                         Some(expected_token.as_str()),
+                        Some(expired_generation),
                         moss_voice_server::BenchWindowCloseReason::TokenExpired,
                         "调试令牌已失效",
                     );
@@ -332,7 +359,7 @@ impl BuiltinVoice {
     /// 核对当前内存或磁盘上的调试令牌是否仍在 24 小时有效期内；过期则立即作废并清理。
     pub(super) fn sync_debug_inject_expiry(&self) -> Option<DebugInjectRuntime> {
         let now = unix_now_secs();
-        let expired_token = {
+        let (expired_token, expired_gen) = {
             let mut guard = self
                 .debug_inject
                 .lock()
@@ -342,8 +369,9 @@ impl BuiltinVoice {
                     return Some(guard.clone());
                 }
                 let expired = Some(token.clone());
+                let gen_id = (guard.generation > 0).then_some(guard.generation);
                 *guard = DebugInjectRuntime::default();
-                expired
+                (expired, gen_id)
             } else {
                 // 内存中为空时，仅在 settings 开关仍开时尝试从磁盘恢复尚未过期的令牌（重启 MOSS 场景）
                 if !self.settings().builtin_local.debug_text_inject_enabled {
@@ -368,22 +396,25 @@ impl BuiltinVoice {
                     guard.port = meta.port;
                     return Some(guard.clone());
                 }
-                None
+                (None, None)
             }
         };
         self.revoke_debug_inject_after_expiry(
             expired_token.as_deref(),
+            expired_gen,
             moss_voice_server::BenchWindowCloseReason::TokenExpired,
             "调试令牌已失效",
         );
         None
     }
 
-    /// 固定锁序 `server -> debug_inject -> debug_listener`：仅在锁内确认尚未被并发重开写入新令牌时才关门禁、
-    /// 广播取消、关时间窗、删文件并回写设置；子进程回收与监听退出等待一律放到释放 `server` 锁之后。
-    fn revoke_debug_inject_after_expiry(
+    /// 固定锁序 `server -> debug_inject -> debug_listener`：
+    /// - 若已有新令牌并发重开，绝不关新入口或删新文件，但仍精准取消旧代已登记的在途任务（不动新代）；
+    /// - 否则在锁内关门禁、广播取消、关时间窗、发停监听信号、删文件并回写设置，子进程回收与等待放到释放 `server` 锁之后。
+    pub(super) fn revoke_debug_inject_after_expiry(
         &self,
         expected_expired_token: Option<&str>,
+        expected_expired_gen: Option<u64>,
         close_reason: moss_voice_server::BenchWindowCloseReason,
         close_detail: &str,
     ) {
@@ -399,6 +430,10 @@ impl BuiltinVoice {
                 (Some(_), None) => false,
             };
             if !still_stale {
+                // 已有新令牌：不能动新代任务、监听或磁盘文件，但仍须精准取消旧代已登记任务
+                if let Some(old_gen) = expected_expired_gen {
+                    self.broadcast_cancel_ai_tests_for_generation(old_gen);
+                }
                 return;
             }
             *slot = DebugInjectRuntime::default();
@@ -418,8 +453,7 @@ impl BuiltinVoice {
         };
         self.clear_debug_tts_bench_cached_worker();
         self.wait_for_host_debug_listener_exit(stopped_gen);
-        let server_guard = self.server.lock().ok();
-        self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
+        self.sync_live_voice_ports_current();
     }
 
     /// 热切换 `debug_text_inject_enabled`：开启生成 0600 随机令牌并启动宿主持有的 `127.0.0.1` 调试入口；
@@ -457,8 +491,7 @@ impl BuiltinVoice {
             };
             self.clear_debug_tts_bench_cached_worker();
             self.wait_for_host_debug_listener_exit(stopped_gen);
-            let server_guard = self.server.lock().ok();
-            self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
+            self.sync_live_voice_ports_current();
             return Ok(());
         }
 
@@ -498,9 +531,15 @@ impl BuiltinVoice {
                 stopped_gen
             };
 
-        self.debug_gate
-            .set_on_expired(Some(self.make_on_expired_callback(token.clone())));
-        self.debug_gate.enable(token.clone(), issued_at, expires_at);
+        let token_for_cb = token.clone();
+        let new_gen = self.debug_gate.enable_with_on_expired(
+            token.clone(),
+            issued_at,
+            expires_at,
+            |gen_id| self.make_on_expired_callback(token_for_cb, gen_id),
+        );
+        // 重开开关时立即取消所有旧代已登记任务，确保旧代在途测试不再续跑
+        self.broadcast_cancel_ai_tests_other_than(new_gen);
         if let Some(server) = server_guard.as_ref() {
             // 桌面主窗口重新开启调试开关视为用户重新授权：清除此前“立即结束测试”遗留的开窗拦截
             server.on_debug_enabled();
@@ -515,8 +554,7 @@ impl BuiltinVoice {
                 drop(server_guard);
                 self.clear_debug_tts_bench_cached_worker();
                 self.wait_for_host_debug_listener_exit(stopped_gen);
-                let g = self.server.lock().ok();
-                self.sync_live_voice_ports_for(g.as_ref().and_then(|s| s.as_ref()));
+                self.sync_live_voice_ports_current();
                 return Err(CenterError::new("debug_api_start_failed", 500, msg));
             }
         };
@@ -534,11 +572,11 @@ impl BuiltinVoice {
             drop(server_guard);
             self.clear_debug_tts_bench_cached_worker();
             self.wait_for_host_debug_listener_exit(stopped_gen);
-            let g = self.server.lock().ok();
-            self.sync_live_voice_ports_for(g.as_ref().and_then(|s| s.as_ref()));
+            self.sync_live_voice_ports_current();
             return Err(internal(err));
         }
         slot.token = Some(token);
+        slot.generation = new_gen;
         slot.issued_at = issued_at;
         slot.expires_at = expires_at;
         slot.port = Some(bound_port);
@@ -551,8 +589,7 @@ impl BuiltinVoice {
             drop(server_guard);
             self.clear_debug_tts_bench_cached_worker();
             self.wait_for_host_debug_listener_exit(stopped_gen);
-            let g = self.server.lock().ok();
-            self.sync_live_voice_ports_for(g.as_ref().and_then(|s| s.as_ref()));
+            self.sync_live_voice_ports_current();
             return Err(CenterError::new("voice_settings_write_failed", 500, msg));
         }
         self.sync_live_voice_ports_for(server_guard.as_ref());
@@ -568,10 +605,16 @@ impl BuiltinVoice {
         let Some(token) = active.token else {
             return;
         };
-        self.debug_gate
-            .set_on_expired(Some(self.make_on_expired_callback(token.clone())));
-        self.debug_gate
-            .enable(token, active.issued_at, active.expires_at);
+        let token_for_cb = token.clone();
+        let restored_gen = self.debug_gate.enable_with_on_expired(
+            token,
+            active.issued_at,
+            active.expires_at,
+            |gen_id| self.make_on_expired_callback(token_for_cb, gen_id),
+        );
+        if let Ok(mut slot) = self.debug_inject.lock() {
+            slot.generation = restored_gen;
+        }
         let preferred_port = if cfg!(test) { 0 } else { DEFAULT_DEBUG_PORT };
         match self.ensure_host_debug_listener(preferred_port, active.expires_at) {
             Ok(port) => {
@@ -586,8 +629,7 @@ impl BuiltinVoice {
                     token_file: DEBUG_TOKEN_REL.into(),
                 };
                 let _ = write_meta_file(&self.debug_dir(), &self.debug_meta_path(), &meta);
-                let server_guard = self.server.lock().ok();
-                self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
+                self.sync_live_voice_ports_current();
             }
             Err(error) => {
                 self.diagnostics.push_from(
@@ -601,11 +643,12 @@ impl BuiltinVoice {
         }
     }
 
-    /// 桌面程序退出时停止宿主调试监听并释放端口，但保留未过期的令牌、元数据与配额文件供重启恢复。
+    /// 桌面程序退出时：先在内存里关闭门禁（阻断一切在途请求登记或扣配额），再广播取消与停监听，
+    /// 同时保留磁盘上未过期的令牌、元数据与配额文件供下次启动恢复。
     pub(super) fn stop_debug_api_listener_for_shutdown(&self) {
+        self.debug_gate.disable();
         self.stop_host_debug_listener();
-        let server_guard = self.server.lock().ok();
-        self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
+        self.sync_live_voice_ports_current();
     }
 
     /// 桌面端状态视图（绝不包含令牌原文，仅提供相对路径与端口/过期时间）。

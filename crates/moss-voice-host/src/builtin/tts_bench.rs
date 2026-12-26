@@ -902,17 +902,14 @@ impl DesktopTtsBenchControl {
             other => other.to_owned(),
         };
 
-        let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
-            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                .with_next_step(reject.next_step, reject.retryable)
-        })?;
-        // 所有离线合成路径（Edge、本地、云端、Colab）拿到单飞锁后统一校验激光与真实对话互斥
-        builtin.check_no_active_laser_or_voice().map_err(|reject| {
-            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                .with_next_step(reject.next_step, reject.retryable)
-        })?;
-        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx);
+        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道
+        let session = builtin
+            .begin_debug_test_session(req.auth)
+            .map_err(|reject| {
+                DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                    .with_next_step(reject.next_step, reject.retryable)
+            })?;
+        let cancel_rx = session.cancel_rx();
 
         if resolved_id == "cloud" {
             // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
@@ -930,7 +927,7 @@ impl DesktopTtsBenchControl {
                         false,
                     ));
                 }
-                let _quota = builtin.reserve_debug_quota(1).map_err(|reject| {
+                let _quota = session.reserve_quota(1).map_err(|reject| {
                     DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
                         .with_next_step(reject.next_step, reject.retryable)
                 })?;
@@ -1112,6 +1109,7 @@ mod tests {
                 speed: None,
                 speaker: None,
                 accept_cost: false,
+                auth: builtin.enable_debug_gate_for_test(),
             })
             .expect_err("本地合成关闭时 primary 解析为付费云端必须拒绝");
         assert_eq!(err.http_status, 403);

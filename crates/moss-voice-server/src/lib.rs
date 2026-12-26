@@ -97,8 +97,9 @@ pub use conversation::{
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,
-    DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry, DebugTtsModelsOverview,
-    DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest, MAX_BENCH_WINDOW_MINUTES,
+    DebugAuthGrant, DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry,
+    DebugTtsModelsOverview, DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest,
+    MAX_BENCH_WINDOW_MINUTES,
 };
 pub use goggle_bot::{BotPose, GoggleBotGifItem, ScreenCardStyle, cached_goggle_bot_gifs};
 pub use host_camera::{

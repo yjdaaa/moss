@@ -284,7 +284,8 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
             let mode = fs::metadata(&quota_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "配额文件权限必须为 0600");
         }
-        let after_7 = builtin.reserve_debug_quota(7).unwrap();
+        let auth1 = builtin.current_debug_auth_grant_for_test();
+        let after_7 = builtin.reserve_debug_quota_for(auth1, 7).unwrap();
         assert_eq!(after_7.reserved, 7);
         assert_eq!(after_7.remaining, 93);
         builtin.shutdown();
@@ -301,17 +302,18 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     // 2. 删除 / 写坏 / 篡改指纹 -> 一律按已用完 429 拒绝，绝不当成 0
     let quota_path = temp.path().join(DEBUG_QUOTA_REL);
     let backup = fs::read(&quota_path).unwrap();
+    let auth2 = builtin2.current_debug_auth_grant_for_test();
 
     fs::remove_file(&quota_path).unwrap();
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
         "quota_exhausted"
     );
     assert_eq!(builtin2.status()["debug_inject"]["quota"]["remaining"], 0);
 
     fs::write(&quota_path, "{corrupt json").unwrap();
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
         "quota_exhausted"
     );
 
@@ -319,7 +321,7 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     wrong_fp["token_sha256"] = Value::String("0".repeat(64));
     fs::write(&quota_path, serde_json::to_vec(&wrong_fp).unwrap()).unwrap();
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
         "quota_exhausted"
     );
 
@@ -333,13 +335,14 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
         .unwrap();
     assert_eq!(reopened["debug_inject"]["quota"]["reserved"], 0);
     assert_eq!(reopened["debug_inject"]["quota"]["remaining"], 100);
+    let auth3 = builtin2.current_debug_auth_grant_for_test();
 
     // 4. 并发 16 线程各预扣 10 次 -> 恰好 10 次成功、6 次 429，绝不超扣
     let mut threads = Vec::new();
     for _ in 0..16 {
         let b = builtin2.clone();
         threads.push(std::thread::spawn(move || {
-            b.reserve_debug_quota(10).is_ok()
+            b.reserve_debug_quota_for(auth3, 10).is_ok()
         }));
     }
     let ok_count = threads
@@ -349,7 +352,7 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
         .count();
     assert_eq!(ok_count, 10, "并发预扣最多允许 10 × 10 = 100，绝不能超扣");
     assert_eq!(
-        builtin2.reserve_debug_quota(1).unwrap_err().code,
+        builtin2.reserve_debug_quota_for(auth3, 1).unwrap_err().code,
         "quota_exhausted"
     );
 
@@ -385,7 +388,14 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     builtin2.start().unwrap();
 
     // 先预扣 98 次，剩余 2 次
-    assert_eq!(builtin2.reserve_debug_quota(98).unwrap().remaining, 2);
+    let auth4 = builtin2.current_debug_auth_grant_for_test();
+    assert_eq!(
+        builtin2
+            .reserve_debug_quota_for(auth4, 98)
+            .unwrap()
+            .remaining,
+        2
+    );
 
     let base = format!("http://127.0.0.1:{port}");
     // 未带 accept_cost -> 403 cost_not_accepted，0 外发，剩余仍为 2
@@ -2280,14 +2290,18 @@ fn polish_glued_path_redaction_quota_high_water_and_token_restore_bounds() {
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
         .unwrap();
-    assert_eq!(builtin.reserve_debug_quota(12).unwrap().reserved, 12);
+    let auth = builtin.current_debug_auth_grant_for_test();
+    assert_eq!(
+        builtin.reserve_debug_quota_for(auth, 12).unwrap().reserved,
+        12
+    );
 
     let quota_path = temp.path().join(DEBUG_QUOTA_REL);
     let mut q: Value = serde_json::from_slice(&fs::read(&quota_path).unwrap()).unwrap();
     q["reserved"] = serde_json::json!(1);
     fs::write(&quota_path, serde_json::to_vec(&q).unwrap()).unwrap();
 
-    let after_tamper = builtin.reserve_debug_quota(1).unwrap();
+    let after_tamper = builtin.reserve_debug_quota_for(auth, 1).unwrap();
     assert_eq!(
         after_tamper.reserved, 13,
         "配额文件被改小时必须取内存高水位（12）再加 1 = 13，实际：{after_tamper:?}"
@@ -2649,8 +2663,11 @@ fn round2_s2_disable_switch_broadcasts_cancel_and_does_not_hold_server_lock_wait
         .unwrap();
 
     // 模拟在途测试取消通道 + 正在加载/占用横评 worker 锁的慢任务
+    let auth = builtin.current_debug_auth_grant_for_test();
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx);
+    let _active_cancel = builtin
+        .register_active_ai_test_cancel_for(auth, cancel_tx)
+        .unwrap();
     let bench_ctrl = builtin
         .debug_tts_bench
         .lock()
@@ -2745,4 +2762,320 @@ fn round2_s3_tts_bench_error_messages_are_scrubbed() {
     );
 
     builtin.shutdown();
+}
+
+#[test]
+fn round2_m3_listener_exit_callback_waiting_on_server_lock_must_not_overwrite_new_port() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+
+    // 按真实竞态顺序复现：先拿住 server 锁 -> 清空旧代端口 -> 启动退出回调并让它卡在 server 锁上
+    // -> 在持有 server 锁期间登记新代端口并同步 -> 释放 server 锁让旧回调继续跑完 -> 新端口绝不能被旧列表覆盖
+    let server_guard = builtin.server.lock().unwrap();
+    builtin.debug_listener_live_ports.lock().unwrap().clear();
+    let exit_cb = builtin.make_on_listener_exit_callback();
+    exit_cb();
+    // 等待退出回调后台线程启动并阻塞在 server 锁上（旧代码此处已提前把空列表抄走）
+    std::thread::sleep(Duration::from_millis(80));
+
+    let new_port: u16 = 19888;
+    builtin
+        .debug_listener_live_ports
+        .lock()
+        .unwrap()
+        .insert(9999, new_port);
+    builtin.sync_live_voice_ports_for(server_guard.as_ref());
+    assert!(
+        host.api_service.forbid_loopback_ports().contains(&new_port),
+        "新端口刚登记时应在保护集合中"
+    );
+
+    // 放行等待在 server 锁上的旧监听退出回调
+    drop(server_guard);
+    std::thread::sleep(Duration::from_millis(120));
+
+    assert!(
+        host.api_service.forbid_loopback_ports().contains(&new_port),
+        "M3：旧监听退出回调等在 server 锁上放行后，绝不能用旧端口列表覆盖新端口 {new_port}（实际：{:?}）",
+        host.api_service.forbid_loopback_ports()
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m4a_slow_body_upload_across_close_reopen_must_not_spend_new_quota() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    super::super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::LocalGateway,
+        &format!("http://{addr}/v1"),
+        None,
+        "m4-model",
+        moss_ai_protocol::registry::SlotExtras::default(),
+    );
+
+    // 开启第 1 代开关
+    let st1 = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port1 = st1["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token1 = read_debug_token(temp.path());
+
+    // 用第 1 代令牌发请求头 + 半截请求体，让请求通过鉴权中间件后停在读请求体阶段
+    let full_body = r#"{"accept_cost":true}"#;
+    let split = full_body.len() / 2;
+    let mut stream = TcpStream::connect(("127.0.0.1", port1)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let head = format!(
+        "POST /debug/v1/ai/slots/voice_llm/test HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port1}\r\n\
+         Authorization: Bearer {token1}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        full_body.len(),
+        &full_body[..split]
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+
+    // 请求体传到一半时关闭开关再重新开启（签发第 2 代新令牌与新 100 配额）
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
+        .unwrap();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+
+    // 补发剩余半截请求体
+    stream.write_all(&full_body.as_bytes()[split..]).unwrap();
+    stream.flush().unwrap();
+    let mut raw_resp = String::new();
+    let _ = stream.read_to_string(&mut raw_resp);
+
+    assert!(
+        !raw_resp.starts_with("HTTP/1.1 200"),
+        "M4a：旧令牌请求在关后重开后补完请求体绝不能返回 200：{raw_resp}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "M4a：旧令牌请求在关后重开后必须 0 外发，实际：{}",
+        hits.load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        builtin.status()["debug_inject"]["quota"]["reserved"],
+        0,
+        "M4a：旧令牌请求绝不能扣用第 2 代新令牌配额（实际：{}）",
+        builtin.status()["debug_inject"]["quota"]
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m4b_reopen_and_expiry_cleanup_cancel_old_gen_without_touching_new_gen() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    // 第 1 代开启并登记旧代任务取消通道
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let old_token = read_debug_token(temp.path());
+    let old_auth = builtin.current_debug_auth_grant_for_test();
+    let (old_tx, old_rx) = tokio::sync::watch::channel(false);
+    let _old_guard = builtin
+        .register_active_ai_test_cancel_for(old_auth, old_tx)
+        .unwrap();
+
+    // 模拟第 1 代过期后用户抢先重开（不经过关闭，直接开启第 2 代）
+    builtin.expire_debug_inject_for_test();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let new_auth = builtin.current_debug_auth_grant_for_test();
+    assert_ne!(old_auth.generation, new_auth.generation);
+    let (new_tx, new_rx) = tokio::sync::watch::channel(false);
+    let _new_guard = builtin
+        .register_active_ai_test_cancel_for(new_auth, new_tx)
+        .unwrap();
+
+    assert!(
+        *old_rx.borrow(),
+        "M4b：重开开关时必须先取消第 1 代已登记任务"
+    );
+    assert!(!*new_rx.borrow(), "M4b：新代已登记任务绝不能被重开误取消");
+
+    // 模拟旧代过期回调延迟到达时已有新令牌：必须精准取消旧代遗留任务，且绝不动新代任务或新令牌
+    let (late_old_tx, late_old_rx) = tokio::sync::watch::channel(false);
+    builtin
+        .active_ai_test_cancels
+        .lock()
+        .unwrap()
+        .push(ActiveAiTestCancelEntry {
+            generation: old_auth.generation,
+            tx: late_old_tx,
+        });
+    builtin.revoke_debug_inject_after_expiry(
+        Some(&old_token),
+        Some(old_auth.generation),
+        moss_voice_server::BenchWindowCloseReason::TokenExpired,
+        "调试令牌已失效",
+    );
+    assert!(
+        *late_old_rx.borrow(),
+        "M4b：延迟到达的旧代过期清理必须取消旧代已登记任务"
+    );
+    assert!(!*new_rx.borrow(), "M4b：旧代过期清理绝不能动新代已登记任务");
+    assert_eq!(
+        builtin.status()["debug_inject"]["enabled"],
+        true,
+        "M4b：旧代过期清理绝不能关闭已重开的新入口"
+    );
+    // 旧代 auth 试图直接预扣或登记必须被拒绝且 0 预扣
+    assert_eq!(
+        builtin
+            .reserve_debug_quota_for(old_auth, 1)
+            .unwrap_err()
+            .http_status,
+        401
+    );
+    assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 0);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m4c_shutdown_window_disables_gate_before_cancel_and_preserves_disk_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+
+    let token1 = {
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &format!("http://{addr}/v1"),
+            None,
+            "m4c-model",
+            moss_ai_protocol::registry::SlotExtras::default(),
+        );
+        let st1 = builtin
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+            .unwrap();
+        let port1 = st1["debug_inject"]["port"].as_u64().unwrap() as u16;
+        let token1 = read_debug_token(temp.path());
+
+        let full_body = r#"{"accept_cost":true}"#;
+        let split = full_body.len() / 2;
+        let mut stream = TcpStream::connect(("127.0.0.1", port1)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let head = format!(
+            "POST /debug/v1/ai/slots/voice_llm/test HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port1}\r\n\
+             Authorization: Bearer {token1}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{}",
+            full_body.len(),
+            &full_body[..split]
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+
+        // 退出窗口：触发 stop_debug_api_listener_for_shutdown（同时半截请求补齐剩余正文）
+        let builtin_sd = builtin.clone();
+        let sd_thread = std::thread::spawn(move || {
+            builtin_sd.stop_debug_api_listener_for_shutdown();
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        stream.write_all(&full_body.as_bytes()[split..]).unwrap();
+        stream.flush().unwrap();
+        let mut raw_resp = String::new();
+        let _ = stream.read_to_string(&mut raw_resp);
+        sd_thread.join().unwrap();
+
+        assert!(
+            !raw_resp.starts_with("HTTP/1.1 200"),
+            "M4c：退出程序窗口内补完的请求绝不能返回 200：{raw_resp}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "M4c：退出窗口内绝不能发出任何上游请求"
+        );
+        builtin.shutdown();
+        token1
+    };
+
+    // 磁盘令牌、元数据与配额文件完整保留，重启仍能恢复且已用为 0
+    assert!(temp.path().join(DEBUG_TOKEN_REL).is_file());
+    assert!(temp.path().join(DEBUG_QUOTA_REL).is_file());
+    let host2 =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin2 = init(Some(host2)).0.unwrap();
+    let st2 = builtin2.status();
+    assert_eq!(st2["debug_inject"]["enabled"], true, "重启后应恢复令牌");
+    assert_eq!(st2["debug_inject"]["quota"]["reserved"], 0);
+    assert_eq!(read_debug_token(temp.path()), token1);
+    builtin2.shutdown();
 }
