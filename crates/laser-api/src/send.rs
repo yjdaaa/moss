@@ -910,6 +910,8 @@ fn finish_active_send_job(
             );
         }
     } else {
+        // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口
+        drop(params.recyclable_raw_transport.take());
         // cancelled/failed 都不能证明激光已物理停止；在同锁对内原子完成 active -> uncertain 迁移。
         let uncertain_entry = UncertainJob::from_active_with_outcome(
             &params.job,
@@ -2639,18 +2641,10 @@ fn send_approval_summary(
 mod tests {
     use super::*;
 
-    #[test]
-    fn completed_dry_run_job_never_records_time_calibration_sample() {
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = temp.path().join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-
-        let fake: std::sync::Arc<dyn laser_device::DeviceTransport> =
-            std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
-        let dry_state = std::sync::Arc::new(laser_device::DryRunState::new(1000));
-        dry_state.enable(Some(1000)).unwrap();
-        let dry_transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
-            std::sync::Arc::new(laser_device::DryRunTransport::wrap(fake, dry_state));
+    fn finished_dry_run_params(
+        runtime: &std::path::Path,
+        transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    ) -> SendWorkerParams {
         let cancel = laser_device::CancellationToken::default();
         let progress = std::sync::Arc::new(laser_device::JobProgress::default());
         progress
@@ -2662,11 +2656,11 @@ mod tests {
             target: "10.0.2.10:23".into(),
             progress: progress.clone(),
             cancel: cancel.clone(),
-            transport: dry_transport,
+            transport,
             started_at: std::time::Instant::now() - std::time::Duration::from_secs(25),
             spec: None,
         });
-        let params = SendWorkerParams {
+        SendWorkerParams {
             kind: laser_runtime::RecordKind::Workflow,
             workflow_id: "wf-dry-cal".into(),
             launch_id: None,
@@ -2689,7 +2683,7 @@ mod tests {
             air_assist_notice: None,
             // 实际 25 秒、预估 10 秒：比值 2.5 落在 RATIO_SANITY (0.2..=5.0) 之内，若不排除空跑必被收录
             raw_estimate: Some(10.0),
-            runtime_path: Some(runtime.clone()),
+            runtime_path: Some(runtime.to_path_buf()),
             object: serde_json::Map::new(),
             cancel,
             progress,
@@ -2721,7 +2715,65 @@ mod tests {
             target_open_locks: Default::default(),
             guardian_wake: std::sync::Arc::new(crate::guardian::GuardianWake::new()),
             twin_event_wake: std::sync::Arc::new(crate::guardian::GuardianWake::new()),
-        };
+        }
+    }
+
+    /// 急停重开串口前只等任务句柄放开，所以底层连接不能比它晚放。
+    #[test]
+    fn raw_link_is_let_go_before_the_job_handle_when_a_job_does_not_finish() {
+        struct Handle {
+            raw: std::sync::Weak<dyn laser_device::DeviceTransport>,
+            raw_still_held: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
+        }
+        impl laser_device::DeviceTransport for Handle {
+            fn write_line(&self, _line: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn write_realtime(
+                &self,
+                _command: laser_device::RealtimeCommand,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+        }
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                *self.raw_still_held.lock().unwrap() = Some(self.raw.strong_count() > 0);
+            }
+        }
+        let raw: std::sync::Arc<dyn laser_device::DeviceTransport> =
+            std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let handle = std::sync::Arc::new(Handle {
+            raw: std::sync::Arc::downgrade(&raw),
+            raw_still_held: seen.clone(),
+        });
+        let mut params = finished_dry_run_params(std::path::Path::new(""), handle);
+        params.recyclable_raw_transport = Some(raw);
+        params
+            .progress
+            .connection_lost
+            .store(true, std::sync::atomic::Ordering::Release);
+        finish_active_send_job(params, "failed", false, false, false);
+        assert_eq!(*seen.lock().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn completed_dry_run_job_never_records_time_calibration_sample() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+
+        let fake: std::sync::Arc<dyn laser_device::DeviceTransport> =
+            std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+        let dry_state = std::sync::Arc::new(laser_device::DryRunState::new(1000));
+        dry_state.enable(Some(1000)).unwrap();
+        let dry_transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
+            std::sync::Arc::new(laser_device::DryRunTransport::wrap(fake, dry_state));
+        let params = finished_dry_run_params(&runtime, dry_transport);
 
         let (status, send_result, _, _) =
             build_terminal_send_outcome(&params, "network", Ok(10), 10);

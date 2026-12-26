@@ -255,6 +255,59 @@ pub(crate) fn needs_manual_air_off_warning(
     uses_air_assist && !completed && (connection_lost || result_unknown || fallback_estop_failed)
 }
 
+/// 已经断掉的设备句柄（写不出去，或写完发现对方已断开），只按句柄身份认：别人刚换上的新连接不算。
+/// 急停重连时不再借用它们，串口要等它们真正放开才能重开。
+#[derive(Default)]
+pub(crate) struct DeadLinks(
+    std::sync::Mutex<Vec<std::sync::Weak<dyn laser_device::DeviceTransport>>>,
+);
+
+impl DeadLinks {
+    pub(crate) fn add(&self, link: std::sync::Weak<dyn laser_device::DeviceTransport>) {
+        let mut links = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        links.retain(|old| old.strong_count() > 0);
+        links.push(link);
+    }
+
+    pub(crate) fn contains(
+        &self,
+        link: &std::sync::Arc<dyn laser_device::DeviceTransport>,
+    ) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|dead| std::ptr::addr_eq(dead.as_ptr(), std::sync::Arc::as_ptr(link)))
+    }
+
+    /// 等它们被所有使用者放开（发送线程收尾、另一次急停还在等复位横幅），到点如实报失败。
+    /// 每轮先调一次 `let_go`，放掉等待期间才冒出来的占用。
+    pub(crate) fn wait_released(&self, target: &str, let_go: impl Fn()) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + laser_device::DEFAULT_TCP_CONNECT_TIMEOUT;
+        loop {
+            let_go();
+            if self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .all(|dead| dead.strong_count() == 0)
+            {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "串口 {target} 的旧连接一直没放开，急停 0x18 未发出，请立刻按实体急停"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 /// 已退出活动发送但尚未确认物理停稳的任务记录：允许为重连/探测先行释放底层串口句柄，
 /// 同时持续保留 `job_id`、`target` 与 `spec`，直到新作业通过 Idle 预检启动或操作者显式确认停稳。
 pub struct UncertainJob {
@@ -264,9 +317,8 @@ pub struct UncertainJob {
     pub spec: Option<laser_device::ConnectionSpec>,
     pub cancel: laser_device::CancellationToken,
     pub transport: std::sync::Mutex<Option<std::sync::Arc<dyn laser_device::DeviceTransport>>>,
-    /// 最近丢掉的断线句柄：串口要等它真正放开才能重开。
-    pub(crate) discarded:
-        std::sync::Mutex<Option<std::sync::Weak<dyn laser_device::DeviceTransport>>>,
+    /// 丢掉的断线句柄。
+    pub(crate) discarded: DeadLinks,
     pub banner_wait_active: std::sync::atomic::AtomicBool,
     pub last_banner_outcome: std::sync::Mutex<Option<laser_device::PostResetBannerOutcome>>,
     pub uses_air_assist: bool,
@@ -542,6 +594,10 @@ impl UncertainJob {
     ) -> std::sync::Arc<Self> {
         use std::sync::atomic::Ordering;
         let connection_lost = job.progress.connection_lost.load(Ordering::Acquire);
+        let discarded = DeadLinks::default();
+        if connection_lost {
+            discarded.add(std::sync::Arc::downgrade(&job.transport));
+        }
         std::sync::Arc::new(Self {
             workflow_id: job.workflow_id.clone(),
             mode: job.mode,
@@ -550,9 +606,7 @@ impl UncertainJob {
             cancel: job.cancel.clone(),
             // 已知断线的连接不留着，急停直接重连
             transport: std::sync::Mutex::new((!connection_lost).then(|| job.transport.clone())),
-            discarded: std::sync::Mutex::new(
-                connection_lost.then(|| std::sync::Arc::downgrade(&job.transport)),
-            ),
+            discarded,
             banner_wait_active: std::sync::atomic::AtomicBool::new(false),
             last_banner_outcome: std::sync::Mutex::new(None),
             uses_air_assist: job.progress.uses_air_assist.load(Ordering::Acquire),
@@ -632,35 +686,8 @@ impl UncertainJob {
             }
         };
         if removed.is_some() {
-            *self
-                .discarded
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(std::sync::Arc::downgrade(dead));
+            self.discarded.add(std::sync::Arc::downgrade(dead));
         }
-    }
-
-    /// 等丢掉的句柄被所有使用者放开（例如另一次急停还在用它等复位横幅），串口才能重开。
-    fn wait_discarded_released(&self) -> Result<(), String> {
-        let Some(old) = self
-            .discarded
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-        else {
-            return Ok(());
-        };
-        let deadline = std::time::Instant::now() + laser_device::DEFAULT_TCP_CONNECT_TIMEOUT;
-        while old.strong_count() > 0 {
-            if std::time::Instant::now() >= deadline {
-                return Err(format!(
-                    "串口 {} 的旧连接一直没放开，急停 0x18 未发出，请立刻按实体急停",
-                    self.target
-                ));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        Ok(())
     }
 
     pub(crate) fn current_handle(
@@ -734,7 +761,11 @@ impl UncertainJob {
         }
         let in_flight = short_io_get(short_io_targets, &self.target)?;
         // 在途短连接也写不出去时同样交给重连
-        send_emergency_stop_transport(in_flight.transport.as_ref()).ok()?;
+        if send_emergency_stop_transport(in_flight.transport.as_ref()).is_err() {
+            self.discarded
+                .add(std::sync::Arc::downgrade(&in_flight.transport));
+            return None;
+        }
         *in_flight
             .estop_written_at
             .lock()
@@ -819,7 +850,7 @@ impl UncertainJob {
             }
         }
         if matches!(spec, laser_device::ConnectionSpec::Serial { .. }) {
-            self.wait_discarded_released()?;
+            self.discarded.wait_released(&self.target, || ())?;
         }
         let was_fallback = try_open_guard.is_none();
         let reopened: std::sync::Arc<dyn laser_device::DeviceTransport> =

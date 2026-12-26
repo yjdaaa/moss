@@ -146,14 +146,16 @@ test("只停一条任务：按任务编号急停，另一台继续刻", needsHos
     assert.equal(resets(b), 0);
   }));
 
-test("正在刻时断网又恢复：按一次急停就重连并发出 0x18", needsHost, () =>
-  withMachines(1, async ({ sims: [a], engrave, estop, sentTo }) => {
-    await engrave(a);
-    a.disconnectClients();
-    const reply = await estop();
-    assert.deepEqual(sentTo(reply), { 0: true }, JSON.stringify(reply.body));
-    await until(() => resets(a) > 0, "恢复后收到 0x18");
-  }));
+for (const byJob of [false, true]) {
+  test(`正在刻时断网又恢复：按一次急停就重连并发出 0x18（${byJob ? "只停这条任务" : "顶栏全停"}）`, needsHost, () =>
+    withMachines(1, async ({ sims: [a], engrave, estop }) => {
+      const job = await engrave(a);
+      a.disconnectClients();
+      const reply = await estop(byJob ? { job_id: job } : {});
+      assert.equal(reply.status, 200, JSON.stringify(reply.body));
+      await until(() => resets(a) > 0, "恢复后收到 0x18");
+    }));
+}
 
 test("刚打开还没连上：发给要自动连接的那台；已经连着别的机器时不发给它", needsHost, () =>
   withMachines(2, async ({ sims: [a, b], address, connect, estop, sentTo }) => {

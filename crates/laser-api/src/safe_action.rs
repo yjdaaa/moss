@@ -369,7 +369,7 @@ impl ApiService {
                         return estop_preview_result(label);
                     }
                     if alters_alarm {
-                        return self.estop_io().stop_running(&job, label);
+                        return self.estop_io().stop_running(job, label);
                     }
                     if laser_contracts::safe_action_requires_approval(action)
                         && self.estopped_since_request(&job.target)
@@ -859,6 +859,8 @@ impl ApiService {
                         && (self.cancel.is_cancelled()
                             || self.dispatched.load(std::sync::atomic::Ordering::Acquire))
                     {
+                        // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口
+                        drop(recyclable);
                         let uncertain_entry = UncertainJob::from_active(&job, Some(spec));
                         let mut jobs = self
                             .active_jobs

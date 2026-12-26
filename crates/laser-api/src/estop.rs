@@ -8,6 +8,24 @@ const ESTOP_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_secs(4
 const ESTOP_DIAL_WINDOW: std::time::Duration = std::time::Duration::from_secs(6);
 const ESTOP_DIAL_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// `0x18` 写出去后，看这条由别的线程在读的连接是不是其实已经断开：刚断时第一次写往往也“成功”，
+/// 读的那个线程随后才读到断线。`reported_lost` 是读的一方另外记下的断线。
+fn died_after_write(
+    link: &std::sync::Weak<dyn laser_device::DeviceTransport>,
+    reported_lost: impl Fn() -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + laser_device::POST_RESET_BANNER_WAIT_BUDGET;
+    loop {
+        if reported_lost() || link.upgrade().is_some_and(|link| link.is_peer_closed()) {
+            return true;
+        }
+        if link.strong_count() == 0 || std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// 一台要停的设备，以及向它写 `0x18` 走哪条路。
 #[derive(Clone)]
 struct EstopMachine {
@@ -256,12 +274,13 @@ impl ApiService {
             ESTOP_REPLY_BUDGET
         };
         let deadline = std::time::Instant::now() + budget;
+        let targets: Vec<String> = machines.iter().map(|m| m.target.clone()).collect();
+        // `machines` 整个交出去：这里再留一份，在刻任务的旧串口句柄就一直放不开
         let works = machines
-            .iter()
+            .into_iter()
             .map(|machine| {
-                let (io, args) = (io.clone(), args.clone());
-                let (machine, give_up) = (machine.clone(), give_up.clone());
-                move || io.stop_machine(&args, &machine, dialing, &give_up)
+                let (io, args, give_up) = (io.clone(), args.clone(), give_up.clone());
+                move || io.stop_machine(&args, machine, dialing, &give_up)
             })
             .collect();
         let results = run_on_each(works, deadline, |work| {
@@ -275,16 +294,16 @@ impl ApiService {
             give_up.cancel();
         }
         EstopReply::from_machines(
-            machines
+            targets
                 .into_iter()
                 .zip(results)
-                .map(|(machine, result)| {
+                .map(|(target, result)| {
                     let result = result.unwrap_or_else(|| {
                         laser_contracts::ToolCallResult::err(
                             "设备没有回音，不能确认急停 0x18 已写出，请立刻按实体急停",
                         )
                     });
-                    (machine.target, result)
+                    (target, result)
                 })
                 .collect(),
         )
@@ -340,9 +359,11 @@ pub(crate) struct EstopIo {
     block_handler: laser_device::DryRunBlockHandler,
 }
 
-/// 一次急停期间占用的句柄：短 I/O 占位，以及从长连接槽取出的空闲会话（写完还回去）。
+/// 一次急停期间占用的句柄：短 I/O 占位，以及从长连接槽取出的空闲会话（写完还回去）；
+/// `borrowed` 记下写 `0x18` 借的是哪条已打开的连接，新开的不记。
 #[derive(Default)]
 struct EstopLease {
+    borrowed: std::sync::Mutex<Option<std::sync::Weak<dyn laser_device::DeviceTransport>>>,
     short_io: std::sync::Mutex<Option<ShortIoGuard>>,
     idle_session: std::sync::Mutex<
         Option<(
@@ -352,21 +373,31 @@ struct EstopLease {
     >,
 }
 
+impl EstopLease {
+    fn borrow(&self, link: &std::sync::Arc<dyn laser_device::DeviceTransport>) {
+        *self
+            .borrowed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(std::sync::Arc::downgrade(link));
+    }
+}
+
 impl EstopIo {
     fn stop_machine(
         &self,
         args: &laser_contracts::LaserSafeActionArgs,
-        machine: &EstopMachine,
+        machine: EstopMachine,
         dialing: bool,
         give_up: &laser_device::CancellationToken,
     ) -> laser_contracts::ToolCallResult {
         let preview = args.dry_run == Some(true);
-        let spec = match &machine.route {
+        let spec = &match machine.route {
             EstopRoute::Running(_) | EstopRoute::Uncertain(_) if preview => {
                 return estop_preview_result("急停 0x18");
             }
             EstopRoute::Running(job) => return self.stop_running(job, "急停 0x18"),
-            EstopRoute::Uncertain(job) => return self.stop_uncertain(job, "急停 0x18"),
+            EstopRoute::Uncertain(job) => return self.stop_uncertain(&job, "急停 0x18"),
             EstopRoute::Address(spec) => spec,
         };
         let mut args = args.clone();
@@ -393,10 +424,11 @@ impl EstopIo {
         }
     }
 
-    /// 停正在运行的任务：取消作业并立即从它的原通道写 `0x18`。
+    /// 停正在运行的任务：取消作业并立即从它的原通道写 `0x18`；原通道已断开就当场按任务自己的设备参数重连再写。
+    /// 收下 `job` 的所有权：重连前要先放开自己手里的旧句柄。
     pub(crate) fn stop_running(
         &self,
-        job: &ActiveJob,
+        job: std::sync::Arc<ActiveJob>,
         label: &str,
     ) -> laser_contracts::ToolCallResult {
         crate::jobs::bump_target_estop_epoch(&self.estop_epochs, &job.target);
@@ -408,15 +440,53 @@ impl EstopIo {
             &job.workflow_id,
         );
         job.cancel.cancel();
-        if let Err(error) = send_emergency_stop_transport(job.transport.as_ref()) {
-            return laser_contracts::ToolCallResult::err(format!(
-                "作业取消已请求，但急停 0x18 发送失败：{error}"
-            ));
+        let link = std::sync::Arc::downgrade(&job.transport);
+        let lost = || {
+            job.progress
+                .connection_lost
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        let broken = if lost() {
+            "原连接已断开".to_owned()
+        } else {
+            match send_emergency_stop_transport(job.transport.as_ref()) {
+                Err(error) => error,
+                Ok(()) if died_after_write(&link, lost) => "原连接已被设备关闭".to_owned(),
+                Ok(()) => {
+                    return laser_contracts::ToolCallResult::ok(format!(
+                        "{label} 已发送到任务的原设备通道（目标 {}），不代表实际停机，请确认硬件状态",
+                        job.target
+                    ));
+                }
+            }
+        };
+        // 先记下断线：发送线程随后转成“停机状态不明”时就不会带着这条连接过去
+        job.progress
+            .connection_lost
+            .store(true, std::sync::atomic::Ordering::Release);
+        let spec = job.spec.clone();
+        drop(job);
+        let failed = |reason: &str| {
+            laser_contracts::ToolCallResult::err(format!(
+                "作业取消已请求，但急停 0x18 发送失败：{broken}；{reason}"
+            ))
+        };
+        let Some(spec) = spec else {
+            return failed("没有重连参数，请使用实体急停");
+        };
+        let mut args = laser_contracts::LaserSafeActionArgs {
+            action: "emergency_stop".into(),
+            confirmed: Some(true),
+            ..Default::default()
+        };
+        apply_spec_to_safe_action(&mut args, &spec);
+        let dead = std::sync::Arc::new(DeadLinks::default());
+        dead.add(link);
+        let result = self.stop_address_avoiding(&args, Some(&spec), &Default::default(), &dead);
+        if result.success {
+            return result;
         }
-        laser_contracts::ToolCallResult::ok(format!(
-            "{label} 已发送到任务的原设备通道（目标 {}），不代表实际停机，请确认硬件状态",
-            job.target
-        ))
+        failed(&format!("重连后也没能写出：{}", result.result))
     }
 
     /// 停停机状态不明的任务：走它留下的通道，没有就重连后写 `0x18`。
@@ -463,25 +533,63 @@ impl EstopIo {
         spec: Option<&laser_device::ConnectionSpec>,
         give_up: &laser_device::CancellationToken,
     ) -> laser_contracts::ToolCallResult {
-        let (result, session_was_dead) = self.stop_address_once(args, spec, give_up);
-        if session_was_dead {
-            // 借来的空闲长连接其实早断了，已经放掉：同一次按下重连再写
-            return self.stop_address_once(args, spec, give_up).0;
+        self.stop_address_avoiding(args, spec, give_up, &Default::default())
+    }
+
+    /// 同 [`Self::stop_address`]，但不借用 `dead` 里的句柄；借来的连接其实也断了就记进去，同一次按下重连再写一次。
+    fn stop_address_avoiding(
+        &self,
+        args: &laser_contracts::LaserSafeActionArgs,
+        spec: Option<&laser_device::ConnectionSpec>,
+        give_up: &laser_device::CancellationToken,
+        dead: &std::sync::Arc<DeadLinks>,
+    ) -> laser_contracts::ToolCallResult {
+        let (mut result, died) = self.stop_address_once(args, spec, give_up, dead);
+        if let Some(link) = died {
+            dead.add(link);
+            result = self.stop_address_once(args, spec, give_up, dead).0;
+        }
+        if let Some(spec) = spec {
+            self.forget_dead_links(&spec.canonical_target_key(), dead);
         }
         result
     }
 
-    /// 第二项：用的是空闲长连接，而它写不出去或对方已断开。
+    /// 发送线程可能刚好把断掉的句柄带进了“停机状态不明”的记录，从那里也丢掉。
+    fn forget_dead_links(&self, target: &str, dead: &DeadLinks) {
+        let jobs: Vec<_> = self
+            .uncertain_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .filter(|job| laser_device::targets_match_canonical(&job.target, target))
+            .cloned()
+            .collect();
+        for job in jobs {
+            if let Some(link) = job.current_handle().filter(|link| dead.contains(link)) {
+                job.discard_handle(&link);
+            }
+        }
+    }
+
+    /// 第二项：借用的那条已打开的连接，而它写不出去或对方已断开。
     fn stop_address_once(
         &self,
         args: &laser_contracts::LaserSafeActionArgs,
         spec: Option<&laser_device::ConnectionSpec>,
         give_up: &laser_device::CancellationToken,
-    ) -> (laser_contracts::ToolCallResult, bool) {
+        dead: &std::sync::Arc<DeadLinks>,
+    ) -> (
+        laser_contracts::ToolCallResult,
+        Option<std::sync::Weak<dyn laser_device::DeviceTransport>>,
+    ) {
         let lease = std::sync::Arc::new(EstopLease::default());
         let opener: laser_tools::TransportOpener = {
-            let (io, lease, give_up) = (self.clone(), lease.clone(), give_up.clone());
-            std::sync::Arc::new(move |spec, timeout| io.open(spec, timeout, &lease, &give_up))
+            let (io, lease) = (self.clone(), lease.clone());
+            let (give_up, dead) = (give_up.clone(), dead.clone());
+            std::sync::Arc::new(move |spec, timeout| {
+                io.open(spec, timeout, &lease, &give_up, &dead)
+            })
         };
         // 应答是否收干净：不干净的长连接不能还回去复用
         let channel_clean = std::sync::atomic::AtomicBool::new(false);
@@ -494,7 +602,9 @@ impl EstopIo {
             Some(&channel_clean),
         );
         let mut recyclable = None;
-        let mut session_was_dead = false;
+        let banner = result.detail.as_deref().unwrap_or_default();
+        let saw_eof = banner.contains("=eof");
+        let shared = banner.contains("=shared");
         let idle_session = lease
             .idle_session
             .lock()
@@ -502,8 +612,6 @@ impl EstopIo {
             .take();
         if let Some((spec, raw)) = idle_session {
             let target_key = crate::machine_profiles::connection_target_key(&spec);
-            let saw_eof = result.detail.as_deref().is_some_and(|d| d.contains("=eof"));
-            session_was_dead = !result.success || saw_eof;
             let polled = (result.success
                 && channel_clean.load(std::sync::atomic::Ordering::Acquire)
                 && !saw_eof
@@ -563,7 +671,15 @@ impl EstopIo {
                 raw,
             );
         }
-        (result, session_was_dead)
+        let died = lease
+            .borrowed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .filter(|link| {
+                !result.success || saw_eof || (shared && died_after_write(link, || false))
+            });
+        (result, died)
     }
 
     fn clear_live_status(&self, target_key: &str) {
@@ -583,6 +699,7 @@ impl EstopIo {
         timeout: std::time::Duration,
         lease: &EstopLease,
         give_up: &laser_device::CancellationToken,
+        dead: &DeadLinks,
     ) -> Result<Box<dyn laser_device::DeviceTransport>, String> {
         if give_up.is_cancelled() {
             return Err("本次急停已结束，未打开设备连接".to_owned());
@@ -598,7 +715,10 @@ impl EstopIo {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .values()
-                    .find(|j| laser_device::targets_match_canonical(&j.target, &target_desc))
+                    .find(|j| {
+                        laser_device::targets_match_canonical(&j.target, &target_desc)
+                            && !dead.contains(&j.transport)
+                    })
                     .cloned();
                 if let Some(busy) = active_hit {
                     let _ = mark_job_cancelled_in_memory(
@@ -607,13 +727,16 @@ impl EstopIo {
                         &busy.workflow_id,
                     );
                     busy.cancel.cancel();
+                    lease.borrow(&busy.transport);
                     return Some(Box::new(crate::jobs::SharedRealtimeOnlyTransport::new(
                         busy.transport.clone(),
                     ))
                         as Box<dyn laser_device::DeviceTransport>);
                 }
-                let short_io_hit = crate::jobs::short_io_get(&self.short_io_targets, &target_desc);
+                let short_io_hit = crate::jobs::short_io_get(&self.short_io_targets, &target_desc)
+                    .filter(|entry| !dead.contains(&entry.transport));
                 if let Some(entry) = short_io_hit {
+                    lease.borrow(&entry.transport);
                     if let Some(uncertain) = self
                         .uncertain_jobs
                         .lock()
@@ -641,7 +764,9 @@ impl EstopIo {
                     .cloned();
                 if let Some(uncertain) = uncertain_hit {
                     uncertain.cancel.cancel();
-                    if let Some(existing) = uncertain.current_handle() {
+                    if let Some(existing) = uncertain.current_handle().filter(|h| !dead.contains(h))
+                    {
+                        lease.borrow(&existing);
                         if let Some(wait_guard) = uncertain.try_claim_banner_wait() {
                             if let Some(guard) = crate::jobs::register_short_io_target_if_vacant(
                                 &self.short_io_targets,
@@ -745,6 +870,7 @@ impl EstopIo {
                         }
 
                         let existing = session.raw_transport;
+                        lease.borrow(&existing);
                         let guard = crate::jobs::register_short_io_target(
                             &self.short_io_targets,
                             &target_desc,
@@ -807,6 +933,9 @@ impl EstopIo {
             if let Some(borrowed) = try_borrow_existing(try_open_guard.is_some()) {
                 return Ok(borrowed);
             }
+        }
+        if matches!(spec, laser_device::ConnectionSpec::Serial { .. }) {
+            dead.wait_released(&target_desc, || self.forget_dead_links(&target_desc, dead))?;
         }
         let was_fallback = try_open_guard.is_none();
         let opened: Box<dyn laser_device::DeviceTransport> = Box::new(
