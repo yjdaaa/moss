@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
 import { showAlert, showEstopResult } from "../appDialog.js";
-import { applyJobPoll, markStopRequested, startJobPolling } from "../approvalJobMonitor.js";
+import {
+  applyJobPoll,
+  launchNotStartedMessage,
+  markStopRequested,
+  pollLaunchStatusAndVoid,
+  startJobPolling,
+} from "../approvalJobMonitor.js";
 import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
@@ -13,6 +19,7 @@ import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
  * 查询失败不等于任务失败；轮询互不重叠，旧请求不能覆盖新任务。
  */
 export function useTrackedJob({
+  onNotStarted = null,
   postJsonFn = postJson,
   sendEstopFn = sendEstopRequest,
   trackEstopFn = trackEstop,
@@ -27,6 +34,7 @@ export function useTrackedJob({
 
   const depsRef = useRef(null);
   depsRef.current = {
+    onNotStarted,
     postJsonFn,
     sendEstopFn,
     trackEstopFn,
@@ -38,18 +46,50 @@ export function useTrackedJob({
   const jobId = job?.id;
   const jobKind = job?.kind;
   const jobStatus = job?.status;
+  const jobLaunchId = job?.launchId || "";
 
   useEffect(() => {
     if (!jobId || TERMINAL_STATUSES.has(jobStatus)) return undefined;
-    const [id, kind] = [jobId, jobKind];
+    const [id, kind, launchId] = [jobId, jobKind, jobLaunchId];
     return depsRef.current.startPollingFn(
       (signal) =>
-        kind === "calibration"
-          ? depsRef.current.postJsonFn("/api/material-lab/status", { calibration_id: id }, { signal })
-          : depsRef.current.postJsonFn("/api/workflow", { action: "status", workflow_id: id }, { signal }),
-      (res) => setJob((current) => applyJobPoll(current, id, kind, res)),
+        pollLaunchStatusAndVoid({
+          launchId,
+          signal,
+          fetchStatus: (sig) =>
+            kind === "calibration"
+              ? depsRef.current.postJsonFn(
+                  "/api/material-lab/status",
+                  { calibration_id: id, ...(launchId ? { launch_id: launchId } : {}) },
+                  { signal: sig },
+                )
+              : depsRef.current.postJsonFn(
+                  "/api/workflow",
+                  { action: "status", workflow_id: id, ...(launchId ? { launch_id: launchId } : {}) },
+                  { signal: sig },
+                ),
+          voidLaunch: (lid, sig) =>
+            depsRef.current.postJsonFn("/api/launches/void", { launch_id: lid }, { signal: sig }),
+        }),
+      (res) => {
+        const current = jobRef.current;
+        const next = applyJobPoll(current, id, kind, res);
+        if (next && next.launchVoidConfirmed) {
+          jobRef.current = null;
+          setJob(null);
+          depsRef.current.onNotStarted?.(next);
+          const msg = launchNotStartedMessage(next);
+          void depsRef.current.showAlertFn(msg, {
+            title: next.launchState === "rejected" ? "发送未启动" : "没有发出去 · 可以重试",
+            tone: "warning",
+          });
+          return;
+        }
+        jobRef.current = next;
+        setJob(next);
+      },
     );
-  }, [jobId, jobKind, jobStatus]);
+  }, [jobId, jobKind, jobStatus, jobLaunchId]);
 
   const emergencyStop = useCallback(async () => {
     const current = jobRef.current;

@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson as defaultPostJson } from "../../api/client.js";
 import { showAlert, showConfirm, showEstopResult } from "../../appDialog.js";
-import { applyJobPoll, startJobPolling } from "../../approvalJobMonitor.js";
+import {
+  applyJobPoll,
+  createLaunchId,
+  launchNotStartedMessage,
+  pollLaunchStatusAndVoid,
+  startJobPolling,
+} from "../../approvalJobMonitor.js";
 import { settleInFlight, trackInFlight } from "../../app/inFlightTargets.js";
 import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "../../calibrationWizard.js";
 import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../confirmSend.js";
@@ -17,6 +23,7 @@ import { estopPressCount } from "../../estopBus.js";
 import {
   estopTargetArgs,
   estopTargetFromDescription,
+  formatEstopTargetLabel,
   visibleEstopContext,
   withConnectedEstopTarget,
 } from "../../globalEstop.js";
@@ -154,13 +161,13 @@ function friendlyPollOutcome(outcome, job, res, { isWizard = false } = {}) {
   if (outcome.notStarted) {
     return {
       ...outcome,
-      status: "没有发出去，机器未启动，可以重试。",
+      status: launchNotStartedMessage(job),
     };
   }
-  if (job?.notStartedCount > 0) {
+  if (job?.awaitingLaunch && job?.connectionLost) {
     return {
       ...outcome,
-      status: "结果未知（连接中断或超时），正在确认后端是否启动，请不要重复开始；需要停机请按急停。",
+      status: "状态未知：结果未知（连接中断或超时），正在按启动编号核实，请不要重复开始；需要停机请按急停。",
     };
   }
   if (job?.connectionLost) {
@@ -458,10 +465,18 @@ export function useTestBurn({
     targetKey: currentTargetKey,
   });
 
+  // A8：外壳层 shellTestBurn 与“让它刻得更准”共用实例，向导图案按图案记录自己的材料/厚度与机器上下文判过期，
+  // 防止外壳 testBurnSheet 停在默认材料时误把新材料的校准图案判成过期（当前页面换材料由 matchingPatternFor 过滤）
   const wizardPatternStale = isWizardPatternStale({
     pattern: matrixPreview,
-    material,
-    thickness,
+    material: matrixPreview?.wizard_pattern ? (matrixPreview.material || material) : material,
+    thickness: matrixPreview?.wizard_pattern
+      ? (matrixPreview.surface_entry
+          ? "surface"
+          : matrixPreview.thickness_mm != null
+            ? String(matrixPreview.thickness_mm)
+            : thickness)
+      : thickness,
     savedContextSig: wizardContextSig,
     currentContextSig: currentWizardContextSig,
   });
@@ -472,6 +487,10 @@ export function useTestBurn({
 
   const matrixStaleRef = useRef(matrixStale);
   matrixStaleRef.current = matrixStale;
+  const wizardContextSigRef = useRef(wizardContextSig);
+  wizardContextSigRef.current = wizardContextSig;
+  const currentWizardContextSigRef = useRef(currentWizardContextSig);
+  currentWizardContextSigRef.current = currentWizardContextSig;
   const matrixIdRef = useRef(matrixId);
   matrixIdRef.current = matrixId;
   const matrixPreviewRef = useRef(matrixPreview);
@@ -492,8 +511,8 @@ export function useTestBurn({
     };
   }, []);
 
-  // 顶栏常驻急停与「停止」共用：仅在试刻进行中，或材料/试刻界面可见且已连着机器时认领；
-  // 没连机器且没在试刻时不按表单里存的旧地址猜设备（2026-12-26）
+  // A6：顶栏常驻急停与「停止」共用——在途试刻时停试刻目标（可见时一并涵盖实际已连接设备）；
+  // 没在试刻时只发实际已连接设备（由 withConnectedEstopTarget 按后端 target_key 提供），绝不向表单残存旧地址发急停
   const handleStopMatrix = usePageEmergencyStop(
     () => withConnectedEstopTarget(
       isMatrixRunning
@@ -511,27 +530,25 @@ export function useTestBurn({
             ),
             ...(active ? {} : { consume: false }),
           }
-        : active && connectionStatus?.connected === true
-          ? {
-              ...visibleEstopContext(
-                "",
-                estopTargetArgs({
-                  connection_mode: machine?.connectionMode,
-                  port: machine?.serialPort,
-                  baudrate: machine?.baudrate,
-                  network_host: machine?.networkHost,
-                  network_telnet_port: machine?.telnetPort,
-                }),
-                matrixSendState?.target,
-              ),
-            }
-          : [],
+        : [],
       active ? connectionStatus : null,
     ),
-    (outcome, run) => {
+    (outcome, run, reportContexts = []) => {
+      const targetLabels = [
+        ...new Set(
+          [reportContexts]
+            .flat()
+            .map((ctx) => formatEstopTargetLabel(ctx?.target))
+            .filter(Boolean),
+        ),
+      ];
+      const targetLabel = targetLabels.join("、");
+      const rawMsg = outcome.message || (outcome.kind === "sent" ? "急停已发送" : "停止发送失败");
+      const failedDetail =
+        targetLabel && !rawMsg.includes(targetLabel) ? `${targetLabel}：${rawMsg}` : rawMsg;
       const msg = outcome.kind === "sent"
-        ? `${outcome.message || "急停已发送"}。软件停止不等于断电，请到机器旁确认；必要时按实体急停。`
-        : `${outcome.message || "停止发送失败"}。请立即按机器实体急停按钮！`;
+        ? `${rawMsg}。软件停止不等于断电，请到机器旁确认；必要时按实体急停。`
+        : `${failedDetail}。请立即按机器实体急停按钮！`;
       setMatrixStatus(msg);
       void showEstopResult(msg, {
         run,
@@ -577,7 +594,10 @@ export function useTestBurn({
   }, [applyLabIntent]);
 
   const startMatrixPolling = useCallback(
-    (calibrationId, { initialTarget = null, persist = restoreActive, dispatchedAt = nowRef.current() } = {}) => {
+    (
+      calibrationId,
+      { initialTarget = null, persist = restoreActive, launchId = "", awaitingLaunch = false } = {},
+    ) => {
       matrixPollRef.current?.();
       activeInFlightIdRef.current = calibrationId;
       trackInFlight(calibrationId, initialTarget || null);
@@ -586,15 +606,30 @@ export function useTestBurn({
         kind: "calibration",
         status: "sending",
         progress: null,
-        startedAt: dispatchedAt,
-        notStartedCount: 0,
-        notStartedConfirmed: false,
+        launchId: launchId || "",
+        awaitingLaunch: Boolean(awaitingLaunch),
+        connectionLost: Boolean(awaitingLaunch),
       };
       const stop = startJobPollingRef.current(
-        (signal) => postJsonRef.current("/api/material-lab/status", { calibration_id: calibrationId }, { signal }),
+        (signal) =>
+          pollLaunchStatusAndVoid({
+            launchId: state.launchId,
+            signal,
+            fetchStatus: (sig) =>
+              postJsonRef.current(
+                "/api/material-lab/status",
+                {
+                  calibration_id: calibrationId,
+                  ...(state.launchId ? { launch_id: state.launchId } : {}),
+                },
+                { signal: sig },
+              ),
+            voidLaunch: (lid, sig) =>
+              postJsonRef.current("/api/launches/void", { launch_id: lid }, { signal: sig }),
+          }),
         (res) => {
           if (!mountedRef.current) return;
-          state = applyJobPoll(state, calibrationId, "calibration", res, { now: nowRef.current() });
+          state = applyJobPoll(state, calibrationId, "calibration", res);
           const rawOutcome = matrixPollOutcome(matrixSendStateRef.current, state, res);
           const isWizard = Boolean(matrixPreviewRef.current?.wizard_pattern || res?.data?.result?.wizard_pattern);
           const outcome = friendlyPollOutcome(rawOutcome, state, res, { isWizard });
@@ -1084,13 +1119,37 @@ export function useTestBurn({
    */
   const handleSendMatrix = useCallback(
     async (options = null) => {
-      const { overrideRecord = null, structuredDialog = true } = options || {};
+      const {
+        overrideRecord = null,
+        structuredDialog = true,
+        expectedSelectionRef = null,
+      } = options || {};
       if (matrixBusyRef.current) return undefined;
       return runExclusive(sendMatrixFlowRef, async () => {
         if (matrixBusyRef.current) return { ok: false, reason: "busy" };
         const activeId = overrideRecord?.calibration_id || matrixIdRef.current;
         const activePreview = overrideRecord || matrixPreviewRef.current;
-        if (!overrideRecord && matrixStaleRef.current) {
+        const isCurrentSendStale = () => {
+          if (activePreview?.wizard_pattern) {
+            const sel = expectedSelectionRef?.current;
+            return isWizardPatternStale({
+              pattern: activePreview,
+              material: sel?.material || activePreview.material || material,
+              thickness:
+                sel?.thickness != null && sel.thickness !== ""
+                  ? sel.thickness
+                  : activePreview.surface_entry
+                    ? "surface"
+                    : activePreview.thickness_mm != null
+                      ? String(activePreview.thickness_mm)
+                      : thickness,
+              savedContextSig: wizardContextSigRef.current,
+              currentContextSig: currentWizardContextSigRef.current,
+            });
+          }
+          return matrixStaleRef.current;
+        };
+        if (!overrideRecord && isCurrentSendStale()) {
           showAlert("材料或参数改过了，请先重新生成预览再开始。", {
             title: "测试图已过期",
             tone: "warning",
@@ -1169,6 +1228,13 @@ export function useTestBurn({
           });
           return { ok: false, reason: "stale_during_confirm" };
         }
+        if (isCurrentSendStale()) {
+          showAlert("确认期间材料或参数改过了，已拦截发送，请重新生成预览。", {
+            title: "测试图已过期",
+            tone: "warning",
+          });
+          return { ok: false, reason: "stale_during_confirm" };
+        }
         if (blockIfMatrixDeviceUnavailable()) return { ok: false, reason: "device_unavailable" };
         if (connectionTargetKey(labConnectionFormRef.current) !== expectedTargetKey) {
           const msg = "确认期间目标设备已变更，已拦截发送，请核对设备后再重新发送。";
@@ -1193,21 +1259,28 @@ export function useTestBurn({
 
         matrixBusyRef.current = true;
         startMatrixBusy(`正在连接 ${built.targetLabel} 并准备试刻…`);
-        const dispatchedAt = nowRef.current();
+        const launchId = createLaunchId(nowRef.current());
         const estopTarget = estopTargetArgs(built.estopForm);
         trackInFlight(activeId, estopTarget);
         try {
           const postJson = postJsonRef.current;
-          const sendPayload = dryRunAtConfirm
-            ? { ...built.payload, require_dry_run: true }
-            : built.payload;
+          const sendPayload = {
+            ...built.payload,
+            launch_id: launchId,
+            ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
+          };
           const res = await postJson("/api/material-lab/send", sendPayload);
           const outcome = friendlySendOutcome(matrixSendOutcome(res, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
           if (outcome.poll) {
             const resolvedTarget = estopTargetFromDescription(res?.data?.result?.send_result?.target) || estopTarget;
-            startMatrixPolling(activeId, { initialTarget: resolvedTarget, persist: restoreActive, dispatchedAt });
+            startMatrixPolling(activeId, {
+              initialTarget: resolvedTarget,
+              persist: restoreActive,
+              launchId,
+              awaitingLaunch: outcome.kind === "unknown",
+            });
             persistRunning();
           } else {
             settleInFlight(activeId);
@@ -1220,11 +1293,16 @@ export function useTestBurn({
           }
           return { ok: outcome.kind === "sending" || outcome.kind === "unknown", outcome };
         } catch {
-          // 请求可能已发出：与 status 0 一样按“结果未知”持续跟踪，绝不报失败、绝不结清急停目标
+          // 请求可能已发出：与 status 0 一样按“结果未知”持续按启动编号核实，绝不报失败、绝不结清急停目标
           const outcome = friendlySendOutcome(matrixSendOutcome({ ok: false, status: 0, data: null }, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
-          startMatrixPolling(activeId, { initialTarget: estopTarget, persist: restoreActive, dispatchedAt });
+          startMatrixPolling(activeId, {
+            initialTarget: estopTarget,
+            persist: restoreActive,
+            launchId,
+            awaitingLaunch: true,
+          });
           persistRunning();
           return { ok: true, outcome };
         }

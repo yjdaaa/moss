@@ -42,9 +42,25 @@ impl ApiService {
                 .launching_workflows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut matched_launching = false;
+            for rec in launching.launches.values() {
+                if rec.record_id.as_deref() == Some(id)
+                    && matches!(
+                        rec.phase,
+                        crate::jobs::LaunchPhase::Materializing
+                            | crate::jobs::LaunchPhase::Connecting
+                    )
+                {
+                    rec.cancel.cancel();
+                    matched_launching = true;
+                }
+            }
             if let Some(token) = launching.active.get(id) {
                 token.cancel();
                 return Some(launching.active_targets.get(id).cloned());
+            }
+            if matched_launching {
+                return Some(None);
             }
         }
         let running = self
@@ -2249,6 +2265,14 @@ impl ApiService {
                 "host_shutting_down",
             );
         }
+        let require_dry_run = object.get("require_dry_run").and_then(|v| v.as_bool()) == Some(true);
+        if require_dry_run && !self.is_dry_run_active() {
+            return failed(
+                400,
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG.into(),
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+            );
+        }
         if self.is_dry_run_active()
             && let Err(hit) = laser_device::check_gcode_lines_for_dry_run(&lines)
         {
@@ -2422,6 +2446,16 @@ impl ApiService {
             (transport, recyclable_raw, job)
         };
         let is_dry_run = transport.dry_run_policy().is_some();
+        if require_dry_run && !is_dry_run {
+            if let Ok(mut jobs) = self.active_jobs.lock() {
+                jobs.remove(&job_id);
+            }
+            return failed(
+                400,
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG.into(),
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+            );
+        }
         struct ActivePreflightCleanup {
             active_jobs: ActiveJobs,
             uncertain_jobs: UncertainJobs,

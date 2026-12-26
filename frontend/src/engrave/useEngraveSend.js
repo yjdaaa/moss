@@ -2,7 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
 import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../appDialog.js";
-import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
+import {
+  applyJobPoll,
+  createLaunchId,
+  jobSafetyNotice,
+  launchNotStartedMessage,
+  pollLaunchStatusAndVoid,
+  startJobPolling,
+} from "../approvalJobMonitor.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import {
   buildConfirmSendPayload,
@@ -251,53 +258,80 @@ export function useEngraveSend({
   );
 
   // 查询失败保留最后已知任务状态，绝不撤掉停止与急停控制；
-  // 后端在观察窗口后连续明确回答未启动（preview_ready）时结清登记、恢复可开刻并提示可重试
+  // 携带 launchId 时严格以后端登记与原子作废为准：只有后端确认已作废/未启动才解锁，绝不靠计时猜测（r142）
   const startStatusPolling = useCallback(
-    (workflowId, initialProgress = sendProgressRef.current, { dispatchedAt = nowRef.current() } = {}) => {
+    (
+      workflowId,
+      initialProgress = sendProgressRef.current,
+      { launchId = "", awaitingLaunch = false, resumeFallback = null } = {},
+    ) => {
       pollingCleanupRef.current?.();
       let state = {
         id: workflowId,
         kind: "workflow",
         status: "sending",
         progress: initialProgress,
-        startedAt: dispatchedAt,
-        notStartedCount: 0,
-        notStartedConfirmed: false,
+        launchId: launchId || "",
+        awaitingLaunch: Boolean(awaitingLaunch),
+        connectionLost: Boolean(awaitingLaunch),
       };
       const stop = startJobPollingRef.current(
-        (signal) => postJsonRef.current("/api/workflow", { action: "status", workflow_id: workflowId }, { signal }),
+        (signal) =>
+          pollLaunchStatusAndVoid({
+            launchId: state.launchId,
+            signal,
+            fetchStatus: (sig) =>
+              postJsonRef.current(
+                "/api/workflow",
+                {
+                  action: "status",
+                  workflow_id: workflowId,
+                  ...(state.launchId ? { launch_id: state.launchId } : {}),
+                },
+                { signal: sig },
+              ),
+            voidLaunch: (lid, sig) =>
+              postJsonRef.current("/api/launches/void", { launch_id: lid }, { signal: sig }),
+          }),
         (res) => {
-          state = applyJobPoll(state, workflowId, "workflow", res, { now: nowRef.current() });
-          if (state.notStartedConfirmed) {
+          state = applyJobPoll(state, workflowId, "workflow", res);
+          if (state.launchVoidConfirmed) {
             stop();
             settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
-            overlayStatusRef.current = "pending";
-            activeWorkflowIdRef.current = "";
-            activeWorkflowRef.current = null;
-            sendProgressRef.current = null;
-            setOverlayStatus("pending");
-            setActiveWorkflowId("");
-            setSendProgress(null);
-            const msg = "没有发出去，机器未启动，可以重试。";
+            if (resumeFallback) {
+              overlayStatusRef.current = resumeFallback.status || "cancelled";
+              activeWorkflowIdRef.current = workflowId;
+              activeWorkflowRef.current = resumeFallback.workflow || activeWorkflowRef.current;
+              sendProgressRef.current = resumeFallback.progress ?? null;
+              setOverlayStatus(overlayStatusRef.current);
+              setActiveWorkflowId(workflowId);
+              setSendProgress(resumeFallback.progress ?? null);
+            } else {
+              overlayStatusRef.current = "pending";
+              activeWorkflowIdRef.current = "";
+              activeWorkflowRef.current = null;
+              sendProgressRef.current = null;
+              setOverlayStatus("pending");
+              setActiveWorkflowId("");
+              setSendProgress(null);
+            }
+            const msg = launchNotStartedMessage(state);
+            const title = state.launchState === "rejected" ? "发送未启动" : "没有发出去 · 可以重试";
             setPollSafetyNotice(msg);
             latestRef.current.onLog?.("DISPATCH", msg, "warn");
-            void showAlertRef.current(msg, { title: "没有发出去 · 可以重试", tone: "warning" });
-            return;
-          }
-          if (state.notStartedCount > 0) {
-            // 仍在避开请求在途窗口期间：保持在途锁定与原“结果未知”提示，不提前放行
+            void showAlertRef.current(msg, { title, tone: "warning" });
             return;
           }
           if (state.connectionLost) {
-            setPollSafetyNotice("状态未知：无法查询设备，机器可能仍在运行。正在重试，请保留急停并到现场确认。");
+            setPollSafetyNotice(jobSafetyNotice(state));
             if (state.pollFailures === 1) {
               latestRef.current.onLog?.("POLL", "设备状态暂时未知，继续查询；不把通信异常当作停机", "warn");
             }
             return;
           }
           setPollSafetyNotice((notice) => (notice.startsWith("状态未知") ? "" : notice));
-          const sr = res?.data?.result?.send_result || {};
+          const sr = res?.data?.result?.launch?.send_result || res?.data?.result?.send_result || {};
           if (sr.last_status_report) {
             const target = sr.target || state.progress?.target || connectionFormRef?.current;
             recordControllerOverride(target, sr.last_status_report);
@@ -685,14 +719,16 @@ export function useEngraveSend({
       latestRef.current.onLog?.("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
 
       const liveDeviceConnection = deviceConnectionRef?.current;
+      const launchId = createLaunchId(nowRef.current());
       const sendExtras = {
+        launch_id: launchId,
         ...(useOfflineSd ? { offline_sd: true } : {}),
         ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
       };
       const payload = buildConfirmSendPayload(
         expectedWorkflowId,
         workbenchConnectionFields(liveDeviceConnection),
-        Object.keys(sendExtras).length > 0 ? sendExtras : null,
+        sendExtras,
       );
       // 开刻新任务前清空上一件残留的进度、断点与状态提示，防止失败或结果未知时把上一件断点串给新任务
       sendProgressRef.current = null;
@@ -701,99 +737,99 @@ export function useEngraveSend({
       activeWorkflowIdRef.current = expectedWorkflowId;
       activeWorkflowRef.current = workflowForPrompt;
       setActiveWorkflowId(expectedWorkflowId);
-      const dispatchedAt = nowRef.current();
       trackInFlightRef.current(expectedWorkflowId, estopTargetArgs(connectionFormRef?.current));
 
-      const res = await postJsonRef.current("/api/workflow", payload);
-      if (isApprovalRequiredResponse(res)) {
-        settleInFlightRef.current(expectedWorkflowId);
-        activeWorkflowIdRef.current = "";
-        activeWorkflowRef.current = null;
-        setActiveWorkflowId("");
-        const msg = approvalPendingMessage(res, "开始雕刻");
-        overlayStatusRef.current = "pending";
-        setOverlayStatus("pending");
-        latestRef.current.onLog?.("DISPATCH", msg, "warn");
-        void showAlertRef.current(msg, { title: "等待桌面审批", tone: "info" });
-        return false;
-      }
-      if (res?.ok && res.data?.success) {
-        const confirmedSha =
-          prompt.sha256
-          || res.data.result?.confirmation_snapshot?.gcode_sha256
-          || res.data.result?.artifacts?.gcode_sha256
-          || "";
-        if (confirmedSha) {
-          setLastSentSha256(confirmedSha);
-          persistLastSentSha(confirmedSha);
+      try {
+        const res = await postJsonRef.current("/api/workflow", payload);
+        if (isApprovalRequiredResponse(res)) {
+          settleInFlightRef.current(expectedWorkflowId);
+          activeWorkflowIdRef.current = "";
+          activeWorkflowRef.current = null;
+          setActiveWorkflowId("");
+          const msg = approvalPendingMessage(res, "开始雕刻");
+          overlayStatusRef.current = "pending";
+          setOverlayStatus("pending");
+          latestRef.current.onLog?.("DISPATCH", msg, "warn");
+          void showAlertRef.current(msg, { title: "等待桌面审批", tone: "info" });
+          return false;
         }
-        const sr = res.data.result?.send_result || {};
-        const resolvedTarget = estopTargetFromDescription(sr.target);
-        if (resolvedTarget) trackInFlightRef.current(expectedWorkflowId, resolvedTarget);
-        const total = sr.total_lines || latestRef.current.gcodeLineCount;
-        const parsedProgress = sendProgressFromResult(sr);
-        const initialProgress = parsedProgress
-          ? { ...parsedProgress, sent: 0, total }
-          : { sent: 0, total, target: sr.target || "" };
-        setSendProgress(initialProgress);
-        if (Array.isArray(initialProgress.warnings)) {
-          for (const warn of initialProgress.warnings) {
-            latestRef.current.onLog?.("GATE", warn, "warn");
+        if (res?.ok && res.data?.success) {
+          const confirmedSha =
+            prompt.sha256
+            || res.data.result?.confirmation_snapshot?.gcode_sha256
+            || res.data.result?.artifacts?.gcode_sha256
+            || "";
+          if (confirmedSha) {
+            setLastSentSha256(confirmedSha);
+            persistLastSentSha(confirmedSha);
           }
+          const sr = res.data.result?.send_result || {};
+          const resolvedTarget = estopTargetFromDescription(sr.target);
+          if (resolvedTarget) trackInFlightRef.current(expectedWorkflowId, resolvedTarget);
+          const total = sr.total_lines || latestRef.current.gcodeLineCount;
+          const parsedProgress = sendProgressFromResult(sr);
+          const initialProgress = parsedProgress
+            ? { ...parsedProgress, sent: 0, total }
+            : { sent: 0, total, target: sr.target || "" };
+          setSendProgress(initialProgress);
+          if (Array.isArray(initialProgress.warnings)) {
+            for (const warn of initialProgress.warnings) {
+              latestRef.current.onLog?.("GATE", warn, "warn");
+            }
+          }
+          latestRef.current.onLog?.("STREAM", `进度同步: 0% (0 / ${total} 行)`, "info");
+          overlayStatusRef.current = "running";
+          setOverlayStatus("running");
+          startStatusPolling(expectedWorkflowId, initialProgress, { launchId, awaitingLaunch: false });
+          latestRef.current.onSendAccepted?.(res.data.result);
+          return true;
         }
-        latestRef.current.onLog?.("STREAM", `进度同步: 0% (0 / ${total} 行)`, "info");
-        overlayStatusRef.current = "running";
-        setOverlayStatus("running");
-        startStatusPolling(expectedWorkflowId, initialProgress, { dispatchedAt });
-        latestRef.current.onSendAccepted?.(res.data.result);
-        return true;
-      }
-      if (res?.status === 0) {
-        // 请求没有回音：按“结果未知”处理，绝不报失败、不放开重发，保留停止与急停绑定，并允许收起弹层
+        if (res?.status === 0) {
+          // 请求没有回音：按“结果未知”处理，绝不报失败、不放开重发，保留停止与急停绑定，并允许收起弹层
+          const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
+          const unknownProgress = sendProgressForUnknownResult(null, latestRef.current.gcodeLineCount, canonicalTarget);
+          sendProgressRef.current = unknownProgress;
+          setSendProgress(unknownProgress);
+          const warn = "状态未知：发送请求断连或超时，后端可能已开始加工，正在按启动编号核实，请勿重复发送；必要时请按急停。";
+          overlayStatusRef.current = "running";
+          setOverlayStatus("running");
+          setPollSafetyNotice(warn);
+          latestRef.current.onLog?.("DISPATCH", warn, "warn");
+          void showAlertRef.current(warn, { title: "发送结果未知 · 禁止盲目重发", tone: "warning" });
+          startStatusPolling(expectedWorkflowId, unknownProgress, { launchId, awaitingLaunch: true });
+          return false;
+        }
+
+        settleInFlightRef.current(expectedWorkflowId);
+        const sendError = parseConfirmSendError(res, "发送门禁拦截或连接失败");
+        const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
+        if (isMachineMismatch) {
+          activeWorkflowIdRef.current = "";
+          activeWorkflowRef.current = null;
+          setActiveWorkflowId("");
+        }
+        const nextStatus = isMachineMismatch ? "pending" : "failed";
+        overlayStatusRef.current = nextStatus;
+        setOverlayStatus(nextStatus);
+        latestRef.current.onLog?.("DISPATCH", sendError.message, isMachineMismatch ? "warn" : "error");
+        void showAlertRef.current(sendError.message, {
+          title: sendError.title,
+          tone: isMachineMismatch ? "warning" : "error",
+        });
+        return false;
+      } catch (e) {
         const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
         const unknownProgress = sendProgressForUnknownResult(null, latestRef.current.gcodeLineCount, canonicalTarget);
         sendProgressRef.current = unknownProgress;
         setSendProgress(unknownProgress);
-        const warn = "发送请求断连或超时，后端可能已开始加工，正在持续查询原任务状态，请勿重复发送；必要时请按急停。";
+        const warn = `状态未知：发送网络异常（${e.message}），后端可能已启动任务，正在按启动编号核实，请勿重复发送。`;
         overlayStatusRef.current = "running";
         setOverlayStatus("running");
         setPollSafetyNotice(warn);
         latestRef.current.onLog?.("DISPATCH", warn, "warn");
-        void showAlertRef.current(warn, { title: "发送结果未知 · 禁止盲目重发", tone: "warning" });
-        startStatusPolling(expectedWorkflowId, unknownProgress, { dispatchedAt });
+        startStatusPolling(expectedWorkflowId, unknownProgress, { launchId, awaitingLaunch: true });
         return false;
       }
-
-      settleInFlightRef.current(expectedWorkflowId);
-      const sendError = parseConfirmSendError(res, "发送门禁拦截或连接失败");
-      const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
-      if (isMachineMismatch) {
-        activeWorkflowIdRef.current = "";
-        activeWorkflowRef.current = null;
-        setActiveWorkflowId("");
-      }
-      const nextStatus = isMachineMismatch ? "pending" : "failed";
-      overlayStatusRef.current = nextStatus;
-      setOverlayStatus(nextStatus);
-      latestRef.current.onLog?.("DISPATCH", sendError.message, isMachineMismatch ? "warn" : "error");
-      void showAlertRef.current(sendError.message, {
-        title: sendError.title,
-        tone: isMachineMismatch ? "warning" : "error",
-      });
-      return false;
-    } catch (e) {
-      const deviceConnection = deviceConnectionRef?.current;
-      const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
-      const unknownProgress = sendProgressForUnknownResult(null, latestRef.current.gcodeLineCount, canonicalTarget);
-      sendProgressRef.current = unknownProgress;
-      setSendProgress(unknownProgress);
-      const warn = `发送网络异常（${e.message}），后端可能已启动任务，正在查询原任务状态，请勿重复发送。`;
-      overlayStatusRef.current = "running";
-      setOverlayStatus("running");
-      setPollSafetyNotice(warn);
-      latestRef.current.onLog?.("DISPATCH", warn, "warn");
-      startStatusPolling(expectedWorkflowId, unknownProgress, { dispatchedAt: nowRef.current() });
-      return false;
     } finally {
       sendInFlightRef.current = false;
     }
@@ -1097,82 +1133,112 @@ export function useEngraveSend({
         latestRef.current.onLog?.("DISPATCH", `正在从第 ${startLine} 行发起断点续雕，剩余代码即将继续流式下发...`, "info");
 
         const liveDeviceConnection = deviceConnectionRef?.current;
+        const launchId = createLaunchId(nowRef.current());
         const payload = {
           action: "resume",
           workflow_id: targetWfId,
           confirmed: true,
+          launch_id: launchId,
           ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
           ...workbenchConnectionFields(liveDeviceConnection),
+        };
+        const resumeFallback = {
+          status: targetStatus || "cancelled",
+          progress: targetProgress,
+          workflow: targetWorkflow,
         };
         activeWorkflowIdRef.current = targetWfId;
         activeWorkflowRef.current = targetWorkflow;
         setActiveWorkflowId(targetWfId);
         trackInFlightRef.current(targetWfId, estopTargetArgs(connectionFormRef?.current));
 
-        const res = await postJsonRef.current("/api/workflow", payload);
-        if (isApprovalRequiredResponse(res)) {
-          settleInFlightRef.current(targetWfId);
-          activeWorkflowIdRef.current = prevActiveWorkflowId;
-          activeWorkflowRef.current = prevActiveWorkflow;
-          setActiveWorkflowId(prevActiveWorkflowId);
-          const msg = approvalPendingMessage(res, "断点续雕");
-          overlayStatusRef.current = prevOverlayStatus;
-          setOverlayStatus(prevOverlayStatus);
-          latestRef.current.onLog?.("DISPATCH", msg, "warn");
-          void showAlertRef.current(msg, { title: "等待桌面审批", tone: "info" });
-          return false;
-        }
-        if (res?.ok && res.data?.success) {
-          const sr = res.data.result?.send_result || {};
-          const resolvedTarget = estopTargetFromDescription(sr.target);
-          if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);
-          const total = sr.total_lines || targetProgress?.total || sendProgressRef.current?.total || 0;
-          const sent = sr.lines_sent || targetProgress?.sent || sendProgressRef.current?.sent || 0;
-          const nextProgress = sendProgressFromResult(sr) || { sent, total, target: sr.target || "" };
-          setSendProgress(nextProgress);
-          if (Array.isArray(nextProgress.warnings)) {
-            for (const warn of nextProgress.warnings) {
-              latestRef.current.onLog?.("GATE", warn, "warn");
-            }
+        try {
+          const res = await postJsonRef.current("/api/workflow", payload);
+          if (isApprovalRequiredResponse(res)) {
+            settleInFlightRef.current(targetWfId);
+            activeWorkflowIdRef.current = prevActiveWorkflowId;
+            activeWorkflowRef.current = prevActiveWorkflow;
+            setActiveWorkflowId(prevActiveWorkflowId);
+            const msg = approvalPendingMessage(res, "断点续雕");
+            overlayStatusRef.current = prevOverlayStatus;
+            setOverlayStatus(prevOverlayStatus);
+            latestRef.current.onLog?.("DISPATCH", msg, "warn");
+            void showAlertRef.current(msg, { title: "等待桌面审批", tone: "info" });
+            return false;
           }
-          latestRef.current.onLog?.("STREAM", `断点续雕已启动：正在从第 ${startLine}/${total} 行继续执行`, "ok");
-          overlayStatusRef.current = "running";
-          setOverlayStatus("running");
-          startStatusPolling(targetWfId, nextProgress);
-          latestRef.current.onSendAccepted?.(res.data.result);
-          return true;
-        }
-        if (res?.status === 0) {
+          if (res?.ok && res.data?.success) {
+            const sr = res.data.result?.send_result || {};
+            const resolvedTarget = estopTargetFromDescription(sr.target);
+            if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);
+            const total = sr.total_lines || targetProgress?.total || sendProgressRef.current?.total || 0;
+            const sent = sr.lines_sent || targetProgress?.sent || sendProgressRef.current?.sent || 0;
+            const nextProgress = sendProgressFromResult(sr) || { sent, total, target: sr.target || "" };
+            sendProgressRef.current = nextProgress;
+            setSendProgress(nextProgress);
+            if (Array.isArray(nextProgress.warnings)) {
+              for (const warn of nextProgress.warnings) {
+                latestRef.current.onLog?.("GATE", warn, "warn");
+              }
+            }
+            latestRef.current.onLog?.("STREAM", `断点续雕已启动：正在从第 ${startLine}/${total} 行继续执行`, "ok");
+            overlayStatusRef.current = "running";
+            setOverlayStatus("running");
+            startStatusPolling(targetWfId, nextProgress, { launchId, awaitingLaunch: false });
+            latestRef.current.onSendAccepted?.(res.data.result);
+            return true;
+          }
+          if (res?.status === 0) {
+            const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
+            // A5：换任务接着刻时必须按 targetProgress 计算未知进度，绝不能复用上一件任务的 prev
+            const unknownProgress = sendProgressForUnknownResult(
+              targetProgress,
+              totalLines || latestRef.current.gcodeLineCount,
+              canonicalTarget,
+            );
+            sendProgressRef.current = unknownProgress;
+            setSendProgress(unknownProgress);
+            const warn = "状态未知：接着刻的请求断连或超时，后端可能已经继续加工了，正在按启动编号核实，别重复点；必要时请按急停。";
+            overlayStatusRef.current = "running";
+            setOverlayStatus("running");
+            setPollSafetyNotice(warn);
+            latestRef.current.onLog?.("DISPATCH", warn, "warn");
+            void showAlertRef.current(warn, { title: "接着刻结果未知 · 别重复点", tone: "warning" });
+            startStatusPolling(targetWfId, unknownProgress, {
+              launchId,
+              awaitingLaunch: true,
+              resumeFallback,
+            });
+            return false;
+          }
+
+          settleInFlightRef.current(targetWfId);
+          overlayStatusRef.current = "failed";
+          setOverlayStatus("failed");
+          const reason = res?.data?.result || "无法接着刻";
+          latestRef.current.onLog?.("DISPATCH", reason, "error");
+          void showAlertRef.current(reason, { title: "无法接着刻", tone: "error" });
+          return false;
+        } catch (e) {
           const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
-          setSendProgress((prev) => sendProgressForUnknownResult(prev || targetProgress, totalLines || latestRef.current.gcodeLineCount, canonicalTarget));
-          const warn = "接着刻的请求断连或超时，后端可能已经继续加工了，正在持续查任务状态，别重复点；必要时请按急停。";
+          const unknownProgress = sendProgressForUnknownResult(
+            targetProgress,
+            totalLines || latestRef.current.gcodeLineCount,
+            canonicalTarget,
+          );
+          sendProgressRef.current = unknownProgress;
+          setSendProgress(unknownProgress);
+          const warn = `状态未知：恢复发送网络异常（${e.message}），后端可能已启动续雕，正在按启动编号核实，请勿重复续雕。`;
           overlayStatusRef.current = "running";
           setOverlayStatus("running");
           setPollSafetyNotice(warn);
           latestRef.current.onLog?.("DISPATCH", warn, "warn");
-          void showAlertRef.current(warn, { title: "接着刻结果未知 · 别重复点", tone: "warning" });
-          startStatusPolling(targetWfId);
+          startStatusPolling(targetWfId, unknownProgress, {
+            launchId,
+            awaitingLaunch: true,
+            resumeFallback,
+          });
           return false;
         }
-
-        settleInFlightRef.current(targetWfId);
-        overlayStatusRef.current = "failed";
-        setOverlayStatus("failed");
-        const reason = res?.data?.result || "无法接着刻";
-        latestRef.current.onLog?.("DISPATCH", reason, "error");
-        void showAlertRef.current(reason, { title: "无法接着刻", tone: "error" });
-        return false;
-      } catch (e) {
-        const deviceConnection = deviceConnectionRef?.current;
-        const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
-        setSendProgress((prev) => sendProgressForUnknownResult(prev || targetProgress, totalLines || latestRef.current.gcodeLineCount, canonicalTarget));
-        const warn = `恢复发送网络异常（${e.message}），后端可能已启动续雕，正在查询原任务状态，请勿重复续雕。`;
-        overlayStatusRef.current = "running";
-        setOverlayStatus("running");
-        setPollSafetyNotice(warn);
-        latestRef.current.onLog?.("DISPATCH", warn, "warn");
-        startStatusPolling(targetWfId);
-        return false;
       } finally {
         sendInFlightRef.current = false;
       }

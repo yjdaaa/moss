@@ -41,6 +41,9 @@ const ERROR_TEXT = {
   approval_unavailable: "审批服务不可用（本地数据库或审计记录无法写入），没有向设备发送任何指令。",
   desktop_session_required: "只能在 MOSS 桌面端批准。",
   desktop_session_invalid: "桌面会话已失效，请重新打开 MOSS 桌面端。",
+  dry_run_required_but_disabled: "空跑模式已关闭或到期，本次批准已拦截，未向设备发送任何指令；请重新核对确认后再决定是否批准。",
+  dry_run_state_mismatch: "空跑模式状态已变化，与审批卡显示不一致，本次批准已拦截，未向设备发送任何指令；请重新核对确认后再决定是否批准。",
+  launch_voided: "发起方已作废本次启动请求，未向设备发送任何指令。",
   agent_strict_mode_required: "严格模式未开启，Agent 没有运行。请点语音中心顶部的“严格模式”开关开启。",
   agent_config_changed: "工作目录或 CLI 配置已变化，没有运行；请重新发起。",
   agent_capability_missing: "这个 CLI 不能识别或缺少需要的安全参数，没有运行。",
@@ -70,6 +73,16 @@ export const KIND_LABEL = {
 /** 家居控制要在语音中心“家居审批”里核对参数后批准（n67 起不再有独立安全窗口），全局审批卡只负责提醒并跳到那里。 */
 export function approvedInPrivateWindow(kind) {
   return kind === "home_control";
+}
+
+/** 会驱动激光机运动或出光、受空跑模式约束的审批类型。 */
+export function isLaserApprovalKind(kind) {
+  return (
+    kind === "workflow_confirm_send"
+    || kind === "calibration_send"
+    || kind === "framing"
+    || kind === "safe_action"
+  );
 }
 
 export function approvalTagText(kind) {

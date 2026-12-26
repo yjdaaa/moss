@@ -990,3 +990,237 @@ test("【安全】多设备急停失败与未知组合：页面/在途认领另�
     }
   }
 });
+
+test("B2 顶栏急停：连着 A 且 A 直发失败、同时别的设备 B 上也有任务记录时，必须先按任务编号给 A 补发再报告 B", async () => {
+  const { estopResultView } = await import("../src/app/useGlobalEstop.js");
+  const targetA = estopTargetFromDescription("192.0.2.10:23");
+
+  // 1. A 直发失败，但按 job_id 补发 A 成功 -> 必须发出 job_id: "wf-a"，最终报 A 已补发 + 提示 B
+  {
+    const calls = [];
+    const outcome = await triggerTopbarEmergencyStop(
+      jobsReply(
+        { job_id: "wf-a", target: "192.0.2.10:23", state: "running" },
+        { job_id: "wf-b", target: "192.0.2.11:23", state: "unknown" },
+      ),
+      async (_path, body) => {
+        calls.push(body);
+        const ok = body.job_id === "wf-a";
+        return { ok, data: { success: ok, result: ok ? "0x18 已经原任务通道写出" : "直连打开失败" } };
+      },
+      () => false,
+      { connectedTarget: targetA },
+    );
+    assert.ok(
+      calls.some((c) => c.job_id === "wf-a"),
+      `B2：直发失败后即使 B 上有任务也必须按 wf-a 给 A 补发，实际 calls=${JSON.stringify(calls)}`,
+    );
+    assert.equal(outcome.kind, "ambiguous");
+    assert.deepEqual(outcome.jobs.map((j) => j.job_id), ["wf-b"]);
+    assert.equal(outcome.connectedFallback?.kind, "sent");
+    const dialogs = estopResultView(outcome);
+    assert.equal(dialogs.length, 1);
+    assert.match(dialogs[0].message, /已向当前已连接设备补发急停 0x18/);
+    assert.match(dialogs[0].message, /1 个可能仍在运行的任务/);
+  }
+
+  // 2. A 直发与按 job_id 补发都失败，且 B 上有任务 -> 先报 A 失败（含地址），再报 B 多个停止目标且绝不写“已补发急停 0x18”
+  {
+    const calls = [];
+    const outcome = await triggerTopbarEmergencyStop(
+      jobsReply(
+        { job_id: "wf-a", target: "192.0.2.10:23", state: "running" },
+        { job_id: "wf-b", target: "192.0.2.11:23", state: "running" },
+      ),
+      async (_path, body) => {
+        calls.push(body);
+        return { ok: false, data: { success: false, result: "连接被拒绝" } };
+      },
+      () => false,
+      { connectedTarget: targetA },
+    );
+    assert.ok(calls.some((c) => c.job_id === "wf-a"), "B2：必须尝试按 job_id 给 A 补发");
+    assert.equal(outcome.connectedFallback?.kind, "failed");
+    const dialogs = estopResultView(outcome);
+    assert.equal(dialogs.length, 2, `应同时报告 A 失败和 B 未知: ${JSON.stringify(dialogs)}`);
+    assert.equal(dialogs[0].tone, "error");
+    assert.match(dialogs[0].message, /192\.0\.2\.10:23/);
+    assert.doesNotMatch(dialogs[1].message, /已.*补发急停 0x18/, "A7：未证实成功绝不能写已补发急停 0x18");
+  }
+});
+
+test("A7 表驱动全组合矩阵：连着 A/没连 × 任务在 A/B/两台/没有/查询失败 × 成功/失败 × 页面认领与否（40 格每格断言最终显示）", async () => {
+  const { estopResultView } = await import("../src/app/useGlobalEstop.js");
+  const targetA = estopTargetFromDescription("192.0.2.10:23");
+
+  const connectedModes = [
+    { key: "connA", connectedTarget: targetA },
+    { key: "noConn", connectedTarget: null },
+  ];
+  const jobModes = [
+    { key: "jobA", getTargets: jobsReply({ job_id: "wf-a", target: "192.0.2.10:23", state: "running" }) },
+    { key: "jobB", getTargets: jobsReply({ job_id: "wf-b", target: "192.0.2.11:23", state: "running" }) },
+    {
+      key: "bothAB",
+      getTargets: jobsReply(
+        { job_id: "wf-a", target: "192.0.2.10:23", state: "running" },
+        { job_id: "wf-b", target: "192.0.2.11:23", state: "running" },
+      ),
+    },
+    { key: "none", getTargets: jobsReply() },
+    { key: "lookupFailed", getTargets: async () => ({ ok: false, status: 500, data: { success: false } }) },
+  ];
+  const sendModes = [
+    { key: "ok", ok: true, msg: "0x18 已写出" },
+    { key: "fail", ok: false, msg: "写入失败" },
+  ];
+  const pageModes = [
+    { key: "noClaim", claimed: false },
+    { key: "claimA", claimed: true },
+  ];
+
+  let checkedCells = 0;
+  for (const conn of connectedModes) {
+    for (const jm of jobModes) {
+      for (const sm of sendModes) {
+        for (const pm of pageModes) {
+          checkedCells += 1;
+          const label = `${conn.key} | ${jm.key} | ${sm.key} | ${pm.key}`;
+          const bus = new EventTarget();
+          const off = pm.claimed
+            ? onEmergencyStop(
+                createPageEstopResponder(() => ({ jobId: "", target: targetA }), () => {}),
+                bus,
+                { byTarget: true },
+              )
+            : () => {};
+          try {
+            const outcome = await triggerTopbarEmergencyStop(
+              jm.getTargets,
+              async () => ({ ok: sm.ok, data: { success: sm.ok, result: sm.msg } }),
+              (opts) => requestEmergencyStop(bus, opts),
+              { connectedTarget: conn.connectedTarget },
+            );
+            const late = outcome.untargeted ? await outcome.untargeted : undefined;
+            const dialogs = estopResultView(outcome, late);
+            const joined = dialogs.map((d) => `${d.title}:${d.tone}:${d.message}`).join("\n");
+
+            // 全局铁律 1：任务查询失败时，最终弹窗一律包含“其他设备的任务状态未知”
+            if (jm.key === "lookupFailed") {
+              assert.ok(dialogs.length >= 1, `[${label}] lookupFailed 必须有弹窗`);
+              assert.match(joined, /其他设备的任务状态未知/, `[${label}] 必须提示其他设备的任务状态未知: ${joined}`);
+            }
+
+            // 全局铁律 2：任何时候若发送失败（sm.key === "fail"），绝不能出现“已补发急停 0x18”或“已向当前已连接设备补发”
+            if (sm.key === "fail") {
+              assert.doesNotMatch(joined, /已.*补发急停 0x18/, `[${label}] 失败时不得谎称已补发: ${joined}`);
+              assert.doesNotMatch(joined, /已按当前已连接设备补发/, `[${label}] 失败时不得谎称已补发: ${joined}`);
+            }
+
+            // 全局铁律 3：按单元格精确验证最终显示内容
+            if (jm.key === "bothAB") {
+              assert.ok(dialogs.length >= 1, `[${label}] bothAB 必须有提示`);
+              assert.match(joined, /检测到 \d+ 个可能仍在运行的任务/, `[${label}] 必须提示检测到多个任务: ${joined}`);
+              if (conn.key === "noConn" && !pm.claimed && sm.key === "ok") {
+                assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+              } else {
+                assert.match(joined, /多个停止目标/, `[${label}] 必须提示多个停止目标: ${joined}`);
+              }
+              const expectFallbackSent = conn.key === "connA" && !pm.claimed && sm.key === "ok";
+              if (expectFallbackSent) {
+                assert.match(joined, /已向当前已连接设备补发急停 0x18/, `[${label}]: ${joined}`);
+              } else {
+                assert.doesNotMatch(joined, /已.*补发急停 0x18/, `[${label}] 未证实补发成功不得写已补发: ${joined}`);
+              }
+              if (conn.key === "connA" && !pm.claimed && sm.key === "fail") {
+                assert.match(joined, /192\.0\.2\.10:23/, `[${label}] 必须点名 A 失败: ${joined}`);
+                assert.ok(dialogs.some((d) => d.tone === "error"), `[${label}]: ${joined}`);
+              }
+            } else if (jm.key === "jobB") {
+              if (sm.key === "ok") {
+                if (pm.claimed && conn.key === "noConn") {
+                  // 页面认领了 A，但任务在 B 且 B 成功：由页面报 A；顶栏仅在未 pageHandled 时报 B，Wait: outcome.pageHandled=true
+                  assert.equal(dialogs.length, 0, `[${label}]: ${joined}`);
+                } else if (pm.claimed && conn.key === "connA") {
+                  assert.equal(dialogs.length, 0, `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                  assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+                  if (conn.key === "connA") {
+                    assert.match(dialogs[0].message, /另已向当前已连接设备补发/, `[${label}]: ${joined}`);
+                  }
+                }
+              } else {
+                // B 失败绝不能被页面认领 A 吞掉
+                assert.ok(dialogs.some((d) => d.tone === "error" && /192\.0\.2\.11:23/.test(d.message)), `[${label}] B 失败必须点名 B: ${joined}`);
+                if (conn.key === "connA" && !pm.claimed) {
+                  assert.ok(dialogs.some((d) => d.tone === "error" && /192\.0\.2\.10:23/.test(d.message)), `[${label}] A 也失败必须点名 A: ${joined}`);
+                }
+              }
+            } else if (jm.key === "jobA") {
+              if (sm.key === "ok") {
+                // connA + jobA 成功时：页面不重复认领（stoppedJob 已覆盖 A），顶栏报告“已发送急停”
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+              } else {
+                if (pm.claimed) {
+                  // 同一台 A 已被页面认领接手重试报告
+                  assert.equal(dialogs.length, 0, `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                  assert.match(dialogs[0].message, /192\.0\.2\.10:23/, `[${label}]: ${joined}`);
+                }
+              }
+            } else if (jm.key === "none") {
+              if (pm.claimed) {
+                assert.equal(dialogs.length, 0, `[${label}] 页面已认领 A 且无任务，由页面自行报告: ${joined}`);
+              } else if (conn.key === "connA") {
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                if (sm.key === "ok") {
+                  assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                  assert.match(dialogs[0].message, /192\.0\.2\.10:23/, `[${label}]: ${joined}`);
+                }
+              } else {
+                // 没连也没认领没任务 -> untargeted 补发结果
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                if (sm.key === "ok") {
+                  assert.equal(dialogs[0].title, "已发送急停", `[${label}]: ${joined}`);
+                } else {
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                  assert.match(dialogs[0].message, /实体急停/, `[${label}]: ${joined}`);
+                }
+              }
+            } else if (jm.key === "lookupFailed") {
+              if (conn.key === "connA" && !pm.claimed && sm.key === "fail") {
+                assert.equal(dialogs.length, 2, `[${label}] 应同时报 A 失败和查询失败状态未知: ${joined}`);
+                assert.equal(dialogs[0].tone, "error");
+                assert.match(dialogs[0].message, /192\.0\.2\.10:23/);
+                assert.match(dialogs[1].message, /其他设备的任务状态未知/);
+              } else if (conn.key === "connA" && !pm.claimed && sm.key === "ok") {
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+                assert.match(dialogs[0].message, /已按当前已连接设备补发/);
+              } else if (pm.claimed) {
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+              } else {
+                // noConn + noClaim + lookupFailed -> untargeted
+                assert.equal(dialogs.length, 1, `[${label}]: ${joined}`);
+                assert.match(dialogs[0].message, /其他设备的任务状态未知/);
+                if (sm.key === "fail") {
+                  assert.equal(dialogs[0].tone, "error", `[${label}]: ${joined}`);
+                }
+              }
+            }
+          } finally {
+            off();
+          }
+        }
+      }
+    }
+  }
+  assert.equal(checkedCells, 40, "表驱动矩阵必须覆盖全部 2×5×2×2 = 40 格");
+});

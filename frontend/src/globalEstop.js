@@ -23,7 +23,40 @@ export async function stopKnownJob(getTargets, sendStop, connected = null) {
   if (jobs.length === 0) return { kind: "none" };
   const onConnected = (item) => Boolean(connected) && isSameEstopTarget(connected.target, item?.target);
   const elsewhere = jobs.filter((item) => !onConnected(item));
-  if (elsewhere.length > 0 && elsewhere.length < jobs.length) return { kind: "ambiguous", jobs: elsewhere };
+  if (elsewhere.length > 0 && elsewhere.length < jobs.length) {
+    // B2：别的设备上也有任务时，先把当前已连接设备这台补发完（直发失败则按该台的任务编号换路重试），再报告其他设备
+    const connectedJobs = jobs.filter(onConnected);
+    const orderedConnected = [
+      ...connectedJobs.filter((item) => item.state === "running"),
+      ...connectedJobs.filter((item) => item.state !== "running"),
+    ];
+    let connectedResult = await connected.result;
+    if (connectedResult?.kind !== "sent") {
+      const retryMessages = [];
+      for (const item of orderedConnected) {
+        if (typeof item?.job_id !== "string" || !item.job_id.trim()) continue;
+        const response = await sendStop("/api/safe-action", {
+          action: "emergency_stop",
+          confirmed: true,
+          job_id: item.job_id,
+          ...estopTargetFromDescription(item.target),
+        });
+        const msg = typeof response?.data?.result === "string" ? response.data.result : "";
+        if (response?.ok && response?.data?.success) {
+          connectedResult = { kind: "sent", message: msg };
+          break;
+        }
+        if (msg) retryMessages.push(msg);
+      }
+      if (connectedResult?.kind !== "sent" && retryMessages.length > 0) {
+        connectedResult = {
+          kind: "failed",
+          message: [connectedResult?.message, ...retryMessages].filter(Boolean).join("；"),
+        };
+      }
+    }
+    return { kind: "ambiguous", jobs: elsewhere, connectedResult };
+  }
   let job = jobs[0];
   if (elsewhere.length === 0) {
     job = jobs.find((item) => item.state === "running") || job;
@@ -304,7 +337,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   let pageNotifiedEarly = false;
   let connectedFallback = null;
   const claimedTargets = new Set();
-  const direct = connectedTarget ? sendEstopOnce(sendStop, connectedTarget) : null;
+  const direct = options.preSentDirect || (connectedTarget ? sendEstopOnce(sendStop, connectedTarget) : null);
   const notify = (stoppedJob) => {
     if (notified) return;
     notified = true;
@@ -338,13 +371,16 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   const untargeted = ["sent", "failed"].includes(outcome.kind) || pageHandled || connectedFallback
     ? null
     : sendEstopOnce(sendStop);
+  const resolvedConnectedFallback = connectedFallback
+    ? (outcome.connectedResult ?? (await connectedFallback))
+    : null;
   return {
     ...outcome,
     pageHandled,
     pageNotifiedEarly,
     connectedTarget,
     outcomeTargetClaimed,
-    connectedFallback: connectedFallback ? await connectedFallback : null,
+    connectedFallback: resolvedConnectedFallback,
     untargeted,
   };
 }

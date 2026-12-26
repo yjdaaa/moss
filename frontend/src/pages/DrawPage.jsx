@@ -35,7 +35,14 @@ import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
 import { drawEstopContexts, estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
 import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
-import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
+import {
+  applyJobPoll,
+  createLaunchId,
+  jobSafetyNotice,
+  launchNotStartedMessage,
+  pollLaunchStatusAndVoid,
+  startJobPolling,
+} from "../approvalJobMonitor.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { manualParamsPayload, runExclusive, workbenchResumeSendPrompt } from "../workbenchParams.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
@@ -776,9 +783,33 @@ export function DrawPage({
   ) {
     inFlight.stop?.();
     let awaitingApproval = Boolean(waitForApproval);
-    let pollState = { id: targetWorkflowId, kind: "workflow", status: awaitingApproval ? "pending" : "sending", progress: null };
+    const launchId = typeof inFlight.launchId === "string" ? inFlight.launchId : "";
+    let pollState = {
+      id: targetWorkflowId,
+      kind: "workflow",
+      status: awaitingApproval ? "pending" : "sending",
+      progress: null,
+      launchId,
+      awaitingLaunch: Boolean(inFlight.awaitingLaunch),
+      connectionLost: Boolean(inFlight.awaitingLaunch),
+    };
     const stop = startJobPolling(
-      (signal) => postJson("/api/workflow", { action: "status", workflow_id: targetWorkflowId }, { signal }),
+      (signal) =>
+        pollLaunchStatusAndVoid({
+          launchId: awaitingApproval ? "" : launchId,
+          signal,
+          fetchStatus: (sig) =>
+            postJson(
+              "/api/workflow",
+              {
+                action: "status",
+                workflow_id: targetWorkflowId,
+                ...(launchId ? { launch_id: launchId } : {}),
+              },
+              { signal: sig },
+            ),
+          voidLaunch: (lid, sig) => postJson("/api/launches/void", { launch_id: lid }, { signal: sig }),
+        }),
       (res) => {
         if (awaitingApproval) {
           const wf = res?.ok && res?.data?.success ? res.data.result : null;
@@ -809,6 +840,21 @@ export function DrawPage({
           awaitingApproval = false;
         }
         pollState = applyJobPoll(pollState, targetWorkflowId, "workflow", res);
+        if (pollState.launchVoidConfirmed) {
+          stop();
+          inFlightJobsRef.current.delete(targetWorkflowId);
+          settleInFlight(targetWorkflowId);
+          if (workflowIdRef.current === targetWorkflowId) {
+            setJobStatusUnknown(false);
+            const msg = launchNotStartedMessage(pollState);
+            setStatus(msg);
+            void showAlert(msg, {
+              title: pollState.launchState === "rejected" ? "发送未启动" : "没有发出去 · 可以重试",
+              tone: "warning",
+            });
+          }
+          return;
+        }
         const terminal = TERMINAL_STATUSES.has(pollState.status);
         if (terminal) {
           stop();
@@ -819,13 +865,13 @@ export function DrawPage({
         if (workflowIdRef.current !== targetWorkflowId) return;
         if (pollState.connectionLost) {
           setJobStatusUnknown(true);
-          setStatus("状态未知：无法查询设备，机器可能仍在运行（请到设备旁确认，顶栏急停随时可用）");
+          setStatus(jobSafetyNotice(pollState));
           return;
         }
         setJobStatusUnknown(false);
         if (res?.ok && res.data) {
           setResult(res.data);
-          const sr = res.data.result?.send_result || {};
+          const sr = res.data.result?.launch?.send_result || res.data.result?.send_result || {};
           if (pollState.progress && pollState.progress.total > 0) {
             const pct = Math.min(100, Math.round((pollState.progress.sent / pollState.progress.total) * 100));
             setStatus(
@@ -845,7 +891,10 @@ export function DrawPage({
           } else if (pollState.status === "cancelled") {
             setStatus("任务已取消，请到设备旁确认实际停稳");
           } else {
-            const err = res?.data?.result?.send_result?.error || "请检查设备状态";
+            const err =
+              res?.data?.result?.launch?.send_result?.error
+              || res?.data?.result?.send_result?.error
+              || "请检查设备状态";
             setStatus(`加工未完成：${err}`);
           }
         }
@@ -1180,13 +1229,17 @@ export function DrawPage({
     setFramingNote("");
     setBusy(true);
     setStatus(offlineSd ? "提交脱机离线加工..." : "提交确认发送...");
+    const launchId = createLaunchId();
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
+    inFlight.launchId = launchId;
+    inFlight.awaitingLaunch = false;
     inFlightJobsRef.current.set(workflowId, inFlight);
     trackInFlight(workflowId, inFlight.target);
     try {
       const res = await postJson(
         "/api/workflow",
         buildConfirmSendPayload(workflowId, drawConnectionPayload(form), {
+          launch_id: launchId,
           offline_sd: Boolean(offlineSd) && !isSerial(form),
           run_in_background: true,
           wait_for_response: true,
@@ -1204,8 +1257,9 @@ export function DrawPage({
           expiresAt: Number(data?.result?.expires_at) || 0,
         });
       } else if (res.status === 0) {
+        inFlight.awaitingLaunch = true;
         setJobStatusUnknown(true);
-        setStatus("发送结果未知，正在查询原任务。取消任务与顶栏急停仍可使用。");
+        setStatus("状态未知：发送结果未知，正在按启动编号核实。取消任务与顶栏急停仍可使用。");
         startDrawJobPolling(workflowId, inFlight);
       } else {
         setJobStatusUnknown(false);
@@ -1238,8 +1292,9 @@ export function DrawPage({
         }
       }
     } catch (error) {
+      inFlight.awaitingLaunch = true;
       setJobStatusUnknown(true);
-      setStatus(`发送请求异常（${error.message || error}），状态未知，正在查询原任务；必要时请点取消任务或顶栏急停。`);
+      setStatus(`状态未知：发送请求异常（${error.message || error}），正在按启动编号核实；必要时请点取消任务或顶栏急停。`);
       startDrawJobPolling(workflowId, inFlight);
     } finally {
       if (!inFlight.stop) {
@@ -1319,7 +1374,10 @@ export function DrawPage({
     setFramingNote("");
     setBusy(true);
     setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
+    const launchId = createLaunchId();
     const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
+    inFlight.launchId = launchId;
+    inFlight.awaitingLaunch = false;
     inFlightJobsRef.current.set(workflowId, inFlight);
     trackInFlight(workflowId, inFlight.target);
     try {
@@ -1327,6 +1385,7 @@ export function DrawPage({
         action: "resume",
         workflow_id: workflowId,
         confirmed: true,
+        launch_id: launchId,
         ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
         ...drawConnectionPayload(liveForm),
         run_in_background: true,
@@ -1344,8 +1403,9 @@ export function DrawPage({
         return;
       }
       if (res.status === 0) {
+        inFlight.awaitingLaunch = true;
         setJobStatusUnknown(true);
-        setStatus("断点续雕请求结果未知，正在查询原任务状态，请勿重复续雕；必要时请点取消任务或顶栏急停。");
+        setStatus("状态未知：断点续雕请求结果未知，正在按启动编号核实，请勿重复续雕；必要时请点取消任务或顶栏急停。");
         startDrawJobPolling(workflowId, inFlight);
         return;
       }
@@ -1364,8 +1424,9 @@ export function DrawPage({
         setStatus((typeof data.result === "string" && data.result) || "断点恢复失败");
       }
     } catch (error) {
+      inFlight.awaitingLaunch = true;
       setJobStatusUnknown(true);
-      setStatus(`断点续雕请求异常（${error.message || error}），状态未知，正在查询原任务；必要时请点取消任务或顶栏急停。`);
+      setStatus(`状态未知：断点续雕请求异常（${error.message || error}），正在按启动编号核实；必要时请点取消任务或顶栏急停。`);
       startDrawJobPolling(workflowId, inFlight);
     } finally {
       if (!inFlight.stop) {

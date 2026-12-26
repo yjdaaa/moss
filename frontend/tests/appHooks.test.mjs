@@ -645,11 +645,11 @@ test("estopResultView：九个结果分支文案、标题、tone 与 interim 逐
     }],
   );
 
-  // 1c. untargeted + lookup_failed (interim)
+  // 1c. untargeted + lookup_failed (interim)：必须注明其他设备的任务状态未知
   assert.deepEqual(
     estopResultView({ kind: "lookup_failed", untargeted: dummyPromise }),
     [{
-      message: "无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。",
+      message: "无法查询后端当前任务，其他设备的任务状态未知，不能确认软件急停能否发送。请立即使用实体急停。",
       title: "停止状态未知",
       tone: "warning",
       interim: true,
@@ -704,11 +704,26 @@ test("estopResultView：九个结果分支文案、标题、tone 与 interim 逐
     }],
   );
 
-  // 5. ambiguous + pageHandled
+  // 5. ambiguous：只有 connectedFallback 确实成功时才写“已补发急停 0x18”；仅 pageHandled 未证实成功不得谎称已补发
   assert.deepEqual(
     estopResultView({ kind: "ambiguous", jobs: [{}, {}, {}], pageHandled: true, untargeted: null }),
     [{
-      message: "已按当前页面 / 已连接设备补发急停 0x18；另检测到 3 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。",
+      message: "检测到 3 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。",
+      title: "多个停止目标",
+      tone: "warning",
+      interim: false,
+    }],
+  );
+  assert.deepEqual(
+    estopResultView({
+      kind: "ambiguous",
+      jobs: [{}, {}],
+      pageHandled: false,
+      connectedFallback: { kind: "sent", message: "0x18 OK" },
+      untargeted: null,
+    }),
+    [{
+      message: "已向当前已连接设备补发急停 0x18；另检测到 2 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。",
       title: "多个停止目标",
       tone: "warning",
       interim: false,
@@ -859,6 +874,87 @@ test("useGlobalEstop.press：严格顺序（广播作废→未返回提示→忙
     await flushTick(15);
     assert.equal(shownDialogs.length, 3);
     assert.equal(shownDialogs[2].run, 2);
+  } finally {
+    host.unmount();
+  }
+});
+
+test("B1 useGlobalEstop：切机器连按急停时每按一次立即向当时连着的设备直发（A/B/C 一台都不漏），任务查询仍合并", async () => {
+  const { useGlobalEstop } = await ssrLoadModule("/src/app/useGlobalEstop.js");
+
+  const connStatusRef = {
+    current: { connected: true, targetKey: "network:192.0.2.1:23" },
+  };
+  const directSent = [];
+  let lookupCount = 0;
+  let releaseFirstLookup;
+  let lookupRound = 0;
+  const shownDialogs = [];
+
+  const host = createHookHost(() =>
+    useGlobalEstop({
+      connectionStatusRef: connStatusRef,
+      readConnectionFn: () => null,
+      announceFn: () => {},
+      warnUnansweredFn: () => {},
+      beginRunFn: (() => {
+        let r = 0;
+        return () => ++r;
+      })(),
+      trackFn: (fn) => fn(),
+      showResultFn: async (message, opts) => {
+        shownDialogs.push({ message, ...opts });
+      },
+      getTargetsFn: async () => {
+        lookupCount += 1;
+        lookupRound += 1;
+        if (lookupRound === 1) {
+          return new Promise((resolve) => {
+            releaseFirstLookup = resolve;
+          });
+        }
+        return { ok: true, data: { success: true, result: { jobs: [] } } };
+      },
+      sendStopFn: async (_path, body) => {
+        directSent.push(body.host || body.port || "untargeted");
+        return { ok: true, data: { success: true, result: `0x18 -> ${body.host || body.port || "untargeted"}` } };
+      },
+      notifyPageFn: () => false,
+    }),
+  );
+
+  try {
+    host.render({});
+
+    // 1. 连着设备 A 按急停（任务查询挂起，A 已直发）
+    host.current().press();
+    await flushTick(10);
+    assert.deepEqual(directSent, ["192.0.2.1"]);
+    assert.equal(lookupCount, 1);
+
+    // 2. 第一轮还没回来时，切到设备 B 再按急停 -> 必须立刻直发给 B，不等第一轮返回！
+    connStatusRef.current = { connected: true, targetKey: "network:192.0.2.2:23" };
+    host.current().press();
+    await flushTick(10);
+    assert.deepEqual(
+      directSent,
+      ["192.0.2.1", "192.0.2.2"],
+      "B1：切到设备 B 按急停时必须立刻直发给 B，绝不能等上一轮返回后被覆盖漏停",
+    );
+    assert.equal(lookupCount, 1, "任务查询部分仍可合并等待上一轮结束");
+
+    // 3. 随后切到设备 C 再按一次急停 -> 立即直发给 C；第一轮返回后合并任务查询复用 C 的直发结果，不漏 B 也不重复多发
+    connStatusRef.current = { connected: true, targetKey: "network:192.0.2.3:23" };
+    host.current().press();
+    await flushTick(10);
+    assert.deepEqual(directSent, ["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+    assert.equal(lookupCount, 1, "连续三次按下期间任务查询仍合并为一次后续补查");
+
+    releaseFirstLookup({ ok: true, data: { success: true, result: { jobs: [] } } });
+    await flushTick(30);
+    assert.deepEqual(directSent, ["192.0.2.1", "192.0.2.2", "192.0.2.3"], "A/B/C 各精确收到一次急停，一台不漏、不重复多发");
+    assert.equal(lookupCount, 2, "合并后的任务查询在第一轮结束后补查一次");
+    assert.ok(shownDialogs.length > 0);
   } finally {
     host.unmount();
   }
