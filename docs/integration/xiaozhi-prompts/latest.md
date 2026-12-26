@@ -2,9 +2,7 @@
 
 Last updated: 2026-12-19
 
-This page targets the official Xiaozhi console. (Note: the old self-hosted server prompt snapshot
-[2026-10-11-self-hosted.md](history/2026-10-11-self-hosted.md) is kept for historical reference only;
-the self-hosted link was removed on 2026-11-17, fusion spec r50.)
+This page targets the official Xiaozhi console.
 
 Character budget (total characters including spaces and newlines, as pasted into Xiaozhi fields):
 

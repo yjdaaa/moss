@@ -40,7 +40,7 @@
 - [第三方 MCP](integration/moss-external-mcp.md)：NV9 语音中心接入 stdio / Streamable HTTP 服务的用法与契约。
 - [语音中心敏感 ACL](integration/voice-private-acl.md)：声纹、记忆、固件等敏感命令的窗口与来源校验。
 - [声纹登记](integration/speaker-enrollment.md)：NV16 本地声纹模型、协议与验收边界。
-- [提示词归档](integration/xiaozhi-prompts/README.md)：控制台提示词与知识库文本的唯一维护处；`latest.md` 为当前版本，`history/` 为日期快照。
+- [小智提示词](integration/xiaozhi-prompts/README.md)只维护 [latest.md](integration/xiaozhi-prompts/latest.md) 中的控制台提示词与知识库文本，历史版本查 Git。
 
 ### 专项设计与规划文档
 
@@ -51,5 +51,4 @@
 ### 修订记录与历史归档
 
 - [融合技术书修订记录](integration/revisions/fusion-technical-spec.md) / [内置语音技术书修订记录](integration/revisions/native-voice-spec.md)：用户确认的设计决定按日期追加在这里。
-- [只读历史归档](integration/revisions/)：[融合技术书（已归档）](integration/revisions/moss-desktop-fusion-technical-spec.md)、[NV10～NV19 实施细则（已归档）](integration/revisions/moss-native-voice-implementation.md)、[融合实施 TODO（已归档）](integration/revisions/moss-fusion-implementation-todo.md)、[外部小智服务端版本与模型验证](integration/revisions/self-hosted-model-bench.md)、[2026-10 实施进度日志](integration/revisions/fusion-implementation-log-2026-10.md) 与 [画板 AI 早期交互原型](integration/revisions/draw-ai-prototype.html)。
 - [已发布版本更新记录](changelog/)：`CHANGELOG.md` 只保留未发布改动，已发布版本由 `node scripts/archive-changelog.mjs` 归档到这里。

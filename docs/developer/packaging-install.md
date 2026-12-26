@@ -1,6 +1,6 @@
 # 安装包、安装目录与卸载规范
 
-状态：通用 NSIS 已实施（2026-10-06，见 §2a），用户本机完成当时主程序安装 / 卸载测试；2026-10-10 新增 helper EXE sidecar 配置/脚本接线，源码/许可资源及新安装包验收未完成（见 §2b）。签名、干净虚拟机验收与 NV18 原生依赖许可闭环均未做，2026-11-15 用户决定不再排期（融合技术书 r31、[实施 TODO](../integration/revisions/moss-fusion-implementation-todo.md) §1）。本文定义安装、升级与卸载行为。与融合方案的关系见 [融合技术书](../integration/revisions/moss-desktop-fusion-technical-spec.md) §9.6。
+通用 NSIS 的安装与卸载记录见 §2a，带语音辅助程序的专用安装包见 §2b、§2c。签名、干净虚拟机验收和原生依赖许可闭环的排期决定见[融合技术书修订记录](../integration/revisions/fusion-technical-spec.md) r31。
 
 
 ## 0. 交付产物检查
@@ -41,7 +41,7 @@
 | 运行数据目录 | `laser-host` 调用 `RuntimeRoot::resolve(None, None)`，默认目录由 `RuntimeRoot::default_base()` 决定：Windows 为 `%APPDATA%\moss`，macOS 为 `~/Library/Application Support/moss`，Linux 为 `$XDG_DATA_HOME/moss` 或 `~/.local/share/moss`，均缺失时退回当前目录 `.runtime/` | **各桌面系统实际写入当前用户的应用数据目录，不在程序目录旁**。安装到 `C:\Program Files` 或 `/Applications/MOSS.app` 都不需要程序目录写权限，Finder 双击启动不会因只读 `/` 失败，覆盖升级也不会碰到用户数据 |
 | `.env` 读取 | `config::load_env_files`：先读进程环境变量，再读**启动时当前目录**（向上查找）的 `.env`，最后读**运行目录**的 `.env`（Windows 为 `%APPDATA%\moss\.env`）；先加载的优先，后者不覆盖前者 | 已修复（PKG-02）：快捷方式启动时当前目录不确定也不影响，运行目录里的 `.env` 一定能读到。`settings.json` 的 `web_port`、`mcp_endpoint` 照常可用 |
 | 实例锁 | 运行目录下 `moss.lock`（`fs4` 独占锁） | 安装器可据此判断是否有实例在运行 |
-| 语音中心外部目录 | 技术书 §9.4：`xiaozhi-server`、`mcp-endpoint-server` 源码目录由用户自备（2026-11-17 起自建链路删除，MOSS 不再记录其路径） | **卸载不得删除**这些外部目录；只删除 MOSS 自己的程序文件和（用户同意时）运行数据 |
+| 语音中心外部目录 | `xiaozhi-server`、`mcp-endpoint-server` 源码目录由用户自备（2026-11-17 起自建链路删除，MOSS 不再记录其路径） | **卸载不得删除**这些外部目录；只删除 MOSS 自己的程序文件和（用户同意时）运行数据 |
 | Android | APK 安装；运行目录在没有 `APPDATA` 时退回当前目录 `.runtime/` | Android 上实际可写位置需实机核对（建议改用应用私有目录），不在本规范的安装器范围内 |
 
 ## 2a. 实施状态（2026-10-06）
@@ -54,11 +54,16 @@
 | PKG-04 安装器图片 | 已生成 `installer/header.bmp`（150×57）与 `installer/sidebar.bmp`（164×314），曜石配色 + MOSS 红眼 |
 | PKG-05 文档 | 快速开始“安装与卸载”已改为实际步骤；安装包产物检查见 §0 |
 | PKG-06 签名 / PKG-07 干净虚拟机验收 | 未做；2026-11-15 用户决定不再排期（融合技术书 r31） |
-| 导出目录（技术书 §9.7） | 卸载**永不删除**用户在偏好设置里选的导出目录及其中文件，即使勾选删除应用程序数据；钩子只删固定路径 `%APPDATA%\moss`，`settings.json` 中的 `export` 设置随之删除 |
+| 导出目录 | 卸载**永不删除**用户在偏好设置里选的导出目录及其中文件，即使勾选删除应用程序数据；钩子只删固定路径 `%APPDATA%\moss`，`settings.json` 中的 `export` 设置随之删除 |
 
 ## 2b. 内置语音辅助程序（NV18，2026-10-10）
 
-详细执行步骤、资源目录、版本/hash 清单及验收见 [NV18 实施细则](../integration/revisions/moss-native-voice-implementation.md#nv18)；该部分不由 2026-10-06 的主程序安装记录替代。
+带 helper 的 Windows 安装包须独立核验，通用安装记录不能替代。交付按同一次构建核对以下内容。
+
+- 桌面程序与 `moss-voice-local.exe` 同目录，启动时核对 hello 协议，不从 PATH 寻找同名程序。核对产品、桌面端、host、前端、模型目录和 helper 版本，单独记录协议与数据库版本的对应关系。
+- `scripts/voice-helper/build-sidecar-installer.ps1` 按构建 ID 单独暂存。安装资源 `licenses/voice-local/` 含 `COPYING`、`README.md`、`THIRD_PARTY_NOTICES.md` 和 `source/`。源码保留 helper、协议 crate 与实际路径依赖的相对目录、清单、锁文件、构建脚本和构建说明。解包后在临时目录复建，排除构建缓存、用户数据、录音和凭据。第三方对应源码和许可另按[许可审计](voice-helper-license-audit.md)核验。
+- `release-manifest.json` 记录产品版本、生成时间、`helper_protocol`、`db_schema`、`source_tree_sha256`，以及桌面程序、helper、安装包各自的文件名、字节数与 SHA-256。核对 `distributable` 和 `validation`，不写本机私有路径、令牌或地址。专用构建与通用构建分别记账，任一环节失败即停止，不复用旧文件。
+- 经授权在干净系统核验中文及含空格路径、安装范围、缺 WebView2、缺失或错误 helper、升级、回退、退出与卸载。软件回退不自动降级固件。Android 保持远程模式，签名、分发、真机与听音分别验收。
 
 | 项 | 当前事实与完成条件 |
 | --- | --- |
@@ -155,7 +160,7 @@
 - **收尾时的正式版快速同步（`scripts/quick-update-desktop.ps1` / `scripts\start.bat -Update`，2026-11-01 用户决定；2026-11-23 起改为每组改动收尾时由 `node scripts/verify.mjs --finish` 在验证通过后自动调用，并按改动路径自动带 `-WithHost` / `-WithVoiceHelper`）**：执行 `powershell -File scripts/quick-update-desktop.ps1`（内部跑 `cargo tauri build --no-bundle`，未装 `cargo-tauri` 时回退 `npm run build` + `cargo build --release -p moss-desktop --features tauri/custom-protocol`；默认取 `tauri.conf.json` 与本地最新 `vX.Y.Z` 正式标签中的较新版本号写入 EXE 文件属性与 `MOSS_RELEASE_VERSION`，也可传 `-Version <ver>` 显式指定），直接产出最新正式版 `target/release/moss-desktop.exe`（已内嵌最新 `frontend/dist`；n67 起不再有单独的 `voice-private.html`），跳过 NSIS 压包与许可证暂存，并自动核对 `crates/moss-voice-local-proto/src/lib.rs` 的 `PROTOCOL_VERSION`，将协议匹配的 `moss-voice-local.exe` 同步到 `target/release/`（以及已存在的 `target/debug/`；本机尚无匹配协议产物时自动重编 `apps/moss-voice-local`）。若检测到本机已有安装目录（注册表或 `%LOCALAPPDATA%\MOSS` / `%ProgramFiles%\MOSS`，也可传 `-InstallDir <path>`），自动原地覆盖 `moss-desktop.exe`（若安装目录已含 `moss-voice-local.exe` 或传了 `-WithVoiceHelper` 也一并同步）并核对 SHA-256；若目标程序正在运行则绝不强杀（严守 I-7），自动将运行中的旧文件同目录改名为 `*.old-<时间戳>.exe` 挪开并写入新版（下次运行时自动清理已释放的旧文件），用户关掉重开即生效。涉及离线语音辅助程序内部实现（协议号未变）或独立宿主改动时追加 `-WithVoiceHelper`、`-WithHost`。阶段收尾与对外交付仍须按 §0 执行完整安装包构建。
 - **macOS 本机快速同步（`scripts/quick-update-desktop.sh`，2026-11-05）**：与 Windows 脚本同参数语义（`--build-only` / `--install-dir <MOSS.app>` / `--with-voice-helper` / `--with-host` / `--launch` / `--skip-cache-sweep`，另有 `--dry-run` 与 `--version`）。跑 `cargo tauri build --no-bundle` 后原地替换 `/Applications/MOSS.app`（或 `~/Applications`）里的 `Contents/MacOS/moss-desktop`，语音辅助程序协议号不符或带 `--with-voice-helper` 时一并重编并替换 `moss-voice-local`。替换方式是先在同目录写临时文件并 ad-hoc 签名、再原子 `mv` 覆盖：运行中的 MOSS 继续使用旧文件，**从不结束进程**，退出重开即生效；默认取 `tauri.conf.json`、本地最新 `vX.Y.Z` 正式标签与已安装包 `CFBundleShortVersionString` 中的较新版本写入 `MOSS_RELEASE_VERSION` 并同步更新 `.app` 的 `Info.plist` 版本号，有替换或版本变更时重新签名整个 `.app` 并 `codesign --verify --deep --strict`。2026-11-22 起还会把 `apps/desktop/src-tauri/Info.plist` 里与已安装包不一致的顶层键（如定位权限说明 `NSLocationUsageDescription`）同步进 `.app` 的 `Info.plist`（`--no-bundle` 不会重新生成它，缺少用途说明时 macOS 会静默拒绝权限请求），有同步时同样重签。运行检测只比对进程可执行路径（`ps -o comm`），`--launch` 在 MOSS 已运行时拒绝。图标、许可证资源等非版本号资源仍需重新完整打包（§3.9）才更新。首次仍需从 DMG 安装一次。2026-12-11 起为提速：脚本内 release 构建默认开启增量编译（`CARGO_PROFILE_RELEASE_INCREMENTAL=true`，只作用于本机快更与 `verify.mjs` 的 E2E 用 `moss-host`；§0 安装包与 CI 不设此变量，仍按默认 release 配置构建），`frontend/dist/index.html` 比 `frontend/src`、`index.html`、`package.json` / `package-lock.json`、`public/`、`vite.config.*` 都新时跳过 `npm run build`（`MOSS_FORCE_FRONTEND_BUILD=1` 强制重建）。
 - **桌面热重载开发窗口（`scripts/dev-desktop.ps1` / `scripts\start.bat -Dev`）**：自动确保 `target/debug/moss-voice-local.exe` 与当前 `PROTOCOL_VERSION` 对齐（`start.bat` 直接启动桌面版前同样核对同目录辅助程序协议号），拉起回环 Vite（`127.0.0.1:5177`）与 debug 版 `moss-desktop` 实时预览前端与语音中心，仅供开发调试，不替代正式版验证。
-- 数据库 schema 由程序启动时自动迁移（`RuntimeDb` 只执行 `current < N` 的步骤）；降级到旧版本时旧程序也能打开新库（见技术书 §9.3）。
+- 数据库 schema 由程序启动时自动迁移（`RuntimeDb` 只执行 `current < N` 的步骤）。回退前按 §2b 检查旧版支持的 schema 和备份。
 - **应用内更新与默认启动自动检查（2026-11-07 用户决定）**：`settings.json` 未显式设置 `auto_check_update` 时默认开启启动自动检查，发现新版后在顶栏右侧显示不打断操作的“新版本”小胶囊（2026-11-07 r22 起由整行提示条收进顶栏），点“立即更新”直接打开“偏好设置 → 软件更新”并填入检查结果；桌面版（Windows 安装版、macOS）可点“下载并重启更新”，Android 版可点“下载并安装更新”。实现见 `apps/desktop/src-tauri/src/app_update.rs` 与 `gen/android/app/src/main/java/com/moss/laser/MainActivity.kt`（`ApkInstaller`）：
   - 更新清单固定取 `https://github.com/yjdaaa/moss/releases/download/<标签>/latest.json`，标签只接受版本号字符；清单中的 `platforms` 键严格对应当次实际构建并签名的发布产物（未通过原生许可门禁时扣留 `windows-x86_64-offline-voice` 与 `darwin-aarch64` / `darwin-x86_64`——见下与 §7——仅生成 `windows-x86_64-lite` 与 `android-aarch64`）；下载后用 `apps/desktop/src-tauri/updater-pubkey.txt` 里的公钥校验 minisign 签名，并强制核对签名 `trusted comment` 里记录的 `version:` 字段（`requireSignedVersion`，签名内版本必须与清单一致，防止旧版合法签名冒充新版）。
   - Windows 按主程序目录判断安装形态：有 `uninstall.exe` 且有 `moss-voice-local.exe` 取 `windows-x86_64-offline-voice`，只有 `uninstall.exe` 取 `windows-x86_64-lite`；没有 `uninstall.exe` 的免安装便携版不支持应用内更新。安装器以 `/P /UPDATE` 被动模式运行、完成后自动重启 MOSS；插件结束进程前先调用 `shutdown_desktop_services`（急停 → 停语音服务，与“完全退出”同序）。`installer/hooks.nsh` 在 `/UPDATE` 模式下最多等 15 秒让旧进程自己退出，仍未退出才提示并取消，绝不强杀。
@@ -196,8 +201,8 @@
 
 ## 4. 与其他功能的关系
 
-- **语音中心**（技术书 §9.4）：安装包只含 MOSS 本体，不捆绑 Python 运行环境与 `xiaozhi-server`。2026-11-17 起语音中心不再有自建服务端链路，MOSS 不再记录或启动外部服务端目录；用户以前自备的这些目录卸载时仍不触碰。
-- **CORS 允许来源**（技术书 §6.5）：安装版 WebView 来源与开发版相同（`http://tauri.localhost`），无需额外配置。
+- **语音中心**：安装包只含 MOSS 本体，不捆绑 Python 运行环境与 `xiaozhi-server`。2026-11-17 起语音中心不再有自建服务端链路，MOSS 不再记录或启动外部服务端目录；用户以前自备的这些目录卸载时仍不触碰。
+- **CORS 允许来源**：安装版 WebView 来源与开发版相同（`http://tauri.localhost`），无需额外配置。
 - **端口**：安装版首次启动使用默认 9666；端口被占用时按现有规则回退，用户可在偏好设置修改（写入 `%APPDATA%\moss\settings.json`）。
 
 ## 5. 验收
@@ -216,7 +221,7 @@
 | PK-10 | 签名（正式版） | 安装包与 exe 带有效签名，SmartScreen 不提示未知发布者 |
 | PK-11 | Android release APK | 签名后可安装、可系统卸载；运行目录位于应用私有目录 |
 
-## 6. 实施要点（供实施清单引用）
+## 6. 实施要点
 
 1. 开启 `bundle.active`，`targets` 设为 `nsis`，补全 §3.3 配置与安装器图片。
 2. 安装版配置读取：**已实施 (b)**——`LaserSettings` 额外读取运行目录的 `.env`（`%APPDATA%\moss\.env`），已记 CHANGELOG；界面设置 / `settings.json` 继续可用。后续若把默认连接方式、雕刻模式等也搬进界面设置（原方案 (a)），可在 UI-2 中再做，不影响本修复。

@@ -18,7 +18,7 @@
 | A2 | SettingsPages、voiceState/settings | 中心禁用开关、voiceState 关闭名单 |
 | A3 | AiBenchAssistantCard、HardwarePages、useBuiltinStatus、aiBench | 中心两处结束测试、过期、失败和旧响应 |
 | A4 | AiBenchAssistantCard、LaserBenchSection、AppShell | 中心注入确认和空跑标记、laserBenchPrompt。24 小时自动关闭由后端执行，未实等 |
-| A5 | SettingsModal、AppShell | targetedFixes、uiPolishB、app-update。部分，未实测加工中更新 |
+| A5 | SettingsHome、AppShell | targetedFixes、uiPolishB、app-update。部分，未实测加工中更新 |
 | A6 | AppShell、AppDialog、DialogEstop | dialog-estop、渲染。部分，未逐一打开所有小智弹层 |
 | A7 | useVoiceSettings、SettingsPages | 中心变更清单、取消和切换 |
 | A8 | DisplayPages、VoiceWakeWordCard、devicePush、voiceApi | 中心逐台取消及固件取消焦点、devicePush、alertSignals |
@@ -36,7 +36,7 @@
 | B4 | InlineSlotConfigurator | ai-source-switch、ai-providers |
 | B5 | ModelTestHistory、BuiltinModelGroups | 中心手动试跑、ai-providers。部分，未逐项核对批量计费清单 |
 | B6 | confirmDeleteProvider、KeyManagerDrawer | ai-provider-list、ai-providers |
-| B7 | SettingsModal、AppShell | appHooks、uiModalAndScrollFixes。部分，未做明文内存检查 |
+| B7 | SettingsHome、AppShell | appHooks、uiModalAndScrollFixes。部分，未做明文内存检查 |
 | C1 | sourceSwitch、InlineSlotConfigurator | ai-source-switch、ai-config-honesty |
 | C2 | SettingsPages、voiceState/settings、localGroupPatch | 中心官方接入、MQTT 和模型独立保存、voiceState |
 | C3 | useBuiltinStatus、InlineSlotConfigurator | 中心、ai-source-switch。部分，未穷举同帧双击 |

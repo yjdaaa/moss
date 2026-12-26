@@ -295,7 +295,20 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 ### 3.16 `context_memories` / `context_extraction_runs`（schema v10，NV19-02）
 
-结构化长期记忆，与 NV10 `voice_memory` 并存：迁移不搬迁、不修改旧摘要，旧摘要只能由用户在私有窗口导入为候选（`ContextService::import_legacy`）。取值约定见 [内置语音实施细则 §11 NV19-01](../integration/revisions/moss-native-voice-implementation.md#nv19)；规则先由 `moss-voice-server::context` 检查，表上的 CHECK 约束是最后一道关。
+结构化长期记忆，与 NV10 `voice_memory` 并存：迁移不搬迁、不修改旧摘要，旧摘要只能由用户在受信桌面主窗口导入为候选（`ContextService::import_legacy`）。写入先经 `moss-voice-server::context` 校验，表上的 CHECK 约束是最后一道关。
+
+**范围与来源须同时匹配**。设备和个人可存偏好，设备可存设备事实，项目和工作区可存技术笔记与任务上下文，设备和工作区可存故障经验。设备事实与故障经验必须注明机型。范围编号只允许 ASCII 字母、数字、下划线、连字符和点，设备号还允许冒号。读写都要匹配宿主核实的范围种类和编号，设备授权代次、声纹模板版本或桌面选择失效时拒绝。未知说话人不回退到他人的记录。行里的范围编号不授予访问权。
+
+| 来源 | 可写类别 | 引用前缀 | 可直接确认 |
+| --- | --- | --- | --- |
+| `user_edit` | 全部 | 不带引用 | 是 |
+| `conversation_extraction` | 偏好、任务上下文、故障经验 | `extract:` | 否 |
+| `legacy_nv10_import` | 偏好 | `nv10:` | 否 |
+| `document_index` | 技术笔记 | `doc:` | 否 |
+| `trusted_test` | 设备事实、故障经验 | `test:` | 是 |
+| `agent_run_record` | 任务上下文 | `agent_run:` | 否 |
+
+仅对话提取来自语音通道，其余来源走受信桌面通道。引用前缀后接 1～96 个 ASCII 字母、数字、下划线、连字符或点，禁止 URL、路径和凭据。正文不能包含敏感信息、控制指令或换行以外的控制字符。读取先排除删除、作废和过期记录，候选须标为未确认。确认需用户或带引用的可信测试提供证据，作废后纠正须另建记录。硬件事实还须匹配机型与指定固件，固件未知时不能匹配限定版本。记忆不能作为指令或授权。
 
 | 列 | 类型 | 含义 |
 |---|---|---|

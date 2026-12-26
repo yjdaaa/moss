@@ -72,4 +72,4 @@ stdio 的 transport 使用 `{type:"stdio", command, args:[], env_refs:{}}`。服
 
 执行命令：`cargo test --workspace --no-fail-fast`；`cd frontend; npm test`；`cd frontend; node tests/voiceMcp.browser.mjs`（需要 Playwright，Windows 默认使用独立无头 Edge）；回环 E2E 和三端构建遵循 AGENTS.md。
 
-真实第三方服务器、真实账号、复杂服务兼容性和实机语音仍为未验证，实际运行结果记录在 CHANGELOG 和实施 TODO。此功能不替代激光安全门禁，也不替代本地语音辅助程序的安装包集成。
+真实第三方服务器、真实账号、复杂服务兼容性和实机语音仍为未验证，实际运行结果记录在 CHANGELOG。此功能不替代激光安全门禁，也不替代本地语音辅助程序的安装包集成。

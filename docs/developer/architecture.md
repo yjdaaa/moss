@@ -58,7 +58,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 - `ApiService::serve` 在 `std::net::TcpListener` 上手写解析 HTTP/1.1，每个连接一个线程，读超时 10 秒；慢 AI 任务与局域网 MJPEG 上游各用独立的 Tokio 运行时（主连接名额在鉴权与许可抢占后立即归还，避免挤占急停 `0x18`）。
 - 首选端口来自 `LASER_WEB_PORT`，否则运行目录 `settings.json` 的 `web_port`，否则 `9666`。绑定失败时向后尝试 50 个端口，再失败则由系统分配；`/api/system/info` 返回 `preferred_port`、`actual_port` 与 `is_fallback`。
 - 鉴权：回环地址免鉴权。非回环时，`GET /api/health`、`/v1/capabilities`、`/api/system/info` 与页面/静态资源公开，其余路由要求 `Authorization: Bearer`。配对码由 `POST /v1/auth/challenge`（仅回环，启用桌面会话时须带 `X-Moss-Desktop-Session`）签发，`POST /v1/auth/pair` 换取 token；已配对 token 哈希与固定配对码哈希在 `AuthManager` 锁内同步持久化到运行目录 `settings.json`（支持全部撤销，重启后保留），仅 5 分钟临时配对码与失败限流状态存放在内存中。
-- 调用方上下文（`CallerContext`，技术书 §6.4）只由入口构造：带有效 `X-Moss-Desktop-Session` 的回环请求为 `Desktop`，其他回环请求为 `Loopback`，局域网配对为 `Lan`，进程内小智桥接为 `McpBridge`，内置语音服务为 `Voice { device_id, session_id }`（`laser_host::VoiceBackend`，NV4），审批执行为 `Approval`。请求体里的身份字段在入口删除。
+- 调用方上下文（`CallerContext`，见[安全边界](safety.md)）只由入口构造：带有效 `X-Moss-Desktop-Session` 的回环请求为 `Desktop`，其他回环请求为 `Loopback`，局域网配对为 `Lan`，进程内小智桥接为 `McpBridge`，内置语音服务为 `Voice { device_id, session_id }`（`laser_host::VoiceBackend`，NV4），审批执行为 `Approval`。请求体里的身份字段在入口删除。
 - `/v1/events` 是一次性 SSE：返回单条 `event: ready` 后关闭连接。前端不使用它，进度通过轮询 `POST /api/workflow {action:"status"}` 获得。
 - 路由清单与字段见 [Web API 契约](api-contracts.md)。
 

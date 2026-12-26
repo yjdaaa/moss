@@ -33,7 +33,7 @@
 | `frontend/` | React + Vite；`tests/*.test.mjs` 单测，`tests/e2e/` 端到端 |
 | `tests/golden/` | 黄金样本；`mcp_tools.json` 被 `laser-mcp` 编译期嵌入 |
 | `tests/fixtures/` | 字体（编译期嵌入）与示例图片 |
-| `scripts/` | 根目录放日常入口：统一验证 `verify.mjs`、CHANGELOG 归档 `archive-changelog.mjs`、crate 分层 `check-crate-layers.mjs`、仓库规范 `check-repo-hygiene.mjs`、启动器、桌面热重载与快速同步、缓存清理、E2E 调度、安装包构建、发版；另有图标与架构图生成、合成音频夹具生成等开发工具 |
+| `scripts/` | 根目录放日常入口：统一验证 `verify.mjs`、CHANGELOG 归档 `archive-changelog.mjs`、crate 分层 `check-crate-layers.mjs`、仓库规范 `check-repo-hygiene.mjs`、启动器、桌面热重载与快速同步、缓存清理、E2E 调度、安装包构建、发版；另有图标生成、合成音频夹具生成等开发工具 |
 | `scripts/voice-helper/` | 带语音 helper 的专用安装包构建、包内容核查、原生依赖许可审计与源码收集（NV18） |
 | `scripts/speaker/` | 声纹标定与 helper 实测（NV16） |
 | `scripts/voice-bench/` | 整条语音链路实测的说话片段生成与结果汇总（配合 `moss-voice-server` 的 `real_local_chain_matrix`）；`endpoint-review.mjs` 从完整过程记录统计判停抢话与白等（n112） |
@@ -85,7 +85,7 @@
 ## 文档
 
 - 目录：用户操作 `docs/user/`，开发与契约 `docs/developer/`，硬件固件 `docs/laser/`，集成方案与进度 `docs/integration/`。
-- 小智提示词只改 `docs/integration/xiaozhi-prompts/latest.md`，并新增日期快照。
+- 小智提示词只改 `docs/integration/xiaozhi-prompts/latest.md`，历史版本查 Git。
 - 功能可见变化同步 [功能字典](feature-glossary.md)。
 - 不写会随构建变化的数字（测试数、产物大小）；这类信息放 CHANGELOG 验证段或 [构建回执](build-receipts.md)。
 

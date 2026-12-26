@@ -1,9 +1,9 @@
 # MOSS 实机验证顺序与操作手册
 
 本文是**唯一按“接几台设备”排序的实机验证执行顺序**：从一台电脑开始，逐台加设备，最后才是“电脑 + 小智 + 激光机”三件套一起跑。
-2026-11-15 用户决定实机验收不再排期，[融合实施 TODO](revisions/moss-fusion-implementation-todo.md) 原 §2a（HW-01～HW-21）与 §10（FINAL-01～05）已删除；表中的 HW / FINAL 编号只作条目代号保留。日后要上机时仍按本文的**顺序、前提、操作和判据**执行，结果按 `AGENTS.md` 的结果状态如实记录。
+2026-11-15 用户决定实机验收不再排期。表中的 HW / FINAL 编号只作条目代号保留。日后要上机时仍按本文的**顺序、前提、操作和判据**执行，结果按 `AGENTS.md` 的结果状态如实记录。
 
-设计依据：内置语音看 [内置语音技术书](moss-native-voice-spec.md) 与 [NV10～NV19 实施细则](revisions/moss-native-voice-implementation.md)；外部链路与审批看 [融合技术书](revisions/moss-desktop-fusion-technical-spec.md)。规则与结果状态以根目录 [`AGENTS.md`](../../AGENTS.md) 为准。
+内置语音见[内置语音技术书](moss-native-voice-spec.md)，外部链路与审批见[安全边界](../developer/safety.md)。规则与结果状态以根目录 [AGENTS.md](../../AGENTS.md) 为准。
 
 ***
 
@@ -171,7 +171,7 @@ cargo test -p laser-host manual_real_cli_roundtrip -- --ignored --nocapture
 | 4.4  | 批准这条 Agent 审批                                                  | 卡上显示“已开始运行”；语音中心 Agent 卡出现“运行中”记录，可读输出       | HW-19         |
 | 4.5  | 运行中点“停止”并在确认框确认                                                | 进程树被结束，记录变成“已停止”，错误码 `agent_stopped`，保留已有输出  | HW-19         |
 | 4.6  | 再发起一次，运行中把 `.env` 的严格模式去掉并重启 MOSS                              | 任务被判停，记录为授权/配置失效，不继续执行                       | HW-19         |
-| 4.7  | 拒绝 / 稍后处理 / 等到过期一条审批                                           | 行为符合技术书 §9.5.2；过期不执行，结果未知不重放                 | HW-07         |
+| 4.7  | 拒绝 / 稍后处理 / 等到过期一条审批                                           | 拒绝不执行，稍后处理不批准；过期不执行，结果未知不重放                 | HW-07         |
 | 4.8  | 家居控制（可选，需 HTTPS 的 HA 与一盏可控灯）：私密窗口填地址令牌、勾实体、开启                  | 未批准前灯不动；批准后只执行一次；拒绝或过期不执行                    | HW-18         |
 | 4.9  | 声纹（可选，需至少两人）：登记 + 各录三段测试音 + 计算阈值                               | 标定显示零误认；开启按人记忆后不会读到别人的个人记忆                   | HW-18         |
 | 4.10 | Android 端：安装新 APK，打开各页面；导出                                     | 页面正常加载；导出提示保存路径                              | HW-03 / HW-04 |
@@ -247,12 +247,11 @@ cargo test -p laser-host manual_real_cli_roundtrip -- --ignored --nocapture
 
 ***
 
-## 六、与 TODO 清单的对应
+## 六、验收编号与记录
 
-* 逐项状态与勾选：原记在 [moss-fusion-implementation-todo.md](revisions/moss-fusion-implementation-todo.md) §2a（HW 表）、§10（FINAL），2026-11-15 随“实机验收不再排期”删除（见本文开头）；日后上机另起任务记录结果。
-* 本文新增的编号：**HW-19**（NV13 Agent 本机 CLI 真实执行）与 **HW-20**（NV17 固件 OTA 推送与升级），当时写入 TODO §2a。
+* 日后上机时另起任务，按本文第四节的模板记录结果。
+* 本文新增的编号：**HW-19**（NV13 Agent 本机 CLI 真实执行）与 **HW-20**（NV17 固件 OTA 推送与升级）。
 * 软件侧已覆盖、实机仍需确认的边界：
   * Agent：`agent_codex` / `agent_claude_code` 的审批、单次消费、停止、进程树回收、严格模式门禁都有自动测试；**未经实机确认的是**真实 CLI 版本、真实账号与模型费用、工作目录外的读取边界（Windows 沙箱挡不住，已在界面写明）。
   * 固件：导入校验、SHA-256 核对、逐台推送、到期与取消、下载方地址绑定、中断转未知都有自动测试（含真实回环 HTTP 下载）；**未经实机确认的是**真实板子能否拿到并刷写、刷写后是否上报新版本、断电恢复。
 * 判定：软件测试通过只写“软件完成”，实机未做的保持 `unverified`。
-

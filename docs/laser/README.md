@@ -30,7 +30,7 @@
 - [硬件 BOM 基线](./hardware-bom.md)：机器规格、软件默认边界、生效的运行时环境变量、BOM 明细。
 - [Grbl_ESP32 与 FluidNC 网络控制命令参考](./grbl-esp32-network-commands.md)：网络入口、`$` 命令、实时字节、高危命令与本仓库策略。
 - [小智 GRBL 工具边界](./xiaozhi-grbl-tool-boundary.md)：固件侧 `self.grbl.*` 与本仓库 MCP 工具的分工与路由建议。
-- [用户快速开始](../user/quick-start.md)、[开发者安全入口](../developer/safety.md)、[提示词归档](../integration/xiaozhi-prompts/latest.md)。
+- [用户快速开始](../user/quick-start.md)、[开发者安全入口](../developer/safety.md)、[小智提示词](../integration/xiaozhi-prompts/latest.md)。
 
 ## 安全规则
 

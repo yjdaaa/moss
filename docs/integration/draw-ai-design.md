@@ -1,14 +1,14 @@
 # 创作画板 AI 生图与局部微调设计
 
-本文沉淀创作画板（`/draw`）引入 AI 生图与选中局部微调的业界调研结论及 MOSS 落地方案。用户已于 2026-12-13 拍板交互布局采用**方案 A（顶栏生图弹窗 + 选中图形底部浮条）**（融合技术书 r113），对应可试玩前端原型见 [`docs/integration/revisions/draw-ai-prototype.html`](revisions/draw-ai-prototype.html)（早期静态交互原型，已归档）。
+本文沉淀创作画板（`/draw`）引入 AI 生图与选中局部微调的业界调研结论及 MOSS 落地方案。用户已于 2026-12-13 拍板交互布局采用**方案 A（顶栏生图弹窗 + 选中图形底部浮条）**（融合技术书 r113）。
 
 > 备注：本设计仅作用于画布素材生成与编辑，不触碰发送链路；任何出光与运动仍须经现有预览、材料安全检查与 `confirm_send` 门禁。
 >
 > **2026-12-21 第 6B 批统一供应商账本扩展（以 `api-contracts.md` §3.2c / `safety.md` §4.11～§4.14 与 [`model-provider-registry-plan.md`](model-provider-registry-plan.md) 为准）**：画板只使用统一供应商账本（5 协议：`openrouter` / `openai_compat` / `local_gateway` / `gemini_native` / `dashscope`，密钥共享自 `ai.provider.<id>.api_key`，`draw_image` / `draw_text` 独立绑槽且仅 `draw_text` 支持单层备用槽）；慢 AI 通道改为有界并发（生图/改图 `image=1`、文本解析 `text=2`、测连/列模型 `probe=2`）并支持 `POST /api/draw/ai-cancel` 主动中断（后端释放 `ConnPermit` 后在独立 Tokio 运行时执行）。
 
-> `GET /api/draw/ai-settings` 仅返回 `{ can_edit, draw_image, draw_edit, draw_text, registry_revision }`。取消画板总开关，移除 `POST /api/draw/ai-settings` 和 `POST /api/draw/ai-test`。旧开关仅供启动迁移判断是否绑定画板槽。§2.7 与 §3 保留当时决策和测试记录，旧表单、独立密钥及协议限制已由 r122 取代。
+> `GET /api/draw/ai-settings` 仅返回 `{ can_edit, draw_image, draw_edit, draw_text, registry_revision }`。配置入口和协议以 r122 为准。
 
-进度以本文第 3 节为准，[融合实施 TODO](revisions/moss-fusion-implementation-todo.md) §3e 只放入口与阶段状态。
+进度见本文第 3 节。
 
 ---
 
@@ -45,7 +45,7 @@
 | 协议类型 | 代表服务 | 文生图入口 | 选图编辑方式 | 返回形态与注意 | 核实状态 |
 | --- | --- | --- | --- | --- | --- |
 | **OpenRouter Images** | OpenRouter（多家图片模型） | `POST /api/v1/images`（JSON：`model`、`prompt`、`n`、`size` / `aspect_ratio`、`response_format`） | 同一端点传 `input_references`：`[{ "type": "image_url", "image_url": { "url": "data:image/png;base64,..." } }]`，最多 16 张 | `response_format` 默认 `b64_json`；`url` 是 24 小时内有效的签名链接。`n` 为 1～10，但只支持单张的服务商会拒绝 `n > 1`。新图片模型只上这个端点，旧模型也可走 `/api/v1/chat/completions` 带 `modalities` | 2026-12-13 对照官方 API 参考核实 |
-| **OpenRouter 文本模型**（`simple_svg` / 一句话解析） | 同一个 OpenRouter 密钥 | `POST /api/v1/chat/completions` | — | 返回文本，从中提取 `<svg>` 或严格 JSON 动作计划 | 沿用 `feedback.rs` 现有调用方式 |
+| **OpenRouter 文本模型**（`simple_svg` / 一句话解析） | 绑定 OpenRouter 的 `draw_text` | `POST /api/v1/chat/completions` | — | 返回文本，从中提取 `<svg>` 或严格 JSON 动作计划 | 沿用 `feedback.rs` 现有调用方式 |
 | **OpenAI Images 兼容**（`openai_compat`） | OpenAI、国内兼容中转站 | `POST <base_url>/images/generations`（JSON，`size: "1024x1024"`、`response_format: "b64_json"`） | `POST <base_url>/images/edits`（`multipart/form-data`，`image` PNG + `model`/`prompt`/`n`/`response_format`） | 优先读 `data[0].b64_json`；仅返回 `data[0].url` 时经独立无鉴权 SSRF 防护客户端下载（禁代理、禁跳转、检公网 IP 并固定连接地址）；文本通道走 `<base_url>/chat/completions` | 2026-12-15 对照官方 API 文档核实并实现（真密钥待联调） |
 | **阿里云百炼 DashScope**（`dashscope`） | Qwen-Image / Qwen-Image-Edit（同步） | `POST <origin>/api/v1/services/aigc/multimodal-generation/generation`（`size: "1024*1024"`、`prompt_extend: false`、`watermark: false`） | 同一端点 `input.messages[0].content` 并排传 `{"image": "data:image/png;base64,..."}` 与 `{"text": ...}`（`watermark: false`） | 从 `output.choices[0].message.content[].image` 取 `data:image/...` 或 24 小时临时 HTTPS URL 并经 SSRF 防护下载；文本通道与模型列表走 `<origin>/compatible-mode/v1/{chat/completions,models}` | 2026-12-15 对照阿里云官方文档核实并实现（真密钥待联调） |
 
@@ -159,7 +159,7 @@
 | `src/routes.rs` 的 `pre_parsed_limit` | `local-op` / `ai-edit` 要带 PNG，按 `/api/draw/preview` 的 20 MiB 档登记；`ai-generate` 按小 JSON 档 |
 | `src/access.rs` | 账本管理限桌面主窗口；`ai-generate` / `ai-edit` / `local-op` 只产生画布素材、不改设置，局域网与配对手机都可调用（§2.7 ②），不加进写入名单 |
 | `src/process_trace.rs` | 加中文路由标签；三个新路由进 `SUMMARY_ONLY_ROUTES`，不把提示词全文与 base64 图片写进过程记录；密钥字段走现有脱敏 |
-| [`docs/developer/api-contracts.md`](../developer/api-contracts.md) | 按 `standards.md` 先写契约：请求 / 响应字段、错误码（如 `draw_ai_disabled`、`draw_ai_busy`、`draw_ai_upstream_failed`） |
+| [`docs/developer/api-contracts.md`](../developer/api-contracts.md) | 按 `standards.md` 先写契约：请求 / 响应字段、错误码（如 `draw_ai_busy`、`draw_ai_upstream_failed`） |
 
 ### 2.6 落画布的物理尺寸（2026-12-13 用户确认，r113）
 
@@ -172,14 +172,12 @@
 
 ### 2.7 最初确认的决定（2026-12-13，融合技术书 r113）
 
-用户对四项待定决定的答复（原话：“1.放到创作画板中最好 2.能  3.可以  4。不需要”），以及随后对协议顺序的决定：
+用户对配置权限、调用范围和落画布尺寸的决定如下。
 
-1. **配置入口放创作画板**：开关与模型设置放在「AI 生图」弹窗里，不放 AI 中心。修改权限仍按 AGENTS.md 外部能力规则只在桌面主窗口开放，网页 / 手机只显示是否已配置。
+1. 只有桌面主窗口可修改供应商和模型配置，网页与手机只读。
 2. **局域网与手机可以调用**生图、改图与本地微调（包括局域网只读模式，因为不改设置）；单并发与超时限制照常。
 3. **落画布默认尺寸按 §2.6**：长边 50 mm、不超过幅面 80%、分辨率不够时提示。
-4. **不沿用已有的 OpenRouter 密钥**：AI 生图用自己的 `draw_ai_api_key`，不读语音设置或 AI 反馈的密钥（不照搬 `feedback.rs` 的 `can_reuse_openrouter_llm_key`）。
-5. **第一版只接 OpenRouter**（2026-12-13，原话：“稳定，先接OpenRouter，写进文档吧”）：生图、改图与 `simple_svg` 共用一个 OpenRouter 密钥。
-6. **补齐国内双协议与一句话轻量模型解析**（2026-12-15，融合技术书 r116）：用户确认同时接入 `openai_compat`（OpenAI Images 兼容中转）与 `dashscope`（阿里云百炼 DashScope 同步多模态），并复用 `svg_model` 为一句话微调做 1～3 步确定性动作解析；未命中确定性操作且选中位图时按原逻辑走云端重绘并在界面明示已走云端语义重绘，解析接口报错直接中止提示而不静默升级重绘。
+4. **一句话微调**可解析为 1～3 步确定性动作。解析报错直接中止，不能静默升级重绘。位图走语义重绘时在界面明示。
 
 ---
 
@@ -189,17 +187,14 @@
 
 ### 阶段 0：前置对齐与强类型契约
 - [x] **DA-01 补充技术书修订记录**（2026-12-13）
-  - 做：在 [融合技术书修订记录](revisions/fusion-technical-spec.md) 顶部追加 r113（方案 A 交互决策与本文链接）；在 [融合实施 TODO](revisions/moss-fusion-implementation-todo.md) 加 §3e 入口。
+  - 做：在 [融合技术书修订记录](revisions/fusion-technical-spec.md) 顶部追加 r113（方案 A 交互决策与本文链接）。
   - 检查：不覆盖其他会话条目，`node scripts/check-repo-hygiene.mjs` 通过。
 - [x] **DA-02 在 `laser-contracts` 定义强类型契约**（2026-12-13）
   - 做：新增 `crates/laser-contracts/src/draw_ai.rs`：`CraftStylePreset`（含 `default_layer` / `channel` / `is_binary`）、`DrawLayerTarget`、`DrawAiProviderKind`（仅 `openrouter`）、`DrawAiSettings`（默认关闭、未知字段拒绝、地址与模型名校验）、`DrawAiSettingsStatus`、`LocalEditAction`（只含需后端算的位图动作，含本地重调 `reprocess`；缩放、描边宽度、换图层留在前端）、`DrawLocalOpRequest/Result`、`DrawAiGenerateRequest`、`DrawAiEditRequest`、`DrawAiGenerateResult` + `DrawAiOutput`（`bitmap` / `svg`）、`CraftPostStats`、`DrawAiErrorCode`（字符串与 HTTP 状态固定）、上限常量与 `draw_ai_target_long_side_mm`；`api-contracts.md` §3.2b 写草案。
   - 检查：`cargo test -p laser-contracts`（含 `type_boundary`）通过，draw_ai 单测 13 个；clippy 零警告。
   - 备注：默认模型名未写死，DA-07 / DA-09a 用 OpenRouter 的图片模型列表接口给出可选项后再定默认值。
 - [x] **DA-02b 核实协议（只读调研）**（2026-12-13）
-  - 做：OpenRouter Images API 已对照官方 API 参考核实并写入 §1.5；OpenAI 兼容与 DashScope 不在第一版，接入时再核实。
-- [x] **DA-00 原型文件去留**（2026-12-13 用户同意随文档提交，`2d18e17`）
-  - 做：原型随本文一起提交（本文多处引用它）；DA-14 决定保留为设计参照。
-  - 检查：`node scripts/check-repo-hygiene.mjs` 通过（原型里不含真实地址、密钥或本机路径）。
+  - 做：OpenRouter Images API 已对照官方 API 参考核实并写入 §1.5。
 
 ### 阶段 1：画板底部选中浮条 + 本地确定性微调（零外部模型依赖）
 - [x] **DA-03a `craft_post.rs` 基础清理**（2026-12-13）
@@ -247,26 +242,20 @@
 ### 阶段 2：顶栏「AI 生图」弹窗 + 6 工艺预设 + 模型配置
 §2.7 各项决定已确认，按其实现。
 
-- [x] **DA-07 配置与密钥存储**（2026-12-13 完成）
-  - 实现：`crates/laser-api/src/draw_ai_cloud.rs`。配置直接用 `laser_runtime::settings_store` 读写 `settings.json` 的 `draw_ai` 段（不另在 `laser-runtime` 建模块，读不到按默认关闭）；`GET / POST /api/draw/ai-settings` 与 `POST /api/draw/ai-test`（`test` 查 `GET /key`，`models` 读 `GET /images/models`，均已对照 OpenRouter 官方 API 参考核实，不产生费用）。默认模型名不写死，由「读取可用模型」给出下拉（DA-01 备注的待定项）。门禁复用 `require_operator_settings_access`，`ai-settings` / `ai-test` 的 `POST` 加入 `is_reference_data_write`；`safety.md` §4.11 写明边界。
-  - 检查完成：持久化重启、`settings.json` 不含密钥、接口不回密钥、局域网 403 `lan_read_only`、MCP 桥 403 `settings_read_only`、6 类非法设置 400、测试连接与模型列表（含局域网 403）。
-  - 做：`laser-runtime` 与 `crates/laser-api/src/settings.rs` 接入 `draw_ai`（字段与默认值见 §2.4）；配置接口带「测试连接」（参照 `/api/jev/test`，只回“可用 / 不可用 + 简短原因”）；密钥存 `app_secrets` 的 `draw_ai_api_key`，接口只回传 `has_key`；配置接口只在桌面主窗口可写、局域网只读模式拒绝写入；三个 AI 路由不进写入名单（§2.7 ① ②）；不读取其他功能的密钥（§2.7 ④）。
-  - 检查：持久化重启单测、`settings.json` 不含密钥的断言、局域网只读模式改配置 403 但调用生图放行的单测、未开启时三个 AI 路由返回 `draw_ai_disabled`。
+- [x] **DA-07 配置与密钥存储**。现行配置见 §2.4 和[统一供应商账本](model-provider-registry-plan.md)。
+  - 检查持久化重启、配置文件和设置响应不含密钥、局域网和 MCP 桥不得改配置。
 - [x] **DA-08a 生图适配层：OpenRouter Images + `simple_svg`**（2026-12-13 完成）
   - 实现：`POST /api/draw/ai-generate` 在 `draw_ai_cloud.rs`；`post_process` 按预设清理后，线稿 / 木刻 / 写实出位图（黑白预设附长边 ≤ 1024 的灰度原图供本地重调），剪影 / 印章用 `trace_binary` 描成 mm 单位的闭合 `evenodd` SVG（剪影落切割层、印章落雕刻层，矢量层不能放位图），`simple_svg` 取回复里的 `<svg>`。单并发用 `ApiService::draw_ai_busy`（离开作用域自动释放）；登记清单：分发、`pre_parsed_limit` 64 KiB、不进局域网写入名单、过程记录 `SUMMARY_ONLY_ROUTES`、契约文档。
-  - 检查完成：本机回环 HTTP 桩覆盖成功（校验请求体与 Bearer）、剪影描边与掉块提示、`simple_svg`、401 / 402 / 500 / 302 不跟随 / 只给 URL / 超大图、超时 504、并发 409 且其他路由 0.5 秒内照常响应、未开启 / 未配置、局域网可调用。
-  - 做：`laser-api/src/draw_ai.rs` 只接 OpenRouter：`POST /api/v1/images`（`n: 1`、`response_format: "b64_json"`）生图，`/api/v1/chat/completions` 直出 SVG；内置 6 类预设的正 / 负向提示词模板；返回图经 `craft_post` 清理并重采样，同时返回原图供本地重调（§2.2）；超时、单并发（409 `draw_ai_busy`）、错误脱敏；新增 `POST /api/draw/ai-generate` 并完成 §2.5 登记清单。
+  - 检查完成：本机回环 HTTP 桩覆盖成功（校验请求体与 Bearer）、剪影描边与掉块提示、`simple_svg`、401 / 402 / 500 / 302 不跟随 / 只给 URL / 超大图、超时 504、并发 409 且其他路由 0.5 秒内照常响应、未配置、局域网可调用。
+  - 做：`laser-api/src/draw_ai.rs` 适配 OpenRouter：`POST /api/v1/images`（`n: 1`、`response_format: "b64_json"`）生图，`/api/v1/chat/completions` 直出 SVG；内置 6 类预设的正 / 负向提示词模板；返回图经 `craft_post` 清理并重采样，同时返回原图供本地重调（§2.2）；超时、单并发（409 `draw_ai_busy`）、错误脱敏；新增 `POST /api/draw/ai-generate` 并完成 §2.5 登记清单。
   - 检查：本地 mock HTTP 桩覆盖成功、超时、4xx / 5xx 脱敏、重定向不跟随、超大图拒绝；急停等路由在 AI 请求进行中仍即时响应。
 - [x] **DA-08b 国内双协议（OpenAI Images 兼容中转 + 阿里云百炼 DashScope Qwen-Image 同步）与一句话轻量模型确定性解析**（2026-12-15 完成，结果状态 `unverified`：未用真实密钥联调）
-  - 实现：`crates/laser-contracts/src/draw_ai.rs` 扩展 `DrawAiProviderKind::{OpenRouter, OpenAiCompat, DashScope}`、`DrawAiParseInstructionRequest/Result`、`DrawParsedEditAction` 及 `DrawAiEditRequest::{expected_provider, expected_base_url}`；`crates/laser-api/src/draw_ai_cloud/{download,images,text}.rs` 与 `draw_ai_cloud.rs` 实现多协议生图/改图/测连/模型列表、独立无鉴权 SSRF 防护下载器（`no_proxy` + 禁重定向 + 禁私网/特殊段 IP + `resolve_to_addrs` 固定解析地址 + 共用 90 秒预算）、切换协议/源站防旧密钥泄露校验，以及 `POST /api/draw/ai-parse-instruction`（复用 `svg_model`，15 秒超时，最多 3 步确定性动作，r117 收紧为仅显式 `{"route":"semantic_edit"}` 才路由重绘，空输出/坏 JSON/越界一律 502 `draw_ai_invalid_output` 中止，过程记录只记指令字符数与动作类型）；前端 `DrawAiSettingsPanel` 开放三协议下拉与自动默认地址切换，`useDrawSelectionAiEdit` 实现“本地关键词 → 文本模型解析（单次原子撤回执行 `scale_to_mm`/`move_to_layer` 等 1～3 步）→ 位图云端语义重绘（按协议+地址分桶确认并明示已走云端重绘）”。
-  - 检查完成：回环桩覆盖 `openai_compat`（`b64_json` + URL 无鉴权下载 + multipart 改图 + SVG）、`dashscope`（源站规范化 + 同步多模态生图/改图 + 兼容文本）、SSRF 特殊 IP / 302 禁跳 / 20 MiB 截断 / 预算超时、切协议防旧密钥泄露与 `expected_provider`/`expected_base_url` 校验、`/api/draw/ai-parse-instruction` 复合动作与过程记录脱敏；前端单测与 `draw-ai-bar.browser.mjs` / `draw-ai-generate.browser.mjs` 浏览器实测全绿。
-- [x] **DA-09a 创作画板内的模型设置**（2026-12-13 完成：`DrawAiSettingsPanel.jsx`，SSR 单测覆盖未配置 / 已配置 / 只读）
-  - 做：新增 `DrawAiSettingsPanel.jsx`，作为「AI 生图」弹窗里的「模型设置」页：开关、密钥（只显示是否已填，参照 `JevSettingsSection.jsx`）、生图与 SVG 模型名（给默认值）、「测试连接」；接口地址收在“高级”；非桌面主窗口只读显示是否已配置。弹窗未配置时直接停在这一页。
-  - 检查：前端单测覆盖未配置、已配置、无权限修改三种显示。
+  - 实现：独立无鉴权 SSRF 防护下载器（`no_proxy` + 禁重定向 + 禁私网/特殊段 IP + `resolve_to_addrs` 固定解析地址 + 共用 90 秒预算）、切换协议/源站防旧密钥泄露校验，以及 `POST /api/draw/ai-parse-instruction`（使用 `draw_text`，15 秒超时，最多 3 步确定性动作，r117 收紧为仅显式 `{"route":"semantic_edit"}` 才路由重绘，空输出/坏 JSON/越界一律 502 `draw_ai_invalid_output` 中止，过程记录只记指令字符数与动作类型）。
+  - 检查完成：回环桩覆盖 `openai_compat`（`b64_json` + URL 无鉴权下载 + multipart 改图 + SVG）、`dashscope`（源站规范化 + 同步多模态生图/改图 + 兼容文本）、SSRF 特殊 IP / 302 禁跳 / 20 MiB 截断 / 预算超时、切换协议时的密钥隔离与目标校验、`/api/draw/ai-parse-instruction` 复合动作与过程记录脱敏；前端单测与 `draw-ai-bar.browser.mjs` / `draw-ai-generate.browser.mjs` 浏览器实测全绿。
 - [x] **DA-09b 顶栏「AI 生图」弹窗**（2026-12-13 完成）
   - 实现：`AiGenerateModal.jsx` + 纯逻辑 `drawAiGenerate.js`；落画布在 `DrawPage.jsx::placeAiResult`：位图按建议尺寸（1 mm = 4 单位）放在现有内容右侧，SVG 复用 `useDrawBoardIO.placeImportedVector`（导入 SVG 同一清洗链）；经浮条的 `commitWithUndo` 进原生撤销与「撤回本次修改（AI 生图）」。归层规则（审查后修订）：画布已分层时放进对应图层；没分层时只有切割结果要分层，并先把已有图形放进默认层；图片雕刻与矢量雕刻结果不强行分层（否则之后画的图形都会变成“未归层”）。原图只保存在弹窗里用于阈值滑块重调，不随元素存进画布（避免撑爆 `MAX_FILES_CHARS`）；关掉页面后要重调需重新生成。
-  - 检查完成：浏览器测试 `tests/draw-ai-generate.browser.mjs`（未配置进设置页、保存后不回显密钥、生成请求带幅面、滑块只调 `local-op`、空画布线稿进图片层且尺寸正确、剪影 SVG 进切割层、「再来一张」并排、撤回）。刷新后图片仍在由既有画布保存机制保证（位图为黑白 PNG，体积远低于上限）。
-  - 做：`DrawPage.jsx` 顶栏紧挨「导入 SVG/DXF」加按钮与 `AiGenerateModal.jsx`（6 预设卡 + 提示词 + 生成 1 张 / 「再来一张」并排比较 + 黑白阈值与去杂点滑块本地重调 + 取消 + 一键落画布）；按 §2.2 归入图层、按 §2.6 定尺寸并提示分辨率；落画布进撤销（§1.6）；未开启或未配置时直接切到弹窗内「模型设置」页（桌面），网页 / 手机提示“请在电脑端的创作画板里配置”。
+  - 检查完成：浏览器测试 `tests/draw-ai-generate.browser.mjs`（生成请求带幅面、滑块只调 `local-op`、空画布线稿进图片层且尺寸正确、剪影 SVG 进切割层、「再来一张」并排、撤回）。刷新后图片仍在由既有画布保存机制保证（位图为黑白 PNG，体积远低于上限）。
+  - 做：`DrawPage.jsx` 顶栏紧挨「导入 SVG/DXF」加按钮与 `AiGenerateModal.jsx`（6 预设卡 + 提示词 + 生成 1 张 / 「再来一张」并排比较 + 黑白阈值与去杂点滑块本地重调 + 取消 + 一键落画布）；按 §2.2 归入图层、按 §2.6 定尺寸并提示分辨率；落画布进撤销（§1.6）。
   - 检查：浏览器测试覆盖未配置时进入模型设置页、mock 生图落画布、6 个预设各自落对图层、尺寸不超幅面、滑块重调不发网络请求、落画布后刷新页面图片仍在（未超 `MAX_FILES_CHARS`）、撤回。
 - [x] **DA-10 阶段 2 收尾与定锚**（2026-12-13 软件部分完成，结果状态 `unverified`：未用真实密钥联调）
   - 检查完成：`every_image_preset_output_generates_gcode_through_draw_preview` 把 5 个图片预设的后处理产物送进 `/api/draw/preview`，剪影（切割）、印章（轮廓）走导入矢量链、位图走光栅链都能出 G-code，刀路落在建议尺寸内；`simple_svg` 的 SVG→矢量由前端「导入 SVG」测试覆盖。文档与 `CHANGELOG.md` 已同步。
@@ -275,12 +264,12 @@
 
 ### 阶段 3：选中位图语义改图（B 路）+ 一句话输入 + 细线稿中心线
 - [x] **DA-11 后端语义改图路由 `POST /api/draw/ai-edit`**（2026-12-13 完成）
-  - 实现：`draw_ai_cloud.rs::handle_draw_ai_edit`。选中位图解码后转灰度 PNG（长边 ≤ 2048）作为 `input_references` 发给改图模型（`edit_model`，空则用 `image_model`），`aspect_ratio` 取 OpenRouter 枚举里最接近元素宽高比的一个；提示词要求“只改指令要求的部分、保持主体与构图”，并守住预设工艺约束。只接受落图片雕刻层的预设（不传按 `photo_engrave`），剪影 / 印章 / 几何标牌是矢量、不能走这条路。超大图在外发前拦下（413），失败只回错误、不回半成品，占用随请求结束释放。登记清单：分发、`pre_parsed_limit` 20 MiB、不进局域网写入名单、过程记录只记字节数、契约文档。
+  - 实现：`draw_ai_cloud.rs::handle_draw_ai_edit`。选中位图解码后转灰度 PNG（长边 ≤ 2048）作为 `input_references` 发给改图模型（`draw_image` 槽优先取 `extras.edit_model_id`），`aspect_ratio` 取 OpenRouter 枚举里最接近元素宽高比的一个；提示词要求“只改指令要求的部分、保持主体与构图”，并守住预设工艺约束。只接受落图片雕刻层的预设（不传按 `photo_engrave`），剪影 / 印章 / 几何标牌是矢量、不能走这条路。超大图在外发前拦下（413），失败只回错误、不回半成品，占用随请求结束释放。登记清单：分发、`pre_parsed_limit` 20 MiB、不进局域网写入名单、过程记录只记字节数、契约文档。
   - 检查完成：回环桩校验 `input_references` 是 PNG 数据 URL、模型与比例正确、局域网可调；矢量预设 400；超大图 413 且未外发；上游 500 时 502 且不含结果、随后可再试。
   - 做：在 `draw_ai.rs` 用 OpenRouter Images 的 `input_references`（选中图片转 data URL）做图生图；只接受位图；返回图经 `craft_post` 清理；完成 §2.5 登记清单。
   - 检查：mock 桩覆盖成功、超大图拦截、失败时不返回半成品。
 - [x] **DA-12 前端 B 路原地替换 + 一句话输入框**（2026-12-13 完成；2026-12-15 r116 升级三段分流）
-  - 实现：浮条单选时提供输入框 `#draw-ai-bar-input`。本地规则（`drawAiEdit.js::parseDrawAiInstruction`）先命中常见短指令（加粗 / 变细 / 去杂点 / 外框 / 单步毫米尺寸 / 单步换层）；未命中且已配 `svg_model` 时先调 `POST /api/draw/ai-parse-instruction` 解析 1～3 步确定性动作并在单次原子 `commit()` 内执行（支持复合句如“缩到 80mm 宽并挪到切割层”，一次撤回还原尺寸与图层；解析接口报错直接提示失败，绝不静默发图重绘）；模型判定 `semantic_edit` 或未配文本模型时，仅对位图进入 `POST /api/draw/ai-edit`（矢量明确提示仅支持确定性操作）。第一次外发图片前按「协议 + 服务地址」分桶弹确认（默认 OpenRouter 沿用 `moss.draw.aiEditConsent.v1`，其余带 `:<provider>:<base_url>` 后缀），并随请求带 `expected_provider` / `expected_base_url` 由后端复核；完成后状态文案明示“已走云端语义重绘”，结果按宽高比放进原包围盒居中原位替换并进撤销。
+  - 实现：浮条单选时提供输入框 `#draw-ai-bar-input`。本地规则（`drawAiEdit.js::parseDrawAiInstruction`）先命中常见短指令（加粗 / 变细 / 去杂点 / 外框 / 单步毫米尺寸 / 单步换层）；未命中且 `draw_text` 就绪 时先调 `POST /api/draw/ai-parse-instruction` 解析 1～3 步确定性动作并在单次原子 `commit()` 内执行（支持复合句如“缩到 80mm 宽并挪到切割层”，一次撤回还原尺寸与图层；解析接口报错直接提示失败，绝不静默发图重绘）；模型判定 `semantic_edit` 或未配文本模型时，仅对位图进入 `POST /api/draw/ai-edit`（矢量明确提示仅支持确定性操作）。第一次外发图片前按供应商、协议、规范化源站和已批准的服务路径前缀分别确认（`moss.draw.aiEditConsent.v2`），随请求带 `expected_target` 由后端复核目标及配置版本；完成后状态文案明示“已走云端语义重绘”，结果按宽高比放进原包围盒居中原位替换并进撤销。
   - 检查完成：前端单测（规则命中与优先级、变细线宽、原位适配）；浏览器测试（“加粗一点”不调改图、矢量说语义指令被拦、第一次先确认且确认前不外发、原位替换几何、撤回、第二次不再询问）。
   - 做：浮条加一句话输入框：本地关键词规则 → （可选）文本 LLM 受限枚举 `LocalEditAction` → 仍未命中且选中位图才走 B 路；B 路第一次上传前按 §2.5 弹确认；返回后按原包围盒原位替换并进撤销。
   - 检查：浏览器测试验证“加粗一点”类指令走 A 路不调用 `ai-edit`、语义指令走 B 路、替换后位置 / 尺寸不变、撤回后元素与图层逐项一致。
@@ -294,5 +283,5 @@
     - 后端：大图裁白边改用“区域最暗”缩小检测，细线不再被当成白边裁掉；纯黑白输入 Otsu 落到 0 / 255 时改用 191 分界，缩小后 1 像素细线不丢；补断线在内容贴边时补 `半径 + 1` 白边算完再裁回，不再把窄白边填黑；`simple_svg` 遇到弯引号的 `viewBox` 不再按字节切片崩溃，且只取第一段 `<svg>`；挂孔从最高格子的上边缘量起、去掉 1 像素宽限，另补一段竖颈保证低分辨率下挂耳不脱开；`target_long_side_mm` 上限 10000；密钥只收可见 ASCII；中心线遇到墨色过半的实心图直接拒绝；`local-op` 每个服务同时最多 4 个（409 `draw_ai_busy`）。
     - 前端：AI 放 SVG 改为只建元素、经撤销入口一次写回（之前原生撤销会撤掉上一步）；切到分层时把已有图形放进默认层；撤回快照同时比较图层；阈值重调序号与置灰；外框导出倍数随尺寸收缩；一句话本地规则排除否定与复合句；AI 改图先查配置再问外发；请求回来重新取元素；裁剪 / 翻转图片限制；外框线宽高；取消文案；改图模型输入框。
     - 已知限制（未改）：原生撤销撤掉新增元素后再重做，图层归属不会自动恢复；外扩距离按画布 1 mm = 4 单位算，成品若在「宽 / 高」里整体缩放，外扩距离随之等比变化。
-  - 早期原型已归档至 `docs/integration/revisions/draw-ai-prototype.html`（不参与构建、不随产品发布）；文档与 `CHANGELOG.md` 已同步，`--finish` 通过。交付级验证（`--full --e2e` 与安装包）按 AGENTS.md 在阶段性发版时另跑。
-  - 做：同步文档与 `CHANGELOG.md`，将早期原型归档至 `docs/integration/revisions/draw-ai-prototype.html`，跑 `node scripts/verify.mjs --finish`。
+  - 文档与 `CHANGELOG.md` 已同步，`--finish` 通过。交付级验证（`--full --e2e` 与安装包）按 AGENTS.md 在阶段性发版时另跑。
+  - 做：同步文档与 `CHANGELOG.md`，跑 `node scripts/verify.mjs --finish`。

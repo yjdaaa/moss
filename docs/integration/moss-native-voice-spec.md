@@ -1,6 +1,6 @@
 # MOSS 内置语音服务技术书（三项目融合）
 
-状态：技术书 n107（2026-11-22）。设计章节是拟实施方案，实际能力以 §13 实施记录和 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 为准；NV10～NV19 步骤见 [实施细则](revisions/moss-native-voice-implementation.md)。本文取代 [融合技术书](revisions/moss-desktop-fusion-technical-spec.md) §1.3“不重写上游源码”的非目标；内置语音加工授权以 §5.2 / §13.6 为准，历史 n9 的“始终严格”已废止。
+设计章节记录当时的方案，实施情况见 §13～§15 和[内置语音修订记录](revisions/native-voice-spec.md)。当前权限见[安全边界](../developer/safety.md)。内置语音加工授权见 §5.2 和 §13.6，历史 n9 的“始终严格”已废止。
 
 修订记录见 [`revisions/native-voice-spec.md`](revisions/native-voice-spec.md)，新的修订追加到该文件表格顶部。
 
@@ -190,7 +190,7 @@
 | `moss-xiaozhi-proto` | 消息类型、二进制帧 v2/v3 解析、hello 参数、设备 token 签发与校验、OTA 请求 / 响应 | 海门 `protocol.rs`、`types.rs`（借用代码）+ esp32-server 协议（按行为重写） |
 | `moss-voice-server` | WebSocket / OTA / 视觉 HTTP 服务（axum）、每设备会话状态机、播放节奏泵、VAD、对话编排、记忆、工具路由、设备 MCP 中继 | 海门 `ws.rs` 的节奏逻辑 + esp32-server 的编排逻辑 |
 | `moss-voice-providers` | ASR / LLM / TTS / VLLM / VAD 的 trait 与实现：OpenAI 兼容、Ollama、sherpa-onnx 本地、豆包流式 | 新写；参考 esp32-server 提供商与海门 `tts_factory` |
-| 工具扩展（原拟名 `moss-voice-tools`，未建 crate） | 当前第三方客户端已在 `moss-mcp-client` / `laser-host::external_mcp`；NV11/NV14 拟在 `moss-voice-server` 内置模块组合接入，NV13/NV15 在宿主增加专用审批执行者。详见实施细则，不再要求新增统一插件 crate | esp32-server 插件、xiaozhi-client、海门 |
+| 工具扩展（原拟名 `moss-voice-tools`，未建 crate） | 当前第三方客户端已在 `moss-mcp-client` / `laser-host::external_mcp`；NV11/NV14 拟在 `moss-voice-server` 内置模块组合接入，NV13/NV15 在宿主增加专用审批执行者。不再要求新增统一插件 crate | esp32-server 插件、xiaozhi-client、海门 |
 | `moss-voice`（现有） | 语音中心设置、外部服务端进程管理、模型测试、日志 | P4 |
 
 - **运行时**：MOSS 目前没有 tokio。新 crate 自带一个专用的多线程 tokio 运行时（2–4 个线程），只在用户启用内置语音时启动。现有 HTTP 服务、发送线程与急停路径不变（G4：语音服务出错不影响加工与急停）。
@@ -337,7 +337,7 @@
 | 声纹（生物特征） | 外部服务保存 | 只存特征向量，不存录音；可删除、可关闭；不作为审批的替代 |
 | 固件下发 | 文件放进目录即推送 | 默认不推送；逐个型号确认并显示 SHA-256；只向已允许设备提供下载；文件名白名单 |
 
-**原规则的调整**：P4 时“MOSS 不保存模型密钥”的规则（技术书 §9.4.4、验收 A-67）只适用于外部服务端链路：外部链路的密钥仍只写服务端的 `data/.config.yaml`。内置链路改为存 `app_secrets`，A-67 在内置链路下改为检查“密钥只在 `app_secrets`，不在 `settings.json`、日志与任何接口响应中”。
+**模型密钥**：内置链路改为存 `app_secrets`，A-67 在内置链路下改为检查“密钥只在 `app_secrets`，不在 `settings.json`、日志与任何接口响应中”。
 
 ## 7. 本地与云端模型
 
@@ -694,7 +694,7 @@
   - 协议 3 项；客户端 6 项（按 id 匹配与并发、版本不符、辅助程序退出立即失败、判停超时、找不到程序、异步包装）；`LocalVad` 2 项（事件映射与换流、辅助程序退出改用能量判停并提示一次）；模型管理 5 项（压缩包校验安装、摘要不符 / 截断 / 404、路径穿越被拒、缺必需文件、清单一致性）及设置可用性 1 项；前端 1 项。
   - 真实环境（`#[ignore]`，本机运行通过）：真实下载 Silero（GitHub 跳转 + SHA-256）；辅助程序加载三个模型 2.8 秒，Kokoro 合成 2.3 秒音频用 1.25 秒，SenseVoice 105 ms 识别回原句，Silero 正确报开始 / 结束；**端到端**：Kokoro 合成“帮我看看激光机的状态。”当作设备上行，自动模式 Silero 判停（2.2 秒）、SenseVoice 识别原句、假大模型回答、Kokoro 合成回复播放，首句延迟 1078 ms，补静音 0 帧。
 - **未完成 / 待验收**：
-  - 此为 NV6 当时记录；2026-10-10 已新增 helper EXE sidecar 配置/脚本接线，但没有新 NSIS 解包/安装证据，不能证明成品含 helper 且能启动。源码与 `COPYING` 资源仍待 NV18 收集；当前交付条件见实施细则和安装规范 §2b。
+  - NV6 当时的安装记录不包含后续专用安装包。helper 资源、许可和独立验收要求见[安装规范](../developer/packaging-install.md) §2b～§2c。
   - 本地模型目录导入（使用已下载好的目录）未做。
   - 真实设备上的本地链路（§2a）。
 
@@ -767,7 +767,7 @@ Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llam
 
   SHA-256 均取自 GitHub 发布页的资产摘要，并与实际下载文件逐一核对一致。Matcha 的声码器在另一个发布标签（`vocoder-models`），作为**附加文件**（`ExtraFile`）与压缩包一起下载：总进度按两者大小合计，各自校验，解压后放进模型目录再整体就位；任何一个校验失败都不安装。许可证：TEN-VAD 为 Apache-2.0 附加条款（不得用于与声网竞争的产品）；X-ASR、Kokoro v1.1、Matcha 中英为 Apache-2.0。
 - **协议 2（历史）**（`moss-voice-local-proto`，2026-10-08）：加载请求带引擎（`load_vad.engine`：`silero` / `ten`；`load_asr.engine`：`sense_voice` / `streaming_transducer`；`load_tts.engine`：`kokoro` / `matcha`；缺省为 NV6 的引擎）；新增流式识别 `asr_open` / `asr_feed`（负载为 16 kHz PCM，辅助程序边收边解码）/ `asr_finish`（返回文字并关闭该路）/ `asr_close`。当时从 1 升为 2；当前 NV8a 协议已是 3，见 §13.11，不能按此历史段落判断当前兼容性。
-- **升级要求：辅助程序与 MOSS 必须一起更新**。上条是2026-10-08协议1→2历史记录，NV8a当时升为3（§13.11）、NV16升为4、n89升为5、n93升为6；当前为**协议 12**（n185 彻底删除尾音语义判停及对应模型、`CATALOG` 为 29 项；协议 11 时 n184 彻底删除前端语音降噪及两个降噪模型，打开判停 / 识别流统一回 `Done`；协议 10 时 n168 新增 `StreamingParaformer`；协议 9 时 n122 新增 `TtsEngine::Vits` 与 `moss_vits`；协议 7 时 n101 新增 `LoadKws` 命令词检测、`VadEvents.keywords`、流式合成 `short_opener`、`Hello.kws`；协议 6 时 n93 新增 `qwen3_tts_0_6b`［Apache-2.0，配 `speech.cpp v0.10.1` MIT 按需运行时］、`zipvoice_distill`［权重 CC-BY-NC-4.0 仅限非商用 / 代码 Apache-2.0］、`qwen3_asr_0_6b` / `firered_asr2_ctc` / `qwen3_5_2b` / `qwen3_5_4b`［Apache-2.0］，取代 n91“ZipVoice 未接入”），更旧 helper 握手拒绝。需按`apps/moss-voice-local/README.md`重建，并与同一发布的桌面程序配套。NV18专用内部NSIS已实际核对helper/源码/许可资源，最新产物见实施TODO§9；许可对应审核和成品安装仍未通过，不能从封包成功推定可分发。
+- **升级要求：辅助程序与 MOSS 必须一起更新**。上条是2026-10-08协议1→2历史记录，NV8a当时升为3（§13.11）、NV16升为4、n89升为5、n93升为6；当前为**协议 12**（n185 彻底删除尾音语义判停及对应模型、`CATALOG` 为 29 项；协议 11 时 n184 彻底删除前端语音降噪及两个降噪模型，打开判停 / 识别流统一回 `Done`；协议 10 时 n168 新增 `StreamingParaformer`；协议 9 时 n122 新增 `TtsEngine::Vits` 与 `moss_vits`；协议 7 时 n101 新增 `LoadKws` 命令词检测、`VadEvents.keywords`、流式合成 `short_opener`、`Hello.kws`；协议 6 时 n93 新增 `qwen3_tts_0_6b`［Apache-2.0，配 `speech.cpp v0.10.1` MIT 按需运行时］、`zipvoice_distill`［权重 CC-BY-NC-4.0 仅限非商用 / 代码 Apache-2.0］、`qwen3_asr_0_6b` / `firered_asr2_ctc` / `qwen3_5_2b` / `qwen3_5_4b`［Apache-2.0］，取代 n91“ZipVoice 未接入”），更旧 helper 握手拒绝。需按`apps/moss-voice-local/README.md`重建，并与同一发布的桌面程序配套。NV18专用内部NSIS已实际核对helper/源码/许可资源，实际产物见[构建回执](../developer/build-receipts.md)；许可对应审核和成品安装仍未通过，不能从封包成功推定可分发。
 - **辅助程序**：识别线程持有整段（`OfflineRecognizer`）或流式（`OnlineRecognizer`，greedy search）识别器；流式模型也支持整段识别（作为流式失败时的退路），当时整段模型拒绝 `asr_open`（**2026-11-13 n88 起已改为 `OfflineAsrBuffer` 周期增量重认支持 `asr_open` / `asr_feed` / `asr_finish`，见修订记录 n88**）。说完补 1.0 秒静音再结束输入：实测 0.66 秒（sherpa 示例值）会丢最后一个字，1.0 秒不丢，只多约 30 ms。合成：Kokoro 按目录里存在的文件选 `model.onnx` / `model.int8.onnx`；目录里有 `phone-zh.fst`、`date-zh.fst`、`number-zh.fst` 时作为读法规则（数字、日期、电话）；单音色模型忽略音色编号。
 - **客户端**：`load_vad` / `load_asr` / `load_tts` 增加引擎参数；`LocalStreamingAsr` 实现 NV7 的 `StreamingAsr`——后台任务打开一路、把到达的音频（上一段还在解码时合并）依次送入、说完取最终文字；任务被中止（打断、重新拾音）时向辅助程序发 `asr_close`。超时：打开 / 送入 5 秒，结束 30 秒。
 - **设置**：`voice.builtin_local` 新增 `vad_model` / `asr_model` / `tts_model`（缺省 `silero_vad` / `sense_voice` / `kokoro`，NV6 保存的设置按原模型读取，行为不变）；`BuiltinLocal::selected(kind)` 只在开关打开且 id 存在、类别相符时返回模型。分区是否可用改为看**选中的**模型是否已安装。`voice_local_save` 拒绝不存在或类别不符的模型 id。
@@ -781,7 +781,7 @@ Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llam
 
 ### 13.11 NV8a 语音体验优化（2026-10-10）
 
-本节主体保留2026-10-10的软件记录。后续已按本会话要求实现中间结果整句立即停机，当前行为和测试以§8.1的2026-10-12记录及TODO NV8a-1为准；下述final-only描述仅代表当时版本。
+本节主体保留2026-10-10的软件记录。后续已按本会话要求实现中间结果整句立即停机，当前行为和测试以§8.1的2026-10-12记录为准；下述final-only描述仅代表当时版本。
 
 安全修补补充：本地判停的创建、重置与每帧 IPC 全部移到独立工作线程；输入和结果分别有 64 项上限，线程总数 16，单项排队至响应最多等待 1.5 秒；迟到结果按拾音轮次隔离。异常时关闭该会话并提示，不把同步模型计算放回设备消息/播放定时循环。撤销设备用共享失效标记与执行入口复核，关闭该设备全部旧会话并作废未消费的审批；重新允许不恢复旧会话。具体实际关闭延迟、识别等待与真人误触发率仍待实机。
 
@@ -808,29 +808,29 @@ Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llam
 - 每 30 秒空闲心跳与清单刷新，1–60 秒退避重连，调用 30 秒超时，队列有界且不补发旧操作。最多 8 服务、每服务发现最多 256 工具／8 页、全局最多 64 工具给模型；描述 200 字符。停用、冲突、超预算在调用处也拒绝。
 - external_tool 审批绑定真实会话、服务／连接、凭据、schema、权限及完整参数，批准和执行前再次检查；单次消费、配置变化与撤销失效。默认 Ask 不随激光严格模式关闭；模型确认字段、审批编号与第三方只读声明都不是授权。执行前审计失败不放行，执行后写入失败明确提示可能已执行，不自动重试。异常退出恢复结果未知。
 - 审批卡使用第三方数据访问确认文字和有界脱敏参数预览。完整参数只在本地隐藏 request；审计不存完整参数或响应。工具接入内置语音，待审批提示去电脑批准，批准后的结果在桌面查看，本期不主动推回语音。
-- 页面显示服务状态、权限、内存调用计数与最近时间、最近持久审计。客户端/管理器 14 项、宿主 NV9 9 项、桌面窗口边界、前端表单和 1280/960 像素实际 React 点击检查覆盖上述边界；Rust 全量 478 项通过。最终前端、E2E 和 Windows/Android 构建结果以最新 CHANGELOG / 实施 TODO 为准。没有连接真实第三方账号或控制硬件。
+- 页面显示服务状态、权限、内存调用计数与最近时间、最近持久审计。客户端/管理器 14 项、宿主 NV9 9 项、桌面窗口边界、前端表单和 1280/960 像素实际 React 点击检查覆盖上述边界；Rust 全量 478 项通过。最终前端、E2E 和 Windows/Android 构建结果以最新 CHANGELOG 为准。没有连接真实第三方账号或控制硬件。
 
-## 14. NV10～NV18 的实施入口（n20）
+## 14. NV10～NV18 的核验要点
 
-每项的六栏目实施说明在 [实施细则 i3](revisions/moss-native-voice-implementation.md)，逐步勾选在实施 TODO。新增说明已区分现有模块与拟新增文件，不以规划的类型、参数或测试名冒充已实现能力。
+下表保留需要跨组件核对的约定。当前接口与访问控制分别见 [API 契约](../developer/api-contracts.md) 和[安全边界](../developer/safety.md)，实机项目见[验收手册](moss-hardware-acceptance-plan.md)。
 
-| 阶段 | 开发说明 | 开工时先核对 | 真实验收边界 |
+| 阶段 | 复核内容 | 验证重点 | 独立验收 |
 | --- | --- | --- | --- |
-| NV10 记忆 | [迁移/后台总结/CRUD/竞态](revisions/moss-native-voice-implementation.md#nv10) | 实际下一版 schema、当前历史提交点 | 真实模型总结质量 |
-| NV11 信息插件 | [五类接口/模块/错误/fixture](revisions/moss-native-voice-implementation.md#nv11) | 用户服务版本、key、NewsNow/RSS 来源、依赖锁定 | 账号/来源/限额 |
-| NV12 视觉 | [multipart/多模态/鉴权/配额](revisions/moss-native-voice-implementation.md#nv12) | 固件上传/响应 fixture、模型支持 | 相机和真实设备端到端 |
-| NV13 Agent | [实际参数/审批/进程树/权限](revisions/moss-native-voice-implementation.md#nv13) | 已安装版本、限制参数、负向权限测试 | CLI 权限及账号调用 |
-| NV14 音乐 | [索引/解码/帧队列/取消](revisions/moss-native-voice-implementation.md#nv14) | codec feature、会话播放事件 | 音质、断音、插话 |
-| NV15 家居 | [REST 映射/实体策略/执行复核](revisions/moss-native-voice-implementation.md#nv15) | 服务支持、白名单、审批种类 | 逐实体真实控制授权 |
-| NV16 声纹 | [模型/协议/标定/记忆隔离](revisions/moss-native-voice-implementation.md#nv16) | 模型 hash/许可/维度与外部契约 | 真人 FAR/FRR、重放边界 |
-| NV17 固件 | [文件/鉴权/状态/失败恢复](revisions/moss-native-voice-implementation.md#nv17) | OTA/下载可信身份、板型兼容 | 实机刷写单独授权，无自动降级 |
-| NV18 交付 | [资源收集/版本清单/安装验收](revisions/moss-native-voice-implementation.md#nv18) | 已有 sidecar 接线、缺源码/许可资源 | 新安装包、升级/备份回退、Android |
+| NV10 记忆 | 总结失败保留旧摘要，关闭、编辑、清空后迟到的总结不能覆盖新状态 | 设备隔离与并发写回 | 真实模型总结质量 |
+| NV11 信息插件 | 只访问已配置的服务，凭据和上游错误正文不进入工具结果 | 缺字段、超时、限流和重定向 | 账号、来源与限额 |
+| NV12 视觉 | 上传只校验授权，不借 HTTP 请求登记或放行设备 | 身份、配额及撤销后迟到的结果 | 相机和真实设备端到端 |
+| NV13 Agent | 核对任务、目录、CLI、许可和实际参数，批准仅消费一次 | 撤销、停止、进程树清理和越界访问 | CLI 版本、权限与账号调用 |
+| NV14 音乐 | 播放中断后清空旧队列，不跨会话续播 | 目录边界、损坏音频、重采样与分帧 | 音质、断音与插话 |
+| NV15 家居 | 执行前复核实体、许可和审批，结果未知时不重试 | 服务或策略变化、撤销、重复批准 | 逐实体授权控制 |
+| NV16 声纹 | 模板与模型匹配，身份候选不授予权限 | [登记与隔离](speaker-enrollment.md)、删除后迟到的结果 | 真人误接收率、误拒绝率与重放边界 |
+| NV17 固件 | 核对板型、版本、授权和文件完整性，下载完成不等于刷写成功 | 重放、过期、撤销与中断 | 刷写单独授权，无自动降级 |
+| NV18 交付 | 同批构建、许可与资源清单见[安装规范](../developer/packaging-install.md) §2b | 解包、复建、协议与版本核对 | 新安装、升级、备份回退与 Android |
 
 默认值和限制均为后续实施契约：记忆/新增插件/视觉/音乐/声纹默认关闭，Agent 每次审批，HA 控制默认 Ask、高风险实体不可 Allow，固件默认不推送。NV16 的仅登记者限制默认关闭，开启后加工仍需批准、停止始终可用。配置保存、软件实现、测试、构建和真实验收分别记录，不相互代替。
 
 ## 15. NV19 长期记忆与智能上下文升级（2026-10-12 规划）
 
-**定位**：用户已确认列入后续开发；NV19-01 结构化模型、NV19-02 存储与受信 CRUD、NV19-03 候选提取、NV19-04 检索、NV19-01～08 软件已实施（2026-10-14）：桌面私有窗口提供管理页面，语音检索与自动提取默认关闭、须在私有窗口开启；真实 GUI、模型、设备与资料验收另行进行。原 NV10～NV18 的完成标记、NV13/15/16/17/18 安全与交付阻塞、当前实施优先级不因规划增加而改变。详见 [NV19 实施细则](revisions/moss-native-voice-implementation.md#nv19) 和 [唯一实施 TODO](revisions/moss-fusion-implementation-todo.md)。
+**定位**：NV19-01～08 已实施。结构化模型、存储与受信 CRUD、候选提取和检索的约定见[数据库结构](../developer/db-schema.md) §3.16～§3.17。语音检索与自动提取默认关闭，须在受信桌面主窗口开启。真实 GUI、模型、设备与资料另行验收。
 
 ### 15.1 修改原因与目标
 
@@ -870,5 +870,3 @@ Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llam
 3. NV19-07～08：项目跨会话只读恢复（摘要固定为决策、待办、证据、未验证项四节）、记忆管理界面、质量/性能/权限和跨端回归。
 
 向量数据库、OpenViking 独立服务和 Skills 智能发现暂列**可选**；先用固定问答集比较命中准确率、p95 延迟、Token/模型成本、CPU/内存、磁盘及离线表现，再决定是否引入。OpenViking 独立服务需要 Python 3.10+ 与 uv，官方安装器只支持 macOS/Linux，Windows 上需走 Docker，并且必须配置 embedding 模型和视觉语言模型（产生云端费用）。参考设计而独立实现与复制/分发上游源码是不同方案：作为独立服务、不修改代码时义务很小；打进 MOSS 安装包即构成分发，需满足 [主项目 AGPLv3](https://github.com/volcengine/OpenViking)（`crates/ov_cli` 为 Apache-2.0）。新增服务/安装/真实设备测试须另行授权。
-
-
