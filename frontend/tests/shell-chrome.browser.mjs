@@ -132,9 +132,9 @@ try {
     await page.locator("#nav-estop").waitFor();
     assert.equal(new URL(page.url()).pathname, "/device/voice/model", "刷新停在原多级页");
     // 点击顶部返回按层级回上一层 /device/voice，再点回 /device
-    await page.locator(".m-legacy-bar .m-link-back").click();
+    await page.locator('[data-voice-page="model"]').getByRole("button", { name: "小智", exact: true }).click();
     assert.equal(new URL(page.url()).pathname, "/device/voice", "按层级回上一层 /device/voice");
-    await page.locator(".m-legacy-bar .m-link-back").click();
+    await page.locator('[data-voice-page="start"]').getByRole("button", { name: "设备", exact: true }).click();
     assert.equal(new URL(page.url()).pathname, "/device", "再回一层到 /device");
 
     // /twin 跳转到首页并打开立体看看弹层
