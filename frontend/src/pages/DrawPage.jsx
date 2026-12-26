@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { convertToExcalidrawElements, newElementWith } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import {
   Route,
@@ -49,7 +48,6 @@ import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { manualParamsPayload, runExclusive, workbenchResumeSendPrompt } from "../workbenchParams.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { applyImagePreset } from "../qualityPresets.js";
-import { useEngraveRoute } from "../useEngraveRoute.js";
 import {
   MACHINE_FEATURES_EVENT,
   connectionSummaryView,
@@ -57,7 +55,6 @@ import {
   resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
-import { useDeviceConnection } from "../useDeviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
 import {
   adoptRegisteredDrawRecord,
@@ -89,18 +86,11 @@ import { useDrawDrawer } from "../components/draw/useDrawDrawer.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { useDrawScenePersistence } from "../components/draw/useDrawScenePersistence.js";
 import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
-import {
-  canvasSizeFromMm,
-  DRAW_AI_LAYER_LABELS,
-  drawAiBitmapSizeMm,
-  drawAiPlacementOrigin,
-  drawAiPreset,
-  effectiveDrawAiRasterPxPerMm,
-  planDrawAiLayerAssignment,
-} from "../drawAiGenerate.js";
-import { assignUnlayeredToDefaultLayers } from "../drawAiEdit.js";
-import { extractSvgVectors } from "../svgImport.js";
+import { effectiveDrawAiRasterPxPerMm } from "../drawAiGenerate.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
+import { useDrawForm } from "../features/draw/useDrawForm.js";
+import { useDrawClear } from "../features/draw/useDrawClear.js";
+import { placeAiResultOnCanvas } from "../features/draw/drawAiPlace.js";
 import {
   assignElementsToDrawLayer,
   buildDrawPreviewRequest,
@@ -128,7 +118,6 @@ import {
   drawGenerationSignature,
   drawRasterImagePayload,
   drawIsCut,
-  drawRequestMode,
   drawVectorLayerFlags,
   effectiveDrawVectorStyle,
   drawTargetLabel,
@@ -140,7 +129,6 @@ import {
   isDrawPreviewStale,
   isSerial,
   machineParamSignature,
-  readDrawDefaultForm,
   safeBrowserStorage,
   validateDrawDimensions,
 } from "../drawConnection.js";
@@ -160,58 +148,28 @@ export function DrawPage({
   const [initialScene] = useState(() => parseDrawScene(readStored(safeBrowserStorage(), DRAW_SCENE_KEY)));
   const [excalidrawAPI, setExcalidrawAPI] = useState(null);
   const {
-    connectionMode,
-    setConnectionMode,
-    serialPort,
-    setSerialPort,
-    baudrate,
-    setBaudrate,
-    networkHost,
-    setNetworkHost,
-    telnetPort,
-    setTelnetPort,
-  } = useDeviceConnection();
-  // 挂载时惰性读取（存储被禁用时退回默认值，连接字段统一跟随全局 useDeviceConnection）
-  const [form, setForm] = useState(() => ({
-    ...readDrawDefaultForm(),
-    connection_mode: connectionMode,
-    port: serialPort,
-    baudrate: String(baudrate),
-    network_host: networkHost,
-    network_telnet_port: String(telnetPort),
-  }));
-  useEffect(() => {
-    setForm((current) => {
-      const nextBaud = String(baudrate);
-      const nextTelnet = String(telnetPort);
-      if (
-        current.connection_mode === connectionMode
-        && current.port === serialPort
-        && current.baudrate === nextBaud
-        && current.network_host === networkHost
-        && current.network_telnet_port === nextTelnet
-      ) {
-        return current;
-      }
-      return {
-        ...current,
-        connection_mode: connectionMode,
-        port: serialPort,
-        baudrate: nextBaud,
-        network_host: networkHost,
-        network_telnet_port: nextTelnet,
-      };
-    });
-  }, [connectionMode, serialPort, baudrate, networkHost, telnetPort]);
-  // 雕刻路线全局开关（2026-11-17 技术书 r45，与工作台、语音同一个值）：矢量 → vector；
-  // 转图片 → 按“转图片方式”光栅扫描 raster / 轮廓描边 outline。请求照样写明实际 mode
-  const {
-    route: engraveRoute,
-    setRoute: setEngraveRoute,
-    saving: engraveRouteSaving,
-    readOnly: engraveRouteReadOnly,
-  } = useEngraveRoute();
-  const drawMode = drawRequestMode(engraveRoute, form.image_strategy);
+    form,
+    formRef,
+    setForm,
+    updateForm,
+    handleThicknessSelectChange,
+    dirtyFormKeysRef,
+    engraveRoute,
+    setEngraveRoute,
+    engraveRouteSaving,
+    engraveRouteReadOnly,
+    drawMode,
+    customParams,
+    setCustomParams,
+    customPower,
+    setCustomPower,
+    customFeed,
+    setCustomFeed,
+    customPasses,
+    setCustomPasses,
+    selectedOnly,
+    setSelectedOnly,
+  } = useDrawForm();
   const [busy, setBusy] = useState(false);
   const [framingBusy, setFramingBusy] = useState(false);
   const [status, setStatus] = useState("准备就绪");
@@ -224,48 +182,11 @@ export function DrawPage({
   const [result, setResult] = useState(null);
   const [jobStatusUnknown, setJobStatusUnknown] = useState(false);
   const [sceneRev, setSceneRev] = useState(() => computeSceneRevision(initialScene?.elements));
-  // 一键清空画布后的“撤销清空”：清空前的图形，画了新东西后作废
-  const clearedSceneRef = useRef(null);
-  const [canUndoClear, setCanUndoClear] = useState(false);
   const [previewSnap, setPreviewSnap] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const dryRunStatusRef = useRef(dryRunStatus);
   dryRunStatusRef.current = dryRunStatus;
   const confirmDryRunRef = useRef(null);
-  // 自定义功率 / 速度 / 遍数与「只刻选中图形」并入持久化 form（localStorage + /api/draw/state），重启恢复后预览不误报过期
-  const customParams = form.custom_params === true || form.custom_params === "true";
-  const customPower = String(form.custom_power ?? "40");
-  const customFeed = String(form.custom_feed ?? "1500");
-  const customPasses = String(form.custom_passes ?? "1");
-  const setCustomParams = (next) => {
-    dirtyFormKeysRef.current.add("custom_params");
-    setForm((current) => {
-      const prev = current.custom_params === true || current.custom_params === "true";
-      const resolved = typeof next === "function" ? next(prev) : next;
-      return { ...current, custom_params: resolved ? "true" : "false" };
-    });
-  };
-  const setCustomPower = (next) => {
-    dirtyFormKeysRef.current.add("custom_power");
-    setForm((current) => ({
-      ...current,
-      custom_power: String(typeof next === "function" ? next(String(current.custom_power ?? "40")) : next),
-    }));
-  };
-  const setCustomFeed = (next) => {
-    dirtyFormKeysRef.current.add("custom_feed");
-    setForm((current) => ({
-      ...current,
-      custom_feed: String(typeof next === "function" ? next(String(current.custom_feed ?? "1500")) : next),
-    }));
-  };
-  const setCustomPasses = (next) => {
-    dirtyFormKeysRef.current.add("custom_passes");
-    setForm((current) => ({
-      ...current,
-      custom_passes: String(typeof next === "function" ? next(String(current.custom_passes ?? "1")) : next),
-    }));
-  };
   const [repeatSend, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
   const [indeterminateWorkflowIds, setIndeterminateWorkflowIds] = useState(() => new Set());
   const indeterminateWorkflowIdsRef = useRef(indeterminateWorkflowIds);
@@ -287,16 +208,6 @@ export function DrawPage({
     framingShape,
     handleFramingShapeChange,
   } = useLaserMachineCalibration(form);
-  // 只刻选中的图形（矢量模式）：选区变化计入预览签名，开关本身随表单持久化
-  const selectedOnly = form.selected_only === true || form.selected_only === "true";
-  const setSelectedOnly = (next) => {
-    dirtyFormKeysRef.current.add("selected_only");
-    setForm((current) => {
-      const prev = current.selected_only === true || current.selected_only === "true";
-      const resolved = typeof next === "function" ? next(prev) : next;
-      return { ...current, selected_only: resolved ? "true" : "false" };
-    });
-  };
   const [selectionKey, setSelectionKey] = useState("");
   const [hasSceneImages, setHasSceneImages] = useState(() => hasSceneImageElements(initialScene?.elements));
   const [canvasElements, setCanvasElements] = useState(() => initialScene?.elements || []);
@@ -305,7 +216,6 @@ export function DrawPage({
   );
   const layersStateRef = useRef(layersState);
   layersStateRef.current = layersState;
-  const clearedLayersRef = useRef(null);
   const [featuresTick, setFeaturesTick] = useState(0);
   useEffect(() => {
     const onFeatures = () => setFeaturesTick((n) => n + 1);
@@ -351,8 +261,6 @@ export function DrawPage({
   const selectedIdsList = selectionKey ? selectionKey.split(",").filter(Boolean) : [];
   void featuresTick;
   const airCapability = resolveAirAssistCapability(form, connectionStatus);
-  const formRef = useRef(form);
-  formRef.current = form;
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
   const resumeFlowRef = useRef(false);
@@ -371,8 +279,23 @@ export function DrawPage({
   // busy 归哪次生成预览所有：对位 / 反馈调参采纳会递增 previewActionSeqRef 丢弃进行中预览的结果，但不能因此让 busy 永远不复位
   const previewBusySeqRef = useRef(0);
   const sceneDirtyRef = useRef(false);
-  const dirtyFormKeysRef = useRef(new Set());
   const localSessionAcceptedRef = useRef(false);
+  const {
+    clearedSceneRef,
+    clearedLayersRef,
+    canUndoClear,
+    setCanUndoClear,
+    clearCanvas,
+    undoClearCanvas,
+  } = useDrawClear({
+    excalidrawAPI,
+    layersStateRef,
+    setLayersState,
+    sceneDirtyRef,
+    setCanvasElements,
+    setHasSceneImages,
+    setStatus,
+  });
 
   const vectorRasterFallback = !hasAssignedLayers && drawMode === "vector" && hasSceneImages;
   const engraveLayerStyle = resolveEngraveLayerVectorStyle(form.vector_style);
@@ -517,119 +440,19 @@ export function DrawPage({
   });
   // 顶栏「AI 生图」弹窗（DA-09，设计 §2.1 / §2.2 / §2.6）：结果按预设落对图层、按建议尺寸落画布，进撤销；
   // 弹窗开关状态声明在 useDrawMaterials 之前（它用开关决定是否按多图层查推荐，见上方）
-  const placeAiResult = async (result) => {
-    const api = excalidrawAPI;
-    if (!api) throw new Error("画板还没有加载完成");
-    const preset = drawAiPreset(result.preset);
-    const before = api.getSceneElements();
-    const layersBefore = layersStateRef.current;
-    const layered = resolveDrawLayersMembership(layersBefore, before).hasAssignedLayers;
-    let plan = planDrawAiLayerAssignment({
-      layered,
-      layer: result.layer,
+  const placeAiResult = (aiResult) =>
+    placeAiResultOnCanvas({
+      result: aiResult,
+      excalidrawAPI,
+      layersStateRef,
       engraveRoute,
-      existingElements: before,
-      surfaceOnlyMaterial: isSurfaceOnlyLibMat,
+      isSurfaceOnlyLibMat,
+      buildImportedVectorElement,
+      selectionAi,
+      setLayersPanelOpen,
+      setHasSceneImages,
+      setStatus,
     });
-    let convertedFromCut = false;
-    if (plan.needsCutFallbackConfirm) {
-      const ok = await showConfirm(
-        `${plan.blockedReason}。是否改为放入「${DRAW_AI_LAYER_LABELS[plan.fallbackLayer]}」？（取消则不放到画布，不改动现有图层）`,
-        {
-          title: "当前材料不支持切割",
-          tone: "warning",
-          confirmText: `改为${DRAW_AI_LAYER_LABELS[plan.fallbackLayer]}`,
-          cancelText: "取消",
-        },
-      );
-      if (!ok) {
-        const msg = `未放到画布：${plan.blockedReason}`;
-        setStatus(msg);
-        return msg;
-      }
-      convertedFromCut = true;
-      plan = planDrawAiLayerAssignment({
-        layered,
-        layer: plan.fallbackLayer,
-        engraveRoute,
-        existingElements: before,
-        surfaceOnlyMaterial: isSurfaceOnlyLibMat,
-      });
-    }
-    let element;
-    let placedSize = result.size;
-    if (result.output?.kind === "svg") {
-      const parsed = extractSvgVectors(result.output.svg);
-      // 只建元素、不写回；下面经撤销入口一次写回，原生撤销才能单独撤掉这一步
-      element = buildImportedVectorElement({
-        name: `AI ${preset.label}.svg`,
-        data: parsed.data,
-        sizeMm: { width: result.size.width_mm, height: result.size.height_mm },
-        svg: parsed.svg,
-        api,
-      });
-      if (!element) throw new Error("矢量没能放到画布上");
-    } else {
-      placedSize = drawAiBitmapSizeMm(result);
-      const fileId = `moss-ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      api.addFiles([{ id: fileId, dataURL: result.output.image_data_url, mimeType: "image/png", created: Date.now() }]);
-      const at = drawAiPlacementOrigin(before);
-      [element] = convertToExcalidrawElements([
-        {
-          type: "image",
-          x: at.x,
-          y: at.y,
-          ...canvasSizeFromMm(placedSize),
-          fileId,
-          status: "saved",
-          customData: { moss_ai: { preset: result.preset } },
-        },
-      ]);
-    }
-    const next = [...before, element];
-    let layers = layersBefore;
-    const notes = [];
-    if (convertedFromCut) notes.push("表面通用材料不支持切割，已按确认改为矢量雕刻");
-    if (plan.assign) {
-      let existingAssignedCount = 0;
-      if (!layered) {
-        const placed = assignUnlayeredToDefaultLayers(layers, before);
-        layers = placed.state;
-        existingAssignedCount = placed.count;
-      }
-      const outcome = assignElementsToDrawLayer(layers, next, [element.id], plan.targetLayer, {
-        surfaceOnlyMaterial: isSurfaceOnlyLibMat,
-      });
-      if (outcome.error) {
-        throw new Error(outcome.error);
-      }
-      layers = outcome.state;
-      const layerLabel = DRAW_AI_LAYER_LABELS[plan.targetLayer];
-      if (!layered) {
-        const existingPart = existingAssignedCount > 0 ? `原有 ${existingAssignedCount} 个图形放进了默认的雕刻层，` : "";
-        const reasonPart =
-          plan.autoLayerReason === "route_mismatch"
-            ? "当前路线为转图片，避免矢量被转成位图，"
-            : plan.autoLayerReason === "mixed_media"
-              ? "画布同时含位图与矢量，"
-              : "";
-        notes.push(`已自动分层：画布改为分层加工，${reasonPart}${existingPart}本次结果放入「${layerLabel}」图层`);
-      } else {
-        notes.push(`放入「${layerLabel}」图层`);
-      }
-    }
-    selectionAi.commitWithUndo(next, { before: [], addedIds: [element.id], layersBefore, layersAfter: layers, label: "AI 生图" });
-    if (layers !== layersBefore) setLayersPanelOpen(true);
-    setHasSceneImages(hasSceneImageElements(next));
-    setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
-    const text = [
-      `已放到画布：${preset.label}（${Number(placedSize.width_mm).toFixed(0)}×${Number(placedSize.height_mm).toFixed(0)} mm）`,
-      ...notes,
-      "不满意可点「撤回本次修改」",
-    ].join("；");
-    setStatus(text);
-    return text;
-  };
   // 常驻页面（r49）重新显示时让画布重新量一次尺寸
   useEffect(() => {
     if (active) excalidrawAPI?.refresh?.();
@@ -652,9 +475,6 @@ export function DrawPage({
     return () => observer.disconnect();
   }, [excalidrawAPI]);
 
-  useEffect(() => {
-    formRef.current = form;
-  }, [form]);
   useEffect(() => {
     registrationSourceRef.current = result?.result?.registered_from || workflowId || "";
   }, [result, workflowId]);
@@ -751,35 +571,6 @@ export function DrawPage({
   const externalBusy = isExternalMachineBusy(connectionStatus, localDrawJobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy;
-
-  function updateForm(key, value) {
-    if (key === "connection_mode") {
-      setConnectionMode(value);
-      return;
-    }
-    if (key === "port") {
-      setSerialPort(value);
-      return;
-    }
-    if (key === "baudrate") {
-      setBaudrate(value);
-      return;
-    }
-    if (key === "network_host") {
-      setNetworkHost(value);
-      return;
-    }
-    if (key === "network_telnet_port") {
-      setTelnetPort(value);
-      return;
-    }
-    dirtyFormKeysRef.current.add(key);
-    setForm((current) => ({ ...current, [key]: value }));
-  }
-
-  function handleThicknessSelectChange(value) {
-    updateForm("thickness_mm", value);
-  }
 
   function startDrawJobPolling(
     targetWorkflowId,
@@ -974,7 +765,7 @@ export function DrawPage({
     };
     window.addEventListener("moss:approval-executed", onApprovalExecuted);
     return () => window.removeEventListener("moss:approval-executed", onApprovalExecuted);
-  }, []);
+  }, [formRef]);
 
   useEffect(() => {
     if (!workflowId || !Array.isArray(activeJobs) || activeJobs.length === 0) return;
@@ -986,7 +777,7 @@ export function DrawPage({
     inFlightJobsRef.current.set(workflowId, inFlight);
     trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
-  }, [workflowId, activeJobs]);
+  }, [workflowId, activeJobs, formRef]);
 
   async function generatePreview() {
     if (busy) {
@@ -1658,50 +1449,6 @@ export function DrawPage({
     } finally {
       setBusy(false);
     }
-  }
-
-  // 一键清空画布（2026-11-18 用户要求）：先确认；清空前的画布记在 ref 里，按钮随即变成“撤销清空”，
-  // 在画布上画了新东西后撤销失效。（Excalidraw 0.18 经 updateScene 的改动进不了它自己的撤销历史，
-  // 实测 Cmd/Ctrl+Z 找不回，所以自己保存。）清空后本机保存的画布随 onChange 一起清掉，
-  // 已生成的预览因画布变化自动标为过期，不会误发旧刀路
-  async function clearCanvas() {
-    if (!excalidrawAPI) return;
-    const live = (excalidrawAPI.getSceneElements?.() || []).filter((el) => !el.isDeleted);
-    if (live.length === 0) {
-      setStatus("画布已经是空的");
-      return;
-    }
-    const confirmed = await showConfirm(
-      `清空画布上的全部 ${live.length} 个图形？清空后可以点工具栏的「撤销清空」找回。`,
-      { title: "清空画布", tone: "warning", danger: true, confirmText: "清空", cancelText: "取消" },
-    );
-    if (!confirmed) return;
-    clearedSceneRef.current = live;
-    clearedLayersRef.current = layersStateRef.current;
-    sceneDirtyRef.current = true;
-    excalidrawAPI.updateScene({ elements: live.map((el) => newElementWith(el, { isDeleted: true })) });
-    setHasSceneImages(false);
-    setCanUndoClear(true);
-    setStatus("画布已清空，点工具栏「撤销清空」可找回");
-  }
-
-  function undoClearCanvas() {
-    const cleared = clearedSceneRef.current;
-    if (!excalidrawAPI || !cleared) return;
-    const savedLayers = clearedLayersRef.current;
-    clearedSceneRef.current = null;
-    clearedLayersRef.current = null;
-    sceneDirtyRef.current = true;
-    setCanUndoClear(false);
-    const restored = cleared.map((el) => newElementWith(el, { isDeleted: false }));
-    if (savedLayers) {
-      layersStateRef.current = savedLayers;
-      setLayersState(savedLayers);
-    }
-    excalidrawAPI.updateScene({ elements: restored });
-    setCanvasElements(restored);
-    setHasSceneImages(hasSceneImageElements(restored));
-    setStatus(`已恢复清空前的 ${cleared.length} 个图形`);
   }
 
   // 采用加工反馈的调参建议：换成新生成的预览任务，尚未发送（若画布或参数已改，拦截并用原快照沿用签名）

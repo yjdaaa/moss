@@ -392,9 +392,9 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
   assert.match(statusOnlyHtml, /role="status">画布已恢复<\/span>/);
   assert.doesNotMatch(statusOnlyHtml, /role="alert"/);
 
-  // 结构不变量：DrawPage.clearCanvas 为绑定 Excalidraw 实例的页面内部回调，验证清空时写入“撤销清空”提示
-  const drawPageSource = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8");
-  assert.match(drawPageSource, /setStatus\([^\n]+撤销清空/);
+  // 结构不变量：useDrawClear.clearCanvas 为绑定 Excalidraw 实例的画板清空回调，验证清空时写入“撤销清空”提示
+  const drawClearSource = readFileSync(path.join(srcRoot, "features/draw/useDrawClear.js"), "utf8");
+  assert.match(drawClearSource, /setStatus\([^\n]+撤销清空/);
 });
 
 test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误报未知错误", async () => {
