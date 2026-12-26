@@ -423,6 +423,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
       connState.ackTimer = null;
     }
     connState.ackQueue.length = 0;
+    connState.motionBlocked = false;
     if (connState.autoReportTimer) {
       clearTrackedTimer(connState.autoReportTimer);
       connState.autoReportTimer = null;
@@ -664,6 +665,10 @@ export function startGrblSimulator(profileOrOpts = {}) {
         return;
       }
       machine.state = "Home";
+      if (faults.freezeMotion) {
+        events.push({ tsMs, relMs, connId, type: "fault", fault: "freeze_motion", line: trimmed });
+        return;
+      }
       const t = trackTimer(
         setTimeout(() => {
           timers.delete(t);
@@ -761,6 +766,14 @@ export function startGrblSimulator(profileOrOpts = {}) {
 
     lineRecord.stateAfter = snapshotState();
 
+    // 保持正在运动的状态并阻塞后续 ACK，让断链和强杀能够覆盖完整的租约周期。
+    if (faults.freezeMotion && (exec.moved || connState.motionBlocked)) {
+      if (!connState.motionBlocked) events.push({ tsMs, relMs, connId, type: "fault", fault: "freeze_motion", line: trimmed });
+      connState.motionBlocked = true;
+      machine.state = "Run";
+      return;
+    }
+
     // 故障注入：冻结不回 ok（用于验证实时 0x18 在顺序流完全阻塞时仍可立即到达）
     if (!isSyncG4P0 && typeof faults.freezeAfterLines === "number" && count >= faults.freezeAfterLines) {
       machine.state = "Run";
@@ -807,7 +820,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
   }
 
   function pumpAckQueue(connState) {
-    if (connState.socket.destroyed) return;
+    if (connState.socket.destroyed || connState.motionBlocked) return;
     if (connState.ackTimer || connState.ackQueue.length === 0) return;
     if (machine.state.startsWith("Hold") || machine.state === "Alarm" || machine.state.startsWith("Door")) return;
 
@@ -822,7 +835,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
       setTimeout(() => {
         timers.delete(connState.ackTimer);
         connState.ackTimer = null;
-        if (connState.socket.destroyed) return;
+        if (connState.socket.destroyed || connState.motionBlocked) return;
         if (machine.state.startsWith("Hold") || machine.state === "Alarm" || machine.state.startsWith("Door")) {
           return;
         }
@@ -909,7 +922,7 @@ export function startGrblSimulator(profileOrOpts = {}) {
             }
           } else if (b === 0x7e) {
             if (machine.state.startsWith("Hold")) {
-              machine.state = connState.ackQueue.length > 0 ? "Run" : "Idle";
+              machine.state = connState.motionBlocked || connState.ackQueue.length > 0 ? "Run" : "Idle";
               drainHeldQueue(connState);
             }
           } else if (b === 0x3f) {

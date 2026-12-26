@@ -1632,3 +1632,202 @@ test("隔离模拟机仅选禁用回零时未测，未执行运动", isolatedOnl
     await env.close();
   }
 });
+
+// 真实 HTTP 中继只转发宿主请求和响应。断网时同时切断已有连接和后续心跳，
+// 设备通道依然连接模拟机，故可独立查证停机字节。另有设备自身 TCP 断连测试。
+async function benchRelay(env) {
+  let lease, online = true;
+  const upstream = new Set();
+  const server = http.createServer((req, res) => {
+    if (!online) return req.destroy();
+    lease = req.headers["x-moss-bench-run"] ?? lease;
+    const forward = http.request(env.host.baseUrl + req.url, {
+      method: req.method, headers: { ...req.headers, host: new URL(env.host.baseUrl).host },
+    }, (reply) => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.add(forward);
+    forward.on("close", () => upstream.delete(forward));
+    forward.on("error", () => res.destroy());
+    req.pipe(forward);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  function cut() {
+    online = false;
+    server.closeAllConnections();
+    for (const req of upstream) req.destroy();
+  }
+  return {
+    get lease() { return lease; },
+    port: server.address().port,
+    cut,
+    async close() { cut(); await new Promise((resolve) => server.close(resolve)); },
+  };
+}
+
+const interruptionCases = {
+  framing: "dryrun_framing",
+  send: "dryrun_text_small",
+  jog: "dryrun_jog_and_return_origin",
+  home: "dryrun_home",
+  resume: "dryrun_cancel_and_resume",
+  override: "dryrun_live_override",
+};
+
+async function interruptAt(point, kind) {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 18, faults: { freezeMotion: point !== "resume" } });
+  const relay = await benchRelay(env);
+  const run = launchBench(env, interruptionCases[point], { port: relay.port, direct: kind === "SIGKILL" });
+  const { sim } = env;
+  try {
+    if (point === "resume") {
+      await confirmSimulatedCheckpoint(env, run);
+      sim.setFaults({ freezeMotion: true });
+    }
+    const from = point === "resume" ? sim.events.findIndex((e) => e.byte === 0x18) + 1 : 0;
+    const reached = await waitForCondition(() => {
+      const part = sim.events.slice(from);
+      const blocked = part.find((e) => e.type === "fault" && e.fault === "freeze_motion");
+      if (!blocked || !part.some((e) => e.type === "line" && isMotionGcodeLine(e.line))) return false;
+      if (point === "override" && !part.some((e) => e.byte === 0x99)) return false;
+      if (point === "framing" && !part.some((e) => e.byte === 0x7e)) return false;
+      return blocked;
+    }, 6000, 8);
+    assert.ok(reached, `${point} 未进入运动窗口 ${run.output()} ${JSON.stringify(sim.lines.slice(-6).map((l) => l.line))}`);
+    // 等待同一个发送窗口内已入网的行抵达，模拟机不再 ACK，除实时字节外不能再推进。
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const marker = sim.events.length;
+    const at = Date.now();
+    const headers = { "X-Moss-Bench": "dryrun", "X-Moss-Bench-Run": relay.lease };
+    assert.ok(relay.lease);
+    if (kind === "estop") {
+      await api(env, "/api/safe-action", { action: "emergency_stop", host: sim.host, telnet_port: sim.port, connection_mode: "network" });
+    } else if (kind === "network") {
+      relay.cut();
+    } else {
+      assert.ok(run.child.kill(kind));
+      if (kind === "SIGINT") run.child.kill(kind);
+    }
+    const reset = await waitForCondition(() => sim.events.slice(marker).find((e) =>
+      e.type === "realtime" && e.byte === 0x18 && e.connId === reached.connId), 8000);
+    assert.ok(reset, `${point} ${kind} 未收到 0x18 ${run.output()}`);
+    const result = await run.done;
+    assert.notEqual(result.code, 0, run.output());
+    if (kind === "SIGKILL") {
+      assert.equal(result.signal, "SIGKILL");
+      assert.ok(!existsSync(join(run.outDir, "summary.json")));
+    } else {
+      const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json")));
+      assert.equal(summary.unconfirmedStop, true, JSON.stringify(summary));
+      for (const dir of [run.archive, run.outDir]) {
+        assert.ok(readFileSync(join(dir, "report.md"), "utf8").split("\n")[2].includes(warning), run.output());
+      }
+      if (kind === "SIGINT") {
+        assert.equal(summary.interruptedSignal, "IPC");
+        assert.ok(readStepsJsonl(run.outDir).some((s) => s.route === "/api/bench/run/end"));
+      }
+    }
+    const state = await api(env, "/api/bench/run/status", {}, headers);
+    assert.equal(state.valid, false);
+    assert.equal(state.stopped, false);
+    assert.ok(state.actions.length > 0 && state.actions.some((a) => !a.stopped));
+    const expected = { estop: "estop", SIGINT: "ended", SIGKILL: "heartbeat_timeout", network: "heartbeat_timeout" };
+    assert.equal(state.reason, expected[kind]);
+    if (kind === "SIGKILL" || kind === "network") assert.ok(reset.tsMs - at >= 1700, "须实际等待心跳过期");
+    const denied = await fetch(env.host.baseUrl + "/api/safe-action", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "home", confirmed: true, host: sim.host, telnet_port: sim.port, connection_mode: "network" }),
+    });
+    assert.equal(denied.status, 409);
+    assert.match((await denied.json()).detail.error_code, /^bench_run_(revoked|expired)$/);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const after = sim.events.slice(marker);
+    const extra = after.filter((e) => e.type === "line" && isMotionGcodeLine(e.line)
+      || e.type === "realtime" && (e.byte === 0x7e || isOverrideRealtimeByte(e.byte)));
+    assert.deepEqual(extra, [], "中断后不允许出现新运动、继续或倍率字节");
+    assert.ok(sim.serialLog.some((l) => l.dir === "rx" && l.tsMs >= at && l.connId === reached.connId && l.hex.split(" ").includes("18")));
+    const jobs = (await api(env, "/api/jobs/stop-targets")).jobs;
+    assert.ok(jobs.some((j) => j.state === "unknown" && j.job_id === state.actions.at(-1).job_id), JSON.stringify(jobs));
+    console.log(`空跑中断 ${point} ${kind} ${state.reason} 0x18=${reset.tsMs - at}ms 后续运动=${extra.length} 待确认=1`);
+  } finally {
+    if (run.child.exitCode === null && !run.child.signalCode) run.child.kill("SIGKILL");
+    await relay.close();
+    await env.close();
+  }
+}
+
+for (const point of Object.keys(interruptionCases)) {
+  for (const kind of ["estop", "SIGINT", "SIGKILL", "network"]) {
+    test(`空跑中断矩阵 ${point} ${kind}`, isolatedOnly, () => interruptAt(point, kind));
+  }
+}
+
+test("持续回 ACK 的模拟机上强杀脚本，租约到期后结束在途流且停机后零写入", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 55 });
+  const relay = await benchRelay(env);
+  const run = launchBench(env, "dryrun_text_small", { port: relay.port, direct: true });
+  try {
+    const { sim } = env;
+    const advancing = await waitForCondition(() => sim.lines.filter((l) => isMotionGcodeLine(l.line)).length >= 10);
+    assert.ok(advancing, run.output());
+    const at = Date.now();
+    const marker = sim.events.length;
+    run.child.kill("SIGKILL");
+    assert.equal((await run.done).signal, "SIGKILL");
+    const reset = await waitForCondition(() => sim.events.slice(marker).find((e) => e.byte === 0x18), 6000);
+    assert.ok(reset, "活动流未收到急停");
+    const headers = { "X-Moss-Bench": "dryrun", "X-Moss-Bench-Run": relay.lease };
+    const state = await api(env, "/api/bench/run/status", {}, headers);
+    assert.equal(state.reason, "heartbeat_timeout");
+    assert.equal(state.stopped, false);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const after = sim.events.slice(marker);
+    const hold = after.findIndex((e) => e.byte === 0x21);
+    assert.ok(hold >= 0 && after.indexOf(reset) > hold);
+    const extra = after.slice(hold).filter((e) => e.type === "line" || e.byte === 0x7e || isOverrideRealtimeByte(e.byte));
+    assert.deepEqual(extra, []);
+    const inflight = after.slice(0, hold).filter((e) => e.type === "line" && isMotionGcodeLine(e.line)).length;
+    assert.ok(inflight > 0, "必须覆盖主机尚未发现心跳中断、在途作业仍能推进的时间窗");
+    console.log(`连续流 SIGKILL 复位=${reset.tsMs - at}ms 租约剩余时间内在途运动行=${inflight} 停止后新写入=0`);
+  } finally {
+    if (run.child.exitCode === null && !run.child.signalCode) run.child.kill("SIGKILL");
+    await relay.close();
+    await env.close();
+  }
+});
+
+test("计划取消无可靠断点时只报未测，现场确认后不冒发续雕", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 22, profile: { useLineNumbers: false } });
+  const run = launchBench(env, "dryrun_cancel_and_resume");
+  try {
+    await confirmSimulatedCheckpoint(env, run);
+    assert.equal((await run.done).code, 3, run.output());
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json")));
+    assert.equal(summary.notTestedScenarios, 1);
+    assert.equal(summary.passedScenarios, 0);
+    assert.equal(summary.unconfirmedStop, false);
+    assert.equal(readStepsJsonl(run.outDir).some((s) => s.request?.action === "resume"), false);
+  } finally {
+    if (run.child.exitCode === null) run.child.kill("SIGKILL");
+    await env.close();
+  }
+});
+
+test("取消后现场确认前中断，旧授权不得继续运动", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 25 });
+  const run = launchBench(env, "dryrun_cancel_and_resume");
+  try {
+    const reset = await waitForCondition(() => env.sim.events.find((e) => e.byte === 0x18));
+    assert.ok(reset, run.output());
+    run.child.kill("SIGINT");
+    assert.notEqual((await run.done).code, 0);
+    assert.ok(readFileSync(join(run.outDir, "report.md"), "utf8").split("\n")[2].includes(warning));
+    assert.ok(!readStepsJsonl(run.outDir).some((s) => s.request?.action === "resume"));
+    assert.deepEqual(env.sim.events.slice(env.sim.events.indexOf(reset) + 1).filter((e) =>
+      e.type === "line" && isMotionGcodeLine(e.line) || e.byte === 0x7e || isOverrideRealtimeByte(e.byte)), []);
+  } finally {
+    if (run.child.exitCode === null) run.child.kill("SIGKILL");
+    await env.close();
+  }
+});
