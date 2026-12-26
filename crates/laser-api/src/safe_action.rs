@@ -1087,7 +1087,7 @@ impl ApiService {
                         && bench_state == crate::bench_run::DRYRUN
                         && !crate::bench_run::machine_idle(transport_arc.as_ref())
                     {
-                        return Err("空跑动作前未能确认机器空闲，未发送动作".to_owned());
+                        return Err("空跑动作前未能确认机器空闲".to_owned());
                     }
                     if cancel_for_opener.is_cancelled()
                         || crate::jobs::current_target_estop_epoch(
@@ -1269,10 +1269,13 @@ impl ApiService {
         }
         let result = if require_bench_latched && bench_state == crate::bench_run::DRYRUN {
             let registered = cleanup.registered.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((job, _)) = registered.as_ref()
-                && dispatched.load(std::sync::atomic::Ordering::Acquire)
-            {
-                self.bench_runs.finish_safe_action(job, action, result)
+            if let Some((job, _)) = registered.as_ref() {
+                self.bench_runs.finish_safe_action(
+                    job,
+                    action,
+                    result,
+                    dispatched.load(std::sync::atomic::Ordering::Acquire),
+                )
             } else {
                 result
             }

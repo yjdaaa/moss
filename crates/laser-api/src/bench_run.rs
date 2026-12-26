@@ -73,7 +73,9 @@ struct Run {
 
 impl Run {
     fn revoke(&mut self, reason: &'static str) {
-        if self.reason == Some("checkpoint")
+        let first = self.reason.is_none();
+        // 计划取消收尾时出现故障，不能再凭 checkpoint 申请续雕。
+        let failed_checkpoint = self.reason == Some("checkpoint")
             && matches!(
                 reason,
                 "dry_run_closed"
@@ -81,17 +83,23 @@ impl Run {
                     | "persist_failed"
                     | "result_unknown"
                     | "motion_failed"
-            )
-        {
-            self.reason = Some(reason);
+            );
+        if !first && !failed_checkpoint {
+            return;
         }
-        if self.reason.is_none() {
-            self.reason = Some(reason);
+        self.reason = Some(reason);
+        if first {
             self.stop_started = Some(Instant::now());
             if let Some(job) = self.job.upgrade() {
                 job.cancel.cancel();
             }
         }
+        // 可能持有作业锁，只入非阻塞日志队列；原因均为内部静态码。
+        laser_runtime::app_log::write_silent(
+            laser_runtime::app_log::Level::Info,
+            "laser-bench",
+            &format!("空跑授权作废，原因 {reason}"),
+        );
     }
 
     fn check(&mut self) -> Result<(), Reject> {
@@ -340,7 +348,13 @@ impl BenchRuns {
             };
             // JobWorker 在看到取消位后自己发 !，监护线程重复发可能晚于 0x18，把已复位的机器又置为 Hold。
             if let Some(job) = stop {
-                let _ = crate::jobs::send_emergency_stop_transport(job.transport.as_ref());
+                if crate::jobs::send_emergency_stop_transport(job.transport.as_ref()).is_err() {
+                    // 传输错误可能携带设备地址，不记录原文。
+                    laser_runtime::app_log::error(
+                        "laser-bench",
+                        "空跑监护急停 0x18 发送失败，请到机器旁确认，必要时按实体急停",
+                    );
+                }
                 return;
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -571,7 +585,29 @@ impl BenchRuns {
         job: &Arc<ActiveJob>,
         action: &str,
         mut result: laser_contracts::ToolCallResult,
+        dispatched: bool,
     ) -> laser_contracts::ToolCallResult {
+        if !dispatched {
+            // laser-tools 在尝试写第一条动作指令之前置位。只撤回本次预登记，
+            // 取消、掉线或有其他控制动作介入时保留原来的未确认结论。
+            let mut guard = self.lock();
+            if !result.success
+                && let Some(run) = guard.as_mut()
+                && run.owns(job)
+                && run.check().is_ok()
+                && run
+                    .actions
+                    .last()
+                    .is_some_and(|a| a.job_id == job.workflow_id && a.action == action)
+            {
+                run.actions.pop();
+                run.job = Weak::new();
+                run.last_token = None;
+                run.revoke("not_sent");
+                result.result = format!("本次空跑动作没有发送。{}", result.result);
+            }
+            return result;
+        }
         // 普通点动只等到入队 ACK。空跑须让原动作持续占有通道，直到同步和 Idle 都得到确认。
         if result.success && matches!(action, "absolute_move" | "relative_move") {
             let mut device = laser_device::DeviceConnection::new(job.transport.clone());

@@ -2173,7 +2173,7 @@ fn bench_watchdog_resets_without_a_cooperating_worker() {
 
 #[test]
 fn bench_busy_after_start_blocks_jog_before_any_line() {
-    let (rig, _id, (status, body)) = jog_after_start(true);
+    let (rig, id, (status, body)) = jog_after_start(true);
     assert_eq!(
         rig.written_lines.lock().unwrap().as_slice(),
         &[] as &[String],
@@ -2184,6 +2184,15 @@ fn bench_busy_after_start_blocks_jog_before_any_line() {
         &[laser_device::RealtimeCommand::StatusQuery]
     );
     assert_ne!(status, 200, "{body}");
+    assert!(
+        body["result"].as_str().unwrap().contains("没有发送"),
+        "{body}"
+    );
+    let (_, state) = run_request(&rig.service, "status", Some(&id));
+    assert_eq!(state["result"]["reason"], "not_sent");
+    assert_eq!(state["result"]["actions"], serde_json::json!([]));
+    assert_eq!(state["result"]["stopped"], true);
+    assert!(rig.service.uncertain_jobs.lock().unwrap().is_empty());
 }
 
 #[test]

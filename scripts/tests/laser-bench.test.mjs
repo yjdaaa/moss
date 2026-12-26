@@ -1945,3 +1945,30 @@ test("真实模拟机发送轮询超时后立即结束，后续回零不得启�
     await env.close();
   }
 });
+
+test("点动前设备转为 Run，未发动作如实报告且不误报本轮仍在运动", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost();
+  try {
+    const outDir = join(env.tempRoot, "not-sent");
+    const result = await runDryRunBench({
+      url: env.host.baseUrl, runtimeDir: env.runtimeDir, ...env.connOpts, outDir, installSignalHandlers: false, log() {},
+      scenarios: ["dryrun_jog_and_return_origin", "dryrun_home"],
+      fetchImpl: (url, opts) => {
+        if (url.endsWith("/api/safe-action") && JSON.parse(opts.body).action === "relative_move") env.sim.setState("Run");
+        return fetch(url, opts);
+      },
+    });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.summary.scenarios.length, 1);
+    assert.equal(result.summary.unconfirmedStop, false);
+    assert.equal(result.summary.runs[0].reason, "not_sent");
+    assert.deepEqual(result.summary.runs[0].actions, []);
+    const report = readFileSync(join(outDir, "report.md"), "utf8");
+    assert.match(report, /没有发送/);
+    assert.ok(!report.includes(warning));
+    assert.equal(env.sim.lines.some((l) => isMotionGcodeLine(l.line)), false);
+    assert.equal(env.sim.events.some((e) => e.byte === 0x18), false);
+  } finally {
+    await env.close();
+  }
+});

@@ -51,6 +51,21 @@ impl BenchMotionRejection {
         }
     }
 
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
+        [
+            Self::DryRunRequired,
+            Self::ReadonlyBlocked,
+            Self::TagInvalid,
+            Self::RunRequired,
+            Self::RunInvalid,
+            Self::RunExpired,
+            Self::RunRevoked,
+            Self::RunTarget,
+        ]
+        .into_iter()
+        .find(|rejection| rejection.code() == code)
+    }
+
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::DryRunRequired => BENCH_DRY_RUN_REQUIRED_MSG,

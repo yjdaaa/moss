@@ -1092,7 +1092,6 @@ impl ApiService {
     pub fn request_shutdown(&self) {
         self.shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.bench_runs.invalidate("shutdown");
         self.ai_tasks.cancel_all();
         self.camera_mjpeg.stop_all();
         self.notify_background_guardian();

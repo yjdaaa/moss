@@ -209,19 +209,12 @@ impl ApiService {
             });
         }
         if !res.success
-            && let Some((status, code)) = res.detail.as_deref().and_then(|code| match code {
-                crate::access::BENCH_DRY_RUN_REQUIRED_CODE
-                | crate::access::BENCH_READONLY_BLOCKED_CODE
-                | "bench_run_required"
-                | "bench_run_invalid"
-                | "bench_run_expired"
-                | "bench_run_revoked"
-                | "bench_run_target_mismatch" => Some((409, code)),
-                crate::access::BENCH_TAG_INVALID_CODE => Some((400, code)),
-                _ => None,
-            })
+            && let Some(rejection) = res
+                .detail
+                .as_deref()
+                .and_then(crate::access::BenchMotionRejection::from_code)
         {
-            let body = failure(res.result, Some(serde_json::json!({ "error_code": code })));
+            let (status, body) = rejection.into_http_error();
             self.finish_r3_authority(&authority, &Err((status, body.clone())), None);
             return http_json(status, body);
         }
