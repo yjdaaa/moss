@@ -461,7 +461,7 @@ impl BuiltinVoice {
     /// 整个过程不断开已连接小智，也绝不拿着 `server` 锁等模型加载结束。
     pub(super) fn set_debug_text_inject_enabled(&self, enabled: bool) -> Result<(), CenterError> {
         if !enabled {
-            let stopped_gen = {
+            let (stopped_gen, write_err) = {
                 let server_guard = self
                     .server
                     .lock()
@@ -481,17 +481,21 @@ impl BuiltinVoice {
                 let stopped_gen = self.signal_stop_host_debug_listener();
                 *slot = DebugInjectRuntime::default();
                 remove_debug_files(&self.host.runtime_root.path);
-                moss_voice::settings::update_voice(&self.settings_file(), |s| {
+                let write_err = moss_voice::settings::update_voice(&self.settings_file(), |s| {
                     s.builtin_local.debug_text_inject_enabled = false;
                     Ok(())
                 })
-                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+                .err()
+                .map(|msg| CenterError::new("voice_settings_write_failed", 500, msg));
                 self.sync_live_voice_ports_for(server_guard.as_ref());
-                stopped_gen
+                (stopped_gen, write_err)
             };
             self.clear_debug_tts_bench_cached_worker();
             self.wait_for_host_debug_listener_exit(stopped_gen);
             self.sync_live_voice_ports_current();
+            if let Some(err) = write_err {
+                return Err(err);
+            }
             return Ok(());
         }
 

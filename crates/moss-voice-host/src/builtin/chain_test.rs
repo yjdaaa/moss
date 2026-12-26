@@ -572,6 +572,18 @@ impl BuiltinVoice {
 
     /// 整条语音链路端到端连贯试跑（内部完整入口，支持桌面默认与 AI 调试入口选项）：
     /// `测试录音 → 1. 拾音判停 → 2. 语音识别 → 3. Jev 粗筛 → 4. 大模型回复 → 5. 语音合成`。
+    #[cfg(test)]
+    fn fire_chain_step_resolved_hook(&self, step: &'static str) {
+        let cb = self
+            .on_chain_step_resolved_for_test
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(cb) = cb {
+            cb(step);
+        }
+    }
+
     fn ensure_chain_registry_revision(&self, expected: Option<u64>) -> Result<(), CenterError> {
         let Some(expected_rev) = expected else {
             return Ok(());
@@ -859,20 +871,24 @@ impl BuiltinVoice {
                         StepIdentity::local(Some(experience.tts_model.clone())),
                     ));
                 }
-                self.ensure_chain_registry_revision(opts.expected_registry_revision)
-                    .map_err(BuildMainTtsErr::Abort)?;
                 match self.resolve_cloud_voice_tts_detailed(None, opts.disable_http_retries) {
-                    Ok(Some(resolved)) => Ok((
-                        resolved.tts,
-                        format!("{}{}", resolved.display_label, fallback_note(&missing_tts)),
-                        Some(resolved.model_tag),
-                        StepIdentity {
-                            provider_id: Some(resolved.provider_id),
-                            provider_name: Some(resolved.provider_name),
-                            model_id: Some(resolved.model_id),
-                            source: Some(remote_step_source(resolved.is_loopback)),
-                        },
-                    )),
+                    Ok(Some(resolved)) => {
+                        #[cfg(test)]
+                        self.fire_chain_step_resolved_hook("tts");
+                        self.ensure_chain_registry_revision(opts.expected_registry_revision)
+                            .map_err(BuildMainTtsErr::Abort)?;
+                        Ok((
+                            resolved.tts,
+                            format!("{}{}", resolved.display_label, fallback_note(&missing_tts)),
+                            Some(resolved.model_tag),
+                            StepIdentity {
+                                provider_id: Some(resolved.provider_id),
+                                provider_name: Some(resolved.provider_name),
+                                model_id: Some(resolved.model_id),
+                                source: Some(remote_step_source(resolved.is_loopback)),
+                            },
+                        ))
+                    }
                     Ok(None) => {
                         if let Some(label) = &missing_tts {
                             return Err(BuildMainTtsErr::Message(format!(
@@ -1180,9 +1196,11 @@ impl BuiltinVoice {
                 StepIdentity::local(Some(experience.asr_model.clone())),
             )
         } else {
-            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
             match self.resolve_cloud_voice_asr_detailed(&hotwords, opts.disable_http_retries) {
                 Ok(Some(resolved)) => {
+                    #[cfg(test)]
+                    self.fire_chain_step_resolved_hook("asr");
+                    self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
                     streaming_asr = resolved.streaming_asr;
                     (
                         resolved.asr,
@@ -1382,7 +1400,6 @@ impl BuiltinVoice {
                     JevInit::Ready(filter, id_info)
                 }
             } else {
-                self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
                 match self.resolve_cloud_voice_jev() {
                     Ok(Some(RegistryCloudJev {
                         provider_id,
@@ -1393,6 +1410,9 @@ impl BuiltinVoice {
                         allow_anonymous_loopback,
                         secret_reader,
                     })) => {
+                        #[cfg(test)]
+                        self.fire_chain_step_resolved_hook("jev");
+                        self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
                         let id_info = StepIdentity {
                             provider_id: Some(provider_id),
                             provider_name: Some(provider_name),
@@ -1436,6 +1456,7 @@ impl BuiltinVoice {
                 JevInit::Ready(filter, jev_id) => {
                     let specs = self.jev_tool_specs(&settings.builtin_music)?;
                     let total_specs = specs.len();
+                    let jev_is_remote = local_jev_id.is_none();
                     let run_hold =
                         |tracker: &mut ChainRunTracker| -> Result<(), Result<String, CenterError>> {
                             if moss_voice_server::fast::normalized(&recognized_text)
@@ -1445,6 +1466,12 @@ impl BuiltinVoice {
                             {
                                 tracker.skip_step("jev", 0, "单字短句按真机规则免查尾音续听");
                                 return Ok(());
+                            }
+                            if jev_is_remote {
+                                self.ensure_chain_registry_revision(
+                                    opts.expected_registry_revision,
+                                )
+                                .map_err(Err)?;
                             }
                             let hold_ctl = crate::block_on(await_with_control(
                                 filter.check_unfinished_hold(&recognized_text, &[], &specs),
@@ -1520,6 +1547,9 @@ impl BuiltinVoice {
                         } else {
                             Vec::new()
                         };
+                        if jev_is_remote {
+                            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
+                        }
                         let dec_ctl = crate::block_on(await_with_control(
                             filter.evaluate_turn(&recognized_text, &[], &specs, &sample_memories),
                             cancel_rx.clone(),
@@ -1601,27 +1631,28 @@ impl BuiltinVoice {
 
         // ---------------- 第 4 棒：4. 大模型回复 (LLM) ----------------
         let llm_started = std::time::Instant::now();
-        if colab.is_none() {
-            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
-        }
         let (llm_url, llm_key, llm_model, llm_label, llm_identity) =
             match self.resolve_voice_llm(colab.as_ref()) {
-                Ok(Some(resolved)) => (
-                    resolved.url,
-                    resolved.api_key,
-                    resolved.model.clone(),
-                    resolved.display_label,
-                    StepIdentity {
-                        provider_id: resolved.provider_id,
-                        provider_name: resolved.provider_name,
-                        model_id: Some(resolved.model),
-                        source: Some(if colab.is_some() {
-                            "colab"
-                        } else {
-                            remote_step_source(resolved.is_loopback)
-                        }),
-                    },
-                ),
+                Ok(Some(resolved)) => {
+                    #[cfg(test)]
+                    self.fire_chain_step_resolved_hook("llm");
+                    (
+                        resolved.url,
+                        resolved.api_key,
+                        resolved.model.clone(),
+                        resolved.display_label,
+                        StepIdentity {
+                            provider_id: resolved.provider_id,
+                            provider_name: resolved.provider_name,
+                            model_id: Some(resolved.model),
+                            source: Some(if colab.is_some() {
+                                "colab"
+                            } else {
+                                remote_step_source(resolved.is_loopback)
+                            }),
+                        },
+                    )
+                }
                 Ok(None) => {
                     let msg = "云端大模型尚未配置：请在统一模型供应商账本绑定语音对话模型";
                     return Ok(tracker.fail_step(
@@ -1692,6 +1723,9 @@ impl BuiltinVoice {
             .as_ref()
             .map(|(tts, _, _, _)| tts.first_pause_min_chars())
             .unwrap_or(moss_voice_providers::text::DEFAULT_FIRST_PAUSE_MIN_CHARS);
+        if colab.is_none() {
+            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
+        }
         let llm_ctl = crate::block_on(await_with_control(
             async {
                 use moss_voice_providers::text::{

@@ -1104,6 +1104,21 @@ struct VoiceDebugRouteState {
     voice: VoiceHandleProvider,
 }
 
+#[derive(Clone)]
+struct VerifiedDebugContext {
+    gate: Arc<DebugApiGate>,
+    grant: DebugAuthGrant,
+}
+
+impl VerifiedDebugContext {
+    /// 读完请求体后紧贴执行动作前再次核对令牌代次有效，阻断上传正文途中关开关/重开/过期竞态。
+    fn verify_still_valid(&self) -> Result<(), Response> {
+        self.gate
+            .verify_grant(self.grant)
+            .map_err(|(status, body)| json_error(status, body))
+    }
+}
+
 async fn debug_auth_and_limit_middleware(
     State((gate, limit, expected_port)): State<(
         Arc<DebugApiGate>,
@@ -1128,6 +1143,10 @@ async fn debug_auth_and_limit_middleware(
         );
     };
     req.extensions_mut().insert(grant);
+    req.extensions_mut().insert(VerifiedDebugContext {
+        gate: gate.clone(),
+        grant,
+    });
     next.run(req).await
 }
 
@@ -1353,8 +1372,12 @@ struct BenchWindowBody {
 
 async fn control_bench_window(
     State(state): State<VoiceDebugRouteState>,
+    axum::Extension(auth_ctx): axum::Extension<VerifiedDebugContext>,
     Json(body): Json<BenchWindowBody>,
 ) -> Response {
+    if let Err(resp) = auth_ctx.verify_still_valid() {
+        return resp;
+    }
     let Some(handle) = (state.voice)() else {
         return voice_service_not_running_response();
     };
@@ -1464,8 +1487,12 @@ struct InjectAudioBody {
 async fn inject_audio(
     State(state): State<VoiceDebugRouteState>,
     Path(device_id): Path<String>,
+    axum::Extension(auth_ctx): axum::Extension<VerifiedDebugContext>,
     Json(body): Json<InjectAudioBody>,
 ) -> Response {
+    if let Err(resp) = auth_ctx.verify_still_valid() {
+        return resp;
+    }
     let Some(handle) = (state.voice)() else {
         return voice_service_not_running_response();
     };
@@ -1529,6 +1556,9 @@ async fn inject_audio(
         .iter()
         .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
         .collect();
+    if let Err(resp) = auth_ctx.verify_still_valid() {
+        return resp;
+    }
     match shared
         .inject_audio_async(
             &device_id,
@@ -1617,8 +1647,12 @@ struct InjectBody {
 async fn inject_text(
     State(state): State<VoiceDebugRouteState>,
     Path(device_id): Path<String>,
+    axum::Extension(auth_ctx): axum::Extension<VerifiedDebugContext>,
     Json(body): Json<InjectBody>,
 ) -> Response {
+    if let Err(resp) = auth_ctx.verify_still_valid() {
+        return resp;
+    }
     let Some(handle) = (state.voice)() else {
         return voice_service_not_running_response();
     };
@@ -1688,8 +1722,12 @@ struct ProcessTraceBody {
 
 async fn toggle_process_trace(
     State(state): State<VoiceDebugRouteState>,
+    axum::Extension(auth_ctx): axum::Extension<VerifiedDebugContext>,
     Json(body): Json<ProcessTraceBody>,
 ) -> Response {
+    if let Err(resp) = auth_ctx.verify_still_valid() {
+        return resp;
+    }
     let Some(handle) = (state.voice)() else {
         return voice_service_not_running_response();
     };

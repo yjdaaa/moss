@@ -75,9 +75,10 @@ struct CachedBenchWorker {
 /// 离线合成横评隔离控制器。
 ///
 /// 唯一锁顺序（严禁反向嵌套）：
-/// `BuiltinVoice::server` -> `debug_inject` -> `debug_listener` -> `debug_tts_bench` -> `DesktopTtsBenchControl::worker`（叶锁）。
-/// - `worker` 仅为叶锁：持锁期间只做内存读取、取出或写入，绝不在持锁时调用
-///   `check_heavy_tts_vram_conflict`、`tts_preview_warmer`、启动子进程或等待子进程退出；
+/// `BuiltinVoice::server` -> `debug_inject` -> `debug_listener` -> `debug_tts_bench` -> `DesktopTtsBenchControl::worker` -> `tts_preview_warmer`。
+/// - `worker` 持锁期间只做内存读取、取出或写入（落槽前会经 `preview_guard.is_cancelled()` 短时只读 `tts_preview_warmer`），
+///   绝不在持 `worker` 锁时调用 `check_heavy_tts_vram_conflict`、启动子进程或等待子进程退出；
+/// - `tts_preview_warmer` 持锁期间绝不获取 `debug_tts_bench` 或 `worker`（`begin_tts_model_delete` 先释放试听锁再调 `drop_model`）；
 /// - `drop_model`、`clear_cached_worker`、`stop_cached_worker` 均按 `debug_tts_bench -> worker` 取出旧进程，
 ///   在释放 `worker` 锁之后再 `drop` 终止子进程。
 pub(super) struct DesktopTtsBenchControl {

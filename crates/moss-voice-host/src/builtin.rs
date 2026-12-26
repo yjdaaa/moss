@@ -193,6 +193,9 @@ pub struct BuiltinVoice {
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
     #[cfg(test)]
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,
+    /// 测试用：整链各步读取完绑定之后、外发之前触发的钩子（验证账本修订核对紧贴外发）
+    #[cfg(test)]
+    on_chain_step_resolved_for_test: Mutex<Option<Arc<dyn Fn(&'static str) + Send + Sync>>>,
     /// 运行中的本地模型辅助程序（随内置服务启停）
     helper: Mutex<Option<LocalHelper>>,
     /// 运行中的 `speech.cpp`（Qwen3-TTS）长驻子进程（随内置服务启停）
@@ -398,6 +401,9 @@ fn normalize_agent_save(
 impl BuiltinVoice {
     /// MOSS 退出时停止内置语音服务、Colab CLI 后台进程及本地 Jev（OneJev / Laya）子进程（在急停之后调用）。
     pub fn shutdown(&self) {
+        // 退出一开始立即在内存里关调试门禁并广播取消（不等试听收尾与停服），同时保留磁盘令牌与配额供重启恢复。
+        self.debug_gate.disable();
+        self.broadcast_cancel_active_ai_tests();
         self.camera_runtime.signal_cancel();
         self.camera_runtime.clear_last_capture();
         self.managed_clone
