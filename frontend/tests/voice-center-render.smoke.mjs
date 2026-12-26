@@ -11,11 +11,12 @@ try {
   const fixture = {
     voice_status: {
       // 内置链路：音乐卡等内置子卡片与 n69 的设备 / 副屏预览分组都会渲染（官方链路下音乐卡本来就不出现，旧断言永远不成立）
-      mode: "builtin", settings: { builtin_ws_port: 8000, builtin_http_port: 8003 },
+      mode: "builtin", settings: { builtin_ws_port: 8000, builtin_http_port: 8003, official_mcp_endpoint_set: true },
       bridge: { connected: false },
       strict: { enabled: true, from_env: false }, gateway: { enabled: false },
       mcp: { endpoints: [], tools: [], max_extra_endpoints: 4 },
     },
+    voice_mode_changes: { changes: ["运行方式：builtin → official"] },
     voice_builtin_status: {
       running: false, mode: "echo", link_mode: "builtin", ws_port: 8000,
       http_port: 8003, models: {}, local: { settings: {}, models: [], ready: {} },
@@ -44,9 +45,11 @@ try {
   for (const scenario of scenarios) {
     const context = await newContext();
     await context.addInitScript(({ commands }) => {
+      window.__voiceWrites = [];
       window.__TAURI__ = {
         core: {
           invoke: async (command) => {
+            if (["voice_set_mode", "voice_strict_set", "voice_save_settings"].includes(command)) window.__voiceWrites.push(command);
             if (command === "get_backend_origin") return "http://127.0.0.1:9666";
             if (command === "get_desktop_session") return "a".repeat(64);
             if (Object.prototype.hasOwnProperty.call(commands, command)) return commands[command];
@@ -56,8 +59,13 @@ try {
         event: { listen: async () => () => {} },
       };
     }, { commands: {...fixture, ...scenario.overrides} });
+    let stopRequests = 0;
     await context.route("**/*", async (route) => {
       const target = new URL(route.request().url());
+      if (target.pathname === "/api/jobs/stop-targets") {
+        stopRequests++;
+        return route.fulfill({ json: { success: true, result: { jobs: [] } } });
+      }
       if (target.pathname === "/api/system/info" || target.pathname === "/v1/approvals") {
         return route.fulfill({ status: 200, contentType: "application/json",
           body: JSON.stringify({success: true, result: {mcp: {}, approvals: []}}) });
@@ -119,6 +127,40 @@ try {
       assert.equal(result.music, 1, "内置语音子卡片应正常显示");
       assert.equal(result.fallback, 0, "有效配置不应触发错误页面");
       assert.deepEqual(errors, [], "不应有前端未处理异常");
+    }
+    if (scenario.name === "healthy") {
+      // 旧工作台脚本以外，单独从小智深链验证急停抢占确认框。
+      for (const [path, button, title] of [
+        ["tools/strict", "#voice-strict-state", "关闭严格模式"],
+        ["mode/off", "#voice-settings-save-official", "切换"],
+      ]) {
+        await page.goto(new URL("/device/voice/" + path, local).href, { waitUntil: "domcontentloaded" });
+        for (const width of [1280, 820, 375]) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.locator(button).click();
+          const dialog = page.getByTestId("app-dialog");
+          await dialog.filter({ hasText: title }).waitFor({timeout: 4000});
+          // 新外壳可直接露出顶栏急停。被遮挡时才使用弹窗补位按钮。
+          const proxy = (await page.locator("#app-dialog-estop").isVisible()) ? page.locator("#app-dialog-estop") : page.locator("#nav-estop");
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          assert.ok(await proxy.evaluate(el => {
+            const r = el.getBoundingClientRect();
+            const top = document.querySelector("#nav-estop").getBoundingClientRect();
+            return ["left", "top", "width", "height"].every(key => Math.abs(r[key] - top[key]) <= 1)
+              && [[.5,.5],[.05,.5],[.95,.5],[.5,.15],[.5,.85]].every(([x,y]) =>
+                el.contains(document.elementFromPoint(r.x + r.width * x, r.y + r.height * y)));
+          }), path + " 急停应在原位且五点可点 " + width);
+          const before = stopRequests;
+          await proxy.click();
+          await dialog.filter({ hasText: /急停|停止/ }).waitFor({timeout: 5000});
+          assert.ok(stopRequests > before);
+          assert.ok(!(await dialog.innerText()).includes(title));
+          assert.deepEqual(await page.evaluate(() => window.__voiceWrites), []);
+          await page.keyboard.press("Escape");
+          await dialog.waitFor({state: "detached", timeout: 3000});
+        }
+        assert.deepEqual(errors, []);
+      }
     }
     await context.close();
   }
