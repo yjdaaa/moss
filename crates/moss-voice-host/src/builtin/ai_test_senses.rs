@@ -17,9 +17,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use laser_runtime::provider_registry::{
-    SlotBindingInspection, read_registry_snapshot, verify_provider_outbound_target,
-};
+use laser_runtime::provider_registry::{SlotBindingInspection, verify_provider_outbound_target};
 use moss_ai_protocol::catalog::resolve_slot_effective_url;
 use moss_ai_protocol::registry::ModelSlotKind;
 use moss_local_camera::CameraPermission;
@@ -44,7 +42,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ai_test::{
-    CancelOnDrop, DebugApiReject, HostAiTestState, VerifiedDebugBytes,
+    CancelOnDrop, DebugApiReject, DebugTestSession, HostAiTestState, VerifiedDebugBytes,
     scrub_and_truncate_debug_text, slot_may_bill_and_reserve, token_fingerprint_hex,
     url_is_loopback,
 };
@@ -56,14 +54,15 @@ const MAX_CAMERA_QUESTION_CHARS: usize = 200;
 const DEFAULT_CAMERA_DESCRIBE_QUESTION: &str = "请简洁描述画面里的主要物体、文字和光线情况。";
 const TEMP_CLEANUP_RETRY_BUDGET: Duration = Duration::from_millis(1000);
 const TEMP_CLEANUP_RETRY_STEP: Duration = Duration::from_millis(20);
-const DEFAULT_MEMORY_RETRIEVER_TIMEOUT: Duration = Duration::from_secs(5);
 
 // ---------- 画面质量阈值常量与依据 ----------
 //
 // 1. `MIN_VALID_EDGE = 16`：至少 16×16 像素，过滤异常截断或占位小图。
-// 2. `MIN_MEAN_LUMA = 12.0`、`DARK_PIXEL_LEVEL = 16`（ITU-R BT.601 黑电平 16/255）与 `DARK_MAX_LUMA_STDDEV = 12.0`：
-//    镜头盖遮挡或全黑无光时平均亮度极低且全画面明暗差极低（标准差通常 < 5）；而暗背景加亮物体（如夜间
-//    工作台亮斑/标牌）虽平均亮度低但明暗差大（stddev >> 12），只有同时满足“均值低且明暗差低”才判全黑。
+// 2. `MIN_MEAN_LUMA = 12.0`、`DARK_PIXEL_LEVEL = 16`（ITU-R BT.601 黑电平 16/255）、
+//    `DARK_MAX_LUMA_STDDEV = 12.0` 与 `DARK_WATERMARK_MIN_DARK_RATIO = 0.98`：
+//    平均亮度低时，满足“标准差 < 12”（纯黑/低对比暗场）或“暗像素占比 >= 98%”（镜头被遮挡但
+//    画面角落带有约 0.5%～1% 时间/台标白字水印，其标准差可达 ~18）任一条即判全黑；
+//    暗背景加约 4% 亮物体（暗像素占比 < 98% 且标准差 >> 12）则正常通过。
 // 3. `MIN_LUMA_STDDEV = 3.0` 与 `MIN_LAPLACIAN_FOR_LOW_STDDEV = 1.5`：
 //    纯色/白屏/过曝或紧贴遮挡的标准差通常 < 2.0、4-邻域拉普拉斯方差（Pech-Pacheco et al., 2000）接近 0。
 // 4. `LOW_SHARPNESS_WARNING_LAPLACIAN = 15.0`：有对比但边缘梯度偏低时仅给非阻断对焦提示。
@@ -73,6 +72,7 @@ const LOW_LUMA_WITH_DARK_RATIO: f64 = 18.0;
 const DARK_PIXEL_LEVEL: u8 = 16;
 const MAX_DARK_RATIO_WITH_LOW_LUMA: f64 = 0.95;
 const DARK_MAX_LUMA_STDDEV: f64 = 12.0;
+const DARK_WATERMARK_MIN_DARK_RATIO: f64 = 0.98;
 const MIN_LUMA_STDDEV: f64 = 3.0;
 const LOW_STDDEV_WITH_FLAT_LAPLACIAN: f64 = 5.0;
 const MIN_LAPLACIAN_FOR_LOW_STDDEV: f64 = 1.5;
@@ -260,6 +260,7 @@ impl FrameQualityReport {
                 "dark_pixel_level": DARK_PIXEL_LEVEL,
                 "max_dark_ratio_with_low_luma": MAX_DARK_RATIO_WITH_LOW_LUMA,
                 "dark_max_luma_stddev": DARK_MAX_LUMA_STDDEV,
+                "dark_watermark_min_dark_ratio": DARK_WATERMARK_MIN_DARK_RATIO,
                 "min_luma_stddev": MIN_LUMA_STDDEV,
                 "low_stddev_with_flat_laplacian": LOW_STDDEV_WITH_FLAT_LAPLACIAN,
                 "min_laplacian_for_low_stddev": MIN_LAPLACIAN_FOR_LOW_STDDEV,
@@ -364,11 +365,14 @@ fn analyze_captured_jpeg(jpeg_bytes: &[u8]) -> FrameQualityReport {
         0.0
     };
 
-    // 平均亮度低且明暗差极低才判“近乎全黑”，避免误杀暗背景加亮物体的有效画面
-    let is_near_black = luma_stddev < DARK_MAX_LUMA_STDDEV
-        && (mean_luma < MIN_MEAN_LUMA
-            || (mean_luma < LOW_LUMA_WITH_DARK_RATIO
-                && dark_pixel_ratio >= MAX_DARK_RATIO_WITH_LOW_LUMA));
+    // 平均亮度低时，满足“明暗差低于 12”或“暗像素占比 >= 98%（防时间/台标白字水印绕过）”任一条即判全黑；
+    // 暗背景加亮物体（如约 4% 亮斑、明暗差高且暗像素 < 98%）正常通过。
+    let is_low_luma = mean_luma < MIN_MEAN_LUMA
+        || (mean_luma < LOW_LUMA_WITH_DARK_RATIO
+            && dark_pixel_ratio >= MAX_DARK_RATIO_WITH_LOW_LUMA);
+    let is_near_black = is_low_luma
+        && (luma_stddev < DARK_MAX_LUMA_STDDEV
+            || dark_pixel_ratio >= DARK_WATERMARK_MIN_DARK_RATIO);
     if is_near_black {
         return FrameQualityReport {
             ok: false,
@@ -487,6 +491,17 @@ enum ResolvedVisionPlan {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedMemoryExtractPlan {
+    source_kind: &'static str,
+    url: String,
+    api_key: String,
+    model: String,
+    provider_name: Option<String>,
+    may_bill: &'static str,
+    reserve: u32,
+}
+
 enum MemoryTempOutcome {
     Completed {
         all_ok: bool,
@@ -495,6 +510,7 @@ enum MemoryTempOutcome {
     },
     Cancelled,
     ConfigChanged,
+    Rejected(DebugApiReject),
     MigrateFailed(String),
 }
 
@@ -1210,22 +1226,9 @@ impl BuiltinVoice {
                     },
                 })
             } else {
-                // M3：外发给识图模型前复核令牌代次与当前生效识图目标（来源、地址、模型、密钥），
-                // 防止抓拍期间用户修改或停用识图配置后把照片误发到旧目标；许可与预扣不退。
-                session.verify_active()?;
-                let latest_settings = self.settings();
-                let latest_plan = self.resolve_debug_vision_plan(&latest_settings).ok();
-                if latest_plan.as_ref() != Some(&plan) {
-                    return Err(DebugApiReject::new(
-                        409,
-                        "config_changed",
-                        "拍照期间识图模型配置已变更或停用，已中止本次识图外发（一次性看图许可与配额预扣不退）",
-                        "请确认最新识图配置并在桌面重新点击「允许 AI 看下一张照片」后再试。",
-                        true,
-                    ));
-                }
-
-                let (source_kind, model_id, provider_res) = match plan {
+                // 先启动本地模型 / 建好客户端，再紧贴外发前复核取消、令牌代次与完整识图目标（来源、地址、模型、密钥），
+                // 避免在 local_vision.ensure() 启动或抓拍期间用户修改/停用看图配置后仍把照片发给旧目标；许可与预扣不退。
+                let (source_kind, model_id, provider_res) = match &plan {
                     ResolvedVisionPlan::Local { model } => {
                         self.sync_local_vision(false);
                         let res = self
@@ -1246,7 +1249,7 @@ impl BuiltinVoice {
                                 .map(OpenAiVision::without_any_retry)
                                 .map_err(|f| (f.code(), "本地视觉客户端构造失败".to_owned()))
                             });
-                        ("local", model, res)
+                        ("local", model.clone(), res)
                     }
                     ResolvedVisionPlan::Remote {
                         source_kind,
@@ -1256,12 +1259,33 @@ impl BuiltinVoice {
                         ..
                     } => {
                         let res =
-                            OpenAiVision::new_optional_loopback_key(&url, &model, key.as_deref())
+                            OpenAiVision::new_optional_loopback_key(url, model, key.as_deref())
                                 .map(OpenAiVision::without_any_retry)
                                 .map_err(|f| (f.code(), "识图客户端配置无效".to_owned()));
-                        (source_kind, model, res)
+                        (*source_kind, model.clone(), res)
                     }
                 };
+                if *cancel_rx.borrow() {
+                    return Err(DebugApiReject::new(
+                        409,
+                        "test_cancelled",
+                        "摄像头识图请求在发送前已取消",
+                        "如需测试请重新发起（一次性看图许可已消耗）。",
+                        false,
+                    ));
+                }
+                session.verify_active()?;
+                let latest_settings = self.settings();
+                let latest_plan = self.resolve_debug_vision_plan(&latest_settings).ok();
+                if latest_plan.as_ref() != Some(&plan) {
+                    return Err(DebugApiReject::new(
+                        409,
+                        "config_changed",
+                        "拍照或启动模型期间识图配置已变更或停用，已中止本次识图外发（一次性看图许可与配额预扣不退）",
+                        "请确认最新识图配置并在桌面重新点击「允许 AI 看下一张照片」后再试。",
+                        true,
+                    ));
+                }
                 match provider_res {
                     Err((code, msg)) => {
                         overall_ok = false;
@@ -1679,7 +1703,7 @@ impl BuiltinVoice {
     fn resolve_debug_memory_extract_llm(
         &self,
         settings: &moss_voice::settings::VoiceSettings,
-    ) -> Result<(String, String, String, Option<String>, &'static str, u32), DebugApiReject> {
+    ) -> Result<ResolvedMemoryExtractPlan, DebugApiReject> {
         // Colab 密钥读取失败直接报错，绝不悄悄回退到账本里的其他模型（与 chain_test.rs 一致）
         let colab = self.active_colab(settings).map_err(|err| {
             DebugApiReject::new(
@@ -1691,7 +1715,15 @@ impl BuiltinVoice {
             )
         })?;
         if let Some((c, key)) = colab {
-            return Ok((c.url, key, c.llm_model, Some("Colab".to_owned()), "yes", 1));
+            return Ok(ResolvedMemoryExtractPlan {
+                source_kind: "colab",
+                url: c.url,
+                api_key: key,
+                model: c.llm_model,
+                provider_name: Some("Colab".to_owned()),
+                may_bill: "yes",
+                reserve: 1,
+            });
         }
         let forbid_ports = self.host.api_service.forbid_loopback_ports();
         let (may_bill, reserve) = {
@@ -1807,23 +1839,24 @@ impl BuiltinVoice {
                     false,
                 )
             })?;
-        Ok((
-            resolved.url,
-            resolved.api_key,
-            resolved.model,
-            resolved.provider_name,
+        Ok(ResolvedMemoryExtractPlan {
+            source_kind: "registry",
+            url: resolved.url,
+            api_key: resolved.api_key,
+            model: resolved.model,
+            provider_name: resolved.provider_name,
             may_bill,
             reserve,
-        ))
+        })
     }
 
     /// 独立内层作用域执行临时库全部读写/检索/隔离/删除/提取步骤：
     /// 离开本函数后，所有持有临时库连接与 `ContextHost` / hook 的对象必已全部释放，再交由外层唯一收尾删库。
     fn run_memory_temp_steps(
         &self,
+        session: &DebugTestSession,
         temp_root: &Path,
-        extract_llm_plan: Option<(String, String, String, Option<String>, &'static str, u32)>,
-        expected_rev: Option<u64>,
+        extract_llm_plan: Option<ResolvedMemoryExtractPlan>,
         cancel_rx: &tokio::sync::watch::Receiver<bool>,
         db_weak_out: &mut Option<std::sync::Weak<Mutex<laser_runtime::RuntimeDb>>>,
     ) -> MemoryTempOutcome {
@@ -1917,18 +1950,23 @@ impl BuiltinVoice {
             };
         };
 
-        // 为设备 A/B 与说话人 1/2 各自写入一条专属记忆，供双边正向对照与隔离验证
+        // 为设备 A/B 与说话人 1/2 各自写入专属记忆（设备走 pinned_facts、说话人走 style_preferences），
+        // 同时为设备 A 与说话人 1 各写一条删后保留的正向对照偏好，确保自动附带记忆检查永远先见自己再判隔离/遗忘。
         let dev_a_text = "测试隔离偏好：平时雕刻优先使用三毫米椴木胶合板";
+        let dev_a_keep_text = "测试设备保留：工作台日常刻度默认使用毫米单位";
         let dev_b_text = "测试隔离偏好：平时切割常用五毫米透明亚克力板";
         let person_1_text = "测试人物偏好：每次讲解工艺参数时先说核心结论";
-        let person_2_text = "测试人物偏好：每次汇报进度时按列表分条说明";
+        let person_1_keep_text = "测试人物保留：以后叫我测试甲工";
+        let person_2_text = "测试人物偏好：每次回答时按列表分条说明";
         let (dev_a_q, dev_b_q) = (
             "平时雕刻常用三毫米椴木胶合板",
             "平时切割常用五毫米透明亚克力板",
         );
-        let (person_1_q, person_2_q) = ("讲解工艺参数先说核心结论", "汇报进度按列表分条说明");
-        let (dev_a_needle, dev_b_needle) = ("三毫米椴木胶合板", "五毫米透明亚克力板");
-        let (person_1_needle, person_2_needle) = ("先说核心结论", "按列表分条说明");
+        let (person_1_q, person_2_q) = ("讲解工艺参数先说核心结论", "回答时按列表分条说明");
+        let (dev_a_needle, dev_a_keep_needle, dev_b_needle) =
+            ("三毫米椴木胶合板", "默认使用毫米单位", "五毫米透明亚克力板");
+        let (person_1_needle, person_1_keep_needle, person_2_needle) =
+            ("先说核心结论", "测试甲工", "按列表分条说明");
 
         let make_draft = |kind: ScopeKind, id: &str, text: &str| MemoryDraft {
             scope: ScopeKey::new(kind, id).unwrap(),
@@ -1940,11 +1978,16 @@ impl BuiltinVoice {
             expires_at: None,
         };
 
-        // Step 2: 写入（4 条独立记忆）
+        // Step 2: 写入（含双边隔离样本与删后自动附带正向对照样本）
         let s2_start = Instant::now();
         let w_da = temp_ctx.service.create(
             &owner,
             make_draft(ScopeKind::Device, "test-dev-a", dev_a_text),
+            at,
+        );
+        let w_da_keep = temp_ctx.service.create(
+            &owner,
+            make_draft(ScopeKind::Device, "test-dev-a", dev_a_keep_text),
             at,
         );
         let w_db = temp_ctx.service.create(
@@ -1957,41 +2000,38 @@ impl BuiltinVoice {
             make_draft(ScopeKind::Person, "test-person-1", person_1_text),
             at,
         );
+        let w_p1_keep = temp_ctx.service.create(
+            &owner,
+            make_draft(ScopeKind::Person, "test-person-1", person_1_keep_text),
+            at,
+        );
         let w_p2 = temp_ctx.service.create(
             &owner,
             make_draft(ScopeKind::Person, "test-person-2", person_2_text),
             at,
         );
-        let s2_ok = w_da.is_ok() && w_db.is_ok() && w_p1.is_ok() && w_p2.is_ok();
+        let s2_ok = w_da.is_ok()
+            && w_da_keep.is_ok()
+            && w_db.is_ok()
+            && w_p1.is_ok()
+            && w_p1_keep.is_ok()
+            && w_p2.is_ok();
         all_ok &= s2_ok;
         steps.push(json!({
             "key": "write",
             "ok": s2_ok,
             "elapsed_ms": s2_start.elapsed().as_millis() as u64,
-            "device_written": w_da.is_ok() && w_db.is_ok(),
-            "person_written": w_p1.is_ok() && w_p2.is_ok(),
+            "device_written": w_da.is_ok() && w_da_keep.is_ok() && w_db.is_ok(),
+            "person_written": w_p1.is_ok() && w_p1_keep.is_ok() && w_p2.is_ok(),
         }));
 
         if *cancel_rx.borrow() {
             return MemoryTempOutcome::Cancelled;
         }
 
-        // Step 3: 能想起（继续走真实 ContextRetriever，并带外层超时判定）
+        // Step 3: 能想起（走真实 ContextRetriever，仅认 memory_hits 搜索命中，绝不靠自动附带偏好偷渡通过；
+        // retrieve_candidates 内部以 300ms FAST_TIMEOUT 为上限，返回空即报“未命中或检索超时”）
         let s3_start = Instant::now();
-        let retriever_timeout = {
-            #[cfg(test)]
-            {
-                self.memory_retriever_timeout_override
-                    .lock()
-                    .ok()
-                    .and_then(|g| *g)
-                    .unwrap_or(DEFAULT_MEMORY_RETRIEVER_TIMEOUT)
-            }
-            #[cfg(not(test))]
-            {
-                DEFAULT_MEMORY_RETRIEVER_TIMEOUT
-            }
-        };
         let dev_a_tool = ToolContext {
             device_id: "test-dev-a".into(),
             session_id: "sess-a".into(),
@@ -2016,42 +2056,48 @@ impl BuiltinVoice {
         let (dev_recall_res, person_recall_res) = crate::block_on(async {
             let d = match dev_a_acc {
                 Some(acc) => {
-                    retriever_contains(
-                        &temp_ctx.retriever,
-                        acc,
-                        dev_a_q,
-                        dev_a_needle,
-                        retriever_timeout,
-                    )
-                    .await
+                    retriever_search_hits_contain(&temp_ctx.retriever, acc, dev_a_q, dev_a_needle)
+                        .await
                 }
-                None => Err("构造设备 A 访问上下文失败".into()),
+                None => Err("构造设备 A 访问上下文失败".to_owned()),
             };
             let p = match person_1_acc {
                 Some(acc) => {
-                    retriever_contains(
+                    retriever_search_hits_contain(
                         &retrieval_hook.retriever,
                         acc,
                         person_1_q,
                         person_1_needle,
-                        retriever_timeout,
                     )
                     .await
                 }
-                None => Err("构造说话人 1 访问上下文失败".into()),
+                None => Err("构造说话人 1 访问上下文失败".to_owned()),
             };
             (d, p)
         });
-        let s3_err = [
-            dev_recall_res.as_ref().err(),
-            person_recall_res.as_ref().err(),
-        ]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect::<Vec<_>>();
-        let dev_recalled = matches!(dev_recall_res, Ok(true));
-        let person_recalled = matches!(person_recall_res, Ok(true));
+        let mut s3_err: Vec<String> = Vec::new();
+        let dev_recalled = match dev_recall_res {
+            Ok(true) => true,
+            Ok(false) => {
+                s3_err.push("设备 A 搜索未命中（自动附带偏好不能替代搜索结果）".into());
+                false
+            }
+            Err(e) => {
+                s3_err.push(format!("设备 A 召回{e}"));
+                false
+            }
+        };
+        let person_recalled = match person_recall_res {
+            Ok(true) => true,
+            Ok(false) => {
+                s3_err.push("说话人 1 搜索未命中（自动附带偏好不能替代搜索结果）".into());
+                false
+            }
+            Err(e) => {
+                s3_err.push(format!("说话人 1 召回{e}"));
+                false
+            }
+        };
         let s3_ok = dev_recalled && person_recalled && s3_err.is_empty();
         all_ok &= s3_ok;
         steps.push(json!({
@@ -2067,7 +2113,8 @@ impl BuiltinVoice {
             return MemoryTempOutcome::Cancelled;
         }
 
-        // Step 4: 隔离（M2：改用会返回错误的 service.search，只认 Ok；先验设备 B / 说话人 2 能查到自己的，再验查不到别人的）
+        // Step 4: 隔离（保留会返回错误的 service.search 检查，并用 retrieve_candidates 复查日常自动附带路径
+        // style_preferences / pinned_facts：只有先看到自己的记忆，才认可看不到别人的）
         let s4_start = Instant::now();
         let dev_b_acc = make_voice_access("test-dev-b", None, false);
         let person_2_acc = make_voice_access("test-dev-a", Some("test-person-2"), true);
@@ -2120,10 +2167,69 @@ impl BuiltinVoice {
                 (false, false)
             }
         };
+        let (dev_b_auto_res, person_2_auto_res) = crate::block_on(async {
+            let d = match dev_b_acc.clone() {
+                Some(acc) => {
+                    retriever_always_preferences_check(
+                        &temp_ctx.retriever,
+                        acc,
+                        dev_b_needle,
+                        dev_a_needle,
+                    )
+                    .await
+                }
+                None => Err("构造设备 B 访问上下文失败"),
+            };
+            let p = match person_2_acc.clone() {
+                Some(acc) => {
+                    retriever_always_preferences_check(
+                        &retrieval_hook.retriever,
+                        acc,
+                        person_2_needle,
+                        person_1_needle,
+                    )
+                    .await
+                }
+                None => Err("构造说话人 2 访问上下文失败"),
+            };
+            (d, p)
+        });
+        let dev_b_auto_isolated = match dev_b_auto_res {
+            Ok((true, true)) => true,
+            Ok((false, _)) => {
+                s4_errors.push("设备 B 自动附带记忆未看到自己的记录，无法认可隔离".into());
+                false
+            }
+            Ok((true, false)) => {
+                s4_errors.push("设备 B 自动附带记忆泄露了设备 A 的记录".into());
+                false
+            }
+            Err(e) => {
+                s4_errors.push(format!("设备 B 自动附带记忆检查{e}"));
+                false
+            }
+        };
+        let person_2_auto_isolated = match person_2_auto_res {
+            Ok((true, true)) => true,
+            Ok((false, _)) => {
+                s4_errors.push("说话人 2 自动附带记忆未看到自己的记录，无法认可隔离".into());
+                false
+            }
+            Ok((true, false)) => {
+                s4_errors.push("说话人 2 自动附带记忆泄露了说话人 1 的记录".into());
+                false
+            }
+            Err(e) => {
+                s4_errors.push(format!("说话人 2 自动附带记忆检查{e}"));
+                false
+            }
+        };
         let s4_ok = dev_b_self_ok
             && dev_b_isolated
+            && dev_b_auto_isolated
             && person_2_self_ok
             && person_2_isolated
+            && person_2_auto_isolated
             && s4_errors.is_empty();
         all_ok &= s4_ok;
         steps.push(json!({
@@ -2132,8 +2238,10 @@ impl BuiltinVoice {
             "elapsed_ms": s4_start.elapsed().as_millis() as u64,
             "other_device_self_recalled": dev_b_self_ok,
             "other_device_isolated": dev_b_isolated,
+            "other_device_auto_isolated": dev_b_auto_isolated,
             "other_person_self_recalled": person_2_self_ok,
             "other_person_isolated": person_2_isolated,
+            "other_person_auto_isolated": person_2_auto_isolated,
             "error": if s4_errors.is_empty() { Value::Null } else { Value::String(s4_errors.join("；")) },
         }));
 
@@ -2141,7 +2249,8 @@ impl BuiltinVoice {
             return MemoryTempOutcome::Cancelled;
         }
 
-        // Step 5: 删除后再也想不起（M2：改用 service.search，只认 Ok(false)；同时确认设备 B 自己的记忆不受影响）
+        // Step 5: 删除后再也想不起（保留 service.search 检查 + 用 retrieve_candidates 复查自动附带路径
+        // 并先见各自保留记录再认已删记录消失；同时实际查询确认设备 B 自己的记忆不受删除影响）
         let s5_start = Instant::now();
         let del_at = at + 1.0;
         let del_dev_ok = w_da.as_ref().ok().is_some_and(|r| {
@@ -2159,6 +2268,7 @@ impl BuiltinVoice {
         let mut s5_errors: Vec<String> = Vec::new();
         let dev_a_acc_del = make_voice_access("test-dev-a", None, false);
         let person_1_acc_del = make_voice_access("test-dev-a", Some("test-person-1"), true);
+        let dev_b_acc_del = make_voice_access("test-dev-b", None, false);
         let dev_forgotten = match dev_a_acc_del.as_ref() {
             Some(acc) => {
                 match service_search_contains(&temp_ctx.service, acc, dev_a_q, dev_a_needle, del_at)
@@ -2194,36 +2304,135 @@ impl BuiltinVoice {
                 false
             }
         };
+        let dev_b_search_intact = match dev_b_acc_del.as_ref() {
+            Some(acc) => {
+                match service_search_contains(&temp_ctx.service, acc, dev_b_q, dev_b_needle, del_at)
+                {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        s5_errors.push("删后复查发现设备 B 自己的记忆丢失".into());
+                        false
+                    }
+                    Err(e) => {
+                        s5_errors.push(format!("设备 B 删后完整性复查失败：{e}"));
+                        false
+                    }
+                }
+            }
+            None => {
+                s5_errors.push("构造设备 B 删后访问上下文失败".into());
+                false
+            }
+        };
+        let (dev_a_auto_del, person_1_auto_del, dev_b_auto_intact) = crate::block_on(async {
+            let da = match dev_a_acc_del.clone() {
+                Some(acc) => {
+                    retriever_always_preferences_check(
+                        &temp_ctx.retriever,
+                        acc,
+                        dev_a_keep_needle,
+                        dev_a_needle,
+                    )
+                    .await
+                }
+                None => Err("构造设备 A 删后访问上下文失败"),
+            };
+            let p1 = match person_1_acc_del.clone() {
+                Some(acc) => {
+                    retriever_always_preferences_check(
+                        &retrieval_hook.retriever,
+                        acc,
+                        person_1_keep_needle,
+                        person_1_needle,
+                    )
+                    .await
+                }
+                None => Err("构造说话人 1 删后访问上下文失败"),
+            };
+            let db = match dev_b_acc_del.clone() {
+                Some(acc) => {
+                    retriever_always_preferences_check(
+                        &temp_ctx.retriever,
+                        acc,
+                        dev_b_needle,
+                        dev_a_needle,
+                    )
+                    .await
+                }
+                None => Err("构造设备 B 删后访问上下文失败"),
+            };
+            (da, p1, db)
+        });
+        let dev_auto_forgotten = match dev_a_auto_del {
+            Ok((true, true)) => true,
+            Ok((false, _)) => {
+                s5_errors.push("设备 A 删后自动附带记忆未看到保留记录，无法认可已遗忘".into());
+                false
+            }
+            Ok((true, false)) => {
+                s5_errors.push("设备 A 自动附带记忆仍残留已删除记录".into());
+                false
+            }
+            Err(e) => {
+                s5_errors.push(format!("设备 A 删后自动附带记忆检查{e}"));
+                false
+            }
+        };
+        let person_auto_forgotten = match person_1_auto_del {
+            Ok((true, true)) => true,
+            Ok((false, _)) => {
+                s5_errors.push("说话人 1 删后自动附带记忆未看到保留记录，无法认可已遗忘".into());
+                false
+            }
+            Ok((true, false)) => {
+                s5_errors.push("说话人 1 自动附带记忆仍残留已删除记录".into());
+                false
+            }
+            Err(e) => {
+                s5_errors.push(format!("说话人 1 删后自动附带记忆检查{e}"));
+                false
+            }
+        };
+        let other_device_intact = dev_b_search_intact
+            && match dev_b_auto_intact {
+                Ok((true, true)) => true,
+                Ok(_) => {
+                    s5_errors.push("设备 B 删后自动附带记忆异常".into());
+                    false
+                }
+                Err(e) => {
+                    s5_errors.push(format!("设备 B 删后自动附带记忆检查{e}"));
+                    false
+                }
+            };
         let s5_ok = del_dev_ok
             && del_person_ok
             && dev_forgotten
+            && dev_auto_forgotten
             && person_forgotten
+            && person_auto_forgotten
+            && other_device_intact
             && s5_errors.is_empty();
         all_ok &= s5_ok;
         steps.push(json!({
             "key": "delete_and_forget",
             "ok": s5_ok,
             "elapsed_ms": s5_start.elapsed().as_millis() as u64,
-            "device_deleted_and_forgotten": del_dev_ok && dev_forgotten,
-            "person_deleted_and_forgotten": del_person_ok && person_forgotten,
+            "device_deleted_and_forgotten": del_dev_ok && dev_forgotten && dev_auto_forgotten,
+            "device_auto_forgotten": dev_auto_forgotten,
+            "person_deleted_and_forgotten": del_person_ok && person_forgotten && person_auto_forgotten,
+            "person_auto_forgotten": person_auto_forgotten,
+            "other_device_intact": other_device_intact,
             "error": if s5_errors.is_empty() { Value::Null } else { Value::String(s5_errors.join("；")) },
         }));
 
-        // Step 6 (可选): extract=true，用当前大模型从固定测试对话真实提取入临时库验证
-        if let Some((url, api_key, model, provider_name, _, _)) = extract_llm_plan {
-            if *cancel_rx.borrow() {
-                return MemoryTempOutcome::Cancelled;
-            }
-            let current_rev = self.host.db.lock().ok().and_then(|db| {
-                read_registry_snapshot(&db)
-                    .ok()
-                    .map(|s| s.registry_revision)
-            });
-            if current_rev != expected_rev {
-                return MemoryTempOutcome::ConfigChanged;
-            }
+        // Step 6 (可选): extract=true，先建客户端再紧贴外发前复核令牌与完整目标（来源/地址/模型/密钥），
+        // 覆盖中途改动供应商账本或开关 Colab 等一切配置漂移
+        if let Some(plan) = extract_llm_plan {
             let s6_start = Instant::now();
-            match OpenAiLlm::new(&url, &api_key, &model).and_then(OpenAiLlm::without_any_retries) {
+            match OpenAiLlm::new(&plan.url, &plan.api_key, &plan.model)
+                .and_then(OpenAiLlm::without_any_retries)
+            {
                 Err(err) => {
                     all_ok = false;
                     let msg = scrub_and_truncate_debug_text(&err.to_string(), 200);
@@ -2241,13 +2450,24 @@ impl BuiltinVoice {
                         "attempted": true,
                         "ok": false,
                         "test_input_marked": true,
-                        "provider_name": provider_name,
-                        "model_id": model,
+                        "provider_name": plan.provider_name,
+                        "model_id": plan.model,
                         "extracted_count": 0,
                         "error": msg,
                     });
                 }
                 Ok(llm) => {
+                    if *cancel_rx.borrow() {
+                        return MemoryTempOutcome::Cancelled;
+                    }
+                    if let Err(rej) = session.verify_active() {
+                        return MemoryTempOutcome::Rejected(rej);
+                    }
+                    let latest_settings = self.settings();
+                    let latest_plan = self.resolve_debug_memory_extract_llm(&latest_settings).ok();
+                    if latest_plan.as_ref() != Some(&plan) {
+                        return MemoryTempOutcome::ConfigChanged;
+                    }
                     let llm_arc: Arc<dyn moss_voice_providers::Llm> = Arc::new(llm);
                     let history = vec![
                         ChatMessage::user(MEMORY_EXTRACT_TEST_USER_UTTERANCE),
@@ -2346,8 +2566,8 @@ impl BuiltinVoice {
                         "attempted": true,
                         "ok": s6_ok,
                         "test_input_marked": true,
-                        "provider_name": provider_name,
-                        "model_id": model,
+                        "provider_name": plan.provider_name,
+                        "model_id": plan.model,
                         "llm_ms": outcome.llm_ms,
                         "extracted_count": extracted_count,
                         "recalled": extracted_recalled,
@@ -2378,13 +2598,13 @@ impl BuiltinVoice {
         let settings = self.settings();
         let extract_llm_plan = if req.extract {
             let plan = self.resolve_debug_memory_extract_llm(&settings)?;
-            if plan.4 != "no" && !req.accept_cost {
+            if plan.may_bill != "no" && !req.accept_cost {
                 return Err(DebugApiReject::new(
                     403,
                     "cost_not_accepted",
                     format!(
                         "长期记忆提取验证（may_bill={}，最坏预扣 {} 次请求）将调用当前配置的大模型，未传 accept_cost: true，已拒绝发网",
-                        plan.4, plan.5
+                        plan.may_bill, plan.reserve
                     ),
                     "征得用户同意后传入 accept_cost: true 重新运行。",
                     false,
@@ -2395,12 +2615,7 @@ impl BuiltinVoice {
             None
         };
 
-        let reserve_count = extract_llm_plan.as_ref().map_or(0, |p| p.5);
-        let expected_rev = self.host.db.lock().ok().and_then(|db| {
-            read_registry_snapshot(&db)
-                .ok()
-                .map(|s| s.registry_revision)
-        });
+        let reserve_count = extract_llm_plan.as_ref().map_or(0, |p| p.reserve);
         let quota_after = session.reserve_quota(reserve_count)?;
 
         if *cancel_rx.borrow() {
@@ -2444,9 +2659,9 @@ impl BuiltinVoice {
         // 同时保留 Weak<RuntimeDb> 以便收尾等待超时后的后台检索任务释放连接后再删库。
         let mut db_weak = None;
         let outcome = self.run_memory_temp_steps(
+            &session,
             temp_dir.path(),
             extract_llm_plan,
-            expected_rev,
             &cancel_rx,
             &mut db_weak,
         );
@@ -2478,10 +2693,16 @@ impl BuiltinVoice {
             MemoryTempOutcome::ConfigChanged => Err(DebugApiReject::new(
                 409,
                 "config_changed",
-                format!("执行提取前供应商账本发生变更，已中止本次记忆提取测试（{cleanup_note}）"),
+                format!(
+                    "执行提取前对话大模型配置（Colab 或供应商账本）已变更或停用，已中止本次记忆提取测试（{cleanup_note}）"
+                ),
                 "请重新发起测试。",
                 true,
             )),
+            MemoryTempOutcome::Rejected(mut rej) => {
+                rej.message = format!("{}（{cleanup_note}）", rej.message);
+                Err(rej)
+            }
             MemoryTempOutcome::Completed {
                 mut all_ok,
                 steps,
@@ -2659,11 +2880,11 @@ impl BuiltinVoice {
 
         // 3. 长期记忆只读状态
         let extract_llm_summary = match self.resolve_debug_memory_extract_llm(&settings) {
-            Ok((_, _, model, _, may_bill, reserve)) => json!({
+            Ok(plan) => json!({
                 "ready": true,
-                "model_id": model,
-                "may_bill": may_bill,
-                "reserve": reserve,
+                "model_id": plan.model,
+                "may_bill": plan.may_bill,
+                "reserve": plan.reserve,
                 "reason": Value::Null,
             }),
             Err(reject) => json!({
@@ -2761,27 +2982,47 @@ impl BuiltinVoice {
     }
 }
 
-/// 真实 `ContextRetriever` 召回辅助（带显式超时，超时返回 `Err` 绝不当作正常空结果）。
-async fn retriever_contains(
+/// 真实 `ContextRetriever` 搜索路径召回辅助：
+/// 仅认 `memory_hits` 命中，绝不把 `always_preferences`（自动附带偏好）当成搜索生效；
+/// `retrieve_candidates` 内部以 300ms `FAST_TIMEOUT` 为上限，返回 `None` 时如实报“未命中或检索超时”。
+async fn retriever_search_hits_contain(
     retriever: &Arc<ContextRetriever>,
     access: AccessContext,
     query: &str,
     needle: &str,
-    timeout: Duration,
 ) -> Result<bool, String> {
-    let candidates =
-        tokio::time::timeout(timeout, retriever.retrieve_candidates(access, query, None))
-            .await
-            .map_err(|_| format!("长期记忆检索超时（>{}ms）", timeout.as_millis()))?;
-    let Some(c) = candidates else {
-        return Ok(false);
+    let Some(c) = retriever.retrieve_candidates(access, query, None).await else {
+        return Err("未命中或检索超时".to_owned());
     };
     Ok(c.memory_hits
         .iter()
-        .any(|(m, _)| m.content.contains(needle))
-        || c.always_preferences
-            .iter()
-            .any(|m| m.content.contains(needle)))
+        .any(|(m, _)| m.content.contains(needle)))
+}
+
+/// 真实 `ContextRetriever` 自动附带记忆（`style_preferences` / `pinned_facts`）检查辅助：
+/// 返回 `Ok((own_seen, own_seen && forbidden_absent))`，只有先看到自己的记录才认可看不到禁止记录；
+/// `retrieve_candidates` 返回 `None` 时如实报“未命中或检索超时”，绝不误判为已隔离或已遗忘。
+async fn retriever_always_preferences_check(
+    retriever: &Arc<ContextRetriever>,
+    access: AccessContext,
+    own_needle: &str,
+    forbidden_needle: &str,
+) -> Result<(bool, bool), &'static str> {
+    let Some(c) = retriever
+        .retrieve_candidates(access, "今天设备状态怎么样", None)
+        .await
+    else {
+        return Err("未命中或检索超时");
+    };
+    let own_seen = c
+        .always_preferences
+        .iter()
+        .any(|m| m.content.contains(own_needle));
+    let forbidden_absent = !c
+        .always_preferences
+        .iter()
+        .any(|m| m.content.contains(forbidden_needle));
+    Ok((own_seen, own_seen && forbidden_absent))
 }
 
 /// 会返回错误的 `ContextService::search` 检索辅助（隔离与删后校验专用，绝不把查询失败当成“查不到”）。

@@ -1442,6 +1442,25 @@ fn dark_background_with_bright_object_passes_while_near_black_fails() {
     let q_black = analyze_captured_jpeg(&make_black_jpeg());
     assert!(!q_black.ok);
     assert_eq!(q_black.status, "too_dark");
+
+    // 黑底加小块白字/时间台标水印（约 0.6% 亮像素）：标准差约 19 超过 12，但暗像素占比 >= 98%，仍必须判全黑不通过
+    let black_with_watermark = encode_rgb_jpeg(160, 120, |x, y| {
+        if (6..30).contains(&x) && (6..11).contains(&y) {
+            [255, 255, 255]
+        } else {
+            [2, 2, 2]
+        }
+    });
+    let q_watermark = analyze_captured_jpeg(&black_with_watermark);
+    assert!(
+        q_watermark.luma_stddev >= DARK_MAX_LUMA_STDDEV,
+        "水印夹具标准差应超过 12 以覆盖原绕过场景，实际={:.2}",
+        q_watermark.luma_stddev
+    );
+    assert!(
+        !q_watermark.ok && q_watermark.status == "too_dark",
+        "带小块白字水印的全黑画面必须判 too_dark 不通过，实际：{q_watermark:?}"
+    );
 }
 
 #[test]
@@ -1591,6 +1610,32 @@ fn memory_check_verifies_bilateral_isolation_positive_controls() {
     );
     assert_eq!(iso["other_device_isolated"], true);
     assert_eq!(iso["other_person_isolated"], true);
+    assert_eq!(
+        iso["other_device_auto_isolated"], true,
+        "隔离验证必须经 retrieve_candidates 覆盖设备 B 自动附带记忆（先见自己、不见别人）"
+    );
+    assert_eq!(
+        iso["other_person_auto_isolated"], true,
+        "隔离验证必须经 retrieve_candidates 覆盖说话人 2 自动附带记忆（先见自己、不见别人）"
+    );
+    let del = body["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "delete_and_forget")
+        .unwrap();
+    assert_eq!(
+        del["device_auto_forgotten"], true,
+        "删后校验必须经 retrieve_candidates 覆盖设备 A 自动附带记忆已遗忘（先见保留记忆、不见已删记忆）"
+    );
+    assert_eq!(
+        del["person_auto_forgotten"], true,
+        "删后校验必须经 retrieve_candidates 覆盖说话人 1 自动附带记忆已遗忘（先见保留记忆、不见已删记忆）"
+    );
+    assert_eq!(
+        del["other_device_intact"], true,
+        "删后校验必须确认设备 B 自己的记忆不受删除影响"
+    );
 
     builtin.shutdown();
 }
@@ -1986,6 +2031,11 @@ fn memory_check_fails_isolation_and_delete_when_search_errors_instead_of_faking_
         "查询报错绝不得被当成已隔离/已遗忘而通过：{body}"
     );
     let steps = body["steps"].as_array().unwrap();
+    let recall = steps.iter().find(|s| s["key"] == "recall").unwrap();
+    assert_eq!(
+        recall["ok"], false,
+        "FTS 搜索坏了时 recall 绝不能只靠自动附带的偏好偷渡通过：{recall}"
+    );
     let iso = steps.iter().find(|s| s["key"] == "isolation").unwrap();
     assert_eq!(iso["ok"], false, "查询失败时 isolation 必须判失败：{iso}");
     assert_eq!(iso["other_device_isolated"], false);
@@ -2031,16 +2081,15 @@ fn memory_check_fails_recall_when_retriever_times_out() {
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin = init(Some(host.clone())).0.unwrap();
 
-    // 短时占用临时库锁 220ms 并把外层检索超时设为 40ms，确定性触发真实 ContextRetriever 超时
-    // 且让超时后的后台 spawn_blocking 任务短暂持有临时库 Arc，同时验证 M1 收尾等待释放并删净临时目录
-    *builtin.memory_retriever_timeout_override.lock().unwrap() = Some(Duration::from_millis(40));
+    // 占用临时库锁 420ms（超过 retrieve_candidates 内部 300ms FAST_TIMEOUT），真实触发内部检索超时返回空；
+    // 同时验证超时后的后台 spawn_blocking 任务短暂持库时，M1 收尾等待释放句柄并删净临时目录
     *builtin.memory_check_after_write_hook.lock().unwrap() = Some(Arc::new(|temp_db, _host| {
         let db_bg = Arc::clone(temp_db);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _guard = db_bg.lock().unwrap();
             let _ = tx.send(());
-            std::thread::sleep(Duration::from_millis(220));
+            std::thread::sleep(Duration::from_millis(420));
         });
         let _ = rx.recv();
     }));
@@ -2060,8 +2109,10 @@ fn memory_check_fails_recall_when_retriever_times_out() {
     let recall = steps.iter().find(|s| s["key"] == "recall").unwrap();
     assert_eq!(recall["ok"], false, "recall 步骤必须判失败：{recall}");
     assert!(
-        recall["error"].as_str().is_some_and(|e| e.contains("超时")),
-        "recall 必须写明检索超时原因：{recall}"
+        recall["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("未命中或检索超时")),
+        "recall 空结果必须如实写明“未命中或检索超时”：{recall}"
     );
     // 即使 recall 的后台检索任务曾超时，收尾等待释放句柄后临时目录仍须彻底清理干净
     assert_eq!(body["temp_db_cleaned"], true);
@@ -2177,4 +2228,193 @@ fn speaker_shared_scoring_matches_calibrate_bit_identically() {
         .sum();
     assert_eq!(total_acc as usize, report.genuine_accepted);
     assert_eq!(total_fa as usize, report.false_accepts);
+}
+
+#[test]
+fn camera_describe_local_vision_aborts_with_config_changed_when_disabled_during_model_startup() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let local_vision_id = moss_voice::local_models::CATALOG
+        .iter()
+        .find(|m| m.kind == moss_voice::local_models::ModelKind::Vision)
+        .unwrap()
+        .id;
+    fake_install_model(&builtin, local_vision_id);
+
+    let (local_url, local_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "application/json",
+        json!({"choices": [{"message": {"content": "停用后绝不应收到照片"}, "finish_reason": "stop"}]})
+            .to_string(),
+        Duration::ZERO,
+    );
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        s.builtin_vision.local_model = local_vision_id.into();
+        s.builtin_vision.voice_cameras.usb_enabled = true;
+        s.builtin_vision.voice_cameras.usb_device_id = "usb-ext-1".into();
+        Ok(())
+    })
+    .unwrap();
+
+    *builtin.camera_test_overrides.lock().unwrap() = Some(TestCameraOverrides {
+        permission_status: Arc::new(|| CameraPermission::Authorized),
+        request_permission: Arc::new(|| panic!("绝不弹窗")),
+        list_devices: Arc::new(|| {
+            Ok(vec![LocalCameraDevice {
+                id: "usb-ext-1".into(),
+                name: "USB Cam".into(),
+                kind: CameraDeviceKind::ExternalUsb,
+                transport_detail: Some("usb".into()),
+            }])
+        }),
+        capture_jpeg: Arc::new(|_, _, _, _| {
+            Ok(CapturedFrame {
+                jpeg_bytes: make_textured_jpeg(),
+                width: 160,
+                height: 120,
+            })
+        }),
+        lan_status: None,
+        lan_snapshot: None,
+    });
+
+    // 模拟在 local_vision.ensure() 启动本地模型期间，用户关闭了看图模型配置
+    let settings_file_bg = builtin.settings_file();
+    let local_url_bg = local_url.clone();
+    builtin
+        .local_vision
+        .set_test_spawner(Some(Arc::new(move |launch, _| {
+            moss_voice::settings::update_voice(&settings_file_bg, |s| {
+                s.builtin_vision.local_model.clear();
+                Ok(())
+            })
+            .unwrap();
+            Ok(TestLocalVisionServer {
+                model_id: launch.model.clone(),
+                base_url: local_url_bg.clone(),
+                accelerator: "test".into(),
+                on_drop: None,
+            })
+        })));
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    builtin.grant_debug_camera_view().unwrap();
+    let res = blocking_client()
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"describe": true}))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        409,
+        "本地识图模型启动期间关闭看图配置必须返 409 config_changed，绝不发送照片"
+    );
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["error"], "config_changed");
+    assert_eq!(
+        local_hits.load(Ordering::SeqCst),
+        0,
+        "配置已变时绝不得把照片发给本地识图模型"
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_extract_aborts_with_config_changed_when_colab_disabled_mid_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (colab_url, colab_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "text/event-stream",
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"content": "{\"operations\":[]}"}, "finish_reason": "stop"}]})
+        ),
+        Duration::ZERO,
+    );
+    let (reg_url, reg_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "text/event-stream",
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"content": "{\"operations\":[]}"}, "finish_reason": "stop"}]})
+        ),
+        Duration::ZERO,
+    );
+    super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::LocalGateway,
+        &reg_url,
+        Some("sk-reg-llm"),
+        "reg-llm",
+        SlotExtras::default(),
+    );
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_colab.enabled = true;
+        s.builtin_colab.url = colab_url.clone();
+        s.builtin_colab.llm_model = "colab-llm".into();
+        s.builtin_colab.tts_model = "colab-tts".into();
+        s.builtin_colab.tts_voice = "default".into();
+        s.builtin_colab.tts_speed = 1.0;
+        Ok(())
+    })
+    .unwrap();
+    host.db
+        .lock()
+        .unwrap()
+        .set_secret(moss_voice::colab::COLAB_SECRET_NAME, "colab-key-1", 1.0)
+        .unwrap();
+
+    // 写入临时库后、记忆提取外发前中途关闭 Colab（不改供应商账本版本号）
+    let settings_file_bg = builtin.settings_file();
+    *builtin.memory_check_after_write_hook.lock().unwrap() = Some(Arc::new(move |_, _| {
+        moss_voice::settings::update_voice(&settings_file_bg, |s| {
+            s.builtin_colab.enabled = false;
+            Ok(())
+        })
+        .unwrap();
+    }));
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let res = blocking_client()
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"extract": true, "accept_cost": true}))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        409,
+        "中途关闭 Colab 必须返回 409 config_changed，绝不继续向旧 Colab 发请求"
+    );
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["error"], "config_changed");
+    assert_eq!(
+        colab_hits.load(Ordering::SeqCst),
+        0,
+        "已关闭的 Colab 零外发"
+    );
+    assert_eq!(reg_hits.load(Ordering::SeqCst), 0, "账本模型亦零外发");
+    let recorded_dir = builtin
+        .last_memory_temp_dir_for_test
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("必须已创建过临时目录");
+    assert!(
+        !recorded_dir.exists(),
+        "config_changed 中止后临时库必须清理干净"
+    );
+
+    builtin.shutdown();
 }
