@@ -4,6 +4,111 @@
 import assert from "node:assert/strict";
 import { openTestEnv } from "./_harness.mjs";
 
+// 本机浏览器能同时编辑端口、网关与固定码。地址和配对码只作为合成输入，不能进入确认框。
+async function checkSettingsDrafts(page) {
+  const settingsTab = page.locator("nav.m-ftabs button", { hasText: "设置" });
+  const homeTab = page.locator("nav.m-ftabs button", { hasText: "首页" });
+  const back = page.locator('[data-page="settings-sub"] .m-link-back');
+  const settings = page.locator('[data-page="settings"]');
+  const dialog = page.getByTestId("app-dialog");
+  const discard = page.getByRole("alertdialog", { name: "放弃没保存的修改？" });
+  const port = page.getByPlaceholder("9666", { exact: true });
+  const gateway = page.getByPlaceholder("wss://example.com/mcp/?token=...");
+  const pin = page.locator("#settings-lan-static-pin");
+  const drafts = [
+    { name: "端口", field: port, value: "9765", original: "9666", reset: "09666", save: "保存端口", saved: "端口已保存" },
+    { name: "小智网关地址", field: gateway, value: "wss://gateway.invalid/?token=mock-secret", save: "保存端点", saved: "已保存，重启后连接" },
+    { name: "固定配对码", field: pin, value: "580321", save: "保存固定码", saved: "固定配对码已保存" },
+  ];
+  const checkPrompt = async (...names) => {
+    await discard.waitFor();
+    const text = await discard.innerText();
+    assert.doesNotMatch(text, /gateway\.invalid|mock-secret|580321/);
+    for (const { name } of drafts) {
+      assert.equal(text.includes(name), names.includes(name), text);
+    }
+  };
+
+  await settingsTab.click();
+  for (const { name, field, value, original = "", reset = "", save, saved } of drafts) {
+    const entry = page.getByTestId(field === pin ? "settings-entry-phone" : "settings-entry-advanced");
+    await entry.click();
+    if (field === pin) await page.getByRole("button", { name: /手机连接/ }).click();
+    await field.fill(value);
+    await back.click();
+    await discard.or(settings).waitFor();
+    assert.ok(await discard.isVisible(), name + "未保存时返回必须先确认");
+    await checkPrompt(name);
+    if (field === port) {
+      await page.locator("#nav-estop, #app-dialog-estop").last().click();
+      await dialog.getByText("已发送急停").waitFor();
+      await dialog.locator('[data-dialog-action="confirm"]').click();
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await field.inputValue(), value);
+      await back.click();
+      await checkPrompt(name);
+    }
+    await discard.locator('[data-dialog-action="cancel"]').click();
+    await discard.waitFor({ state: "detached" });
+    assert.equal(await field.inputValue(), value);
+    if (field === gateway) {
+      await port.fill("9876");
+      await page.goBack();
+      await checkPrompt("端口", name);
+      await discard.locator('[data-dialog-action="cancel"]').click();
+      await page.waitForURL("**/settings/advanced");
+      assert.equal(await gateway.inputValue(), value);
+      await port.fill("9765");
+    }
+    await homeTab.click();
+    await checkPrompt(name);
+    await discard.getByText("放弃并离开").click();
+    await page.locator('[data-page="home"]').waitFor();
+    await settingsTab.click();
+    await entry.click();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), original);
+    await field.fill(value);
+    await field.fill(reset);
+    await back.click();
+    await settings.waitFor();
+    // 先输入再收到原端口，迟到的系统信息不能清掉草稿。
+    let releaseInfo;
+    if (field === port) {
+      const ready = new Promise((resolve) => { releaseInfo = resolve; });
+      await page.route("**/api/system/info", async (route) => {
+        await ready;
+        await route.fallback();
+      });
+    }
+    await entry.click();
+    await field.fill(value);
+    if (field === port) {
+      releaseInfo();
+      await page.getByText("当前运行端口：9777").waitFor();
+      assert.equal(await port.inputValue(), value, "系统信息返回后要保留已经输入的端口");
+    }
+    const saveButton = page.getByRole("button", { name: save, exact: true });
+    await saveButton.click();
+    await dialog.getByText("模拟保存失败").waitFor();
+    await dialog.locator('[data-dialog-action="confirm"]').click();
+    await back.click();
+    await checkPrompt(name);
+    await discard.locator('[data-dialog-action="cancel"]').click();
+    assert.equal(await field.inputValue(), value);
+    await saveButton.click();
+    await page.getByText(saved).waitFor();
+    await back.click();
+    await settings.waitFor();
+    await entry.click();
+    await field.waitFor();
+    if (field === port) await page.getByText("当前运行端口：9777").waitFor();
+    assert.equal(await field.inputValue(), field === port ? value : "");
+    await back.click();
+    await settings.waitFor();
+  }
+}
+
 const { local, newContext, close } = await openTestEnv();
 try {
   async function runScenario(platform) {
@@ -28,6 +133,7 @@ try {
     };
 
     await page.addInitScript(({ initialProgress, loopbackOrigin }) => {
+      if (initialProgress.platform === "web") return;
       window.__MOCK_PROGRESS__ = { ...initialProgress };
       window.__MOCK_INSTALL_CALLS__ = [];
       window.__TAURI__ = {
@@ -94,6 +200,9 @@ try {
       traceState.error = null;
       return traceResult();
     });
+    let preferredPort = 9666;
+    const failedSaves = new Set();
+    const stops = [];
     await page.route("**/*", async (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -107,8 +216,8 @@ try {
               version: "0.3.7",
               auto_check_update: true,
               check_prerelease: false,
-              actual_port: 9666,
-              preferred_port: 9666,
+              actual_port: platform === "web" ? 9777 : 9666,
+              preferred_port: preferredPort,
               is_fallback: false,
               web_host: "127.0.0.1",
               mcp: { configured: false, connected: false, endpoint: "", endpoints: [], recent_events: [] },
@@ -131,8 +240,21 @@ try {
           body: JSON.stringify({ success: true, result: traceResult() }),
         });
       }
+      if (url.pathname === "/api/system/lan-info") {
+        return route.fulfill({ json: { success: true, result: { lan_access_active: true, lan_access_saved: true, port: 9666 } } });
+      }
+      if (url.pathname === "/api/safe-action") {
+        stops.push(req.postDataJSON());
+        return route.fulfill({ json: { success: true, result: "模拟急停已写出" } });
+      }
       if (url.pathname === "/api/settings") {
         const body = JSON.parse(req.postData() || "{}");
+        const key = ["web_port", "mcp_endpoint", "lan_static_pin"].find((field) => field in body);
+        if (key && !failedSaves.has(key)) {
+          failedSaves.add(key);
+          return route.fulfill({ json: { success: false, result: "模拟保存失败" } });
+        }
+        if (key === "web_port") preferredPort = body.web_port;
         if ("process_trace_enabled" in body) {
           traceState.settings.push(body.process_trace_enabled);
           traceState.enabled = body.process_trace_enabled;
@@ -237,6 +359,13 @@ try {
     });
 
     await page.goto(local, { waitUntil: "domcontentloaded" });
+    if (platform === "web") {
+      await checkSettingsDrafts(page);
+      assert.deepEqual(stops.map(({ action, confirmed }) => [action, confirmed]), [["emergency_stop", true]]);
+      assert.deepEqual(errors, []);
+      await context.close();
+      return;
+    }
     // 新外壳在“设置”页签上以红点提示有可用更新；点进「设置 › 软件更新」查看与安装
     await page.locator("nav.m-ftabs .m-tab-dot").waitFor({ state: "visible" });
     await page.locator("nav.m-ftabs button", { hasText: "设置" }).click();
@@ -429,6 +558,7 @@ try {
     await context.close();
   }
 
+  await runScenario("web");
   await runScenario("macos");
   await runScenario("android");
   console.log("APP_UPDATE_BROWSER_TEST=PASS");

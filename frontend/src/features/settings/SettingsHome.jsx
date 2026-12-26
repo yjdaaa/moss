@@ -34,6 +34,7 @@ import { usePhoneLayout } from "../../phoneLayout.js";
 import { trayActionCopy } from "../../platform.js";
 import { useHasAuthToken } from "../../useHasAuthToken.js";
 import { preferencesShowJev } from "../../voiceState.js";
+import { useVoiceLeaveGuard } from "../voice/voiceLeave.js";
 import {
   Button,
   CardBlock,
@@ -321,24 +322,22 @@ function SettingsUpdateSection({
 }
 
 function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
-  const [portInput, setPortInput] = useState(() => String(systemInfo?.preferred_port || 9666));
-  const [savedPort, setSavedPort] = useState(() => Number(systemInfo?.preferred_port || 9666));
+  const [portDraft, setPortDraft] = useState(null);
+  const [lastSavedPort, setLastSavedPort] = useState(null);
   const [savingPort, setSavingPort] = useState(false);
   const [portNote, setPortNote] = useState("");
   const [mcpInput, setMcpInput] = useState("");
   const [savingMcp, setSavingMcp] = useState(false);
   const [mcpNote, setMcpNote] = useState("");
 
-  useEffect(() => {
-    if (systemInfo?.preferred_port) {
-      setSavedPort(Number(systemInfo.preferred_port));
-      setPortInput(String(systemInfo.preferred_port));
-    }
-  }, [systemInfo?.preferred_port]);
+  // 系统信息可能晚于首次输入或保存返回，只给尚未编辑的端口提供初值。
+  const savedPort = lastSavedPort ?? Number(systemInfo?.preferred_port || 9666);
+  const portInput = portDraft ?? String(savedPort);
+  const portDirty = Number(portInput.trim()) !== savedPort;
+  useVoiceLeaveGuard(canEdit && portDirty && "端口还没保存。");
+  useVoiceLeaveGuard(canEdit && !voiceEnabled && mcpInput.trim() && "小智网关地址还没保存。");
 
   if (!canEdit) return null;
-
-  const portDirty = Number(portInput.trim()) !== savedPort;
 
   const savePort = async () => {
     const num = /^\d+$/.test(portInput.trim()) ? Number(portInput.trim()) : NaN;
@@ -351,7 +350,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
     try {
       const res = await postJson("/api/settings", { web_port: num });
       if (res?.ok && res?.data?.success) {
-        setSavedPort(num);
+        setLastSavedPort(num);
         setPortNote("端口已保存，下次启动时生效");
       } else {
         await showAlert(res?.data?.result || "保存失败", { title: "端口保存失败", tone: "error" });
@@ -400,7 +399,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
             type="number"
             label="服务端口（重启后生效）"
             value={portInput}
-            onChange={setPortInput}
+            onChange={setPortDraft}
             placeholder="9666"
           />
           <div className="m-sub-actions">
@@ -459,8 +458,10 @@ export function SettingsHome({
   const [closePickerOpen, setClosePickerOpen] = useState(false);
   const closeRowRef = useRef(null);
   const [systemInfo, setSystemInfo] = useState(null);
+  const [phonePinDirty, setPhonePinDirty] = useState(false);
 
   const canEdit = !isReadOnlyReferenceClient() && canEditOperatorSettings !== false;
+  useVoiceLeaveGuard(canEdit && section === "phone" && phonePinDirty && "固定配对码还没保存。");
   const canManageAiModels = hasDesktopSession() && canEdit;
   const showDesktopTray = shouldShowExportSettings() && !isRemoteMode();
   const showExport = shouldShowExportSettings();
@@ -502,7 +503,7 @@ export function SettingsHome({
         phone={phone}
       >
         <div className="m-legacy m-legacy-embed">
-          <PhoneLinkSection canEdit={canEdit} />
+          <PhoneLinkSection canEdit={canEdit} onDraftChange={setPhonePinDirty} />
         </div>
         {!voiceEnabled ? (
           <Group>
