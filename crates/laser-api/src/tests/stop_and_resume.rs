@@ -4097,6 +4097,37 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             ]
             .map(str::to_owned),
         );
+        // 与真实串口一样：上一个句柄还没放开时再开就报端口忙，放开后可以重开
+        // （发送线程写完 0x18 发现对方已断开时会丢掉旧句柄，急停随后重开再写）
+        struct ExclusivePort {
+            device: laser_device::FakeGrbl,
+            held: std::sync::Arc<AtomicUsize>,
+        }
+        impl Drop for ExclusivePort {
+            fn drop(&mut self) {
+                self.held.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        impl laser_device::DeviceTransport for ExclusivePort {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                self.device.write_line(line)
+            }
+            fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+                self.device.write_realtime(command)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                self.device.read_line()
+            }
+            fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+                self.device.read_line_timeout(timeout)
+            }
+            fn is_peer_closed(&self) -> bool {
+                self.device.is_peer_closed()
+            }
+        }
+        let held = std::sync::Arc::new(AtomicUsize::new(0));
+        let opened_while_held = std::sync::Arc::new(AtomicUsize::new(0));
+        let (held_bg, opened_while_held_bg) = (held.clone(), opened_while_held.clone());
         let serial_opens_bg = serial_opens.clone();
         let serial_dev_bg = serial_dev.clone();
         let serial_entered = SyncGate::default();
@@ -4108,10 +4139,19 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             temp.path(),
             move |spec| {
                 assert!(matches!(spec, laser_device::ConnectionSpec::Serial { .. }));
-                let n = serial_opens_bg.fetch_add(1, Ordering::AcqRel);
-                if n > 0 {
-                    // 真实 OS 串口在已打开时第二次 open 会报端口忙！
+                if held_bg
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    opened_while_held_bg.fetch_add(1, Ordering::AcqRel);
                     return Err("串口已被占用 (Port busy)".into());
+                }
+                let port = Box::new(ExclusivePort {
+                    device: serial_dev_bg.clone(),
+                    held: held_bg.clone(),
+                }) as Box<dyn laser_device::DeviceTransport>;
+                if serial_opens_bg.fetch_add(1, Ordering::AcqRel) > 0 {
+                    return Ok(port);
                 }
                 serial_entered_bg.signal();
                 let svc = serial_slot_bg.get().expect("serial service initialized");
@@ -4127,7 +4167,9 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                     );
                     std::thread::yield_now();
                 }
-                Ok(Box::new(serial_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+                // 急停已经按下、串口还没开好：抢着再开一次的必定撞上端口忙
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(port)
             },
         ));
         let _ = serial_slot.set(service.clone());
@@ -4184,9 +4226,9 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         let serial_send_res = slow_serial_send.join().unwrap();
         assert_eq!(serial_send_res["success"], false, "{serial_send_res}");
         assert_eq!(
-            serial_opens.load(Ordering::Acquire),
-            1,
-            "串口只允许打开一次"
+            opened_while_held.load(Ordering::Acquire),
+            0,
+            "串口还开着时不得再开一次"
         );
         assert!(
             serial_dev.lines().is_empty(),
