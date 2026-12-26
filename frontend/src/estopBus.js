@@ -18,6 +18,8 @@ export function requestEmergencyStop(targetOrOptions = globalThis.window, maybeO
   const detail = {
     handled: false,
     stoppedJob: options?.stoppedJob || null,
+    // 顶栏按下那一刻连着的设备（没连着为 null）；没有这个快照时为 undefined，由页面在按下时现读
+    connectedTarget: options?.connectedTarget,
     isTargetHandled: (key) => claimedTargets.has(key),
     claimTarget(key) {
       if (!key || claimedTargets.has(key)) return false;

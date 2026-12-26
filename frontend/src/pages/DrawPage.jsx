@@ -17,7 +17,7 @@ import {
   setMovedMaterialAcknowledged,
 } from "../repeatSendGuard.js";
 import { showEstopResult } from "../appDialog.js";
-import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
+import { connectedEstopTarget, drawEstopContexts, estopResultTargets } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { applyImagePreset } from "../qualityPresets.js";
 import {
@@ -529,16 +529,17 @@ export function DrawPage({
 
   // 顶栏常驻急停（2026-11-05）：只走 `/api/safe-action` 实时 0x18，绝不退化为 workflow cancel。
   // 顶栏已先停后端登记的任务；轮到本页说明任务已不在登记表（如刚全量发送完、GRBL 仍在执行缓冲）
-  // 或任务通道挂起，此时按任务编号失败后改用本页设备目标新开连接写 0x18（`usePageEmergencyStop`）。
+  // 或任务通道挂起：只发给正在刻的设备和按下那一刻连着的设备，绝不按表单里填的地址发。
   // 隐藏画板只补发给尚在提交或跟踪中的原设备，当前页面仍可同时处理自己的设备。
   usePageEmergencyStop(
-    () => drawEstopContexts({ active, target: estopTargetArgs(form), connectionStatus, inFlight: inFlightJobsRef.current.values() }),
-    (outcome, run) => {
+    ({ connectedTarget = connectedEstopTarget(connectionStatus) }) =>
+      drawEstopContexts({ active, connectedTarget, inFlight: inFlightJobsRef.current.values() }),
+    (outcome, run, contexts) => {
       const message = outcome.kind === "sent"
         ? `${outcome.message || "急停 0x18 已发送"}。软件急停不代表物理停机，请到设备旁确认；必要时按实体急停。`
         : `${outcome.message || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`;
       setStatus(message);
-      void showEstopResult(message, { run, title: outcome.kind === "sent" ? "已发送急停" : "急停未确认", tone: outcome.kind === "sent" ? "warning" : "error" });
+      void showEstopResult(message, { run, title: outcome.kind === "sent" ? "已发送急停" : "急停未确认", tone: outcome.kind === "sent" ? "warning" : "error", target: estopResultTargets(contexts) });
     },
   );
 

@@ -295,42 +295,29 @@ test("数字孪生：连接参数按模式隔离，页面内急停在非运行�
   });
   assert.equal("port" in netConn, false);
 
-  // 运行中任务：先按 job_id，页面连接目标作为第二段兜底（与工作台 / 画板同一机制）
+  // 运行中任务：先按 job_id，再按任务自己记下的设备（与工作台 / 画板同一机制）
   assert.deepEqual(
     twinEstopContext({
       isJobRunning: true,
       selectedWorkflowId: " wf-live-1 ",
-      connectionPayload: netConn,
       recordedTarget: "192.168.1.50:2323",
     }),
     { jobId: "wf-live-1", target: { connection_mode: "network", host: "192.168.1.50", telnet_port: 2323 } },
   );
 
-  // 已完成或仅预览任务 (!isJobRunning)：绝不带旧 job_id，直接走当前控制器连接急停
-  const directStop = twinEstopContext({
-    isJobRunning: false,
-    selectedWorkflowId: "wf-completed-old",
-    connectionPayload: serialConn,
-  });
-  assert.deepEqual(directStop, {
-    jobId: "",
-    target: { connection_mode: "serial", port: "COM5", baudrate: 115200 },
-  });
-
-  // 未填写连接目标时目标为 null，绝不猜设备
-  assert.deepEqual(
-    twinEstopContext({ isJobRunning: false, selectedWorkflowId: "", connectionPayload: buildTwinConnectionPayload({ mode: "network", networkHost: "" }) }),
-    { jobId: "", target: null },
+  // 已完成或仅预览任务 (!isJobRunning)：绝不带旧 job_id 与旧设备，由页面补上按下那一刻连着的设备
+  assert.equal(
+    twinEstopContext({ isJobRunning: false, selectedWorkflowId: "wf-completed-old", recordedTarget: "192.168.1.50:2323" }),
+    null,
   );
 });
 
-test("数字孪生急停：任务通道失败时按页面连接目标补发 0x18，只走 safe-action", async () => {
+test("数字孪生急停：任务通道失败时按任务记下的设备补发 0x18，只走 safe-action", async () => {
   const calls = [];
   const context = twinEstopContext({
     isJobRunning: true,
     selectedWorkflowId: "wf-live-2",
     recordedTarget: "127.0.0.1:2302",
-    connectionPayload: buildTwinConnectionPayload({ mode: "network", networkHost: "127.0.0.1", telnetPort: 2302 }),
   });
   const outcome = await stopPageTarget(async (path, body) => {
     calls.push({ path, body });

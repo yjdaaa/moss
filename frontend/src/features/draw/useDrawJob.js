@@ -292,7 +292,7 @@ export function useDrawJob({
       }
       setStatus("桌面审批已批准，正在同步加工进度...");
       const existing = inFlightJobsRef.current.get(targetId);
-      const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target) || estopTargetArgs(formRef.current);
+      const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target);
       const inFlight = existing || { jobId: targetId, target: approvedTarget };
       inFlightJobsRef.current.set(targetId, inFlight);
       trackInFlight(targetId, inFlight.target);
@@ -300,19 +300,19 @@ export function useDrawJob({
     };
     window.addEventListener("moss:approval-executed", onApprovalExecuted);
     return () => window.removeEventListener("moss:approval-executed", onApprovalExecuted);
-  }, [formRef, setResult, setStatus, workflowIdRef]);
+  }, [setResult, setStatus, workflowIdRef]);
 
   useEffect(() => {
     if (!workflowId || !Array.isArray(activeJobs) || activeJobs.length === 0) return;
-    const matched = activeJobs.some(
+    const matched = activeJobs.find(
       (job) => (job?.workflowId || job?.workflow_id || job?.jobId || job?.job_id) === workflowId,
     );
     if (!matched || inFlightJobsRef.current.has(workflowId)) return;
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(formRef.current) };
+    const inFlight = { jobId: workflowId, target: estopTargetFromDescription(matched.target) };
     inFlightJobsRef.current.set(workflowId, inFlight);
     trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
-  }, [workflowId, activeJobs, formRef]);
+  }, [workflowId, activeJobs]);
 
   function blockIfDrawDeviceUnavailable(title) {
     const liveForm = formRef.current;
@@ -451,7 +451,10 @@ export function useDrawJob({
             return next;
           });
           const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
+          if (resolvedTarget) {
+            inFlight.target = resolvedTarget;
+            trackInFlight(workflowId, resolvedTarget);
+          }
           const sendWarnings = extractConfirmSendWarnings(data);
           const baseMsg = data.result?.speech || (offlineSd ? "已开始从 SD 卡刻" : "已开始刻");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
@@ -594,7 +597,10 @@ export function useDrawJob({
             return next;
           });
           const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
+          if (resolvedTarget) {
+            inFlight.target = resolvedTarget;
+            trackInFlight(workflowId, resolvedTarget);
+          }
           const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
             ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];

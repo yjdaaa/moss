@@ -960,6 +960,57 @@ test("B1 useGlobalEstop：切机器连按急停时每按一次立即向当时连
   }
 });
 
+test("忙时再按急停：当时没连着就记成没连着，之后才连上的设备不得收到急停", async () => {
+  const { useGlobalEstop } = await ssrLoadModule("/src/app/useGlobalEstop.js");
+  for (const connectedAtSecondPress of [false, true]) {
+    const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.1:23" } };
+    const sent = [];
+    const pageTargets = [];
+    let releaseLookup;
+    let lookups = 0;
+    const host = createHookHost(() =>
+      useGlobalEstop({
+        connectionStatusRef: connStatusRef,
+        announceFn: () => {},
+        warnUnansweredFn: () => {},
+        trackFn: (fn) => fn(),
+        showResultFn: async () => {},
+        getTargetsFn: async () => {
+          lookups += 1;
+          if (lookups === 1) await new Promise((resolve) => { releaseLookup = resolve; });
+          return { ok: true, data: { success: true, result: { jobs: [] } } };
+        },
+        sendStopFn: async (_path, body) => {
+          sent.push(body);
+          return { ok: true, data: { success: true, result: "0x18 已写出" } };
+        },
+        notifyPageFn: (opts) => { pageTargets.push(opts.connectedTarget); return false; },
+      }),
+    );
+    try {
+      host.render({});
+      host.current().press();
+      await flushTick(5);
+      // 断开 A 后再按；随后才连上 B
+      if (!connectedAtSecondPress) connStatusRef.current = { connected: false, targetKey: "network:192.0.2.1:23" };
+      host.current().press();
+      connStatusRef.current = { connected: true, targetKey: "network:192.0.2.2:23" };
+      releaseLookup();
+      await flushTick(30);
+      assert.equal(lookups, 2, "再按一次要补做任务查询");
+      assert.deepEqual(
+        sent.filter((body) => body.host === "192.0.2.2"),
+        [],
+        `B 是后来才连上的：${JSON.stringify(sent)}`,
+      );
+      assert.equal(sent.filter((body) => body.host === "192.0.2.1").length, connectedAtSecondPress ? 2 : 1);
+      assert.equal(pageTargets.at(-1)?.host ?? null, connectedAtSecondPress ? "192.0.2.1" : null, "交给页面的也是当时的快照");
+    } finally {
+      host.unmount();
+    }
+  }
+});
+
 test("换机连按急停：A 失败、B 成功、C 成功连按，A 的失败提示仍在且成功提示写明设备地址", async () => {
   const { useGlobalEstop } = await ssrLoadModule("/src/app/useGlobalEstop.js");
   const appDialog = await ssrLoadModule("/src/appDialog.js");

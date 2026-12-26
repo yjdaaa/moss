@@ -10,7 +10,7 @@ import {
   startJobPolling,
 } from "../approvalJobMonitor.js";
 import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
-import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
+import { claimEstopContext, estopResultTargets, jobEstopContext, stopPageTarget } from "../globalEstop.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
 
@@ -115,11 +115,10 @@ export function useTrackedJob({
     if (!current?.id) return;
     const id = current.id;
     const run = currentEstopRun();
+    const context = jobEstopContext(id, current.target);
+    const target = estopResultTargets(context);
     const { kind, message: text } = await depsRef.current.trackEstopFn(() =>
-      stopPageTarget(depsRef.current.sendEstopFn, {
-        jobId: id,
-        target: estopTargetFromDescription(current.target),
-      }),
+      stopPageTarget(depsRef.current.sendEstopFn, context),
     );
     if (kind === "sent") {
       setJob((cur) => markStopRequested(cur, id));
@@ -129,6 +128,7 @@ export function useTrackedJob({
           run,
           title: "已发送急停 0x18",
           tone: "warning",
+          target,
         },
       );
     } else {
@@ -138,6 +138,7 @@ export function useTrackedJob({
           run,
           title: "急停未确认",
           tone: "error",
+          target,
         },
       );
     }
@@ -169,7 +170,7 @@ export function useTrackedJob({
         (detail) => {
           const current = jobRef.current;
           if (!current?.id || current.status === "completed") return false;
-          if (claimEstopContext(detail, { jobId: current.id, target: estopTargetFromDescription(current.target) })) {
+          if (claimEstopContext(detail, jobEstopContext(current.id, current.target))) {
             void emergencyStop();
           }
           return false;

@@ -1,5 +1,5 @@
 import { showEstopResult } from "../appDialog.js";
-import { withConnectedEstopTarget } from "../globalEstop.js";
+import { connectedEstopTarget, estopResultTargets, withConnectedEstopTarget } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 
 /**
@@ -45,9 +45,13 @@ export function inFlightContexts({ consume = false } = {}) {
 /**
  * 新外壳 App 级组合上下文：全部在途目标（`consume: false`）+ 当前弹层目标与实际已连接设备。
  */
-export function appEstopContexts({ overlayContext = null, connectionStatus = null } = {}) {
+export function appEstopContexts({
+  overlayContext = null,
+  connectionStatus = null,
+  connectedTarget = connectedEstopTarget(connectionStatus),
+} = {}) {
   const list = inFlightContexts({ consume: false });
-  const active = withConnectedEstopTarget(overlayContext, connectionStatus);
+  const active = withConnectedEstopTarget(overlayContext, connectedTarget);
   return [...list, ...active];
 }
 
@@ -56,7 +60,7 @@ export function clearInFlightTargets() {
   targets.clear();
 }
 
-function defaultReportInFlightEstop(outcome, run) {
+function defaultReportInFlightEstop(outcome, run, contexts) {
   const sent = outcome?.kind === "sent";
   const message = sent
     ? `${outcome.message || "急停 0x18 已发送"}。软件急停不代表物理停机，请到设备旁确认；必要时按实体急停。`
@@ -65,6 +69,7 @@ function defaultReportInFlightEstop(outcome, run) {
     run,
     title: sent ? "已发送急停" : "急停未确认",
     tone: sent ? "warning" : "error",
+    target: estopResultTargets(contexts),
   });
 }
 
@@ -79,11 +84,12 @@ export function useInFlightEstop({
   report = defaultReportInFlightEstop,
 } = {}) {
   return usePageEmergencyStop(
-    () =>
+    ({ connectedTarget }) =>
       getOverlayContext || connectionStatusRef
         ? appEstopContexts({
             overlayContext: typeof getOverlayContext === "function" ? getOverlayContext() : null,
             connectionStatus: connectionStatusRef?.current ?? null,
+            connectedTarget,
           })
         : inFlightContexts({ consume: false }),
     report,

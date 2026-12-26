@@ -1,13 +1,13 @@
 import { useCallback, useRef } from "react";
 import { getJson } from "../api/client.js";
 import { showEstopResult } from "../appDialog.js";
-import { readUnifiedConnection } from "../deviceConnection.js";
 import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "../estopBus.js";
 import {
   ESTOP_LOOKUP_TIMEOUT_MS,
+  connectedEstopTarget,
+  estopResultTargets,
   estopTargetKey,
   formatEstopTargetLabel,
-  resolveConnectedFallbackEstopTarget,
   triggerTopbarEmergencyStop,
 } from "../globalEstop.js";
 import { sendEstopRequest, trackEstop, warnIfEstopUnanswered } from "../usePageEstop.js";
@@ -74,6 +74,9 @@ function estopResultEntries(outcome, lateOutcome = undefined) {
   const fallbackMessage = fallback?.message || (fallbackSent ? "急停 0x18 已写出" : "急停发送失败");
   const connectedLabel = formatEstopTargetLabel(outcome.connectedTarget);
   const connectedKey = estopTargetKey(outcome.connectedTarget);
+  const [jobKey = ""] = estopResultTargets(
+    outcome.job && { jobId: outcome.job.job_id, target: outcome.job.target },
+  );
   const fallbackDetail = formatTargetPrefixedMessage(connectedLabel, fallbackMessage);
   if (fallback && !fallbackSent) {
     const connectedPrefix = connectedLabel ? `当前已连接设备（${connectedLabel}）：` : "当前已连接设备：";
@@ -111,7 +114,7 @@ function estopResultEntries(outcome, lateOutcome = undefined) {
         title: "急停未确认",
         tone: "error",
         interim: false,
-        target: estopTargetKey(outcome.job?.target) || connectedKey,
+        target: jobKey,
       });
     }
     return dialogs;
@@ -149,7 +152,7 @@ function estopResultEntries(outcome, lateOutcome = undefined) {
       title: "已发送急停",
       tone: "warning",
       interim: false,
-      target: estopTargetKey(outcome.job?.target) || connectedKey,
+      target: fallbackSent ? [jobKey, connectedKey] : jobKey,
     });
   } else if (fallbackSent) {
     dialogs.push({
@@ -181,7 +184,6 @@ export function useGlobalEstop({
   getTargetsFn = (path) => getJson(path, { timeoutMs: ESTOP_LOOKUP_TIMEOUT_MS }),
   sendStopFn = sendEstopRequest,
   notifyPageFn = (opts) => requestEmergencyStop(opts),
-  readConnectionFn = readUnifiedConnection,
   announceFn = announceEstopPressed,
   warnUnansweredFn = warnIfEstopUnanswered,
   beginRunFn = beginEstopRun,
@@ -190,8 +192,8 @@ export function useGlobalEstop({
   triggerFn = triggerTopbarEmergencyStop,
 } = {}) {
   const estopBusy = useRef(false);
-  const estopPressedAgain = useRef(false);
-  const pendingDirectRef = useRef(null);
+  /** 上一轮没返回时又按下的那一次：`{ target, result, run }`，当时没连着时 `target` 为 null、没有直发。 */
+  const pressedAgainRef = useRef(null);
   const latestRunRef = useRef(0);
   const depsRef = useRef(null);
   depsRef.current = {
@@ -199,7 +201,6 @@ export function useGlobalEstop({
     getTargetsFn,
     sendStopFn,
     notifyPageFn,
-    readConnectionFn,
     announceFn,
     warnUnansweredFn,
     beginRunFn,
@@ -251,17 +252,12 @@ export function useGlobalEstop({
     });
   }, []);
 
-  const runTopbarEstop = useCallback(async (explicitConnectedTarget = undefined, preSentDirect = null, preAllocatedRun = undefined) => {
+  // `connectedTarget` 是按下那一刻的快照（没连着为 null），这里和之后都不再读现在的连接
+  const runTopbarEstop = useCallback(async (connectedTarget, preSentDirect = null, preAllocatedRun = undefined) => {
     const deps = depsRef.current;
     estopBusy.current = true;
     const run = typeof preAllocatedRun === "number" ? preAllocatedRun : deps.beginRunFn();
     latestRunRef.current = run;
-    const connectedTarget = explicitConnectedTarget !== undefined
-      ? explicitConnectedTarget
-      : resolveConnectedFallbackEstopTarget(
-          deps.connectionStatusRef?.current,
-          deps.readConnectionFn(),
-        );
     let outcome;
     try {
       outcome = await deps.trackFn(() =>
@@ -273,17 +269,10 @@ export function useGlobalEstop({
     } finally {
       // 请求结束即释放，提示框打开期间再次按急停也能立即重发
       estopBusy.current = false;
-      // 等返回期间又按过：复用最近一次已立刻直发的 Promise 做合并任务查询，既不漏停也不重复多发
-      if (estopPressedAgain.current) {
-        estopPressedAgain.current = false;
-        const handed = pendingDirectRef.current;
-        pendingDirectRef.current = null;
-        if (handed) {
-          void runTopbarEstop(handed.target, handed.result, handed.run);
-        } else {
-          void runTopbarEstop();
-        }
-      }
+      // 等返回期间又按过：用最近一次按下时的快照和已直发的 Promise 补做任务查询，既不漏停也不重复多发
+      const again = pressedAgainRef.current;
+      pressedAgainRef.current = null;
+      if (again) void runTopbarEstop(again.target, again.result, again.run);
     }
     if (outcome.untargeted) {
       for (const dialog of estopResultEntries(outcome)) {
@@ -292,7 +281,7 @@ export function useGlobalEstop({
           interim: true,
           title: dialog.title,
           tone: dialog.tone,
-          ...(dialog.target ? { target: dialog.target } : {}),
+          target: dialog.target,
         });
       }
       const late = await deps.trackFn(() => outcome.untargeted);
@@ -301,7 +290,7 @@ export function useGlobalEstop({
           run,
           title: dialog.title,
           tone: dialog.tone,
-          ...(dialog.target ? { target: dialog.target } : {}),
+          target: dialog.target,
         });
       }
       return;
@@ -311,7 +300,7 @@ export function useGlobalEstop({
         run,
         title: dialog.title,
         tone: dialog.tone,
-        ...(dialog.target ? { target: dialog.target } : {}),
+        target: dialog.target,
       });
     }
   }, []);
@@ -321,22 +310,19 @@ export function useGlobalEstop({
     // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
     deps.announceFn();
     deps.warnUnansweredFn();
-    const connectedTarget = resolveConnectedFallbackEstopTarget(
-      deps.connectionStatusRef?.current,
-      deps.readConnectionFn(),
-    );
+    const connectedTarget = connectedEstopTarget(deps.connectionStatusRef?.current);
     if (estopBusy.current) {
       // B1：每按一次都立刻向当时连着的设备直发，不受上一轮是否返回影响；任务查询部分仍合并到上一轮结束后
-      estopPressedAgain.current = true;
+      const previous = pressedAgainRef.current;
+      if (previous?.result) {
+        void reportStandaloneDirect(previous.target, previous.result, previous.run);
+      }
+      // 当时没连着也要记下来，补做查询时不能改用后来才连上的设备
+      pressedAgainRef.current = { target: null, result: null };
       if (connectedTarget) {
-        const previous = pendingDirectRef.current;
-        if (previous) {
-          void reportStandaloneDirect(previous.target, previous.result, previous.run);
-        }
-        const directRun = deps.beginRunFn();
-        latestRunRef.current = directRun;
-        const directPromise = startImmediateDirect(connectedTarget);
-        pendingDirectRef.current = { target: connectedTarget, result: directPromise, run: directRun };
+        const run = deps.beginRunFn();
+        latestRunRef.current = run;
+        pressedAgainRef.current = { target: connectedTarget, result: startImmediateDirect(connectedTarget), run };
       }
     } else {
       void runTopbarEstop(connectedTarget);
