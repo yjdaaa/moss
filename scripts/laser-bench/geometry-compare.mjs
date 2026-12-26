@@ -1143,11 +1143,71 @@ export function compareGeometry({
   }
 
   // 7. 重复刻检测
-  const dup = detectDuplicateBurns(segments);
-  const dupLimitMm = Math.max(tolerances.duplicateMinMm, (actualParsed.stats?.totalBurnLengthMm || 0) * tolerances.duplicateRatio);
-  if (expectedPasses <= 1 && dup.duplicateLengthMm > dupLimitMm) {
+  // - 轮廓/切割模式：所有共线重迭均计入重复刻；
+  // - 填充模式（Fill + Line）：单条水平扫描线偶发紧贴单条水平外框边（间距 ≤ 0.03 mm）属正常双层工艺，
+  //   而内部扫描线重迭（距边界 > 线距）、非水平边重迭或同一条边出现 3 重及以上覆盖必为真正重复刻。
+  const rawDup = detectDuplicateBurns(segments);
+  let effectiveDupLengthMm = rawDup.duplicateLengthMm;
+  let effectiveDupSegments = rawDup.duplicateSegments;
+  let fillEdgeAdjacentMm = 0;
+
+  if (expected.kind === "fill" && rawDup.duplicateSegments.length > 0) {
+    const invExp = new Uint8Array(expectedMask.length);
+    for (let i = 0; i < expectedMask.length; i += 1) invExp[i] = expectedMask[i] ? 0 : 1;
+    const distInsidePx = exactEuclideanDistanceTransform(invExp, width, height);
+    const boundaryBandMm = Math.max(lineSpacingMm * 1.1, pixelMm * 2);
+
+    const trueDupSegs = [];
+    let trueDupLen = 0;
+    let edgeAdjLen = 0;
+
+    // 统计每条重迭子段附近的共线原始段数量（>=3 表示水平边自身也被描了多次）
+    for (const ds of rawDup.duplicateSegments) {
+      const len = Math.hypot(ds.x2 - ds.x1, ds.y2 - ds.y1);
+      if (len <= 1e-6) continue;
+      const isHorizontal = Math.abs(ds.y2 - ds.y1) / len <= 0.087;
+      const midX = (ds.x1 + ds.x2) / 2;
+      const midY = (ds.y1 + ds.y2) / 2;
+      const [mc, mr] = mmToGrid(grid, midX, midY);
+      const col = Math.min(width - 1, Math.max(0, Math.round(mc)));
+      const row = Math.min(height - 1, Math.max(0, Math.round(mr)));
+      const idx = row * width + col;
+      const distFromBoundaryMm = Math.max(distInsidePx[idx], distToExpectedPx[idx]) * pixelMm;
+
+      let coveringCount = 0;
+      if (isHorizontal && distFromBoundaryMm <= boundaryBandMm) {
+        const ux = (ds.x2 - ds.x1) / len;
+        const uy = (ds.y2 - ds.y1) / len;
+        for (const s of segments) {
+          const sl = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+          if (sl < 0.05) continue;
+          const cross = Math.abs((s.x2 - s.x1) * uy - (s.y2 - s.y1) * ux) / sl;
+          if (cross > 0.087) continue;
+          const perp = Math.abs((midX - s.x1) * uy - (midY - s.y1) * ux);
+          if (perp > 0.035) continue;
+          const t = ((midX - s.x1) * (s.x2 - s.x1) + (midY - s.y1) * (s.y2 - s.y1)) / (sl * sl);
+          if (t >= -0.05 && t <= 1.05) coveringCount += 1;
+        }
+      }
+
+      if (!isHorizontal || distFromBoundaryMm > boundaryBandMm || coveringCount >= 3) {
+        trueDupLen += len;
+        trueDupSegs.push(ds);
+      } else {
+        edgeAdjLen += len;
+      }
+    }
+    effectiveDupLengthMm = Number(trueDupLen.toFixed(4));
+    effectiveDupSegments = trueDupSegs;
+    fillEdgeAdjacentMm = Number(edgeAdjLen.toFixed(4));
+  }
+
+  const totalBurnLen = actualParsed.stats?.totalBurnLengthMm || 0;
+  const effectiveDupRatio = totalBurnLen > 0 ? Number((effectiveDupLengthMm / totalBurnLen).toFixed(4)) : 0;
+  const dupLimitMm = Math.max(tolerances.duplicateMinMm, totalBurnLen * tolerances.duplicateRatio);
+  if (expectedPasses <= 1 && effectiveDupLengthMm > dupLimitMm) {
     failures.push(
-      `检测到重复刻：共线重迭出光长度 ${dup.duplicateLengthMm.toFixed(2)} mm（占总出光 ${(dup.duplicateRatio * 100).toFixed(1)}%，上限 ${dupLimitMm.toFixed(2)} mm）`,
+      `检测到重复刻：共线重迭出光长度 ${effectiveDupLengthMm.toFixed(2)} mm（占总出光 ${(effectiveDupRatio * 100).toFixed(1)}%，上限 ${dupLimitMm.toFixed(2)} mm）`,
     );
   }
 
@@ -1187,9 +1247,10 @@ export function compareGeometry({
         extra: extraComponents,
       },
       duplicateBurn: {
-        lengthMm: dup.duplicateLengthMm,
-        ratio: dup.duplicateRatio,
-        pairs: dup.duplicatePairs,
+        lengthMm: effectiveDupLengthMm,
+        ratio: effectiveDupRatio,
+        pairs: effectiveDupSegments.length,
+        fillEdgeAdjacentMm,
       },
       grid: {
         width,
@@ -1206,7 +1267,7 @@ export function compareGeometry({
       distToExpectedPx,
       distToActualPx: expected.kind === "fill" ? exactEuclideanDistanceTransform(actualBurnMask, width, height) : distToActualCenterPx,
       matchTolPx: (expected.kind === "outline" ? tolerances.maxContourDistMm : tolerances.edgeBandMm) * grid.pxPerMm,
-      duplicateSegments: dup.duplicateSegments,
+      duplicateSegments: effectiveDupSegments,
       holes: holeReports.length > 0 ? findEnclosedHoles(expectedMask, grid, 0.25) : [],
     },
   };

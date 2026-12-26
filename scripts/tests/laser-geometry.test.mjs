@@ -25,6 +25,12 @@ import {
   renderDiffPng,
 } from "../laser-bench/geometry-compare.mjs";
 
+import {
+  detectPlaywrightBrowser,
+  extractSkippedSvgItems,
+  parseGeometryCliArgs,
+} from "../laser-bench/laser-geometry-bench.mjs";
+
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 // ---------- 辅助：从物理折线/扫描线直接生成标准测试 G-code ----------
@@ -357,6 +363,19 @@ test("变异验证（填充+孔洞+白色遮挡）：原样通过；把孔填掉
   });
   assert.equal(rShift.passed, false, "填充平移 1 mm 必须判不通过");
 
+  // 5b. 填充内部重复刻（模拟重叠区域被扫描两遍）
+  const dupInteriorScans = [];
+  for (let y = 1.05; y < 5.0; y += spacing) dupInteriorScans.push([[1, y], [18, y]]);
+  const dupFillGcode = gcodeFromPolylines([...scanPolys, ...dupInteriorScans]);
+  const rDupFill = compareGeometry({
+    expected,
+    actualParsed: parseGcodeGeometry(dupFillGcode),
+    sourceKind: "draw",
+    lineSpacingMm: spacing,
+  });
+  assert.equal(rDupFill.passed, false, "填充内部重复扫描必须判不通过");
+  assert.ok(rDupFill.metrics.duplicateBurn.lengthMm > 50, `应检出内部重复扫长度 > 50 mm，实际 ${rDupFill.metrics.duplicateBurn.lengthMm}`);
+
   // 6. 差异图 PNG 编码合法（含 PNG 魔数）
   const pngBuf = renderDiffPng(okRes.diffData);
   assert.ok(pngBuf.length > 200);
@@ -428,4 +447,33 @@ test("字体 SFNT 解析与提取：校验仓库夹具字体字形存在性", ()
   if (sysFont) {
     assert.ok(Buffer.isBuffer(sysFont.sfntBuffer) && sysFont.sfntBuffer.length > 1000);
   }
+});
+
+test("CLI 参数校验、SVG 跳过内容提取与浏览器不可用检测", () => {
+  const okCases = parseGeometryCliArgs(["--case", "draw_rect_outline,svg_evenodd_holes"]);
+  assert.deepEqual(okCases.cases, ["draw_rect_outline", "svg_evenodd_holes"]);
+
+  const okSvg = parseGeometryCliArgs(["--svg", "demo.svg", "--style", "cut", "--width", "35"]);
+  assert.equal(okSvg.svgFile, "demo.svg");
+  assert.equal(okSvg.style, "cut");
+  assert.equal(okSvg.widthMm, 35);
+
+  assert.throws(() => parseGeometryCliArgs(["--case", "no_such_case"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseGeometryCliArgs(["--svg", "a.svg", "--case", "draw_rect_outline"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseGeometryCliArgs(["--style", "fill"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseGeometryCliArgs(["--svg", "a.svg", "--style", "invalid"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseGeometryCliArgs(["--svg", "a.svg", "--width", "-5"]), (e) => e.exitCode === 4);
+
+  const skipped = extractSkippedSvgItems(
+    { text: 2, image: 1, foreignObject: 1 },
+    { skippedTextCount: 2, skippedTexts: ["标题", "副标题"], useDroppedExternal: 1, useDroppedCycle: 1 },
+  );
+  assert.equal(skipped.length, 5);
+  assert.ok(skipped.every((it) => it.message.includes("没刻，原因是")));
+  assert.ok(skipped[0].message.includes("标题"));
+
+  const disabled = detectPlaywrightBrowser({ env: { MOSS_DISABLE_BROWSER: "1" } });
+  assert.equal(disabled.available, false);
+  const badExe = detectPlaywrightBrowser({ env: { PLAYWRIGHT_EXECUTABLE_PATH: "/nonexistent/chromium-missing-bin" } });
+  assert.equal(badExe.available, false);
 });
