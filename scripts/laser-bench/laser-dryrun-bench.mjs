@@ -178,6 +178,162 @@ class DryRunClosedMidwayError extends Error {
   }
 }
 
+class MotionLockedError extends Error {
+  constructor(reason, route, action = null) {
+    super(`运动请求已锁定（${reason}），拒绝发送 ${route}${action ? ` (${action})` : ""}`);
+    this.name = "MotionLockedError";
+    this.code = "motion_locked";
+    this.reason = reason;
+    this.route = route;
+    this.action = action;
+  }
+}
+
+const SAFE_ACTION_NON_MOTION_ALLOWLIST = new Set([
+  "status",
+  "stop_framing",
+  "pause",
+  "emergency_stop",
+  "soft_reset",
+  "laser_off",
+]);
+
+/** 统一判定某请求是否可能驱动机器运动、出光或改变加工状态（fail-closed）。 */
+export function isMotionOrControlRequest(method, route, body = undefined) {
+  const m = String(method || "").trim().toUpperCase();
+  if (m !== "POST") return false;
+  if (
+    route === "/api/device/framing" ||
+    route === "/api/device/pointer-fire" ||
+    route === "/api/device/link-check" ||
+    route === "/api/text-task/send" ||
+    route === "/api/material-lab/send"
+  ) {
+    return true;
+  }
+  if (route === "/api/workflow") {
+    const action = String(body?.action || "").trim().toLowerCase();
+    return action === "confirm_send" || action === "send" || action === "resume" || action === "frame";
+  }
+  if (route === "/api/safe-action") {
+    if (body?.dry_run === true) return false;
+    const action = String(body?.action || "").trim().toLowerCase();
+    return !SAFE_ACTION_NON_MOTION_ALLOWLIST.has(action);
+  }
+  return false;
+}
+
+const PRE_START_REJECTION_CODES = new Set([
+  "dry_run_required",
+  "bench_readonly_blocked",
+  "bench_tag_invalid",
+  "bench_approval_not_supported",
+  "device_busy",
+  "framing_params_invalid",
+  "framing_air_forbidden",
+  "connection_params_invalid",
+  "device_unreachable",
+  "device_not_ready",
+  "device_preflight_failed",
+  "job_exceeds_travel",
+  "strict_mode_blocked",
+  "approval_required",
+  "estop_pressed",
+  "host_shutting_down",
+]);
+
+function canonicalizeTargetForMatch(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (s.toLowerCase().startsWith("network:")) {
+    return canonicalizeTargetForMatch(s.slice(8));
+  }
+  if (s.toLowerCase().startsWith("tcp://")) {
+    return canonicalizeTargetForMatch(s.slice(6));
+  }
+  if (s.toLowerCase().startsWith("serial:")) {
+    const rest = s.slice(7);
+    const lastColon = rest.lastIndexOf(":");
+    if (lastColon > 0) {
+      const port = rest.slice(0, lastColon).replace(/^\\\\\.\\/, "");
+      const baud = rest.slice(lastColon + 1);
+      const normPort = /^com\d+$/i.test(port) ? port.toUpperCase() : port;
+      return `${normPort}@${baud}`;
+    }
+    return rest;
+  }
+  if (s.includes("@")) {
+    const at = s.lastIndexOf("@");
+    const port = s.slice(0, at).replace(/^\\\\\.\\/, "");
+    const baud = s.slice(at + 1);
+    const normPort = /^com\d+$/i.test(port) ? port.toUpperCase() : port;
+    return `${normPort}@${baud}`;
+  }
+  if (s.startsWith("[")) {
+    const close = s.indexOf("]");
+    if (close > 0) {
+      const host = s.slice(0, close + 1).toLowerCase();
+      const port = s.slice(close + 1).startsWith(":") ? s.slice(close + 2) : "23";
+      return `${host}:${port}`;
+    }
+  }
+  const colon = s.lastIndexOf(":");
+  if (colon > 0 && /^\d+$/.test(s.slice(colon + 1))) {
+    return `${s.slice(0, colon).toLowerCase()}:${s.slice(colon + 1)}`;
+  }
+  if (/^com\d+$/i.test(s.replace(/^\\\\\.\\/, ""))) {
+    return `${s.replace(/^\\\\\.\\/, "").toUpperCase()}@115200`;
+  }
+  if (s.startsWith("/dev/")) {
+    return `${s}@115200`;
+  }
+  return `${s.toLowerCase()}:23`;
+}
+
+function expectedTargetFromConnPayload(connPayload, sysInfo = null, probe = null) {
+  if (connPayload?.connection_mode === "serial" || (!connPayload?.network_host && !connPayload?.host && (connPayload?.port || connPayload?.serial_port))) {
+    const port = connPayload.port || connPayload.serial_port;
+    if (port) return canonicalizeTargetForMatch(`${port}@${connPayload.baudrate || 115200}`);
+  }
+  const host = connPayload?.network_host || connPayload?.host;
+  if (host) {
+    const tp = connPayload.network_telnet_port || connPayload.telnet_port || 23;
+    return canonicalizeTargetForMatch(`${host}:${tp}`);
+  }
+  const fromSys = sysInfo?.laser_connected_target_key || sysInfo?.verified_connection_target_key;
+  if (fromSys) return canonicalizeTargetForMatch(fromSys);
+  const attempt = Array.isArray(probe?.attempts) ? probe.attempts.find((a) => a?.connected && a?.target) : null;
+  if (attempt?.target) return canonicalizeTargetForMatch(attempt.target);
+  return null;
+}
+
+function targetsMatch(a, b) {
+  const ca = canonicalizeTargetForMatch(a);
+  const cb = canonicalizeTargetForMatch(b);
+  if (!ca || !cb) return false;
+  return ca === cb;
+}
+
+function identifyOwnedFramingCandidates(jobs, beforeJobIds, expectedTarget) {
+  if (!Array.isArray(jobs)) return [];
+  return jobs.filter((j) => {
+    const id = String(j?.job_id || "");
+    if (!id.startsWith("framing-") || beforeJobIds.has(id)) return false;
+    if (expectedTarget && j?.target) {
+      return targetsMatch(j.target, expectedTarget);
+    }
+    if (expectedTarget && !j?.target) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function isResultUnknownSendResult(sendResult) {
+  if (!sendResult || typeof sendResult !== "object") return false;
+  return sendResult.phase === "result_unknown" || sendResult.result_unknown === true;
+}
+
 /** 构造仅允许本机回环的 L2 空跑 HTTP 客户端（所有请求自动附带 X-Moss-Bench: dryrun）。 */
 export function createDryRunClient(baseUrl, { fetchImpl = fetch, timeoutMs = 20_000, onStep = null } = {}) {
   const cleaned = String(baseUrl || "").trim().replace(/\/+$/, "");
@@ -561,26 +717,81 @@ export async function runDryRunBench(opts = {}) {
   const cleanupTimeoutMs = Number(opts.cleanupTimeoutMs) > 0 ? Number(opts.cleanupTimeoutMs) : 8_000;
   let dryRunClosedMidway = null;
   let interruptedSignal = null;
+  let motionLockReason = null;
   let cleanupSummary = null;
   let cleanupPromise = null;
   // 仅登记本脚本自己启动且尚未确认结束的作业（绝不触碰外部用户作业）
   const ownedJobs = new Map();
+
+  const lockMotion = (reason) => {
+    if (!motionLockReason) {
+      motionLockReason = String(reason || "aborted");
+    }
+  };
+  const checkExternalAbort = () => {
+    if (opts.abortSignal?.aborted) {
+      const sigReason = typeof opts.abortSignal.reason === "string" ? opts.abortSignal.reason : "ABORT";
+      if (!interruptedSignal) interruptedSignal = sigReason;
+      lockMotion(`abort:${sigReason}`);
+      return true;
+    }
+    return false;
+  };
+  const onExternalAbort = () => {
+    checkExternalAbort();
+  };
+  if (opts.abortSignal) {
+    if (opts.abortSignal.aborted) checkExternalAbort();
+    else opts.abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
 
   const rawClient = createDryRunClient(baseUrl, {
     fetchImpl: opts.fetchImpl || fetch,
     timeoutMs: opts.timeoutMs || 25_000,
     onStep: (step) => steps.push(redactLaserValue(step, redactOpts)),
   });
+
+  // 独立清理客户端：白名单仅允许停止类与只读查询，物理上绝不能发出运动或发送请求
+  const CLEANUP_ALLOWED_POST = new Map([
+    ["/api/safe-action", new Set(["stop_framing", "status"])],
+    ["/api/workflow", new Set(["cancel", "status"])],
+  ]);
+  const cleanupClient = {
+    async request(method, route, body = undefined, reqOpts = {}) {
+      const m = String(method || "").trim().toUpperCase();
+      const okGet = m === "GET" && route === "/api/jobs/stop-targets";
+      const okPost =
+        m === "POST" &&
+        CLEANUP_ALLOWED_POST.has(route) &&
+        CLEANUP_ALLOWED_POST.get(route).has(String(body?.action || "").trim().toLowerCase());
+      if (!okGet && !okPost) {
+        throw new Error(`清理白名单客户端拒绝非停止/非只读请求：${m} ${route} (${body?.action || ""})`);
+      }
+      return rawClient.request(m, route, body, reqOpts);
+    },
+  };
+
   const client = {
     baseUrl: rawClient.baseUrl,
     async request(method, route, body = undefined, reqOpts = {}) {
       const scenario = reqOpts?.scenario || "precheck";
-      // 发送前先登记：回包丢失时作业可能已经启动，仍要能清理；后端明确拒绝才撤销登记
-      const startsJob = route === "/api/workflow" && ["confirm_send", "resume"].includes(body?.action);
-      if (startsJob) ownedJobs.set(body.workflow_id, { id: body.workflow_id, kind: "workflow", scenario });
+      checkExternalAbort();
+      if (motionLockReason && isMotionOrControlRequest(method, route, body)) {
+        throw new MotionLockedError(motionLockReason, route, body?.action || null);
+      }
+      // 发送前先登记：回包丢失时作业可能已经启动，仍要能清理；仅 confirm_send 明确未启动才撤销登记（resume 不撤销已有登记）
+      const isConfirmSend = route === "/api/workflow" && body?.action === "confirm_send";
+      const isResume = route === "/api/workflow" && body?.action === "resume";
+      const existedBefore = Boolean(body?.workflow_id && ownedJobs.has(body.workflow_id));
+      if ((isConfirmSend || isResume) && body?.workflow_id) {
+        ownedJobs.set(body.workflow_id, { id: body.workflow_id, kind: "workflow", scenario });
+      }
       const res = await rawClient.request(method, route, body, reqOpts);
-      if (startsJob && !(res.ok && res.data?.success)) ownedJobs.delete(body.workflow_id);
+      if (isConfirmSend && !existedBefore && !(res.ok && res.data?.success)) {
+        ownedJobs.delete(body.workflow_id);
+      }
       if (extractErrorCode(res.data) === "dry_run_required") {
+        lockMotion("dry_run_required");
         if (!dryRunClosedMidway) {
           dryRunClosedMidway = {
             reason: "空跑中途关闭，未继续",
@@ -596,13 +807,88 @@ export async function runDryRunBench(opts = {}) {
     },
   };
 
+  const readStopTargets = async (scenario = "abort_cleanup") => {
+    try {
+      const st = await cleanupClient.request("GET", "/api/jobs/stop-targets", undefined, { scenario });
+      if (!st.ok || st.data?.success !== true || !Array.isArray(st.data?.result?.jobs)) {
+        return {
+          ok: false,
+          jobs: null,
+          detail: `查询 /api/jobs/stop-targets 失败或缺少 jobs 字段（HTTP ${st.status}）`,
+        };
+      }
+      return { ok: true, jobs: st.data.result.jobs, detail: null };
+    } catch (err) {
+      return { ok: false, jobs: null, detail: `查询 /api/jobs/stop-targets 异常：${err?.message || err}` };
+    }
+  };
+
+  const recordCleanupOutcomes = (reason, results) => {
+    const cleanedIds = new Set(results.map((r) => r.id));
+    const allResults = [...(cleanupSummary?.jobs || []).filter((r) => !cleanedIds.has(r.id)), ...results];
+    const unconfirmedCount = allResults.filter((r) => !r.confirmedStopped).length;
+    cleanupSummary = {
+      triggered: true,
+      reason,
+      jobs: allResults,
+      allConfirmedStopped: unconfirmedCount === 0,
+      unconfirmedCount,
+    };
+    if (unconfirmedCount > 0) {
+      lockMotion("job_unconfirmed_stopped");
+      log("[L2] 警告：机器可能仍在运动，请人工确认");
+    }
+    return cleanupSummary;
+  };
+
   /**
-   * 中止 / 异常 / Ctrl+C 清理：仅对本脚本自己启动的作业发 `stop_framing` / `cancel` 并等待确认结束或超时；
-   * 绝不碰其他作业，绝不发任何运动类请求；未能确认停稳时如实标记 `confirmedStopped: false`。
+   * 以 `/api/jobs/stop-targets` + `send_result.phase !== "result_unknown"` 为唯一停稳依据核查作业：
+   * 查询失败、字段缺失、仍在列表（含 running 或 unknown/待人工确认）一律算未停稳并锁死后续运动。
+   */
+  const verifyJobSettledInStopTargets = async (jobId, { scenario = "postcheck", workflowRec = null, waitMs = 0 } = {}) => {
+    if (isResultUnknownSendResult(workflowRec?.send_result)) {
+      return {
+        confirmedStopped: false,
+        state: "result_unknown",
+        detail: `任务 ${jobId} 报告 phase=result_unknown，无法确认已物理停稳`,
+      };
+    }
+    const deadline = Date.now() + Math.max(0, waitMs);
+    let lastDetail = "";
+    while (true) {
+      const st = await readStopTargets(scenario);
+      if (!st.ok) {
+        lastDetail = st.detail;
+      } else {
+        const matched = st.jobs.find((j) => j.job_id === jobId || j.workflow_id === jobId);
+        if (!matched) {
+          return { confirmedStopped: true, state: "absent", detail: "已从 stop-targets 确认结束" };
+        }
+        if (matched.state !== "running") {
+          return {
+            confirmedStopped: false,
+            state: matched.state || "unknown",
+            detail: `作业仍在后端待确认停机列表（state=${matched.state || "unknown"}），需人工现场确认停稳`,
+          };
+        }
+        lastDetail = `作业仍在运行中（state=running）`;
+      }
+      if (Date.now() >= deadline) {
+        return { confirmedStopped: false, state: "timeout", detail: lastDetail || "查询停机状态超时" };
+      }
+      await sleep(50);
+    }
+  };
+
+  /**
+   * 中止 / 异常 / Ctrl+C 清理：仅用白名单客户端对本脚本自己启动的作业发 `stop_framing` / `cancel`，
+   * 并严格以 `/api/jobs/stop-targets` 与 `send_result.phase` 判定是否停稳；
+   * 绝不碰其他作业，绝不发任何运动类请求；任一未停稳即锁死后续运动并醒目提示人工确认。
    */
   const cleanupOwnedJobs = async (reason) => {
     if (cleanupPromise) return cleanupPromise;
     if (ownedJobs.size === 0) return null;
+    lockMotion(reason);
     cleanupPromise = (async () => {
       const snapshot = [...ownedJobs.values()];
       const results = [];
@@ -611,70 +897,118 @@ export async function runDryRunBench(opts = {}) {
         if (job.kind === "framing") {
           let confirmedStopped = false;
           let detail = "";
+          let displayId = job.resolvedJobId || job.id;
           try {
-            const stopRes = await rawClient.request(
-              "POST",
-              "/api/safe-action",
-              { action: "stop_framing", job_id: job.id, ...connPayload },
-              { scenario: "abort_cleanup" },
-            );
-            if (!stopRes.ok || !stopRes.data?.success) {
-              detail = `stop_framing 失败（HTTP ${stopRes.status}：${stopRes.data?.result || "未知错误"}）`;
-            } else {
-              // 等待该走边框退出 running 状态（或原请求返回），至多等到 deadline（及时清理定时器避免拖住退出）
-              if (job.framePromise) {
-                const remain = Math.max(50, deadline - Date.now());
-                let waitTimer = null;
-                try {
-                  await Promise.race([
-                    job.framePromise.catch(() => null),
-                    new Promise((resolveWait) => {
-                      waitTimer = setTimeout(resolveWait, remain);
-                    }),
-                  ]);
-                } finally {
-                  if (waitTimer !== null) clearTimeout(waitTimer);
+            // 尚未识别到 job_id（例如发请求后立即断线/超时/中断）：按发送前后 stop-targets 差集 + 目标匹配唯一认领
+            if (!job.resolvedJobId) {
+              const discoverDeadline = Math.min(deadline, Date.now() + Math.min(cleanupTimeoutMs, 600));
+              let ambiguous = false;
+              let stopTargetsFailedDetail = null;
+              while (!job.resolvedJobId) {
+                if (job.frameOutcome?.ok && job.frameOutcome.res?.data?.result?.job_id) {
+                  job.resolvedJobId = job.frameOutcome.res.data.result.job_id;
+                  displayId = job.resolvedJobId;
+                  break;
                 }
-              }
-              let stillRunning = true;
-              while (Date.now() <= deadline) {
-                const st = await rawClient.request("GET", "/api/jobs/stop-targets", undefined, {
-                  scenario: "abort_cleanup",
-                });
-                const jobs = st.ok ? st.data?.result?.jobs : null;
-                // 查询失败时状态未知，继续等到超时，不能当成任务已消失
-                if (Array.isArray(jobs)) {
-                  const matched = jobs.find((j) => j.job_id === job.id);
-                  if (!matched) {
-                    stillRunning = false;
-                    confirmedStopped = true;
-                    detail = "已发送 stop_framing 并确认结束";
+                const st = await readStopTargets("abort_cleanup");
+                if (!st.ok) {
+                  stopTargetsFailedDetail = st.detail;
+                } else {
+                  const candidates = identifyOwnedFramingCandidates(st.jobs, job.beforeJobIds, job.expectedTarget);
+                  if (candidates.length === 1) {
+                    job.resolvedJobId = candidates[0].job_id;
+                    displayId = job.resolvedJobId;
                     break;
                   }
-                  if (matched.state !== "running") {
-                    // 非 running 即后端标记的“待人工确认停机”
-                    stillRunning = false;
-                    detail = `已发送 stop_framing，但停机结果待人工确认（state=${matched.state}）`;
+                  if (candidates.length > 1) {
+                    ambiguous = true;
+                    detail = `检测到 ${candidates.length} 个新增走边框作业（${candidates.map((c) => c.job_id).join("、")}），无法唯一确认归属，未代停他人作业`;
                     break;
                   }
+                  // candidates.length === 0：只有原请求已明确正常完成或明确在启动前被拒，才可确认无在途走边框
+                  if (job.frameOutcome?.ok && job.frameOutcome.res) {
+                    const fRes = job.frameOutcome.res;
+                    const errCode = extractErrorCode(fRes.data);
+                    if (fRes.ok && fRes.data?.success === true) {
+                      confirmedStopped = true;
+                      detail = "走边框已完成且不在 stop-targets 中";
+                      break;
+                    }
+                    if (!fRes.ok && errCode && PRE_START_REJECTION_CODES.has(errCode)) {
+                      confirmedStopped = true;
+                      detail = `走边框在启动前已被后端拒绝（${errCode}）且不在 stop-targets 中`;
+                      break;
+                    }
+                  }
                 }
-                if (Date.now() >= deadline) break;
+                if (Date.now() >= discoverDeadline) {
+                  detail =
+                    stopTargetsFailedDetail ||
+                    "走边框请求未确认终态且无法按差集与目标唯一认领作业，未触碰其他作业";
+                  break;
+                }
                 await sleep(50);
               }
-              if (stillRunning) {
-                detail = `已发送 stop_framing，但在 ${cleanupTimeoutMs}ms 内未确认退出运行`;
+              if (ambiguous) {
+                confirmedStopped = false;
+              }
+            }
+
+            if (job.resolvedJobId && !confirmedStopped) {
+              const preCheck = await readStopTargets("abort_cleanup");
+              const curEntry = preCheck.ok ? preCheck.jobs.find((j) => j.job_id === job.resolvedJobId) : null;
+              if (!preCheck.ok) {
+                detail = preCheck.detail;
+              } else if (!curEntry) {
+                confirmedStopped = true;
+                detail = "走边框已退出且不在 stop-targets 中";
+              } else if (curEntry.state !== "running") {
+                detail = `走边框已在后端待确认停机列表（state=${curEntry.state}），需人工现场确认停稳`;
+              } else {
+                const stopRes = await cleanupClient.request(
+                  "POST",
+                  "/api/safe-action",
+                  { action: "stop_framing", job_id: job.resolvedJobId, ...connPayload },
+                  { scenario: "abort_cleanup" },
+                );
+                if (!stopRes.ok || !stopRes.data?.success) {
+                  detail = `stop_framing 失败（HTTP ${stopRes.status}：${stopRes.data?.result || "未知错误"}）`;
+                } else {
+                  if (job.framePromise) {
+                    const remain = Math.max(50, deadline - Date.now());
+                    let waitTimer = null;
+                    try {
+                      await Promise.race([
+                        job.framePromise.catch(() => null),
+                        new Promise((resolveWait) => {
+                          waitTimer = setTimeout(resolveWait, remain);
+                        }),
+                      ]);
+                    } finally {
+                      if (waitTimer !== null) clearTimeout(waitTimer);
+                    }
+                  }
+                  const settled = await verifyJobSettledInStopTargets(job.resolvedJobId, {
+                    scenario: "abort_cleanup",
+                    waitMs: Math.max(0, deadline - Date.now()),
+                  });
+                  confirmedStopped = settled.confirmedStopped;
+                  detail = settled.confirmedStopped
+                    ? "已发送 stop_framing 且 stop-targets 确认清空"
+                    : `已发送 stop_framing，但${settled.detail}`;
+                }
               }
             }
           } catch (err) {
-            detail = `stop_framing 异常：${err?.message || err}`;
+            detail = `stop_framing 清理异常：${err?.message || err}`;
           }
           if (confirmedStopped) ownedJobs.delete(job.id);
-          results.push({ id: job.id, kind: "framing", scenario: job.scenario, confirmedStopped, detail });
+          results.push({ id: displayId, kind: "framing", scenario: job.scenario, confirmedStopped, detail });
         } else {
           let confirmedStopped = false;
           let detail = "";
           try {
-            const cancelRes = await rawClient.request(
+            const cancelRes = await cleanupClient.request(
               "POST",
               "/api/workflow",
               { action: "cancel", workflow_id: job.id },
@@ -684,31 +1018,39 @@ export async function runDryRunBench(opts = {}) {
               detail = `cancel 失败（HTTP ${cancelRes.status}：${cancelRes.data?.result || "未知错误"}）`;
             } else {
               let lastStatus = "unknown";
-              let resultUnknown = false;
+              let lastRec = null;
               while (Date.now() <= deadline) {
-                const st = await rawClient.request(
+                const st = await cleanupClient.request(
                   "POST",
                   "/api/workflow",
                   { action: "status", workflow_id: job.id },
                   { scenario: "abort_cleanup" },
                 );
-                const rec = st.data?.result || {};
-                lastStatus = rec.status || lastStatus;
-                resultUnknown = rec.send_result?.result_unknown === true;
-                if (["cancelled", "completed", "failed"].includes(lastStatus)) {
-                  if (resultUnknown) {
-                    detail = `cancel 后终态为 ${lastStatus} 但停机状态未知（result_unknown=true）`;
-                  } else {
-                    confirmedStopped = true;
-                    detail = `已发送 cancel 并确认结束（status=${lastStatus}）`;
+                const rec = st.ok ? st.data?.result : null;
+                if (rec) {
+                  lastRec = rec;
+                  lastStatus = rec.status || lastStatus;
+                  if (["cancelled", "completed", "failed"].includes(lastStatus)) {
+                    break;
                   }
-                  break;
                 }
                 if (Date.now() >= deadline) break;
                 await sleep(50);
               }
-              if (!confirmedStopped && !detail) {
-                detail = `已发送 cancel，但在 ${cleanupTimeoutMs}ms 内未确认结束（status=${lastStatus}）`;
+              if (!["cancelled", "completed", "failed"].includes(lastStatus)) {
+                detail = `已发送 cancel，但在 ${cleanupTimeoutMs}ms 内未进入终态（status=${lastStatus}）`;
+              } else if (isResultUnknownSendResult(lastRec?.send_result)) {
+                detail = `cancel 后终态为 ${lastStatus} 且 send_result.phase=result_unknown，无法确认已物理停稳`;
+              } else {
+                const settled = await verifyJobSettledInStopTargets(job.id, {
+                  scenario: "abort_cleanup",
+                  workflowRec: lastRec,
+                  waitMs: Math.max(0, deadline - Date.now()),
+                });
+                confirmedStopped = settled.confirmedStopped;
+                detail = settled.confirmedStopped
+                  ? `已发送 cancel 且 stop-targets 确认结束（status=${lastStatus}）`
+                  : `已发送 cancel（status=${lastStatus}），但${settled.detail}`;
               }
             }
           } catch (err) {
@@ -718,27 +1060,17 @@ export async function runDryRunBench(opts = {}) {
           results.push({ id: job.id, kind: "workflow", scenario: job.scenario, confirmedStopped, detail });
         }
       }
-      const cleanedIds = new Set(results.map((r) => r.id));
-      const allResults = [...(cleanupSummary?.jobs || []).filter((r) => !cleanedIds.has(r.id)), ...results];
-      const unconfirmedCount = allResults.filter((r) => !r.confirmedStopped).length;
-      cleanupSummary = {
-        triggered: true,
-        reason,
-        jobs: allResults,
-        allConfirmedStopped: unconfirmedCount === 0,
-        unconfirmedCount,
-      };
-      if (unconfirmedCount > 0) {
-        log("[L2] 警告：机器可能仍在运动，请人工确认");
-      }
-      return cleanupSummary;
+      return recordCleanupOutcomes(reason, results);
     })().finally(() => {
       cleanupPromise = null;
     });
     return cleanupPromise;
   };
   const hasUncleanedJobs = () =>
-    [...ownedJobs.keys()].some((id) => !(cleanupSummary?.jobs || []).some((j) => j.id === id));
+    [...ownedJobs.values()].some((job) => {
+      const id = job.resolvedJobId || job.id;
+      return !(cleanupSummary?.jobs || []).some((j) => j.id === id);
+    });
 
   const recordStatus = (scenario, raw) => {
     const extracted = extractStatusFromText(raw);
@@ -765,7 +1097,9 @@ export async function runDryRunBench(opts = {}) {
     const deadline = Date.now() + timeoutMs;
     let last = null;
     while (Date.now() < deadline) {
-      const r = await client.request(
+      checkExternalAbort();
+      if (motionLockReason) return last;
+      const r = await cleanupClient.request(
         "POST",
         "/api/workflow",
         { action: "status", workflow_id: wfId },
@@ -779,6 +1113,8 @@ export async function runDryRunBench(opts = {}) {
       if (rec && targetStatuses.includes(rec.status) && (!predicate || predicate(rec))) {
         return r;
       }
+      checkExternalAbort();
+      if (motionLockReason) return last;
       await sleep(80);
     }
     return last;
@@ -940,6 +1276,7 @@ export async function runDryRunBench(opts = {}) {
 
   const machineLimits = probe.machine_limits || null;
   const homingEnabled = probe.homing_enabled ?? machineLimits?.homing_enabled ?? null;
+  const expectedTarget = expectedTargetFromConnPayload(connPayload, sysInfo, probe);
 
   // 开跑前提示（开关即授权，无交互确认）
   log(DRYRUN_BANNER);
@@ -948,9 +1285,33 @@ export async function runDryRunBench(opts = {}) {
   const selected = Array.isArray(opts.scenarios) && opts.scenarios.length > 0 ? new Set(opts.scenarios) : null;
   const want = (id) => !selected || selected.has(id);
 
+  const settleOwnedWorkflow = async (wfId, scenario, rec, { fail }) => {
+    const settled = await verifyJobSettledInStopTargets(wfId, {
+      scenario,
+      workflowRec: rec,
+      waitMs: 500,
+    });
+    if (settled.confirmedStopped) {
+      ownedJobs.delete(wfId);
+      return true;
+    }
+    recordCleanupOutcomes(`${scenario}_unconfirmed_stop`, [
+      { id: wfId, kind: "workflow", scenario, confirmedStopped: false, detail: settled.detail },
+    ]);
+    fail(
+      `unconfirmed_stop_${scenario}`,
+      "error",
+      "作业停机状态未确认（机器可能仍在运动，请人工确认）",
+      settled.detail,
+      { workflow_id: wfId, status: rec?.status, phase: rec?.send_result?.phase ?? null },
+    );
+    return false;
+  };
+
   const runOne = async (id, name, fn) => {
-    // 前面启动的作业没确认停稳时，不再启动任何运动场景
-    if (!want(id) || dryRunClosedMidway || interruptedSignal || cleanupSummary?.allConfirmedStopped === false) return;
+    checkExternalAbort();
+    // 中断、空跑关闭或前面启动的作业没确认停稳时，不再启动任何运动场景
+    if (!want(id) || motionLockReason || dryRunClosedMidway || interruptedSignal || cleanupSummary?.allConfirmedStopped === false) return;
     const t0 = Date.now();
     const failures = [];
     const fail = (fid, severity, title, message, evidence = null) => {
@@ -978,6 +1339,16 @@ export async function runDryRunBench(opts = {}) {
         note = "空跑中途关闭，未继续";
         log(`[L2] 空跑中途关闭，未继续（场景 ${id}，接口 ${err.route}）`);
         await cleanupOwnedJobs("dry_run_required");
+      } else if (err instanceof MotionLockedError) {
+        fail(
+          `motion_locked_${id}`,
+          "error",
+          "已触发中止锁，禁止继续运动请求",
+          err.message,
+          { reason: err.reason, route: err.route, action: err.action },
+        );
+        note = `已中止（${err.reason}）`;
+        await cleanupOwnedJobs(err.reason);
       } else {
         fail(`exception_${id}`, "error", `${name} 异常`, err?.message || String(err));
         await cleanupOwnedJobs(`exception:${id}`);
@@ -999,7 +1370,8 @@ export async function runDryRunBench(opts = {}) {
     if (signalCleanupTriggered) return;
     signalCleanupTriggered = true;
     interruptedSignal = sig;
-    log(`[L2] 收到中断信号 ${sig}，正在停止本脚本启动的作业…`);
+    lockMotion(`signal:${sig}`);
+    log(`[L2] 收到中断信号 ${sig}，已锁定运动请求，正在停止本脚本启动的作业…`);
     cleanupOwnedJobs(`signal:${sig}`)
       .catch(() => null)
       .finally(() => {
@@ -1032,8 +1404,27 @@ export async function runDryRunBench(opts = {}) {
   try {
     // 1. 走边框（含暂停 / 继续与完成）
     await runOne("dryrun_framing", "走边框（含暂停与继续）", async ({ fail }) => {
-      let frameOutcome = null;
-      let trackedFramingId = null;
+      const beforeStop = await readStopTargets("dryrun_framing");
+      if (!beforeStop.ok) {
+        fail("framing_before_stop_targets_failed", "error", "走边框前查询任务列表失败", beforeStop.detail);
+        return {};
+      }
+      const beforeJobIds = new Set(beforeStop.jobs.map((j) => j.job_id).filter(Boolean));
+      const pendingKey = `pending-framing-${Date.now()}`;
+      const pendingEntry = {
+        id: pendingKey,
+        kind: "framing",
+        pending: true,
+        resolvedJobId: null,
+        beforeJobIds,
+        expectedTarget,
+        scenario: "dryrun_framing",
+        framePromise: null,
+        frameOutcome: null,
+      };
+      // 发请求前先登记：超时 / 断线 / 中断绝不在 .catch() 中删登记
+      ownedJobs.set(pendingKey, pendingEntry);
+
       const framePromise = client
         .request(
           "POST",
@@ -1042,63 +1433,128 @@ export async function runDryRunBench(opts = {}) {
           { scenario: "dryrun_framing" },
         )
         .then((res) => {
-          frameOutcome = { ok: true, res };
-          if (trackedFramingId) ownedJobs.delete(trackedFramingId);
+          pendingEntry.frameOutcome = { ok: true, res };
+          if (res?.data?.result?.job_id) {
+            pendingEntry.resolvedJobId = res.data.result.job_id;
+            pendingEntry.pending = false;
+          }
           return res;
         })
         .catch((err) => {
-          frameOutcome = { ok: false, err };
-          if (trackedFramingId) ownedJobs.delete(trackedFramingId);
+          pendingEntry.frameOutcome = { ok: false, err };
           return null;
         });
-      // 尝试探测运行中的 framing 作业并执行一次 pause / resume（若设备过快已走完则仍验证走边框本身成功）
+      pendingEntry.framePromise = framePromise;
+
+      // 尝试按差集 + 目标匹配唯一认领运行中的 framing 作业并执行一次 pause / resume
       let pausedAndResumed = false;
       const waitStart = Date.now();
-      while (Date.now() - waitStart < 1500 && !frameOutcome && !dryRunClosedMidway && !interruptedSignal) {
-        const st = await client.request("GET", "/api/jobs/stop-targets", undefined, { scenario: "dryrun_framing" });
-        if (frameOutcome || dryRunClosedMidway || interruptedSignal) break;
-        const fJob = (st.data?.result?.jobs || []).find((j) => j.state === "running" && String(j.job_id || "").startsWith("framing-"));
-        if (fJob) {
-          trackedFramingId = fJob.job_id;
-          ownedJobs.set(trackedFramingId, {
-            id: trackedFramingId,
-            kind: "framing",
-            scenario: "dryrun_framing",
-            framePromise,
-          });
-          if (fJob.last_status_report) recordStatus("dryrun_framing", fJob.last_status_report);
-          const pRes = await client.request(
-            "POST",
-            "/api/safe-action",
-            { action: "pause", job_id: fJob.job_id, ...connPayload },
-            { scenario: "dryrun_framing" },
+      while (Date.now() - waitStart < 1500 && !pendingEntry.frameOutcome && !motionLockReason && !dryRunClosedMidway && !interruptedSignal) {
+        checkExternalAbort();
+        if (motionLockReason) break;
+        const st = await readStopTargets("dryrun_framing");
+        if (pendingEntry.frameOutcome || motionLockReason || dryRunClosedMidway || interruptedSignal) break;
+        if (st.ok) {
+          const candidates = identifyOwnedFramingCandidates(st.jobs, beforeJobIds, expectedTarget).filter(
+            (j) => j.state === "running",
           );
-          if (pRes.ok && pRes.data?.success) {
-            await sleep(40);
-            if (frameOutcome || dryRunClosedMidway || interruptedSignal) break;
-            const rRes = await client.request(
+          if (candidates.length > 1) {
+            fail(
+              "framing_ambiguous_ownership",
+              "error",
+              "检测到多个新增走边框作业，无法唯一确认归属",
+              `发现 ${candidates.length} 个新增走边框作业（${candidates.map((c) => c.job_id).join("、")}），未发送 pause/resume`,
+            );
+            break;
+          }
+          if (candidates.length === 1) {
+            const fJob = candidates[0];
+            pendingEntry.resolvedJobId = fJob.job_id;
+            pendingEntry.pending = false;
+            if (fJob.last_status_report) recordStatus("dryrun_framing", fJob.last_status_report);
+            const pRes = await client.request(
               "POST",
               "/api/safe-action",
-              { action: "resume", job_id: fJob.job_id, confirmed: true, ...connPayload },
+              { action: "pause", job_id: fJob.job_id, ...connPayload },
               { scenario: "dryrun_framing" },
             );
-            if (!rRes.ok || !rRes.data?.success) {
-              fail("framing_resume_failed", "error", "继续走边框失败", rRes.data?.result || `HTTP ${rRes.status}`, rRes.data);
+            if (!pRes.ok || !pRes.data?.success) {
+              fail("framing_pause_failed", "error", "暂停走边框失败", pRes.data?.result || `HTTP ${pRes.status}`, pRes.data);
             } else {
-              pausedAndResumed = true;
+              await sleep(40);
+              checkExternalAbort();
+              if (pendingEntry.frameOutcome || motionLockReason || dryRunClosedMidway || interruptedSignal) break;
+              const rRes = await client.request(
+                "POST",
+                "/api/safe-action",
+                { action: "resume", job_id: fJob.job_id, confirmed: true, ...connPayload },
+                { scenario: "dryrun_framing" },
+              );
+              if (!rRes.ok || !rRes.data?.success) {
+                fail("framing_resume_failed", "error", "继续走边框失败", rRes.data?.result || `HTTP ${rRes.status}`, rRes.data);
+              } else {
+                pausedAndResumed = true;
+              }
             }
+            break;
           }
-          break;
         }
         await sleep(25);
       }
+
+      if (motionLockReason || interruptedSignal || dryRunClosedMidway) {
+        // 中止态下绝不阻塞在暂停的 framePromise 上，交由 cleanupOwnedJobs 先停再等
+        await cleanupOwnedJobs(motionLockReason || "framing_aborted");
+        return { note: "走边框已中止" };
+      }
+
       const frameRes = await framePromise;
-      if (trackedFramingId) ownedJobs.delete(trackedFramingId);
-      if (frameOutcome && !frameOutcome.ok) {
-        throw frameOutcome.err;
+      if (pendingEntry.frameOutcome && !pendingEntry.frameOutcome.ok) {
+        throw pendingEntry.frameOutcome.err;
       }
       if (!frameRes?.ok || !frameRes?.data?.success) {
         fail("framing_failed", "error", "走边框失败", frameRes?.data?.result || `HTTP ${frameRes?.status}`, frameRes?.data);
+        const errCode = extractErrorCode(frameRes?.data);
+        if (errCode && PRE_START_REJECTION_CODES.has(errCode)) {
+          const checkAfter = await readStopTargets("dryrun_framing");
+          if (
+            checkAfter.ok &&
+            identifyOwnedFramingCandidates(checkAfter.jobs, beforeJobIds, expectedTarget).length === 0
+          ) {
+            ownedJobs.delete(pendingKey);
+          }
+        }
+        if (ownedJobs.has(pendingKey)) {
+          await cleanupOwnedJobs("framing_failed");
+        }
+        return {};
+      }
+      const finishedJobId = pendingEntry.resolvedJobId || frameRes.data?.result?.job_id || null;
+      if (finishedJobId) {
+        const settled = await verifyJobSettledInStopTargets(finishedJobId, { scenario: "dryrun_framing", waitMs: 500 });
+        if (settled.confirmedStopped) {
+          ownedJobs.delete(pendingKey);
+        } else {
+          recordCleanupOutcomes("framing_unconfirmed_stop", [
+            { id: finishedJobId, kind: "framing", scenario: "dryrun_framing", confirmedStopped: false, detail: settled.detail },
+          ]);
+          fail("framing_unconfirmed_stop", "error", "走边框停机状态未确认", settled.detail);
+          return {};
+        }
+      } else {
+        const checkAfter = await readStopTargets("dryrun_framing");
+        if (
+          checkAfter.ok &&
+          identifyOwnedFramingCandidates(checkAfter.jobs, beforeJobIds, expectedTarget).length === 0
+        ) {
+          ownedJobs.delete(pendingKey);
+        } else {
+          recordCleanupOutcomes("framing_unconfirmed_stop", [
+            { id: pendingKey, kind: "framing", scenario: "dryrun_framing", confirmedStopped: false, detail: checkAfter.ok ? "stop-targets 仍存在新增走边框作业" : checkAfter.detail },
+          ]);
+          fail("framing_unconfirmed_stop", "error", "走边框停机状态未确认", checkAfter.detail || "stop-targets 仍存在新增走边框作业");
+          return {};
+        }
       }
       await queryStatus("dryrun_framing");
       return { note: pausedAndResumed ? "已验证暂停/继续并完成" : "走边框完成" };
@@ -1135,14 +1591,17 @@ export async function runDryRunBench(opts = {}) {
         return {};
       }
       const fin = await pollWorkflow("dryrun_text_small", wfId, ["completed", "failed", "cancelled"], 45_000);
-      if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
-        ownedJobs.delete(wfId);
+      if (motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason);
+        return {};
       }
-      if (fin?.data?.result?.status !== "completed") {
-        fail("text_not_completed", "error", "小文字任务未完成", `终态：${fin?.data?.result?.status}`, fin?.data?.result?.send_result);
+      const rec = fin?.data?.result;
+      if (rec?.status !== "completed") {
+        fail("text_not_completed", "error", "小文字任务未完成", `终态：${rec?.status}`, rec?.send_result);
       }
-      await queryStatus("dryrun_text_small");
-      return { note: `lines=${fin?.data?.result?.send_result?.lines_sent ?? "?"}/${fin?.data?.result?.send_result?.total_lines ?? "?"}` };
+      await settleOwnedWorkflow(wfId, "dryrun_text_small", rec, { fail });
+      if (!motionLockReason) await queryStatus("dryrun_text_small");
+      return { note: `lines=${rec?.send_result?.lines_sent ?? "?"}/${rec?.send_result?.total_lines ?? "?"}` };
     });
 
     // 3. 取消与断点续雕
@@ -1182,6 +1641,10 @@ export async function runDryRunBench(opts = {}) {
         10_000,
         (rec) => rec.status !== "sending" || (rec.send_result?.lines_sent || 0) >= 5,
       );
+      if (motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason);
+        return {};
+      }
       await client.request("POST", "/api/workflow", { action: "cancel", workflow_id: wfId }, { scenario: "dryrun_cancel_and_resume" });
       const stopped = await pollWorkflow(
         "dryrun_cancel_and_resume",
@@ -1190,12 +1653,15 @@ export async function runDryRunBench(opts = {}) {
         15_000,
         (rec) => rec.status !== "cancelled" || rec.send_result?.can_resume !== undefined,
       );
-      if (["cancelled", "failed", "completed"].includes(stopped?.data?.result?.status)) {
-        ownedJobs.delete(wfId);
+      checkExternalAbort();
+      if (motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason);
+        return {};
       }
-      const sr = stopped?.data?.result?.send_result || {};
-      let note = `取消终态=${stopped?.data?.result?.status}`;
-      if (stopped?.data?.result?.status === "cancelled" && sr.can_resume === true && sr.resumable_from_line > 0) {
+      const stoppedRec = stopped?.data?.result;
+      const sr = stoppedRec?.send_result || {};
+      let note = `取消终态=${stoppedRec?.status}`;
+      if (stoppedRec?.status === "cancelled" && sr.can_resume === true && sr.resumable_from_line > 0) {
         const resumed = await client.request(
           "POST",
           "/api/workflow",
@@ -1204,20 +1670,25 @@ export async function runDryRunBench(opts = {}) {
         );
         if (!resumed.ok || !resumed.data?.success) {
           fail("resume_failed", "error", "断点续雕启动失败", resumed.data?.result || `HTTP ${resumed.status}`, resumed.data);
+          await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", stoppedRec, { fail });
         } else {
           const fin = await pollWorkflow("dryrun_cancel_and_resume", wfId, ["completed", "failed", "cancelled"], 45_000);
-          if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
-            ownedJobs.delete(wfId);
+          if (motionLockReason) {
+            await cleanupOwnedJobs(motionLockReason);
+            return {};
           }
-          if (fin?.data?.result?.status !== "completed") {
-            fail("resume_not_completed", "error", "断点续雕未完成", `终态：${fin?.data?.result?.status}`, fin?.data?.result?.send_result);
+          const finRec = fin?.data?.result;
+          if (finRec?.status !== "completed") {
+            fail("resume_not_completed", "error", "断点续雕未完成", `终态：${finRec?.status}`, finRec?.send_result);
           }
+          await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", finRec, { fail });
           note = `已从第 ${sr.resumable_from_line + 1} 行续雕完成`;
         }
       } else {
+        await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", stoppedRec, { fail });
         note += "（固件未证实断点行号，跳过续雕）";
       }
-      await queryStatus("dryrun_cancel_and_resume");
+      if (!motionLockReason) await queryStatus("dryrun_cancel_and_resume");
       return { note };
     });
 
@@ -1307,30 +1778,33 @@ export async function runDryRunBench(opts = {}) {
         if (r.ok && r.data?.success) hitCount += 1;
       }
       const fin = await pollWorkflow("dryrun_live_override", wfId, ["completed", "failed", "cancelled"], 45_000);
-      if (["completed", "failed", "cancelled"].includes(fin?.data?.result?.status)) {
-        ownedJobs.delete(wfId);
+      if (motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason);
+        return {};
       }
-      if (fin?.data?.result?.status !== "completed") {
-        fail("override_job_failed", "error", "倍率测试任务未完成", `终态：${fin?.data?.result?.status}`);
+      const finRec = fin?.data?.result;
+      if (finRec?.status !== "completed") {
+        fail("override_job_failed", "error", "倍率测试任务未完成", `终态：${finRec?.status}`);
       }
-      await queryStatus("dryrun_live_override");
+      await settleOwnedWorkflow(wfId, "dryrun_live_override", finRec, { fail });
+      if (!motionLockReason) await queryStatus("dryrun_live_override");
       return { note: `运行中倍率命中 ${hitCount}/4` };
     });
 
     // 若仍有未收尾的本脚本作业，兜底清理
     if (hasUncleanedJobs()) {
-      await cleanupOwnedJobs(dryRunClosedMidway ? "dry_run_required" : "unfinished_owned_jobs");
+      await cleanupOwnedJobs(dryRunClosedMidway ? "dry_run_required" : motionLockReason || "unfinished_owned_jobs");
     }
 
-    // 最终状态查询并运行 L2 统一检查（若已因 dry_run_required 中止，不再发运动或多余请求）
-    if (!dryRunClosedMidway && !interruptedSignal) {
+    // 最终状态查询并运行 L2 统一检查（若已因 dry_run_required / 中断 / 未停稳锁定，不再发多余请求）
+    if (!dryRunClosedMidway && !interruptedSignal && !motionLockReason) {
       await queryStatus("final");
     }
     const checks = checkDryRunStatusReports({
       reports: statusReports,
       maxFeedMmMin,
       machineLimits,
-      requireFinalIdle: !dryRunClosedMidway && !interruptedSignal,
+      requireFinalIdle: !dryRunClosedMidway && !interruptedSignal && !motionLockReason,
     });
 
     return finalizeArchive({
@@ -1341,6 +1815,9 @@ export async function runDryRunBench(opts = {}) {
       checks,
     });
   } finally {
+    if (opts.abortSignal) {
+      opts.abortSignal.removeEventListener("abort", onExternalAbort);
+    }
     if (installSignals) {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
