@@ -17,7 +17,7 @@ import {
   buildDrawPreviewRequest,
   computeDrawElementsBounds,
   createEmptyDrawLayersState,
-  drawImageFrame,
+  needsDrawImageFrame,
   drawLayersSignature,
   effectiveLayerAir,
   isBitmapDrawElement,
@@ -736,7 +736,7 @@ test("导入图形按图片加工才带紧致 image_frame，手填与纯手绘�
   const tight = { x: 80, y: 20, width: 40, height: 40 };
   const request = (mode, elements, sizes = {}) => buildDrawPreviewRequest({
     form: { ...form, ...sizes }, mode, elements, imageFile: "draw.png",
-    imageFrame: drawImageFrame(elements, mode, { ...form, ...sizes }),
+    imageFrame: needsDrawImageFrame(elements, mode, { ...form, ...sizes }) ? computeDrawElementsBounds(elements) : null,
   }).payload;
   for (const mode of ["raster", "outline"]) {
     assert.deepEqual(request(mode, [svg]).image_frame, tight);
@@ -748,11 +748,12 @@ test("导入图形按图片加工才带紧致 image_frame，手填与纯手绘�
   assert.ok(!("image_frame" in request("vector", [svg, reference])));
   assert.deepEqual(request("vector", [bitmap, svg]).image_frame, { x: 10, y: 20, width: 110, height: 40 });
   assert.ok(!("image_frame" in request("raster", [{ ...svg, opacity: 0 }, text])));
-  assert.equal(drawImageFrame([svg, bitmap], "vector", form, [bitmap]), null);
+  assert.equal(needsDrawImageFrame([svg, bitmap], "vector", form, [bitmap]), false);
+  assert.equal(needsDrawImageFrame([svg], "vector", form, [svg]), true);
   const layersState = assignElementsToDrawLayer(createEmptyDrawLayersState(), [svg], [svg.id], "image").state;
   const built = buildDrawPreviewRequest({
     form, elements: [svg], layersState, layerRecs: SAMPLE_RECS,
-    imageFrame: drawImageFrame([svg], "vector", form, [svg]), imageFile: "draw.png",
+    imageFrame: tight, imageFile: "draw.png",
     rasterImageFile: "layer.png", rasterFrame: tight,
   });
   assert.deepEqual(built.payload.image_frame, tight);

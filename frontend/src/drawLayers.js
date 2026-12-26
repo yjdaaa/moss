@@ -557,19 +557,14 @@ function rotatePoint(px, py, cx, cy, angle) {
   return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos];
 }
 
-/** 仅导入图形按图片加工且尺寸留空时取消主图留白。图片层的独立导出仍用 raster_frame。 */
-export function drawImageFrame(elements, mode, form, rasterLayerElements = null) {
-  if (!form || drawSizeValue(form.width_mm) || drawSizeValue(form.height_mm)) return null;
+/** 主图只有在按导入比例加工图片时才改用实际导出范围。 */
+export function needsDrawImageFrame(elements, mode, form, rasterLayerElements = null) {
+  if (!form || drawSizeValue(form.width_mm) || drawSizeValue(form.height_mm)) return false;
   const visible = (el) => isLaserCanvasElement(el) && Number(el.opacity ?? 100) > 0;
   const imported = (el) => visible(el) && isVectorImageElement(el);
-  if (Array.isArray(rasterLayerElements)) {
-    if (!rasterLayerElements.some(imported)) return null;
-  } else {
-    if (!elements.some(imported)) return null;
-    if (mode === "vector" && !elements.some((el) => visible(el) && isBitmapDrawElement(el))) return null;
-  }
-  // SVG 的元素框在导入时已包含描边外缘（strokeMargins），不再额外扩边。
-  return computeDrawElementsBounds(elements.filter(isLaserCanvasElement));
+  if (Array.isArray(rasterLayerElements)) return rasterLayerElements.some(imported);
+  return elements.some(imported)
+    && (mode !== "vector" || elements.some((el) => visible(el) && isBitmapDrawElement(el)));
 }
 
 /** 计算一组 Excalidraw 元素在画板坐标系下的紧致外框 `{ x, y, width, height }`，供图片层 `raster_frame` 对齐。 */
