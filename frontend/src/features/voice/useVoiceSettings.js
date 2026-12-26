@@ -1,3 +1,4 @@
+import { listenWindowHidden } from "../../windowHidden.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { showConfirm, showAlert } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
@@ -63,9 +64,11 @@ export function useVoiceSettings(active, path) {
 
   useEffect(() => {
     const clear = () => setForm((prev) => prev?.official_mcp_endpoint ? { ...prev, official_mcp_endpoint: "" } : prev);
+    const tray = listenWindowHidden(clear);
     const onVisibility = () => { if (document.hidden) clear(); };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      tray.stop();
       document.removeEventListener("visibilitychange", onVisibility);
       clear();
     };

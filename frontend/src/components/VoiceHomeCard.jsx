@@ -1,3 +1,4 @@
+import { listenWindowHidden } from "../windowHidden.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { JOB_WAKEUP_EVENT } from "../api/client.js";
 import { voiceApi } from "../voiceApi.js";
@@ -138,9 +139,14 @@ export function useHomeAssistant({ active = true }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
-    const hide = () => { if (document.hidden) setToken(""); };
+    const clear = () => setToken("");
+    const tray = listenWindowHidden(clear);
+    const hide = () => { if (document.hidden) clear(); };
     document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
+    return () => {
+      tray.stop();
+      document.removeEventListener("visibilitychange", hide);
+    };
   }, []);
   const snapForm = (f) => JSON.stringify({
     base_url: String(f?.base_url || "").trim(),

@@ -29,6 +29,21 @@
 }
 .m-voice {
   overflow-wrap: anywhere;
+  /* 尚在复用的语音面板跟随外壳的三套配色。 */
+  --ob-ink: var(--m-ink);
+  --ob-ink-2: var(--m-ink-2);
+  --ob-ink-3: var(--m-muted);
+  --ob-raise: var(--m-fill);
+  --ob-raise-2: var(--m-fill-2);
+  --ob-panel: var(--m-surface);
+  --ob-panel-2: var(--m-surface);
+  --ob-well: var(--m-surface-2);
+  --ob-line: var(--m-line);
+  --ob-accent-2: var(--m-acc);
+  --ob-accent-bg: var(--m-sel);
+  --ob-red: var(--m-red-ink);
+  --ob-amber: var(--m-amber-ink);
+  --ob-green: var(--m-green-ink);
 }
 .m-voice-embedded {
   display: grid;
@@ -90,3 +105,18 @@
 .m-voice button:enabled { cursor: pointer; }
 .m-voice :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .m-voice .moss-eye { width: 44px; height: 44px; flex: 0 0 44px; }
+
+.m-voice .voice-event {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--m-line);
+  border-radius: 0;
+  padding: 0;
+}
+.m-voice .voice-private-more,
+.m-voice .xz-tabs { background: var(--m-surface-2); }
+.m-voice .xz-tab { min-height: 44px; }
+.m-voice .xz-tab.is-active { background: var(--m-sel); color: var(--m-sel-ink); }
+.m-voice .btn.btn-ghost { color: var(--m-acc); background: var(--m-fill); box-shadow: none; }
+.m-voice .btn.btn-danger { background: var(--m-red-soft); color: var(--m-red-ink); }
+.m-voice .voice-group-title { color: var(--m-ink); }

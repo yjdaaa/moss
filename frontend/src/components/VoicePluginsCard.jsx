@@ -1,3 +1,4 @@
+import { listenWindowHidden } from "../windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
 import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
@@ -214,9 +215,14 @@ export function useVoicePlugins({ active = true, status = null }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, statusSignal, loading]);
   useEffect(() => {
-    const hide = () => { if (document.hidden) setKeyChanges(emptyKeys()); };
+    const clear = () => setKeyChanges(emptyKeys());
+    const tray = listenWindowHidden(clear);
+    const hide = () => { if (document.hidden) clear(); };
     document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
+    return () => {
+      tray.stop();
+      document.removeEventListener("visibilitychange", hide);
+    };
   }, []);
 
   const set = (name, value) => setConfig((old) => ({ ...old, [name]: value }));

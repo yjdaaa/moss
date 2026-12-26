@@ -1,3 +1,4 @@
+import { listenWindowHidden } from "../../windowHidden.js";
 import React, { useEffect, useState } from "react";
 import { Button, CardBlock, Field, Group, Row, Switch, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../voiceApi.js";
@@ -50,9 +51,14 @@ function Endpoints() {
   const [error, setError] = useState("");
   useVoiceLeaveGuard(extra.trim() && "附加接入点还没添加。");
   useEffect(() => {
-    const hide = () => { if (document.hidden) setExtra(""); };
+    const clear = () => setExtra("");
+    const tray = listenWindowHidden(clear);
+    const hide = () => { if (document.hidden) clear(); };
     document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
+    return () => {
+      tray.stop();
+      document.removeEventListener("visibilitychange", hide);
+    };
   }, []);
   const endpoints = status.mcp?.endpoints || [];
   const max = status.mcp?.max_extra_endpoints ?? 4;

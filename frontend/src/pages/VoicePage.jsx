@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { listenWindowHidden } from "../windowHidden.js";
 import { usePhoneLayout } from "../phoneLayout.js";
 import { LinkButton, Warn } from "../ui/index.js";
 import { VoiceDirtyProvider, VoiceSurfaceVisibleContext } from "../components/VoiceLayout.jsx";
@@ -65,12 +66,19 @@ export function VoicePage({ path, onBack, onNavigate, ...props }) {
   useEffect(() => {
     const el = surface.current;
     const pause = () => el?.querySelectorAll("audio").forEach((audio) => audio.pause());
-    const visibility = () => {
-      setVisible(!document.hidden);
-      if (document.hidden) pause();
+    const hide = () => {
+      setVisible(false);
+      pause();
     };
+    const visibility = () => document.hidden ? hide() : setVisible(true);
+    const tray = listenWindowHidden(hide);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("focus", visibility);
     document.addEventListener("visibilitychange", visibility);
     return () => {
+      tray.stop();
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("focus", visibility);
       document.removeEventListener("visibilitychange", visibility);
       pause();
     };

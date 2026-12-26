@@ -150,6 +150,16 @@ try {
     ...extra,
   });
   const handlers = {
+    voice_speaker_manage: ({ input }) => {
+      assert.equal(input.action, "status");
+      return { sessions: [], speakers: [], recognition_enabled: false, personal_memory_enabled: false };
+    },
+    voice_home_approvals: () => ({ approvals: [], can_control: false }),
+    voice_plugins_status: () => ({
+      settings: { search_host: "https://search.example.test", search_enabled: false },
+      keys: { weather: false, search: false, metaso: false, exa: false, keenable: false, rag: false },
+      system_utc_offset_minutes: 0, llm_native_search: { configured: false, supported: false },
+    }),
     voice_home_status: () => ({ revision: 1, credential_revision: 1, settings: {enabled: false, base_url:"", entities:[]}, key_configured:false, voice_read_enabled:false, voice_control_enabled:false, recovery_only:false }), get_backend_origin: () => "http://127.0.0.1:9666",
     get_desktop_session: () => "a".repeat(64),
     voice_status: () => voiceStatus(),
@@ -818,7 +828,10 @@ try {
     return handlers[command](args);
   });
   await context.addInitScript(() => {
-    window.__TAURI__ = { core: { invoke: (command, args) => window.__fakeInvoke(command, args) }, event: { listen: async () => () => {} } };
+    window.__TAURI__ = { core: { invoke: (command, args) => window.__fakeInvoke(command, args) }, event: { listen: async (name, handler) => {
+      window.addEventListener(name, handler);
+      return () => window.removeEventListener(name, handler);
+    } } };
   });
   const dryRunState = { enabled: false, max_feed_mm_min: 2000, laserConnected: false };
   const dryRunPayload = () => ({
@@ -1201,6 +1214,13 @@ try {
   await visit("mode/off", "官方接入点");
   assert.match(await surface.innerText(), /主接入点[\s\S]*已连接/);
   await page.locator("#voice-extra-endpoint").waitFor();
+  assert.ok(await page.locator("#voice-extra-endpoint-add").isDisabled());
+  for (const id of ["#voice-official-endpoint", "#voice-extra-endpoint"]) await page.locator(id).fill("synthetic-secret");
+  await page.evaluate(() => window.dispatchEvent(new Event("moss:window-hidden")));
+  await page.waitForFunction(() => ["#voice-official-endpoint", "#voice-extra-endpoint"].every(id => document.querySelector(id)?.value === ""));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  assert.equal(await page.locator("#voice-endpoint-primary").count(), 1);
+  assert.equal(await page.locator("#voice-builtin-card").count(), 0);
   await shot("voice-official");
   await visit("tools", "刻东西、查材料、看图");
   await page.locator('[data-tool="laser_workflow_tool"]').getByText(/刻字与图片/).waitFor();
@@ -2234,6 +2254,9 @@ try {
   state.builtin.local.managed_clone_error = "显存不足";
   await page.clock.fastForward(4_100);
   await page.locator("#voice-clone-load-status").filter({ hasText: "显存不足" }).waitFor();
+  await home();
+  await page.locator("#voice-topbar-todo").filter({ hasText: "显存不足" }).click();
+  await onPage("help");
   state.builtin.local.managed_clone_state = "ready";
   state.builtin.local.managed_clone_error = null;
   await page.clock.fastForward(4_100);
