@@ -2416,3 +2416,333 @@ fn polish_jev_connectivity_vs_timeout_and_manifest_tts_paid_consistency() {
 
     builtin.shutdown();
 }
+
+fn install_stub_tts_model(builtin: &BuiltinVoice, model_id: &str) {
+    let spec = local_models::spec(model_id).unwrap();
+    let dir = local_models::install_path(builtin.models.root(), spec);
+    fs::create_dir_all(&dir).unwrap();
+    for rel in spec.required {
+        let f = fs::File::create(dir.join(rel)).unwrap();
+        if *rel == spec.path {
+            f.set_len(spec.size).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn install_fake_speech_script(builtin: &BuiltinVoice, script_body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = builtin.models.speech_runtime_root().join("speech");
+    fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("speech");
+    fs::write(&bin, script_body).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[test]
+fn round2_m1_heavy_local_tts_bench_must_not_deadlock_and_switches_models_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 真实路径：绝不开 heavy_tts_conflict_for_test，安装重型模型 qwen3_tts_0_6b
+    install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
+
+    // 1. 不得自死锁：3 秒内必须返回响应（缺 speech 引擎应返回 409 local_runtime_missing，绝不能卡死）
+    let (tx, rx) = std::sync::mpsc::channel();
+    let base_c = base.clone();
+    let tok_c = token.clone();
+    std::thread::spawn(move || {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let res = client
+            .post(format!("{base_c}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {tok_c}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+            .send()
+            .map(|r| {
+                (
+                    r.status().as_u16(),
+                    r.json::<Value>().unwrap_or(Value::Null),
+                )
+            });
+        let _ = tx.send(res);
+    });
+    let (status, body) = rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("M1：重型本地合成走真实显存冲突检查时卡死（死锁）")
+        .expect("M1：请求超时或断连（疑似死锁）");
+    assert_eq!(status, 409, "无 speech 引擎应返 409：{body}");
+    assert_eq!(body["error"], "local_runtime_missing", "{body}");
+
+    // 2. Unix 下用真子进程桩验证：横评占着重型模型时外部显存检查能看见冲突，横评自己切模型时先放旧再起新不自拦
+    #[cfg(unix)]
+    {
+        install_stub_tts_model(&builtin, "qwen3_tts_1_7b");
+        // 假 speech：devices 立即退出；serve 输出 ready，收到合成请求返回一段合法 24kHz PCM
+        let wav_b64 = {
+            let pcm_bytes: Vec<u8> = vec![0u8; 4800];
+            moss_voice::models::encode_base64(&pcm_bytes)
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
+             printf '{{\"type\":\"ready\"}}\\n'\n\
+             while IFS= read -r line; do\n\
+               id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+               [ -z \"$id\" ] && id=1\n\
+               printf '{{\"type\":\"chunk\",\"id\":\"%s\",\"seq\":0,\"pcm\":\"{wav_b64}\"}}\\n' \"$id\"\n\
+               printf '{{\"type\":\"end\",\"id\":\"%s\"}}\\n' \"$id\"\n\
+             done\n"
+        );
+        install_fake_speech_script(&builtin, &script);
+        let client = blocking_client();
+
+        let r1 = client
+            .post(format!("{base}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+            .send()
+            .unwrap();
+        assert_eq!(
+            r1.status(),
+            200,
+            "首次启动重型本地模型应成功：{}",
+            r1.text().unwrap_or_default()
+        );
+
+        // 外部整链/真实对话视角必须看得到横评正在占用重型显存
+        let ext_local = moss_voice::settings::BuiltinLocal {
+            tts: true,
+            tts_model: "qwen3_tts_1_7b".into(),
+            ..Default::default()
+        };
+        let ext_err = builtin
+            .precheck_chain_vram_conflict(&ext_local, false)
+            .expect_err("横评存活着重型子进程时，外部整链/对话检查必须看到显存冲突");
+        assert_eq!(ext_err.code, "vram_conflict");
+
+        // 横评自己换另一款重型模型：先释放旧进程再起新进程，绝不能误拦自己
+        let r2 = client
+            .post(format!("{base}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_1_7b", "text": "你好"}))
+            .send()
+            .unwrap();
+        assert_eq!(
+            r2.status(),
+            200,
+            "横评自己切换重型模型应先释旧再起新，不能误拦自己：{}",
+            r2.text().unwrap_or_default()
+        );
+    }
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_m2_reopen_switch_does_not_permanently_break_heavy_local_tts() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+
+    install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
+    #[cfg(unix)]
+    {
+        let script = "#!/bin/sh\n\
+             if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
+             sleep 0.1\n\
+             printf '{\"type\":\"fatal\",\"error\":{\"message\":\"reached_real_spawn_after_reopen\"}}\\n'\n";
+        install_fake_speech_script(&builtin, script);
+    }
+
+    // 开启 -> 关闭 -> 再开启（不重启语音服务）
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
+        .unwrap();
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+
+    // 跨平台校验 stopping 标志未被关开关永久置真
+    let bench_ctrl = builtin
+        .debug_tts_bench
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("语音运行中应存在 debug_tts_bench");
+    assert!(
+        !bench_ctrl.is_stopping_for_test(),
+        "M2：关闭调试开关绝不能把横评控制器的 stopping 永久置真"
+    );
+    #[cfg(unix)]
+    {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let res = client
+            .post(format!("http://127.0.0.1:{port}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+            .send()
+            .expect("M2：重开后重型合成不得死锁或超时");
+        let body: Value = res.json().unwrap();
+        let msg = body["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("reached_real_spawn_after_reopen"),
+            "M2：关开关后重开，重型合成必须能走到真正启动子进程，不能因残留 stopping 永远报已取消：{body}"
+        );
+    }
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_s2_disable_switch_broadcasts_cancel_and_does_not_hold_server_lock_waiting_worker() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+    builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+
+    // 模拟在途测试取消通道 + 正在加载/占用横评 worker 锁的慢任务
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx);
+    let bench_ctrl = builtin
+        .debug_tts_bench
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("语音运行中应存在 debug_tts_bench");
+    let worker_held = bench_ctrl.lock_worker_for_test();
+
+    let builtin_bg = builtin.clone();
+    let disable_thread = std::thread::spawn(move || {
+        builtin_bg
+            .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
+            .unwrap();
+    });
+
+    // 等待短时间让关开关跑到回收横评进程一步
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !*cancel_rx.borrow() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        *cancel_rx.borrow(),
+        "S2：关开关必须在等待子进程回收前先广播取消信号"
+    );
+    // 即使横评 worker 锁尚未释放，server 锁也必须已经放开（绝不拿着 server 锁等模型加载结束）
+    let mut server_free = false;
+    let server_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < server_deadline {
+        if builtin.server.try_lock().is_ok() {
+            server_free = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(worker_held);
+    disable_thread.join().unwrap();
+    assert!(
+        server_free,
+        "S2：关开关回收子进程期间绝不能持有 server 锁阻塞状态查询与停服"
+    );
+
+    builtin.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn round2_s3_tts_bench_error_messages_are_scrubbed() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_ws_port = 0;
+    vs.builtin_http_port = 0;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    builtin.start().unwrap();
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+
+    install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
+    let script = "#!/bin/sh\n\
+         if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
+         printf '{\"type\":\"fatal\",\"error\":{\"message\":\"模型文件不存在：/Users/alice/secret_models/qwen.gguf\"}}\\n'\n";
+    install_fake_speech_script(&builtin, script);
+
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let res = client
+        .post(format!("http://127.0.0.1:{port}/debug/v1/tts/synthesize"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({"model_id": "qwen3_tts_0_6b", "text": "你好"}))
+        .send()
+        .expect("S3：请求不应超时");
+    assert_eq!(res.status(), 500);
+    let body: Value = res.json().unwrap();
+    let msg = body["message"].as_str().unwrap_or("");
+    assert!(
+        !msg.contains("/Users/alice") && !msg.contains("secret_models"),
+        "S3：离线合成报错不得原样泄露完整本机路径：{msg}"
+    );
+    assert!(
+        msg.contains("<path>"),
+        "S3：离线合成报错路径应脱敏为 <path>：{msg}"
+    );
+
+    builtin.shutdown();
+}

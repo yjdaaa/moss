@@ -1820,6 +1820,7 @@ impl BuiltinVoice {
 
     /// 校验当前是否已有其他重型本地语音合成进程占着显存（Qwen3-TTS / AudioCpp / 受管克隆 / 离线横评重型进程）。
     /// 同款模型复用原进程时放行；尝试再拉起第二个重型合成时直接返回 409 `vram_conflict`，避免 OOM。
+    /// 锁顺序：仅按 `debug_tts_bench -> DesktopTtsBenchControl::worker` 读取横评占用，调用方严禁在持有 `worker` 锁时进入本函数。
     pub(super) fn check_heavy_tts_vram_conflict(
         &self,
         requested: HeavyTtsRequest<'_>,

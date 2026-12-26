@@ -1743,17 +1743,49 @@ impl BuiltinVoice {
         }
     }
 
-    /// 主动取消全部正在运行中的调试测试（槽位/整链/离线合成）并回收横评缓存子进程。
-    pub(super) fn cancel_active_ai_tests(&self) {
+    /// 仅向当前在途调试测试广播取消信号（纯叶锁、不碰 `debug_tts_bench` 且不阻塞）。
+    pub(super) fn broadcast_cancel_active_ai_tests(&self) {
         if let Ok(list) = self.active_ai_test_cancels.lock() {
             for tx in list.iter() {
                 let _ = tx.send(true);
             }
         }
-        if let Ok(slot) = self.debug_tts_bench.lock()
-            && let Some(ctrl) = slot.as_ref()
+    }
+
+    /// 回收横评单槽缓存子进程（不置 `stopping` 标志，严禁在持有 `server` 锁时调用）。
+    pub(super) fn clear_debug_tts_bench_cached_worker(&self) {
+        let ctrl = self.debug_tts_bench.lock().ok().and_then(|s| s.clone());
+        if let Some(ctrl) = ctrl {
+            let _ = ctrl.clear_cached_worker();
+        }
+    }
+
+    /// 通知当前代宿主调试监听器优雅退出（非阻塞），返回其代次供调用方在释放 `server` 锁后按需等待。
+    pub(super) fn signal_stop_host_debug_listener(&self) -> Option<u64> {
+        if let Ok(mut slot) = self.debug_listener.lock()
+            && let Some(handle) = slot.take()
         {
-            let _ = ctrl.stop_cached_worker();
+            let gen_id = handle.generation;
+            handle.signal_stop();
+            Some(gen_id)
+        } else {
+            None
+        }
+    }
+
+    /// 在未持有 `server` 锁的前提下短暂等待指定代次监听器退出释放套接字（绝不清掉其他代次端口保护）。
+    pub(super) fn wait_for_host_debug_listener_exit(&self, stopped_gen: Option<u64>) {
+        if let Some(gen_id) = stopped_gen {
+            let wait_until = std::time::Instant::now() + Duration::from_millis(500);
+            while self
+                .debug_listener_live_ports
+                .lock()
+                .ok()
+                .is_some_and(|m| m.contains_key(&gen_id))
+                && std::time::Instant::now() < wait_until
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -1893,31 +1925,13 @@ impl BuiltinVoice {
         Ok(actual_port)
     }
 
-    /// 停止宿主持有的 `127.0.0.1` 调试监听：先主动取消全部在途调试测试并回收横评进程，
-    /// 再通知当前代监听器优雅退出并短暂等待当前代释放（绝不清掉其他代次的自环保护）。
+    /// 停止宿主持有的 `127.0.0.1` 调试监听（仅在未持有 `server` 锁时调用）：
+    /// 先广播取消在途测试，再回收横评缓存子进程并等待当前代监听器退出释放套接字。
     pub(super) fn stop_host_debug_listener(&self) {
-        self.cancel_active_ai_tests();
-        let stopped_gen = if let Ok(mut slot) = self.debug_listener.lock()
-            && let Some(handle) = slot.take()
-        {
-            let gen_id = handle.generation;
-            handle.signal_stop();
-            Some(gen_id)
-        } else {
-            None
-        };
-        if let Some(gen_id) = stopped_gen {
-            let wait_until = std::time::Instant::now() + Duration::from_millis(500);
-            while self
-                .debug_listener_live_ports
-                .lock()
-                .ok()
-                .is_some_and(|m| m.contains_key(&gen_id))
-                && std::time::Instant::now() < wait_until
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
+        self.broadcast_cancel_active_ai_tests();
+        let stopped_gen = self.signal_stop_host_debug_listener();
+        self.clear_debug_tts_bench_cached_worker();
+        self.wait_for_host_debug_listener_exit(stopped_gen);
     }
 
     /// 桌面主窗口重新开启调试开关时（签发新令牌）创建全新配额文件（0600 原子写、绑定令牌指纹）并重置内存高水位。

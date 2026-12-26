@@ -379,43 +379,89 @@ impl BuiltinVoice {
         None
     }
 
-    /// 固定锁序 `server -> debug_inject -> debug_listener`：仅在锁内确认尚未被并发重开写入新令牌时才关入口、删文件并回写设置。
+    /// 固定锁序 `server -> debug_inject -> debug_listener`：仅在锁内确认尚未被并发重开写入新令牌时才关门禁、
+    /// 广播取消、关时间窗、删文件并回写设置；子进程回收与监听退出等待一律放到释放 `server` 锁之后。
     fn revoke_debug_inject_after_expiry(
         &self,
         expected_expired_token: Option<&str>,
         close_reason: moss_voice_server::BenchWindowCloseReason,
         close_detail: &str,
     ) {
-        let server_guard = self.server.lock().ok();
-        let mut slot = self
-            .debug_inject
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let still_stale = match (slot.token.as_deref(), expected_expired_token) {
-            (None, _) => true,
-            (Some(cur), Some(exp)) => cur == exp,
-            (Some(_), None) => false,
+        let stopped_gen = {
+            let server_guard = self.server.lock().ok();
+            let mut slot = self
+                .debug_inject
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let still_stale = match (slot.token.as_deref(), expected_expired_token) {
+                (None, _) => true,
+                (Some(cur), Some(exp)) => cur == exp,
+                (Some(_), None) => false,
+            };
+            if !still_stale {
+                return;
+            }
+            *slot = DebugInjectRuntime::default();
+            self.debug_gate.disable();
+            self.broadcast_cancel_active_ai_tests();
+            if let Some(server) = server_guard.as_ref().and_then(|g| g.as_ref()) {
+                server.close_debug_bench_windows(close_reason, close_detail);
+            }
+            let stopped_gen = self.signal_stop_host_debug_listener();
+            remove_debug_files(&self.host.runtime_root.path);
+            let _ = moss_voice::settings::update_voice(&self.settings_file(), |s| {
+                s.builtin_local.debug_text_inject_enabled = false;
+                Ok(())
+            });
+            self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
+            stopped_gen
         };
-        if !still_stale {
-            return;
-        }
-        *slot = DebugInjectRuntime::default();
-        self.debug_gate.disable();
-        if let Some(server) = server_guard.as_ref().and_then(|g| g.as_ref()) {
-            server.on_debug_disabled(close_reason, close_detail);
-        }
-        self.stop_host_debug_listener();
-        remove_debug_files(&self.host.runtime_root.path);
-        let _ = moss_voice::settings::update_voice(&self.settings_file(), |s| {
-            s.builtin_local.debug_text_inject_enabled = false;
-            Ok(())
-        });
+        self.clear_debug_tts_bench_cached_worker();
+        self.wait_for_host_debug_listener_exit(stopped_gen);
+        let server_guard = self.server.lock().ok();
         self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
     }
 
     /// 热切换 `debug_text_inject_enabled`：开启生成 0600 随机令牌并启动宿主持有的 `127.0.0.1` 调试入口；
-    /// 关闭立即作废令牌、关闭全部测试时间窗、删文件并停掉宿主调试入口。整个过程不断开已连接小智。
+    /// 关闭立即作废令牌、广播取消在途测试、关闭全部测试时间窗、删文件并在释放 `server` 锁后回收子进程与停监听。
+    /// 整个过程不断开已连接小智，也绝不拿着 `server` 锁等模型加载结束。
     pub(super) fn set_debug_text_inject_enabled(&self, enabled: bool) -> Result<(), CenterError> {
+        if !enabled {
+            let stopped_gen = {
+                let server_guard = self
+                    .server
+                    .lock()
+                    .map_err(|_| internal("内置语音服务状态锁失败"))?;
+                let mut slot = self
+                    .debug_inject
+                    .lock()
+                    .map_err(|_| internal("本机调试状态锁失败"))?;
+                self.debug_gate.disable();
+                self.broadcast_cancel_active_ai_tests();
+                if let Some(server) = server_guard.as_ref() {
+                    server.close_debug_bench_windows(
+                        moss_voice_server::BenchWindowCloseReason::DebugDisabled,
+                        "调试开关已关闭",
+                    );
+                }
+                let stopped_gen = self.signal_stop_host_debug_listener();
+                *slot = DebugInjectRuntime::default();
+                remove_debug_files(&self.host.runtime_root.path);
+                moss_voice::settings::update_voice(&self.settings_file(), |s| {
+                    s.builtin_local.debug_text_inject_enabled = false;
+                    Ok(())
+                })
+                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+                self.sync_live_voice_ports_for(server_guard.as_ref());
+                stopped_gen
+            };
+            self.clear_debug_tts_bench_cached_worker();
+            self.wait_for_host_debug_listener_exit(stopped_gen);
+            let server_guard = self.server.lock().ok();
+            self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
+            return Ok(());
+        }
+
         let server_guard = self
             .server
             .lock()
@@ -424,25 +470,6 @@ impl BuiltinVoice {
             .debug_inject
             .lock()
             .map_err(|_| internal("本机调试状态锁失败"))?;
-        if !enabled {
-            self.debug_gate.disable();
-            if let Some(server) = server_guard.as_ref() {
-                server.on_debug_disabled(
-                    moss_voice_server::BenchWindowCloseReason::DebugDisabled,
-                    "调试开关已关闭",
-                );
-            }
-            self.stop_host_debug_listener();
-            *slot = DebugInjectRuntime::default();
-            remove_debug_files(&self.host.runtime_root.path);
-            moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                s.builtin_local.debug_text_inject_enabled = false;
-                Ok(())
-            })
-            .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-            self.sync_live_voice_ports_for(server_guard.as_ref());
-            return Ok(());
-        }
 
         let issued_at = unix_now_secs();
         let expires_at = issued_at.saturating_add(DEBUG_TOKEN_TTL_SECS);
@@ -454,18 +481,22 @@ impl BuiltinVoice {
             return Err(internal(err));
         }
 
-        let rollback = |server_opt: Option<&VoiceServer>, slot: &mut DebugInjectRuntime| {
-            self.debug_gate.disable();
-            if let Some(server) = server_opt {
-                server.on_debug_disabled(
-                    moss_voice_server::BenchWindowCloseReason::DebugDisabled,
-                    "调试开关开启回滚",
-                );
-            }
-            self.stop_host_debug_listener();
-            *slot = DebugInjectRuntime::default();
-            remove_debug_files(&self.host.runtime_root.path);
-        };
+        let rollback_in_lock =
+            |server_opt: Option<&VoiceServer>, slot: &mut DebugInjectRuntime| -> Option<u64> {
+                self.debug_gate.disable();
+                self.broadcast_cancel_active_ai_tests();
+                if let Some(server) = server_opt {
+                    server.close_debug_bench_windows(
+                        moss_voice_server::BenchWindowCloseReason::DebugDisabled,
+                        "调试开关开启回滚",
+                    );
+                }
+                let stopped_gen = self.signal_stop_host_debug_listener();
+                *slot = DebugInjectRuntime::default();
+                remove_debug_files(&self.host.runtime_root.path);
+                self.sync_live_voice_ports_for(server_opt);
+                stopped_gen
+            };
 
         self.debug_gate
             .set_on_expired(Some(self.make_on_expired_callback(token.clone())));
@@ -479,8 +510,13 @@ impl BuiltinVoice {
         let bound_port = match self.ensure_host_debug_listener(preferred_port, expires_at) {
             Ok(port) => port,
             Err(msg) => {
-                rollback(server_guard.as_ref(), &mut slot);
-                self.sync_live_voice_ports_for(server_guard.as_ref());
+                let stopped_gen = rollback_in_lock(server_guard.as_ref(), &mut slot);
+                drop(slot);
+                drop(server_guard);
+                self.clear_debug_tts_bench_cached_worker();
+                self.wait_for_host_debug_listener_exit(stopped_gen);
+                let g = self.server.lock().ok();
+                self.sync_live_voice_ports_for(g.as_ref().and_then(|s| s.as_ref()));
                 return Err(CenterError::new("debug_api_start_failed", 500, msg));
             }
         };
@@ -493,8 +529,13 @@ impl BuiltinVoice {
             token_file: DEBUG_TOKEN_REL.into(),
         };
         if let Err(err) = write_meta_file(&self.debug_dir(), &self.debug_meta_path(), &meta) {
-            rollback(server_guard.as_ref(), &mut slot);
-            self.sync_live_voice_ports_for(server_guard.as_ref());
+            let stopped_gen = rollback_in_lock(server_guard.as_ref(), &mut slot);
+            drop(slot);
+            drop(server_guard);
+            self.clear_debug_tts_bench_cached_worker();
+            self.wait_for_host_debug_listener_exit(stopped_gen);
+            let g = self.server.lock().ok();
+            self.sync_live_voice_ports_for(g.as_ref().and_then(|s| s.as_ref()));
             return Err(internal(err));
         }
         slot.token = Some(token);
@@ -505,8 +546,13 @@ impl BuiltinVoice {
             s.builtin_local.debug_text_inject_enabled = true;
             Ok(())
         }) {
-            rollback(server_guard.as_ref(), &mut slot);
-            self.sync_live_voice_ports_for(server_guard.as_ref());
+            let stopped_gen = rollback_in_lock(server_guard.as_ref(), &mut slot);
+            drop(slot);
+            drop(server_guard);
+            self.clear_debug_tts_bench_cached_worker();
+            self.wait_for_host_debug_listener_exit(stopped_gen);
+            let g = self.server.lock().ok();
+            self.sync_live_voice_ports_for(g.as_ref().and_then(|s| s.as_ref()));
             return Err(CenterError::new("voice_settings_write_failed", 500, msg));
         }
         self.sync_live_voice_ports_for(server_guard.as_ref());
