@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readRuntimeSettings, resolveHostBinary } from "../laser-bench/bench-common.mjs";
+import { detectPlaywrightBrowser, parseGeometryCliArgs } from "../laser-bench/laser-geometry-bench.mjs";
 import {
   LOCAL_ASR_CATALOG,
   discoverInstalledLocalModels,
@@ -392,6 +393,14 @@ export function resolveValidatedScenarios(testDef, parsedFlags) {
     const valid = new Set(testDef.runner?.valid_scenarios || []);
     for (const id of requested) if (!valid.has(id)) throw makeArgError(`laser.dryrun 场景不存在：${id}（有效：${[...valid].join(", ")}）`);
     return requested;
+  }
+  if (kind === "laser_geometry") {
+    const rawArgs = [];
+    for (const { flag, value } of parsedFlags) {
+      rawArgs.push(...(value === true ? [flag] : [flag, String(value)]));
+    }
+    const parsed = parseGeometryCliArgs(rawArgs);
+    return parsed.cases;
   }
   return requested;
 }
@@ -1174,6 +1183,41 @@ const CHILD_TRANSLATORS = {
     return childOut("passed", 0, defaultEvidence, passed, passed, 0);
   },
 
+  laser_geometry: ({ childExitCode, summary, stderr }) => {
+    if (childExitCode === 4) {
+      return childOut("error", 4, "software", 0, 0, 0, stderr.trim() || "laser.geometry 参数错误", "使用 describe laser.geometry 查看合法参数。");
+    }
+    if (childExitCode === 3 || summary?.precheckBlocked === true || summary?.status === "not_tested") {
+      return childOut(
+        "not_tested",
+        3,
+        "software",
+        0,
+        0,
+        0,
+        summary?.blockReason || stderr.trim() || "缺少浏览器或 moss-host，未测",
+        summary?.nextStep || "请运行 doctor 查看缺失前提。",
+      );
+    }
+    if (!summary) {
+      return childOut("error", 1, "software", 0, 0, 0, `laser.geometry 未生成 summary.json（exit=${childExitCode}）`, "检查 stderr 与 moss-host / 浏览器状态。");
+    }
+    const total = Number(summary.totalCases) || 0;
+    const passed = Number(summary.passedCases) || 0;
+    const failed = Number(summary.failedCases) || 0;
+    const errored = Number(summary.errorCases) || 0;
+    if (total === 0) {
+      return childOut("error", 1, "software", 0, 0, 0, "实际执行图形用例数为 0，拒绝判为通过", "检查 --case 或 --svg 参数。");
+    }
+    if (errored > 0 || summary.status === "error") {
+      return childOut("error", 1, "software", total, passed, Math.max(failed + errored, 1), `图形比对执行出错（通过 ${passed}/${total}，出错 ${errored}，失败 ${failed}）`, "查看子归档 report.md 与 diffs/。");
+    }
+    if (childExitCode !== 0 || failed > 0 || passed < total) {
+      return childOut("failed", 1, "software", total, passed, Math.max(failed, total - passed, 1), `图形比对存在未通过用例（通过 ${passed}/${total}，失败 ${failed}）`, "查看子归档 report.md 与 diffs/ 差异图定位偏差。");
+    }
+    return childOut("passed", 0, "software", passed, passed, 0);
+  },
+
   laser_readonly: ({ childExitCode, summary }) => {
     if (summary?.precheckBlocked === true) return childOut("not_tested", 3, "device_readonly", 0, 0, 0, summary.blockReason || "L1 只读核对预检未通过（未触碰设备）", "确认 MOSS 运行中、激光机已连接且空闲后重试。");
     if (childExitCode === 2 || (summary?.safetyViolationCount ?? 0) > 0) return childOut("failed", 2, "device_readonly", summary?.connected ? 1 : 0, 0, 1, `L1 只读核对发现安全类问题（${summary?.safetyViolationCount ?? 1} 项）`, "查看子归档 report.md 与 firmware.json。");
@@ -1360,11 +1404,14 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     makeTargetResult(testDef, startedAt, { reason, next_step: nextStep, ...extra, notes: [...baseNotes, ...(extra.notes || [])] });
 
   // 1. 前提与费用门禁（未过门禁 0 次子进程、0 次上游请求）
-  if ((kind === "laser_sim" || kind === "laser_gcode" || kind === "ui_e2e") && !hasHostBinary()) {
+  if ((kind === "laser_sim" || kind === "laser_gcode" || kind === "laser_geometry" || kind === "ui_e2e") && !hasHostBinary()) {
     return notTested("找不到已构建的 moss-host 可执行文件", "先执行 cargo build -p moss-host --release。");
   }
-  if ((kind === "ui_browser" || (kind === "ui_e2e" && !flagMap.get("--api-only"))) && !hasPlaywrightInstalled()) {
-    return notTested("未安装前端 Playwright 依赖（frontend/node_modules/playwright 不存在）", "在 frontend/ 执行 npm ci 安装依赖（ui.e2e 可加 --api-only）。");
+  if (kind === "laser_geometry" || kind === "ui_browser" || (kind === "ui_e2e" && !flagMap.get("--api-only"))) {
+    const browserState = detectPlaywrightBrowser();
+    if (!browserState.available) {
+      return notTested(browserState.reason, browserState.howToFix || "在 frontend/ 执行 npm ci 并确认 Chrome/Edge 或执行 npx playwright install chromium。");
+    }
   }
   if (kind === "laser_readonly" || kind === "laser_dryrun") {
     const probe = await probeLocalLaserWeb({ runtimeDir });
@@ -1463,7 +1510,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   }
   if (effectiveModelsArg && (kind === "voice_asr" || isRegressionAsrOnly)) childArgs.push("--models", effectiveModelsArg);
   if (["laser_readonly", "laser_dryrun", "voice_asr", "voice_tts", "voice_live", "voice_e2e", "voice_regression"].includes(kind)) childArgs.push("--runtime-dir", resolve(runtimeDir));
-  if (childOutDir && ["laser_sim", "laser_gcode", "laser_readonly", "laser_dryrun", "voice_asr", "voice_tts", "voice_live", "voice_e2e", "voice_regression"].includes(kind)) childArgs.push("--out-dir", childOutDir);
+  if (childOutDir && ["laser_sim", "laser_gcode", "laser_geometry", "laser_readonly", "laser_dryrun", "voice_asr", "voice_tts", "voice_live", "voice_e2e", "voice_regression"].includes(kind)) childArgs.push("--out-dir", childOutDir);
   if (kind === "voice_endpoint_review") childArgs.push("--dir", resolveProcessTraceDir(runtimeDir), "--json");
 
   const runOut = await spawnNodeScript(scriptAbs, childArgs, { cwd: REPO_ROOT, onChild, forwardToStderr: !jsonMode });
@@ -1523,6 +1570,7 @@ export async function runDoctor({ runtimeDir = null } = {}) {
   const hostBin = hasHostBinary();
   const helperBin = Boolean(resolveHelperExe(""));
   const pwReady = hasPlaywrightInstalled();
+  const browserState = detectPlaywrightBrowser();
   const localAsr = discoverInstalledLocalModels(rt).map((m) => m.id);
   const traceDir = resolveProcessTraceDir(rt);
   const corpusCount = loadLabeledCorpus(join(rt, "asr-corpus"), traceDir).length;
@@ -1555,7 +1603,14 @@ export async function runDoctor({ runtimeDir = null } = {}) {
     regression_cases: chk(regCount > 0, "user", regCount ? `已找到 ${regCount} 条回归用例` : "未找到问题回归用例", "请用户在对话记录点击「这轮有问题」保存用例。"),
     process_trace_logs: chk(traceDays > 0, "user", traceDays ? `已找到 ${traceDays} 天过程记录` : "未找到过程记录目录", "请用户在语音中心开启完整过程记录。"),
     frontend_deps: chk(pwReady, "ai", pwReady ? "frontend/node_modules/playwright 已就绪" : "缺少 frontend/node_modules/playwright", "在 frontend/ 执行 npm ci。"),
-    playwright_browser: chk(pwReady, "ai", pwReady ? "Playwright 依赖已安装" : "未安装 Playwright", "确认 Chrome/Edge 或执行 npx playwright install chromium。"),
+    playwright_browser: chk(
+      browserState.available,
+      "ai",
+      browserState.available
+        ? (browserState.channel ? `浏览器可用（channel=${browserState.channel}）` : "Playwright 浏览器可执行文件已就绪")
+        : browserState.reason,
+      browserState.howToFix || "确认 Chrome/Edge 或执行 npx playwright install chromium。",
+    ),
     user_confirm: chk(true, "user", "需运行前征得用户同意", "真机或付费测试须先问用户。"),
     camera_connected: (() => {
       if (!manifestState.connected) {

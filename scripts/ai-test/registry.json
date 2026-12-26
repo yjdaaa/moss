@@ -28,6 +28,9 @@
   ],
   "internal_helpers": [
     "scripts/laser-bench/bench-common.mjs",
+    "scripts/laser-bench/gcode-geometry.mjs",
+    "scripts/laser-bench/geometry-cases.mjs",
+    "scripts/laser-bench/geometry-compare.mjs",
     "scripts/laser-bench/invariants.mjs",
     "scripts/laser-bench/sim-grbl.mjs",
     "scripts/voice-bench/bench-common.mjs",
@@ -65,6 +68,19 @@
         "default_scenarios": ["gen_text", "gen_image", "gen_draw", "gen_material_matrix", "gen_wizard_patterns"]
       },
       "docs": ["scripts/laser-bench/README.md", "docs/developer/safety.md"]
+    },
+    {
+      "id": "laser.geometry",
+      "domain": "laser",
+      "title": "激光图形几何准确性比对（画板/SVG/文字/图片）",
+      "description": "在隔离 moss-host 与真实浏览器中运行 22 项内置图形比对（或 --svg 指定单个 SVG），用独立参照物比对实际 G-code 出光段的尺寸、位置、镜像/旋转、双向轮廓距离、光斑填充面积、孔洞与白色遮挡留白及重复刻，产出三联分色差异图；零费用、不碰真机。",
+      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "requires": ["moss_host_binary", "frontend_deps", "playwright_browser"], "evidence": "software", "status": "ready",
+      "runner": {
+        "type": "script", "kind": "laser_geometry", "script": "scripts/laser-bench/laser-geometry-bench.mjs",
+        "allowed_args": ["--case", "--svg", "--style", "--width", "--keep-runtime"]
+      },
+      "docs": ["scripts/laser-bench/README.md", ".agents/skills/moss-test/SKILL.md"]
     },
     {
       "id": "laser.readonly",
