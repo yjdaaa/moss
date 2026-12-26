@@ -40,7 +40,7 @@ import {
 } from "../../repeatSendGuard.js";
 
 const BACKEND_CONFIG_KEYS = DRAW_BACKEND_CONFIG_KEYS;
-const CONFIG_KEYS = BACKEND_CONFIG_KEYS;
+const CONFIG_KEYS = [...BACKEND_CONFIG_KEYS, "origin"];
 
 export function useDrawScenePersistence({
   initialScene,
@@ -489,6 +489,7 @@ export function useDrawScenePersistence({
   };
 
   return {
+    lastPreviewHydrated,
     syncDrawStateToBackend,
     persistLayersWithScene,
     handleExcalidrawChange,

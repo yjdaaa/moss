@@ -13,6 +13,7 @@ import {
   framingConfirmText,
 } from "../../drawConnection.js";
 import { drawFramingExtent } from "../../registrationState.js";
+import { estopPressCount } from "../../estopBus.js";
 import { runExclusive } from "../../workbenchParams.js";
 
 /**
@@ -77,6 +78,7 @@ export function useDrawFraming({
       const payload = buildDrawFramingPayload(form, width, height, outline, frame);
       const effectiveWidth = payload.max_x - payload.min_x;
       const effectiveHeight = payload.max_y - payload.min_y;
+      const press = estopPressCount();
       const confirmed = await showConfirmFn(
         framingConfirmText(form, effectiveWidth, effectiveHeight, outline?.length || 0, registered),
         {
@@ -86,7 +88,7 @@ export function useDrawFraming({
           cancelText: "取消",
         },
       );
-      if (!confirmed) {
+      if (!confirmed || press !== estopPressCount()) {
         setStatus("已取消走边框，机器未移动");
         return;
       }

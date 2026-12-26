@@ -30,6 +30,7 @@ import {
   safeBrowserStorage,
 } from "../../drawConnection.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../../estopResumeState.js";
+import { estopPressCount } from "../../estopBus.js";
 import { estopTargetArgs, estopTargetFromDescription } from "../../globalEstop.js";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
@@ -86,6 +87,7 @@ export function useDrawJob({
 
   const dryRunStatusRef = useRef(dryRunStatus);
   dryRunStatusRef.current = dryRunStatus;
+  const confirmPressRef = useRef(estopPressCount());
   const confirmDryRunRef = useRef(null);
   const resumeFlowRef = useRef(false);
   const inFlightJobsRef = useRef(new Map());
@@ -352,11 +354,13 @@ export function useDrawJob({
     if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
       setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
     }
+    confirmPressRef.current = estopPressCount();
     confirmDryRunRef.current = isDryRunEnabled(dryRunStatusRef.current);
     setConfirmOpen(true);
   }
 
   async function confirmSend(offlineSd = false) {
+    if (confirmPressRef.current !== estopPressCount()) return;
     const form = formRef.current;
     if (!workflowId || !drawTargetReady(form)) {
       setStatus(workflowId ? drawTargetMissingText(form) : "请先生成预览");
@@ -509,6 +513,7 @@ export function useDrawJob({
         dryRunStatus,
         forceRepeat: indeterminateWorkflowIdsRef.current.has(workflowId),
       });
+      const press = estopPressCount();
       const confirmed = await showConfirmFn(resumePrompt.message, {
         title: resumePrompt.title,
         tone: "warning",
@@ -517,7 +522,7 @@ export function useDrawJob({
         confirmText: resumePrompt.confirmText,
         cancelText: "取消",
       });
-      if (!confirmed) {
+      if (!confirmed || press !== estopPressCount()) {
         setStatus("已取消断点续雕确认，机器未启动");
         return;
       }

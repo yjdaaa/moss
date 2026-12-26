@@ -32,6 +32,7 @@ import {
   timeEstimateNote,
 } from "../../fillOptions.js";
 import { applyPreviewFingerprintSuccess } from "../../repeatSendGuard.js";
+import { shouldRetryWithoutReplaceDraft } from "../../engrave/useEngravePreview.js";
 import { manualParamsPayload } from "../../workbenchParams.js";
 
 const RAW_UPLOAD_THRESHOLD_BYTES = 128 * 1024;
@@ -90,6 +91,9 @@ export function useDrawPreview({
   showAlertFn = showAlert,
   showConfirmFn = showConfirm,
 }) {
+  const draftIdRef = useRef("");
+  const [invalidatedId, setInvalidatedId] = useState("");
+  const [previewError, setPreviewError] = useState("");
   const [busy, setBusy] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
   const [result, setResult] = useState(null);
@@ -158,10 +162,13 @@ export function useDrawPreview({
   };
 
   const currentFormSig = buildDrawFormSig();
-  const previewStale = Boolean(workflowId) && isDrawPreviewStale(previewSnap, {
-    sceneRev,
-    formSig: currentFormSig,
-  });
+  const inputKey = JSON.stringify([sceneRev, currentFormSig]);
+  const inputRef = useRef(inputKey);
+  inputRef.current = inputKey;
+  const previewStale = Boolean(workflowId) && (
+    workflowId === invalidatedId || !previewSnap?.formSig ||
+    isDrawPreviewStale(previewSnap, { sceneRev, formSig: currentFormSig })
+  );
   const previewStaleRef = useRef(previewStale);
   previewStaleRef.current = previewStale;
 
@@ -179,24 +186,29 @@ export function useDrawPreview({
       }
     : null;
 
-  const generatePreview = useCallback(async () => {
+  const generatePreview = useCallback(async (automatic = false) => {
+    const report = (message, options) => {
+      setPreviewError(message);
+      if (automatic !== true) void showAlertFn(message, options);
+    };
     if (busy) {
       setStatus("正在导出并解算画板预览，请勿重复点击...");
       return;
     }
-    if (workflowId && !previewStale) {
+    if (workflowId && !previewStale && automatic !== true) {
       const ok = await showConfirmFn("当前画布和参数没有变化且已生成过预览，确认要重新生成吗？", {
         title: "重新生成确认",
         confirmText: "重新生成预览",
         cancelText: "保留当前预览",
       });
-      if (!ok) return;
+      if (!ok || inputRef.current !== inputKey) return;
     }
+    setPreviewError("");
     setFramingNote?.("");
     const dimCheck = validateDrawDimensions(form, { maxWidthMm, maxHeightMm });
     if (dimCheck.error) {
       setStatus(`成品尺寸有误：${dimCheck.error}`);
-      void showAlertFn(dimCheck.error, { title: "成品尺寸超出雕刻范围", tone: "warning" });
+      report(dimCheck.error, { title: "成品尺寸超出雕刻范围", tone: "warning" });
       return;
     }
     const manual = !hasAssignedLayers
@@ -209,7 +221,7 @@ export function useDrawPreview({
       : null;
     if (manual?.error) {
       setStatus(`自定义参数有误：${manual.error}`);
-      void showAlertFn(manual.error, { title: "自定义参数不对", tone: "warning" });
+      report(manual.error, { title: "自定义参数不对", tone: "warning" });
       return;
     }
 
@@ -221,7 +233,7 @@ export function useDrawPreview({
         if (!checked.valid) {
           const msg = `${label}层参数有误：${checked.firstError}`;
           setStatus(msg);
-          void showAlertFn(msg, { title: "图层参数不对", tone: "warning" });
+          report(msg, { title: "图层参数不对", tone: "warning" });
           return;
         }
       }
@@ -251,12 +263,12 @@ export function useDrawPreview({
       : [];
     if (imagePayload.error) {
       setStatus(`转图片设置有误：${imagePayload.error}`);
-      void showAlertFn(imagePayload.error, { title: "转图片设置不对", tone: "warning" });
+      report(imagePayload.error, { title: "转图片设置不对", tone: "warning" });
       return;
     }
     if (!hasAssignedLayers && selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback && selection.length === 0) {
       setStatus("请先在画布上选中要刻的图形，或取消“只刻选中的图形”");
-      void showAlertFn("请先在画布上选中要刻的图形（可框选或按住 Shift 多选），或取消勾选“只刻选中的图形”。", {
+      report("请先在画布上选中要刻的图形（可框选或按住 Shift 多选），或取消勾选“只刻选中的图形”。", {
         title: "没有选中图形",
         tone: "warning",
       });
@@ -264,12 +276,13 @@ export function useDrawPreview({
     }
     if (fillPayload.error) {
       setStatus(`填充设置有误：${fillPayload.error}`);
-      void showAlertFn(fillPayload.error, { title: "填充设置不对", tone: "warning" });
+      report(fillPayload.error, { title: "填充设置不对", tone: "warning" });
       return;
     }
     const actionSeq = ++previewActionSeqRef.current;
     previewBusySeqRef.current = actionSeq;
     setBusy(true);
+    const outdated = () => previewActionSeqRef.current !== actionSeq || inputRef.current !== inputKey;
     setStatus("导出画板中...");
     try {
       const liveSceneElements = excalidrawAPI?.getSceneElements?.() || canvasElements;
@@ -303,7 +316,7 @@ export function useDrawPreview({
         prepareImageInput(blob, "draw-canvas.png"),
         prepareImageInput(rasterBlob, "draw-raster-layer.png"),
       ]);
-      if (previewActionSeqRef.current !== actionSeq) return;
+      if (outdated()) return;
       const built = buildDrawPreviewRequest({
         form,
         mode: modeSnapshot,
@@ -330,12 +343,30 @@ export function useDrawPreview({
       });
       if (built.error) {
         setStatus(built.error);
-        void showAlertFn(built.error, { title: "图层设置不对", tone: "warning" });
+        report(built.error, { title: "图层设置不对", tone: "warning" });
         return;
       }
       setStatus("上传并生成预览中...");
-      const res = await postJsonFn("/api/draw/preview", built.payload);
-      if (previewActionSeqRef.current !== actionSeq) return;
+      const replaceId = draftIdRef.current || (result?.result?.draft ? workflowId : "");
+      const request = (id) => postJsonFn("/api/draw/preview", {
+        ...built.payload,
+        origin: form.origin === "lower_left" ? "lower_left" : "center",
+        draft: true,
+        ...(id ? { replace_draft_id: id } : {}),
+      });
+      // 原子替换后旧编号可能已不存在，即使用户又撤销到原图也须重算。
+      if (replaceId) setInvalidatedId(replaceId);
+      let res = await request(replaceId);
+      if (replaceId && !outdated() && shouldRetryWithoutReplaceDraft(res)) {
+        draftIdRef.current = "";
+        res = await request("");
+      }
+      // 迟到的草稿只保留可回收的编号，绝不展示或用于发送。
+      if (res.ok && res.data?.success) {
+        const record = res.data.result;
+        draftIdRef.current = record?.draft === false ? "" : record?.workflow_id || "";
+      }
+      if (outdated()) return;
       const data = res.data || { success: false, result: `HTTP ${res.status}` };
       setJobStatusUnknown(false);
       setResult(data);
@@ -362,11 +393,13 @@ export function useDrawPreview({
           timeEstimateNote(artifacts.time_estimate),
         ].filter(Boolean).join("；"));
       } else {
+        setPreviewError(typeof data.result === "string" ? data.result : "预览失败");
         setPreviewSnap(null);
         setStatus((typeof data.result === "string" && data.result) || "预览失败");
       }
     } catch (error) {
-      if (previewActionSeqRef.current !== actionSeq) return;
+      if (outdated()) return;
+      setPreviewError(String(error.message || error));
       setStatus(`失败：${error.message || error}`);
       setResult({ success: false, result: String(error.message || error) });
     } finally {
@@ -381,6 +414,8 @@ export function useDrawPreview({
     busy,
     canvasElements,
     currentFormSig,
+    inputKey,
+    result,
     customFeed,
     customParams,
     customPasses,
@@ -430,6 +465,8 @@ export function useDrawPreview({
     previewStaleRef,
     previewActionSeqRef,
     previewBusySeqRef,
+    previewError,
+    inputKey,
     currentFormSig,
     buildDrawFormSig,
     web,

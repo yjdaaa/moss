@@ -228,6 +228,7 @@ export function drawOriginNote(record) {
       ? record.artifacts.origin_note
       : "开刻前激光头必须停在第 2 个对位标记上（记录第 2 点时的位置）";
   }
+  if (record?.artifacts?.origin === "center") return "开刻前把激光头移到图案中心（走边框与正式开刻共用该起点）";
   return "开刻前把激光头移到作品左下角（走边框与正式开刻共用该起点）";
 }
 
@@ -247,7 +248,7 @@ export function drawFramingExtent(record) {
       height: Math.round((box.max_y - box.min_y) * 1000) / 1000,
     };
   }
-  if (record?.registration) {
+  if (record?.registration || record?.artifacts?.origin === "center") {
     return null;
   }
   const summary = record?.draw_lab?.job_summary;

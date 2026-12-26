@@ -44,6 +44,7 @@ import { effectiveDrawAiRasterPxPerMm } from "../drawAiGenerate.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
 import { useDrawForm } from "../features/draw/useDrawForm.js";
 import { useDrawClear } from "../features/draw/useDrawClear.js";
+import { useAutoDrawDraft } from "../features/draw/useAutoDrawDraft.js";
 import { useDrawPreview } from "../features/draw/useDrawPreview.js";
 import { useDrawJob } from "../features/draw/useDrawJob.js";
 import { useDrawFraming } from "../features/draw/useDrawFraming.js";
@@ -149,7 +150,6 @@ export function DrawPage({
   const hasAssignedLayers = layersMembership.hasAssignedLayers;
   const [layersPanelOpen, setLayersPanelOpen] = useState(() => hasAssignedLayers);
   const excalidrawApiRef = useRef(null);
-  const openDrawerRef = useRef(null);
   const syncDrawStateToBackendRef = useRef(null);
   const previewSinkRef = useRef({});
   const setFramingNoteProxy = useCallback((v) => previewSinkRef.current.setFramingNote?.(v), []);
@@ -295,6 +295,7 @@ export function DrawPage({
     web,
     jobSummary,
     generatePreview,
+    inputKey,
   } = useDrawPreview({
     form,
     drawMode,
@@ -335,7 +336,6 @@ export function DrawPage({
     setJobStatusUnknown: setJobStatusUnknownProxy,
     setConfirmOpen: setConfirmOpenProxy,
     setRepeatSend: setRepeatSendProxy,
-    onPreviewSuccess: () => openDrawerRef.current?.("send"),
   });
 
   const canActOnWorkflow = Boolean(workflowId);
@@ -423,9 +423,9 @@ export function DrawPage({
     drawJobUnknown,
     excalidrawApiRef,
   });
-  openDrawerRef.current = openDrawer;
 
   const {
+    lastPreviewHydrated,
     syncDrawStateToBackend,
     persistLayersWithScene,
     handleExcalidrawChange,
@@ -522,6 +522,12 @@ export function DrawPage({
   };
 
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
+  useAutoDrawDraft({
+    enabled: Boolean(active && excalidrawAPI && lastPreviewHydrated && !busy && !confirmOpen && !localDrawJobActive),
+    needsDraft: sceneRev !== "empty" && (!workflowId || previewStale),
+    inputKey,
+    generatePreview,
+  });
   const externalBusy = isExternalMachineBusy(connectionStatus, localDrawJobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy;
@@ -930,7 +936,7 @@ export function DrawPage({
       {confirmOpen && (
         <SendConfirmDialog
           summary={jobSummary}
-          originNote={result?.result?.registration ? drawOriginNote(result.result) : ""}
+          originNote={drawOriginNote(result?.result)}
           target={hostReady ? drawTargetLabel(form) : ""}
           sdAvailable={!isSerial(form) && Boolean(connectionStatus?.isFluidnc)}
           busy={busy}

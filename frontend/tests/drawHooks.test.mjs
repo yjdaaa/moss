@@ -233,6 +233,8 @@ test("useDrawPreview：过期判定、双序号分离（作废迟到响应仍复
       assert.equal(uploadCalls.length, 1);
       assert.deepEqual(uploadCalls[0].opts, { purpose: "draw" });
       assert.equal(postCalls.length, 1);
+      assert.equal(postCalls[0].body.draft, true);
+      assert.equal(postCalls[0].body.origin, "center");
       assert.equal(postCalls[0].body.image_file, "generated_assets/draw-up-1.png");
       assert.equal(postCalls[0].body.image_data_url, undefined);
 
@@ -248,6 +250,8 @@ test("useDrawPreview：过期判定、双序号分离（作废迟到响应仍复
       // 2) 画布 / 材料 / 行程 / 实测来源任一变化立即判过期
       host.render({ ...baseProps, sceneRev: "el-1:2:9" });
       assert.equal(host.current().previewStale, true, "画布变动后预览必须立刻过期");
+      host.render({ ...baseProps, form: { ...baseProps.form, origin: "lower_left" } });
+      assert.equal(host.current().previewStale, true, "改起点立即过期");
       host.render({ ...baseProps, maxWidthMm: 300 });
       assert.equal(host.current().previewStale, true, "行程变动后预览必须立刻过期");
       host.render({ ...baseProps, recParamSource: { kind: "machine", machine_name: "Bench-B" } });
@@ -263,6 +267,7 @@ test("useDrawPreview：过期判定、双序号分离（作废迟到响应仍复
       await flushTick(15);
       assert.equal(host.current().busy, true);
       assert.equal(postCalls.length, 2);
+      assert.equal(postCalls[1].body.replace_draft_id, "draw-wf-1");
       assert.equal(postCalls[1].body.image_data_url, "data:image/png;base64,FALLBACK");
       // 模拟采纳对位/调参递增结果序号（绝不碰 previewBusySeqRef）
       host.current().previewActionSeqRef.current += 1;
