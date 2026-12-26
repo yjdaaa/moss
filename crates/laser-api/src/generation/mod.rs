@@ -418,18 +418,53 @@ fn optional_positive_mm(
     Ok((number > 0.0).then_some(number))
 }
 
-/// 画板成品尺寸（毫米）：宽高都填时锁定比例放进该框内；只填一边按比例算另一边；
-/// 都没填按导出图每像素 0.1 mm，超出可用范围时等比缩小并返回 `true`；填写的尺寸超出直接拒绝，不悄悄缩小。
-/// `usable` 为实际可放图案的范围（光栅模式宽度已扣除两侧过扫描），`machine` 为机器幅面（只用于提示）。
 /// 自动缩小时每边留出的余量（2026-11-26 r71，用户“最好不要拉满行程，留点余空”）：该轴行程的 2%，至少 2 mm。
 /// 只用于“放不下才等比缩小”；能放下的不因余量缩小，用户填的尺寸也不受影响。
 pub(crate) fn auto_fit_margin_mm(axis_mm: f64) -> f64 {
     (axis_mm * 0.02).max(2.0)
 }
 
+fn parse_draw_frame(
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<(f64, f64, f64, f64), String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| format!("{field} 必须是对象：{{x, y, width, height}}"))?;
+    if let Some(unknown) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "x" | "y" | "width" | "height"))
+    {
+        return Err(format!("{field} 不支持字段 {unknown}"));
+    }
+    let num = |key: &str| -> Result<f64, String> {
+        map.get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("{field}.{key} 必须是有限数字"))
+    };
+    let (x, y, w, h) = (num("x")?, num("y")?, num("width")?, num("height")?);
+    if w <= 0.0 || h <= 0.0 {
+        return Err(format!("{field} 的 width 和 height 必须大于 0"));
+    }
+    Ok((x, y, w, h))
+}
+
+fn parse_image_frame(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<(f64, f64)>, String> {
+    object
+        .get("image_frame")
+        .filter(|v| !v.is_null())
+        .map(|frame| parse_draw_frame(frame, "image_frame").map(|(_, _, w, h)| (w, h)))
+        .transpose()
+}
+
+/// 手填尺寸按导出像素比例放入指定框，超出可用范围直接拒绝。
+/// 留空时用导入原尺寸或每像素 0.1 mm，超出时按扣掉过扫描的可用范围留边缩小。
 pub(crate) fn draw_target_size_mm(
-    img_w: u32,
-    img_h: u32,
+    (img_w, img_h): (u32, u32),
+    native_mm: Option<(f64, f64)>,
     width: Option<f64>,
     height: Option<f64>,
     usable: (f64, f64),
@@ -446,7 +481,10 @@ pub(crate) fn draw_target_size_mm(
         (Some(tw), None) => (tw, tw * h / w),
         (None, Some(th)) => (th * w / h, th),
         (None, None) => {
-            let (nw, nh) = (w * DRAW_PIXEL_MM, h * DRAW_PIXEL_MM);
+            let (nw, nh) = native_mm.unwrap_or((w * DRAW_PIXEL_MM, h * DRAW_PIXEL_MM));
+            if !nw.is_finite() || !nh.is_finite() {
+                return Err("image_frame 换算的成品尺寸超出范围".into());
+            }
             if nw > usable_w + 1e-9 || nh > usable_h + 1e-9 {
                 auto_fitted = true;
                 // 不拉满行程：四周各留 auto_fit_margin_mm（r71）

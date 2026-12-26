@@ -543,20 +543,35 @@ fn draw_natural_size_is_fitted_into_the_machine_and_explicit_size_is_not() {
     // 1500 × 100 像素按 0.1 mm 是 150 × 10 mm，可放范围 98 × 100；r71 起不拉满行程，
     // 100 mm 机器每边留 2 mm → 等比缩到 94 × 6.27
     let (w, h, fitted) =
-        draw_target_size_mm(1500, 100, None, None, (98.0, 100.0), (100.0, 100.0)).unwrap();
+        draw_target_size_mm((1500, 100), None, None, None, (98.0, 100.0), (100.0, 100.0)).unwrap();
     assert!(
         fitted && (w - 94.0).abs() < 1e-9 && (h - 94.0 / 15.0).abs() < 1e-9,
         "{w} {h}"
     );
     // 大机器按 2% 留边：400 mm 行程每边 8 mm
-    let (w, _, _) =
-        draw_target_size_mm(6000, 100, None, None, (400.0, 400.0), (400.0, 400.0)).unwrap();
+    let (w, _, _) = draw_target_size_mm(
+        (6000, 100),
+        None,
+        None,
+        None,
+        (400.0, 400.0),
+        (400.0, 400.0),
+    )
+    .unwrap();
     assert!((w - 384.0).abs() < 1e-9, "{w}");
     let (w, _, fitted) =
-        draw_target_size_mm(200, 100, None, None, (98.0, 100.0), (100.0, 100.0)).unwrap();
+        draw_target_size_mm((200, 100), None, None, None, (98.0, 100.0), (100.0, 100.0)).unwrap();
     assert!(!fitted && (w - 20.0).abs() < 1e-9);
     assert!(
-        draw_target_size_mm(200, 100, Some(99.0), None, (98.0, 100.0), (100.0, 100.0)).is_err()
+        draw_target_size_mm(
+            (200, 100),
+            None,
+            Some(99.0),
+            None,
+            (98.0, 100.0),
+            (100.0, 100.0)
+        )
+        .is_err()
     );
 }
 
@@ -6515,5 +6530,168 @@ fn m3_feed_scan_catches_g18_g19_k_arcs_and_ignores_axis_free_g1_f_setup() {
     assert!(
         scan_setup.m3_overspeed.is_none(),
         "无移动坐标字的 G1 F 预设行不得误触发 M3 超速拒发"
+    );
+}
+
+fn imported_draw_request(mode: &str) -> serde_json::Value {
+    serde_json::json!({
+        "material":"椴木","thickness_mm":3,"mode":mode,"work_area_width_mm":400,"work_area_height_mm":400,
+        "image_data_url":solid_black_png(800,400),"fill_options":{"overscan_mm":0},
+        "image_frame":{"x":-10,"y":20,"width":400,"height":200},
+        "scene_json":{"elements":[{
+            "id":"svg","type":"image","x":-10,"y":20,"width":400,"height":200,
+            "customData":{"moss_vector":{"version":1,"size":[100,50],"canvas_mm_per_unit":0.25,
+            "paths":[{"rings":[[[0,0],[100,0],[100,50],[0,50],[0,0]]],"open":[],"fill":false,"stroke":true}]}}
+        }]}
+    })
+}
+
+#[test]
+fn draw_image_frame_native_size_and_fit() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let check = |req: &serde_json::Value, w: f64, h: f64, shrunk: bool| {
+        let res = post_json(&service, "/api/draw/preview", req);
+        assert_eq!(res["success"], true, "{res}");
+        let a = &res["result"]["artifacts"];
+        assert_eq!(
+            (a["width_mm"].as_f64(), a["height_mm"].as_f64()),
+            (Some(w), Some(h))
+        );
+        assert_eq!(a["native_size"], true);
+        assert_eq!(a["auto_fitted"], shrunk);
+        assert!(a["fit_note"].as_str().unwrap().contains(if shrunk {
+            "已等比缩小"
+        } else {
+            "按原尺寸 1:1"
+        }));
+        a.clone()
+    };
+    for mode in ["raster", "outline", "vector"] {
+        let mut req = imported_draw_request(mode);
+        req["vector_style"] = json!("outline");
+        let a = check(&req, 100., 50., false);
+        assert_eq!(a["mode"], mode);
+    }
+    let mut mixed = imported_draw_request("vector");
+    mixed["scene_json"]["elements"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"image","x":390,"y":20,"width":80,"height":120}));
+    mixed["image_frame"]["width"] = json!(480);
+    mixed["image_data_url"] = json!(solid_black_png(960, 400));
+    let a = check(&mixed, 120., 50., false);
+    assert_eq!(a["mode"], "raster");
+    assert!(a["vector_note"].is_string());
+    let mut scaled = imported_draw_request("raster");
+    for (size, w, h) in [(2, 200., 100.), (3, 96., 48.)] {
+        for (key, dim) in [("width", 400), ("height", 200)] {
+            scaled["image_frame"][key] = json!(dim * size);
+            scaled["scene_json"]["elements"][0][key] = json!(dim * size);
+        }
+        if size == 3 {
+            scaled["work_area_width_mm"] = json!(100);
+            scaled["work_area_height_mm"] = json!(100);
+        }
+        check(&scaled, w, h, size == 3);
+    }
+    scaled["fill_options"]["overscan_mm"] = json!(1);
+    check(&scaled, 94., 47., true);
+    let mut custom = imported_draw_request("raster");
+    custom["scene_json"]["elements"][0]["customData"]["moss_vector"]["canvas_mm_per_unit"] =
+        json!(0.125);
+    custom["scene_json"] = json!(custom["scene_json"].to_string());
+    check(&custom, 50., 25., false);
+}
+
+#[test]
+fn draw_image_frame_layers_and_legacy() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let preview = |req: &serde_json::Value| {
+        let res = post_json(&service, "/api/draw/preview", req);
+        assert_eq!(res["success"], true, "{res}");
+        res["result"]["artifacts"].clone()
+    };
+    let mut req = imported_draw_request("raster");
+    req.as_object_mut().unwrap().remove("mode");
+    req["layers"] = json!({"version":1,"raster_frame":req["image_frame"],"raster_image_data_url":req["image_data_url"],
+        "items":[{"kind":"image","element_ids":["svg"],"power_percent":30,"feed_rate":2000,"passes":1}]});
+    let a = preview(&req);
+    assert_eq!(a["width_mm"], 100.0);
+    assert_eq!(a["height_mm"], 50.0);
+    assert_eq!(a["native_size"], true);
+    req.as_object_mut().unwrap().remove("image_frame");
+    assert!(preview(&req).get("native_size").is_none());
+    for mode in ["raster", "outline"] {
+        for key in ["width_mm", "height_mm", "plain", "legacy"] {
+            let mut old = imported_draw_request(mode);
+            old["image_data_url"] = json!(solid_black_png(432, 232));
+            let frame = old.as_object_mut().unwrap().remove("image_frame").unwrap();
+            match key {
+                "plain" => {
+                    old["scene_json"] =
+                        json!({"elements":[{"type":"text","text":"MOSS"},{"type":"freedraw"}]})
+                }
+                "legacy" => {}
+                _ => old[key] = json!(if key == "width_mm" { 80 } else { 40 }),
+            }
+            let before = preview(&old);
+            assert!(before.get("native_size").is_none());
+            if key == "legacy" {
+                assert_eq!(before["width_mm"], 43.2);
+                continue;
+            }
+            old["image_frame"] = frame;
+            let after = preview(&old);
+            assert!(after.get("native_size").is_none());
+            for field in ["width_mm", "height_mm", "auto_fitted", "fit_note"] {
+                assert_eq!(before[field], after[field]);
+            }
+            let bytes = |a: &serde_json::Value| {
+                std::fs::read(temp.path().join(a["gcode_file"].as_str().unwrap())).unwrap()
+            };
+            assert!(bytes(&before) == bytes(&after), "{key} {mode}");
+        }
+    }
+}
+
+#[test]
+fn draw_image_frame_rejects_invalid_geometry_or_scale() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let mut req = imported_draw_request("raster");
+    for (key, value) in [
+        ("width", json!(0)),
+        ("height", json!(-1)),
+        ("x", json!("1")),
+        ("extra", json!(1)),
+    ] {
+        let mut bad = req.clone();
+        bad["image_frame"][key] = value;
+        let res = post_json(&service, "/api/draw/preview", &bad);
+        assert_eq!(res["success"], false);
+        assert!(res.to_string().contains("image_frame"));
+    }
+    req["scene_json"]["elements"][0]["customData"]["moss_vector"]["canvas_mm_per_unit"] =
+        json!(101);
+    assert_eq!(
+        post_json(&service, "/api/draw/preview", &req)["success"],
+        false
     );
 }

@@ -41,29 +41,6 @@ fn decode_data_url_bytes(raw: &str, field: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("{field} Base64 解码失败: {e}"))
 }
 
-fn parse_raster_frame(value: &Value) -> Result<(f64, f64, f64, f64), String> {
-    let map = value
-        .as_object()
-        .ok_or("layers.raster_frame 必须是对象：{x, y, width, height}")?;
-    if let Some(unknown) = map
-        .keys()
-        .find(|k| !matches!(k.as_str(), "x" | "y" | "width" | "height"))
-    {
-        return Err(format!("layers.raster_frame 不支持字段 {unknown}"));
-    }
-    let num = |key: &str| -> Result<f64, String> {
-        map.get(key)
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("layers.raster_frame.{key} 必须是有限数字"))
-    };
-    let (x, y, w, h) = (num("x")?, num("y")?, num("width")?, num("height")?);
-    if w <= 0.0 || h <= 0.0 {
-        return Err("layers.raster_frame 的 width 和 height 必须大于 0".into());
-    }
-    Ok((x, y, w, h))
-}
-
 fn resolve_layer_air(
     kind: LayerKind,
     explicit_air: Option<bool>,
@@ -304,7 +281,7 @@ pub(super) fn generate_draw_layers_artifacts(
     let has_raster_source = raster_url.is_some() || raster_file.is_some();
     let raster_frame = match layers_obj.get("raster_frame") {
         None | Some(Value::Null) => None,
-        Some(frame) => Some(parse_raster_frame(frame)?),
+        Some(frame) => Some(parse_draw_frame(frame, "layers.raster_frame")?),
     };
     if has_raster_source != raster_frame.is_some() {
         return Err("layers.raster_image_data_url 与 layers.raster_frame 必须同时提供".into());
@@ -346,6 +323,10 @@ pub(super) fn generate_draw_layers_artifacts(
     let partitioned = partition_explicit_layers(&scene_value, &assignments)?;
 
     let font = &laser_core::font::find_system_font_for_text;
+    let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
+    let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
+    let image_frame = parse_image_frame(object)?;
+    let mut image_unit = None;
     let mut active_image: Option<(ParsedLayerSpec, usize)> = None;
     let mut active_engrave: Option<(ParsedLayerSpec, usize, SketchGeometry)> = None;
     let mut active_cut: Option<(ParsedLayerSpec, usize, SketchGeometry)> = None;
@@ -359,6 +340,10 @@ pub(super) fn generate_draw_layers_artifacts(
         let elem_count = matched.len();
         match spec.kind {
             LayerKind::Image => {
+                // 老请求保留原有的雕刻层、切割层取值顺序。只查看实际归到图片层的元素。
+                if image_frame.is_some() && width_given.is_none() && height_given.is_none() {
+                    image_unit = crate::sketch::imported_unit_mm(&matched)?;
+                }
                 active_image = Some((spec, elem_count));
             }
             LayerKind::Engrave => {
@@ -443,11 +428,9 @@ pub(super) fn generate_draw_layers_artifacts(
         parse_work_area_mm(object.get("work_area_width_mm"), "work_area_width_mm")?,
         parse_work_area_mm(object.get("work_area_height_mm"), "work_area_height_mm")?,
     );
-    let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
-    let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
     let (mut width_mm, mut height_mm, mut draw_auto_fitted) = draw_target_size_mm(
-        img_w,
-        img_h,
+        (img_w, img_h),
+        None,
         width_given,
         height_given,
         (area_w, area_h),
@@ -641,7 +624,8 @@ pub(super) fn generate_draw_layers_artifacts(
     let imported_unit = engrave_setup
         .as_ref()
         .and_then(|s| s.2.vector_unit_mm)
-        .or_else(|| cut_setup.as_ref().and_then(|s| s.1.vector_unit_mm));
+        .or_else(|| cut_setup.as_ref().and_then(|s| s.1.vector_unit_mm))
+        .or(image_unit);
     let native = (width_given.is_none() && height_given.is_none())
         .then_some(imported_unit)
         .flatten()

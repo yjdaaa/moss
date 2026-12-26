@@ -615,6 +615,33 @@ fn arrow_head(from: Point, tip: Point, length: f64) -> [Vec<Point>; 2] {
 /// 导入时 1 mm 放成 4 个画板单位（前端 `SVG_CANVAS_PX_PER_MM`）；旧数据没写 `canvas_mm_per_unit` 时按它算。
 const DEFAULT_VECTOR_UNIT_MM: f64 = 0.25;
 
+/// 三种画板排版共用导入比例，旧场景沿用导入时的缺省值。
+fn vector_unit_mm(data: &Value) -> Result<f64, String> {
+    match data.get("canvas_mm_per_unit") {
+        None | Some(Value::Null) => Ok(DEFAULT_VECTOR_UNIT_MM),
+        Some(v) => v
+            .as_f64()
+            .filter(|u| u.is_finite() && *u > 0.0 && *u <= 100.0)
+            .ok_or_else(|| "导入的 SVG 矢量数据画布比例不对，请重新导入".into()),
+    }
+}
+
+/// 光栅只需比例，不解析矢量路径或把文字转曲。和矢量排版一样取首个有效导入元素。
+pub(crate) fn imported_unit_mm(elements: &[Value]) -> Result<Option<f64>, String> {
+    elements
+        .iter()
+        .filter(|e| {
+            is_active_scene_element(e) && e.get("type").and_then(Value::as_str) == Some("image")
+        })
+        .find_map(|e| {
+            e.get("customData")?
+                .get("moss_vector")
+                .filter(|data| data.is_object())
+        })
+        .map(vector_unit_mm)
+        .transpose()
+}
+
 /// 导入 SVG 的矢量数据上限：防止异常文件让规划卡死（与前端 `svgImport.js` 的采样上限一致）。
 const MAX_VECTOR_IMAGE_POINTS: usize = 400_000;
 const MAX_VECTOR_IMAGE_PATHS: usize = 20_000;
@@ -668,14 +695,7 @@ fn push_vector_image(
         return Err("导入的 SVG 矢量数据缺少尺寸，请重新导入".into());
     };
     if painter.out.vector_unit_mm.is_none() && !painter.ghost {
-        let unit = match data.get("canvas_mm_per_unit") {
-            None | Some(Value::Null) => DEFAULT_VECTOR_UNIT_MM,
-            Some(v) => v
-                .as_f64()
-                .filter(|u| u.is_finite() && *u > 0.0 && *u <= 100.0)
-                .ok_or("导入的 SVG 矢量数据画布比例不对，请重新导入")?,
-        };
-        painter.out.vector_unit_mm = Some(unit);
+        painter.out.vector_unit_mm = Some(vector_unit_mm(data)?);
     }
     let paths = data
         .get("paths")

@@ -17,7 +17,7 @@ import {
   stripTemporaryDrawReferences,
   takeDrawReference,
 } from "../../drawReference.js";
-import { computeDrawElementsBounds, serializeDrawLayersState } from "../../drawLayers.js";
+import { computeDrawElementsBounds, drawImageFrame, serializeDrawLayersState } from "../../drawLayers.js";
 import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
 import { getLaserExportDimensions } from "../../laserExportDimensions.js";
 import { prepareRasterExportElements } from "../../rasterInkElements.js";
@@ -266,6 +266,7 @@ export function useDrawBoardIO({
 
   const exportScene = async ({
     forLaser = false,
+    previewForm = null,
     exportElementsOverride = null,
     rasterLayerElements = null,
   } = {}) => {
@@ -287,6 +288,7 @@ export function useDrawBoardIO({
     if (forLaser && laserElements.length === 0) {
       throw new Error("画板里只有摄像头参考底图，没有要刻的图形");
     }
+    const imageFrame = forLaser ? drawImageFrame(laserElements, drawMode, previewForm, rasterLayerElements) : null;
     const exportElements = forLaser
       ? prepareRasterExportElements(laserElements, drawInkExportMode(drawMode, imageMode))
       : activeElements;
@@ -302,7 +304,7 @@ export function useDrawBoardIO({
       files,
       mimeType: "image/png",
       quality: 1,
-      exportPadding: 16,
+      exportPadding: imageFrame ? 0 : 16,
       ...(forLaser ? { getDimensions: getLaserExportDimensions } : {}),
     });
     let rasterBlob = null;
@@ -338,7 +340,7 @@ export function useDrawBoardIO({
       files: stripped.files,
       ...(serializedLayers ? { moss_layers: serializedLayers } : {}),
     };
-    return { blob, scene, activeElements, rasterBlob, rasterFrame };
+    return { blob, scene, activeElements, imageFrame, rasterBlob, rasterFrame };
   };
 
   const downloadPng = async () => {
