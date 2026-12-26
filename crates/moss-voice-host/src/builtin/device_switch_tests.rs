@@ -2,6 +2,15 @@ use super::*;
 use moss_agent::Provider;
 use moss_voice::settings::{BuiltinAgents, BuiltinMusic};
 
+/// 一次占住几个空闲端口，启动服务前一刻再放：先放后用，并行的其他测试会趁空拿走。
+fn hold_ports<const N: usize>() -> ([u16; N], [std::net::TcpListener; N]) {
+    let held = [(); N].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    (
+        std::array::from_fn(|i| held[i].local_addr().unwrap().port()),
+        held,
+    )
+}
+
 #[test]
 fn agent_save_allows_disabling_with_stale_paths_and_clears_inherited_dead_cli() {
     let temp = tempfile::tempdir().unwrap();
@@ -83,16 +92,7 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let ([ws_port, http_port], held) = hold_ports();
 
     // 模拟从旧电脑拷来的数据库与配置：统一账本配齐云端对话三件套、开启了不存在的旧音乐目录、开启了声纹按人记忆但新电脑还没装声纹模型
     {
@@ -191,6 +191,7 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
     let state = init(Some(host));
     let builtin = state.0.unwrap();
 
+    drop(held);
     let status = builtin
         .start()
         .expect("旧音乐目录缺失与声纹模型未安装不应阻断内置语音主服务启动");
@@ -1823,13 +1824,7 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    let port = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
+    let ([ws_port, http_port], held) = hold_ports();
     {
         use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
         test_bind_quick_slot(
@@ -1865,8 +1860,8 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
         );
     }
     let mut voice_settings = moss_voice::VoiceSettings {
-        builtin_ws_port: port(),
-        builtin_http_port: port(),
+        builtin_ws_port: ws_port,
+        builtin_http_port: http_port,
         ..Default::default()
     };
     // 选了本地判停但这台电脑没装：如实写“选了但没安装”
@@ -1886,6 +1881,7 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
     .unwrap();
 
     let builtin = init(Some(host.clone())).0.unwrap();
+    drop(held);
     builtin.start().unwrap();
     builtin.stop();
     let trace = host.api_service.process_trace().unwrap().clone();
@@ -3621,16 +3617,7 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
 #[test]
 fn device_control_does_not_persist_fake_prefs_when_device_unreachable() {
     let temp = tempfile::tempdir().unwrap();
-    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let ([ws_port, http_port], held) = hold_ports();
     moss_voice::settings::save(
         &temp.path().join("settings.json"),
         &moss_voice::VoiceSettings {
@@ -3644,6 +3631,7 @@ fn device_control_does_not_persist_fake_prefs_when_device_unreachable() {
         laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
     );
     let builtin = init(Some(host)).0.unwrap();
+    drop(held);
     builtin.start().unwrap();
 
     let err = builtin
@@ -4367,11 +4355,8 @@ fn device_control_does_not_resurrect_prefs_when_removed_mid_flight() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    // 端口一起占住，到启动前一刻才放：逐个占、逐个放，可能重号，也可能被并行的其他测试拿走
-    let tcp = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let ([ws_port, http_port, mqtt_port], tcp) = hold_ports();
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let [ws_port, http_port, mqtt_port] =
-        [0, 1, 2].map(|i: usize| tcp[i].local_addr().unwrap().port());
     let udp_port = udp.local_addr().unwrap().port();
     let dev_id = "30:ed:a0:a6:b4:99";
     let client_id = "cid-race-remove";
@@ -4598,16 +4583,7 @@ fn d3_speaker_manage_sessions_include_device_name() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let ([ws_port, http_port], held) = hold_ports();
     let voice_settings = moss_voice::VoiceSettings {
         builtin_ws_port: ws_port,
         builtin_http_port: http_port,
@@ -4616,6 +4592,7 @@ fn d3_speaker_manage_sessions_include_device_name() {
     moss_voice::settings::save(&temp.path().join("settings.json"), &voice_settings).unwrap();
 
     let builtin = init(Some(host.clone())).0.unwrap();
+    drop(held);
     let started = builtin.start().unwrap();
     assert_eq!(started["running"], true);
 
