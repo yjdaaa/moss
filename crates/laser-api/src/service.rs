@@ -222,6 +222,9 @@ impl ApiService {
             active_jobs: Default::default(),
             uncertain_jobs: Default::default(),
             manual_air_off_alerts: Default::default(),
+            #[cfg(test)]
+            fail_next_send_spawn: Default::default(),
+            pending_restores: Default::default(),
             launch_generation: {
                 let mut nonce = [0; 16];
                 getrandom::fill(&mut nonce).expect("无法生成开刻服务代次");

@@ -579,6 +579,66 @@ fn eviction_while_void_waits_for_connecting_is_not_reported_as_voided() {
 }
 
 #[test]
+fn persisted_completed_launch_reports_finished_from_record_and_never_voids() {
+    for entry in [Entry::Send, Entry::Calibration] {
+        let rig = rig(false);
+        let id = "rec-done";
+        entry.prepare(&rig, id);
+        let lid = fresh_launch_id(&rig, "completed1");
+        let (code, result) = entry.start(&rig, id, Some(&lid));
+        assert_eq!(code, 200, "{result}");
+        wait_idle(&rig.service);
+        let written = rig.written.lock().unwrap().len();
+        assert!(job_lines(&rig.written) > 0);
+        // 模拟本代次登记意外丢失，三个入口都须核对持久记录。
+        rig.service
+            .launching_workflows
+            .lock()
+            .unwrap()
+            .launches
+            .clear();
+        let (path, query) = if entry == Entry::Calibration {
+            (
+                "/api/material-lab/status",
+                serde_json::json!({"calibration_id":id,"launch_id":lid}),
+            )
+        } else {
+            (
+                "/api/workflow",
+                serde_json::json!({"action":"status","workflow_id":id,"launch_id":lid}),
+            )
+        };
+        let (code, record) = desktop(&rig.service, path, query);
+        assert_eq!(code, 200, "{record}");
+        assert_eq!(record["result"]["status"], "completed");
+        let (code, status) = rig.service.dispatch_json(
+            "GET",
+            &format!("/api/launches/status?launch_id={lid}&record_id={id}"),
+            &serde_json::Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(code, 200, "{status}");
+        let (code, void) = desktop(
+            &rig.service,
+            "/api/launches/void",
+            serde_json::json!({"launch_id":lid,"record_id":id}),
+        );
+        assert_eq!(code, 200, "{void}");
+        for view in [
+            &record["result"]["launch"],
+            &status["result"],
+            &void["result"],
+        ] {
+            assert_eq!(view["state"], "finished", "{view}");
+            assert_eq!(view["voided"], false, "{view}");
+            assert_eq!(view["terminal_status"], "completed", "{view}");
+        }
+        assert!(!remembered(&rig, &lid));
+        assert_eq!(rig.written.lock().unwrap().len(), written);
+    }
+}
+
+#[test]
 fn older_launch_never_borrows_the_result_of_a_later_resume() {
     let (rig, store) = fault_rig(false);
     put_workflow(&rig, "rec-1", "cancelled");
@@ -916,9 +976,20 @@ fn truth_capacity_never_blocks_an_unrelated_launch() {
                 .unwrap(),
         );
     }
+    let first = fresh_launch_id(&rig, "fast00000");
+    assert_eq!(status_of(&rig, &first, None)["state"], "rejected");
+    assert_eq!(Entry::Send.start(&rig, "rec-1", Some(&first)).0, 409);
     let lid = fresh_launch_id(&rig, "normal001");
     assert_eq!(Entry::Send.start(&rig, "rec-1", Some(&lid)).0, 200);
     wait_idle(&rig.service);
+    let mut state = rig.service.launching_workflows.lock().unwrap();
+    let rec = state.launches.get_mut(&lid).unwrap();
+    rec.terminal_send_result = Some(serde_json::json!({"dry_run":true,"can_resume":true}));
+    drop(state);
+    assert_eq!(
+        status_of(&rig, &lid, None)["send_result"]["can_resume"],
+        false
+    );
 }
 
 #[test]
@@ -980,4 +1051,103 @@ fn truth_replayed_approval_reports_execution_after_restart() {
     );
     assert!(body["result"].as_str().unwrap().contains("已经执行过"));
     assert_device_zero_lines(&restarted, "已经执行过");
+}
+
+#[test]
+fn truth_stale_selection_cannot_undo_a_burn() {
+    let (rig, store) = fault_rig(false);
+    put_calibration(&rig, "matrix");
+    let mut record = store
+        .inner
+        .get(RecordKind::Calibration, "matrix")
+        .unwrap()
+        .unwrap();
+    record.payload["cells"] = serde_json::json!([{"power":500,"speed":1200,"passes":1}]);
+    store.inner.put(&record).unwrap();
+    let (paused, wait) = mpsc::channel();
+    let (resume, go) = mpsc::channel();
+    store.after_get_once(record, move || {
+        paused.send(()).unwrap();
+        go.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    let service = rig.service.clone();
+    let select = std::thread::spawn(move || {
+        desktop(
+            &service,
+            "/api/material-lab/select-cell",
+            serde_json::json!({"calibration_id":"matrix","cell_number":1}),
+        )
+    });
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    let lid = fresh_launch_id(&rig, "selection");
+    let (code, body) = Entry::Calibration.start(&rig, "matrix", Some(&lid));
+    assert_eq!(code, 200, "{body}");
+    wait_idle(&rig.service);
+    resume.send(()).unwrap();
+    let (code, body) = select.join().unwrap();
+    assert_eq!(code, 200, "{body}");
+    let latest = store
+        .inner
+        .get(RecordKind::Calibration, "matrix")
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.payload["selected_cell_number"], 1);
+    assert_eq!(latest.payload["send_result"]["launch_id"], lid);
+    assert_eq!(latest.payload["status"], "completed");
+    assert_eq!(Entry::Calibration.start(&rig, "matrix", None).0, 400);
+}
+
+#[test]
+fn truth_spawn_failure_is_repaired_by_status_without_overwriting_later_fields() {
+    for entry in ENTRIES {
+        for replaced in [false, true] {
+            let (rig, store) = fault_rig(false);
+            entry.prepare(&rig, "rec-1");
+            let before = store.inner.get(entry.kind(), "rec-1").unwrap().unwrap();
+            let lid = fresh_launch_id(&rig, "spawnfail");
+            store.on_put(|r| {
+                if r.status.as_deref() == Some("sending") {
+                    Ok(())
+                } else {
+                    Err(SchemaError::Busy)
+                }
+            });
+            rig.service
+                .fail_next_send_spawn
+                .store(true, std::sync::atomic::Ordering::Release);
+            let (code, body) = entry.start(&rig, "rec-1", Some(&lid));
+            assert_eq!(code, 500, "{body}");
+            assert_eq!(job_lines(&rig.written), 0);
+            let mut current = store.inner.get(entry.kind(), "rec-1").unwrap().unwrap();
+            assert_eq!(current.payload["status"], "sending");
+            current.payload["selected_cell_number"] = serde_json::json!(7);
+            if replaced {
+                current.payload["send_result"]["launch_id"] = serde_json::json!("later");
+            }
+            store.inner.put(&current).unwrap();
+            store.on_put(|_| Ok(()));
+            let route = if entry == Entry::Calibration {
+                "/api/material-lab/status"
+            } else {
+                "/api/workflow"
+            };
+            let (_, body) = desktop(
+                &rig.service,
+                route,
+                serde_json::json!({"action":"status","workflow_id":"rec-1","calibration_id":"rec-1"}),
+            );
+            let expected = if replaced { &current } else { &before };
+            assert_eq!(
+                body["result"]["status"], expected.payload["status"],
+                "{body}"
+            );
+            let after = store.inner.get(entry.kind(), "rec-1").unwrap().unwrap();
+            assert_eq!(after.payload["selected_cell_number"], 7);
+            assert_eq!(
+                after.payload["send_result"],
+                expected.payload["send_result"]
+            );
+            assert_eq!(status_of(&rig, &lid, Some("rec-1"))["state"], "rejected");
+        }
+    }
 }

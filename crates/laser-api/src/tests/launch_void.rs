@@ -34,7 +34,10 @@ pub(super) fn rig_with(
     std::fs::write(temp.path().join("job.gcode"), GCODE).unwrap();
     let written = Arc::new(Mutex::new(Vec::new()));
     let service = ApiService::new(
-        test_loopback_settings(),
+        laser_runtime::LaserSettings {
+            material_params_file: Some(temp.path().join("materials.json").display().to_string()),
+            ..test_loopback_settings()
+        },
         laser_contracts::builtin_material_library(),
     )
     .with_generated_root(temp.path().to_path_buf())
@@ -808,182 +811,32 @@ fn a4_approval_created_with_require_dry_run_remains_blocked_when_dry_run_turned_
 }
 
 #[test]
-fn persisted_completed_launch_reports_finished_from_record_and_never_voids() {
-    let rig = rig(false);
-    put_workflow(&rig, "wf-exp-done", "preview_ready");
-    put_calibration(&rig, "cal-exp-done");
-    let wf_lid = fresh_launch_id(&rig, "expwfdone1");
-    let cal_lid = fresh_launch_id(&rig, "expcaldon1");
-
-    // 1. 正式任务与试刻都带 launch_id 正常跑完为 completed
-    let (c1, b1) = desktop(
-        &rig.service,
-        "/api/workflow",
-        send_body("wf-exp-done", "confirm_send", Some(&wf_lid)),
-    );
-    assert_eq!(c1, 200, "{b1}");
-    wait_idle(&rig.service);
-    let written_after_wf = rig.written.lock().unwrap().len();
-    assert!(written_after_wf > 0);
-
-    let (c2, b2) = desktop(
-        &rig.service,
-        "/api/material-lab/send",
-        serde_json::json!({
-            "calibration_id": "cal-exp-done",
-            "confirmed": true,
-            "launch_id": cal_lid,
-            "connection_mode": "network",
-            "network_host": "127.0.0.1",
-            "network_telnet_port": 23
-        }),
-    );
-    assert_eq!(c2, 200, "{b2}");
-    wait_idle(&rig.service);
-    let written_after_both = rig.written.lock().unwrap().len();
-    assert!(written_after_both > written_after_wf);
-
-    // 模拟内存登记异常缺失，仍须核对持久记录。
-    rig.service
-        .launching_workflows
-        .lock()
-        .unwrap()
-        .launches
-        .clear();
-    // 3. 正式任务：状态查询（workflow status & /api/launches/status）和作废都必须如实答 finished（completed），绝不登记作废，设备 0 次新写入
-    let (st_c, st_b) = desktop(
-        &rig.service,
-        "/api/workflow",
-        serde_json::json!({"action": "status", "workflow_id": "wf-exp-done", "launch_id": wf_lid}),
-    );
-    assert_eq!(st_c, 200, "{st_b}");
-    assert_eq!(st_b["result"]["status"], "completed");
-    assert_eq!(
-        st_b["result"]["launch"]["state"], "finished",
-        "内存登记丢失后状态查询必须对照任务记录返回 finished: {st_b}"
-    );
-    assert_eq!(st_b["result"]["launch"]["voided"], false);
-    assert_eq!(st_b["result"]["launch"]["terminal_status"], "completed");
-
-    let (ls_c, ls_b) = rig.service.dispatch_json(
-        "GET",
-        &format!("/api/launches/status?launch_id={wf_lid}&record_id=wf-exp-done"),
-        &serde_json::Value::Null,
-        laser_contracts::CallerContext::Desktop,
-    );
-    assert_eq!(ls_c, 200, "{ls_b}");
-    assert_eq!(ls_b["result"]["state"], "finished", "{ls_b}");
-    assert_eq!(ls_b["result"]["terminal_status"], "completed", "{ls_b}");
-
-    let (v_c, v_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": wf_lid, "record_id": "wf-exp-done"}),
-    );
-    assert_eq!(v_c, 200, "{v_b}");
-    assert_eq!(
-        v_b["result"]["state"], "finished",
-        "刻完的任务登记丢失后作废必须答 finished 绝不能答 voided: {v_b}"
-    );
-    assert_eq!(v_b["result"]["voided"], false, "{v_b}");
-    assert_eq!(v_b["result"]["terminal_status"], "completed", "{v_b}");
-    assert!(
-        !rig.service
-            .launching_workflows
-            .lock()
-            .unwrap()
-            .launches
-            .contains_key(&wf_lid),
-        "已对照记录确认结束的编号不得登记为作废"
-    );
-
-    // 4. 试刻记录同样：状态和作废都答 finished（completed）
-    let (cs_c, cs_b) = desktop(
-        &rig.service,
-        "/api/material-lab/status",
-        serde_json::json!({"calibration_id": "cal-exp-done", "launch_id": cal_lid}),
-    );
-    assert_eq!(cs_c, 200, "{cs_b}");
-    assert_eq!(cs_b["result"]["launch"]["state"], "finished", "{cs_b}");
-    assert_eq!(cs_b["result"]["launch"]["voided"], false, "{cs_b}");
-    assert_eq!(
-        cs_b["result"]["launch"]["terminal_status"], "completed",
-        "{cs_b}"
-    );
-
-    let (cv_c, cv_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": cal_lid, "record_id": "cal-exp-done"}),
-    );
-    assert_eq!(cv_c, 200, "{cv_b}");
-    assert_eq!(cv_b["result"]["state"], "finished", "{cv_b}");
-    assert_eq!(cv_b["result"]["voided"], false, "{cv_b}");
-    assert_eq!(cv_b["result"]["terminal_status"], "completed", "{cv_b}");
-
-    // 设备 0 次新写入
-    assert_eq!(
-        rig.written.lock().unwrap().len(),
-        written_after_both,
-        "查询和作废期间设备必须 0 次新写入"
-    );
-}
-
-#[test]
 fn restart_and_foreign_unseen_launches_return_indeterminate_while_fresh_unseen_still_voids() {
     let rig = rig(false);
     put_workflow(&rig, "wf-unstarted", "preview_ready");
     let before_restart_lid = format!("lnch-{}-oldboot01", unix_millis() + 90_000);
-    let (st_c, st_b) = desktop(
-        &rig.service,
-        "/api/workflow",
-        serde_json::json!({
-            "action": "status",
-            "workflow_id": "wf-unstarted",
-            "launch_id": before_restart_lid
-        }),
-    );
-    assert_eq!(st_c, 200, "{st_b}");
-    assert_eq!(
-        st_b["result"]["launch"]["state"], "indeterminate",
-        "服务重启后旧编号必须答 indeterminate: {st_b}"
-    );
-    assert_eq!(st_b["result"]["launch"]["voided"], false);
-
-    let (v_c, v_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": before_restart_lid, "record_id": "wf-unstarted"}),
-    );
-    assert_eq!(v_c, 200, "{v_b}");
-    assert_eq!(
-        v_b["result"]["state"], "indeterminate",
-        "服务重启后旧编号作废必须答 indeterminate，绝不能说未启动: {v_b}"
-    );
-    assert_eq!(v_b["result"]["voided"], false, "{v_b}");
-
     let fresh_lid = fresh_launch_id(&rig, "freshvoid1");
-    let (fs_c, fs_b) = desktop(
-        &rig.service,
-        "/api/workflow",
-        serde_json::json!({
-            "action": "status",
-            "workflow_id": "wf-unstarted",
-            "launch_id": fresh_lid
-        }),
-    );
-    assert_eq!(fs_c, 200, "{fs_b}");
-    assert_eq!(fs_b["result"]["launch"]["state"], "unknown", "{fs_b}");
-
-    let (fv_c, fv_b) = desktop(
-        &rig.service,
-        "/api/launches/void",
-        serde_json::json!({"launch_id": fresh_lid, "record_id": "wf-unstarted"}),
-    );
-    assert_eq!(fv_c, 200, "{fv_b}");
-    assert_eq!(fv_b["result"]["state"], "voided", "{fv_b}");
-    assert_eq!(fv_b["result"]["voided"], true, "{fv_b}");
-
+    for (id, initial, settled) in [
+        (&before_restart_lid, "indeterminate", "indeterminate"),
+        (&fresh_lid, "unknown", "voided"),
+    ] {
+        let (code, status) = desktop(
+            &rig.service,
+            "/api/workflow",
+            serde_json::json!({"action":"status","workflow_id":"wf-unstarted","launch_id":id}),
+        );
+        assert_eq!(code, 200, "{status}");
+        assert_eq!(status["result"]["launch"]["state"], initial);
+        assert_eq!(status["result"]["launch"]["voided"], false);
+        let (code, result) = desktop(
+            &rig.service,
+            "/api/launches/void",
+            serde_json::json!({"launch_id":id,"record_id":"wf-unstarted"}),
+        );
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["result"]["state"], settled);
+        assert_eq!(result["result"]["voided"], settled == "voided");
+    }
     let (late_c, late_b) = desktop(
         &rig.service,
         "/api/workflow",

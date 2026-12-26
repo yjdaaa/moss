@@ -196,7 +196,7 @@ impl ApiService {
         if cell_number < 1 {
             return Err((400, failure("cell_number 必须大于等于 1", None)));
         }
-        let mut record = self.load_calibration(&calibration_id).ok_or_else(|| {
+        let record = self.load_calibration(&calibration_id).ok_or_else(|| {
             (
                 404,
                 failure(
@@ -285,6 +285,22 @@ impl ApiService {
                 ),
             ));
         }
+        let save_selection = |extra: Option<serde_json::Value>| {
+            let mut cell = serde_json::json!({
+                "cell_number": cell_number, "id": cell.get("id"),
+                "power": power, "speed": speed, "passes": passes,
+                "line_interval_mm": line_interval_mm, "surface": to_surface,
+                "material": material, "thickness_mm": thickness_mm,
+                "laser_mode": laser_mode, "engraving_mode": engraving_mode,
+                "selected_at": unix_seconds(),
+            });
+            if let Some(serde_json::Value::Object(extra)) = extra {
+                cell.as_object_mut().unwrap().extend(extra);
+            }
+            self.write_calibration(&calibration_id, CalibrationChange::Selection(&cell))
+                .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
+            Ok::<_, (u16, serde_json::Value)>(cell)
+        };
         let save_to = match object.get("save_to") {
             None | Some(serde_json::Value::Null) => "library".to_owned(),
             Some(serde_json::Value::String(raw)) => {
@@ -559,37 +575,10 @@ impl ApiService {
                         (500, failure(format!("保存机器材料参数失败: {error}"), None))
                     }
                 })?;
-            let now = unix_seconds();
-            if let Some(map) = record.as_object_mut() {
-                map.insert(
-                    "selected_cell".into(),
-                    serde_json::json!({
-                        "cell_number": cell_number,
-                        "id": cell.get("id").cloned().unwrap_or(serde_json::Value::Null),
-                        "power": power,
-                        "speed": speed,
-                        "passes": passes,
-                        "line_interval_mm": line_interval_mm,
-                        "surface": to_surface,
-                        "material": material,
-                        "thickness_mm": thickness_mm,
-                        "laser_mode": laser_mode,
-                        "engraving_mode": engraving_mode,
-                        "mode": machine_mode.as_str(),
-                        "save_to": save_to,
-                        "machine_id": outcome.summary.id,
-                        "machine_name": outcome.summary.display_name,
-                        "selected_at": now,
-                    }),
-                );
-                map.insert(
-                    "selected_cell_number".into(),
-                    serde_json::json!(cell_number),
-                );
-                map.insert("updated_at".into(), serde_json::json!(now));
-            }
-            self.save_calibration(&record)
-                .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
+            let selected = save_selection(Some(serde_json::json!({
+                "mode": machine_mode.as_str(), "save_to": save_to,
+                "machine_id": outcome.summary.id, "machine_name": outcome.summary.display_name,
+            })))?;
             let save_desc = if save_to == "both" {
                 format!("这台机器（{}）与通用材料库", outcome.summary.display_name)
             } else {
@@ -605,7 +594,7 @@ impl ApiService {
             };
             return Ok(serde_json::json!({
                 "calibration_id": calibration_id,
-                "selected_cell": record.get("selected_cell").cloned().unwrap_or(serde_json::Value::Null),
+                "selected_cell": selected,
                 "cell_number": cell_number,
                 "save_to": save_to,
                 "machine": {
@@ -688,36 +677,10 @@ impl ApiService {
                 failure(format!("单元格参数写回材料库失败: {message}"), None),
             ));
         }
-        let now = unix_seconds();
-        if let Some(map) = record.as_object_mut() {
-            map.insert(
-                "selected_cell".into(),
-                serde_json::json!({
-                    "cell_number": cell_number,
-                    "id": cell.get("id").cloned().unwrap_or(serde_json::Value::Null),
-                    "power": power,
-                    "speed": speed,
-                    "passes": passes,
-                    "line_interval_mm": line_interval_mm,
-                    "surface": to_surface,
-                    "material": material,
-                    "thickness_mm": thickness_mm,
-                    "laser_mode": laser_mode,
-                    "engraving_mode": engraving_mode,
-                    "selected_at": now,
-                }),
-            );
-            map.insert(
-                "selected_cell_number".into(),
-                serde_json::json!(cell_number),
-            );
-            map.insert("updated_at".into(), serde_json::json!(now));
-        }
-        self.save_calibration(&record)
-            .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
+        let selected = save_selection(None)?;
         Ok(serde_json::json!({
             "calibration_id": calibration_id,
-            "selected_cell": record.get("selected_cell").cloned().unwrap_or(serde_json::Value::Null),
+            "selected_cell": selected,
             "cell_number": cell_number,
             "materials": saved.get("result").and_then(|r| r.get("materials")).cloned().unwrap_or(serde_json::Value::Null),
             "speech": match line_interval_mm {

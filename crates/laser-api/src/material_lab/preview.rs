@@ -768,8 +768,11 @@ impl ApiService {
             }
         }
         self.apply_time_calibration(record.get_mut("time_estimate"), object);
-        self.save_calibration(&record)
-            .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
+        self.write_calibration(
+            &calibration_id,
+            crate::material_lab::CalibrationChange::Create(&record),
+        )
+        .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
         Ok(record)
     }
 }

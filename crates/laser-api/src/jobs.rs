@@ -2041,7 +2041,9 @@ impl ApiService {
         } else {
             None
         };
-        snap.to_json(live_send_result)
+        let mut view = snap.to_json(live_send_result);
+        crate::workflow::apply_dry_run_resume_visibility(&mut view, self.is_dry_run_active());
+        view
     }
 
     /// 本代次无登记时，按持久化任务记录（workflow / calibration）核对启动编号。
@@ -2151,7 +2153,7 @@ impl ApiService {
 
     /// 查询指定 `launch_id` 的真实阶段：
     /// 1. 内存登记存在 → 如实返回；
-    /// 2. 内存没有 → 核对任务记录，对得上就按记录返回 `started`/`finished`；
+    /// 2. 内存没有 → 核对任务记录，对得上且有终态才答 `finished`；
     /// 3. 能证明没启动过（见 [`Self::void_launch`]）返回 `unknown`，否则返回 `indeterminate`。
     pub(crate) fn launch_status_json(
         &self,
@@ -2167,6 +2169,9 @@ impl ApiService {
                 None,
                 None,
             ));
+        }
+        if let Some(id) = normalized_record_id {
+            self.retry_unlaunched_restore(id);
         }
         let remembered = || {
             self.launching_workflows

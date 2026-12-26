@@ -36,7 +36,7 @@ impl ApiService {
             return Err((400, failure("image_file 不能为空", None)));
         }
 
-        let mut record = self.load_calibration(&calibration_id).ok_or_else(|| {
+        let record = self.load_calibration(&calibration_id).ok_or_else(|| {
             (
                 404,
                 failure(
@@ -193,11 +193,7 @@ impl ApiService {
         });
 
         // 仅写回最近一次读卡结果与更新时间，不动状态、冻结 SHA 或材料/机器参数
-        if let Some(map) = record.as_object_mut() {
-            map.insert("card_reading".into(), result.clone());
-            map.insert("updated_at".into(), serde_json::json!(now));
-        }
-        self.save_calibration(&record)
+        self.write_calibration(&calibration_id, CalibrationChange::Reading(&result))
             .map_err(|e| (500, failure(format!("保存读卡结果失败: {e}"), None)))?;
 
         Ok(result)

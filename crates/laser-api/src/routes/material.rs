@@ -313,6 +313,7 @@ impl ApiService {
         if calibration_id.is_empty() {
             return http_json(400, failure("calibration_id 不能为空", None));
         }
+        self.retry_unlaunched_restore(calibration_id);
         let launch_view = match crate::jobs::extract_optional_launch_id(&object) {
             Ok(Some(lid)) => match self.launch_status_json(&lid, Some(calibration_id)) {
                 Ok(view) => Some(view),
