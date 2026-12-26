@@ -49,6 +49,7 @@ use moss_voice_server::persona::{
 };
 
 mod ai_test;
+mod ai_test_asr;
 mod ai_test_senses;
 mod asr_corpus;
 mod bench_recordings;
@@ -199,6 +200,9 @@ pub struct BuiltinVoice {
     /// 测试用：整链各步读取完绑定之后、外发之前触发的钩子（验证账本修订核对紧贴外发）
     #[cfg(test)]
     on_chain_step_resolved_for_test: Mutex<Option<Arc<dyn Fn(&'static str) + Send + Sync>>>,
+    /// 测试用：云端识别调试接口在预扣前与外发前触发的钩子（验证改绑定与重开令牌阻断外发）
+    #[cfg(test)]
+    on_asr_debug_stage_for_test: Mutex<Option<Arc<dyn Fn(&'static str) + Send + Sync>>>,
     /// 测试用摄像头采集与权限替身（验证未授权绝不弹窗、内置摄像头拒拍、全黑帧不通过等）
     #[cfg(test)]
     camera_test_overrides: Mutex<Option<TestCameraOverrides>>,

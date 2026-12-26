@@ -442,7 +442,89 @@ impl BuiltinVoice {
         }
         self.resolve_non_colab_voice_llm()
     }
+}
 
+/// 统一构造云端语音识别客户端的强类型载体（供真实对话、整链试跑与 `/debug/v1/asr/transcribe` 同源复用，
+/// 确保语言参数、热词注入与协议支持完全一致）。
+pub(super) enum CloudAsrClient {
+    OpenAi(OpenAiAsr),
+    Doubao(DoubaoAsr),
+    Deepgram(DeepgramAsr),
+    AssemblyAi(AssemblyAiAsr),
+}
+
+impl CloudAsrClient {
+    pub(super) fn into_traits(self) -> (Arc<dyn Asr>, Option<Arc<dyn StreamingAsr>>) {
+        match self {
+            Self::OpenAi(client) => (Arc::new(client), None),
+            Self::Doubao(client) => {
+                let arc = Arc::new(client);
+                let streaming: Arc<dyn StreamingAsr> = arc.clone();
+                (arc, Some(streaming))
+            }
+            Self::Deepgram(client) => {
+                let arc = Arc::new(client);
+                let streaming: Arc<dyn StreamingAsr> = arc.clone();
+                (arc, Some(streaming))
+            }
+            Self::AssemblyAi(client) => {
+                let arc = Arc::new(client);
+                let streaming: Arc<dyn StreamingAsr> = arc.clone();
+                (arc, Some(streaming))
+            }
+        }
+    }
+}
+
+/// 按统一对话口径构造云端语音识别客户端（OpenAI 兼容传 `language=zh` + 热词，流式三家沿用同源构造与热词）。
+pub(super) fn build_cloud_voice_asr_client(
+    protocol: ProviderProtocolFamily,
+    effective_url: &str,
+    api_key: &str,
+    model_id: &str,
+    hotwords: &[String],
+    disable_http_retries: bool,
+) -> Result<CloudAsrClient, CenterError> {
+    let invalid = |error: moss_voice_providers::ProviderError| {
+        CenterError::new("builtin_models_invalid", 400, error.to_string())
+    };
+    match protocol {
+        ProviderProtocolFamily::DoubaoWs => Ok(CloudAsrClient::Doubao(
+            DoubaoAsr::new(effective_url, api_key, model_id)
+                .map_err(invalid)?
+                .with_hotwords(hotwords),
+        )),
+        ProviderProtocolFamily::Deepgram => Ok(CloudAsrClient::Deepgram(
+            DeepgramAsr::new(effective_url, api_key, model_id, hotwords).map_err(invalid)?,
+        )),
+        ProviderProtocolFamily::AssemblyAi => Ok(CloudAsrClient::AssemblyAi(
+            AssemblyAiAsr::new(effective_url, api_key, model_id, hotwords).map_err(invalid)?,
+        )),
+        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
+            let mut client = OpenAiAsr::new(effective_url, api_key, model_id, Some("zh"))
+                .map_err(invalid)?
+                .with_hotwords(hotwords);
+            if disable_http_retries {
+                client = client.without_http_retries().map_err(invalid)?;
+            }
+            Ok(CloudAsrClient::OpenAi(client))
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::ElevenLabs
+        | ProviderProtocolFamily::FishAudio => Err(CenterError::new(
+            "builtin_models_invalid",
+            400,
+            format!("语音识别槽位不支持协议 {}", protocol.as_str()),
+        )),
+    }
+}
+
+impl BuiltinVoice {
     /// 解析云端语音识别提供方（带真实供应商身份及是否关闭 reqwest 重试选项）。
     pub(super) fn resolve_cloud_voice_asr_detailed(
         &self,
@@ -460,88 +542,20 @@ impl BuiltinVoice {
         match resolution {
             SlotResolution::UseRegistry(target) => {
                 let api_key = target.outbound.api_key().unwrap_or_default();
-                let invalid = |error: moss_voice_providers::ProviderError| {
-                    CenterError::new("builtin_models_invalid", 400, error.to_string())
-                };
                 let provider_id = target.outbound.provider_id.clone();
                 let provider_name = target.outbound.provider_name.clone();
                 let model_id = target.model_id.clone();
                 let diag_label = format!("ASR:{model_id}");
                 let display_label = format!("{provider_name} {model_id}");
-                let (asr, streaming_asr): (Arc<dyn Asr>, Option<Arc<dyn StreamingAsr>>) =
-                    match target.outbound.protocol {
-                        ProviderProtocolFamily::DoubaoWs => {
-                            let doubao = Arc::new(
-                                DoubaoAsr::new(
-                                    &target.outbound.effective_url,
-                                    api_key,
-                                    &target.model_id,
-                                )
-                                .map_err(invalid)?
-                                .with_hotwords(hotwords),
-                            );
-                            let streaming: Arc<dyn StreamingAsr> = doubao.clone();
-                            (doubao, Some(streaming))
-                        }
-                        ProviderProtocolFamily::Deepgram => {
-                            let deepgram = Arc::new(
-                                DeepgramAsr::new(
-                                    &target.outbound.effective_url,
-                                    api_key,
-                                    &target.model_id,
-                                    hotwords,
-                                )
-                                .map_err(invalid)?,
-                            );
-                            let streaming: Arc<dyn StreamingAsr> = deepgram.clone();
-                            (deepgram, Some(streaming))
-                        }
-                        ProviderProtocolFamily::AssemblyAi => {
-                            let assemblyai = Arc::new(
-                                AssemblyAiAsr::new(
-                                    &target.outbound.effective_url,
-                                    api_key,
-                                    &target.model_id,
-                                    hotwords,
-                                )
-                                .map_err(invalid)?,
-                            );
-                            let streaming: Arc<dyn StreamingAsr> = assemblyai.clone();
-                            (assemblyai, Some(streaming))
-                        }
-                        ProviderProtocolFamily::OpenAiCompat
-                        | ProviderProtocolFamily::LocalGateway => {
-                            let mut client = OpenAiAsr::new(
-                                &target.outbound.effective_url,
-                                api_key,
-                                &target.model_id,
-                                Some("zh"),
-                            )
-                            .map_err(invalid)?
-                            .with_hotwords(hotwords);
-                            if disable_http_retries {
-                                client = client.without_http_retries().map_err(invalid)?;
-                            }
-                            (Arc::new(client), None)
-                        }
-                        ProviderProtocolFamily::OpenRouter
-                        | ProviderProtocolFamily::TypeSafe
-                        | ProviderProtocolFamily::DashScope
-                        | ProviderProtocolFamily::GeminiNative
-                        | ProviderProtocolFamily::EdgeTts
-                        | ProviderProtocolFamily::GptSovits
-                        | ProviderProtocolFamily::ElevenLabs
-                        | ProviderProtocolFamily::FishAudio => {
-                            return Err(CenterError::new(
-                                "builtin_models_invalid",
-                                400,
-                                format!(
-                                    "语音识别槽位不支持协议 {}",
-                                    target.outbound.protocol.as_str()
-                                ),
-                            ));
-                        }
-                    };
+                let (asr, streaming_asr) = build_cloud_voice_asr_client(
+                    target.outbound.protocol,
+                    &target.outbound.effective_url,
+                    api_key,
+                    &target.model_id,
+                    hotwords,
+                    disable_http_retries,
+                )?
+                .into_traits();
                 Ok(Some(ResolvedCloudVoiceAsr {
                     provider_id,
                     provider_name,

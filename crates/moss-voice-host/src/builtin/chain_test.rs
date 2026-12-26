@@ -499,16 +499,20 @@ fn decision_error_to_category(err: Option<&DecisionError>) -> SlotProbeErrorCate
     }
 }
 
-/// 校验并解码整链输入录音 `audio_wav_base64`（纯本地校验，不触发网络或配额消耗）。
-pub(super) fn decode_chain_test_recording_wav(
+/// 校验并解码 Base64 编码的 WAV 为 16 kHz 单声道 PCM（纯本地校验，不触发网络或配额消耗）。
+/// 返回 `(pcm_16k, input_sample_rate)`。
+pub(super) fn decode_wav_base64_to_pcm_16k(
     b64_input: &str,
-) -> Result<(Vec<i16>, String, String), CenterError> {
+    max_secs: usize,
+    min_samples: usize,
+    truncate_over_max: bool,
+) -> Result<(Vec<i16>, u32), CenterError> {
     use base64::Engine as _;
     if b64_input.len() > MAX_AUDIO_BASE64_LEN {
         return Err(CenterError::new(
             "model_input_invalid",
             400,
-            "测试录音体积过大（请控制在 10 秒以内）",
+            format!("测试录音体积过大（请控制在 {max_secs} 秒以内）"),
         ));
     }
     let clean_b64 = b64_input
@@ -516,27 +520,53 @@ pub(super) fn decode_chain_test_recording_wav(
         .map(|(_, body)| body)
         .unwrap_or(b64_input)
         .trim();
+    if clean_b64.is_empty() {
+        return Err(CenterError::new(
+            "model_input_invalid",
+            400,
+            "测试录音 Base64 不能为空",
+        ));
+    }
     let wav_bytes = base64::engine::general_purpose::STANDARD
         .decode(clean_b64)
         .map_err(|_| CenterError::new("model_input_invalid", 400, "测试录音 Base64 编码无效"))?;
     let decoded = moss_voice_providers::wav::decode_wav(&wav_bytes)
         .map_err(|e| CenterError::new("model_input_invalid", 400, e.to_string()))?;
-    let mut mono_16k = if decoded.sample_rate == 16_000 {
+    let input_sample_rate = decoded.sample_rate;
+    let mut mono_16k = if input_sample_rate == 16_000 {
         decoded.samples
     } else {
-        moss_voice_providers::resample::Resampler::new(decoded.sample_rate, 16_000)
+        moss_voice_providers::resample::Resampler::new(input_sample_rate, 16_000)
             .process(&decoded.samples)
     };
-    if mono_16k.len() > 16_000 * 15 {
-        mono_16k.truncate(16_000 * 15);
+    let max_samples = 16_000 * max_secs;
+    if mono_16k.len() > max_samples {
+        if truncate_over_max {
+            mono_16k.truncate(max_samples);
+        } else {
+            return Err(CenterError::new(
+                "model_input_invalid",
+                400,
+                format!("录音时长超过上限（最多 {max_secs} 秒），请分段测试"),
+            ));
+        }
     }
-    if mono_16k.len() < 3_200 {
+    if mono_16k.len() < min_samples {
+        let min_secs = min_samples as f64 / 16_000.0;
         return Err(CenterError::new(
             "model_input_invalid",
             400,
-            "录音时间太短（不足 0.2 秒），请录制一句完整的话",
+            format!("录音时间太短（不足 {min_secs:.1} 秒），请提供有效语音片段"),
         ));
     }
+    Ok((mono_16k, input_sample_rate))
+}
+
+/// 校验并解码整链输入录音 `audio_wav_base64`（纯本地校验，不触发网络或配额消耗）。
+pub(super) fn decode_chain_test_recording_wav(
+    b64_input: &str,
+) -> Result<(Vec<i16>, String, String), CenterError> {
+    let (mono_16k, _) = decode_wav_base64_to_pcm_16k(b64_input, 15, 3_200, true)?;
     let secs = mono_16k.len() as f64 / 16_000.0;
     let preview_wav = moss_voice_providers::wav::encode_wav(&mono_16k, 16_000);
     let data_url = moss_voice::models::audio_data_url(&preview_wav, "audio/wav");
