@@ -2876,6 +2876,45 @@ fn image_layer_against_the_far_edges_stays_on_the_bed() {
     }
 }
 
+/// 2026-12-25“白色表示不刻”：没归进雕刻层的白色图形照样盖住这层，自己不刻。
+#[test]
+fn white_outside_the_engrave_layer_still_covers_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    // 出光范围有多宽
+    let burned = |cover: &str| {
+        let response = post_json(
+            &service,
+            "/api/draw/preview",
+            &serde_json::json!({
+                "image_data_url": draw_test_png(), "material": "椴木", "thickness_mm": 3.0,
+                "width_mm": 40, "height_mm": 40,
+                "scene_json": {"elements": [
+                    {"id": "bg", "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100, "strokeColor": "transparent", "backgroundColor": "#1e1e1e"},
+                    {"id": "cover", "type": "rectangle", "x": 0, "y": 0, "width": 50, "height": 100, "strokeColor": "transparent", "backgroundColor": cover},
+                ]},
+                "layers": {"version": 1, "items": [
+                    {"kind": "engrave", "element_ids": ["bg"], "vector_style": "fill"}
+                ]}
+            }),
+        );
+        assert_eq!(response["success"], true, "{response}");
+        let file = response["result"]["artifacts"]["gcode_file"]
+            .as_str()
+            .unwrap();
+        let gcode = std::fs::read_to_string(temp.path().join(file)).unwrap();
+        let hull = laser_core::gcode::burn_hull(&gcode).unwrap();
+        let xs = hull.iter().map(|p| p.0);
+        xs.clone().fold(f64::NEG_INFINITY, f64::max) - xs.fold(f64::INFINITY, f64::min)
+    };
+    let ratio = burned("#ffffff") / burned("#ffc9c9");
+    assert!((0.45..0.55).contains(&ratio), "{ratio}");
+}
+
 #[test]
 fn layers_image_plus_red_rect_generates_raster_then_cut() {
     let temp = tempfile::tempdir().unwrap();

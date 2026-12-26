@@ -115,6 +115,37 @@ function estopAddressKey(target) {
   return "";
 }
 
+/** 将急停目标对象或后端 target 描述格式化为面向用户的清晰设备地址（供失败提示指明哪台没停住）。 */
+export function formatEstopTargetLabel(target) {
+  if (!target) return "";
+  if (typeof target === "string") {
+    const parsed = estopTargetFromDescription(target);
+    if (parsed) return formatEstopTargetLabel(parsed);
+    return target.trim();
+  }
+  if (target.connection_mode === "serial") {
+    const port = String(target.port || "").trim();
+    if (!port) return "";
+    return `${port}@${Number(target.baudrate) || 115200}`;
+  }
+  if (target.connection_mode === "network") {
+    const host = String(target.host || "").trim();
+    if (!host) return "";
+    const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    return `${formattedHost}:${Number(target.telnet_port) || 23}`;
+  }
+  return "";
+}
+
+function isJobClaimedByPage(claimedTargets, job) {
+  if (!job || !(claimedTargets instanceof Set) || claimedTargets.size === 0) return false;
+  const parsed = estopTargetFromDescription(job.target);
+  const addrKey = parsed ? estopAddressKey(parsed) : "";
+  if (addrKey && claimedTargets.has(addrKey)) return true;
+  const jobId = typeof job.job_id === "string" ? job.job_id.trim() : "";
+  return Boolean(jobId && claimedTargets.has(`job:${jobId}`));
+}
+
 /** 活动作业或后端已连接 `target_key`（如 `serial:COM3:115200` / `network:127.0.0.1:23`）解析为急停目标参数。 */
 export function estopTargetFromDescription(value) {
   if (typeof value !== "string") return null;
@@ -272,11 +303,11 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   let pageHandled = false;
   let pageNotifiedEarly = false;
   let connectedFallback = null;
+  const claimedTargets = new Set();
   const direct = connectedTarget ? sendEstopOnce(sendStop, connectedTarget) : null;
   const notify = (stoppedJob) => {
     if (notified) return;
     notified = true;
-    const claimedTargets = new Set();
     if (typeof notifyPage === "function") {
       pageHandled = Boolean(notifyPage({ stoppedJob, claimedTargets }));
     }
@@ -298,8 +329,10 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   }
   const outcome = await known;
   notify(outcome.kind === "sent" ? outcome.job : null);
-  // 任务就在已连接设备上：直发与按任务编号发已合并成一个结果，不重复报告
+  // 任务就在已连接设备上：直发与按任务编号发已合并到 outcome，同一台不重复报告；
+  // 失败结果留在 outcome（由 outcomeTargetClaimed 判定是否已被页面接手），不再被 pageHandled 吞掉
   if (direct && isSameEstopTarget(connectedTarget, outcome.job?.target)) connectedFallback = null;
+  const outcomeTargetClaimed = Boolean(outcome.job && isJobClaimedByPage(claimedTargets, outcome.job));
   // 界面不知道该停哪台：仍告诉后端按过急停，正在等刀路落盘、还没发到机器的请求才会作废；
   // 后端认得出设备（唯一任务或已配置的目标）时会照常写 0x18。不等它返回，调用方先把“请用实体急停”显示出来
   const untargeted = ["sent", "failed"].includes(outcome.kind) || pageHandled || connectedFallback
@@ -309,6 +342,8 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
     ...outcome,
     pageHandled,
     pageNotifiedEarly,
+    connectedTarget,
+    outcomeTargetClaimed,
     connectedFallback: connectedFallback ? await connectedFallback : null,
     untargeted,
   };

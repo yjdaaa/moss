@@ -26,7 +26,9 @@ import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalS
 import {
   buildConfirmSendPayload,
   connectedChannelMismatchReason,
+  dryRunChangedDuringConfirmReason,
   extractConfirmSendWarnings,
+  isDryRunEnabled,
   parseConfirmSendError,
 } from "../confirmSend.js";
 import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
@@ -218,6 +220,9 @@ export function DrawPage({
   const [canUndoClear, setCanUndoClear] = useState(false);
   const [previewSnap, setPreviewSnap] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const dryRunStatusRef = useRef(dryRunStatus);
+  dryRunStatusRef.current = dryRunStatus;
+  const confirmDryRunRef = useRef(null);
   // 自定义功率 / 速度 / 遍数与「只刻选中图形」并入持久化 form（localStorage + /api/draw/state），重启恢复后预览不误报过期
   const customParams = form.custom_params === true || form.custom_params === "true";
   const customPower = String(form.custom_power ?? "40");
@@ -1136,6 +1141,7 @@ export function DrawPage({
     if (!canSubmitConfirmSend(repeatSend)) {
       setStatus("相同图案再次发送前，请勾选“已移动材料或原点”");
     }
+    confirmDryRunRef.current = isDryRunEnabled(dryRunStatusRef.current);
     setConfirmOpen(true);
   }
 
@@ -1158,6 +1164,14 @@ export function DrawPage({
       setStatus("相同图案再次发送前，请勾选“已移动材料或原点”");
       return;
     }
+    const dryRunAtConfirm = confirmDryRunRef.current ?? isDryRunEnabled(dryRunStatusRef.current);
+    const dryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtConfirm, dryRunStatusRef.current);
+    if (dryRunMismatch) {
+      setConfirmOpen(false);
+      setStatus(dryRunMismatch);
+      void showAlert(dryRunMismatch, { title: "空跑状态已变化 · 拦截发送", tone: "warning" });
+      return;
+    }
     if (inFlightJobsRef.current.has(workflowId)) return;
     if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) {
       setConfirmOpen(false);
@@ -1176,6 +1190,7 @@ export function DrawPage({
           offline_sd: Boolean(offlineSd) && !isSerial(form),
           run_in_background: true,
           wait_for_response: true,
+          ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
         }),
       );
       const data = res.data || { success: false, result: `HTTP ${res.status}` };
@@ -1255,6 +1270,7 @@ export function DrawPage({
     if (inFlightJobsRef.current.has(workflowId)) return;
     if (blockIfDrawDeviceUnavailable("断点续雕失败 · 所选通道未连接")) return;
     const expectedTargetKey = connectionTargetKey(formRef.current);
+    const dryRunAtConfirm = isDryRunEnabled(dryRunStatusRef.current);
 
     const startLine = getResumeStartLine(sendProgress);
     const safetyWarning = resolveSoftLimitSendWarning(form, undefined, connectionStatus);
@@ -1278,6 +1294,12 @@ export function DrawPage({
     });
     if (!confirmed) {
       setStatus("已取消断点续雕确认，机器未启动");
+      return;
+    }
+    const resumeDryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtConfirm, dryRunStatusRef.current);
+    if (resumeDryRunMismatch) {
+      setStatus(resumeDryRunMismatch);
+      void showAlert(resumeDryRunMismatch, { title: "空跑状态已变化 · 拦截续雕", tone: "warning" });
       return;
     }
     if (previewStaleRef.current || workflowIdRef.current !== workflowId) {
@@ -1305,6 +1327,7 @@ export function DrawPage({
         action: "resume",
         workflow_id: workflowId,
         confirmed: true,
+        ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
         ...drawConnectionPayload(liveForm),
         run_in_background: true,
         wait_for_response: true,

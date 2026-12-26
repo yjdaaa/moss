@@ -136,7 +136,7 @@ fn shape_previews_route_to_text_generation_and_schemas_list_them() {
             .unwrap()
             .contains(&serde_json::json!("heart"))
     );
-    // r48 / r139：起点不写死默认值；文字没说按工作台所选，照片没说默认左下角
+    // r48 / r140：起点不写死默认值；文字没说按工作台所选，照片没说默认左下角
     let origin = &workflow["origin"];
     assert!(origin.get("default").is_none(), "{origin}");
     let origin_desc = origin["description"].as_str().unwrap();

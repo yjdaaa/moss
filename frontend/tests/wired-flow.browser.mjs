@@ -140,13 +140,25 @@ try {
       assert.equal(uploads.length, 1);
       assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "上一件正在刻时，新准备的照片主按钮必须禁用");
 
-      // 按急停：立发 emergency_stop 停到原设备并弹窗报告
+      // 按急停：立发 emergency_stop 停到原设备并核对发给谁、提示是什么
       const estopBefore = st.posts.filter(isEstop).length;
       await estopButton(page).click();
-      await page.locator('[data-testid="app-dialog"]').filter({ hasText: /急停|停止/ }).waitFor({ timeout: 5_000 });
-      const estops = st.posts.filter(isEstop);
-      assert.ok(estops.length > estopBefore, "在刻准备照片期间按急停必须发出 emergency_stop");
-      assert.ok(estops.some((e) => e.body.host === "192.0.2.10" || e.body.job_id === sentJob.body.workflow_id));
+      const estopDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "已发送急停" });
+      await estopDlg.waitFor({ timeout: 5_000 });
+      const estopDlgText = await estopDlg.innerText();
+      assert.match(estopDlgText, /急停 0x18 已写出|已发送/, `急停提示必须明确已发送: ${estopDlgText}`);
+      assert.match(estopDlgText, /停止尚未确认|实体急停/, `急停提示必须提醒现场确认或实体急停: ${estopDlgText}`);
+      assert.doesNotMatch(estopDlgText, /没有找到正在下发的任务|急停未确认/);
+      const estops = st.posts.slice().filter(isEstop).slice(estopBefore);
+      assert.ok(estops.length >= 1, "在刻准备照片期间按急停必须发出 emergency_stop");
+      assert.ok(
+        estops.every((e) => e.body.action === "emergency_stop" && e.body.confirmed === true),
+        `急停载荷必须带 confirmed: true: ${JSON.stringify(estops)}`,
+      );
+      assert.ok(
+        estops.some((e) => e.body.connection_mode === "network" && e.body.host === "192.0.2.10" && e.body.telnet_port === 23),
+        `急停必须精准发往 192.0.2.10:23，实际: ${JSON.stringify(estops)}`,
+      );
       assert.ok(statusPolls.includes(sentJob.body.workflow_id), "收起弹层并切到照片后外壳仍应持续轮询任务 A");
       assert.deepEqual(st.errors, []);
       console.log("PASS 1/4: 首页→写字→立体看看→开刻收起→再准备照片→急停 + 草稿键隔离");
@@ -350,12 +362,18 @@ try {
       await page.locator('[data-testid="test-burn-sheet"][data-test-step="1"]').waitFor();
       const estopBefore = st.posts.filter(isEstop).length;
       await page.locator('[data-testid="test-burn-stop-btn"]').click();
-      await page.waitForTimeout(200);
-      assert.ok(st.posts.filter(isEstop).length > estopBefore, "试刻停止必须立即发出 emergency_stop");
-      if (await dlg.count()) {
-        await dlg.locator('[data-dialog-action="confirm"]').click();
-        await dlg.waitFor({ state: "detached" });
-      }
+      const burnStopDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "已发送急停" });
+      await burnStopDlg.waitFor({ timeout: 5_000 });
+      const burnStopText = await burnStopDlg.innerText();
+      assert.match(burnStopText, /软件停止不等于断电|实体急停/);
+      const burnEstops = st.posts.filter(isEstop).slice(estopBefore);
+      assert.ok(burnEstops.length >= 1, "试刻停止必须立即发出 emergency_stop");
+      assert.ok(
+        burnEstops.some((e) => e.body.connection_mode === "network" && e.body.host === "192.0.2.10" && e.body.telnet_port === 23),
+        `试刻停止必须发往 192.0.2.10:23，实际: ${JSON.stringify(burnEstops)}`,
+      );
+      await burnStopDlg.locator('[data-dialog-action="confirm"]').click();
+      await burnStopDlg.waitFor({ state: "detached" });
       assert.equal(await page.locator('[data-testid="test-burn-sheet"]').getAttribute("data-test-step"), "1", "停止后等待后端终态不退回第 1 步");
 
       // 关弹层测试手机顶部返回逐层回到材料列表，再进让它刻得更准刷新并返回
@@ -385,6 +403,12 @@ try {
       theme: "light",
       handler: (p, body, st) => {
         if (p === "/api/connection/check") return { connected: false, network_connected: false, summary: "未连接" };
+        if (p === "/api/safe-action" && body.action === "emergency_stop") {
+          if (!body.host && !body.port && !body.job_id) {
+            return { httpStatus: 400, body: { success: false, result: "未指定目标设备且无运行中任务" } };
+          }
+          return `急停 0x18 已发送到 ${body.host || body.port}`;
+        }
         if (p.startsWith("/api/upload")) {
           uploads.push(p);
           return { file_path: "uploads/bad.svg" };
@@ -418,6 +442,24 @@ try {
     const { context, page, st, open } = app;
     try {
       await open("/");
+      // 4a. 没连机器在首页按急停：绝不发往表单里存的旧地址 192.0.2.10，必须提示“没有找到正在下发的任务，请立即使用实体急停”
+      await page.waitForTimeout(800); // 等 600ms 启动探测返回未连接
+      const estopCountBeforeUnconnected = st.posts.filter(isEstop).length;
+      await estopButton(page).click();
+      const unconnectedDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "停止状态未知" });
+      await unconnectedDlg.waitFor({ timeout: 5_000 });
+      const unconnectedText = await unconnectedDlg.innerText();
+      assert.match(unconnectedText, /没有找到正在下发的任务.*实体急停/, `未连机器首页急停提示不符: ${unconnectedText}`);
+      assert.doesNotMatch(unconnectedText, /已发送急停/);
+      await unconnectedDlg.locator('[data-dialog-action="confirm"]').click();
+      await unconnectedDlg.waitFor({ state: "detached" });
+      const unconnectedEstops = st.posts.filter(isEstop).slice(estopCountBeforeUnconnected);
+      assert.equal(
+        unconnectedEstops.some((e) => Boolean(e.body.host || e.body.port)),
+        false,
+        `没连机器在首页按急停绝不得把 0x18 发给旧表单地址: ${JSON.stringify(unconnectedEstops)}`,
+      );
+
       // 点最近刻过 → 回填文字并开 MakeSheet，绝不重发
       await page.locator('[data-testid="work-item"][data-work-id="wf-recent-x"]').click();
       await page.locator('[data-testid="make-sheet"]').waitFor();
@@ -462,7 +504,124 @@ try {
       await page.locator('[data-testid="make-sheet"]').getByText("移动激光头").click();
       await page.waitForFunction(() => location.pathname === "/device/laser", null, { timeout: 5_000 });
       assert.deepEqual(st.errors, []);
-      console.log("PASS 4/4: 辅入口（最近刻过/草稿回填、先连接、移动激光头、SVG转画板零上传）");
+      console.log("PASS 4/5: 辅入口与未连机器首页急停（不猜旧表单、SVG转画板零上传）");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // ========== 5. 安全组合：连 A 任务在 B 且 B 失败、确认框开着时空跑被关、activeJobs 禁发与 pollSafetyNotice 底栏可见 ==========
+  {
+    let dryRunOn = true;
+    let statusFail = false;
+    const app = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      theme: "light",
+      jobs: [{ job_id: "wf-b-fail", workflow_id: "wf-b-fail", target: "192.0.2.11:23", state: "running", lines_sent: 10, total_lines: 100 }],
+      handler: (p, body, st) => {
+        if (p === "/api/system/info") {
+          return {
+            version: "0.6.0",
+            mcp: { connected: false },
+            voice: { mode: "official", phase: "idle", level: 0 },
+            active_job_count: st.jobs.length,
+            pending_approval_sig: "",
+            ai_preview_sig: "",
+            can_edit_operator_settings: true,
+            can_write_reference_data: true,
+            can_acknowledge_stop: true,
+            machine_profiles: { targets: {} },
+            laser_framing_shape: "box",
+            laser_engrave_route: "vector",
+            laser_text_origin: "center",
+            laser_dry_run_enabled: dryRunOn,
+            dry_run_max_feed_mm_min: 2000,
+            laser_dry_run_effective_max_feed_mm_min: 1000,
+            laser_dry_run_remaining_seconds: dryRunOn ? 1200 : 0,
+            laser_connected: true,
+            laser_connected_target_key: "network:192.0.2.10:23",
+            laser_live_status: { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23", local_active: st.jobs.length > 0 },
+          };
+        }
+        if (p === "/api/safe-action" && body.action === "emergency_stop") {
+          if (body.host === "192.0.2.11" || body.job_id === "wf-b-fail") {
+            return { httpStatus: 500, body: { success: false, result: "写入超时" } };
+          }
+          return "急停 0x18 已发送到 192.0.2.10:23";
+        }
+        if (p === "/api/workflow" && body.action === "status") {
+          if (statusFail) {
+            return { httpStatus: 500, body: { success: false, result: "后端查询失败" } };
+          }
+          return {
+            ...st.workflow(body.workflow_id),
+            status: "sending",
+            send_result: { running: true, target: "192.0.2.10:23", lines_sent: 10, total_lines: 100 },
+          };
+        }
+        return null;
+      },
+    });
+    const { context, page, st, open } = app;
+    try {
+      await open("/");
+      await deviceConnected(page);
+
+      // 5a. 连着 A（192.0.2.10:23）、任务在 B（192.0.2.11:23）且 B 写出失败：
+      //     必须明确弹出 B 没停住、请用实体急停，绝不能只说 A 已发送
+      await estopButton(page).click();
+      const bFailDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "急停未确认" });
+      await bFailDlg.waitFor({ timeout: 5_000 });
+      const bFailText = await bFailDlg.innerText();
+      assert.match(bFailText, /192\.0\.2\.11:23/, `必须明确指出 B 没停住: ${bFailText}`);
+      assert.match(bFailText, /写入超时/);
+      assert.match(bFailText, /实体急停/);
+      await bFailDlg.locator('[data-dialog-action="confirm"]').click();
+      await bFailDlg.waitFor({ state: "detached" });
+
+      // 5b. 外壳 activeJobs 有其他运行中任务（语音/试刻/重启前）时，打开创作弹层，“开始雕刻”必须禁用且底栏明说原因
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-sheet"]').waitFor();
+      await page.locator('[data-testid="make-text-input"]').fill("安全复查");
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "外壳 activeJobs 有其他任务时开始雕刻必须禁用");
+      assert.match(await page.locator('[data-testid="make-hint"]').innerText(), /其他任务正在运行|待确认停机/);
+
+      // 5c. 清除其他任务后恢复可点；空跑开着点开刻弹空跑确认框，确认框开着时空跑被关，点确认必须拦截零 confirm_send
+      st.jobs = [];
+      await page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" }).waitFor({ timeout: 6_000 });
+      await page.locator('[data-testid="make-primary-btn"]').click();
+      const dryDlg = page.locator('[data-testid="app-dialog"]');
+      await dryDlg.waitFor();
+      assert.match(await dryDlg.innerText(), /空跑/);
+      // 模拟确认框开着时后端空跑关闭，并同步到前端（等待一次 system/info 刷新）
+      dryRunOn = false;
+      await page.waitForTimeout(1_800);
+      await dryDlg.locator('[data-dialog-action="confirm"]').click();
+      const blockedDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: /空跑状态已变化|空跑模式已关闭/ });
+      await blockedDlg.waitFor({ timeout: 5_000 });
+      await blockedDlg.locator('[data-dialog-action="confirm"]').click();
+      await blockedDlg.waitFor({ state: "detached" });
+      assert.equal(
+        st.posts.filter((p) => p.body?.action === "confirm_send").length,
+        0,
+        "确认框开着时空跑被关，绝不得发出 confirm_send 真出光",
+      );
+
+      // 5d. 开刻后轮询遇到后端故障：MakeSheet 底栏必须显示“状态未知…机器可能仍在运行”
+      statusFail = true;
+      await page.locator('[data-testid="make-primary-btn"]:enabled').click();
+      const sendDlg = page.locator('[data-testid="app-dialog"]');
+      await sendDlg.waitFor();
+      await sendDlg.locator('[data-dialog-action="confirm"]').click();
+      await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
+      // 重新打开创作弹层：底栏必须展示 pollSafetyNotice
+      await page.locator('[data-testid="home-make-text"]').click();
+      await page.locator('[data-testid="make-sheet"]').waitFor();
+      await page.locator('[data-testid="make-hint"]').filter({ hasText: /状态未知.*机器可能仍在运行/ }).waitFor({ timeout: 6_000 });
+      assert.deepEqual(st.errors, []);
+      console.log("PASS 5/5: 连A任务B失败、activeJobs禁发、确认框开着空跑关闭拦截、pollSafetyNotice底栏可见");
     } finally {
       await context.close();
     }

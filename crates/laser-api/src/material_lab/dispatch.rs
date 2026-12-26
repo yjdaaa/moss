@@ -160,6 +160,7 @@ impl ApiService {
         let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
         let snapshot_before_launch = record.clone();
         let mut request = request.clone();
+        request.remove("_require_dry_run");
         crate::materials::attach_preview_machine_binding(&mut request, &record);
         let send_result = self.launch_send_job_for(
             laser_runtime::RecordKind::Calibration,

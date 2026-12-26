@@ -5,6 +5,7 @@ import { readUnifiedConnection } from "../deviceConnection.js";
 import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "../estopBus.js";
 import {
   ESTOP_LOOKUP_TIMEOUT_MS,
+  formatEstopTargetLabel,
   resolveConnectedFallbackEstopTarget,
   triggerTopbarEmergencyStop,
 } from "../globalEstop.js";
@@ -60,9 +61,11 @@ export function estopResultView(outcome, lateOutcome = undefined) {
   const fallback = outcome.connectedFallback;
   const fallbackSent = fallback?.kind === "sent";
   const fallbackMessage = fallback?.message || (fallbackSent ? "急停 0x18 已写出" : "急停发送失败");
+  const connectedLabel = formatEstopTargetLabel(outcome.connectedTarget);
   if (fallback && !fallbackSent) {
+    const connectedPrefix = connectedLabel ? `当前已连接设备（${connectedLabel}）：` : "当前已连接设备：";
     dialogs.push({
-      message: `当前已连接设备：${fallbackMessage}。请立即使用实体急停，并检查设备连接。`,
+      message: `${connectedPrefix}${fallbackMessage}。请立即使用实体急停，并检查设备连接。`,
       title: "急停未确认",
       tone: "error",
       interim: false,
@@ -81,11 +84,49 @@ export function estopResultView(outcome, lateOutcome = undefined) {
     });
     return dialogs;
   }
-  if (outcome.pageHandled) {
-    // 页面自己报告结果；已连接设备补发失败已在上面提示
+  const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackMessage}` : "";
+  if (outcome.kind === "failed") {
+    // 任何一台任务设备失败都不能被 pageHandled 吞掉；只有同一台设备已被页面认领接手报告时才跳过防重复
+    if (!outcome.outcomeTargetClaimed) {
+      const failedLabel = formatEstopTargetLabel(outcome.job?.target);
+      const rawMessage = outcome.message || "急停发送失败";
+      const failedDetail =
+        failedLabel && !rawMessage.includes(failedLabel) ? `${failedLabel}：${rawMessage}` : rawMessage;
+      dialogs.push({
+        message: `${failedDetail}${alsoConnected}。请立即使用实体急停，并检查设备连接。`,
+        title: "急停未确认",
+        tone: "error",
+        interim: false,
+      });
+    }
     return dialogs;
   }
-  const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackMessage}` : "";
+  if (outcome.kind === "lookup_failed") {
+    if (outcome.pageHandled) {
+      dialogs.push({
+        message: fallbackSent
+          ? `无法查询后端当前任务，其他设备的任务状态未知；已按当前已连接设备补发：${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`
+          : "无法查询后端当前任务，其他设备的任务状态未知。请现场检查机床状态，必要时请立即使用实体急停。",
+        title: "停止状态未知",
+        tone: "warning",
+        interim: false,
+      });
+      return dialogs;
+    }
+    if (fallbackSent) {
+      dialogs.push({
+        message: `无法查询后端当前任务，其他设备的任务状态未知；已按当前已连接设备补发：${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+        title: "已发送急停",
+        tone: "warning",
+        interim: false,
+      });
+    }
+    return dialogs;
+  }
+  if (outcome.pageHandled) {
+    // 页面自己报告结果；已连接设备补发失败、其他设备失败与 lookup_failed 已在上面提示
+    return dialogs;
+  }
   if (outcome.kind === "sent") {
     dialogs.push({
       message: `${outcome.message || "急停 0x18 已写出"}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
@@ -93,17 +134,9 @@ export function estopResultView(outcome, lateOutcome = undefined) {
       tone: "warning",
       interim: false,
     });
-  } else if (outcome.kind === "failed") {
-    dialogs.push({
-      message: `${outcome.message || "急停发送失败"}${alsoConnected}。请立即使用实体急停，并检查设备连接。`,
-      title: "急停未确认",
-      tone: "error",
-      interim: false,
-    });
   } else if (fallbackSent) {
-    const prefix = outcome.kind === "none" ? "" : "无法查询后端当前任务，已按当前已连接设备补发：";
     dialogs.push({
-      message: `${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+      message: `${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
       title: "已发送急停",
       tone: "warning",
       interim: false,

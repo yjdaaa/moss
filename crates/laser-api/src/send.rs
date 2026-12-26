@@ -1967,18 +1967,36 @@ impl ApiService {
                 ),
             ));
         }
-        let require_dry_run =
+        let require_dry_run_from_resume =
             object.get("_require_dry_run").and_then(|v| v.as_bool()) == Some(true);
+        let require_dry_run_from_request =
+            object.get("require_dry_run").and_then(|v| v.as_bool()) == Some(true);
+        let require_dry_run = require_dry_run_from_resume || require_dry_run_from_request;
+        let dry_run_blocked_err = || {
+            if require_dry_run_from_resume {
+                (
+                    400,
+                    failure(
+                        crate::workflow::DRY_RUN_RESUME_BLOCKED_MSG,
+                        Some(serde_json::json!({
+                            "error_code": crate::workflow::DRY_RUN_RESUME_BLOCKED_CODE
+                        })),
+                    ),
+                )
+            } else {
+                (
+                    400,
+                    failure(
+                        crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG,
+                        Some(serde_json::json!({
+                            "error_code": crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE
+                        })),
+                    ),
+                )
+            }
+        };
         if require_dry_run && !self.is_dry_run_active() {
-            return Err((
-                400,
-                failure(
-                    crate::workflow::DRY_RUN_RESUME_BLOCKED_MSG,
-                    Some(serde_json::json!({
-                        "error_code": crate::workflow::DRY_RUN_RESUME_BLOCKED_CODE
-                    })),
-                ),
-            ));
+            return Err(dry_run_blocked_err());
         }
         // 开连接前先做一轮 G-code 读取、SHA-256 校验与行准备，避免不合格/已篡改任务触发设备打开与解锁
         let initial_verified =
@@ -1994,18 +2012,11 @@ impl ApiService {
                 &cancel,
                 estop_epoch,
             )?;
-        // r112 防 TOCTOU：空跑续雕必须在建连并锁存 DryRunTransport 后再次确认传输层已锁存空跑策略，
-        // 避免校验到建连间隙空跑过期/关闭导致真出光续雕。
+        // r112 / 2026-12-26 防 TOCTOU：空跑续雕及带 require_dry_run=true 的空跑开刻/试刻，
+        // 必须在建连并锁存 DryRunTransport 后、发送任何第一行（含握手）之前再次确认传输层已锁存空跑策略，
+        // 避免校验到建连间隙空跑过期/关闭导致真出光。
         if require_dry_run && transport.dry_run_policy().is_none() {
-            return Err((
-                400,
-                failure(
-                    crate::workflow::DRY_RUN_RESUME_BLOCKED_MSG,
-                    Some(serde_json::json!({
-                        "error_code": crate::workflow::DRY_RUN_RESUME_BLOCKED_CODE
-                    })),
-                ),
-            ));
+            return Err(dry_run_blocked_err());
         }
         let mut device = laser_device::DeviceConnection::new(transport.clone());
         device.set_progress_sink(Some(progress.clone()));

@@ -6421,3 +6421,335 @@ fn dry_run_breakpoint_cannot_resume_after_dry_run_disabled_but_resumes_in_dry_ru
         "空跑续雕下发的所有行功率必须为 S0，不得包含 S800: {resumed_wire:?}"
     );
 }
+
+#[test]
+fn require_dry_run_blocks_confirm_send_and_material_lab_send_when_dry_run_disabled() {
+    use sha2::Digest;
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let gcode_content = "G21\nG90\nM4 S0\nG1 X10 Y0 F1200 S800\nM5 S0\n";
+    let gcode_path = gen_dir.join("require_dry_run.gcode");
+    std::fs::write(&gcode_path, gcode_content).unwrap();
+    let expected_sha = hex::encode(sha2::Sha256::digest(gcode_content.as_bytes()));
+
+    let connect_count = Arc::new(AtomicUsize::new(0));
+    let disable_dry_run_on_open = Arc::new(AtomicBool::new(false));
+    let service_slot: Arc<OnceLock<Arc<ApiService>>> = Arc::new(OnceLock::new());
+    let fakes: Arc<Mutex<Vec<laser_device::FakeGrbl>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let factory_connects = connect_count.clone();
+    let factory_disable = disable_dry_run_on_open.clone();
+    let factory_service = service_slot.clone();
+    let factory_fakes = fakes.clone();
+
+    let service = Arc::new(
+        new_service_in_dir(&gen_dir)
+            .with_runtime_path(temp.path().to_path_buf())
+            .with_transport_factory(Arc::new(move |_| {
+                factory_connects.fetch_add(1, Ordering::AcqRel);
+                if factory_disable.swap(false, Ordering::AcqRel)
+                    && let Some(svc) = factory_service.get()
+                {
+                    // 模拟 TOCTOU：空跑在建连瞬间过期或被另一客户端关闭
+                    let off = post_json(
+                        svc,
+                        "/api/settings",
+                        &serde_json::json!({"laser_dry_run_enabled": false}),
+                    );
+                    assert_eq!(off["success"], true, "{off}");
+                }
+                struct RecordingFakeGrbl {
+                    fake: laser_device::FakeGrbl,
+                    responses: Mutex<std::collections::VecDeque<String>>,
+                }
+                impl laser_device::DeviceTransport for RecordingFakeGrbl {
+                    fn write_line(&self, line: &str) -> Result<(), String> {
+                        self.fake.write_line(line)?;
+                        let mut q = self.responses.lock().unwrap();
+                        if line == "$$" {
+                            q.extend(["$30=1000", "$32=1", "ok"].map(str::to_owned));
+                        } else {
+                            q.push_back("ok".into());
+                        }
+                        Ok(())
+                    }
+                    fn write_realtime(
+                        &self,
+                        command: laser_device::RealtimeCommand,
+                    ) -> Result<(), String> {
+                        self.fake.write_realtime(command)?;
+                        if command == laser_device::RealtimeCommand::StatusQuery {
+                            self.responses
+                                .lock()
+                                .unwrap()
+                                .push_back("<Idle|MPos:0,0,0|FS:0,0>".into());
+                        }
+                        Ok(())
+                    }
+                    fn read_line(&self) -> Result<Option<String>, String> {
+                        Ok(self.responses.lock().unwrap().pop_front())
+                    }
+                    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+                        self.fake.send_latched_emergency_stop()
+                    }
+                }
+                let fake = laser_device::FakeGrbl::new(Vec::<String>::new());
+                factory_fakes.lock().unwrap().push(fake.clone());
+                Ok(Box::new(RecordingFakeGrbl {
+                    fake,
+                    responses: Mutex::new(std::collections::VecDeque::new()),
+                }))
+            })),
+    );
+    let _ = service_slot.set(service.clone());
+    service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 23,
+    });
+
+    let make_workflow = |wf_id: &str| {
+        service.workflows.lock().unwrap().insert(
+            wf_id.into(),
+            serde_json::json!({
+                "workflow_id": wf_id,
+                "status": "preview_ready",
+                "artifacts": {
+                    "gcode_file": "require_dry_run.gcode",
+                    "gcode_sha256": expected_sha,
+                },
+                "confirmation_snapshot": {
+                    "gcode_file": "require_dry_run.gcode",
+                    "gcode_sha256": expected_sha,
+                }
+            }),
+        );
+    };
+    let make_calibration = |cal_id: &str| {
+        service.calibrations.lock().unwrap().insert(
+            cal_id.into(),
+            serde_json::json!({
+                "calibration_id": cal_id,
+                "status": "prepared",
+                "material": "椴木",
+                "thickness_mm": 3,
+                "gcode_file": "require_dry_run.gcode",
+                "gcode_sha256": expected_sha,
+                "confirmation_snapshot": {
+                    "gcode_file": "require_dry_run.gcode",
+                    "gcode_sha256": expected_sha,
+                }
+            }),
+        );
+    };
+
+    // 1. 空跑关闭时，confirm_send 带 require_dry_run=true 必须拒绝且不连接设备、不写任何行
+    let wf_off = "wf-require-dry-off";
+    make_workflow(wf_off);
+    let res_wf_off = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_off,
+            "confirmed": true,
+            "require_dry_run": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(
+        res_wf_off["success"], false,
+        "空跑关闭时带 require_dry_run 必须拒发: {res_wf_off}"
+    );
+    assert_eq!(
+        res_wf_off["detail"]["error_code"], "dry_run_required_but_disabled",
+        "{res_wf_off}"
+    );
+    assert_eq!(
+        connect_count.load(Ordering::Acquire),
+        0,
+        "空跑已关时不得建立设备连接"
+    );
+    assert!(
+        fakes.lock().unwrap().is_empty(),
+        "空跑已关时设备绝不能收到任何行"
+    );
+
+    // 2. 空跑关闭时，/api/material-lab/send 带 require_dry_run=true 必须拒绝且设备一行都没收到
+    let cal_off = "cal-require-dry-off";
+    make_calibration(cal_off);
+    let res_cal_off = post_json(
+        &service,
+        "/api/material-lab/send",
+        &serde_json::json!({
+            "calibration_id": cal_off,
+            "confirmed": true,
+            "require_dry_run": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(
+        res_cal_off["success"], false,
+        "试刻空跑关闭时带 require_dry_run 必须拒发: {res_cal_off}"
+    );
+    assert_eq!(
+        res_cal_off["detail"]["error_code"], "dry_run_required_but_disabled",
+        "{res_cal_off}"
+    );
+    assert_eq!(
+        connect_count.load(Ordering::Acquire),
+        0,
+        "试刻空跑已关时不得建立设备连接"
+    );
+    assert!(fakes.lock().unwrap().is_empty());
+
+    // 3. TOCTOU：空跑本来开着，在建连瞬间被关掉 -> 建连后发第一行前核对拒绝，FakeGrbl 一行都没收到
+    let dry_on = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": true, "dry_run_max_feed_mm_min": 2000}),
+    );
+    assert_eq!(dry_on["success"], true, "{dry_on}");
+    let wf_toctou = "wf-require-dry-toctou";
+    make_workflow(wf_toctou);
+    disable_dry_run_on_open.store(true, Ordering::Release);
+    let res_toctou = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_toctou,
+            "confirmed": true,
+            "require_dry_run": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(
+        res_toctou["success"], false,
+        "建连瞬间空跑关闭必须拒绝: {res_toctou}"
+    );
+    assert_eq!(
+        res_toctou["detail"]["error_code"], "dry_run_required_but_disabled",
+        "{res_toctou}"
+    );
+    let toctou_fake = fakes.lock().unwrap().last().cloned().expect("建连已发生");
+    assert!(
+        toctou_fake.lines().is_empty() && toctou_fake.realtime().is_empty(),
+        "TOCTOU 拒绝后 FakeGrbl 不得收到任何一行或实时字节: lines={:?}, rt={:?}",
+        toctou_fake.lines(),
+        toctou_fake.realtime()
+    );
+
+    // 4. 空跑保持开启，confirm_send 与 /api/material-lab/send 带 require_dry_run=true 均以 S0 正常完成
+    let dry_on2 = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": true, "dry_run_max_feed_mm_min": 2000}),
+    );
+    assert_eq!(dry_on2["success"], true, "{dry_on2}");
+    let wf_ok = "wf-require-dry-ok";
+    make_workflow(wf_ok);
+    let res_wf_ok = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_ok,
+            "confirmed": true,
+            "require_dry_run": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(res_wf_ok["success"], true, "{res_wf_ok}");
+    let done_wf = wait_for_status(&service, wf_ok, "completed");
+    assert_eq!(done_wf["result"]["send_result"]["dry_run"], true);
+    let wf_fake_lines = fakes.lock().unwrap().last().unwrap().lines();
+    assert!(
+        wf_fake_lines
+            .iter()
+            .filter(|l| !l.starts_with('$'))
+            .all(|l| !l.contains("S800")),
+        "空跑 confirm_send 下发给 FakeGrbl 的刀路不得含 S800: {wf_fake_lines:?}"
+    );
+
+    let cal_ok = "cal-require-dry-ok";
+    make_calibration(cal_ok);
+    let res_cal_ok = post_json(
+        &service,
+        "/api/material-lab/send",
+        &serde_json::json!({
+            "calibration_id": cal_ok,
+            "confirmed": true,
+            "require_dry_run": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(res_cal_ok["success"], true, "{res_cal_ok}");
+    let start = Instant::now();
+    let done_cal = loop {
+        let st = post_json(
+            &service,
+            "/api/material-lab/status",
+            &serde_json::json!({"calibration_id": cal_ok}),
+        );
+        if st["result"]["status"] == "completed" || start.elapsed() > Duration::from_secs(5) {
+            break st;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    assert_eq!(done_cal["result"]["status"], "completed", "{done_cal}");
+    let cal_fake_lines = fakes.lock().unwrap().last().unwrap().lines();
+    assert!(
+        cal_fake_lines
+            .iter()
+            .filter(|l| !l.starts_with('$'))
+            .all(|l| !l.contains("S800")),
+        "空跑 material-lab/send 下发给 FakeGrbl 的刀路不得含 S800: {cal_fake_lines:?}"
+    );
+
+    // 5. 空跑关闭且不带 require_dry_run：行为与现在完全相同（正常出光完成）
+    let dry_off_final = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": false}),
+    );
+    assert_eq!(dry_off_final["success"], true, "{dry_off_final}");
+    let wf_normal = "wf-normal-send";
+    make_workflow(wf_normal);
+    let res_normal = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_normal,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(res_normal["success"], true, "{res_normal}");
+    let done_normal = wait_for_status(&service, wf_normal, "completed");
+    assert_eq!(done_normal["result"]["status"], "completed");
+    let normal_fake_lines = fakes.lock().unwrap().last().unwrap().lines();
+    assert!(
+        normal_fake_lines.iter().any(|l| l.contains("S800")),
+        "不带 require_dry_run 的正常发送应保持原行为: {normal_fake_lines:?}"
+    );
+}

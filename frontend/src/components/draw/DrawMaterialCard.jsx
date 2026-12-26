@@ -311,7 +311,7 @@ export function DrawMaterialCard({
               </>
             ) : (
               <>
-                <label title="只影响闭合图形（矩形、菱形、椭圆、首尾相接的线）与文字；手绘、直线和箭头始终刻一笔">
+                <label title="只影响闭合图形（矩形、菱形、椭圆、首尾相接的线）与文字；手绘、直线和箭头始终刻一笔。填充时，和画布底色一样的颜色不刻，盖住的部分留白">
                   刻法
                   <select
                     className="select-input"
@@ -376,7 +376,7 @@ export function DrawMaterialCard({
       ) : (
         <>
           {(layersMembership?.counts?.engrave || 0) > 0 ? (
-            <label title="设置矢量雕刻图层的闭合图形与文字刻法；切割由独立切割层按先内后外执行">
+            <label title="设置矢量雕刻图层的闭合图形与文字刻法；切割由独立切割层按先内后外执行。填充时，和画布底色一样的颜色不刻，盖住的部分留白">
               矢量雕刻层刻法
               <select
                 className="select-input"

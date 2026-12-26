@@ -3,6 +3,7 @@ import { FileCode, Image as ImageIcon, Move } from "lucide-react";
 import { showAlert } from "../../appDialog.js";
 import { formatEstimatedDuration } from "../../engrave/makeConfirmPrompt.js";
 import { routeMakeFile } from "../../engrave/makeFileRouter.js";
+import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
 import {
   formatResumeActionLabel,
   getDryRunResumeBlockedMessage,
@@ -56,6 +57,7 @@ function MakeSheetContent({
   engrave,
   connectionForm: explicitConnectionForm = null,
   connectionStatus = null,
+  activeJobs: propActiveJobs = null,
   dryRunStatus = null,
   onNavigate = null,
   onOpenConnect = null,
@@ -177,10 +179,12 @@ function MakeSheetContent({
     isJobActive,
     overlayStatus,
     sendProgress,
+    pollSafetyNotice,
     canResumeCurrentDraft,
     startSend,
     resumeSend,
   } = send;
+  const activeJobs = propActiveJobs ?? engrave.activeJobs ?? [];
   const { exportGcode, exporting } = gcodeExport;
 
   // 打开弹层或切换卡片入口时对齐当前工具，绝不清空未做完的草稿内容
@@ -238,6 +242,8 @@ function MakeSheetContent({
   const connected = Boolean(connectionStatus?.connected);
   const externalBusy = isExternalMachineBusy(connectionStatus, isJobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
+  const otherJobBusyReason = otherActiveJobBusyReason(activeJobs, { activeWorkflowId, isJobActive });
+  const otherJobBusy = Boolean(otherJobBusyReason);
   const sdAvailable = connectionForm?.connection_mode !== "serial" && Boolean(connectionStatus?.isFluidnc);
   const isDraftMatchingActiveJob = Boolean(workflow?.workflow_id && activeWorkflowId === workflow.workflow_id);
 
@@ -319,7 +325,7 @@ function MakeSheetContent({
   const textStats = workbenchTextStats(textContent);
   const sizeText = formatDimensions(dimensions, workflow);
   const timeText = formatEstimatedDuration(timeEstimate || workflow?.artifacts?.time_estimate);
-  const canResume = canActOnPreview && !externalBusy && !isJobActive && canResumeCurrentDraft;
+  const canResume = canActOnPreview && !externalBusy && !otherJobBusy && !isJobActive && canResumeCurrentDraft;
   const dryRunResumeBlocked = isDraftMatchingActiveJob
     ? getDryRunResumeBlockedMessage(
         sendProgress,
@@ -329,23 +335,27 @@ function MakeSheetContent({
     : "";
   const hasFrameData = Boolean(workflow?.artifacts?.frame_mm);
   const canClickFraming = Boolean(
-    connected && hasDraftContent && hasFrameData && canActOnPreview && !framingBusy && !isJobActive && !externalBusy,
+    connected && hasDraftContent && hasFrameData && canActOnPreview && !framingBusy && !isJobActive && !externalBusy && !otherJobBusy,
   );
 
-  // 底栏提示文字
-  const footerHint = !hasDraftContent
-    ? ""
-    : !connected
-      ? "可以先看效果，连上雕刻机就能刻"
-      : isJobActive
-        ? "机器正在雕刻上一件，可以先准备这一件，等刻完再开刻"
-        : externalBusy
-          ? externalReason
-          : previewStatus === "error"
-            ? previewError || "预览更新失败，请调整设置或重试"
-            : isUpdatingPreview
-              ? "正在更新预览…"
-              : dryRunResumeBlocked || originPolicy.footerHint;
+  // 底栏提示文字：安全告警（如状态未知/未发出可重试）始终最高优先显示
+  const footerHint = pollSafetyNotice
+    ? pollSafetyNotice
+    : !hasDraftContent
+      ? otherJobBusyReason
+      : !connected
+        ? "可以先看效果，连上雕刻机就能刻"
+        : isJobActive
+          ? "机器正在雕刻上一件，可以先准备这一件，等刻完再开刻"
+          : otherJobBusy
+            ? otherJobBusyReason
+            : externalBusy
+              ? externalReason
+              : previewStatus === "error"
+                ? previewError || "预览更新失败，请调整设置或重试"
+                : isUpdatingPreview
+                  ? "正在更新预览…"
+                  : dryRunResumeBlocked || originPolicy.footerHint;
 
   // 主按钮文案与动作
   const renderPrimaryButton = () => {
@@ -393,7 +403,7 @@ function MakeSheetContent({
         </Button>
       );
     }
-    if (externalBusy) {
+    if (otherJobBusy || externalBusy) {
       return (
         <Button variant="pri" disabled data-testid="make-primary-btn">
           机器正在运行
@@ -440,7 +450,17 @@ function MakeSheetContent({
               </span>
             ) : null}
           </div>
-          {footerHint ? <small data-testid="make-hint">{footerHint}</small> : null}
+          {footerHint ? (
+            <small data-testid="make-hint" role={pollSafetyNotice ? "alert" : undefined}>
+              {footerHint}
+            </small>
+          ) : null}
+        </div>
+      ) : footerHint ? (
+        <div className="m-make-inf">
+          <small data-testid="make-hint" role={pollSafetyNotice ? "alert" : undefined}>
+            {footerHint}
+          </small>
         </div>
       ) : (
         <div className="m-make-inf" />
@@ -885,7 +905,7 @@ function MakeSheetContent({
         onSaveFillToMaterial={handleSaveFillToMaterial}
         onAdoptRegistered={adoptDerivedWorkflow}
         onLog={onLog}
-        disableRegistration={busy || framingBusy || externalBusy || previewStale || isJobActive}
+        disableRegistration={busy || framingBusy || externalBusy || otherJobBusy || previewStale || isJobActive}
       />
     </>
   );

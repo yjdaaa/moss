@@ -1,6 +1,7 @@
 //! 画板预览：光栅、描边与矢量（场景图形规划路线）三种模式。
 
 use super::*;
+use crate::sketch::{Bounds, bounds_of, touching};
 use laser_contracts::geometry::Point;
 
 #[cfg(test)]
@@ -203,16 +204,17 @@ pub(crate) fn generate_draw_artifacts_with_caches(
                 let full = crate::sketch::sketch_from_scene(scene, font, vector_style)?;
                 match &selection {
                     Some(ids) => {
-                        let picked = crate::sketch::sketch_from_scene(
-                            &crate::sketch::select_elements(scene, ids),
-                            font,
-                            vector_style,
-                        )?;
+                        let picked =
+                            crate::sketch::sketch_part(scene, font, vector_style, &|element| {
+                                crate::sketch::is_selected(element, ids)
+                            })?;
                         if picked.has_image {
                             return Err("选中的图形里有插入的图片，矢量刻不了；请取消选中图片或改用光栅刻整幅".into());
                         }
                         if picked.is_empty() {
-                            return Err("选中的图形里没有可刻的线条或填充".into());
+                            return Err(
+                                "选中的图形里没有可刻的线条或填充（白色和透明的都不刻）".into()
+                            );
                         }
                         (Some(picked), Some(full))
                     }
@@ -239,7 +241,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             Some("画板里有插入的图片，矢量模式刻不了图片，已按光栅生成")
         }
         (Some(sketch), _) if sketch.is_empty() => {
-            return Err("画板里没有可刻的图形（线条颜色是透明的？）".into());
+            return Err("画板里没有可刻的图形（白色和透明的都不刻）".into());
         }
         _ => None,
     };
@@ -1060,6 +1062,113 @@ fn ring_key(ring: &[Point]) -> Vec<(u64, u64)> {
         .collect()
 }
 
+/// 白色区域（[`crate::sketch::Eraser`]）从它盖住的内容里扣掉。
+struct Erasers<'a> {
+    items: Vec<(&'a crate::sketch::Eraser, Bounds)>,
+    budget: crate::sketch::CoverBudget,
+    /// 已经切出多少段
+    pieces: std::cell::Cell<usize>,
+}
+
+/// 白色最多把画切成多少段：再多，后面的去重与排序会算很久。与导入图形的个数上限相同。
+const MAX_COVER_PIECES: usize = 20_000;
+
+impl<'a> Erasers<'a> {
+    fn new(erasers: &'a [crate::sketch::Eraser]) -> Self {
+        Self {
+            items: erasers
+                .iter()
+                .map(|eraser| (eraser, bounds_of(eraser.area.iter().flatten().flatten())))
+                .collect(),
+            budget: Default::default(),
+            pieces: Default::default(),
+        }
+    }
+
+    /// 画在第 `index` 个图形上面、外接框又碰到它的白色区域。`count` 取这类图形排在白色下面的个数。
+    fn above(
+        &self,
+        index: usize,
+        bounds: Bounds,
+        count: impl Fn(&crate::sketch::Below) -> usize,
+    ) -> Result<Vec<laser_core::polygon::Shape>, String> {
+        let above: Vec<_> = self
+            .items
+            .iter()
+            .filter(|(eraser, area)| count(&eraser.below) > index && touching(*area, bounds))
+            .flat_map(|(eraser, _)| eraser.area.iter().cloned())
+            .collect();
+        self.budget.spend(&above)?;
+        Ok(above)
+    }
+
+    /// 第 `index` 个图形上面最低的那块白色是第几块；两个图形相同，就是中间没有隔着白色。
+    fn lowest_above(
+        &self,
+        index: usize,
+        count: impl Fn(&crate::sketch::Below) -> usize,
+    ) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|(eraser, _)| count(&eraser.below) > index)
+    }
+
+    fn count_pieces(&self, pieces: usize) -> Result<(), String> {
+        self.pieces.set(self.pieces.get() + pieces);
+        if self.pieces.get() > MAX_COVER_PIECES {
+            return Err(crate::sketch::TOO_MANY_COVERS.into());
+        }
+        Ok(())
+    }
+
+    /// 线条没被盖住的部分；没碰到白色时原样返回。压在白色边上的线露着一半，照刻；但线是填充图形的边时
+    /// （`fill` 是它的区域），白色从里面贴着边盖住的那一段也要去掉，否则留白的地方多出一道框。
+    fn clip(
+        &self,
+        index: usize,
+        path: &[Point],
+        fill: Option<&[laser_core::polygon::Shape]>,
+        whole: impl Fn(Vec<Point>) -> laser_core::vector_plan::Unit,
+        count: impl Fn(&crate::sketch::Below) -> usize,
+    ) -> Result<Vec<laser_core::vector_plan::Unit>, String> {
+        use laser_core::polygon::{Join, clip_outside, intersection, offset, overlaps};
+        use laser_core::vector_plan::Unit;
+        let length = |line: &[Point]| -> f64 {
+            line.windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum()
+        };
+        // 横竖直线的外接框没有宽度，放宽一点才能碰到白色
+        const SLACK_MM: f64 = 0.001;
+        let (lo, hi) = bounds_of(path.iter());
+        let bounds = (
+            (lo.0 - SLACK_MM, lo.1 - SLACK_MM),
+            (hi.0 + SLACK_MM, hi.1 + SLACK_MM),
+        );
+        let above = self.above(index, bounds, count)?;
+        let cover = match fill {
+            _ if above.is_empty() => above,
+            Some(fill) if !overlaps(fill, &above) => Vec::new(),
+            Some(fill) => offset(&intersection(fill, &above), SLACK_MM, Join::Miter),
+            None => above,
+        };
+        if cover.is_empty() {
+            return Ok(vec![whole(path.to_vec())]);
+        }
+        let parts = clip_outside(path, &cover);
+        self.count_pieces(parts.len())?;
+        let kept: f64 = parts.iter().map(|part| length(part)).sum();
+        if (length(path) - kept).abs() < 1e-3 {
+            return Ok(vec![whole(path.to_vec())]);
+        }
+        Ok(parts
+            .into_iter()
+            .filter(|part| length(part) > 1e-3)
+            .map(Unit::Open)
+            .collect())
+    }
+}
+
 /// 先填满、再描边规划画板图形；`fill.grouping` 为 `Auto` 时按 `writer` 的速度与 `profile` 估时选填法。
 /// 没有要填的图形时 `candidates` 为空、`options` 没有意义。
 pub(super) fn plan_engrave(
@@ -1070,7 +1179,7 @@ pub(super) fn plan_engrave(
     writer: &laser_core::gcode::WriterOptions,
     profile: &laser_core::gcode::MotionProfile,
 ) -> Result<laser_core::vector_plan::FillPlan, String> {
-    use laser_core::polygon::{Shape, normalize};
+    use laser_core::polygon::{Shape, difference, normalize, overlaps};
     use laser_core::vector_plan::{
         FillGrouping, FillOptions, FillPlan, FillRule, Unit, contour_fill, plan_fill, plan_layers,
         scan_fill,
@@ -1085,34 +1194,108 @@ pub(super) fn plan_engrave(
                 .map(|glyphs| (glyphs.as_slice(), FillRule::NonZero)),
         )
         .collect();
-    let strokes = |skip: &std::collections::HashSet<Vec<(u64, u64)>>| -> Vec<Unit> {
-        mm.closed
+    let finite = |points: &[Point]| points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
+    if !groups
+        .iter()
+        .flat_map(|(contours, _)| contours.iter())
+        .chain(&mm.closed)
+        .chain(&mm.open)
+        .chain(mm.erasers.iter().flat_map(|e| e.area.iter().flatten()))
+        .all(|path| finite(path))
+    {
+        return Err("画板图形含有无效坐标".into());
+    }
+    let erasers = Erasers::new(&mm.erasers);
+    let whole: Vec<Vec<Shape>> = groups
+        .iter()
+        .map(|(contours, rule)| normalize(contours, *rule))
+        .collect();
+    // 每组的区域，以及有没有被白色挖掉一块（挖过的不能再照原轮廓填）
+    let shapes = mm.filled_shapes.len();
+    let below_group = |group: usize| {
+        move |below: &crate::sketch::Below| {
+            if group < shapes {
+                below.filled_shapes
+            } else {
+                shapes + below.filled_text
+            }
+        }
+    };
+    let mut regions = Vec::with_capacity(groups.len());
+    let mut erased = Vec::with_capacity(groups.len());
+    for (i, region) in whole.iter().enumerate() {
+        let bounds = bounds_of(groups[i].0.iter().flatten());
+        let above = erasers.above(i, bounds, below_group(i))?;
+        let covered = !above.is_empty() && overlaps(region, &above);
+        erased.push(covered);
+        regions.push(if covered {
+            let left = difference(region, &above);
+            erasers.count_pieces(left.len())?;
+            left
+        } else {
+            region.clone()
+        });
+    }
+    // 每条描边是哪组填充的边：坐标相同，而且中间没有隔着白色（白块上面另画的框不是下面那块的边）。
+    // 压扁成一条线的图形没有面积可填，它的描边不算
+    let mut by_ring: std::collections::HashMap<_, Vec<usize>> = std::collections::HashMap::new();
+    for (i, (contours, _)) in groups.iter().enumerate() {
+        if !whole[i].is_empty() {
+            for ring in contours.iter() {
+                by_ring.entry(ring_key(ring)).or_default().push(i);
+            }
+        }
+    }
+    let edges: Vec<Option<usize>> = mm
+        .closed
+        .iter()
+        .enumerate()
+        .map(|(i, ring)| {
+            let layer = || erasers.lowest_above(i, |below| below.closed);
+            by_ring
+                .get(&ring_key(ring))?
+                .iter()
+                .copied()
+                .find(|&group| {
+                    !erased[group] || erasers.lowest_above(group, below_group(group)) == layer()
+                })
+        })
+        .collect();
+    let closed: Vec<Vec<Unit>> = mm
+        .closed
+        .iter()
+        .enumerate()
+        .map(|(i, ring)| {
+            let fill = edges[i].map(|group| &whole[group][..]);
+            erasers.clip(i, ring, fill, Unit::Closed, |below| below.closed)
+        })
+        .collect::<Result<_, _>>()?;
+    let mut open: Vec<Unit> = Vec::new();
+    for (i, line) in mm.open.iter().enumerate() {
+        open.extend(erasers.clip(i, line, None, Unit::Open, |below| below.open)?);
+    }
+    // `skip_edges`：最外圈就是边，填满的图形不再描
+    let strokes = |skip_edges: bool| -> Vec<Unit> {
+        edges
             .iter()
-            .filter(|ring| skip.is_empty() || !skip.contains(&ring_key(ring)))
-            .cloned()
-            .map(Unit::Closed)
-            .chain(mm.open.iter().cloned().map(Unit::Open))
+            .zip(&closed)
+            .filter(|(edge, _)| !skip_edges || edge.is_none())
+            .flat_map(|(_, units)| units.iter().cloned())
+            .chain(open.iter().cloned())
             .collect()
     };
+    let all_strokes = strokes(false);
+    if regions.iter().all(Vec::is_empty) && all_strokes.is_empty() {
+        return Err("画板里要刻的图形全被白色盖住了：白色表示不刻".into());
+    }
     if groups.is_empty() {
         return Ok(FillPlan {
-            planned: plan_layers(vec![strokes(&Default::default())], start, path_options)
+            planned: plan_layers(vec![all_strokes], start, path_options)
                 .map_err(|e| e.to_string())?,
             options: fill,
             candidates: Vec::new(),
         });
     }
-    if groups
-        .iter()
-        .flat_map(|(contours, _)| contours.iter().flatten())
-        .any(|p| !p.0.is_finite() || !p.1.is_finite())
-    {
-        return Err("填充轮廓含有无效坐标".into());
-    }
-    let regions: Vec<Vec<Shape>> = groups
-        .iter()
-        .map(|(contours, rule)| normalize(contours, *rule))
-        .collect();
     let clusters = cluster_overlapping_fills(&regions);
     plan_fill(&fill, false, start, path_options, writer, profile, |fill| {
         if fill.grouping == FillGrouping::Contour {
@@ -1124,15 +1307,7 @@ pub(super) fn plan_engrave(
                 })
                 .cloned()
                 .collect();
-            // 最外圈就是边，填满的图形不再描；压扁成一条线的图形没有面积可填，描边要留着
-            let edges = groups
-                .iter()
-                .zip(&regions)
-                .filter(|(_, region)| !region.is_empty())
-                .flat_map(|((contours, _), _)| contours.iter())
-                .map(|ring| ring_key(ring))
-                .collect();
-            return Ok(vec![contour_fill(&areas, fill.spacing)?, strokes(&edges)]);
+            return Ok(vec![contour_fill(&areas, fill.spacing)?, strokes(true)]);
         }
         // 扫描角度按机器视角逆时针，画板坐标 y 向下时取反
         let options = |rule| FillOptions {
@@ -1143,6 +1318,14 @@ pub(super) fn plan_engrave(
         let mut fills = Vec::new();
         for cluster in &clusters {
             fills.extend(match cluster {
+                FillCluster::Single(index) if erased[*index] => scan_fill(
+                    &regions[*index]
+                        .iter()
+                        .flatten()
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    &options(FillRule::NonZero),
+                ),
                 FillCluster::Single(index) => {
                     let (contours, rule) = groups[*index];
                     scan_fill(contours, &options(rule))
@@ -1153,7 +1336,7 @@ pub(super) fn plan_engrave(
                 ),
             }?);
         }
-        Ok(vec![fills, strokes(&Default::default())])
+        Ok(vec![fills, all_strokes.clone()])
     })
     .map_err(|e| e.to_string())
 }
@@ -1342,6 +1525,10 @@ mod tests {
     }
 
     fn engrave_with(sketch: &SketchGeometry, fill: FillOptions) -> FillPlan {
+        try_engrave(sketch, fill).unwrap()
+    }
+
+    fn try_engrave(sketch: &SketchGeometry, fill: FillOptions) -> Result<FillPlan, String> {
         let writer = laser_core::gcode::WriterOptions {
             width_mm: 100.0,
             height_mm: 100.0,
@@ -1364,7 +1551,6 @@ mod tests {
             &writer,
             &slow,
         )
-        .unwrap()
     }
 
     fn engrave(sketch: &SketchGeometry) -> Planned {
@@ -1450,6 +1636,356 @@ mod tests {
             .iter()
             .filter(|c| matches!(c, FillCluster::Merged(_)));
         assert_eq!((clusters.len(), merged.count()), (600, 1));
+    }
+
+    fn shape(kind: &str, frame: [f64; 4], stroke: &str, fill: &str) -> serde_json::Value {
+        let [x, y, width, height] = frame;
+        serde_json::json!({"type": kind, "x": x, "y": y, "width": width, "height": height,
+            "strokeColor": stroke, "backgroundColor": fill, "strokeWidth": 1})
+    }
+
+    /// 按界面的刻法把场景规划成出光路径（1 个画板单位当 1 mm）。
+    fn burn_scene(
+        elements: serde_json::Value,
+        style: crate::sketch::VectorStyle,
+        grouping: FillGrouping,
+    ) -> Vec<Vec<Point>> {
+        let font = |_: &str| -> Option<std::path::PathBuf> {
+            Some(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tests/fixtures/fonts/geometry.ttf"
+                )
+                .into(),
+            )
+        };
+        let sketch = crate::sketch::sketch_from_scene(&elements, &font, style).unwrap();
+        let fill = FillOptions {
+            grouping,
+            ..fill_options()
+        };
+        engrave_with(&sketch, fill).planned.paths
+    }
+
+    fn distance_to_burn(paths: &[Vec<Point>], p: Point) -> f64 {
+        paths
+            .iter()
+            .flat_map(|path| path.windows(2))
+            .map(|w| {
+                let (d, r) = (
+                    (w[1].0 - w[0].0, w[1].1 - w[0].1),
+                    (p.0 - w[0].0, p.1 - w[0].1),
+                );
+                let square = d.0 * d.0 + d.1 * d.1;
+                let t = if square > 0.0 {
+                    ((r.0 * d.0 + r.1 * d.1) / square).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (r.0 - d.0 * t).hypot(r.1 - d.1 * t)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    const FILL_GROUPINGS: [FillGrouping; 3] = [
+        FillGrouping::AllAtOnce,
+        FillGrouping::Individually,
+        FillGrouping::Contour,
+    ];
+
+    /// 2026-12-25 用户确认“白色表示不刻”：填充刻法下白图案在深底上留白，三种填法都一样。
+    #[test]
+    fn white_shapes_leave_a_blank_in_the_fill_below() {
+        use crate::sketch::VectorStyle;
+        for white in ["#ffffff", "#fff", "white", "#F8F9FAff"] {
+            for grouping in FILL_GROUPINGS {
+                for style in [VectorStyle::Fill, VectorStyle::Canvas] {
+                    let paths = burn_scene(
+                        serde_json::json!([
+                            shape("rectangle", [0.0, 0.0, 20.0, 20.0], "#1e1e1e", "#1e1e1e"),
+                            shape("rectangle", [5.0, 5.0, 10.0, 10.0], "transparent", white),
+                            // 白图案上面再画的深色照刻
+                            shape("rectangle", [9.0, 9.0, 2.0, 2.0], "transparent", "#1e1e1e"),
+                        ]),
+                        style,
+                        grouping,
+                    );
+                    let context = format!("{white} {grouping:?} {style:?}");
+                    assert!(distance_to_burn(&paths, (2.5, 10.0)) < 0.11, "{context}");
+                    assert!(distance_to_burn(&paths, (10.0, 10.0)) < 0.11, "{context}");
+                    assert!(distance_to_burn(&paths, (7.0, 10.0)) > 1.9, "{context}");
+                }
+            }
+        }
+        // 浅色但不是白色的照刻
+        let pale = burn_scene(
+            serde_json::json!([shape(
+                "rectangle",
+                [0.0, 0.0, 5.0, 5.0],
+                "transparent",
+                "#fff9db"
+            )]),
+            VectorStyle::Fill,
+            FillGrouping::AllAtOnce,
+        );
+        assert!(distance_to_burn(&pale, (2.5, 2.5)) < 0.11);
+    }
+
+    #[test]
+    fn white_covers_lines_and_white_text_and_strokes_cut_through_fills() {
+        use crate::sketch::VectorStyle;
+        for grouping in FILL_GROUPINGS {
+            // 白块压住一条直线的中段和一个只描边的方框的一角；白块在下面时不影响上面的线
+            let paths = burn_scene(
+                serde_json::json!([
+                    {"type": "line", "x": 0, "y": 5, "points": [[0, 0], [30, 0]], "strokeColor": "#000", "strokeWidth": 1},
+                    shape("rectangle", [10.0, 0.0, 10.0, 10.0], "transparent", "#ffffff"),
+                    {"type": "line", "x": 0, "y": 8, "points": [[0, 0], [30, 0]], "strokeColor": "#000", "strokeWidth": 1},
+                ]),
+                VectorStyle::Fill,
+                grouping,
+            );
+            assert!(distance_to_burn(&paths, (5.0, 5.0)) < 1e-6);
+            assert!(distance_to_burn(&paths, (25.0, 5.0)) < 1e-6);
+            assert!(
+                distance_to_burn(&paths, (15.0, 5.0)) > 2.9,
+                "中段被白块盖住"
+            );
+            assert!(
+                distance_to_burn(&paths, (15.0, 8.0)) < 1e-6,
+                "画在白块上面的线照刻"
+            );
+
+            // 白线从深色块中间穿过，留出线宽那么宽的空白
+            let paths = burn_scene(
+                serde_json::json!([
+                    shape("rectangle", [0.0, 0.0, 20.0, 10.0], "transparent", "#000000"),
+                    {"type": "line", "x": 0, "y": 5, "points": [[0, 0], [20, 0]], "strokeColor": "#ffffff", "strokeWidth": 2},
+                ]),
+                VectorStyle::Fill,
+                grouping,
+            );
+            assert!((0.9..1.1).contains(&distance_to_burn(&paths, (10.0, 5.0))));
+            assert!(distance_to_burn(&paths, (10.0, 2.0)) < 0.11);
+        }
+        // 白字在深底上留白：出光面积少掉的正好是这几个字的面积
+        let plate = shape(
+            "rectangle",
+            [0.0, 0.0, 40.0, 20.0],
+            "transparent",
+            "#000000",
+        );
+        let text = |color: &str| {
+            serde_json::json!({"type": "text", "x": 5, "y": 5, "width": 30, "height": 10, "text": "AB",
+                "fontSize": 10, "strokeColor": color, "strokeWidth": 1})
+        };
+        let length = |elements| {
+            let style = VectorStyle::Canvas;
+            burn_length(&burn_scene(elements, style, FillGrouping::Individually))
+        };
+        let (plain, knocked) = (
+            length(serde_json::json!([plate])),
+            length(serde_json::json!([plate, text("#ffffff")])),
+        );
+        let outline = length(serde_json::json!([
+            serde_json::json!({"type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20,
+                "strokeColor": "transparent", "backgroundColor": "transparent"}),
+            text("#000000")
+        ]));
+        assert!(knocked < plain - 50.0, "{plain} {knocked}");
+        assert!(plain - knocked < outline, "字的填充加描边比留白多一圈描边");
+    }
+
+    /// 白块与深色块共边：盖住的那半边连外框一起不刻，没盖住的边和紧挨着的邻居不受影响。
+    #[test]
+    fn white_sharing_an_edge_removes_the_covered_outline_only() {
+        use crate::sketch::VectorStyle;
+        let dark = || {
+            shape(
+                "rectangle",
+                [0.0, 0.0, 40.0, 20.0],
+                "transparent",
+                "#000000",
+            )
+        };
+        for grouping in FILL_GROUPINGS {
+            let half = burn_scene(
+                serde_json::json!([
+                    dark(),
+                    shape(
+                        "rectangle",
+                        [0.0, 0.0, 20.0, 20.0],
+                        "transparent",
+                        "#ffffff"
+                    ),
+                ]),
+                VectorStyle::Fill,
+                grouping,
+            );
+            for p in [(10.0, 0.0), (0.0, 10.0), (10.0, 20.0)] {
+                assert!(
+                    distance_to_burn(&half, p) > 9.0,
+                    "{grouping:?} {p:?} 盖住的边不刻"
+                );
+            }
+            assert!(distance_to_burn(&half, (30.0, 0.0)) < 0.06, "{grouping:?}");
+            assert!(distance_to_burn(&half, (30.0, 10.0)) < 0.11, "{grouping:?}");
+
+            // 白块只是挨着，深色块的边照刻
+            let beside = burn_scene(
+                serde_json::json!([
+                    dark(),
+                    shape(
+                        "rectangle",
+                        [40.0, 0.0, 20.0, 20.0],
+                        "transparent",
+                        "#ffffff"
+                    ),
+                ]),
+                VectorStyle::Fill,
+                grouping,
+            );
+            assert!(
+                distance_to_burn(&beside, (40.0, 10.0)) < 0.06,
+                "{grouping:?}"
+            );
+        }
+    }
+
+    /// 白块上面另画的框与下面的深色块坐标相同，也不能当成深色块的边省掉。
+    #[test]
+    fn an_outline_redrawn_above_the_white_is_kept() {
+        let frame = [0.0, 0.0, 40.0, 20.0];
+        for cover in [[0.0, 0.0, 20.0, 20.0], frame] {
+            for grouping in FILL_GROUPINGS.into_iter().chain([FillGrouping::Auto]) {
+                let paths = burn_scene(
+                    serde_json::json!([
+                        shape("rectangle", frame, "transparent", "#000000"),
+                        shape("rectangle", cover, "transparent", "#ffffff"),
+                        shape("rectangle", frame, "#000000", "transparent"),
+                    ]),
+                    crate::sketch::VectorStyle::Canvas,
+                    grouping,
+                );
+                for p in [(10.0, 0.0), (0.0, 10.0), (10.0, 20.0)] {
+                    assert!(
+                        distance_to_burn(&paths, p) < 1e-6,
+                        "{grouping:?} {cover:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 白条把横线切成几十万小段时直接报错，不能拖垮后面的去重与排序。
+    #[test]
+    fn white_stripes_cannot_shred_lines_into_endless_pieces() {
+        let stripe = |i: usize| {
+            let x = i as f64 * 0.05;
+            vec![(x, 0.0), (x + 0.02, 0.0), (x + 0.02, 90.0), (x, 90.0)]
+        };
+        let lines = 400;
+        let sketch = SketchGeometry {
+            open: (0..lines)
+                .map(|i| vec![(0.0, i as f64 * 0.2), (90.0, i as f64 * 0.2)])
+                .collect(),
+            erasers: (0..1_000)
+                .map(|i| crate::sketch::Eraser {
+                    area: laser_core::polygon::normalize(&[stripe(i)], FillRule::NonZero),
+                    below: crate::sketch::Below {
+                        closed: 0,
+                        open: lines,
+                        filled_shapes: 0,
+                        filled_text: 0,
+                    },
+                })
+                .collect(),
+            ..SketchGeometry::default()
+        };
+        let error = try_engrave(&sketch, fill_options()).unwrap_err();
+        assert!(error.contains("算不过来"), "{error}");
+    }
+
+    /// 只刻选中的（或归在这一层的）：没选中的白色照样盖住，没选中的深色自己不刻。
+    #[test]
+    fn unselected_white_still_covers_and_unselected_dark_still_counts_as_background() {
+        use crate::sketch::{VectorStyle, sketch_part};
+        let scene = serde_json::json!([
+            {"id": "bg", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 40, "strokeColor": "transparent", "backgroundColor": "#000000"},
+            {"id": "white", "type": "rectangle", "x": 10, "y": 10, "width": 20, "height": 20, "strokeColor": "transparent", "backgroundColor": "#ffffff"},
+            {"id": "dot", "type": "rectangle", "x": 18, "y": 18, "width": 4, "height": 4, "strokeColor": "transparent", "backgroundColor": "#000000"},
+        ]);
+        let only = |id: &'static str, style| {
+            sketch_part(&scene, &|_| None, style, &|element| element["id"] == id).unwrap()
+        };
+        let paths = engrave(&only("bg", VectorStyle::Fill)).paths;
+        assert!(distance_to_burn(&paths, (5.0, 20.0)) < 0.11);
+        assert!(
+            distance_to_burn(&paths, (20.0, 20.0)) > 9.0,
+            "白色挖的孔还在，没选中的点不刻"
+        );
+        let outline = only("white", VectorStyle::Outline);
+        assert_eq!(outline.closed.len(), 1, "压在没选中的深底上，白图案照描");
+    }
+
+    /// 上千条白线与深色线互相交叉时直接报错，不能一直算下去。
+    #[test]
+    fn too_many_crossing_white_lines_are_refused() {
+        let area = |i: usize| {
+            let x = i as f64 * 0.004;
+            let ring = vec![
+                (x, 0.0),
+                (x + 0.01, 0.0),
+                (x + 90.0, 90.0),
+                (x + 89.99, 90.0),
+            ];
+            laser_core::polygon::normalize(&[ring], FillRule::NonZero)
+        };
+        let count = 8_000;
+        let mut sketch = filled((0..count).map(|i| area(i)[0][0].clone()).collect(), vec![]);
+        sketch.erasers = (0..count)
+            .map(|i| crate::sketch::Eraser {
+                area: area(i),
+                below: crate::sketch::Below {
+                    closed: 0,
+                    open: 0,
+                    filled_shapes: count,
+                    filled_text: 0,
+                },
+            })
+            .collect();
+        let error = try_engrave(&sketch, fill_options()).unwrap_err();
+        assert!(error.contains("算不过来"), "{error}");
+    }
+
+    #[test]
+    fn a_job_hidden_under_white_is_an_error_not_an_empty_program() {
+        let sketch = crate::sketch::sketch_from_scene(
+            &serde_json::json!([
+                shape("rectangle", [2.0, 2.0, 5.0, 5.0], "transparent", "#000000"),
+                shape(
+                    "rectangle",
+                    [0.0, 0.0, 10.0, 10.0],
+                    "transparent",
+                    "#ffffff"
+                ),
+            ]),
+            &|_| None,
+            crate::sketch::VectorStyle::Canvas,
+        )
+        .unwrap();
+        for grouping in [
+            FillGrouping::Auto,
+            FillGrouping::Contour,
+            FillGrouping::AllAtOnce,
+        ] {
+            let fill = FillOptions {
+                grouping,
+                ..fill_options()
+            };
+            let error = try_engrave(&sketch, fill).unwrap_err();
+            assert!(error.contains("白色表示不刻"), "{error}");
+        }
     }
 
     #[test]

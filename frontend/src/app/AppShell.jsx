@@ -736,6 +736,7 @@ export function AppShell() {
           onClose={() => setMakeSheet((prev) => ({ ...prev, open: false }))}
           connectionForm={connectionForm}
           connectionStatus={connectionStatus}
+          activeJobs={activeJobs}
           dryRunStatus={dryRunStatus}
           onNavigate={navigateTo}
           onOpenConnect={openConnectionModal}

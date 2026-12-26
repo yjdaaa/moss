@@ -249,6 +249,7 @@ impl ApiService {
             Err(error) => return http_json(400, failure(error, None)),
         };
         strip_identity_fields(&mut object);
+        object.remove("_require_dry_run");
         match self.material_lab_send(&object, ctx) {
             Ok(record) => http_json(200, success(record)),
             Err((status, body)) => http_json(status, body),

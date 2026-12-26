@@ -4,19 +4,33 @@
 
 ## [Unreleased]
 
+### 修复急停误抢占与漏报、空跑确认防真出光、未启动锁死与新弹层状态拦截
+
+- **现象**：试刻弹层未打开时仍在全站抢着处理急停（导致未连机器时向旧表单发 `0x18` 并抢走数字孪生急停弹窗）；多设备急停时页面认领另一台会吞掉未停住设备或 `lookup_failed`；空跑确认框开着期间空跑过期/关闭会转为真出光；发送请求未送达后端时界面永久锁死；开刻新任务会串上一件断点；另端切机后本机急停仍指旧设备；新创作弹层不显示状态未知提示且未拦语音/试刻/重启前在跑任务。
+- **根因与修复**：拆分 `TestBurnSheet`/`FineCalibrationPage` 实例与展示层，有外壳 `testBurn` 时不再建第二份 `useTestBurn`，恢复试刻用 `sr.target`；`globalEstop`/`useGlobalEstop` 按目标去重，任一失败必报设备与实体急停，`lookup_failed` 明说他机未知；**行为变更**：`confirm_send`/`resume`/`/api/material-lab/send` 新增可选 `require_dry_run: true`，后端建连前与锁存空跑后发首行前双核对，空跑已关返 400 `dry_run_required_but_disabled` 且零写入（不带时不变），前端确认后与自动连接后复查；`approvalJobMonitor` 连续 3 次且满 8 秒确认 `preview_ready`/`prepared` 后结清恢复；`useEngraveSend` 开刻前清旧断点，`connectionReducer` 以后端 `target_key` 为准，`MakeSheet` 底栏显 `pollSafetyNotice` 并按 `activeJobs` 禁发。
+- **验证**：后端 `laser-api` 616+3 项（含 `FakeGrbl` 证明空跑已关设备 0 行收到与 TOCTOU 拦截）与 `laser-mcp` 33 项及 clippy 全绿；前端 lint、单测 938 项、生产构建与 10 项浏览器回归（`dialog-estop` 96 场景、`twin-estop`、`phone-twin`、`wired-flow`、`make-sheet`、`materials-v3`、`shell-chrome`、`job-dock`、`draw-overlay-visibility`、`ai-preview`）全部通过。未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{send.rs,workflow.rs,routes/material.rs,material_lab/dispatch.rs}`、`frontend/src/{globalEstop.js,app/useGlobalEstop.js,app/connectionReducer.js,approvalJobMonitor.js,confirmSend.js,engrave/useEngraveSend.js,features/make/MakeSheet.jsx,features/materials/{TestBurnSheet.jsx,FineCalibrationPage.jsx,useTestBurn.js},pages/DrawPage.jsx,components/AiPreviewCenter.jsx}`、`docs/developer/{api-contracts.md,safety.md}`。
+
 ### 连着哪台就立刻停哪台，急停没回音时半秒内提示用实体急停
 
 - **现象**：软件已连着雕刻机时按顶栏急停，要先查有哪些任务，最多等 0.8 秒才发给这台；机器没有回音时，界面最多 4 秒没有任何提示。
 - **根因与修复**：顶栏急停按“不知道该停哪台”设计，已连接设备排在任务查询之后补发。**行为变更**（用户确认）：按下即直接向已连接设备发 `0x18`，任务查询照常进行；任务就在这台上时只报一次结果，直发没成功才按任务编号再试；几条记录都在这台上时不再说“多个停止目标”，别的设备上还有任务仍会提示。任何急停请求 0.5 秒没有结果就先提示用实体急停，结果到了自动顶替。没连机器时的行为不变，后端未改。
 - **验证**：新增 3 项单测并先红后绿，前端单测 917 项通过；急停弹窗浏览器测试 60 个场景通过，按下过程那组连跑 4 轮通过。未连真机（`unverified`）。
-- **关联**：`frontend/src/globalEstop.js`（`triggerTopbarEmergencyStop`、`stopKnownJob`）、`frontend/src/usePageEstop.js`（`trackEstop`）、融合技术书 r140。
+- **关联**：`frontend/src/globalEstop.js`（`triggerTopbarEmergencyStop`、`stopKnownJob`）、`frontend/src/usePageEstop.js`（`trackEstop`）、融合技术书 r141。
 
 ### 照片和画板后端支持从木牌中心起刻，与文字对刀习惯统一
 
 - **现象**：此前只有文字支持从木牌正中心起刻，照片与画板（含多图层）固定左下角，按同一习惯把激光头放中间容易刻歪或刻出材料。
 - **根因与修复**：将对刀起点改写统一收到 `laser_core::gcode::{place_at_head, repeat_at_head}` 及各 `_at_head` 写出器：刀路坐标不变，开头 `G92` 声明激光头在所见图案（不含过扫描）中的位置，多遍遍间与结束前关光回到起点；`origin`、`origin_note`、`frame_mm`、`frame_hull_mm` 与直连 `MTPB` 孪生包同步以起点为零点，满幅居中钳制右过扫描防越界。**行为变更**：照片（光栅/轮廓/直通/延迟落盘）与画板（矢量/轮廓/光栅/多图层）预览新增可选 `origin`（`center` / `lower_left`），省略时仍默认左下角且逐字节不变、不跟随全局文字起点；非法值（含文字非字符串）及上传 G-code 传 `center` 返回 400；老记录缺失 `origin` 按左下角读。行程复核与机械坐标告警补写各向差额，维持 r68 ② 只警告语义，发送门禁、SHA-256 与急停未改。
 - **验证**：`laser-core`、`laser-api`（含 `origin_support` 改动前逐字节基线、全矩阵严格关光模拟、满幅贴边、多遍照片与多图层逐行及 `FakeGrbl` 续雕）与 `laser-mcp` 测试全绿，`verify.mjs --affected` 通过。未接真实激光机出光（`unverified`）。
-- **关联**：`crates/laser-core/src/gcode/{mod,writer,raster,job,twin_bundle,estimate}.rs`、`crates/laser-api/src/generation/{mod,image_upload,draw,draw_layers,text}.rs`、`crates/laser-api/src/{feedback,workflow,engrave_route}.rs`、`tests/golden/mcp_tools.json`、融合技术书 r139。
+- **关联**：`crates/laser-core/src/gcode/{mod,writer,raster,job,twin_bundle,estimate}.rs`、`crates/laser-api/src/generation/{mod,image_upload,draw,draw_layers,text}.rs`、`crates/laser-api/src/{feedback,workflow,engrave_route}.rs`、`tests/golden/mcp_tools.json`、融合技术书 r140。
+
+### 画板填充时白色表示不刻，白图案在深底上留白
+
+- **现象**：画板按“填充”刻时，白色的图形和文字也当实心刻，叠在深底上就和底连成一片，看不出图案；SVG 自带的白底框会整块刻出来。
+- **根因与修复**：矢量路线只看颜色透不透明。**行为变更**（2026-12-25 用户确认）：“填充”下白色图形、文字、线条不出光，盖住的填充和线条也不刻；“轮廓”下白图案压在深色上才描边；“切割”不看颜色。画板是深色主题，存成白色的在屏幕上就是画布底色。以前导入的 SVG 没记颜色，要重新导入才生效。
+- **验证**：三种填法、白字、白线、盖住半截线条与全被盖住都有测试；真实接口生成的预览图已核对。未实机出光（`unverified`）。
+- **关联**：`crates/laser-api/src/sketch.rs`（`Painter`、`Eraser`）、`crates/laser-api/src/generation/draw.rs`（`Erasers`）、`crates/laser-core/src/polygon.rs`、`frontend/src/svgImport.js`、融合技术书 r139。
 
 ### “快速”改成自动选最快，新增沿轮廓填，实心字省 25%～59% 时间
 

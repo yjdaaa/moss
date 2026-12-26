@@ -6,10 +6,13 @@ use crate::cut::signed_area;
 use crate::vector_plan::FillRule;
 use i_overlay::core::fill_rule::FillRule as OverlayFillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::clip::FloatClip;
 use i_overlay::float::overlay::{FloatOverlay, OverlayOptions};
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
-use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+use i_overlay::mesh::float::stroke::offset::StrokeOffset;
+use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
+use i_overlay::string::clip::ClipRule;
 use laser_contracts::geometry::Point;
 
 /// 一块连通区域：第一条环是外圈（面积为正），其余是孔（面积为负），区域都在边的左侧；首尾点不重复。
@@ -103,6 +106,11 @@ pub fn difference(a: &[Shape], b: &[Shape]) -> Vec<Shape> {
     combine(a, b, OverlayRule::Difference)
 }
 
+/// `a` 与 `b` 的公共部分（两边都是 [`normalize`] 过的区域）。
+pub fn intersection(a: &[Shape], b: &[Shape]) -> Vec<Shape> {
+    combine(a, b, OverlayRule::Intersect)
+}
+
 /// 总面积（mm²，已扣掉孔）。
 pub fn area(shapes: &[Shape]) -> f64 {
     shapes.iter().flatten().map(|ring| signed_area(ring)).sum()
@@ -110,7 +118,7 @@ pub fn area(shapes: &[Shape]) -> f64 {
 
 /// 两组 [`normalize`] 过的区域有没有公共面积；只共边、共点不算。
 pub fn overlaps(a: &[Shape], b: &[Shape]) -> bool {
-    combine(a, b, OverlayRule::Intersect).iter().any(|shape| {
+    intersection(a, b).iter().any(|shape| {
         let perimeter: f64 = shape
             .iter()
             .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
@@ -118,6 +126,31 @@ pub fn overlaps(a: &[Shape], b: &[Shape]) -> bool {
             .sum();
         2.0 * area(std::slice::from_ref(shape)) > MIN_OVERLAP_WIDTH_MM * perimeter
     })
+}
+
+/// 宽 `width` 的圆头线条占的区域；`closed` 时首尾相连。
+pub fn stroke(path: &[Point], closed: bool, width: f64) -> Vec<Shape> {
+    let step = std::f64::consts::PI / 12.0;
+    let style = StrokeStyle::new(width)
+        .line_join(LineJoin::Round(step))
+        .start_cap(LineCap::Round(step))
+        .end_cap(LineCap::Round(step));
+    let raw: Vec<[f64; 2]> = path.iter().map(|p| [p.0, p.1]).collect();
+    from_raw(raw.stroke_custom_as::<i64>(style, closed, options()))
+}
+
+/// 折线落在 `area`（[`normalize`] 过的区域）外面的各段；正好压在边上的保留。
+pub fn clip_outside(line: &[Point], area: &[Shape]) -> Vec<Vec<Point>> {
+    let raw: Vec<[f64; 2]> = line.iter().map(|p| [p.0, p.1]).collect();
+    let area: Vec<RawShape> = area.iter().map(|shape| to_raw(shape)).collect();
+    let rule = ClipRule {
+        invert: true,
+        boundary_included: false,
+    };
+    raw.clip_by_as::<i64>(&area, OverlayFillRule::NonZero, rule)
+        .into_iter()
+        .map(|part| part.into_iter().map(|[x, y]| (x, y)).collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -163,6 +196,35 @@ mod tests {
             let reach = outside(mid.0).hypot(outside(mid.1));
             assert!((0.995 - 1e-6..=1.0 + 1e-6).contains(&reach), "{reach}");
         }
+    }
+
+    #[test]
+    fn strokes_have_the_given_width_and_lines_are_clipped_outside() {
+        let band = stroke(&[(0.0, 0.0), (10.0, 0.0)], false, 2.0);
+        assert!((area(&band) - (20.0 + std::f64::consts::PI)).abs() < 0.05);
+        let ring = stroke(&rect(0.0, 0.0, 10.0, 10.0), true, 1.0);
+        assert_eq!(ring[0].len(), 2, "闭合线条中间是空的");
+
+        let block = solid(rect(3.0, -1.0, 4.0, 2.0));
+        let mut parts = clip_outside(&[(0.0, 0.0), (10.0, 0.0)], &block);
+        parts.sort_by(|a, b| a[0].0.total_cmp(&b[0].0));
+        let spans: Vec<(f64, f64)> = parts
+            .iter()
+            .map(|p| {
+                let xs = p.iter().map(|p| p.0);
+                (
+                    xs.clone().fold(f64::INFINITY, f64::min),
+                    xs.fold(f64::NEG_INFINITY, f64::max),
+                )
+            })
+            .collect();
+        assert_eq!(spans.len(), 2, "{parts:?}");
+        for (got, want) in spans.iter().zip([(0.0, 3.0), (7.0, 10.0)]) {
+            assert!((got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6);
+        }
+        assert!(clip_outside(&[(4.0, 0.0), (6.0, 0.0)], &block).is_empty());
+        let edge = clip_outside(&[(3.0, -1.0), (7.0, -1.0)], &block);
+        assert_eq!(edge.len(), 1, "压在边上的线保留：{edge:?}");
     }
 
     #[test]

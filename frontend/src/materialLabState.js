@@ -806,11 +806,13 @@ export function buildMatrixSendRequest({
   telnetPort = 23,
   serialPort = "",
   baudrate = 115200,
+  requireDryRun = false,
 } = {}) {
   const id = String(calibrationId || "").trim();
   if (!id) {
     return { error: "请先生成测试矩阵" };
   }
+  const dryRunField = requireDryRun ? { require_dry_run: true } : {};
   const mode = connectionMode === "serial" ? "serial" : "network";
   if (mode === "serial") {
     const port = String(serialPort || "").trim();
@@ -821,6 +823,7 @@ export function buildMatrixSendRequest({
       payload: {
         calibration_id: id,
         confirmed: true,
+        ...dryRunField,
         connection_mode: "serial",
         port,
         baudrate: Number(baudrate) || 115200,
@@ -843,6 +846,7 @@ export function buildMatrixSendRequest({
     payload: {
       calibration_id: id,
       confirmed: true,
+      ...dryRunField,
       connection_mode: "network",
       network_host: host,
       network_telnet_port: portNum,
@@ -912,6 +916,21 @@ const MATRIX_TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
  * 查询失败（`connectionLost`）时不改发送状态、不当作结束，只提示状态未知；`terminal` 为真时调用方停止轮询。
  */
 export function matrixPollOutcome(previous, job, res) {
+  if (job?.notStartedConfirmed) {
+    return {
+      sendState: null,
+      status: "没有发出去，机器未启动，可以重试。",
+      terminal: true,
+      notStarted: true,
+    };
+  }
+  if (job?.notStartedCount > 0) {
+    return {
+      sendState: previous ?? null,
+      status: "发送结果未知（连接中断或超时），正在确认后端是否启动，请勿重复发送；必要时使用顶栏急停。",
+      terminal: false,
+    };
+  }
   if (job?.connectionLost) {
     return {
       sendState: previous ?? null,
