@@ -189,110 +189,6 @@ input:not([type]):focus:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   box-shadow: 0 0 0 4px rgba(139, 123, 255, 0.18) !important;
 }
 
-/* ============================================================
-   UI-2 创作画板（2026-12-14 v4 极简沉浸版：全屏纯画布 + 右侧滑出双抽屉）
-   ============================================================ */
-.ob-draw-page.app-shell {
-  flex: 1 1 0;
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.ob-draw-page .draw-file-inputs {
-  position: absolute;
-  width: 0;
-  height: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.ob-draw-page .workspace.ob-draw {
-  flex: 1 1 0;
-  height: 100%;
-  min-height: 0;
-  position: relative;
-  display: flex;
-  /* 禁掉 overflow:hidden 的程序化滚动：收起的 .draw-drawer 右移出视口 406px，切焦点或点击底部浮条会把整块画布横滚 */
-  overflow: clip;
-}
-.ob-draw-page .canvas-panel.ob-board {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  position: relative;
-  padding: 0;
-  border: 0 !important;
-  border-radius: 0;
-  box-shadow: none;
-  background: #0d0d11 !important;
-  /* 禁掉 overflow:hidden 的程序化滚动：Excalidraw .SVGLayer 为 fixed 100vw，关弹窗回焦点时会把画布左滚侧栏宽度 */
-  overflow: clip;
-}
-.ob-draw-page .canvas-panel.ob-board::before,
-.ob-draw-page .canvas-panel.ob-board::after {
-  display: none;
-}
-.ob-draw-page .canvas-panel .excalidraw {
-  position: absolute !important;
-  inset: 0;
-}
-.ob-draw-page .control-panel,
-.ob-draw-page .result-panel {
-  flex: 1 1 0;
-  min-height: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 0;
-  border: 0 !important;
-  border-radius: 0;
-  background: transparent !important;
-}
-.ob-draw-page .control-panel > .wb-card-body,
-.ob-draw-page .result-panel > .wb-card-body {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.ob-draw-page .control-panel label {
-  margin-bottom: 0;
-  color: var(--ob-ink-2);
-  font-size: var(--ob-text-sub);
-  font-weight: 500;
-}
-.ob-draw-page .control-panel label.checkbox-row {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-  padding: 6px 10px;
-  border-radius: var(--ob-radius-control);
-  background: rgba(139, 123, 255, 0.06);
-  border: 1px solid rgba(139, 123, 255, 0.18);
-  cursor: pointer;
-  user-select: none;
-}
-.ob-draw-page .control-panel label.checkbox-row input[type="checkbox"] {
-  width: auto !important;
-  margin: 0;
-  flex: none;
-}
-.ob-draw-page .action-stack {
-  margin-top: 0;
-}
-.ob-draw-page .primary-button,
-.ob-draw-page .secondary-button,
-.ob-draw-page .ghost-button:not(.icon-button),
-.ob-draw-page .danger-button,
 .send-confirm-dialog .primary-button,
 .send-confirm-dialog .secondary-button,
 .send-confirm-dialog .danger-button {
@@ -308,10 +204,6 @@ input:not([type]):focus:where(:not(.m-ui, .m-ui *), .m-legacy *) {
   cursor: pointer;
   transition: transform 0.2s var(--ob-ease), filter 0.2s, border-color 0.2s;
 }
-.ob-draw-page .primary-button:hover:not(:disabled),
-.ob-draw-page .secondary-button:hover:not(:disabled),
-.ob-draw-page .ghost-button:hover:not(:disabled),
-.ob-draw-page .danger-button:hover:not(:disabled),
 .send-confirm-dialog .primary-button:hover:not(:disabled),
 .send-confirm-dialog .secondary-button:hover:not(:disabled),
 .send-confirm-dialog .danger-button:hover:not(:disabled) {

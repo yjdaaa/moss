@@ -1,0 +1,210 @@
+.m-draw {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 24px 18px;
+  color: var(--m-ink);
+}
+.m-draw-stage {
+  position: relative;
+  isolation: isolate;
+  contain: layout paint;
+  overflow: clip;
+  border-radius: 18px;
+  background: radial-gradient(var(--m-dotc) 1px, transparent 1px) center / 20px 20px var(--m-pv);
+  box-shadow: var(--m-card-sh);
+  container-type: size;
+}
+.m-draw-board {
+  position: absolute;
+  width: min(88%, 112cqh, 940px);
+  height: min(68%, 52cqw, 555px);
+  top: 51%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-size: cover;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px var(--m-line-2), 0 7px 0 -1px var(--m-line-2), var(--m-pop-sh);
+}
+.m-draw-stage .excalidraw { background: transparent; height: 100%; touch-action: none; }
+.m-draw-stage .excalidraw :is(.mobile-misc-tools-container, .App-toolbar, .App-toolbar-content, .App-bottom-bar, .HintViewer, .layer-ui__wrapper__footer, .layer-ui__wrapper__top-right, .App-menu_top, .main-menu-trigger, .App-menu_bottom, .help-icon, .App-mobile-menu, .MobileMenu, .Island.App-menu__left) { display: none !important; }
+.m-draw-stage:has(.sidebar, .Modal, .context-menu) :is(.m-draw-tools,.m-draw-bottom,.m-draw-status,.m-draw-empty) { visibility: hidden; }
+html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1px var(--m-muted)); }
+.m-draw-float, .m-draw-bar {
+  background: var(--m-surface);
+  box-shadow: var(--m-ftabs-sh);
+  display: flex;
+  align-items: center;
+  border-radius: 15px;
+  padding: 4px;
+  gap: 2px;
+  max-width: 100%;
+}
+.m-draw-float { flex: none; overflow: auto hidden; scrollbar-width: none; }
+.m-draw-float .m-iconbtn { flex: none; width: 38px; height: 36px; background: transparent; color: var(--m-ink-2); }
+.m-draw-float .m-iconbtn:is(.is-active, :hover) { background: var(--m-sel); color: var(--m-acc); }
+.m-draw-float .m-iconbtn:disabled { opacity: .35; }
+.m-draw-float .m-iconbtn svg { width: 18px; height: 18px; }
+#draw-ai-generate-btn { color: var(--m-acc); }
+.m-draw-tools, .m-draw-bottom, .m-draw-empty, .m-draw-status {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.m-draw-tools { top: 14px; max-width: calc(100% - 12px); }
+.m-draw-bottom {
+  display: flex;
+  width: calc(100% - 28px);
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+  bottom: 14px;
+  align-items: end;
+}
+.m-draw-bottom > * { pointer-events: auto; }
+.m-draw-selection { flex: 0 1 auto; min-width: 0; }
+.m-draw-selection > :is(button, select, span), .m-draw-zoom > button:not(.m-iconbtn) {
+  flex: none;
+  white-space: nowrap;
+  font-size: 13px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--m-ink);
+  background: var(--m-surface);
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.m-draw-selection > button:disabled { opacity: .45; }
+.m-draw-selection > button:hover { background: var(--m-fill); }
+.m-draw-selection svg { color: var(--m-acc); }
+.m-draw-empty { top: 51%; transform: translate(-50%, -50%); display: grid; gap: 16px; justify-items: center; pointer-events: none; }
+.m-draw-empty b { font-size: 24px; color: var(--m-ink); background: var(--m-glass); border-radius: 14px; padding: 6px 12px; }
+.m-draw-empty > div { display: flex; gap: 8px; pointer-events: auto; }
+.m-draw-status {
+  top: 66px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--m-muted);
+  padding: 3px 9px;
+  border-radius: 9px;
+  background: var(--m-mini-bg);
+  font-size: 13px;
+  line-height: 18px;
+  pointer-events: none;
+}
+.m-draw-status > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-draw-status button { pointer-events: auto; color: var(--m-acc); }
+#draw-sync-warning { flex: none; color: var(--m-amber-ink); }
+#draw-status-text { max-width: 420px; }
+.m-draw-bar { gap: 12px; padding: 10px 12px; box-shadow: var(--m-card-sh); }
+.m-draw-chip, .m-draw-size, .m-draw-tip, .m-draw-actions { display: flex; align-items: center; gap: 8px; }
+.m-draw-chip { background: var(--m-fill); border: 1px solid var(--m-line); height: 40px; border-radius: 10px; padding: 0 12px; white-space: nowrap; }
+.m-draw-chip img { height: 19px; width: 19px; border-radius: 5px; }
+#draw-dock-material { min-width: 0; max-width: 25%; }
+#draw-dock-material span { overflow: hidden; text-overflow: ellipsis; }
+.m-draw-size { padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.m-draw-size span, .m-draw-tip { color: var(--m-muted); font-size: 13px; }
+.m-draw-tip { flex: 1; flex-wrap: wrap; gap: 4px; }
+.m-draw-tip button { font-size: 13px; }
+.m-draw-sheet {
+  --ob-ink: var(--m-ink);
+  --ob-ink-2: var(--m-ink-2);
+  --ob-muted: var(--m-muted);
+  --ob-line: var(--m-line);
+  --ob-accent: var(--m-acc);
+  --ob-amber: var(--m-amber-ink);
+  --ink: var(--m-ink);
+  --ink-dim: var(--m-muted);
+  --line: var(--m-line);
+  --laser: var(--m-acc);
+  color: var(--m-ink);
+}
+.m-draw-sheet :is(.m-draw-settings,.draw-send-scroll,.m-draw-confirm,.draw-ai-bar-form,.draw-send-card) { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+.m-draw-sheet :is(.m-draw-settings,.m-draw-confirm,.draw-send-scroll) {
+  background: var(--m-surface);
+  padding: 16px;
+  border-radius: 16px;
+  font-size: 14px;
+}
+.m-draw-sheet :is(label, .material-library-label) { display: grid; gap: 6px; min-width: 0; color: var(--m-ink); }
+.m-draw-sheet label.checkbox-row { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.m-draw-sheet :is(.draw-material-top-grid,.draw-ai-bar-form) { display: flex; gap: 10px; align-items: end; }
+.m-draw-sheet .material-library-label { flex: 1; }
+.m-draw-sheet :is(select,input:not([type=checkbox],[type=radio],[type=range]),textarea) {
+  background: var(--m-fill) !important;
+  border: 1px solid var(--m-line) !important;
+  width: 100%; min-width: 0; min-height: 44px;
+  border-radius: 10px; padding: 8px;
+  font-size: 14px; color: var(--m-ink) !important;
+}
+.m-draw-sheet :is(.btn,.m-draw-option,.ghost-button,.ob-chip) {
+  background: var(--m-fill) !important; color: var(--m-ink) !important;
+  border: 1px solid var(--m-line) !important; border-radius: 10px;
+  min-height: 44px; padding: 6px 10px;
+}
+.m-draw-sheet :is(.ob-chip.active,.ob-chip.is-active,[aria-pressed=true]) { background: var(--m-sel) !important; color: var(--m-acc) !important; }
+.m-draw-sheet :is(.fill-options,.job-summary-card,.layer-summary-row,.summary-item,.wb-params,.draw-layer-row,.draw-layers-assign,.draw-layers-air-note) {
+  background: var(--m-surface-2); color: var(--m-ink); border-color: var(--m-line); border-radius: 12px;
+}
+.m-draw-sheet :is(.summary-item strong,.summary-item b,.summary-heading h2,.layer-summary-name,.fill-options-title,.draw-layer-name,.draw-params-rec-row,.confirm-device) { color: var(--m-ink); }
+.m-draw-sheet :is(.summary-item span,.wb-params-hint,.fill-options-summary,.draw-layers-hint,.draw-layer-count,.draw-layer-mode) { color: var(--m-muted); }
+.m-draw-sheet :is(.wb-stale-notice,.warning-list,.wb-origin-note,.draw-send-origin,[role=alert]) { color: var(--m-amber-ink); background: var(--m-amber-soft); border-radius: 10px; padding: 10px; overflow-wrap: anywhere; }
+.m-draw-sheet summary { min-height: 44px; cursor: pointer; padding: 12px; }
+.m-draw-sheet .draw-preview-stage { display: grid; min-width: 0; }
+.m-draw-sheet .draw-preview-stage img { max-width: 100%; }
+.m-draw-sheet .draw-send-setup { display: flex; flex-wrap: wrap; gap: 8px; }
+#draw-burn { border-radius: 14px; background-size: cover; padding: 16px; display: grid; place-items: center; }
+#draw-burn img { width: 100%; height: 200px; object-fit: contain; }
+@media (pointer: coarse), (max-width: 760px) {
+  .m-draw { padding: 4px 12px 10px; gap: 10px; }
+  .m-draw-float .m-iconbtn, .m-draw-selection > :is(button, select), .m-draw :is(.m-btn, .m-draw-chip, .m-draw-size), .m-draw-tip button, .m-draw-status button { min-width: 44px; min-height: 44px; }
+  .m-draw-tools { top: 10px; gap: 0; }
+  .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
+  .m-draw-selection { animation: m-draw-arm .35s step-end; }
+  .m-draw-status:has(#draw-sync-warning) #draw-tool-hint { display: none; }
+}
+@keyframes m-draw-arm { from { visibility: hidden; } }
+@container (max-width: 730px) { .m-draw-zoom { display: none; } }
+@container (max-height: 300px) {
+  .m-draw-tools { top: 4px; }
+  .m-draw-status { top: 4px; left: 6px; transform: none; max-width: calc(50% - 190px); }
+  .m-draw-bottom { bottom: 4px; }
+  .m-draw-empty b { display: none; }
+}
+@media (max-width: 1100px) { .m-draw-size { flex-direction: column; gap: 2px; justify-content: center; } }
+@media (max-width: 850px) and (min-height: 501px) {
+  .m-draw-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 8px; }
+  .m-draw-chip,.m-draw-size { font-size: 13px; padding: 0 7px; gap: 4px; }
+  #draw-dock-material { max-width: 100%; }
+  .m-draw-tip,.m-draw-actions { grid-column: 1/-1; justify-content: center; }
+  .m-draw-tip:empty { display: none; }
+  .m-draw-actions .m-btn-pri { flex: 1; }
+}
+@media (max-height: 500px) {
+  .m-draw { padding-block: 2px 6px; gap: 5px; }
+  .m-draw-bar { gap: 6px; padding: 4px 8px; }
+  .m-draw-tip > :not(.m-link) { display: none; }
+  .m-draw-chip,.m-draw-size { font-size: 12px; padding: 0 5px; }
+}
+
+#draw-panel-sync { padding: 4px 10px; line-height: 22px; font-size: 13px; }
+#draw-sync-warning { pointer-events: auto; }
+.m-draw-sheet :is(.job-summary-card.compact, .summary-item) { background: var(--m-surface-2) !important; }
+.m-draw-sheet .job-summary-card.compact .summary-item { background: var(--m-surface) !important; }
+.m-draw-sheet .draw-label.checkbox-row { color: var(--m-ink) !important; }
+.m-draw-sheet .wb-params { padding: 10px; }
+.m-draw-sheet .summary-badge.ok { color: var(--m-green-ink); background: var(--m-green-soft); }
+.m-draw-sheet .layer-summary-row.is-cut { color: var(--m-red-ink); background: var(--m-red-soft); }
+@media (max-width: 390px) {
+  .m-draw { padding-inline: 4px; }
+  .m-draw-tools { max-width: 100%; padding-inline: 0; }
+}

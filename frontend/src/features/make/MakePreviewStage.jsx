@@ -118,9 +118,6 @@ export function MakePreviewStage({
   const hasNoticeChips = Boolean(
     notices
       && (notices.fitNote
-        || notices.routeNote
-        || notices.fillNote
-        || notices.midtoneNote
         || (Array.isArray(notices.warnings) && notices.warnings.length > 0)),
   );
 
@@ -228,10 +225,7 @@ export function MakePreviewStage({
                   {w}
                 </Pill>
               ))}
-              {notices.midtoneNote ? <Pill tone="neutral">{notices.midtoneNote}</Pill> : null}
-              {notices.routeNote ? <Pill tone="neutral">{notices.routeNote}</Pill> : null}
               {notices.fitNote ? <Pill tone="neutral">{notices.fitNote}</Pill> : null}
-              {notices.fillNote ? <Pill tone="neutral">{notices.fillNote}</Pill> : null}
             </div>
           ) : null}
         </>

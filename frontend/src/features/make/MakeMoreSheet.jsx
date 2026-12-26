@@ -38,6 +38,7 @@ import {
  * 沿外轮廓走边框、联网 FluidNC 的 SD 卡脱机刻、两点对位、导出 G 码）。
  */
 export function MakeMoreSheet({
+  previewNotes = [],
   open,
   onClose,
   tool = "text",
@@ -153,6 +154,9 @@ export function MakeMoreSheet({
       closeLabel="完成"
       data-testid="make-more-sheet"
     >
+      {previewNotes.length > 0 && <Group label="当前预览" data-testid="make-more-notes">
+        {previewNotes.map((note) => <Row key={note} title={note} />)}
+      </Group>}
       {isText ? (
         <Group label="文字刻法与线条">
           <Row

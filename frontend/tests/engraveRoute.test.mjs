@@ -210,12 +210,12 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(drawVector, /draw-image-strategy|draw-image-mode/);
     // r46：矢量刻法只有轮廓 / 填充（默认轮廓）；轮廓时不显示填充设置，只有走刀
     assert.match(drawVector, /id="draw-vector-style"/);
-    assert.match(drawVector, /<option value="outline" selected="">轮廓/);
-    assert.match(drawVector, /<option value="fill">填充/);
+    assert.match(drawVector, /<option value="outline" selected="">只描边/);
+    assert.match(drawVector, /<option value="fill">涂满/);
     assert.doesNotMatch(drawVector, /按画布颜色/);
     assert.doesNotMatch(drawVector, /draw-fill-grouping/);
     const drawVectorCut = card({ vector_style: "cut" }, "vector", "vector");
-    assert.match(drawVectorCut, /<option value="cut" selected="">切割/);
+    assert.match(drawVectorCut, /<option value="cut" selected="">切下来/);
     assert.match(drawVectorCut, /id="draw-cut-kerf"/, "切割时显示切缝、桥位等切割设置");
     assert.doesNotMatch(drawVectorCut, /draw-fill-preset|draw-fill-grouping/, "切割不显示填充设置");
     assert.doesNotMatch(drawRasterNoCut(), /value="cut"/, "转图片时没有切割");
@@ -377,7 +377,7 @@ test("r49 画板：画布与上次预览本机保存、切页面常驻、发送�
   assert.match(shell, /id="draw-keepalive"/, "创作画板常驻");
   assert.match(shell, /style=\{drawActive \? undefined : \{ display: "none" \}\}/, "切走只隐藏不卸载");
   const page = readPageSource("pages/DrawPage.jsx");
-  assert.match(page, /initialData=\{initialScene \?/, "打开时恢复上次的画布");
+  assert.match(page, /initialData=\{\{[\s\S]*?elements: initialScene\?\.elements[\s\S]*?files: initialScene\?\.files/, "打开时恢复上次的画布");
   assert.match(page, /DRAW_LAST_PREVIEW_KEY/, "记住上次预览");
 });
 

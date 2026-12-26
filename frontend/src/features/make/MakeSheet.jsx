@@ -522,9 +522,6 @@ function MakeSheetContent({
             onOpenTwin={onOpenTwin}
             notices={{
               fitNote,
-              routeNote,
-              fillNote,
-              midtoneNote: workflowMidtoneNote(workflow),
               warnings: workbenchPreviewWarnings(workflow),
             }}
           />
@@ -891,6 +888,7 @@ function MakeSheetContent({
 
       {/* 更多设置二级面板 */}
       <MakeMoreSheet
+        previewNotes={[routeNote, fillNote, workflowMidtoneNote(workflow)].filter(Boolean)}
         open={moreOpen}
         onClose={() => setMoreOpen(false)}
         tool={normalizedTool}

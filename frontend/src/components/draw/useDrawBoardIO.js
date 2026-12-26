@@ -82,7 +82,7 @@ export function useDrawBoardIO({
       sceneDirtyRef.current = true;
       excalidrawAPI.updateScene({
         elements: parsed.elements,
-        appState: parsed.appState,
+        appState: { ...parsed.appState, viewBackgroundColor: "transparent" },
       });
       setTimeout(() => excalidrawAPI.scrollToContent?.(parsed.elements, { fitToContent: true }), 40);
       setSceneRev(computeSceneRevision(parsed.elements));

@@ -268,9 +268,9 @@ function extractFunctionBody(source, signaturePattern, label) {
 }
 
 test("画板同步失败或恢复时更新独立告警，保留撤销清空等操作提示", async () => {
-  const [{ useDrawScenePersistence }, { DrawFloatingToolbar }] = await Promise.all([
+  const [{ useDrawScenePersistence }, { DrawStatus }] = await Promise.all([
     ssrServer.ssrLoadModule("/src/components/draw/useDrawScenePersistence.js"),
-    ssrServer.ssrLoadModule("/src/components/draw/DrawFloatingToolbar.jsx"),
+    ssrServer.ssrLoadModule("/src/features/draw/DrawStatus.jsx"),
   ]);
 
   let currentWarning = "";
@@ -356,9 +356,9 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
     console.warn = prevWarn;
   }
 
-  // 5. SSR 验证 DrawFloatingToolbar 将操作提示 role="status" 与同步告警 role="alert" 分轨渲染，且保留撤销清空入口
+  // 5. SSR 验证 DrawStatus 将操作提示 role="status" 与同步告警 role="alert" 分轨渲染，且保留撤销清空入口
   const bothHtml = renderToStaticMarkup(
-    React.createElement(DrawFloatingToolbar, {
+    React.createElement(DrawStatus, {
       busy: false,
       excalidrawAPI: {},
       onOpenAiGenerate: () => {},
@@ -367,17 +367,18 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
       hasReferenceBackdrop: false,
       clearReferenceElements: () => {},
       status: "画布已清空，点工具栏「撤销清空」可找回",
-      drawSyncWarning: currentWarning,
+      warning: currentWarning,
+      undoClear: () => {},
     }),
   );
   assert.match(bothHtml, /role="status">画布已清空，点工具栏「撤销清空」可找回<\/span>/);
   assert.match(bothHtml, /role="alert">[^<]*暂未同步到本机服务[^<]*<\/span>/);
   assert.ok(bothHtml.includes(`title="${currentWarning}" role="alert"`), "同步告警悬停须可见完整说明");
-  assert.match(bothHtml, /role="status">[^<]*<\/span><span class="draw-status-hint">[^<]*<\/span><span class="draw-status-warn"/, "状态、操作提示、告警须在同一行内依次排列");
+  assert.match(bothHtml, /role="status">[^<]*<\/span><span id="draw-tool-hint">[^<]*<\/span><span id="draw-sync-warning"/, "状态、操作提示、告警须在同一行内依次排列");
   assert.match(bothHtml, /id="draw-undo-clear-chip"[^>]*>.*撤销清空/);
 
   const statusOnlyHtml = renderToStaticMarkup(
-    React.createElement(DrawFloatingToolbar, {
+    React.createElement(DrawStatus, {
       busy: false,
       excalidrawAPI: {},
       onOpenAiGenerate: () => {},
@@ -973,7 +974,7 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
     framing.indexOf("showConfirmFn(") > 0 && framing.indexOf("showConfirmFn(") < framing.indexOf('postJsonFn("/api/device/framing"'),
     "画板走边框必须先确认再下发",
   );
-  assert.match(framing, /if \(!confirmed\)/);
+  assert.match(framing, /if \(!confirmed \|\| press !== estopPressCount\(\)\)/);
   assert.match(framing, /buildDrawFramingPayload\(/, "画板走边框必须经 buildDrawFramingPayload 附带 relative_to_head");
   const home = readPageSource("pages/HomePage.jsx");
   const framingHook = readPageSource("engrave/useEngraveFraming.js");
@@ -1017,7 +1018,7 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
     }),
   );
   assert.match(dialogHtml, /<input type="checkbox"\/><span>改用 SD 卡脱机离线加工/, "SD 脱机复选框默认不得勾选");
-  assert.match(dialogHtml, /id="send-confirm-submit-btn"[^>]*>.*在线流式发送<\/button>/, "画板确认弹窗默认按钮须为在线流式发送");
+  assert.match(dialogHtml, /id="send-confirm-submit-btn"[^>]*>.*在线流式发送<\/span><\/button>/, "画板确认弹窗默认按钮须为在线流式发送");
   assert.doesNotMatch(dialogHtml, /离线脱机发送/);
 
   // 6. 行为测试 + 顶层防回退：受限存储（localStorage 抛 SecurityError）下不崩且安全回退，且 DrawPage 模块顶层不得直读 localStorage
@@ -1762,6 +1763,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   // Round-1 行为测试：DrawMaterialCard 仅表面通用材料隐藏厚度选择框，常规材料显示厚度选择框
   const { DrawMaterialCard } = await ssrServer.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
   const drawMatBaseProps = {
+    panel: "material",
     updateForm: () => {},
     drawMode: "vector",
     engraveRoute: "vector",

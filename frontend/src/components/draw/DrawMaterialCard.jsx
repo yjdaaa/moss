@@ -39,6 +39,7 @@ import {
  * 填充设置，转图片时选“转图片方式”（光栅扫描 / 轮廓描边），光栅扫描另有转换方式与质量预设。`drawMode` 是实际请求的 mode。
  */
 export function DrawMaterialCard({
+  panel = "craft",
   form,
   updateForm,
   drawMode,
@@ -121,13 +122,14 @@ export function DrawMaterialCard({
     ? (layersMembership?.counts?.image || 0) > 0
     : drawMode === "raster";
   return (
-    <div className="control-panel draw-drawer-section" data-wb-card="draw-material" id="draw-material-pane">
-      <div className="wb-card-body">
+    <div className="m-draw-settings" id="draw-material-pane">
+      {panel === "material" && <>
         <div className={`draw-material-top-grid${matchedMaterial && !isSurfaceOnly ? " has-thickness" : ""}`}>
           <div className="material-library-label">
             <span>材料库</span>
             <select
               className="select-input"
+              aria-label="材料库"
               value={materialSelectValue}
               onChange={(event) => handleMaterialSelectChange(event.target.value)}
             >
@@ -221,6 +223,10 @@ export function DrawMaterialCard({
           </button>
         ) : null}
 
+        {isSurfaceOnly && <p>表面通用材料只支持雕刻，不能切割。</p>}
+        {isReadOnlyReferenceClient() && <p>材料库只读，可在电脑主窗口保存材料。</p>}
+      </>}
+      {panel === "size" && <>
       <div className="dimension-grid">
         <label>
           宽 mm
@@ -273,6 +279,15 @@ export function DrawMaterialCard({
         </div>
       ) : null}
 
+      <label>开刻前，激光头对准
+        <select id="draw-origin" value={form.origin} onChange={(event) => updateForm("origin", event.target.value)}>
+          <option value="center">图案正中间</option>
+          <option value="lower_left">图案左下角</option>
+        </select>
+      </label>
+      </>}
+      {panel === "craft" && <>
+      <p>白色不刻。填充时，盖住的部分留白。手绘、直线和箭头只刻一笔。</p>
       <DrawLayersPanel
         open={layersPanelOpen}
         onToggleOpen={onToggleLayersPanel}
@@ -311,7 +326,7 @@ export function DrawMaterialCard({
               </>
             ) : (
               <>
-                <label title="只影响闭合图形（矩形、菱形、椭圆、首尾相接的线）与文字；手绘、直线和箭头始终刻一笔。填充时，和画布底色一样的颜色不刻，盖住的部分留白">
+                <label title="只影响闭合图形（矩形、菱形、椭圆、首尾相接的线）与文字；手绘、直线和箭头始终刻一笔。填充时，白色不刻，盖住的部分留白">
                   刻法
                   <select
                     className="select-input"
@@ -320,7 +335,7 @@ export function DrawMaterialCard({
                     onChange={(event) => updateForm("vector_style", event.target.value)}
                   >
                     {vectorStyles.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      <option key={opt.value} value={opt.value}>{{ outline: "只描边", fill: "涂满", cut: "切下来" }[opt.value] || opt.label}</option>
                     ))}
                   </select>
                 </label>
@@ -376,7 +391,7 @@ export function DrawMaterialCard({
       ) : (
         <>
           {(layersMembership?.counts?.engrave || 0) > 0 ? (
-            <label title="设置矢量雕刻图层的闭合图形与文字刻法；切割由独立切割层按先内后外执行。填充时，和画布底色一样的颜色不刻，盖住的部分留白">
+            <label title="设置矢量雕刻图层的闭合图形与文字刻法；切割由独立切割层按先内后外执行。填充时，白色不刻，盖住的部分留白">
               矢量雕刻层刻法
               <select
                 className="select-input"
@@ -385,7 +400,7 @@ export function DrawMaterialCard({
                 onChange={(event) => updateForm("vector_style", event.target.value)}
               >
                 {engraveOnlyStyles.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  <option key={opt.value} value={opt.value}>{{ outline: "只描边", fill: "涂满", cut: "切下来" }[opt.value] || opt.label}</option>
                 ))}
               </select>
             </label>
@@ -431,7 +446,7 @@ export function DrawMaterialCard({
                 onChange={(event) => updateForm("image_mode", event.target.value)}
               >
                 {IMAGE_MODE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  <option key={opt.value} value={opt.value}>{{ outline: "只描边", fill: "涂满", cut: "切下来" }[opt.value] || opt.label}</option>
                 ))}
               </select>
             </label>
@@ -592,7 +607,7 @@ export function DrawMaterialCard({
                 />
               </label>
             </div>
-            <div className="wb-params-hint">只影响这一次生成，不写回材料库；重新生成预览后生效。</div>
+            <div className="wb-params-hint">只影响这次预览，不写回材料库。</div>
           </>
         ) : hasRec ? (
           <div className="wb-params-hint wb-params-rec-row" id="draw-params-recommended">
@@ -615,7 +630,7 @@ export function DrawMaterialCard({
       </div>
       ) : null}
 
-      </div>
+      </>}
     </div>
   );
 }

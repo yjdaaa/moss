@@ -952,6 +952,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     const drawMat220Html = renderToStaticMarkup(
       React.createElement(DrawMaterialCard, {
+        panel: "size",
         form: {
           material: "椴木",
           thickness_mm: "3",
@@ -998,6 +999,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     const drawMatManualHtml = renderToStaticMarkup(
       React.createElement(DrawMaterialCard, {
+        panel: "size",
         form: {
           material: "椴木",
           thickness_mm: "3",

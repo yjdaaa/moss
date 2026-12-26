@@ -64,11 +64,12 @@ test("modalStack 统一识别旧弹窗与新 data-modal-layer，并正确比较�
 
 test("三处最顶层判断源码均已接入 data-modal-layer", () => {
   const inlineSrc = readFileSync(path.join(SRC_DIR, "components/ai/InlineSlotConfigurator.jsx"), "utf8");
-  const drawerSrc = readFileSync(path.join(SRC_DIR, "components/draw/DrawDrawer.jsx"), "utf8");
+  const drawSrc = readFileSync(path.join(SRC_DIR, "features/draw/DrawWorkspace.jsx"), "utf8");
   const backSrc = readFileSync(path.join(SRC_DIR, "backNavigation.js"), "utf8");
   const menuEscSrc = readFileSync(path.join(SRC_DIR, "components/useMenuEscape.js"), "utf8");
   assert.match(inlineSrc, /\[data-modal-layer\]/);
-  assert.match(drawerSrc, /\[data-modal-layer\]/);
+  assert.match(drawSrc, /<Sheet key=\{panel\}/);
+  assert.doesNotMatch(backSrc, /draw-drawer/);
   assert.match(backSrc, /ui\/modalStack\.js/);
   assert.match(menuEscSrc, /ui\/modalStack\.js/);
 });

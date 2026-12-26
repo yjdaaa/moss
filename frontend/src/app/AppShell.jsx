@@ -657,7 +657,7 @@ export function AppShell() {
         <div className="m-main" ref={mainRef} tabIndex={-1}>
           {drawMounted ? (
             <div
-              className="main-content-viewport m-draw-keepalive m-legacy"
+              className="main-content-viewport m-draw-keepalive"
               id="draw-keepalive"
               role={drawActive ? "main" : undefined}
               aria-hidden={drawActive ? undefined : true}
@@ -665,7 +665,7 @@ export function AppShell() {
             >
               <Suspense fallback={<RouteLoadingCard />}>
                 <DrawPage
-                  onNavigate={navigateTo}
+                  onOpenTwin={openTwinFromMake}
                   active={drawActive}
                   connectionStatus={connectionStatus}
                   setConnectionStatus={setConnectionStatus}

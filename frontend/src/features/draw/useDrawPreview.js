@@ -93,6 +93,7 @@ export function useDrawPreview({
 }) {
   const draftIdRef = useRef("");
   const [invalidatedId, setInvalidatedId] = useState("");
+  const [previewNote, setPreviewNote] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [busy, setBusy] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
@@ -110,6 +111,7 @@ export function useDrawPreview({
     if (typeof window === "undefined") return undefined;
     const onTimeCalibrationChanged = () => {
       setResult((prev) => stripTimeCalibrationFromDrawResult(prev));
+      setPreviewNote((prev) => stripTimeCalibrationFromStatus(prev));
       setStatus((prev) => stripTimeCalibrationFromStatus(prev));
     };
     window.addEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
@@ -283,7 +285,7 @@ export function useDrawPreview({
     previewBusySeqRef.current = actionSeq;
     setBusy(true);
     const outdated = () => previewActionSeqRef.current !== actionSeq || inputRef.current !== inputKey;
-    setStatus("导出画板中...");
+    if (automatic !== true) setStatus("导出画板中...");
     try {
       const liveSceneElements = excalidrawAPI?.getSceneElements?.() || canvasElements;
       const liveMembership = resolveDrawLayersMembership(layersStateRef.current, liveSceneElements);
@@ -346,7 +348,7 @@ export function useDrawPreview({
         report(built.error, { title: "图层设置不对", tone: "warning" });
         return;
       }
-      setStatus("上传并生成预览中...");
+      if (automatic !== true) setStatus("上传并生成预览中...");
       const replaceId = draftIdRef.current || (result?.result?.draft ? workflowId : "");
       const request = (id) => postJsonFn("/api/draw/preview", {
         ...built.payload,
@@ -376,12 +378,13 @@ export function useDrawPreview({
       setWorkflowId(nextWorkflowId);
       setConfirmOpen(false);
       if (res.ok && data.success) {
+        setInvalidatedId("");
         setPreviewSnap({ sceneRev: revSnapshot, formSig: formSigSnapshot });
         onPreviewSuccessRef.current?.(data);
         const fingerprint = data?.result?.draw_lab?.content_fingerprint || "";
         setRepeatSend((current) => applyPreviewFingerprintSuccess(current, fingerprint));
         const artifacts = data.result?.artifacts || {};
-        setStatus([
+        const note = [
           data.result?.speech || "预览已生成",
           built.unassignedNotice ? `未归层元素提示：${built.unassignedNotice}` : "",
           artifacts.layer_note,
@@ -391,7 +394,9 @@ export function useDrawPreview({
           artifacts.selection_note,
           fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options),
           timeEstimateNote(artifacts.time_estimate),
-        ].filter(Boolean).join("；"));
+        ].filter(Boolean).join("；");
+        setPreviewNote(automatic === true ? note : "");
+        if (automatic !== true) setStatus(note);
       } else {
         setPreviewError(typeof data.result === "string" ? data.result : "预览失败");
         setPreviewSnap(null);
@@ -465,6 +470,7 @@ export function useDrawPreview({
     previewStaleRef,
     previewActionSeqRef,
     previewBusySeqRef,
+    previewNote,
     previewError,
     inputKey,
     currentFormSig,

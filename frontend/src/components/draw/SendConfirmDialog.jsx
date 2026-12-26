@@ -1,11 +1,9 @@
-import React, { useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
-import { Send, Wifi, X } from "lucide-react";
-import { isTopmostModalBackdrop } from "../AppDialog.jsx";
+import React, { useRef } from "react";
+import { Send, Wifi } from "lucide-react";
+import { Button, Sheet } from "../../ui/index.js";
 import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../deviceConnection.js";
 import { controllerOverrideWarning, readControllerOverride } from "../../workbenchParams.js";
 import { OriginBadge, inferOriginKind } from "../OriginBadge.jsx";
-import { useModalFocusTrap } from "../useModalFocusTrap.js";
 import { useEstopAbandon } from "../../usePageEstop.js";
 import { extractUploadedAirAssistNotice } from "../../jobSummaryView.js";
 import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
@@ -33,10 +31,7 @@ export function SendConfirmDialog({
 }) {
   // 默认走在线流式发送（与雕刻工作台一致），避免未插 SD 卡或固件未开脱机文件支持时默认脱机直接报错失败
   const [offlineSdChoice, setOfflineSd] = React.useState(false);
-  const backdropRef = useRef(null);
-  const dialogRef = useRef(null);
   const cancelBtnRef = useRef(null);
-  const backdropPressRef = useRef(false);
   // SD 脱机只能经网口上传；串口只能逐行发送
   const offlineSd = sdAvailable && offlineSdChoice;
   const canConfirm = !requireMovedAck || movedAcknowledged;
@@ -59,65 +54,26 @@ export function SendConfirmDialog({
     ...new Set([baseSafetyWarning, overrideNotice, ...extraSendWarnings].filter(Boolean)),
   ].join("；");
 
-  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: cancelBtnRef });
   useEstopAbandon(onCancel);
-
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") {
-        if (!isTopmostModalBackdrop(backdropRef.current)) return;
-        e.preventDefault();
-        if (busy) return;
-        onCancel?.();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onCancel]);
-
-  const content = (
-    <div
-      ref={backdropRef}
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(e) => {
-        backdropPressRef.current = e.button === 0 && e.target === e.currentTarget;
-      }}
-      onMouseUp={(e) => {
-        if (e.target !== e.currentTarget) backdropPressRef.current = false;
-      }}
-      onClick={(e) => {
-        if (backdropPressRef.current && e.target === e.currentTarget && !busy) {
-          onCancel?.();
+  return (
+    <Sheet open layer="send" size="md" title="确认开始雕刻" className="m-draw-sheet"
+      id="draw-confirm" initialFocusRef={cancelBtnRef} onClose={onCancel} canClose={!busy}
+      headerLeft={null}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && e.target !== cancelBtnRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
         }
-        backdropPressRef.current = false;
       }}
-    >
-      <section
-        ref={dialogRef}
-        className="send-confirm-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="send-confirm-title"
-        onKeyDown={(e) => {
-          // 保持发送门禁：回车键不得触发确认发送，须显式点击确认按钮
-          if (e.key === "Enter" && e.target !== cancelBtnRef.current) {
-            e.preventDefault();
-            e.stopPropagation();
-          }
-        }}
-      >
-        <div className="confirm-heading">
-          <div>
-            <Send size={18} />
-            <h2 id="send-confirm-title">确认开始雕刻</h2>
-          </div>
-          <button type="button" className="icon-button" onClick={onCancel} aria-label="关闭确认面板" disabled={busy}>
-            <X size={18} />
-          </button>
-        </div>
-        <div className="send-confirm-body">
+      footer={<>
+        <Button ref={cancelBtnRef} id="draw-confirm-cancel" onClick={onCancel} disabled={busy}>取消</Button>
+        <Button id="send-confirm-submit-btn" variant="pri" onClick={() => onConfirm(offlineSd)}
+          disabled={busy || !target || !sendAllowed || !canConfirm}>
+          <Send size={18} />
+          {busy ? "发送中..." : (offlineSd ? "离线脱机发送" : "在线流式发送")}
+        </Button>
+      </>}>
+      <div className="m-draw-confirm">
           {dryRunNotice ? (
             <div className="wb-stale-notice" id="draw-confirm-dry-run-notice" role="status">
               {dryRunNotice}
@@ -149,7 +105,7 @@ export function SendConfirmDialog({
                 checked={offlineSd}
                 onChange={(e) => setOfflineSd(e.target.checked)}
               />
-              <span>改用 SD 卡脱机离线加工（需机器插卡并开启脱机文件支持）</span>
+              <span>改用 SD 卡脱机离线加工（需机器插卡并开启脱机文件支持，中断后不能接着刻）</span>
             </label>
           ) : null}
           {requireMovedAck ? (
@@ -163,25 +119,6 @@ export function SendConfirmDialog({
             </label>
           ) : null}
         </div>
-        <div className="confirm-actions">
-          <button ref={cancelBtnRef} type="button" className="secondary-button" onClick={onCancel} disabled={busy}>
-            取消
-          </button>
-          <button
-            type="button"
-            id="send-confirm-submit-btn"
-            className="btn btn-hud-fire"
-            onClick={() => onConfirm(offlineSd)}
-            disabled={busy || !target || !sendAllowed || !canConfirm}
-          >
-            <Send size={18} />
-            {busy ? "发送中..." : (offlineSd ? "离线脱机发送" : "在线流式发送")}
-          </button>
-        </div>
-      </section>
-    </div>
+    </Sheet>
   );
-  return typeof document !== "undefined" && document.body
-    ? createPortal(content, document.body)
-    : content;
 }

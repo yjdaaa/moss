@@ -62,177 +62,12 @@
   }
 }
 
-/* 触屏上画布放不下“居中工具栏 + 右上抽屉开关”时，抽屉入口改到底栏上方，材料与刀路摘要并进入口里 */
-.ob-board-stage {
-  container: draw-stage / inline-size;
-}
-.draw-drawer-entries,
-.draw-send-setup,
 .lab-more-toggle {
   display: none;
 }
 .lab-more {
   display: contents;
 }
-.draw-drawer-entries {
-  gap: 6px;
-  max-width: 100%;
-  pointer-events: auto;
-}
-.draw-drawer-entry {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--ob-line-2);
-  border-radius: var(--ob-radius-control);
-  background: rgba(18, 18, 25, 0.94);
-  color: var(--ob-ink);
-  font: 600 var(--ob-text-caption) / 1 var(--ob-font);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.draw-drawer-entry > :is(svg, span) {
-  flex: none;
-}
-.draw-drawer-entry > small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--ob-ink-2);
-  font-size: var(--ob-text-caption);
-  font-weight: 500;
-  line-height: 1.4;
-}
-.is-handset :is(.excalidraw .draw-top-right-tabs, #draw-dock-material, #draw-dock-preview-summary) {
-  display: none;
-}
-.is-handset .draw-drawer-entries {
-  display: flex;
-}
-.is-handset .draw-bottom-dock-wrap {
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-/* 平板按画布宽度判断，侧栏占去多少都算在内 */
-@media (pointer: coarse) {
-  @container draw-stage (max-width: 860px) {
-    .excalidraw .draw-top-right-tabs,
-    .draw-bottom-dock-wrap #draw-dock-material,
-    .draw-bottom-dock-wrap #draw-dock-preview-summary {
-      display: none;
-    }
-    .draw-bottom-dock-wrap {
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-    }
-    .draw-drawer-entries {
-      display: flex;
-    }
-    /* 居中工具栏已占满顶行，「AI 生图」挪到它下方靠右，也不压左侧属性栏 */
-    .draw-floating-top-left {
-      top: 66px;
-      left: auto;
-      right: 16px;
-    }
-  }
-}
-
-/* Excalidraw 手机版右侧有一列画笔锁 / 抓手按钮，状态条给它让位 */
-.is-handset .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
-  left: 12px;
-  width: calc(100% - 68px);
-  justify-content: flex-start;
-  transform: none;
-}
-/* 底部只留两行：生成 / 走边框 / 发送一行，抽屉入口并进 Excalidraw 菜单栏的空位。
-   连接与起点收进「刀路与发送」抽屉，连接状态顶栏也一直有。 */
-.is-handset .draw-dock-sep,
-.is-handset .draw-bottom-dock-wrap #draw-dock-origin,
-.is-handset .draw-bottom-dock-wrap #draw-dock-connection {
-  display: none;
-}
-.is-handset .draw-send-setup {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--ob-text-caption);
-}
-.is-handset .draw-send-setup > .btn {
-  justify-content: flex-start;
-  min-height: 40px;
-  min-width: 0;
-}
-.is-handset .draw-send-setup > .btn > span:nth-child(2) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.is-handset .draw-send-setup > .btn > b {
-  margin-left: auto;
-  color: var(--ob-accent-2);
-}
-.is-handset .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
-  z-index: auto;
-  bottom: 70px;
-}
-.is-handset .draw-bottom-dock-wrap .draw-board-action-bar {
-  position: relative;
-  z-index: 3;
-}
-.is-handset .draw-bottom-dock-wrap .draw-dock-btn {
-  padding: 0 10px !important;
-  font-size: var(--ob-text-caption) !important;
-  gap: 4px !important;
-}
-.is-handset:not(.is-phone-landscape) .draw-bottom-dock-wrap .draw-drawer-entries {
-  position: relative;
-  z-index: 3;
-}
-/* 「滚动回到内容」原位在菜单栏上方，会压住操作栏；挪到状态条下面（画布区带 contain，fixed 相对画布区定位） */
-.is-phone .excalidraw.excalidraw--mobile .scroll-back-to-content {
-  position: fixed;
-  top: 144px;
-  bottom: auto;
-  z-index: 3;
-}
-.is-phone-landscape .excalidraw.excalidraw--mobile .scroll-back-to-content {
-  top: 100px;
-}
-/* 选中图形时菜单栏要放编辑 / 复制 / 删除，入口回到上一行 */
-.is-handset:not(.is-phone-landscape) .draw-bottom-dock-wrap:not(:has(.is-selection)) .draw-drawer-entries {
-  position: absolute;
-  left: 52px;
-  bottom: -49px;
-  z-index: 5;
-  gap: 4px;
-}
-.is-handset:not(.is-phone-landscape) .draw-bottom-dock-wrap:not(:has(.is-selection)) .draw-drawer-entry {
-  height: 38px;
-  padding: 0 7px;
-}
-.is-handset .draw-drawer-entry > :is(svg, small) {
-  display: none;
-}
-.is-handset .ob-board-stage:not(:has(.is-selection)) .App-toolbar-content > .ToolIcon_type_button--show {
-  margin: 0 4px 0 auto;
-}
-
-/* 手指点选图形时微调条当场冒出来，同一次点击会落到它的按钮上（误触「加粗线条」）：先隐藏片刻再可点 */
-@media (pointer: coarse) {
-  .draw-board-action-bar.is-selection {
-    animation: drawBarArm 0.35s step-end;
-  }
-}
-@keyframes drawBarArm {
-  from {
-    visibility: hidden;
-  }
-}
-
 /* ---- 触屏：3D 画面自己处理手势，不带动整页 ---- */
 .twin-webgl-canvas,
 .twin-stage-resize-handle {
@@ -370,14 +205,6 @@
   font-size: var(--ob-text-caption);
 }
 
-/* 创作画板：不让画布区再占最小高度，浮层全在画布内 */
-.is-phone .ob-draw-page .ob-board-stage {
-  min-height: 0;
-}
-.is-phone .draw-bottom-dock-wrap :is(.draw-dock-btn, .draw-dock-chip) {
-  height: 38px;
-}
-
 /* 数字孪生：画面最高只占页面可见区的一部分，下面留出能滑动整页的位置 */
 .is-phone .twin-stage-wrap {
   max-height: calc(100dvh - var(--ob-top-h, 96px) - var(--ob-bottom-nav-h) - 110px);
@@ -470,7 +297,6 @@
 }
 .is-phone .ob-page :is(.btn-hud-fire, .btn-hud-primary, .btn-primary, .primary-button, .btn-estop-large),
 .is-phone .ob-page .wb-dispatch-actions .btn,
-.is-phone .ob-page .draw-bottom-dock-wrap .btn.draw-dock-btn,
 .is-phone :is(.mat-modal-foot, .confirm-actions) button {
   min-height: 44px;
 }
@@ -670,55 +496,3 @@
   overflow: visible;
 }
 
-/* 画板：抽屉入口与生成 / 发送全部并进 Excalidraw 菜单栏的空位，画布多出一整行 */
-.is-phone-landscape .draw-floating-top-left.draw-floating-top-left.draw-floating-top-left {
-  top: 16px;
-}
-.is-phone-landscape .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
-  left: 50%;
-  top: 66px;
-  width: calc(100% - 280px);
-  justify-content: center;
-  transform: translateX(-50%);
-}
-.is-phone-landscape .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
-  left: 62px;
-  right: 104px;
-  bottom: 18px;
-  flex-direction: row;
-  justify-content: center;
-  gap: 8px;
-}
-/* 菜单栏里出现编辑 / 复制 / 删除时，它们靠右排，给左边让位 */
-.is-phone-landscape .ob-board-stage:has(.App-toolbar-content > .ToolIcon_type_button--show) .draw-bottom-dock-wrap {
-  right: 142px;
-  justify-content: flex-start;
-}
-.is-phone-landscape .App-toolbar-content > .ToolIcon_type_button--show {
-  margin: 0 4px 0 0;
-}
-.is-phone-landscape .App-toolbar-content > .ToolIcon_type_button--show:not(.ToolIcon_type_button--show ~ *) {
-  margin-left: auto;
-}
-.is-phone-landscape .draw-bottom-dock-wrap > * {
-  position: relative;
-  z-index: 5;
-}
-.is-phone-landscape .draw-bottom-dock-wrap .draw-board-action-bar:not(.is-selection) {
-  flex-wrap: nowrap;
-  z-index: 5;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-}
-/* 选中图形的微调条较长，浮在菜单栏上方 */
-.is-phone-landscape .draw-bottom-dock-wrap .draw-board-action-bar.is-selection {
-  position: absolute;
-  bottom: 52px;
-  left: -50px;
-  right: -130px;
-  width: fit-content;
-  max-width: none;
-  margin-inline: auto;
-}

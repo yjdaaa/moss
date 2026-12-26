@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import "@excalidraw/excalidraw/index.css";
-import {
-  Route,
-  SlidersHorizontal,
-} from "lucide-react";
+import { DrawTools } from "../features/draw/DrawTools.jsx";
+import { DrawBar, DrawPanels } from "../features/draw/DrawWorkspace.jsx";
+import { DrawSelectionAiBar } from "../components/draw/DrawSelectionAiBar.jsx";
+import { materialLook } from "../materials/materialLook.js";
+import "../features/draw/draw.css";
 import {
   DRAW_SCENE_KEY,
   parseDrawScene,
@@ -30,13 +31,8 @@ import { drawOriginNote } from "../registrationState.js";
 import { isDrawReferenceElement } from "../drawReference.js";
 import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { DrawBoardCanvas } from "../components/draw/DrawBoardCanvas.jsx";
-import { DrawFloatingToolbar } from "../components/draw/DrawFloatingToolbar.jsx";
-import { DrawBottomDock } from "../components/draw/DrawBottomDock.jsx";
-import { DrawDrawerEntries } from "../components/draw/DrawDrawerEntries.jsx";
-import { DrawDrawer } from "../components/draw/DrawDrawer.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
 import { useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
-import { useDrawDrawer } from "../components/draw/useDrawDrawer.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { useDrawScenePersistence } from "../components/draw/useDrawScenePersistence.js";
 import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
@@ -74,7 +70,7 @@ import {
 } from "../drawConnection.js";
 
 export function DrawPage({
-  onNavigate,
+  onOpenTwin,
   active = true,
   connectionStatus = null,
   setConnectionStatus = null,
@@ -296,6 +292,8 @@ export function DrawPage({
     jobSummary,
     generatePreview,
     inputKey,
+    previewNote,
+    previewError,
   } = useDrawPreview({
     form,
     drawMode,
@@ -406,23 +404,19 @@ export function DrawPage({
   previewSinkRef.current.setConfirmOpen = setConfirmOpen;
   previewSinkRef.current.setRepeatSend = setRepeatSend;
 
-  const drawJobUnknown = Boolean((jobStatusUnknown && workflowId) || result?.result?.status === "unknown");
-  const {
-    drawerOpen,
-    drawerTab,
-    drawerPinned,
-    drawerRef,
-    openDrawer,
-    setDrawerTab,
-    closeDrawer,
-    toggleDrawer,
-    toggleDrawerPinned,
-    handleExcalidrawOverlayChange,
-  } = useDrawDrawer({
-    active,
-    drawJobUnknown,
-    excalidrawApiRef,
-  });
+  const drawJobUnknown = Boolean((jobStatusUnknown && workflowId) || result?.result?.status === "unknown"
+    || activeJobs.some((job) => workflowId && (job.workflowId || job.workflow_id || job.jobId || job.job_id) === workflowId
+      && (job.stateUnknown || job.state === "unknown")));
+  const [panel, setPanel] = useState("");
+  useEffect(() => {
+    if (panel && excalidrawAPI?.getAppState()?.openSidebar) {
+      excalidrawAPI.toggleSidebar({ name: "default", force: false });
+    }
+  }, [panel, excalidrawAPI]);
+  useEffect(() => {
+    if (!active) setPanel("");
+    else if (drawJobUnknown) setPanel("send");
+  }, [active, drawJobUnknown]);
 
   const {
     lastPreviewHydrated,
@@ -460,7 +454,6 @@ export function DrawPage({
     setDrawSyncWarning,
     sceneDirtyRef,
     applyHydratedMaterialForm,
-    onExcalidrawOverlayChange: handleExcalidrawOverlayChange,
   });
   syncDrawStateToBackendRef.current = syncDrawStateToBackend;
   // 底部选中浮条：加粗线条 / 去杂点 / 加切割外框 + 撤回本次修改（DA-05，设计文档 §2.3 / §1.6）
@@ -530,7 +523,7 @@ export function DrawPage({
   });
   const externalBusy = isExternalMachineBusy(connectionStatus, localDrawJobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
-  const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy;
+  const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy && !localDrawJobActive;
 
   // 顶栏常驻急停（2026-11-05）：只走 `/api/safe-action` 实时 0x18，绝不退化为 workflow cancel。
   // 顶栏已先停后端登记的任务；轮到本页说明任务已不在登记表（如刚全量发送完、GRBL 仍在执行缓冲）
@@ -576,24 +569,13 @@ export function DrawPage({
   const activeLayerCount = ["image", "engrave", "cut"].filter(
     (kind) => (layersMembership?.counts?.[kind] || 0) > 0,
   ).length;
-  const dockMaterialText = `${form.material || "未选材料"} · ${
-    form.thickness_mm === "surface" ? "表面通用" : `${form.thickness_mm || "-"}mm`
-  }${activeLayerCount > 0 ? ` · ${activeLayerCount} 层` : ""}`;
-  const dockNeedsConn = canActOnWorkflow && !previewStale && summaryAllowsSend && !hostReady;
-  const dockPreviewSize = (() => {
-    const w = Number(jobSummary?.actual_width_mm ?? result?.result?.artifacts?.width_mm);
-    const h = Number(jobSummary?.actual_height_mm ?? result?.result?.artifacts?.height_mm);
-    return Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? `${w.toFixed(0)}×${h.toFixed(0)}mm` : "";
-  })();
-  const dockPreviewSeconds = Number(jobSummary?.estimated_seconds ?? result?.result?.artifacts?.time_estimate?.estimated_seconds);
-  const dockSummaryText = previewStale
-    ? "预览已过期 · 重算"
-    : [
-        dockPreviewSize,
-        Number.isFinite(dockPreviewSeconds) && dockPreviewSeconds > 0 ? `约 ${Math.round(dockPreviewSeconds)}s` : "",
-      ].filter(Boolean).join(" · ") || "查看刀路";
-  const drawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
-  const hasSelection = Boolean(selectionAi.selection?.mode && selectionAi.selection.mode !== "none");
+  const empty = sceneRev === "empty";
+  const method = hasAssignedLayers ? `${activeLayerCount} 层`
+    : drawMode === "raster" || vectorRasterFallback ? "图片雕刻"
+    : drawMode === "outline" ? "描轮廓"
+    : ({ outline: "只描边", fill: "涂满", cut: "切下来" })[effectiveVectorStyle];
+  const hasWhite = canvasElements.some((el) => !el.isDeleted && !isDrawReferenceElement(el)
+    && [el.strokeColor, el.backgroundColor].some((value) => /^#(?:fff|ffffff)$/i.test(value)));
   const selectedLayerKind = (() => {
     if (!selectedIdsList.length) return "";
     const byId = new Map(canvasElements.map((el) => [el?.id, el]));
@@ -649,47 +631,9 @@ export function DrawPage({
     });
   };
 
-  const renderDrawTopRightUI = () => (
-    <div className="draw-top-right-tabs" role="toolbar" aria-label="画板右侧抽屉入口">
-      <button
-        type="button"
-        id="draw-tab-craft-btn"
-        className={`draw-top-tab${drawerOpen && drawerTab === "craft" ? " is-open" : ""}`}
-        aria-expanded={drawerOpen && drawerTab === "craft"}
-        onClick={() => toggleDrawer("craft")}
-        title="打开或收起「工艺与图层」抽屉"
-      >
-        <SlidersHorizontal size={13} aria-hidden="true" />
-        <span>工艺与图层</span>
-        {activeLayerCount > 0 ? <span className="draw-top-tab-count mono">{activeLayerCount}</span> : null}
-      </button>
-      <button
-        type="button"
-        id="draw-tab-send-btn"
-        className={`draw-top-tab${drawerOpen && drawerTab === "send" ? " is-open" : ""}`}
-        aria-expanded={drawerOpen && drawerTab === "send"}
-        onClick={() => toggleDrawer("send")}
-        title="打开或收起「刀路与发送」抽屉"
-      >
-        {drawJobUnknown ? (
-          <span className="draw-top-tab-dot is-warn" aria-hidden="true" />
-        ) : drawJobActive ? (
-          <span className="draw-top-tab-dot is-running" aria-hidden="true" />
-        ) : previewStale ? (
-          <span className="draw-top-tab-dot is-warn" aria-hidden="true" />
-        ) : canActOnWorkflow ? (
-          <span className="draw-top-tab-dot is-ok" aria-hidden="true" />
-        ) : null}
-        <Route size={13} aria-hidden="true" />
-        <span>刀路与发送</span>
-      </button>
-    </div>
-  );
-
   return (
-    <div className="app-shell ob-page ob-draw-page">
-      {/* 隐藏文件选择输入常驻挂载，保证菜单收起时也能直接唤起或被触发 */}
-      <div className="draw-file-inputs">
+    <div className="m-ui m-draw">
+      <div hidden>
         <input
           ref={importInputRef}
           id="draw-import-scene-input"
@@ -710,89 +654,33 @@ export function DrawPage({
         />
       </div>
 
-      {/* 全屏纯画布 + 右侧按需滑出（可固定并排）双抽屉（2026-12-14 用户确认 v4 极简沉浸方案） */}
-      <section className={`workspace ob-draw ob-draw-stage-shell${drawerPinned && drawerOpen ? " is-drawer-pinned" : ""}`}>
-        <div className="canvas-panel ob-board ob-board-stage" ref={boardStageRef}>
-          <DrawBoardCanvas
-            setExcalidrawAPI={setExcalidrawAPI}
-            excalidrawAPI={excalidrawAPI}
-            busy={busy}
-            initialScene={initialScene}
-            renderTopRightUI={renderDrawTopRightUI}
-            onChange={handleExcalidrawChange}
-            importInputRef={importInputRef}
-            importSvgInputRef={importSvgInputRef}
-            downloadScene={downloadScene}
-            downloadPng={downloadPng}
-            hasReferenceBackdrop={hasReferenceBackdrop}
-            clearReferenceElements={clearReferenceElements}
-            canUndoClear={canUndoClear}
-            undoClearCanvas={undoClearCanvas}
-            clearCanvas={clearCanvas}
-          />
-
-          <DrawFloatingToolbar
-            busy={busy}
-            excalidrawAPI={excalidrawAPI}
-            onOpenAiGenerate={() => setAiGenerateOpen(true)}
-            canUndoClear={canUndoClear}
-            undoClearCanvas={undoClearCanvas}
-            hasReferenceBackdrop={hasReferenceBackdrop}
-            clearReferenceElements={clearReferenceElements}
-            status={status}
-            drawSyncWarning={drawSyncWarning}
-          />
-
-          <DrawBottomDock
-            drawerEntries={
-              <DrawDrawerEntries
-                onOpen={openDrawer}
-                materialText={dockMaterialText}
-                sendText={canActOnWorkflow ? dockSummaryText : ""}
-              />
-            }
-            hasSelection={hasSelection}
-            selectionAi={selectionAi}
-            layerAssignButtons={layerAssignButtons}
-            selectedLayerKind={selectedLayerKind}
-            handleAssignLayer={handleAssignLayer}
-            handleUnassignSelected={handleUnassignSelected}
-            handleClearSelection={handleClearSelection}
-            generatePreview={generatePreview}
-            busy={busy}
-            excalidrawAPI={excalidrawAPI}
-            workflowId={workflowId}
-            openDrawer={openDrawer}
-            dockMaterialText={dockMaterialText}
-            onOpenConnection={onOpenConnection}
-            dockConn={dockConn}
-            result={result}
-            canActOnWorkflow={canActOnWorkflow}
-            previewStale={previewStale}
-            dockSummaryText={dockSummaryText}
-            jobSummary={jobSummary}
-            hostReady={hostReady}
-            runFraming={runFraming}
-            externalBusy={externalBusy}
-            externalReason={externalReason}
-            form={form}
-            dockNeedsConn={dockNeedsConn}
-            openSendConfirmation={openSendConfirmation}
-            canConfirmSend={canConfirmSend}
-            summaryAllowsSend={summaryAllowsSend}
-            sendDrawerOpen={drawerOpen && drawerTab === "send"}
-          />
-        </div>
-
-        <DrawDrawer
-          drawerRef={drawerRef}
-          drawerOpen={drawerOpen}
-          drawerPinned={drawerPinned}
-          drawerTab={drawerTab}
-          setDrawerTab={setDrawerTab}
-          toggleDrawerPinned={toggleDrawerPinned}
-          closeDrawer={closeDrawer}
-          drawSyncWarning={drawSyncWarning}
+      <section className="m-draw-stage" ref={boardStageRef} data-testid="draw-stage">
+        <div className="m-draw-board" style={{ backgroundImage: `url(${materialLook(form.material).texture})` }} />
+        <DrawBoardCanvas setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} />
+        <DrawTools api={excalidrawAPI} stage={boardStageRef} open={setPanel} empty={empty && !hasReferenceBackdrop}
+          onAi={() => setAiGenerateOpen(true)} warning={panel ? "" : drawSyncWarning} undoClear={canUndoClear ? undoClearCanvas : null}
+          status={status.includes("预览已生成") ? "预览已更新" : status}
+          alert={drawJobUnknown ? <button role="alert" onClick={() => setPanel("send")}>状态未知，请到设备旁确认</button>
+            : !empty && previewError ? <button role="alert" onClick={() => setPanel("send")}>{previewError}</button>
+            : hasReferenceBackdrop ? <button id="draw-clear-reference-chip" onClick={clearReferenceElements}>移除底图</button>
+            : hasWhite ? <span id="draw-white-note">白色不刻，填充时被盖住的部分留白</span> : null}>
+          <DrawSelectionAiBar selection={selectionAi.selection} working={selectionAi.working}
+            canUndo={selectionAi.canUndo} undoLabel={selectionAi.undoLabel} onAction={selectionAi.runAction}
+            onInstruction={selectionAi.runInstruction} onCancel={selectionAi.cancelActive} onUndo={selectionAi.undoLast}
+            layerAssignButtons={layerAssignButtons} selectedLayerKind={selectedLayerKind}
+            onAssignLayer={handleAssignLayer} onUnassignSelected={handleUnassignSelected}
+            onClearSelection={handleClearSelection} onStyle={() => setPanel("style")} active={active} />
+        </DrawTools>
+      </section>
+      <DrawBar {...{
+        form, empty, method, busy, workflowId, previewStale, previewError, result, jobSummary,
+        hostReady, canConfirmSend, externalBusy, externalReason, openSendConfirmation, runFraming,
+        onOpenConnection, generatePreview,
+      }} open={setPanel} onAi={() => setAiGenerateOpen(true)} jobActive={localDrawJobActive} />
+      <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin}
+          previewNote={previewStale ? "" : previewNote} status={status} previewError={previewError}
+          files={{ importInputRef, importSvgInputRef, downloadScene, downloadPng, hasReferenceBackdrop,
+            clearReferenceElements, canUndoClear, undoClearCanvas, clearCanvas }}
           materialCardProps={{
             form,
             updateForm,
@@ -911,8 +799,7 @@ export function DrawPage({
             connectionStatus,
             dryRunEnabled: dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined,
           }}
-        />
-      </section>
+      />
 
       <AiGenerateModal
         open={aiGenerateOpen}
@@ -940,8 +827,11 @@ export function DrawPage({
           target={hostReady ? drawTargetLabel(form) : ""}
           sdAvailable={!isSerial(form) && Boolean(connectionStatus?.isFluidnc)}
           busy={busy}
-          sendAllowed={summaryAllowsSend}
-          onCancel={() => setConfirmOpen(false)}
+          sendAllowed={canConfirmSend}
+          onCancel={() => {
+            setConfirmOpen(false);
+            setRepeatSend((current) => setMovedMaterialAcknowledged(current, false));
+          }}
           onConfirm={confirmSend}
           dryRunStatus={dryRunStatus}
           requireMovedAck={requiresMovedMaterialAcknowledgement(repeatSend) || indeterminateWorkflowIds.has(workflowId)}

@@ -15,7 +15,17 @@ import RegistrationPanel from "../RegistrationPanel.jsx";
 import { WorkbenchHeadJogPanel } from "../workbench/WorkbenchHeadJogPanel.jsx";
 import { LiveOverrideBar } from "../workbench/WorkbenchMonitorCard.jsx";
 import { JobSummaryCard } from "./JobSummaryCard.jsx";
+import { useBurnArt } from "../../materials/useBurnArt.js";
+import { materialLook } from "../../materials/materialLook.js";
 import { PreviewImage } from "./PreviewImage.jsx";
+
+function DrawBurn({ source, material }) {
+  const burn = useBurnArt({ source, material });
+  if (!burn.url || burn.source !== source) return burn.failed ? <p>效果图未能加载，请查看原始刀路。</p> : null;
+  return <div id="draw-burn" style={{ backgroundImage: `url(${materialLook(material).texture})` }}>
+    <img alt="材料上的雕刻效果" src={burn.url} style={{ mixBlendMode: burn.blend }} />
+  </div>;
+}
 
 function openDrawHeadJogPanel() {
   const panel = document.getElementById("draw-head-jog");
@@ -67,7 +77,7 @@ export function drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summ
     return {
       id: "draw-stale-notice",
       tone: "warn",
-      text: "画布或左侧参数已改动，下面还是上一版旧刀路；请先点「重新生成预览」再走边框或发送。",
+      text: "预览已过期，下面是上一版刀路。更新后才能走边框或发送。",
     };
   }
   if (!canActOnWorkflow) return null;
@@ -162,6 +172,9 @@ export function DrawSendCard({
   const dryRunResumeBlocked = getDryRunResumeBlockedMessage(sendProgress, status, dryRunEnabled);
   const notice = drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form, externalReason });
   const pathUrl = web.gcode_preview_url || web.image_preview_url;
+  const source = result?.result?.artifacts?.path_preview_file || pathUrl;
+
+  const origin = result?.result?.registration ? "point2" : result?.result?.artifacts?.origin || form.origin;
   const showProgress = Boolean(
     jobActive || (sendProgress && sendProgress.total > 0 && status && status !== "pending"),
   );
@@ -169,10 +182,11 @@ export function DrawSendCard({
     ? Math.max(0, Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100)))
     : 0;
   return (
-    <div className="control-panel result-panel draw-send-card draw-drawer-section draw-send-drawer" data-wb-card="draw-send" id="draw-send-pane">
+    <div className="draw-send-card" data-wb-card="draw-send" id="draw-send-pane">
       <div className="wb-card-body draw-send-scroll">
-        {/* 顶部置顶深色刀路预览，右上角收进下载 G-code */}
+        {!previewStale && source && <DrawBurn source={source} material={form.material} />}
         <div className="draw-preview-stage">
+          <details open={result?.result?.artifacts?.mode === "layers" || !source}><summary>查看原始刀路{previewStale ? "（上一版）" : ""}</summary>
           <PreviewImage
             url={pathUrl}
             stale={previewStale}
@@ -181,6 +195,7 @@ export function DrawSendCard({
             layered={result?.result?.artifacts?.mode === "layers"}
             empty="生成预览后在这里看实际要刻的刀路"
           />
+          </details>
           {canActOnWorkflow && web.gcode_download_url ? (
             <button
               type="button"
@@ -205,8 +220,8 @@ export function DrawSendCard({
             </button>
             {canActOnWorkflow && !previewStale ? null : (
               <span className="wb-origin-inline">
-                <OriginBadge origin="lower_left" />
-                <span>对刀起点：左下角</span>
+                <OriginBadge origin={form.origin} />
+                <span>对刀起点：{form.origin === "center" ? "正中间" : "左下角"}</span>
               </span>
             )}
           </div>
@@ -225,7 +240,7 @@ export function DrawSendCard({
         ) : null}
         {canActOnWorkflow && !previewStale ? (
           <div className="draw-send-origin wb-origin-inline" id="draw-origin-note">
-            <OriginBadge origin={result?.result?.registration ? "point2" : "lower_left"} />
+            <OriginBadge origin={origin} />
             <span>{drawOriginNote(result?.result)}</span>
           </div>
         ) : null}
@@ -279,8 +294,8 @@ export function DrawSendCard({
               id="draw-framing-btn"
               className="btn btn-ghost wb-sec-btn"
               onClick={runFraming}
-              disabled={busy || externalBusy || previewStale || !hostReady || !jobSummary?.actual_width_mm}
-              title={externalBusy ? externalReason : "从激光头当前位置（左下角起点）沿作品外框绕一圈对位，不出光"}
+              disabled={busy || jobActive || externalBusy || previewStale || !hostReady || !jobSummary?.actual_width_mm}
+              title={externalBusy ? externalReason : "从激光头当前位置沿作品外框绕一圈对位，不出光"}
             >
               <Eye size={14} aria-hidden="true" />
               <span>先走边框</span>
@@ -384,18 +399,17 @@ export function DrawSendCard({
         ) : null}
       </div>
 
-      {/* 抽屉底部吸底主操作：随时可重算或确认发送 */}
       <div className="draw-send-primary draw-send-footer">
-        <button type="button" className="primary-button" onClick={generatePreview} disabled={busy || !excalidrawAPI}>
+        <button type="button" id="draw-dock-preview-btn" className="m-btn m-btn-sec" onClick={() => generatePreview()} disabled={busy || jobActive || !excalidrawAPI}>
           <UploadCloud size={16} />
           {busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}
         </button>
         <button
           type="button"
           id="draw-confirm-send-btn"
-          className="btn btn-hud-fire"
+          className="m-btn m-btn-pri"
           onClick={openSendConfirmation}
-          disabled={busy || externalBusy || !canConfirmSend}
+          disabled={busy || jobActive || externalBusy || !canConfirmSend}
           title={externalBusy ? externalReason : undefined}
         >
           <Send size={16} />
