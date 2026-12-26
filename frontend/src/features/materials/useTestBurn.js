@@ -151,6 +151,18 @@ function friendlySendOutcome(outcome) {
 
 function friendlyPollOutcome(outcome, job, res, { isWizard = false } = {}) {
   if (!outcome) return outcome;
+  if (outcome.notStarted) {
+    return {
+      ...outcome,
+      status: "没有发出去，机器未启动，可以重试。",
+    };
+  }
+  if (job?.notStartedCount > 0) {
+    return {
+      ...outcome,
+      status: "结果未知（连接中断或超时），正在确认后端是否启动，请不要重复开始；需要停机请按急停。",
+    };
+  }
   if (job?.connectionLost) {
     return {
       ...outcome,
@@ -307,6 +319,8 @@ export function useTestBurn({
   restoreActive = false,
   active = true,
   postJsonFn = defaultPostJson,
+  startJobPollingFn = startJobPolling,
+  nowFn = () => Date.now(),
   askSaveTarget = null,
   onWizardChange = null,
   onSelectModeAfterSave = null,
@@ -389,6 +403,8 @@ export function useTestBurn({
   const onIntentAppliedRef = useRef(onIntentApplied);
   const machineRef = useRef(machine);
   const postJsonRef = useRef(postJsonFn);
+  const startJobPollingRef = useRef(startJobPollingFn);
+  const nowRef = useRef(nowFn);
   askSaveTargetRef.current = askSaveTarget;
   onWizardChangeRef.current = onWizardChange;
   onSelectModeAfterSaveRef.current = onSelectModeAfterSave;
@@ -396,6 +412,8 @@ export function useTestBurn({
   onIntentAppliedRef.current = onIntentApplied;
   machineRef.current = machine;
   postJsonRef.current = postJsonFn;
+  startJobPollingRef.current = startJobPollingFn;
+  nowRef.current = nowFn;
 
   const currentLabTarget = machine?.target || "";
   const currentTargetKey = machine?.targetKey || "";
@@ -559,16 +577,24 @@ export function useTestBurn({
   }, [applyLabIntent]);
 
   const startMatrixPolling = useCallback(
-    (calibrationId, { initialTarget = null, persist = restoreActive } = {}) => {
+    (calibrationId, { initialTarget = null, persist = restoreActive, dispatchedAt = nowRef.current() } = {}) => {
       matrixPollRef.current?.();
       activeInFlightIdRef.current = calibrationId;
       trackInFlight(calibrationId, initialTarget || null);
-      let state = { id: calibrationId, kind: "calibration", status: "sending", progress: null };
-      const stop = startJobPolling(
+      let state = {
+        id: calibrationId,
+        kind: "calibration",
+        status: "sending",
+        progress: null,
+        startedAt: dispatchedAt,
+        notStartedCount: 0,
+        notStartedConfirmed: false,
+      };
+      const stop = startJobPollingRef.current(
         (signal) => postJsonRef.current("/api/material-lab/status", { calibration_id: calibrationId }, { signal }),
         (res) => {
           if (!mountedRef.current) return;
-          state = applyJobPoll(state, calibrationId, "calibration", res);
+          state = applyJobPoll(state, calibrationId, "calibration", res, { now: nowRef.current() });
           const rawOutcome = matrixPollOutcome(matrixSendStateRef.current, state, res);
           const isWizard = Boolean(matrixPreviewRef.current?.wizard_pattern || res?.data?.result?.wizard_pattern);
           const outcome = friendlyPollOutcome(rawOutcome, state, res, { isWizard });
@@ -584,7 +610,7 @@ export function useTestBurn({
               const prevStored = readStoredTestBurn();
               if (prevStored?.calibrationId === calibrationId) {
                 writeStoredTestBurn(
-                  state.status === "completed"
+                  state.status === "completed" || outcome.notStarted
                     ? { ...prevStored, running: false }
                     : null,
                 );
@@ -1167,7 +1193,9 @@ export function useTestBurn({
 
         matrixBusyRef.current = true;
         startMatrixBusy(`正在连接 ${built.targetLabel} 并准备试刻…`);
-        trackInFlight(activeId, built.estopForm);
+        const dispatchedAt = nowRef.current();
+        const estopTarget = estopTargetArgs(built.estopForm);
+        trackInFlight(activeId, estopTarget);
         try {
           const postJson = postJsonRef.current;
           const sendPayload = dryRunAtConfirm
@@ -1178,7 +1206,8 @@ export function useTestBurn({
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
           if (outcome.poll) {
-            startMatrixPolling(activeId, { initialTarget: built.estopForm, persist: restoreActive });
+            const resolvedTarget = estopTargetFromDescription(res?.data?.result?.send_result?.target) || estopTarget;
+            startMatrixPolling(activeId, { initialTarget: resolvedTarget, persist: restoreActive, dispatchedAt });
             persistRunning();
           } else {
             settleInFlight(activeId);
@@ -1195,7 +1224,7 @@ export function useTestBurn({
           const outcome = friendlySendOutcome(matrixSendOutcome({ ok: false, status: 0, data: null }, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
-          startMatrixPolling(activeId, { initialTarget: built.estopForm, persist: restoreActive });
+          startMatrixPolling(activeId, { initialTarget: estopTarget, persist: restoreActive, dispatchedAt });
           persistRunning();
           return { ok: true, outcome };
         }

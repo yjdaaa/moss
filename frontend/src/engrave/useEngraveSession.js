@@ -135,6 +135,7 @@ export function useEngraveSession({
     connectionStatusRef,
     controllerOverride: liveOverride.controllerOverride,
     onControllerOverrideChange: liveOverride.setControllerOverride,
+    activeJobs,
     dryRunStatus,
     offlineSd: draft.offlineSd,
     verifyConnectionBeforeSend,
@@ -162,9 +163,10 @@ export function useEngraveSession({
       send,
       gcodeExport,
       liveOverride,
+      activeJobs,
       connectionForm: stableConnectionForm,
       connectionStatusRef,
     }),
-    [draft, preview, framing, send, gcodeExport, liveOverride, stableConnectionForm],
+    [draft, preview, framing, send, gcodeExport, liveOverride, activeJobs, stableConnectionForm],
   );
 }

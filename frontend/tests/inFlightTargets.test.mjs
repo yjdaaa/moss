@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ssrLoadModule } from "./_viteSsr.mjs";
 import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
@@ -179,16 +178,213 @@ test("S3【安全】：inFlightContexts consume:false 不抢占当前可见页�
   }
 });
 
-test("S3 接线核对：DrawPage 与 HomePage（经 useEngraveSend）在提交/续雕均登记 trackInFlight 并在终态 settleInFlight", () => {
-  const drawSrc = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
-  const homeSrc = readFileSync(new URL("../src/pages/HomePage.jsx", import.meta.url), "utf8");
-  const shellSrc = readFileSync(new URL("../src/app/AppShell.jsx", import.meta.url), "utf8");
-  const engraveSendSrc = readFileSync(new URL("../src/engrave/useEngraveSend.js", import.meta.url), "utf8");
+test("S3 真实行为核对：useEngraveSend 与 useTestBurn 发出前登记急停目标，拒绝/转审批/终态/确认未启动均自动结清", async () => {
+  const [
+    { inFlightContexts, clearInFlightTargets },
+    { useEngraveSend },
+    { useTestBurn },
+    appDialog,
+  ] = await Promise.all([
+    ssrLoadModule("/src/app/inFlightTargets.js"),
+    ssrLoadModule("/src/engrave/useEngraveSend.js"),
+    ssrLoadModule("/src/features/materials/useTestBurn.js"),
+    ssrLoadModule("/src/appDialog.js"),
+  ]);
 
-  assert.match(shellSrc, /useInFlightEstop\(/, "AppShell.jsx 应挂载 App 级在途急停兜底");
-  assert.ok((drawSrc.match(/trackInFlight\(/g) || []).length >= 4, "DrawPage 提交、续雕、审批接管与活动作业接管均须登记");
-  assert.ok((drawSrc.match(/settleInFlight\(/g) || []).length >= 4, "DrawPage 终态、审批过期与同步被拒须结清");
-  assert.match(homeSrc, /useEngraveSend\(/, "HomePage 须经 useEngraveSend 提交与续雕");
-  assert.ok((engraveSendSrc.match(/trackInFlightRef\.current\(/g) || []).length >= 2, "useEngraveSend 开刻与续雕提交须登记");
-  assert.ok((engraveSendSrc.match(/settleInFlightRef\.current\(/g) || []).length >= 3, "useEngraveSend 拒绝、转审批与轮询终态须结清");
+  const targetA = { connection_mode: "network", host: "192.0.2.10", telnet_port: 23 };
+  await withMockBrowser({}, async () => {
+    clearInFlightTargets();
+    const unsub = appDialog.subscribe(() => {});
+
+    // 1) useEngraveSend：提交前登记，拒绝/审批/终态各自结清；续雕同样先登记、终态结清
+    const wf = {
+      workflow_id: "wf-beh-1",
+      status: "preview_ready",
+      source_type: "text",
+      input: { text: "MOSS", material: "椴木", thickness_mm: 3 },
+      artifacts: { gcode_sha256: "a".repeat(64), gcode_file: "wf-beh-1.gcode", gcode_lines: 60 },
+      confirmation_snapshot: { gcode_sha256: "a".repeat(64), gcode_file: "wf-beh-1.gcode" },
+    };
+    const wfRef = { current: wf };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const devConnRef = {
+      current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+    };
+    const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+
+    let inFlightDuringPost = [];
+    let sendResponse = { ok: false, status: 400, data: { success: false, result: "拒绝" } };
+    let pollCb = null;
+
+    const sendHost = createHookHost(() =>
+      useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: "wf-beh-1",
+        currentSignature: "sig-1",
+        previewStale: false,
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 60,
+        connectionFormRef: connFormRef,
+        deviceConnectionRef: devConnRef,
+        connectionStatusRef: connStatusRef,
+        confirmStyle: "sheet",
+        postJsonFn: async () => {
+          inFlightDuringPost = inFlightContexts().map((x) => ({ jobId: x.jobId, target: x.target }));
+          return sendResponse;
+        },
+        showAlertFn: async () => {},
+        startJobPollingFn: (_req, onRes) => {
+          pollCb = onRes;
+          return () => {};
+        },
+      }),
+    );
+
+    try {
+      sendHost.render({});
+      // 1a) 同步拒绝：发出前已登记，被拒后立刻结清
+      const pRej = sendHost.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await pRej;
+      assert.deepEqual(inFlightDuringPost, [{ jobId: "wf-beh-1", target: targetA }]);
+      assert.deepEqual(inFlightContexts(), [], "confirm_send 被拒后必须结清登记");
+
+      // 1b) 严格模式 202 转审批：发出前已登记，转审批后结清
+      sendResponse = { ok: true, status: 202, data: { success: true, result: { status: "approval_required", approval_id: "ap-1" } } };
+      const pAp = sendHost.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await pAp;
+      assert.deepEqual(inFlightDuringPost, [{ jobId: "wf-beh-1", target: targetA }]);
+      assert.deepEqual(inFlightContexts(), [], "转桌面审批后必须结清登记");
+
+      // 1c) 正常开刻 -> 轮询终态 completed 结清
+      sendResponse = {
+        ok: true,
+        status: 200,
+        data: { success: true, result: { workflow_id: "wf-beh-1", status: "sending", send_result: { running: true, lines_sent: 1, total_lines: 60, target: "192.0.2.10:23" } } },
+      };
+      const pRun = sendHost.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await pRun;
+      assert.deepEqual(inFlightContexts().map((x) => x.jobId), ["wf-beh-1"]);
+      pollCb({ ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-beh-1", status: "completed", send_result: { running: false, lines_sent: 60, total_lines: 60 } } } });
+      await flushTick(10);
+      assert.deepEqual(inFlightContexts(), [], "轮询终态 completed 后必须结清登记");
+
+      // 2) useTestBurn：试刻提交前登记，被拒立即结清；成功发送后轮询终态结清
+      let calInFlightDuringSend = [];
+      let calSendResp = { ok: false, status: 400, data: { success: false, result: "预检失败" } };
+      let calPollCb = null;
+      const machine = {
+        form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+        connectionMode: "network",
+        networkHost: "192.0.2.10",
+        telnetPort: 23,
+        serialPort: "",
+        baudrate: 115200,
+        target: "192.0.2.10:23",
+        targetKey: "network:192.0.2.10:23",
+        connected: true,
+        registeredMachine: null,
+        limits: { x_travel_mm: 200, y_travel_mm: 200 },
+        motionPayload: {},
+        workAreaSig: "200x200",
+        motionSig: "{}",
+        fillSig: "fill",
+      };
+      const burnHost = createHookHost(() =>
+        useTestBurn({
+          machine,
+          connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+          materials: { 椴木: { thicknesses: { 3: { engrave: { raster: { laser_max_power: 400, feed_rate: 1800, passes: 1 } } } } } },
+          material: "椴木",
+          thickness: "3",
+          defaultTestType: "card",
+          restoreActive: false,
+          postJsonFn: async (url) => {
+            if (url === "/api/material-lab/preview") {
+              return {
+                ok: true,
+                status: 200,
+                data: {
+                  success: true,
+                  result: {
+                    calibration_id: "cal-beh-1",
+                    material: "椴木",
+                    thickness_mm: 3,
+                    test_type: "card",
+                    laser_mode: "engrave",
+                    engraving_mode: "raster",
+                    width_mm: 82,
+                    height_mm: 86,
+                    rows: 2,
+                    columns: 2,
+                    cell_count: 4,
+                    power_min: 150,
+                    power_max: 700,
+                    speed_min: 600,
+                    speed_max: 2400,
+                    cells: [{ cell_number: 1, row: 1, column: 1, power: 200, speed: 600, passes: 1 }],
+                  },
+                },
+              };
+            }
+            if (url === "/api/material-lab/send") {
+              calInFlightDuringSend = inFlightContexts().map((x) => ({ jobId: x.jobId, target: x.target }));
+              return calSendResp;
+            }
+            return { ok: true, status: 200, data: { success: true, result: {} } };
+          },
+          startJobPollingFn: (_req, onRes) => {
+            calPollCb = onRes;
+            return () => {};
+          },
+        }),
+      );
+      try {
+        burnHost.render({});
+        await flushTick(15);
+        await burnHost.current().generate();
+        await flushTick(15);
+
+        const pCalRej = burnHost.current().confirmAndSend();
+        await flushTick(15);
+        appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+        await pCalRej;
+        assert.deepEqual(calInFlightDuringSend, [{ jobId: "cal-beh-1", target: targetA }]);
+        assert.deepEqual(inFlightContexts(), [], "试刻发送被拒后必须结清登记");
+
+        calSendResp = {
+          ok: true,
+          status: 200,
+          data: { success: true, result: { calibration_id: "cal-beh-1", status: "sending", send_result: { running: true, lines_sent: 0, total_lines: 50, target: "192.0.2.10:23" } } },
+        };
+        const pCalOk = burnHost.current().confirmAndSend();
+        await flushTick(15);
+        appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+        await pCalOk;
+        assert.deepEqual(inFlightContexts(), [{ jobId: "cal-beh-1", target: targetA, consume: false }]);
+        calPollCb({ ok: true, status: 200, data: { success: true, result: { calibration_id: "cal-beh-1", status: "cancelled", send_result: { running: false, lines_sent: 10, total_lines: 50 } } } });
+        await flushTick(10);
+        assert.deepEqual(inFlightContexts(), [], "试刻终态 cancelled 后必须结清登记");
+      } finally {
+        burnHost.unmount();
+      }
+    } finally {
+      sendHost.unmount();
+      appDialog.resetDialogs();
+      unsub();
+      clearInFlightTargets();
+    }
+  });
 });

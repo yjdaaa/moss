@@ -331,6 +331,7 @@ export function HomePage({
     connectionStatusRef,
     controllerOverride: liveOverride.controllerOverride,
     onControllerOverrideChange: liveOverride.setControllerOverride,
+    activeJobs,
     dryRunStatus,
     verifyConnectionBeforeSend,
     confirmStyle: "legacy",

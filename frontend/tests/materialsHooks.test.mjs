@@ -1461,3 +1461,154 @@ test("【安全】试刻空跑确认框防真出光：确认框开着期间空�
     globalThis.sessionStorage = prevSession;
   }
 });
+
+test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口返回 prepared 后结清急停并恢复可重试，查不到仍维持结果未知", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
+  const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+
+  let nowMs = 10_000;
+  let pollCallback = null;
+  let pollStopped = false;
+  const postJsonStub = async (url, body) => {
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-not-sent-1",
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            laser_mode: "engrave",
+            engraving_mode: "raster",
+            width_mm: 82,
+            height_mm: 86,
+            rows: 2,
+            columns: 2,
+            cell_count: 4,
+            power_min: 150,
+            power_max: 700,
+            speed_min: 600,
+            speed_max: 2400,
+            time_estimate: { estimated_seconds: 120 },
+            cells: [{ cell_number: 1, row: 1, column: 1, power: 200, speed: 600, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      return { ok: false, status: 0, data: null };
+    }
+    return { ok: true, status: 200, data: { success: true, result: { calibration_id: body?.calibration_id, status: "prepared" } } };
+  };
+
+  const machine = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function NotStartedProbe() {
+    burn = useTestBurn({
+      machine,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      postJsonFn: postJsonStub,
+      nowFn: () => nowMs,
+      startJobPollingFn: (_req, onRes) => {
+        pollStopped = false;
+        pollCallback = onRes;
+        return () => {
+          pollStopped = true;
+        };
+      },
+    });
+    return null;
+  }
+
+  const unsub = appDialog.subscribe(() => {});
+  const host = createHookHost(NotStartedProbe);
+  inFlight.clearInFlightTargets();
+  try {
+    host.render({});
+    await tick(20);
+    await burn.generate();
+    await tick(20);
+
+    const pSend = burn.confirmAndSend();
+    await tick(15);
+    appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+    await pSend;
+    await tick(15);
+
+    assert.equal(burn.running, true);
+    assert.deepEqual(inFlight.inFlightContexts().map((x) => x.jobId), ["cal-not-sent-1"]);
+    const preparedReply = { ok: true, status: 200, data: { success: true, result: { calibration_id: "cal-not-sent-1", status: "prepared" } } };
+
+    // 未满观察窗口（+1s/+2s/+3s）不得解除锁定
+    nowMs = 11_000; pollCallback(preparedReply);
+    nowMs = 12_000; pollCallback(preparedReply);
+    nowMs = 13_000; pollCallback(preparedReply);
+    await tick(15);
+    assert.equal(burn.running, true, "观察窗口未满不得解除试刻锁定");
+    assert.equal(pollStopped, false);
+
+    // 查不到/断连计数归零，仍按结果未知处理
+    nowMs = 19_000; pollCallback({ ok: false, status: 0, data: null });
+    await tick(15);
+    assert.equal(burn.running, true);
+
+    // 归零后再满 3 次且超过 8 秒 -> 结清急停并恢复可重试
+    nowMs = 20_000; pollCallback(preparedReply);
+    nowMs = 21_000; pollCallback(preparedReply);
+    await tick(15);
+    assert.equal(burn.running, true, "查询失败归零后未满连续 3 次不得解除");
+    nowMs = 22_000; pollCallback(preparedReply);
+    await tick(15);
+
+    assert.equal(pollStopped, true, "确认未启动后必须停止轮询");
+    assert.equal(burn.running, false, "确认未启动后试刻必须恢复可重试");
+    assert.deepEqual(inFlight.inFlightContexts(), [], "确认未启动后必须结清急停登记");
+    assert.match(burn.matrixStatus, /没有发出去.*可以重试/);
+  } finally {
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});

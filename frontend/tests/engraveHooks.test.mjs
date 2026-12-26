@@ -758,8 +758,10 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
     const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
 
     const posts = [];
+    const alerts = [];
     let pollCallback = null;
     let pollStopped = false;
+    let nowMs = 10_000;
     let nextSendResponse = {
       ok: true,
       status: 200,
@@ -789,12 +791,15 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
         deviceConnectionRef: devConnRef,
         connectionStatusRef: connStatusRef,
         confirmStyle: "sheet",
+        nowFn: () => nowMs,
         postJsonFn: async (url, body) => {
           posts.push({ url, body });
           if (body?.action === "confirm_send") return nextSendResponse;
           return { ok: true, status: 200, data: { success: true, result: { ok: true } } };
         },
-        showAlertFn: async () => {},
+        showAlertFn: async (message, opts) => {
+          alerts.push({ message, ...opts });
+        },
         startJobPollingFn: (_fetcher, onRes) => {
           pollStopped = false;
           pollCallback = onRes;
@@ -886,6 +891,47 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
         ["wf-B"],
         "结果未知收起后急停目标仍保留 wf-B",
       );
+
+      // 7) 补“后端说没启动”：请求没送到后端，轮询持续返回 preview_ready；
+      //    未满 3 次或未过观察窗口仍保持锁定；中间夹杂查询失败计数归零仍为结果未知；
+      //    距发出超过 8 秒且连续 3 次明确返回 preview_ready 后结清登记、恢复可开刻并提示“没有发出去，可以重试”
+      const previewReadyReply = {
+        ok: true,
+        status: 200,
+        data: { success: true, result: { workflow_id: "wf-B", status: "preview_ready" } },
+      };
+      // 窗口未满（+1s/+2s/+3s 连续 3 次）绝不放行
+      nowMs = 11_000; pollCallback(previewReadyReply);
+      nowMs = 12_000; pollCallback(previewReadyReply);
+      nowMs = 13_000; pollCallback(previewReadyReply);
+      await flushTick(10);
+      assert.equal(host.current().overlayStatus, "running", "观察窗口未满不得过早解除锁定");
+      assert.equal(pollStopped, false);
+      assert.deepEqual(inFlightContexts().map((x) => x.jobId), ["wf-B"]);
+
+      // 中间断连/查不到：仍按结果未知处理，并清零计数
+      nowMs = 19_000; pollCallback({ ok: false, status: 0, data: null });
+      await flushTick(10);
+      assert.equal(host.current().overlayStatus, "running");
+      assert.match(host.current().pollSafetyNotice, /状态未知/);
+
+      // 归零后再连续 2 次 preview_ready 仍不够 3 次
+      nowMs = 20_000; pollCallback(previewReadyReply);
+      nowMs = 21_000; pollCallback(previewReadyReply);
+      await flushTick(10);
+      assert.equal(host.current().overlayStatus, "running", "查询失败归零后未满连续 3 次不得放行");
+      assert.equal(pollStopped, false);
+
+      // 第 3 次明确返回 preview_ready 且距发出已超过 8 秒 -> 结清登记、恢复可开刻并提示可重试
+      nowMs = 22_000; pollCallback(previewReadyReply);
+      await flushTick(10);
+      assert.equal(pollStopped, true, "确认未启动后应停止轮询");
+      assert.equal(host.current().overlayStatus, "pending", "确认未启动后必须恢复可开刻");
+      assert.equal(host.current().isJobActive, false);
+      assert.equal(host.current().activeWorkflowId, "");
+      assert.deepEqual(inFlightContexts(), [], "确认未启动后必须结清急停目标登记");
+      assert.match(host.current().pollSafetyNotice, /没有发出去.*可以重试/);
+      assert.ok(alerts.some((a) => /没有发出去.*可以重试/.test(a.message)));
     } finally {
       host.unmount();
       appDialog.resetDialogs();
@@ -1315,6 +1361,132 @@ test("【安全】空跑确认框防真出光：确认后/自动连接后空跑�
       assert.equal(await p4, true);
       assert.equal(posts.length, 2);
       assert.equal("require_dry_run" in posts[1].body, false, "非空跑时不得带 require_dry_run");
+    } finally {
+      host.unmount();
+      appDialog.resetDialogs();
+      unsub();
+      clearInFlightTargets();
+    }
+  });
+});
+
+test("【安全】开刻新任务前清空上一件的进度和断点（不串断点），且外壳 activeJobs 有其他任务时拦截开刻", async () => {
+  clearInFlightTargets();
+  await withMockBrowser({}, async () => {
+    const wfA = sampleWorkflow("wf-old-a");
+    const wfB = sampleWorkflow("wf-new-b", {
+      confirmation_snapshot: { gcode_sha256: "b".repeat(64) },
+      artifacts: { gcode_sha256: "b".repeat(64), gcode_file: "wf-new-b.gcode", image_file: "wf-new-b.png" },
+    });
+    const wfRef = { current: wfA };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const devConnRef = {
+      current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+    };
+    const connStatusRef = {
+      current: {
+        connected: true,
+        targetKey: "network:192.0.2.10:23",
+        // 语音或试刻等本机任务运行时 local_active=true，isExternalMachineBusy 为 false
+        liveStatus: { state: "Idle", busy: false, local_active: false },
+      },
+    };
+    const posts = [];
+    const alerts = [];
+    let sendResp = { ok: false, status: 400, data: { success: false, result: "设备校验未通过" } };
+    const unsub = appDialog.subscribe(() => {});
+    const host = createHookHost((props) =>
+      useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: props.wfId,
+        currentSignature: props.sig,
+        previewStale: false,
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 100,
+        connectionFormRef: connFormRef,
+        deviceConnectionRef: devConnRef,
+        connectionStatusRef: connStatusRef,
+        activeJobs: props.activeJobs,
+        confirmStyle: "sheet",
+        postJsonFn: async (url, body) => {
+          posts.push({ url, body });
+          return sendResp;
+        },
+        showAlertFn: async (message, opts) => {
+          alerts.push({ message, ...opts });
+        },
+        startJobPollingFn: () => () => {},
+      }),
+    );
+
+    try {
+      // 1) 上一件任务 A 留下可续刻断点（第 40 行）
+      host.render({ wfId: "wf-old-a", sig: "sig-a", activeJobs: [] });
+      host.current().setOverlayStatus("cancelled");
+      host.current().setSendProgress({
+        sent: 40,
+        total: 100,
+        target: "192.0.2.10:23",
+        can_resume: true,
+        resumable_from_line: 39,
+        resume_boundary_source: "device_hold_ln",
+      });
+      await flushTick(10);
+
+      // 2) 直接切到新任务 B 开刻（未调用 resetRunState），且 B 被后端拒绝：绝不能把 A 的断点串给 B
+      wfRef.current = wfB;
+      host.render({ wfId: "wf-new-b", sig: "sig-b", activeJobs: [] });
+      const pFail = host.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      assert.equal(await pFail, false);
+      await flushTick(10);
+      assert.equal(host.current().sendProgress, null, "开刻新任务 B 失败后绝不能残留上一件 A 的进度与断点");
+      assert.equal(host.current().canResume, false, "新任务 B 不得继承上一件 A 的可续刻状态");
+      assert.equal(host.current().canResumeCurrentDraft, false);
+
+      // 3) 即使新任务 B 遇到 status===0（结果未知），也不得继承上一件 A 的 sent:40 或 can_resume:true
+      host.current().setOverlayStatus("cancelled");
+      host.current().setSendProgress({
+        sent: 40,
+        total: 100,
+        target: "192.0.2.10:23",
+        can_resume: true,
+        resumable_from_line: 39,
+        resume_boundary_source: "device_hold_ln",
+      });
+      await flushTick(10);
+      sendResp = { ok: false, status: 0, data: null };
+      const pUnknown = host.current().startSend();
+      await flushTick(15);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await pUnknown;
+      await flushTick(10);
+      assert.equal(Boolean(host.current().sendProgress?.can_resume), false, "新任务结果未知时绝不能继承旧断点 can_resume");
+      assert.equal(host.current().sendProgress?.resumable_from_line ?? null, null, "新任务结果未知时绝不能继承旧断点行号");
+      assert.equal(host.current().sendProgress?.sent, 0, "新任务结果未知时绝不能继承旧任务已发 40 行");
+      assert.equal(host.current().canResume, false);
+
+      // 4) 外壳 activeJobs 有语音/试刻/重启前任务在跑时，直接拦住 startSend（零 confirm_send）
+      host.current().setOverlayStatus("pending");
+      await flushTick(10);
+      const countBefore = posts.length;
+      host.render({
+        wfId: "wf-new-b",
+        sig: "sig-b",
+        activeJobs: [{ jobId: "cal-voice-1", workflowId: "wf-voice-1", stateUnknown: false, framing: false }],
+      });
+      const blocked = await host.current().startSend();
+      assert.equal(blocked, false, "外壳 activeJobs 有其他运行中任务时必须拦截开刻");
+      assert.equal(posts.length, countBefore, "有其他运行中任务时绝不发 confirm_send");
+      assert.ok(alerts.some((a) => /任务|运行/.test(a.message)));
     } finally {
       host.unmount();
       appDialog.resetDialogs();
