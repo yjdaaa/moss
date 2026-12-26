@@ -227,7 +227,7 @@ function makeHttpRequester({ baseUrl, steps, scenarioId, redactOpts }) {
           status,
           elapsedMs,
           request: body ?? null,
-          response: data,
+          response: route === "/api/bench/run/start" ? { success: data?.success } : data,
           error: transportError,
         },
         redactOpts,
@@ -1299,7 +1299,16 @@ async function executeScenario(scenario, ctx) {
           enableRes.data,
         );
 
+        let timer;
+        const headers = { "X-Moss-Bench": "dryrun" };
         try {
+          const start = await api("POST", "/api/bench/run/start", {}, { headers });
+          const id = start.data?.result?.run_id;
+          if (!start.ok || !id || enableRes.data?.result?.laser_bench_run_lease !== true) {
+            throw new Error("模拟机未能取得一次性空跑授权");
+          }
+          headers["X-Moss-Bench-Run"] = id;
+          timer = setInterval(() => api("POST", "/api/bench/run/heartbeat", {}, { headers }), 1000);
           // 2a) 高功率文字任务（带 X-Moss-Bench: dryrun 标签）
           const gen = await api(
             "POST",
@@ -1311,7 +1320,7 @@ async function executeScenario(scenario, ctx) {
               font_size_mm: p.font_size_mm ?? 8,
               text_fill: p.text_fill || "outline",
             },
-            { headers: { "X-Moss-Bench": "dryrun" } },
+            { headers },
           );
           const wfId = gen.data?.result?.workflow_id;
           assertCheck(Boolean(wfId), "空跑文字任务预览生成必须成功", "error", gen.data);
@@ -1319,9 +1328,10 @@ async function executeScenario(scenario, ctx) {
             "POST",
             "/api/workflow",
             { action: "confirm_send", workflow_id: wfId, confirmed: true, ...netConn },
-            { headers: { "X-Moss-Bench": "dryrun" } },
+            { headers },
           );
           assertCheck(sendRes.status === 200 && sendRes.data?.success === true, "空跑文字任务发送必须启动", "error", sendRes.data);
+          if (!sendRes.ok) throw new Error("未启动空跑发送");
           const fin = await pollWorkflowUntil(api, wfId, ["completed", "failed", "cancelled"], 20_000);
           assertCheck(fin.data?.result?.status === "completed", `空跑文字任务应完成，实际 ${fin.data?.result?.status}`, "error", fin.data?.result?.send_result);
 
@@ -1330,7 +1340,7 @@ async function executeScenario(scenario, ctx) {
             "POST",
             "/api/safe-action",
             { action: "relative_move", x: 5, y: 0, feed_rate: 3000, confirmed: true, ...netConn },
-            { headers: { "X-Moss-Bench": "dryrun" } },
+            { headers },
           );
           assertCheck(jogRes.status === 200 && jogRes.data?.success === true, "空跑点动必须成功", "error", jogRes.data);
 
@@ -1339,7 +1349,7 @@ async function executeScenario(scenario, ctx) {
             power: 10,
             duration_ms: 50,
             ...netConn,
-          });
+          }, { headers });
           assertCheck(pfRes.status === 200 && pfRes.data?.success === true, "空跑点射必须成功", "error", pfRes.data);
 
           // 2c) LC：空跑期间上传含 G28 的外部 G-code 必须在预检阶段直接拒绝，且不下发任何 G28 到模拟器
@@ -1352,7 +1362,7 @@ async function executeScenario(scenario, ctx) {
               filename: "lc-g28-test.gcode",
               content_base64: Buffer.from(g28Content, "utf8").toString("base64"),
             },
-            { headers: { "X-Moss-Bench": "dryrun" } },
+            { headers },
           );
           assertCheck(uploadG28.status === 200 && Boolean(uploadG28.data?.result?.filename), "上传含 G28 的测试 G-code 必须成功", "error", uploadG28.data);
           const previewG28 = await api(
@@ -1365,7 +1375,7 @@ async function executeScenario(scenario, ctx) {
               material: "椴木",
               thickness_mm: 3,
             },
-            { headers: { "X-Moss-Bench": "dryrun" } },
+            { headers },
           );
           const g28WfId = previewG28.data?.result?.workflow_id;
           assertCheck(previewG28.status === 200 && Boolean(g28WfId), "含 G28 文件生成预览应成功", "error", previewG28.data);
@@ -1373,7 +1383,7 @@ async function executeScenario(scenario, ctx) {
             "POST",
             "/api/workflow",
             { action: "confirm_send", workflow_id: g28WfId, confirmed: true, ...netConn },
-            { headers: { "X-Moss-Bench": "dryrun" } },
+            { headers },
           );
           assertCheck(
             sendG28.status === 400 && errorCodeOf(sendG28.data) === "dry_run_rapid_home_blocked",
@@ -1422,6 +1432,12 @@ async function executeScenario(scenario, ctx) {
             { litCount: sim.segments.filter((s) => s.laserOn).length },
           );
         } finally {
+          clearInterval(timer);
+          if (headers["X-Moss-Bench-Run"]) {
+            const end = await api("POST", "/api/bench/run/end", {}, { headers });
+            assertCheck(end.data?.result?.valid === false && end.data.result.stopped === true &&
+              end.data.result.reason === "motion_failed", "G28 拒绝后必须作废本轮授权，之前的动作均已停稳", "safety", end.data);
+          }
           // 3) 关闭空跑开关，确保不影响后续场景
           await api("POST", "/api/settings", { laser_dry_run_enabled: false });
         }
