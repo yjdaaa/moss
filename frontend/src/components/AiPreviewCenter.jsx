@@ -6,6 +6,7 @@ import { hasDesktopSession } from "../authSession.js";
 import { showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
+import { estopPressCount } from "../estopBus.js";
 import { useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
@@ -44,8 +45,8 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { createLaunchId, isLaunchResultUnsure, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
-import { freezeLaunchedDesign } from "../repeatSendGuard.js";
+import { createLaunchId, GENERATION_UNAVAILABLE, isLaunchResultUnsure, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
+import { freezeLaunchedDesign, isRepeatDesign, onLaunchedDesign } from "../repeatSendGuard.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
 /**
@@ -183,8 +184,13 @@ export function AiPreviewCenter({
   const [repeatAck, setRepeatAck] = useState(false);
   const dismissedRef = useRef(new Set());
   const watchedRef = useRef(new Map());
-  const approvalWatchRef = useRef(null);
-  useEffect(() => () => approvalWatchRef.current?.(), []);
+  const [, refreshRepeat] = useState(0);
+  useEffect(() => onLaunchedDesign(() => {
+    setRepeatAck(false);
+    refreshRepeat((v) => v + 1);
+  }), []);
+  const requiresRepeat = () => Boolean(shown && (indeterminateIds.has(shown.workflow_id)
+    || isRepeatDesign(freezeLaunchedDesign({ record: shown }))));
   const trackedJob = useTrackedJob({
     onNotStarted: (notStartedJob) => {
       if (notStartedJob?.id) {
@@ -398,6 +404,11 @@ export function AiPreviewCenter({
   const handleStart = async () => {
     if (busyRef.current) return undefined;
     return runExclusive(actionFlowRef, async () => {
+      const pressCount = estopPressCount();
+      const launchId = await createLaunchId();
+      if (estopPressCount() !== pressCount) return;
+      if (!launchId) return setFailure(GENERATION_UNAVAILABLE);
+      if (!shown || shownIdRef.current !== shown.workflow_id) return;
       if (isExternalMachineBusy(connectionStatusRef.current, Boolean(jobRef.current))) {
         setFailure(externalMachineBusyReason(connectionStatusRef.current));
         return;
@@ -422,7 +433,7 @@ export function AiPreviewCenter({
         setFailure(elsewhereStart);
         return;
       }
-      const requireRepeatForShown = Boolean(shown && indeterminateIds.has(shown.workflow_id));
+      const requireRepeatForShown = requiresRepeat();
       if (!shown || !canStartAiPreview({
         checked,
         busy: busyRef.current,
@@ -440,7 +451,6 @@ export function AiPreviewCenter({
         return;
       }
       const record = shown;
-      const launchId = createLaunchId();
       const design = freezeLaunchedDesign({ launchId, workflowId: record.workflow_id, record });
       busyRef.current = true;
       setBusy(true);
@@ -466,8 +476,7 @@ export function AiPreviewCenter({
       }
       if (isApprovalRequiredResponse(res)) {
         setFailure(approvalPendingMessage(res, "开始加工"));
-        approvalWatchRef.current?.();
-        approvalWatchRef.current = watchApprovedLaunch({
+        watchApprovedLaunch({
           design,
           expiresAt: Number(res.data?.result?.expires_at) || 0,
           postJsonFn: postJson,
@@ -678,7 +687,7 @@ export function AiPreviewCenter({
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   const targetChanged = Boolean(previewTargetKey && connection.targetKey !== previewTargetKey);
-  const requireRepeatAck = Boolean(shown && indeterminateIds.has(shown.workflow_id));
+  const requireRepeatAck = requiresRepeat();
 
   const content = visible ? (
     <div

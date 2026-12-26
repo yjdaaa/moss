@@ -3,7 +3,7 @@ import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-rea
 import { getCurrentDialog, showConfirm, showEstopResult } from "../appDialog.js";
 import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
 import { usePhoneLandscape } from "../phoneLayout.js";
-import { estopResultTargets, estopTargetFromDescription, jobEstopContext } from "../globalEstop.js";
+import { estopTargetFromDescription, estopTargetKey } from "../globalEstop.js";
 import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { dockPillText, estopPayload } from "../jobProgressState.js";
@@ -94,7 +94,7 @@ export function JobProgressDock({
   }, [short]);
 
   // 浮层的小字会随任务消失或收成胶囊，没停住必须弹出来
-  const reportEstop = useCallback((res, run, context) => {
+  const reportEstop = useCallback((res, run, target) => {
     const sent = Boolean(res?.ok && res?.data?.success);
     const reason = res?.data?.result || "请用实体急停";
     setNote(sent ? "已发出急停指令，请到设备旁确认已停" : `急停失败：${reason}`);
@@ -108,7 +108,7 @@ export function JobProgressDock({
         run,
         title: sent ? "已发送急停" : "急停未确认",
         tone: sent ? "warning" : "error",
-        target: estopResultTargets(context),
+        target: estopTargetKey(target),
       },
     );
   }, [setNote]);
@@ -129,7 +129,7 @@ export function JobProgressDock({
     const run = beginEstopRun();
     const res = await trackEstop(() => sendEstopRequest("/api/safe-action", estopPayload(view)));
     // 请求成功只证明实时指令已写出，不证明物理停机
-    reportEstop(res, run, jobEstopContext(view.jobId, view.target));
+    reportEstop(res, run, view.target);
   }, [reportEstop, setNote]);
 
   const estopExternal = useCallback(async () => {
@@ -148,7 +148,7 @@ export function JobProgressDock({
     announceEstopPressed();
     const run = beginEstopRun();
     const res = await trackEstop(() => sendEstopRequest("/api/safe-action", { action: "emergency_stop", confirmed: true, ...targetArgs }));
-    reportEstop(res, run, { target: targetArgs });
+    reportEstop(res, run, targetArgs);
   }, [liveMachineStatus?.target_key, reportEstop, setNote]);
 
   const hasAirAlerts = airAlerts.length > 0;

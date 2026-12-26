@@ -25,6 +25,7 @@ try {
     created_at: now,
     input: { text: "生日快乐", material: "椴木", thickness_mm: 3 },
     artifacts: {
+      gcode_sha256: ["wf-ai-1", "wf-ai-2"].includes(id) ? "f".repeat(64) : "",
       image_file: `${id}.png`,
       width_mm: 60,
       height_mm: 20,
@@ -49,6 +50,8 @@ try {
       aiRecord("wf-legacy", { origin: undefined }),
     ],
     approvals: [],
+    generation: "a".repeat(32),
+    infoGate: null,
   };
   const setStatus = (id, status) => {
     state.workflows = state.workflows.map((item) => (item.workflow_id === id ? { ...item, status } : item));
@@ -81,8 +84,12 @@ try {
     const body = request.postDataJSON?.() || {};
     if (request.method() === "POST") posts.push({ path: target.pathname, body });
     if (target.pathname === "/api/system/info") {
+      if (state.infoGate) {
+        state.infoGate.reached();
+        await state.infoGate.opened;
+      }
       return json(route, {
-        mcp: { connected: false },
+        launch_generation: state.generation, mcp: { connected: false },
         voice: { mode: "official", phase: "idle", level: 0 },
         pending_approval_sig: state.approvals.map((item) => item.approval_id).join(","),
         ai_preview_sig: state.workflows.map((item) => `${item.workflow_id}:${item.status}`).join(","),
@@ -160,7 +167,7 @@ try {
   assert.match(await page.locator("#send-title").innerText(), /AI 任务/);
   const send = posts.find((item) => item.body.action === "confirm_send");
   const { launch_id: launchId, ...sendRest } = send.body;
-  assert.match(launchId || "", /^lnch-\d{10,16}-[a-z0-9_-]{8,64}$/i, "AI 预览开刻必须带合法 launch_id");
+  assert.match(launchId || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]{8,64}$/i, "AI 预览开刻必须带合法 launch_id");
   assert.deepEqual(sendRest, {
     action: "confirm_send",
     workflow_id: "wf-ai-1",
@@ -201,6 +208,9 @@ try {
   await page.keyboard.press(" ");
   assert.equal(await page.locator("#ai-preview-card").count(), 1, "继续输入空格不会误点关闭按钮收起 AI 预览窗（F4）");
   await page.locator("#ai-preview-strict-hint").filter({ hasText: "口头确认不会直接开刻" }).waitFor();
+  await page.locator("#ai-preview-site-check").check();
+  assert.equal(await page.locator("#ai-preview-repeat-check").count(), 1, "新编号同刀路也需勾选换料");
+  assert.equal(await page.locator("#ai-preview-start").isDisabled(), true);
   await page.locator("#ai-preview-discard").click();
   await card.waitFor({ state: "detached", timeout: 10_000 });
   assert.deepEqual(posts.filter((item) => item.body.action === "cancel").map((item) => item.body), [{ action: "cancel", workflow_id: "wf-ai-2" }]);
@@ -267,6 +277,32 @@ try {
   await page.locator("#ai-preview-card").filter({ hasText: "还有" }).waitFor({ state: "detached", timeout: 5_000 });
   await page.locator("#ai-preview-discard").click();
   await page.locator("#ai-preview-card").waitFor({ state: "detached", timeout: 10_000 });
+
+  // 7. 点了同意开刻、还在等服务代次时按急停：代次随后回来也不能接着开刻
+  state.generation = "";
+  state.workflows = [aiRecord("wf-ai-7", { origin: "voice", created_at: now + 6 }), ...state.workflows];
+  await page.clock.fastForward(3_100);
+  await page.locator("#ai-preview-card").waitFor({ timeout: 10_000 });
+  await page.locator("#ai-preview-site-check").check();
+  const gate = {};
+  gate.opened = new Promise((resolve) => { gate.open = resolve; });
+  const waiting = new Promise((resolve) => { gate.reached = resolve; });
+  state.infoGate = gate;
+  await page.locator("#ai-preview-start:enabled").click();
+  await waiting;
+  await page.locator("#nav-estop, #app-dialog-estop").last().click();
+  await page.locator('[data-testid="app-dialog"]').filter({ hasText: /急停/ }).waitFor({ timeout: 5_000 });
+  state.generation = "a".repeat(32);
+  const answered = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/system/info");
+  gate.open();
+  await (await answered).finished();
+  await waitFocusTrapSettled();
+  await waitFocusTrapSettled();
+  assert.deepEqual(
+    posts.filter((item) => item.body.action === "confirm_send" && item.body.workflow_id === "wf-ai-7"),
+    [],
+    "急停之后不得再开刻",
+  );
 
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`AI_PREVIEW_BROWSER_TEST=PASS posts=${posts.length}`);

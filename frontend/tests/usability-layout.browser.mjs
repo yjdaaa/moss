@@ -12,7 +12,7 @@ try {
     connectionCheck: 0,
     discover: 0,
     confirmSend: 0,
-    stopTargets: 0,
+    estops: 0,
     drawPreview: 0,
     lastDrawPreviewBody: null,
     lastTextBody: null,
@@ -118,7 +118,7 @@ try {
         body: JSON.stringify({ success: true, result: { has_update: true, current_version: "0.6.0", latest_version: "0.6.1" } }),
       });
     }
-    if (target.pathname === "/api/jobs/stop-targets") apiCalls.stopTargets += 1;
+    if (target.pathname === "/api/safe-action" && route.request().postDataJSON()?.action === "emergency_stop") apiCalls.estops += 1;
     if (target.pathname === "/api/ai/providers" && route.request().method() === "GET") {
       return route.fulfill({
         status: 200,
@@ -364,12 +364,28 @@ try {
   const input = page.getByTestId("make-text-input");
   await input.fill("字".repeat(60) + "\n第二行");
   await page.getByText(/63 \/ 72 字 · 2 \/ 3 行/).waitFor();
+  const borderPreviewReq = page.waitForRequest((req) => {
+    if (req.method() !== "POST" || new URL(req.url()).pathname !== "/api/text-task/generate") return false;
+    try {
+      const body = req.postDataJSON();
+      return (
+        body?.text === "张三\n2026.11.26"
+        && body?.border?.shape === "rounded"
+        && body?.border?.style === "single"
+        && body?.width_mm === 80
+        && body?.height_mm === 40
+      );
+    } catch {
+      return false;
+    }
+  });
   await input.fill("张三\n2026.11.26");
   await page.getByTestId("make-row-border").click();
   await page.getByRole("option", { name: "圆角矩形" }).click();
   await page.getByLabel("木牌宽").fill("80");
   await page.getByLabel("木牌高").fill("40");
   await page.keyboard.press("Escape");
+  await (await borderPreviewReq).response();
   await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
   assert.equal(apiCalls.lastTextBody?.text, "张三\n2026.11.26", "多行文字原样带换行发送");
   assert.deepEqual(apiCalls.lastTextBody?.border, { shape: "rounded", style: "single" });
@@ -399,9 +415,18 @@ try {
   await page.getByRole("button", { name: "太浅了", exact: true }).click();
   assert.deepEqual((await feedback).postDataJSON(), { workflow_id: "wf-recent-1", feedback_text: "刻得太浅了" });
   assert.equal(apiCalls.confirmSend, 0, "提交反馈不得发起雕刻");
+  const recentPreviewReq = page.waitForRequest((req) => {
+    if (req.method() !== "POST" || new URL(req.url()).pathname !== "/api/text-task/generate") return false;
+    try {
+      return req.postDataJSON()?.text === "李四\n2026";
+    } catch {
+      return false;
+    }
+  });
   await page.locator('[data-work-id="wf-recent-1"]').click();
   assert.equal(await input.inputValue(), "李四\n2026");
   await page.getByTestId("make-sheet").getByText(/当前：排线填充/).waitFor();
+  await (await recentPreviewReq).response();
   await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
   assert.equal(apiCalls.confirmSend, 0, "回填历史任务绝不重发");
   apiCalls.serveRecent = false;
@@ -497,12 +522,25 @@ try {
     ],
     appState: { viewBackgroundColor: "#ffffff" },
   });
+  const waitDrawPreviewReq = (predicate) =>
+    page.waitForRequest((req) => {
+      if (req.method() !== "POST" || new URL(req.url()).pathname !== "/api/draw/preview") return false;
+      try {
+        return Boolean(predicate(req.postDataJSON()));
+      } catch {
+        return false;
+      }
+    });
+  const scenePreviewReq = waitDrawPreviewReq((body) =>
+    (body?.scene_json?.elements || []).some((el) => el.id === "dock-rect-1"),
+  );
   await page.locator("#draw-import-scene-input").setInputFiles({
     name: "dock-test.excalidraw.json",
     mimeType: "application/json",
     buffer: Buffer.from(scenePayload, "utf8"),
   });
   await page.getByText(/已导入场景：dock-test\.excalidraw\.json/).waitFor({ timeout: 10_000 });
+  await (await scenePreviewReq).response();
 
   assert.equal(await page.locator('#draw-dock-origin svg.origin-badge[data-origin="center"]').count(), 1, "画板吸底条显示中心起点图示");
   // 实点「更多」「保存场景（含图层）」验证导出确实触发且含画布图形；再验浮动弹层与 Excalidraw 原生右侧搜索栏双向互斥防叠压
@@ -527,6 +565,9 @@ try {
 
   // 2026-11-26 导入 SVG：真实画板里清洗、测量后作为带矢量轮廓的图片元素加入场景，生成预览时随 scene_json 发给后端
   await page.locator("#draw-import-svg-input").waitFor({ state: "attached" });
+  const svgPreviewReq = waitDrawPreviewReq((body) =>
+    (body?.scene_json?.elements || []).some((el) => el.type === "image" && el.customData?.moss_vector),
+  );
   await page.getByLabel("导入 SVG / DXF 文件").setInputFiles({
     name: "ring.svg",
     mimeType: "image/svg+xml",
@@ -541,9 +582,13 @@ try {
   const ignored = page.getByTestId("app-dialog").filter({ hasText: "有内容没导入" });
   await ignored.getByText(/脚本 1 个/).waitFor();
   await ignored.locator('[data-dialog-action="confirm"]').click();
+  await (await svgPreviewReq).response();
   await page.locator("#draw-dock-send-btn:enabled").waitFor();
   const beforeDxf = apiCalls.drawPreview;
   // DXF：CAD 零件图（外框 + 圆孔），同一个导入按钮
+  const dxfPreviewReq = waitDrawPreviewReq((body) =>
+    (body?.scene_json?.elements || []).some((el) => el.customData?.source_name === "plate.dxf"),
+  );
   await page.getByLabel("导入 SVG / DXF 文件").setInputFiles({
     name: "plate.dxf",
     mimeType: "application/dxf",
@@ -557,6 +602,7 @@ try {
     ),
   });
   await page.getByText("已导入 plate.dxf", { exact: true }).waitFor({ timeout: 10_000 });
+  await (await dxfPreviewReq).response();
 
   await page.locator("#draw-dock-send-btn:enabled").waitFor({ timeout: 10_000 });
   assert.equal(apiCalls.drawPreview, beforeDxf + 1, "导入完成后自动解算一次");
@@ -822,11 +868,11 @@ try {
       assert.ok(hit.estop, `${label}：确认框打开时急停整块可点`);
       assert.ok(hit.moved <= 1, `${label}：急停不挪位（偏差 ${hit.moved}）`);
       assert.ok(hit.otherIsolated, `${label}：顶栏其他控件仍被遮罩隔离`);
-      const before = apiCalls.stopTargets;
+      const before = apiCalls.estops;
       await page.mouse.click(...hit.center);
       const result = dialog.filter({ hasText: /急停|停止/ });
       await result.waitFor({ timeout: 5_000 });
-      assert.ok(apiCalls.stopTargets > before, `${label}：一次点击就触发急停`);
+      assert.equal(apiCalls.estops, before + 1, `${label}：点一次只发一次急停`);
       assert.doesNotMatch(await result.innerText(), title, `${label}：原确认框已放弃，急停结果直接可见`);
       while (await dialog.count()) await page.keyboard.press("Escape");
 

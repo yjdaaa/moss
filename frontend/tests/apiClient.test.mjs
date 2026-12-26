@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  JOB_WAKEUP_EVENT,
   DEFAULT_READ_TIMEOUT_MS,
   fetchPreviewBlobUrl,
   fetchPreviewText,
@@ -8,7 +9,7 @@ import {
   postJson,
   previewResourcePath,
 } from "../src/api/client.js";
-import { ESTOP_LOOKUP_TIMEOUT_MS, ESTOP_SEND_TIMEOUT_MS } from "../src/globalEstop.js";
+import { ESTOP_SEND_TIMEOUT_MS } from "../src/globalEstop.js";
 
 function withFetch(impl, run) {
   const original = globalThis.fetch;
@@ -100,8 +101,28 @@ test("fetchPreviewText：非 2xx 不把错误页当正文；成功时返回文�
   assert.equal((await fetchPreviewText("")).ok, false);
 });
 
-test("急停查询、急停发送和普通查询使用递增且有界的时限", () => {
-  assert.ok(ESTOP_LOOKUP_TIMEOUT_MS > 0 && ESTOP_LOOKUP_TIMEOUT_MS < ESTOP_SEND_TIMEOUT_MS);
+test("急停请求第一个发出去：发之前不广播刷新，免得查询先占住连接；其他设备动作照旧先广播", async () => {
+  const originalWindow = globalThis.window;
+  const order = [];
+  globalThis.window = new EventTarget();
+  globalThis.window.addEventListener(JOB_WAKEUP_EVENT, () => order.push("刷新"));
+  try {
+    await withFetch(async (_url, init) => {
+      order.push(JSON.parse(init.body).action);
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }, async () => {
+      await postJson("/api/safe-action", { action: "emergency_stop", confirmed: true });
+      assert.deepEqual(order.splice(0), ["emergency_stop", "刷新"]);
+      await postJson("/api/safe-action", { action: "home", confirmed: true });
+      assert.deepEqual(order, ["刷新", "home", "刷新"]);
+    });
+  } finally {
+    globalThis.window = originalWindow;
+  }
+});
+
+test("急停发送要等得比后端久（后端最多 10 秒），又比普通查询短", () => {
+  assert.ok(ESTOP_SEND_TIMEOUT_MS > 10_000);
   assert.ok(ESTOP_SEND_TIMEOUT_MS < DEFAULT_READ_TIMEOUT_MS);
   assert.equal(DEFAULT_READ_TIMEOUT_MS, 15_000);
 });

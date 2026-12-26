@@ -1,16 +1,10 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { postJson } from "./api/client.js";
 import { clearEstopPending, showEstopResult } from "./appDialog.js";
-import { announceEstopPressed, beginEstopRun, currentEstopRun, onEmergencyStop, onEstopPressed } from "./estopBus.js";
-import {
-  createPageEstopResponder,
-  ESTOP_SEND_TIMEOUT_MS,
-  mergePageEstopOutcomes,
-  sendEstopOnce,
-  stopPageTarget,
-} from "./globalEstop.js";
+import { announceEstopPressed, beginEstopRun, currentEstopRun, onEstopPressed } from "./estopBus.js";
+import { ESTOP_SEND_TIMEOUT_MS, estopTargetKey, startupEstopCandidate } from "./globalEstop.js";
 
-/** 急停写出请求：只走 `/api/safe-action`，带短时限，挂起时也能尽快轮到下一条通道（2026-11-05）。 */
+/** 急停写出请求：只走 `/api/safe-action`，带时限，挂起时不会一直等。 */
 export function sendEstopRequest(path, body) {
   return postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS });
 }
@@ -21,7 +15,7 @@ const ESTOP_NOTICE_DELAY_MS = 500;
 let unanswered = 0;
 let noticeTimer = null;
 
-/** 跑完一次急停（可能依次试几条通道）；迟迟没有结果先提示，全部跑完就撤掉提示。 */
+/** 跑完一次急停；迟迟没有结果先提示，全部跑完就撤掉提示。 */
 export async function trackEstop(flow) {
   unanswered += 1;
   if (unanswered === 1) {
@@ -64,53 +58,39 @@ export function useEstopAbandon(handler) {
 }
 
 /**
- * 页面急停（工作台 / 画板 / 数字孪生共用，2026-11-05）：
- * - `getContext({ connectedTarget })` 返回 `{ jobId, target }`（`target` 为 `estopTargetArgs` 形状或 null），或这样的数组
- *   （正在刻的设备，再用 `withConnectedEstopTarget` 补上按下那一刻连着的设备）：按钮并行向每个目标发急停，结果合并后报告一次。
- *   顶栏触发时 `connectedTarget` 是按下时的快照，必须照用；页面按钮触发时为 undefined，页面现读即可；
- * - `report(outcome, run, contexts)` 展示 `stopPageTarget` 的结果，`run` 原样交给 `showEstopResult`，
- *   `contexts` 经 `estopResultTargets` 标明是哪几台；
- * - 返回的函数供页面急停按钮直接调用；同时注册顶栏急停事件，按同一机制补发 0x18。
- * 不加确认框：急停路径不得多一步。
+ * 按下急停：顶栏和各页面的急停按钮都调它。立刻发一次请求，停哪几台由后端决定，按一次发一次，不查任务也不等连接。
+ * 逐台结果由这里弹出：没停住的各弹一条，已写出的合成一条。`job`（`{ id, target }`）只停这一个任务。
+ * @returns {Promise<{ sent: boolean, message: string }>}
  */
-export function usePageEmergencyStop(getContext, report) {
-  const latest = useRef({ getContext, report });
-  latest.current = { getContext, report };
-
-  const run = useCallback(async (context) => {
-    const estopRun = currentEstopRun();
-    const outcome = await trackEstop(() => stopPageTarget(sendEstopRequest, context || {}));
-    await latest.current.report?.(outcome, estopRun, context ? [context] : []);
-    return outcome;
-  }, []);
-
-  useEffect(
-    () => onEmergencyStop(createPageEstopResponder((press) => latest.current.getContext?.(press), run), globalThis.window, { byTarget: true }),
-    [run],
-  );
-
-  // 按钮 onClick 会传入事件对象，这里忽略参数、每次读取最新的页面目标
-  return useCallback(async () => {
-    announceEstopPressed();
-    warnIfEstopUnanswered();
-    const estopRun = beginEstopRun();
-    const contexts = [latest.current.getContext?.({}) || {}]
-      .flat()
-      .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));
-    if (contexts.length === 0) {
-      // 没连着、也没有正在刻的：不猜设备，但仍告诉后端按过急停，等着启动的请求才会作废
-      const late = await trackEstop(() => sendEstopOnce(sendEstopRequest));
-      const outcome = late.kind === "sent" ? late : { ...late, kind: "no_target" };
-      await latest.current.report?.(outcome, estopRun, []);
-      return outcome;
-    }
-    if (contexts.length === 1) return run(contexts[0]);
-    const paired = await trackEstop(() =>
-      Promise.all(contexts.map(async (context) => ({ context, outcome: await stopPageTarget(sendEstopRequest, context) }))),
+export async function pressEstop({ job = null, sendStop = sendEstopRequest, show = showEstopResult } = {}) {
+  announceEstopPressed();
+  warnIfEstopUnanswered();
+  const run = beginEstopRun();
+  const candidate = job ? null : startupEstopCandidate();
+  const response = await trackEstop(() => sendStop("/api/safe-action", {
+    action: "emergency_stop",
+    confirmed: true,
+    ...(job ? { job_id: job.id } : {}),
+    ...(candidate ? { startup_candidate: candidate } : {}),
+  }));
+  const sent = Boolean(response?.ok && response?.data?.success);
+  const message = typeof response?.data?.result === "string" && response.data.result
+    ? response.data.result
+    : sent ? "急停 0x18 已写出" : "急停没有发出去";
+  const machines = response?.data?.targets?.length
+    ? response.data.targets
+    : [{ target: job?.target || "", sent, message }];
+  for (const machine of machines.filter((item) => !item.sent)) {
+    void show(`${machine.message}。请立即使用实体急停，并检查设备连接。`, {
+      run, title: "急停未确认", tone: "error", target: estopTargetKey(machine.target),
+    });
+  }
+  const stopped = machines.filter((item) => item.sent);
+  if (stopped.length > 0) {
+    void show(
+      `${stopped.map((item) => item.message).join("\n")}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+      { run, title: "已发送急停", tone: "warning", target: stopped.map((item) => estopTargetKey(item.target)) },
     );
-    const outcome = mergePageEstopOutcomes(paired.map((item) => item.outcome));
-    const failedContexts = paired.filter((item) => item.outcome?.kind !== "sent").map((item) => item.context);
-    await latest.current.report?.(outcome, estopRun, failedContexts.length > 0 ? failedContexts : contexts);
-    return outcome;
-  }, [run]);
+  }
+  return { sent, message };
 }

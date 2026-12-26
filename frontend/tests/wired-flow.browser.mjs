@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
+import { PHONES, estopReply, openApp, openAppEnv } from "./_appFixture.mjs";
 
 const shotDir = process.env.MOSS_WIRED_SHOT_DIR || "";
 if (shotDir) mkdirSync(shotDir, { recursive: true });
@@ -173,8 +173,8 @@ try {
         `急停载荷必须带 confirmed: true: ${JSON.stringify(estops)}`,
       );
       assert.ok(
-        estops.some((e) => e.body.connection_mode === "network" && e.body.host === "192.0.2.10" && e.body.telnet_port === 23),
-        `急停必须精准发往 192.0.2.10:23，实际: ${JSON.stringify(estops)}`,
+        estops.every((e) => !e.body.host && !e.body.job_id),
+        `停哪台由后端决定，界面不挑: ${JSON.stringify(estops)}`,
       );
       assert.ok(statusPolls.includes(sentJob.body.workflow_id), "收起弹层并切到照片后外壳仍应持续轮询任务 A");
       assert.deepEqual(st.errors, []);
@@ -401,11 +401,8 @@ try {
       const burnStopText = await burnStopDlg.innerText();
       assert.match(burnStopText, /软件停止不等于断电|实体急停/);
       const burnEstops = st.posts.filter(isEstop).slice(estopBefore);
-      assert.ok(burnEstops.length >= 1, "试刻停止必须立即发出 emergency_stop");
-      assert.ok(
-        burnEstops.some((e) => e.body.connection_mode === "network" && e.body.host === "192.0.2.10" && e.body.telnet_port === 23),
-        `试刻停止必须发往 192.0.2.10:23，实际: ${JSON.stringify(burnEstops)}`,
-      );
+      assert.equal(burnEstops.length, 1, "试刻停止立即发出一次 emergency_stop");
+      assert.equal(burnEstops[0].body.host, undefined, "停哪台由后端决定");
       await burnStopDlg.locator('[data-dialog-action="confirm"]').click();
       await burnStopDlg.waitFor({ state: "detached" });
       assert.equal(await page.locator('[data-testid="test-burn-sheet"]').getAttribute("data-test-step"), "1", "停止后等待后端终态不退回第 1 步");
@@ -438,10 +435,8 @@ try {
       handler: (p, body, st) => {
         if (p === "/api/connection/check") return { connected: false, network_connected: false, summary: "未连接" };
         if (p === "/api/safe-action" && body.action === "emergency_stop") {
-          if (!body.host && !body.port && !body.job_id) {
-            return { httpStatus: 400, body: { success: false, result: "未指定目标设备且无运行中任务" } };
-          }
-          return `急停 0x18 已发送到 ${body.host || body.port}`;
+          const candidate = body.startup_candidate;
+          return estopReply(false, "设备连接失败", `${candidate.host}:${candidate.telnet_port}`);
         }
         if (p.startsWith("/api/upload")) {
           uploads.push(p);
@@ -476,22 +471,22 @@ try {
     const { context, page, st, open } = app;
     try {
       await open("/");
-      // 4a. 没连机器在首页按急停：绝不发往表单里存的旧地址 192.0.2.10，必须提示“没有找到正在下发的任务，请立即使用实体急停”
+      // 4a. 启动自动连接已失败、还没连上过时按急停：带上启动那台 192.0.2.10 给后端去连，没发成就明说并请按实体急停
       await page.waitForTimeout(800); // 等 600ms 启动探测返回未连接
       const estopCountBeforeUnconnected = st.posts.filter(isEstop).length;
       await estopButton(page).click();
-      const unconnectedDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "停止状态未知" });
+      const unconnectedDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "急停未确认" });
       await unconnectedDlg.waitFor({ timeout: 5_000 });
       const unconnectedText = await unconnectedDlg.innerText();
-      assert.match(unconnectedText, /没有找到正在下发的任务.*实体急停/, `未连机器首页急停提示不符: ${unconnectedText}`);
+      assert.match(unconnectedText, /192\.0\.2\.10:\d+：设备连接失败。请立即使用实体急停/, `未连机器首页急停提示不符: ${unconnectedText}`);
       assert.doesNotMatch(unconnectedText, /已发送急停/);
       await unconnectedDlg.locator('[data-dialog-action="confirm"]').click();
       await unconnectedDlg.waitFor({ state: "detached" });
       const unconnectedEstops = st.posts.filter(isEstop).slice(estopCountBeforeUnconnected);
-      assert.equal(
-        unconnectedEstops.some((e) => Boolean(e.body.host || e.body.port)),
-        false,
-        `没连机器在首页按急停绝不得把 0x18 发给旧表单地址: ${JSON.stringify(unconnectedEstops)}`,
+      assert.deepEqual(
+        unconnectedEstops.map((e) => [e.body.host, e.body.startup_candidate?.host]),
+        [[undefined, "192.0.2.10"]],
+        "自动连接已经失败，只发这一次，不排队等以后补发",
       );
 
       // 点最近刻过 → 回填文字并开 MakeSheet，绝不重发
@@ -557,7 +552,7 @@ try {
         if (p === "/api/system/info") {
           return {
             version: "0.6.0",
-            mcp: { connected: false },
+            launch_generation: "a".repeat(32), mcp: { connected: false },
             voice: { mode: "official", phase: "idle", level: 0 },
             active_job_count: st.jobs.length,
             pending_approval_sig: "",
@@ -579,10 +574,9 @@ try {
           };
         }
         if (p === "/api/safe-action" && body.action === "emergency_stop") {
-          if (body.host === "192.0.2.11" || body.job_id === "wf-b-fail") {
-            return { httpStatus: 500, body: { success: false, result: "写入超时" } };
-          }
-          return "急停 0x18 已发送到 192.0.2.10:23";
+          const failed = estopReply(false, "写入超时", "192.0.2.11:23");
+          const stopped = estopReply(true, "急停 0x18 已发送", "192.0.2.10:23");
+          return { httpStatus: 400, body: { ...failed.body, targets: [...failed.body.targets, ...stopped.body.targets] } };
         }
         if (p === "/api/workflow" && body.action === "status") {
           if (statusFail) {
@@ -613,6 +607,11 @@ try {
       assert.match(bFailText, /实体急停/);
       await bFailDlg.locator('[data-dialog-action="confirm"]').click();
       await bFailDlg.waitFor({ state: "detached" });
+      // 关掉 B 的失败提示后，才轮到 A 的已发送
+      const aSentDlg = page.locator('[data-testid="app-dialog"]').filter({ hasText: "已发送急停" });
+      assert.match(await aSentDlg.innerText(), /192\.0\.2\.10:23/);
+      await aSentDlg.locator('[data-dialog-action="confirm"]').click();
+      await aSentDlg.waitFor({ state: "detached" });
 
       // 5b. 外壳 activeJobs 有其他运行中任务（语音/试刻/重启前）时，打开创作弹层，“开始雕刻”必须禁用且底栏明说原因
       await page.locator('[data-testid="home-make-text"]').click();

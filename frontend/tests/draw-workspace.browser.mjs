@@ -178,7 +178,7 @@ try {
   await page.locator("#nav-estop, #app-dialog-estop").last().click();
   const stops = () => st.posts.filter((p) => p.path === "/api/safe-action" && p.body.action === "emergency_stop");
   for (let i = 0; !stops().length && i < 60; ++i) await page.waitForTimeout(50);
-  assert.ok(stops().some(({ body }) => body.host === "192.0.2.10" && body.telnet_port === 23 && body.confirmed));
+  assert.ok(stops().every(({ body }) => body.confirmed && !body.host && !body.job_id), "停哪台由后端决定");
   assert.equal(confirms().length, 1);
   assert.deepEqual(st.errors, []);
 

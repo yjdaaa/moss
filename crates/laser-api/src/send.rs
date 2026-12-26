@@ -112,7 +112,7 @@ impl Drop for SendPreflightGuard {
 }
 
 /// 出光前已存好的“开始刻”记录：`before` 供线程没启动时还原，`payload` 即返回给调用方的记录。
-struct SavedSendingRecord {
+pub(crate) struct SavedSendingRecord {
     before: laser_runtime::StoredRecord,
     payload: serde_json::Value,
 }
@@ -2216,7 +2216,7 @@ impl ApiService {
                 map.insert("air_assist_notice".into(), serde_json::json!(notice));
             }
         }
-        // 先存好“开始刻”，再出光（r142 修订）：从写库到发送线程启动全程持记录转换锁；
+        // 先存好“开始刻”，再出光（r147 修订）：从写库到发送线程启动全程持记录转换锁；
         // 存不下就在这里返回，线程不启动，设备收不到任何刀路行。
         let transition = crate::workflow::record_transition_guard_for(workflow_id);
         let saved = self.save_sending_record(
@@ -2228,11 +2228,16 @@ impl ApiService {
             expected_sha,
             &cancel,
         )?;
+        // 同一记录新的发送已落盘，旧的还原请求即使没有编号也不得再生效。
+        self.pending_restores
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(workflow_id);
         // 原子提交点：与并发 `void` 在启动互斥锁下严格排他，作废先到则还原记录并拒发。
         if let Some(lid) = launch_id
-            && let Err(voided) = self.commit_launch_started(lid, workflow_id, &plan.target)
+            && let Err(voided) = self.commit_launch_started(lid, workflow_id, &job)
         {
-            self.restore_unlaunched_record(&saved.before);
+            self.restore_unlaunched_record(saved);
             return Err(voided);
         }
         preflight_guard.armed = false;
@@ -2334,23 +2339,29 @@ impl ApiService {
                 verified_air_json.as_ref(),
             );
         }
-        std::thread::Builder::new()
-            .name(format!("laser-send-{workflow_id}"))
-            .spawn(move || run_send_worker(device, worker_params))
-            .map_err(|e| {
-                if let Ok(mut jobs) = self.active_jobs.lock() {
-                    jobs.remove(workflow_id);
-                }
-                if let Some(lid) = launch_id {
-                    self.rollback_launch_spawn_failed(
-                        lid,
-                        workflow_id,
-                        &format!("无法启动发送线程: {e}"),
-                    );
-                }
-                self.restore_unlaunched_record(&saved.before);
-                (500, failure(format!("无法启动发送线程: {e}"), None))
-            })?;
+        let spawn_worker = || {
+            #[cfg(test)]
+            if self.fail_next_send_spawn.swap(false, Ordering::AcqRel) {
+                return Err(std::io::Error::other("测试注入线程创建失败"));
+            }
+            std::thread::Builder::new()
+                .name(format!("laser-send-{workflow_id}"))
+                .spawn(move || run_send_worker(device, worker_params))
+        };
+        if let Err(e) = spawn_worker() {
+            if let Ok(mut jobs) = self.active_jobs.lock() {
+                jobs.remove(workflow_id);
+            }
+            if let Some(lid) = launch_id {
+                self.rollback_launch_spawn_failed(
+                    lid,
+                    workflow_id,
+                    &format!("无法启动发送线程: {e}"),
+                );
+            }
+            self.restore_unlaunched_record(saved);
+            return Err((500, failure(format!("无法启动发送线程: {e}"), None)));
+        }
         drop(transition);
         self.notify_twin_events();
         Ok(saved.payload)
@@ -2429,14 +2440,60 @@ impl ApiService {
         })
     }
 
-    /// 已写成 `sending` 但线程没启动（作废先到、线程创建失败）：设备一行没收到，原记录原样还原。
-    /// 还原失败时记录停在 `sending`，重启后按异常中断处理，不会给出旧断点。
-    fn restore_unlaunched_record(&self, before: &laser_runtime::StoredRecord) {
-        if let Err(error) = self.with_effective_store(|store| store.put(before)) {
+    /// 调用方持记录转换锁。只撤回本次启动写入、此后未再变化的字段。
+    fn restore_unlaunched_record(&self, saved: SavedSendingRecord) {
+        let before = &saved.before;
+        let restored = self.with_effective_store(|store| {
+            let Some(mut latest) = store.get(before.kind, &before.id)? else {
+                return Ok(());
+            };
+            if latest.status.as_deref() != Some("sending")
+                || latest.payload["status"] != "sending"
+                || latest.payload["send_result"] != saved.payload["send_result"]
+            {
+                return Ok(());
+            }
+            let map = latest.payload.as_object_mut().expect("已核对发送状态");
+            for (key, value) in saved.payload.as_object().expect("已保存发送状态") {
+                if map.get(key) == Some(value) && before.payload.get(key) != Some(value) {
+                    if let Some(old) = before.payload.get(key) {
+                        map.insert(key.clone(), old.clone());
+                    } else {
+                        map.remove(key);
+                    }
+                }
+            }
+            latest.status = before.status.clone();
+            store.put(&latest)
+        });
+        if let Err(error) = restored {
             laser_runtime::app_log::warn(
                 "laser-api",
-                format!("任务 {} 没有开始刻，还原记录失败: {error:?}", before.id),
+                format!(
+                    "任务 {} 没有开始刻，还原失败，查询时重试: {error:?}",
+                    before.id
+                ),
             );
+            self.pending_restores
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(before.id.clone(), saved);
+        }
+    }
+
+    pub(crate) fn retry_unlaunched_restore(&self, id: &str) {
+        let pending = || {
+            self.pending_restores
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        };
+        if !pending().contains_key(id) {
+            return;
+        }
+        let _transition = crate::workflow::record_transition_guard_for(id);
+        let saved = pending().remove(id);
+        if let Some(saved) = saved {
+            self.restore_unlaunched_record(saved);
         }
     }
 

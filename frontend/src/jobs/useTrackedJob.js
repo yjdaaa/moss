@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { showAlert, showEstopResult } from "../appDialog.js";
+import { showAlert } from "../appDialog.js";
 import {
   applyJobPoll,
   launchIndeterminateMessage,
@@ -9,14 +9,12 @@ import {
   pollLaunchStatusAndVoid,
   startJobPolling,
 } from "../approvalJobMonitor.js";
-import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
-import { claimEstopContext, estopResultTargets, jobEstopContext, stopPageTarget } from "../globalEstop.js";
 import { registerLaunchedDesign } from "../repeatSendGuard.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
-import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
+import { pressEstop } from "../usePageEstop.js";
 
 /**
- * 审批与 AI 预览共用的发送进度跟踪 + 急停监听 hook（shell.md 3.9）。
+ * 审批与 AI 预览共用的发送进度跟踪 hook（shell.md 3.9）。
  * 必须挂在不会随弹层收起而卸载的层级（如 App 级或常驻 Center 组件）。
  * 查询失败不等于任务失败；轮询互不重叠，旧请求不能覆盖新任务。
  */
@@ -24,12 +22,9 @@ export function useTrackedJob({
   onNotStarted = null,
   onIndeterminate = null,
   postJsonFn = postJson,
-  sendEstopFn = sendEstopRequest,
-  trackEstopFn = trackEstop,
+  pressEstopFn = pressEstop,
   showAlertFn = showAlert,
-  showEstopResultFn = showEstopResult,
   startPollingFn = startJobPolling,
-  eventTarget = undefined,
 } = {}) {
   const [job, setJob] = useState(null);
   const jobRef = useRef(null);
@@ -40,10 +35,8 @@ export function useTrackedJob({
     onNotStarted,
     onIndeterminate,
     postJsonFn,
-    sendEstopFn,
-    trackEstopFn,
+    pressEstopFn,
     showAlertFn,
-    showEstopResultFn,
     startPollingFn,
   };
 
@@ -114,45 +107,19 @@ export function useTrackedJob({
     );
   }, [jobId, jobKind, jobStatus, jobLaunchId]);
 
-  const emergencyStop = useCallback(async () => {
-    const current = jobRef.current;
-    if (!current?.id) return;
-    const id = current.id;
-    const run = currentEstopRun();
-    const context = jobEstopContext(id, current.target);
-    const target = estopResultTargets(context);
-    const { kind, message: text } = await depsRef.current.trackEstopFn(() =>
-      stopPageTarget(depsRef.current.sendEstopFn, context),
-    );
-    if (kind === "sent") {
-      setJob((cur) => markStopRequested(cur, id));
-      void depsRef.current.showEstopResultFn(
-        `${text || "0x18 已发送"}。0x18 不代替控制器上的硬件急停按钮，请确认设备已停止。`,
-        {
-          run,
-          title: "已发送急停 0x18",
-          tone: "warning",
-          target,
-        },
-      );
-    } else {
-      void depsRef.current.showEstopResultFn(
-        `${text || "急停发送失败"}。如设备仍在运动或出光，请立即按控制器上的硬件急停。`,
-        {
-          run,
-          title: "急停未确认",
-          tone: "error",
-          target,
-        },
-      );
-    }
+  // 急停按钮停所有相关设备；取消试刻只停这一个任务
+  const stop = useCallback(async (options) => {
+    const id = jobRef.current?.id;
+    const { sent } = await depsRef.current.pressEstopFn(options);
+    if (sent && id) setJob((cur) => markStopRequested(cur, id));
   }, []);
+  const emergencyStop = useCallback(() => stop(), [stop]);
 
   const cancel = useCallback(async () => {
     const current = jobRef.current;
     if (!current?.id) return;
     if (current.kind !== "workflow") {
-      await emergencyStop();
+      await stop({ job: current });
       return;
     }
     const id = current.id;
@@ -165,25 +132,7 @@ export function useTrackedJob({
         { title: "取消未完成", tone: "error" },
       );
     }
-  }, [emergencyStop]);
-
-  // 顶栏急停在执行覆盖层期间也有效；按 job:<id> 登记，不拦截不同设备目标的页面急停
-  useEffect(
-    () =>
-      onEmergencyStop(
-        (detail) => {
-          const current = jobRef.current;
-          if (!current?.id || current.status === "completed") return false;
-          if (claimEstopContext(detail, jobEstopContext(current.id, current.target))) {
-            void emergencyStop();
-          }
-          return false;
-        },
-        eventTarget ?? globalThis.window,
-        { byTarget: true },
-      ),
-    [emergencyStop, eventTarget],
-  );
+  }, [stop]);
 
   /** `nextJob.design` 是点开刻时冻结的图案（`freezeLaunchedDesign`），确认开始刻过就登记。 */
   const start = useCallback((nextJob) => {

@@ -12,7 +12,7 @@
 //! 同样的做法还有**文字对刀起点**（2026-11-17 技术书 r48）：`settings.json` 的 `laser_text_origin`
 //! （`"center"` 默认 / `"lower_left"`），`GET/POST /api/text-origin {origin}`；工作台的“对刀起点”读写它，
 //! 文字任务（工作台、语音同一条）请求没写 `origin` 时按它。创作画板与图片现已在各自预览请求中支持
-//! 显式传 `origin`（`"center"` / `"lower_left"`，技术书 r140），但省略时仍默认左下角，不跟随本全局设置。
+//! 显式传 `origin`（`"center"` / `"lower_left"`，技术书 r145），但省略时仍默认左下角，不跟随本全局设置。
 
 use crate::settings::{read_runtime_settings, update_runtime_settings};
 

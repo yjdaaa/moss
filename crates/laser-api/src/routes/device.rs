@@ -1,5 +1,34 @@
 use super::super::*;
 
+/// 界面随急停带来的“启动时要自动连接的那台”。认不出来就当没带，绝不因此拒绝急停。
+fn startup_candidate(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Option<StartupCandidate> {
+    let candidate = object.get("startup_candidate")?.as_object()?;
+    // 只报“打开了多久”，不比两端的时钟；没报就当很早打开的
+    let opened_at = candidate
+        .get("opened_ms_ago")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|ms| std::time::Instant::now().checked_sub(std::time::Duration::from_millis(ms)));
+    let args: laser_contracts::LaserSafeActionArgs = {
+        let mut candidate = candidate.clone();
+        candidate.insert("action".into(), "emergency_stop".into());
+        serde_json::from_value(serde_json::Value::Object(candidate)).ok()?
+    };
+    if !crate::estop::names_a_machine(&args) {
+        return None;
+    }
+    let spec = laser_tools::resolve_connection_spec(
+        args.port.as_deref(),
+        args.host.as_deref(),
+        args.baudrate,
+        args.telnet_port,
+        args.connection_mode.as_deref(),
+    )
+    .ok()?;
+    Some(StartupCandidate { spec, opened_at })
+}
+
 impl ApiService {
     pub(super) fn route_device(
         &self,
@@ -201,14 +230,23 @@ impl ApiService {
                     .and_then(serde_json::Value::as_str)
             })
             .flatten();
-        let res = self.handle_safe_action_with_override_job(
-            &args,
-            ctx,
-            job_id,
-            expected_override_job,
-            require_dry_run,
-        );
         let action_name = args.action.trim().to_owned();
+        let (res, machines) = if action_lower == "emergency_stop"
+            && job_id.is_none()
+            && !crate::estop::names_a_machine(&args)
+        {
+            let reply = self.stop_without_target(&args, ctx, startup_candidate(&object));
+            (reply.result, Some(reply.machines))
+        } else {
+            let res = self.handle_safe_action_with_override_job(
+                &args,
+                ctx,
+                job_id,
+                expected_override_job,
+                require_dry_run,
+            );
+            (res, None)
+        };
         if action_name == "emergency_stop" {
             self.emit_event(if res.success {
                 LaserEvent {
@@ -253,14 +291,24 @@ impl ApiService {
             Err((400, failure(res.result.clone(), detail)))
         };
         self.finish_r3_authority(&authority, &outcome, None);
-        http_json(
-            if res.success { 200 } else { 400 },
-            serde_json::json!({
-                "success": res.success,
-                "result": res.result,
-                "detail": res.detail,
-            }),
-        )
+        let mut reply = serde_json::json!({
+            "success": res.success,
+            "result": res.result,
+            "detail": res.detail,
+        });
+        if let Some(machines) = machines {
+            reply["targets"] = machines
+                .iter()
+                .map(|machine| {
+                    serde_json::json!({
+                        "target": machine.target,
+                        "sent": machine.sent,
+                        "message": machine.message,
+                    })
+                })
+                .collect();
+        }
+        http_json(if res.success { 200 } else { 400 }, reply)
     }
 
     fn handle_connection_check(
@@ -331,12 +379,11 @@ impl ApiService {
                     deferred_handshake,
                     session,
                     identity,
+                    short_io,
                 } => {
                     self.set_laser_connected_spec_with_deferred(&spec, deferred_handshake);
-                    if let Some(session) = session {
-                        self.store_persistent_session(session);
-                        self.notify_background_guardian();
-                    }
+                    self.park_probed_session(session, short_io);
+                    self.notify_background_guardian();
                     if !deferred_handshake {
                         self.remember_verified_connection_with_capabilities(
                             &spec,
@@ -450,6 +497,7 @@ impl ApiService {
         }
         let prev_key = snapshot.map(|s| s.target_key);
         let was_connected = self.is_laser_connected();
+        self.mark_user_disconnected(Some(std::time::Instant::now()));
         self.set_laser_connected(false);
         if was_connected {
             self.emit_event(LaserEvent {

@@ -16,8 +16,8 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { inFlightContexts } from "../../app/inFlightTargets.js";
-import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "../../estopBus.js";
+import { announceEstopPressed } from "../../estopBus.js";
+import { pressEstop } from "../../usePageEstop.js";
 import { showConfirm } from "../../appDialog.js";
 import { MakeDemoHost } from "../../features/make/MakeDemoHost.jsx";
 import { TwinSheet } from "../../features/twin/TwinSheet.jsx";
@@ -283,16 +283,13 @@ export function GalleryApp() {
   }));
 
   const handleEstop = () => {
-    announceEstopPressed();
-    if (galleryView !== "controls" || galleryTestSheet.open) {
-      requestEmergencyStop();
-    }
     setEstopCount((n) => n + 1);
-    if (inFlightContexts().length > 0) {
-      beginEstopRun();
-      requestEmergencyStop();
-      setLastOutcome("已向在途雕刻目标发出急停 0x18");
+    if (makeActivated) {
+      // 创作样张的假后端已接管 /api，请求不会发到真机
+      void pressEstop();
+      setLastOutcome("已发出急停 0x18");
     } else {
+      announceEstopPressed();
       setLastOutcome("已触发急停广播");
     }
   };

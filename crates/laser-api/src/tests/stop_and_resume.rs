@@ -75,7 +75,7 @@ fn unknown_stop_state_keeps_exact_transport_for_retry() {
                 target: "fake-a".into(),
                 cancel: Default::default(),
                 progress: Default::default(),
-                transport: std::sync::Arc::new(fake.clone()),
+                transport: std::sync::Arc::new(OnlineGrbl(fake.clone())),
                 started_at: std::time::Instant::now(),
                 spec: None,
             },
@@ -128,7 +128,7 @@ fn emergency_stop_targets_only_requested_job_and_dry_run_never_writes() {
         );
     }
     for args in [
-        serde_json::json!({"action":"emergency_stop","confirmed":true}),
+        serde_json::json!({"action":"soft_reset","confirmed":true}),
         serde_json::json!({"action":"emergency_stop","confirmed":true,"job_id":"unknown"}),
         serde_json::json!({"action":"power_plus_10","job_id":"job-0"}),
         serde_json::json!({"action":"emergency_stop","confirmed":true,"job_id":"job-0","host":"127.0.0.1","telnet_port":2301}),
@@ -1014,7 +1014,11 @@ fn exclusive_serial_transport_keeps_uncertain_for_voice_stop_and_releases_before
             Ok(())
         }
         fn read_line(&self) -> Result<Option<String>, String> {
-            Ok(self.responses.lock().unwrap().pop_front())
+            // 没有应答就是读超时，不是对方断开
+            match self.responses.lock().unwrap().pop_front() {
+                Some(line) => Ok(Some(line)),
+                None => Err("read timed out".into()),
+            }
         }
     }
 
@@ -2825,7 +2829,7 @@ fn probe_connections_preserves_uncertain_job_handle_and_does_not_probe() {
             Ok(())
         }
         fn read_line(&self) -> Result<Option<String>, String> {
-            Ok(None)
+            Err("read timed out".into())
         }
     }
     let service = new_test_service();
@@ -4249,7 +4253,15 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 "job_id": "wf-air-banner-eof"
             }),
         );
-        assert_eq!(estop["success"], true, "{estop}");
+        // 写出后对方立即断开，重连又被拒绝：不能说已发送
+        assert_eq!(estop["success"], false, "{estop}");
+        assert!(
+            estop["result"]
+                .as_str()
+                .unwrap()
+                .contains("0x18 可能未送达"),
+            "{estop}"
+        );
         srv.join().expect("join air eof");
 
         assert!(
@@ -4321,7 +4333,10 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 "telnet_port": addr.port()
             }),
         );
-        assert_eq!(estop["success"], true, "{estop}");
+        assert_eq!(
+            estop["success"], false,
+            "对方已断开且重连不上时不能说已发送: {estop}"
+        );
         srv.join().expect("join opener eof");
         assert!(
             u_job.connection_lost.load(Ordering::Acquire),
@@ -5787,7 +5802,11 @@ fn uncertain_job_id_estop_reconnect_eof_appends_physical_estop_warning_and_voice
         );
         assert_eq!(estop["success"], true, "{estop}");
         assert_eq!(estop["detail"].as_str(), Some("post_reset_banner=eof"));
-        assert_eq!(eof_dev.realtime(), vec![0x18]);
+        assert_eq!(
+            eof_dev.realtime(),
+            vec![0x18, 0x18],
+            "对方断开后同一次按下只重连再写一次"
+        );
         assert!(
             estop["result"]
                 .as_str()

@@ -879,21 +879,18 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
   assert.match(hookSrc, /seq !== loadSeqRef\.current/, "旧任务刀路响应不得覆盖新选中的任务");
 });
 
-test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标定矩阵发送先确认，急停路径不加确认", async () => {
-  // 结构安全不变量：四个加工入口必须统一复用 usePageEmergencyStop，严禁自行重复注册 onEmergencyStop
-  for (const file of ["pages/HomePage.jsx", "pages/DrawPage.jsx", "pages/TwinPage.jsx", "features/materials/useTestBurn.js"]) {
-    const source = readPageSource(file);
-    assert.match(source, /usePageEmergencyStop\(/, `${file} 必须复用共享页面急停`);
-    assert.doesNotMatch(source, /onEmergencyStop\(/, `${file} 不得自行再注册一份急停监听`);
+test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送先确认，急停路径不加确认", async () => {
+  for (const file of ["pages/HomePage.jsx", "pages/TwinPage.jsx", "features/materials/useTestBurn.js", "jobs/useTrackedJob.js", "app/AppShell.jsx"]) {
+    assert.match(readPageSource(file), /pressEstop/, `${file} 必须调共用的急停入口`);
   }
 
-  // 1. 行为测试 + 全文件不变量：直接运行 usePageEmergencyStop 触发器（零确认、立即下发），并保留全文件禁 showConfirm 静态护栏
+  // 1. 行为测试 + 全文件不变量：直接运行 pressEstop（零确认、立即下发），并保留全文件禁 showConfirm 静态护栏
   assert.doesNotMatch(
     readFileSync(path.join(srcRoot, "usePageEstop.js"), "utf8"),
     /showConfirm/,
-    "急停路径不得增加确认框（覆盖多目标合并与全局事件监听等 SSR 不执行分支）",
+    "急停路径不得增加确认框",
   );
-  const [{ usePageEmergencyStop }, appDialog] = await Promise.all([
+  const [{ pressEstop }, appDialog] = await Promise.all([
     ssrServer.ssrLoadModule("/src/usePageEstop.js"),
     ssrServer.ssrLoadModule("/src/appDialog.js"),
   ]);
@@ -901,31 +898,22 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
   const unsubscribeDialog = appDialog.subscribe((dlg) => {
     if (dlg) openedDialogs.push(dlg);
   });
-  const reportedOutcomes = [];
   const estopRequests = [];
   try {
-    const triggerEstop = captureHook(
-      usePageEmergencyStop,
-      () => ({ jobId: "job-estop-1", target: { connection_mode: "network", network_host: "192.168.1.50", network_telnet_port: 23 } }),
-      (outcome) => reportedOutcomes.push(outcome),
-    );
     await withLocalFetch(
       async (url, init) => {
         estopRequests.push({ url: String(url), body: JSON.parse(init.body) });
         return jsonResponse({ success: true, result: { stopped: true } });
       },
       async () => {
-        const outcome = await triggerEstop();
-        assert.equal(outcome.kind, "sent");
-        assert.equal(outcome.via, "job");
+        assert.equal((await pressEstop()).sent, true);
       },
     );
-    assert.equal(openedDialogs.length, 0, "急停路径绝不得弹出确认框");
+    assert.ok(openedDialogs.every((dlg) => dlg.estop && dlg.kind === "alert"), "急停路径绝不得弹出确认框");
     assert.equal(estopRequests.length, 1);
     assert.match(estopRequests[0].url, /\/api\/safe-action$/);
     assert.equal(estopRequests[0].body.action, "emergency_stop");
     assert.equal(estopRequests[0].body.confirmed, true);
-    assert.equal(reportedOutcomes.length, 1);
   } finally {
     unsubscribeDialog();
     appDialog.resetDialogs();

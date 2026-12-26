@@ -19,7 +19,6 @@ const [
   ssrLoadModule("/src/features/draw/useDrawAiGenerate.js"),
 ]);
 
-const { clearInFlightTargets, inFlightContexts } = await ssrLoadModule("/src/app/inFlightTargets.js");
 const {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   setMovedMaterialAcknowledged,
@@ -289,7 +288,6 @@ test("useDrawPreview：过期判定、双序号分离（作废迟到响应仍复
 });
 
 test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作废、无法确认强制勾选、换新预览保活旧任务、空跑与确认期变设备拦截", async () => {
-  clearInFlightTargets();
   await withMockBrowser({}, async ({ storage }) => {
     const statuses = [];
     const alerts = [];
@@ -404,7 +402,6 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       assert.equal(posts[0].body.launch_id, "launch-test-1");
       assert.equal(host.current().jobStatusUnknown, true, "HTTP 0 必须进入状态未知");
       assert.equal(host.current().inFlightJobsRef.current.has("wf-1"), true, "状态未知必须保留原任务在途跟踪");
-      assert.equal(inFlightContexts().some((c) => c.jobId === "wf-1"), true, "状态未知必须保留全局急停在途目标");
 
       // 3) 轮询一次：状态查询查不到启动且作废接口返回 indeterminate（无法确认是否开始过）
       //    验证：void 请求携带 launch_id 与 record_id；收到 indeterminate 后必须停止轮询、记入 indeterminateWorkflowIds、
@@ -535,7 +532,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       resultVal = newPreviewResult;
       host.render(renderProps({ workflowId: "wf-2", result: newPreviewResult }));
       await flushTick(10);
-      assert.equal(host.current().inFlightJobsRef.current.has("wf-1"), true, "换新预览后旧任务仍须保留在途跟踪供急停使用");
+      assert.equal(host.current().inFlightJobsRef.current.has("wf-1"), true, "换新预览后旧任务仍须保留在途跟踪");
       assert.equal(oldPoll.stopped, false, "换新预览后旧任务轮询不得提前终止");
       // 推进旧任务到终态 completed
       await oldPoll.tick();
@@ -614,6 +611,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       // 7) 409 preview_machine_mismatch 保留原预览不覆盖 result 并弹警告
       workflowIdRef.current = "wf-mm";
       const originalMmResult = makePreviewResult("wf-mm");
+      originalMmResult.result.draw_lab.content_fingerprint = FP_B;
       resultVal = originalMmResult;
       host.render(renderProps({ active: true, workflowId: "wf-mm", result: originalMmResult }));
       host.current().setRepeatSend({ currentFingerprint: FP_B, lastAcceptedFingerprint: FP_A, movedMaterialAcknowledged: false });
@@ -665,6 +663,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
             success: true,
             result: {
               workflow_id: "wf-approval",
+              launch: { state: "started", launch_id: "launch-test-1", send_result: { running: true, lines_sent: 30, total_lines: 100 } },
               status: "sending",
               send_result: { running: true, lines_sent: 30, total_lines: 100 },
             },
@@ -726,15 +725,13 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       void busyVal;
     } finally {
       host.unmount();
-      clearInFlightTargets();
     }
   });
 });
 
 test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时那份图案；用户在画下一件时也不登记成新图；终态与轮询同一份", async () => {
   const FP_NEXT = "9".repeat(64);
-  for (const mode of ["lost", "restarted", "approval", "direct"]) {
-    clearInFlightTargets();
+  for (const mode of ["lost", "restarted", "approval", "direct", "rejected"]) {
     await withMockBrowser({}, async ({ storage }) => {
       const pollDriver = makeManualPollDriver();
       const form = makeNetworkForm();
@@ -750,7 +747,7 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
         restarted: { ok: false, status: 409, data: { success: false, result: "MOSS 重启过", detail: { error_code: "launch_before_restart" } } },
         approval: { ok: true, status: 202, data: { success: true, result: { status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 } } },
         direct: { ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-x", status: "sending", send_result: { success: true, running: true, target: "192.0.2.10:23" } } } },
-      }[mode];
+      }[mode === "rejected" ? "approval" : mode];
       const host = createHookHost(() => useDrawJob({
         active: true,
         form,
@@ -785,6 +782,13 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
         await flushTick(5);
         assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY) || "", mode === "direct" ? FP_A : "", `${mode}：没确认开刻前不登记`);
 
+        if (mode === "rejected") {
+          statusRecord = { ...resultVal.result, status: "preview_ready", launch: { launch_id: "launch-x", state: "rejected" } };
+          await pollDriver.latest().tick();
+          assert.equal(host.current().inFlightJobsRef.current.has("wf-x"), false);
+          assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), null);
+          return;
+        }
         // 用户已经在画下一件
         workflowIdRef.current = "wf-next";
         resultVal = { success: true, result: { workflow_id: "wf-next", status: "preview_ready", draw_lab: { content_fingerprint: FP_NEXT } } };
@@ -805,7 +809,83 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
         assert.equal(resultVal.result.workflow_id, "wf-next", `${mode}：不改下一件的显示`);
       } finally {
         host.unmount();
-        clearInFlightTargets();
+      }
+    });
+  }
+});
+
+test("【安全】useDrawJob：说不准的任务重新开刻成功后，接着刻不得要求换料或挪位置", async () => {
+  for (const mode of ["direct", "lost", "approval"]) {
+    await withMockBrowser({}, async () => {
+      const id = `wf-reburn-${mode}`;
+      const pollDriver = makeManualPollDriver();
+      const form = makeNetworkForm();
+      const connectionStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+      const confirms = [];
+      let resultVal = makePreviewResult(id);
+      const ok = (result, status = 200) => ({ ok: true, status, data: { success: true, result } });
+      let sendReply = { ok: false, status: 0, data: null };
+      let launch = { state: "indeterminate" };
+      const host = createHookHost(() => useDrawJob({
+        active: true,
+        form,
+        formRef: { current: form },
+        connectionStatus: connectionStatusRef.current,
+        connectionStatusRef,
+        dryRunStatus: { enabled: false },
+        workflowId: id,
+        workflowIdRef: { current: id },
+        result: resultVal,
+        setResult: (next) => { resultVal = typeof next === "function" ? next(resultVal) : next; },
+        previewStale: false,
+        previewStaleRef: { current: false },
+        hostReady: true,
+        summaryAllowsSend: true,
+        setBusy: () => {},
+        setStatus: () => {},
+        setFramingNote: () => {},
+        syncDrawStateToBackendRef: { current: () => {} },
+        localSessionAcceptedRef: { current: false },
+        postJsonFn: async (_url, body) => (body.action === "confirm_send" ? sendReply : ok({ workflow_id: id, status: "cancelled", launch })),
+        showAlertFn: async () => {},
+        showConfirmFn: async (_msg, opts) => { confirms.push(opts); return false; },
+        startJobPollingFn: pollDriver.startJobPollingFn,
+        createLaunchIdFn: () => `launch-${mode}-${sendReply.status}`,
+      }));
+      const send = async () => {
+        host.current().openSendConfirmation();
+        await flushTick(5);
+        await host.current().confirmSend(false);
+        await pollDriver.latest().tick();
+        await flushTick(5);
+        host.render({});
+      };
+      try {
+        host.render({});
+        await send();
+        assert.equal(host.current().indeterminateWorkflowIds.has(id), true);
+        host.current().setRepeatSend((cur) => setMovedMaterialAcknowledged(cur, true));
+        host.render({});
+        sendReply = {
+          direct: ok({ workflow_id: id, status: "sending", send_result: { success: true, running: true, target: "192.0.2.10:23" } }),
+          lost: { ok: false, status: 0, data: null },
+          approval: ok({ status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 }, 202),
+        }[mode];
+        launch = {
+          state: "finished",
+          terminal_status: "cancelled",
+          send_result: {
+            can_resume: true, resume_boundary_source: "device_hold_ln", resumable_from_line: 20,
+            lines_sent: 25, lines_completed: 20, total_lines: 100,
+          },
+        };
+        await send();
+        assert.equal(host.current().indeterminateWorkflowIds.has(id), false, `${mode}：确认开刻后清掉说不准`);
+        await host.current().resumeWorkflow();
+        assert.equal(confirms.length, 1, `${mode}：应弹出接着刻确认框`);
+        assert.equal(confirms[0].requireCheck || null, null, `${mode}：接着刻必须保持原位`);
+      } finally {
+        host.unmount();
       }
     });
   }

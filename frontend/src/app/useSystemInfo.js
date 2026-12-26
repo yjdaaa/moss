@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "../api/client.js";
-import { syncServerClockOffset } from "../approvalJobMonitor.js";
+import { syncLaunchGeneration } from "../approvalJobMonitor.js";
 import { isRemoteMode } from "../authSession.js";
 import { emitDeviceLog, syncVerifiedCapabilitiesFromSystemInfo } from "../deviceConnection.js";
 import { writeMachineMotion } from "../fillOptions.js";
@@ -71,9 +71,7 @@ export function useSystemInfo({
       });
       if (!cancelled && isCurrent() && res.ok && res.data?.success && res.data?.result?.mcp) {
         const result = res.data.result;
-        if (typeof result.server_time_ms === "number") {
-          syncServerClockOffset(result.server_time_ms);
-        }
+        syncLaunchGeneration(result.launch_generation);
         // 1. 核实过的机器能力
         const verifiedCaps = result.verified_connection_capabilities;
         if (verifiedCaps && typeof verifiedCaps === "object" && verifiedCaps.target_key) {

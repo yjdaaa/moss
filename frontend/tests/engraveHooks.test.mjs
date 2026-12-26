@@ -21,7 +21,6 @@ const {
 
 const appDialog = await ssrLoadModule("/src/appDialog.js");
 const estopBus = await ssrLoadModule("/src/estopBus.js");
-const { clearInFlightTargets, inFlightContexts } = await ssrLoadModule("/src/app/inFlightTargets.js");
 const { clearControllerOverridesForTest } = await ssrLoadModule("/src/workbenchParams.js");
 
 function fakeCalibration(overrides = {}) {
@@ -131,6 +130,11 @@ function sampleWorkflow(id = "wf-1", extra = {}) {
     ...extra,
   };
 }
+
+test.beforeEach(async () => {
+  const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
+  monitor.syncLaunchGeneration("a".repeat(32));
+});
 
 test("useEngraveDraft：无无限重渲染、屏蔽表面通用切下外框、回填关闭自定义并作废在途上传、卸载回收 blob URL", async () => {
   const revoked = [];
@@ -445,7 +449,6 @@ test("useEngraveFraming：固定不出光、无边框数据拒走、确认框开
 });
 
 test("useEngraveSend：三点复查、确认中预览变作废、重复刻强勾选、status===0 结果未知不报失败且保留急停目标", async () => {
-  clearInFlightTargets();
   clearControllerOverridesForTest();
   await withMockBrowser({}, async ({ storage }) => {
     const wf = sampleWorkflow("wf-send-1");
@@ -545,8 +548,6 @@ test("useEngraveSend：三点复查、确认中预览变作废、重复刻强勾
       assert.equal(host.current().overlayStatus, "running", "status===0 必须转 running 禁止重发，绝不标 failed");
       assert.match(host.current().pollSafetyNotice, /结果未知|断连或超时/);
       assert.equal(pollStarted, 1, "结果未知必须启动原任务状态轮询");
-      assert.equal(inFlightContexts().length, 1, "结果未知必须保留在途急停目标登记");
-      assert.equal(inFlightContexts()[0].jobId, "wf-send-1");
 
       // 4) 重复刻同一份 SHA：确认框必须强制勾选
       const repeatOpts = buildMakeConfirmDialogOptions({
@@ -587,7 +588,6 @@ test("useEngraveSend：三点复查、确认中预览变作废、重复刻强勾
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });
@@ -739,7 +739,6 @@ test("useLiveOverride / useEngraveFeedback / useRecentWorks / useGcodeExport 行
 });
 
 test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（取消发 A、急停含 A、B 禁发、A 终态结清），且结果未知时允许收起弹层", async () => {
-  clearInFlightTargets();
   await withMockBrowser({}, async () => {
     const wfA = sampleWorkflow("wf-A");
     const wfB = sampleWorkflow("wf-B", {
@@ -822,11 +821,6 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
       assert.equal(host.current().activeWorkflowId, "wf-A", "发送 hook 必须记住正在跑的任务编号 wf-A");
       assert.equal(host.current().isPreparing, false, "进入 running 后不再阻塞弹层关闭");
       assert.equal(pollStopped, false, "A 轮询应保持运行");
-      assert.deepEqual(
-        inFlightContexts().map((x) => x.jobId),
-        ["wf-A"],
-        "急停登记表应含 wf-A",
-      );
 
       // 2) A 正在刻期间生成新草稿 B 预览（触发 onResetRunState）
       wfRef.current = wfB;
@@ -836,11 +830,6 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
 
       assert.equal(pollStopped, false, "新预览 B 落地绝不能停掉在途任务 A 的轮询");
       assert.equal(host.current().activeWorkflowId, "wf-A", "新预览 B 落地后仍在跟踪 wf-A");
-      assert.deepEqual(
-        inFlightContexts().map((x) => x.jobId),
-        ["wf-A"],
-        "新预览 B 落地后急停登记表仍须保留 wf-A",
-      );
 
       // 3) 此时点取消（模拟 React onClick 传入事件对象），发出的必须是 A 的编号（绝不能发 wf-B 或把事件当编号）
       const cancelP = host.current().cancelJob({ type: "click", preventDefault() {} });
@@ -874,7 +863,6 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
       });
       await flushTick(10);
       assert.equal(pollStopped, true, "A 终态后轮询应停止");
-      assert.deepEqual(inFlightContexts(), [], "A 完成后急停目标应结清");
 
       // 6) 随后 B 提交返回 status===0（结果未知）：isPreparing 必须为 false（弹层可收起），且跟踪照旧
       nextSendResponse = { ok: false, status: 0, data: { success: false, result: "timeout" } };
@@ -886,16 +874,11 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
       assert.equal(host.current().overlayStatus, "running");
       assert.equal(host.current().activeWorkflowId, "wf-B");
       assert.equal(host.current().isPreparing, false, "结果未知时必须允许收起弹层，不得困住用户");
-      assert.deepEqual(
-        inFlightContexts().map((x) => x.jobId),
-        ["wf-B"],
-        "结果未知收起后急停目标仍保留 wf-B",
-      );
 
       // 7) A1：请求无回音时带 launch_id 查询——落盘/审批/建连期间即使反复返回 preview_ready 也不解锁；
       //    后端说不认识（unknown）时先调 /api/launches/void，只有后端确认 voided 才结清并解锁重试
       const confirmReqB = posts.filter((p) => p.body?.action === "confirm_send").at(-1);
-      assert.match(confirmReqB?.body?.launch_id || "", /^lnch-\d+-[a-z0-9_-]+$/i, "开刻请求必须带 launch_id");
+      assert.match(confirmReqB?.body?.launch_id || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]+$/i, "开刻请求必须带 launch_id");
       const launchIdB = confirmReqB.body.launch_id;
 
       // 后端仍在落盘 / 等待审批：无论查多少次、过多久，绝不解锁
@@ -916,7 +899,6 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
         await flushTick(10);
         assert.equal(host.current().overlayStatus, "running", `${phase} 期间绝不能过早解锁`);
         assert.equal(pollStopped, false);
-        assert.deepEqual(inFlightContexts().map((x) => x.jobId), ["wf-B"]);
         assert.match(host.current().pollSafetyNotice, /状态未知/);
       }
 
@@ -938,14 +920,12 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
       assert.equal(host.current().overlayStatus, "pending", "确认作废后必须恢复可开刻");
       assert.equal(host.current().isJobActive, false);
       assert.equal(host.current().activeWorkflowId, "");
-      assert.deepEqual(inFlightContexts(), [], "确认作废后必须结清急停目标登记");
       assert.match(host.current().pollSafetyNotice, /没有发出去.*可以重试/);
       assert.ok(alerts.some((a) => /没有发出去.*可以重试/.test(a.message)));
     } finally {
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });
@@ -1072,7 +1052,6 @@ test("【安全】回归 4：照片默认正中间显式传 origin 且进签名�
 });
 
 test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 行写明第 40 行，确认期换目标/急停/机器被占拦截，发出前登记且终态结清", async () => {
-  clearInFlightTargets();
   clearControllerOverridesForTest();
   await withMockBrowser({}, async () => {
     const wfRef = { current: null };
@@ -1111,7 +1090,6 @@ test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 �
 
     const posts = [];
     const alerts = [];
-    let inFlightAtSendTime = [];
     let pollCallback = null;
     let pollStopped = false;
 
@@ -1132,7 +1110,6 @@ test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 �
         connectionStatusRef: connStatusRef,
         confirmStyle: "sheet",
         postJsonFn: async (url, body) => {
-          inFlightAtSendTime = inFlightContexts().map((x) => x.jobId);
           posts.push({ url, body });
           return {
             ok: true,
@@ -1231,8 +1208,6 @@ test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 �
       assert.equal(posts[0].body.action, "resume");
       assert.equal(posts[0].body.workflow_id, "wf-resume-40");
       assert.equal(posts[0].body.confirmed, true);
-      assert.deepEqual(inFlightAtSendTime, ["wf-resume-40"], "发出 resume 请求前必须先登记在途急停目标");
-      assert.deepEqual(inFlightContexts().map((x) => x.jobId), ["wf-resume-40"]);
       assert.equal(typeof pollCallback, "function", "续刻启动后必须开始轮询");
 
       // 模拟轮询返回 completed 终态：停止轮询并结清在途急停目标
@@ -1250,18 +1225,15 @@ test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 �
       });
       await flushTick(15);
       assert.equal(pollStopped, true, "完成后应停止轮询");
-      assert.deepEqual(inFlightContexts(), [], "完成后必须结清在途急停目标");
     } finally {
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });
 
 test("【安全】空跑确认框防真出光：确认后/自动连接后空跑关闭均拦截不发，保持空跑则带 require_dry_run: true", async () => {
-  clearInFlightTargets();
   await withMockBrowser({}, async () => {
     const wf = sampleWorkflow("wf-dry-guard");
     const wfRef = { current: wf };
@@ -1377,13 +1349,11 @@ test("【安全】空跑确认框防真出光：确认后/自动连接后空跑�
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });
 
 test("【安全】开刻新任务前清空上一件的进度和断点（不串断点），且外壳 activeJobs 有其他任务时拦截开刻", async () => {
-  clearInFlightTargets();
   await withMockBrowser({}, async () => {
     const wfA = sampleWorkflow("wf-old-a");
     const wfB = sampleWorkflow("wf-new-b", {
@@ -1503,13 +1473,11 @@ test("【安全】开刻新任务前清空上一件的进度和断点（不串�
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });
 
 test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不串上一件 A 的断点，仅作废后解锁", async () => {
-  clearInFlightTargets();
   await withMockBrowser({}, async () => {
     const wfA = sampleWorkflow("wf-prev-a");
     const wfB = sampleWorkflow("wf-resume-b", {
@@ -1599,7 +1567,7 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
 
       const resumeReq = posts.find((p) => p.body?.action === "resume");
       assert.ok(resumeReq, "应发出 resume 请求");
-      assert.match(resumeReq.body.launch_id || "", /^lnch-\d+-[a-z0-9_-]+$/i, "resume 必须携带 launch_id");
+      assert.match(resumeReq.body.launch_id || "", /^lnch-[a-f0-9]{32}-[a-z0-9_-]+$/i, "resume 必须携带 launch_id");
       const lid = resumeReq.body.launch_id;
 
       // A5：结果未知时进度必须取目标任务 B（15 / 200），绝不能串上一件 A 的 88 / 100！
@@ -1646,7 +1614,6 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });
@@ -1655,8 +1622,8 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
   const { LAST_SENT_SHA_KEY } = await ssrLoadModule("/src/repeatSendGuard.js");
   const SHA_X = "7".repeat(64);
   for (const mode of ["lost", "restarted", "approval"]) {
+    (await ssrLoadModule("/src/approvalJobMonitor.js")).syncLaunchGeneration("a".repeat(32));
     await withMockBrowser({}, async ({ storage }) => {
-      clearInFlightTargets();
       const wf = sampleWorkflow("wf-x", {
         status: "preview_ready",
         confirmation_snapshot: { gcode_sha256: SHA_X },
@@ -1711,6 +1678,18 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
 
         // 用户已经换成下一件
         wfRef.current = sampleWorkflow("wf-next", { confirmation_snapshot: { gcode_sha256: "8".repeat(64) } });
+        if (mode === "approval") {
+          host.render({});
+          const next = host.current().startSend();
+          await flushTick(10);
+          appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+          await next;
+          assert.equal(polls.length, 2);
+          assert.equal(polls[0].stopped, false, "第二张卡不能取消第一张监听");
+          statusLaunch = { state: "rejected" };
+          await polls[1].tick();
+          assert.equal(polls[1].stopped, true);
+        }
         statusLaunch = { state: "finished", terminal_status: "completed", send_result: { success: true, lines_sent: 5, total_lines: 5 } };
         await polls[0].tick();
         await flushTick(5);
@@ -1718,11 +1697,20 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
         assert.equal(storage.getItem(LAST_SENT_SHA_KEY), SHA_X, `${mode}：登记原来那份`);
         host.render({});
         assert.equal(host.current().lastSentSha256, SHA_X, mode);
+        if (mode === "approval") {
+          const guard = await ssrLoadModule("/src/repeatSendGuard.js");
+          const sending = host.current().startSend();
+          await flushTick(10);
+          const dialog = appDialog.getCurrentDialog();
+          guard.registerLaunchedDesign({ workflowId: "wf-other", gcodeSha: "8".repeat(64) });
+          appDialog.resolveDialog(dialog.id, true);
+          await sending;
+          assert.equal(polls.length, 2, "确认期间刚刻过相同刀路，必须拦截并重新确认");
+        }
       } finally {
         host.unmount();
         unsub();
         appDialog.resetDialogs();
-        clearInFlightTargets();
       }
     });
   }
@@ -1731,7 +1719,6 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
 test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清并强制工作台/创作弹层/接着刻勾选换料", async () => {
   for (const confirmStyle of ["legacy", "sheet"]) {
     await withMockBrowser({}, async () => {
-      clearInFlightTargets();
       const wf = sampleWorkflow(`wf-indet-${confirmStyle}`, {
         status: "preview_ready",
         confirmation_snapshot: { gcode_sha256: "c".repeat(64) },
@@ -1822,7 +1809,6 @@ test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清
         await flushTick(10);
         assert.equal(pollStopped, true, `${confirmStyle}: indeterminate 必须停止自动重试`);
         assert.equal(host.current().overlayStatus, "pending", `${confirmStyle}: indeterminate 必须结清跟踪`);
-        assert.deepEqual(inFlightContexts(), [], `${confirmStyle}: indeterminate 必须结清在途跟踪`);
         assert.ok(
           alerts.some((a) => a.message.includes("无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻")),
           `${confirmStyle}: 必须给出核实提示`,
@@ -1934,18 +1920,91 @@ test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清
         host.unmount();
         appDialog.resetDialogs();
         unsub();
-        clearInFlightTargets();
       }
     });
   }
 });
 
-test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id 都已按服务器时间校准，注入时钟也不绕过校准", async () => {
+test("【安全】说不准的任务重新开刻成功后，取消再接着刻不得要求换料或挪位置", async () => {
+  const { syncLaunchGeneration } = await ssrLoadModule("/src/approvalJobMonitor.js");
+  for (const mode of ["direct", "lost", "approval"]) {
+    syncLaunchGeneration("a".repeat(32));
+    await withMockBrowser({}, async () => {
+      const id = `wf-reburn-${mode}`;
+      const sha = "5".repeat(64);
+      const wf = sampleWorkflow(id, { status: "preview_ready", confirmation_snapshot: { gcode_sha256: sha }, artifacts: { gcode_sha256: sha, gcode_lines: 100 } });
+      const halted = {
+        can_resume: true, resumable_from_line: 30, resume_boundary_source: "device_hold_ln",
+        lines_sent: 30, lines_completed: 30, total_lines: 100, target: "192.0.2.10:23",
+      };
+      const ok = (result, status = 200) => ({ ok: true, status, data: { success: true, result } });
+      const replies = {
+        direct: ok({ ...wf, status: "sending", send_result: { success: true, running: true, total_lines: 100, target: "192.0.2.10:23" } }),
+        lost: { ok: false, status: 0, data: null },
+        approval: ok({ status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 }, 202),
+      };
+      let sendReply = { ok: false, status: 409, data: { success: false, detail: { error_code: "launch_before_restart" } } };
+      let launch = { state: "indeterminate" };
+      const polls = [];
+      const unsub = appDialog.subscribe(() => {});
+      const host = createHookHost(() => useEngraveSend({
+        workflowRef: { current: wf },
+        previewStaleRef: { current: false },
+        previewBusyRef: { current: false },
+        currentWorkflowId: id,
+        currentSignature: "sig",
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 100,
+        connectionFormRef: { current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" } },
+        deviceConnectionRef: { current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 } },
+        connectionStatusRef: { current: { connected: true, targetKey: "network:192.0.2.10:23" } },
+        confirmStyle: "sheet",
+        postJsonFn: async (_url, body) => (body.action === "confirm_send" ? sendReply : ok({ workflow_id: id, status: "cancelled", launch })),
+        showAlertFn: async () => {},
+        startJobPollingFn: (fetchFn, onRes) => {
+          polls.push(async () => onRes(await fetchFn()));
+          return () => {};
+        },
+      }));
+      const send = async () => {
+        const pending = host.current().startSend();
+        await flushTick(10);
+        const dialog = appDialog.getCurrentDialog();
+        appDialog.resolveDialog(dialog.id, true);
+        await pending;
+        await polls.at(-1)();
+        await flushTick(5);
+        return dialog;
+      };
+      try {
+        host.render({});
+        await send();
+        syncLaunchGeneration("b".repeat(32));
+        sendReply = replies[mode];
+        launch = { state: "finished", terminal_status: "cancelled", send_result: halted };
+        assert.ok((await send()).requireCheck, `${mode}：说不准时重新开刻必须勾选`);
+
+        const resume = host.current().resumeSend({ workflow: { ...wf, status: "cancelled", send_result: halted }, status: "cancelled" });
+        await flushTick(10);
+        const dialog = appDialog.getCurrentDialog();
+        assert.ok(dialog, `${mode}：应弹出接着刻确认框`);
+        assert.equal(dialog.requireCheck || null, null, `${mode}：接着刻必须保持原位，不能让用户挪料`);
+        appDialog.resolveDialog(dialog.id, false);
+        await resume;
+      } finally {
+        host.unmount();
+        unsub();
+        appDialog.resetDialogs();
+      }
+    });
+  }
+});
+
+test("启动编号使用服务代次", async () => {
   const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
-  const TEN_MIN_MS = 10 * 60 * 1000;
 
   await withMockBrowser({}, async () => {
-    clearInFlightTargets();
     const wf = sampleWorkflow("wf-clock-1", {
       status: "preview_ready",
       confirmation_snapshot: { gcode_sha256: "e".repeat(64) },
@@ -1976,7 +2035,7 @@ test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id �
     const posts = [];
     const unsub = appDialog.subscribe(() => {});
 
-    const host = createHookHost((props) =>
+    const host = createHookHost(() =>
       useEngraveSend({
         workflowRef: wfRef,
         previewStaleRef: staleRef,
@@ -1991,7 +2050,6 @@ test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id �
         deviceConnectionRef: devConnRef,
         connectionStatusRef: connStatusRef,
         confirmStyle: "sheet",
-        ...(props.nowFn ? { nowFn: props.nowFn } : {}),
         postJsonFn: async (url, body) => {
           posts.push({ url, body });
           return { ok: false, status: 400, data: { success: false, result: "stop" } };
@@ -2001,55 +2059,28 @@ test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id �
       }),
     );
 
-    const parseTs = (lid) => Number(String(lid || "").split("-")[1]);
     try {
-      const localBase = Date.now();
-      monitor.syncServerClockOffset(localBase + TEN_MIN_MS, localBase);
+      monitor.syncLaunchGeneration("b".repeat(32));
       host.render({});
-
-      // 1. 真实调用开刻（不传 nowFn）：必须带 +10 分钟校准
       const p1 = host.current().startSend();
       await flushTick(10);
       appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
       await p1;
       await flushTick(10);
       const sendLid = posts.find((p) => p.body?.action === "confirm_send")?.body?.launch_id;
-      const sendTs = parseTs(sendLid);
-      assert.ok(
-        Math.abs(sendTs - (Date.now() + TEN_MIN_MS)) < 5000,
-        `开刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${sendLid}, now=${Date.now()}`,
-      );
-
-      // 2. 真实调用接着刻（不传 nowFn）：同样必须带 +10 分钟校准
+      assert.match(sendLid, /^lnch-b{32}-/);
       const p2 = host.current().resumeSend({ workflow: wfRes, status: "cancelled" });
       await flushTick(10);
       appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
       await p2;
       await flushTick(10);
       const resumeLid = posts.find((p) => p.body?.action === "resume")?.body?.launch_id;
-      const resumeTs = parseTs(resumeLid);
-      assert.ok(
-        Math.abs(resumeTs - (Date.now() + TEN_MIN_MS)) < 5000,
-        `接着刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${resumeLid}, now=${Date.now()}`,
-      );
-
-      // 3. 测试注入固定时钟 nowFn：仍叠加校准偏移，绝不绕过校准
-      const fixedLocal = 1_750_000_000_000;
-      monitor.syncServerClockOffset(fixedLocal + TEN_MIN_MS, fixedLocal);
-      host.render({ nowFn: () => fixedLocal });
-      const p3 = host.current().startSend();
-      await flushTick(10);
-      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
-      await p3;
-      await flushTick(10);
-      const injectedLid = posts.filter((p) => p.body?.action === "confirm_send").at(-1)?.body?.launch_id;
-      assert.equal(parseTs(injectedLid), fixedLocal + TEN_MIN_MS, "注入固定时钟时也必须叠加时钟校准偏移");
+      assert.match(resumeLid, /^lnch-b{32}-/);
+      assert.notEqual(sendLid, resumeLid);
     } finally {
-      monitor.syncServerClockOffset(Date.now(), Date.now());
       host.unmount();
       appDialog.resetDialogs();
       unsub();
-      clearInFlightTargets();
     }
   });
 });

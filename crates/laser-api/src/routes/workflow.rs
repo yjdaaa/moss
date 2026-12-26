@@ -795,7 +795,7 @@ impl ApiService {
                 }
             }
         }
-        // 发送/续雕门禁前置：收到带 `launch_id` 的请求先于任何等待登记启动状态（r142），
+        // 发送/续雕门禁前置：收到带 `launch_id` 的请求先于任何等待登记启动状态（r147），
         // 再阻塞等待 `defer_gcode=true` 后台物化原子落盘并冻结 SHA-256，
         // 随后由既有 `build_send_preflight` + `authorize_send` 重读物理文件重算 SHA-256 执行全部发送门禁
         let requires_materialized_gcode = route == "/api/text-task/send"
@@ -811,6 +811,9 @@ impl ApiService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        if let Some(id) = &target_wf_id_for_launch {
+            self.retry_unlaunched_restore(id);
+        }
         let mut launch_guard: Option<crate::jobs::LaunchRequestGuard> = None;
         if requires_materialized_gcode
             && !matches!(ctx, laser_contracts::CallerContext::Approval { .. })

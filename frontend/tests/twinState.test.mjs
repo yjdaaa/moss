@@ -25,9 +25,7 @@ import {
   TWIN_MATERIAL_STORAGE_KEY,
   loadTwinMaterialConfig,
   saveTwinMaterialConfig,
-  twinEstopContext,
 } from "../src/twinState.js";
-import { stopPageTarget } from "../src/globalEstop.js";
 
 test("parseGcodeWords 忽略注释与系统指令并提取模态参数", () => {
   assert.deepEqual(parseGcodeWords("; header comment"), []);
@@ -295,42 +293,6 @@ test("数字孪生：连接参数按模式隔离，页面内急停在非运行�
   });
   assert.equal("port" in netConn, false);
 
-  // 运行中任务：先按 job_id，再按任务自己记下的设备（与工作台 / 画板同一机制）
-  assert.deepEqual(
-    twinEstopContext({
-      isJobRunning: true,
-      selectedWorkflowId: " wf-live-1 ",
-      recordedTarget: "192.168.1.50:2323",
-    }),
-    { jobId: "wf-live-1", target: { connection_mode: "network", host: "192.168.1.50", telnet_port: 2323 } },
-  );
-
-  // 已完成或仅预览任务 (!isJobRunning)：绝不带旧 job_id 与旧设备，由页面补上按下那一刻连着的设备
-  assert.equal(
-    twinEstopContext({ isJobRunning: false, selectedWorkflowId: "wf-completed-old", recordedTarget: "192.168.1.50:2323" }),
-    null,
-  );
-});
-
-test("数字孪生急停：任务通道失败时按任务记下的设备补发 0x18，只走 safe-action", async () => {
-  const calls = [];
-  const context = twinEstopContext({
-    isJobRunning: true,
-    selectedWorkflowId: "wf-live-2",
-    recordedTarget: "127.0.0.1:2302",
-  });
-  const outcome = await stopPageTarget(async (path, body) => {
-    calls.push({ path, body });
-    return body.job_id
-      ? { ok: false, status: 0, timedOut: true, data: { success: false, result: "请求超时" } }
-      : { ok: true, data: { success: true, result: "急停 0x18 已发送到 127.0.0.1:2302" } };
-  }, context);
-  assert.equal(outcome.kind, "sent");
-  assert.equal(outcome.via, "target");
-  assert.deepEqual(calls, [
-    { path: "/api/safe-action", body: { action: "emergency_stop", confirmed: true, job_id: "wf-live-2", connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 } },
-    { path: "/api/safe-action", body: { action: "emergency_stop", confirmed: true, connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 } },
-  ]);
 });
 
 test("数字孪生：安全开关状态仅根据后端真实 features 判定，缺特征记为 unknown 且绝不误报无限位开关；Z 轴不读不存在的 axes", () => {

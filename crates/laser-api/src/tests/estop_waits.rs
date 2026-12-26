@@ -575,3 +575,130 @@ fn estop_by_job_id_resolves_launching_jobs_and_falls_back_when_unknown() {
     estop(&rig.service, serde_json::json!({"job_id": "wf-gone"}));
     assert_eq!((epoch("127.0.0.1:2301"), epoch("127.0.0.1:2302")), (2, 1));
 }
+
+/// 每台设备收到的实时字节各记各的，用来核对急停到底发给了哪台；连接一律用假设备。
+fn estop_target_rig() -> (ApiService, Arc<Mutex<Vec<String>>>) {
+    let stopped = Arc::new(Mutex::new(Vec::new()));
+    let log = stopped.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_transport_factory(Arc::new(move |spec: &laser_device::ConnectionSpec| {
+        log.lock().unwrap().push(spec.canonical_target_key());
+        Ok(Box::new(laser_device::FakeGrbl::new(Vec::<String>::new()))
+            as Box<dyn laser_device::DeviceTransport>)
+    }));
+    (service, stopped)
+}
+
+fn tcp(host: &str) -> laser_device::ConnectionSpec {
+    laser_device::ConnectionSpec::Tcp {
+        host: host.into(),
+        port: 23,
+    }
+}
+
+const ESTOP_ENV_CHILD: &str = "MOSS_TEST_ESTOP_ENV_CHILD";
+
+/// 不带地址的急停发给后端现在连着的那台，连着的优先于 `.env` 默认设备；没连着才退回 `.env`。
+/// 环境变量是进程级的，放到子进程里设，避免影响并行的其他测试。
+#[test]
+fn untargeted_estop_prefers_connected_machine_over_env_default() {
+    if std::env::var_os(ESTOP_ENV_CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::estop_waits::untargeted_estop_prefers_connected_machine_over_env_default",
+            ])
+            .env(ESTOP_ENV_CHILD, "1")
+            .env("LASER_DEFAULT_CONNECTION_MODE", "network")
+            .env("LASER_NETWORK_HOST", "192.0.2.99")
+            .env("LASER_NETWORK_TELNET_PORT", "23")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    for action in ["emergency_stop", "soft_reset"] {
+        let (service, stopped) = estop_target_rig();
+        let body = serde_json::json!({"action": action, "confirmed": true});
+
+        service.set_laser_connected_spec(&tcp("192.0.2.1"));
+        let (status, reply) = desktop(&service, "/api/safe-action", body.clone());
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(*stopped.lock().unwrap(), ["192.0.2.1:23"], "{action}");
+        assert!(
+            reply["result"].as_str().unwrap().contains("192.0.2.1:23"),
+            "{reply}"
+        );
+
+        // 语音急停不经 HTTP 路由时也走同一条规则
+        stopped.lock().unwrap().clear();
+        let args = serde_json::from_value(body.clone()).unwrap();
+        let voice = service.handle_safe_action(&args, &laser_contracts::CallerContext::Desktop);
+        assert!(voice.success, "{voice:?}");
+        assert_eq!(*stopped.lock().unwrap(), ["192.0.2.1:23"], "{action}");
+
+        stopped.lock().unwrap().clear();
+        service.set_laser_connected(false);
+        assert_eq!(desktop(&service, "/api/safe-action", body).0, 200);
+        assert_eq!(*stopped.lock().unwrap(), ["192.0.2.99:23"], "{action}");
+    }
+}
+
+/// 不带地址的软复位仍只发给唯一在刻的那台（全停只用于急停，见 `estop_targets.rs`）。
+#[test]
+fn untargeted_soft_reset_still_prefers_running_job_over_connected_machine() {
+    let (service, opened) = estop_target_rig();
+    service.set_laser_connected_spec(&tcp("192.0.2.1"));
+    let device = laser_device::FakeGrbl::new(Vec::<String>::new());
+    service.active_jobs.lock().unwrap().insert(
+        "wf-running".into(),
+        Arc::new(ActiveJob {
+            workflow_id: "wf-running".into(),
+            mode: "network",
+            target: "192.0.2.2:23".into(),
+            cancel: Default::default(),
+            progress: Default::default(),
+            transport: Arc::new(device),
+            started_at: Instant::now(),
+            spec: None,
+        }),
+    );
+    let (status, reply) = desktop(
+        &service,
+        "/api/safe-action",
+        serde_json::json!({"action": "soft_reset", "confirmed": true}),
+    );
+    assert_eq!(status, 200, "{reply}");
+    assert!(
+        reply["result"].as_str().unwrap().contains("192.0.2.2:23"),
+        "{reply}"
+    );
+    assert!(opened.lock().unwrap().is_empty(), "不得另外去连别的设备");
+}
+
+/// 界面不知道该停哪台时按的急停，等着启动的请求不论在哪台设备上都要作废。
+#[test]
+fn startup_candidate_estop_voids_pending_requests_on_every_machine() {
+    let rig = rig(false);
+    put_workflow(&rig, "wf-startup-estop", "preview_ready");
+    let outcome = request_while_materializing(
+        &rig,
+        "wf-startup-estop",
+        "/api/workflow",
+        workflow_body("wf-startup-estop", "confirm_send"),
+        |service| {
+            estop(
+                service,
+                serde_json::json!({
+                    "startup_candidate": {
+                        "connection_mode": "network", "host": "192.0.2.2", "telnet_port": 23
+                    }
+                }),
+            )
+        },
+    );
+    assert_estop_pressed(&outcome, "启动急停");
+}

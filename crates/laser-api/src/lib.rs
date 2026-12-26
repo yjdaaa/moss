@@ -55,6 +55,7 @@ mod draw_ai;
 mod draw_ai_cloud;
 mod draw_state;
 mod engrave_route;
+mod estop;
 mod events;
 mod files;
 mod gcode_materializer;
@@ -89,6 +90,7 @@ pub use ai_providers::{TrustedSlotTestError, TrustedSlotTestReject, TrustedSlotT
 pub use auth::*;
 pub use camera::{VoiceCameraError, VoiceCameraFrame, VoiceCameraMjpegStatus};
 pub use connection::*;
+use estop::*;
 pub use events::*;
 pub use files::*;
 use generation::*;
@@ -145,6 +147,10 @@ pub struct ApiService {
     uncertain_jobs: UncertainJobs,
     /// 跨后续走边框 / 非气泵作业持续保留的“请手动关闭气泵”提醒表，直至操作者显式确认。
     manual_air_off_alerts: ManualAirOffAlerts,
+    #[cfg(test)]
+    fail_next_send_spawn: std::sync::atomic::AtomicBool,
+    pending_restores: std::sync::Mutex<HashMap<String, SavedSendingRecord>>,
+    launch_generation: String,
     launching_workflows: LaunchReservations,
     /// 启动编号状态变更条件变量（与 `launching_workflows` 互斥锁配对，供并发 `void` 在 `Connecting` 阶段等待原子落定）。
     launch_cv: std::sync::Arc<std::sync::Condvar>,
@@ -204,6 +210,8 @@ pub struct ApiService {
         std::sync::Arc<std::sync::RwLock<Option<service::ConnectedTargetState>>>,
     /// 后台巡检检出物理拔线或网络掉线时记录的最近一次被动断连通知（重新连上、手动断开或切目标时清空）。
     last_laser_disconnect: std::sync::RwLock<Option<service::LaserDisconnectNotice>>,
+    /// 用户最近一次主动断开的时刻，重新连上后清空：在它之前打开的页面，急停不按启动地址去连。
+    user_disconnected_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// 工作台点“连接设备”后保持不挂断的持久传输通道（多设备同连单台激光机时借出执行本地动作，空闲时由守护线程发单字节 `?` 同步状态）。
     persistent_session: service::PersistentSessionSlot,
     /// 最近一次从激光控制器读回的实时状态报告（供 `/api/system/info` 多端同步展示与防撞机门禁使用）。

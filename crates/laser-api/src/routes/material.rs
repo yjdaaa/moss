@@ -253,15 +253,18 @@ impl ApiService {
         if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
             object.remove("_launch_id");
         }
+        let cal_id = object
+            .get("calibration_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(id) = &cal_id {
+            self.retry_unlaunched_restore(id);
+        }
         let mut launch_guard = if !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
             match crate::jobs::extract_optional_launch_id(&object) {
                 Ok(Some(lid)) => {
-                    let cal_id = object
-                        .get("calibration_id")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
                     match self.begin_launch(&lid, cal_id, crate::jobs::LaunchPhase::Connecting) {
                         Ok(guard) => {
                             object.insert(
@@ -313,6 +316,7 @@ impl ApiService {
         if calibration_id.is_empty() {
             return http_json(400, failure("calibration_id 不能为空", None));
         }
+        self.retry_unlaunched_restore(calibration_id);
         let launch_view = match crate::jobs::extract_optional_launch_id(&object) {
             Ok(Some(lid)) => match self.launch_status_json(&lid, Some(calibration_id)) {
                 Ok(view) => Some(view),
@@ -323,12 +327,12 @@ impl ApiService {
         };
         match self.load_calibration(calibration_id) {
             Some(mut record) => {
-                if !crate::jobs::launch_view_finished(launch_view.as_ref()) {
-                    overlay_live_progress(&mut record, &self.active_jobs, calibration_id);
-                }
-                if let (Some(view), Some(map)) = (launch_view, record.as_object_mut()) {
-                    map.insert("launch".into(), view);
-                }
+                crate::jobs::project_launch_progress(
+                    &mut record,
+                    &self.active_jobs,
+                    calibration_id,
+                    launch_view,
+                );
                 http_json(200, success(record))
             }
             None => http_json(404, failure("未找到标定矩阵", None)),

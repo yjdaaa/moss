@@ -180,6 +180,7 @@ function createFakeBackend({ failBootstrapOnce = false } = {}) {
       const json = (body, status = 200) =>
         route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
+      if (url.pathname === "/api/system/info") return json({ success: true, result: { launch_generation: "a".repeat(32) } });
       if (url.pathname === "/preview") {
         return route.fulfill({ status: 200, contentType: "image/png", body: TINY_PNG_BYTES });
       }

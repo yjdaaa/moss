@@ -196,7 +196,6 @@ test("useApprovalQueue：非桌面端零请求；勾选锁、换卡/急停清勾
   // 2b. 完整安全链路：勾选门禁 + E5 批准在途急停补发 + 失败锁卡 + 家居拒绝 + 正在跟踪任务时不自动弹
   await withMockBrowser({}, async ({ win }) => {
     const nowSec = Math.floor(Date.now() / 1000);
-    const estopCalls = [];
     const startedJobs = [];
     const openChanges = [];
     const homeCancels = [];
@@ -263,10 +262,6 @@ test("useApprovalQueue：非桌面端零请求；勾选锁、换卡/急停清勾
           return Promise.resolve({ ok: true, data: { success: true, result: {} } });
         },
         fetchPreviewFn: async () => "",
-        sendEstopFn: async (path, body) => {
-          estopCalls.push({ path, body });
-          return { ok: true, data: { success: true, result: "0x18" } };
-        },
         cancelHomeApprovalFn: async (payload) => {
           homeCancels.push(payload);
           return { status: "rejected" };
@@ -284,7 +279,7 @@ test("useApprovalQueue：非桌面端零请求；勾选锁、换卡/急停清勾
       await host.current().approve();
       assert.equal(approveResolver, null, "未勾选现场确认不得发出批准请求");
 
-      // 勾选后提交批准；请求在途期间按下急停 → E5 必须按 job_id 补发急停并清空勾选与收起弹窗
+      // 勾选后提交批准；请求在途期间按下急停 → 清空勾选并收起弹窗（作废等着启动的请求由后端统一做）
       host.current().setChecked(true);
       await flushTick(10);
       const approvePromise = host.current().approve();
@@ -293,9 +288,6 @@ test("useApprovalQueue：非桌面端零请求；勾选锁、换卡/急停清勾
 
       announceEstopPressed(win);
       await flushTick(10);
-      assert.deepEqual(estopCalls, [
-        { path: "/api/safe-action", body: { action: "emergency_stop", confirmed: true, job_id: "wf-101" } },
-      ]);
       assert.equal(host.current().checked, false, "按急停后必须清空现场确认勾选");
       assert.equal(openChanges.at(-1), false, "按急停后必须收起审批卡");
 
@@ -423,20 +415,17 @@ test("A4 useApprovalQueue：空跑变化清空现场确认勾选，批准请求�
 // 3. jobs/useTrackedJob.js：workflow/calibration 轮询、取消与顶栏急停认领
 // ============================================================================
 
-test("useTrackedJob：跟踪 workflow 与 calibration、响应顶栏急停认领并忽略已完成任务", async () => {
+test("useTrackedJob：跟踪 workflow 与 calibration；急停按钮不指明机器，取消试刻只停这一个任务", async () => {
   const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
-  const { requestEmergencyStop } = await ssrLoadModule("/src/estopBus.js");
 
-  await withMockBrowser({}, async ({ win }) => {
+  await withMockBrowser({}, async () => {
     const polledUrls = [];
     const cancelPosts = [];
     const estopCalls = [];
-    const estopResults = [];
     let pollCb = null;
 
     const host = createHookHost(() =>
       useTrackedJob({
-        eventTarget: win,
         postJsonFn: async (url, body) => {
           if (body?.action === "cancel") {
             cancelPosts.push({ url, body });
@@ -445,13 +434,9 @@ test("useTrackedJob：跟踪 workflow 与 calibration、响应顶栏急停认领
           polledUrls.push({ url, body });
           return { ok: true, data: { success: true, result: { status: "sending" } } };
         },
-        sendEstopFn: async (path, body) => {
-          estopCalls.push({ path, body });
-          return { ok: true, data: { success: true, result: "0x18 已写出" } };
-        },
-        trackEstopFn: (fn) => fn(),
-        showEstopResultFn: async (msg, opts) => {
-          estopResults.push({ msg, opts });
+        pressEstopFn: async (options) => {
+          estopCalls.push(options);
+          return { sent: true, message: "0x18 已写出" };
         },
         startPollingFn: (fetchFn, onResult) => {
           pollCb = { fetchFn, onResult };
@@ -470,27 +455,19 @@ test("useTrackedJob：跟踪 workflow 与 calibration、响应顶栏急停认领
       assert.equal(polledUrls.at(-1)?.url, "/api/workflow");
       assert.equal(polledUrls.at(-1)?.body?.workflow_id, "wf-track-1");
 
-      // 顶栏急停广播：认领该任务并写出 0x18
-      requestEmergencyStop(win);
+      await host.current().emergencyStop();
       await flushTick(15);
-      assert.equal(estopCalls.length, 1);
-      assert.equal(estopCalls[0].body.job_id, "wf-track-1");
-      assert.equal(estopCalls[0].body.host, "127.0.0.1");
-      assert.equal(estopResults.at(-1)?.opts?.title, "已发送急停 0x18");
+      assert.deepEqual(estopCalls, [undefined], "停哪几台由后端决定");
 
       // workflow 取消走 /api/workflow { cancel }
       await host.current().cancel();
       assert.deepEqual(cancelPosts, [{ url: "/api/workflow", body: { action: "cancel", workflow_id: "wf-track-1" } }]);
 
-      // 任务进入 completed 终态后，不再认领顶栏急停
       pollCb.onResult({ ok: true, data: { success: true, result: { status: "completed" } } });
       await flushTick(15);
       assert.equal(host.current().job?.status, "completed");
-      requestEmergencyStop(win);
-      await flushTick(10);
-      assert.equal(estopCalls.length, 1, "已完成的任务不得再认领急停");
 
-      // 2. 启动 calibration 跟踪：轮询走 /api/material-lab/status，cancel 退化为急停
+      // 2. 启动 calibration 跟踪：轮询走 /api/material-lab/status，cancel 按任务编号急停
       host.current().start({ kind: "calibration", id: "cal-1", status: "sending", target: "COM4@115200" });
       await flushTick(15);
       assert.equal(polledUrls.at(-1)?.url, "/api/material-lab/status");
@@ -499,8 +476,7 @@ test("useTrackedJob：跟踪 workflow 与 calibration、响应顶栏急停认领
       await host.current().cancel();
       await flushTick(10);
       assert.equal(estopCalls.length, 2, "标定任务取消走急停");
-      assert.equal(estopCalls[1].body.job_id, "cal-1");
-      assert.equal(estopCalls[1].body.port, "COM4");
+      assert.equal(estopCalls[1].job.id, "cal-1");
 
       // clear 清空
       host.current().clear();

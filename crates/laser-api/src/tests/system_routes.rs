@@ -4193,6 +4193,7 @@ fn r81_connection_check_preserves_connected_on_active_busy_uncertain_and_clears_
         }),
         cancel: laser_device::CancellationToken::default(),
         transport: std::sync::Mutex::new(Some(fake_transport.clone())),
+        discarded: Default::default(),
         banner_wait_active: std::sync::atomic::AtomicBool::new(false),
         last_banner_outcome: std::sync::Mutex::new(None),
         uses_air_assist: false,
@@ -5062,6 +5063,7 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
             spec: Some(net_spec.clone()),
             cancel: laser_device::CancellationToken::default(),
             transport: std::sync::Mutex::new(None),
+            discarded: Default::default(),
             banner_wait_active: std::sync::atomic::AtomicBool::new(false),
             last_banner_outcome: std::sync::Mutex::new(None),
             uses_air_assist: false,
@@ -5874,6 +5876,7 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
         spec: Some(net_spec.clone()),
         cancel: laser_device::CancellationToken::default(),
         transport: std::sync::Mutex::new(None),
+        discarded: Default::default(),
         banner_wait_active: std::sync::atomic::AtomicBool::new(false),
         last_banner_outcome: std::sync::Mutex::new(None),
         uses_air_assist: false,
@@ -7872,6 +7875,7 @@ fn f14_active_laser_serial_ports_collects_all_occupied_ports() {
             id: 1,
             transport: std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
             estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            scanning: false,
         },
     );
 

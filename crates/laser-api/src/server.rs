@@ -52,7 +52,7 @@ impl ApiService {
                 .spawn(move || {
                     let mut permit = Some(permit);
                     let source = peer.ip().to_string();
-                    let mut carry = Vec::with_capacity(4096);
+                    let mut carry = HttpCarry::default();
                     let mut served = 0usize;
                     loop {
                         let idle_timeout = if served == 0 {
@@ -771,7 +771,7 @@ pub(crate) fn missing_host_rejection(request: &[u8], loopback: bool) -> Option<V
 
 #[cfg(test)]
 pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> std::io::Result<Vec<u8>> {
-    let mut carry = Vec::with_capacity(4096);
+    let mut carry = HttpCarry::default();
     read_http_request_buffered(stream, &mut carry, std::time::Duration::from_secs(10))
         .map(|(request, _)| request)
 }
@@ -888,10 +888,17 @@ pub(crate) fn write_http_response_vectored<W: std::io::Write>(
     Ok(false)
 }
 
+/// 同一条长连接上已经读进来、还没处理的数据，以及它到达的时刻。
+#[derive(Default)]
+pub(crate) struct HttpCarry {
+    bytes: Vec<u8>,
+    arrived: Option<std::time::Instant>,
+}
+
 /// 读一个完整请求，连同它第一个字节到达的时刻。
-fn read_http_request_buffered(
+pub(crate) fn read_http_request_buffered(
     stream: &mut std::net::TcpStream,
-    buffer: &mut Vec<u8>,
+    carry: &mut HttpCarry,
     idle_timeout: std::time::Duration,
 ) -> std::io::Result<(Vec<u8>, std::time::Instant)> {
     const PER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -901,8 +908,12 @@ fn read_http_request_buffered(
     // 鉴权尚未完成且 body 未到达前限制单次预留上限，防恶意 Content-Length 放大内存或 OOM abort
     const MAX_INITIAL_RESERVE: usize = 256 * 1024;
 
+    let buffer = &mut carry.bytes;
     let mut started: Option<std::time::Instant> =
         (!buffer.is_empty()).then(std::time::Instant::now);
+    // 上一次读进来就带着的数据，按它当时到达的时刻算；`started` 只管读取限时
+    let mut received_at = carry.arrived.take();
+    let mut last_read_at = received_at;
     let mut chunk = [0u8; 65536];
     let mut content_length: Option<Result<usize, BodyFramingError>> = None;
     let mut header_end: Option<usize> = None;
@@ -946,7 +957,7 @@ fn read_http_request_buffered(
                     // 头已完整但 framing 非法/不支持：交给 route_http 返回 400/501 并由连接循环断开
                     let request = buffer[..end].to_vec();
                     buffer.clear();
-                    return Ok((request, started.unwrap_or_else(std::time::Instant::now)));
+                    return Ok((request, received_at.unwrap_or_else(std::time::Instant::now)));
                 }
                 None => 0,
             };
@@ -959,8 +970,10 @@ fn read_http_request_buffered(
             let needed = end + body_len;
             if buffer.len() >= needed {
                 let rest = buffer.split_off(needed);
+                // 读到够一个请求就停，所以多出来的都是最后一次读进来的
+                carry.arrived = last_read_at.filter(|_| !rest.is_empty());
                 let request = std::mem::replace(buffer, rest);
-                return Ok((request, started.unwrap_or_else(std::time::Instant::now)));
+                return Ok((request, received_at.unwrap_or_else(std::time::Instant::now)));
             }
         }
 
@@ -984,11 +997,12 @@ fn read_http_request_buffered(
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             let drained = std::mem::take(buffer);
-            return Ok((drained, started.unwrap_or_else(std::time::Instant::now)));
+            return Ok((drained, received_at.unwrap_or_else(std::time::Instant::now)));
         }
-        if started.is_none() {
-            started = Some(std::time::Instant::now());
-        }
+        let now = std::time::Instant::now();
+        last_read_at = Some(now);
+        started.get_or_insert(now);
+        received_at.get_or_insert(now);
         buffer.extend_from_slice(&chunk[..n]);
     }
 }

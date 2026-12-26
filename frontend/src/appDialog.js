@@ -187,7 +187,6 @@ function insertEstopResult(dialog) {
     if (!estop) return false;
     if (estop.pending) return true;
     if (pending) return false;
-    if (estop.interim && estop.run === run) return true;
     if (estop.run >= run) return false;
     if (estop.targets.length === 0) return item.tone !== "error" && targets.length > 0;
     return item.tone !== "error" || estop.targets.every((key) => targets.includes(key));
@@ -203,15 +202,14 @@ function insertEstopResult(dialog) {
  * 失败提示只能被同一台设备的新结果顶掉。
  * - `run` 取自急停发出时的 `beginEstopRun()` / `currentEstopRun()`；
  * - `target`：规范化的设备标识（如 `tcp:192.0.2.1:23` / `serial:com3@115200`），一条结果涉及几台就传数组，
- *   见 `globalEstop.js::estopResultTargets`；
- * - `interim`：先给出的提示，同一轮补发的结果到了就顶替它；
+ *   由 `globalEstop.js::estopTargetKey` 生成；
  * - `pending`：请求还没返回。这一轮已经有结果摆着时不再插入，任何结果都能顶替，全部返回后由 `clearEstopPending` 清掉。
  */
-export function showEstopResult(message, { run, pending = false, interim = false, target = "", ...options }) {
+export function showEstopResult(message, { run, pending = false, target = "", ...options }) {
   if (pending && queue.some(({ estop }) => estop && !estop.pending && estop.run === run)) return Promise.resolve();
   return showAlert(message, {
     ...options,
-    estop: { run, pending, interim, targets: normalizeEstopTargets(target) },
+    estop: { run, pending, targets: normalizeEstopTargets(target) },
   });
 }
 

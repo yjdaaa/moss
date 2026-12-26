@@ -22,6 +22,9 @@ pub(crate) enum ConnectionProbeVerdict {
         deferred_handshake: bool,
         session: Option<crate::service::PersistentTargetSession>,
         identity: Option<laser_device::DeviceIdentity>,
+        /// 握手用的短连接登记：标记“已连接”并放好长连接之后才能放开（见 [`ApiService::park_probed_session`]），
+        /// 中间按急停才找得到这台。
+        short_io: Option<ShortIoGuard>,
     },
     Disconnected,
     Indeterminate {
@@ -1275,6 +1278,7 @@ impl ApiService {
         }
         let mut verified: Option<laser_device::ConnectionSpec> = None;
         let mut verified_deferred = false;
+        let mut verified_short_io = None;
         let mut verified_session: Option<crate::service::PersistentTargetSession> = None;
         let mut verified_live_status: Option<laser_device::StatusReport> = None;
         let mut top_error_code: Option<&'static str> = None;
@@ -1513,6 +1517,7 @@ impl ApiService {
                         false,
                         None,
                         None,
+                        None,
                     )
                 }
                 ProbeOpenOutcome::Opened(transport_arc, short_io_guard, reused_session) => {
@@ -1536,26 +1541,29 @@ impl ApiService {
                         && channel_clean
                         && report.connected
                         && report.laser_mode_ok;
-                    // 若保留长连接，释放 short_io_guard 占位并将底层裸句柄移交给 verified_session；
-                    // 否则先释放本地 Arc，再由 short_io_guard 在锁内释放最后一个引用关闭 fd。
-                    let kept_raw = if can_keep {
-                        drop(short_io_guard);
-                        Some(transport_arc)
-                    } else {
-                        drop(transport_arc);
-                        drop(short_io_guard);
-                        None
-                    };
+                    // 不保留长连接时先释放本地 Arc，由 short_io_guard 在锁内释放最后一个引用关闭 fd。
+                    let kept_raw = can_keep.then_some(transport_arc);
+                    // 没连上的立即放开；连上的留到标记“已连接”之后
+                    let short_io_guard =
+                        (report.connected && report.laser_mode_ok).then_some(short_io_guard);
                     (
                         report,
                         live_status,
                         deferred_handshake,
                         error_code,
                         kept_raw,
+                        short_io_guard,
                     )
                 }
             };
-            let (report, live_status, deferred_handshake, attempt_error_code, kept_raw) = report;
+            let (
+                report,
+                live_status,
+                deferred_handshake,
+                attempt_error_code,
+                kept_raw,
+                short_io_guard,
+            ) = report;
             let mut attempt_obj = serde_json::json!({
                 "mode": mode,
                 "target": report.target,
@@ -1589,6 +1597,7 @@ impl ApiService {
                     );
                 }
                 verified = Some(spec.clone());
+                verified_short_io = short_io_guard;
                 verified_deferred = deferred_handshake;
                 verified_live_status = live_status;
                 verified_session = kept_raw.map(|raw| crate::service::PersistentTargetSession {
@@ -1697,13 +1706,12 @@ impl ApiService {
         });
         // 不保留会话的调用方只可能拿到借来的工作台长连接：原样放回槽位（目标已不是本进程连接目标时由
         // `store_persistent_session` 拒收并随参数析构关闭）
-        let verified_session = if retain_session {
-            verified_session
+        let (verified_session, verified_short_io) = if retain_session || verified_session.is_none()
+        {
+            (verified_session, verified_short_io)
         } else {
-            if let Some(session) = verified_session {
-                self.store_persistent_session(session);
-            }
-            None
+            self.park_probed_session(verified_session, verified_short_io);
+            (None, None)
         };
         let verdict = if let Some(spec) = verified {
             ConnectionProbeVerdict::Connected {
@@ -1711,6 +1719,7 @@ impl ApiService {
                 deferred_handshake: verified_deferred,
                 session: verified_session,
                 identity: device_identity,
+                short_io: verified_short_io,
             }
         } else if let Some(target_key) = indeterminate_target {
             ConnectionProbeVerdict::Indeterminate {
@@ -1720,6 +1729,29 @@ impl ApiService {
             ConnectionProbeVerdict::Disconnected
         };
         (result, verdict)
+    }
+
+    /// 把握手后的长连接放进槽位，再放开握手用的短连接登记。
+    /// 放开前按过急停的连接已锁死，不能留在槽里给下一次用。
+    pub(crate) fn park_probed_session(
+        &self,
+        session: Option<crate::service::PersistentTargetSession>,
+        short_io: Option<ShortIoGuard>,
+    ) {
+        let parked = session.map(|session| {
+            let parked = (
+                session.target_key.clone(),
+                std::sync::Arc::downgrade(&session.raw_transport),
+            );
+            self.store_persistent_session(session);
+            parked
+        });
+        drop(short_io);
+        if let Some((target_key, raw)) = parked
+            && raw.upgrade().is_some_and(|raw| raw.is_estop_latched())
+        {
+            self.clear_persistent_session_for_target(&target_key);
+        }
     }
 
     /// 检查指定规范目标是否存在运行中任务、待确认停机任务或正在启动的任务预约（存在时禁止主动断开或抢开连接）。
@@ -2539,7 +2571,11 @@ pub(crate) fn probe_discovery_candidate(
                 Ok(transport) => std::sync::Arc::from(transport),
                 Err(error) => return Ok(Err(error)),
             };
-        let guard = register_short_io_target(&busy.short_io_targets, &target, transport.clone());
+        let guard = crate::jobs::register_scanned_target(
+            &busy.short_io_targets,
+            &target,
+            transport.clone(),
+        );
         (transport, guard)
     };
     let identity = laser_device::identify_grbl(transport.as_ref(), reply_timeout)

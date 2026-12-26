@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
+  GENERATION_UNAVAILABLE,
   isLaunchResultUnsure,
   jobSafetyNotice,
   launchIndeterminateMessage,
@@ -25,10 +25,11 @@ import { connectionTargetKey, resolveSoftLimitSendWarning } from "../deviceConne
 import { drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { estopPressCount } from "../estopBus.js";
 import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
-import { estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
 import {
   LAST_SENT_SHA_KEY,
   freezeLaunchedDesign,
+  isRepeatDesign,
+  isUncertainDesign,
   loadLastAcceptedFingerprint,
   onLaunchedDesign,
   registerLaunchedDesign,
@@ -128,17 +129,13 @@ export function useEngraveSend({
   postJsonFn = postJson,
   showConfirmFn = showConfirm,
   showAlertFn = showAlert,
-  trackInFlightFn = trackInFlight,
-  settleInFlightFn = settleInFlight,
   startJobPollingFn = startJobPolling,
-  nowFn = null,
 } = {}) {
   const [overlayStatus, setOverlayStatus] = useState("pending");
   const [sendProgress, setSendProgress] = useState(null);
   const [pollSafetyNotice, setPollSafetyNotice] = useState("");
   const [activeWorkflowId, setActiveWorkflowId] = useState("");
   const [lastSentSha256, setLastSentSha256] = useState(readInitialLastSentSha);
-  const approvalWatchRef = useRef(null);
 
   const overlayStatusRef = useRef(overlayStatus);
   const sendProgressRef = useRef(sendProgress);
@@ -150,15 +147,11 @@ export function useEngraveSend({
   const pollingCleanupRef = useRef(null);
   const lastLoggedPctRef = useRef(-1);
   const activeConfirmRef = useRef(null);
-  const indeterminateWorkflowIdsRef = useRef(new Set());
 
   const postJsonRef = useRef(postJsonFn);
   const showConfirmRef = useRef(showConfirmFn);
   const showAlertRef = useRef(showAlertFn);
-  const trackInFlightRef = useRef(trackInFlightFn);
-  const settleInFlightRef = useRef(settleInFlightFn);
   const startJobPollingRef = useRef(startJobPollingFn);
-  const nowRef = useRef(nowFn);
 
   // 最新值经 ref 读取，避免确认等待 / 自动握手异步窗口读到旧闭包
   const latestRef = useRef({});
@@ -187,10 +180,7 @@ export function useEngraveSend({
   postJsonRef.current = postJsonFn;
   showConfirmRef.current = showConfirmFn;
   showAlertRef.current = showAlertFn;
-  trackInFlightRef.current = trackInFlightFn;
-  settleInFlightRef.current = settleInFlightFn;
   startJobPollingRef.current = startJobPollingFn;
-  nowRef.current = nowFn;
 
   useEffect(() => () => pollingCleanupRef.current?.(), []);
 
@@ -255,19 +245,17 @@ export function useEngraveSend({
 
   // 请求转成等待桌面审批后本页不再跟踪进度，但审批真正开刻时仍要登记这份图案
   const watchApproval = useCallback((design, res) => {
-    approvalWatchRef.current?.();
-    approvalWatchRef.current = watchApprovedLaunch({
+    watchApprovedLaunch({
       design,
       expiresAt: Number(res?.data?.result?.expires_at) || 0,
       postJsonFn: postJsonRef.current,
       startPollingFn: startJobPollingRef.current,
     });
   }, []);
-  useEffect(() => () => approvalWatchRef.current?.(), []);
   useEffect(() => onLaunchedDesign(({ gcodeSha }) => { if (gcodeSha) setLastSentSha256(gcodeSha); }), []);
 
   // 查询失败保留最后已知任务状态，绝不撤掉停止与急停控制；
-  // 携带 launchId 时严格以后端登记与原子作废为准：只有后端确认已作废/未启动才解锁，绝不靠计时猜测（r142）
+  // 携带 launchId 时严格以后端登记与原子作废为准：只有后端确认已作废/未启动才解锁，绝不靠计时猜测（r147）
   const startStatusPolling = useCallback(
     (
       workflowId,
@@ -315,9 +303,7 @@ export function useEngraveSend({
           }
           if (state.launchIndeterminate) {
             stop();
-            settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
-            indeterminateWorkflowIdsRef.current.add(workflowId);
             if (resumeFallback) {
               overlayStatusRef.current = resumeFallback.status || "cancelled";
               activeWorkflowIdRef.current = workflowId;
@@ -343,7 +329,6 @@ export function useEngraveSend({
           }
           if (state.launchVoidConfirmed) {
             stop();
-            settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
             if (resumeFallback) {
               overlayStatusRef.current = resumeFallback.status || "cancelled";
@@ -377,7 +362,7 @@ export function useEngraveSend({
             return;
           }
           setPollSafetyNotice((notice) => (notice.startsWith("状态未知") ? "" : notice));
-          const sr = res?.data?.result?.launch?.send_result || res?.data?.result?.send_result || {};
+          const sr = (res?.data?.result?.launch ? res.data.result.launch.send_result : res?.data?.result?.send_result) || {};
           if (sr.last_status_report) {
             const target = sr.target || state.progress?.target || connectionFormRef?.current;
             recordControllerOverride(target, sr.last_status_report);
@@ -416,7 +401,6 @@ export function useEngraveSend({
           setOverlayStatus(state.status);
           if (TERMINAL_STATUSES.has(state.status)) {
             stop();
-            settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
             if (state.status === "completed") {
               latestRef.current.onLog?.(
@@ -560,7 +544,9 @@ export function useEngraveSend({
     const dryRunAtConfirm = isDryRunEnabled(snap.dryRunStatus);
     const useOfflineSd = Boolean(snap.offlineSd && liveForm?.connection_mode === "network");
 
-    const forceRepeat = indeterminateWorkflowIdsRef.current.has(expectedWorkflowId);
+    const design = freezeLaunchedDesign({ workflowId: expectedWorkflowId, record: workflowForPrompt });
+    const needsRepeat = () => isRepeatDesign(design, latestRef.current.lastSentSha256);
+    const forceRepeat = needsRepeat();
     const prompt =
       snap.confirmStyle === "sheet"
         ? buildMakeConfirmDialogOptions({
@@ -629,6 +615,11 @@ export function useEngraveSend({
       return false;
     }
 
+    const launchId = await createLaunchId();
+    if (!launchId) {
+      void showAlertRef.current(GENERATION_UNAVAILABLE, { tone: "warning" });
+      return false;
+    }
     if (abandonedByEstop(pressCount, "本次发送")) return false;
     if (isActiveOverlayStatus(overlayStatusRef.current)) return false;
     const dryRunMismatchAfterConfirm = dryRunChangedDuringConfirmReason(
@@ -765,13 +756,16 @@ export function useEngraveSend({
         return false;
       }
 
+      if (!forceRepeat && needsRepeat()) {
+        overlayStatusRef.current = prevOverlayStatus;
+        setOverlayStatus(prevOverlayStatus);
+        void showAlertRef.current("确认期间同一图案已登记，请重新确认换料或挪位置。", { tone: "warning" });
+        return false;
+      }
       lastLoggedPctRef.current = -1;
       latestRef.current.onLog?.("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
 
       const liveDeviceConnection = deviceConnectionRef?.current;
-      const launchId = typeof nowRef.current === "function"
-        ? createLaunchId(nowRef.current)
-        : createLaunchId();
       const sendExtras = {
         launch_id: launchId,
         ...(useOfflineSd ? { offline_sd: true } : {}),
@@ -789,13 +783,11 @@ export function useEngraveSend({
       activeWorkflowIdRef.current = expectedWorkflowId;
       activeWorkflowRef.current = workflowForPrompt;
       setActiveWorkflowId(expectedWorkflowId);
-      const design = freezeLaunchedDesign({ launchId, workflowId: expectedWorkflowId, record: workflowForPrompt });
-      trackInFlightRef.current(expectedWorkflowId, estopTargetArgs(connectionFormRef?.current));
+      design.launchId = launchId;
 
       try {
         const res = await postJsonRef.current("/api/workflow", payload);
         if (isApprovalRequiredResponse(res)) {
-          settleInFlightRef.current(expectedWorkflowId);
           activeWorkflowIdRef.current = "";
           activeWorkflowRef.current = null;
           setActiveWorkflowId("");
@@ -808,11 +800,8 @@ export function useEngraveSend({
           return false;
         }
         if (res?.ok && res.data?.success) {
-          indeterminateWorkflowIdsRef.current.delete(expectedWorkflowId);
           registerLaunchedDesign(design, res.data.result);
           const sr = res.data.result?.send_result || {};
-          const resolvedTarget = estopTargetFromDescription(sr.target);
-          if (resolvedTarget) trackInFlightRef.current(expectedWorkflowId, resolvedTarget);
           const total = sr.total_lines || latestRef.current.gcodeLineCount;
           const parsedProgress = sendProgressFromResult(sr);
           const initialProgress = parsedProgress
@@ -847,7 +836,6 @@ export function useEngraveSend({
           return false;
         }
 
-        settleInFlightRef.current(expectedWorkflowId);
         const sendError = parseConfirmSendError(res, "发送门禁拦截或连接失败");
         const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
         if (isMachineMismatch) {
@@ -1001,7 +989,10 @@ export function useEngraveSend({
         targetWorkflow.artifacts?.surface_entry || (isSameAsCurrentDraft && snap.surfaceOnlyMaterial),
       );
 
-      const forceRepeatResume = indeterminateWorkflowIdsRef.current.has(targetWfId);
+      const design = freezeLaunchedDesign({ workflowId: targetWfId, record: targetWorkflow });
+      // 续雕沿用已证实的断点与原位，只有执行结果不明时追加核实。
+      const needsRepeat = () => isUncertainDesign(design);
+      const forceRepeatResume = needsRepeat();
       const resumePrompt =
         snap.confirmStyle === "sheet"
           ? buildMakeResumeDialogOptions({
@@ -1062,6 +1053,11 @@ export function useEngraveSend({
       }
       if (!confirmed || token.invalidated) {
         latestRef.current.onLog?.("DISPATCH", "已取消断点续雕确认，机器未启动", "info");
+        return false;
+      }
+      const launchId = await createLaunchId();
+      if (!launchId) {
+        void showAlertRef.current(GENERATION_UNAVAILABLE, { tone: "warning" });
         return false;
       }
       if (abandonedByEstop(pressCount, "断点续雕")) return false;
@@ -1182,12 +1178,15 @@ export function useEngraveSend({
           return false;
         }
 
+        if (!forceRepeatResume && needsRepeat()) {
+          overlayStatusRef.current = prevOverlayStatus;
+          setOverlayStatus(prevOverlayStatus);
+          void showAlertRef.current("确认期间同一图案已登记，请重新确认换料或挪位置。", { tone: "warning" });
+          return false;
+        }
         latestRef.current.onLog?.("DISPATCH", `正在从第 ${startLine} 行发起断点续雕，剩余代码即将继续流式下发...`, "info");
 
         const liveDeviceConnection = deviceConnectionRef?.current;
-        const launchId = typeof nowRef.current === "function"
-          ? createLaunchId(nowRef.current)
-          : createLaunchId();
         const payload = {
           action: "resume",
           workflow_id: targetWfId,
@@ -1204,13 +1203,11 @@ export function useEngraveSend({
         activeWorkflowIdRef.current = targetWfId;
         activeWorkflowRef.current = targetWorkflow;
         setActiveWorkflowId(targetWfId);
-        const design = freezeLaunchedDesign({ launchId, workflowId: targetWfId, record: targetWorkflow });
-        trackInFlightRef.current(targetWfId, estopTargetArgs(connectionFormRef?.current));
+        design.launchId = launchId;
 
         try {
           const res = await postJsonRef.current("/api/workflow", payload);
           if (isApprovalRequiredResponse(res)) {
-            settleInFlightRef.current(targetWfId);
             activeWorkflowIdRef.current = prevActiveWorkflowId;
             activeWorkflowRef.current = prevActiveWorkflow;
             setActiveWorkflowId(prevActiveWorkflowId);
@@ -1223,11 +1220,8 @@ export function useEngraveSend({
             return false;
           }
           if (res?.ok && res.data?.success) {
-            indeterminateWorkflowIdsRef.current.delete(targetWfId);
             registerLaunchedDesign(design, res.data.result);
             const sr = res.data.result?.send_result || {};
-            const resolvedTarget = estopTargetFromDescription(sr.target);
-            if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);
             const total = sr.total_lines || targetProgress?.total || sendProgressRef.current?.total || 0;
             const sent = sr.lines_sent || targetProgress?.sent || sendProgressRef.current?.sent || 0;
             const nextProgress = sendProgressFromResult(sr) || { sent, total, target: sr.target || "" };
@@ -1270,7 +1264,6 @@ export function useEngraveSend({
             return false;
           }
 
-          settleInFlightRef.current(targetWfId);
           overlayStatusRef.current = "failed";
           setOverlayStatus("failed");
           const reason = res?.data?.result || "无法接着刻";

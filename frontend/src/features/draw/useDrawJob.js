@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
-import { settleInFlight, trackInFlight } from "../../app/inFlightTargets.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
+  GENERATION_UNAVAILABLE,
   isLaunchResultUnsure,
   jobSafetyNotice,
   launchIndeterminateMessage,
@@ -12,6 +12,7 @@ import {
   pollDisplayData,
   pollLaunchStatusAndVoid,
   startJobPolling,
+  watchApprovedLaunch,
 } from "../../approvalJobMonitor.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approvalState.js";
 import {
@@ -33,9 +34,9 @@ import {
 } from "../../drawConnection.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../../estopResumeState.js";
 import { estopPressCount } from "../../estopBus.js";
-import { estopTargetArgs, estopTargetFromDescription } from "../../globalEstop.js";
 import {
-  canSubmitConfirmSend,
+  requiresMovedMaterialAcknowledgement,
+  isUncertainDesign,
   createRepeatSendState,
   freezeLaunchedDesign,
   isNestedSenderAccepted,
@@ -83,8 +84,11 @@ export function useDrawJob({
 }) {
   const [jobStatusUnknown, setJobStatusUnknown] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [repeatSend, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
+  const [repeatState, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
   const [indeterminateWorkflowIds, setIndeterminateWorkflowIds] = useState(() => new Set());
+  const repeatSend = { ...repeatState, design: freezeLaunchedDesign({
+    workflowId, record: result?.result, fingerprint: repeatState.currentFingerprint,
+  }) };
   const indeterminateWorkflowIdsRef = useRef(indeterminateWorkflowIds);
   indeterminateWorkflowIdsRef.current = indeterminateWorkflowIds;
 
@@ -110,179 +114,162 @@ export function useDrawJob({
     setRepeatSend((current) => setMovedMaterialAcknowledged(current, false));
   }, [active]);
 
-  /** 点开刻（或接着刻）那一刻的图案；`result` 就是用户确认的这份预览。 */
-  function freezeDesign(launchId) {
-    return freezeLaunchedDesign({
-      launchId,
-      workflowId,
-      record: result?.result,
-      fingerprint: repeatSend.currentFingerprint,
-    });
+  function needsRepeat() {
+    return indeterminateWorkflowIdsRef.current.has(workflowId) || requiresMovedMaterialAcknowledgement(repeatSend);
   }
 
   // 任何窗口确认开刻过一份画板图案，都更新这里的重复加工记录并存回后端
   useEffect(() => onLaunchedDesign(({ fingerprint }) => {
-    if (!fingerprint) return;
     setRepeatSend((current) => ({
       ...current,
-      lastAcceptedFingerprint: fingerprint,
-      ...(current.currentFingerprint === fingerprint ? { movedMaterialAcknowledged: false } : {}),
+      lastAcceptedFingerprint: fingerprint || current.lastAcceptedFingerprint,
+      movedMaterialAcknowledged: false,
     }));
+    if (!fingerprint) return;
     localSessionAcceptedRef.current = true;
     syncDrawStateToBackendRef.current?.({ last_accepted_fingerprint: fingerprint });
   }), [localSessionAcceptedRef, syncDrawStateToBackendRef]);
 
+  function clearIndeterminate(id) {
+    setIndeterminateWorkflowIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
   function startDrawJobPolling(
     targetWorkflowId,
     inFlight,
-    { waitForApproval = false, initialStatus = "", initialUpdatedAt = 0, expiresAt = 0 } = {},
+    { waitForApproval = false, expiresAt = 0 } = {},
   ) {
     inFlight.stop?.();
-    let awaitingApproval = Boolean(waitForApproval);
     const launchId = typeof inFlight.launchId === "string" ? inFlight.launchId : "";
     let pollState = {
       id: targetWorkflowId,
       kind: "workflow",
-      status: awaitingApproval ? "pending" : "sending",
+      status: waitForApproval ? "pending" : "sending",
       progress: null,
       launchId,
-      awaitingLaunch: Boolean(inFlight.awaitingLaunch),
-      launchConfirmedStarted: !inFlight.awaitingLaunch && !awaitingApproval,
+      awaitingLaunch: Boolean(inFlight.awaitingLaunch || waitForApproval),
+      launchConfirmedStarted: !inFlight.awaitingLaunch && !waitForApproval,
       connectionLost: Boolean(inFlight.awaitingLaunch),
     };
-    const stop = startJobPollingFn(
-      (signal) =>
-        pollLaunchStatusAndVoid({
-          launchId: awaitingApproval ? "" : launchId,
-          allowVoid: Boolean(!awaitingApproval && pollState.awaitingLaunch && !pollState.launchConfirmedStarted),
-          signal,
-          fetchStatus: (sig) =>
-            postJsonFn(
-              "/api/workflow",
-              {
-                action: "status",
-                workflow_id: targetWorkflowId,
-                ...(launchId ? { launch_id: launchId } : {}),
-              },
-              { signal: sig },
-            ),
-          voidLaunch: (lid, sig) =>
-            postJsonFn("/api/launches/void", { launch_id: lid, record_id: targetWorkflowId }, { signal: sig }),
-        }),
-      (res) => {
-        if (awaitingApproval) {
-          const wf = res?.ok && res?.data?.success ? res.data.result : null;
-          if (!wf) {
-            if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
-              stop();
-              inFlightJobsRef.current.delete(targetWorkflowId);
-              settleInFlight(targetWorkflowId);
-            }
-            return;
-          }
-          const rawStatus = wf.status || "";
-          const updatedAt = Number(wf.updated_at) || 0;
-          const startedNow =
-            rawStatus === "sending"
-            || rawStatus === "running"
-            || rawStatus === "preparing"
-            || (TERMINAL_STATUSES.has(rawStatus)
-              && (rawStatus !== initialStatus || (initialUpdatedAt > 0 && updatedAt > initialUpdatedAt)));
-          if (!startedNow) {
-            if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
-              stop();
-              inFlightJobsRef.current.delete(targetWorkflowId);
-              settleInFlight(targetWorkflowId);
-            }
-            return;
-          }
-          awaitingApproval = false;
+    const request = (signal) =>
+      pollLaunchStatusAndVoid({
+        launchId,
+        allowVoid: Boolean(pollState.awaitingLaunch && !pollState.launchConfirmedStarted),
+        signal,
+        fetchStatus: (sig) =>
+          postJsonFn(
+            "/api/workflow",
+            {
+              action: "status",
+              workflow_id: targetWorkflowId,
+              ...(launchId ? { launch_id: launchId } : {}),
+            },
+            { signal: sig },
+          ),
+        voidLaunch: (lid, sig) =>
+          postJsonFn("/api/launches/void", { launch_id: lid, record_id: targetWorkflowId }, { signal: sig }),
+      });
+    function onPoll(res) {
+      pollState = applyJobPoll(pollState, targetWorkflowId, "workflow", res);
+      if (pollState.launchConfirmedStarted || pollState.launchIndeterminate) {
+        registerLaunchedDesign(inFlight.design, res?.data?.result);
+      }
+      if (pollState.launchIndeterminate) {
+        inFlight.stop?.();
+        inFlightJobsRef.current.delete(targetWorkflowId);
+        setIndeterminateWorkflowIds((prev) => {
+          const next = new Set(prev);
+          next.add(targetWorkflowId);
+          return next;
+        });
+        setRepeatSend((current) => ({ ...current, movedMaterialAcknowledged: false }));
+        if (workflowIdRef.current === targetWorkflowId) {
+          setJobStatusUnknown(false);
+          const msg = launchIndeterminateMessage(pollState);
+          setStatus(msg);
+          void showAlertFn(msg, { title: "无法确认是否启动 · 请现场核实", tone: "warning" });
         }
-        pollState = applyJobPoll(pollState, targetWorkflowId, "workflow", res);
-        if (pollState.launchConfirmedStarted || pollState.launchIndeterminate) {
-          registerLaunchedDesign(inFlight.design, res?.data?.result);
-        }
-        if (pollState.launchIndeterminate) {
-          stop();
-          inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
-          setIndeterminateWorkflowIds((prev) => {
-            const next = new Set(prev);
-            next.add(targetWorkflowId);
-            return next;
+        return;
+      }
+      if (pollState.launchConfirmedStarted) clearIndeterminate(targetWorkflowId);
+      if (pollState.launchVoidConfirmed) {
+        inFlight.stop?.();
+        inFlightJobsRef.current.delete(targetWorkflowId);
+        if (workflowIdRef.current === targetWorkflowId) {
+          setJobStatusUnknown(false);
+          const msg = launchNotStartedMessage(pollState);
+          setStatus(msg);
+          void showAlertFn(msg, {
+            title: pollState.launchState === "rejected" ? "发送未启动" : "没有发出去 · 可以重试",
+            tone: "warning",
           });
-          setRepeatSend((current) => ({ ...current, movedMaterialAcknowledged: false }));
-          if (workflowIdRef.current === targetWorkflowId) {
-            setJobStatusUnknown(false);
-            const msg = launchIndeterminateMessage(pollState);
-            setStatus(msg);
-            void showAlertFn(msg, { title: "无法确认是否启动 · 请现场核实", tone: "warning" });
-          }
-          return;
         }
-        if (pollState.launchVoidConfirmed) {
-          stop();
-          inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
-          if (workflowIdRef.current === targetWorkflowId) {
-            setJobStatusUnknown(false);
-            const msg = launchNotStartedMessage(pollState);
-            setStatus(msg);
-            void showAlertFn(msg, {
-              title: pollState.launchState === "rejected" ? "发送未启动" : "没有发出去 · 可以重试",
-              tone: "warning",
-            });
-          }
-          return;
+        return;
+      }
+      const terminal = TERMINAL_STATUSES.has(pollState.status);
+      if (terminal) {
+        inFlight.stop?.();
+        inFlightJobsRef.current.delete(targetWorkflowId);
+      }
+      // 换预览只切换展示，原作业仍跟踪到终态。
+      if (workflowIdRef.current !== targetWorkflowId) return;
+      if (pollState.connectionLost) {
+        setJobStatusUnknown(true);
+        setStatus(jobSafetyNotice(pollState));
+        return;
+      }
+      setJobStatusUnknown(false);
+      if (res?.ok && res.data) {
+        const shown = pollDisplayData(res.data, pollState);
+        setResult(shown);
+        const sr = shown.result?.send_result || {};
+        if (pollState.progress && pollState.progress.total > 0) {
+          const pct = Math.min(100, Math.round((pollState.progress.sent / pollState.progress.total) * 100));
+          setStatus(
+            sr.phase === "awaiting_completion"
+              ? "已经发完，等机器走完最后一段…"
+              : sr.mode === "sd_offline"
+                ? pct === 0
+                  ? "正在把文件存到 SD 卡…"
+                  : `正在从 SD 卡刻：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`
+                : `正在刻：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`,
+          );
         }
-        const terminal = TERMINAL_STATUSES.has(pollState.status);
-        if (terminal) {
-          stop();
-          inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
+      }
+      if (terminal) {
+        if (pollState.status === "completed") {
+          setStatus("刻完了，机器已停下");
+        } else if (pollState.status === "cancelled") {
+          setStatus("任务已取消，请到设备旁确认实际停稳", { sticky: true });
+        } else {
+          const err =
+            pollState.launchError
+            || res?.data?.result?.launch?.send_result?.error
+            || res?.data?.result?.send_result?.error
+            || "请检查设备状态";
+          setStatus(`加工未完成：${err}`, { sticky: true });
         }
-        // 换预览只切换展示，原作业仍跟踪到终态，供隐藏画板急停。
-        if (workflowIdRef.current !== targetWorkflowId) return;
-        if (pollState.connectionLost) {
-          setJobStatusUnknown(true);
-          setStatus(jobSafetyNotice(pollState));
-          return;
-        }
-        setJobStatusUnknown(false);
-        if (res?.ok && res.data) {
-          const shown = pollDisplayData(res.data, pollState);
-          setResult(shown);
-          const sr = shown.result?.send_result || {};
-          if (pollState.progress && pollState.progress.total > 0) {
-            const pct = Math.min(100, Math.round((pollState.progress.sent / pollState.progress.total) * 100));
-            setStatus(
-              sr.phase === "awaiting_completion"
-                ? "已经发完，等机器走完最后一段…"
-                : sr.mode === "sd_offline"
-                  ? pct === 0
-                    ? "正在把文件存到 SD 卡…"
-                    : `正在从 SD 卡刻：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`
-                  : `正在刻：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`,
-            );
-          }
-        }
-        if (terminal) {
-          if (pollState.status === "completed") {
-            setStatus("刻完了，机器已停下");
-          } else if (pollState.status === "cancelled") {
-            setStatus("任务已取消，请到设备旁确认实际停稳", { sticky: true });
-          } else {
-            const err =
-              pollState.launchError
-              || res?.data?.result?.launch?.send_result?.error
-              || res?.data?.result?.send_result?.error
-              || "请检查设备状态";
-            setStatus(`加工未完成：${err}`, { sticky: true });
-          }
-        }
-      },
-    );
-    inFlight.stop = stop;
+      }
+    }
+    if (waitForApproval) {
+      const detach = () => { inFlight.stop = null; };
+      inFlight.stop = detach;
+      watchApprovedLaunch({
+        design: inFlight.design, expiresAt, postJsonFn, startPollingFn: startJobPollingFn,
+        onResolved: (res) => {
+          if (inFlightJobsRef.current.get(targetWorkflowId) !== inFlight || inFlight.stop !== detach) return;
+          if (res.data.result.launch.state === "started") inFlight.stop = startJobPollingFn(request, onPoll);
+          onPoll(res);
+        },
+      });
+    } else {
+      inFlight.stop = startJobPollingFn(request, onPoll);
+    }
   }
 
   // 严格模式审批卡批准执行、或全局活动作业表出现当前画板 workflow 时，自动接管状态轮询以便显示进度与取消任务按钮
@@ -305,14 +292,11 @@ export function useDrawJob({
       }
       setStatus("桌面审批已批准，正在同步加工进度...");
       const existing = inFlightJobsRef.current.get(targetId);
-      const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target);
       const inFlight = existing || {
         jobId: targetId,
-        target: approvedTarget,
         design: freezeLaunchedDesign({ workflowId: targetId, record: detail?.result }),
       };
       inFlightJobsRef.current.set(targetId, inFlight);
-      trackInFlight(targetId, inFlight.target);
       startDrawJobPollingRef.current?.(targetId, inFlight);
     };
     window.addEventListener("moss:approval-executed", onApprovalExecuted);
@@ -325,9 +309,8 @@ export function useDrawJob({
       (job) => (job?.workflowId || job?.workflow_id || job?.jobId || job?.job_id) === workflowId,
     );
     if (!matched || inFlightJobsRef.current.has(workflowId)) return;
-    const inFlight = { jobId: workflowId, target: estopTargetFromDescription(matched.target), design: freezeLaunchedDesign({ workflowId }) };
+    const inFlight = { jobId: workflowId, design: freezeLaunchedDesign({ workflowId }) };
     inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
   }, [workflowId, activeJobs]);
 
@@ -368,7 +351,7 @@ export function useDrawJob({
       return;
     }
     if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) return;
-    if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
+    if (needsRepeat() && !repeatSend.movedMaterialAcknowledged) {
       setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
     }
     confirmPressRef.current = estopPressCount();
@@ -377,6 +360,13 @@ export function useDrawJob({
   }
 
   async function confirmSend(offlineSd = false) {
+    const launchId = await createLaunchIdFn();
+    if (!launchId) {
+      setConfirmOpen(false);
+      setStatus(GENERATION_UNAVAILABLE);
+      return;
+    }
+    if (workflowIdRef.current !== workflowId || previewStaleRef.current) return;
     if (confirmPressRef.current !== estopPressCount()) return;
     const form = formRef.current;
     if (!workflowId || !drawTargetReady(form)) {
@@ -392,7 +382,7 @@ export function useDrawJob({
       setStatus("当前预览不可发送：材料参数未验证或服务端未提供 confirm_send");
       return;
     }
-    if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
+    if (needsRepeat() && !repeatSend.movedMaterialAcknowledged) {
       setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
       return;
     }
@@ -412,13 +402,11 @@ export function useDrawJob({
     setFramingNote("");
     setBusy(true);
     setStatus(offlineSd ? "正在存到 SD 卡…" : "正在发送…");
-    const launchId = createLaunchIdFn();
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
+    const inFlight = { jobId: workflowId };
     inFlight.launchId = launchId;
     inFlight.awaitingLaunch = false;
-    inFlight.design = freezeDesign(launchId);
+    inFlight.design = { ...repeatSend.design, launchId };
     inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
     try {
       const res = await postJsonFn(
         "/api/workflow",
@@ -436,8 +424,6 @@ export function useDrawJob({
         setStatus(approvalPendingMessage(res, "发送任务"), { sticky: true });
         startDrawJobPolling(workflowId, inFlight, {
           waitForApproval: true,
-          initialStatus: result?.result?.status || "",
-          initialUpdatedAt: Number(result?.result?.updated_at) || 0,
           expiresAt: Number(data?.result?.expires_at) || 0,
         });
       } else if (isLaunchResultUnsure(res)) {
@@ -455,17 +441,7 @@ export function useDrawJob({
         const safeData = res.ok ? data : { ...data, success: false };
         if (isNestedSenderAccepted(safeData)) registerLaunchedDesign(inFlight.design, safeData.result);
         if (res.ok && data.success) {
-          setIndeterminateWorkflowIds((prev) => {
-            if (!prev.has(workflowId)) return prev;
-            const next = new Set(prev);
-            next.delete(workflowId);
-            return next;
-          });
-          const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) {
-            inFlight.target = resolvedTarget;
-            trackInFlight(workflowId, resolvedTarget);
-          }
+          clearIndeterminate(workflowId);
           const sendWarnings = extractConfirmSendWarnings(data);
           const baseMsg = data.result?.speech || (offlineSd ? "已开始从 SD 卡刻" : "已开始刻");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
@@ -485,7 +461,6 @@ export function useDrawJob({
     } finally {
       if (!inFlight.stop) {
         inFlightJobsRef.current.delete(workflowId);
-        settleInFlight(workflowId);
       }
       setBusy(false);
     }
@@ -515,6 +490,8 @@ export function useDrawJob({
 
       const startLine = getResumeStartLine(sendProgress);
       const safetyWarning = resolveSoftLimitSendWarning(form, undefined, connectionStatus);
+      const needsResumeCheck = () => indeterminateWorkflowIdsRef.current.has(workflowId) || isUncertainDesign(repeatSend.design);
+      const forceRepeat = needsResumeCheck();
       const resumePrompt = workbenchResumeSendPrompt({
         workflow: result?.result,
         material: form.material,
@@ -525,7 +502,7 @@ export function useDrawJob({
         safetyWarning,
         sendWarnings: sendProgress?.warnings,
         dryRunStatus,
-        forceRepeat: indeterminateWorkflowIdsRef.current.has(workflowId),
+        forceRepeat,
       });
       const press = estopPressCount();
       const confirmed = await showConfirmFn(resumePrompt.message, {
@@ -536,6 +513,9 @@ export function useDrawJob({
         confirmText: resumePrompt.confirmText,
         cancelText: "取消",
       });
+      const launchId = confirmed && await createLaunchIdFn();
+      if (confirmed && !launchId) return setStatus(GENERATION_UNAVAILABLE);
+      if (!forceRepeat && needsResumeCheck()) return setStatus("确认期间同一图案已登记，请重新确认换料或挪位置。");
       if (!confirmed || press !== estopPressCount()) {
         setStatus("已取消断点续雕确认，机器未启动");
         return;
@@ -563,13 +543,11 @@ export function useDrawJob({
       setFramingNote("");
       setBusy(true);
       setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
-      const launchId = createLaunchIdFn();
-      const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
+      const inFlight = { jobId: workflowId };
       inFlight.launchId = launchId;
       inFlight.awaitingLaunch = false;
-      inFlight.design = freezeDesign(launchId);
+      inFlight.design = { ...repeatSend.design, launchId };
       inFlightJobsRef.current.set(workflowId, inFlight);
-      trackInFlight(workflowId, inFlight.target);
       try {
         const res = await postJsonFn("/api/workflow", {
           action: "resume",
@@ -586,8 +564,6 @@ export function useDrawJob({
           setStatus(approvalPendingMessage(res, "断点续雕"), { sticky: true });
           startDrawJobPolling(workflowId, inFlight, {
             waitForApproval: true,
-            initialStatus: result?.result?.status || "",
-            initialUpdatedAt: Number(result?.result?.updated_at) || 0,
             expiresAt: Number(data?.result?.expires_at) || 0,
           });
           return;
@@ -602,17 +578,7 @@ export function useDrawJob({
         setJobStatusUnknown(false);
         setResult(data);
         if (res.ok && data.success) {
-          setIndeterminateWorkflowIds((prev) => {
-            if (!prev.has(workflowId)) return prev;
-            const next = new Set(prev);
-            next.delete(workflowId);
-            return next;
-          });
-          const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) {
-            inFlight.target = resolvedTarget;
-            trackInFlight(workflowId, resolvedTarget);
-          }
+          clearIndeterminate(workflowId);
           const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
             ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];
@@ -630,7 +596,6 @@ export function useDrawJob({
       } finally {
         if (!inFlight.stop) {
           inFlightJobsRef.current.delete(workflowId);
-          settleInFlight(workflowId);
         }
         setBusy(false);
       }

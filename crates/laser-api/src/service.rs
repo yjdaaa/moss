@@ -95,11 +95,11 @@ pub(crate) fn status_report_to_live_json(
     })
 }
 
-/// 在调用方已持有 `persistent_session` 槽锁时复核“仍已连接且目标一致”，返回权威的 `deferred_handshake`。
+/// 复核“仍已连接且目标一致”，返回权威的 `deferred_handshake`。往 `persistent_session` 槽里停会话前必须持槽锁调用：
 /// `set_laser_connected(false)` 等先清连通标记 / 目标、再取槽锁清会话；因此持槽锁时读到“已连接”，
 /// 随后的清理必然排在本次写入之后，不会出现断开后槽里残留打开的串口 / Telnet 会话。
 /// 锁序固定为 槽锁 → 目标读锁；目标写锁持有期间从不再取槽锁，无死锁。
-fn connected_deferred_handshake_under_slot_lock(
+pub(crate) fn connected_deferred_handshake(
     laser_connected: &std::sync::atomic::AtomicBool,
     laser_connected_target: &std::sync::RwLock<Option<ConnectedTargetState>>,
     target_key: &str,
@@ -112,6 +112,45 @@ fn connected_deferred_handshake_under_slot_lock(
             .filter(|cur| cur.target_key == target_key)
             .map(|cur| cur.deferred_handshake)
     })
+}
+
+pub(crate) fn write_live_machine_status(
+    slot: &LiveMachineStatusSlot,
+    wake: &guardian::GuardianWake,
+    target_key: &str,
+    mode: &'static str,
+    report: laser_device::StatusReport,
+    deferred_handshake: bool,
+) {
+    if let Ok(mut live) = slot.write() {
+        *live = Some(LiveMachineStatus {
+            target_key: target_key.to_owned(),
+            mode,
+            report,
+            updated_at_ms: unix_millis().max(1),
+            deferred_handshake,
+        });
+    }
+    wake.notify();
+}
+
+pub(crate) fn clear_live_machine_status(
+    slot: &LiveMachineStatusSlot,
+    wake: &guardian::GuardianWake,
+    expected_target_key: &str,
+) {
+    let mut changed = false;
+    if let Ok(mut live) = slot.write()
+        && live
+            .as_ref()
+            .is_some_and(|cur| cur.target_key == expected_target_key)
+    {
+        *live = None;
+        changed = true;
+    }
+    if changed {
+        wake.notify();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,11 +213,9 @@ pub(crate) fn recycle_clean_raw_transport(
             return;
         }
         // 持槽锁复核：前面的检查与此处之间若已完整执行过断开，不得再把会话停进槽里
-        let Some(deferred_handshake) = connected_deferred_handshake_under_slot_lock(
-            laser_connected,
-            laser_connected_target,
-            &target_key,
-        ) else {
+        let Some(deferred_handshake) =
+            connected_deferred_handshake(laser_connected, laser_connected_target, &target_key)
+        else {
             return;
         };
         if shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
@@ -222,9 +259,15 @@ impl ApiService {
             active_jobs: Default::default(),
             uncertain_jobs: Default::default(),
             manual_air_off_alerts: Default::default(),
-            launching_workflows: std::sync::Arc::new(std::sync::Mutex::new(
-                LaunchReservationState::default(),
-            )),
+            #[cfg(test)]
+            fail_next_send_spawn: Default::default(),
+            pending_restores: Default::default(),
+            launch_generation: {
+                let mut nonce = [0; 16];
+                getrandom::fill(&mut nonce).expect("无法生成开刻服务代次");
+                hex::encode(nonce)
+            },
+            launching_workflows: Default::default(),
             launch_cv: std::sync::Arc::new(std::sync::Condvar::new()),
             target_open_locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             target_estop_epochs: Default::default(),
@@ -261,6 +304,7 @@ impl ApiService {
             laser_connected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             laser_connected_target: std::sync::Arc::new(std::sync::RwLock::new(None)),
             last_laser_disconnect: std::sync::RwLock::new(None),
+            user_disconnected_at: Default::default(),
             persistent_session: std::sync::Arc::new(std::sync::Mutex::new(None)),
             live_machine_status: std::sync::Arc::new(std::sync::RwLock::new(None)),
             low_disk_cached: std::sync::atomic::AtomicBool::new(false),
@@ -491,6 +535,13 @@ impl ApiService {
             .and_then(|slot| slot.clone())
     }
 
+    pub(crate) fn mark_user_disconnected(&self, at: Option<std::time::Instant>) {
+        *self
+            .user_disconnected_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = at;
+    }
+
     fn clear_last_laser_disconnect(&self) {
         if let Ok(mut slot) = self.last_laser_disconnect.write() {
             *slot = None;
@@ -554,18 +605,11 @@ impl ApiService {
     }
 
     pub(crate) fn clear_live_machine_status_for_target(&self, expected_target_key: &str) {
-        let mut changed = false;
-        if let Ok(mut live) = self.live_machine_status.write()
-            && live
-                .as_ref()
-                .is_some_and(|cur| cur.target_key == expected_target_key)
-        {
-            *live = None;
-            changed = true;
-        }
-        if changed {
-            self.notify_twin_events();
-        }
+        clear_live_machine_status(
+            &self.live_machine_status,
+            &self.twin_event_wake,
+            expected_target_key,
+        );
     }
 
     pub(crate) fn store_persistent_session(&self, mut session: PersistentTargetSession) {
@@ -582,7 +626,7 @@ impl ApiService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             // 持槽锁复核：上面的检查与此处之间若已完整执行过 `set_laser_connected(false)`，
             // 不得再把打开的会话停进槽里（会话随参数在锁外析构关闭）。
-            let Some(deferred_handshake) = connected_deferred_handshake_under_slot_lock(
+            let Some(deferred_handshake) = connected_deferred_handshake(
                 &self.laser_connected,
                 &self.laser_connected_target,
                 &session.target_key,
@@ -611,16 +655,14 @@ impl ApiService {
         report: laser_device::StatusReport,
         deferred_handshake: bool,
     ) {
-        if let Ok(mut live) = self.live_machine_status.write() {
-            *live = Some(LiveMachineStatus {
-                target_key: target_key.to_owned(),
-                mode,
-                report,
-                updated_at_ms: unix_millis().max(1),
-                deferred_handshake,
-            });
-        }
-        self.notify_twin_events();
+        write_live_machine_status(
+            &self.live_machine_status,
+            &self.twin_event_wake,
+            target_key,
+            mode,
+            report,
+            deferred_handshake,
+        );
     }
 
     pub(crate) fn notify_twin_events(&self) {
@@ -833,6 +875,7 @@ impl ApiService {
             laser_device::ConnectionSpec::Tcp { .. } => false,
         };
         self.clear_last_laser_disconnect();
+        self.mark_user_disconnected(None);
         let mut previous_target = None;
         if let Ok(mut target) = self.laser_connected_target.write() {
             previous_target = target

@@ -62,8 +62,11 @@ try {
     let stopRequests = 0;
     await context.route("**/*", async (route) => {
       const target = new URL(route.request().url());
-      if (target.pathname === "/api/jobs/stop-targets") {
+      if (target.pathname === "/api/safe-action" && route.request().postDataJSON()?.action === "emergency_stop") {
         stopRequests++;
+        return route.fulfill({ json: { success: true, result: "急停 0x18 已写出", targets: [] } });
+      }
+      if (target.pathname === "/api/jobs/stop-targets") {
         return route.fulfill({ json: { success: true, result: { jobs: [] } } });
       }
       if (target.pathname === "/api/system/info" || target.pathname === "/v1/approvals") {
@@ -152,8 +155,8 @@ try {
           }), path + " 急停应在原位且五点可点 " + width);
           const before = stopRequests;
           await proxy.click();
-          await dialog.filter({ hasText: /急停|停止/ }).waitFor({timeout: 5000});
-          assert.ok(stopRequests > before);
+          await dialog.filter({ hasText: "已发送急停" }).waitFor({timeout: 5000});
+          assert.equal(stopRequests, before + 1, "按一次急停只发一次请求");
           assert.ok(!(await dialog.innerText()).includes(title));
           assert.deepEqual(await page.evaluate(() => window.__voiceWrites), []);
           await page.keyboard.press("Escape");

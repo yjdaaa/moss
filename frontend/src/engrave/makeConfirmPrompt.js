@@ -1,7 +1,7 @@
 import { framingShapeText } from "../aiPreviewState.js";
 import { formatLayerSummaryRows } from "../jobSummaryView.js";
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
-import { normalizeContentFingerprint } from "../repeatSendGuard.js";
+import { freezeLaunchedDesign, isRepeatDesign, normalizeContentFingerprint } from "../repeatSendGuard.js";
 import {
   actualParamsText,
   controllerOverrideWarning,
@@ -114,13 +114,10 @@ export function buildMakeConfirmDialogOptions({
   dryRunStatus = null,
   offlineSd = false,
 } = {}) {
-  const rawSha = String(
-    workflow?.confirmation_snapshot?.gcode_sha256 || workflow?.artifacts?.gcode_sha256 || "",
-  ).trim();
-  const sha256 = normalizeContentFingerprint(rawSha) || rawSha;
-  const normalizedLast = normalizeContentFingerprint(lastSentSha256) || String(lastSentSha256 || "").trim();
-  const isRepeat = Boolean(forceRepeat || (sha256 && normalizedLast && sha256.toLowerCase() === normalizedLast.toLowerCase()));
-  const repeatUnknown = Boolean(!sha256 && normalizedLast);
+  const design = freezeLaunchedDesign({ record: workflow });
+  const sha256 = normalizeContentFingerprint(design.gcodeSha) || design.gcodeSha;
+  const isRepeat = forceRepeat || isRepeatDesign(design, lastSentSha256);
+  const repeatUnknown = Boolean(!sha256 && lastSentSha256);
 
   const isDryRun = Boolean(dryRunStatus?.enabled);
   const isGcode = workflow?.source_type === "gcode";

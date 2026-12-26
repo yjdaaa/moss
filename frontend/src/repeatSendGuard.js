@@ -42,6 +42,7 @@ export function setMovedMaterialAcknowledged(state, acknowledged) {
 export function requiresMovedMaterialAcknowledgement(state) {
   const current = normalizeContentFingerprint(state?.currentFingerprint);
   const last = normalizeContentFingerprint(state?.lastAcceptedFingerprint);
+  if (state?.design && isRepeatDesign(state.design, last)) return true;
   if (!current || !last) return false;
   return current === last;
 }
@@ -74,6 +75,9 @@ export function isNestedSenderAccepted(confirmResponse) {
 export const LAST_SENT_SHA_KEY = "laser-forge-last-sent-sha256";
 
 const launchedDesignListeners = new Set();
+let freezeCount = 0;
+// 任务编号 → 是哪一次开刻说不准（按冻结先后）
+const uncertainOrder = new Map();
 
 /**
  * 点开刻那一刻把这份图案的指纹、刀路 SHA 与启动编号冻结在一起。
@@ -87,11 +91,39 @@ export function freezeLaunchedDesign({ launchId = "", workflowId = "", record = 
       || normalizeContentFingerprint(fingerprint),
     gcodeSha: recordGcodeSha(record),
     registered: false,
+    order: ++freezeCount,
   };
 }
 
 function recordGcodeSha(record) {
-  return String(record?.confirmation_snapshot?.gcode_sha256 || record?.artifacts?.gcode_sha256 || "").trim();
+  return String(record?.confirmation_snapshot?.gcode_sha256 || record?.artifacts?.gcode_sha256 || record?.gcode_sha256 || "").trim();
+}
+
+// 同一页面内可能同时有多份审批。存储不可用时仍保留会话中的全部登记。
+const sessions = new WeakMap();
+function history() {
+  let storage;
+  try { storage = globalThis.localStorage; } catch { /* 仅保留本次会话 */ }
+  const key = storage || globalThis;
+  if (!sessions.has(key)) sessions.set(key, new Set());
+  const seen = sessions.get(key);
+  try {
+    for (const name of [LAST_ACCEPTED_FINGERPRINT_KEY, LAST_SENT_SHA_KEY]) {
+      const value = storage?.getItem(name);
+      if (value) seen.add(value.toLowerCase());
+    }
+  } catch { /* 存储受限 */ }
+  return seen;
+}
+
+export function isUncertainDesign(design) {
+  return history().has("uncertain:" + design.workflowId);
+}
+
+export function isRepeatDesign({ workflowId, fingerprint, gcodeSha }, previous = "") {
+  const seen = history();
+  if (workflowId && seen.has("uncertain:" + workflowId)) return true;
+  return [fingerprint, gcodeSha].some((v) => v && (seen.has(v.toLowerCase()) || v.toLowerCase() === String(previous || "").trim().toLowerCase()));
 }
 
 /**
@@ -100,12 +132,26 @@ function recordGcodeSha(record) {
  * `record` 是后端返回的同一任务记录，只用来补上点开刻时还没算好的 SHA。
  */
 export function registerLaunchedDesign(design, record = null) {
-  if (!design || design.registered) return;
+  if (!design) return;
+  const uncertainKey = "uncertain:" + design.workflowId;
+  const order = design.order ?? 0;
+  const unsureOrder = uncertainOrder.get(design.workflowId) ?? 0;
+  if (record?.launch?.state === "indeterminate") {
+    history().add(uncertainKey);
+    uncertainOrder.set(design.workflowId, Math.max(unsureOrder, order));
+  } else if (order >= unsureOrder) {
+    // 已确认开刻：接着刻要保持原位，不能再要求挪料。更早一次的回音晚到时，不能替后一次作证
+    history().delete(uncertainKey);
+  }
+  if (design.registered) return;
   if (!design.fingerprint) design.fingerprint = normalizeContentFingerprint(record?.draw_lab?.content_fingerprint);
   if (!design.gcodeSha) design.gcodeSha = recordGcodeSha(record);
   const { fingerprint, gcodeSha } = design;
   if (!fingerprint && !gcodeSha) return;
   design.registered = true;
+  const seen = history();
+  if (fingerprint) seen.add(fingerprint);
+  if (gcodeSha) seen.add(gcodeSha.toLowerCase());
   try {
     const storage = globalThis.localStorage;
     if (gcodeSha) storage?.setItem(LAST_SENT_SHA_KEY, gcodeSha);

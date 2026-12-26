@@ -19,6 +19,7 @@ import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,
 } from "../machineProfileSync.js";
+import { rememberStartupAddress, startupEstopCandidate } from "../globalEstop.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 
 /**
@@ -38,6 +39,9 @@ export function useConnectionLifecycle({
   const setStatusRef = useRef(setConnectionStatus);
   setStatusRef.current = setConnectionStatus;
 
+  // 启动时要自动连接的那台，随急停带给后端
+  useEffect(() => rememberStartupAddress(), []);
+
   const cancelStartupProbe = useCallback(() => {
     startupProbeRef.current.cancelled = true;
     if (startupProbeRef.current.timer !== null) {
@@ -56,9 +60,8 @@ export function useConnectionLifecycle({
       probeState.timer = null;
       if (disposed || probeState.done || probeState.cancelled) return;
       probeState.done = true;
-      if (connectionStatusRef?.current?.checkedAt) return;
       const saved = readUnifiedConnection();
-      if (!drawTargetReady(saved)) return;
+      if (disposed || probeState.cancelled || connectionStatusRef?.current?.checkedAt || !drawTargetReady(saved)) return;
       const outcome = await probeControllerConnection(postJsonRef.current, saved);
       if (disposed || probeState.cancelled || connectionStatusRef?.current?.checkedAt) return;
       const current = readUnifiedConnection();
@@ -139,6 +142,7 @@ export function useConnectionLifecycle({
       return;
     }
     prevGlobalChannelKeysRef.current = next;
+    startupEstopCandidate(); // 地址改过就作废，改回来也不再带
     const curStatus = connectionStatusRef?.current;
     const wasConnected = Boolean(curStatus?.connected);
     // 已连接时，仅切换通道卡（纯查看）或改了另一通道的地址，不动连接状态也不断开后端

@@ -4,33 +4,40 @@
 
 ## [Unreleased]
 
+### 弹层刚打开就按 Esc 只关最上面一层，不再连下面的一起关掉
+
+- **现象**：在创作弹层里点开“更多设置”后很快按 Esc，两层会一起关掉，像是刚选的材料没生效；端到端 [UI-06] 因此偶发失败。
+- **根因与修复**：判断谁在最上层时会跳过全透明的弹层，而新弹层淡入第一帧正好全透明，这次 Esc 就落到了下面一层。带 `data-modal-layer` 的弹层关闭即卸载，改为不看透明度；旧弹窗判断不变。
+- **验证**：`uiOverlays` 单测与 `make-sheet` 浏览器测试先红后绿，前端单测 993 项通过，`ui-base` 通过。
+- **关联**：`frontend/src/ui/modalStack.js::getTopmostModalContainer`、`tests/make-sheet.browser.mjs`。
+
 ### 画板弹层去掉旧卡片和行话，开刻确认与写字照片一致，导入图形不再被切边
 
 - **现象**：画板弹层仍是嵌套灰卡片、原生下拉和“在线流式发送”等行话，顶部长提示不消失；导入的 SVG / DXF 最外侧线条在画布上被切掉一半，选“转成图片”时会真的少刻。
 - **根因与修复**：弹层改用统一控件，低频项收进可展开行，确认框复用创作弹层的清单与提醒，发送前检查不变。图形框原来只贴轮廓中心，现按描边宽度留边；按线条刻的刀路不受影响，旧画布里的图形要重新导入才会补全。确认逐层参数时不再依赖共用构造函数里取空的字段。
 - **验证**：前端 lint、单测、生产构建通过，`draw-workspace`、`draw-layers`、`layered-s4`、`wired-flow`、`dialog-estop` 等浏览器测试通过，`draw-layers` 与 `wired-flow` 在并发 3 下各连跑 5 遍通过；真后端配模拟雕刻机截图核对，未连接实机。
-- **关联**：`features/draw`、`components/draw/SendConfirmDialog.jsx`、`components/FillFields.jsx`、`useRegistration.js`、`svgImport.js::strokeMargins`、融合技术书 r144。
+- **关联**：`features/draw`、`components/draw/SendConfirmDialog.jsx`、`components/FillFields.jsx`、`useRegistration.js`、`svgImport.js::strokeMargins`、融合技术书 r149。
 
 ### 画板停笔自动更新预览，底栏直接核对材料、尺寸、耗时与起点
 
 - **现象**：画板工具和右侧固定设置挤占画布，改图后还要手动生成刀路才能核对结果。
 - **根因与修复**：常驻画布配合按需打开的材料、刻法和任务面板，停笔约半秒后替换草稿，默认中心起刻，可改左下角。更新时拦截开刻、走边框和续刻，保留重复刻确认与隐藏页急停，状态未知时自动提示。
 - **验证**：前端 lint、968 项单测和生产构建通过，含 `draw-workspace`、`layered-s4` 在内的 12 个浏览器文件及两个综合布局文件的画板段通过。全量浏览器 37/43 通过，6 项旧定位超时（包括两个综合文件的工作台段），真后端截图使用模拟设备，未连接实机。
-- **关联**：`frontend/src/pages/DrawPage.jsx`、`features/draw`、`components/draw`、`features/make`、融合技术书 r143。
+- **关联**：`frontend/src/pages/DrawPage.jsx`、`features/draw`、`components/draw`、`features/make`、融合技术书 r148。
 
-### 用启动编号与原子作废替代计时猜测，补齐审批空跑核对与多设备急停缺口
+### 开刻编号绑定服务代次，审批与重复刻按后端记录核实，补齐空跑与多设备急停检查
 
-- **现象**：落盘挂起或丢包时靠“3 次+8 秒”猜未启动会过早解锁，淘汰、重启、写库失败的交叉处会把刻过的误判为没刻，或从旧断点重复刻；同一审批可重复执行或换绑编号；急停会发给表单里的旧设备或后来才连上的机器；带光走边框暂停后打开空跑仍能带光继续。
-- **根因与修复**：**行为变更**（技术书 r142）：内存登记与任务记录各说各话，改为四条规矩——启动线程前先把记录写成 `sending`，存不下返回 500 且 0 行写出；重启前的开刻请求与审批一律作废；说不准就答 `indeterminate` 并强制勾选换料；急停只发给按下时连着的机器和正在刻的设备。审批与 `launch_id` 一对一并落库，走边框继续须证明不出光，图案指纹在点开刻时冻结并统一登记。旧调用不带 `launch_id` 时接口不变，表结构不变。
-- **验证**：`laser-api` 660+3、`laser-device` 122、`laser-mcp` 33、`laser-runtime` 全过，clippy 干净；新增 `launch_rules` 16 项用写库 / 读库失败、起线程前卡点、淘汰卡点与模拟重启注入故障，并有 `framing_resume_under_dry_run_requires_a_proven_dark_run`。前端 lint、单测 980 项、生产构建与 `dialog-estop`、`wired-flow`、`twin-estop` 等 9 项浏览器测试通过。只用模拟设备，未连真实激光机（`unverified`）。
-- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action}.rs`、`approval/{desktop,lifecycle,strict}.rs`、`tests/launch_rules.rs`、`laser-device::is_dry_run_latched`、`frontend/src/{globalEstop,usePageEstop,appDialog,approvalJobMonitor,repeatSendGuard}.js`、`app/useGlobalEstop.js`、`features/draw/useDrawJob.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、融合技术书 r142。
+- **现象**：客户端时钟超前时，重启后可能重放已作废的开刻请求。重复批准、并行审批、选格回填和还原失败可能掩盖真实执行结果，另有多设备急停漏停、停错和空跑下继续带光走边框的风险。
+- **根因与修复**：**行为变更**（技术书 r147）将启动编号绑定本次服务代次并保留结论，异代拒发且查询答 `indeterminate`，无编号旧调用及表结构不变。启动前先存 `sending`，试刻持锁局部写回，未启动的还原失败由查询或再次开刻重试。重复批准查库并带回原结果，各编号独立监听且由后端判到期，明确开刻后清除“说不准”，三处按指纹或刀路 SHA 复核重复刻。走边框继续须证明不出光，急停按用户 2026-12-26 决定改由后端选机器：不指明机器就停下所有相关设备（另一台正常在刻的也会停），逐台返回结果，界面按一次只发一次请求；停机待确认的连接断了，同一次按下就重连再写。
+- **验证**：本轮 `laser-api` 700+3、`laser-mcp` 33、`laser-runtime` 163 项通过，忽略 1 项手工性能基准，clippy 无警告。`launch_rules` 24 项覆盖重启重放、审批结果、并发选格、还原失败和进度隔离。急停另有后端 `estop_targets` 30 项（两台以上 `FakeGrbl`，先红后绿）与前端 `pressEstop` 13 项。前端 lint、954 项单测、构建、45 项浏览器测试通过，正式版宿主配模拟机端到端 41 项连续 3 轮通过。未连真实激光机（`unverified`）。
+- **关联**：`crates/laser-api/src/{jobs,send,workflow,safe_action}.rs`、`approval/{desktop,lifecycle,strict}.rs`、`estop.rs`、`tests/{launch_rules,estop_targets}.rs`、`material_lab::write_calibration`、`laser-device::is_dry_run_latched`、`frontend/src/{globalEstop,usePageEstop,appDialog,approvalJobMonitor,repeatSendGuard}.js`、`app/useConnectionLifecycle.js`、`features/draw/useDrawJob.js`、`engrave/useEngraveSend.js`、`jobs/useTrackedJob.js`、融合技术书 r147。
 
 ### 小智首页按任务分层，硬件逐台管理，隐私设置单独进入
 
 - **现象**：语音中心把运行、模型、硬件和隐私放在多页签长列表里，入口难找，跨页定位还依赖旧面板。
 - **根因与修复**：小智和联调共用状态，首页保留头像与可展开的四项指标，设备和隐私改为下级页。逐台推送、严格模式、USB 写入与家居审批沿用原门禁，托盘隐藏时停止试听并清理敏感输入，模型暂用原界面。
 - **验证**：合并后前端 lint、945 项单测、生产构建通过。指定浏览器测试通过 7 组（含 96 个急停场景），usability-layout 在旧工作台选择器处超时，未接实机或真实账号（partial）。
-- **关联**：`frontend/src/features/voice/`、`VoicePage.jsx`、`voice-center.browser.mjs`、内置语音技术书 n259。
+- **关联**：`frontend/src/features/voice/`、`VoicePage.jsx`、`voice-center.browser.mjs`、内置语音技术书 n264。
 
 ### 修复急停误抢占与漏报、空跑确认防真出光、未启动锁死与新弹层状态拦截
 
@@ -44,14 +51,14 @@
 - **现象**：软件已连着雕刻机时按顶栏急停，要先查有哪些任务，最多等 0.8 秒才发给这台；机器没有回音时，界面最多 4 秒没有任何提示。
 - **根因与修复**：顶栏急停按“不知道该停哪台”设计，已连接设备排在任务查询之后补发。**行为变更**（用户确认）：按下即直接向已连接设备发 `0x18`，任务查询照常进行；任务就在这台上时只报一次结果，直发没成功才按任务编号再试；几条记录都在这台上时不再说“多个停止目标”，别的设备上还有任务仍会提示。任何急停请求 0.5 秒没有结果就先提示用实体急停，结果到了自动顶替。没连机器时的行为不变，后端未改。
 - **验证**：新增 3 项单测并先红后绿，前端单测 917 项通过；急停弹窗浏览器测试 60 个场景通过，按下过程那组连跑 4 轮通过。未连真机（`unverified`）。
-- **关联**：`frontend/src/globalEstop.js`（`triggerTopbarEmergencyStop`、`stopKnownJob`）、`frontend/src/usePageEstop.js`（`trackEstop`）、融合技术书 r141。
+- **关联**：`frontend/src/globalEstop.js`（`triggerTopbarEmergencyStop`、`stopKnownJob`）、`frontend/src/usePageEstop.js`（`trackEstop`）、融合技术书 r146。
 
 ### 照片和画板后端支持从木牌中心起刻，与文字对刀习惯统一
 
 - **现象**：此前只有文字支持从木牌正中心起刻，照片与画板（含多图层）固定左下角，按同一习惯把激光头放中间容易刻歪或刻出材料。
 - **根因与修复**：将对刀起点改写统一收到 `laser_core::gcode::{place_at_head, repeat_at_head}` 及各 `_at_head` 写出器：刀路坐标不变，开头 `G92` 声明激光头在所见图案（不含过扫描）中的位置，多遍遍间与结束前关光回到起点；`origin`、`origin_note`、`frame_mm`、`frame_hull_mm` 与直连 `MTPB` 孪生包同步以起点为零点，满幅居中钳制右过扫描防越界。**行为变更**：照片（光栅/轮廓/直通/延迟落盘）与画板（矢量/轮廓/光栅/多图层）预览新增可选 `origin`（`center` / `lower_left`），省略时仍默认左下角且逐字节不变、不跟随全局文字起点；非法值（含文字非字符串）及上传 G-code 传 `center` 返回 400；老记录缺失 `origin` 按左下角读。行程复核与机械坐标告警补写各向差额，维持 r68 ② 只警告语义，发送门禁、SHA-256 与急停未改。
 - **验证**：`laser-core`、`laser-api`（含 `origin_support` 改动前逐字节基线、全矩阵严格关光模拟、满幅贴边、多遍照片与多图层逐行及 `FakeGrbl` 续雕）与 `laser-mcp` 测试全绿，`verify.mjs --affected` 通过。未接真实激光机出光（`unverified`）。
-- **关联**：`crates/laser-core/src/gcode/{mod,writer,raster,job,twin_bundle,estimate}.rs`、`crates/laser-api/src/generation/{mod,image_upload,draw,draw_layers,text}.rs`、`crates/laser-api/src/{feedback,workflow,engrave_route}.rs`、`tests/golden/mcp_tools.json`、融合技术书 r140。
+- **关联**：`crates/laser-core/src/gcode/{mod,writer,raster,job,twin_bundle,estimate}.rs`、`crates/laser-api/src/generation/{mod,image_upload,draw,draw_layers,text}.rs`、`crates/laser-api/src/{feedback,workflow,engrave_route}.rs`、`tests/golden/mcp_tools.json`、融合技术书 r145。
 
 ### 激光 L2 空跑改由后端一次性授权，失联自动停本轮作业
 

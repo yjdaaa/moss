@@ -64,8 +64,10 @@ try {
         });
       }
       if (target.pathname === "/api/safe-action") {
-        const result = body.action === "emergency_stop" ? "急停 0x18 已发送到 127.0.0.1:2302" : "<Idle|MPos:0.000,0.000,0.000|FS:0,0>";
-        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result }) });
+        const estop = body.action === "emergency_stop";
+        const result = estop ? "急停 0x18 已发送到 127.0.0.1:2302" : "<Idle|MPos:0.000,0.000,0.000|FS:0,0>";
+        const targets = estop ? [{ target: "127.0.0.1:2302", sent: true, message: result }] : undefined;
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result, targets }) });
       }
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { mcp: {}, approvals: [] } }) });
     }
@@ -83,7 +85,16 @@ try {
     await dialog.waitFor({ state: "detached" });
   };
   const estopPosts = () => posts.filter((item) => item.path === "/api/safe-action" && item.body.action === "emergency_stop");
-  const expectedTarget = { action: "emergency_stop", confirmed: true, connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 };
+  // 打开多久每次都不同，单独核对
+  const estopBody = ({ body }) => {
+    const { opened_ms_ago: age, ...candidate } = body.startup_candidate;
+    assert.ok(age >= 0, `opened_ms_ago=${age}`);
+    return { ...body, startup_candidate: candidate };
+  };
+  const expected = {
+    action: "emergency_stop", confirmed: true,
+    startup_candidate: { connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 },
+  };
 
   await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   const pageEstop = page.locator(".btn-estop-large");
@@ -101,48 +112,39 @@ try {
   assert.equal(await page.locator("#twin-pose-source").count(), 0, "离线推演下不重复显示信号源");
   assert.equal(await page.getByRole("button", { name: "返回工作台" }).count(), 0);
 
-  // 1a. 没连着机器：表单里填着地址也不能发给它，只告诉后端按过急停
+  // 1a. 页面急停只发一次，只带启动时要自动连接的那台作候选，停哪台由后端决定
   await pageEstop.click();
-  await dismissAlert("已发送 0x18 急停");
-  assert.deepEqual(estopPosts().map((item) => item.body), [{ action: "emergency_stop", confirmed: true }]);
+  await dismissAlert("已发送急停");
+  assert.deepEqual(estopPosts().map(estopBody), [expected]);
 
-  // 1b. 连着机器：无运行任务时不带旧 job_id，直接发给连着的那台
+  // 1b. 界面显示连着机器时请求也一样，不带旧 job_id
   state.online = true;
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByText("雕刻机已连接").first().waitFor({ timeout: 20_000 });
   await pageEstop.waitFor({ timeout: 20_000 });
   posts.length = 0;
   await pageEstop.click();
-  await dismissAlert("已发送 0x18 急停");
-  assert.deepEqual(estopPosts().map((item) => item.body), [expectedTarget]);
+  await dismissAlert("已发送急停");
+  assert.deepEqual(estopPosts().map(estopBody), [expected]);
 
-  // 2. 顶栏急停：任务查询挂起时，立刻发给连着的设备，不等查询返回
+  // 2. 顶栏急停：任务查询挂起时，照样立刻发，不等查询返回
   // 在按钮捕获阶段记录实际 click 到达页面主线程的时刻：排除软件 WebGL（SwiftShader）下 Playwright 点击稳定检查的耗时，
-  // 同时完整保留 React 点击处理、顶栏编排与页面补发链路在 < 3000 ms 预算内的严格校验。
+  // 同时保留点击到发出在 < 3000 ms 预算内的严格校验。
   await page.evaluate(() => {
     const btn = document.querySelector("#nav-estop");
     btn.addEventListener("click", () => { window.__estopClickedAt = Date.now(); }, { once: true, capture: true });
   });
   state.hangLookup = true;
   await page.locator("#nav-estop").click();
-  await dismissAlert("已发送 0x18 急停");
+  await dismissAlert("已发送急停");
   const clickedAt = await page.evaluate(() => window.__estopClickedAt);
   const second = estopPosts()[1];
   assert.ok(second, "查询挂起时急停必须已经发出");
   assert.ok(Number.isFinite(clickedAt), "顶栏急停点击事件必须已送达");
-  assert.deepEqual(second.body, expectedTarget);
-  assert.ok(second.at - clickedAt < 3000, `页面补发不得排在挂起的查询之后（耗时 ${second.at - clickedAt} ms）`);
+  assert.deepEqual(estopBody(second), expected);
+  assert.ok(second.at - clickedAt < 3000, `急停不得排在挂起的查询之后（耗时 ${second.at - clickedAt} ms）`);
   state.hangLookup = false;
   for (const release of state.releaseLookups.splice(0)) release();
-  // 若挂起期间查询已超过 ESTOP_LOOKUP_TIMEOUT_MS（1500 ms），顶栏会按安全规则补弹“停止状态未知”说明其他设备状态未知
-  await page.waitForTimeout(250);
-  const lookupUnknownDialog = page.getByRole("dialog").filter({ hasText: "停止状态未知" });
-  if (await lookupUnknownDialog.count()) {
-    assert.match(await lookupUnknownDialog.innerText(), /其他设备的任务状态未知/);
-    await lookupUnknownDialog.getByRole("button", { name: "确定", exact: true }).click();
-    await lookupUnknownDialog.waitFor({ state: "detached" });
-  }
-
   // 2b. B3（2026-11-23 r60）：控制器实时遥测卡顶部展示与工作台一致的连接摘要，「修改连接」打开统一 DeviceConnectionModal
   const twinConnSummary = page.locator("#twin-conn-summary");
   await twinConnSummary.waitFor({ timeout: 5_000 });
