@@ -141,7 +141,12 @@ pub fn stroke(path: &[Point], closed: bool, width: f64) -> Vec<Shape> {
 
 /// 折线落在 `area`（[`normalize`] 过的区域）外面的各段；正好压在边上的保留。
 pub fn clip_outside(line: &[Point], area: &[Shape]) -> Vec<Vec<Point>> {
-    let raw: Vec<[f64; 2]> = line.iter().map(|p| [p.0, p.1]).collect();
+    clip_all_outside(&[line.to_vec()], area)
+}
+
+/// [`clip_outside`] 的整批版本：几百条线对同一块大区域，只求一次交。
+pub fn clip_all_outside(lines: &[Vec<Point>], area: &[Shape]) -> Vec<Vec<Point>> {
+    let raw = to_raw(lines);
     let area: Vec<RawShape> = area.iter().map(|shape| to_raw(shape)).collect();
     let rule = ClipRule {
         invert: true,
@@ -151,6 +156,135 @@ pub fn clip_outside(line: &[Point], area: &[Shape]) -> Vec<Vec<Point>> {
         .into_iter()
         .map(|part| part.into_iter().map(|[x, y]| (x, y)).collect())
         .collect()
+}
+
+/// `shapes`（[`normalize`] 过的区域）的边界里有 `lines` 压着的部分，相距不超过 `slack_mm` 就算压着；
+/// 几条线压着同一段也只出一次。整圈都压着时返回首尾相同的闭合环，否则是开放的各段。
+pub fn boundary_along(shapes: &[Shape], lines: &[Vec<Point>], slack_mm: f64) -> Vec<Vec<Point>> {
+    type Segment = (Point, Point);
+    let left = |s: &Segment| s.0.0.min(s.1.0);
+    let right = |s: &Segment| s.0.0.max(s.1.0);
+    let mut strokes: Vec<Segment> = lines
+        .iter()
+        .flat_map(|line| line.windows(2).map(|w| (w[0], w[1])))
+        .collect();
+    strokes.sort_by(|a, b| left(a).total_cmp(&left(b)));
+
+    // 每个环首尾相接后的顶点，以及各顶点离起点的路程
+    let rings: Vec<(Vec<Point>, Vec<f64>)> = shapes
+        .iter()
+        .flatten()
+        .map(|ring| {
+            let mut points = ring.clone();
+            points.extend(ring.first().copied());
+            let mut at = 0.0;
+            let mut offsets = vec![0.0];
+            for w in points.windows(2) {
+                at += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+                offsets.push(at);
+            }
+            (points, offsets)
+        })
+        .collect();
+    let mut edges: Vec<(usize, usize, Segment)> = Vec::new();
+    for (ring, (points, _)) in rings.iter().enumerate() {
+        edges.extend(
+            points
+                .windows(2)
+                .enumerate()
+                .map(|(i, w)| (ring, i, (w[0], w[1]))),
+        );
+    }
+    edges.sort_by(|a, b| left(&a.2).total_cmp(&left(&b.2)));
+
+    // 从左往右扫，只和横向碰得到的线段比；记下每个环被压着的路程区间
+    let mut covered: Vec<Vec<(f64, f64)>> = vec![Vec::new(); rings.len()];
+    let mut active: Vec<Segment> = Vec::new();
+    let mut waiting = strokes.into_iter().peekable();
+    for (ring, index, edge) in edges {
+        let (from, to) = edge;
+        while let Some(stroke) = waiting.next_if(|s| left(s) <= right(&edge) + slack_mm) {
+            active.push(stroke);
+        }
+        active.retain(|s| right(s) >= left(&edge) - slack_mm);
+        let (start, end) = (rings[ring].1[index], rings[ring].1[index + 1]);
+        let length = end - start;
+        if length <= 0.0 {
+            continue;
+        }
+        let dir = ((to.0 - from.0) / length, (to.1 - from.1) / length);
+        // 沿这条边的路程，以及离这条边多远
+        let locate = |p: Point| {
+            let (dx, dy) = (p.0 - from.0, p.1 - from.1);
+            (dx * dir.0 + dy * dir.1, dx * dir.1 - dy * dir.0)
+        };
+        for &(p, q) in &active {
+            let (mut p, mut q) = (locate(p), locate(q));
+            if p.0 > q.0 {
+                std::mem::swap(&mut p, &mut q);
+            }
+            let (lo, hi) = (p.0.max(0.0), q.0.min(length));
+            if hi <= lo {
+                continue;
+            }
+            let away = |t: f64| p.1 + (q.1 - p.1) * (t - p.0) / (q.0 - p.0);
+            if away(lo).abs() <= slack_mm && away(hi).abs() <= slack_mm {
+                covered[ring].push((start + lo, start + hi));
+            }
+        }
+    }
+
+    let gap = 2.0 * slack_mm;
+    let mut runs = Vec::new();
+    for ((points, offsets), mut spans) in rings.iter().zip(covered) {
+        let total = offsets[offsets.len() - 1];
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (lo, hi) in spans {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 + gap => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        // 跨过环起点的一段接成一条
+        if let (Some(&first), Some(&last)) = (merged.first(), merged.last())
+            && first.0 <= gap
+            && last.1 >= total - gap
+        {
+            if merged.len() == 1 {
+                runs.push(points.clone());
+                continue;
+            }
+            merged.pop();
+            merged[0] = (last.0, first.1 + total);
+        }
+        let vertex = |i: usize| {
+            let lap = offsets.len() - 1;
+            (points[i % lap], offsets[i % lap] + total * (i / lap) as f64)
+        };
+        let point_at = |at: f64| {
+            let at = if at > total { at - total } else { at };
+            let i = offsets
+                .partition_point(|&offset| offset <= at)
+                .clamp(1, offsets.len() - 1);
+            let part = (at - offsets[i - 1]) / (offsets[i] - offsets[i - 1]);
+            let (a, b) = (points[i - 1], points[i]);
+            (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part)
+        };
+        for (lo, hi) in merged.into_iter().filter(|(lo, hi)| hi - lo > gap) {
+            let mut run = vec![point_at(lo)];
+            let next = offsets.partition_point(|&offset| offset <= lo);
+            run.extend(
+                (next..)
+                    .map(vertex)
+                    .take_while(|(_, offset)| *offset < hi)
+                    .map(|(point, _)| point),
+            );
+            run.push(point_at(hi));
+            runs.push(run);
+        }
+    }
+    runs
 }
 
 #[cfg(test)]
@@ -225,6 +359,41 @@ mod tests {
         assert!(clip_outside(&[(4.0, 0.0), (6.0, 0.0)], &block).is_empty());
         let edge = clip_outside(&[(3.0, -1.0), (7.0, -1.0)], &block);
         assert_eq!(edge.len(), 1, "压在边上的线保留：{edge:?}");
+    }
+
+    #[test]
+    fn boundary_along_keeps_only_the_traced_part_once_and_joins_across_the_ring_start() {
+        let block = solid(rect(0.0, 0.0, 10.0, 10.0));
+        let length = |line: &[Point]| -> f64 {
+            line.windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum()
+        };
+        let mut outline = rect(0.0, 0.0, 10.0, 10.0);
+        outline.push(outline[0]);
+        let whole = boundary_along(&block, &[outline.clone(), outline.clone()], 0.001);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].first(), whole[0].last(), "整圈压着时是闭合环");
+        assert!(
+            (length(&whole[0]) - 40.0).abs() < 1e-6,
+            "两条重复的线只出一次"
+        );
+
+        // 每个角各绕一次：环从哪个角起都要接成一条，不能在起点断开
+        let corners = rect(0.0, 0.0, 10.0, 10.0);
+        for i in 0..4 {
+            let [before, corner, after] = [i + 3, i, i + 1].map(|k| corners[k % 4]);
+            let half = |p: Point| ((corner.0 + p.0) / 2.0, (corner.1 + p.1) / 2.0);
+            let runs = boundary_along(&block, &[vec![half(before), corner, half(after)]], 0.001);
+            assert_eq!(runs.len(), 1, "{corner:?}: {runs:?}");
+            assert_eq!(runs[0].len(), 3, "{corner:?}: {runs:?}");
+            assert!((length(&runs[0]) - 10.0).abs() < 1e-6);
+        }
+
+        // 横穿而过、离边 0.01 mm 的平行线都不算压着
+        let crossing = vec![(-5.0, 5.0), (15.0, 5.0)];
+        let nearby = vec![(0.0, -0.01), (10.0, -0.01)];
+        assert!(boundary_along(&block, &[crossing, nearby], 0.001).is_empty());
     }
 
     #[test]

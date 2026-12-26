@@ -28,9 +28,9 @@
 ### 画板重叠填充不再重复刻内部边，留白和没描边的图形也不会多描
 
 - **现象**：画板里两个重叠的填充图形在扫描填充下虽已合并填充区域，收尾描边仍各自描完整一圈，落在已填满重叠区内部的边会被刻第二遍、实物留下深线。
-- **根因与修复**：补全 r138 ②：`draw.rs::plan_engrave` 原在沿轮廓填下跳过填充边，但在扫描填下仍全量输出原轮廓 `all_strokes`。改为由 `strokes_outside_merged_fills` 剪掉落在合并区域内部的描边，共用边只描一次，没要描边的底板和白色留白四周不多描；不重叠图形、只描边不填充、压在填充上的用户线条、白色遮挡（r139）、轮廓/切割刻法与安全门禁均不变。
-- **验证**：`draw.rs` 新增 `merged_fill_strokes_outline_only_merged_boundary_and_holes`（覆盖部分重叠、包住、三连/四连合围成孔、白块隔开、压在填充上的用户线、不重叠逐字节不变）与 `merged_fill_keeps_white_gaps_and_unstroked_shapes_without_extra_outline`（白块、无描边底板、共用边、自带孔），`laser-api` 619 项通过；`laser.geometry` 的 `draw_overlap_fill` 先红（内部重复描线 32.25 mm/4 段）后绿（0.00 mm/0 段，总出光减少 32.57 mm，差异图复核无内线），新增的压白块、无描边底板两例在修前分别多描 18.39 mm 与 63.60 mm、修后通过。未实机出光（`unverified`）。
-- **关联**：`crates/laser-api/src/generation/draw.rs`（`FillCluster`、`cluster_overlapping_fills`、`plan_engrave`）、融合技术书 r143。
+- **根因与修复**：补全 r138 ②：`draw.rs::plan_engrave` 原在沿轮廓填下跳过填充边，但在扫描填下仍全量输出原轮廓 `all_strokes`。改为由 `strokes_outside_merged_fills` 沿合并后的边界只描有图形要求描的部分（`polygon::boundary_along`，从左往右扫一遍，几百个重叠图形也不会拖慢预览），共用边只描一次，没要描边的底板和白色留白四周不多描；不重叠图形、只描边不填充、压在填充上的用户线条、白色遮挡（r139）、轮廓/切割刻法与安全门禁均不变。
+- **验证**：`draw.rs` 新增 `merged_fill_strokes_outline_only_merged_boundary_and_holes`（覆盖部分重叠、包住、三连/四连合围成孔、白块隔开、压在填充上的用户线、不重叠逐字节不变）与 `merged_fill_keeps_white_gaps_and_unstroked_shapes_without_extra_outline`（白块、无描边底板、共用边、与白块齐平的边、自带孔）、`merged_fill_keeps_a_spur_that_sticks_out`、`hundreds_of_overlapping_fills_under_white_stay_fast`；`laser.geometry` 的 `draw_overlap_fill` 先红（内部重复描线 32.25 mm/4 段）后绿（0.00 mm/0 段，总出光减少 32.57 mm，差异图复核无内线），新增的压白块、无描边底板两例在修前分别多描 18.39 mm 与 63.60 mm、修后通过。未实机出光（`unverified`）。
+- **关联**：`crates/laser-api/src/generation/draw.rs`（`strokes_outside_merged_fills`、`plan_engrave`）、`crates/laser-core/src/polygon.rs`（`boundary_along`）、融合技术书 r143。
 
 ### 新增 `laser.geometry` 激光雕刻图形几何准确性自动比对（画板 / SVG / 文字 / 图片）
 
