@@ -460,7 +460,8 @@ try {
   }
 
   // ========== 5. 浏览器不支持 WebGL 时的 2D 平面降级说明 ==========
-  const noGlEnv = await openTestEnv({ launchOptions: { args: ["--disable-3d-apis"] } });
+  // 共享浏览器不认单个测试的启动参数，关不掉三维；这一段必须自己开浏览器
+  const noGlEnv = await openTestEnv({ browserWs: "", launchOptions: { args: ["--disable-3d-apis"] } });
   try {
     const { context, page, errors } = await openGallery(noGlEnv, {
       theme: "light",
