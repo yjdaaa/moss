@@ -392,8 +392,14 @@ impl crate::ApiService {
         let spec = self
             .connection_spec_from_request(&object_with_connection(&Map::new(), connection))
             .ok()?;
-        self.estopped_since_request(&spec.canonical_target_key())
-            .then(|| crate::jobs::EstoppedSinceRequest.into_error())
+        let target = spec.canonical_target_key();
+        if self.estopped_since_request(&target) {
+            return Some(crate::jobs::EstoppedSinceRequest.into_error());
+        }
+        // 作废或目标不符的测试请求不得消费用户原先的待审批单。
+        self.check_bench_target(&target)
+            .err()
+            .map(crate::access::BenchMotionRejection::into_http_error)
     }
 
     /// 按当前记录、审批保存的执行参数与连接重算摘要（批准时，技术书 §5.4）。

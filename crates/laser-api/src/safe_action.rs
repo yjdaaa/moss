@@ -1269,7 +1269,9 @@ impl ApiService {
         }
         let result = if require_bench_latched && bench_state == crate::bench_run::DRYRUN {
             let registered = cleanup.registered.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((job, _)) = registered.as_ref() {
+            if let Some((job, _)) = registered.as_ref()
+                && dispatched.load(std::sync::atomic::Ordering::Acquire)
+            {
                 self.bench_runs.finish_safe_action(job, action, result)
             } else {
                 result

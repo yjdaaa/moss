@@ -1024,6 +1024,9 @@ export function startGrblSimulator(profileOrOpts = {}) {
             serialLogCount: serialLog.length,
           };
         },
+        disconnectClients() {
+          for (const socket of sockets) socket.destroy();
+        },
         setFaults(nextFaults = {}) {
           faults = { ...nextFaults };
         },

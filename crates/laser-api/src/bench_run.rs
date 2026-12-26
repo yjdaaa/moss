@@ -61,6 +61,7 @@ struct Run {
     epoch: u64,
     epochs: TargetEstopEpochs,
     dry_run: Arc<laser_device::DryRunState>,
+    transport_factory: TransportFactory,
     shutdown: Arc<AtomicBool>,
     deadline: Instant,
     reason: Option<&'static str>,
@@ -106,10 +107,14 @@ impl Run {
             } else if Instant::now() >= self.deadline {
                 self.revoke("heartbeat_timeout");
             } else if let Some(job) = self.job.upgrade() {
-                if job.progress.connection_lost.load(Ordering::Acquire) {
+                if job.transport.is_peer_closed()
+                    || job.progress.connection_lost.load(Ordering::Acquire)
+                {
                     self.revoke("result_unknown");
                 } else if job.cancel.is_cancelled() {
                     self.revoke("cancelled");
+                } else if job.transport.is_estop_latched() {
+                    self.revoke("motion_failed");
                 }
             }
         }
@@ -235,6 +240,27 @@ impl BenchRuns {
             return;
         };
         let _ = run.check();
+        // 仅在本轮动作已下发、原 TCP 明确断开且仍独占活动作业槽时，向原设备补一次实时复位。
+        // 不重发刀路、不借用新任务、不双开串口。即便收到复位横幅也保留待确认停机。
+        if status != "completed"
+            && job.transport.is_peer_closed()
+            && let Some(spec @ ConnectionSpec::Tcp { .. }) = job.spec.as_ref()
+        {
+            run.revoke("result_unknown");
+            job.progress.connection_lost.store(true, Ordering::Release);
+            let factory = run.transport_factory.clone();
+            drop(guard);
+            let reset = factory(spec).and_then(|transport| {
+                crate::jobs::send_emergency_stop_and_await_reset(transport.as_ref())
+            });
+            if !matches!(reset, Ok(laser_device::PostResetBannerOutcome::Banner)) {
+                laser_runtime::app_log::warn(
+                    "laser-api",
+                    "空跑设备断线，重连急停未收到复位横幅，请到设备旁核实并按实体急停",
+                );
+            }
+            return;
+        }
         run.job = Weak::new();
         if !saved {
             run.revoke("persist_failed");
@@ -486,6 +512,7 @@ impl ApiService {
             epoch,
             epochs: self.target_estop_epochs.clone(),
             dry_run: self.dry_run.clone(),
+            transport_factory: self.transport_factory.clone(),
             shutdown: self.shutdown_requested.clone(),
             deadline: Instant::now() + LEASE,
             reason: None,
@@ -518,6 +545,9 @@ impl ApiService {
 impl ApiService {
     pub(crate) fn check_bench_target(&self, target: &str) -> Result<(), Reject> {
         if crate::process_trace::current_bench_state() == DRYRUN {
+            if !self.is_dry_run_active() {
+                return Err(Reject::DryRunRequired);
+            }
             self.bench_runs.check_target(target, &self.uncertain_jobs)?;
         }
         Ok(())

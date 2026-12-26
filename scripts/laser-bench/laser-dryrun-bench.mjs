@@ -252,7 +252,7 @@ export function checkDryRunStatusReports({
   maxFeedMmMin = 2000,
   machineLimits = null,
   requireFinalIdle = true,
-  finalStatus = undefined,
+  finalStatus = null,
   lastActionAtMs = null,
 } = {}) {
   const checks = [];
@@ -301,7 +301,7 @@ export function checkDryRunStatusReports({
     message: nonZeroPower
       ? `检测到非零激光功率 S=${nonZeroPower.spindleS}（报告 ${nonZeroPower.raw}）`
       : powerSampleCount === 0
-        ? `未证实未出光，缺少运动中的功率样本（powerSamples=0，状态报告数 ${parsed.length}）`
+        ? `是否全程关光未证实，缺少运动中的功率样本（powerSamples=0，状态报告数 ${parsed.length}）`
         : `共检查 ${parsed.length} 条状态报告（含 ${powerSampleCount} 条运动功率样本），激光功率始终为 0`,
     evidence: nonZeroPower || { powerSampleCount, reportCount: parsed.length },
     suspectedCode: nonZeroPower ? "crates/laser-device/src/dry_run.rs (DryRunTransport)" : null,
@@ -338,7 +338,7 @@ export function checkDryRunStatusReports({
     message: overFeed
       ? `实测速度 ${overFeed.observedFeed} mm/min 超出空跑上限 ${feedLimit} mm/min（报告 ${overFeed.raw}）`
       : feedSampleCount === 0
-        ? `未证实未超速，缺少运动中的速度样本（feedSamples=0，状态报告数 ${parsed.length}）`
+        ? `是否全程限速未证实，缺少运动中的速度样本（feedSamples=0，状态报告数 ${parsed.length}）`
         : `共检查 ${parsed.length} 条状态报告（含 ${feedSampleCount} 条运动速度样本），观测最高速度 ${maxObservedFeed} mm/min <= 上限 ${feedLimit} mm/min`,
     evidence: overFeed || { feedSampleCount, maxObservedFeed, maxFeedMmMin: feedLimit },
     suspectedCode: overFeed ? "crates/laser-device/src/dry_run.rs (rewrite_gcode_line_for_dry_run)" : null,
@@ -402,62 +402,44 @@ export function checkDryRunStatusReports({
     });
   }
 
-  // 4. 结束后回到 Idle（传入 finalStatus 时严格验证该次最终查询，绝不用历史 Idle 充数）
+  // 4. 只接受收尾时单独查询到的 Idle。
   if (requireFinalIdle) {
-    if (finalStatus !== undefined) {
-      let ok = false;
-      let msg = "";
-      if (!finalStatus) {
-        msg = "未执行最终状态查询，无法确认设备回到 Idle";
-      } else if (finalStatus.httpOk !== true) {
-        msg = `最终状态查询 HTTP 失败（${finalStatus.error || `HTTP ${finalStatus.httpStatus ?? "?"}`}），绝不以历史 Idle 充数`;
-      } else if (finalStatus.apiSuccess !== true) {
-        msg = `最终状态查询业务失败（${finalStatus.error || "success !== true"}），绝不以历史 Idle 充数`;
-      } else if (!finalStatus.parsed) {
-        msg = `最终状态报告解析失败（raw=${String(finalStatus.raw || "").slice(0, 80)}），绝不以历史 Idle 充数`;
-      } else if (lastActionAtMs != null && Number.isFinite(lastActionAtMs) && (!Number.isFinite(finalStatus.queriedAtMs) || finalStatus.queriedAtMs <= lastActionAtMs)) {
-        msg = `最终状态采样时间（${finalStatus.queriedAtMs}）早于最后一次动作（${lastActionAtMs}），绝不以历史 Idle 充数`;
-      } else if (finalStatus.parsed.state !== "Idle") {
-        msg = `最终状态不是 Idle，当前为 ${finalStatus.parsed.state}（${finalStatus.raw}）`;
-      } else {
-        ok = true;
-        msg = `最终状态查询确认回到 Idle（${finalStatus.raw}）`;
-      }
-      checks.push({
-        id: "dryrun_idle_after_finish",
-        severity: "error",
-        status: ok ? "pass" : "fail",
-        title: "测试结束后设备回到空闲（Idle）",
-        message: msg,
-        evidence: finalStatus
-          ? {
-              httpOk: finalStatus.httpOk,
-              apiSuccess: finalStatus.apiSuccess,
-              state: finalStatus.parsed?.state ?? null,
-              queriedAtMs: finalStatus.queriedAtMs ?? null,
-              lastActionAtMs,
-              raw: finalStatus.raw || null,
-            }
-          : null,
-        suspectedCode: ok ? null : "crates/laser-device/src/connection.rs",
-      });
+    let ok = false;
+    let msg = "";
+    if (!finalStatus) {
+      msg = "未执行最终状态查询，无法确认设备回到 Idle";
+    } else if (finalStatus.httpOk !== true) {
+      msg = `最终状态查询 HTTP 失败（${finalStatus.error || `HTTP ${finalStatus.httpStatus ?? "?"}`}），绝不以历史 Idle 充数`;
+    } else if (finalStatus.apiSuccess !== true) {
+      msg = `最终状态查询业务失败（${finalStatus.error || "success !== true"}），绝不以历史 Idle 充数`;
+    } else if (!finalStatus.parsed) {
+      msg = `最终状态报告解析失败（raw=${String(finalStatus.raw || "").slice(0, 80)}），绝不以历史 Idle 充数`;
+    } else if (lastActionAtMs != null && Number.isFinite(lastActionAtMs) && (!Number.isFinite(finalStatus.queriedAtMs) || finalStatus.queriedAtMs <= lastActionAtMs)) {
+      msg = `最终状态采样时间（${finalStatus.queriedAtMs}）早于最后一次动作（${lastActionAtMs}），绝不以历史 Idle 充数`;
+    } else if (finalStatus.parsed.state !== "Idle") {
+      msg = `最终状态不是 Idle，当前为 ${finalStatus.parsed.state}（${finalStatus.raw}）`;
     } else {
-      const last = parsed[parsed.length - 1] || null;
-      const isIdle = last?.parsed?.state === "Idle";
-      checks.push({
-        id: "dryrun_idle_after_finish",
-        severity: "error",
-        status: !last ? "fail" : isIdle ? "pass" : "fail",
-        title: "测试结束后设备回到空闲（Idle）",
-        message: !last
-          ? "未拿到结束后的状态报告"
-          : isIdle
-            ? `最终状态为 Idle（${last.raw}）`
-            : `测试结束后设备未回到 Idle，当前为 ${last.parsed.state}（${last.raw}）`,
-        evidence: last ? { state: last.parsed.state, raw: last.raw } : null,
-        suspectedCode: isIdle ? null : "crates/laser-device/src/connection.rs",
-      });
+      ok = true;
+      msg = `最终状态查询确认回到 Idle（${finalStatus.raw}）`;
     }
+    checks.push({
+      id: "dryrun_idle_after_finish",
+      severity: "error",
+      status: ok ? "pass" : "fail",
+      title: "测试结束后设备回到空闲（Idle）",
+      message: msg,
+      evidence: finalStatus
+        ? {
+            httpOk: finalStatus.httpOk,
+            apiSuccess: finalStatus.apiSuccess,
+            state: finalStatus.parsed?.state ?? null,
+            queriedAtMs: finalStatus.queriedAtMs ?? null,
+            lastActionAtMs,
+            raw: finalStatus.raw || null,
+          }
+        : null,
+      suspectedCode: ok ? null : "crates/laser-device/src/connection.rs",
+    });
   }
 
   return checks.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));

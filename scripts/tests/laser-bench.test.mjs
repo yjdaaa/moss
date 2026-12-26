@@ -1139,6 +1139,7 @@ test("L0 归档齐全与脱敏（独立隔离 moss-host 实跑 2 个场景）", 
 
 test("LB3: checkDryRunStatusReports 能检出非零功率 S>0、超速、越界与非 Idle 终态，并放行合规记录", () => {
   const clean = checkDryRunStatusReports({
+    finalStatus: { httpOk: true, apiSuccess: true, parsed: parseStatusReportText("<Idle|FS:0,0>"), raw: "<Idle|FS:0,0>" },
     reports: [
       "<Run|MPos:10.000,5.000,0.000|Bf:15,256|FS:900,0|Ov:100,100,100>",
       "<Run|MPos:20.000,10.000,0.000|Bf:15,256|FS:1800,0|Ov:200,100,100>",
@@ -1332,6 +1333,7 @@ test("M6: 最终状态查询失败、解析失败或早于最后一次动作时�
   const lastActionAtMs = 1_700_000_005_000;
   const idleParsed = parseStatusReportText("<Idle|MPos:0,0,0|FS:0,0>");
   for (const [label, finalStatus] of [
+    ["missing", undefined],
     ["http_failed", { httpOk: false, apiSuccess: false, raw: "", parsed: null, queriedAtMs: lastActionAtMs + 50, error: "HTTP 500" }],
     ["api_failed", { httpOk: true, apiSuccess: false, raw: "<Idle|MPos:0,0,0|FS:0,0>", parsed: idleParsed, queriedAtMs: lastActionAtMs + 50 }],
     ["parse_failed", { httpOk: true, apiSuccess: true, raw: "garbage", parsed: null, queriedAtMs: lastActionAtMs + 50 }],
@@ -1478,12 +1480,19 @@ function launchBench(env, scenario, { port = env.host.port, direct = false } = {
   const args = direct ? [DRYRUN_BENCH_SCRIPT] : [aiCli, "run", "laser.dryrun"];
   args.push("--runtime-dir", clientDir, "--out-dir", archive);
   if (scenario) args.push("--scenario", scenario);
-  const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+  // Windows 的 ChildProcess.kill("SIGINT") 会强杀父进程，测试改为触发同一 Node 信号处理器。
+  const win = process.platform === "win32";
+  if (win) {
+    const inject = 'process.on("message", name => process.emit(name, name)); process.channel.unref();';
+    args.unshift("--import", "data:text/javascript," + encodeURIComponent(inject));
+  }
+  const child = spawn(process.execPath, args, { stdio: win ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"] });
+  const interrupt = () => win ? child.send("SIGINT") : child.kill("SIGINT");
   let output = "";
   child.stdout.on("data", (chunk) => { output += chunk; });
   child.stderr.on("data", (chunk) => { output += chunk; });
   const done = waitForChildExit(child, 60_000);
-  return { child, done, archive, outDir, output: () => output };
+  return { child, done, archive, outDir, interrupt, output: () => output };
 }
 
 async function api(env, route, body, headers = {}) {
@@ -1705,12 +1714,18 @@ async function interruptAt(point, kind) {
       await api(env, "/api/safe-action", { action: "emergency_stop", host: sim.host, telnet_port: sim.port, connection_mode: "network" });
     } else if (kind === "network") {
       relay.cut();
+    } else if (kind === "device") {
+      sim.disconnectClients();
     } else {
-      assert.ok(run.child.kill(kind));
-      if (kind === "SIGINT") run.child.kill(kind);
+      if (kind === "SIGINT") {
+        run.interrupt();
+        run.interrupt();
+      } else {
+        assert.ok(run.child.kill(kind));
+      }
     }
     const reset = await waitForCondition(() => sim.events.slice(marker).find((e) =>
-      e.type === "realtime" && e.byte === 0x18 && e.connId === reached.connId), 8000);
+      e.type === "realtime" && e.byte === 0x18 && (kind === "device" ? e.connId > reached.connId : e.connId === reached.connId)), 8000);
     assert.ok(reset, `${point} ${kind} 未收到 0x18 ${run.output()}`);
     const result = await run.done;
     assert.notEqual(result.code, 0, run.output());
@@ -1733,7 +1748,13 @@ async function interruptAt(point, kind) {
     assert.equal(state.stopped, false);
     assert.ok(state.actions.length > 0 && state.actions.some((a) => !a.stopped));
     const expected = { estop: "estop", SIGINT: "ended", SIGKILL: "heartbeat_timeout", network: "heartbeat_timeout" };
-    assert.equal(state.reason, expected[kind]);
+    if (kind === "device") {
+      assert.equal(state.reason, "result_unknown");
+      const received = sim.serialLog.filter((r) => r.connId === reset.connId && r.dir === "rx");
+      assert.deepEqual(received.map((r) => r.hex), ["18"]);
+    } else {
+      assert.equal(state.reason, expected[kind]);
+    }
     if (kind === "SIGKILL" || kind === "network") assert.ok(reset.tsMs - at >= 1700, "须实际等待心跳过期");
     const denied = await fetch(env.host.baseUrl + "/api/safe-action", {
       method: "POST", headers: { ...headers, "Content-Type": "application/json" },
@@ -1746,7 +1767,7 @@ async function interruptAt(point, kind) {
     const extra = after.filter((e) => e.type === "line" && isMotionGcodeLine(e.line)
       || e.type === "realtime" && (e.byte === 0x7e || isOverrideRealtimeByte(e.byte)));
     assert.deepEqual(extra, [], "中断后不允许出现新运动、继续或倍率字节");
-    assert.ok(sim.serialLog.some((l) => l.dir === "rx" && l.tsMs >= at && l.connId === reached.connId && l.hex.split(" ").includes("18")));
+    assert.ok(sim.serialLog.some((l) => l.dir === "rx" && l.tsMs >= at && l.connId === reset.connId && l.hex.split(" ").includes("18")));
     const jobs = (await api(env, "/api/jobs/stop-targets")).jobs;
     assert.ok(jobs.some((j) => j.state === "unknown" && j.job_id === state.actions.at(-1).job_id), JSON.stringify(jobs));
     console.log(`空跑中断 ${point} ${kind} ${state.reason} 0x18=${reset.tsMs - at}ms 后续运动=${extra.length} 待确认=1`);
@@ -1758,6 +1779,7 @@ async function interruptAt(point, kind) {
 }
 
 for (const point of Object.keys(interruptionCases)) {
+  test(`设备断线重连只发急停 ${point}`, isolatedOnly, () => interruptAt(point, "device"));
   for (const kind of ["estop", "SIGINT", "SIGKILL", "network"]) {
     test(`空跑中断矩阵 ${point} ${kind}`, isolatedOnly, () => interruptAt(point, kind));
   }
@@ -1788,7 +1810,8 @@ test("持续回 ACK 的模拟机上强杀脚本，租约到期后结束在途流
     const extra = after.slice(hold).filter((e) => e.type === "line" || e.byte === 0x7e || isOverrideRealtimeByte(e.byte));
     assert.deepEqual(extra, []);
     const inflight = after.slice(0, hold).filter((e) => e.type === "line" && isMotionGcodeLine(e.line)).length;
-    assert.ok(inflight > 0, "必须覆盖主机尚未发现心跳中断、在途作业仍能推进的时间窗");
+    assert.ok(inflight > 0, "需实际覆盖仍能继续发送的在途作业");
+    assert.ok(reset.tsMs - at < 4500, "心跳超时后应在停止预算内发出复位");
     console.log(`连续流 SIGKILL 复位=${reset.tsMs - at}ms 租约剩余时间内在途运动行=${inflight} 停止后新写入=0`);
   } finally {
     if (run.child.exitCode === null && !run.child.signalCode) run.child.kill("SIGKILL");
@@ -1820,7 +1843,7 @@ test("取消后现场确认前中断，旧授权不得继续运动", isolatedOnl
   try {
     const reset = await waitForCondition(() => env.sim.events.find((e) => e.byte === 0x18));
     assert.ok(reset, run.output());
-    run.child.kill("SIGINT");
+    run.interrupt();
     assert.notEqual((await run.done).code, 0);
     assert.ok(readFileSync(join(run.outDir, "report.md"), "utf8").split("\n")[2].includes(warning));
     assert.ok(!readStepsJsonl(run.outDir).some((s) => s.request?.action === "resume"));
@@ -1828,6 +1851,69 @@ test("取消后现场确认前中断，旧授权不得继续运动", isolatedOnl
       e.type === "line" && isMotionGcodeLine(e.line) || e.byte === 0x7e || isOverrideRealtimeByte(e.byte)), []);
   } finally {
     if (run.child.exitCode === null) run.child.kill("SIGKILL");
+    await env.close();
+  }
+});
+
+test("真实后端预检后关闭空跑，倍率失败当场结束且不再发运动", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 25 });
+  const attempted = [];
+  try {
+    const result = await runDryRunBench({
+      url: env.host.baseUrl, runtimeDir: env.runtimeDir, ...env.connOpts, installSignalHandlers: false, log() {},
+      scenarios: ["dryrun_live_override", "dryrun_cancel_and_resume"],
+      fetchImpl: async (url, opts) => {
+        const body = opts.body && JSON.parse(opts.body);
+        const route = new URL(url).pathname;
+        if (isMotionOrControlRequest(opts.method, route, body)) attempted.push(body.action);
+        if (body?.action === "feed_override_reset") {
+          await api(env, "/api/settings", { laser_dry_run_enabled: false });
+        }
+        return fetch(url, opts);
+      },
+    });
+    assert.notEqual(result.exitCode, 0);
+    assert.equal(result.summary.scenarios[0].status, "failed");
+    assert.equal(result.summary.runs[0].reason, "dry_run_closed");
+    assert.deepEqual(attempted, ["confirm_send", "feed_override_plus_10", "feed_override_reset"]);
+    assert.deepEqual(env.sim.events.filter((e) => e.type === "realtime" && isOverrideRealtimeByte(e.byte)).map((e) => e.byte), [0x91]);
+    assert.ok(env.sim.events.some((e) => e.byte === 0x18));
+  } finally {
+    await env.close();
+  }
+});
+
+test("走边框先结束而没能暂停继续时如实报未测", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 1 });
+  try {
+    const result = await runDryRunBench({
+      url: env.host.baseUrl, runtimeDir: env.runtimeDir, ...env.connOpts, installSignalHandlers: false, log() {},
+      scenarios: ["dryrun_framing"],
+      fetchImpl: async (url, opts) => {
+        if (url.endsWith("/api/bench/run/status")) await new Promise((resolve) => setTimeout(resolve, 450));
+        return fetch(url, opts);
+      },
+    });
+    assert.equal(result.summary.notTestedScenarios, 1, JSON.stringify(result.summary));
+    assert.equal(result.exitCode, 3);
+    assert.ok(!env.sim.events.some((e) => e.byte === 0x21 || e.byte === 0x7e));
+  } finally {
+    await env.close();
+  }
+});
+
+test("真实模拟机发送轮询超时后立即结束，后续回零不得启动", isolatedOnly, async () => {
+  const env = await setupIsolatedDryRunHost({ ackDelayMs: 20, faults: { freezeMotion: true } });
+  try {
+    const result = await runDryRunBench({
+      url: env.host.baseUrl, runtimeDir: env.runtimeDir, ...env.connOpts, installSignalHandlers: false, log() {},
+      scenarios: ["dryrun_text_small", "dryrun_home"], pollTimeoutMs: 320,
+    });
+    assert.match(result.summary.abortReason, /超时/);
+    assert.equal(result.summary.unconfirmedStop, true);
+    assert.ok(!env.sim.lines.some((l) => l.line === "$H"));
+    assert.ok(env.sim.events.some((e) => e.byte === 0x18));
+  } finally {
     await env.close();
   }
 });

@@ -847,6 +847,34 @@ fn bench_tags_block_approval_replay_without_consuming_approval() {
     );
     rig.assert_zero_device_writes("审批 readonly 拒绝");
 
+    rig.service
+        .set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 24,
+        });
+    let other = begin_run(&rig.service);
+    rig.clear_written();
+    let (st, body) = post_http(
+        &rig.service,
+        &format!("/v1/approvals/{approval_id}/approve"),
+        &serde_json::json!({"digest":digest}),
+        Some(&bench_tag(&other)),
+        Some(&desktop_token),
+    );
+    assert_eq!(st, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "bench_run_target_mismatch");
+    assert_eq!(
+        rig.service
+            .approvals
+            .as_ref()
+            .unwrap()
+            .get(&approval_id)
+            .unwrap()
+            .status,
+        laser_contracts::ApprovalStatus::Pending
+    );
+    rig.assert_zero_device_writes("设备不匹配的空跑授权不得消耗审批");
+    rig.connect_and_set_dry_run(true);
     // 3) 空跑开启进入批准，但建连前关闭（TOCTOU）-> 嵌套 execute_approval 继承 dryrun 标签并拦截 409，零写入
     let id = begin_run(&rig.service);
     rig.clear_written();
@@ -1672,6 +1700,27 @@ fn bench_run_requires_id_even_with_switch_on() {
     assert_eq!(st, 409, "{data}");
     assert_eq!(data["detail"]["error_code"], "bench_run_required");
     rig.assert_zero_device_writes("缺授权");
+    let id = begin_run(&rig.service);
+    rig.clear_written();
+    for header in [
+        format!("{}\r\nX-Moss-Bench-Run: {id}", bench_tag(&id)),
+        bench_tag("bad"),
+        bench_tag(&format!("{id},{id}")),
+    ] {
+        let (st, body) = post_http(
+            &rig.service,
+            "/api/safe-action",
+            &merge(
+                safe_conn(),
+                serde_json::json!({"action":"home","confirmed":true}),
+            ),
+            Some(&header),
+            None,
+        );
+        assert_eq!(st, 409, "{body}");
+        assert_eq!(body["detail"]["error_code"], "bench_run_required");
+        rig.assert_zero_device_writes("授权头畸形或重复");
+    }
 }
 
 #[test]
