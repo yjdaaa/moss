@@ -148,6 +148,16 @@ function estopAddressKey(target) {
   return "";
 }
 
+/** 将急停目标对象或后端 target 描述规范化为跨弹窗去重/顶替用的设备键；无法识别时返回空串。 */
+export function estopTargetKey(target) {
+  if (!target) return "";
+  if (typeof target === "string") {
+    const parsed = estopTargetFromDescription(target);
+    return parsed ? estopAddressKey(parsed) : target.trim().toLowerCase();
+  }
+  return estopAddressKey(target);
+}
+
 /** 将急停目标对象或后端 target 描述格式化为面向用户的清晰设备地址（供失败提示指明哪台没停住）。 */
 export function formatEstopTargetLabel(target) {
   if (!target) return "";

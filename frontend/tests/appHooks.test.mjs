@@ -960,6 +960,84 @@ test("B1 useGlobalEstop：切机器连按急停时每按一次立即向当时连
   }
 });
 
+test("换机连按急停：A 失败、B 成功、C 成功连按，A 的失败提示仍在且成功提示写明设备地址", async () => {
+  const { useGlobalEstop } = await ssrLoadModule("/src/app/useGlobalEstop.js");
+  const appDialog = await ssrLoadModule("/src/appDialog.js");
+
+  appDialog.resetDialogs();
+  const unsub = appDialog.subscribe(() => {});
+  const connStatusRef = {
+    current: { connected: true, targetKey: "network:192.0.2.1:23" },
+  };
+  let releaseFirstLookup;
+  let lookupRound = 0;
+
+  const host = createHookHost(() =>
+    useGlobalEstop({
+      connectionStatusRef: connStatusRef,
+      readConnectionFn: () => null,
+      announceFn: () => {},
+      warnUnansweredFn: () => {},
+      beginRunFn: (() => {
+        let r = 0;
+        return () => ++r;
+      })(),
+      trackFn: (fn) => fn(),
+      showResultFn: appDialog.showEstopResult,
+      getTargetsFn: async () => {
+        lookupRound += 1;
+        if (lookupRound === 1) {
+          return new Promise((resolve) => {
+            releaseFirstLookup = resolve;
+          });
+        }
+        return { ok: true, data: { success: true, result: { jobs: [] } } };
+      },
+      sendStopFn: async (_path, body) => {
+        if (body.host === "192.0.2.1") {
+          return { ok: false, status: 500, data: { success: false, result: "连接超时" } };
+        }
+        return { ok: true, status: 200, data: { success: true, result: "急停 0x18 已写出" } };
+      },
+      notifyPageFn: () => false,
+    }),
+  );
+
+  try {
+    host.render({});
+
+    // A 失败（任务查询挂起）、换机 B 成功、换机 C 成功连按
+    host.current().press();
+    await flushTick(10);
+    connStatusRef.current = { connected: true, targetKey: "network:192.0.2.2:23" };
+    host.current().press();
+    await flushTick(10);
+    connStatusRef.current = { connected: true, targetKey: "network:192.0.2.3:23" };
+    host.current().press();
+    await flushTick(10);
+
+    releaseFirstLookup({ ok: true, data: { success: true, result: { jobs: [] } } });
+    await flushTick(30);
+
+    // 队头必须仍是 A 的失败提示，绝不能被 B/C 的成功顶掉
+    const head = appDialog.getCurrentDialog();
+    assert.ok(head, "应存在急停结果弹窗");
+    assert.equal(head.tone, "error", `A 失败提示不得被 B/C 成功顶掉，当前队头：${head.message}`);
+    assert.match(head.message, /192\.0\.2\.1:23/, `队头必须是 A 的失败提示，实际：${head.message}`);
+
+    // 确认掉 A 的失败提示后，能看到带设备地址的成功提示（C）
+    appDialog.resolveDialog(head.id, true);
+    const next = appDialog.getCurrentDialog();
+    assert.ok(next, "应保留后续成功提示");
+    assert.equal(next.tone, "warning");
+    assert.match(next.message, /192\.0\.2\.[23]:23/, `成功提示必须写明设备地址，实际：${next.message}`);
+  } finally {
+    host.unmount();
+    appDialog.resetDialogs();
+    unsub();
+  }
+});
+
 // ============================================================================
 // 7. app/useAlertNavigation.js：提示目标跳转、槽位跳转与 onAction
 // ============================================================================

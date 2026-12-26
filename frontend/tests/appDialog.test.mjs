@@ -273,3 +273,43 @@ test("先给的急停提示由同一轮补发结果顶替；等待提示在请�
     unsubscribe();
   }
 });
+
+test("换机急停：A 失败后 B、C 成功不能顶掉 A 的失败提示，仅同一台设备 A 的新结果才能顶掉", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showEstopResult("当前已连接设备（192.0.2.1:23）：连接断开", {
+      run: 1,
+      tone: "error",
+      target: "tcp:192.0.2.1:23",
+    });
+    void showEstopResult("192.0.2.2:23：急停 0x18 已写出", {
+      run: 2,
+      tone: "warning",
+      target: "tcp:192.0.2.2:23",
+    });
+    void showEstopResult("192.0.2.3:23：急停 0x18 已写出", {
+      run: 3,
+      tone: "warning",
+      target: "tcp:192.0.2.3:23",
+    });
+    assert.match(
+      getCurrentDialog()?.message || "",
+      /192\.0\.2\.1:23/,
+      "B、C 成功后 A 的失败提示必须仍在队头",
+    );
+    assert.equal(getCurrentDialog()?.tone, "error");
+
+    // 仅同一台设备 A 的更新结果可以顶掉 A 的失败提示
+    void showEstopResult("192.0.2.1:23：急停 0x18 已写出", {
+      run: 4,
+      tone: "warning",
+      target: "tcp:192.0.2.1:23",
+    });
+    assert.equal(getCurrentDialog()?.tone, "warning");
+    assert.match(getCurrentDialog()?.message || "", /192\.0\.2\.1:23/);
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});

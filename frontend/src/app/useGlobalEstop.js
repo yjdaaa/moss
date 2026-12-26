@@ -5,6 +5,7 @@ import { readUnifiedConnection } from "../deviceConnection.js";
 import { announceEstopPressed, beginEstopRun, requestEmergencyStop } from "../estopBus.js";
 import {
   ESTOP_LOOKUP_TIMEOUT_MS,
+  estopTargetKey,
   formatEstopTargetLabel,
   resolveConnectedFallbackEstopTarget,
   triggerTopbarEmergencyStop,
@@ -22,7 +23,11 @@ import { sendEstopRequest, trackEstop, warnIfEstopUnanswered } from "../usePageE
  * @param {{ kind?: string, message?: string }} [lateOutcome] `await outcome.untargeted` 的结果
  * @returns {Array<{ message: string, title: string, tone: string, interim: boolean }>}
  */
-export function estopResultView(outcome, lateOutcome = undefined) {
+function formatTargetPrefixedMessage(label, rawMessage) {
+  return label && !rawMessage.includes(label) ? `${label}：${rawMessage}` : rawMessage;
+}
+
+function estopResultEntries(outcome, lateOutcome = undefined) {
   if (!outcome || typeof outcome !== "object") return [];
 
   if (outcome.untargeted) {
@@ -36,7 +41,7 @@ export function estopResultView(outcome, lateOutcome = undefined) {
         : "无法查询后端当前任务，其他设备的任务状态未知，不能确认软件急停能否发送。请立即使用实体急停。";
     const title = several ? "多个停止目标" : "停止状态未知";
     if (lateOutcome === undefined) {
-      return [{ message: notice, title, tone: "warning", interim: true }];
+      return [{ message: notice, title, tone: "warning", interim: true, target: "" }];
     }
     if (lateOutcome?.kind === "sent") {
       const lookupTail = lookupFailed
@@ -48,6 +53,7 @@ export function estopResultView(outcome, lateOutcome = undefined) {
           title: "已发送急停",
           tone: "warning",
           interim: false,
+          target: "",
         },
       ];
     }
@@ -57,6 +63,7 @@ export function estopResultView(outcome, lateOutcome = undefined) {
         title,
         tone: "error",
         interim: false,
+        target: "",
       },
     ];
   }
@@ -66,6 +73,8 @@ export function estopResultView(outcome, lateOutcome = undefined) {
   const fallbackSent = fallback?.kind === "sent";
   const fallbackMessage = fallback?.message || (fallbackSent ? "急停 0x18 已写出" : "急停发送失败");
   const connectedLabel = formatEstopTargetLabel(outcome.connectedTarget);
+  const connectedKey = estopTargetKey(outcome.connectedTarget);
+  const fallbackDetail = formatTargetPrefixedMessage(connectedLabel, fallbackMessage);
   if (fallback && !fallbackSent) {
     const connectedPrefix = connectedLabel ? `当前已连接设备（${connectedLabel}）：` : "当前已连接设备：";
     dialogs.push({
@@ -73,33 +82,36 @@ export function estopResultView(outcome, lateOutcome = undefined) {
       title: "急停未确认",
       tone: "error",
       interim: false,
+      target: connectedKey,
     });
   }
   if (outcome.kind === "ambiguous") {
     // A7：“已补发急停 0x18”只在确实成功（fallbackSent）时写；仅 pageHandled 不能证明已写出成功
+    const addrTag = connectedLabel ? `（${connectedLabel}）` : "";
     dialogs.push({
       message: fallbackSent
-        ? `已向当前已连接设备补发急停 0x18；另检测到 ${outcome.jobs.length} 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。`
+        ? `已向当前已连接设备补发急停 0x18${addrTag}；另检测到 ${outcome.jobs.length} 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。`
         : `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`,
       title: "多个停止目标",
       tone: "warning",
       interim: false,
+      target: fallbackSent ? connectedKey : "",
     });
     return dialogs;
   }
-  const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackMessage}` : "";
+  const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackDetail}` : "";
   if (outcome.kind === "failed") {
     // 任何一台任务设备失败都不能被 pageHandled 吞掉；只有同一台设备已被页面认领接手报告时才跳过防重复
     if (!outcome.outcomeTargetClaimed) {
       const failedLabel = formatEstopTargetLabel(outcome.job?.target);
       const rawMessage = outcome.message || "急停发送失败";
-      const failedDetail =
-        failedLabel && !rawMessage.includes(failedLabel) ? `${failedLabel}：${rawMessage}` : rawMessage;
+      const failedDetail = formatTargetPrefixedMessage(failedLabel, rawMessage);
       dialogs.push({
         message: `${failedDetail}${alsoConnected}。请立即使用实体急停，并检查设备连接。`,
         title: "急停未确认",
         tone: "error",
         interim: false,
+        target: estopTargetKey(outcome.job?.target) || connectedKey,
       });
     }
     return dialogs;
@@ -108,10 +120,11 @@ export function estopResultView(outcome, lateOutcome = undefined) {
     // A7：任务查询失败时，不论当前已连接设备直发成功、失败还是由页面认领，一律明确提示“其他设备的任务状态未知”
     if (fallbackSent) {
       dialogs.push({
-        message: `无法查询后端当前任务，其他设备的任务状态未知；已按当前已连接设备补发：${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+        message: `无法查询后端当前任务，其他设备的任务状态未知；已按当前已连接设备补发：${fallbackDetail}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
         title: outcome.pageHandled ? "停止状态未知" : "已发送急停",
         tone: "warning",
         interim: false,
+        target: connectedKey,
       });
     } else {
       dialogs.push({
@@ -119,6 +132,7 @@ export function estopResultView(outcome, lateOutcome = undefined) {
         title: "停止状态未知",
         tone: "warning",
         interim: false,
+        target: "",
       });
     }
     return dialogs;
@@ -128,21 +142,34 @@ export function estopResultView(outcome, lateOutcome = undefined) {
     return dialogs;
   }
   if (outcome.kind === "sent") {
+    const sentLabel = formatEstopTargetLabel(outcome.job?.target);
+    const sentDetail = formatTargetPrefixedMessage(sentLabel, outcome.message || "急停 0x18 已写出");
     dialogs.push({
-      message: `${outcome.message || "急停 0x18 已写出"}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+      message: `${sentDetail}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
       title: "已发送急停",
       tone: "warning",
       interim: false,
+      target: estopTargetKey(outcome.job?.target) || connectedKey,
     });
   } else if (fallbackSent) {
     dialogs.push({
-      message: `${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+      message: `${fallbackDetail}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
       title: "已发送急停",
       tone: "warning",
       interim: false,
+      target: connectedKey,
     });
   }
   return dialogs;
+}
+
+export function estopResultView(outcome, lateOutcome = undefined) {
+  return estopResultEntries(outcome, lateOutcome).map(({ message, title, tone, interim }) => ({
+    message,
+    title,
+    tone,
+    interim,
+  }));
 }
 
 /**
@@ -181,21 +208,23 @@ export function useGlobalEstop({
     triggerFn,
   };
 
-  const reportStandaloneDirect = useCallback(async (connectedTarget, directPromise) => {
+  const reportStandaloneDirect = useCallback(async (connectedTarget, directPromise, directRun = undefined) => {
     const deps = depsRef.current;
     const result = await directPromise;
     const label = formatEstopTargetLabel(connectedTarget);
-    const run = latestRunRef.current;
+    const target = estopTargetKey(connectedTarget);
+    const run = typeof directRun === "number" ? directRun : latestRunRef.current;
     if (result?.kind === "sent") {
+      const detail = formatTargetPrefixedMessage(label, result.message || "急停 0x18 已写出");
       await deps.showResultFn(
-        `${result.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
-        { run, title: "已发送急停", tone: "warning" },
+        `${detail}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+        { run, title: "已发送急停", tone: "warning", ...(target ? { target } : {}) },
       );
     } else {
       const prefix = label ? `当前已连接设备（${label}）：` : "当前已连接设备：";
       await deps.showResultFn(
         `${prefix}${result?.message || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`,
-        { run, title: "急停未确认", tone: "error" },
+        { run, title: "急停未确认", tone: "error", ...(target ? { target } : {}) },
       );
     }
   }, []);
@@ -222,10 +251,10 @@ export function useGlobalEstop({
     });
   }, []);
 
-  const runTopbarEstop = useCallback(async (explicitConnectedTarget = undefined, preSentDirect = null) => {
+  const runTopbarEstop = useCallback(async (explicitConnectedTarget = undefined, preSentDirect = null, preAllocatedRun = undefined) => {
     const deps = depsRef.current;
     estopBusy.current = true;
-    const run = deps.beginRunFn();
+    const run = typeof preAllocatedRun === "number" ? preAllocatedRun : deps.beginRunFn();
     latestRunRef.current = run;
     const connectedTarget = explicitConnectedTarget !== undefined
       ? explicitConnectedTarget
@@ -250,36 +279,39 @@ export function useGlobalEstop({
         const handed = pendingDirectRef.current;
         pendingDirectRef.current = null;
         if (handed) {
-          void runTopbarEstop(handed.target, handed.result);
+          void runTopbarEstop(handed.target, handed.result, handed.run);
         } else {
           void runTopbarEstop();
         }
       }
     }
     if (outcome.untargeted) {
-      for (const dialog of estopResultView(outcome)) {
+      for (const dialog of estopResultEntries(outcome)) {
         void deps.showResultFn(dialog.message, {
           run,
           interim: true,
           title: dialog.title,
           tone: dialog.tone,
+          ...(dialog.target ? { target: dialog.target } : {}),
         });
       }
       const late = await deps.trackFn(() => outcome.untargeted);
-      for (const dialog of estopResultView(outcome, late)) {
+      for (const dialog of estopResultEntries(outcome, late)) {
         await deps.showResultFn(dialog.message, {
           run,
           title: dialog.title,
           tone: dialog.tone,
+          ...(dialog.target ? { target: dialog.target } : {}),
         });
       }
       return;
     }
-    for (const dialog of estopResultView(outcome)) {
+    for (const dialog of estopResultEntries(outcome)) {
       await deps.showResultFn(dialog.message, {
         run,
         title: dialog.title,
         tone: dialog.tone,
+        ...(dialog.target ? { target: dialog.target } : {}),
       });
     }
   }, []);
@@ -299,10 +331,12 @@ export function useGlobalEstop({
       if (connectedTarget) {
         const previous = pendingDirectRef.current;
         if (previous) {
-          void reportStandaloneDirect(previous.target, previous.result);
+          void reportStandaloneDirect(previous.target, previous.result, previous.run);
         }
+        const directRun = deps.beginRunFn();
+        latestRunRef.current = directRun;
         const directPromise = startImmediateDirect(connectedTarget);
-        pendingDirectRef.current = { target: connectedTarget, result: directPromise };
+        pendingDirectRef.current = { target: connectedTarget, result: directPromise, run: directRun };
       }
     } else {
       void runTopbarEstop(connectedTarget);
