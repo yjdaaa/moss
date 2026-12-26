@@ -2447,35 +2447,33 @@ pub(crate) fn handle_workflow_store_request(
             let Some(workflow_id) = requested_id else {
                 return http_json(400, failure("workflow_id 不能为空", None));
             };
-            let finished = crate::jobs::launch_view_finished(ctx.launch_view.as_ref());
-            let attach_launch = |payload: &mut serde_json::Value,
-                                 view: Option<serde_json::Value>| {
-                if let (Some(v), Some(map)) = (view, payload.as_object_mut()) {
-                    map.insert("launch".into(), v);
-                }
-            };
             match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
                 Ok(Some(mut stored)) => {
-                    if !finished {
-                        overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
-                    }
+                    crate::jobs::project_launch_progress(
+                        &mut stored.payload,
+                        jobs,
+                        &workflow_id,
+                        ctx.launch_view,
+                    );
                     apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                     ensure_workflow_display_name(&mut stored.payload);
                     ensure_workflow_artifact_origin(&mut stored.payload);
-                    attach_launch(&mut stored.payload, ctx.launch_view);
                     http_json(200, success(stored.payload))
                 }
                 Ok(None) => match store.get(laser_runtime::RecordKind::Calibration, &workflow_id) {
                     Ok(Some(mut stored)) => {
-                        if !finished {
-                            overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
-                        }
+                        crate::jobs::project_launch_progress(
+                            &mut stored.payload,
+                            jobs,
+                            &workflow_id,
+                            ctx.launch_view,
+                        );
                         apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
-                        attach_launch(&mut stored.payload, ctx.launch_view);
                         http_json(200, success(stored.payload))
                     }
                     Ok(None) => {
-                        if let Ok(guard) = jobs.lock()
+                        if ctx.launch_view.is_none()
+                            && let Ok(guard) = jobs.lock()
                             && let Some(job) = guard.get(&workflow_id)
                         {
                             let mut payload = serde_json::json!({
@@ -2484,7 +2482,6 @@ pub(crate) fn handle_workflow_store_request(
                                 "send_result": job.live_send_result(),
                             });
                             enrich_progress_timing(&mut payload);
-                            attach_launch(&mut payload, ctx.launch_view);
                             return http_json(200, success(payload));
                         }
                         http_json(404, failure("未找到 workflow", None))

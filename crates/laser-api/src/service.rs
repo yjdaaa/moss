@@ -222,9 +222,12 @@ impl ApiService {
             active_jobs: Default::default(),
             uncertain_jobs: Default::default(),
             manual_air_off_alerts: Default::default(),
-            launching_workflows: std::sync::Arc::new(std::sync::Mutex::new(
-                LaunchReservationState::default(),
-            )),
+            launch_generation: {
+                let mut nonce = [0; 16];
+                getrandom::fill(&mut nonce).expect("无法生成开刻服务代次");
+                hex::encode(nonce)
+            },
+            launching_workflows: Default::default(),
             launch_cv: std::sync::Arc::new(std::sync::Condvar::new()),
             target_open_locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             target_estop_epochs: Default::default(),

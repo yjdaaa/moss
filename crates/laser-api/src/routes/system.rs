@@ -556,7 +556,7 @@ impl ApiService {
             200,
             success(serde_json::json!({
                 "version": current_moss_version(),
-                "server_time_ms": unix_millis(),
+                "launch_generation": self.launch_generation,
                 "auto_check_update": auto_check_update,
                 "check_prerelease": check_prerelease,
                 "process_trace_enabled": process_trace_enabled,

@@ -323,12 +323,12 @@ impl ApiService {
         };
         match self.load_calibration(calibration_id) {
             Some(mut record) => {
-                if !crate::jobs::launch_view_finished(launch_view.as_ref()) {
-                    overlay_live_progress(&mut record, &self.active_jobs, calibration_id);
-                }
-                if let (Some(view), Some(map)) = (launch_view, record.as_object_mut()) {
-                    map.insert("launch".into(), view);
-                }
+                crate::jobs::project_launch_progress(
+                    &mut record,
+                    &self.active_jobs,
+                    calibration_id,
+                    launch_view,
+                );
                 http_json(200, success(record))
             }
             None => http_json(404, failure("未找到标定矩阵", None)),

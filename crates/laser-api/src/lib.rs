@@ -143,6 +143,7 @@ pub struct ApiService {
     uncertain_jobs: UncertainJobs,
     /// 跨后续走边框 / 非气泵作业持续保留的“请手动关闭气泵”提醒表，直至操作者显式确认。
     manual_air_off_alerts: ManualAirOffAlerts,
+    launch_generation: String,
     launching_workflows: LaunchReservations,
     /// 启动编号状态变更条件变量（与 `launching_workflows` 互斥锁配对，供并发 `void` 在 `Connecting` 阶段等待原子落定）。
     launch_cv: std::sync::Arc<std::sync::Condvar>,

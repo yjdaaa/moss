@@ -2206,7 +2206,7 @@ impl ApiService {
         )?;
         // 原子提交点：与并发 `void` 在启动互斥锁下严格排他，作废先到则还原记录并拒发。
         if let Some(lid) = launch_id
-            && let Err(voided) = self.commit_launch_started(lid, workflow_id, &plan.target)
+            && let Err(voided) = self.commit_launch_started(lid, workflow_id, &job)
         {
             self.restore_unlaunched_record(&saved.before);
             return Err(voided);
