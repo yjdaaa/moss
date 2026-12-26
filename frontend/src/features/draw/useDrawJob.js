@@ -38,6 +38,7 @@ import { estopPressCount } from "../../estopBus.js";
 import { estopTargetArgs, estopTargetFromDescription } from "../../globalEstop.js";
 import {
   requiresMovedMaterialAcknowledgement,
+  isUncertainDesign,
   createRepeatSendState,
   freezeLaunchedDesign,
   isNestedSenderAccepted,
@@ -500,7 +501,8 @@ export function useDrawJob({
 
       const startLine = getResumeStartLine(sendProgress);
       const safetyWarning = resolveSoftLimitSendWarning(form, undefined, connectionStatus);
-      const forceRepeat = needsRepeat();
+      const needsResumeCheck = () => indeterminateWorkflowIdsRef.current.has(workflowId) || isUncertainDesign(repeatSend.design);
+      const forceRepeat = needsResumeCheck();
       const resumePrompt = workbenchResumeSendPrompt({
         workflow: result?.result,
         material: form.material,
@@ -524,7 +526,7 @@ export function useDrawJob({
       });
       const launchId = confirmed && await createLaunchIdFn();
       if (confirmed && !launchId) return setStatus(GENERATION_UNAVAILABLE);
-      if (!forceRepeat && needsRepeat()) return setStatus("确认期间同一图案已登记，请重新确认换料或挪位置。");
+      if (!forceRepeat && needsResumeCheck()) return setStatus("确认期间同一图案已登记，请重新确认换料或挪位置。");
       if (!confirmed || press !== estopPressCount()) {
         setStatus("已取消断点续雕确认，机器未启动");
         return;

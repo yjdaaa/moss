@@ -123,6 +123,7 @@ export function applyJobPoll(current, id, kind, response) {
         return {
           ...current,
           status: "launch_indeterminate",
+          progress: null,
           connectionLost: false,
           pollFailures: 0,
           awaitingLaunch: false,
@@ -262,7 +263,7 @@ export async function pollLaunchStatusAndVoid({
  */
 export function pollDisplayData(data, state) {
   const launch = data?.result?.launch;
-  if (launch?.state !== "started" && launch?.state !== "finished") return data;
+  if (!["started", "finished", "indeterminate"].includes(launch?.state)) return data;
   return {
     ...data,
     result: {
@@ -298,7 +299,7 @@ export function watchApprovedLaunch({ design, expiresAt = 0, postJsonFn, startPo
         res = { ok: true, data: { success: true, result: { launch: { launch_id: launchId, state: "indeterminate" } } } };
       }
       stop();
-      if (state !== "rejected" && state !== "voided") registerLaunchedDesign(design, record);
+      if (state !== "rejected" && state !== "voided") registerLaunchedDesign(design, res.data.result);
       onResolved?.(res);
     },
     { intervalMs: 2000 },

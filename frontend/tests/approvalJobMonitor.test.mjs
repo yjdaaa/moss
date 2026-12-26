@@ -355,6 +355,10 @@ test("历史编号查不到终态时清空后一次的进度", () => {
   assert.equal(monitor.pollDisplayData(data, state).result.send_result, null);
   assert.equal(state.progress, null);
   assert.equal(state.launchError, "查不到");
+  launch.state = "indeterminate";
+  const unsure = applyJobPoll(job(), "wf1", "workflow", { ok: true, data });
+  assert.equal(unsure.progress, null);
+  assert.equal(monitor.pollDisplayData(data, unsure).result.send_result, null);
 });
 
 test("等待审批断网到期登记冻结的指纹与刀路", async () => {

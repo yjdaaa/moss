@@ -31,6 +31,7 @@ import {
   LAST_SENT_SHA_KEY,
   freezeLaunchedDesign,
   isRepeatDesign,
+  isUncertainDesign,
   loadLastAcceptedFingerprint,
   onLaunchedDesign,
   registerLaunchedDesign,
@@ -1008,7 +1009,8 @@ export function useEngraveSend({
       );
 
       const design = freezeLaunchedDesign({ workflowId: targetWfId, record: targetWorkflow });
-      const needsRepeat = () => indeterminateWorkflowIdsRef.current.has(targetWfId) || isRepeatDesign(design, latestRef.current.lastSentSha256);
+      // 续雕沿用已证实的断点与原位，只有执行结果不明时追加核实。
+      const needsRepeat = () => indeterminateWorkflowIdsRef.current.has(targetWfId) || isUncertainDesign(design);
       const forceRepeatResume = needsRepeat();
       const resumePrompt =
         snap.confirmStyle === "sheet"

@@ -112,8 +112,13 @@ function history() {
   return seen;
 }
 
-export function isRepeatDesign({ fingerprint, gcodeSha }, previous = "") {
+export function isUncertainDesign(design) {
+  return history().has("uncertain:" + design.workflowId);
+}
+
+export function isRepeatDesign({ workflowId, fingerprint, gcodeSha }, previous = "") {
   const seen = history();
+  if (workflowId && seen.has("uncertain:" + workflowId)) return true;
   return [fingerprint, gcodeSha].some((v) => v && (seen.has(v.toLowerCase()) || v.toLowerCase() === String(previous || "").trim().toLowerCase()));
 }
 
@@ -123,7 +128,9 @@ export function isRepeatDesign({ fingerprint, gcodeSha }, previous = "") {
  * `record` 是后端返回的同一任务记录，只用来补上点开刻时还没算好的 SHA。
  */
 export function registerLaunchedDesign(design, record = null) {
-  if (!design || design.registered) return;
+  if (!design) return;
+  if (record?.launch?.state === "indeterminate") history().add("uncertain:" + design.workflowId);
+  if (design.registered) return;
   if (!design.fingerprint) design.fingerprint = normalizeContentFingerprint(record?.draw_lab?.content_fingerprint);
   if (!design.gcodeSha) design.gcodeSha = recordGcodeSha(record);
   const { fingerprint, gcodeSha } = design;
