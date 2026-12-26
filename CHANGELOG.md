@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本机 AI 调试入口接入摄像头、声纹与长期记忆三项真实测试及统一命令
+
+- **现象**：`scripts/ai-test/registry.json` 中 `camera.capture`、`voice.speaker`、`voice.memory` 仍为 `planned`，缺少真实的摄像头画面质量与识图、声纹只读校验和长期记忆隔离/提取测试接口。
+- **根因与修复**：**行为变更**：宿主调试入口新增 `ai_test_senses.rs` 挂载 `POST /debug/v1/{camera/capture,speaker/check,memory/check}` 及 `manifest.senses`。摄像头共用纯内存抓拍，绝不弹窗或调用内置/虚拟镜头，按真实像素算亮度与清晰度并将全黑/纯色判失败；新增主窗口 `voice-vision.json` 命令 `voice_debug_camera_view_grant` 及桌面按钮「允许 AI 看下一张照片」（5 分钟单次有效、失败不退、关开关作废），`describe:true` 禁自动重试（本地不扣、云端预扣 1）。声纹只读匿名不授权，有内存测试音时重算，仅存上次标定时标非本次实测且 `ai-test.mjs` 退 3 不判通过。长期记忆在临时库跑真实迁移/写入/召回/设备与人隔离/删除并必删临时库，正式库只读报条数与耗时，`extract:true` 禁重试实测提取。`registry.json` 三项改 `ready` 且归档不存图；同步文档与 r142 / n260。
+- **验证**：新增 `moss-voice-host` 感知测试 9 项、`moss-desktop` ACL 46 项、前端单测与 `voice-center.browser.mjs` 按钮交互测试、`ai-test.test.mjs` 38 项（含契约与归档无图校验）；收尾跑 `verify.mjs --finish --no-update --serial --browser`。硬件与付费上游均用替身/假服务验证，未连真机与真实云端，Windows 待 CI（`unverified`）。
+- **关联**：`moss-voice-host::builtin::{ai_test_senses,ai_test,camera_host,debug_inject}`、`laser-runtime::context_store`、`moss-voice-providers::{vision,openai}`、`moss-voice-server::context::extract`、`apps/desktop/src-tauri/{src/voice_builtin.rs,capabilities/voice-vision.json}`、`frontend/src/components/voice-builtin/AiBenchAssistantCard.jsx`、`scripts/ai-test/{registry.json,runners.mjs}`、r142 / n260。
+
 ### 本机 AI 调试入口迁至语音宿主，新增 24 小时 100 次持久化配额、单槽实测与 5 步整链调试接口
 
 - **现象**：127.0.0.1:18009 调试入口原由 `VoiceServer` 持有，内置语音未启动或处于官方小智模式时无法访问，本机 AI 无法在免真机条件下实测 8 个模型槽位或 5 步语音整链，且缺少跨重启持久化的付费次数上限。

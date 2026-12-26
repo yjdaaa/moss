@@ -16,6 +16,7 @@
     "allow-voice-vision-test",
     "allow-voice-camera-devices",
     "allow-voice-camera-request-permission",
-    "allow-voice-camera-test"
+    "allow-voice-camera-test",
+    "allow-voice-debug-camera-view-grant"
   ]
 }

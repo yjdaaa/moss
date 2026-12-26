@@ -495,6 +495,7 @@ pub fn run() {
             voice_builtin::voice_camera_devices,
             voice_builtin::voice_camera_request_permission,
             voice_builtin::voice_camera_test,
+            voice_builtin::voice_debug_camera_view_grant,
             voice_builtin::voice_plugins_status,
             voice_builtin::voice_plugins_save,
             voice_context::voice_context_manage,
@@ -1021,6 +1022,7 @@ mod tests {
             "allow-voice-camera-devices",
             "allow-voice-camera-request-permission",
             "allow-voice-camera-test",
+            "allow-voice-debug-camera-view-grant",
         ] {
             assert!(
                 permissions.iter().any(|item| item == required),
@@ -1087,6 +1089,7 @@ mod tests {
                     "voice_camera_devices",
                     "voice_camera_request_permission",
                     "voice_camera_test",
+                    "voice_debug_camera_view_grant",
                 ][..],
             ),
         ];

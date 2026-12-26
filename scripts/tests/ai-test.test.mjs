@@ -202,10 +202,11 @@ test("防过期：registry.json 脚本与文档全部存在、字段完整、证
     }
   }
 
-  for (const plannedId of ["camera.capture", "voice.speaker", "voice.memory"]) {
-    const found = reg.tests.find((t) => t.id === plannedId);
-    assert.ok(found, `缺少 planned 登记项 ${plannedId}`);
-    assert.equal(found.status, "planned");
+  for (const senseId of ["camera.capture", "voice.speaker", "voice.memory"]) {
+    const found = reg.tests.find((t) => t.id === senseId);
+    assert.ok(found, `缺少登记项 ${senseId}`);
+    assert.equal(found.status, "ready", `${senseId} 应已实现并标记为 ready`);
+    assert.equal(found.runner.type, "debug_api");
   }
 });
 
@@ -378,7 +379,7 @@ test("MOSS 未开时：list 与 doctor 可用，run ai.slot / laser.readonly / p
       assert.equal(pRes.status, 3, `${pid} 应退出 3`);
       const pObj = JSON.parse(pRes.stdout.trim());
       assert.equal(pObj.status, "not_tested");
-      assert.match(pObj.not_tested[0].reason, /还没做，没测/);
+      assert.match(pObj.not_tested[0].reason, /未连接|未找到|调试/);
     }
   } finally {
     rmSync(emptyRt, { recursive: true, force: true });
@@ -1763,6 +1764,345 @@ test("契约例外与 voice.live 说明：jev 未绑定返回 not_run 放行并�
     assert.ok(liveRes.payload.notes.some((n) => n.includes("文字注入，没有经过麦克风")));
     assert.match(liveRes.reportMd, /文字注入，没有经过麦克风/);
   } finally {
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+// ---------- 10. 摄像头、声纹、长期记忆三项真实接口接入测试 ----------
+
+function sensesManifestFixture(sensesOverrides = {}) {
+  return sampleManifest({
+    senses: {
+      camera: {
+        ready: true,
+        usb: { enabled: true, bound: true, permission: "authorized", connected_external: true, builtin_blocked: false, ready: true, reason: null },
+        lan: { enabled: false, configured: false, ready: false, reason: "局域网摄像头未开启授权" },
+        view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
+        vision: { ready: true, source_kind: "cloud", model_id: "vl-1", may_bill: "yes", reserve: 1, reason: null },
+        unavailable_reason: null,
+        next_step: null,
+      },
+      speaker: {
+        ready: true,
+        model_installed: true,
+        people_count: 2,
+        min_people: 2,
+        min_clips: 3,
+        in_memory_clips_ready: true,
+        calibration_state: "none",
+        test_clips_persisted: false,
+        unavailable_reason: null,
+        next_step: null,
+      },
+      memory: {
+        ready: true,
+        formal_retrieval_enabled: false,
+        formal_extraction_enabled: false,
+        extract_llm: { ready: true, model_id: "llm-fast", may_bill: "yes", reserve: 1, reason: null },
+      },
+      ...sensesOverrides,
+    },
+  });
+}
+
+test("感知测试 #1：doctor 根据 manifest.senses 说出摄像头/声纹具体缺什么", async () => {
+  const rtDir = makeTempDir("moss-senses-doctor-");
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify(
+          sensesManifestFixture({
+            camera: {
+              ready: false,
+              usb: { enabled: true, bound: true, permission: "not_determined", connected_external: false, builtin_blocked: false, ready: false, reason: "系统尚未授予 MOSS 摄像头权限" },
+              lan: { enabled: false, configured: false, ready: false, reason: "局域网未开" },
+              view_grant: { granted: false, expires_at: null, ttl_secs: 300 },
+              vision: { ready: false, source_kind: "unconfigured", model_id: null, may_bill: "no", reserve: 0, reason: "未配置看图模型" },
+              unavailable_reason: "系统尚未授予 MOSS 摄像头权限（绝不弹窗）",
+              next_step: "请在桌面摄像头页完成系统授权。",
+            },
+            speaker: {
+              ready: false,
+              model_installed: true,
+              people_count: 1,
+              min_people: 2,
+              min_clips: 3,
+              in_memory_clips_ready: false,
+              calibration_state: "none",
+              test_clips_persisted: false,
+              unavailable_reason: "已登记声纹人数不足：当前 1 人，还差 1 人",
+              next_step: "请在语音中心登记至少 2 人声纹。",
+            },
+          }),
+        ),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const res = await executeAiTest(["doctor", "--runtime-dir", rtDir, "--json"], { silent: true });
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.payload.checks.camera_connected.ok, false);
+    assert.match(res.payload.checks.camera_connected.detail, /系统尚未授予 MOSS 摄像头权限/);
+    assert.equal(res.payload.checks.speaker_enrollment.ok, false);
+    assert.match(res.payload.checks.speaker_enrollment.detail, /当前 1 人，还差 1 人/);
+    const memTest = res.payload.tests.find((t) => t.id === "voice.memory");
+    assert.equal(memTest.ready, true);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收费缺 --accept-cost 零请求，全黑判失败，契约校验拦截", async () => {
+  const rtDir = makeTempDir("moss-senses-cam-");
+  const secretImgB64 = "FAKE_IMAGE_BASE64_SHOULD_NEVER_ENTER_ARCHIVE_9876543210";
+  let mode = "ok_with_image";
+  let postHits = 0;
+
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sensesManifestFixture()));
+      return;
+    }
+    if (rec.path === "/debug/v1/camera/capture") {
+      postHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (mode === "ok_with_image") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            source: "usb",
+            device_name: "USB Cam",
+            width: 640,
+            height: 480,
+            bytes: 12345,
+            capture_ms: 88,
+            quality: { ok: true, status: "ok", mean_luma: 120.5, luma_stddev: 40.2, dark_pixel_ratio: 0.02, sharpness_laplacian_var: 150.0, reason: null, warning: null },
+            image: { mime: "image/jpeg", base64: secretImgB64 },
+            vision: null,
+            consent_consumed: true,
+            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+          }),
+        );
+      } else if (mode === "dark_fail") {
+        res.end(
+          JSON.stringify({
+            ok: false,
+            source: "usb",
+            device_name: "USB Cam",
+            width: 640,
+            height: 480,
+            bytes: 4000,
+            capture_ms: 60,
+            quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "画面近乎全黑", warning: null },
+            image: null,
+            vision: null,
+            consent_consumed: false,
+            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+          }),
+        );
+      } else if (mode === "contract_bad") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            source: "usb",
+            device_name: "USB Cam",
+            width: 640,
+            height: 480,
+            bytes: 4000,
+            capture_ms: 60,
+            quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "全黑", warning: null },
+            image: null,
+            vision: null,
+            consent_consumed: false,
+          }),
+        );
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    // 1. --describe 缺 --accept-cost -> 0 请求，退出 3
+    const noCost = await executeAiTest(["run", "camera.capture", "--describe", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(noCost.exitCode, 3);
+    assert.equal(postHits, 0);
+
+    // 2. --include-image 返回图片，但归档所有文件绝不存图片 base64
+    const withImg = await executeAiTest(["run", "camera.capture", "--include-image", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(withImg.exitCode, 0);
+    assert.equal(withImg.payload.status, "passed");
+    for (const file of ["run.json", "samples.jsonl", "samples.csv", "summary.json", "report.md"]) {
+      const content = readFileSync(join(withImg.archiveDir, file), "utf8");
+      assert.ok(!content.includes(secretImgB64), `归档文件 ${file} 绝不得保存图片字节`);
+    }
+
+    // 3. 全黑画面 -> failed (exit 1)
+    mode = "dark_fail";
+    const dark = await executeAiTest(["run", "camera.capture", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(dark.exitCode, 1);
+    assert.equal(dark.payload.status, "failed");
+
+    // 4. 契约篡改（quality.ok=false 却 ok=true）-> contract_mismatch
+    mode = "contract_bad";
+    const bad = await executeAiTest(["run", "camera.capture", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(bad.exitCode, 1);
+    assert.equal(bad.payload.status, "error");
+    assert.ok(bad.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("感知测试 #3：voice.speaker 旧标定结果不得算本次实测通过（退出 3），实时重算通过才退出 0", async () => {
+  const rtDir = makeTempDir("moss-senses-spk-");
+  let mode = "saved_only";
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sensesManifestFixture()));
+      return;
+    }
+    if (rec.path === "/debug/v1/speaker/check") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (mode === "saved_only") {
+        res.end(
+          JSON.stringify({
+            ok: false,
+            is_live_measurement: false,
+            measurement_mode: "saved_calibration_only",
+            saved_calibration_valid: true,
+            test_clips_persisted: false,
+            authorizes_actions: false,
+            calibration_state: "valid",
+            calibrated_at: 1_735_000_000,
+            people_count: 2,
+            people: [{ label: "第 1 人", in_memory_test_clips: 0, required_test_clips: 3 }],
+            saved_report: { threshold: 0.62, margin: 0.05, people: 2, genuine_trials: 6, genuine_accepted: 6, impostor_trials: 6, false_accepts: 0, max_impostor_score: 0.35 },
+            note: "这是上次标定保存的结果，不是这次实测",
+            next_step: "在桌面为每人各录满 3 段测试音",
+            elapsed_ms: 3,
+            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+          }),
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            is_live_measurement: true,
+            measurement_mode: "live_recomputed",
+            test_clips_persisted: false,
+            authorizes_actions: false,
+            people_count: 2,
+            people: [{ label: "第 1 人", test_clips: 3, genuine_trials: 3, genuine_accepted: 3, false_accepts: 0 }],
+            report: { threshold: 0.62, margin: 0.05, people: 2, genuine_trials: 6, genuine_accepted: 6, impostor_trials: 6, false_accepts: 0, max_impostor_score: 0.35 },
+            reason: null,
+            elapsed_ms: 4,
+            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+          }),
+        );
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const savedRes = await executeAiTest(["run", "voice.speaker", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(savedRes.exitCode, 3, "上次标定结果绝不得算本次实测通过");
+    assert.equal(savedRes.payload.status, "not_tested");
+    assert.equal(savedRes.payload.results[0].valid_samples, 0);
+    assert.match(savedRes.reportMd, /不是这次实测|上次标定/);
+
+    mode = "live_ok";
+    const liveRes = await executeAiTest(["run", "voice.speaker", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(liveRes.exitCode, 0);
+    assert.equal(liveRes.payload.status, "passed");
+    assert.equal(liveRes.payload.results[0].valid_samples, 1);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
+test("感知测试 #4：voice.memory 隔离验证与 --extract 费用门禁及契约校验", async () => {
+  const rtDir = makeTempDir("moss-senses-mem-");
+  let postHits = 0;
+  let uncleaned = false;
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sensesManifestFixture()));
+      return;
+    }
+    if (rec.path === "/debug/v1/memory/check") {
+      postHits += 1;
+      const withExtract = Boolean(rec.body?.extract);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          total_ms: 45,
+          temp_db_cleaned: !uncleaned,
+          formal_store: { checked: true, readonly: true, db_exists: true, retrieval_enabled: false, extraction_enabled: false, active_memories_count: 2, total_rows_count: 2, query_ms: 1 },
+          steps: [
+            { key: "migrate_and_init", ok: true, elapsed_ms: 10 },
+            { key: "write", ok: true, elapsed_ms: 5 },
+            { key: "recall", ok: true, elapsed_ms: 5 },
+            { key: "isolation", ok: true, elapsed_ms: 5 },
+            { key: "delete_and_forget", ok: true, elapsed_ms: 5 },
+            ...(withExtract ? [{ key: "extract", ok: true, elapsed_ms: 15, test_input_marked: true, extracted_count: 1, recalled: true, isolated: true }] : []),
+          ],
+          extract: withExtract ? { attempted: true, ok: true, test_input_marked: true, model_id: "llm-fast", extracted_count: 1, recalled: true, isolated: true } : null,
+          quota: { unit: "upstream_requests", limit: 100, reserved: withExtract ? 1 : 0, remaining: withExtract ? 99 : 100 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    // 1. 默认不带 --extract 免费直通
+    const localRes = await executeAiTest(["run", "voice.memory", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(localRes.exitCode, 0);
+    assert.equal(localRes.payload.results[0].evidence, "local_real");
+    assert.equal(postHits, 1);
+
+    // 2. --extract 缺 --accept-cost -> 0 请求，退出 3
+    const noCost = await executeAiTest(["run", "voice.memory", "--extract", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(noCost.exitCode, 3);
+    assert.equal(postHits, 1);
+
+    // 3. --extract --accept-cost -> 通过，evidence=cloud_real
+    const extOk = await executeAiTest(["run", "voice.memory", "--extract", "--accept-cost", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(extOk.exitCode, 0);
+    assert.equal(extOk.payload.results[0].evidence, "cloud_real");
+    assert.equal(postHits, 2);
+
+    // 4. 临时库未清理却报 ok=true -> contract_mismatch
+    uncleaned = true;
+    const bad = await executeAiTest(["run", "voice.memory", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(bad.exitCode, 1);
+    assert.equal(bad.payload.status, "error");
+    assert.ok(bad.payload.diagnosis.some((d) => d.owner === "moss" && d.code === "contract_mismatch"));
+  } finally {
+    await server.close();
     rmSync(rtDir, { recursive: true, force: true });
   }
 });

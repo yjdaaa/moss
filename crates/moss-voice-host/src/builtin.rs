@@ -49,6 +49,7 @@ use moss_voice_server::persona::{
 };
 
 mod ai_test;
+mod ai_test_senses;
 mod asr_corpus;
 mod bench_recordings;
 mod camera_host;
@@ -154,6 +155,8 @@ pub struct BuiltinVoice {
     debug_quota_lock: Arc<Mutex<()>>,
     /// 当前令牌在进程内存中的配额最高已用水位（`(token_sha256, max_reserved)`），防止手动改小磁盘配额文件绕过上限
     debug_quota_high_water: Mutex<Option<(String, u32)>>,
+    /// 桌面主窗口「允许 AI 看下一张照片」签发的一次性 5 分钟有效内存许可（关开关/过期/重开/重启均自动作废）
+    debug_camera_view_grant: Mutex<Option<ai_test_senses::CameraViewGrant>>,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,
@@ -193,6 +196,12 @@ pub struct BuiltinVoice {
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
     #[cfg(test)]
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,
+    /// 测试用摄像头采集与权限替身（验证未授权绝不弹窗、内置摄像头拒拍、全黑帧不通过等）
+    #[cfg(test)]
+    camera_test_overrides: Mutex<Option<TestCameraOverrides>>,
+    /// 测试用：记录最近一次长期记忆检查创建的隔离临时目录精确路径，供并行单测无竞态断言其已彻底删除
+    #[cfg(test)]
+    last_memory_temp_dir_for_test: Mutex<Option<std::path::PathBuf>>,
     /// 运行中的本地模型辅助程序（随内置服务启停）
     helper: Mutex<Option<LocalHelper>>,
     /// 运行中的 `speech.cpp`（Qwen3-TTS）长驻子进程（随内置服务启停）

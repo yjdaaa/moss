@@ -822,7 +822,7 @@ fn resolve_target_from_endpoints(
 }
 
 /// 语音里说给用户听的原因：为什么现在看不了图、去哪里处理。
-fn vision_unavailable_text(target: &EffectiveVisionTarget) -> String {
+pub(super) fn vision_unavailable_text(target: &EffectiveVisionTarget) -> String {
     let detail = match target {
         EffectiveVisionTarget::Disabled => {
             "看摄像头的工具已关闭，需要时请在电脑 MOSS 语音中心的“MOSS 内置工具”里重新勾选。"
@@ -930,7 +930,7 @@ impl DesktopVisionFactory {
         (target, cloud_ep, dialog_ep)
     }
 
-    fn resolve_target(
+    pub(super) fn resolve_target(
         &self,
         settings: &moss_voice::settings::VoiceSettings,
     ) -> EffectiveVisionTarget {

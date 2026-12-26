@@ -259,7 +259,12 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
   const buildRs = desktop("build.rs");
   const libRs = desktop("src/lib.rs");
   const native = desktop("src/voice_builtin.rs");
-  for (const command of ["voice_camera_devices", "voice_camera_request_permission", "voice_camera_test"]) {
+  for (const command of [
+    "voice_camera_devices",
+    "voice_camera_request_permission",
+    "voice_camera_test",
+    "voice_debug_camera_view_grant",
+  ]) {
     const permission = `allow-${command.replaceAll("_", "-")}`;
     assert.ok(vision.permissions.includes(permission), `${permission} 须在 voice-vision.json 授权`);
     assert.equal(fallback.permissions.includes(permission), false, `${permission} 严禁进入 default.json`);
@@ -271,6 +276,10 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
     assert.ok(guardAt > 0 && runAt > guardAt, `${command} 须在入口首行固定主窗口来源后再调用 imp::run`);
     assert.match(body, /#\[cfg\(mobile\)\]\s*let result = desktop_only\(/, `${command} 须显式处理 mobile 分支`);
   }
+  const aiBenchCard = frontend("src/components/voice-builtin/AiBenchAssistantCard.jsx");
+  assert.match(aiBenchCard, /voice-debug-camera-view-grant-btn/, "桌面主窗口卡片须提供「允许 AI 看下一张照片」按钮");
+  assert.match(aiBenchCard, /允许 AI 看下一张照片/);
+  assert.match(aiBenchCard, /voiceApi\.debugCameraViewGrant\(/);
 
   const plist = desktop("Info.plist");
   assert.match(plist, /用于预览连接到电脑的摄像头/);

@@ -44,9 +44,11 @@ const LOCAL_ASR_ID_SET = new Set(LOCAL_ASR_CATALOG.map((m) => m.id));
 const BOOLEAN_PASSTHROUGH_FLAGS = new Set([
   "--keep-runtime", "--api-only", "--accept-cost", "--list-models",
   "--asr-only", "--include-device-corpus", "--compare-digital", "--skip-calibration",
+  "--include-image", "--describe", "--extract",
 ]);
 const QUOTA_REOPEN_HINT = "由用户在桌面重新打开开关（「允许本机 AI 调试注入」）。";
 const CHAIN_STEP_KEYS = ["vad", "asr", "jev", "llm", "tts"];
+const MEMORY_BASE_STEP_KEYS = ["migrate_and_init", "write", "recall", "isolation", "delete_and_forget"];
 
 /**
  * 响应边界契约校验（单模型与整链共用唯一入口）。
@@ -97,6 +99,109 @@ export function validateDebugResponse(kind, d, expected = {}) {
       }
     }
     return { ok: true, notes: extraNotes };
+  }
+
+  if (kind === "camera_capture") {
+    if (!["usb", "lan"].includes(d.source)) return { ok: false, reason: `source 非法或缺失（实际 ${d.source ?? "缺失"}）` };
+    if (expected.source && expected.source !== "auto" && d.source !== expected.source) {
+      return { ok: false, reason: `source 不匹配（预期 ${expected.source}，实际 ${d.source}）` };
+    }
+    for (const field of ["width", "height", "bytes"]) {
+      if (!(typeof d[field] === "number" && Number.isFinite(d[field]) && d[field] > 0)) {
+        return { ok: false, reason: `缺少正数数值字段 ${field}（实际 ${d[field] ?? "缺失"}）` };
+      }
+    }
+    if (!(typeof d.capture_ms === "number" && Number.isFinite(d.capture_ms) && d.capture_ms >= 0)) {
+      return { ok: false, reason: `缺少非负有限的 capture_ms（实际 ${d.capture_ms ?? "缺失"}）` };
+    }
+    if (!d.quality || typeof d.quality !== "object" || typeof d.quality.ok !== "boolean") {
+      return { ok: false, reason: "响应缺少有效的 quality 对象" };
+    }
+    for (const qf of ["mean_luma", "luma_stddev", "sharpness_laplacian_var"]) {
+      if (!(typeof d.quality[qf] === "number" && Number.isFinite(d.quality[qf]))) {
+        return { ok: false, reason: `quality 缺少有限数值字段 ${qf}` };
+      }
+    }
+    if (d.ok && !d.quality.ok) {
+      return { ok: false, reason: "quality.ok=false（如全黑或纯色）但顶层 ok=true" };
+    }
+    if (!expected.includeImage && d.image !== null && d.image !== undefined) {
+      return { ok: false, reason: "未请求 include_image 但响应夹带了图片数据" };
+    }
+    if (expected.describe && d.ok) {
+      if (!d.vision || d.vision.attempted !== true || d.vision.ok !== true || typeof d.vision.description !== "string" || !d.vision.description.trim()) {
+        return { ok: false, reason: "describe=true 且 ok=true 时缺少有效的识图结果 vision.description" };
+      }
+    }
+    return { ok: true, notes: [] };
+  }
+
+  if (kind === "voice_speaker") {
+    if (typeof d.is_live_measurement !== "boolean") {
+      return { ok: false, reason: "响应缺少布尔字段 is_live_measurement" };
+    }
+    if (!["live_recomputed", "saved_calibration_only"].includes(d.measurement_mode)) {
+      return { ok: false, reason: `measurement_mode 非法（实际 ${d.measurement_mode ?? "缺失"}）` };
+    }
+    if (d.authorizes_actions !== false) {
+      return { ok: false, reason: "authorizes_actions 必须显式为 false（声纹绝不授权动作）" };
+    }
+    if (!(typeof d.people_count === "number" && Number.isInteger(d.people_count) && d.people_count >= 2)) {
+      return { ok: false, reason: `people_count 必须为 ≥2 的整数（实际 ${d.people_count ?? "缺失"}）` };
+    }
+    if (!(typeof d.elapsed_ms === "number" && Number.isFinite(d.elapsed_ms) && d.elapsed_ms >= 0)) {
+      return { ok: false, reason: `缺少非负有限的 elapsed_ms（实际 ${d.elapsed_ms ?? "缺失"}）` };
+    }
+    if (!d.is_live_measurement) {
+      if (d.ok === true) {
+        return { ok: false, reason: "上次标定结果（is_live_measurement=false）不得标记 ok=true" };
+      }
+      if (!d.saved_report || typeof d.saved_report !== "object") {
+        return { ok: false, reason: "saved_calibration_only 缺少 saved_report 对象" };
+      }
+    } else if (d.ok && (!d.report || typeof d.report !== "object")) {
+      return { ok: false, reason: "实时重算通过（ok=true）但缺少 report 对象" };
+    }
+    if (Array.isArray(d.people)) {
+      for (const p of d.people) {
+        if (p && (Object.hasOwn(p, "embedding") || Object.hasOwn(p, "speaker_id") || Object.hasOwn(p, "name"))) {
+          return { ok: false, reason: "响应 people 项泄漏了敏感标识、姓名或向量字段" };
+        }
+      }
+    }
+    return { ok: true, notes: [] };
+  }
+
+  if (kind === "voice_memory") {
+    if (typeof d.temp_db_cleaned !== "boolean") {
+      return { ok: false, reason: "响应缺少布尔字段 temp_db_cleaned" };
+    }
+    if (d.ok && d.temp_db_cleaned !== true) {
+      return { ok: false, reason: "ok=true 但 temp_db_cleaned !== true（临时库未清理）" };
+    }
+    if (!d.formal_store || typeof d.formal_store !== "object" || d.formal_store.readonly !== true) {
+      return { ok: false, reason: "响应缺少只读标记 formal_store.readonly=true" };
+    }
+    if (Object.hasOwn(d.formal_store, "content") || Object.hasOwn(d.formal_store, "rows")) {
+      return { ok: false, reason: "formal_store 不得返回正式库记忆正文或条目列表" };
+    }
+    if (!Array.isArray(d.steps)) return { ok: false, reason: "响应缺少 steps 数组" };
+    const stepMap = new Map(d.steps.map((s) => [s?.key, s]));
+    const requiredKeys = expected.extract ? [...MEMORY_BASE_STEP_KEYS, "extract"] : MEMORY_BASE_STEP_KEYS;
+    for (const k of requiredKeys) {
+      const st = stepMap.get(k);
+      if (!st) return { ok: false, reason: `steps 缺少必需步骤 ${k}` };
+      if (typeof st.ok !== "boolean" || !(typeof st.elapsed_ms === "number" && Number.isFinite(st.elapsed_ms) && st.elapsed_ms >= 0)) {
+        return { ok: false, reason: `步骤 ${k} 缺少布尔 ok 或非负 elapsed_ms` };
+      }
+      if (d.ok && !st.ok) {
+        return { ok: false, reason: `ok=true 但步骤 ${k} 未通过（ok=false）` };
+      }
+    }
+    if (expected.extract && stepMap.get("extract")?.test_input_marked !== true) {
+      return { ok: false, reason: "extract 步骤缺少 test_input_marked=true 标记" };
+    }
+    return { ok: true, notes: [] };
   }
   return { ok: true, notes: [] };
 }
@@ -686,6 +791,340 @@ export async function runAiChainTest({
   return res;
 }
 
+/** 真实摄像头拍照与识图测试执行器（归档绝不保存图片字节，只存指标与识图摘要）。 */
+export async function runCameraCaptureTest({
+  testDef, parsedFlags, archive, manifestState,
+  busyRetryDelayMs = 2_000, timeoutMs = DEFAULT_SLOT_TIMEOUT_MS, logStderr = () => {},
+}) {
+  const flagMap = new Map(parsedFlags.map((f) => [f.flag, f.value]));
+  const source = String(flagMap.get("--source") || "auto").trim();
+  if (!["auto", "usb", "lan"].includes(source)) {
+    throw makeArgError(`--source 仅支持 auto / usb / lan（收到：${source}）`);
+  }
+  const includeImage = Boolean(flagMap.get("--include-image"));
+  const describe = Boolean(flagMap.get("--describe"));
+  const question = flagMap.has("--question") ? String(flagMap.get("--question")).trim() : null;
+  if (question && !describe) {
+    throw makeArgError("--question 仅在同时传 --describe 时有效");
+  }
+  const acceptCost = Boolean(flagMap.get("--accept-cost"));
+
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+  const notTested = (reason, nextStep, extra = {}) => makeTargetResult(testDef, startedAt, { reason, next_step: nextStep, ...extra });
+  if (!manifestState.connected) return notTested(`未连接 MOSS 调试接口：${manifestState.reason}`, manifestState.next_step);
+
+  const { baseUrl, token, manifest } = manifestState;
+  const camInfo = manifest?.senses?.camera || null;
+  if (camInfo && camInfo.ready === false) {
+    return notTested(
+      camInfo.unavailable_reason || "当前没有可用的外置 USB 或局域网摄像头",
+      camInfo.next_step || "请在 MOSS 桌面端「摄像头」页连接并授权外置 USB 或局域网摄像头。",
+    );
+  }
+  if ((includeImage || describe) && camInfo?.view_grant && camInfo.view_grant.granted !== true) {
+    return notTested(
+      "请求查看照片或识图，但尚未在桌面主窗口点击「允许 AI 看下一张照片」（5 分钟内单次有效），未拍照",
+      "请用户在 MOSS 桌面端「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」后再运行。",
+    );
+  }
+
+  let mayBill = "no";
+  let reserve = 0;
+  if (describe) {
+    const vis = camInfo?.vision || null;
+    if (vis && vis.ready === false) {
+      return notTested(vis.reason || "当前未配置可用的识图模型", "请在 MOSS 桌面端「语音中心 › 视觉理解」或「AI 中心」配置识图模型。");
+    }
+    mayBill = vis ? String(vis.may_bill || "unknown") : "unknown";
+    reserve = numOrNull(vis?.reserve) ?? (mayBill === "no" ? 0 : 1);
+    const quotaRem = numOrNull(manifest?.quota?.remaining);
+    const quotaLimit = numOrNull(manifest?.quota?.limit) ?? 100;
+    if (mayBill !== "no" && !acceptCost) {
+      return notTested(
+        `摄像头识图（--describe，may_bill=${mayBill}，最坏预扣 ${reserve} 次请求；24h 配额剩余 ${quotaRem ?? "未知"}/${quotaLimit}）可能产生上游费用。未传 --accept-cost，未拍照也未发网`,
+        "征得用户同意后加上 --accept-cost 重新运行（本地识图模型无需 --accept-cost）。",
+        { estimated_max_requests: reserve },
+      );
+    }
+    if (mayBill !== "no" && quotaRem !== null && quotaRem < reserve) {
+      return notTested(`24 小时调试配额不足（剩余 ${quotaRem}/${quotaLimit}，本次需预留 ${reserve}），未拍照`, QUOTA_REOPEN_HINT, { quota_after: manifest.quota });
+    }
+  }
+
+  const body = {
+    source,
+    include_image: includeImage,
+    describe,
+    ...(question ? { question } : {}),
+    accept_cost: acceptCost,
+  };
+  const notes = [];
+  if (includeImage) {
+    notes.push("已按用户一次性许可请求照片；按隐私规则，归档文件（samples.jsonl/summary.json/report.md）不保存图片像素，仅保留尺寸与质量指标。");
+  }
+
+  return runDebugSamplingLoop({
+    testDef, title: testDef.title, startedAt, t0, count: 1, baseUrl, token,
+    path: "/debug/v1/camera/capture", body, timeoutMs, busyRetryDelayMs,
+    mayBill, reservePerCall: reserve, quotaLimit: numOrNull(manifest?.quota?.limit) ?? 100,
+    initialQuota: manifest?.quota, initialEvidence: "device_real", notes, archive, logStderr,
+    contractKind: "camera_capture",
+    contractExpected: { source, includeImage, describe },
+    buildVoidSample: (idx, err) => ({
+      schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+      mode: "single", slot: "camera_capture", provider_id: "camera", provider_name: "摄像头", model_id: source,
+      protocol: null, sample_index: idx, cold: true, status: "error", ok: false, voided: true, evidence: "device_real",
+      elapsed_ms: null, stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+      tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+      input_source: source, category: "connectivity",
+      error: { code: "connection_lost", category: "connectivity", message: `摄像头测试请求中途断开：${err?.message || err}` },
+      warning: null, child_archive_rel: null,
+    }),
+    buildSample: (idx, d) => {
+      // 严禁将 d.image.base64 写入任何归档样本字段！
+      const vision = d.vision && typeof d.vision === "object"
+        ? {
+            attempted: Boolean(d.vision.attempted),
+            ok: Boolean(d.vision.ok),
+            source_kind: d.vision.source_kind ?? null,
+            model_id: d.vision.model_id ?? null,
+            elapsed_ms: numOrNull(d.vision.elapsed_ms),
+            description: d.vision.description ?? null,
+            error: d.vision.error ?? null,
+          }
+        : null;
+      const failMsg = !d.quality?.ok
+        ? (d.quality?.reason || `画面质量未通过（${d.quality?.status || "failed"}）`)
+        : vision && !vision.ok
+          ? (vision.error?.message || "识图失败")
+          : null;
+      return {
+        schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+        mode: "single", slot: "camera_capture",
+        provider_id: d.source, provider_name: d.device_name || d.source,
+        model_id: vision?.model_id || `${d.width}x${d.height}`,
+        protocol: null, sample_index: idx, cold: true,
+        status: d.ok ? "passed" : "failed", ok: Boolean(d.ok), voided: false,
+        evidence: "device_real",
+        elapsed_ms: numOrNull(d.capture_ms),
+        stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+        tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+        input_source: d.source,
+        camera_metrics: {
+          source: d.source,
+          device_name: d.device_name ?? null,
+          width: d.width,
+          height: d.height,
+          bytes: d.bytes,
+          capture_ms: d.capture_ms,
+          quality: d.quality,
+          image_returned_not_archived: Boolean(d.image?.base64),
+          consent_consumed: Boolean(d.consent_consumed),
+        },
+        vision,
+        category: d.ok ? null : (d.quality?.ok ? "other" : "setting"),
+        error: d.ok ? null : { code: d.quality?.ok ? (vision?.error?.code || "vision_failed") : (d.quality?.status || "image_quality_failed"), category: "other", message: failMsg || "摄像头检查未通过" },
+        warning: d.quality?.warning ?? null,
+        child_archive_rel: null,
+      };
+    },
+  });
+}
+
+/** 声纹只读校验执行器（若后端仅返回上次标定结果则强制标 not_tested / 退出 3，绝不算本次实测通过）。 */
+export async function runVoiceSpeakerTest({
+  testDef, archive, manifestState,
+  busyRetryDelayMs = 2_000, timeoutMs = DEFAULT_SLOT_TIMEOUT_MS, logStderr = () => {},
+}) {
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+  const notTested = (reason, nextStep, extra = {}) => makeTargetResult(testDef, startedAt, { reason, next_step: nextStep, ...extra });
+  if (!manifestState.connected) return notTested(`未连接 MOSS 调试接口：${manifestState.reason}`, manifestState.next_step);
+
+  const { baseUrl, token, manifest } = manifestState;
+  let res;
+  try {
+    res = await postWithSingleBusyRetry({ baseUrl, token, path: "/debug/v1/speaker/check", body: {}, timeoutMs, busyRetryDelayMs, logStderr });
+  } catch (err) {
+    const voided = {
+      schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+      mode: "single", slot: "voice_speaker", provider_id: "local", provider_name: "本机声纹", model_id: "campplus",
+      protocol: null, sample_index: 1, cold: true, status: "error", ok: false, voided: true, evidence: "local_real",
+      elapsed_ms: null, stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+      tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+      input_source: null, category: "connectivity",
+      error: { code: "connection_lost", category: "connectivity", message: `声纹校验请求中途断开：${err?.message || err}` },
+      warning: null, child_archive_rel: null,
+    };
+    return makeTargetResult(testDef, startedAt, {
+      status: "error", exit_code: 1, valid_samples: 0, voided_samples: 1,
+      duration_ms: Date.now() - t0, reason: voided.error.message,
+      next_step: "检查 MOSS 进程状态后重试。",
+      samples: [archive ? archive.appendSample(voided) : voided],
+    });
+  }
+
+  if (res.status !== 200) {
+    const code = res.data?.error || `http_${res.status}`;
+    return notTested(
+      `${res.data?.message || `声纹检查未执行（HTTP ${res.status} ${code}）`}（${code}）`,
+      res.data?.next_step || "请按提示在桌面完成声纹模型安装、人员登记与测试音录制。",
+    );
+  }
+
+  const d = res.data;
+  const check = validateDebugResponse("voice_speaker", d, {});
+  if (!check.ok) {
+    const badSample = {
+      schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+      mode: "single", slot: "voice_speaker", provider_id: null, provider_name: null, model_id: null,
+      protocol: null, sample_index: 1, cold: true, status: "error", ok: false, voided: true, evidence: "local_real",
+      elapsed_ms: null, stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+      tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+      input_source: null, category: "application",
+      error: { code: "contract_mismatch", category: "application", message: check.reason },
+      warning: null, child_archive_rel: null,
+    };
+    return makeTargetResult(testDef, startedAt, {
+      status: "error", exit_code: 1, valid_samples: 0, voided_samples: 1,
+      duration_ms: Date.now() - t0,
+      reason: `声纹接口响应不符合契约（contract_mismatch）：${check.reason}`,
+      next_step: "检查 MOSS 后端声纹调试接口返回字段，问题归属 MOSS。",
+      samples: [archive ? archive.appendSample(badSample) : badSample],
+    });
+  }
+
+  // 上次标定结果绝不得算本次实测通过：返回 not_tested (exit 3)，同时如实把上次标定摘要写进 notes
+  if (!d.is_live_measurement) {
+    const sr = d.saved_report || {};
+    const summaryNote = `上次标定保存结果（非本次实测）：人数=${sr.people ?? d.people_count}，认对=${sr.genuine_accepted ?? "?"}/${sr.genuine_trials ?? "?"}，认错=${sr.false_accepts ?? "?"}，阈值=${sr.threshold ?? "?"}，余量=${sr.margin ?? "?"}（声纹永不授权任何动作）。`;
+    return notTested(
+      d.note || "这是上次标定保存的结果，不是这次实测（MOSS 不持久化声纹测试音向量），不得算本次实测通过",
+      d.next_step || "如需本次实测，请在桌面「语音中心 › 隐私与家居 › 声纹识别」为每人各录满 3 段测试音后再运行。",
+      { notes: [summaryNote], quota_after: d.quota ?? manifest?.quota ?? null },
+    );
+  }
+
+  const sample = {
+    schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+    mode: "single", slot: "voice_speaker", provider_id: "local", provider_name: "本机声纹", model_id: "campplus_sv_zh_cn_16k_common",
+    protocol: null, sample_index: 1, cold: true,
+    status: d.ok ? "passed" : "failed", ok: Boolean(d.ok), voided: false, evidence: "local_real",
+    elapsed_ms: numOrNull(d.elapsed_ms),
+    stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+    tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+    input_source: "in_memory_test_clips",
+    speaker_report: d.report ?? null,
+    speaker_people: d.people ?? [],
+    authorizes_actions: false,
+    category: d.ok ? null : "other",
+    error: d.ok ? null : { code: "speaker_calibration_failed", category: "other", message: d.reason || "声纹实时重算自检未通过" },
+    warning: null, child_archive_rel: null,
+  };
+  const saved = archive ? archive.appendSample(sample) : sample;
+  return makeTargetResult(testDef, startedAt, {
+    status: d.ok ? "passed" : "failed",
+    exit_code: d.ok ? 0 : 1,
+    evidence: "local_real",
+    valid_samples: 1,
+    passed_samples: d.ok ? 1 : 0,
+    failed_samples: d.ok ? 0 : 1,
+    duration_ms: Date.now() - t0,
+    reason: d.ok ? null : (d.reason || "声纹实时重算未通过"),
+    notes: ["只读内存重算（未写库、未泄露姓名/标识/向量，声纹结果永不授权任何动作）。"],
+    quota_after: d.quota ?? manifest?.quota ?? null,
+    samples: [saved],
+  });
+}
+
+/** 长期记忆临时隔离库验证（与可选 --extract 大模型提取验证）执行器。 */
+export async function runVoiceMemoryTest({
+  testDef, parsedFlags, archive, manifestState,
+  busyRetryDelayMs = 2_000, timeoutMs = DEFAULT_SLOT_TIMEOUT_MS, logStderr = () => {},
+}) {
+  const flagMap = new Map(parsedFlags.map((f) => [f.flag, f.value]));
+  const extract = Boolean(flagMap.get("--extract"));
+  const acceptCost = Boolean(flagMap.get("--accept-cost"));
+
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+  const notTested = (reason, nextStep, extra = {}) => makeTargetResult(testDef, startedAt, { reason, next_step: nextStep, ...extra });
+  if (!manifestState.connected) return notTested(`未连接 MOSS 调试接口：${manifestState.reason}`, manifestState.next_step);
+
+  const { baseUrl, token, manifest } = manifestState;
+  const memInfo = manifest?.senses?.memory || null;
+  let mayBill = "no";
+  let reserve = 0;
+  if (extract) {
+    const llmInfo = memInfo?.extract_llm || null;
+    if (llmInfo && llmInfo.ready === false) {
+      return notTested(llmInfo.reason || "语音对话大模型未就绪，无法执行记忆提取验证", "请在 MOSS 桌面端「AI 中心」绑定语音对话大模型。");
+    }
+    mayBill = llmInfo ? String(llmInfo.may_bill || "unknown") : "unknown";
+    reserve = numOrNull(llmInfo?.reserve) ?? (mayBill === "no" ? 0 : 1);
+    const quotaRem = numOrNull(manifest?.quota?.remaining);
+    const quotaLimit = numOrNull(manifest?.quota?.limit) ?? 100;
+    if (mayBill !== "no" && !acceptCost) {
+      return notTested(
+        `长期记忆提取测试（--extract，may_bill=${mayBill}，最坏预扣 ${reserve} 次请求；24h 配额剩余 ${quotaRem ?? "未知"}/${quotaLimit}）将调用当前大模型。未传 --accept-cost，未发网`,
+        "征得用户同意后加上 --accept-cost 重新运行，或省略 --extract 仅测本地临时库隔离。",
+        { estimated_max_requests: reserve },
+      );
+    }
+    if (mayBill !== "no" && quotaRem !== null && quotaRem < reserve) {
+      return notTested(`24 小时调试配额不足（剩余 ${quotaRem}/${quotaLimit}，本次需预留 ${reserve}），未发网`, QUOTA_REOPEN_HINT, { quota_after: manifest.quota });
+    }
+  }
+
+  const evidence = extract && mayBill !== "no" ? "cloud_real" : "local_real";
+  const body = { extract, accept_cost: acceptCost };
+  const notes = ["全部写入/检索/隔离/删除均在系统临时目录新建数据库执行并已清理，正式记忆库仅只读统计条数与耗时。"];
+  if (extract) notes.push("提取测试使用带【测试输入】标注的固定测试对话，结果来自大模型真实返回。");
+
+  return runDebugSamplingLoop({
+    testDef, title: testDef.title, startedAt, t0, count: 1, baseUrl, token,
+    path: "/debug/v1/memory/check", body, timeoutMs, busyRetryDelayMs,
+    mayBill, reservePerCall: reserve, quotaLimit: numOrNull(manifest?.quota?.limit) ?? 100,
+    initialQuota: manifest?.quota, initialEvidence: evidence, notes, archive, logStderr,
+    contractKind: "voice_memory",
+    contractExpected: { extract },
+    buildVoidSample: (idx, err) => ({
+      schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+      mode: "single", slot: "voice_memory", provider_id: "memory", provider_name: "长期记忆", model_id: extract ? "extract" : "temp_sqlite",
+      protocol: null, sample_index: idx, cold: true, status: "error", ok: false, voided: true, evidence,
+      elapsed_ms: null, stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+      tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+      input_source: null, category: "connectivity",
+      error: { code: "connection_lost", category: "connectivity", message: `长期记忆测试请求中途断开：${err?.message || err}` },
+      warning: null, child_archive_rel: null,
+    }),
+    buildSample: (idx, d) => {
+      const failedStep = (d.steps || []).find((st) => !st?.ok) || null;
+      return {
+        schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
+        mode: "single", slot: "voice_memory",
+        provider_id: extract ? (d.extract?.provider_name || "llm") : "local_sqlite",
+        provider_name: extract ? (d.extract?.provider_name || "大模型提取") : "隔离临时库",
+        model_id: extract ? (d.extract?.model_id || "未知") : "sqlite_fts5",
+        protocol: null, sample_index: idx, cold: true,
+        status: d.ok ? "passed" : "failed", ok: Boolean(d.ok), voided: false, evidence,
+        elapsed_ms: numOrNull(d.total_ms),
+        stages: null, first_token_ms: null, headers_ms: null, first_reasoning_ms: null,
+        tool_call_ms: null, first_audio_ms: null, prepare_ms: null, http_status: null, fallback: false,
+        input_source: extract ? "fixed_test_dialog" : "isolated_temp_db",
+        memory_steps: d.steps,
+        formal_store: d.formal_store,
+        temp_db_cleaned: d.temp_db_cleaned,
+        extract_summary: d.extract ?? null,
+        category: d.ok ? null : "other",
+        error: d.ok ? null : { code: failedStep?.key || "memory_check_failed", category: "other", message: failedStep?.error || d.extract?.error || `长期记忆步骤 ${failedStep?.key || "未知"} 未通过` },
+        warning: null, child_archive_rel: null,
+      };
+    },
+  });
+}
+
 function estimateCorpusCount(corpusPath, fallbackCount) {
   try {
     if (!corpusPath || !existsSync(corpusPath)) return fallbackCount;
@@ -1097,8 +1536,44 @@ export async function runDoctor({ runtimeDir = null } = {}) {
     frontend_deps: chk(pwReady, "ai", pwReady ? "frontend/node_modules/playwright 已就绪" : "缺少 frontend/node_modules/playwright", "在 frontend/ 执行 npm ci。"),
     playwright_browser: chk(pwReady, "ai", pwReady ? "Playwright 依赖已安装" : "未安装 Playwright", "确认 Chrome/Edge 或执行 npx playwright install chromium。"),
     user_confirm: chk(true, "user", "需运行前征得用户同意", "真机或付费测试须先问用户。"),
-    camera_connected: chk(false, "not_implemented", "后端调试接口尚未实现", "等待后端实现摄像头测试接口。"),
-    speaker_enrollment: chk(false, "not_implemented", "后端调试接口尚未实现", "等待后端实现声纹测试接口。"),
+    camera_connected: (() => {
+      if (!manifestState.connected) {
+        return chk(false, "user", "未连调试入口，无法查询摄像头状态", "请先启动 MOSS 桌面端并开启本机 AI 调试注入，再在「摄像头」页连接外置 USB 或局域网摄像头。");
+      }
+      const cam = manifestState.manifest?.senses?.camera;
+      if (!cam) {
+        return chk(false, "user", "当前 MOSS 版本未返回摄像头诊断状态", "请升级或重启 MOSS 桌面端。");
+      }
+      if (cam.ready === true) {
+        const srcs = [cam.usb?.ready && "外置 USB", cam.lan?.ready && "局域网"].filter(Boolean).join(" / ");
+        const grantHint = cam.view_grant?.granted ? "；已允许 AI 看下一张照片" : "；默认不回传图片（需看图/识图时请在桌面点「允许 AI 看下一张照片」）";
+        return chk(true, "user", `已就绪（${srcs || "可用"}${grantHint}）`, "如需看图或识图，在桌面「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」。");
+      }
+      return chk(
+        false,
+        "user",
+        cam.unavailable_reason || "尚未配置或连接可用的外置 USB / 局域网摄像头",
+        cam.next_step || "请在 MOSS 桌面端「摄像头」页连接并授权外置 USB 或局域网摄像头（绝不使用电脑内置或虚拟镜头）。",
+      );
+    })(),
+    speaker_enrollment: (() => {
+      if (!manifestState.connected) {
+        return chk(false, "user", "未连调试入口，无法查询声纹状态", "请先启动 MOSS 桌面端并开启本机 AI 调试注入。");
+      }
+      const spk = manifestState.manifest?.senses?.speaker;
+      if (!spk) {
+        return chk(false, "user", "当前 MOSS 版本未返回声纹诊断状态", "请升级或重启 MOSS 桌面端。");
+      }
+      if (spk.ready === true) {
+        return chk(true, "user", `声纹模型已安装且已登记 ${spk.people_count} 人并具备内存测试音（可实时重算）`, "运行 voice.speaker 即可只读重算验证。");
+      }
+      return chk(
+        false,
+        "user",
+        spk.unavailable_reason || `声纹未就绪（已登记 ${spk.people_count ?? 0} 人，门槛 ≥${spk.min_people ?? 2} 人且每人 ≥${spk.min_clips ?? 3} 段测试音）`,
+        spk.next_step || "请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」下载模型、登记至少 2 人并录满每人 3 段测试音。",
+      );
+    })(),
   };
 
   const tests = (reg.tests || []).map((t) => {

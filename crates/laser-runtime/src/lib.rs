@@ -18,7 +18,9 @@ pub mod store;
 
 pub use agent_store::AgentRunRecord;
 pub use config::LaserSettings;
-pub use context_store::{ContextExtractionRunRow, ContextMemoryPatch, ContextMemoryRow};
+pub use context_store::{
+    ContextExtractionRunRow, ContextMemoryPatch, ContextMemoryReadonlyProbe, ContextMemoryRow,
+};
 pub use db::{
     DeleteVoiceDeviceOutcome, MaterialConflictPolicy, RuntimeDb, SCHEMA_VERSION, SchemaError,
     VOICE_CHAT_LOGS_PAGE_MAX, VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING, VOICE_DEVICE_REVOKED,

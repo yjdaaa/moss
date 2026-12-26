@@ -485,6 +485,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 active_ai_test_cancels: Mutex::new(Vec::new()),
                 debug_quota_lock: Arc::new(Mutex::new(())),
                 debug_quota_high_water: Mutex::new(None),
+                debug_camera_view_grant: Mutex::new(None),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,
@@ -505,6 +506,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 active_voice_turn_for_test: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 laya_root_for_test: Mutex::new(None),
+                #[cfg(test)]
+                camera_test_overrides: Mutex::new(None),
+                #[cfg(test)]
+                last_memory_temp_dir_for_test: Mutex::new(None),
                 helper: Mutex::new(None),
                 speech_worker: Mutex::new(None),
                 audiocpp_worker: Mutex::new(None),

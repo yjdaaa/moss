@@ -140,6 +140,8 @@ pub struct OpenAiVision {
     key: String,
     credential_revision: u64,
     allow_length_retry: bool,
+    /// 为 true 时禁用一切自动重发（含 400/422 切流/去思考/换 token 字段重试），保证最多发出 1 次上游请求（AI 调试测试专用，默认 false 不影响日常看图）。
+    disable_any_retry: bool,
     stream_by_default: bool,
     text_only_when_streaming: bool,
     /// 槽位真测的总预算。日常看图为 `None`，仍走 26 秒。
@@ -544,6 +546,7 @@ impl OpenAiVision {
             key: key_trimmed.into(),
             credential_revision,
             allow_length_retry: true,
+            disable_any_retry: false,
             stream_by_default,
             text_only_when_streaming: stream_by_default || model_name.starts_with("qwen3.8-omni"),
             probe_budget: None,
@@ -583,6 +586,13 @@ impl OpenAiVision {
     /// 供短预算后台探针（如 6 秒多模态探针）禁用思考截断后的 2048 放宽重试。
     pub fn without_length_retry(mut self) -> Self {
         self.allow_length_retry = false;
+        self
+    }
+
+    /// 供本机 AI 调试入口使用：关闭一切自动重发（含 400/422 改参重试与思考截断重试），确保最多发出 1 次上游请求不超过预扣配额；默认不生效，不影响日常看图。
+    pub fn without_any_retry(mut self) -> Self {
+        self.allow_length_retry = false;
+        self.disable_any_retry = true;
         self
     }
 
@@ -995,7 +1005,7 @@ impl VisionProvider for OpenAiVision {
                         if looks_like_unsupported_image_error(&err_text) {
                             return Err(VisionFailure::UnsupportedImage);
                         }
-                        if attempt != 0 {
+                        if attempt != 0 || self.disable_any_retry {
                             return Err(VisionFailure::Upstream);
                         }
                         let switch_stream = !stream && requires_streaming(&err_text);

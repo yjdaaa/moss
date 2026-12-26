@@ -23,6 +23,9 @@ export const SLOT_LABELS = Object.freeze({
   voice_jev: "语音前置筛选",
   voice_vad: "拾音判停",
   voice_chain: "语音整链总计",
+  camera_capture: "摄像头拍照与识图",
+  voice_speaker: "声纹识别校验",
+  voice_memory: "长期记忆隔离校验",
 });
 
 export const MODE_LABELS = Object.freeze({

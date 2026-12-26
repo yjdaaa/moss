@@ -1528,6 +1528,8 @@ pub struct OpenAiLlm {
     web_search_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// 可选首字超时上限（后台摘要等非实时对话调用保持 `None`，沿用 30 秒 [`LLM_IDLE_TIMEOUT`]）
     first_token_timeout: Option<Duration>,
+    /// 为 true 时同时关闭 400/422 改参重发，严格最多发出 1 次请求（AI 调试测试专用，默认 false 不影响日常对话）。
+    disable_compat_retries: bool,
 }
 
 impl OpenAiLlm {
@@ -1545,6 +1547,7 @@ impl OpenAiLlm {
             web_search: None,
             web_search_gate: None,
             first_token_timeout: None,
+            disable_compat_retries: false,
         })
     }
 
@@ -1588,6 +1591,13 @@ impl OpenAiLlm {
     /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
     pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
         self.client = no_retry_client_for_url(&self.base_url)?;
+        Ok(self)
+    }
+
+    /// 同时关闭 reqwest 底层重试与 400/422 改参重发，严格最多发出 1 次上游请求（供 AI 调试入口长期记忆提取校验使用；默认不生效）。
+    pub fn without_any_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.base_url)?;
+        self.disable_compat_retries = true;
         Ok(self)
     }
 
@@ -1752,7 +1762,7 @@ impl OpenAiLlm {
             .await?;
         let mut mark_web_search_on_valid = false;
         let mut mark_thinking_on_valid = false;
-        if matches!(response.status().as_u16(), 400 | 422) {
+        if !self.disable_compat_retries && matches!(response.status().as_u16(), 400 | 422) {
             let deterministic_body_err = |code: u16| {
                 let err = classify_http_status(LABEL, code, None);
                 err.clone().with_upstream_error(

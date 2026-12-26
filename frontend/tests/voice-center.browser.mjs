@@ -634,6 +634,7 @@ try {
           port: settings.debug_text_inject_enabled ? 18009 : null,
           token_file_rel: "debug/voice-debug.token",
           quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+          camera_view_grant: { granted: false, granted_at: null, expires_at: null, ttl_secs: 300 },
         };
       }
       const keys = Object.keys(settings || {});
@@ -653,6 +654,19 @@ try {
         "debug_text_inject_enabled",
       ].includes(k));
       return { ...structuredClone(state.builtin), restarted: false, hot_applied: hotOnly };
+    },
+    voice_debug_camera_view_grant: async () => {
+      if (!state.builtin.debug_inject?.enabled) {
+        const err = new Error("请先开启本机 AI 调试注入");
+        err.code = "debug_inject_disabled";
+        throw err;
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      state.builtin.debug_inject = {
+        ...state.builtin.debug_inject,
+        camera_view_grant: { granted: true, granted_at: nowSec, expires_at: nowSec + 300, ttl_secs: 300 },
+      };
+      return structuredClone(state.builtin);
     },
     // 2026-11-07：下载请求故意慢一点，验证等待期间其他模型的按钮不被锁住
     voice_local_model_download: async ({ id }) => {
@@ -2570,6 +2584,13 @@ try {
   await confirmDialog("开启调试注入");
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === true);
   await page.locator("#voice-ai-bench-item-debug_inject #voice-debug-inject-meta").waitFor({ state: "visible" });
+  // 桌面主窗口「允许 AI 看下一张照片」一次性许可按钮：先确认再调 voice_debug_camera_view_grant，关开关后隐藏
+  const grantBtn = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-grant-btn");
+  await grantBtn.waitFor({ state: "visible" });
+  await grantBtn.click();
+  await confirmDialog("允许看下一张");
+  await page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-grant-status").filter({ hasText: "已允许看下一张" }).waitFor({ state: "visible" });
+  assert.ok(calls.some((c) => c.command === "voice_debug_camera_view_grant"), "确认后必须调用主窗口命令 voice_debug_camera_view_grant");
   if (process.env.VOICE_QA_DIR) {
     await page.locator(".ob-main").evaluate((el) => el.scrollTo(0, 0));
     await page.locator("#voice-group-ai-testing").screenshot({
@@ -2578,6 +2599,7 @@ try {
   }
   await debugSwitch.click();
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === false);
+  assert.equal(await grantBtn.count(), 0, "关闭调试开关后必须隐藏看图许可按钮");
   // 测试时间窗：分组收起后组头仍跟随刷新；刷新失败或到期立刻停止宣称「已锁定」，警告色与窄屏可见
   const testingHead = page.locator("#voice-group-ai-testing > .voice-group-h");
   const testingSummary = testingHead.locator(".voice-group-summary");

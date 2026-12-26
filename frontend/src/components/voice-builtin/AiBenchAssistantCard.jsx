@@ -5,6 +5,8 @@ import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LaserBenchSection } from "../LaserBenchSection.jsx";
 import {
+  DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS,
+  DEBUG_CAMERA_VIEW_GRANT_CONFIRM_TEXT,
   DEBUG_TEXT_INJECT_CONFIRM_OPTIONS,
   DEBUG_TEXT_INJECT_CONFIRM_TEXT,
   aiBenchChecklistView,
@@ -125,6 +127,42 @@ export function AiBenchAssistantCard({
     }
     await act?.(on ? "开启本机 AI 调试注入" : "关闭本机 AI 调试注入", () =>
       voiceApi.localSave({ debug_text_inject_enabled: on }),
+    );
+  };
+
+  const grantCameraViewOnce = async () => {
+    const ok = await showConfirm(
+      DEBUG_CAMERA_VIEW_GRANT_CONFIRM_TEXT,
+      DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS,
+    );
+    if (!ok) return;
+    await act?.("允许 AI 看下一张照片", () => voiceApi.debugCameraViewGrant());
+  };
+
+  const renderCameraViewGrantRow = () => {
+    if (!debugInject?.enabled) return null;
+    const grant = debugInject.cameraViewGrant;
+    return (
+      <div
+        className="voice-muted ai-bench-check-meta-line"
+        id="voice-debug-camera-view-grant-row"
+        style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 6 }}
+      >
+        <button
+          type="button"
+          id="voice-debug-camera-view-grant-btn"
+          className="btn btn-ghost voice-inline-btn"
+          disabled={Boolean(busy)}
+          onClick={() => void grantCameraViewOnce()}
+        >
+          允许 AI 看下一张照片
+        </button>
+        <span id="voice-debug-camera-view-grant-status">
+          {grant?.granted
+            ? `已允许看下一张 · 到期 ${formatTime(grant.expiresAt)}（单次有效，用完或关开关即作废）`
+            : "默认不回传照片也不送识图；点击后 5 分钟内单次有效，关开关即作废"}
+        </span>
+      </div>
     );
   };
 
@@ -256,13 +294,16 @@ export function AiBenchAssistantCard({
                   </div>
                   <div className="voice-muted ai-bench-check-hint">{item.fixHint}</div>
                   {item.key === "debug_inject" && debugInject.enabled && (
-                    <div className="voice-muted ai-bench-check-meta-line" id="voice-debug-inject-meta">
-                      令牌：<code className="mono">{`<运行目录>/${debugInject.tokenFileRel}`}</code>
-                      {debugInject.active && debugInject.port
-                        ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
-                        : " · 入口未就绪"}
-                      {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
-                    </div>
+                    <>
+                      <div className="voice-muted ai-bench-check-meta-line" id="voice-debug-inject-meta">
+                        令牌：<code className="mono">{`<运行目录>/${debugInject.tokenFileRel}`}</code>
+                        {debugInject.active && debugInject.port
+                          ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
+                          : " · 入口未就绪"}
+                        {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
+                      </div>
+                      {renderCameraViewGrantRow()}
+                    </>
                   )}
                 </div>
               );
@@ -424,13 +465,16 @@ export function AiBenchAssistantCard({
               </div>
               <div className="voice-muted ai-bench-check-hint">{item.fixHint}</div>
               {debugInject.enabled && (
-                <div className="voice-muted ai-bench-check-meta-line" id="voice-debug-inject-meta">
-                  令牌：<code className="mono">{`<运行目录>/${debugInject.tokenFileRel}`}</code>
-                  {debugInject.active && debugInject.port
-                    ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
-                    : " · 入口未就绪"}
-                  {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
-                </div>
+                <>
+                  <div className="voice-muted ai-bench-check-meta-line" id="voice-debug-inject-meta">
+                    令牌：<code className="mono">{`<运行目录>/${debugInject.tokenFileRel}`}</code>
+                    {debugInject.active && debugInject.port
+                      ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
+                      : " · 入口未就绪"}
+                    {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
+                  </div>
+                  {renderCameraViewGrantRow()}
+                </>
               )}
             </div>
           </div>

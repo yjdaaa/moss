@@ -348,7 +348,43 @@ impl RuntimeDb {
 /// Live, non-invalidated, unexpired rows of one scope. Shared by both search paths.
 const SEARCHABLE: &str = "m.scope_kind=?1 AND m.scope_id=?2 AND m.deleted_at IS NULL AND m.verification<>'invalidated' AND (m.expires_at IS NULL OR m.expires_at>?3)";
 
+/// 正式长期记忆库纯只读健康与条数探针结果（绝不含记忆正文、范围编号或任何业务内容）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ContextMemoryReadonlyProbe {
+    pub active_memories_count: usize,
+    pub total_rows_count: usize,
+    pub fts_probe_hits: usize,
+    pub query_ms: u64,
+}
+
 impl RuntimeDb {
+    /// 纯只读统计 `context_memories` 条数并跑一次无内容输出的 FTS5 索引计数查询；
+    /// 仅执行 `SELECT COUNT(*)`，绝不读取正文列、绝不修改任何表或触发迁移。
+    pub fn context_memory_readonly_probe(&self) -> Result<ContextMemoryReadonlyProbe, SchemaError> {
+        let started = std::time::Instant::now();
+        let active_memories_count: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM context_memories WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let total_rows_count: i64 =
+            self.connection
+                .query_row("SELECT COUNT(*) FROM context_memories", [], |row| {
+                    row.get(0)
+                })?;
+        let fts_probe_hits: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM context_memories_fts WHERE context_memories_fts MATCH '\"moss_readonly_probe\"'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(ContextMemoryReadonlyProbe {
+            active_memories_count: usize::try_from(active_memories_count.max(0)).unwrap_or(0),
+            total_rows_count: usize::try_from(total_rows_count.max(0)).unwrap_or(0),
+            fts_probe_hits: usize::try_from(fts_probe_hits.max(0)).unwrap_or(0),
+            query_ms: started.elapsed().as_millis() as u64,
+        })
+    }
+
     /// NV19-04 full-text search (schema v11, FTS5 trigram). Each term must be at least three
     /// characters; terms are quoted as phrases and OR-ed, best bm25 first.
     pub fn match_context_memories(
