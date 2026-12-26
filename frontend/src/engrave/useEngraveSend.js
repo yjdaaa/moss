@@ -138,7 +138,7 @@ export function useEngraveSend({
   trackInFlightFn = trackInFlight,
   settleInFlightFn = settleInFlight,
   startJobPollingFn = startJobPolling,
-  nowFn = () => Date.now(),
+  nowFn = null,
 } = {}) {
   const [overlayStatus, setOverlayStatus] = useState("pending");
   const [sendProgress, setSendProgress] = useState(null);
@@ -770,7 +770,9 @@ export function useEngraveSend({
       latestRef.current.onLog?.("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
 
       const liveDeviceConnection = deviceConnectionRef?.current;
-      const launchId = createLaunchId(nowRef.current());
+      const launchId = typeof nowRef.current === "function"
+        ? createLaunchId(nowRef.current)
+        : createLaunchId();
       const sendExtras = {
         launch_id: launchId,
         ...(useOfflineSd ? { offline_sd: true } : {}),
@@ -1189,7 +1191,9 @@ export function useEngraveSend({
         latestRef.current.onLog?.("DISPATCH", `正在从第 ${startLine} 行发起断点续雕，剩余代码即将继续流式下发...`, "info");
 
         const liveDeviceConnection = deviceConnectionRef?.current;
-        const launchId = createLaunchId(nowRef.current());
+        const launchId = typeof nowRef.current === "function"
+          ? createLaunchId(nowRef.current)
+          : createLaunchId();
         const payload = {
           action: "resume",
           workflow_id: targetWfId,

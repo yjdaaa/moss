@@ -1862,3 +1862,117 @@ test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清
     });
   }
 });
+
+test("时钟校准：偏差 10 分钟时开刻与接着刻生成的 launch_id 都已按服务器时间校准，注入时钟也不绕过校准", async () => {
+  const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const TEN_MIN_MS = 10 * 60 * 1000;
+
+  await withMockBrowser({}, async () => {
+    clearInFlightTargets();
+    const wf = sampleWorkflow("wf-clock-1", {
+      status: "preview_ready",
+      confirmation_snapshot: { gcode_sha256: "e".repeat(64) },
+      artifacts: { gcode_sha256: "e".repeat(64), gcode_lines: 50 },
+    });
+    const wfRes = sampleWorkflow("wf-clock-res", {
+      status: "cancelled",
+      send_result: {
+        can_resume: true,
+        resumable_from_line: 10,
+        resume_boundary_source: "device_hold_ln",
+        lines_sent: 10,
+        lines_completed: 10,
+        total_lines: 50,
+        target: "192.0.2.10:23",
+      },
+    });
+    const wfRef = { current: wf };
+    const staleRef = { current: false };
+    const busyRef = { current: false };
+    const connFormRef = {
+      current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" },
+    };
+    const devConnRef = {
+      current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 },
+    };
+    const connStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+    const posts = [];
+    const unsub = appDialog.subscribe(() => {});
+
+    const host = createHookHost((props) =>
+      useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: staleRef,
+        previewBusyRef: busyRef,
+        currentWorkflowId: wf.workflow_id,
+        currentSignature: "sig-clock",
+        previewStale: false,
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 50,
+        connectionFormRef: connFormRef,
+        deviceConnectionRef: devConnRef,
+        connectionStatusRef: connStatusRef,
+        confirmStyle: "sheet",
+        ...(props.nowFn ? { nowFn: props.nowFn } : {}),
+        postJsonFn: async (url, body) => {
+          posts.push({ url, body });
+          return { ok: false, status: 400, data: { success: false, result: "stop" } };
+        },
+        showAlertFn: async () => {},
+        startJobPollingFn: () => () => {},
+      }),
+    );
+
+    const parseTs = (lid) => Number(String(lid || "").split("-")[1]);
+    try {
+      const localBase = Date.now();
+      monitor.syncServerClockOffset(localBase + TEN_MIN_MS, localBase);
+      host.render({});
+
+      // 1. 真实调用开刻（不传 nowFn）：必须带 +10 分钟校准
+      const p1 = host.current().startSend();
+      await flushTick(10);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await p1;
+      await flushTick(10);
+      const sendLid = posts.find((p) => p.body?.action === "confirm_send")?.body?.launch_id;
+      const sendTs = parseTs(sendLid);
+      assert.ok(
+        Math.abs(sendTs - (Date.now() + TEN_MIN_MS)) < 5000,
+        `开刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${sendLid}, now=${Date.now()}`,
+      );
+
+      // 2. 真实调用接着刻（不传 nowFn）：同样必须带 +10 分钟校准
+      const p2 = host.current().resumeSend({ workflow: wfRes, status: "cancelled" });
+      await flushTick(10);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await p2;
+      await flushTick(10);
+      const resumeLid = posts.find((p) => p.body?.action === "resume")?.body?.launch_id;
+      const resumeTs = parseTs(resumeLid);
+      assert.ok(
+        Math.abs(resumeTs - (Date.now() + TEN_MIN_MS)) < 5000,
+        `接着刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${resumeLid}, now=${Date.now()}`,
+      );
+
+      // 3. 测试注入固定时钟 nowFn：仍叠加校准偏移，绝不绕过校准
+      const fixedLocal = 1_750_000_000_000;
+      monitor.syncServerClockOffset(fixedLocal + TEN_MIN_MS, fixedLocal);
+      host.render({ nowFn: () => fixedLocal });
+      const p3 = host.current().startSend();
+      await flushTick(10);
+      appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+      await p3;
+      await flushTick(10);
+      const injectedLid = posts.filter((p) => p.body?.action === "confirm_send").at(-1)?.body?.launch_id;
+      assert.equal(parseTs(injectedLid), fixedLocal + TEN_MIN_MS, "注入固定时钟时也必须叠加时钟校准偏移");
+    } finally {
+      monitor.syncServerClockOffset(Date.now(), Date.now());
+      host.unmount();
+      appDialog.resetDialogs();
+      unsub();
+      clearInFlightTargets();
+    }
+  });
+});

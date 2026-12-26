@@ -15,13 +15,20 @@ export function syncServerClockOffset(serverTimeMs, nowMs = Date.now()) {
 
 /**
  * 为每次开刻、接着刻、试刻生成唯一启动编号：`lnch-<unix_ms>-<random>`。
+ * 真实调用一律走经 `server_time_ms` 校准后的时间；测试可传入本地时钟函数（或本地毫秒数）以固定时间，
+ * 但始终叠加 `serverClockOffsetMs` 校准偏移，绝不绕过校准。
  * 后端从收到请求起按此编号登记真实进度，作废记录过期淘汰后也靠时间戳兜底拦截旧请求（技术书 r142）。
  */
-export function createLaunchId(nowMs = undefined) {
-  const rawTs = typeof nowMs === "number" && Number.isFinite(nowMs)
-    ? Math.floor(nowMs)
+export function createLaunchId(clockOrLocalNowMs = undefined) {
+  const localMs = typeof clockOrLocalNowMs === "function"
+    ? clockOrLocalNowMs()
+    : typeof clockOrLocalNowMs === "number" && Number.isFinite(clockOrLocalNowMs)
+      ? clockOrLocalNowMs
+      : Date.now();
+  const calibrated = typeof localMs === "number" && Number.isFinite(localMs)
+    ? Math.floor(localMs + serverClockOffsetMs)
     : Math.floor(Date.now() + serverClockOffsetMs);
-  const ts = rawTs >= 1_000_000_000_000 ? rawTs : Math.floor(Date.now() + serverClockOffsetMs);
+  const ts = calibrated >= 1_000_000_000_000 ? calibrated : Math.floor(Date.now() + serverClockOffsetMs);
   let nonce = "";
   const cryptoObj = globalThis.crypto;
   if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {

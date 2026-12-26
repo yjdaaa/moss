@@ -2081,3 +2081,124 @@ test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeter
     globalThis.sessionStorage = prevSession;
   }
 });
+
+test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务器时间校准", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const [{ useTestBurn: ssrUseTestBurn }, appDialog, monitor, inFlight] = await Promise.all([
+    server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
+    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/approvalJobMonitor.js"),
+    server.ssrLoadModule("/src/app/inFlightTargets.js"),
+  ]);
+  inFlight.clearInFlightTargets();
+
+  const TEN_MIN_MS = 10 * 60 * 1000;
+  const sentPayloads = [];
+  const postJsonStub = async (url, body) => {
+    if (url === "/api/material-lab/preview") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          success: true,
+          result: {
+            calibration_id: "cal-clock-1",
+            test_type: "card",
+            material: "椴木",
+            thickness_mm: 3,
+            laser_mode: "engrave",
+            engraving_mode: "raster",
+            width_mm: 40,
+            height_mm: 40,
+            cell_count: 9,
+            time_estimate: { estimated_seconds: 30 },
+            cells: [{ cell_number: 1, speed: 1000, power: 400, passes: 1 }],
+          },
+        },
+      };
+    }
+    if (url === "/api/material-lab/send") {
+      sentPayloads.push(body);
+      return { ok: false, status: 400, data: { success: false, result: "stop" } };
+    }
+    return { ok: true, status: 200, data: { success: true, result: {} } };
+  };
+
+  const machineState = {
+    form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.10",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.10:23",
+    targetKey: "network:192.0.2.10:23",
+    connected: true,
+    registeredMachine: REGISTERED_MACHINE,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill-a",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function Probe() {
+    burn = ssrUseTestBurn({
+      machine: machineState,
+      connectionStatus: { connected: true, targetKey: "network:192.0.2.10:23" },
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      postJsonFn: postJsonStub,
+      startJobPollingFn: () => () => {},
+    });
+    return null;
+  }
+
+  const unsub = appDialog.subscribe(() => {});
+  const host = createHookHost(Probe);
+  try {
+    const localBase = Date.now();
+    monitor.syncServerClockOffset(localBase + TEN_MIN_MS, localBase);
+    host.render({});
+    await tick(20);
+    await burn.generate();
+    await tick(20);
+
+    const p = burn.confirmAndSend({ structuredDialog: true });
+    await tick(15);
+    appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+    await p;
+    await tick(15);
+
+    const lid = sentPayloads[0]?.launch_id;
+    const ts = Number(String(lid || "").split("-")[1]);
+    assert.ok(
+      Math.abs(ts - (Date.now() + TEN_MIN_MS)) < 5000,
+      `试刻 launch_id 必须按服务器时间校准（偏差 10 分钟），实际=${lid}, now=${Date.now()}`,
+    );
+  } finally {
+    monitor.syncServerClockOffset(Date.now(), Date.now());
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    inFlight.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});

@@ -338,7 +338,7 @@ export function useTestBurn({
   active = true,
   postJsonFn = defaultPostJson,
   startJobPollingFn = startJobPolling,
-  nowFn = () => Date.now(),
+  nowFn = null,
   askSaveTarget = null,
   onWizardChange = null,
   onSelectModeAfterSave = null,
@@ -1306,7 +1306,9 @@ export function useTestBurn({
 
         matrixBusyRef.current = true;
         startMatrixBusy(`正在连接 ${built.targetLabel} 并准备试刻…`);
-        const launchId = createLaunchId(nowRef.current());
+        const launchId = typeof nowRef.current === "function"
+          ? createLaunchId(nowRef.current)
+          : createLaunchId();
         const estopTarget = estopTargetArgs(built.estopForm);
         trackInFlight(activeId, estopTarget);
         try {
