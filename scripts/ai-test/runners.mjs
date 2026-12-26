@@ -43,7 +43,7 @@ export const DEFAULT_CHAIN_TIMEOUT_MS = 200_000;
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
 const LOCAL_ASR_ID_SET = new Set(LOCAL_ASR_CATALOG.map((m) => m.id));
 const BOOLEAN_PASSTHROUGH_FLAGS = new Set([
-  "--keep-runtime", "--api-only", "--accept-cost", "--list-models",
+  "--keep-runtime", "--self-check", "--api-only", "--accept-cost", "--list-models",
   "--asr-only", "--include-device-corpus", "--compare-digital", "--skip-calibration",
   "--include-image", "--describe", "--extract",
 ]);
@@ -1211,6 +1211,18 @@ const CHILD_TRANSLATORS = {
     }
     if (errored > 0 || summary.status === "error") {
       return childOut("error", 1, "software", total, passed, Math.max(failed + errored, 1), `图形比对执行出错（通过 ${passed}/${total}，出错 ${errored}，失败 ${failed}）`, "查看子归档 report.md 与 diffs/。");
+    }
+    if (summary.selfCheck?.enabled && summary.selfCheck.missedCount > 0) {
+      return childOut(
+        "failed",
+        1,
+        "software",
+        total,
+        passed,
+        Math.max(failed, 1),
+        `自检破坏测试存在漏抓（抓到 ${summary.selfCheck.caughtCount}/${summary.selfCheck.expectedCatchCount}，漏抓 ${summary.selfCheck.missedCount}）`,
+        "查看子归档 report.md 定位漏抓的变异项。",
+      );
     }
     if (childExitCode !== 0 || failed > 0 || passed < total) {
       return childOut("failed", 1, "software", total, passed, Math.max(failed, total - passed, 1), `图形比对存在未通过用例（通过 ${passed}/${total}，失败 ${failed}）`, "查看子归档 report.md 与 diffs/ 差异图定位偏差。");

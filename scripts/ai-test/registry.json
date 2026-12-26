@@ -78,7 +78,7 @@
       "requires": ["moss_host_binary", "frontend_deps", "playwright_browser"], "evidence": "software", "status": "ready",
       "runner": {
         "type": "script", "kind": "laser_geometry", "script": "scripts/laser-bench/laser-geometry-bench.mjs",
-        "allowed_args": ["--case", "--svg", "--style", "--width", "--keep-runtime"]
+        "allowed_args": ["--case", "--svg", "--style", "--width", "--self-check", "--keep-runtime"]
       },
       "docs": ["scripts/laser-bench/README.md", ".agents/skills/moss-test/SKILL.md"]
     },

@@ -2209,6 +2209,7 @@ test("laser.geometry：登记、参数校验、退出码翻译与浏览器不可
 
   // 参数校验
   assert.doesNotThrow(() => parseAiTestArgs(["run", "laser.geometry", "--case", "draw_rect_outline,svg_evenodd_holes"]));
+  assert.doesNotThrow(() => parseAiTestArgs(["run", "laser.geometry", "--self-check"]));
   assert.doesNotThrow(() => parseAiTestArgs(["run", "laser.geometry", "--svg", "demo.svg", "--style", "fill", "--width", "30"]));
   assert.throws(() => parseAiTestArgs(["run", "laser.geometry", "--case", "unknown_case_xyz"]), (e) => e.exitCode === 4);
   assert.throws(() => parseAiTestArgs(["run", "laser.geometry", "--svg", "a.svg", "--style", "bad"]), (e) => e.exitCode === 4);
@@ -2249,6 +2250,21 @@ test("laser.geometry：登记、参数校验、退出码翻译与浏览器不可
   assert.equal(tPass.status, "passed");
   assert.equal(tPass.exit_code, 0);
   assert.equal(tPass.valid_samples, 22);
+
+  const tMissedSelfCheck = translateChildScriptOutcome({
+    kind: "laser_geometry",
+    childExitCode: 1,
+    summary: {
+      status: "failed",
+      totalCases: 22,
+      passedCases: 22,
+      failedCases: 0,
+      errorCases: 0,
+      selfCheck: { enabled: true, expectedCatchCount: 102, caughtCount: 101, missedCount: 1 },
+    },
+  });
+  assert.equal(tMissedSelfCheck.status, "failed");
+  assert.equal(tMissedSelfCheck.exit_code, 1);
 
   // 浏览器不可用时 doctor 标 BLOCKED 且 run laser.geometry 返回 not_tested（退出码 3）
   const emptyRt = makeTempDir("moss-geom-nobrowser-rt-");

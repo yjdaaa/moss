@@ -40,7 +40,7 @@ import { defaultRuntimeDir, registerSignalCleanup } from "./voice-bench/bench-co
 
 const GLOBAL_VALUE_FLAGS = new Set(["--runtime-dir", "--out-dir"]);
 const BOOL_PASSTHROUGH = new Set([
-  "--keep-runtime", "--api-only", "--accept-cost", "--list-models",
+  "--keep-runtime", "--self-check", "--api-only", "--accept-cost", "--list-models",
   "--asr-only", "--include-device-corpus", "--compare-digital", "--skip-calibration",
   "--include-image", "--describe", "--extract",
 ]);

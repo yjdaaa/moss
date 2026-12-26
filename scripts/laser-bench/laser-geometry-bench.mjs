@@ -38,7 +38,13 @@ import {
   findFontForGeometryTest,
   getBuiltinCaseIds,
 } from "./geometry-cases.mjs";
-import { compareGeometry, extractMaskBoundary, renderDiffPng } from "./geometry-compare.mjs";
+import {
+  compareGeometry,
+  exactEuclideanDistanceTransform,
+  extractMaskBoundary,
+  mmToGrid,
+  renderDiffPng,
+} from "./geometry-compare.mjs";
 
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
 const SVG_IMPORT_FILE = join(FRONTEND_DIR, "src", "svgImport.js");
@@ -59,6 +65,7 @@ export function parseGeometryCliArgs(argv = process.argv.slice(2)) {
     svgFile: "",
     style: "",
     widthMm: null,
+    selfCheck: false,
     outDir: "",
     keepRuntime: false,
     hostBin: "",
@@ -79,6 +86,9 @@ export function parseGeometryCliArgs(argv = process.argv.slice(2)) {
     } else if (flag === "--keep-runtime") {
       if (eq >= 0) throw makeArgError("--keep-runtime 不接受等号赋值");
       opts.keepRuntime = true;
+    } else if (flag === "--self-check") {
+      if (eq >= 0) throw makeArgError("--self-check 不接受等号赋值");
+      opts.selfCheck = true;
     } else if (flag === "--case" || flag === "--scenario") {
       for (const part of nextVal().split(",").map((s) => s.trim()).filter(Boolean)) {
         if (!opts.cases.includes(part)) opts.cases.push(part);
@@ -918,6 +928,216 @@ function decodeBase64Mask(b64) {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
+// ---------- M4：真实 G-code 破坏自检（水平镜像、放大 3%、平移 1 mm、删连续出光、多加一线） ----------
+
+const SELF_CHECK_MUTATIONS = Object.freeze([
+  { id: "mirror_x", label: "水平镜像" },
+  { id: "scale_plus_3pct", label: "放大 3%" },
+  { id: "translate_1mm", label: "平移 1 mm" },
+  { id: "delete_burn_chunk", label: "删连续出光" },
+  { id: "add_extra_line", label: "多加一条线" },
+]);
+
+/** 判断应刻参照物图形本身是否左右镜像对称（镜像后几何基本不变，不能拿镜像变异来计入通过）。 */
+export function isExpectedHorizontallySymmetric(diffData, expectedBounds) {
+  if (!diffData || !diffData.grid || !expectedBounds) return false;
+  const { grid, expectedMask } = diffData;
+  const { width, height, minX, maxY, pixelMm } = grid;
+  const expCx = (expectedBounds.minX + expectedBounds.maxX) / 2;
+  const distToExpPx = exactEuclideanDistanceTransform(expectedMask, width, height);
+
+  let total = 0;
+  let close = 0;
+  let maxDistMm = 0;
+  for (let r = 0; r < height; r += 1) {
+    const off = r * width;
+    for (let c = 0; c < width; c += 1) {
+      if (!expectedMask[off + c]) continue;
+      total += 1;
+      const xMm = minX + (c + 0.5) * pixelMm;
+      const mirrorX = 2 * expCx - xMm;
+      const [mc] = mmToGrid(grid, mirrorX, maxY - (r + 0.5) * pixelMm);
+      const col = Math.round(mc);
+      let dMm;
+      if (col >= 0 && col < width) {
+        dMm = distToExpPx[off + col] * pixelMm;
+      } else {
+        dMm = Infinity;
+      }
+      if (dMm > maxDistMm) maxDistMm = dMm;
+      if (dMm <= 0.15) close += 1;
+    }
+  }
+  if (total === 0) return false;
+  return maxDistMm <= 0.25 && close / total >= 0.985;
+}
+
+/** 追踪模态坐标，对真实 G-code 全部 G0/G1 运动坐标施加精确几何变换（保留 G92、S、F、M 与注释）。 */
+function transformRealGcodeMotion(gcodeText, mapWorkXY) {
+  const lines = gcodeText.split(/\r?\n/);
+  let curX = 0;
+  let curY = 0;
+  let motionMode = "G0";
+  let distanceMode = "G90";
+  const out = [];
+
+  for (const raw of lines) {
+    const codePart = raw.split(";")[0].trim();
+    if (!codePart) {
+      out.push(raw);
+      continue;
+    }
+    const upper = codePart.toUpperCase();
+    if (/\bG90\b/.test(upper)) distanceMode = "G90";
+    if (/\bG91\b/.test(upper)) distanceMode = "G91";
+    const gm = /\bG0*([0123])\b/.exec(upper);
+    if (gm) motionMode = `G${gm[1]}`;
+
+    const xm = /\bX([+-]?(?:\d+(?:\.\d*)?|\.\d+))/i.exec(codePart);
+    const ym = /\bY([+-]?(?:\d+(?:\.\d*)?|\.\d+))/i.exec(codePart);
+
+    if (/\bG92\b/.test(upper)) {
+      if (xm) curX = Number(xm[1]);
+      if (ym) curY = Number(ym[1]);
+      out.push(raw);
+      continue;
+    }
+
+    if ((xm || ym) && (motionMode === "G0" || motionMode === "G1") && distanceMode === "G90") {
+      if (xm) curX = Number(xm[1]);
+      if (ym) curY = Number(ym[1]);
+      const [nx, ny] = mapWorkXY(curX, curY);
+      let rebuilt = codePart;
+      if (xm) {
+        rebuilt = rebuilt.replace(/\bX[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i, `X${nx.toFixed(3)}`);
+      } else {
+        rebuilt = `${rebuilt} X${nx.toFixed(3)}`;
+      }
+      if (ym) {
+        rebuilt = rebuilt.replace(/\bY[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i, `Y${ny.toFixed(3)}`);
+      } else {
+        rebuilt = `${rebuilt} Y${ny.toFixed(3)}`;
+      }
+      out.push(rebuilt);
+    } else {
+      out.push(raw);
+    }
+  }
+  return out.join("\n");
+}
+
+/** 对真实生成的 G-code 施加指定破坏变异，用于自检比对引擎是否能稳定抓错。 */
+export function applyRealGcodeDestructiveMutation(gcodeText, parsed, kind) {
+  const wb = parsed.workBounds;
+  if (!wb) throw new Error("原始 G-code 无出光范围，无法执行破坏自检");
+  const wcx = (wb.minX + wb.maxX) / 2;
+  const wcy = (wb.minY + wb.maxY) / 2;
+
+  if (kind === "mirror_x") {
+    return transformRealGcodeMotion(gcodeText, (x, y) => [2 * wcx - x, y]);
+  }
+  if (kind === "scale_plus_3pct") {
+    return transformRealGcodeMotion(gcodeText, (x, y) => [
+      wcx + (x - wcx) * 1.03,
+      wcy + (y - wcy) * 1.03,
+    ]);
+  }
+  if (kind === "translate_1mm") {
+    return transformRealGcodeMotion(gcodeText, (x, y) => [x + 1.0, y]);
+  }
+  if (kind === "delete_burn_chunk") {
+    // 找一段连续出光（按累计长度从 20% 起到 45%，至少占 1 条完整出光段），将区间内激光置为 S0
+    const segs = parsed.segments;
+    const totalLen = parsed.stats.totalBurnLengthMm;
+    const startAt = totalLen * 0.2;
+    const endAt = totalLen * 0.45;
+    let acc = 0;
+    const dropLines = new Set();
+    let restoreLine = null;
+    let restoreS = null;
+    for (let i = 0; i < segs.length; i += 1) {
+      const s = segs[i];
+      const nextAcc = acc + s.lengthMm;
+      if (nextAcc >= startAt && (acc < endAt || dropLines.size === 0)) {
+        dropLines.add(s.lineNo);
+      } else if (dropLines.size > 0 && restoreLine === null && !dropLines.has(s.lineNo)) {
+        restoreLine = s.lineNo;
+        restoreS = s.s;
+      }
+      acc = nextAcc;
+    }
+    const lines = gcodeText.split(/\r?\n/);
+    for (const ln of dropLines) {
+      const idx = ln - 1;
+      if (idx < 0 || idx >= lines.length) continue;
+      if (/\bS\d+(?:\.\d+)?/i.test(lines[idx])) {
+        lines[idx] = lines[idx].replace(/\bS\d+(?:\.\d+)?/i, "S0");
+      } else {
+        lines[idx] = `${lines[idx]} S0`;
+      }
+    }
+    if (restoreLine !== null && restoreS !== null) {
+      const idx = restoreLine - 1;
+      if (idx >= 0 && idx < lines.length && !/\bS\d+(?:\.\d+)?/i.test(lines[idx])) {
+        lines[idx] = `${lines[idx]} S${restoreS}`;
+      }
+    }
+    return lines.join("\n");
+  }
+  if (kind === "add_extra_line") {
+    const extraX = wb.maxX + 1.5;
+    const extraY0 = wb.minY;
+    const extraY1 = wb.minY + Math.min(6.0, Math.max(3.0, wb.height * 0.5));
+    const power = Math.max(100, Math.round(parsed.stats.maxS || 400));
+    const injected = [
+      "M4 S0",
+      `G0 X${extraX.toFixed(3)} Y${extraY0.toFixed(3)} S0`,
+      `G1 X${extraX.toFixed(3)} Y${extraY1.toFixed(3)} S${power} F1800`,
+      "S0",
+    ];
+    const lines = gcodeText.split(/\r?\n/);
+    const endIdx = lines.findIndex((l) => /^\s*(M5|M2|M30)\b/i.test(l));
+    if (endIdx >= 0) {
+      lines.splice(endIdx, 0, ...injected);
+    } else {
+      lines.push(...injected, "M5", "M2");
+    }
+    return lines.join("\n");
+  }
+  throw new Error(`未知破坏自检类型：${kind}`);
+}
+
+function runCaseSelfCheck({ caseId, gcodeText, actualParsed, cmp, expected, sourceKind, lineSpacingMm, expectedPasses }) {
+  const symmetricX = isExpectedHorizontallySymmetric(cmp.diffData, expected.bounds);
+  const outcomes = {};
+  for (const mut of SELF_CHECK_MUTATIONS) {
+    if (mut.id === "mirror_x" && symmetricX) {
+      outcomes[mut.id] = {
+        status: "skipped_symmetric",
+        reason: "原图形本身左右对称，水平镜像后几何不变（跳过，不计入通过）",
+      };
+      continue;
+    }
+    try {
+      const mutatedGcode = applyRealGcodeDestructiveMutation(gcodeText, actualParsed, mut.id);
+      const mutatedParsed = parseGcodeGeometry(mutatedGcode);
+      const mutatedCmp = compareGeometry({
+        expected,
+        actualParsed: mutatedParsed,
+        sourceKind,
+        lineSpacingMm,
+        expectedPasses,
+      });
+      outcomes[mut.id] = mutatedCmp.passed
+        ? { status: "missed", reason: "破坏变异后仍判通过（漏抓）" }
+        : { status: "caught", reason: mutatedCmp.failures[0] || "已判不通过" };
+    } catch (err) {
+      outcomes[mut.id] = { status: "caught", reason: `解析或比对报错拦截：${err?.message || err}` };
+    }
+  }
+  return { id: caseId, symmetricX, outcomes };
+}
+
 // ---------- 后端 HTTP 请求与单用例执行 ----------
 
 async function apiPostJson(baseUrl, route, body) {
@@ -991,7 +1211,7 @@ function computeSvgExpectedBounds({ tightWmm, tightHmm, style, requestedWidthMm,
 }
 
 async function runSingleCase(caseSpec, ctx) {
-  const { baseUrl, page, fontInfo, diffDir, gcodeDir } = ctx;
+  const { baseUrl, page, fontInfo, diffDir, gcodeDir, selfCheck = false } = ctx;
   const t0 = Date.now();
   const baseOut = {
     id: caseSpec.id,
@@ -1009,6 +1229,7 @@ async function runSingleCase(caseSpec, ctx) {
     tolerances: null,
     suspectedSource: null,
     sourceLabel: caseSpec.sourceLabel || null,
+    selfCheck: null,
   };
 
   try {
@@ -1329,6 +1550,18 @@ async function runSingleCase(caseSpec, ctx) {
 
     baseOut.passed = baseOut.failures.length === 0;
     baseOut.status = baseOut.passed ? "passed" : "failed";
+    if (selfCheck && baseOut.passed) {
+      baseOut.selfCheck = runCaseSelfCheck({
+        caseId: caseSpec.id,
+        gcodeText: gcodeRes.text,
+        actualParsed,
+        cmp,
+        expected,
+        sourceKind,
+        lineSpacingMm,
+        expectedPasses,
+      });
+    }
     if (!baseOut.passed) {
       baseOut.suspectedSource =
         sourceKind === "svg"
@@ -1415,8 +1648,35 @@ function buildGeometryReportMd(summary) {
     }
   }
 
+  if (summary.selfCheck?.enabled) {
+    const sc = summary.selfCheck;
+    const symList = sc.skippedSymmetricCases.length > 0
+      ? sc.skippedSymmetricCases.map((id) => `\`${id}\``).join("、")
+      : "无";
+    lines.push(
+      "## 3. 真实 G-code 破坏自检（`--self-check`）",
+      "",
+      `- **抓到 / 应抓到**：**${sc.caughtCount} / ${sc.expectedCatchCount}**（漏抓 ${sc.missedCount}，因图形左右对称跳过镜像 ${sc.skippedSymmetricCount} 项：${symList}）`,
+      "",
+      "| 用例 ID | 水平镜像 | 放大 3% | 平移 1 mm | 删连续出光 | 多加一条线 |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
+    const fmtSt = (o) => {
+      if (!o) return "—";
+      if (o.status === "caught") return "抓到";
+      if (o.status === "skipped_symmetric") return "跳过（左右对称）";
+      return "**漏抓**";
+    };
+    for (const c of sc.cases) {
+      lines.push(
+        `| \`${mdCell(c.id)}\` | ${fmtSt(c.outcomes.mirror_x)} | ${fmtSt(c.outcomes.scale_plus_3pct)} | ${fmtSt(c.outcomes.translate_1mm)} | ${fmtSt(c.outcomes.delete_burn_chunk)} | ${fmtSt(c.outcomes.add_extra_line)} |`,
+      );
+    }
+    lines.push("");
+  }
+
   lines.push(
-    "## 3. 容差依据说明",
+    `## ${summary.selfCheck?.enabled ? 4 : 3}. 容差依据说明`,
     "",
     "- 轮廓类（双向最大距离）：画板 ≤ 0.30 mm、SVG/图片 ≤ 0.40 mm、文字 ≤ 0.45 mm（含采样分辨率 ~0.05 mm/px、曲线拆折线误差 ≤ 0.02 mm、SVG 0.05 mm 采样 + 0.01 mm 简化与浏览器抗锯齿边缘）。",
     "- 填充/光栅类（M5 光斑口径对齐）：实刻按光斑直径（`max(线间距×1.2, 0.12 mm)`）还原，应刻参照物同步按光斑半宽（`spotWidthMm / 2`）外扩后再比面积，抵消正常边界光斑外扩；总漏刻/多刻面积占比收紧至 ≤ 4%（文字 ≤ 5%），边缘带外内部漏刻/外部多刻 ≤ 1.5%（文字 ≤ 3%），封闭孔洞与白色遮挡留白内允许刻入 ≤ 5%（文字 ≤ 8%）。",
@@ -1452,6 +1712,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
   --svg <文件>                对单个用户 SVG 文件执行独立图形比对
   --style <刻法>              配合 --svg：canvas（默认）/ outline / fill / cut
   --width <mm>                配合 --svg：指定成品宽度（mm），省略按 SVG 1:1 原尺寸
+  --self-check                对真实跑出的 G-code 逐项施加 5 类破坏变异验证比对引擎抓错能力
   --out-dir <目录>            指定归档输出目录（默认 <runtime-or-tmp>/laser-bench/geom-<run-id>/）
   --keep-runtime              保留隔离临时运行目录以便排障
   --host-bin <路径>           指定 moss-host 可执行文件`);
@@ -1644,6 +1905,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
         fontInfo,
         diffDir,
         gcodeDir,
+        selfCheck: opts.selfCheck,
       });
     });
 
@@ -1654,6 +1916,38 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
     const failedCases = safeResults.filter((r) => r.status === "failed").length;
     const errorCases = safeResults.filter((r) => r.status === "error").length;
     const notTestedCases = safeResults.filter((r) => r.status === "not_tested").length;
+
+    let selfCheckSummary = null;
+    if (opts.selfCheck) {
+      const scCases = safeResults.map((r) => r.selfCheck).filter(Boolean);
+      let expectedCatchCount = 0;
+      let caughtCount = 0;
+      let missedCount = 0;
+      let skippedSymmetricCount = 0;
+      const skippedSymmetricCases = [];
+      for (const c of scCases) {
+        if (c.symmetricX) skippedSymmetricCases.push(c.id);
+        for (const o of Object.values(c.outcomes)) {
+          if (o.status === "skipped_symmetric") {
+            skippedSymmetricCount += 1;
+          } else {
+            expectedCatchCount += 1;
+            if (o.status === "caught") caughtCount += 1;
+            else missedCount += 1;
+          }
+        }
+      }
+      selfCheckSummary = {
+        enabled: true,
+        mutations: SELF_CHECK_MUTATIONS.map((m) => m.id),
+        expectedCatchCount,
+        caughtCount,
+        missedCount,
+        skippedSymmetricCount,
+        skippedSymmetricCases,
+        cases: scCases,
+      };
+    }
 
     let overallStatus = "passed";
     let exitCode = 0;
@@ -1669,6 +1963,9 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
     } else if (notTestedCases > 0) {
       overallStatus = "failed";
       exitCode = 1;
+    } else if (selfCheckSummary && (selfCheckSummary.missedCount > 0 || selfCheckSummary.expectedCatchCount === 0)) {
+      overallStatus = "failed";
+      exitCode = 1;
     }
 
     const summary = redactLaserValue(
@@ -1682,6 +1979,7 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
         precheckBlocked: false,
         blockReason: null,
         hostBinary: hostBinaryMeta,
+        selfCheck: selfCheckSummary,
         totalCases: safeResults.length,
         passedCases,
         failedCases,
@@ -1697,8 +1995,11 @@ export async function runGeometryBench(argv = process.argv.slice(2)) {
     writeFileSync(join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
     writeFileSync(join(outDir, "report.md"), redactLaserText(buildGeometryReportMd(summary), fullRedactOpts), "utf8");
 
+    const scText = selfCheckSummary
+      ? `；自检抓错 ${selfCheckSummary.caughtCount}/${selfCheckSummary.expectedCatchCount}（跳过对称 ${selfCheckSummary.skippedSymmetricCount}）`
+      : "";
     console.log(
-      `[laser-geometry] 完成：status=${overallStatus} 通过 ${passedCases}/${safeResults.length}（失败 ${failedCases}、出错 ${errorCases}、未测 ${notTestedCases}，耗时 ${summary.durationMs} ms）`,
+      `[laser-geometry] 完成：status=${overallStatus} 通过 ${passedCases}/${safeResults.length}（失败 ${failedCases}、出错 ${errorCases}、未测 ${notTestedCases}${scText}，耗时 ${summary.durationMs} ms）`,
     );
     for (const r of safeResults) {
       const icon = r.passed ? "PASS" : r.status === "not_tested" ? "SKIP" : "FAIL";

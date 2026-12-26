@@ -27,9 +27,11 @@ import {
 } from "../laser-bench/geometry-compare.mjs";
 
 import {
+  applyRealGcodeDestructiveMutation,
   detectPlaywrightBrowser,
   extractSkippedSvgItems,
   inspectHostBinaryFreshness,
+  isExpectedHorizontallySymmetric,
   parseGeometryCliArgs,
 } from "../laser-bench/laser-geometry-bench.mjs";
 
@@ -491,6 +493,10 @@ test("CLI 参数校验、SVG 跳过内容提取与浏览器不可用检测", () 
   assert.equal(okSvg.style, "cut");
   assert.equal(okSvg.widthMm, 35);
 
+  const okSc = parseGeometryCliArgs(["--self-check"]);
+  assert.equal(okSc.selfCheck, true);
+  assert.throws(() => parseGeometryCliArgs(["--self-check=true"]), (e) => e.exitCode === 4);
+
   assert.throws(() => parseGeometryCliArgs(["--case", "no_such_case"]), (e) => e.exitCode === 4);
   assert.throws(() => parseGeometryCliArgs(["--svg", "a.svg", "--case", "draw_rect_outline"]), (e) => e.exitCode === 4);
   assert.throws(() => parseGeometryCliArgs(["--style", "fill"]), (e) => e.exitCode === 4);
@@ -535,5 +541,28 @@ test("CLI 参数校验、SVG 跳过内容提取与浏览器不可用检测", () 
     assert.equal(fresh.fresh, true, "二进制不早于全部源码时判最新");
   } finally {
     rmSync(fakeRoot, { recursive: true, force: true });
+  }
+});
+
+test("M4 真实 G-code 破坏自检辅助：对称判定区分对称与非对称图形，5 类变异均生成合法可解析 G-code", () => {
+  // 对称矩形 -> isExpectedHorizontallySymmetric = true
+  const symRect = [[[0, 0], [20, 0], [20, 10], [0, 10], [0, 0]]];
+  const symExp = { kind: "outline", polylines: symRect, bounds: { minX: 0, minY: 0, maxX: 20, maxY: 10, width: 20, height: 10 } };
+  const symCmp = compareGeometry({ expected: symExp, actualParsed: parseGcodeGeometry(gcodeFromPolylines(symRect)), sourceKind: "draw" });
+  assert.equal(isExpectedHorizontallySymmetric(symCmp.diffData, symExp.bounds), true);
+
+  // 非对称 F 形 -> isExpectedHorizontallySymmetric = false
+  const asym = makeAsymmetricOutlineFixture();
+  const asymExp = { kind: "outline", polylines: asym.polylines, bounds: asym.bounds };
+  const cleanText = gcodeFromPolylines(asym.polylines);
+  const cleanParsed = parseGcodeGeometry(cleanText);
+  const asymCmp = compareGeometry({ expected: asymExp, actualParsed: cleanParsed, sourceKind: "draw" });
+  assert.equal(isExpectedHorizontallySymmetric(asymCmp.diffData, asymExp.bounds), false);
+
+  for (const kind of ["mirror_x", "scale_plus_3pct", "translate_1mm", "delete_burn_chunk", "add_extra_line"]) {
+    const mutated = applyRealGcodeDestructiveMutation(cleanText, cleanParsed, kind);
+    const mp = parseGcodeGeometry(mutated);
+    const mc = compareGeometry({ expected: asymExp, actualParsed: mp, sourceKind: "draw" });
+    assert.equal(mc.passed, false, `真实变异 ${kind} 必须判不通过`);
   }
 });
