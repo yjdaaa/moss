@@ -28,8 +28,8 @@ import {
   SVG_CANVAS_PX_PER_MM,
   SVG_IMPORT_LIMITS,
   extractSvgVectors,
-  formatSvgImportStatus,
   svgDataUrl,
+  svgImportNotice,
   takeDrawVector,
 } from "../../svgImport.js";
 import { blobToDataUrl } from "../../features/draw/blobToDataUrl.js";
@@ -201,7 +201,7 @@ export function useDrawBoardIO({
   );
 
   const placeImportedVector = useCallback(
-    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
+    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, api: apiOverride = null }) => {
       const api = apiOverride || excalidrawApiRef.current;
       if (!api) return false;
       const element = buildImportedVectorElement({ name, data, sizeMm, svg, api });
@@ -212,16 +212,11 @@ export function useDrawBoardIO({
       setTimeout(() => fitDrawContent(api, [element]), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
       setHasSceneImages(hasSceneImageElements(next));
-      if (kind === "DXF") {
-        const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
-        const ignoredText = ignoredDxfSummary(ignored);
-        const unitNote = units?.assumed ? "；文件没写单位，按毫米算" : "";
-        setStatus(
-          `已导入 DXF：${name}（原始尺寸 ${sizeText}${unitNote}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${ignoredText ? `；${ignoredText}` : ""}`,
-        );
-      } else {
-        setStatus(formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench }));
-      }
+      const notice = kind === "DXF"
+        ? { status: `已导入 ${name}${units?.assumed ? "，文件没写单位，按毫米算" : ""}`, lost: ignoredDxfSummary(ignored) }
+        : svgImportNotice({ name, ignored, report });
+      setStatus(notice.status);
+      if (notice.lost) void showAlert(`${notice.lost}。这些不会刻出来。`, { title: "有内容没导入", tone: "warning" });
       return element;
     },
     [excalidrawApiRef, buildImportedVectorElement, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],

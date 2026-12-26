@@ -37,7 +37,7 @@ export const SVG_IMPORT_LIMITS = Object.freeze({
   simplifyMm: 0.01,
 });
 
-export const SKIPPED_TEXT_GUIDANCE = "文字请用工作台『矢量文字』重新添加，或在设计软件里先把文字转曲再导出";
+export const SKIPPED_TEXT_GUIDANCE = "文字请在首页“写几个字”里重新写，或在设计软件里先把文字转成曲线再导出";
 
 const MAX_SKIPPED_TEXT_SAMPLES = 3;
 const MAX_SKIPPED_TEXT_EXCERPT_CHARS = 16;
@@ -1145,12 +1145,10 @@ export function ignoredSummary(ignoredOrReport, maybeReport = null) {
   return sections.join("；");
 }
 
-/** 统一拼装画板导入 SVG 后的状态栏提示文案。 */
-export function formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench = false }) {
-  const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
-  const summary = ignoredSummary(ignored, report);
-  const prefix = fromWorkbench ? `已从工作台导入 SVG：${name}` : `已导入 SVG：${name}`;
-  return `${prefix}（原始尺寸 ${sizeText}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${summary ? `；${summary}` : ""}`;
+/** 导入 SVG 后的提示：画布上只说一句，`lost` 是没能导入、需要用户另外处理的内容（没有时为空）。 */
+export function svgImportNotice({ name, ignored, report }) {
+  const lost = Object.values(report?.dropped || ignored || {}).some((n) => n > 0) || report?.skippedTextCount > 0;
+  return { status: `已导入 ${name}`, lost: lost ? ignoredSummary(ignored, report) : "" };
 }
 
 /** 判断所选文件是否为 SVG 矢量图（不走后端位图上传）。 */

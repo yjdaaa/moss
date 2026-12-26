@@ -7,28 +7,12 @@ export function isNearestThicknessMatch(summary) {
   return Boolean(summary && summary.match_type === "nearest_thickness");
 }
 
-export function sendBadgeLabel(summary) {
-  if (!summary) return "等待预览";
-  return summary.can_send === true ? "可确认发送" : "不可发送";
-}
-
 export function summaryAllowsConfirmSend(summary, nextActions) {
   return Boolean(
     summary?.can_send === true &&
       Array.isArray(nextActions) &&
       nextActions.includes("confirm_send"),
   );
-}
-
-export function thicknessDisplayRows(summary) {
-  if (!summary) return [];
-  if (isNearestThicknessMatch(summary)) {
-    return [
-      { label: "请求厚度", valueKey: "thickness_mm" },
-      { label: "参数厚度", valueKey: "matched_thickness_mm" },
-    ];
-  }
-  return [{ label: "厚度", valueKey: "thickness_mm" }];
 }
 
 export function nearestThicknessWarning(summary, formatWithUnit) {
@@ -55,7 +39,7 @@ export function isNearestThicknessSynonymWarning(text) {
 }
 
 /**
- * Single list for JobSummaryCard: at most one nearest-thickness note, then other warnings.
+ * Single list for the send confirm dialog: at most one nearest-thickness note, then other warnings.
  * Prefer frontend nearestThicknessWarning wording when match_type is nearest_thickness.
  */
 export function summaryDisplayWarnings(summary, formatWithUnit) {

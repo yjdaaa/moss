@@ -575,7 +575,7 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
       onConfirm: () => {},
     }),
   );
-  assert.match(html, /draw-confirm-soft-limit-warning/);
+  assert.match(html, /id="draw-confirm-warning"/);
   assert.match(html, /固件未报告行程且软限位未开启，越界不会被拦截/);
   assert.match(html, /超过固件最大速度 3000 mm\/min/);
 });
@@ -921,13 +921,15 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   assert.ok(frameStart > 0 && lastFrameGate > frameStart && lastFrameGate < framePost, "走边框的拦截要在发请求之前");
 
   // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
-  const registration = readPageSource("components/RegistrationPanel.jsx");
+  const registration = readPageSource("useRegistration.js");
   assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
-  for (const caller of ["components/workbench/WorkbenchMonitorCard.jsx", "components/draw/DrawSendCard.jsx"]) {
-    const src = readPageSource(caller);
-    const panel = src.slice(src.indexOf("<RegistrationPanel"), src.indexOf("/>", src.indexOf("<RegistrationPanel")));
-    assert.match(panel, /connectionStatus=\{connectionStatus\}/, `${caller} 要把连接状态交给对位面板`);
-  }
+  const monitor = readPageSource("components/workbench/WorkbenchMonitorCard.jsx");
+  const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
+  assert.match(panel, /connectionStatus=\{connectionStatus\}/, "工作台要把连接状态交给对位面板");
+  const drawSend = readPageSource("components/draw/DrawSendCard.jsx");
+  const drawReg = drawSend.slice(drawSend.indexOf("registration={canActOnWorkflow ? {"), drawSend.indexOf("} : null} />"));
+  assert.match(drawReg, /\n\s+connectionStatus,/, "画板要把连接状态交给对位面板");
+  assert.match(drawReg, /disabled: busy \|\| previewStale \|\| jobActive \|\| externalBusy,/);
   const aiPreview = readPageSource("components/AiPreviewCenter.jsx");
   assert.equal((aiPreview.match(/= connectedElsewhereMessage\(liveConn\.label\);/g) || []).length, 3, "AI 预览开刻一次、走边框确认前后各一次");
 });
@@ -1095,7 +1097,7 @@ test("开刻确认框的目标与确认后复核取自同一时刻；点动解�
     /const liveForm = connectionFormRef\?\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\?\.current\);/,
   );
 
-  const panel = readPageSource("components/RegistrationPanel.jsx");
+  const panel = readPageSource("useRegistration.js");
   assert.match(panel, /const jogArmed = Boolean\(jogArmedKey\) && jogArmedKey === currentTargetKey;/);
   assert.match(panel, /if \(jogArmedKey && jogArmedKey !== currentTargetKey\) setJogArmedKey\(""\);/);
   assert.doesNotMatch(panel, /useState\(false\);\s*\n\s*const \[step/, "不得退回与目标无关的布尔解锁状态");

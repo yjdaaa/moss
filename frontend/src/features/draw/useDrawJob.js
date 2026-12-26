@@ -245,26 +245,26 @@ export function useDrawJob({
             const pct = Math.min(100, Math.round((pollState.progress.sent / pollState.progress.total) * 100));
             setStatus(
               sr.phase === "awaiting_completion"
-                ? `刀路已传输 100%，等待机器执行停稳…`
+                ? "已经发完，等机器走完最后一段…"
                 : sr.mode === "sd_offline"
                   ? pct === 0
-                    ? "正在上传并校验 SD 脱机文件哈希…"
-                    : `正在 SD 脱机加工：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`
-                  : `正在雕刻下发：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`,
+                    ? "正在把文件存到 SD 卡…"
+                    : `正在从 SD 卡刻：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`
+                  : `正在刻：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`,
             );
           }
         }
         if (terminal) {
           if (pollState.status === "completed") {
-            setStatus("雕刻已完成（控制器空闲状态已核验）");
+            setStatus("刻完了，机器已停下");
           } else if (pollState.status === "cancelled") {
-            setStatus("任务已取消，请到设备旁确认实际停稳");
+            setStatus("任务已取消，请到设备旁确认实际停稳", { sticky: true });
           } else {
             const err =
               res?.data?.result?.launch?.send_result?.error
               || res?.data?.result?.send_result?.error
               || "请检查设备状态";
-            setStatus(`加工未完成：${err}`);
+            setStatus(`加工未完成：${err}`, { sticky: true });
           }
         }
       },
@@ -394,7 +394,7 @@ export function useDrawJob({
     }
     setFramingNote("");
     setBusy(true);
-    setStatus(offlineSd ? "提交脱机离线加工..." : "提交确认发送...");
+    setStatus(offlineSd ? "正在存到 SD 卡…" : "正在发送…");
     const launchId = createLaunchIdFn();
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
     inFlight.launchId = launchId;
@@ -415,7 +415,7 @@ export function useDrawJob({
       const data = res.data || { success: false, result: `HTTP ${res.status}` };
       setConfirmOpen(false);
       if (isApprovalRequiredResponse(res)) {
-        setStatus(approvalPendingMessage(res, "发送任务"));
+        setStatus(approvalPendingMessage(res, "发送任务"), { sticky: true });
         startDrawJobPolling(workflowId, inFlight, {
           waitForApproval: true,
           initialStatus: result?.result?.status || "",
@@ -453,11 +453,11 @@ export function useDrawJob({
           const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
           if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
           const sendWarnings = extractConfirmSendWarnings(data);
-          const baseMsg = data.result?.speech || (offlineSd ? "已启动 SD 脱机加工，正在同步进度..." : "已开始雕刻下发，正在同步进度...");
+          const baseMsg = data.result?.speech || (offlineSd ? "已开始从 SD 卡刻" : "已开始刻");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
           startDrawJobPolling(workflowId, inFlight);
         } else {
-          setStatus(sendError.message);
+          setStatus(sendError.message, { sticky: true });
           if (isMachineMismatch) {
             void showAlertFn(sendError.message, { title: sendError.title, tone: "warning" });
           }
@@ -568,7 +568,7 @@ export function useDrawJob({
         });
         const data = res.data || { success: false, result: `HTTP ${res.status}` };
         if (isApprovalRequiredResponse(res)) {
-          setStatus(approvalPendingMessage(res, "断点续雕"));
+          setStatus(approvalPendingMessage(res, "断点续雕"), { sticky: true });
           startDrawJobPolling(workflowId, inFlight, {
             waitForApproval: true,
             initialStatus: result?.result?.status || "",
@@ -602,7 +602,7 @@ export function useDrawJob({
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
           startDrawJobPolling(workflowId, inFlight);
         } else {
-          setStatus((typeof data.result === "string" && data.result) || "断点恢复失败");
+          setStatus((typeof data.result === "string" && data.result) || "断点恢复失败", { sticky: true });
         }
       } catch (error) {
         inFlight.awaitingLaunch = true;

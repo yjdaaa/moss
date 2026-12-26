@@ -136,7 +136,7 @@ try {
   const empty = await run('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="none"/><text>只有文字</text></svg>');
   assert.equal(empty.ok, false);
   assert.match(empty.message, /没有可刻的图形/);
-  assert.match(empty.message, /跳过文字 1 段（「只有文字」；文字请用工作台『矢量文字』重新添加/);
+  assert.match(empty.message, /跳过文字 1 段（「只有文字」；文字请在首页“写几个字”里重新写/);
 
   // 6. r80：带 <use> + <symbol viewBox> + 嵌套 + transform 叠加的 SVG 展开后图形数量与尺寸完全正确
   const useGrid = await run(
@@ -176,7 +176,7 @@ try {
   assert.equal(cyclic.paths.length, 1, "循环引用不生成重复图形，只保留有效矩形");
   assert.ok(cyclic.report.useDroppedCycle >= 2);
   assert.match(cyclic.summary, /因循环丢弃/);
-  assert.match(cyclic.summary, /跳过文字 1 段（「雕刻铭牌标题」；文字请用工作台『矢量文字』重新添加/);
+  assert.match(cyclic.summary, /跳过文字 1 段（「雕刻铭牌标题」；文字请在首页“写几个字”里重新写/);
 
   const bomb = await run(
     '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50">' +

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { getViteSsrServer } from "./_viteSsr.mjs";
 
 /**
@@ -1252,7 +1253,7 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
     assert.equal(originEvents.at(-1), "lower_left", "轮询到 laser_text_origin 变化时应广播");
 
     // 2. 只读端禁用“沿外轮廓”复选框（画板与工作台两处）
-    const drawTree = DrawSendCard({
+    const drawHtml = renderToStaticMarkup(React.createElement(DrawSendCard, {
       form: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" },
       busy: false,
       excalidrawAPI: {},
@@ -1269,10 +1270,10 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
       setFramingShape: () => {},
       framingShapeReadOnly: true,
       motionPayload: {},
-    });
-    const drawHull = findElement(drawTree, (el) => el.type === "input" && el.props?.id === "draw-framing-hull");
-    assert.ok(drawHull, "应渲染画板沿外轮廓复选框");
-    assert.equal(drawHull.props.disabled, true, "只读端必须禁用画板「沿外轮廓」复选框");
+    }));
+    const drawHull = /<button[^>]*id="draw-framing-hull"[^>]*>/.exec(drawHtml)?.[0];
+    assert.ok(drawHull, "应渲染画板“贴着图案走”开关");
+    assert.match(drawHull, /disabled=""/, "只读端必须禁用画板“贴着图案走”开关");
 
     const wbTree = WorkbenchMonitorCard({
       onNavigate: () => {},

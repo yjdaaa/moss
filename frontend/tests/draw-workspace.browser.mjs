@@ -65,7 +65,7 @@ const shape = async (type) => {
 };
 const origin = async (value) => {
   await page.click("#draw-size");
-  await page.selectOption("#draw-origin", value);
+  await page.locator("#draw-origin").getByRole("radio", { name: value === "center" ? "图案正中间" : "图案左下角" }).click();
   await page.click("#draw-panel-close");
 };
 const confirms = () => st.posts.filter((p) => p.body.action === "confirm_send");
@@ -115,7 +115,7 @@ try {
   assert.ok(release);
   assert.equal(previews.at(-1).replace_draft_id, "draw-" + previous);
   await page.click("#draw-tab-craft-btn");
-  await page.selectOption("#draw-vector-style", "fill");
+  await page.locator("#draw-vector-style").getByRole("radio", { name: "涂满" }).click();
   await page.click("#draw-panel-close");
   await blocked();
   release();
@@ -156,7 +156,12 @@ try {
   await ready();
   await page.click("#draw-dock-send-btn");
   await page.locator("#draw-confirm-cancel:focus").waitFor();
-  assert.match(await page.innerText("#draw-confirm"), /厚度\s*3 mm/);
+  const confirmText = await page.innerText("#draw-confirm");
+  assert.match(confirmText, /材料\s*椴木 3 mm/);
+  assert.match(confirmText, /大小\s*\d+ × 15 mm/);
+  assert.match(confirmText, /预计时间\s*约 16 秒/);
+  assert.match(confirmText, /戴好护目镜/);
+  assert.equal((await page.innerText("#send-confirm-submit-btn")).trim(), "确认开刻");
   assert.match(await page.innerText("#draw-confirm-origin"), /左下角/);
   await page.focus("#send-confirm-submit-btn");
   await page.keyboard.press("Enter");
@@ -179,6 +184,14 @@ try {
   board.setDefaultTimeout(8000);
   await next.open("/draw");
   await board.waitForSelector("#draw-dock-send-btn:enabled");
+  // 导入提示说一句就走；没能导入的内容要弹窗说清楚
+  await board.setInputFiles("#draw-import-svg-input", { name: "山.svg", mimeType: "image/svg+xml", buffer: Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><path d="M0 10L10 0L20 10" fill="none" stroke="#000"/><text>名</text></svg>') });
+  await board.locator('[data-testid="app-dialog"]').getByText(/跳过文字 1 段/).waitFor();
+  await board.click('[data-dialog-action="confirm"]');
+  assert.equal(await board.innerText("#draw-status-text"), "已导入 山.svg");
+  await board.locator("#draw-status-text").waitFor({ state: "detached", timeout: 8000 });
+  await board.waitForSelector("#draw-dock-send-btn:enabled");
   const clear = async (action) => {
     await board.click("#draw-more");
     await board.click("#draw-clear-canvas");
@@ -188,7 +201,7 @@ try {
   assert.equal(await board.locator("#draw-undo-clear-chip").count(), 0);
   await clear("confirm");
   await board.click("#draw-undo-clear-chip");
-  await board.getByText(/已恢复清空前的 1 个图形/).waitFor();
+  await board.getByText(/已恢复清空前的 2 个图形/).waitFor();
   await clear("confirm");
   await board.click("#draw-tool-shape");
   await board.click("#draw-tool-star");
@@ -203,6 +216,12 @@ try {
   await board.locator("#draw-white-note").waitFor({ state: "detached" });
   await board.waitForSelector("#draw-dock-send-btn:enabled");
   await deviceConnected(board);
+  // 本页自己握过手才知道是不是 FluidNC，SD 卡选项才会出现
+  await board.click("#draw-more");
+  await board.click("#draw-dock-connection");
+  await board.getByRole("button", { name: /连接设备|重新检测|握手探测|测试连接/ }).first().click();
+  await board.click("#device-conn-close");
+  await board.locator("#device-connection-modal").waitFor({ state: "detached" });
   let launches = 0;
   await next.context.route("**/api/workflow", (route) => {
     if (route.request().postDataJSON()?.action !== "confirm_send") return route.fallback();
@@ -210,6 +229,12 @@ try {
     return route.abort("failed");
   });
   await board.click("#draw-dock-send-btn");
+  const sd = board.locator("#draw-confirm-sd");
+  assert.equal(await sd.isChecked(), false, "默认边传边刻");
+  await sd.click();
+  assert.equal((await board.innerText("#send-confirm-submit-btn")).trim(), "存到 SD 卡里刻");
+  await sd.click();
+  assert.equal((await board.innerText("#send-confirm-submit-btn")).trim(), "确认开刻");
   await board.click("#send-confirm-submit-btn");
   await board.locator("#draw-panel[data-panel=send]").waitFor();
   assert.match(await board.innerText("#draw-panel"), /状态未知/);

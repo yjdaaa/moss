@@ -131,14 +131,31 @@ try {
       // 收起后从首页打开“刻张照片”准备下一件：上传照片出预览，此时上一件仍在刻，主按钮必须禁用
       await page.locator('[data-testid="home-make-image"]').click();
       await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
+      // 从选照片起一直盯着：“开始雕刻”只要亮过一次就算失败，不只看最后一眼
+      await page.evaluate(() => {
+        const sheet = document.querySelector('[data-testid="make-sheet"]');
+        window.__litStart = 0;
+        const check = () => {
+          const button = sheet.querySelector('[data-testid="make-primary-btn"]');
+          if (button && !button.disabled && button.textContent.includes("开始雕刻")) window.__litStart += 1;
+        };
+        new MutationObserver(check).observe(sheet, { subtree: true, childList: true, attributes: true, characterData: true });
+        check();
+      });
       await page.locator('[data-testid="make-image-file-input"]').setInputFiles({
         name: "snow.png",
         mimeType: "image/png",
         buffer: TINY_PNG,
       });
+      // 弹层刚打开时预览还是上一件的“fresh”，不能拿它当准备好了；等按钮换成“正在雕刻…”
+      const making = page.locator('[data-testid="make-primary-btn"]').filter({ hasText: "正在雕刻…" });
+      await making.waitFor();
+      assert.equal(await making.isDisabled(), true, "上一件正在刻时，新准备的照片主按钮必须禁用");
+      await page.waitForFunction((title) => document.querySelector('[data-testid="make-sheet"]').innerText.includes(title), "snow.png");
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       assert.equal(uploads.length, 1);
-      assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "上一件正在刻时，新准备的照片主按钮必须禁用");
+      assert.equal(await making.isDisabled(), true, "照片预览出来后主按钮仍须禁用");
+      assert.equal(await page.evaluate(() => window.__litStart), 0, "从选照片起“开始雕刻”一次都不能亮");
 
       // 按急停：立发 emergency_stop 停到原设备并核对发给谁、提示是什么
       const estopBefore = st.posts.filter(isEstop).length;

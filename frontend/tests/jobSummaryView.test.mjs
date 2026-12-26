@@ -3,13 +3,11 @@ import assert from "node:assert/strict";
 import {
   isNearestThicknessMatch,
   nearestThicknessWarning,
-  sendBadgeLabel,
   summaryAllowsConfirmSend,
   summaryDisplayWarnings,
-  thicknessDisplayRows,
 } from "../src/jobSummaryView.js";
 
-test("exact match shows single thickness row and confirmable badge", () => {
+test("exact match gives no thickness warning", () => {
   const summary = {
     can_send: true,
     match_type: "exact",
@@ -17,12 +15,10 @@ test("exact match shows single thickness row and confirmable badge", () => {
     matched_thickness_mm: 3,
   };
   assert.equal(isNearestThicknessMatch(summary), false);
-  assert.equal(sendBadgeLabel(summary), "可确认发送");
-  assert.deepEqual(thicknessDisplayRows(summary), [{ label: "厚度", valueKey: "thickness_mm" }]);
   assert.equal(nearestThicknessWarning(summary), null);
 });
 
-test("nearest match splits request/param thickness and warns", () => {
+test("nearest match warns with both thicknesses", () => {
   const summary = {
     can_send: true,
     match_type: "nearest_thickness",
@@ -30,20 +26,9 @@ test("nearest match splits request/param thickness and warns", () => {
     matched_thickness_mm: 1.5,
   };
   assert.equal(isNearestThicknessMatch(summary), true);
-  assert.equal(sendBadgeLabel(summary), "可确认发送");
-  assert.deepEqual(thicknessDisplayRows(summary), [
-    { label: "请求厚度", valueKey: "thickness_mm" },
-    { label: "参数厚度", valueKey: "matched_thickness_mm" },
-  ]);
   const warning = nearestThicknessWarning(summary, (value, unit) => `${value} ${unit}`);
   assert.match(warning, /请求厚度 3 mm/);
   assert.match(warning, /参数厚度 1\.5 mm/);
-});
-
-test("blocked or incomplete summary is explicitly not sendable", () => {
-  assert.equal(sendBadgeLabel({ can_send: false, match_type: "none" }), "不可发送");
-  assert.equal(sendBadgeLabel({}), "不可发送");
-  assert.equal(sendBadgeLabel(null), "等待预览");
 });
 
 test("confirm send requires explicit can_send and confirm_send next action", () => {

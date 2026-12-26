@@ -16,7 +16,7 @@ import { extractSvgVectors } from "../../svgImport.js";
 
 /**
  * 将 AI 生图结果落到画布：
- * - 按预设与材料决定是否自动分层（通用表面材料不能切割，先经确认改放矢量雕刻层）；
+ * - 按预设与材料决定是否自动分层（通用表面材料不能切割，先经确认改放线条雕刻层）；
  * - 统一经 `selectionAi.commitWithUndo` 一次写回，避免原生撤销与上一步混在一起。
  */
 export async function placeAiResultOnCanvas({
@@ -104,7 +104,7 @@ export async function placeAiResultOnCanvas({
   const next = [...before, element];
   let layers = layersBefore;
   const notes = [];
-  if (convertedFromCut) notes.push("表面通用材料不支持切割，已按确认改为矢量雕刻");
+  if (convertedFromCut) notes.push("表面通用材料不支持切割，已按确认改为线条雕刻");
   if (plan.assign) {
     let existingAssignedCount = 0;
     if (!layered) {

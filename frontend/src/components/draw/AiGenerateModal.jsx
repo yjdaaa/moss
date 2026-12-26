@@ -435,7 +435,7 @@ export function AiGenerateModal({
                 onChange={(e) => setCenterline(e.target.checked)}
                 disabled={running}
               />
-              转成单线矢量（放矢量雕刻层，沿线条中间刻一遍，不会刻成双线）
+              转成单线矢量（放线条雕刻层，沿线条中间刻一遍，不会刻成双线）
             </label>
           ) : null}
           {readiness.ready ? (

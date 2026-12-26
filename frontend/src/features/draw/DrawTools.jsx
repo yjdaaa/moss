@@ -53,6 +53,8 @@ export function ShapeChoices({ api, close }) {
   ))}</Group>;
 }
 
+const StyleDot = ({ color = "transparent" }) => <span className="m-draw-dot" aria-hidden="true" style={{ background: color }} />;
+
 export function DrawStyle({ api, close }) {
   const change = (patch) => {
     const ids = api.getAppState().selectedElementIds;
@@ -67,15 +69,19 @@ export function DrawStyle({ api, close }) {
     });
     close();
   };
-  return <Group note="白色不刻。涂满时，盖住的部分留白。">
-    <Row title="黑色线条" onClick={() => change({ strokeColor: "#1e1e1e" })} />
-    <Row title="白色线条" onClick={() => change({ strokeColor: "#ffffff" })} />
-    <Row title="白色遮盖" subtitle="用于闭合图形" onClick={() => change({ backgroundColor: "#ffffff", fillStyle: "solid" })} />
-    <Row title="取消遮盖" onClick={() => change({ backgroundColor: "transparent" })} />
-  </Group>;
+  return <>
+    <Group label="线条">
+      <Row leading={<StyleDot color="#1e1e1e" />} title="黑色线条" subtitle="会刻" onClick={() => change({ strokeColor: "#1e1e1e" })} />
+      <Row leading={<StyleDot color="#ffffff" />} title="白色线条" subtitle="不刻" onClick={() => change({ strokeColor: "#ffffff" })} />
+    </Group>
+    <Group label="里面" note="只对方形、圆形这类封口的图形有用。">
+      <Row leading={<StyleDot color="#ffffff" />} title="白色遮盖" subtitle="盖住的部分留白，不刻" onClick={() => change({ backgroundColor: "#ffffff", fillStyle: "solid" })} />
+      <Row leading={<StyleDot />} title="取消遮盖" onClick={() => change({ backgroundColor: "transparent" })} />
+    </Group>
+  </>;
 }
 
-export function DrawTools({ api, stage, open, onAi, empty, status, warning, alert, undoClear, children }) {
+export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky, onDismissStatus, warning, alert, undoClear, children }) {
   const touch = useTouchPointer();
   const [tool, setTool] = useState("selection");
   const [outside, setOutside] = useState(false);
@@ -136,7 +142,7 @@ export function DrawTools({ api, stage, open, onAi, empty, status, warning, aler
       </div>
     </div> : null}
     {outside && <Button id="draw-return" onClick={() => api.scrollToContent()}>滚动回到内容</Button>}
-    <DrawStatus {...{ status, hint, warning, alert, undoClear }} />
+    <DrawStatus {...{ status, hint, warning, alert, undoClear }} sticky={statusSticky} onDismiss={onDismissStatus} />
     <div className="m-draw-bottom">
       <div className="m-draw-float">
         <IconButton id="draw-undo" label="撤销" disabled={!history.undo} onClick={() => click('[data-testid="button-undo"]')}><Undo2 /></IconButton>

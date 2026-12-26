@@ -109,20 +109,20 @@ export function useDrawFraming({
       setStatus("正在走边框（激光关闭，只移动激光头）…顶栏急停可随时停止");
       try {
         const res = await postJsonFn("/api/device/framing", payload);
-        setStatus(formatFramingStatus(res, effectiveWidth, effectiveHeight));
+        setStatus(formatFramingStatus(res, effectiveWidth, effectiveHeight), { sticky: !(res?.ok && res?.data?.success) });
         if (isApprovalRequiredResponse(res)) {
           setFramingNote("边框对位请求已提交，正在等待桌面端批准");
         } else if (res?.ok && res?.data?.success) {
           setFramingNote(
             res?.data?.result?.dry_run
-              ? "走边框已完成（空跑模式已拦截出光），可核对位置后点「确认发送」"
-              : "边框对位移动已完成，可核对位置后点「确认发送」",
+              ? "走边框已完成（空跑模式已拦截出光），看位置对不对，对了就点“开始雕刻”"
+              : "边框对位移动已完成，看位置对不对，对了就点“开始雕刻”",
           );
         } else {
           setFramingNote("边框对位未完成，请核对上方提示与设备连接");
         }
       } catch (e) {
-        setStatus(`走边框请求失败：${e.message || e}`);
+        setStatus(`走边框请求失败：${e.message || e}`, { sticky: true });
         setFramingNote("边框对位请求失败，请检查设备连接");
       } finally {
         setFramingBusy(false);

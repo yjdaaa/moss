@@ -414,7 +414,8 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
         dryRunStatus: dryRunOn,
       }),
     );
-    assert.match(drawConfirmHtml, /id="draw-confirm-dry-run-notice"[\s\S]*?空跑模式：本次强制 S0 不出光/);
+    assert.match(drawConfirmHtml, /id="draw-confirm-warning"[\s\S]*?空跑模式：本次强制 S0 不出光/);
+    assert.match(drawConfirmHtml, /开始空跑？[\s\S]*确认空跑/, "空跑时标题和按钮都要写明");
 
     const benchHtml = renderToStaticMarkup(
       React.createElement(LaserBenchSection, {
@@ -440,6 +441,6 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
   assert.match(aiPreviewSrc, /id="ai-preview-dry-run-notice"/);
   const approvalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSrc, /id="approval-dry-run-notice"/);
-  const regSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/RegistrationPanel.jsx"), "utf8");
+  const regSrc = readFileSync(path.join(FRONTEND_ROOT, "src/useRegistration.js"), "utf8");
   assert.match(regSrc, /空跑模式已拦截出光/);
 });

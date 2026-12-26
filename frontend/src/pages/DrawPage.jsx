@@ -10,7 +10,7 @@ import {
   parseDrawScene,
   readStored,
 } from "../drawScenePersist.js";
-import { extractUploadedAirAssistNotice, summaryAllowsConfirmSend } from "../jobSummaryView.js";
+import { summaryAllowsConfirmSend } from "../jobSummaryView.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
   requiresMovedMaterialAcknowledgement,
@@ -27,7 +27,6 @@ import {
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
-import { drawOriginNote } from "../registrationState.js";
 import { isDrawReferenceElement } from "../drawReference.js";
 import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { DrawBoardCanvas } from "../components/draw/DrawBoardCanvas.jsx";
@@ -38,6 +37,7 @@ import { useDrawScenePersistence } from "../components/draw/useDrawScenePersiste
 import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
 import { effectiveDrawAiRasterPxPerMm } from "../drawAiGenerate.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
+import { useDrawStatus } from "../features/draw/useDrawStatus.js";
 import { useDrawForm } from "../features/draw/useDrawForm.js";
 import { useDrawClear } from "../features/draw/useDrawClear.js";
 import { useAutoDrawDraft } from "../features/draw/useAutoDrawDraft.js";
@@ -107,7 +107,7 @@ export function DrawPage({
     selectedOnly,
     setSelectedOnly,
   } = useDrawForm();
-  const [status, setStatus] = useState("准备就绪");
+  const { status, statusSticky, setStatus } = useDrawStatus();
   const [drawSyncWarning, setDrawSyncWarning] = useState("");
   const [sceneRev, setSceneRev] = useState(() => computeSceneRevision(initialScene?.elements));
   const {
@@ -294,6 +294,7 @@ export function DrawPage({
     generatePreview,
     inputKey,
     previewNote,
+    previewDetail,
     previewError,
   } = useDrawPreview({
     form,
@@ -610,15 +611,15 @@ export function DrawPage({
     setCanvasElements(liveEls);
     persistLayersWithScene(outcome.state);
     setLayersPanelOpen(true);
-    const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
-    setStatus(`已将 ${outcome.assignedCount} 个元素放入「${labelMap[targetKind] || targetKind}」图层`);
+    const labelMap = { image: "图片雕刻", engrave: "线条雕刻", cut: "切割" };
+    setStatus(`已将 ${outcome.assignedCount} 个图形放进「${labelMap[targetKind] || targetKind}」`);
   };
   const handleUnassignSelected = () => {
     const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
     const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
     const nextLayers = removeElementsFromDrawLayers(layersStateRef.current, liveSelected, liveEls);
     persistLayersWithScene(nextLayers);
-    setStatus("已将选中元素移出图层");
+    setStatus("已把选中的图形移出图层");
   };
   const handleClearSelection = () => {
     // 交给 Excalidraw updateScene 异步落定并经 onChange 刷新 selectionKey，
@@ -660,11 +661,11 @@ export function DrawPage({
         <DrawBoardCanvas setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} />
         <DrawTools api={excalidrawAPI} stage={boardStageRef} open={setPanel} empty={empty && !hasReferenceBackdrop}
           onAi={() => setAiGenerateOpen(true)} warning={panel ? "" : drawSyncWarning} undoClear={canUndoClear ? undoClearCanvas : null}
-          status={status.includes("预览已生成") ? "预览已更新" : status}
+          status={status} statusSticky={statusSticky} onDismissStatus={() => setStatus("")}
           alert={drawJobUnknown ? <button role="alert" onClick={() => setPanel("send")}>状态未知，请到设备旁确认</button>
             : !empty && previewError ? <button role="alert" onClick={() => setPanel("send")}>{previewError}</button>
             : hasReferenceBackdrop ? <button id="draw-clear-reference-chip" onClick={clearReferenceElements}>移除底图</button>
-            : hasWhite ? <span id="draw-white-note">白色不刻，填充时被盖住的部分留白</span> : null}>
+            : hasWhite ? <span id="draw-white-note">白色不刻，涂满时盖住的部分留白</span> : null}>
           <DrawSelectionAiBar selection={selectionAi.selection} working={selectionAi.working}
             canUndo={selectionAi.canUndo} undoLabel={selectionAi.undoLabel} onAction={selectionAi.runAction}
             onInstruction={selectionAi.runInstruction} onCancel={selectionAi.cancelActive} onUndo={selectionAi.undoLast}
@@ -679,7 +680,7 @@ export function DrawPage({
         onOpenConnection, generatePreview,
       }} open={setPanel} onAi={() => setAiGenerateOpen(true)} jobActive={localDrawJobActive} />
       <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin} onOpenTwinHistory={onOpenTwinHistory}
-          previewNote={previewNote} status={status} previewError={previewError}
+          status={status} previewError={previewError}
           files={{ importInputRef, importSvgInputRef, downloadScene, downloadPng, hasReferenceBackdrop,
             clearReferenceElements, canUndoClear, undoClearCanvas, clearCanvas }}
           materialCardProps={{
@@ -730,6 +731,7 @@ export function DrawPage({
             maxWidthMm,
             maxHeightMm,
             workspaceLimits: effectiveWorkspaceLimits,
+            previewDetail,
             onResetManualLimits: canEditProfiles ? handleResetManualLimits : null,
             layersPanelOpen,
             onToggleLayersPanel: setLayersPanelOpen,
@@ -743,7 +745,7 @@ export function DrawPage({
             onClearLayer: (kind) => {
               const nextLayers = clearDrawLayerElements(layersStateRef.current, kind);
               persistLayersWithScene(nextLayers);
-              const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+              const labelMap = { image: "图片雕刻", engrave: "线条雕刻", cut: "切割" };
               setStatus(`已清空「${labelMap[kind] || kind}」图层`);
             },
             onUpdateLayerParam: (kind, patch) => {
@@ -760,7 +762,7 @@ export function DrawPage({
             onResetLayerParams: (kind) => {
               const nextLayers = resetDrawLayerParams(layersStateRef.current, kind);
               persistLayersWithScene(nextLayers);
-              const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+              const labelMap = { image: "图片雕刻", engrave: "线条雕刻", cut: "切割" };
               setStatus(`已恢复「${labelMap[kind] || kind}」图层推荐参数`);
             },
           }}
@@ -797,6 +799,7 @@ export function DrawPage({
             jobStatusUnknown,
             activeJobs,
             framingNote: canActOnWorkflow && !previewStale ? framingNote : "",
+            previewNote,
             connectionStatus,
             dryRunEnabled: dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined,
           }}
@@ -823,8 +826,11 @@ export function DrawPage({
 
       {confirmOpen && (
         <SendConfirmDialog
+          workflow={result?.result}
           summary={jobSummary}
-          originNote={drawOriginNote(result?.result, form.origin)}
+          material={form.material}
+          thickness={form.thickness_mm}
+          fallbackOrigin={form.origin}
           target={hostReady ? drawTargetLabel(form) : ""}
           sdAvailable={!isSerial(form) && Boolean(connectionStatus?.isFluidnc)}
           busy={busy}
@@ -836,13 +842,13 @@ export function DrawPage({
           onConfirm={confirmSend}
           dryRunStatus={dryRunStatus}
           requireMovedAck={requiresMovedMaterialAcknowledgement(repeatSend) || indeterminateWorkflowIds.has(workflowId)}
+          startUncertain={indeterminateWorkflowIds.has(workflowId)}
           movedAcknowledged={Boolean(repeatSend.movedMaterialAcknowledged)}
           onMovedAckChange={(value) =>
             setRepeatSend((current) => setMovedMaterialAcknowledged(current, value))
           }
           safetyWarning={resolveSoftLimitSendWarning(form, undefined, connectionStatus)}
           sendWarnings={result?.result?.send_result?.warnings}
-          airAssistNotice={extractUploadedAirAssistNotice(result?.result)}
         />
       )}
     </div>

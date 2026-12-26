@@ -210,31 +210,34 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(drawVector, /draw-image-strategy|draw-image-mode/);
     // r46：矢量刻法只有轮廓 / 填充（默认轮廓）；轮廓时不显示填充设置，只有走刀
     assert.match(drawVector, /id="draw-vector-style"/);
-    assert.match(drawVector, /<option value="outline" selected="">只描边/);
-    assert.match(drawVector, /<option value="fill">涂满/);
+    const chosen = (html, id) => {
+      const group = new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)</div>`).exec(html)?.[1] || "";
+      return (group.match(/<button[\s\S]*?<\/button>/g) || []).map((b) => (/aria-checked="true"/.test(b) ? "*" : "") + b.replace(/<[^>]+>/g, ""));
+    };
+    assert.deepEqual(chosen(drawVector, "draw-vector-style"), ["*只描边", "涂满", "切下来"]);
+    assert.deepEqual(chosen(drawVector, "draw-engrave-route"), ["*沿线条走", "转成图片"]);
+    assert.match(drawVector, /写字和小智也会跟着改/, "写明这个开关会影响别处");
     assert.doesNotMatch(drawVector, /按画布颜色/);
     assert.doesNotMatch(drawVector, /draw-fill-grouping/);
     const drawVectorCut = card({ vector_style: "cut" }, "vector", "vector");
-    assert.match(drawVectorCut, /<option value="cut" selected="">切下来/);
+    assert.deepEqual(chosen(drawVectorCut, "draw-vector-style"), ["只描边", "涂满", "*切下来"]);
     assert.match(drawVectorCut, /id="draw-cut-kerf"/, "切割时显示切缝、桥位等切割设置");
     assert.doesNotMatch(drawVectorCut, /draw-fill-preset|draw-fill-grouping/, "切割不显示填充设置");
-    assert.doesNotMatch(drawRasterNoCut(), /value="cut"/, "转图片时没有切割");
+    assert.doesNotMatch(drawRasterNoCut(), /切下来/, "转图片时没有切割");
     const drawVectorFill = card({ vector_style: "fill" }, "vector", "vector", { materialLayer: { key: "k", label: "椴木 3mm" } });
     assert.match(drawVectorFill, /id="draw-fill-preset"/, "填充时显示填充设置");
     assert.match(drawVectorFill, /id="draw-material-save"/, "填充刻法可保存到材料库");
     const drawVectorOutlineWithLayer = card({ vector_style: "outline" }, "vector", "vector", { materialLayer: { key: "k", label: "椴木 3mm" } });
     assert.doesNotMatch(drawVectorOutlineWithLayer, /id="draw-material-save"/, "纯轮廓刻法无随材料保存字段，隐藏保存到材料库按钮");
     const drawVectorWithBitmap = card({ vector_style: "fill" }, "vector", "vector", { hasSceneImages: true });
-    assert.doesNotMatch(drawVectorWithBitmap, /value="cut"|id="draw-selected-only"/, "画布含位图时隐藏矢量切割与只刻选中图形");
+    assert.doesNotMatch(drawVectorWithBitmap, /切下来|id="draw-selected-only"/, "画布含位图时隐藏矢量切割与只刻选中图形");
     assert.match(drawVectorWithBitmap, /id="draw-vector-image-note"/);
-    assert.match(drawVectorWithBitmap, /id="draw-scan-fill-options"/);
+    assert.match(drawVectorWithBitmap, /id="draw-scan-fill-bidirectional"/);
 
     const drawRaster = card({ image_mode: "jarvis", line_interval_scale: "0.8" }, "raster", "image");
     assert.match(drawRaster, /id="draw-image-strategy"/);
     assert.doesNotMatch(drawRaster, /draw-vector-style/);
-    assert.doesNotMatch(drawRaster, /<option value="vector"/, "转图片方式里没有矢量");
-    assert.match(drawRaster, /<option value="raster" selected="">填充（逐行扫描/);
-    assert.match(drawRaster, /<option value="outline">轮廓（描出深色边缘）/);
+    assert.deepEqual(chosen(drawRaster, "draw-image-strategy"), ["只描边", "*涂满"], "转图片方式里没有矢量");
     // 转图片填充时显示扫描设置（双向、偏移、过扫描）与行间距倍数，不显示矢量的分组 / 角度
     assert.match(drawRaster, /id="draw-scan-fill-offset"/);
     assert.match(drawRaster, /id="draw-image-interval-scale"/);
@@ -245,13 +248,13 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     const drawGrayscale = card({ image_mode: "grayscale" }, "raster", "image");
     assert.match(drawGrayscale, /id="draw-image-gray-min"/);
     assert.match(drawRaster, /id="draw-image-mode"/);
-    assert.match(drawRaster, /<option value="jarvis" selected="">/);
-    assert.match(drawRaster, /aria-checked="true" id="draw-image-preset-fine"/, "Jarvis ×0.8 对应精细预设");
+    assert.match(drawRaster, /id="draw-image-mode"[^>]*data-value="jarvis"/);
+    assert.deepEqual(chosen(drawRaster, "draw-image-preset"), ["快速", "均衡", "*精细"], "Jarvis ×0.8 对应精细预设");
     assert.doesNotMatch(drawRaster, /draw-selected-only/, "只刻选中的图形只在矢量下");
     assert.doesNotMatch(drawRaster, /draw-fill-preset/);
 
     const drawOutline = card({ image_strategy: "outline" }, "outline", "image");
-    assert.match(drawOutline, /<option value="outline" selected="">轮廓（描出深色边缘）/);
+    assert.deepEqual(chosen(drawOutline, "draw-image-strategy"), ["*只描边", "涂满"]);
     assert.doesNotMatch(drawOutline, /draw-scan-fill-offset/, "描深色边缘不扫描");
     assert.match(drawOutline, /轮廓平滑度/);
     assert.doesNotMatch(drawOutline, /draw-image-mode|draw-image-preset/);
@@ -300,7 +303,7 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
   assert.match(send, /invert=\{result\?\.result\?\.artifacts\?\.mode === "raster"\}/, "只有光栅黑白图反色，矢量发光线原色显示");
   const css = readFileSync(new URL("../src/styles/15-workbench-draw-lab.css", import.meta.url), "utf8");
   assert.match(css, /\.preview-box--dark img \{ background: transparent; max-height: 320px; filter: none; \}/);
-  assert.match(send, /下载 G-code/, "保留下载 G-code");
+  assert.match(send, /导出 G 码文件/, "保留导出 G 码文件");
   assert.equal(
     existsSync(new URL("../src/components/draw/DrawDeviceCard.jsx", import.meta.url)),
     false,

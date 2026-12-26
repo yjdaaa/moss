@@ -207,6 +207,9 @@ export function Disclosure({
   defaultOpen = false,
   open: controlledOpen,
   onOpenChange = null,
+  // 收起时内容仍留在页面里（只隐藏），里面填到一半的字和展开状态不丢
+  keepMounted = false,
+  id,
   className = "",
   children,
   ...rest
@@ -223,8 +226,9 @@ export function Disclosure({
   };
 
   return (
-    <div className={cx("m-disclosure", open && "is-open", className)} {...rest}>
+    <div id={id} className={cx("m-disclosure", open && "is-open", className)} {...rest}>
       <button
+        id={id ? `${id}-toggle` : undefined}
         type="button"
         className="m-disclosure-btn"
         aria-expanded={open}
@@ -235,8 +239,8 @@ export function Disclosure({
         {summary ? <span className="m-disclosure-sum">{summary}</span> : null}
         <ChevronRight className="m-disclosure-chev" aria-hidden="true" />
       </button>
-      {open ? (
-        <div id={panelId} className="m-disclosure-body">
+      {open || keepMounted ? (
+        <div id={panelId} className="m-disclosure-body" hidden={!open}>
           {children}
         </div>
       ) : null}

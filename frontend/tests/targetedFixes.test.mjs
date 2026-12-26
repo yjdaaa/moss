@@ -1017,9 +1017,9 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
       controllerOverride: null,
     }),
   );
-  assert.match(dialogHtml, /<input type="checkbox"\/><span>改用 SD 卡脱机离线加工/, "SD 脱机复选框默认不得勾选");
-  assert.match(dialogHtml, /id="send-confirm-submit-btn"[^>]*>.*在线流式发送<\/span><\/button>/, "画板确认弹窗默认按钮须为在线流式发送");
-  assert.doesNotMatch(dialogHtml, /离线脱机发送/);
+  assert.match(dialogHtml, /<button(?=[^>]*id="draw-confirm-sd")(?=[^>]*aria-checked="false")/, "SD 卡开关默认不得打开");
+  assert.match(dialogHtml, /id="send-confirm-submit-btn"[^>]*>(?:<[^>]+>)*确认开刻/, "默认边传边刻，按钮写“确认开刻”");
+  assert.doesNotMatch(dialogHtml, /存到 SD 卡里刻|下发方式/);
 
   // 6. 行为测试 + 顶层防回退：受限存储（localStorage 抛 SecurityError）下不崩且安全回退，且 DrawPage 模块顶层不得直读 localStorage
   const drawPageTop = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8").split("export function DrawPage")[0];
@@ -1808,7 +1808,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
       materialSelectValue: "阳极氧化铝",
     }),
   );
-  assert.doesNotMatch(surfaceOnlyHtml, /draw-thickness-field/, "仅表面通用条目的材料直接隐藏厚度选择框");
+  assert.match(surfaceOnlyHtml, /<button(?=[^>]*aria-pressed="true")[^>]*>(?:(?!<\/button>).)*阳极氧化铝(?:(?!<\/button>).)*只刻表面，不能切/, "仅表面通用条目的材料不给厚度可选");
+  assert.doesNotMatch(surfaceOnlyHtml, /id="draw-thickness"/);
 
   const normalMatHtml = renderToStaticMarkup(
     React.createElement(DrawMaterialCard, {
@@ -1817,9 +1818,9 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
       materialSelectValue: "椴木",
     }),
   );
-  assert.match(normalMatHtml, /draw-thickness-field/, "有厚度档位的材料正常显示厚度选择框");
-  assert.match(normalMatHtml, /<option value="3" selected="">3<\/option>/);
-  assert.match(normalMatHtml, /<option value="5">5<\/option>/);
+  const rowOf = (label) => (normalMatHtml.match(/<button[\s\S]*?<\/button>/g) || []).find((row) => row.includes(label));
+  assert.match(rowOf("厚度 3 mm"), /aria-pressed="true"/, "有厚度档位的材料逐档列出，当前档打勾");
+  assert.match(rowOf("厚度 5 mm"), /aria-pressed="false"/);
 
   // Round-1 行为测试：useWorkbenchAssets 过期序号到达时必须回收过期 blobUrl 并放弃提交（生成与派生两条路径均测）
   const { useWorkbenchAssets } = await ssrServer.ssrLoadModule("/src/components/workbench/useWorkbenchAssets.js");

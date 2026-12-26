@@ -402,7 +402,7 @@ try {
   assert.ok(canvasBox);
   await page.mouse.click(canvasBox.x + 200, canvasBox.y + 190);
   await page.click("#draw-tab-craft-btn");
-  await page.click("#draw-layers-summary");
+  await page.click("#draw-layers-panel-toggle");
   await page.waitForFunction(
     () => document.querySelector("#draw-layer-assign-cut") && !document.querySelector("#draw-layer-assign-cut").disabled,
     null,
@@ -414,12 +414,13 @@ try {
   await page.locator("#draw-dock-preview-summary").click();
   await page.locator("#draw-preview-legend").waitFor({ state: "visible", timeout: 8_000 });
   const legendText = await page.locator("#draw-preview-legend").innerText();
-  assert.match(legendText, /灰色位图.*蓝色雕刻线.*红色切割线/s);
+  assert.match(legendText, /灰色：图片雕刻.*蓝色：线条雕刻.*红色：切割/s);
   assert.equal(
-    await page.locator(".draw-send-card .preview-box--dark.is-invert").count(),
+    await page.locator("#draw-send-pane .preview-box--dark.is-invert").count(),
     0,
     "多图层合成预览图不得反色",
   );
+  assert.equal(await page.locator("#draw-send-pane .preview-box--dark").count(), 1, "原始刀路图确实显示着");
 
   // 打开画板发送确认框：核对逐层刻法、功率 %、速度 mm/min、遍数、气泵 开(M8)/开(M7)/关，以及切割层单独醒目
   await page.locator("#draw-confirm-send-btn").click();
@@ -430,10 +431,10 @@ try {
   const confirmLayers = confirmDialog.locator("#job-summary-layers");
   await confirmLayers.waitFor({ state: "visible" });
   const confirmText = await confirmLayers.innerText();
-  assert.match(confirmText, /图片雕刻.*光栅扫描.*功率 30% · 2400 mm\/min · 1 遍 · 气泵 关/s);
-  assert.match(confirmText, /矢量雕刻.*矢量轮廓.*功率 45% · 1600 mm\/min · 1 遍 · 气泵 开\(M7\)/s);
-  assert.match(confirmText, /切割.*切穿.*轮廓切割.*功率 85% · 360 mm\/min · 2 遍 · 气泵 开\(M8\)/s);
-  assert.equal(await confirmLayers.locator(".layer-summary-row.is-cut").count(), 1, "切割层应带独立醒目样式");
+  assert.match(confirmText, /图片雕刻.*逐行刻.*功率 30% · 2400 mm\/min · 1 遍 · 吹气 关/s);
+  assert.match(confirmText, /线条雕刻.*只描边.*功率 45% · 1600 mm\/min · 1 遍 · 吹气 开\(M7\)/s);
+  assert.match(confirmText, /切割（会切穿）.*切穿，先里后外.*功率 85% · 360 mm\/min · 2 遍 · 吹气 开\(M8\)/s);
+  assert.equal(await confirmLayers.locator(".is-cut[data-layer-kind=cut]").count(), 1, "切割层应带独立醒目样式");
 
   // 门禁测试：焦点移到确认发送按钮上按 Enter 不得确认；点击弹窗空白再按 Enter 不得确认；点背景遮罩只关闭不确认
   await page.locator("#send-confirm-submit-btn").focus();
@@ -442,7 +443,7 @@ try {
   assert.equal(state.confirmSendCount, 0, "焦点在确认按钮上按回车也不得触发确认发送");
   assert.equal(await confirmDialog.isVisible(), true, "按回车后确认框仍保持未提交");
 
-  await confirmDialog.getByText("确认开始雕刻", { exact: true }).click();
+  await confirmDialog.getByText("开始雕刻？", { exact: true }).click();
   await page.keyboard.press("Enter");
   await page.waitForTimeout(120);
   assert.equal(state.confirmSendCount, 0, "在确认框内按回车不得触发确认发送");

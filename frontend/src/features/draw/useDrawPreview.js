@@ -29,7 +29,6 @@ import {
   rasterScanSignature,
   stripTimeCalibrationFromDrawResult,
   stripTimeCalibrationFromStatus,
-  timeEstimateNote,
 } from "../../fillOptions.js";
 import { applyPreviewFingerprintSuccess } from "../../repeatSendGuard.js";
 import { shouldRetryWithoutReplaceDraft } from "../../engrave/useEngravePreview.js";
@@ -94,6 +93,7 @@ export function useDrawPreview({
   const draftIdRef = useRef("");
   const [invalidatedId, setInvalidatedId] = useState("");
   const [previewNote, setPreviewNote] = useState("");
+  const [previewDetail, setPreviewDetail] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [busy, setBusy] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
@@ -111,7 +111,6 @@ export function useDrawPreview({
     if (typeof window === "undefined") return undefined;
     const onTimeCalibrationChanged = () => {
       setResult((prev) => stripTimeCalibrationFromDrawResult(prev));
-      setPreviewNote((prev) => stripTimeCalibrationFromStatus(prev));
       setStatus((prev) => stripTimeCalibrationFromStatus(prev));
     };
     window.addEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
@@ -232,7 +231,7 @@ export function useDrawPreview({
     }
 
     if (hasAssignedLayers) {
-      for (const [kind, label] of [["image", "图片雕刻"], ["engrave", "矢量雕刻"], ["cut", "切割"]]) {
+      for (const [kind, label] of [["image", "图片雕刻"], ["engrave", "线条雕刻"], ["cut", "切割"]]) {
         if ((layersMembership.counts[kind] || 0) === 0) continue;
         const rec = resolveLayerRecommendation(kind, layerRecs);
         const checked = validateLayerParams(layersState[kind], rec);
@@ -388,19 +387,18 @@ export function useDrawPreview({
         const fingerprint = data?.result?.draw_lab?.content_fingerprint || "";
         setRepeatSend((current) => applyPreviewFingerprintSuccess(current, fingerprint));
         const artifacts = data.result?.artifacts || {};
-        const note = [
-          data.result?.speech || "预览已生成",
-          built.unassignedNotice ? `未归层元素提示：${built.unassignedNotice}` : "",
+        // 只提醒会影响结果的事；怎么填、怎么走这类细节放在“怎么刻 → 更多设置”里
+        setPreviewNote([
+          built.unassignedNotice,
           artifacts.layer_note,
-          artifacts.fit_note,
+          artifacts.auto_fitted
+            ? `超出机器能刻的范围，已自动缩小到 ${Number(artifacts.width_mm).toFixed(1)} × ${Number(artifacts.height_mm).toFixed(1)} mm` : "",
           artifacts.vector_note,
           artifacts.route_note,
           artifacts.selection_note,
-          fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options),
-          timeEstimateNote(artifacts.time_estimate),
-        ].filter(Boolean).join("；");
-        setPreviewNote(automatic === true ? note : "");
-        if (automatic !== true) setStatus(note);
+        ].filter(Boolean).join("；"));
+        setPreviewDetail(fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options));
+        if (automatic !== true) setStatus("预览已更新");
       } else {
         setPreviewError(typeof data.result === "string" ? data.result : "预览失败");
         setPreviewSnap(null);
@@ -475,6 +473,7 @@ export function useDrawPreview({
     previewActionSeqRef,
     previewBusySeqRef,
     previewNote: workflowId && !previewStale ? previewNote : "",
+    previewDetail: workflowId && !previewStale ? previewDetail : "",
     previewError: wrongOrigin && previewSnap?.formSig === currentFormSig
       ? "预览起点与画板设置不符，请重新生成。" : previewError,
     inputKey,

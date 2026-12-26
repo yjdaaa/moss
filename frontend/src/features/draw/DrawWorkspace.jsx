@@ -1,10 +1,11 @@
 import { fitDrawContent } from "./fitDrawContent.js";
 import React from "react";
-import { Button, Group, LinkButton, Row, Sheet } from "../../ui/index.js";
+import { Button, Group, LinkButton, Row, Sheet, Warn } from "../../ui/index.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { DrawMaterialCard } from "../../components/draw/DrawMaterialCard.jsx";
-import { DrawSendCard } from "../../components/draw/DrawSendCard.jsx";
+import { DrawSendCard, DrawSendFooter } from "../../components/draw/DrawSendCard.jsx";
 import { OriginBadge } from "../../components/OriginBadge.jsx";
+import { ORIGIN_LABELS, drawOriginKind, drawSizeText, drawTimeText } from "./drawFormat.js";
 import { DrawStyle, ShapeChoices } from "./DrawTools.jsx";
 
 const titles = {
@@ -13,7 +14,7 @@ const titles = {
 };
 
 export function DrawPanels({
-  panel, open, drawSyncWarning, materialCardProps, sendCardProps, files, onOpenTwin, onOpenTwinHistory, status, previewNote, previewError,
+  panel, open, drawSyncWarning, materialCardProps, sendCardProps, files, onOpenTwin, onOpenTwinHistory, status, previewError,
 }) {
   const close = () => open("");
   const { excalidrawAPI: api, busy, result, workflowId, previewStale, jobStatusUnknown } = sendCardProps;
@@ -24,58 +25,44 @@ export function DrawPanels({
   return (
     <Sheet key={panel} open={Boolean(panel)} title={titles[panel]} size={panel === "send" ? "md" : "sm"}
       id="draw-panel" data-panel={panel} className="m-draw-sheet" onClose={close}
-      headerLeft={null} headerRight={<LinkButton id="draw-panel-close" onClick={close}>完成</LinkButton>}>
+      headerLeft={null} headerRight={<LinkButton id="draw-panel-close" onClick={close}>完成</LinkButton>}
+      footer={panel === "send" ? <DrawSendFooter {...sendCardProps} /> : null}>
       {drawSyncWarning && <div id="draw-panel-sync" title={drawSyncWarning} role="alert">暂未同步到本机服务</div>}
-      {jobStatusUnknown && <div role="alert">任务状态未知，请到设备旁确认，不要重复发送。</div>}
-      {previewError && panel !== "shape" && <div role="alert">{previewError}</div>}
+      {jobStatusUnknown && <Warn tone="error">任务状态未知，请到设备旁确认，不要重复发送。</Warn>}
+      {previewError && panel !== "shape" && <Warn tone="error">{previewError}</Warn>}
       {panel === "shape" && <ShapeChoices api={api} close={close} />}
       {panel === "style" && <DrawStyle api={api} close={close} />}
-      {panel === "more" && <>
-        <Group>
-          <Row id="draw-tab-send-btn" title="预览与任务" subtitle="移动激光头、两点对位、续雕、刻完反馈和下载 G 码"
-            chevron onClick={() => open("send")} />
-          <Row id="draw-twin" title="立体看看" disabled={!canPreview} disabledReason="需要当前图案的预览"
-            onClick={run(() => onOpenTwin(result.result))} />
-          <Row id="draw-twin-history" title="推演最近的任务" subtitle="选择历史刀路，逐行、循环或分层查看" chevron
-            onClick={run(onOpenTwinHistory)} />
-          <Row title="大小和起点" chevron onClick={() => open("size")} />
-          <Row title="怎么刻" subtitle="分层、功率和速度" chevron onClick={() => open("craft")} />
-          <Row id="draw-dock-connection" title="连接雕刻机" subtitle={sendCardProps.connectionView.targetText} value={sendCardProps.connectionView.statusText}
-            onClick={run(sendCardProps.onOpenConnection)} />
-        </Group>
-      </>}
-      {["import", "more"].includes(panel) && <Group>
-        <Row id="draw-import-svg" title="导入图案" subtitle="SVG 或 DXF" onClick={run(() => importSvgInputRef.current.click())} />
-        <Row id="draw-import-scene" title="打开以前画的" subtitle="选择本地场景文件（.excalidraw 或 .json）" onClick={run(() => importInputRef.current.click())} />
+      {panel === "more" && <Group>
+        <Row id="draw-tab-send-btn" title="预览与任务" subtitle="看效果、移动激光头、对位" chevron onClick={() => open("send")} />
+        <Row id="draw-twin" title="立体看看" disabled={!canPreview} disabledReason="画好并出了预览才能看"
+          chevron onClick={run(() => onOpenTwin(result.result))} />
+        <Row id="draw-twin-history" title="回看以前刻过的" chevron onClick={run(onOpenTwinHistory)} />
+        <Row id="draw-dock-connection" title="雕刻机" subtitle={sendCardProps.connectionView.targetText} value={sendCardProps.connectionView.statusText}
+          chevron onClick={run(sendCardProps.onOpenConnection)} />
       </Group>}
-      {panel === "more" && <>
-        <Group>
-          <Row id="draw-save-scene" title="存一份" subtitle="保存场景和图层" onClick={run(downloadScene)} />
-          <Row id="draw-export-png" title="存成 PNG 图片" onClick={run(downloadPng)} />
-          {hasReferenceBackdrop && <Row id="draw-clear-reference" title="移除底图" onClick={run(clearReferenceElements)} />}
-          {canUndoClear ? <Row id="draw-undo-clear" title="撤销清空" onClick={run(undoClearCanvas)} />
-            : <Row id="draw-clear-canvas" title="清空画板" danger disabled={busy} onClick={run(clearCanvas)} />}
-        </Group>
-        <Group label="画布">
-          <Row title="线条和遮盖" id="draw-style" onClick={() => open("style")} />
-          <Row title="让图案回到画面中间" onClick={run(() => fitDrawContent(api))} />
-          <Row title="搜索文字" onClick={run(() => api.toggleSidebar({ name: "default", tab: "search", force: true }))} />
-          <Row title="快捷键和帮助" onClick={run(() => api.updateScene({ appState: { openDialog: { name: "help" } } }))} />
-        </Group>
-      </>}
-      {["material", "size", "craft"].includes(panel) && <DrawMaterialCard {...materialCardProps} panel={panel} />}
-      {panel === "send" && previewNote && <p className="m-gnote">{previewNote}</p>}
+      {["import", "more"].includes(panel) && <Group label={panel === "more" ? "文件" : null}>
+        <Row id="draw-import-svg" title="导入图案" subtitle="SVG 或 DXF 文件" onClick={run(() => importSvgInputRef.current.click())} />
+        <Row id="draw-import-scene" title="打开以前画的" subtitle="用“存一份”存下来的文件" onClick={run(() => importInputRef.current.click())} />
+        {panel === "more" && <>
+          <Row id="draw-save-scene" title="存一份" subtitle="以后能打开接着画" onClick={run(downloadScene)} />
+          <Row id="draw-export-png" title="存成图片" onClick={run(downloadPng)} />
+        </>}
+      </Group>}
+      {panel === "more" && <Group label="画布">
+        <Row title="线条和遮盖" id="draw-style" chevron onClick={() => open("style")} />
+        <Row title="让图案回到画面中间" onClick={run(() => fitDrawContent(api))} />
+        <Row title="搜索文字" onClick={run(() => api.toggleSidebar({ name: "default", tab: "search", force: true }))} />
+        <Row title="快捷键和帮助" onClick={run(() => api.updateScene({ appState: { openDialog: { name: "help" } } }))} />
+        {hasReferenceBackdrop && <Row id="draw-clear-reference" title="移除底图" subtitle="照片只能比着摆位置，不会刻；开刻前先走一圈边框"
+          onClick={run(clearReferenceElements)} />}
+        {canUndoClear ? <Row id="draw-undo-clear" title="撤销清空" onClick={run(undoClearCanvas)} />
+          : <Row id="draw-clear-canvas" title="清空画板" danger disabled={busy} onClick={run(clearCanvas)} />}
+      </Group>}
+      {["material", "size", "craft"].includes(panel) && <DrawMaterialCard {...materialCardProps} panel={panel} onDone={close} />}
       {panel === "send" && <DrawSendCard {...sendCardProps} />}
-      {["send", "craft", "more"].includes(panel) && <p className="m-gnote" role="status">{status}</p>}
+      {["send", "craft"].includes(panel) && status && <p className="m-gnote" role="status">{status}</p>}
     </Sheet>
   );
-}
-
-function dimensions(record, summary) {
-  const width = Number(summary?.actual_width_mm ?? record?.artifacts?.width_mm);
-  const height = Number(summary?.actual_height_mm ?? record?.artifacts?.height_mm);
-  return [width, height].every((v) => Number.isFinite(v) && v > 0)
-    ? `${+width.toFixed(2)} × ${+height.toFixed(2)} mm` : "大小未知";
 }
 
 export function DrawBar({
@@ -85,10 +72,8 @@ export function DrawBar({
 }) {
   const ready = workflowId && !previewStale;
   const record = result?.result;
-  const origin = ready && record?.registration ? "point2" : form.origin;
-  const seconds = Number(jobSummary?.estimated_seconds ?? record?.artifacts?.time_estimate?.estimated_seconds);
-  const time = jobSummary?.estimated_display || (Number.isFinite(seconds) && seconds > 0 ? `${Math.ceil(seconds)} 秒` : "");
-  const thickness = form.thickness_mm === "surface" ? "表面通用" : form.thickness_mm ? `${form.thickness_mm} mm` : "";
+  const origin = drawOriginKind(ready ? record : null, form.origin);
+  const thickness = form.thickness_mm === "surface" ? "表面" : form.thickness_mm ? `${form.thickness_mm} mm` : "";
   const blocked = busy || !ready || !hostReady || jobActive || externalBusy;
   return (
     <div className="m-draw-bar" data-testid="draw-bottom">
@@ -98,14 +83,14 @@ export function DrawBar({
       </button>
       <button id="draw-tab-craft-btn" className="m-draw-chip" title="怎么刻" onClick={() => open("craft")}>{method}</button>
       <button id="draw-size" className="m-draw-size" aria-label="改大小和起点" onClick={() => open("size")}>
-        <b>{empty ? "还没画东西" : ready ? dimensions(record, jobSummary) : previewError ? "预览失败" : "正在更新…"}</b>
-        {!empty && ready && <span>{time ? `约 ${time}` : "时间未知"}</span>}
+        <b>{empty ? "还没画东西" : ready ? drawSizeText(record, jobSummary) || "大小未知" : previewError ? "预览失败" : "正在更新…"}</b>
+        {!empty && ready && <span>{drawTimeText(record, jobSummary) || "时间未知"}</span>}
       </button>
       <div className="m-draw-tip" id="draw-dock-origin">
         {!empty && <>
           <OriginBadge origin={origin} />
-          <button onClick={() => open("size")}>开刻前，对准{origin === "point2" ? "第 2 个标记" : origin === "center" ? "图案正中间" : "图案左下角"}</button>
-          <LinkButton id="draw-dock-preview-summary" onClick={() => open("send")}>看预览 / 移头</LinkButton>
+          <button onClick={() => open("size")}>开刻前，对准{ORIGIN_LABELS[origin]}</button>
+          <LinkButton id="draw-dock-preview-summary" onClick={() => open("send")}>看预览 / 移动激光头</LinkButton>
         </>}
       </div>
       <div className="m-draw-actions">

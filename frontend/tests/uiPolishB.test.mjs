@@ -994,8 +994,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         maxHeightMm: 180,
       }),
     );
-    assert.match(drawMat220Html, /id="draw-width-mm"[^>]*max="220"[^>]*placeholder="自动 \(≤220\)"/);
-    assert.match(drawMat220Html, /id="draw-height-mm"[^>]*max="180"[^>]*placeholder="自动 \(≤180\)"/);
+    assert.match(drawMat220Html, /<input(?=[^>]*id="draw-width-mm")(?=[^>]*max="220")[^>]*placeholder="自动 \(≤220\)"/);
+    assert.match(drawMat220Html, /<input(?=[^>]*id="draw-height-mm")(?=[^>]*max="180")[^>]*placeholder="自动 \(≤180\)"/);
 
     const drawMatManualHtml = renderToStaticMarkup(
       React.createElement(DrawMaterialCard, {
@@ -1051,7 +1051,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         onResetManualLimits: () => {},
       }),
     );
-    assert.match(drawMatManualHtml, /当前机器行程：手填 400×300 mm/);
+    assert.match(drawMatManualHtml, /当前机器行程[\s\S]*?手填 400×300 mm/);
     assert.match(drawMatManualHtml, /id="draw-restore-hardware-limits"[\s\S]*?恢复为固件值/);
     assert.match(drawMatManualHtml, /大于固件报告的 300×200 mm，发送时仍按固件行程拦截/);
 
@@ -1209,7 +1209,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     );
     assert.match(unknownSendHtml, /id="draw-cancel-job-btn"[\s\S]*?取消任务/, "请求结果未知（HTTP 0 / 轮询失联）时保留取消任务按钮");
     assert.match(unknownSendHtml, /状态未知，请到设备旁确认/, "F6：jobStatusUnknown 时进度头显示状态未知提示");
-    assert.doesNotMatch(unknownSendHtml, /正在流式下发刀路/, "F6：状态未知时不得声称正在流式下发刀路");
+    assert.doesNotMatch(unknownSendHtml, /<b>正在刻<\/b>/, "F6：状态未知时不得声称正在刻");
 
     const explicitUnknownSendHtml = renderToStaticMarkup(
       React.createElement(DrawSendCard, {
@@ -1218,7 +1218,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       }),
     );
     assert.match(explicitUnknownSendHtml, /状态未知，请到设备旁确认/, "F6：status=unknown 时显示状态未知提示");
-    assert.doesNotMatch(explicitUnknownSendHtml, /正在流式下发刀路/);
+    assert.doesNotMatch(explicitUnknownSendHtml, /<b>正在刻<\/b>/);
+    assert.match(runningSendHtml, /<b>正在刻<\/b>/);
 
     const dirtyParamsHtml = renderToStaticMarkup(
       React.createElement(LabParamsPanel, {
@@ -1317,7 +1318,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         maxHeightMm: 100,
       }),
     );
-    assert.match(drawRasterHtml, /class="dimension-grid"[\s\S]*?id="draw-image-mode"[\s\S]*?id="draw-image-interval-scale"/, "画板光栅模式转换方式与行间距倍数并排 2 列对齐");
+    assert.match(drawRasterHtml, /id="draw-image-options"[\s\S]*?id="draw-image-mode"[\s\S]*?id="draw-image-interval-scale"/, "转换方式与行间距倍数收在同一段里");
     });
 
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排

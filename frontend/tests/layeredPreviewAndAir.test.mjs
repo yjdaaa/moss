@@ -365,7 +365,7 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
   );
 });
 
-test("SSR 组件核验：PreviewImage 图例开关、JobSummaryCard 与 SendConfirmDialog 逐层及切割醒目渲染", async () => {
+test("SSR 组件核验：PreviewImage 图例开关、SendConfirmDialog 逐层及切割醒目渲染", async () => {
   const vite = await getViteSsrServer();
   const { PreviewImage } = await vite.ssrLoadModule("/src/components/draw/PreviewImage.jsx");
     const { SendConfirmDialog } = await vite.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
@@ -389,9 +389,9 @@ test("SSR 组件核验：PreviewImage 图例开关、JobSummaryCard 与 SendConf
       }),
     );
     assert.match(layeredPreviewHtml, /id="draw-preview-legend"/);
-    assert.match(layeredPreviewHtml, /灰色位图（图片雕刻）/);
-    assert.match(layeredPreviewHtml, /蓝色雕刻线（矢量雕刻）/);
-    assert.match(layeredPreviewHtml, /红色切割线（切割）/);
+    assert.match(layeredPreviewHtml, /灰色：图片雕刻/);
+    assert.match(layeredPreviewHtml, /蓝色：线条雕刻/);
+    assert.match(layeredPreviewHtml, /红色：切割/);
     assert.doesNotMatch(layeredPreviewHtml, /is-invert/);
 
     const confirmHtml = renderToStaticMarkup(
@@ -403,6 +403,7 @@ test("SSR 组件核验：PreviewImage 图例开关、JobSummaryCard 与 SendConf
           mode: "layers",
           actual_width_mm: 60,
           actual_height_mm: 40,
+          estimated_seconds: 35,
           estimated_display: "35.0 秒",
           layers: SAMPLE_LAYERS,
         },
@@ -416,12 +417,13 @@ test("SSR 组件核验：PreviewImage 图例开关、JobSummaryCard 与 SendConf
       }),
     );
     assert.match(confirmHtml, /id="job-summary-layers"/);
-    assert.match(confirmHtml, /先雕后切（3 层）/);
-    assert.match(confirmHtml, /layer-summary-row is-cut/);
-    assert.match(confirmHtml, /切穿/);
-    assert.match(confirmHtml, /气泵 开\(M8\)/);
-    assert.match(confirmHtml, /气泵 开\(M7\)/);
-    assert.match(confirmHtml, /气泵 关/);
+    assert.equal((confirmHtml.match(/data-layer-kind=/g) || []).length, 3, "三层逐层列出");
+    assert.ok(confirmHtml.indexOf("1. 图片雕刻") < confirmHtml.indexOf("2. 线条雕刻") && confirmHtml.indexOf("2. 线条雕刻") < confirmHtml.indexOf("3. 切割"), "按先刻后切的顺序");
+    assert.match(confirmHtml, /data-layer-kind="cut"[^>]*class="[^"]*is-cut|class="[^"]*is-cut[^"]*"[^>]*data-layer-kind="cut"/);
+    assert.match(confirmHtml, /会切穿/);
+    assert.match(confirmHtml, /吹气 开\(M8\)/);
+    assert.match(confirmHtml, /吹气 开\(M7\)/);
+    assert.match(confirmHtml, /吹气 关/);
     assert.match(confirmHtml, /文件含气泵指令 M8，固件未报告气泵/);
-    assert.doesNotMatch(confirmHtml, /材料库默认/, "多图层摘要不应渲染单层空占位");
+    assert.doesNotMatch(confirmHtml, /功率和速度<|undefined|未知/, "分层时不显示单层的功率和速度，也不出现空值");
 });

@@ -1,4 +1,4 @@
-import { Sheet } from "../../ui/index.js";
+import { Button, Field, Sheet } from "../../ui/index.js";
 import React, { useState } from "react";
 import { Sparkles, Undo2, X } from "lucide-react";
 
@@ -30,7 +30,7 @@ export function DrawSelectionAiBar({
   const mode = selection?.mode || "none";
   if (mode === "none" && !canUndo) return null;
   const actions = selection?.actions || {};
-  const progress = { parse: "解析中…", local: "微调中…", ai_edit: "云端重绘中…" };
+  const progress = { parse: "正在理解…", local: "正在改…", ai_edit: "AI 正在重画…" };
   const button = (action, label) => (
     <button
       key={action}
@@ -61,15 +61,15 @@ export function DrawSelectionAiBar({
         }
       }}
     >
-      <option value="">{selectedLayerKind ? "移出图层" : "归层…"}</option>
+      <option value="">{selectedLayerKind ? "移出图层" : "放进哪层…"}</option>
       <option value="image" disabled={Boolean(layerAssignButtons.image?.disabled)}>
-        图片雕刻层
+        图片雕刻
       </option>
       <option value="engrave" disabled={Boolean(layerAssignButtons.engrave?.disabled)}>
-        矢量雕刻层
+        线条雕刻
       </option>
       <option value="cut" disabled={Boolean(layerAssignButtons.cut?.disabled)}>
-        切割层
+        切割
       </option>
       {layerAssignButtons.hasAssignedInSelection && !selectedLayerKind ? (
         <option value="__unassign__">移出图层</option>
@@ -103,32 +103,18 @@ export function DrawSelectionAiBar({
               setText("");
             }}
           >
-            <input
-              type="text"
+            <Field
               id="draw-ai-bar-input"
-              className="draw-ai-bar-input"
               value={text}
               maxLength={200}
               placeholder={selection?.kind === "bitmap" ? "加粗一点 / 给它戴顶帽子" : "缩到 80 mm 宽 / 挪到切割层"}
-              title="短指令优先本地处理，复杂指令可由文本模型解析。只有位图可用云端重绘。"
-              onChange={(e) => setText(e.target.value)}
+              onChange={setText}
               disabled={Boolean(working)}
               aria-label="一句话修改选中图形"
             />
-            <button type="submit" id="draw-ai-bar-run" className="m-draw-option" disabled={Boolean(working) || !text.trim()}>
-              <Sparkles size={13} aria-hidden="true" />
-              <span>{progress[working] || "执行"}</span>
-            </button>
+            <Button type="submit" id="draw-ai-bar-run" variant="pri" disabled={Boolean(working) || !text.trim()}>{progress[working] || "改"}</Button>
             {onCancel && (working === "parse" || working === "ai_edit") ? (
-              <button
-                type="button"
-                id="draw-ai-bar-cancel"
-                className="m-draw-option"
-                onClick={onCancel}
-                title="取消正在进行的 AI 请求"
-              >
-                取消
-              </button>
+              <Button id="draw-ai-bar-cancel" onClick={onCancel}>取消</Button>
             ) : null}
           </form>
           </Sheet>

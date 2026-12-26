@@ -51,7 +51,7 @@ export function drawLayersKey(layersState) {
 }
 
 /**
- * 画布从“不分层”切到“分层”时，把还没归层的可雕刻图形放进各自默认的层（位图 → 图片雕刻，其余 → 矢量雕刻），
+ * 画布从“不分层”切到“分层”时，把还没归层的可雕刻图形放进各自默认的层（位图 → 图片雕刻，其余 → 线条雕刻），
  * 免得它们变成“未归层、不会雕刻”。绑定在图形里的文字跟随容器，不单独放。
  */
 export function assignUnlayeredToDefaultLayers(layersState, elements) {
@@ -163,8 +163,8 @@ export function thinnerStrokeWidth(strokeWidth) {
 
 /** 只识别完整的尺寸和图层短句，避免把复合指令截成第一步。 */
 const LOCAL_SIZE = /^(?:缩到|放大到|缩小到|调到|改为|调整到|设为)?(\d+(?:\.\d+)?)(?:mm|毫米)(宽|高)$/i;
-const LOCAL_LAYER = /^(?:挪到|放到|移到|移入|放入|转到)(图片雕刻|矢量雕刻|切割)层$/;
-const LAYERS = { 图片雕刻: "image", 矢量雕刻: "engrave", 切割: "cut" };
+const LOCAL_LAYER = /^(?:挪到|放到|移到|移入|放入|转到)(图片雕刻|线条雕刻|矢量雕刻|切割)层$/;
+const LAYERS = { 图片雕刻: "image", 线条雕刻: "engrave", 矢量雕刻: "engrave", 切割: "cut" };
 const NOT_LOCAL_PATTERN = /不要|不用|别|勿|取消|去掉外框|去掉边框|删|改成|换成|变成|再|然后|并|同时|和|，|,|。|；|;|层|mm|毫米/i;
 const INSTRUCTION_RULES = [
   { action: "cut_frame", pattern: /外框|切割框|加框|边框|挂孔|切下来/ },
