@@ -5,15 +5,27 @@
 // - 验证三联分色差异图 PNG 输出合法。
 
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { GcodeParseError, parseGcodeGeometry } from "../laser-bench/gcode-geometry.mjs";
+import {
+  BUILTIN_GEOMETRY_CASES,
+  buildAnalyticDrawOracle,
+  buildAsymmetricTestImage,
+  extractStandaloneSfntFace,
+  findFontForGeometryTest,
+} from "../laser-bench/geometry-cases.mjs";
 import {
   compareGeometry,
   detectDuplicateBurns,
   exactEuclideanDistanceTransform,
   renderDiffPng,
 } from "../laser-bench/geometry-compare.mjs";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 // ---------- 辅助：从物理折线/扫描线直接生成标准测试 G-code ----------
 
@@ -366,4 +378,54 @@ test("重复刻检测：相邻正常拐角不误报，同线回扫或重迭线�
   ];
   const d = detectDuplicateBurns(backtrack);
   assert.ok(Math.abs(d.duplicateLengthMm - 8) < 0.05, `应检出 8 mm 重复刻，实际 ${d.duplicateLengthMm}`);
+});
+
+test("内置用例集完整性：画板 / SVG / 文字 / 图片全覆盖且 ID 唯一", () => {
+  const ids = new Set();
+  const byCat = { draw: 0, svg: 0, text: 0, image: 0 };
+  for (const c of BUILTIN_GEOMETRY_CASES) {
+    assert.ok(c.id && !ids.has(c.id), `重复或空用例 ID: ${c.id}`);
+    ids.add(c.id);
+    byCat[c.category] = (byCat[c.category] || 0) + 1;
+  }
+  assert.ok(byCat.draw >= 8, `画板用例不足：${byCat.draw}`);
+  assert.ok(byCat.svg >= 7, `SVG 用例不足：${byCat.svg}`);
+  assert.ok(byCat.text >= 2, `文字用例不足：${byCat.text}`);
+  assert.ok(byCat.image >= 1, `图片用例不足：${byCat.image}`);
+});
+
+test("画板解析几何参照物：r139 轮廓规则（白圆压深底描边、单独白框忽略）与合成不对称图", () => {
+  const whiteOutlineCase = BUILTIN_GEOMETRY_CASES.find((c) => c.id === "draw_white_outline_r139");
+  const oracle = buildAnalyticDrawOracle(whiteOutlineCase.scene, {
+    vectorStyle: "outline",
+    widthMm: whiteOutlineCase.widthMm,
+    heightMm: whiteOutlineCase.heightMm,
+  });
+  assert.equal(oracle.kind, "outline");
+  assert.equal(oracle.polylines.length, 2, "仅深底矩形与压在其上的白圆描边，单独白框与白线忽略");
+
+  const img = buildAsymmetricTestImage(120, 90);
+  assert.equal(img.width, 120);
+  assert.equal(img.height, 90);
+  assert.deepEqual([...img.pngBuffer.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  // 验证不对称性：左上 F 区域有黑像素，左下角留白，右下孔心留白
+  assert.equal(img.binaryMask[15 * 120 + 15], 1, "左上 F 竖杠应为黑");
+  assert.equal(img.binaryMask[75 * 120 + 40], 0, "左下空白区应为白");
+  assert.equal(img.binaryMask[65 * 120 + 88], 0, "右下带孔方块中心应为白孔");
+  assert.equal(img.binaryMask[51 * 120 + 88], 1, "右下带孔方块上边框应为黑");
+});
+
+test("字体 SFNT 解析与提取：校验仓库夹具字体字形存在性", () => {
+  const fixturePath = join(REPO_ROOT, "tests", "fixtures", "fonts", "geometry.ttf");
+  if (existsSync(fixturePath)) {
+    const buf = readFileSync(fixturePath);
+    const hasA = extractStandaloneSfntFace(buf, "A");
+    assert.ok(hasA && hasA.faceIndex === 0 && Buffer.isBuffer(hasA.sfntBuffer));
+    const missingCjk = extractStandaloneSfntFace(buf, "回");
+    assert.equal(missingCjk, null, "geometry.ttf 不含汉字，应返回 null");
+  }
+  const sysFont = findFontForGeometryTest("回R");
+  if (sysFont) {
+    assert.ok(Buffer.isBuffer(sysFont.sfntBuffer) && sysFont.sfntBuffer.length > 1000);
+  }
 });
