@@ -194,6 +194,12 @@ impl ApiService {
             return http_json(err.0, err.1);
         }
         let job_id = object.get("job_id").and_then(serde_json::Value::as_str);
+        if job_id.is_none()
+            && laser_contracts::is_emergency_stop_action(&args.action)
+            && object.get("startup_target") == Some(&serde_json::Value::Bool(true))
+        {
+            self.resolve_startup_estop(&mut args);
+        }
         let expected_override_job = matches!(ctx, laser_contracts::CallerContext::Approval { .. })
             .then(|| {
                 object

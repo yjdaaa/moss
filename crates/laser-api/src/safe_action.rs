@@ -34,6 +34,22 @@ impl ApiService {
         }
     }
 
+    fn connected_spec(&self) -> Option<laser_device::ConnectionSpec> {
+        self.connected_target_snapshot()
+            .and_then(|state| state.spec)
+    }
+
+    /// 界面刚打开、还不知道后端连着哪台时按的急停（请求带 `startup_target: true`）：地址是启动时要自动连接的那台。
+    /// 后端其实已连着某台就改发给它；急停没说准是哪台，所以等着启动的请求全部作废。
+    pub(crate) fn resolve_startup_estop(&self, args: &mut laser_contracts::LaserSafeActionArgs) {
+        if args.dry_run != Some(true) {
+            crate::jobs::bump_untargeted_estop_epoch(&self.target_estop_epochs);
+        }
+        if let Some(spec) = self.connected_spec() {
+            apply_spec_to_safe_action(args, &spec);
+        }
+    }
+
     /// 按编号找任务所在的设备；`Some(None)` 是启动中、还没绑定设备的任务，取消它的启动令牌即可。
     /// 任务只会按“启动预约 → 运行中 → 待确认停止”往后走，按这个顺序逐张表查不会漏；每张表只短暂持锁。
     fn estop_job_device(&self, id: &str) -> Option<Option<String>> {
@@ -496,6 +512,19 @@ impl ApiService {
                 }
             }
         }
+
+        // 不带地址的急停：没有正在刻的任务时发给现在连着的那台，都没有才由 laser-tools 退回 `.env` 默认设备
+        let connected_spec = if alters_alarm && explicit_spec.is_none() && job_id.is_none() {
+            self.connected_spec()
+        } else {
+            None
+        };
+        let mut connected_args = None;
+        if let Some(spec) = connected_spec.as_ref() {
+            apply_spec_to_safe_action(connected_args.insert(args.clone()), spec);
+        }
+        let args = connected_args.as_ref().unwrap_or(args);
+        let entry_resolved_spec = connected_spec.or(entry_resolved_spec);
 
         let is_estop_action = laser_contracts::is_emergency_stop_action(action);
         if self.is_shutdown_requested() && !is_estop_action {
@@ -3041,7 +3070,6 @@ pub(crate) fn framing_approval_summary(
     )
 }
 
-/// 经审批执行安全动作时，用审批保存的连接参数覆盖请求中的连接字段。
 /// 安全动作请求里显式给出的连接目标（与活动作业的 `target` 同一写法）；没给或解析不了为 `None`。
 fn explicit_safe_action_target(args: &laser_contracts::LaserSafeActionArgs) -> Option<String> {
     let has_host = args.host.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -3060,6 +3088,22 @@ fn explicit_safe_action_target(args: &laser_contracts::LaserSafeActionArgs) -> O
     .map(|spec| spec.canonical_target_key())
 }
 
+fn apply_spec_to_safe_action(
+    args: &mut laser_contracts::LaserSafeActionArgs,
+    spec: &laser_device::ConnectionSpec,
+) {
+    let connection = match spec.clone() {
+        laser_device::ConnectionSpec::Tcp { host, port } => {
+            laser_contracts::ApprovalConnection::Network { host, port }
+        }
+        laser_device::ConnectionSpec::Serial { port, baud_rate } => {
+            laser_contracts::ApprovalConnection::Serial { port, baud_rate }
+        }
+    };
+    apply_connection_to_safe_action(args, &connection);
+}
+
+/// 用已确定的连接参数（审批保存的，或后端当前连着的）覆盖请求中的连接字段。
 pub(crate) fn apply_connection_to_safe_action(
     args: &mut laser_contracts::LaserSafeActionArgs,
     connection: &laser_contracts::ApprovalConnection,
