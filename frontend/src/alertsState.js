@@ -1,3 +1,4 @@
+import { voicePathFor } from "./features/voice/voiceRoutes.js";
 // 全局醒目提示与系统通知的纯逻辑（融合技术书 r89，2026-12-05）。
 //
 // 只做展示和导航：这里没有任何网络请求、设备写入或“批准 / 开始 / 停止”的动作。
@@ -138,21 +139,15 @@ export function dismissOnAction(item) {
   );
 }
 
-/**
- * 用户此刻是否正停留在目标语音中心分组且该分组处于展开可见状态：
- * 用于抑制“人正盯着本机声音克隆 / 本地模型卡片看就地红字报错，头顶又重复砸一条去语音中心横幅”。
- */
+/** 新页按实际地址去重。过渡期模型页还会折叠分组，继续核对是否在视口内。 */
 export function isTargetGroupVisibleInFront(target, { doc = globalThis.document, win = globalThis.window } = {}) {
-  if (!target || target.kind !== "voice" || !target.group) return false;
-  if (!doc || !win || !windowInFront(doc)) return false;
-  const pathname = win.location?.pathname || "";
-  if (pathname !== "/voice" && pathname !== "/device/voice" && !pathname.startsWith("/device/voice/")) return false;
-  const groupEl = doc.getElementById?.(`voice-group-${target.group}`);
-  if (!groupEl || !groupEl.classList?.contains?.("open")) return false;
-  const rect = groupEl.getBoundingClientRect?.();
-  if (!rect || rect.height <= 0) return false;
-  const vh = Number(win.innerHeight) || 0;
-  return vh > 0 ? rect.bottom > 72 && rect.top < vh - 40 : true;
+  if (target?.kind !== "voice" || !target.group || !doc || !win || !windowInFront(doc)) return false;
+  if (win.location?.pathname !== voicePathFor(target).path) return false;
+  if (target.tab !== "models") return true;
+  const group = doc.getElementById?.(`voice-group-${target.group}`);
+  if (group?.querySelector?.("[aria-expanded]")?.getAttribute("aria-expanded") !== "true") return false;
+  const rect = group.getBoundingClientRect();
+  return rect.height > 0 && rect.bottom > 72 && rect.top < win.innerHeight - 40;
 }
 
 // ---------------------------------------------------------------------------

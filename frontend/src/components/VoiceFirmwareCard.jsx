@@ -8,7 +8,7 @@ import { useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 // 设备下次检查更新时自动下载刷写，上报新版本后才算升级完成。
 // n213 ④（2026-12-04）：推送入口收拢到“已连接设备”每台的「推送…」里（仍逐台确认，见 voice-builtin/DevicePushPanel.jsx），
 // 本卡只管导入、删除固件和推送记录，不再另列一份设备清单。
-export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
+export function useFirmware(active = true) {
   const surfaceVisible = useVoiceSurfaceVisible();
   const pollActive = Boolean(active && surfaceVisible);
   const [data, setData] = useState(null);
@@ -88,6 +88,11 @@ export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
     ))) return;
     await run(() => voiceApi.firmwareManage({ action: "delete", sha256: artifact.sha256, confirmed: true }), "已删除固件");
   };
+  return { data, error, message, busy, refresh, run, importFirmware, artifacts, records, remove, setMessage };
+}
+
+export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
+  const { data, error, message, busy, refresh, run, importFirmware, artifacts, records, remove } = useFirmware(active);
   return (
     <section className="voice-card firmware-card" id="voice-firmware-card">
       <p>导入自己编译的 ESP32 应用固件（编译输出里的应用 .bin，不是整片烧录包）。设备下次开机检查更新时会自动下载并刷写；只有设备之后上报了新版本才算升级完成。一次只推一台，先确认没问题再推下一台。</p>

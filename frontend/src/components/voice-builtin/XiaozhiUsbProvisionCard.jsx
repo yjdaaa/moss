@@ -1,3 +1,5 @@
+import { Steps } from "../../ui/index.js";
+import { useVoiceLeaveGuard } from "../../features/voice/voiceLeave.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -69,7 +71,7 @@ const DEVICE_STATUS_LABELS = {
 };
 
 /** 无弹窗内联小智 USB 一键配网写地址卡片（MOSS 曜石暗色双标签风格）。 */
-export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
+export function useUsbProvision({ serviceStatus, onSetStatus }) {
   const surfaceVisible = useVoiceSurfaceVisible();
   const surfaceVisibleRef = useRef(surfaceVisible);
   surfaceVisibleRef.current = surfaceVisible;
@@ -582,6 +584,8 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
   const checkinPolling = Boolean(
     checkin && checkinView && (checkinView.phase === "waiting" || checkinView.phase === "ota_seen"),
   );
+  useVoiceLeaveGuard(busy === "write" ? "小智正在写入，请等写入和校验完成。"
+    : checkinPolling ? "正在等这台小智报到，最长需要 20 秒。" : "", true);
   const checkinRetrySeq = checkin?.retrySeq || 0;
 
   // 写入后跟踪小智重启连网并向 MOSS 报到（仅在服务运行后才起算 20 秒超时，每 2 秒轻查一次）
@@ -662,6 +666,29 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
     updateDraft((prev) => ({ ...prev, savedSlots: fresh.savedSlots }));
   };
 
+  return {
+    tab, setTab, ports, laserBusy, selectedPort, setSelectedPort, busy, busyElapsedSec, errText,
+    setErrText, noticeText, inspectData, draft, showPassword, setShowPassword, pendingWrite,
+    setPendingWrite, startingService, setCheckin, lastWifi, wifiBusy, wifiNotice, wifiScan,
+    setWifiScan, ssidInputRef, lastWifiActionRef, userPickedPortRef, cardRef, portSelectRef,
+    inspectDataRef, otaTouchedRef, resetBoardDraft, loadPorts, updateDraft, inspectBoard,
+    recognizedXiaozhi, requestWrite, confirmWrite, startBuiltinService, openWifiSettings,
+    queryHostWifi, checkinView, retryCheckin, pickScannedWifi, useLastWrittenWifi, clearLastWifi,
+    resetSavedSlots,
+  };
+}
+
+export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
+  const {
+    tab, setTab, ports, laserBusy, selectedPort, setSelectedPort, busy, busyElapsedSec, errText,
+    setErrText, noticeText, inspectData, draft, showPassword, setShowPassword, pendingWrite,
+    setPendingWrite, startingService, setCheckin, lastWifi, wifiBusy, wifiNotice, wifiScan,
+    setWifiScan, ssidInputRef, lastWifiActionRef, userPickedPortRef, cardRef, portSelectRef,
+    inspectDataRef, otaTouchedRef, resetBoardDraft, loadPorts, updateDraft, inspectBoard,
+    recognizedXiaozhi, requestWrite, confirmWrite, startBuiltinService, openWifiSettings,
+    queryHostWifi, checkinView, retryCheckin, pickScannedWifi, useLastWrittenWifi, clearLastWifi,
+    resetSavedSlots,
+  } = useUsbProvision({ serviceStatus, onSetStatus });
   const renderWriteArea = (buttonId, buttonLabel) => {
     const writeStage = busy === "write" ? usbOperationStageHint("write", busyElapsedSec) : "";
     if (pendingWrite) {
@@ -776,6 +803,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
 
   return (
     <div className="xiaozhi-usb-card" id="xiaozhi-usb-card" ref={cardRef} tabIndex={-1}>
+      <Steps current={checkinView || busy === "write" ? 2 : inspectData ? 1 : 0} label="读取板子、选择 Wi-Fi、重启报到" />
       <p className="xiaozhi-usb-intro">
         用 USB 线连上小智（无法自动进下载模式时，按住板子 BOOT 键再点“读取板子配置”），免开热点直接写入 Wi-Fi、本机语音地址与设备密钥；已存 Wi-Fi 密码不回显。
       </p>

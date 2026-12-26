@@ -109,8 +109,10 @@ async function open({ cameras = {}, webDevices = [web("w-c920", "Logitech C920")
     const { default: CameraPage } = await import("/src/pages/CameraPage.jsx").then((m) => ({ default: m.default || m.CameraPage }));
     const { default: VoiceVisionCard } = await import("/src/components/VoiceVisionCard.jsx");
     const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
+    const { useVoiceNavigation } = await import("/src/features/voice/useVoiceNavigation.js");
     function App() {
       const [route, setRoute] = React.useState("/camera");
+      useVoiceNavigation(route, setRoute);
       window.__GOTO__ = setRoute;
       return h("div", { "data-route": route, style: { height: "100vh", overflow: "auto" } },
         route === "/camera"
@@ -411,7 +413,7 @@ scenario("没有看图模型：摄像头照样能允许，旁边说明原因，�
   assert.match(await page.locator("#camera-usb-voice-unavailable").innerText(), /还没有可用的看图模型/);
   await shot("vision-missing");
   await page.locator("[data-voice-camera-goto-vision]").click();
-  await page.locator('[data-route="/voice"]').waitFor();
+  await page.locator('[data-route="/device/voice/model/vis"] #voice-group-vision > [aria-expanded=true]').waitFor();
 });
 
 scenario("局域网：没配地址时不能打开", {}, async ({ page }) => {

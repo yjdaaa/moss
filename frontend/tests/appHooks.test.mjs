@@ -870,17 +870,20 @@ test("useGlobalEstop.press：严格顺序（广播作废→未返回提示→忙
 
 test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续性提示不误收", async () => {
   const { useAlertNavigation } = await ssrLoadModule("/src/app/useAlertNavigation.js");
-  const { takeVoiceGoto } = await ssrLoadModule("/src/voiceFocus.js");
-
-  await withMockBrowser({ pathname: "/" }, async ({ sessionStorage }) => {
+  const { useVoiceNavigation } = await ssrLoadModule("/src/features/voice/useVoiceNavigation.js");
+  const { VOICE_GOTO_EVENT, voicePathFor } = await ssrLoadModule("/src/features/voice/voiceRoutes.js");
+  await withMockBrowser({ pathname: "/" }, async ({ win }) => {
     const navigated = [];
+    const destinations = [];
+    win.addEventListener(VOICE_GOTO_EVENT, ({ detail }) => destinations.push(voicePathFor(detail)));
     const posted = [];
     let approvalsOpened = 0;
     let settingsOpen = false;
     let slotJump = null;
 
-    const host = createHookHost(() =>
-      useAlertNavigation({
+    const host = createHookHost(() => {
+      useVoiceNavigation("/", (path) => navigated.push(path));
+      return useAlertNavigation({
         currentPath: "/",
         mainRef: { current: { scrollTo() {} } },
         voiceEnabled: true,
@@ -899,8 +902,8 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
           posted.push({ url, body });
           return { ok: true, data: { success: true } };
         },
-      }),
-    );
+      });
+    });
 
     try {
       host.render({});
@@ -911,8 +914,8 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       assert.deepEqual(navigated, ["/draw"]);
 
       host.current().go({ kind: "voice", tab: "models", group: "local-models" });
-      assert.equal(navigated.at(-1), "/device/voice");
-      assert.deepEqual(takeVoiceGoto(sessionStorage), { tab: "models", group: "local-models", target: "" });
+      assert.equal(navigated.at(-1), "/device/voice/dl");
+      assert.equal(destinations.at(-1).anchor, "voice-group-local-models");
 
       host.current().go({ kind: "ack-air-off", jobIds: ["job-1", "  "] });
       await flushTick(10);
@@ -924,8 +927,8 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       assert.equal(navigated.at(-1), "/draw");
 
       host.current().jumpToSlot("voice_llm");
-      assert.equal(navigated.at(-1), "/device/voice");
-      assert.deepEqual(takeVoiceGoto(sessionStorage), { tab: "models", group: "builtin-model-llm", target: "" });
+      assert.equal(navigated.at(-1), "/device/voice/model/llm");
+      assert.equal(destinations.at(-1).anchor, "voice-group-builtin-model-llm");
     } finally {
       host.unmount();
     }

@@ -3,7 +3,7 @@ import { dismissOnAction, visibleAlerts } from "../alertsState.js";
 import { postJson } from "../api/client.js";
 import { writeFoldOpen } from "../foldState.js";
 import { useAlerts } from "../useAlerts.js";
-import { requestVoiceGoto } from "../voiceFocus.js";
+import { voicePathFor, requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 
 const VOICE_SLOT_GROUP_MAP = {
   voice_asr: "builtin-model-asr",
@@ -69,8 +69,8 @@ export function useAlertNavigation({
     } else if (target.kind === "path" && typeof target.path === "string") {
       navigateRef.current?.(target.path);
     } else if (target.kind === "voice") {
-      requestVoiceGoto({ tab: target.tab, group: target.group, target: target.target });
-      navigateRef.current?.("/device/voice");
+      if (target.target || target.group) requestVoiceGoto(target);
+      else navigateRef.current?.(voicePathFor(target).path);
     }
   }, []);
 
@@ -91,7 +91,6 @@ export function useAlertNavigation({
               ? { tab: "service", group: "official-jev" }
               : { tab: "models", group: "builtin-model-jev" },
           );
-          navigateRef.current?.("/device/voice");
         } else {
           writeFoldOpen("settings-jev", true);
           if (setShowSettingsModal) {
@@ -109,7 +108,6 @@ export function useAlertNavigation({
         const group = VOICE_SLOT_GROUP_MAP[slotId];
         if (group) {
           requestVoiceGoto({ tab: "models", group });
-          navigateRef.current?.("/device/voice");
         }
       }
     },

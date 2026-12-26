@@ -1,3 +1,5 @@
+import { allowVoiceLeave, voiceLeavePending } from "../features/voice/voiceLeave.js";
+import { isModelPage } from "../features/voice/voiceRoutes.js";
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { closeTopLayer } from "../backNavigation.js";
 import { canonicalRoutePath, parentOf, resolveRoute } from "./routes.js";
@@ -132,7 +134,7 @@ export function useAppRouter({
     }
   }, [route.didRedirectOnBoot, route.index, route.path, route.redirectParams]);
 
-  const changeRoute = useCallback(
+  const commitRoute = useCallback(
     (rawPath, action) => {
       const caps = capsRef.current;
       const resolved = resolveRoute(rawPath, caps);
@@ -172,6 +174,42 @@ export function useAppRouter({
     },
     [mainRef, route.index],
   );
+
+  // 四种离开方式统一在此处理。浏览器后退触发 popstate 时地址已变，先退回原历史项。
+  const skipGuard = useRef(false);
+  const restoring = useRef(false);
+  const changeRoute = useCallback((rawPath, action) => {
+    if (action === "pop" && skipGuard.current) {
+      skipGuard.current = false;
+      commitRoute(rawPath, action);
+      return;
+    }
+    if (action === "pop" && restoring.current && rawPath === route.path) {
+      restoring.current = false;
+      return;
+    }
+    if (!voiceLeavePending() || rawPath === route.path || (isModelPage(rawPath) && isModelPage(route.path))) {
+      commitRoute(rawPath, action);
+      return;
+    }
+    const delta = action === "pop" ? route.index - window.history.state?.obIndex : 0;
+    if (delta) {
+      restoring.current = true;
+      window.history.go(delta);
+    } else if (action === "pop") {
+      window.history.replaceState({ obIndex: route.index }, "", route.path);
+    }
+    void allowVoiceLeave().then((ok) => {
+      if (!ok) return;
+      if (delta) {
+        // 放行一次已确认的历史跳转。
+        skipGuard.current = true;
+        window.history.go(-delta);
+      } else {
+        commitRoute(rawPath, action === "pop" ? "push" : action);
+      }
+    });
+  }, [commitRoute, route.index, route.path]);
 
   const navigate = useCallback(
     (rawPath) => {

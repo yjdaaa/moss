@@ -1,3 +1,4 @@
+import { isModelPage } from "../features/voice/voiceRoutes.js";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
 import { showAlert } from "../appDialog.js";
@@ -15,6 +16,7 @@ import { DeviceConnectionModal } from "../components/DeviceConnectionModal.jsx";
 import { DialogEstop } from "../components/DialogEstop.jsx";
 import { JobProgressDock } from "../components/JobProgressDock.jsx";
 import { ObsidianSelectHost } from "../components/ObsidianSelectHost.jsx";
+import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceActivityDock } from "../components/VoiceActivityDock.jsx";
 import { VoiceDeviceAllowModal } from "../components/VoiceDeviceAllowModal.jsx";
 import { VoiceErrorBoundary } from "../components/VoiceErrorBoundary.jsx";
@@ -536,16 +538,9 @@ export function AppShell() {
 
     if ((page === "device-voice" || page.startsWith("device-voice-")) && voiceEnabled) {
       return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="小智"
-          onBack={goUp}
-          phone={phone}
-        >
-          <VoiceErrorBoundary onBack={navigateTo}>
-            <VoicePage mcpStatus={mcpStatus} approvalCount={approvalCount} onNavigate={navigateTo} />
-          </VoiceErrorBoundary>
-        </LegacySubpageFrame>
+        <VoiceErrorBoundary onBack={goUp} backLabel="返回上一级">
+          <VoicePage path={currentPath} onBack={goUp} mcpStatus={mcpStatus} approvalCount={approvalCount} onNavigate={navigateTo} />
+        </VoiceErrorBoundary>
       );
     }
 
@@ -626,6 +621,7 @@ export function AppShell() {
 
   return (
     <HostPageContext.Provider value={currentPath}>
+      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath} navigate={navigateTo}>
       <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
         <ShellTopBar
           activeTab={resolvedRoute.tab}
@@ -684,7 +680,7 @@ export function AppShell() {
           ) : null}
 
           {drawActive ? null : (
-            <main key={currentPath}>
+            <main key={isModelPage(currentPath) ? "voice-models" : currentPath.startsWith("/device/voice/home") ? "voice-home" : currentPath}>
               <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
             </main>
           )}
@@ -732,7 +728,7 @@ export function AppShell() {
           connectionStatus={connectionStatus}
           dryRunStatus={dryRunStatus}
         />
-        <VoiceDeviceAllowModal voiceEnabled={voiceEnabled} voiceStatus={voiceStatus} currentPath={currentPath} />
+        <VoiceDeviceAllowModal voiceEnabled={voiceEnabled} voiceStatus={voiceStatus} />
         <MakeSheet
           open={makeSheet.open}
           tool={makeSheet.tool}
@@ -793,7 +789,6 @@ export function AppShell() {
           <VoiceActivityDock
             voiceEnabled={voiceEnabled}
             voiceStatus={voiceStatus}
-            currentPath={currentPath}
             jobs={activeJobs}
             previewWaiting={aiPreviewWaiting}
             onOpenPreview={reopenAiPreview}
@@ -810,6 +805,7 @@ export function AppShell() {
         <ObsidianSelectHost />
         <AppDialogHost />
       </div>
+      </VoiceRuntimeProvider>
     </HostPageContext.Provider>
   );
 }

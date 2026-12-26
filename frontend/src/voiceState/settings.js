@@ -46,9 +46,9 @@ export function identityView(identity, nowSeconds = Date.now() / 1000) {
 /** 切换一个工具后的“关闭名单”（排序、去重）；不能关闭的工具不会进入名单。 */
 export function toolSwitchPayload(tools, name, enabled) {
   const list = Array.isArray(tools) ? tools : [];
-  const disabled = new Set(list.filter((tool) => tool && tool.enabled === false && tool.can_disable !== false).map((tool) => tool.name));
+  const disabled = new Set(list.filter((tool) => tool && tool.enabled === false && tool.can_disable !== false && tool.name !== "laser_safe_action_tool").map((tool) => tool.name));
   const target = list.find((tool) => tool?.name === name);
-  if (target && target.can_disable !== false) {
+  if (target && target.can_disable !== false && target.name !== "laser_safe_action_tool") {
     if (enabled) disabled.delete(name);
     else disabled.add(name);
   }

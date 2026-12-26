@@ -80,43 +80,42 @@ test("n67：敏感语音设置只授权给主窗口，通配 / 远程 default ca
   assert.ok(fallback.remote?.urls?.some((url) => url.includes("127.0.0.1")));
 });
 
-test("四项私密设置在主语音页“隐私与家居”就地展开", () => {
-  const main = frontend("src/components/VoiceBuiltinCard.jsx");
+test("私密设置只在对应的内置服务页面挂载", () => {
+  const main = frontend("src/features/voice/PrivacyPages.jsx") + frontend("src/features/voice/ExtensionPages.jsx") + frontend("src/components/VoiceHomeCard.jsx");
   for (const card of ["<VoiceContextCard", "<VoicePluginsCard", "<VoiceSpeakerCard", "<VoiceHomeCard", "<VoiceHomeApprovalCard"]) {
     assert.match(main, new RegExp(card), card);
   }
-  assert.match(frontend("src/pages/VoicePage.jsx"), /<VoiceTabPanel tab="privacy"[^>]*freezeKey=\{mode\}/);
+  const page = frontend("src/pages/VoicePage.jsx");
+  assert.match(page, /blocked = mode === "official" && !officialPages\.has\(section\)/);
+  assert.doesNotMatch(page.match(/const officialPages = .*/)[0], /priv|home|chat|who/);
+  assert.match(page, /blocked[\s\S]*?需要切换[\s\S]+?: <Page /);
   assert.match(frontend("src/components/VoiceFirmwareCard.jsx"), /useVoiceSurfaceVisible\(\)/, "固件卡收起或切走标签时暂停后台轮询");
-  assert.doesNotMatch(frontend("src/pages/VoicePage.jsx").split('<VoiceTabPanel tab="features"')[1].split("</VoiceTabPanel>")[0], /PrivateSettingsEntry/);
+  assert.doesNotMatch(frontend("src/features/voice/ExtensionPages.jsx"), /PrivateSettingsEntry/);
   assert.equal(frontendExists("src/components/VoiceMemoryCard.jsx"), false, "薄壳 VoiceMemoryCard 已删除");
   assert.doesNotMatch(frontend("src/pages/VoicePage.jsx"), /VoiceContextCard|contextManage|contextPickFolder/, "长期记忆不挂到整页顶层");
 });
 
-test("n67 / n69：唤醒词卡与固件卡都挂在主窗口语音中心“设备”标签，推送前仍逐台确认", () => {
+test("单台硬件页带设备标识进入唤醒词、画风与固件，推送前仍逐台确认", () => {
   const panel = frontend("src/components/VoiceWakeWordSection.jsx");
   assert.match(panel, /<VoiceWakeWordCard \/>/);
   assert.match(panel, /\(mountedRef\.current \|\| active\) && <VoiceWakeWordCard/, "首次进入设备标签前不挂载，进入后保持挂载防丢草稿");
   assert.match(frontend("src/components/VoiceWakeWordCard.jsx"), /useVoiceSurfaceVisible\(\)/, "收起或切走标签时暂停后台轮询");
   const page = frontend("src/pages/VoicePage.jsx");
-  // 2026-12-05：设备标签内容抽成 DevicesTabContent（USB 配网排位需要 hook）；面板只传“设备标签是否打开”，卡片挂载条件不变
-  assert.match(
-    page.split('<VoiceTabPanel tab="devices"')[1].split("</VoiceTabPanel>")[0],
-    /<DevicesTabContent mode=\{mode\} builtin=\{builtin\} active=\{activeTab === "devices"\} \/>/,
-    "设备标签内容只在设备标签打开时算作 active",
-  );
-  const devices = page.split("function DevicesTabContent")[1].split("\nexport function VoicePage")[0];
-  assert.match(devices, /<VoiceWakeWordSection key="wake" mode=\{mode\} active=\{active\} \/>/, "唤醒词只在设备标签打开时挂载");
-  assert.match(devices, /<VoiceFirmwareCard active=\{active\} mode=\{mode\} \/>/);
-  assert.match(devices, /lazy>/, "固件卡收起时不挂载");
-  assert.doesNotMatch(page, /<VoiceTabPanel tab="wake"/, "“唤醒词与音量”标签已并入设备标签");
-  // n69 音量去重：扬声器音量只在“已连接设备”的快捷控制里调，仍走主窗口设备即时请求 set_volume
-  assert.match(devices, /<BuiltinDevicesPanel key="devices" builtin=\{builtin\} \/>/);
-  // 2026-11-13 拆分：BuiltinDevicesPanel 实现搬到 voice-builtin/，VoiceBuiltinCard.jsx 只做转导出
+  const display = frontend("src/features/voice/DisplayPages.jsx");
+  const devices = frontend("src/features/voice/HardwarePages.jsx");
+  assert.match(page, /wake: \["唤醒词", WakePage\]/);
+  assert.match(page, /fw: \["更新固件", FirmwarePage\]/);
+  assert.match(display, /useWakeWord\(deviceId\)/);
+  assert.match(display, /useFirmware\(\)/);
+  for (const name of ["wake", "fw", "face"]) assert.ok(devices.includes('go("' + name + '", id)'));
+  assert.match(devices, /<DeviceRange device=\{device\}[^>]*field="volume"/);
+  assert.match(devices, /state\.sendDeviceControl\(device, "set_" \+ field/);
   assert.match(frontend("src/components/VoiceBuiltinCard.jsx"), /export \{ BuiltinDevicesPanel \} from "\.\/voice-builtin\/BuiltinDevicesPanel\.jsx"/);
   const builtinCard = frontend("src/components/voice-builtin/BuiltinDevicesPanel.jsx");
   const devicesPanel =builtinCard.split("export function BuiltinDevicesPanel")[1].split("\nexport function ")[0];
   assert.match(devicesPanel, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
-  assert.match(devicesPanel, /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
+  assert.match(devicesPanel, /useVoiceDevice\(\{ builtin \}\)/);
+  assert.match(builtinCard.split("export function BuiltinDevicesPanel")[0], /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
   // n213 ④：推送入口收拢到 voice-builtin/devicePush.js：每台设备先弹自己的确认框，确认后才带 confirmed: true 调后端；
   // 唤醒词卡的“应用到设备”、行内“推送…”、副屏预览一键刷入、固件推送都只经这两个函数，不另写不确认的推送路径
   const push = frontend("src/components/voice-builtin/devicePush.js");
@@ -146,10 +145,10 @@ test("n67 / n69：唤醒词卡与固件卡都挂在主窗口语音中心“设�
 
 test("n67：全局审批卡的家居控制改为跳到语音中心家居审批，不再打开窗口", () => {
   const center = frontend("src/components/ApprovalCenter.jsx");
-  assert.match(center, /requestVoiceFocus\(HOME_APPROVALS\)/);
+  assert.match(center, /requestVoiceGoto\(\{ group: "home-approvals" \}\)/);
   assert.doesNotMatch(center, /openPrivateSettings/);
-  assert.match(frontend("src/components/VoiceBuiltinCard.jsx"), /peekVoiceFocus\(\) === HOME_APPROVALS/);
-  assert.match(frontend("src/pages/VoicePage.jsx"), /peekVoiceFocus\(\) === HOME_APPROVALS \? "privacy"/);
+  assert.match(frontend("src/features/voice/voiceRoutes.js"), /"home-approvals": "home"/);
+  assert.match(frontend("src/components/VoiceHomeCard.jsx"), /id="home-approvals"[\s\S]*<VoiceHomeApprovalCard/);
 });
 
 test("NV15 historical file picker is native read-only", () => {
@@ -234,9 +233,9 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(liveTraces, /data-input-source=/);
 
   const page = frontend("src/pages/VoicePage.jsx");
-  const serviceTab = page.split('<VoiceTabPanel tab="service"')[1].split("</VoiceTabPanel>")[0];
+  const serviceTab = page + frontend("src/features/voice/DiagnosticPages.jsx");
   assert.doesNotMatch(serviceTab, /AiBenchAssistantCard/, "VD6：AI 联调卡片不再放在服务标签");
-  const recordsTab = page.split('<VoiceTabPanel tab="records"')[1].split("</VoiceTabPanel>")[0];
+  const recordsTab = serviceTab;
   assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/, "AI 联调与测试已移至 AI 中心，语音中心记录与诊断不再直接挂载");
   assert.doesNotMatch(recordsTab, /voice-ai-bench-moved/, "用户决定（2026-12-14）：不再保留“已移到 AI 中心”的提示条");
   assert.doesNotMatch(recordsTab, /key:\s*"asr-corpus"/, "VD6：识别语料不再在记录与诊断单独列一组");
@@ -246,7 +245,12 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(aiCenterPage, /id="ai-testing"/, "AI 中心包含 AI 测试与验收分组");
   assert.match(aiCenterPage, /<MachineCheckupCard/, "AI 调机挂载机器体检卡片");
   assert.match(aiCenterPage, /<AiBenchAssistantCard/, "AI 测试与验收挂载原 AI 联调与测试卡片");
-  assert.match(aiCenterPage, /useBuiltinStatus\(\{\s*pollEnabled:\s*surfaceVisible\s*\}\)/, "内置语音状态仅在桌面内置分支且页面可见时轮询");
+  assert.match(aiCenterPage, /const builtin = useVoiceBuiltin\(\)/);
+  assert.doesNotMatch(aiCenterPage, /useBuiltinStatus\(/);
+  const runtime = frontend("src/features/voice/VoiceRuntimeProvider.jsx");
+  assert.match(runtime, /active = enabled &&/);
+  assert.match(runtime, /active && settings.mode === "builtin"/);
+  assert.match(frontend("src/components/voice-builtin/useBuiltinStatus.js"), /if \(!document.hidden\) void pollTick\(\)/);
 });
 
 test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 且固定后端来源，通知与 Info.plist 对齐", async () => {

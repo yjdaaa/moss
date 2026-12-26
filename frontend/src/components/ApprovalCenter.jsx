@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ShieldAlert, X } from "lucide-react";
-import { HOME_APPROVALS, requestVoiceFocus } from "../voiceFocus.js";
+import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import {
@@ -95,11 +95,7 @@ export function ApprovalCenter({
   const isWorkflow = shown?.kind === "workflow_confirm_send";
   // n67：独立安全窗口已取消，改为跳到语音中心“隐私与家居 → 家居 → 家居审批”
   const openPrivateApproval = () => {
-    requestVoiceFocus(HOME_APPROVALS);
-    if (window.location.pathname !== "/voice") {
-      window.history.pushState({}, "", "/voice");
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    }
+    requestVoiceGoto({ group: "home-approvals" });
     onOpenChange?.(false);
   };
 

@@ -4,7 +4,16 @@ import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
 
 const mountSpeakerCard = async ({ React, createRoot, rootEl }) => {
   const { default: Card } = await import("/src/components/VoiceSpeakerCard.jsx");
-  createRoot(rootEl).render(React.createElement(Card));
+  const { useVoiceNavigation } = await import("/src/features/voice/useVoiceNavigation.js");
+  function SpeakerFixture() {
+    const [path, navigate] = React.useState("/device/voice/who");
+    useVoiceNavigation(path, navigate);
+    return React.createElement(React.Fragment, null, React.createElement(Card),
+      path === "/device/voice/priv" && React.createElement("button", {
+        id: "context-memory-switch", "data-destination": path, role: "switch",
+      }, "记住我的习惯"));
+  }
+  createRoot(rootEl).render(React.createElement(SpeakerFixture));
 };
 
 const { fixtureUrl, newPage, close } = await openTestEnv();
@@ -129,10 +138,10 @@ try{
   await noMem.goto(fixtureUrl);
   await noMem.locator('#voice-speaker-memory-needed').waitFor();
   assert.equal(await noMem.getByRole('checkbox').count(),0,'记忆总开关没开时不显示按人记忆开关');
-  // 模拟「记忆」折叠项与总开关（真实页面里它们在同一个“隐私与家居”页）
-  await noMem.evaluate(()=>{const d=document.createElement('details');d.id='voice-private-memory-item';d.innerHTML='<summary>记忆</summary><input id="context-memory-switch" type="checkbox"/>';document.body.appendChild(d);});
+  // 使用实际导航 hook，只有进入隐私页才挂载目标开关。
+  assert.equal(await noMem.locator('#context-memory-switch').count(), 0);
   await noMem.locator('#voice-speaker-goto-memory').click();
-  await noMem.waitForFunction(()=>document.getElementById('voice-private-memory-item').open===true);
+  await noMem.locator('#context-memory-switch[data-destination="/device/voice/priv"]').waitFor();
   await noMem.waitForFunction(()=>document.activeElement?.id==='context-memory-switch');
   // 用户去把总开关打开后，声纹卡立刻恢复开关
   await noMem.evaluate(()=>window.__setMemory(true));
