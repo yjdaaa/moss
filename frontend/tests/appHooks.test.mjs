@@ -943,11 +943,16 @@ test("B1 useGlobalEstop：切机器连按急停时每按一次立即向当时连
     );
     assert.equal(lookupCount, 1, "任务查询部分仍可合并等待上一轮结束");
 
-    // 3. 随后切到设备 C，第一轮返回后合并的重按再发给 C 并复查任务
+    // 3. 随后切到设备 C 再按一次急停 -> 立即直发给 C；第一轮返回后合并任务查询复用 C 的直发结果，不漏 B 也不重复多发
     connStatusRef.current = { connected: true, targetKey: "network:192.0.2.3:23" };
+    host.current().press();
+    await flushTick(10);
+    assert.deepEqual(directSent, ["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+    assert.equal(lookupCount, 1, "连续三次按下期间任务查询仍合并为一次后续补查");
+
     releaseFirstLookup({ ok: true, data: { success: true, result: { jobs: [] } } });
     await flushTick(30);
-    assert.deepEqual(directSent, ["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+    assert.deepEqual(directSent, ["192.0.2.1", "192.0.2.2", "192.0.2.3"], "A/B/C 各精确收到一次急停，一台不漏、不重复多发");
     assert.equal(lookupCount, 2, "合并后的任务查询在第一轮结束后补查一次");
     assert.ok(shownDialogs.length > 0);
   } finally {

@@ -1221,7 +1221,14 @@ export function useTestBurn({
           showAlert(dryRunMismatch, { title: "空跑状态已变化 · 拦截试刻", tone: "warning" });
           return { ok: false, reason: "dry_run_changed" };
         }
-        if (isCurrentSendStale() || matrixIdRef.current !== activeId) {
+        if (matrixStaleRef.current || matrixIdRef.current !== activeId) {
+          showAlert("确认期间材料或参数改过了，已拦截发送，请重新生成预览。", {
+            title: "测试图已过期",
+            tone: "warning",
+          });
+          return { ok: false, reason: "stale_during_confirm" };
+        }
+        if (isCurrentSendStale()) {
           showAlert("确认期间材料或参数改过了，已拦截发送，请重新生成预览。", {
             title: "测试图已过期",
             tone: "warning",

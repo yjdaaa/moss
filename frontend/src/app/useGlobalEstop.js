@@ -164,6 +164,7 @@ export function useGlobalEstop({
 } = {}) {
   const estopBusy = useRef(false);
   const estopPressedAgain = useRef(false);
+  const pendingDirectRef = useRef(null);
   const latestRunRef = useRef(0);
   const depsRef = useRef(null);
   depsRef.current = {
@@ -180,39 +181,48 @@ export function useGlobalEstop({
     triggerFn,
   };
 
-  const sendDirectConnectedWhileBusy = useCallback(async (connectedTarget) => {
+  const reportStandaloneDirect = useCallback(async (connectedTarget, directPromise) => {
     const deps = depsRef.current;
-    let res;
-    try {
-      res = await deps.trackFn(() =>
-        deps.sendStopFn("/api/safe-action", {
-          action: "emergency_stop",
-          confirmed: true,
-          ...connectedTarget,
-        }),
-      );
-    } catch (error) {
-      res = { ok: false, data: { success: false, result: error instanceof Error ? error.message : String(error) } };
-    }
-    const sent = Boolean(res?.ok && res?.data?.success);
-    const rawMsg = typeof res?.data?.result === "string" ? res.data.result : "";
+    const result = await directPromise;
     const label = formatEstopTargetLabel(connectedTarget);
     const run = latestRunRef.current;
-    if (sent) {
+    if (result?.kind === "sent") {
       await deps.showResultFn(
-        `${rawMsg || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
+        `${result.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`,
         { run, title: "已发送急停", tone: "warning" },
       );
     } else {
       const prefix = label ? `当前已连接设备（${label}）：` : "当前已连接设备：";
       await deps.showResultFn(
-        `${prefix}${rawMsg || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`,
+        `${prefix}${result?.message || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`,
         { run, title: "急停未确认", tone: "error" },
       );
     }
   }, []);
 
-  const runTopbarEstop = useCallback(async (explicitConnectedTarget = undefined) => {
+  const startImmediateDirect = useCallback((connectedTarget) => {
+    const deps = depsRef.current;
+    return deps.trackFn(async () => {
+      try {
+        const response = await deps.sendStopFn("/api/safe-action", {
+          action: "emergency_stop",
+          confirmed: true,
+          ...connectedTarget,
+        });
+        return {
+          kind: response?.ok && response?.data?.success ? "sent" : "failed",
+          message: typeof response?.data?.result === "string" ? response.data.result : "",
+        };
+      } catch (error) {
+        return {
+          kind: "failed",
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
+  }, []);
+
+  const runTopbarEstop = useCallback(async (explicitConnectedTarget = undefined, preSentDirect = null) => {
     const deps = depsRef.current;
     estopBusy.current = true;
     const run = deps.beginRunFn();
@@ -228,15 +238,22 @@ export function useGlobalEstop({
       outcome = await deps.trackFn(() =>
         deps.triggerFn(deps.getTargetsFn, deps.sendStopFn, deps.notifyPageFn, {
           connectedTarget,
+          ...(preSentDirect ? { preSentDirect } : {}),
         }),
       );
     } finally {
       // 请求结束即释放，提示框打开期间再次按急停也能立即重发
       estopBusy.current = false;
-      // 等返回期间又按过：替用户再补跑一轮任务查询与页面通知（当时连着的设备已于按下当刻直发）
+      // 等返回期间又按过：复用最近一次已立刻直发的 Promise 做合并任务查询，既不漏停也不重复多发
       if (estopPressedAgain.current) {
         estopPressedAgain.current = false;
-        void runTopbarEstop();
+        const handed = pendingDirectRef.current;
+        pendingDirectRef.current = null;
+        if (handed) {
+          void runTopbarEstop(handed.target, handed.result);
+        } else {
+          void runTopbarEstop();
+        }
       }
     }
     if (outcome.untargeted) {
@@ -280,12 +297,17 @@ export function useGlobalEstop({
       // B1：每按一次都立刻向当时连着的设备直发，不受上一轮是否返回影响；任务查询部分仍合并到上一轮结束后
       estopPressedAgain.current = true;
       if (connectedTarget) {
-        void sendDirectConnectedWhileBusy(connectedTarget);
+        const previous = pendingDirectRef.current;
+        if (previous) {
+          void reportStandaloneDirect(previous.target, previous.result);
+        }
+        const directPromise = startImmediateDirect(connectedTarget);
+        pendingDirectRef.current = { target: connectedTarget, result: directPromise };
       }
     } else {
       void runTopbarEstop(connectedTarget);
     }
-  }, [runTopbarEstop, sendDirectConnectedWhileBusy]);
+  }, [reportStandaloneDirect, runTopbarEstop, startImmediateDirect]);
 
   return { press };
 }

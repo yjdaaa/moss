@@ -528,7 +528,7 @@ async function connectedDeviceStopsAtOnce() {
   }
 }
 
-/** 顶栏正在停一个已登记的任务、还没返回时又按：返回后按任务编号自动再发一次。 */
+/** 顶栏正在停已连接设备、还没返回时再按：按 B1 立即直发第二次 0x18（不等上一轮返回），返回后合并任务查询且不重复多发。 */
 async function pressWhileStoppingJobIsResent() {
   let release;
   const hold = new Promise((resolve) => { release = resolve; });
@@ -552,10 +552,10 @@ async function pressWhileStoppingJobIsResent() {
     assert.equal(stops(), 1);
     await page.locator("#nav-estop, #app-dialog-estop").last().click();
     await page.waitForTimeout(200);
-    assert.equal(stops(), 1, "上一次还没返回，先不叠着发");
+    assert.equal(stops(), 2, "B1：每按一次都立即向当时连着的设备直发，不受上一轮是否返回影响");
     release();
     await page.waitForTimeout(700);
-    assert.equal(stops(), 2, "返回后自动再发一次急停");
+    assert.equal(stops(), 2, "返回后合并的任务查询复用已直发结果，不重复多发");
     assert.deepEqual(st.errors, []);
   } finally {
     await context.close();

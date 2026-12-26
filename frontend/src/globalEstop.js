@@ -337,7 +337,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   let pageNotifiedEarly = false;
   let connectedFallback = null;
   const claimedTargets = new Set();
-  const direct = connectedTarget ? sendEstopOnce(sendStop, connectedTarget) : null;
+  const direct = options.preSentDirect || (connectedTarget ? sendEstopOnce(sendStop, connectedTarget) : null);
   const notify = (stoppedJob) => {
     if (notified) return;
     notified = true;
