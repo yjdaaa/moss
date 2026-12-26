@@ -1,8 +1,9 @@
-// 急停按下过程（触屏、下拉菜单、多指）与结果提示，以及按下后不再继续发送。
+// 急停按下过程（触屏、下拉菜单、多指）与结果提示，按下后不再继续发送，以及八种窗口尺寸下每个页面的急停都没被盖住。
 // Run: node tests/dialog-estop-press.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
 import assert from "node:assert/strict";
 import { PHONES, openApp } from "./_appFixture.mjs";
 import {
+  allTabsAndViewportsEstopReachable,
   calculate,
   connectedDeviceStopsAtOnce,
   dialog,
@@ -71,6 +72,7 @@ async function sendHandshake() {
 }
 
 try {
+  await allTabsAndViewportsEstopReachable();
   await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress(), unregisteredOverlay()]);
   await Promise.all([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent(), sendHandshake()]);
   await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]);
