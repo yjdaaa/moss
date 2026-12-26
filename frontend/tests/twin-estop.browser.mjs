@@ -1,6 +1,6 @@
 // 数字孪生页急停与 3D 场景回归（2026-11-05）。
-// - 页面急停复用 usePageEmergencyStop：无运行任务时按页面连接目标写 0x18，只走 /api/safe-action；
-// - 顶栏急停在任务查询挂起时也会限时让页面按本页目标补发，不无限等待；
+// - 页面急停复用 usePageEmergencyStop：无运行任务时只发给实际连着的设备（表单里填的另一台不收），只走 /api/safe-action；
+// - 顶栏急停在任务查询挂起时也会立刻发给连着的设备，不无限等待；
 // - 拖动板材 / 雕刻起点滑块不报错，离开页面卸载 3D 场景不报错。
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/twin-estop.browser.mjs   (from frontend/; needs Playwright chromium)
@@ -13,7 +13,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
 
   const posts = [];
-  const state = { hangLookup: false, releaseLookups: [] };
+  const state = { hangLookup: false, releaseLookups: [], online: false };
   await page.exposeFunction("__fakeInvoke", async (command) => {
     if (command === "get_backend_origin") return "http://127.0.0.1:9666";
     if (command === "get_desktop_session") return "a".repeat(64);
@@ -50,6 +50,16 @@ try {
           body: JSON.stringify({
             success: true,
             result: { network_connected: true, summary: "Idle ($32=1)", features: { has_door: true, has_estop_or_fault_pin: true } },
+          }),
+        });
+      }
+      if (target.pathname === "/api/system/info" && state.online) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            result: { mcp: {}, laser_connected: true, laser_connected_target_key: "network:127.0.0.1:2302" },
           }),
         });
       }
@@ -91,12 +101,22 @@ try {
   assert.equal(await page.locator("#twin-pose-source").count(), 0, "离线推演下不重复显示信号源");
   assert.equal(await page.getByRole("button", { name: "返回工作台" }).count(), 0);
 
-  // 1. 页面急停：无运行任务时不带旧 job_id，直接按页面连接目标写 0x18
+  // 1a. 没连着机器：表单里填着地址也不能发给它，只告诉后端按过急停
+  await pageEstop.click();
+  await dismissAlert("已发送 0x18 急停");
+  assert.deepEqual(estopPosts().map((item) => item.body), [{ action: "emergency_stop", confirmed: true }]);
+
+  // 1b. 连着机器：无运行任务时不带旧 job_id，直接发给连着的那台
+  state.online = true;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByText("雕刻机已连接").first().waitFor({ timeout: 20_000 });
+  await pageEstop.waitFor({ timeout: 20_000 });
+  posts.length = 0;
   await pageEstop.click();
   await dismissAlert("已发送 0x18 急停");
   assert.deepEqual(estopPosts().map((item) => item.body), [expectedTarget]);
 
-  // 2. 顶栏急停：任务查询挂起时，限时后页面按本页目标补发，不等查询返回
+  // 2. 顶栏急停：任务查询挂起时，立刻发给连着的设备，不等查询返回
   // 在按钮捕获阶段记录实际 click 到达页面主线程的时刻：排除软件 WebGL（SwiftShader）下 Playwright 点击稳定检查的耗时，
   // 同时完整保留 React 点击处理、顶栏编排与页面补发链路在 < 3000 ms 预算内的严格校验。
   await page.evaluate(() => {
@@ -108,7 +128,7 @@ try {
   await dismissAlert("已发送 0x18 急停");
   const clickedAt = await page.evaluate(() => window.__estopClickedAt);
   const second = estopPosts()[1];
-  assert.ok(second, "查询挂起时页面必须已补发急停");
+  assert.ok(second, "查询挂起时急停必须已经发出");
   assert.ok(Number.isFinite(clickedAt), "顶栏急停点击事件必须已送达");
   assert.deepEqual(second.body, expectedTarget);
   assert.ok(second.at - clickedAt < 3000, `页面补发不得排在挂起的查询之后（耗时 ${second.at - clickedAt} ms）`);

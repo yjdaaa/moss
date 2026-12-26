@@ -799,7 +799,6 @@ export function AppShell() {
           <JobProgressDock
             activeJobsState={activeJobsState}
             liveMachineStatus={connectionStatus?.connected ? connectionStatus?.liveStatus || null : null}
-            connectionForm={connectionForm}
           />
         </div>
 

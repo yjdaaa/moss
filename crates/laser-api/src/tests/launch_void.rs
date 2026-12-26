@@ -11,19 +11,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-const GCODE: &str = "G21\nG90\nG0 X0 Y0\nG1 X10 Y10 F1000\nM5\n";
+pub(super) const GCODE: &str = "G21\nG90\nG0 X0 Y0\nG1 X10 Y10 F1000\nM5\n";
 
-struct Rig {
-    service: Arc<ApiService>,
-    written: Arc<Mutex<Vec<String>>>,
+pub(super) struct Rig {
+    pub(super) service: Arc<ApiService>,
+    pub(super) written: Arc<Mutex<Vec<String>>>,
     _temp: tempfile::TempDir,
 }
 
-fn rig(strict: bool) -> Rig {
+pub(super) fn rig(strict: bool) -> Rig {
+    let db = Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap()));
+    rig_with(strict, Arc::new(laser_runtime::MemoryStore::new()), db)
+}
+
+/// 可注入记录存储与审批数据库的同一套测试台，供故障注入测试复用。
+pub(super) fn rig_with(
+    strict: bool,
+    store: Arc<dyn laser_runtime::RuntimeStore + Send + Sync>,
+    db: Arc<Mutex<laser_runtime::RuntimeDb>>,
+) -> Rig {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("job.gcode"), GCODE).unwrap();
     let written = Arc::new(Mutex::new(Vec::new()));
-    let db = Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap()));
     let service = ApiService::new(
         test_loopback_settings(),
         laser_contracts::builtin_material_library(),
@@ -31,9 +40,9 @@ fn rig(strict: bool) -> Rig {
     .with_generated_root(temp.path().to_path_buf())
     .with_preview_roots(vec![temp.path().to_path_buf()])
     .with_transport_factory(recording_transport_factory(200_000, written.clone()))
-    .with_store(Arc::new(laser_runtime::MemoryStore::new()))
     .with_strict_mode(strict)
     .with_runtime_db(db.clone())
+    .with_store(store)
     .with_approval_service(Arc::new(
         approval::ApprovalService::new(db).with_ttl_seconds(120),
     ));
@@ -44,11 +53,11 @@ fn rig(strict: bool) -> Rig {
     }
 }
 
-fn fresh_launch_id(suffix: &str) -> String {
+pub(super) fn fresh_launch_id(suffix: &str) -> String {
     format!("lnch-{}-{suffix}", unix_millis())
 }
 
-fn put_workflow(rig: &Rig, id: &str, status: &str) {
+pub(super) fn put_workflow(rig: &Rig, id: &str, status: &str) {
     let sha = hex::encode(sha2::Sha256::digest(GCODE.as_bytes()));
     let files = serde_json::json!({
         "gcode_file": "job.gcode",
@@ -85,7 +94,7 @@ fn put_workflow(rig: &Rig, id: &str, status: &str) {
         .unwrap();
 }
 
-fn put_calibration(rig: &Rig, id: &str) {
+pub(super) fn put_calibration(rig: &Rig, id: &str) {
     let sha = hex::encode(sha2::Sha256::digest(GCODE.as_bytes()));
     let files = serde_json::json!({
         "gcode_file": "job.gcode",
@@ -113,7 +122,11 @@ fn put_calibration(rig: &Rig, id: &str) {
         .unwrap();
 }
 
-fn desktop(service: &ApiService, route: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+pub(super) fn desktop(
+    service: &ApiService,
+    route: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
     service.dispatch_json(
         "POST",
         route,
@@ -122,7 +135,7 @@ fn desktop(service: &ApiService, route: &str, body: serde_json::Value) -> (u16, 
     )
 }
 
-fn send_body(id: &str, action: &str, launch_id: Option<&str>) -> serde_json::Value {
+pub(super) fn send_body(id: &str, action: &str, launch_id: Option<&str>) -> serde_json::Value {
     let mut body = serde_json::json!({
         "action": action,
         "workflow_id": id,
@@ -137,7 +150,7 @@ fn send_body(id: &str, action: &str, launch_id: Option<&str>) -> serde_json::Val
     body
 }
 
-fn wait_idle(service: &ApiService) {
+pub(super) fn wait_idle(service: &ApiService) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !service.active_jobs.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "作业没有收尾");
@@ -145,7 +158,7 @@ fn wait_idle(service: &ApiService) {
     }
 }
 
-fn assert_device_zero_lines(rig: &Rig, label: &str) {
+pub(super) fn assert_device_zero_lines(rig: &Rig, label: &str) {
     assert!(
         rig.service.active_jobs.lock().unwrap().is_empty(),
         "{label}"
@@ -198,7 +211,7 @@ fn a1_materializing_hang_tracks_launch_and_void_blocks_device_completely() {
     let (v_code, v_body) = desktop(
         &rig.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": launch_id}),
+        serde_json::json!({"launch_id": launch_id, "record_id": "wf-mat"}),
     );
     assert_eq!(v_code, 200, "{v_body}");
     assert_eq!(v_body["result"]["state"], "voided");
@@ -256,7 +269,7 @@ fn a1_strict_approval_pending_tracks_launch_and_void_cancels_approval_with_zero_
     let (v_code, v_body) = rig.service.dispatch_json(
         "POST",
         "/api/launches/void",
-        &serde_json::json!({"launch_id": launch_id}),
+        &serde_json::json!({"launch_id": launch_id, "record_id": "wf-apr"}),
         laser_contracts::CallerContext::Lan {
             pairing_id: "lan-1".into(),
         },
@@ -294,7 +307,7 @@ fn a1_late_request_after_void_is_rejected_with_zero_lines() {
     let (v_code, v_body) = desktop(
         &rig.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": launch_id}),
+        serde_json::json!({"launch_id": launch_id, "record_id": "wf-late"}),
     );
     assert_eq!(v_code, 200, "{v_body}");
     assert_eq!(v_body["result"]["state"], "voided");
@@ -362,7 +375,7 @@ fn a2_resume_launch_id_prevents_old_cancelled_from_masquerading_and_blocks_voide
     let (v_code, v_body) = desktop(
         &rig.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": launch_id}),
+        serde_json::json!({"launch_id": launch_id, "record_id": "wf-res"}),
     );
     assert_eq!(v_code, 200, "{v_body}");
     assert_eq!(v_body["result"]["state"], "voided");
@@ -377,7 +390,7 @@ fn a2_resume_launch_id_prevents_old_cancelled_from_masquerading_and_blocks_voide
     let (v2, _) = desktop(
         &rig.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": late_resume_id}),
+        serde_json::json!({"launch_id": late_resume_id, "record_id": "wf-res"}),
     );
     assert_eq!(v2, 200);
     let (late_code, late_body) = desktop(
@@ -409,7 +422,7 @@ fn calibration_send_supports_launch_id_status_and_void() {
     let (v_code, v_body) = desktop(
         &rig.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": launch_id}),
+        serde_json::json!({"launch_id": launch_id, "record_id": "cal-1"}),
     );
     assert_eq!(v_code, 200, "{v_body}");
     assert_eq!(v_body["result"]["voided"], true);
@@ -451,7 +464,7 @@ fn evicted_void_records_by_capacity_or_ttl_still_block_old_launch_requests() {
     let (vc, vb) = desktop(
         &rig_cap.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": old_voided_id}),
+        serde_json::json!({"launch_id": old_voided_id, "record_id": "wf-evict"}),
     );
     assert_eq!(vc, 200, "{vb}");
     for i in 0..8u64 {
@@ -459,7 +472,7 @@ fn evicted_void_records_by_capacity_or_ttl_still_block_old_launch_requests() {
         let (c, _) = desktop(
             &rig_cap.service,
             "/api/launches/void",
-            serde_json::json!({"launch_id": newer_id}),
+            serde_json::json!({"launch_id": newer_id, "record_id": "wf-evict"}),
         );
         assert_eq!(c, 200);
     }
@@ -497,11 +510,14 @@ fn evicted_void_records_by_capacity_or_ttl_still_block_old_launch_requests() {
         5 * 60 * 1000,
     );
     let expired_ts = unix_millis().saturating_sub(5_000);
+    rig_ttl
+        .service
+        .set_service_started_at_ms_for_test(expired_ts - 1_000);
     let expired_id = format!("lnch-{expired_ts}-ttlvoid01");
     let (tv_code, _) = desktop(
         &rig_ttl.service,
         "/api/launches/void",
-        serde_json::json!({"launch_id": expired_id}),
+        serde_json::json!({"launch_id": expired_id, "record_id": "wf-ttl"}),
     );
     assert_eq!(tv_code, 200);
     std::thread::sleep(Duration::from_millis(15));
@@ -555,6 +571,7 @@ fn concurrent_launch_and_void_strictly_yields_either_voided_zero_lines_or_starte
         let svc2 = rig.service.clone();
         let b2 = barrier.clone();
         let lid2 = launch_id.clone();
+        let record2 = wf_id.clone();
         let t_void = std::thread::spawn(move || {
             b2.wait();
             if delay_us > 0 {
@@ -563,7 +580,7 @@ fn concurrent_launch_and_void_strictly_yields_either_voided_zero_lines_or_starte
             desktop(
                 &svc2,
                 "/api/launches/void",
-                serde_json::json!({"launch_id": lid2}),
+                serde_json::json!({"launch_id": lid2, "record_id": record2}),
             )
         });
 
@@ -660,6 +677,7 @@ fn concurrent_approval_approve_and_void_is_strictly_mutually_exclusive() {
         let svc2 = rig.service.clone();
         let b2 = barrier.clone();
         let lid2 = launch_id.clone();
+        let record2 = wf_id.clone();
         let delay_us = if round < 8 {
             0
         } else {
@@ -673,7 +691,7 @@ fn concurrent_approval_approve_and_void_is_strictly_mutually_exclusive() {
             desktop(
                 &svc2,
                 "/api/launches/void",
-                serde_json::json!({"launch_id": lid2}),
+                serde_json::json!({"launch_id": lid2, "record_id": record2}),
             )
         });
 

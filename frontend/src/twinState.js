@@ -1,5 +1,5 @@
 import { connectedTargetMismatch, connectionTargetKey, describeConnectedTargetKey } from "./deviceConnection.js";
-import { estopTargetArgs, visibleEstopContext } from "./globalEstop.js";
+import { jobEstopContext } from "./globalEstop.js";
 import { formatLayerSummaryRows, resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
 import {
   TWIN_ARC_POINT_BUDGET,
@@ -1699,17 +1699,15 @@ export function buildTwinConnectionPayload({
 
 /**
  * 数字孪生页急停目标（2026-11-05）：与工作台 / 画板共用 `stopPageTarget` 两段式机制——
- * 任务运行中先按任务编号走原设备通道，失败（后端已找不到任务或通道挂起超时）再按页面连接目标写 0x18；
- * 无运行任务时绝不带旧任务编号，直接按页面连接目标急停。目标未填写时为 null（绝不猜设备）。
+ * 任务运行中先按任务编号走原设备通道，失败（后端已找不到任务或通道挂起超时）再按任务记下的设备写 0x18；
+ * 无运行任务时为 null，由调用方补上按下那一刻连着的设备，绝不按表单里填的地址发。
  */
 export function twinEstopContext({
   isJobRunning,
   selectedWorkflowId,
-  connectionPayload,
   recordedTarget,
 } = {}) {
-  const jobId = isJobRunning && typeof selectedWorkflowId === "string" ? selectedWorkflowId.trim() : "";
-  return visibleEstopContext(jobId, estopTargetArgs(connectionPayload), recordedTarget);
+  return isJobRunning ? jobEstopContext(selectedWorkflowId, recordedTarget) : null;
 }
 
 /**

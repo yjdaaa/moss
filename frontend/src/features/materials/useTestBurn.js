@@ -25,7 +25,9 @@ import {
   estopTargetArgs,
   estopTargetFromDescription,
   formatEstopTargetLabel,
-  visibleEstopContext,
+  connectedEstopTarget,
+  estopResultTargets,
+  jobEstopContext,
   withConnectedEstopTarget,
 } from "../../globalEstop.js";
 import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
@@ -524,26 +526,13 @@ export function useTestBurn({
   }, []);
 
   // A6：顶栏常驻急停与「停止」共用——在途试刻时停试刻目标（可见时一并涵盖实际已连接设备）；
-  // 没在试刻时只发实际已连接设备（由 withConnectedEstopTarget 按后端 target_key 提供），绝不向表单残存旧地址发急停
+  // 没在试刻时只发按下那一刻连着的设备，绝不向表单残存旧地址发急停
   const handleStopMatrix = usePageEmergencyStop(
-    () => withConnectedEstopTarget(
+    ({ connectedTarget = connectedEstopTarget(connectionStatus) }) => withConnectedEstopTarget(
       isMatrixRunning
-        ? {
-            ...visibleEstopContext(
-              matrixId,
-              estopTargetFromDescription(matrixSendState?.target) || estopTargetArgs({
-                connection_mode: machine?.connectionMode,
-                port: machine?.serialPort,
-                baudrate: machine?.baudrate,
-                network_host: machine?.networkHost,
-                network_telnet_port: machine?.telnetPort,
-              }),
-              matrixSendState?.target,
-            ),
-            ...(active ? {} : { consume: false }),
-          }
-        : [],
-      active ? connectionStatus : null,
+        ? { ...jobEstopContext(matrixId, matrixSendState?.target), ...(active ? {} : { consume: false }) }
+        : null,
+      active ? connectedTarget : null,
     ),
     (outcome, run, reportContexts = []) => {
       const targetLabels = [
@@ -566,6 +555,7 @@ export function useTestBurn({
         run,
         title: outcome.kind === "sent" ? "已发送急停" : "急停未确认",
         tone: outcome.kind === "sent" ? "warning" : "error",
+        target: estopResultTargets(reportContexts),
       });
     },
   );

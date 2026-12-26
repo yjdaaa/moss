@@ -211,19 +211,6 @@ export function estopTargetFromDescription(value) {
 }
 
 /**
- * 顶栏全局急停在后端无本机任务且当前页面未挂载页面级急停（如语音中心 `/voice`、摄像头 `/camera`）时的兜底目标：
- * 仅当本进程明确处于已连接状态（`connectionStatus.connected === true`）时才返回当前已连接机器目标，未连接时绝不按陈旧表单猜测设备。
- */
-export function resolveConnectedFallbackEstopTarget(connectionStatus, fallbackForm = null) {
-  if (!connectionStatus?.connected) return null;
-  return (
-    estopTargetFromDescription(connectionStatus.targetKey || "")
-    || estopTargetFromDescription(connectionStatus.liveStatus?.target_key || "")
-    || estopTargetArgs(fallbackForm)
-  );
-}
-
-/**
  * 实际已连接设备的急停目标：只认后端报告的 `target_key`，不读表单；未明确连接时返回 null。
  */
 export function connectedEstopTarget(connectionStatus) {
@@ -235,16 +222,33 @@ export function connectedEstopTarget(connectionStatus) {
 }
 
 /**
- * 页面急停目标再加上实际已连接设备（2026-12-11）：双通道界面允许只点另一张通道卡而不断开当前连接，
- * 表单选中的通道可能不是实际连接的通道。两者不同时都发 0x18——重复写到同一台设备无害，漏发才危险。
+ * 页面急停目标：正在刻的设备，加上按下那一刻实际连着的设备（同一台只算一次）。
+ * `connectedTarget` 是按下时的快照（`connectedEstopTarget`），没连着就是 null，不去猜，也不看表单。
  */
-export function withConnectedEstopTarget(context, connectionStatus) {
+export function withConnectedEstopTarget(context, connectedTarget) {
   const contexts = [context].flat().filter(Boolean);
-  const live = connectedEstopTarget(connectionStatus);
-  if (live && !contexts.some((item) => item.target && estopAddressKey(item.target) === estopAddressKey(live))) {
-    contexts.push({ target: live });
+  if (
+    connectedTarget
+    && !contexts.some((item) => item.target && estopAddressKey(item.target) === estopAddressKey(connectedTarget))
+  ) {
+    contexts.push({ target: connectedTarget });
   }
   return contexts;
+}
+
+/** 正在刻的任务 → 急停目标：地址只取任务自己记下的那台；没记下时只带任务编号，由后端按原通道停。 */
+export function jobEstopContext(jobId, recordedTarget) {
+  const id = typeof jobId === "string" ? jobId.trim() : "";
+  const target = estopTargetFromDescription(recordedTarget);
+  return id || target ? { jobId: id, target } : null;
+}
+
+/** 急停结果属于哪几台设备（供 `showEstopResult` 判断能不能顶替）；不知道地址的用任务编号，都没有就是空。 */
+export function estopResultTargets(contexts) {
+  return [contexts]
+    .flat()
+    .filter(Boolean)
+    .map(({ jobId, target }) => estopTargetKey(target) || (jobId ? `job:${jobId}` : ""));
 }
 
 /** 合并多个页面急停结果：任一目标未写出即按失败报告，提示用户使用实体急停。 */
@@ -254,14 +258,6 @@ export function mergePageEstopOutcomes(outcomes) {
   if (list.length === 1) return list[0];
   const message = list.map((item) => item.message).filter(Boolean).join("；");
   return { kind: list.every((item) => item.kind === "sent") ? "sent" : "failed", message };
-}
-
-/**
- * 进度坞急停目标：后端实时 `target_key` 优先，表单仅在读不到实时目标时兜底。
- * 双通道界面下表单选中的通道可能不是当前真实连接的通道，表单优先会把 0x18 发到错误设备。
- */
-export function resolveLiveFirstEstopTarget(liveTargetKey, form = null) {
-  return estopTargetFromDescription(liveTargetKey || "") || estopTargetArgs(form);
 }
 
 export function isSameEstopTarget(target, jobTarget) {
@@ -295,21 +291,19 @@ export function claimEstopContext(detail, { jobId, target }) {
   return true;
 }
 
-export function visibleEstopContext(jobId, target, recordedTarget) {
-  return { jobId: !target || isSameEstopTarget(target, recordedTarget) ? jobId : "", target };
-}
-
-export function drawEstopContexts({ active, target, inFlight = [], connectionStatus = null }) {
+export function drawEstopContexts({ active, inFlight = [], connectedTarget = null }) {
   const contexts = Array.from(inFlight, ({ jobId, target }) => ({ jobId, target, consume: active }));
-  if (active && target) contexts.push({ target });
-  return active ? withConnectedEstopTarget(contexts, connectionStatus) : contexts;
+  return active ? withConnectedEstopTarget(contexts, connectedTarget) : contexts;
 }
 
-/** 逐个认领并向页面已知设备发急停，同一次操作中每个设备只请求一次。 */
+/**
+ * 逐个认领并向页面已知设备发急停，同一次操作中每个设备只请求一次。
+ * 顶栏通知里的 `connectedTarget` 是按下那一刻的快照，原样交给页面；通知可能晚到，页面不得改读现在的连接。
+ */
 export function createPageEstopResponder(getContext, run) {
   return (detail) => {
     let handled = false;
-    for (const context of [getContext()].flat().filter(Boolean)) {
+    for (const context of [getContext({ connectedTarget: detail?.connectedTarget })].flat().filter(Boolean)) {
       const target = context.target || null;
       const jobId = typeof context.jobId === "string" ? context.jobId.trim() : "";
       if (!jobId && !target) continue;
@@ -352,7 +346,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
     if (notified) return;
     notified = true;
     if (typeof notifyPage === "function") {
-      pageHandled = Boolean(notifyPage({ stoppedJob, claimedTargets }));
+      pageHandled = Boolean(notifyPage({ stoppedJob, claimedTargets, connectedTarget }));
     }
     if (direct && !claimedTargets.has(estopAddressKey(connectedTarget))) connectedFallback = direct;
   };
@@ -396,7 +390,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
 }
 
 /** 发一次急停；不给 `target` 时由后端按唯一任务或已配置的设备决定。 */
-async function sendEstopOnce(sendStop, target = null) {
+export async function sendEstopOnce(sendStop, target = null) {
   try {
     const response = await sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true, ...target });
     return {

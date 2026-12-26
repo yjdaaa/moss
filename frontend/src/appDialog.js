@@ -169,17 +169,19 @@ export function showDialog(options = {}) {
   });
 }
 
-function normalizeEstopTarget(target) {
-  return typeof target === "string" ? target.trim().toLowerCase() : "";
+/** 结果属于哪几台设备；有一台说不清就整体当作不知道是哪台。 */
+function normalizeEstopTargets(target) {
+  const keys = [target].flat().map((key) => (typeof key === "string" ? key.trim().toLowerCase() : ""));
+  return keys.every(Boolean) ? keys : [];
 }
 
 /**
  * 急停结果排在所有普通弹窗前面；没停住的排在已发送的前面，“还没返回”的提示排最后。
- * 失败提示（tone === "error"）只能被同一台设备的更新结果顶掉，绝不被其他设备的成功或失败顶掉。
+ * 失败提示（tone === "error"）只能被同一台设备的更新结果顶掉，绝不被其他设备的成功或失败顶掉；
+ * 两个都不知道是哪台的结果，也不能互相顶掉。
  */
 function insertEstopResult(dialog) {
-  const { run, pending, target } = dialog.estop;
-  const incomingTarget = normalizeEstopTarget(target);
+  const { run, pending, targets } = dialog.estop;
   const replaced = queue.filter((item) => {
     const estop = item.estop;
     if (!estop) return false;
@@ -187,10 +189,8 @@ function insertEstopResult(dialog) {
     if (pending) return false;
     if (estop.interim && estop.run === run) return true;
     if (estop.run >= run) return false;
-    if (item.tone === "error") {
-      return normalizeEstopTarget(estop.target) === incomingTarget;
-    }
-    return true;
+    if (estop.targets.length === 0) return item.tone !== "error" && targets.length > 0;
+    return item.tone !== "error" || estop.targets.every((key) => targets.includes(key));
   });
   removeDialogs(replaced);
   const rank = ({ estop, tone }) => (!estop ? 3 : estop.pending ? 2 : tone === "error" ? 0 : 1);
@@ -202,7 +202,8 @@ function insertEstopResult(dialog) {
  * 急停结果提示：按下急停的广播清不掉它，只有新一轮急停的结果能顶替；
  * 失败提示只能被同一台设备的新结果顶掉。
  * - `run` 取自急停发出时的 `beginEstopRun()` / `currentEstopRun()`；
- * - `target`：规范化的设备标识（如 `tcp:192.0.2.1:23` / `serial:com3@115200`）；
+ * - `target`：规范化的设备标识（如 `tcp:192.0.2.1:23` / `serial:com3@115200`），一条结果涉及几台就传数组，
+ *   见 `globalEstop.js::estopResultTargets`；
  * - `interim`：先给出的提示，同一轮补发的结果到了就顶替它；
  * - `pending`：请求还没返回。这一轮已经有结果摆着时不再插入，任何结果都能顶替，全部返回后由 `clearEstopPending` 清掉。
  */
@@ -210,7 +211,7 @@ export function showEstopResult(message, { run, pending = false, interim = false
   if (pending && queue.some(({ estop }) => estop && !estop.pending && estop.run === run)) return Promise.resolve();
   return showAlert(message, {
     ...options,
-    estop: { run, pending, interim, target: normalizeEstopTarget(target) },
+    estop: { run, pending, interim, targets: normalizeEstopTargets(target) },
   });
 }
 

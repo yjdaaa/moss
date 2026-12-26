@@ -1156,3 +1156,29 @@ fn consume_sets_running_and_restart_recovers_missing_outcome_executed_records() 
         );
     }
 }
+
+/// 启动时的过期处理写库失败也不能漏：重启前生成、还没批的审批，重启后一律批不了。
+#[test]
+fn approval_created_before_restart_cannot_be_approved_even_if_startup_recovery_failed() {
+    let fixture = Fixture::new();
+    let old = fixture.service.create(new_approval(None)).unwrap();
+    fixture.advance(1.0);
+    let reader = fixture.clock.clone();
+    let restarted = ApprovalService::new(fixture.db.clone())
+        .with_ttl_seconds(120)
+        .with_clock(Arc::new(move || *reader.lock().unwrap()));
+    assert_eq!(
+        restarted
+            .approve(&old.approval_id, &old.digest, &old.digest)
+            .unwrap_err(),
+        ApprovalError::Expired
+    );
+    assert_eq!(
+        restarted.get(&old.approval_id).unwrap().status,
+        ApprovalStatus::Expired
+    );
+    let fresh = restarted.create(new_approval(None)).unwrap();
+    restarted
+        .approve(&fresh.approval_id, &fresh.digest, &fresh.digest)
+        .unwrap();
+}

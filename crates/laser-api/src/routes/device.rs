@@ -201,8 +201,13 @@ impl ApiService {
                     .and_then(serde_json::Value::as_str)
             })
             .flatten();
-        let res =
-            self.handle_safe_action_with_override_job(&args, ctx, job_id, expected_override_job);
+        let res = self.handle_safe_action_with_override_job(
+            &args,
+            ctx,
+            job_id,
+            expected_override_job,
+            require_dry_run,
+        );
         let action_name = args.action.trim().to_owned();
         if action_name == "emergency_stop" {
             self.emit_event(if res.success {

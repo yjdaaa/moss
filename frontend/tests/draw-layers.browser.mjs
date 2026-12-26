@@ -299,16 +299,16 @@ try {
     "没有元素归层时图层面板默认收起",
   );
   await waitUntil(() => previewRequests.length > 0, "自动草稿");
-  assert.equal(previewRequests[0].origin, "center");
-  assert.equal(previewRequests[0].draft, true);
-  assert.equal(previewRequests.length, 1);
+  assert.equal(previewRequests[0].origin, "center", "首个自动草稿的起点");
+  assert.equal(previewRequests[0].draft, true, "首个自动预览应是草稿");
+  assert.equal(previewRequests.length, 1, "打开页面只应自动出一次草稿");
   assert.equal("layers" in previewRequests[0], false, "无元素归层时不得发送 layers 字段");
-  assert.equal(previewRequests[0].mode, "vector");
+  assert.equal(previewRequests[0].mode, "vector", "首个自动草稿的刻法");
 
   // 2. 自动预览不干扰「怎么刻」。展开图层面板（Unknown -> Absent -> Present M8）
   await page.locator("#draw-layers-panel-toggle").click();
-  assert.equal(await page.locator("#draw-layers-panel-toggle").evaluate((el) => el.ariaExpanded === "true"), true);
-  assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);
+  assert.equal(await page.locator("#draw-layers-panel-toggle").evaluate((el) => el.ariaExpanded === "true"), true, "点一下应展开图层面板");
+  assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true, "不知道有没有气泵时不能开吹气");
   assert.match(await page.locator("#draw-layers-air-status").innerText(), /机器没说有没有气泵，先不能开/);
 
   // 切换固件为 Absent（NO_PIN）并触发一次连接探测

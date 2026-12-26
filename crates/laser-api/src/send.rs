@@ -111,6 +111,12 @@ impl Drop for SendPreflightGuard {
     }
 }
 
+/// 出光前已存好的“开始刻”记录：`before` 供线程没启动时还原，`payload` 即返回给调用方的记录。
+struct SavedSendingRecord {
+    before: laser_runtime::StoredRecord,
+    payload: serde_json::Value,
+}
+
 struct SendPreflightOutcome {
     verified: VerifiedGcode,
     scale_factor: f64,
@@ -838,8 +844,8 @@ fn build_terminal_send_outcome(
             }
         }
     }
-    if let Some(ref lid) = params.launch_id {
-        crate::jobs::stamp_launch_id_into_send_result(&mut send_result, lid);
+    if let (Some(lid), Some(map)) = (&params.launch_id, send_result.as_object_mut()) {
+        map.insert("launch_id".into(), serde_json::json!(lid));
     }
     if let (Some((mx, my, mz)), Some(map)) = (params.origin_mpos, send_result.as_object_mut())
         && status != "completed"
@@ -2061,7 +2067,7 @@ impl ApiService {
         // r112 / 2026-12-26 防 TOCTOU：空跑续雕及带 require_dry_run=true 的空跑开刻/试刻，
         // 必须在建连并锁存 DryRunTransport 后、发送任何第一行（含握手）之前再次确认传输层已锁存空跑策略，
         // 避免校验到建连间隙空跑过期/关闭导致真出光。
-        if require_dry_run && transport.dry_run_policy().is_none() {
+        if require_dry_run && !transport.is_dry_run_latched() {
             return Err(dry_run_blocked_err());
         }
         let mut device = laser_device::DeviceConnection::new(transport.clone());
@@ -2154,10 +2160,56 @@ impl ApiService {
             dry_run_policy,
         );
         let cleared_uncertain = self.clear_uncertain_for_launch(&plan.target, &cancel)?;
-        // 原子提交点（r142）：在释放预检守卫并启动工作线程之前，以启动互斥锁与并发 `void` 严格排他——
-        // 若期间已请求作废则此处拒发（0 行 G-code 写出），否则原子落定为 `Started`。
-        if let Some(lid) = launch_id {
-            self.commit_launch_started(lid, kind, workflow_id, &plan.target)?;
+        let preflight_warnings = preflight.warnings;
+        let total = preflight.verified.lines.len();
+        let mut initial_result = serde_json::json!({
+            "success": true,
+            "running": true,
+            "mode": plan.mode,
+            "target": plan.target,
+            "lines_sent": plan.start_from_line,
+            "total_lines": total,
+            "resumed": plan.start_from_line > 0,
+            "elapsed_ms": 0,
+        });
+        if let Some(map) = initial_result.as_object_mut() {
+            if dry_run_policy.is_some() {
+                map.insert("dry_run".into(), serde_json::json!(true));
+            }
+            if plan.start_from_line > 0 {
+                map.insert(
+                    "start_from_line".into(),
+                    serde_json::json!(plan.start_from_line),
+                );
+            }
+            if !preflight_warnings.is_empty() {
+                map.insert("warnings".into(), serde_json::json!(preflight_warnings));
+            }
+            if preflight.has_air_commands {
+                map.insert("air_assist_used".into(), serde_json::json!(true));
+            }
+            if let Some(notice) = preflight.air_assist_notice.as_ref() {
+                map.insert("air_assist_notice".into(), serde_json::json!(notice));
+            }
+        }
+        // 先存好“开始刻”，再出光（r142 修订）：从写库到发送线程启动全程持记录转换锁；
+        // 存不下就在这里返回，线程不启动，设备收不到任何刀路行。
+        let transition = crate::workflow::record_transition_guard_for(workflow_id);
+        let saved = self.save_sending_record(
+            kind,
+            workflow_id,
+            launch_id,
+            &plan,
+            initial_result,
+            expected_sha,
+            &cancel,
+        )?;
+        // 原子提交点：与并发 `void` 在启动互斥锁下严格排他，作废先到则还原记录并拒发。
+        if let Some(lid) = launch_id
+            && let Err(voided) = self.commit_launch_started(lid, workflow_id, &plan.target)
+        {
+            self.restore_unlaunched_record(&saved.before);
+            return Err(voided);
         }
         preflight_guard.armed = false;
         drop(cleared_uncertain);
@@ -2168,7 +2220,6 @@ impl ApiService {
             .as_ref()
             .and_then(|store| store.get(kind, workflow_id).ok().flatten())
             .and_then(|record| crate::time_calibration::record_raw_estimate(&record.payload));
-        let preflight_warnings = preflight.warnings;
         for warning in &preflight_warnings {
             emit_laser_event(
                 &self.event_sink,
@@ -2180,7 +2231,6 @@ impl ApiService {
                 },
             );
         }
-        let total = preflight.verified.lines.len();
         let worker_params = SendWorkerParams {
             kind,
             workflow_id: workflow_id.to_owned(),
@@ -2273,52 +2323,96 @@ impl ApiService {
                         &format!("无法启动发送线程: {e}"),
                     );
                 }
+                self.restore_unlaunched_record(&saved.before);
                 (500, failure(format!("无法启动发送线程: {e}"), None))
             })?;
+        drop(transition);
         self.notify_twin_events();
-        let mut initial_result = serde_json::json!({
-            "success": true,
-            "running": true,
-            "mode": plan.mode,
-            "target": plan.target,
-            "lines_sent": plan.start_from_line,
-            "total_lines": total,
-            "resumed": plan.start_from_line > 0,
-            "elapsed_ms": 0,
-        });
-        if let Some(lid) = launch_id {
-            crate::jobs::stamp_launch_id_into_send_result(&mut initial_result, lid);
+        Ok(saved.payload)
+    }
+
+    /// 出光之前把任务写成 `sending`（本次启动编号、目标、起始行）。读或写失败都返回 500，调用方不得启动线程。
+    /// 必须持 [`crate::workflow::record_transition_guard_for`] 调用：取消请求在同一把锁下置位取消令牌并改写状态。
+    #[allow(clippy::too_many_arguments)]
+    fn save_sending_record(
+        &self,
+        kind: laser_runtime::RecordKind,
+        record_id: &str,
+        launch_id: Option<&str>,
+        plan: &SendLaunchPlan,
+        mut send_result: serde_json::Value,
+        gcode_sha: &str,
+        cancel: &laser_device::CancellationToken,
+    ) -> Result<SavedSendingRecord, (u16, serde_json::Value)> {
+        if cancel.is_cancelled() {
+            return Err((
+                409,
+                failure(
+                    "启动前任务已被取消，未下发刀路",
+                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                ),
+            ));
         }
-        if dry_run_policy.is_some()
-            && let Some(map) = initial_result.as_object_mut()
-        {
-            map.insert("dry_run".into(), serde_json::json!(true));
+        let (label, error_code) = match kind {
+            laser_runtime::RecordKind::Calibration => ("标定矩阵", "calibration_persist_failed"),
+            laser_runtime::RecordKind::Workflow => ("workflow", "workflow_persist_failed"),
+        };
+        let not_saved = |reason: String| {
+            (
+                500,
+                failure(
+                    format!("保存 {label} 状态失败（{reason}），没有开始刻，设备未收到刀路"),
+                    Some(serde_json::json!({"error_code": error_code})),
+                ),
+            )
+        };
+        let before = self
+            .with_effective_store(|store| store.get(kind, record_id))
+            .map_err(|error| not_saved(format!("{error:?}")))?
+            .ok_or_else(|| not_saved("记录不存在".into()))?;
+        let mut next = before.clone();
+        next.status = Some("sending".into());
+        let Some(map) = next.payload.as_object_mut() else {
+            return Err(not_saved("记录内容损坏".into()));
+        };
+        if let Some(sr) = send_result.as_object_mut() {
+            crate::jobs::begin_run_launch_ids(map.get("send_result"), sr, launch_id);
         }
-        if plan.start_from_line > 0
-            && let Some(map) = initial_result.as_object_mut()
-        {
+        crate::workflow::apply_sending_state(map, send_result, gcode_sha);
+        if kind == laser_runtime::RecordKind::Calibration {
+            if let Some(m) = self.machine_summary_for_target(&plan.target) {
+                map.insert("machine_id".into(), serde_json::json!(m.id));
+                map.insert("machine_name".into(), serde_json::json!(m.display_name));
+            } else if map
+                .get("machine_name")
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                map.insert("machine_name".into(), serde_json::json!(plan.target));
+            }
+            map.insert("job_id".into(), serde_json::json!(record_id));
             map.insert(
-                "start_from_line".into(),
-                serde_json::json!(plan.start_from_line),
+                "probe".into(),
+                serde_json::json!({"connected": true, "mode": plan.mode, "summary": "握手通过（$32=1），已开始逐行下发"}),
             );
         }
-        if !preflight_warnings.is_empty()
-            && let Some(map) = initial_result.as_object_mut()
-        {
-            map.insert("warnings".into(), serde_json::json!(preflight_warnings));
+        self.with_effective_store(|store| store.put(&next))
+            .map_err(|error| not_saved(format!("{error:?}")))?;
+        Ok(SavedSendingRecord {
+            before,
+            payload: next.payload,
+        })
+    }
+
+    /// 已写成 `sending` 但线程没启动（作废先到、线程创建失败）：设备一行没收到，原记录原样还原。
+    /// 还原失败时记录停在 `sending`，重启后按异常中断处理，不会给出旧断点。
+    fn restore_unlaunched_record(&self, before: &laser_runtime::StoredRecord) {
+        if let Err(error) = self.with_effective_store(|store| store.put(before)) {
+            laser_runtime::app_log::warn(
+                "laser-api",
+                format!("任务 {} 没有开始刻，还原记录失败: {error:?}", before.id),
+            );
         }
-        if preflight.has_air_commands
-            && let Some(map) = initial_result.as_object_mut()
-        {
-            map.insert("air_assist_used".into(), serde_json::json!(true));
-        }
-        if let (Some(notice), Some(map)) = (
-            preflight.air_assist_notice.as_ref(),
-            initial_result.as_object_mut(),
-        ) {
-            map.insert("air_assist_notice".into(), serde_json::json!(notice));
-        }
-        Ok(initial_result)
     }
 
     /// 发送门禁允许解析 G-code 刀路的目录集合：预览根 + 生成目录 + 上传目录

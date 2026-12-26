@@ -3,6 +3,7 @@
  * 不依赖 React，供页面与单元测试共用。
  */
 
+import { isLaunchResultUnsure } from "./approvalJobMonitor.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
 import { wizardPatternMatchesSelection } from "./calibrationWizard.js";
 import { formatDryRunConfirmNotice } from "./laserBenchPrompt.js";
@@ -893,7 +894,7 @@ export function matrixSendOutcome(res, built) {
       poll: true,
     };
   }
-  if (res?.status === 0) {
+  if (isLaunchResultUnsure(res)) {
     const payload = built?.payload;
     const target =
       payload?.connection_mode === "serial"

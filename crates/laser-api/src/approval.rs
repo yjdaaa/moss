@@ -40,6 +40,8 @@ pub enum ApprovalError {
     /// 摘要与批准时 / 当前状态不一致
     Mismatch,
     RequestConflict,
+    /// 同一审批已绑定另一个启动编号
+    LaunchConflict,
     /// 数据库不可用
     Unavailable(String),
 }
@@ -56,6 +58,7 @@ impl ApprovalError {
             Self::NotApproved => "approval_not_approved",
             Self::Mismatch => "approval_mismatch",
             Self::RequestConflict => "approval_request_conflict",
+            Self::LaunchConflict => "approval_launch_conflict",
             Self::Unavailable(_) => "approval_unavailable",
         }
     }
@@ -69,7 +72,8 @@ impl ApprovalError {
             | Self::Rejected
             | Self::NotApproved
             | Self::Mismatch
-            | Self::RequestConflict => 409,
+            | Self::RequestConflict
+            | Self::LaunchConflict => 409,
             Self::Unavailable(_) => 503,
         }
     }
@@ -86,6 +90,9 @@ impl ApprovalError {
             Self::Mismatch => "加工内容或目标设备已变化，与批准时不一致，请重新发起".into(),
             Self::RequestConflict => {
                 "同一请求编号对应的内容或目标已改变，请使用新编号重新发起".into()
+            }
+            Self::LaunchConflict => {
+                "这个请求已经提交过，正等着在电脑上的 MOSS 里确认；这次重复提交没有生效".into()
             }
             Self::Unavailable(detail) => format!("审批服务不可用：{detail}"),
         }
@@ -125,6 +132,13 @@ pub struct NewApproval {
 /// 时钟（Unix 秒）。测试注入固定时间以验证过期。
 pub type ApprovalClock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
+/// 审批执行参数里登记的启动编号：随审批一起落库，创建后不可更换。
+pub(crate) const APPROVAL_LAUNCH_ID_KEY: &str = "_launch_id";
+
+pub(crate) fn bound_launch_id(request: Option<&Map<String, Value>>) -> Option<&str> {
+    request?.get(APPROVAL_LAUNCH_ID_KEY)?.as_str()
+}
+
 fn system_clock() -> ApprovalClock {
     Arc::new(|| {
         std::time::SystemTime::now()
@@ -139,6 +153,8 @@ pub struct ApprovalService {
     read_db: Option<Arc<Mutex<RuntimeDb>>>,
     ttl_seconds: u64,
     clock: ApprovalClock,
+    /// 本次进程开始受理审批的时刻：更早创建的审批属于重启之前，不能再批准。
+    started_at: f64,
     wake_hook: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
