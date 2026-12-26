@@ -738,3 +738,121 @@ fn legacy_calls_without_launch_id_remain_unchanged() {
         "不带 launch_id 的状态查询不附带 launch 字段"
     );
 }
+
+#[test]
+fn a4_approval_card_dry_run_disabled_before_approve_rejects_and_writes_zero_lines() {
+    let rig = rig(true);
+    put_workflow(&rig, "wf-a4", "preview_ready");
+    rig.service.dry_run.enable(None).unwrap();
+
+    // 1. 严格模式下创建待审批请求（例如语音/小智发起，原始请求未自带 require_dry_run）
+    let (code, created) = rig.service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &send_body("wf-a4", "confirm_send", None),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(code, 202, "{created}");
+    let approval_id = created["result"]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, listed) = rig.service.dispatch_json(
+        "GET",
+        "/v1/approvals?status=pending",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Desktop,
+    );
+    let digest = listed["result"]["approvals"][0]["digest"].clone();
+
+    // 2. 审批卡上此时显示“空跑中，激光不出光”，但批准前空跑被关闭（或到期）
+    rig.service.dry_run.disable();
+
+    // 3. 桌面提交批准并携带卡片显示的 expected_dry_run=true：必须被拒、审批保持 pending、设备 0 行
+    let (apr_code, apr_body) = desktop(
+        &rig.service,
+        &format!("/v1/approvals/{approval_id}/approve"),
+        serde_json::json!({"digest": digest, "expected_dry_run": true}),
+    );
+    assert_eq!(
+        apr_code, 409,
+        "空跑关闭后带 expected_dry_run=true 的批准必须被拒: {apr_body}"
+    );
+    assert_eq!(
+        apr_body["detail"]["error_code"],
+        "dry_run_required_but_disabled"
+    );
+    assert_eq!(apr_body["detail"]["approval"]["status"], "pending");
+    assert_device_zero_lines(&rig, "A4 空跑关闭后批准被拒");
+
+    // 4. 反向同理：卡片显示正常出光（expected_dry_run=false），批准前空跑被打开也必须拒绝
+    rig.service.dry_run.enable(None).unwrap();
+    let (rev_code, rev_body) = desktop(
+        &rig.service,
+        &format!("/v1/approvals/{approval_id}/approve"),
+        serde_json::json!({"digest": digest, "expected_dry_run": false}),
+    );
+    assert_eq!(rev_code, 409, "空跑状态反方向变化也必须拒批: {rev_body}");
+    assert_eq!(rev_body["detail"]["error_code"], "dry_run_state_mismatch");
+    assert_device_zero_lines(&rig, "A4 空跑方向不符被拒");
+
+    // 5. 空跑状态重新一致（双方都为 true）：批准成功且全部指令按空跑改写（S0，无真出光）
+    let (ok_code, ok_body) = desktop(
+        &rig.service,
+        &format!("/v1/approvals/{approval_id}/approve"),
+        serde_json::json!({"digest": digest, "expected_dry_run": true}),
+    );
+    assert_eq!(ok_code, 200, "空跑一致时应放行: {ok_body}");
+    wait_idle(&rig.service);
+    let written = rig.written.lock().unwrap().clone();
+    assert!(!written.is_empty());
+    assert_eq!(ok_body["result"]["result"]["send_result"]["dry_run"], true);
+}
+
+#[test]
+fn a4_approval_created_with_require_dry_run_remains_blocked_when_dry_run_turned_off() {
+    let rig = rig(true);
+    put_workflow(&rig, "wf-a4-req", "preview_ready");
+    rig.service.dry_run.enable(None).unwrap();
+
+    // 远端（如手机局域网）在空跑确认框点确认时带 require_dry_run=true 创建审批
+    let mut body = send_body("wf-a4-req", "confirm_send", None);
+    body["require_dry_run"] = serde_json::json!(true);
+    let (code, created) = rig.service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &body,
+        laser_contracts::CallerContext::Lan {
+            pairing_id: "lan-a4".into(),
+        },
+    );
+    assert_eq!(code, 202, "{created}");
+    let approval_id = created["result"]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, listed) = rig.service.dispatch_json(
+        "GET",
+        "/v1/approvals?status=pending",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Desktop,
+    );
+    let digest = listed["result"]["approvals"][0]["digest"].clone();
+
+    // 空跑关闭后，即使桌面未带 expected_dry_run=true 批准，原请求的 require_dry_run 仍必须拦住真出光
+    rig.service.dry_run.disable();
+    let (apr_code, apr_body) = desktop(
+        &rig.service,
+        &format!("/v1/approvals/{approval_id}/approve"),
+        serde_json::json!({"digest": digest, "expected_dry_run": false}),
+    );
+    assert!(
+        apr_code >= 400,
+        "原请求要求空跑时绝不能转为真出光: {apr_body}"
+    );
+    assert_eq!(
+        apr_body["detail"]["error_code"],
+        "dry_run_required_but_disabled"
+    );
+    assert_device_zero_lines(&rig, "A4 远端 require_dry_run 审批关空跑后拦截");
+}

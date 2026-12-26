@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { showAlert } from "../appDialog.js";
 import { hasDesktopSession } from "../authSession.js";
+import { isDryRunEnabled } from "../confirmSend.js";
 import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { createSigGatedPoller } from "../pollGuard.js";
@@ -14,6 +15,7 @@ import {
   approvalErrorText,
   canApprove,
   clockOffsetSeconds,
+  isLaserApprovalKind,
   kindLabel,
   newPendingIds,
   orderPending,
@@ -96,12 +98,24 @@ export function useApprovalQueue({
   const [offset, setOffset] = useState(0);
   const [ttl, setTtl] = useState(120);
   const [shown, setShown] = useState(null);
-  const [checked, setChecked] = useState(false);
+  const [checked, setCheckedState] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
   const [details, setDetails] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [, setTick] = useState(0);
+
+  const dryRunEnabled = isDryRunEnabled(dryRunStatus);
+  const dryRunEnabledRef = useRef(dryRunEnabled);
+  dryRunEnabledRef.current = dryRunEnabled;
+  const prevDryRunRef = useRef(dryRunEnabled);
+  const checkedDryRunRef = useRef(null);
+
+  const setChecked = useCallback((next) => {
+    const value = Boolean(next);
+    checkedDryRunRef.current = value ? dryRunEnabledRef.current : null;
+    setCheckedState(value);
+  }, []);
 
   const seenRef = useRef(new Set());
   const dismissedRef = useRef(new Set());
@@ -184,7 +198,16 @@ export function useApprovalQueue({
     setShown(next);
     setChecked(false);
     if (!next && open) callbacksRef.current.onOpenChange?.(false);
-  }, [pending, shown, failure, busy, open]);
+  }, [pending, shown, failure, busy, open, setChecked]);
+
+  // A4：空跑状态变化时立即清掉已勾选的现场确认，防止卡片原写“空跑不出光”却在关掉空跑后直接批准真出光
+  useEffect(() => {
+    if (prevDryRunRef.current === dryRunEnabled) return;
+    prevDryRunRef.current = dryRunEnabled;
+    if (shown && isLaserApprovalKind(shown.kind)) {
+      setChecked(false);
+    }
+  }, [dryRunEnabled, shown, setChecked]);
 
   // 加工内容详情与刀路预览：换一张审批才重新加载（同一审批的类型与目标不会变）
   const shownApprovalId = shown?.approval_id;
@@ -252,11 +275,20 @@ export function useApprovalQueue({
   const approve = useCallback(async () => {
     if (!shown || !canApprove({ checked, busy, failed: Boolean(failure), remaining })) return;
     const approval = shown;
+    const isLaser = isLaserApprovalKind(approval.kind);
+    const expectedDryRun = checkedDryRunRef.current ?? dryRunEnabledRef.current;
+    if (isLaser && checkedDryRunRef.current !== null && checkedDryRunRef.current !== dryRunEnabledRef.current) {
+      setChecked(false);
+      return;
+    }
     setBusy(true);
     approvingRef.current = approval.target_record;
     const res = await callbacksRef.current.postJsonFn(
       `/v1/approvals/${encodeURIComponent(approval.approval_id)}/approve`,
-      { digest: approval.digest },
+      {
+        digest: approval.digest,
+        ...(isLaser ? { expected_dry_run: Boolean(expectedDryRun) } : {}),
+      },
     );
     approvingRef.current = "";
     setBusy(false);
@@ -314,7 +346,7 @@ export function useApprovalQueue({
         tone: "success",
       });
     }
-  }, [shown, checked, busy, failure, remaining, removeShown]);
+  }, [shown, checked, busy, failure, remaining, removeShown, setChecked]);
 
   const reject = useCallback(async () => {
     if (!shown || busy) return;

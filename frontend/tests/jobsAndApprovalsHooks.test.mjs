@@ -329,6 +329,96 @@ test("useApprovalQueue：非桌面端零请求；勾选锁、换卡/急停清勾
   });
 });
 
+test("A4 useApprovalQueue：空跑变化清空现场确认勾选，批准请求携带卡片显示的 expected_dry_run", async () => {
+  const { useApprovalQueue } = await ssrLoadModule("/src/approvals/useApprovalQueue.js");
+
+  await withMockBrowser({}, async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const approveBodies = [];
+    let currentDryRun = { enabled: true, max_feed_mm_min: 1500 };
+
+    const host = createHookHost((props) =>
+      useApprovalQueue({
+        open: true,
+        enabledOverride: true,
+        dryRunStatus: props.dryRunStatus,
+        getJsonFn: async () => ({
+          ok: true,
+          data: {
+            success: true,
+            result: {
+              server_time: nowSec,
+              ttl_seconds: 120,
+              approvals: [
+                {
+                  approval_id: "apr-a4-1",
+                  kind: "workflow_confirm_send",
+                  target_record: "wf-a4-1",
+                  status: "pending",
+                  expires_at: nowSec + 120,
+                  digest: "e".repeat(64),
+                  summary: "雕刻木牌",
+                },
+              ],
+            },
+          },
+        }),
+        postJsonFn: async (url, body) => {
+          if (url === "/api/workflow") {
+            return { ok: true, data: { success: true, result: { workflow_id: body.workflow_id } } };
+          }
+          if (url.endsWith("/approve")) {
+            approveBodies.push(body);
+            return {
+              ok: false,
+              status: 409,
+              data: {
+                success: false,
+                result: "空跑已关闭",
+                detail: { error_code: "dry_run_required_but_disabled" },
+              },
+            };
+          }
+          return { ok: true, data: { success: true, result: {} } };
+        },
+        fetchPreviewFn: async () => "",
+      }),
+    );
+
+    try {
+      host.render({ dryRunStatus: currentDryRun });
+      await flushTick(30);
+      assert.equal(host.current().shown?.approval_id, "apr-a4-1");
+      assert.match(host.current().dryRunNotice, /空跑/);
+
+      // 1. 勾选现场确认后，空跑被关掉 -> 必须立即清掉勾选
+      host.current().setChecked(true);
+      await flushTick(10);
+      assert.equal(host.current().checked, true);
+
+      currentDryRun = { enabled: false };
+      host.render({ dryRunStatus: currentDryRun });
+      await flushTick(10);
+      assert.equal(host.current().checked, false, "空跑状态变化必须清掉已勾选的现场确认");
+
+      // 2. 空跑重新开启并重新勾选，点批准 -> 必须带 expected_dry_run: true；后端拒批显示明确原因
+      currentDryRun = { enabled: true, max_feed_mm_min: 1500 };
+      host.render({ dryRunStatus: currentDryRun });
+      await flushTick(10);
+      host.current().setChecked(true);
+      await flushTick(10);
+      await host.current().approve();
+      await flushTick(10);
+      assert.equal(approveBodies.length, 1);
+      assert.equal(approveBodies[0].digest, "e".repeat(64));
+      assert.equal(approveBodies[0].expected_dry_run, true, "批准时必须携带卡片显示的空跑状态");
+      assert.match(host.current().failure?.text || "", /空跑/);
+    } finally {
+      host.unmount();
+    }
+  });
+});
+
 // ============================================================================
 // 3. jobs/useTrackedJob.js：workflow/calibration 轮询、取消与顶栏急停认领
 // ============================================================================

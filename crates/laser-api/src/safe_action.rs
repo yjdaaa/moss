@@ -2265,6 +2265,14 @@ impl ApiService {
                 "host_shutting_down",
             );
         }
+        let require_dry_run = object.get("require_dry_run").and_then(|v| v.as_bool()) == Some(true);
+        if require_dry_run && !self.is_dry_run_active() {
+            return failed(
+                400,
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG.into(),
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+            );
+        }
         if self.is_dry_run_active()
             && let Err(hit) = laser_device::check_gcode_lines_for_dry_run(&lines)
         {
@@ -2438,6 +2446,16 @@ impl ApiService {
             (transport, recyclable_raw, job)
         };
         let is_dry_run = transport.dry_run_policy().is_some();
+        if require_dry_run && !is_dry_run {
+            if let Ok(mut jobs) = self.active_jobs.lock() {
+                jobs.remove(&job_id);
+            }
+            return failed(
+                400,
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG.into(),
+                crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+            );
+        }
         struct ActivePreflightCleanup {
             active_jobs: ActiveJobs,
             uncertain_jobs: UncertainJobs,
