@@ -604,6 +604,248 @@ export function detectDuplicateBurns(segments, {
   };
 }
 
+/**
+ * 在填充/光栅刀路中区分「平行等距成组的扫描填充线」与「轮廓描边/其他出光线段」，
+ * 并检出所有不属于扫描填充、却落在应刻区域真实外边界内部的「内部重复描线」（方向不限）。
+ *
+ * 区分依据（与 G-code 生成实现无关，纯几何判据）：
+ * 1. 主扫描角 θ_scan：按出光长度直方图找到主方向（精度 1°），夹角 > 2° 的线段必非扫描线；
+ * 2. 多方向连续链排除：扫描线两端由关光空走/滑行隔开（最多接极短的 ≤ 2×线距 换行短步）；
+ *    若某线段与其他非主方向的长出光边（> 2×线距）首尾连续相接（如矩形/多边形闭合描边），即使其方向碰巧平行于扫描角，也判定为描边；
+ * 3. 等距格点检验：真正扫描线的法向坐标构成间距为 lineSpacingMm（容差 ±0.015 mm）的平行行族（至少 4 行成组、覆盖总出光 ≥ 35%）。
+ */
+export function detectInteriorNonScanlineStrokes(segments, {
+  expectedMask,
+  distInsideExpectedPx,
+  grid,
+  lineSpacingMm = 0.1,
+  edgeBandMm = 0.22,
+} = {}) {
+  const empty = {
+    hasScanlinePattern: false,
+    scanAngleDeg: null,
+    scanlineCount: 0,
+    nonScanlineCount: 0,
+    interiorStrokeLengthMm: 0,
+    interiorStrokeSegments: [],
+    basis: "未检测到平行等距扫描线族（如沿轮廓填模式），跳过扫描/描边分离",
+  };
+  const n = segments.length;
+  if (n < 4) return empty;
+
+  // 1. 长度加权角度直方图（0..179°）
+  const bins = new Float64Array(180);
+  const segMeta = new Array(n);
+  let totalLen = 0;
+  for (let i = 0; i < n; i += 1) {
+    const s = segments[i];
+    const dx = s.x2 - s.x1;
+    const dy = s.y2 - s.y1;
+    const len = Math.hypot(dx, dy);
+    totalLen += len;
+    let ang = Math.atan2(dy, dx);
+    if (ang < 0) ang += Math.PI;
+    if (ang >= Math.PI) ang -= Math.PI;
+    const deg = Math.min(179, Math.floor((ang * 180) / Math.PI));
+    bins[deg] += len;
+    segMeta[i] = { len, ang, deg };
+  }
+  if (totalLen <= 1e-6) return empty;
+
+  let bestBin = 0;
+  for (let b = 1; b < 180; b += 1) {
+    if (bins[b] > bins[bestBin]) bestBin = b;
+  }
+
+  // 在主峰 ±2° 内计算精确主扫描角 θ_scan（双倍角矢量平均处理 0°/180° 环绕）
+  let sumCos2 = 0;
+  let sumSin2 = 0;
+  let alignedLen = 0;
+  for (let i = 0; i < n; i += 1) {
+    const diff = Math.min(
+      Math.abs(segMeta[i].deg - bestBin),
+      180 - Math.abs(segMeta[i].deg - bestBin),
+    );
+    if (diff <= 2) {
+      sumCos2 += segMeta[i].len * Math.cos(2 * segMeta[i].ang);
+      sumSin2 += segMeta[i].len * Math.sin(2 * segMeta[i].ang);
+      alignedLen += segMeta[i].len;
+    }
+  }
+  if (alignedLen / totalLen < 0.35) return empty;
+
+  let scanAngle = 0.5 * Math.atan2(sumSin2, sumCos2);
+  if (scanAngle < 0) scanAngle += Math.PI;
+  const dirX = Math.cos(scanAngle);
+  const dirY = Math.sin(scanAngle);
+  const normX = -dirY;
+  const normY = dirX;
+  const angleSinTol = Math.sin((2.5 * Math.PI) / 180); // 2.5°
+
+  const isParallel = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const s = segments[i];
+    if (segMeta[i].len <= 1e-9) continue;
+    const cross = Math.abs(((s.x2 - s.x1) * dirY - (s.y2 - s.y1) * dirX) / segMeta[i].len);
+    if (cross <= angleSinTol) isParallel[i] = 1;
+  }
+
+  // 2. 将首尾相连的出光线段分链：若同一连续出光链包含长度 > 2*lineSpacingMm 的非平行边，则整条链属于描边轮廓
+  const chainOf = new Int32Array(n);
+  const chainHasLongNonParallel = [];
+  const connectTol = 0.01;
+  const longNonParallelMm = Math.max(lineSpacingMm * 2.2, 0.25);
+  let curChain = 0;
+  chainHasLongNonParallel.push(!isParallel[0] && segMeta[0].len > longNonParallelMm);
+  chainOf[0] = 0;
+  for (let i = 1; i < n; i += 1) {
+    const prev = segments[i - 1];
+    const cur = segments[i];
+    const connected = Math.hypot(cur.x1 - prev.x2, cur.y1 - prev.y2) <= connectTol;
+    if (!connected) {
+      curChain += 1;
+      chainHasLongNonParallel.push(false);
+    }
+    chainOf[i] = curChain;
+    if (!isParallel[i] && segMeta[i].len > longNonParallelMm) {
+      chainHasLongNonParallel[curChain] = true;
+    }
+  }
+
+  // 3. 在候选平行扫描线段中按法向坐标聚类行，核验是否存在间距 = lineSpacingMm 的等距行族
+  const rowKeys = [];
+  const rowCoordOfSeg = new Float64Array(n);
+  const candidateRows = new Map();
+  for (let i = 0; i < n; i += 1) {
+    if (!isParallel[i] || chainHasLongNonParallel[chainOf[i]]) continue;
+    const s = segments[i];
+    const p = ((s.x1 + s.x2) / 2) * normX + ((s.y1 + s.y2) / 2) * normY;
+    rowCoordOfSeg[i] = p;
+    const bucket = Math.round(p / 0.005);
+    if (!candidateRows.has(bucket)) {
+      candidateRows.set(bucket, p);
+      rowKeys.push(p);
+    }
+  }
+  rowKeys.sort((a, b) => a - b);
+
+  // 合并间距 <= 0.01 mm 的同一行坐标
+  const uniqueRows = [];
+  for (const p of rowKeys) {
+    if (uniqueRows.length === 0 || p - uniqueRows[uniqueRows.length - 1] > 0.01) {
+      uniqueRows.push(p);
+    }
+  }
+
+  // 检查哪些行具有间距为 1× 或 2× lineSpacingMm（容差 ±0.015 mm）的等距邻居行
+  const spacingTol = Math.max(0.015, lineSpacingMm * 0.15);
+  const onLatticeRow = new Set();
+  for (let r = 0; r < uniqueRows.length; r += 1) {
+    const pr = uniqueRows[r];
+    let hasNeighbor = false;
+    for (let k = Math.max(0, r - 4); k <= Math.min(uniqueRows.length - 1, r + 4); k += 1) {
+      if (k === r) continue;
+      const diff = Math.abs(uniqueRows[k] - pr);
+      if (Math.abs(diff - lineSpacingMm) <= spacingTol || Math.abs(diff - 2 * lineSpacingMm) <= spacingTol) {
+        hasNeighbor = true;
+        break;
+      }
+    }
+    if (hasNeighbor) onLatticeRow.add(r);
+  }
+  if (onLatticeRow.size < 4) return empty;
+
+  const isScanline = new Uint8Array(n);
+  let scanlineCount = 0;
+  let nonScanlineCount = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (isParallel[i] && !chainHasLongNonParallel[chainOf[i]]) {
+      const p = rowCoordOfSeg[i];
+      // 二分找最近的 uniqueRows 索引
+      let lo = 0;
+      let hi = uniqueRows.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (uniqueRows[mid] < p) lo = mid + 1;
+        else hi = mid;
+      }
+      let matched = false;
+      for (const idx of [lo - 1, lo, lo + 1]) {
+        if (idx >= 0 && idx < uniqueRows.length && onLatticeRow.has(idx) && Math.abs(uniqueRows[idx] - p) <= 0.015) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) {
+        isScanline[i] = 1;
+        scanlineCount += 1;
+        continue;
+      }
+    }
+    nonScanlineCount += 1;
+  }
+
+  // 4. 检测所有非扫描出光线段中落在应刻区域内部（距合并后外边界/孔边 > edgeBandMm）的子段
+  const { width, height, pixelMm } = grid;
+  const edgeBandPx = edgeBandMm * grid.pxPerMm;
+  const sampleStepMm = Math.min(pixelMm, 0.05);
+  let interiorStrokeLengthMm = 0;
+  const interiorStrokeSegments = [];
+
+  for (let i = 0; i < n; i += 1) {
+    if (isScanline[i]) continue;
+    const s = segments[i];
+    const len = segMeta[i].len;
+    if (len <= 1e-6) continue;
+    const steps = Math.max(1, Math.ceil(len / sampleStepMm));
+    const stepLen = len / steps;
+
+    let runStart = null;
+    for (let k = 0; k <= steps; k += 1) {
+      const t = k / steps;
+      const x = s.x1 + (s.x2 - s.x1) * t;
+      const y = s.y1 + (s.y2 - s.y1) * t;
+      const [gc, gr] = mmToGrid(grid, x, y);
+      const col = Math.round(gc);
+      const row = Math.round(gr);
+      let isDeepInterior = false;
+      if (col >= 0 && col < width && row >= 0 && row < height) {
+        const idx = row * width + col;
+        if (expectedMask[idx] && distInsideExpectedPx[idx] > edgeBandPx) {
+          isDeepInterior = true;
+        }
+      }
+      if (isDeepInterior) {
+        if (runStart === null) runStart = [x, y];
+        if (k < steps) interiorStrokeLengthMm += stepLen;
+      } else if (runStart !== null) {
+        const prevT = Math.max(0, (k - 1) / steps);
+        const ex = s.x1 + (s.x2 - s.x1) * prevT;
+        const ey = s.y1 + (s.y2 - s.y1) * prevT;
+        if (Math.hypot(ex - runStart[0], ey - runStart[1]) >= 0.05 && interiorStrokeSegments.length < 2000) {
+          interiorStrokeSegments.push({ x1: runStart[0], y1: runStart[1], x2: ex, y2: ey });
+        }
+        runStart = null;
+      }
+    }
+    if (runStart !== null) {
+      if (Math.hypot(s.x2 - runStart[0], s.y2 - runStart[1]) >= 0.05 && interiorStrokeSegments.length < 2000) {
+        interiorStrokeSegments.push({ x1: runStart[0], y1: runStart[1], x2: s.x2, y2: s.y2 });
+      }
+    }
+  }
+
+  return {
+    hasScanlinePattern: true,
+    scanAngleDeg: Number(((scanAngle * 180) / Math.PI).toFixed(1)),
+    scanlineCount,
+    nonScanlineCount,
+    interiorStrokeLengthMm: Number(interiorStrokeLengthMm.toFixed(4)),
+    interiorStrokeSegments,
+    basis: `主扫描角 ${((scanAngle * 180) / Math.PI).toFixed(1)}°（${onLatticeRow.size} 条间距 ${lineSpacingMm.toFixed(2)} mm 等距行族，扫描段 ${scanlineCount} 条 / 非扫描段 ${nonScanlineCount} 条）；非扫描段距合并外边界 > ${edgeBandMm.toFixed(2)} mm 判内部重复描线`,
+  };
+}
+
 // ---------- 6. 容差定义（含明确物理/算法依据，绝不为了通过而放宽） ----------
 
 export function buildTolerances({
@@ -1144,62 +1386,76 @@ export function compareGeometry({
 
   // 7. 重复刻检测
   // - 轮廓/切割模式：所有共线重迭均计入重复刻；
-  // - 填充模式（Fill + Line）：单条水平扫描线偶发紧贴单条水平外框边（间距 ≤ 0.03 mm）属正常双层工艺，
-  //   而内部扫描线重迭（距边界 > 线距）、非水平边重迭或同一条边出现 3 重及以上覆盖必为真正重复刻。
+  // - 填充模式（Fill + Line）：
+  //   (a) 平行等距扫描线分离：凡不属于扫描填充、却落在合并后应刻区域内部（距真实外边界 > edgeBandMm）的出光线段，
+  //       不论水平/垂直/斜向，全部计入「内部重复描线」（严格绝对上限 0.50 mm）；
+  //   (b) 共线重迭：紧贴外框豁免仅限真正贴着合并后外边界（distFromBoundaryMm <= boundaryBandMm）的 2 重平行扫描+描边，
+  //       内部共线重迭、非扫描方向重迭或 ≥3 重覆盖均计入重复刻。
   const rawDup = detectDuplicateBurns(segments);
   let effectiveDupLengthMm = rawDup.duplicateLengthMm;
   let effectiveDupSegments = rawDup.duplicateSegments;
   let fillEdgeAdjacentMm = 0;
+  let interiorStroke = null;
 
-  if (expected.kind === "fill" && rawDup.duplicateSegments.length > 0) {
+  if (expected.kind === "fill") {
     const invExp = new Uint8Array(expectedMask.length);
     for (let i = 0; i < expectedMask.length; i += 1) invExp[i] = expectedMask[i] ? 0 : 1;
     const distInsidePx = exactEuclideanDistanceTransform(invExp, width, height);
-    const boundaryBandMm = Math.max(lineSpacingMm * 1.1, pixelMm * 2);
 
-    const trueDupSegs = [];
-    let trueDupLen = 0;
-    let edgeAdjLen = 0;
+    interiorStroke = detectInteriorNonScanlineStrokes(segments, {
+      expectedMask,
+      distInsideExpectedPx: distInsidePx,
+      grid,
+      lineSpacingMm,
+      edgeBandMm: tolerances.edgeBandMm,
+    });
 
-    // 统计每条重迭子段附近的共线原始段数量（>=3 表示水平边自身也被描了多次）
-    for (const ds of rawDup.duplicateSegments) {
-      const len = Math.hypot(ds.x2 - ds.x1, ds.y2 - ds.y1);
-      if (len <= 1e-6) continue;
-      const isHorizontal = Math.abs(ds.y2 - ds.y1) / len <= 0.087;
-      const midX = (ds.x1 + ds.x2) / 2;
-      const midY = (ds.y1 + ds.y2) / 2;
-      const [mc, mr] = mmToGrid(grid, midX, midY);
-      const col = Math.min(width - 1, Math.max(0, Math.round(mc)));
-      const row = Math.min(height - 1, Math.max(0, Math.round(mr)));
-      const idx = row * width + col;
-      const distFromBoundaryMm = Math.max(distInsidePx[idx], distToExpectedPx[idx]) * pixelMm;
+    if (rawDup.duplicateSegments.length > 0) {
+      const boundaryBandMm = Math.max(lineSpacingMm * 1.1, pixelMm * 2);
+      const trueDupSegs = [];
+      let trueDupLen = 0;
+      let edgeAdjLen = 0;
 
-      let coveringCount = 0;
-      if (isHorizontal && distFromBoundaryMm <= boundaryBandMm) {
-        const ux = (ds.x2 - ds.x1) / len;
-        const uy = (ds.y2 - ds.y1) / len;
-        for (const s of segments) {
-          const sl = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
-          if (sl < 0.05) continue;
-          const cross = Math.abs((s.x2 - s.x1) * uy - (s.y2 - s.y1) * ux) / sl;
-          if (cross > 0.087) continue;
-          const perp = Math.abs((midX - s.x1) * uy - (midY - s.y1) * ux);
-          if (perp > 0.035) continue;
-          const t = ((midX - s.x1) * (s.x2 - s.x1) + (midY - s.y1) * (s.y2 - s.y1)) / (sl * sl);
-          if (t >= -0.05 && t <= 1.05) coveringCount += 1;
+      for (const ds of rawDup.duplicateSegments) {
+        const len = Math.hypot(ds.x2 - ds.x1, ds.y2 - ds.y1);
+        if (len <= 1e-6) continue;
+        const isHorizontal = Math.abs(ds.y2 - ds.y1) / len <= 0.087;
+        const midX = (ds.x1 + ds.x2) / 2;
+        const midY = (ds.y1 + ds.y2) / 2;
+        const [mc, mr] = mmToGrid(grid, midX, midY);
+        const col = Math.min(width - 1, Math.max(0, Math.round(mc)));
+        const row = Math.min(height - 1, Math.max(0, Math.round(mr)));
+        const idx = row * width + col;
+        // 紧贴外框豁免严格只看「合并后应刻掩码」的真实外边界/孔边距离
+        const distFromMergedBoundaryMm = Math.max(distInsidePx[idx], distToExpectedPx[idx]) * pixelMm;
+
+        let coveringCount = 0;
+        if (isHorizontal && distFromMergedBoundaryMm <= boundaryBandMm) {
+          const ux = (ds.x2 - ds.x1) / len;
+          const uy = (ds.y2 - ds.y1) / len;
+          for (const s of segments) {
+            const sl = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+            if (sl < 0.05) continue;
+            const cross = Math.abs((s.x2 - s.x1) * uy - (s.y2 - s.y1) * ux) / sl;
+            if (cross > 0.087) continue;
+            const perp = Math.abs((midX - s.x1) * uy - (midY - s.y1) * ux);
+            if (perp > 0.035) continue;
+            const t = ((midX - s.x1) * (s.x2 - s.x1) + (midY - s.y1) * (s.y2 - s.y1)) / (sl * sl);
+            if (t >= -0.05 && t <= 1.05) coveringCount += 1;
+          }
+        }
+
+        if (!isHorizontal || distFromMergedBoundaryMm > boundaryBandMm || coveringCount >= 3) {
+          trueDupLen += len;
+          trueDupSegs.push(ds);
+        } else {
+          edgeAdjLen += len;
         }
       }
-
-      if (!isHorizontal || distFromBoundaryMm > boundaryBandMm || coveringCount >= 3) {
-        trueDupLen += len;
-        trueDupSegs.push(ds);
-      } else {
-        edgeAdjLen += len;
-      }
+      effectiveDupLengthMm = Number(trueDupLen.toFixed(4));
+      effectiveDupSegments = trueDupSegs;
+      fillEdgeAdjacentMm = Number(edgeAdjLen.toFixed(4));
     }
-    effectiveDupLengthMm = Number(trueDupLen.toFixed(4));
-    effectiveDupSegments = trueDupSegs;
-    fillEdgeAdjacentMm = Number(edgeAdjLen.toFixed(4));
   }
 
   const totalBurnLen = actualParsed.stats?.totalBurnLengthMm || 0;
@@ -1210,6 +1466,16 @@ export function compareGeometry({
       `检测到重复刻：共线重迭出光长度 ${effectiveDupLengthMm.toFixed(2)} mm（占总出光 ${(effectiveDupRatio * 100).toFixed(1)}%，上限 ${dupLimitMm.toFixed(2)} mm）`,
     );
   }
+  const interiorStrokeLimitMm = 0.50;
+  if (expectedPasses <= 1 && interiorStroke && interiorStroke.interiorStrokeLengthMm > interiorStrokeLimitMm) {
+    failures.push(
+      `检测到填充内部重复描线：非扫描出光线落在已填满区域内部 ${interiorStroke.interiorStrokeLengthMm.toFixed(2)} mm（共 ${interiorStroke.interiorStrokeSegments.length} 段，上限 ${interiorStrokeLimitMm.toFixed(2)} mm；${interiorStroke.basis}）`,
+    );
+  }
+  const allHighlightedDupSegments = [
+    ...effectiveDupSegments,
+    ...(interiorStroke?.interiorStrokeSegments || []),
+  ];
 
   return {
     passed: failures.length === 0,
@@ -1251,6 +1517,17 @@ export function compareGeometry({
         ratio: effectiveDupRatio,
         pairs: effectiveDupSegments.length,
         fillEdgeAdjacentMm,
+        interiorStrokeLengthMm: interiorStroke?.interiorStrokeLengthMm ?? 0,
+        interiorStrokeSegments: interiorStroke?.interiorStrokeSegments?.length ?? 0,
+        scanlineClassification: interiorStroke
+          ? {
+              hasScanlinePattern: interiorStroke.hasScanlinePattern,
+              scanAngleDeg: interiorStroke.scanAngleDeg,
+              scanlineCount: interiorStroke.scanlineCount,
+              nonScanlineCount: interiorStroke.nonScanlineCount,
+              basis: interiorStroke.basis,
+            }
+          : null,
       },
       grid: {
         width,
@@ -1267,7 +1544,7 @@ export function compareGeometry({
       distToExpectedPx,
       distToActualPx: expected.kind === "fill" ? exactEuclideanDistanceTransform(actualBurnMask, width, height) : distToActualCenterPx,
       matchTolPx: (expected.kind === "outline" ? tolerances.maxContourDistMm : tolerances.edgeBandMm) * grid.pxPerMm,
-      duplicateSegments: effectiveDupSegments,
+      duplicateSegments: allHighlightedDupSegments,
       holes: holeReports.length > 0 ? findEnclosedHoles(expectedMask, grid, 0.25) : [],
     },
   };

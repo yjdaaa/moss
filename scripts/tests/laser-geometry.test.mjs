@@ -376,6 +376,37 @@ test("变异验证（填充+孔洞+白色遮挡）：原样通过；把孔填掉
   assert.equal(rDupFill.passed, false, "填充内部重复扫描必须判不通过");
   assert.ok(rDupFill.metrics.duplicateBurn.lengthMm > 50, `应检出内部重复扫长度 > 50 mm，实际 ${rDupFill.metrics.duplicateBurn.lengthMm}`);
 
+  // 5c. M1：填充内部垂直/斜向/水平非扫描描边（方向不限，模拟重叠矩形残留内部描边）必须全部判不通过
+  const verticalInnerStroke = gcodeFromPolylines([...scanPolys, [[4, 2], [4, 18]]]);
+  const rVertStroke = compareGeometry({
+    expected,
+    actualParsed: parseGcodeGeometry(verticalInnerStroke),
+    sourceKind: "draw",
+    lineSpacingMm: spacing,
+  });
+  assert.equal(rVertStroke.passed, false, "填充内部垂直描边必须判不通过");
+  assert.ok(rVertStroke.metrics.duplicateBurn.interiorStrokeLengthMm > 14, `内部垂直描边长度应 > 14 mm，实际 ${rVertStroke.metrics.duplicateBurn.interiorStrokeLengthMm}`);
+
+  const diagInnerStroke = gcodeFromPolylines([...scanPolys, [[1, 1], [6, 18]]]);
+  const rDiagStroke = compareGeometry({
+    expected,
+    actualParsed: parseGcodeGeometry(diagInnerStroke),
+    sourceKind: "draw",
+    lineSpacingMm: spacing,
+  });
+  assert.equal(rDiagStroke.passed, false, "填充内部斜向描边必须判不通过");
+  assert.ok(rDiagStroke.metrics.duplicateBurn.interiorStrokeLengthMm > 14);
+
+  const innerBoxStroke = gcodeFromPolylines([...scanPolys, [[1, 1], [6, 1], [6, 5], [1, 5], [1, 1]]]);
+  const rBoxStroke = compareGeometry({
+    expected,
+    actualParsed: parseGcodeGeometry(innerBoxStroke),
+    sourceKind: "draw",
+    lineSpacingMm: spacing,
+  });
+  assert.equal(rBoxStroke.passed, false, "填充内部完整矩形描边（含水平边）必须判不通过");
+  assert.ok(rBoxStroke.metrics.duplicateBurn.interiorStrokeLengthMm > 16);
+
   // 6. 差异图 PNG 编码合法（含 PNG 魔数）
   const pngBuf = renderDiffPng(okRes.diffData);
   assert.ok(pngBuf.length > 200);
