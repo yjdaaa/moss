@@ -1121,6 +1121,56 @@ test("续修 #1：probeLocalLaserWeb 只认 laser_connected===true，请求失�
   }
 });
 
+test("M1：旧版 MOSS 缺少 laser_bench_dry_run_enforced=true 时，probeLocalLaserWeb 与 run laser.dryrun 必须拒绝并提示更新 MOSS（零运动请求）", async () => {
+  const rtDir = makeTempDir("moss-m1-old-laser-");
+  const motionHits = [];
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/api/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (rec.path === "/api/system/info") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          success: true,
+          result: {
+            version: "0.6.0-old",
+            laser_connected: true,
+            laser_dry_run_enabled: true,
+          },
+        }),
+      );
+      return;
+    }
+    if (rec.path === "/api/jobs/stop-targets") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, result: { jobs: [] } }));
+      return;
+    }
+    motionHits.push(`${rec.method} ${rec.path}`);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: true, result: {} }));
+  });
+  try {
+    writeFileSync(join(rtDir, "settings.json"), JSON.stringify({ web_port: server.port }), "utf8");
+    const probed = await probeLocalLaserWeb({ runtimeDir: rtDir });
+    assert.equal(probed.reachable, true);
+    assert.equal(probed.laser_bench_dry_run_enforced, false);
+
+    const runRes = await executeAiTest(["run", "laser.dryrun", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(runRes.exitCode, 3, `旧版 MOSS 必须按 not_tested(3) 拒绝，实际：${JSON.stringify(runRes.payload)}`);
+    assert.equal(runRes.payload.status, "not_tested");
+    const combinedMsg = `${runRes.payload.not_tested?.[0]?.reason || ""} ${runRes.payload.not_tested?.[0]?.next_step || ""}`;
+    assert.match(combinedMsg, /请先更新\s*MOSS/, `必须提示请先更新 MOSS，实际：${combinedMsg}`);
+    assert.deepEqual(motionHits, [], `旧版 MOSS 阻断时绝不得发出任何运动/设备请求，实际：${motionHits.join(", ")}`);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
 test("续修 #2：first_token_ms 不造假，headers_ms/first_reasoning_ms/first_audio_ms/prepare_ms 各自本名成列", async () => {
   const rtDir = makeTempDir("moss-no-fake-ft-");
   const server = await startFakeDebugServer((rec, _req, res) => {

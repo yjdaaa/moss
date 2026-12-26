@@ -497,6 +497,7 @@ impl ApiService {
                 "process_trace_enabled": process_trace_enabled,
                 "process_trace_low_disk": process_trace_low_disk,
                 "laser_dry_run_enabled": dry_run.enabled,
+                "laser_bench_dry_run_enforced": true,
                 "dry_run_max_feed_mm_min": dry_run.max_feed_mm_min,
                 "laser_dry_run_effective_max_feed_mm_min": dry_run.effective_max_feed_mm_min,
                 "laser_dry_run_remaining_seconds": dry_run.remaining_seconds,
@@ -988,6 +989,7 @@ impl ApiService {
                     "设置已保存，将在下次启动时生效"
                 },
                 "laser_dry_run_enabled": dry_run.enabled,
+                "laser_bench_dry_run_enforced": true,
                 "dry_run_max_feed_mm_min": dry_run.max_feed_mm_min,
                 "laser_dry_run_effective_max_feed_mm_min": dry_run.effective_max_feed_mm_min,
                 "laser_dry_run_remaining_seconds": dry_run.remaining_seconds,

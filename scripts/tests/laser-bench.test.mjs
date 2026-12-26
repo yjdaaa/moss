@@ -1241,6 +1241,7 @@ test("LB3: laser-dryrun-bench 预检失败非 0 退出，开启空跑后经模�
           success: true,
           result: {
             laser_dry_run_enabled: dryRunEnabled,
+            laser_bench_dry_run_enforced: true,
             dry_run_max_feed_mm_min: 2000,
             laser_dry_run_effective_max_feed_mm_min: 1000,
             laser_dry_run_remaining_seconds: dryRunEnabled ? 3500 : 0,
@@ -1416,6 +1417,7 @@ test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings
           success: true,
           result: {
             laser_dry_run_enabled: true,
+            laser_bench_dry_run_enforced: true,
             dry_run_max_feed_mm_min: 2000,
             laser_dry_run_effective_max_feed_mm_min: 1000,
             laser_dry_run_remaining_seconds: 3500,
@@ -1562,6 +1564,7 @@ test("r140: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退
           success: true,
           result: {
             laser_dry_run_enabled: true,
+            laser_bench_dry_run_enforced: true,
             dry_run_max_feed_mm_min: 2000,
             laser_dry_run_effective_max_feed_mm_min: 1000,
           },
@@ -1701,6 +1704,7 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
             success: true,
             result: {
               laser_dry_run_enabled: true,
+              laser_bench_dry_run_enforced: true,
               dry_run_max_feed_mm_min: 2000,
               laser_dry_run_effective_max_feed_mm_min: 1000,
             },
@@ -2112,5 +2116,70 @@ test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / 
     }
   }
 
+  rmSync(tempRoot, { recursive: true, force: true });
+});
+
+test("M1: 新 L2 脚本连旧版 MOSS（缺 laser_bench_dry_run_enforced 或为 false）直接预检阻断，提示更新 MOSS，零运动请求", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m1-old-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+
+  for (const [label, capabilityField] of [
+    ["missing", undefined],
+    ["false", false],
+  ]) {
+    const motionOrProbeHits = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      req.resume();
+      req.on("end", () => {
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          const result = {
+            version: "0.6.0-old",
+            laser_connected: true,
+            laser_dry_run_enabled: true,
+            dry_run_max_feed_mm_min: 2000,
+            laser_dry_run_effective_max_feed_mm_min: 1000,
+          };
+          if (capabilityField !== undefined) {
+            result.laser_bench_dry_run_enforced = capabilityField;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: true, result }));
+          return;
+        }
+        motionOrProbeHits.push(`${req.method} ${url.pathname}`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, result: { jobs: [], connected: true } }));
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${port}`,
+        runtimeDir,
+        outDir: join(tempRoot, `out-${label}`),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, `${label}: 连旧版 MOSS 绝不得退出 0`);
+      assert.equal(res.summary.precheckBlocked, true, `${label}: 必须在预检直接阻断`);
+      assert.match(
+        res.summary.precheckReason || "",
+        /请先更新\s*MOSS/,
+        `${label}: 阻断原因必须提示更新 MOSS，实际：${res.summary.precheckReason}`,
+      );
+      assert.deepEqual(
+        motionOrProbeHits,
+        [],
+        `${label}: 预检阻断后绝不得发出任何设备探测或运动类请求，实际：${motionOrProbeHits.join(", ")}`,
+      );
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
   rmSync(tempRoot, { recursive: true, force: true });
 });

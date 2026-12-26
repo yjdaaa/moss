@@ -893,6 +893,18 @@ export async function runDryRunBench(opts = {}) {
     return finalizeArchive({ precheckBlocked: true, precheckReason: reason });
   }
 
+  if (sysInfo.laser_bench_dry_run_enforced !== true) {
+    const reason =
+      "当前运行的 MOSS 版本不支持后端强制空跑门禁（缺少 laser_bench_dry_run_enforced=true），空跑到期后存在变真出光风险；请先更新 MOSS 后再运行 L2 空跑测试";
+    log(`[L2] 预检阻断：${reason}`);
+    return finalizeArchive({
+      precheckBlocked: true,
+      precheckReason: reason,
+      maxFeedMmMin: Number(sysInfo.dry_run_max_feed_mm_min) || 2000,
+      effectiveMaxFeedMmMin: Number(sysInfo.laser_dry_run_effective_max_feed_mm_min) || 1000,
+    });
+  }
+
   if (sysInfo.laser_dry_run_enabled !== true) {
     const reason =
       "空跑开关未开启：请在 MOSS 桌面端打开「AI 中心 › AI 测试与验收 › 激光雕刻机测试」，开启「允许 AI 真机空跑测试（不出光、限速）」后再重跑本脚本";
