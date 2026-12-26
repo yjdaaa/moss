@@ -136,19 +136,75 @@ pub fn describe_send_error_kind(is_connect: bool, is_timeout: bool) -> String {
     }
 }
 
-pub(super) fn read_limited_bytes(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReadStreamError {
+    Timeout,
+    Oversize,
+    Io(String),
+}
+
+impl ReadStreamError {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::Timeout => "响应读取超时".to_owned(),
+            Self::Oversize => "响应内容过大".to_owned(),
+            Self::Io(msg) => msg,
+        }
+    }
+}
+
+pub(super) fn io_error_is_timeout(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(req_err) = e.downcast_ref::<reqwest::Error>()
+            && req_err.is_timeout()
+        {
+            return true;
+        }
+        let lower = e.to_string().to_ascii_lowercase();
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+pub(super) fn read_limited_bytes_structured(
     response: reqwest::blocking::Response,
     limit: u64,
-) -> Result<Vec<u8>, String> {
+    deadline: Option<std::time::Instant>,
+) -> Result<Vec<u8>, ReadStreamError> {
     let mut bytes = Vec::new();
     response
         .take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "响应读取失败".to_owned())?;
+        .map_err(|err| {
+            if io_error_is_timeout(&err)
+                || deadline.is_some_and(|dl| std::time::Instant::now() >= dl)
+            {
+                ReadStreamError::Timeout
+            } else {
+                ReadStreamError::Io("响应读取失败".to_owned())
+            }
+        })?;
     if bytes.len() as u64 > limit {
-        return Err("响应内容过大".into());
+        return Err(ReadStreamError::Oversize);
     }
     Ok(bytes)
+}
+
+pub(super) fn read_limited_bytes(
+    response: reqwest::blocking::Response,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    read_limited_bytes_structured(response, limit, None).map_err(ReadStreamError::into_message)
 }
 
 pub(super) fn read_limited(response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {

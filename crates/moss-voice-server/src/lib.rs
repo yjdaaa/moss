@@ -316,6 +316,8 @@ pub struct ServerConfig {
     pub debug_process_trace: Option<Arc<dyn debug_api::ProcessTraceControl>>,
     /// n147 本机调试入口的只读离线合成横评回调（由宿主注入，不改设置、不影响会话、不下发设备）。
     pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
+    /// 宿主持有的本机调试令牌门禁（由宿主统一控制启停与 24 小时过期；省略时仅单测内创建本地门禁）。
+    pub debug_gate: Option<Arc<debug_api::DebugApiGate>>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
     pub timers: Arc<timer::TimerStore>,
     /// 端口遇 `AddrInUse` 时的短重试次数（默认 0：冷启动立报冲突；重启路径设为 5、每次间隔 200ms 吸收 Windows 端口释放延迟）。
@@ -374,6 +376,7 @@ impl Default for ServerConfig {
             wake_word_for_device: None,
             debug_process_trace: None,
             debug_tts_bench: None,
+            debug_gate: None,
             timers: Arc::new(timer::TimerStore::new()),
             bind_retry_attempts: 0,
             screen_card_style: ScreenCardStyle::MossHud,
@@ -1606,11 +1609,6 @@ pub struct VoiceServer {
     ws_port: u16,
     http_port: u16,
     mdns: Option<mdns_sd::ServiceDaemon>,
-    debug_listener: std::sync::Mutex<Option<(u16, tokio::sync::watch::Sender<bool>)>>,
-    /// 监听器任务真实存活期间持有的 OS 端口（仅在 axum::serve 退出释放 TcpListener 后经 Drop 清零，I1）。
-    debug_listener_live_port: Arc<std::sync::atomic::AtomicU16>,
-    /// 监听器任务真正退出释放套接字时触发的回调（用于异步同步最新自环拦截端口集合，覆盖手动关闭/过期/回滚，I1）。
-    debug_listener_exit_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 const BIND_RETRY_INTERVAL: Duration = Duration::from_millis(200);
@@ -1800,7 +1798,10 @@ impl VoiceServer {
             ws_connections: Arc::new(tokio::sync::Semaphore::new(64)),
             http_requests: Arc::new(tokio::sync::Semaphore::new(64)),
             firmware_downloads: Arc::new(tokio::sync::Semaphore::new(2)),
-            debug_gate: Arc::new(debug_api::DebugApiGate::new()),
+            debug_gate: config
+                .debug_gate
+                .clone()
+                .unwrap_or_else(|| Arc::new(debug_api::DebugApiGate::new())),
             bench_windows: debug_api::BenchWindowStore::new(),
             bench_window_changed: tokio::sync::Notify::new(),
             timers: config.timers.clone(),
@@ -1956,9 +1957,6 @@ impl VoiceServer {
             ws_port,
             http_port,
             mdns,
-            debug_listener: std::sync::Mutex::new(None),
-            debug_listener_live_port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
-            debug_listener_exit_hook: std::sync::Mutex::new(None),
         })
     }
 
@@ -2587,160 +2585,25 @@ impl VoiceServer {
         self.shared.bench_windows.last_closed_for(device_id)
     }
 
-    /// VA2 #4 热启动或更新本机 `127.0.0.1` 调试 HTTP 入口（不断开已连接小智会话）；返回实际监听端口。
-    pub fn enable_debug_api(
-        &self,
-        preferred_port: u16,
-        token: String,
-        issued_at: u64,
-        expires_at: u64,
-        on_expired: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) -> Result<u16, String> {
-        let Some(runtime) = self.runtime.as_ref() else {
-            return Err("内置语音服务未运行".into());
-        };
-        let shared_for_expiry = self.shared.clone();
-        let wrapped_expired: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            shared_for_expiry
-                .close_all_bench_windows(BenchWindowCloseReason::TokenExpired, "调试令牌已失效");
-            if let Some(cb) = on_expired.as_ref() {
-                cb();
-            }
-        });
-        self.shared.debug_gate.set_on_expired(Some(wrapped_expired));
-        self.shared.debug_gate.enable(token, issued_at, expires_at);
-        // 桌面主窗口重新开启调试开关视为用户重新授权：清除此前“立即结束测试”遗留的开窗拦截
+    /// 交出供宿主调试入口挂载语音专属路由（`/debug/v1/devices*`、`bench-window`、`turns`、`process-trace`、`tts/*`）的句柄。
+    pub fn debug_voice_handle(&self) -> debug_api::VoiceDebugHandle {
+        debug_api::VoiceDebugHandle {
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// 宿主持有的调试开关重新开启时通知语音服务清除 `user_stopped` 开窗拦截。
+    pub fn on_debug_enabled(&self) {
         self.shared.bench_windows.clear_user_stopped();
         self.shared.bench_window_changed.notify_waiters();
-        let mut slot = self
-            .debug_listener
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((port, _)) = slot.as_ref() {
-            return Ok(*port);
-        }
-        let (std_listener, actual_port) = debug_api::bind_loopback_listener(preferred_port)?;
-        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
-        let mut server_stop = self.shutdown.subscribe();
-        let app = debug_api::router(debug_api::DebugApiState {
-            shared: self.shared.clone(),
-            gate: self.shared.debug_gate.clone(),
-            trace_control: self.shared.config.debug_process_trace.clone(),
-            tts_bench: self.shared.config.debug_tts_bench.clone(),
-            active_laser_job: self.shared.config.active_laser_job.clone(),
-            wake_word_for_device: self.shared.config.wake_word_for_device.clone(),
-        });
-        let events = self.shared.clone();
-        let live_port_flag = self.debug_listener_live_port.clone();
-        let exit_hook = self
-            .debug_listener_exit_hook
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        live_port_flag.store(actual_port, std::sync::atomic::Ordering::SeqCst);
-        runtime.spawn(async move {
-            struct ClearPortOnDrop {
-                flag: Arc<std::sync::atomic::AtomicU16>,
-                port: u16,
-                on_exit: Option<Arc<dyn Fn() + Send + Sync>>,
-            }
-            impl Drop for ClearPortOnDrop {
-                fn drop(&mut self) {
-                    if self
-                        .flag
-                        .compare_exchange(
-                            self.port,
-                            0,
-                            std::sync::atomic::Ordering::SeqCst,
-                            std::sync::atomic::Ordering::SeqCst,
-                        )
-                        .is_ok()
-                        && let Some(cb) = self.on_exit.take()
-                    {
-                        cb();
-                    }
-                }
-            }
-            let _guard = ClearPortOnDrop {
-                flag: live_port_flag,
-                port: actual_port,
-                on_exit: exit_hook,
-            };
-            match tokio::net::TcpListener::from_std(std_listener) {
-                Ok(listener) => {
-                    let _ = axum::serve(
-                        listener,
-                        app.into_make_service_with_connect_info::<SocketAddr>(),
-                    )
-                    .with_graceful_shutdown(async move {
-                        tokio::select! {
-                            _ = stop_rx.wait_for(|stop| *stop) => {}
-                            _ = server_stop.wait_for(|stop| *stop) => {}
-                        }
-                    })
-                    .await;
-                }
-                Err(error) => events.state.event(
-                    EventRecord::error(DiagCategory::Network, "本机调试入口启动失败")
-                        .source(DiagSource::Moss)
-                        .detail(error.to_string()),
-                ),
-            }
-        });
-        *slot = Some((actual_port, stop_tx));
-        self.shared.state.event(
-            EventRecord::info(
-                DiagCategory::Config,
-                format!("本机 AI 调试注入入口已开启（仅监听 127.0.0.1:{actual_port}）"),
-            )
-            .source(DiagSource::Moss),
-        );
-        Ok(actual_port)
     }
 
-    /// 注册调试入口监听器真正退出释放套接字后的回调，供上层同步自环端口拦截集合（I1）。
-    pub fn set_debug_listener_exit_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
-        if let Ok(mut guard) = self.debug_listener_exit_hook.lock() {
-            *guard = hook;
-        }
-    }
-
-    /// VA2 #4 立即作废令牌、关闭全部测试时间窗并关闭本机调试入口（不断开已连接小智会话）。
-    pub fn disable_debug_api(&self) {
-        self.shared.debug_gate.disable();
-        self.shared
-            .close_all_bench_windows(BenchWindowCloseReason::DebugDisabled, "调试开关已关闭");
+    /// 宿主持有的调试开关关闭或令牌过期时通知语音服务关闭全部测试时间窗并回收离线合成横评子进程。
+    pub fn on_debug_disabled(&self, kind: BenchWindowCloseReason, reason: &str) {
+        self.shared.close_all_bench_windows(kind, reason);
         if let Some(bench) = self.shared.config.debug_tts_bench.as_ref() {
             bench.reset_workers();
         }
-        if let Ok(mut slot) = self.debug_listener.lock()
-            && let Some((_, stop_tx)) = slot.take()
-        {
-            let _ = stop_tx.send(true);
-        }
-    }
-
-    /// 本机调试入口当前监听的回环端口；未开启或未运行时为 `None`。
-    pub fn debug_api_port(&self) -> Option<u16> {
-        self.shared.sync_bench_windows();
-        if !self.shared.debug_gate.snapshot().enabled {
-            return None;
-        }
-        self.bound_debug_api_port()
-    }
-
-    /// 本机调试入口实际仍处于监听状态的 OS 回环端口（忽略鉴权过期标志，仅在监听器任务真正退出释放套接字后变为 `None`），
-    /// 供自环 SSRF 拦截集合持续覆盖至监听器完全退出（I1）。
-    pub fn bound_debug_api_port(&self) -> Option<u16> {
-        if let Ok(slot) = self.debug_listener.lock()
-            && let Some((port, _)) = slot.as_ref()
-        {
-            return Some(*port);
-        }
-        let live = self
-            .debug_listener_live_port
-            .load(std::sync::atomic::Ordering::SeqCst);
-        (live > 0).then_some(live)
     }
 
     /// 通知所有会话结束并关闭运行时（最多等 2 秒）。
@@ -2749,7 +2612,13 @@ impl VoiceServer {
     }
 
     fn shutdown_now(&mut self) {
-        self.disable_debug_api();
+        self.shared.close_all_bench_windows(
+            BenchWindowCloseReason::DeviceDisconnected,
+            "内置语音服务已停止",
+        );
+        if let Some(bench) = self.shared.config.debug_tts_bench.as_ref() {
+            bench.reset_workers();
+        }
         self.shared.camera_preview.clear_all();
         for pending in self.shared.timers.drain_all() {
             let speech = if pending.content.is_empty() {

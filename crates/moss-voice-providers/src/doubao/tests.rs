@@ -544,6 +544,109 @@ async fn synthesis_failures_are_reported() {
     );
 }
 
+#[tokio::test]
+async fn doubao_tts_without_connection_reuse_never_retries_failed_session() {
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let sessions_bg = sessions.clone();
+    let server = serve(None, move |mut ws, conn_idx| {
+        let sessions = sessions_bg.clone();
+        async move {
+            let start_conn = recv_binary(&mut ws).await.unwrap();
+            assert_eq!(
+                bidirection::unmarshal(&start_conn).unwrap().event,
+                Some(bidirection::START_CONNECTION)
+            );
+            ws.send(WsMessage::Binary(
+                server_event(
+                    MsgType::FullServerResponse,
+                    bidirection::CONNECTION_STARTED,
+                    "c",
+                    b"{}",
+                )
+                .into(),
+            ))
+            .await
+            .unwrap();
+
+            // 每次收到 START_SESSION 计数：第 1 次成功出声，第 2 次在送出音频前报错
+            while let Some(raw) = recv_binary(&mut ws).await {
+                let msg = bidirection::unmarshal(&raw).unwrap();
+                if msg.event == Some(bidirection::START_SESSION) {
+                    let sid = msg.session_id.as_deref().unwrap_or("");
+                    let seq = sessions.fetch_add(1, Ordering::SeqCst);
+                    if seq == 0 {
+                        ws.send(WsMessage::Binary(
+                            server_event(
+                                MsgType::FullServerResponse,
+                                bidirection::SESSION_STARTED,
+                                sid,
+                                b"{}",
+                            )
+                            .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        let _ = recv_binary(&mut ws).await; // TASK_REQUEST
+                        let _ = recv_binary(&mut ws).await; // FINISH_SESSION
+                        let pcm = [1000i16, -1000i16]
+                            .into_iter()
+                            .flat_map(i16::to_le_bytes)
+                            .collect::<Vec<_>>();
+                        ws.send(WsMessage::Binary(
+                            server_event(MsgType::AudioOnlyServer, 352, sid, &pcm).into(),
+                        ))
+                        .await
+                        .unwrap();
+                        ws.send(WsMessage::Binary(
+                            server_event(
+                                MsgType::FullServerResponse,
+                                bidirection::SESSION_FINISHED,
+                                sid,
+                                br#"{"status_code":20000000}"#,
+                            )
+                            .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    } else {
+                        let _ = conn_idx;
+                        ws.send(WsMessage::Binary(
+                            server_error(45000001, "transient failure").into(),
+                        ))
+                        .await
+                        .unwrap();
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+
+    // 1. 默认模式（真实对话）：第 1 句把连接放回空闲池，第 2 句复用连接在未出音频前失败 -> 换新连接重发一次（合计 3 次会话：1 + 2）
+    let default_tts = DoubaoTts::new(&server.url, "k", "r", "v", 1.0).unwrap();
+    assert!(default_tts.synthesize("第一句").await.is_ok());
+    assert!(default_tts.synthesize("第二句").await.is_err());
+    assert_eq!(
+        sessions.load(Ordering::SeqCst),
+        3,
+        "默认模式复用连接失败时会重发一次（第 2 句发了 2 次会话）"
+    );
+
+    // 2. 测试路径禁用连接复用：第 1 句成功、第 2 句失败绝不重发（合计严格 2 次会话：1 + 1）
+    sessions.store(0, Ordering::SeqCst);
+    let no_reuse_tts = DoubaoTts::new(&server.url, "k", "r", "v", 1.0)
+        .unwrap()
+        .without_connection_reuse();
+    assert!(no_reuse_tts.synthesize("第一句").await.is_ok());
+    assert!(no_reuse_tts.synthesize("第二句").await.is_err());
+    assert_eq!(
+        sessions.load(Ordering::SeqCst),
+        2,
+        "禁用连接复用后第 2 句绝不得重发（每句至多 1 次会话）"
+    );
+}
+
 /// 真实服务的 TLS 与鉴权链路（不在常规测试中运行）：用假密钥连真实地址，应在 TLS 握手成功后被鉴权拒绝。
 /// `cargo test -p moss-voice-providers real_doubao_rejects_fake_key -- --ignored --nocapture`
 #[tokio::test]

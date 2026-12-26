@@ -385,11 +385,13 @@ export function aiBenchChecklistView(status) {
       statusText: debugInject.enabled
         ? debugInject.port
           ? `已开启（127.0.0.1:${debugInject.port}）`
-          : "已开启（等待服务启动）"
+          : "已开启（入口未就绪）"
         : "未开启",
       fixHint: debugInject.enabled
-        ? "已就绪；仅限本机 127.0.0.1，24 小时或关闭开关自动失效。"
-        : "打开右侧开关允许本机联调脚本连接（仅限 127.0.0.1，24 小时自动关，测试期间锁死激光动作）。",
+        ? debugInject.voiceRunning
+          ? "已就绪；仅限本机 127.0.0.1，24 小时最多 100 次可能收费的请求，关闭开关或到期自动失效。"
+          : "模型测试可用，真小智测试要先启动语音；仅限本机 127.0.0.1，24 小时最多 100 次可能收费的请求。"
+        : "打开右侧开关允许本机 AI 实测模型、5 步语音整链与小智联调（仅限 127.0.0.1，24 小时最多 100 次可能收费的请求，测试期间锁死激光动作）。",
       goto: { tab: "records", group: "ai-bench-hub", target: "voice-debug-inject-switch" },
     },
     {

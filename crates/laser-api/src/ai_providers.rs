@@ -19,16 +19,17 @@ use laser_runtime::jev_feedback::OfficialCloudJevOrigin;
 use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, CreateProviderInput, KeyAction, MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS,
     MODEL_CATALOG_MAX_DOWNLOAD_BYTES, MODEL_CATALOG_SYNC_URL, ModelCatalogSyncStatus,
-    ProviderRegistryError, RegistrySnapshot, SlotBindingInspection, UpdateProviderInput,
-    UpsertProviderModelInput, VoiceSlotProbeError, VoiceSlotProbeRequest,
-    active_public_model_catalog, cleanup_legacy_model_secrets, create_provider, delete_provider,
-    delete_provider_model, evaluate_registry_lifecycle, inspect_slot_binding,
-    merge_provider_models, now_ms, parse_slot_kind, provider_api_key_secret_name,
-    read_cached_model_catalog, read_model_catalog_auto_sync, read_model_catalog_sync_status,
-    read_provider_record, read_registry_snapshot, registry_write_lock, reveal_provider_api_key,
-    save_cached_model_catalog, set_slot_binding, should_run_model_catalog_auto_sync,
-    touch_model_catalog_last_checked, update_provider, upsert_provider_model,
-    verify_draft_outbound_url, verify_provider_outbound_target, write_model_catalog_auto_sync,
+    ProviderRegistryError, RegistrySnapshot, SlotBindingInspection, SlotProbeErrorCategory,
+    SlotProbeStages, UpdateProviderInput, UpsertProviderModelInput, VoiceSlotProbeError,
+    VoiceSlotProbeRequest, active_public_model_catalog, cleanup_legacy_model_secrets,
+    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
+    inspect_slot_binding, merge_provider_models, now_ms, parse_slot_kind,
+    provider_api_key_secret_name, read_cached_model_catalog, read_model_catalog_auto_sync,
+    read_model_catalog_sync_status, read_provider_record, read_registry_snapshot,
+    registry_write_lock, reveal_provider_api_key, save_cached_model_catalog, set_slot_binding,
+    should_run_model_catalog_auto_sync, touch_model_catalog_last_checked, update_provider,
+    upsert_provider_model, verify_draft_outbound_url, verify_provider_outbound_target,
+    write_model_catalog_auto_sync,
 };
 use moss_ai_protocol::capability::{
     ProviderModelEntry, parse_compat_model_entry, parse_ollama_show_capabilities,
@@ -372,8 +373,43 @@ pub(crate) struct PreparedSlotTest {
     permit: crate::ai_tasks::SlowPermit,
 }
 
+/// 供同进程受信宿主（`moss-voice-host` 本机 AI 测试入口）使用的槽位实测结构化结果。
+/// 无论成功或失败均携带真实身份、`elapsed_ms` 与结构化错误分类，绝不含密钥、URL 或音频原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedSlotTestReport {
+    pub ok: bool,
+    pub slot: ModelSlotKind,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub model_id: String,
+    pub protocol: ProviderProtocolFamily,
+    pub elapsed_ms: u64,
+    pub stages: Option<SlotProbeStages>,
+    pub http_status: Option<u16>,
+    pub warning: Option<String>,
+    pub error: Option<TrustedSlotTestError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedSlotTestError {
+    pub code: String,
+    pub category: SlotProbeErrorCategory,
+    pub message: String,
+}
+
+/// 槽位实测未真正发起上游请求前的拒绝（或中途取消）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedSlotTestReject {
+    pub http_status: u16,
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
 struct LoadedSlotProbe {
     expected_registry_revision: Option<u64>,
+    provider_id: String,
+    provider_name: String,
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
     base_url: String,
@@ -409,17 +445,36 @@ enum SlotProbeHit {
     },
     Voice {
         protocol: ProviderProtocolFamily,
-        http_status: u16,
+        http_status: Option<u16>,
         message: String,
         warning: Option<String>,
         audio_data_url: Option<String>,
+        stages: Option<SlotProbeStages>,
     },
 }
 
 enum CatalogHop {
     Body(u16, Value),
     Missing,
-    Failed(laser_contracts::draw_ai::DrawAiError),
+    Failed {
+        http_status: Option<u16>,
+        category: SlotProbeErrorCategory,
+        err: laser_contracts::draw_ai::DrawAiError,
+    },
+}
+
+impl CatalogHop {
+    fn failed_err(
+        http_status: Option<u16>,
+        category: SlotProbeErrorCategory,
+        err: laser_contracts::draw_ai::DrawAiError,
+    ) -> SlotProbeFailure {
+        SlotProbeFailure::Upstream {
+            http_status,
+            category,
+            message: err.message,
+        }
+    }
 }
 
 struct ImageCatalogProbe {
@@ -432,6 +487,11 @@ struct ImageCatalogProbe {
 enum SlotProbeFailure {
     Http(Vec<u8>),
     Probe(laser_contracts::draw_ai::DrawAiError),
+    Upstream {
+        http_status: Option<u16>,
+        category: SlotProbeErrorCategory,
+        message: String,
+    },
 }
 
 impl From<laser_contracts::draw_ai::DrawAiError> for SlotProbeFailure {
@@ -1658,10 +1718,223 @@ impl ApiService {
                     ))
                 }
                 Err(SlotProbeFailure::Probe(err)) => Ok(slot_test_failed(err.message)),
+                Err(SlotProbeFailure::Upstream {
+                    http_status,
+                    message,
+                    ..
+                }) => Ok(slot_test_failed_with_status(message, http_status)),
             }
         });
         match result {
             Ok(resp) | Err(resp) => resp,
+        }
+    }
+
+    /// 供同进程受信宿主（`moss-voice-host`）使用的窄槽位实测入口：
+    /// 只接收 `slot`、`provider_id`、`model_id` 与取消信号，不接受 `CallerContext` 或任意路由；
+    /// `/api/ai/providers*` 与 `/api/ai/slots*` HTTP 路由仍严格限定 `CallerContext::Desktop`。
+    pub fn run_trusted_ai_slot_test(
+        &self,
+        slot: ModelSlotKind,
+        provider_id: &str,
+        model_id: &str,
+        expected_registry_revision: Option<u64>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<TrustedSlotTestReport, TrustedSlotTestReject> {
+        let provider_id = provider_id.trim();
+        let model_id = model_id.trim();
+        if provider_id.is_empty() || model_id.is_empty() {
+            return Err(TrustedSlotTestReject {
+                http_status: 400,
+                code: "invalid_request".into(),
+                message: "供应商与模型不能为空".into(),
+                retryable: false,
+            });
+        }
+        let loaded = self
+            .load_slot_probe_target(
+                provider_id,
+                slot,
+                model_id,
+                false,
+                expected_registry_revision,
+            )
+            .map_err(http_bytes_to_trusted_reject)?;
+        let extras = if is_voice_model_slot(slot) {
+            if !self.voice_probe_runner_mounted() {
+                return Err(TrustedSlotTestReject {
+                    http_status: 503,
+                    code: "voice_probe_unavailable".into(),
+                    message: "当前运行模式未挂载语音测试模块".into(),
+                    retryable: false,
+                });
+            }
+            self.load_bound_slot_extras_if_matching(slot, &loaded.provider_id, model_id)
+        } else {
+            SlotExtras::default()
+        };
+        let Some(permit) = self.ai_probe_permits.try_acquire() else {
+            return Err(TrustedSlotTestReject {
+                http_status: 409,
+                code: "test_busy".into(),
+                message: "当前已有其他模型测试或刷新正在进行，请稍后重试".into(),
+                retryable: true,
+            });
+        };
+        let rt = self.ai_runtime().map_err(|msg| TrustedSlotTestReject {
+            http_status: 500,
+            code: "ai_runtime_unavailable".into(),
+            message: msg,
+            retryable: false,
+        })?;
+        let started = Instant::now();
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        #[cfg(test)]
+        let transport_override = self.jev_endpoint_override.clone();
+        #[cfg(not(test))]
+        let transport_override: Option<String> = None;
+        #[cfg(test)]
+        let poll_override = self.draw_ai_poll_interval_override_ms;
+
+        let resolved_provider_id = loaded.provider_id.clone();
+        let resolved_provider_name = loaded.provider_name.clone();
+        let resolved_protocol = loaded.protocol;
+        let model_owned = model_id.to_owned();
+
+        rt.block_on(async move {
+            let _permit = permit;
+            let budget = slot_probe_budget(slot, resolved_protocol);
+            let timeout_secs = budget.as_secs();
+            let deadline = started + budget;
+            let probe = self
+                .run_slot_probe(
+                    slot,
+                    &resolved_provider_id,
+                    &model_owned,
+                    loaded,
+                    extras,
+                    SlotProbeCtx {
+                        deadline,
+                        timeout_secs,
+                        transport_override,
+                        cancel_rx,
+                        disconnect_rx: None,
+                        shutdown,
+                        #[cfg(test)]
+                        poll_override,
+                    },
+                )
+                .await;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match probe {
+                Ok(hit) => Ok(build_trusted_slot_test_ok(
+                    slot,
+                    resolved_provider_id,
+                    resolved_provider_name,
+                    model_owned,
+                    hit,
+                    elapsed_ms,
+                )),
+                Err(SlotProbeFailure::Probe(err))
+                    if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled =>
+                {
+                    Err(TrustedSlotTestReject {
+                        http_status: 409,
+                        code: "test_cancelled".into(),
+                        message: "模型测试已取消".into(),
+                        retryable: false,
+                    })
+                }
+                Err(SlotProbeFailure::Probe(err)) => {
+                    let category = draw_ai_error_to_category(err.code);
+                    Ok(TrustedSlotTestReport {
+                        ok: false,
+                        slot,
+                        provider_id: resolved_provider_id,
+                        provider_name: resolved_provider_name,
+                        model_id: model_owned,
+                        protocol: resolved_protocol,
+                        elapsed_ms,
+                        stages: None,
+                        http_status: None,
+                        warning: None,
+                        error: Some(TrustedSlotTestError {
+                            code: err.code.as_str().to_owned(),
+                            category,
+                            message: err.message,
+                        }),
+                    })
+                }
+                Err(SlotProbeFailure::Upstream {
+                    http_status,
+                    category,
+                    message,
+                }) => Ok(TrustedSlotTestReport {
+                    ok: false,
+                    slot,
+                    provider_id: resolved_provider_id,
+                    provider_name: resolved_provider_name,
+                    model_id: model_owned,
+                    protocol: resolved_protocol,
+                    elapsed_ms,
+                    stages: None,
+                    http_status,
+                    warning: None,
+                    error: Some(TrustedSlotTestError {
+                        code: "slot_test_failed".into(),
+                        category,
+                        message,
+                    }),
+                }),
+                Err(SlotProbeFailure::Http(body)) => {
+                    let reject = http_bytes_to_trusted_reject(body);
+                    // 502 表示已尝试出站后上游失败；其余（4xx/503）属于执行前门禁拒绝。
+                    if reject.http_status == 502 {
+                        Ok(TrustedSlotTestReport {
+                            ok: false,
+                            slot,
+                            provider_id: resolved_provider_id,
+                            provider_name: resolved_provider_name,
+                            model_id: model_owned,
+                            protocol: resolved_protocol,
+                            elapsed_ms,
+                            stages: None,
+                            http_status: None,
+                            warning: None,
+                            error: Some(TrustedSlotTestError {
+                                code: reject.code,
+                                category: SlotProbeErrorCategory::Unknown,
+                                message: reject.message,
+                            }),
+                        })
+                    } else {
+                        Err(reject)
+                    }
+                }
+            }
+        })
+    }
+
+    fn load_bound_slot_extras_if_matching(
+        &self,
+        slot: ModelSlotKind,
+        provider_id: &str,
+        model_id: &str,
+    ) -> SlotExtras {
+        let Some(db_mutex) = self.runtime_db.as_ref() else {
+            return SlotExtras::default();
+        };
+        let Ok(db) = db_mutex.lock() else {
+            return SlotExtras::default();
+        };
+        match inspect_slot_binding(&db, slot) {
+            Ok(SlotBindingInspection::RegistryRef {
+                provider_id: bound_pid,
+                model_id: bound_mid,
+                extras,
+                ..
+            }) if bound_pid == provider_id && bound_mid == model_id => extras,
+            _ => SlotExtras::default(),
         }
     }
 
@@ -1761,6 +2034,8 @@ impl ApiService {
             .map_err(|err| registry_error_json(&err))?;
         Ok(LoadedSlotProbe {
             expected_registry_revision,
+            provider_id: record.id,
+            provider_name: record.name,
             protocol: record.protocol,
             gateway_preset: record.gateway_preset,
             base_url: record.base_url,
@@ -1961,6 +2236,11 @@ impl ApiService {
             return Err(SlotProbeFailure::Http(voice_probe_unavailable()));
         };
         let budget = Duration::from_secs(timeout_secs);
+        let cancel_flag = std::sync::Arc::new(AtomicBool::new(voice_probe_cancelled(
+            cancel_rx,
+            disconnect_rx,
+            shutdown,
+        )));
         let request = VoiceSlotProbeRequest {
             slot,
             protocol: loaded.protocol,
@@ -1972,10 +2252,48 @@ impl ApiService {
             timeout: budget,
             connect_timeout: VOICE_PROBE_CONNECT_TIMEOUT.min(budget),
             is_loopback: loopback_base(&loaded.official_url),
+            cancel: Some(std::sync::Arc::clone(&cancel_flag)),
         };
         let result = if slot == ModelSlotKind::VoiceLlm {
-            // 对话探针在阻塞线程里跑完才放行。断连也要等它结束，避免许可先还、请求还在飞。
+            // 桥接异步取消/断连/停机信号到阻塞线程原子标志，确保 400/422 改参重试前即时中止不再发第二次请求；
+            // 同时仍等待阻塞线程结束才归还许可，保持原并发语义不变。
+            let flag_bg = std::sync::Arc::clone(&cancel_flag);
+            let mut cancel_watch = cancel_rx.clone();
+            let mut disconnect_watch = disconnect_rx.clone();
+            let shutdown_bg = std::sync::Arc::clone(shutdown);
+            let watcher = tokio::spawn(async move {
+                loop {
+                    if *cancel_watch.borrow()
+                        || disconnect_watch.as_ref().is_some_and(|rx| *rx.borrow())
+                        || shutdown_bg.load(Ordering::Acquire)
+                    {
+                        flag_bg.store(true, Ordering::Release);
+                        break;
+                    }
+                    tokio::select! {
+                        changed = cancel_watch.changed() => {
+                            if changed.is_err() || *cancel_watch.borrow() {
+                                flag_bg.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                        changed = async {
+                            match disconnect_watch.as_mut() {
+                                Some(rx) => rx.changed().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            if changed.is_err() || disconnect_watch.as_ref().is_some_and(|rx| *rx.borrow()) {
+                                flag_bg.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                }
+            });
             let result = runner.run(request).await;
+            watcher.abort();
             if voice_probe_cancelled(cancel_rx, disconnect_rx, shutdown) {
                 return Err(SlotProbeFailure::Probe(voice_probe_cancelled_error()));
             }
@@ -1984,9 +2302,12 @@ impl ApiService {
             let cancel_rx = cancel_rx.clone();
             let disconnect_rx = disconnect_rx.clone();
             let shutdown = std::sync::Arc::clone(shutdown);
-            // run_cancellable 的错误类型固定是 DrawAiError，状态码从旁路带出来。
-            let upstream_status = std::sync::Arc::new(std::sync::Mutex::new(None::<u16>));
-            let status_slot = std::sync::Arc::clone(&upstream_status);
+            // run_cancellable 的错误类型固定是 DrawAiError，状态码与结构化分类从旁路带出来。
+            let upstream_meta = std::sync::Arc::new(std::sync::Mutex::new((
+                None::<u16>,
+                SlotProbeErrorCategory::Unknown,
+            )));
+            let meta_slot = std::sync::Arc::clone(&upstream_meta);
             crate::draw_ai_cloud::async_upstream::run_cancellable(
                 cancel_rx,
                 disconnect_rx,
@@ -1996,8 +2317,8 @@ impl ApiService {
                         if err.cancelled {
                             voice_probe_cancelled_error()
                         } else {
-                            if let Ok(mut slot) = status_slot.lock() {
-                                *slot = err.http_status;
+                            if let Ok(mut slot) = meta_slot.lock() {
+                                *slot = (err.http_status, err.category);
                             }
                             laser_contracts::draw_ai::DrawAiError::new(
                                 laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
@@ -2012,8 +2333,16 @@ impl ApiService {
                 if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled {
                     SlotProbeFailure::Probe(err)
                 } else {
-                    let status = upstream_status.lock().ok().and_then(|guard| *guard);
-                    SlotProbeFailure::Http(slot_test_failed_with_status(err.message, status))
+                    let (status, category) = upstream_meta
+                        .lock()
+                        .ok()
+                        .map(|guard| *guard)
+                        .unwrap_or((None, SlotProbeErrorCategory::Unknown));
+                    SlotProbeFailure::Upstream {
+                        http_status: status,
+                        category,
+                        message: err.message,
+                    }
                 }
             })?
         };
@@ -2023,10 +2352,9 @@ impl ApiService {
                 message,
             ))
         })?;
-        let http_status = result.http_status.unwrap_or(200);
         Ok(SlotProbeHit::Voice {
             protocol: loaded.protocol,
-            http_status,
+            http_status: result.http_status,
             message: result.message,
             warning: result.warning,
             audio_data_url: if slot == ModelSlotKind::VoiceTts {
@@ -2034,6 +2362,7 @@ impl ApiService {
             } else {
                 None
             },
+            stages: result.stages,
         })
     }
 
@@ -2074,27 +2403,39 @@ impl ApiService {
                 loaded.expected_registry_revision,
             )
             .map_err(SlotProbeFailure::Http)?;
-        crate::draw_ai_cloud::async_upstream::run_cancellable(
+        let raw_result = crate::draw_ai_cloud::async_upstream::run_cancellable(
             cancel_rx,
             disconnect_rx,
             shutdown,
             async move {
-                crate::draw_ai_cloud::async_upstream::async_probe_post_json_with_client(
-                    &client,
-                    &send_url,
-                    fresh.auth_scheme,
-                    fresh.api_key.as_deref(),
-                    payload,
-                    deadline,
-                    timeout_secs,
-                    MAX_SMALL_PROBE_BYTES,
+                Ok(
+                    crate::draw_ai_cloud::async_upstream::async_probe_post_json_structured(
+                        &client,
+                        &send_url,
+                        fresh.auth_scheme,
+                        fresh.api_key.as_deref(),
+                        payload,
+                        deadline,
+                        timeout_secs,
+                        MAX_SMALL_PROBE_BYTES,
+                    )
+                    .await,
                 )
-                .await
-                .map_err(|(status, detail)| slot_upstream_error(status, detail))
             },
         )
-        .await
-        .map_err(SlotProbeFailure::from)
+        .await?;
+        match raw_result {
+            Ok(pair) => Ok(pair),
+            Err(probe_err) => {
+                let (status, category, detail) = probe_err.into_parts();
+                let err = slot_upstream_error(status, detail);
+                Err(SlotProbeFailure::Upstream {
+                    http_status: status,
+                    category,
+                    message: err.message,
+                })
+            }
+        }
     }
 
     async fn catalog_hop(
@@ -2126,31 +2467,39 @@ impl ApiService {
         let fresh = self
             .refresh_slot_probe_secret(provider_id, official_url, None)
             .map_err(SlotProbeFailure::Http)?;
-        let fetched: Result<(u16, Value), (Option<u16>, String)> =
-            crate::draw_ai_cloud::async_upstream::run_cancellable(
-                cancel_rx,
-                disconnect_rx,
-                shutdown,
-                async move {
-                    Ok(
-                        crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
-                            &client,
-                            &send_url,
-                            fresh.auth_scheme,
-                            fresh.api_key.as_deref(),
-                            deadline,
-                            timeout_secs,
-                            MAX_REFRESH_RESPONSE_BYTES,
-                        )
-                        .await,
+        let fetched = crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx,
+            disconnect_rx,
+            shutdown,
+            async move {
+                Ok(
+                    crate::draw_ai_cloud::async_upstream::async_probe_get_structured(
+                        &client,
+                        &send_url,
+                        fresh.auth_scheme,
+                        fresh.api_key.as_deref(),
+                        deadline,
+                        timeout_secs,
+                        MAX_REFRESH_RESPONSE_BYTES,
                     )
-                },
-            )
-            .await?;
+                    .await,
+                )
+            },
+        )
+        .await?;
         Ok(match fetched {
             Ok((status, value)) => CatalogHop::Body(status, value),
-            Err((Some(404), _)) if missing_on_404 => CatalogHop::Missing,
-            Err((status, detail)) => CatalogHop::Failed(slot_upstream_error(status, detail)),
+            Err(probe_err) if missing_on_404 && probe_err.http_status() == Some(404) => {
+                CatalogHop::Missing
+            }
+            Err(probe_err) => {
+                let (status, category, detail) = probe_err.into_parts();
+                CatalogHop::Failed {
+                    http_status: status,
+                    category,
+                    err: slot_upstream_error(status, detail),
+                }
+            }
         })
     }
 
@@ -2183,9 +2532,17 @@ impl ApiService {
         {
             CatalogHop::Body(_, _) => {}
             CatalogHop::Missing => {
-                return Err(slot_upstream_error(Some(404), "上游返回 HTTP 404".into()).into());
+                return Err(SlotProbeFailure::Upstream {
+                    http_status: Some(404),
+                    category: SlotProbeErrorCategory::InvalidRequest,
+                    message: slot_upstream_error(Some(404), "上游返回 HTTP 404".into()).message,
+                });
             }
-            CatalogHop::Failed(err) => return Err(err.into()),
+            CatalogHop::Failed {
+                http_status,
+                category,
+                err,
+            } => return Err(CatalogHop::failed_err(http_status, category, err)),
         }
         let images_url = format!("{base}/images/models");
         match self
@@ -2204,7 +2561,7 @@ impl ApiService {
         {
             CatalogHop::Body(status, value) => Ok((status, collect_remote_model_ids(&value))),
             // `/images/models` 失败或 404 才回退 `/models`。列表 200 但没有目标模型时不再看 `/models`。
-            CatalogHop::Missing | CatalogHop::Failed(_) => {
+            CatalogHop::Missing | CatalogHop::Failed { .. } => {
                 let models_url = format!("{base}/models");
                 match self
                     .catalog_hop(
@@ -2223,8 +2580,16 @@ impl ApiService {
                     CatalogHop::Body(status, value) => {
                         Ok((status, collect_remote_model_ids(&value)))
                     }
-                    CatalogHop::Missing => Err(image_catalog_not_offered().into()),
-                    CatalogHop::Failed(err) => Err(err.into()),
+                    CatalogHop::Missing => Err(SlotProbeFailure::Upstream {
+                        http_status: Some(404),
+                        category: SlotProbeErrorCategory::InvalidRequest,
+                        message: IMAGE_CATALOG_404.to_owned(),
+                    }),
+                    CatalogHop::Failed {
+                        http_status,
+                        category,
+                        err,
+                    } => Err(CatalogHop::failed_err(http_status, category, err)),
                 }
             }
         }
@@ -2297,10 +2662,18 @@ impl ApiService {
                     page_token = next;
                 }
                 CatalogHop::Missing if page == 0 => {
-                    return Err(image_catalog_not_offered().into());
+                    return Err(SlotProbeFailure::Upstream {
+                        http_status: Some(404),
+                        category: SlotProbeErrorCategory::InvalidRequest,
+                        message: IMAGE_CATALOG_404.to_owned(),
+                    });
                 }
-                CatalogHop::Failed(err) if page == 0 => return Err(err.into()),
-                CatalogHop::Missing | CatalogHop::Failed(_) => {
+                CatalogHop::Failed {
+                    http_status,
+                    category,
+                    err,
+                } if page == 0 => return Err(CatalogHop::failed_err(http_status, category, err)),
+                CatalogHop::Missing | CatalogHop::Failed { .. } => {
                     list_incomplete = true;
                     break;
                 }
@@ -2335,8 +2708,20 @@ impl ApiService {
             .await?
         {
             CatalogHop::Body(status, value) => Ok((status, value)),
-            CatalogHop::Missing => Err(image_catalog_not_offered().into()),
-            CatalogHop::Failed(err) => Err(err.into()),
+            CatalogHop::Missing => Err(SlotProbeFailure::Upstream {
+                http_status: Some(404),
+                category: SlotProbeErrorCategory::InvalidRequest,
+                message: IMAGE_CATALOG_404.to_owned(),
+            }),
+            CatalogHop::Failed {
+                http_status,
+                category,
+                err,
+            } => Err(SlotProbeFailure::Upstream {
+                http_status,
+                category,
+                message: err.message,
+            }),
         }
     }
 
@@ -2368,7 +2753,7 @@ impl ApiService {
             .await
         {
             Ok(CatalogHop::Body(status, value)) => Ok(Some((status, value))),
-            Ok(CatalogHop::Missing) | Ok(CatalogHop::Failed(_)) => Ok(None),
+            Ok(CatalogHop::Missing) | Ok(CatalogHop::Failed { .. }) => Ok(None),
             Err(SlotProbeFailure::Probe(err))
                 if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled =>
             {
@@ -2597,8 +2982,24 @@ impl ApiService {
                     CatalogHop::Body(status, value) => {
                         (status, collect_remote_model_ids(&value), false)
                     }
-                    CatalogHop::Missing => return Err(image_catalog_not_offered().into()),
-                    CatalogHop::Failed(err) => return Err(err.into()),
+                    CatalogHop::Missing => {
+                        return Err(SlotProbeFailure::Upstream {
+                            http_status: Some(404),
+                            category: SlotProbeErrorCategory::InvalidRequest,
+                            message: IMAGE_CATALOG_404.to_owned(),
+                        });
+                    }
+                    CatalogHop::Failed {
+                        http_status,
+                        category,
+                        err,
+                    } => {
+                        return Err(SlotProbeFailure::Upstream {
+                            http_status,
+                            category,
+                            message: err.message,
+                        });
+                    }
                 }
             };
         // `in_catalog` 只看本次远端列表。已保存模型和内置预设都不算命中。
@@ -3685,7 +4086,143 @@ fn voice_probe_error_to_failure(err: VoiceSlotProbeError) -> SlotProbeFailure {
     if err.cancelled {
         SlotProbeFailure::Probe(voice_probe_cancelled_error())
     } else {
-        SlotProbeFailure::Http(slot_test_failed_with_status(err.message, err.http_status))
+        SlotProbeFailure::Upstream {
+            http_status: err.http_status,
+            category: err.category,
+            message: err.message,
+        }
+    }
+}
+
+fn draw_ai_error_to_category(
+    code: laser_contracts::draw_ai::DrawAiErrorCode,
+) -> SlotProbeErrorCategory {
+    use laser_contracts::draw_ai::DrawAiErrorCode;
+    match code {
+        DrawAiErrorCode::InvalidSettings
+        | DrawAiErrorCode::DrawAiDisabled
+        | DrawAiErrorCode::DrawAiNotConfigured
+        | DrawAiErrorCode::DrawAiTargetChanged => SlotProbeErrorCategory::Setting,
+        DrawAiErrorCode::InvalidRequest | DrawAiErrorCode::PromptTooLong => {
+            SlotProbeErrorCategory::InvalidRequest
+        }
+        DrawAiErrorCode::ImageTooLarge => SlotProbeErrorCategory::InvalidRequest,
+        DrawAiErrorCode::DrawAiUpstreamTimeout => SlotProbeErrorCategory::Timeout,
+        DrawAiErrorCode::DrawAiInvalidOutput => SlotProbeErrorCategory::Application,
+        DrawAiErrorCode::DrawAiUpstreamFailed
+        | DrawAiErrorCode::DrawAiBusy
+        | DrawAiErrorCode::DrawAiCancelled => SlotProbeErrorCategory::Unknown,
+    }
+}
+
+fn http_bytes_to_trusted_reject(raw: Vec<u8>) -> TrustedSlotTestReject {
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_ref(), ""));
+    let http_status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(500);
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let code = parsed
+        .pointer("/detail/error_code")
+        .or_else(|| parsed.get("error_code"))
+        .and_then(Value::as_str)
+        .unwrap_or("slot_unavailable")
+        .to_owned();
+    let message = parsed
+        .get("error")
+        .or_else(|| parsed.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("模型测试前置校验未通过")
+        .to_owned();
+    TrustedSlotTestReject {
+        http_status,
+        code,
+        message,
+        retryable: matches!(http_status, 429 | 503),
+    }
+}
+
+fn build_trusted_slot_test_ok(
+    slot: ModelSlotKind,
+    provider_id: String,
+    provider_name: String,
+    model_id: String,
+    hit: SlotProbeHit,
+    elapsed_ms: u64,
+) -> TrustedSlotTestReport {
+    let (protocol, http_status, warning, stages) = match hit {
+        SlotProbeHit::Text {
+            protocol,
+            class: crate::draw_ai_cloud::text::TextProbeClass::Content,
+        } => (protocol, Some(200), None, None),
+        SlotProbeHit::Text {
+            protocol,
+            class: crate::draw_ai_cloud::text::TextProbeClass::ReasoningOnly,
+        } => (
+            protocol,
+            Some(200),
+            Some("通了，但思考占满输出（日常建议换轻量非思考模型）".to_owned()),
+            None,
+        ),
+        SlotProbeHit::Decision {
+            protocol,
+            http_status,
+            voice: false,
+        } => (protocol, Some(http_status), None, None),
+        SlotProbeHit::Decision {
+            protocol,
+            http_status,
+            voice: true,
+        } => {
+            let warning = (elapsed_ms > 750).then(|| {
+                format!(
+                    "模型可用，但本次耗时 {:.2} 秒，语音筛选默认只等 0.75 秒，可能经常被跳过",
+                    elapsed_ms as f64 / 1000.0
+                )
+            });
+            (protocol, Some(http_status), warning, None)
+        }
+        SlotProbeHit::Image {
+            protocol,
+            http_status,
+            in_catalog,
+            in_builtin_preset,
+            list_incomplete,
+        } => {
+            let warning = if in_catalog {
+                None
+            } else if list_incomplete {
+                Some(IMAGE_CATALOG_UNCONFIRMED.to_owned())
+            } else if in_builtin_preset {
+                Some(IMAGE_PRESET_WARNING.to_owned())
+            } else {
+                Some("未在远端模型列表中找到该模型，可在画板直接生成验证".to_owned())
+            };
+            (protocol, Some(http_status), warning, None)
+        }
+        SlotProbeHit::Voice {
+            protocol,
+            http_status,
+            warning,
+            stages,
+            ..
+        } => (protocol, http_status, warning, stages),
+    };
+    TrustedSlotTestReport {
+        ok: true,
+        slot,
+        provider_id,
+        provider_name,
+        model_id,
+        protocol,
+        elapsed_ms,
+        stages,
+        http_status,
+        warning,
+        error: None,
     }
 }
 
@@ -3970,13 +4507,6 @@ fn slot_upstream_error(
     )
 }
 
-fn image_catalog_not_offered() -> laser_contracts::draw_ai::DrawAiError {
-    laser_contracts::draw_ai::DrawAiError::new(
-        laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
-        IMAGE_CATALOG_404,
-    )
-}
-
 fn slot_test_failed(message: impl Into<String>) -> Vec<u8> {
     slot_test_failed_with_status(message, None)
 }
@@ -4079,6 +4609,7 @@ fn render_slot_probe(
             message,
             warning,
             audio_data_url: audio,
+            ..
         } => {
             audio_data_url = audio;
             voice_message = Some(if message.trim().is_empty() {
@@ -4089,7 +4620,7 @@ fn render_slot_probe(
             (
                 protocol,
                 "model_probe",
-                http_status,
+                http_status.unwrap_or(200),
                 "模型可用",
                 warning,
                 None,
@@ -4949,5 +5480,207 @@ mod tests {
         .unwrap();
         assert!(ollama.ends_with("/api/tags"), "{ollama}");
         assert!(image_catalog_url(TypeSafe, None, "https://api.typesafe.ai/v1").is_err());
+    }
+
+    fn test_ai_service() -> (tempfile::TempDir, ApiService) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = laser_runtime::RuntimeDb::open(dir.path().join("moss.sqlite")).unwrap();
+        let service = ApiService::new(
+            laser_runtime::LaserSettings::from_env_with_runtime_dir(Some(dir.path())).unwrap(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_runtime_path(dir.path().to_path_buf())
+        .with_runtime_db(Arc::new(std::sync::Mutex::new(db)));
+        (dir, service)
+    }
+
+    #[test]
+    fn ai_providers_and_slots_http_routes_remain_desktop_only() {
+        let (_temp, service) = test_ai_service();
+        let _ = service.enable_desktop_session().unwrap();
+
+        let non_desktop = [
+            laser_contracts::CallerContext::Loopback,
+            laser_contracts::CallerContext::Lan {
+                pairing_id: "lan-1".into(),
+            },
+            laser_contracts::CallerContext::Voice {
+                device_id: "dev-1".into(),
+                session_id: "sess-1".into(),
+            },
+            laser_contracts::CallerContext::McpBridge,
+        ];
+        for ctx in non_desktop {
+            let (status_list, _) =
+                service.dispatch_json("GET", "/api/ai/providers", &Value::Null, ctx.clone());
+            assert_eq!(
+                status_list, 403,
+                "GET /api/ai/providers 必须拒绝非 Desktop 身份：{ctx:?}"
+            );
+            let (status_slot, _) = service.dispatch_json(
+                "PUT",
+                "/api/ai/slots/voice_llm",
+                &json!({"mode": "unbound"}),
+                ctx.clone(),
+            );
+            assert_eq!(
+                status_slot, 403,
+                "PUT /api/ai/slots/voice_llm 必须拒绝非 Desktop 身份：{ctx:?}"
+            );
+            let (status_test, _) = service.dispatch_json(
+                "POST",
+                "/api/ai/slots/voice_llm/test",
+                &json!({"provider_id": "p1", "model_id": "m1"}),
+                ctx.clone(),
+            );
+            assert_eq!(
+                status_test, 403,
+                "POST /api/ai/slots/voice_llm/test 必须拒绝非 Desktop 身份：{ctx:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_ai_slot_test_reports_elapsed_and_cancels_releasing_permit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let (_temp, service) = test_ai_service();
+        let service = std::sync::Arc::new(service);
+
+        // 1. 假上游返回 401 -> 窄方法返回 Ok(ok=false) 且带 elapsed_ms、http_status=401、category=Authentication
+        let listener_401 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_401 = listener_401.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener_401.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let (_, list) = service.dispatch_json(
+            "GET",
+            "/api/ai/providers",
+            &Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        );
+        let rev0 = list["result"]["registry_revision"].as_u64().unwrap_or(0);
+        let (st_create, created) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers",
+            &json!({
+                "expected_registry_revision": rev0,
+                "name": "假筛选网关",
+                "protocol": "local_gateway",
+                "gateway_preset": "custom_loopback",
+                "enabled": true,
+                "base_url": format!("http://{addr_401}/v1"),
+                "key_requirement": "optional",
+            }),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_create, 200, "{created}");
+        let pid_401 = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+        let rev1 = created["result"]["registry_revision"].as_u64().unwrap();
+
+        let (_tx1, rx1) = tokio::sync::watch::channel(false);
+        // 传入过期 revision 应立即 409 拒绝且 0 外发
+        let stale_err = service
+            .run_trusted_ai_slot_test(
+                ModelSlotKind::VoiceJev,
+                &pid_401,
+                "onejev_1_6_4b",
+                Some(rev1.saturating_add(99)),
+                rx1.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(stale_err.http_status, 409);
+
+        let report = service
+            .run_trusted_ai_slot_test(
+                ModelSlotKind::VoiceJev,
+                &pid_401,
+                "onejev_1_6_4b",
+                Some(rev1),
+                rx1,
+            )
+            .expect("已发网的 401 失败应返回结构化报告");
+        assert!(!report.ok);
+        assert_eq!(report.provider_id, pid_401);
+        assert_eq!(report.provider_name, "假筛选网关");
+        assert_eq!(report.http_status, Some(401));
+        assert_eq!(
+            report.error.as_ref().map(|e| e.category),
+            Some(SlotProbeErrorCategory::Authentication)
+        );
+        assert_eq!(service.ai_probe_permits.active_count(), 0);
+
+        // 2. 挂起上游 + 取消信号 -> 迅速返回 409 test_cancelled 并释放 ai_probe_permits
+        let listener_hang = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_hang = listener_hang.local_addr().unwrap();
+        let entered = std::sync::Arc::new(AtomicBool::new(false));
+        let entered_bg = std::sync::Arc::clone(&entered);
+        let release_hang = std::sync::Arc::new(AtomicBool::new(false));
+        let release_bg = std::sync::Arc::clone(&release_hang);
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener_hang.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                entered_bg.store(true, Ordering::SeqCst);
+                while !release_bg.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        let (st_hang, created_hang) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers",
+            &json!({
+                "expected_registry_revision": rev1,
+                "name": "挂起网关",
+                "protocol": "local_gateway",
+                "gateway_preset": "custom_loopback",
+                "enabled": true,
+                "base_url": format!("http://{addr_hang}/v1"),
+                "key_requirement": "optional",
+            }),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_hang, 200, "{created_hang}");
+        let pid_hang = created_hang["result"]["data"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let svc_bg = std::sync::Arc::clone(&service);
+        let pid_bg = pid_hang.clone();
+        let handle = std::thread::spawn(move || {
+            svc_bg.run_trusted_ai_slot_test(
+                ModelSlotKind::VoiceJev,
+                &pid_bg,
+                "onejev_1_6_4b",
+                None,
+                cancel_rx,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !entered.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "未进入挂起上游");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(service.ai_probe_permits.active_count(), 1);
+        let _ = cancel_tx.send(true);
+        let reject = handle.join().unwrap().unwrap_err();
+        assert_eq!(reject.http_status, 409);
+        assert_eq!(reject.code, "test_cancelled");
+        assert_eq!(
+            service.ai_probe_permits.active_count(),
+            0,
+            "取消后必须立即释放 ai_probe_permits"
+        );
+        release_hang.store(true, Ordering::SeqCst);
     }
 }

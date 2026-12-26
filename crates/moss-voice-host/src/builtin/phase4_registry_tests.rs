@@ -1080,6 +1080,7 @@ fn fix2_tts_bench_uses_registry_and_blocks_legacy_outbound_when_disabled() {
             text: "测速文本".into(),
             speaker: None,
             speed: None,
+            accept_cost: true,
         })
         .unwrap_err();
     assert!(
@@ -3161,6 +3162,7 @@ fn unbound_slots_with_legacy_config_and_secrets_present_are_not_ready_and_zero_o
                     text: "旧配置绝不得出站".into(),
                     speaker: None,
                     speed: None,
+                    accept_cost: true,
                 })
                 .unwrap_err()
                 .http_status,

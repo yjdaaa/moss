@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本机 AI 调试入口迁至语音宿主，新增 24 小时 100 次持久化配额、单槽实测与 5 步整链调试接口
+
+- **现象**：127.0.0.1:18009 调试入口原由 `VoiceServer` 持有，内置语音未启动或处于官方小智模式时无法访问，本机 AI 无法在免真机条件下实测 8 个模型槽位或 5 步语音整链，且缺少跨重启持久化的付费次数上限。
+- **根因与修复**：**行为变更**：将监听、`DebugApiGate`、精确端口 `Host` 校验、24 小时 100 次持久化配额（0600 绑定令牌指纹、重启不清零、缺损 fail-closed）与单飞互斥上移至宿主 `moss-voice-host` 独立运行时（语音服务仅交出专属路由，未运行时返 503，语音启停不断入口且自环端口持续受保护，顺带修复 `tts/synthesize` `block_on` 线程断言风险）。新增 `/debug/v1/{manifest,ai/models,ai/slots/{slot}/test,voice/chain-test}`（窄接口 `run_trusted_ai_slot_test`，`/api/ai/*` 仍 403；整链限 3 句、180s 超时、禁 reqwest 重试、显存冲突 409、桌面按钮不变；激光忙碌/未知或对话中 409 且 0 外发 0 预扣；云端 TTS 同步要求 `accept_cost` 并标免费 `EdgeTts`）。桌面官方模式亦显示原开关与已用次数，未运行语音时如实提示。同步安全/契约/架构文档与技术书 n259 / r139（取代 n136“入口放语音侧”）。
+- **验证**：新增宿主搬迁、精确端口 Host、配额持久化/篡改/并发/100 次硬顶、单槽 12 类分类/脱敏/断连取消/忙碌拒绝、`/api/ai/*` 403 回归、禁重试计数、整链句数/超时/显存冲突、`ai-test.mjs` 真实宿主监听+假上游联调与前端单测/浏览器测试；收尾运行 `verify.mjs --finish --no-update --serial`。未发真实云端付费请求、未连真机，Windows 待 CI 验证（`unverified`）。
+- **关联**：`moss-voice-host::builtin::{ai_test,chain_test,debug_inject,lifecycle,slot_probe,tts_bench}`、`moss-voice-server::{debug_api,jev}`、`laser-api::ai_providers`、`moss-voice-providers::{openai,dashscope}`、`frontend/src/{pages/AiCenterPage.jsx,components/voice-builtin/AiBenchAssistantCard.jsx}`、n259 / r139。
+
 ### 测试标签只收紧不授权以防空跑中途变真出光，离线 ASR 测评默认仅测本地模型
 
 - **现象**：L2 空跑脚本仅开跑前读一次空跑开关，途中到期或被关闭后（且严格模式关闭）后续发送会按正常功率真出光；严格模式建审批会丢标签、错误/重复头会按无标签放行，脚本中止后未停止本脚本已启动作业，且未知参数或空场景会漏检或退出 0；离线 `asr-bench.mjs` 不传 `--models` 会自动调付费云端识别。

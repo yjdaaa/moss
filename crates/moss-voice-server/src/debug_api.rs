@@ -615,6 +615,8 @@ pub struct DebugTtsSynthRequest {
     pub text: String,
     pub speed: Option<f32>,
     pub speaker: Option<i32>,
+    /// 测付费云端合成时必须显式置 `true`，由宿主核验并预扣 1 次 24 小时配额。
+    pub accept_cost: bool,
 }
 
 /// n147 只读离线合成原始产出。
@@ -639,6 +641,8 @@ pub struct DebugTtsBenchError {
     pub code: String,
     pub message: String,
     pub failure_category: Option<String>,
+    pub next_step: Option<String>,
+    pub retryable: Option<bool>,
 }
 
 impl DebugTtsBenchError {
@@ -648,11 +652,19 @@ impl DebugTtsBenchError {
             code: code.into(),
             message: message.into(),
             failure_category: None,
+            next_step: None,
+            retryable: None,
         }
     }
 
     pub fn with_category(mut self, category: impl Into<String>) -> Self {
         self.failure_category = Some(category.into());
+        self
+    }
+
+    pub fn with_next_step(mut self, next_step: impl Into<String>, retryable: bool) -> Self {
+        self.next_step = Some(next_step.into());
+        self.retryable = Some(retryable);
         self
     }
 }
@@ -797,7 +809,13 @@ impl DebugApiGate {
         }
     }
 
-    fn verify(&self, headers: &HeaderMap, peer: SocketAddr) -> Result<(), (StatusCode, Value)> {
+    /// 校验对端回环、`Host`（要求精确匹配本监听端口）、禁 `Origin`、开关未过期及常量时间 Bearer 令牌。
+    pub fn verify_for_port(
+        &self,
+        headers: &HeaderMap,
+        peer: SocketAddr,
+        expected_port: u16,
+    ) -> Result<(), (StatusCode, Value)> {
         if !peer.ip().is_loopback() {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -807,20 +825,28 @@ impl DebugApiGate {
                 }),
             ));
         }
-        if let Some(raw_host) = headers.get(axum::http::header::HOST) {
-            let valid_host = raw_host
-                .to_str()
-                .ok()
-                .is_some_and(moss_ai_protocol::ssrf::is_allowed_strict_loopback_host_header);
-            if !valid_host {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    json!({
-                        "error": "host_not_allowed",
-                        "message": "调试入口仅接受回环 Host 请求"
-                    }),
-                ));
-            }
+        let host_values: Vec<_> = headers.get_all(axum::http::header::HOST).iter().collect();
+        if host_values.len() != 1 {
+            return Err((
+                StatusCode::FORBIDDEN,
+                json!({
+                    "error": "host_not_allowed",
+                    "message": "调试入口仅接受匹配本端口的回环 Host 请求"
+                }),
+            ));
+        }
+        let valid_host = host_values[0]
+            .to_str()
+            .ok()
+            .is_some_and(|raw| is_allowed_loopback_host_for_port(raw, expected_port));
+        if !valid_host {
+            return Err((
+                StatusCode::FORBIDDEN,
+                json!({
+                    "error": "host_not_allowed",
+                    "message": "调试入口仅接受匹配本端口的回环 Host 请求"
+                }),
+            ));
         }
         if headers.contains_key(axum::http::header::ORIGIN) {
             return Err((
@@ -904,6 +930,36 @@ impl DebugApiGate {
     }
 }
 
+/// 严格校验 `Host` 请求头同时满足回环主机名白名单且端口精确匹配当前监听端口 `expected_port`。
+pub fn is_allowed_loopback_host_for_port(raw_host: &str, expected_port: u16) -> bool {
+    let trimmed = raw_host.trim();
+    if !moss_ai_protocol::ssrf::is_allowed_strict_loopback_host_header(trimmed) {
+        return false;
+    }
+    let parsed_port: Option<u16> = if trimmed.starts_with('[') {
+        let Some(end) = trimmed.find(']') else {
+            return false;
+        };
+        let rest = &trimmed[end + 1..];
+        if rest.is_empty() {
+            None
+        } else {
+            let Some(port_str) = rest.strip_prefix(':') else {
+                return false;
+            };
+            port_str.parse::<u16>().ok()
+        }
+    } else if let Some((_, port_str)) = trimmed.split_once(':') {
+        port_str.parse::<u16>().ok()
+    } else {
+        None
+    };
+    match parsed_port {
+        Some(port) => port == expected_port,
+        None => expected_port == 80,
+    }
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -915,7 +971,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-const DEBUG_JSON_BODY_LIMIT: usize = 64 * 1024;
+pub const DEBUG_JSON_BODY_LIMIT: usize = 64 * 1024;
 const DEBUG_AUDIO_BODY_LIMIT: usize = 2_400_000;
 const DEBUG_MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_BENCH_TTS_TEXT_CHARS: usize = 500;
@@ -924,23 +980,31 @@ const MAX_BENCH_TTS_PCM_BYTES: usize = 4 * 1024 * 1024;
 /// n146 未推送自定义唤醒词时的默认官方唤醒词。
 pub const DEFAULT_WAKE_WORD: &str = "你好小智";
 
+/// 供宿主动态挂载语音调试路由的运行中语音服务句柄（零拷贝共享 `Arc<Shared>`）。
 #[derive(Clone)]
-pub(crate) struct DebugApiState {
-    pub shared: Arc<Shared>,
-    pub gate: Arc<DebugApiGate>,
-    pub trace_control: Option<Arc<dyn ProcessTraceControl>>,
-    pub tts_bench: Option<Arc<dyn DebugTtsBenchControl>>,
-    pub active_laser_job: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    pub wake_word_for_device: Option<Arc<dyn Fn(Option<&str>) -> String + Send + Sync>>,
+pub struct VoiceDebugHandle {
+    pub(crate) shared: Arc<Shared>,
+}
+
+/// 宿主按请求实时查询当前运行中语音服务的回调；语音未启动时返回 `None`，对应语音路由返回 503。
+pub type VoiceHandleProvider = Arc<dyn Fn() -> Option<VoiceDebugHandle> + Send + Sync>;
+
+#[derive(Clone)]
+struct VoiceDebugRouteState {
+    voice: VoiceHandleProvider,
 }
 
 async fn debug_auth_and_limit_middleware(
-    State((gate, limit)): State<(Arc<DebugApiGate>, Arc<tokio::sync::Semaphore>)>,
+    State((gate, limit, expected_port)): State<(
+        Arc<DebugApiGate>,
+        Arc<tokio::sync::Semaphore>,
+        u16,
+    )>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
     next: Next,
 ) -> Response {
-    if let Err((status, body)) = gate.verify(req.headers(), peer) {
+    if let Err((status, body)) = gate.verify_for_port(req.headers(), peer, expected_port) {
         return json_error(status, body);
     }
     let Ok(_permit) = limit.try_acquire_owned() else {
@@ -955,12 +1019,23 @@ async fn debug_auth_and_limit_middleware(
     next.run(req).await
 }
 
-/// 构建本机调试入口 axum 路由（VA2 #5 + VC1 测试时间窗 + VC2 时间窗内数字音频对照）。
-pub(crate) fn router(state: DebugApiState) -> Router {
+/// 给宿主组装好的调试路由统一套上回环 + 精确端口 Host + 禁 Origin + 常量时间 Bearer 令牌 + 并发上限中间件。
+pub fn wrap_debug_router(router: Router, gate: Arc<DebugApiGate>, expected_port: u16) -> Router {
     let mw_state = (
-        state.gate.clone(),
+        gate,
         Arc::new(tokio::sync::Semaphore::new(DEBUG_MAX_CONCURRENT_REQUESTS)),
+        expected_port,
     );
+    router.layer(middleware::from_fn_with_state(
+        mw_state,
+        debug_auth_and_limit_middleware,
+    ))
+}
+
+/// 语音服务交出供宿主挂载的受限调试路由（不含监听与鉴权中间件，由宿主统一门禁）。
+/// 语音服务未启动时统一返回 503 `voice_service_not_running` + `next_step`。
+pub fn voice_routes(voice: VoiceHandleProvider) -> Router {
+    let state = VoiceDebugRouteState { voice };
     let audio_route = Router::new()
         .route(
             "/debug/v1/devices/{device_id}/inject-audio",
@@ -982,16 +1057,10 @@ pub(crate) fn router(state: DebugApiState) -> Router {
         .layer(DefaultBodyLimit::max(DEBUG_JSON_BODY_LIMIT))
         .merge(audio_route)
         .with_state(state)
-        .layer(middleware::from_fn_with_state(
-            mw_state,
-            debug_auth_and_limit_middleware,
-        ))
 }
 
 /// 严格绑定 `127.0.0.1`，绝不监听 `0.0.0.0` 或局域网地址。
-pub(crate) fn bind_loopback_listener(
-    preferred_port: u16,
-) -> Result<(std::net::TcpListener, u16), String> {
+pub fn bind_loopback_listener(preferred_port: u16) -> Result<(std::net::TcpListener, u16), String> {
     let bind_one = |port: u16| -> Result<(std::net::TcpListener, u16), std::io::Error> {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let listener = std::net::TcpListener::bind(addr)?;
@@ -1012,6 +1081,36 @@ fn json_error(status: StatusCode, body: Value) -> Response {
     (status, Json(body)).into_response()
 }
 
+fn voice_service_not_running_response() -> Response {
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({
+            "error": "voice_service_not_running",
+            "message": "内置语音服务未运行",
+            "next_step": "请在 MOSS 桌面端「语音中心 › 服务」启动内置语音服务。",
+            "retryable": true,
+        }),
+    )
+}
+
+fn tts_bench_error_response(err: DebugTtsBenchError) -> Response {
+    let status = StatusCode::from_u16(err.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut body = json!({
+        "error": err.code,
+        "message": err.message,
+        "failure_category": err.failure_category,
+    });
+    if let Some(map) = body.as_object_mut() {
+        if let Some(next_step) = err.next_step {
+            map.insert("next_step".into(), Value::String(next_step));
+        }
+        if let Some(retryable) = err.retryable {
+            map.insert("retryable".into(), Value::Bool(retryable));
+        }
+    }
+    json_error(status, body)
+}
+
 fn normalize_wake_word_or_default(raw: String) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1021,33 +1120,38 @@ fn normalize_wake_word_or_default(raw: String) -> String {
     }
 }
 
-async fn list_devices(State(state): State<DebugApiState>) -> Response {
-    let sessions = state.shared.active_device_sessions();
-    let bench_windows = state.shared.bench_windows.list_active();
-    let bench_window_last_closed = state.shared.bench_windows.list_last_closed();
-    let active_laser_job = match state.active_laser_job.clone() {
+async fn list_devices(State(state): State<VoiceDebugRouteState>) -> Response {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let shared = handle.shared;
+    let sessions = shared.active_device_sessions();
+    let bench_windows = shared.bench_windows.list_active();
+    let bench_window_last_closed = shared.bench_windows.list_last_closed();
+    let active_laser_job = match shared.config.active_laser_job.clone() {
         Some(probe) => tokio::task::spawn_blocking(move || probe())
             .await
             .unwrap_or(true),
         None => false,
     };
     let device_ids: Vec<String> = sessions.iter().map(|s| s.device_id.clone()).collect();
-    let (default_wake_word, per_device_wake_words) = match state.wake_word_for_device.clone() {
-        Some(probe) => tokio::task::spawn_blocking(move || {
-            let global = normalize_wake_word_or_default(probe(None));
-            let per_dev: BTreeMap<String, String> = device_ids
-                .into_iter()
-                .map(|id| {
-                    let word = normalize_wake_word_or_default(probe(Some(&id)));
-                    (id, word)
-                })
-                .collect();
-            (global, per_dev)
-        })
-        .await
-        .unwrap_or_else(|_| (DEFAULT_WAKE_WORD.to_owned(), BTreeMap::new())),
-        None => (DEFAULT_WAKE_WORD.to_owned(), BTreeMap::new()),
-    };
+    let (default_wake_word, per_device_wake_words) =
+        match shared.config.wake_word_for_device.clone() {
+            Some(probe) => tokio::task::spawn_blocking(move || {
+                let global = normalize_wake_word_or_default(probe(None));
+                let per_dev: BTreeMap<String, String> = device_ids
+                    .into_iter()
+                    .map(|id| {
+                        let word = normalize_wake_word_or_default(probe(Some(&id)));
+                        (id, word)
+                    })
+                    .collect();
+                (global, per_dev)
+            })
+            .await
+            .unwrap_or_else(|_| (DEFAULT_WAKE_WORD.to_owned(), BTreeMap::new())),
+            None => (DEFAULT_WAKE_WORD.to_owned(), BTreeMap::new()),
+        };
     let devices: Vec<Value> = sessions
         .into_iter()
         .map(|s| {
@@ -1083,7 +1187,7 @@ async fn list_devices(State(state): State<DebugApiState>) -> Response {
     (
         StatusCode::OK,
         Json(json!({
-            "mode": state.shared.config.mode,
+            "mode": shared.config.mode,
             "active_laser_job": active_laser_job,
             "wake_word": default_wake_word,
             "bench_windows": bench_windows,
@@ -1101,16 +1205,17 @@ struct DeviceTurnsQuery {
 }
 
 async fn list_device_turns(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Path(device_id): Path<String>,
     Query(query): Query<DeviceTurnsQuery>,
 ) -> Response {
-    state.shared.sync_bench_windows();
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let shared = handle.shared;
+    shared.sync_bench_windows();
     let limit = query.limit.unwrap_or(20).clamp(1, 50);
-    let turns = state
-        .shared
-        .state
-        .turn_details_for_device(&device_id, limit);
+    let turns = shared.state.turn_details_for_device(&device_id, limit);
     (
         StatusCode::OK,
         Json(json!({
@@ -1135,9 +1240,13 @@ struct BenchWindowBody {
 }
 
 async fn control_bench_window(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Json(body): Json<BenchWindowBody>,
 ) -> Response {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let shared = handle.shared;
     let device_id = body.device_id.trim();
     if device_id.is_empty() || device_id.len() > 128 {
         return json_error(
@@ -1173,11 +1282,7 @@ async fn control_bench_window(
                 }),
             );
         }
-        match state.shared.open_bench_window_with_options(
-            device_id,
-            max_minutes,
-            body.allow_offline,
-        ) {
+        match shared.open_bench_window_with_options(device_id, max_minutes, body.allow_offline) {
             Ok(BenchWindowOpenOutcome::Active(view)) => (
                 StatusCode::OK,
                 Json(json!({
@@ -1213,7 +1318,7 @@ async fn control_bench_window(
             }
         }
     } else {
-        let closed = state.shared.close_bench_window(
+        let closed = shared.close_bench_window(
             device_id,
             BenchWindowCloseReason::ScriptClosed,
             "脚本主动关闭",
@@ -1245,11 +1350,15 @@ struct InjectAudioBody {
 }
 
 async fn inject_audio(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Path(device_id): Path<String>,
     Json(body): Json<InjectAudioBody>,
 ) -> Response {
-    if !state.shared.is_bench_window_active(&device_id) {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let shared = handle.shared;
+    if !shared.is_bench_window_active(&device_id) {
         return json_error(
             StatusCode::FORBIDDEN,
             json!({
@@ -1308,8 +1417,7 @@ async fn inject_audio(
         .iter()
         .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
         .collect();
-    match state
-        .shared
+    match shared
         .inject_audio_async(
             &device_id,
             pcm,
@@ -1395,12 +1503,15 @@ struct InjectBody {
 }
 
 async fn inject_text(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Path(device_id): Path<String>,
     Json(body): Json<InjectBody>,
 ) -> Response {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
     // 本机调试入口注入的轮次强制 simulated = true，调用方无法绕过模拟门禁。
-    match state
+    match handle
         .shared
         .inject_text_async(&device_id, body.text, true)
         .await
@@ -1421,10 +1532,14 @@ async fn inject_text(
 }
 
 async fn get_turn_detail(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Path(turn_id): Path<String>,
 ) -> Response {
-    let Some(detail) = state.shared.state.turn_detail(&turn_id) else {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let shared = handle.shared;
+    let Some(detail) = shared.state.turn_detail(&turn_id) else {
         return json_error(
             StatusCode::NOT_FOUND,
             json!({
@@ -1433,7 +1548,7 @@ async fn get_turn_detail(
             }),
         );
     };
-    let session = state.shared.state.session_by_id(&detail.session_id);
+    let session = shared.state.session_by_id(&detail.session_id);
     let mut value = serde_json::to_value(&detail).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
         map.insert("device_online".into(), Value::Bool(session.is_some()));
@@ -1460,10 +1575,13 @@ struct ProcessTraceBody {
 }
 
 async fn toggle_process_trace(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Json(body): Json<ProcessTraceBody>,
 ) -> Response {
-    let Some(control) = state.trace_control.clone() else {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let Some(control) = handle.shared.config.debug_process_trace.clone() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
@@ -1527,8 +1645,11 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-async fn list_tts_models(State(state): State<DebugApiState>) -> Response {
-    let Some(control) = state.tts_bench.clone() else {
+async fn list_tts_models(State(state): State<VoiceDebugRouteState>) -> Response {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let Some(control) = handle.shared.config.debug_tts_bench.clone() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
@@ -1540,18 +1661,7 @@ async fn list_tts_models(State(state): State<DebugApiState>) -> Response {
     let outcome = tokio::task::spawn_blocking(move || control.list_models()).await;
     match outcome {
         Ok(Ok(overview)) => (StatusCode::OK, Json(overview)).into_response(),
-        Ok(Err(err)) => {
-            let status =
-                StatusCode::from_u16(err.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            json_error(
-                status,
-                json!({
-                    "error": err.code,
-                    "message": err.message,
-                    "failure_category": err.failure_category,
-                }),
-            )
-        }
+        Ok(Err(err)) => tts_bench_error_response(err),
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({
@@ -1572,13 +1682,18 @@ struct DebugTtsSynthBody {
     speaker: Option<i32>,
     #[serde(default)]
     format: Option<String>,
+    #[serde(default)]
+    accept_cost: bool,
 }
 
 async fn synthesize_tts_bench(
-    State(state): State<DebugApiState>,
+    State(state): State<VoiceDebugRouteState>,
     Json(body): Json<DebugTtsSynthBody>,
 ) -> Response {
-    let Some(control) = state.tts_bench.clone() else {
+    let Some(handle) = (state.voice)() else {
+        return voice_service_not_running_response();
+    };
+    let Some(control) = handle.shared.config.debug_tts_bench.clone() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
@@ -1639,6 +1754,7 @@ async fn synthesize_tts_bench(
         text: text.to_owned(),
         speed: body.speed,
         speaker: body.speaker,
+        accept_cost: body.accept_cost,
     };
     let format_owned = format.to_owned();
     let outcome = tokio::task::spawn_blocking(move || control.synthesize(req)).await;
@@ -1693,18 +1809,7 @@ async fn synthesize_tts_bench(
             )
                 .into_response()
         }
-        Ok(Err(err)) => {
-            let status =
-                StatusCode::from_u16(err.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            json_error(
-                status,
-                json!({
-                    "error": err.code,
-                    "message": err.message,
-                    "failure_category": err.failure_category,
-                }),
-            )
-        }
+        Ok(Err(err)) => tts_bench_error_response(err),
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({
@@ -1721,8 +1826,11 @@ mod tests {
     use std::net::IpAddr;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn dummy_headers(token: Option<&str>, origin: Option<&str>) -> HeaderMap {
+    fn dummy_headers(token: Option<&str>, origin: Option<&str>, host: Option<&str>) -> HeaderMap {
         let mut h = HeaderMap::new();
+        if let Some(host) = host {
+            h.insert(axum::http::header::HOST, host.parse().unwrap());
+        }
         if let Some(t) = token {
             h.insert(
                 axum::http::header::AUTHORIZATION,
@@ -1742,10 +1850,16 @@ mod tests {
         let gate = DebugApiGate::with_clock(Arc::new(move || c.load(Ordering::Acquire)));
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51234);
         let lan = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 51234);
+        let port = DEFAULT_DEBUG_PORT;
+        let ok_default_host = Some("127.0.0.1:18009");
 
         // 开关关闭时拒绝
         let err = gate
-            .verify(&dummy_headers(Some("tok"), None), loopback)
+            .verify_for_port(
+                &dummy_headers(Some("tok"), None, ok_default_host),
+                loopback,
+                port,
+            )
             .unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
         assert_eq!(err.1["error"], "debug_disabled");
@@ -1757,16 +1871,42 @@ mod tests {
             1_000_000 + DEBUG_TOKEN_TTL_SECS,
         );
         let err = gate
-            .verify(&dummy_headers(Some("secret-token-123"), None), lan)
+            .verify_for_port(
+                &dummy_headers(Some("secret-token-123"), None, ok_default_host),
+                lan,
+                port,
+            )
             .unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
         assert_eq!(err.1["error"], "loopback_only");
 
+        // 缺少 Host 或重复 Host 拒绝
+        let err = gate
+            .verify_for_port(
+                &dummy_headers(Some("secret-token-123"), None, None),
+                loopback,
+                port,
+            )
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert_eq!(err.1["error"], "host_not_allowed");
+
+        let mut dup_host = dummy_headers(Some("secret-token-123"), None, ok_default_host);
+        dup_host.append(axum::http::header::HOST, "localhost:18009".parse().unwrap());
+        let err = gate.verify_for_port(&dup_host, loopback, port).unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert_eq!(err.1["error"], "host_not_allowed");
+
         // 带浏览器 Origin 拒绝
         let err = gate
-            .verify(
-                &dummy_headers(Some("secret-token-123"), Some("http://localhost:5173")),
+            .verify_for_port(
+                &dummy_headers(
+                    Some("secret-token-123"),
+                    Some("http://localhost:5173"),
+                    ok_default_host,
+                ),
                 loopback,
+                port,
             )
             .unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
@@ -1774,48 +1914,55 @@ mod tests {
 
         // 缺少或错误令牌拒绝
         let err = gate
-            .verify(&dummy_headers(None, None), loopback)
+            .verify_for_port(&dummy_headers(None, None, ok_default_host), loopback, port)
             .unwrap_err();
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
         let err = gate
-            .verify(&dummy_headers(Some("wrong-token"), None), loopback)
+            .verify_for_port(
+                &dummy_headers(Some("wrong-token"), None, ok_default_host),
+                loopback,
+                port,
+            )
             .unwrap_err();
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
 
-        // 正确令牌 + 回环 Host 放行；非回环或畸形 Host（DNS 重绑定 / 括号包裹域名或 IPv4 / 越界端口）拒绝
+        // 非回环、畸形或端口不精确匹配的 Host（含 DNS 重绑定、省略端口、错端口）均拒绝
         for rejected_host in [
             "evil.example:18009",
             "[localhost]:18009",
             "[127.0.0.1]:18009",
             "localhost:99999",
             "::1",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+            "127.0.0.1:9666",
+            "localhost:18010",
+            "[::1]:18010",
         ] {
-            let mut bad_host = dummy_headers(Some("secret-token-123"), None);
-            bad_host.insert(axum::http::header::HOST, rejected_host.parse().unwrap());
-            let err = gate.verify(&bad_host, loopback).unwrap_err();
+            let bad_host = dummy_headers(Some("secret-token-123"), None, Some(rejected_host));
+            let err = gate.verify_for_port(&bad_host, loopback, port).unwrap_err();
             assert_eq!(err.0, StatusCode::FORBIDDEN, "应拒绝 Host {rejected_host}");
             assert_eq!(err.1["error"], "host_not_allowed");
         }
 
+        // 仅精确匹配当前监听端口的回环 Host 放行
         for ok_host in ["127.0.0.1:18009", "localhost:18009", "[::1]:18009"] {
-            let mut h = dummy_headers(Some("secret-token-123"), None);
-            h.insert(axum::http::header::HOST, ok_host.parse().unwrap());
+            let h = dummy_headers(Some("secret-token-123"), None, Some(ok_host));
             assert!(
-                gate.verify(&h, loopback).is_ok(),
+                gate.verify_for_port(&h, loopback, port).is_ok(),
                 "应放行回环 Host {ok_host}"
             );
         }
 
-        // 正确令牌 + 回环放行
-        assert!(
-            gate.verify(&dummy_headers(Some("secret-token-123"), None), loopback)
-                .is_ok()
-        );
-
         // 满 24 小时后自动作废
         clock.store(1_000_000 + DEBUG_TOKEN_TTL_SECS, Ordering::Release);
         let err = gate
-            .verify(&dummy_headers(Some("secret-token-123"), None), loopback)
+            .verify_for_port(
+                &dummy_headers(Some("secret-token-123"), None, ok_default_host),
+                loopback,
+                port,
+            )
             .unwrap_err();
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
         assert_eq!(err.1["error"], "token_expired");

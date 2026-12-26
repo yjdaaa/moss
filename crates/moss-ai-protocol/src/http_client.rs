@@ -9,18 +9,21 @@ pub mod typesafe {
     use super::*;
     use std::sync::OnceLock;
 
+    const TYPESAFE_CLIENT_OPTIONS: HttpClientOptions = HttpClientOptions {
+        connect_timeout: Duration::from_secs(10),
+        no_proxy: false,
+        disable_retries: true,
+    };
+
     // 池中只保留连接，真实请求仍由调用方现场解析密钥和授权范围。
     pub fn client() -> Result<reqwest::Client, &'static str> {
         static POOL: OnceLock<Result<reqwest::Client, &'static str>> = OnceLock::new();
         POOL.get_or_init(|| {
-            async_client_builder(HttpClientOptions {
-                disable_retries: true,
-                ..Default::default()
-            })
-            .pool_idle_timeout(Duration::from_secs(90))
-            .pool_max_idle_per_host(8)
-            .build()
-            .map_err(|_| "无法创建 TypeSafe 客户端")
+            async_client_builder(TYPESAFE_CLIENT_OPTIONS)
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(8)
+                .build()
+                .map_err(|_| "无法创建 TypeSafe 客户端")
         })
         .clone()
     }
@@ -91,6 +94,17 @@ pub mod typesafe {
                 assert!(response.status().is_success());
             });
         server.join().unwrap();
+    }
+
+    #[test]
+    fn typesafe_client_disables_reqwest_retries() {
+        const {
+            assert!(
+                TYPESAFE_CLIENT_OPTIONS.disable_retries,
+                "TypeSafe 官方决策客户端必须关闭 reqwest 底层自动重试"
+            );
+        }
+        assert!(client().is_ok());
     }
 }
 

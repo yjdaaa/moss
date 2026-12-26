@@ -1174,6 +1174,12 @@ impl LazyLocalFallbackTts {
     }
 }
 
+pub(super) enum HeavyTtsRequest<'a> {
+    SpeechCpp(&'a std::path::Path),
+    AudioCpp(&'a std::path::Path, &'a std::path::Path),
+    ManagedClone(moss_voice::managed_clone::Engine),
+}
+
 impl BuiltinVoice {
     pub(super) fn begin_fallback_tts_delete(
         &self,
@@ -1568,6 +1574,7 @@ impl BuiltinVoice {
         local: &BuiltinLocal,
         colab_tts_override: bool,
         fallback_speed: f32,
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<(LocalParts, ChainTestLocalGuard), CenterError> {
         let pick = |kind| {
             local.selected(kind).and_then(|spec| {
@@ -1767,11 +1774,24 @@ impl BuiltinVoice {
                         })?;
                         let backend =
                             moss_voice::audio_cpp::recommended_audiocpp_backend(&audiocpp_exe);
-                        let spawned =
+                        let spawned = if let Some(cancel_flag) = cancel {
+                            AudioCppWorker::spawn_as_cancellable(
+                                &audiocpp_exe,
+                                &model_file,
+                                &voice_dir,
+                                backend,
+                                "整链声音克隆程序",
+                                &|| cancel_flag.load(std::sync::atomic::Ordering::Acquire),
+                            )
+                            .map_err(|error| {
+                                start_error(format!("本地合成（{}）：{}", spec.label, error))
+                            })?
+                        } else {
                             AudioCppWorker::spawn(&audiocpp_exe, &model_file, &voice_dir, backend)
                                 .map_err(|error| {
-                                    start_error(format!("本地合成（{}）：{}", spec.label, error))
-                                })?;
+                                start_error(format!("本地合成（{}）：{}", spec.label, error))
+                            })?
+                        };
                         guard.audiocpp_worker = Some(spawned.clone());
                         spawned
                     }
@@ -1796,6 +1816,105 @@ impl BuiltinVoice {
             fallback_tts: parts.fallback_tts_handle.take(),
         };
         Ok((parts, guard))
+    }
+
+    /// 校验当前是否已有其他重型本地语音合成进程占着显存（Qwen3-TTS / AudioCpp / 受管克隆 / 离线横评重型进程）。
+    /// 同款模型复用原进程时放行；尝试再拉起第二个重型合成时直接返回 409 `vram_conflict`，避免 OOM。
+    pub(super) fn check_heavy_tts_vram_conflict(
+        &self,
+        requested: HeavyTtsRequest<'_>,
+    ) -> Result<(), CenterError> {
+        #[cfg(test)]
+        if self
+            .heavy_tts_conflict_for_test
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(CenterError::new(
+                "vram_conflict",
+                409,
+                "已有重型本地语音合成模型正在占用显存，拒绝同时启动第二个重型合成模型",
+            ));
+        }
+        let speech_other_alive = self.speech_worker.lock().ok().is_some_and(|w| {
+            w.as_ref().is_some_and(|worker| {
+                worker.is_alive()
+                    && !matches!(requested, HeavyTtsRequest::SpeechCpp(p) if worker.model_path() == p)
+            })
+        });
+        let audiocpp_other_alive = self.audiocpp_worker.lock().ok().is_some_and(|w| {
+            w.as_ref().is_some_and(|worker| {
+                worker.is_alive()
+                    && !matches!(
+                        requested,
+                        HeavyTtsRequest::AudioCpp(m, v)
+                            if worker.model_path() == m && worker.voice_dir() == v
+                    )
+            })
+        });
+        let warm_engine = match requested {
+            HeavyTtsRequest::ManagedClone(engine) => Some(engine),
+            HeavyTtsRequest::SpeechCpp(_) | HeavyTtsRequest::AudioCpp(_, _) => None,
+        };
+        let clone_other_alive = self
+            .managed_clone
+            .has_alive_warm_clone_other_than(warm_engine);
+        let bench_heavy_alive = self.debug_tts_bench.lock().ok().is_some_and(|slot| {
+            slot.as_ref()
+                .is_some_and(|ctrl| ctrl.has_alive_heavy_worker())
+        });
+        if speech_other_alive || audiocpp_other_alive || clone_other_alive || bench_heavy_alive {
+            return Err(CenterError::new(
+                "vram_conflict",
+                409,
+                "已有重型本地语音合成模型正在占用显存，拒绝同时启动第二个重型合成模型",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 整链测试前预检：若本次整链需要启动重型本地合成（Qwen3-TTS / AudioCpp / 受管克隆）且与现有重型合成冲突，提前返回 409。
+    pub(super) fn precheck_chain_vram_conflict(
+        &self,
+        local: &BuiltinLocal,
+        colab_takes_tts: bool,
+    ) -> Result<(), CenterError> {
+        if colab_takes_tts {
+            return Ok(());
+        }
+        if let Some(variant) = local.managed_gpt_sovits {
+            let engine = match variant {
+                moss_voice::managed_gpt_sovits::GptSovitsVariant::V2ProPlus => {
+                    moss_voice::managed_clone::Engine::GptSovits
+                }
+                moss_voice::managed_gpt_sovits::GptSovitsVariant::V5 => {
+                    moss_voice::managed_clone::Engine::GptSovitsV5
+                }
+            };
+            return self.check_heavy_tts_vram_conflict(HeavyTtsRequest::ManagedClone(engine));
+        }
+        if local.managed_indextts {
+            return self.check_heavy_tts_vram_conflict(HeavyTtsRequest::ManagedClone(
+                moss_voice::managed_clone::Engine::IndexTts,
+            ));
+        }
+        if local.tts
+            && let Some(spec) = local.selected(ModelKind::Tts)
+            && let Some(dir) = self.models.path_if_installed(spec.id)
+        {
+            if spec.engine.uses_speech_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                return self.check_heavy_tts_vram_conflict(HeavyTtsRequest::SpeechCpp(&model_file));
+            }
+            if spec.engine.uses_audiocpp_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let voice_dir = moss_voice::audio_cpp::clone_voices_dir(&self.local_clone_root());
+                return self.check_heavy_tts_vram_conflict(HeavyTtsRequest::AudioCpp(
+                    &model_file,
+                    &voice_dir,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// 受管 IndexTTS 诊断标签常量（`managed_clone_model_tag`、`prepare_managed_clone_for_service` 与 `managed_clone_tts` 共用）。
@@ -1943,6 +2062,7 @@ impl BuiltinVoice {
                 model,
                 allow_anonymous_loopback,
                 secret_reader,
+                ..
             }) => {
                 let label = Some(format!("Jev:{model}"));
                 let client = Arc::new(

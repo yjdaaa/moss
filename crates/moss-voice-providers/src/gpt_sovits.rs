@@ -594,6 +594,12 @@ impl GptSovitsTts {
         })
     }
 
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链与离线合成横评使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = probe_client()?;
+        Ok(self)
+    }
+
     /// 槽位真测：另建不自动重试的客户端，首包等待用调用方预算。日常 15 秒常量不动。
     pub fn for_slot_probe(
         url: &str,
@@ -1224,6 +1230,46 @@ mod tests {
         assert!(err3.message.contains("合成响应超时"), "{}", err3.message);
         assert!(!err3.message.contains("首句"), "{}", err3.message);
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gpt_sovits_without_http_retries_sends_at_most_once() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let body = br#"{"message":"busy"}"#;
+                let resp = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+
+        let tts = GptSovitsTts::new(
+            &format!("http://{addr}"),
+            "",
+            "gpt-sovits",
+            "ref.wav",
+            "参考原话",
+            1.0,
+        )
+        .unwrap()
+        .without_http_retries()
+        .unwrap();
+        assert!(tts.synthesize("测试").await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "自建克隆禁重试后仅发 1 次");
         server.abort();
     }
 }

@@ -4,9 +4,12 @@ use std::pin::Pin;
 use std::time::Instant;
 
 use laser_runtime::provider_registry::{
-    VoiceSlotProbeError, VoiceSlotProbeRequest, VoiceSlotProbeResult, VoiceSlotProbeRunner,
+    SlotProbeErrorCategory, SlotProbeStages, VoiceSlotProbeError, VoiceSlotProbeRequest,
+    VoiceSlotProbeResult, VoiceSlotProbeRunner,
 };
+use moss_ai_protocol::error::UpstreamErrorKind;
 use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+use moss_voice::models::LlmSlotProbeErrorKind;
 use moss_voice_providers::assemblyai::AssemblyAiAsr;
 use moss_voice_providers::dashscope::DashscopeTts;
 use moss_voice_providers::deepgram::{DeepgramAsr, DeepgramTts};
@@ -64,11 +67,22 @@ async fn probe_llm(
     let connect_timeout = request.connect_timeout;
     let is_loopback = request.is_loopback;
     let key_for_task = api_key.clone();
+    let cancel = request.cancel.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        moss_voice::models::probe_llm_slot(&url, &key_for_task, &model, timeout, connect_timeout)
+        moss_voice::models::probe_llm_slot_structured_cancellable(
+            &url,
+            &key_for_task,
+            &model,
+            timeout,
+            connect_timeout,
+            cancel.as_deref(),
+        )
     })
     .await
-    .map_err(|_| VoiceSlotProbeError::failed("语音对话测试任务异常结束"))?;
+    .map_err(|_| {
+        VoiceSlotProbeError::failed("语音对话测试任务异常结束")
+            .with_category(SlotProbeErrorCategory::Application)
+    })?;
     match joined {
         Ok(outcome) => {
             let slow = (!is_loopback && outcome.elapsed_ms > SLOW_CLOUD_LLM_MS)
@@ -85,9 +99,39 @@ async fn probe_llm(
                 message: scrub(&outcome.message, &api_key),
                 warning: warning.map(|text| scrub(&text, &api_key)),
                 audio_data_url: None,
+                stages: Some(SlotProbeStages {
+                    headers_ms: outcome.headers_ms,
+                    first_reasoning_ms: outcome.first_reasoning_ms,
+                    tool_call_ms: outcome.tool_call_ms,
+                }),
             })
         }
-        Err((status, message)) => Err(failed_with_status(status, scrub(&message, &api_key))),
+        Err(err) => {
+            if err.kind == LlmSlotProbeErrorKind::Cancelled {
+                return Err(VoiceSlotProbeError {
+                    cancelled: true,
+                    ..VoiceSlotProbeError::failed("测试已取消")
+                });
+            }
+            let category = match err.kind {
+                LlmSlotProbeErrorKind::HttpStatus => err
+                    .http_status
+                    .map(SlotProbeErrorCategory::from_http_status)
+                    .unwrap_or(SlotProbeErrorCategory::Unknown),
+                LlmSlotProbeErrorKind::Timeout => SlotProbeErrorCategory::Timeout,
+                LlmSlotProbeErrorKind::Connectivity => SlotProbeErrorCategory::Connectivity,
+                LlmSlotProbeErrorKind::Application => SlotProbeErrorCategory::Application,
+                LlmSlotProbeErrorKind::Setting => SlotProbeErrorCategory::Setting,
+                LlmSlotProbeErrorKind::Cancelled | LlmSlotProbeErrorKind::Unknown => {
+                    SlotProbeErrorCategory::Unknown
+                }
+            };
+            Err(failed_with_status_and_category(
+                err.http_status,
+                category,
+                scrub(&err.message, &api_key),
+            ))
+        }
     }
 }
 
@@ -102,7 +146,8 @@ async fn probe_vision(
             | ProviderProtocolFamily::OpenAiCompat
             | ProviderProtocolFamily::LocalGateway
     ) {
-        return Err(VoiceSlotProbeError::failed("这个协议不能做识图测试"));
+        return Err(VoiceSlotProbeError::failed("这个协议不能做识图测试")
+            .with_category(SlotProbeErrorCategory::Setting));
     }
     let vision = OpenAiVision::for_slot_probe(
         &request.effective_url,
@@ -111,7 +156,13 @@ async fn probe_vision(
         request.timeout,
         request.connect_timeout,
     )
-    .map_err(|failure| VoiceSlotProbeError::failed(vision_failure_text(failure, None)))?;
+    .map_err(|failure| {
+        failed_with_status_and_category(
+            None,
+            vision_failure_category(failure, None),
+            vision_failure_text(failure, None),
+        )
+    })?;
     let png = moss_voice_providers::vision::slot_probe_png();
     let probed = match tokio::time::timeout(
         request.timeout,
@@ -121,15 +172,20 @@ async fn probe_vision(
     {
         Ok(Ok(hit)) => hit,
         Ok(Err(err)) => {
-            return Err(failed_with_status(
+            return Err(failed_with_status_and_category(
                 err.http_status,
+                vision_failure_category(err.failure, err.http_status),
                 vision_failure_text(err.failure, err.http_status),
             ));
         }
-        Err(_) => return Err(VoiceSlotProbeError::failed("请求超时")),
+        Err(_) => {
+            return Err(VoiceSlotProbeError::failed("请求超时")
+                .with_category(SlotProbeErrorCategory::Timeout));
+        }
     };
     if !probed.reasoning_only && probed.text.trim().is_empty() {
-        return Err(VoiceSlotProbeError::failed("识图测试没有返回描述"));
+        return Err(VoiceSlotProbeError::failed("识图测试没有返回描述")
+            .with_category(SlotProbeErrorCategory::Application));
     }
     Ok(VoiceSlotProbeResult {
         http_status: Some(probed.http_status),
@@ -139,6 +195,7 @@ async fn probe_vision(
             .reasoning_only
             .then(|| VISION_REASONING_WARNING.to_owned()),
         audio_data_url: None,
+        stages: None,
     })
 }
 
@@ -204,12 +261,18 @@ async fn probe_asr(
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做语音识别测试")),
     }
+    let http_status = matches!(
+        request.protocol,
+        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway
+    )
+    .then_some(200);
     Ok(VoiceSlotProbeResult {
-        http_status: Some(200),
+        http_status,
         elapsed_ms: elapsed_ms(started),
         message: "模型可用".into(),
         warning: None,
         audio_data_url: None,
+        stages: None,
     })
 }
 
@@ -245,7 +308,7 @@ async fn probe_tts(
             .map_err(|err| from_provider(err, &api_key))?;
             within(request.timeout, &api_key, tts.synthesize("你好")).await?
         }
-        // 豆包走单次 WebSocket，认证头互斥，没有 reqwest 自动重试。
+        // 豆包走单次 WebSocket，认证头互斥，禁用连接复用重发且没有 reqwest 自动重试。
         ProviderProtocolFamily::DoubaoWs => {
             if voice.is_empty() {
                 return Err(VoiceSlotProbeError::failed("豆包合成需要填写音色"));
@@ -257,7 +320,8 @@ async fn probe_tts(
                 &voice,
                 speed,
             )
-            .map_err(|err| from_provider(err, &api_key))?;
+            .map_err(|err| from_provider(err, &api_key))?
+            .without_connection_reuse();
             within(request.timeout, &api_key, tts.synthesize("你好")).await?
         }
         // Edge 免密，单次 WebSocket，没有 reqwest 自动重试。
@@ -315,13 +379,19 @@ async fn probe_tts(
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做朗读测试")),
     };
+    let http_status = (!matches!(
+        request.protocol,
+        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts
+    ))
+    .then_some(200);
     let audio_data_url = wav_data_url(&pcm)?;
     Ok(VoiceSlotProbeResult {
-        http_status: Some(200),
+        http_status,
         elapsed_ms: elapsed_ms(started),
         message: "模型可用".into(),
         warning: None,
         audio_data_url: Some(audio_data_url),
+        stages: None,
     })
 }
 
@@ -358,21 +428,90 @@ async fn within<T>(
     match tokio::time::timeout(budget, fut).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(err)) => Err(from_provider(err, api_key)),
-        Err(_) => Err(VoiceSlotProbeError::failed("请求超时")),
+        Err(_) => {
+            Err(VoiceSlotProbeError::failed("请求超时")
+                .with_category(SlotProbeErrorCategory::Timeout))
+        }
+    }
+}
+
+pub(super) fn provider_error_to_category(err: &ProviderError) -> SlotProbeErrorCategory {
+    if let Some(upstream) = err.upstream_error.as_ref() {
+        if let Some(status) = upstream.raw_status {
+            if upstream.kind == UpstreamErrorKind::EmbeddedError {
+                return SlotProbeErrorCategory::Application;
+            }
+            return SlotProbeErrorCategory::from_http_status(status);
+        }
+        return match upstream.kind {
+            UpstreamErrorKind::ConnectFailed => SlotProbeErrorCategory::Connectivity,
+            UpstreamErrorKind::FirstTokenTimeout
+            | UpstreamErrorKind::DeadlineExceeded
+            | UpstreamErrorKind::StreamStalled => SlotProbeErrorCategory::Timeout,
+            UpstreamErrorKind::InvalidConfig | UpstreamErrorKind::SsrfBlocked => {
+                SlotProbeErrorCategory::Setting
+            }
+            UpstreamErrorKind::ResponseParseFailed
+            | UpstreamErrorKind::OversizeResponse
+            | UpstreamErrorKind::EmbeddedError => SlotProbeErrorCategory::Application,
+            UpstreamErrorKind::HttpStatus | UpstreamErrorKind::Cancelled => {
+                SlotProbeErrorCategory::Unknown
+            }
+        };
+    }
+    if err.first_token_timeout || err.transport_timeout {
+        return SlotProbeErrorCategory::Timeout;
+    }
+    match err.category {
+        moss_voice_providers::DiagCategory::Auth => SlotProbeErrorCategory::Authentication,
+        moss_voice_providers::DiagCategory::Quota => SlotProbeErrorCategory::Quota,
+        moss_voice_providers::DiagCategory::Config => SlotProbeErrorCategory::Setting,
+        moss_voice_providers::DiagCategory::Network => SlotProbeErrorCategory::Connectivity,
+        moss_voice_providers::DiagCategory::Model => SlotProbeErrorCategory::Application,
+        moss_voice_providers::DiagCategory::General
+        | moss_voice_providers::DiagCategory::Device
+        | moss_voice_providers::DiagCategory::Firmware
+        | moss_voice_providers::DiagCategory::Audio
+        | moss_voice_providers::DiagCategory::Internal => SlotProbeErrorCategory::Unknown,
     }
 }
 
 fn from_provider(err: ProviderError, api_key: &str) -> VoiceSlotProbeError {
     let status = err.upstream_error.as_ref().and_then(|item| item.raw_status);
-    failed_with_status(status, scrub(&err.message, api_key))
+    let category = provider_error_to_category(&err);
+    failed_with_status_and_category(status, category, scrub(&err.message, api_key))
 }
 
-fn failed_with_status(status: Option<u16>, message: String) -> VoiceSlotProbeError {
-    let mut err = VoiceSlotProbeError::failed(message);
+fn failed_with_status_and_category(
+    status: Option<u16>,
+    category: SlotProbeErrorCategory,
+    message: String,
+) -> VoiceSlotProbeError {
+    let mut err = VoiceSlotProbeError::failed(message).with_category(category);
     if let Some(status) = status {
         err = err.with_status(status);
     }
     err
+}
+
+fn vision_failure_category(
+    failure: VisionFailure,
+    http_status: Option<u16>,
+) -> SlotProbeErrorCategory {
+    match failure {
+        VisionFailure::Configuration => SlotProbeErrorCategory::Setting,
+        VisionFailure::Auth => match http_status {
+            Some(403) => SlotProbeErrorCategory::Authorization,
+            _ => SlotProbeErrorCategory::Authentication,
+        },
+        VisionFailure::Timeout => SlotProbeErrorCategory::Timeout,
+        VisionFailure::Connect => SlotProbeErrorCategory::Connectivity,
+        VisionFailure::UnsupportedImage => SlotProbeErrorCategory::InvalidRequest,
+        VisionFailure::Upstream => http_status
+            .map(SlotProbeErrorCategory::from_http_status)
+            .unwrap_or(SlotProbeErrorCategory::Unknown),
+        VisionFailure::Malformed(_) => SlotProbeErrorCategory::Application,
+    }
 }
 
 fn vision_failure_text(failure: VisionFailure, http_status: Option<u16>) -> String {
@@ -442,6 +581,7 @@ mod tests {
             timeout: Duration::from_secs(5),
             connect_timeout: Duration::from_secs(2),
             is_loopback: true,
+            cancel: None,
         }
     }
 

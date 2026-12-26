@@ -275,6 +275,7 @@ pub(crate) fn classify_transport_error(
     } else if timeout {
         ProviderError::with_category(Network, format!("{label}请求超时：对方服务器太久没有回应"))
             .hint("检查电脑网络是否通畅；服务方繁忙时稍后再试，一直超时就换一个更近或更稳定的服务地址")
+            .mark_transport_timeout()
     } else if has(&["reset", "broken pipe", "closed", "eof", "incomplete"]) {
         ProviderError::with_category(
             Network,
@@ -407,7 +408,9 @@ async fn read_body_until(
         let now = Instant::now();
         let total_rem = total_deadline.saturating_duration_since(now);
         if total_rem.is_zero() {
-            return Err(ProviderError::new("大模型生成超时（超过 120 秒）"));
+            return Err(
+                ProviderError::new("大模型生成超时（超过 120 秒）").mark_transport_timeout()
+            );
         }
         let (wait, hit_first_limit) = if let Some((first_limit, first_dl)) = first_deadline {
             let first_rem = first_dl.saturating_duration_since(now);
@@ -428,9 +431,9 @@ async fn read_body_until(
             .map_err(|_| match hit_first_limit {
                 Some(first_limit) => llm_first_token_timeout_error(first_limit),
                 None if total_rem <= ERROR_BODY_IDLE_TIMEOUT => {
-                    ProviderError::new("大模型生成超时（超过 120 秒）")
+                    ProviderError::new("大模型生成超时（超过 120 秒）").mark_transport_timeout()
                 }
-                None => ProviderError::new("大模型错误响应读取超时"),
+                None => ProviderError::new("大模型错误响应读取超时").mark_transport_timeout(),
             })?
             .map_err(|error| describe_send_error(label, &error))?;
         let Some(chunk) = next else {
@@ -987,6 +990,12 @@ impl OpenAiAsr {
         Ok(asr)
     }
 
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.url)?;
+        Ok(self)
+    }
+
     pub fn with_hotwords(mut self, words: &[String]) -> Self {
         let prompt = words
             .iter()
@@ -1144,6 +1153,12 @@ impl OpenAiTts {
         tts.client = no_retry_client_for_url(&tts.url)?;
         tts.request_timeout = timeout;
         Ok(tts)
+    }
+
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.url)?;
+        Ok(self)
     }
 }
 
@@ -1568,6 +1583,12 @@ impl OpenAiLlm {
     pub fn with_first_token_timeout(mut self, timeout: Duration) -> Self {
         self.first_token_timeout = Some(timeout);
         self
+    }
+
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
+        self.client = no_retry_client_for_url(&self.base_url)?;
+        Ok(self)
     }
 
     /// 供短预算或已显式构造的测试验证。

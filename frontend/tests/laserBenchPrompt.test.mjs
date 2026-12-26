@@ -234,7 +234,35 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.doesNotMatch(
       officialHubHtml,
       /voice-ai-bench-checklist|voice-ai-bench-prompt-actions|voice-bench-recordings-fold|voice-debug-inject-switch/,
-      "非 builtin 模式下不渲染语音联调子块",
+      "非桌面或状态未就绪时官方模式下不渲染语音联调子块",
+    );
+
+    // n259：桌面端官方小智模式下同样渲染调试开关、已用次数与“模型测试可用，真小智测试要先启动语音”，不增加新按钮/新开关，不渲染小智联调提示词与录音台
+    const officialDesktopDebugHtml = renderToStaticMarkup(
+      React.createElement(AiBenchAssistantCard, {
+        mode: "official",
+        builtin: {
+          status: {
+            running: false,
+            debug_inject: {
+              enabled: true,
+              active: true,
+              port: 18009,
+              token_file_rel: "debug/voice-debug.token",
+              quota: { unit: "upstream_requests", limit: 100, reserved: 14, remaining: 86 },
+            },
+          },
+        },
+        connectionStatus: { connected: false },
+        dryRunStatus: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
+      }),
+    );
+    assert.match(officialDesktopDebugHtml, /id="voice-debug-inject-switch"/);
+    assert.match(officialDesktopDebugHtml, /id="voice-debug-inject-quota"[^>]*>已用 14\/100</);
+    assert.match(officialDesktopDebugHtml, /模型测试可用，真小智测试要先启动语音/);
+    assert.doesNotMatch(
+      officialDesktopDebugHtml,
+      /voice-ai-bench-checklist|voice-ai-bench-prompt-actions|voice-bench-recordings-fold/,
     );
 
     // builtin 模式下内置语音状态尚未返回或拉取失败时，显式给出加载/报错与重试入口而非静默退化（2026-12-15）

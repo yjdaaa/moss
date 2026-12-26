@@ -400,6 +400,12 @@ test("n147 显式 --models cloud 时按实测有效语速差排序并量化主�
     });
     assert.equal(res.exitCode, 0);
     assert.equal(res.summary.cloud_included, true);
+    const cloudCall = fake.synthCalls.find((c) => c.model_id === "cloud");
+    assert.equal(cloudCall?.accept_cost, true, "显式 --models cloud 时必须携带 accept_cost: true");
+    assert.ok(
+      fake.synthCalls.filter((c) => c.model_id !== "cloud").every((c) => c.accept_cost !== true),
+      "本地模型调用不应附带 accept_cost",
+    );
     // 排序：与主合成有效语速差最小优先 -> cloud (0) -> matcha_zh_en (0.1) -> kokoro (1.87)
     assert.deepEqual(
       res.summary.models.map((m) => m.model_id),

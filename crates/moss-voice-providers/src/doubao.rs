@@ -514,6 +514,8 @@ pub struct DoubaoTts {
     /// 用完的连接，留给后面的句子复用。对话层同时合成“当前句 + 预取的下一句”，所以留两条：
     /// 只留一条时预取的那句每次都要重新建连（TLS + 握手），短句之间会露出空隙。
     idle: Mutex<Vec<Ws>>,
+    /// 是否复用空闲连接并在复用连接未出音频时自动重连重发（真实对话默认 `true`；测试路径设 `false` 防止整句重发超扣配额）。
+    reuse_connections: bool,
 }
 
 /// 合成失败：`sent` 表示失败前是否已经送出过音频（送出过就不能重试，否则会重复播放）。
@@ -543,7 +545,17 @@ impl DoubaoTts {
             speaker: speaker.to_owned(),
             speech_rate: speech_rate(speed),
             idle: Mutex::new(Vec::new()),
+            reuse_connections: true,
         })
+    }
+
+    /// 禁用空闲连接复用与“复用连接首帧失败自动整句重发”（供测试与配额门禁路径使用，保证每次合成至多发起 1 次会话）。
+    pub fn without_connection_reuse(mut self) -> Self {
+        self.reuse_connections = false;
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.clear();
+        }
+        self
     }
 
     fn audio_params(&self) -> serde_json::Value {
@@ -670,7 +682,11 @@ impl DoubaoTts {
     }
 
     async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
-        let reused = self.idle.lock().ok().and_then(|mut idle| idle.pop());
+        let reused = if self.reuse_connections {
+            self.idle.lock().ok().and_then(|mut idle| idle.pop())
+        } else {
+            None
+        };
         let (ws, was_reused) = match reused {
             Some(ws) => (ws, true),
             None => (self.open().await?, false),
@@ -678,7 +694,7 @@ impl DoubaoTts {
         let ws = match self.session(ws, text, chunks).await {
             Ok(ws) => ws,
             // 复用的连接可能已被服务端关闭：还没送出音频时换新连接重试一次
-            Err(SessionError { sent: false, .. }) if was_reused => {
+            Err(SessionError { sent: false, .. }) if was_reused && self.reuse_connections => {
                 let ws = self.open().await?;
                 self.session(ws, text, chunks)
                     .await
@@ -686,7 +702,8 @@ impl DoubaoTts {
             }
             Err(failure) => return Err(failure.error),
         };
-        if let Ok(mut idle) = self.idle.lock()
+        if self.reuse_connections
+            && let Ok(mut idle) = self.idle.lock()
             && idle.len() < IDLE_CONNECTIONS
         {
             idle.push(ws);
@@ -769,7 +786,7 @@ async fn send_message(ws: &mut Ws, message: &Message) -> Result<(), ProviderErro
         ws.send(WsMessage::Binary(bidirection::marshal(message).into())),
     )
     .await
-    .map_err(|_| ProviderError::new("豆包合成发送数据超时"))?
+    .map_err(|_| ProviderError::new("豆包合成发送数据超时").mark_transport_timeout())?
     .map_err(|error| network_drop("豆包合成", &error))
 }
 
@@ -779,6 +796,7 @@ async fn next_message(ws: &mut Ws) -> Result<Message, ProviderError> {
             .await
             .map_err(|_| {
                 ProviderError::with_category(crate::DiagCategory::Network, "豆包合成等待超时")
+                    .mark_transport_timeout()
             })?;
         match message {
             Some(Ok(WsMessage::Binary(data))) => return bidirection::unmarshal(&data),
@@ -823,10 +841,10 @@ impl Tts for DoubaoTts {
             tokio::time::timeout(TTS_TOTAL_TIMEOUT, self.speak(text, &chunks))
                 .await
                 .unwrap_or_else(|_| {
-                    Err(ProviderError::with_category(
-                        crate::DiagCategory::Network,
-                        "豆包合成超时",
-                    ))
+                    Err(
+                        ProviderError::with_category(crate::DiagCategory::Network, "豆包合成超时")
+                            .mark_transport_timeout(),
+                    )
                 })
         })
     }

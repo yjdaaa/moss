@@ -105,6 +105,18 @@ impl DesktopTtsBenchControl {
             .is_some()
     }
 
+    /// 离线横评单槽缓存里是否正运行着重型 GPU 合成子进程（Qwen3-TTS / 声音克隆），用于防显存冲突。
+    pub(super) fn has_alive_heavy_worker(&self) -> bool {
+        self.worker.lock().ok().is_some_and(|slot| {
+            slot.as_ref().is_some_and(|w| {
+                matches!(
+                    w.runner,
+                    CachedBenchRunner::SpeechCpp(_) | CachedBenchRunner::AudioCpp(_)
+                ) && w.runner.is_alive()
+            })
+        })
+    }
+
     fn upgrade(&self) -> Result<Arc<BuiltinVoice>, DebugTtsBenchError> {
         self.builtin.upgrade().ok_or_else(|| {
             DebugTtsBenchError::new(503, "builtin_unavailable", "内置语音宿主已停止")
@@ -173,11 +185,13 @@ impl DesktopTtsBenchControl {
         .map(|cand| cand.id)
     }
 
+    /// 返回 `(tts, label, kind, voice, speed, is_free)`。
+    /// 其中 `is_free` 仅在明确免费协议（`EdgeTts`）时为 `true`，`LocalGateway` 等无法确认计费的协议按收费处理。
     fn build_cloud_tts(
         builtin: &BuiltinVoice,
         settings: &moss_voice::settings::VoiceSettings,
         speed_override: Option<f32>,
-    ) -> Result<(Arc<dyn Tts>, String, String, String, f32), DebugTtsBenchError> {
+    ) -> Result<(Arc<dyn Tts>, String, String, String, f32, bool), DebugTtsBenchError> {
         let colab = builtin.active_colab(settings).map_err(|e| {
             DebugTtsBenchError::new(
                 400,
@@ -187,8 +201,9 @@ impl DesktopTtsBenchControl {
         })?;
         if let Some((c, c_key)) = colab {
             let speed = speed_override.unwrap_or(c.tts_speed).clamp(0.5, 2.0);
-            let tts =
-                OpenAiTts::new(&c.url, &c_key, &c.tts_model, &c.tts_voice, speed).map_err(|e| {
+            let tts = OpenAiTts::new(&c.url, &c_key, &c.tts_model, &c.tts_voice, speed)
+                .and_then(OpenAiTts::without_http_retries)
+                .map_err(|e| {
                     DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
                         .with_category(classify_tts_failure(&e).as_str())
                 })?;
@@ -198,16 +213,23 @@ impl DesktopTtsBenchControl {
                 "colab".to_owned(),
                 c.tts_voice,
                 speed,
+                false,
             ));
         }
-        match builtin.resolve_cloud_voice_tts_with_speed(speed_override) {
-            Ok(Some(resolved)) => Ok((
-                resolved.tts,
-                resolved.bench_label,
-                "cloud".to_owned(),
-                resolved.voice,
-                resolved.speed,
-            )),
+        match builtin.resolve_cloud_voice_tts_detailed(speed_override, true) {
+            Ok(Some(resolved)) => {
+                // 使用同一次账本解析结果判断免计费，彻底消除两次读库之间的 TOCTOU
+                let is_free = resolved.protocol
+                    == moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts;
+                Ok((
+                    resolved.tts,
+                    resolved.bench_label,
+                    "cloud".to_owned(),
+                    resolved.voice,
+                    resolved.speed,
+                    is_free,
+                ))
+            }
             Ok(None) => Err(DebugTtsBenchError::new(
                 404,
                 "cloud_tts_unconfigured",
@@ -247,6 +269,24 @@ impl DesktopTtsBenchControl {
             .as_ref()
             .is_some_and(|w| w.model_id == spec.id && w.dir == dir && w.runner.is_alive());
         if !reusable {
+            if spec.engine.uses_audiocpp_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let voice_dir =
+                    moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
+                builtin
+                    .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::AudioCpp(
+                        &model_file,
+                        &voice_dir,
+                    ))
+                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+            } else if spec.engine.uses_speech_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                builtin
+                    .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::SpeechCpp(
+                        &model_file,
+                    ))
+                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+            }
             *slot = None;
             let runner = if spec.engine.uses_audiocpp_runtime() {
                 let voice_dir =
@@ -391,6 +431,7 @@ impl DesktopTtsBenchControl {
     fn run_stream_synth(
         tts: Arc<dyn Tts>,
         text: &str,
+        mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(Vec<i16>, u32, u64, u64, bool), DebugTtsBenchError> {
         let input = text.to_owned();
         crate::block_on(async move {
@@ -404,20 +445,46 @@ impl DesktopTtsBenchControl {
             let mut sample_rate = 0u32;
             let mut first_chunk_ms: Option<u64> = None;
             let mut rate_changed = false;
-            while let Some(chunk) = rx.recv().await {
-                if chunk.samples.is_empty() || chunk.sample_rate == 0 {
-                    continue;
+            loop {
+                if *cancel_rx.borrow() {
+                    handle.abort();
+                    return Err(DebugTtsBenchError::new(
+                        409,
+                        "test_cancelled",
+                        "调试开关已关闭或测试已取消",
+                    ));
                 }
-                if first_chunk_ms.is_none() {
-                    first_chunk_ms = Some(started.elapsed().as_millis() as u64);
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.changed() => {
+                        if changed.is_ok() && *cancel_rx.borrow() {
+                            handle.abort();
+                            return Err(DebugTtsBenchError::new(
+                                409,
+                                "test_cancelled",
+                                "调试开关已关闭或测试已取消",
+                            ));
+                        }
+                    }
+                    chunk = rx.recv() => {
+                        let Some(chunk) = chunk else {
+                            break;
+                        };
+                        if chunk.samples.is_empty() || chunk.sample_rate == 0 {
+                            continue;
+                        }
+                        if first_chunk_ms.is_none() {
+                            first_chunk_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                        if sample_rate == 0 {
+                            sample_rate = chunk.sample_rate;
+                        } else if chunk.sample_rate != sample_rate {
+                            rate_changed = true;
+                            sample_rate = chunk.sample_rate;
+                        }
+                        samples.extend_from_slice(&chunk.samples);
+                    }
                 }
-                if sample_rate == 0 {
-                    sample_rate = chunk.sample_rate;
-                } else if chunk.sample_rate != sample_rate {
-                    rate_changed = true;
-                    sample_rate = chunk.sample_rate;
-                }
-                samples.extend_from_slice(&chunk.samples);
             }
             let synth_res = handle.await.map_err(|_| {
                 DebugTtsBenchError::new(500, "tts_task_aborted", "离线合成任务异常中断")
@@ -660,7 +727,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         is_primary: !local.tts,
                         is_fallback: false,
                         paid: *protocol
-                            != moss_ai_protocol::registry::ProviderProtocolFamily::LocalGateway,
+                            != moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts,
                     });
                 }
                 Err(err) => {
@@ -725,11 +792,41 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
             other => other.to_owned(),
         };
 
+        let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
+            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                .with_next_step(reject.next_step, reject.retryable)
+        })?;
+        // 所有离线合成路径（Edge、本地、云端、Colab）拿到单飞锁后统一校验激光与真实对话互斥
+        builtin.check_no_active_laser_or_voice().map_err(|reject| {
+            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                .with_next_step(reject.next_step, reject.retryable)
+        })?;
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx);
+
         if resolved_id == "cloud" {
-            let (tts, label, kind, voice, speed) =
+            // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
+            let (tts, label, kind, voice, speed, is_free) =
                 Self::build_cloud_tts(&builtin, &settings, req.speed)?;
+            if !is_free {
+                if !req.accept_cost {
+                    return Err(DebugTtsBenchError::new(
+                        403,
+                        "cost_not_accepted",
+                        "云端语音合成可能产生上游费用，须显式传 accept_cost: true 后才能执行",
+                    )
+                    .with_next_step(
+                        "征得用户同意后，传入 accept_cost: true（或使用 tts-bench.mjs --models cloud）重试。",
+                        false,
+                    ));
+                }
+                let _quota = builtin.reserve_debug_quota(1).map_err(|reject| {
+                    DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                        .with_next_step(reject.next_step, reject.retryable)
+                })?;
+            }
             let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) =
-                Self::run_stream_synth(tts, &req.text)?;
+                Self::run_stream_synth(tts, &req.text, cancel_rx)?;
             return Ok(DebugTtsSynthOutput {
                 model_id: "cloud".to_owned(),
                 label,
@@ -773,7 +870,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         });
         let (tts, voice_label, effective_speed) =
             self.build_local_tts(&builtin, spec, speaker, requested_speed, &preview_guard)?;
-        let synth_res = Self::run_stream_synth(tts, &req.text);
+        let synth_res = Self::run_stream_synth(tts, &req.text, cancel_rx);
         if synth_res.is_ok() && !preview_guard.is_cancelled() {
             preview_guard.detach_helper();
         } else {
@@ -904,6 +1001,7 @@ mod tests {
                 text: "测试主合成别名拦截".into(),
                 speed: None,
                 speaker: None,
+                accept_cost: false,
             })
             .expect_err("本地合成关闭时 primary 解析为付费云端必须拒绝");
         assert_eq!(err.http_status, 403);

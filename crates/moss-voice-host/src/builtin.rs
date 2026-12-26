@@ -48,6 +48,7 @@ use moss_voice_server::persona::{
     CustomRole, PersonaConfig, PersonaStore, PersonaSwitch, PersonaTools,
 };
 
+mod ai_test;
 mod asr_corpus;
 mod bench_recordings;
 mod camera_host;
@@ -137,6 +138,22 @@ pub struct BuiltinVoice {
     chat_log_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// VA2 #4 本机 AI 调试注入令牌与端口运行态（随开关热启停、24 小时自动作废）
     debug_inject: Arc<Mutex<DebugInjectRuntime>>,
+    /// 宿主持有的唯一调试入口门禁（由宿主启停与计时过期，语音服务启动时共享同一实例）
+    debug_gate: Arc<moss_voice_server::debug_api::DebugApiGate>,
+    /// 宿主持有的唯一 `127.0.0.1` 调试 HTTP 监听句柄（与语音服务启停独立）
+    debug_listener: Arc<Mutex<Option<ai_test::DebugListenerHandle>>>,
+    /// 调试监听器代次号（单调递增，确保旧监听收尾退出绝不清掉新监听的自环保护与句柄槽）
+    debug_listener_gen_seq: std::sync::atomic::AtomicU64,
+    /// 所有仍持有 OS 套接字（含正在排空的旧代）的调试监听端口集合（`generation -> port`）
+    debug_listener_live_ports: Arc<Mutex<std::collections::HashMap<u64, u16>>>,
+    /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
+    ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// 活跃调试测试（槽位/整链/离线合成）的取消广播发送端：关开关、过期或退出桌面时立即通知中止
+    active_ai_test_cancels: Mutex<Vec<tokio::sync::watch::Sender<bool>>>,
+    /// 24 小时调试配额文件读写与原子预扣串行锁
+    debug_quota_lock: Arc<Mutex<()>>,
+    /// 当前令牌在进程内存中的配额最高已用水位（`(token_sha256, max_reserved)`），防止手动改小磁盘配额文件绕过上限
+    debug_quota_high_water: Mutex<Option<(String, u32)>>,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,
@@ -164,6 +181,15 @@ pub struct BuiltinVoice {
     managed_clone: ManagedCloneState,
     /// Laya 的 Python 运行环境自动准备（2026-11-07：点下载 Laya 时在软件目录创建虚拟环境并安装 laya[serve]）
     laya_setup: moss_voice::laya_env::LayaSetup,
+    /// 测试用：覆盖激光任务状态探测（验证有任务 Some(true) 与未知 None 均拒绝测试）
+    #[cfg(test)]
+    laser_job_probe_override: Mutex<Option<Option<bool>>>,
+    /// 测试用：模拟已有重型本地语音合成占用显存
+    #[cfg(test)]
+    heavy_tts_conflict_for_test: std::sync::atomic::AtomicBool,
+    /// 测试用：模拟存在进行中的真实语音对话
+    #[cfg(test)]
+    active_voice_turn_for_test: std::sync::atomic::AtomicBool,
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
     #[cfg(test)]
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,
@@ -383,6 +409,7 @@ impl BuiltinVoice {
         self.laya_setup.cancel_and_wait();
         self.stop_all_tts_preview_warmups();
         self.stop();
+        self.stop_debug_api_listener_for_shutdown();
         self.wait_clone_setup_shutdown();
         self.wait_managed_clone_bg_loads();
         self.clear_warm_clone();

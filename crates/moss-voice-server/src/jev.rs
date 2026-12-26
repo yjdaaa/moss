@@ -111,9 +111,12 @@ impl JevFilterOptions {
 }
 
 /// 底层 Decisions HTTP 响应错误。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecisionError {
     RateLimited { retry_after: Option<Duration> },
+    HttpStatus(u16),
+    Connectivity,
+    InvalidResponse,
     Timeout,
     Failed,
 }
@@ -142,6 +145,7 @@ pub struct OpenRouterDecisionClient {
     model: String,
     secret: SecretReader,
     allow_anonymous_loopback: bool,
+    disable_retries: bool,
 }
 
 impl OpenRouterDecisionClient {
@@ -175,6 +179,7 @@ impl OpenRouterDecisionClient {
             model,
             secret,
             allow_anonymous_loopback: false,
+            disable_retries: false,
         }
     }
 
@@ -182,6 +187,12 @@ impl OpenRouterDecisionClient {
     /// 若 `secret` 返回 `None` 或端点非回环，仍严格 fail-closed 拒发。
     pub fn with_optional_loopback_auth(mut self, allow: bool) -> Self {
         self.allow_anonymous_loopback = allow;
+        self
+    }
+
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过配额预扣）。
+    pub fn with_retries_disabled(mut self) -> Self {
+        self.disable_retries = true;
         self
     }
 
@@ -227,43 +238,75 @@ pub fn preconnect(endpoint: &str, runtime: &tokio::runtime::Handle) {
     });
 }
 
-fn shared_http_client(endpoint: &str) -> Result<reqwest::Client, DecisionError> {
+fn build_decision_http_client(
+    loopback: bool,
+    disable_retries: bool,
+) -> Result<reqwest::Client, ()> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(if loopback {
+            LOOPBACK_CONNECT_TIMEOUT
+        } else {
+            CONNECT_TIMEOUT
+        })
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(8)
+        .redirect(reqwest::redirect::Policy::none());
+    if loopback {
+        // 本机 OneJev / Laya 网关直连回环：禁用系统代理（防 Clash 等代理劫持 127.0.0.1），
+        // 并用短连接超时避免 Windows 未监听端口 SYN 重传卡满整轮等待预算。
+        builder = builder.no_proxy();
+    }
+    if disable_retries {
+        builder = builder.retry(reqwest::retry::never());
+    }
+    builder.build().map_err(|_| ())
+}
+
+fn shared_http_client(
+    endpoint: &str,
+    disable_retries: bool,
+) -> Result<reqwest::Client, DecisionError> {
     if endpoint == moss_ai_protocol::catalog::TYPESAFE_SYSTEMONE_URL {
+        // `moss_ai_protocol::http_client::typesafe::client()` 已在构造时启用
+        // `HttpClientOptions { disable_retries: true, .. }`（即 `reqwest::retry::never()`），
+        // 无论 `disable_retries` 为真或假都不会发生 reqwest 底层自动重试。
         return moss_ai_protocol::http_client::typesafe::client()
             .map_err(|_| DecisionError::Failed);
     }
-    if is_loopback_endpoint(endpoint) {
-        static LOOPBACK_CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> =
-            std::sync::OnceLock::new();
-        return LOOPBACK_CLIENT
-            .get_or_init(|| {
-                // 本机 OneJev / Laya 网关直连回环：禁用系统代理（防 Clash 等代理劫持 127.0.0.1），
-                // 并用短连接超时避免 Windows 未监听端口 SYN 重传卡满整轮等待预算。
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
-                    .tcp_nodelay(true)
-                    .pool_max_idle_per_host(8)
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(|_| ())
-            })
-            .clone()
-            .map_err(|_| DecisionError::Failed);
+    match (is_loopback_endpoint(endpoint), disable_retries) {
+        (true, true) => {
+            static LOOPBACK_NO_RETRY: std::sync::OnceLock<Result<reqwest::Client, ()>> =
+                std::sync::OnceLock::new();
+            LOOPBACK_NO_RETRY
+                .get_or_init(|| build_decision_http_client(true, true))
+                .clone()
+                .map_err(|_| DecisionError::Failed)
+        }
+        (true, false) => {
+            static LOOPBACK_CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> =
+                std::sync::OnceLock::new();
+            LOOPBACK_CLIENT
+                .get_or_init(|| build_decision_http_client(true, false))
+                .clone()
+                .map_err(|_| DecisionError::Failed)
+        }
+        (false, true) => {
+            static NO_RETRY_CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> =
+                std::sync::OnceLock::new();
+            NO_RETRY_CLIENT
+                .get_or_init(|| build_decision_http_client(false, true))
+                .clone()
+                .map_err(|_| DecisionError::Failed)
+        }
+        (false, false) => {
+            static CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> =
+                std::sync::OnceLock::new();
+            CLIENT
+                .get_or_init(|| build_decision_http_client(false, false))
+                .clone()
+                .map_err(|_| DecisionError::Failed)
+        }
     }
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(CONNECT_TIMEOUT)
-                .tcp_nodelay(true)
-                .pool_max_idle_per_host(8)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|_| ())
-        })
-        .clone()
-        .map_err(|_| DecisionError::Failed)
 }
 
 impl DecisionClient for OpenRouterDecisionClient {
@@ -295,7 +338,7 @@ impl DecisionClient for OpenRouterDecisionClient {
             {
                 return Err(DecisionError::Failed);
             }
-            let client = shared_http_client(&self.endpoint)?;
+            let client = shared_http_client(&self.endpoint, self.disable_retries)?;
             let mut body = payload.clone();
             if body.get("model").is_none() {
                 body["model"] = Value::String(self.model.clone());
@@ -309,10 +352,11 @@ impl DecisionClient for OpenRouterDecisionClient {
             let response = match tokio::time::timeout_at(deadline, request).await {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(err)) if err.is_timeout() => return Err(DecisionError::Timeout),
-                Ok(Err(_)) => return Err(DecisionError::Failed),
+                Ok(Err(_)) => return Err(DecisionError::Connectivity),
                 Err(_) => return Err(DecisionError::Timeout),
             };
-            if response.status().as_u16() == 429 {
+            let status_code = response.status().as_u16();
+            if status_code == 429 {
                 let retry_after = response
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
@@ -322,13 +366,13 @@ impl DecisionClient for OpenRouterDecisionClient {
                 return Err(DecisionError::RateLimited { retry_after });
             }
             if !response.status().is_success() {
-                return Err(DecisionError::Failed);
+                return Err(DecisionError::HttpStatus(status_code));
             }
             if response
                 .content_length()
                 .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
             {
-                return Err(DecisionError::Failed);
+                return Err(DecisionError::InvalidResponse);
             }
             let mut bytes = Vec::new();
             let mut resp = response;
@@ -336,19 +380,20 @@ impl DecisionClient for OpenRouterDecisionClient {
                 match tokio::time::timeout_at(deadline, resp.chunk()).await {
                     Ok(Ok(Some(chunk))) => {
                         if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                            return Err(DecisionError::Failed);
+                            return Err(DecisionError::InvalidResponse);
                         }
                         bytes.extend_from_slice(&chunk);
                     }
                     Ok(Ok(None)) => break,
                     Ok(Err(err)) if err.is_timeout() => return Err(DecisionError::Timeout),
-                    Ok(Err(_)) => return Err(DecisionError::Failed),
+                    Ok(Err(_)) => return Err(DecisionError::Connectivity),
                     Err(_) => return Err(DecisionError::Timeout),
                 }
             }
-            let value: Value = serde_json::from_slice(&bytes).map_err(|_| DecisionError::Failed)?;
+            let value: Value =
+                serde_json::from_slice(&bytes).map_err(|_| DecisionError::InvalidResponse)?;
             if value.get("error").is_some() {
-                return Err(DecisionError::Failed);
+                return Err(DecisionError::InvalidResponse);
             }
             Ok(value)
         })
@@ -697,6 +742,8 @@ pub struct JevTurnDecision {
     pub keep_memories: Option<Vec<bool>>,
     /// 纯观测原始概率与元数据（`passthrough()` / `local_bypass()` 为 `None`）。
     pub raw_trace: Option<JevRawTrace>,
+    /// 本次未生效时的结构化失败原因（用于调试分类，绝不改变常规对话的零副作用放行语义）。
+    pub failure: Option<DecisionError>,
 }
 
 impl JevTurnDecision {
@@ -712,6 +759,14 @@ impl JevTurnDecision {
             external_mcp: ExternalMcpFilter::KeepAll,
             keep_memories: None,
             raw_trace: None,
+            failure: None,
+        }
+    }
+
+    fn failed_passthrough(err: DecisionError) -> Self {
+        Self {
+            failure: Some(err),
+            ..Self::passthrough()
         }
     }
 
@@ -942,6 +997,7 @@ pub struct JevHoldOutcome {
     pub latency_ms: Option<u64>,
     pub prompt_version: Option<&'static str>,
     pub model: Option<String>,
+    pub failure: Option<DecisionError>,
 }
 
 /// 松键只接管已经开始的同句判断。若松键先于防抖结束，封住发网入口。
@@ -1100,7 +1156,12 @@ impl VoiceJevFilter {
                     guard.cooldown_until = Some(now + Duration::from_secs(30));
                 }
             }
-            Some(DecisionError::Failed) => {}
+            Some(
+                DecisionError::HttpStatus(_)
+                | DecisionError::Connectivity
+                | DecisionError::InvalidResponse
+                | DecisionError::Failed,
+            ) => {}
         }
     }
 
@@ -1179,6 +1240,7 @@ impl VoiceJevFilter {
             latency_ms: raw.as_ref().and_then(|r| r.latency_ms),
             prompt_version: raw.as_ref().map(|r| r.prompt_version),
             model: raw.and_then(|r| r.model),
+            failure: decision.failure,
         }
     }
 
@@ -1446,13 +1508,13 @@ impl VoiceJevFilter {
             }
             Err(err) => {
                 self.record_outcome(Some(&err), hold_check);
-                return JevTurnDecision::passthrough();
+                return JevTurnDecision::failed_passthrough(err);
             }
         };
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let Some(answers) = response.get("answers").and_then(Value::as_object) else {
-            return JevTurnDecision::passthrough();
+            return JevTurnDecision::failed_passthrough(DecisionError::InvalidResponse);
         };
 
         let unfinished_p = if ask_unfinished {
@@ -1554,6 +1616,7 @@ impl VoiceJevFilter {
             external_mcp,
             keep_memories,
             raw_trace: Some(raw_trace),
+            failure: None,
         };
         self.put_cache(cache_key, decision.clone());
         // 抢跑时不带记忆候选且句式结构一致时，同步写入对应的正式轮次缓存键，供正轮直接 0ms 复用
@@ -3509,15 +3572,26 @@ mod tests {
         assert_eq!(h_stop, JevHoldOutcome::default());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
 
-        // 3. 上游超时 -> passthrough，raw_trace 与 hold 观测字段均为 None
+        // 3. 上游超时 -> passthrough，raw_trace 与 hold 观测字段均为 None，并保留结构化 Timeout 失败原因
         let d_timeout = enabled
             .evaluate_turn("查下今天天气", &[], &tools, &[])
             .await;
-        assert!(!d_timeout.applied && !d_timeout.local_bypass && d_timeout.raw_trace.is_none());
+        assert!(
+            !d_timeout.applied
+                && !d_timeout.local_bypass
+                && d_timeout.raw_trace.is_none()
+                && d_timeout.failure == Some(DecisionError::Timeout)
+        );
         let h_timeout = enabled
             .check_unfinished_hold("帮我把功率调到", &[], &tools)
             .await;
-        assert_eq!(h_timeout, JevHoldOutcome::default());
+        assert_eq!(
+            h_timeout,
+            JevHoldOutcome {
+                failure: Some(DecisionError::Timeout),
+                ..JevHoldOutcome::default()
+            }
+        );
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
 
         // 4. 上游响应缺少 answers -> passthrough，raw_trace 为 None

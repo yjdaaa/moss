@@ -516,6 +516,172 @@ async fn post_json_inner(
     .await
 }
 
+/// 异步探测结构化错误，供调用方按错误类型（超时 / 连接失败 / 状态码 / 应用层 / 配置）归类而无需匹配中文文案。
+#[derive(Debug, Clone)]
+pub(crate) enum AsyncProbeError {
+    HttpStatus(u16, String),
+    Timeout(String),
+    Connectivity(String),
+    Application(u16, String),
+    Setting(Option<u16>, String),
+}
+
+impl AsyncProbeError {
+    pub(crate) fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::HttpStatus(code, _) | Self::Application(code, _) => Some(*code),
+            Self::Setting(code, _) => *code,
+            Self::Timeout(_) | Self::Connectivity(_) => None,
+        }
+    }
+
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        Option<u16>,
+        laser_runtime::provider_registry::SlotProbeErrorCategory,
+        String,
+    ) {
+        use laser_runtime::provider_registry::SlotProbeErrorCategory;
+        match self {
+            Self::HttpStatus(code, msg) => (
+                Some(code),
+                SlotProbeErrorCategory::from_http_status(code),
+                msg,
+            ),
+            Self::Timeout(msg) => (None, SlotProbeErrorCategory::Timeout, msg),
+            Self::Connectivity(msg) => (None, SlotProbeErrorCategory::Connectivity, msg),
+            Self::Application(code, msg) => (Some(code), SlotProbeErrorCategory::Application, msg),
+            Self::Setting(code, msg) => (code, SlotProbeErrorCategory::Setting, msg),
+        }
+    }
+
+    pub(crate) fn into_legacy_tuple(self) -> (Option<u16>, String) {
+        let (status, _, msg) = self.into_parts();
+        (status, msg)
+    }
+}
+
+async fn async_probe_json_structured(
+    req: reqwest::RequestBuilder,
+    deadline: Instant,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(u16, Value), AsyncProbeError> {
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| AsyncProbeError::Timeout(describe_probe_io(false, true, timeout_secs)))?;
+    let mut resp = tokio::time::timeout(rem, req.send())
+        .await
+        .map_err(|_| {
+            // 连接黑洞由更短的 connect_timeout 先返回；外层到期表示请求已经发出。
+            AsyncProbeError::Timeout(describe_probe_io(false, true, timeout_secs))
+        })?
+        .map_err(|err| {
+            let msg = probe_io_error_message(&err, timeout_secs);
+            if err.is_connect() {
+                AsyncProbeError::Connectivity(msg)
+            } else if err.is_timeout() {
+                AsyncProbeError::Timeout(msg)
+            } else {
+                AsyncProbeError::Connectivity(msg)
+            }
+        })?;
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(AsyncProbeError::Setting(
+            Some(status.as_u16()),
+            "目标返回重定向，按安全规则不跟随".into(),
+        ));
+    }
+    let code = status.as_u16();
+    if !status.is_success() {
+        return Err(AsyncProbeError::HttpStatus(
+            code,
+            format!("上游返回 HTTP {code}"),
+        ));
+    }
+    let mut body = Vec::new();
+    loop {
+        let rem_chunk = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                AsyncProbeError::Timeout(describe_probe_io(false, true, timeout_secs))
+            })?;
+        let next = tokio::time::timeout(rem_chunk, resp.chunk())
+            .await
+            .map_err(|_| AsyncProbeError::Timeout(describe_probe_io(false, true, timeout_secs)))?
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AsyncProbeError::Timeout("读取响应体超时".to_owned())
+                } else {
+                    AsyncProbeError::Connectivity("读取响应体失败".to_owned())
+                }
+            })?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AsyncProbeError::Application(
+                code,
+                "响应体超过允许上限".into(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let val: Value = serde_json::from_slice(&body)
+        .map_err(|_| AsyncProbeError::Application(code, "响应不是有效 JSON".to_owned()))?;
+    if moss_ai_protocol::dialect::has_embedded_upstream_error(&val) {
+        return Err(AsyncProbeError::Application(
+            code,
+            "上游在 HTTP 200 响应中返回了错误对象".into(),
+        ));
+    }
+    Ok((code, val))
+}
+
+pub(crate) async fn async_probe_get_structured(
+    client: &reqwest::Client,
+    url: &str,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<&str>,
+    deadline: Instant,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(u16, Value), AsyncProbeError> {
+    let req = apply_auth_header_scheme(
+        client.get(url).header("Accept", "application/json"),
+        auth_scheme,
+        api_key,
+    )
+    .map_err(|msg| AsyncProbeError::Setting(None, msg.to_owned()))?;
+    async_probe_json_structured(req, deadline, timeout_secs, max_bytes).await
+}
+
+pub(crate) async fn async_probe_post_json_structured(
+    client: &reqwest::Client,
+    url: &str,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<&str>,
+    payload: &Value,
+    deadline: Instant,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(u16, Value), AsyncProbeError> {
+    let req = apply_auth_header_scheme(
+        client
+            .post(url)
+            .header("Accept", "application/json")
+            .json(payload),
+        auth_scheme,
+        api_key,
+    )
+    .map_err(|msg| AsyncProbeError::Setting(None, msg.to_owned()))?;
+    async_probe_json_structured(req, deadline, timeout_secs, max_bytes).await
+}
+
 /// 使用已锁定地址的异步客户端发起 GET JSON 探测（供 `/api/ai/providers/test` 在锁外发网并支持实时断连取消）。
 pub(crate) async fn async_probe_get_with_client(
     client: &reqwest::Client,
@@ -526,58 +692,17 @@ pub(crate) async fn async_probe_get_with_client(
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<(u16, Value), (Option<u16>, String)> {
-    let req = apply_auth_header_scheme(
-        client.get(url).header("Accept", "application/json"),
+    async_probe_get_structured(
+        client,
+        url,
         auth_scheme,
         api_key,
+        deadline,
+        timeout_secs,
+        max_bytes,
     )
-    .map_err(|msg| (None, msg.to_owned()))?;
-    let rem = deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
-    let mut resp = tokio::time::timeout(rem, req.send())
-        .await
-        .map_err(|_| {
-            // 连接黑洞由更短的 connect_timeout 先返回；外层到期表示请求已经发出。
-            (None, describe_probe_io(false, true, timeout_secs))
-        })?
-        .map_err(|err| (None, probe_io_error_message(&err, timeout_secs)))?;
-    let status = resp.status();
-    if status.is_redirection() {
-        return Err((
-            Some(status.as_u16()),
-            "目标返回重定向，按安全规则不跟随".into(),
-        ));
-    }
-    let code = status.as_u16();
-    if !status.is_success() {
-        return Err((Some(code), format!("上游返回 HTTP {code}")));
-    }
-    let mut body = Vec::new();
-    loop {
-        let rem_chunk = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
-        let next = tokio::time::timeout(rem_chunk, resp.chunk())
-            .await
-            .map_err(|_| (None, describe_probe_io(false, true, timeout_secs)))?
-            .map_err(|_| (Some(code), "读取响应体失败".to_owned()))?;
-        let Some(chunk) = next else {
-            break;
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err((Some(code), "响应体超过允许上限".into()));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let val: Value =
-        serde_json::from_slice(&body).map_err(|_| (Some(code), "响应不是有效 JSON".to_owned()))?;
-    if moss_ai_protocol::dialect::has_embedded_upstream_error(&val) {
-        return Err((Some(code), "上游在 HTTP 200 响应中返回了错误对象".into()));
-    }
-    Ok((code, val))
+    .await
+    .map_err(AsyncProbeError::into_legacy_tuple)
 }
 
 /// 使用已锁定地址的异步客户端发起 POST JSON 探测（供 Ollama `/api/show` 在共享总截止时间内运行并支持断连取消）。
@@ -591,61 +716,18 @@ pub(crate) async fn async_probe_post_json_with_client(
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<(u16, Value), (Option<u16>, String)> {
-    let req = apply_auth_header_scheme(
-        client
-            .post(url)
-            .header("Accept", "application/json")
-            .json(payload),
+    async_probe_post_json_structured(
+        client,
+        url,
         auth_scheme,
         api_key,
+        payload,
+        deadline,
+        timeout_secs,
+        max_bytes,
     )
-    .map_err(|msg| (None, msg.to_owned()))?;
-    let rem = deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
-    let mut resp = tokio::time::timeout(rem, req.send())
-        .await
-        .map_err(|_| {
-            // 连接黑洞由更短的 connect_timeout 先返回；外层到期表示请求已经发出。
-            (None, describe_probe_io(false, true, timeout_secs))
-        })?
-        .map_err(|err| (None, probe_io_error_message(&err, timeout_secs)))?;
-    let status = resp.status();
-    if status.is_redirection() {
-        return Err((
-            Some(status.as_u16()),
-            "目标返回重定向，按安全规则不跟随".into(),
-        ));
-    }
-    let code = status.as_u16();
-    if !status.is_success() {
-        return Err((Some(code), format!("上游返回 HTTP {code}")));
-    }
-    let mut body = Vec::new();
-    loop {
-        let rem_chunk = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
-        let next = tokio::time::timeout(rem_chunk, resp.chunk())
-            .await
-            .map_err(|_| (None, describe_probe_io(false, true, timeout_secs)))?
-            .map_err(|_| (Some(code), "读取响应体失败".to_owned()))?;
-        let Some(chunk) = next else {
-            break;
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err((Some(code), "响应体超过允许上限".into()));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let val: Value =
-        serde_json::from_slice(&body).map_err(|_| (Some(code), "响应不是有效 JSON".to_owned()))?;
-    if moss_ai_protocol::dialect::has_embedded_upstream_error(&val) {
-        return Err((Some(code), "上游在 HTTP 200 响应中返回了错误对象".into()));
-    }
-    Ok((code, val))
+    .await
+    .map_err(AsyncProbeError::into_legacy_tuple)
 }
 
 /// 异步无鉴权防 SSRF 图片下载（剥离全部鉴权头、`.no_proxy()`、禁重定向、DNS 公网 IP 白名单锁定、≤ 20 MiB、共享 deadline）。

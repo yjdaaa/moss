@@ -477,6 +477,14 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 )),
                 chat_log_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 debug_inject: Arc::new(Mutex::new(DebugInjectRuntime::default())),
+                debug_gate: Arc::new(moss_voice_server::debug_api::DebugApiGate::new()),
+                debug_listener: Arc::new(Mutex::new(None)),
+                debug_listener_gen_seq: std::sync::atomic::AtomicU64::new(0),
+                debug_listener_live_ports: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                ai_test_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                active_ai_test_cancels: Mutex::new(Vec::new()),
+                debug_quota_lock: Arc::new(Mutex::new(())),
+                debug_quota_high_water: Mutex::new(None),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,
@@ -489,6 +497,12 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
                     moss_voice::laya_env::SystemHost,
                 )),
+                #[cfg(test)]
+                laser_job_probe_override: Mutex::new(None),
+                #[cfg(test)]
+                heavy_tts_conflict_for_test: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                active_voice_turn_for_test: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 laya_root_for_test: Mutex::new(None),
                 helper: Mutex::new(None),
@@ -560,6 +574,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 .host
                 .api_service
                 .set_voice_slot_probe_runner(Arc::new(super::slot_probe::HostVoiceSlotProbe));
+            builtin.restore_debug_api_on_startup();
             builtin
         }))
 }
@@ -869,6 +884,7 @@ impl BuiltinVoice {
                 })),
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
+                debug_gate: Some(self.debug_gate.clone()),
                 timers,
                 bind_retry_attempts,
                 ..defaults
@@ -885,7 +901,6 @@ impl BuiltinVoice {
             let started_mode = server.mode();
             self.trace_service_start(&server, local_models, model_labels);
             server.prewarm_speech_cache();
-            self.attach_debug_api_if_enabled(&server);
             self.sync_live_voice_ports_for(Some(&server));
             {
                 let mut guard = self
@@ -1125,7 +1140,14 @@ impl BuiltinVoice {
         self.status()
     }
 
-    fn has_active_voice_turn(&self) -> bool {
+    pub(super) fn has_active_voice_turn(&self) -> bool {
+        #[cfg(test)]
+        if self
+            .active_voice_turn_for_test
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return true;
+        }
         self.server
             .lock()
             .ok()

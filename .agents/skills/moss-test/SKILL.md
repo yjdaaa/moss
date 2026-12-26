@@ -46,7 +46,7 @@ node scripts/ai-test.mjs describe ai.slot
 | --- | --- | --- |
 | `laser.sim` / `laser.gcode` / `ui.e2e` | 已构建 `moss-host`（`cargo build -p moss-host --release`） | AI / 开发者 |
 | `ui.browser` / `ui.e2e` | `frontend/node_modules/playwright` 已安装 | AI / 开发者 |
-| `ai.slot` / `ai.chain` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（`ai.chain` 不要求内置语音服务运行，看 manifest `available`） | 用户 |
+| `ai.slot` / `ai.chain` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（内置语音与官方小智模式均可开启；`ai.chain` 不要求内置语音服务运行，看 manifest `available`） | 用户 |
 | `voice.tts` | MOSS 运行中 + 开启调试注入 + 启动内置语音服务 | 用户 |
 | `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料 | 用户（语料/模型）+ AI（helper） |
 | `voice.live` / `voice.e2e` / `voice.regression` | 开启调试注入 + 内置语音服务 + 真小智在线（`voice.e2e` 另需真人录音与外放播放器） | 用户 |

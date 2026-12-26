@@ -698,6 +698,10 @@ export async function runTtsBench(opts = {}) {
   const startedAtMs = Date.now();
   const results = [];
 
+  const explicitCloudRequested =
+    Array.isArray(opts.models) &&
+    opts.models.some((id) => String(id).trim().toLowerCase() === "cloud");
+
   for (const model of selected) {
     const modelSlug = safeSlug(model.id, "model");
     const modelAudioDir = join(archiveDir, "audio", modelSlug);
@@ -710,6 +714,7 @@ export async function runTtsBench(opts = {}) {
         text: sentence.text,
         format: "wav",
         ...(typeof opts.speed === "number" ? { speed: opts.speed } : {}),
+        ...(explicitCloudRequested && model.id === "cloud" ? { acceptCost: true } : {}),
       };
       const t0 = Date.now();
       let res;
