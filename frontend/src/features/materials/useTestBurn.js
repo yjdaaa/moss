@@ -23,6 +23,7 @@ import { estopPressCount } from "../../estopBus.js";
 import {
   estopTargetArgs,
   estopTargetFromDescription,
+  formatEstopTargetLabel,
   visibleEstopContext,
   withConnectedEstopTarget,
 } from "../../globalEstop.js";
@@ -498,8 +499,8 @@ export function useTestBurn({
     };
   }, []);
 
-  // 顶栏常驻急停与「停止」共用：仅在试刻进行中，或材料/试刻界面可见且已连着机器时认领；
-  // 没连机器且没在试刻时不按表单里存的旧地址猜设备（2026-12-26）
+  // A6：顶栏常驻急停与「停止」共用——在途试刻时停试刻目标（可见时一并涵盖实际已连接设备）；
+  // 没在试刻时只发实际已连接设备（由 withConnectedEstopTarget 按后端 target_key 提供），绝不向表单残存旧地址发急停
   const handleStopMatrix = usePageEmergencyStop(
     () => withConnectedEstopTarget(
       isMatrixRunning
@@ -517,27 +518,25 @@ export function useTestBurn({
             ),
             ...(active ? {} : { consume: false }),
           }
-        : active && connectionStatus?.connected === true
-          ? {
-              ...visibleEstopContext(
-                "",
-                estopTargetArgs({
-                  connection_mode: machine?.connectionMode,
-                  port: machine?.serialPort,
-                  baudrate: machine?.baudrate,
-                  network_host: machine?.networkHost,
-                  network_telnet_port: machine?.telnetPort,
-                }),
-                matrixSendState?.target,
-              ),
-            }
-          : [],
+        : [],
       active ? connectionStatus : null,
     ),
-    (outcome, run) => {
+    (outcome, run, reportContexts = []) => {
+      const targetLabels = [
+        ...new Set(
+          [reportContexts]
+            .flat()
+            .map((ctx) => formatEstopTargetLabel(ctx?.target))
+            .filter(Boolean),
+        ),
+      ];
+      const targetLabel = targetLabels.join("、");
+      const rawMsg = outcome.message || (outcome.kind === "sent" ? "急停已发送" : "停止发送失败");
+      const failedDetail =
+        targetLabel && !rawMsg.includes(targetLabel) ? `${targetLabel}：${rawMsg}` : rawMsg;
       const msg = outcome.kind === "sent"
-        ? `${outcome.message || "急停已发送"}。软件停止不等于断电，请到机器旁确认；必要时按实体急停。`
-        : `${outcome.message || "停止发送失败"}。请立即按机器实体急停按钮！`;
+        ? `${rawMsg}。软件停止不等于断电，请到机器旁确认；必要时按实体急停。`
+        : `${failedDetail}。请立即按机器实体急停按钮！`;
       setMatrixStatus(msg);
       void showEstopResult(msg, {
         run,

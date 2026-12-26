@@ -1641,3 +1641,105 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
     globalThis.sessionStorage = prevSession;
   }
 });
+
+test("A6 useTestBurn 急停：没在试刻时只发实际连着的设备（绝不发给旧表单地址），失败提示写明设备地址", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const prevFetch = globalThis.fetch;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const estopRequests = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (u.includes("/api/safe-action")) {
+      estopRequests.push(body);
+      return new Response(JSON.stringify({ success: false, result: "串口被占用" }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
+  };
+
+  const server = await getViteSsrServer();
+  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+
+  const dialogs = [];
+  const unsub = appDialog.subscribe((dlg) => {
+    if (dlg) dialogs.push(dlg);
+  });
+
+  // 表单里残存旧网口地址 192.0.2.99:23，实际连着的是串口 COM7@115200
+  const staleFormMachine = {
+    form: { connection_mode: "network", network_host: "192.0.2.99", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.99",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.99:23",
+    targetKey: "network:192.0.2.99:23",
+    connected: false,
+    registeredMachine: null,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+
+  let burn = null;
+  function IdleEstopProbe() {
+    burn = useTestBurn({
+      machine: staleFormMachine,
+      connectionStatus: { connected: true, targetKey: "serial:COM7:115200" },
+      materials: SAMPLE_MATERIALS,
+      material: "椴木",
+      thickness: "3",
+      active: true,
+      restoreActive: false,
+    });
+    return null;
+  }
+
+  const host = createHookHost(IdleEstopProbe);
+  try {
+    host.render({});
+    await tick(20);
+    assert.equal(burn.running, false);
+
+    await burn.stop();
+    await tick(20);
+
+    assert.equal(
+      estopRequests.length,
+      1,
+      `A6：没在试刻时只能发给实际连着的 COM7，不得再发给旧表单地址 192.0.2.99，实际=${JSON.stringify(estopRequests)}`,
+    );
+    assert.equal(estopRequests[0].connection_mode, "serial");
+    assert.equal(estopRequests[0].port, "COM7");
+    assert.ok(
+      estopRequests.every((r) => r.host !== "192.0.2.99"),
+      "A6：绝不能向没连着的旧地址发急停",
+    );
+    assert.match(burn.matrixStatus, /COM7@115200/, "A6：失败提示必须写明是哪台设备");
+    assert.ok(
+      dialogs.some((d) => /COM7@115200/.test(d.message)),
+      `A6：失败弹窗必须写明设备地址: ${JSON.stringify(dialogs)}`,
+    );
+  } finally {
+    host.unmount();
+    unsub();
+    appDialog.resetDialogs();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+    globalThis.fetch = prevFetch;
+  }
+});

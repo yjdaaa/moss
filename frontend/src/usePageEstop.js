@@ -77,7 +77,7 @@ export function usePageEmergencyStop(getContext, report) {
   const run = useCallback(async (context) => {
     const estopRun = currentEstopRun();
     const outcome = await trackEstop(() => stopPageTarget(sendEstopRequest, context || {}));
-    await latest.current.report?.(outcome, estopRun);
+    await latest.current.report?.(outcome, estopRun, context ? [context] : []);
     return outcome;
   }, []);
 
@@ -95,10 +95,12 @@ export function usePageEmergencyStop(getContext, report) {
       .flat()
       .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));
     if (contexts.length <= 1) return run(contexts[0] || {});
-    const outcome = mergePageEstopOutcomes(
-      await trackEstop(() => Promise.all(contexts.map((context) => stopPageTarget(sendEstopRequest, context)))),
+    const paired = await trackEstop(() =>
+      Promise.all(contexts.map(async (context) => ({ context, outcome: await stopPageTarget(sendEstopRequest, context) }))),
     );
-    await latest.current.report?.(outcome, estopRun);
+    const outcome = mergePageEstopOutcomes(paired.map((item) => item.outcome));
+    const failedContexts = paired.filter((item) => item.outcome?.kind !== "sent").map((item) => item.context);
+    await latest.current.report?.(outcome, estopRun, failedContexts.length > 0 ? failedContexts : contexts);
     return outcome;
   }, [run]);
 }
