@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import { Square } from "lucide-react";
 import { kerfFromMeasurement, overscanSuggestion } from "../../calibrationWizard.js";
 import { isSurfaceKey, thicknessChipLabel } from "../../materialLabState.js";
@@ -151,6 +151,9 @@ export function FineCalibrationSheet({
   const externalBusy = isExternalMachineBusy(connectionStatus, isRunning);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
 
+  const selectionRef = useRef({ material, thickness });
+  selectionRef.current = { material, thickness };
+
   const kerfResult = useMemo(
     () => (kind === "kerf" && pattern ? kerfFromMeasurement(pattern.square_mm ?? 20, cal.kerfMeasured) : null),
     [kind, pattern, cal.kerfMeasured],
@@ -174,7 +177,11 @@ export function FineCalibrationSheet({
   const handleGenerateAndOptionallySend = async ({ sendAfter = false } = {}) => {
     const record = await cal.generatePattern(kind);
     if (record && sendAfter) {
-      await testBurn.confirmAndSend({ overrideRecord: record, structuredDialog: true });
+      await testBurn.confirmAndSend({
+        overrideRecord: record,
+        structuredDialog: true,
+        expectedSelectionRef: selectionRef,
+      });
     }
   };
 
@@ -223,7 +230,10 @@ export function FineCalibrationSheet({
               disabled={readOnly || surface || externalBusy || (!pattern && !material)}
               onClick={() => {
                 if (pattern && !testBurn.stale) {
-                  void testBurn.confirmAndSend({ structuredDialog: true });
+                  void testBurn.confirmAndSend({
+                    structuredDialog: true,
+                    expectedSelectionRef: selectionRef,
+                  });
                 } else {
                   void handleGenerateAndOptionallySend({ sendAfter: true });
                 }

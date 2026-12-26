@@ -465,10 +465,18 @@ export function useTestBurn({
     targetKey: currentTargetKey,
   });
 
+  // A8：外壳层 shellTestBurn 与“让它刻得更准”共用实例，向导图案按图案记录自己的材料/厚度与机器上下文判过期，
+  // 防止外壳 testBurnSheet 停在默认材料时误把新材料的校准图案判成过期（当前页面换材料由 matchingPatternFor 过滤）
   const wizardPatternStale = isWizardPatternStale({
     pattern: matrixPreview,
-    material,
-    thickness,
+    material: matrixPreview?.wizard_pattern ? (matrixPreview.material || material) : material,
+    thickness: matrixPreview?.wizard_pattern
+      ? (matrixPreview.surface_entry
+          ? "surface"
+          : matrixPreview.thickness_mm != null
+            ? String(matrixPreview.thickness_mm)
+            : thickness)
+      : thickness,
     savedContextSig: wizardContextSig,
     currentContextSig: currentWizardContextSig,
   });
@@ -479,6 +487,10 @@ export function useTestBurn({
 
   const matrixStaleRef = useRef(matrixStale);
   matrixStaleRef.current = matrixStale;
+  const wizardContextSigRef = useRef(wizardContextSig);
+  wizardContextSigRef.current = wizardContextSig;
+  const currentWizardContextSigRef = useRef(currentWizardContextSig);
+  currentWizardContextSigRef.current = currentWizardContextSig;
   const matrixIdRef = useRef(matrixId);
   matrixIdRef.current = matrixId;
   const matrixPreviewRef = useRef(matrixPreview);
@@ -1107,13 +1119,37 @@ export function useTestBurn({
    */
   const handleSendMatrix = useCallback(
     async (options = null) => {
-      const { overrideRecord = null, structuredDialog = true } = options || {};
+      const {
+        overrideRecord = null,
+        structuredDialog = true,
+        expectedSelectionRef = null,
+      } = options || {};
       if (matrixBusyRef.current) return undefined;
       return runExclusive(sendMatrixFlowRef, async () => {
         if (matrixBusyRef.current) return { ok: false, reason: "busy" };
         const activeId = overrideRecord?.calibration_id || matrixIdRef.current;
         const activePreview = overrideRecord || matrixPreviewRef.current;
-        if (!overrideRecord && matrixStaleRef.current) {
+        const isCurrentSendStale = () => {
+          if (activePreview?.wizard_pattern) {
+            const sel = expectedSelectionRef?.current;
+            return isWizardPatternStale({
+              pattern: activePreview,
+              material: sel?.material || activePreview.material || material,
+              thickness:
+                sel?.thickness != null && sel.thickness !== ""
+                  ? sel.thickness
+                  : activePreview.surface_entry
+                    ? "surface"
+                    : activePreview.thickness_mm != null
+                      ? String(activePreview.thickness_mm)
+                      : thickness,
+              savedContextSig: wizardContextSigRef.current,
+              currentContextSig: currentWizardContextSigRef.current,
+            });
+          }
+          return matrixStaleRef.current;
+        };
+        if (!overrideRecord && isCurrentSendStale()) {
           showAlert("材料或参数改过了，请先重新生成预览再开始。", {
             title: "测试图已过期",
             tone: "warning",
@@ -1185,7 +1221,7 @@ export function useTestBurn({
           showAlert(dryRunMismatch, { title: "空跑状态已变化 · 拦截试刻", tone: "warning" });
           return { ok: false, reason: "dry_run_changed" };
         }
-        if (matrixStaleRef.current || matrixIdRef.current !== activeId) {
+        if (isCurrentSendStale() || matrixIdRef.current !== activeId) {
           showAlert("确认期间材料或参数改过了，已拦截发送，请重新生成预览。", {
             title: "测试图已过期",
             tone: "warning",
