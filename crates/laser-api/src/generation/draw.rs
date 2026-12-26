@@ -1059,6 +1059,101 @@ fn ring_key(ring: &[Point]) -> Vec<(u64, u64)> {
         .collect()
 }
 
+/// 扫描填充用的描边：填充已经合并的图形，边落在合并区域内部的部分去掉（那里已经填满，再描就是刻第二遍），
+/// 几个图形共用的外边只留一份。`whole(i)`：第 `i` 个图形的边全都要描、也没被白色挖过；一组全是这样时
+/// 直接描合并后的外框，一圈连着走。否则每个图形仍描自己的边，没要描边的图形和白色留白的四周不会多出线。
+fn strokes_outside_merged_fills(
+    clusters: &[FillCluster],
+    regions: &[Vec<laser_core::polygon::Shape>],
+    edges: &[Option<usize>],
+    closed: &[Vec<laser_core::vector_plan::Unit>],
+    open: &[laser_core::vector_plan::Unit],
+    whole: impl Fn(usize) -> bool,
+) -> Vec<laser_core::vector_plan::Unit> {
+    use laser_core::polygon::{Join, Shape, clip_outside, normalize, offset};
+    use laser_core::vector_plan::{FillRule, Unit};
+    // 正好压在边界上的线要按“在边上”处理，放宽到 1 微米，避免取整误差
+    const SLACK_MM: f64 = 0.001;
+    let length = |line: &[Point]| -> f64 {
+        line.windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum()
+    };
+    let mut has_edge = vec![false; regions.len()];
+    for &group in edges.iter().flatten() {
+        has_edge[group] = true;
+    }
+    // 合并区域的内部，以及每个图形前面的同伴已经描过的范围（共用的边由序号小的描）
+    let mut inner: Vec<Vec<Shape>> = Vec::new();
+    let mut merged: Vec<Option<(usize, Vec<Shape>)>> = vec![None; regions.len()];
+    let mut framed = vec![false; regions.len()];
+    let mut kept = Vec::new();
+    for cluster in clusters {
+        let FillCluster::Merged { members, shapes } = cluster else {
+            continue;
+        };
+        if members.iter().all(|&member| whole(member)) {
+            for &member in members {
+                framed[member] = true;
+            }
+            kept.extend(shapes.iter().flatten().map(|ring| {
+                let mut ring = ring.clone();
+                ring.extend(ring.first().copied());
+                Unit::Closed(ring)
+            }));
+            continue;
+        }
+        let mut members = members.clone();
+        members.sort_unstable();
+        let mut outlined: Vec<Shape> = Vec::new();
+        for member in members {
+            merged[member] = Some((inner.len(), outlined.clone()));
+            if has_edge[member] {
+                let rings: Vec<Vec<Point>> = outlined
+                    .iter()
+                    .chain(&offset(&regions[member], SLACK_MM, Join::Miter))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                outlined = normalize(&rings, FillRule::NonZero);
+            }
+        }
+        inner.push(offset(shapes, -SLACK_MM, Join::Miter));
+    }
+    for (edge, units) in edges.iter().zip(closed) {
+        if edge.is_some_and(|group| framed[group]) {
+            continue;
+        }
+        let Some((cluster, outlined)) = edge.and_then(|group| merged[group].as_ref()) else {
+            kept.extend(units.iter().cloned());
+            continue;
+        };
+        for unit in units {
+            let (Unit::Closed(path) | Unit::Open(path)) = unit else {
+                kept.push(unit.clone());
+                continue;
+            };
+            let parts: Vec<Vec<Point>> = clip_outside(path, &inner[*cluster])
+                .iter()
+                .flat_map(|part| clip_outside(part, outlined))
+                .collect();
+            let left: f64 = parts.iter().map(|part| length(part)).sum();
+            if (length(path) - left).abs() < SLACK_MM {
+                kept.push(unit.clone());
+            } else {
+                kept.extend(
+                    parts
+                        .into_iter()
+                        .filter(|part| length(part) > 2.0 * SLACK_MM)
+                        .map(Unit::Open),
+                );
+            }
+        }
+    }
+    kept.extend(open.iter().cloned());
+    kept
+}
+
 /// 白色区域（[`crate::sketch::Eraser`]）从它盖住的内容里扣掉。
 struct Erasers<'a> {
     items: Vec<(&'a crate::sketch::Eraser, Bounds)>,
@@ -1294,44 +1389,11 @@ pub(super) fn plan_engrave(
         });
     }
     let clusters = cluster_overlapping_fills(&regions);
-    // 重叠且已合并填充的图形组：扫描填充时不再逐个描原轮廓（避免内部重迭边再刻一遍），
-    // 改为只描合并后的外边界（含孔）；未合并图形、只描边不填充的图形、开放线条与白色遮挡均不变。
-    let mut merged_group = vec![false; groups.len()];
-    let mut group_has_edge = vec![false; groups.len()];
-    for edge in edges.iter().flatten() {
-        group_has_edge[*edge] = true;
-    }
-    let mut merged_outlines: Vec<Unit> = Vec::new();
-    for cluster in &clusters {
-        if let FillCluster::Merged { members, shapes } = cluster
-            && members.iter().any(|&g| group_has_edge[g])
-        {
-            for &g in members {
-                merged_group[g] = true;
-            }
-            for ring in shapes.iter().flatten() {
-                if ring.len() >= 3 {
-                    let mut closed_ring = ring.clone();
-                    if closed_ring.first() != closed_ring.last() {
-                        closed_ring.push(closed_ring[0]);
-                    }
-                    merged_outlines.push(Unit::Closed(closed_ring));
-                }
-            }
-        }
-    }
-    let scan_strokes: Vec<Unit> = if merged_outlines.is_empty() {
-        all_strokes
-    } else {
-        edges
-            .iter()
-            .zip(&closed)
-            .filter(|(edge, _)| !edge.is_some_and(|g| merged_group[g]))
-            .flat_map(|(_, units)| units.iter().cloned())
-            .chain(merged_outlines)
-            .chain(open.iter().cloned())
-            .collect()
-    };
+    let scan_strokes =
+        strokes_outside_merged_fills(&clusters, &regions, &edges, &closed, &open, |group| {
+            !erased[group]
+                && edges.iter().flatten().filter(|&&g| g == group).count() == groups[group].0.len()
+        });
     plan_fill(&fill, false, start, path_options, writer, profile, |fill| {
         if fill.grouping == FillGrouping::Contour {
             let areas: Vec<Shape> = clusters
@@ -2092,6 +2154,114 @@ mod tests {
         assert_eq!(seconds.len(), 3);
         assert_eq!(auto.options.grouping, FillGrouping::Contour, "{seconds:?}");
         assert_eq!(auto.planned.steps, plan.planned.steps);
+    }
+
+    /// 重叠图形只去掉落在内部的边：白块四周不多描一圈，没要描边的图形也不会被邻居带出描边，共用的边只描一次。
+    #[test]
+    fn merged_fill_keeps_white_gaps_and_unstroked_shapes_without_extra_outline() {
+        use crate::sketch::VectorStyle;
+        // 沿竖线 x、在 y_lo..y_hi 之间的出光总长（扫描线是横的，竖线只可能是描边）
+        let vertical = |paths: &[Vec<Point>], x: f64, y_lo: f64, y_hi: f64| -> f64 {
+            paths
+                .iter()
+                .flat_map(|path| path.windows(2))
+                .filter(|w| (w[0].0 - x).abs() < 0.01 && (w[1].0 - x).abs() < 0.01)
+                .map(|w| (w[0].1.max(w[1].1).min(y_hi) - w[0].1.min(w[1].1).max(y_lo)).max(0.0))
+                .sum()
+        };
+        let both = [FillGrouping::AllAtOnce, FillGrouping::Individually];
+
+        // 1. 重叠区里压一块白：留白四周不描边，两个图形的外边照描
+        for grouping in both {
+            let paths = burn_scene(
+                serde_json::json!([
+                    shape("rectangle", [0.0, 0.0, 20.0, 20.0], "#000000", "#111111"),
+                    shape("rectangle", [6.0, 0.0, 20.0, 20.0], "#000000", "#111111"),
+                    shape("rectangle", [10.0, 8.0, 5.0, 4.0], "transparent", "#ffffff"),
+                ]),
+                VectorStyle::Fill,
+                grouping,
+            );
+            assert!(
+                vertical(&paths, 10.0, 8.0, 12.0) < 0.1,
+                "{grouping:?} 白块左边多描了"
+            );
+            assert!(
+                vertical(&paths, 15.0, 8.0, 12.0) < 0.1,
+                "{grouping:?} 白块右边多描了"
+            );
+            assert!((vertical(&paths, 0.0, 0.0, 20.0) - 20.0).abs() < 0.1);
+            assert!((vertical(&paths, 26.0, 0.0, 20.0) - 20.0).abs() < 0.1);
+            assert!(
+                vertical(&paths, 6.0, 0.0, 20.0) < 0.1,
+                "{grouping:?} 重叠内部的边"
+            );
+        }
+
+        // 2. 画布刻法：没有描边的底板压着有描边的方块，底板外框不描，方块伸出底板的边照描
+        for grouping in both {
+            let paths = burn_scene(
+                serde_json::json!([
+                    shape(
+                        "rectangle",
+                        [0.0, 0.0, 20.0, 20.0],
+                        "transparent",
+                        "#111111"
+                    ),
+                    shape("rectangle", [15.0, 5.0, 10.0, 10.0], "#000000", "#111111"),
+                ]),
+                VectorStyle::Canvas,
+                grouping,
+            );
+            assert!(
+                vertical(&paths, 0.0, 0.0, 20.0) < 0.1,
+                "{grouping:?} 底板没要描边"
+            );
+            assert!(
+                vertical(&paths, 20.0, 0.0, 5.0) < 0.1,
+                "{grouping:?} 底板没要描边"
+            );
+            assert!((vertical(&paths, 25.0, 5.0, 15.0) - 10.0).abs() < 0.1);
+            assert!(
+                vertical(&paths, 15.0, 5.0, 15.0) < 0.1,
+                "{grouping:?} 压在底板里的边"
+            );
+        }
+
+        // 3. 两个图形的外边有一段重合：只描一次
+        let shared = burn_scene(
+            serde_json::json!([
+                shape("rectangle", [0.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+                shape("rectangle", [0.0, 5.0, 10.0, 10.0], "#000000", "#111111"),
+            ]),
+            VectorStyle::Fill,
+            FillGrouping::AllAtOnce,
+        );
+        let left = vertical(&shared, 0.0, 0.0, 15.0);
+        assert!((left - 15.0).abs() < 0.1, "左边共 15 mm，实际描了 {left}");
+
+        // 4. 带孔的图形和别的图形重叠：自己的孔边照描
+        let frame = |x: f64, y: f64, w: f64, h: f64| {
+            vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+        };
+        let (outer, mut hole) = (frame(0.0, 0.0, 20.0, 20.0), frame(4.0, 4.0, 6.0, 6.0));
+        hole.reverse();
+        let other = square(15.0, 5.0, 10.0);
+        let sketch = SketchGeometry {
+            closed: vec![outer.clone(), hole.clone(), other.clone()],
+            filled_text: vec![vec![outer, hole], vec![other]],
+            ..SketchGeometry::default()
+        };
+        let paths = engrave(&sketch).paths;
+        assert!(
+            (vertical(&paths, 4.0, 4.0, 10.0) - 6.0).abs() < 0.1,
+            "孔的左边要描"
+        );
+        assert!(
+            (vertical(&paths, 10.0, 4.0, 10.0) - 6.0).abs() < 0.1,
+            "孔的右边要描"
+        );
+        assert!(vertical(&paths, 15.0, 5.0, 15.0) < 0.1, "重叠内部的边");
     }
 
     /// 补全 r138 ②：重叠且已合并填充的图形只描合并后的外边界（含孔），不描落在重叠区内部的边；

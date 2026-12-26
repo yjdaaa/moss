@@ -411,6 +411,15 @@ test("变异验证（填充+孔洞+白色遮挡）：原样通过；把孔填掉
   assert.equal(rBoxStroke.passed, false, "填充内部完整矩形描边（含水平边）必须判不通过");
   assert.ok(rBoxStroke.metrics.duplicateBurn.interiorStrokeLengthMm > 16);
 
+  // 5d. 贴着填充外边多描一圈：面积看不出来，按“哪些边该描”单独报；该描的边描了则不报
+  const outerBox = [[0, 0], [24, 0], [24, 20], [0, 20], [0, 0]];
+  const withOuterStroke = parseGcodeGeometry(gcodeFromPolylines([...scanPolys, outerBox]));
+  const strokeCheck = (strokePolylines) =>
+    compareGeometry({ expected: { ...expected, strokePolylines }, actualParsed: withOuterStroke, sourceKind: "draw", lineSpacingMm: spacing })
+      .failures.filter((line) => line.includes("多余描边"));
+  assert.equal(strokeCheck([]).length, 1, "没要描边的填充被描了外框，必须报出来");
+  assert.deepEqual(strokeCheck([outerBox]), []);
+
   // 6. 差异图 PNG 编码合法（含 PNG 魔数）
   const pngBuf = renderDiffPng(okRes.diffData);
   assert.ok(pngBuf.length > 200);

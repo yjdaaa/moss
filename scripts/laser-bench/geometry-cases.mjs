@@ -1,5 +1,5 @@
 // 激光图形几何比对内置用例集与独立参照物构建器（零外部版权素材、零第三方依赖）：
-// - 画板基本图形（9 用例）：矩形、圆、旋转图形、圆角、带孔填充、重叠填充、白色遮挡(fill)、白色轮廓(outline)、白色切割(cut)、开放线条（共 10 用例）；
+// - 画板基本图形（12 用例）：矩形、圆、旋转图形、圆角、带孔填充、重叠填充、重叠填充压白块、无描边底板、白色遮挡(fill)、白色轮廓(outline)、白色切割(cut)、开放线条；
 // - SVG 矢量（8 用例）：viewBox+毫米、嵌套变换、3层奇偶孔洞、贝塞尔曲线与圆弧、use/symbol、CSS 类样式、镜像变换、带孔切割；
 // - 文字（2 用例）：含封闭孔汉字 + 不对称英文 "回R"（outline + fill），内置跨平台字体探测与 TTC 单面提取器；
 // - 图片（2 用例）：不对称合成 PNG（阈值光栅 + 轮廓描边），独立从源图像素构建参照物。
@@ -329,6 +329,8 @@ export function buildAnalyticDrawOracle(scene, {
     kind: "fill",
     paintOps,
     whiteOcclusionRings,
+    // 要求描边的图形的边；填充或白色留白的边不在里面，沿它们多描会被单独报出来
+    strokePolylines: paintOps.filter((op) => op.type === "stroke" && !op.erase).flatMap((op) => op.polylines),
     bounds,
     scale,
     targetWidthMm: widthMm,
@@ -743,6 +745,39 @@ export const BUILTIN_GEOMETRY_CASES = Object.freeze([
       elements: [
         baseEl({ id: "a", type: "rectangle", x: 0, y: 0, width: 90, height: 70, backgroundColor: "#111111" }),
         baseEl({ id: "b", type: "rectangle", x: 45, y: 30, width: 90, height: 70, backgroundColor: "#111111" }),
+      ],
+    },
+  },
+  {
+    id: "draw_overlap_white_gap",
+    category: "draw",
+    title: "画板：重叠填充上压白块（留白四周不多描一圈）",
+    vectorStyle: "fill",
+    widthMm: 34,
+    heightMm: 28,
+    scene: {
+      type: "excalidraw",
+      version: 2,
+      elements: [
+        baseEl({ id: "a", type: "rectangle", x: 0, y: 0, width: 90, height: 70, backgroundColor: "#111111" }),
+        baseEl({ id: "b", type: "rectangle", x: 45, y: 30, width: 90, height: 70, backgroundColor: "#111111" }),
+        baseEl({ id: "gap", type: "rectangle", x: 52, y: 38, width: 28, height: 20, strokeColor: "transparent", backgroundColor: "#ffffff" }),
+      ],
+    },
+  },
+  {
+    id: "draw_overlap_unstroked_canvas",
+    category: "draw",
+    title: "画板：没描边的底板压着有描边的方块（底板外框不描）",
+    vectorStyle: "canvas",
+    widthMm: 34,
+    heightMm: 28,
+    scene: {
+      type: "excalidraw",
+      version: 2,
+      elements: [
+        baseEl({ id: "plate", type: "rectangle", x: 0, y: 0, width: 100, height: 80, strokeColor: "transparent", backgroundColor: "#111111" }),
+        baseEl({ id: "tab", type: "rectangle", x: 70, y: 20, width: 60, height: 36, backgroundColor: "#111111" }),
       ],
     },
   },

@@ -18,18 +18,18 @@
 - **验证**：7 项（M1–M7）均先红后绿，`bench_dry_run_gate` 12 项、`laser-bench.test.mjs` 与 `ai-test.test.mjs` 全部通过；另以隔离 `moss-host` + 回环模拟机实跑完整 L2（6/6，零出光）及走边框 Ctrl+C、取消后续雕前 Ctrl+C、作业中断连三类中止，核对模拟机停机后零运动指令且报告醒目提示人工确认；`verify.mjs --affected --fmt-write` 通过。均为模拟机与替身结果，未连真机，Windows 待 CI（`unverified`）。
 - **关联**：`crates/laser-api/src/{routes/system.rs,tests/bench_dry_run_gate.rs}`、`scripts/laser-bench/{laser-dryrun-bench.mjs,laser-readonly-check.mjs,README.md}`、`scripts/ai-test/runners.mjs`、`scripts/tests/{laser-bench.test.mjs,ai-test.test.mjs}`、`docs/developer/{safety.md,api-contracts.md}`。
 
-### 画板重叠填充合并后只描合并外边界与孔，不再重复刻内部边
+### 画板重叠填充不再重复刻内部边，留白和没描边的图形也不会多描
 
 - **现象**：画板里两个重叠的填充图形在扫描填充下虽已合并填充区域，收尾描边仍各自描完整一圈，落在已填满重叠区内部的边会被刻第二遍、实物留下深线。
-- **根因与修复**：补全 r138 ②：`draw.rs::plan_engrave` 原在沿轮廓填下跳过填充边，但在扫描填下仍全量输出原轮廓 `all_strokes`。改为记录 `FillCluster::Merged { members, shapes }`，扫描填时对已合并且含描边的填充组仅描 `shapes` 合并后的外边界与孔；不重叠图形、只描边不填充、压在填充上的用户线条、白色遮挡（r139）、轮廓/切割刻法与安全门禁均不变。
-- **验证**：`draw.rs` 新增 `merged_fill_strokes_outline_only_merged_boundary_and_holes`（覆盖部分重叠、包住、三连/四连合围成孔、白块隔开、压在填充上的用户线、不重叠逐字节不变），`laser-api` 全部测试通过；`laser.geometry` 的 `draw_overlap_fill` 先红（内部重复描线 32.25 mm/4 段）后绿（0.00 mm/0 段，总出光减少 32.57 mm，差异图复核无内线）。未实机出光（`unverified`）。
+- **根因与修复**：补全 r138 ②：`draw.rs::plan_engrave` 原在沿轮廓填下跳过填充边，但在扫描填下仍全量输出原轮廓 `all_strokes`。改为由 `strokes_outside_merged_fills` 剪掉落在合并区域内部的描边，共用边只描一次，没要描边的底板和白色留白四周不多描；不重叠图形、只描边不填充、压在填充上的用户线条、白色遮挡（r139）、轮廓/切割刻法与安全门禁均不变。
+- **验证**：`draw.rs` 新增 `merged_fill_strokes_outline_only_merged_boundary_and_holes`（覆盖部分重叠、包住、三连/四连合围成孔、白块隔开、压在填充上的用户线、不重叠逐字节不变）与 `merged_fill_keeps_white_gaps_and_unstroked_shapes_without_extra_outline`（白块、无描边底板、共用边、自带孔），`laser-api` 619 项通过；`laser.geometry` 的 `draw_overlap_fill` 先红（内部重复描线 32.25 mm/4 段）后绿（0.00 mm/0 段，总出光减少 32.57 mm，差异图复核无内线），新增的压白块、无描边底板两例在修前分别多描 18.39 mm 与 63.60 mm、修后通过。未实机出光（`unverified`）。
 - **关联**：`crates/laser-api/src/generation/draw.rs`（`FillCluster`、`cluster_overlapping_fills`、`plan_engrave`）、融合技术书 r143。
 
 ### 新增 `laser.geometry` 激光雕刻图形几何准确性自动比对（画板 / SVG / 文字 / 图片）
 
 - **现象**：`ai-test.mjs` 原有的 `laser.gcode` 仅校验刀路文件生成与 SHA-256，图形镜像、上下颠倒、缩放偏移、孔洞被填、白色遮挡失效、填充内部重描或 SVG 局部漏刻均无法检出。
-- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，遇未知运动指令报错）、基于精确 2D EDT 的比对引擎（`geometry-compare.mjs`，核对尺寸/位置/D4 方向/轮廓双向距离、按光斑半宽外扩填充参照物并将总面积容差收紧至 4%/文字 5%、平行等距扫描线分离以拦截任意方向内部重复描线、孔洞与 r139 白遮挡留白及三联分色差异图）、22 项内置用例与隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，支持 `--svg` 跳过内容列为「没刻，原因是…」、`--self-check` 真实 G-code 破坏自检、过期 `moss-host` 阻断退 3）。登记 `laser.geometry` 并升级 `doctor` 真实检测浏览器与产物新鲜度；保留 `laser.gcode`。
-- **验证**：`laser-geometry.test.mjs` 12 项与 `ai-test.test.mjs` 41 项全绿；重编 `moss-host` 后实跑 `ai-test.mjs run laser.geometry --self-check` 22/22 通过、真实 G-code 破坏自检抓错 102/102（跳过 8 项左右对称图形镜像），旧产物与缺浏览器均退 3；经 `verify.mjs --affected --fmt-write` 全绿。未连真机出光（`unverified`），Windows/Linux 字体与浏览器分支待 CI。
+- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，遇未知运动指令报错）、基于精确 2D EDT 的比对引擎（`geometry-compare.mjs`，核对尺寸/位置/D4 方向/轮廓双向距离、按光斑半宽外扩填充参照物并将总面积容差收紧至 4%/文字 5%、平行等距扫描线分离以拦截任意方向内部重复描线、多余描边单独报出、孔洞与 r139 白遮挡留白及三联分色差异图）、24 项内置用例与隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，支持 `--svg` 跳过内容列为「没刻，原因是…」、`--self-check` 真实 G-code 破坏自检、过期 `moss-host` 阻断退 3）。登记 `laser.geometry` 并升级 `doctor` 真实检测浏览器与产物新鲜度；保留 `laser.gcode`。
+- **验证**：`laser-geometry.test.mjs` 12 项与 `ai-test.test.mjs` 41 项全绿；重编 `moss-host` 后实跑 `ai-test.mjs run laser.geometry --self-check` 24/24 通过、真实 G-code 破坏自检抓错 112/112（跳过 8 项左右对称图形镜像），旧产物与缺浏览器均退 3；经 `verify.mjs --affected --fmt-write` 全绿。未连真机出光（`unverified`），Windows/Linux 字体与浏览器分支待 CI。
 - **关联**：`scripts/laser-bench/{gcode-geometry,geometry-compare,geometry-cases,laser-geometry-bench}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`scripts/tests/{laser-geometry,ai-test}.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`scripts/laser-bench/README.md`、`docs/README.md`。
 
 ### 本机 AI 调试入口接入摄像头、声纹与长期记忆三项真实测试及统一命令
