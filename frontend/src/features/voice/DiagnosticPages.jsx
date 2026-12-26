@@ -101,7 +101,7 @@ function Events() {
           value={item.time} />
         {item.detail && <Disclosure title="技术细节"><CardBlock><pre>{item.detail}</pre></CardBlock></Disclosure>}
       </div>)}
-      {filtered.length > limit && <Row title={`再看一些（还剩 ${filtered.length - limit} 条）`} onClick={() => setLimit(limit + 50)} />}
+      {filtered.length > limit && <Row id="voice-events-show-more" title={`再看一些（还剩 ${filtered.length - limit} 条）`} onClick={() => setLimit(limit + 50)} />}
       <ExportButton />
     </Group>
   </>;

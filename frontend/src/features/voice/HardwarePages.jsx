@@ -59,7 +59,7 @@ function DeviceRange({ device, state, controls, field, label }) {
     if (!disabled && next !== known) void state.sendDeviceControl(device, "set_" + field, { [field]: next }, `${label}已设为 ${next}%`);
   };
   return <CardBlock>
-    <Range label={label} value={value ?? 0} valueText={value == null ? "未知" : value + "%"} disabled={disabled}
+    <Range step={5} label={label} value={value ?? 0} valueText={value == null ? "未知" : value + "%"} disabled={disabled}
       onChange={(next) => state.setControlDrafts((prev) => ({ ...prev, [id]: { ...prev[id], [field]: next } }))}
       onPointerUp={(e) => commit(Number(e.currentTarget.value))}
       onKeyUp={(e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) commit(Number(e.currentTarget.value)); }} />
@@ -103,8 +103,8 @@ export function DevicePage({ deviceId: id, go }) {
         <Button disabled={busy} onClick={saveName}>保存名字</Button>
         <Button onClick={() => setEditing({ id: "", name: "" })}>取消</Button>
       </CardBlock>}
-      {bench && <Row title={bench.text} data-confirmed={bench.confirmed}
-        trailing={<Button disabled={busy} onClick={() => state.closeBenchWindow(device)}>立即结束测试</Button>} />}
+      {bench && <Row id={`voice-device-bench-badge-${id}`} title={bench.text} data-confirmed={bench.confirmed}
+        trailing={<Button disabled={busy} id={`voice-device-bench-stop-${id}`} onClick={() => state.closeBenchWindow(device)}>立即结束测试</Button>} />}
     </Group>
     {device.status === "allowed" && <>
       <Group note={!session ? "这台小智离线了，连上后才能调节。" : null}>
@@ -139,7 +139,9 @@ export function DevicePage({ deviceId: id, go }) {
       </CardBlock>
     </Group>}
     <Group>
-      <Disclosure title="硬件与协议详情">{info.rows.map(([key, value]) => <Row key={key} title={key} subtitle={value} />)}</Disclosure>
+      <Disclosure title="硬件与协议详情">
+        {controls.screenResolution && <Row title={controls.screenResolution + (controls.screenMonochrome === true ? " OLED" : " 彩屏")} />}
+        {info.rows.map(([key, value]) => <Row key={key} title={key} subtitle={value} />)}</Disclosure>
       <Row title="刷新信息" subtitle={state.infoNotice[id]} disabled={offline} onClick={() => refreshDeviceInfo(device)} />
       <Row title="重启设备" disabled={offline} onClick={() => rebootDevice(device)} />
     </Group>

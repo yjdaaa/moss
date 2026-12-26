@@ -31,7 +31,7 @@ export function WakePage({ deviceId, go }) {
             onChange={(text) => setDraft(applyWakeText(draft, text, toPinyin))} />
           <Field id="voice-wakeword-command" label="拼音（建议 3 到 6 个音节）" value={draft.command} disabled={busy}
             onChange={(command) => setDraft({ ...draft, command })} />
-          {suggested && suggested !== normalizeWakeCommand(draft.command) && <Button disabled={busy} onClick={() => setDraft({ ...draft, command: suggested })}>重新生成拼音</Button>}
+          {suggested && suggested !== normalizeWakeCommand(draft.command) && <Button id="voice-wakeword-regenerate" disabled={busy} onClick={() => setDraft({ ...draft, command: suggested })}>重新生成拼音</Button>}
         </CardBlock>
       </Disclosure>}
       {draft && <CardBlock><Range id="voice-wakeword-threshold" label="灵敏度阈值" min={0.05} max={0.95} step={0.01} disabled={busy}
@@ -86,11 +86,11 @@ export function FacePage({ deviceId, go }) {
         trailing={<Switch id="voice-screen-pack-with-wake" label="同时刷入全屏画风" disabled={busy} checked={pack.withScreen} onChange={pack.setWithScreen} />} />
       <Row title="自动保持全屏画风" subtitle="对符合条件的彩屏小智自动推送，设备会重启"
         trailing={<Switch id="voice-screen-pack-auto-keep" label="自动保持全屏画风" disabled={busy} checked={style.autoKeep} onChange={style.toggleAutoKeep} />} />
-      {!style.alwaysOnline && <Row title="设置一直在线" chevron onClick={() => go("adv")} />}
+      {!style.alwaysOnline && <Row title="设置一直在线" subtitle="打开常连模式，小智才能一直在线" chevron onClick={() => go("adv")} />}
     </Group>
     {pack.devices.filter((d) => !deviceId || d.device_id === deviceId).map((device) => {
       const view = screenPackDeviceView(device);
-      return <Group key={device.device_id}><Row title={device.name || device.device_id} subtitle={view.text}
+      return <Group key={device.device_id}><Row data-pack-device={device.device_id} title={device.name || device.device_id} subtitle={view.text}
         trailing={view.canQuickPack && <Button disabled={busy} data-quick-pack={device.device_id} onClick={() => pack.quickPack(device)}>{view.quickLabel}</Button>} /></Group>;
     })}
     {pack.notice && <p role="status">{pack.notice}</p>}

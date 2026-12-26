@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { VOICE_GOTO_EVENT, voicePathFor } from "./voiceRoutes.js";
 
 function focusDestination({ group, anchor }) {
@@ -12,7 +12,7 @@ function focusDestination({ group, anchor }) {
     }
     const el = document.getElementById(anchor);
     if (!el) return false;
-    for (let node = el.parentElement; node; node = node.parentElement) {
+    for (let node = el; node; node = node.parentElement) {
       if (node.tagName === "DETAILS") node.open = true;
     }
     el.scrollIntoView({ block: "center" });
@@ -33,7 +33,7 @@ function focusDestination({ group, anchor }) {
 export function useVoiceNavigation(path, navigate) {
   const pending = useRef(null);
   const cleanup = useRef(null);
-  useLayoutEffect(() => {
+  useEffect(() => {
     cleanup.current?.();
     const next = pending.current;
     pending.current = null;

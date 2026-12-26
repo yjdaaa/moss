@@ -101,6 +101,7 @@ export function ModelPage({ onNavigate }) {
           <VoiceVisionCard status={data} onStatus={builtin.setStatus} onNavigate={onNavigate} />
           <BuiltinJevModelGroup builtin={builtin} />
           {data && !data.error && <>
+            <h3 className="voice-section-h">本地模型与声音克隆（断网 / 本机推理）</h3>
             <LocalModelsGroup builtin={builtin} />
             <ManagedCloneGroup builtin={builtin} />
             <ExperienceGroup builtin={builtin} />
