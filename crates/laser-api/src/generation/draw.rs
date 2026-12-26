@@ -957,8 +957,11 @@ impl LayoutTransform {
 enum FillCluster {
     /// 不与别人重叠：第几个图形，照原轮廓填
     Single(usize),
-    /// 重叠的几个图形并成的区域
-    Merged(Vec<laser_core::polygon::Shape>),
+    /// 重叠的几个图形并成的区域（`members` 为参与合并的填充组序号）
+    Merged {
+        members: Vec<usize>,
+        shapes: Vec<laser_core::polygon::Shape>,
+    },
 }
 
 /// 并查集：`root[i]` 总是指向本批里序号最小的图形。
@@ -1040,7 +1043,10 @@ fn cluster_overlapping_fills(regions: &[Vec<laser_core::polygon::Shape>]) -> Vec
                     .iter()
                     .flat_map(|&i| regions[i].iter().flatten().cloned())
                     .collect();
-                FillCluster::Merged(normalize(&rings, FillRule::NonZero))
+                FillCluster::Merged {
+                    shapes: normalize(&rings, FillRule::NonZero),
+                    members: batch,
+                }
             }
         })
         .collect()
@@ -1288,13 +1294,51 @@ pub(super) fn plan_engrave(
         });
     }
     let clusters = cluster_overlapping_fills(&regions);
+    // 重叠且已合并填充的图形组：扫描填充时不再逐个描原轮廓（避免内部重迭边再刻一遍），
+    // 改为只描合并后的外边界（含孔）；未合并图形、只描边不填充的图形、开放线条与白色遮挡均不变。
+    let mut merged_group = vec![false; groups.len()];
+    let mut group_has_edge = vec![false; groups.len()];
+    for edge in edges.iter().flatten() {
+        group_has_edge[*edge] = true;
+    }
+    let mut merged_outlines: Vec<Unit> = Vec::new();
+    for cluster in &clusters {
+        if let FillCluster::Merged { members, shapes } = cluster
+            && members.iter().any(|&g| group_has_edge[g])
+        {
+            for &g in members {
+                merged_group[g] = true;
+            }
+            for ring in shapes.iter().flatten() {
+                if ring.len() >= 3 {
+                    let mut closed_ring = ring.clone();
+                    if closed_ring.first() != closed_ring.last() {
+                        closed_ring.push(closed_ring[0]);
+                    }
+                    merged_outlines.push(Unit::Closed(closed_ring));
+                }
+            }
+        }
+    }
+    let scan_strokes: Vec<Unit> = if merged_outlines.is_empty() {
+        all_strokes
+    } else {
+        edges
+            .iter()
+            .zip(&closed)
+            .filter(|(edge, _)| !edge.is_some_and(|g| merged_group[g]))
+            .flat_map(|(_, units)| units.iter().cloned())
+            .chain(merged_outlines)
+            .chain(open.iter().cloned())
+            .collect()
+    };
     plan_fill(&fill, false, start, path_options, writer, profile, |fill| {
         if fill.grouping == FillGrouping::Contour {
             let areas: Vec<Shape> = clusters
                 .iter()
                 .flat_map(|cluster| match cluster {
                     FillCluster::Single(index) => regions[*index].iter(),
-                    FillCluster::Merged(merged) => merged.iter(),
+                    FillCluster::Merged { shapes, .. } => shapes.iter(),
                 })
                 .cloned()
                 .collect();
@@ -1321,13 +1365,13 @@ pub(super) fn plan_engrave(
                     let (contours, rule) = groups[*index];
                     scan_fill(contours, &options(rule))
                 }
-                FillCluster::Merged(merged) => scan_fill(
-                    &merged.iter().flatten().cloned().collect::<Vec<_>>(),
+                FillCluster::Merged { shapes, .. } => scan_fill(
+                    &shapes.iter().flatten().cloned().collect::<Vec<_>>(),
                     &options(FillRule::NonZero),
                 ),
             }?);
         }
-        Ok(vec![fills, all_strokes.clone()])
+        Ok(vec![fills, scan_strokes.clone()])
     })
     .map_err(|e| e.to_string())
 }
@@ -1625,7 +1669,7 @@ mod tests {
         let clusters = cluster_overlapping_fills(&regions);
         let merged = clusters
             .iter()
-            .filter(|c| matches!(c, FillCluster::Merged(_)));
+            .filter(|c| matches!(c, FillCluster::Merged { .. }));
         assert_eq!((clusters.len(), merged.count()), (600, 1));
     }
 
@@ -2048,5 +2092,203 @@ mod tests {
         assert_eq!(seconds.len(), 3);
         assert_eq!(auto.options.grouping, FillGrouping::Contour, "{seconds:?}");
         assert_eq!(auto.planned.steps, plan.planned.steps);
+    }
+
+    /// 补全 r138 ②：重叠且已合并填充的图形只描合并后的外边界（含孔），不描落在重叠区内部的边；
+    /// 压在填充上且本身没有填充的线条/边框仍照刻，不重叠图形逐字节不变。
+    #[test]
+    fn merged_fill_strokes_outline_only_merged_boundary_and_holes() {
+        use crate::sketch::VectorStyle;
+        let has_vertical_segment = |paths: &[Vec<Point>], x: f64, y_lo: f64, y_hi: f64| -> bool {
+            paths.iter().any(|path| {
+                path.windows(2).any(|w| {
+                    (w[0].0 - x).abs() < 1e-3
+                        && (w[1].0 - x).abs() < 1e-3
+                        && w[0].1.min(w[1].1) <= y_lo + 1e-3
+                        && w[0].1.max(w[1].1) >= y_hi - 1e-3
+                })
+            })
+        };
+
+        // 1. 部分重叠（两矩形 [0..10, 0..10] 与 [5..15, 3..13]）：只描合并外框，内部 x=5 与 x=10 不再描
+        for grouping in [FillGrouping::AllAtOnce, FillGrouping::Individually] {
+            let paths = burn_scene(
+                serde_json::json!([
+                    shape("rectangle", [0.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+                    shape("rectangle", [5.0, 3.0, 10.0, 10.0], "#000000", "#111111"),
+                ]),
+                VectorStyle::Fill,
+                grouping,
+            );
+            assert!(
+                has_vertical_segment(&paths, 0.0, 0.0, 10.0),
+                "{grouping:?} 左侧外边应保留"
+            );
+            assert!(
+                has_vertical_segment(&paths, 15.0, 3.0, 13.0),
+                "{grouping:?} 右侧外边应保留"
+            );
+            assert!(
+                !has_vertical_segment(&paths, 10.0, 4.0, 9.0),
+                "{grouping:?} 矩形 A 落在重叠内部的右边不得再描"
+            );
+            assert!(
+                !has_vertical_segment(&paths, 5.0, 4.0, 9.0),
+                "{grouping:?} 矩形 B 落在重叠内部的左边不得再描"
+            );
+        }
+
+        // 2. 一个包住另一个（[0..20, 0..20] 包住 [5..15, 5..15]）：内矩形轮廓不再描
+        let nested = burn_scene(
+            serde_json::json!([
+                shape("rectangle", [0.0, 0.0, 20.0, 20.0], "#000000", "#111111"),
+                shape("rectangle", [5.0, 5.0, 10.0, 10.0], "#000000", "#111111"),
+            ]),
+            VectorStyle::Fill,
+            FillGrouping::AllAtOnce,
+        );
+        assert!(has_vertical_segment(&nested, 0.0, 0.0, 20.0));
+        assert!(has_vertical_segment(&nested, 20.0, 0.0, 20.0));
+        assert!(
+            !has_vertical_segment(&nested, 5.0, 6.0, 14.0),
+            "被包住的内矩形左边框不得再描"
+        );
+        assert!(
+            !has_vertical_segment(&nested, 15.0, 6.0, 14.0),
+            "被包住的内矩形右边框不得再描"
+        );
+
+        // 3. 三个相连且合围出孔（四条重叠长条围成带孔方框）：保留外框与内孔边，去掉接缝内部边
+        let ring_four = burn_scene(
+            serde_json::json!([
+                shape("rectangle", [0.0, 0.0, 20.0, 5.0], "#000000", "#111111"),
+                shape("rectangle", [15.0, 0.0, 5.0, 20.0], "#000000", "#111111"),
+                shape("rectangle", [0.0, 15.0, 20.0, 5.0], "#000000", "#111111"),
+                shape("rectangle", [0.0, 0.0, 5.0, 20.0], "#000000", "#111111"),
+            ]),
+            VectorStyle::Fill,
+            FillGrouping::AllAtOnce,
+        );
+        assert!(
+            has_vertical_segment(&ring_four, 0.0, 0.0, 20.0),
+            "外框左边应保留"
+        );
+        assert!(
+            has_vertical_segment(&ring_four, 5.0, 5.0, 15.0),
+            "内孔左边应保留"
+        );
+        assert!(
+            has_vertical_segment(&ring_four, 15.0, 5.0, 15.0),
+            "内孔右边应保留"
+        );
+        assert!(
+            !has_vertical_segment(&ring_four, 5.0, 0.5, 4.5),
+            "左上角接缝内部边不得再描"
+        );
+        assert!(
+            !has_vertical_segment(&ring_four, 15.0, 15.5, 19.5),
+            "右下角接缝内部边不得再描"
+        );
+
+        // 三个顺序链式相连（A-B-C）
+        let chain_three = burn_scene(
+            serde_json::json!([
+                shape("rectangle", [0.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+                shape("rectangle", [6.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+                shape("rectangle", [12.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+            ]),
+            VectorStyle::Fill,
+            FillGrouping::AllAtOnce,
+        );
+        assert!(has_vertical_segment(&chain_three, 0.0, 0.0, 10.0));
+        assert!(has_vertical_segment(&chain_three, 22.0, 0.0, 10.0));
+        for inner_x in [6.0, 10.0, 12.0, 16.0] {
+            assert!(
+                !has_vertical_segment(&chain_three, inner_x, 1.0, 9.0),
+                "三连重叠内部边 x={inner_x} 不得再描"
+            );
+        }
+
+        // 4. 带白块隔开：底层 A 与顶层 B 中间被白块完全隔断时各自独立描边；白块盖在重叠上不刻白块内部
+        let separated = burn_scene(
+            serde_json::json!([
+                shape("rectangle", [0.0, 0.0, 20.0, 20.0], "#000000", "#111111"),
+                shape(
+                    "rectangle",
+                    [4.0, 4.0, 12.0, 12.0],
+                    "transparent",
+                    "#ffffff"
+                ),
+                shape("rectangle", [7.0, 7.0, 6.0, 6.0], "#000000", "#111111"),
+            ]),
+            VectorStyle::Fill,
+            FillGrouping::AllAtOnce,
+        );
+        assert!(
+            has_vertical_segment(&separated, 0.0, 0.0, 20.0),
+            "底层外框保留"
+        );
+        assert!(
+            has_vertical_segment(&separated, 7.0, 7.0, 13.0),
+            "白块上的顶层独立方块描边保留"
+        );
+        assert!(
+            distance_to_burn(&separated, (5.5, 10.0)) > 1.3,
+            "白块隔断带保持留白"
+        );
+
+        // 5. 压在重叠填充上、本身没有填充的线条与边框（Canvas 模式下）照刻
+        let with_user_line = burn_scene(
+            serde_json::json!([
+                shape("rectangle", [0.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+                shape("rectangle", [5.0, 0.0, 10.0, 10.0], "#000000", "#111111"),
+                {"type": "line", "x": 7, "y": 1, "points": [[0, 0], [0, 8]], "strokeColor": "#000000", "strokeWidth": 1},
+                shape("rectangle", [6.0, 2.0, 3.0, 6.0], "#000000", "transparent"),
+            ]),
+            VectorStyle::Canvas,
+            FillGrouping::AllAtOnce,
+        );
+        assert!(
+            has_vertical_segment(&with_user_line, 7.0, 1.0, 9.0),
+            "压在填充上的开放直线照刻"
+        );
+        assert!(
+            has_vertical_segment(&with_user_line, 6.0, 2.0, 8.0),
+            "压在填充上的无填充线框照刻"
+        );
+        assert!(
+            !has_vertical_segment(&with_user_line, 5.0, 1.0, 9.0),
+            "重叠填充内部边不描"
+        );
+        assert!(
+            !has_vertical_segment(&with_user_line, 10.0, 1.0, 9.0),
+            "重叠填充内部边不描"
+        );
+
+        // 6. 不重叠的带描边填充图形：输出步骤与直接按单块规划逐字节（步进）一致
+        let s1 = square(0.0, 0.0, 10.0);
+        let s2 = square(20.0, 0.0, 10.0);
+        let sketch = SketchGeometry {
+            closed: vec![s1.clone(), s2.clone()],
+            filled_shapes: vec![s1.clone(), s2.clone()],
+            ..SketchGeometry::default()
+        };
+        let mut expected_fills = scan_fill(std::slice::from_ref(&s1), &fill_options()).unwrap();
+        expected_fills.extend(scan_fill(std::slice::from_ref(&s2), &fill_options()).unwrap());
+        let expected_strokes = vec![
+            laser_core::vector_plan::Unit::Closed(s1),
+            laser_core::vector_plan::Unit::Closed(s2),
+        ];
+        let expected_planned = plan_layers(
+            vec![expected_fills, expected_strokes],
+            (0.0, 0.0),
+            &PlanOptions::default(),
+        )
+        .unwrap();
+        let actual_planned = engrave(&sketch);
+        assert_eq!(
+            actual_planned.steps, expected_planned.steps,
+            "不重叠图形刀路必须逐字节不变"
+        );
     }
 }
