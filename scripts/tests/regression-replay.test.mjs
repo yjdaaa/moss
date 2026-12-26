@@ -583,3 +583,113 @@ test("n158 no_reply 强制校验真实语音帧输出，且不应答用例兼容
     assert.equal(realSilentPass.did_reply, false);
   }
 });
+
+test("regression-replay --asr-only --models cloud 改走本机调试入口并受 --accept-cost 与配额预估约束", async () => {
+  const token = "reg_asr_debug_token_0123456789abcdef012345";
+  const runtimeDir = setupRuntimeWithToken("moss-reg-cloud-asr-", token);
+  let hits = 0;
+  let remaining = 1;
+  const server = createServer(async (req, res) => {
+    if ((req.headers.authorization || "") !== `Bearer ${token}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          schema_version: 1,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - remaining, remaining },
+          slots: [
+            {
+              slot: "voice_asr",
+              bound: true,
+              provider_id: "p_reg",
+              provider_name: "假云端",
+              model_id: "whisper-1",
+              protocol: "openai_compat",
+              may_bill: "yes",
+              reserve: 1,
+              available: true,
+            },
+          ],
+          tests: [
+            {
+              id: "voice.asr.cloud",
+              path: "/debug/v1/asr/transcribe",
+              may_bill: "yes",
+              reserve: 1,
+              available: true,
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/debug/v1/asr/transcribe") {
+      hits += 1;
+      remaining = Math.max(0, remaining - 1);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          text: "三毫米椴木",
+          elapsed_ms: 95,
+          provider_id: "p_reg",
+          provider_name: "假云端",
+          model_id: "whisper-1",
+          protocol: "openai_compat",
+          source: "cloud",
+          http_status: 200,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - remaining, remaining },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  writeFileSync(join(runtimeDir, "debug", "voice-debug.json"), JSON.stringify({ port }), "utf8");
+
+  try {
+    writeRegressionCase(runtimeDir, "rc_1", { issue_type: "asr_wrong", expect: { text: "三毫米椴木" } });
+    writeRegressionCase(runtimeDir, "rc_2", { issue_type: "asr_wrong", expect: { text: "三毫米椴木" } });
+
+    // 1. 缺 --accept-cost -> 退出 3，0 请求
+    const noCost = await runRegressionReplay({
+      runtimeDir,
+      asrOnly: true,
+      models: "cloud",
+    });
+    assert.equal(noCost.exitCode, 3);
+    assert.equal(hits, 0);
+
+    // 2. 2 条用例但配额仅剩 1 -> 退出 3 不开跑，0 请求
+    const lowQ = await runRegressionReplay({
+      runtimeDir,
+      asrOnly: true,
+      models: "cloud",
+      acceptCost: true,
+    });
+    assert.equal(lowQ.exitCode, 3);
+    assert.equal(hits, 0);
+
+    // 3. 配额充足 + --accept-cost -> 走 /debug/v1/asr/transcribe 全部通过
+    remaining = 10;
+    const okRes = await runRegressionReplay({
+      runtimeDir,
+      asrOnly: true,
+      models: "cloud",
+      acceptCost: true,
+    });
+    assert.equal(okRes.exitCode, 0, okRes.errorMessage || "");
+    assert.equal(hits, 2);
+  } finally {
+    await new Promise((r) => server.close(r));
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});

@@ -46,14 +46,16 @@ import {
   writeTimelineFiles,
 } from "./bench-common.mjs";
 import {
+  LOCAL_ASR_CATALOG,
   LocalHelperClient,
   computeCer,
-  createOpenAiCloudRecognizer,
   discoverInstalledLocalModels,
-  loadConfiguredCloudAsr,
   normalizeForCer,
+  parseCloudModelToken,
+  prepareCloudAsrRecognizers,
   readWavPcm16,
   resolveHelperExe,
+  validateRecognizerOutput,
 } from "./asr-bench.mjs";
 
 export const REGRESSION_DIR_REL = "voice-bench/regression";
@@ -573,25 +575,115 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
   };
   const unregisterSignals = registerSignalCleanup(cleanup);
 
+  let pendingLocalSpecs = [];
+  let helperExe = null;
+  const requestedModels = opts.models
+    ? String(opts.models)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
+  const missingModels = [];
+  let stoppedEarly = false;
+  let stopReason = null;
+
   try {
     if (!recognizers) {
       recognizers = [];
-      const requestedModels = opts.models
-        ? String(opts.models)
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : null;
+      const localIdSet = new Set(LOCAL_ASR_CATALOG.map((m) => m.id));
       const installedLocal = discoverInstalledLocalModels(runtimeDir);
-      const selectedLocal = requestedModels
-        ? installedLocal.filter((m) => requestedModels.includes(m.id))
-        : installedLocal;
+      const installedLocalMap = new Map(installedLocal.map((m) => [m.id, m]));
 
-      if (selectedLocal.length > 0) {
-        const helperExe = resolveHelperExe(opts.helperExe);
+      if (requestedModels) {
+        const localTokens = [];
+        const cloudTokens = [];
+        for (const tok of requestedModels) {
+          if (tok === "cloud" || tok.startsWith("cloud:")) {
+            if (!parseCloudModelToken(tok)) {
+              return {
+                exitCode: 4,
+                archiveDir: null,
+                summary: null,
+                rows: [],
+                errorMessage: `非法云端识别模型参数：${tok}（请用 cloud 或 cloud:<provider_id>:<model_id>）`,
+              };
+            }
+            cloudTokens.push(tok);
+          } else if (localIdSet.has(tok)) {
+            localTokens.push(tok);
+          } else {
+            return {
+              exitCode: 4,
+              archiveDir: null,
+              summary: null,
+              rows: [],
+              errorMessage: `未知识别模型：${tok}`,
+            };
+          }
+        }
+        for (const tok of localTokens) {
+          const spec = installedLocalMap.get(tok);
+          if (!spec) missingModels.push({ id: tok, reason: "该本地识别模型尚未安装" });
+          else pendingLocalSpecs.push(spec);
+        }
+        if (pendingLocalSpecs.length > 0) {
+          helperExe = resolveHelperExe(opts.helperExe);
+          if (!helperExe) {
+            return {
+              exitCode: 3,
+              archiveDir: null,
+              summary: null,
+              rows: [],
+              errorMessage:
+                "检测到已安装的本地识别模型，但找不到 moss-voice-local 可执行文件（可用 --helper 指定）",
+            };
+          }
+        }
+        if (cloudTokens.length > 0) {
+          const cloudPrep = await prepareCloudAsrRecognizers({
+            runtimeDir,
+            url: opts.url,
+            tokenFile: opts.tokenFile,
+            cloudTokens,
+            acceptCost: Boolean(opts.acceptCost),
+            clipsPerModel: cases.length,
+          });
+          if (cloudPrep.token) secretsToRedact.push(cloudPrep.token);
+          if (!cloudPrep.ok) {
+            return {
+              exitCode: cloudPrep.exitCode,
+              archiveDir: null,
+              summary: null,
+              rows: [],
+              errorMessage: cloudPrep.errorMessage,
+            };
+          }
+          recognizers.push(...cloudPrep.recognizers);
+        }
+        if (missingModels.length > 0) {
+          return {
+            exitCode: 3,
+            archiveDir: null,
+            summary: null,
+            rows: [],
+            errorMessage: `以下点名识别模型未安装或不可用，未开跑：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`,
+          };
+        }
+      } else {
+        if (installedLocal.length === 0) {
+          return {
+            exitCode: 3,
+            archiveDir: null,
+            summary: null,
+            rows: [],
+            errorMessage:
+              "未找到可用的本地识别模型（请先在语音中心安装本地 ASR 模型，或在征得同意后使用 --models cloud --accept-cost）",
+          };
+        }
+        helperExe = resolveHelperExe(opts.helperExe);
         if (!helperExe) {
           return {
-            exitCode: 1,
+            exitCode: 3,
             archiveDir: null,
             summary: null,
             rows: [],
@@ -599,40 +691,25 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
               "检测到已安装的本地识别模型，但找不到 moss-voice-local 可执行文件（可用 --helper 指定）",
           };
         }
-        for (const spec of selectedLocal) {
+        pendingLocalSpecs = installedLocal;
+      }
+
+      if (pendingLocalSpecs.length > 0) {
+        const localRecs = [];
+        for (const spec of pendingLocalSpecs) {
           const client = new LocalHelperClient(helperExe);
           closers.push(() => client.close());
           await client.start();
           await client.loadAsr(spec.modelDir, spec.engine, existingHotwords);
-          recognizers.push({
+          localRecs.push({
             id: spec.id,
+            requestedToken: spec.id,
             label: spec.label,
+            source: "local",
             transcribe: (wavPath) => client.transcribeWav(wavPath, { streaming: spec.streaming !== false }),
           });
         }
-      }
-
-      // 云端识别仅在用户显式通过 --models 点名时才加入，避免意外产生费用
-      const explicitCloud =
-        requestedModels && (requestedModels.includes("cloud") || requestedModels.some((m) => m.startsWith("cloud:")));
-      if (explicitCloud) {
-        const cloud = loadConfiguredCloudAsr(runtimeDir, opts.pythonBin || "python3");
-        if (cloud && cloud.kind === "openai") {
-          const rec = createOpenAiCloudRecognizer(cloud);
-          secretsToRedact.push(cloud.apiKey);
-          recognizers.push(rec);
-        }
-      }
-
-      if (recognizers.length === 0) {
-        return {
-          exitCode: 1,
-          archiveDir: null,
-          summary: null,
-          rows: [],
-          errorMessage:
-            "未找到可用的本地识别模型（请先在语音中心安装本地 ASR 模型，或在征得同意后使用 --models cloud）",
-        };
+        recognizers = [...localRecs, ...recognizers];
       }
     }
 
@@ -646,8 +723,10 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
 
     const rows = [];
     const byCase = new Map();
+    let untestedRows = 0;
     for (const rec of recognizers) {
-      for (const c of cases) {
+      for (let cIdx = 0; cIdx < cases.length; cIdx += 1) {
+        const c = cases[cIdx];
         const expectedText = String(c.expect?.text || "").trim();
         let hypothesis = "";
         let cer = null;
@@ -656,18 +735,30 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
         let verdict = "unchecked";
         try {
           const out = await rec.transcribe(c.audio_wav_path, { caseObj: c });
-          hypothesis = String(out?.text ?? "").trim();
-          finalMs = typeof out?.finalMs === "number" ? out.finalMs : null;
-          if (expectedText) {
-            const cerRes = computeCer(expectedText, hypothesis);
-            cer = Number(cerRes.cer.toFixed(4));
-            const pass =
-              maxCer <= 0
-                ? normalizeForCer(expectedText).join("") === normalizeForCer(hypothesis).join("")
-                : cer <= maxCer;
-            verdict = pass ? "passed" : "failed";
+          const validated = validateRecognizerOutput(out);
+          if (!validated.ok) {
+            error = validated.reason;
+            verdict = "failed";
+          } else {
+            hypothesis = validated.text;
+            finalMs = validated.finalMs;
+            if (expectedText) {
+              const cerRes = computeCer(expectedText, hypothesis);
+              cer = Number(cerRes.cer.toFixed(4));
+              const pass =
+                maxCer <= 0
+                  ? normalizeForCer(expectedText).join("") === normalizeForCer(hypothesis).join("")
+                  : cer <= maxCer;
+              verdict = pass ? "passed" : "failed";
+            }
           }
         } catch (err) {
+          if (err?.stopRun) {
+            stoppedEarly = true;
+            stopReason = String(err.message || err);
+            untestedRows += cases.length - cIdx;
+            break;
+          }
           error = err?.message || String(err);
           verdict = "failed";
         }
@@ -756,17 +847,36 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
     });
 
     const redactedRows = rows.map((r) => redactValue(r, effectiveRedact));
+    const executedModelIds = [...new Set(recognizers.map((r) => r.id))];
+    const executedTokenSet = new Set(recognizers.flatMap((r) => [r.id, r.requestedToken].filter(Boolean)));
+    if (Array.isArray(requestedModels)) {
+      for (const tok of requestedModels) {
+        const matched =
+          executedTokenSet.has(tok) ||
+          (tok === "cloud" && recognizers.some((r) => r.requestedToken === "cloud" || String(r.id).startsWith("cloud:")));
+        if (!matched && !missingModels.some((m) => m.id === tok)) {
+          missingModels.push({ id: tok, reason: "未实际执行该点名模型" });
+        }
+      }
+    }
+
     const summary = redactValue(
       {
         run_id: runId,
         mode: "asr-only",
         max_cer: maxCer,
+        requested_models: requestedModels,
+        executed_models: executedModelIds,
+        missing_models: missingModels,
+        stopped_early: stoppedEarly,
+        stop_reason: stopReason,
         counts: {
           total_cases: cases.length,
           checked_cases: passedCases + failedCases,
           passed_cases: passedCases,
           failed_cases: failedCases,
           unchecked_cases: uncheckedCases,
+          untested_rows: untestedRows,
         },
         by_model: byModel,
       },
@@ -781,12 +891,17 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
     writeFileSync(join(archiveDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
     writeFileSync(join(archiveDir, "report.md"), reportMd, "utf8");
 
+    const hasMissing = missingModels.length > 0;
     return {
-      exitCode: failedCases > 0 ? 1 : 0,
+      exitCode: failedCases > 0 || stoppedEarly || untestedRows > 0 || hasMissing ? 1 : 0,
       archiveDir,
       summary,
       rows: redactedRows,
-      errorMessage: null,
+      errorMessage: hasMissing
+        ? `点名模型未全部运行：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`
+        : stoppedEarly
+          ? `回归识别中途停止（已测 ${rows.length} 条、没测 ${untestedRows} 条；原因：${stopReason}）`
+          : null,
     };
   } finally {
     unregisterSignals();
@@ -1240,6 +1355,7 @@ export async function runRegressionReplay(options = {}) {
 export function parseArgs(argv) {
   const opts = {
     asrOnly: false,
+    acceptCost: false,
     regressionDir: null,
     caseIds: null,
     device: null,
@@ -1258,6 +1374,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--asr-only") opts.asrOnly = true;
+    else if (a === "--accept-cost") opts.acceptCost = true;
     else if (a === "--regression-dir") opts.regressionDir = argv[++i];
     else if (a === "--case" || a === "--cases") opts.caseIds = argv[++i];
     else if (a === "--device") opts.device = argv[++i];

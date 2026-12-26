@@ -140,6 +140,12 @@ export function parseAiTestArgs(argv) {
       }
       const parsedFlags = validatePassthroughArgs(def, out.targets.length === 1 ? out.passthrough : []);
       if (def.runner?.type === "script") resolveValidatedScenarios(def, parsedFlags);
+      if (out.targets.length === 1 && def.runner?.kind === "voice_asr") {
+        const fm = new Map(parsedFlags.map((f) => [f.flag, f.value]));
+        if (fm.has("--limit") && (!Number.isInteger(Number(fm.get("--limit"))) || Number(fm.get("--limit")) < 1 || Number(fm.get("--limit")) > 10_000)) {
+          throw makeArgError("--limit 必须为 1~10000 的正整数");
+        }
+      }
       if (out.targets.length === 1 && def.runner?.kind === "camera_capture") {
         const fm = new Map(parsedFlags.map((f) => [f.flag, f.value]));
         if (fm.has("--source") && !["auto", "usb", "lan"].includes(String(fm.get("--source")).trim())) {

@@ -25,11 +25,17 @@ import { fileURLToPath } from "node:url";
 
 import {
   defaultRuntimeDir,
+  fetchDebugManifest,
+  listDebugSlotModels,
+  mdCell,
   percentile,
   redactText,
   redactValue,
   registerSignalCleanup,
+  resolveDebugConnection,
   resolveProcessTraceDir,
+  sleep,
+  transcribeDebugAsr,
 } from "./bench-common.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1113,86 +1119,424 @@ export class LocalHelperClient {
   }
 }
 
-/** 只读读取运行目录 settings.json 中的云端 ASR 配置及 moss.sqlite `app_secrets` 中保存的密钥（绝不打印密钥）。 */
-export function loadConfiguredCloudAsr(runtimeDir, pythonBin = "python3") {
-  const settingsFile = join(runtimeDir, "settings.json");
-  if (!existsSync(settingsFile)) return null;
-  let settings;
-  try {
-    settings = JSON.parse(readFileSync(settingsFile, "utf8"));
-  } catch {
-    return null;
+const VALID_REMOTE_ASR_SOURCES = new Set(["cloud", "local_gateway", "colab"]);
+const QUOTA_REOPEN_STEP =
+  "请使用 --limit 缩减语料条数、减少 --noise-levels 档位，或在 MOSS 桌面端「AI 中心 › AI 测试与验收」重新打开「允许本机 AI 调试注入」开关以重置 24 小时 100 次配额。";
+
+/**
+ * 解析云端识别模型参数 token：
+ * - `cloud`：使用当前统一账本 `voice_asr` 绑定模型；
+ * - `cloud:<provider_id>:<model_id>`：指定 `/debug/v1/ai/models?slot=voice_asr` 中已登记的候选模型（model_id 可含冒号）。
+ */
+export function parseCloudModelToken(rawToken) {
+  const token = String(rawToken || "").trim();
+  if (token === "cloud") {
+    return { token, explicit: false, providerId: null, modelId: null };
   }
-  const asr = settings?.voice?.builtin_models?.asr;
-  if (!asr?.url || !asr?.model) return null;
-  const kind = String(asr.kind || "openai").toLowerCase();
-  let apiKey = process.env.MOSS_ASR_API_KEY || "";
-  if (!apiKey) {
-    const dbFile = join(runtimeDir, "moss.sqlite");
-    if (existsSync(dbFile)) {
-      try {
-        const py =
-          "import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True); " +
-          // 只读识别自己的密钥（与应用一致，ASR 不借用大模型密钥，避免把 LLM 密钥发到另一家服务的识别地址）
-          "r=c.execute(\"SELECT value FROM app_secrets WHERE name='voice.asr.main' LIMIT 1\").fetchone(); " +
-          "print(r[0] if r else '', end='')";
-        apiKey = execFileSync(pythonBin, ["-I", "-c", py, dbFile], {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-      } catch {
-        apiKey = "";
+  if (!token.startsWith("cloud:")) return null;
+  const rest = token.slice("cloud:".length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep >= rest.length - 1) return null;
+  const providerId = rest.slice(0, sep).trim();
+  const modelId = rest.slice(sep + 1).trim();
+  if (!providerId || !modelId) return null;
+  return { token, explicit: true, providerId, modelId };
+}
+
+/**
+ * 统一校验单次识别输出（本地与云端共用）：
+ * 缺 `text` 字段、非字符串、空文字、缺有效非负耗时 `finalMs` 均判失败/契约错，绝不当成成功。
+ */
+export function validateRecognizerOutput(out) {
+  if (!out || typeof out !== "object") {
+    return { ok: false, contractError: true, reason: "识别结果不是有效对象" };
+  }
+  if (typeof out.text !== "string") {
+    return { ok: false, contractError: true, reason: "识别结果缺少字符串字段 text" };
+  }
+  if (!(typeof out.finalMs === "number" && Number.isFinite(out.finalMs) && out.finalMs >= 0)) {
+    return { ok: false, contractError: true, reason: "识别结果缺少有效非负耗时 finalMs" };
+  }
+  const trimmed = out.text.trim();
+  if (!trimmed) {
+    return { ok: false, contractError: false, reason: "识别结果为空文字（空文字不算成功）" };
+  }
+  return { ok: true, text: trimmed, finalMs: Math.round(out.finalMs) };
+}
+
+function validateDebugAsrResponse(data, expected = {}) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, reason: "调试识别接口响应体不是 JSON 对象" };
+  }
+  if (typeof data.ok !== "boolean") {
+    return { ok: false, reason: `缺少布尔字段 ok（实际：${typeof data.ok}）` };
+  }
+  if (typeof data.text !== "string") {
+    return { ok: false, reason: "响应缺少字符串字段 text" };
+  }
+  if (!(typeof data.elapsed_ms === "number" && Number.isFinite(data.elapsed_ms) && data.elapsed_ms >= 0)) {
+    return { ok: false, reason: `响应缺少有效非负耗时 elapsed_ms（实际：${data.elapsed_ms ?? "缺失"}）` };
+  }
+  if (typeof data.provider_id !== "string" || !data.provider_id) {
+    return { ok: false, reason: "响应缺少 provider_id" };
+  }
+  if (typeof data.model_id !== "string" || !data.model_id) {
+    return { ok: false, reason: "响应缺少 model_id" };
+  }
+  if (!VALID_REMOTE_ASR_SOURCES.has(data.source)) {
+    return { ok: false, reason: `响应 source 非法（实际：${data.source ?? "缺失"}）` };
+  }
+  if (data.http_status !== null && !(typeof data.http_status === "number" && Number.isInteger(data.http_status))) {
+    return { ok: false, reason: `响应 http_status 非法（实际：${data.http_status}）` };
+  }
+  if (expected.providerId && data.provider_id !== expected.providerId) {
+    return { ok: false, reason: `provider_id 不匹配（预期 ${expected.providerId}，实际 ${data.provider_id}）` };
+  }
+  if (expected.modelId && data.model_id !== expected.modelId) {
+    return { ok: false, reason: `model_id 不匹配（预期 ${expected.modelId}，实际 ${data.model_id}）` };
+  }
+  return { ok: true };
+}
+
+function makeStopError(message, { code = "stopped", httpStatus = null, quota = null } = {}) {
+  const err = new Error(message);
+  err.stopRun = true;
+  err.stopCode = code;
+  err.httpStatus = httpStatus;
+  err.quota = quota;
+  return err;
+}
+
+/**
+ * 经本机 127.0.0.1 AI 调试入口（`/debug/v1/manifest`、`/debug/v1/ai/models?slot=voice_asr`、
+ * `POST /debug/v1/asr/transcribe`）准备云端/网关识别器，并在开跑前完成全部门禁与配额预估：
+ * - 绝不直接读取本地数据库密钥或环境变量密钥；
+ * - 缺 `--accept-cost`、开关未开、令牌过期、未配置云端识别、候选未登记或预估次数超剩余配额均返回 `exitCode: 3` 且 0 请求。
+ */
+export async function prepareCloudAsrRecognizers({
+  runtimeDir,
+  url = undefined,
+  tokenFile = undefined,
+  cloudTokens = [],
+  acceptCost = false,
+  clipsPerModel = 1,
+  timeoutMs = 60_000,
+}) {
+  const parsedTokens = [];
+  for (const raw of cloudTokens) {
+    const parsed = parseCloudModelToken(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        exitCode: 4,
+        errorMessage: `非法云端识别模型格式：${raw}（请用 cloud 或 cloud:<provider_id>:<model_id>）`,
+        recognizers: [],
+        missingModels: [{ id: String(raw), reason: "非法云端模型格式" }],
+        quotaBefore: null,
+        token: null,
+        estimatedRequests: 0,
+      };
+    }
+    parsedTokens.push(parsed);
+  }
+
+  const tokenListText = parsedTokens.map((t) => t.token).join(", ");
+  const defaultEst = Math.max(1, clipsPerModel) * parsedTokens.length;
+  if (!acceptCost) {
+    return {
+      ok: false,
+      exitCode: 3,
+      errorMessage: `云端语音识别（${tokenListText}）可能产生上游费用并计入 24 小时 100 次调试配额，预计最多消耗 ${defaultEst} 次请求（${clipsPerModel} 条音频 × ${parsedTokens.length} 个云端模型 × 每次最坏 1 次）。未传 --accept-cost，未开跑（没测）`,
+      recognizers: [],
+      missingModels: parsedTokens.map((t) => ({ id: t.token, reason: "未传 --accept-cost" })),
+      quotaBefore: null,
+      token: null,
+      estimatedRequests: defaultEst,
+    };
+  }
+
+  let conn;
+  try {
+    conn = resolveDebugConnection({ runtimeDir, url, tokenFile });
+  } catch (err) {
+    const reason = err?.message || "未开启本机 AI 调试开关或缺少调试令牌";
+    return {
+      ok: false,
+      exitCode: 3,
+      errorMessage: `云端语音识别（${tokenListText}）未测：${reason}`,
+      recognizers: [],
+      missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
+      quotaBefore: null,
+      token: null,
+      estimatedRequests: defaultEst,
+    };
+  }
+
+  let manifestRes;
+  try {
+    manifestRes = await fetchDebugManifest(conn.baseUrl, conn.token, { timeoutMs: 10_000 });
+  } catch (err) {
+    const reason = `无法连接本机 MOSS 调试入口（${err?.code || err?.message || "连接失败"}）`;
+    return {
+      ok: false,
+      exitCode: 3,
+      errorMessage: `云端语音识别（${tokenListText}）未测：${reason}`,
+      recognizers: [],
+      missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
+      quotaBefore: null,
+      token: conn.token,
+      estimatedRequests: defaultEst,
+    };
+  }
+  if (!manifestRes.ok) {
+    const code = manifestRes.data?.error || `http_${manifestRes.status}`;
+    const reason =
+      code === "token_expired"
+        ? "本机 AI 调试令牌已过期（24 小时有效期已到），请在桌面端重新开启开关"
+        : code === "debug_disabled"
+          ? "本机 AI 调试开关未开启"
+          : manifestRes.data?.message || `读取本机调试清单失败（HTTP ${manifestRes.status}）`;
+    return {
+      ok: false,
+      exitCode: 3,
+      errorMessage: `云端语音识别（${tokenListText}）未测：${reason}`,
+      recognizers: [],
+      missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
+      quotaBefore: null,
+      token: conn.token,
+      estimatedRequests: defaultEst,
+    };
+  }
+
+  const manifest = manifestRes.data || {};
+  const quotaBefore = manifest.quota ?? null;
+  const remaining = typeof quotaBefore?.remaining === "number" ? quotaBefore.remaining : 0;
+  const limit = typeof quotaBefore?.limit === "number" ? quotaBefore.limit : 100;
+  const asrSlot = (Array.isArray(manifest.slots) ? manifest.slots : []).find((s) => s.slot === "voice_asr") || null;
+  const asrTestEntry =
+    (Array.isArray(manifest.tests) ? manifest.tests : []).find((t) => t.path === "/debug/v1/asr/transcribe") || null;
+
+  let candidateModels = null;
+  const needsExplicitList = parsedTokens.some((t) => t.explicit);
+  if (needsExplicitList) {
+    try {
+      const modelsRes = await listDebugSlotModels(conn.baseUrl, conn.token, "voice_asr", { timeoutMs: 10_000 });
+      if (!modelsRes.ok) {
+        const reason = modelsRes.data?.message || `无法读取 voice_asr 候选模型列表（HTTP ${modelsRes.status}）`;
+        return {
+          ok: false,
+          exitCode: 3,
+          errorMessage: `云端语音识别未测：${reason}`,
+          recognizers: [],
+          missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
+          quotaBefore,
+          token: conn.token,
+          estimatedRequests: defaultEst,
+        };
       }
+      candidateModels = Array.isArray(modelsRes.data?.models) ? modelsRes.data.models : [];
+    } catch (err) {
+      const reason = `查询 voice_asr 候选模型失败：${err?.message || err}`;
+      return {
+        ok: false,
+        exitCode: 3,
+        errorMessage: `云端语音识别未测：${reason}`,
+        recognizers: [],
+        missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
+        quotaBefore,
+        token: conn.token,
+        estimatedRequests: defaultEst,
+      };
     }
   }
-  if (!apiKey) return null;
-  return {
-    id: `cloud:${kind}:${asr.model}`,
-    label: `云端 ${kind} (${asr.model})`,
-    kind,
-    url: String(asr.url),
-    model: String(asr.model),
-    apiKey,
-  };
-}
 
-function normalizeOpenAiAsrUrl(rawUrl) {
-  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
-  if (clean.endsWith("/audio/transcriptions")) return clean;
-  return `${clean}/audio/transcriptions`;
-}
-
-/** 调用 OpenAI 兼容 `/audio/transcriptions` 接口完成单条 WAV 识别（绝不打印密钥）。 */
-export function createOpenAiCloudRecognizer(cloudConfig) {
-  const endpoint = normalizeOpenAiAsrUrl(cloudConfig.url);
-  return {
-    id: cloudConfig.id,
-    label: cloudConfig.label,
-    secret: cloudConfig.apiKey,
-    async transcribe(wavPath) {
-      const startedAt = performance.now();
-      const wavBytes = readFileSync(wavPath);
-      const form = new FormData();
-      form.append("file", new Blob([wavBytes], { type: "audio/wav" }), "clip.wav");
-      form.append("model", cloudConfig.model);
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${cloudConfig.apiKey}` },
-        body: form,
-        signal: AbortSignal.timeout(30_000),
+  const resolvedTargets = [];
+  const missingModels = [];
+  for (const spec of parsedTokens) {
+    if (!spec.explicit) {
+      if (!asrSlot?.bound || asrSlot.available === false || asrTestEntry?.available === false) {
+        missingModels.push({
+          id: spec.token,
+          reason:
+            asrSlot?.unavailable_reason ||
+            asrTestEntry?.unavailable_reason ||
+            "尚未配置云端语音识别槽位（voice_asr 未绑定或不可用）",
+        });
+        continue;
+      }
+      const reserve = Math.max(1, Number(asrTestEntry?.reserve ?? asrSlot.reserve) || 1);
+      const source = asrSlot.protocol === "local_gateway" ? "local_gateway" : "cloud";
+      resolvedTargets.push({
+        requestedToken: spec.token,
+        explicit: false,
+        providerId: asrSlot.provider_id || null,
+        providerName: asrSlot.provider_name || asrSlot.provider_id || "云端",
+        modelId: asrSlot.model_id || "unknown",
+        protocol: asrSlot.protocol || null,
+        source,
+        reserve,
+        id: `cloud:${asrSlot.provider_id || "bound"}:${asrSlot.model_id || "unknown"}`,
+        label: `${source === "local_gateway" ? "网关" : "云端"} ${asrSlot.provider_name || asrSlot.provider_id || ""} / ${asrSlot.model_id || "unknown"}`.trim(),
       });
-      const finalMs = Math.round(performance.now() - startedAt);
-      const text = await res.text();
-      if (!res.ok) {
-        throw new Error(`云端识别 HTTP ${res.status}`);
+    } else {
+      const found = (candidateModels || []).find(
+        (m) => m.provider_id === spec.providerId && m.model_id === spec.modelId,
+      );
+      if (!found) {
+        missingModels.push({
+          id: spec.token,
+          reason: `在 voice_asr 可用候选列表中找不到 ${spec.providerId} / ${spec.modelId}`,
+        });
+        continue;
       }
-      try {
-        const parsed = JSON.parse(text);
-        return { text: String(parsed?.text ?? "").trim(), firstInterimMs: null, finalMs };
-      } catch {
-        return { text: text.trim(), firstInterimMs: null, finalMs };
+      const reserve = Math.max(1, Number(found.reserve) || 1);
+      const source = found.protocol === "local_gateway" ? "local_gateway" : "cloud";
+      resolvedTargets.push({
+        requestedToken: spec.token,
+        explicit: true,
+        providerId: found.provider_id,
+        providerName: found.provider_name || found.provider_id,
+        modelId: found.model_id,
+        protocol: found.protocol || null,
+        source,
+        reserve,
+        id: `cloud:${found.provider_id}:${found.model_id}`,
+        label: `${source === "local_gateway" ? "网关" : "云端"} ${found.provider_name || found.provider_id} / ${found.model_id}`,
+      });
+    }
+  }
+
+  if (missingModels.length > 0) {
+    const desc = missingModels.map((m) => `${m.id}（${m.reason}）`).join("；");
+    return {
+      ok: false,
+      exitCode: 3,
+      errorMessage: `云端语音识别未测，以下点名模型不可用：${desc}`,
+      recognizers: [],
+      missingModels,
+      quotaBefore,
+      token: conn.token,
+      estimatedRequests: 0,
+    };
+  }
+
+  const estimatedRequests = resolvedTargets.reduce((sum, t) => sum + t.reserve * clipsPerModel, 0);
+  if (estimatedRequests > remaining) {
+    return {
+      ok: false,
+      exitCode: 3,
+      errorMessage: `云端语音识别未测：本次预计需要 ${estimatedRequests} 次请求（${clipsPerModel} 条待测音频 × ${resolvedTargets.length} 个云端模型），但 24 小时调试配额仅剩余 ${remaining}/${limit} 次，不足以跑完已拒绝开跑。${QUOTA_REOPEN_STEP}`,
+      recognizers: [],
+      missingModels: resolvedTargets.map((t) => ({
+        id: t.requestedToken,
+        reason: `配额不足（需 ${estimatedRequests} 次，剩余 ${remaining}/${limit} 次）`,
+      })),
+      quotaBefore,
+      token: conn.token,
+      estimatedRequests,
+    };
+  }
+
+  const recognizers = resolvedTargets.map((target) => ({
+    id: target.id,
+    requestedToken: target.requestedToken,
+    label: target.label,
+    source: target.source,
+    providerId: target.providerId,
+    providerName: target.providerName,
+    modelName: target.modelId,
+    protocol: target.protocol,
+    reserve: target.reserve,
+    secret: conn.token,
+    async transcribe(wavPath) {
+      const audioWavBase64 = readFileSync(wavPath).toString("base64");
+      const call = () =>
+        transcribeDebugAsr(
+          conn.baseUrl,
+          conn.token,
+          {
+            audioWavBase64,
+            acceptCost: true,
+            ...(target.explicit ? { providerId: target.providerId, modelId: target.modelId } : {}),
+          },
+          { timeoutMs },
+        );
+      let res = await call();
+      if (res.status === 409 && ["test_busy", "voice_turn_active"].includes(String(res.data?.error || ""))) {
+        await sleep(1_500);
+        res = await call();
       }
+      if (res.status !== 200) {
+        const code = String(res.data?.error || `http_${res.status}`);
+        const msg = res.data?.message || `调试识别接口拒绝执行（HTTP ${res.status} ${code}）`;
+        const fatalStop =
+          res.status === 429 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          ["quota_exhausted", "token_expired", "debug_disabled", "unauthorized", "laser_job_active", "config_changed", "test_cancelled"].includes(code);
+        if (fatalStop) {
+          throw makeStopError(`${msg}（${code}）`, { code, httpStatus: res.status });
+        }
+        throw new Error(`${msg}（${code}）`);
+      }
+
+      const d = res.data;
+      const check = validateDebugAsrResponse(d, {
+        providerId: target.explicit ? target.providerId : null,
+        modelId: target.explicit ? target.modelId : null,
+      });
+      if (!check.ok) {
+        const err = new Error(`调试识别接口响应不符合契约（contract_mismatch）：${check.reason}`);
+        err.contractError = true;
+        err.quota = d?.quota ?? null;
+        throw err;
+      }
+
+      if (!d.ok) {
+        const detail = d.error?.message || `云端识别失败（${d.error?.code || "asr_failed"}）`;
+        const err = new Error(detail);
+        err.httpStatus = d.http_status;
+        err.errorCode = d.error?.code || "asr_failed";
+        err.errorCategory = d.error?.category || "unknown";
+        err.quota = d.quota ?? null;
+        throw err;
+      }
+
+      const trimmed = d.text.trim();
+      if (!trimmed) {
+        const err = new Error("云端识别返回空文字（空文字不算成功）");
+        err.httpStatus = d.http_status;
+        err.errorCode = "empty_transcript";
+        err.quota = d.quota ?? null;
+        throw err;
+      }
+
+      return {
+        text: trimmed,
+        firstInterimMs: null,
+        finalMs: d.elapsed_ms,
+        source: d.source,
+        httpStatus: d.http_status,
+        providerId: d.provider_id,
+        providerName: d.provider_name || target.providerName,
+        modelName: d.model_id,
+        protocol: d.protocol || target.protocol,
+        notes: Array.isArray(d.notes) ? d.notes : [],
+        quota: d.quota ?? null,
+      };
     },
+  }));
+
+  return {
+    ok: true,
+    exitCode: 0,
+    errorMessage: null,
+    recognizers,
+    missingModels: [],
+    quotaBefore,
+    token: conn.token,
+    baseUrl: conn.baseUrl,
+    estimatedRequests,
   };
 }
 
@@ -1527,6 +1871,69 @@ export function analyzeResultsAndSuggestions(rows, { terms = DEFAULT_WORKSHOP_TE
   );
   const byAudioOrigin = summarizeGroups(resolveVoiceSourceGroup, "audio_origin");
 
+  // 本地与云端统一对比表（按模型汇总，并校验是否在同一批音频样本上完成对比）
+  const cmpMap = new Map();
+  for (const row of rows) {
+    if (!cmpMap.has(row.model_id)) {
+      cmpMap.set(row.model_id, {
+        model_id: row.model_id,
+        model_label: row.model_label || row.model_id,
+        source: row.source || (String(row.model_id).startsWith("cloud:") ? "cloud" : "local"),
+        provider_id: row.provider_id ?? null,
+        model_name: row.model_name ?? null,
+        protocol: row.protocol ?? null,
+        tested_count: 0,
+        succeeded: 0,
+        failed: 0,
+        untested: 0,
+        edits: 0,
+        ref_chars: 0,
+        finals: [],
+        succeeded_keys: new Set(),
+        notes: new Set(),
+      });
+    }
+    const entry = cmpMap.get(row.model_id);
+    if (row.source) entry.source = row.source;
+    if (row.provider_id) entry.provider_id = row.provider_id;
+    if (row.model_name) entry.model_name = row.model_name;
+    if (row.protocol) entry.protocol = row.protocol;
+    if (Array.isArray(row.parity_notes)) {
+      for (const n of row.parity_notes) entry.notes.add(n);
+    }
+    entry.tested_count += 1;
+    if (row.error) {
+      entry.failed += 1;
+      continue;
+    }
+    entry.succeeded += 1;
+    entry.edits += row.edits;
+    entry.ref_chars += row.ref_len;
+    if (typeof row.final_ms === "number" && Number.isFinite(row.final_ms)) {
+      entry.finals.push(row.final_ms);
+    }
+    entry.succeeded_keys.add(`${row.clip_id}@@${row.noise_level}`);
+  }
+
+  const comparisonModels = [...cmpMap.values()].map((m) => ({
+    model_id: m.model_id,
+    model_label: m.model_label,
+    source: m.source,
+    provider_id: m.provider_id,
+    model_name: m.model_name,
+    protocol: m.protocol,
+    tested_count: m.tested_count,
+    succeeded: m.succeeded,
+    failed: m.failed,
+    untested: m.untested,
+    cer: m.ref_chars > 0 ? Number((m.edits / m.ref_chars).toFixed(4)) : null,
+    median_ms: percentile(m.finals, 50),
+    max_ms: m.finals.length > 0 ? Math.max(...m.finals) : null,
+    p90_ms: percentile(m.finals, 90),
+    succeeded_keys: [...m.succeeded_keys].sort(),
+    parity_notes: [...m.notes],
+  }));
+
   return {
     summaryRows,
     commandRows: [...cmdStats.values()],
@@ -1537,6 +1944,7 @@ export function analyzeResultsAndSuggestions(rows, { terms = DEFAULT_WORKSHOP_TE
     byLabelSource,
     byInputSource,
     byAudioOrigin,
+    comparisonModels,
   };
 }
 
@@ -1549,24 +1957,75 @@ function msText(val) {
   return typeof val === "number" && Number.isFinite(val) ? `${val} ms` : "—";
 }
 
-function renderMarkdownReport(runId, sampleCount, analysis) {
+function sourceLabel(src) {
+  return (
+    {
+      local: "本地",
+      cloud: "云端",
+      local_gateway: "本机网关",
+      colab: "Colab",
+    }[src] || String(src || "未知")
+  );
+}
+
+function renderMarkdownReport(runId, sampleCount, analysis, meta = {}) {
+  const comparison = meta.comparison || { same_sample_set: true, expected_per_model: 0, sample_set_note: "", models: analysis.comparisonModels || [] };
+  const missingModels = Array.isArray(meta.missingModels) ? meta.missingModels : [];
   const lines = [
     `# 识别（ASR）离线测评报告（${runId}）`,
     "",
-    `- 已标注样本数：${sampleCount}`,
-    `- 总评测条数（模型 × 噪声 × 样本）：${analysis.summaryRows.reduce((s, r) => s + r.count, 0)}`,
+    `- 已标注样本数：${sampleCount}${meta.totalCorpusCount && meta.totalCorpusCount > sampleCount ? `（已按 --limit 截取前 ${sampleCount} 条 / 共 ${meta.totalCorpusCount} 条）` : ""}`,
+    `- 总评测条数（已执行）：${meta.counts?.executed ?? analysis.summaryRows.reduce((s, r) => s + r.count, 0)}（成功 ${meta.counts?.succeeded ?? "—"} · 失败 ${meta.counts?.failed ?? "—"} · 未测 ${meta.counts?.untested ?? 0}）`,
     `- 数字和单位整体准确率：${analysis.overallNumberUnit.matched}/${analysis.overallNumberUnit.total} (${pctText(
       analysis.overallNumberUnit.total ? analysis.overallNumberUnit.matched / analysis.overallNumberUnit.total : null,
     )})`,
     `- 材料名和术语整体准确率：${analysis.overallTerms.matched}/${analysis.overallTerms.total} (${pctText(
       analysis.overallTerms.total ? analysis.overallTerms.matched / analysis.overallTerms.total : null,
     )})`,
+  ];
+  if (meta.stoppedEarly) {
+    lines.push(
+      `- **提前中止**：已测 ${meta.counts?.executed ?? 0} 条，没测 ${meta.counts?.untested ?? 0} 条（原因：${meta.stopReason || "运行中止"}；本轮未测完，不算通过）`,
+    );
+  }
+  if (missingModels.length > 0) {
+    lines.push(
+      `- **点名缺失模型（不算通过）**：${missingModels.map((m) => `\`${m.id}\`（${m.reason}）`).join("；")}`,
+    );
+  }
+
+  lines.push("", "## 0. 本地与云端识别对比总表（同一批音频）", "");
+  if (comparison.sample_set_note) {
+    lines.push(`> ${comparison.same_sample_set ? comparison.sample_set_note : `**⚠ 样本集合不一致**：${comparison.sample_set_note}`}`, "");
+  }
+  lines.push(
+    "| 模型 | 来源 | 样本批次 | 成功 / 失败 / 未测 | 字错率 (CER) | 耗时中位 (ms) | 最慢耗时 (ms) | 说明 |",
+    "| --- | --- | --- | --- | ---: | ---: | ---: | --- |",
+  );
+  for (const m of comparison.models || []) {
+    const batchText = comparison.expected_per_model
+      ? `${m.succeeded}/${comparison.expected_per_model}${m.succeeded === comparison.expected_per_model && m.failed === 0 && m.untested === 0 ? "（同批完整）" : "（样本不完整）"}`
+      : `${m.succeeded}/${m.tested_count}`;
+    const noteText =
+      m.untested > 0
+        ? `已测 ${m.tested_count} 条、没测 ${m.untested} 条`
+        : m.failed > 0
+          ? `存在 ${m.failed} 条失败`
+          : m.source === "local_gateway"
+            ? "经本机网关，无法确认模型是否在本机"
+            : "—";
+    lines.push(
+      `| ${mdCell(m.model_label, 48)} | ${sourceLabel(m.source)} | ${batchText} | ${m.succeeded} / ${m.failed} / ${m.untested} | ${pctText(m.cer)} | ${msText(m.median_ms)} | ${msText(m.max_ms)} | ${mdCell(noteText, 64)} |`,
+    );
+  }
+
+  lines.push(
     "",
     "## 1. 按模型与噪声档位汇总（字错率 / 退化 / 延迟）",
     "",
     "| 模型 | 噪声档位 | 样本数 | 失败数 | 字错率 (CER) | 相对安静退化 | 数字单位准确率 | 术语准确率 | 首中间延迟 P50 / P90 | 最终延迟 P50 / P90 |",
     "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-  ];
+  );
   for (const r of analysis.summaryRows) {
     const deg = r.noise_degradation === null ? "—" : `${r.noise_degradation >= 0 ? "+" : ""}${(r.noise_degradation * 100).toFixed(1)}pp`;
     lines.push(
@@ -1742,6 +2201,7 @@ function parseNoiseLevels(raw) {
 
 /**
  * 完整离线 ASR 测评主入口（支持注入 `recognizers` 与 `mixNoiseFn` 供单测使用）。
+ * 退出码：0 全部点名模型与样本全部有效通过；1 存在失败/空文字/缺字段/中途用尽/缺失模型；3 没测（前置前提未满足、缺 --accept-cost、配额不足）；4 参数错。
  */
 export async function runAsrBench(options = {}) {
   const runtimeDir = resolve(options.runtimeDir || defaultRuntimeDir());
@@ -1752,14 +2212,29 @@ export async function runAsrBench(options = {}) {
       ? resolve(resolveProcessTraceDir(runtimeDir))
       : null;
   const noiseLevels = Array.isArray(options.noiseLevels) ? options.noiseLevels : parseNoiseLevels(options.noiseLevelsRaw);
-  const samples = loadLabeledCorpus(corpusDir, traceDir);
-  if (samples.length === 0) {
-    return { exitCode: 1, errorMessage: NO_LABELED_CORPUS_MESSAGE };
+
+  let limit = null;
+  if (options.limit !== undefined && options.limit !== null && options.limit !== "") {
+    const parsedLimit = Number(options.limit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 10_000) {
+      return { exitCode: 4, errorMessage: `--limit 必须为 1~10000 的正整数（实际：${options.limit}）` };
+    }
+    limit = parsedLimit;
   }
 
-  const runId = options.runId || formatRunId();
-  const outDir = resolve(options.outDir || join(runtimeDir, "voice-bench", runId));
-  mkdirSync(outDir, { recursive: true });
+  const allSamples = loadLabeledCorpus(corpusDir, traceDir);
+  if (allSamples.length === 0) {
+    return { exitCode: 3, errorMessage: NO_LABELED_CORPUS_MESSAGE };
+  }
+  const samples = limit !== null ? allSamples.slice(0, limit) : allSamples;
+  const clipsPerModel = samples.length * noiseLevels.length;
+
+  const requestedModels = options.models
+    ? String(options.models)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
 
   const secretsToRedact = [];
   const closers = [];
@@ -1767,6 +2242,10 @@ export async function runAsrBench(options = {}) {
   let recognizers = Array.isArray(options.recognizers) ? [...options.recognizers] : null;
   let existingHotwords = [];
   let existingCorrections = [];
+  let quotaBefore = null;
+  let quotaAfter = null;
+  const missingModels = [];
+
   const settingsFile = join(runtimeDir, "settings.json");
   if (existsSync(settingsFile)) {
     try {
@@ -1777,6 +2256,118 @@ export async function runAsrBench(options = {}) {
       // 忽略无效设置文件
     }
   }
+
+  // 1. 前置模型解析与逐个核对（不创建归档目录、不启动子进程、不发云端请求直到全部门禁通过）
+  let pendingLocalSpecs = [];
+  if (!recognizers) {
+    recognizers = [];
+    const localIdSet = new Set(LOCAL_ASR_CATALOG.map((m) => m.id));
+    const installedLocal = discoverInstalledLocalModels(runtimeDir);
+    const installedLocalMap = new Map(installedLocal.map((m) => [m.id, m]));
+
+    if (requestedModels) {
+      const localTokens = [];
+      const cloudTokens = [];
+      for (const tok of requestedModels) {
+        if (tok === "cloud" || tok.startsWith("cloud:")) {
+          if (!parseCloudModelToken(tok)) {
+            return {
+              exitCode: 4,
+              errorMessage: `非法云端识别模型参数：${tok}（请用 cloud 或 cloud:<provider_id>:<model_id>）`,
+            };
+          }
+          cloudTokens.push(tok);
+        } else if (localIdSet.has(tok)) {
+          localTokens.push(tok);
+        } else {
+          return {
+            exitCode: 4,
+            errorMessage: `未知识别模型：${tok}（本地：${[...localIdSet].join(", ")}；云端：cloud 或 cloud:<provider_id>:<model_id>）`,
+          };
+        }
+      }
+
+      for (const tok of localTokens) {
+        const spec = installedLocalMap.get(tok);
+        if (!spec) {
+          missingModels.push({ id: tok, reason: "该本地识别模型尚未安装" });
+        } else {
+          pendingLocalSpecs.push(spec);
+        }
+      }
+
+      if (pendingLocalSpecs.length > 0) {
+        const helperExe = resolveHelperExe(options.helperExe);
+        if (!helperExe) {
+          return {
+            exitCode: 3,
+            errorMessage: "检测到已安装的本地识别模型，但找不到 moss-voice-local 可执行文件（可用 --helper 指定）",
+          };
+        }
+        resolvedHelperExe = helperExe;
+      }
+
+      if (cloudTokens.length > 0) {
+        const cloudPrep = await prepareCloudAsrRecognizers({
+          runtimeDir,
+          url: options.url,
+          tokenFile: options.tokenFile,
+          cloudTokens,
+          acceptCost: Boolean(options.acceptCost),
+          clipsPerModel,
+          timeoutMs: options.timeoutMs ?? 60_000,
+        });
+        if (cloudPrep.token) secretsToRedact.push(cloudPrep.token);
+        quotaBefore = cloudPrep.quotaBefore;
+        quotaAfter = cloudPrep.quotaBefore;
+        if (!cloudPrep.ok) {
+          const allMissing = [...missingModels, ...(cloudPrep.missingModels || [])];
+          const detailMsg =
+            missingModels.length > 0
+              ? `${cloudPrep.errorMessage}；同时缺少本地模型：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`
+              : cloudPrep.errorMessage;
+          return {
+            exitCode: cloudPrep.exitCode,
+            errorMessage: detailMsg,
+            missingModels: allMissing,
+            quotaBefore,
+          };
+        }
+        recognizers.push(...cloudPrep.recognizers);
+      }
+
+      // 补充任务 1：点名列表中缺任何一个模型都绝不能偷跑其余模型然后算通过
+      if (missingModels.length > 0) {
+        return {
+          exitCode: 3,
+          errorMessage: `以下点名识别模型未安装或不可用，未开跑：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`,
+          missingModels,
+          quotaBefore,
+        };
+      }
+    } else {
+      if (installedLocal.length === 0) {
+        return {
+          exitCode: 3,
+          errorMessage:
+            "未找到已安装的本地识别模型（默认仅测本地模型；请先安装本地 ASR 模型，或在征得用户同意后显式传入 --models cloud --accept-cost 测云端模型）",
+        };
+      }
+      const helperExe = resolveHelperExe(options.helperExe);
+      if (!helperExe) {
+        return {
+          exitCode: 3,
+          errorMessage: "检测到已安装的本地识别模型，但找不到 moss-voice-local 可执行文件（可用 --helper 指定）",
+        };
+      }
+      resolvedHelperExe = helperExe;
+      pendingLocalSpecs = installedLocal;
+    }
+  }
+
+  const runId = options.runId || formatRunId();
+  const outDir = resolve(options.outDir || join(runtimeDir, "voice-bench", runId));
+  mkdirSync(outDir, { recursive: true });
 
   const tempDir = mkdtempSync(join(tmpdir(), "moss-asr-bench-"));
   let cleanedUp = false;
@@ -1798,86 +2389,61 @@ export async function runAsrBench(options = {}) {
   };
   const unregisterSignals = registerSignalCleanup(cleanup);
   const rows = [];
+  let stoppedEarly = false;
+  let stopReason = null;
+  const untestedByModel = new Map();
+  const modelMetaById = new Map();
+
   try {
-    if (!recognizers) {
-      recognizers = [];
-      const requestedModels = options.models
-        ? String(options.models)
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : null;
-
-      // 1. 已安装的本地模型（经 moss-voice-local；启动即登记 closer，加载失败亦确保回收子进程）
-      const installedLocal = discoverInstalledLocalModels(runtimeDir);
-      const selectedLocal = requestedModels
-        ? installedLocal.filter((m) => requestedModels.includes(m.id))
-        : installedLocal;
-      if (selectedLocal.length > 0) {
-        const helperExe = resolveHelperExe(options.helperExe);
-        if (!helperExe) {
-          return {
-            exitCode: 1,
-            errorMessage: "检测到已安装的本地识别模型，但找不到 moss-voice-local 可执行文件（可用 --helper 指定）",
-          };
-        }
-        resolvedHelperExe = helperExe;
-        for (const spec of selectedLocal) {
-          const client = new LocalHelperClient(helperExe);
-          closers.push(() => client.close());
-          await client.start();
-          await client.loadAsr(spec.modelDir, spec.engine, existingHotwords);
-          recognizers.push({
-            id: spec.id,
-            label: spec.label,
-            transcribe: (wavPath) => client.transcribeWav(wavPath, { streaming: spec.streaming !== false }),
-          });
-        }
+    if (pendingLocalSpecs.length > 0) {
+      const localRecs = [];
+      for (const spec of pendingLocalSpecs) {
+        const client = new LocalHelperClient(resolvedHelperExe);
+        closers.push(() => client.close());
+        await client.start();
+        await client.loadAsr(spec.modelDir, spec.engine, existingHotwords);
+        localRecs.push({
+          id: spec.id,
+          requestedToken: spec.id,
+          label: spec.label,
+          source: "local",
+          transcribe: (wavPath) => client.transcribeWav(wavPath, { streaming: spec.streaming !== false }),
+        });
       }
-
-      // 2. 云端识别模型默认不测，仅在征得用户同意后通过 --models cloud 或具体云端 id 显式点名才测（绝不打印密钥）
-      const explicitCloudRequested =
-        Array.isArray(requestedModels) &&
-        (requestedModels.includes("cloud") || requestedModels.some((id) => id.startsWith("cloud:")));
-      if (explicitCloudRequested) {
-        const cloud = loadConfiguredCloudAsr(runtimeDir, options.pythonBin || "python3");
-        if (
-          cloud &&
-          cloud.kind === "openai" &&
-          (requestedModels.includes("cloud") || requestedModels.includes(cloud.id))
-        ) {
-          const rec = createOpenAiCloudRecognizer(cloud);
-          secretsToRedact.push(cloud.apiKey);
-          recognizers.push(rec);
-        }
-      }
-
-      if (recognizers.length === 0) {
-        return {
-          exitCode: 1,
-          errorMessage: requestedModels
-            ? "未找到匹配 --models 的可用识别模型（请确认已安装对应本地 ASR 模型；测云端需先配置并在征得用户同意后传 --models cloud 或具体云端 id）"
-            : "未找到已安装的本地识别模型（默认仅测本地模型；请先安装本地 ASR 模型，或在征得用户同意后显式传入 --models cloud 测云端模型）",
-        };
-      }
+      recognizers = [...localRecs, ...recognizers];
     }
 
     for (const rec of recognizers) {
       if (rec?.secret) secretsToRedact.push(rec.secret);
+      modelMetaById.set(rec.id, {
+        model_id: rec.id,
+        model_label: rec.label || rec.id,
+        source: rec.source || (String(rec.id).startsWith("cloud:") ? "cloud" : "local"),
+        provider_id: rec.providerId ?? null,
+        model_name: rec.modelName ?? null,
+        protocol: rec.protocol ?? null,
+      });
     }
 
     const mixer = options.mixNoiseFn || mixNoiseBatchWithPython;
     const wavMap = await mixer(samples, noiseLevels, tempDir, options.pythonBin || "python3");
 
     for (const rec of recognizers) {
+      const recSource = rec.source || (String(rec.id).startsWith("cloud:") ? "cloud" : "local");
+      const tasks = [];
       for (const level of noiseLevels) {
         for (const sample of samples) {
-          const wavPath = wavMap.get(`${sample.id}@@${level}`) || sample.wav_path;
-          try {
-            const out = await rec.transcribe(wavPath, { sample, noiseLevel: level });
-            const hypothesis = String(out?.text ?? "").trim();
-            const cerRes = computeCer(sample.reference_text, hypothesis);
-            const substitutions = extractSubstitutionSpans(cerRes.alignment);
+          tasks.push({ level, sample });
+        }
+      }
+      for (let tIdx = 0; tIdx < tasks.length; tIdx += 1) {
+        const { level, sample } = tasks[tIdx];
+        const wavPath = wavMap.get(`${sample.id}@@${level}`) || sample.wav_path;
+        try {
+          const out = await rec.transcribe(wavPath, { sample, noiseLevel: level });
+          if (out?.quota) quotaAfter = out.quota;
+          const validated = validateRecognizerOutput(out);
+          if (!validated.ok) {
             rows.push({
               clip_id: sample.id,
               date: sample.date,
@@ -1891,31 +2457,11 @@ export async function runAsrBench(options = {}) {
               voice_profile: sample.voice_profile ?? null,
               model_id: rec.id,
               model_label: rec.label || rec.id,
-              noise_level: level,
-              reference_text: sample.reference_text,
-              hypothesis,
-              cer: Number(cerRes.cer.toFixed(4)),
-              edits: cerRes.edits,
-              ref_len: cerRes.refLen,
-              first_interim_ms: out?.firstInterimMs ?? null,
-              final_ms: out?.finalMs ?? null,
-              substitutions,
-              error: null,
-            });
-          } catch (err) {
-            rows.push({
-              clip_id: sample.id,
-              date: sample.date,
-              turn_id: sample.turn_id,
-              tags: sample.tags,
-              label_source: sample.label_source || "manual",
-              input_source: sample.input_source || (sample.label_source === "e2e-playback" ? "e2e_playback" : "live_mic"),
-              audio_origin: sample.audio_origin ?? null,
-              dataset: sample.dataset ?? null,
-              license: sample.license ?? null,
-              voice_profile: sample.voice_profile ?? null,
-              model_id: rec.id,
-              model_label: rec.label || rec.id,
+              source: out?.source || recSource,
+              provider_id: out?.providerId ?? rec.providerId ?? null,
+              model_name: out?.modelName ?? rec.modelName ?? null,
+              protocol: out?.protocol ?? rec.protocol ?? null,
+              http_status: out?.httpStatus ?? null,
               noise_level: level,
               reference_text: sample.reference_text,
               hypothesis: "",
@@ -1923,11 +2469,86 @@ export async function runAsrBench(options = {}) {
               edits: normalizeForCer(sample.reference_text).length,
               ref_len: normalizeForCer(sample.reference_text).length,
               first_interim_ms: null,
-              final_ms: null,
+              final_ms: typeof out?.finalMs === "number" && Number.isFinite(out.finalMs) ? Math.round(out.finalMs) : null,
               substitutions: [],
-              error: String(err?.message || err),
+              error: validated.reason,
+              contract_error: Boolean(validated.contractError),
             });
+            continue;
           }
+          const hypothesis = validated.text;
+          const cerRes = computeCer(sample.reference_text, hypothesis);
+          const substitutions = extractSubstitutionSpans(cerRes.alignment);
+          rows.push({
+            clip_id: sample.id,
+            date: sample.date,
+            turn_id: sample.turn_id,
+            tags: sample.tags,
+            label_source: sample.label_source || "manual",
+            input_source: sample.input_source || (sample.label_source === "e2e-playback" ? "e2e_playback" : "live_mic"),
+            audio_origin: sample.audio_origin ?? null,
+            dataset: sample.dataset ?? null,
+            license: sample.license ?? null,
+            voice_profile: sample.voice_profile ?? null,
+            model_id: rec.id,
+            model_label: rec.label || rec.id,
+            source: out?.source || recSource,
+            provider_id: out?.providerId ?? rec.providerId ?? null,
+            model_name: out?.modelName ?? rec.modelName ?? null,
+            protocol: out?.protocol ?? rec.protocol ?? null,
+            http_status: out?.httpStatus ?? null,
+            parity_notes: Array.isArray(out?.notes) ? out.notes : [],
+            noise_level: level,
+            reference_text: sample.reference_text,
+            hypothesis,
+            cer: Number(cerRes.cer.toFixed(4)),
+            edits: cerRes.edits,
+            ref_len: cerRes.refLen,
+            first_interim_ms: out?.firstInterimMs ?? null,
+            final_ms: validated.finalMs,
+            substitutions,
+            error: null,
+            contract_error: false,
+          });
+        } catch (err) {
+          if (err?.quota) quotaAfter = err.quota;
+          if (err?.stopRun) {
+            stoppedEarly = true;
+            stopReason = String(err.message || err);
+            const remainingForModel = tasks.length - tIdx;
+            untestedByModel.set(rec.id, (untestedByModel.get(rec.id) || 0) + remainingForModel);
+            break;
+          }
+          rows.push({
+            clip_id: sample.id,
+            date: sample.date,
+            turn_id: sample.turn_id,
+            tags: sample.tags,
+            label_source: sample.label_source || "manual",
+            input_source: sample.input_source || (sample.label_source === "e2e-playback" ? "e2e_playback" : "live_mic"),
+            audio_origin: sample.audio_origin ?? null,
+            dataset: sample.dataset ?? null,
+            license: sample.license ?? null,
+            voice_profile: sample.voice_profile ?? null,
+            model_id: rec.id,
+            model_label: rec.label || rec.id,
+            source: recSource,
+            provider_id: rec.providerId ?? null,
+            model_name: rec.modelName ?? null,
+            protocol: rec.protocol ?? null,
+            http_status: err?.httpStatus ?? null,
+            noise_level: level,
+            reference_text: sample.reference_text,
+            hypothesis: "",
+            cer: 1,
+            edits: normalizeForCer(sample.reference_text).length,
+            ref_len: normalizeForCer(sample.reference_text).length,
+            first_interim_ms: null,
+            final_ms: null,
+            substitutions: [],
+            error: String(err?.message || err),
+            contract_error: Boolean(err?.contractError),
+          });
         }
       }
     }
@@ -1936,10 +2557,90 @@ export async function runAsrBench(options = {}) {
     cleanup();
   }
 
+  // 后置补充任务 1 核对：逐个比对点名的模型与实际跑过的模型，缺任何一个都不能算通过
+  const executedModelIds = [...new Set(recognizers.map((r) => r.id))];
+  const executedTokenSet = new Set(recognizers.flatMap((r) => [r.id, r.requestedToken].filter(Boolean)));
+  if (Array.isArray(requestedModels)) {
+    for (const tok of requestedModels) {
+      const matched =
+        executedTokenSet.has(tok) ||
+        (tok === "cloud" && recognizers.some((r) => r.requestedToken === "cloud" || String(r.id).startsWith("cloud:")));
+      if (!matched && !missingModels.some((m) => m.id === tok)) {
+        missingModels.push({ id: tok, reason: "未实际执行该点名模型" });
+      }
+    }
+  }
+
   const analysis = analyzeResultsAndSuggestions(rows, {
     existingHotwords,
     existingCorrections,
   });
+
+  // 合并中途被拦截未测条数并计算样本集合一致性
+  const expectedKeys = [];
+  for (const level of noiseLevels) {
+    for (const sample of samples) {
+      expectedKeys.push(`${sample.id}@@${level}`);
+    }
+  }
+  expectedKeys.sort();
+  const expectedKeySig = expectedKeys.join("\n");
+
+  const cmpById = new Map(analysis.comparisonModels.map((m) => [m.model_id, m]));
+  for (const [id, meta] of modelMetaById.entries()) {
+    if (!cmpById.has(id)) {
+      cmpById.set(id, {
+        ...meta,
+        tested_count: 0,
+        succeeded: 0,
+        failed: 0,
+        untested: 0,
+        cer: null,
+        median_ms: null,
+        max_ms: null,
+        p90_ms: null,
+        succeeded_keys: [],
+        parity_notes: [],
+      });
+    }
+    const entry = cmpById.get(id);
+    const unt = untestedByModel.get(id) || 0;
+    entry.untested = unt;
+    entry.expected_count = clipsPerModel;
+  }
+  const comparisonModels = [...cmpById.values()];
+  const allMatchExpected =
+    comparisonModels.length > 0 &&
+    comparisonModels.every(
+      (m) =>
+        m.failed === 0 &&
+        m.untested === 0 &&
+        m.succeeded_keys.length === expectedKeys.length &&
+        m.succeeded_keys.join("\n") === expectedKeySig,
+    );
+  const sampleSetNote = allMatchExpected
+    ? `全部 ${comparisonModels.length} 个模型均在同一批 ${clipsPerModel} 条音频（${samples.length} 条语料 × ${noiseLevels.length} 档噪声）上完成对比。`
+    : `各模型有效对比样本集合不同，不可直接等价比较：${comparisonModels
+        .map((m) => `${m.model_label}（成功 ${m.succeeded}/${clipsPerModel}，失败 ${m.failed}，未测 ${m.untested}）`)
+        .join("；")}。`;
+
+  const comparison = {
+    same_sample_set: allMatchExpected,
+    expected_per_model: clipsPerModel,
+    sample_set_note: sampleSetNote,
+    models: comparisonModels.map(({ succeeded_keys: _omitKeys, ...rest }) => rest),
+  };
+
+  const totalSucceeded = rows.filter((r) => !r.error).length;
+  const totalFailed = rows.filter((r) => Boolean(r.error)).length;
+  const totalUntested = [...untestedByModel.values()].reduce((a, b) => a + b, 0);
+  const counts = {
+    expected: recognizers.length * clipsPerModel,
+    executed: rows.length,
+    succeeded: totalSucceeded,
+    failed: totalFailed,
+    untested: totalUntested,
+  };
 
   const redactOpts = {
     secrets: secretsToRedact,
@@ -1956,33 +2657,71 @@ export async function runAsrBench(options = {}) {
     ].filter(Boolean),
   };
 
+  const summaryObj = redactValue(
+    {
+      schema_version: 1,
+      run_id: runId,
+      sample_count: samples.length,
+      total_corpus_count: allSamples.length,
+      limit,
+      noise_levels: noiseLevels,
+      requested_models: requestedModels,
+      executed_models: executedModelIds,
+      missing_models: missingModels,
+      stopped_early: stoppedEarly,
+      stop_reason: stopReason,
+      quota_before: quotaBefore,
+      quota_after: quotaAfter,
+      counts,
+      comparison,
+    },
+    redactOpts,
+  );
+
   const resultsJsonl = rows
     .map((r) => {
-      const { substitutions: _omit, ...cleanRow } = r;
+      const { substitutions: _omit, parity_notes: _omitNotes, ...cleanRow } = r;
       return JSON.stringify(redactValue(cleanRow, redactOpts));
     })
     .join("\n");
-  const reportMd = redactText(renderMarkdownReport(runId, samples.length, analysis), redactOpts);
+  const reportMd = redactText(
+    renderMarkdownReport(runId, samples.length, analysis, {
+      totalCorpusCount: allSamples.length,
+      counts,
+      comparison,
+      missingModels,
+      stoppedEarly,
+      stopReason,
+    }),
+    redactOpts,
+  );
   const suggestionsJson = JSON.stringify(redactValue(analysis.suggestions, redactOpts), null, 2);
 
-  writeFileSync(join(outDir, "results.jsonl"), `${resultsJsonl}\n`, "utf8");
+  writeFileSync(join(outDir, "results.jsonl"), `${resultsJsonl}${resultsJsonl ? "\n" : ""}`, "utf8");
+  writeFileSync(join(outDir, "summary.json"), `${JSON.stringify(summaryObj, null, 2)}\n`, "utf8");
   writeFileSync(join(outDir, "report.md"), reportMd, "utf8");
   writeFileSync(join(outDir, "suggestions.json"), `${suggestionsJson}\n`, "utf8");
 
-  const modelSuccessCounts = new Map();
-  for (const r of rows) {
-    const prev = modelSuccessCounts.get(r.model_id) || 0;
-    modelSuccessCounts.set(r.model_id, prev + (r.error ? 0 : 1));
+  const hasProblem =
+    missingModels.length > 0 ||
+    stoppedEarly ||
+    totalUntested > 0 ||
+    totalFailed > 0 ||
+    totalSucceeded === 0;
+  const exitCode = hasProblem ? 1 : 0;
+  const reasons = [];
+  if (missingModels.length > 0) {
+    reasons.push(`点名模型未测：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`);
   }
-  const failedModels = [...modelSuccessCounts.entries()]
-    .filter(([, okCount]) => okCount === 0)
-    .map(([id]) => id);
-  const allFailed = rows.length === 0 || rows.every((r) => Boolean(r.error));
-  const exitCode = allFailed || failedModels.length > 0 ? 1 : 0;
-  const errorMessage =
-    exitCode !== 0
-      ? `识别测评存在全部失败的模型（${failedModels.join("、") || "全部样本"}），详见报告`
-      : null;
+  if (stoppedEarly) {
+    reasons.push(`中途停止（已测 ${rows.length} 条、没测 ${totalUntested} 条；原因：${stopReason}）`);
+  }
+  if (totalFailed > 0) {
+    reasons.push(`存在失败样本（成功 ${totalSucceeded} 条、失败 ${totalFailed} 条）`);
+  } else if (totalSucceeded === 0) {
+    reasons.push("有效成功样本数为 0");
+  }
+  const errorMessage = exitCode !== 0 ? `识别测评未通过：${reasons.join("；")}` : null;
 
   return {
     exitCode,
@@ -1990,6 +2729,7 @@ export async function runAsrBench(options = {}) {
     archiveDir: outDir,
     runId,
     rows,
+    summary: summaryObj,
     analysis,
   };
 }
@@ -2003,20 +2743,35 @@ function parseCliArgs(argv) {
     else if (arg === "--runtime-dir") opts.runtimeDir = next();
     else if (arg === "--noise-levels") opts.noiseLevelsRaw = next();
     else if (arg === "--models") opts.models = next();
+    else if (arg === "--limit") opts.limit = next();
+    else if (arg === "--accept-cost") opts.acceptCost = true;
+    else if (arg === "--url") opts.url = next();
+    else if (arg === "--token-file") opts.tokenFile = next();
     else if (arg === "--helper") opts.helperExe = next();
     else if (arg === "--out-dir") opts.outDir = next();
     else if (arg === "--python") opts.pythonBin = next();
     else if (arg === "--help" || arg === "-h") opts.help = true;
+    else {
+      const err = new Error(`未知参数：${arg}`);
+      err.exitCode = 4;
+      throw err;
+    }
   }
   return opts;
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isMain) {
-  const opts = parseCliArgs(process.argv.slice(2));
+  let opts;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(redactText(err?.message || String(err), { paths: [homedir(), process.cwd()] }));
+    process.exit(Number.isInteger(err?.exitCode) ? err.exitCode : 4);
+  }
   if (opts.help) {
     console.log(
-      "用法: node scripts/voice-bench/asr-bench.mjs [--corpus-dir <path>] [--runtime-dir <path>] [--noise-levels 0,888,999] [--models sense_voice,qwen3_asr_0_6b（默认仅测本地；测云端须显式含 cloud 或具体云端 id）] [--helper <path>] [--out-dir <path>]",
+      "用法: node scripts/voice-bench/asr-bench.mjs [--corpus-dir <path>] [--runtime-dir <path>] [--noise-levels 0,888,999] [--limit <n>] [--models sense_voice,cloud（默认仅测本地；测云端须显式含 cloud 或 cloud:<provider_id>:<model_id> 并传 --accept-cost）] [--accept-cost] [--url http://127.0.0.1:<port>] [--token-file <path>] [--helper <path>] [--out-dir <path>]",
     );
     process.exit(0);
   }
@@ -2031,6 +2786,6 @@ if (isMain) {
     })
     .catch((err) => {
       console.error(redactText(err?.message || String(err), { paths: [homedir(), process.cwd()] }));
-      process.exit(1);
+      process.exit(Number.isInteger(err?.exitCode) ? err.exitCode : 1);
     });
 }

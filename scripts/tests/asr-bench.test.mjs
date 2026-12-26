@@ -456,97 +456,486 @@ test("握手协议版本跟随 moss-voice-local-proto", () => {
   assert.equal(LOCAL_PROTO_VERSION, expected);
 });
 
-test("云端 ASR 默认不调用：未传 --models 仅测本地并提示无本地模型，显式 --models cloud 或具体 id 才测云端", async () => {
+test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、次数预估、配额门禁、--limit 与中途用尽判定", async () => {
   const http = await import("node:http");
-  const tmp = mkdtempSync(join(tmpdir(), "moss-asr-cloud-optin-"));
-  const dayDir = join(tmp, "asr-corpus", "2026-12-25");
-  mkdirSync(dayDir, { recursive: true });
-  writeSyntheticWav16k(join(dayDir, "c1.wav"));
-  writeFileSync(
-    join(dayDir, "c1.json"),
-    JSON.stringify({ turn_id: "c1", date: "2026-12-25", simulated: false, raw_text: "椴木" }),
-    "utf8",
-  );
-  writeFileSync(
-    join(dayDir, "c1.label.json"),
-    JSON.stringify({ turn_id: "c1", date: "2026-12-25", reference_text: "椴木", verified_correct: true, tags: [] }),
-    "utf8",
-  );
 
-  let cloudHits = 0;
-  const server = http.createServer((req, res) => {
-    cloudHits += 1;
-    req.resume();
-    req.on("end", () => {
+  // 1. 源码守卫：脚本中绝不能再出现直连云端与读 moss.sqlite/app_secrets/密钥的代码
+  const asrBenchSrc = readFileSync(SCRIPT_PATH, "utf8");
+  const regressionSrc = readFileSync(new URL("../voice-bench/regression-replay.mjs", import.meta.url), "utf8");
+  for (const forbidden of [
+    "loadConfiguredCloudAsr",
+    "createOpenAiCloudRecognizer",
+    "moss.sqlite",
+    "app_secrets",
+    "voice.asr.main",
+    "MOSS_ASR_API_KEY",
+  ]) {
+    assert.ok(!asrBenchSrc.includes(forbidden), `asr-bench.mjs 不得残留 ${forbidden}`);
+    assert.ok(!regressionSrc.includes(forbidden), `regression-replay.mjs 不得残留 ${forbidden}`);
+  }
+
+  const tmp = mkdtempSync(join(tmpdir(), "moss-asr-debug-route-"));
+  const dayDir = join(tmp, "asr-corpus", "2026-12-26");
+  mkdirSync(dayDir, { recursive: true });
+  for (const [id, ref] of [
+    ["c1", "三毫米椴木刻字"],
+    ["c2", "把功率调到百分之六十"],
+    ["c3", "激光机走边框"],
+  ]) {
+    writeSyntheticWav16k(join(dayDir, `${id}.wav`));
+    writeFileSync(
+      join(dayDir, `${id}.label.json`),
+      JSON.stringify({ turn_id: id, date: "2026-12-26", reference_text: ref }),
+      "utf8",
+    );
+  }
+
+  let transcribeHits = 0;
+  let manifestMode = "ok"; // ok | expired | unbound | low_quota
+  let transcribeMode = "ok"; // ok | exhaust_after_2 | missing_text | empty_text | partial_fail
+  let quotaRemaining = 100;
+  const seenRequests = [];
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    const body = raw ? JSON.parse(raw) : null;
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+
+    if (req.method === "GET" && url.pathname === "/debug/v1/manifest") {
+      if (manifestMode === "expired") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "token_expired", message: "调试令牌已过期" }));
+        return;
+      }
+      const bound = manifestMode !== "unbound";
+      const rem = manifestMode === "low_quota" ? 4 : quotaRemaining;
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ text: "椴木" }));
-    });
+      res.end(
+        JSON.stringify({
+          schema_version: 1,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - rem, remaining: rem },
+          slots: [
+            {
+              slot: "voice_asr",
+              bound,
+              provider_id: bound ? "p_cloud" : null,
+              provider_name: bound ? "假云端识别" : null,
+              model_id: bound ? "whisper-1" : null,
+              protocol: bound ? "openai_compat" : null,
+              may_bill: bound ? "yes" : "unknown",
+              reserve: 1,
+              available: bound,
+              unavailable_reason: bound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
+            },
+          ],
+          tests: [
+            {
+              id: "voice.asr.cloud",
+              domain: "voice",
+              method: "POST",
+              path: "/debug/v1/asr/transcribe",
+              risk: "safe",
+              may_bill: bound ? "yes" : "unknown",
+              reserve: 1,
+              available: bound,
+              unavailable_reason: bound ? null : "尚未配置云端语音识别槽位",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/debug/v1/asr/transcribe") {
+      transcribeHits += 1;
+      seenRequests.push(body);
+      if (transcribeMode === "exhaust_after_2" && transcribeHits >= 3) {
+        quotaRemaining = 0;
+        res.writeHead(429, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "quota_exhausted",
+            message: "24 小时 100 次调试配额已用完",
+            next_step: "请在桌面重新打开开关重置配额。",
+          }),
+        );
+        return;
+      }
+      quotaRemaining = Math.max(0, quotaRemaining - 1);
+      if (transcribeMode === "missing_text") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            elapsed_ms: 95,
+            provider_id: "p_cloud",
+            provider_name: "假云端识别",
+            model_id: "whisper-1",
+            protocol: "openai_compat",
+            source: "cloud",
+            http_status: 200,
+            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
+          }),
+        );
+        return;
+      }
+      if (transcribeMode === "empty_text") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            text: "   ",
+            elapsed_ms: 95,
+            provider_id: "p_cloud",
+            provider_name: "假云端识别",
+            model_id: "whisper-1",
+            protocol: "openai_compat",
+            source: "cloud",
+            http_status: 200,
+            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
+          }),
+        );
+        return;
+      }
+      if (transcribeMode === "partial_fail" && transcribeHits === 2) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            text: "",
+            elapsed_ms: 140,
+            provider_id: "p_cloud",
+            provider_name: "假云端识别",
+            model_id: "whisper-1",
+            protocol: "openai_compat",
+            source: "cloud",
+            http_status: 502,
+            error: { code: "asr_failed", category: "server", message: "上游 502 错误" },
+            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          text: "三毫米椴木刻字",
+          elapsed_ms: 110 + transcribeHits * 10,
+          provider_id: "p_cloud",
+          provider_name: "假云端识别",
+          model_id: "whisper-1",
+          protocol: "openai_compat",
+          source: "cloud",
+          http_status: 200,
+          notes: ["返回模型原始识别文字"],
+          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
   });
+
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
+  const token = "fake-asr-bench-debug-token-0123456789abcdef";
 
-  writeFileSync(
-    join(tmp, "settings.json"),
-    JSON.stringify({
-      voice: {
-        builtin_models: {
-          asr: {
-            kind: "openai",
-            url: `http://127.0.0.1:${port}/v1`,
-            model: "whisper-test",
-          },
-        },
-      },
-    }),
-    "utf8",
-  );
-
-  const prevKey = process.env.MOSS_ASR_API_KEY;
-  process.env.MOSS_ASR_API_KEY = ["sk", "test-cloud-optin-key-123456"].join("-");
   try {
-    // 1. 不传 --models：绝不调用已配置的云端 ASR，并给出明确“无本地模型”提示
+    // A. 未开调试开关（无 token 文件）+ --models cloud --accept-cost -> 退出 3（没测），0 次识别请求
+    const noTokenRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      acceptCost: true,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(noTokenRes.exitCode, 3);
+    assert.equal(transcribeHits, 0);
+
+    // 写入调试连接文件
+    mkdirSync(join(tmp, "debug"), { recursive: true });
+    writeFileSync(join(tmp, "debug", "voice-debug.json"), JSON.stringify({ port }), "utf8");
+    writeFileSync(join(tmp, "debug", "voice-debug.token"), `${token}\n`, "utf8");
+
+    // B. 未传 --models：默认仅测本地，绝不调云端
     const defaultRes = await runAsrBench({
       runtimeDir: tmp,
       noiseLevels: [0],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(cloudHits, 0, "未传 --models 时绝不得调用云端 ASR");
-    assert.notEqual(defaultRes.exitCode, 0);
-    assert.match(defaultRes.errorMessage || "", /本地.*模型/, `应明确提示无本地模型，实际：${defaultRes.errorMessage}`);
+    assert.equal(defaultRes.exitCode, 3);
+    assert.equal(transcribeHits, 0);
 
-    // 2. 显式 --models cloud：允许调用已配置的云端 ASR
-    const cloudRes = await runAsrBench({
+    // C. 传 --models cloud 但缺 --accept-cost -> 退出 3，0 请求，报出预计次数
+    const noCostRes = await runAsrBench({
       runtimeDir: tmp,
       models: "cloud",
-      noiseLevels: [0],
+      noiseLevels: [0, 888],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(cloudRes.exitCode, 0, cloudRes.errorMessage || "");
-    assert.equal(cloudHits, 1, "显式 --models cloud 应调用云端 ASR");
+    assert.equal(noCostRes.exitCode, 3);
+    assert.equal(transcribeHits, 0);
+    assert.match(noCostRes.errorMessage || "", /6/);
 
-    // 3. 显式 --models cloud:openai:whisper-test（精确 id）：允许调用
-    const idRes = await runAsrBench({
+    // D. 令牌过期 -> 退出 3，0 请求
+    manifestMode = "expired";
+    const expiredRes = await runAsrBench({
       runtimeDir: tmp,
-      models: "cloud:openai:whisper-test",
+      models: "cloud",
+      acceptCost: true,
       noiseLevels: [0],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(idRes.exitCode, 0, idRes.errorMessage || "");
-    assert.equal(cloudHits, 2, "显式传具体云端 id 应调用云端 ASR");
+    assert.equal(expiredRes.exitCode, 3);
+    assert.equal(transcribeHits, 0);
 
-    // 4. 显式传不匹配的云端 id：不得调用
-    const wrongIdRes = await runAsrBench({
+    // E. 未配置云端识别 -> 退出 3，0 请求
+    manifestMode = "unbound";
+    const unboundRes = await runAsrBench({
       runtimeDir: tmp,
-      models: "cloud:openai:other-model",
+      models: "cloud",
+      acceptCost: true,
       noiseLevels: [0],
       mixNoiseFn: async () => new Map(),
     });
-    assert.notEqual(wrongIdRes.exitCode, 0);
-    assert.equal(cloudHits, 2, "不匹配的云端 id 不得调用云端 ASR");
+    assert.equal(unboundRes.exitCode, 3);
+    assert.equal(transcribeHits, 0);
+
+    // F. 预估次数（3×2×1=6）超过剩余配额（4）-> 退出 3 不开跑，写清两个数（6 和 4）
+    manifestMode = "low_quota";
+    const lowQuotaRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      acceptCost: true,
+      noiseLevels: [0, 888],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(lowQuotaRes.exitCode, 3);
+    assert.equal(transcribeHits, 0);
+    assert.match(lowQuotaRes.errorMessage || "", /6/);
+    assert.match(lowQuotaRes.errorMessage || "", /4/);
+
+    // G. 加 --limit 2（2×2=4 <= 4）+ --accept-cost -> 跑通 4 次，全部带 accept_cost:true 命中 /debug/v1/asr/transcribe
+    const okRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      limit: 2,
+      acceptCost: true,
+      noiseLevels: [0, 888],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(okRes.exitCode, 0, okRes.errorMessage || "");
+    assert.equal(transcribeHits, 4);
+    assert.ok(seenRequests.every((r) => r.accept_cost === true && typeof r.audio_wav_base64 === "string"));
+    assert.ok(existsSync(join(okRes.archiveDir, "summary.json")));
+
+    // H. 中途配额用完（跑第 3 条返 429）-> 立刻停止不发第 4 条，退出 1（不算通过），写清已测 2 条、没测 2 条
+    manifestMode = "ok";
+    quotaRemaining = 10;
+    transcribeHits = 0;
+    transcribeMode = "exhaust_after_2";
+    const midExhaustRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      limit: 2,
+      acceptCost: true,
+      noiseLevels: [0, 888],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(midExhaustRes.exitCode, 1, "中途配额耗尽绝不能算通过");
+    assert.equal(transcribeHits, 3, "第 3 条 429 后必须立即停，绝不能继续发第 4 条");
+    const midSummary = JSON.parse(readFileSync(join(midExhaustRes.archiveDir, "summary.json"), "utf8"));
+    assert.equal(midSummary.stopped_early, true);
+    assert.equal(midSummary.counts.succeeded, 2);
+    assert.equal(midSummary.counts.untested, 2);
+    const midReport = readFileSync(join(midExhaustRes.archiveDir, "report.md"), "utf8");
+    assert.match(midReport, /已测\s*2\s*条.*没测\s*2\s*条|未测.*2/);
+
+    // I. 部分失败（2 条中 1 成功 1 失败）绝不能算通过！
+    quotaRemaining = 10;
+    transcribeHits = 0;
+    transcribeMode = "partial_fail";
+    const partialRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      limit: 2,
+      acceptCost: true,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(partialRes.exitCode, 1, "部分样本失败绝不能返回 0");
+
+    // J. 补充任务 2：响应缺 text 字段或返回空文字都不能计入成功
+    for (const badMode of ["missing_text", "empty_text"]) {
+      quotaRemaining = 10;
+      transcribeHits = 0;
+      transcribeMode = badMode;
+      const badRes = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        limit: 1,
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(badRes.exitCode, 1, `模式 ${badMode} 绝不能算通过`);
+      const s = JSON.parse(readFileSync(join(badRes.archiveDir, "summary.json"), "utf8"));
+      assert.equal(s.counts.succeeded, 0, `模式 ${badMode} 成功条数必须为 0`);
+      assert.equal(s.counts.failed, 1, `模式 ${badMode} 失败条数必须为 1`);
+    }
   } finally {
-    if (prevKey === undefined) delete process.env.MOSS_ASR_API_KEY;
-    else process.env.MOSS_ASR_API_KEY = prevKey;
     await new Promise((r) => server.close(r));
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("补充任务 1 & 2 + 本地云端同一张对比表：点名缺失模型不通过、缺 text/空文字不通过、样本不同标明", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "moss-asr-cmp-gates-"));
+  const dayDir = join(tmp, "asr-corpus", "2026-12-26");
+  mkdirSync(dayDir, { recursive: true });
+  for (const [id, ref] of [
+    ["s1", "三毫米椴木"],
+    ["s2", "亚克力切割"],
+  ]) {
+    writeSyntheticWav16k(join(dayDir, `${id}.wav`));
+    writeFileSync(
+      join(dayDir, `${id}.label.json`),
+      JSON.stringify({ turn_id: id, date: "2026-12-26", reference_text: ref }),
+      "utf8",
+    );
+  }
+
+  try {
+    // 1. 同一批音频：本地 + 云端放在同一张对比表（含字错率、中位、最慢、成功与失败条数）
+    const bothOk = await runAsrBench({
+      runtimeDir: tmp,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+      recognizers: [
+        {
+          id: "sense_voice",
+          label: "SenseVoice 2024",
+          source: "local",
+          async transcribe(_wav, { sample }) {
+            return { text: sample.turn_id === "s1" ? "三毫米段木" : "亚克力切割", finalMs: sample.turn_id === "s1" ? 120 : 260 };
+          },
+        },
+        {
+          id: "cloud:p1:whisper-1",
+          label: "云端 假供应商 / whisper-1",
+          source: "cloud",
+          async transcribe(_wav, { sample }) {
+            return { text: sample.reference_text, finalMs: sample.turn_id === "s1" ? 310 : 540 };
+          },
+        },
+      ],
+    });
+    assert.equal(bothOk.exitCode, 0, bothOk.errorMessage || "");
+    const okSummary = JSON.parse(readFileSync(join(bothOk.archiveDir, "summary.json"), "utf8"));
+    assert.equal(okSummary.comparison.same_sample_set, true);
+    assert.equal(okSummary.comparison.models.length, 2);
+    const localRow = okSummary.comparison.models.find((m) => m.model_id === "sense_voice");
+    const cloudRow = okSummary.comparison.models.find((m) => m.model_id === "cloud:p1:whisper-1");
+    assert.equal(localRow.max_ms, 260);
+    assert.equal(cloudRow.max_ms, 540);
+    assert.equal(cloudRow.cer, 0);
+    const okReport = readFileSync(join(bothOk.archiveDir, "report.md"), "utf8");
+    assert.match(okReport, /本地与云端识别对比/);
+    assert.ok(okReport.includes("SenseVoice 2024") && okReport.includes("whisper-1"));
+
+    // 2. 样本不同（云端第 2 条失败）-> 退出 1，且对比表醒目标明样本集合不一致
+    const diffSamples = await runAsrBench({
+      runtimeDir: tmp,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+      recognizers: [
+        {
+          id: "sense_voice",
+          label: "SenseVoice 2024",
+          source: "local",
+          async transcribe(_wav, { sample }) {
+            return { text: sample.reference_text, finalMs: 120 };
+          },
+        },
+        {
+          id: "cloud:p1:whisper-1",
+          label: "云端 假供应商 / whisper-1",
+          source: "cloud",
+          async transcribe(_wav, { sample }) {
+            if (sample.turn_id === "s2") throw new Error("上游超时");
+            return { text: sample.reference_text, finalMs: 320 };
+          },
+        },
+      ],
+    });
+    assert.equal(diffSamples.exitCode, 1, "部分失败必须非 0");
+    const diffSummary = JSON.parse(readFileSync(join(diffSamples.archiveDir, "summary.json"), "utf8"));
+    assert.equal(diffSummary.comparison.same_sample_set, false);
+    const diffReport = readFileSync(join(diffSamples.archiveDir, "report.md"), "utf8");
+    assert.match(diffReport, /样本.*不一致|样本不同/);
+
+    // 3. 补充任务 1：同时点名一个已装本地模型（假造安装目录）和一个没配置的云端模型 -> 绝不能算通过，写明哪个没测、为什么
+    const installedDir = join(tmp, "models", "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
+    mkdirSync(installedDir, { recursive: true });
+    writeFileSync(join(installedDir, "model.int8.onnx"), "stub");
+    writeFileSync(join(installedDir, "tokens.txt"), "stub");
+    const missingCloudRes = await runAsrBench({
+      runtimeDir: tmp,
+      models: "sense_voice,cloud",
+      acceptCost: true,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.notEqual(missingCloudRes.exitCode, 0, "点名的 cloud 没测绝不能整项通过");
+    assert.match(missingCloudRes.errorMessage || "", /cloud/);
+
+    // 4. 补充任务 1（后置核对）：点名列表多于实际跑完的模型 -> 绝不能算通过
+    const missingAfter = await runAsrBench({
+      runtimeDir: tmp,
+      models: "sense_voice,qwen3_asr_0_6b",
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+      recognizers: [
+        {
+          id: "sense_voice",
+          label: "SenseVoice 2024",
+          source: "local",
+          async transcribe(_wav, { sample }) {
+            return { text: sample.reference_text, finalMs: 100 };
+          },
+        },
+      ],
+    });
+    assert.notEqual(missingAfter.exitCode, 0, "缺跑点名模型 qwen3_asr_0_6b 绝不能判通过");
+    const afterSummary = JSON.parse(readFileSync(join(missingAfter.archiveDir, "summary.json"), "utf8"));
+    assert.ok(afterSummary.missing_models.some((m) => m.id === "qwen3_asr_0_6b"));
+
+    // 5. 补充任务 2：本地识别器缺 text 字段或返回空文字 -> 必须算失败，绝不计入成功
+    for (const badOut of [{ finalMs: 100 }, { text: "", finalMs: 100 }, { text: "三毫米椴木" }]) {
+      const badLocal = await runAsrBench({
+        runtimeDir: tmp,
+        noiseLevels: [0],
+        limit: 1,
+        mixNoiseFn: async () => new Map(),
+        recognizers: [
+          {
+            id: "bad_local",
+            label: "坏本地识别器",
+            source: "local",
+            async transcribe() {
+              return badOut;
+            },
+          },
+        ],
+      });
+      assert.equal(badLocal.exitCode, 1, `非法返回 ${JSON.stringify(badOut)} 绝不能判通过`);
+    }
+  } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });

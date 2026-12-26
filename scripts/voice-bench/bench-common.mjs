@@ -409,6 +409,35 @@ export function listDebugTtsModels(baseUrl, token, { timeoutMs = 15_000 } = {}) 
   return debugFetch(baseUrl, token, "/debug/v1/tts/models", { timeoutMs });
 }
 
+export function fetchDebugManifest(baseUrl, token, { timeoutMs = 10_000 } = {}) {
+  return debugFetch(baseUrl, token, "/debug/v1/manifest", { timeoutMs });
+}
+
+export function listDebugSlotModels(baseUrl, token, slot, { timeoutMs = 10_000 } = {}) {
+  return debugFetch(baseUrl, token, `/debug/v1/ai/models?slot=${encodeURIComponent(slot)}`, { timeoutMs });
+}
+
+export function transcribeDebugAsr(
+  baseUrl,
+  token,
+  { audioWavBase64, acceptCost = false, providerId = undefined, modelId = undefined },
+  { timeoutMs = 60_000 } = {},
+) {
+  const body = {
+    audio_wav_base64: audioWavBase64,
+    accept_cost: Boolean(acceptCost),
+  };
+  if (providerId && modelId) {
+    body.provider_id = providerId;
+    body.model_id = modelId;
+  }
+  return debugFetch(baseUrl, token, "/debug/v1/asr/transcribe", {
+    method: "POST",
+    body,
+    timeoutMs,
+  });
+}
+
 export function synthesizeDebugTts(
   baseUrl,
   token,

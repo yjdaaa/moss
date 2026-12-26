@@ -2194,3 +2194,176 @@ test("契约校验 #7（S6）：ai.chain 支持 source=local_gateway 并标注�
   assert.equal(badSource.res.payload.status, "error");
   assert.equal(badSource.samples[0].error?.code, "contract_mismatch");
 });
+
+test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit 限条数、点名缺失不通过与结果行契约核对", async () => {
+  const { countResultsJsonl } = await import("../ai-test/runners.mjs");
+
+  // 1. 补充任务 2（父脚本契约核对）：缺 hypothesis / 空 hypothesis / 缺 final_ms 即使 error 为 null 也绝不算成功
+  const tmpJsonlDir = makeTempDir("moss-asr-jsonl-contract-");
+  try {
+    const f = join(tmpJsonlDir, "results.jsonl");
+    writeFileSync(
+      f,
+      [
+        JSON.stringify({ clip_id: "c1", model_id: "cloud:p1:m1", hypothesis: "三毫米椴木", final_ms: 120, error: null }),
+        JSON.stringify({ clip_id: "c2", model_id: "cloud:p1:m1", final_ms: 120, error: null }), // 缺 hypothesis
+        JSON.stringify({ clip_id: "c3", model_id: "cloud:p1:m1", hypothesis: "   ", final_ms: 120, error: null }), // 空文字
+        JSON.stringify({ clip_id: "c4", model_id: "cloud:p1:m1", hypothesis: "椴木", error: null }), // 缺 final_ms
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const stats = countResultsJsonl(f);
+    assert.equal(stats.ok, 1, `仅 1 条合法成功行，实际：${JSON.stringify(stats)}`);
+    assert.ok(stats.failed + stats.contractErrors >= 3, `其余 3 条必须算失败/契约错：${JSON.stringify(stats)}`);
+    const translated = translateChildScriptOutcome({
+      kind: "voice_asr",
+      childExitCode: 0,
+      resultsJsonlCount: stats.total,
+      resultsJsonlOkCount: stats.ok,
+      resultsJsonlBadLines: stats.badLines,
+      resultsJsonlContractErrors: stats.contractErrors,
+      cloudIncluded: true,
+    });
+    assert.equal(translated.status, "failed");
+    assert.equal(translated.exit_code, 1);
+
+    // 补充任务 1（父脚本核对）：子脚本 summary 报告有 missing_models 时，即使 childExitCode=0 也绝不能判通过
+    const missTranslated = translateChildScriptOutcome({
+      kind: "voice_asr",
+      childExitCode: 0,
+      summary: {
+        requested_models: ["sense_voice", "cloud"],
+        executed_models: ["sense_voice"],
+        missing_models: [{ id: "cloud", reason: "尚未配置云端语音识别槽位" }],
+        counts: { expected: 2, executed: 1, succeeded: 1, failed: 0, untested: 1 },
+      },
+      resultsJsonlCount: 1,
+      resultsJsonlOkCount: 1,
+      resultsJsonlBadLines: 0,
+      resultsJsonlContractErrors: 0,
+      cloudIncluded: true,
+    });
+    assert.notEqual(missTranslated.status, "passed");
+    assert.notEqual(missTranslated.exit_code, 0);
+    assert.match(missTranslated.reason || "", /cloud/);
+  } finally {
+    rmSync(tmpJsonlDir, { recursive: true, force: true });
+  }
+
+  // 2. 端到端走 executeAiTest(["run", "voice.asr", ...]) + 假调试服务
+  const rtDir = makeTempDir("moss-ai-test-voice-asr-");
+  const corpusDay = join(rtDir, "asr-corpus", "2026-12-26");
+  mkdirSync(corpusDay, { recursive: true });
+  for (const [id, ref] of [
+    ["a1", "三毫米椴木"],
+    ["a2", "激光机停一下"],
+    ["a3", "亚克力切割"],
+  ]) {
+    writeFileSync(join(corpusDay, `${id}.wav`), makeMinimalWav());
+    writeFileSync(join(corpusDay, `${id}.label.json`), JSON.stringify({ turn_id: id, date: "2026-12-26", reference_text: ref }), "utf8");
+  }
+
+  let transcribeHits = 0;
+  let quotaRemaining = 4;
+  let asrBound = true;
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      const m = sampleManifest({
+        quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
+        slots: [
+          {
+            slot: "voice_asr",
+            bound: asrBound,
+            provider_id: asrBound ? "p_asr" : null,
+            provider_name: asrBound ? "假识别供应商" : null,
+            model_id: asrBound ? "asr-v1" : null,
+            protocol: asrBound ? "openai_compat" : null,
+            may_bill: asrBound ? "yes" : "unknown",
+            reserve: 1,
+            available: asrBound,
+            unavailable_reason: asrBound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
+          },
+        ],
+        tests: [
+          {
+            id: "voice.asr.cloud",
+            domain: "voice",
+            method: "POST",
+            path: "/debug/v1/asr/transcribe",
+            risk: "safe",
+            may_bill: asrBound ? "yes" : "unknown",
+            reserve: 1,
+            available: asrBound,
+            unavailable_reason: asrBound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
+          },
+        ],
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(m));
+      return;
+    }
+    if (rec.path === "/debug/v1/asr/transcribe") {
+      transcribeHits += 1;
+      quotaRemaining = Math.max(0, quotaRemaining - 1);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          text: "三毫米椴木",
+          elapsed_ms: 88,
+          provider_id: "p_asr",
+          provider_name: "假识别供应商",
+          model_id: "asr-v1",
+          protocol: "openai_compat",
+          source: "cloud",
+          http_status: 200,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+
+    // 2a. 3 条 × 3 档默认噪声 = 9 次 > 剩余 4 次 -> 退出 3 不开跑，写清两个数（9 和 4）
+    const overQuota = await executeAiTest(
+      ["run", "voice.asr", "--models", "cloud", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(overQuota.exitCode, 3);
+    assert.equal(transcribeHits, 0);
+    assert.match(overQuota.payload.not_tested[0].reason, /9/);
+    assert.match(overQuota.payload.not_tested[0].reason, /4/);
+
+    // 2b. 同时点名已装本地模型 + 未配置云端 -> 退出 3（绝不因只跑了本地就判通过），写明 cloud 未配置
+    const installedDir = join(rtDir, "models", "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
+    mkdirSync(installedDir, { recursive: true });
+    writeFileSync(join(installedDir, "model.int8.onnx"), "stub");
+    writeFileSync(join(installedDir, "tokens.txt"), "stub");
+    asrBound = false;
+    const mixedMissing = await executeAiTest(
+      ["run", "voice.asr", "--models", "sense_voice,cloud", "--noise-levels", "0", "--limit", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(mixedMissing.exitCode, 3, "点名的云端未配置时绝不能算通过");
+    assert.match(mixedMissing.payload.not_tested[0].reason, /cloud|voice_asr|云端/);
+    assert.equal(transcribeHits, 0);
+
+    // 2c. 恢复绑定 + --limit 2 --noise-levels 0（2 次 <= 剩余 4 次）-> 全链路跑通返回 0
+    asrBound = true;
+    const okRun = await executeAiTest(
+      ["run", "voice.asr", "--models", "cloud", "--noise-levels", "0", "--limit", "2", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(okRun.exitCode, 0, JSON.stringify(okRun.payload));
+    assert.equal(transcribeHits, 2);
+    assert.equal(okRun.payload.results[0].evidence, "cloud_real");
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});

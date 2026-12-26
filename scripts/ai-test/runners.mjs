@@ -14,8 +14,10 @@ import {
   LOCAL_ASR_CATALOG,
   discoverInstalledLocalModels,
   loadLabeledCorpus,
+  parseCloudModelToken,
   resolveHelperExe,
 } from "../voice-bench/asr-bench.mjs";
+import { loadRegressionCases } from "../voice-bench/regression-replay.mjs";
 import {
   debugFetch,
   defaultRuntimeDir,
@@ -1217,18 +1219,83 @@ const CHILD_TRANSLATORS = {
     return childOut("passed", 0, ev, passed, passed, 0);
   },
 
-  voice_asr: ({ childExitCode, resultsJsonlCount, resultsJsonlOkCount, resultsJsonlBadLines = 0, stderr, combinedOut, cloudIncluded }) => {
+  voice_asr: ({ childExitCode, summary, resultsJsonlCount, resultsJsonlOkCount, resultsJsonlBadLines = 0, resultsJsonlContractErrors = 0, resultsJsonlModelsSeen = [], stderr, combinedOut, cloudIncluded }) => {
     const ev = cloudIncluded ? "cloud_real" : "local_real";
     const total = Number(resultsJsonlCount) || 0;
     const ok = Number(resultsJsonlOkCount) || 0;
     const bad = Number(resultsJsonlBadLines) || 0;
+    const contractErr = Number(resultsJsonlContractErrors) || 0;
     const failed = Math.max(0, total - ok);
-    if (total === 0 && bad === 0) {
-      const missing = /未找到已标注|未找到可用的本地或云端识别模型|找不到 moss-voice-local/i.test(combinedOut);
-      return childOut(missing ? "not_tested" : "error", missing ? 3 : 1, ev, 0, 0, 0, stderr.trim() || "离线识别测评未产出有效样本（n=0）", missing ? "先开启过程记录并完成真值标注、安装本地识别模型。" : "检查 stderr。");
+    const missingModels = Array.isArray(summary?.missing_models) ? [...summary.missing_models] : [];
+    const requestedModels = Array.isArray(summary?.requested_models) ? summary.requested_models : null;
+    const executedModels = Array.isArray(summary?.executed_models) ? summary.executed_models : resultsJsonlModelsSeen;
+    if (requestedModels) {
+      for (const reqId of requestedModels) {
+        const matched =
+          executedModels.includes(reqId) ||
+          (reqId === "cloud" && executedModels.some((id) => String(id).startsWith("cloud:")));
+        if (!matched && !missingModels.some((m) => m.id === reqId)) {
+          missingModels.push({ id: reqId, reason: "未实际运行该点名模型" });
+        }
+      }
     }
-    if (childExitCode !== 0 || failed > 0 || bad > 0 || ok === 0) {
-      return childOut("failed", 1, ev, total, ok, Math.max(1, failed + bad), `离线识别测评存在失败样本或损坏记录（成功 ${ok}、失败 ${failed}、坏行 ${bad}）`, "查看子归档 report.md 与 results.jsonl。");
+    const untested = Number(summary?.counts?.untested) || 0;
+    const stoppedEarly = Boolean(summary?.stopped_early);
+    if (total === 0 && bad === 0) {
+      const isNotTested =
+        childExitCode === 3 ||
+        missingModels.length > 0 ||
+        /未找到已标注|未找到.*识别模型|找不到 moss-voice-local|未测|配额.*不足|未传 --accept-cost|令牌.*过期/i.test(combinedOut);
+      const reason =
+        missingModels.length > 0
+          ? `以下点名模型未测：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`
+          : stderr.trim() || "离线识别测评未产出有效样本（n=0）";
+      return childOut(
+        isNotTested ? "not_tested" : "error",
+        isNotTested ? 3 : 1,
+        ev,
+        0,
+        0,
+        0,
+        reason,
+        isNotTested ? "请按提示补齐模型/语料/调试开关/配额或 --accept-cost 后重试。" : "检查 stderr。",
+      );
+    }
+    if (missingModels.length > 0) {
+      return childOut(
+        "failed",
+        1,
+        ev,
+        total,
+        ok,
+        Math.max(1, failed + bad + missingModels.length),
+        `点名模型未全部运行（缺测：${missingModels.map((m) => `${m.id}：${m.reason}`).join("；")}），不能算通过`,
+        "补齐缺失模型配置或安装后重新运行，或仅点名已就绪模型。",
+      );
+    }
+    if (stoppedEarly || untested > 0) {
+      return childOut(
+        "failed",
+        1,
+        ev,
+        total,
+        ok,
+        Math.max(1, failed + untested),
+        `识别测评提前中止（已测 ${total} 条、没测 ${untested} 条；原因：${summary?.stop_reason || stderr.trim() || "中途停止"}），不能算通过`,
+        "查看子归档 report.md 与 summary.json，必要时在桌面重开调试开关重置 100 次配额或用 --limit 分批测试。",
+      );
+    }
+    if (childExitCode !== 0 || failed > 0 || bad > 0 || contractErr > 0 || ok === 0) {
+      return childOut(
+        "failed",
+        1,
+        ev,
+        total,
+        ok,
+        Math.max(1, failed + bad),
+        `离线识别测评存在失败样本、空文字或契约缺失（成功 ${ok}、失败 ${failed}、契约错误 ${contractErr}、坏行 ${bad}）`,
+        "查看子归档 report.md 与 results.jsonl。",
+      );
     }
     return childOut("passed", 0, ev, ok, ok, 0);
   },
@@ -1311,22 +1378,42 @@ function readJsonQuiet(filePath) {
   try { return JSON.parse(readFileSync(filePath, "utf8")); } catch { return null; }
 }
 
+/** 校验单条 ASR `results.jsonl` 结果行是否满足必需契约（模型、样本标识、非空文字字段、非负耗时等）。 */
+export function validateAsrResultRow(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { ok: false, contractError: true };
+  if (typeof obj.model_id !== "string" || !obj.model_id.trim()) return { ok: false, contractError: true };
+  if (typeof obj.clip_id !== "string" || !obj.clip_id.trim()) return { ok: false, contractError: true };
+  if (obj.error) return { ok: false, contractError: Boolean(obj.contract_error) };
+  if (typeof obj.hypothesis !== "string") return { ok: false, contractError: true };
+  if (obj.hypothesis.trim().length === 0) return { ok: false, contractError: false };
+  if (!(typeof obj.final_ms === "number" && Number.isFinite(obj.final_ms) && obj.final_ms >= 0)) {
+    return { ok: false, contractError: true };
+  }
+  return { ok: true, contractError: false };
+}
+
 export function countResultsJsonl(filePath) {
-  if (!existsSync(filePath)) return { total: 0, ok: 0, failed: 0, badLines: 0 };
-  let total = 0, ok = 0, failed = 0, badLines = 0;
+  if (!existsSync(filePath)) return { total: 0, ok: 0, failed: 0, badLines: 0, contractErrors: 0, modelsSeen: [] };
+  let total = 0, ok = 0, failed = 0, badLines = 0, contractErrors = 0;
+  const modelsSeen = new Set();
   for (const rawLine of readFileSync(filePath, "utf8").split("\n")) {
     const line = rawLine.trim();
     if (!line) continue;
     try {
       const obj = JSON.parse(line);
       total += 1;
-      if (obj.error) failed += 1;
-      else ok += 1;
+      if (typeof obj?.model_id === "string" && obj.model_id.trim()) modelsSeen.add(obj.model_id.trim());
+      const check = validateAsrResultRow(obj);
+      if (check.ok) ok += 1;
+      else {
+        failed += 1;
+        if (check.contractError) contractErrors += 1;
+      }
     } catch {
       badLines += 1;
     }
   }
-  return { total, ok, failed, badLines };
+  return { total, ok, failed, badLines, contractErrors, modelsSeen: [...modelsSeen] };
 }
 
 function spawnNodeScript(scriptAbs, args, { cwd = REPO_ROOT, onChild = null, forwardToStderr = false } = {}) {
@@ -1393,32 +1480,143 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   if (kind === "voice_asr" || isRegressionAsrOnly) {
     const rawModels = flagMap.get("--models");
     const installedLocal = discoverInstalledLocalModels(runtimeDir).map((m) => m.id);
+    const installedLocalSet = new Set(installedLocal);
+    const rawLimit = flagMap.get("--limit");
+    let sampleLimit = null;
+    if (rawLimit !== undefined) {
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 10_000) throw makeArgError("--limit 必须为 1~10000 的正整数");
+      sampleLimit = n;
+    }
+
+    let localTokens = [];
+    let cloudTokens = [];
     if (rawModels) {
       const tokens = String(rawModels).split(",").map((s) => s.trim()).filter(Boolean);
       if (tokens.length === 0) throw makeArgError("--models 不能为空");
       for (const tok of tokens) {
-        if (tok === "cloud" || tok.startsWith("cloud:")) cloudIncluded = true;
-        else if (!LOCAL_ASR_ID_SET.has(tok)) throw makeArgError(`未知识别模型：${tok}（本地：${[...LOCAL_ASR_ID_SET].join(", ")}，云端：cloud）`);
-      }
-      if (cloudIncluded && !acceptCost) {
-        const cDir = flagMap.get("--corpus-dir") ? resolve(String(flagMap.get("--corpus-dir"))) : join(runtimeDir, "asr-corpus");
-        const tDir = flagMap.get("--corpus-dir") ? null : resolveProcessTraceDir(runtimeDir);
-        const count = kind === "voice_asr" ? loadLabeledCorpus(cDir, tDir).length : 0;
-        const nCount = String(flagMap.get("--noise-levels") || "0,888,999").split(",").filter(Boolean).length;
-        return notTested(`--models 包含云端识别（cloud），预计最多 ${count > 0 ? count * nCount : "按已标注语料×噪声档位"} 次请求。未传 --accept-cost，未启动测评`, "确认费用后加 --accept-cost，或去掉 cloud 仅测本地。", { evidence: "cloud_real" });
+        if (tok === "cloud" || tok.startsWith("cloud:")) {
+          if (!parseCloudModelToken(tok)) {
+            throw makeArgError(`非法云端识别模型参数：${tok}（请用 cloud 或 cloud:<provider_id>:<model_id>）`);
+          }
+          cloudIncluded = true;
+          cloudTokens.push(tok);
+        } else if (LOCAL_ASR_ID_SET.has(tok)) {
+          localTokens.push(tok);
+        } else {
+          throw makeArgError(`未知识别模型：${tok}（本地：${[...LOCAL_ASR_ID_SET].join(", ")}；云端：cloud 或 cloud:<provider_id>:<model_id>）`);
+        }
       }
       effectiveModelsArg = tokens.join(",");
     } else {
       if (installedLocal.length === 0) return notTested("运行目录中未找到已安装的本地识别模型（默认不调用云端识别）", "请先下载本地识别模型，或经用户同意后传 --models cloud --accept-cost。", { evidence: "local_real" });
+      localTokens = [...installedLocal];
       effectiveModelsArg = installedLocal.join(",");
     }
-    if (effectiveModelsArg.split(",").some((t) => LOCAL_ASR_ID_SET.has(t.trim())) && !resolveHelperExe("")) {
-      return notTested("找不到本地识别辅助程序 moss-voice-local", "由开发者或 AI 构建/安装 moss-voice-local。", { evidence: "local_real" });
-    }
+
+    // 计算本次计划样本条数（语料 / 回归集）；付费确认优先于无语料返回，确保缺 --accept-cost 第一时间提示费用
+    let sampleCount = 0;
+    let noiseCount = 1;
     if (kind === "voice_asr") {
       const cDir = flagMap.get("--corpus-dir") ? resolve(String(flagMap.get("--corpus-dir"))) : join(runtimeDir, "asr-corpus");
       const tDir = flagMap.get("--corpus-dir") ? null : resolveProcessTraceDir(runtimeDir);
-      if (loadLabeledCorpus(cDir, tDir).length === 0) return notTested("未找到已标注的识别语料（.label.json）", "请在语音中心开启过程记录与录音并完成真值标注。", { evidence: cloudIncluded ? "cloud_real" : "local_real" });
+      const totalCorpus = loadLabeledCorpus(cDir, tDir).length;
+      sampleCount = sampleLimit !== null ? Math.min(totalCorpus, sampleLimit) : totalCorpus;
+      noiseCount = String(flagMap.get("--noise-levels") || "0,888,999").split(",").map((s) => s.trim()).filter(Boolean).length || 1;
+    } else {
+      const rDir = flagMap.get("--regression-dir") ? resolve(String(flagMap.get("--regression-dir"))) : join(runtimeDir, "voice-bench", "regression");
+      const caseIds = flagMap.get("--case") ? String(flagMap.get("--case")).split(",").map((s) => s.trim()).filter(Boolean) : null;
+      sampleCount = loadRegressionCases(rDir, { caseIds }).length;
+    }
+    const clipsPerModel = sampleCount * noiseCount;
+
+    if (cloudIncluded && !acceptCost) {
+      const quotaRem = numOrNull(manifestState.manifest?.quota?.remaining);
+      const quotaLimit = numOrNull(manifestState.manifest?.quota?.limit) ?? 100;
+      const defaultEst = clipsPerModel * cloudTokens.length;
+      const estText = defaultEst > 0 ? `${defaultEst} 次上游请求（${sampleCount} 条语料 × ${noiseCount} 档噪声 × ${cloudTokens.length} 个云端模型 × 每次最坏 1 次）` : "按已标注语料×噪声档位计算次数";
+      return notTested(
+        `--models 包含云端识别（${cloudTokens.join(", ")}），预计最多消耗 ${estText}${quotaRem !== null ? `（24h 配额剩余 ${quotaRem}/${quotaLimit}）` : ""}。未传 --accept-cost，未启动测评`,
+        "确认费用后加 --accept-cost，或去掉 cloud 仅测本地。",
+        { evidence: "cloud_real", ...(defaultEst > 0 ? { estimated_max_requests: defaultEst } : {}) },
+      );
+    }
+
+    if (sampleCount === 0) {
+      return kind === "voice_asr"
+        ? notTested("未找到已标注的识别语料（.label.json）", "请在语音中心开启过程记录与录音并完成真值标注。", { evidence: cloudIncluded ? "cloud_real" : "local_real" })
+        : notTested("未找到匹配的回归用例", "请先在对话记录中标记回归用例。", { evidence: cloudIncluded ? "cloud_real" : "local_real" });
+    }
+
+    // 逐个核对点名本地模型是否已安装，绝不跳过缺装模型假装整项通过
+    const missingLocal = localTokens.filter((id) => !installedLocalSet.has(id));
+    if (missingLocal.length > 0) {
+      return notTested(
+        `点名的本地识别模型未安装：${missingLocal.join("、")}（不会只跑其余模型假装通过）`,
+        "请在语音中心下载这些本地模型，或从 --models 中去掉未安装模型。",
+        { evidence: cloudIncluded ? "cloud_real" : "local_real" },
+      );
+    }
+    if (localTokens.length > 0 && !resolveHelperExe("")) {
+      return notTested("找不到本地识别辅助程序 moss-voice-local", "由开发者或 AI 构建/安装 moss-voice-local。", { evidence: cloudIncluded ? "cloud_real" : "local_real" });
+    }
+
+    if (cloudIncluded) {
+      if (!manifestState.connected) {
+        return notTested(`云端识别未测（未连接 MOSS 调试接口）：${manifestState.reason}`, manifestState.next_step, { evidence: "cloud_real" });
+      }
+      const { baseUrl, token, manifest } = manifestState;
+      const asrSlot = (manifest?.slots || []).find((s) => s.slot === "voice_asr") || null;
+      const asrTestEntry = (manifest?.tests || []).find((t) => t.path === "/debug/v1/asr/transcribe") || null;
+      let explicitCandidates = null;
+      const parsedClouds = cloudTokens.map((t) => parseCloudModelToken(t));
+      if (parsedClouds.some((c) => c.explicit)) {
+        try {
+          const mRes = await debugFetch(baseUrl, token, "/debug/v1/ai/models?slot=voice_asr");
+          if (!mRes.ok) {
+            return notTested(mRes.data?.message || `无法读取 voice_asr 候选模型（HTTP ${mRes.status}）`, mRes.data?.next_step || "检查调试接口状态。", { evidence: "cloud_real" });
+          }
+          explicitCandidates = Array.isArray(mRes.data?.models) ? mRes.data.models : [];
+        } catch (err) {
+          return notTested(`查询 voice_asr 候选模型时连接中断：${err?.message || err}`, "确认 MOSS 调试接口在线后重试。", { evidence: "cloud_real" });
+        }
+      }
+      const missingClouds = [];
+      let estimatedRequests = 0;
+      for (const c of parsedClouds) {
+        if (!c.explicit) {
+          if (!asrSlot?.bound || asrSlot.available === false || asrTestEntry?.available === false) {
+            missingClouds.push(`${c.token}（${asrSlot?.unavailable_reason || asrTestEntry?.unavailable_reason || "尚未配置云端语音识别槽位 voice_asr"}）`);
+          } else {
+            const perCall = Math.max(1, numOrNull(asrTestEntry?.reserve ?? asrSlot.reserve) ?? 1);
+            estimatedRequests += clipsPerModel * perCall;
+          }
+        } else {
+          const hit = (explicitCandidates || []).find((m) => m.provider_id === c.providerId && m.model_id === c.modelId);
+          if (!hit) {
+            missingClouds.push(`${c.token}（不在 voice_asr 可用候选列表中）`);
+          } else {
+            const perCall = Math.max(1, numOrNull(hit.reserve) ?? 1);
+            estimatedRequests += clipsPerModel * perCall;
+          }
+        }
+      }
+      if (missingClouds.length > 0) {
+        return notTested(
+          `点名的云端识别模型不可用，未开跑：${missingClouds.join("；")}`,
+          "请在 MOSS 桌面端「AI 中心」绑定语音识别槽（voice_asr）或核对候选模型，避免漏测误报通过。",
+          { evidence: "cloud_real" },
+        );
+      }
+      const rem = numOrNull(manifest?.quota?.remaining) ?? 0;
+      const lim = numOrNull(manifest?.quota?.limit) ?? 100;
+      if (estimatedRequests > rem) {
+        return notTested(
+          `云端语音识别预计需要 ${estimatedRequests} 次请求（${sampleCount} 条语料 × ${noiseCount} 档噪声 × 最坏次数），但 24 小时调试配额仅剩余 ${rem}/${lim} 次，未开跑`,
+          `请用 --limit 减少语料条数或减少 --noise-levels 档位，或${QUOTA_REOPEN_HINT}`,
+          { evidence: "cloud_real", estimated_max_requests: estimatedRequests, quota_after: manifest?.quota ?? null },
+        );
+      }
     }
   }
 
@@ -1462,6 +1660,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     childArgs.push(...(value === true ? [flag] : [flag, String(value)]));
   }
   if (effectiveModelsArg && (kind === "voice_asr" || isRegressionAsrOnly)) childArgs.push("--models", effectiveModelsArg);
+  if (acceptCost && (kind === "voice_asr" || isRegressionAsrOnly)) childArgs.push("--accept-cost");
   if (["laser_readonly", "laser_dryrun", "voice_asr", "voice_tts", "voice_live", "voice_e2e", "voice_regression"].includes(kind)) childArgs.push("--runtime-dir", resolve(runtimeDir));
   if (childOutDir && ["laser_sim", "laser_gcode", "laser_readonly", "laser_dryrun", "voice_asr", "voice_tts", "voice_live", "voice_e2e", "voice_regression"].includes(kind)) childArgs.push("--out-dir", childOutDir);
   if (kind === "voice_endpoint_review") childArgs.push("--dir", resolveProcessTraceDir(runtimeDir), "--json");
@@ -1471,7 +1670,11 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   const rStats = kind === "voice_asr" && childOutDir ? countResultsJsonl(join(childOutDir, "results.jsonl")) : null;
   const translated = translateChildScriptOutcome({
     kind, childExitCode: runOut.code, summary: childSummary,
-    resultsJsonlCount: rStats?.total ?? null, resultsJsonlOkCount: rStats?.ok ?? null, resultsJsonlBadLines: rStats?.badLines ?? 0,
+    resultsJsonlCount: rStats?.total ?? null,
+    resultsJsonlOkCount: rStats?.ok ?? null,
+    resultsJsonlBadLines: rStats?.badLines ?? 0,
+    resultsJsonlContractErrors: rStats?.contractErrors ?? 0,
+    resultsJsonlModelsSeen: rStats?.modelsSeen ?? [],
     stdout: runOut.stdout, stderr: runOut.stderr,
     defaultEvidence: isRegressionAsrOnly ? (cloudIncluded ? "cloud_real" : "local_real") : testDef.evidence,
     cloudIncluded,
@@ -1494,12 +1697,23 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     samples.push(archive ? archive.appendSample(sample) : sample);
   }
 
+  const resultNotes = [...baseNotes];
+  if (kind === "voice_asr" && childSummary?.comparison) {
+    if (childSummary.comparison.sample_set_note) {
+      resultNotes.push(childSummary.comparison.sample_set_note);
+    }
+    if ((childSummary.comparison.models || []).some((m) => m.source === "local_gateway")) {
+      resultNotes.push("经本机网关，无法确认实际识别模型是否在本机运行（网关可能转发至云端）。");
+    }
+  }
+
   return makeTargetResult(testDef, startedAt, {
     ...translated,
     duration_ms: translated.status === "not_tested" ? null : elapsedMs,
     child_archive_rel: childRel,
     reason: translated.reason ? redactAiText(translated.reason, redactOpts) : null,
-    notes: baseNotes,
+    notes: resultNotes,
+    quota_after: childSummary?.quota_after ?? null,
     samples,
   });
 }
