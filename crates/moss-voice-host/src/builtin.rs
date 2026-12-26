@@ -220,9 +220,6 @@ pub struct BuiltinVoice {
             >,
         >,
     >,
-    /// 测试用：覆盖长期记忆检索超时预算（模拟检索超时不得被误判为成功）
-    #[cfg(test)]
-    memory_retriever_timeout_override: Mutex<Option<std::time::Duration>>,
     /// 运行中的本地模型辅助程序（随内置服务启停）
     helper: Mutex<Option<LocalHelper>>,
     /// 运行中的 `speech.cpp`（Qwen3-TTS）长驻子进程（随内置服务启停）

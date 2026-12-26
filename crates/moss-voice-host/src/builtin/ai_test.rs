@@ -891,7 +891,6 @@ impl DebugTestSession {
         self.cancel_rx.clone()
     }
 
-    #[allow(dead_code)]
     pub(super) fn verify_active(&self) -> Result<(), DebugApiReject> {
         self.builtin.verify_debug_auth_grant(self.auth)
     }
