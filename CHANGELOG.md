@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增 `laser.geometry` 激光雕刻图形几何准确性自动比对（画板 / SVG / 文字 / 图片）
+
+- **现象**：`ai-test.mjs` 原有的 `laser.gcode` 仅校验刀路文件生成与 SHA-256，图形镜像、上下颠倒、缩放偏移、孔洞被填、白色遮挡失效或 SVG 局部漏刻均无法检出。
+- **根因与修复**：新增独立 G-code 解析器（`gcode-geometry.mjs`，严格解析 G0/G1/G2/G3、G90/G91、G20/G21、G92、M3/M4/M5、S 模态，遇未知运动指令报错）、基于精确 2D 欧氏距离变换的比对引擎（`geometry-compare.mjs`，核对尺寸、位置、D4 方向、双向轮廓距离、光斑填充漏刻/多刻面积、孔洞与 r139 白色遮挡留白、漏/多图形与重复刻，并生成三联分色差异图）、22 项内置用例及隔离执行器（`laser-geometry-bench.mjs`，SVG/文字经真实浏览器独立渲染参照物，画板走解析几何，图片取源图像素；支持 `--svg`/`--style`/`--width` 且跳过内容逐项标「没刻，原因是…」不判通过）。登记 `laser.geometry`（零费用、不碰真机、`software` 证据），升级 `doctor` 真实检测浏览器并在不可用时退 3；保留 `laser.gcode`，未改产品代码与安全门禁。
+- **验证**：`laser-geometry.test.mjs` 11 项（原样通过且镜像/上下颠倒/放大 3%/平移 1 mm/删图形/填孔/多刻一线/白遮挡失效/重复刻/空刀路全部判不通过）、`ai-test.test.mjs` 41 项全绿；实跑 `ai-test.mjs list`/`doctor`/`run laser.geometry` 22/22 通过（耗时 ~2.8 s）、用户 `--svg` 正常与含 `<text>`/`<image>` 跳过拦截及缺浏览器退 3 均通过；经 `verify.mjs --affected --fmt-write` 全绿。未连真机出光（`unverified`），Windows/Linux 字体与浏览器分支待 CI。
+- **关联**：`scripts/laser-bench/{gcode-geometry,geometry-compare,geometry-cases,laser-geometry-bench}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`scripts/tests/{laser-geometry,ai-test}.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`scripts/laser-bench/README.md`、`docs/README.md`。
+
 ### 本机 AI 调试入口接入摄像头、声纹与长期记忆三项真实测试及统一命令
 
 - **现象**：`scripts/ai-test/registry.json` 中 `camera.capture`、`voice.speaker`、`voice.memory` 仍为 `planned`，缺少真实的摄像头画面质量与识图、声纹只读校验和长期记忆隔离/提取测试接口。

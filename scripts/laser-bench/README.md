@@ -5,6 +5,7 @@
 | 级别 | 脚本 | 目标与安全边界 |
 | --- | --- | --- |
 | **L0 模拟机全自动** | `laser-sim-bench.mjs` | 完全隔离：临时运行目录 + 独立 `moss-host serve` + 回环 GRBL/FluidNC 模拟器（`127.0.0.1` 随机端口），不碰用户运行目录或真实设备 |
+| **图形几何比对** | `laser-geometry-bench.mjs` | 完全隔离：独立 `moss-host serve` + 真实浏览器独立参照物（SVG 原生渲染 / 画板解析几何 / 同字体独立渲染 / 源图像素）比对实际 G-code 出光段并产出三联分色差异图；支持 `--svg` 单文件与跳过内容核查，零费用、不碰真机 |
 | **L1 真机只读核对** | `laser-readonly-check.mjs` | 连用户本机运行中 MOSS 回环接口；强白名单仅放行握手探测（`$$`/`$CD`/`$I`）与状态查询（`?`），忙碌立即阻断；请求带 `X-Moss-Bench: readonly`（后端只收紧不授权，遇运动/发送直接 409 `bench_readonly_blocked`） |
 | **L2 真机空跑** | `laser-dryrun-bench.mjs` | 需用户先在 MOSS 桌面端连接机器并打开「允许 AI 真机空跑测试（不出光、限速）」开关（60 分钟自动关闭）；后端最底层强制 `S0` 与限速，请求带 `X-Moss-Bench: dryrun`（空跑未开或到期直接 409 `dry_run_required` 且设备零写入） |
 | **真机出光** | — | **永远由用户手动执行**，不交给任何测试脚本或 AI |
@@ -76,16 +77,36 @@ node scripts/laser-bench/laser-dryrun-bench.mjs --scenario dryrun_framing,dryrun
 - 脚本严格校验命令行参数：不认识的参数、缺值的 `--scenario` 或不存在的场景名会直接报错退出且不碰设备；实际执行场景数为 0 时按非 0 退出。
 - 覆盖场景：走边框（含暂停/继续）、约 `20×10 mm` 原点附近小文字任务、取消与断点续雕、点动与回原点、机械回零（仅 `$22=1` 时）、实时倍率；自动核对 `FS:` 功率恒为 0、速度不超上限、坐标不超行程、结束后回到 `Idle`。
 
-## 4. 归档结构与退出码
+## 4. 图形几何准确性比对（`laser-geometry-bench.mjs` / `laser.geometry`）
 
-每次运行在仓库外的 `<runtime-or-tmp>/laser-bench/{sim,readonly,dryrun}-<run-id>/` 生成全脱敏归档：
+`laser.gcode` 只验证刀路生成与 SHA-256，不检查图形本身是否刻反、漏块、尺寸偏移或孔洞被填。`laser.geometry` 在隔离 `moss-host` 与真实 Chromium 浏览器中验证「刻出来的图形到底对不对」：
 
-- `steps.jsonl`：每步 HTTP 请求、响应与耗时
-- `serial.log`（L0）/ `firmware.json`（L1）/ `status-reports.jsonl`（L2）：字节级串口日志、固件核对快照或状态报告序列
-- `gcode/`（L0）：每个任务的 `.gcode` 副本与 `.sha256.json`
+- **独立参照物**：原始 SVG 由浏览器原生渲染成高分辨率像素图（不复用 `extractSvgVectors` 输出或后端预览图）；画板基本图形由解析几何独立生成；文字使用同一系统字体文件在浏览器独立渲染；图片直接使用源图像素。
+- **独立 G-code 解析**：`gcode-geometry.mjs` 独立解析 `G0/G1/G2/G3`、`G90/G91`、`G20/G21`、`G92`、`M3/M4/M5`、`S` 与模态，仅统计真正出光段；遇不认识的运动指令报错不跳过。
+- **比对维度与 r139 规则**：尺寸、位置、D4 方向（镜像 / 上下颠倒 / 旋转）、轮廓双向最大距离（漏刻 / 多刻）、填充按光斑宽度还原后的漏刻 / 多刻面积与孔洞 / 白色遮挡留白、漏图形 / 多图形与重复刻；遵循 2026-12-25 r139 白色规则（填充白挡底、轮廓白压深描边、切割不看颜色，切缝关闭比对原图形）。
+- **内置 22 项用例**：画板 10 项（矩形、圆、旋转、圆角、带孔填充、重叠填充、白色遮挡填充、白色轮廓、白色切割、开放线条）、自绘 SVG 8 项（`viewBox`+毫米、嵌套变换、3 层奇偶孔洞、贝塞尔曲线与圆弧、`use/symbol`、CSS 类样式、镜像变换、带孔切割）、文字 2 项（`回R` 轮廓与保孔实心填充）、图片 2 项（不对称图案阈值光栅与轮廓）。
+- **用户单文件 SVG**：支持 `--svg <文件>`、`--style <canvas|outline|fill|cut>`、`--width <mm>`；被 SVG 导入明确跳过的内容（未转曲文字、外链/位图 `<image>`、外部/循环/超限 `<use>` 等）逐项列为「没刻，原因是…」，绝不算通过也不悄悄忽略；归档只记文件名，不记本机绝对路径。
+
+```bash
+# 通过统一入口运行全套 22 项内置比对（证据等级 software）
+node scripts/ai-test.mjs run laser.geometry
+
+# 仅跑指定内置用例，或检验单个用户 SVG
+node scripts/ai-test.mjs run laser.geometry --case draw_white_occlusion_fill,svg_evenodd_holes
+node scripts/ai-test.mjs run laser.geometry --svg demo.svg --style fill --width 40
+```
+
+## 5. 归档结构与退出码
+
+每次运行在仓库外的 `<runtime-or-tmp>/laser-bench/{sim,geom,readonly,dryrun}-<run-id>/` 生成全脱敏归档：
+
+- `steps.jsonl`（L0/L1/L2）/ `cases.jsonl`（几何比对）：每步请求或每用例指标、跳过内容与结论
+- `serial.log`（L0）/ `firmware.json`（L1）/ `status-reports.jsonl`（L2）
+- `gcode/`（L0 与几何比对）：每个任务的 `.gcode` 副本（L0 另附 `.sha256.json`）
+- `diffs/`（几何比对）：每个用例一张三联分色差异图 PNG（左：应刻参考 ｜ 中：实刻刀路 ｜ 右：绿命中 / 蓝漏刻 / 红多刻 / 橙重复）
 - `invariants.jsonl`：每条不变量/检查项结果
 - `timeline.jsonl` / `timeline.txt`：时间窗内截取的 `ProcessTrace` 片段
 - `report.md`：按严重程度排序（安全类最高）的总览报告
 - `summary.json`：机器可读摘要
 
-**退出码**：存在安全类违反返回 `2`；存在一般失败或预检阻断返回 `1`；全部通过（含仅提示）返回 `0`。
+**退出码**：存在安全类违反返回 `2`；存在一般失败、图形不通过或预检阻断返回 `1`；几何比对缺浏览器或 `moss-host` 返回 `3`（`not_tested`）；参数错返回 `4`；全部通过（含仅提示）返回 `0`。
