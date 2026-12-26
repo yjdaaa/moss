@@ -2067,7 +2067,7 @@ impl ApiService {
         // r112 / 2026-12-26 防 TOCTOU：空跑续雕及带 require_dry_run=true 的空跑开刻/试刻，
         // 必须在建连并锁存 DryRunTransport 后、发送任何第一行（含握手）之前再次确认传输层已锁存空跑策略，
         // 避免校验到建连间隙空跑过期/关闭导致真出光。
-        if require_dry_run && transport.dry_run_policy().is_none() {
+        if require_dry_run && !transport.is_dry_run_latched() {
             return Err(dry_run_blocked_err());
         }
         let mut device = laser_device::DeviceConnection::new(transport.clone());

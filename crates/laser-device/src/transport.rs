@@ -98,6 +98,11 @@ pub trait DeviceTransport: Send + Sync {
     fn dry_run_policy(&self) -> Option<crate::DryRunPolicy> {
         None
     }
+    /// 当前传输通道是否在建连包裹时即已锁存空跑策略（锁存后即使外部开关到期或关闭也永不退回真出光）。
+    /// 默认返回 `false`（fail-closed）；仅 `DryRunTransport` 与各透明包装层显式返回/转发。
+    fn is_dry_run_latched(&self) -> bool {
+        false
+    }
     /// 是否为借用在途活动作业或 `short_io_targets` 句柄的只写实时共享包装。
     /// 为 `true` 时 [`crate::await_transport_post_reset_banner`] 不争抢读取端，直接返回 [`crate::PostResetBannerOutcome::Shared`]。
     fn is_shared_realtime_only(&self) -> bool {
@@ -604,6 +609,9 @@ impl DeviceTransport for Box<dyn DeviceTransport> {
     fn dry_run_policy(&self) -> Option<crate::DryRunPolicy> {
         (**self).dry_run_policy()
     }
+    fn is_dry_run_latched(&self) -> bool {
+        (**self).is_dry_run_latched()
+    }
     fn is_shared_realtime_only(&self) -> bool {
         (**self).is_shared_realtime_only()
     }
@@ -639,6 +647,9 @@ impl DeviceTransport for Arc<dyn DeviceTransport> {
     }
     fn dry_run_policy(&self) -> Option<crate::DryRunPolicy> {
         (**self).dry_run_policy()
+    }
+    fn is_dry_run_latched(&self) -> bool {
+        (**self).is_dry_run_latched()
     }
     fn is_shared_realtime_only(&self) -> bool {
         (**self).is_shared_realtime_only()

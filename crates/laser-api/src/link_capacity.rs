@@ -490,6 +490,7 @@ impl ApiService {
             failed_code: "link_check_failed",
             cancelled_code: "link_check_cancelled",
             travel_check: None,
+            zero_power: false,
             send_elapsed: Some(&elapsed),
         };
         let job_id = match self.run_short_device_job(

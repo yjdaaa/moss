@@ -606,7 +606,8 @@ impl ApiService {
                     action: "stop_framing".into(),
                     ..Default::default()
                 };
-                let stopped = self.control_framing("stop_framing", &stop_args, Some(&framing_id));
+                let stopped =
+                    self.control_framing("stop_framing", &stop_args, Some(&framing_id), false);
                 return http_json(
                     if stopped.success { 200 } else { 400 },
                     serde_json::json!({
