@@ -799,7 +799,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
     }
 }
 
-/// LB4 / r138：测试脚本通过请求头 `X-Moss-Bench` 传递的来源标签：
+/// LB4 / r140：测试脚本通过请求头 `X-Moss-Bench` 传递的来源标签：
 /// 记录过程来源并只收紧运动/出光/发送门禁（`dryrun` 须空跑开启，`readonly` 禁止运动/发送），绝不授予任何权限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BenchTraceSource {
@@ -831,7 +831,7 @@ impl BenchTraceSource {
     }
 }
 
-/// LB4 / r138：`X-Moss-Bench` 请求头解析三态（`routes.rs` 与 `server.rs` 共用唯一解析入口）。
+/// LB4 / r140：`X-Moss-Bench` 请求头解析三态（`routes.rs` 与 `server.rs` 共用唯一解析入口）。
 /// - `Absent`：未携带该头，正常请求行为不变；
 /// - `Valid(src)`：携带单个合法值（`readonly` 或 `dryrun`）；
 /// - `Invalid`：头存在但值为空、无法识别、含逗号多值或出现多个头（fail-closed：拒绝运动/发送，急停/停止/取消/只读照常）。

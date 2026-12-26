@@ -19,7 +19,7 @@
 //!   实心、填满的图形、描边图形与直线按 [`IMAGE_STROKE_MIN_MM`] 线宽）按材料线距渲染成黑白位图，网格与版面
 //!   左下角对齐，再逐行扫描（过扫描、双向与扫描偏移取 `scan`）；起点、走边框范围与矢量相同。切割不能转图片。
 
-use crate::{cut, font, gcode, shapes, vector_plan};
+use crate::{cut, font, gcode, polygon, shapes, vector_plan};
 use image::RgbaImage;
 use laser_contracts::geometry::{PathOptimizationStats, Paths};
 
@@ -126,6 +126,8 @@ pub struct TextTaskSpec<'a> {
     pub weld: bool,
     /// 转图片：版面渲染成位图后逐行扫描（文字一律实心）；false 为矢量规划
     pub image: bool,
+    /// 机器运动参数：`scan.grouping` 为 `Auto` 时按它估时选填法
+    pub motion: gcode::MotionProfile,
 }
 
 /// 转图片时描边图形与直线的最小线宽（mm）；实际取它与两倍线距中较大的。
@@ -187,6 +189,8 @@ pub struct TextTaskArtifacts {
     pub frame: HeadRelativeBox,
     /// 实际使用的填充设置（只描轮廓时为 `None`）
     pub fill_options: Option<vector_plan::FillOptions>,
+    /// 自动选填法时比较过的填法与秒数（没有自动选时为空）
+    pub fill_candidates: Vec<vector_plan::FillCandidate>,
     /// 去掉的重复轮廓条数
     pub removed_duplicates: usize,
     /// 切割质量设置生效时的统计（全关时为 `None`）
@@ -210,6 +214,17 @@ pub struct BorderCutArtifacts {
 }
 
 pub struct TextTaskEngine;
+
+/// 压扁成一条线的填充轮廓没有面积可填，沿轮廓填时描边要留着，否则整笔消失。
+fn encloses_area(unit: &vector_plan::Unit) -> bool {
+    match unit {
+        vector_plan::Unit::Closed(ring) => {
+            !polygon::normalize(std::slice::from_ref(ring), vector_plan::FillRule::NonZero)
+                .is_empty()
+        }
+        _ => false,
+    }
+}
 
 const LINE_SPACING_RATIO: f64 = 0.2;
 const MIN_FONT_SIZE_MM: f64 = 1.0;
@@ -652,6 +667,12 @@ fn compute_layout_frame(
     (min_x, min_y, width, height, start_x, start_y, frame)
 }
 
+fn closed_units(rings: Paths, filled: bool) -> impl Iterator<Item = (vector_plan::Unit, bool)> {
+    rings
+        .into_iter()
+        .map(move |ring| (vector_plan::Unit::Closed(ring), filled))
+}
+
 fn execute_prepared_layout(
     prepared: &PreparedTextLayout,
     spec: &TextTaskSpec<'_>,
@@ -688,7 +709,8 @@ fn execute_prepared_layout(
     let height = prepared.height;
     let head = (prepared.start_x, height - prepared.start_y);
     let mut kerf_contours = None;
-    let mut contours: Vec<vector_plan::Unit> = Vec::new();
+    // 每条描边与它是不是填满区域自己的边：沿轮廓填的最外圈就是边，这些不用再描
+    let mut contours: Vec<(vector_plan::Unit, bool)> = Vec::new();
     let mut filled_shapes: Vec<Vec<laser_contracts::geometry::Point>> = Vec::new();
     let kerf = |ring: &[Vec<laser_contracts::geometry::Point>]| {
         cut::offset_contours(ring, spec.cut.kerf_mm).map_err(|e| e.to_string())
@@ -698,20 +720,16 @@ fn execute_prepared_layout(
         let offset = kerf(&prepared.text_paths)?;
         kerf_before += offset.before;
         kerf_after += offset.after;
-        contours.extend(offset.contours.into_iter().map(vector_plan::Unit::Closed));
+        contours.extend(closed_units(offset.contours, prepared.fills));
     } else {
-        contours.extend(
-            prepared
-                .text_paths
-                .iter()
-                .cloned()
-                .map(vector_plan::Unit::Closed),
-        );
+        contours.extend(closed_units(prepared.text_paths.clone(), prepared.fills));
     }
     for item in &prepared.placed {
         let points = to_layout(item.geometry.points());
         match item.geometry {
-            shapes::ShapeGeometry::Open(_) => contours.push(vector_plan::Unit::Open(points)),
+            shapes::ShapeGeometry::Open(_) => {
+                contours.push((vector_plan::Unit::Open(points), false));
+            }
             shapes::ShapeGeometry::Closed(_) => {
                 if item.shape.fill {
                     filled_shapes.push(points.clone());
@@ -720,9 +738,9 @@ fn execute_prepared_layout(
                     let offset = kerf(std::slice::from_ref(&points))?;
                     kerf_before += offset.before;
                     kerf_after += offset.after;
-                    contours.extend(offset.contours.into_iter().map(vector_plan::Unit::Closed));
+                    contours.extend(closed_units(offset.contours, item.shape.fill));
                 } else {
-                    contours.push(vector_plan::Unit::Closed(points));
+                    contours.push((vector_plan::Unit::Closed(points), item.shape.fill));
                 }
             }
         }
@@ -739,33 +757,73 @@ fn execute_prepared_layout(
         rule: vector_plan::FillRule::NonZero,
         ..spec.scan
     });
-    let scan = |rings: &[Vec<laser_contracts::geometry::Point>], spacing: f64| {
-        let options = fill_options.expect("有填充时才扫描");
-        vector_plan::scan_fill(
-            rings,
-            &vector_plan::FillOptions {
-                angle_deg: -options.angle_deg,
-                spacing,
-                ..options
+    let options = gcode::WriterOptions {
+        width_mm: width.max(1e-3),
+        height_mm: height.max(1e-3),
+        power: spec.power,
+        feed_rate: spec.feed_rate,
+        auto_close: false,
+        laser_mode: "M4",
+        power_scale: None,
+    };
+    let (mut planned, fill_options, fill_candidates) = if let Some(requested) = fill_options {
+        // 切割必须沿轮廓切穿，桥位、引线也只能加在真正的轮廓上，不能混进一圈圈的填充
+        let cutting = spec.plan.inside_first;
+        if cutting && requested.grouping == vector_plan::FillGrouping::Contour {
+            return Err("切割任务的文字不能沿轮廓填，请把填充分组换成“一次填完”".into());
+        }
+        let fill = |rings: &[Vec<laser_contracts::geometry::Point>],
+                    options: &vector_plan::FillOptions| {
+            if options.grouping != vector_plan::FillGrouping::Contour {
+                return vector_plan::scan_fill(rings, options);
+            }
+            if !rings.iter().all(|ring| vector_plan::finite(ring)) {
+                return Err(crate::safety::SafetyError("填充轮廓含有无效坐标"));
+            }
+            vector_plan::contour_fill(&polygon::normalize(rings, options.rule), options.spacing)
+        };
+        let plan = vector_plan::plan_fill(
+            &requested,
+            cutting || (prepared.fills && spec.fill == TextFill::Hatch),
+            head,
+            &spec.plan,
+            &options,
+            &spec.motion,
+            |options| {
+                let options = vector_plan::FillOptions {
+                    angle_deg: -options.angle_deg,
+                    ..*options
+                };
+                let mut fill_units = Vec::new();
+                if prepared.fills {
+                    fill_units.extend(fill(&prepared.text_paths, &options)?);
+                }
+                if prepared.shape_fills {
+                    fill_units.extend(fill(
+                        &filled_shapes,
+                        &vector_plan::FillOptions {
+                            spacing: spec.pixel_size_mm,
+                            ..options
+                        },
+                    )?);
+                }
+                let edge_done = options.grouping == vector_plan::FillGrouping::Contour;
+                let strokes = contours
+                    .iter()
+                    .filter(|(unit, filled)| !(edge_done && *filled && encloses_area(unit)))
+                    .map(|(unit, _)| unit.clone())
+                    .collect();
+                Ok(vec![fill_units, strokes])
             },
         )
-        .map_err(|e| e.to_string())
-    };
-    let mut fill_units = Vec::new();
-    if prepared.fills {
-        let spacing = fill_options.map_or(spec.pixel_size_mm, |o| o.spacing);
-        fill_units.extend(scan(&prepared.text_paths, spacing)?);
-    }
-    if prepared.shape_fills {
-        fill_units.extend(scan(&filled_shapes, spec.pixel_size_mm)?);
-    }
-    let layers = if fill_units.is_empty() {
-        vec![contours]
+        .map_err(|e| e.to_string())?;
+        (plan.planned, Some(plan.options), plan.candidates)
     } else {
-        vec![fill_units, contours]
+        let strokes = contours.into_iter().map(|(unit, _)| unit).collect();
+        let planned =
+            vector_plan::plan_layers(vec![strokes], head, &spec.plan).map_err(|e| e.to_string())?;
+        (planned, None, Vec::new())
     };
-    let mut planned =
-        vector_plan::plan_layers(layers, head, &spec.plan).map_err(|e| e.to_string())?;
     let cut_report = if spec.cut.is_active() {
         let mut report = if spec.cut.needs_post_processing() {
             let (steps, report) =
@@ -783,15 +841,6 @@ fn execute_prepared_layout(
         Some(report)
     } else {
         None
-    };
-    let options = gcode::WriterOptions {
-        width_mm: width.max(1e-3),
-        height_mm: height.max(1e-3),
-        power: spec.power,
-        feed_rate: spec.feed_rate,
-        auto_close: false,
-        laser_mode: "M4",
-        power_scale: None,
     };
     let written = gcode::write_steps(&planned.steps, &options)?;
     let preview = if render_preview {
@@ -819,6 +868,7 @@ fn execute_prepared_layout(
         origin: spec.origin,
         frame: prepared.frame,
         fill_options,
+        fill_candidates,
         removed_duplicates: planned.removed_duplicates,
         cut_report,
         weld: prepared.weld,
@@ -1032,24 +1082,32 @@ impl TextTaskEngine {
             )?
         };
 
-        let (inner_gcode, path_optimization, fill_options, removed_duplicates, raster) =
-            if let Some(inner_art) = inner_art_opt {
-                (
-                    Some(inner_art.gcode),
-                    inner_art.path_optimization,
-                    inner_art.fill_options,
-                    inner_art.removed_duplicates,
-                    inner_art.raster,
-                )
-            } else {
-                (
-                    None,
-                    outer_art.path_optimization,
-                    outer_art.fill_options,
-                    outer_art.removed_duplicates,
-                    outer_art.raster,
-                )
-            };
+        let (
+            inner_gcode,
+            path_optimization,
+            fill_options,
+            fill_candidates,
+            removed_duplicates,
+            raster,
+        ) = if let Some(inner_art) = inner_art_opt {
+            (
+                Some(inner_art.gcode),
+                inner_art.path_optimization,
+                inner_art.fill_options,
+                inner_art.fill_candidates,
+                inner_art.removed_duplicates,
+                inner_art.raster,
+            )
+        } else {
+            (
+                None,
+                outer_art.path_optimization,
+                outer_art.fill_options,
+                outer_art.fill_candidates,
+                outer_art.removed_duplicates,
+                outer_art.raster,
+            )
+        };
 
         let summary = TextTaskArtifacts {
             gcode: String::new(),
@@ -1067,6 +1125,7 @@ impl TextTaskEngine {
             origin: spec.origin,
             frame: full.frame,
             fill_options,
+            fill_candidates,
             removed_duplicates,
             cut_report: outer_art.cut_report.clone(),
             weld: full.weld,
@@ -1310,8 +1369,16 @@ fn rasterize_layout(
             angle_deg: 0.0,
             cross_hatch: false,
             scan_offset_mm: scan_offset,
+            // 位图总是整行扫过去，没有沿轮廓填
+            grouping: match spec.scan.grouping {
+                vector_plan::FillGrouping::Contour | vector_plan::FillGrouping::Auto => {
+                    vector_plan::FillGrouping::AllAtOnce
+                }
+                grouping => grouping,
+            },
             ..spec.scan
         }),
+        fill_candidates: Vec::new(),
         removed_duplicates: 0,
         cut_report: None,
         weld: layout.weld,
@@ -1362,6 +1429,7 @@ mod tests {
             text_box: None,
             weld: true,
             image: false,
+            motion: gcode::MotionProfile::default(),
         }
     }
 
@@ -2151,5 +2219,199 @@ mod tests {
             pair.summary.preview.pixels().any(|p| p.0[3] > 0),
             "合并预览图必须包含非空渲染像素"
         );
+    }
+
+    /// 慢机器（200 mm/s²）、过扫描 2.3 mm 的实心字。
+    fn slow_fill(text: &str, grouping: vector_plan::FillGrouping) -> TextTaskSpec<'_> {
+        TextTaskSpec {
+            fill: TextFill::Fill,
+            scan: vector_plan::FillOptions {
+                grouping,
+                overscan_mm: 2.3,
+                scan_offset_mm: 0.1,
+                ..spec(text).scan
+            },
+            motion: gcode::MotionProfile {
+                accel_x_mm_s2: 200.0,
+                accel_y_mm_s2: 200.0,
+                ..Default::default()
+            },
+            ..spec(text)
+        }
+    }
+
+    #[test]
+    fn contour_grouping_fills_inside_the_strokes_without_overscan_or_a_second_outline() {
+        use vector_plan::FillGrouping;
+        let outline = TextTaskEngine::generate(&spec("AB")).unwrap();
+        let job = TextTaskEngine::generate(&slow_fill("AB", FillGrouping::Contour)).unwrap();
+        let used = job.fill_options.unwrap();
+        assert_eq!(used.grouping, FillGrouping::Contour);
+        assert_eq!((used.overscan_mm, used.scan_offset_mm), (0.0, 0.0));
+        assert!(job.fill_candidates.is_empty(), "没有自动选");
+        assert!(
+            !job.gcode
+                .lines()
+                .any(|l| l.starts_with("G1 ") && l.contains(" S0")),
+            "没有过扫描"
+        );
+        // 最外圈离边半个线距，没有再描一遍边
+        let (fill, edge) = (burn_extents(&job.gcode), burn_extents(&outline.gcode));
+        for (inner, outer) in [
+            (fill.0, edge.0),
+            (fill.1, edge.1),
+            (-fill.2, -edge.2),
+            (-fill.3, -edge.3),
+        ] {
+            assert!(
+                (0.03..=0.08).contains(&(inner - outer)),
+                "{fill:?} {edge:?}"
+            );
+        }
+        // 面积（出光长度 × 线距）与扫描填充相当：扫描填充另外描了一遍边
+        let scanned = TextTaskEngine::generate(&slow_fill("AB", FillGrouping::AllAtOnce)).unwrap();
+        let ratio = burn_len(&job.gcode) / (burn_len(&scanned.gcode) - burn_len(&outline.gcode));
+        assert!((0.9..=1.1).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn flat_filled_outlines_count_as_having_no_area() {
+        let closed = |ring: &[(f64, f64)]| vector_plan::Unit::Closed(ring.to_vec());
+        assert!(!encloses_area(&closed(&[
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (0.0, 0.0)
+        ])));
+        assert!(encloses_area(&closed(&[
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (0.0, 1.0)
+        ])));
+        // 8 字形正反抵消，净面积为 0，但两边都能填
+        assert!(encloses_area(&closed(&[
+            (0.0, 0.0),
+            (2.0, 2.0),
+            (2.0, 0.0),
+            (0.0, 2.0)
+        ])));
+    }
+
+    #[test]
+    fn auto_grouping_reports_the_choice_and_keeps_the_default_layout() {
+        use vector_plan::FillGrouping;
+        let text = "A   B";
+        let all = TextTaskEngine::generate(&slow_fill(text, FillGrouping::AllAtOnce)).unwrap();
+        let auto = TextTaskEngine::generate(&slow_fill(text, FillGrouping::Auto)).unwrap();
+        assert_eq!(auto.fill_candidates.len(), 3);
+        assert_eq!(auto.fill_options.unwrap().grouping, FillGrouping::Contour);
+        assert_eq!(auto.frame, all.frame, "图案位置与默认填法一致");
+        assert!(all.fill_candidates.is_empty());
+        let again = TextTaskEngine::generate(&slow_fill(text, FillGrouping::Auto)).unwrap();
+        assert_eq!(auto.gcode, again.gcode);
+        let seconds = |job: &TextTaskArtifacts| {
+            gcode::estimate_time_with(&job.gcode, &slow_fill(text, FillGrouping::Auto).motion)
+                .estimated_seconds
+        };
+        assert!(seconds(&auto) <= seconds(&all));
+
+        // 排线刻法、切割都不考虑沿轮廓填
+        let hatch = TextTaskEngine::generate(&TextTaskSpec {
+            fill: TextFill::Hatch,
+            ..slow_fill(text, FillGrouping::Auto)
+        })
+        .unwrap();
+        assert_eq!(hatch.fill_candidates.len(), 2);
+        let cutting = |grouping| {
+            TextTaskEngine::generate(&TextTaskSpec {
+                plan: vector_plan::PlanOptions {
+                    inside_first: true,
+                    ..Default::default()
+                },
+                ..slow_fill(text, grouping)
+            })
+        };
+        assert_eq!(
+            cutting(FillGrouping::Auto).unwrap().fill_candidates.len(),
+            2
+        );
+        let error = cutting(FillGrouping::Contour).unwrap_err();
+        assert!(error.contains("一次填完"), "{error}");
+
+        // 转图片总是整行扫
+        let image = TextTaskEngine::generate(&TextTaskSpec {
+            image: true,
+            ..slow_fill(text, FillGrouping::Auto)
+        })
+        .unwrap();
+        assert_eq!(
+            image.fill_options.unwrap().grouping,
+            FillGrouping::AllAtOnce
+        );
+    }
+
+    #[test]
+    fn contour_grouping_keeps_unfilled_shapes_and_works_with_a_cut_out_border() {
+        use vector_plan::FillGrouping;
+        let star = |x_mm: f64, fill: bool| shapes::Shape {
+            x_mm,
+            y_mm: 0.0,
+            fill,
+            ..coaster_shapes()[0]
+        };
+        let shapes = [star(-25.0, true), star(25.0, false)];
+        let base = TextTaskSpec {
+            board_width_mm: Some(90.0),
+            board_height_mm: Some(36.0),
+            border: Some(shapes::Border {
+                shape: shapes::BorderShape::Rounded,
+                inset_mm: 2.0,
+                double: true,
+                gap_mm: 2.0,
+                corner_radius_mm: Some(3.0),
+            }),
+            shapes: &shapes,
+            ..slow_fill("A", FillGrouping::Contour)
+        };
+        let pair =
+            TextTaskEngine::generate_with_border_cut(&base, 900, 300, cut::CutOptions::default())
+                .unwrap();
+        assert_eq!(
+            pair.summary.fill_options.unwrap().grouping,
+            FillGrouping::Contour
+        );
+        assert!(pair.inner_gcode.is_some());
+
+        // 没填的图形照旧描边：多出来的出光长度就是它的周长
+        let shapes_only = |shapes| {
+            let job = TextTaskEngine::generate(&TextTaskSpec {
+                shapes,
+                ..slow_fill("", FillGrouping::Contour)
+            });
+            burn_len(&job.unwrap().gcode)
+        };
+        let geometry = shapes[1].geometry().unwrap();
+        let perimeter: f64 = geometry
+            .points()
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum();
+        let extra = shapes_only(&shapes) - shapes_only(&shapes[..1]);
+        assert!((extra - perimeter).abs() < 0.05, "{extra} {perimeter}");
+
+        let auto = TextTaskEngine::generate_with_border_cut(
+            &TextTaskSpec {
+                scan: vector_plan::FillOptions {
+                    grouping: FillGrouping::Auto,
+                    ..base.scan
+                },
+                ..base
+            },
+            900,
+            300,
+            cut::CutOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(auto.summary.fill_candidates.len(), 3);
+        assert_eq!(auto.outer_gcode, pair.outer_gcode, "外框切割不受填法影响");
     }
 }

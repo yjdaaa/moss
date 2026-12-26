@@ -1609,7 +1609,7 @@ impl ApiService {
                 })?;
         let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from(opened);
-        // r138 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与发任何字节前复核 bench 空跑要求
+        // r140 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与发任何字节前复核 bench 空跑要求
         crate::access::verify_bench_transport_latched(
             crate::process_trace::current_bench_state(),
             transport.as_ref(),

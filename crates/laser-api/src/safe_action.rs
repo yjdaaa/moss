@@ -2430,7 +2430,7 @@ impl ApiService {
                     );
                 }
             };
-            // r138 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与握手发字节前复核 bench 空跑策略
+            // r140 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与握手发字节前复核 bench 空跑策略
             if let Err(rejection) =
                 crate::access::verify_bench_transport_latched(bench_state, transport.as_ref())
             {

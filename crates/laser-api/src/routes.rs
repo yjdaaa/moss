@@ -231,7 +231,7 @@ impl ApiService {
             Ok(desktop) => desktop,
             Err(response) => return RawHttpResponse::from_combined(response),
         };
-        // LB4 / r138：解析测试脚本来源头 `X-Moss-Bench`（记录来源并只收紧运动/发送门禁，无效/重复头按 fail-closed 拦截，绝不授予权限）
+        // LB4 / r140：解析测试脚本来源头 `X-Moss-Bench`（记录来源并只收紧运动/发送门禁，无效/重复头按 fail-closed 拦截，绝不授予权限）
         let bench_state = crate::process_trace::parse_bench_header(&head);
         // 调用方上下文只由入口构造（技术书 §6.4）：进程内调用方显式声明优先，其次桌面会话
         let ctx = if desktop && ctx_override.is_none() {

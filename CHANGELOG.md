@@ -7,16 +7,16 @@
 ### 本机 AI 调试入口迁至语音宿主，新增 24 小时 100 次持久化配额、单槽实测与 5 步整链调试接口
 
 - **现象**：127.0.0.1:18009 调试入口原由 `VoiceServer` 持有，内置语音未启动或处于官方小智模式时无法访问，本机 AI 无法在免真机条件下实测 8 个模型槽位或 5 步语音整链，且缺少跨重启持久化的付费次数上限。
-- **根因与修复**：**行为变更**：将监听、`DebugApiGate`、精确端口 `Host` 校验、24 小时 100 次持久化配额（0600 绑定令牌指纹、重启不清零、缺损 fail-closed）与单飞互斥上移至宿主 `moss-voice-host` 独立运行时（语音服务仅交出专属路由，未运行时返 503，语音启停不断入口且自环端口持续受保护，顺带修复 `tts/synthesize` `block_on` 线程断言风险）。新增 `/debug/v1/{manifest,ai/models,ai/slots/{slot}/test,voice/chain-test}`（窄接口 `run_trusted_ai_slot_test`，`/api/ai/*` 仍 403；整链限 3 句、180s 超时、禁 reqwest 重试、显存冲突 409、桌面按钮不变；激光忙碌/未知或对话中 409 且 0 外发 0 预扣；云端 TTS 同步要求 `accept_cost` 并标免费 `EdgeTts`）。桌面官方模式亦显示原开关与已用次数，未运行语音时如实提示。同步安全/契约/架构文档与技术书 n259 / r139（取代 n136“入口放语音侧”）。
+- **根因与修复**：**行为变更**：将监听、`DebugApiGate`、精确端口 `Host` 校验、24 小时 100 次持久化配额（0600 绑定令牌指纹、重启不清零、缺损 fail-closed）与单飞互斥上移至宿主 `moss-voice-host` 独立运行时（语音服务仅交出专属路由，未运行时返 503，语音启停不断入口且自环端口持续受保护，顺带修复 `tts/synthesize` `block_on` 线程断言风险）。新增 `/debug/v1/{manifest,ai/models,ai/slots/{slot}/test,voice/chain-test}`（窄接口 `run_trusted_ai_slot_test`，`/api/ai/*` 仍 403；整链限 3 句、180s 超时、禁 reqwest 重试、显存冲突 409、桌面按钮不变；激光忙碌/未知或对话中 409 且 0 外发 0 预扣；云端 TTS 同步要求 `accept_cost` 并标免费 `EdgeTts`）。桌面官方模式亦显示原开关与已用次数，未运行语音时如实提示。同步安全/契约/架构文档与技术书 n259 / r141（取代 n136“入口放语音侧”）。
 - **验证**：新增宿主搬迁、精确端口 Host、配额持久化/篡改/并发/100 次硬顶、单槽 12 类分类/脱敏/断连取消/忙碌拒绝、`/api/ai/*` 403 回归、禁重试计数、整链句数/超时/显存冲突、`ai-test.mjs` 真实宿主监听+假上游联调与前端单测/浏览器测试；收尾运行 `verify.mjs --finish --no-update --serial`。未发真实云端付费请求、未连真机，Windows 待 CI 验证（`unverified`）。
-- **关联**：`moss-voice-host::builtin::{ai_test,chain_test,debug_inject,lifecycle,slot_probe,tts_bench}`、`moss-voice-server::{debug_api,jev}`、`laser-api::ai_providers`、`moss-voice-providers::{openai,dashscope}`、`frontend/src/{pages/AiCenterPage.jsx,components/voice-builtin/AiBenchAssistantCard.jsx}`、n259 / r139。
+- **关联**：`moss-voice-host::builtin::{ai_test,chain_test,debug_inject,lifecycle,slot_probe,tts_bench}`、`moss-voice-server::{debug_api,jev}`、`laser-api::ai_providers`、`moss-voice-providers::{openai,dashscope}`、`frontend/src/{pages/AiCenterPage.jsx,components/voice-builtin/AiBenchAssistantCard.jsx}`、n259 / r141。
 
 ### 测试标签只收紧不授权以防空跑中途变真出光，离线 ASR 测评默认仅测本地模型
 
 - **现象**：L2 空跑脚本仅开跑前读一次空跑开关，途中到期或被关闭后（且严格模式关闭）后续发送会按正常功率真出光；严格模式建审批会丢标签、错误/重复头会按无标签放行，脚本中止后未停止本脚本已启动作业，且未知参数或空场景会漏检或退出 0；离线 `asr-bench.mjs` 不传 `--models` 会自动调付费云端识别。
 - **根因与修复**：`X-Moss-Bench` 改由 `routes.rs`/`server.rs` 共用 `parse_bench_header` 解析并只收紧不授权（`DeviceTransport::is_dry_run_latched` 默认 `false`）：`dryrun` 入口与建连锁存后双重校验，未开/未锁存返 409 `dry_run_required`；`readonly` 返 409 `bench_readonly_blocked`；严格模式拒建审批返 409 `bench_approval_not_supported`；非法/重复头遇运动/发送返 400 `bench_tag_invalid`（均零写入）；急停/停止/取消/关激光/`status` 及无标签行为不变。`laser-dryrun-bench.mjs` 严格校验 CLI 参数、0 场景非 0 退出，遇 `dry_run_required`/异常/Ctrl+C 仅停本脚本作业并如实报告停机结果（停不掉醒目提示人工确认）；`asr-bench.mjs` 默认仅测本地，云端须显式传 `--models cloud` 或具体 id；同步修正 README 与安全/契约文档。
 - **验证**：`bench_dry_run_gate` 11 项 Rust 测试（含修前红复现、全入口/建连间隙/持久长连接 TOCTOU、审批拒建与重放、非法/重复头、锁存后关开关及逐点变异验证）、`laser-api`/`laser-device` 全量单测、`laser-bench.test.mjs`（25/25）、`asr-bench.test.mjs`（7/7）、L0 `dryrun_mode_enforced` 与 `verify.mjs --affected --fmt-write` 全绿。未接真实激光机，Windows 待 CI（`unverified`）。
-- **关联**：`crates/laser-device/src/{transport,dry_run}.rs`、`crates/laser-api/src/{access,routes,server,process_trace,send,safe_action,workflow,jobs}.rs`、`crates/laser-api/src/{routes/device,routes/system,approval/strict,approval/desktop}.rs`、`scripts/laser-bench/laser-dryrun-bench.mjs`、`scripts/voice-bench/asr-bench.mjs`、融合技术书 r138。
+- **关联**：`crates/laser-device/src/{transport,dry_run}.rs`、`crates/laser-api/src/{access,routes,server,process_trace,send,safe_action,workflow,jobs}.rs`、`crates/laser-api/src/{routes/device,routes/system,approval/strict,approval/desktop}.rs`、`scripts/laser-bench/laser-dryrun-bench.mjs`、`scripts/voice-bench/asr-bench.mjs`、融合技术书 r140。
 
 ### 新增 AI 自主测试统一命令 `scripts/ai-test.mjs`、清单、脱敏归档与操作手册
 
@@ -24,6 +24,34 @@
 - **根因与修复**：新增 `scripts/ai-test.mjs` 及 `scripts/ai-test/{registry.json,runners.mjs,archive.mjs,stats.mjs}`，提供 `list`/`describe`/`doctor`/`run`/`compare` 与 `--json`；强制点名运行、白名单拦截选设备/地址参数与仓库内归档、付费项缺 `--accept-cost` 零请求拦截、统一 0～4 退出码与真实性规则（未连即 `not_tested` 退出 3、零样本不通过、中途断连作废、统计分档与归因诊断）、前 8 列兼容桌面导出的 `samples.csv`；补齐 `.agents/skills/moss-test/SKILL.md` 及文档入口。未改 Rust 与前端代码，安全门禁不变。
 - **验证**：新增 `scripts/tests/ai-test.test.mjs`（34 项，含防过期、本地假服务、响应边界契约校验、脱敏与退出码翻译），在临时空运行目录实跑 `list`/`doctor`/`run ai.slot --slot voice_llm`/`run laser.readonly` 核验未连退出 3；未连真实运行中 MOSS、真实激光机、真实小智与真实付费接口（`unverified`）。
 - **关联**：`scripts/ai-test.mjs`、`scripts/ai-test/{registry.json,runners.mjs,archive.mjs,stats.mjs}`、`scripts/tests/ai-test.test.mjs`、`.agents/skills/moss-test/SKILL.md`、`AGENTS.md`、`docs/README.md`、`docs/developer/standards.md`。
+
+### 画板填充时白色表示不刻，白图案在深底上留白
+
+- **现象**：画板按“填充”刻时，白色的图形和文字也当实心刻，叠在深底上就和底连成一片，看不出图案；SVG 自带的白底框会整块刻出来。
+- **根因与修复**：矢量路线只看颜色透不透明。**行为变更**（2026-12-25 用户确认）：“填充”下白色图形、文字、线条不出光，盖住的填充和线条也不刻；“轮廓”下白图案压在深色上才描边；“切割”不看颜色。画板是深色主题，存成白色的在屏幕上就是画布底色。以前导入的 SVG 没记颜色，要重新导入才生效。
+- **验证**：三种填法、白字、白线、盖住半截线条与全被盖住都有测试；真实接口生成的预览图已核对。未实机出光（`unverified`）。
+- **关联**：`crates/laser-api/src/sketch.rs`（`Painter`、`Eraser`）、`crates/laser-api/src/generation/draw.rs`（`Erasers`）、`crates/laser-core/src/polygon.rs`、`frontend/src/svgImport.js`、融合技术书 r139。
+
+### “快速”改成自动选最快，新增沿轮廓填，实心字省 25%～59% 时间
+
+- **现象**：实心字选“快速”反而最慢：加速度 200 mm/s² 的机器刻 10 mm 高的一行 8 个字，默认约 4 分 40 秒，“快速”要 11 分钟左右。
+- **根因与修复**：“快速”固定用逐块填充，小字的掉头和加减速比省下的空走还多。新增**沿轮廓填**：从边往里一圈圈走，放不下一圈的窄处沿中线走一道，不再另外描边。**行为变更**：“快速”改为自动选最快（`grouping: "auto"`），把一次填完、逐块、沿轮廓各估一遍，用最短的；以前存的“快速”自动换过去。默认“均衡”的刀路不变，排线与切割不用沿轮廓填，发送门禁未改。
+- **验证**：5 种字体 20 组文字按上述机器估时比默认省 25%～59%，宋体这类粗细悬殊的省得最少；6 种字体 150 组随机汉字没有超过 0.5 mm 的白缝，2 mm 小字的尖角也刻得到（有测试）。观感与实际用时未实机验证（`unverified`）。
+- **关联**：`crates/laser-core/src/vector_plan/{contour,choose,scan}.rs`、`crates/laser-core/src/engine.rs`、`crates/laser-api/src/generation/{draw,options}.rs`、`frontend/src/{fillOptions,qualityPresets}.js`、融合技术书 r138。
+
+### 切缝补偿不再把轮廓弄丢，画板重叠的填充只刻一遍
+
+- **现象**：外框切割设了切缝补偿后，部分字的外圈不切，例如 20 mm 的“A”补偿 0.05 mm 只切里面的三角；10 mm 汉字按字体不同约 6%～63% 出错。画板里两个填充图形重叠时，重叠处刻两遍、颜色变深。
+- **根因与修复**：手写的轮廓并集在细碎圆弧处判错里外，接不上头的环被静默丢掉；改用几何库 `i_overlay`。重叠的填充图形先合并再填一次，不重叠的刀路不变。每条轮廓刻完单独一行的 `S0` 会让固件停一下，改写在下一条 `G0` 同一行，仍然先关光再移动。
+- **验证**：3755 个常用汉字与行楷、手写体在多种字号和补偿下 0 处丢失；新增平滑内凹轮廓、重叠填充与关光写法测试。未接真实激光机（`unverified`）。
+- **关联**：`crates/laser-core/src/{polygon.rs,cut/offset.rs,gcode/writer.rs}`、`crates/laser-api/src/generation/draw.rs`、`THIRD_PARTY_NOTICES.md`、融合技术书 r138。
+
+### 白底照片不再刻出杂点，标定过扫描偏移的满幅图片能发送
+
+- **现象**：白底常是 246～254 的近白，抖动后背景撒满小点，机器每行都扫满整幅。设了双向扫描偏移后，图片每行会越过起点或右边界半个偏移，占满行程宽度的图片生成成功却被拒发。
+- **根因与修复**：抖动前没有处理白底，滑行段先夹到幅面再平移。**行为变更**：抖动、网点与灰度变功率把亮度大于 245 的当纯白，黑白阈值、边缘和直通不变；滑行段改成先平移再夹取，图形位置不变。可刻宽度不是像素整数倍时少刻一个像素，不再四舍五入到幅面外。
+- **验证**：60×40 mm 白底示例的估时从 831 秒降到 357 秒，与纯白底逐点相同；二值、灰度、多图层与占满 100 mm 幅面都有测试。245 及以下的浅灰底仍会出点。未实机出光（`unverified`）。
+- **关联**：`crates/laser-core/src/image_job.rs`、`crates/laser-core/src/gcode/raster.rs`、`crates/laser-api/src/raster_dag_cache.rs`、融合技术书 r138。
 
 ### 按键松手复用 Jev 改用 750 毫秒时限，修正 Colab 备用合成统计与悬停预连提示
 

@@ -361,8 +361,17 @@ pub(super) fn generate_draw_layers_artifacts(
                 active_image = Some((spec, elem_count));
             }
             LayerKind::Engrave => {
-                let sub = json!({ "elements": matched });
-                let sketch = crate::sketch::sketch_from_scene(&sub, font, spec.vector_style)?;
+                // 别的图层与没归层的元素不在这层刻，但画在上面的白色照样盖住这层
+                let ids: std::collections::HashSet<&str> = matched
+                    .iter()
+                    .filter_map(|element| element.get("id").and_then(Value::as_str))
+                    .collect();
+                let here = |element: &Value| match element.get("id").and_then(Value::as_str) {
+                    Some(id) => ids.contains(id),
+                    None => crate::sketch::is_selected(element, &spec.element_ids),
+                };
+                let sketch =
+                    crate::sketch::sketch_part(&scene_value, font, spec.vector_style, &here)?;
                 if sketch.is_empty() {
                     ignored_labels.push(spec.kind.label());
                 } else {
@@ -696,13 +705,18 @@ pub(super) fn generate_draw_layers_artifacts(
     ) = (image_setup, &raster_decoded)
     {
         let (rx_mm, ry_down_mm, rw_mm, rh_mm) = layout.rect(*frame);
+        let overscan_mm = scan.options.overscan_mm;
+        let rect_machine_y = (height_mm - (ry_down_mm + rh_mm)).max(0.0);
+        let origin_offset_mm = ((rx_mm - overscan_mm).max(0.0), rect_machine_y);
+        // 图片只能用它右边、上边剩下的幅面，贴边时像素取整才不会越界
+        let room = |area: f64, offset: f64, needed: f64| (area - offset).max(needed).min(area);
         let raster_options = laser_core::image_job::ImageRasterOptions {
             pixel_size_mm: base_spacing * interval_scale.unwrap_or(1.0),
             width_mm: Some(rw_mm),
             height_mm: Some(rh_mm),
-            work_area_width_mm: area_w,
-            work_area_height_mm: area_h,
-            scan_overscan_mm: scan.options.overscan_mm,
+            work_area_width_mm: room(area_w, origin_offset_mm.0, rw_mm + 2.0 * overscan_mm),
+            work_area_height_mm: room(area_h, origin_offset_mm.1, rh_mm),
+            scan_overscan_mm: overscan_mm,
             mode: tone_mode,
             threshold,
             negative: extras.negative,
@@ -721,12 +735,6 @@ pub(super) fn generate_draw_layers_artifacts(
         )?;
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
-        let rect_machine_x = rx_mm;
-        let rect_machine_y = (height_mm - (ry_down_mm + rh_mm)).max(0.0);
-        let origin_offset_mm = (
-            (rect_machine_x - scan.options.overscan_mm).max(0.0),
-            rect_machine_y,
-        );
         let write_params = RasterWriteParams {
             extras: &extras,
             scan: &scan,
@@ -827,21 +835,30 @@ pub(super) fn generate_draw_layers_artifacts(
             spacing: fill_spacing,
             ..fill.options
         };
-        let planned = plan_engrave(&mm, current_start, effective_fill, &path_options)?;
-        current_start = planned.exit().unwrap_or(current_start);
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
+        let writer = laser_core::gcode::WriterOptions {
+            width_mm,
+            height_mm,
+            power,
+            feed_rate,
+            auto_close: false,
+            laser_mode: "M4",
+            power_scale: None,
+        };
+        let engraved = plan_engrave(
+            &mm,
+            current_start,
+            effective_fill,
+            &path_options,
+            &writer,
+            &motion.profile,
+        )?;
+        let planned = engraved.planned;
+        current_start = planned.exit().unwrap_or(current_start);
         let bundle = laser_core::gcode::write_steps_body_with_analysis(
             &planned.steps,
-            &laser_core::gcode::WriterOptions {
-                width_mm,
-                height_mm,
-                power,
-                feed_rate,
-                auto_close: false,
-                laser_mode: "M4",
-                power_scale: None,
-            },
+            &writer,
             params.passes,
             false,
             cur_machine_xy,
@@ -864,7 +881,7 @@ pub(super) fn generate_draw_layers_artifacts(
         engrave_extra = Some((
             sketch
                 .has_fills()
-                .then(|| fill_options_json(&effective_fill, &fill)),
+                .then(|| fill_options_json(&engraved.options, &fill, &engraved.candidates)),
             planned.removed_duplicates,
             json!(planned.stats),
         ));

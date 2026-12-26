@@ -75,6 +75,10 @@ pub enum FillGrouping {
     AllAtOnce,
     /// 逐块填充：每一笔 / 每一块单独蛇形扫完再去下一块（空白多、机器加速快时更省时）
     Individually,
+    /// 沿轮廓填：从边往里一圈圈走，见 [`super::contour_fill`]
+    Contour,
+    /// 自动选最快：只出现在请求里，由 [`super::plan_fill`] 换成上面三种之一
+    Auto,
 }
 
 impl FillGrouping {
@@ -82,8 +86,10 @@ impl FillGrouping {
         match value.map(str::trim).filter(|v| !v.is_empty()) {
             None | Some("all") => Ok(Self::AllAtOnce),
             Some("individual") => Ok(Self::Individually),
+            Some("contour") => Ok(Self::Contour),
+            Some("auto") => Ok(Self::Auto),
             Some(other) => Err(format!(
-                "fill_grouping 只能是 all / individual，收到 {other}"
+                "fill_grouping 只能是 all / individual / contour / auto，收到 {other}"
             )),
         }
     }
@@ -92,6 +98,8 @@ impl FillGrouping {
         match self {
             Self::AllAtOnce => "all",
             Self::Individually => "individual",
+            Self::Contour => "contour",
+            Self::Auto => "auto",
         }
     }
 }
@@ -125,8 +133,26 @@ impl FillOptions {
         }
     }
 
+    /// 换成 `grouping` 后实际生效的设置：沿轮廓填没有扫描线，过扫描、扫描偏移、交叉排线都不起作用。
+    pub fn with_grouping(self, grouping: FillGrouping) -> Self {
+        let options = Self { grouping, ..self };
+        if grouping != FillGrouping::Contour {
+            return options;
+        }
+        Self {
+            cross_hatch: false,
+            overscan_mm: 0.0,
+            scan_offset_mm: 0.0,
+            ..options
+        }
+    }
+
     /// 过扫描与偏移让扫描线越出图形的最大距离（x, y 分量，mm）：排版留边与幅面检查用。
+    /// `Auto` 按扫描留边：选填法之前就要排好版，而且图案位置要与默认填法一致。
     pub fn extension_mm(&self) -> (f64, f64) {
+        if self.grouping == FillGrouping::Contour {
+            return (0.0, 0.0);
+        }
         let reach = self.overscan_mm + self.scan_offset_mm.abs() / 2.0;
         let mut angles = vec![self.angle_deg];
         if self.cross_hatch {
@@ -392,6 +418,9 @@ pub fn scan_fill(contours: &[Vec<Point>], options: &FillOptions) -> Result<Vec<U
             FillGrouping::AllAtOnce if !rows.is_empty() => vec![rows],
             FillGrouping::AllAtOnce => Vec::new(),
             FillGrouping::Individually => split_blocks(rows),
+            FillGrouping::Contour | FillGrouping::Auto => {
+                return Err(SafetyError("扫描填充只有一次填完和逐块填充两种"));
+            }
         };
         units.extend(blocks.into_iter().map(|rows| {
             Unit::Scan(ScanBlock {

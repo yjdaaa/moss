@@ -16,6 +16,7 @@ import QualityPresetBar from "./QualityPresetBar.jsx";
  * `withCut=true`（工作台文字“外框切割”）时多一段切割设置：切缝补偿、桥位、引入 / 引出线、过切（默认全关）。
  * `scanOnly=true`（2026-11-17 r46，转图片逐行扫描：工作台照片、画板光栅、文字转图片）时只显示位图扫描用得上的
  * 双向扫描、扫描偏移（含速度表）与过扫描，不显示分组、角度、交叉排线、走刀选项与质量预设。
+ * 选了“沿轮廓填”时不显示对它无效的扫描设置（角度、双向与偏移、交叉、过扫描）。
  * r40：`materialHint` 非空时显示“来自材料库”提示；给了 `onSaveToMaterial` 时显示“保存到材料库”按钮
  * （扫描角度、过扫描、切割设置等随材料保存，扫描偏移与加速度仍只存本机）。
  */
@@ -168,18 +169,18 @@ function FillOptionsDetails({
             </label>
           </>
         ) : null}
-        {withFill || scanOnly ? (
+        {withFill && !scanOnly ? (
+          <label className="fill-options-wide">
+            <span>填充分组</span>
+            <select id={id("fill-grouping")} value={s.grouping} onChange={(e) => set("grouping", e.target.value)}>
+              {FILL_GROUPING_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {scanOnly || (withFill && s.grouping !== "contour") ? (
           <>
-            {scanOnly ? null : (
-            <label className="fill-options-wide">
-              <span>填充分组</span>
-              <select id={id("fill-grouping")} value={s.grouping} onChange={(e) => set("grouping", e.target.value)}>
-                {FILL_GROUPING_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </label>
-            )}
             {scanOnly ? null : (
             <label>
               <span>扫描角度（°，0 横扫 / 90 竖扫）</span>

@@ -1495,7 +1495,7 @@ test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings
   }
 });
 
-test("r138: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退出，并在 dry_run_required 时立即中止写报告首部", async () => {
+test("r140: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退出，并在 dry_run_required 时立即中止写报告首部", async () => {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const execFileAsync = promisify(execFile);
@@ -1538,7 +1538,7 @@ test("r138: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退
   }
 
   // 3) 执行场景数为 0（如仅选 dryrun_home 且固件 $22=0 被跳过）不得退出 0
-  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-r138-"));
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-r140-"));
   const runtimeDir = join(tempRoot, "runtime");
   mkdirSync(runtimeDir, { recursive: true });
   let mode = "zero_executed";
@@ -1663,7 +1663,7 @@ test("r138: laser-dryrun-bench 严格校验 CLI 参数、0 执行场景非 0 退
   }
 });
 
-test("r138 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / cancel，停不掉时醒目标注“机器可能仍在运动，请人工确认”", async () => {
+test("r140 续修 #2: 中止时只对本脚本启动的作业发 stop_framing / cancel，停不掉时醒目标注“机器可能仍在运动，请人工确认”", async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-cleanup-"));
   const runtimeDir = join(tempRoot, "runtime");
   mkdirSync(runtimeDir, { recursive: true });

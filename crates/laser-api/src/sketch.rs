@@ -8,9 +8,13 @@
 //! - 有填充色（`backgroundColor` 不透明）的闭合图形用矢量排线填满；
 //! - 文字元素用系统字体转成字形轮廓，先焊接（交叠笔画合成一笔，2026-11-17 技术书 r44），再填满并描边
 //!   （画板手写体换成系统字体，字形会不同）；
+//! - 白色表示不刻（2026-12-25 用户确认，技术书 r139）：填充刻法下白色图形、文字、线条把压在下面的内容挡掉；
+//!   轮廓刻法只描压在深色上的白图案；切割不看颜色。画板是深色主题，存成白色的在屏幕上就是画布底色；
 //! - 插入的图片矢量刻不了：返回 `has_image`，由调用方改用光栅。
 
 use laser_contracts::geometry::Point;
+use laser_core::polygon::{self, Shape};
+use laser_core::vector_plan::FillRule;
 use serde_json::Value;
 
 /// 矢量模式的刻法（2026-11-17 用户决定，技术书 r46：“轮廓和填充可以选择”）。
@@ -49,16 +53,32 @@ impl VectorStyle {
             Self::Cut => "cut",
         }
     }
+}
 
-    /// 闭合图形要不要填满、要不要描边（`stroke` / `fill`：线条颜色、背景色是否可见）。
-    fn closed_shape(self, stroke: bool, fill: bool) -> (bool, bool) {
-        let visible = stroke || fill;
-        match self {
-            Self::Canvas => (fill, stroke),
-            Self::Outline | Self::Cut => (false, visible),
-            Self::Fill => (visible, visible),
-        }
-    }
+/// 元素颜色对刀路的作用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paint {
+    /// 透明
+    Clear,
+    /// 白色：不刻，还挡住下面的内容
+    White,
+    /// 其他颜色：要刻
+    Ink,
+}
+
+/// 白色区域与它盖住的内容：各列表里排在 `below` 之前的几何画在它下面。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Eraser {
+    pub area: Vec<Shape>,
+    pub below: Below,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Below {
+    pub closed: usize,
+    pub open: usize,
+    pub filled_shapes: usize,
+    pub filled_text: usize,
 }
 
 /// 场景转出的矢量几何（画板坐标）。
@@ -68,12 +88,14 @@ pub(crate) struct SketchGeometry {
     pub closed: Vec<Vec<Point>>,
     /// 要描的开放线段
     pub open: Vec<Vec<Point>>,
-    /// 要填满的闭合图形（每个图形单独按奇偶规则填）
+    /// 要填满的闭合图形（每个图形各按奇偶规则；与别的填充图形、文字重叠时合并后只填一次）
     pub filled_shapes: Vec<Vec<Point>>,
     /// 要填满的文字（同一段文字的字形轮廓一起按非零规则填，字里的孔不填）
     pub filled_text: Vec<Vec<Vec<Point>>>,
     /// 切割刻法下的文字（同一段文字的字形轮廓一组，切缝补偿按组整体做，字里的孔反向补偿）
     pub cut_text: Vec<Vec<Vec<Point>>>,
+    /// 白色区域，按从下到上的顺序；规划时从它盖住的填充与线条里扣掉
+    pub erasers: Vec<Eraser>,
     /// 场景里有插入的图片（矢量刻不了）
     pub has_image: bool,
     /// 场景里有导入的 SVG / DXF（2026-11-26 r70）：画板每单位对应多少 mm，用于“宽 / 高留空时按原尺寸输出”
@@ -131,23 +153,264 @@ impl SketchGeometry {
             filled_shapes: each(&self.filled_shapes),
             filled_text: self.filled_text.iter().map(each).collect(),
             cut_text: self.cut_text.iter().map(each).collect(),
+            erasers: self
+                .erasers
+                .iter()
+                .map(|eraser| Eraser {
+                    area: eraser.area.iter().map(each).collect(),
+                    ..eraser.clone()
+                })
+                .collect(),
             has_image: self.has_image,
             vector_unit_mm: self.vector_unit_mm,
         }
     }
 }
 
-/// 颜色是否可见（`transparent`、空串或 alpha 为 0 都不可见）。
-fn visible_color(value: Option<&Value>) -> bool {
-    match value.and_then(Value::as_str).map(str::trim) {
-        None | Some("") => false,
-        Some(color) if color.eq_ignore_ascii_case("transparent") => false,
-        Some(color) => {
-            let hex = color.trim_start_matches('#');
-            // #rrggbbaa / #rgba 的透明度为 0 时不可见
-            !((hex.len() == 8 && hex.ends_with("00")) || (hex.len() == 4 && hex.ends_with('0')))
+/// 颜色对刀路的作用：`transparent`、空串或 alpha 为 0 是透明；三个通道都大于 245 算白色
+/// （与图片的近白门槛一致，带颜色的浅底不算）。
+fn paint(value: Option<&Value>) -> Paint {
+    let Some(color) = value.and_then(Value::as_str).map(str::trim) else {
+        return Paint::Clear;
+    };
+    if color.is_empty() || color.eq_ignore_ascii_case("transparent") {
+        return Paint::Clear;
+    }
+    let hex = color.trim_start_matches('#');
+    // #rrggbbaa / #rgba 的透明度为 0 时不可见
+    if (hex.len() == 8 && hex.ends_with("00")) || (hex.len() == 4 && hex.ends_with('0')) {
+        return Paint::Clear;
+    }
+    let white = match hex.len() {
+        3 | 4 => hex
+            .get(..3)
+            .is_some_and(|rgb| rgb.eq_ignore_ascii_case("fff")),
+        6 | 8 => [0, 2, 4].iter().all(|&i| {
+            hex.get(i..i + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .is_some_and(|channel| channel > laser_core::craft_post::NEAR_WHITE_LEVEL)
+        }),
+        _ => false,
+    };
+    if white || color.eq_ignore_ascii_case("white") {
+        Paint::White
+    } else {
+        Paint::Ink
+    }
+}
+
+/// 外接框：左下角与右上角。
+pub(crate) type Bounds = (Point, Point);
+
+pub(crate) fn bounds_of<'a>(points: impl Iterator<Item = &'a Point>) -> Bounds {
+    points.fold(
+        (
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ),
+        |(lo, hi), p| {
+            (
+                (lo.0.min(p.0), lo.1.min(p.1)),
+                (hi.0.max(p.0), hi.1.max(p.1)),
+            )
+        },
+    )
+}
+
+/// 两个外接框有没有公共面积。
+pub(crate) fn touching((a, b): Bounds, (c, d): Bounds) -> bool {
+    a.0 < d.0 && b.0 > c.0 && a.1 < d.1 && b.1 > c.1
+}
+
+/// 一组闭合轮廓怎么认里外。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rings {
+    /// 画板图形：只有一条环，自交时按奇偶规则
+    Shape,
+    /// 文字、导入的矢量图：几条环一起按非零规则，孔已按方向区分
+    Glyphs,
+}
+
+/// 按元素从下到上的顺序，把图形按刻法和颜色放进 [`SketchGeometry`]。
+struct Painter {
+    style: VectorStyle,
+    out: SketchGeometry,
+    /// 轮廓刻法下已画的深色填充区域：白图案压在它上面才描边
+    ink: Vec<(Bounds, Vec<Shape>)>,
+    /// 当前元素不在要刻的范围里（没选中、归在别的图层）：自己不刻，但照样参与遮挡
+    ghost: bool,
+    cover: CoverBudget,
+}
+
+/// 白色遮挡的计算量，单位约 1 纳秒（正式版实测）。几何库沿 x 方向扫描，耗时主要看同时叠着多少条边：
+/// 几千条横跨画布的斜线，点数不多也要算几秒，而且每条深色线都要和它们求一次。
+#[derive(Debug, Default)]
+pub(crate) struct CoverBudget(std::cell::Cell<f64>);
+
+const MAX_COVER_WORK: f64 = 5e9;
+
+pub(crate) const TOO_MANY_COVERS: &str =
+    "互相遮挡的白色图形太多，算不过来：请先在设计软件里合并路径，或改用转图片";
+
+impl CoverBudget {
+    /// 每次与 `cover` 求交、求差之前先扣。
+    pub fn spend(&self, cover: &[Shape]) -> Result<(), String> {
+        let rings = || cover.iter().flatten();
+        let points: usize = rings().map(Vec::len).sum();
+        let ((left, _), (right, _)) = bounds_of(rings().flatten());
+        let across: f64 = rings()
+            .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
+            .map(|(p, q)| (p.0 - q.0).abs())
+            .sum();
+        let stacked = if right > left {
+            across / (right - left)
+        } else {
+            0.0
+        };
+        let work = points as f64 * (100.0 + 15.0 * stacked);
+        self.0.set(self.0.get() + work);
+        if self.0.get() > MAX_COVER_WORK {
+            return Err(TOO_MANY_COVERS.into());
+        }
+        Ok(())
+    }
+}
+
+impl Painter {
+    /// 填满与描边各看自己的颜色；`stroke_width` 只用来算白色描边盖住多宽（0 表示不盖）。
+    fn closed(
+        &mut self,
+        rings: Vec<Vec<Point>>,
+        kind: Rings,
+        stroke: Paint,
+        fill: Paint,
+        stroke_width: f64,
+    ) -> Result<(), String> {
+        let inked = stroke == Paint::Ink || fill == Paint::Ink;
+        match self.style {
+            VectorStyle::Cut => {
+                if !self.ghost && (stroke != Paint::Clear || fill != Paint::Clear) {
+                    match kind {
+                        Rings::Shape => self.out.closed.extend(rings),
+                        // 同一图形的外轮廓与孔整组切：切缝补偿按组做，孔反向补偿
+                        Rings::Glyphs => self.out.cut_text.push(rings),
+                    }
+                }
+            }
+            VectorStyle::Outline => {
+                let visible = match fill {
+                    Paint::Ink => {
+                        let region = region(&rings, kind)?;
+                        self.ink.push((bounds_of(rings.iter().flatten()), region));
+                        true
+                    }
+                    Paint::White => {
+                        inked || {
+                            let white = region(&rings, kind)?;
+                            let bounds = bounds_of(rings.iter().flatten());
+                            let below: Vec<Shape> = self
+                                .ink
+                                .iter()
+                                .filter(|(ink, _)| touching(*ink, bounds))
+                                .flat_map(|(_, ink)| ink.iter().cloned())
+                                .collect();
+                            self.cover.spend(&below)?;
+                            polygon::overlaps(&below, &white)
+                        }
+                    }
+                    Paint::Clear => inked,
+                };
+                if visible && !self.ghost {
+                    self.out.closed.extend(rings);
+                }
+            }
+            VectorStyle::Canvas | VectorStyle::Fill => {
+                let fill_all = self.style == VectorStyle::Fill;
+                let fill_it = fill == Paint::Ink
+                    || (fill_all && fill == Paint::Clear && stroke == Paint::Ink);
+                let stroke_it = stroke == Paint::Ink
+                    || (fill_all && stroke == Paint::Clear && fill == Paint::Ink);
+                if fill_it && !self.ghost {
+                    match kind {
+                        Rings::Shape => self.out.filled_shapes.extend(rings.iter().cloned()),
+                        Rings::Glyphs => self.out.filled_text.push(rings.clone()),
+                    }
+                }
+                if fill == Paint::White {
+                    self.erase(region(&rings, kind)?);
+                }
+                if stroke == Paint::White && stroke_width > 0.0 {
+                    for ring in &rings {
+                        self.erase(band(ring, true, stroke_width)?);
+                    }
+                }
+                if stroke_it && !self.ghost {
+                    self.out.closed.extend(rings);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 开放线条沿线刻一笔。
+    fn open(&mut self, lines: Vec<Vec<Point>>, stroke: Paint, width: f64) -> Result<(), String> {
+        match (stroke, self.style) {
+            (Paint::Clear, _) | (Paint::White, VectorStyle::Outline) => {}
+            (Paint::Ink, _) | (Paint::White, VectorStyle::Cut) => {
+                if !self.ghost {
+                    self.out.open.extend(lines);
+                }
+            }
+            (Paint::White, VectorStyle::Canvas | VectorStyle::Fill) => {
+                for line in lines.iter().filter(|_| width > 0.0) {
+                    self.erase(band(line, false, width)?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn erase(&mut self, area: Vec<Shape>) {
+        let below = Below {
+            closed: self.out.closed.len(),
+            open: self.out.open.len(),
+            filled_shapes: self.out.filled_shapes.len(),
+            filled_text: self.out.filled_text.len(),
+        };
+        if below.closed + below.open + below.filled_shapes + below.filled_text > 0 {
+            self.out.erasers.push(Eraser { area, below });
         }
     }
+}
+
+/// 参与遮挡运算的坐标与线宽上限（画板单位）：几何库遇到非有限数或 1e150 以上的数会直接 panic。
+const MAX_COVER_COORDINATE: f64 = 1e7;
+
+fn check_range(values: impl IntoIterator<Item = f64>) -> Result<(), String> {
+    if values.into_iter().all(|v| v.abs() <= MAX_COVER_COORDINATE) {
+        Ok(())
+    } else {
+        Err("画板图形的坐标超出范围，请删掉后重画".into())
+    }
+}
+
+fn region(rings: &[Vec<Point>], kind: Rings) -> Result<Vec<Shape>, String> {
+    check_range(rings.iter().flatten().flat_map(|p| [p.0, p.1]))?;
+    let rule = match kind {
+        Rings::Shape => FillRule::EvenOdd,
+        Rings::Glyphs => FillRule::NonZero,
+    };
+    Ok(polygon::normalize(rings, rule))
+}
+
+/// 白色线条盖住的一条带子。
+fn band(line: &[Point], closed: bool, width: f64) -> Result<Vec<Shape>, String> {
+    check_range(line.iter().flat_map(|p| [p.0, p.1]).chain([width]))?;
+    let line = match line {
+        [first, middle @ .., last] if closed && first == last => &line[..=middle.len()],
+        _ => line,
+    };
+    Ok(polygon::stroke(line, closed, width))
 }
 
 fn number(element: &Value, key: &str) -> f64 {
@@ -379,14 +642,14 @@ fn vector_points(value: &Value) -> Result<Vec<Point>, String> {
 ///
 /// 数据格式（前端 `svgImport.js::buildVectorData` 生成）：`size` 为轮廓原始尺寸（mm），
 /// `paths[]` 每项 `rings`（闭合环，同一项内按非零规则一起填，孔已按方向区分）、`open`（开放线）、
-/// `fill` / `stroke`（SVG 原样式是否可见）。坐标为相对轮廓左上角的 mm，按元素框等比拉伸；
+/// `fill` / `stroke`（SVG 原样式是否可见），白色的另带 `fill_white` / `stroke_white` 与描边宽度 `stroke_width`（mm）。
+/// 坐标为相对轮廓左上角的 mm，按元素框等比拉伸；
 /// 元素的翻转（`scale` 为负）与旋转角一并换算。
 fn push_vector_image(
     element: &Value,
     (x, y, w, h): (f64, f64, f64, f64),
     angle: f64,
-    style: VectorStyle,
-    out: &mut SketchGeometry,
+    painter: &mut Painter,
 ) -> Result<bool, String> {
     let Some(data) = element.get("customData").and_then(|c| c.get("moss_vector")) else {
         return Ok(false);
@@ -404,7 +667,7 @@ fn push_vector_image(
     let (Some(src_w), Some(src_h)) = (src_w, src_h) else {
         return Err("导入的 SVG 矢量数据缺少尺寸，请重新导入".into());
     };
-    if out.vector_unit_mm.is_none() {
+    if painter.out.vector_unit_mm.is_none() && !painter.ghost {
         let unit = match data.get("canvas_mm_per_unit") {
             None | Some(Value::Null) => DEFAULT_VECTOR_UNIT_MM,
             Some(v) => v
@@ -412,7 +675,7 @@ fn push_vector_image(
                 .filter(|u| u.is_finite() && *u > 0.0 && *u <= 100.0)
                 .ok_or("导入的 SVG 矢量数据画布比例不对，请重新导入")?,
         };
-        out.vector_unit_mm = Some(unit);
+        painter.out.vector_unit_mm = Some(unit);
     }
     let paths = data
         .get("paths")
@@ -465,7 +728,15 @@ fn push_vector_image(
     };
     for path in paths {
         let flag = |key: &str| path.get(key).and_then(Value::as_bool).unwrap_or(false);
-        let (fill, stroke) = (flag("fill"), flag("stroke"));
+        let paint = |visible: &str, white: &str| match (flag(visible), flag(white)) {
+            (false, _) => Paint::Clear,
+            (true, true) => Paint::White,
+            (true, false) => Paint::Ink,
+        };
+        let fill = paint("fill", "fill_white");
+        let stroke = paint("stroke", "stroke_white");
+        // 白色描边的宽度（mm），按元素框的伸缩换算
+        let stroke_width = number(path, "stroke_width").max(0.0) * (sx + sy) / 2.0;
         let mut rings = Vec::new();
         for ring in path
             .get("rings")
@@ -497,55 +768,23 @@ fn push_vector_image(
             }
         }
         if !rings.is_empty() {
-            let (fill_it, stroke_it) = style.closed_shape(stroke, fill);
-            match style {
-                // 切割：同一图形的外轮廓与孔整组切（切缝补偿按组做，孔反向补偿），与文字相同
-                VectorStyle::Cut => {
-                    if stroke_it {
-                        out.cut_text.push(rings);
-                    }
-                }
-                _ => {
-                    if fill_it {
-                        out.filled_text.push(rings.clone());
-                    }
-                    if stroke_it {
-                        out.closed.extend(rings);
-                    }
-                }
-            }
+            painter.closed(rings, Rings::Glyphs, stroke, fill, stroke_width)?;
         }
-        // 开放线只看线条是否可见（与画板直线一致；填充图形的子路径前端已按闭合处理）
-        if stroke {
-            out.open.extend(open);
-        }
+        // 开放线只看线条颜色（与画板直线一致；填充图形的子路径前端已按闭合处理）
+        painter.open(open, stroke, stroke_width)?;
     }
     Ok(true)
 }
 
-/// 场景（`{"elements": [...]}` 或直接是元素数组）转成矢量几何。`font_for` 为文字找可用字体。
-/// 只留选中的元素（2026-11-16，对齐 LightBurn“只加工选中图形”）：`id` 在选中集合里，
-/// 或绑在选中容器上的文字（`containerId`）。其余字段原样保留。
-pub(crate) fn select_elements(scene: &Value, ids: &std::collections::HashSet<String>) -> Value {
-    let keep = |element: &Value| {
-        let field = |key: &str| element.get(key).and_then(Value::as_str);
-        field("id").is_some_and(|id| ids.contains(id))
-            || field("containerId").is_some_and(|id| ids.contains(id))
-    };
-    let filter = |elements: &Vec<Value>| -> Vec<Value> {
-        elements.iter().filter(|e| keep(e)).cloned().collect()
-    };
-    match scene {
-        Value::Array(elements) => Value::Array(filter(elements)),
-        Value::Object(map) => {
-            let mut out = map.clone();
-            if let Some(Value::Array(elements)) = map.get("elements") {
-                out.insert("elements".into(), Value::Array(filter(elements)));
-            }
-            Value::Object(out)
-        }
-        other => other.clone(),
-    }
+/// 元素在不在选中集合里（2026-11-16，对齐 LightBurn“只加工选中图形”）：`id` 被选中，
+/// 或是绑在选中容器上的文字（`containerId`）。
+pub(crate) fn is_selected(element: &Value, ids: &std::collections::HashSet<String>) -> bool {
+    ["id", "containerId"].iter().any(|key| {
+        element
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|id| ids.contains(id))
+    })
 }
 
 /// 元素是否参与加工（排除已删除、完全透明与摄像头参考底图）。
@@ -638,17 +877,34 @@ pub(crate) fn partition_explicit_layers(
     Ok(out)
 }
 
+/// 场景（`{"elements": [...]}` 或直接是元素数组）转成矢量几何。`font_for` 为文字找可用字体。
 pub(crate) fn sketch_from_scene(
     scene: &Value,
     font_for: &dyn Fn(&str) -> Option<std::path::PathBuf>,
     style: VectorStyle,
+) -> Result<SketchGeometry, String> {
+    sketch_part(scene, font_for, style, &|_| true)
+}
+
+/// 同 [`sketch_from_scene`]，只刻 `keep` 的元素；其余元素不刻，但里面的白色照样盖住要刻的内容。
+pub(crate) fn sketch_part(
+    scene: &Value,
+    font_for: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+    style: VectorStyle,
+    keep: &dyn Fn(&Value) -> bool,
 ) -> Result<SketchGeometry, String> {
     let elements = scene
         .get("elements")
         .and_then(Value::as_array)
         .or_else(|| scene.as_array())
         .ok_or("画板场景里没有图形")?;
-    let mut out = SketchGeometry::default();
+    let mut painter = Painter {
+        style,
+        out: SketchGeometry::default(),
+        ink: Vec::new(),
+        ghost: false,
+        cover: CoverBudget::default(),
+    };
     let mut curve_budget = MAX_CURVE_POINTS;
     for element in elements {
         if element.get("isDeleted").and_then(Value::as_bool) == Some(true)
@@ -659,16 +915,27 @@ pub(crate) fn sketch_from_scene(
         {
             continue;
         }
+        painter.ghost = !keep(element);
         let kind = element.get("type").and_then(Value::as_str).unwrap_or("");
         let (x, y) = (number(element, "x"), number(element, "y"));
         let (w, h) = (number(element, "width"), number(element, "height"));
         let angle = number(element, "angle");
-        let stroke = visible_color(element.get("strokeColor"))
-            && element
-                .get("strokeWidth")
-                .and_then(Value::as_f64)
-                .is_none_or(|width| width > 0.0);
-        let fill = visible_color(element.get("backgroundColor"));
+        let stroke_width = element
+            .get("strokeWidth")
+            .and_then(Value::as_f64)
+            .unwrap_or(2.0);
+        let stroke = if stroke_width > 0.0 {
+            paint(element.get("strokeColor"))
+        } else {
+            Paint::Clear
+        };
+        let fill = paint(element.get("backgroundColor"));
+        // 手绘笔画的粗细随落笔速度变，画出来约是线宽设置的 5 倍
+        let drawn_width = if kind == "freedraw" {
+            5.0 * stroke_width
+        } else {
+            stroke_width
+        };
         match kind {
             "freedraw" | "line" | "arrow" => {
                 let points: Vec<Point> = element
@@ -686,8 +953,8 @@ pub(crate) fn sketch_from_scene(
                     .unwrap_or_default();
                 if points.len() < 2 {
                     // 只有一个点的手绘（点了一下）：画一个极短的点
-                    if let Some(p) = points.first().copied().filter(|_| stroke) {
-                        out.open.push(vec![p, (p.0 + 0.5, p.1)]);
+                    if let Some(&p) = points.first() {
+                        painter.open(vec![vec![p, (p.0 + 0.5, p.1)]], stroke, drawn_width)?;
                     }
                     continue;
                 }
@@ -714,41 +981,28 @@ pub(crate) fn sketch_from_scene(
                 let center = bbox_center(&points);
                 let points = rotate(points, center, angle);
                 let closed = kind != "freedraw" && closed_polyline(&points);
-                // 首尾相接的直线是闭合图形，按刻法决定填满 / 描边；其余只看线条颜色
-                let (fill_it, stroke_it) = if closed {
-                    style.closed_shape(stroke, fill)
-                } else {
-                    (false, stroke)
-                };
-                if fill_it {
-                    out.filled_shapes.push(points.clone());
+                if kind == "arrow" {
+                    let length = stroke_width.mul_add(4.0, 8.0);
+                    let head = |key: &str, default: bool| match element.get(key) {
+                        Some(Value::Null) => false,
+                        Some(_) => true,
+                        None => default,
+                    };
+                    let mut heads = Vec::new();
+                    if head("endArrowhead", true) {
+                        let n = points.len();
+                        heads.extend(arrow_head(points[n - 2], points[n - 1], length));
+                    }
+                    if head("startArrowhead", false) {
+                        heads.extend(arrow_head(points[1], points[0], length));
+                    }
+                    painter.open(heads, stroke, drawn_width)?;
                 }
-                if stroke_it {
-                    if kind == "arrow" {
-                        let length = element
-                            .get("strokeWidth")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(2.0)
-                            .mul_add(4.0, 8.0);
-                        let head = |key: &str, default: bool| match element.get(key) {
-                            Some(Value::Null) => false,
-                            Some(_) => true,
-                            None => default,
-                        };
-                        if head("endArrowhead", true) {
-                            let n = points.len();
-                            out.open
-                                .extend(arrow_head(points[n - 2], points[n - 1], length));
-                        }
-                        if head("startArrowhead", false) {
-                            out.open.extend(arrow_head(points[1], points[0], length));
-                        }
-                    }
-                    if closed {
-                        out.closed.push(points);
-                    } else {
-                        out.open.push(points);
-                    }
+                // 首尾相接的直线是闭合图形，按刻法决定填满 / 描边；其余只看线条颜色
+                if closed {
+                    painter.closed(vec![points], Rings::Shape, stroke, fill, drawn_width)?;
+                } else {
+                    painter.open(vec![points], stroke, drawn_width)?;
                 }
             }
             "rectangle" | "diamond" | "ellipse" => {
@@ -800,13 +1054,7 @@ pub(crate) fn sketch_from_scene(
                     }
                 };
                 let shape = rotate(shape, (x0 + w / 2.0, y0 + h / 2.0), angle);
-                let (fill_it, stroke_it) = style.closed_shape(stroke, fill);
-                if fill_it {
-                    out.filled_shapes.push(shape.clone());
-                }
-                if stroke_it {
-                    out.closed.push(shape);
-                }
+                painter.closed(vec![shape], Rings::Shape, stroke, fill, drawn_width)?;
             }
             "text" => {
                 let text = element
@@ -814,7 +1062,10 @@ pub(crate) fn sketch_from_scene(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim();
-                if text.is_empty() || !stroke {
+                // 不刻的文字只有白色、或轮廓刻法下当深色底时才有用，其余不必找字体
+                let unused =
+                    painter.ghost && stroke != Paint::White && style != VectorStyle::Outline;
+                if text.is_empty() || stroke == Paint::Clear || unused {
                     continue;
                 }
                 let font_size = element
@@ -861,16 +1112,8 @@ pub(crate) fn sketch_from_scene(
                         rotate(placed, center, angle)
                     })
                     .collect();
-                match style {
-                    // 切割：文字整组切（切缝补偿要按组做，字里的孔反向）
-                    VectorStyle::Cut => out.cut_text.push(glyphs),
-                    // 轮廓：文字只描边
-                    VectorStyle::Outline => out.closed.extend(glyphs),
-                    _ => {
-                        out.closed.extend(glyphs.iter().cloned());
-                        out.filled_text.push(glyphs);
-                    }
-                }
+                // 文字的笔画就是填充，填满和描边同一个颜色
+                painter.closed(glyphs, Rings::Glyphs, stroke, stroke, 0.0)?;
             }
             // 导入的 SVG（2026-11-26）：图片元素带着 `customData.moss_vector` 矢量轮廓时按矢量刻，
             // 画布上看到的是 SVG 原图（孔洞、颜色都对），刀路用的是同一份轮廓
@@ -882,14 +1125,14 @@ pub(crate) fn sketch_from_scene(
                     .and_then(Value::as_bool)
                     == Some(true) => {}
             "image" => {
-                let vector = push_vector_image(element, (x, y, w, h), angle, style, &mut out)?;
-                out.has_image |= !vector;
+                let vector = push_vector_image(element, (x, y, w, h), angle, &mut painter)?;
+                painter.out.has_image |= !vector && !painter.ghost;
             }
             // 框架、嵌入网页等不是要刻的图形
             _ => {}
         }
     }
-    Ok(out)
+    Ok(painter.out)
 }
 
 #[cfg(test)]
@@ -1214,6 +1457,77 @@ mod tests {
                 "stroke": true
             }]
         })
+    }
+
+    /// 轮廓刻法：压在深色上的白图案要描边，单独的白框（SVG 常见的白底）不描；切割不看颜色。
+    #[test]
+    fn white_shapes_are_outlined_only_on_dark_fills_and_always_cut() {
+        let scene = json!([
+            {"type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100, "strokeColor": "transparent", "backgroundColor": "#ffffff"},
+            {"type": "rectangle", "x": 10, "y": 10, "width": 40, "height": 40, "strokeColor": "transparent", "backgroundColor": "#1e1e1e"},
+            {"type": "ellipse", "x": 20, "y": 20, "width": 20, "height": 20, "strokeColor": "transparent", "backgroundColor": "#ffffff"},
+            {"type": "line", "x": 0, "y": 80, "points": [[0, 0], [10, 0]], "strokeColor": "#ffffff", "strokeWidth": 1},
+        ]);
+        let outline = sketch_from_scene(&scene, &no_font, VectorStyle::Outline).unwrap();
+        assert_eq!((outline.closed.len(), outline.open.len()), (2, 0));
+        assert_eq!(outline.bounds(), Some((10.0, 10.0, 50.0, 50.0)));
+        assert!(outline.erasers.is_empty());
+        let cut = sketch_from_scene(&scene, &no_font, VectorStyle::Cut).unwrap();
+        assert_eq!((cut.closed.len(), cut.open.len()), (3, 1));
+        // 填充：垫在最底下的白框什么都没盖住
+        let fill = sketch_from_scene(&scene, &no_font, VectorStyle::Fill).unwrap();
+        assert_eq!((fill.filled_shapes.len(), fill.erasers.len()), (1, 2));
+    }
+
+    /// 几何库遇到过大的数会 panic，要先拦成错误。
+    #[test]
+    fn absurd_white_geometry_is_an_error_not_a_panic() {
+        let dark = json!({"type": "rectangle", "x": 0, "y": 0, "width": 9, "height": 9, "backgroundColor": "#000000"});
+        let line = |width: f64| json!({"type": "freedraw", "x": 0, "y": 0, "points": [[0, 0], [10, 0]], "strokeColor": "#ffffff", "strokeWidth": width});
+        let far = |color: &str| json!({"type": "rectangle", "x": 1e160, "y": 0, "width": 10, "height": 10, "backgroundColor": color});
+        for (element, style) in [
+            (line(1e308), VectorStyle::Fill),
+            (line(1e160), VectorStyle::Fill),
+            (far("#ffffff"), VectorStyle::Canvas),
+            (far("#000000"), VectorStyle::Outline),
+        ] {
+            let error = sketch_from_scene(&json!([dark, element]), &no_font, style).unwrap_err();
+            assert!(error.contains("超出范围"), "{error}");
+        }
+    }
+
+    #[test]
+    fn imported_svg_white_paths_erase_instead_of_burning() {
+        let ring = |a: f64, b: f64| json!([[a, a], [b, a], [b, b], [a, b], [a, a]]);
+        let data = |white: bool| {
+            json!({"version": 1, "size": [10, 10], "paths": [
+                {"rings": [ring(0.0, 10.0)], "open": [], "fill": true, "stroke": false},
+                {"rings": [ring(3.0, 7.0)], "open": [], "fill": true, "stroke": false, "fill_white": white},
+                {"rings": [], "open": [[[0, 1], [10, 1]]], "fill": false, "stroke": true, "stroke_white": white, "stroke_width": 0.5},
+            ]})
+        };
+        let paint = |white| {
+            sketch_from_scene(&svg_image(data(white)), &no_font, VectorStyle::Fill).unwrap()
+        };
+        let white = paint(true);
+        assert_eq!(
+            (
+                white.filled_text.len(),
+                white.open.len(),
+                white.erasers.len()
+            ),
+            (1, 0, 2)
+        );
+        // 元素框是原尺寸的 2 倍：4×4 的白块变成 8×8，0.5 宽的白线变成 1 宽
+        let area = |i: usize| polygon::area(&white.erasers[i].area);
+        assert!((area(0) - 64.0).abs() < 1e-6);
+        assert!((area(1) - (20.0 + std::f64::consts::FRAC_PI_4)).abs() < 0.05);
+        // 以前导入的数据没有白色标记，照旧都刻
+        let old = paint(false);
+        assert_eq!(
+            (old.filled_text.len(), old.open.len(), old.erasers.len()),
+            (2, 1, 0)
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! `X-Moss-Bench: dryrun | readonly` 后端收紧门禁与 TOCTOU 防护测试（2026-12-25，技术书 r138）。
+//! `X-Moss-Bench: dryrun | readonly` 后端收紧门禁与 TOCTOU 防护测试（2026-12-25，技术书 r140）。
 
 use super::*;
 use std::{

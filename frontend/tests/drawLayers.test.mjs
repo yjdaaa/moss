@@ -595,6 +595,33 @@ test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不
     });
     assert.match(htmlImageFillCut, /id="draw-fill-offset"/, "含矢量填充层时由主面板展示扫描设置");
     assert.doesNotMatch(htmlImageFillCut, /id="draw-scan-fill-options"/, "含矢量填充层时不重复渲染独立扫描面板");
+
+    // 6) 矢量填充层选沿轮廓填：主面板不显示扫描设置，但图片层仍要用，独立扫描面板、请求与签名都得带上
+    const contourSettings = { ...scanFillSettings, grouping: "contour" };
+    const htmlContour = renderCard({
+      form: { ...BASE_FORM, vector_style: "fill", image_strategy: "raster", image_mode: "dither", line_interval_scale: "1" },
+      layersState: fillState,
+      layersMembership: fillMembership,
+      fillSettings: contourSettings,
+    });
+    assert.doesNotMatch(htmlContour, /id="draw-fill-offset"/);
+    assert.match(htmlContour, /id="draw-scan-fill-offset"/);
+    const layerFlags = { hasImageLayer: true, hasEngraveLayer: true, hasCutLayer: false, engraveStyle: "fill" };
+    assert.deepEqual(drawLayersMod.drawLayersFillPayload(contourSettings, layerFlags).fill_options, {
+      grouping: "contour",
+      bidirectional: true,
+      scan_offset_mm: 0.18,
+      scan_offset_table: [[2000, 0.22]],
+      overscan_mm: 3.5,
+    });
+    assert.notEqual(
+      drawLayersMod.drawLayersFillSignature(contourSettings, layerFlags),
+      drawLayersMod.drawLayersFillSignature({ ...contourSettings, overscanMm: "1" }, layerFlags),
+    );
+    assert.deepEqual(
+      drawLayersMod.drawLayersFillPayload(contourSettings, { ...layerFlags, hasImageLayer: false }).fill_options,
+      { grouping: "contour" },
+    );
 });
 
 test("A2-3：多图层签名纳入各层推荐线距 pixelSizeMm", () => {

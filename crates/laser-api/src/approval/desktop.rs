@@ -310,7 +310,7 @@ impl crate::ApiService {
             body["detail"]["approval"] = approval_view(&stored);
             return crate::http_json(status, body);
         }
-        // r138：带 X-Moss-Bench 头批准已有激光类审批时先于 service.approve 拦截，防止拒绝前误消耗真实用户的 pending 审批
+        // r140：带 X-Moss-Bench 头批准已有激光类审批时先于 service.approve 拦截，防止拒绝前误消耗真实用户的 pending 审批
         if matches!(
             stored.kind,
             ApprovalKind::WorkflowConfirmSend

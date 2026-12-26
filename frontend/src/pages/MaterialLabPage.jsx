@@ -75,8 +75,8 @@ import {
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { runExclusive } from "../workbenchParams.js";
 import {
-  fillSettingsSignature,
   machineMotionPayload,
+  rasterScanSignature,
   readFillSettings,
   readMachineMotionStore,
   resolveMachineMotionForTarget,
@@ -329,7 +329,7 @@ export function MaterialLabPage({
 
   const labWorkAreaSig = `${effectiveWorkspaceLimits.x_travel_mm}x${effectiveWorkspaceLimits.y_travel_mm}`;
   const labMotionSig = JSON.stringify(labMotionPayload);
-  const labFillSig = fillSettingsSignature(fillSettings);
+  const labFillSig = rasterScanSignature(fillSettings);
   const currentWizardContextSig = wizardPatternContextSignature({
     workArea: labWorkAreaSig,
     motionSig: labMotionSig,

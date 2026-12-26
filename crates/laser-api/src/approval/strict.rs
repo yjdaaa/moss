@@ -210,7 +210,7 @@ impl crate::ApiService {
             }
             return Err(strict_blocked());
         };
-        // r138：带 X-Moss-Bench 头的请求不得创建审批，避免审批记录丢掉测试标签并在空跑到期后被桌面正常批准成真出光
+        // r140：带 X-Moss-Bench 头的请求不得创建审批，避免审批记录丢掉测试标签并在空跑到期后被桌面正常批准成真出光
         if crate::process_trace::current_bench_state()
             != crate::process_trace::BenchHeaderState::Absent
         {

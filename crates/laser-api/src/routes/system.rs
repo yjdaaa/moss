@@ -742,7 +742,7 @@ impl ApiService {
                 Some(serde_json::json!(enabled)),
             ));
         }
-        // LB2 / r138：空跑模式开关与限速上限仅允许桌面操作者修改；携带任何 X-Moss-Bench 头（含无效/重复头）一律禁止开关。
+        // LB2 / r140：空跑模式开关与限速上限仅允许桌面操作者修改；携带任何 X-Moss-Bench 头（含无效/重复头）一律禁止开关。
         let touches_dry_run = object.contains_key("laser_dry_run_enabled")
             || object.contains_key("dry_run_max_feed_mm_min");
         if touches_dry_run

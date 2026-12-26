@@ -80,6 +80,61 @@ test("填充设置存在本机：读写往返，存储坏了或被禁用时退�
   assert.equal(normalizeFillSettings({ bidirectional: "yes" }).bidirectional, true);
 });
 
+test("旧“快速”存下的逐块填充一次性改成自动选最快，之后手动选的逐块填充保留", () => {
+  const legacyFast = { ...DEFAULT_FILL_SETTINGS, grouping: "individual", angleDeg: "45" };
+  const store = memoryStore();
+  store.data[FILL_SETTINGS_KEY] = JSON.stringify(legacyFast);
+  assert.equal(readFillSettings(store).grouping, "auto");
+  assert.equal(readFillSettings(store).angleDeg, "45", "其余设置原样保留");
+  assert.equal(readFillSettings(store).grouping, "auto", "还没写回过时，再读仍是自动选最快");
+
+  // 改别的设置写回后仍是自动
+  const bus = new EventTarget();
+  fillOptionsMod.mergeWriteFillSettings({ kerfMm: "0.1" }, store, { target: bus });
+  assert.equal(readFillSettings(store).grouping, "auto");
+
+  // 用户自己选回逐块填充：反复读写都不再改
+  fillOptionsMod.mergeWriteFillSettings({ grouping: "individual" }, store, { target: bus });
+  assert.equal(readFillSettings(store).grouping, "individual");
+  fillOptionsMod.mergeWriteFillSettings({ kerfMm: "0.2" }, store, { target: bus });
+  assert.equal(readFillSettings(store).grouping, "individual");
+
+  // 还没写回过就直接选逐块填充，也保留
+  store.data[FILL_SETTINGS_KEY] = JSON.stringify(legacyFast);
+  fillOptionsMod.mergeWriteFillSettings({ grouping: "individual" }, store, { target: bus });
+  assert.equal(readFillSettings(store).grouping, "individual");
+
+  // 单向或交叉的逐块填充是用户自己配的，不是旧“快速”
+  for (const own of [{ bidirectional: false }, { crossHatch: true }]) {
+    store.data[FILL_SETTINGS_KEY] = JSON.stringify({ ...legacyFast, ...own });
+    assert.equal(readFillSettings(store).grouping, "individual");
+  }
+});
+
+test("沿轮廓填：只提交填法本身，看不见的扫描设置不校验、不进签名、不进摘要", () => {
+  const contour = { ...DEFAULT_FILL_SETTINGS, grouping: "contour" };
+  const hiddenBad = { ...contour, angleDeg: "999", scanOffsetMm: "9", crossHatch: true, overscanAuto: false, overscanMm: "99" };
+  assert.deepEqual(fillSettingsPayload(hiddenBad), {
+    fill_options: { grouping: "contour" },
+    path_options: { prefer_corners: true, remove_overlaps: true },
+  });
+  assert.equal(fillSettingsSignature(hiddenBad), fillSettingsSignature(contour));
+  assert.notEqual(fillSettingsSignature(contour), fillSettingsSignature(DEFAULT_FILL_SETTINGS));
+  assert.notEqual(fillSettingsSignature(contour), fillSettingsSignature({ ...contour, preferCorners: false }));
+  assert.equal(fillSettingsSummary(hiddenBad), "沿轮廓填");
+});
+
+test("自动选最快：候选里有扫描填法，扫描设置照常提交、校验、进签名与摘要", () => {
+  const auto = { ...DEFAULT_FILL_SETTINGS, grouping: "auto" };
+  assert.deepEqual(fillSettingsPayload(auto).fill_options, {
+    grouping: "auto", angle_deg: 0, cross_hatch: false, bidirectional: true, scan_offset_mm: 0, overscan_mm: "auto",
+  });
+  assert.match(fillSettingsPayload({ ...auto, angleDeg: "999" }).error, /扫描角度/);
+  assert.notEqual(fillSettingsSignature(auto), fillSettingsSignature({ ...auto, angleDeg: "90" }));
+  assert.notEqual(fillSettingsSignature(auto), fillSettingsSignature(DEFAULT_FILL_SETTINGS));
+  assert.equal(fillSettingsSummary(auto), "自动选最快 · 横扫 · 双向 · 过扫描自动");
+});
+
 test("改填充设置让工作台文字与画板矢量预览过期；只描轮廓时只看走刀选项", () => {
   const changed = { ...DEFAULT_FILL_SETTINGS, crossHatch: true };
   const textSig = (fill) => workbenchInputSignature({ activeTool: "text", textContent: "MOSS", textStyle: "fill", fillSignature: fillSettingsSignature(fill) });
@@ -108,6 +163,39 @@ test("预览结果说明：实际过扫描与去重条数", () => {
   );
   assert.equal(fillResultNote({ grouping: "individual", bidirectional: false, overscan_mm: 0 }), "逐块填充，单向，无过扫描");
   assert.equal(fillResultNote(null, 0), "");
+});
+
+test("预览结果说明：沿轮廓填不提扫描；自动选最快写明选了什么、比一次填完省多少", () => {
+  const contour = { grouping: "contour", bidirectional: true, overscan_mm: 0, scan_offset_mm: 0, scan_offset_source: "table" };
+  assert.equal(fillResultNote({ ...contour, grouping_requested: "contour" }, 2), "沿轮廓填；去掉 2 条重复线");
+
+  const candidates = [
+    { grouping: "all", estimated_seconds: 281.0 },
+    { grouping: "individual", estimated_seconds: 702.4 },
+    { grouping: "contour", estimated_seconds: 134.6 },
+  ];
+  assert.equal(
+    fillResultNote({ ...contour, grouping_requested: "auto", grouping_candidates: candidates }),
+    "自动选最快：沿轮廓填，比一次填完约省 52% 时间",
+  );
+  // 一次填完本身就最快：不和自己比，扫描说明照常
+  assert.equal(
+    fillResultNote({
+      grouping: "all", grouping_requested: "auto", bidirectional: true, overscan_mm: 1.3, overscan_auto: true,
+      grouping_candidates: [{ grouping: "all", estimated_seconds: 42 }, { grouping: "contour", estimated_seconds: 60 }],
+    }),
+    "自动选最快：一次填完，双向，过扫描 1.3 mm（按速度自动）",
+  );
+  assert.equal(
+    fillResultNote({
+      grouping: "individual", grouping_requested: "auto", bidirectional: true, overscan_mm: 0,
+      grouping_candidates: [{ grouping: "all", estimated_seconds: 120 }, { grouping: "individual", estimated_seconds: 59.7 }],
+    }),
+    "自动选最快：逐块填充，比一次填完约省 50% 时间，双向，无过扫描",
+  );
+  // 材料库只补了对它无效的扫描设置时不提材料库
+  assert.equal(fillResultNote({ ...contour, from_material: ["angle_deg", "overscan_mm"] }), "沿轮廓填");
+  assert.equal(fillResultNote({ ...contour, from_material: ["grouping"] }), "沿轮廓填，部分设置取自材料库");
 });
 
 test("机器运动参数按连接目标保存：切目标隔离、握手无运动参数清空该目标，手填加速度仍优先", () => {

@@ -1399,6 +1399,19 @@ fn resume_reconstructs_g92_offset_modals_and_rejects_sd_offline() {
     assert_eq!(remaining[0], "G1 X15.000 Y5.000 S450");
     assert_eq!(remaining[1], "G1 X-15.000 Y5.000 S300");
 
+    // 断点正好在两条轮廓之间：下一行是自带 S0 的空走，不能把上一条的功率补到它或后面的行上
+    let mut next_contour = vec![
+        "G0 X0.000 Y0.000 S0".to_owned(),
+        "G1 X5.000 Y0.000 S300".to_owned(),
+    ];
+    let untouched = next_contour.clone();
+    apply_modal_spindle_to_remaining(
+        &mut next_contour,
+        plan.modal_spindle_s,
+        plan.resume_in_cut_motion,
+    );
+    assert_eq!(next_contour, untouched);
+
     // 含行内注释 `;` / `(...)` 与省略 G2 的多段模态圆弧：忽略注释里的伪词，S 功率插在 `;` 之前并补回 G2
     let arc_prefix = vec![
         "G21 (unit mm; X999 S999)".to_owned(),
