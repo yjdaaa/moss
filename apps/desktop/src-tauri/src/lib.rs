@@ -934,16 +934,17 @@ mod tests {
             !guard.contains("is_voice_private_asset"),
             "打包私密页判定已随独立窗口删除"
         );
-        // 卡片都挂在主窗口语音中心
-        let builtin_card = include_str!("../../../../frontend/src/components/VoiceBuiltinCard.jsx");
-        for card in [
-            "<VoiceContextCard",
-            "<VoicePluginsCard",
-            "<VoiceSpeakerCard",
-            "<VoiceHomeCard",
-        ] {
-            assert!(builtin_card.contains(card), "主语音页需要 {card}");
+        let privacy_pages =
+            include_str!("../../../../frontend/src/features/voice/PrivacyPages.jsx");
+        for card in ["<VoiceContextCard", "<VoiceSpeakerCard", "<VoiceHomeCard"] {
+            assert!(privacy_pages.contains(card), "隐私与家居页需要 {card}");
         }
+        let extension_pages =
+            include_str!("../../../../frontend/src/features/voice/ExtensionPages.jsx");
+        assert!(
+            extension_pages.contains("<VoicePluginsCard"),
+            "扩展页需要插件卡片"
+        );
         // 固件与唤醒词改由“显示与声音”各页直接调用同一套受控命令，页面仍挂在主窗口小智页
         let display_pages =
             include_str!("../../../../frontend/src/features/voice/DisplayPages.jsx");
@@ -951,6 +952,9 @@ mod tests {
             assert!(display_pages.contains(hook), "主语音页需要 {hook}");
         }
         let voice_page = include_str!("../../../../frontend/src/pages/VoicePage.jsx");
+        for page in ["/PrivacyPages.jsx", "/ExtensionPages.jsx"] {
+            assert!(voice_page.contains(page), "主窗口小智页需要加载 {page}");
+        }
         assert!(
             voice_page.contains("/DisplayPages.jsx"),
             "固件与唤醒词页挂在主窗口小智页"
