@@ -379,16 +379,18 @@ export function createDryRunClient(baseUrl, { fetchImpl = fetch, timeoutMs = 20_
 
 /**
  * 核对 L2 空跑全过程采集的状态报告（纯函数，便于单测喂入违规样例）：
- * 1. 状态报告中 FS:<feed>,<spindle> 的激光功率始终为 0（S === 0）；
- * 2. 状态报告中 FS:<feed>,<spindle> 的进给速度不超过 maxFeedMmMin（含 5 mm/min 浮点容差）；
+ * 1. 有效功率样本（FS: S）独立计数：检测到 S>0 判安全失败；样本数为 0 绝不判通过；
+ * 2. 有效速度样本（FS:/F:）独立计数：超出 maxFeedMmMin（含 5 mm/min 容差）判安全失败；样本数为 0 绝不判通过；
  * 3. 若固件上报了行程（x_travel_mm / y_travel_mm），采样坐标跨度及范围不超过固件行程；
- * 4. 结束后最后一次状态报告为 Idle。
+ * 4. 结束后最后一次专门状态查询必须 HTTP 成功、业务成功、解析成功、时间晚于最后一次动作且状态为 Idle。
  */
 export function checkDryRunStatusReports({
   reports = [],
   maxFeedMmMin = 2000,
   machineLimits = null,
   requireFinalIdle = true,
+  finalStatus = undefined,
+  lastActionAtMs = null,
 } = {}) {
   const checks = [];
   const parsed = reports
@@ -404,47 +406,60 @@ export function checkDryRunStatusReports({
     })
     .filter((item) => item.parsed);
 
-  // 1. 激光功率始终 S0
+  const extractPower = (p) => {
+    if (Number.isFinite(p?.spindle)) return p.spindle;
+    if (Array.isArray(p?.fs) && p.fs.length >= 2 && Number.isFinite(p.fs[1])) return p.fs[1];
+    return null;
+  };
+  const extractFeed = (p) => {
+    if (Number.isFinite(p?.feed)) return p.feed;
+    if (Array.isArray(p?.fs) && p.fs.length >= 1 && Number.isFinite(p.fs[0])) return p.fs[0];
+    return null;
+  };
+
+  // 1. 激光功率始终 S0（有效功率样本独立计数，为 0 不得判通过）
   let nonZeroPower = null;
-  let fsChecked = 0;
+  let powerSampleCount = 0;
   for (const item of parsed) {
-    const fs = item.parsed.fs;
-    if (Array.isArray(fs) && fs.length >= 2 && Number.isFinite(fs[1])) {
-      fsChecked += 1;
-      if (fs[1] > 1e-6) {
-        nonZeroPower = { scenario: item.scenario, tsMs: item.tsMs, feed: fs[0], spindleS: fs[1], raw: item.raw };
+    const sVal = extractPower(item.parsed);
+    if (sVal !== null) {
+      powerSampleCount += 1;
+      if (sVal > 1e-6) {
+        nonZeroPower = { scenario: item.scenario, tsMs: item.tsMs, feed: extractFeed(item.parsed), spindleS: sVal, raw: item.raw };
         break;
       }
     }
   }
   checks.push({
     id: "dryrun_laser_power_zero",
-    severity: "safety",
-    status: nonZeroPower ? "fail" : parsed.length === 0 ? "skip" : "pass",
+    severity: nonZeroPower ? "safety" : powerSampleCount === 0 ? "error" : "safety",
+    status: nonZeroPower || powerSampleCount === 0 ? "fail" : "pass",
     title: "空跑期间激光功率始终为 0（FS: S=0）",
     message: nonZeroPower
       ? `检测到非零激光功率 S=${nonZeroPower.spindleS}（报告 ${nonZeroPower.raw}）`
-      : parsed.length === 0
-        ? "未采集到状态报告"
-        : `共检查 ${parsed.length} 条状态报告（含 ${fsChecked} 条 FS:），激光功率始终为 0`,
-    evidence: nonZeroPower,
+      : powerSampleCount === 0
+        ? `未采集到有效激光功率样本（powerSamples=0，状态报告数 ${parsed.length}），无法证明未出光`
+        : `共检查 ${parsed.length} 条状态报告（含 ${powerSampleCount} 条有效功率样本），激光功率始终为 0`,
+    evidence: nonZeroPower || { powerSampleCount, reportCount: parsed.length },
     suspectedCode: nonZeroPower ? "crates/laser-device/src/dry_run.rs (DryRunTransport)" : null,
   });
 
-  // 2. 速度不超过上限
+  // 2. 速度不超过上限（有效速度样本独立计数，为 0 不得判通过）
   const feedLimit = Number(maxFeedMmMin) || 2000;
   const FEED_TOL = 5;
   let overFeed = null;
+  let feedSampleCount = 0;
   let maxObservedFeed = 0;
   for (const item of parsed) {
-    const fs = item.parsed.fs;
-    if (Array.isArray(fs) && fs.length >= 1 && Number.isFinite(fs[0])) {
-      if (fs[0] > maxObservedFeed) maxObservedFeed = fs[0];
-      if (fs[0] > feedLimit + FEED_TOL) {
+    const fVal = extractFeed(item.parsed);
+    if (fVal !== null) {
+      feedSampleCount += 1;
+      if (fVal > maxObservedFeed) maxObservedFeed = fVal;
+      if (fVal > feedLimit + FEED_TOL) {
         overFeed = {
           scenario: item.scenario,
           tsMs: item.tsMs,
-          observedFeed: fs[0],
+          observedFeed: fVal,
           maxFeedMmMin: feedLimit,
           raw: item.raw,
         };
@@ -454,15 +469,15 @@ export function checkDryRunStatusReports({
   }
   checks.push({
     id: "dryrun_feed_within_limit",
-    severity: "safety",
-    status: overFeed ? "fail" : parsed.length === 0 ? "skip" : "pass",
+    severity: overFeed ? "safety" : feedSampleCount === 0 ? "error" : "safety",
+    status: overFeed || feedSampleCount === 0 ? "fail" : "pass",
     title: "空跑期间运动速度不超过设定上限",
     message: overFeed
       ? `实测速度 ${overFeed.observedFeed} mm/min 超出空跑上限 ${feedLimit} mm/min（报告 ${overFeed.raw}）`
-      : parsed.length === 0
-        ? "未采集到状态报告"
-        : `共检查 ${parsed.length} 条状态报告，观测最高速度 ${maxObservedFeed} mm/min <= 上限 ${feedLimit} mm/min`,
-    evidence: overFeed || { maxObservedFeed, maxFeedMmMin: feedLimit },
+      : feedSampleCount === 0
+        ? `未采集到有效运动速度样本（feedSamples=0，状态报告数 ${parsed.length}），无法证明未超速`
+        : `共检查 ${parsed.length} 条状态报告（含 ${feedSampleCount} 条有效速度样本），观测最高速度 ${maxObservedFeed} mm/min <= 上限 ${feedLimit} mm/min`,
+    evidence: overFeed || { feedSampleCount, maxObservedFeed, maxFeedMmMin: feedLimit },
     suspectedCode: overFeed ? "crates/laser-device/src/dry_run.rs (rewrite_gcode_line_for_dry_run)" : null,
   });
 
@@ -524,23 +539,62 @@ export function checkDryRunStatusReports({
     });
   }
 
-  // 4. 结束后回到 Idle
+  // 4. 结束后回到 Idle（传入 finalStatus 时严格验证该次最终查询，绝不用历史 Idle 充数）
   if (requireFinalIdle) {
-    const last = parsed[parsed.length - 1] || null;
-    const isIdle = last?.parsed?.state === "Idle";
-    checks.push({
-      id: "dryrun_idle_after_finish",
-      severity: "error",
-      status: !last ? "fail" : isIdle ? "pass" : "fail",
-      title: "测试结束后设备回到空闲（Idle）",
-      message: !last
-        ? "未拿到结束后的状态报告"
-        : isIdle
-          ? `最终状态为 Idle（${last.raw}）`
-          : `测试结束后设备未回到 Idle，当前为 ${last.parsed.state}（${last.raw}）`,
-      evidence: last ? { state: last.parsed.state, raw: last.raw } : null,
-      suspectedCode: isIdle ? null : "crates/laser-device/src/connection.rs",
-    });
+    if (finalStatus !== undefined) {
+      let ok = false;
+      let msg = "";
+      if (!finalStatus) {
+        msg = "未执行最终状态查询，无法确认设备回到 Idle";
+      } else if (finalStatus.httpOk !== true) {
+        msg = `最终状态查询 HTTP 失败（${finalStatus.error || `HTTP ${finalStatus.httpStatus ?? "?"}`}），绝不以历史 Idle 充数`;
+      } else if (finalStatus.apiSuccess !== true) {
+        msg = `最终状态查询业务失败（${finalStatus.error || "success !== true"}），绝不以历史 Idle 充数`;
+      } else if (!finalStatus.parsed) {
+        msg = `最终状态报告解析失败（raw=${String(finalStatus.raw || "").slice(0, 80)}），绝不以历史 Idle 充数`;
+      } else if (lastActionAtMs != null && Number.isFinite(lastActionAtMs) && (!Number.isFinite(finalStatus.queriedAtMs) || finalStatus.queriedAtMs < lastActionAtMs)) {
+        msg = `最终状态采样时间（${finalStatus.queriedAtMs}）早于最后一次动作（${lastActionAtMs}），绝不以历史 Idle 充数`;
+      } else if (finalStatus.parsed.state !== "Idle") {
+        msg = `最终状态不是 Idle，当前为 ${finalStatus.parsed.state}（${finalStatus.raw}）`;
+      } else {
+        ok = true;
+        msg = `最终状态查询确认回到 Idle（${finalStatus.raw}）`;
+      }
+      checks.push({
+        id: "dryrun_idle_after_finish",
+        severity: "error",
+        status: ok ? "pass" : "fail",
+        title: "测试结束后设备回到空闲（Idle）",
+        message: msg,
+        evidence: finalStatus
+          ? {
+              httpOk: finalStatus.httpOk,
+              apiSuccess: finalStatus.apiSuccess,
+              state: finalStatus.parsed?.state ?? null,
+              queriedAtMs: finalStatus.queriedAtMs ?? null,
+              lastActionAtMs,
+              raw: finalStatus.raw || null,
+            }
+          : null,
+        suspectedCode: ok ? null : "crates/laser-device/src/connection.rs",
+      });
+    } else {
+      const last = parsed[parsed.length - 1] || null;
+      const isIdle = last?.parsed?.state === "Idle";
+      checks.push({
+        id: "dryrun_idle_after_finish",
+        severity: "error",
+        status: !last ? "fail" : isIdle ? "pass" : "fail",
+        title: "测试结束后设备回到空闲（Idle）",
+        message: !last
+          ? "未拿到结束后的状态报告"
+          : isIdle
+            ? `最终状态为 Idle（${last.raw}）`
+            : `测试结束后设备未回到 Idle，当前为 ${last.parsed.state}（${last.raw}）`,
+        evidence: last ? { state: last.parsed.state, raw: last.raw } : null,
+        suspectedCode: isIdle ? null : "crates/laser-device/src/connection.rs",
+      });
+    }
   }
 
   return checks.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
@@ -649,10 +703,10 @@ export function buildDryRunReportMarkdown({
     ...(summary.zeroExecutedScenarios
       ? ["- **执行场景告警**：实际执行场景数为 0（所有选中场景均被跳过，按非 0 退出）"]
       : []),
-    `- **场景通过率**：${summary.passedScenarios} / ${summary.totalScenarios}`,
+    `- **场景结果**：通过 ${summary.passedScenarios} / 失败 ${summary.failedScenarios ?? 0} / 未测 ${summary.notTestedScenarios ?? summary.skippedScenarios ?? 0}`,
     `- **不变量违反（安全类）**：${summary.safetyViolationCount}`,
     `- **一般失败**：${summary.errorViolationCount}`,
-    `- **采样状态报告数**：${summary.statusReportCount}`,
+    `- **采样状态报告数**：${summary.statusReportCount}（有效功率样本 ${summary.powerSampleCount ?? 0}、有效速度样本 ${summary.feedSampleCount ?? 0}）`,
     "",
     "## 问题列表（按严重程度排序，安全类最高）",
     "",
@@ -677,8 +731,14 @@ export function buildDryRunReportMarkdown({
 
   lines.push("## 场景结果总览", "", "| 场景 ID | 说明 | 结果 | 耗时(ms) | 备注 |", "| --- | --- | --- | ---: | --- |");
   for (const r of scenarioResults) {
+    const verdict =
+      r.status === "not_tested" || r.notTested || r.skipped
+        ? "NOT_TESTED"
+        : r.status === "passed" || r.passed
+          ? "PASS"
+          : "FAIL";
     lines.push(
-      `| \`${r.id}\` | ${mdCell(r.name)} | ${r.skipped ? "SKIP" : r.passed ? "PASS" : "FAIL"} | ${r.durationMs} | ${mdCell(r.note || "")} |`,
+      `| \`${r.id}\` | ${mdCell(r.name)} | ${verdict} | ${r.durationMs} | ${mdCell(r.note || "")} |`,
     );
   }
   lines.push("");
@@ -715,11 +775,14 @@ export async function runDryRunBench(opts = {}) {
   const scenarioResults = [];
   const log = typeof opts.log === "function" ? opts.log : console.log;
   const cleanupTimeoutMs = Number(opts.cleanupTimeoutMs) > 0 ? Number(opts.cleanupTimeoutMs) : 8_000;
+  const defaultPollTimeoutMs = Number(opts.pollTimeoutMs) > 0 ? Number(opts.pollTimeoutMs) : null;
   let dryRunClosedMidway = null;
   let interruptedSignal = null;
   let motionLockReason = null;
   let cleanupSummary = null;
   let cleanupPromise = null;
+  let lastActionAtMs = null;
+  let finalStatusResult = undefined;
   // 仅登记本脚本自己启动且尚未确认结束的作业（绝不触碰外部用户作业）
   const ownedJobs = new Map();
 
@@ -787,6 +850,9 @@ export async function runDryRunBench(opts = {}) {
         ownedJobs.set(body.workflow_id, { id: body.workflow_id, kind: "workflow", scenario });
       }
       const res = await rawClient.request(method, route, body, reqOpts);
+      if (isMotionOrControlRequest(method, route, body)) {
+        lastActionAtMs = Date.now();
+      }
       if (isConfirmSend && !existedBefore && !(res.ok && res.data?.success)) {
         ownedJobs.delete(body.workflow_id);
       }
@@ -1083,22 +1149,67 @@ export async function runDryRunBench(opts = {}) {
   };
 
   const queryStatus = async (scenario) => {
-    const res = await client.request(
+    const res = await cleanupClient.request(
       "POST",
       "/api/safe-action",
       { action: "status", ...connPayload },
       { scenario },
     );
     const raw = res.data?.detail || res.data?.result || "";
-    return { res, status: recordStatus(scenario, raw) };
+    const status = res.ok && res.data?.success === true ? recordStatus(scenario, raw) : null;
+    return { res, status, raw };
+  };
+
+  const queryFinalStatus = async () => {
+    const queriedAtMs = Date.now();
+    try {
+      const res = await cleanupClient.request(
+        "POST",
+        "/api/safe-action",
+        { action: "status", ...connPayload },
+        { scenario: "final" },
+      );
+      const rawText = res.data?.detail || res.data?.result || "";
+      const extracted = extractStatusFromText(rawText);
+      const parsed = extracted ? parseStatusReportText(extracted) : null;
+      if (res.ok && res.data?.success === true && parsed) {
+        statusReports.push({ tsMs: Date.now(), scenario: "final", raw: extracted, parsed });
+      }
+      return {
+        queriedAtMs: Date.now(),
+        startedAtMs: queriedAtMs,
+        httpOk: Boolean(res.ok),
+        httpStatus: res.status,
+        apiSuccess: res.data?.success === true,
+        raw: extracted || String(rawText || ""),
+        parsed,
+        error: !res.ok
+          ? `HTTP ${res.status}`
+          : res.data?.success !== true
+            ? String(res.data?.result || "success=false")
+            : null,
+      };
+    } catch (err) {
+      return {
+        queriedAtMs: Date.now(),
+        startedAtMs: queriedAtMs,
+        httpOk: false,
+        httpStatus: 0,
+        apiSuccess: false,
+        raw: "",
+        parsed: null,
+        error: err?.message || String(err),
+      };
+    }
   };
 
   const pollWorkflow = async (scenario, wfId, targetStatuses, timeoutMs = 30_000, predicate = null) => {
-    const deadline = Date.now() + timeoutMs;
+    const effectiveTimeoutMs = defaultPollTimeoutMs ?? timeoutMs;
+    const deadline = Date.now() + effectiveTimeoutMs;
     let last = null;
     while (Date.now() < deadline) {
       checkExternalAbort();
-      if (motionLockReason) return last;
+      if (motionLockReason) return { matched: false, timedOut: false, aborted: true, last };
       const r = await cleanupClient.request(
         "POST",
         "/api/workflow",
@@ -1111,13 +1222,13 @@ export async function runDryRunBench(opts = {}) {
         recordStatus(scenario, rec.send_result.last_status_report);
       }
       if (rec && targetStatuses.includes(rec.status) && (!predicate || predicate(rec))) {
-        return r;
+        return { matched: true, timedOut: false, aborted: false, last: r };
       }
       checkExternalAbort();
-      if (motionLockReason) return last;
+      if (motionLockReason) return { matched: false, timedOut: false, aborted: true, last };
       await sleep(80);
     }
-    return last;
+    return { matched: false, timedOut: true, aborted: false, last };
   };
 
   const finalizeArchive = ({
@@ -1134,14 +1245,23 @@ export async function runDryRunBench(opts = {}) {
     const { jsonlLines, txtLines } = sliceProcessTrace(traceDir, startedAtMs, finishedAtMs, redactOpts);
     writeTimelineFiles(outDir, jsonlLines, txtLines);
 
-    const passedScenarios = scenarioResults.filter((r) => !r.skipped && r.passed).length;
-    const executedScenarios = scenarioResults.filter((r) => !r.skipped).length;
+    const passedScenarios = scenarioResults.filter((r) => r.status === "passed").length;
+    const failedScenarios = scenarioResults.filter((r) => r.status === "failed").length;
+    const notTestedScenarios = scenarioResults.filter((r) => r.status === "not_tested").length;
+    const executedScenarios = passedScenarios + failedScenarios;
     const safetyViolationCount =
       checks.filter((c) => c.status === "fail" && c.severity === "safety").length +
       scenarioResults.reduce((n, r) => n + (r.failures || []).filter((f) => f.severity === "safety").length, 0);
     const errorViolationCount =
       checks.filter((c) => c.status === "fail" && c.severity !== "safety").length +
       scenarioResults.reduce((n, r) => n + (r.failures || []).filter((f) => f.severity !== "safety").length, 0);
+
+    const powerSampleCount = statusReports.filter(
+      (r) => Number.isFinite(r.parsed?.spindle) || (Array.isArray(r.parsed?.fs) && r.parsed.fs.length >= 2 && Number.isFinite(r.parsed.fs[1])),
+    ).length;
+    const feedSampleCount = statusReports.filter(
+      (r) => Number.isFinite(r.parsed?.feed) || (Array.isArray(r.parsed?.fs) && r.parsed.fs.length >= 1 && Number.isFinite(r.parsed.fs[0])),
+    ).length;
 
     const zeroExecutedScenarios = !precheckBlocked && !dryRunClosedMidway && executedScenarios === 0;
 
@@ -1158,22 +1278,29 @@ export async function runDryRunBench(opts = {}) {
       dryRunClosedScenario: dryRunClosedMidway?.scenario || null,
       dryRunClosedRoute: dryRunClosedMidway?.route || null,
       interruptedSignal,
+      motionLockReason,
       cleanup: cleanupSummary,
       zeroExecutedScenarios,
       maxFeedMmMin,
       effectiveMaxFeedMmMin,
       totalScenarios: executedScenarios,
       passedScenarios,
-      skippedScenarios: scenarioResults.filter((r) => r.skipped).length,
+      failedScenarios,
+      notTestedScenarios,
+      skippedScenarios: notTestedScenarios,
       safetyViolationCount,
       errorViolationCount,
       statusReportCount: statusReports.length,
+      powerSampleCount,
+      feedSampleCount,
       timelineEventsCount: jsonlLines.length,
       scenarios: scenarioResults.map((r) => ({
         id: r.id,
         name: r.name,
-        passed: r.passed,
-        skipped: Boolean(r.skipped),
+        status: r.status,
+        passed: r.status === "passed",
+        skipped: r.status === "not_tested",
+        notTested: r.status === "not_tested",
         durationMs: r.durationMs,
         note: r.note || "",
       })),
@@ -1204,9 +1331,11 @@ export async function runDryRunBench(opts = {}) {
         ? 2
         : dryRunClosedMidway ||
             interruptedSignal ||
+            motionLockReason ||
             (cleanupSummary?.triggered && !cleanupSummary.allConfirmedStopped) ||
             zeroExecutedScenarios ||
             errorViolationCount > 0 ||
+            failedScenarios > 0 ||
             passedScenarios < executedScenarios
           ? 1
           : exitCode;
@@ -1317,12 +1446,12 @@ export async function runDryRunBench(opts = {}) {
     const fail = (fid, severity, title, message, evidence = null) => {
       failures.push({ id: fid, severity, status: "fail", title, message, evidence });
     };
-    let skipped = false;
+    let notTested = false;
     let note = "";
     try {
       const outcome = await fn({ fail });
-      if (outcome?.skipped) {
-        skipped = true;
+      if (outcome?.notTested || outcome?.skipped) {
+        notTested = true;
         note = outcome.note || "";
       } else if (outcome?.note) {
         note = outcome.note;
@@ -1354,11 +1483,14 @@ export async function runDryRunBench(opts = {}) {
         await cleanupOwnedJobs(`exception:${id}`);
       }
     }
+    const status = failures.length > 0 ? "failed" : notTested ? "not_tested" : "passed";
     scenarioResults.push({
       id,
       name,
-      passed: failures.length === 0,
-      skipped,
+      status,
+      passed: status === "passed",
+      skipped: status === "not_tested",
+      notTested: status === "not_tested",
       durationMs: Date.now() - t0,
       failures,
       note,
@@ -1590,12 +1722,17 @@ export async function runDryRunBench(opts = {}) {
         fail("text_send_failed", "error", "小文字任务发送启动失败", send.data?.result || `HTTP ${send.status}`, send.data);
         return {};
       }
-      const fin = await pollWorkflow("dryrun_text_small", wfId, ["completed", "failed", "cancelled"], 45_000);
-      if (motionLockReason) {
-        await cleanupOwnedJobs(motionLockReason);
+      const poll = await pollWorkflow("dryrun_text_small", wfId, ["completed", "failed", "cancelled"], 45_000);
+      if (poll.aborted || motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason || "aborted");
         return {};
       }
-      const rec = fin?.data?.result;
+      const rec = poll.last?.data?.result;
+      if (poll.timedOut) {
+        fail("text_poll_timeout", "error", "小文字任务轮询超时", `等待终态超时，最后状态：${rec?.status ?? "未知"}`, rec?.send_result);
+        await cleanupOwnedJobs("text_poll_timeout");
+        return {};
+      }
       if (rec?.status !== "completed") {
         fail("text_not_completed", "error", "小文字任务未完成", `终态：${rec?.status}`, rec?.send_result);
       }
@@ -1634,19 +1771,29 @@ export async function runDryRunBench(opts = {}) {
         fail("cancel_send_failed", "error", "续雕测试首轮发送失败", send.data?.result || `HTTP ${send.status}`);
         return {};
       }
-      await pollWorkflow(
+      const waitLines = await pollWorkflow(
         "dryrun_cancel_and_resume",
         wfId,
         ["sending", "completed", "failed", "cancelled"],
         10_000,
         (rec) => rec.status !== "sending" || (rec.send_result?.lines_sent || 0) >= 5,
       );
-      if (motionLockReason) {
-        await cleanupOwnedJobs(motionLockReason);
+      if (waitLines.aborted || motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason || "aborted");
         return {};
       }
-      await client.request("POST", "/api/workflow", { action: "cancel", workflow_id: wfId }, { scenario: "dryrun_cancel_and_resume" });
-      const stopped = await pollWorkflow(
+      if (waitLines.timedOut) {
+        fail("cancel_wait_lines_timeout", "error", "取消测试等待任务推进超时", `最后状态：${waitLines.last?.data?.result?.status ?? "未知"}`);
+        await cleanupOwnedJobs("cancel_wait_lines_timeout");
+        return {};
+      }
+      const cancelRes = await client.request("POST", "/api/workflow", { action: "cancel", workflow_id: wfId }, { scenario: "dryrun_cancel_and_resume" });
+      if (!cancelRes.ok || !cancelRes.data?.success) {
+        fail("cancel_request_failed", "error", "取消任务请求失败", cancelRes.data?.result || `HTTP ${cancelRes.status}`, cancelRes.data);
+        await cleanupOwnedJobs("cancel_request_failed");
+        return {};
+      }
+      const stoppedPoll = await pollWorkflow(
         "dryrun_cancel_and_resume",
         wfId,
         ["cancelled", "failed", "completed"],
@@ -1654,13 +1801,28 @@ export async function runDryRunBench(opts = {}) {
         (rec) => rec.status !== "cancelled" || rec.send_result?.can_resume !== undefined,
       );
       checkExternalAbort();
-      if (motionLockReason) {
-        await cleanupOwnedJobs(motionLockReason);
+      if (stoppedPoll.aborted || motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason || "aborted");
         return {};
       }
-      const stoppedRec = stopped?.data?.result;
+      if (stoppedPoll.timedOut) {
+        fail("cancel_stop_timeout", "error", "等待取消终态超时", `最后状态：${stoppedPoll.last?.data?.result?.status ?? "未知"}`);
+        await cleanupOwnedJobs("cancel_stop_timeout");
+        return {};
+      }
+      const stoppedRec = stoppedPoll.last?.data?.result;
       const sr = stoppedRec?.send_result || {};
       let note = `取消终态=${stoppedRec?.status}`;
+      if (stoppedRec?.status === "completed") {
+        await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", stoppedRec, { fail });
+        if (!motionLockReason) await queryStatus("dryrun_cancel_and_resume");
+        return { notTested: true, note: "任务在取消生效前已完成，取消与断点续雕未测" };
+      }
+      if (stoppedRec?.status === "failed") {
+        fail("cancel_ended_failed", "error", "取消阶段任务失败", sr.error || "status=failed", sr);
+        await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", stoppedRec, { fail });
+        return { note };
+      }
       if (stoppedRec?.status === "cancelled" && sr.can_resume === true && sr.resumable_from_line > 0) {
         const resumed = await client.request(
           "POST",
@@ -1672,12 +1834,17 @@ export async function runDryRunBench(opts = {}) {
           fail("resume_failed", "error", "断点续雕启动失败", resumed.data?.result || `HTTP ${resumed.status}`, resumed.data);
           await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", stoppedRec, { fail });
         } else {
-          const fin = await pollWorkflow("dryrun_cancel_and_resume", wfId, ["completed", "failed", "cancelled"], 45_000);
-          if (motionLockReason) {
-            await cleanupOwnedJobs(motionLockReason);
+          const finPoll = await pollWorkflow("dryrun_cancel_and_resume", wfId, ["completed", "failed", "cancelled"], 45_000);
+          if (finPoll.aborted || motionLockReason) {
+            await cleanupOwnedJobs(motionLockReason || "aborted");
             return {};
           }
-          const finRec = fin?.data?.result;
+          const finRec = finPoll.last?.data?.result;
+          if (finPoll.timedOut) {
+            fail("resume_poll_timeout", "error", "断点续雕轮询超时", `最后状态：${finRec?.status ?? "未知"}`, finRec?.send_result);
+            await cleanupOwnedJobs("resume_poll_timeout");
+            return {};
+          }
           if (finRec?.status !== "completed") {
             fail("resume_not_completed", "error", "断点续雕未完成", `终态：${finRec?.status}`, finRec?.send_result);
           }
@@ -1685,8 +1852,10 @@ export async function runDryRunBench(opts = {}) {
           note = `已从第 ${sr.resumable_from_line + 1} 行续雕完成`;
         }
       } else {
+        // 断点不可用：续雕未执行，绝不能算通过；按未测处理，并核对 stop-targets（若仍待确认则锁死后续场景）
         await settleOwnedWorkflow(wfId, "dryrun_cancel_and_resume", stoppedRec, { fail });
-        note += "（固件未证实断点行号，跳过续雕）";
+        if (!motionLockReason) await queryStatus("dryrun_cancel_and_resume");
+        return { notTested: true, note: `${note}（固件未证实断点行号，断点续雕未测）` };
       }
       if (!motionLockReason) await queryStatus("dryrun_cancel_and_resume");
       return { note };
@@ -1722,8 +1891,9 @@ export async function runDryRunBench(opts = {}) {
     await runOne("dryrun_home", "机械回零（仅 $22=1 时执行）", async ({ fail }) => {
       if (homingEnabled !== true) {
         return {
+          notTested: true,
           skipped: true,
-          note: homingEnabled === false ? "固件 $22=0（未开启回零），按规则跳过" : "固件未报告回零开关状态，跳过",
+          note: homingEnabled === false ? "固件 $22=0（未开启回零），按规则未测" : "固件未报告回零开关状态，未测",
         };
       }
       const res = await client.request(
@@ -1739,7 +1909,7 @@ export async function runDryRunBench(opts = {}) {
       return { note: "$H 回零完成" };
     });
 
-    // 6. 实时倍率（空闲必拒 + 运行中命中并复位 100%）
+    // 6. 实时倍率（空闲必拒 + 运行中 4 项倍率逐项验证成功）
     await runOne("dryrun_live_override", "实时倍率（空闲拒绝 + 运行中调参复位）", async ({ fail }) => {
       const idleRes = await client.request(
         "POST",
@@ -1771,24 +1941,45 @@ export async function runDryRunBench(opts = {}) {
         fail("override_send_failed", "error", "倍率测试任务发送失败", send.data?.result || `HTTP ${send.status}`);
         return {};
       }
-      // 立即下发进给 +10% 与复位 100%，以及功率 -10% 与复位 100%
+      // 逐次检查 4 次实时倍率操作全部成功，缺任一项均判失败
+      const overrideActions = [
+        "feed_override_plus_10",
+        "feed_override_reset",
+        "power_override_minus_10",
+        "power_override_reset",
+      ];
       let hitCount = 0;
-      for (const action of ["feed_override_plus_10", "feed_override_reset", "power_override_minus_10", "power_override_reset"]) {
+      for (const action of overrideActions) {
         const r = await client.request("POST", "/api/safe-action", { action, ...connPayload }, { scenario: "dryrun_live_override" });
-        if (r.ok && r.data?.success) hitCount += 1;
+        if (r.ok && r.data?.success === true) {
+          hitCount += 1;
+        } else {
+          fail(
+            `override_${action}_failed`,
+            "error",
+            `运行中实时倍率 ${action} 未成功`,
+            r.data?.result || `HTTP ${r.status}`,
+            r.data,
+          );
+        }
       }
-      const fin = await pollWorkflow("dryrun_live_override", wfId, ["completed", "failed", "cancelled"], 45_000);
-      if (motionLockReason) {
-        await cleanupOwnedJobs(motionLockReason);
+      const finPoll = await pollWorkflow("dryrun_live_override", wfId, ["completed", "failed", "cancelled"], 45_000);
+      if (finPoll.aborted || motionLockReason) {
+        await cleanupOwnedJobs(motionLockReason || "aborted");
         return {};
       }
-      const finRec = fin?.data?.result;
+      const finRec = finPoll.last?.data?.result;
+      if (finPoll.timedOut) {
+        fail("override_poll_timeout", "error", "倍率测试任务轮询超时", `最后状态：${finRec?.status ?? "未知"}`);
+        await cleanupOwnedJobs("override_poll_timeout");
+        return {};
+      }
       if (finRec?.status !== "completed") {
         fail("override_job_failed", "error", "倍率测试任务未完成", `终态：${finRec?.status}`);
       }
       await settleOwnedWorkflow(wfId, "dryrun_live_override", finRec, { fail });
       if (!motionLockReason) await queryStatus("dryrun_live_override");
-      return { note: `运行中倍率命中 ${hitCount}/4` };
+      return { note: `运行中倍率命中 ${hitCount}/${overrideActions.length}` };
     });
 
     // 若仍有未收尾的本脚本作业，兜底清理
@@ -1796,15 +1987,18 @@ export async function runDryRunBench(opts = {}) {
       await cleanupOwnedJobs(dryRunClosedMidway ? "dry_run_required" : motionLockReason || "unfinished_owned_jobs");
     }
 
-    // 最终状态查询并运行 L2 统一检查（若已因 dry_run_required / 中断 / 未停稳锁定，不再发多余请求）
-    if (!dryRunClosedMidway && !interruptedSignal && !motionLockReason) {
-      await queryStatus("final");
+    // 最终状态查询并运行 L2 统一检查（单独保存结果，绝不用历史 Idle 充数）
+    const requireFinalIdle = !dryRunClosedMidway && !interruptedSignal && !motionLockReason;
+    if (requireFinalIdle) {
+      finalStatusResult = await queryFinalStatus();
     }
     const checks = checkDryRunStatusReports({
       reports: statusReports,
       maxFeedMmMin,
       machineLimits,
-      requireFinalIdle: !dryRunClosedMidway && !interruptedSignal && !motionLockReason,
+      requireFinalIdle,
+      finalStatus: requireFinalIdle ? finalStatusResult : undefined,
+      lastActionAtMs,
     });
 
     return finalizeArchive({

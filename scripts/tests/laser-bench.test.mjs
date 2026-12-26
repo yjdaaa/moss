@@ -27,6 +27,7 @@ import {
   analyzeReadOnlySnapshot,
   assertReadOnlyRequest,
   createReadOnlyClient,
+  parseStatusReportText,
   runReadOnlyCheck,
 } from "../laser-bench/laser-readonly-check.mjs";
 import {
@@ -2659,4 +2660,383 @@ test("M4: 中断信号触发后立即在统一请求层锁死所有运动/续雕
     await new Promise((r) => server.close(r));
     rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("M5: 空 FS:/缺功率或速度样本绝不判通过，严格区分有效功率样本数与速度样本数", async () => {
+  // 1) parseStatusReportText 拒绝空字段变 0（Number("") === 0 漏洞）
+  const emptyFs = parseStatusReportText("<Idle|MPos:0,0,0|FS:,>");
+  assert.equal(emptyFs?.fs, null, `FS:, 绝不能解析出 0：${JSON.stringify(emptyFs)}`);
+  const missingSpindle = parseStatusReportText("<Run|MPos:1,2,0|FS:800,>");
+  assert.equal(missingSpindle?.fs, null, `FS:800, 缺功率绝不能补成 0：${JSON.stringify(missingSpindle)}`);
+  const feedOnly = parseStatusReportText("<Run|MPos:1,2,0|F:800|Ov:100,100,100>");
+  assert.equal(feedOnly?.feed, 800);
+  assert.equal(feedOnly?.spindle, null);
+  assert.equal(feedOnly?.fs, null);
+
+  // 2) 全程无 FS:/F: -> 功率与速度检查均必须失败（不得 pass）
+  const noFsChecks = checkDryRunStatusReports({
+    reports: ["<Idle|MPos:0,0,0|Ov:100,100,100>"],
+    maxFeedMmMin: 2000,
+    requireFinalIdle: false,
+  });
+  assert.equal(noFsChecks.find((c) => c.id === "dryrun_laser_power_zero")?.status, "fail");
+  assert.equal(noFsChecks.find((c) => c.id === "dryrun_feed_within_limit")?.status, "fail");
+
+  // 3) 仅有 F: 速度样本、无功率样本 -> 速度通过，但功率样本数为 0 必须判失败
+  const feedOnlyChecks = checkDryRunStatusReports({
+    reports: ["<Run|MPos:1,0,0|F:800>", "<Idle|MPos:0,0,0|F:0>"],
+    maxFeedMmMin: 2000,
+    requireFinalIdle: false,
+  });
+  assert.equal(feedOnlyChecks.find((c) => c.id === "dryrun_feed_within_limit")?.status, "pass");
+  assert.equal(feedOnlyChecks.find((c) => c.id === "dryrun_laser_power_zero")?.status, "fail");
+
+  // 4) 端到端 L2：状态报告不含 FS: 时整次不得退出 0
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m5-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        return reply(200, { success: true, result: { jobs: [] } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action") {
+        if (json.action === "status") {
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|Ov:100,100,100>" });
+        }
+        return reply(200, { success: true, result: "ok" });
+      }
+      return reply(404, { success: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const res = await runDryRunBench({
+      url: `http://127.0.0.1:${server.address().port}`,
+      runtimeDir,
+      outDir: join(tempRoot, "out-m5"),
+      host: "127.0.0.1",
+      telnetPort: 23,
+      scenarios: ["dryrun_jog_and_return_origin"],
+      log: () => {},
+    });
+    assert.notEqual(res.exitCode, 0, "无功率/速度样本时整次绝不得判通过");
+    assert.equal(res.summary.powerSampleCount, 0);
+    assert.equal(res.summary.feedSampleCount, 0);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("M6: 最终状态查询失败、解析失败或早于最后一次动作时绝不能用历史 Idle 充数通过", async () => {
+  const histReports = ["<Idle|MPos:0,0,0|FS:0,0|Ov:100,100,100>"];
+  const lastActionAtMs = 1_700_000_005_000;
+  const idleParsed = parseStatusReportText("<Idle|MPos:0,0,0|FS:0,0>");
+  for (const [label, finalStatus] of [
+    ["http_failed", { httpOk: false, apiSuccess: false, raw: "", parsed: null, queriedAtMs: lastActionAtMs + 50, error: "HTTP 500" }],
+    ["api_failed", { httpOk: true, apiSuccess: false, raw: "<Idle|MPos:0,0,0|FS:0,0>", parsed: idleParsed, queriedAtMs: lastActionAtMs + 50 }],
+    ["parse_failed", { httpOk: true, apiSuccess: true, raw: "garbage", parsed: null, queriedAtMs: lastActionAtMs + 50 }],
+    ["stale_timestamp", { httpOk: true, apiSuccess: true, raw: "<Idle|MPos:0,0,0|FS:0,0>", parsed: idleParsed, queriedAtMs: lastActionAtMs - 10 }],
+  ]) {
+    const checks = checkDryRunStatusReports({
+      reports: histReports,
+      maxFeedMmMin: 2000,
+      requireFinalIdle: true,
+      finalStatus,
+      lastActionAtMs,
+    });
+    assert.equal(
+      checks.find((c) => c.id === "dryrun_idle_after_finish")?.status,
+      "fail",
+      `${label} 绝不能借历史 Idle 通过：${JSON.stringify(checks)}`,
+    );
+  }
+
+  // 端到端 L2：前面状态查询全是 Idle，但最后一次 final 状态查询失败（HTTP 500）-> 整次必须失败
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m6-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  let statusCalls = 0;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        return reply(200, { success: true, result: { jobs: [] } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action") {
+        if (json.action === "status") {
+          statusCalls += 1;
+          // 第 1 次 precheck，第 2 次 relative_move 后，第 3 次 absolute_move 后，第 4 次 final 故意返回 500
+          if (statusCalls >= 4) {
+            return reply(500, { success: false, result: "设备超时无响应" });
+          }
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+        }
+        return reply(200, { success: true, result: "ok" });
+      }
+      return reply(404, { success: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const res = await runDryRunBench({
+      url: `http://127.0.0.1:${server.address().port}`,
+      runtimeDir,
+      outDir: join(tempRoot, "out-m6"),
+      host: "127.0.0.1",
+      telnetPort: 23,
+      scenarios: ["dryrun_jog_and_return_origin"],
+      log: () => {},
+    });
+    assert.notEqual(res.exitCode, 0, "final 状态查询失败时绝不得用历史 Idle 判通过");
+    assert.equal(res.checks.find((c) => c.id === "dryrun_idle_after_finish")?.status, "fail");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("M7: pollWorkflow 超时显式失败、断点不可用按没测（不判通过）、4 次倍率逐项校验成功", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-m7-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+
+  // M7a: 断点不可用（任务在取消生效前已完成，未执行续雕）-> 按 not_tested 处理，绝不判通过，单测该场景时 exitCode !== 0
+  {
+    let wfId = null;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          return reply(200, { success: true, result: { jobs: [] } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m7-no-resume";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          if (json.action === "cancel") return reply(200, { success: true, result: { workflow_id: wfId, status: "completed" } });
+          if (json.action === "status") {
+            return reply(200, {
+              success: true,
+              result: {
+                workflow_id: wfId,
+                status: "completed",
+                send_result: { success: true, running: false, phase: "completed", can_resume: false, lines_sent: 10, total_lines: 10 },
+              },
+            });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action" && json.action === "status") {
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-m7a"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_cancel_and_resume"],
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, "未执行续雕时绝不能退出 0");
+      assert.equal(res.summary.scenarios[0].status, "not_tested", JSON.stringify(res.summary.scenarios[0]));
+      assert.equal(res.summary.passedScenarios, 0);
+      assert.equal(res.summary.notTestedScenarios, 1);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  // M7b: 4 次实时倍率中有 2 次失败（no_active_job）-> 绝不能算通过
+  {
+    let wfId = null;
+    let idleChecked = false;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          return reply(200, { success: true, result: { jobs: [] } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m7-partial-ov";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          if (json.action === "status") {
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "completed", send_result: { success: true, running: false, phase: "completed", lines_sent: 10, total_lines: 10 } } });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action") {
+          if (json.action === "status") {
+            return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+          }
+          if (json.action === "feed_override_plus_10" && !idleChecked) {
+            idleChecked = true;
+            return reply(400, { success: false, result: "idle", detail: "no_active_job" });
+          }
+          if (json.action === "feed_override_plus_10" || json.action === "feed_override_reset") {
+            return reply(200, { success: true, result: "ok" });
+          }
+          // 后两次倍率失败
+          return reply(400, { success: false, result: "当前没有运行中任务", detail: "no_active_job" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-m7b"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_live_override"],
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0, "4 次倍率未全部成功绝不得判通过");
+      assert.equal(res.summary.scenarios[0].status, "failed", JSON.stringify(res.summary.scenarios[0]));
+      assert.equal(res.summary.passedScenarios, 0);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  // M7c: pollWorkflow 超时必须显式报错失败（且尝试清理在途作业）
+  {
+    let wfId = null;
+    let cancelSeen = false;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const json = body ? JSON.parse(body) : {};
+        const reply = (code, payload) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method === "GET" && url.pathname === "/api/system/info") {
+          return reply(200, { success: true, result: { laser_dry_run_enabled: true, laser_bench_dry_run_enforced: true, dry_run_max_feed_mm_min: 2000, laser_dry_run_effective_max_feed_mm_min: 1000 } });
+        }
+        if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+          const jobs = wfId ? [{ job_id: wfId, target: "127.0.0.1:23", state: cancelSeen ? "unknown" : "running" }] : [];
+          return reply(200, { success: true, result: { jobs } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/connection/check") {
+          return reply(200, { success: true, result: { connected: true, homing_enabled: true, machine_limits: { x_travel_mm: 300, y_travel_mm: 200 }, summary: "ok" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/text-task/generate") {
+          wfId = "wf-m7-timeout";
+          return reply(200, { success: true, result: { workflow_id: wfId, status: "preview_ready" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/workflow") {
+          if (json.action === "confirm_send") return reply(200, { success: true, result: { workflow_id: wfId, status: "sending" } });
+          if (json.action === "cancel") {
+            cancelSeen = true;
+            return reply(200, { success: true, result: { workflow_id: wfId, status: "cancelled" } });
+          }
+          if (json.action === "status") {
+            return reply(200, { success: true, result: { workflow_id: wfId, status: cancelSeen ? "cancelled" : "sending", send_result: { lines_sent: 1, total_lines: 10 } } });
+          }
+        }
+        if (req.method === "POST" && url.pathname === "/api/safe-action" && json.action === "status") {
+          return reply(200, { success: true, result: "Idle", detail: "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Ov:100,100,100>" });
+        }
+        return reply(404, { success: false });
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const res = await runDryRunBench({
+        url: `http://127.0.0.1:${server.address().port}`,
+        runtimeDir,
+        outDir: join(tempRoot, "out-m7c"),
+        host: "127.0.0.1",
+        telnetPort: 23,
+        scenarios: ["dryrun_text_small"],
+        pollTimeoutMs: 180,
+        cleanupTimeoutMs: 200,
+        log: () => {},
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.equal(res.summary.scenarios[0].status, "failed");
+      assert.ok(
+        res.scenarioResults[0].failures.some((f) => /timeout|超时/i.test(`${f.id} ${f.title} ${f.message}`)),
+        `pollWorkflow 超时必须显式记为超时失败：${JSON.stringify(res.scenarioResults[0].failures)}`,
+      );
+      assert.equal(cancelSeen, true, "超时后仍在运行的作业必须触发清理 cancel");
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  rmSync(tempRoot, { recursive: true, force: true });
 });

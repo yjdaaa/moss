@@ -1184,7 +1184,20 @@ const CHILD_TRANSLATORS = {
   },
 
   laser_dryrun: ({ childExitCode, summary }) => {
-    if (summary?.precheckBlocked === true) return childOut("not_tested", 3, "device_dryrun", 0, 0, 0, summary.precheckReason || summary.blockReason || "L2 空跑预检未通过（未触碰设备）", "确认激光机已连且空闲，并由用户在桌面手动打开空跑开关。");
+    if (summary?.precheckBlocked === true) {
+      return childOut(
+        "not_tested",
+        3,
+        "device_dryrun",
+        0,
+        0,
+        0,
+        summary.precheckReason || summary.blockReason || "L2 空跑预检未通过（未触碰设备）",
+        /请先更新\s*MOSS/.test(summary.precheckReason || "")
+          ? "请先更新 MOSS 桌面端后再运行 L2 空跑。"
+          : "确认激光机已连且空闲，并由用户在桌面手动打开空跑开关。",
+      );
+    }
     if (childExitCode === 2 || (summary?.safetyViolationCount ?? 0) > 0) {
       const total = Number(summary?.totalScenarios) || 0;
       const passed = Number(summary?.passedScenarios) || 0;
@@ -1193,11 +1206,56 @@ const CHILD_TRANSLATORS = {
     if (!summary) return childOut("error", 1, "device_dryrun", 0, 0, 0, `L2 脚本未生成 summary.json（exit=${childExitCode}）`, "检查 MOSS 运行状态与 stderr。");
     const total = Number(summary.totalScenarios) || 0;
     const passed = Number(summary.passedScenarios) || 0;
-    if (total === 0) return childOut("error", 1, "device_dryrun", 0, 0, 0, "L2 实际执行场景数为 0，拒绝判为通过", "核对 --scenario 名称与机器状态。");
-    if (childExitCode !== 0 || passed < total || (summary.errorViolationCount ?? 0) > 0) {
-      return childOut("failed", 1, "device_dryrun", total, passed, Math.max(1, total - passed), `L2 空跑存在失败场景（通过 ${passed}/${total}，一般失败 ${summary.errorViolationCount ?? 0}）`, "查看子归档 report.md。");
+    const failed = Number(summary.failedScenarios) || Math.max(0, total - passed);
+    const notTestedCount = Number(summary.notTestedScenarios ?? summary.skippedScenarios) || 0;
+    const notTestedIds = Array.isArray(summary.scenarios)
+      ? summary.scenarios.filter((s) => s.status === "not_tested" || s.notTested || s.skipped).map((s) => s.id)
+      : [];
+    if (summary.cleanup?.triggered && summary.cleanup.allConfirmedStopped === false) {
+      return childOut(
+        "failed",
+        1,
+        "device_dryrun",
+        total,
+        passed,
+        Math.max(1, failed),
+        `L2 中止清理存在 ${summary.cleanup.unconfirmedCount ?? 1} 个未确认停稳作业——机器可能仍在运动，请人工确认`,
+        "立即到激光机旁确认机器已停止并核查子归档 report.md。",
+      );
     }
-    return childOut("passed", 0, "device_dryrun", passed, passed, 0);
+    if (total === 0) {
+      if (notTestedCount > 0 && (summary.errorViolationCount ?? 0) === 0 && !summary.dryRunClosedMidway && !summary.interruptedSignal) {
+        return childOut(
+          "not_tested",
+          3,
+          "device_dryrun",
+          0,
+          0,
+          0,
+          `L2 选中场景均未测到（未测 ${notTestedCount} 项${notTestedIds.length ? `：${notTestedIds.join("、")}` : ""}），未计为通过`,
+          "核对固件能力（如 $22 回零、FluidNC 行号断点）与场景配置后重试。",
+        );
+      }
+      return childOut("error", 1, "device_dryrun", 0, 0, 0, "L2 实际执行场景数为 0，拒绝判为通过", "核对 --scenario 名称与机器状态。");
+    }
+    if (childExitCode !== 0 || passed < total || failed > 0 || (summary.errorViolationCount ?? 0) > 0) {
+      const ntNote = notTestedCount > 0 ? `，未测 ${notTestedCount} 项` : "";
+      return childOut(
+        "failed",
+        1,
+        "device_dryrun",
+        total,
+        passed,
+        Math.max(1, failed),
+        `L2 空跑存在失败场景（通过 ${passed}/${total}${ntNote}，一般失败 ${summary.errorViolationCount ?? 0}）`,
+        "查看子归档 report.md。",
+      );
+    }
+    const out = childOut("passed", 0, "device_dryrun", passed, passed, 0);
+    if (notTestedCount > 0) {
+      out.notes = [`存在未测场景（${notTestedCount} 项${notTestedIds.length ? `：${notTestedIds.join("、")}` : ""}），未计入通过。`];
+    }
+    return out;
   },
 
   voice_tts: ({ childExitCode, summary, stderr, combinedOut, cloudIncluded }) => {
@@ -1506,7 +1564,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     duration_ms: translated.status === "not_tested" ? null : elapsedMs,
     child_archive_rel: childRel,
     reason: translated.reason ? redactAiText(translated.reason, redactOpts) : null,
-    notes: baseNotes,
+    notes: [...baseNotes, ...(translated.notes || [])],
     samples,
   });
 }

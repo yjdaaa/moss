@@ -934,6 +934,65 @@ test("子脚本翻译：L1/L2 precheckBlocked→3、L2 0/0 退出 0 拦截、激
   assert.notEqual(l2Zero.status, "passed");
   assert.equal(l2Zero.exit_code, 1);
 
+  // M7: L2 全部选中场景均未测（如断点不可用/固件不支持回零）-> 如实返回 not_tested(3)
+  const l2AllNotTested = translateChildScriptOutcome({
+    kind: "laser_dryrun",
+    childExitCode: 1,
+    summary: {
+      precheckBlocked: false,
+      totalScenarios: 0,
+      passedScenarios: 0,
+      failedScenarios: 0,
+      notTestedScenarios: 1,
+      safetyViolationCount: 0,
+      errorViolationCount: 0,
+      scenarios: [{ id: "dryrun_cancel_and_resume", status: "not_tested" }],
+    },
+  });
+  assert.equal(l2AllNotTested.status, "not_tested");
+  assert.equal(l2AllNotTested.exit_code, 3);
+
+  // M7: L2 部分通过 + 部分未测 -> 透传未测备注，不隐藏未测场景
+  const l2PartialNotTested = translateChildScriptOutcome({
+    kind: "laser_dryrun",
+    childExitCode: 0,
+    summary: {
+      precheckBlocked: false,
+      totalScenarios: 5,
+      passedScenarios: 5,
+      failedScenarios: 0,
+      notTestedScenarios: 1,
+      safetyViolationCount: 0,
+      errorViolationCount: 0,
+      scenarios: [
+        { id: "dryrun_framing", status: "passed" },
+        { id: "dryrun_home", status: "not_tested" },
+      ],
+    },
+  });
+  assert.equal(l2PartialNotTested.status, "passed");
+  assert.ok(
+    (l2PartialNotTested.notes || []).some((n) => n.includes("dryrun_home")),
+    `统一命令必须如实透传未测场景说明：${JSON.stringify(l2PartialNotTested)}`,
+  );
+
+  // M2/M7: L2 存在未确认停稳作业 -> 即使其他字段正常也必须判 failed 且提示人工确认
+  const l2UnconfirmedStop = translateChildScriptOutcome({
+    kind: "laser_dryrun",
+    childExitCode: 1,
+    summary: {
+      precheckBlocked: false,
+      totalScenarios: 1,
+      passedScenarios: 0,
+      failedScenarios: 1,
+      safetyViolationCount: 0,
+      errorViolationCount: 1,
+      cleanup: { triggered: true, allConfirmedStopped: false, unconfirmedCount: 1 },
+    },
+  });
+  assert.equal(l2UnconfirmedStop.status, "failed");
+  assert.match(l2UnconfirmedStop.reason || "", /机器可能仍在运动，请人工确认/);
+
   // 激光安全违反 -> exit 2
   const l0Safety = translateChildScriptOutcome({
     kind: "laser_sim",
