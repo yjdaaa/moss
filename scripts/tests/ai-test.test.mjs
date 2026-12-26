@@ -2474,5 +2474,98 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
   } finally {
     await server.close();
     rmSync(rtDir, { recursive: true, force: true });
+
+test("laser.geometry：登记、参数校验、退出码翻译与浏览器不可用返回 not_tested（退出码 3）", () => {
+  const reg = loadRegistry();
+  const geom = reg.tests.find((t) => t.id === "laser.geometry");
+  assert.ok(geom, "缺少 laser.geometry 登记项");
+  assert.equal(geom.domain, "laser");
+  assert.equal(geom.real_device, false);
+  assert.equal(geom.may_bill, "no");
+  assert.equal(geom.evidence, "software");
+  assert.equal(geom.status, "ready");
+  assert.ok(geom.requires.includes("moss_host_binary") && geom.requires.includes("playwright_browser"));
+  assert.ok(reg.tests.some((t) => t.id === "laser.gcode"), "必须保留原有 laser.gcode");
+
+  // 参数校验
+  assert.doesNotThrow(() => parseAiTestArgs(["run", "laser.geometry", "--case", "draw_rect_outline,svg_evenodd_holes"]));
+  assert.doesNotThrow(() => parseAiTestArgs(["run", "laser.geometry", "--self-check"]));
+  assert.doesNotThrow(() => parseAiTestArgs(["run", "laser.geometry", "--svg", "demo.svg", "--style", "fill", "--width", "30"]));
+  assert.throws(() => parseAiTestArgs(["run", "laser.geometry", "--case", "unknown_case_xyz"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseAiTestArgs(["run", "laser.geometry", "--svg", "a.svg", "--style", "bad"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseAiTestArgs(["run", "laser.geometry", "--svg", "a.svg", "--case", "draw_rect_outline"]), (e) => e.exitCode === 4);
+  assert.throws(() => parseAiTestArgs(["run", "laser.geometry", "--mode", "vector"]), (e) => e.exitCode === 4);
+
+  // 子脚本结果翻译
+  const tBlocked = translateChildScriptOutcome({
+    kind: "laser_geometry",
+    childExitCode: 3,
+    summary: { precheckBlocked: true, blockReason: "缺少浏览器", nextStep: "安装 Chrome" },
+  });
+  assert.equal(tBlocked.status, "not_tested");
+  assert.equal(tBlocked.exit_code, 3);
+
+  const tZero = translateChildScriptOutcome({
+    kind: "laser_geometry",
+    childExitCode: 0,
+    summary: { status: "passed", totalCases: 0, passedCases: 0, failedCases: 0, errorCases: 0 },
+  });
+  assert.equal(tZero.status, "error");
+  assert.equal(tZero.exit_code, 1);
+
+  const tFail = translateChildScriptOutcome({
+    kind: "laser_geometry",
+    childExitCode: 1,
+    summary: { status: "failed", totalCases: 5, passedCases: 4, failedCases: 1, errorCases: 0 },
+  });
+  assert.equal(tFail.status, "failed");
+  assert.equal(tFail.exit_code, 1);
+  assert.equal(tFail.valid_samples, 5);
+
+  const tPass = translateChildScriptOutcome({
+    kind: "laser_geometry",
+    childExitCode: 0,
+    summary: { status: "passed", totalCases: 22, passedCases: 22, failedCases: 0, errorCases: 0 },
+  });
+  assert.equal(tPass.status, "passed");
+  assert.equal(tPass.exit_code, 0);
+  assert.equal(tPass.valid_samples, 22);
+
+  const tMissedSelfCheck = translateChildScriptOutcome({
+    kind: "laser_geometry",
+    childExitCode: 1,
+    summary: {
+      status: "failed",
+      totalCases: 22,
+      passedCases: 22,
+      failedCases: 0,
+      errorCases: 0,
+      selfCheck: { enabled: true, expectedCatchCount: 102, caughtCount: 101, missedCount: 1 },
+    },
+  });
+  assert.equal(tMissedSelfCheck.status, "failed");
+  assert.equal(tMissedSelfCheck.exit_code, 1);
+
+  // 浏览器不可用时 doctor 标 BLOCKED 且 run laser.geometry 返回 not_tested（退出码 3）
+  const emptyRt = makeTempDir("moss-geom-nobrowser-rt-");
+  const outDir = makeTempDir("moss-geom-nobrowser-out-");
+  try {
+    const docRes = runCli(["doctor", "--runtime-dir", emptyRt, "--json"], { MOSS_DISABLE_BROWSER: "1" });
+    assert.equal(docRes.status, 0);
+    const doc = JSON.parse(docRes.stdout);
+    const geomDoc = doc.tests.find((t) => t.id === "laser.geometry");
+    assert.equal(geomDoc.ready, false);
+    assert.ok(geomDoc.missing.some((m) => m.key === "playwright_browser"), "浏览器不可用时 doctor 必须指出缺 playwright_browser");
+
+    const runRes = runCli(["run", "laser.geometry", "--runtime-dir", emptyRt, "--out-dir", outDir, "--json"], {
+      MOSS_DISABLE_BROWSER: "1",
+    });
+    assert.equal(runRes.status, 3, `浏览器不可用必须退出码 3，实际 ${runRes.status}: ${runRes.stdout} ${runRes.stderr}`);
+    const payload = JSON.parse(runRes.stdout);
+    assert.equal(payload.status, "not_tested");
+    assert.equal(payload.exit_code, 3);
+  } finally {
+    rmSync(emptyRt, { recursive: true, force: true });
+    rmSync(outDir, { recursive: true, force: true });
   }
 });

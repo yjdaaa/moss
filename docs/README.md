@@ -12,7 +12,8 @@
 - [架构总览](developer/architecture.md)：进程与入口、crate 分层与依赖方向、HTTP/SSE/MCP 桥、设备层、存储、退出与急停路径、与早期规划稿的已知偏差。
 - [安装包与卸载规范](developer/packaging-install.md)：通用 Windows NSIS 已实施；自定义安装目录、快捷方式、升级和可选保留数据。签名、干净 VM 验收及 NV18 原生依赖许可 2026-11-15 决定不再排期。
 - [开发规范](developer/standards.md)：目录职责、代码约定、文档约定、PR 检查清单。
-- [AI 自主测试手册](../.agents/skills/moss-test/SKILL.md)：统一命令 `scripts/ai-test.mjs` 的选测、前提核查、费用与真机确认、归因与真实性要求（单测 / lint / 构建见 `scripts/verify.mjs`）。
+- [AI 自主测试手册](../.agents/skills/moss-test/SKILL.md)：统一命令 `scripts/ai-test.mjs` 的选测、前提核查、费用与真机确认、归因与真实性要求（含 `laser.geometry` 激光图形几何比对；单测 / lint / 构建见 `scripts/verify.mjs`）。
+- [激光自主测试说明](../scripts/laser-bench/README.md)：L0 模拟机、图形几何比对（画板 / SVG / 文字 / 图片）、L1 真机只读核对与 L2 真机空跑边界及归档结构。
 - [构建回执](developer/build-receipts.md)：阶段收尾与交付构建的时间、大小、SHA-256。
 - [安全入口](developer/safety.md)：改高风险代码前必读。运行时现实、高风险类别、完整发送链路的每一道门禁、已知未接线项、测试与提示词同步要求。
 - [Web API 契约](developer/api-contracts.md)：`/api/*` 与 `/v1/*` 路由的请求、响应、错误码与鉴权规则。

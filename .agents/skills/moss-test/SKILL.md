@@ -23,6 +23,7 @@ node scripts/ai-test.mjs describe ai.slot
 | --- | --- | --- |
 | 激光模拟机全套（26 场景 + 12 不变量） | `laser.sim` | 完全隔离，零费用 |
 | 刀路生成（文字/图片/画板/矩阵/向导） | `laser.gcode` | 复用 L0 的 `gen_*` 5 场景，零费用 |
+| 激光图形几何准确性比对（画板/SVG/文字/图片） | `laser.geometry` | 隔离 `moss-host` + 真实浏览器独立参照物（22 用例或 `--svg` 单文件），产出分色差异图，零费用 |
 | 界面交互 / 端到端全栈 | `ui.browser` / `ui.e2e` | Playwright 与隔离 FakeGrbl，零费用 |
 | 单模型测速与连通（8 槽） | `ai.slot` | 必带 `--slot <槽位>`；`draw_image` 只做免费账号检查 |
 | 内置语音 5 步整链（VAD→ASR→Jev→LLM→TTS） | `ai.chain` | 按需临时起本地模型（不要求语音服务已开）；优先用真人录音 |
@@ -47,6 +48,7 @@ node scripts/ai-test.mjs describe ai.slot
 | 测试类别 | 必备前提 | 谁来解决 |
 | --- | --- | --- |
 | `laser.sim` / `laser.gcode` / `ui.e2e` | 已构建 `moss-host`（`cargo build -p moss-host --release`） | AI / 开发者 |
+| `laser.geometry` | 最新已构建 `moss-host`（源码更新后须重编）+ `frontend/node_modules/playwright` + 可用 Chromium/Chrome/Edge 浏览器 | AI / 开发者 |
 | `ui.browser` / `ui.e2e` | `frontend/node_modules/playwright` 已安装 | AI / 开发者 |
 | `ai.slot` / `ai.chain` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（内置语音与官方小智模式均可开启；`ai.chain` 不要求内置语音服务运行，看 manifest `available`） | 用户 |
 | `voice.tts` | MOSS 运行中 + 开启调试注入 + 启动内置语音服务 | 用户 |
@@ -61,6 +63,9 @@ node scripts/ai-test.mjs describe ai.slot
 
 ```bash
 node scripts/ai-test.mjs run laser.gcode
+node scripts/ai-test.mjs run laser.geometry
+node scripts/ai-test.mjs run laser.geometry --self-check
+node scripts/ai-test.mjs run laser.geometry --svg demo.svg --style fill --width 40
 node scripts/ai-test.mjs run ai.slot --slot draw_image
 node scripts/ai-test.mjs run ai.slot --slot voice_llm --count 3 --accept-cost
 node scripts/ai-test.mjs run ai.chain --count 2 --accept-cost
