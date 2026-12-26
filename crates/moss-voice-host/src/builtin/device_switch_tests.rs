@@ -4367,26 +4367,12 @@ fn device_control_does_not_resurrect_prefs_when_removed_mid_flight() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mqtt_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let udp_port = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // 端口一起占住，到启动前一刻才放：逐个占、逐个放，可能重号，也可能被并行的其他测试拿走
+    let tcp = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let [ws_port, http_port, mqtt_port] =
+        [0, 1, 2].map(|i: usize| tcp[i].local_addr().unwrap().port());
+    let udp_port = udp.local_addr().unwrap().port();
     let dev_id = "30:ed:a0:a6:b4:99";
     let client_id = "cid-race-remove";
     let mut initial_prefs = std::collections::BTreeMap::new();
@@ -4414,6 +4400,7 @@ fn device_control_does_not_resurrect_prefs_when_removed_mid_flight() {
         laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
     );
     let builtin = std::sync::Arc::new(init(Some(host)).0.unwrap());
+    drop((tcp, udp));
     builtin.start().unwrap();
 
     // 先跑一次 OTA 登记并允许设备，再取常连 token
