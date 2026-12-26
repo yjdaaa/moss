@@ -6,6 +6,10 @@ MOSS 内置语音服务（见 `docs/integration/moss-native-voice-spec.md`）借
 - 只参考行为、按其行为重写的模块，在模块文档注释中注明参考来源。
 - 通过 Cargo 依赖引入的库（如 `sherpa-onnx`、`rmcp`、`opus2`；含用于 EdgeTTS MP3 解码的纯 Rust 无 C 依赖库 [`nanomp3`](https://github.com/robbie01/nanomp3) / `nanomp3-core` `0.2.0`，许可证 `MIT OR Apache-2.0`，Copyright Robert B. Langer，移植自 CC0-1.0 的 `minimp3`）许可证由各自的 crate 携带，可用 `cargo metadata` 或 `cargo about` 列出。激光刀路的多边形并集、求差与内缩外扩使用纯 Rust 库 [`i_overlay`](https://github.com/iShape-Rust/iOverlay) `9.5.0`（`MIT OR Apache-2.0`），它带入同一作者的 [`i_float`](https://github.com/iShape-Rust/iFloat) `5.1.0`、[`i_shape`](https://github.com/iShape-Rust/i_shape) `5.0.0`、[`i_tree`](https://github.com/iShape-Rust/iTree) `0.20.0`、[`i_key_sort`](https://github.com/iShape-Rust/iKeySort) `0.12.0`（均为 `MIT`），Copyright iShape-Rust / Nail Sharipov；以 Cargo 依赖引入，未修改源码。
 
+## 调试照片校验
+
+命令行摄像头测试用 [jpeg-js](https://github.com/jpeg-js/jpeg-js) 0.4.4 在内存中解码 JPEG，仅作开发依赖。BSD-3-Clause，Copyright (c) 2014, Eugene Ware。许可全文随 npm 包附于 `jpeg-js/LICENSE`。
+
 ## 随包前端字体（UI-03）
 
 Geist 与 Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，中文仍回退到系统字体。

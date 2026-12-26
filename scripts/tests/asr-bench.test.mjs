@@ -548,6 +548,12 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/debug/v1/ai/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ models: [{ provider_id: "p_alt", model_id: "alternate" }] }));
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/debug/v1/asr/transcribe") {
       transcribeHits += 1;
       seenRequests.push(body);
@@ -624,9 +630,9 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
           ok: true,
           text: "三毫米椴木刻字",
           elapsed_ms: 110 + transcribeHits * 10,
-          provider_id: "p_cloud",
+          provider_id: transcribeMode === "switch_provider" && transcribeHits === 2 ? "p_changed" : "p_cloud",
           provider_name: "假云端识别",
-          model_id: "whisper-1",
+          model_id: transcribeMode === "switch_model" && transcribeHits === 2 ? "changed" : "whisper-1",
           protocol: "openai_compat",
           source: "cloud",
           http_status: 200,
@@ -755,6 +761,22 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.equal(midSummary.counts.untested, 2);
     const midReport = readFileSync(join(midExhaustRes.archiveDir, "report.md"), "utf8");
     assert.match(midReport, /已测\s*2\s*条.*没测\s*2\s*条|未测.*2/);
+
+    for (const change of ["switch_provider", "switch_model"]) {
+      quotaRemaining = 10;
+      transcribeHits = 0;
+      transcribeMode = change;
+      const changed = await runAsrBench({
+        runtimeDir: tmp, models: "cloud,cloud:p_alt:alternate", acceptCost: true, noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(transcribeHits, 2, change + " 后不得继续发请求");
+      assert.equal(changed.exitCode, 1);
+      const summary = JSON.parse(readFileSync(join(changed.archiveDir, "summary.json"), "utf8"));
+      assert.equal(summary.stopped_early, true);
+      assert.equal(summary.counts.succeeded, 1);
+      assert.equal(summary.counts.untested, 5);
+    }
 
     // I. 部分失败（2 条中 1 成功 1 失败）绝不能算通过！
     quotaRemaining = 10;

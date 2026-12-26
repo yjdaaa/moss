@@ -1285,12 +1285,18 @@ fn senses_endpoints_reject_when_laser_or_voice_active_and_support_lan_camera() {
     .unwrap();
     let lan_calls = Arc::new(AtomicUsize::new(0));
     let lan_bg = lan_calls.clone();
+    let lan_status_calls = lan_calls.clone();
     *builtin.camera_test_overrides.lock().unwrap() = Some(TestCameraOverrides {
         permission_status: Arc::new(|| CameraPermission::NotDetermined),
         request_permission: Arc::new(|| panic!("绝不弹窗")),
         list_devices: Arc::new(|| Ok(Vec::new())),
         capture_jpeg: Arc::new(|_, _, _, _| Err(CameraError::DeviceNotFound)),
-        lan_status: Some(Arc::new(|| laser_api::VoiceCameraMjpegStatus {
+        lan_status: Some(Arc::new(move || laser_api::VoiceCameraMjpegStatus {
+            revision: Some(if lan_status_calls.load(Ordering::SeqCst) < 2 {
+                1
+            } else {
+                2
+            }),
             configured: true,
             ready: true,
             reason: None,
@@ -1362,6 +1368,16 @@ fn senses_endpoints_reject_when_laser_or_voice_active_and_support_lan_camera() {
     assert_eq!(ok_lan["ok"], true);
     assert_eq!(ok_lan["source"], "lan");
     assert_eq!(lan_calls.load(Ordering::SeqCst), 1);
+
+    // 第二次抓拍时切换 MJPEG 地址，语音授权开关未变。
+    let changed = client
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .bearer_auth(&token)
+        .json(&json!({"source":"lan"}))
+        .send()
+        .unwrap();
+    assert_eq!(changed.status(), 409);
+    assert_eq!(changed.json::<Value>().unwrap()["error"], "config_changed");
 
     builtin.shutdown();
 }
@@ -2414,6 +2430,223 @@ fn memory_extract_aborts_with_config_changed_when_colab_disabled_mid_run() {
     assert!(
         !recorded_dir.exists(),
         "config_changed 中止后临时库必须清理干净"
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round4_m4_camera_capture_invalidates_frame_on_mid_capture_policy_or_device_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 1) 只要指标不要图（include_image=false, describe=false）：
+    //    抓拍期间通过 vision_save 关闭摄像头授权（或 A->B->A 切走又切回，推进 config_epoch）-> 必须 409 config_changed
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_vision.voice_cameras.usb_enabled = true;
+        s.builtin_vision.voice_cameras.usb_device_id = "usb-ext-1".into();
+        s.builtin_vision.voice_cameras.lan_enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    builtin
+        .camera_runtime
+        .refresh_policy_cache(&builtin.settings_file(), &builtin.settings().builtin_vision);
+
+    let builtin_for_capture = builtin.clone();
+    let scenario = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    let scenario_cap = scenario.clone();
+    *builtin.camera_test_overrides.lock().unwrap() = Some(TestCameraOverrides {
+        permission_status: Arc::new(|| CameraPermission::Authorized),
+        request_permission: Arc::new(|| panic!("绝不弹窗")),
+        list_devices: Arc::new(|| {
+            Ok(vec![
+                LocalCameraDevice {
+                    id: "usb-ext-1".into(),
+                    name: "USB Cam 1".into(),
+                    kind: CameraDeviceKind::ExternalUsb,
+                    transport_detail: Some("usb".into()),
+                },
+                LocalCameraDevice {
+                    id: "usb-ext-2".into(),
+                    name: "USB Cam 2".into(),
+                    kind: CameraDeviceKind::ExternalUsb,
+                    transport_detail: Some("usb".into()),
+                },
+            ])
+        }),
+        capture_jpeg: Arc::new(move |_, _, _, _| {
+            match scenario_cap.load(Ordering::Acquire) {
+                1 => {
+                    // 场景 1：仅要指标；抓拍途中关掉 USB 再打开同设备（ABA 切换，仅靠比对值会被骗过，必须靠 config_epoch 拦截）
+                    builtin_for_capture
+                        .vision_save(&json!({"voice_cameras": {"usb_enabled": false}}))
+                        .unwrap();
+                    builtin_for_capture
+                        .vision_save(&json!({"voice_cameras": {"usb_enabled": true}}))
+                        .unwrap();
+                }
+                2 => {
+                    // 场景 2：include_image=true；抓拍途中把摄像头换成 usb-ext-2（模拟切换外置摄像头并刷新策略/代次）
+                    moss_voice::settings::update_voice(&builtin_for_capture.settings_file(), |s| {
+                        s.builtin_vision.voice_cameras.usb_device_id = "usb-ext-2".into();
+                        Ok(())
+                    })
+                    .unwrap();
+                    builtin_for_capture.camera_runtime.refresh_policy_cache(
+                        &builtin_for_capture.settings_file(),
+                        &builtin_for_capture.settings().builtin_vision,
+                    );
+                    builtin_for_capture.camera_runtime.bump_config_epoch();
+                }
+                3 => {
+                    // 场景 3：describe=true；抓拍途中通过 vision_save 关闭摄像头授权
+                    builtin_for_capture
+                        .vision_save(&json!({"voice_cameras": {"usb_enabled": false}}))
+                        .unwrap();
+                }
+                _ => {}
+            }
+            Ok(CapturedFrame {
+                jpeg_bytes: make_textured_jpeg(),
+                width: 160,
+                height: 120,
+            })
+        }),
+        lan_status: None,
+        lan_snapshot: None,
+    });
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+
+    // 场景 1：仅指标（include_image=false, describe=false），抓拍途中发生 ABA 变更 -> 必须 409 config_changed
+    let res1 = blocking_client()
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"source": "usb", "include_image": false, "describe": false}))
+        .send()
+        .unwrap();
+    let status1 = res1.status();
+    let body1: Value = res1.json().unwrap();
+    assert_eq!(
+        status1, 409,
+        "M4(场景1 仅指标 ABA 变更)：抓拍后必须校验 config_epoch 与授权，不能放行 200：{body1}"
+    );
+    assert_eq!(body1["error"], "config_changed");
+
+    // 场景 2：include_image=true，抓拍途中换摄像头 -> 必须 409 config_changed 且绝不返回照片
+    scenario.store(2, Ordering::Release);
+    builtin.grant_debug_camera_view().unwrap();
+    let res2 = blocking_client()
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"source": "usb", "include_image": true, "describe": false}))
+        .send()
+        .unwrap();
+    let status2 = res2.status();
+    let body2: Value = res2.json().unwrap();
+    assert_eq!(
+        status2, 409,
+        "M4(场景2 换摄像头)：include_image=true 必须作废并返回 409：{body2}"
+    );
+    assert_eq!(body2["error"], "config_changed");
+    assert!(
+        body2.get("image").is_none(),
+        "M4(场景2)：作废响应绝不能包含照片：{body2}"
+    );
+
+    // 场景 3：describe=true，抓拍途中关闭摄像头授权 -> 必须 409 config_changed 且 0 次识图模型外发
+    let (vision_url, vision_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "application/json",
+        json!({"choices": [{"message": {"content": "木块"}, "finish_reason": "stop"}]}).to_string(),
+        Duration::from_millis(200),
+    );
+    super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceVision,
+        ProviderProtocolFamily::LocalGateway,
+        &vision_url,
+        Some("sk-vis-m4"),
+        "vis-m4",
+        SlotExtras::default(),
+    );
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        s.builtin_vision.voice_cameras.usb_enabled = true;
+        s.builtin_vision.voice_cameras.usb_device_id = "usb-ext-1".into();
+        Ok(())
+    })
+    .unwrap();
+    builtin
+        .camera_runtime
+        .refresh_policy_cache(&builtin.settings_file(), &builtin.settings().builtin_vision);
+    scenario.store(3, Ordering::Release);
+    builtin.grant_debug_camera_view().unwrap();
+    let res3 = blocking_client()
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"source": "usb", "describe": true, "accept_cost": true}))
+        .send()
+        .unwrap();
+    let status3 = res3.status();
+    let body3: Value = res3.json().unwrap();
+    assert_eq!(
+        status3, 409,
+        "M4(场景3 抓拍途中关摄像头)：送识图模型前必须复核并返 409：{body3}"
+    );
+    assert_eq!(body3["error"], "config_changed");
+    assert_eq!(builtin.debug_camera_view_grant_status()["granted"], false);
+    assert_eq!(
+        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
+        1
+    );
+    assert_eq!(
+        vision_hits.load(Ordering::SeqCst),
+        0,
+        "M4(场景3)：摄像头授权关闭后绝不能把照片送给识图模型"
+    );
+
+    // 场景 4：describe=true & include_image=true，识图模型推理期间（返回前）用户关掉摄像头授权 -> 返回前复核必须返 409 且不回传照片
+    builtin
+        .vision_save(&json!({"voice_cameras": {"usb_enabled": true}}))
+        .unwrap();
+    scenario.store(4, Ordering::Release);
+    builtin.grant_debug_camera_view().unwrap();
+    let builtin_mid_vision = builtin.clone();
+    let vision_hits_before4 = vision_hits.load(Ordering::SeqCst);
+    let revoker = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while vision_hits.load(Ordering::SeqCst) == vision_hits_before4
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        builtin_mid_vision
+            .vision_save(&json!({"voice_cameras": {"usb_enabled": false}}))
+            .unwrap();
+    });
+    let res4 = blocking_client()
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(
+            &json!({"source": "usb", "include_image": true, "describe": true, "accept_cost": true}),
+        )
+        .send()
+        .unwrap();
+    revoker.join().unwrap();
+    let status4 = res4.status();
+    let body4: Value = res4.json().unwrap();
+    assert_eq!(
+        status4, 409,
+        "M4(场景4 返回前关摄像头)：识图期间撤销摄像头授权后，返回前复核必须返 409 不回传照片：{body4}"
+    );
+    assert_eq!(body4["error"], "config_changed");
+    assert!(
+        body4.get("image").is_none(),
+        "M4(场景4)：返回前作废绝不能回传照片：{body4}"
     );
 
     builtin.shutdown();

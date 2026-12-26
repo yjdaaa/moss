@@ -104,11 +104,8 @@ export function redactText(raw, opts = {}) {
   out = out.replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[REDACTED]");
   out = out.replace(/\b(?:dpapi-user-v1|keychain-user-v1):[A-Za-z0-9+/=_-]+/g, "[REDACTED]");
   // 本机绝对路径（macOS / Linux / Windows，含 JSON 双反斜杠与正斜杠形式）
-  out = out.replace(/(?:\/Users|\/home|\/var\/folders|\/private\/var|\/tmp)\/[^\s"'<>`,;)\]]+/g, "<path>");
-  out = out.replace(
-    /\b[A-Za-z]:(?:\\\\|\\|\/)(?:Users|Documents and Settings|ProgramData|Temp|Windows)[^\s"'<>`,;)\]]*/gi,
-    "<path>",
-  );
+  out = out.replace(/(?:\/Users|\/home|\/Volumes|\/mnt|\/media|\/var\/folders|\/private\/var|\/tmp)\/[^\s"'<>`,;)\]]+/g, "<path>");
+  out = out.replace(/(?:\b[A-Za-z]:[\\/]|\\\\+|(?<!:)\/\/(?=[^/\s]+\/))[^\s"'<>+,;)\]]+/g, "<path>");
   return out;
 }
 

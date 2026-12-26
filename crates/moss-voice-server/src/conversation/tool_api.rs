@@ -358,7 +358,14 @@ impl DeviceTools {
         self.names.get(name).map(String::as_str)
     }
 
-    pub(crate) async fn call(&self, original: &str, arguments: &str) -> ToolOutcome {
+    pub(crate) async fn call(
+        &self,
+        original: &str,
+        arguments: &str,
+        context: &ToolContext,
+        simulated: bool,
+        tickets: Option<&Arc<crate::vision::SimulatedCameraExplainTickets>>,
+    ) -> ToolOutcome {
         let arguments = if arguments.trim().is_empty() {
             "{}"
         } else {
@@ -366,6 +373,17 @@ impl DeviceTools {
         };
         let Ok(arguments) = serde_json::from_str::<Value>(arguments) else {
             return ToolOutcome::Reply(format!("调用设备工具 {original} 的参数不是合法的 JSON"));
+        };
+        // 统一选源和旧设备工具都在这里实际下发。主机镜头不会走到此处。
+        let _lease = if original == "self.camera.take_photo"
+            && let Some(tickets) = tickets
+        {
+            match tickets.dispatch(&context.device_id, &context.session_id, simulated) {
+                Ok(lease) => lease,
+                Err(reason) => return ToolOutcome::Reply(reason.into()),
+            }
+        } else {
+            None
         };
         let (reply, result) = oneshot::channel();
         if self

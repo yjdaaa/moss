@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 调试拍照撤权即作废，修复静音注入打断真实回答与云端识别混算
+
+- **现象**：换摄像头、撤权或工具中断后旧照片仍可能送识图，缺图误报成功。静音注入可能打断下次回答，真实轮中途开窗漏查授权，识别对比可能混算，响应和归档可能泄露名称或路径。
+- **根因与修复**：调试抓拍按授权代次和设备复核，许可与预扣不退。仅小智拍照签发单次上传票据并拒收迟到照片，验图不存图。注入标记与代次一同清理，真实轮仍复查授权。识别名称脱敏，逐条核对模型与供应商，归档参数按白名单保留。24 小时 100 次仅限可能收费的模型请求，下载合成结果不计。
+- **验证**：9 项回归先红后绿，含 `silent_injection_does_not_interrupt_the_next_real_answer_on_debug_disable`、撤权换机、迟到上传、缺图及跨平台路径。仅用临时目录和假服务，未连真机或付费接口。
+- **关联**：`moss-voice-host::builtin::{ai_test_senses,ai_test_asr,camera_host}`、`laser-api::camera`、`moss-voice-server::{session,conversation,vision}`、`scripts/ai-test.mjs`、`scripts/voice-bench/asr-bench.mjs`、内置语音技术书 n262。
+
 ### 云端语音识别对比改走本机调试入口计入百次上限，补齐漏测与结果契约校验
 
 - **现象**：`scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs` 的云端语音识别绕开本机 AI 调试入口，直接读 `settings.json` 与 `moss.sqlite` 密钥外发，不计入 24 小时 100 次配额；同时 `voice.asr` 在点名模型漏跑、部分样本失败、返回缺 `text` 字段或空文字时可能误报通过。

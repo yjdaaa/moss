@@ -168,6 +168,38 @@ impl HostCameraRuntime {
         vision.voice_cameras
     }
 
+    /// 抓拍返回后复核授权配置代次与最新生效策略，防止抓拍途中用户关开关、换设备或禁用工具导致旧帧流入视觉模型。
+    pub(super) fn verify_post_capture_policy(
+        &self,
+        policy_provider: &VoiceCamerasPolicyProvider,
+        kind: HostCameraKind,
+        start_epoch: u64,
+        expected_usb_id: Option<&str>,
+    ) -> Result<(), HostCameraError> {
+        if self.shutdown_cancel.load(Ordering::Acquire) {
+            return Err(HostCameraError::Unavailable("抓拍已取消".into()));
+        }
+        if self.config_epoch() != start_epoch {
+            return Err(HostCameraError::Unavailable(
+                "摄像头设置已更改，本次抓拍已作废".into(),
+            ));
+        }
+        let latest = policy_provider();
+        let still_authorized = match kind {
+            HostCameraKind::Lan => latest.lan_enabled,
+            HostCameraKind::Usb => {
+                latest.usb_enabled
+                    && expected_usb_id.is_some_and(|id| latest.usb_device_id.trim() == id)
+            }
+        };
+        if !still_authorized {
+            return Err(HostCameraError::Unavailable(
+                "摄像头设置已更改，本次抓拍已作废".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn clear_last_capture(&self) {
         if let Ok(mut slot) = self.last_capture.lock() {
             *slot = None;
@@ -591,37 +623,6 @@ impl DesktopCameraHost {
         }
     }
 
-    /// 抓拍返回后复核授权配置代次与最新生效策略，防止抓拍途中用户关开关、换设备或禁用工具导致旧帧流入视觉模型。
-    fn verify_post_capture_policy(
-        &self,
-        kind: HostCameraKind,
-        start_epoch: u64,
-        expected_usb_id: Option<&str>,
-    ) -> Result<(), HostCameraError> {
-        if self.runtime.shutdown_cancel.load(Ordering::Acquire) {
-            return Err(HostCameraError::Unavailable("抓拍已取消".into()));
-        }
-        if self.runtime.config_epoch() != start_epoch {
-            return Err(HostCameraError::Unavailable(
-                "摄像头设置已更改，本次抓拍已作废".into(),
-            ));
-        }
-        let latest = (self.policy_provider)();
-        let still_authorized = match kind {
-            HostCameraKind::Lan => latest.lan_enabled,
-            HostCameraKind::Usb => {
-                latest.usb_enabled
-                    && expected_usb_id.is_some_and(|id| latest.usb_device_id.trim() == id)
-            }
-        };
-        if !still_authorized {
-            return Err(HostCameraError::Unavailable(
-                "摄像头设置已更改，本次抓拍已作废".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// 供 `availability` 使用的 2 秒只读设备列表缓存（绝不亮灯、绝不弹授权框）。
     fn list_devices_cached(&self) -> Result<Vec<LocalCameraDevice>, CameraError> {
         if let Ok(guard) = self.runtime.device_cache.lock()
@@ -788,7 +789,12 @@ impl HostCameraSource for DesktopCameraHost {
                     if cancel.load(Ordering::Acquire) {
                         return Err(HostCameraError::Unavailable("抓拍已取消".into()));
                     }
-                    self.verify_post_capture_policy(HostCameraKind::Lan, start_epoch, None)?;
+                    self.runtime.verify_post_capture_policy(
+                        &self.policy_provider,
+                        HostCameraKind::Lan,
+                        start_epoch,
+                        None,
+                    )?;
                     let frame = HostCameraFrame {
                         kind: HostCameraKind::Lan,
                         mime: "image/jpeg".to_owned(),
@@ -875,7 +881,8 @@ impl HostCameraSource for DesktopCameraHost {
                     if cancel.load(Ordering::Acquire) {
                         return Err(HostCameraError::Unavailable("抓拍已取消".into()));
                     }
-                    self.verify_post_capture_policy(
+                    self.runtime.verify_post_capture_policy(
+                        &self.policy_provider,
                         HostCameraKind::Usb,
                         start_epoch,
                         Some(&expected_usb_id),

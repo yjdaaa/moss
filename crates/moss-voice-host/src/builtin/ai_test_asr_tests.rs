@@ -276,7 +276,7 @@ fn asr_transcribe_validates_explicit_candidate_and_rejects_unregistered_model() 
     );
     let (alt_pid, _, _) = super::super::registry_bridge::test_create_registry_provider(
         &host,
-        "alt-asr-gw",
+        "https://private-asr.example/test",
         ProviderProtocolFamily::LocalGateway,
         &alt_url,
         Some("sk-alt-asr-key"),
@@ -325,6 +325,7 @@ fn asr_transcribe_validates_explicit_candidate_and_rejects_unregistered_model() 
     assert_eq!(body["ok"], true);
     assert_eq!(body["text"], "候选模型输出");
     assert_eq!(body["provider_id"], alt_pid);
+    assert_eq!(body["provider_name"], alt_pid);
     assert_eq!(body["model_id"], "whisper-alt");
     assert_eq!(body["source"], "local_gateway");
     assert_eq!(body["http_status"], 200);
@@ -374,13 +375,19 @@ fn asr_transcribe_matches_real_dialog_parity_handles_empty_text_and_never_retrie
         }
     });
 
-    super::super::registry_bridge::test_bind_quick_slot(
+    let (pid, scope, _) = super::super::registry_bridge::test_create_registry_provider(
         &host,
-        ModelSlotKind::VoiceAsr,
+        "https://private-asr.example/test",
         ProviderProtocolFamily::LocalGateway,
         &fake_url,
         Some("sk-parity-test-key-0001"),
+    );
+    super::super::registry_bridge::test_bind_registry_slot(
+        &host,
+        ModelSlotKind::VoiceAsr,
+        &pid,
         "whisper-1",
+        scope,
         SlotExtras::default(),
     );
 
@@ -389,6 +396,16 @@ fn asr_transcribe_matches_real_dialog_parity_handles_empty_text_and_never_retrie
 
     // 1. 传入 24 kHz WAV -> 服务端应重采样为 16 kHz，带上 language="zh" 与热词，并在 notes 说明差异
     let wav_24k = synthetic_wav_b64(24_000, 300);
+    let no_cost = client
+        .post(format!("{base}/debug/v1/asr/transcribe"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"audio_wav_base64":wav_24k}))
+        .send()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(no_cost["error"], "cost_not_accepted");
+    assert!(!no_cost.to_string().contains("private-asr"));
     let ok_res = client
         .post(format!("{base}/debug/v1/asr/transcribe"))
         .header("Authorization", format!("Bearer {token}"))
@@ -468,6 +485,9 @@ fn asr_transcribe_matches_real_dialog_parity_handles_empty_text_and_never_retrie
     );
     assert_eq!(err_json["quota"]["reserved"], 3);
     assert_eq!(err_json["quota"]["remaining"], 97);
+    for result in [ok_json, empty_json, err_json] {
+        assert_eq!(result["provider_name"], pid);
+    }
 
     builtin.shutdown();
 }

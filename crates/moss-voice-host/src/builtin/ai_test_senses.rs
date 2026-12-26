@@ -37,7 +37,7 @@ use moss_voice_server::person_context::{
     calibrate, classify_template_scores, normalize_embedding_192,
     score_embedding_against_templates,
 };
-use moss_voice_server::{LAN_CAPTURE_TIMEOUT, ToolContext, USB_CAPTURE_TIMEOUT};
+use moss_voice_server::{HostCameraKind, LAN_CAPTURE_TIMEOUT, ToolContext, USB_CAPTURE_TIMEOUT};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -201,6 +201,12 @@ pub(super) struct CameraViewGrant {
     pub(super) token_sha256: String,
     pub(super) granted_at: u64,
     pub(super) expires_at: u64,
+}
+
+#[derive(PartialEq)]
+enum DebugCameraSource {
+    Usb(String),
+    Lan(u64),
 }
 
 #[derive(Debug, Deserialize)]
@@ -554,7 +560,7 @@ pub(super) async fn post_camera_capture(
     })
     .await
     {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err(reject)) => reject.into_response(),
         Err(_) => DebugApiReject::new(
             500,
@@ -877,7 +883,7 @@ impl BuiltinVoice {
     fn check_debug_lan_camera(
         &self,
         vc: &moss_voice::settings::BuiltinVoiceCameras,
-    ) -> Result<(), DebugApiReject> {
+    ) -> Result<u64, DebugApiReject> {
         let st = self.lan_camera_mjpeg_status();
         if !vc.lan_enabled {
             return Err(DebugApiReject::new(
@@ -888,7 +894,7 @@ impl BuiltinVoice {
                 false,
             ));
         }
-        if !st.configured || !st.ready {
+        let Some(revision) = st.revision.filter(|_| st.configured && st.ready) else {
             return Err(DebugApiReject::new(
                 409,
                 "camera_lan_not_ready",
@@ -901,21 +907,21 @@ impl BuiltinVoice {
                 "请在 MOSS 桌面端「摄像头 › 局域网视频」检查局域网摄像头地址与网络连通状态。",
                 false,
             ));
-        }
-        Ok(())
+        };
+        Ok(revision)
     }
 
     fn resolve_debug_camera_source(
         &self,
         requested: &str,
         vc: &moss_voice::settings::BuiltinVoiceCameras,
-    ) -> Result<(&'static str, Option<String>), DebugApiReject> {
-        let usb = self.check_debug_usb_camera(vc);
-        let lan = self.check_debug_lan_camera(vc);
+    ) -> Result<DebugCameraSource, DebugApiReject> {
         match requested {
-            "usb" => usb.map(|id| ("usb", Some(id))),
-            "lan" => lan.map(|()| ("lan", None)),
+            "usb" => self.check_debug_usb_camera(vc).map(DebugCameraSource::Usb),
+            "lan" => self.check_debug_lan_camera(vc).map(DebugCameraSource::Lan),
             "auto" => {
+                let usb = self.check_debug_usb_camera(vc);
+                let lan = self.check_debug_lan_camera(vc);
                 // 内置/虚拟摄像头绑定违规绝不静默跳过
                 if let Err(ref rej) = usb
                     && rej.code == "camera_builtin_forbidden"
@@ -933,18 +939,18 @@ impl BuiltinVoice {
                     }
                 };
                 if prefer_lan {
-                    if lan.is_ok() {
-                        return Ok(("lan", None));
+                    if let Ok(revision) = lan {
+                        return Ok(DebugCameraSource::Lan(revision));
                     }
                     if let Ok(id) = usb {
-                        return Ok(("usb", Some(id)));
+                        return Ok(DebugCameraSource::Usb(id));
                     }
                 } else {
                     if let Ok(id) = usb {
-                        return Ok(("usb", Some(id)));
+                        return Ok(DebugCameraSource::Usb(id));
                     }
-                    if lan.is_ok() {
-                        return Ok(("lan", None));
+                    if let Ok(revision) = lan {
+                        return Ok(DebugCameraSource::Lan(revision));
                     }
                 }
                 if let Err(ref rej) = usb
@@ -1048,7 +1054,7 @@ impl BuiltinVoice {
         req: DebugCameraCaptureRequest,
         cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<Value, DebugApiReject> {
+    ) -> Result<Response, DebugApiReject> {
         let requested_source = req
             .source
             .as_deref()
@@ -1099,11 +1105,55 @@ impl BuiltinVoice {
             ));
         }
 
+        let start_epoch = self.camera_runtime.config_epoch();
         let settings = self.settings();
-        let (chosen_source, usb_device_id) = self.resolve_debug_camera_source(
+        let chosen_source = self.resolve_debug_camera_source(
             requested_source,
             &settings.builtin_vision.voice_cameras,
         )?;
+
+        let policy_provider = self.voice_cameras_policy_provider();
+        let verify_camera = |expected_plan: Option<&ResolvedVisionPlan>| {
+            let (kind, usb_id) = match &chosen_source {
+                DebugCameraSource::Usb(id) => (HostCameraKind::Usb, Some(id.as_str())),
+                DebugCameraSource::Lan(_) => (HostCameraKind::Lan, None),
+            };
+            // 重新选源覆盖系统权限、自动选源及独立于语音设置的 MJPEG 修订号。
+            // 枚举设备可能阻塞，最后再读授权与代次，防止切走又切回。
+            let latest = self
+                .camera_runtime
+                .cached_vision_camera_settings(&self.settings_file());
+            let source = self.resolve_debug_camera_source(requested_source, &latest);
+            if let Some(plan) = expected_plan {
+                let latest_settings = self.settings();
+                let latest_plan = self.resolve_debug_vision_plan(&latest_settings).ok();
+                if latest_plan.as_ref() != Some(plan) {
+                    return Err(DebugApiReject::new(
+                        409,
+                        "config_changed",
+                        "拍照或启动模型期间识图配置已变更或停用，已中止本次识图外发（一次性看图许可与配额预扣不退）",
+                        "请确认最新识图配置并在桌面重新点击「允许 AI 看下一张照片」后再试。",
+                        true,
+                    ));
+                }
+            }
+            if source.ok().as_ref() != Some(&chosen_source)
+                || self
+                    .camera_runtime
+                    .verify_post_capture_policy(&policy_provider, kind, start_epoch, usb_id)
+                    .is_err()
+                || self.camera_runtime.config_epoch() != start_epoch
+            {
+                return Err(DebugApiReject::new(
+                    409,
+                    "config_changed",
+                    "摄像头来源、设备或授权已变更，本次抓拍已作废",
+                    "请确认摄像头设置后重试。已消费的看图许可和预扣配额不退。",
+                    false,
+                ));
+            }
+            session.verify_active()
+        };
 
         let vision_plan = if req.describe {
             let plan = self.resolve_debug_vision_plan(&settings)?;
@@ -1167,14 +1217,14 @@ impl BuiltinVoice {
 
         let cancel_bridge = WatchToAtomicCancelGuard::spawn(cancel_rx.clone());
         let cancel_flag = cancel_bridge.flag();
-        let captured = match chosen_source {
-            "usb" => self.capture_usb_camera_frame_authorized_only(
-                usb_device_id.as_deref().unwrap_or(""),
-                USB_CAPTURE_TIMEOUT,
-                &cancel_flag,
-            ),
-            "lan" => self.capture_lan_camera_frame(LAN_CAPTURE_TIMEOUT, &cancel_flag),
-            _ => unreachable!(),
+        verify_camera(None)?;
+        let captured = match &chosen_source {
+            DebugCameraSource::Usb(id) => {
+                self.capture_usb_camera_frame_authorized_only(id, USB_CAPTURE_TIMEOUT, &cancel_flag)
+            }
+            DebugCameraSource::Lan(_) => {
+                self.capture_lan_camera_frame(LAN_CAPTURE_TIMEOUT, &cancel_flag)
+            }
         };
         drop(cancel_bridge);
 
@@ -1207,6 +1257,7 @@ impl BuiltinVoice {
             )
         })?;
 
+        verify_camera(None)?;
         let quality = analyze_captured_jpeg(&frame.jpeg_bytes);
         let mut overall_ok = quality.ok;
 
@@ -1279,18 +1330,7 @@ impl BuiltinVoice {
                         false,
                     ));
                 }
-                session.verify_active()?;
-                let latest_settings = self.settings();
-                let latest_plan = self.resolve_debug_vision_plan(&latest_settings).ok();
-                if latest_plan.as_ref() != Some(&plan) {
-                    return Err(DebugApiReject::new(
-                        409,
-                        "config_changed",
-                        "拍照或启动模型期间识图配置已变更或停用，已中止本次识图外发（一次性看图许可与配额预扣不退）",
-                        "请确认最新识图配置并在桌面重新点击「允许 AI 看下一张照片」后再试。",
-                        true,
-                    ));
-                }
+                verify_camera(Some(&plan))?;
                 match provider_res {
                     Err((code, msg)) => {
                         overall_ok = false;
@@ -1386,7 +1426,7 @@ impl BuiltinVoice {
             Value::Null
         };
 
-        Ok(json!({
+        let response = Json(json!({
             "ok": overall_ok,
             "source": frame.source,
             "device_name": sanitize_camera_display_label(&frame.device_name),
@@ -1400,6 +1440,9 @@ impl BuiltinVoice {
             "consent_consumed": consent_consumed,
             "quota": quota_after,
         }))
+        .into_response();
+        verify_camera(None)?;
+        Ok(response)
     }
 
     // ---------- B. 声纹只读校验 ----------

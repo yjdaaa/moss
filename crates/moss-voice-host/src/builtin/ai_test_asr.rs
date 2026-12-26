@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::ai_test::{
     CancelOnDrop, DebugApiReject, HostAiTestState, VerifiedDebugBytes,
-    scrub_and_truncate_debug_text, slot_may_bill_and_reserve,
+    sanitize_debug_provider_name, scrub_and_truncate_debug_text, slot_may_bill_and_reserve,
 };
 use super::chain_test::decode_wav_base64_to_pcm_16k;
 use super::registry_bridge::{CloudAsrClient, build_cloud_voice_asr_client};
@@ -353,7 +353,10 @@ impl BuiltinVoice {
             return Ok(ResolvedDebugAsrTarget {
                 registry_revision: rev,
                 provider_id: outbound.provider_id.clone(),
-                provider_name: outbound.provider_name.clone(),
+                provider_name: sanitize_debug_provider_name(
+                    &outbound.provider_name,
+                    &outbound.provider_id,
+                ),
                 model_id: matched.model_id,
                 protocol: outbound.protocol,
                 effective_url: outbound.effective_url.clone(),
@@ -436,7 +439,10 @@ impl BuiltinVoice {
         Ok(ResolvedDebugAsrTarget {
             registry_revision: rev,
             provider_id: target.outbound.provider_id.clone(),
-            provider_name: target.outbound.provider_name.clone(),
+            provider_name: sanitize_debug_provider_name(
+                &target.outbound.provider_name,
+                &target.outbound.provider_id,
+            ),
             model_id: target.model_id,
             protocol: target.outbound.protocol,
             effective_url: target.outbound.effective_url.clone(),
