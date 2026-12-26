@@ -511,3 +511,95 @@ test("useTrackedJob：跟踪 workflow 与 calibration、响应顶栏急停认领
     }
   });
 });
+
+test("A3 useTrackedJob：接入 launch_id 轮询——未启动时保留状态未知提示，unknown 先作废确认后才解锁", async () => {
+  const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
+  const { jobSafetyNotice } = await ssrLoadModule("/src/approvalJobMonitor.js");
+
+  await withMockBrowser({}, async ({ win }) => {
+    const calls = [];
+    const alerts = [];
+    const notStartedCalls = [];
+    let statusPhase = "materializing";
+    let pollFetch = null;
+    let pollOnRes = null;
+
+    const host = createHookHost(() =>
+      useTrackedJob({
+        eventTarget: win,
+        onNotStarted: (j) => notStartedCalls.push(j),
+        postJsonFn: async (url, body) => {
+          calls.push({ url, body });
+          if (url === "/api/launches/void") {
+            return {
+              ok: true,
+              data: {
+                success: true,
+                result: { launch_id: body.launch_id, state: "voided", voided: true },
+              },
+            };
+          }
+          return {
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                workflow_id: body.workflow_id,
+                status: "preview_ready",
+                launch: { launch_id: body.launch_id, state: statusPhase, voided: false },
+              },
+            },
+          };
+        },
+        showAlertFn: async (msg, opts) => {
+          alerts.push({ msg, opts });
+        },
+        startPollingFn: (fetchFn, onResult) => {
+          pollFetch = fetchFn;
+          pollOnRes = onResult;
+          return () => {};
+        },
+      }),
+    );
+
+    try {
+      host.render({});
+      const launchId = `lnch-${Date.now()}-a3track01`;
+      host.current().start({
+        kind: "workflow",
+        id: "wf-a3-1",
+        status: "sending",
+        target: "127.0.0.1:2301",
+        connectionLost: true,
+        launchId,
+        awaitingLaunch: true,
+      });
+      await flushTick(10);
+
+      // 1. 后端仍在落盘（返回 preview_ready + materializing）：绝不丢“状态未知”警告、绝不解锁
+      const r1 = await pollFetch();
+      pollOnRes(r1);
+      await flushTick(10);
+      assert.equal(host.current().job?.id, "wf-a3-1");
+      assert.equal(host.current().job?.connectionLost, true, "A3：必须保留状态未知警告");
+      assert.match(jobSafetyNotice(host.current().job), /状态未知/);
+      assert.equal(calls.at(-1)?.body?.launch_id, launchId);
+
+      // 2. 后端说不认识该启动编号（unknown）：必须先请求 /api/launches/void，确认 voided 后才解锁并回调 onNotStarted
+      statusPhase = "unknown";
+      const r2 = await pollFetch();
+      pollOnRes(r2);
+      await flushTick(10);
+      assert.ok(
+        calls.some((c) => c.url === "/api/launches/void" && c.body.launch_id === launchId),
+        "A3：后端返回 unknown 时必须先请求原子作废",
+      );
+      assert.equal(host.current().job, null, "A3：确认作废后必须解锁关闭进度层");
+      assert.equal(notStartedCalls.length, 1);
+      assert.equal(notStartedCalls[0].id, "wf-a3-1");
+      assert.ok(alerts.some((a) => /没有发出去.*可以重试/.test(a.msg)));
+    } finally {
+      host.unmount();
+    }
+  });
+});

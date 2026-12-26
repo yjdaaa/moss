@@ -1462,7 +1462,7 @@ test("【安全】试刻空跑确认框防真出光：确认框开着期间空�
   }
 });
 
-test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口返回 prepared 后结清急停并恢复可重试，查不到仍维持结果未知", async () => {
+test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/unknown 均不解锁，后端原子作废后才结清并恢复重试", async () => {
   const prevWin = globalThis.window;
   const prevLocal = globalThis.localStorage;
   const prevSession = globalThis.sessionStorage;
@@ -1476,10 +1476,13 @@ test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口�
   const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
-  let nowMs = 10_000;
+  let pollFetch = null;
   let pollCallback = null;
   let pollStopped = false;
+  let launchStatusPhase = "connecting";
+  const sentRequests = [];
   const postJsonStub = async (url, body) => {
+    sentRequests.push({ url, body });
     if (url === "/api/material-lab/preview") {
       return {
         ok: true,
@@ -1511,7 +1514,25 @@ test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口�
     if (url === "/api/material-lab/send") {
       return { ok: false, status: 0, data: null };
     }
-    return { ok: true, status: 200, data: { success: true, result: { calibration_id: body?.calibration_id, status: "prepared" } } };
+    if (url === "/api/launches/void") {
+      return {
+        ok: true,
+        status: 200,
+        data: { success: true, result: { launch_id: body?.launch_id, state: "voided", voided: true } },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        success: true,
+        result: {
+          calibration_id: body?.calibration_id,
+          status: "prepared",
+          launch: { launch_id: body?.launch_id, state: launchStatusPhase, voided: false },
+        },
+      },
+    };
   };
 
   const machine = {
@@ -1546,9 +1567,9 @@ test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口�
       defaultTestType: "card",
       restoreActive: false,
       postJsonFn: postJsonStub,
-      nowFn: () => nowMs,
-      startJobPollingFn: (_req, onRes) => {
+      startJobPollingFn: (req, onRes) => {
         pollStopped = false;
+        pollFetch = req;
         pollCallback = onRes;
         return () => {
           pollStopped = true;
@@ -1573,34 +1594,42 @@ test("【安全】试刻请求没送到后端：连续 3 次且过观察窗口�
     await pSend;
     await tick(15);
 
+    const sendCall = sentRequests.find((r) => r.url === "/api/material-lab/send");
+    assert.match(sendCall?.body?.launch_id || "", /^lnch-\d+-[a-z0-9_-]+$/i, "试刻请求必须带 launch_id");
+    const launchId = sendCall.body.launch_id;
+
     assert.equal(burn.running, true);
     assert.deepEqual(inFlight.inFlightContexts().map((x) => x.jobId), ["cal-not-sent-1"]);
-    const preparedReply = { ok: true, status: 200, data: { success: true, result: { calibration_id: "cal-not-sent-1", status: "prepared" } } };
 
-    // 未满观察窗口（+1s/+2s/+3s）不得解除锁定
-    nowMs = 11_000; pollCallback(preparedReply);
-    nowMs = 12_000; pollCallback(preparedReply);
-    nowMs = 13_000; pollCallback(preparedReply);
-    await tick(15);
-    assert.equal(burn.running, true, "观察窗口未满不得解除试刻锁定");
-    assert.equal(pollStopped, false);
+    // 1. 后端处于 connecting / waiting_approval：即使状态仍是 prepared，也绝不解锁
+    for (const phase of ["connecting", "waiting_approval"]) {
+      launchStatusPhase = phase;
+      const r = await pollFetch();
+      pollCallback(r);
+      await tick(15);
+      assert.equal(burn.running, true, `${phase} 期间绝不能解除试刻锁定`);
+      assert.equal(pollStopped, false);
+      assert.match(burn.matrixStatus, /状态未知/);
+    }
 
-    // 查不到/断连计数归零，仍按结果未知处理
-    nowMs = 19_000; pollCallback({ ok: false, status: 0, data: null });
+    // 2. 查不到/断连维持结果未知
+    pollCallback({ ok: false, status: 0, data: null });
     await tick(15);
     assert.equal(burn.running, true);
 
-    // 归零后再满 3 次且超过 8 秒 -> 结清急停并恢复可重试
-    nowMs = 20_000; pollCallback(preparedReply);
-    nowMs = 21_000; pollCallback(preparedReply);
-    await tick(15);
-    assert.equal(burn.running, true, "查询失败归零后未满连续 3 次不得解除");
-    nowMs = 22_000; pollCallback(preparedReply);
+    // 3. 后端答 unknown -> 自动调 /api/launches/void -> 确认 voided 后才结清急停并恢复可重试
+    launchStatusPhase = "unknown";
+    const rVoid = await pollFetch();
+    pollCallback(rVoid);
     await tick(15);
 
-    assert.equal(pollStopped, true, "确认未启动后必须停止轮询");
-    assert.equal(burn.running, false, "确认未启动后试刻必须恢复可重试");
-    assert.deepEqual(inFlight.inFlightContexts(), [], "确认未启动后必须结清急停登记");
+    assert.ok(
+      sentRequests.some((r) => r.url === "/api/launches/void" && r.body?.launch_id === launchId),
+      "后端答 unknown 必须先请求原子作废",
+    );
+    assert.equal(pollStopped, true, "确认作废后必须停止轮询");
+    assert.equal(burn.running, false, "确认作废后试刻必须恢复可重试");
+    assert.deepEqual(inFlight.inFlightContexts(), [], "确认作废后必须结清急停登记");
     assert.match(burn.matrixStatus, /没有发出去.*可以重试/);
   } finally {
     host.unmount();

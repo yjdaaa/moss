@@ -44,7 +44,7 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { jobSafetyNotice } from "../approvalJobMonitor.js";
+import { createLaunchId, jobSafetyNotice } from "../approvalJobMonitor.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
 /**
@@ -178,10 +178,17 @@ export function AiPreviewCenter({
   const [strict, setStrict] = useState(null);
   const [connection, setConnection] = useState(() => connectionView(savedConnectionForm()));
   const [previewTargetKey, setPreviewTargetKey] = useState("");
-  const trackedJob = useTrackedJob();
-  const { job, jobRef, start: startTrackedJob } = trackedJob;
   const dismissedRef = useRef(new Set());
   const watchedRef = useRef(new Map());
+  const trackedJob = useTrackedJob({
+    onNotStarted: (notStartedJob) => {
+      if (notStartedJob?.id) {
+        dismissedRef.current.delete(notStartedJob.id);
+        void pollerRef.current?.sync();
+      }
+    },
+  });
+  const { job, jobRef, start: startTrackedJob } = trackedJob;
   const sinceRef = useRef(Math.floor(Date.now() / 1000) - AI_PREVIEW_LOOKBACK_SECONDS);
   const externalTargetsRef = useRef(pendingApprovalTargets);
   externalTargetsRef.current = pendingApprovalTargets;
@@ -405,6 +412,7 @@ export function AiPreviewCenter({
         return;
       }
       const record = shown;
+      const launchId = createLaunchId();
       busyRef.current = true;
       setBusy(true);
       setFailure("");
@@ -415,9 +423,14 @@ export function AiPreviewCenter({
           buildConfirmSendPayload(
             record.workflow_id,
             liveConn.payload,
-            dryRunAtCheck ? { require_dry_run: true } : null,
+            {
+              launch_id: launchId,
+              ...(dryRunAtCheck ? { require_dry_run: true } : {}),
+            },
           ),
         );
+      } catch {
+        res = { ok: false, status: 0, data: null };
       } finally {
         busyRef.current = false;
         setBusy(false);
@@ -440,6 +453,8 @@ export function AiPreviewCenter({
           progress: null,
           target: canonicalTarget,
           connectionLost: true,
+          launchId,
+          awaitingLaunch: true,
         });
         return;
       }
@@ -461,6 +476,8 @@ export function AiPreviewCenter({
         status: info.status || "sending",
         progress: null,
         target: res.data.result?.send_result?.target,
+        launchId,
+        awaitingLaunch: false,
         ...(sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
       });
     });

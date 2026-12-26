@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson as defaultPostJson } from "../../api/client.js";
 import { showAlert, showConfirm, showEstopResult } from "../../appDialog.js";
-import { applyJobPoll, startJobPolling } from "../../approvalJobMonitor.js";
+import {
+  applyJobPoll,
+  createLaunchId,
+  launchNotStartedMessage,
+  pollLaunchStatusAndVoid,
+  startJobPolling,
+} from "../../approvalJobMonitor.js";
 import { settleInFlight, trackInFlight } from "../../app/inFlightTargets.js";
 import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "../../calibrationWizard.js";
 import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../confirmSend.js";
@@ -154,13 +160,13 @@ function friendlyPollOutcome(outcome, job, res, { isWizard = false } = {}) {
   if (outcome.notStarted) {
     return {
       ...outcome,
-      status: "没有发出去，机器未启动，可以重试。",
+      status: launchNotStartedMessage(job),
     };
   }
-  if (job?.notStartedCount > 0) {
+  if (job?.awaitingLaunch && job?.connectionLost) {
     return {
       ...outcome,
-      status: "结果未知（连接中断或超时），正在确认后端是否启动，请不要重复开始；需要停机请按急停。",
+      status: "状态未知：结果未知（连接中断或超时），正在按启动编号核实，请不要重复开始；需要停机请按急停。",
     };
   }
   if (job?.connectionLost) {
@@ -577,7 +583,10 @@ export function useTestBurn({
   }, [applyLabIntent]);
 
   const startMatrixPolling = useCallback(
-    (calibrationId, { initialTarget = null, persist = restoreActive, dispatchedAt = nowRef.current() } = {}) => {
+    (
+      calibrationId,
+      { initialTarget = null, persist = restoreActive, launchId = "", awaitingLaunch = false } = {},
+    ) => {
       matrixPollRef.current?.();
       activeInFlightIdRef.current = calibrationId;
       trackInFlight(calibrationId, initialTarget || null);
@@ -586,15 +595,30 @@ export function useTestBurn({
         kind: "calibration",
         status: "sending",
         progress: null,
-        startedAt: dispatchedAt,
-        notStartedCount: 0,
-        notStartedConfirmed: false,
+        launchId: launchId || "",
+        awaitingLaunch: Boolean(awaitingLaunch),
+        connectionLost: Boolean(awaitingLaunch),
       };
       const stop = startJobPollingRef.current(
-        (signal) => postJsonRef.current("/api/material-lab/status", { calibration_id: calibrationId }, { signal }),
+        (signal) =>
+          pollLaunchStatusAndVoid({
+            launchId: state.launchId,
+            signal,
+            fetchStatus: (sig) =>
+              postJsonRef.current(
+                "/api/material-lab/status",
+                {
+                  calibration_id: calibrationId,
+                  ...(state.launchId ? { launch_id: state.launchId } : {}),
+                },
+                { signal: sig },
+              ),
+            voidLaunch: (lid, sig) =>
+              postJsonRef.current("/api/launches/void", { launch_id: lid }, { signal: sig }),
+          }),
         (res) => {
           if (!mountedRef.current) return;
-          state = applyJobPoll(state, calibrationId, "calibration", res, { now: nowRef.current() });
+          state = applyJobPoll(state, calibrationId, "calibration", res);
           const rawOutcome = matrixPollOutcome(matrixSendStateRef.current, state, res);
           const isWizard = Boolean(matrixPreviewRef.current?.wizard_pattern || res?.data?.result?.wizard_pattern);
           const outcome = friendlyPollOutcome(rawOutcome, state, res, { isWizard });
@@ -1193,21 +1217,28 @@ export function useTestBurn({
 
         matrixBusyRef.current = true;
         startMatrixBusy(`正在连接 ${built.targetLabel} 并准备试刻…`);
-        const dispatchedAt = nowRef.current();
+        const launchId = createLaunchId(nowRef.current());
         const estopTarget = estopTargetArgs(built.estopForm);
         trackInFlight(activeId, estopTarget);
         try {
           const postJson = postJsonRef.current;
-          const sendPayload = dryRunAtConfirm
-            ? { ...built.payload, require_dry_run: true }
-            : built.payload;
+          const sendPayload = {
+            ...built.payload,
+            launch_id: launchId,
+            ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
+          };
           const res = await postJson("/api/material-lab/send", sendPayload);
           const outcome = friendlySendOutcome(matrixSendOutcome(res, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
           if (outcome.poll) {
             const resolvedTarget = estopTargetFromDescription(res?.data?.result?.send_result?.target) || estopTarget;
-            startMatrixPolling(activeId, { initialTarget: resolvedTarget, persist: restoreActive, dispatchedAt });
+            startMatrixPolling(activeId, {
+              initialTarget: resolvedTarget,
+              persist: restoreActive,
+              launchId,
+              awaitingLaunch: outcome.kind === "unknown",
+            });
             persistRunning();
           } else {
             settleInFlight(activeId);
@@ -1220,11 +1251,16 @@ export function useTestBurn({
           }
           return { ok: outcome.kind === "sending" || outcome.kind === "unknown", outcome };
         } catch {
-          // 请求可能已发出：与 status 0 一样按“结果未知”持续跟踪，绝不报失败、绝不结清急停目标
+          // 请求可能已发出：与 status 0 一样按“结果未知”持续按启动编号核实，绝不报失败、绝不结清急停目标
           const outcome = friendlySendOutcome(matrixSendOutcome({ ok: false, status: 0, data: null }, built));
           matrixBusyRef.current = false;
           applySendOutcome(outcome);
-          startMatrixPolling(activeId, { initialTarget: estopTarget, persist: restoreActive, dispatchedAt });
+          startMatrixPolling(activeId, {
+            initialTarget: estopTarget,
+            persist: restoreActive,
+            launchId,
+            awaitingLaunch: true,
+          });
           persistRunning();
           return { ok: true, outcome };
         }

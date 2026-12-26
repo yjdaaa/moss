@@ -916,18 +916,21 @@ const MATRIX_TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
  * 查询失败（`connectionLost`）时不改发送状态、不当作结束，只提示状态未知；`terminal` 为真时调用方停止轮询。
  */
 export function matrixPollOutcome(previous, job, res) {
-  if (job?.notStartedConfirmed) {
+  if (job?.launchVoidConfirmed) {
     return {
       sendState: null,
-      status: "没有发出去，机器未启动，可以重试。",
+      status:
+        job.launchState === "rejected" && typeof job.launchError === "string" && job.launchError.trim()
+          ? job.launchError.trim()
+          : "没有发出去，机器未启动，可以重试。",
       terminal: true,
       notStarted: true,
     };
   }
-  if (job?.notStartedCount > 0) {
+  if (job?.awaitingLaunch && job?.connectionLost) {
     return {
       sendState: previous ?? null,
-      status: "发送结果未知（连接中断或超时），正在确认后端是否启动，请勿重复发送；必要时使用顶栏急停。",
+      status: "状态未知：发送结果未知（连接中断或超时），正在按启动编号核实，请勿重复发送；必要时使用顶栏急停。",
       terminal: false,
     };
   }
@@ -938,7 +941,7 @@ export function matrixPollOutcome(previous, job, res) {
       terminal: false,
     };
   }
-  const sr = res?.data?.result?.send_result || {};
+  const sr = res?.data?.result?.launch?.send_result || res?.data?.result?.send_result || {};
   const sendState = {
     ...previous,
     status: job.status,
