@@ -2474,6 +2474,8 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
   } finally {
     await server.close();
     rmSync(rtDir, { recursive: true, force: true });
+  }
+});
 
 test("laser.geometry：登记、参数校验、退出码翻译与浏览器不可用返回 not_tested（退出码 3）", () => {
   const reg = loadRegistry();
