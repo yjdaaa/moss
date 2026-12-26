@@ -136,10 +136,20 @@ export function buildMakeConfirmDialogOptions({
     { label: "目标设备", value: targetLabel || "当前连接设备", mono: true },
   ];
 
-  // 若存在多图层（画板复用），逐层展开不可省略
-  if (Array.isArray(workflow?.artifacts?.layers) && workflow.artifacts.layers.length > 0) {
-    for (const row of formatLayerSummaryRows(workflow.artifacts.layers)) {
-      items.push({ label: row.label, value: row.value, mono: true });
+  // 与画板逐层清单共用格式。旧记录缺少的遍数和吹气状态不能用显示默认值补齐。
+  const layers = workflow?.artifacts?.layers;
+  if (Array.isArray(layers)) {
+    const present = layers.filter((layer) => layer && typeof layer === "object");
+    for (const [i, row] of formatLayerSummaryRows(present).entries()) {
+      const layer = present[i];
+      const value = [
+        (layer.kind || layer.mode) && row.craftLabel,
+        row.powerPercent !== null && `功率 ${row.powerText}`,
+        row.feedRate !== null && row.feedText,
+        Number(layer.passes) > 0 && row.passesText,
+        typeof layer.air === "boolean" && `吹气 ${row.airText}`,
+      ].filter(Boolean).join(" · ");
+      if (value) items.push({ label: row.label, value, mono: true });
     }
   }
 

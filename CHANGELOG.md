@@ -6,10 +6,10 @@
 
 ### 画板导入图案转成图片后按导入比例保留尺寸
 
-- **现象**：宽高留空时，100 × 50 mm 图案转图片后可能放大到 177.7 × 97.7 mm，轮廓描边和图片层也会偏大。
-- **根因与修复**：原来按导出像素换算并计入白边。新请求用 `image_frame` 标明主图范围，按导入比例排版，超出幅面才等比缩小。手填尺寸、纯手绘与旧请求不变。
-- **验证**：新增 3 项后端与 1 项前端回归，覆盖原尺寸、缩放、位图回退、图片层和旧刀路逐字节对比。laser-api、laser-core 共 1036 项通过，未连接实机。
-- **关联**：`generation/draw.rs`、`draw_layers.rs`、`sketch.rs`、`drawLayers.js::drawImageFrame`、`useDrawBoardIO.js`。
+- **现象**：宽高留空时，100 × 50 mm 图案转图片后可能放大到 177.7 × 97.7 mm，轮廓描边和图片层也会偏大。多图层确认清单还会显示空值。
+- **根因与修复**：原来按导出像素换算并计入白边。新请求用 `image_frame` 标明主图范围，按导入比例排版，超出幅面才等比缩小。手填尺寸、纯手绘与旧请求不变，确认清单改读画板共用的图层摘要并略过缺失项。
+- **验证**：新增 3 项后端与 1 项前端回归，覆盖原尺寸、缩放、位图回退、图片层和旧刀路逐字节对比。laser-api、laser-core 共 1036 项通过，engraveHooks 16 项通过，未连接实机。
+- **关联**：`generation/draw.rs`、`draw_layers.rs`、`sketch.rs`、`drawLayers.js::drawImageFrame`、`useDrawBoardIO.js`、`makeConfirmPrompt.js`。
 
 ### 弹层刚打开就按 Esc 只关最上面一层，不再连下面的一起关掉
 
