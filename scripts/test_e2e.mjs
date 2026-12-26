@@ -275,6 +275,15 @@ async function main() {
     console.log(`[E2E] 测试宿主已就绪: ${baseUrl}`);
 
     const suites = resolveSuiteFiles();
+    // 正式版在编译时把 frontend/dist 打包进程序：先编译程序、后构建前端，测到的就是旧界面
+    const distEntry = path.join(ROOT_DIR, "frontend", "dist", "index.html");
+    if (suites.some((s) => s.includes(".ui.")) && fs.existsSync(distEntry)) {
+      const served = await (await fetch(`${baseUrl}/`, { signal: running })).text();
+      const scripts = (html) => (html.match(/assets\/[^"']+\.(?:js|css)/g) || []).sort().join();
+      if (scripts(served) !== scripts(fs.readFileSync(distEntry, "utf8"))) {
+        throw new Error("moss-host 里打包的前端和 frontend/dist 不一致；请先构建前端，再运行 cargo build -p moss-host --release");
+      }
+    }
     const pwChannel = suites.some((s) => s.includes(".ui."))
       ? resolveE2ePlaywrightChannel(process.env, process.platform)
       : undefined;
