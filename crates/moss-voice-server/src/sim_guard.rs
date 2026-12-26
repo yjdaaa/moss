@@ -48,18 +48,23 @@ fn arg_non_empty_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-/// 模拟轮次没点名摄像头时固定用小智自带的，绝不落到局域网或外置 USB；点名了的照样由
-/// [`check_simulated_tool`] 判断。
-pub(crate) fn pin_simulated_camera_source(arguments: &mut String) {
-    let Ok(mut args) = serde_json::from_str::<Value>(arguments) else {
-        return;
-    };
-    let unnamed = matches!(arg_non_empty_str(&args, "source"), None | Some("auto"));
-    if let Some(obj) = args.as_object_mut().filter(|_| unnamed) {
-        obj.insert("source".into(), "xiaozhi".into());
-        *arguments = args.to_string();
+/// 判断工具是否属于拍照或看图类工具（设备自带摄像头或主机统一看图工具）。
+/// 模拟轮次与测试时间窗默认一律拒绝，仅当桌面主窗口一次性看图许可有效并当场消费后才放行一次。
+pub(crate) fn is_camera_or_vision_tool(name: &str, device_original: Option<&str>) -> bool {
+    if name == crate::host_camera::CAMERA_LOOK_TOOL_NAME || name == "device__self_camera_take_photo"
+    {
+        return true;
     }
+    if device_original.is_some() || name.starts_with("device__") {
+        let canonical = canonical_device_tool(device_original.unwrap_or(name));
+        return canonical == "self_camera_take_photo" || canonical.starts_with("self_camera_");
+    }
+    false
 }
+
+/// 模拟轮次与测试时间窗拍照/看图默认拒绝文案。
+pub(crate) const SIMULATED_CAMERA_DENIED_REASON: &str =
+    "模拟轮次与测试时间窗默认禁止拍照与看图，需要用户在桌面主窗口先授予一次性看图许可";
 
 /// 校验模拟轮次中是否允许执行工具 `name`（若为设备端 MCP 工具，可传入其原始名 `device_original`）。
 /// 返回 `Ok(())` 表示允许执行；返回 `Err(reason)` 表示拒绝，调用方必须直接把原因回填大模型且不得触发审批。
@@ -69,6 +74,9 @@ pub fn check_simulated_tool(
     arguments: &str,
     trusted_read_only: bool,
 ) -> Result<(), String> {
+    if is_camera_or_vision_tool(name, device_original) {
+        return Err(SIMULATED_CAMERA_DENIED_REASON.into());
+    }
     let args: Value = if arguments.trim().is_empty() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -76,7 +84,7 @@ pub fn check_simulated_tool(
     };
     let action = arg_non_empty_str(&args, "action").map(str::to_ascii_lowercase);
 
-    // 1. 设备端 MCP 工具：按白名单放行只读信息与音量/亮度/主题/预览，拒绝固件、唤醒词/资源包、重启与未知控制
+    // 1. 设备端 MCP 工具：按白名单放行只读信息与音量/亮度/主题/预览，拒绝固件、唤醒词/资源包、重启、拍照与未知控制
     if device_original.is_some() || name.starts_with("device__") {
         let canonical = canonical_device_tool(device_original.unwrap_or(name));
         if canonical.contains("firmware")
@@ -103,7 +111,6 @@ pub fn check_simulated_tool(
                 | "self_screen_get_info"
                 | "self_screen_preview_image"
                 | "self_disp_setbacklight"
-                | "self_camera_take_photo"
                 | "self_battery_get_level"
         );
         return if allowed {
@@ -169,14 +176,7 @@ pub fn check_simulated_tool(
             Some("list") => Ok(()),
             _ => Err("模拟轮次禁止设置或取消计时提醒（仅允许 list 查询）".into()),
         },
-        crate::host_camera::CAMERA_LOOK_TOOL_NAME => {
-            let source = arg_non_empty_str(&args, "source").map(str::to_ascii_lowercase);
-            if source.as_deref() == Some("xiaozhi") {
-                Ok(())
-            } else {
-                Err("模拟轮次禁止触发外置 USB 或局域网摄像头，仅允许显式指定小智自带摄像头".into())
-            }
-        }
+        crate::host_camera::CAMERA_LOOK_TOOL_NAME => Err(SIMULATED_CAMERA_DENIED_REASON.into()),
         // 3. 第三方 MCP 工具：仅放行用户在设置中明确标为可信只读的工具，其余一律拒绝（绝不进入桌面审批）
         n if n.contains("__") => {
             if trusted_read_only {
@@ -458,27 +458,21 @@ mod tests {
         );
         assert!(check_simulated_tool("voice_timer_tool", None, "{}", false).is_err());
 
-        // n235：模拟轮次保留小智拍照，camera_look_tool 仅显式 source == "xiaozhi" 放行，usb / lan / auto 一律拒绝
+        // n261（取代 n235 ③ / n252 ⑦）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
+        // 仅桌面主窗口一次性看图许可有效时由工具执行入口当场消费并放行一次。
+        let device_cam_err = check_simulated_tool(
+            "device__self_camera_take_photo",
+            Some("self.camera.take_photo"),
+            r#"{"question":"看看前面"}"#,
+            false,
+        )
+        .unwrap_err();
         assert!(
-            check_simulated_tool(
-                "device__self_camera_take_photo",
-                Some("self.camera.take_photo"),
-                r#"{"question":"看看前面"}"#,
-                false
-            )
-            .is_ok(),
-            "必须保持允许小智自带摄像头拍照"
-        );
-        assert!(
-            check_simulated_tool(
-                "camera_look_tool",
-                None,
-                r#"{"source":"xiaozhi","question":"看看前面"}"#,
-                false
-            )
-            .is_ok()
+            device_cam_err.contains("模拟轮次与测试时间窗默认禁止拍照与看图"),
+            "device__self_camera_take_photo 必须默认拒绝：{device_cam_err}"
         );
         for blocked_args in [
+            r#"{"source":"xiaozhi","question":"看看前面"}"#,
             r#"{"source":"usb","question":"看看木板"}"#,
             r#"{"source":"lan","question":"看看台面"}"#,
             r#"{"source":"auto","question":"帮我看一眼"}"#,
@@ -488,9 +482,7 @@ mod tests {
             let err =
                 check_simulated_tool("camera_look_tool", None, blocked_args, false).unwrap_err();
             assert!(
-                err.contains(
-                    "模拟轮次禁止触发外置 USB 或局域网摄像头，仅允许显式指定小智自带摄像头"
-                ),
+                err.contains("模拟轮次与测试时间窗默认禁止拍照与看图"),
                 "args={blocked_args} 拒绝原因须明确：{err}"
             );
         }

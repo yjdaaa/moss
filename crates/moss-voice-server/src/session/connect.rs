@@ -420,6 +420,7 @@ pub(crate) async fn serve_session(
                         permission: lease.allowed.clone(),
                         sender: requests_tx,
                         turn: 0,
+                        simulated_turn: false,
                     },
                 )
                 .filter(|prev| prev.session_id != session_id)

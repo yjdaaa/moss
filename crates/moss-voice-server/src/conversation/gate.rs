@@ -129,9 +129,10 @@ impl Turn {
             let camera_latch = self.camera_latch.clone();
             let camera_sticky = self.camera_sticky.clone();
             let permission = self.permission.clone();
+            let simulated_camera_consent = self.simulated_camera_consent.clone();
+            let simulated_camera_explain_tickets = self.simulated_camera_explain_tickets.clone();
             set.spawn(async move {
                 let began = Instant::now();
-                let mut call = call;
                 let device_target = device
                     .as_ref()
                     .filter(|_| call.function.name != "play_music")
@@ -144,37 +145,55 @@ impl Turn {
                     simulated || live_bench_window.as_ref().is_some_and(|check| check());
                 let is_camera_look =
                     call.function.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME;
-                if effective_simulated && is_camera_look {
-                    crate::sim_guard::pin_simulated_camera_source(&mut call.function.arguments);
-                }
-                let blocked_reason = if effective_simulated {
-                    let trusted_ro = tools.trusted_read_only(&call.function.name);
-                    crate::sim_guard::check_simulated_tool(
-                        &call.function.name,
-                        device_target.map(|(_, original)| original),
-                        &call.function.arguments,
-                        trusted_ro,
-                    )
-                    .err()
-                } else {
-                    None
-                };
+                let is_camera_tool = crate::sim_guard::is_camera_or_vision_tool(
+                    &call.function.name,
+                    device_target.map(|(_, original)| original),
+                );
                 // 桌面端统一走 camera_look_tool；模型凭历史叫旧的设备拍照工具时也转到这里
                 let redirect_legacy_camera =
                     call.function.name == DEVICE_CAMERA_TOOL && host_look.is_some();
-                let look_disabled = if blocked_reason.is_none()
-                    && (is_camera_look || redirect_legacy_camera)
-                {
+                let look_disabled = if is_camera_look || redirect_legacy_camera {
                     match host_look.clone() {
                         Some(hl) => {
                             tokio::task::spawn_blocking(move || hl.policy().tool_disabled)
                                 .await
                                 .unwrap_or(true)
                         }
-                        None => true,
+                        None => !effective_simulated,
                     }
                 } else {
                     false
+                };
+                let mut _simulated_explain_lease = None;
+                let blocked_reason = if effective_simulated {
+                    if is_camera_tool {
+                        if look_disabled {
+                            // 看图工具已关闭时不消费桌面一次性看图许可
+                            None
+                        } else if simulated_camera_consent
+                            .as_ref()
+                            .is_some_and(|consume| consume())
+                        {
+                            if let Some(tickets) = simulated_camera_explain_tickets.as_ref() {
+                                _simulated_explain_lease =
+                                    Some(tickets.issue(&context.device_id));
+                            }
+                            None
+                        } else {
+                            Some(crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned())
+                        }
+                    } else {
+                        let trusted_ro = tools.trusted_read_only(&call.function.name);
+                        crate::sim_guard::check_simulated_tool(
+                            &call.function.name,
+                            device_target.map(|(_, original)| original),
+                            &call.function.arguments,
+                            trusted_ro,
+                        )
+                        .err()
+                    }
+                } else {
+                    None
                 };
                 let mut simulated_preview_cancel_id: Option<String> = None;
                 let outcome = if let Some(ref reason) = blocked_reason {
@@ -194,8 +213,9 @@ impl Turn {
                     // n235 独立摄像头时间预算：采集（USB 5s / LAN 6s）+ 视觉 26s + 余量 1s = 33s（不改其他工具通用 30s 超时）
                     let camera_timeout = crate::host_camera::CAMERA_TOOL_TIMEOUT.max(timeout);
                     let forced_source = redirect_legacy_camera.then_some(CameraSource::Xiaozhi);
-                    // 仅用户经 camera_look_tool 显式点名才允许写 sticky；历史残留旧工具转发绝不写 sticky
-                    let allow_record_sticky = !redirect_legacy_camera;
+                    // 仅真实对话中用户经 camera_look_tool 显式点名才允许写 sticky；历史残留旧工具转发与模拟轮次绝不写 sticky
+                    let allow_record_sticky = !redirect_legacy_camera && !effective_simulated;
+                    let allow_history_write = !effective_simulated;
                     tokio::time::timeout(
                         camera_timeout,
                         hl.execute_camera_look_with_trace(
@@ -208,6 +228,7 @@ impl Turn {
                             &camera_sticky,
                             permission.clone(),
                             turn_trace.clone(),
+                            allow_history_write,
                         ),
                     )
                     .await

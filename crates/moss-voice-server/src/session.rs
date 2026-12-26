@@ -462,6 +462,8 @@ struct ActiveTurn {
     is_timer_reminder: bool,
     /// VA1/VA2 模拟联调轮次标记
     simulated: bool,
+    /// 本轮由本机调试入口发起或处在测试时间窗时绑定的调试令牌代次（用于关开关/换令牌时立即中止在途模拟轮次）
+    debug_auth_generation: Option<u64>,
     /// 常连待机态（MQTT 未唤醒开 UDP 音频通道）下进行的文字直通注入：仅在服务端验证链路与合成，
     /// 不向待机设备下发 stt/tts/emotion/goodbye，避免把未开音频通道的待机设备拉进聆听态。
     device_silent: bool,
@@ -1051,6 +1053,7 @@ struct DigitalAudioFeed {
     frame_samples: usize,
     frame_duration: Duration,
     next_at: Instant,
+    auth: Option<crate::debug_api::DebugAuthGrant>,
 }
 
 /// 副屏渲染、画风包、底栏字幕与动态字模状态（从 `Session` 67 个扁平字段中收敛）。
@@ -1220,8 +1223,9 @@ struct Session<'a> {
     vad_worker_reported: bool,
     /// 这次连接的自动拾音判停方式是否已实际写进完整过程记录
     vad_engine_traced: bool,
-    /// 已同步给 `device_requests` 的当前轮次编号（看图等旁路请求据此归到正在进行的那一轮；0 为没有）
+    /// 已同步给 `device_requests` 的当前轮次编号与模拟标记（看图等旁路请求据此归到正在进行的那一轮；0 为没有）
     synced_turn: u64,
+    synced_simulated_turn: bool,
     pending_listen_stop: bool,
     music: Option<MusicController>,
     music_failed: bool,
@@ -1269,6 +1273,8 @@ struct Session<'a> {
     pending_digital_ack:
         Option<oneshot::Sender<Result<crate::InjectTurnAck, crate::InjectTurnError>>>,
     next_turn_is_digital: bool,
+    /// 待交接给下一轮（文字注入 / 数字音频注入）的调试令牌代次凭证
+    next_turn_debug_auth: Option<crate::debug_api::DebugAuthGrant>,
     /// VC1 由拾音/停顿复核移交到 `start_turn` 的时间窗锁存标记
     pending_bench_window: bool,
     /// r77 / n144 / n150 已到点、等待安全播报的计时提醒队列（真正开口发首帧前不出队，不打断正在进行的对话）

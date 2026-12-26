@@ -685,3 +685,229 @@ fn nv19_personal_mode_isolates_device_preferences_while_keeping_hardware_facts()
         "{degraded_block}"
     );
 }
+
+#[test]
+fn round4_m6_simulated_turn_never_reads_or_writes_real_sqlite_formal_db() {
+    use moss_voice_providers::{
+        Asr, BoxFuture, ChatMessage, Llm, LlmReply, Pcm, ProviderError, ToolSpec, Tts,
+    };
+    use moss_voice_server::conversation::{
+        Conversation, ConversationSettings, ToolExecutor, ToolOutcome, TurnEvent, TurnInput,
+        spawn_turn,
+    };
+    use moss_voice_server::jev::{DecisionClient, DecisionError, JevFilterOptions, VoiceJevFilter};
+    use moss_voice_server::memory::MemoryService;
+    use std::time::Duration;
+
+    struct DummyAsr;
+    impl Asr for DummyAsr {
+        fn transcribe<'a>(
+            &'a self,
+            _: &'a [i16],
+            _: u32,
+        ) -> BoxFuture<'a, Result<String, ProviderError>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+    }
+    struct DummyTts;
+    impl Tts for DummyTts {
+        fn synthesize<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async {
+                Ok(Pcm {
+                    samples: vec![0; 160],
+                    sample_rate: 16_000,
+                })
+            })
+        }
+    }
+    struct DummyTools;
+    impl ToolExecutor for DummyTools {
+        fn tools(&self) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            Box::pin(async { ToolOutcome::Reply("{}".into()) })
+        }
+    }
+    struct SpyLlm(Mutex<Vec<String>>);
+    impl Llm for SpyLlm {
+        fn chat<'a>(
+            &'a self,
+            messages: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            on_delta: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let joined = messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.0.lock().unwrap().push(joined);
+            let _ = on_delta.send("好的。".into());
+            Box::pin(async {
+                Ok(LlmReply {
+                    text: "好的。".into(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+    }
+    struct SpyJev(Mutex<Vec<String>>);
+    impl DecisionClient for SpyJev {
+        fn decide<'a>(
+            &'a self,
+            payload: &'a Value,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<Value, DecisionError>> {
+            self.0.lock().unwrap().push(payload.to_string());
+            Box::pin(async {
+                Ok(json!({
+                    "answers": {
+                        "quick_read": {"type": "choice", "choice": "none", "confidence": 0.99}
+                    }
+                }))
+            })
+        }
+    }
+
+    let f = fixture();
+    let nv10_secret = "SQLITE_NV10_SECRET_CELLAR_77";
+    let nv19_secret = "SQLITE_NV19_SECRET_CABINET_88";
+    {
+        let db = f.db.lock().unwrap();
+        db.ensure_voice_memory(DEVICE, 1.0).unwrap();
+        db.update_voice_memory_if_revision(DEVICE, 0, nv10_secret, 2.0)
+            .unwrap();
+    }
+    f.host
+        .manage(
+            &json!({
+                "action": "create",
+                "scope": device_scope(),
+                "device_id": DEVICE,
+                "category": "troubleshooting_experience",
+                "content": format!("{nv19_secret} 边缘发黑时降低功率后改善"),
+                "confirmed": true
+            }),
+            || None,
+        )
+        .unwrap();
+    f.host
+        .manage(&json!({"action": "set_options", "retrieval": true}), || {
+            None
+        })
+        .unwrap();
+
+    let snapshot_db = |db: &Arc<Mutex<RuntimeDb>>| {
+        let guard = db.lock().unwrap();
+        let voice_memories = guard.voice_memories().unwrap();
+        let entries = guard
+            .list_context_memories("device", DEVICE, true, 500)
+            .unwrap();
+        let runs = guard
+            .list_context_extraction_runs("device", DEVICE, 50)
+            .unwrap();
+        (voice_memories, entries, runs)
+    };
+    let before = snapshot_db(&f.db);
+
+    let (retrieval, extraction) = f.host.hooks();
+    let memory = MemoryService::new(Arc::new(crate::builtin::memory::DbMemoryStore {
+        db: f.db.clone(),
+    }));
+    memory.configure(true, || Ok(())).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 使用未建行的另一台已允许设备 11:22:33:44:55:66 与已有记忆的 DEVICE，分别走 Jev 与大模型直通路径
+    for (dev_id, with_jev, enable_nv19) in [
+        (DEVICE, true, true),
+        (DEVICE, false, true),
+        (DEVICE, false, false),
+        ("11:22:33:44:55:66", false, false),
+    ] {
+        f.host
+            .manage(
+                &json!({"action": "set_options", "retrieval": enable_nv19}),
+                || None,
+            )
+            .unwrap();
+        let llm = Arc::new(SpyLlm(Mutex::new(Vec::new())));
+        let jev = Arc::new(SpyJev(Mutex::new(Vec::new())));
+        let mut conv = Conversation::new(
+            Arc::new(DummyAsr),
+            llm.clone(),
+            Arc::new(DummyTts),
+            Arc::new(DummyTools),
+            ConversationSettings {
+                wait_cue: false,
+                ..ConversationSettings::default()
+            },
+        )
+        .with_memory(memory.clone())
+        .with_context_retrieval(retrieval.clone())
+        .with_context_extraction(extraction.clone());
+        if with_jev {
+            conv = conv.with_jev_filter(Arc::new(VoiceJevFilter::new(
+                jev.clone(),
+                JevFilterOptions {
+                    enabled: true,
+                    memory_filter: true,
+                    ..JevFilterOptions::default()
+                },
+            )));
+        }
+        rt.block_on(async {
+            let (handle, mut events) = spawn_turn(
+                Arc::new(conv),
+                ToolContext {
+                    device_id: dev_id.into(),
+                    session_id: "sim-sqlite".into(),
+                    requested_at: std::time::Instant::now(),
+                },
+                TurnInput::Text {
+                    text: "上次边缘发黑是怎么解决的".into(),
+                    simulated: true,
+                    device_silent: true,
+                },
+                vec![
+                    ChatMessage::user("模拟会话记忆"),
+                    ChatMessage::assistant("已收到"),
+                ],
+                None,
+            );
+            while let Some(ev) = events.recv().await {
+                if matches!(ev, TurnEvent::Done { .. }) {
+                    break;
+                }
+            }
+            let _ = handle.await;
+        });
+
+        let llm_text = llm.0.lock().unwrap().join("\n");
+        let jev_text = jev.0.lock().unwrap().join("\n");
+        assert!(
+            !llm_text.contains(nv10_secret) && !llm_text.contains(nv19_secret),
+            "M6(dev={dev_id},jev={with_jev},nv19={enable_nv19})：真实 SQLite 正式记忆绝不能外发给大模型：{llm_text}"
+        );
+        assert!(
+            !jev_text.contains(nv10_secret) && !jev_text.contains(nv19_secret),
+            "M6(dev={dev_id},jev={with_jev},nv19={enable_nv19})：真实 SQLite 正式记忆绝不能外发给 Jev：{jev_text}"
+        );
+    }
+
+    let after = snapshot_db(&f.db);
+    assert_eq!(
+        format!("{before:?}"),
+        format!("{after:?}"),
+        "M6：模拟轮次前后正式 SQLite 记忆表（含 voice_memory、context_entries、context_extraction_runs）必须逐行不变"
+    );
+}

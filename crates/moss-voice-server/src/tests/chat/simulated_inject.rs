@@ -3329,3 +3329,874 @@ fn round3_item5_voice_post_routes_reverify_grant_after_slow_body_upload() {
 
     server.stop();
 }
+
+#[test]
+fn round4_m2_disabling_or_reopening_aborts_active_simulated_turn_and_queued_audio_feed() {
+    struct SlowTool {
+        entered: Arc<AtomicBool>,
+    }
+    impl ToolExecutor for SlowTool {
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "get_weather".into(),
+                description: "weather".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: &'a str,
+            _: &'a str,
+        ) -> moss_voice_providers::BoxFuture<'a, ToolOutcome> {
+            let entered = self.entered.clone();
+            Box::pin(async move {
+                entered.store(true, Ordering::Release);
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                ToolOutcome::Reply("晴 22 度".into())
+            })
+        }
+    }
+
+    let tool_entered = Arc::new(AtomicBool::new(false));
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call("get_weather"),
+            say(&["第二轮回复不应发出。"]),
+            say(&["第三轮也不应发出。"]),
+        ])),
+        ..Default::default()
+    });
+    let slow_tool = Arc::new(SlowTool {
+        entered: tool_entered.clone(),
+    });
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        llm.clone(),
+        Arc::new(FakeTts::default()),
+        slow_tool,
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let _device = chat_device(&server, &registry, 1);
+
+    let now = crate::unix_now();
+    let token1 = "tok_round4_m2_active_turn_abort_0123456789abcdef";
+    let debug_host = TestDebugHost::for_server(&server);
+    let port = debug_host.enable(&server, token1, now, now + 3600);
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+
+    // 1. 发起文字注入，进入慢工具期间立即关开关 -> 必须中止第 2 轮外发
+    let inject_res = client
+        .post(format!(
+            "http://127.0.0.1:{port}/debug/v1/devices/{DEVICE}/inject"
+        ))
+        .header("Authorization", format!("Bearer {token1}"))
+        .json(&serde_json::json!({"text": "今天天气怎么样"}))
+        .send()
+        .unwrap();
+    assert_eq!(inject_res.status(), 202);
+    wait_until("进入慢工具", || tool_entered.load(Ordering::Acquire));
+
+    debug_host.gate.disable();
+    server.on_debug_disabled(
+        crate::BenchWindowCloseReason::DebugDisabled,
+        "调试开关已关闭",
+    );
+    std::thread::sleep(Duration::from_millis(550));
+    let seen_after_disable = llm.seen.lock().unwrap().len();
+    assert_eq!(
+        seen_after_disable, 1,
+        "M2：关开关时已开始的模拟轮次必须中止，不得继续发起第 2 轮大模型外发（实际调用 {seen_after_disable} 次）"
+    );
+
+    // 2. 音频注入喂帧中途关闭再重开新代令牌（新代重开时间窗）：旧代音频喂帧必须作废，不得触发新轮次
+    let token2 = "tok_round4_m2_audio_gen2_0123456789abcdef012345";
+    debug_host.gate.enable(token2.to_owned(), now, now + 3600);
+    server.on_debug_enabled();
+    assert_eq!(
+        client
+            .post(format!("http://127.0.0.1:{port}/debug/v1/bench-window"))
+            .header("Authorization", format!("Bearer {token2}"))
+            .json(&serde_json::json!({"device_id": DEVICE, "action": "open", "max_minutes": 5}))
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+    let pcm_samples = tone(16_000, 440.0, 500, 12_000.0);
+    let mut pcm_bytes = Vec::with_capacity(pcm_samples.len() * 2);
+    for s in pcm_samples {
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let pcm_b64 = moss_voice_providers::vision::data_url("application/octet-stream", &pcm_bytes)
+        .split_once(",")
+        .unwrap()
+        .1
+        .to_owned();
+    let audio_thread = std::thread::spawn(move || {
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .post(format!(
+                "http://127.0.0.1:{port}/debug/v1/devices/{DEVICE}/inject-audio"
+            ))
+            .header("Authorization", format!("Bearer {token2}"))
+            .json(&serde_json::json!({
+                "pcm_base64": pcm_b64,
+                "sample_rate": 16000,
+                "frame_ms": 60,
+                "lead_silence_ms": 180,
+                "tail_silence_ms": 400
+            }))
+            .send()
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    let token3 = "tok_round4_m2_audio_gen3_0123456789abcdef012345";
+    debug_host.gate.enable(token3.to_owned(), now, now + 3600);
+    let audio_res = audio_thread.join().unwrap().unwrap();
+    assert!(
+        !audio_res.status().is_success(),
+        "M2：音频注入喂帧中途重开新代令牌后旧代注入必须被拒绝而非 202，实际：{}",
+        audio_res.status()
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        1,
+        "M2：旧代音频注入作废后绝不能触发新的大模型调用"
+    );
+
+    // 3. 已入队但携带旧令牌代次的文字注入：会话出队核验代次不一致，必须拒绝且 0 外发
+    let (stale_tx, stale_rx) = tokio::sync::oneshot::channel();
+    server
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::InjectText {
+                text: "旧代排队注入".into(),
+                simulated: true,
+                auth: Some(crate::debug_api::DebugAuthGrant { generation: 1 }),
+                reply: stale_tx,
+            },
+        )
+        .unwrap();
+    let stale_err = stale_rx
+        .blocking_recv()
+        .unwrap()
+        .expect_err("M2：旧代排队 InjectText 在会话出队开轮前必须被拒");
+    assert_eq!(stale_err.http_status, 401);
+    assert_eq!(stale_err.code, "unauthorized");
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        1,
+        "M2：被拒的旧代排队 InjectText 绝不能发起大模型调用"
+    );
+
+    // 4. 真实对话不受关开关影响：先关掉步骤 2 打开的测试时间窗，再启动真实轮次（simulated=false）途中关闭调试开关，真实轮次仍须正常完成
+    server.close_bench_window(
+        DEVICE,
+        crate::BenchWindowCloseReason::ScriptClosed,
+        "关闭时间窗恢复真实对话",
+    );
+    llm.rounds.lock().unwrap().clear();
+    llm.rounds
+        .lock()
+        .unwrap()
+        .push_back(say(&["真实轮次正常回复。"]));
+    let real_ack = server
+        .inject_text(DEVICE, "真实对话不该被调试开关打断", false)
+        .unwrap();
+    debug_host.gate.disable();
+    server.on_debug_disabled(
+        crate::BenchWindowCloseReason::DebugDisabled,
+        "调试开关已关闭",
+    );
+    wait_until("真实轮次不受关开关影响正常完成", || {
+        server
+            .shared
+            .state
+            .turn_detail(&real_ack.turn_id)
+            .is_some_and(|d| d.status == "done" && d.outcome == "done")
+    });
+
+    server.stop();
+}
+
+#[test]
+fn round4_m5_simulated_turn_denies_camera_and_history_photo_by_default() {
+    // 1. 单元门禁：模拟轮次默认拒绝 self_camera_take_photo 与 camera_look_tool（含 source=xiaozhi）
+    assert!(
+        crate::sim_guard::check_simulated_tool(
+            "device__self_camera_take_photo",
+            Some("self.camera.take_photo"),
+            r#"{"question":"看看前面"}"#,
+            false,
+        )
+        .is_err(),
+        "M5：模拟轮次必须默认拒绝 device__self_camera_take_photo"
+    );
+    assert!(
+        crate::sim_guard::check_simulated_tool(
+            crate::host_camera::CAMERA_LOOK_TOOL_NAME,
+            None,
+            r#"{"source":"xiaozhi","question":"看看前面"}"#,
+            false,
+        )
+        .is_err(),
+        "M5：模拟轮次必须默认拒绝 camera_look_tool（含显式 xiaozhi）"
+    );
+
+    // 2. 端到端会话测试：历史照片绝不能被模拟轮次复用，且未获桌面一次性许可时调用拍照工具直接被拒
+    struct KeepHistoryVisionFactory;
+    impl crate::vision::VisionFactory for KeepHistoryVisionFactory {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn open(&self) -> Option<crate::vision::VisionSession> {
+            None
+        }
+        fn still_current(&self, _: u64) -> bool {
+            true
+        }
+        fn keep_in_history(&self) -> bool {
+            true
+        }
+    }
+
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            say(&["看到桌子了。"]),
+            Round::Reply {
+                deltas: Vec::new(),
+                calls: vec![ToolCall::new(
+                    "cam1",
+                    "device__self_camera_take_photo",
+                    r#"{"question":"拍一下"}"#,
+                )],
+                delay_ms: 0,
+            },
+            say(&["已收到拒绝。"]),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        llm.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            vision: Some(Arc::new(KeepHistoryVisionFactory)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let _device = chat_device(&server, &registry, 1);
+
+    // 预置一张真实用户照片进 VisionPhotos，先跑一轮真实对话（simulated=false）使其进入 session.history
+    server.shared.vision_photos.put(
+        DEVICE,
+        crate::vision::Photo {
+            question: "桌子上是什么".into(),
+            text: "一个杯子".into(),
+            data_url: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==".into(),
+            vision_auth_generation: 1,
+        },
+    );
+    let real_ack = server
+        .inject_text(DEVICE, "再说一遍刚看到的", false)
+        .unwrap();
+    wait_until("真实轮次完成", || {
+        server
+            .shared
+            .state
+            .turn_detail(&real_ack.turn_id)
+            .is_some_and(|d| d.status == "done")
+    });
+
+    // 再跑模拟轮次（无一次性看图许可）：不得复用历史照片，且设备拍照工具必须被拦截
+    let sim_ack = server.inject_text(DEVICE, "再拍一张看看", true).unwrap();
+    wait_until("模拟轮次完成", || {
+        server
+            .shared
+            .state
+            .turn_detail(&sim_ack.turn_id)
+            .is_some_and(|d| d.status == "done")
+    });
+    let seen = llm.seen.lock().unwrap();
+    let sim_saw_images = seen
+        .iter()
+        .skip(1)
+        .any(|(msgs, _)| msgs.iter().any(|m| !m.images.is_empty()));
+    assert!(
+        !sim_saw_images,
+        "M5：模拟轮次绝不能复用正式对话遗留的历史照片"
+    );
+    let sim_detail = server.shared.state.turn_detail(&sim_ack.turn_id).unwrap();
+    assert!(
+        sim_detail
+            .tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && t.blocked),
+        "M5：无一次性许可时，模拟轮次调用拍照工具必须被拦截：{:?}",
+        sim_detail.tools
+    );
+
+    server.stop();
+}
+
+#[test]
+fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explain_endpoint() {
+    use crate::vision::{VisionFactory, VisionSession};
+    use moss_voice_providers::BoxFuture;
+    use moss_voice_providers::vision::{VisionProvider, VisionReply};
+    use std::sync::atomic::AtomicBool;
+
+    struct CountingVisionProvider {
+        calls: Arc<AtomicUsize>,
+    }
+    impl VisionProvider for CountingVisionProvider {
+        fn explain<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [u8],
+        ) -> BoxFuture<'a, Result<String, moss_voice_providers::vision::VisionFailure>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok("桌面有一个木块".into()) })
+        }
+        fn explain_with_meta<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [u8],
+        ) -> BoxFuture<'a, Result<VisionReply, moss_voice_providers::vision::VisionFailure>>
+        {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(VisionReply {
+                    text: "桌面有一个木块".into(),
+                    trusted_for_capability_probe: true,
+                    usage: None,
+                })
+            })
+        }
+    }
+    struct OneShotVisionFactory {
+        calls: Arc<AtomicUsize>,
+    }
+    impl VisionFactory for OneShotVisionFactory {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn open(&self) -> Option<VisionSession> {
+            Some(VisionSession {
+                provider: Arc::new(CountingVisionProvider {
+                    calls: self.calls.clone(),
+                }),
+                generation: 1,
+            })
+        }
+        fn still_current(&self, _: u64) -> bool {
+            true
+        }
+        fn keep_in_history(&self) -> bool {
+            true
+        }
+    }
+
+    let vision_calls = Arc::new(AtomicUsize::new(0));
+    let one_shot_grant = Arc::new(AtomicBool::new(false));
+    let grant_for_cfg = one_shot_grant.clone();
+
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // 第 1 次模拟轮（带一次性许可）：允许调用 1 次设备拍照
+            Round::Reply {
+                deltas: Vec::new(),
+                calls: vec![ToolCall::new(
+                    "c1",
+                    "device__self_camera_take_photo",
+                    r#"{"question":"看看前面"}"#,
+                )],
+                delay_ms: 0,
+            },
+            say(&["第一次看好了。"]),
+            // 第 2 次模拟轮（许可已被消费）：必须被拒绝
+            Round::Reply {
+                deltas: Vec::new(),
+                calls: vec![ToolCall::new(
+                    "c2",
+                    "device__self_camera_take_photo",
+                    r#"{"question":"再拍一张"}"#,
+                )],
+                delay_ms: 0,
+            },
+            say(&["第二次被拒绝了。"]),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        llm.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            vision: Some(Arc::new(OneShotVisionFactory {
+                calls: vision_calls.clone(),
+            })),
+            simulated_camera_consent: Some(Arc::new(move || {
+                grant_for_cfg.swap(false, Ordering::AcqRel)
+            })),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let _device = chat_device(&server, &registry, 1);
+
+    // 1) 开启测试时间窗，直接向 /mcp/vision/explain 上传 1x1 PNG：
+    //    无一次性许可 -> 403 vision_simulated_consent_required 且 0 次识图外发
+    let now = crate::unix_now();
+    let debug_host = TestDebugHost::for_server(&server);
+    let _port = debug_host.enable(
+        &server,
+        "tok_m5_explain_0123456789abcdef0123456789",
+        now,
+        now + 3600,
+    );
+    server.open_bench_window(DEVICE, 5).unwrap();
+    let explain_token = server.shared.signer.issue(CLIENT, DEVICE, now);
+    let explain_url = format!("http://127.0.0.1:{}/mcp/vision/explain", server.http_port());
+    let png_1x1: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let http_client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let post_explain = || {
+        let boundary = "----mossM5ExplainBoundary";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"question\"\r\n\r\n看看前面\r\n\
+                 --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cam.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&png_1x1);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        http_client
+            .post(&explain_url)
+            .header("Device-Id", DEVICE)
+            .header("Client-Id", CLIENT)
+            .header("Authorization", format!("Bearer {explain_token}"))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .unwrap()
+    };
+
+    let denied = post_explain();
+    assert_eq!(denied.status(), 403);
+    assert_eq!(
+        denied.json::<Value>().unwrap()["error"]["code"],
+        "vision_simulated_consent_required"
+    );
+    assert_eq!(vision_calls.load(Ordering::SeqCst), 0);
+
+    // 授予 1 次桌面一次性许可 -> /mcp/vision/explain 放行 1 次、不写入 VisionPhotos，第 2 次立刻被拒
+    one_shot_grant.store(true, Ordering::Release);
+    let allowed = post_explain();
+    assert_eq!(allowed.status(), 200);
+    assert_eq!(vision_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !one_shot_grant.load(Ordering::Acquire),
+        "M5：一次性许可必须当场消费"
+    );
+    assert!(
+        server.shared.vision_photos.take(DEVICE).is_none(),
+        "M5：测试时间窗内即使获一次性许可，也不得把模拟照片写入 VisionPhotos 留给后续轮次"
+    );
+    let second_denied = post_explain();
+    assert_eq!(second_denied.status(), 403);
+    assert_eq!(vision_calls.load(Ordering::SeqCst), 1);
+
+    // 关闭测试时间窗后（真实对话）：无需调试许可即可正常走 /mcp/vision/explain
+    server.close_bench_window(
+        DEVICE,
+        crate::BenchWindowCloseReason::ScriptClosed,
+        "关闭时间窗恢复真实对话",
+    );
+    let real_ok = post_explain();
+    assert_eq!(real_ok.status(), 200, "M5：真实对话看图行为不得受影响");
+    assert_eq!(vision_calls.load(Ordering::SeqCst), 2);
+    let _ = server.shared.vision_photos.take(DEVICE);
+
+    // 2) 模拟轮次工具入口：授予一次性许可 -> 第 1 轮放行并当场消费，第 2 轮自动被模拟门禁拒绝
+    one_shot_grant.store(true, Ordering::Release);
+    let ack1 = server.inject_text(DEVICE, "帮我拍一下", true).unwrap();
+    wait_until("第 1 次模拟拍照轮完成", || {
+        server
+            .shared
+            .state
+            .turn_detail(&ack1.turn_id)
+            .is_some_and(|d| d.status == "done")
+    });
+    assert!(
+        !one_shot_grant.load(Ordering::Acquire),
+        "M5：模拟轮次放行拍照工具时必须当场消费一次性许可"
+    );
+    let d1 = server.shared.state.turn_detail(&ack1.turn_id).unwrap();
+    assert!(
+        d1.tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && !t.blocked),
+        "M5：有效一次性许可下第 1 次拍照工具应放行：{:?}",
+        d1.tools
+    );
+
+    let ack2 = server.inject_text(DEVICE, "再拍一下", true).unwrap();
+    wait_until("第 2 次模拟拍照轮完成", || {
+        server
+            .shared
+            .state
+            .turn_detail(&ack2.turn_id)
+            .is_some_and(|d| d.status == "done")
+    });
+    let d2 = server.shared.state.turn_detail(&ack2.turn_id).unwrap();
+    assert!(
+        d2.tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && t.blocked),
+        "M5：一次性许可消费后第 2 次拍照工具必须被拒绝：{:?}",
+        d2.tools
+    );
+
+    server.stop();
+}
+
+#[tokio::test]
+async fn round4_m6_simulated_turn_never_reads_or_writes_formal_memory_on_jev_or_llm() {
+    use crate::context::fake_store::FakeStore;
+    use crate::context::retrieve::{ContextAccessProvider, ContextRetrieval, ContextRetriever};
+    use crate::context::service::ContextService;
+    use crate::context::{
+        AccessContext, Applicability, Category, MemoryDraft, ScopeKey, ScopeKind, Source,
+        SourceKind, TrustedScope, Verification,
+    };
+    use crate::conversation::{TurnEvent, TurnInput, spawn_turn};
+    use crate::jev::{DecisionClient, DecisionError, JevFilterOptions, VoiceJevFilter};
+    use crate::person_context::PersonScope;
+
+    struct SpyMemoryStore {
+        ensure_calls: AtomicUsize,
+        update_calls: AtomicUsize,
+        summary: String,
+    }
+    impl VoiceMemoryStore for SpyMemoryStore {
+        fn allowed(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn load(&self, device_id: &str) -> Result<Option<MemoryRecord>, String> {
+            Ok(Some(MemoryRecord {
+                device_id: device_id.to_owned(),
+                summary: self.summary.clone(),
+                revision: 1,
+                updated_at: 1.0,
+            }))
+        }
+        fn ensure(&self, device_id: &str) -> Result<MemoryRecord, String> {
+            self.ensure_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(MemoryRecord {
+                device_id: device_id.to_owned(),
+                summary: self.summary.clone(),
+                revision: 1,
+                updated_at: 1.0,
+            })
+        }
+        fn update(&self, _: &str, _: i64, _: &str) -> Result<Option<MemoryRecord>, String> {
+            self.update_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+        fn list(&self) -> Result<Vec<MemoryRecord>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct SpyJevClient {
+        payloads: Mutex<Vec<String>>,
+    }
+    impl DecisionClient for SpyJevClient {
+        fn decide<'a>(
+            &'a self,
+            payload: &'a Value,
+            _: Duration,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<Value, DecisionError>> {
+            self.payloads.lock().unwrap().push(payload.to_string());
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "answers": {
+                        "quick_read": {"type": "choice", "choice": "none", "confidence": 0.99}
+                    }
+                }))
+            })
+        }
+    }
+
+    struct SpyAccess;
+    impl ContextAccessProvider for SpyAccess {
+        fn access(
+            &self,
+            context: &ToolContext,
+            _: Option<&PersonScope>,
+        ) -> Option<(AccessContext, Option<Applicability>)> {
+            let device = TrustedScope::device_grant(&context.device_id, 1).ok()?;
+            Some((
+                AccessContext::voice(device, None, None).ok()?,
+                Applicability::new("MOSS-550W", Some("1.2.0")).ok(),
+            ))
+        }
+    }
+
+    let nv10_secret = "NV10_SECRET_SUMMARY_REDWOOD";
+    let nv19_secret = "NV19_SECRET_SAFEBOX_SHELF3";
+
+    let ctx_service = ContextService::new(Arc::new(FakeStore::default()));
+    let owner =
+        AccessContext::desktop_private(vec![TrustedScope::device_grant("sim-dev", 1).unwrap()]);
+    ctx_service
+        .create(
+            &owner,
+            MemoryDraft {
+                scope: ScopeKey::new(ScopeKind::Device, "sim-dev").unwrap(),
+                category: Category::TroubleshootingExperience,
+                content: format!("{nv19_secret} 边缘发黑时降低功率后改善"),
+                verification: Verification::Confirmed,
+                source: Source::new(SourceKind::UserEdit, None).unwrap(),
+                applicability: Some(Applicability::new("MOSS-550W", Some("1.2.0")).unwrap()),
+                expires_at: None,
+            },
+            1.0,
+        )
+        .unwrap();
+    let retriever = ContextRetriever::new(ctx_service);
+    retriever.set_enabled(true);
+
+    let mem_store = Arc::new(SpyMemoryStore {
+        ensure_calls: AtomicUsize::new(0),
+        update_calls: AtomicUsize::new(0),
+        summary: nv10_secret.to_owned(),
+    });
+    let memory = MemoryService::new(mem_store.clone());
+    memory.configure(true, || Ok(())).unwrap();
+
+    // 分别测试“开启 Jev 路径”与“无 Jev 直通大模型路径”，以及 NV19 开与仅 NV10 开
+    for (with_jev, enable_nv19) in [(true, true), (false, true), (false, false)] {
+        retriever.set_enabled(enable_nv19);
+        let jev_client = Arc::new(SpyJevClient {
+            payloads: Mutex::new(Vec::new()),
+        });
+        let llm = Arc::new(FakeLlm {
+            rounds: Mutex::new(VecDeque::from([say(&["好的。"])])),
+            ..Default::default()
+        });
+        let mut conv = Conversation::new(
+            Arc::new(FakeAsr::default()),
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(NoTools),
+            ConversationSettings {
+                wait_cue: false,
+                ..ConversationSettings::default()
+            },
+        )
+        .with_memory(memory.clone())
+        .with_context_retrieval(ContextRetrieval {
+            retriever: retriever.clone(),
+            access: Arc::new(SpyAccess),
+        });
+        if with_jev {
+            conv = conv.with_jev_filter(Arc::new(VoiceJevFilter::new(
+                jev_client.clone(),
+                JevFilterOptions {
+                    enabled: true,
+                    memory_filter: true,
+                    ..JevFilterOptions::default()
+                },
+            )));
+        }
+
+        let context = ToolContext {
+            device_id: "sim-dev".into(),
+            session_id: "sim-sess".into(),
+            requested_at: std::time::Instant::now(),
+        };
+        let (handle, mut events) = spawn_turn(
+            Arc::new(conv),
+            context,
+            TurnInput::Text {
+                text: "上次边缘发黑是怎么解决的".into(),
+                simulated: true,
+                device_silent: true,
+            },
+            vec![
+                ChatMessage::user("当前模拟会话第一句"),
+                ChatMessage::assistant("当前模拟会话第一轮回复"),
+            ],
+            None,
+        );
+        while let Some(ev) = events.recv().await {
+            if matches!(ev, TurnEvent::Done { .. }) {
+                break;
+            }
+        }
+        let _ = handle.await;
+
+        let all_llm = llm
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|(msgs, _)| msgs.iter().filter_map(|m| m.content.clone()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let all_jev = jev_client.payloads.lock().unwrap().join("\n");
+        assert!(
+            !all_llm.contains(nv10_secret) && !all_llm.contains(nv19_secret),
+            "M6(jev={with_jev},nv19={enable_nv19})：模拟轮次外发给大模型的内容绝不能包含正式记忆：{all_llm}"
+        );
+        assert!(
+            !all_jev.contains(nv10_secret) && !all_jev.contains(nv19_secret),
+            "M6(jev={with_jev},nv19={enable_nv19})：模拟轮次外发给 Jev 的内容绝不能包含正式记忆：{all_jev}"
+        );
+        assert!(
+            all_llm.contains("当前模拟会话第一句"),
+            "M6：模拟轮次必须保留当前会话内存里的多轮历史：{all_llm}"
+        );
+    }
+
+    // 额外验证真实对话（simulated=false）行为不变：正式记忆仍正常注入，且 MemoryService::prompt_for 纯只读不调 ensure
+    retriever.set_enabled(false);
+    assert!(
+        memory.prompt_for("sim-dev").await.is_some(),
+        "真实读取已有设备摘要应成功"
+    );
+    let real_llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["好的。"])])),
+        ..Default::default()
+    });
+    let real_conv = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        real_llm.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    )
+    .with_memory(memory.clone())
+    .with_context_retrieval(ContextRetrieval {
+        retriever: retriever.clone(),
+        access: Arc::new(SpyAccess),
+    });
+    let (real_handle, mut real_events) = spawn_turn(
+        Arc::new(real_conv),
+        ToolContext {
+            device_id: "sim-dev".into(),
+            session_id: "real-sess".into(),
+            requested_at: std::time::Instant::now(),
+        },
+        TurnInput::Text {
+            text: "上次边缘发黑是怎么解决的".into(),
+            simulated: false,
+            device_silent: true,
+        },
+        Vec::new(),
+        None,
+    );
+    while let Some(ev) = real_events.recv().await {
+        if matches!(ev, TurnEvent::Done { .. }) {
+            break;
+        }
+    }
+    let _ = real_handle.await;
+    let real_llm_text = real_llm
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|(msgs, _)| msgs.iter().filter_map(|m| m.content.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        real_llm_text.contains(nv10_secret),
+        "M6：真实对话轮次仍必须正常读取正式记忆：{real_llm_text}"
+    );
+    assert_eq!(
+        mem_store.ensure_calls.load(Ordering::SeqCst),
+        0,
+        "M6：读取摘要（含真实与模拟轮次）绝不能调 VoiceMemoryStore::ensure 写正式库"
+    );
+    assert_eq!(
+        mem_store.update_calls.load(Ordering::SeqCst),
+        0,
+        "M6：模拟轮次绝不能更新正式记忆库"
+    );
+}

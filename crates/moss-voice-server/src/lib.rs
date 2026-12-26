@@ -245,6 +245,9 @@ pub enum ServerMode {
     Chat,
 }
 
+/// 模拟轮次与测试时间窗内消费桌面主窗口一次性看图许可的回调（成功返回 `true` 且当场消费）。
+pub type SimulatedCameraConsentConsumer = Arc<dyn Fn() -> bool + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ServerConfig {
     pub bind: IpAddr,
@@ -319,6 +322,9 @@ pub struct ServerConfig {
     pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
     /// 宿主持有的本机调试令牌门禁（由宿主统一控制启停与 24 小时过期；省略时仅单测内创建本地门禁）。
     pub debug_gate: Option<Arc<debug_api::DebugApiGate>>,
+    /// 模拟轮次与测试时间窗内消费桌面主窗口「允许 AI 看下一张照片」一次性许可的回调；
+    /// 默认 `None`（fail-closed：模拟轮次与测试时间窗默认拒绝全部拍照与看图）。
+    pub simulated_camera_consent: Option<SimulatedCameraConsentConsumer>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
     pub timers: Arc<timer::TimerStore>,
     /// 端口遇 `AddrInUse` 时的短重试次数（默认 0：冷启动立报冲突；重启路径设为 5、每次间隔 200ms 吸收 Windows 端口释放延迟）。
@@ -378,6 +384,7 @@ impl Default for ServerConfig {
             debug_process_trace: None,
             debug_tts_bench: None,
             debug_gate: None,
+            simulated_camera_consent: None,
             timers: Arc::new(timer::TimerStore::new()),
             bind_retry_attempts: 0,
             screen_card_style: ScreenCardStyle::MossHud,
@@ -483,6 +490,7 @@ pub enum DeviceRequest {
     InjectText {
         text: String,
         simulated: bool,
+        auth: Option<debug_api::DebugAuthGrant>,
         reply: tokio::sync::oneshot::Sender<Result<InjectTurnAck, InjectTurnError>>,
     },
     /// VC2 数字音频对照注入：仅允许在测试时间窗内按设备上行帧节奏注入 16/24 kHz PCM。
@@ -492,6 +500,7 @@ pub enum DeviceRequest {
         frame_ms: u32,
         lead_silence_ms: u32,
         tail_silence_ms: u32,
+        auth: Option<debug_api::DebugAuthGrant>,
         reply: tokio::sync::oneshot::Sender<Result<InjectTurnAck, InjectTurnError>>,
     },
     /// 取设备自带 MCP 的 `self.get_device_status`，结果写成设备快照
@@ -684,6 +693,8 @@ pub(crate) struct DeviceRequestHandle {
     pub sender: tokio::sync::mpsc::UnboundedSender<DeviceRequest>,
     /// 这个会话最近开始的对话轮次编号（0 为还没有；完整过程记录把看图等旁路请求归到这一轮，n110）
     pub turn: u64,
+    /// 当前进行中的轮次是否为模拟轮次（供 `/mcp/vision/explain` 同步核验模拟看图许可）。
+    pub simulated_turn: bool,
 }
 
 pub(crate) struct Shared {
@@ -700,6 +711,8 @@ pub(crate) struct Shared {
     pub camera_preview: Arc<vision::CameraPreviewStore>,
     /// n235 统一语音多源看图执行器（仅在宿主挂载 `ServerConfig::camera_capture` 时启用）。
     pub host_look: Option<Arc<vision::HostLook>>,
+    /// 模拟轮次已消费一次性看图许可后签发给 `/mcp/vision/explain` 的一次性上传票据（用后即消，RAII 防残留）。
+    pub simulated_camera_explain_tickets: Arc<vision::SimulatedCameraExplainTickets>,
     pub preview_store: Arc<preview_push::PreviewStore>,
     /// n61：待设备下载的唤醒词资源包（只在内存里，30 分钟过期）
     pub assets_store: wake_assets::AssetsStore,
@@ -1121,6 +1134,13 @@ impl Shared {
         }
     }
 
+    pub(crate) fn is_device_in_simulated_turn(&self, device_id: &str) -> bool {
+        self.device_requests
+            .lock()
+            .ok()
+            .is_some_and(|map| map.get(device_id).is_some_and(|h| h.simulated_turn))
+    }
+
     pub(crate) fn is_bench_window_active(&self, device_id: &str) -> bool {
         self.sync_bench_windows();
         let sid = self
@@ -1460,6 +1480,7 @@ impl Shared {
     }
 
     /// VC2 异步在测试时间窗内按设备上行帧节奏注入数字音频，用于与喇叭外放对照。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn inject_audio_async(
         &self,
         device_id: &str,
@@ -1468,6 +1489,7 @@ impl Shared {
         frame_ms: u32,
         lead_silence_ms: u32,
         tail_silence_ms: u32,
+        auth: Option<debug_api::DebugAuthGrant>,
     ) -> Result<InjectTurnAck, InjectTurnError> {
         if pcm.is_empty() {
             return Err(InjectTurnError::invalid("数字音频不能为空"));
@@ -1507,6 +1529,7 @@ impl Shared {
                 frame_ms,
                 lead_silence_ms,
                 tail_silence_ms,
+                auth,
                 reply: reply_tx,
             })
             .is_err()
@@ -1539,6 +1562,7 @@ impl Shared {
         device_id: &str,
         text: String,
         simulated: bool,
+        auth: Option<debug_api::DebugAuthGrant>,
     ) -> Result<InjectTurnAck, InjectTurnError> {
         let trimmed = text.trim();
         if trimmed.is_empty()
@@ -1565,6 +1589,7 @@ impl Shared {
             .send(DeviceRequest::InjectText {
                 text: trimmed.to_owned(),
                 simulated,
+                auth,
                 reply: reply_tx,
             })
             .is_err()
@@ -1778,6 +1803,9 @@ impl VoiceServer {
             vision_failures: Arc::new(vision::VisionFailureStore::default()),
             camera_preview,
             host_look,
+            simulated_camera_explain_tickets: Arc::new(
+                vision::SimulatedCameraExplainTickets::default(),
+            ),
             preview_store: Arc::new(preview_push::PreviewStore::default()),
             assets_store: wake_assets::AssetsStore::default(),
             notify_store: Default::default(),
@@ -2531,7 +2559,7 @@ impl VoiceServer {
         if tokio::runtime::Handle::try_current().is_ok() {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             handle.spawn(async move {
-                let res = shared.inject_text_async(&dev, txt, simulated).await;
+                let res = shared.inject_text_async(&dev, txt, simulated, None).await;
                 let _ = tx.send(res);
             });
             rx.recv().unwrap_or_else(|_| {
@@ -2541,7 +2569,8 @@ impl VoiceServer {
                 ))
             })
         } else {
-            handle.block_on(async move { shared.inject_text_async(&dev, txt, simulated).await })
+            handle
+                .block_on(async move { shared.inject_text_async(&dev, txt, simulated, None).await })
         }
     }
 

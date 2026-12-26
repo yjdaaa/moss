@@ -1,6 +1,58 @@
 use super::*;
 
+/// 正式记忆访问统一门禁：仅真实对话轮次可获取实例；模拟轮次与测试时间窗在 [`Turn::formal_memory_gate`]
+/// 单一入口返回 `None`，彻底阻断设备摘要、按人记忆与 NV19 检索（覆盖 Jev 与大模型直通两条路径）。
+struct FormalMemoryGate<'a>(&'a Turn);
+
+impl<'a> FormalMemoryGate<'a> {
+    async fn summary_prompt(
+        &self,
+        scope: Option<&crate::person_context::PersonScope>,
+        nv10_summary: bool,
+    ) -> Option<String> {
+        if let Some(personal) = &self.0.conversation.personal_context {
+            personal.prompt_for(&self.0.context, scope).await
+        } else if let Some(memory) = self.0.conversation.memory.as_ref().filter(|_| nv10_summary) {
+            memory.prompt_for(&self.0.context.device_id).await
+        } else {
+            None
+        }
+    }
+
+    async fn retrieve_candidates(
+        &self,
+        scope: Option<&crate::person_context::PersonScope>,
+        text: &str,
+    ) -> Option<crate::context::retrieve::RetrievedCandidates> {
+        let retrieval = self.0.conversation.context_retrieval.as_ref()?;
+        let (access, device) = retrieval.access.access(&self.0.context, scope)?;
+        retrieval
+            .retriever
+            .retrieve_candidates(access, text, device)
+            .await
+    }
+
+    async fn retrieve_prompt(
+        &self,
+        scope: Option<&crate::person_context::PersonScope>,
+        text: &str,
+    ) -> Option<String> {
+        let retrieval = self.0.conversation.context_retrieval.as_ref()?;
+        let (access, device) = retrieval.access.access(&self.0.context, scope)?;
+        retrieval.retriever.prompt_for(access, text, device).await
+    }
+}
+
 impl Turn {
+    /// 统一判断本轮是否处于模拟轮次或实时测试时间窗内：
+    /// 所有隐私与正式记忆隔离（身份、个人历史、设备摘要、NV19 检索、历史照片复用）均由此单一入口收口。
+    pub(super) fn is_effectively_simulated(&self) -> bool {
+        self.simulated || self.live_bench_window.as_ref().is_some_and(|check| check())
+    }
+
+    fn formal_memory_gate(&self) -> Option<FormalMemoryGate<'_>> {
+        (!self.is_effectively_simulated()).then_some(FormalMemoryGate(self))
+    }
     /// 命令词模型听到了停止 / 退出命令、通用识别却没认出来（噪声里常把“退下”听成“问一下”、“停”听成别的单字）：
     /// 识别结果很短（不超过 4 个字，含没识别出字）时按命令词纠正；长句一律以识别为准，不让命令词模型盖过整句话。
     /// 返回（最终文字，命令词模型改判时听到的命令类别）。
@@ -61,6 +113,17 @@ impl Turn {
         let has_images = primary.iter().any(|m| !m.images.is_empty())
             || extra.iter().any(|m| !m.images.is_empty());
         if !has_images {
+            return;
+        }
+        // M5：模拟轮次与测试时间窗绝不复用真实对话遗留的历史照片；
+        // 仅在本次请求消息上原地剥离，不发 `StripHistoryImages` 也不清空个人库，保留真实用户历史不受破坏。
+        if self.is_effectively_simulated() {
+            for msg in primary.iter_mut().chain(extra.iter_mut()) {
+                if !msg.images.is_empty() {
+                    msg.images.clear();
+                    msg.vision_auth_generation = None;
+                }
+            }
             return;
         }
         // Phase 4 / A11 反向泄漏阻断：若本轮持有的管线快照已被新大模型热换或吊销接管，
@@ -188,7 +251,7 @@ impl Turn {
         manual_jev: Option<crate::jev::ManualJev>,
     ) {
         let settings = &self.conversation.settings;
-        let identity = if self.simulated {
+        let identity = if self.is_effectively_simulated() {
             None
         } else {
             self.conversation
@@ -434,19 +497,20 @@ impl Turn {
         }
         // Stop and exit shortcuts above never wait for speaker work. Unknown
         // identity has no personal history or fallback device summary.
-        // 模拟轮次没有真人录音，绝不关联声纹身份或读取/污染按人记忆，仅沿用当前会话内存历史支持多轮追问。
-        let scope = if let Some(resolved) = pre_resolved_scope {
-            resolved
-        } else if self.simulated {
+        // 模拟轮次与测试时间窗没有真人授权，绝不关联声纹身份或读取/污染正式与按人记忆，仅沿用当前会话内存历史支持多轮追问。
+        let effective_simulated = self.is_effectively_simulated();
+        let scope = if effective_simulated {
             let _ = identity.take();
             None
+        } else if let Some(resolved) = pre_resolved_scope {
+            resolved
         } else {
             let Ok(scope) = self.resolve_person(identity).await else {
                 return;
             };
             scope
         };
-        let (mut history, mut personal_turn_prefix) = if self.simulated {
+        let (mut history, mut personal_turn_prefix) = if effective_simulated {
             (history, Vec::new())
         } else if let Some(personal) = &self.conversation.personal_context {
             (personal.history(&self.context, scope.as_ref()), history)
@@ -517,10 +581,8 @@ impl Turn {
                 dynamic_blocks.push(WEAK_FAR_FIELD_GUIDE.to_owned());
             }
         }
-        let effective_simulated =
-            self.simulated || self.live_bench_window.as_ref().is_some_and(|check| check());
         if urging_followup
-            && !effective_simulated
+            && !self.is_effectively_simulated()
             && self.conversation.personal_context.is_none()
             && let Some(prev) = &self.recent_silenced
         {
@@ -544,17 +606,9 @@ impl Turn {
 
         if let Some(jev) = active_jev {
             // 先取本地 SQLite 粗召回候选（~2ms，受 FAST_TIMEOUT 约束），使同一次 Jev 扇出顺手完成记忆撞词过滤；
-            // 同时与个人/设备摘要读取并发执行，不产生额外串行等待。
-            let retrieved = match &self.conversation.context_retrieval {
-                Some(retrieval) => match retrieval.access.access(&self.context, scope.as_ref()) {
-                    Some((access, device)) => {
-                        retrieval
-                            .retriever
-                            .retrieve_candidates(access, &text, device)
-                            .await
-                    }
-                    None => None,
-                },
+            // 同时与个人/设备摘要读取并发执行，不产生额外串行等待。模拟轮次与测试时间窗经 `formal_memory_gate()` 统一返回空。
+            let retrieved = match self.formal_memory_gate() {
+                Some(gate) => gate.retrieve_candidates(scope.as_ref(), &text).await,
                 None => None,
             };
             let mem_texts = retrieved
@@ -562,14 +616,9 @@ impl Turn {
                 .map(|r| r.candidate_texts())
                 .unwrap_or_default();
             let summary_fut = async {
-                if let Some(personal) = &self.conversation.personal_context {
-                    personal.prompt_for(&self.context, scope.as_ref()).await
-                } else if let Some(memory) =
-                    self.conversation.memory.as_ref().filter(|_| nv10_summary)
-                {
-                    memory.prompt_for(&self.context.device_id).await
-                } else {
-                    None
+                match self.formal_memory_gate() {
+                    Some(gate) => gate.summary_prompt(scope.as_ref(), nv10_summary).await,
+                    None => None,
                 }
             };
             let jev_fut =
@@ -632,23 +681,13 @@ impl Turn {
             {
                 dynamic_blocks.push(context);
             }
-        } else {
-            if let Some(personal) = &self.conversation.personal_context {
-                if let Some(context) = personal.prompt_for(&self.context, scope.as_ref()).await {
-                    dynamic_blocks.push(context);
-                }
-            } else if let Some(memory) = self.conversation.memory.as_ref().filter(|_| nv10_summary)
-                && let Some(context) = memory.prompt_for(&self.context.device_id).await
-            {
+        } else if let Some(gate) = self.formal_memory_gate() {
+            if let Some(context) = gate.summary_prompt(scope.as_ref(), nv10_summary).await {
                 dynamic_blocks.push(context);
             }
             // NV19-04: bounded, labelled read-only data; skipped for small talk; never blocks
             // beyond its own short timeout and adds nothing on any failure.
-            if let Some(retrieval) = &self.conversation.context_retrieval
-                && let Some((access, device)) =
-                    retrieval.access.access(&self.context, scope.as_ref())
-                && let Some(context) = retrieval.retriever.prompt_for(access, &text, device).await
-            {
+            if let Some(context) = gate.retrieve_prompt(scope.as_ref(), &text).await {
                 dynamic_blocks.push(context);
             }
         }
@@ -682,7 +721,7 @@ impl Turn {
         let mut filler_spoken = false;
         let mut rounds = 0;
         loop {
-            if !self.simulated
+            if !self.is_effectively_simulated()
                 && self
                     .conversation
                     .personal_context

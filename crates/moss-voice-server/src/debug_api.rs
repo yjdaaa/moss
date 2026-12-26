@@ -626,6 +626,9 @@ pub struct DebugTtsSynthRequest {
     pub accept_cost: bool,
     /// 通过门禁中间件时签发的令牌代次凭证；宿主登记取消与预扣配额时必核对一致性。
     pub auth: DebugAuthGrant,
+    /// HTTP 客户端断开时由路由处理器 `CancelOnDrop` 触发的取消通道发送端与接收端。
+    pub cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
+    pub cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 /// n147 只读离线合成原始产出。
@@ -708,6 +711,7 @@ struct DebugApiGateInner {
 pub struct DebugApiGate {
     inner: Mutex<DebugApiGateInner>,
     next_generation: std::sync::atomic::AtomicU64,
+    gen_tx: tokio::sync::watch::Sender<u64>,
     now_fn: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -719,20 +723,30 @@ impl Default for DebugApiGate {
 
 impl DebugApiGate {
     pub fn new() -> Self {
+        let (gen_tx, _) = tokio::sync::watch::channel(0);
         Self {
             inner: Mutex::new(DebugApiGateInner::default()),
             next_generation: std::sync::atomic::AtomicU64::new(0),
+            gen_tx,
             now_fn: Arc::new(crate::unix_now),
         }
     }
 
     #[cfg(test)]
     pub fn with_clock(now_fn: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        let (gen_tx, _) = tokio::sync::watch::channel(0);
         Self {
             inner: Mutex::new(DebugApiGateInner::default()),
             next_generation: std::sync::atomic::AtomicU64::new(0),
+            gen_tx,
             now_fn,
         }
+    }
+
+    /// 订阅当前调试令牌代次变化（开启/重开推送最新正代次，关闭或到期推送 `0`），
+    /// 供设备会话实时感知关开关或换令牌并立即中止在途模拟轮次与数字音频喂帧。
+    pub fn subscribe_generation(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.gen_tx.subscribe()
     }
 
     pub fn set_on_expired(&self, cb: Option<Arc<dyn Fn() + Send + Sync>>) {
@@ -753,6 +767,7 @@ impl DebugApiGate {
             guard.state.token = Some(token);
             guard.state.issued_at = issued_at;
             guard.state.expires_at = expires_at;
+            let _ = self.gen_tx.send(generation);
         }
         generation
     }
@@ -781,6 +796,7 @@ impl DebugApiGate {
             guard.state.issued_at = issued_at;
             guard.state.expires_at = expires_at;
             guard.on_expired = Some(cb);
+            let _ = self.gen_tx.send(generation);
         }
         generation
     }
@@ -794,6 +810,7 @@ impl DebugApiGate {
             guard.state.issued_at = 0;
             guard.state.expires_at = 0;
             guard.on_expired = None;
+            let _ = self.gen_tx.send(0);
         }
     }
 
@@ -819,6 +836,7 @@ impl DebugApiGate {
                 guard.state.token = None;
                 guard.state.issued_at = 0;
                 guard.state.expires_at = 0;
+                let _ = self.gen_tx.send(0);
                 (true, guard.on_expired.take())
             } else {
                 (false, None)
@@ -875,6 +893,7 @@ impl DebugApiGate {
                 guard.state.token = None;
                 guard.state.issued_at = 0;
                 guard.state.expires_at = 0;
+                let _ = self.gen_tx.send(0);
                 expired_cb = guard.on_expired.take();
             }
             if guard.state.expired {
@@ -991,6 +1010,7 @@ impl DebugApiGate {
                 guard.state.token = None;
                 guard.state.issued_at = 0;
                 guard.state.expires_at = 0;
+                let _ = self.gen_tx.send(0);
                 let cb = guard.on_expired.take();
                 drop(guard);
                 if let Some(cb) = cb {
@@ -1567,6 +1587,7 @@ async fn inject_audio(
             frame_ms,
             lead_silence_ms,
             tail_silence_ms,
+            Some(auth_ctx.grant),
         )
         .await
     {
@@ -1656,10 +1677,10 @@ async fn inject_text(
     let Some(handle) = (state.voice)() else {
         return voice_service_not_running_response();
     };
-    // 本机调试入口注入的轮次强制 simulated = true，调用方无法绕过模拟门禁。
+    // 本机调试入口注入的轮次强制 simulated = true，并把令牌代次送入设备队列在开轮前再次核验。
     match handle
         .shared
-        .inject_text_async(&device_id, body.text, true)
+        .inject_text_async(&device_id, body.text, true, Some(auth_ctx.grant))
         .await
     {
         Ok(ack) => (StatusCode::ACCEPTED, Json(ack)).into_response(),
@@ -1836,6 +1857,14 @@ struct DebugTtsSynthBody {
     accept_cost: bool,
 }
 
+struct CancelOnDrop(tokio::sync::watch::Sender<bool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
 async fn synthesize_tts_bench(
     State(state): State<VoiceDebugRouteState>,
     axum::Extension(auth): axum::Extension<DebugAuthGrant>,
@@ -1900,6 +1929,8 @@ async fn synthesize_tts_bench(
             }),
         );
     }
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
     let req = DebugTtsSynthRequest {
         model_id: model_id.to_owned(),
         text: text.to_owned(),
@@ -1907,6 +1938,8 @@ async fn synthesize_tts_bench(
         speaker: body.speaker,
         accept_cost: body.accept_cost,
         auth,
+        cancel_tx: Some(cancel_tx),
+        cancel_rx: Some(cancel_rx),
     };
     let format_owned = format.to_owned();
     let outcome = tokio::task::spawn_blocking(move || control.synthesize(req)).await;

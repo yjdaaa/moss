@@ -1105,11 +1105,12 @@ impl<'a> Session<'a> {
         if let crate::DeviceRequest::InjectText {
             text,
             simulated,
+            auth,
             reply,
         } = request
         {
             return self
-                .handle_inject_text(socket, text, simulated, reply)
+                .handle_inject_text(socket, text, simulated, auth, reply)
                 .await;
         }
         if let crate::DeviceRequest::InjectAudio {
@@ -1118,6 +1119,7 @@ impl<'a> Session<'a> {
             frame_ms,
             lead_silence_ms,
             tail_silence_ms,
+            auth,
             reply,
         } = request
         {
@@ -1128,6 +1130,7 @@ impl<'a> Session<'a> {
                     frame_ms,
                     lead_silence_ms,
                     tail_silence_ms,
+                    auth,
                     reply,
                 )
                 .await;
@@ -2012,8 +2015,15 @@ impl<'a> Session<'a> {
         socket: &mut crate::link::Link,
         text: String,
         simulated: bool,
+        auth: Option<crate::debug_api::DebugAuthGrant>,
         reply: tokio::sync::oneshot::Sender<Result<crate::InjectTurnAck, crate::InjectTurnError>>,
     ) -> Result<(), String> {
+        if let Some(grant) = auth
+            && let Err(gate_err) = self.shared.debug_gate.verify_grant(grant)
+        {
+            let _ = reply.send(Err(Self::inject_error_from_gate(gate_err)));
+            return Ok(());
+        }
         let trimmed = text.trim();
         if trimmed.is_empty()
             || trimmed.chars().count() > 500
@@ -2064,6 +2074,12 @@ impl<'a> Session<'a> {
             )));
             return Err("发送失败".into());
         }
+        if let Some(grant) = auth
+            && let Err(gate_err) = self.shared.debug_gate.verify_grant(grant)
+        {
+            let _ = reply.send(Err(Self::inject_error_from_gate(gate_err)));
+            return Ok(());
+        }
         self.event(format!(
             "文字直通注入{}{}：{} 字",
             if simulated { "（模拟）" } else { "" },
@@ -2074,6 +2090,7 @@ impl<'a> Session<'a> {
             },
             injected.chars().count()
         ));
+        self.next_turn_debug_auth = auth;
         self.start_turn(
             TurnInput::Text {
                 text: injected,
@@ -2094,6 +2111,7 @@ impl<'a> Session<'a> {
     }
 
     /// VC2 测试时间窗内的服务端数字音频对照注入：按设备上行帧节奏送入真实 VAD/ASR/对话链路，跳过麦克风。
+    #[allow(clippy::too_many_arguments)]
     async fn handle_inject_audio(
         &mut self,
         pcm: Vec<i16>,
@@ -2101,8 +2119,15 @@ impl<'a> Session<'a> {
         frame_ms: u32,
         lead_silence_ms: u32,
         tail_silence_ms: u32,
+        auth: Option<crate::debug_api::DebugAuthGrant>,
         reply: oneshot::Sender<Result<crate::InjectTurnAck, crate::InjectTurnError>>,
     ) -> Result<(), String> {
+        if let Some(grant) = auth
+            && let Err(gate_err) = self.shared.debug_gate.verify_grant(grant)
+        {
+            let _ = reply.send(Err(Self::inject_error_from_gate(gate_err)));
+            return Ok(());
+        }
         if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
             let _ = reply.send(Err(crate::InjectTurnError::forbidden(
                 "设备授权已撤销，无法注入数字音频",
@@ -2159,6 +2184,7 @@ impl<'a> Session<'a> {
         self.start_listening(false);
         self.last_activity = Instant::now();
         self.next_turn_is_digital = true;
+        self.next_turn_debug_auth = auth;
         self.pending_digital_ack = Some(reply);
         self.digital_feed = Some(DigitalAudioFeed {
             pcm: full_pcm,
@@ -2166,6 +2192,7 @@ impl<'a> Session<'a> {
             frame_samples,
             frame_duration: Duration::from_millis(u64::from(frame_ms)),
             next_at: Instant::now(),
+            auth,
         });
         self.event(format!(
             "测试时间窗数字音频对照注入：约 {duration_secs:.1} 秒（{} Hz，每帧 {frame_ms} ms）",
@@ -2178,6 +2205,17 @@ impl<'a> Session<'a> {
         &mut self,
         socket: &mut crate::link::Link,
     ) -> Result<(), String> {
+        let feed_auth = self
+            .digital_feed
+            .as_ref()
+            .and_then(|f| f.auth)
+            .or(self.next_turn_debug_auth);
+        if let Some(grant) = feed_auth
+            && let Err(gate_err) = self.shared.debug_gate.verify_grant(grant)
+        {
+            self.cancel_digital_feed_with_error(Self::inject_error_from_gate(gate_err));
+            return Ok(());
+        }
         if !self
             .shared
             .is_bench_window_active_for_session(self.device_id, self.session_id)
@@ -2257,10 +2295,11 @@ impl<'a> Session<'a> {
             crate::DeviceRequest::InjectText {
                 text,
                 simulated,
+                auth,
                 reply,
             } => {
                 return self
-                    .handle_inject_text(socket, text, simulated, reply)
+                    .handle_inject_text(socket, text, simulated, auth, reply)
                     .await;
             }
             crate::DeviceRequest::StandbyNotify {
@@ -2294,6 +2333,7 @@ impl<'a> Session<'a> {
                 frame_ms,
                 lead_silence_ms,
                 tail_silence_ms,
+                auth,
                 reply,
             } => {
                 return self
@@ -2303,6 +2343,7 @@ impl<'a> Session<'a> {
                         frame_ms,
                         lead_silence_ms,
                         tail_silence_ms,
+                        auth,
                         reply,
                     )
                     .await;

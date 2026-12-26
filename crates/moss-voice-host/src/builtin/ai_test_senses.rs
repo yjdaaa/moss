@@ -748,6 +748,11 @@ impl BuiltinVoice {
         }
     }
 
+    /// 模拟轮次与测试时间窗内尝试消费桌面主窗口「允许 AI 看下一张照片」一次性许可（成功返回 `true` 且当场消费）。
+    pub(super) fn consume_debug_camera_view_grant_for_simulated_turn(&self) -> bool {
+        self.access_debug_camera_view_grant(None, true).is_some()
+    }
+
     pub(super) fn debug_camera_view_grant_status(&self) -> Value {
         match self.access_debug_camera_view_grant(None, false) {
             Some(grant) => json!({
@@ -1839,12 +1844,18 @@ impl BuiltinVoice {
                     false,
                 )
             })?;
+        let safe_provider_name = resolved.provider_name.as_deref().map(|raw| {
+            super::ai_test::sanitize_debug_provider_name(
+                raw,
+                resolved.provider_id.as_deref().unwrap_or("registry"),
+            )
+        });
         Ok(ResolvedMemoryExtractPlan {
             source_kind: "registry",
             url: resolved.url,
             api_key: resolved.api_key,
             model: resolved.model,
-            provider_name: resolved.provider_name,
+            provider_name: safe_provider_name,
             may_bill,
             reserve,
         })

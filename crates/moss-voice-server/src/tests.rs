@@ -1171,6 +1171,7 @@ fn n84_active_session_ignores_stale_half_open_pre_reboot_session() {
             permission: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             sender: tx,
             turn: 0,
+            simulated_turn: false,
         },
     );
 
@@ -1329,6 +1330,7 @@ fn has_active_turn_waits_for_user_speaking_but_ignores_ambient_listening_noise()
             permission: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             sender: tx,
             turn: 0,
+            simulated_turn: false,
         },
     );
 
