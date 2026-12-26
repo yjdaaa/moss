@@ -701,10 +701,12 @@ GET 与 POST 都接受；忽略请求体（仍受 64 KiB 限制）。从 workflo
 | `start` | 空对象。要求开关生效、已完成握手、实时 Idle 且无阻断引脚、无启动中、运行中或待确认作业，全进程仅一轮。返回 `result.{run_id,lease_ms}`，随机 128 位十六进制编号，租期 3000 ms。 |
 | `heartbeat` | 本行及以下操作和所有带 dryrun 标签的运动均须携带唯一 `X-Moss-Bench-Run: <run_id>`。到期前才可续约。 |
 | `status` | 不续约。与心跳、结束、计划取消共用 `result.{valid,reason,active_job_id,ready,last_status_report,actions:[{action,job_id,stopped}],stopped}`。仅保留最近一轮，未确认停稳一律为 false。 |
-| `end` | 幂等作废并触发停止，可继续查询。原因包括 `ended`、`estop`、`heartbeat_timeout`、`dry_run_closed`、`cancelled`、`motion_failed`、`no_active_job`、`persist_failed`、`result_unknown`、`stop_unconfirmed`、`shutdown`。 |
+| `end` | 幂等作废并触发停止，可继续查询。原因包括 `ended`、`estop`、`heartbeat_timeout`、`dry_run_closed`、`cancelled`、`not_sent`、`motion_failed`、`no_active_job`、`persist_failed`、`result_unknown`、`stop_unconfirmed`、`shutdown`。 |
 | `checkpoint` | 仅取消本轮正在发送的作业，旧授权立即失效。保留设备行号和待确认停机机制。操作者在界面确认停机后可带原编号调用 `start` 领取新编号，期间目标或急停纪元变化则拒绝。测试标签不能调用 `acknowledge-stop` 代为确认。 |
 
-失败返回 409 和 `detail.error_code`。缺失、重复或畸形编号为 `bench_run_required`，编号不匹配为 `bench_run_invalid`，过期或已作废分别为 `bench_run_expired`、`bench_run_revoked`，目标或活动句柄不匹配为 `bench_run_target_mismatch`。开始时可能返回 `bench_run_busy`、`bench_not_ready`、`bench_not_idle`，计划取消无对应活动作业为 `bench_job_missing`。停止、查询与急停不要求编号。
+空跑安全动作登记后，若预检失败且能确认未尝试写入动作指令，返回“本次空跑动作没有发送”，撤回该项登记并以 `not_sent` 作废授权。保留此前动作的记录。`stopped` 仅描述本轮作业，不能据此推断设备当前空闲。已尝试写入但结果不明时，保留动作和待确认停机提示。
+
+授权校验失败返回 409 和 `detail.error_code`。缺失、重复或畸形编号为 `bench_run_required`，编号不匹配为 `bench_run_invalid`，过期或已作废分别为 `bench_run_expired`、`bench_run_revoked`，目标或活动句柄不匹配为 `bench_run_target_mismatch`。开始时可能返回 `bench_run_busy`、`bench_not_ready`、`bench_not_idle`，计划取消无对应活动作业为 `bench_job_missing`。停止、查询与急停不要求编号。
 
 ### 3.12 `/api/device/framing`
 
