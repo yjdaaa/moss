@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import "@excalidraw/excalidraw/index.css";
 import {
   Route,
@@ -12,54 +12,21 @@ import {
 import { extractUploadedAirAssistNotice, summaryAllowsConfirmSend } from "../jobSummaryView.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
-  LAST_ACCEPTED_FINGERPRINT_KEY,
-  applyConfirmSendResponse,
-  canSubmitConfirmSend,
-  createRepeatSendState,
-  isNestedSenderAccepted,
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
 } from "../repeatSendGuard.js";
-import { postJson } from "../api/client.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
-import {
-  buildConfirmSendPayload,
-  connectedChannelMismatchReason,
-  dryRunChangedDuringConfirmReason,
-  extractConfirmSendWarnings,
-  isDryRunEnabled,
-  parseConfirmSendError,
-} from "../confirmSend.js";
-import { showAlert, showConfirm, showEstopResult } from "../appDialog.js";
-import { drawEstopContexts, estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
-import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
+import { showEstopResult } from "../appDialog.js";
+import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
-import {
-  applyJobPoll,
-  createLaunchId,
-  jobSafetyNotice,
-  launchIndeterminateMessage,
-  launchNotStartedMessage,
-  pollLaunchStatusAndVoid,
-  startJobPolling,
-} from "../approvalJobMonitor.js";
-import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
-import { runExclusive, workbenchResumeSendPrompt } from "../workbenchParams.js";
-import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { applyImagePreset } from "../qualityPresets.js";
 import {
   MACHINE_FEATURES_EVENT,
   connectionSummaryView,
-  connectionTargetKey,
   resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
-import {
-  drawFramingExtent,
-  drawOriginNote,
-} from "../registrationState.js";
-import { framingOutline } from "../aiPreviewState.js";
+import { drawOriginNote } from "../registrationState.js";
 import { isDrawReferenceElement } from "../drawReference.js";
 import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { DrawBoardCanvas } from "../components/draw/DrawBoardCanvas.jsx";
@@ -78,6 +45,8 @@ import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdi
 import { useDrawForm } from "../features/draw/useDrawForm.js";
 import { useDrawClear } from "../features/draw/useDrawClear.js";
 import { useDrawPreview } from "../features/draw/useDrawPreview.js";
+import { useDrawJob } from "../features/draw/useDrawJob.js";
+import { useDrawFraming } from "../features/draw/useDrawFraming.js";
 import { useDrawAdoption } from "../features/draw/useDrawAdoption.js";
 import { placeAiResultOnCanvas } from "../features/draw/drawAiPlace.js";
 import {
@@ -92,18 +61,12 @@ import {
   resolveLayerAssignmentButtons,
 } from "../drawLayers.js";
 import {
-  buildDrawFramingPayload,
-  drawFramingOutlineError,
   selectedElementIds,
   computeSceneRevision,
-  drawConnectionPayload,
   drawIsCut,
   effectiveDrawVectorStyle,
   drawTargetLabel,
-  drawTargetMissingText,
   drawTargetReady,
-  formatFramingStatus,
-  framingConfirmText,
   hasSceneImageElements,
   isSerial,
   safeBrowserStorage,
@@ -146,20 +109,9 @@ export function DrawPage({
     selectedOnly,
     setSelectedOnly,
   } = useDrawForm();
-  const [framingBusy, setFramingBusy] = useState(false);
   const [status, setStatus] = useState("准备就绪");
-  const [framingNote, setFramingNote] = useState("");
   const [drawSyncWarning, setDrawSyncWarning] = useState("");
-  const [jobStatusUnknown, setJobStatusUnknown] = useState(false);
   const [sceneRev, setSceneRev] = useState(() => computeSceneRevision(initialScene?.elements));
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const dryRunStatusRef = useRef(dryRunStatus);
-  dryRunStatusRef.current = dryRunStatus;
-  const confirmDryRunRef = useRef(null);
-  const [repeatSend, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
-  const [indeterminateWorkflowIds, setIndeterminateWorkflowIds] = useState(() => new Set());
-  const indeterminateWorkflowIdsRef = useRef(indeterminateWorkflowIds);
-  indeterminateWorkflowIdsRef.current = indeterminateWorkflowIds;
   const {
     fillSettings,
     updateFillSettings,
@@ -198,6 +150,12 @@ export function DrawPage({
   const [layersPanelOpen, setLayersPanelOpen] = useState(() => hasAssignedLayers);
   const excalidrawApiRef = useRef(null);
   const openDrawerRef = useRef(null);
+  const syncDrawStateToBackendRef = useRef(null);
+  const previewSinkRef = useRef({});
+  const setFramingNoteProxy = useCallback((v) => previewSinkRef.current.setFramingNote?.(v), []);
+  const setJobStatusUnknownProxy = useCallback((v) => previewSinkRef.current.setJobStatusUnknown?.(v), []);
+  const setConfirmOpenProxy = useCallback((v) => previewSinkRef.current.setConfirmOpen?.(v), []);
+  const setRepeatSendProxy = useCallback((v) => previewSinkRef.current.setRepeatSend?.(v), []);
   const prevHasAssignedRef = useRef(hasAssignedLayers);
   useEffect(() => {
     if (hasAssignedLayers && !prevHasAssignedRef.current) {
@@ -210,10 +168,7 @@ export function DrawPage({
   const airCapability = resolveAirAssistCapability(form, connectionStatus);
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
-  const resumeFlowRef = useRef(false);
-  const framingFlowRef = useRef(false);
   const persistedRef = useRef({});
-  const inFlightJobsRef = useRef(new Map());
   const importInputRef = useRef(null);
   const importSvgInputRef = useRef(null);
   const boardStageRef = useRef(null);
@@ -318,14 +273,6 @@ export function DrawPage({
     excalidrawApiRef.current = excalidrawAPI;
   }, [excalidrawAPI]);
 
-  useEffect(() => {
-    const jobs = inFlightJobsRef.current;
-    return () => {
-      for (const job of jobs.values()) job.stop?.();
-      jobs.clear();
-    };
-  }, []);
-
   const effectiveVectorStyle = effectiveDrawVectorStyle(form.vector_style, {
     hasSceneImages,
     surfaceOnly: isSurfaceOnlyLibMat,
@@ -384,16 +331,80 @@ export function DrawPage({
     excalidrawAPI,
     exportScene,
     setStatus,
-    setFramingNote,
-    setJobStatusUnknown,
-    setConfirmOpen,
-    setRepeatSend,
+    setFramingNote: setFramingNoteProxy,
+    setJobStatusUnknown: setJobStatusUnknownProxy,
+    setConfirmOpen: setConfirmOpenProxy,
+    setRepeatSend: setRepeatSendProxy,
     onPreviewSuccess: () => openDrawerRef.current?.("send"),
   });
 
-  useEffect(() => {
-    setFramingNote("");
-  }, [workflowId]);
+  const canActOnWorkflow = Boolean(workflowId);
+  const hostReady = drawTargetReady(form);
+  const nextActions = Array.isArray(result?.result?.next_actions) ? result.result.next_actions : [];
+  const summaryAllowsSend = summaryAllowsConfirmSend(jobSummary, nextActions);
+
+  const {
+    inFlightJobsRef,
+    jobStatusUnknown,
+    setJobStatusUnknown,
+    confirmOpen,
+    setConfirmOpen,
+    repeatSend,
+    setRepeatSend,
+    indeterminateWorkflowIds,
+    blockIfDrawDeviceUnavailable,
+    openSendConfirmation,
+    confirmSend,
+    resumeWorkflow,
+    cancelWorkflow,
+  } = useDrawJob({
+    active,
+    form,
+    formRef,
+    connectionStatus,
+    connectionStatusRef,
+    activeJobs,
+    dryRunStatus,
+    workflowId,
+    workflowIdRef,
+    result,
+    setResult,
+    previewStale,
+    previewStaleRef,
+    hostReady,
+    summaryAllowsSend,
+    setBusy,
+    setStatus,
+    setFramingNote: setFramingNoteProxy,
+    syncDrawStateToBackendRef,
+    localSessionAcceptedRef,
+  });
+
+  const {
+    framingBusy,
+    framingNote,
+    setFramingNote,
+    runFraming,
+  } = useDrawFraming({
+    form,
+    formRef,
+    busy,
+    setBusy,
+    workflowId,
+    workflowIdRef,
+    result,
+    previewStale,
+    previewStaleRef,
+    hostReady,
+    framingShape,
+    blockIfDrawDeviceUnavailable,
+    setStatus,
+  });
+
+  previewSinkRef.current.setFramingNote = setFramingNote;
+  previewSinkRef.current.setJobStatusUnknown = setJobStatusUnknown;
+  previewSinkRef.current.setConfirmOpen = setConfirmOpen;
+  previewSinkRef.current.setRepeatSend = setRepeatSend;
 
   const drawJobUnknown = Boolean((jobStatusUnknown && workflowId) || result?.result?.status === "unknown");
   const {
@@ -451,6 +462,7 @@ export function DrawPage({
     applyHydratedMaterialForm,
     onExcalidrawOverlayChange: handleExcalidrawOverlayChange,
   });
+  syncDrawStateToBackendRef.current = syncDrawStateToBackend;
   // 底部选中浮条：加粗线条 / 去杂点 / 加切割外框 + 撤回本次修改（DA-05，设计文档 §2.3 / §1.6）
   const selectionAi = useDrawSelectionAiEdit({
     excalidrawAPI,
@@ -485,13 +497,6 @@ export function DrawPage({
     if (active) excalidrawAPI?.refresh?.();
   }, [active, excalidrawAPI]);
 
-  // 离开画板期间机器、材料或原点都可能动过：发送确认作废，回来重新确认（已提交的发送不受影响）
-  useEffect(() => {
-    if (active) return;
-    setConfirmOpen(false);
-    setRepeatSend((current) => setMovedMaterialAcknowledged(current, false));
-  }, [active]);
-
   useEffect(() => {
     const stage = boardStageRef.current;
     if (!stage || !excalidrawAPI || typeof ResizeObserver === "undefined") return undefined;
@@ -516,608 +521,10 @@ export function DrawPage({
     });
   };
 
-  const canActOnWorkflow = Boolean(workflowId);
-  const hostReady = drawTargetReady(form);
-  const nextActions = Array.isArray(result?.result?.next_actions) ? result.result.next_actions : [];
-  const summaryAllowsSend = summaryAllowsConfirmSend(jobSummary, nextActions);
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
   const externalBusy = isExternalMachineBusy(connectionStatus, localDrawJobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy;
-
-  function startDrawJobPolling(
-    targetWorkflowId,
-    inFlight,
-    { waitForApproval = false, initialStatus = "", initialUpdatedAt = 0, expiresAt = 0 } = {},
-  ) {
-    inFlight.stop?.();
-    let awaitingApproval = Boolean(waitForApproval);
-    const launchId = typeof inFlight.launchId === "string" ? inFlight.launchId : "";
-    let pollState = {
-      id: targetWorkflowId,
-      kind: "workflow",
-      status: awaitingApproval ? "pending" : "sending",
-      progress: null,
-      launchId,
-      awaitingLaunch: Boolean(inFlight.awaitingLaunch),
-      launchConfirmedStarted: !inFlight.awaitingLaunch && !awaitingApproval,
-      connectionLost: Boolean(inFlight.awaitingLaunch),
-    };
-    const stop = startJobPolling(
-      (signal) =>
-        pollLaunchStatusAndVoid({
-          launchId: awaitingApproval ? "" : launchId,
-          allowVoid: Boolean(!awaitingApproval && pollState.awaitingLaunch && !pollState.launchConfirmedStarted),
-          signal,
-          fetchStatus: (sig) =>
-            postJson(
-              "/api/workflow",
-              {
-                action: "status",
-                workflow_id: targetWorkflowId,
-                ...(launchId ? { launch_id: launchId } : {}),
-              },
-              { signal: sig },
-            ),
-          voidLaunch: (lid, sig) =>
-            postJson("/api/launches/void", { launch_id: lid, record_id: targetWorkflowId }, { signal: sig }),
-        }),
-      (res) => {
-        if (awaitingApproval) {
-          const wf = res?.ok && res?.data?.success ? res.data.result : null;
-          if (!wf) {
-            if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
-              stop();
-              inFlightJobsRef.current.delete(targetWorkflowId);
-              settleInFlight(targetWorkflowId);
-            }
-            return;
-          }
-          const rawStatus = wf.status || "";
-          const updatedAt = Number(wf.updated_at) || 0;
-          const startedNow =
-            rawStatus === "sending"
-            || rawStatus === "running"
-            || rawStatus === "preparing"
-            || (TERMINAL_STATUSES.has(rawStatus)
-              && (rawStatus !== initialStatus || (initialUpdatedAt > 0 && updatedAt > initialUpdatedAt)));
-          if (!startedNow) {
-            if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
-              stop();
-              inFlightJobsRef.current.delete(targetWorkflowId);
-              settleInFlight(targetWorkflowId);
-            }
-            return;
-          }
-          awaitingApproval = false;
-        }
-        pollState = applyJobPoll(pollState, targetWorkflowId, "workflow", res);
-        if (pollState.launchIndeterminate) {
-          stop();
-          inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
-          setIndeterminateWorkflowIds((prev) => {
-            const next = new Set(prev);
-            next.add(targetWorkflowId);
-            return next;
-          });
-          setRepeatSend((current) => {
-            const fp = String(
-              res?.data?.result?.draw_lab?.content_fingerprint
-              || result?.result?.draw_lab?.content_fingerprint
-              || current.currentFingerprint
-              || "",
-            ).trim().toLowerCase();
-            if (/^[0-9a-f]{64}$/.test(fp)) {
-              const storage = safeBrowserStorage();
-              try {
-                storage?.setItem?.(LAST_ACCEPTED_FINGERPRINT_KEY, fp);
-              } catch {
-                // ignore storage errors
-              }
-              return { ...current, lastAcceptedFingerprint: fp, movedMaterialAcknowledged: false };
-            }
-            return { ...current, movedMaterialAcknowledged: false };
-          });
-          if (workflowIdRef.current === targetWorkflowId) {
-            setJobStatusUnknown(false);
-            const msg = launchIndeterminateMessage(pollState);
-            setStatus(msg);
-            void showAlert(msg, { title: "无法确认是否启动 · 请现场核实", tone: "warning" });
-          }
-          return;
-        }
-        if (pollState.launchVoidConfirmed) {
-          stop();
-          inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
-          if (workflowIdRef.current === targetWorkflowId) {
-            setJobStatusUnknown(false);
-            const msg = launchNotStartedMessage(pollState);
-            setStatus(msg);
-            void showAlert(msg, {
-              title: pollState.launchState === "rejected" ? "发送未启动" : "没有发出去 · 可以重试",
-              tone: "warning",
-            });
-          }
-          return;
-        }
-        const terminal = TERMINAL_STATUSES.has(pollState.status);
-        if (terminal) {
-          stop();
-          inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
-        }
-        // 换预览只切换展示，原作业仍跟踪到终态，供隐藏画板急停。
-        if (workflowIdRef.current !== targetWorkflowId) return;
-        if (pollState.connectionLost) {
-          setJobStatusUnknown(true);
-          setStatus(jobSafetyNotice(pollState));
-          return;
-        }
-        setJobStatusUnknown(false);
-        if (res?.ok && res.data) {
-          setResult(res.data);
-          const sr = res.data.result?.launch?.send_result || res.data.result?.send_result || {};
-          if (pollState.progress && pollState.progress.total > 0) {
-            const pct = Math.min(100, Math.round((pollState.progress.sent / pollState.progress.total) * 100));
-            setStatus(
-              sr.phase === "awaiting_completion"
-                ? `刀路已传输 100%，等待机器执行停稳…`
-                : sr.mode === "sd_offline"
-                  ? pct === 0
-                    ? "正在上传并校验 SD 脱机文件哈希…"
-                    : `正在 SD 脱机加工：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`
-                  : `正在雕刻下发：${pct}%（${pollState.progress.sent} / ${pollState.progress.total} 行）`,
-            );
-          }
-        }
-        if (terminal) {
-          if (pollState.status === "completed") {
-            setStatus("雕刻已完成（控制器空闲状态已核验）");
-          } else if (pollState.status === "cancelled") {
-            setStatus("任务已取消，请到设备旁确认实际停稳");
-          } else {
-            const err =
-              res?.data?.result?.launch?.send_result?.error
-              || res?.data?.result?.send_result?.error
-              || "请检查设备状态";
-            setStatus(`加工未完成：${err}`);
-          }
-        }
-      },
-    );
-    inFlight.stop = stop;
-  }
-
-  // 严格模式审批卡批准执行、或全局活动作业表出现当前画板 workflow 时，自动接管状态轮询以便显示进度与取消任务按钮
-  const startDrawJobPollingRef = useRef(null);
-  startDrawJobPollingRef.current = startDrawJobPolling;
-  useEffect(() => {
-    const onApprovalExecuted = (event) => {
-      const detail = event?.detail;
-      const targetId = detail?.target_record;
-      if (!targetId || targetId !== workflowIdRef.current) return;
-      if (detail?.result && typeof detail.result === "object") {
-        setJobStatusUnknown(false);
-        setResult((prev) => ({
-          success: true,
-          result: {
-            ...(prev?.result || {}),
-            ...detail.result,
-          },
-        }));
-      }
-      setStatus("桌面审批已批准，正在同步加工进度...");
-      const existing = inFlightJobsRef.current.get(targetId);
-      const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target) || estopTargetArgs(formRef.current);
-      const inFlight = existing || { jobId: targetId, target: approvedTarget };
-      inFlightJobsRef.current.set(targetId, inFlight);
-      trackInFlight(targetId, inFlight.target);
-      startDrawJobPollingRef.current?.(targetId, inFlight);
-    };
-    window.addEventListener("moss:approval-executed", onApprovalExecuted);
-    return () => window.removeEventListener("moss:approval-executed", onApprovalExecuted);
-  }, [formRef, setResult, workflowIdRef]);
-
-  useEffect(() => {
-    if (!workflowId || !Array.isArray(activeJobs) || activeJobs.length === 0) return;
-    const matched = activeJobs.some(
-      (job) => (job?.workflowId || job?.workflow_id || job?.jobId || job?.job_id) === workflowId,
-    );
-    if (!matched || inFlightJobsRef.current.has(workflowId)) return;
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(formRef.current) };
-    inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
-    startDrawJobPollingRef.current?.(workflowId, inFlight);
-  }, [workflowId, activeJobs, formRef]);
-
-  function blockIfDrawDeviceUnavailable(title) {
-    const liveForm = formRef.current;
-    const liveStatus = connectionStatusRef.current;
-    const mismatchMsg = connectedChannelMismatchReason(liveStatus, liveForm);
-    if (mismatchMsg) {
-      setStatus(mismatchMsg);
-      void showAlert(mismatchMsg, { title, tone: "warning" });
-      return true;
-    }
-    if (isExternalMachineBusy(liveStatus, inFlightJobsRef.current.size > 0)) {
-      const reason = externalMachineBusyReason(liveStatus);
-      setStatus(reason);
-      void showAlert(reason, { title: "激光机正在运行", tone: "warning" });
-      return true;
-    }
-    return false;
-  }
-
-  function openSendConfirmation() {
-    if (!workflowId) return;
-    if (previewStale) {
-      setStatus("画布或参数已改动，请先重新生成预览后再发送");
-      void showAlert("画布图形或左侧参数已改动，当前预览仍是上一版旧图；请先点击「重新生成预览」。", {
-        title: "预览已过期",
-        tone: "warning",
-      });
-      return;
-    }
-    if (!hostReady) {
-      setStatus(drawTargetMissingText(form));
-      return;
-    }
-    if (!summaryAllowsSend) {
-      setStatus("当前预览不可发送：材料参数未验证或服务端未提供 confirm_send");
-      return;
-    }
-    if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) return;
-    if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
-      setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
-    }
-    confirmDryRunRef.current = isDryRunEnabled(dryRunStatusRef.current);
-    setConfirmOpen(true);
-  }
-
-  async function confirmSend(offlineSd = false) {
-    const form = formRef.current;
-    if (!workflowId || !drawTargetReady(form)) {
-      setStatus(workflowId ? drawTargetMissingText(form) : "请先生成预览");
-      return;
-    }
-    if (previewStale) {
-      setConfirmOpen(false);
-      setStatus("画布或参数已改动，请先重新生成预览后再发送");
-      return;
-    }
-    if (!summaryAllowsSend) {
-      setStatus("当前预览不可发送：材料参数未验证或服务端未提供 confirm_send");
-      return;
-    }
-    if (!canSubmitConfirmSend(repeatSend) || (indeterminateWorkflowIdsRef.current.has(workflowId) && !repeatSend.movedMaterialAcknowledged)) {
-      setStatus("相同图案或上次状态未确认时再次发送前，请勾选“我已经换了料，或挪了位置”");
-      return;
-    }
-    const dryRunAtConfirm = confirmDryRunRef.current ?? isDryRunEnabled(dryRunStatusRef.current);
-    const dryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtConfirm, dryRunStatusRef.current);
-    if (dryRunMismatch) {
-      setConfirmOpen(false);
-      setStatus(dryRunMismatch);
-      void showAlert(dryRunMismatch, { title: "空跑状态已变化 · 拦截发送", tone: "warning" });
-      return;
-    }
-    if (inFlightJobsRef.current.has(workflowId)) return;
-    if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) {
-      setConfirmOpen(false);
-      return;
-    }
-    setFramingNote("");
-    setBusy(true);
-    setStatus(offlineSd ? "提交脱机离线加工..." : "提交确认发送...");
-    const launchId = createLaunchId();
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
-    inFlight.launchId = launchId;
-    inFlight.awaitingLaunch = false;
-    inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
-    try {
-      const res = await postJson(
-        "/api/workflow",
-        buildConfirmSendPayload(workflowId, drawConnectionPayload(form), {
-          launch_id: launchId,
-          offline_sd: Boolean(offlineSd) && !isSerial(form),
-          run_in_background: true,
-          wait_for_response: true,
-          ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
-        }),
-      );
-      const data = res.data || { success: false, result: `HTTP ${res.status}` };
-      setConfirmOpen(false);
-      if (isApprovalRequiredResponse(res)) {
-        setStatus(approvalPendingMessage(res, "发送任务"));
-        startDrawJobPolling(workflowId, inFlight, {
-          waitForApproval: true,
-          initialStatus: result?.result?.status || "",
-          initialUpdatedAt: Number(result?.result?.updated_at) || 0,
-          expiresAt: Number(data?.result?.expires_at) || 0,
-        });
-      } else if (res.status === 0) {
-        inFlight.awaitingLaunch = true;
-        setJobStatusUnknown(true);
-        setStatus("状态未知：发送结果未知，正在按启动编号核实。取消任务与顶栏急停仍可使用。");
-        startDrawJobPolling(workflowId, inFlight);
-      } else {
-        setJobStatusUnknown(false);
-        const sendError = parseConfirmSendError({ status: res.status, data }, "发送被拒绝");
-        const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
-        if (!isMachineMismatch) {
-          setResult(data);
-        }
-        const safeData = res.ok ? data : { ...data, success: false };
-        setRepeatSend((current) => applyConfirmSendResponse(current, safeData, safeBrowserStorage()));
-        if (isNestedSenderAccepted(safeData)) {
-          const fp = String(result?.result?.draw_lab?.content_fingerprint || repeatSend.currentFingerprint || "").trim().toLowerCase();
-          if (/^[0-9a-f]{64}$/.test(fp)) {
-            localSessionAcceptedRef.current = true;
-            syncDrawStateToBackend({ last_accepted_fingerprint: fp });
-          }
-        }
-        if (res.ok && data.success) {
-          setIndeterminateWorkflowIds((prev) => {
-            if (!prev.has(workflowId)) return prev;
-            const next = new Set(prev);
-            next.delete(workflowId);
-            return next;
-          });
-          const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
-          const sendWarnings = extractConfirmSendWarnings(data);
-          const baseMsg = data.result?.speech || (offlineSd ? "已启动 SD 脱机加工，正在同步进度..." : "已开始雕刻下发，正在同步进度...");
-          setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
-          startDrawJobPolling(workflowId, inFlight);
-        } else {
-          setStatus(sendError.message);
-          if (isMachineMismatch) {
-            void showAlert(sendError.message, { title: sendError.title, tone: "warning" });
-          }
-        }
-      }
-    } catch (error) {
-      inFlight.awaitingLaunch = true;
-      setJobStatusUnknown(true);
-      setStatus(`状态未知：发送请求异常（${error.message || error}），正在按启动编号核实；必要时请点取消任务或顶栏急停。`);
-      startDrawJobPolling(workflowId, inFlight);
-    } finally {
-      if (!inFlight.stop) {
-        inFlightJobsRef.current.delete(workflowId);
-        settleInFlight(workflowId);
-      }
-      setBusy(false);
-    }
-  }
-
-  async function resumeWorkflow() {
-    if (inFlightJobsRef.current.has(workflowId)) return undefined;
-    return runExclusive(resumeFlowRef, async () => {
-    if (!workflowId || !hostReady) {
-      setStatus(workflowId ? drawTargetMissingText(form) : "请先生成预览");
-      return;
-    }
-    if (previewStale) {
-      setStatus("画布或参数已改动，当前中断任务已过期，请先重新生成预览");
-      void showAlert("画布或左侧参数已修改，禁止在旧刀路上直接断点续雕！请先点击「重新生成预览」。", {
-        title: "预览已过期 · 拦截续雕",
-        tone: "warning",
-      });
-      return;
-    }
-    const sendProgress = sendProgressFromResult(result?.result?.send_result);
-    if (!canResumeJob(sendProgress, result?.result?.status, dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined)) return;
-    if (inFlightJobsRef.current.has(workflowId)) return;
-    if (blockIfDrawDeviceUnavailable("断点续雕失败 · 所选通道未连接")) return;
-    const expectedTargetKey = connectionTargetKey(formRef.current);
-    const dryRunAtConfirm = isDryRunEnabled(dryRunStatusRef.current);
-
-    const startLine = getResumeStartLine(sendProgress);
-    const safetyWarning = resolveSoftLimitSendWarning(form, undefined, connectionStatus);
-    const resumePrompt = workbenchResumeSendPrompt({
-      workflow: result?.result,
-      material: form.material,
-      thickness: form.thickness_mm,
-      targetLabel: drawTargetLabel(form),
-      startLine,
-      totalLines: sendProgress.total,
-      safetyWarning,
-      sendWarnings: sendProgress?.warnings,
-      dryRunStatus,
-      forceRepeat: indeterminateWorkflowIdsRef.current.has(workflowId),
-    });
-    const confirmed = await showConfirm(resumePrompt.message, {
-      title: resumePrompt.title,
-      tone: "warning",
-      danger: resumePrompt.danger,
-      requireCheck: resumePrompt.requireCheck,
-      confirmText: resumePrompt.confirmText,
-      cancelText: "取消",
-    });
-    if (!confirmed) {
-      setStatus("已取消断点续雕确认，机器未启动");
-      return;
-    }
-    const resumeDryRunMismatch = dryRunChangedDuringConfirmReason(dryRunAtConfirm, dryRunStatusRef.current);
-    if (resumeDryRunMismatch) {
-      setStatus(resumeDryRunMismatch);
-      void showAlert(resumeDryRunMismatch, { title: "空跑状态已变化 · 拦截续雕", tone: "warning" });
-      return;
-    }
-    if (previewStaleRef.current || workflowIdRef.current !== workflowId) {
-      setStatus("确认期间画布或参数已变更，已拦截断点续雕，请先重新生成预览");
-      return;
-    }
-    if (inFlightJobsRef.current.has(workflowId)) return;
-    if (blockIfDrawDeviceUnavailable("断点续雕失败 · 所选通道未连接")) return;
-    const liveForm = formRef.current;
-    if (connectionTargetKey(liveForm) !== expectedTargetKey || !drawTargetReady(liveForm)) {
-      const msg = "确认期间目标设备已变更，已拦截断点续雕，请核对设备后再试";
-      setStatus(msg);
-      void showAlert(msg, { title: "目标设备已变更 · 拦截续雕", tone: "warning" });
-      return;
-    }
-
-    setFramingNote("");
-    setBusy(true);
-    setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
-    const launchId = createLaunchId();
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
-    inFlight.launchId = launchId;
-    inFlight.awaitingLaunch = false;
-    inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
-    try {
-      const res = await postJson("/api/workflow", {
-        action: "resume",
-        workflow_id: workflowId,
-        confirmed: true,
-        launch_id: launchId,
-        ...(dryRunAtConfirm ? { require_dry_run: true } : {}),
-        ...drawConnectionPayload(liveForm),
-        run_in_background: true,
-        wait_for_response: true,
-      });
-      const data = res.data || { success: false, result: `HTTP ${res.status}` };
-      if (isApprovalRequiredResponse(res)) {
-        setStatus(approvalPendingMessage(res, "断点续雕"));
-        startDrawJobPolling(workflowId, inFlight, {
-          waitForApproval: true,
-          initialStatus: result?.result?.status || "",
-          initialUpdatedAt: Number(result?.result?.updated_at) || 0,
-          expiresAt: Number(data?.result?.expires_at) || 0,
-        });
-        return;
-      }
-      if (res.status === 0) {
-        inFlight.awaitingLaunch = true;
-        setJobStatusUnknown(true);
-        setStatus("状态未知：断点续雕请求结果未知，正在按启动编号核实，请勿重复续雕；必要时请点取消任务或顶栏急停。");
-        startDrawJobPolling(workflowId, inFlight);
-        return;
-      }
-      setJobStatusUnknown(false);
-      setResult(data);
-      if (res.ok && data.success) {
-        setIndeterminateWorkflowIds((prev) => {
-          if (!prev.has(workflowId)) return prev;
-          const next = new Set(prev);
-          next.delete(workflowId);
-          return next;
-        });
-        const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-        if (resolvedTarget) trackInFlight(workflowId, resolvedTarget);
-        const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
-          ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
-          : [];
-        const baseMsg = data.result?.speech || `断点续雕已启动：正在从第 ${startLine} 行继续执行...`;
-        setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
-        startDrawJobPolling(workflowId, inFlight);
-      } else {
-        setStatus((typeof data.result === "string" && data.result) || "断点恢复失败");
-      }
-    } catch (error) {
-      inFlight.awaitingLaunch = true;
-      setJobStatusUnknown(true);
-      setStatus(`状态未知：断点续雕请求异常（${error.message || error}），正在按启动编号核实；必要时请点取消任务或顶栏急停。`);
-      startDrawJobPolling(workflowId, inFlight);
-    } finally {
-      if (!inFlight.stop) {
-        inFlightJobsRef.current.delete(workflowId);
-        settleInFlight(workflowId);
-      }
-      setBusy(false);
-    }
-    });
-  }
-
-  async function runFraming() {
-    if (busy || framingBusy) return undefined;
-    return runExclusive(framingFlowRef, async () => {
-      if (busy || framingBusy) return;
-    if (previewStale) {
-      setStatus("画布或参数已改动，请先重新生成预览后再走边框");
-      return;
-    }
-    if (!hostReady) {
-      setStatus(drawTargetMissingText(form));
-      return;
-    }
-    if (blockIfDrawDeviceUnavailable("走边框失败 · 所选通道未连接")) return;
-    const expectedTargetKey = connectionTargetKey(formRef.current);
-    // 两点对位结果的范围相对第 2 个标记点（frame_mm，可为负）；普通画板任务以激光头为左下角
-    const extent = drawFramingExtent(result?.result);
-    if (!extent) {
-      setStatus("当前任务没有可走的边框范围");
-      return;
-    }
-    const { width, height, frame } = extent;
-    const registered = Boolean(result?.result?.registration);
-    // 走边框会实际移动机器，单击不得直接执行（2026-11-05 用户决定）；一律不出光（r47）
-    const outline = framingShape === "hull" ? framingOutline(result?.result?.artifacts) : null;
-    const outlineErr = outline ? drawFramingOutlineError(width, height, outline, frame) : null;
-    if (outlineErr) {
-      setStatus(outlineErr);
-      return;
-    }
-    const payload = buildDrawFramingPayload(form, width, height, outline, frame);
-    const effectiveWidth = payload.max_x - payload.min_x;
-    const effectiveHeight = payload.max_y - payload.min_y;
-    const confirmed = await showConfirm(
-      framingConfirmText(form, effectiveWidth, effectiveHeight, outline?.length || 0, registered),
-      {
-        title: "确认走边框（机器将移动）",
-        tone: "warning",
-        confirmText: "开始走边框",
-        cancelText: "取消",
-      },
-    );
-    if (!confirmed) {
-      setStatus("已取消走边框，机器未移动");
-      return;
-    }
-    if (previewStaleRef.current || workflowIdRef.current !== workflowId) {
-      setStatus("确认期间画布或参数已变更，已拦截走边框，请先重新生成预览");
-      return;
-    }
-    if (blockIfDrawDeviceUnavailable("走边框失败 · 所选通道未连接")) return;
-    if (connectionTargetKey(formRef.current) !== expectedTargetKey || !drawTargetReady(formRef.current)) {
-      const msg = "确认期间目标设备已变更，已拦截走边框，请核对设备后再试";
-      setStatus(msg);
-      void showAlert(msg, { title: "目标设备已变更 · 拦截走边框", tone: "warning" });
-      return;
-    }
-    setBusy(true);
-    setFramingBusy(true);
-    setFramingNote("正在沿作品外框移动激光头对位（激光关闭）…");
-    setStatus("正在走边框（激光关闭，只移动激光头）…顶栏急停可随时停止");
-    try {
-      // 默认不出光；附带 relative_to_head: true 以当前激光头位置为左下角起点（与正式雕刻同一参照）
-      const res = await postJson("/api/device/framing", payload);
-      setStatus(formatFramingStatus(res, effectiveWidth, effectiveHeight));
-      if (isApprovalRequiredResponse(res)) {
-        setFramingNote("边框对位请求已提交，正在等待桌面端批准");
-      } else if (res?.ok && res?.data?.success) {
-        setFramingNote(
-          res?.data?.result?.dry_run
-            ? "走边框已完成（空跑模式已拦截出光），可核对位置后点「确认发送」"
-            : "边框对位移动已完成，可核对位置后点「确认发送」",
-        );
-      } else {
-        setFramingNote("边框对位未完成，请核对上方提示与设备连接");
-      }
-    } catch (e) {
-      setStatus(`走边框请求失败：${e.message || e}`);
-      setFramingNote("边框对位请求失败，请检查设备连接");
-    } finally {
-      setFramingBusy(false);
-      setBusy(false);
-    }
-    });
-  }
 
   // 顶栏常驻急停（2026-11-05）：只走 `/api/safe-action` 实时 0x18，绝不退化为 workflow cancel。
   // 顶栏已先停后端登记的任务；轮到本页说明任务已不在登记表（如刚全量发送完、GRBL 仍在执行缓冲）
@@ -1157,40 +564,6 @@ export function DrawPage({
     setCustomPasses,
     setStatus,
   });
-
-  async function cancelWorkflow() {
-    if (!workflowId) return;
-    const confirmed = await showConfirm(
-      "确认取消当前画板任务吗？若设备正在雕刻，将停止后续发送并请求安全停机（紧急情况请直接按顶栏红色「急停 0x18」或机器实体急停）。",
-      {
-        title: "确认取消任务",
-        tone: "warning",
-        confirmText: "取消任务",
-        cancelText: "保留",
-      },
-    );
-    if (!confirmed) return;
-    setFramingNote("");
-    setBusy(true);
-    setStatus("提交取消...");
-    try {
-      const res = await postJson("/api/workflow", { action: "cancel", workflow_id: workflowId });
-      const data = res.data || { success: false, result: `HTTP ${res.status}` };
-      if (res.ok && data.success) {
-        setJobStatusUnknown(false);
-        setResult(data);
-      }
-      setStatus(
-        res.ok && data.success
-          ? data.result?.speech || "已更新"
-          : (typeof data.result === "string" && data.result) || "操作失败",
-      );
-    } catch (error) {
-      setStatus(`请求失败：${error.message || error}`);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const hasReferenceBackdrop = canvasElements.some((el) => !el?.isDeleted && isDrawReferenceElement(el));
   const dockConn = connectionSummaryView(form, connectionStatus);

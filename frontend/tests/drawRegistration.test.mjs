@@ -122,9 +122,11 @@ test("画板走边框：对位结果按 frame_mm（相对第 2 个标记点，�
     "超出 2.1 mm 上限时不得放大包络",
   );
   const drawPageSrc = readPageSource("pages/DrawPage.jsx");
-  const runFramingSrc = drawPageSrc.slice(
-    drawPageSrc.indexOf("async function runFraming()"),
-    drawPageSrc.indexOf("usePageEmergencyStop("),
+  const drawFramingSrc = readPageSource("features/draw/useDrawFraming.js");
+  assert.match(drawPageSrc, /useDrawFraming\(/, "DrawPage 必须接入 useDrawFraming");
+  const runFramingSrc = drawFramingSrc.slice(
+    drawFramingSrc.indexOf("async function runFraming()"),
+    drawFramingSrc.indexOf("return {", drawFramingSrc.indexOf("async function runFraming()")),
   );
   assert.match(runFramingSrc, /drawFramingOutlineError\(width,\s*height,\s*outline,\s*frame\)/);
   assert.match(runFramingSrc, /framingConfirmText\(form,\s*effectiveWidth,\s*effectiveHeight/);

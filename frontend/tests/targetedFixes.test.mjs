@@ -401,7 +401,7 @@ test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误
   // 结构不变量：确保 DrawPage 及分片目录直接导入 client.js postJson，禁止重新定义本地重复解包版 postJson
   const drawSource = readPageSource("pages/DrawPage.jsx");
   assert.doesNotMatch(drawSource, /async\s+function\s+postJson\s*\(/, "不得再维护重复解包版 postJson");
-  assert.match(drawSource, /import\s*\{[^}]*\bpostJson\b[^}]*\}\s*from\s*["']\.\.\/api\/client\.js["']/);
+  assert.match(drawSource, /import\s*\{[^}]*\bpostJson\b[^}]*\}\s*from\s*["'](?:\.\.\/)+api\/client\.js["']/);
 
   // 真实链路：client.js postJson 返回的 { status, ok, data } 契约直通 formatFramingStatus
   const { postJson } = await ssrServer.ssrLoadModule("/src/api/client.js");
@@ -964,9 +964,13 @@ test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标�
     "标定矩阵发送必须先确认再出光",
   );
   const draw = readPageSource("pages/DrawPage.jsx");
-  const framing = extractFunctionBody(draw, /async function runFraming\s*\(\)/, "DrawPage.runFraming");
+  const drawFramingHook = readPageSource("features/draw/useDrawFraming.js");
+  assert.match(draw, /useDrawFraming\(/, "DrawPage 走边框委托给 useDrawFraming");
+  assert.match(drawFramingHook, /showConfirmFn\s*=\s*showConfirm/, "useDrawFraming 默认确认框必须指向 showConfirm");
+  assert.match(drawFramingHook, /postJsonFn\s*=\s*postJson/, "useDrawFraming 默认请求必须指向 client.js postJson");
+  const framing = extractFunctionBody(drawFramingHook, /async function runFraming\s*\(\)/, "useDrawFraming.runFraming");
   assert.ok(
-    framing.indexOf("showConfirm(") > 0 && framing.indexOf("showConfirm(") < framing.indexOf('postJson("/api/device/framing"'),
+    framing.indexOf("showConfirmFn(") > 0 && framing.indexOf("showConfirmFn(") < framing.indexOf('postJsonFn("/api/device/framing"'),
     "画板走边框必须先确认再下发",
   );
   assert.match(framing, /if \(!confirmed\)/);

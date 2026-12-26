@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { readPageSource } from "./pageSource.mjs";
 import {
   PREVIEW_MACHINE_MISMATCH_CODE,
   PREVIEW_MACHINE_MISMATCH_TITLE,
@@ -195,10 +196,12 @@ test("【安全】空跑状态辅助与各发送入口 require_dry_run 接线", 
   assert.match(dryRunChangedDuringConfirmReason(false, { enabled: true }), /空跑.*开启/);
 
   // 画板与 AI 预览窗均复查空跑并在空跑时携带 require_dry_run: true
-  const drawSrc = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const drawSrc = readPageSource("pages/DrawPage.jsx");
+  const drawJobSrc = readFileSync(new URL("../src/features/draw/useDrawJob.js", import.meta.url), "utf8");
   const aiSrc = readFileSync(new URL("../src/components/AiPreviewCenter.jsx", import.meta.url), "utf8");
-  assert.match(drawSrc, /require_dry_run:\s*true/);
-  assert.match(drawSrc, /dryRunChangedDuringConfirmReason/);
+  assert.match(drawSrc, /useDrawJob\(/);
+  assert.match(drawJobSrc, /require_dry_run:\s*true/);
+  assert.match(drawJobSrc, /dryRunChangedDuringConfirmReason/);
   assert.match(aiSrc, /require_dry_run:\s*true/);
   assert.match(aiSrc, /dryRunChangedDuringConfirmReason/);
 });
