@@ -362,8 +362,17 @@ pub(super) fn generate_draw_layers_artifacts(
                 active_image = Some((spec, elem_count));
             }
             LayerKind::Engrave => {
-                let sub = json!({ "elements": matched });
-                let sketch = crate::sketch::sketch_from_scene(&sub, font, spec.vector_style)?;
+                // 别的图层与没归层的元素不在这层刻，但画在上面的白色照样盖住这层
+                let ids: std::collections::HashSet<&str> = matched
+                    .iter()
+                    .filter_map(|element| element.get("id").and_then(Value::as_str))
+                    .collect();
+                let here = |element: &Value| match element.get("id").and_then(Value::as_str) {
+                    Some(id) => ids.contains(id),
+                    None => crate::sketch::is_selected(element, &spec.element_ids),
+                };
+                let sketch =
+                    crate::sketch::sketch_part(&scene_value, font, spec.vector_style, &here)?;
                 if sketch.is_empty() {
                     ignored_labels.push(spec.kind.label());
                 } else {
