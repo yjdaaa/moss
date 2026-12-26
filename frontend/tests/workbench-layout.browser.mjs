@@ -21,9 +21,7 @@ try {
   const stop = page.locator("#nav-estop:visible, #app-dialog-estop:visible");
   await page.evaluate(() => {
     window.pressEvents = [];
-    for (const type of ["moss:estop-pressed", "moss:estop-request"]) {
-      window.addEventListener(type, () => window.pressEvents.push(type));
-    }
+    window.addEventListener("moss:estop-pressed", () => window.pressEvents.push("moss:estop-pressed"));
   });
   const estops = () => st.posts.filter(({ path, body }) => path === "/api/safe-action" && body.action === "emergency_stop");
   const cdp = await context.newCDPSession(page);
@@ -65,8 +63,8 @@ try {
     await dialog.waitFor({ timeout: 5000 });
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden", timeout: 5000 });
-    assert.deepEqual(await page.evaluate(() => window.pressEvents.splice(0)), ["moss:estop-pressed", "moss:estop-request"], name);
-    assert.deepEqual(estops()[before].body, { action: "emergency_stop", confirmed: true }, "未连机器时不猜目标");
+    assert.deepEqual(await page.evaluate(() => window.pressEvents.splice(0)), ["moss:estop-pressed"], name);
+    assert.deepEqual(estops()[before].body, { action: "emergency_stop", confirmed: true }, "没有保存过地址就不带候选");
     assert.equal(estops().length, before + 1, name + "应恰好发送一次急停");
   }
   assert.deepEqual(st.errors, []);

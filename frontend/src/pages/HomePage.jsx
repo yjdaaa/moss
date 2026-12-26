@@ -10,9 +10,8 @@ import { postJson } from "../api/client.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { ConsoleDrawer } from "../components/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../components/FeedbackPanel.jsx";
-import { showAlert, showEstopResult } from "../appDialog.js";
-import { connectedEstopTarget, estopResultTargets, jobEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
-import { usePageEmergencyStop } from "../usePageEstop.js";
+import { showAlert } from "../appDialog.js";
+import { pressEstop } from "../usePageEstop.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { writeMachineMotion } from "../fillOptions.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
@@ -432,21 +431,14 @@ export function HomePage({
   const [materialModalData, setMaterialModalData] = useState(null);
   const effectiveMcpStatus = externalMcpStatus || mcpStatus;
 
-  const handleEStop = usePageEmergencyStop(
-    ({ connectedTarget = connectedEstopTarget(connectionStatusRef.current) }) => withConnectedEstopTarget(
-      send.isJobActive ? jobEstopContext(send.activeWorkflowId, sendProgress?.target) : null,
-      connectedTarget,
-    ),
-    (outcome, run, contexts) => {
-      const sent = outcome.kind === "sent";
-      const message = sent
-        ? `${outcome.message || "急停 0x18 已发送"}。停止请求已发送，但尚未确认设备已停止。请到设备旁确认，软件复位不能代替实体急停。`
-        : `${outcome.message || "停止请求发送失败"}。请立即使用实体急停。`;
-      setPollSafetyNotice(message);
-      addLog("ESTOP", message, sent ? "warn" : "error");
-      void showEstopResult(message, { run, title: sent ? "停止请求已发送" : "停止未确认", tone: sent ? "warning" : "error", target: estopResultTargets(contexts) });
-    },
-  );
+  const handleEStop = async () => {
+    const { sent, message } = await pressEstop();
+    const notice = sent
+      ? `${message}。停止请求已发送，但尚未确认设备已停止。请到设备旁确认，软件复位不能代替实体急停。`
+      : `${message}。请立即使用实体急停。`;
+    setPollSafetyNotice(notice);
+    addLog("ESTOP", notice, sent ? "warn" : "error");
+  };
 
   return (
     <div className="home-page ob-page">

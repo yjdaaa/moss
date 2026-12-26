@@ -47,10 +47,10 @@ import { useEngraveSession } from "../engrave/useEngraveSession.js";
 import { useActiveJobs } from "../jobs/useActiveJobs.js";
 import { LinkButton, useTheme } from "../ui/index.js";
 import { recentTaskRecall } from "../workbenchParams.js";
+import { pressEstop } from "../usePageEstop.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
-import { useInFlightEstop } from "./inFlightTargets.js";
 import { detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
 import { useAlertNavigation } from "./useAlertNavigation.js";
 import {
@@ -62,7 +62,6 @@ import {
   useAppRouter,
 } from "./useAppRouter.js";
 import { useConnectionLifecycle } from "./useConnectionLifecycle.js";
-import { useGlobalEstop } from "./useGlobalEstop.js";
 import { useSystemInfo } from "./useSystemInfo.js";
 import { useWindowClose } from "./useWindowClose.js";
 
@@ -103,7 +102,7 @@ function LegacySubpageFrame({ backLabel, title, onBack, phone, children }) {
  * MOSS 新外壳（版本三，直接替换旧侧栏与旧顶栏）。
  * - 桌面端：标志、五页签、状态胶囊、急停；
  * - 手机端：标题/返回 + 急停、状态行、底部五格（软键盘弹出自动收起）；
- * - 【安全】外壳只挂一次 useGlobalEstop 与 useInFlightEstop，顶栏绝不建立层叠上下文，DialogEstop 保留兜底。
+ * - 【安全】顶栏急停直接调 `pressEstop`，停哪几台由后端决定；顶栏绝不建立层叠上下文，DialogEstop 保留兜底。
  */
 export function AppShell() {
   useTheme();
@@ -169,9 +168,6 @@ export function AppShell() {
     setShowConnectionModal(true);
   }, [cancelStartupProbe]);
 
-  // 【安全】全局急停与在途目标兜底在外壳层各挂一次；已连接设备由 useGlobalEstop 按下即直发
-  const { press: handleGlobalEmergencyStop } = useGlobalEstop({ connectionStatusRef });
-  useInFlightEstop();
   const { open: showCloseModal, close: closeWindowModal, confirm: handleCloseConfirm } = useWindowClose();
 
   const [approvalOpen, setApprovalOpen] = useState(false);
@@ -631,7 +627,7 @@ export function AppShell() {
           onGoUp={goUp}
           onPreload={preload}
           onHardwareClick={openConnectionModal}
-          onEmergencyStop={handleGlobalEmergencyStop}
+          onEmergencyStop={() => void pressEstop()}
           connectionStatus={connectionStatus}
           pillStatus={pillStatus}
           mcpStatus={mcpStatus}

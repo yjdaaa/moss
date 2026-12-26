@@ -8,7 +8,7 @@ import {
   postJson,
   previewResourcePath,
 } from "../src/api/client.js";
-import { ESTOP_LOOKUP_TIMEOUT_MS, ESTOP_SEND_TIMEOUT_MS } from "../src/globalEstop.js";
+import { ESTOP_SEND_TIMEOUT_MS } from "../src/globalEstop.js";
 
 function withFetch(impl, run) {
   const original = globalThis.fetch;
@@ -100,8 +100,8 @@ test("fetchPreviewText：非 2xx 不把错误页当正文；成功时返回文�
   assert.equal((await fetchPreviewText("")).ok, false);
 });
 
-test("急停查询、急停发送和普通查询使用递增且有界的时限", () => {
-  assert.ok(ESTOP_LOOKUP_TIMEOUT_MS > 0 && ESTOP_LOOKUP_TIMEOUT_MS < ESTOP_SEND_TIMEOUT_MS);
+test("急停发送要等得比后端久（后端最多 10 秒），又比普通查询短", () => {
+  assert.ok(ESTOP_SEND_TIMEOUT_MS > 10_000);
   assert.ok(ESTOP_SEND_TIMEOUT_MS < DEFAULT_READ_TIMEOUT_MS);
   assert.equal(DEFAULT_READ_TIMEOUT_MS, 15_000);
 });

@@ -217,8 +217,7 @@ async function mountMakeShell(env, {
       const { EstopButton, Button } = await import("/src/ui/index.js");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
       const { DialogEstop } = await import("/src/components/DialogEstop.jsx");
-      const { announceEstopPressed, beginEstopRun, requestEmergencyStop } = await import("/src/estopBus.js");
-      const { useInFlightEstop } = await import("/src/app/inFlightTargets.js");
+      const { pressEstop } = await import("/src/usePageEstop.js");
       const { useEngraveSession } = await import("/src/engrave/index.js");
       const { MakeSheet } = await import("/src/features/make/MakeSheet.jsx");
 
@@ -278,8 +277,6 @@ async function mountMakeShell(env, {
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, []);
 
-        useInFlightEstop({ connectionStatusRef: engrave.connectionStatusRef });
-
         useEffect(() => {
           window.__MAKE_CTRL__ = {
             openTool: (t) => {
@@ -293,12 +290,6 @@ async function mountMakeShell(env, {
             getActiveWorkflowId: () => engrave.send.activeWorkflowId,
           };
         }, [engrave.send]);
-
-        const triggerEstop = () => {
-          announceEstopPressed();
-          beginEstopRun();
-          requestEmergencyStop();
-        };
 
         return React.createElement(
           "div",
@@ -330,7 +321,7 @@ async function mountMakeShell(env, {
                 { size: "sm", variant: "sec", "data-testid": "reopen-make", onClick: () => setOpen(true) },
                 "打开创作",
               ),
-              React.createElement(EstopButton, { id: "nav-estop", onClick: triggerEstop }),
+              React.createElement(EstopButton, { id: "nav-estop", onClick: () => void pressEstop() }),
             ),
           ),
           React.createElement(MakeSheet, {
@@ -830,7 +821,7 @@ try {
       assert.equal(await page.locator('[data-testid="make-primary-btn"]').isDisabled(), true, "A 正在刻时新草稿 B 不能开刻");
       assert.equal(await page.evaluate(() => window.__MAKE_CTRL__.getActiveWorkflowId()), jobAId, "生成 B 预览不得覆盖 A 的任务跟踪");
 
-      // 在 A 仍在运行期间，收起弹层并按急停 -> 仍停到 192.0.2.10:23
+      // 在 A 仍在运行期间，收起弹层并按急停 -> 照样发出
       await page.getByRole("button", { name: "收起" }).click();
       await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
       const estopsBefore = st.estops.length;
@@ -838,9 +829,7 @@ try {
       await page.locator("#nav-estop").click();
       await (await estopReq).response();
       assert.ok(st.estops.length > estopsBefore, "弹层收起后急停仍必须发出 emergency_stop");
-      const lastEstop = st.estops.at(-1);
-      assert.equal(lastEstop.host, "192.0.2.10");
-      assert.equal(lastEstop.telnet_port, 23);
+      assert.deepEqual(st.estops.at(-1), { action: "emergency_stop", confirmed: true }, "停哪台由后端决定");
 
       assert.deepEqual(st.errors, []);
       console.log("PASS 1/5: 写字→确认框、无初始蓝圈、改字禁发、重复刻勾选、在刻备下一件不丢跟踪、收起急停");
@@ -1054,11 +1043,11 @@ try {
       await page.getByRole("button", { name: "收起" }).click();
       await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
 
-      // 收起后按急停仍停到 192.0.2.10:23
+      // 收起后按急停照样发出
       const estopReq = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/safe-action");
       await page.locator("#nav-estop").click();
       await (await estopReq).response();
-      assert.ok(st.estops.some((e) => e.host === "192.0.2.10" && e.telnet_port === 23), "结果未知收起后急停仍须停到原设备");
+      assert.equal(st.estops.length, 1, "结果未知收起后急停照样发出");
       assert.deepEqual(st.errors, []);
       console.log("PASS 4/5: 结果未知时弹层可收起且收起后急停仍有效");
     } finally {

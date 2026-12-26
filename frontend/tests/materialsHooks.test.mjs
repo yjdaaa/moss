@@ -916,12 +916,10 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const [{ useTestBurn, buildTestBurnConfirmDialog: buildDlg }, appDialog, inFlight] = await Promise.all([
+  const [{ useTestBurn, buildTestBurnConfirmDialog: buildDlg }, appDialog] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
     server.ssrLoadModule("/src/appDialog.js"),
-    server.ssrLoadModule("/src/app/inFlightTargets.js"),
   ]);
-  inFlight.clearInFlightTargets();
 
   // 1) buildTestBurnConfirmDialog 必须设 defaultFocus: "cancel"，防止回车直接出光，且不含行话 G92 / S / F
   const cardDlg = buildDlg({
@@ -1098,11 +1096,6 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
     assert.equal(sendRes.ok, true, "发送异常按结果未知跟踪，不伪报失败");
     assert.equal(burn.running, true, "发送异常后必须保持 running 跟踪态");
     assert.equal(burn.matrixSendState?.connectionLost, true, "发送异常后必须标记结果未知");
-    assert.deepEqual(
-      inFlight.inFlightContexts().map((x) => x.jobId),
-      ["cal-throw-1"],
-      "发送异常绝不能结清急停目标",
-    );
 
     // 轮询拿到进行中进度：大白话不含“正在逐行下发”
     await tick(900);
@@ -1112,12 +1105,10 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
     statusMode = "completed";
     await tick(1100);
     assert.equal(burn.matrixStatus, "刻好了，挑一格最好看的");
-    assert.deepEqual(inFlight.inFlightContexts(), [], "试刻完成后必须结清急停目标");
   } finally {
     host.unmount();
     unsubDlg();
     appDialog.resetDialogs();
-    inFlight.clearInFlightTargets();
     globalThis.window = prevWin;
     globalThis.localStorage = prevLocal;
     globalThis.sessionStorage = prevSession;
@@ -1125,7 +1116,7 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
   }
 });
 
-test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibrationPage 不再建第二份急停实例，且恢复在途试刻使用 sr.target", async () => {
+test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibrationPage 不再建第二份跟踪，恢复在途试刻后的停止不带旧地址", async () => {
   const prevWin = globalThis.window;
   const prevLocal = globalThis.localStorage;
   const prevSession = globalThis.sessionStorage;
@@ -1136,8 +1127,6 @@ test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibra
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const estopMod = await server.ssrLoadModule("/src/estopBus.js");
-  const inFlightMod = await server.ssrLoadModule("/src/app/inFlightTargets.js");
   const { useTestBurn, ACTIVE_TEST_BURN_STORAGE_KEY } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
   const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
   const { FineCalibrationPage } = await server.ssrLoadModule("/src/features/materials/FineCalibrationPage.jsx");
@@ -1219,7 +1208,6 @@ test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibra
     return null;
   }
 
-  inFlightMod.clearInFlightTargets();
   const shellHost = createHookHost(ShellBurnProbe);
   let sheetHost = null;
   let sheetChildHost = null;
@@ -1251,11 +1239,6 @@ test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibra
     }
     await tick(30);
     assert.equal(statusPosts.length, 0, "外壳已传 testBurn 时，关闭的 TestBurnSheet 绝不得私自建第二份去恢复任务");
-    const claimedClosed = estopMod.requestEmergencyStop(win);
-    await tick(30);
-    assert.equal(claimedClosed, false, "未连接且弹层未开时，TestBurnSheet 绝不得抢着认领急停");
-    assert.equal(estopPosts.length, 0, "未连接时绝不得按旧表单地址发 0x18");
-
     // 场景 B：挂载 FineCalibrationPage 并传入外壳 testBurn(active=false)，同样不得建第二份急停/恢复实例
     const fineProps = {
       connectionStatus: { connected: false, summary: "未连接" },
@@ -1271,29 +1254,19 @@ test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibra
     }
     await tick(30);
     assert.equal(statusPosts.length, 0, "外壳已传 testBurn 时，FineCalibrationPage 绝不得私自建第二份去恢复任务");
-    const claimedFineCal = estopMod.requestEmergencyStop(win);
-    await tick(30);
-    assert.equal(claimedFineCal, false, "FineCalibrationPage 传入外部 testBurn 时绝不得私自注册第二份急停");
-    assert.equal(estopPosts.length, 0);
-
-    // 场景 C（第 7 条）：显式恢复在途试刻时，急停目标必须取记录里的 sr.target（192.0.2.88:23），绝不用当前表单（192.0.2.99:23）
+    // 场景 C（第 7 条）：显式恢复在途试刻后按停止，请求不带表单里的旧地址
     await shellBurn.restoreFromStorage();
     await tick(30);
-    const tracked = inFlightMod.inFlightContexts();
-    assert.equal(tracked.length, 1);
-    assert.equal(tracked[0].jobId, "cal-restore-1");
-    assert.deepEqual(
-      tracked[0].target,
-      { connection_mode: "network", host: "192.0.2.88", telnet_port: 23 },
-      "恢复在途试刻必须用 sr.target，绝不能用当前表单地址 192.0.2.99:23",
-    );
+    assert.equal(shellBurn.running, true);
+    await shellBurn.stop();
+    assert.equal(estopPosts.length, 1);
+    assert.equal(estopPosts[0].host, undefined);
   } finally {
     fineChildHost?.unmount();
     fineHost?.unmount();
     sheetChildHost?.unmount();
     sheetHost?.unmount();
     shellHost.unmount();
-    inFlightMod.clearInFlightTargets();
     globalThis.window = prevWin;
     globalThis.localStorage = prevLocal;
     globalThis.sessionStorage = prevSession;
@@ -1312,7 +1285,6 @@ test("【安全】试刻空跑确认框防真出光：确认框开着期间空�
 
   const server = await getViteSsrServer();
   const appDialog = await server.ssrLoadModule("/src/appDialog.js");
-  const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
   const sendPosts = [];
@@ -1419,7 +1391,6 @@ test("【安全】试刻空跑确认框防真出光：确认框开着期间空�
     currentDialog = dlg;
   });
   const host = createHookHost(DryBurnProbe);
-  inFlight.clearInFlightTargets();
   try {
     host.render({ dryRunStatus: { enabled: true, remaining_seconds: 12 } });
     await tick(20);
@@ -1455,7 +1426,6 @@ test("【安全】试刻空跑确认框防真出光：确认框开着期间空�
     host.unmount();
     unsub();
     appDialog.resetDialogs();
-    inFlight.clearInFlightTargets();
     globalThis.window = prevWin;
     globalThis.localStorage = prevLocal;
     globalThis.sessionStorage = prevSession;
@@ -1473,7 +1443,6 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
 
   const server = await getViteSsrServer();
   const appDialog = await server.ssrLoadModule("/src/appDialog.js");
-  const inFlight = await server.ssrLoadModule("/src/app/inFlightTargets.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
   let pollFetch = null;
@@ -1581,7 +1550,6 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
 
   const unsub = appDialog.subscribe(() => {});
   const host = createHookHost(NotStartedProbe);
-  inFlight.clearInFlightTargets();
   try {
     host.render({});
     await tick(20);
@@ -1599,7 +1567,6 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
     const launchId = sendCall.body.launch_id;
 
     assert.equal(burn.running, true);
-    assert.deepEqual(inFlight.inFlightContexts().map((x) => x.jobId), ["cal-not-sent-1"]);
 
     // 1. 后端处于 connecting / waiting_approval：即使状态仍是 prepared，也绝不解锁
     for (const phase of ["connecting", "waiting_approval"]) {
@@ -1629,20 +1596,18 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
     );
     assert.equal(pollStopped, true, "确认作废后必须停止轮询");
     assert.equal(burn.running, false, "确认作废后试刻必须恢复可重试");
-    assert.deepEqual(inFlight.inFlightContexts(), [], "确认作废后必须结清急停登记");
     assert.match(burn.matrixStatus, /没有发出去.*可以重试/);
   } finally {
     host.unmount();
     unsub();
     appDialog.resetDialogs();
-    inFlight.clearInFlightTargets();
     globalThis.window = prevWin;
     globalThis.localStorage = prevLocal;
     globalThis.sessionStorage = prevSession;
   }
 });
 
-test("A6 useTestBurn 急停：没在试刻时只发实际连着的设备（绝不发给旧表单地址），失败提示写明设备地址", async () => {
+test("A6 useTestBurn 停止：请求不带表单里的旧地址，失败提示写明是哪台", async () => {
   const prevWin = globalThis.window;
   const prevLocal = globalThis.localStorage;
   const prevSession = globalThis.sessionStorage;
@@ -1658,7 +1623,10 @@ test("A6 useTestBurn 急停：没在试刻时只发实际连着的设备（绝�
     const body = init.body ? JSON.parse(init.body) : {};
     if (u.includes("/api/safe-action")) {
       estopRequests.push(body);
-      return new Response(JSON.stringify({ success: false, result: "串口被占用" }), { status: 400 });
+      const message = "COM7@115200：串口被占用";
+      return new Response(JSON.stringify({
+        success: false, result: message, targets: [{ target: "COM7@115200", sent: false, message }],
+      }), { status: 400 });
     }
     return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
   };
@@ -1717,17 +1685,7 @@ test("A6 useTestBurn 急停：没在试刻时只发实际连着的设备（绝�
     await burn.stop();
     await tick(20);
 
-    assert.equal(
-      estopRequests.length,
-      1,
-      `A6：没在试刻时只能发给实际连着的 COM7，不得再发给旧表单地址 192.0.2.99，实际=${JSON.stringify(estopRequests)}`,
-    );
-    assert.equal(estopRequests[0].connection_mode, "serial");
-    assert.equal(estopRequests[0].port, "COM7");
-    assert.ok(
-      estopRequests.every((r) => r.host !== "192.0.2.99"),
-      "A6：绝不能向没连着的旧地址发急停",
-    );
+    assert.deepEqual(estopRequests, [{ action: "emergency_stop", confirmed: true }]);
     assert.match(burn.matrixStatus, /COM7@115200/, "A6：失败提示必须写明是哪台设备");
     assert.ok(
       dialogs.some((d) => /COM7@115200/.test(d.message)),
@@ -1892,12 +1850,10 @@ test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeter
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const [{ useTestBurn: ssrUseTestBurn }, appDialog, inFlight] = await Promise.all([
+  const [{ useTestBurn: ssrUseTestBurn }, appDialog] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
     server.ssrLoadModule("/src/appDialog.js"),
-    server.ssrLoadModule("/src/app/inFlightTargets.js"),
   ]);
-  inFlight.clearInFlightTargets();
 
   const posts = [];
   let pollFetch = null;
@@ -2015,7 +1971,6 @@ test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeter
     pollOnRes(await pollFetch());
     await tick(15);
     assert.equal(pollStopped, true, "试刻 indeterminate 必须停止自动重试");
-    assert.deepEqual(inFlight.inFlightContexts(), [], "试刻 indeterminate 必须结清在途跟踪");
     const alertDlg = appDialog.getCurrentDialog();
     assert.ok(alertDlg && alertDlg.message.includes("无法确认这次有没有开始过，请先到机器旁看看，再决定要不要重刻"));
     appDialog.resolveDialog(alertDlg.id, true);
@@ -2075,7 +2030,6 @@ test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeter
     host.unmount();
     unsub();
     appDialog.resetDialogs();
-    inFlight.clearInFlightTargets();
     globalThis.window = prevWin;
     globalThis.localStorage = prevLocal;
     globalThis.sessionStorage = prevSession;
@@ -2092,13 +2046,11 @@ test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务�
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const [{ useTestBurn: ssrUseTestBurn }, appDialog, monitor, inFlight] = await Promise.all([
+  const [{ useTestBurn: ssrUseTestBurn }, appDialog, monitor] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
     server.ssrLoadModule("/src/appDialog.js"),
     server.ssrLoadModule("/src/approvalJobMonitor.js"),
-    server.ssrLoadModule("/src/app/inFlightTargets.js"),
   ]);
-  inFlight.clearInFlightTargets();
 
   const TEN_MIN_MS = 10 * 60 * 1000;
   const sentPayloads = [];
@@ -2196,7 +2148,6 @@ test("时钟校准：偏差 10 分钟时试刻生成的 launch_id 已按服务�
     host.unmount();
     unsub();
     appDialog.resetDialogs();
-    inFlight.clearInFlightTargets();
     globalThis.window = prevWin;
     globalThis.localStorage = prevLocal;
     globalThis.sessionStorage = prevSession;

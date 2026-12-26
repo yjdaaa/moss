@@ -1,13 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useInFlightEstop } from "../../app/inFlightTargets.js";
 import { useEngraveSession } from "../../engrave/useEngraveSession.js";
 import { MakeSheet } from "./MakeSheet.jsx";
 import { installMakeDemoFetch } from "./makeDemoFixture.js";
 
 /**
  * 样张页外壳级创作弹层宿主（接假后端夹具）：
- * 直接复用统一的 `useEngraveSession` 与 `useInFlightEstop` 挂在外壳层，
- * 弹层收起卸载后，在途发送跟踪与急停目标都完整保留。
+ * 直接复用统一的 `useEngraveSession` 挂在外壳层，弹层收起卸载后在途发送跟踪完整保留。
  */
 export function MakeDemoHost({
   open,
@@ -121,9 +119,6 @@ function MakeDemoShell({
       engrave.send.setLastSentSha256("b".repeat(64));
     }
   }, [forceRepeatSha, engrave.send]);
-
-  // 挂在外壳层的在途急停兜底：MakeSheet 卸载后按急停仍会停到 192.0.2.10:23
-  useInFlightEstop();
 
   return (
     <MakeSheet

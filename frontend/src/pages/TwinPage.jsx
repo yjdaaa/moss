@@ -48,14 +48,12 @@ import {
   canResetTwinToDemo,
   loadTwinMaterialConfig,
   saveTwinMaterialConfig,
-  twinEstopContext,
 } from "../twinState.js";
 import { recordControllerOverride } from "../workbenchParams.js";
-import { connectedEstopTarget, estopResultTargets, withConnectedEstopTarget } from "../globalEstop.js";
 import { normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";
-import { showAlert, showEstopResult } from "../appDialog.js";
-import { usePageEmergencyStop } from "../usePageEstop.js";
+import { showAlert } from "../appDialog.js";
+import { pressEstop } from "../usePageEstop.js";
 import {
   MACHINE_FEATURES_EVENT,
   WORKSPACE_LIMITS_EVENT,
@@ -838,33 +836,6 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
     reader.readAsText(file);
     e.target.value = "";
   };
-
-  // 页面内急停按钮与顶栏急停（2026-11-05）：与工作台 / 画板共用 `usePageEmergencyStop` 两段式机制——
-  // 运行中先按任务编号走原设备通道，失败或超时再按任务记下的设备写 0x18；另发给按下那一刻连着的设备。
-  const handleTwinEmergencyStop = usePageEmergencyStop(
-    ({ connectedTarget = connectedEstopTarget(connectionStatus) }) => withConnectedEstopTarget(
-      twinEstopContext({
-        isJobRunning,
-        selectedWorkflowId,
-        recordedTarget: jobSendResult?.target || "",
-      }),
-      connectedTarget,
-    ),
-    async (outcome, run, contexts) => {
-      const sent = outcome.kind === "sent";
-      const msg = sent
-        ? `${outcome.message || "0x18 软件复位已发送"}。请立即在现场核对机器物理状态，软件急停不能替代实体急停按钮。`
-        : outcome.kind === "no_target"
-          ? "没有运行中的任务，也没有连着机器，未发送急停。请立即按下机器上的实体急停开关！"
-          : `${outcome.message || "急停请求发送失败"}。请立即按下机器上的实体急停开关！`;
-      await showEstopResult(msg, {
-        run,
-        title: sent ? "已发送 0x18 急停" : "急停未确认",
-        tone: sent ? "warning" : "error",
-        target: estopResultTargets(contexts),
-      });
-    },
-  );
 
   // 单步前/后移动一段或一行（由 useTwinPlayback 统一计算目标进度，兼容光栅、紧缩矢量与小文件）
   const stepByLine = (delta) => {
@@ -1786,7 +1757,7 @@ export function TwinPage({ connectionStatus, setConnectionStatus, onOpenConnecti
               <button
                 type="button"
                 className="btn-estop-large"
-                onClick={handleTwinEmergencyStop}
+                onClick={() => void pressEstop()}
                 title="发送 0x18 软件复位；紧急情况请按机器实体急停"
               >
                 <AlertTriangle size={16} />

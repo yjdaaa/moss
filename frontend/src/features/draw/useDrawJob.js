@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
-import { settleInFlight, trackInFlight } from "../../app/inFlightTargets.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import {
   applyJobPoll,
@@ -33,7 +32,6 @@ import {
 } from "../../drawConnection.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../../estopResumeState.js";
 import { estopPressCount } from "../../estopBus.js";
-import { estopTargetArgs, estopTargetFromDescription } from "../../globalEstop.js";
 import {
   canSubmitConfirmSend,
   createRepeatSendState,
@@ -176,7 +174,6 @@ export function useDrawJob({
             if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
               stop();
               inFlightJobsRef.current.delete(targetWorkflowId);
-              settleInFlight(targetWorkflowId);
             }
             return;
           }
@@ -192,7 +189,6 @@ export function useDrawJob({
             if (expiresAt > 0 && Date.now() / 1000 > expiresAt + 5) {
               stop();
               inFlightJobsRef.current.delete(targetWorkflowId);
-              settleInFlight(targetWorkflowId);
             }
             return;
           }
@@ -205,7 +201,6 @@ export function useDrawJob({
         if (pollState.launchIndeterminate) {
           stop();
           inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
           setIndeterminateWorkflowIds((prev) => {
             const next = new Set(prev);
             next.add(targetWorkflowId);
@@ -223,7 +218,6 @@ export function useDrawJob({
         if (pollState.launchVoidConfirmed) {
           stop();
           inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
           if (workflowIdRef.current === targetWorkflowId) {
             setJobStatusUnknown(false);
             const msg = launchNotStartedMessage(pollState);
@@ -239,9 +233,8 @@ export function useDrawJob({
         if (terminal) {
           stop();
           inFlightJobsRef.current.delete(targetWorkflowId);
-          settleInFlight(targetWorkflowId);
         }
-        // 换预览只切换展示，原作业仍跟踪到终态，供隐藏画板急停。
+        // 换预览只切换展示，原作业仍跟踪到终态。
         if (workflowIdRef.current !== targetWorkflowId) return;
         if (pollState.connectionLost) {
           setJobStatusUnknown(true);
@@ -305,14 +298,11 @@ export function useDrawJob({
       }
       setStatus("桌面审批已批准，正在同步加工进度...");
       const existing = inFlightJobsRef.current.get(targetId);
-      const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target);
       const inFlight = existing || {
         jobId: targetId,
-        target: approvedTarget,
         design: freezeLaunchedDesign({ workflowId: targetId, record: detail?.result }),
       };
       inFlightJobsRef.current.set(targetId, inFlight);
-      trackInFlight(targetId, inFlight.target);
       startDrawJobPollingRef.current?.(targetId, inFlight);
     };
     window.addEventListener("moss:approval-executed", onApprovalExecuted);
@@ -325,9 +315,8 @@ export function useDrawJob({
       (job) => (job?.workflowId || job?.workflow_id || job?.jobId || job?.job_id) === workflowId,
     );
     if (!matched || inFlightJobsRef.current.has(workflowId)) return;
-    const inFlight = { jobId: workflowId, target: estopTargetFromDescription(matched.target), design: freezeLaunchedDesign({ workflowId }) };
+    const inFlight = { jobId: workflowId, design: freezeLaunchedDesign({ workflowId }) };
     inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
   }, [workflowId, activeJobs]);
 
@@ -413,12 +402,11 @@ export function useDrawJob({
     setBusy(true);
     setStatus(offlineSd ? "正在存到 SD 卡…" : "正在发送…");
     const launchId = createLaunchIdFn();
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
+    const inFlight = { jobId: workflowId };
     inFlight.launchId = launchId;
     inFlight.awaitingLaunch = false;
     inFlight.design = freezeDesign(launchId);
     inFlightJobsRef.current.set(workflowId, inFlight);
-    trackInFlight(workflowId, inFlight.target);
     try {
       const res = await postJsonFn(
         "/api/workflow",
@@ -461,11 +449,6 @@ export function useDrawJob({
             next.delete(workflowId);
             return next;
           });
-          const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) {
-            inFlight.target = resolvedTarget;
-            trackInFlight(workflowId, resolvedTarget);
-          }
           const sendWarnings = extractConfirmSendWarnings(data);
           const baseMsg = data.result?.speech || (offlineSd ? "已开始从 SD 卡刻" : "已开始刻");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
@@ -485,7 +468,6 @@ export function useDrawJob({
     } finally {
       if (!inFlight.stop) {
         inFlightJobsRef.current.delete(workflowId);
-        settleInFlight(workflowId);
       }
       setBusy(false);
     }
@@ -564,12 +546,11 @@ export function useDrawJob({
       setBusy(true);
       setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
       const launchId = createLaunchIdFn();
-      const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
+      const inFlight = { jobId: workflowId };
       inFlight.launchId = launchId;
       inFlight.awaitingLaunch = false;
       inFlight.design = freezeDesign(launchId);
       inFlightJobsRef.current.set(workflowId, inFlight);
-      trackInFlight(workflowId, inFlight.target);
       try {
         const res = await postJsonFn("/api/workflow", {
           action: "resume",
@@ -608,11 +589,6 @@ export function useDrawJob({
             next.delete(workflowId);
             return next;
           });
-          const resolvedTarget = estopTargetFromDescription(data.result?.send_result?.target);
-          if (resolvedTarget) {
-            inFlight.target = resolvedTarget;
-            trackInFlight(workflowId, resolvedTarget);
-          }
           const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
             ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];
@@ -630,7 +606,6 @@ export function useDrawJob({
       } finally {
         if (!inFlight.stop) {
           inFlightJobsRef.current.delete(workflowId);
-          settleInFlight(workflowId);
         }
         setBusy(false);
       }

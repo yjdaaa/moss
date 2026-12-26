@@ -416,7 +416,8 @@ export function installMakeDemoFetch(configRef) {
 
     if (p === "/api/safe-action" && body.action === "emergency_stop") {
       log.estops.push(body);
-      return jsonResponse({ ok: true, message: "急停 0x18 已写出到 192.0.2.10:23" });
+      const message = "急停 0x18 已写出到 192.0.2.10:23";
+      return jsonResponse(message, 200, { targets: [{ target: "192.0.2.10:23", sent: true, message }] });
     }
 
     if (p === "/preview") {

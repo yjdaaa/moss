@@ -19,7 +19,6 @@ const [
   ssrLoadModule("/src/features/draw/useDrawAiGenerate.js"),
 ]);
 
-const { clearInFlightTargets, inFlightContexts } = await ssrLoadModule("/src/app/inFlightTargets.js");
 const {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   setMovedMaterialAcknowledged,
@@ -289,7 +288,6 @@ test("useDrawPreview：过期判定、双序号分离（作废迟到响应仍复
 });
 
 test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作废、无法确认强制勾选、换新预览保活旧任务、空跑与确认期变设备拦截", async () => {
-  clearInFlightTargets();
   await withMockBrowser({}, async ({ storage }) => {
     const statuses = [];
     const alerts = [];
@@ -404,7 +402,6 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       assert.equal(posts[0].body.launch_id, "launch-test-1");
       assert.equal(host.current().jobStatusUnknown, true, "HTTP 0 必须进入状态未知");
       assert.equal(host.current().inFlightJobsRef.current.has("wf-1"), true, "状态未知必须保留原任务在途跟踪");
-      assert.equal(inFlightContexts().some((c) => c.jobId === "wf-1"), true, "状态未知必须保留全局急停在途目标");
 
       // 3) 轮询一次：状态查询查不到启动且作废接口返回 indeterminate（无法确认是否开始过）
       //    验证：void 请求携带 launch_id 与 record_id；收到 indeterminate 后必须停止轮询、记入 indeterminateWorkflowIds、
@@ -535,7 +532,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       resultVal = newPreviewResult;
       host.render(renderProps({ workflowId: "wf-2", result: newPreviewResult }));
       await flushTick(10);
-      assert.equal(host.current().inFlightJobsRef.current.has("wf-1"), true, "换新预览后旧任务仍须保留在途跟踪供急停使用");
+      assert.equal(host.current().inFlightJobsRef.current.has("wf-1"), true, "换新预览后旧任务仍须保留在途跟踪");
       assert.equal(oldPoll.stopped, false, "换新预览后旧任务轮询不得提前终止");
       // 推进旧任务到终态 completed
       await oldPoll.tick();
@@ -726,7 +723,6 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
       void busyVal;
     } finally {
       host.unmount();
-      clearInFlightTargets();
     }
   });
 });
@@ -734,7 +730,6 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
 test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时那份图案；用户在画下一件时也不登记成新图；终态与轮询同一份", async () => {
   const FP_NEXT = "9".repeat(64);
   for (const mode of ["lost", "restarted", "approval", "direct"]) {
-    clearInFlightTargets();
     await withMockBrowser({}, async ({ storage }) => {
       const pollDriver = makeManualPollDriver();
       const form = makeNetworkForm();
@@ -805,7 +800,6 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
         assert.equal(resultVal.result.workflow_id, "wf-next", `${mode}：不改下一件的显示`);
       } finally {
         host.unmount();
-        clearInFlightTargets();
       }
     });
   }

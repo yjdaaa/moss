@@ -8,7 +8,7 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { createSigGatedPoller } from "../pollGuard.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
 import { freezeLaunchedDesign } from "../repeatSendGuard.js";
-import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
+import { useEstopAbandon } from "../usePageEstop.js";
 import { voiceApi } from "../voiceApi.js";
 import {
   APPROVAL_POLL_MS,
@@ -92,7 +92,6 @@ export function useApprovalQueue({
   postJsonFn = postJson,
   fetchPreviewFn = fetchPreviewBlobUrl,
   showAlertFn = showAlert,
-  sendEstopFn = sendEstopRequest,
   cancelHomeApprovalFn = voiceApi.homeApprovalCancel,
 } = {}) {
   const [pending, setPending] = useState([]);
@@ -121,7 +120,6 @@ export function useApprovalQueue({
   const seenRef = useRef(new Set());
   const dismissedRef = useRef(new Set());
   const targetsSigRef = useRef(null);
-  const approvingRef = useRef("");
   const sigRef = useRef(pendingApprovalSig);
   sigRef.current = pendingApprovalSig;
   const pendingLenRef = useRef(0);
@@ -131,7 +129,7 @@ export function useApprovalQueue({
   const callbacksRef = useRef(null);
   callbacksRef.current = {
     onOpenChange, onPendingCountChange, onPendingTargetsChange, onStartJob,
-    hasActiveJobRef, getJsonFn, postJsonFn, fetchPreviewFn, showAlertFn, sendEstopFn, cancelHomeApprovalFn,
+    hasActiveJobRef, getJsonFn, postJsonFn, fetchPreviewFn, showAlertFn, cancelHomeApprovalFn,
   };
 
   const enabled = enabledOverride !== undefined ? Boolean(enabledOverride) : hasDesktopSession();
@@ -283,7 +281,6 @@ export function useApprovalQueue({
       return;
     }
     setBusy(true);
-    approvingRef.current = approval.target_record;
     const res = await callbacksRef.current.postJsonFn(
       `/v1/approvals/${encodeURIComponent(approval.approval_id)}/approve`,
       {
@@ -291,7 +288,6 @@ export function useApprovalQueue({
         ...(isLaser ? { expected_dry_run: Boolean(expectedDryRun) } : {}),
       },
     );
-    approvingRef.current = "";
     setBusy(false);
     if (!(res.ok && res.data?.success)) {
       const code = res.data?.detail?.error_code || null;
@@ -378,14 +374,6 @@ export function useApprovalQueue({
 
   // 急停后这张卡视为放弃：收起并清掉现场确认勾选，请求仍留在顶栏“审批”里，要继续必须重新核对
   useEstopAbandon(() => {
-    // E5：批准已提交、还在等刀路落盘：按任务编号让后端作废它（还没开始启动、查不到编号时对所有设备生效）
-    if (approvingRef.current) {
-      void callbacksRef.current.sendEstopFn("/api/safe-action", {
-        action: "emergency_stop",
-        confirmed: true,
-        job_id: approvingRef.current,
-      });
-    }
     setChecked(false);
     callbacksRef.current.onOpenChange?.(false);
   });

@@ -830,11 +830,6 @@ export function buildMatrixSendRequest({
         baudrate: Number(baudrate) || 115200,
       },
       targetLabel: `${port} @ ${Number(baudrate) || 115200}`,
-      estopForm: {
-        connection_mode: "serial",
-        port,
-        baudrate: Number(baudrate) || 115200,
-      },
     };
   }
 
@@ -853,11 +848,6 @@ export function buildMatrixSendRequest({
       network_telnet_port: portNum,
     },
     targetLabel: `${host}:${portNum}`,
-    estopForm: {
-      connection_mode: "network",
-      network_host: host,
-      network_telnet_port: portNum,
-    },
   };
 }
 

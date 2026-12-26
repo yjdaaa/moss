@@ -283,16 +283,15 @@ test("不知道是哪台的急停结果互不顶替；一条失败涉及两台�
   }
 });
 
-test("先给的急停提示由同一轮补发结果顶替；等待提示在请求都返回后清掉，已有结果时不插入", () => {
+test("急停的等待提示在请求都返回后清掉，已有结果时不插入", () => {
   resetDialogs();
   const unsubscribe = subscribe(() => {});
   try {
-    void showEstopResult("请用实体急停", { run: 1, interim: true, tone: "warning" });
+    void showEstopResult("没发出去：超时", { run: 1, tone: "error" });
     void showEstopResult("还没返回", { run: 1, pending: true, tone: "error" });
-    void showEstopResult("补发没成功：超时", { run: 1, tone: "error" });
-    assert.equal(getCurrentDialog().message, "补发没成功：超时");
+    assert.equal(getCurrentDialog().message, "没发出去：超时");
     resolveDialog(getCurrentDialog().id, true);
-    assert.equal(getCurrentDialog(), null, "先给的提示已被顶替，等待提示没有插入");
+    assert.equal(getCurrentDialog(), null, "已有结果时等待提示没有插入");
 
     void showEstopResult("还没返回", { run: 2, pending: true, tone: "error" });
     assert.equal(getCurrentDialog().message, "还没返回");

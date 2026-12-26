@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { settleInFlight, trackInFlight } from "../app/inFlightTargets.js";
 import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../appDialog.js";
 import {
   applyJobPoll,
@@ -25,7 +24,6 @@ import { connectionTargetKey, resolveSoftLimitSendWarning } from "../deviceConne
 import { drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { estopPressCount } from "../estopBus.js";
 import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
-import { estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
 import {
   LAST_SENT_SHA_KEY,
   freezeLaunchedDesign,
@@ -128,8 +126,6 @@ export function useEngraveSend({
   postJsonFn = postJson,
   showConfirmFn = showConfirm,
   showAlertFn = showAlert,
-  trackInFlightFn = trackInFlight,
-  settleInFlightFn = settleInFlight,
   startJobPollingFn = startJobPolling,
   nowFn = null,
 } = {}) {
@@ -155,8 +151,6 @@ export function useEngraveSend({
   const postJsonRef = useRef(postJsonFn);
   const showConfirmRef = useRef(showConfirmFn);
   const showAlertRef = useRef(showAlertFn);
-  const trackInFlightRef = useRef(trackInFlightFn);
-  const settleInFlightRef = useRef(settleInFlightFn);
   const startJobPollingRef = useRef(startJobPollingFn);
   const nowRef = useRef(nowFn);
 
@@ -187,8 +181,6 @@ export function useEngraveSend({
   postJsonRef.current = postJsonFn;
   showConfirmRef.current = showConfirmFn;
   showAlertRef.current = showAlertFn;
-  trackInFlightRef.current = trackInFlightFn;
-  settleInFlightRef.current = settleInFlightFn;
   startJobPollingRef.current = startJobPollingFn;
   nowRef.current = nowFn;
 
@@ -315,7 +307,6 @@ export function useEngraveSend({
           }
           if (state.launchIndeterminate) {
             stop();
-            settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
             indeterminateWorkflowIdsRef.current.add(workflowId);
             if (resumeFallback) {
@@ -343,7 +334,6 @@ export function useEngraveSend({
           }
           if (state.launchVoidConfirmed) {
             stop();
-            settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
             if (resumeFallback) {
               overlayStatusRef.current = resumeFallback.status || "cancelled";
@@ -416,7 +406,6 @@ export function useEngraveSend({
           setOverlayStatus(state.status);
           if (TERMINAL_STATUSES.has(state.status)) {
             stop();
-            settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
             if (state.status === "completed") {
               latestRef.current.onLog?.(
@@ -790,12 +779,10 @@ export function useEngraveSend({
       activeWorkflowRef.current = workflowForPrompt;
       setActiveWorkflowId(expectedWorkflowId);
       const design = freezeLaunchedDesign({ launchId, workflowId: expectedWorkflowId, record: workflowForPrompt });
-      trackInFlightRef.current(expectedWorkflowId, estopTargetArgs(connectionFormRef?.current));
 
       try {
         const res = await postJsonRef.current("/api/workflow", payload);
         if (isApprovalRequiredResponse(res)) {
-          settleInFlightRef.current(expectedWorkflowId);
           activeWorkflowIdRef.current = "";
           activeWorkflowRef.current = null;
           setActiveWorkflowId("");
@@ -811,8 +798,6 @@ export function useEngraveSend({
           indeterminateWorkflowIdsRef.current.delete(expectedWorkflowId);
           registerLaunchedDesign(design, res.data.result);
           const sr = res.data.result?.send_result || {};
-          const resolvedTarget = estopTargetFromDescription(sr.target);
-          if (resolvedTarget) trackInFlightRef.current(expectedWorkflowId, resolvedTarget);
           const total = sr.total_lines || latestRef.current.gcodeLineCount;
           const parsedProgress = sendProgressFromResult(sr);
           const initialProgress = parsedProgress
@@ -847,7 +832,6 @@ export function useEngraveSend({
           return false;
         }
 
-        settleInFlightRef.current(expectedWorkflowId);
         const sendError = parseConfirmSendError(res, "发送门禁拦截或连接失败");
         const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
         if (isMachineMismatch) {
@@ -1205,12 +1189,10 @@ export function useEngraveSend({
         activeWorkflowRef.current = targetWorkflow;
         setActiveWorkflowId(targetWfId);
         const design = freezeLaunchedDesign({ launchId, workflowId: targetWfId, record: targetWorkflow });
-        trackInFlightRef.current(targetWfId, estopTargetArgs(connectionFormRef?.current));
 
         try {
           const res = await postJsonRef.current("/api/workflow", payload);
           if (isApprovalRequiredResponse(res)) {
-            settleInFlightRef.current(targetWfId);
             activeWorkflowIdRef.current = prevActiveWorkflowId;
             activeWorkflowRef.current = prevActiveWorkflow;
             setActiveWorkflowId(prevActiveWorkflowId);
@@ -1226,8 +1208,6 @@ export function useEngraveSend({
             indeterminateWorkflowIdsRef.current.delete(targetWfId);
             registerLaunchedDesign(design, res.data.result);
             const sr = res.data.result?.send_result || {};
-            const resolvedTarget = estopTargetFromDescription(sr.target);
-            if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);
             const total = sr.total_lines || targetProgress?.total || sendProgressRef.current?.total || 0;
             const sent = sr.lines_sent || targetProgress?.sent || sendProgressRef.current?.sent || 0;
             const nextProgress = sendProgressFromResult(sr) || { sent, total, target: sr.target || "" };
@@ -1270,7 +1250,6 @@ export function useEngraveSend({
             return false;
           }
 
-          settleInFlightRef.current(targetWfId);
           overlayStatusRef.current = "failed";
           setOverlayStatus("failed");
           const reason = res?.data?.result || "无法接着刻";

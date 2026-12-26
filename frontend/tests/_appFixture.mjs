@@ -27,6 +27,12 @@ export const openAppEnv = ({ webgl = false } = {}) =>
     launchOptions: { args: webgl ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--disable-3d-apis"] },
   });
 
+/** 后端对“不指明机器的急停”的回执：整体结论加逐台结果。 */
+export function estopReply(sent, detail, target = "192.0.2.10:23") {
+  const message = `${target}：${detail}`;
+  return { httpStatus: sent ? 200 : 400, body: { success: sent, result: message, targets: [{ target, sent, message }] } };
+}
+
 /**
  * 打开整站。`kind`：local（手机 App 本机）| remote（手机连电脑）| desktop（桌面主窗口）。
  * `touch` 决定触屏与手机布局；`handler(path, body, state)` 可接管单个接口，返回值即 result；
@@ -96,7 +102,10 @@ export async function openApp(
     const json = (result, status = 200) => route.fulfill({ status, headers, contentType: "application/json", body: JSON.stringify({ success: status < 400, result }) });
     let body = {}; try { body = JSON.parse(req.postData() || "{}"); } catch {}
     if (req.method() !== "GET") st.posts.push({ path: p, body });
-    const custom = await handler?.(p, body, st);
+    const custom = await handler?.(p, body, st)
+      ?? (p === "/api/safe-action" && body.action === "emergency_stop" && !body.job_id && !body.host
+        ? estopReply(true, "急停 0x18 已写出")
+        : null);
     if (custom?.httpStatus) return route.fulfill({ status: custom.httpStatus, headers, contentType: "application/json", body: JSON.stringify(custom.body) });
     if (custom) return json(custom);
     switch (p) {
