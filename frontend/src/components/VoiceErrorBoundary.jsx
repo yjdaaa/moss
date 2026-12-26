@@ -30,7 +30,7 @@ export class VoiceErrorBoundary extends React.Component {
           <p>语音中心的某个模块发生了页面异常。其他工作台页面仍可正常使用；这不代表设备已停止。</p>
           <div className="voice-actions">
             <button type="button" className="btn btn-primary" onClick={() => this.setState({ failed: false })}>重试语音中心</button>
-            <button type="button" className="btn btn-ghost" onClick={() => this.props.onBack?.("/")}>返回工作台</button>
+            <button type="button" className="btn btn-ghost" onClick={() => this.props.onBack?.("/")}>{this.props.backLabel || "返回工作台"}</button>
           </div>
         </section>
       </div>

@@ -1,3 +1,4 @@
+import { useVoiceNavigation } from "./useVoiceNavigation.js";
 import React, { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { useBuiltinStatus } from "../../components/voice-builtin/useBuiltinStatus.js";
 import { useVoiceSettings } from "./useVoiceSettings.js";
@@ -40,7 +41,8 @@ function BuiltinProvider({ active, children }) {
   return <Store.Provider value={store}>{children}</Store.Provider>;
 }
 
-export function VoiceRuntimeProvider({ enabled, path, children }) {
+export function VoiceRuntimeProvider({ enabled, path, navigate, children }) {
+  useVoiceNavigation(path, navigate);
   const active = enabled && (path === "/device/voice" || path.startsWith("/device/voice/")
     || path === "/settings/advanced" || path.startsWith("/settings/advanced/"));
   const settings = useVoiceSettings(active, path);

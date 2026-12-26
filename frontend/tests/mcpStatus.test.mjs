@@ -108,6 +108,6 @@ test("语音中心状态舱：检测中、读取失败、已确认停止分开�
   }
   assert.match(mossEyeTwinView({ mode: "builtin", builtinError: "IPC 超时" }).subline, /IPC 超时/, "失败时给出原因");
   assert.equal(mossEyeTwinView({ mode: "builtin", builtinStatus: { running: true, poll_error: "x" } }).serviceState, "running");
-  const voicePage = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
-  assert.match(voicePage, /<MossVoiceTwin[\s\S]*?builtinError=\{builtin\.status\?\.error \|\| ""\}/, "页面把读取失败传给状态舱");
+  const voicePage = readFileSync(new URL("../src/features/voice/VoiceHome.jsx", import.meta.url), "utf8");
+  assert.match(voicePage, /mossEyeTwinView\(\{.*builtinError: data\?\.error \|\| ""/, "页面把读取失败传给状态舱");
 });

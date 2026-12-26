@@ -436,7 +436,7 @@ test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误
 
 test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
-  const voicePageSource = readFileSync(path.join(srcRoot, "pages/VoicePage.jsx"), "utf8");
+  const voicePageSource = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
   assert.match(voicePageSource, /第三方扩展与本机代理（由 MOSS 内置服务调用）/);
   assert.match(voicePageSource, /第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放/);

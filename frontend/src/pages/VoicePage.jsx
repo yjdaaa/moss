@@ -1,757 +1,97 @@
-import "../features/voice/voice.css";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Cloud, Cpu, Radio, X } from "lucide-react";
-import { useVoiceRuntime, useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
-import { useApprovalHistory } from "../features/voice/useApprovalHistory.js";
-import { kindLabel, sourceLabel } from "../approvalState.js";
-import { voiceApi } from "../voiceApi.js";
-import {
-  BuiltinDevicesPanel,
-  BuiltinEvents,
-  BuiltinJevModelGroup,
-  BuiltinModelGroups,
-  BuiltinScreenPreview,
-  BuiltinServicePanel,
-  ExperienceGroup,
-  LiveDebugTraces,
-  LocalModelsGroup,
-  ManagedCloneGroup,
-  PrivateSettingsEntry,
-  XiaozhiUsbProvisionCard,
-} from "../components/VoiceBuiltinCard.jsx";
-import VoiceMusicCard from "../components/VoiceMusicCard.jsx";
-import VoiceFirmwareCard from "../components/VoiceFirmwareCard.jsx";
-import VoiceAgentCard from "../components/VoiceAgentCard.jsx";
-import VoiceVisionCard from "../components/VoiceVisionCard.jsx";
-import VoiceKnowledgeCard from "../components/VoiceKnowledgeCard.jsx";
-import { VoiceMcpCard } from "../components/VoiceMcpCard.jsx";
-import { VoiceEndpointsCard, VoiceToolsCard } from "../components/VoiceEndpointsCard.jsx";
-import { JevSettingsSection } from "../components/JevSettingsSection.jsx";
-import { useMenuEscape } from "../components/useMenuEscape.js";
-import VoiceWakeWordSection from "../components/VoiceWakeWordSection.jsx";
-import { USB_PROVISION_GROUP_ID, useUsbProvisionPlacement } from "../components/voice-builtin/useUsbProvisionPlacement.js";
-import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../components/VoiceLayout.jsx";
-import { HOME_APPROVALS, VOICE_FOCUS_EVENT, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
-import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
-import {
-  SETTINGS_GROUPS,
-  VOICE_MODE_LABEL,
-  VOICE_TABS,
-  normalizeVoiceTab,
-  voiceTabsFor,
-  approvalHistoryStatus,
-  approvalListSummary,
-  approvalOutcomeReason,
-  builtinSetupChecklist,
-  dirtyTabs,
-  dismissVoiceHint,
-  managedCloneLoadNotice,
-  readDismissedVoiceHints,
-  savedNoteText,
-  settingsGroupDirty,
-  settingsGroupPayload,
-  settingsSaveEffect,
-  voiceDeviceHint,
-  voiceErrorText,
-  voiceTopbarTodo,
-} from "../voiceState.js";
+import { usePhoneLayout } from "../phoneLayout.js";
+import { LinkButton, Warn } from "../ui/index.js";
+import { VoiceDirtyProvider, VoiceSurfaceVisibleContext } from "../components/VoiceLayout.jsx";
+import { isModelPage } from "../features/voice/voiceRoutes.js";
+import { useVoiceLeaveGuard } from "../features/voice/voiceLeave.js";
+import { useVoiceBuiltin, useVoiceRuntime } from "../features/voice/VoiceRuntimeProvider.jsx";
+import { VoiceHome, MorePage, ModelPage } from "../features/voice/VoiceHome.jsx";
+import { ModePage, OfficialPage, ToolsPage, AdvancedPage, StrictPage } from "../features/voice/SettingsPages.jsx";
+import { HelpPage, OtaPage, EventsPage } from "../features/voice/DiagnosticPages.jsx";
+import { MusicPage, DocsPage, WebPage, DeveloperPage } from "../features/voice/ExtensionPages.jsx";
+import { DevicesPage, DevicePage, UsbPage } from "../features/voice/HardwarePages.jsx";
+import { WakePage, FacePage, FirmwarePage } from "../features/voice/DisplayPages.jsx";
+import { ChatPage, PrivacyPage, MemoryPage, SpeakerPage, HomeAssistantPage } from "../features/voice/PrivacyPages.jsx";
+import "../features/voice/voice.css";
 
-// 语音中心（技术书 §9.5.1，实施清单 P4-08；r15 起按标签与链路分组，UI-3）。只在 MOSS 桌面端显示（A-69）。
-// 所有操作经 Tauri 命令执行；模型密钥只在本页内存中，提交后清空，不回显已保存的密钥（A-67）。
-// 顶部单行选运行方式、开关严格模式（n247），下面按任务分标签；当前链路用不到的分组不渲染（2026-10-18）。
-// n69（2026-11-07“完整整理”）：内置链路 6 个标签——服务（启停与连接地址）/ 设备（设备列表与快捷控制、唤醒词、副屏预览、固件）/
-// 模型（混搭栏、云端、本地、对话体验）/ 扩展（含 MOSS 内置工具）/ 隐私与家居 / 记录与诊断；同一个设置只在一处可改。
-// 标签和分组都只隐藏、不卸载，切换标签、收起分组或切换链路都不会丢失未保存的填写。
-// 2026-11-17（用户决定）：删除自建服务端链路，链路只剩“MOSS 内置服务”与“官方小智”。
-
-const TONE_CLASS = { ok: "ob-pill--ok", info: "ob-pill--info", warn: "ob-pill--warn", bad: "ob-pill--bad", off: "ob-pill--off" };
-const TAB_KEY = "moss_voice_tab";
-
-const MODE_OPTIONS = [
-  {
-    key: "builtin",
-    Icon: Cpu,
-    desc: "设备 OTA 指向这台电脑，识别、对话与合成都在 MOSS 处理；可用本地模型，支持副屏与唤醒词推送",
-  },
-  {
-    key: "official",
-    Icon: Cloud,
-    desc: "设备连小智官方服务器（不用改 OTA），MOSS 通过官方接入点提供激光工具",
-  },
-];
-
-function Pill({ tone = "off", children, id, title }) {
-  return (
-    <span className={`ob-pill ${TONE_CLASS[tone] || TONE_CLASS.off}`} id={id} title={title}>
-      {children}
-    </span>
-  );
-}
-
-function formatTime(seconds) {
-  if (!seconds) return "—";
-  const date = new Date(seconds * 1000);
-  return date.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
-function readTab() {
-  try {
-    // 记住的旧标签（如已并入“设备”的 "wake"）换到新位置
-    const value = normalizeVoiceTab(globalThis.localStorage?.getItem(TAB_KEY));
-    if (value) return value;
-  } catch (_error) {
-    // 存储不可用时打开第一个标签
-  }
-  return VOICE_TABS[0].key;
-}
-
-function writeTab(value) {
-  try {
-    globalThis.localStorage?.setItem(TAB_KEY, value);
-  } catch (_error) {
-    // 只影响下次打开时的默认标签
-  }
-}
-
-
-/**
- * 按链路摆放的一组内容：当前链路用得到的在前；其他链路的排在后面，默认折叠。
- * 所有部分始终在同一父元素下按固定顺序渲染（只用 CSS order 调整位置），切换链路不会重建组件、不丢填写。
- */
-/** 只渲染当前链路用得到的那部分：没选中的链路卡片直接不出现（2026-10-18 用户决定）。 */
-function ModeSplit({ id, mode, parts }) {
-  const visible = parts.filter((part) => part.modes.includes(mode));
-  return (
-    <div className="voice-modesplit" id={`voice-split-${id}`}>
-      {visible.map((part) => (
-        <div key={part.key} className="voice-part" data-part={part.key}>
-          {part.node}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const FIELD = {
-  official_mcp_endpoint: { label: "官方接入点（小智控制台生成的 wss:// 地址）", wide: true, mono: true, secret: true, placeholder: "wss://…/mcp/?token=…", id: "voice-official-endpoint" },
-  builtin_ws_port: { label: "设备连接端口（默认 8000）", numeric: true, id: "voice-builtin-ws-port" },
-  builtin_http_port: { label: "OTA 端口（默认 8003）", numeric: true, id: "voice-builtin-http-port" },
-  builtin_mqtt_enabled: { label: "开启常连模式：小智开机就在线，不唤醒也能调音量、推屏；说话时语音走加密 UDP", toggle: true, wide: true, id: "voice-builtin-mqtt-enabled" },
-  builtin_mqtt_port: { label: "常连 MQTT 端口（默认 1883，不能用 8883）", numeric: true, id: "voice-builtin-mqtt-port" },
-  builtin_udp_port: { label: "常连语音 UDP 端口（默认 8888）", numeric: true, id: "voice-builtin-udp-port" },
+const pages = {
+  "": ["小智", VoiceHome],
+  mode: ["由谁来回答", ModePage],
+  "mode/off": ["用小智官方", OfficialPage],
+  tools: ["刻东西、查材料、看图", ToolsPage],
+  "tools/strict": ["严格模式", StrictPage],
+  more: ["音乐、资料、联网、家居", MorePage],
+  music: ["本机音乐", MusicPage],
+  docs: ["我的资料", DocsPage],
+  web: ["联网查东西", WebPage],
+  adv: ["高级", AdvancedPage],
+  "adv/developer": ["外部工具和本机代理", DeveloperPage],
+  help: ["没反应？查一查", HelpPage],
+  events: ["最近发生了什么", EventsPage],
+  ota: ["在小智上填地址", OtaPage],
+  hw: ["小智硬件", DevicesPage],
+  "hw/one": ["这台小智", DevicePage],
+  wake: ["唤醒词", WakePage],
+  face: ["屏幕画风", FacePage],
+  fw: ["更新固件", FirmwarePage],
+  usb: ["连接新的小智", UsbPage],
+  priv: ["记忆和隐私", PrivacyPage],
+  "priv/memory": ["记住了什么", MemoryPage],
+  chat: ["对话记录", ChatPage],
+  who: ["分清是谁在说话", SpeakerPage],
+  home: ["控制家里的设备", HomeAssistantPage],
+  "home/connect": ["连接 Home Assistant", HomeAssistantPage],
+  "home/devices": ["交给小智的设备", HomeAssistantPage],
+  "home/backup": ["备份和恢复", HomeAssistantPage],
 };
+const officialPages = new Set(["", "mode", "mode/off", "tools", "tools/strict", "events", "model/more", "adv", "adv/developer"]);
 
-/** 链路设置的一个分组：只提交本组字段，按钮写明保存对象。 */
-function SettingsGroup({ group, status, form, baseline, onChange, onSaved, busy, setBusy, children, bare = false }) {
-  const spec = SETTINGS_GROUPS[group];
-  const settings = status.settings || {};
-  const [result, setResult] = useState(null);
-  const dirty = settingsGroupDirty(group, form, baseline);
-  const label = `saving-${group}`;
-
-  const summary = {
-    official: settings.official_mcp_endpoint ? `已设置 · ${settings.official_mcp_endpoint}` : "未设置",
-    builtinPorts: `设备连接 ${settings.builtin_ws_port || 8000} · OTA ${settings.builtin_http_port || 8003}`,
-    builtinMqtt: settings.builtin_mqtt_enabled
-      ? `已开启 · MQTT ${settings.builtin_mqtt_port || 1883} · 语音 UDP ${settings.builtin_udp_port || 8888}`
-      : "未开启（小智唤醒后才连接）",
-  }[group];
-
-  const save = async () => {
-    setBusy(label);
-    try {
-      const next = await voiceApi.saveSettings(settingsGroupPayload(group, form));
-      onSaved(group, next);
-      setResult({ ok: true, text: savedNoteText(spec.title, settingsSaveEffect(group, Boolean(next?.reconnected))) });
-    } catch (error) {
-      setResult({ ok: false, text: `保存失败：${voiceErrorText(error)}` });
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const renderField = (key) => {
-    const field = FIELD[key];
-    const current = settings[key];
-    if (field.toggle) {
-      return (
-        <label key={key} className="voice-wide voice-check">
-          <input
-            type="checkbox"
-            id={field.id}
-            checked={form[key] === "true"}
-            onChange={(e) => {
-              onChange(key, e.target.checked ? "true" : "false");
-              setResult(null);
-            }}
-          />
-          <span>{field.label}</span>
-        </label>
-      );
-    }
-    const input = (
-      <input
-        className={`text-input${field.mono ? " mono" : ""}`}
-        inputMode={field.numeric ? "numeric" : undefined}
-        value={form[key]}
-        onChange={(e) => {
-          onChange(key, e.target.value);
-          setResult(null);
-        }}
-        placeholder={field.secret ? (settings[`${key}_set`] ? "留空表示不改" : field.placeholder) : undefined}
-        spellCheck="false"
-        autoComplete="off"
-        id={field.id}
-      />
-    );
-    return (
-      <label key={key} className={field.wide ? "voice-wide" : undefined}>
-        <span>
-          {field.label}
-          {field.secret && current ? `；当前：${current}` : ""}
-        </span>
-        {input}
-      </label>
-    );
-  };
-
-  const body = (
-    <>
-      {children}
-      <div className="voice-form-grid">{spec.keys.map(renderField)}</div>
-      <SaveBar id={`voice-settings-save-${group}`} target={spec.title} dirty={dirty} busy={Boolean(busy)} saving={busy === label} result={result} onSave={save} />
-    </>
-  );
-  // bare：嵌在别的分组里（如“高级：端口与常连模式”），不再自带折叠分组，只留小标题；各自仍有自己的保存按钮
-  if (bare) {
-    return (
-      <div className="voice-block" id={`voice-settings-${group}`}>
-        <div className="voice-block-h">
-          <h3>{spec.title}</h3>
-          <span className="voice-muted">{summary}</span>
-          {dirty && <span className="ob-pill ob-pill--warn voice-dirty">未保存</span>}
-        </div>
-        {body}
-      </div>
-    );
-  }
-  return (
-    <VoiceGroup id={`settings-${group}`} title={spec.title} summary={summary} dirty={dirty}>
-      {body}
-    </VoiceGroup>
-  );
-}
-
-/** 服务标签里默认收起的一组（n213 ⑤）：内置服务端口与常连模式合并，平时用不到；两块各自保存。 */
-function BuiltinAdvancedSettings(props) {
-  const { status, form, baseline } = props;
-  const settings = status.settings || {};
-  const dirty = settingsGroupDirty("builtinPorts", form, baseline) || settingsGroupDirty("builtinMqtt", form, baseline);
-  return (
-    <VoiceGroup
-      id="settings-builtinAdvanced"
-      title="高级：端口与常连模式"
-      summary={`设备连接 ${settings.builtin_ws_port || 8000} · OTA ${settings.builtin_http_port || 8003} · 常连${settings.builtin_mqtt_enabled ? "已开启" : "未开启"}`}
-      dirty={dirty}
-    >
-      <div className="voice-stack">
-        <SettingsGroup group="builtinPorts" bare {...props} />
-        <SettingsGroup group="builtinMqtt" bare {...props}>
-          <p className="voice-muted" id="voice-builtin-mqtt-note">
-            实验功能，默认关。打开后小智开机自动连上 MOSS，语音中心直接显示在线；麦克风声音只在唤醒后才发。
-            保存后重启内置服务，再把小智重启一次它才会换连接方式；关掉开关、小智重启一次就回到原来的方式。
-            第一次用时电脑防火墙要放行这两个端口。
-            小智固件 2.5.0 以上时，待机中到点的计时提醒和加工结果会直接说出来（旧固件只在屏幕上提示）。
-          </p>
-        </SettingsGroup>
-      </div>
-    </VoiceGroup>
-  );
-}
-
-/**
- * 设备标签内容（2026-12-06 上下顺序优化）：
- * - 零设备首次进入：USB 一键配网（置顶自动展开）→ 已连接设备 → 副屏预览 → 唤醒词（默认收起）→ 固件升级（进阶）
- * - 已有设备历史：已连接设备 → 副屏预览 → 唤醒词（默认收起）→ USB 一键配网（配第 2 台）→ 固件升级（进阶，永远垫底）
- * 配网卡片只挂载一份，用带 key 的数组换位置，React 复用同一个分组，不重新挂载。
- */
-function DevicesTabContent({ mode, builtin, active }) {
-  const builtinMode = mode === "builtin";
-  const usbFirst = useUsbProvisionPlacement({ active, enabled: builtinMode, status: builtin.status });
-  const items = [];
-  const usbGroup = builtinMode ? (
-    <VoiceGroup
-      key="usb"
-      id={USB_PROVISION_GROUP_ID}
-      title="USB 一键配网写地址"
-      summary="插线直写小智 Wi-Fi、本机地址与设备密钥（免手机热点）"
-      lazy
-    >
-      <XiaozhiUsbProvisionCard serviceStatus={builtin.status} onSetStatus={builtin.setStatus} />
-    </VoiceGroup>
-  ) : null;
-  if (usbFirst && usbGroup) items.push(usbGroup);
-  if (builtinMode) items.push(<BuiltinDevicesPanel key="devices" builtin={builtin} />);
-  if (builtinMode) items.push(<BuiltinScreenPreview key="screen" builtin={builtin} />);
-  items.push(<VoiceWakeWordSection key="wake" mode={mode} active={active} />);
-  if (!usbFirst && usbGroup) items.push(usbGroup);
-  // n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；进阶低频操作永远垫底，每台推送前仍逐台确认
-  const firmwareSummary = builtinMode
-    ? "导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认"
-    : "先导入自己编译的固件；切换到“MOSS 内置服务”后可按台确认推送";
-  items.push(
-    <VoiceGroup key="firmware" id="device-firmware" title="固件升级（进阶）" summary={firmwareSummary} lazy>
-      <VoiceFirmwareCard active={active} mode={mode} />
-    </VoiceGroup>,
-  );
-  return (
-    <div className="voice-stack" id="voice-devices-panel">
-      {items}
-    </div>
-  );
-}
-
-export function VoicePage({
-  mcpStatus = null,
-  approvalCount = 0,
-  onNavigate = null,
-}) {
-  const { status, loadError, form, baseline, busy, setBusy, changeSetting, settingsSaved,
-    run, toggleStrict, switchMode: changeMode } = useVoiceRuntime();
-  const builtin = useVoiceBuiltin();
-  // 全局提示“去语音中心”：页面还没打开时由 voiceFocus.requestVoiceGoto 先存目标，这里挂载时读出并清掉（融合技术书 r89）
-  const [pendingGoto] = useState(() => takeVoiceGoto());
-  const [tab, setTab] = useState(
-    () =>
-      normalizeVoiceTab(pendingGoto?.tab) ||
-      (peekVoiceFocus() === HOME_APPROVALS ? "privacy" : readTab()),
-  );
-  // n69 页面内“去设置”跳转：先切标签，等标签面板显示后再展开并滚动到目标分组
-  const [gotoTarget, setGotoTarget] = useState(() =>
-    pendingGoto && normalizeVoiceTab(pendingGoto.tab)
-      ? { group: pendingGoto.group, target: pendingGoto.target }
-      : null,
-  );
-  // 全局审批卡“去家居审批”跳到隐私与家居
-  useEffect(() => {
-    const onFocus = (event) => {
-      if (event.detail === HOME_APPROVALS) setTab("privacy");
-    };
-    window.addEventListener(VOICE_FOCUS_EVENT, onFocus);
-    return () => window.removeEventListener(VOICE_FOCUS_EVENT, onFocus);
-  }, []);
-  useEffect(() => {
-    const onGoto = (event) => {
-      takeVoiceGoto(); // 页面已打开，事件已送达，清掉可能存着的待处理目标
-      const key = normalizeVoiceTab(event.detail?.tab);
-      if (!key) return;
-      setTab(key);
-      writeTab(key);
-      setGotoTarget({ group: event.detail?.group || "", target: event.detail?.target || "" });
-    };
-    window.addEventListener(VOICE_GOTO_EVENT, onGoto);
-    return () => window.removeEventListener(VOICE_GOTO_EVENT, onGoto);
-  }, []);
-  useEffect(() => {
-    if (!gotoTarget || !status) return;
-    focusVoiceGroup(gotoTarget.group, gotoTarget.target);
-    setGotoTarget(null);
-  }, [gotoTarget, status]);
+export function VoicePage({ path, onBack, onNavigate, ...props }) {
+  const phone = usePhoneLayout();
+  const { status, loadError, mode } = useVoiceRuntime();
+  const pollError = useVoiceBuiltin((s) => s.status?.poll_error || s.status?.error);
+  const { pathname, searchParams } = new URL(path, location.origin);
+  const section = pathname.split("/").slice(3).join("/");
+  const model = isModelPage(path);
+  const [title, Page] = model ? [mode === "official" ? "加工反馈模型" : "用什么模型", ModelPage] : pages[section] || pages[""];
+  const parent = section.includes("/") ? pages[section.split("/")[0]]?.[0] || "用什么模型" : section ? "小智" : "设备";
+  const [visible, setVisible] = useState(!document.hidden);
+  const surface = useRef(null);
   const [dirty, setDirty] = useState({});
-  const [modePickerOpen, setModePickerOpen] = useState(false);
-  const [dismissedHints, setDismissedHints] = useState(() => readDismissedVoiceHints());
-  const topbarRef = useRef(null);
-  const modeToggleRef = useRef(null);
-  useEffect(() => {
-    if (!modePickerOpen) return undefined;
-    topbarRef.current?.querySelector("#voice-mode-picker [aria-checked=true]")?.focus();
-    const onPointerDown = (event) => {
-      // 切换确认框弹出时面板留着：点取消还能接着选
-      if (topbarRef.current?.contains(event.target) || event.target.closest?.('[data-testid="app-dialog"]')) return;
-      setModePickerOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [modePickerOpen]);
-  useMenuEscape(modePickerOpen, () => {
-    setModePickerOpen(false);
-    modeToggleRef.current?.focus();
-  });
-
-  const hasUnsavedVoiceDraft = Object.values(dirty).some(Boolean);
-  useEffect(() => {
-    if (!hasUnsavedVoiceDraft) return undefined;
-    const onBeforeUnload = (event) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasUnsavedVoiceDraft]);
-
-  const reportDirty = useCallback((id, where) => {
-    setDirty((current) => ((current[id] || "") === where ? current : { ...current, [id]: where }));
+  const report = useCallback((id, value) => {
+    setDirty((prev) => (Boolean(prev[id]) === Boolean(value) ? prev : { ...prev, [id]: Boolean(value) }));
   }, []);
-
-  const mode = status?.mode || "official";
-  // 当前链路要显示的标签：官方链路没有“模型”标签；记住的标签若当前链路没有，回退到第一个
-  const tabs = voiceTabsFor(mode);
-  const activeTab = tabs.some((item) => item.key === tab) ? tab : tabs[0].key;
-
-  const { approvals, approvalsMeta } = useApprovalHistory(activeTab === "records", approvalCount);
-  const hasPendingApproval = Boolean(approvalCount > 0 || approvals.some((item) => item?.status === "pending"));
+  useVoiceLeaveGuard(Object.values(dirty).some(Boolean) && "离开后，这页没保存的内容会丢失。");
   useEffect(() => {
-    if (activeTab === "records" && hasPendingApproval) {
-      setVoiceGroupOpen("approvals", true, { persist: false });
-    }
-  }, [activeTab, hasPendingApproval]);
-
-  const selectTab = (key) => {
-    setTab(key);
-    writeTab(key);
-  };
-
-  const switchMode = async (target) => {
-    if (await changeMode(target)) setModePickerOpen(false);
-  };
-
-  if (!status || !form) {
-    return (
-      <div className="ob-page voice-page">
-        <section className="ob-card">
-          <div className="ob-card-h">
-            <h2>
-              <Radio size={16} aria-hidden="true" /> 语音中心
-            </h2>
-          </div>
-          <p className="voice-muted">{loadError || "正在读取语音中心状态…"}</p>
-        </section>
-      </div>
-    );
-  }
-
-  const builtinStatus = builtin.status && !builtin.status.error ? builtin.status : null;
-  const unsaved = dirtyTabs(dirty);
-  const pendingApprovals =
-    activeTab === "records"
-      ? approvalCount || approvals.filter((item) => item?.status === "pending").length
-      : approvalCount || 0;
-  const groupProps = { status, form, baseline, onChange: changeSetting, onSaved: settingsSaved, busy, setBusy };
-
-  const todo = voiceTopbarTodo({
-    checklist: builtinSetupChecklist(mode, builtinStatus),
-    cloneNotice: mode === "builtin" ? managedCloneLoadNotice(builtinStatus) : null,
-  });
-  const officialHint = mode === "official" ? voiceDeviceHint({ mode, dismissed: dismissedHints }) : null;
-  const ActiveModeIcon = mode === "builtin" ? Cpu : Cloud;
-  const strictOn = Boolean(status.strict?.enabled);
-
+    const el = surface.current;
+    const pause = () => el?.querySelectorAll("audio").forEach((audio) => audio.pause());
+    const visibility = () => {
+      setVisible(!document.hidden);
+      if (document.hidden) pause();
+    };
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      document.removeEventListener("visibilitychange", visibility);
+      pause();
+    };
+  }, [path]);
+  const go = (page, id) => onNavigate(`/device/voice${page ? "/" + page : ""}${id ? "?device=" + encodeURIComponent(id) : ""}`);
+  const blocked = mode === "official" && !officialPages.has(section);
   return (
-    <VoiceDirtyProvider report={reportDirty}>
-      <div className="ob-page voice-page">
-        <section className="ob-card voice-topbar" id="voice-mode-card" ref={topbarRef}>
-          <div className="voice-topbar-row">
-            <span className="voice-topbar-mode">
-              <ActiveModeIcon size={15} aria-hidden="true" />
-              <span className="voice-topbar-mode-label">当前：</span>
-              <b id="voice-mode-current">{VOICE_MODE_LABEL[mode]}</b>
-              <span aria-hidden="true">·</span>
-            </span>
-            <button
-              ref={modeToggleRef}
-              type="button"
-              className="voice-link-btn voice-mode-toggle"
-              id="voice-mode-toggle"
-              aria-expanded={modePickerOpen}
-              aria-controls="voice-mode-picker"
-              aria-label="切换运行方式"
-              onClick={() => setModePickerOpen((open) => !open)}
-            >
-              切换
-            </button>
-            <span className="voice-topbar-end">
-              {todo && (
-                <button
-                  type="button"
-                  className={`ob-pill voice-topbar-btn ${TONE_CLASS[todo.tone]}`}
-                  id="voice-topbar-todo"
-                  title={todo.title}
-                  onClick={() => gotoVoiceGroup("service", "builtin-service", todo.target)}
-                >
-                  {todo.text}
-                </button>
-              )}
-              <button
-                type="button"
-                className={`ob-pill voice-topbar-btn ${strictOn ? TONE_CLASS.ok : TONE_CLASS.warn}`}
-                id="voice-strict-state"
-                onClick={toggleStrict}
-                disabled={!status.strict}
-                title={
-                  !strictOn
-                    ? "AI 可自行确认加工；点这里开启后，运动和出光都要在电脑上批准"
-                    : status.strict?.from_env
-                      ? "运动和出光都要在电脑上批准；当前由 .env 开启，点这里可以切换"
-                      : "运动和出光都要在电脑上批准；点这里可以切换"
-                }
-              >
-                严格模式：{strictOn ? "已开启" : "未开启"}
-              </button>
-            </span>
-          </div>
-          {modePickerOpen && (
-            <div className="voice-mode-picker" id="voice-mode-picker" data-open-menu role="radiogroup" aria-label="运行方式">
-              {MODE_OPTIONS.map(({ key, Icon, desc }) => {
-                const on = mode === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    className={`voice-mode-option${on ? " on" : ""}`}
-                    onClick={() => switchMode(key)}
-                    disabled={Boolean(busy)}
-                    id={`voice-mode-${key}`}
-                  >
-                    <span className="voice-mode-icon" aria-hidden="true">
-                      <Icon size={18} />
-                    </span>
-                    <span className="voice-mode-body">
-                      <span className="voice-mode-title">
-                        <b>{VOICE_MODE_LABEL[key]}</b>
-                        {on ? <span className="voice-mode-current">当前使用</span> : null}
-                      </span>
-                      <small>{desc}</small>
-                    </span>
-                    <span className="voice-radio" aria-hidden="true" />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <MossVoiceTwin
-          mode={mode}
-          status={status}
-          builtinStatus={builtinStatus}
-          builtinError={builtin.status?.error || ""}
-          mcpStatus={mcpStatus}
-          approvalCount={pendingApprovals}
-        />
-
-        <div className="voice-pagetabs" role="tablist" aria-label="语音中心">
-          {tabs.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.key}
-              aria-controls={`voice-panel-${item.key}`}
-              className={`voice-pagetab${tab === item.key ? " on" : ""}`}
-              onClick={() => selectTab(item.key)}
-              id={`voice-page-tab-${item.key}`}
-            >
-              {item.label}
-              {unsaved.has(item.key) && (
-                <span className="voice-tab-dot" title="有未保存的修改" aria-label="有未保存的修改">
-                  ●
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        <section className="ob-card voice-panels">
-          <VoiceTabPanel tab="service" active={activeTab === "service"} freezeKey={mode}>
-            <ModeSplit
-              id="service"
-              mode={mode}
-              parts={[
-                {
-                  key: "official",
-                  modes: ["official"],
-                  node: (
-                    <div className="voice-stack">
-                      {officialHint && (
-                        <div className="voice-hint voice-hint--dismissible" id="voice-ota-hint">
-                          <span className="voice-hint-text">{officialHint.text}</span>
-                          <button
-                            type="button"
-                            className="voice-hint-close"
-                            id="voice-ota-hint-close"
-                            aria-label="关闭这条提示"
-                            title="关闭这条提示"
-                            onClick={() => setDismissedHints((prev) => dismissVoiceHint(prev, officialHint.dismissKey))}
-                          >
-                            <X size={13} aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
-                      <SettingsGroup group="official" {...groupProps} />
-                      {/* n213 ④：附加接入点的增删与各接入点状态并到主接入点旁边（原在“设备”标签），只此一处 */}
-                      <VoiceEndpointsCard mode={mode} overview={status.mcp} busy={busy} run={run} />
-                      {/* 官方链路没有“模型”标签，加工反馈判断（Jev）在这里配（2026-11-26，取代 r32 的偏好设置入口） */}
-                      <JevSettingsSection frame="voice" builtin={builtin} />
-                    </div>
-                  ),
-                },
-                {
-                  key: "builtin",
-                  modes: ["builtin"],
-                  node: (
-                    <div className="voice-stack">
-                      <BuiltinServicePanel builtin={builtin} />
-                      <BuiltinAdvancedSettings {...groupProps} />
-                    </div>
-                  ),
-                },
-              ]}
-            />
-          </VoiceTabPanel>
-
-          <VoiceTabPanel tab="models" active={activeTab === "models"} freezeKey={mode}>
-            <ModeSplit
-              id="models"
-              mode={mode}
-              parts={[
-                {
-                  key: "builtin",
-                  modes: ["builtin"],
-                  node: (
-                    <div className="voice-stack" id="voice-builtin-models-panel">
-                      {/* 1 个总控台 + 3 个分区：云端与自建服务 → 本地模型与声音克隆 → 对话体验 */}
-                      <BuiltinModelGroups builtin={builtin} />
-                      <VoiceVisionCard status={builtinStatus} onStatus={builtin.setStatus} onNavigate={onNavigate} />
-                      <BuiltinJevModelGroup builtin={builtin} />
-                      {builtinStatus && (
-                        <>
-                          <h3 className="voice-section-h">本地模型与声音克隆（断网 / 本机推理）</h3>
-                          <LocalModelsGroup builtin={builtin} />
-                          <ManagedCloneGroup builtin={builtin} />
-                          <ExperienceGroup builtin={builtin} />
-                        </>
-                      )}
-                    </div>
-                  ),
-                },
-              ]}
-            />
-          </VoiceTabPanel>
-
-          <VoiceTabPanel tab="devices" active={activeTab === "devices"} freezeKey={mode}>
-            <DevicesTabContent mode={mode} builtin={builtin} active={activeTab === "devices"} />
-          </VoiceTabPanel>
-
-          <VoiceTabPanel tab="features" active={activeTab === "features"} freezeKey={mode}>
-            <div className="voice-stack">
-              {mode === "builtin" && (
-                <>
-                  <h3 className="voice-section-h">内置服务能力（只在运行方式为“MOSS 内置服务”时生效）</h3>
-                  <VoiceMusicCard />
-                  <VoiceKnowledgeCard />
-                </>
-              )}
-              <VoiceToolsCard
-                overview={status.mcp}
-                mode={mode}
-                strictEnabled={Boolean(status.strict?.enabled)}
-                busy={busy}
-                run={run}
-              />
-              <VoiceGroup id="developer" title="开发者" summary="第三方 MCP 工具、Claude Code / Codex" label="开发者">
-                <div className="voice-stack">
-                  <p className="voice-muted">第三方扩展与本机代理（由 MOSS 内置服务调用）：给会写配置、懂命令行的人用，接入第三方 MCP 工具，或让小智调用本机 Claude Code / Codex。默认折叠，不碰也不影响日常使用。</p>
-                  {mode !== "builtin" && (
-                    <div className="voice-hint voice-hint--warn">
-                      {`当前运行方式为“${VOICE_MODE_LABEL[mode]}”：第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放；此处可预先配置，切换至内置服务后生效。`}
-                    </div>
-                  )}
-                  <VoiceMcpCard defaultOpen={false} active={activeTab === "features"} />
-                  <VoiceAgentCard
-                    active={activeTab === "features"}
-                    strictEnabled={typeof status.strict?.enabled === "boolean" ? status.strict.enabled : undefined}
-                    onEnableStrict={toggleStrict}
-                  />
-                </div>
-              </VoiceGroup>
-            </div>
-          </VoiceTabPanel>
-
-          <VoiceTabPanel tab="privacy" active={activeTab === "privacy"} freezeKey={mode}>
-            {mode === "builtin" && <PrivateSettingsEntry status={builtinStatus} active={activeTab === "privacy"} />}
-          </VoiceTabPanel>
-
-          <VoiceTabPanel tab="records" active={activeTab === "records"} freezeKey={mode}>
-            <ModeSplit
-              id="records"
-              mode={mode}
-              parts={[
-                // 内置链路日常最高频是回看与搜索语音对话记录，置顶默认展开；AI 联调、审批与服务事件按需展开
-                { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} active={activeTab === "records"} /> },
-                {
-                  key: "approvals",
-                  modes: ["official", "builtin"],
-                  node: (
-                    <VoiceGroup
-                      id="approvals"
-                      title="审批记录"
-                      summary={approvalListSummary(approvals.length, approvalsMeta.limit, approvalsMeta.error)}
-                      defaultOpen={pendingApprovals > 0}
-                    >
-                      {approvalsMeta.error && (
-                        <div className="voice-hint voice-hint--bad" id="voice-approvals-error">
-                          审批记录读取失败：{approvalsMeta.error}{approvals.length ? "（下面是上次读到的记录）" : ""}
-                        </div>
-                      )}
-                      <div className="ob-tbl voice-tbl" id="voice-approvals-card">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>时间</th>
-                              <th>内容</th>
-                              <th>来源</th>
-                              <th>状态</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {approvals.length === 0 ? (
-                              <tr>
-                                <td colSpan={4} className="voice-muted">暂无审批记录</td>
-                              </tr>
-                            ) : (
-                              approvals.map((record) => {
-                                const view = approvalHistoryStatus(record);
-                                const reason = approvalOutcomeReason(record);
-                                return (
-                                  <tr key={record.approval_id}>
-                                    <td className="mono">{formatTime(record.created_at)}</td>
-                                    <td>
-                                      {kindLabel(record.kind)} · {record.summary || "—"}
-                                    </td>
-                                    <td>{sourceLabel(record.source, record.session_id)}</td>
-                                    <td>
-                                      <Pill tone={view.tone}>{view.text}</Pill>
-                                      {reason && <div className="voice-muted voice-approval-reason">原因：{reason}</div>}
-                                    </td>
-                                  </tr>
-                                );
-                              })
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </VoiceGroup>
-                  ),
-                },
-                // 2026-11-09：激光雕刻机与 MOSS 软件的事件和语音链路无关，两种链路都显示
-                { key: "builtin-events", modes: ["official", "builtin"], node: <BuiltinEvents builtin={builtin} active={activeTab === "records"} /> },
-              ]}
-            />
-          </VoiceTabPanel>
-        </section>
+    <div className={model ? "m-legacy-frame" : "m-page m-voice"} ref={surface} data-page="voice" data-voice-page={section || "start"}>
+      <div className={model ? "m-legacy-body" : "m-page-in"}>
+        {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>{parent}</LinkButton></div>}
+        <h1 className="m-page-h1">{title}</h1>
+        {loadError && <Warn tone="error">{loadError}{status && "，显示的是上次结果。"}</Warn>}
+        {mode === "builtin" && pollError && <Warn tone="error">{pollError}。暂时读不到最新状态，有数据时显示上次结果。</Warn>}
+        <VoiceDirtyProvider report={report}>
+          <VoiceSurfaceVisibleContext.Provider value={visible}>
+            {!status ? <p role="status">正在读取小智设置…</p> : blocked
+              ? <LinkButton onClick={() => go("mode")}>这项功能需要切换到 MOSS 内置服务</LinkButton>
+              : <Page {...props} go={go} onNavigate={onNavigate} section={section} deviceId={searchParams.get("device")} />}
+          </VoiceSurfaceVisibleContext.Provider>
+        </VoiceDirtyProvider>
       </div>
-    </VoiceDirtyProvider>
+    </div>
   );
 }

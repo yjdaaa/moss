@@ -801,9 +801,9 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.doesNotMatch(src, /className="btn-ghost"|className="btn-link"/, `${rel} 不得遗留缺 .btn 基类或未定义的 .btn-link 类名`);
     }
-    const voicePageSrc = readFileSync(path.join(srcRoot, "pages/VoicePage.jsx"), "utf8");
-    assert.match(voicePageSrc, /<VoiceMcpCard defaultOpen=\{false\} active=\{activeTab === "features"\} \/>/);
-    assert.match(voicePageSrc, /<VoiceAgentCard\s+active=\{activeTab === "features"\}\s+strictEnabled=\{[^}]+\}\s+onEnableStrict=\{toggleStrict\}\s*\/>/);
+    const voicePageSrc = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
+    assert.match(voicePageSrc, /<VoiceMcpCard defaultOpen=\{false\} active \/>/);
+    assert.match(voicePageSrc, /<VoiceAgentCard\s+active\s+strictEnabled=\{[^}]+\}\s+onEnableStrict=\{toggleStrict\}\s*\/>/);
     const agentSrc = readFileSync(path.join(srcRoot, "components/VoiceAgentCard.jsx"), "utf8");
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 

@@ -1,3 +1,4 @@
+import { isModelPage } from "../features/voice/voiceRoutes.js";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
 import { showAlert } from "../appDialog.js";
@@ -537,16 +538,9 @@ export function AppShell() {
 
     if ((page === "device-voice" || page.startsWith("device-voice-")) && voiceEnabled) {
       return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="小智"
-          onBack={goUp}
-          phone={phone}
-        >
-          <VoiceErrorBoundary onBack={navigateTo}>
-            <VoicePage mcpStatus={mcpStatus} approvalCount={approvalCount} onNavigate={navigateTo} />
-          </VoiceErrorBoundary>
-        </LegacySubpageFrame>
+        <VoiceErrorBoundary onBack={goUp} backLabel="返回上一级">
+          <VoicePage path={currentPath} onBack={goUp} mcpStatus={mcpStatus} approvalCount={approvalCount} onNavigate={navigateTo} />
+        </VoiceErrorBoundary>
       );
     }
 
@@ -627,7 +621,7 @@ export function AppShell() {
 
   return (
     <HostPageContext.Provider value={currentPath}>
-      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath}>
+      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath} navigate={navigateTo}>
       <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
         <ShellTopBar
           activeTab={resolvedRoute.tab}
@@ -686,7 +680,7 @@ export function AppShell() {
           ) : null}
 
           {drawActive ? null : (
-            <main key={currentPath}>
+            <main key={isModelPage(currentPath) ? "voice-models" : currentPath.startsWith("/device/voice/home") ? "voice-home" : currentPath}>
               <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
             </main>
           )}

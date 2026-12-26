@@ -312,7 +312,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.match(aiCenterSrc, /id="ai-testing"/);
     assert.match(aiCenterSrc, /<AiBenchAssistantCard/);
     const voicePageSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/VoicePage.jsx"), "utf8");
-    const recordsTab = voicePageSrc.split('<VoiceTabPanel tab="records"')[1].split("</VoiceTabPanel>")[0];
+    const recordsTab = voicePageSrc + readFileSync(path.join(FRONTEND_ROOT, "src/features/voice/DiagnosticPages.jsx"), "utf8");
     assert.doesNotMatch(recordsTab, /voice-ai-bench-moved/);
     assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/);
 

@@ -43,8 +43,6 @@ export function useVoiceSettings(active, path) {
     }
   }, []);
 
-
-
   useEffect(() => {
     mounted.current = true;
     if (!active) return;
@@ -72,6 +70,16 @@ export function useVoiceSettings(active, path) {
       clear();
     };
   }, [path]);
+
+  const previousPath = useRef(path);
+  useEffect(() => {
+    if (previousPath.current !== path && status) {
+      const fresh = settingsForm(status);
+      setForm(fresh);
+      setBaseline(fresh);
+    }
+    previousPath.current = path;
+  }, [path, status]);
 
   const mode = status?.mode;
   const toggleStrict = async () => {
@@ -118,7 +126,7 @@ export function useVoiceSettings(active, path) {
         if (!quiet) await showAlert(voiceErrorText(error), { title: `${label}失败`, tone: "error" });
         return null;
       } finally {
-        if (mounted.current) setBusy("");
+        setBusy("");
       }
     },
     [],
@@ -143,6 +151,8 @@ export function useVoiceSettings(active, path) {
 
   // 保存一组后只重置这组字段，其他组未保存的填写保留
   const settingsSaved = (group, next) => {
+    statusSeqRef.current += 1;
+    statusInFlightRef.current = false;
     setStatus(next);
     const fresh = settingsForm(next);
     const keys = SETTINGS_GROUPS[group].keys;

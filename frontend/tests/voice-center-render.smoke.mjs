@@ -91,15 +91,17 @@ try {
     }
     await page.locator("#voice-mode-card").waitFor();
     const lazyBeforeVisit = await page.locator('section[aria-label="本地音乐"]').count();
-    assert.equal(lazyBeforeVisit, 0, "未访问的扩展标签首次进入前不应提前挂载子卡片");
-    assert.equal(await page.locator("#voice-builtin-card").count(), 1, "当前激活的服务标签子卡片应立即显示");
-    await page.getByRole("tab", { name: /^扩展/ }).click();
+    assert.equal(lazyBeforeVisit, 0, "未访问的扩展页面首次进入前不应提前挂载子卡片");
+    assert.equal(await page.locator("#voice-live-summary").count(), 1, "首页状态卡应立即显示");
+    const visit = async (title) => page.locator("[data-voice-page]").getByRole("button", { name: new RegExp("^" + title) }).first().click({timeout:3000});
+    await visit(scenario.expectFallback ? "高级" : "音乐、资料、联网、家居");
+    await visit(scenario.expectFallback ? "外部工具和本机代理" : "本机音乐");
     if (scenario.expectFallback) {
       await page.locator("#voice-render-error").waitFor({ state: "visible", timeout: 10_000 });
     } else {
       await page.locator('section[aria-label="本地音乐"]').waitFor({ state: "visible", timeout: 10_000 });
     }
-    const result = { scenario: scenario.name, page: await page.locator("#voice-mode-card").count(),
+    const result = { scenario: scenario.name, page: await page.locator('[data-voice-page="music"]').count(),
       music: await page.locator('section[aria-label="本地音乐"]').count(),
       fallback: await page.locator("#voice-render-error").count(),
       root: (await page.locator("#root").innerText()).slice(0, 120),
@@ -110,8 +112,8 @@ try {
     if (scenario.expectFallback) {
       assert.equal(result.fallback, 1, "异常组件应触发可见的语音页隔离提示");
       assert.equal(await page.locator(".m-main").count(), 1, "主外壳框架应保留");
-      await page.getByRole("button", { name: "返回工作台" }).click();
-      assert.equal(new URL(page.url()).pathname, "/", "用户应能离开故障语音页");
+      await page.getByRole("button", { name: "返回上一级" }).click();
+      assert.equal(new URL(page.url()).pathname, "/device/voice/adv", "用户应能离开故障语音页");
     } else {
       assert.equal(result.page, 1, "语音中心应正常显示");
       assert.equal(result.music, 1, "内置语音子卡片应正常显示");
