@@ -14,14 +14,13 @@ import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardw
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyConfirmSendResponse,
-  applyPreviewFingerprintSuccess,
   canSubmitConfirmSend,
   createRepeatSendState,
   isNestedSenderAccepted,
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
 } from "../repeatSendGuard.js";
-import { postJson, uploadRawFile } from "../api/client.js";
+import { postJson } from "../api/client.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import {
   buildConfirmSendPayload,
@@ -45,7 +44,7 @@ import {
   startJobPolling,
 } from "../approvalJobMonitor.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
-import { manualParamsPayload, runExclusive, workbenchResumeSendPrompt } from "../workbenchParams.js";
+import { runExclusive, workbenchResumeSendPrompt } from "../workbenchParams.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { applyImagePreset } from "../qualityPresets.js";
 import {
@@ -57,22 +56,10 @@ import {
 } from "../deviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
 import {
-  adoptRegisteredDrawRecord,
   drawFramingExtent,
   drawOriginNote,
 } from "../registrationState.js";
 import { framingOutline } from "../aiPreviewState.js";
-import {
-  TIME_CALIBRATION_CHANGED_EVENT,
-  fillResultNote,
-  fillSettingsPayload,
-  fillSettingsSignature,
-  rasterScanPayload,
-  rasterScanSignature,
-  stripTimeCalibrationFromDrawResult,
-  stripTimeCalibrationFromStatus,
-  timeEstimateNote,
-} from "../fillOptions.js";
 import { isDrawReferenceElement } from "../drawReference.js";
 import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { DrawBoardCanvas } from "../components/draw/DrawBoardCanvas.jsx";
@@ -81,7 +68,7 @@ import { DrawBottomDock } from "../components/draw/DrawBottomDock.jsx";
 import { DrawDrawerEntries } from "../components/draw/DrawDrawerEntries.jsx";
 import { DrawDrawer } from "../components/draw/DrawDrawer.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
-import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
+import { useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
 import { useDrawDrawer } from "../components/draw/useDrawDrawer.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { useDrawScenePersistence } from "../components/draw/useDrawScenePersistence.js";
@@ -90,13 +77,12 @@ import { effectiveDrawAiRasterPxPerMm } from "../drawAiGenerate.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
 import { useDrawForm } from "../features/draw/useDrawForm.js";
 import { useDrawClear } from "../features/draw/useDrawClear.js";
+import { useDrawPreview } from "../features/draw/useDrawPreview.js";
+import { useDrawAdoption } from "../features/draw/useDrawAdoption.js";
 import { placeAiResultOnCanvas } from "../features/draw/drawAiPlace.js";
 import {
   assignElementsToDrawLayer,
-  buildDrawPreviewRequest,
   clearDrawLayerElements,
-  drawLayersFillSignature,
-  drawLayersSignature,
   normalizeDrawLayersState,
   pruneDeletedLayerElements,
   removeElementsFromDrawLayers,
@@ -104,21 +90,14 @@ import {
   resolveDrawLayersMembership,
   resolveEngraveLayerVectorStyle,
   resolveLayerAssignmentButtons,
-  resolveLayerRecommendation,
-  validateLayerParams,
 } from "../drawLayers.js";
 import {
   buildDrawFramingPayload,
-  checkDerivedDrawAdoption,
-  drawFeedbackInputs,
   drawFramingOutlineError,
   selectedElementIds,
   computeSceneRevision,
   drawConnectionPayload,
-  drawGenerationSignature,
-  drawRasterImagePayload,
   drawIsCut,
-  drawVectorLayerFlags,
   effectiveDrawVectorStyle,
   drawTargetLabel,
   drawTargetMissingText,
@@ -126,11 +105,8 @@ import {
   formatFramingStatus,
   framingConfirmText,
   hasSceneImageElements,
-  isDrawPreviewStale,
   isSerial,
-  machineParamSignature,
   safeBrowserStorage,
-  validateDrawDimensions,
 } from "../drawConnection.js";
 
 export function DrawPage({
@@ -170,19 +146,12 @@ export function DrawPage({
     selectedOnly,
     setSelectedOnly,
   } = useDrawForm();
-  const [busy, setBusy] = useState(false);
   const [framingBusy, setFramingBusy] = useState(false);
   const [status, setStatus] = useState("准备就绪");
   const [framingNote, setFramingNote] = useState("");
   const [drawSyncWarning, setDrawSyncWarning] = useState("");
-  const [workflowId, setWorkflowId] = useState("");
-  useEffect(() => {
-    setFramingNote("");
-  }, [workflowId]);
-  const [result, setResult] = useState(null);
   const [jobStatusUnknown, setJobStatusUnknown] = useState(false);
   const [sceneRev, setSceneRev] = useState(() => computeSceneRevision(initialScene?.elements));
-  const [previewSnap, setPreviewSnap] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const dryRunStatusRef = useRef(dryRunStatus);
   dryRunStatusRef.current = dryRunStatus;
@@ -219,38 +188,16 @@ export function DrawPage({
   const [featuresTick, setFeaturesTick] = useState(0);
   useEffect(() => {
     const onFeatures = () => setFeaturesTick((n) => n + 1);
-    const onTimeCalibrationChanged = () => {
-      setResult((prev) => stripTimeCalibrationFromDrawResult(prev));
-      setStatus((prev) => stripTimeCalibrationFromStatus(prev));
-    };
     window.addEventListener(MACHINE_FEATURES_EVENT, onFeatures);
-    window.addEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
     return () => {
       window.removeEventListener(MACHINE_FEATURES_EVENT, onFeatures);
-      window.removeEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
     };
   }, []);
   const layersMembership = resolveDrawLayersMembership(layersState, canvasElements);
   const hasAssignedLayers = layersMembership.hasAssignedLayers;
   const [layersPanelOpen, setLayersPanelOpen] = useState(() => hasAssignedLayers);
   const excalidrawApiRef = useRef(null);
-  const drawJobUnknown = Boolean((jobStatusUnknown && workflowId) || result?.result?.status === "unknown");
-  const {
-    drawerOpen,
-    drawerTab,
-    drawerPinned,
-    drawerRef,
-    openDrawer,
-    setDrawerTab,
-    closeDrawer,
-    toggleDrawer,
-    toggleDrawerPinned,
-    handleExcalidrawOverlayChange,
-  } = useDrawDrawer({
-    active,
-    drawJobUnknown,
-    excalidrawApiRef,
-  });
+  const openDrawerRef = useRef(null);
   const prevHasAssignedRef = useRef(hasAssignedLayers);
   useEffect(() => {
     if (hasAssignedLayers && !prevHasAssignedRef.current) {
@@ -267,17 +214,9 @@ export function DrawPage({
   const framingFlowRef = useRef(false);
   const persistedRef = useRef({});
   const inFlightJobsRef = useRef(new Map());
-  const workflowIdRef = useRef(workflowId);
-  workflowIdRef.current = workflowId;
   const importInputRef = useRef(null);
   const importSvgInputRef = useRef(null);
   const boardStageRef = useRef(null);
-  // 两点对位的原画板任务：当前任务本身，或（已换成对位结果时）它指回的原任务
-  const registrationSourceRef = useRef("");
-  // #23 / #24：保护挂载恢复期，不清空上次预览指针、不被旧响应覆写，并同步到后端应用数据目录
-  const previewActionSeqRef = useRef(0);
-  // busy 归哪次生成预览所有：对位 / 反馈调参采纳会递增 previewActionSeqRef 丢弃进行中预览的结果，但不能因此让 busy 永远不复位
-  const previewBusySeqRef = useRef(0);
   const sceneDirtyRef = useRef(false);
   const localSessionAcceptedRef = useRef(false);
   const {
@@ -387,6 +326,94 @@ export function DrawPage({
     };
   }, []);
 
+  const effectiveVectorStyle = effectiveDrawVectorStyle(form.vector_style, {
+    hasSceneImages,
+    surfaceOnly: isSurfaceOnlyLibMat,
+  });
+
+  const {
+    busy,
+    setBusy,
+    workflowId,
+    setWorkflowId,
+    workflowIdRef,
+    result,
+    setResult,
+    previewSnap,
+    setPreviewSnap,
+    previewStale,
+    previewStaleRef,
+    previewActionSeqRef,
+    buildDrawFormSig,
+    web,
+    jobSummary,
+    generatePreview,
+  } = useDrawPreview({
+    form,
+    drawMode,
+    engraveRoute,
+    effectiveVectorStyle,
+    vectorRasterFallback,
+    engraveLayerStyle,
+    customParams,
+    customPower,
+    customFeed,
+    customPasses,
+    selectedOnly,
+    selectionKey,
+    sceneRev,
+    canvasElements,
+    layersState,
+    layersStateRef,
+    layersMembership,
+    hasAssignedLayers,
+    layerRecs,
+    airCapability,
+    fillSettings,
+    materialApplied,
+    motionPayload,
+    maxWidthMm,
+    maxHeightMm,
+    hasRec,
+    recPowerPct,
+    recFeedMpm,
+    recPasses,
+    recPixelSizeMm,
+    recParamSource,
+    materialLibrary,
+    excalidrawAPI,
+    exportScene,
+    setStatus,
+    setFramingNote,
+    setJobStatusUnknown,
+    setConfirmOpen,
+    setRepeatSend,
+    onPreviewSuccess: () => openDrawerRef.current?.("send"),
+  });
+
+  useEffect(() => {
+    setFramingNote("");
+  }, [workflowId]);
+
+  const drawJobUnknown = Boolean((jobStatusUnknown && workflowId) || result?.result?.status === "unknown");
+  const {
+    drawerOpen,
+    drawerTab,
+    drawerPinned,
+    drawerRef,
+    openDrawer,
+    setDrawerTab,
+    closeDrawer,
+    toggleDrawer,
+    toggleDrawerPinned,
+    handleExcalidrawOverlayChange,
+  } = useDrawDrawer({
+    active,
+    drawJobUnknown,
+    excalidrawApiRef,
+  });
+  openDrawerRef.current = openDrawer;
+
   const {
     syncDrawStateToBackend,
     persistLayersWithScene,
@@ -475,15 +502,6 @@ export function DrawPage({
     return () => observer.disconnect();
   }, [excalidrawAPI]);
 
-  useEffect(() => {
-    registrationSourceRef.current = result?.result?.registered_from || workflowId || "";
-  }, [result, workflowId]);
-
-  const effectiveVectorStyle = effectiveDrawVectorStyle(form.vector_style, {
-    hasSceneImages,
-    surfaceOnly: isSurfaceOnlyLibMat,
-  });
-
   // r40：把当前填充或切割设置存进材料库条目（只改图层设置；扫描偏移与机器加速度不随材料保存）
   const saveFillToMaterial = () => {
     const isCutStyle = drawIsCut(drawMode, effectiveVectorStyle);
@@ -498,71 +516,6 @@ export function DrawPage({
     });
   };
 
-  const layersSig = drawLayersSignature(layersState, canvasElements, {
-    layerRecs,
-    airCapability,
-    engraveVectorStyle: engraveLayerStyle,
-  });
-  const buildDrawFormSig = (customOverride = null) => {
-    const useCustom = customOverride ? Boolean(customOverride.customParams) : customParams;
-    const effPower = customOverride ? customOverride.customPower : customPower;
-    const effFeed = customOverride ? customOverride.customFeed : customFeed;
-    const effPasses = customOverride ? customOverride.customPasses : customPasses;
-    return drawGenerationSignature({ ...form, vector_style: effectiveVectorStyle }, {
-      enabled: !hasAssignedLayers && useCustom,
-      power: effPower,
-      feed: effFeed,
-      passes: effPasses,
-      presetParams: !hasAssignedLayers && hasRec
-        ? `${recPowerPct}/${recFeedMpm}/${recPasses}${recPixelSizeMm != null ? `/${recPixelSizeMm}` : ""}`
-        : "",
-      pixelSizeMm: !hasAssignedLayers && hasRec ? recPixelSizeMm : null,
-      vectorRasterFallback,
-      workArea: `${maxWidthMm}x${maxHeightMm}`,
-      targetKey: machineParamSignature(
-        recParamSource,
-        ...(hasAssignedLayers ? Object.values(layerRecs || {}).map((rec) => rec?.rawRec?.param_source) : []),
-      ),
-      ...(layersSig ? { layersSig } : {}),
-      // 矢量看填充设置与选区，光栅扫描（含插入图片触发光栅回退）看过扫描 / 双向 / 扫描偏移（自动过扫描随机器加速度变）
-      fill: hasAssignedLayers
-        ? (() => {
-            const sig = drawLayersFillSignature(fillSettings, {
-              hasImageLayer: layersMembership.counts.image > 0,
-              hasEngraveLayer: layersMembership.counts.engrave > 0,
-              hasCutLayer: layersMembership.counts.cut > 0,
-              engraveStyle: engraveLayerStyle,
-            });
-            return sig ? sig + JSON.stringify(motionPayload) : "";
-          })()
-        : drawMode === "vector" && !vectorRasterFallback
-          ? fillSettingsSignature(fillSettings, drawVectorLayerFlags(effectiveVectorStyle)) + JSON.stringify(motionPayload) + (selectedOnly ? `|sel:${selectionKey}` : "")
-          : drawMode === "raster" || vectorRasterFallback
-            ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
-            : "",
-    }, hasAssignedLayers && layersMembership.counts.image > 0 ? "image" : engraveRoute);
-  };
-  const currentFormSig = buildDrawFormSig();
-  const previewStale = Boolean(workflowId) && isDrawPreviewStale(previewSnap, {
-    sceneRev,
-    formSig: currentFormSig,
-  });
-  const previewStaleRef = useRef(previewStale);
-  previewStaleRef.current = previewStale;
-
-  const web = result?.result?.web || {};
-  const lab = result?.result?.draw_lab || {};
-  const rawJobSummary = lab.job_summary || null;
-  const jobSummary = rawJobSummary
-    ? {
-        ...rawJobSummary,
-        power_scale:
-          rawJobSummary.power_scale
-          ?? result?.result?.artifacts?.actual_params?.power_scale
-          ?? materialLibrary?.power_scale
-          ?? 1000,
-      }
-    : null;
   const canActOnWorkflow = Boolean(workflowId);
   const hostReady = drawTargetReady(form);
   const nextActions = Array.isArray(result?.result?.next_actions) ? result.result.next_actions : [];
@@ -765,7 +718,7 @@ export function DrawPage({
     };
     window.addEventListener("moss:approval-executed", onApprovalExecuted);
     return () => window.removeEventListener("moss:approval-executed", onApprovalExecuted);
-  }, [formRef]);
+  }, [formRef, setResult, workflowIdRef]);
 
   useEffect(() => {
     if (!workflowId || !Array.isArray(activeJobs) || activeJobs.length === 0) return;
@@ -778,211 +731,6 @@ export function DrawPage({
     trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
   }, [workflowId, activeJobs, formRef]);
-
-  async function generatePreview() {
-    if (busy) {
-      setStatus("正在导出并解算画板预览，请勿重复点击...");
-      return;
-    }
-    if (workflowId && !previewStale) {
-      const ok = await showConfirm("当前画布和参数没有变化且已生成过预览，确认要重新生成吗？", {
-        title: "重新生成确认",
-        confirmText: "重新生成预览",
-        cancelText: "保留当前预览",
-      });
-      if (!ok) return;
-    }
-    setFramingNote("");
-    const dimCheck = validateDrawDimensions(form, { maxWidthMm, maxHeightMm });
-    if (dimCheck.error) {
-      setStatus(`成品尺寸有误：${dimCheck.error}`);
-      void showAlert(dimCheck.error, { title: "成品尺寸超出雕刻范围", tone: "warning" });
-      return;
-    }
-    const manual = !hasAssignedLayers
-      ? manualParamsPayload({
-          enabled: customParams,
-          powerPercent: customPower,
-          feedRate: customFeed,
-          passes: customPasses,
-        })
-      : null;
-    if (manual?.error) {
-      setStatus(`自定义参数有误：${manual.error}`);
-      void showAlert(manual.error, { title: "自定义参数不对", tone: "warning" });
-      return;
-    }
-
-    if (hasAssignedLayers) {
-      for (const [kind, label] of [["image", "图片雕刻"], ["engrave", "矢量雕刻"], ["cut", "切割"]]) {
-        if ((layersMembership.counts[kind] || 0) === 0) continue;
-        const rec = resolveLayerRecommendation(kind, layerRecs);
-        const checked = validateLayerParams(layersState[kind], rec);
-        if (!checked.valid) {
-          const msg = `${label}层参数有误：${checked.firstError}`;
-          setStatus(msg);
-          void showAlert(msg, { title: "图层参数不对", tone: "warning" });
-          return;
-        }
-      }
-    }
-
-    const formSigSnapshot = currentFormSig;
-    const modeSnapshot = drawMode;
-    // 矢量带整套填充设置；光栅扫描带扫描子集（过扫描、双向、扫描偏移表）与转换方式；只刻选中的图形只在矢量下可用
-    const fillPayload = hasAssignedLayers
-      ? ((layersMembership.counts.engrave > 0 || layersMembership.counts.cut > 0)
-        ? fillSettingsPayload(fillSettings, {
-            withFill: layersMembership.counts.engrave > 0 && engraveLayerStyle === "fill",
-            withCut: layersMembership.counts.cut > 0,
-          })
-        : layersMembership.counts.image > 0
-          ? rasterScanPayload(fillSettings)
-          : {})
-      : modeSnapshot === "vector" && !vectorRasterFallback
-        ? fillSettingsPayload(fillSettings, drawVectorLayerFlags(effectiveVectorStyle))
-        : modeSnapshot === "raster" || vectorRasterFallback
-          ? rasterScanPayload(fillSettings)
-          : {};
-    const imagePayload = (hasAssignedLayers ? layersMembership.counts.image > 0 : modeSnapshot === "raster")
-      ? drawRasterImagePayload(form)
-      : {};
-    const selection = !hasAssignedLayers && selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback
-      ? selectedElementIds(excalidrawAPI?.getAppState?.())
-      : [];
-    if (imagePayload.error) {
-      setStatus(`转图片设置有误：${imagePayload.error}`);
-      void showAlert(imagePayload.error, { title: "转图片设置不对", tone: "warning" });
-      return;
-    }
-    if (!hasAssignedLayers && selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback && selection.length === 0) {
-      setStatus("请先在画布上选中要刻的图形，或取消“只刻选中的图形”");
-      void showAlert("请先在画布上选中要刻的图形（可框选或按住 Shift 多选），或取消勾选“只刻选中的图形”。", {
-        title: "没有选中图形",
-        tone: "warning",
-      });
-      return;
-    }
-    if (fillPayload.error) {
-      setStatus(`填充设置有误：${fillPayload.error}`);
-      void showAlert(fillPayload.error, { title: "填充设置不对", tone: "warning" });
-      return;
-    }
-    const actionSeq = ++previewActionSeqRef.current;
-    previewBusySeqRef.current = actionSeq;
-    setBusy(true);
-    setStatus("导出画板中...");
-    try {
-      const liveSceneElements = excalidrawAPI?.getSceneElements?.() || canvasElements;
-      const liveMembership = resolveDrawLayersMembership(layersStateRef.current, liveSceneElements);
-      const { blob, scene, activeElements, rasterBlob, rasterFrame } = await exportScene({
-        forLaser: true,
-        ...(liveMembership.hasAssignedLayers
-          ? {
-              exportElementsOverride: liveMembership.assignedElements,
-              rasterLayerElements: liveMembership.members.image,
-            }
-          : {}),
-      });
-      const revSnapshot = computeSceneRevision(activeElements);
-      // 大体积画板导图（>= 128 KiB）优先走原始二进制直传 `/api/upload/raw?purpose=draw`
-      // （落入 generated_assets/ 并加 draw-up- 前缀，绝不顶替用户 uploads/ 的语音“最近图片”）；
-      // 小图或直传不可用时自动保持内联 `image_data_url` 兼容
-      const RAW_UPLOAD_THRESHOLD_BYTES = 128 * 1024;
-      const prepareImageInput = async (srcBlob, filename) => {
-        if (!srcBlob) return { dataUrl: null, file: null };
-        if (srcBlob.size >= RAW_UPLOAD_THRESHOLD_BYTES) {
-          try {
-            const uploaded = await uploadRawFile(srcBlob, filename, { purpose: "draw" });
-            const savedPath = uploaded.ok && uploaded.data?.success ? uploaded.data.result?.file_path : "";
-            if (savedPath) {
-              return { dataUrl: null, file: savedPath };
-            }
-          } catch {
-            // 直传异常时回退为内联 Base64，不阻断预览
-          }
-        }
-        return { dataUrl: await blobToDataUrl(srcBlob), file: null };
-      };
-      const [mainImageInput, rasterImageInput] = await Promise.all([
-        prepareImageInput(blob, "draw-canvas.png"),
-        prepareImageInput(rasterBlob, "draw-raster-layer.png"),
-      ]);
-      if (previewActionSeqRef.current !== actionSeq) return;
-      const built = buildDrawPreviewRequest({
-        form,
-        mode: modeSnapshot,
-        effectiveVectorStyle,
-        maxWidthMm,
-        maxHeightMm,
-        imageDataUrl: mainImageInput.dataUrl,
-        imageFile: mainImageInput.file,
-        scene,
-        elements: activeElements,
-        layersState: layersStateRef.current,
-        layerRecs,
-        airCapability,
-        rasterImageDataUrl: rasterImageInput.dataUrl,
-        rasterImageFile: rasterImageInput.file,
-        rasterFrame,
-        imagePayload,
-        fillPayload,
-        fillSettings,
-        materialApplied,
-        motionPayload,
-        selection,
-        manualParams: manual,
-      });
-      if (built.error) {
-        setStatus(built.error);
-        void showAlert(built.error, { title: "图层设置不对", tone: "warning" });
-        return;
-      }
-      setStatus("上传并生成预览中...");
-      const res = await postJson("/api/draw/preview", built.payload);
-      if (previewActionSeqRef.current !== actionSeq) return;
-      const data = res.data || { success: false, result: `HTTP ${res.status}` };
-      setJobStatusUnknown(false);
-      setResult(data);
-      const nextWorkflowId = res.ok && data.success
-        ? data?.result?.workflow_id || data?.result?.workflow?.workflow_id || ""
-        : "";
-      setWorkflowId(nextWorkflowId);
-      setConfirmOpen(false);
-      if (res.ok && data.success) {
-        setPreviewSnap({ sceneRev: revSnapshot, formSig: formSigSnapshot });
-        openDrawer("send");
-        const fingerprint = data?.result?.draw_lab?.content_fingerprint || "";
-        setRepeatSend((current) => applyPreviewFingerprintSuccess(current, fingerprint));
-        // 未填尺寸且超出机器幅面时后端会等比缩小，并说明缩到多大（2026-11-06）
-        const artifacts = data.result?.artifacts || {};
-        setStatus([
-          data.result?.speech || "预览已生成",
-          built.unassignedNotice ? `未归层元素提示：${built.unassignedNotice}` : "",
-          artifacts.layer_note,
-          artifacts.fit_note,
-          artifacts.vector_note,
-          artifacts.route_note,
-          artifacts.selection_note,
-          fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options),
-          timeEstimateNote(artifacts.time_estimate),
-        ].filter(Boolean).join("；"));
-      } else {
-        setPreviewSnap(null);
-        setStatus((typeof data.result === "string" && data.result) || "预览失败");
-      }
-    } catch (error) {
-      if (previewActionSeqRef.current !== actionSeq) return;
-      setStatus(`失败：${error.message || error}`);
-      setResult({ success: false, result: String(error.message || error) });
-    } finally {
-      // 结果可能已被采纳的对位 / 调参任务作废（序号不符），busy 仍由本次复位；只有更新的预览接手时才留给它
-      if (previewBusySeqRef.current === actionSeq) {
-        previewBusySeqRef.current = 0;
-        setBusy(false);
-      }
-    }
-  }
 
   function blockIfDrawDeviceUnavailable(title) {
     const liveForm = formRef.current;
@@ -1386,36 +1134,29 @@ export function DrawPage({
     },
   );
 
-  // 两点对位生成的新任务（带画板视图、指回原画板任务）：换成当前任务，画布与参数快照不变，
-  // 改了画布或参数照样判为过期；尚未发送，发送仍走本页确认框与重复发送防呆
-  function adoptRegistered(record) {
-    // 对位请求返回前重新生成了画板预览时，迟到的结果指向旧任务，不能顶替新任务
-    const adopted = adoptRegisteredDrawRecord(record, registrationSourceRef.current);
-    if (adopted.error) {
-      setStatus(adopted.error);
-      void showAlert(adopted.error, { title: "对位结果不能用于画板", tone: "warning" });
-      return;
-    }
-    const guard = checkDerivedDrawAdoption({
-      workflow: record,
-      currentWorkflowId: registrationSourceRef.current || workflowId,
-      previewSnap,
-      previewStale,
-    });
-    if (!guard.ok) {
-      setStatus(guard.reason);
-      void showAlert(guard.reason, { title: "对位结果已过期", tone: "warning" });
-      return;
-    }
-    previewActionSeqRef.current += 1;
-    setJobStatusUnknown(false);
-    setWorkflowId(adopted.workflowId);
-    setResult(adopted.result);
-    setPreviewSnap(guard.inheritedSnap);
-    setConfirmOpen(false);
-    setRepeatSend((current) => applyPreviewFingerprintSuccess(current, adopted.fingerprint));
-    setStatus(adopted.status);
-  }
+  const {
+    adoptRegistered,
+    adoptFeedbackWorkflow,
+  } = useDrawAdoption({
+    workflowId,
+    result,
+    previewSnap,
+    previewStale,
+    hasAssignedLayers,
+    previewActionSeqRef,
+    buildDrawFormSig,
+    setJobStatusUnknown,
+    setWorkflowId,
+    setResult,
+    setPreviewSnap,
+    setConfirmOpen,
+    setRepeatSend,
+    setCustomParams,
+    setCustomPower,
+    setCustomFeed,
+    setCustomPasses,
+    setStatus,
+  });
 
   async function cancelWorkflow() {
     if (!workflowId) return;
@@ -1450,38 +1191,6 @@ export function DrawPage({
       setBusy(false);
     }
   }
-
-  // 采用加工反馈的调参建议：换成新生成的预览任务，尚未发送（若画布或参数已改，拦截并用原快照沿用签名）
-  const adoptFeedbackWorkflow = (workflow) => {
-    const guard = checkDerivedDrawAdoption({
-      workflow,
-      currentWorkflowId: workflowId,
-      previewSnap,
-      previewStale,
-    });
-    if (!guard.ok) {
-      setStatus(guard.reason);
-      void showAlert(guard.reason, { title: "不能采用反馈调参", tone: "warning" });
-      return;
-    }
-    previewActionSeqRef.current += 1;
-    const fbInputs = !hasAssignedLayers ? drawFeedbackInputs(workflow) : null;
-    if (fbInputs) {
-      setCustomParams(true);
-      setCustomPower(fbInputs.customPower);
-      setCustomFeed(fbInputs.customFeed);
-      setCustomPasses(fbInputs.customPasses);
-    }
-    const nextSnap = fbInputs
-      ? { ...guard.inheritedSnap, formSig: buildDrawFormSig(fbInputs) }
-      : guard.inheritedSnap;
-    setWorkflowId(workflow.workflow_id);
-    setResult({ success: true, result: workflow });
-    setPreviewSnap(nextSnap);
-    setConfirmOpen(false);
-    setRepeatSend((current) => applyPreviewFingerprintSuccess(current, workflow.draw_lab?.content_fingerprint || ""));
-    setStatus("调参预览已生成，尚未发送");
-  };
 
   const hasReferenceBackdrop = canvasElements.some((el) => !el?.isDeleted && isDrawReferenceElement(el));
   const dockConn = connectionSummaryView(form, connectionStatus);

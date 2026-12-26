@@ -407,9 +407,11 @@ test("C1-4：画板采用反馈回填左侧自定义参数，工作台派生资�
 
   const { readPageSource } = await import("./pageSource.mjs");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
-  const adoptBlock = drawSrc.slice(
-    drawSrc.indexOf("const adoptFeedbackWorkflow"),
-    drawSrc.indexOf("const hasReferenceBackdrop"),
+  const adoptionSrc = readPageSource("features/draw/useDrawAdoption.js");
+  assert.match(drawSrc, /useDrawAdoption\(/, "DrawPage 必须接入 useDrawAdoption");
+  const adoptBlock = adoptionSrc.slice(
+    adoptionSrc.indexOf("const adoptFeedbackWorkflow"),
+    adoptionSrc.indexOf("return {", adoptionSrc.indexOf("const adoptFeedbackWorkflow")),
   );
   assert.match(adoptBlock, /drawFeedbackInputs/);
   assert.match(adoptBlock, /setCustomParams\(true\)/);

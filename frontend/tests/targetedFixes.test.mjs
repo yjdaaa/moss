@@ -2215,5 +2215,8 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   const imgToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchImageTool.jsx"), "utf8");
   assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
-  assert.match(drawSrc, /uploadRawFile\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
+  const drawPreviewSrc = readFileSync(path.join(srcRoot, "features/draw/useDrawPreview.js"), "utf8");
+  assert.match(drawSrc, /useDrawPreview\(/, "DrawPage 预览必须委托给 useDrawPreview");
+  assert.match(drawPreviewSrc, /uploadRawFileFn\s*=\s*uploadRawFile/, "useDrawPreview 默认上传函数必须指向 uploadRawFile");
+  assert.match(drawPreviewSrc, /uploadRawFileFn\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
 });

@@ -192,16 +192,21 @@ test("点射默认关闭、先确认再请求；画板复用对位面板并单�
   assert.match(fire, /pointerFireRequest\(/, "请求体经 pointerFireRequest 卡上限");
 
   const draw = readPageSource("pages/DrawPage.jsx");
+  const adoptionHook = readPageSource("features/draw/useDrawAdoption.js");
   assert.match(draw, /<RegistrationPanel[\s\S]*?sessionKey=\{REGISTRATION_DRAW_SESSION_KEY\}/);
   assert.match(draw, /idPrefix="draw-reg"/);
   assert.match(draw, /onRegistered=\{adoptRegistered\}/);
-  const adopt = draw.slice(draw.indexOf("function adoptRegistered(record)"), draw.indexOf("async function cancelWorkflow("));
+  assert.match(draw, /useDrawAdoption\(/);
+  const adopt = adoptionHook.slice(
+    adoptionHook.indexOf("function adoptRegistered(record)"),
+    adoptionHook.indexOf("const adoptFeedbackWorkflow ="),
+  );
   assert.match(
     adopt,
     /adoptRegisteredDrawRecord\(record, registrationSourceRef\.current\)/,
     "迟到的对位结果须核对是否来自当前画板任务",
   );
-  assert.match(draw, /registrationSourceRef\.current = result\?\.result\?\.registered_from \|\| workflowId/);
+  assert.match(adoptionHook, /registrationSourceRef\.current = result\?\.result\?\.registered_from \|\| workflowId/);
   assert.match(adopt, /applyPreviewFingerprintSuccess/, "对位结果换指纹，重复发送防呆照常");
   assert.doesNotMatch(adopt, /confirm_send/, "采用对位结果不得顺带发送");
 });
