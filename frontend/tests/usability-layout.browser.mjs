@@ -12,7 +12,7 @@ try {
     connectionCheck: 0,
     discover: 0,
     confirmSend: 0,
-    stopTargets: 0,
+    estops: 0,
     drawPreview: 0,
     lastDrawPreviewBody: null,
     lastTextBody: null,
@@ -118,7 +118,7 @@ try {
         body: JSON.stringify({ success: true, result: { has_update: true, current_version: "0.6.0", latest_version: "0.6.1" } }),
       });
     }
-    if (target.pathname === "/api/jobs/stop-targets") apiCalls.stopTargets += 1;
+    if (target.pathname === "/api/safe-action" && route.request().postDataJSON()?.action === "emergency_stop") apiCalls.estops += 1;
     if (target.pathname === "/api/ai/providers" && route.request().method() === "GET") {
       return route.fulfill({
         status: 200,
@@ -868,11 +868,11 @@ try {
       assert.ok(hit.estop, `${label}：确认框打开时急停整块可点`);
       assert.ok(hit.moved <= 1, `${label}：急停不挪位（偏差 ${hit.moved}）`);
       assert.ok(hit.otherIsolated, `${label}：顶栏其他控件仍被遮罩隔离`);
-      const before = apiCalls.stopTargets;
+      const before = apiCalls.estops;
       await page.mouse.click(...hit.center);
       const result = dialog.filter({ hasText: /急停|停止/ });
       await result.waitFor({ timeout: 5_000 });
-      assert.ok(apiCalls.stopTargets > before, `${label}：一次点击就触发急停`);
+      assert.equal(apiCalls.estops, before + 1, `${label}：点一次只发一次急停`);
       assert.doesNotMatch(await result.innerText(), title, `${label}：原确认框已放弃，急停结果直接可见`);
       while (await dialog.count()) await page.keyboard.press("Escape");
 
