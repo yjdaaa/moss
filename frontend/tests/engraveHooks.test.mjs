@@ -1654,7 +1654,7 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
 test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记点开刻时那份刀路，再刻必须勾选换料", async () => {
   const { LAST_SENT_SHA_KEY } = await ssrLoadModule("/src/repeatSendGuard.js");
   const SHA_X = "7".repeat(64);
-  for (const mode of ["lost", "approval"]) {
+  for (const mode of ["lost", "restarted", "approval"]) {
     await withMockBrowser({}, async ({ storage }) => {
       clearInFlightTargets();
       const wf = sampleWorkflow("wf-x", {
@@ -1682,6 +1682,9 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
         postJsonFn: async (_url, body) => {
           if (body.action !== "confirm_send") {
             return { ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-x", status: "completed", launch: statusLaunch } } };
+          }
+          if (mode === "restarted") {
+            return { ok: false, status: 409, data: { success: false, result: "MOSS 重启过", detail: { error_code: "launch_before_restart" } } };
           }
           return mode === "lost"
             ? { ok: false, status: 0, data: null }

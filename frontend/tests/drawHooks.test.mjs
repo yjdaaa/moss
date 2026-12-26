@@ -733,7 +733,7 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
 
 test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时那份图案；用户在画下一件时也不登记成新图；终态与轮询同一份", async () => {
   const FP_NEXT = "9".repeat(64);
-  for (const mode of ["lost", "approval", "direct"]) {
+  for (const mode of ["lost", "restarted", "approval", "direct"]) {
     clearInFlightTargets();
     await withMockBrowser({}, async ({ storage }) => {
       const pollDriver = makeManualPollDriver();
@@ -746,6 +746,8 @@ test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时�
       let statusRecord = null;
       const send = {
         lost: { ok: false, status: 0, data: null },
+        // 重启前发出的同一请求又到了一次：后端拒绝，但第一次可能已经刻过，必须按启动编号核实
+        restarted: { ok: false, status: 409, data: { success: false, result: "MOSS 重启过", detail: { error_code: "launch_before_restart" } } },
         approval: { ok: true, status: 202, data: { success: true, result: { status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 } } },
         direct: { ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-x", status: "sending", send_result: { success: true, running: true, target: "192.0.2.10:23" } } } },
       }[mode];

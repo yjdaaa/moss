@@ -44,7 +44,7 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { createLaunchId, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
+import { createLaunchId, isLaunchResultUnsure, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
 import { freezeLaunchedDesign } from "../repeatSendGuard.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
@@ -474,7 +474,7 @@ export function AiPreviewCenter({
         });
         return;
       }
-      if (res.status === 0) {
+      if (isLaunchResultUnsure(res)) {
         watchedRef.current.delete(record.workflow_id);
         forget(record.workflow_id);
         const canonicalTarget =

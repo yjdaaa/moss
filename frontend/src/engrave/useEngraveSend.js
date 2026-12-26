@@ -5,6 +5,7 @@ import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../appD
 import {
   applyJobPoll,
   createLaunchId,
+  isLaunchResultUnsure,
   jobSafetyNotice,
   launchIndeterminateMessage,
   launchNotStartedMessage,
@@ -830,7 +831,7 @@ export function useEngraveSend({
           latestRef.current.onSendAccepted?.(res.data.result);
           return true;
         }
-        if (res?.status === 0) {
+        if (isLaunchResultUnsure(res)) {
           // 请求没有回音：按“结果未知”处理，绝不报失败、不放开重发，保留停止与急停绑定，并允许收起弹层
           const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
           const unknownProgress = sendProgressForUnknownResult(null, latestRef.current.gcodeLineCount, canonicalTarget);
@@ -1244,7 +1245,7 @@ export function useEngraveSend({
             latestRef.current.onSendAccepted?.(res.data.result);
             return true;
           }
-          if (res?.status === 0) {
+          if (isLaunchResultUnsure(res)) {
             const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
             // A5：换任务接着刻时必须按 targetProgress 计算未知进度，绝不能复用上一件任务的 prev
             const unknownProgress = sendProgressForUnknownResult(

@@ -42,6 +42,14 @@ export function createLaunchId(clockOrLocalNowMs = undefined) {
   return `lnch-${ts}-${nonce}`;
 }
 
+/** 后端说这个启动编号在重启前发出、已经处理过或正在处理：同一请求可能已经开刻过，不能当成“没发出去”。 */
+const LAUNCH_RESULT_UNSURE_CODES = new Set(["launch_before_restart", "launch_already_settled", "launch_in_progress"]);
+
+/** 开刻请求的结果说不准（没有回音，或后端认出是重复的编号）：按启动编号核实，不报失败、不放开重发。 */
+export function isLaunchResultUnsure(res) {
+  return res?.status === 0 || LAUNCH_RESULT_UNSURE_CODES.has(res?.data?.detail?.error_code);
+}
+
 function normalizeProgress(send, fallback) {
   const valid =
     Number.isFinite(send?.total_lines)

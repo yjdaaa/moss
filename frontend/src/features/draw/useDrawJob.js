@@ -5,6 +5,7 @@ import { showAlert, showConfirm } from "../../appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
+  isLaunchResultUnsure,
   jobSafetyNotice,
   launchIndeterminateMessage,
   launchNotStartedMessage,
@@ -439,7 +440,7 @@ export function useDrawJob({
           initialUpdatedAt: Number(result?.result?.updated_at) || 0,
           expiresAt: Number(data?.result?.expires_at) || 0,
         });
-      } else if (res.status === 0) {
+      } else if (isLaunchResultUnsure(res)) {
         inFlight.awaitingLaunch = true;
         setJobStatusUnknown(true);
         setStatus("状态未知：发送结果未知，正在按启动编号核实。取消任务与顶栏急停仍可使用。");
@@ -591,7 +592,7 @@ export function useDrawJob({
           });
           return;
         }
-        if (res.status === 0) {
+        if (isLaunchResultUnsure(res)) {
           inFlight.awaitingLaunch = true;
           setJobStatusUnknown(true);
           setStatus("状态未知：断点续雕请求结果未知，正在按启动编号核实，请勿重复续雕；必要时请点取消任务或顶栏急停。");
