@@ -380,7 +380,7 @@ pub(crate) fn finalize_workflow_record(
     workflow_id: &str,
     status: &str,
     send_result: serde_json::Value,
-) {
+) -> bool {
     let now = unix_seconds();
     let _transition = record_transition_guard_for(workflow_id);
     let fallback = LegacyMapStore {
@@ -402,7 +402,7 @@ pub(crate) fn finalize_workflow_record(
                     .and_then(|v| v.as_str())
                     == Some("result_unknown");
             if already_result_unknown {
-                return;
+                return false;
             }
             // 取消请求可能已由 HTTP 层写入 cancelled；不要用 completed 覆盖用户取消
             let already_cancelled = stored.status.as_deref() == Some("cancelled")
@@ -439,9 +439,11 @@ pub(crate) fn finalize_workflow_record(
                         detail: Some(format!("{error:?}")),
                     },
                 );
+                return false;
             }
+            final_status == status
         }
-        Ok(None) => {}
+        Ok(None) => false,
         Err(error) => {
             laser_runtime::app_log::warn(
                 "laser-api",
@@ -456,6 +458,7 @@ pub(crate) fn finalize_workflow_record(
                     detail: Some(format!("{error:?}")),
                 },
             );
+            false
         }
     }
 }

@@ -17,12 +17,23 @@ pub(crate) enum BenchMotionRejection {
     DryRunRequired,
     ReadonlyBlocked,
     TagInvalid,
+    RunRequired,
+    RunInvalid,
+    RunExpired,
+    RunRevoked,
+    RunTarget,
 }
 
 impl BenchMotionRejection {
     pub(crate) const fn http_status(self) -> u16 {
         match self {
-            Self::DryRunRequired | Self::ReadonlyBlocked => 409,
+            Self::DryRunRequired
+            | Self::ReadonlyBlocked
+            | Self::RunRequired
+            | Self::RunInvalid
+            | Self::RunExpired
+            | Self::RunRevoked
+            | Self::RunTarget => 409,
             Self::TagInvalid => 400,
         }
     }
@@ -32,6 +43,11 @@ impl BenchMotionRejection {
             Self::DryRunRequired => BENCH_DRY_RUN_REQUIRED_CODE,
             Self::ReadonlyBlocked => BENCH_READONLY_BLOCKED_CODE,
             Self::TagInvalid => BENCH_TAG_INVALID_CODE,
+            Self::RunRequired => "bench_run_required",
+            Self::RunInvalid => "bench_run_invalid",
+            Self::RunExpired => "bench_run_expired",
+            Self::RunRevoked => "bench_run_revoked",
+            Self::RunTarget => "bench_run_target_mismatch",
         }
     }
 
@@ -40,6 +56,11 @@ impl BenchMotionRejection {
             Self::DryRunRequired => BENCH_DRY_RUN_REQUIRED_MSG,
             Self::ReadonlyBlocked => BENCH_READONLY_BLOCKED_MSG,
             Self::TagInvalid => BENCH_TAG_INVALID_MSG,
+            Self::RunRequired => "请携带唯一有效的 X-Moss-Bench-Run 空跑授权",
+            Self::RunInvalid => "空跑授权不存在或已被新一轮替代",
+            Self::RunExpired => "空跑心跳已超时，请检查机器是否停稳",
+            Self::RunRevoked => "本次空跑授权已作废",
+            Self::RunTarget => "设备或作业不属于本次空跑",
         }
     }
 
@@ -142,7 +163,10 @@ pub(crate) fn is_bench_motion_or_send_request(
 /// 带 `X-Moss-Bench: readonly` 或无效头时一律拒绝；防止“入口检查 → 建连”间隙空跑到期或被用户关闭。
 pub(crate) fn verify_bench_transport_latched(
     bench_state: crate::process_trace::BenchHeaderState,
-    transport: &dyn laser_device::DeviceTransport,
+    runs: &crate::bench_run::BenchRuns,
+    job: &std::sync::Arc<ActiveJob>,
+    action: &str,
+    control: bool,
 ) -> Result<(), BenchMotionRejection> {
     match bench_state {
         crate::process_trace::BenchHeaderState::Absent => Ok(()),
@@ -153,8 +177,8 @@ pub(crate) fn verify_bench_transport_latched(
         crate::process_trace::BenchHeaderState::Valid(
             crate::process_trace::BenchTraceSource::Dryrun,
         ) => {
-            if transport.is_dry_run_latched() {
-                Ok(())
+            if job.transport.is_dry_run_latched() {
+                runs.bind(job, action, control)
             } else {
                 Err(BenchMotionRejection::DryRunRequired)
             }
@@ -181,7 +205,14 @@ impl ApiService {
                 crate::process_trace::BenchTraceSource::Dryrun,
             ) => {
                 if self.is_dry_run_active() {
-                    Ok(())
+                    if self
+                        .uncertain_jobs
+                        .lock()
+                        .map_or(true, |jobs| !jobs.is_empty())
+                    {
+                        self.bench_runs.invalidate("stop_unconfirmed");
+                    }
+                    self.bench_runs.check(None)
                 } else {
                     Err(BenchMotionRejection::DryRunRequired)
                 }

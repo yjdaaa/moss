@@ -227,6 +227,7 @@ impl ApiService {
             )),
             target_open_locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             target_estop_epochs: Default::default(),
+            bench_runs: Default::default(),
             short_io_targets: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             material_write_lock: std::sync::Mutex::new(()),
             feedback_adoption: std::sync::Mutex::new(()),
@@ -425,6 +426,7 @@ impl ApiService {
     pub fn dry_run_snapshot(&self) -> laser_device::DryRunSnapshot {
         let (snap, just_expired) = self.dry_run.expire_if_due_now();
         if just_expired {
+            self.bench_runs.invalidate("dry_run_closed");
             self.emit_event(LaserEvent {
                 level: LaserEventLevel::Warn,
                 text: format!(
@@ -1090,6 +1092,7 @@ impl ApiService {
     pub fn request_shutdown(&self) {
         self.shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.bench_runs.invalidate("shutdown");
         self.ai_tasks.cancel_all();
         self.camera_mjpeg.stop_all();
         self.notify_background_guardian();
@@ -1170,7 +1173,8 @@ impl ApiService {
                     Box::new(raw.clone()) as Box<dyn laser_device::DeviceTransport>,
                     self.dry_run.clone(),
                 )
-                .with_block_handler(self.make_dry_run_block_handler()),
+                .with_block_handler(self.make_dry_run_block_handler())
+                .with_write_permit(self.bench_runs.write_permit()),
             );
             return Ok((wrapped, Some(raw)));
         }
@@ -1183,7 +1187,8 @@ impl ApiService {
             return Ok((
                 Box::new(
                     laser_device::DryRunTransport::wrap(transport, self.dry_run.clone())
-                        .with_block_handler(self.make_dry_run_block_handler()),
+                        .with_block_handler(self.make_dry_run_block_handler())
+                        .with_write_permit(self.bench_runs.write_permit()),
                 ),
                 None,
             ));
@@ -1195,7 +1200,8 @@ impl ApiService {
                 Box::new(raw.clone()) as Box<dyn laser_device::DeviceTransport>,
                 self.dry_run.clone(),
             )
-            .with_block_handler(self.make_dry_run_block_handler()),
+            .with_block_handler(self.make_dry_run_block_handler())
+            .with_write_permit(self.bench_runs.write_permit()),
         );
         Ok((wrapped, Some(raw)))
     }

@@ -10,6 +10,10 @@ use crate::{DeviceTransport, RealtimeCommand};
 pub struct CancellationToken(Arc<AtomicBool>);
 
 impl CancellationToken {
+    /// 同一个作业的取消令牌，续雕即便复用 workflow_id 也有独立令牌。
+    pub fn same_job(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }

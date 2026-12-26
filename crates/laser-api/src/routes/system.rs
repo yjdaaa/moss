@@ -229,17 +229,21 @@ impl ApiService {
     }
 
     fn can_acknowledge_stop(&self, ctx: &laser_contracts::CallerContext) -> bool {
-        !matches!(
-            ctx,
-            laser_contracts::CallerContext::Voice { .. }
-                | laser_contracts::CallerContext::McpBridge
-                | laser_contracts::CallerContext::Approval { .. }
-                | laser_contracts::CallerContext::Gateway { .. }
-        ) && !matches!(
-            ctx,
-            laser_contracts::CallerContext::Lan { pairing_id } if pairing_id.is_empty()
-        ) && !(self.desktop_session.get().is_some()
-            && matches!(ctx, laser_contracts::CallerContext::Loopback))
+        crate::process_trace::current_bench_state()
+            == crate::process_trace::BenchHeaderState::Absent
+            && !matches!(
+                ctx,
+                laser_contracts::CallerContext::Voice { .. }
+                    | laser_contracts::CallerContext::McpBridge
+                    | laser_contracts::CallerContext::Approval { .. }
+                    | laser_contracts::CallerContext::Gateway { .. }
+            )
+            && !matches!(
+                ctx,
+                laser_contracts::CallerContext::Lan { pairing_id } if pairing_id.is_empty()
+            )
+            && !(self.desktop_session.get().is_some()
+                && matches!(ctx, laser_contracts::CallerContext::Loopback))
     }
 
     fn handle_jobs_stop_targets(&self, ctx: &laser_contracts::CallerContext) -> Vec<u8> {
@@ -361,6 +365,9 @@ impl ApiService {
             });
             air_alerts.len() != before
         };
+        if let Some(job) = &dropped_job {
+            self.bench_runs.acknowledged(job);
+        }
         let removed = dropped_job.is_some();
         drop(dropped_job);
         http_json(
@@ -497,7 +504,7 @@ impl ApiService {
                 "process_trace_enabled": process_trace_enabled,
                 "process_trace_low_disk": process_trace_low_disk,
                 "laser_dry_run_enabled": dry_run.enabled,
-                "laser_bench_dry_run_enforced": true,
+                "laser_bench_run_lease": true,
                 "dry_run_max_feed_mm_min": dry_run.max_feed_mm_min,
                 "laser_dry_run_effective_max_feed_mm_min": dry_run.effective_max_feed_mm_min,
                 "laser_dry_run_remaining_seconds": dry_run.remaining_seconds,
@@ -910,6 +917,7 @@ impl ApiService {
             (Some(true), feed) => self.dry_run.enable(feed).map(|_| ()),
             (Some(false), feed) => {
                 self.dry_run.disable();
+                self.bench_runs.invalidate("dry_run_closed");
                 match feed {
                     Some(f) => self.dry_run.set_max_feed(f).map(|_| ()),
                     None => Ok(()),
@@ -989,7 +997,7 @@ impl ApiService {
                     "设置已保存，将在下次启动时生效"
                 },
                 "laser_dry_run_enabled": dry_run.enabled,
-                "laser_bench_dry_run_enforced": true,
+                "laser_bench_run_lease": true,
                 "dry_run_max_feed_mm_min": dry_run.max_feed_mm_min,
                 "laser_dry_run_effective_max_feed_mm_min": dry_run.effective_max_feed_mm_min,
                 "laser_dry_run_remaining_seconds": dry_run.remaining_seconds,

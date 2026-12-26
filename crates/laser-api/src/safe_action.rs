@@ -387,7 +387,10 @@ impl ApiService {
                     }
                     if let Err(rejection) = crate::access::verify_bench_transport_latched(
                         bench_state,
-                        job.transport.as_ref(),
+                        &self.bench_runs,
+                        &job,
+                        action,
+                        true,
                     ) {
                         return rejection.into_tool_result();
                     }
@@ -608,6 +611,8 @@ impl ApiService {
             std::sync::Mutex<Option<crate::access::BenchMotionRejection>>,
         > = std::sync::Arc::new(std::sync::Mutex::new(None));
         let bench_rejected_for_opener = bench_rejected_slot.clone();
+        let runs = self.bench_runs.clone();
+        let bench_action = action.to_owned();
 
         let opener: laser_tools::TransportOpener = std::sync::Arc::new(
             move |spec: &laser_device::ConnectionSpec, timeout: std::time::Duration| {
@@ -966,6 +971,15 @@ impl ApiService {
                         "设备 {target_desc} 正在执行连接探测或状态查询，禁止并发打开新通道"
                     ));
                 }
+                if require_bench_latched
+                    && bench_state == crate::bench_run::DRYRUN
+                    && let Err(rejection) = runs.check_target(&target_desc, &uncertain_for_opener)
+                {
+                    *bench_rejected_for_opener
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = Some(rejection);
+                    return Err(rejection.message().to_owned());
+                }
                 if is_mutating_sequential {
                     release_uncertain_target_handle(&uncertain_for_opener, &target_desc);
                 }
@@ -997,7 +1011,8 @@ impl ApiService {
                             Box::new(raw.clone()) as Box<dyn laser_device::DeviceTransport>,
                             dry_run_for_opener.clone(),
                         )
-                        .with_block_handler(dry_run_block_handler.clone()),
+                        .with_block_handler(dry_run_block_handler.clone())
+                        .with_write_permit(runs.write_permit()),
                     );
                     (wrapped, Some(raw))
                 } else {
@@ -1007,20 +1022,12 @@ impl ApiService {
                                 (factory)(spec)?,
                                 dry_run_for_opener.clone(),
                             )
-                            .with_block_handler(dry_run_block_handler.clone()),
+                            .with_block_handler(dry_run_block_handler.clone())
+                            .with_write_permit(runs.write_permit()),
                         ),
                         None,
                     )
                 };
-                if require_bench_latched
-                    && let Err(rejection) =
-                        crate::access::verify_bench_transport_latched(bench_state, opened.as_ref())
-                {
-                    *bench_rejected_for_opener
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rejection);
-                    return Err(rejection.message().to_owned());
-                }
                 if let Some(raw) = maybe_recyclable {
                     *recyclable_for_opener
                         .lock()
@@ -1055,6 +1062,20 @@ impl ApiService {
                         if shutdown_flag.load(std::sync::atomic::Ordering::Acquire) {
                             return Err("登记活动通道时服务进入关闭流程，已拒绝继续操作".to_owned());
                         }
+                        if require_bench_latched
+                            && let Err(rejection) = crate::access::verify_bench_transport_latched(
+                                bench_state,
+                                &runs,
+                                &job,
+                                &bench_action,
+                                false,
+                            )
+                        {
+                            *bench_rejected_for_opener
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner()) = Some(rejection);
+                            return Err(rejection.message().to_owned());
+                        }
                         jobs.insert(job_id_for_opener.clone(), job.clone());
                         *registered_for_opener
                             .lock()
@@ -1062,6 +1083,12 @@ impl ApiService {
                             Some((job, spec.clone()));
                     }
                     drop(open_guard);
+                    if require_bench_latched
+                        && bench_state == crate::bench_run::DRYRUN
+                        && !crate::bench_run::machine_idle(transport_arc.as_ref())
+                    {
+                        return Err("空跑动作前未能确认机器空闲，未发送动作".to_owned());
+                    }
                     if cancel_for_opener.is_cancelled()
                         || crate::jobs::current_target_estop_epoch(
                             &estop_epochs_for_opener,
@@ -1240,6 +1267,16 @@ impl ApiService {
         {
             return rejection.into_tool_result();
         }
+        let result = if require_bench_latched && bench_state == crate::bench_run::DRYRUN {
+            let registered = cleanup.registered.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((job, _)) = registered.as_ref() {
+                self.bench_runs.finish_safe_action(job, action, result)
+            } else {
+                result
+            }
+        } else {
+            result
+        };
         let channel_clean = channel_clean.load(std::sync::atomic::Ordering::Acquire);
         cleanup.succeeded = result.success;
         if !channel_clean {
@@ -1420,7 +1457,10 @@ impl ApiService {
                 let bench_state = crate::process_trace::current_bench_state();
                 if let Err(rejection) = crate::access::verify_bench_transport_latched(
                     bench_state,
-                    job.transport.as_ref(),
+                    &self.bench_runs,
+                    &job,
+                    action,
+                    true,
                 ) {
                     return rejection.into_tool_result();
                 }
@@ -2402,6 +2442,9 @@ impl ApiService {
                     );
                 }
             }
+            if let Err(rejection) = self.check_bench_target(&target) {
+                return Err(rejection.into_http_response());
+            }
             release_uncertain_target_handle(&self.uncertain_jobs, &target);
             if crate::jobs::short_io_contains(&self.short_io_targets, &target) {
                 return failed(
@@ -2430,12 +2473,6 @@ impl ApiService {
                     );
                 }
             };
-            // r140 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与握手发字节前复核 bench 空跑策略
-            if let Err(rejection) =
-                crate::access::verify_bench_transport_latched(bench_state, transport.as_ref())
-            {
-                return Err(rejection.into_http_response());
-            }
             let job = std::sync::Arc::new(ActiveJob {
                 workflow_id: job_id.clone(),
                 mode: spec.mode(),
@@ -2470,6 +2507,15 @@ impl ApiService {
                         "服务正在关闭，已中止新任务预检".into(),
                         "host_shutting_down",
                     );
+                }
+                if let Err(rejection) = crate::access::verify_bench_transport_latched(
+                    bench_state,
+                    &self.bench_runs,
+                    &job,
+                    job_spec.id_prefix.trim_end_matches('-'),
+                    false,
+                ) {
+                    return Err(rejection.into_http_response());
                 }
                 jobs.insert(job_id.clone(), job.clone());
             }
@@ -2720,6 +2766,17 @@ impl ApiService {
             let clean = worker.device.is_channel_clean_for_reuse();
             (res, clean)
         };
+        if bench_state == crate::bench_run::DRYRUN {
+            self.bench_runs.finish(
+                &job,
+                if outcome.is_ok() && !cancel.is_cancelled() {
+                    "completed"
+                } else {
+                    "failed"
+                },
+                true,
+            );
+        }
         match outcome {
             Ok(_) if !cancel.is_cancelled() => {
                 if let Ok(mut jobs) = self.active_jobs.lock() {

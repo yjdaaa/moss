@@ -48,6 +48,7 @@ mod access;
 mod ai_providers;
 mod ai_tasks;
 mod auth;
+mod bench_run;
 pub(crate) mod camera;
 mod connection;
 mod draw_ai;
@@ -147,6 +148,7 @@ pub struct ApiService {
     launching_workflows: LaunchReservations,
     target_open_locks: TargetOpenLocks,
     target_estop_epochs: TargetEstopEpochs,
+    bench_runs: bench_run::BenchRuns,
     short_io_targets: ShortIoTargets,
     material_write_lock: std::sync::Mutex<()>,
     feedback_adoption: std::sync::Mutex<()>,

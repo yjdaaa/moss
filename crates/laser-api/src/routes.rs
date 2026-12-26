@@ -247,7 +247,9 @@ impl ApiService {
         } else {
             None
         };
-        self.dispatch_authenticated_with_meta_wire(
+        let _run_scope =
+            (bench_state == crate::bench_run::DRYRUN).then(|| crate::bench_run::enter(&head));
+        let response = self.dispatch_authenticated_with_meta_wire(
             method,
             path,
             &body[..content_length],
@@ -257,7 +259,14 @@ impl ApiService {
                 bench_state,
                 raw_upload_headers: raw_upload_headers.as_ref(),
             },
-        )
+        );
+        if _run_scope.is_some() && crate::bench_run::motion_checked() {
+            let (status, data) = parse_http_json_reply(&response.head);
+            if status != 200 || data["success"] != true {
+                self.bench_runs.failed_response(&data);
+            }
+        }
+        response
     }
 
     /// 已完成传输层鉴权与调用方识别后的统一路由分发（HTTP 与进程内调用共用同一门禁与状态机）。
@@ -408,6 +417,11 @@ impl ApiService {
             && let Err(rejection) = self.check_bench_motion_allowed(bench_state)
         {
             return RawHttpResponse::from_combined(rejection.into_http_response());
+        }
+        if method == "POST"
+            && let Some(action) = route.strip_prefix("/api/bench/run/")
+        {
+            return RawHttpResponse::from_combined(self.bench_run_route(action, ctx));
         }
         if route == "/v1/approvals" || route.starts_with("/v1/approvals/") {
             let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");

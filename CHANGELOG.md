@@ -4,19 +4,19 @@
 
 ## [Unreleased]
 
+### 激光 L2 空跑改由后端一次性授权，失联自动停本轮作业
+
+- **现象**：脚本超时、断线或被强杀后可能继续运动，点动和回零可能漏停，急停后还能发起下一次动作。
+- **根因与修复**：把作业归属、停机与结论交给后端。新增一次性授权和 3 秒心跳，作废后只取消原作业并按需锁存急停，未确认停稳保留待确认任务。原有空跑锁存、审批、用户任务和不带标签的请求不变。
+- **验证**：后端 760 项测试通过，含空跑失效、严格模式、其他作业隔离和持久连接回归。未接真机。
+- **关联**：`laser-api/src/{bench_run,access,safe_action,send}.rs`、`laser-device/src/dry_run.rs`、融合技术书 r144。
+
 ### 云端语音识别对比改走本机调试入口计入百次上限，补齐漏测与结果契约校验
 
 - **现象**：`scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs` 的云端语音识别绕开本机 AI 调试入口，直接读 `settings.json` 与 `moss.sqlite` 密钥外发，不计入 24 小时 100 次配额；同时 `voice.asr` 在点名模型漏跑、部分样本失败、返回缺 `text` 字段或空文字时可能误报通过。
 - **根因与修复**：**行为变更**：宿主调试入口新增 `ai_test_asr.rs` 挂载 `POST /debug/v1/asr/transcribe` 与 `manifest` 的 `voice.asr.cloud`（仅测云端/网关，本地仍直跑本地模型），经 `VerifiedDebugBytes`/`DebugTestSession` 统一校验令牌代次、单飞、激光/对话互斥、取消与单次预扣 1 次配额（缺 `accept_cost:true` 返 403、未登记候选返 404、空文字判 `ok:false`、报错脱敏）；抽离 `build_cloud_voice_asr_client` 对齐真实对话热词/16 kHz/语言参数并回报差异，禁 HTTP 重试与流式二次重发，预扣前与外发前紧贴复核令牌与完整目标（变化返 409 `config_changed` 零外发）。彻底删除脚本读库取密与直连代码，接入 `ai-test.mjs run voice.asr --models cloud --accept-cost` 与 `--limit`，预估超余量退 3 不开跑，中途用尽标清已测/没测条数，输出本地云端统一对比表，并核对点名模型与结果行必备字段防漏测或空文字误通过。同步文档与 n261。
 - **验证**：新增 `moss-voice-host` 云端识别门禁测试 8 项（覆盖无令牌、无 `accept_cost`、未登记模型、剩余不足、5xx/WS 单次外发、空文字、同口径热词采样率、预扣前/外发前改绑定、关开关中止、重开旧令牌被拒、脱敏、激光/对话忙与未绑定）、脚本测试 56 项全绿及 `verify.mjs --affected --fmt-write` 全绿。上游均用本机假服务验证，未调用真实云端付费接口（`unverified`）。
 - **关联**：`moss-voice-host::builtin::{ai_test_asr,ai_test,chain_test,registry_bridge}`、`moss-voice-providers::doubao`、`scripts/voice-bench/{asr-bench,regression-replay,bench-common}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`docs/developer/{safety,api-contracts}.md`、`.agents/skills/moss-test/SKILL.md`、内置语音技术书 n261。
-
-### 补齐激光 L2 空跑脚本旧版后端阻断、停稳核验、运动中止锁与防误报校验
-
-- **现象**：新 L2 空跑脚本连旧版 MOSS 时预检会放行（空跑到期后可能变真出光）；脚本错查不存在的 `result_unknown` 导致取消/失败且留在后端待确认列表的作业被写成已停稳；走边框断线或早中断会丢登记或误认他人作业；收到中断后仍可能发出续雕等运动请求；无功率/速度样本、末次状态查询失败、轮询超时、断点不可用或倍率漏命中时仍可能判通过。
-- **根因与修复**：后端 `/api/system/info` 与 `/api/settings` 新增能力字段 `laser_bench_dry_run_enforced: true`（后端既有门禁判定不变），L2 预检与 `ai-test.mjs` 缺该字段或非真一律阻断并提示更新 MOSS。L2 改为：以 `/api/jobs/stop-targets` 且 `send_result.phase !== "result_unknown"` 为唯一停稳依据，未停稳即锁死后续场景；走边框发请求前预登记且 `.catch()` 不删登记，仅按差集与规范化目标唯一认领；统一请求入口在中断/空跑关闭/未停稳时即锁死运动并退出轮询，清理仅用停止/只读白名单客户端；`parseStatusReportText` 严判 `FS:`/`F:`，有效功率与速度样本分别计数且任一为 0 不通过；专门保存末次状态查询，绝不用历史 `Idle` 充数；超时、倍率未全中判失败，未测项统一标 `not_tested` 并同步汇报 `ai-test.mjs`。
-- **验证**：7 项（M1–M7）均先红后绿，`bench_dry_run_gate` 12 项、`laser-bench.test.mjs` 与 `ai-test.test.mjs` 全部通过；另以隔离 `moss-host` + 回环模拟机实跑完整 L2（6/6，零出光）及走边框 Ctrl+C、取消后续雕前 Ctrl+C、作业中断连三类中止，核对模拟机停机后零运动指令且报告醒目提示人工确认；`verify.mjs --affected --fmt-write` 通过。均为模拟机与替身结果，未连真机，Windows 待 CI（`unverified`）。
-- **关联**：`crates/laser-api/src/{routes/system.rs,tests/bench_dry_run_gate.rs}`、`scripts/laser-bench/{laser-dryrun-bench.mjs,laser-readonly-check.mjs,README.md}`、`scripts/ai-test/runners.mjs`、`scripts/tests/{laser-bench.test.mjs,ai-test.test.mjs}`、`docs/developer/{safety.md,api-contracts.md}`。
 
 ### 画板重叠填充合并后只描合并外边界与孔，不再重复刻内部边
 

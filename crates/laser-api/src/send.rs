@@ -152,6 +152,7 @@ struct SendWorkerParams {
     /// LB4 过程记录来源标签与空跑模式标记（在启动发送时锁存，跨后台线程保持一致）
     trace_bench_source: Option<crate::process_trace::BenchTraceSource>,
     trace_dry_run: bool,
+    bench_runs: crate::bench_run::BenchRuns,
     /// r112：记录该次发送是否处于空跑模式（锁存传输层策略，禁止空跑断点在关闭空跑后转真出光续雕）
     dry_run: bool,
     workflows:
@@ -1197,7 +1198,7 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         &params.event_sink,
         job_terminal_event(&params.workflow_id, status, &send_result),
     );
-    finalize_workflow_record(
+    let saved = finalize_workflow_record(
         params.store.as_deref(),
         &params.workflows,
         &params.calibrations,
@@ -1207,6 +1208,12 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         status,
         send_result,
     );
+    if params.trace_bench_source == Some(crate::process_trace::BenchTraceSource::Dryrun) {
+        params.bench_runs.finish(&params.job, status, saved);
+        if params.job.cancel.is_cancelled() {
+            params.recyclable_raw_transport = None;
+        }
+    }
     let twin_event_wake = params.twin_event_wake.clone();
     finish_active_send_job(
         params,
@@ -1573,6 +1580,8 @@ impl ApiService {
                 ));
             }
         }
+        self.check_bench_target(&plan.target)
+            .map_err(crate::access::BenchMotionRejection::into_http_error)?;
         release_uncertain_target_handle(&self.uncertain_jobs, &plan.target);
         if crate::jobs::short_io_contains(&self.short_io_targets, &plan.target) {
             return Err((
@@ -1609,12 +1618,6 @@ impl ApiService {
                 })?;
         let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from(opened);
-        // r140 防 TOCTOU：建连并锁存 DryRunTransport 后、登记活动任务与发任何字节前复核 bench 空跑要求
-        crate::access::verify_bench_transport_latched(
-            crate::process_trace::current_bench_state(),
-            transport.as_ref(),
-        )
-        .map_err(crate::access::BenchMotionRejection::into_http_error)?;
         // 开连接后立刻登记 ActiveJob，覆盖握手 / $CD / $X / 二次哈希复核全预检窗口，使急停与退出可实时中止
         let progress = std::sync::Arc::new(laser_device::JobProgress::default());
         progress
@@ -1669,6 +1672,18 @@ impl ApiService {
                     ),
                 ));
             }
+            crate::access::verify_bench_transport_latched(
+                crate::process_trace::current_bench_state(),
+                &self.bench_runs,
+                &job,
+                if plan.start_from_line > 0 {
+                    "resume"
+                } else {
+                    "send"
+                },
+                false,
+            )
+            .map_err(crate::access::BenchMotionRejection::into_http_error)?;
             jobs.insert(workflow_id.to_owned(), job.clone());
         }
         drop(_open_guard);
@@ -2156,6 +2171,7 @@ impl ApiService {
             store: self.store.clone(),
             process_trace: self.process_trace().cloned(),
             trace_bench_source: crate::process_trace::current_bench_source(),
+            bench_runs: self.bench_runs.clone(),
             trace_dry_run: dry_run_policy.is_some() || self.is_dry_run_active(),
             dry_run: dry_run_policy.is_some(),
             workflows: self.workflows.clone(),
@@ -2456,6 +2472,7 @@ mod tests {
             store: None,
             process_trace: None,
             trace_bench_source: None,
+            bench_runs: Default::default(),
             trace_dry_run: true,
             dry_run: true,
             workflows: Default::default(),

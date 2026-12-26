@@ -128,6 +128,8 @@ impl DryRunBlockedCommand {
 
 /// 传输层兜底拦截到违规指令时的告警回调（由上层接入 `ProcessTrace` 并附带来源标签）。
 pub type DryRunBlockHandler = Arc<dyn Fn(&DryRunBlockedCommand) + Send + Sync>;
+/// 可撤销的顺序写许可。急停、进给保持与状态查询始终走独立实时通道。
+pub type DryRunWritePermit = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// 生效中的空跑改写策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,6 +387,7 @@ pub struct DryRunTransport<T> {
     state: Arc<DryRunState>,
     latched: Option<DryRunPolicy>,
     on_blocked: Option<DryRunBlockHandler>,
+    permit: Option<DryRunWritePermit>,
     modal_motion_safe: AtomicBool,
 }
 
@@ -396,6 +399,7 @@ impl<T> DryRunTransport<T> {
             state,
             latched,
             on_blocked: None,
+            permit: None,
             modal_motion_safe: AtomicBool::new(false),
         }
     }
@@ -408,6 +412,7 @@ impl<T> DryRunTransport<T> {
             state,
             latched: Some(policy),
             on_blocked: None,
+            permit: None,
             modal_motion_safe: AtomicBool::new(false),
         }
     }
@@ -415,6 +420,11 @@ impl<T> DryRunTransport<T> {
     /// 绑定传输层兜底拦截告警回调（如写入 `ProcessTrace` 并附带来源标签）。
     pub fn with_block_handler(mut self, handler: DryRunBlockHandler) -> Self {
         self.on_blocked = Some(handler);
+        self
+    }
+
+    pub fn with_write_permit(mut self, permit: Option<DryRunWritePermit>) -> Self {
+        self.permit = permit;
         self
     }
 
@@ -430,6 +440,9 @@ impl<T> DryRunTransport<T> {
 
 impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
     fn write_line(&self, line: &str) -> Result<(), String> {
+        if self.permit.as_ref().is_some_and(|permit| !permit()) {
+            return Err("空跑授权已作废，拒绝继续写入".into());
+        }
         if let Some(policy) = self.effective_policy() {
             if let Some(hit) = detect_dry_run_blocked_line_for_transport(line) {
                 if let Some(handler) = &self.on_blocked {

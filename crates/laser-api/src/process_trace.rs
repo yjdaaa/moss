@@ -222,6 +222,7 @@ const UNTRACED_ROUTES: &[&str] = &[
 /// 判断路径是否必须整条排除过程记录（含带动态路径参数的 `/api/ai/providers/*` 与 `/api/ai/slots/*`）。
 pub(crate) fn is_untraced_route(route: &str) -> bool {
     UNTRACED_ROUTES.contains(&route)
+        || route.starts_with("/api/bench/run/")
         || route == "/api/ai/providers"
         || route.starts_with("/api/ai/providers/")
         || route == "/api/ai/slots"

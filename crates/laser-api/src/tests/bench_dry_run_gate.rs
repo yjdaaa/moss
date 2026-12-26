@@ -566,12 +566,14 @@ fn dryrun_tag_toctou_disabled_during_connect_blocks_all_paths_with_zero_writes()
 
     for (label, route, body) in paths {
         rig.connect_and_set_dry_run(true);
+        let id = begin_run(&rig.service);
+        rig.clear_written();
         let svc = rig.service.clone();
         *rig.connect_hook.lock().unwrap() = Some(Box::new(move || {
             // 模拟建连间隙空跑关闭/到期（在 DryRunTransport::wrap 锁存之前）
             svc.dry_run.disable();
         }));
-        let (st, resp) = post_http(&rig.service, route, &body, Some("dryrun"), None);
+        let (st, resp) = post_http(&rig.service, route, &body, Some(&bench_tag(&id)), None);
         rig.wait_idle();
         assert_eq!(st, 409, "TOCTOU {label}: 必须返回 409，实际 {st}: {resp}");
         assert_eq!(
@@ -648,6 +650,8 @@ fn bench_tags_allow_estop_stop_cancel_status_and_never_grant_privilege() {
     let strict_rig = BenchRig::new(true);
     strict_rig.connect_and_set_dry_run(true);
     strict_rig.put_workflow("wf-strict", "preview_ready", false);
+    let id = begin_run(&strict_rig.service);
+    strict_rig.clear_written();
     let (st, body) = post_http(
         &strict_rig.service,
         "/api/workflow",
@@ -655,7 +659,7 @@ fn bench_tags_allow_estop_stop_cancel_status_and_never_grant_privilege() {
             net_conn(),
             serde_json::json!({"action": "confirm_send", "workflow_id": "wf-strict", "confirmed": true}),
         ),
-        Some("dryrun"),
+        Some(&bench_tag(&id)),
         None,
     );
     assert_eq!(
@@ -844,6 +848,8 @@ fn bench_tags_block_approval_replay_without_consuming_approval() {
     rig.assert_zero_device_writes("审批 readonly 拒绝");
 
     // 3) 空跑开启进入批准，但建连前关闭（TOCTOU）-> 嵌套 execute_approval 继承 dryrun 标签并拦截 409，零写入
+    let id = begin_run(&rig.service);
+    rig.clear_written();
     let svc = rig.service.clone();
     *rig.connect_hook.lock().unwrap() = Some(Box::new(move || {
         svc.dry_run.disable();
@@ -852,7 +858,7 @@ fn bench_tags_block_approval_replay_without_consuming_approval() {
         &rig.service,
         &format!("/v1/approvals/{approval_id}/approve"),
         &serde_json::json!({"digest": digest}),
-        Some("dryrun"),
+        Some(&bench_tag(&id)),
         Some(&desktop_token),
     );
     rig.wait_idle();
@@ -863,7 +869,7 @@ fn bench_tags_block_approval_replay_without_consuming_approval() {
 
 /// 建连并锁存 `DryRunTransport` 之后再关闭空跑开关：已锁存的该次发送仍全程强制 `S0`，绝不写出 `S800`。
 #[test]
-fn dryrun_tag_latched_during_connect_stays_s0_even_if_disabled_after_latch() {
+fn untagged_latched_during_connect_stays_s0_even_if_disabled_after_latch() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("hot.gcode"), HOT_GCODE).unwrap();
     let written = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -967,7 +973,7 @@ fn dryrun_tag_latched_during_connect_stays_s0_even_if_disabled_after_latch() {
             net_conn(),
             serde_json::json!({"action": "confirm_send", "workflow_id": "wf-latched", "confirmed": true}),
         ),
-        Some("dryrun"),
+        None,
         None,
     );
     assert_eq!(st, 200, "已锁存空跑策略的任务应安全完成: {body}");
@@ -1013,6 +1019,9 @@ fn dryrun_tag_checks_latched_policy_on_active_job_overrides_and_framing_control(
             port: 23,
         }),
     });
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.clear_written();
     rig.service
         .active_jobs
         .lock()
@@ -1027,7 +1036,7 @@ fn dryrun_tag_checks_latched_policy_on_active_job_overrides_and_framing_control(
             safe_conn(),
             serde_json::json!({"action": "feed_override_plus_10"}),
         ),
-        Some("dryrun"),
+        Some(&bench_tag(&id)),
         None,
     );
     assert_eq!(st, 409, "对非空跑任务发 dryrun 倍率必须 409: {body}");
@@ -1157,6 +1166,9 @@ fn dryrun_tag_checks_latched_policy_on_active_job_overrides_and_framing_control(
             port: 23,
         }),
     });
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.clear_written();
     rig.service
         .active_jobs
         .lock()
@@ -1171,7 +1183,7 @@ fn dryrun_tag_checks_latched_policy_on_active_job_overrides_and_framing_control(
             safe_conn(),
             serde_json::json!({"action": "resume", "job_id": "framing-manual-1", "confirmed": true}),
         ),
-        Some("dryrun"),
+        Some(&bench_tag(&id)),
         None,
     );
     assert_eq!(st, 409, "对非空跑走边框发 dryrun resume 必须 409: {body}");
@@ -1230,9 +1242,11 @@ fn bench_tag_strict_mode_rejects_creating_approval_with_409_bench_approval_not_s
     ];
 
     for (route, body) in &cases {
+        let id = begin_run(&rig.service);
+        rig.clear_written();
         let payload = body.to_string();
         let req = format!(
-            "POST {route} HTTP/1.1\r\nHost: localhost\r\nX-Moss-Bench: dryrun\r\nContent-Length: {}\r\n\r\n{payload}",
+            "POST {route} HTTP/1.1\r\nHost: localhost\r\nX-Moss-Bench: dryrun\r\nX-Moss-Bench-Run: {id}\r\nContent-Length: {}\r\n\r\n{payload}",
             payload.len()
         );
         let raw = rig
@@ -1486,6 +1500,7 @@ fn dryrun_tag_persistent_session_reuse_toctou_blocks_with_zero_writes() {
             laser_contracts::CallerContext::Desktop,
         );
         assert_eq!(st, 200);
+        let id = begin_run(&service);
         written_lines.lock().unwrap().clear();
         written_realtime.lock().unwrap().clear();
 
@@ -1500,7 +1515,7 @@ fn dryrun_tag_persistent_session_reuse_toctou_blocks_with_zero_writes() {
                 &svc_for_thread,
                 &route_owned,
                 &body_owned,
-                Some("dryrun"),
+                Some(&bench_tag(&id)),
                 None,
             )
         });
@@ -1563,10 +1578,10 @@ fn dryrun_tag_persistent_session_reuse_toctou_blocks_with_zero_writes() {
     assert_eq!(rec.payload["status"], "preview_ready");
 }
 
-/// M1：`/api/system/info` 与 `POST /api/settings` 必须声明 `laser_bench_dry_run_enforced: true`，
+/// M1：`/api/system/info` 与 `POST /api/settings` 必须声明 `laser_bench_run_lease: true`，
 /// 供新 L2 脚本与统一命令识别后端是否支持强制空跑门禁，拒绝误连旧版 MOSS。
 #[test]
-fn system_info_and_settings_report_laser_bench_dry_run_enforced_true() {
+fn system_info_and_settings_report_laser_bench_run_lease_true() {
     let rig = BenchRig::new(false);
     let (info_st, info_body) = rig.service.dispatch_json(
         "GET",
@@ -1576,8 +1591,8 @@ fn system_info_and_settings_report_laser_bench_dry_run_enforced_true() {
     );
     assert_eq!(info_st, 200, "{info_body}");
     assert_eq!(
-        info_body["result"]["laser_bench_dry_run_enforced"], true,
-        "/api/system/info 必须显式返回 laser_bench_dry_run_enforced: true: {info_body}"
+        info_body["result"]["laser_bench_run_lease"], true,
+        "/api/system/info 必须显式返回 laser_bench_run_lease: true: {info_body}"
     );
 
     rig.service
@@ -1593,7 +1608,386 @@ fn system_info_and_settings_report_laser_bench_dry_run_enforced_true() {
     );
     assert_eq!(set_st, 200, "{set_body}");
     assert_eq!(
-        set_body["result"]["laser_bench_dry_run_enforced"], true,
-        "/api/settings 必须显式返回 laser_bench_dry_run_enforced: true: {set_body}"
+        set_body["result"]["laser_bench_run_lease"], true,
+        "/api/settings 必须显式返回 laser_bench_run_lease: true: {set_body}"
     );
+}
+
+fn run_request(svc: &ApiService, action: &str, id: Option<&str>) -> (u16, serde_json::Value) {
+    let tag = id.map(|id| format!("dryrun\r\nX-Moss-Bench-Run: {id}"));
+    post_http(
+        svc,
+        &format!("/api/bench/run/{action}"),
+        &serde_json::json!({}),
+        Some(tag.as_deref().unwrap_or("dryrun")),
+        None,
+    )
+}
+
+fn begin_run(svc: &ApiService) -> String {
+    let (status, data) = run_request(svc, "start", None);
+    assert_eq!(status, 200, "{data}");
+    data["result"]["run_id"].as_str().unwrap().to_owned()
+}
+
+fn bench_tag(id: &str) -> String {
+    format!("dryrun\r\nX-Moss-Bench-Run: {id}")
+}
+
+fn assert_revoked(rig: &BenchRig, id: &str, reason: &str) {
+    let (st, data) = run_request(&rig.service, "status", Some(id));
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["result"]["valid"], false, "{data}");
+    assert_eq!(data["result"]["reason"], reason, "{data}");
+    assert_eq!(run_request(&rig.service, "heartbeat", Some(id)).0, 409);
+    rig.clear_written();
+    let (st, body) = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action":"home","confirmed":true}),
+        ),
+        Some(&bench_tag(id)),
+        None,
+    );
+    assert_eq!(st, 409, "{body}");
+    rig.assert_zero_device_writes("作废后回零");
+}
+
+#[test]
+fn bench_run_requires_id_even_with_switch_on() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let (st, data) = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action":"home","confirmed":true}),
+        ),
+        Some("dryrun"),
+        None,
+    );
+    assert_eq!(st, 409, "{data}");
+    assert_eq!(data["detail"]["error_code"], "bench_run_required");
+    rig.assert_zero_device_writes("缺授权");
+}
+
+#[test]
+fn bench_run_end_is_permanent_and_exclusive() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    assert_eq!(run_request(&rig.service, "start", None).0, 409);
+    assert_eq!(run_request(&rig.service, "heartbeat", Some(&id)).0, 200);
+    assert_eq!(run_request(&rig.service, "end", Some(&id)).0, 200);
+    assert_revoked(&rig, &id, "ended");
+    let next = begin_run(&rig.service);
+    assert_ne!(id, next);
+    assert_eq!(run_request(&rig.service, "end", Some(&id)).0, 409);
+    assert_eq!(run_request(&rig.service, "heartbeat", Some(&next)).0, 200);
+}
+
+#[test]
+fn bench_run_target_estop_invalidates_only_the_same_machine() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    crate::jobs::bump_target_estop_epoch(&rig.service.target_estop_epochs, "other:23");
+    assert_eq!(run_request(&rig.service, "heartbeat", Some(&id)).0, 200);
+    crate::jobs::bump_target_estop_epoch(&rig.service.target_estop_epochs, "127.0.0.1:23");
+    assert_revoked(&rig, &id, "estop");
+}
+
+#[test]
+fn bench_run_global_estop_invalidates_idle_run() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    crate::jobs::bump_untargeted_estop_epoch(&rig.service.target_estop_epochs);
+    assert_revoked(&rig, &id, "estop");
+}
+
+#[test]
+fn bench_run_shutdown_invalidates_idle_run() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.service.request_shutdown();
+    assert_revoked(&rig, &id, "shutdown");
+}
+
+#[test]
+fn bench_run_disable_cannot_be_undone_by_reopening_switch() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.connect_and_set_dry_run(false);
+    rig.connect_and_set_dry_run(true);
+    assert_revoked(&rig, &id, "dry_run_closed");
+}
+
+#[test]
+fn bench_run_switch_expiry() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.service.dry_run.expire_if_due_at(u64::MAX);
+    assert_revoked(&rig, &id, "dry_run_closed");
+}
+
+#[test]
+fn bench_run_failed_motion_invalidates_before_next_request() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let (st, _) = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action":"home","confirmed":false}),
+        ),
+        Some(&bench_tag(&id)),
+        None,
+    );
+    assert_ne!(st, 200);
+    assert_revoked(&rig, &id, "motion_failed");
+}
+
+#[test]
+fn bench_run_heartbeat_cannot_resurrect_expired_lease() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    std::thread::sleep(Duration::from_millis(3200));
+    assert_revoked(&rig, &id, "heartbeat_timeout");
+}
+
+fn simulated_job(rig: &BenchRig, name: &str) -> Arc<ActiveJob> {
+    let transport = laser_device::DryRunTransport::with_policy(
+        RecordedTransport {
+            responses: Mutex::default(),
+            written_lines: rig.written_lines.clone(),
+            written_realtime: rig.written_realtime.clone(),
+            remaining: AtomicUsize::new(500),
+        },
+        laser_device::DryRunPolicy::new(2000),
+    );
+    Arc::new(ActiveJob {
+        workflow_id: name.to_owned(),
+        mode: "network",
+        target: "127.0.0.1:23".into(),
+        cancel: Default::default(),
+        progress: Default::default(),
+        transport: Arc::new(transport),
+        started_at: Instant::now(),
+        spec: None,
+    })
+}
+
+fn bind_simulated_job(rig: &BenchRig, id: &str) -> Arc<ActiveJob> {
+    let job = simulated_job(rig, "wf-bench");
+    let _scope = crate::bench_run::enter(&format!("POST / HTTP/1.1\r\nX-Moss-Bench-Run: {id}\r\n"));
+    let mut jobs = rig.service.active_jobs.lock().unwrap();
+    crate::access::verify_bench_transport_latched(
+        crate::bench_run::DRYRUN,
+        &rig.service.bench_runs,
+        &job,
+        "send",
+        false,
+    )
+    .unwrap();
+    jobs.insert(job.workflow_id.clone(), job.clone());
+    job
+}
+
+#[test]
+fn bench_run_wrong_target_rejected_before_open() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    rig.clear_written();
+    *rig.connect_hook.lock().unwrap() = Some(Box::new(|| panic!("不应打开另一台机器")));
+    let (st, body) = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action":"home","confirmed":true,"telnet_port":24}),
+        ),
+        Some(&bench_tag(&id)),
+        None,
+    );
+    assert_eq!(st, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "bench_run_target_mismatch");
+    rig.assert_zero_device_writes("目标不符");
+}
+
+#[test]
+fn bench_run_no_handshake_or_alarm_or_busy() {
+    let mut rig = BenchRig::new(false);
+    rig.service.dry_run.enable(None).unwrap();
+    assert_eq!(run_request(&rig.service, "start", None).0, 409);
+    rig.connect_and_set_dry_run(true);
+    let job = simulated_job(&rig, "other");
+    rig.service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("other".to_owned(), job);
+    assert_eq!(run_request(&rig.service, "start", None).0, 409);
+    rig.service.active_jobs.lock().unwrap().clear();
+    Arc::get_mut(&mut rig.service).unwrap().transport_factory = Arc::new(|_| {
+        Ok(Box::new(RecordedTransport {
+            responses: Mutex::new(VecDeque::from(["<Alarm|MPos:0,0,0|FS:0,0>".to_owned()])),
+            written_lines: Default::default(),
+            written_realtime: Default::default(),
+            remaining: AtomicUsize::new(4),
+        }))
+    });
+    let (st, body) = run_request(&rig.service, "start", None);
+    assert_eq!(st, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "bench_not_idle");
+}
+
+#[test]
+fn bench_run_pending_stop_revokes_and_blocks_restart() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let job = simulated_job(&rig, "other");
+    rig.service
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .insert("other".to_owned(), UncertainJob::from_active(&job, None));
+    let (_, status) = run_request(&rig.service, "status", Some(&id));
+    assert_eq!(status["result"]["reason"], "stop_unconfirmed");
+    assert_eq!(run_request(&rig.service, "start", None).0, 409);
+    assert!(!job.cancel.is_cancelled());
+    rig.service.uncertain_jobs.lock().unwrap().clear();
+    assert_revoked(&rig, &id, "stop_unconfirmed");
+}
+
+#[test]
+fn bench_run_cancelled_job_invalidates() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let job = bind_simulated_job(&rig, &id);
+    job.cancel.cancel();
+    assert_eq!(
+        run_request(&rig.service, "status", Some(&id)).1["result"]["reason"],
+        "cancelled"
+    );
+}
+
+#[test]
+fn bench_run_unknown_result_invalidates() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let job = bind_simulated_job(&rig, &id);
+    job.progress.connection_lost.store(true, Ordering::Release);
+    let status = run_request(&rig.service, "status", Some(&id)).1;
+    assert_eq!(status["result"]["reason"], "result_unknown");
+    assert_eq!(status["result"]["stopped"], false);
+    assert!(job.cancel.is_cancelled());
+}
+
+#[test]
+fn bench_run_persist_failure_after_motion_invalidates() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let job = bind_simulated_job(&rig, &id);
+    let saved = crate::workflow::finalize_workflow_record(
+        rig.service.store.as_deref(),
+        &rig.service.workflows,
+        &rig.service.calibrations,
+        &rig.service.event_sink,
+        laser_runtime::RecordKind::Workflow,
+        &job.workflow_id,
+        "completed",
+        serde_json::json!({}),
+    );
+    assert!(!saved);
+    rig.service.bench_runs.finish(&job, "completed", saved);
+    rig.service.active_jobs.lock().unwrap().clear();
+    assert_revoked(&rig, &id, "persist_failed");
+}
+
+#[test]
+fn bench_run_does_not_take_over_another_latched_job() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let job = simulated_job(&rig, "other");
+    rig.service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("other".to_owned(), job.clone());
+    rig.clear_written();
+    let (st, body) = post_http(
+        &rig.service,
+        "/api/safe-action",
+        &merge(
+            safe_conn(),
+            serde_json::json!({"action":"feed_override_plus_10"}),
+        ),
+        Some(&bench_tag(&id)),
+        None,
+    );
+    assert_eq!(st, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "bench_run_target_mismatch");
+    run_request(&rig.service, "end", Some(&id));
+    assert!(!job.cancel.is_cancelled());
+    assert!(rig.written_realtime.lock().unwrap().is_empty());
+}
+
+#[test]
+fn bench_run_checkpoint_needs_operator_and_fresh_authorization() {
+    let rig = BenchRig::new(false);
+    rig.connect_and_set_dry_run(true);
+    let id = begin_run(&rig.service);
+    let job = bind_simulated_job(&rig, &id);
+    assert_eq!(run_request(&rig.service, "checkpoint", Some(&id)).0, 200);
+    assert!(job.cancel.is_cancelled());
+    rig.service.bench_runs.finish(&job, "cancelled", true);
+    rig.service.active_jobs.lock().unwrap().clear();
+    rig.service.uncertain_jobs.lock().unwrap().insert(
+        job.workflow_id.clone(),
+        UncertainJob::from_active(&job, None),
+    );
+    let confirm = serde_json::json!({"job_id":job.workflow_id,"confirmed":true});
+    assert_eq!(
+        post_http(
+            &rig.service,
+            "/api/jobs/acknowledge-stop",
+            &confirm,
+            Some(&bench_tag(&id)),
+            None
+        )
+        .0,
+        403
+    );
+    assert_eq!(run_request(&rig.service, "start", Some(&id)).0, 409);
+    assert_eq!(
+        rig.service
+            .dispatch_json(
+                "POST",
+                "/api/jobs/acknowledge-stop",
+                &confirm,
+                laser_contracts::CallerContext::Desktop
+            )
+            .0,
+        200
+    );
+    assert_revoked(&rig, &id, "checkpoint");
+    let (st, body) = run_request(&rig.service, "start", Some(&id));
+    assert_eq!(st, 200, "{body}");
+    assert_ne!(body["result"]["run_id"], id);
 }

@@ -211,7 +211,12 @@ impl ApiService {
         if !res.success
             && let Some((status, code)) = res.detail.as_deref().and_then(|code| match code {
                 crate::access::BENCH_DRY_RUN_REQUIRED_CODE
-                | crate::access::BENCH_READONLY_BLOCKED_CODE => Some((409, code)),
+                | crate::access::BENCH_READONLY_BLOCKED_CODE
+                | "bench_run_required"
+                | "bench_run_invalid"
+                | "bench_run_expired"
+                | "bench_run_revoked"
+                | "bench_run_target_mismatch" => Some((409, code)),
                 crate::access::BENCH_TAG_INVALID_CODE => Some((400, code)),
                 _ => None,
             })
