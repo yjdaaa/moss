@@ -867,6 +867,17 @@ impl ConnectionSpec {
         }
     }
 
+    /// 从登记的设备键（`host:port`、`COM3@115200` 等）还原连接参数；串口没写波特率时认不出来。
+    pub fn from_target_key(key: &str) -> Option<Self> {
+        match normalize_connection_target(key)? {
+            NormalizedTarget::Tcp { host, port } => Some(Self::Tcp { host, port }),
+            NormalizedTarget::Serial { port, baud_rate } => Some(Self::Serial {
+                port,
+                baud_rate: baud_rate?,
+            }),
+        }
+    }
+
     pub fn matches_target(&self, recorded: &str) -> bool {
         // 旧版将 IPv6 地址与端口直接拼接。只接受当前明确目标的同一旧格式，不猜端口边界。
         if let Self::Tcp { host, port } = self

@@ -647,9 +647,9 @@ fn untargeted_estop_prefers_connected_machine_over_env_default() {
     }
 }
 
-/// 正在刻的任务仍排在“现在连着的那台”前面。
+/// 不带地址的软复位仍只发给唯一在刻的那台（全停只用于急停，见 `estop_targets.rs`）。
 #[test]
-fn untargeted_estop_still_prefers_running_job_over_connected_machine() {
+fn untargeted_soft_reset_still_prefers_running_job_over_connected_machine() {
     let (service, opened) = estop_target_rig();
     service.set_laser_connected_spec(&tcp("192.0.2.1"));
     let device = laser_device::FakeGrbl::new(Vec::<String>::new());
@@ -669,7 +669,7 @@ fn untargeted_estop_still_prefers_running_job_over_connected_machine() {
     let (status, reply) = desktop(
         &service,
         "/api/safe-action",
-        serde_json::json!({"action": "emergency_stop", "confirmed": true}),
+        serde_json::json!({"action": "soft_reset", "confirmed": true}),
     );
     assert_eq!(status, 200, "{reply}");
     assert!(
@@ -679,38 +679,9 @@ fn untargeted_estop_still_prefers_running_job_over_connected_machine() {
     assert!(opened.lock().unwrap().is_empty(), "不得另外去连别的设备");
 }
 
-/// 界面刚打开、还不知道后端连着哪台时，带来的是“启动时要自动连接的那台”：
-/// 后端其实连着 A 就只发 A，没连着才去连界面给的 B。不带这个标记的地址照旧原样执行。
-#[test]
-fn startup_target_estop_yields_to_connected_machine() {
-    let startup = serde_json::json!({
-        "action": "emergency_stop", "confirmed": true, "startup_target": true,
-        "connection_mode": "network", "host": "192.0.2.2", "telnet_port": 23
-    });
-    let (service, stopped) = estop_target_rig();
-    assert_eq!(
-        desktop(&service, "/api/safe-action", startup.clone()).0,
-        200
-    );
-    assert_eq!(*stopped.lock().unwrap(), ["192.0.2.2:23"]);
-
-    stopped.lock().unwrap().clear();
-    service.set_laser_connected_spec(&tcp("192.0.2.1"));
-    let (status, reply) = desktop(&service, "/api/safe-action", startup.clone());
-    assert_eq!(status, 200, "{reply}");
-    assert_eq!(reply["target"], "192.0.2.1:23", "{reply}");
-    assert_eq!(*stopped.lock().unwrap(), ["192.0.2.1:23"]);
-
-    stopped.lock().unwrap().clear();
-    let mut explicit = startup;
-    explicit.as_object_mut().unwrap().remove("startup_target");
-    assert_eq!(desktop(&service, "/api/safe-action", explicit).0, 200);
-    assert_eq!(*stopped.lock().unwrap(), ["192.0.2.2:23"]);
-}
-
 /// 界面不知道该停哪台时按的急停，等着启动的请求不论在哪台设备上都要作废。
 #[test]
-fn startup_target_estop_voids_pending_requests_on_every_machine() {
+fn startup_candidate_estop_voids_pending_requests_on_every_machine() {
     let rig = rig(false);
     put_workflow(&rig, "wf-startup-estop", "preview_ready");
     let outcome = request_while_materializing(
@@ -722,8 +693,9 @@ fn startup_target_estop_voids_pending_requests_on_every_machine() {
             estop(
                 service,
                 serde_json::json!({
-                    "startup_target": true, "connection_mode": "network",
-                    "host": "192.0.2.2", "telnet_port": 23
+                    "startup_candidate": {
+                        "connection_mode": "network", "host": "192.0.2.2", "telnet_port": 23
+                    }
                 }),
             )
         },

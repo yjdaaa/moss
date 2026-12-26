@@ -128,7 +128,7 @@ fn emergency_stop_targets_only_requested_job_and_dry_run_never_writes() {
         );
     }
     for args in [
-        serde_json::json!({"action":"emergency_stop","confirmed":true}),
+        serde_json::json!({"action":"soft_reset","confirmed":true}),
         serde_json::json!({"action":"emergency_stop","confirmed":true,"job_id":"unknown"}),
         serde_json::json!({"action":"power_plus_10","job_id":"job-0"}),
         serde_json::json!({"action":"emergency_stop","confirmed":true,"job_id":"job-0","host":"127.0.0.1","telnet_port":2301}),
