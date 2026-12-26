@@ -34,65 +34,25 @@ import "./materials.css";
  * - 预计时间不准 → 正常刻满 2 次自动校准；
  * - 折叠「更多」保留手工填写单一扫描偏移与机器加速度能力。
  */
-export function FineCalibrationPage({
+function FineCalibrationView({
   connectionStatus = null,
   dryRunStatus = null,
-  initialMaterial = "",
-  initialThickness = "",
   hideInlineBack = false,
   backLabel = "材料",
   onBack = null,
   onOpenJog = null,
   onOpenConnection = null,
   onStartTestBurn = null,
-  library: externalLibrary = null,
-  machine: externalMachine = null,
-  testBurn: externalTestBurn = null,
+  library,
+  machine,
+  testBurn,
+  setSelectedMaterial,
+  setSelectedThickness,
+  materialNames,
+  activeMaterial,
+  thicknessKeys,
+  activeThickness,
 }) {
-  const internalMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: !externalMachine });
-  const machine = externalMachine || internalMachine;
-
-  const internalLibrary = useMaterialLibrary({
-    autoLoad: !externalLibrary,
-    onExternalUpdate: () => {
-      void machine.refreshMachines();
-    },
-  });
-  const library = externalLibrary || internalLibrary;
-
-  const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
-  const [selectedMaterial, setSelectedMaterial] = useState(initialMaterial || "");
-  const [selectedThickness, setSelectedThickness] = useState(initialThickness || "");
-
-  const activeMaterial = selectedMaterial && library.materials[selectedMaterial]
-    ? selectedMaterial
-    : initialMaterial && library.materials[initialMaterial]
-      ? initialMaterial
-      : materialNames[0] || initialMaterial || "椴木";
-  const thicknessKeys = useMemo(
-    () => sortedThicknessKeys(library.materials?.[activeMaterial]),
-    [library.materials, activeMaterial],
-  );
-  const activeThickness = selectedThickness && thicknessKeys.includes(selectedThickness)
-    ? selectedThickness
-    : initialThickness && thicknessKeys.includes(String(initialThickness))
-      ? String(initialThickness)
-      : thicknessKeys[0] || initialThickness || "3";
-
-  const internalTestBurn = useTestBurn({
-    machine,
-    connectionStatus,
-    dryRunStatus,
-    materials: library.materials,
-    material: activeMaterial,
-    thickness: activeThickness,
-    readOnly: library.readOnly,
-    defaultTestType: "card",
-    restoreActive: true,
-    onReloadLibrary: library.reload,
-  });
-  const testBurn = externalTestBurn || internalTestBurn;
-
   const [activeCalKind, setActiveCalKind] = useState("");
   const [localTestBurnPurpose, setLocalTestBurnPurpose] = useState("");
   const [matPickerOpen, setMatPickerOpen] = useState(false);
@@ -366,4 +326,140 @@ export function FineCalibrationPage({
       ) : null}
     </div>
   );
+}
+
+function useFineCalibrationSelection({ initialMaterial, initialThickness, library }) {
+  const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
+  const [selectedMaterial, setSelectedMaterial] = useState(initialMaterial || "");
+  const [selectedThickness, setSelectedThickness] = useState(initialThickness || "");
+
+  const activeMaterial = selectedMaterial && library.materials[selectedMaterial]
+    ? selectedMaterial
+    : initialMaterial && library.materials[initialMaterial]
+      ? initialMaterial
+      : materialNames[0] || initialMaterial || "椴木";
+  const thicknessKeys = useMemo(
+    () => sortedThicknessKeys(library.materials?.[activeMaterial]),
+    [library.materials, activeMaterial],
+  );
+  const activeThickness = selectedThickness && thicknessKeys.includes(selectedThickness)
+    ? selectedThickness
+    : initialThickness && thicknessKeys.includes(String(initialThickness))
+      ? String(initialThickness)
+      : thicknessKeys[0] || initialThickness || "3";
+
+  return {
+    materialNames,
+    setSelectedMaterial,
+    setSelectedThickness,
+    activeMaterial,
+    thicknessKeys,
+    activeThickness,
+  };
+}
+
+function BoundFineCalibrationPage({
+  initialMaterial = "",
+  initialThickness = "",
+  library,
+  machine,
+  testBurn,
+  ...rest
+}) {
+  const sel = useFineCalibrationSelection({ initialMaterial, initialThickness, library });
+  return (
+    <FineCalibrationView
+      library={library}
+      machine={machine}
+      testBurn={testBurn}
+      {...sel}
+      {...rest}
+    />
+  );
+}
+
+function BoundFineCalibrationPageWithEnv({
+  connectionStatus = null,
+  library: externalLibrary = null,
+  machine: externalMachine = null,
+  testBurn,
+  ...rest
+}) {
+  const internalMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: !externalMachine });
+  const machine = externalMachine || internalMachine;
+  const internalLibrary = useMaterialLibrary({
+    autoLoad: !externalLibrary,
+    onExternalUpdate: () => {
+      void machine.refreshMachines();
+    },
+  });
+  const library = externalLibrary || internalLibrary;
+  return (
+    <BoundFineCalibrationPage
+      connectionStatus={connectionStatus}
+      library={library}
+      machine={machine}
+      testBurn={testBurn}
+      {...rest}
+    />
+  );
+}
+
+function StandaloneFineCalibrationPage({
+  connectionStatus = null,
+  dryRunStatus = null,
+  initialMaterial = "",
+  initialThickness = "",
+  library: externalLibrary = null,
+  machine: externalMachine = null,
+  ...rest
+}) {
+  const internalMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: !externalMachine });
+  const machine = externalMachine || internalMachine;
+  const internalLibrary = useMaterialLibrary({
+    autoLoad: !externalLibrary,
+    onExternalUpdate: () => {
+      void machine.refreshMachines();
+    },
+  });
+  const library = externalLibrary || internalLibrary;
+  const sel = useFineCalibrationSelection({ initialMaterial, initialThickness, library });
+  const testBurn = useTestBurn({
+    machine,
+    connectionStatus,
+    dryRunStatus,
+    materials: library.materials,
+    material: sel.activeMaterial,
+    thickness: sel.activeThickness,
+    readOnly: library.readOnly,
+    defaultTestType: "card",
+    restoreActive: true,
+    onReloadLibrary: library.reload,
+  });
+  return (
+    <FineCalibrationView
+      connectionStatus={connectionStatus}
+      dryRunStatus={dryRunStatus}
+      library={library}
+      machine={machine}
+      testBurn={testBurn}
+      {...sel}
+      {...rest}
+    />
+  );
+}
+
+/**
+ * 「让它刻得更准」页面入口：
+ * 外壳已传 `testBurn` 时直接消费共享实例，绝不再建第二份 `useTestBurn`。
+ */
+export function FineCalibrationPage(props) {
+  const { testBurn = null, library = null, machine = null } = props;
+  if (testBurn) {
+    if (library && machine) {
+      return <BoundFineCalibrationPage {...props} testBurn={testBurn} library={library} machine={machine} />;
+    }
+    return <BoundFineCalibrationPageWithEnv {...props} testBurn={testBurn} library={library} machine={machine} />;
+  }
+  return <StandaloneFineCalibrationPage {...props} />;
 }

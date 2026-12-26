@@ -13,7 +13,12 @@ import {
 } from "../../deviceConnection.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../../drawConnection.js";
 import { estopPressCount } from "../../estopBus.js";
-import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../../globalEstop.js";
+import {
+  estopTargetArgs,
+  estopTargetFromDescription,
+  visibleEstopContext,
+  withConnectedEstopTarget,
+} from "../../globalEstop.js";
 import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
 import { defaultSelectCellSaveTarget, machineMaterialModeLabel } from "../../machineMaterials.js";
 import {
@@ -466,14 +471,15 @@ export function useTestBurn({
     };
   }, []);
 
-  // 顶栏常驻急停与「停止」共用：仅在试刻进行中或材料/试刻界面可见时认领，避免常驻外壳时干扰其他页的未连接急停判定
+  // 顶栏常驻急停与「停止」共用：仅在试刻进行中，或材料/试刻界面可见且已连着机器时认领；
+  // 没连机器且没在试刻时不按表单里存的旧地址猜设备（2026-12-26）
   const handleStopMatrix = usePageEmergencyStop(
     () => withConnectedEstopTarget(
-      active || isMatrixRunning
+      isMatrixRunning
         ? {
             ...visibleEstopContext(
-              isMatrixRunning ? matrixId : "",
-              estopTargetArgs({
+              matrixId,
+              estopTargetFromDescription(matrixSendState?.target) || estopTargetArgs({
                 connection_mode: machine?.connectionMode,
                 port: machine?.serialPort,
                 baudrate: machine?.baudrate,
@@ -484,7 +490,21 @@ export function useTestBurn({
             ),
             ...(active ? {} : { consume: false }),
           }
-        : [],
+        : active && connectionStatus?.connected === true
+          ? {
+              ...visibleEstopContext(
+                "",
+                estopTargetArgs({
+                  connection_mode: machine?.connectionMode,
+                  port: machine?.serialPort,
+                  baudrate: machine?.baudrate,
+                  network_host: machine?.networkHost,
+                  network_telnet_port: machine?.telnetPort,
+                }),
+                matrixSendState?.target,
+              ),
+            }
+          : [],
       active ? connectionStatus : null,
     ),
     (outcome, run) => {
@@ -652,7 +672,7 @@ export function useTestBurn({
     }
     if (running) {
       startMatrixPolling(rec.calibration_id || stored.calibrationId, {
-        initialTarget: sr?.target ? estopTargetArgs(labConnectionFormRef.current) : null,
+        initialTarget: estopTargetFromDescription(sr?.target) || null,
         persist: true,
       });
     }

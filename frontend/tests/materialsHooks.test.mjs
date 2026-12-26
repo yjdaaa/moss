@@ -1124,3 +1124,179 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
     globalThis.fetch = prevFetch;
   }
 });
+
+test("【安全】回归：外壳传入 testBurn 时 TestBurnSheet / FineCalibrationPage 不再建第二份急停实例，且恢复在途试刻使用 sr.target", async () => {
+  const prevWin = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const prevFetch = globalThis.fetch;
+  const win = makeWindow();
+  globalThis.window = win;
+  globalThis.localStorage = win.localStorage;
+  globalThis.sessionStorage = win.sessionStorage;
+
+  const server = await getViteSsrServer();
+  const estopMod = await server.ssrLoadModule("/src/estopBus.js");
+  const inFlightMod = await server.ssrLoadModule("/src/app/inFlightTargets.js");
+  const { useTestBurn, ACTIVE_TEST_BURN_STORAGE_KEY } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
+  const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
+  const { FineCalibrationPage } = await server.ssrLoadModule("/src/features/materials/FineCalibrationPage.jsx");
+
+  const statusPosts = [];
+  const estopPosts = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (u.includes("/api/material-lab/status")) {
+      statusPosts.push(body);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            calibration_id: body.calibration_id,
+            material: "椴木",
+            thickness_mm: 3,
+            test_type: "card",
+            status: "sending",
+            send_result: {
+              status: "sending",
+              running: true,
+              lines_sent: 15,
+              total_lines: 100,
+              target: "192.0.2.88:23",
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes("/api/safe-action")) {
+      estopPosts.push(body);
+      return new Response(JSON.stringify({ success: true, result: "0x18 已写出" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, result: { targets: [] } }), { status: 200 });
+  };
+
+  // 本地表单存的是另一台旧设备 192.0.2.99:23，且当前未连接机器
+  const formMachine = {
+    form: { connection_mode: "network", network_host: "192.0.2.99", network_telnet_port: "23", port: "", baudrate: "115200" },
+    connectionMode: "network",
+    networkHost: "192.0.2.99",
+    telnetPort: 23,
+    serialPort: "",
+    baudrate: 115200,
+    target: "192.0.2.99:23",
+    targetKey: "network:192.0.2.99:23",
+    connected: false,
+    registeredMachine: null,
+    limits: { x_travel_mm: 200, y_travel_mm: 200 },
+    motionPayload: {},
+    workAreaSig: "200x200",
+    motionSig: "{}",
+    fillSig: "fill",
+    refreshMachines: async () => null,
+    setMachines: () => {},
+    setMachinesError: () => {},
+  };
+  const sharedLibrary = {
+    materials: SAMPLE_MATERIALS,
+    readOnly: false,
+    reload: async () => null,
+  };
+
+  let shellBurn = null;
+  function ShellBurnProbe() {
+    shellBurn = useTestBurn({
+      machine: formMachine,
+      connectionStatus: { connected: false, summary: "未连接" },
+      materials: sharedLibrary.materials,
+      material: "椴木",
+      thickness: "3",
+      defaultTestType: "card",
+      restoreActive: false,
+      active: false,
+    });
+    return null;
+  }
+
+  inFlightMod.clearInFlightTargets();
+  const shellHost = createHookHost(ShellBurnProbe);
+  let sheetHost = null;
+  let sheetChildHost = null;
+  let fineHost = null;
+  let fineChildHost = null;
+  try {
+    win.sessionStorage.setItem(
+      ACTIVE_TEST_BURN_STORAGE_KEY,
+      JSON.stringify({ calibrationId: "cal-restore-1", material: "椴木", thickness: "3", mode: "raster", testType: "card", running: true }),
+    );
+    shellHost.render({});
+    await tick(20);
+
+    // 场景 A：外壳已传 testBurn(active=false) 且弹层未打开，挂载 TestBurnSheet 绝不能建第二份急停/恢复实例
+    const sheetProps = {
+      open: false,
+      material: "椴木",
+      thickness: "3",
+      connectionStatus: { connected: false, summary: "未连接" },
+      library: sharedLibrary,
+      machine: formMachine,
+      testBurn: shellBurn,
+    };
+    sheetHost = createHookHost(TestBurnSheet);
+    const sheetEl = sheetHost.render(sheetProps);
+    if (sheetEl && typeof sheetEl.type === "function") {
+      sheetChildHost = createHookHost(sheetEl.type);
+      sheetChildHost.render(sheetEl.props);
+    }
+    await tick(30);
+    assert.equal(statusPosts.length, 0, "外壳已传 testBurn 时，关闭的 TestBurnSheet 绝不得私自建第二份去恢复任务");
+    const claimedClosed = estopMod.requestEmergencyStop(win);
+    await tick(30);
+    assert.equal(claimedClosed, false, "未连接且弹层未开时，TestBurnSheet 绝不得抢着认领急停");
+    assert.equal(estopPosts.length, 0, "未连接时绝不得按旧表单地址发 0x18");
+
+    // 场景 B：挂载 FineCalibrationPage 并传入外壳 testBurn(active=false)，同样不得建第二份急停/恢复实例
+    const fineProps = {
+      connectionStatus: { connected: false, summary: "未连接" },
+      library: sharedLibrary,
+      machine: formMachine,
+      testBurn: shellBurn,
+    };
+    fineHost = createHookHost(FineCalibrationPage);
+    const fineEl = fineHost.render(fineProps);
+    if (fineEl && typeof fineEl.type === "function") {
+      fineChildHost = createHookHost(fineEl.type);
+      fineChildHost.render(fineEl.props);
+    }
+    await tick(30);
+    assert.equal(statusPosts.length, 0, "外壳已传 testBurn 时，FineCalibrationPage 绝不得私自建第二份去恢复任务");
+    const claimedFineCal = estopMod.requestEmergencyStop(win);
+    await tick(30);
+    assert.equal(claimedFineCal, false, "FineCalibrationPage 传入外部 testBurn 时绝不得私自注册第二份急停");
+    assert.equal(estopPosts.length, 0);
+
+    // 场景 C（第 7 条）：显式恢复在途试刻时，急停目标必须取记录里的 sr.target（192.0.2.88:23），绝不用当前表单（192.0.2.99:23）
+    await shellBurn.restoreFromStorage();
+    await tick(30);
+    const tracked = inFlightMod.inFlightContexts();
+    assert.equal(tracked.length, 1);
+    assert.equal(tracked[0].jobId, "cal-restore-1");
+    assert.deepEqual(
+      tracked[0].target,
+      { connection_mode: "network", host: "192.0.2.88", telnet_port: 23 },
+      "恢复在途试刻必须用 sr.target，绝不能用当前表单地址 192.0.2.99:23",
+    );
+  } finally {
+    fineChildHost?.unmount();
+    fineHost?.unmount();
+    sheetChildHost?.unmount();
+    sheetHost?.unmount();
+    shellHost.unmount();
+    inFlightMod.clearInFlightTargets();
+    globalThis.window = prevWin;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+    globalThis.fetch = prevFetch;
+  }
+});

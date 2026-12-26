@@ -385,6 +385,45 @@ test("connectionReducer：历史掉线消化、真掉线、旧请求不覆盖、
   const idlePill = derivePillStatus(up.next, { activeJobCount: 0, activeJobsCount: 0 });
   assert.equal(idlePill.hasInflightJob, false);
   assert.equal(idlePill.pillStatus, up.next);
+
+  // 7. 别的客户端切换了连接的设备：后端报告已连着另一台设备 B，本机必须改为以后端 target_key 为准并清除旧设备 A 的能力
+  const switched = reduceConnection(
+    {
+      ...up.next,
+      checkedAt: 10050,
+      airAssist: { state: "present", command: "M8" },
+      deferredHandshake: true,
+    },
+    {
+      laser_connected: true,
+      laser_connected_target_key: "serial:COM7:115200",
+      laser_live_status: { state: "Idle", raw: "<Idle|MPos:0,0,0>", target_key: "serial:COM7:115200" },
+      verified_connection_capabilities: {
+        target_key: "serial:COM7:115200",
+        air_assist: { state: "absent", command: null },
+      },
+    },
+    { reqStartedAt: 12000, localTargetKey: "network:10.0.0.8:23", lastDisconnectAt: 7000, now: 12050 },
+  );
+  assert.equal(switched.next.connected, true);
+  assert.equal(switched.next.mode, "serial");
+  assert.equal(switched.next.targetKey, "serial:COM7:115200");
+  assert.deepEqual(switched.next.airAssist, { state: "absent", command: null });
+  assert.equal(switched.next.deferredHandshake, undefined, "切换设备后不得残留旧设备的延迟握手标志");
+
+  // 8. 本机未连接且表单指向旧设备 A，后端已由另一客户端连上设备 B：以后端报告的 target_key 为准上线
+  const remoteUp = reduceConnection(
+    init,
+    {
+      laser_connected: true,
+      laser_connected_target_key: "network:10.0.0.99:23",
+      laser_live_status: { state: "Run", raw: "<Run|MPos:1,2,0>", target_key: "network:10.0.0.99:23" },
+    },
+    { reqStartedAt: 13000, localTargetKey: "network:10.0.0.8:23", lastDisconnectAt: 7000, now: 13050 },
+  );
+  assert.equal(remoteUp.next.connected, true);
+  assert.equal(remoteUp.next.mode, "network");
+  assert.equal(remoteUp.next.targetKey, "network:10.0.0.99:23");
 });
 
 // ============================================================================
@@ -729,9 +768,25 @@ test("estopResultView：九个结果分支文案、标题、tone 与 interim 逐
       untargeted: null,
     }),
     [{
-      message: "无法查询后端当前任务，已按当前已连接设备补发：COM3 0x18。停止尚未确认，请现场检查机床状态；必要时按实体急停。",
+      message: "无法查询后端当前任务，其他设备的任务状态未知；已按当前已连接设备补发：COM3 0x18。停止尚未确认，请现场检查机床状态；必要时按实体急停。",
       title: "已发送急停",
       tone: "warning",
+      interim: false,
+    }],
+  );
+  // 10. connectedFallback 失败带 connectedTarget 时明确指明哪台已连接设备没停住
+  assert.deepEqual(
+    estopResultView({
+      kind: "none",
+      pageHandled: true,
+      connectedTarget: { connection_mode: "network", host: "192.0.2.10", telnet_port: 23 },
+      connectedFallback: { kind: "failed", message: "连接拒绝" },
+      untargeted: null,
+    }),
+    [{
+      message: "当前已连接设备（192.0.2.10:23）：连接拒绝。请立即使用实体急停，并检查设备连接。",
+      title: "急停未确认",
+      tone: "error",
       interim: false,
     }],
   );
