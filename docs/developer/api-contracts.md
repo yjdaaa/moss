@@ -12,7 +12,7 @@
 | GET | `/api/system/info` | 端口、MCP 桥状态与遥测；非回环免鉴权，未鉴权时隐藏 MCP 接入点与遥测明细 | §2 |
 | GET | `/api/system/lan-info` | 本机局域网地址、端口与局域网访问状态；仅回环 | §2 |
 | POST | `/api/system/check-update` | 检查 GitHub 发布版更新；仅回环 | §3.15 |
-| GET | `/api/jobs/stop-targets` | 顶栏急停与激光任务进度浮层的后端原始任务目标：`result.jobs` 数组、`result.air_assist_manual_off_required` 布尔值、`result.manual_air_off_alerts` 数组（`[{job_id, target, manual_air_off_hint, created_at}]`，跨后续走边框/非气泵任务持续保留直至操作者确认）与 `result.can_acknowledge_stop` 布尔值（当前请求身份是否允许调用 `/api/jobs/acknowledge-stop`）。除 `job_id`、`target`、`state` (`running` / `unknown`) 外，2026-11-02 起运行中的作业还带只读进度字段 `workflow_id`、`phase` (`streaming` / `awaiting_completion`)、`lines_sent`、`total_lines`、`elapsed_ms`、`mode`（取自 `ActiveJob::live_send_result`），2026-11-18 起另带 `paused`（走边框被暂停还没继续）。**纯只读**：不开设备连接、不写实时通道；状态未知不代表已停机，多个目标不得随机选择 | §2 |
+| GET | `/api/jobs/stop-targets` | 激光任务进度浮层与提醒用的后端原始任务目标（急停不查它）：`result.jobs` 数组、`result.air_assist_manual_off_required` 布尔值、`result.manual_air_off_alerts` 数组（`[{job_id, target, manual_air_off_hint, created_at}]`，跨后续走边框/非气泵任务持续保留直至操作者确认）与 `result.can_acknowledge_stop` 布尔值（当前请求身份是否允许调用 `/api/jobs/acknowledge-stop`）。除 `job_id`、`target`、`state` (`running` / `unknown`) 外，2026-11-02 起运行中的作业还带只读进度字段 `workflow_id`、`phase` (`streaming` / `awaiting_completion`)、`lines_sent`、`total_lines`、`elapsed_ms`、`mode`（取自 `ActiveJob::live_send_result`），2026-11-18 起另带 `paused`（走边框被暂停还没继续）。**纯只读**：不开设备连接、不写实时通道；状态未知不代表已停机，多个目标不得随机选择 | §2 |
 | POST | `/api/jobs/acknowledge-stop` | 交互端操作者现场核实机器已停稳（及已手动关闭气泵）后清除指定非空 `job_id` 且 `confirmed:true` 的 `uncertain_jobs` 待确认停止记录与 `manual_air_off_alerts` 提醒（返回 `{acknowledged, air_off_acknowledged}`；拒绝语音/MCP 桥/审批重放调用方，不支持无编号全量清空，不影响运行中的 `active_jobs`） | §2 |
 | GET | `/api/ui/runtime-config` | 连接默认值与上传后缀 | §2 |
 | GET | `/api/ui/serial-ports` | 系统串口列表 | §2 |
@@ -717,7 +717,7 @@ GET 与 POST 都接受；忽略请求体（仍受 64 KiB 限制）。从 workflo
 
 2026-11-27（技术书 r73）：① 进给/功率倍率类实时动作（`feed_override_*` / `feed_*` / `power_override_*` / `power_*`，即 `realtime_action` 中 `alters_alarm_state=false` 的动作）**必须命中正在运行（未进入取消态）的任务，并经该任务原来的设备通道发送实时字节，绝不新开连接**。当前没有运行中任务返回 400 `detail="no_active_job"`；显式设备目标与运行中任务不一致返回 400 `detail="override_target_mismatch"`；存在多个运行中任务且未指定目标返回 400 `detail="override_target_ambiguous"`。严格模式下对需要桌面审批的倍率提高动作（`*_plus_10`），创建审批前先校验命中运行中任务并写入内部 `override_job_id`（非审批调用方传入该字段一律剥离）与该任务连接（无运行中任务不建废审批）；桌面批准重放时按执行那一刻的运行态重新判断——原任务已结束则返回 `no_active_job` 或 `override_job_ended`，不向空闲控制器或后续新任务发倍率字节。急停与软复位不受影响。② `absolute_move`（含工作台“回工作原点”）改为下发 `M5` / `G90` / `G1 X<x> Y<y> S0 F<feed>`（此前 `G0 ... F` 在 GRBL 中会忽略进给速度 `F`），保证按设定速度关光移回。
 
-2026-12-26（技术书 r142）：① 不带地址也不带 `job_id` 的 `emergency_stop` / `soft_reset` 依次选登记的任务、后端现在连着的那台、`.env` 默认设备（此前跳过“现在连着的那台”）；语音急停同此。② 可选 `startup_target: true`（仅限这两个动作且不带 `job_id`）：表示所带地址只是界面启动时要自动连接的那台。后端已连着某台时改发给连着的那台，否则发给所带地址；同时作废所有设备上还没启动的请求。响应多一个 `target`，写明实际选中的设备（如 `192.0.2.1:23`、`COM3@115200`）。不带该字段时，显式地址照旧原样执行。
+2026-12-26（技术书 r142 ⑤，用户拍板）：不带地址也不带 `job_id` 的 `emergency_stop` 停下**所有相关设备**，不再因“存在多个设备任务”拒绝；范围与顺序见 [`safety.md`](safety.md) §3 第 13 条。语音与 MCP 不指明机器的急停随同一规则实现。请求可带 `startup_candidate: {connection_mode, host, telnet_port}`（串口为 `port`、`baudrate`）：界面启动时要自动连接的那台，仅当后端一台相关设备都没有、用户也没主动断开过时才去连；认不出来就当没带。响应多一个 `targets: [{target, sent, message}]`，没停住的排前面；`success` 仅在每台都写出时为 `true`（否则 400），`sent` 只表示 `0x18` 已写出，不等于停稳。一般 4 秒内返回，按候选地址去连时最多 10 秒。取代此前的 `startup_target` / `target` 字段。带 `job_id` 或明确地址的急停、软复位及其他动作不变：不带地址的 `soft_reset` 仍依次选唯一的任务、现在连着的那台、`.env` 默认设备，多台时拒绝。
 
 ### 3.13a 两点对位 `/api/registration/*`（2026-11-16，对齐 LightBurn Print and Cut，无摄像头）
 
