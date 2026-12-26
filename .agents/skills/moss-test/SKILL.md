@@ -26,7 +26,7 @@ node scripts/ai-test.mjs describe ai.slot
 | 界面交互 / 端到端全栈 | `ui.browser` / `ui.e2e` | Playwright 与隔离 FakeGrbl，零费用 |
 | 单模型测速与连通（8 槽） | `ai.slot` | 必带 `--slot <槽位>`；`draw_image` 只做免费账号检查 |
 | 内置语音 5 步整链（VAD→ASR→Jev→LLM→TTS） | `ai.chain` | 按需临时起本地模型（不要求语音服务已开）；优先用真人录音 |
-| 离线识别 / 离线合成横评 | `voice.asr` / `voice.tts` | 默认只测本地；测云端须 `--models cloud --accept-cost` |
+| 离线识别 / 离线合成横评 | `voice.asr` / `voice.tts` | 默认只测本地；`voice.asr` 测云端走本机调试入口计入 100 次配额（`--models cloud --accept-cost`，支持 `--limit` 限条数，本地与云端同表对比） |
 | 静音判停复盘 | `voice.endpoint_review` | 只读分析 `logs/process-trace` |
 | 真小智联调 / 外放全链 / 问题回归 | `voice.live` / `voice.e2e` / `voice.regression` | 真机项；`voice.regression --asr-only` 可离线仅测本地识别 |
 | 激光真机只读核对 / 空跑 | `laser.readonly` / `laser.dryrun` | 真机项；L2 须用户手动开空跑开关 |
@@ -50,7 +50,7 @@ node scripts/ai-test.mjs describe ai.slot
 | `ui.browser` / `ui.e2e` | `frontend/node_modules/playwright` 已安装 | AI / 开发者 |
 | `ai.slot` / `ai.chain` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（内置语音与官方小智模式均可开启；`ai.chain` 不要求内置语音服务运行，看 manifest `available`） | 用户 |
 | `voice.tts` | MOSS 运行中 + 开启调试注入 + 启动内置语音服务 | 用户 |
-| `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料 | 用户（语料/模型）+ AI（helper） |
+| `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料（测云端另需开启调试注入 + 已绑定 `voice_asr` + 剩余配额够「语料条数 × 噪声档 × 最坏次数」+ `--accept-cost`） | 用户（语料/模型/开关）+ AI（helper） |
 | `voice.live` / `voice.e2e` / `voice.regression` | 开启调试注入 + 内置语音服务 + 真小智在线（`voice.e2e` 另需真人录音与外放播放器） | 用户 |
 | `laser.readonly` / `laser.dryrun` | MOSS 运行中 + 激光机实时已连接（`laser_connected=true`）且空闲（L2 另需手动开空跑开关） | 用户 |
 | `camera.capture` | 开启调试注入 + 已在桌面连接并授权外置 USB 或局域网摄像头（加 `--include-image`/`--describe` 另需桌面点「允许 AI 看下一张照片」，云端识图须 `--accept-cost`） | 用户 |
@@ -64,6 +64,7 @@ node scripts/ai-test.mjs run laser.gcode
 node scripts/ai-test.mjs run ai.slot --slot draw_image
 node scripts/ai-test.mjs run ai.slot --slot voice_llm --count 3 --accept-cost
 node scripts/ai-test.mjs run ai.chain --count 2 --accept-cost
+node scripts/ai-test.mjs run voice.asr --models cloud --limit 5 --accept-cost
 node scripts/ai-test.mjs run laser.readonly --json
 node scripts/ai-test.mjs run camera.capture --source auto
 node scripts/ai-test.mjs run camera.capture --describe --accept-cost

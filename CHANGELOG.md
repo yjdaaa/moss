@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 云端语音识别对比改走本机调试入口计入百次上限，补齐漏测与结果契约校验
+
+- **现象**：`scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs` 的云端语音识别绕开本机 AI 调试入口，直接读 `settings.json` 与 `moss.sqlite` 密钥外发，不计入 24 小时 100 次配额；同时 `voice.asr` 在点名模型漏跑、部分样本失败、返回缺 `text` 字段或空文字时可能误报通过。
+- **根因与修复**：**行为变更**：宿主调试入口新增 `ai_test_asr.rs` 挂载 `POST /debug/v1/asr/transcribe` 与 `manifest` 的 `voice.asr.cloud`（仅测云端/网关，本地仍直跑本地模型），经 `VerifiedDebugBytes`/`DebugTestSession` 统一校验令牌代次、单飞、激光/对话互斥、取消与单次预扣 1 次配额（缺 `accept_cost:true` 返 403、未登记候选返 404、空文字判 `ok:false`、报错脱敏）；抽离 `build_cloud_voice_asr_client` 对齐真实对话热词/16 kHz/语言参数并回报差异，禁 HTTP 重试与流式二次重发，预扣前与外发前紧贴复核令牌与完整目标（变化返 409 `config_changed` 零外发）。彻底删除脚本读库取密与直连代码，接入 `ai-test.mjs run voice.asr --models cloud --accept-cost` 与 `--limit`，预估超余量退 3 不开跑，中途用尽标清已测/没测条数，输出本地云端统一对比表，并核对点名模型与结果行必备字段防漏测或空文字误通过。同步文档与 n261。
+- **验证**：新增 `moss-voice-host` 云端识别门禁测试 8 项（覆盖无令牌、无 `accept_cost`、未登记模型、剩余不足、5xx/WS 单次外发、空文字、同口径热词采样率、预扣前/外发前改绑定、关开关中止、重开旧令牌被拒、脱敏、激光/对话忙与未绑定）、脚本测试 56 项全绿及 `verify.mjs --affected --fmt-write` 全绿。上游均用本机假服务验证，未调用真实云端付费接口（`unverified`）。
+- **关联**：`moss-voice-host::builtin::{ai_test_asr,ai_test,chain_test,registry_bridge}`、`moss-voice-providers::doubao`、`scripts/voice-bench/{asr-bench,regression-replay,bench-common}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`docs/developer/{safety,api-contracts}.md`、`.agents/skills/moss-test/SKILL.md`、内置语音技术书 n261。
+
 ### 本机 AI 调试入口接入摄像头、声纹与长期记忆三项真实测试及统一命令
 
 - **现象**：`scripts/ai-test/registry.json` 中 `camera.capture`、`voice.speaker`、`voice.memory` 仍为 `planned`，缺少真实的摄像头画面质量与识图、声纹只读校验和长期记忆隔离/提取测试接口。
