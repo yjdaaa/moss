@@ -1647,8 +1647,14 @@ impl ContextExtractor {
             .collect()
     }
 
-    /// 同步执行一次与正式提取完全同口径的大模型记忆提取并写入当前 `ContextService`（供本机 AI 调试入口在隔离临时库上验证真实提取；
-    /// 复用同一 `PROMPT`、`bounded_dialog`、`user_quote_corpus`、`parse_operations` 与 `commit`，支持外部取消，不改变任何日常对话逻辑）。
+    /// 同步执行一次与正式提取完全同口径的大模型记忆提取并写入当前 `ContextService`（供本机 AI 调试入口在隔离临时库上验证真实提取）。
+    ///
+    /// 与日常对话后台任务 [`Self::spawn`] 的对应关系（为避免改动日常对话行为，两处暂保持独立；改动提取协议时须同步核对）：
+    /// 1. 入口前置：均要求 `Channel::Voice`、存在 `ScopeKind::Device`，并用同一 `bounded_dialog` + `user_quote_corpus` 裁剪对话；
+    /// 2. 门控快照：均读取 `gate.enabled`、`gate.generation` 与 `gate.epochs`（`spawn` 另走 `pending`/`workers`/`in_flight` 后台并发限制）；
+    /// 3. 检索与提问：均在 `spawn_blocking` 中经 `known_for` 构造已有记忆，并发送同一 `PROMPT` + `extraction_input`（30 秒超时）；
+    /// 4. 解析与落库：均拒绝带 `tool_calls` 的回复，经同一 `parse_operations` 与 `commit_returning` 写库；
+    /// 5. 差异仅在调用形态：本函数不后台 `tokio::spawn`，而是监听外部 `cancel_rx` 并同步返回 `ExtractionCheckOutcome`。
     pub async fn extract_once_for_test(
         self: &Arc<Self>,
         access: AccessContext,

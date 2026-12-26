@@ -353,7 +353,6 @@ const SEARCHABLE: &str = "m.scope_kind=?1 AND m.scope_id=?2 AND m.deleted_at IS 
 pub struct ContextMemoryReadonlyProbe {
     pub active_memories_count: usize,
     pub total_rows_count: usize,
-    pub fts_probe_hits: usize,
     pub query_ms: u64,
 }
 
@@ -372,7 +371,7 @@ impl RuntimeDb {
                 .query_row("SELECT COUNT(*) FROM context_memories", [], |row| {
                     row.get(0)
                 })?;
-        let fts_probe_hits: i64 = self.connection.query_row(
+        let _: i64 = self.connection.query_row(
             "SELECT COUNT(*) FROM context_memories_fts WHERE context_memories_fts MATCH '\"moss_readonly_probe\"'",
             [],
             |row| row.get(0),
@@ -380,7 +379,6 @@ impl RuntimeDb {
         Ok(ContextMemoryReadonlyProbe {
             active_memories_count: usize::try_from(active_memories_count.max(0)).unwrap_or(0),
             total_rows_count: usize::try_from(total_rows_count.max(0)).unwrap_or(0),
-            fts_probe_hits: usize::try_from(fts_probe_hits.max(0)).unwrap_or(0),
             query_ms: started.elapsed().as_millis() as u64,
         })
     }

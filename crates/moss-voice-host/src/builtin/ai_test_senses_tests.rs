@@ -701,8 +701,8 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     );
     assert_eq!(local_hits.load(Ordering::SeqCst), 1);
 
-    // 4. 关开关中止在途识图请求并释放单飞锁
-    let (slow_url, _) = spawn_fake_openai_server(
+    // 4. 关开关中止在途识图请求并释放单飞锁（等假上游真正收到请求后再关开关）
+    let (slow_url, slow_hits) = spawn_fake_openai_server(
         "200 OK",
         "application/json",
         json!({"choices": [{"message": {"content": "迟到"}, "finish_reason": "stop"}]}).to_string(),
@@ -723,7 +723,6 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
 
     let base_bg = base.clone();
     let token_bg = token.clone();
-    let started_cancel = Instant::now();
     let req_handle = std::thread::spawn(move || {
         blocking_client()
             .post(format!("{base_bg}/debug/v1/camera/capture"))
@@ -731,17 +730,23 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
             .json(&json!({"describe": true}))
             .send()
     });
-    // 等到进入 ai_test_busy 再关开关
-    let wait_busy = Instant::now() + Duration::from_secs(2);
-    while !builtin.is_ai_test_busy() && Instant::now() < wait_busy {
+    // 等假上游真正收到识图请求后再关开关，防止在排队/建连前提前关掉掩盖真取消故障
+    let wait_hit = Instant::now() + Duration::from_secs(5);
+    while slow_hits.load(Ordering::SeqCst) == 0 && Instant::now() < wait_hit {
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(
+        slow_hits.load(Ordering::SeqCst),
+        1,
+        "关开关前必须确认在途识图请求已到达假上游"
+    );
+    let cancel_started = Instant::now();
     builtin
         .local_save(&json!({"debug_text_inject_enabled": false}))
         .unwrap();
     let join_res = req_handle.join().unwrap();
     assert!(
-        started_cancel.elapsed() < Duration::from_secs(3),
+        cancel_started.elapsed() < Duration::from_secs(2),
         "关开关后在途识图请求应迅速中止，不得拖满 5 秒"
     );
     if let Ok(resp) = join_res {
@@ -1202,8 +1207,8 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
         "400 时绝不能重试导致超过预扣"
     );
 
-    // 4. 关开关取消在途提取：立即中止并清干净临时目录
-    let (slow_url, _) = spawn_fake_openai_server(
+    // 4. 关开关取消在途提取：等假上游真正命中后再关开关，并强制要求临时目录存在过且取消后必被删
+    let (slow_url, slow_hits) = spawn_fake_openai_server(
         "200 OK",
         "text/event-stream",
         format!(
@@ -1224,7 +1229,6 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     *builtin.last_memory_temp_dir_for_test.lock().unwrap() = None;
     let base_bg = base.clone();
     let token_bg = token.clone();
-    let started = Instant::now();
     let handle = std::thread::spawn(move || {
         blocking_client()
             .post(format!("{base_bg}/debug/v1/memory/check"))
@@ -1232,29 +1236,37 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
             .json(&json!({"extract": true, "accept_cost": true}))
             .send()
     });
-    let wait_busy = Instant::now() + Duration::from_secs(2);
-    while !builtin.is_ai_test_busy() && Instant::now() < wait_busy {
+    let wait_hit = Instant::now() + Duration::from_secs(5);
+    while slow_hits.load(Ordering::SeqCst) == 0 && Instant::now() < wait_hit {
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(
+        slow_hits.load(Ordering::SeqCst),
+        1,
+        "关开关前必须确认在途记忆提取请求已到达假上游"
+    );
+    let cancel_started = Instant::now();
     builtin
         .local_save(&json!({"debug_text_inject_enabled": false}))
         .unwrap();
     let join_res = handle.join().unwrap();
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(2),
+        "关开关后在途记忆提取请求应迅速中止，不得拖满 5 秒"
+    );
     if let Ok(resp) = join_res {
         assert_ne!(resp.status(), 200);
     }
-    if let Some(cancel_temp) = builtin
+    let cancel_temp = builtin
         .last_memory_temp_dir_for_test
         .lock()
         .unwrap()
         .clone()
-    {
-        assert!(
-            !cancel_temp.exists(),
-            "关开关取消后本次临时目录必须已被清理：{cancel_temp:?}"
-        );
-    }
+        .expect("取消前必须已实际创建隔离临时目录，不能跳过断言");
+    assert!(
+        !cancel_temp.exists(),
+        "关开关取消后本次临时目录必须已被清理：{cancel_temp:?}"
+    );
 
     builtin.shutdown();
 }
@@ -1401,4 +1413,768 @@ fn walk_files(root: &std::path::Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+// ---------- D. 返工回归测试（M1 / M2 / M3 / 暗光 / 代次 / Panic） ----------
+
+#[test]
+fn dark_background_with_bright_object_passes_while_near_black_fails() {
+    // 暗背景（亮度 3）+ 4% 亮物体区域（亮度 220）：平均亮度 < 12，但明暗差高（stddev > 35），属于正常暗场拍到亮物体，应判通过
+    let dark_with_bright = encode_rgb_jpeg(160, 120, |x, y| {
+        if (68..92).contains(&x) && (44..76).contains(&y) {
+            [220, 220, 220]
+        } else {
+            [3, 3, 3]
+        }
+    });
+    let q_bright = analyze_captured_jpeg(&dark_with_bright);
+    assert!(
+        q_bright.mean_luma < MIN_MEAN_LUMA,
+        "测试夹具应满足均值低于 MIN_MEAN_LUMA，实际={}",
+        q_bright.mean_luma
+    );
+    assert!(
+        q_bright.ok,
+        "暗背景加亮物体（明暗差高）不应误判为全黑，实际：{q_bright:?}"
+    );
+
+    // 真正近乎全黑（均值 < 12 且明暗差极低）必须判不通过
+    let q_black = analyze_captured_jpeg(&make_black_jpeg());
+    assert!(!q_black.ok);
+    assert_eq!(q_black.status, "too_dark");
+}
+
+#[test]
+fn camera_describe_aborts_with_config_changed_when_vision_config_changes_mid_capture() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (old_url, old_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "application/json",
+        json!({"choices": [{"message": {"content": "旧模型不应收到照片"}, "finish_reason": "stop"}]})
+            .to_string(),
+        Duration::ZERO,
+    );
+    let (new_url, new_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "application/json",
+        json!({"choices": [{"message": {"content": "新模型也不应自动收到"}, "finish_reason": "stop"}]})
+            .to_string(),
+        Duration::ZERO,
+    );
+    super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceVision,
+        ProviderProtocolFamily::LocalGateway,
+        &old_url,
+        Some("sk-old-vision"),
+        "vl-old",
+        SlotExtras::default(),
+    );
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        s.builtin_vision.local_model.clear();
+        s.builtin_vision.voice_cameras.usb_enabled = true;
+        s.builtin_vision.voice_cameras.usb_device_id = "usb-ext-1".into();
+        Ok(())
+    })
+    .unwrap();
+
+    // 在拍照回调途中把视觉槽切换为另一地址/模型/密钥（模拟 6 秒抓拍期间用户在桌面改了识图设置或停用了旧目标）
+    let host_mid = host.clone();
+    let new_url_mid = new_url.clone();
+    *builtin.camera_test_overrides.lock().unwrap() = Some(TestCameraOverrides {
+        permission_status: Arc::new(|| CameraPermission::Authorized),
+        request_permission: Arc::new(|| panic!("绝不弹窗")),
+        list_devices: Arc::new(|| {
+            Ok(vec![LocalCameraDevice {
+                id: "usb-ext-1".into(),
+                name: "USB Cam".into(),
+                kind: CameraDeviceKind::ExternalUsb,
+                transport_detail: Some("usb".into()),
+            }])
+        }),
+        capture_jpeg: Arc::new(move |_, _, _, _| {
+            super::registry_bridge::test_bind_quick_slot(
+                &host_mid,
+                ModelSlotKind::VoiceVision,
+                ProviderProtocolFamily::LocalGateway,
+                &new_url_mid,
+                Some("sk-new-vision"),
+                "vl-new",
+                SlotExtras::default(),
+            );
+            Ok(CapturedFrame {
+                jpeg_bytes: make_textured_jpeg(),
+                width: 160,
+                height: 120,
+            })
+        }),
+        lan_status: None,
+        lan_snapshot: None,
+    });
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+    builtin.grant_debug_camera_view().unwrap();
+
+    let res = client
+        .post(format!("{base}/debug/v1/camera/capture"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"describe": true, "accept_cost": true}))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        409,
+        "拍照中途变更识图设置必须返回 409 config_changed"
+    );
+    assert_eq!(res.json::<Value>().unwrap()["error"], "config_changed");
+    assert_eq!(
+        old_hits.load(Ordering::SeqCst),
+        0,
+        "拍照期间识图配置已变更，绝不得向旧目标外发照片"
+    );
+    assert_eq!(
+        new_hits.load(Ordering::SeqCst),
+        0,
+        "拍照期间识图配置已变更，绝不得改发新目标"
+    );
+    assert_eq!(
+        builtin.debug_camera_view_grant_status()["granted"],
+        false,
+        "许可已消费不得退还"
+    );
+    assert_eq!(
+        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
+        1,
+        "配额已预扣不得退还"
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_check_verifies_bilateral_isolation_positive_controls() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+
+    let body: Value = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["ok"], true);
+    let iso = body["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "isolation")
+        .unwrap();
+    assert_eq!(
+        iso["other_device_self_recalled"], true,
+        "隔离验证必须先确认设备 B 能查到自己的记忆"
+    );
+    assert_eq!(
+        iso["other_person_self_recalled"], true,
+        "隔离验证必须先确认说话人 2 能查到自己的记忆"
+    );
+    assert_eq!(iso["other_device_isolated"], true);
+    assert_eq!(iso["other_person_isolated"], true);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn isolated_temp_dir_cleans_up_on_panic() {
+    let recorded = Arc::new(Mutex::new(None::<PathBuf>));
+    let rec_bg = recorded.clone();
+    let res = std::panic::catch_unwind(move || {
+        let dir = IsolatedTempDir::create("moss-ai-test-panic-").unwrap();
+        let p = dir.path().to_path_buf();
+        std::fs::write(p.join("probe.txt"), b"hello").unwrap();
+        *rec_bg.lock().unwrap() = Some(p);
+        panic!("simulated panic before normal cleanup");
+    });
+    assert!(res.is_err());
+    let path = recorded.lock().unwrap().clone().unwrap();
+    assert!(!path.exists(), "panic 展开时临时目录必须已被 Drop 清理");
+}
+
+#[test]
+fn debug_token_generation_blocks_stale_session_and_stale_camera_view_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    // 开启第 1 代调试令牌并签发看图许可
+    let _ = enable_debug_and_get_base(&builtin, temp.path());
+    let gen1 = builtin.current_debug_auth_grant_for_test();
+    builtin.grant_debug_camera_view().unwrap();
+
+    // 关开关后重开（第 2 代令牌），并在第 2 代重新签发看图许可
+    builtin
+        .local_save(&json!({"debug_text_inject_enabled": false}))
+        .unwrap();
+    let _ = enable_debug_and_get_base(&builtin, temp.path());
+    let gen2 = builtin.current_debug_auth_grant_for_test();
+    assert_ne!(gen1.generation, gen2.generation);
+    builtin.grant_debug_camera_view().unwrap();
+
+    // 拿着第 1 代的旧 auth 凭证直调三项执行入口，必须全部被 DebugTestSession 代次核对拒绝，且不消耗第 2 代看图许可
+    let (tx1, rx1) = tokio::sync::watch::channel(false);
+    let err_cam = builtin
+        .execute_debug_camera_capture(
+            gen1,
+            DebugCameraCaptureRequest {
+                source: None,
+                include_image: true,
+                describe: false,
+                question: None,
+                accept_cost: false,
+            },
+            tx1,
+            rx1,
+        )
+        .unwrap_err();
+    assert_eq!(err_cam.http_status, 401);
+    assert_eq!(
+        builtin.debug_camera_view_grant_status()["granted"],
+        true,
+        "旧代请求被拦截后绝不得消费新代的看图许可"
+    );
+
+    let (tx2, rx2) = tokio::sync::watch::channel(false);
+    let err_spk = builtin
+        .execute_debug_speaker_check(gen1, tx2, rx2)
+        .unwrap_err();
+    assert_eq!(err_spk.http_status, 401);
+
+    let (tx3, rx3) = tokio::sync::watch::channel(false);
+    let err_mem = builtin
+        .execute_debug_memory_check(
+            gen1,
+            DebugMemoryCheckRequest {
+                extract: false,
+                accept_cost: false,
+            },
+            tx3,
+            rx3,
+        )
+        .unwrap_err();
+    assert_eq!(err_mem.http_status, 401);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_extract_returns_error_when_colab_secret_read_fails_instead_of_falling_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 账本里配好一个正常 voice_llm，但开启 Colab 并把 app_secrets 里的 Colab 密钥破坏使其读密失败
+    let (llm_url, llm_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "text/event-stream",
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"content": "{\"operations\":[]}"}, "finish_reason": "stop"}]})
+        ),
+        Duration::ZERO,
+    );
+    super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::LocalGateway,
+        &llm_url,
+        Some("sk-fallback-llm"),
+        "llm-fallback",
+        SlotExtras::default(),
+    );
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_colab.enabled = true;
+        s.builtin_colab.url = "https://example.trycloudflare.com".into();
+        Ok(())
+    })
+    .unwrap();
+    {
+        // SQLite 列类型为 BLOB 时 rusqlite get::<String> 返回 InvalidColumnType，真实触发 db.get_secret 失败
+        let db = host.db.lock().unwrap();
+        db.test_execute_batch(&format!(
+            "INSERT OR REPLACE INTO app_secrets(name, value, updated_at) VALUES('{}', X'deadbeef', 1.0);",
+            moss_voice::colab::COLAB_SECRET_NAME
+        ))
+        .unwrap();
+    }
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+    let res = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"extract": true, "accept_cost": true}))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        500,
+        "Colab 密钥读取失败必须直接返回 500 报错，绝不能悄悄回退到账本模型"
+    );
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["error"], "colab_unavailable");
+    assert_eq!(
+        llm_hits.load(Ordering::SeqCst),
+        0,
+        "Colab 密钥读取失败时绝不得向账本模型发出请求"
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_check_aborts_with_config_changed_and_cleans_temp_db_when_registry_changes_mid_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (llm_url, llm_hits) = spawn_fake_openai_server(
+        "200 OK",
+        "text/event-stream",
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"content": "{\"operations\":[]}"}, "finish_reason": "stop"}]})
+        ),
+        Duration::ZERO,
+    );
+    let (llm_url_2, llm_hits_2) = spawn_fake_openai_server(
+        "200 OK",
+        "text/event-stream",
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"content": "{\"operations\":[]}"}, "finish_reason": "stop"}]})
+        ),
+        Duration::ZERO,
+    );
+    super::registry_bridge::test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::LocalGateway,
+        &llm_url,
+        Some("sk-old-mem-llm"),
+        "llm-v1",
+        SlotExtras::default(),
+    );
+
+    // 写入临时库后、提取发网前在中途改动供应商账本，模拟并发配置变更
+    let url2_clone = llm_url_2.clone();
+    *builtin.memory_check_after_write_hook.lock().unwrap() = Some(Arc::new(move |_temp_db, h| {
+        super::registry_bridge::test_bind_quick_slot(
+            h,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &url2_clone,
+            Some("sk-new-mem-llm"),
+            "llm-v2",
+            SlotExtras::default(),
+        );
+    }));
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+    let res = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({"extract": true, "accept_cost": true}))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        409,
+        "账本中途变更必须返回 409 config_changed，绝不发往旧模型"
+    );
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["error"], "config_changed");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("临时测试库已清理"),
+        "账本中途变更退出文案必须按实际清理结果回报：{body}"
+    );
+    assert_eq!(llm_hits.load(Ordering::SeqCst), 0, "旧模型零外发");
+    assert_eq!(llm_hits_2.load(Ordering::SeqCst), 0, "新模型零外发");
+
+    let recorded_dir = builtin
+        .last_memory_temp_dir_for_test
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("必须已创建过临时目录");
+    assert!(
+        !recorded_dir.exists(),
+        "账本中途变更提前返回前必须先释放持库对象并彻底删净临时目录：{}",
+        recorded_dir.display()
+    );
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_check_retries_cleanup_and_honestly_reports_when_temp_dir_stays_locked() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+
+    // 情况 1：前 2 次删除模拟 Windows 句柄占用失败，第 3 次成功 -> 重试删净并返回 temp_db_cleaned=true
+    let transient_attempts = Arc::new(AtomicUsize::new(0));
+    let transient_attempts_bg = transient_attempts.clone();
+    *builtin.memory_temp_dir_remove_override.lock().unwrap() = Some(Arc::new(move |p: &Path| {
+        let n = transient_attempts_bg.fetch_add(1, Ordering::SeqCst);
+        if n < 2 {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated transient file lock",
+            ))
+        } else {
+            std::fs::remove_dir_all(p)
+        }
+    }));
+    let res1 = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(res1.status(), 200);
+    let b1: Value = res1.json().unwrap();
+    assert_eq!(b1["ok"], true, "瞬时占用在重试预算内删净应通过：{b1}");
+    assert_eq!(b1["temp_db_cleaned"], true);
+    assert!(
+        transient_attempts.load(Ordering::SeqCst) >= 3,
+        "必须至少重试 3 次直到删除成功"
+    );
+    let dir1 = builtin
+        .last_memory_temp_dir_for_test
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("情况 1 必须记录临时目录");
+    assert!(!dir1.exists());
+
+    // 情况 2：目录始终处于占用（模拟删除持续失败）-> 必须如实报 ok=false、temp_db_cleaned=false，
+    // 且绝不能在删除失败时提前解除 Drop（析构时必须还会再补删一次）
+    let locked_attempts = Arc::new(AtomicUsize::new(0));
+    let locked_attempts_bg = locked_attempts.clone();
+    *builtin.memory_temp_dir_remove_override.lock().unwrap() = Some(Arc::new(move |_p: &Path| {
+        locked_attempts_bg.fetch_add(1, Ordering::SeqCst);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated persistent db lock",
+        ))
+    }));
+    let res2 = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(res2.status(), 200);
+    let b2: Value = res2.json().unwrap();
+    assert_eq!(b2["ok"], false, "删库失败绝不得报 ok=true：{b2}");
+    assert_eq!(b2["temp_db_cleaned"], false);
+    assert!(
+        b2["cleanup_note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("清理失败"),
+        "cleanup_note 必须如实说明清理失败：{b2}"
+    );
+    assert!(
+        locked_attempts.load(Ordering::SeqCst) >= 3,
+        "重试与 Drop 补删必须多次尝试删除，绝不得一次失败就解除 Drop"
+    );
+    let dir2 = builtin
+        .last_memory_temp_dir_for_test
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("情况 2 必须记录临时目录");
+    assert!(dir2.exists(), "模拟持续占用的目录在测试收尾前仍真实存在");
+    // 清理本测试制造的模拟残留目录
+    let _ = std::fs::remove_dir_all(&dir2);
+
+    // 直接核对 IsolatedTempDir：cleanup_with_retry 失败后绝不解除 Drop，析构时必再补删一次
+    let direct_calls = Arc::new(AtomicUsize::new(0));
+    let direct_calls_bg = direct_calls.clone();
+    let direct_path = {
+        let mut dir = IsolatedTempDir::create("moss-ai-test-drop-")
+            .unwrap()
+            .with_remove_override(Some(Arc::new(move |_p: &Path| {
+                direct_calls_bg.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            })));
+        let p = dir.path().to_path_buf();
+        assert!(!dir.cleanup_with_retry(Duration::from_millis(45), None));
+        let calls_after_retry = direct_calls.load(Ordering::SeqCst);
+        assert!(calls_after_retry >= 2);
+        drop(dir);
+        assert_eq!(
+            direct_calls.load(Ordering::SeqCst),
+            calls_after_retry + 1,
+            "cleanup_with_retry 失败时绝不能解除 Drop，析构必须再尝试补删一次"
+        );
+        p
+    };
+    let _ = std::fs::remove_dir_all(&direct_path);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_check_fails_isolation_and_delete_when_search_errors_instead_of_faking_pass() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 写入成功后删掉临时库 FTS 触发器与 FTS 虚表，使 delete 仍能成功而 service.search 返回 SQL 错误
+    *builtin.memory_check_after_write_hook.lock().unwrap() = Some(Arc::new(|temp_db, _host| {
+        temp_db
+            .lock()
+            .unwrap()
+            .test_execute_batch(
+                "DROP TRIGGER IF EXISTS context_memories_fts_ai;
+                 DROP TRIGGER IF EXISTS context_memories_fts_ad;
+                 DROP TRIGGER IF EXISTS context_memories_fts_au;
+                 DROP TABLE IF EXISTS context_memories_fts;",
+            )
+            .unwrap();
+    }));
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+    let res = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: Value = res.json().unwrap();
+    assert_eq!(
+        body["ok"], false,
+        "查询报错绝不得被当成已隔离/已遗忘而通过：{body}"
+    );
+    let steps = body["steps"].as_array().unwrap();
+    let iso = steps.iter().find(|s| s["key"] == "isolation").unwrap();
+    assert_eq!(iso["ok"], false, "查询失败时 isolation 必须判失败：{iso}");
+    assert_eq!(iso["other_device_isolated"], false);
+    assert_eq!(iso["other_person_isolated"], false);
+    assert!(
+        iso["error"].as_str().is_some_and(|e| e.contains("失败")),
+        "isolation 必须汇报具体查询错误：{iso}"
+    );
+
+    let del = steps
+        .iter()
+        .find(|s| s["key"] == "delete_and_forget")
+        .unwrap();
+    assert_eq!(
+        del["ok"], false,
+        "删后查询报错时 delete_and_forget 必须判失败：{del}"
+    );
+    assert_eq!(del["device_deleted_and_forgotten"], false);
+    assert_eq!(del["person_deleted_and_forgotten"], false);
+    assert!(
+        del["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("删后复查失败")),
+        "delete_and_forget 必须汇报删后查询错误：{del}"
+    );
+
+    let recorded_dir = builtin
+        .last_memory_temp_dir_for_test
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("必须已创建过临时目录");
+    assert!(!recorded_dir.exists(), "查询报错后临时目录仍须彻底删净");
+    assert_eq!(body["temp_db_cleaned"], true);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn memory_check_fails_recall_when_retriever_times_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 短时占用临时库锁 220ms 并把外层检索超时设为 40ms，确定性触发真实 ContextRetriever 超时
+    // 且让超时后的后台 spawn_blocking 任务短暂持有临时库 Arc，同时验证 M1 收尾等待释放并删净临时目录
+    *builtin.memory_retriever_timeout_override.lock().unwrap() = Some(Duration::from_millis(40));
+    *builtin.memory_check_after_write_hook.lock().unwrap() = Some(Arc::new(|temp_db, _host| {
+        let db_bg = Arc::clone(temp_db);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _guard = db_bg.lock().unwrap();
+            let _ = tx.send(());
+            std::thread::sleep(Duration::from_millis(220));
+        });
+        let _ = rx.recv();
+    }));
+
+    let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
+    let client = blocking_client();
+    let res = client
+        .post(format!("{base}/debug/v1/memory/check"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["ok"], false, "检索超时必须判不通过：{body}");
+    let steps = body["steps"].as_array().unwrap();
+    let recall = steps.iter().find(|s| s["key"] == "recall").unwrap();
+    assert_eq!(recall["ok"], false, "recall 步骤必须判失败：{recall}");
+    assert!(
+        recall["error"].as_str().is_some_and(|e| e.contains("超时")),
+        "recall 必须写明检索超时原因：{recall}"
+    );
+    // 即使 recall 的后台检索任务曾超时，收尾等待释放句柄后临时目录仍须彻底清理干净
+    assert_eq!(body["temp_db_cleaned"], true);
+    let recorded_dir = builtin
+        .last_memory_temp_dir_for_test
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("必须已创建过临时目录");
+    assert!(!recorded_dir.exists(), "检索超时后临时目录仍须彻底删净");
+
+    builtin.shutdown();
+}
+
+#[test]
+fn speaker_shared_scoring_matches_calibrate_bit_identically() {
+    // 构造 3 组非均匀浮点向量，确认抽成共用函数后 calibrate 与逐人统计数值逐位一致
+    let make_vec = |seed: usize| -> Vec<f32> {
+        let mut v = vec![0.0_f32; 192];
+        for (i, slot) in v.iter_mut().enumerate() {
+            *slot = if i % 3 == seed % 3 {
+                0.73 + (i as f32) * 0.0011
+            } else {
+                0.02 * ((i + seed) % 5) as f32
+            };
+        }
+        v
+    };
+    let templates = vec![
+        SpeakerTemplate {
+            id: "sp-1".into(),
+            revision: 1,
+            embedding: make_vec(0),
+        },
+        SpeakerTemplate {
+            id: "sp-2".into(),
+            revision: 1,
+            embedding: make_vec(1),
+        },
+    ];
+    let mut clips_by_id: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
+    let mut samples = Vec::new();
+    for (idx, t) in templates.iter().enumerate() {
+        let mut clips = Vec::new();
+        for j in 0..3 {
+            let mut c = make_vec(idx);
+            c[j * 7 + 1] += 0.015;
+            clips.push(c.clone());
+            samples.push(CalibrationSample {
+                speaker_id: t.id.clone(),
+                embedding: c,
+            });
+        }
+        clips_by_id.insert(t.id.clone(), clips);
+    }
+
+    // 与抽离前的逐行公式对照，确认 threshold / margin / max_impostor_score 逐位一致
+    let report = calibrate(&templates, &samples).expect("应成功标定");
+    let expected_norm = |v: &[f32]| -> Vec<f32> {
+        let n = v
+            .iter()
+            .map(|x| f64::from(*x) * f64::from(*x))
+            .sum::<f64>()
+            .sqrt();
+        v.iter().map(|x| (f64::from(*x) / n) as f32).collect()
+    };
+    let norm_t: Vec<(&str, Vec<f32>)> = templates
+        .iter()
+        .map(|t| (t.id.as_str(), expected_norm(&t.embedding)))
+        .collect();
+    let mut expected_max_imp = -1.0_f32;
+    for s in &samples {
+        let nv = expected_norm(&s.embedding);
+        for (tid, te) in &norm_t {
+            if *tid != s.speaker_id.as_str() {
+                let sc = nv
+                    .iter()
+                    .zip(te)
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    .clamp(-1., 1.);
+                expected_max_imp = expected_max_imp.max(sc);
+            }
+        }
+    }
+    let expected_threshold = (expected_max_imp + 0.05_f32).max(0.5_f32);
+    assert_eq!(
+        report.max_impostor_score.to_bits(),
+        expected_max_imp.to_bits(),
+        "max_impostor_score 必须逐位一致"
+    );
+    assert_eq!(
+        report.threshold.to_bits(),
+        expected_threshold.to_bits(),
+        "threshold 必须逐位一致"
+    );
+    assert_eq!(report.margin.to_bits(), 0.05_f32.to_bits());
+
+    let stats = compute_anonymous_per_person_stats(
+        &templates,
+        &clips_by_id,
+        report.threshold,
+        report.margin,
+    );
+    assert_eq!(stats.len(), 2);
+    let total_acc: u64 = stats
+        .iter()
+        .map(|s| s["genuine_accepted"].as_u64().unwrap())
+        .sum();
+    let total_fa: u64 = stats
+        .iter()
+        .map(|s| s["false_accepts"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total_acc as usize, report.genuine_accepted);
+    assert_eq!(total_fa as usize, report.false_accepts);
 }

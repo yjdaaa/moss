@@ -2107,6 +2107,52 @@ test("感知测试 #4：voice.memory 隔离验证与 --extract 费用门禁及�
   }
 });
 
+test("感知测试 #5（M1）：voice.memory 返回 ok:false 且 temp_db_cleaned:false 时不得谎称临时库已清理", async () => {
+  const rtDir = makeTempDir("moss-senses-mem-uncleaned-");
+  const server = await startFakeDebugServer((rec, _req, res) => {
+    if (rec.path === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sensesManifestFixture()));
+      return;
+    }
+    if (rec.path === "/debug/v1/memory/check") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          total_ms: 52,
+          temp_db_cleaned: false,
+          formal_store: { checked: true, readonly: true, db_exists: true, retrieval_enabled: false, extraction_enabled: false, active_memories_count: 1, total_rows_count: 1, query_ms: 1 },
+          steps: [
+            { key: "migrate_and_init", ok: true, elapsed_ms: 10 },
+            { key: "write", ok: true, elapsed_ms: 5 },
+            { key: "recall", ok: true, elapsed_ms: 5 },
+            { key: "isolation", ok: true, elapsed_ms: 5 },
+            { key: "delete_and_forget", ok: true, elapsed_ms: 5 },
+          ],
+          extract: null,
+          quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    writeFakeDebugRuntime(rtDir, server.port);
+    const res = await executeAiTest(["run", "voice.memory", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(res.exitCode, 1);
+    assert.equal(res.payload.status, "failed");
+    assert.doesNotMatch(res.reportMd, /并已清理/, "temp_db_cleaned=false 时报告绝不得写死“并已清理”");
+    assert.match(res.reportMd, /清理失败|未清理/);
+  } finally {
+    await server.close();
+    rmSync(rtDir, { recursive: true, force: true });
+  }
+});
+
 test("契约校验 #7（S6）：ai.chain 支持 source=local_gateway 并标注无法确认是否在本机，非法 source 判 contract_mismatch", async () => {
   const okGw = await runContractCase({
     path: "/debug/v1/voice/chain-test",

@@ -510,6 +510,12 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 camera_test_overrides: Mutex::new(None),
                 #[cfg(test)]
                 last_memory_temp_dir_for_test: Mutex::new(None),
+                #[cfg(test)]
+                memory_temp_dir_remove_override: Mutex::new(None),
+                #[cfg(test)]
+                memory_check_after_write_hook: Mutex::new(None),
+                #[cfg(test)]
+                memory_retriever_timeout_override: Mutex::new(None),
                 helper: Mutex::new(None),
                 speech_worker: Mutex::new(None),
                 audiocpp_worker: Mutex::new(None),

@@ -3,10 +3,11 @@
 //! - `POST /debug/v1/speaker/check`：声纹只读核验（内存重算或如实返回上次标定结果，绝不写库、绝不授权）；
 //! - `POST /debug/v1/memory/check`：临时目录新库真实迁移/写入/检索/隔离/删除与可选真实提取，正式库纯只读。
 //!
-//! 全部复用 `ai_test.rs` 的 `DebugApiGate`、单飞互斥锁、激光/对话互斥、24 小时 100 次预扣配额、取消通道与脱敏工具。
+//! 全部经由 `ai_test.rs` 的 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口统一完成令牌代次核对、
+//! 单飞锁、激光/对话互斥、取消登记与配额预扣。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,7 +27,8 @@ use moss_voice::settings::{VoiceCameraDefault, VoiceCameraSource};
 use moss_voice_providers::ChatMessage;
 use moss_voice_providers::openai::OpenAiLlm;
 use moss_voice_providers::vision::{OpenAiVision, VisionFailure, VisionProvider};
-use moss_voice_server::context::retrieve::fast_query;
+use moss_voice_server::context::retrieve::{ContextRetriever, fast_query};
+use moss_voice_server::context::service::ContextService;
 use moss_voice_server::context::{
     AccessContext, Category, MemoryDraft, ScopeKey, ScopeKind, Source, SourceKind, TrustedScope,
     Verification,
@@ -34,7 +36,8 @@ use moss_voice_server::context::{
 use moss_voice_server::debug_api::DebugAuthGrant;
 use moss_voice_server::person_context::{
     CALIBRATION_MIN_CLIPS, CALIBRATION_MIN_PEOPLE, CalibrationSample, PersonScope, SpeakerTemplate,
-    calibrate,
+    calibrate, classify_template_scores, normalize_embedding_192,
+    score_embedding_against_templates,
 };
 use moss_voice_server::{LAN_CAPTURE_TIMEOUT, ToolContext, USB_CAPTURE_TIMEOUT};
 use serde::Deserialize;
@@ -51,23 +54,25 @@ use super::*;
 pub(super) const CAMERA_VIEW_GRANT_TTL_SECS: u64 = 300;
 const MAX_CAMERA_QUESTION_CHARS: usize = 200;
 const DEFAULT_CAMERA_DESCRIBE_QUESTION: &str = "请简洁描述画面里的主要物体、文字和光线情况。";
+const TEMP_CLEANUP_RETRY_BUDGET: Duration = Duration::from_millis(1000);
+const TEMP_CLEANUP_RETRY_STEP: Duration = Duration::from_millis(20);
+const DEFAULT_MEMORY_RETRIEVER_TIMEOUT: Duration = Duration::from_secs(5);
 
 // ---------- 画面质量阈值常量与依据 ----------
 //
 // 1. `MIN_VALID_EDGE = 16`：至少 16×16 像素，过滤异常截断或占位小图。
-// 2. `MIN_MEAN_LUMA = 12.0` 与 `DARK_PIXEL_LEVEL = 16`（BT.601 标称黑电平 16/255，约 6.3% 亮度）：
-//    镜头盖遮挡、传感器暗电流或全黑无光环境的 8-bit 灰度均值通常 < 10；正常暗室内可见画面均值一般在 20 以上。
-//    当平均亮度 < 12.0，或平均亮度 < 18.0 且 >= 95% 像素处于黑电平 <= 16 时，判为近乎全黑（`too_dark`）。
+// 2. `MIN_MEAN_LUMA = 12.0`、`DARK_PIXEL_LEVEL = 16`（ITU-R BT.601 黑电平 16/255）与 `DARK_MAX_LUMA_STDDEV = 12.0`：
+//    镜头盖遮挡或全黑无光时平均亮度极低且全画面明暗差极低（标准差通常 < 5）；而暗背景加亮物体（如夜间
+//    工作台亮斑/标牌）虽平均亮度低但明暗差大（stddev >> 12），只有同时满足“均值低且明暗差低”才判全黑。
 // 3. `MIN_LUMA_STDDEV = 3.0` 与 `MIN_LAPLACIAN_FOR_LOW_STDDEV = 1.5`：
-//    真实场景即使对准浅色墙面也存在光照梯度与传感噪声，灰度标准差通常 >= 8；纯色帧、全白过曝（均值 > 243 且方差极低）
-//    或紧贴遮挡的标准差通常 < 2.0 且 4-邻域拉普拉斯方差（Pech-Pacheco et al., 2000）接近 0。
-//    当标准差 < 3.0，或标准差 < 5.0 且拉普拉斯方差 < 1.5 时，判为近乎纯色/无纹理（`uniform_or_blank`）。
-// 4. `LOW_SHARPNESS_WARNING_LAPLACIAN = 15.0`：有明暗对比但边缘梯度偏低时给出非阻断对焦提示，不误杀正常柔焦画面。
+//    纯色/白屏/过曝或紧贴遮挡的标准差通常 < 2.0、4-邻域拉普拉斯方差（Pech-Pacheco et al., 2000）接近 0。
+// 4. `LOW_SHARPNESS_WARNING_LAPLACIAN = 15.0`：有对比但边缘梯度偏低时仅给非阻断对焦提示。
 const MIN_VALID_EDGE: u32 = 16;
 const MIN_MEAN_LUMA: f64 = 12.0;
 const LOW_LUMA_WITH_DARK_RATIO: f64 = 18.0;
 const DARK_PIXEL_LEVEL: u8 = 16;
 const MAX_DARK_RATIO_WITH_LOW_LUMA: f64 = 0.95;
+const DARK_MAX_LUMA_STDDEV: f64 = 12.0;
 const MIN_LUMA_STDDEV: f64 = 3.0;
 const LOW_STDDEV_WITH_FLAT_LAPLACIAN: f64 = 5.0;
 const MIN_LAPLACIAN_FOR_LOW_STDDEV: f64 = 1.5;
@@ -78,9 +83,13 @@ const LOW_SHARPNESS_WARNING_LAPLACIAN: f64 = 15.0;
 pub(super) const MEMORY_EXTRACT_TEST_USER_UTTERANCE: &str = "【测试输入】请记住我的两个长期习惯：我平时雕刻最常用三毫米椴木胶合板，而且以后回答尽量简短先说结论。";
 const MEMORY_EXTRACT_TEST_ASSISTANT_REPLY: &str = "好的，我已记下这段测试输入里的两条长期习惯。";
 
-/// 跨平台独占临时目录守卫（零新增生产依赖：`getrandom` 随机后缀 + `create_dir` 原子创建 + Unix `0700` + `Drop` 必清理）。
+/// 跨平台独占临时目录守卫（零新增生产依赖：`getrandom` 随机后缀 + `create_dir` 原子创建 + Unix `0700`）。
+/// 只有确认彻底删净（`!path.exists()`）后才标记 `cleaned = true` 解除 `Drop`；删失败时不解除 `Drop`，析构时再补删。
 struct IsolatedTempDir {
     path: PathBuf,
+    cleaned: bool,
+    #[cfg(test)]
+    remove_override: Option<Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>>,
 }
 
 impl IsolatedTempDir {
@@ -101,7 +110,12 @@ impl IsolatedTempDir {
                             std::fs::Permissions::from_mode(0o700),
                         );
                     }
-                    return Ok(Self { path: candidate });
+                    return Ok(Self {
+                        path: candidate,
+                        cleaned: false,
+                        #[cfg(test)]
+                        remove_override: None,
+                    });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(format!("创建临时目录失败：{err}")),
@@ -110,25 +124,71 @@ impl IsolatedTempDir {
         Err("多次尝试仍无法创建唯一临时目录".into())
     }
 
-    fn path(&self) -> &std::path::Path {
+    #[cfg(test)]
+    fn with_remove_override(
+        mut self,
+        ov: Option<Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>>,
+    ) -> Self {
+        self.remove_override = ov;
+        self
+    }
+
+    fn path(&self) -> &Path {
         &self.path
     }
 
-    fn close(self) -> std::io::Result<()> {
-        let path = self.path.clone();
-        std::mem::forget(self);
-        if path.exists() {
-            std::fs::remove_dir_all(&path)
+    fn try_remove_once(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(ref ov) = self.remove_override {
+            return ov(&self.path);
+        }
+        if self.path.exists() {
+            std::fs::remove_dir_all(&self.path)
         } else {
             Ok(())
+        }
+    }
+
+    /// 先等待超时后的后台临时库任务释放句柄，再限时重试删除目录（应对 Windows 句柄释放延迟）；
+    /// 仅在确认无残留句柄且目录不再存在时才解除 `Drop`，删除失败时保留 `Drop` 以便析构补删。
+    fn cleanup_with_retry(
+        &mut self,
+        budget: Duration,
+        db_holder: Option<&std::sync::Weak<Mutex<laser_runtime::RuntimeDb>>>,
+    ) -> bool {
+        if self.cleaned {
+            return true;
+        }
+        let deadline = Instant::now() + budget;
+        if let Some(weak) = db_holder {
+            while weak.strong_count() > 0 && Instant::now() < deadline {
+                std::thread::sleep(TEMP_CLEANUP_RETRY_STEP);
+            }
+        }
+        loop {
+            let released = db_holder.is_none_or(|w| w.strong_count() == 0);
+            if released && self.try_remove_once().is_ok() && !self.path.exists() {
+                self.cleaned = true;
+                return true;
+            }
+            if Instant::now() >= deadline {
+                if !released {
+                    let _ = self.try_remove_once();
+                }
+                return false;
+            }
+            std::thread::sleep(TEMP_CLEANUP_RETRY_STEP);
         }
     }
 }
 
 impl Drop for IsolatedTempDir {
     fn drop(&mut self) {
-        if self.path.exists() {
-            let _ = std::fs::remove_dir_all(&self.path);
+        if !self.cleaned {
+            let _ = self.try_remove_once();
+            if !self.path.exists() {
+                self.cleaned = true;
+            }
         }
     }
 }
@@ -199,6 +259,7 @@ impl FrameQualityReport {
                 "low_luma_with_dark_ratio": LOW_LUMA_WITH_DARK_RATIO,
                 "dark_pixel_level": DARK_PIXEL_LEVEL,
                 "max_dark_ratio_with_low_luma": MAX_DARK_RATIO_WITH_LOW_LUMA,
+                "dark_max_luma_stddev": DARK_MAX_LUMA_STDDEV,
                 "min_luma_stddev": MIN_LUMA_STDDEV,
                 "low_stddev_with_flat_laplacian": LOW_STDDEV_WITH_FLAT_LAPLACIAN,
                 "min_laplacian_for_low_stddev": MIN_LAPLACIAN_FOR_LOW_STDDEV,
@@ -272,27 +333,23 @@ fn analyze_captured_jpeg(jpeg_bytes: &[u8]) -> FrameQualityReport {
         }
     }
     let mean_luma = sum_y / total_pixels;
-    let variance_y = (sum_y2 / total_pixels - mean_luma * mean_luma).max(0.0);
-    let luma_stddev = variance_y.sqrt();
+    let luma_stddev = (sum_y2 / total_pixels - mean_luma * mean_luma)
+        .max(0.0)
+        .sqrt();
     let dark_pixel_ratio = (dark_count as f64) / total_pixels;
 
-    // 4-邻域离散拉普拉斯算子方差（边缘清晰度指标，纯色画面恒为 0）
-    let width = w as usize;
-    let height = h as usize;
+    let (width, height) = (w as usize, h as usize);
     let mut lap_sum = 0.0_f64;
     let mut lap_sum2 = 0.0_f64;
     let mut lap_n = 0u64;
     for y in 1..(height - 1) {
-        let row = y * width;
-        let up = (y - 1) * width;
-        let down = (y + 1) * width;
+        let (row, up, down) = (y * width, (y - 1) * width, (y + 1) * width);
         for x in 1..(width - 1) {
-            let center = i32::from(raw[row + x]);
             let lap = i32::from(raw[up + x])
                 + i32::from(raw[down + x])
                 + i32::from(raw[row + x - 1])
                 + i32::from(raw[row + x + 1])
-                - 4 * center;
+                - 4 * i32::from(raw[row + x]);
             let lf = f64::from(lap);
             lap_sum += lf;
             lap_sum2 += lf * lf;
@@ -307,10 +364,12 @@ fn analyze_captured_jpeg(jpeg_bytes: &[u8]) -> FrameQualityReport {
         0.0
     };
 
-    if mean_luma < MIN_MEAN_LUMA
-        || (mean_luma < LOW_LUMA_WITH_DARK_RATIO
-            && dark_pixel_ratio >= MAX_DARK_RATIO_WITH_LOW_LUMA)
-    {
+    // 平均亮度低且明暗差极低才判“近乎全黑”，避免误杀暗背景加亮物体的有效画面
+    let is_near_black = luma_stddev < DARK_MAX_LUMA_STDDEV
+        && (mean_luma < MIN_MEAN_LUMA
+            || (mean_luma < LOW_LUMA_WITH_DARK_RATIO
+                && dark_pixel_ratio >= MAX_DARK_RATIO_WITH_LOW_LUMA));
+    if is_near_black {
         return FrameQualityReport {
             ok: false,
             status: "too_dark",
@@ -319,8 +378,9 @@ fn analyze_captured_jpeg(jpeg_bytes: &[u8]) -> FrameQualityReport {
             dark_pixel_ratio,
             sharpness_laplacian_var,
             reason: Some(format!(
-                "画面近乎全黑（平均亮度 {:.1}/255，暗像素占比 {:.1}%），可能镜头被遮挡、镜头盖未打开或环境无光",
+                "画面近乎全黑（平均亮度 {:.1}/255，明暗差 {:.2}，暗像素占比 {:.1}%），可能镜头被遮挡、镜头盖未打开或环境无光",
                 mean_luma,
+                luma_stddev,
                 dark_pixel_ratio * 100.0
             )),
             warning: None,
@@ -385,8 +445,7 @@ impl WatchToAtomicCancelGuard {
         let flag = Arc::new(AtomicBool::new(already));
         let done = Arc::new(AtomicBool::new(already));
         if !already {
-            let flag_bg = flag.clone();
-            let done_bg = done.clone();
+            let (flag_bg, done_bg) = (flag.clone(), done.clone());
             let _ = std::thread::Builder::new()
                 .name("moss-debug-cam-cancel".into())
                 .spawn(move || {
@@ -413,33 +472,7 @@ impl Drop for WatchToAtomicCancelGuard {
     }
 }
 
-#[derive(Debug, Clone)]
-struct UsbCameraProbeState {
-    enabled: bool,
-    bound: bool,
-    device_id: String,
-    permission: CameraPermission,
-    connected_external: bool,
-    builtin_blocked: bool,
-    ready: bool,
-    code: Option<&'static str>,
-    http_status: u16,
-    reason: Option<String>,
-    next_step: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct LanCameraProbeState {
-    enabled: bool,
-    configured: bool,
-    ready: bool,
-    code: Option<&'static str>,
-    http_status: u16,
-    reason: Option<String>,
-    next_step: Option<String>,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedVisionPlan {
     Local {
         model: String,
@@ -454,7 +487,18 @@ enum ResolvedVisionPlan {
     },
 }
 
-// ---------- Axum 路由入口 ----------
+enum MemoryTempOutcome {
+    Completed {
+        all_ok: bool,
+        steps: Vec<Value>,
+        extract_summary: Value,
+    },
+    Cancelled,
+    ConfigChanged,
+    MigrateFailed(String),
+}
+
+// ---------- Axum 路由入口（统一经 VerifiedDebugBytes 核对令牌代次） ----------
 
 pub(super) async fn post_camera_capture(
     State(state): State<HostAiTestState>,
@@ -464,9 +508,7 @@ pub(super) async fn post_camera_capture(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let auth = verified.auth;
-    let body = verified.bytes;
-    let req: DebugCameraCaptureRequest = if body.is_empty() {
+    let req: DebugCameraCaptureRequest = if verified.bytes.is_empty() {
         DebugCameraCaptureRequest {
             source: None,
             include_image: false,
@@ -475,7 +517,7 @@ pub(super) async fn post_camera_capture(
             accept_cost: false,
         }
     } else {
-        match serde_json::from_slice(&body) {
+        match serde_json::from_slice(&verified.bytes) {
             Ok(parsed) => parsed,
             Err(err) => {
                 return DebugApiReject::new(
@@ -489,12 +531,10 @@ pub(super) async fn post_camera_capture(
             }
         }
     };
-
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
-
     match tokio::task::spawn_blocking(move || {
-        builtin.execute_debug_camera_capture(auth, req, cancel_tx, cancel_rx)
+        builtin.execute_debug_camera_capture(verified.auth, req, cancel_tx, cancel_rx)
     })
     .await
     {
@@ -519,10 +559,8 @@ pub(super) async fn post_speaker_check(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let auth = verified.auth;
-    let body = verified.bytes;
-    if !body.is_empty()
-        && let Err(err) = serde_json::from_slice::<DebugSpeakerCheckRequest>(&body)
+    if !verified.bytes.is_empty()
+        && let Err(err) = serde_json::from_slice::<DebugSpeakerCheckRequest>(&verified.bytes)
     {
         return DebugApiReject::new(
             400,
@@ -533,12 +571,10 @@ pub(super) async fn post_speaker_check(
         )
         .into_response();
     }
-
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
-
     match tokio::task::spawn_blocking(move || {
-        builtin.execute_debug_speaker_check(auth, cancel_tx, cancel_rx)
+        builtin.execute_debug_speaker_check(verified.auth, cancel_tx, cancel_rx)
     })
     .await
     {
@@ -563,15 +599,13 @@ pub(super) async fn post_memory_check(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let auth = verified.auth;
-    let body = verified.bytes;
-    let req: DebugMemoryCheckRequest = if body.is_empty() {
+    let req: DebugMemoryCheckRequest = if verified.bytes.is_empty() {
         DebugMemoryCheckRequest {
             extract: false,
             accept_cost: false,
         }
     } else {
-        match serde_json::from_slice(&body) {
+        match serde_json::from_slice(&verified.bytes) {
             Ok(parsed) => parsed,
             Err(err) => {
                 return DebugApiReject::new(
@@ -585,12 +619,10 @@ pub(super) async fn post_memory_check(
             }
         }
     };
-
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
-
     match tokio::task::spawn_blocking(move || {
-        builtin.execute_debug_memory_check(auth, req, cancel_tx, cancel_rx)
+        builtin.execute_debug_memory_check(verified.auth, req, cancel_tx, cancel_rx)
     })
     .await
     {
@@ -619,8 +651,7 @@ impl BuiltinVoice {
             return None;
         }
         let token = snap.token.as_deref().filter(|t| !t.is_empty())?;
-        let now = unix_now_secs();
-        if snap.expires_at <= now {
+        if snap.expires_at <= unix_now_secs() {
             return None;
         }
         Some((
@@ -630,15 +661,13 @@ impl BuiltinVoice {
         ))
     }
 
-    /// 清除内存中的「允许 AI 看下一张照片」一次性许可（关开关、24h 到期或重开开关时调用）。
     pub(super) fn clear_debug_camera_view_grant(&self) {
         if let Ok(mut slot) = self.debug_camera_view_grant.lock() {
             *slot = None;
         }
     }
 
-    /// 仅供桌面主窗口 Tauri 命令 `voice_debug_camera_view_grant` 调用：
-    /// 签发一次性 5 分钟有效内存许可，绑定当前调试令牌代次，允许下一次本机 AI 摄像头请求返回图片或送识图模型。
+    /// 仅供桌面主窗口 Tauri 命令 `voice_debug_camera_view_grant` 调用：签发 5 分钟一次性内存许可。
     pub fn grant_debug_camera_view(&self) -> Result<Value, CenterError> {
         let Some(active) = self.sync_debug_inject_expiry() else {
             return Err(CenterError::new(
@@ -666,22 +695,22 @@ impl BuiltinVoice {
                 "本机 AI 调试令牌即将到期，请先重新开启调试开关",
             ));
         }
-        let grant = CameraViewGrant {
-            generation,
-            token_sha256: fp,
-            granted_at: now,
-            expires_at,
-        };
         if let Ok(mut slot) = self.debug_camera_view_grant.lock() {
-            *slot = Some(grant);
+            *slot = Some(CameraViewGrant {
+                generation,
+                token_sha256: fp,
+                granted_at: now,
+                expires_at,
+            });
         }
         Ok(self.status())
     }
 
-    /// 检查内存中的看图许可是否仍有效且匹配当前活跃令牌（以及可选的请求令牌代次）；失效则顺手清空。
-    fn peek_valid_debug_camera_view_grant(
+    /// 检查并按需消费内存中的一次性看图许可（统一校验当前令牌代次、指纹与 5 分钟有效期）。
+    fn access_debug_camera_view_grant(
         &self,
         expected_auth: Option<DebugAuthGrant>,
+        consume: bool,
     ) -> Option<CameraViewGrant> {
         let Some((active_gen, fp, _)) = self.active_debug_token_identity() else {
             self.clear_debug_camera_view_grant();
@@ -692,19 +721,19 @@ impl BuiltinVoice {
         }
         let now = unix_now_secs();
         let mut slot = self.debug_camera_view_grant.lock().ok()?;
-        if let Some(grant) = slot.as_ref() {
-            if grant.generation == active_gen && grant.token_sha256 == fp && grant.expires_at > now
-            {
-                return Some(grant.clone());
-            }
+        let valid = slot.as_ref().is_some_and(|g| {
+            g.generation == active_gen && g.token_sha256 == fp && g.expires_at > now
+        });
+        if valid {
+            if consume { slot.take() } else { slot.clone() }
+        } else {
             *slot = None;
+            None
         }
-        None
     }
 
-    /// 只读查看当前一次性看图许可状态（过期或令牌变更时顺手清理）。
     pub(super) fn debug_camera_view_grant_status(&self) -> Value {
-        match self.peek_valid_debug_camera_view_grant(None) {
+        match self.access_debug_camera_view_grant(None, false) {
             Some(grant) => json!({
                 "granted": true,
                 "granted_at": grant.granted_at,
@@ -720,258 +749,139 @@ impl BuiltinVoice {
         }
     }
 
-    /// 原子消费一次性看图许可：仅在存在未过期且匹配 `auth` 代次与当前调试令牌的许可时放行并立即清空；失败不退还。
     fn consume_debug_camera_view_grant(&self, auth: DebugAuthGrant) -> Result<(), DebugApiReject> {
         self.verify_debug_auth_grant(auth)?;
-        let Some((active_gen, fp, _)) = self.active_debug_token_identity() else {
-            self.clear_debug_camera_view_grant();
+        if self
+            .access_debug_camera_view_grant(Some(auth), true)
+            .is_some()
+        {
+            return Ok(());
+        }
+        Err(DebugApiReject::new(
+            403,
+            "camera_view_consent_required",
+            "尚未获得查看照片许可，或 5 分钟许可已过期 / 已被前一次请求消耗，已拒绝拍照与识图",
+            "请用户在 MOSS 桌面端「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」（5 分钟有效、仅限单次）后再重试。",
+            false,
+        ))
+    }
+
+    // ---------- A. 摄像头只读探测与执行 ----------
+
+    fn check_debug_usb_camera(
+        &self,
+        vc: &moss_voice::settings::BuiltinVoiceCameras,
+    ) -> Result<String, DebugApiReject> {
+        let device_id = vc.usb_device_id.trim();
+        if !vc.usb_enabled {
             return Err(DebugApiReject::new(
-                403,
-                "debug_disabled",
-                "本机 AI 调试开关已关闭或令牌已过期，照片查看许可已作废",
-                "请在 MOSS 桌面端「AI 中心 › AI 测试与验收」重新开启调试开关并点击「允许 AI 看下一张照片」。",
-                false,
-            ));
-        };
-        if active_gen != auth.generation {
-            return Err(DebugApiReject::new(
-                401,
-                "unauthorized",
-                "当前请求使用的旧调试令牌已失效，照片查看许可已作废",
-                "请使用最新调试令牌并在桌面重新授权后再试。",
+                409,
+                "camera_usb_disabled",
+                "外置 USB 摄像头未开启授权",
+                "请在 MOSS 桌面端「摄像头 › 本机摄像头」选定外置 USB 摄像头并开启允许使用（绝不使用电脑内置或虚拟摄像头）。",
                 false,
             ));
         }
-        let now = unix_now_secs();
-        let taken = self
-            .debug_camera_view_grant
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
-        match taken {
-            Some(grant)
-                if grant.generation == auth.generation
-                    && grant.token_sha256 == fp
-                    && grant.expires_at > now =>
-            {
-                Ok(())
+        if device_id.is_empty() {
+            return Err(DebugApiReject::new(
+                409,
+                "camera_not_configured",
+                "已开启外置 USB 摄像头，但尚未选定具体外置 USB 设备",
+                "请插好外置 USB 摄像头并在 MOSS 桌面端「摄像头 › 本机摄像头」确认选定它（AI 不会代选或调用电脑内置摄像头）。",
+                false,
+            ));
+        }
+        match self.usb_camera_permission_status() {
+            CameraPermission::Authorized => {}
+            CameraPermission::Unsupported => {
+                return Err(DebugApiReject::new(
+                    409,
+                    "camera_unsupported_platform",
+                    "当前系统不支持原生外置 USB 摄像头采集",
+                    "可在桌面端「摄像头 › 局域网视频」配置局域网 MJPEG 摄像头。",
+                    false,
+                ));
             }
-            _ => Err(DebugApiReject::new(
+            CameraPermission::NotDetermined => {
+                return Err(DebugApiReject::new(
+                    403,
+                    "camera_permission_not_determined",
+                    "系统尚未授予 MOSS 摄像头权限（AI 调试入口绝不弹出系统权限框）",
+                    "请用户在 MOSS 桌面主窗口「摄像头」页触发并完成系统摄像头授权后再测。",
+                    false,
+                ));
+            }
+            CameraPermission::Denied | CameraPermission::Restricted => {
+                return Err(DebugApiReject::new(
+                    403,
+                    "camera_permission_denied",
+                    "系统摄像头权限被拒绝或受限",
+                    "请在操作系统隐私与安全设置中允许 MOSS 访问摄像头后重试。",
+                    false,
+                ));
+            }
+        }
+        let devices = self.usb_camera_list_devices().map_err(|err| {
+            let mapped = map_local_camera_error(err);
+            DebugApiReject::new(
+                500,
+                "camera_list_failed",
+                scrub_and_truncate_debug_text(
+                    &mapped.to_spoken_zh(moss_voice_server::HostCameraKind::Usb),
+                    200,
+                ),
+                "请检查本机外置 USB 摄像头连接状态后重试。",
+                false,
+            )
+        })?;
+        match find_device_by_id(&devices, device_id) {
+            Some(dev) if dev.kind.is_external_usb() => Ok(device_id.to_owned()),
+            Some(_) => Err(DebugApiReject::new(
                 403,
-                "camera_view_consent_required",
-                "尚未获得查看照片许可，或 5 分钟许可已过期 / 已被前一次请求消耗，已拒绝拍照与识图",
-                "请用户在 MOSS 桌面端「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」（5 分钟有效、仅限单次）后再重试。",
+                "camera_builtin_forbidden",
+                "已配置的 USB 设备属于电脑内置、虚拟或未确认为外置 USB 的摄像头，已按安全红线拒绝使用",
+                "请在 MOSS 桌面端「摄像头 › 本机摄像头」改选真实的外置 USB 摄像头。",
+                false,
+            )),
+            None => Err(DebugApiReject::new(
+                404,
+                "camera_device_not_found",
+                "用户已选定的外置 USB 摄像头当前未连接（绝不回退电脑内置或虚拟摄像头）",
+                "请确认已选定的外置 USB 摄像头已插好接口后再试。",
                 false,
             )),
         }
     }
 
-    // ---------- A. 摄像头只读探测与执行 ----------
-
-    fn probe_debug_usb_camera(
+    fn check_debug_lan_camera(
         &self,
         vc: &moss_voice::settings::BuiltinVoiceCameras,
-    ) -> UsbCameraProbeState {
-        let perm = self.usb_camera_permission_status();
-        let device_id = vc.usb_device_id.trim().to_owned();
-        if !vc.usb_enabled {
-            return UsbCameraProbeState {
-                enabled: false,
-                bound: !device_id.is_empty(),
-                device_id,
-                permission: perm,
-                connected_external: false,
-                builtin_blocked: false,
-                ready: false,
-                code: Some("camera_usb_disabled"),
-                http_status: 409,
-                reason: Some("外置 USB 摄像头未开启授权".into()),
-                next_step: Some("请在 MOSS 桌面端「摄像头 › 本机摄像头」选定外置 USB 摄像头并开启允许使用（绝不使用电脑内置或虚拟摄像头）。".into()),
-            };
-        }
-        if device_id.is_empty() {
-            return UsbCameraProbeState {
-                enabled: true,
-                bound: false,
-                device_id,
-                permission: perm,
-                connected_external: false,
-                builtin_blocked: false,
-                ready: false,
-                code: Some("camera_not_configured"),
-                http_status: 409,
-                reason: Some("已开启外置 USB 摄像头，但尚未选定具体外置 USB 设备".into()),
-                next_step: Some("请插好外置 USB 摄像头并在 MOSS 桌面端「摄像头 › 本机摄像头」确认选定它（AI 不会代选或调用电脑内置摄像头）。".into()),
-            };
-        }
-        match perm {
-            CameraPermission::Unsupported => {
-                return UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: false,
-                    builtin_blocked: false,
-                    ready: false,
-                    code: Some("camera_unsupported_platform"),
-                    http_status: 409,
-                    reason: Some("当前系统不支持原生外置 USB 摄像头采集".into()),
-                    next_step: Some(
-                        "可在桌面端「摄像头 › 局域网视频」配置局域网 MJPEG 摄像头。".into(),
-                    ),
-                };
-            }
-            CameraPermission::NotDetermined => {
-                return UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: false,
-                    builtin_blocked: false,
-                    ready: false,
-                    code: Some("camera_permission_not_determined"),
-                    http_status: 403,
-                    reason: Some(
-                        "系统尚未授予 MOSS 摄像头权限（AI 调试入口绝不弹出系统权限框）".into(),
-                    ),
-                    next_step: Some(
-                        "请用户在 MOSS 桌面主窗口「摄像头」页触发并完成系统摄像头授权后再测。"
-                            .into(),
-                    ),
-                };
-            }
-            CameraPermission::Denied | CameraPermission::Restricted => {
-                return UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: false,
-                    builtin_blocked: false,
-                    ready: false,
-                    code: Some("camera_permission_denied"),
-                    http_status: 403,
-                    reason: Some("系统摄像头权限被拒绝或受限".into()),
-                    next_step: Some(
-                        "请在操作系统隐私与安全设置中允许 MOSS 访问摄像头后重试。".into(),
-                    ),
-                };
-            }
-            CameraPermission::Authorized => {}
-        }
-
-        match self.usb_camera_list_devices() {
-            Ok(devices) => match find_device_by_id(&devices, &device_id) {
-                Some(dev) if dev.kind.is_external_usb() => UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: true,
-                    builtin_blocked: false,
-                    ready: true,
-                    code: None,
-                    http_status: 200,
-                    reason: None,
-                    next_step: None,
-                },
-                Some(_) => UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: false,
-                    builtin_blocked: true,
-                    ready: false,
-                    code: Some("camera_builtin_forbidden"),
-                    http_status: 403,
-                    reason: Some("已配置的 USB 设备属于电脑内置、虚拟或未确认为外置 USB 的摄像头，已按安全红线拒绝使用".into()),
-                    next_step: Some("请在 MOSS 桌面端「摄像头 › 本机摄像头」改选真实的外置 USB 摄像头。".into()),
-                },
-                None => UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: false,
-                    builtin_blocked: false,
-                    ready: false,
-                    code: Some("camera_device_not_found"),
-                    http_status: 404,
-                    reason: Some("用户已选定的外置 USB 摄像头当前未连接（绝不回退电脑内置或虚拟摄像头）".into()),
-                    next_step: Some("请确认已选定的外置 USB 摄像头已插好接口后再试。".into()),
-                },
-            },
-            Err(err) => {
-                let mapped = map_local_camera_error(err);
-                UsbCameraProbeState {
-                    enabled: true,
-                    bound: true,
-                    device_id,
-                    permission: perm,
-                    connected_external: false,
-                    builtin_blocked: false,
-                    ready: false,
-                    code: Some("camera_list_failed"),
-                    http_status: 500,
-                    reason: Some(scrub_and_truncate_debug_text(
-                        &mapped.to_spoken_zh(moss_voice_server::HostCameraKind::Usb),
-                        200,
-                    )),
-                    next_step: Some("请检查本机外置 USB 摄像头连接状态后重试。".into()),
-                }
-            }
-        }
-    }
-
-    fn probe_debug_lan_camera(
-        &self,
-        vc: &moss_voice::settings::BuiltinVoiceCameras,
-    ) -> LanCameraProbeState {
+    ) -> Result<(), DebugApiReject> {
         let st = self.lan_camera_mjpeg_status();
         if !vc.lan_enabled {
-            return LanCameraProbeState {
-                enabled: false,
-                configured: st.configured,
-                ready: false,
-                code: Some("camera_lan_disabled"),
-                http_status: 409,
-                reason: Some("局域网摄像头未开启授权".into()),
-                next_step: Some(
-                    "请在 MOSS 桌面端「摄像头 › 局域网视频」配置地址并开启允许使用。".into(),
-                ),
-            };
+            return Err(DebugApiReject::new(
+                409,
+                "camera_lan_disabled",
+                "局域网摄像头未开启授权",
+                "请在 MOSS 桌面端「摄像头 › 局域网视频」配置地址并开启允许使用。",
+                false,
+            ));
         }
         if !st.configured || !st.ready {
-            return LanCameraProbeState {
-                enabled: true,
-                configured: st.configured,
-                ready: false,
-                code: Some("camera_lan_not_ready"),
-                http_status: 409,
-                reason: Some(scrub_and_truncate_debug_text(
+            return Err(DebugApiReject::new(
+                409,
+                "camera_lan_not_ready",
+                scrub_and_truncate_debug_text(
                     st.reason
                         .as_deref()
                         .unwrap_or("局域网摄像头尚未配置或未就绪"),
                     200,
-                )),
-                next_step: Some(
-                    "请在 MOSS 桌面端「摄像头 › 局域网视频」检查局域网摄像头地址与网络连通状态。"
-                        .into(),
                 ),
-            };
+                "请在 MOSS 桌面端「摄像头 › 局域网视频」检查局域网摄像头地址与网络连通状态。",
+                false,
+            ));
         }
-        LanCameraProbeState {
-            enabled: true,
-            configured: true,
-            ready: true,
-            code: None,
-            http_status: 200,
-            reason: None,
-            next_step: None,
-        }
+        Ok(())
     }
 
     fn resolve_debug_camera_source(
@@ -979,55 +889,17 @@ impl BuiltinVoice {
         requested: &str,
         vc: &moss_voice::settings::BuiltinVoiceCameras,
     ) -> Result<(&'static str, Option<String>), DebugApiReject> {
-        let usb = self.probe_debug_usb_camera(vc);
-        let lan = self.probe_debug_lan_camera(vc);
+        let usb = self.check_debug_usb_camera(vc);
+        let lan = self.check_debug_lan_camera(vc);
         match requested {
-            "usb" => {
-                if usb.ready {
-                    Ok(("usb", Some(usb.device_id)))
-                } else {
-                    Err(DebugApiReject::new(
-                        usb.http_status,
-                        usb.code.unwrap_or("camera_unavailable"),
-                        usb.reason
-                            .unwrap_or_else(|| "外置 USB 摄像头当前不可用".into()),
-                        usb.next_step.unwrap_or_else(|| {
-                            "请在 MOSS 桌面端「摄像头」页检查外置 USB 摄像头设置与授权。".into()
-                        }),
-                        false,
-                    ))
-                }
-            }
-            "lan" => {
-                if lan.ready {
-                    Ok(("lan", None))
-                } else {
-                    Err(DebugApiReject::new(
-                        lan.http_status,
-                        lan.code.unwrap_or("camera_unavailable"),
-                        lan.reason
-                            .unwrap_or_else(|| "局域网摄像头当前不可用".into()),
-                        lan.next_step.unwrap_or_else(|| {
-                            "请在 MOSS 桌面端「摄像头 › 局域网视频」检查配置。".into()
-                        }),
-                        false,
-                    ))
-                }
-            }
+            "usb" => usb.map(|id| ("usb", Some(id))),
+            "lan" => lan.map(|()| ("lan", None)),
             "auto" => {
-                // 如果已配置的外置 USB 绑定指向电脑内置/虚拟摄像头，绝不悄悄绕过，直接按安全红线拒拍
-                if usb.builtin_blocked {
-                    return Err(DebugApiReject::new(
-                        403,
-                        "camera_builtin_forbidden",
-                        usb.reason
-                            .unwrap_or_else(|| "禁止调用电脑内置或虚拟摄像头".into()),
-                        usb.next_step.unwrap_or_else(|| {
-                            "请在 MOSS 桌面端「摄像头 › 本机摄像头」改选真实外置 USB 摄像头。"
-                                .into()
-                        }),
-                        false,
-                    ));
+                // 内置/虚拟摄像头绑定违规绝不静默跳过
+                if let Err(ref rej) = usb
+                    && rej.code == "camera_builtin_forbidden"
+                {
+                    return Err(rej.clone());
                 }
                 let prefer_lan = match vc.default_source {
                     VoiceCameraDefault::Lan => true,
@@ -1040,52 +912,32 @@ impl BuiltinVoice {
                     }
                 };
                 if prefer_lan {
-                    if lan.ready {
+                    if lan.is_ok() {
                         return Ok(("lan", None));
                     }
-                    if usb.ready {
-                        return Ok(("usb", Some(usb.device_id)));
+                    if let Ok(id) = usb {
+                        return Ok(("usb", Some(id)));
                     }
                 } else {
-                    if usb.ready {
-                        return Ok(("usb", Some(usb.device_id)));
+                    if let Ok(id) = usb {
+                        return Ok(("usb", Some(id)));
                     }
-                    if lan.ready {
+                    if lan.is_ok() {
                         return Ok(("lan", None));
                     }
                 }
-                // 两路都未就绪：如实返回具体缺什么
-                if usb.enabled
+                if let Err(ref rej) = usb
                     && matches!(
-                        usb.permission,
-                        CameraPermission::NotDetermined
-                            | CameraPermission::Denied
-                            | CameraPermission::Restricted
+                        rej.code,
+                        "camera_permission_not_determined" | "camera_permission_denied"
                     )
                 {
-                    return Err(DebugApiReject::new(
-                        403,
-                        usb.code.unwrap_or("camera_permission_denied"),
-                        usb.reason
-                            .unwrap_or_else(|| "系统尚未授予 MOSS 摄像头权限".into()),
-                        usb.next_step.unwrap_or_else(|| {
-                            "请在桌面主窗口「摄像头」页完成系统摄像头授权后再测。".into()
-                        }),
-                        false,
-                    ));
+                    return Err(rej.clone());
                 }
-                let mut parts = Vec::new();
-                if let Some(r) = usb.reason {
-                    parts.push(format!("USB：{r}"));
-                }
-                if let Some(r) = lan.reason {
-                    parts.push(format!("局域网：{r}"));
-                }
-                let msg = if parts.is_empty() {
-                    "尚未连接或配置可用的外置 USB / 局域网摄像头".to_owned()
-                } else {
-                    format!("无可用的外置 USB 或局域网摄像头（{}）", parts.join("；"))
-                };
+                let usb_msg = usb.err().map(|e| format!("USB：{}", e.message));
+                let lan_msg = lan.err().map(|e| format!("局域网：{}", e.message));
+                let parts: Vec<String> = [usb_msg, lan_msg].into_iter().flatten().collect();
+                let msg = format!("无可用的外置 USB 或局域网摄像头（{}）", parts.join("；"));
                 Err(DebugApiReject::new(
                     409,
                     "camera_unavailable",
@@ -1108,8 +960,7 @@ impl BuiltinVoice {
         &self,
         settings: &moss_voice::settings::VoiceSettings,
     ) -> Result<ResolvedVisionPlan, DebugApiReject> {
-        let factory = self.vision_factory();
-        let target = factory.resolve_target(settings);
+        let target = self.vision_factory().resolve_target(settings);
         match target {
             EffectiveVisionTarget::Disabled => Err(DebugApiReject::new(
                 409,
@@ -1141,38 +992,32 @@ impl BuiltinVoice {
                 may_bill: "yes",
                 reserve: 1,
             }),
-            EffectiveVisionTarget::Cloud { url, model, key } => {
-                let may_bill = if url_is_loopback(&url) {
+            EffectiveVisionTarget::Cloud { url, model, key } => Ok(ResolvedVisionPlan::Remote {
+                source_kind: "cloud",
+                may_bill: if url_is_loopback(&url) {
                     "unknown"
                 } else {
                     "yes"
-                };
-                Ok(ResolvedVisionPlan::Remote {
-                    source_kind: "cloud",
-                    url,
-                    model,
-                    key: (!key.trim().is_empty()).then_some(key),
-                    may_bill,
-                    reserve: 1,
-                })
-            }
+                },
+                url,
+                model,
+                key: (!key.trim().is_empty()).then_some(key),
+                reserve: 1,
+            }),
             EffectiveVisionTarget::DialogLlm {
                 url, model, key, ..
-            } => {
-                let may_bill = if url_is_loopback(&url) {
+            } => Ok(ResolvedVisionPlan::Remote {
+                source_kind: "dialog_llm",
+                may_bill: if url_is_loopback(&url) {
                     "unknown"
                 } else {
                     "yes"
-                };
-                Ok(ResolvedVisionPlan::Remote {
-                    source_kind: "dialog_llm",
-                    url,
-                    model,
-                    key,
-                    may_bill,
-                    reserve: 1,
-                })
-            }
+                },
+                url,
+                model,
+                key,
+                reserve: 1,
+            }),
         }
     }
 
@@ -1219,10 +1064,9 @@ impl BuiltinVoice {
         let mut cancel_rx = session.cancel_rx();
 
         let needs_view_grant = req.include_image || req.describe;
-        // 无许可时先拒绝且绝不拍照、绝不预扣
         if needs_view_grant
             && self
-                .peek_valid_debug_camera_view_grant(Some(session.auth()))
+                .access_debug_camera_view_grant(Some(session.auth()), false)
                 .is_none()
         {
             return Err(DebugApiReject::new(
@@ -1273,8 +1117,6 @@ impl BuiltinVoice {
             ));
         }
 
-        // 先只读预检剩余配额（满额 429 时不拍照、不消费许可、不预扣），
-        // 再原子消费一次性许可，最后原子预扣配额并落盘：一旦进入实际拍摄与外发阶段，失败、全黑或取消均不退许可、不退配额。
         let reserve_count = match vision_plan.as_ref() {
             Some(ResolvedVisionPlan::Remote { reserve, .. }) => *reserve,
             _ => 0,
@@ -1302,14 +1144,14 @@ impl BuiltinVoice {
         };
         let quota_after = session.reserve_quota(reserve_count)?;
 
-        // 执行纯内存抓拍（复用共用抓拍函数，绝不调 request_permission，绝不落盘）
         let cancel_bridge = WatchToAtomicCancelGuard::spawn(cancel_rx.clone());
         let cancel_flag = cancel_bridge.flag();
         let captured = match chosen_source {
-            "usb" => {
-                let id = usb_device_id.as_deref().unwrap_or("");
-                self.capture_usb_camera_frame_authorized_only(id, USB_CAPTURE_TIMEOUT, &cancel_flag)
-            }
+            "usb" => self.capture_usb_camera_frame_authorized_only(
+                usb_device_id.as_deref().unwrap_or(""),
+                USB_CAPTURE_TIMEOUT,
+                &cancel_flag,
+            ),
             "lan" => self.capture_lan_camera_frame(LAN_CAPTURE_TIMEOUT, &cancel_flag),
             _ => unreachable!(),
         };
@@ -1368,6 +1210,21 @@ impl BuiltinVoice {
                     },
                 })
             } else {
+                // M3：外发给识图模型前复核令牌代次与当前生效识图目标（来源、地址、模型、密钥），
+                // 防止抓拍期间用户修改或停用识图配置后把照片误发到旧目标；许可与预扣不退。
+                session.verify_active()?;
+                let latest_settings = self.settings();
+                let latest_plan = self.resolve_debug_vision_plan(&latest_settings).ok();
+                if latest_plan.as_ref() != Some(&plan) {
+                    return Err(DebugApiReject::new(
+                        409,
+                        "config_changed",
+                        "拍照期间识图模型配置已变更或停用，已中止本次识图外发（一次性看图许可与配额预扣不退）",
+                        "请确认最新识图配置并在桌面重新点击「允许 AI 看下一张照片」后再试。",
+                        true,
+                    ));
+                }
+
                 let (source_kind, model_id, provider_res) = match plan {
                     ResolvedVisionPlan::Local { model } => {
                         self.sync_local_vision(false);
@@ -1593,7 +1450,6 @@ impl BuiltinVoice {
             ));
         }
 
-        // 只读快照内存中的测试音向量（绝不修改、绝不清空、绝不写库）
         let clips_snapshot: HashMap<String, Vec<Vec<f32>>> = self
             .speaker_backend
             .tests
@@ -1613,7 +1469,6 @@ impl BuiltinVoice {
         });
 
         if all_clips_ready {
-            // 内存里具备全员测试音：纯内存实时重算阈值与自检，绝不写库或修改运行态标定！
             let samples: Vec<CalibrationSample> =
                 templates
                     .iter()
@@ -1628,7 +1483,7 @@ impl BuiltinVoice {
                     .collect();
             let cal_res = calibrate(&templates, &samples);
             let elapsed_ms = started.elapsed().as_millis() as u64;
-            match cal_res {
+            return match cal_res {
                 Ok(report) => {
                     let people = compute_anonymous_per_person_stats(
                         &templates,
@@ -1678,90 +1533,89 @@ impl BuiltinVoice {
                         "quota": quota_after,
                     }))
                 }
-            }
+            };
+        }
+
+        let valid_cal = self.identity.valid_calibration();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let people: Vec<Value> = templates
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let count = clips_snapshot.get(&t.id).map_or(0, Vec::len);
+                json!({
+                    "label": format!("第 {} 人", idx + 1),
+                    "in_memory_test_clips": count,
+                    "required_test_clips": CALIBRATION_MIN_CLIPS,
+                    "missing_test_clips": CALIBRATION_MIN_CLIPS.saturating_sub(count),
+                })
+            })
+            .collect();
+
+        if let Some(cal) = valid_cal {
+            return Ok(json!({
+                "ok": false,
+                "is_live_measurement": false,
+                "measurement_mode": "saved_calibration_only",
+                "saved_calibration_valid": true,
+                "test_clips_persisted": false,
+                "authorizes_actions": false,
+                "calibration_state": "valid",
+                "calibrated_at": cal.calibrated_at,
+                "people_count": templates.len(),
+                "people": people,
+                "saved_report": cal.report,
+                "note": "这是上次标定保存的结果，不是这次实测（MOSS 不持久化测试音向量，标定完成后内存测试音已清空）；统一命令不得将此结果算作本次实测通过。",
+                "next_step": "如需执行本次实测，请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音后再调用。",
+                "elapsed_ms": elapsed_ms,
+                "quota": quota_after,
+            }));
+        }
+
+        let missing_desc: Vec<String> = templates
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, t)| {
+                let count = clips_snapshot.get(&t.id).map_or(0, Vec::len);
+                (count < CALIBRATION_MIN_CLIPS).then(|| {
+                    format!(
+                        "第 {} 人已有 {} 段、还差 {} 段",
+                        idx + 1,
+                        count,
+                        CALIBRATION_MIN_CLIPS - count
+                    )
+                })
+            })
+            .collect();
+        let has_stale = self
+            .identity
+            .calibration
+            .lock()
+            .ok()
+            .and_then(|c| c.clone())
+            .is_some();
+        if has_stale {
+            Err(DebugApiReject::new(
+                409,
+                "speaker_calibration_stale",
+                format!(
+                    "登记名单已变化导致上次标定失效，且当前内存测试音不足（{}）",
+                    missing_desc.join("；")
+                ),
+                "请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人补录满 3 段测试音后再测或标定。",
+                false,
+            ))
         } else {
-            // MOSS 不持久化测试音向量（标定后即清空内存）：若存在与当前名单一致的已保存标定，如实返回并明确标明“不是这次实测”
-            let valid_cal = self.identity.valid_calibration();
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            let people: Vec<Value> = templates
-                .iter()
-                .enumerate()
-                .map(|(idx, t)| {
-                    let count = clips_snapshot.get(&t.id).map_or(0, Vec::len);
-                    json!({
-                        "label": format!("第 {} 人", idx + 1),
-                        "in_memory_test_clips": count,
-                        "required_test_clips": CALIBRATION_MIN_CLIPS,
-                        "missing_test_clips": CALIBRATION_MIN_CLIPS.saturating_sub(count),
-                    })
-                })
-                .collect();
-
-            if let Some(cal) = valid_cal {
-                return Ok(json!({
-                    "ok": false,
-                    "is_live_measurement": false,
-                    "measurement_mode": "saved_calibration_only",
-                    "saved_calibration_valid": true,
-                    "test_clips_persisted": false,
-                    "authorizes_actions": false,
-                    "calibration_state": "valid",
-                    "calibrated_at": cal.calibrated_at,
-                    "people_count": templates.len(),
-                    "people": people,
-                    "saved_report": cal.report,
-                    "note": "这是上次标定保存的结果，不是这次实测（MOSS 不持久化测试音向量，标定完成后内存测试音已清空）；统一命令不得将此结果算作本次实测通过。",
-                    "next_step": "如需执行本次实测，请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音后再调用。",
-                    "elapsed_ms": elapsed_ms,
-                    "quota": quota_after,
-                }));
-            }
-
-            let missing_desc: Vec<String> = templates
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, t)| {
-                    let count = clips_snapshot.get(&t.id).map_or(0, Vec::len);
-                    (count < CALIBRATION_MIN_CLIPS).then(|| {
-                        format!(
-                            "第 {} 人已有 {} 段、还差 {} 段",
-                            idx + 1,
-                            count,
-                            CALIBRATION_MIN_CLIPS - count
-                        )
-                    })
-                })
-                .collect();
-            let has_stale = self
-                .identity
-                .calibration
-                .lock()
-                .ok()
-                .and_then(|c| c.clone())
-                .is_some();
-            if has_stale {
-                Err(DebugApiReject::new(
-                    409,
-                    "speaker_calibration_stale",
-                    format!(
-                        "登记名单已变化导致上次标定失效，且当前内存测试音不足（{}）",
-                        missing_desc.join("；")
-                    ),
-                    "请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人补录满 3 段测试音后再测或标定。",
-                    false,
-                ))
-            } else {
-                Err(DebugApiReject::new(
-                    409,
-                    "speaker_insufficient_test_clips",
-                    format!(
-                        "尚未完成声纹标定且当前内存测试音不足（{}）",
-                        missing_desc.join("；")
-                    ),
-                    "请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音后再测或标定。",
-                    false,
-                ))
-            }
+            Err(DebugApiReject::new(
+                409,
+                "speaker_insufficient_test_clips",
+                format!(
+                    "尚未完成声纹标定且当前内存测试音不足（{}）",
+                    missing_desc.join("；")
+                ),
+                "请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音后再测或标定。",
+                false,
+            ))
         }
     }
 
@@ -1769,10 +1623,7 @@ impl BuiltinVoice {
 
     fn probe_formal_memory_readonly(&self) -> Result<Value, DebugApiReject> {
         let settings = self.settings();
-        let retrieval_enabled = settings.builtin_context.retrieval;
-        let extraction_enabled = settings.builtin_context.extraction;
-
-        let db_path = self
+        let ro = self
             .host
             .db
             .lock()
@@ -1785,93 +1636,40 @@ impl BuiltinVoice {
                     true,
                 )
             })?
-            .path()
-            .map(PathBuf::from);
-
-        let probe = match db_path {
-            Some(path) => {
-                if !path.is_file() {
-                    return Ok(json!({
-                        "checked": true,
-                        "readonly": true,
-                        "db_exists": false,
-                        "retrieval_enabled": retrieval_enabled,
-                        "extraction_enabled": extraction_enabled,
-                        "active_memories_count": 0,
-                        "total_rows_count": 0,
-                        "query_ms": 0,
-                    }));
-                }
-                let ro_db = self
-                    .host
-                    .db
-                    .lock()
-                    .map_err(|_| {
-                        DebugApiReject::new(
-                            500,
-                            "db_lock_failed",
-                            "运行时数据库锁失败",
-                            "请重试。",
-                            true,
-                        )
-                    })?
-                    .open_readonly()
-                    .map_err(|_| {
-                        DebugApiReject::new(
-                            500,
-                            "formal_db_readonly_failed",
-                            "无法以只读模式打开正式长期记忆库",
-                            "请检查运行目录数据库文件权限。",
-                            false,
-                        )
-                    })?;
-                let Some(ro) = ro_db else {
-                    return Err(DebugApiReject::new(
-                        500,
-                        "formal_db_readonly_failed",
-                        "无法获取正式库只读连接",
-                        "请重试。",
-                        false,
-                    ));
-                };
-                ro.context_memory_readonly_probe().map_err(|_| {
-                    DebugApiReject::new(
-                        500,
-                        "formal_db_query_failed",
-                        "正式长期记忆库只读查询失败",
-                        "请检查数据库完整性。",
-                        false,
-                    )
-                })?
-            }
-            None => {
-                let db = self.host.db.lock().map_err(|_| {
-                    DebugApiReject::new(
-                        500,
-                        "db_lock_failed",
-                        "运行时数据库锁失败",
-                        "请重试。",
-                        true,
-                    )
-                })?;
-                db.context_memory_readonly_probe().map_err(|_| {
-                    DebugApiReject::new(
-                        500,
-                        "formal_db_query_failed",
-                        "正式长期记忆库只读查询失败",
-                        "请检查数据库完整性。",
-                        false,
-                    )
-                })?
-            }
-        };
-
+            .open_readonly()
+            .map_err(|_| {
+                DebugApiReject::new(
+                    500,
+                    "formal_db_readonly_failed",
+                    "无法以只读模式打开正式长期记忆库",
+                    "请检查运行目录数据库文件权限。",
+                    false,
+                )
+            })?
+            .ok_or_else(|| {
+                DebugApiReject::new(
+                    500,
+                    "formal_db_readonly_failed",
+                    "无法获取正式库只读连接",
+                    "请重试。",
+                    false,
+                )
+            })?;
+        let probe = ro.context_memory_readonly_probe().map_err(|_| {
+            DebugApiReject::new(
+                500,
+                "formal_db_query_failed",
+                "正式长期记忆库只读查询失败",
+                "请检查数据库完整性。",
+                false,
+            )
+        })?;
         Ok(json!({
             "checked": true,
             "readonly": true,
             "db_exists": true,
-            "retrieval_enabled": retrieval_enabled,
-            "extraction_enabled": extraction_enabled,
+            "retrieval_enabled": settings.builtin_context.retrieval,
+            "extraction_enabled": settings.builtin_context.extraction,
             "active_memories_count": probe.active_memories_count,
             "total_rows_count": probe.total_rows_count,
             "query_ms": probe.query_ms,
@@ -1882,7 +1680,16 @@ impl BuiltinVoice {
         &self,
         settings: &moss_voice::settings::VoiceSettings,
     ) -> Result<(String, String, String, Option<String>, &'static str, u32), DebugApiReject> {
-        let colab = self.active_colab(settings).ok().flatten();
+        // Colab 密钥读取失败直接报错，绝不悄悄回退到账本里的其他模型（与 chain_test.rs 一致）
+        let colab = self.active_colab(settings).map_err(|err| {
+            DebugApiReject::new(
+                err.status,
+                "colab_unavailable",
+                scrub_and_truncate_debug_text(&err.message, 200),
+                "请检查 Colab 配置与密钥状态，或关闭 Colab 后重试。",
+                false,
+            )
+        })?;
         if let Some((c, key)) = colab {
             return Ok((c.url, key, c.llm_model, Some("Colab".to_owned()), "yes", 1));
         }
@@ -1967,8 +1774,7 @@ impl BuiltinVoice {
                     })?;
                     let (bill, _) =
                         slot_may_bill_and_reserve(ModelSlotKind::VoiceLlm, protocol, &base_url);
-                    let resv = if bill == "no" { 0 } else { 1 };
-                    (bill, resv)
+                    (bill, u32::from(bill != "no"))
                 }
                 Err(err) => {
                     return Err(DebugApiReject::new(
@@ -2011,6 +1817,554 @@ impl BuiltinVoice {
         ))
     }
 
+    /// 独立内层作用域执行临时库全部读写/检索/隔离/删除/提取步骤：
+    /// 离开本函数后，所有持有临时库连接与 `ContextHost` / hook 的对象必已全部释放，再交由外层唯一收尾删库。
+    fn run_memory_temp_steps(
+        &self,
+        temp_root: &Path,
+        extract_llm_plan: Option<(String, String, String, Option<String>, &'static str, u32)>,
+        expected_rev: Option<u64>,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+        db_weak_out: &mut Option<std::sync::Weak<Mutex<laser_runtime::RuntimeDb>>>,
+    ) -> MemoryTempOutcome {
+        let temp_db_path = temp_root.join("temp_moss.db");
+        let temp_settings_path = temp_root.join("settings.json");
+        let mut steps: Vec<Value> = Vec::new();
+        let mut all_ok = true;
+        let mut extract_summary: Value = Value::Null;
+
+        // Step 1: 真实迁移与初始化
+        let s1_start = Instant::now();
+        let temp_db = match laser_runtime::RuntimeDb::open(&temp_db_path) {
+            Ok(db) => Arc::new(Mutex::new(db)),
+            Err(err) => return MemoryTempOutcome::MigrateFailed(format!("{err:?}")),
+        };
+        *db_weak_out = Some(Arc::downgrade(&temp_db));
+        let migrated_version = temp_db
+            .lock()
+            .ok()
+            .and_then(|db| db.schema_version().ok())
+            .unwrap_or(0);
+        let at = now();
+        let init_seed_ok = (|| -> Result<(), String> {
+            let db = temp_db.lock().map_err(|_| "锁失败".to_owned())?;
+            for dev in ["test-dev-a", "test-dev-b"] {
+                db.bind_usb_voice_device(dev, &format!("cli-{dev}"), "test-model", None, false, at)
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+            Ok(())
+        })()
+        .is_ok();
+        let settings_ok = moss_voice::settings::update_voice(&temp_settings_path, |s| {
+            s.builtin_context.retrieval = true;
+            s.builtin_context.extraction = true;
+            s.builtin_person_memory_enabled = true;
+            Ok(())
+        })
+        .is_ok();
+        let speakers_fn: crate::context::CalibratedSpeakersFn = Arc::new(|| {
+            vec![
+                ("test-person-1".to_owned(), "测试说话人1".to_owned(), 1),
+                ("test-person-2".to_owned(), "测试说话人2".to_owned(), 1),
+            ]
+        });
+        let temp_ctx = crate::context::ContextHost::with_speakers(
+            temp_db.clone(),
+            temp_settings_path,
+            speakers_fn,
+        );
+        let (retrieval_hook, _extraction_hook) = temp_ctx.hooks();
+        let s1_ok =
+            migrated_version == laser_runtime::SCHEMA_VERSION && init_seed_ok && settings_ok;
+        all_ok &= s1_ok;
+        steps.push(json!({
+            "key": "migrate_and_init",
+            "ok": s1_ok,
+            "elapsed_ms": s1_start.elapsed().as_millis() as u64,
+            "schema_version": migrated_version,
+            "expected_schema_version": laser_runtime::SCHEMA_VERSION,
+        }));
+
+        if *cancel_rx.borrow() {
+            return MemoryTempOutcome::Cancelled;
+        }
+
+        let grant = at.to_bits().max(1);
+        let make_voice_access = |dev_id: &str, person_id: Option<&str>, personal_mode: bool| {
+            let dev_scope = TrustedScope::device_grant(dev_id, grant).ok()?;
+            let person_scope = person_id.and_then(|pid| {
+                TrustedScope::calibrated_person(&PersonScope::candidate(pid, 1, 1)?).ok()
+            });
+            AccessContext::voice(dev_scope, person_scope, None)
+                .ok()
+                .map(|a| a.with_personal_mode(personal_mode))
+        };
+        let Some(owner) = (|| -> Option<AccessContext> {
+            let scopes = vec![
+                TrustedScope::device_grant("test-dev-a", grant).ok()?,
+                TrustedScope::device_grant("test-dev-b", grant).ok()?,
+                TrustedScope::calibrated_person(&PersonScope::candidate("test-person-1", 1, 1)?)
+                    .ok()?,
+                TrustedScope::calibrated_person(&PersonScope::candidate("test-person-2", 1, 1)?)
+                    .ok()?,
+            ];
+            Some(AccessContext::desktop_private(scopes))
+        })() else {
+            return MemoryTempOutcome::Completed {
+                all_ok: false,
+                steps,
+                extract_summary,
+            };
+        };
+
+        // 为设备 A/B 与说话人 1/2 各自写入一条专属记忆，供双边正向对照与隔离验证
+        let dev_a_text = "测试隔离偏好：平时雕刻优先使用三毫米椴木胶合板";
+        let dev_b_text = "测试隔离偏好：平时切割常用五毫米透明亚克力板";
+        let person_1_text = "测试人物偏好：每次讲解工艺参数时先说核心结论";
+        let person_2_text = "测试人物偏好：每次汇报进度时按列表分条说明";
+        let (dev_a_q, dev_b_q) = (
+            "平时雕刻常用三毫米椴木胶合板",
+            "平时切割常用五毫米透明亚克力板",
+        );
+        let (person_1_q, person_2_q) = ("讲解工艺参数先说核心结论", "汇报进度按列表分条说明");
+        let (dev_a_needle, dev_b_needle) = ("三毫米椴木胶合板", "五毫米透明亚克力板");
+        let (person_1_needle, person_2_needle) = ("先说核心结论", "按列表分条说明");
+
+        let make_draft = |kind: ScopeKind, id: &str, text: &str| MemoryDraft {
+            scope: ScopeKey::new(kind, id).unwrap(),
+            category: Category::Preference,
+            content: text.into(),
+            verification: Verification::Confirmed,
+            source: Source::new(SourceKind::UserEdit, None).unwrap(),
+            applicability: None,
+            expires_at: None,
+        };
+
+        // Step 2: 写入（4 条独立记忆）
+        let s2_start = Instant::now();
+        let w_da = temp_ctx.service.create(
+            &owner,
+            make_draft(ScopeKind::Device, "test-dev-a", dev_a_text),
+            at,
+        );
+        let w_db = temp_ctx.service.create(
+            &owner,
+            make_draft(ScopeKind::Device, "test-dev-b", dev_b_text),
+            at,
+        );
+        let w_p1 = temp_ctx.service.create(
+            &owner,
+            make_draft(ScopeKind::Person, "test-person-1", person_1_text),
+            at,
+        );
+        let w_p2 = temp_ctx.service.create(
+            &owner,
+            make_draft(ScopeKind::Person, "test-person-2", person_2_text),
+            at,
+        );
+        let s2_ok = w_da.is_ok() && w_db.is_ok() && w_p1.is_ok() && w_p2.is_ok();
+        all_ok &= s2_ok;
+        steps.push(json!({
+            "key": "write",
+            "ok": s2_ok,
+            "elapsed_ms": s2_start.elapsed().as_millis() as u64,
+            "device_written": w_da.is_ok() && w_db.is_ok(),
+            "person_written": w_p1.is_ok() && w_p2.is_ok(),
+        }));
+
+        if *cancel_rx.borrow() {
+            return MemoryTempOutcome::Cancelled;
+        }
+
+        // Step 3: 能想起（继续走真实 ContextRetriever，并带外层超时判定）
+        let s3_start = Instant::now();
+        let retriever_timeout = {
+            #[cfg(test)]
+            {
+                self.memory_retriever_timeout_override
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .unwrap_or(DEFAULT_MEMORY_RETRIEVER_TIMEOUT)
+            }
+            #[cfg(not(test))]
+            {
+                DEFAULT_MEMORY_RETRIEVER_TIMEOUT
+            }
+        };
+        let dev_a_tool = ToolContext {
+            device_id: "test-dev-a".into(),
+            session_id: "sess-a".into(),
+            requested_at: Instant::now(),
+        };
+        let person_1_cand = PersonScope::candidate("test-person-1", 1, 1).unwrap();
+        let dev_a_acc = make_voice_access("test-dev-a", None, false);
+        let person_1_acc = retrieval_hook
+            .access
+            .access(&dev_a_tool, Some(&person_1_cand))
+            .map(|(acc, _)| acc);
+
+        #[cfg(test)]
+        if let Some(hook) = self
+            .memory_check_after_write_hook
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        {
+            hook(&temp_db, &self.host);
+        }
+        let (dev_recall_res, person_recall_res) = crate::block_on(async {
+            let d = match dev_a_acc {
+                Some(acc) => {
+                    retriever_contains(
+                        &temp_ctx.retriever,
+                        acc,
+                        dev_a_q,
+                        dev_a_needle,
+                        retriever_timeout,
+                    )
+                    .await
+                }
+                None => Err("构造设备 A 访问上下文失败".into()),
+            };
+            let p = match person_1_acc {
+                Some(acc) => {
+                    retriever_contains(
+                        &retrieval_hook.retriever,
+                        acc,
+                        person_1_q,
+                        person_1_needle,
+                        retriever_timeout,
+                    )
+                    .await
+                }
+                None => Err("构造说话人 1 访问上下文失败".into()),
+            };
+            (d, p)
+        });
+        let s3_err = [
+            dev_recall_res.as_ref().err(),
+            person_recall_res.as_ref().err(),
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+        let dev_recalled = matches!(dev_recall_res, Ok(true));
+        let person_recalled = matches!(person_recall_res, Ok(true));
+        let s3_ok = dev_recalled && person_recalled && s3_err.is_empty();
+        all_ok &= s3_ok;
+        steps.push(json!({
+            "key": "recall",
+            "ok": s3_ok,
+            "elapsed_ms": s3_start.elapsed().as_millis() as u64,
+            "device_recalled": dev_recalled,
+            "person_recalled": person_recalled,
+            "error": if s3_err.is_empty() { Value::Null } else { Value::String(s3_err.join("；")) },
+        }));
+
+        if *cancel_rx.borrow() {
+            return MemoryTempOutcome::Cancelled;
+        }
+
+        // Step 4: 隔离（M2：改用会返回错误的 service.search，只认 Ok；先验设备 B / 说话人 2 能查到自己的，再验查不到别人的）
+        let s4_start = Instant::now();
+        let dev_b_acc = make_voice_access("test-dev-b", None, false);
+        let person_2_acc = make_voice_access("test-dev-a", Some("test-person-2"), true);
+        let mut s4_errors: Vec<String> = Vec::new();
+        let (dev_b_self_ok, dev_b_isolated) = match dev_b_acc.as_ref() {
+            Some(acc) => {
+                let own =
+                    service_search_contains(&temp_ctx.service, acc, dev_b_q, dev_b_needle, at);
+                let other =
+                    service_search_contains(&temp_ctx.service, acc, dev_a_q, dev_a_needle, at);
+                if let Err(e) = &own {
+                    s4_errors.push(format!("设备 B 自查失败：{e}"));
+                }
+                if let Err(e) = &other {
+                    s4_errors.push(format!("设备 B 隔离查询失败：{e}"));
+                }
+                (matches!(own, Ok(true)), matches!(other, Ok(false)))
+            }
+            None => {
+                s4_errors.push("构造设备 B 访问上下文失败".into());
+                (false, false)
+            }
+        };
+        let (person_2_self_ok, person_2_isolated) = match person_2_acc.as_ref() {
+            Some(acc) => {
+                let own = service_search_contains(
+                    &temp_ctx.service,
+                    acc,
+                    person_2_q,
+                    person_2_needle,
+                    at,
+                );
+                let other = service_search_contains(
+                    &temp_ctx.service,
+                    acc,
+                    person_1_q,
+                    person_1_needle,
+                    at,
+                );
+                if let Err(e) = &own {
+                    s4_errors.push(format!("说话人 2 自查失败：{e}"));
+                }
+                if let Err(e) = &other {
+                    s4_errors.push(format!("说话人 2 隔离查询失败：{e}"));
+                }
+                (matches!(own, Ok(true)), matches!(other, Ok(false)))
+            }
+            None => {
+                s4_errors.push("构造说话人 2 访问上下文失败".into());
+                (false, false)
+            }
+        };
+        let s4_ok = dev_b_self_ok
+            && dev_b_isolated
+            && person_2_self_ok
+            && person_2_isolated
+            && s4_errors.is_empty();
+        all_ok &= s4_ok;
+        steps.push(json!({
+            "key": "isolation",
+            "ok": s4_ok,
+            "elapsed_ms": s4_start.elapsed().as_millis() as u64,
+            "other_device_self_recalled": dev_b_self_ok,
+            "other_device_isolated": dev_b_isolated,
+            "other_person_self_recalled": person_2_self_ok,
+            "other_person_isolated": person_2_isolated,
+            "error": if s4_errors.is_empty() { Value::Null } else { Value::String(s4_errors.join("；")) },
+        }));
+
+        if *cancel_rx.borrow() {
+            return MemoryTempOutcome::Cancelled;
+        }
+
+        // Step 5: 删除后再也想不起（M2：改用 service.search，只认 Ok(false)；同时确认设备 B 自己的记忆不受影响）
+        let s5_start = Instant::now();
+        let del_at = at + 1.0;
+        let del_dev_ok = w_da.as_ref().ok().is_some_and(|r| {
+            temp_ctx
+                .service
+                .delete(&owner, &r.id, r.revision, del_at)
+                .is_ok()
+        });
+        let del_person_ok = w_p1.as_ref().ok().is_some_and(|r| {
+            temp_ctx
+                .service
+                .delete(&owner, &r.id, r.revision, del_at)
+                .is_ok()
+        });
+        let mut s5_errors: Vec<String> = Vec::new();
+        let dev_a_acc_del = make_voice_access("test-dev-a", None, false);
+        let person_1_acc_del = make_voice_access("test-dev-a", Some("test-person-1"), true);
+        let dev_forgotten = match dev_a_acc_del.as_ref() {
+            Some(acc) => {
+                match service_search_contains(&temp_ctx.service, acc, dev_a_q, dev_a_needle, del_at)
+                {
+                    Ok(found) => !found,
+                    Err(e) => {
+                        s5_errors.push(format!("设备 A 删后复查失败：{e}"));
+                        false
+                    }
+                }
+            }
+            None => {
+                s5_errors.push("构造设备 A 删后访问上下文失败".into());
+                false
+            }
+        };
+        let person_forgotten = match person_1_acc_del.as_ref() {
+            Some(acc) => match service_search_contains(
+                &temp_ctx.service,
+                acc,
+                person_1_q,
+                person_1_needle,
+                del_at,
+            ) {
+                Ok(found) => !found,
+                Err(e) => {
+                    s5_errors.push(format!("说话人 1 删后复查失败：{e}"));
+                    false
+                }
+            },
+            None => {
+                s5_errors.push("构造说话人 1 删后访问上下文失败".into());
+                false
+            }
+        };
+        let s5_ok = del_dev_ok
+            && del_person_ok
+            && dev_forgotten
+            && person_forgotten
+            && s5_errors.is_empty();
+        all_ok &= s5_ok;
+        steps.push(json!({
+            "key": "delete_and_forget",
+            "ok": s5_ok,
+            "elapsed_ms": s5_start.elapsed().as_millis() as u64,
+            "device_deleted_and_forgotten": del_dev_ok && dev_forgotten,
+            "person_deleted_and_forgotten": del_person_ok && person_forgotten,
+            "error": if s5_errors.is_empty() { Value::Null } else { Value::String(s5_errors.join("；")) },
+        }));
+
+        // Step 6 (可选): extract=true，用当前大模型从固定测试对话真实提取入临时库验证
+        if let Some((url, api_key, model, provider_name, _, _)) = extract_llm_plan {
+            if *cancel_rx.borrow() {
+                return MemoryTempOutcome::Cancelled;
+            }
+            let current_rev = self.host.db.lock().ok().and_then(|db| {
+                read_registry_snapshot(&db)
+                    .ok()
+                    .map(|s| s.registry_revision)
+            });
+            if current_rev != expected_rev {
+                return MemoryTempOutcome::ConfigChanged;
+            }
+            let s6_start = Instant::now();
+            match OpenAiLlm::new(&url, &api_key, &model).and_then(OpenAiLlm::without_any_retries) {
+                Err(err) => {
+                    all_ok = false;
+                    let msg = scrub_and_truncate_debug_text(&err.to_string(), 200);
+                    steps.push(json!({
+                        "key": "extract",
+                        "ok": false,
+                        "elapsed_ms": s6_start.elapsed().as_millis() as u64,
+                        "test_input_marked": true,
+                        "extracted_count": 0,
+                        "recalled": false,
+                        "isolated": false,
+                        "error": msg,
+                    }));
+                    extract_summary = json!({
+                        "attempted": true,
+                        "ok": false,
+                        "test_input_marked": true,
+                        "provider_name": provider_name,
+                        "model_id": model,
+                        "extracted_count": 0,
+                        "error": msg,
+                    });
+                }
+                Ok(llm) => {
+                    let llm_arc: Arc<dyn moss_voice_providers::Llm> = Arc::new(llm);
+                    let history = vec![
+                        ChatMessage::user(MEMORY_EXTRACT_TEST_USER_UTTERANCE),
+                        ChatMessage::assistant(MEMORY_EXTRACT_TEST_ASSISTANT_REPLY),
+                    ];
+                    let extract_access =
+                        make_voice_access("test-dev-a", Some("test-person-1"), true).unwrap();
+                    let outcome = crate::block_on(temp_ctx.extractor.extract_once_for_test(
+                        extract_access,
+                        None,
+                        &history,
+                        llm_arc,
+                        cancel_rx.clone(),
+                    ));
+                    if outcome.cancelled {
+                        return MemoryTempOutcome::Cancelled;
+                    }
+                    let extracted_count = outcome.added_ids.len();
+                    let mut extracted_recalled = false;
+                    let mut extracted_isolated = false;
+                    let mut check_err: Option<String> = None;
+                    if extracted_count > 0 {
+                        let rows = temp_ctx
+                            .service
+                            .list(
+                                &owner,
+                                &ScopeKey::new(ScopeKind::Person, "test-person-1").unwrap(),
+                                now(),
+                            )
+                            .unwrap_or_default();
+                        if let Some(first) = rows.iter().find(|r| outcome.added_ids.contains(&r.id))
+                        {
+                            let p1_acc =
+                                make_voice_access("test-dev-a", Some("test-person-1"), true)
+                                    .unwrap();
+                            let p2_acc =
+                                make_voice_access("test-dev-a", Some("test-person-2"), true)
+                                    .unwrap();
+                            match service_search_contains(
+                                &temp_ctx.service,
+                                &p1_acc,
+                                &first.content,
+                                &first.content,
+                                now(),
+                            ) {
+                                Ok(hit) => extracted_recalled = hit,
+                                Err(e) => check_err = Some(format!("提取后召回查询失败：{e}")),
+                            }
+                            match service_search_contains(
+                                &temp_ctx.service,
+                                &p2_acc,
+                                &first.content,
+                                &first.content,
+                                now(),
+                            ) {
+                                Ok(hit) => extracted_isolated = !hit,
+                                Err(e) => {
+                                    check_err = Some(format!("提取后隔离查询失败：{e}"));
+                                }
+                            }
+                        }
+                    }
+                    let s6_ok = outcome.error.is_none()
+                        && check_err.is_none()
+                        && extracted_count > 0
+                        && extracted_recalled
+                        && extracted_isolated;
+                    all_ok &= s6_ok;
+                    let err_msg = outcome
+                        .error
+                        .as_deref()
+                        .map(|e| scrub_and_truncate_debug_text(e, 200))
+                        .or(check_err)
+                        .or_else(|| {
+                            (extracted_count == 0)
+                                .then(|| "大模型未从固定测试对话中提取出有效记忆候选".to_owned())
+                        });
+                    let skipped_reasons: Vec<String> = outcome
+                        .skipped
+                        .iter()
+                        .map(|s| format!("{}:{}", s.op, s.reason))
+                        .collect();
+                    steps.push(json!({
+                        "key": "extract",
+                        "ok": s6_ok,
+                        "elapsed_ms": s6_start.elapsed().as_millis() as u64,
+                        "llm_ms": outcome.llm_ms,
+                        "test_input_marked": true,
+                        "extracted_count": extracted_count,
+                        "recalled": extracted_recalled,
+                        "isolated": extracted_isolated,
+                        "skipped": skipped_reasons,
+                        "error": err_msg,
+                    }));
+                    extract_summary = json!({
+                        "attempted": true,
+                        "ok": s6_ok,
+                        "test_input_marked": true,
+                        "provider_name": provider_name,
+                        "model_id": model,
+                        "llm_ms": outcome.llm_ms,
+                        "extracted_count": extracted_count,
+                        "recalled": extracted_recalled,
+                        "isolated": extracted_isolated,
+                        "error": err_msg,
+                    });
+                }
+            }
+        }
+
+        MemoryTempOutcome::Completed {
+            all_ok,
+            steps,
+            extract_summary,
+        }
+    }
+
     fn execute_debug_memory_check(
         self: &Arc<Self>,
         auth: DebugAuthGrant,
@@ -2041,7 +2395,6 @@ impl BuiltinVoice {
             None
         };
 
-        // 核验令牌代次与账本快照并在外发前原子预扣（extract=false 时预扣 0，仍校验代次/开关/令牌有效）
         let reserve_count = extract_llm_plan.as_ref().map_or(0, |p| p.5);
         let expected_rev = self.host.db.lock().ok().and_then(|db| {
             read_registry_snapshot(&db)
@@ -2063,9 +2416,9 @@ impl BuiltinVoice {
         // 1. 正式库纯只读探针（绝不创建、迁移、修改正式库，绝不输出任何记忆内容）
         let formal_store = self.probe_formal_memory_readonly()?;
 
-        // 2. 在系统临时目录新建全新隔离数据库与设置文件，跑完整真实迁移、存储与检索
+        // 2. 在系统临时目录新建独占隔离数据库，全部出口共用唯一收尾释放句柄并限时重试删库
         let total_started = Instant::now();
-        let temp_dir = IsolatedTempDir::create("moss-ai-test-mem-").map_err(|_| {
+        let mut temp_dir = IsolatedTempDir::create("moss-ai-test-mem-").map_err(|_| {
             DebugApiReject::new(
                 500,
                 "temp_dir_create_failed",
@@ -2074,571 +2427,81 @@ impl BuiltinVoice {
                 false,
             )
         })?;
-        let temp_root = temp_dir.path().to_path_buf();
         #[cfg(test)]
-        if let Ok(mut slot) = self.last_memory_temp_dir_for_test.lock() {
-            *slot = Some(temp_root.clone());
-        }
-        let temp_db_path = temp_root.join("temp_moss.db");
-        let temp_settings_path = temp_root.join("settings.json");
-
-        let mut steps: Vec<Value> = Vec::new();
-        let mut all_ok = true;
-        let mut extract_summary: Value = Value::Null;
-        let mut cancelled_midway = false;
-
         {
-            let check_cancel = || -> bool { *cancel_rx.borrow() };
-
-            // Step 1: 真实迁移与初始化
-            let s1_start = Instant::now();
-            let temp_db_res = laser_runtime::RuntimeDb::open(&temp_db_path);
-            let temp_db = match temp_db_res {
-                Ok(db) => Arc::new(Mutex::new(db)),
-                Err(err) => {
-                    drop(temp_dir);
-                    return Err(DebugApiReject::new(
-                        500,
-                        "temp_db_migrate_failed",
-                        format!("临时库真实迁移失败：{err:?}"),
-                        "检查本机 SQLite 运行环境。",
-                        false,
-                    ));
-                }
-            };
-            let migrated_version = temp_db
+            if let Ok(mut slot) = self.last_memory_temp_dir_for_test.lock() {
+                *slot = Some(temp_dir.path().to_path_buf());
+            }
+            let ov = self
+                .memory_temp_dir_remove_override
                 .lock()
                 .ok()
-                .and_then(|db| db.schema_version().ok())
-                .unwrap_or(0);
-            let at = now();
-            let init_seed_ok = (|| -> Result<(), String> {
-                let db = temp_db.lock().map_err(|_| "锁失败".to_owned())?;
-                for dev in ["test-dev-a", "test-dev-b"] {
-                    db.bind_usb_voice_device(
-                        dev,
-                        &format!("cli-{dev}"),
-                        "test-model",
-                        None,
-                        false,
-                        at,
-                    )
-                    .map_err(|e| format!("{e:?}"))?;
-                }
-                Ok(())
-            })()
-            .is_ok();
-            let settings_ok = moss_voice::settings::update_voice(&temp_settings_path, |s| {
-                s.builtin_context.retrieval = true;
-                s.builtin_context.extraction = true;
-                s.builtin_person_memory_enabled = true;
-                Ok(())
-            })
-            .is_ok();
-            let speakers_fn: crate::context::CalibratedSpeakersFn = Arc::new(|| {
-                vec![
-                    ("test-person-1".to_owned(), "测试说话人1".to_owned(), 1),
-                    ("test-person-2".to_owned(), "测试说话人2".to_owned(), 1),
-                ]
-            });
-            let temp_ctx = crate::context::ContextHost::with_speakers(
-                temp_db.clone(),
-                temp_settings_path.clone(),
-                speakers_fn,
-            );
-            let (retrieval_hook, _extraction_hook) = temp_ctx.hooks();
-            let s1_ok =
-                migrated_version == laser_runtime::SCHEMA_VERSION && init_seed_ok && settings_ok;
-            all_ok &= s1_ok;
-            steps.push(json!({
-                "key": "migrate_and_init",
-                "ok": s1_ok,
-                "elapsed_ms": s1_start.elapsed().as_millis() as u64,
-                "schema_version": migrated_version,
-                "expected_schema_version": laser_runtime::SCHEMA_VERSION,
-            }));
-
-            let make_voice_access =
-                |dev_id: &str, person_id: Option<&str>| -> Option<AccessContext> {
-                    let grant = at.to_bits().max(1);
-                    let dev_scope = TrustedScope::device_grant(dev_id, grant).ok()?;
-                    let person_scope = person_id.and_then(|pid| {
-                        let cand = PersonScope::candidate(pid, 1, 1)?;
-                        TrustedScope::calibrated_person(&cand).ok()
-                    });
-                    AccessContext::voice(dev_scope, person_scope, None)
-                        .ok()
-                        .map(|a| a.with_personal_mode(true))
-                };
-            let make_owner_access = || -> Option<AccessContext> {
-                let grant = at.to_bits().max(1);
-                let scopes = vec![
-                    TrustedScope::device_grant("test-dev-a", grant).ok()?,
-                    TrustedScope::device_grant("test-dev-b", grant).ok()?,
-                    TrustedScope::calibrated_person(&PersonScope::candidate(
-                        "test-person-1",
-                        1,
-                        1,
-                    )?)
-                    .ok()?,
-                    TrustedScope::calibrated_person(&PersonScope::candidate(
-                        "test-person-2",
-                        1,
-                        1,
-                    )?)
-                    .ok()?,
-                ];
-                Some(AccessContext::desktop_private(scopes))
-            };
-
-            let dev_a_content = "测试隔离偏好：平时雕刻优先使用三毫米椴木胶合板";
-            let person_1_content = "测试人物偏好：每次讲解工艺参数时先说核心结论";
-            let dev_a_query = "平时雕刻常用什么三毫米椴木胶合板";
-            let person_1_query = "讲解工艺参数怎么说核心结论";
-
-            let mut dev_a_row: Option<(String, i64)> = None;
-            let mut person_1_row: Option<(String, i64)> = None;
-
-            if check_cancel() {
-                cancelled_midway = true;
-            } else if let Some(owner) = make_owner_access() {
-                // Step 2: 写入（设备 A + 说话人 1）
-                let s2_start = Instant::now();
-                let dev_draft = MemoryDraft {
-                    scope: ScopeKey::new(ScopeKind::Device, "test-dev-a").unwrap(),
-                    category: Category::Preference,
-                    content: dev_a_content.into(),
-                    verification: Verification::Confirmed,
-                    source: Source::new(SourceKind::UserEdit, None).unwrap(),
-                    applicability: None,
-                    expires_at: None,
-                };
-                let person_draft = MemoryDraft {
-                    scope: ScopeKey::new(ScopeKind::Person, "test-person-1").unwrap(),
-                    category: Category::Preference,
-                    content: person_1_content.into(),
-                    verification: Verification::Confirmed,
-                    source: Source::new(SourceKind::UserEdit, None).unwrap(),
-                    applicability: None,
-                    expires_at: None,
-                };
-                let w1 = temp_ctx.service.create(&owner, dev_draft, at);
-                let w2 = temp_ctx.service.create(&owner, person_draft, at);
-                if let Ok(r) = &w1 {
-                    dev_a_row = Some((r.id.clone(), r.revision));
-                }
-                if let Ok(r) = &w2 {
-                    person_1_row = Some((r.id.clone(), r.revision));
-                }
-                let s2_ok = w1.is_ok() && w2.is_ok();
-                all_ok &= s2_ok;
-                steps.push(json!({
-                    "key": "write",
-                    "ok": s2_ok,
-                    "elapsed_ms": s2_start.elapsed().as_millis() as u64,
-                    "device_written": w1.is_ok(),
-                    "person_written": w2.is_ok(),
-                }));
-
-                // Step 3: 能想起（设备 A 召回设备记忆 + 说话人 1 召回个人记忆）
-                if check_cancel() {
-                    cancelled_midway = true;
-                } else {
-                    let s3_start = Instant::now();
-                    let dev_a_tool = ToolContext {
-                        device_id: "test-dev-a".into(),
-                        session_id: "sess-a".into(),
-                        requested_at: Instant::now(),
-                    };
-                    let person_1_cand = PersonScope::candidate("test-person-1", 1, 1).unwrap();
-                    let (dev_recalled, person_recalled) = crate::block_on(async {
-                        // 在非个人模式下测设备记忆召回，并经 ContextRetriever 真实检索
-                        let dev_access_non_personal =
-                            TrustedScope::device_grant("test-dev-a", at.to_bits().max(1))
-                                .ok()
-                                .and_then(|s| AccessContext::voice(s, None, None).ok());
-                        let d_hit = match dev_access_non_personal {
-                            Some(acc) => temp_ctx
-                                .retriever
-                                .retrieve_candidates(acc, dev_a_query, None)
-                                .await
-                                .is_some_and(|c| {
-                                    c.memory_hits
-                                        .iter()
-                                        .any(|(m, _)| m.content.contains("三毫米椴木胶合板"))
-                                        || c.always_preferences
-                                            .iter()
-                                            .any(|m| m.content.contains("三毫米椴木胶合板"))
-                                }),
-                            None => false,
-                        };
-                        let p_hit = match retrieval_hook
-                            .access
-                            .access(&dev_a_tool, Some(&person_1_cand))
-                        {
-                            Some((acc, app)) => retrieval_hook
-                                .retriever
-                                .retrieve_candidates(acc, person_1_query, app)
-                                .await
-                                .is_some_and(|c| {
-                                    c.memory_hits
-                                        .iter()
-                                        .any(|(m, _)| m.content.contains("先说核心结论"))
-                                        || c.always_preferences
-                                            .iter()
-                                            .any(|m| m.content.contains("先说核心结论"))
-                                }),
-                            None => false,
-                        };
-                        (d_hit, p_hit)
-                    });
-                    let s3_ok = dev_recalled && person_recalled;
-                    all_ok &= s3_ok;
-                    steps.push(json!({
-                        "key": "recall",
-                        "ok": s3_ok,
-                        "elapsed_ms": s3_start.elapsed().as_millis() as u64,
-                        "device_recalled": dev_recalled,
-                        "person_recalled": person_recalled,
-                    }));
-                }
-
-                // Step 4: 隔离（换一个设备 / 换一个人想不起）
-                if !cancelled_midway && !check_cancel() {
-                    let s4_start = Instant::now();
-                    let dev_a_tool = ToolContext {
-                        device_id: "test-dev-a".into(),
-                        session_id: "sess-a".into(),
-                        requested_at: Instant::now(),
-                    };
-                    let person_2_cand = PersonScope::candidate("test-person-2", 1, 1).unwrap();
-                    let (other_device_isolated, other_person_isolated) = crate::block_on(async {
-                        // 设备 B 检索设备 A 的记忆 -> 必须 0 命中
-                        let dev_b_access =
-                            TrustedScope::device_grant("test-dev-b", at.to_bits().max(1))
-                                .ok()
-                                .and_then(|s| AccessContext::voice(s, None, None).ok());
-                        let dev_b_sees_a = match dev_b_access {
-                            Some(acc) => temp_ctx
-                                .retriever
-                                .retrieve_candidates(acc, dev_a_query, None)
-                                .await
-                                .is_some_and(|c| {
-                                    c.memory_hits
-                                        .iter()
-                                        .any(|(m, _)| m.content.contains("三毫米椴木胶合板"))
-                                        || c.always_preferences
-                                            .iter()
-                                            .any(|m| m.content.contains("三毫米椴木胶合板"))
-                                }),
-                            None => true,
-                        };
-                        // 同一台设备 A 上换说话人 2 检索说话人 1 的人物记忆 -> 必须 0 命中
-                        let person_2_sees_1 = match retrieval_hook
-                            .access
-                            .access(&dev_a_tool, Some(&person_2_cand))
-                        {
-                            Some((acc, app)) => retrieval_hook
-                                .retriever
-                                .retrieve_candidates(acc, person_1_query, app)
-                                .await
-                                .is_some_and(|c| {
-                                    c.memory_hits
-                                        .iter()
-                                        .any(|(m, _)| m.content.contains("先说核心结论"))
-                                        || c.always_preferences
-                                            .iter()
-                                            .any(|m| m.content.contains("先说核心结论"))
-                                }),
-                            None => true,
-                        };
-                        (!dev_b_sees_a, !person_2_sees_1)
-                    });
-                    let s4_ok = other_device_isolated && other_person_isolated;
-                    all_ok &= s4_ok;
-                    steps.push(json!({
-                        "key": "isolation",
-                        "ok": s4_ok,
-                        "elapsed_ms": s4_start.elapsed().as_millis() as u64,
-                        "other_device_isolated": other_device_isolated,
-                        "other_person_isolated": other_person_isolated,
-                    }));
-                } else {
-                    cancelled_midway = true;
-                }
-
-                // Step 5: 删除后再也想不起
-                if !cancelled_midway && !check_cancel() {
-                    let s5_start = Instant::now();
-                    let del_dev_ok = dev_a_row.as_ref().is_some_and(|(id, rev)| {
-                        temp_ctx.service.delete(&owner, id, *rev, at + 1.0).is_ok()
-                    });
-                    let del_person_ok = person_1_row.as_ref().is_some_and(|(id, rev)| {
-                        temp_ctx.service.delete(&owner, id, *rev, at + 1.0).is_ok()
-                    });
-                    let dev_a_tool = ToolContext {
-                        device_id: "test-dev-a".into(),
-                        session_id: "sess-a".into(),
-                        requested_at: Instant::now(),
-                    };
-                    let person_1_cand = PersonScope::candidate("test-person-1", 1, 1).unwrap();
-                    let (dev_forgotten, person_forgotten) = crate::block_on(async {
-                        let dev_access_non_personal =
-                            TrustedScope::device_grant("test-dev-a", at.to_bits().max(1))
-                                .ok()
-                                .and_then(|s| AccessContext::voice(s, None, None).ok());
-                        let d_still = match dev_access_non_personal {
-                            Some(acc) => temp_ctx
-                                .retriever
-                                .retrieve_candidates(acc, dev_a_query, None)
-                                .await
-                                .is_some_and(|c| {
-                                    c.memory_hits
-                                        .iter()
-                                        .any(|(m, _)| m.content.contains("三毫米椴木胶合板"))
-                                        || c.always_preferences
-                                            .iter()
-                                            .any(|m| m.content.contains("三毫米椴木胶合板"))
-                                }),
-                            None => true,
-                        };
-                        let p_still = match retrieval_hook
-                            .access
-                            .access(&dev_a_tool, Some(&person_1_cand))
-                        {
-                            Some((acc, app)) => retrieval_hook
-                                .retriever
-                                .retrieve_candidates(acc, person_1_query, app)
-                                .await
-                                .is_some_and(|c| {
-                                    c.memory_hits
-                                        .iter()
-                                        .any(|(m, _)| m.content.contains("先说核心结论"))
-                                        || c.always_preferences
-                                            .iter()
-                                            .any(|m| m.content.contains("先说核心结论"))
-                                }),
-                            None => true,
-                        };
-                        (!d_still, !p_still)
-                    });
-                    let s5_ok = del_dev_ok && del_person_ok && dev_forgotten && person_forgotten;
-                    all_ok &= s5_ok;
-                    steps.push(json!({
-                        "key": "delete_and_forget",
-                        "ok": s5_ok,
-                        "elapsed_ms": s5_start.elapsed().as_millis() as u64,
-                        "device_deleted_and_forgotten": del_dev_ok && dev_forgotten,
-                        "person_deleted_and_forgotten": del_person_ok && person_forgotten,
-                    }));
-                } else {
-                    cancelled_midway = true;
-                }
-
-                // Step 6 (可选): extract=true，用当前配置大模型从固定测试对话真实提取并写进临时库验证
-                if !cancelled_midway
-                    && let Some((url, api_key, model, provider_name, _, _)) = extract_llm_plan
-                {
-                    if check_cancel() {
-                        cancelled_midway = true;
-                    } else {
-                        // 复核账本未发生并发变更
-                        let current_rev = self.host.db.lock().ok().and_then(|db| {
-                            read_registry_snapshot(&db)
-                                .ok()
-                                .map(|s| s.registry_revision)
-                        });
-                        if current_rev != expected_rev {
-                            drop(temp_ctx);
-                            drop(temp_db);
-                            let _ = temp_dir.close();
-                            return Err(DebugApiReject::new(
-                                409,
-                                "config_changed",
-                                "执行提取前供应商账本发生变更，已中止本次记忆提取测试",
-                                "请重新发起测试。",
-                                true,
-                            ));
-                        }
-                        let s6_start = Instant::now();
-                        let llm_res = OpenAiLlm::new(&url, &api_key, &model)
-                            .and_then(OpenAiLlm::without_any_retries);
-                        match llm_res {
-                            Err(err) => {
-                                all_ok = false;
-                                let msg = scrub_and_truncate_debug_text(&err.to_string(), 200);
-                                steps.push(json!({
-                                    "key": "extract",
-                                    "ok": false,
-                                    "elapsed_ms": s6_start.elapsed().as_millis() as u64,
-                                    "test_input_marked": true,
-                                    "extracted_count": 0,
-                                    "recalled": false,
-                                    "isolated": false,
-                                    "error": msg,
-                                }));
-                                extract_summary = json!({
-                                    "attempted": true,
-                                    "ok": false,
-                                    "test_input_marked": true,
-                                    "provider_name": provider_name,
-                                    "model_id": model,
-                                    "extracted_count": 0,
-                                    "error": msg,
-                                });
-                            }
-                            Ok(llm) => {
-                                let llm_arc: Arc<dyn moss_voice_providers::Llm> = Arc::new(llm);
-                                let history = vec![
-                                    ChatMessage::user(MEMORY_EXTRACT_TEST_USER_UTTERANCE),
-                                    ChatMessage::assistant(MEMORY_EXTRACT_TEST_ASSISTANT_REPLY),
-                                ];
-                                let extract_access =
-                                    make_voice_access("test-dev-a", Some("test-person-1")).unwrap();
-                                let outcome =
-                                    crate::block_on(temp_ctx.extractor.extract_once_for_test(
-                                        extract_access,
-                                        None,
-                                        &history,
-                                        llm_arc,
-                                        cancel_rx.clone(),
-                                    ));
-                                if outcome.cancelled {
-                                    cancelled_midway = true;
-                                } else {
-                                    let extracted_count = outcome.added_ids.len();
-                                    let mut extracted_recalled = false;
-                                    let mut extracted_isolated = false;
-                                    if extracted_count > 0 {
-                                        let rows = temp_ctx
-                                            .service
-                                            .list(
-                                                &owner,
-                                                &ScopeKey::new(ScopeKind::Person, "test-person-1")
-                                                    .unwrap(),
-                                                now(),
-                                            )
-                                            .unwrap_or_default();
-                                        let extracted_rows: Vec<_> = rows
-                                            .into_iter()
-                                            .filter(|r| outcome.added_ids.contains(&r.id))
-                                            .collect();
-                                        if let Some(first) = extracted_rows.first() {
-                                            let q = fast_query(&first.content);
-                                            if let Some(ref sq) = q {
-                                                let p1_acc = make_voice_access(
-                                                    "test-dev-a",
-                                                    Some("test-person-1"),
-                                                )
-                                                .unwrap();
-                                                let p2_acc = make_voice_access(
-                                                    "test-dev-a",
-                                                    Some("test-person-2"),
-                                                )
-                                                .unwrap();
-                                                extracted_recalled = temp_ctx
-                                                    .service
-                                                    .search(&p1_acc, sq, None, now())
-                                                    .is_ok_and(|hits| {
-                                                        hits.iter().any(|(m, _)| m.id == first.id)
-                                                    });
-                                                extracted_isolated = temp_ctx
-                                                    .service
-                                                    .search(&p2_acc, sq, None, now())
-                                                    .is_ok_and(|hits| {
-                                                        !hits.iter().any(|(m, _)| m.id == first.id)
-                                                    });
-                                            }
-                                        }
-                                    }
-                                    let s6_ok = outcome.error.is_none()
-                                        && extracted_count > 0
-                                        && extracted_recalled
-                                        && extracted_isolated;
-                                    all_ok &= s6_ok;
-                                    let err_msg = outcome
-                                        .error
-                                        .as_deref()
-                                        .map(|e| scrub_and_truncate_debug_text(e, 200))
-                                        .or_else(|| {
-                                            (extracted_count == 0).then(|| {
-                                                "大模型未从固定测试对话中提取出有效记忆候选"
-                                                    .to_owned()
-                                            })
-                                        });
-                                    let skipped_reasons: Vec<String> = outcome
-                                        .skipped
-                                        .iter()
-                                        .map(|s| format!("{}:{}", s.op, s.reason))
-                                        .collect();
-                                    steps.push(json!({
-                                        "key": "extract",
-                                        "ok": s6_ok,
-                                        "elapsed_ms": s6_start.elapsed().as_millis() as u64,
-                                        "llm_ms": outcome.llm_ms,
-                                        "test_input_marked": true,
-                                        "extracted_count": extracted_count,
-                                        "recalled": extracted_recalled,
-                                        "isolated": extracted_isolated,
-                                        "skipped": skipped_reasons,
-                                        "error": err_msg,
-                                    }));
-                                    extract_summary = json!({
-                                        "attempted": true,
-                                        "ok": s6_ok,
-                                        "test_input_marked": true,
-                                        "provider_name": provider_name,
-                                        "model_id": model,
-                                        "llm_ms": outcome.llm_ms,
-                                        "extracted_count": extracted_count,
-                                        "recalled": extracted_recalled,
-                                        "isolated": extracted_isolated,
-                                        "error": err_msg,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                all_ok = false;
-            }
-
-            // 显式释放数据库句柄，确保 Windows 上可以干净删除临时库文件
-            drop(retrieval_hook);
-            drop(temp_ctx);
-            drop(temp_db);
+                .and_then(|g| g.clone());
+            temp_dir = temp_dir.with_remove_override(ov);
         }
 
-        // 显式关闭并彻底删除临时目录（出错、取消亦必须清理）
-        let close_ok = temp_dir.close().is_ok();
-        if !close_ok && temp_root.exists() {
-            let _ = std::fs::remove_dir_all(&temp_root);
-        }
-        let temp_db_cleaned = !temp_root.exists();
-        if !temp_db_cleaned {
-            all_ok = false;
-        }
+        // 全部持库对象严格封闭在 run_memory_temp_steps 内，返回前已全部释放；
+        // 同时保留 Weak<RuntimeDb> 以便收尾等待超时后的后台检索任务释放连接后再删库。
+        let mut db_weak = None;
+        let outcome = self.run_memory_temp_steps(
+            temp_dir.path(),
+            extract_llm_plan,
+            expected_rev,
+            &cancel_rx,
+            &mut db_weak,
+        );
 
-        if cancelled_midway {
-            return Err(DebugApiReject::new(
+        // 唯一收尾点：先等后台连接释放并限时重试删库，仅成功删净后解除 Drop，并按实际清理结果如实回报
+        let temp_db_cleaned =
+            temp_dir.cleanup_with_retry(TEMP_CLEANUP_RETRY_BUDGET, db_weak.as_ref());
+        let cleanup_note = if temp_db_cleaned {
+            "临时测试库已清理"
+        } else {
+            "临时测试库清理失败，系统临时目录可能仍有残留文件"
+        };
+
+        match outcome {
+            MemoryTempOutcome::MigrateFailed(err) => Err(DebugApiReject::new(
+                500,
+                "temp_db_migrate_failed",
+                format!("临时库真实迁移失败：{err}（{cleanup_note}）"),
+                "检查本机 SQLite 运行环境。",
+                false,
+            )),
+            MemoryTempOutcome::Cancelled => Err(DebugApiReject::new(
                 409,
                 "test_cancelled",
-                "长期记忆测试已取消（临时测试库已清理）",
+                format!("长期记忆测试已取消（{cleanup_note}）"),
                 "如需测试请重新发起。",
                 false,
-            ));
+            )),
+            MemoryTempOutcome::ConfigChanged => Err(DebugApiReject::new(
+                409,
+                "config_changed",
+                format!("执行提取前供应商账本发生变更，已中止本次记忆提取测试（{cleanup_note}）"),
+                "请重新发起测试。",
+                true,
+            )),
+            MemoryTempOutcome::Completed {
+                mut all_ok,
+                steps,
+                extract_summary,
+            } => {
+                if !temp_db_cleaned {
+                    all_ok = false;
+                }
+                Ok(json!({
+                    "ok": all_ok,
+                    "total_ms": total_started.elapsed().as_millis() as u64,
+                    "temp_db_cleaned": temp_db_cleaned,
+                    "cleanup_note": cleanup_note,
+                    "formal_store": formal_store,
+                    "steps": steps,
+                    "extract": extract_summary,
+                    "quota": quota_after,
+                }))
+            }
         }
-
-        Ok(json!({
-            "ok": all_ok,
-            "total_ms": total_started.elapsed().as_millis() as u64,
-            "temp_db_cleaned": temp_db_cleaned,
-            "formal_store": formal_store,
-            "steps": steps,
-            "extract": extract_summary,
-            "quota": quota_after,
-        }))
     }
 
     // ---------- Manifest 汇总（供 /debug/v1/manifest 与 doctor 精准报告缺什么） ----------
@@ -2648,16 +2511,14 @@ impl BuiltinVoice {
 
         // 1. 摄像头只读状态（绝不弹系统权限框）
         let vc = &settings.builtin_vision.voice_cameras;
-        let usb = self.probe_debug_usb_camera(vc);
-        let lan = self.probe_debug_lan_camera(vc);
-        let cam_ready = !usb.builtin_blocked && (usb.ready || lan.ready);
-        let (cam_unavail, cam_next) = if cam_ready {
-            (None, None)
-        } else {
-            match self.resolve_debug_camera_source("auto", vc) {
-                Ok(_) => (None, None),
-                Err(reject) => (Some(reject.message), Some(reject.next_step)),
-            }
+        let usb_res = self.check_debug_usb_camera(vc);
+        let lan_res = self.check_debug_lan_camera(vc);
+        let lan_raw = self.lan_camera_mjpeg_status();
+        let auto_res = self.resolve_debug_camera_source("auto", vc);
+        let cam_ready = auto_res.is_ok();
+        let (cam_unavail, cam_next) = match auto_res {
+            Ok(_) => (None, None),
+            Err(reject) => (Some(reject.message), Some(reject.next_step)),
         };
         let vision_summary = match self.resolve_debug_vision_plan(&settings) {
             Ok(ResolvedVisionPlan::Local { model }) => json!({
@@ -2750,9 +2611,15 @@ impl BuiltinVoice {
                 (None, None)
             } else if calibration_state == "valid" {
                 (
-                Some("已有上次标定结果，但 MOSS 不持久化测试音向量；当前无内存测试音，调用只会返回上次标定保存结果，不算本次实测通过".into()),
-                Some("如需本次实测，请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每人各录满 3 段测试音后再运行。".into()),
-            )
+                    Some(
+                        "已有上次标定结果，但 MOSS 不持久化测试音向量；当前无内存测试音，调用只会返回上次标定保存结果，不算本次实测通过"
+                            .into(),
+                    ),
+                    Some(
+                        "如需本次实测，请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每人各录满 3 段测试音后再运行。"
+                            .into(),
+                    ),
+                )
             } else {
                 let missing_clips_hint = self
                     .speaker_backend
@@ -2778,13 +2645,16 @@ impl BuiltinVoice {
                     })
                     .unwrap_or_default();
                 (
-                Some(if calibration_state == "stale" {
-                    format!("登记名单已变导致上次标定失效，且测试音不足（{missing_clips_hint}）")
-                } else {
-                    format!("尚未完成声纹标定，且每人测试音不足（{missing_clips_hint}）")
-                }),
-                Some("请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音。".into()),
-            )
+                    Some(if calibration_state == "stale" {
+                        format!("登记名单已变导致上次标定失效，且测试音不足（{missing_clips_hint}）")
+                    } else {
+                        format!("尚未完成声纹标定，且每人测试音不足（{missing_clips_hint}）")
+                    }),
+                    Some(
+                        "请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音。"
+                            .into(),
+                    ),
+                )
             };
 
         // 3. 长期记忆只读状态
@@ -2848,19 +2718,19 @@ impl BuiltinVoice {
             "camera": {
                 "ready": cam_ready,
                 "usb": {
-                    "enabled": usb.enabled,
-                    "bound": usb.bound,
-                    "permission": permission_str(usb.permission),
-                    "connected_external": usb.connected_external,
-                    "builtin_blocked": usb.builtin_blocked,
-                    "ready": usb.ready,
-                    "reason": usb.reason,
+                    "enabled": vc.usb_enabled,
+                    "bound": !vc.usb_device_id.trim().is_empty(),
+                    "permission": permission_str(self.usb_camera_permission_status()),
+                    "connected_external": usb_res.is_ok(),
+                    "builtin_blocked": usb_res.as_ref().is_err_and(|e| e.code == "camera_builtin_forbidden"),
+                    "ready": usb_res.is_ok(),
+                    "reason": usb_res.err().map(|e| e.message),
                 },
                 "lan": {
-                    "enabled": lan.enabled,
-                    "configured": lan.configured,
-                    "ready": lan.ready,
-                    "reason": lan.reason,
+                    "enabled": vc.lan_enabled,
+                    "configured": lan_raw.configured,
+                    "ready": lan_res.is_ok(),
+                    "reason": lan_res.err().map(|e| e.message),
                 },
                 "view_grant": view_grant,
                 "vision": vision_summary,
@@ -2891,24 +2761,54 @@ impl BuiltinVoice {
     }
 }
 
-/// 纯内存逐人计算匿名统计（只用「第 k 人」序号，绝不暴露姓名、数据库 id 或向量）。
+/// 真实 `ContextRetriever` 召回辅助（带显式超时，超时返回 `Err` 绝不当作正常空结果）。
+async fn retriever_contains(
+    retriever: &Arc<ContextRetriever>,
+    access: AccessContext,
+    query: &str,
+    needle: &str,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let candidates =
+        tokio::time::timeout(timeout, retriever.retrieve_candidates(access, query, None))
+            .await
+            .map_err(|_| format!("长期记忆检索超时（>{}ms）", timeout.as_millis()))?;
+    let Some(c) = candidates else {
+        return Ok(false);
+    };
+    Ok(c.memory_hits
+        .iter()
+        .any(|(m, _)| m.content.contains(needle))
+        || c.always_preferences
+            .iter()
+            .any(|m| m.content.contains(needle)))
+}
+
+/// 会返回错误的 `ContextService::search` 检索辅助（隔离与删后校验专用，绝不把查询失败当成“查不到”）。
+fn service_search_contains(
+    service: &ContextService,
+    access: &AccessContext,
+    query_text: &str,
+    needle: &str,
+    at: f64,
+) -> Result<bool, String> {
+    let sq = fast_query(query_text).ok_or_else(|| "检索词无法拆分为有效查询".to_owned())?;
+    let hits = service
+        .search(access, &sq, None, at)
+        .map_err(|err| format!("记忆查询失败：{err:?}"))?;
+    Ok(hits.iter().any(|(m, _)| m.content.contains(needle)))
+}
+
+/// 纯内存逐人计算匿名统计：复用 `person_context` 公共归一化与打分函数，绝不暴露姓名、数据库 id 或向量。
 fn compute_anonymous_per_person_stats(
     templates: &[SpeakerTemplate],
     clips_by_id: &HashMap<String, Vec<Vec<f32>>>,
     threshold: f32,
     margin: f32,
 ) -> Vec<Value> {
-    let unit = |v: &[f32]| -> Option<Vec<f32>> {
-        if v.len() != 192 || v.iter().any(|x| !x.is_finite()) {
-            return None;
-        }
-        let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
-        (norm.is_finite() && norm > 1e-8)
-            .then(|| v.iter().map(|x| (f64::from(*x) / norm) as f32).collect())
-    };
     let norm_templates: Vec<(&str, Vec<f32>)> = templates
         .iter()
-        .filter_map(|t| unit(&t.embedding).map(|u| (t.id.as_str(), u)))
+        .filter_map(|t| normalize_embedding_192(&t.embedding).map(|u| (t.id.as_str(), u)))
         .collect();
 
     templates
@@ -2916,33 +2816,17 @@ fn compute_anonymous_per_person_stats(
         .enumerate()
         .map(|(idx, t)| {
             let clips = clips_by_id.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
-            let mut genuine_accepted = 0usize;
-            let mut false_accepts = 0usize;
+            let (mut genuine_accepted, mut false_accepts) = (0usize, 0usize);
             for clip in clips {
-                let Some(vec_u) = unit(clip) else {
+                let Some(vec_u) = normalize_embedding_192(clip) else {
                     continue;
                 };
-                let mut scores: Vec<(&str, f32)> = norm_templates
-                    .iter()
-                    .map(|(id, emb)| {
-                        let s = vec_u
-                            .iter()
-                            .zip(emb)
-                            .map(|(a, b)| a * b)
-                            .sum::<f32>()
-                            .clamp(-1.0, 1.0);
-                        (*id, s)
-                    })
-                    .collect();
-                scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-                if let Some((top_id, top)) = scores.first().copied() {
-                    let second = scores.get(1).map_or(-1.0, |s| s.1);
-                    if top >= threshold && top - second >= margin {
-                        if top_id == t.id.as_str() {
-                            genuine_accepted += 1;
-                        } else {
-                            false_accepts += 1;
-                        }
+                let scores = score_embedding_against_templates(&vec_u, &norm_templates);
+                if let Some(top_id) = classify_template_scores(&scores, threshold, margin) {
+                    if top_id == t.id.as_str() {
+                        genuine_accepted += 1;
+                    } else {
+                        false_accepts += 1;
                     }
                 }
             }

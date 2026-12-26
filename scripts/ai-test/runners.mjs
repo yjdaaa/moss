@@ -1088,10 +1088,10 @@ export async function runVoiceMemoryTest({
 
   const evidence = extract && mayBill !== "no" ? "cloud_real" : "local_real";
   const body = { extract, accept_cost: acceptCost };
-  const notes = ["全部写入/检索/隔离/删除均在系统临时目录新建数据库执行并已清理，正式记忆库仅只读统计条数与耗时。"];
+  const notes = ["全部写入/检索/隔离/删除均在系统临时目录新建数据库执行，正式记忆库仅只读统计条数与耗时。"];
   if (extract) notes.push("提取测试使用带【测试输入】标注的固定测试对话，结果来自大模型真实返回。");
 
-  return runDebugSamplingLoop({
+  const res = await runDebugSamplingLoop({
     testDef, title: testDef.title, startedAt, t0, count: 1, baseUrl, token,
     path: "/debug/v1/memory/check", body, timeoutMs, busyRetryDelayMs,
     mayBill, reservePerCall: reserve, quotaLimit: numOrNull(manifest?.quota?.limit) ?? 100,
@@ -1110,6 +1110,9 @@ export async function runVoiceMemoryTest({
     }),
     buildSample: (idx, d) => {
       const failedStep = (d.steps || []).find((st) => !st?.ok) || null;
+      const failReason = !d.temp_db_cleaned
+        ? (d.cleanup_note || "临时测试库清理失败（temp_db_cleaned=false）")
+        : (failedStep?.error || d.extract?.error || `长期记忆步骤 ${failedStep?.key || "未知"} 未通过`);
       return {
         schema_version: 1, at: new Date().toISOString(), test_id: testDef.id, domain: testDef.domain,
         mode: "single", slot: "voice_memory",
@@ -1127,11 +1130,20 @@ export async function runVoiceMemoryTest({
         temp_db_cleaned: d.temp_db_cleaned,
         extract_summary: d.extract ?? null,
         category: d.ok ? null : "other",
-        error: d.ok ? null : { code: failedStep?.key || "memory_check_failed", category: "other", message: failedStep?.error || d.extract?.error || `长期记忆步骤 ${failedStep?.key || "未知"} 未通过` },
+        error: d.ok ? null : { code: !d.temp_db_cleaned ? "temp_db_cleanup_failed" : (failedStep?.key || "memory_check_failed"), category: "other", message: failReason },
         warning: null, child_archive_rel: null,
       };
     },
   });
+  const firstValid = (res.samples || []).find((s) => !s.voided);
+  if (firstValid) {
+    res.notes.push(
+      firstValid.temp_db_cleaned === true
+        ? "隔离临时测试库已在收尾确认清理完毕。"
+        : "⚠ 隔离临时测试库清理失败（temp_db_cleaned=false），系统临时目录可能仍有残留文件。",
+    );
+  }
+  return res;
 }
 
 function estimateCorpusCount(corpusPath, fallbackCount) {

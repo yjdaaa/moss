@@ -151,6 +151,50 @@ const CALIBRATION_MAX_THRESHOLD: f32 = 0.95;
 /// 只拿已登记的人互相比，测不到陌生人；阈值不低于这个下限，减少把陌生人认成已登记的人。
 const CALIBRATION_MIN_THRESHOLD: f32 = 0.5;
 
+/// 将 192 维 CampPlus 声纹向量做 L2 单位化（`calibrate` 与本机只读校验共用，确保算子逐位一致）。
+pub fn normalize_embedding_192(v: &[f32]) -> Option<Vec<f32>> {
+    if v.len() != 192 || v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    (norm.is_finite() && norm > 1e-8)
+        .then(|| v.iter().map(|x| (f64::from(*x) / norm) as f32).collect())
+}
+
+/// 计算单位化测试向量对全部单位化模板的余弦相似度（`calibrate` 与本机只读校验共用，逐位一致）。
+pub fn score_embedding_against_templates<'a>(
+    vector: &[f32],
+    templates: &[(&'a str, Vec<f32>)],
+) -> Vec<(&'a str, f32)> {
+    templates
+        .iter()
+        .map(|(id, e)| {
+            (
+                *id,
+                vector
+                    .iter()
+                    .zip(e)
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    .clamp(-1., 1.),
+            )
+        })
+        .collect()
+}
+
+/// 按给定阈值与第一/第二名余量判定最高分模板是否命中（不授予任何操作权限）。
+pub fn classify_template_scores<'a>(
+    scores: &[(&'a str, f32)],
+    threshold: f32,
+    margin: f32,
+) -> Option<&'a str> {
+    let mut ranked = scores.to_vec();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let (top_id, top) = *ranked.first()?;
+    let second = ranked.get(1).map_or(-1., |s| s.1);
+    (top >= threshold && top - second >= margin).then_some(top_id)
+}
+
 /// 用测试音算阈值并自检：至少两个人、每人至少三条；任何一条被认成别人或认对不足三分之二都不通过。
 /// 只说明“这批测试音里能区分”，不是安全身份认证；结果仍不授予任何操作权限。
 pub fn calibrate(
@@ -170,17 +214,9 @@ pub fn calibrate(
             return Err("每个已登记的人都要录满三段测试音");
         }
     }
-    let unit = |v: &[f32]| -> Option<Vec<f32>> {
-        if v.len() != 192 || v.iter().any(|x| !x.is_finite()) {
-            return None;
-        }
-        let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
-        (norm.is_finite() && norm > 1e-8)
-            .then(|| v.iter().map(|x| (f64::from(*x) / norm) as f32).collect())
-    };
     let templates = templates
         .iter()
-        .map(|t| unit(&t.embedding).map(|e| (t.id.as_str(), e)))
+        .map(|t| normalize_embedding_192(&t.embedding).map(|e| (t.id.as_str(), e)))
         .collect::<Option<Vec<_>>>()
         .ok_or("声纹模板无效")?;
     let mut trials = Vec::new();
@@ -188,21 +224,8 @@ pub fn calibrate(
         .iter()
         .filter(|s| templates.iter().any(|(id, _)| *id == s.speaker_id))
     {
-        let vector = unit(&sample.embedding).ok_or("测试音向量无效")?;
-        let scores = templates
-            .iter()
-            .map(|(id, e)| {
-                (
-                    *id,
-                    vector
-                        .iter()
-                        .zip(e)
-                        .map(|(a, b)| a * b)
-                        .sum::<f32>()
-                        .clamp(-1., 1.),
-                )
-            })
-            .collect::<Vec<_>>();
+        let vector = normalize_embedding_192(&sample.embedding).ok_or("测试音向量无效")?;
+        let scores = score_embedding_against_templates(&vector, &templates);
         trials.push((sample.speaker_id.as_str(), scores));
     }
     let max_impostor = trials
@@ -220,11 +243,7 @@ pub fn calibrate(
     }
     let (mut accepted, mut false_accepts) = (0, 0);
     for (own, scores) in &trials {
-        let mut ranked = scores.clone();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let (top_id, top) = ranked[0];
-        let second = ranked.get(1).map_or(-1., |s| s.1);
-        if top >= threshold && top - second >= CALIBRATION_MARGIN {
+        if let Some(top_id) = classify_template_scores(scores, threshold, CALIBRATION_MARGIN) {
             if top_id == *own {
                 accepted += 1
             } else {

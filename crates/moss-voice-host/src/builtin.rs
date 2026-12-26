@@ -202,6 +202,24 @@ pub struct BuiltinVoice {
     /// 测试用：记录最近一次长期记忆检查创建的隔离临时目录精确路径，供并行单测无竞态断言其已彻底删除
     #[cfg(test)]
     last_memory_temp_dir_for_test: Mutex<Option<std::path::PathBuf>>,
+    /// 测试用：覆盖临时目录删除行为（模拟 Windows 文件仍被占用时的重试与清理失败诚实上报）
+    #[cfg(test)]
+    memory_temp_dir_remove_override:
+        Mutex<Option<Arc<dyn Fn(&std::path::Path) -> std::io::Result<()> + Send + Sync>>>,
+    /// 测试用：长期记忆临时库完成写入步骤后触发的回调（模拟账本中途变更、查库报错与锁占用超时等回归场景）
+    #[cfg(test)]
+    memory_check_after_write_hook: Mutex<
+        Option<
+            Arc<
+                dyn Fn(&Arc<Mutex<laser_runtime::RuntimeDb>>, &Arc<laser_host::HostApplication>)
+                    + Send
+                    + Sync,
+            >,
+        >,
+    >,
+    /// 测试用：覆盖长期记忆检索超时预算（模拟检索超时不得被误判为成功）
+    #[cfg(test)]
+    memory_retriever_timeout_override: Mutex<Option<std::time::Duration>>,
     /// 运行中的本地模型辅助程序（随内置服务启停）
     helper: Mutex<Option<LocalHelper>>,
     /// 运行中的 `speech.cpp`（Qwen3-TTS）长驻子进程（随内置服务启停）
