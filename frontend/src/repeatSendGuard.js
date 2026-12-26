@@ -70,29 +70,57 @@ export function isNestedSenderAccepted(confirmResponse) {
   return status === "sending" || status === "completed";
 }
 
+/** 上一次确认已开刻的刀路 SHA（工作台、写字照片、AI 预览窗用来判断是不是同一份）。 */
+export const LAST_SENT_SHA_KEY = "laser-forge-last-sent-sha256";
+
+const launchedDesignListeners = new Set();
+
 /**
- * On confirm response: only persist current fingerprint when nested sender accepted.
+ * 点开刻那一刻把这份图案的指纹、刀路 SHA 与启动编号冻结在一起。
+ * 之后用户可能已经在画下一件，登记时只认这份，不读当前画布。
  */
-export function applyConfirmSendResponse(state, confirmResponse, storage = null) {
-  if (!isNestedSenderAccepted(confirmResponse)) {
-    return { ...state };
-  }
-  const current = normalizeContentFingerprint(state?.currentFingerprint);
-  if (!current) {
-    return { ...state };
-  }
-  if (storage && typeof storage.setItem === "function") {
-    try {
-      storage.setItem(LAST_ACCEPTED_FINGERPRINT_KEY, current);
-    } catch (_err) {
-      // ignore quota / private mode
-    }
-  }
+export function freezeLaunchedDesign({ launchId = "", workflowId = "", record = null, fingerprint = "" } = {}) {
   return {
-    ...state,
-    lastAcceptedFingerprint: current,
-    movedMaterialAcknowledged: false,
+    launchId,
+    workflowId,
+    fingerprint: normalizeContentFingerprint(record?.draw_lab?.content_fingerprint)
+      || normalizeContentFingerprint(fingerprint),
+    gcodeSha: recordGcodeSha(record),
+    registered: false,
   };
+}
+
+function recordGcodeSha(record) {
+  return String(record?.confirmation_snapshot?.gcode_sha256 || record?.artifacts?.gcode_sha256 || "").trim();
+}
+
+/**
+ * 登记“这份已经开刻过”（或说不准开没开刻），下次再刻同一份必须勾选“我已经换了料，或挪了位置”。
+ * 直接成功、轮询首次确认已启动、审批后开始执行都走这里，同一份只登记一次。
+ * `record` 是后端返回的同一任务记录，只用来补上点开刻时还没算好的 SHA。
+ */
+export function registerLaunchedDesign(design, record = null) {
+  if (!design || design.registered) return;
+  if (!design.fingerprint) design.fingerprint = normalizeContentFingerprint(record?.draw_lab?.content_fingerprint);
+  if (!design.gcodeSha) design.gcodeSha = recordGcodeSha(record);
+  const { fingerprint, gcodeSha } = design;
+  if (!fingerprint && !gcodeSha) return;
+  design.registered = true;
+  try {
+    const storage = globalThis.localStorage;
+    if (gcodeSha) storage?.setItem(LAST_SENT_SHA_KEY, gcodeSha);
+    const accepted = fingerprint || normalizeContentFingerprint(gcodeSha);
+    if (accepted) storage?.setItem(LAST_ACCEPTED_FINGERPRINT_KEY, accepted);
+  } catch {
+    // 存储受限时仅在当前会话生效
+  }
+  for (const listener of [...launchedDesignListeners]) listener(design);
+}
+
+/** 订阅登记：各页面据此更新自己手里的“上次刻过哪份”。返回取消函数。 */
+export function onLaunchedDesign(listener) {
+  launchedDesignListeners.add(listener);
+  return () => launchedDesignListeners.delete(listener);
 }
 
 export function loadLastAcceptedFingerprint(storage) {

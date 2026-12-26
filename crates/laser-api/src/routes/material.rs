@@ -323,7 +323,9 @@ impl ApiService {
         };
         match self.load_calibration(calibration_id) {
             Some(mut record) => {
-                overlay_live_progress(&mut record, &self.active_jobs, calibration_id);
+                if !crate::jobs::launch_view_finished(launch_view.as_ref()) {
+                    overlay_live_progress(&mut record, &self.active_jobs, calibration_id);
+                }
                 if let (Some(view), Some(map)) = (launch_view, record.as_object_mut()) {
                     map.insert("launch".into(), view);
                 }

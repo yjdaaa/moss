@@ -3151,7 +3151,13 @@ pub(crate) fn overlay_live_progress(
     jobs: &ActiveJobs,
     workflow_id: &str,
 ) {
-    if let Ok(jobs) = jobs.lock()
+    // 刻完或失败的记录不会再开刻：此时还登记着的作业只是在收尾，不能把终态盖回“发送中”
+    let settled = matches!(
+        payload.get("status").and_then(serde_json::Value::as_str),
+        Some("completed" | "failed")
+    );
+    if !settled
+        && let Ok(jobs) = jobs.lock()
         && let Some(job) = jobs.get(workflow_id)
         && let Some(map) = payload.as_object_mut()
     {
@@ -3171,6 +3177,11 @@ pub(crate) fn overlay_live_progress(
         map.insert("status".into(), serde_json::Value::String("sending".into()));
     }
     enrich_progress_timing(payload);
+}
+
+/// 查询的启动编号是否已确认结束：结束后顶层状态以任务记录为准，不再叠加实时进度。
+pub(crate) fn launch_view_finished(view: Option<&serde_json::Value>) -> bool {
+    view.and_then(|v| v.get("state")).and_then(|v| v.as_str()) == Some("finished")
 }
 
 /// 仅在内存中推进取消世代并置位取消令牌（零硬件/磁盘 I/O，可安全在 `record_transition_guard` 内执行）。

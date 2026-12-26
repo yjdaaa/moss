@@ -2447,6 +2447,7 @@ pub(crate) fn handle_workflow_store_request(
             let Some(workflow_id) = requested_id else {
                 return http_json(400, failure("workflow_id 不能为空", None));
             };
+            let finished = crate::jobs::launch_view_finished(ctx.launch_view.as_ref());
             let attach_launch = |payload: &mut serde_json::Value,
                                  view: Option<serde_json::Value>| {
                 if let (Some(v), Some(map)) = (view, payload.as_object_mut()) {
@@ -2455,7 +2456,9 @@ pub(crate) fn handle_workflow_store_request(
             };
             match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
                 Ok(Some(mut stored)) => {
-                    overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
+                    if !finished {
+                        overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
+                    }
                     apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                     ensure_workflow_display_name(&mut stored.payload);
                     ensure_workflow_artifact_origin(&mut stored.payload);
@@ -2464,7 +2467,9 @@ pub(crate) fn handle_workflow_store_request(
                 }
                 Ok(None) => match store.get(laser_runtime::RecordKind::Calibration, &workflow_id) {
                     Ok(Some(mut stored)) => {
-                        overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
+                        if !finished {
+                            overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
+                        }
                         apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                         attach_launch(&mut stored.payload, ctx.launch_view);
                         http_json(200, success(stored.payload))

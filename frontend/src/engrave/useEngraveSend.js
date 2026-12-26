@@ -10,6 +10,7 @@ import {
   launchNotStartedMessage,
   pollLaunchStatusAndVoid,
   startJobPolling,
+  watchApprovedLaunch,
 } from "../approvalJobMonitor.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import {
@@ -25,9 +26,11 @@ import { estopPressCount } from "../estopBus.js";
 import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
 import {
-  LAST_ACCEPTED_FINGERPRINT_KEY,
+  LAST_SENT_SHA_KEY,
+  freezeLaunchedDesign,
   loadLastAcceptedFingerprint,
-  normalizeContentFingerprint,
+  onLaunchedDesign,
+  registerLaunchedDesign,
 } from "../repeatSendGuard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
@@ -77,22 +80,11 @@ export function otherActiveJobBusyReason(activeJobs, { activeWorkflowId = "", is
 
 function readInitialLastSentSha() {
   try {
-    const legacy = globalThis.localStorage?.getItem("laser-forge-last-sent-sha256") || "";
+    const legacy = globalThis.localStorage?.getItem(LAST_SENT_SHA_KEY) || "";
     if (legacy) return legacy;
     return loadLastAcceptedFingerprint(globalThis.localStorage) || "";
   } catch {
     return "";
-  }
-}
-
-function persistLastSentSha(sha) {
-  if (!sha) return;
-  try {
-    globalThis.localStorage?.setItem("laser-forge-last-sent-sha256", sha);
-    const norm = normalizeContentFingerprint(sha);
-    if (norm) globalThis.localStorage?.setItem(LAST_ACCEPTED_FINGERPRINT_KEY, norm);
-  } catch {
-    // 存储受限时仅在当前会话生效
   }
 }
 
@@ -145,6 +137,7 @@ export function useEngraveSend({
   const [pollSafetyNotice, setPollSafetyNotice] = useState("");
   const [activeWorkflowId, setActiveWorkflowId] = useState("");
   const [lastSentSha256, setLastSentSha256] = useState(readInitialLastSentSha);
+  const approvalWatchRef = useRef(null);
 
   const overlayStatusRef = useRef(overlayStatus);
   const sendProgressRef = useRef(sendProgress);
@@ -259,13 +252,26 @@ export function useEngraveSend({
     [connectionFormRef, connectionStatusRef],
   );
 
+  // 请求转成等待桌面审批后本页不再跟踪进度，但审批真正开刻时仍要登记这份图案
+  const watchApproval = useCallback((design, res) => {
+    approvalWatchRef.current?.();
+    approvalWatchRef.current = watchApprovedLaunch({
+      design,
+      expiresAt: Number(res?.data?.result?.expires_at) || 0,
+      postJsonFn: postJsonRef.current,
+      startPollingFn: startJobPollingRef.current,
+    });
+  }, []);
+  useEffect(() => () => approvalWatchRef.current?.(), []);
+  useEffect(() => onLaunchedDesign(({ gcodeSha }) => { if (gcodeSha) setLastSentSha256(gcodeSha); }), []);
+
   // 查询失败保留最后已知任务状态，绝不撤掉停止与急停控制；
   // 携带 launchId 时严格以后端登记与原子作废为准：只有后端确认已作废/未启动才解锁，绝不靠计时猜测（r142）
   const startStatusPolling = useCallback(
     (
       workflowId,
       initialProgress = sendProgressRef.current,
-      { launchId = "", awaitingLaunch = false, resumeFallback = null } = {},
+      { launchId = "", awaitingLaunch = false, resumeFallback = null, design = null } = {},
     ) => {
       pollingCleanupRef.current?.();
       let state = {
@@ -303,22 +309,14 @@ export function useEngraveSend({
           }),
         (res) => {
           state = applyJobPoll(state, workflowId, "workflow", res);
+          if (state.launchConfirmedStarted || state.launchIndeterminate) {
+            registerLaunchedDesign(design, res?.data?.result);
+          }
           if (state.launchIndeterminate) {
             stop();
             settleInFlightRef.current(workflowId);
             if (pollingCleanupRef.current === stop) pollingCleanupRef.current = null;
             indeterminateWorkflowIdsRef.current.add(workflowId);
-            const maybeSha = String(
-              activeWorkflowRef.current?.confirmation_snapshot?.gcode_sha256
-              || activeWorkflowRef.current?.artifacts?.gcode_sha256
-              || res?.data?.result?.confirmation_snapshot?.gcode_sha256
-              || res?.data?.result?.artifacts?.gcode_sha256
-              || "",
-            ).trim();
-            if (maybeSha) {
-              setLastSentSha256(maybeSha);
-              persistLastSentSha(maybeSha);
-            }
             if (resumeFallback) {
               overlayStatusRef.current = resumeFallback.status || "cancelled";
               activeWorkflowIdRef.current = workflowId;
@@ -790,6 +788,7 @@ export function useEngraveSend({
       activeWorkflowIdRef.current = expectedWorkflowId;
       activeWorkflowRef.current = workflowForPrompt;
       setActiveWorkflowId(expectedWorkflowId);
+      const design = freezeLaunchedDesign({ launchId, workflowId: expectedWorkflowId, record: workflowForPrompt });
       trackInFlightRef.current(expectedWorkflowId, estopTargetArgs(connectionFormRef?.current));
 
       try {
@@ -804,19 +803,12 @@ export function useEngraveSend({
           setOverlayStatus("pending");
           latestRef.current.onLog?.("DISPATCH", msg, "warn");
           void showAlertRef.current(msg, { title: "等待桌面审批", tone: "info" });
+          watchApproval(design, res);
           return false;
         }
         if (res?.ok && res.data?.success) {
           indeterminateWorkflowIdsRef.current.delete(expectedWorkflowId);
-          const confirmedSha =
-            prompt.sha256
-            || res.data.result?.confirmation_snapshot?.gcode_sha256
-            || res.data.result?.artifacts?.gcode_sha256
-            || "";
-          if (confirmedSha) {
-            setLastSentSha256(confirmedSha);
-            persistLastSentSha(confirmedSha);
-          }
+          registerLaunchedDesign(design, res.data.result);
           const sr = res.data.result?.send_result || {};
           const resolvedTarget = estopTargetFromDescription(sr.target);
           if (resolvedTarget) trackInFlightRef.current(expectedWorkflowId, resolvedTarget);
@@ -834,7 +826,7 @@ export function useEngraveSend({
           latestRef.current.onLog?.("STREAM", `进度同步: 0% (0 / ${total} 行)`, "info");
           overlayStatusRef.current = "running";
           setOverlayStatus("running");
-          startStatusPolling(expectedWorkflowId, initialProgress, { launchId, awaitingLaunch: false });
+          startStatusPolling(expectedWorkflowId, initialProgress, { launchId, design, awaitingLaunch: false });
           latestRef.current.onSendAccepted?.(res.data.result);
           return true;
         }
@@ -850,7 +842,7 @@ export function useEngraveSend({
           setPollSafetyNotice(warn);
           latestRef.current.onLog?.("DISPATCH", warn, "warn");
           void showAlertRef.current(warn, { title: "发送结果未知 · 禁止盲目重发", tone: "warning" });
-          startStatusPolling(expectedWorkflowId, unknownProgress, { launchId, awaitingLaunch: true });
+          startStatusPolling(expectedWorkflowId, unknownProgress, { launchId, design, awaitingLaunch: true });
           return false;
         }
 
@@ -881,7 +873,7 @@ export function useEngraveSend({
         setOverlayStatus("running");
         setPollSafetyNotice(warn);
         latestRef.current.onLog?.("DISPATCH", warn, "warn");
-        startStatusPolling(expectedWorkflowId, unknownProgress, { launchId, awaitingLaunch: true });
+        startStatusPolling(expectedWorkflowId, unknownProgress, { launchId, design, awaitingLaunch: true });
         return false;
       }
     } finally {
@@ -897,6 +889,7 @@ export function useEngraveSend({
     previewStaleRef,
     setWorkflow,
     startStatusPolling,
+    watchApproval,
     workflowRef,
   ]);
 
@@ -1210,6 +1203,7 @@ export function useEngraveSend({
         activeWorkflowIdRef.current = targetWfId;
         activeWorkflowRef.current = targetWorkflow;
         setActiveWorkflowId(targetWfId);
+        const design = freezeLaunchedDesign({ launchId, workflowId: targetWfId, record: targetWorkflow });
         trackInFlightRef.current(targetWfId, estopTargetArgs(connectionFormRef?.current));
 
         try {
@@ -1224,10 +1218,12 @@ export function useEngraveSend({
             setOverlayStatus(prevOverlayStatus);
             latestRef.current.onLog?.("DISPATCH", msg, "warn");
             void showAlertRef.current(msg, { title: "等待桌面审批", tone: "info" });
+            watchApproval(design, res);
             return false;
           }
           if (res?.ok && res.data?.success) {
             indeterminateWorkflowIdsRef.current.delete(targetWfId);
+            registerLaunchedDesign(design, res.data.result);
             const sr = res.data.result?.send_result || {};
             const resolvedTarget = estopTargetFromDescription(sr.target);
             if (resolvedTarget) trackInFlightRef.current(targetWfId, resolvedTarget);
@@ -1244,7 +1240,7 @@ export function useEngraveSend({
             latestRef.current.onLog?.("STREAM", `断点续雕已启动：正在从第 ${startLine}/${total} 行继续执行`, "ok");
             overlayStatusRef.current = "running";
             setOverlayStatus("running");
-            startStatusPolling(targetWfId, nextProgress, { launchId, awaitingLaunch: false });
+            startStatusPolling(targetWfId, nextProgress, { launchId, design, awaitingLaunch: false });
             latestRef.current.onSendAccepted?.(res.data.result);
             return true;
           }
@@ -1266,6 +1262,7 @@ export function useEngraveSend({
             void showAlertRef.current(warn, { title: "接着刻结果未知 · 别重复点", tone: "warning" });
             startStatusPolling(targetWfId, unknownProgress, {
               launchId,
+              design,
               awaitingLaunch: true,
               resumeFallback,
             });
@@ -1295,6 +1292,7 @@ export function useEngraveSend({
           latestRef.current.onLog?.("DISPATCH", warn, "warn");
           startStatusPolling(targetWfId, unknownProgress, {
             launchId,
+            design,
             awaitingLaunch: true,
             resumeFallback,
           });
@@ -1313,6 +1311,7 @@ export function useEngraveSend({
       previewBusyRef,
       previewStaleRef,
       startStatusPolling,
+      watchApproval,
       workflowRef,
     ],
   );

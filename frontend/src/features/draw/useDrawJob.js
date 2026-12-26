@@ -8,6 +8,7 @@ import {
   jobSafetyNotice,
   launchIndeterminateMessage,
   launchNotStartedMessage,
+  pollDisplayData,
   pollLaunchStatusAndVoid,
   startJobPolling,
 } from "../../approvalJobMonitor.js";
@@ -33,11 +34,12 @@ import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../../
 import { estopPressCount } from "../../estopBus.js";
 import { estopTargetArgs, estopTargetFromDescription } from "../../globalEstop.js";
 import {
-  LAST_ACCEPTED_FINGERPRINT_KEY,
-  applyConfirmSendResponse,
   canSubmitConfirmSend,
   createRepeatSendState,
+  freezeLaunchedDesign,
   isNestedSenderAccepted,
+  onLaunchedDesign,
+  registerLaunchedDesign,
   setMovedMaterialAcknowledged,
 } from "../../repeatSendGuard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
@@ -107,6 +109,28 @@ export function useDrawJob({
     setRepeatSend((current) => setMovedMaterialAcknowledged(current, false));
   }, [active]);
 
+  /** 点开刻（或接着刻）那一刻的图案；`result` 就是用户确认的这份预览。 */
+  function freezeDesign(launchId) {
+    return freezeLaunchedDesign({
+      launchId,
+      workflowId,
+      record: result?.result,
+      fingerprint: repeatSend.currentFingerprint,
+    });
+  }
+
+  // 任何窗口确认开刻过一份画板图案，都更新这里的重复加工记录并存回后端
+  useEffect(() => onLaunchedDesign(({ fingerprint }) => {
+    if (!fingerprint) return;
+    setRepeatSend((current) => ({
+      ...current,
+      lastAcceptedFingerprint: fingerprint,
+      ...(current.currentFingerprint === fingerprint ? { movedMaterialAcknowledged: false } : {}),
+    }));
+    localSessionAcceptedRef.current = true;
+    syncDrawStateToBackendRef.current?.({ last_accepted_fingerprint: fingerprint });
+  }), [localSessionAcceptedRef, syncDrawStateToBackendRef]);
+
   function startDrawJobPolling(
     targetWorkflowId,
     inFlight,
@@ -174,6 +198,9 @@ export function useDrawJob({
           awaitingApproval = false;
         }
         pollState = applyJobPoll(pollState, targetWorkflowId, "workflow", res);
+        if (pollState.launchConfirmedStarted || pollState.launchIndeterminate) {
+          registerLaunchedDesign(inFlight.design, res?.data?.result);
+        }
         if (pollState.launchIndeterminate) {
           stop();
           inFlightJobsRef.current.delete(targetWorkflowId);
@@ -183,24 +210,7 @@ export function useDrawJob({
             next.add(targetWorkflowId);
             return next;
           });
-          setRepeatSend((current) => {
-            const fp = String(
-              res?.data?.result?.draw_lab?.content_fingerprint
-              || result?.result?.draw_lab?.content_fingerprint
-              || current.currentFingerprint
-              || "",
-            ).trim().toLowerCase();
-            if (/^[0-9a-f]{64}$/.test(fp)) {
-              const storage = safeBrowserStorage();
-              try {
-                storage?.setItem?.(LAST_ACCEPTED_FINGERPRINT_KEY, fp);
-              } catch {
-                // ignore storage errors
-              }
-              return { ...current, lastAcceptedFingerprint: fp, movedMaterialAcknowledged: false };
-            }
-            return { ...current, movedMaterialAcknowledged: false };
-          });
+          setRepeatSend((current) => ({ ...current, movedMaterialAcknowledged: false }));
           if (workflowIdRef.current === targetWorkflowId) {
             setJobStatusUnknown(false);
             const msg = launchIndeterminateMessage(pollState);
@@ -239,8 +249,9 @@ export function useDrawJob({
         }
         setJobStatusUnknown(false);
         if (res?.ok && res.data) {
-          setResult(res.data);
-          const sr = res.data.result?.launch?.send_result || res.data.result?.send_result || {};
+          const shown = pollDisplayData(res.data, pollState);
+          setResult(shown);
+          const sr = shown.result?.send_result || {};
           if (pollState.progress && pollState.progress.total > 0) {
             const pct = Math.min(100, Math.round((pollState.progress.sent / pollState.progress.total) * 100));
             setStatus(
@@ -261,7 +272,8 @@ export function useDrawJob({
             setStatus("任务已取消，请到设备旁确认实际停稳", { sticky: true });
           } else {
             const err =
-              res?.data?.result?.launch?.send_result?.error
+              pollState.launchError
+              || res?.data?.result?.launch?.send_result?.error
               || res?.data?.result?.send_result?.error
               || "请检查设备状态";
             setStatus(`加工未完成：${err}`, { sticky: true });
@@ -293,7 +305,11 @@ export function useDrawJob({
       setStatus("桌面审批已批准，正在同步加工进度...");
       const existing = inFlightJobsRef.current.get(targetId);
       const approvedTarget = estopTargetFromDescription(detail?.result?.send_result?.target);
-      const inFlight = existing || { jobId: targetId, target: approvedTarget };
+      const inFlight = existing || {
+        jobId: targetId,
+        target: approvedTarget,
+        design: freezeLaunchedDesign({ workflowId: targetId, record: detail?.result }),
+      };
       inFlightJobsRef.current.set(targetId, inFlight);
       trackInFlight(targetId, inFlight.target);
       startDrawJobPollingRef.current?.(targetId, inFlight);
@@ -308,7 +324,7 @@ export function useDrawJob({
       (job) => (job?.workflowId || job?.workflow_id || job?.jobId || job?.job_id) === workflowId,
     );
     if (!matched || inFlightJobsRef.current.has(workflowId)) return;
-    const inFlight = { jobId: workflowId, target: estopTargetFromDescription(matched.target) };
+    const inFlight = { jobId: workflowId, target: estopTargetFromDescription(matched.target), design: freezeLaunchedDesign({ workflowId }) };
     inFlightJobsRef.current.set(workflowId, inFlight);
     trackInFlight(workflowId, inFlight.target);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
@@ -399,6 +415,7 @@ export function useDrawJob({
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
     inFlight.launchId = launchId;
     inFlight.awaitingLaunch = false;
+    inFlight.design = freezeDesign(launchId);
     inFlightJobsRef.current.set(workflowId, inFlight);
     trackInFlight(workflowId, inFlight.target);
     try {
@@ -435,14 +452,7 @@ export function useDrawJob({
           setResult(data);
         }
         const safeData = res.ok ? data : { ...data, success: false };
-        setRepeatSend((current) => applyConfirmSendResponse(current, safeData, safeBrowserStorage()));
-        if (isNestedSenderAccepted(safeData)) {
-          const fp = String(result?.result?.draw_lab?.content_fingerprint || repeatSend.currentFingerprint || "").trim().toLowerCase();
-          if (/^[0-9a-f]{64}$/.test(fp)) {
-            localSessionAcceptedRef.current = true;
-            syncDrawStateToBackendRef.current?.({ last_accepted_fingerprint: fp });
-          }
-        }
+        if (isNestedSenderAccepted(safeData)) registerLaunchedDesign(inFlight.design, safeData.result);
         if (res.ok && data.success) {
           setIndeterminateWorkflowIds((prev) => {
             if (!prev.has(workflowId)) return prev;
@@ -556,6 +566,7 @@ export function useDrawJob({
       const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
       inFlight.launchId = launchId;
       inFlight.awaitingLaunch = false;
+      inFlight.design = freezeDesign(launchId);
       inFlightJobsRef.current.set(workflowId, inFlight);
       trackInFlight(workflowId, inFlight.target);
       try {

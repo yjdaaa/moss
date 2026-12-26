@@ -1651,6 +1651,80 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
   });
 });
 
+test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记点开刻时那份刀路，再刻必须勾选换料", async () => {
+  const { LAST_SENT_SHA_KEY } = await ssrLoadModule("/src/repeatSendGuard.js");
+  const SHA_X = "7".repeat(64);
+  for (const mode of ["lost", "approval"]) {
+    await withMockBrowser({}, async ({ storage }) => {
+      clearInFlightTargets();
+      const wf = sampleWorkflow("wf-x", {
+        status: "preview_ready",
+        confirmation_snapshot: { gcode_sha256: SHA_X },
+        artifacts: { gcode_sha256: SHA_X, gcode_lines: 5 },
+      });
+      const wfRef = { current: wf };
+      const polls = [];
+      let statusLaunch = { state: "waiting_approval" };
+      const unsub = appDialog.subscribe(() => {});
+      const host = createHookHost(() => useEngraveSend({
+        workflowRef: wfRef,
+        previewStaleRef: { current: false },
+        previewBusyRef: { current: false },
+        currentWorkflowId: wfRef.current.workflow_id,
+        currentSignature: "sig",
+        material: "椴木",
+        thickness: "3",
+        gcodeLineCount: 5,
+        connectionFormRef: { current: { connection_mode: "network", port: "", baudrate: "115200", network_host: "192.0.2.10", network_telnet_port: "23" } },
+        deviceConnectionRef: { current: { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "192.0.2.10", telnetPort: 23 } },
+        connectionStatusRef: { current: { connected: true, targetKey: "network:192.0.2.10:23" } },
+        confirmStyle: "sheet",
+        postJsonFn: async (_url, body) => {
+          if (body.action !== "confirm_send") {
+            return { ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-x", status: "completed", launch: statusLaunch } } };
+          }
+          return mode === "lost"
+            ? { ok: false, status: 0, data: null }
+            : { ok: true, status: 202, data: { success: true, result: { status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 } } };
+        },
+        showAlertFn: async () => {},
+        startJobPollingFn: (fetchFn, onRes) => {
+          const poll = { stopped: false, tick: async () => onRes(await fetchFn()) };
+          polls.push(poll);
+          return () => { poll.stopped = true; };
+        },
+      }));
+      try {
+        host.render({});
+        const pending = host.current().startSend();
+        await flushTick(10);
+        appDialog.resolveDialog(appDialog.getCurrentDialog().id, true);
+        await pending;
+        await flushTick(5);
+        assert.equal(polls.length, 1, `${mode}：必须继续核实有没有开刻`);
+        await polls[0].tick();
+        await flushTick(5);
+        assert.equal(storage.getItem(LAST_SENT_SHA_KEY), null, `${mode}：没确认开刻前不登记`);
+
+        // 用户已经换成下一件
+        wfRef.current = sampleWorkflow("wf-next", { confirmation_snapshot: { gcode_sha256: "8".repeat(64) } });
+        statusLaunch = { state: "finished", terminal_status: "completed", send_result: { success: true, lines_sent: 5, total_lines: 5 } };
+        await polls[0].tick();
+        await flushTick(5);
+        assert.equal(polls[0].stopped, true, mode);
+        assert.equal(storage.getItem(LAST_SENT_SHA_KEY), SHA_X, `${mode}：登记原来那份`);
+        host.render({});
+        assert.equal(host.current().lastSentSha256, SHA_X, mode);
+      } finally {
+        host.unmount();
+        unsub();
+        appDialog.resetDialogs();
+        clearInFlightTargets();
+      }
+    });
+  }
+});
+
 test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清并强制工作台/创作弹层/接着刻勾选换料", async () => {
   for (const confirmStyle of ["legacy", "sheet"]) {
     await withMockBrowser({}, async () => {

@@ -1,3 +1,4 @@
+import { registerLaunchedDesign } from "./repeatSendGuard.js";
 import { extractWorkflowInfo, normalizeWorkflowStatus } from "./state/statusNormalize.js";
 
 const VALID = new Set(["pending", "preparing", "running", "sending", "completed", "failed", "cancelled"]);
@@ -95,11 +96,15 @@ export function applyJobPoll(current, id, kind, response) {
     if (state === "started" || state === "finished") {
       // 本次还在跑：记录里可能仍是上一次留下的终态和断点（接着刻），不能拿来当本次结果；结束只认 finished
       const started = state === "started";
-      const send = launch.send_result || (started && !record?.send_result?.running ? null : record?.send_result) || {};
+      // 同一任务后来又刻过：记录里的状态和进度是后一次的，不能拿来当这一次的
+      const terminalUnavailable = !started && launch.error_code === "launch_terminal_unavailable";
+      const send = launch.send_result
+        || (terminalUnavailable || (started && !record?.send_result?.running) ? null : record?.send_result)
+        || {};
       const status = normalizeWorkflowStatus(
         started
           ? kind === "calibration" ? record?.status : extractWorkflowInfo(record).rawStatus
-          : launch.terminal_status || record?.status,
+          : launch.terminal_status || (terminalUnavailable ? "failed" : record?.status),
       );
       const nextStatus = started
         ? LAUNCH_RUNNING_STATUSES.has(status) ? status : "sending"
@@ -115,6 +120,7 @@ export function applyJobPoll(current, id, kind, response) {
         launchState: state,
         launchVoidConfirmed: false,
         launchIndeterminate: false,
+        ...(terminalUnavailable && launch.error ? { launchError: String(launch.error) } : {}),
         target: send.target || launch.target || current.target,
         progress: normalizeProgress(send, current.progress),
         ...(manualAirOffHint ? { manualAirOffHint } : {}),
@@ -255,6 +261,53 @@ export async function pollLaunchStatusAndVoid({
       },
     },
   };
+}
+
+/**
+ * 展示用的任务数据：状态和进度与 `applyJobPoll` 判断终态时用的是同一份。
+ * 记录顶层可能还是实时进度盖上的“发送中”，或上一次留下的终态，直接展示会和已停止的轮询对不上。
+ */
+export function pollDisplayData(data, state) {
+  const launch = data?.result?.launch;
+  if (launch?.state !== "started" && launch?.state !== "finished") return data;
+  return {
+    ...data,
+    result: {
+      ...data.result,
+      status: state.status,
+      ...(launch.send_result ? { send_result: launch.send_result } : {}),
+    },
+  };
+}
+
+/**
+ * 发起方只拿到“等待桌面审批”时，后台等审批真正执行：确认开始刻过（或说不准）就把这份图案登记下来。
+ * 只查询，不作废、不改界面状态。
+ */
+export function watchApprovedLaunch({ design, expiresAt = 0, postJsonFn, startPollingFn = startJobPolling, nowMs = () => Date.now() }) {
+  const giveUpAt = nowMs() + 15 * 60_000;
+  const stop = startPollingFn(
+    (signal) =>
+      postJsonFn(
+        "/api/workflow",
+        { action: "status", workflow_id: design.workflowId, launch_id: design.launchId },
+        { signal },
+      ),
+    (res) => {
+      const record = res?.ok && res.data?.success ? res.data.result : null;
+      const state = record?.launch?.state;
+      if (state === "started" || state === "finished" || state === "indeterminate") {
+        registerLaunchedDesign(design, record);
+        stop();
+      } else if (state === "rejected" || state === "voided") {
+        stop();
+      } else if ((expiresAt > 0 && nowMs() / 1000 > expiresAt + 30) || nowMs() > giveUpAt) {
+        stop();
+      }
+    },
+    { intervalMs: 2000 },
+  );
+  return stop;
 }
 
 export function markStopRequested(current, id) {

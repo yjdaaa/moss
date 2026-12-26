@@ -608,6 +608,49 @@ test("A3 useTrackedJob：接入 launch_id 轮询——未启动时保留状态�
   });
 });
 
+test("useTrackedJob：AI 预览窗的开刻按冻结的图案登记，直接成功立即登记，回包丢失等轮询确认", async () => {
+  const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
+  const { LAST_SENT_SHA_KEY, freezeLaunchedDesign } = await ssrLoadModule("/src/repeatSendGuard.js");
+  const sha = "5".repeat(64);
+  for (const direct of [true, false]) {
+    await withMockBrowser({}, async ({ win, storage }) => {
+      let poll = null;
+      const host = createHookHost(() =>
+        useTrackedJob({
+          eventTarget: win,
+          postJsonFn: async () => ({
+            ok: true,
+            data: { success: true, result: { workflow_id: "wf-ai", status: "sending", launch: { launch_id: "L", state: "started" } } },
+          }),
+          showAlertFn: async () => {},
+          startPollingFn: (fetchFn, onResult) => {
+            poll = async () => onResult(await fetchFn());
+            return () => {};
+          },
+        }),
+      );
+      try {
+        host.render({});
+        host.current().start({
+          kind: "workflow",
+          id: "wf-ai",
+          status: "sending",
+          launchId: "L",
+          design: freezeLaunchedDesign({ launchId: "L", workflowId: "wf-ai", record: { artifacts: { gcode_sha256: sha } } }),
+          awaitingLaunch: !direct,
+          ...(direct ? { launchConfirmedStarted: true } : {}),
+        });
+        await flushTick(5);
+        assert.equal(storage.getItem(LAST_SENT_SHA_KEY), direct ? sha : null);
+        await poll();
+        assert.equal(storage.getItem(LAST_SENT_SHA_KEY), sha);
+      } finally {
+        host.unmount();
+      }
+    });
+  }
+});
+
 test("useTrackedJob：50% 进度后收到 unknown 不作废也不变 not_started；indeterminate 结清并回调 onIndeterminate", async () => {
   const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
 

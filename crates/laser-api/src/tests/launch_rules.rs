@@ -825,3 +825,57 @@ fn waiting_launch_whose_approval_already_ran_is_reported_as_unsure() {
     assert_eq!(view["state"], "indeterminate", "{view}");
     assert_eq!(view["voided"], false, "{view}");
 }
+
+// ---------------------------------------------------------------- 终态不被实时进度盖回
+
+#[test]
+fn finished_launch_is_not_painted_back_to_sending_while_the_job_is_still_registered() {
+    for entry in ENTRIES {
+        for with_launch_id in [true, false] {
+            let label = format!("{entry:?} launch_id={with_launch_id}");
+            let (rig, store) = fault_rig(false);
+            entry.prepare(&rig, "rec-1");
+            let launch_id = fresh_launch_id("termjob01");
+            // 记下在途作业，跑完后放回登记表，停在“终态已写、作业还没注销”的一刻
+            let jobs = rig.service.active_jobs.clone();
+            let kept = Arc::new(Mutex::new(None));
+            let keep = kept.clone();
+            store.on_put(move |record| {
+                if record.status.as_deref() == Some("sending") {
+                    *keep.lock().unwrap() = jobs.lock().unwrap().get("rec-1").cloned();
+                }
+                Ok(())
+            });
+            assert_eq!(
+                entry.start(&rig, "rec-1", Some(&launch_id)).0,
+                200,
+                "{label}"
+            );
+            wait_idle(&rig.service);
+            let job = kept.lock().unwrap().take().unwrap();
+            rig.service
+                .active_jobs
+                .lock()
+                .unwrap()
+                .insert("rec-1".into(), job);
+            let mut body = serde_json::json!({
+                "action": "status", "workflow_id": "rec-1", "calibration_id": "rec-1"
+            });
+            if with_launch_id {
+                body["launch_id"] = serde_json::json!(launch_id);
+            }
+            let route = if entry == Entry::Calibration {
+                "/api/material-lab/status"
+            } else {
+                "/api/workflow"
+            };
+            let (_, view) = desktop(&rig.service, route, body);
+            assert_eq!(view["result"]["status"], "completed", "{label}: {view}");
+            assert_ne!(
+                view["result"]["send_result"]["running"], true,
+                "{label}: {view}"
+            );
+            rig.service.active_jobs.lock().unwrap().clear();
+        }
+    }
+}

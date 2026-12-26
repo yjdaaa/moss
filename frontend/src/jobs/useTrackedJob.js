@@ -11,6 +11,7 @@ import {
 } from "../approvalJobMonitor.js";
 import { currentEstopRun, onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopResultTargets, jobEstopContext, stopPageTarget } from "../globalEstop.js";
+import { registerLaunchedDesign } from "../repeatSendGuard.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
 
@@ -82,6 +83,9 @@ export function useTrackedJob({
       (res) => {
         const current = jobRef.current;
         const next = applyJobPoll(current, id, kind, res);
+        if (next?.launchConfirmedStarted || next?.launchIndeterminate) {
+          registerLaunchedDesign(next.design, res?.data?.result);
+        }
         if (next && next.launchIndeterminate) {
           jobRef.current = null;
           setJob(null);
@@ -181,7 +185,9 @@ export function useTrackedJob({
     [emergencyStop, eventTarget],
   );
 
+  /** `nextJob.design` 是点开刻时冻结的图案（`freezeLaunchedDesign`），确认开始刻过就登记。 */
   const start = useCallback((nextJob) => {
+    if (nextJob?.launchConfirmedStarted) registerLaunchedDesign(nextJob.design);
     jobRef.current = nextJob;
     setJob(nextJob);
   }, []);

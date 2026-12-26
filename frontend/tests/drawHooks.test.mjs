@@ -731,6 +731,115 @@ test("useDrawJob：过期拦截、无回音转状态未知并带 record_id 作�
   });
 });
 
+test("useDrawJob：回包丢失、等审批、直接成功都登记点开刻时那份图案；用户在画下一件时也不登记成新图；终态与轮询同一份", async () => {
+  const FP_NEXT = "9".repeat(64);
+  for (const mode of ["lost", "approval", "direct"]) {
+    clearInFlightTargets();
+    await withMockBrowser({}, async ({ storage }) => {
+      const pollDriver = makeManualPollDriver();
+      const form = makeNetworkForm();
+      const formRef = { current: form };
+      const connectionStatusRef = { current: { connected: true, targetKey: "network:192.0.2.10:23" } };
+      const workflowIdRef = { current: "wf-x" };
+      const synced = [];
+      let resultVal = { success: true, result: { workflow_id: "wf-x", status: "preview_ready", updated_at: 1, draw_lab: { content_fingerprint: FP_A } } };
+      let statusRecord = null;
+      const send = {
+        lost: { ok: false, status: 0, data: null },
+        approval: { ok: true, status: 202, data: { success: true, result: { status: "approval_required", approval_id: "apr-1", expires_at: Date.now() / 1000 + 60 } } },
+        direct: { ok: true, status: 200, data: { success: true, result: { workflow_id: "wf-x", status: "sending", send_result: { success: true, running: true, target: "192.0.2.10:23" } } } },
+      }[mode];
+      const host = createHookHost(() => useDrawJob({
+        active: true,
+        form,
+        formRef,
+        connectionStatus: connectionStatusRef.current,
+        connectionStatusRef,
+        dryRunStatus: { enabled: false },
+        workflowId: workflowIdRef.current,
+        workflowIdRef,
+        result: resultVal,
+        setResult: (next) => { resultVal = typeof next === "function" ? next(resultVal) : next; },
+        previewStale: false,
+        previewStaleRef: { current: false },
+        hostReady: true,
+        summaryAllowsSend: true,
+        setBusy: () => {},
+        setStatus: () => {},
+        setFramingNote: () => {},
+        syncDrawStateToBackendRef: { current: (patch) => synced.push(patch) },
+        localSessionAcceptedRef: { current: false },
+        postJsonFn: async (_url, body) => (body.action === "confirm_send" ? send : { ok: true, status: 200, data: { success: true, result: statusRecord } }),
+        showAlertFn: async () => {},
+        startJobPollingFn: pollDriver.startJobPollingFn,
+        createLaunchIdFn: () => "launch-x",
+      }));
+      try {
+        host.render({});
+        host.current().setRepeatSend({ currentFingerprint: FP_A, lastAcceptedFingerprint: "", movedMaterialAcknowledged: false });
+        host.current().openSendConfirmation();
+        await flushTick(5);
+        await host.current().confirmSend(false);
+        await flushTick(5);
+        assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY) || "", mode === "direct" ? FP_A : "", `${mode}：没确认开刻前不登记`);
+
+        // 用户已经在画下一件
+        workflowIdRef.current = "wf-next";
+        resultVal = { success: true, result: { workflow_id: "wf-next", status: "preview_ready", draw_lab: { content_fingerprint: FP_NEXT } } };
+        host.current().setRepeatSend((current) => ({ ...current, currentFingerprint: FP_NEXT }));
+        host.render({});
+        statusRecord = {
+          workflow_id: "wf-x",
+          status: "completed",
+          updated_at: 9,
+          launch: { launch_id: "launch-x", state: "finished", terminal_status: "completed", send_result: { success: true, lines_sent: 5, total_lines: 5 } },
+        };
+        await pollDriver.latest().tick();
+        await flushTick(5);
+        assert.equal(storage.getItem(LAST_ACCEPTED_FINGERPRINT_KEY), FP_A, `${mode}：登记原来那份`);
+        assert.equal(host.current().repeatSend.lastAcceptedFingerprint, FP_A, mode);
+        assert.equal(host.current().repeatSend.currentFingerprint, FP_NEXT, mode);
+        assert.deepEqual(synced, [{ last_accepted_fingerprint: FP_A }], `${mode}：只登记一次并存回后端`);
+        assert.equal(resultVal.result.workflow_id, "wf-next", `${mode}：不改下一件的显示`);
+      } finally {
+        host.unmount();
+        clearInFlightTargets();
+      }
+    });
+  }
+});
+
+test("pollDisplayData：启动编号已确认结束时，展示状态与停止轮询用同一份，不再显示发送中", async () => {
+  const { applyJobPoll, pollDisplayData } = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const { isDrawJobActive } = await ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
+  const data = {
+    success: true,
+    result: {
+      workflow_id: "wf-1",
+      status: "sending",
+      send_result: { running: true, lines_sent: 4, total_lines: 5 },
+      launch: { launch_id: "L", state: "finished", terminal_status: "completed", send_result: { success: true, lines_sent: 5, total_lines: 5 } },
+    },
+  };
+  const state = applyJobPoll({ id: "wf-1", kind: "workflow", status: "sending", launchConfirmedStarted: true }, "wf-1", "workflow", { ok: true, data });
+  assert.equal(state.status, "completed");
+  const shown = pollDisplayData(data, state);
+  assert.equal(shown.result.status, "completed");
+  assert.equal(shown.result.send_result.lines_sent, 5);
+  assert.equal(isDrawJobActive({ result: shown, workflowId: "wf-1" }), false, "不能一边说刻完了一边挡住下一件");
+
+  // 那次的终态拿不到：不借用后一次的“刻完了”，把原因说清楚
+  const later = applyJobPoll(
+    { id: "wf-1", kind: "workflow", status: "sending", awaitingLaunch: true },
+    "wf-1",
+    "workflow",
+    { ok: true, data: { success: true, result: { status: "completed", send_result: { lines_sent: 5, total_lines: 5 }, launch: { state: "finished", terminal_status: null, send_result: null, error: "已经查不到了", error_code: "launch_terminal_unavailable" } } } },
+  );
+  assert.equal(later.status, "failed");
+  assert.equal(later.launchError, "已经查不到了");
+  assert.equal(later.launchConfirmedStarted, true);
+});
+
 test("useDrawFraming：过期拦截、固定不出光先确认、确认期换画布/任务/设备均作废、切换任务清空提示", async () => {
   await withMockBrowser({}, async () => {
     const statuses = [];

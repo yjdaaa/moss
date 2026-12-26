@@ -44,8 +44,8 @@ import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { createLaunchId, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL } from "../approvalJobMonitor.js";
-import { LAST_ACCEPTED_FINGERPRINT_KEY, normalizeContentFingerprint } from "../repeatSendGuard.js";
+import { createLaunchId, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
+import { freezeLaunchedDesign } from "../repeatSendGuard.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
 /**
@@ -183,7 +183,8 @@ export function AiPreviewCenter({
   const [repeatAck, setRepeatAck] = useState(false);
   const dismissedRef = useRef(new Set());
   const watchedRef = useRef(new Map());
-  const shownShaByIdRef = useRef(new Map());
+  const approvalWatchRef = useRef(null);
+  useEffect(() => () => approvalWatchRef.current?.(), []);
   const trackedJob = useTrackedJob({
     onNotStarted: (notStartedJob) => {
       if (notStartedJob?.id) {
@@ -202,16 +203,6 @@ export function AiPreviewCenter({
       setChecked(false);
       checkedDryRunRef.current = null;
       setRepeatAck(false);
-      const maybeSha = shownShaByIdRef.current.get(wid) || "";
-      if (maybeSha) {
-        try {
-          globalThis.localStorage?.setItem("laser-forge-last-sent-sha256", maybeSha);
-          const norm = normalizeContentFingerprint(maybeSha);
-          if (norm) globalThis.localStorage?.setItem(LAST_ACCEPTED_FINGERPRINT_KEY, norm);
-        } catch {
-          // 存储不可用时仅在当前会话生效
-        }
-      }
       dismissedRef.current.delete(wid);
       void pollerRef.current?.sync();
     },
@@ -346,10 +337,6 @@ export function AiPreviewCenter({
     setFailure("");
     setFramingStatus("");
     if (next) {
-      const nextSha = String(
-        next?.confirmation_snapshot?.gcode_sha256 || next?.artifacts?.gcode_sha256 || "",
-      ).trim();
-      if (nextSha) shownShaByIdRef.current.set(next.workflow_id, nextSha);
       const initConn = connectionView(savedConnectionForm());
       setConnection(initConn);
       setPreviewTargetKey(initConn.targetKey);
@@ -454,6 +441,7 @@ export function AiPreviewCenter({
       }
       const record = shown;
       const launchId = createLaunchId();
+      const design = freezeLaunchedDesign({ launchId, workflowId: record.workflow_id, record });
       busyRef.current = true;
       setBusy(true);
       setFailure("");
@@ -478,6 +466,12 @@ export function AiPreviewCenter({
       }
       if (isApprovalRequiredResponse(res)) {
         setFailure(approvalPendingMessage(res, "开始加工"));
+        approvalWatchRef.current?.();
+        approvalWatchRef.current = watchApprovedLaunch({
+          design,
+          expiresAt: Number(res.data?.result?.expires_at) || 0,
+          postJsonFn: postJson,
+        });
         return;
       }
       if (res.status === 0) {
@@ -495,6 +489,7 @@ export function AiPreviewCenter({
           target: canonicalTarget,
           connectionLost: true,
           launchId,
+          design,
           awaitingLaunch: true,
         });
         return;
@@ -525,6 +520,7 @@ export function AiPreviewCenter({
         progress: null,
         target: res.data.result?.send_result?.target,
         launchId,
+        design,
         awaitingLaunch: false,
         launchConfirmedStarted: true,
         ...(sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
