@@ -8,7 +8,7 @@
  * - CAD 图里外轮廓与孔是各自独立的实体：所有闭合轮廓放进同一个图形、按嵌套层数定方向（奇偶规则），
  *   填充刻法时孔不出光，切割刻法时孔反向补偿；原样（按画布颜色）只描线。
  */
-import { MIN_VECTOR_IMAGE_MM, SVG_IMPORT_LIMITS, buildVectorData, countVectorPoints, orientForEvenOdd, signedArea, simplifyPolyline } from "./svgImport.js";
+import { MIN_VECTOR_IMAGE_MM, SVG_IMPORT_LIMITS, buildVectorData, countVectorPoints, orientForEvenOdd, shapesBounds, signedArea, simplifyPolyline } from "./svgImport.js";
 
 const INSUNITS_MM = { 0: 1, 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000, 8: 0.0000254, 9: 0.0254, 10: 914.4 };
 /** 曲线折线化的弦高误差（mm） */
@@ -297,25 +297,29 @@ export function extractDxfVectors(text, { limits = SVG_IMPORT_LIMITS } = {}) {
       }
     }
   }
-  const data = buildVectorData([{ rings: orientForEvenOdd(rings), open, fill: false, stroke: true }]);
+  const shapes = [{ rings: orientForEvenOdd(rings), open, fill: false, stroke: true }];
+  const box = shapesBounds(shapes);
+  const sizeMm = { width: Math.round((box.maxX - box.minX) * 1000) / 1000, height: Math.round((box.maxY - box.minY) * 1000) / 1000 };
+  const lineMm = Math.max(sizeMm.width, sizeMm.height, 1) / 400;
+  const pad = lineMm / 2;
+  const data = buildVectorData(shapes, { left: pad, top: pad, right: pad, bottom: pad });
   if (!data) throw new Error("DXF 里没有可刻的线条（只支持直线、多段线、圆、圆弧、椭圆与样条）");
   if (countVectorPoints(data) > limits.maxPoints) {
     throw new Error(`DXF 轮廓点数超过 ${limits.maxPoints}，请先在 CAD 里简化`);
   }
-  return { data, sizeMm: { width: data.size[0], height: data.size[1] }, ignored, svg: vectorDataSvg(data), units };
+  return { data, sizeMm, ignored, svg: vectorDataSvg(data, lineMm), units };
 }
 
 /** 由矢量数据生成画布显示用的线稿 SVG（只有数字坐标，不含外部内容）。 */
-export function vectorDataSvg(data) {
-  // 与元素框同一个框（不留边），画布上的线稿与刀路轮廓对齐
+export function vectorDataSvg(data, stroke) {
+  // 与元素框同一个框（四周已含线条粗细），画布上的线稿与刀路轮廓对齐
   const w = Math.max(data.size[0], MIN_VECTOR_IMAGE_MM);
   const h = Math.max(data.size[1], MIN_VECTOR_IMAGE_MM);
-  const stroke = Math.max(w, h, 1) / 400;
   const fmt = (n) => String(Math.round(n * 1000) / 1000);
   const d = [];
   for (const path of data.paths) {
     for (const ring of path.rings) d.push(`M${ring.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`);
     for (const line of path.open) d.push(`M${line.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}`);
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${fmt(w)} ${fmt(h)}" width="${fmt(w)}mm" height="${fmt(h)}mm" preserveAspectRatio="none" overflow="visible"><path d="${d.join("")}" fill="none" stroke="#111" stroke-width="${fmt(stroke)}" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${fmt(w)} ${fmt(h)}" width="${fmt(w)}mm" height="${fmt(h)}mm" preserveAspectRatio="none"><path d="${d.join("")}" fill="none" stroke="#111" stroke-width="${fmt(stroke)}" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }

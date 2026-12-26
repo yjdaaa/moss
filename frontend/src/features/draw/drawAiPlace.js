@@ -79,6 +79,7 @@ export async function placeAiResultOnCanvas({
       name: `AI ${preset.label}.svg`,
       data: parsed.data,
       sizeMm: { width: result.size.width_mm, height: result.size.height_mm },
+      naturalMm: parsed.sizeMm,
       svg: parsed.svg,
       api,
     });

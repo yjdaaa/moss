@@ -165,7 +165,7 @@ export function useDrawBoardIO({
 
   /** 只建导入矢量元素（加文件、排位置），不写回画布；AI 生图用它，再经撤销入口一次写回。 */
   const buildImportedVectorElement = useCallback(
-    ({ name, data, sizeMm, svg, api: apiOverride = null }) => {
+    ({ name, data, sizeMm, naturalMm = sizeMm, svg, api: apiOverride = null }) => {
       const api = apiOverride || excalidrawApiRef.current;
       if (!api) return null;
       const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -177,16 +177,22 @@ export function useDrawBoardIO({
         x = Math.max(...live.map((el) => el.x + Math.abs(el.width || 0))) + 40;
         y = Math.min(...live.map((el) => el.y));
       }
+      // 框比图形大一圈线条粗细（`data.size`）；图形本身按 sizeMm 放大缩小
+      const scale = naturalMm.width > 0 ? sizeMm.width / naturalMm.width : sizeMm.height / naturalMm.height;
+      const scaleY = naturalMm.height > 0 ? sizeMm.height / naturalMm.height : scale;
       const [element] = convertToExcalidrawElements([
         {
           type: "image",
           x,
           y,
-          width: Math.max(sizeMm.width, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
-          height: Math.max(sizeMm.height, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
+          width: Math.max(data.size[0] * scale, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
+          height: Math.max(data.size[1] * scaleY, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
           fileId,
           status: "saved",
-          customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: name },
+          customData: {
+            moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM, content_mm: [naturalMm.width, naturalMm.height] },
+            source_name: name,
+          },
         },
       ]);
       return element;

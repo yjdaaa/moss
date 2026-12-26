@@ -67,7 +67,10 @@ test("DXF 转矢量：外框与孔同组、孔反向，y 轴翻转，忽略项�
   ]);
   const out = extractDxfVectors(text);
   assert.equal(out.units.mm, 1);
-  assert.deepEqual(out.data.size, [20, 25]);
+  assert.deepEqual(out.sizeMm, { width: 20, height: 25 });
+  const pad = 25 / 400 / 2;
+  const near = (actual, expected) => actual.flat().forEach((v, i) => assert.ok(Math.abs(v - expected.flat()[i]) < 0.002, `${actual} ≈ ${expected}`));
+  near(out.data.size, [20 + 2 * pad, 25 + 2 * pad]);
   assert.equal(out.data.paths.length, 1, "所有轮廓放进同一个图形");
   const [path] = out.data.paths;
   assert.equal(path.rings.length, 2);
@@ -75,15 +78,15 @@ test("DXF 转矢量：外框与孔同组、孔反向，y 轴翻转，忽略项�
   assert.equal(path.fill, false);
   assert.equal(path.stroke, true, "CAD 线稿原样只描线");
   assert.ok(Math.sign(signedArea(path.rings[0])) !== Math.sign(signedArea(path.rings[1])), "孔与外框方向相反");
-  // DXF y 向上：y=25 的直线在画布最上面（y=0）
-  assert.deepEqual(path.open[0], [[0, 0], [20, 0]]);
+  // DXF y 向上：y=25 的直线在画布最上面（只差线条粗细的一半）
+  near(path.open[0], [[pad, pad], [20 + pad, pad]]);
   assert.deepEqual(out.ignored, { TEXT: 1, INSERT: 1 });
   assert.equal(ignoredDxfSummary(out.ignored), "已忽略：文字（请先转曲） 1 个、块引用（请先在 CAD 里分解） 1 个");
-  assert.match(out.svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 20 25" width="20mm" height="25mm"/);
+  assert.match(out.svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 20\.06\d 25\.06\d" width="20\.06\dmm" height="25\.06\dmm"/, "显示框含线条粗细，外侧的线不会被裁掉");
   assert.doesNotMatch(out.svg, /script|href|url\(/i);
 
   const inches = extractDxfVectors(dxf([...header(1), ...entities(...lwSquare(0, 0, 1))]));
-  assert.deepEqual(inches.data.size, [25.4, 25.4], "英寸换算成毫米");
+  assert.deepEqual(Object.values(inches.sizeMm), [25.4, 25.4], "英寸换算成毫米");
 
   assert.throws(() => extractDxfVectors(dxf(entities(["0", "TEXT"], ["1", "x"]))), /没有可刻的线条/);
 });

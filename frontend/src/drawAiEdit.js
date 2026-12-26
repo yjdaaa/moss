@@ -202,8 +202,11 @@ export function scaledElementGeometry(el, { width_mm: w, height_mm: h }) {
   if ((w == null && h == null) || (w != null && !valid(w)) || (h != null && !valid(h))) {
     throw new Error("请指定 1～2000 mm 的宽或高");
   }
-  const sx = w == null ? null : w * DRAW_AI_CANVAS_PX_PER_MM / Math.abs(el.width);
-  const sy = h == null ? null : h * DRAW_AI_CANVAS_PX_PER_MM / Math.abs(el.height);
+  // 导入图形的框四周含线条粗细，尺寸按里面的图形算
+  const vector = el.customData?.moss_vector;
+  const inner = (i) => (vector?.content_mm?.[i] > 0 ? vector.content_mm[i] / vector.size[i] : 1);
+  const sx = w == null ? null : w * DRAW_AI_CANVAS_PX_PER_MM / Math.abs(el.width * inner(0));
+  const sy = h == null ? null : h * DRAW_AI_CANVAS_PX_PER_MM / Math.abs(el.height * inner(1));
   const scaleX = sx ?? sy;
   const scaleY = sy ?? sx;
   const width = el.width * scaleX;

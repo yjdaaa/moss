@@ -832,9 +832,10 @@ const round = (value) => Math.round(value * 1000) / 1000;
 
 /**
  * 把所有图形平移到左上角为原点，生成 `customData.moss_vector`。没有可刻图形时返回 null。
- * 坐标保留 3 位小数（微米级），闭合环首尾补成同一点。
+ * 坐标保留 3 位小数（微米级），闭合环首尾补成同一点。`margin` 是四周给线条粗细留的空（见 `strokeMargins`），
+ * 一并算进 `size`，轮廓在框里的位置随之错开，刀路尺寸不变。
  */
-export function buildVectorData(shapes) {
+export function buildVectorData(shapes, margin = { left: 0, top: 0, right: 0, bottom: 0 }) {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -850,7 +851,7 @@ export function buildVectorData(shapes) {
     }
   }
   if (!Number.isFinite(minX)) return null;
-  const move = (line) => line.map(([x, y]) => [round(x - minX), round(y - minY)]);
+  const move = (line) => line.map(([x, y]) => [round(x - minX + margin.left), round(y - minY + margin.top)]);
   const paths = shapes
     .filter((shape) => shape.rings.length > 0 || shape.open.length > 0)
     .map((shape) => ({
@@ -866,7 +867,11 @@ export function buildVectorData(shapes) {
       ...(shape.fill && shape.fillWhite ? { fill_white: true } : {}),
       ...(shape.stroke && shape.strokeWhite ? { stroke_white: true, stroke_width: round(shape.strokeWidthMm) } : {}),
     }));
-  return { version: 1, size: [round(maxX - minX), round(maxY - minY)], paths };
+  return {
+    version: 1,
+    size: [round(maxX - minX + margin.left + margin.right), round(maxY - minY + margin.top + margin.bottom)],
+    paths,
+  };
 }
 
 /** 导入图形在画布上的最小边长（mm）：一条横线也要有可见的高度；与元素框、显示 SVG 一致。 */
@@ -891,6 +896,36 @@ export function shapesBounds(shapes) {
   return { minX, minY, maxX, maxY };
 }
 
+/**
+ * 描边往轮廓外多画多少（mm）。图片元素只显示框内的部分，框只贴着轮廓时，最外侧的线会被裁掉一半，
+ * 转图片雕刻时也就真的少刻。尖角按 SVG 的斜接规则伸得更远，超过 `miterLimit` 时浏览器改成平角。
+ */
+export function strokeMargins(shapes) {
+  const box = shapesBounds(shapes);
+  const ink = { ...box };
+  for (const shape of shapes) {
+    if (!shape.stroke) continue;
+    const half = (shape.strokeWidthMm || 0) / 2 + 0.1; // 折线简化与抗锯齿的误差
+    const grow = (line, closed) => line.forEach(([x, y], i) => {
+      const prev = line[i - 1] || (closed ? line[line.length - 1] : null);
+      const next = line[i + 1] || (closed ? line[0] : null);
+      let reach = half * Math.SQRT2;
+      if (prev && next) {
+        const turn = Math.abs(Math.atan2(prev[1] - y, prev[0] - x) - Math.atan2(next[1] - y, next[0] - x));
+        const ratio = 1 / Math.max(Math.sin(turn / 2), 1e-6);
+        reach = half * (ratio <= (shape.miterLimit ?? 1) ? ratio : 1);
+      }
+      ink.minX = Math.min(ink.minX, x - reach);
+      ink.minY = Math.min(ink.minY, y - reach);
+      ink.maxX = Math.max(ink.maxX, x + reach);
+      ink.maxY = Math.max(ink.maxY, y + reach);
+    });
+    shape.rings.forEach((line) => grow(line, true));
+    shape.open.forEach((line) => grow(line, false));
+  }
+  return { left: box.minX - ink.minX, top: box.minY - ink.minY, right: ink.maxX - box.maxX, bottom: ink.maxY - box.maxY };
+}
+
 /** 改写根元素的 viewBox / 宽高，让 SVG 正好显示给定的用户坐标框。 */
 export function cropSvgText(svgText, { x, y, w, h, widthMm, heightMm }, { DOMParserImpl = globalThis.DOMParser, XMLSerializerImpl = globalThis.XMLSerializer } = {}) {
   const doc = new DOMParserImpl().parseFromString(svgText, "image/svg+xml");
@@ -900,8 +935,6 @@ export function cropSvgText(svgText, { x, y, w, h, widthMm, heightMm }, { DOMPar
   root.setAttribute("width", `${fmt(widthMm)}mm`);
   root.setAttribute("height", `${fmt(heightMm)}mm`);
   root.setAttribute("preserveAspectRatio", "none");
-  // 描边宽的图形边缘不被裁掉一半
-  root.setAttribute("overflow", "visible");
   return new XMLSerializerImpl().serializeToString(root);
 }
 
@@ -993,6 +1026,7 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
           fillWhite: isWhitePaint(style.fill),
           strokeWhite: isWhitePaint(style.stroke),
           strokeWidthMm: (parseFloat(style.strokeWidth) || 0) * stretch * unitMm,
+          miterLimit: style.strokeLinejoin === "miter" ? Number(style.strokeMiterlimit) : 1,
         },
       });
     }
@@ -1010,7 +1044,8 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
       const subpaths = splitAtJumps(points, gap).map((sub) => simplifyPolyline(sub, effectiveLimits.simplifyMm));
       shapes.push(shapeFromSubpaths(subpaths, { ...paint, closeGap: gap }));
     }
-    const data = buildVectorData(shapes);
+    const margin = strokeMargins(shapes);
+    const data = buildVectorData(shapes, margin);
     if (!data) {
       const extra = ignoredSummary(dropped, report);
       throw new Error(
@@ -1022,19 +1057,20 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
     if (countVectorPoints(data) > effectiveLimits.maxPoints) {
       throw new Error(`SVG 轮廓点数超过 ${effectiveLimits.maxPoints}，请先在设计软件里简化路径`);
     }
-    // 显示用的 SVG 裁到图形外框：画布上的图片与刀路轮廓按同一个框对齐（原画幅四周留白不能算进去）
+    // 显示用的 SVG 裁到图形外框加线条粗细：画布上的图片与刀路轮廓按同一个框对齐（原画幅四周留白不能算进去）
     const bounds = shapesBounds(shapes);
     const widthMm = Math.max(data.size[0], MIN_VECTOR_IMAGE_MM);
     const heightMm = Math.max(data.size[1], MIN_VECTOR_IMAGE_MM);
     const cropped = cropSvgText(svg, {
-      x: bounds.minX / unitMm + (box ? box.x : 0),
-      y: bounds.minY / unitMm + (box ? box.y : 0),
+      x: (bounds.minX - margin.left) / unitMm + (box ? box.x : 0),
+      y: (bounds.minY - margin.top) / unitMm + (box ? box.y : 0),
       w: widthMm / unitMm,
       h: heightMm / unitMm,
       widthMm,
       heightMm,
     });
-    return { data, sizeMm: { width: data.size[0], height: data.size[1] }, ignored: dropped, report, svg: cropped };
+    const sizeMm = { width: round(bounds.maxX - bounds.minX), height: round(bounds.maxY - bounds.minY) };
+    return { data, sizeMm, ignored: dropped, report, svg: cropped };
   } finally {
     host.remove();
   }
