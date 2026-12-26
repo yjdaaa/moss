@@ -24,16 +24,9 @@ const isMotion = ({ path: p, body }) =>
 const isEstop = ({ path: p, body }) => p === "/api/safe-action" && body.action === "emergency_stop";
 
 const dialog = (page) => page.locator('[data-testid="app-dialog"]');
-/** 画布和材料还在载入时点生成会被判为过期，等它稳定下来再继续。 */
 const preview = async (page) => {
-  const ready = page.locator("#draw-dock-send-btn:enabled").filter({ hasText: "确认发送" });
-  await page.waitForTimeout(800);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await page.locator("#draw-dock-preview-btn:enabled").click();
-    await page.locator(".draw-drawer.is-open #draw-drawer-close").click();
-    if (await ready.waitFor({ timeout: 1_500 }).then(() => true, () => false)) return;
-  }
-  throw new Error("画板预览没有就绪");
+  await deviceConnected(page);
+  await page.locator("#draw-dock-send-btn:enabled").filter({ hasText: "开始雕刻" }).waitFor({ timeout: 8000 });
 };
 const calculate = async (page) => {
   await page.locator("#wb-select-material, select").filter({ hasText: "椴木" }).first().waitFor();
@@ -73,12 +66,12 @@ const RESUMABLE_CANCEL_40 = (st) => [
 /** 每种弹窗：怎么打开、弹窗本体、急停后应当消失（abandon）还是留着并保留内容（keep）。在原 13 种基础上新增首页三种创作弹层、开刻确认、续刻确认与试刻弹层，场景只增不减。 */
 const CASES = [
   {
-    name: "send-confirm", path: "/draw", box: ".send-confirm-dialog", close: ".icon-button", after: "abandon",
+    name: "send-confirm", path: "/draw", box: "#draw-confirm", close: "#draw-confirm-cancel", after: "abandon",
     open: async (page) => { await preview(page); await page.locator("#draw-dock-send-btn").click(); },
   },
   {
     name: "draw-framing", path: "/draw", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
-    open: async (page) => { await preview(page); await page.locator("#draw-dock-framing-btn").click(); },
+    open: async (page) => { await preview(page); await page.locator("#draw-frame").click(); },
   },
   {
     name: "ai-generate", path: "/draw", box: "#draw-ai-modal", close: ".icon-button", after: "keep",

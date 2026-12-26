@@ -260,6 +260,7 @@ try {
             speech: "预览已生成",
             next_actions: ["confirm_send"],
             artifacts: {
+              origin: apiCalls.lastDrawPreviewBody.origin,
               mode: "vector",
               width_mm: 50,
               height_mm: 35,
@@ -622,58 +623,57 @@ try {
   apiCalls.discover = 0;
 
   // 先在尚未配置设备 IP 的状态下切到创作画板，验证第 2 条（不挡画布底部控件）与第 6 条（未配连接提示 + 摘要胶囊）
-  await page.locator("nav.ob-nav button", { hasText: "创作画板" }).click();
-  await page.locator("#draw-board-action-bar").waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "画板", exact: true }).first().click();
+  await page.locator("[data-testid=draw-bottom]").waitFor({ timeout: 20_000 });
   await waitFrames();
-  assert.equal(await page.locator(".topbar-actions button", { hasText: "工作台" }).count(), 0, "画板工具栏去掉与侧栏重复的工作台按钮");
-  assert.equal(await page.locator('#draw-dock-origin svg.origin-badge[data-origin="lower_left"]').count(), 1, "画板吸底条显示左下角起点图示");
+  assert.equal(await page.locator("[aria-label=画板工具] button", { hasText: "工作台" }).count(), 0, "画板工具栏去掉与侧栏重复的工作台按钮");
 
-  const stageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
-  const dockBarBox = await page.locator("#draw-board-action-bar").boundingBox();
-  assert.ok(stageBox && stageBox.height >= 640, `创作画板 1280×760 首屏画布应铺满剩余视口高度，实际 height=${stageBox?.height}`);
-  assert.ok(dockBarBox && dockBarBox.y >= 0 && dockBarBox.y + dockBarBox.height <= 760, `创作画板 1280×760 首屏必须看到底部悬浮药丸，实际 bottom=${dockBarBox && dockBarBox.y + dockBarBox.height}`);
+  const stageBox = await page.locator("[data-testid=draw-stage]").boundingBox();
+  const dockBarBox = await page.locator("[data-testid=draw-bottom]").boundingBox();
+  assert.ok(stageBox && stageBox.height + dockBarBox.height >= 640, `创作画板 1280×760 首屏画布应铺满剩余视口高度，实际 height=${stageBox?.height}`);
+  assert.ok(dockBarBox && dockBarBox.y >= 0 && dockBarBox.y + dockBarBox.height <= 760, `创作画板 1280×760 首屏必须看到底栏，实际 bottom=${dockBarBox && dockBarBox.y + dockBarBox.height}`);
   assert.equal(
     await page.evaluate(() => document.scrollingElement.scrollHeight <= document.documentElement.clientHeight),
     true,
     "全屏极简画板不应出现外层页面纵向滚动",
   );
-  assert.equal(await page.locator(".ob-main").evaluate((el) => getComputedStyle(el).overflowY), "hidden", "画板锁定主区滚动");
+  assert.equal(await page.locator("#draw-keepalive").locator("..").evaluate((el) => getComputedStyle(el).overflowY), "hidden", "画板锁定主区滚动");
 
-  // 验证 Excalidraw 左下全部缩放/撤销/重做按钮及右下帮助钮在 1280×760 首屏均不被 #draw-board-action-bar 遮挡或拦截，且底栏本身无横向裁切
-  const dockClipCheck = await page.locator("#draw-board-action-bar").evaluate((el) => ({
+  // 验证 Excalidraw 左下全部缩放/撤销/重做按钮及右下帮助钮在 1280×760 首屏均不被 [data-testid=draw-bottom] 遮挡或拦截，且底栏本身无横向裁切
+  const dockClipCheck = await page.locator("[data-testid=draw-bottom]").evaluate((el) => ({
     sw: el.scrollWidth,
     cw: el.clientWidth,
   }));
-  assert.ok(dockClipCheck.sw <= dockClipCheck.cw + 1, `底部悬浮药丸不得静默横向裁切按钮（scrollWidth=${dockClipCheck.sw} > clientWidth=${dockClipCheck.cw}）`);
-  const exFooterBtns = page.locator(".ob-board-stage .excalidraw .zoom-actions button, .ob-board-stage .excalidraw .undo-redo-buttons button, .ob-board-stage .excalidraw .help-icon");
+  assert.ok(dockClipCheck.sw <= dockClipCheck.cw + 1, `底栏不得静默横向裁切按钮（scrollWidth=${dockClipCheck.sw} > clientWidth=${dockClipCheck.cw}）`);
+  const exFooterBtns = page.locator("#draw-undo, #draw-redo, button[aria-label=缩小]:visible, button[aria-label=放大]:visible, [title=让图案回到画面中间], #draw-more");
   const footerCount = await exFooterBtns.count();
-  assert.ok(footerCount >= 4, `应检测到 Excalidraw 左下缩放/撤销与右下帮助按钮，实际 ${footerCount}`);
+  assert.ok(footerCount >= 6, `应检测到 Excalidraw 左下缩放/撤销与右下帮助按钮，实际 ${footerCount}`);
   for (let i = 0; i < footerCount; i += 1) {
     const zBox = await exFooterBtns.nth(i).boundingBox();
-    if (!zBox) continue;
+    assert.ok(zBox);
     const overlap = !(
       zBox.x + zBox.width <= dockBarBox.x + 1
       || zBox.x >= dockBarBox.x + dockBarBox.width - 1
       || zBox.y + zBox.height <= dockBarBox.y + 1
       || zBox.y >= dockBarBox.y + dockBarBox.height - 1
     );
-    assert.equal(overlap, false, `Excalidraw 底部按钮 #${i} 不得与 #draw-board-action-bar 重叠`);
-    const zHit = await page.evaluate(([x, y]) => {
+    assert.equal(overlap, false, `Excalidraw 底部按钮 #${i} 不得与 [data-testid=draw-bottom] 重叠`);
+    const zHit = await exFooterBtns.nth(i).evaluate((button, [x, y]) => {
       const el = document.elementFromPoint(x, y);
-      return Boolean(el && !el.closest("#draw-board-action-bar") && el.closest(".excalidraw"));
+      return Boolean(el && !el.closest("[data-testid=draw-bottom]") && button.contains(el));
     }, [zBox.x + zBox.width / 2, zBox.y + zBox.height / 2]);
     assert.equal(zHit, true, `Excalidraw 底部按钮 #${i} 中心点不得被操作条拦截`);
   }
 
   // 验证 Excalidraw 原生左上 ☰ 菜单已被 MOSS 文件项接管（导入 SVG/DXF、导入/保存场景、导出 PNG、清空画布）
-  const exMenuBtn = page.locator(".ob-board-stage .excalidraw .dropdown-menu-button").first();
+  const exMenuBtn = page.locator("#draw-more").first();
   await exMenuBtn.click();
   for (const menuId of ["#draw-import-svg", "#draw-import-scene", "#draw-save-scene", "#draw-export-png", "#draw-clear-canvas"]) {
     await page.locator(menuId).waitFor({ state: "visible", timeout: 5_000 });
   }
-  await exMenuBtn.click();
+  await page.click("#draw-panel-close");
 
-  // 导入图形 -> 未配连接时点吸底条「生成预览」：出现尺寸耗时摘要胶囊，且右侧按钮显示「请先配置连接」可点打开连接面板
+  // 导入图形 -> 未配连接时自动生成预览：出现尺寸耗时摘要胶囊，且右侧按钮显示「连接雕刻机」可点打开连接面板
   const scenePayload = JSON.stringify({
     type: "excalidraw",
     version: 2,
@@ -715,7 +715,8 @@ try {
   });
   await page.getByText(/已导入场景：dock-test\.excalidraw\.json/).waitFor({ timeout: 10_000 });
 
-  // 实点 <MainMenu>「保存场景（含图层）」验证导出确实触发且含画布图形；再验浮动抽屉与 Excalidraw 原生右侧搜索栏双向互斥防叠压
+  assert.equal(await page.locator('#draw-dock-origin svg.origin-badge[data-origin="center"]').count(), 1, "画板吸底条显示中心起点图示");
+  // 实点「更多」「保存场景（含图层）」验证导出确实触发且含画布图形；再验浮动弹层与 Excalidraw 原生右侧搜索栏双向互斥防叠压
   await exMenuBtn.click();
   await page.locator("#draw-save-scene").click();
   await page.getByRole("button", { name: "关闭" }).waitFor({ state: "visible", timeout: 5_000 });
@@ -723,17 +724,17 @@ try {
   assert.equal(apiCalls.savedExports[0].filename, "excalidraw-laser-lab.excalidraw.json", "导出文件名应为 .excalidraw.json");
   assert.ok(JSON.parse(apiCalls.savedExports[0].text).elements.some((el) => el.id === "dock-rect-1"), "导出的场景 JSON 应包含当前画布图形");
   await page.getByRole("button", { name: "关闭" }).click();
-  await page.locator("#draw-tab-craft-btn").click();
-  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  await page.click("#draw-tab-craft-btn");
+  await page.locator("#draw-panel[data-panel=craft]").waitFor();
+  await page.click("#draw-panel-close");
   await exMenuBtn.click();
-  await page.locator(".ob-board-stage .excalidraw .dropdown-menu-container button").filter({ hasText: /Find on canvas|搜索/ }).first().click();
-  await page.locator("#draw-drawer:not(.is-open)").waitFor({ timeout: 5_000 });
-  await page.locator(".ob-board-stage .excalidraw .sidebar").waitFor({ state: "visible", timeout: 5_000 });
-  await page.locator("#draw-dock-material").click();
-  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
-  await page.locator(".ob-board-stage .excalidraw .sidebar").waitFor({ state: "detached", timeout: 5_000 });
-  await page.locator("#draw-drawer-close").click();
-  await page.locator("#draw-drawer:not(.is-open)").waitFor({ timeout: 5_000 });
+  await page.getByText("搜索文字", { exact: true }).click();
+  await page.locator("#draw-panel").waitFor({ state: "detached" });
+  await page.locator("[data-testid=draw-stage] .excalidraw .sidebar").waitFor({ state: "visible", timeout: 5_000 });
+  await page.click("#draw-dock-material");
+  await page.locator("#draw-panel[data-panel=material]").waitFor();
+  await page.locator("[data-testid=draw-stage] .excalidraw .sidebar").waitFor({ state: "detached", timeout: 5_000 });
+  await page.click("#draw-panel-close");
 
   // 2026-11-26 导入 SVG：真实画板里清洗、测量后作为带矢量轮廓的图片元素加入场景，生成预览时随 scene_json 发给后端
   await page.locator("#draw-import-svg-input").waitFor({ state: "attached" });
@@ -748,6 +749,7 @@ try {
   });
   await page.getByText(/已导入 SVG：ring\.svg（原始尺寸 20\.0 × 20\.0 mm/).waitFor({ timeout: 10_000 });
   assert.equal(await page.evaluate(() => window.__svgPwned), undefined, "SVG 里的脚本不执行");
+  const beforeDxf = apiCalls.drawPreview;
   // DXF：CAD 零件图（外框 + 圆孔），同一个导入按钮
   await page.getByLabel("导入 SVG / DXF 文件").setInputFiles({
     name: "plate.dxf",
@@ -763,9 +765,10 @@ try {
   });
   await page.getByText(/已导入 DXF：plate\.dxf（原始尺寸 30\.0 × 15\.0 mm/).waitFor({ timeout: 10_000 });
 
-  await page.locator("#draw-dock-preview-btn").click();
-  await page.locator("#draw-dock-preview-summary").waitFor({ timeout: 10_000 });
-  assert.equal(apiCalls.drawPreview, 1, "吸底条生成预览应复用同一预览流程");
+  await page.locator("#draw-dock-send-btn:enabled").waitFor({ timeout: 10_000 });
+  assert.equal(apiCalls.drawPreview, beforeDxf + 1, "导入完成后自动解算一次");
+  assert.equal(apiCalls.lastDrawPreviewBody.origin, "center");
+  assert.equal(apiCalls.lastDrawPreviewBody.draft, true);
   const svgElement = (apiCalls.lastDrawPreviewBody?.scene_json?.elements || []).find((el) => el.type === "image");
   assert.ok(svgElement?.customData?.moss_vector, "导入的 SVG 以带 moss_vector 的图片元素随场景发送");
   assert.equal(svgElement.customData.moss_vector.paths[0].rings.length, 2, "外框与孔两个环");
@@ -773,17 +776,20 @@ try {
   const dxfElement = (apiCalls.lastDrawPreviewBody?.scene_json?.elements || []).find((el) => el.customData?.source_name === "plate.dxf");
   assert.deepEqual(dxfElement?.customData?.moss_vector?.size, [30, 15], "DXF 也以矢量图片元素随场景发送");
   assert.equal(dxfElement.customData.moss_vector.paths[0].rings.length, 2, "外框与圆孔两个环");
-  // r136：预览后自动滑出「刀路与发送」，它的脚栏已有生成 / 发送，底部药丸不再重复；收起后恢复
-  await page.locator("#draw-drawer.is-open").waitFor({ timeout: 5_000 });
-  assert.equal(await page.locator("#draw-dock-preview-btn, #draw-dock-send-btn").count(), 0, "发送抽屉打开时底部不重复生成与发送");
-  assert.equal(await page.locator("#draw-confirm-send-btn").isVisible(), true, "发送按钮仍在抽屉脚栏");
-  await page.locator("#draw-drawer-close").click();
-  await page.locator("#draw-dock-send-btn").waitFor({ state: "visible", timeout: 5_000 });
-  assert.match(await page.locator("#draw-dock-preview-summary").innerText(), /50×35mm · 约 12s/, "首屏吸底条应展示预览尺寸与预估耗时摘要");
-  assert.match(await page.locator("#draw-dock-send-btn").innerText(), /请先配置连接/, "未配连接时吸底条发送按钮应明确提示请先配置连接");
+  assert.equal(await page.locator("#draw-panel").count(), 0, "自动预览不打断画图");
+  await page.click("#draw-dock-preview-summary");
+  await page.locator("#draw-panel[data-panel=send]").waitFor();
+  assert.equal(await page.locator("#draw-confirm-send-btn").isVisible(), true);
+  assert.equal(await page.locator("#draw-dock-send-btn").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }), false, "预览弹层打开时底栏不能穿透点击");
+  await page.click("#draw-panel-close");
+  assert.match(await page.locator("#draw-size").innerText(), /50 × 35 mm\s*约 12 秒/, "首屏展示预览尺寸和预估耗时");
+  assert.match(await page.locator("#draw-dock-send-btn").innerText(), /连接雕刻机/, "未配连接时吸底条发送按钮应明确提示连接雕刻机");
   assert.equal(await page.locator("#draw-dock-send-btn").isDisabled(), false, "未配连接时点击吸底条按钮应可唤起连接弹窗");
 
-  // 点击吸底条「请先配置连接」直接打开统一连接面板；切换方式与输入 IP 零自动探测；Esc 关闭焦点回到触发按钮
+  // 点击吸底条「连接雕刻机」直接打开统一连接面板；切换方式与输入 IP 零自动探测；Esc 关闭焦点回到触发按钮
   await page.locator("#draw-dock-send-btn").focus();
   await page.locator("#draw-dock-send-btn").click();
   const connModal = page.locator("#device-connection-modal");
@@ -801,22 +807,24 @@ try {
   await page.keyboard.press("Escape");
   await connModal.waitFor({ state: "detached", timeout: 5_000 });
   assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "draw-dock-send-btn", "按 Escape 关闭连接面板后焦点应回到触发按钮");
-  assert.match(await page.locator("#draw-dock-connection").innerText(), /192\.0\.2\.88:2323/, "画板吸底条应看到同一份连接设置");
-  assert.match(await page.locator("#draw-dock-send-btn").innerText(), /确认发送/, "配好连接后吸底条按钮立即变为确认发送");
+  await exMenuBtn.click();
+  assert.match(await page.locator("#draw-dock-connection").innerText(), /192\.0\.2\.88:2323/, "画板更多应看到同一份连接设置");
+  await page.click("#draw-panel-close");
+  assert.match(await page.locator("#draw-dock-send-btn").innerText(), /开始雕刻/, "配好连接后吸底条按钮立即变为确认发送");
 
-  // 点击材料胶囊滑出「工艺与图层」抽屉（无外层页面滚动），再收起抽屉测确认发送弹窗
+  // 点击材料胶囊滑出「刻在什么上」弹层（无外层页面滚动），再收起弹层测确认发送弹窗
   await page.locator("#draw-dock-material").click();
-  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
-  assert.equal(await page.locator("#draw-drawer-tab-craft").getAttribute("aria-selected"), "true", "点击底部材料胶囊应打开工艺与图层抽屉");
-  assert.equal(await page.evaluate(() => window.scrollY), 0, "全屏画板打开抽屉不产生页面滚动");
-  assert.equal(await page.locator(".ob-main").evaluate((el) => el.scrollTop), 0, "打开画板抽屉不滚动主区");
-  await page.locator("#draw-drawer-close").click();
+  await page.locator("#draw-panel").waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator("#draw-panel").getAttribute("data-panel"), "material", "点击底部材料胶囊应打开刻在什么上弹层");
+  assert.equal(await page.evaluate(() => window.scrollY), 0, "全屏画板打开弹层不产生页面滚动");
+  assert.equal(await page.locator("#draw-keepalive").locator("..").evaluate((el) => el.scrollTop), 0, "打开画板弹层不滚动主区");
+  await page.locator("#draw-panel-close").click();
 
   await page.locator("#draw-dock-send-btn").click();
   const sendDialog = page.getByRole("dialog", { name: "确认开始雕刻" });
   await sendDialog.waitFor({ timeout: 5_000 });
-  assert.equal(await page.locator("body > .modal-backdrop > .send-confirm-dialog").count(), 1, "画板发送确认框须经 Portal 挂到 body 顶层");
-  assert.equal(await sendDialog.locator('#draw-confirm-origin svg.origin-badge[data-origin="lower_left"]').count(), 1, "画板发送确认框显示左下角起点图示");
+  assert.equal(await page.locator("body > [data-modal-layer] > #draw-confirm").count(), 1, "画板发送确认框须经 Portal 挂到 body 顶层");
+  assert.equal(await sendDialog.locator('#draw-confirm-origin svg.origin-badge[data-origin="center"]').count(), 1, "画板发送确认框显示中心起点图示");
   assert.equal(apiCalls.confirmSend, 0, "点击吸底条确认发送只能弹出确认框，绝不得绕过确认直接发送");
   await page.keyboard.press("Escape");
   await sendDialog.waitFor({ state: "detached", timeout: 5_000 });
@@ -1112,8 +1120,8 @@ try {
   await page.goto(new URL("index.html", local).href, { waitUntil: "domcontentloaded" });
   await page.locator("#nav-hardware-status").filter({ hasText: "雕刻机 · 已连接" }).waitFor({ timeout: 5_000 });
   assert.equal(apiCalls.connectionCheck, 1, "已有已保存目标时，应用启动 600ms 后自动静默握手且只握手一次");
-  await page.locator("nav.ob-nav button", { hasText: "创作画板" }).click();
-  await page.locator("#draw-board-action-bar").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "画板", exact: true }).first().click();
+  await page.locator("[data-testid=draw-bottom]").waitFor({ timeout: 10_000 });
   await page.locator("nav.ob-nav button", { hasText: "雕刻工作台" }).click();
   await page.waitForTimeout(750);
   assert.equal(apiCalls.connectionCheck, 1, "从其他页面切回工作台不得重复自动握手");

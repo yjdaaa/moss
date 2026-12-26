@@ -377,7 +377,7 @@ try {
   const waitTwoFrames = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
-  await page.locator("#draw-dock-preview-btn").waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator("#draw-dock-send-btn:enabled").waitFor({ state: "visible", timeout: 15_000 });
   const initDeadline = Date.now() + 5_000;
   while ((drawStateGetHits < 1 || connectionCheckHits < 1) && Date.now() < initDeadline) {
     await page.waitForTimeout(20);
@@ -385,30 +385,33 @@ try {
   await waitTwoFrames();
 
   // 单一刻法预览：不显示图例
-  await page.locator("#draw-dock-preview-btn").click();
+  await page.locator("#draw-dock-preview-summary").click();
   await page.locator("#draw-dock-preview-summary").waitFor({ state: "visible", timeout: 8_000 });
   assert.equal(await page.locator("#draw-preview-legend").count(), 0, "单一刻法预览不显示多图层图例");
 
   // 真实在画布点选 rect-1 放入切割层（使旧预览自然过期）并重新生成多图层合成预览
   state.useLayeredPreviewResponse = true;
-  await page.locator("#draw-drawer-tab-craft").click();
-  await page.locator("#draw-layers-summary").click();
+  await page.locator("#draw-panel-close").click();
   await page.evaluate(() => {
-    document.querySelector(".ob-main").scrollTo(0, 0);
+    document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
     window.scrollTo(0, 0);
     window.dispatchEvent(new Event("resize"));
   });
   await waitTwoFrames();
-  const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
+  const canvasBox = await page.locator("#draw-keepalive .excalidraw canvas.interactive").boundingBox();
   assert.ok(canvasBox);
   await page.mouse.click(canvasBox.x + 200, canvasBox.y + 190);
+  await page.click("#draw-tab-craft-btn");
+  await page.click("#draw-layers-summary");
   await page.waitForFunction(
     () => document.querySelector("#draw-layer-assign-cut") && !document.querySelector("#draw-layer-assign-cut").disabled,
     null,
     { timeout: 5_000 },
   );
   await page.locator("#draw-layer-assign-cut").click();
-  await page.locator("#draw-dock-preview-btn").click();
+  await page.click("#draw-panel-close");
+  await page.locator("#draw-dock-send-btn:enabled").waitFor();
+  await page.locator("#draw-dock-preview-summary").click();
   await page.locator("#draw-preview-legend").waitFor({ state: "visible", timeout: 8_000 });
   const legendText = await page.locator("#draw-preview-legend").innerText();
   assert.match(legendText, /灰色位图.*蓝色雕刻线.*红色切割线/s);
@@ -420,8 +423,10 @@ try {
 
   // 打开画板发送确认框：核对逐层刻法、功率 %、速度 mm/min、遍数、气泵 开(M8)/开(M7)/关，以及切割层单独醒目
   await page.locator("#draw-confirm-send-btn").click();
-  const confirmDialog = page.locator(".send-confirm-dialog");
+  const confirmDialog = page.locator("#draw-confirm");
   await confirmDialog.waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-confirm-cancel:focus").waitFor({ timeout: 1500 });
+  assert.equal(await page.evaluate(() => document.activeElement.id), "draw-confirm-cancel");
   const confirmLayers = confirmDialog.locator("#job-summary-layers");
   await confirmLayers.waitFor({ state: "visible" });
   const confirmText = await confirmLayers.innerText();
@@ -437,13 +442,13 @@ try {
   assert.equal(state.confirmSendCount, 0, "焦点在确认按钮上按回车也不得触发确认发送");
   assert.equal(await confirmDialog.isVisible(), true, "按回车后确认框仍保持未提交");
 
-  await confirmDialog.locator("#send-confirm-title").click();
+  await confirmDialog.getByText("确认开始雕刻", { exact: true }).click();
   await page.keyboard.press("Enter");
   await page.waitForTimeout(120);
   assert.equal(state.confirmSendCount, 0, "在确认框内按回车不得触发确认发送");
 
-  // 点击背景遮罩左上角 (8, 8) -> 关闭确认框且未发送
-  await page.mouse.click(8, 8);
+  // 点击背景遮罩左侧 (8, 180) -> 关闭确认框且未发送
+  await page.mouse.click(8, 180);
   await confirmDialog.waitFor({ state: "detached", timeout: 5_000 });
   assert.equal(state.confirmSendCount, 0, "点击背景遮罩不得确认发送");
 
@@ -575,9 +580,17 @@ try {
   // 4. 数字孪生页：加载多图层任务显示当前第几层、该层刻法与气泵状态
   // =========================================================================
   state.workflows = [layeredWorkflowRecord];
-  await page.goto(new URL("/twin", local).href, { waitUntil: "domcontentloaded" });
+  await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
+  await page.click("#draw-more");
+  await page.click("#draw-twin:enabled");
+  await page.getByTestId("twin-sheet").waitFor();
+  await page.getByTestId("twin-scrubber").waitFor({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await page.click("#draw-more");
+  await page.click("#draw-twin-history");
+  await page.waitForURL("**/device/twin");
   const twinLayerBox = page.locator("#twin-layer-status");
-  // /twin 懒加载 Three.js + 回退 Worker 解析刀路；Linux CI 无头 SwiftShader 并发下 15s 易超
+  // /device/twin 懒加载 Three.js + 回退 Worker 解析刀路；Linux CI 无头 SwiftShader 并发下 15s 易超
   await twinLayerBox.waitFor({ state: "visible", timeout: 45_000 });
   assert.match(await twinLayerBox.innerText(), /第 [123] \/ 3 层/);
   // 将推演时间进度拉到末尾切割层（触发 React 受控 range input 的原生 setter + input 事件）

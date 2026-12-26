@@ -25,6 +25,7 @@ const failures = [];
 const scene = async (name, options, run) => {
   const app = await openApp(env, options);
   try {
+    app.page.setDefaultTimeout(6000);
     await run(app);
     assert.deepEqual(app.st.errors, [], "页面无异常");
   } catch (error) {
@@ -76,17 +77,27 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   await page.waitForTimeout(900);
   const { width } = PHONES[vp];
   // 每个绘图工具都在屏内且点得到
-  const tools = await page.evaluate(() => [...document.querySelectorAll(".App-toolbar .ToolIcon.Shape")].map((el) => {
+  const tools = await page.evaluate(() => [...document.querySelectorAll("[aria-label=画板工具] button")].map((el) => {
     const r = el.getBoundingClientRect();
-    return r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    return r.width >= 44 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
   }));
-  assert.ok(tools.length >= 9 && tools.every(Boolean), `${vp}：绘图工具全部可点 ${tools}`);
+  assert.ok(tools.length === 8 && tools.every(Boolean), `${vp}：绘图工具全部可点 ${tools}`);
+  await page.click("#draw-tool-shape");
+  const shapes = page.locator('#draw-panel [id^="draw-tool-"]');
+  assert.equal(await shapes.count(), 7);
+  for (const choice of await shapes.all()) await choice.click({ trial: true });
+  await page.click("#draw-panel-close");
   assert.ok(await hit(page, "#draw-ai-generate-btn"), `${vp}：AI 生图可点`);
   assert.match(await page.locator("#draw-status-bar").innerText(), /双指/);
   // 双指平移画布确实有效
   const cdp = await page.context().newCDPSession(page);
-  const y = Math.round(PHONES[vp].height * 0.5);
-  const sample = () => page.locator(".excalidraw canvas.static").screenshot({ animations: "disabled" });
+  const surface = await box(page, "[data-testid=draw-stage]");
+  const y = Math.round(surface.y + surface.height / 2);
+  if (surface.height < 300) {
+    await page.click("#draw-more");
+    await page.getByText("让图案回到画面中间").click();
+  }
+  const sample = async () => Buffer.from(await page.locator(".excalidraw canvas.static").evaluate((el) => el.toDataURL()));
   // 机器忙时画布要多等一会才画完：等到连续两张一样为止，一直在变就算失败
   let beforePan = await sample();
   let settled = false;
@@ -104,29 +115,30 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   await page.waitForTimeout(250);
   assert.ok(!(await sample()).equals(beforePan), `${vp}：双指拖动移动了画布`);
 
-  // 生成预览与确认发送同一行；底部入口打开同一个抽屉的两页
-  const [gen, send] = [await box(page, "#draw-dock-preview-btn"), await box(page, "#draw-dock-send-btn")];
-  assert.ok(Math.abs(gen.y - send.y) <= 1, `${vp}：生成预览与确认发送同一行`);
+  // 走边框与开始雕刻同一行；底部入口打开对应面板
+  const [gen, send] = [await box(page, "#draw-frame"), await box(page, "#draw-dock-send-btn")];
+  assert.ok(Math.abs(gen.y - send.y) <= 1, `${vp}：走边框与开始雕刻同一行`);
   assert.ok(gen.height >= 44 && send.height >= 44, `${vp}：主要按钮够高`);
-  for (const [entry, tab] of [["#draw-entry-craft", "#draw-drawer-tab-craft"], ["#draw-entry-send", "#draw-drawer-tab-send"]]) {
+  for (const [entry, tab] of [["#draw-tab-craft-btn", "craft"], ["#draw-dock-preview-summary", "send"]]) {
     assert.ok(await hit(page, entry), `${vp}：${entry} 可点`);
     await page.locator(entry).click();
-    await page.locator(".draw-drawer.is-open").waitFor();
-    assert.equal(await page.locator(tab).getAttribute("aria-selected"), "true");
+    await page.locator("#draw-panel").waitFor();
+    assert.equal(await page.locator("#draw-panel").getAttribute("data-panel"), tab);
     await page.waitForTimeout(300);
-    if (entry.endsWith("send") && width <= 760) {
+    if (tab === "send" && width <= 760) {
       await page.locator("#draw-send-connection").click();
       await page.locator("#device-connection-modal").waitFor();
       await page.locator("#device-conn-close").click();
     }
-    await page.locator("#draw-drawer-close").click();
+    await page.locator("#draw-panel-close").click();
     await page.waitForTimeout(300);
   }
   // 选了绘图工具后，入口与 Excalidraw 的编辑按钮互不遮挡
-  await page.locator('[data-testid="toolbar-rectangle"]').first().evaluate((el) => el.click());
+  await page.click("#draw-tool-shape");
+  await page.click("#draw-tool-rectangle");
   await page.waitForTimeout(200);
-  for (const id of ["#draw-entry-craft", "#draw-entry-send"]) assert.ok(await hit(page, id), `${vp}：绘图时 ${id} 可点`);
-  if (width <= 760) assert.ok(await hit(page, ".App-toolbar-content > .ToolIcon_type_button--show"), `${vp}：样式按钮可点`);
+  for (const id of ["#draw-tab-craft-btn", "#draw-dock-preview-summary"]) assert.ok(await hit(page, id), `${vp}：绘图时 ${id} 可点`);
+  if (width <= 760) assert.ok(await hit(page, "#draw-more"), `${vp}：样式按钮可点`);
   // 图形移出屏幕后「滚动回到内容」不压任何操作；点回来再选中图形，入口仍可点
   if (vp !== "tablet") {
     for (let round = 0; round < 3; round += 1) {
@@ -134,25 +146,26 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
       for (let i = 1; i <= 10; i += 1) await touch("touchMove", i * 50);
       await touch("touchEnd");
     }
-    const backTo = page.locator(".scroll-back-to-content");
+    const backTo = page.locator("#draw-return");
     await backTo.waitFor();
-    assert.ok(await hit(page, ".scroll-back-to-content"), `${vp}：回到内容可点`);
+    assert.ok(await hit(page, "#draw-return"), `${vp}：回到内容可点`);
     const r = await backTo.boundingBox();
-    for (const id of ["#draw-dock-preview-btn", "#draw-entry-craft", "#draw-ai-generate-btn", "#draw-status-bar"]) {
+    for (const id of ["#draw-frame", "#draw-tab-craft-btn", "#draw-ai-generate-btn", "#draw-status-bar"]) {
       const o = await box(page, id);
       assert.ok(r.y >= o.y + o.height || r.y + r.height <= o.y || r.x >= o.x + o.width || r.x + r.width <= o.x, `${vp}：回到内容不压 ${id}`);
     }
-    await page.locator('[data-testid="toolbar-selection"]').first().evaluate((el) => el.click());
+    await page.click("#draw-tool-selection");
     await backTo.click();
     await backTo.waitFor({ state: "detached" });
     await page.waitForTimeout(400);
-    const stage = await box(page, ".ob-board-stage");
+    const stage = await box(page, "[data-testid=draw-stage]");
     await page.touchscreen.tap(stage.x + stage.width / 2, stage.y + stage.height / 2);
-    await page.locator(".draw-board-action-bar.is-selection").waitFor();
+    await page.locator("#draw-ai-bar").waitFor();
     await page.waitForTimeout(500);
     await shot(page, `draw-tapped-${vp}`);
-    for (const id of ["#draw-entry-craft", "#draw-entry-send"]) assert.ok(await hit(page, id), `${vp}：选中图形时 ${id} 可点`);
-    await page.locator('[data-testid="toolbar-rectangle"]').first().evaluate((el) => el.click());
+    for (const id of ["#draw-tab-craft-btn", "#draw-dock-preview-summary"]) assert.ok(await hit(page, id), `${vp}：选中图形时 ${id} 可点`);
+    await page.click("#draw-tool-shape");
+    await page.click("#draw-tool-rectangle");
   }
   // 保活页面切走再回来，视图不重置
   await page.locator(`${TABBAR} button`, { hasText: "首页" }).click();
@@ -161,13 +174,14 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   assert.match(await page.locator("#draw-status-bar").innerText(), /矩形/, `${vp}：切页回来工具还在`);
 
   // Excalidraw 自带弹窗也补急停，且关闭按钮不被压
-  await page.locator(".main-menu-trigger").first().click();
-  await page.getByText("帮助", { exact: true }).last().click();
+  await page.locator("#draw-more").first().click();
+  await page.getByText("快捷键和帮助", { exact: true }).last().click();
   await page.locator(".excalidraw .Modal__content").waitFor();
-  await page.locator("#app-dialog-estop").waitFor();
+  const helpEstop = page.locator("#nav-estop, #app-dialog-estop").last();
+  await helpEstop.waitFor();
   await page.waitForTimeout(150);
   await shot(page, `draw-help-${vp}`);
-  assert.ok(await hit(page, "#app-dialog-estop"), `${vp}：画板自带弹窗上急停可点`);
+  assert.ok(await hit(page, "#" + await helpEstop.getAttribute("id")), `${vp}：画板自带弹窗上急停可点`);
   // 铺满全屏时靠关闭按钮，没铺满时点空白处关闭
   if (vp !== "tablet") assert.ok(await hit(page, ".excalidraw .Dialog__close"), `${vp}：画板自带弹窗可关`);
 });
@@ -308,18 +322,21 @@ const landscapeScene = (vp) => scene(`横屏 ${vp}`, { viewport: PHONES[vp] }, a
   await open("/draw");
   await page.waitForTimeout(800);
   assert.equal(await page.locator(".draw-top-right-tabs:visible").count(), 0, "没有右上抽屉标签");
-  const [bar, gen, craft] = [await box(page, ".App-toolbar-content"), await box(page, "#draw-dock-preview-btn"), await box(page, "#draw-entry-craft")];
+  const [bar, gen, craft] = [await box(page, "[data-testid=draw-bottom]"), await box(page, "#draw-frame"), await box(page, "#draw-tab-craft-btn")];
   for (const item of [gen, craft]) assert.ok(item.y >= bar.y - 1 && item.y + item.height <= bar.y + bar.height + 1, "入口与生成按钮并进菜单栏");
   await shot(page, `draw-${vp}`);
   // 选中图形：微调条浮在菜单栏上方，不压菜单栏里的按钮
-  const stage = await box(page, ".ob-board-stage");
-  await page.touchscreen.tap(170, stage.y + 206);
-  await page.locator(".draw-board-action-bar.is-selection").waitFor();
+  const stage = await box(page, "[data-testid=draw-stage]");
+  await page.click("#draw-more");
+  await page.getByText("让图案回到画面中间").click();
+  await page.waitForTimeout(350);
+  await page.touchscreen.tap(stage.x + stage.width / 2, stage.y + stage.height / 2);
+  await page.locator("#draw-ai-bar").waitFor();
   await page.waitForTimeout(200);
   assert.doesNotMatch(await page.locator("#draw-status-bar").innerText(), /加粗/, "点选图形的同一次点击不误触微调条");
-  const sel = await box(page, ".draw-board-action-bar.is-selection");
+  const sel = await box(page, "#draw-ai-bar");
   assert.ok(sel.y + sel.height <= bar.y + 2 && sel.x >= 0 && sel.x + sel.width <= PHONES[vp].width, `微调条完整露出 ${JSON.stringify(sel)}`);
-  for (const id of ["#draw-entry-craft", "#draw-entry-send", ".App-toolbar-content > .ToolIcon_type_button--show"]) assert.ok(await hit(page, id), `选中时 ${id} 可点`);
+  for (const id of ["#draw-tab-craft-btn", "#draw-dock-preview-summary", "#draw-more"]) assert.ok(await hit(page, id), `选中时 ${id} 可点`);
   await shot(page, `draw-selected-${vp}`);
 });
 
@@ -366,30 +383,32 @@ const backScene = () => scene("返回键", { viewport: PHONES.portrait }, async 
   assert.equal(pathname(), "/");
 
   await page.locator(`${TABBAR} button`, { hasText: "画板" }).click();
-  await page.locator("#draw-entry-send").waitFor();
+  await page.locator("#draw-dock-preview-summary").waitFor();
   await page.waitForTimeout(700);
-  await page.locator("#draw-entry-send").click();
-  await page.locator(".draw-drawer.is-open").waitFor();
+  await page.locator("#draw-dock-preview-summary").click();
+  await page.locator("#draw-panel").waitFor();
   assert.equal(await back(), true);
-  assert.equal(await page.locator(".draw-drawer.is-open").count(), 0, "抽屉关掉");
+  assert.equal(await page.locator("#draw-panel").count(), 0, "抽屉关掉");
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor();
   assert.equal(await back(), true);
   assert.equal(await page.locator("#draw-ai-modal").count(), 0, "AI 生图关掉");
-  await page.locator(".main-menu-trigger").first().click();
-  await page.locator(".excalidraw .dropdown-menu").waitFor();
+  await page.locator("#draw-more").first().click();
+  await page.locator("#draw-panel[data-panel=more]").waitFor();
   assert.equal(await back(), true);
-  assert.equal(await page.locator(".excalidraw .dropdown-menu").count(), 0, "画板菜单关掉");
-  await page.locator(".main-menu-trigger").first().click();
-  await page.getByText("帮助", { exact: true }).last().click();
+  assert.equal(await page.locator("#draw-panel[data-panel=more]").count(), 0, "画板菜单关掉");
+  await page.locator("#draw-more").first().click();
+  await page.getByText("快捷键和帮助", { exact: true }).last().click();
   await page.locator(".excalidraw .Modal__content").waitFor();
   assert.equal(await back(), true);
   assert.equal(await page.locator(".excalidraw .Modal__content").count(), 0, "画板帮助关掉");
-  await page.locator('[data-testid="toolbar-rectangle"]').first().evaluate((el) => el.click());
-  await page.locator(".App-toolbar-content > .ToolIcon_type_button--show").first().click();
-  await page.locator(".excalidraw .App-mobile-menu").waitFor();
+  await page.click("#draw-tool-shape");
+  await page.click("#draw-tool-rectangle");
+  await page.click("#draw-more");
+  await page.click("#draw-style");
+  await page.locator("#draw-panel[data-panel=style]").waitFor();
   assert.equal(await back(), true);
-  assert.equal(await page.locator(".excalidraw .App-mobile-menu").count(), 0, "样式面板关掉");
+  assert.equal(await page.locator("#draw-panel[data-panel=style]").count(), 0, "样式面板关掉");
   assert.equal(pathname(), "/draw", "关弹窗不换页");
 
   await page.locator(`${TABBAR} button`, { hasText: "材料" }).click();
