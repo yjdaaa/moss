@@ -3,23 +3,30 @@ use super::super::*;
 /// 界面随急停带来的“启动时要自动连接的那台”。认不出来就当没带，绝不因此拒绝急停。
 fn startup_candidate(
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Option<laser_device::ConnectionSpec> {
+) -> Option<StartupCandidate> {
+    let candidate = object.get("startup_candidate")?.as_object()?;
+    // 只报“打开了多久”，不比两端的时钟；没报就当很早打开的
+    let opened_at = candidate
+        .get("opened_ms_ago")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|ms| std::time::Instant::now().checked_sub(std::time::Duration::from_millis(ms)));
     let args: laser_contracts::LaserSafeActionArgs = {
-        let mut candidate = object.get("startup_candidate")?.as_object()?.clone();
+        let mut candidate = candidate.clone();
         candidate.insert("action".into(), "emergency_stop".into());
         serde_json::from_value(serde_json::Value::Object(candidate)).ok()?
     };
     if !crate::estop::names_a_machine(&args) {
         return None;
     }
-    laser_tools::resolve_connection_spec(
+    let spec = laser_tools::resolve_connection_spec(
         args.port.as_deref(),
         args.host.as_deref(),
         args.baudrate,
         args.telnet_port,
         args.connection_mode.as_deref(),
     )
-    .ok()
+    .ok()?;
+    Some(StartupCandidate { spec, opened_at })
 }
 
 impl ApiService {
@@ -481,7 +488,7 @@ impl ApiService {
         }
         let prev_key = snapshot.map(|s| s.target_key);
         let was_connected = self.is_laser_connected();
-        self.mark_user_disconnected();
+        self.mark_user_disconnected(Some(std::time::Instant::now()));
         self.set_laser_connected(false);
         if was_connected {
             self.emit_event(LaserEvent {

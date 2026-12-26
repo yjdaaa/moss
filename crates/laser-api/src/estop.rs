@@ -25,6 +25,23 @@ enum EstopRoute {
     Address(laser_device::ConnectionSpec),
 }
 
+/// 界面启动时要自动连接的那台，以及页面是什么时候打开的（没说就是 `None`，按很早打开处理）。
+pub(crate) struct StartupCandidate {
+    pub spec: laser_device::ConnectionSpec,
+    pub opened_at: Option<std::time::Instant>,
+}
+
+/// 用户在 `since` 之后主动断开过、还没重新连上。
+fn disconnected_since(
+    disconnected_at: &std::sync::Mutex<Option<std::time::Instant>>,
+    since: Option<std::time::Instant>,
+) -> bool {
+    disconnected_at
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_some_and(|at| since.is_none_or(|since| at >= since))
+}
+
 /// 一台设备的急停结果。`sent` 只表示 `0x18` 已写出，不等于已经停稳。
 pub(crate) struct EstopOutcome {
     pub target: String,
@@ -157,7 +174,7 @@ impl ApiService {
         &self,
         args: &laser_contracts::LaserSafeActionArgs,
         ctx: &laser_contracts::CallerContext,
-        candidate: Option<laser_device::ConnectionSpec>,
+        candidate: Option<StartupCandidate>,
     ) -> EstopReply {
         if !self.voice_caller_allowed(ctx) {
             return EstopReply::refused(voice_revoked_result());
@@ -168,10 +185,12 @@ impl ApiService {
         let mut machines = self.machines_to_stop();
         let mut dialing = false;
         if machines.is_empty() {
-            let fallback = match candidate.filter(|_| !self.user_disconnected()) {
-                Some(spec) => {
+            let fallback = match candidate
+                .filter(|page| !disconnected_since(&self.user_disconnected_at, page.opened_at))
+            {
+                Some(page) => {
                     dialing = true;
-                    Ok(spec)
+                    Ok(page.spec)
                 }
                 None => laser_tools::resolve_connection_spec(
                     args.port.as_deref(),
@@ -263,7 +282,7 @@ impl ApiService {
             laser_connected: self.laser_connected.clone(),
             laser_connected_target: self.laser_connected_target.clone(),
             shutdown_requested: self.shutdown_requested.clone(),
-            user_disconnected: self.user_disconnected.clone(),
+            user_disconnected_at: self.user_disconnected_at.clone(),
             factory: self.transport_factory.clone(),
             has_custom_factory: self.has_custom_transport_factory,
             dry_run: self.dry_run.clone(),
@@ -290,7 +309,7 @@ pub(crate) struct EstopIo {
     laser_connected_target:
         std::sync::Arc<std::sync::RwLock<Option<crate::service::ConnectedTargetState>>>,
     shutdown_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    user_disconnected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    user_disconnected_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     factory: TransportFactory,
     has_custom_factory: bool,
     dry_run: std::sync::Arc<laser_device::DryRunState>,
@@ -328,7 +347,8 @@ impl EstopIo {
         };
         let mut args = args.clone();
         apply_spec_to_safe_action(&mut args, spec);
-        let until = std::time::Instant::now() + ESTOP_DIAL_WINDOW;
+        let started = std::time::Instant::now();
+        let until = started + ESTOP_DIAL_WINDOW;
         loop {
             let result = self.stop_address(&args, Some(spec), give_up);
             let retry = dialing
@@ -343,10 +363,7 @@ impl EstopIo {
             }
             std::thread::sleep(ESTOP_DIAL_PAUSE);
             // 等着重连时用户主动断开了：不再去连
-            if self
-                .user_disconnected
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
+            if disconnected_since(&self.user_disconnected_at, Some(started)) {
                 return result;
             }
         }

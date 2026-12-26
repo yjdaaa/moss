@@ -207,8 +207,8 @@ pub struct ApiService {
         std::sync::Arc<std::sync::RwLock<Option<service::ConnectedTargetState>>>,
     /// 后台巡检检出物理拔线或网络掉线时记录的最近一次被动断连通知（重新连上、手动断开或切目标时清空）。
     last_laser_disconnect: std::sync::RwLock<Option<service::LaserDisconnectNotice>>,
-    /// 用户主动断开过、之后还没再连上：急停不按界面启动时的地址去连。
-    user_disconnected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 用户最近一次主动断开的时刻，重新连上后清空：在它之前打开的页面，急停不按启动地址去连。
+    user_disconnected_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// 工作台点“连接设备”后保持不挂断的持久传输通道（多设备同连单台激光机时借出执行本地动作，空闲时由守护线程发单字节 `?` 同步状态）。
     persistent_session: service::PersistentSessionSlot,
     /// 最近一次从激光控制器读回的实时状态报告（供 `/api/system/info` 多端同步展示与防撞机门禁使用）。

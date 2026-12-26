@@ -123,6 +123,15 @@ fn press(service: &ApiService) -> (u16, serde_json::Value) {
 }
 
 fn press_with_candidate(service: &ApiService, target: &str) -> (u16, serde_json::Value) {
+    press_from_page(service, target, 60 * 60 * 1000)
+}
+
+/// 页面在 `opened_ms_ago` 毫秒前打开，带着它启动时要自动连接的那台按急停。
+fn press_from_page(
+    service: &ApiService,
+    target: &str,
+    opened_ms_ago: u64,
+) -> (u16, serde_json::Value) {
     post(
         service,
         "/api/safe-action",
@@ -130,7 +139,8 @@ fn press_with_candidate(service: &ApiService, target: &str) -> (u16, serde_json:
             "action": "emergency_stop", "confirmed": true,
             "startup_candidate": {
                 "connection_mode": "network",
-                "host": target.trim_end_matches(":23"), "telnet_port": 23
+                "host": target.trim_end_matches(":23"), "telnet_port": 23,
+                "opened_ms_ago": opened_ms_ago
             }
         }),
     )
@@ -378,6 +388,31 @@ fn startup_candidate_is_ignored_after_the_user_disconnected() {
     service.set_laser_connected(false);
     assert_eq!(press_with_candidate(&service, B).0, 200);
     assert_eq!(stops(&b), 1);
+}
+
+/// 断开之后重新打开的页面又会自动连接那台，急停也要去连它；断开前就开着的页面（例如手机）不去连。
+#[test]
+fn page_opened_after_the_disconnect_still_dials_its_startup_machine() {
+    let (service, shop) = shop();
+    let b = shop.power_on(B);
+    let disconnect = || {
+        post(
+            &service,
+            "/api/connection/disconnect",
+            serde_json::json!({}),
+        )
+        .0
+    };
+    assert_eq!(disconnect(), 200);
+    std::thread::sleep(Duration::from_millis(60));
+    let (status, reply) = press_from_page(&service, B, 10);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(stops(&b), 1);
+    let _ = press_from_page(&service, B, 5_000);
+    assert_eq!(stops(&b), 1, "断开前就开着的页面不去连");
+    assert_eq!(disconnect(), 200);
+    let _ = press_from_page(&service, B, 1_000);
+    assert_eq!(stops(&b), 1, "打开之后又断开的也不去连");
 }
 
 /// 必改 1、5：按下时没连着的设备、早先任务用过的旧设备，都不会被这一次按下牵连。

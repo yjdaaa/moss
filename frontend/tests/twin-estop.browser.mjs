@@ -85,6 +85,12 @@ try {
     await dialog.waitFor({ state: "detached" });
   };
   const estopPosts = () => posts.filter((item) => item.path === "/api/safe-action" && item.body.action === "emergency_stop");
+  // 打开多久每次都不同，单独核对
+  const estopBody = ({ body }) => {
+    const { opened_ms_ago: age, ...candidate } = body.startup_candidate;
+    assert.ok(age >= 0, `opened_ms_ago=${age}`);
+    return { ...body, startup_candidate: candidate };
+  };
   const expected = {
     action: "emergency_stop", confirmed: true,
     startup_candidate: { connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 },
@@ -109,7 +115,7 @@ try {
   // 1a. 页面急停只发一次，只带启动时要自动连接的那台作候选，停哪台由后端决定
   await pageEstop.click();
   await dismissAlert("已发送急停");
-  assert.deepEqual(estopPosts().map((item) => item.body), [expected]);
+  assert.deepEqual(estopPosts().map(estopBody), [expected]);
 
   // 1b. 界面显示连着机器时请求也一样，不带旧 job_id
   state.online = true;
@@ -119,7 +125,7 @@ try {
   posts.length = 0;
   await pageEstop.click();
   await dismissAlert("已发送急停");
-  assert.deepEqual(estopPosts().map((item) => item.body), [expected]);
+  assert.deepEqual(estopPosts().map(estopBody), [expected]);
 
   // 2. 顶栏急停：任务查询挂起时，照样立刻发，不等查询返回
   // 在按钮捕获阶段记录实际 click 到达页面主线程的时刻：排除软件 WebGL（SwiftShader）下 Playwright 点击稳定检查的耗时，
@@ -135,7 +141,7 @@ try {
   const second = estopPosts()[1];
   assert.ok(second, "查询挂起时急停必须已经发出");
   assert.ok(Number.isFinite(clickedAt), "顶栏急停点击事件必须已送达");
-  assert.deepEqual(second.body, expected);
+  assert.deepEqual(estopBody(second), expected);
   assert.ok(second.at - clickedAt < 3000, `急停不得排在挂起的查询之后（耗时 ${second.at - clickedAt} ms）`);
   state.hangLookup = false;
   for (const release of state.releaseLookups.splice(0)) release();

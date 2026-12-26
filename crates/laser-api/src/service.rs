@@ -303,7 +303,7 @@ impl ApiService {
             laser_connected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             laser_connected_target: std::sync::Arc::new(std::sync::RwLock::new(None)),
             last_laser_disconnect: std::sync::RwLock::new(None),
-            user_disconnected: Default::default(),
+            user_disconnected_at: Default::default(),
             persistent_session: std::sync::Arc::new(std::sync::Mutex::new(None)),
             live_machine_status: std::sync::Arc::new(std::sync::RwLock::new(None)),
             low_disk_cached: std::sync::atomic::AtomicBool::new(false),
@@ -533,15 +533,11 @@ impl ApiService {
             .and_then(|slot| slot.clone())
     }
 
-    /// 用户主动断开过、之后还没再连上。
-    pub(crate) fn user_disconnected(&self) -> bool {
-        self.user_disconnected
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub(crate) fn mark_user_disconnected(&self) {
-        self.user_disconnected
-            .store(true, std::sync::atomic::Ordering::Release);
+    pub(crate) fn mark_user_disconnected(&self, at: Option<std::time::Instant>) {
+        *self
+            .user_disconnected_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = at;
     }
 
     fn clear_last_laser_disconnect(&self) {
@@ -877,8 +873,7 @@ impl ApiService {
             laser_device::ConnectionSpec::Tcp { .. } => false,
         };
         self.clear_last_laser_disconnect();
-        self.user_disconnected
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.mark_user_disconnected(None);
         let mut previous_target = None;
         if let Ok(mut target) = self.laser_connected_target.write() {
             previous_target = target

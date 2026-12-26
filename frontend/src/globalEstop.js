@@ -86,15 +86,18 @@ export function estopTargetFromDescription(value) {
 }
 
 let startupKey = "";
+let openedAt = { wall: 0, tick: 0 };
 
 /** 记下这次打开时要自动连接的那台。 */
 export function rememberStartupAddress(form = readUnifiedConnection()) {
   startupKey = estopTargetArgs(form) ? connectionTargetKey(form) : "";
+  openedAt = { wall: Date.now(), tick: performance.now() };
 }
 
 /**
  * 随急停带给后端的候选地址：后端一台相关设备都没有时才会去连它。
- * 保存的地址这次打开后改过一次就作废，返回 null；连没连着、断没断开过由后端判断。
+ * 保存的地址这次打开后改过一次就作废，返回 null；连没连着由后端判断。
+ * `opened_ms_ago` 让后端分清这一页是断开之前还是之后打开的：之后打开的又会自动连接，急停也要去连它。
  */
 export function startupEstopCandidate(form = readUnifiedConnection()) {
   if (!startupKey) return null;
@@ -102,5 +105,7 @@ export function startupEstopCandidate(form = readUnifiedConnection()) {
     startupKey = "";
     return null;
   }
-  return estopTargetArgs(form);
+  // 电脑睡眠时 performance.now() 会停、系统时间可能被往回调，取大的那个，宁可算作早就打开
+  const age = Math.max(Date.now() - openedAt.wall, performance.now() - openedAt.tick);
+  return { ...estopTargetArgs(form), opened_ms_ago: Math.round(age) };
 }

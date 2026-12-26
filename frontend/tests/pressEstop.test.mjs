@@ -15,6 +15,13 @@ const machine = (target, sent) => ({
   sent,
   message: sent ? `急停 0x18 已发送到 ${target}` : `设备连接失败 (${target}): 超时`,
 });
+/** 打开多久每次都不同，核对它是合理的毫秒数后去掉，其余逐字比较。 */
+const withoutAge = (body) => {
+  if (!body.startup_candidate) return body;
+  const { opened_ms_ago: age, ...candidate } = body.startup_candidate;
+  assert.ok(Number.isInteger(age) && age >= 0 && age < 60_000, `opened_ms_ago=${age}`);
+  return { ...body, startup_candidate: candidate };
+};
 const reply = (...targets) => {
   const success = targets.every((item) => item.sent);
   const result = targets.map((item) => item.message).join("；");
@@ -62,7 +69,7 @@ async function rig(run, { estop = () => reply(machine(A, true)), check = () => n
         press: (options) => pressEstop({
           sendStop: async (path, body) => {
             assert.equal(path, "/api/safe-action");
-            sent.push(body);
+            sent.push(withoutAge(body));
             return estop(body, sent.length);
           },
           ...options,
