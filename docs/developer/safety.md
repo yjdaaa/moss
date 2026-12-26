@@ -221,5 +221,5 @@
 
 ## 6. 文档和提示词同步
 
-- 改工具名、参数、注册开关、默认连接方式或确认规则时，同步 [`docs/integration/xiaozhi-prompts/latest.md`](../integration/xiaozhi-prompts/latest.md) 并新增日期快照；控制台正文 ≤2000、知识库 ≤200 字符（由 `scripts/check-repo-hygiene.mjs` 自动核验）。
+- 改工具名、参数、注册开关、默认连接方式或确认规则时，同步 [`docs/integration/xiaozhi-prompts/latest.md`](../integration/xiaozhi-prompts/latest.md)，历史版本查 Git；控制台正文 ≤2000、知识库 ≤200 字符（由 `scripts/check-repo-hygiene.mjs` 自动核验）。
 - 改路由、字段、错误码时同步 [Web API 契约](api-contracts.md)；改表结构时同步 [数据库结构](db-schema.md)；功能可见变化同步 [功能字典](feature-glossary.md)。
