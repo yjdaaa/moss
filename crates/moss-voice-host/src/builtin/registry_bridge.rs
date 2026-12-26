@@ -130,6 +130,7 @@ pub(super) struct ResolvedCloudVoiceAsr {
     pub(super) provider_id: String,
     pub(super) provider_name: String,
     pub(super) model_id: String,
+    pub(super) is_loopback: bool,
     pub(super) asr: Arc<dyn Asr>,
     pub(super) streaming_asr: Option<Arc<dyn StreamingAsr>>,
     pub(super) diag_label: String,
@@ -142,6 +143,7 @@ pub(super) struct ResolvedCloudVoiceTts {
     pub(super) provider_id: String,
     pub(super) provider_name: String,
     pub(super) model_id: String,
+    pub(super) is_loopback: bool,
     pub(super) tts: Arc<dyn Tts>,
     pub(super) streaming: bool,
     pub(super) diag_label: String,
@@ -203,6 +205,7 @@ pub(super) struct RegistryCloudJev {
     pub(super) provider_name: String,
     pub(super) endpoint: String,
     pub(super) model: String,
+    pub(super) is_loopback: bool,
     pub(super) allow_anonymous_loopback: bool,
     pub(super) secret_reader: moss_voice_server::jev::SecretReader,
 }
@@ -543,6 +546,7 @@ impl BuiltinVoice {
                     provider_id,
                     provider_name,
                     model_id,
+                    is_loopback: target.outbound.is_loopback(),
                     asr,
                     streaming_asr,
                     diag_label,
@@ -758,6 +762,7 @@ impl BuiltinVoice {
                     provider_id,
                     provider_name,
                     model_id,
+                    is_loopback: target.outbound.is_loopback(),
                     tts,
                     streaming,
                     diag_label,
@@ -805,9 +810,9 @@ impl BuiltinVoice {
             SlotResolution::UseRegistry(target) => {
                 let expected_provider_id = target.outbound.provider_id.clone();
                 let expected_scope = target.outbound.binding_scope.clone();
-                let allow_anonymous_loopback = target.outbound.protocol
-                    == ProviderProtocolFamily::LocalGateway
-                    && target.outbound.is_loopback();
+                let is_loopback = target.outbound.is_loopback();
+                let allow_anonymous_loopback =
+                    target.outbound.protocol == ProviderProtocolFamily::LocalGateway && is_loopback;
                 let endpoint = target.outbound.effective_url.clone();
                 let model = target.model_id.clone();
                 let db = self.host.db.clone();
@@ -838,6 +843,7 @@ impl BuiltinVoice {
                     provider_name: target.outbound.provider_name,
                     endpoint,
                     model,
+                    is_loopback,
                     allow_anonymous_loopback,
                     secret_reader,
                 }))

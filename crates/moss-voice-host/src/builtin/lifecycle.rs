@@ -505,6 +505,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 active_voice_turn_for_test: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 laya_root_for_test: Mutex::new(None),
+                #[cfg(test)]
+                on_chain_step_resolved_for_test: Mutex::new(None),
                 helper: Mutex::new(None),
                 speech_worker: Mutex::new(None),
                 audiocpp_worker: Mutex::new(None),
@@ -901,7 +903,6 @@ impl BuiltinVoice {
             let started_mode = server.mode();
             self.trace_service_start(&server, local_models, model_labels);
             server.prewarm_speech_cache();
-            self.sync_live_voice_ports_for(Some(&server));
             {
                 let mut guard = self
                     .server
@@ -915,6 +916,7 @@ impl BuiltinVoice {
                     .store(chat_log_on, std::sync::atomic::Ordering::Release);
                 server.set_debug_enabled(chat_log_on);
                 *guard = Some(server);
+                self.sync_live_voice_ports_for(guard.as_ref());
             }
             self.activate_managed_clone_load(local.pending_clone_load.take());
             if let Ok(mut slot) = self.helper.lock() {
@@ -1037,7 +1039,7 @@ impl BuiltinVoice {
             server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
             server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
             server.stop();
-            self.sync_live_voice_ports_for(None);
+            self.sync_live_voice_ports_current();
             laser_host::set_voice_device_sessions(&self.host.api_service, None);
             laser_host::set_voice_pulse(&self.host.api_service, None, 0);
         }

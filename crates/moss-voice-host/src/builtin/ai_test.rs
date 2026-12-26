@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -33,8 +33,8 @@ use moss_ai_protocol::registry::{
     ModelSlotKind, ProviderProtocolFamily, RegistryLifecycleState, SlotBinding,
 };
 use moss_voice_server::debug_api::{
-    DEBUG_JSON_BODY_LIMIT, VoiceHandleProvider, bind_loopback_listener, voice_routes,
-    wrap_debug_router,
+    DEBUG_JSON_BODY_LIMIT, DebugAuthGrant, VoiceHandleProvider, bind_loopback_listener,
+    voice_routes, wrap_debug_router,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,11 +154,13 @@ pub(super) fn scrub_and_truncate_debug_text(raw: &str, max_chars: usize) -> Stri
     }
 }
 
-fn is_path_or_url_delimiter(ch: char) -> bool {
+fn is_url_delimiter(ch: char) -> bool {
     ch.is_whitespace()
+        || !ch.is_ascii()
         || matches!(
             ch,
             '"' | '\''
+                | '`'
                 | '('
                 | ')'
                 | '['
@@ -169,6 +171,7 @@ fn is_path_or_url_delimiter(ch: char) -> bool {
                 | '>'
                 | ','
                 | ';'
+                | '|'
                 | '（'
                 | '）'
                 | '，'
@@ -180,7 +183,42 @@ fn is_path_or_url_delimiter(ch: char) -> bool {
                 | '”'
                 | '‘'
                 | '’'
+                | '！'
+                | '？'
         )
+}
+
+fn is_hard_local_path_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        '\r' | '\n'
+            | '\t'
+            | '"'
+            | '\''
+            | '`'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '<'
+            | '>'
+            | ','
+            | ';'
+            | '|'
+            | '（'
+            | '）'
+            | '，'
+            | '。'
+            | '；'
+            | '：'
+            | '、'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '！'
+            | '？'
+    )
 }
 
 fn match_url_prefix(rest: &str) -> bool {
@@ -194,61 +232,115 @@ fn match_url_prefix(rest: &str) -> bool {
 }
 
 fn match_local_path_prefix(rest: &str) -> bool {
-    for prefix in ["/Users/", "/home/", "/private/", "/var/", "/tmp/"] {
-        if rest.starts_with(prefix) {
+    let bytes = rest.as_bytes();
+    for prefix in [
+        b"/users/".as_slice(),
+        b"/home/",
+        b"/private/",
+        b"/var/",
+        b"/tmp/",
+        b"/opt/",
+        b"/applications/",
+        b"/volumes/",
+        b"/library/",
+    ] {
+        if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix) {
             return true;
         }
     }
-    let bytes = rest.as_bytes();
     bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
 }
 
-/// 扫描并替换任意位置（含中文冒号、括号、引号、等号粘连写法）的 URL、Unix 路径与 Windows 盘符路径。
+/// 消费一段本机路径（允许中文用户名/文件夹名、空格如 `Application Support` 以及路径内括号如 `Program Files (x86)\`），
+/// 遇到引号、换行、中英文句界标点或非路径括号即停，拿不准边界时宁可多遮以杜绝残留用户名或目录名。
+fn consume_local_path_span(rest: &str) -> usize {
+    let mut end = 0usize;
+    let mut iter = rest.char_indices().peekable();
+    while let Some((rel, ch)) = iter.next() {
+        if is_hard_local_path_boundary(ch) {
+            break;
+        }
+        if ch == ':' && rel >= 2 {
+            break;
+        }
+        if ch == ')' {
+            // 只有紧跟路径分隔符的 `)`（如 `Program Files (x86)\MOSS`）才留在路径内；否则结束（如 `(/home/张三/a.txt)`）
+            let next_is_sep = iter
+                .peek()
+                .is_some_and(|&(_, nch)| matches!(nch, '/' | '\\'));
+            if !next_is_sep {
+                break;
+            }
+        }
+        if ch == '(' {
+            // 仅当同一段内存在 `)` 紧跟 `/` 或 `\` 时才视作路径内括号（如 `Program Files (x86)\`），
+            // 否则在 `(` 前截停以保留 ` (os error 2)` 一类后缀说明
+            let tail = &rest[rel + 1..];
+            let has_path_paren = tail.find(')').is_some_and(|close_pos| {
+                let inside = &tail[..close_pos];
+                !inside.chars().any(is_hard_local_path_boundary)
+                    && tail[close_pos + 1..].starts_with(['/', '\\'])
+            });
+            if !has_path_paren {
+                break;
+            }
+        }
+        end = rel + ch.len_utf8();
+    }
+    // 去掉紧贴边界符号前的尾随空格（如 `open <path> (os error 2)` 保留 ` (` 前空格）
+    while end > 0 && rest.as_bytes()[end - 1] == b' ' {
+        end -= 1;
+    }
+    end
+}
+
+/// 扫描并替换任意位置（含中文冒号、括号、引号、中文用户名与空格目录名）的 URL、Unix 路径与 Windows 盘符路径。
 fn strip_urls_and_local_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut idx = 0usize;
     while idx < input.len() {
         let rest = &input[idx..];
-        let replacement = if match_url_prefix(rest) {
-            Some("<url>")
-        } else if match_local_path_prefix(rest) {
+        if match_url_prefix(rest) {
+            out.push_str("<url>");
+            let mut end = 0usize;
+            for (rel, ch) in rest.char_indices() {
+                if is_url_delimiter(ch) {
+                    break;
+                }
+                end = rel + ch.len_utf8();
+            }
+            if end == 0 {
+                let ch = rest.chars().next().unwrap();
+                idx += ch.len_utf8();
+            } else {
+                idx += end;
+            }
+            continue;
+        }
+        if match_local_path_prefix(rest) {
             // 避免把英文字母单词中间的 "a:/..." 误判（要求前一个字符不是 ASCII 字母数字）
             let prev_alnum = out
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_ascii_alphanumeric());
-            if rest.as_bytes()[0].is_ascii_alphabetic() && prev_alnum {
-                None
-            } else {
-                Some("<path>")
-            }
-        } else {
-            None
-        };
-        if let Some(tag) = replacement {
-            out.push_str(tag);
-            // 吃掉 URL/路径本体，直到空白或定界标点（或非 ASCII 汉字粘连）
-            let mut end = idx;
-            for (rel, ch) in rest.char_indices() {
-                if is_path_or_url_delimiter(ch) || !ch.is_ascii() {
-                    break;
+            if !(rest.as_bytes()[0].is_ascii_alphabetic() && prev_alnum) {
+                out.push_str("<path>");
+                let span = consume_local_path_span(rest);
+                if span == 0 {
+                    let ch = rest.chars().next().unwrap();
+                    idx += ch.len_utf8();
+                } else {
+                    idx += span;
                 }
-                end = idx + rel + ch.len_utf8();
+                continue;
             }
-            if end == idx {
-                let ch = rest.chars().next().unwrap();
-                idx += ch.len_utf8();
-            } else {
-                idx = end;
-            }
-        } else {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            idx += ch.len_utf8();
         }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        idx += ch.len_utf8();
     }
     out
 }
@@ -524,15 +616,49 @@ async fn get_ai_models(
     }
 }
 
+/// 读取请求体后立即复核门禁签发的 [`DebugAuthGrant`] 代次仍与当前活跃令牌一致。
+/// 供现有及后续调试写接口（槽位、整链、摄像头、声纹、记忆等）共用，拦截“慢速上传正文期间关后重开/过期/退出”竞态。
+struct VerifiedDebugBytes {
+    auth: DebugAuthGrant,
+    bytes: Bytes,
+}
+
+impl FromRequest<HostAiTestState> for VerifiedDebugBytes {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &HostAiTestState) -> Result<Self, Self::Rejection> {
+        let Some(auth) = req.extensions().get::<DebugAuthGrant>().copied() else {
+            return Err(DebugApiReject::new(
+                401,
+                "unauthorized",
+                "缺少调试令牌代次凭证",
+                "请通过调试入口携带有效的 Authorization: Bearer 令牌重试。",
+                false,
+            )
+            .into_response());
+        };
+        let bytes = Bytes::from_request(req, state)
+            .await
+            .map_err(|err| err.into_response())?;
+        let builtin = state.upgrade()?;
+        builtin
+            .verify_debug_auth_grant(auth)
+            .map_err(DebugApiReject::into_response)?;
+        Ok(Self { auth, bytes })
+    }
+}
+
 async fn post_ai_slot_test(
     State(state): State<HostAiTestState>,
     Path(slot_raw): Path<String>,
-    body: Bytes,
+    verified: VerifiedDebugBytes,
 ) -> Response {
     let builtin = match state.upgrade() {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    let auth = verified.auth;
+    let body = verified.bytes;
     let Some(slot) = parse_slot_kind(&slot_raw) else {
         return DebugApiReject::new(
             400,
@@ -586,12 +712,18 @@ async fn post_ai_slot_test(
     };
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx.clone());
-    let _cancel_on_drop = CancelOnDrop(cancel_tx);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
     let accept_cost = req.accept_cost;
 
     match tokio::task::spawn_blocking(move || {
-        builtin.execute_debug_slot_test(slot, accept_cost, explicit_target, cancel_rx)
+        builtin.execute_debug_slot_test(
+            auth,
+            slot,
+            accept_cost,
+            explicit_target,
+            cancel_tx,
+            cancel_rx,
+        )
     })
     .await
     {
@@ -608,11 +740,16 @@ async fn post_ai_slot_test(
     }
 }
 
-async fn post_voice_chain_test(State(state): State<HostAiTestState>, body: Bytes) -> Response {
+async fn post_voice_chain_test(
+    State(state): State<HostAiTestState>,
+    verified: VerifiedDebugBytes,
+) -> Response {
     let builtin = match state.upgrade() {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    let auth = verified.auth;
+    let body = verified.bytes;
     let req: DebugChainTestRequest = match serde_json::from_slice(&body) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -627,11 +764,12 @@ async fn post_voice_chain_test(State(state): State<HostAiTestState>, body: Bytes
         }
     };
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx.clone());
-    let _cancel_on_drop = CancelOnDrop(cancel_tx);
+    let _cancel_on_drop = CancelOnDrop(cancel_tx.clone());
 
-    match tokio::task::spawn_blocking(move || builtin.execute_debug_chain_test(req, cancel_rx))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        builtin.execute_debug_chain_test(auth, req, cancel_tx, cancel_rx)
+    })
+    .await
     {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(reject)) => reject.into_response(),
@@ -713,6 +851,11 @@ impl Drop for ClearHostDebugPortOnDrop {
     }
 }
 
+pub(super) struct ActiveAiTestCancelEntry {
+    pub(super) generation: u64,
+    pub(super) tx: tokio::sync::watch::Sender<bool>,
+}
+
 pub(super) struct ActiveAiTestCancelGuard {
     builtin: std::sync::Weak<BuiltinVoice>,
     tx: tokio::sync::watch::Sender<bool>,
@@ -723,8 +866,38 @@ impl Drop for ActiveAiTestCancelGuard {
         if let Some(builtin) = self.builtin.upgrade()
             && let Ok(mut list) = builtin.active_ai_test_cancels.lock()
         {
-            list.retain(|entry| !entry.same_channel(&self.tx));
+            list.retain(|entry| !entry.tx.same_channel(&self.tx));
         }
+    }
+}
+
+/// 所有本机调试测试接口（槽位、整链、离线合成及后续摄像头/声纹/记忆测试）必经的唯一公共会话入口。
+/// 构造时原子完成：令牌代次核对 -> 全局单飞互斥 -> 激光/真实对话互斥 -> 按令牌代次登记取消通道；
+/// 任何配额预扣必须经由本会话（或携带同一 `DebugAuthGrant`）再次核对代次一致，否则拒绝且 0 外发、0 预扣。
+pub(super) struct DebugTestSession {
+    builtin: Arc<BuiltinVoice>,
+    auth: DebugAuthGrant,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+    _busy_guard: AiTestBusyGuard,
+    _active_cancel: ActiveAiTestCancelGuard,
+}
+
+impl DebugTestSession {
+    pub(super) fn auth(&self) -> DebugAuthGrant {
+        self.auth
+    }
+
+    pub(super) fn cancel_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.cancel_rx.clone()
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn verify_active(&self) -> Result<(), DebugApiReject> {
+        self.builtin.verify_debug_auth_grant(self.auth)
+    }
+
+    pub(super) fn reserve_quota(&self, count: u32) -> Result<DebugQuotaSnapshot, DebugApiReject> {
+        self.builtin.reserve_debug_quota_for(self.auth, count)
     }
 }
 
@@ -1276,14 +1449,15 @@ impl BuiltinVoice {
     }
 
     pub(super) fn execute_debug_slot_test(
-        &self,
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
         slot: ModelSlotKind,
         accept_cost: bool,
         explicit_target: Option<(String, String)>,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Value, DebugApiReject> {
-        let _busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
+        let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
 
         // 1. 解析并核验目标供应商与模型，并锁定同一账本版本（纯本地校验，0 次发网、0 次预扣）
         let (provider_id, model_id, may_bill, reserve, expected_registry_revision) = {
@@ -1453,7 +1627,7 @@ impl BuiltinVoice {
                 false,
             ));
         }
-        let quota_after = self.reserve_debug_quota(reserve)?;
+        let quota_after = session.reserve_quota(reserve)?;
 
         // 3. 经 `laser-api` 窄公开方法执行实测（绑定 expected_registry_revision，账本变更即 409 拒发）
         let report = self
@@ -1464,7 +1638,7 @@ impl BuiltinVoice {
                 &provider_id,
                 &model_id,
                 Some(expected_registry_revision),
-                cancel_rx,
+                session.cancel_rx(),
             )
             .map_err(|reject| {
                 let code: &'static str = match reject.code.as_str() {
@@ -1523,8 +1697,10 @@ impl BuiltinVoice {
     }
 
     fn execute_debug_chain_test(
-        &self,
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
         req: DebugChainTestRequest,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Value, DebugApiReject> {
         let mut input_map = serde_json::Map::new();
@@ -1575,10 +1751,15 @@ impl BuiltinVoice {
                 },
             )?;
 
-        // 单飞互斥 + 激光/真实语音对话互斥（均在预扣前检查，0 外发、0 预扣）
-        let _busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
+        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道（均在预扣前）
+        let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
 
+        // 先锁定账本修订号再估算费用计划，防止估算到外发以及整链中途改绑定导致超预扣
+        let expected_rev = self.host.db.lock().ok().and_then(|db| {
+            read_registry_snapshot(&db)
+                .ok()
+                .map(|s| s.registry_revision)
+        });
         let has_recording = raw_audio.is_some();
         let (available, unavailable_reason, next_step, may_bill, reserve) = self
             .preview_chain_test_plan(
@@ -1611,16 +1792,12 @@ impl BuiltinVoice {
         }
 
         // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号与语音设置未发生并发漂移。
-        let expected_rev = self.host.db.lock().ok().and_then(|db| {
-            read_registry_snapshot(&db)
-                .ok()
-                .map(|s| s.registry_revision)
-        });
         let expected_settings_json = serde_json::to_string(&settings).ok();
         let quota_slot: Arc<Mutex<Option<Result<DebugQuotaSnapshot, DebugApiReject>>>> =
             Arc::new(Mutex::new(None));
         let quota_slot_hook = quota_slot.clone();
         let self_weak = self.self_weak.clone();
+        let session_auth = session.auth();
         let before_outbound: Box<dyn FnOnce() -> Result<(), CenterError>> = Box::new(move || {
             let Some(host_builtin) = self_weak.upgrade() else {
                 return Err(CenterError::new(
@@ -1649,7 +1826,7 @@ impl BuiltinVoice {
                 }
                 return Err(err);
             }
-            match host_builtin.reserve_debug_quota(reserve) {
+            match host_builtin.reserve_debug_quota_for(session_auth, reserve) {
                 Ok(snap) => {
                     if let Ok(mut slot) = quota_slot_hook.lock() {
                         *slot = Some(Ok(snap));
@@ -1673,11 +1850,12 @@ impl BuiltinVoice {
                 ChainTestOptions {
                     max_tts_sentences: Some(DEBUG_CHAIN_MAX_TTS_SENTENCES),
                     total_timeout: Some(DEBUG_CHAIN_TOTAL_TIMEOUT),
-                    cancel_rx: Some(cancel_rx),
+                    cancel_rx: Some(session.cancel_rx()),
                     record_scheme_latency: false,
                     disable_http_retries: true,
                     skip_unbound_jev: true,
                     check_vram_conflict: true,
+                    expected_registry_revision: expected_rev,
                     before_outbound: Some(before_outbound),
                 },
             )
@@ -1729,31 +1907,170 @@ impl BuiltinVoice {
         }))
     }
 
-    /// 登记在途调试测试的取消通道：关开关、24h 过期或退出桌面时由宿主主动广播取消。
-    pub(super) fn register_active_ai_test_cancel(
+    /// 核对请求的 [`DebugAuthGrant`] 代次仍对应当前活跃且未过期的令牌。
+    pub(super) fn verify_debug_auth_grant(
         &self,
+        auth: DebugAuthGrant,
+    ) -> Result<(), DebugApiReject> {
+        self.debug_gate
+            .verify_grant(auth)
+            .map_err(|(status, body)| {
+                let code_str = body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unauthorized");
+                let code: &'static str = match code_str {
+                    "token_expired" => "token_expired",
+                    "debug_disabled" => "debug_disabled",
+                    _ => "unauthorized",
+                };
+                let message = body
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("调试令牌无效或已失效")
+                    .to_owned();
+                DebugApiReject::new(
+                    status.as_u16(),
+                    code,
+                    message,
+                    "请在 MOSS 桌面端「AI 中心 › AI 测试与验收」确认调试开关状态并使用最新令牌重试。",
+                    false,
+                )
+            })
+    }
+
+    /// 所有本机调试测试接口（含槽位、整链、离线合成及后续摄像头/声纹/记忆接口）必经的公共会话入口。
+    pub(super) fn begin_debug_test_session(
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
+    ) -> Result<DebugTestSession, DebugApiReject> {
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)
+    }
+
+    /// 同 [`Self::begin_debug_test_session`]，绑定调用方（如 HTTP 处理器 `CancelOnDrop`）持有的取消通道。
+    pub(super) fn begin_debug_test_session_with_cancel(
+        self: &Arc<Self>,
+        auth: DebugAuthGrant,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<DebugTestSession, DebugApiReject> {
+        self.verify_debug_auth_grant(auth)?;
+        let busy_guard = self.try_acquire_ai_test_guard()?;
+        self.check_no_active_laser_or_voice()?;
+        let active_cancel = self.register_active_ai_test_cancel_for(auth, cancel_tx)?;
+        Ok(DebugTestSession {
+            builtin: self.clone(),
+            auth,
+            cancel_rx,
+            _busy_guard: busy_guard,
+            _active_cancel: active_cancel,
+        })
+    }
+
+    /// 在持有 `active_ai_test_cancels` 锁的前提下二次核对 `auth` 代次一致后登记取消通道，
+    /// 彻底消除“关开关/重开/退出广播取消之后旧代任务才登记”的 TOCTOU 竞态。
+    fn register_active_ai_test_cancel_for(
+        &self,
+        auth: DebugAuthGrant,
         tx: tokio::sync::watch::Sender<bool>,
-    ) -> ActiveAiTestCancelGuard {
-        if let Ok(mut list) = self.active_ai_test_cancels.lock() {
-            list.push(tx.clone());
-        }
-        ActiveAiTestCancelGuard {
+    ) -> Result<ActiveAiTestCancelGuard, DebugApiReject> {
+        let mut list = self
+            .active_ai_test_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.verify_debug_auth_grant(auth)?;
+        list.push(ActiveAiTestCancelEntry {
+            generation: auth.generation,
+            tx: tx.clone(),
+        });
+        Ok(ActiveAiTestCancelGuard {
             builtin: self.self_weak.clone(),
             tx,
+        })
+    }
+
+    /// 向全部在途调试测试广播取消信号（关开关、过期清理或退出桌面时调用；纯叶锁不阻塞）。
+    pub(super) fn broadcast_cancel_active_ai_tests(&self) {
+        if let Ok(list) = self.active_ai_test_cancels.lock() {
+            for entry in list.iter() {
+                let _ = entry.tx.send(true);
+            }
         }
     }
 
-    /// 主动取消全部正在运行中的调试测试（槽位/整链/离线合成）并回收横评缓存子进程。
-    pub(super) fn cancel_active_ai_tests(&self) {
+    /// 仅向指定旧代次的已登记任务广播取消信号（过期清理遇已有新令牌时调用，绝不动新代）。
+    pub(super) fn broadcast_cancel_ai_tests_for_generation(&self, target_gen: u64) {
         if let Ok(list) = self.active_ai_test_cancels.lock() {
-            for tx in list.iter() {
-                let _ = tx.send(true);
+            for entry in list.iter() {
+                if entry.generation == target_gen {
+                    let _ = entry.tx.send(true);
+                }
             }
         }
-        if let Ok(slot) = self.debug_tts_bench.lock()
-            && let Some(ctrl) = slot.as_ref()
+    }
+
+    /// 向除 `keep_gen` 以外的全部旧代已登记任务广播取消信号（重开开关时调用）。
+    pub(super) fn broadcast_cancel_ai_tests_other_than(&self, keep_gen: u64) {
+        if let Ok(list) = self.active_ai_test_cancels.lock() {
+            for entry in list.iter() {
+                if entry.generation != keep_gen {
+                    let _ = entry.tx.send(true);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn current_debug_auth_grant_for_test(&self) -> DebugAuthGrant {
+        DebugAuthGrant {
+            generation: self.debug_gate.snapshot().generation,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn enable_debug_gate_for_test(&self) -> DebugAuthGrant {
+        let now = unix_now_secs();
+        let generation = self
+            .debug_gate
+            .enable("t".repeat(64), now, now.saturating_add(3600));
+        DebugAuthGrant { generation }
+    }
+
+    /// 回收横评单槽缓存子进程（不置 `stopping` 标志，严禁在持有 `server` 锁时调用）。
+    pub(super) fn clear_debug_tts_bench_cached_worker(&self) {
+        let ctrl = self.debug_tts_bench.lock().ok().and_then(|s| s.clone());
+        if let Some(ctrl) = ctrl {
+            let _ = ctrl.clear_cached_worker();
+        }
+    }
+
+    /// 通知当前代宿主调试监听器优雅退出（非阻塞），返回其代次供调用方在释放 `server` 锁后按需等待。
+    pub(super) fn signal_stop_host_debug_listener(&self) -> Option<u64> {
+        if let Ok(mut slot) = self.debug_listener.lock()
+            && let Some(handle) = slot.take()
         {
-            let _ = ctrl.stop_cached_worker();
+            let gen_id = handle.generation;
+            handle.signal_stop();
+            Some(gen_id)
+        } else {
+            None
+        }
+    }
+
+    /// 在未持有 `server` 锁的前提下短暂等待指定代次监听器退出释放套接字（绝不清掉其他代次端口保护）。
+    pub(super) fn wait_for_host_debug_listener_exit(&self, stopped_gen: Option<u64>) {
+        if let Some(gen_id) = stopped_gen {
+            let wait_until = std::time::Instant::now() + Duration::from_millis(500);
+            while self
+                .debug_listener_live_ports
+                .lock()
+                .ok()
+                .is_some_and(|m| m.contains_key(&gen_id))
+                && std::time::Instant::now() < wait_until
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -1893,31 +2210,13 @@ impl BuiltinVoice {
         Ok(actual_port)
     }
 
-    /// 停止宿主持有的 `127.0.0.1` 调试监听：先主动取消全部在途调试测试并回收横评进程，
-    /// 再通知当前代监听器优雅退出并短暂等待当前代释放（绝不清掉其他代次的自环保护）。
+    /// 停止宿主持有的 `127.0.0.1` 调试监听（仅在未持有 `server` 锁时调用）：
+    /// 先广播取消在途测试，再回收横评缓存子进程并等待当前代监听器退出释放套接字。
     pub(super) fn stop_host_debug_listener(&self) {
-        self.cancel_active_ai_tests();
-        let stopped_gen = if let Ok(mut slot) = self.debug_listener.lock()
-            && let Some(handle) = slot.take()
-        {
-            let gen_id = handle.generation;
-            handle.signal_stop();
-            Some(gen_id)
-        } else {
-            None
-        };
-        if let Some(gen_id) = stopped_gen {
-            let wait_until = std::time::Instant::now() + Duration::from_millis(500);
-            while self
-                .debug_listener_live_ports
-                .lock()
-                .ok()
-                .is_some_and(|m| m.contains_key(&gen_id))
-                && std::time::Instant::now() < wait_until
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
+        self.broadcast_cancel_active_ai_tests();
+        let stopped_gen = self.signal_stop_host_debug_listener();
+        self.clear_debug_tts_bench_cached_worker();
+        self.wait_for_host_debug_listener_exit(stopped_gen);
     }
 
     /// 桌面主窗口重新开启调试开关时（签发新令牌）创建全新配额文件（0600 原子写、绑定令牌指纹）并重置内存高水位。
@@ -2002,37 +2301,29 @@ impl BuiltinVoice {
         }
     }
 
-    /// 在发出可能收费的上游请求**之前**原子预扣 `count` 次配额并同步落盘（0600 原子写）；
-    /// 预扣永不退还；文件缺失、损坏、指纹不符、剩余不足或写盘失败时拒绝外发。
-    pub(super) fn reserve_debug_quota(
+    /// 在发出可能收费的上游请求**之前**核对 `auth` 令牌代次仍与当前一致，再原子预扣 `count` 次配额并同步落盘；
+    /// 预扣永不退还；令牌代次不符、已过期/关闭、文件缺失、损坏、指纹不符、剩余不足或写盘失败一律拒绝外发。
+    fn reserve_debug_quota_for(
         &self,
+        auth: DebugAuthGrant,
         count: u32,
     ) -> Result<DebugQuotaSnapshot, DebugApiReject> {
         let _guard = self
             .debug_quota_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self.debug_gate.check_expiry() {
-            return Err(DebugApiReject::new(
-                401,
-                "token_expired",
-                "调试令牌已满 24 小时自动作废，请在桌面主窗口重新开启",
-                "请在 MOSS 桌面端「AI 中心 › AI 测试与验收」重新开启「允许本机 AI 调试注入」。",
-                false,
-            ));
-        }
+        self.verify_debug_auth_grant(auth)?;
         let gate_snap = self.debug_gate.snapshot();
-        let Some(token) = gate_snap
-            .enabled
+        let Some(token) = (gate_snap.enabled && gate_snap.generation == auth.generation)
             .then_some(gate_snap.token)
             .flatten()
             .filter(|t| !t.is_empty())
         else {
             return Err(DebugApiReject::new(
-                403,
-                "debug_disabled",
-                "本机 AI 调试注入开关未开启",
-                "请先在 MOSS 桌面端「AI 中心 › AI 测试与验收」开启「允许本机 AI 调试注入」。",
+                401,
+                "unauthorized",
+                "当前请求使用的旧调试令牌已失效，已拒绝预扣配额",
+                "请使用最新调试令牌重试。",
                 false,
             ));
         };
@@ -2089,8 +2380,8 @@ impl BuiltinVoice {
         Ok(DebugQuotaSnapshot::from_reserved(file.limit, file.reserved))
     }
 
-    /// 抢占调试入口全局单飞互斥锁（全入口同一时间只跑一个测试）。
-    pub(super) fn try_acquire_ai_test_guard(&self) -> Result<AiTestBusyGuard, DebugApiReject> {
+    /// 抢占调试入口全局单飞互斥锁（私有，仅通过 [`Self::begin_debug_test_session`] 进入）。
+    fn try_acquire_ai_test_guard(&self) -> Result<AiTestBusyGuard, DebugApiReject> {
         if self
             .ai_test_busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

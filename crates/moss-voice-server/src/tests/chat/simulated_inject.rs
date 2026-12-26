@@ -3148,3 +3148,184 @@ async fn n150_tts_prefetch_gate_recovers_after_cooldown_and_reset() {
         "end_conversation 调用 reset 应立即恢复"
     );
 }
+
+#[test]
+fn round3_item5_voice_post_routes_reverify_grant_after_slow_body_upload() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+
+    let llm_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm {
+            rounds: Mutex::new(VecDeque::from([say(&["不应被注入触发"])])),
+            ..Default::default()
+        }),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let _device = chat_device(&server, &registry, 1);
+
+    let now = crate::unix_now();
+    let token1 = "tok_round3_item5_slow_body_upload_0123456789abcdef";
+    let debug_host = TestDebugHost::for_server(&server);
+    let port = debug_host.enable(&server, token1, now, now + 3600);
+
+    // 1. /debug/v1/devices/{id}/inject 上传正文到一半时关掉开关 -> 读完正文后二次校验必须拒绝，不送进会话
+    let full_body = r#"{"text":"你好小智"}"#.as_bytes();
+    let split = 8; // 在 `"{"text":` 后切分
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let req_head = format!(
+        "POST /debug/v1/devices/{DEVICE}/inject HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {token1}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        full_body.len()
+    );
+    stream.write_all(req_head.as_bytes()).unwrap();
+    stream.write_all(&full_body[..split]).unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+
+    // 上传途中关闭开关（内存中关门禁，但半开连接继续留在当前监听上等待读完正文）
+    debug_host.gate.disable();
+
+    stream.write_all(&full_body[split..]).unwrap();
+    stream.flush().unwrap();
+    let mut raw_resp = String::new();
+    let _ = stream.read_to_string(&mut raw_resp);
+
+    assert!(
+        !raw_resp.starts_with("HTTP/1.1 202"),
+        "条目5：文字注入正文上传途中关开关，读完正文后必须拒绝而非 202：{raw_resp}"
+    );
+    assert!(
+        raw_resp.contains("debug_disabled"),
+        "条目5：应返回 debug_disabled：{raw_resp}"
+    );
+    assert!(
+        server
+            .shared
+            .state
+            .turn_details_for_device(DEVICE, 5)
+            .is_empty(),
+        "条目5：被拒的文字注入绝不能送进会话产生轮次"
+    );
+
+    // 2. /debug/v1/bench-window 上传正文到一半时重开新代令牌 -> 读完正文后旧代必须 401 拒绝，不得开窗
+    let token2 = "tok_round3_item5_second_gen_token_0123456789abcdef";
+    debug_host.gate.enable(token2.to_owned(), now, now + 3600);
+    let bw_body = format!(r#"{{"device_id":"{DEVICE}","action":"open","max_minutes":5}}"#);
+    let bw_split = bw_body.len() / 2;
+    let mut bw_stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    bw_stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let bw_head = format!(
+        "POST /debug/v1/bench-window HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {token2}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        bw_body.len(),
+        &bw_body[..bw_split]
+    );
+    bw_stream.write_all(bw_head.as_bytes()).unwrap();
+    bw_stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+
+    // 重开新代令牌（token3，新代次）
+    let token3 = "tok_round3_item5_third_gen_token_0123456789abcdef0";
+    debug_host.gate.enable(token3.to_owned(), now, now + 3600);
+
+    bw_stream
+        .write_all(&bw_body.as_bytes()[bw_split..])
+        .unwrap();
+    bw_stream.flush().unwrap();
+    let mut bw_resp = String::new();
+    let _ = bw_stream.read_to_string(&mut bw_resp);
+
+    assert!(
+        bw_resp.starts_with("HTTP/1.1 401"),
+        "条目5：时间窗上传正文期间重开新令牌，旧代必须 401 拒绝：{bw_resp}"
+    );
+    assert!(
+        server.bench_windows().is_empty(),
+        "条目5：被拒的旧代请求绝不能打开测试时间窗"
+    );
+
+    // 3. /debug/v1/devices/{id}/inject-audio（先用 token3 正常开窗，再测上传途中关开关）
+    let open_res = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token3}"))
+        .json(&serde_json::json!({"device_id": DEVICE, "action": "open", "max_minutes": 5}))
+        .send()
+        .unwrap();
+    assert_eq!(open_res.status(), 200);
+
+    let pcm_b64 = "AAAA".repeat(200);
+    let audio_body = format!(r#"{{"pcm_base64":"{pcm_b64}","sample_rate":16000}}"#);
+    let audio_split = audio_body.len() / 2;
+    let mut audio_stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    audio_stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let audio_head = format!(
+        "POST /debug/v1/devices/{DEVICE}/inject-audio HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {token3}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        audio_body.len(),
+        &audio_body[..audio_split]
+    );
+    audio_stream.write_all(audio_head.as_bytes()).unwrap();
+    audio_stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+
+    debug_host.gate.disable();
+
+    audio_stream
+        .write_all(&audio_body.as_bytes()[audio_split..])
+        .unwrap();
+    audio_stream.flush().unwrap();
+    let mut audio_resp = String::new();
+    let _ = audio_stream.read_to_string(&mut audio_resp);
+
+    assert!(
+        !audio_resp.starts_with("HTTP/1.1 202"),
+        "条目5：音频注入正文上传途中关开关，读完正文后必须拒绝而非 202：{audio_resp}"
+    );
+    assert!(
+        audio_resp.contains("debug_disabled"),
+        "条目5：音频注入应返回 debug_disabled：{audio_resp}"
+    );
+    let _ = llm_calls;
+
+    server.stop();
+}

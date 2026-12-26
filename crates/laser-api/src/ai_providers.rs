@@ -428,6 +428,7 @@ struct RefreshedSlotSecret {
 enum SlotProbeHit {
     Text {
         protocol: ProviderProtocolFamily,
+        http_status: u16,
         class: crate::draw_ai_cloud::text::TextProbeClass,
     },
     Decision {
@@ -2106,7 +2107,7 @@ impl ApiService {
                     #[cfg(test)]
                     poll_override,
                 );
-                let class = crate::draw_ai_cloud::async_upstream::run_cancellable(
+                let (http_status, class) = crate::draw_ai_cloud::async_upstream::run_cancellable(
                     cancel_rx,
                     disconnect_rx,
                     shutdown,
@@ -2115,6 +2116,7 @@ impl ApiService {
                 .await?;
                 Ok(SlotProbeHit::Text {
                     protocol: loaded.protocol,
+                    http_status,
                     class,
                 })
             }
@@ -4156,14 +4158,16 @@ fn build_trusted_slot_test_ok(
     let (protocol, http_status, warning, stages) = match hit {
         SlotProbeHit::Text {
             protocol,
+            http_status,
             class: crate::draw_ai_cloud::text::TextProbeClass::Content,
-        } => (protocol, Some(200), None, None),
+        } => (protocol, Some(http_status), None, None),
         SlotProbeHit::Text {
             protocol,
+            http_status,
             class: crate::draw_ai_cloud::text::TextProbeClass::ReasoningOnly,
         } => (
             protocol,
-            Some(200),
+            Some(http_status),
             Some("通了，但思考占满输出（日常建议换轻量非思考模型）".to_owned()),
             None,
         ),
@@ -4532,15 +4536,17 @@ fn render_slot_probe(
     let (protocol, mode, http_status, message, warning, in_catalog) = match hit {
         SlotProbeHit::Text {
             protocol,
+            http_status,
             class: crate::draw_ai_cloud::text::TextProbeClass::Content,
-        } => (protocol, "model_probe", 200, "模型可用", None, None),
+        } => (protocol, "model_probe", http_status, "模型可用", None, None),
         SlotProbeHit::Text {
             protocol,
+            http_status,
             class: crate::draw_ai_cloud::text::TextProbeClass::ReasoningOnly,
         } => (
             protocol,
             "model_probe",
-            200,
+            http_status,
             "模型可用，但思考占满输出",
             Some("通了，但思考占满输出（日常建议换轻量非思考模型）".to_owned()),
             None,

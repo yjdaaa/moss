@@ -148,8 +148,8 @@ pub struct BuiltinVoice {
     debug_listener_live_ports: Arc<Mutex<std::collections::HashMap<u64, u16>>>,
     /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
     ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
-    /// 活跃调试测试（槽位/整链/离线合成）的取消广播发送端：关开关、过期或退出桌面时立即通知中止
-    active_ai_test_cancels: Mutex<Vec<tokio::sync::watch::Sender<bool>>>,
+    /// 活跃调试测试（槽位/整链/离线合成）按令牌代次标记的取消广播发送端：关开关、重开、过期或退出桌面时精准中止
+    active_ai_test_cancels: Mutex<Vec<ai_test::ActiveAiTestCancelEntry>>,
     /// 24 小时调试配额文件读写与原子预扣串行锁
     debug_quota_lock: Arc<Mutex<()>>,
     /// 当前令牌在进程内存中的配额最高已用水位（`(token_sha256, max_reserved)`），防止手动改小磁盘配额文件绕过上限
@@ -193,6 +193,9 @@ pub struct BuiltinVoice {
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
     #[cfg(test)]
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,
+    /// 测试用：整链各步读取完绑定之后、外发之前触发的钩子（验证账本修订核对紧贴外发）
+    #[cfg(test)]
+    on_chain_step_resolved_for_test: Mutex<Option<Arc<dyn Fn(&'static str) + Send + Sync>>>,
     /// 运行中的本地模型辅助程序（随内置服务启停）
     helper: Mutex<Option<LocalHelper>>,
     /// 运行中的 `speech.cpp`（Qwen3-TTS）长驻子进程（随内置服务启停）
@@ -398,6 +401,9 @@ fn normalize_agent_save(
 impl BuiltinVoice {
     /// MOSS 退出时停止内置语音服务、Colab CLI 后台进程及本地 Jev（OneJev / Laya）子进程（在急停之后调用）。
     pub fn shutdown(&self) {
+        // 退出一开始立即在内存里关调试门禁并广播取消（不等试听收尾与停服），同时保留磁盘令牌与配额供重启恢复。
+        self.debug_gate.disable();
+        self.broadcast_cancel_active_ai_tests();
         self.camera_runtime.signal_cancel();
         self.camera_runtime.clear_last_capture();
         self.managed_clone

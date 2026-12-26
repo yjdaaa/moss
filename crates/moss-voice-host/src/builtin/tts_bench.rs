@@ -72,6 +72,15 @@ struct CachedBenchWorker {
     runner: CachedBenchRunner,
 }
 
+/// 离线合成横评隔离控制器。
+///
+/// 唯一锁顺序（严禁反向嵌套）：
+/// `BuiltinVoice::server` -> `debug_inject` -> `debug_listener` -> `debug_tts_bench` -> `DesktopTtsBenchControl::worker` -> `tts_preview_warmer`。
+/// - `worker` 持锁期间只做内存读取、取出或写入（落槽前会经 `preview_guard.is_cancelled()` 短时只读 `tts_preview_warmer`），
+///   绝不在持 `worker` 锁时调用 `check_heavy_tts_vram_conflict`、启动子进程或等待子进程退出；
+/// - `tts_preview_warmer` 持锁期间绝不获取 `debug_tts_bench` 或 `worker`（`begin_tts_model_delete` 先释放试听锁再调 `drop_model`）；
+/// - `drop_model`、`clear_cached_worker`、`stop_cached_worker` 均按 `debug_tts_bench -> worker` 取出旧进程，
+///   在释放 `worker` 锁之后再 `drop` 终止子进程。
 pub(super) struct DesktopTtsBenchControl {
     builtin: Weak<BuiltinVoice>,
     worker: Mutex<Option<CachedBenchWorker>>,
@@ -88,21 +97,34 @@ impl DesktopTtsBenchControl {
     }
 
     pub(super) fn drop_model(&self, model_id: &str) {
-        if let Ok(mut slot) = self.worker.lock()
-            && slot.as_ref().is_some_and(|w| w.model_id == model_id)
-        {
-            *slot = None;
-        }
+        let dropped = self.worker.lock().ok().and_then(|mut slot| {
+            if slot.as_ref().is_some_and(|w| w.model_id == model_id) {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        drop(dropped);
     }
 
+    /// 仅在内置语音服务停止时调用：永久标记 `stopping` 并回收缓存子进程（关调试开关请用 [`Self::clear_cached_worker`]）。
     pub(super) fn stop_cached_worker(&self) -> bool {
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.worker
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .is_some()
+        self.clear_cached_worker()
+    }
+
+    /// 关闭调试开关或重置横评缓存时调用：仅回收缓存子进程（在 `worker` 锁外终止），绝不置 `stopping` 标志。
+    pub(super) fn clear_cached_worker(&self) -> bool {
+        let dropped = self.worker.lock().ok().and_then(|mut slot| slot.take());
+        let had = dropped.is_some();
+        drop(dropped);
+        had
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_stopping_for_test(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 离线横评单槽缓存里是否正运行着重型 GPU 合成子进程（Qwen3-TTS / 声音克隆），用于防显存冲突。
@@ -117,6 +139,18 @@ impl DesktopTtsBenchControl {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn lock_worker_for_test(&self) -> BenchWorkerLockGuard<'_> {
+        BenchWorkerLockGuard(self.worker.lock().unwrap())
+    }
+}
+
+#[cfg(test)]
+pub(super) struct BenchWorkerLockGuard<'a>(
+    #[allow(dead_code)] std::sync::MutexGuard<'a, Option<CachedBenchWorker>>,
+);
+
+impl DesktopTtsBenchControl {
     fn upgrade(&self) -> Result<Arc<BuiltinVoice>, DebugTtsBenchError> {
         self.builtin.upgrade().ok_or_else(|| {
             DebugTtsBenchError::new(503, "builtin_unavailable", "内置语音宿主已停止")
@@ -239,154 +273,15 @@ impl DesktopTtsBenchControl {
         }
     }
 
-    fn build_local_tts(
-        &self,
+    fn build_tts_from_runner(
         builtin: &BuiltinVoice,
         spec: &'static ModelSpec,
+        runner: &CachedBenchRunner,
         speaker: i32,
-        requested_speed: f32,
-        preview_guard: &super::tts_preview::TtsInFlightPreviewGuard<'_>,
-    ) -> Result<(Arc<dyn Tts>, String, f32), DebugTtsBenchError> {
-        let Some(dir) = builtin.models.path_if_installed(spec.id) else {
-            return Err(DebugTtsBenchError::new(
-                404,
-                "local_tts_not_installed",
-                format!("本地合成模型 {} 尚未安装", spec.label),
-            ));
-        };
-        let effective_speed = if spec.tts_speed_adjustable() == Some(true) {
-            requested_speed.clamp(0.5, 2.0)
-        } else {
-            1.0
-        };
-        let root = builtin.models.root_for(spec.id);
-        let mut slot = self
-            .worker
-            .lock()
-            .map_err(|_| DebugTtsBenchError::new(500, "bench_lock_failed", "横评合成锁异常"))?;
-
-        let reusable = slot
-            .as_ref()
-            .is_some_and(|w| w.model_id == spec.id && w.dir == dir && w.runner.is_alive());
-        if !reusable {
-            if spec.engine.uses_audiocpp_runtime() {
-                let model_file = resolve_model_entry_file(&dir, spec);
-                let voice_dir =
-                    moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
-                builtin
-                    .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::AudioCpp(
-                        &model_file,
-                        &voice_dir,
-                    ))
-                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
-            } else if spec.engine.uses_speech_runtime() {
-                let model_file = resolve_model_entry_file(&dir, spec);
-                builtin
-                    .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::SpeechCpp(
-                        &model_file,
-                    ))
-                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
-            }
-            *slot = None;
-            let runner = if spec.engine.uses_audiocpp_runtime() {
-                let voice_dir =
-                    moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
-                (builtin.clone_voice_ref_resolver())().map_err(|e| {
-                    DebugTtsBenchError::new(
-                        409,
-                        "clone_voice_missing",
-                        format!("声音克隆模型缺少参考录音：{e}"),
-                    )
-                })?;
-                let exe =
-                    moss_voice::audio_cpp::resolve_audiocpp_binary(root).ok_or_else(|| {
-                        DebugTtsBenchError::new(
-                            409,
-                            "local_runtime_missing",
-                            "未找到声音克隆推理引擎 audiocpp_server",
-                        )
-                    })?;
-                let backend = moss_voice::audio_cpp::recommended_audiocpp_backend(&exe);
-                let model_file = resolve_model_entry_file(&dir, spec);
-                let worker = AudioCppWorker::spawn_as_cancellable(
-                    &exe,
-                    &model_file,
-                    &voice_dir,
-                    backend,
-                    "离线合成横评程序",
-                    &|| {
-                        preview_guard.is_cancelled()
-                            || self.stopping.load(std::sync::atomic::Ordering::SeqCst)
-                    },
-                )
-                .map_err(|e| {
-                    DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
-                })?;
-                CachedBenchRunner::AudioCpp(worker)
-            } else if spec.engine.uses_speech_runtime() {
-                let exe = moss_voice::speech_cpp::resolve_speech_binary(root).ok_or_else(|| {
-                    DebugTtsBenchError::new(
-                        409,
-                        "local_runtime_missing",
-                        "未找到 Qwen3-TTS 推理引擎 speech",
-                    )
-                })?;
-                let model_file = resolve_model_entry_file(&dir, spec);
-                let worker = SpeechCppWorker::spawn_as_cancellable(
-                    &exe,
-                    &model_file,
-                    "离线合成横评程序",
-                    &|| {
-                        preview_guard.is_cancelled()
-                            || self.stopping.load(std::sync::atomic::Ordering::SeqCst)
-                    },
-                )
-                .map_err(|e| {
-                    DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
-                })?;
-                CachedBenchRunner::SpeechCpp(worker)
-            } else {
-                let exe = helper_path().filter(|p| p.is_file()).ok_or_else(|| {
-                    DebugTtsBenchError::new(
-                        409,
-                        "local_helper_missing",
-                        "未找到本地模型辅助程序 moss-voice-local",
-                    )
-                })?;
-                let engine = helper_tts_engine(spec.engine).ok_or_else(|| {
-                    DebugTtsBenchError::new(
-                        400,
-                        "unsupported_tts_engine",
-                        format!("不支持的本地合成引擎：{}", spec.label),
-                    )
-                })?;
-                let helper = LocalHelper::spawn_as(&exe, "离线合成横评程序").map_err(|e| {
-                    DebugTtsBenchError::new(500, "local_helper_failed", format!("启动失败：{e}"))
-                })?;
-                let info = helper.load_tts(&dir, engine).map_err(|e| {
-                    helper.terminate();
-                    DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
-                })?;
-                CachedBenchRunner::Helper {
-                    helper,
-                    speakers: info.speakers,
-                }
-            };
-            *slot = Some(CachedBenchWorker {
-                model_id: spec.id,
-                dir,
-                runner,
-            });
-        }
-
-        let cached = slot.as_ref().ok_or_else(|| {
-            DebugTtsBenchError::new(500, "local_tts_load_failed", "横评合成进程未就绪")
-        })?;
-        preview_guard
-            .attach_helper(cached.runner.as_preview_runner())
-            .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
-
-        let (tts, voice_label): (Arc<dyn Tts>, String) = match &cached.runner {
+        effective_speed: f32,
+    ) -> (PreviewRunner, Arc<dyn Tts>, String) {
+        let preview_runner = runner.as_preview_runner();
+        let (tts, voice_label): (Arc<dyn Tts>, String) = match runner {
             CachedBenchRunner::Helper { helper, speakers } => {
                 let clamped_speaker = if *speakers > 1 {
                     let default_sp = spec.voices.map(|v| v.default).unwrap_or(0);
@@ -425,6 +320,199 @@ impl DesktopTtsBenchControl {
                 (tts, Self::speaker_label(spec, 0))
             }
         };
+        (preview_runner, tts, voice_label)
+    }
+
+    fn build_local_tts(
+        &self,
+        builtin: &BuiltinVoice,
+        spec: &'static ModelSpec,
+        speaker: i32,
+        requested_speed: f32,
+        preview_guard: &super::tts_preview::TtsInFlightPreviewGuard<'_>,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(Arc<dyn Tts>, String, f32), DebugTtsBenchError> {
+        let Some(dir) = builtin.models.path_if_installed(spec.id) else {
+            return Err(DebugTtsBenchError::new(
+                404,
+                "local_tts_not_installed",
+                format!("本地合成模型 {} 尚未安装", spec.label),
+            ));
+        };
+        let effective_speed = if spec.tts_speed_adjustable() == Some(true) {
+            requested_speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let root = builtin.models.root_for(spec.id);
+
+        // 1. 仅短暂持 worker 叶锁：命中同款存活进程直接克隆句柄返回；否则取出旧进程并在锁外释放。
+        let old_worker = {
+            let mut slot = self
+                .worker
+                .lock()
+                .map_err(|_| DebugTtsBenchError::new(500, "bench_lock_failed", "横评合成锁异常"))?;
+            let reusable = slot
+                .as_ref()
+                .is_some_and(|w| w.model_id == spec.id && w.dir == dir && w.runner.is_alive());
+            if reusable {
+                let cached = slot.as_ref().expect("reusable checked");
+                let (preview_runner, tts, voice_label) = Self::build_tts_from_runner(
+                    builtin,
+                    spec,
+                    &cached.runner,
+                    speaker,
+                    effective_speed,
+                );
+                drop(slot);
+                preview_guard
+                    .attach_helper(preview_runner)
+                    .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+                return Ok((tts, voice_label, effective_speed));
+            }
+            slot.take()
+        };
+        // 先在 worker 锁外终止横评自己的旧进程，避免换模型时误拦自己，并保证后续显存检查绝不自死锁。
+        drop(old_worker);
+
+        // 2. 在未持有 worker 锁的前提下执行真实显存冲突检查（遵循 debug_tts_bench -> worker 唯一锁序）。
+        if spec.engine.uses_audiocpp_runtime() {
+            let model_file = resolve_model_entry_file(&dir, spec);
+            let voice_dir = moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
+            builtin
+                .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::AudioCpp(
+                    &model_file,
+                    &voice_dir,
+                ))
+                .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+        } else if spec.engine.uses_speech_runtime() {
+            let model_file = resolve_model_entry_file(&dir, spec);
+            builtin
+                .check_heavy_tts_vram_conflict(super::conversation::HeavyTtsRequest::SpeechCpp(
+                    &model_file,
+                ))
+                .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+        }
+
+        // 3. 在 worker 锁外启动新子进程，避免模型加载阻塞 drop_model / clear_cached_worker / has_alive_heavy_worker。
+        let is_aborted = || {
+            preview_guard.is_cancelled()
+                || *cancel_rx.borrow()
+                || self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        if is_aborted() {
+            return Err(DebugTtsBenchError::new(
+                409,
+                "test_cancelled",
+                "调试开关已关闭或测试已取消",
+            ));
+        }
+        let runner = if spec.engine.uses_audiocpp_runtime() {
+            let voice_dir = moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
+            (builtin.clone_voice_ref_resolver())().map_err(|e| {
+                DebugTtsBenchError::new(
+                    409,
+                    "clone_voice_missing",
+                    format!("声音克隆模型缺少参考录音：{e}"),
+                )
+            })?;
+            let exe = moss_voice::audio_cpp::resolve_audiocpp_binary(root).ok_or_else(|| {
+                DebugTtsBenchError::new(
+                    409,
+                    "local_runtime_missing",
+                    "未找到声音克隆推理引擎 audiocpp_server",
+                )
+            })?;
+            let backend = moss_voice::audio_cpp::recommended_audiocpp_backend(&exe);
+            let model_file = resolve_model_entry_file(&dir, spec);
+            let worker = AudioCppWorker::spawn_as_cancellable(
+                &exe,
+                &model_file,
+                &voice_dir,
+                backend,
+                "离线合成横评程序",
+                &is_aborted,
+            )
+            .map_err(|e| {
+                DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
+            })?;
+            CachedBenchRunner::AudioCpp(worker)
+        } else if spec.engine.uses_speech_runtime() {
+            let exe = moss_voice::speech_cpp::resolve_speech_binary(root).ok_or_else(|| {
+                DebugTtsBenchError::new(
+                    409,
+                    "local_runtime_missing",
+                    "未找到 Qwen3-TTS 推理引擎 speech",
+                )
+            })?;
+            let model_file = resolve_model_entry_file(&dir, spec);
+            let worker = SpeechCppWorker::spawn_as_cancellable(
+                &exe,
+                &model_file,
+                "离线合成横评程序",
+                &is_aborted,
+            )
+            .map_err(|e| {
+                DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
+            })?;
+            CachedBenchRunner::SpeechCpp(worker)
+        } else {
+            let exe = helper_path().filter(|p| p.is_file()).ok_or_else(|| {
+                DebugTtsBenchError::new(
+                    409,
+                    "local_helper_missing",
+                    "未找到本地模型辅助程序 moss-voice-local",
+                )
+            })?;
+            let engine = helper_tts_engine(spec.engine).ok_or_else(|| {
+                DebugTtsBenchError::new(
+                    400,
+                    "unsupported_tts_engine",
+                    format!("不支持的本地合成引擎：{}", spec.label),
+                )
+            })?;
+            let helper = LocalHelper::spawn_as(&exe, "离线合成横评程序").map_err(|e| {
+                DebugTtsBenchError::new(500, "local_helper_failed", format!("启动失败：{e}"))
+            })?;
+            let info = helper.load_tts(&dir, engine).map_err(|e| {
+                helper.terminate();
+                DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
+            })?;
+            CachedBenchRunner::Helper {
+                helper,
+                speakers: info.speakers,
+            }
+        };
+
+        let (preview_runner, tts, voice_label) =
+            Self::build_tts_from_runner(builtin, spec, &runner, speaker, effective_speed);
+
+        // 4. 短暂持 worker 锁落槽，落槽前复核未取消/未停服；若已取消则在锁外立即终止新进程。
+        let replaced_or_aborted = {
+            let mut slot = self
+                .worker
+                .lock()
+                .map_err(|_| DebugTtsBenchError::new(500, "bench_lock_failed", "横评合成锁异常"))?;
+            if is_aborted() {
+                drop(slot);
+                drop(runner);
+                return Err(DebugTtsBenchError::new(
+                    409,
+                    "test_cancelled",
+                    "调试开关已关闭或测试已取消",
+                ));
+            }
+            slot.replace(CachedBenchWorker {
+                model_id: spec.id,
+                dir,
+                runner,
+            })
+        };
+        drop(replaced_or_aborted);
+
+        preview_guard
+            .attach_helper(preview_runner)
+            .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
         Ok((tts, voice_label, effective_speed))
     }
 
@@ -719,7 +807,11 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         installed: true,
                         ready,
                         reason: (!ready).then(|| {
-                            outbound_err.unwrap_or_else(|| "统一账本语音合成槽已失效".to_owned())
+                            super::ai_test::scrub_and_truncate_debug_text(
+                                &outbound_err
+                                    .unwrap_or_else(|| "统一账本语音合成槽已失效".to_owned()),
+                                240,
+                            )
                         }),
                         voice,
                         speed,
@@ -738,7 +830,10 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         provider: "registry".to_owned(),
                         installed: true,
                         ready: false,
-                        reason: Some(err.message.clone()),
+                        reason: Some(super::ai_test::scrub_and_truncate_debug_text(
+                            &err.message,
+                            240,
+                        )),
                         voice: String::new(),
                         speed: 1.0,
                         speed_adjustable: true,
@@ -759,6 +854,22 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
     }
 
     fn synthesize(
+        &self,
+        req: DebugTtsSynthRequest,
+    ) -> Result<DebugTtsSynthOutput, DebugTtsBenchError> {
+        self.synthesize_inner(req).map_err(|mut err| {
+            err.message = super::ai_test::scrub_and_truncate_debug_text(&err.message, 240);
+            err
+        })
+    }
+
+    fn reset_workers(&self) {
+        let _ = self.clear_cached_worker();
+    }
+}
+
+impl DesktopTtsBenchControl {
+    fn synthesize_inner(
         &self,
         req: DebugTtsSynthRequest,
     ) -> Result<DebugTtsSynthOutput, DebugTtsBenchError> {
@@ -792,17 +903,14 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
             other => other.to_owned(),
         };
 
-        let _busy_guard = builtin.try_acquire_ai_test_guard().map_err(|reject| {
-            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                .with_next_step(reject.next_step, reject.retryable)
-        })?;
-        // 所有离线合成路径（Edge、本地、云端、Colab）拿到单飞锁后统一校验激光与真实对话互斥
-        builtin.check_no_active_laser_or_voice().map_err(|reject| {
-            DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                .with_next_step(reject.next_step, reject.retryable)
-        })?;
-        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let _active_cancel = builtin.register_active_ai_test_cancel(cancel_tx);
+        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道
+        let session = builtin
+            .begin_debug_test_session(req.auth)
+            .map_err(|reject| {
+                DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                    .with_next_step(reject.next_step, reject.retryable)
+            })?;
+        let cancel_rx = session.cancel_rx();
 
         if resolved_id == "cloud" {
             // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
@@ -820,7 +928,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         false,
                     ));
                 }
-                let _quota = builtin.reserve_debug_quota(1).map_err(|reject| {
+                let _quota = session.reserve_quota(1).map_err(|reject| {
                     DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
                         .with_next_step(reject.next_step, reject.retryable)
                 })?;
@@ -868,8 +976,14 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 fallback_speed
             }
         });
-        let (tts, voice_label, effective_speed) =
-            self.build_local_tts(&builtin, spec, speaker, requested_speed, &preview_guard)?;
+        let (tts, voice_label, effective_speed) = self.build_local_tts(
+            &builtin,
+            spec,
+            speaker,
+            requested_speed,
+            &preview_guard,
+            &cancel_rx,
+        )?;
         let synth_res = Self::run_stream_synth(tts, &req.text, cancel_rx);
         if synth_res.is_ok() && !preview_guard.is_cancelled() {
             preview_guard.detach_helper();
@@ -889,12 +1003,6 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
             rate_changed,
             samples,
         })
-    }
-
-    fn reset_workers(&self) {
-        if let Ok(mut slot) = self.worker.lock() {
-            *slot = None;
-        }
     }
 }
 
@@ -1002,6 +1110,7 @@ mod tests {
                 speed: None,
                 speaker: None,
                 accept_cost: false,
+                auth: builtin.enable_debug_gate_for_test(),
             })
             .expect_err("本地合成关闭时 primary 解析为付费云端必须拒绝");
         assert_eq!(err.http_status, 403);

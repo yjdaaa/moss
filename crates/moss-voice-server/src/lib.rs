@@ -97,8 +97,9 @@ pub use conversation::{
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,
-    DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry, DebugTtsModelsOverview,
-    DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest, MAX_BENCH_WINDOW_MINUTES,
+    DebugAuthGrant, DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry,
+    DebugTtsModelsOverview, DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest,
+    MAX_BENCH_WINDOW_MINUTES,
 };
 pub use goggle_bot::{BotPose, GoggleBotGifItem, ScreenCardStyle, cached_goggle_bot_gifs};
 pub use host_camera::{
@@ -2599,8 +2600,13 @@ impl VoiceServer {
     }
 
     /// 宿主持有的调试开关关闭或令牌过期时通知语音服务关闭全部测试时间窗并回收离线合成横评子进程。
-    pub fn on_debug_disabled(&self, kind: BenchWindowCloseReason, reason: &str) {
+    /// 仅关闭全部活跃测试时间窗（不触碰宿主持有的离线合成横评子进程，供宿主在释放 `server` 锁后独立回收）。
+    pub fn close_debug_bench_windows(&self, kind: BenchWindowCloseReason, reason: &str) {
         self.shared.close_all_bench_windows(kind, reason);
+    }
+
+    pub fn on_debug_disabled(&self, kind: BenchWindowCloseReason, reason: &str) {
+        self.close_debug_bench_windows(kind, reason);
         if let Some(bench) = self.shared.config.debug_tts_bench.as_ref() {
             bench.reset_workers();
         }

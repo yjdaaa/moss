@@ -4,7 +4,7 @@
 //! 画板侧仍独立坚守硬上限 2 次发送与共享截止时间。
 
 use super::async_upstream::{
-    AsyncDrawTarget, AsyncReadError, post_json_async, post_json_probe, text_chat_url,
+    AsyncDrawTarget, AsyncReadError, post_json_async, post_json_probe_with_status, text_chat_url,
 };
 use super::{DrawAiError, DrawAiErrorCode, UPSTREAM_MAX_RESPONSE_BYTES, upstream_status_message};
 use moss_ai_protocol::dialect::{
@@ -668,16 +668,16 @@ async fn post_probe_payload(
     url: &str,
     payload: &Value,
     deadline: Instant,
-) -> Result<Value, AsyncReadError> {
-    post_json_probe(target, url, payload, UPSTREAM_MAX_RESPONSE_BYTES, deadline).await
+) -> Result<(u16, Value), AsyncReadError> {
+    post_json_probe_with_status(target, url, payload, UPSTREAM_MAX_RESPONSE_BYTES, deadline).await
 }
 
-/// 画板文本真测：极简提示词、`max_tokens`/`max_completion_tokens = 512`。
+/// 画板文本真测：极简提示词、`max_tokens`/`max_completion_tokens = 512`，返回真实 `(http_status, TextProbeClass)`。
 /// 只有 400/422 明确拒绝参数时才改参重发 1 次；超时、断连、429 与 5xx 不重发。
 pub(crate) async fn probe_draw_text_model(
     target: &AsyncDrawTarget,
     deadline: Instant,
-) -> Result<TextProbeClass, DrawAiError> {
+) -> Result<(u16, TextProbeClass), DrawAiError> {
     match target.protocol {
         ProviderProtocolFamily::GeminiNative => {
             let url = draw_text_probe_request_url(target.protocol, &target.base_url, &target.model)
@@ -688,7 +688,7 @@ pub(crate) async fn probe_draw_text_model(
                 Some(TEXT_PROBE_MAX_TOKENS),
             );
             match post_probe_payload(target, &url, &payload, deadline).await {
-                Ok(value) => classify_gemini_probe(&value),
+                Ok((status, value)) => Ok((status, classify_gemini_probe(&value)?)),
                 Err(err) => Err(err.into_draw_error()),
             }
         }
@@ -713,7 +713,7 @@ pub(crate) async fn probe_draw_text_model(
 async fn probe_chat_text(
     target: &AsyncDrawTarget,
     deadline: Instant,
-) -> Result<TextProbeClass, DrawAiError> {
+) -> Result<(u16, TextProbeClass), DrawAiError> {
     let target_url = text_chat_url(target.protocol, &target.base_url);
     let key = draw_cache_key(
         target.protocol,
@@ -732,39 +732,40 @@ async fn probe_chat_text(
         Some(TEXT_PROBE_MAX_TOKENS),
         use_max_completion,
     );
-    let value = match post_probe_payload(target, &target_url, &payload, deadline).await {
-        Ok(value) => value,
-        Err(AsyncReadError::HttpStatus { status, body })
-            if (status == 400 || status == 422)
-                && (error_rejects_max_tokens(&body) || error_rejects_thinking_param(&body)) =>
-        {
-            let switch_max = !use_max_completion && error_rejects_max_tokens(&body);
-            let drop_thinking = extra.is_some() && error_rejects_thinking_param(&body);
-            if !switch_max && !drop_thinking {
-                return Err(DrawAiError::new(
-                    DrawAiErrorCode::DrawAiUpstreamFailed,
-                    upstream_status_message(status),
-                ));
+    let (http_status, value) =
+        match post_probe_payload(target, &target_url, &payload, deadline).await {
+            Ok(pair) => pair,
+            Err(AsyncReadError::HttpStatus { status, body })
+                if (status == 400 || status == 422)
+                    && (error_rejects_max_tokens(&body) || error_rejects_thinking_param(&body)) =>
+            {
+                let switch_max = !use_max_completion && error_rejects_max_tokens(&body);
+                let drop_thinking = extra.is_some() && error_rejects_thinking_param(&body);
+                if !switch_max && !drop_thinking {
+                    return Err(DrawAiError::new(
+                        DrawAiErrorCode::DrawAiUpstreamFailed,
+                        upstream_status_message(status),
+                    ));
+                }
+                if switch_max {
+                    use_max_completion = true;
+                }
+                if drop_thinking {
+                    extra = None;
+                }
+                let retry_payload = build_chat_payload(
+                    &target.model,
+                    &messages,
+                    extra.as_ref(),
+                    Some(TEXT_PROBE_MAX_TOKENS),
+                    use_max_completion,
+                );
+                match post_probe_payload(target, &target_url, &retry_payload, deadline).await {
+                    Ok(pair) => pair,
+                    Err(err) => return Err(err.into_draw_error()),
+                }
             }
-            if switch_max {
-                use_max_completion = true;
-            }
-            if drop_thinking {
-                extra = None;
-            }
-            let retry_payload = build_chat_payload(
-                &target.model,
-                &messages,
-                extra.as_ref(),
-                Some(TEXT_PROBE_MAX_TOKENS),
-                use_max_completion,
-            );
-            match post_probe_payload(target, &target_url, &retry_payload, deadline).await {
-                Ok(value) => value,
-                Err(err) => return Err(err.into_draw_error()),
-            }
-        }
-        Err(err) => return Err(err.into_draw_error()),
-    };
-    classify_extracted(extract_chat_text(&value))
+            Err(err) => return Err(err.into_draw_error()),
+        };
+    Ok((http_status, classify_extracted(extract_chat_text(&value))?))
 }

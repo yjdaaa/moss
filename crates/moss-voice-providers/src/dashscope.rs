@@ -405,10 +405,14 @@ impl DashscopeTts {
         Ok(self)
     }
 
-    async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
+    async fn speak(
+        &self,
+        text: &str,
+        chunks: &UnboundedSender<Pcm>,
+    ) -> Result<Option<u16>, ProviderError> {
         const LABEL: &str = "千问语音合成";
         if chunks.is_closed() {
-            return Ok(());
+            return Ok(None);
         }
         let deadline = Instant::now() + STREAM_TOTAL_TIMEOUT;
         let input = if is_dashscope_multimodal_tts_model(&self.model) {
@@ -438,7 +442,7 @@ impl DashscopeTts {
             .send();
         let response = tokio::select! {
             biased;
-            _ = chunks.closed() => return Ok(()),
+            _ = chunks.closed() => return Ok(None),
             res = tokio::time::timeout(self.request_timeout.min(deadline.saturating_duration_since(Instant::now())), send) => res,
         }
         .map_err(|_| {
@@ -446,6 +450,7 @@ impl DashscopeTts {
         })?
         .map_err(|error| describe_send_error(LABEL, &error))?;
         let mut response = check_status(LABEL, response).await?;
+        let http_status = response.status().as_u16();
 
         let content_type = response
             .headers()
@@ -559,7 +564,7 @@ impl DashscopeTts {
             }
             let chunk = tokio::select! {
                 biased;
-                _ = chunks.closed() => return Ok(()),
+                _ = chunks.closed() => return Ok(Some(http_status)),
                 res = tokio::time::timeout(wait, response.chunk()) => res,
             }
             .map_err(|_| {
@@ -601,7 +606,7 @@ impl DashscopeTts {
                     match process_event(&event_data)? {
                         EventStep::Continue => {}
                         EventStep::Done => break 'stream,
-                        EventStep::ReceiverClosed => return Ok(()),
+                        EventStep::ReceiverClosed => return Ok(Some(http_status)),
                     }
                 }
             }
@@ -609,19 +614,19 @@ impl DashscopeTts {
         if let Some(event_data) = decoder.finish() {
             saw_event = true;
             if matches!(process_event(&event_data)?, EventStep::ReceiverClosed) {
-                return Ok(());
+                return Ok(Some(http_status));
             }
         }
 
         if !saw_event && !raw.is_empty() {
             if chunks.is_closed() {
-                return Ok(());
+                return Ok(Some(http_status));
             }
             if raw.starts_with(b"RIFF") {
                 let pcm = decode_wav(&raw)?;
                 total_samples += pcm.samples.len();
                 if chunks.send(pcm).is_err() {
-                    return Ok(());
+                    return Ok(Some(http_status));
                 }
             } else {
                 let value: Value = serde_json::from_slice(&raw).map_err(|_| {
@@ -637,7 +642,7 @@ impl DashscopeTts {
                     process_event(std::str::from_utf8(&raw).unwrap_or_default())?,
                     EventStep::ReceiverClosed
                 ) {
-                    return Ok(());
+                    return Ok(Some(http_status));
                 }
             }
         }
@@ -647,7 +652,7 @@ impl DashscopeTts {
         {
             let audio_bytes = tokio::select! {
                 biased;
-                _ = chunks.closed() => return Ok(()),
+                _ = chunks.closed() => return Ok(Some(http_status)),
                 res = download_fallback_audio(LABEL, &self.tts_url, audio_url, deadline) => res?,
             };
             let pcm = if audio_bytes.starts_with(b"RIFF") {
@@ -662,7 +667,7 @@ impl DashscopeTts {
             if !pcm.samples.is_empty() {
                 total_samples += pcm.samples.len();
                 if chunks.send(pcm).is_err() {
-                    return Ok(());
+                    return Ok(Some(http_status));
                 }
             }
         }
@@ -673,7 +678,32 @@ impl DashscopeTts {
                 "千问语音合成未返回有效音频数据（请确认音色 ID 与所选模型匹配）",
             ));
         }
-        Ok(())
+        Ok(Some(http_status))
+    }
+
+    /// 槽位真测：合成并返回上游真实 HTTP 状态码。
+    pub async fn synthesize_with_status(
+        &self,
+        text: &str,
+    ) -> Result<(Option<u16>, Pcm), ProviderError> {
+        let (chunks_tx, mut chunks_rx) = unbounded_channel();
+        let status = self.speak(text, &chunks_tx).await?;
+        drop(chunks_tx);
+        let mut samples = Vec::new();
+        let mut rate = TTS_SAMPLE_RATE;
+        while let Ok(chunk) = chunks_rx.try_recv() {
+            if chunk.sample_rate > 0 {
+                rate = chunk.sample_rate;
+            }
+            samples.extend(chunk.samples);
+        }
+        Ok((
+            status,
+            Pcm {
+                samples,
+                sample_rate: rate,
+            },
+        ))
     }
 }
 
@@ -683,22 +713,7 @@ impl Tts for DashscopeTts {
     }
 
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
-        Box::pin(async move {
-            let (chunks_tx, mut chunks_rx) = unbounded_channel();
-            self.synthesize_stream(text, chunks_tx).await?;
-            let mut samples = Vec::new();
-            let mut rate = TTS_SAMPLE_RATE;
-            while let Ok(chunk) = chunks_rx.try_recv() {
-                if chunk.sample_rate > 0 {
-                    rate = chunk.sample_rate;
-                }
-                samples.extend(chunk.samples);
-            }
-            Ok(Pcm {
-                samples,
-                sample_rate: rate,
-            })
-        })
+        Box::pin(async move { self.synthesize_with_status(text).await.map(|(_, pcm)| pcm) })
     }
 
     fn synthesize_stream<'a>(
@@ -706,7 +721,7 @@ impl Tts for DashscopeTts {
         text: &'a str,
         chunks: UnboundedSender<Pcm>,
     ) -> BoxFuture<'a, Result<(), ProviderError>> {
-        Box::pin(async move { self.speak(text, &chunks).await })
+        Box::pin(async move { self.speak(text, &chunks).await.map(|_| ()) })
     }
 }
 

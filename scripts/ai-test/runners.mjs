@@ -47,6 +47,7 @@ const BOOLEAN_PASSTHROUGH_FLAGS = new Set([
 ]);
 const QUOTA_REOPEN_HINT = "由用户在桌面重新打开开关（「允许本机 AI 调试注入」）。";
 const CHAIN_STEP_KEYS = ["vad", "asr", "jev", "llm", "tts"];
+const VALID_CHAIN_SOURCES = new Set(["cloud", "local", "colab", "local_gateway"]);
 
 /**
  * 响应边界契约校验（单模型与整链共用唯一入口）。
@@ -82,6 +83,11 @@ export function validateDebugResponse(kind, d, expected = {}) {
       return { ok: false, reason: `steps 必须恰好包含 ${CHAIN_STEP_KEYS.join("/")} 五步（实际：[${keys.join(",")}]）` };
     }
     const extraNotes = [];
+    for (const st of d.steps) {
+      if (st?.source !== null && st?.source !== undefined && !VALID_CHAIN_SOURCES.has(st.source)) {
+        return { ok: false, reason: `步骤 ${st.key} 的 source 非法（实际 ${st.source}，须为 cloud/local/colab/local_gateway/null）` };
+      }
+    }
     if (d.ok) {
       if (!(typeof d.total_ms === "number" && Number.isFinite(d.total_ms) && d.total_ms >= 0)) {
         return { ok: false, reason: `ok=true 时缺少非负有限的 total_ms（实际 ${d.total_ms ?? "缺失"}）` };
@@ -616,6 +622,7 @@ export async function runAiChainTest({
   const notes = picked.found ? [`音频来源：本机真人录音（说话人=${picked.speaker || "指定文件"}，条目=${picked.recording_id}）。`] : [];
   let usedSynthesized = !picked.found;
   let sawFallback = false;
+  let sawLocalGateway = false;
 
   const jevSlot = (manifest?.slots || []).find((s) => s.slot === "voice_jev");
   const jevBound = jevSlot ? Boolean(jevSlot.bound) : true;
@@ -642,6 +649,7 @@ export async function runAiChainTest({
       const hasFallback = steps.some((st) => st?.key === "tts" && st.fallback === true);
       if (hasFallback) sawFallback = true;
       const executed = steps.filter((st) => st && st.status !== "not_run");
+      if (executed.some((st) => st.source === "local_gateway")) sawLocalGateway = true;
       const sampleHasCloud = executed.some((st) => st.source === "cloud" || st.source === "colab");
       const primaryOk = Boolean(d.ok) && !hasFallback;
       const failedStepObj = steps.find((st) => st?.status === "failed") || null;
@@ -683,6 +691,7 @@ export async function runAiChainTest({
 
   if (usedSynthesized) res.notes.unshift("⚠ 音频来源：合成声音（未在本机真人录音目录找到可用录音；结果不能替代真人录音或真小智麦克风实测）。");
   if (sawFallback) res.notes.unshift("⚠ 主合成未通过，由备用合成顶替（该样本不算主链通过）。");
+  if (sawLocalGateway) res.notes.push("经本机网关，无法确认实际模型是否在本机运行（网关可能转发至云端）。");
   return res;
 }
 

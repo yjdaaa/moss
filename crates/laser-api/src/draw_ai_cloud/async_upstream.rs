@@ -307,6 +307,26 @@ async fn send_and_read_json(
     check_embedded_error: bool,
     probe_copy: bool,
 ) -> Result<Value, AsyncReadError> {
+    send_and_read_json_with_status(
+        req,
+        max_bytes,
+        deadline,
+        timeout_secs,
+        check_embedded_error,
+        probe_copy,
+    )
+    .await
+    .map(|(_, value)| value)
+}
+
+async fn send_and_read_json_with_status(
+    req: reqwest::RequestBuilder,
+    max_bytes: usize,
+    deadline: Instant,
+    timeout_secs: u64,
+    check_embedded_error: bool,
+    probe_copy: bool,
+) -> Result<(u16, Value), AsyncReadError> {
     let budget_error = |secs| {
         if probe_copy {
             DrawAiError::new(
@@ -394,7 +414,7 @@ async fn send_and_read_json(
             "模型服务返回了错误信息（请检查密钥、模型名或描述）",
         )));
     }
-    Ok(value)
+    Ok((code, value))
 }
 
 /// 异步 POST JSON 通用发送（供画板文本与指令解析复用，可随时被 `tokio::select!` 取消）。
@@ -449,18 +469,18 @@ fn classify_send_error(
     }
 }
 
-/// 槽位文本探针专用发送。
+/// 槽位文本探针专用发送（保留真实 HTTP 状态码，供上层如实回传而非写死 200）。
 /// 建连超时文案是「N 秒内连不上服务器」，总时限文案是「已发出请求，N 秒内没有结果」。
 /// 错误码与日常路径相同：`is_timeout()` 为 `DrawAiUpstreamTimeout`。
 /// 日常 `post_json_async` 不走这里，超时句保持「AI 服务超过 N 秒没有返回结果，请重试」。
-pub(crate) async fn post_json_probe(
+pub(crate) async fn post_json_probe_with_status(
     target: &AsyncDrawTarget,
     url: &str,
     payload: &Value,
     max_bytes: usize,
     deadline: Instant,
-) -> Result<Value, AsyncReadError> {
-    post_json_inner(target, url, payload, max_bytes, deadline, true).await
+) -> Result<(u16, Value), AsyncReadError> {
+    post_json_inner_with_status(target, url, payload, max_bytes, deadline, true).await
 }
 
 async fn post_json_inner(
@@ -471,6 +491,19 @@ async fn post_json_inner(
     deadline: Instant,
     probe_copy: bool,
 ) -> Result<Value, AsyncReadError> {
+    post_json_inner_with_status(target, url, payload, max_bytes, deadline, probe_copy)
+        .await
+        .map(|(_, value)| value)
+}
+
+async fn post_json_inner_with_status(
+    target: &AsyncDrawTarget,
+    url: &str,
+    payload: &Value,
+    max_bytes: usize,
+    deadline: Instant,
+    probe_copy: bool,
+) -> Result<(u16, Value), AsyncReadError> {
     match target.protocol {
         ProviderProtocolFamily::TypeSafe => {
             return Err(AsyncReadError::Fatal(DrawAiError::new(
@@ -505,7 +538,7 @@ async fn post_json_inner(
         target.api_key.as_deref(),
     )
     .map_err(AsyncReadError::Fatal)?;
-    send_and_read_json(
+    send_and_read_json_with_status(
         req,
         max_bytes,
         deadline,
