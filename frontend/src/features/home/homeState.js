@@ -119,11 +119,13 @@ export function extractWorkThickness(workflow) {
 
 export function extractWorkThumbPath(workflow) {
   if (!workflow || typeof workflow !== "object") return "";
+  // 画板单图层与多图层作品的 path_preview_file 是真实刀路/分层合成预览，image_file 只是画板原稿；
+  // 其余作品（文字、照片、G 码、两点对位）通常只有 image_file，自动回落到 image_file。
   const candidates = [
-    workflow.artifacts?.image_file,
     workflow.artifacts?.path_preview_file,
-    workflow.web?.image_preview_url,
+    workflow.artifacts?.image_file,
     workflow.web?.gcode_preview_url,
+    workflow.web?.image_preview_url,
   ];
   for (const item of candidates) {
     if (typeof item === "string" && item.trim()) return item.trim();

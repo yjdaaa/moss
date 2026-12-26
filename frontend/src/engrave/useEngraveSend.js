@@ -719,8 +719,8 @@ export function useEngraveSend({
       if (isSameAsCurrentDraft && (previewBusyRef?.current || previewStaleRef?.current)) {
         latestRef.current.onLog?.("GATE", "参数已改动，当前中断任务已过期，禁止带新参数续雕旧刀路", "warn");
         void showAlertRef.current(
-          "输入或工艺参数已修改，禁止在旧刀路上直接断点续雕！请重新生成轨迹或还原参数。",
-          { title: "参数已变更 · 拦截续雕", tone: "warning" },
+          "内容或设置已经改了，不能直接接着刻旧的！请重新生成预览或改回原设置。",
+          { title: "设置已改 · 不能接着刻", tone: "warning" },
         );
         return false;
       }
@@ -750,11 +750,11 @@ export function useEngraveSend({
         return false;
       }
 
-      if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) return false;
+      if (blockIfConnectedElsewhere("无法接着刻 · 所选通道未连接")) return false;
       if (isExternalMachineBusy(connectionStatusRef?.current, false)) {
         const reason = externalMachineBusyReason(connectionStatusRef?.current);
         latestRef.current.onLog?.("GATE", `续雕被安全门禁拦截：${reason}`, "warn");
-        void showAlertRef.current(reason, { title: "断点续雕失败 · 激光机正在运行", tone: "warning" });
+        void showAlertRef.current(reason, { title: "无法接着刻 · 激光机正在运行", tone: "warning" });
         return false;
       }
       if (!connectionStatusRef?.current?.connected && typeof latestRef.current.verifyConnectionBeforeSend !== "function") {
@@ -848,7 +848,7 @@ export function useEngraveSend({
           || workflowRef?.current?.workflow_id !== targetWfId)
       ) {
         latestRef.current.onLog?.("GATE", "确认期间参数已改动，已拦截旧刀路续雕", "warn");
-        void showAlertRef.current("确认期间参数已修改，已拦截旧刀路断点续雕！", { title: "参数已变更 · 拦截续雕", tone: "warning" });
+        void showAlertRef.current("确认期间设置已经改了，已拦下，不能接着刻旧的。", { title: "设置已改 · 不能接着刻", tone: "warning" });
         return false;
       }
 
@@ -861,7 +861,7 @@ export function useEngraveSend({
       setOverlayStatus("preparing");
       try {
         const deviceConnection = deviceConnectionRef?.current;
-        if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) {
+        if (blockIfConnectedElsewhere("无法接着刻 · 所选通道未连接")) {
           overlayStatusRef.current = prevOverlayStatus;
           setOverlayStatus(prevOverlayStatus);
           return false;
@@ -870,8 +870,8 @@ export function useEngraveSend({
           overlayStatusRef.current = prevOverlayStatus;
           setOverlayStatus(prevOverlayStatus);
           latestRef.current.onLog?.("GATE", "确认期间连接目标已变更，已拦截续雕", "warn");
-          void showAlertRef.current("确认期间目标设备已变更，请核对设备后再重试断点续雕。", {
-            title: "目标设备已变更 · 拦截续雕",
+          void showAlertRef.current("确认期间目标设备已经换了，请核对设备后再试。", {
+            title: "目标设备已变 · 不能接着刻",
             tone: "warning",
           });
           return false;
@@ -894,13 +894,13 @@ export function useEngraveSend({
             overlayStatusRef.current = prevOverlayStatus;
             setOverlayStatus(prevOverlayStatus);
             latestRef.current.onLog?.("GATE", "自动握手期间参数已改动，已拦截旧刀路续雕", "warn");
-            void showAlertRef.current("自动握手期间参数已修改，已拦截旧刀路断点续雕！", {
-              title: "参数已变更 · 拦截续雕",
+            void showAlertRef.current("自动握手期间设置已经改了，已拦下，不能接着刻旧的。", {
+              title: "设置已改 · 不能接着刻",
               tone: "warning",
             });
             return false;
           }
-          if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) {
+          if (blockIfConnectedElsewhere("无法接着刻 · 所选通道未连接")) {
             overlayStatusRef.current = prevOverlayStatus;
             setOverlayStatus(prevOverlayStatus);
             return false;
@@ -909,8 +909,8 @@ export function useEngraveSend({
             overlayStatusRef.current = prevOverlayStatus;
             setOverlayStatus(prevOverlayStatus);
             latestRef.current.onLog?.("GATE", "自动握手期间连接目标已变更，已拦截续雕", "warn");
-            void showAlertRef.current("握手校验期间目标设备已变更，请核对设备后再重试断点续雕。", {
-              title: "目标设备已变更 · 拦截续雕",
+            void showAlertRef.current("握手校验期间目标设备已经换了，请核对设备后再试。", {
+              title: "目标设备已变 · 不能接着刻",
               tone: "warning",
             });
             return false;
@@ -919,7 +919,7 @@ export function useEngraveSend({
         if (!isConnected) {
           overlayStatusRef.current = prevOverlayStatus;
           setOverlayStatus(prevOverlayStatus);
-          void showAlertRef.current("未检测到控制器连接，请确认设备已开机并完成握手！", { title: "断点续雕失败", tone: "error" });
+          void showAlertRef.current("未检测到控制器连接，请确认设备已开机并完成握手！", { title: "无法接着刻", tone: "error" });
           return false;
         }
         if (isExternalMachineBusy(connectionStatusRef?.current, false)) {
@@ -927,7 +927,7 @@ export function useEngraveSend({
           setOverlayStatus(prevOverlayStatus);
           const reason = externalMachineBusyReason(connectionStatusRef?.current);
           latestRef.current.onLog?.("GATE", `续雕被安全门禁拦截：${reason}`, "warn");
-          void showAlertRef.current(reason, { title: "断点续雕失败 · 激光机正在运行", tone: "warning" });
+          void showAlertRef.current(reason, { title: "无法接着刻 · 激光机正在运行", tone: "warning" });
           return false;
         }
 
@@ -981,12 +981,12 @@ export function useEngraveSend({
         if (res?.status === 0) {
           const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
           setSendProgress((prev) => sendProgressForUnknownResult(prev || targetProgress, totalLines || latestRef.current.gcodeLineCount, canonicalTarget));
-          const warn = "断点续雕请求断连或超时，后端可能已恢复加工，正在持续查询原任务状态，请勿重复续雕；必要时请按急停。";
+          const warn = "接着刻的请求断连或超时，后端可能已经继续加工了，正在持续查任务状态，别重复点；必要时请按急停。";
           overlayStatusRef.current = "running";
           setOverlayStatus("running");
           setPollSafetyNotice(warn);
           latestRef.current.onLog?.("DISPATCH", warn, "warn");
-          void showAlertRef.current(warn, { title: "续雕结果未知 · 禁止盲目重发", tone: "warning" });
+          void showAlertRef.current(warn, { title: "接着刻结果未知 · 别重复点", tone: "warning" });
           startStatusPolling(targetWfId);
           return false;
         }
@@ -994,9 +994,9 @@ export function useEngraveSend({
         settleInFlightRef.current(targetWfId);
         overlayStatusRef.current = "failed";
         setOverlayStatus("failed");
-        const reason = res?.data?.result || "断点恢复失败";
+        const reason = res?.data?.result || "无法接着刻";
         latestRef.current.onLog?.("DISPATCH", reason, "error");
-        void showAlertRef.current(reason, { title: "断点恢复失败", tone: "error" });
+        void showAlertRef.current(reason, { title: "无法接着刻", tone: "error" });
         return false;
       } catch (e) {
         const deviceConnection = deviceConnectionRef?.current;

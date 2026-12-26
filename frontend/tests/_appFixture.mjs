@@ -108,7 +108,7 @@ export async function openApp(
       case "/api/text-origin": return json({ origin: "center" });
       case "/api/ui/serial-ports": return json({ ports: [] });
       case "/api/ui/discover-controllers": return json({ controllers: [{ host: "192.0.2.10", port: 23, name: "FluidNC", identity: "FluidNC v3.9.1" }], busy: [], checked: 254, not_controllers: 0, hint: "" });
-      case "/api/ui/material-options": return json({ power_scale: 1000, materials: [{ name: "椴木", thicknesses: [3, 5], surface: false }, { name: "亚克力", thicknesses: [3], surface: false }, { name: "阳极氧化铝", thicknesses: [0], surface: true }] });
+      case "/api/ui/material-options": return json({ power_scale: 1000, materials: [{ name: "椴木", thicknesses: [3, 5], surface: false }, { name: "亚克力", thicknesses: [3], surface: false }, { name: "阳极氧化铝", thicknesses: [], surface: true }] });
       case "/api/ui/material-recommendation": return json({ laser_max_power: 420, feed_rate: 1800, passes: 1, pixel_size_mm: 0.1 });
       case "/api/text-task/generate": return json(wf("wf-text-1"));
       case "/api/draw/state": return json({ exists: true, scene: SCENE, last_preview: null, form: { material: "椴木", thickness_mm: "3" } });
@@ -170,7 +170,7 @@ export async function openApp(
         });
       case "/preview": return (url.searchParams.get("path") || "").endsWith(".gcode") ? route.fulfill({ status: 200, headers, contentType: "text/plain", body: GCODE }) : route.fulfill({ status: 200, headers, contentType: "image/svg+xml", body: PNG_SVG });
     }
-    if (p.endsWith("/material-lab/bootstrap")) return json({ materials: { power_scale: 1000, materials: { 椴木: { aliases: ["木板"], thicknesses: { 3: raster(500, 1800), 5: raster(620, 1500) } }, 亚克力: { aliases: [], thicknesses: { 3: raster(600, 1200) } }, 阳极氧化铝: { aliases: [], thicknesses: { 0: raster(800, 900) } } } } });
+    if (p.endsWith("/material-lab/bootstrap")) return json({ materials: { power_scale: 1000, materials: { 椴木: { aliases: ["木板"], thicknesses: { 3: raster(500, 1800), 5: raster(620, 1500) } }, 亚克力: { aliases: [], thicknesses: { 3: raster(600, 1200) } }, 阳极氧化铝: { aliases: [], thicknesses: { surface: raster(800, 900) } } } } });
     return json({ workflows: [], jobs: [], ports: [], approvals: [], items: [], calibrations: [], mcp: {} });
   });
   const page = await context.newPage();

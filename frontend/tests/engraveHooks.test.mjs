@@ -1116,9 +1116,12 @@ test("【安全】外部作品断点续雕（单轨流程）：断点在第 40 �
       await flushTick(15);
       const dlg1 = appDialog.getCurrentDialog();
       assert.ok(dlg1, "应弹出续刻确认框");
+      assert.equal(dlg1.title, "接着刻？", `续刻确认框标题应为大白话，实际 ${dlg1.title}`);
+      assert.match(dlg1.message, /解除报警/, `续刻确认框提示应说明解除报警，实际 ${dlg1.message}`);
+      assert.doesNotMatch(dlg1.message, /\$X/, "续刻确认框面向用户文案不暴露 $X");
       assert.equal(dlg1.defaultFocus, "cancel", "续刻确认框默认焦点必须在取消");
-      assert.match(dlg1.confirmText, /第 40 行/, `确认按钮应写明第 40 行，实际 ${dlg1.confirmText}`);
-      const lineRow = dlg1.items?.find((r) => r.label === "续雕位置");
+      assert.equal(dlg1.confirmText, "从第 40 行接着刻", `确认按钮应写明从第 40 行接着刻，实际 ${dlg1.confirmText}`);
+      const lineRow = dlg1.items?.find((r) => r.label === "从哪里接");
       assert.ok(lineRow && /第 40\s*\/\s*100 行/.test(lineRow.value), `清单应写明第 40 / 100 行，实际 ${lineRow?.value}`);
       assert.equal(dlg1.items?.find((r) => r.label === "材料")?.value, "椴木 3 mm", "材料应取自待续刻作品而非当前草稿");
 

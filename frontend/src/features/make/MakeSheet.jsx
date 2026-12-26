@@ -726,7 +726,7 @@ function MakeSheetContent({
                   ref={matRowRef}
                   swatch={<Swatch image={matLook.swatch} />}
                   title={selectedMaterial}
-                  subtitle={surfaceOnlyMaterial ? "表面打标" : `厚度 ${selectedThickness} mm`}
+                  subtitle={surfaceOnlyMaterial ? "表面" : `厚度 ${selectedThickness} mm`}
                   value="换材料"
                   chevron
                   data-testid="make-row-material"

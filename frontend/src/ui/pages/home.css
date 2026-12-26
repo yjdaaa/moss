@@ -335,11 +335,6 @@ html:not(.is-phone) .m-makes.is-large .m-make-art {
   mix-blend-mode: multiply;
 }
 
-.m-cover-art.is-dark-surface {
-  filter: invert(1) contrast(1.08);
-  mix-blend-mode: screen;
-}
-
 .m-cover-fallback {
   position: absolute;
   inset: 0;

@@ -158,3 +158,21 @@ test("makeBridge.applyDraftToLegacyWorkbenchStorage 只回填表单参数且识�
   assert.equal(imgRes.tool, "image");
   assert.equal(imgRes.needsDomRecall, true);
 });
+
+test("extractWorkThumbPath：画板作品优先取 path_preview_file，文字/照片回落 image_file", async () => {
+  const { extractWorkThumbPath } = await ssrLoadModule("/src/features/home/homeState.js");
+  assert.equal(
+    extractWorkThumbPath({
+      source_type: "draw",
+      artifacts: { image_file: "draw-src-1.png", path_preview_file: "draw-1.path.png" },
+    }),
+    "draw-1.path.png",
+  );
+  assert.equal(
+    extractWorkThumbPath({
+      source_type: "text",
+      artifacts: { image_file: "text-1.png" },
+    }),
+    "text-1.png",
+  );
+});

@@ -182,22 +182,171 @@ test("【安全】回归 2 & 4 & 5：文件起点不可选且按 X0 Y0、无范�
   assert.match(photoDefault.footerHint, /正中间/);
 });
 
-test("computeSlabLayout：按真实数据计算木板比例与起点红十字位置", () => {
+test("computeSlabLayout：统一毫米坐标换算（居中、左下角含过扫描、木牌外框、照片描边、两点对位、缺数据）", () => {
+  // 1) 写字居中（带木牌外框 80×40，文字/外框 40×20 居中）
   const centerLayout = computeSlabLayout({
-    workflow: { artifacts: { width_mm: 40, height_mm: 20, board_width_mm: 80, board_height_mm: 40 } },
+    workflow: {
+      source_type: "text",
+      artifacts: {
+        width_mm: 40,
+        height_mm: 20,
+        board_width_mm: 80,
+        board_height_mm: 40,
+        origin: "center",
+        frame_mm: { min_x: -20, max_x: 20, min_y: -10, max_y: 10 },
+        frame_hull_mm: [[-20, -10], [20, -10], [20, 10], [-20, 10]],
+      },
+    },
     origin: "center",
+    isTransparent: true,
   });
+  assert.equal(centerLayout.showOriginCrosshair, true);
   assert.equal(centerLayout.boardW, 80);
   assert.equal(centerLayout.boardH, 40);
   assert.equal(centerLayout.artWidthPct, 50);
   assert.equal(centerLayout.artHeightPct, 50);
+  assert.equal(centerLayout.leftPct, 25);
+  assert.equal(centerLayout.topPct, 25);
   assert.equal(centerLayout.originXPct, 50);
   assert.equal(centerLayout.originYPct, 50);
 
-  const lowerLeftLayout = computeSlabLayout({
-    workflow: { artifacts: { width_mm: 40, height_mm: 20, board_width_mm: 80, board_height_mm: 40 } },
+  // 2) 带木牌左下角起刻：木牌 60×30，外框内缩 2mm（[2,58]×[2,28]），红十字在木牌左下角 (0,0)
+  const boardLowerLeft = computeSlabLayout({
+    workflow: {
+      source_type: "text",
+      artifacts: {
+        width_mm: 56,
+        height_mm: 26,
+        board_width_mm: 60,
+        board_height_mm: 30,
+        origin: "lower_left",
+        frame_mm: { min_x: 2, max_x: 58, min_y: 2, max_y: 28 },
+        frame_hull_mm: [[2, 2], [58, 2], [58, 28], [2, 28]],
+      },
+    },
     origin: "lower_left",
+    isTransparent: true,
   });
-  assert.equal(lowerLeftLayout.originXPct, 25);
-  assert.equal(lowerLeftLayout.originYPct, 75);
+  assert.equal(boardLowerLeft.showOriginCrosshair, true);
+  assert.equal(boardLowerLeft.boardW, 60);
+  assert.equal(boardLowerLeft.boardH, 30);
+  assert.ok(Math.abs(boardLowerLeft.originXPct - 0) < 0.05, `红十字 X 应在 0%，实际 ${boardLowerLeft.originXPct}`);
+  assert.ok(Math.abs(boardLowerLeft.originYPct - 100) < 0.05, `红十字 Y 应在 100%，实际 ${boardLowerLeft.originYPct}`);
+  assert.ok(Math.abs(boardLowerLeft.leftPct - (2 / 60) * 100) < 0.1);
+  assert.ok(Math.abs(boardLowerLeft.topPct - (2 / 30) * 100) < 0.1);
+
+  // 3) 极扁长文字居中（如 61×10.9 mm）：墨迹中心必须与红十字中心完全重合（偏差 < 0.1%）
+  const flatText = computeSlabLayout({
+    workflow: {
+      source_type: "text",
+      artifacts: {
+        width_mm: 61,
+        height_mm: 10.9,
+        origin: "center",
+        frame_mm: { min_x: -30.5, max_x: 30.5, min_y: -5.45, max_y: 5.45 },
+        frame_hull_mm: [[-30.5, -5.45], [30.5, -5.45], [30.5, 5.45], [-30.5, 5.45]],
+      },
+    },
+    origin: "center",
+    isTransparent: true,
+  });
+  assert.equal(flatText.showOriginCrosshair, true);
+  const flatCenterX = flatText.leftPct + flatText.artWidthPct / 2;
+  const flatCenterY = flatText.topPct + flatText.artHeightPct / 2;
+  assert.ok(Math.abs(flatCenterX - flatText.originXPct) < 0.1, `扁长文字 X 中心偏差过大: ${flatCenterX} vs ${flatText.originXPct}`);
+  assert.ok(Math.abs(flatCenterY - flatText.originYPct) < 0.1, `扁长文字 Y 中心偏差过大: ${flatCenterY} vs ${flatText.originYPct}`);
+
+  // 4) 照片涂满左下角（60×40 mm + 过扫描 2.5 mm，不透明图）：
+  // frame_mm 为 [0, 65]×[0, 40]，图像真实幅面必须扣掉左右过扫描落在 [2.5, 62.5]×[0, 40]，红十字仍在 (0,0)
+  const photoLowerLeft = computeSlabLayout({
+    workflow: {
+      source_type: "image",
+      artifacts: {
+        engraving_mode: "raster",
+        width_mm: 60,
+        height_mm: 40,
+        origin: "lower_left",
+        scan_options: { overscan_mm: 2.5 },
+        frame_mm: { min_x: 0, max_x: 65, min_y: 0, max_y: 40 },
+        frame_hull_mm: [[5, 2], [60, 2], [60, 38], [5, 38]],
+      },
+    },
+    origin: "lower_left",
+    isTransparent: false,
+  });
+  assert.equal(photoLowerLeft.showOriginCrosshair, true);
+  // 图案宽 60mm，红十字在图案左边缘左侧 2.5mm 处、与图案底边齐平
+  const expectedOverscanPct = (2.5 / photoLowerLeft.boardW) * 100;
+  const actualOverscanPct = photoLowerLeft.leftPct - photoLowerLeft.originXPct;
+  assert.ok(
+    Math.abs(actualOverscanPct - expectedOverscanPct) < 0.15,
+    `照片左下角起刻红十字应在图片左缘左侧 2.5 mm（${expectedOverscanPct.toFixed(2)}%），实际差 ${actualOverscanPct.toFixed(2)}%`,
+  );
+  assert.ok(
+    Math.abs(photoLowerLeft.topPct + photoLowerLeft.artHeightPct - photoLowerLeft.originYPct) < 0.1,
+    "照片左下角起刻红十字 Y 应对齐图片底边",
+  );
+  assert.ok(
+    Math.abs(photoLowerLeft.artWidthPct - (60 / photoLowerLeft.boardW) * 100) < 0.15,
+    "不透明照片宽度应为真实 60 mm（扣掉 2×2.5 过扫描）",
+  );
+
+  // 5) 照片描边（透明图，总幅面 60×40 居中 [-30,30]×[-20,20]，但实际轮廓只在右侧 [0, 25]×[-10, 15]）：
+  // 透明图墨迹框必须对到 frame_hull_mm 而不是整幅 60×40
+  const photoOutline = computeSlabLayout({
+    workflow: {
+      source_type: "image",
+      artifacts: {
+        engraving_mode: "outline",
+        width_mm: 60,
+        height_mm: 40,
+        origin: "center",
+        frame_mm: { min_x: -30, max_x: 30, min_y: -20, max_y: 20 },
+        frame_hull_mm: [[0, -10], [25, -10], [25, 15], [0, 15]],
+      },
+    },
+    origin: "center",
+    isTransparent: true,
+  });
+  assert.equal(photoOutline.showOriginCrosshair, true);
+  assert.ok(
+    Math.abs(photoOutline.leftPct - photoOutline.originXPct) < 0.1,
+    `照片描边透明图左缘 x=0 应对准红十字 X (${photoOutline.originXPct}%)，实际 ${photoOutline.leftPct}%`,
+  );
+  assert.ok(
+    Math.abs(photoOutline.artWidthPct - (25 / photoOutline.boardW) * 100) < 0.15,
+    "照片描边透明图宽度应对准 hull 宽 25 mm",
+  );
+
+  // 6) 两点对位：原点 (0,0) 在第 2 个标记点（图案在 [-50, -10]×[5, 25]），不得瞎猜右下角
+  const regLayout = computeSlabLayout({
+    workflow: {
+      source_type: "text",
+      registration: { start_point: "mark_2" },
+      artifacts: {
+        width_mm: 40,
+        height_mm: 20,
+        origin: "registration_mark_2",
+        frame_mm: { min_x: -50, max_x: -10, min_y: 5, max_y: 25 },
+        frame_hull_mm: [[-50, 5], [-10, 5], [-10, 25], [-50, 25]],
+      },
+    },
+    origin: "point2",
+    isTransparent: true,
+  });
+  assert.equal(regLayout.showOriginCrosshair, true);
+  assert.ok(regLayout.originXPct > regLayout.leftPct + regLayout.artWidthPct, "对位原点 x=0 应在图案最右 x=-10 的右侧");
+  assert.ok(regLayout.originYPct > regLayout.topPct + regLayout.artHeightPct, "对位原点 y=0 应在图案最底 y=5 的下方");
+  assert.ok(regLayout.originXPct > 0 && regLayout.originXPct < 100 && regLayout.originYPct > 0 && regLayout.originYPct < 100, "红十字应在木板范围内完整可见");
+
+  // 7) 缺坐标数据（无 frame_mm 且无 frame_hull_mm）：无论文字/照片/G 码一律不画红十字，不猜
+  const missingCoords = computeSlabLayout({
+    workflow: {
+      source_type: "text",
+      artifacts: { width_mm: 40, height_mm: 20 },
+    },
+    origin: "center",
+    isTransparent: true,
+  });
+  assert.equal(missingCoords.showOriginCrosshair, false, "缺 frame_mm 与 frame_hull_mm 时绝不猜红十字位置");
 });

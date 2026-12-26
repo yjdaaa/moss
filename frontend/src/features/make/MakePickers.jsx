@@ -28,7 +28,7 @@ export function MaterialPicker({
         key: `${mat.name}|surface`,
         name: mat.name,
         thickness: pickThicknessForMaterial(mat, selectedThickness),
-        subtitle: "表面打标",
+        subtitle: "表面",
         swatch: look.swatch,
         selected,
       });

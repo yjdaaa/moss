@@ -1,104 +1,11 @@
 import React from "react";
 import { AlertTriangle, Box, FileCode, Image as ImageIcon, RefreshCw, Type } from "lucide-react";
-import { resolveApiUrl } from "../../api/client.js";
-import { isRemoteMode, readAuthToken } from "../../authSession.js";
 import { materialLook } from "../../materials/materialLook.js";
+import { useBurnArt } from "../../materials/useBurnArt.js";
 import { Button, Empty, Pill, Spinner } from "../../ui/index.js";
+import { computeSlabLayout } from "./slabLayout.js";
 
-/**
- * 按真实预览尺寸（mm）与起点计算木板与刻痕的相对位置和红十字坐标（百分比）。
- * - 保持刻痕真实宽高比不变形；有木牌外框尺寸时严格按木牌与图案的真实比例排布；
- * - 文件模式（`origin === "file_defined"` 或上传 G-code）仅当后端给了有效 `frame_mm` 且能算出
- *   真实 X0 Y0 落点时画红十字，算不出就不画，绝不误画在左下角。
- */
-export function computeSlabLayout({ workflow = null, dimensions = null, origin = "center" } = {}) {
-  const artW = Number(dimensions?.width ?? workflow?.artifacts?.width_mm);
-  const artH = Number(dimensions?.height ?? workflow?.artifacts?.height_mm);
-  const hasRealArt = Number.isFinite(artW) && artW > 0 && Number.isFinite(artH) && artH > 0;
-  const safeArtW = hasRealArt ? artW : 40;
-  const safeArtH = hasRealArt ? artH : 16;
-
-  const rawBoardW = Number(workflow?.artifacts?.board_width_mm);
-  const rawBoardH = Number(workflow?.artifacts?.board_height_mm);
-  const hasBoard = Number.isFinite(rawBoardW) && rawBoardW > 0 && Number.isFinite(rawBoardH) && rawBoardH > 0;
-
-  let boardW;
-  let boardH;
-  if (hasBoard) {
-    boardW = Math.max(rawBoardW, safeArtW);
-    boardH = Math.max(rawBoardH, safeArtH);
-  } else {
-    const padX = Math.max(8, safeArtW * 0.22);
-    const padY = Math.max(7, safeArtH * 0.34);
-    boardW = Math.max(58, safeArtW + padX * 2);
-    boardH = Math.max(36, safeArtH + padY * 2);
-    // 防止极扁/极瘦的文字把整块木板拉得难以辨认：只扩宽板子留白，不压扁刻痕比例
-    const ratio = boardW / boardH;
-    if (ratio > 1.85) {
-      boardH = boardW / 1.85;
-    } else if (ratio < 0.72) {
-      boardW = boardH * 0.72;
-    }
-  }
-
-  const artWidthPct = Math.min(92, Math.max(12, (safeArtW / boardW) * 100));
-  const artHeightPct = Math.min(88, Math.max(12, (safeArtH / boardH) * 100));
-  const leftPct = (100 - artWidthPct) / 2;
-  const topPct = (100 - artHeightPct) / 2;
-
-  let showOriginCrosshair = true;
-  let originXPct = 50;
-  let originYPct = 50;
-
-  if (origin === "file_defined" || workflow?.source_type === "gcode") {
-    const frame = workflow?.artifacts?.frame_mm;
-    const minX = Number(frame?.min_x);
-    const maxX = Number(frame?.max_x);
-    const minY = Number(frame?.min_y);
-    const maxY = Number(frame?.max_y);
-    if (
-      frame
-      && [minX, maxX, minY, maxY].every(Number.isFinite)
-      && maxX > minX
-      && maxY > minY
-    ) {
-      const fx = (0 - minX) / (maxX - minX);
-      const fy = (maxY - 0) / (maxY - minY);
-      const cx = leftPct + fx * artWidthPct;
-      const cy = topPct + fy * artHeightPct;
-      if (cx >= 0 && cx <= 100 && cy >= 0 && cy <= 100) {
-        originXPct = cx;
-        originYPct = cy;
-        showOriginCrosshair = true;
-      } else {
-        showOriginCrosshair = false;
-      }
-    } else {
-      showOriginCrosshair = false;
-    }
-  } else if (origin === "lower_left") {
-    originXPct = leftPct;
-    originYPct = topPct + artHeightPct;
-  } else if (origin === "point2") {
-    originXPct = leftPct + artWidthPct;
-    originYPct = topPct + artHeightPct;
-  }
-
-  return {
-    boardW: Math.round(boardW * 10) / 10,
-    boardH: Math.round(boardH * 10) / 10,
-    artW: Math.round(safeArtW * 10) / 10,
-    artH: Math.round(safeArtH * 10) / 10,
-    artWidthPct: Math.round(artWidthPct * 100) / 100,
-    artHeightPct: Math.round(artHeightPct * 100) / 100,
-    leftPct: Math.round(leftPct * 100) / 100,
-    topPct: Math.round(topPct * 100) / 100,
-    originXPct: Math.round(originXPct * 100) / 100,
-    originYPct: Math.round(originYPct * 100) / 100,
-    showOriginCrosshair,
-    hasRealArt,
-  };
-}
+export { computeSlabLayout };
 
 function OriginCrosshair({ xPct, yPct, origin }) {
   const title =
@@ -142,8 +49,8 @@ function OriginCrosshair({ xPct, yPct, origin }) {
 /**
  * 创作弹层预览区：
  * - 木板/亚克力/皮革/金属底图来自 `materials/materialLook.js` 的真实材质贴图；
- * - 刻痕使用后端生成的真实预览图叠放（乘算烧灼 / 阳极氧化铝打白），大小比例与起点红十字按真实数据绘制；
- * - 清晰露出“正在更新预览”“更新失败 + 重试”及空态。
+ * - 预览图经共用 `useBurnArt` 鉴权拉取并转为真实材料烧灼/打标色（透明图自动裁切到墨迹边界）；
+ * - 木板、图案、红十字全部由 `computeSlabLayout` 从同一套毫米坐标换算。
  */
 export function MakePreviewStage({
   tool = "text",
@@ -161,10 +68,19 @@ export function MakePreviewStage({
   notices = null,
 }) {
   const look = materialLook(material);
-  const layout = computeSlabLayout({ workflow, dimensions, origin });
+  const burnSource = hasContent ? (previewUrl || workflow?.artifacts?.image_file || "") : "";
+  const burn = useBurnArt({ source: burnSource, material, maxSize: 1024 });
+
+  const layout = computeSlabLayout({
+    workflow,
+    dimensions,
+    origin,
+    isTransparent: burn.url ? burn.isTransparent : undefined,
+  });
+
   const isUpdating = previewStatus === "pending" || previewStatus === "updating";
   const isError = previewStatus === "error";
-  const showBoard = Boolean(hasContent && previewUrl);
+  const showBoard = Boolean(hasContent && burnSource && (burn.url || burn.loading));
 
   const stageState = !hasContent
     ? "empty"
@@ -178,12 +94,7 @@ export function MakePreviewStage({
             ? "stale"
             : "empty";
 
-  const inkBlendClass =
-    look.kind === "anodized"
-      ? "m-make-burn-anodized"
-      : look.kind === "acrylic"
-        ? "m-make-burn-acrylic"
-        : "m-make-burn-multiply";
+  const inkBlendClass = burn.blend === "multiply" ? "m-make-burn-multiply" : "m-make-burn-normal";
 
   const emptyConfig =
     tool === "file"
@@ -245,34 +156,30 @@ export function MakePreviewStage({
                 aspectRatio: `${layout.boardW} / ${layout.boardH}`,
               }}
             >
-              <div
-                className={`m-make-slab m-make-slab-${look.kind}`}
-                style={{ backgroundImage: `url("${look.texture}")` }}
-              >
-                <span className="m-make-slab-sheen" aria-hidden="true" />
+              <div className="m-make-slab-face">
                 <div
-                  className="m-make-art-box"
-                  style={{
-                    left: `${layout.leftPct}%`,
-                    top: `${layout.topPct}%`,
-                    width: `${layout.artWidthPct}%`,
-                    height: `${layout.artHeightPct}%`,
-                  }}
+                  className={`m-make-slab m-make-slab-${look.kind}`}
+                  style={{ backgroundImage: `url("${look.texture}")` }}
                 >
-                  <img
-                    src={previewUrl}
-                    alt="雕刻效果预览"
-                    className={`m-make-burn-img ${inkBlendClass}`}
-                    onError={(e) => {
-                      // 远程 / 局域网带鉴权令牌时严禁回退成无鉴权直链
-                      if (isRemoteMode() || Boolean(readAuthToken())) return;
-                      const imgFile = workflow?.artifacts?.image_file;
-                      if (imgFile && !e.currentTarget.dataset.retried) {
-                        e.currentTarget.dataset.retried = "true";
-                        e.currentTarget.src = resolveApiUrl(`/preview?path=${encodeURIComponent(imgFile)}&t=${Date.now()}`);
-                      }
+                  <span className="m-make-slab-sheen" aria-hidden="true" />
+                  <div
+                    className="m-make-art-box"
+                    style={{
+                      left: `${layout.leftPct}%`,
+                      top: `${layout.topPct}%`,
+                      width: `${layout.artWidthPct}%`,
+                      height: `${layout.artHeightPct}%`,
                     }}
-                  />
+                  >
+                    {burn.url ? (
+                      <img
+                        src={burn.url}
+                        alt="雕刻效果预览"
+                        className={`m-make-burn-img ${inkBlendClass}`}
+                        draggable="false"
+                      />
+                    ) : null}
+                  </div>
                 </div>
                 {layout.showOriginCrosshair ? (
                   <OriginCrosshair xPct={layout.originXPct} yPct={layout.originYPct} origin={origin} />

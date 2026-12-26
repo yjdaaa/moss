@@ -146,7 +146,7 @@ export function buildMakeConfirmDialogOptions({
   }
 
   if (offlineSd) {
-    items.push({ label: "下发方式", value: "存到机器 SD 卡里刻（不可续雕、不可实时微调）" });
+    items.push({ label: "下发方式", value: "存到机器 SD 卡里刻（停了不能接着刻、不能边刻边调）" });
   }
 
   const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
@@ -249,12 +249,12 @@ export function buildMakeResumeDialogOptions({
     safetyWarning,
   ]);
   return {
-    title: "确认断点续雕？",
-    message: "激光马上会亮，将自动发 $X 解锁后从断点继续。",
+    title: "接着刻？",
+    message: "激光马上会亮，会先解除报警，再从停下的地方继续。",
     tone: "warning",
     items: [
       { label: "材料", value: resolveMaterialDisplay(workflow, material, thickness, surfaceOnly) },
-      { label: "续雕位置", value: `第 ${safeStart}${safeTotal > 0 ? ` / ${safeTotal}` : ""} 行`, mono: true },
+      { label: "从哪里接", value: `第 ${safeStart}${safeTotal > 0 ? ` / ${safeTotal}` : ""} 行`, mono: true },
       { label: "功率和速度", value: paramsLine, mono: true },
       { label: "目标设备", value: targetLabel || "当前连接设备", mono: true },
     ],
@@ -265,7 +265,7 @@ export function buildMakeResumeDialogOptions({
         "请确认材料没有挪动、激光头没有丢步偏移，排风已开并戴好护目镜；如坐标系已偏请点取消重新对刀。",
       ].join("\n"),
     },
-    confirmText: `确认从第 ${safeStart} 行续雕`,
+    confirmText: `从第 ${safeStart} 行接着刻`,
     cancelText: "取消",
     defaultFocus: "cancel",
   };

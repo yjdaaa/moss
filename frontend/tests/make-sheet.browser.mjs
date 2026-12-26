@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { deflateSync } from "node:zlib";
 import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
 
 const ANDROID_UA =
@@ -16,19 +17,140 @@ const ANDROID_UA =
 const shotDir = process.env.MOSS_MAKE_SHOT_DIR || "";
 if (shotDir) mkdirSync(shotDir, { recursive: true });
 
-const TEXT_SVG = (text, opts = {}) => {
-  const safe = String(text || "MOSS").replace(/[<>&"]/g, "");
-  const isFill = opts.fill === "fill" || opts.fill === "hatch";
-  const attrs = isFill ? 'fill="#2c1608" stroke="none"' : 'fill="none" stroke="#2c1608" stroke-width="1.25" stroke-linejoin="round"';
-  const border = opts.border
-    ? '<rect x="-46" y="-15" width="92" height="30" rx="4" fill="none" stroke="#2c1608" stroke-width="0.9"/>'
-    : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-48 -17 96 34" width="600" height="212"><rect x="-48" y="-17" width="96" height="34" fill="#ffffff"/>${border}<text x="0" y="1" text-anchor="middle" dominant-baseline="central" font-size="26" font-weight="600" letter-spacing="0.06em" font-family="-apple-system,PingFang SC,sans-serif" ${attrs}>${safe}</text></svg>`;
-};
+// 最小无依赖 RGBA PNG 编码器：生成与真后端一致的“800×600 透明底、青色发光、带留白”预览图
+const CRC_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    tbl[n] = c >>> 0;
+  }
+  return tbl;
+})();
 
-const PHOTO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" width="600" height="450"><rect width="240" height="180" fill="#ffffff"/><rect x="3" y="3" width="234" height="174" rx="4" fill="none" stroke="#2c1608" stroke-width="1" opacity="0.35"/><path d="M12 132 L64 62 L96 98 L138 38 L184 96 L206 72 L228 132 Z" fill="#2c1608" opacity="0.88"/><path d="M138 38 L152 68 L136 60 L122 72 Z" fill="#ffffff" opacity="0.72"/><path d="M16 144 Q72 136 120 144 T224 142" fill="none" stroke="#6c4221" stroke-width="2.2" opacity="0.6"/></svg>`;
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const tag = Buffer.from(type, "ascii");
+  const crcBuf = Buffer.alloc(4);
+  let c = 0xffffffff;
+  for (const b of tag) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  for (const b of data) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  crcBuf.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+  return Buffer.concat([len, tag, data, crcBuf]);
+}
 
-const GCODE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-55 -35 110 70" width="600" height="380"><rect x="-55" y="-35" width="110" height="70" fill="#ffffff"/><polygon points="0,-24 21,-12 21,12 0,24 -21,12 -21,-12" fill="none" stroke="#2c1608" stroke-width="1.4"/><circle cx="0" cy="0" r="6" fill="none" stroke="#2c1608" stroke-width="1.1"/></svg>`;
+function encodeRgbaPng(width, height, rgba) {
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    raw[rowStart] = 0;
+    rgba.copy(raw, rowStart + 1, y * stride, (y + 1) * stride);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6; // RGBA
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw, { level: 1 })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** 生成与真后端 `preview_outline_rgba_with_options` 同规格的透明底青色发光留白 PNG。 */
+function makeCyanGlowPng({ width = 800, height = 600, box = [118, 248, 683, 353], filled = false } = {}) {
+  const mask = new Uint8Array(width * height);
+  const [x0, y0, x1, y1] = box;
+  const mark = (x, y) => {
+    if (x >= 0 && x < width && y >= 0 && y < height) mask[y * width + x] = 1;
+  };
+  // 画四条外框边 + 内部字块横竖笔画（关于 box 中心完全对称）
+  for (let x = x0; x <= x1; x += 1) {
+    mark(x, y0);
+    mark(x, y1);
+    if (filled) {
+      for (let y = y0; y <= y1; y += 4) mark(x, y);
+    }
+  }
+  for (let y = y0; y <= y1; y += 1) {
+    mark(x0, y);
+    mark(x1, y);
+    const midX = Math.round((x0 + x1) / 2);
+    mark(midX, y);
+  }
+  const midY = Math.round((y0 + y1) / 2);
+  for (let x = x0; x <= x1; x += 1) mark(x, midY);
+
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const idx = y * width + x;
+      let px = null;
+      if (mask[idx]) {
+        px = [240, 252, 255, 255]; // 白炽线芯
+      } else {
+        let near1 = false;
+        for (let dy = -1; dy <= 1 && !near1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx >= 0 && nx < width && ny >= 0 && ny < height && mask[ny * width + nx]) {
+              near1 = true;
+              break;
+            }
+          }
+        }
+        if (near1) {
+          px = [0, 229, 255, 220]; // 青色主光束
+        } else {
+          const near2 =
+            (x >= 2 && mask[idx - 2])
+            || (x + 2 < width && mask[idx + 2])
+            || (y >= 2 && mask[idx - 2 * width])
+            || (y + 2 < height && mask[idx + 2 * width]);
+          if (near2) px = [0, 229, 255, 90]; // 外围光晕
+        }
+      }
+      if (px) {
+        const off = idx * 4;
+        rgba[off] = px[0];
+        rgba[off + 1] = px[1];
+        rgba[off + 2] = px[2];
+        rgba[off + 3] = px[3];
+      }
+    }
+  }
+  return encodeRgbaPng(width, height, rgba);
+}
+
+/** 生成与真后端照片涂满同规格的不透明黑白灰度 PNG（600×400，无留白）。 */
+function makeOpaquePhotoPng(width = 600, height = 400) {
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const dx = (x - width / 2) / (width * 0.35);
+      const dy = (y - height / 2) / (height * 0.35);
+      const dist = Math.hypot(dx, dy);
+      const luma = dist < 0.8 ? Math.round(40 + dist * 160) : 255;
+      const off = (y * width + x) * 4;
+      rgba[off] = luma;
+      rgba[off + 1] = luma;
+      rgba[off + 2] = luma;
+      rgba[off + 3] = 255;
+    }
+  }
+  return encodeRgbaPng(width, height, rgba);
+}
+
+const TEXT_OUTLINE_PNG = makeCyanGlowPng({ width: 800, height: 600, box: [118, 248, 683, 353], filled: false });
+const TEXT_FILL_PNG = makeCyanGlowPng({ width: 800, height: 600, box: [118, 248, 683, 353], filled: true });
+const PHOTO_RASTER_PNG = makeOpaquePhotoPng(600, 400);
+const PHOTO_OUTLINE_PNG = makeCyanGlowPng({ width: 800, height: 533, box: [180, 120, 620, 413], filled: false });
+const GCODE_PNG = makeCyanGlowPng({ width: 800, height: 600, box: [220, 160, 580, 440], filled: false });
 
 const SIMPLE_DXF = [
   "0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC",
@@ -310,16 +432,20 @@ async function mountMakeShell(env, {
       }
       st.seq += 1;
       const wfId = `wf-${st.seq}`;
-      const imgFile = `${wfId}.svg`;
+      const isOutlineImg = isImage && body.engraving_mode === "outline";
+      const imgFile = `${wfId}.png`;
       st.svgs.set(
         imgFile,
-        isGcode ? GCODE_SVG : isImage ? PHOTO_SVG : TEXT_SVG(body.text || "MOSS", { fill: body.text_fill, border: Boolean(body.border) }),
+        isGcode
+          ? GCODE_PNG
+          : isImage
+            ? (isOutlineImg ? PHOTO_OUTLINE_PNG : PHOTO_RASTER_PNG)
+            : (body.text_fill === "fill" || body.text_fill === "hatch" ? TEXT_FILL_PNG : TEXT_OUTLINE_PNG),
       );
       const sha = st.fixedSha || `${st.seq}`.padStart(64, "a");
       const textLen = Array.from(String(body.text || "MOSS")).length;
-      const w = isImage ? Number(body.width_mm) || 60 : isGcode ? 54 : Math.max(24, textLen * 9);
-      const h = isImage ? Math.round(w * 0.75) : isGcode ? 36 : 12;
-      const isOutlineImg = isImage && body.engraving_mode === "outline";
+      const w = isImage ? Number(body.width_mm) || 60 : isGcode ? 54 : Math.max(61, textLen * 12);
+      const h = isImage ? Math.round((w * 2) / 3) : isGcode ? 36 : 11;
       const overscanMm = isImage && !isOutlineImg ? 2.5 : 0;
       const origin = isGcode
         ? null
@@ -330,6 +456,23 @@ async function mountMakeShell(env, {
           : body.origin === "lower_left"
             ? "lower_left"
             : "center";
+      const frameMm = isGcode
+        ? null
+        : origin === "center"
+          ? { min_x: -w / 2, max_x: w / 2, min_y: -h / 2, max_y: h / 2 }
+          : { min_x: 0, max_x: w + 2 * overscanMm, min_y: 0, max_y: h };
+      const hullMinX = isGcode ? 0 : origin === "center" ? -w / 2 : overscanMm;
+      const hullMaxX = isGcode ? 0 : origin === "center" ? w / 2 : overscanMm + w;
+      const hullMinY = isGcode ? 0 : origin === "center" ? -h / 2 : 0;
+      const hullMaxY = isGcode ? 0 : origin === "center" ? h / 2 : h;
+      const frameHullMm = isGcode
+        ? null
+        : [
+            [hullMinX, hullMinY],
+            [hullMaxX, hullMinY],
+            [hullMaxX, hullMaxY],
+            [hullMinX, hullMaxY],
+          ];
       return json({
         workflow_id: wfId,
         status: "preview_ready",
@@ -349,11 +492,8 @@ async function mountMakeShell(env, {
           ...(isImage ? { engraving_mode: isOutlineImg ? "outline" : "raster" } : {}),
           ...(isImage && !isOutlineImg ? { scan_options: { overscan_mm: overscanMm, overscan_auto: true, bidirectional: true } } : {}),
           ...(origin ? { origin, origin_note: origin === "center" ? "开刻前把激光头移到木牌中心" : "开刻前把激光头移到左下角" } : {}),
-          frame_mm: isGcode
-            ? null
-            : origin === "center"
-              ? { min_x: -w / 2, max_x: w / 2, min_y: -h / 2, max_y: h / 2 }
-              : { min_x: 0, max_x: w + 2 * overscanMm, min_y: 0, max_y: h },
+          frame_mm: frameMm,
+          frame_hull_mm: frameHullMm,
           ...(isGcode
             ? {}
             : {
@@ -398,7 +538,7 @@ async function mountMakeShell(env, {
     if (p === "/preview") {
       const key = url.searchParams.get("path") || "";
       if (key.endsWith(".gcode")) return route.fulfill({ status: 200, headers: corsHeaders, contentType: "text/plain", body: "G21\nG90\nM5 S0\n" });
-      return route.fulfill({ status: 200, headers: corsHeaders, contentType: "image/svg+xml", body: st.svgs.get(key) || TEXT_SVG("MOSS") });
+      return route.fulfill({ status: 200, headers: corsHeaders, contentType: "image/png", body: st.svgs.get(key) || TEXT_OUTLINE_PNG });
     }
     return json({ ok: true });
   });
@@ -457,8 +597,96 @@ try {
     const { context, page, st } = await mountMakeShell(env, { initialTool: "text", debounceMs: 160 });
     try {
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
-      await page.waitForTimeout(100);
+      await page.waitForTimeout(150);
       await assertEstopReachable(page, '[data-testid="make-sheet"]', "写字弹层（电脑）");
+
+      // 核验：真实透明底青色留白 PNG 经烧灼图处理后，墨迹中心与红十字偏差 < 板宽 1%，且呈暖焦褐色而非青绿
+      await page.waitForFunction(() => {
+        const img = document.querySelector(".m-make-burn-img");
+        return Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+      });
+      const alignment = await page.evaluate(async () => {
+        const img = document.querySelector(".m-make-burn-img");
+        const slab = document.querySelector(".m-make-slab");
+        const cross = document.querySelector('[data-testid="make-origin-crosshair"]');
+        if (!img || !slab || !cross) return { ok: false, reason: "missing-elements" };
+        const imgRect = img.getBoundingClientRect();
+        const slabRect = slab.getBoundingClientRect();
+        const crossRect = cross.getBoundingClientRect();
+        const nw = img.naturalWidth;
+        const nh = img.naturalHeight;
+        let canvas = document.createElement("canvas");
+        canvas.width = nw;
+        canvas.height = nh;
+        let ctx = canvas.getContext("2d");
+        try {
+          ctx.drawImage(img, 0, 0);
+          ctx.getImageData(0, 0, 1, 1);
+        } catch {
+          const blob = await fetch(img.src).then((r) => r.blob());
+          const bmp = await createImageBitmap(blob);
+          canvas = document.createElement("canvas");
+          canvas.width = nw;
+          canvas.height = nh;
+          ctx = canvas.getContext("2d");
+          ctx.drawImage(bmp, 0, 0);
+          bmp.close();
+        }
+        const { data } = ctx.getImageData(0, 0, nw, nh);
+        let minX = nw;
+        let minY = nh;
+        let maxX = -1;
+        let maxY = -1;
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let count = 0;
+        for (let y = 0; y < nh; y += 1) {
+          for (let x = 0; x < nw; x += 1) {
+            const off = (y * nw + x) * 4;
+            const a = data[off + 3];
+            if (a > 30) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+              sumR += data[off];
+              sumG += data[off + 1];
+              sumB += data[off + 2];
+              count += 1;
+            }
+          }
+        }
+        // 计算 object-fit: contain 下的实际绘制矩形
+        const scale = Math.min(imgRect.width / nw, imgRect.height / nh);
+        const drawW = nw * scale;
+        const drawH = nh * scale;
+        const drawLeft = imgRect.left + (imgRect.width - drawW) / 2;
+        const drawTop = imgRect.top + (imgRect.height - drawH) / 2;
+        const inkCx = drawLeft + (((minX + maxX + 1) / 2) / nw) * drawW;
+        const inkCy = drawTop + (((minY + maxY + 1) / 2) / nh) * drawH;
+        const crossCx = crossRect.left + crossRect.width / 2;
+        const crossCy = crossRect.top + crossRect.height / 2;
+        return {
+          ok: count > 0,
+          nw,
+          nh,
+          dxRatio: Math.abs(inkCx - crossCx) / slabRect.width,
+          dyRatio: Math.abs(inkCy - crossCy) / slabRect.width,
+          avgR: count > 0 ? sumR / count : 0,
+          avgG: count > 0 ? sumG / count : 0,
+          avgB: count > 0 ? sumB / count : 0,
+        };
+      });
+      assert.equal(alignment.ok, true, "预览图应存在可见墨迹像素");
+      assert.ok(
+        alignment.dxRatio < 0.01 && alignment.dyRatio < 0.01,
+        `墨迹中心与红十字偏差必须小于板宽 1%，实际 dx=${(alignment.dxRatio * 100).toFixed(2)}% dy=${(alignment.dyRatio * 100).toFixed(2)}% (img ${alignment.nw}x${alignment.nh})`,
+      );
+      assert.ok(
+        alignment.avgR > alignment.avgB + 15 && alignment.avgR >= alignment.avgG,
+        `椴木烧灼图应呈焦褐色而非青绿色，实际平均 RGB=(${alignment.avgR.toFixed(0)},${alignment.avgG.toFixed(0)},${alignment.avgB.toFixed(0)})`,
+      );
 
       // 7) 一打开焦点落在面板本身（tabIndex=-1，无“收起”或面板蓝色焦点圈），按 Tab 进入内部控件
       const initialFocusInfo = await page.evaluate(() => {

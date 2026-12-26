@@ -80,11 +80,17 @@ html[data-theme="dark"] .m-make-slab-wrap {
   filter: drop-shadow(0 20px 36px rgba(0, 0, 0, 0.65)) drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
 }
 
-.m-make-slab {
+.m-make-slab-face {
   position: relative;
   flex: 1;
   width: 100%;
   min-height: 0;
+}
+
+.m-make-slab {
+  position: relative;
+  width: 100%;
+  height: 100%;
   border-radius: var(--m-r-ctl);
   background-size: cover;
   background-position: center;
@@ -133,39 +139,31 @@ html[data-theme="dark"] .m-make-slab-wrap {
 
 .m-make-art-box {
   position: absolute;
-  display: grid;
-  place-items: center;
   pointer-events: none;
 }
 
 .m-make-burn-img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
+  object-position: center;
   display: block;
 }
 
 .m-make-burn-multiply {
   mix-blend-mode: multiply;
-  opacity: 0.92;
-  filter: sepia(0.32) contrast(1.08);
 }
 
-.m-make-burn-anodized {
-  filter: invert(1) contrast(1.15);
-  mix-blend-mode: screen;
-  opacity: 0.92;
+.m-make-burn-normal {
+  mix-blend-mode: normal;
 }
 
-.m-make-burn-acrylic {
-  filter: invert(1) contrast(1.05);
-  mix-blend-mode: screen;
-  opacity: 0.86;
-}
-
-/* 起点红十字（中心留空 + 白边托底） */
+/* 起点红十字（中心留空 + 白边托底，放在板面外层避免左下角起刻被圆角裁切） */
 .m-make-origin {
   position: absolute;
+  z-index: 2;
   width: 20px;
   height: 20px;
   transform: translate(-50%, -50%);

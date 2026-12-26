@@ -350,12 +350,19 @@ export function installMakeDemoFetch(configRef) {
               : { min_x: 0, max_x: widthMm + 2 * overscanMm, min_y: 0, max_y: heightMm },
           frame_hull_mm: isGcode
             ? null
-            : [
-                [-widthMm / 2, -heightMm / 2],
-                [widthMm / 2, -heightMm / 2],
-                [widthMm / 2, heightMm / 2],
-                [-widthMm / 2, heightMm / 2],
-              ],
+            : origin === "center"
+              ? [
+                  [-widthMm / 2, -heightMm / 2],
+                  [widthMm / 2, -heightMm / 2],
+                  [widthMm / 2, heightMm / 2],
+                  [-widthMm / 2, heightMm / 2],
+                ]
+              : [
+                  [overscanMm, 0],
+                  [overscanMm + widthMm, 0],
+                  [overscanMm + widthMm, heightMm],
+                  [overscanMm, heightMm],
+                ],
           ...(isGcode
             ? {}
             : {

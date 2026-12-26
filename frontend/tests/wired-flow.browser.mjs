@@ -233,8 +233,11 @@ try {
       const dlg = page.locator('[data-testid="app-dialog"]');
       await dlg.waitFor();
       const dlgText = await dlg.innerText();
+      assert.match(dlgText, /接着刻？/, `续刻确认框标题应为大白话，实际:\n${dlgText}`);
+      assert.match(dlgText, /从哪里接/, `续刻确认框应标“从哪里接”，实际:\n${dlgText}`);
       assert.match(dlgText, /第 40\s*\/\s*100 行/, `续刻确认框必须写第 40 / 100 行，实际:\n${dlgText}`);
-      assert.match(dlgText, /确认从第 40 行续雕/, "续刻按钮必须写确认从第 40 行续雕");
+      assert.match(dlgText, /从第 40 行接着刻/, "续刻按钮必须写从第 40 行接着刻");
+      assert.doesNotMatch(dlgText, /\$X|续雕/, "续刻确认框用户文案不得出现 $X 或“续雕”");
       await snap(page, "resume-confirm-desk-light.png");
 
       await page.waitForTimeout(80);
@@ -300,6 +303,9 @@ try {
     try {
       await open("/material-lab");
       await page.locator('[data-testid="material-item"][data-material-name="椴木"]').waitFor();
+      const aluText = await page.locator('[data-testid="material-item"][data-material-name="阳极氧化铝"]').innerText();
+      assert.match(aluText, /表面/, `表面类材料阳极氧化铝应显示“表面”，实际:\n${aluText}`);
+      assert.doesNotMatch(aluText, /\b0\s*mm/, "表面类材料不得显示 0 mm");
       await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
       await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
 
