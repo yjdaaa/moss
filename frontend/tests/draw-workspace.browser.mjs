@@ -4,6 +4,7 @@ import { openApp, openAppEnv } from "./_appFixture.mjs";
 
 const env = await openAppEnv();
 const previews = [];
+let firstPreviewAt = 0;
 let failure = "";
 let release;
 let pauseNext = false;
@@ -14,6 +15,7 @@ const { page, st, open, context } = await openApp(env, {
     if (path === "/api/draw/state") return { exists: true, scene: JSON.stringify({ elements: [] }) };
     if (path === "/api/draw/preview") {
       previews.push(body);
+      firstPreviewAt ||= Date.now();
       if (pauseNext) {
         pauseNext = false;
         await new Promise((resolve) => { release = resolve; });
@@ -74,16 +76,18 @@ try {
   await open("/draw");
   await deviceConnected();
   await page.getByText("想画什么？").waitFor();
-  await shape("star");
+  await page.click("#draw-tool-shape");
+  const drawnAt = Date.now();
+  await page.click("#draw-tool-star");
   await blocked();
-  await page.waitForTimeout(240);
-  assert.equal(previews.length, 0, "停手前不提交");
   const stored = () => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}").elements?.length || 0;
   assert.equal(await page.evaluate(stored), 0, "未到自动保存时刻");
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   assert.equal(await page.evaluate(stored), 1, "离开页面时补存尚未写入的图形");
   await ready();
   assert.equal(previews.length, 1);
+  // 按请求真正发出的时刻算，机器再忙也不会误判
+  assert.ok(firstPreviewAt - drawnAt >= 480, `停手约半秒后才提交：${firstPreviewAt - drawnAt} ms`);
   assert.equal(previews[0].draft, true);
   assert.equal(previews[0].origin, "center");
   assert.match(previews[0].image_data_url, /^data:image\/png;base64,/);

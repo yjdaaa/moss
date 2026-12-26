@@ -232,9 +232,11 @@ test("[UI-05] 画板: 自动继承工作台设备 + 导入场景与自定义参�
   const diagnose = traceApi(page);
   try {
     await page.goto(`${API_BASE}/draw`);
+    await page.locator("#draw-more:enabled").click({ timeout: STEP_TIMEOUT_MS });
     const summaryCard = page.locator("#draw-dock-connection");
     await summaryCard.waitFor({ timeout: STEP_TIMEOUT_MS });
     assert.match(await summaryCard.innerText(), new RegExp(`${GRBL_HOST}:${rec.port}`), "画板应与工作台共用同一份设备连接设置");
+    await page.locator("#draw-panel-close").click();
 
     // 导入一份包含单个实心深色矩形的 Excalidraw 场景 JSON
     const scenePayload = JSON.stringify({
@@ -278,13 +280,14 @@ test("[UI-05] 画板: 自动继承工作台设备 + 导入场景与自定义参�
     });
     await page.getByText(/已导入场景：e2e-box\.excalidraw\.json/).waitFor({ timeout: STEP_TIMEOUT_MS });
 
-    // 打开「工艺与图层」抽屉，开启本次自定义功率和速度并生成预览（自动滑出「刀路与发送」抽屉）
+    // 打开「怎么刻」，开启这次自定义功率和速度；停手后自动出预览，再打开「预览与任务」
     await page.locator("#draw-tab-craft-btn").click();
-    await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
     await page.locator("#draw-custom-params").check();
     await page.locator("#draw-custom-power").fill("45");
     await page.locator("#draw-custom-feed").fill("1400");
-    await page.locator("#draw-dock-preview-btn").click();
+    await page.locator("#draw-panel-close").click();
+    await page.locator("#draw-dock-send-btn:enabled").filter({ hasText: "开始雕刻" }).waitFor({ timeout: STEP_TIMEOUT_MS });
+    await page.locator("#draw-dock-preview-summary").click();
     await page.locator("#draw-origin-note").waitFor({ timeout: STEP_TIMEOUT_MS });
 
     // 先走边框：确认后请求必须带 relative_to_head: true 且模拟器收到 G92 移动行
@@ -294,18 +297,17 @@ test("[UI-05] 画板: 自动继承工作台设备 + 导入场景与自定义参�
     await waitFor(() => rec.events.slice(beforeFrame).includes("line"), "画板走边框必须驱动设备");
     assert.equal(framingPayload?.relative_to_head, true, "画板走边框必须携带 relative_to_head: true");
 
-    // 打开确认发送面板：默认应为「在线流式发送」（未默认强勾 SD 脱机）
+    // 打开开刻确认：默认边传边刻，按钮写「确认开刻」（不默认存 SD 卡）
     await page.locator("#draw-confirm-send-btn").click();
-    await page.getByRole("dialog", { name: "确认开始雕刻" }).getByRole("button", { name: "在线流式发送" }).waitFor({ timeout: 5000 });
-    await page.getByRole("dialog", { name: "确认开始雕刻" }).getByRole("button", { name: "取消" }).click();
+    await page.getByRole("dialog", { name: "开始雕刻？" }).getByRole("button", { name: "确认开刻" }).waitFor({ timeout: 5000 });
+    await page.getByRole("dialog", { name: "开始雕刻？" }).getByRole("button", { name: "取消" }).click();
 
-    // 切到「工艺与图层」修改成品宽度，切回「刀路与发送」确认立即标过期并禁用发送与走边框
-    await page.locator("#draw-drawer-tab-craft").click();
-    await page.locator('[data-wb-card="draw-material"] .dimension-grid input').first().fill("40");
-    await page.locator("#draw-drawer-tab-send").click();
-    await page.locator("#draw-stale-notice").waitFor({ timeout: 5000 });
-    assert.equal(await page.locator("#draw-confirm-send-btn").isDisabled(), true, "改尺寸后必须禁用旧预览发送");
-    assert.equal(await page.locator("#draw-framing-btn").isDisabled(), true, "改尺寸后必须禁用旧边框对位");
+    // 改成品宽度：新预览出来前，底栏的开刻和走边框立即禁用
+    await page.locator("#draw-panel-close").click();
+    await page.locator("#draw-size").click();
+    await page.locator("#draw-width-mm").fill("40");
+    assert.equal(await page.locator("#draw-dock-send-btn").isDisabled(), true, "改尺寸后必须禁用旧预览发送");
+    assert.equal(await page.locator("#draw-frame").isDisabled(), true, "改尺寸后必须禁用旧边框对位");
   } catch (error) {
     await diagnose(error);
   } finally {
