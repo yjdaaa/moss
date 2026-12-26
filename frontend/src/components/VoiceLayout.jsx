@@ -1,3 +1,4 @@
+import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Save } from "lucide-react";
 import { readFoldOpen, writeFoldOpen } from "../foldState.js";
@@ -9,7 +10,7 @@ import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 
 /** 当前分组所在标签（由页面提供）、表面可见性与上报未保存改动的回调。 */
 const VoiceTabContext = createContext("");
-const VoiceSurfaceVisibleContext = createContext(true);
+export const VoiceSurfaceVisibleContext = createContext(true);
 const VoiceDirtyContext = createContext(() => {});
 
 export function useVoiceSurfaceVisible() {
@@ -68,11 +69,10 @@ export function VoiceTabPanel({ tab, active, freezeKey = "", children }) {
 }
 
 /** 页面内跳转事件（n69）：别的标签里的“去设置”按钮用它切标签并展开目标分组；只是导航，不改任何设置。 */
-export const VOICE_GOTO_EVENT = "moss:voice-goto";
 export const VOICE_SET_GROUP_OPEN_EVENT = "moss:voice-set-group-open";
 
 export function gotoVoiceGroup(tab, group, target = "") {
-  globalThis.dispatchEvent?.(new CustomEvent(VOICE_GOTO_EVENT, { detail: { tab, group, target } }));
+  requestVoiceGoto({ tab, group, target });
 }
 
 /** `persist: false` 只改当前展开状态、不写入本机折叠偏好（程序自动展开 / 收起用，不替用户记住）。 */
@@ -80,47 +80,8 @@ export function setVoiceGroupOpen(id, open, { persist = true } = {}) {
   globalThis.dispatchEvent?.(new CustomEvent(VOICE_SET_GROUP_OPEN_EVENT, { detail: { id, open: Boolean(open), persist } }));
 }
 
-function revealDetails(element) {
-  for (let cur = element; cur; cur = cur.parentElement) {
-    if (cur.tagName === "DETAILS" && !cur.open) cur.open = true;
-  }
-}
-
-function scrollAndFocusTarget(element, shouldFocus) {
-  if (!element) return;
-  revealDetails(element);
-  if (typeof element.scrollIntoView === "function") element.scrollIntoView({ behavior: "smooth", block: "center" });
-  if (!shouldFocus) return;
-  if (!element.disabled && typeof element.focus === "function") {
-    element.focus({ preventScroll: true });
-    return;
-  }
-  // 目标控件暂处于禁用态（如 lazy 分组首次挂载正扫描设备）时，先将焦点带入所属卡片容器
-  const fallback = typeof element.closest === "function" ? element.closest("[tabindex]") : null;
-  if (fallback && typeof fallback.focus === "function") {
-    fallback.focus({ preventScroll: true });
-  }
-}
-
-/** 展开分组（已展开则不动）并滚动到分组或其中某个元素；目标是表单控件时顺便聚焦。 */
 export function focusVoiceGroup(group, target = "") {
-  if (group) {
-    const header = document.querySelector(`#voice-group-${group} > .voice-group-h`);
-    if (header && header.getAttribute("aria-expanded") !== "true") header.click();
-  }
-  const targetEl = target ? document.getElementById(target) : null;
-  if (targetEl) {
-    scrollAndFocusTarget(targetEl, true);
-    return;
-  }
-  const groupEl = group ? document.getElementById(`voice-group-${group}`) : null;
-  scrollAndFocusTarget(groupEl, false);
-  // lazy 分组首次展开时子元素在下次提交后挂载，下一帧补一次精确滚动与聚焦
-  if (target && typeof globalThis.requestAnimationFrame === "function") {
-    globalThis.requestAnimationFrame(() => {
-      scrollAndFocusTarget(document.getElementById(target), true);
-    });
-  }
+  requestVoiceGoto({ tab: "models", group, target });
 }
 
 /** 向页面上报“本分组有未保存改动”；卸载时自动清除。 */

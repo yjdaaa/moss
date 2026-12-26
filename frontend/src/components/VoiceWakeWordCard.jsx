@@ -9,7 +9,7 @@ import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLa
 // 唤醒词由小智设备自己识别；MOSS 生成资源包，逐台确认后让设备重启、自己下载写入资源分区。
 // n213 ④⑤（2026-12-04）：选词、保存、推送合成一步“推送到小智”（先保存，再逐台各确认一次）；显示文字 / 拼音 / 阈值收进“高级”；
 // 每台设备的单独推送与全屏画风在“已连接设备”每台的操作里，“同时刷入全屏画风”在“副屏预览”里设置，本卡只管唤醒词。
-export function useWakeWord() {
+export function useWakeWord(deviceId) {
   const [data, setData] = useState(null);
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState("");
@@ -123,11 +123,12 @@ export function useWakeWord() {
    * 接口出错就停在这一台，已推送的不受影响。全屏画风按“副屏预览”里的开关决定是否同时刷入。
    */
   const pushToDevices = async (target, word, devicesNow) => {
-    const queue = devicesNow.filter((device) => device.supported);
+    const queue = devicesNow.filter((device) => device.supported && (!deviceId || device.device_id === deviceId));
     const pushed = [];
     let skipped = 0;
     let failure = "";
     for (const device of queue) {
+      if (!mountedRef.current) break;
       try {
         const result = await pushWakeWordToDevice({ device, target, withScreen, word, base: data?.base });
         if (result) pushed.push(result);

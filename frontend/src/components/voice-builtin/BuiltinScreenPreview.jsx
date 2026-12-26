@@ -111,7 +111,7 @@ function ScreenPackPush() {
  * 全屏画风的推送、12 个全屏场景试看。n69 起是 `screen_card_style` 唯一的编辑处。
  * n70（2026-11-08）：刷了全屏画风包的小智按场景铺满整屏、一直显示；没刷的只能中央半屏试看 5 秒。
  */
-export function useScreenStyle({ builtin }) {
+export function useScreenStyle({ builtin, deviceId }) {
   const { status, busy, act } = builtin;
   const [asking, setAsking] = useState("");
   const [botNotice, setBotNotice] = useState("");
@@ -134,7 +134,7 @@ export function useScreenStyle({ builtin }) {
     ? { ...legacyBotGifs, ...(styleGifCatalog.goggle_bot || {}) }
     : (styleGifCatalog.moss_hud || {});
   const onlineColorDevice = devices.find((d) => {
-    if (d.status !== "allowed") return false;
+    if (d.status !== "allowed" || (deviceId && d.device_id !== deviceId)) return false;
     const sess = sessions.find((s) => s.device_id === d.device_id);
     return Boolean(sess && sess.screen_monochrome !== true);
   }) || null;

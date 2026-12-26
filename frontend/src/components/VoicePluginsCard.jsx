@@ -213,6 +213,12 @@ export function useVoicePlugins({ active = true, status = null }) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, statusSignal, loading]);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) setKeyChanges(emptyKeys()); };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, []);
+
   const set = (name, value) => setConfig((old) => ({ ...old, [name]: value }));
   const keyUpdate = (kind, patch) => setKeyChanges((old) => ({ ...old, [kind]: { ...old[kind], ...patch } }));
   const save = async () => {
