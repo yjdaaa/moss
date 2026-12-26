@@ -19,6 +19,7 @@ import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,
 } from "../machineProfileSync.js";
+import { createStartupEstop, installStartupEstop } from "../startupEstop.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 
 /**
@@ -38,7 +39,17 @@ export function useConnectionLifecycle({
   const setStatusRef = useRef(setConnectionStatus);
   setStatusRef.current = setConnectionStatus;
 
+  // 启动时要自动连接的那台，供还没连上时按的急停使用（须先于下面的自动握手登记）
+  const startupEstopRef = useRef(null);
+  useEffect(() => {
+    startupEstopRef.current ??= createStartupEstop(readUnifiedConnection());
+    return installStartupEstop(startupEstopRef.current);
+  }, []);
+  const connected = connectionStatusRef?.current?.connected === true;
+  useEffect(() => startupEstopRef.current.observeConnection(connected), [connected]);
+
   const cancelStartupProbe = useCallback(() => {
+    startupEstopRef.current?.settleProbe(false);
     startupProbeRef.current.cancelled = true;
     if (startupProbeRef.current.timer !== null) {
       clearTimeout(startupProbeRef.current.timer);
@@ -56,18 +67,30 @@ export function useConnectionLifecycle({
       probeState.timer = null;
       if (disposed || probeState.done || probeState.cancelled) return;
       probeState.done = true;
-      if (connectionStatusRef?.current?.checkedAt) return;
+      const startupEstop = startupEstopRef.current;
+      await startupEstop.idle();
       const saved = readUnifiedConnection();
-      if (!drawTargetReady(saved)) return;
+      if (disposed || probeState.cancelled || connectionStatusRef?.current?.checkedAt || !drawTargetReady(saved)) {
+        startupEstop.settleProbe(false);
+        return;
+      }
       const outcome = await probeControllerConnection(postJsonRef.current, saved);
-      if (disposed || probeState.cancelled || connectionStatusRef?.current?.checkedAt) return;
+      if (disposed || probeState.cancelled || connectionStatusRef?.current?.checkedAt) {
+        startupEstop.settleProbe(false);
+        return;
+      }
       const current = readUnifiedConnection();
       const sameTarget = saved.connection_mode === current.connection_mode
         && (saved.connection_mode === "serial"
           ? saved.port === current.port && String(saved.baudrate) === String(current.baudrate)
           : saved.network_host.trim() === current.network_host.trim()
             && String(saved.network_telnet_port) === String(current.network_telnet_port));
-      if (!sameTarget) return;
+      if (!sameTarget) {
+        startupEstop.withdraw();
+        return;
+      }
+      // 先放行等着补发的急停，再更新界面
+      startupEstop.settleProbe(outcome.connected);
       setStatusRef.current?.(outcome.status);
       if (outcome.connected) {
         if (!outcome.deferredHandshake) {
@@ -139,6 +162,7 @@ export function useConnectionLifecycle({
       return;
     }
     prevGlobalChannelKeysRef.current = next;
+    if (startupEstopRef.current.addressChanged(readUnifiedConnection())) startupEstopRef.current.withdraw();
     const curStatus = connectionStatusRef?.current;
     const wasConnected = Boolean(curStatus?.connected);
     // 已连接时，仅切换通道卡（纯查看）或改了另一通道的地址，不动连接状态也不断开后端

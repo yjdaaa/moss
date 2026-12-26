@@ -9,6 +9,7 @@ import {
   sendEstopOnce,
   stopPageTarget,
 } from "./globalEstop.js";
+import { pendingStartupEstop } from "./startupEstop.js";
 
 /** 急停写出请求：只走 `/api/safe-action`，带短时限，挂起时也能尽快轮到下一条通道（2026-11-05）。 */
 export function sendEstopRequest(path, body) {
@@ -98,6 +99,9 @@ export function usePageEmergencyStop(getContext, report) {
       .flat()
       .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));
     if (contexts.length === 0) {
+      // 刚打开、还没连上过：带上启动要连的那台地址发，补发与结果提示都由它负责
+      const startup = pendingStartupEstop();
+      if (startup) return startup.press({ sendStop: sendEstopRequest, run: estopRun, track: trackEstop }).done;
       // 没连着、也没有正在刻的：不猜设备，但仍告诉后端按过急停，等着启动的请求才会作废
       const late = await trackEstop(() => sendEstopOnce(sendEstopRequest));
       const outcome = late.kind === "sent" ? late : { ...late, kind: "no_target" };

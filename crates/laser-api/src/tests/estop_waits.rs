@@ -696,10 +696,9 @@ fn startup_target_estop_yields_to_connected_machine() {
 
     stopped.lock().unwrap().clear();
     service.set_laser_connected_spec(&tcp("192.0.2.1"));
-    assert_eq!(
-        desktop(&service, "/api/safe-action", startup.clone()).0,
-        200
-    );
+    let (status, reply) = desktop(&service, "/api/safe-action", startup.clone());
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["target"], "192.0.2.1:23", "{reply}");
     assert_eq!(*stopped.lock().unwrap(), ["192.0.2.1:23"]);
 
     stopped.lock().unwrap().clear();

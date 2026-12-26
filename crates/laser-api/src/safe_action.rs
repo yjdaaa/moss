@@ -3071,7 +3071,9 @@ pub(crate) fn framing_approval_summary(
 }
 
 /// 安全动作请求里显式给出的连接目标（与活动作业的 `target` 同一写法）；没给或解析不了为 `None`。
-fn explicit_safe_action_target(args: &laser_contracts::LaserSafeActionArgs) -> Option<String> {
+pub(crate) fn explicit_safe_action_target(
+    args: &laser_contracts::LaserSafeActionArgs,
+) -> Option<String> {
     let has_host = args.host.as_deref().is_some_and(|s| !s.trim().is_empty());
     let has_port = args.port.as_deref().is_some_and(|s| !s.trim().is_empty());
     if !has_host && !has_port {

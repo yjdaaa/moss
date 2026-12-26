@@ -8,8 +8,10 @@ import {
   estopResultTargets,
   estopTargetKey,
   formatEstopTargetLabel,
+  isSameEstopTarget,
   triggerTopbarEmergencyStop,
 } from "../globalEstop.js";
+import { pendingStartupEstop } from "../startupEstop.js";
 import { sendEstopRequest, trackEstop, warnIfEstopUnanswered } from "../usePageEstop.js";
 
 /**
@@ -192,7 +194,7 @@ export function useGlobalEstop({
   triggerFn = triggerTopbarEmergencyStop,
 } = {}) {
   const estopBusy = useRef(false);
-  /** 上一轮没返回时又按下的那一次：`{ target, result, run }`，当时没连着时 `target` 为 null、没有直发。 */
+  /** 上一轮没返回时又按下的那一次：`{ target, result, run, startup }`，当时没连着时 `target` 为 null、没有直发。 */
   const pressedAgainRef = useRef(null);
   const latestRunRef = useRef(0);
   const depsRef = useRef(null);
@@ -253,7 +255,7 @@ export function useGlobalEstop({
   }, []);
 
   // `connectedTarget` 是按下那一刻的快照（没连着为 null），这里和之后都不再读现在的连接
-  const runTopbarEstop = useCallback(async (connectedTarget, preSentDirect = null, preAllocatedRun = undefined) => {
+  const runTopbarEstop = useCallback(async (connectedTarget, preSentDirect = null, preAllocatedRun = undefined, startup = null) => {
     const deps = depsRef.current;
     estopBusy.current = true;
     const run = typeof preAllocatedRun === "number" ? preAllocatedRun : deps.beginRunFn();
@@ -264,6 +266,7 @@ export function useGlobalEstop({
         deps.triggerFn(deps.getTargetsFn, deps.sendStopFn, deps.notifyPageFn, {
           connectedTarget,
           ...(preSentDirect ? { preSentDirect } : {}),
+          ...(startup ? { startup } : {}),
         }),
       );
     } finally {
@@ -272,7 +275,12 @@ export function useGlobalEstop({
       // 等返回期间又按过：用最近一次按下时的快照和已直发的 Promise 补做任务查询，既不漏停也不重复多发
       const again = pressedAgainRef.current;
       pressedAgainRef.current = null;
-      if (again) void runTopbarEstop(again.target, again.result, again.run);
+      if (again) void runTopbarEstop(again.target, again.result, again.run, again.startup);
+    }
+    if (startup && isSameEstopTarget(startup.target, outcome.job?.target)) {
+      // 任务就在启动要连的那台上：直发成功或两条路都没成，由 startup 自己提示；只有按任务编号才停下时改由这里提示
+      if (outcome.kind !== "sent" || (await startup.result).kind === "sent") return;
+      startup.supersede();
     }
     if (outcome.untargeted) {
       for (const dialog of estopResultEntries(outcome)) {
@@ -310,7 +318,12 @@ export function useGlobalEstop({
     // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
     deps.announceFn();
     deps.warnUnansweredFn();
-    const connectedTarget = connectedEstopTarget(deps.connectionStatusRef?.current);
+    const status = deps.connectionStatusRef?.current;
+    const connectedTarget = connectedEstopTarget(status);
+    // 这次打开后还没连上过机器：立刻按启动要连的那台地址发，补发和提示由它自己负责
+    const startup = status?.connected === true ? null : pendingStartupEstop();
+    const pressStartup = (run) =>
+      startup?.press({ sendStop: deps.sendStopFn, run, track: deps.trackFn, show: deps.showResultFn });
     if (estopBusy.current) {
       // B1：每按一次都立刻向当时连着的设备直发，不受上一轮是否返回影响；任务查询部分仍合并到上一轮结束后
       const previous = pressedAgainRef.current;
@@ -323,9 +336,14 @@ export function useGlobalEstop({
         const run = deps.beginRunFn();
         latestRunRef.current = run;
         pressedAgainRef.current = { target: connectedTarget, result: startImmediateDirect(connectedTarget), run };
+      } else if (startup) {
+        const run = deps.beginRunFn();
+        latestRunRef.current = run;
+        pressedAgainRef.current = { target: null, result: null, run, startup: pressStartup(run) };
       }
     } else {
-      void runTopbarEstop(connectedTarget);
+      const run = deps.beginRunFn();
+      void runTopbarEstop(connectedTarget, null, run, pressStartup(run));
     }
   }, [reportStandaloneDirect, runTopbarEstop, startImmediateDirect]);
 

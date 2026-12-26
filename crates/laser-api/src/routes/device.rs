@@ -194,11 +194,13 @@ impl ApiService {
             return http_json(err.0, err.1);
         }
         let job_id = object.get("job_id").and_then(serde_json::Value::as_str);
+        let mut startup_target = None;
         if job_id.is_none()
             && laser_contracts::is_emergency_stop_action(&args.action)
             && object.get("startup_target") == Some(&serde_json::Value::Bool(true))
         {
             self.resolve_startup_estop(&mut args);
+            startup_target = crate::safe_action::explicit_safe_action_target(&args);
         }
         let expected_override_job = matches!(ctx, laser_contracts::CallerContext::Approval { .. })
             .then(|| {
@@ -249,14 +251,16 @@ impl ApiService {
             Err((400, failure(res.result.clone(), detail)))
         };
         self.finish_r3_authority(&authority, &outcome, None);
-        http_json(
-            if res.success { 200 } else { 400 },
-            serde_json::json!({
-                "success": res.success,
-                "result": res.result,
-                "detail": res.detail,
-            }),
-        )
+        let mut reply = serde_json::json!({
+            "success": res.success,
+            "result": res.result,
+            "detail": res.detail,
+        });
+        // 告诉界面这次实际发给了哪台：可能是后端连着的，不是界面带来的那台
+        if let Some(target) = startup_target {
+            reply["target"] = target.into();
+        }
+        http_json(if res.success { 200 } else { 400 }, reply)
     }
 
     fn handle_connection_check(

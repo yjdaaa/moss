@@ -329,6 +329,9 @@ const DEADLINE = Symbol("estop-page-deadline");
  * 按下即直接发 0x18，不等任务查询；页面或任务通道没有报告这台设备时，结果放在 `connectedFallback`。
  * 任务查询照常进行，用来停下不在这台设备上的任务。
  *
+ * 2026-12-26：`options.startup`（`{ target, result }`，见 `startupEstop.js`）表示还没连上过机器，已按启动地址直发，
+ * 它自己负责补发和提示；这里只停别的任务，不再另发不带目标的急停。
+ *
  * 2026-12-24：谁都没停到时另发一次不带目标的急停，`untargeted` 是它的结果（Promise，未等待；没发则为 null）。
  */
 export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPage, options = {}) {
@@ -336,6 +339,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   const setTimer = options.setTimer || setTimeout;
   const clearTimer = options.clearTimer || clearTimeout;
   const connectedTarget = options.connectedTarget || null;
+  const startup = options.startup || null;
   let notified = false;
   let pageHandled = false;
   let pageNotifiedEarly = false;
@@ -352,7 +356,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   };
 
   const known = Promise.resolve()
-    .then(() => stopKnownJob(getTargets, sendStop, direct && { target: connectedTarget, result: direct }))
+    .then(() => stopKnownJob(getTargets, sendStop, direct ? { target: connectedTarget, result: direct } : startup))
     .catch((error) => ({ kind: "lookup_failed", message: error instanceof Error ? error.message : String(error) }));
   let timer = null;
   const deadline = new Promise((resolve) => {
@@ -372,7 +376,7 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   const outcomeTargetClaimed = Boolean(outcome.job && isJobClaimedByPage(claimedTargets, outcome.job));
   // 界面不知道该停哪台：仍告诉后端按过急停，正在等刀路落盘、还没发到机器的请求才会作废；
   // 后端认得出设备（唯一任务或已配置的目标）时会照常写 0x18。不等它返回，调用方先把“请用实体急停”显示出来
-  const untargeted = ["sent", "failed"].includes(outcome.kind) || pageHandled || connectedFallback
+  const untargeted = startup || ["sent", "failed"].includes(outcome.kind) || pageHandled || connectedFallback
     ? null
     : sendEstopOnce(sendStop);
   const resolvedConnectedFallback = connectedFallback
