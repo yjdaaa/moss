@@ -157,3 +157,14 @@ test("明确开刻成功后清掉这个任务的“说不准”，别的任务�
   assert.ok(isUncertainDesign({ workflowId: "unsure-2" }));
   assert.ok(isRepeatDesign({ workflowId: "other", gcodeSha: sha }), "同一刀路再从头刻仍要勾选");
 });
+
+test("更早一次开刻的成功回音晚到，不清掉后一次的“说不准”", async () => {
+  const { isUncertainDesign } = await import("../src/repeatSendGuard.js");
+  const first = freezeLaunchedDesign({ launchId: "L1", workflowId: "wf-late" });
+  const second = freezeLaunchedDesign({ launchId: "L2", workflowId: "wf-late" });
+  registerLaunchedDesign(second, { launch: { state: "indeterminate" } });
+  registerLaunchedDesign(first, { launch: { state: "started" } });
+  assert.ok(isUncertainDesign({ workflowId: "wf-late" }));
+  registerLaunchedDesign(second, { launch: { state: "started" } });
+  assert.equal(isUncertainDesign({ workflowId: "wf-late" }), false);
+});

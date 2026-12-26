@@ -75,6 +75,9 @@ export function isNestedSenderAccepted(confirmResponse) {
 export const LAST_SENT_SHA_KEY = "laser-forge-last-sent-sha256";
 
 const launchedDesignListeners = new Set();
+let freezeCount = 0;
+// 任务编号 → 是哪一次开刻说不准（按冻结先后）
+const uncertainOrder = new Map();
 
 /**
  * 点开刻那一刻把这份图案的指纹、刀路 SHA 与启动编号冻结在一起。
@@ -88,6 +91,7 @@ export function freezeLaunchedDesign({ launchId = "", workflowId = "", record = 
       || normalizeContentFingerprint(fingerprint),
     gcodeSha: recordGcodeSha(record),
     registered: false,
+    order: ++freezeCount,
   };
 }
 
@@ -130,8 +134,15 @@ export function isRepeatDesign({ workflowId, fingerprint, gcodeSha }, previous =
 export function registerLaunchedDesign(design, record = null) {
   if (!design) return;
   const uncertainKey = "uncertain:" + design.workflowId;
-  if (record?.launch?.state === "indeterminate") history().add(uncertainKey);
-  else history().delete(uncertainKey); // 已确认开刻：接着刻要保持原位，不能再要求挪料
+  const order = design.order ?? 0;
+  const unsureOrder = uncertainOrder.get(design.workflowId) ?? 0;
+  if (record?.launch?.state === "indeterminate") {
+    history().add(uncertainKey);
+    uncertainOrder.set(design.workflowId, Math.max(unsureOrder, order));
+  } else if (order >= unsureOrder) {
+    // 已确认开刻：接着刻要保持原位，不能再要求挪料。更早一次的回音晚到时，不能替后一次作证
+    history().delete(uncertainKey);
+  }
   if (design.registered) return;
   if (!design.fingerprint) design.fingerprint = normalizeContentFingerprint(record?.draw_lab?.content_fingerprint);
   if (!design.gcodeSha) design.gcodeSha = recordGcodeSha(record);
