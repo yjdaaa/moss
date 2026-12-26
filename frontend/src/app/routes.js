@@ -23,6 +23,13 @@ const ROUTE_TITLES = Object.freeze({
   "/device": "设备",
   "/device/laser": "雕刻机",
   "/device/voice": "小智",
+  "/device/voice/model": "用什么模型",
+  "/device/voice/mode": "由谁来回答",
+  "/device/voice/tools": "工具开关",
+  "/device/voice/priv": "记忆和隐私",
+  "/device/voice/home": "控制家里的设备",
+  "/device/voice/adv": "高级",
+  "/device/voice/hw": "小智硬件",
   "/device/camera": "摄像头",
   "/device/twin": "立体看看",
   "/settings": "设置",
@@ -243,6 +250,9 @@ export function canonicalRoutePath(input, caps = {}) {
       return `/material-lab?mat=${encodeURIComponent(mat)}`;
     }
     return "/material-lab";
+  }
+  if (/^\/device\/voice\/(hw\/one|wake|face|fw)$/.test(pathname) && url.searchParams.get("device")) {
+    return pathname + "?device=" + encodeURIComponent(url.searchParams.get("device"));
   }
   return pathname;
 }
