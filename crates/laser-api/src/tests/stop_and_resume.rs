@@ -5737,8 +5737,9 @@ fn registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines(
         }),
     );
     assert_eq!(estop_res["success"], true, "{estop_res}");
+    let (_, written) = active_dev.realtime_events()[0];
     assert!(
-        t0.elapsed() < Duration::from_millis(55),
+        written.duration_since(t0) < Duration::from_millis(55),
         "急停不得等待正在背压的顺序写锁"
     );
     writer.join().unwrap().expect("in-flight $X completes");

@@ -88,21 +88,34 @@ fn run_job(
     target: &str,
     transport: Arc<dyn laser_device::DeviceTransport>,
 ) -> laser_device::CancellationToken {
-    let cancel = laser_device::CancellationToken::default();
-    service.active_jobs.lock().unwrap().insert(
-        id.into(),
-        Arc::new(ActiveJob {
-            workflow_id: id.into(),
-            mode: "network",
-            target: target.into(),
-            cancel: cancel.clone(),
-            progress: Default::default(),
-            transport,
-            started_at: Instant::now(),
-            spec: Some(tcp(target)),
-        }),
-    );
-    cancel
+    run_job_on(service, id, target, tcp(target), transport)
+        .cancel
+        .clone()
+}
+
+fn run_job_on(
+    service: &ApiService,
+    id: &str,
+    target: &str,
+    spec: laser_device::ConnectionSpec,
+    transport: Arc<dyn laser_device::DeviceTransport>,
+) -> Arc<ActiveJob> {
+    let job = Arc::new(ActiveJob {
+        workflow_id: id.into(),
+        mode: spec.mode(),
+        target: target.into(),
+        cancel: Default::default(),
+        progress: Default::default(),
+        transport,
+        started_at: Instant::now(),
+        spec: Some(spec),
+    });
+    service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert(id.into(), job.clone());
+    job
 }
 
 fn post(service: &ApiService, route: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
@@ -789,6 +802,10 @@ impl laser_device::DeviceTransport for DeadLink {
     fn read_line(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// 写出去之后，发送线程一读就知道对方已断开。
+    fn is_peer_closed(&self) -> bool {
+        !self.wire.realtime().is_empty()
+    }
 }
 
 /// 停机状态不明的任务，手里还拿着 `transport`。
@@ -956,6 +973,192 @@ fn idle_session_that_died_is_redialed_by_the_same_press() {
         assert_eq!(status, 200, "refuses={refuses} {reply}");
         assert_eq!(stops(&machine), 1, "refuses={refuses}");
     }
+}
+
+/// 正在刻时连接刚断、发送线程还没察觉：三个入口都要在同一次按下重连发出，任务还占着那条断线通道也一样。
+#[test]
+fn running_job_with_a_dead_link_is_redialed_by_the_same_press() {
+    let entries = [
+        serde_json::json!({}),
+        serde_json::json!({"job_id": "wf-b"}),
+        serde_json::json!({
+            "connection_mode": "network", "host": B.trim_end_matches(":23"), "telnet_port": 23
+        }),
+    ];
+    for refuses in [true, false] {
+        for entry in &entries {
+            let (service, shop) = shop();
+            let (a, b) = (shop.power_on(A), shop.power_on(B));
+            let cancel_a = run_job(&service, "wf-a", A, Arc::new(a.clone()));
+            let (link, _) = DeadLink::new(refuses);
+            let cancel_b = run_job(&service, "wf-b", B, Arc::new(link));
+            let mut body = serde_json::json!({"action": "emergency_stop", "confirmed": true});
+            body.as_object_mut()
+                .unwrap()
+                .extend(entry.as_object().unwrap().clone());
+            let (status, reply) = post(&service, "/api/safe-action", body);
+            assert_eq!(status, 200, "refuses={refuses} {entry} {reply}");
+            assert_eq!(stops(&b), 1, "refuses={refuses} {entry}");
+            assert_eq!(shop.dialed(), [B], "只重连断掉的那台，只连一次");
+            assert!(cancel_b.is_cancelled());
+            // 另一台正常在刻：全停时走自己的通道，只停一台时不受影响
+            let all = entry.as_object().unwrap().is_empty();
+            assert_eq!(
+                (stops(&a), cancel_a.is_cancelled()),
+                (usize::from(all), all)
+            );
+        }
+    }
+}
+
+/// 传输层看不出断开，发送线程读到断线后记在任务进度上，同样要重连。
+#[test]
+fn running_job_reported_lost_right_after_the_write_is_redialed() {
+    let (service, shop) = shop();
+    let b = shop.power_on(B);
+    let silent = laser_device::FakeGrbl::new(Vec::new());
+    let job = run_job_on(&service, "wf-b", B, tcp(B), Arc::new(silent.clone()));
+    let sender = std::thread::spawn(move || {
+        wait_until("原通道写出", || stops(&silent) == 1);
+        job.progress.connection_lost.store(true, Ordering::Release);
+    });
+    let (status, reply) = press(&service);
+    sender.join().unwrap();
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(stops(&b), 1);
+}
+
+#[test]
+fn unreachable_running_machine_is_reported_and_retried_by_the_next_press() {
+    for refuses in [true, false] {
+        let (service, shop) = shop();
+        let (link, _) = DeadLink::new(refuses);
+        run_job(&service, "wf-b", B, Arc::new(link));
+        let (status, reply) = press(&service);
+        assert_eq!(status, 400, "refuses={refuses} {reply}");
+        assert_eq!(per_machine(&reply), [(B.to_owned(), false)]);
+        let b = shop.power_on(B);
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "refuses={refuses} {reply}");
+        assert_eq!(stops(&b), 1);
+    }
+}
+
+/// 发送线程收尾：把任务从“在刻”转成“停机状态不明”，再放开自己手里的。
+fn settle_as_uncertain(service: &ApiService, id: &str, uncertain: Arc<UncertainJob>) {
+    let mut running = service.active_jobs.lock().unwrap();
+    let mut unknown = service.uncertain_jobs.lock().unwrap();
+    running.remove(id);
+    unknown.insert(id.into(), uncertain);
+}
+
+/// 串口在刻时断线，重连途中任务正好转成“停机状态不明”：等旧句柄放开再重开，转过去的记录也不留断掉的句柄。
+/// `early` 时转换读到的还是“没断线”，会把旧句柄一起带过去。
+#[test]
+fn running_serial_job_turning_uncertain_mid_redial_is_still_stopped() {
+    for early in [false, true] {
+        let (service, machine, old) = serial_shop(false);
+        let (link, open) = DeadLink::new(true);
+        *old.lock().unwrap() = Some(open);
+        let slot: Arc<Mutex<Option<Arc<UncertainJob>>>> = Default::default();
+        let job_slot: Arc<Mutex<Option<Arc<ActiveJob>>>> = Default::default();
+        if early {
+            let (made, job) = (slot.clone(), job_slot.clone());
+            *link.on_write.lock().unwrap() = Some(Box::new(move || {
+                let job = job.lock().unwrap().take().unwrap();
+                *made.lock().unwrap() = Some(UncertainJob::from_active(&job, Some(serial())));
+            }));
+        }
+        let job = run_job_on(&service, "wf-s", PORT, serial(), Arc::new(link));
+        *job_slot.lock().unwrap() = Some(job.clone());
+        let sender = {
+            let (service, job_slot) = (service.clone(), job_slot.clone());
+            std::thread::spawn(move || {
+                wait_until("急停记下断线", || {
+                    job.progress.connection_lost.load(Ordering::Acquire)
+                });
+                job_slot.lock().unwrap().take();
+                let uncertain = slot
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| UncertainJob::from_active(&job, Some(serial())));
+                assert_eq!(uncertain.current_handle().is_some(), early);
+                settle_as_uncertain(&service, "wf-s", uncertain.clone());
+                uncertain
+            })
+        };
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "early={early} {reply}");
+        assert_eq!(stops(&machine), 1, "early={early}");
+        let uncertain = sender.join().unwrap();
+        assert!(uncertain.current_handle().is_none(), "early={early}");
+        // 转过去之后再按，照样停得到
+        let (status, reply) = press(&service);
+        assert_eq!(status, 200, "early={early} {reply}");
+        assert_eq!(stops(&machine), 2, "early={early}");
+    }
+}
+
+/// 两次急停共用同一条已断的串口长连接：前一次等后一次也写失败、放开之后，才能重开。
+struct SharedDeadLink {
+    open: Arc<std::sync::atomic::AtomicUsize>,
+    writes: Arc<std::sync::atomic::AtomicUsize>,
+    first_gave_up: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Drop for SharedDeadLink {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl laser_device::DeviceTransport for SharedDeadLink {
+    fn write_line(&self, _line: &str) -> Result<(), String> {
+        Err("broken pipe".into())
+    }
+    fn write_realtime(&self, _command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if self.writes.fetch_add(1, Ordering::AcqRel) == 0 {
+            wait_until("后一次也借到这条连接", || {
+                self.writes.load(Ordering::Acquire) > 1
+            });
+        } else {
+            wait_until("前一次写失败并放开", || (self.first_gave_up)());
+        }
+        Err("broken pipe".into())
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn two_quick_presses_on_a_dead_idle_serial_session_still_get_through() {
+    let (service, machine, old) = serial_shop(true);
+    let open = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    *old.lock().unwrap() = Some(open.clone());
+    service.set_laser_connected_spec(&serial());
+    let targets = service.short_io_targets.clone();
+    service.store_persistent_session(crate::service::PersistentTargetSession {
+        target_key: crate::machine_profiles::connection_target_key(&serial()),
+        canonical_target: PORT.into(),
+        raw_transport: Arc::new(SharedDeadLink {
+            open,
+            writes: writes.clone(),
+            first_gave_up: Box::new(move || !crate::jobs::short_io_contains(&targets, PORT)),
+        }),
+        deferred_handshake: false,
+    });
+    let first = {
+        let service = service.clone();
+        std::thread::spawn(move || press(&service))
+    };
+    wait_until("前一次开始写", || writes.load(Ordering::Acquire) == 1);
+    let second = press(&service);
+    let first = first.join().unwrap();
+    assert_eq!((first.0, second.0), (200, 200), "{first:?} {second:?}");
+    assert!(stops(&machine) >= 1);
 }
 
 /// 派线程失败的那台恰好卡住时，别的台也已经写出。
