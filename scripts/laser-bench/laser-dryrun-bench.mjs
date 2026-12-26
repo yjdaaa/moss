@@ -1611,6 +1611,11 @@ export async function runDryRunBench(opts = {}) {
               { scenario: "dryrun_framing" },
             );
             if (!pRes.ok || !pRes.data?.success) {
+              // 后端在走边框握手/预检窗口内会返回 framing_not_started；此时继续等待其真正开始后再暂停
+              if (extractErrorCode(pRes.data) === "framing_not_started") {
+                await sleep(25);
+                continue;
+              }
               fail("framing_pause_failed", "error", "暂停走边框失败", pRes.data?.result || `HTTP ${pRes.status}`, pRes.data);
             } else {
               await sleep(40);

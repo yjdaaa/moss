@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -32,12 +33,13 @@ import {
 } from "../laser-bench/laser-readonly-check.mjs";
 import {
   checkDryRunStatusReports,
+  isMotionOrControlRequest,
   parseDryRunCliArgs,
   runDryRunBench,
 } from "../laser-bench/laser-dryrun-bench.mjs";
-import { resolveHostBinary } from "../laser-bench/bench-common.mjs";
+import { resolveHostBinary, startIsolatedHost } from "../laser-bench/bench-common.mjs";
 import { buildSimReportMarkdown, computeExitCode, runLaserSimBench } from "../laser-bench/laser-sim-bench.mjs";
-import { startGrblSimulator } from "../laser-bench/sim-grbl.mjs";
+import { isOverrideRealtimeByte, startGrblSimulator } from "../laser-bench/sim-grbl.mjs";
 
 function connectTcp(port) {
   return new Promise((resolvePromise, reject) => {
@@ -3040,3 +3042,378 @@ test("M7: pollWorkflow 超时显式失败、断点不可用按没测（不判通
 
   rmSync(tempRoot, { recursive: true, force: true });
 });
+
+// ---------------------------------------------------------------------------
+// 5. 隔离真实 moss-host + 回环模拟机（sim-grbl）实跑完整 L2 与三类中断/断连验证
+//    （声明：全程为回环模拟机结果，不等同于真机实测）
+// ---------------------------------------------------------------------------
+
+const DRYRUN_BENCH_SCRIPT = resolve(fileURLToPath(new URL("../laser-bench/laser-dryrun-bench.mjs", import.meta.url)));
+
+function isMotionGcodeLine(rawLine) {
+  const s = String(rawLine || "").trim();
+  if (!s || s.startsWith(";") || s.startsWith("(")) return false;
+  if (/^\$H\b/i.test(s) || /^\$J=/i.test(s)) return true;
+  if (/^\$/.test(s)) return false;
+  const clean = s.split(";")[0].replace(/\([^)]*\)/g, "").trim();
+  if (!clean) return false;
+  if (/\bG92\b/i.test(clean)) return false;
+  if (/^(?:N\d+\s+)?(?:M5(?:\s+S0)?|G4\s*P0(?:\.0*)?|G21|G90|G91|G94)$/i.test(clean)) return false;
+  return /\bG0?[0-3]\b|\b[XYZ][+-]?\d/i.test(clean);
+}
+
+async function setupIsolatedDryRunHost({ ackDelayMs = 8, profile = "fluidnc", faults = {}, maxFeedMmMin = 2000 } = {}) {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-real-host-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const sim = await startGrblSimulator({ profile, ackDelayMs, faults });
+  let host = null;
+  try {
+    host = await startIsolatedHost({
+      exePath: detectedHostBin,
+      runtimeDir,
+      enableProcessTrace: false,
+    });
+    const connBody = {
+      connection_mode: "network",
+      network_host: "127.0.0.1",
+      network_telnet_port: sim.port,
+    };
+    const checkRes = await fetch(`${host.baseUrl}/api/connection/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(connBody),
+    });
+    const checkJson = await checkRes.json();
+    assert.equal(checkRes.ok && checkJson?.result?.connected === true, true, `隔离 moss-host 握手模拟机失败：${JSON.stringify(checkJson)}`);
+
+    const setRes = await fetch(`${host.baseUrl}/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ laser_dry_run_enabled: true, dry_run_max_feed_mm_min: maxFeedMmMin }),
+    });
+    const setJson = await setRes.json();
+    assert.equal(setRes.ok && setJson?.success === true, true, `开启空跑失败：${JSON.stringify(setJson)}`);
+
+    const infoRes = await fetch(`${host.baseUrl}/api/system/info`);
+    const infoJson = await infoRes.json();
+    assert.equal(infoJson?.result?.laser_bench_dry_run_enforced, true, "真实后端必须返回 laser_bench_dry_run_enforced=true");
+    assert.equal(infoJson?.result?.laser_dry_run_enabled, true);
+
+    return {
+      tempRoot,
+      runtimeDir,
+      sim,
+      host,
+      connOpts: { connectionMode: "network", host: "127.0.0.1", telnetPort: sim.port },
+      async close() {
+        await host?.stop().catch(() => null);
+        await sim.close().catch(() => null);
+        rmSync(tempRoot, { recursive: true, force: true });
+      },
+    };
+  } catch (err) {
+    await host?.stop().catch(() => null);
+    await sim.close().catch(() => null);
+    rmSync(tempRoot, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+function readStepsJsonl(outDir) {
+  const file = join(outDir, "steps.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+async function waitForCondition(predicate, timeoutMs = 15_000, intervalMs = 20) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return null;
+}
+
+function waitForChildExit(child, timeoutMs = 15_000) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      rejectPromise(new Error(`子进程未在 ${timeoutMs}ms 内退出`));
+    }, timeoutMs);
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolvePromise({ code, signal });
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      rejectPromise(err);
+    });
+  });
+}
+
+test(
+  "真实隔离 moss-host + sim-grbl：完整 L2 空跑全部 6 场景通过、零出光且样本齐全（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    // 使用 25ms ACK 模拟物理运动窗口，使走边框暂停/继续、取消续雕与运行中 4 次倍率均稳定落在运行期内
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 25, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      const outDir = join(env.tempRoot, "out-full-l2");
+      const res = await runDryRunBench({
+        url: env.host.baseUrl,
+        runtimeDir: env.runtimeDir,
+        outDir,
+        ...env.connOpts,
+        installSignalHandlers: false,
+        log: () => {},
+      });
+      assert.equal(
+        res.exitCode,
+        0,
+        `完整 L2 应退出 0，实际 ${res.exitCode}；scenarioResults=${JSON.stringify(res.scenarioResults)}；checks=${JSON.stringify(res.checks)}`,
+      );
+      assert.equal(res.summary.passedScenarios, 6, `全部 6 场景应通过：${JSON.stringify(res.summary.scenarios)}`);
+      assert.equal(res.summary.failedScenarios, 0);
+      assert.equal(res.summary.notTestedScenarios, 0);
+      assert.equal(res.summary.safetyViolationCount, 0);
+      assert.equal(res.summary.errorViolationCount, 0);
+      assert.ok(res.summary.powerSampleCount > 0, `必须有有效功率样本：${res.summary.powerSampleCount}`);
+      assert.ok(res.summary.feedSampleCount > 0, `必须有有效速度样本：${res.summary.feedSampleCount}`);
+      const scById = Object.fromEntries(res.summary.scenarios.map((s) => [s.id, s]));
+      assert.match(scById.dryrun_framing.note, /已验证暂停\/继续并完成/, `走边框场景须真实验证暂停与继续：${JSON.stringify(scById.dryrun_framing)}`);
+      assert.match(scById.dryrun_cancel_and_resume.note, /已从第 \d+ 行续雕完成/, `续雕场景必须真实执行续雕：${JSON.stringify(scById.dryrun_cancel_and_resume)}`);
+      assert.match(scById.dryrun_live_override.note, /运行中倍率命中 4\/4/, `倍率场景必须 4/4 命中：${JSON.stringify(scById.dryrun_live_override)}`);
+
+      // 核对模拟机线缆层：全程零 S>0 出光段，所有切削速度不超空跑上限
+      const snap = env.sim.snapshot();
+      const litSegments = snap.segments.filter((s) => s.laserOn || s.sValue > 0);
+      assert.equal(litSegments.length, 0, `空跑模式模拟机绝不能出现 S>0 或出光段：${JSON.stringify(litSegments.slice(0, 3))}`);
+      const overFeed = snap.segments.filter((s) => s.motionMode !== "G0" && s.feedRate > 2005);
+      assert.equal(overFeed.length, 0, `空跑模式模拟机速度不得超限：${JSON.stringify(overFeed.slice(0, 3))}`);
+      // 核对模拟机收到全部 4 项实时倍率字节（0x91/0x90/0x9B/0x99）
+      const rtBytes = new Set(snap.events.filter((e) => e.type === "realtime").map((e) => e.byte));
+      for (const expectedByte of [0x91, 0x90, 0x9b, 0x99]) {
+        assert.ok(rtBytes.has(expectedByte), `模拟机应收到实时倍率字节 0x${expectedByte.toString(16)}`);
+      }
+    } finally {
+      await env.close();
+    }
+  },
+);
+
+test(
+  "真实隔离 moss-host + sim-grbl：走边框途中 Ctrl+C（SIGINT）——中止后模拟机零运动指令且报告醒目提示人工确认（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 60, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      const outDir = join(env.tempRoot, "out-sigint-framing");
+      const child = spawn(
+        process.execPath,
+        [
+          DRYRUN_BENCH_SCRIPT,
+          "--url", env.host.baseUrl,
+          "--runtime-dir", env.runtimeDir,
+          "--out-dir", outDir,
+          "--mode", "network",
+          "--host", "127.0.0.1",
+          "--telnet-port", String(env.sim.port),
+          "--scenario", "dryrun_framing,dryrun_jog_and_return_origin",
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += String(d); });
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      const exitPromise = waitForChildExit(child, 15_000);
+
+      // 等走边框已向模拟机发出首条运动指令，再发真实 Ctrl+C (SIGINT)
+      const firstMotion = await waitForCondition(
+        () => env.sim.lines.find((l) => isMotionGcodeLine(l.line)),
+        15_000,
+        15,
+      );
+      assert.ok(firstMotion, `未等到走边框运动指令；stdout=${stdout} stderr=${stderr}`);
+      const sigintAtMs = Date.now();
+      child.kill("SIGINT");
+
+      const exit = await exitPromise;
+      assert.notEqual(exit.code, 0, `SIGINT 中止必须非 0 退出：${JSON.stringify(exit)}`);
+
+      // 核对归档与醒目告警
+      const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
+      const summary = JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8"));
+      const steps = readStepsJsonl(outDir);
+      assert.equal(summary.interruptedSignal, "SIGINT");
+      assert.equal(summary.cleanup?.triggered, true, `必须触发走边框清理：${JSON.stringify(summary.cleanup)}`);
+      assert.equal(summary.cleanup?.allConfirmedStopped, false, `真实后端 stop_framing 进待确认列表，不得判为已停稳：${JSON.stringify(summary.cleanup)}`);
+      assert.ok(
+        steps.some((s) => s.route === "/api/safe-action" && s.request?.action === "stop_framing"),
+        `走边框中断清理必须调用 stop_framing：${JSON.stringify(steps.filter((s) => s.scenario === "abort_cleanup"))}`,
+      );
+      assert.match(reportMd, /机器可能仍在运动，请人工确认/, `报告首部必须醒目标注人工确认：${reportMd.slice(0, 600)}`);
+
+      // HTTP 层：SIGINT 之后零运动请求（后续 dryrun_jog_and_return_origin 未启动）
+      const motionStepsAfterSigint = steps.filter(
+        (s) => s.tsMs >= sigintAtMs && isMotionOrControlRequest(s.method, s.route, s.request),
+      );
+      assert.equal(motionStepsAfterSigint.length, 0, `SIGINT 后绝不能再发运动 HTTP 请求：${JSON.stringify(motionStepsAfterSigint)}`);
+      assert.equal(
+        steps.some((s) => s.scenario === "dryrun_jog_and_return_origin"),
+        false,
+        "后续点动场景绝不能启动",
+      );
+
+      // 模拟机线缆层：收到 0x18 停止字节，且停机字节之后模拟机收到 0 条运动指令、0 次恢复(~)与 0 次倍率字节
+      const snap = env.sim.snapshot();
+      const resetAfterSigint = snap.events.find((e) => e.type === "realtime" && e.byte === 0x18 && e.tsMs >= sigintAtMs - 100);
+      assert.ok(resetAfterSigint, `走边框清理须向模拟机发出 0x18 急停/停机：${JSON.stringify(snap.events.filter((e) => e.type === "realtime"))}`);
+      const resetIdx = snap.events.indexOf(resetAfterSigint);
+      const wireAfterStop = snap.events.slice(resetIdx + 1);
+      const motionLinesAfterStop = wireAfterStop.filter((e) => e.type === "line" && isMotionGcodeLine(e.line));
+      const resumeOrOverrideAfterStop = wireAfterStop.filter(
+        (e) => e.type === "realtime" && (e.byte === 0x7e || isOverrideRealtimeByte(e.byte)),
+      );
+      assert.equal(motionLinesAfterStop.length, 0, `停机后模拟机收到多余运动指令：${JSON.stringify(motionLinesAfterStop)}`);
+      assert.equal(resumeOrOverrideAfterStop.length, 0, `停机后模拟机收到恢复或倍率字节：${JSON.stringify(resumeOrOverrideAfterStop)}`);
+    } finally {
+      await env.close();
+    }
+  },
+);
+
+test(
+  "真实隔离 moss-host + sim-grbl：取消后续雕前 Ctrl+C（SIGINT）——绝不发 resume、模拟机零后续运动指令且报告醒目提示（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 15, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      const outDir = join(env.tempRoot, "out-sigint-before-resume");
+      const child = spawn(
+        process.execPath,
+        [
+          DRYRUN_BENCH_SCRIPT,
+          "--url", env.host.baseUrl,
+          "--runtime-dir", env.runtimeDir,
+          "--out-dir", outDir,
+          "--mode", "network",
+          "--host", "127.0.0.1",
+          "--telnet-port", String(env.sim.port),
+          "--scenario", "dryrun_cancel_and_resume,dryrun_jog_and_return_origin",
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += String(d); });
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      const exitPromise = waitForChildExit(child, 15_000);
+
+      // 等取消动作向模拟机发出 0x21 (FeedHold) 或 0x18 (SoftReset)，立即在续雕前送出 SIGINT
+      const cancelResetEvent = await waitForCondition(
+        () => env.sim.events.find((e) => e.type === "realtime" && (e.byte === 0x21 || e.byte === 0x18)),
+        15_000,
+        10,
+      );
+      assert.ok(cancelResetEvent, `未等到取消阶段的实时停机字节；stdout=${stdout} stderr=${stderr}`);
+      const sigintAtMs = Date.now();
+      child.kill("SIGINT");
+
+      const exit = await exitPromise;
+      assert.notEqual(exit.code, 0, `SIGINT 中止必须非 0 退出：${JSON.stringify(exit)}`);
+
+      const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
+      const summary = JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8"));
+      const steps = readStepsJsonl(outDir);
+
+      // 绝不发出 resume，也绝不启动后续点动场景
+      const resumeSteps = steps.filter((s) => s.route === "/api/workflow" && s.request?.action === "resume");
+      assert.equal(resumeSteps.length, 0, `SIGINT 后绝不能发出 resume：${JSON.stringify(resumeSteps)}`);
+      assert.equal(steps.some((s) => s.scenario === "dryrun_jog_and_return_origin"), false);
+      assert.equal(summary.interruptedSignal, "SIGINT");
+      assert.equal(summary.cleanup?.triggered, true);
+      assert.equal(summary.cleanup?.allConfirmedStopped, false, `取消作业在 stop-targets 中为 unknown，不得判停稳：${JSON.stringify(summary.cleanup)}`);
+      assert.match(reportMd, /机器可能仍在运动，请人工确认/, `报告须醒目提示人工确认：${reportMd.slice(0, 600)}`);
+
+      // 模拟机线缆层：取消软复位 0x18 之后，模拟机收到 0 条运动指令
+      const snap = env.sim.snapshot();
+      const lastReset = [...snap.events].reverse().find((e) => e.type === "realtime" && e.byte === 0x18);
+      assert.ok(lastReset, `取消流程应向模拟机发出 0x18：${JSON.stringify(snap.events.filter((e) => e.type === "realtime"))}`);
+      const wireAfterCancelReset = snap.events.slice(snap.events.indexOf(lastReset) + 1);
+      const motionLinesAfterCancel = wireAfterCancelReset.filter((e) => e.type === "line" && isMotionGcodeLine(e.line));
+      assert.equal(motionLinesAfterCancel.length, 0, `取消+SIGINT 后模拟机绝不得再收到运动指令：${JSON.stringify(motionLinesAfterCancel)}`);
+      assert.ok(sigintAtMs > 0);
+    } finally {
+      await env.close();
+    }
+  },
+);
+
+test(
+  "真实隔离 moss-host + sim-grbl：作业运行中断开模拟机——锁死后续场景、模拟机零后续运动指令且报告醒目提示（模拟机）",
+  { skip: !detectedHostBin && "未构建 moss-host 二进制" },
+  async () => {
+    const env = await setupIsolatedDryRunHost({ ackDelayMs: 15, profile: "fluidnc", maxFeedMmMin: 2000 });
+    try {
+      // 握手与开空跑完成后，再注入「执行第 6 行 G-code 时强制断开 TCP 连接」故障
+      env.sim.setFaults({ disconnectAfterLines: 6 });
+
+      const outDir = join(env.tempRoot, "out-sim-disconnect");
+      const res = await runDryRunBench({
+        url: env.host.baseUrl,
+        runtimeDir: env.runtimeDir,
+        outDir,
+        ...env.connOpts,
+        scenarios: ["dryrun_text_small", "dryrun_jog_and_return_origin"],
+        installSignalHandlers: false,
+        log: () => {},
+      });
+
+      assert.notEqual(res.exitCode, 0, "模拟机中途断开必须非 0 退出");
+      assert.equal(res.summary.scenarios.length, 1, `前序作业停机未确认后不得运行后续场景：${JSON.stringify(res.summary.scenarios)}`);
+      assert.equal(res.summary.scenarios[0].id, "dryrun_text_small");
+      assert.equal(res.summary.scenarios[0].status, "failed");
+      assert.equal(res.summary.cleanup?.triggered, true);
+      assert.equal(res.summary.cleanup?.allConfirmedStopped, false, `断连作业在 stop-targets 为 unknown，不得判停稳：${JSON.stringify(res.summary.cleanup)}`);
+      assert.ok(res.summary.motionLockReason, "断连后必须锁死后续运动请求");
+
+      const reportMd = readFileSync(join(outDir, "report.md"), "utf8");
+      assert.match(reportMd, /机器可能仍在运动，请人工确认/, `报告首部必须醒目标注人工确认：${reportMd.slice(0, 600)}`);
+
+      const steps = readStepsJsonl(outDir);
+      assert.equal(
+        steps.some((s) => s.scenario === "dryrun_jog_and_return_origin"),
+        false,
+        "后续点动场景绝不能发起任何请求",
+      );
+
+      // 模拟机线缆层：注入 disconnect 故障并断开连接之后，模拟机绝不再收到任何运动指令（含新连接）
+      const snap = env.sim.snapshot();
+      const faultEvent = snap.events.find((e) => e.type === "fault" && e.fault === "disconnect");
+      assert.ok(faultEvent, "应实际触发模拟机中途断开故障");
+      const disconnectEvent = snap.events.find((e) => e.type === "disconnect" && e.connId === faultEvent.connId);
+      assert.ok(disconnectEvent, "应记录原连接断开事件");
+      const wireAfterDisconnect = snap.events.slice(snap.events.indexOf(disconnectEvent) + 1);
+      const motionLinesAfterDisconnect = wireAfterDisconnect.filter((e) => e.type === "line" && isMotionGcodeLine(e.line));
+      const newConnMotion = snap.events.filter((e) => e.connId > faultEvent.connId && e.type === "line" && isMotionGcodeLine(e.line));
+      assert.equal(
+        motionLinesAfterDisconnect.length,
+        0,
+        `模拟机中途断开后绝不得再收到运动指令：${JSON.stringify(motionLinesAfterDisconnect)}`,
+      );
+      assert.equal(
+        newConnMotion.length,
+        0,
+        `模拟机中途断开后绝不得重连下发新运动指令：${JSON.stringify(newConnMotion)}`,
+      );
+    } finally {
+      await env.close();
+    }
+  },
+);
