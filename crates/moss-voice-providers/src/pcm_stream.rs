@@ -14,24 +14,25 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 /// 一句话合成的总上限
 pub(crate) const TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// 发出 `request` 并把 16 位小端单声道 PCM 逐块送给 `chunks`；播放端关闭（被打断）时立即停收。
-pub(crate) async fn stream_pcm16(
+/// 发出 `request` 并把 16 位小端单声道 PCM 逐块送给 `chunks`；返回上游真实 HTTP 状态码。
+pub(crate) async fn stream_pcm16_with_status(
     label: &str,
     sample_rate: u32,
     request: impl Future<Output = reqwest::Result<reqwest::Response>>,
     chunks: &UnboundedSender<Pcm>,
-) -> Result<(), ProviderError> {
+) -> Result<Option<u16>, ProviderError> {
     let timed_out =
         || ProviderError::with_category(DiagCategory::Network, format!("{label}等待声音超时"));
     let mut deadline = Instant::now() + IDLE_TIMEOUT;
     let response = tokio::select! {
         biased;
-        () = chunks.closed() => return Ok(()),
+        () = chunks.closed() => return Ok(None),
         response = tokio::time::timeout_at(deadline, request) => response,
     }
     .map_err(|_| timed_out())?
     .map_err(|error| describe_send_error(label, &error))?;
     let mut response = check_status(label, response).await?;
+    let http_status = response.status().as_u16();
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -49,7 +50,7 @@ pub(crate) async fn stream_pcm16(
     loop {
         let chunk = tokio::select! {
             biased;
-            () = chunks.closed() => return Ok(()),
+            () = chunks.closed() => return Ok(Some(http_status)),
             chunk = tokio::time::timeout_at(deadline, response.chunk()) => chunk,
         }
         .map_err(|_| timed_out())?
@@ -85,25 +86,28 @@ pub(crate) async fn stream_pcm16(
             format!("{label}没有返回声音"),
         ));
     }
-    Ok(())
+    Ok(Some(http_status))
 }
 
-/// 跑完一次流式合成并拼成整段声音。
-pub(crate) async fn collect_pcm<Fut>(
+/// 跑完一次流式合成并拼成整段声音，同时保留真实 HTTP 状态码。
+pub(crate) async fn collect_pcm_with_status<Fut>(
     sample_rate: u32,
     speak: impl FnOnce(UnboundedSender<Pcm>) -> Fut,
-) -> Result<Pcm, ProviderError>
+) -> Result<(Option<u16>, Pcm), ProviderError>
 where
-    Fut: Future<Output = Result<(), ProviderError>>,
+    Fut: Future<Output = Result<Option<u16>, ProviderError>>,
 {
     let (tx, mut rx) = unbounded_channel::<Pcm>();
-    speak(tx).await?;
+    let status = speak(tx).await?;
     let mut samples = Vec::new();
-    while let Some(part) = rx.recv().await {
-        samples.extend_from_slice(&part.samples);
+    while let Some(chunk) = rx.recv().await {
+        samples.extend_from_slice(&chunk.samples);
     }
-    Ok(Pcm {
-        samples,
-        sample_rate,
-    })
+    Ok((
+        status,
+        Pcm {
+            samples,
+            sample_rate,
+        },
+    ))
 }

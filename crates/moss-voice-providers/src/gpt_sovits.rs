@@ -644,10 +644,14 @@ impl GptSovitsTts {
         }
     }
 
-    async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
+    async fn speak(
+        &self,
+        text: &str,
+        chunks: &UnboundedSender<Pcm>,
+    ) -> Result<Option<u16>, ProviderError> {
         const LABEL: &str = "自建克隆语音合成";
         if chunks.is_closed() {
-            return Ok(());
+            return Ok(None);
         }
         let clean_text = text.trim();
         if clean_text.is_empty() {
@@ -685,7 +689,7 @@ impl GptSovitsTts {
         let send_budget = first_audio_deadline.saturating_duration_since(Instant::now());
         let response = tokio::select! {
             biased;
-            _ = chunks.closed() => return Ok(()),
+            _ = chunks.closed() => return Ok(None),
             res = tokio::time::timeout(send_budget, req.send()) => res,
         }
         .map_err(|_| {
@@ -709,12 +713,13 @@ impl GptSovitsTts {
         })?;
 
         let status = response.status();
+        let http_status = status.as_u16();
         if !status.is_success() {
             let err_budget =
                 CHUNK_IDLE_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
             let err_bytes = tokio::select! {
                 biased;
-                _ = chunks.closed() => return Ok(()),
+                _ = chunks.closed() => return Ok(None),
                 res = tokio::time::timeout(err_budget, read_body(LABEL, response, MAX_ERROR_BYTES)) => {
                     res.ok().and_then(Result::ok).unwrap_or_default()
                 }
@@ -724,7 +729,7 @@ impl GptSovitsTts {
                 .ok()
                 .and_then(|val| extract_json_error_message(&val))
                 .unwrap_or_else(|| raw_text.trim().to_owned());
-            return Err(classify_upstream_error(status.as_u16(), &msg, &self.model));
+            return Err(classify_upstream_error(http_status, &msg, &self.model));
         }
 
         let mut response = response;
@@ -761,7 +766,7 @@ impl GptSovitsTts {
 
             let next_chunk = tokio::select! {
                 biased;
-                _ = chunks.closed() => return Ok(()),
+                _ = chunks.closed() => return Ok(Some(http_status)),
                 res = tokio::time::timeout(wait_budget, response.chunk()) => res,
             }
             .map_err(|_| {
@@ -800,7 +805,7 @@ impl GptSovitsTts {
                 got_first_audio = true;
                 total_samples = total_samples.saturating_add(pcm.samples.len());
                 if chunks.send(pcm).is_err() {
-                    return Ok(());
+                    return Ok(Some(http_status));
                 }
             }
         }
@@ -815,35 +820,44 @@ impl GptSovitsTts {
         if let Some(flag) = &self.synthesized_once {
             flag.store(true, Ordering::Release);
         }
-        Ok(())
+        Ok(Some(http_status))
+    }
+
+    /// 槽位真测：合成并返回上游真实 HTTP 状态码。
+    pub async fn synthesize_with_status(
+        &self,
+        text: &str,
+    ) -> Result<(Option<u16>, Pcm), ProviderError> {
+        let (tx, mut rx) = unbounded_channel::<Pcm>();
+        let status = self.speak(text, &tx).await?;
+        drop(tx);
+        let mut merged = Vec::new();
+        let mut sample_rate = 0u32;
+        while let Some(part) = rx.recv().await {
+            if sample_rate == 0 {
+                sample_rate = part.sample_rate;
+            }
+            merged.extend_from_slice(&part.samples);
+        }
+        if merged.is_empty() || sample_rate == 0 {
+            return Err(ProviderError::with_category(
+                DiagCategory::Audio,
+                "自建克隆服务未返回有效音频",
+            ));
+        }
+        Ok((
+            status,
+            Pcm {
+                samples: merged,
+                sample_rate,
+            },
+        ))
     }
 }
 
 impl Tts for GptSovitsTts {
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
-        Box::pin(async move {
-            let (tx, mut rx) = unbounded_channel::<Pcm>();
-            self.speak(text, &tx).await?;
-            drop(tx);
-            let mut merged = Vec::new();
-            let mut sample_rate = 0u32;
-            while let Some(part) = rx.recv().await {
-                if sample_rate == 0 {
-                    sample_rate = part.sample_rate;
-                }
-                merged.extend_from_slice(&part.samples);
-            }
-            if merged.is_empty() || sample_rate == 0 {
-                return Err(ProviderError::with_category(
-                    DiagCategory::Audio,
-                    "自建克隆服务未返回有效音频",
-                ));
-            }
-            Ok(Pcm {
-                samples: merged,
-                sample_rate,
-            })
-        })
+        Box::pin(async move { self.synthesize_with_status(text).await.map(|(_, pcm)| pcm) })
     }
 
     fn synthesize_stream<'a>(
@@ -851,7 +865,7 @@ impl Tts for GptSovitsTts {
         text: &'a str,
         chunks: UnboundedSender<Pcm>,
     ) -> BoxFuture<'a, Result<(), ProviderError>> {
-        Box::pin(async move { self.speak(text, &chunks).await })
+        Box::pin(async move { self.speak(text, &chunks).await.map(|_| ()) })
     }
 
     fn model_name(&self) -> Option<String> {

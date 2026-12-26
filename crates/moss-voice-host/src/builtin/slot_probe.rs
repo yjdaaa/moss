@@ -210,7 +210,7 @@ async fn probe_asr(
     if pcm.samples.is_empty() {
         return Err(VoiceSlotProbeError::failed("识别测试音频无效"));
     }
-    match request.protocol {
+    let http_status = match request.protocol {
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
             let asr = OpenAiAsr::for_slot_probe(
                 &request.effective_url,
@@ -219,14 +219,15 @@ async fn probe_asr(
                 request.timeout,
             )
             .map_err(|err| from_provider(err, &api_key))?;
-            within(
+            let (status, _) = within(
                 request.timeout,
                 &api_key,
-                asr.transcribe(&pcm.samples, pcm.sample_rate),
+                asr.transcribe_with_status(&pcm.samples, pcm.sample_rate),
             )
             .await?;
+            Some(status)
         }
-        // 豆包走单次 WebSocket，没有 reqwest 自动重试。
+        // 豆包走单次 WebSocket，没有 HTTP 状态码也没有 reqwest 自动重试。
         ProviderProtocolFamily::DoubaoWs => {
             let asr = DoubaoAsr::new(&request.effective_url, &api_key, &request.model_id)
                 .map_err(|err| from_provider(err, &api_key))?;
@@ -236,8 +237,9 @@ async fn probe_asr(
                 asr.transcribe(&pcm.samples, pcm.sample_rate),
             )
             .await?;
+            None
         }
-        // Deepgram 走单次 WebSocket，没有 reqwest 自动重试。
+        // Deepgram 走单次 WebSocket，没有 HTTP 状态码也没有 reqwest 自动重试。
         ProviderProtocolFamily::Deepgram => {
             let asr = DeepgramAsr::new(&request.effective_url, &api_key, &request.model_id, &[])
                 .map_err(|err| from_provider(err, &api_key))?;
@@ -247,8 +249,9 @@ async fn probe_asr(
                 asr.transcribe(&pcm.samples, pcm.sample_rate),
             )
             .await?;
+            None
         }
-        // AssemblyAI 走单次 WebSocket，没有 reqwest 自动重试。
+        // AssemblyAI 走单次 WebSocket，没有 HTTP 状态码也没有 reqwest 自动重试。
         ProviderProtocolFamily::AssemblyAi => {
             let asr = AssemblyAiAsr::new(&request.effective_url, &api_key, &request.model_id, &[])
                 .map_err(|err| from_provider(err, &api_key))?;
@@ -258,14 +261,10 @@ async fn probe_asr(
                 asr.transcribe(&pcm.samples, pcm.sample_rate),
             )
             .await?;
+            None
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做语音识别测试")),
-    }
-    let http_status = matches!(
-        request.protocol,
-        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway
-    )
-    .then_some(200);
+    };
     Ok(VoiceSlotProbeResult {
         http_status,
         elapsed_ms: elapsed_ms(started),
@@ -283,7 +282,7 @@ async fn probe_tts(
     let api_key = request.api_key.clone().unwrap_or_default();
     let voice = probe_voice(request.protocol, &request.extras);
     let speed = request.extras.speed.unwrap_or(1.0).clamp(0.5, 2.0);
-    let pcm = match request.protocol {
+    let (http_status, pcm) = match request.protocol {
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
             let tts = OpenAiTts::for_slot_probe(
                 &request.effective_url,
@@ -294,7 +293,13 @@ async fn probe_tts(
                 request.timeout,
             )
             .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            let (status, pcm) = within(
+                request.timeout,
+                &api_key,
+                tts.synthesize_with_status("你好"),
+            )
+            .await?;
+            (Some(status), pcm)
         }
         ProviderProtocolFamily::DashScope => {
             let tts = DashscopeTts::for_slot_probe(
@@ -306,9 +311,14 @@ async fn probe_tts(
                 request.timeout,
             )
             .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            within(
+                request.timeout,
+                &api_key,
+                tts.synthesize_with_status("你好"),
+            )
+            .await?
         }
-        // 豆包走单次 WebSocket，认证头互斥，禁用连接复用重发且没有 reqwest 自动重试。
+        // 豆包走单次 WebSocket，认证头互斥，禁用连接复用重发，无 HTTP 状态码。
         ProviderProtocolFamily::DoubaoWs => {
             if voice.is_empty() {
                 return Err(VoiceSlotProbeError::failed("豆包合成需要填写音色"));
@@ -322,9 +332,10 @@ async fn probe_tts(
             )
             .map_err(|err| from_provider(err, &api_key))?
             .without_connection_reuse();
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            let pcm = within(request.timeout, &api_key, tts.synthesize("你好")).await?;
+            (None, pcm)
         }
-        // Edge 免密，单次 WebSocket，没有 reqwest 自动重试。
+        // Edge 免密，单次 WebSocket，无 HTTP 状态码。
         ProviderProtocolFamily::EdgeTts => {
             let voice = if voice.is_empty() {
                 default_registry_tts_voice(ProviderProtocolFamily::EdgeTts).to_owned()
@@ -333,7 +344,8 @@ async fn probe_tts(
             };
             let tts = EdgeTts::new(&request.effective_url, &voice, speed)
                 .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            let pcm = within(request.timeout, &api_key, tts.synthesize("你好")).await?;
+            (None, pcm)
         }
         ProviderProtocolFamily::GptSovits => {
             let prompt = request.extras.prompt_text.clone().unwrap_or_default();
@@ -347,7 +359,12 @@ async fn probe_tts(
                 request.timeout,
             )
             .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            within(
+                request.timeout,
+                &api_key,
+                tts.synthesize_with_status("你好"),
+            )
+            .await?
         }
         ProviderProtocolFamily::FishAudio => {
             let tts = FishTts::new(
@@ -358,7 +375,12 @@ async fn probe_tts(
                 speed,
             )
             .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            within(
+                request.timeout,
+                &api_key,
+                tts.synthesize_with_status("你好"),
+            )
+            .await?
         }
         ProviderProtocolFamily::ElevenLabs => {
             let tts = ElevenLabsTts::new(
@@ -369,21 +391,27 @@ async fn probe_tts(
                 speed,
             )
             .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+            within(
+                request.timeout,
+                &api_key,
+                tts.synthesize_with_status("你好"),
+            )
+            .await?
         }
         // Aura 只有英文音色，试听也用英文。
         ProviderProtocolFamily::Deepgram => {
             let tts = DeepgramTts::new(&request.effective_url, &api_key, &request.model_id, speed)
                 .map_err(|err| from_provider(err, &api_key))?;
-            within(request.timeout, &api_key, tts.synthesize("Hello")).await?
+            let (status, pcm) = within(
+                request.timeout,
+                &api_key,
+                tts.synthesize_with_status("Hello"),
+            )
+            .await?;
+            (Some(status), pcm)
         }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做朗读测试")),
     };
-    let http_status = (!matches!(
-        request.protocol,
-        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts
-    ))
-    .then_some(200);
     let audio_data_url = wav_data_url(&pcm)?;
     Ok(VoiceSlotProbeResult {
         http_status,

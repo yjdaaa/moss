@@ -1212,6 +1212,7 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
                 disable_http_retries: true,
                 skip_unbound_jev: true,
                 check_vram_conflict: true,
+                expected_registry_revision: None,
                 before_outbound: None,
             },
         )
@@ -2153,6 +2154,7 @@ fn item7_ws_slot_probe_returns_null_http_status_and_local_tts_error_reports_loca
                 disable_http_retries: true,
                 skip_unbound_jev: true,
                 check_vram_conflict: false,
+                expected_registry_revision: None,
                 before_outbound: None,
             },
         )
@@ -2735,7 +2737,7 @@ fn round2_s3_tts_bench_error_messages_are_scrubbed() {
     install_stub_tts_model(&builtin, "qwen3_tts_0_6b");
     let script = "#!/bin/sh\n\
          if [ \"$1\" = \"devices\" ]; then exit 0; fi\n\
-         printf '{\"type\":\"fatal\",\"error\":{\"message\":\"模型文件不存在：/Users/alice/secret_models/qwen.gguf\"}}\\n'\n";
+         printf '{\"type\":\"fatal\",\"error\":{\"message\":\"模型文件不存在：/Users/张三/Library/Application Support/MOSS/qwen.gguf\"}}\\n'\n";
     install_fake_speech_script(&builtin, script);
 
     let client = reqwest::blocking::Client::builder()
@@ -2753,7 +2755,10 @@ fn round2_s3_tts_bench_error_messages_are_scrubbed() {
     let body: Value = res.json().unwrap();
     let msg = body["message"].as_str().unwrap_or("");
     assert!(
-        !msg.contains("/Users/alice") && !msg.contains("secret_models"),
+        !msg.contains("/Users/")
+            && !msg.contains("张三")
+            && !msg.contains("Application Support")
+            && !msg.contains("qwen.gguf"),
         "S3：离线合成报错不得原样泄露完整本机路径：{msg}"
     );
     assert!(
@@ -3078,4 +3083,509 @@ fn round2_m4c_shutdown_window_disables_gate_before_cancel_and_preserves_disk_tok
     assert_eq!(st2["debug_inject"]["quota"]["reserved"], 0);
     assert_eq!(read_debug_token(temp.path()), token1);
     builtin2.shutdown();
+}
+
+#[test]
+fn round2_s1_mid_chain_registry_change_aborts_subsequent_cloud_outbound() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 生成合法 16 kHz 人声波形 WAV
+    let mut pcm = vec![0i16; 16_000];
+    for (i, sample) in pcm.iter_mut().enumerate().skip(1600).take(11_200) {
+        let t = i as f32 / 16_000.0;
+        *sample = ((t * 440.0 * std::f32::consts::TAU).sin() * 14_000.0) as i16;
+    }
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&pcm, 16_000);
+    let wav_b64 = moss_voice::models::encode_base64(&wav_bytes);
+
+    let llm_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mutate_on_asr = Arc::new(AtomicBool::new(true));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let fake_base = format!("http://{fake_addr}/v1");
+    let host_bg = host.clone();
+    let fake_base_bg = fake_base.clone();
+    let llm_hits_bg = llm_hits.clone();
+    let mutate_flag = mutate_on_asr.clone();
+    let wav_bg = wav_bytes.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && req_buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req_buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if first_line.contains("/audio/transcriptions") {
+                // 整链中途（ASR 执行期间）篡改账本绑定，触发 registry_revision 递增
+                if mutate_flag.swap(false, Ordering::SeqCst) {
+                    super::super::registry_bridge::test_bind_quick_slot(
+                        &host_bg,
+                        ModelSlotKind::VoiceLlm,
+                        ProviderProtocolFamily::LocalGateway,
+                        &fake_base_bg,
+                        None,
+                        "mutated-mid-chain-llm",
+                        moss_ai_protocol::registry::SlotExtras::default(),
+                    );
+                }
+                let body = r#"{"text":"你好，请简短回答"}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/chat/completions") {
+                llm_hits_bg.fetch_add(1, Ordering::SeqCst);
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到。\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.contains("/audio/speech") {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav_bg.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&wav_bg);
+            }
+        }
+    });
+
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_local.vad = false;
+    vs.builtin_local.asr = false;
+    vs.builtin_local.tts = false;
+    vs.builtin_local.jev_filter_enabled = false;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    for (slot, model) in [
+        (ModelSlotKind::VoiceAsr, "whisper-1"),
+        (ModelSlotKind::VoiceLlm, "initial-llm"),
+        (ModelSlotKind::VoiceTts, "tts-1"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let res = blocking_client()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/voice/chain-test"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "accept_cost": true,
+            "audio_wav_base64": wav_b64,
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        409,
+        "S1：整链中途账本变更必须中止后续云端外发并返回 409 config_changed，实际：{}",
+        res.status()
+    );
+    let body: Value = res.json().unwrap();
+    assert_eq!(body["error"], "config_changed", "{body}");
+    assert_eq!(
+        llm_hits.load(Ordering::SeqCst),
+        0,
+        "S1：整链中途改绑定后，后续大模型必须 0 外发"
+    );
+
+    // 桌面整链行为不变：即使中途账本变更，桌面按钮仍继续跑完不因 AI 修订锁中断
+    mutate_on_asr.store(true, Ordering::SeqCst);
+    let desktop_out = builtin
+        .chain_test(&serde_json::json!({"audio_wav_base64": wav_b64}))
+        .unwrap();
+    assert_eq!(
+        desktop_out["ok"], true,
+        "S1：桌面整链不受 AI 入口账本修订中止门禁影响：{desktop_out}"
+    );
+    assert!(llm_hits.load(Ordering::SeqCst) >= 1);
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_s4_path_redaction_covers_cjk_usernames_and_spaces() {
+    let cases = [
+        (
+            "模型文件不存在：/Users/张三/moss/data.json，请重试",
+            &["张三", "moss", "data.json", "/Users"][..],
+            &["模型文件不存在：", "<path>", "，请重试"][..],
+        ),
+        (
+            "读取 /Users/alice/Library/Application Support/MOSS/models/qwen.gguf 失败",
+            &["alice", "Application", "Support", "MOSS", "qwen.gguf"][..],
+            &["读取 ", "<path>"][..],
+        ),
+        (
+            r"找不到 C:\Users\张三\AppData\Local\My App\bin\speech.exe（错误 2）",
+            &["张三", "AppData", "My App", "speech.exe"][..],
+            &["找不到 ", "<path>", "（错误 2）"][..],
+        ),
+        (
+            r"加载 C:\Program Files (x86)\MOSS\a.bin，请检查",
+            &["Program Files", "(x86)", "MOSS", "a.bin"][..],
+            &["加载 ", "<path>", "，请检查"][..],
+        ),
+        (
+            "错误 (/home/李四/桌面/项目 文件/a.txt)",
+            &["李四", "桌面", "项目", "a.txt"][..],
+            &["(<path>)"][..],
+        ),
+    ];
+    for (raw, forbidden, required) in cases {
+        let out = scrub_and_truncate_debug_text(raw, 240);
+        for bad in forbidden {
+            assert!(
+                !out.contains(bad),
+                "S4：路径脱敏不得残留敏感片段 `{bad}`\n原文：{raw}\n结果：{out}"
+            );
+        }
+        for must in required {
+            assert!(
+                out.contains(must),
+                "S4：路径脱敏应保留上下文或 <path> `{must}`\n原文：{raw}\n结果：{out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn round2_s5_slot_probe_reports_real_http_status_not_hardcoded_200() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 所有 3 个槽位均让假上游返回真实的 HTTP 201 Created，验证后端传真实状态码而非写死 200
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&vec![1000i16; 3200], 16_000);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let wav_bg = wav_bytes.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && req_buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req_buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if first_line.contains("/chat/completions") {
+                let body = r#"{"choices":[{"message":{"content":"OK"}}]}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/audio/transcriptions") {
+                let body = r#"{"text":"你好"}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/audio/speech") {
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav_bg.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&wav_bg);
+            }
+        }
+    });
+
+    let fake_base = format!("http://{fake_addr}/v1");
+    for (slot, model) in [
+        (ModelSlotKind::DrawText, "draw-text-201"),
+        (ModelSlotKind::VoiceAsr, "whisper-201"),
+        (ModelSlotKind::VoiceTts, "tts-201"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+    let client = blocking_client();
+
+    for slot_name in ["draw_text", "voice_asr", "voice_tts"] {
+        let body: Value = client
+            .post(format!(
+                "http://127.0.0.1:{port}/debug/v1/ai/slots/{slot_name}/test"
+            ))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({"accept_cost": true}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(body["ok"], true, "{slot_name}: {body}");
+        assert_eq!(
+            body["http_status"], 201,
+            "S5：{slot_name} 必须返回真实状态码 201 而非写死的 200：{body}"
+        );
+    }
+
+    builtin.shutdown();
+}
+
+#[test]
+fn round2_s6_loopback_gateway_chain_steps_report_local_gateway_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let mut pcm = vec![0i16; 16_000];
+    for (i, sample) in pcm.iter_mut().enumerate().skip(1600).take(11_200) {
+        let t = i as f32 / 16_000.0;
+        *sample = ((t * 440.0 * std::f32::consts::TAU).sin() * 14_000.0) as i16;
+    }
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&pcm, 16_000);
+    let wav_b64 = moss_voice::models::encode_base64(&wav_bytes);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let wav_bg = wav_bytes.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && req_buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req_buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if first_line.contains("/audio/transcriptions") {
+                let body = r#"{"text":"你好，请简短回答"}"#.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            } else if first_line.contains("/chat/completions") {
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到。\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.contains("/audio/speech") {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav_bg.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&wav_bg);
+            }
+        }
+    });
+
+    let fake_base = format!("http://{fake_addr}/v1");
+    let settings_file = builtin.host.runtime_root.path.join("settings.json");
+    let mut vs = moss_voice::settings::load(&settings_file);
+    vs.builtin_local.vad = false;
+    vs.builtin_local.asr = false;
+    vs.builtin_local.tts = false;
+    vs.builtin_local.jev_filter_enabled = false;
+    moss_voice::settings::save(&settings_file, &vs).unwrap();
+    for (slot, model) in [
+        (ModelSlotKind::VoiceAsr, "whisper-gw"),
+        (ModelSlotKind::VoiceLlm, "llm-gw"),
+        (ModelSlotKind::VoiceTts, "tts-gw"),
+    ] {
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            slot,
+            ProviderProtocolFamily::LocalGateway,
+            &fake_base,
+            None,
+            model,
+            moss_ai_protocol::registry::SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
+
+    let st = builtin
+        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
+        .unwrap();
+    let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
+    let token = read_debug_token(temp.path());
+
+    // 计费与预扣判断不变（仍为 unknown、仍需预扣）
+    let manifest: Value = blocking_client()
+        .get(format!("http://127.0.0.1:{port}/debug/v1/manifest"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let chain_entry = manifest["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "ai.chain")
+        .unwrap();
+    assert_eq!(chain_entry["may_bill"], "unknown");
+    assert!(chain_entry["reserve"].as_u64().unwrap() > 0);
+
+    let body: Value = blocking_client()
+        .post(format!("http://127.0.0.1:{port}/debug/v1/voice/chain-test"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "accept_cost": true,
+            "audio_wav_base64": wav_b64,
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    let steps = body["steps"].as_array().unwrap();
+    let step_source = |k: &str| {
+        steps
+            .iter()
+            .find(|s| s["key"] == k)
+            .and_then(|s| s["source"].as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert_eq!(step_source("vad"), "local");
+    assert_eq!(
+        step_source("llm"),
+        "local_gateway",
+        "S6：本机回环网关上的大模型来源必须标为 local_gateway，而非 cloud：{body}"
+    );
+    assert_eq!(step_source("asr"), "local_gateway", "{body}");
+    assert_eq!(step_source("tts"), "local_gateway", "{body}");
+    assert!(
+        body["quota"]["reserved"].as_u64().unwrap() > 0,
+        "S6：本机网关预扣配额规则不变：{body}"
+    );
+
+    builtin.shutdown();
 }

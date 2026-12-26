@@ -154,11 +154,13 @@ pub(super) fn scrub_and_truncate_debug_text(raw: &str, max_chars: usize) -> Stri
     }
 }
 
-fn is_path_or_url_delimiter(ch: char) -> bool {
+fn is_url_delimiter(ch: char) -> bool {
     ch.is_whitespace()
+        || !ch.is_ascii()
         || matches!(
             ch,
             '"' | '\''
+                | '`'
                 | '('
                 | ')'
                 | '['
@@ -180,7 +182,41 @@ fn is_path_or_url_delimiter(ch: char) -> bool {
                 | '”'
                 | '‘'
                 | '’'
+                | '！'
+                | '？'
         )
+}
+
+fn is_hard_local_path_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        '\r' | '\n'
+            | '\t'
+            | '"'
+            | '\''
+            | '`'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '<'
+            | '>'
+            | ','
+            | ';'
+            | '（'
+            | '）'
+            | '，'
+            | '。'
+            | '；'
+            | '：'
+            | '、'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '！'
+            | '？'
+    )
 }
 
 fn match_url_prefix(rest: &str) -> bool {
@@ -194,61 +230,115 @@ fn match_url_prefix(rest: &str) -> bool {
 }
 
 fn match_local_path_prefix(rest: &str) -> bool {
-    for prefix in ["/Users/", "/home/", "/private/", "/var/", "/tmp/"] {
-        if rest.starts_with(prefix) {
+    let bytes = rest.as_bytes();
+    for prefix in [
+        b"/users/".as_slice(),
+        b"/home/",
+        b"/private/",
+        b"/var/",
+        b"/tmp/",
+        b"/opt/",
+        b"/applications/",
+        b"/volumes/",
+        b"/library/",
+    ] {
+        if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix) {
             return true;
         }
     }
-    let bytes = rest.as_bytes();
     bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
 }
 
-/// 扫描并替换任意位置（含中文冒号、括号、引号、等号粘连写法）的 URL、Unix 路径与 Windows 盘符路径。
+/// 消费一段本机路径（允许中文用户名/文件夹名、空格如 `Application Support` 以及路径内括号如 `Program Files (x86)\`），
+/// 遇到引号、换行、中英文句界标点或非路径括号即停，拿不准边界时宁可多遮以杜绝残留用户名或目录名。
+fn consume_local_path_span(rest: &str) -> usize {
+    let mut end = 0usize;
+    let mut iter = rest.char_indices().peekable();
+    while let Some((rel, ch)) = iter.next() {
+        if is_hard_local_path_boundary(ch) {
+            break;
+        }
+        if ch == ':' && rel >= 2 {
+            break;
+        }
+        if ch == ')' {
+            // 只有紧跟路径分隔符的 `)`（如 `Program Files (x86)\MOSS`）才留在路径内；否则结束（如 `(/home/张三/a.txt)`）
+            let next_is_sep = iter
+                .peek()
+                .is_some_and(|&(_, nch)| matches!(nch, '/' | '\\'));
+            if !next_is_sep {
+                break;
+            }
+        }
+        if ch == '(' {
+            // 仅当同一段内存在 `)` 紧跟 `/` 或 `\` 时才视作路径内括号（如 `Program Files (x86)\`），
+            // 否则在 `(` 前截停以保留 ` (os error 2)` 一类后缀说明
+            let tail = &rest[rel + 1..];
+            let has_path_paren = tail.find(')').is_some_and(|close_pos| {
+                let inside = &tail[..close_pos];
+                !inside.chars().any(is_hard_local_path_boundary)
+                    && tail[close_pos + 1..].starts_with(['/', '\\'])
+            });
+            if !has_path_paren {
+                break;
+            }
+        }
+        end = rel + ch.len_utf8();
+    }
+    // 去掉紧贴边界符号前的尾随空格（如 `open <path> (os error 2)` 保留 ` (` 前空格）
+    while end > 0 && rest.as_bytes()[end - 1] == b' ' {
+        end -= 1;
+    }
+    end
+}
+
+/// 扫描并替换任意位置（含中文冒号、括号、引号、中文用户名与空格目录名）的 URL、Unix 路径与 Windows 盘符路径。
 fn strip_urls_and_local_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut idx = 0usize;
     while idx < input.len() {
         let rest = &input[idx..];
-        let replacement = if match_url_prefix(rest) {
-            Some("<url>")
-        } else if match_local_path_prefix(rest) {
+        if match_url_prefix(rest) {
+            out.push_str("<url>");
+            let mut end = 0usize;
+            for (rel, ch) in rest.char_indices() {
+                if is_url_delimiter(ch) {
+                    break;
+                }
+                end = rel + ch.len_utf8();
+            }
+            if end == 0 {
+                let ch = rest.chars().next().unwrap();
+                idx += ch.len_utf8();
+            } else {
+                idx += end;
+            }
+            continue;
+        }
+        if match_local_path_prefix(rest) {
             // 避免把英文字母单词中间的 "a:/..." 误判（要求前一个字符不是 ASCII 字母数字）
             let prev_alnum = out
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_ascii_alphanumeric());
-            if rest.as_bytes()[0].is_ascii_alphabetic() && prev_alnum {
-                None
-            } else {
-                Some("<path>")
-            }
-        } else {
-            None
-        };
-        if let Some(tag) = replacement {
-            out.push_str(tag);
-            // 吃掉 URL/路径本体，直到空白或定界标点（或非 ASCII 汉字粘连）
-            let mut end = idx;
-            for (rel, ch) in rest.char_indices() {
-                if is_path_or_url_delimiter(ch) || !ch.is_ascii() {
-                    break;
+            if !(rest.as_bytes()[0].is_ascii_alphabetic() && prev_alnum) {
+                out.push_str("<path>");
+                let span = consume_local_path_span(rest);
+                if span == 0 {
+                    let ch = rest.chars().next().unwrap();
+                    idx += ch.len_utf8();
+                } else {
+                    idx += span;
                 }
-                end = idx + rel + ch.len_utf8();
+                continue;
             }
-            if end == idx {
-                let ch = rest.chars().next().unwrap();
-                idx += ch.len_utf8();
-            } else {
-                idx = end;
-            }
-        } else {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            idx += ch.len_utf8();
         }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        idx += ch.len_utf8();
     }
     out
 }
@@ -1662,6 +1752,12 @@ impl BuiltinVoice {
         // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道（均在预扣前）
         let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
 
+        // 先锁定账本修订号再估算费用计划，防止估算到外发以及整链中途改绑定导致超预扣
+        let expected_rev = self.host.db.lock().ok().and_then(|db| {
+            read_registry_snapshot(&db)
+                .ok()
+                .map(|s| s.registry_revision)
+        });
         let has_recording = raw_audio.is_some();
         let (available, unavailable_reason, next_step, may_bill, reserve) = self
             .preview_chain_test_plan(
@@ -1694,11 +1790,6 @@ impl BuiltinVoice {
         }
 
         // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号与语音设置未发生并发漂移。
-        let expected_rev = self.host.db.lock().ok().and_then(|db| {
-            read_registry_snapshot(&db)
-                .ok()
-                .map(|s| s.registry_revision)
-        });
         let expected_settings_json = serde_json::to_string(&settings).ok();
         let quota_slot: Arc<Mutex<Option<Result<DebugQuotaSnapshot, DebugApiReject>>>> =
             Arc::new(Mutex::new(None));
@@ -1762,6 +1853,7 @@ impl BuiltinVoice {
                     disable_http_retries: true,
                     skip_unbound_jev: true,
                     check_vram_conflict: true,
+                    expected_registry_revision: expected_rev,
                     before_outbound: Some(before_outbound),
                 },
             )

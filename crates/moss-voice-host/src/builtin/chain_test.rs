@@ -32,6 +32,8 @@ pub(super) struct ChainTestOptions {
     pub(super) skip_unbound_jev: bool,
     /// 是否执行重型本地合成显存冲突预检（桌面 `false` 保持原行为不变；AI 调试入口 `true`，全仓仅此一处检查）。
     pub(super) check_vram_conflict: bool,
+    /// AI 调试入口锁定的统一账本修订号：每次云端外发前复核未变更，变更即 409 `config_changed` 中止；桌面为 `None`。
+    pub(super) expected_registry_revision: Option<u64>,
     /// 在完成显存冲突预检后、任何本地进程启动与上游外发前执行的钩子（AI 调试入口用于原子预扣配额）。
     pub(super) before_outbound: Option<Box<dyn FnOnce() -> Result<(), CenterError>>>,
 }
@@ -46,8 +48,17 @@ impl ChainTestOptions {
             disable_http_retries: false,
             skip_unbound_jev: false,
             check_vram_conflict: false,
+            expected_registry_revision: None,
             before_outbound: None,
         }
+    }
+}
+
+fn remote_step_source(is_loopback: bool) -> &'static str {
+    if is_loopback {
+        "local_gateway"
+    } else {
+        "cloud"
     }
 }
 
@@ -561,6 +572,25 @@ impl BuiltinVoice {
 
     /// 整条语音链路端到端连贯试跑（内部完整入口，支持桌面默认与 AI 调试入口选项）：
     /// `测试录音 → 1. 拾音判停 → 2. 语音识别 → 3. Jev 粗筛 → 4. 大模型回复 → 5. 语音合成`。
+    fn ensure_chain_registry_revision(&self, expected: Option<u64>) -> Result<(), CenterError> {
+        let Some(expected_rev) = expected else {
+            return Ok(());
+        };
+        let current_rev = self.host.db.lock().ok().and_then(|db| {
+            laser_runtime::provider_registry::read_registry_snapshot(&db)
+                .ok()
+                .map(|snap| snap.registry_revision)
+        });
+        if current_rev != Some(expected_rev) {
+            return Err(CenterError::new(
+                "config_changed",
+                409,
+                "整链测试途中模型供应商账本已变更，已中止后续云端外发",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn run_chain_test_with_options(
         &self,
         input: &Value,
@@ -758,16 +788,22 @@ impl BuiltinVoice {
             StepIdentity::cloud_only()
         };
 
+        enum BuildMainTtsErr {
+            Message(String),
+            Abort(CenterError),
+        }
         // 提前构造主 TTS（第 5 棒必用；免麦模式下第 0 棒也可借它生成真实中文人声种子录音）
         let local_tts_taken = local_parts.tts.take();
         let build_main_tts =
-            || -> Result<(Arc<dyn Tts>, String, Option<String>, StepIdentity), String> {
+            || -> Result<(Arc<dyn Tts>, String, Option<String>, StepIdentity), BuildMainTtsErr> {
                 if colab_takes_tts && let Some((c, c_key)) = colab.as_ref() {
                     let mut tts =
                         OpenAiTts::new(&c.url, c_key, &c.tts_model, &c.tts_voice, c.tts_speed)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| BuildMainTtsErr::Message(e.to_string()))?;
                     if opts.disable_http_retries {
-                        tts = tts.without_http_retries().map_err(|e| e.to_string())?;
+                        tts = tts
+                            .without_http_retries()
+                            .map_err(|e| BuildMainTtsErr::Message(e.to_string()))?;
                     }
                     return Ok((
                         Arc::new(tts),
@@ -803,7 +839,7 @@ impl BuiltinVoice {
                                     StepIdentity::local(Some("local_fallback".into())),
                                 )
                             })
-                            .ok_or(error.message),
+                            .ok_or(BuildMainTtsErr::Message(error.message)),
                     };
                 }
                 if experience.tts && missing_tts.is_none() {
@@ -812,9 +848,9 @@ impl BuiltinVoice {
                         .map(|s| s.label)
                         .unwrap_or(experience.tts_model.as_str());
                     let Some(t) = local_tts_taken.as_ref() else {
-                        return Err(format!(
+                        return Err(BuildMainTtsErr::Message(format!(
                             "本地语音合成模型“{label}”尚未下载：请到下方“本地模型”下载，或在顶部切换为云端"
-                        ));
+                        )));
                     };
                     return Ok((
                         t.clone(),
@@ -823,6 +859,8 @@ impl BuiltinVoice {
                         StepIdentity::local(Some(experience.tts_model.clone())),
                     ));
                 }
+                self.ensure_chain_registry_revision(opts.expected_registry_revision)
+                    .map_err(BuildMainTtsErr::Abort)?;
                 match self.resolve_cloud_voice_tts_detailed(None, opts.disable_http_retries) {
                     Ok(Some(resolved)) => Ok((
                         resolved.tts,
@@ -832,21 +870,28 @@ impl BuiltinVoice {
                             provider_id: Some(resolved.provider_id),
                             provider_name: Some(resolved.provider_name),
                             model_id: Some(resolved.model_id),
-                            source: Some("cloud"),
+                            source: Some(remote_step_source(resolved.is_loopback)),
                         },
                     )),
                     Ok(None) => {
                         if let Some(label) = &missing_tts {
-                            return Err(format!(
+                            return Err(BuildMainTtsErr::Message(format!(
                                 "本地语音合成模型“{label}”尚未下载，云端语音合成也未配置：请到下方“本地模型”下载，或在统一模型供应商账本绑定语音合成"
-                            ));
+                            )));
                         }
-                        Err("云端语音合成尚未配置：请在统一模型供应商账本绑定语音合成，或在顶部切换为本地模型".into())
+                        Err(BuildMainTtsErr::Message(
+                            "云端语音合成尚未配置：请在统一模型供应商账本绑定语音合成，或在顶部切换为本地模型"
+                                .into(),
+                        ))
                     }
-                    Err(err) => Err(err.message),
+                    Err(err) => Err(BuildMainTtsErr::Message(err.message)),
                 }
             };
-        let main_tts = build_main_tts();
+        let main_tts = match build_main_tts() {
+            Ok(quad) => Ok(quad),
+            Err(BuildMainTtsErr::Abort(err)) => return Err(err),
+            Err(BuildMainTtsErr::Message(msg)) => Err(msg),
+        };
         let fallback_seed_tts = local_parts.fallback_tts.take();
 
         // ---------------- 第 0 棒：准备 16 kHz 单声道测试录音 ----------------
@@ -864,19 +909,28 @@ impl BuiltinVoice {
             tracker.input_audio_url = Some(data_url);
             framed
         } else {
-            let seed_tts: Arc<dyn Tts> = match (&main_tts, &fallback_seed_tts) {
-                (Ok((t, _, _, _)), _) => t.clone(),
-                (Err(_), Some(fb)) => fb.clone(),
+            let (seed_tts, seed_is_remote): (Arc<dyn Tts>, bool) = match (
+                &main_tts,
+                &fallback_seed_tts,
+            ) {
+                (Ok((t, _, _, id)), _) => (
+                    t.clone(),
+                    matches!(id.source, Some("cloud" | "local_gateway" | "colab")),
+                ),
+                (Err(_), Some(fb)) => (fb.clone(), false),
                 (Err(err_msg), None) => {
                     return Ok(tracker.fail_seed(
-                        0,
-                        err_msg.as_str(),
-                        format!(
-                            "无法生成免麦测试人声（{err_msg}）；请先配置好语音合成，或直接点「更多 → 用麦克风试跑」测试前四步"
-                        ),
-                    ));
+                            0,
+                            err_msg.as_str(),
+                            format!(
+                                "无法生成免麦测试人声（{err_msg}）；请先配置好语音合成，或直接点「更多 → 用麦克风试跑」测试前四步"
+                            ),
+                        ));
                 }
             };
+            if seed_is_remote {
+                self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
+            }
             let seed_ctl = crate::block_on(await_with_control(
                 seed_tts.synthesize(&prompt_text),
                 cancel_rx.clone(),
@@ -923,10 +977,12 @@ impl BuiltinVoice {
 
         if experience.jev_filter_enabled
             && moss_voice::settings::canonical_local_jev_model(&experience.jev_model).is_none()
-            && let Err(err) = self.preconnect_voice_jev()
         {
-            // 此处只预连。识别完成后仍按当时的账本重新解析目标和密钥。
-            laser_runtime::app_log::warn("moss-voice", format!("Jev 预连已跳过：{}", err.code));
+            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
+            if let Err(err) = self.preconnect_voice_jev() {
+                // 此处只预连。识别完成后仍按当时的账本重新解析目标和密钥。
+                laser_runtime::app_log::warn("moss-voice", format!("Jev 预连已跳过：{}", err.code));
+            }
         }
 
         tracker.prepare_ms = Some(started_all.elapsed().as_millis() as u64);
@@ -1124,6 +1180,7 @@ impl BuiltinVoice {
                 StepIdentity::local(Some(experience.asr_model.clone())),
             )
         } else {
+            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
             match self.resolve_cloud_voice_asr_detailed(&hotwords, opts.disable_http_retries) {
                 Ok(Some(resolved)) => {
                     streaming_asr = resolved.streaming_asr;
@@ -1135,7 +1192,7 @@ impl BuiltinVoice {
                             provider_id: Some(resolved.provider_id),
                             provider_name: Some(resolved.provider_name),
                             model_id: Some(resolved.model_id),
-                            source: Some("cloud"),
+                            source: Some(remote_step_source(resolved.is_loopback)),
                         },
                     )
                 }
@@ -1325,12 +1382,14 @@ impl BuiltinVoice {
                     JevInit::Ready(filter, id_info)
                 }
             } else {
+                self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
                 match self.resolve_cloud_voice_jev() {
                     Ok(Some(RegistryCloudJev {
                         provider_id,
                         provider_name,
                         endpoint,
                         model,
+                        is_loopback,
                         allow_anonymous_loopback,
                         secret_reader,
                     })) => {
@@ -1338,7 +1397,7 @@ impl BuiltinVoice {
                             provider_id: Some(provider_id),
                             provider_name: Some(provider_name),
                             model_id: Some(model.clone()),
-                            source: Some("cloud"),
+                            source: Some(remote_step_source(is_loopback)),
                         };
                         let mut client =
                             OpenRouterDecisionClient::with_endpoint(endpoint, secret_reader, model)
@@ -1542,6 +1601,9 @@ impl BuiltinVoice {
 
         // ---------------- 第 4 棒：4. 大模型回复 (LLM) ----------------
         let llm_started = std::time::Instant::now();
+        if colab.is_none() {
+            self.ensure_chain_registry_revision(opts.expected_registry_revision)?;
+        }
         let (llm_url, llm_key, llm_model, llm_label, llm_identity) =
             match self.resolve_voice_llm(colab.as_ref()) {
                 Ok(Some(resolved)) => (
@@ -1553,7 +1615,11 @@ impl BuiltinVoice {
                         provider_id: resolved.provider_id,
                         provider_name: resolved.provider_name,
                         model_id: Some(resolved.model),
-                        source: Some(if colab.is_some() { "colab" } else { "cloud" }),
+                        source: Some(if colab.is_some() {
+                            "colab"
+                        } else {
+                            remote_step_source(resolved.is_loopback)
+                        }),
                     },
                 ),
                 Ok(None) => {
@@ -1796,7 +1862,12 @@ impl BuiltinVoice {
             sentences_to_speak.truncate(max_sentences.max(1));
         }
         let sentence_count = sentences_to_speak.len();
+        let tts_is_remote = matches!(tts_identity.source, Some("cloud" | "local_gateway"));
         let mut tts_first_chunk_ms: Option<u64> = None;
+        enum TtsLoopErr {
+            Provider(moss_voice_providers::ProviderError),
+            Abort(CenterError),
+        }
         let tts_ctl = crate::block_on(await_with_control(
             async {
                 use moss_voice_server::audio::{
@@ -1806,6 +1877,10 @@ impl BuiltinVoice {
                 let mut merged_samples: Vec<i16> = Vec::new();
                 let mut out_rate: u32 = 0;
                 for sentence in &sentences_to_speak {
+                    if tts_is_remote {
+                        self.ensure_chain_registry_revision(opts.expected_registry_revision)
+                            .map_err(TtsLoopErr::Abort)?;
+                    }
                     let (chunks_tx, mut chunks_rx) =
                         tokio::sync::mpsc::unbounded_channel::<moss_voice_providers::Pcm>();
                     let synth_fut = tts_provider.synthesize_stream(sentence, chunks_tx);
@@ -1839,7 +1914,7 @@ impl BuiltinVoice {
                     };
                     let (synth_res, (mut clause_samples, clause_rate, first_chunk_at)) =
                         tokio::join!(synth_fut, collect_fut);
-                    synth_res?;
+                    synth_res.map_err(TtsLoopErr::Provider)?;
                     if tts_first_chunk_ms.is_none() {
                         tts_first_chunk_ms = first_chunk_at;
                     }
@@ -1859,7 +1934,7 @@ impl BuiltinVoice {
                     fade_tail_i16(&mut clause_samples, out_rate, BOUNDARY_FADE_MS);
                     merged_samples.extend_from_slice(&clause_samples);
                 }
-                Ok::<_, moss_voice_providers::ProviderError>(moss_voice_providers::Pcm {
+                Ok::<_, TtsLoopErr>(moss_voice_providers::Pcm {
                     samples: merged_samples,
                     sample_rate: out_rate,
                 })
@@ -1870,6 +1945,7 @@ impl BuiltinVoice {
         let tts_is_fallback = tts_diag_tag.is_none();
         let reply_pcm = match tts_ctl {
             AwaitControl::Cancelled => return Err(cancelled_center_error()),
+            AwaitControl::Ready(Err(TtsLoopErr::Abort(err))) => return Err(err),
             AwaitControl::TimedOut => {
                 let tts_ms = tts_started.elapsed().as_millis() as u64;
                 let msg = "语音合成超时（超出整链总时限）";
@@ -1899,7 +1975,7 @@ impl BuiltinVoice {
                     msg,
                 ));
             }
-            AwaitControl::Ready(Err(e)) => {
+            AwaitControl::Ready(Err(TtsLoopErr::Provider(e))) => {
                 let tts_ms = tts_started.elapsed().as_millis() as u64;
                 let category = provider_error_to_category(&e);
                 let msg = e.to_string();

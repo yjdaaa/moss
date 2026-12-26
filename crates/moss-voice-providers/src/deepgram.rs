@@ -376,6 +376,35 @@ impl DeepgramTts {
             speed,
         })
     }
+    /// 槽位真测：合成并返回上游真实 HTTP 状态码。
+    pub async fn synthesize_with_status(&self, text: &str) -> Result<(u16, Pcm), ProviderError> {
+        let response = self
+            .client
+            .post(&self.url)
+            .header(reqwest::header::AUTHORIZATION, self.auth.clone())
+            .timeout(SPEAK_TIMEOUT)
+            .json(&serde_json::json!({"text": text}))
+            .send()
+            .await
+            .map_err(|error| describe_send_error(SPEAK_LABEL, &error))?;
+        let response = check_status(SPEAK_LABEL, response).await?;
+        let http_status = response.status().as_u16();
+        let pcm = crate::wav::decode_wav(&read_body(SPEAK_LABEL, response, MAX_AUDIO_BYTES).await?)
+            .map_err(|error| {
+                ProviderError::with_category(
+                    DiagCategory::Audio,
+                    format!("{SPEAK_LABEL}返回的不是可播放的 WAV 声音"),
+                )
+                .detail(error.to_string())
+            })?;
+        if pcm.samples.is_empty() {
+            return Err(ProviderError::with_category(
+                DiagCategory::Audio,
+                format!("{SPEAK_LABEL}没有返回声音"),
+            ));
+        }
+        Ok((http_status, pcm))
+    }
 }
 
 impl Tts for DeepgramTts {
@@ -384,34 +413,7 @@ impl Tts for DeepgramTts {
     }
 
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
-        Box::pin(async move {
-            let response = self
-                .client
-                .post(&self.url)
-                .header(reqwest::header::AUTHORIZATION, self.auth.clone())
-                .timeout(SPEAK_TIMEOUT)
-                .json(&serde_json::json!({"text": text}))
-                .send()
-                .await
-                .map_err(|error| describe_send_error(SPEAK_LABEL, &error))?;
-            let response = check_status(SPEAK_LABEL, response).await?;
-            let pcm =
-                crate::wav::decode_wav(&read_body(SPEAK_LABEL, response, MAX_AUDIO_BYTES).await?)
-                    .map_err(|error| {
-                    ProviderError::with_category(
-                        DiagCategory::Audio,
-                        format!("{SPEAK_LABEL}返回的不是可播放的 WAV 声音"),
-                    )
-                    .detail(error.to_string())
-                })?;
-            if pcm.samples.is_empty() {
-                return Err(ProviderError::with_category(
-                    DiagCategory::Audio,
-                    format!("{SPEAK_LABEL}没有返回声音"),
-                ));
-            }
-            Ok(pcm)
-        })
+        Box::pin(async move { self.synthesize_with_status(text).await.map(|(_, pcm)| pcm) })
     }
 
     fn model_name(&self) -> Option<String> {
