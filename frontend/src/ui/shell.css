@@ -429,49 +429,6 @@ html.is-keyboard-open .m-tabbar {
   display: none;
 }
 
-/* ---------- 过渡期旧页面容器（.m-legacy） ---------- */
-.m-legacy-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 20px;
-  background: var(--m-bg);
-  border-bottom: 1px solid var(--m-line);
-}
-
-.m-legacy-bar-title {
-  font-size: var(--m-fs-16);
-  font-weight: 600;
-  color: var(--m-ink);
-}
-
-.m-legacy-bar-actions {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-html.is-phone .m-legacy-bar {
-  padding: 6px 16px;
-}
-
-.m-legacy-frame {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.m-legacy-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: 12px 16px 32px;
-}
-
-html.is-phone .m-legacy-body {
-  padding: 8px 10px 24px;
-}
-
 /* 画板常驻层在新外壳内铺满剩余视口高度，切走时连带 body 上的弹窗一起隐藏 */
 #draw-keepalive.m-draw-keepalive:not([aria-hidden="true"]) {
   flex: 1 1 0;
@@ -481,52 +438,6 @@ html.is-phone .m-legacy-body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-/* 手机竖屏下隐藏旧工作台里仅电脑端需要的卡片布局锁 */
-html.is-handset .m-legacy .wb-layout-actions {
-  display: none;
-}
-
-/* 手机横放数字孪生：确保 3D 视口之外留出充足的可滑动区域 */
-html.is-phone-landscape .m-legacy .twin-stage-wrap {
-  max-height: calc(100dvh - var(--ob-top-h, 48px) - 44px - env(safe-area-inset-bottom, 0px) - 48px);
-}
-
-/* 过渡期旧任务浮层与小智小窗保持深底高对比文字，避免浅色主题下继承黑字落在深灰玻璃上 */
-.m-shell .float-dock-stack {
-  color: var(--ob-ink);
-  color-scheme: dark;
-}
-
-.m-shell .float-dock-stack :is(.job-dock, .voice-dock) {
-  background: var(--ob-bg-2, var(--ob-bg));
-  color: var(--ob-ink);
-}
-
-/* 兼容旧页面里的右侧/右下角浮层与提示栈位置，避免遮挡急停与手机底栏 */
-html.is-phone .m-shell .float-dock-stack {
-  bottom: calc(var(--m-h-tabs) + 8px);
-}
-
-html.is-phone-landscape .m-shell .float-dock-stack {
-  bottom: calc(48px + env(safe-area-inset-bottom, 0px) + 6px);
-}
-
-html.is-phone.is-keyboard-open .m-shell .float-dock-stack {
-  bottom: 8px;
-}
-
-.m-shell .alert-stack {
-  top: max(calc(var(--ob-top-bottom, var(--m-h-top)) + 8px), var(--estop-safe-top, 72px));
-}
-
-/* 设备与设置子页里的内嵌旧组件卡片（如 PhoneLinkSection、ExportSettingsSection、ProcessTraceSection） */
-.m-legacy-embed {
-  border-radius: var(--m-r-card);
-  padding: 14px 16px;
-  overflow: hidden;
-  margin-bottom: 18px;
 }
 
 .m-sub-actions {

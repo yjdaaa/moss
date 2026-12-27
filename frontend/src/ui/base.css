@@ -20,13 +20,6 @@ html.is-phone .m-ui {
   font-size: var(--m-fs-16);
 }
 
-/* 过渡期在新页面里嵌入旧组件时的隔离容器 */
-.m-legacy {
-  color-scheme: dark;
-  background: var(--ob-bg);
-  color: var(--ob-ink);
-}
-
 .m-ui,
 .m-ui *,
 .m-ui *::before,
@@ -137,9 +130,9 @@ html.is-phone .m-ui {
 
 @media (prefers-reduced-motion: reduce) {
   .m-ui,
-  .m-ui :where(:not(.m-legacy, .m-legacy *)),
-  .m-ui :where(:not(.m-legacy, .m-legacy *))::before,
-  .m-ui :where(:not(.m-legacy, .m-legacy *))::after {
+  .m-ui *,
+  .m-ui *::before,
+  .m-ui *::after {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;
