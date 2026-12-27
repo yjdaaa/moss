@@ -107,10 +107,6 @@
       "kind": "prod",
       "max_lines": 2847
     },
-    "crates/laser-api/src/send.rs": {
-      "kind": "prod",
-      "max_lines": 2619
-    },
     "crates/laser-api/src/server.rs": {
       "kind": "prod",
       "max_lines": 1250
