@@ -3,7 +3,7 @@
 仓库级唯一规则源，供 Antigravity (agy)、Codex、Claude Code、Cursor 等工具共用，其他文档只引用本文件。这里只写从代码里看不出来的约定；能由脚本保证的规则交给脚本（`scripts/verify.mjs`、`scripts/check-*.mjs`、`.githooks/`、CI），不在这里重复。
 
 - 增删改 MCP 工具、Tauri 命令、数据库迁移或前端弹窗前，先读 [`standards.md`](docs/developer/standards.md)。
-- 改 `laser-device`、`laser-api`（发送门禁 / 审批 / CORS）、`laser-host`、`moss-voice-server`、`moss-mcp-client` 或 `apps/desktop/src-tauri` 前，先读 [`safety.md`](docs/developer/safety.md)。这些代码直接驱动激光机，出错会伤人或损坏设备。
+- 改 `laser-device`、`laser-api`（发送门禁 / 审批 / CORS）、`laser-host`、`moss-voice-server`、`moss-voice-host`、`moss-mcp-client`、`apps/desktop/src-tauri` 或 `frontend` 前，先读对应模块目录的 `AGENTS.md` 及对应 `docs/developer/safety/<模块>.md`（跨模块改动要把涉及的几份都读完）；总入口见 [`safety.md`](docs/developer/safety.md)。这些代码直接驱动激光机或涉及本地特权与隐私，出错会伤人、损坏设备或越权。
 - AI 自主测试模型、语音链路、激光或界面前，先读 [`moss-test`](.agents/skills/moss-test/SKILL.md) 并通过 `node scripts/ai-test.mjs` 执行（单测 / lint / 构建仍走 `scripts/verify.mjs`）。
 
 ## 项目

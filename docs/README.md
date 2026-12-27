@@ -1,6 +1,6 @@
 # MOSS 文档索引
 
-文档与代码不一致时以代码和测试为准，并顺手修文档。仓库规则只在根目录 [`AGENTS.md`](../AGENTS.md)。
+文档与代码不一致时以代码和测试为准，并顺手修文档。仓库级规则在根目录 [`AGENTS.md`](../AGENTS.md)，8 个高风险模块另附本地 `AGENTS.md` / `CLAUDE.md`。
 
 ## 用户
 
@@ -15,10 +15,10 @@
 - [AI 自主测试手册](../.agents/skills/moss-test/SKILL.md)：统一命令 `scripts/ai-test.mjs` 的选测、前提核查、费用与真机确认、归因与真实性要求（含 `laser.geometry` 激光图形几何比对；单测 / lint / 构建见 `scripts/verify.mjs`）。
 - [激光自主测试说明](../scripts/laser-bench/README.md)：L0 模拟机、图形几何比对（画板 / SVG / 文字 / 图片）、L1 真机只读核对与 L2 真机空跑边界及归档结构。
 - [构建回执](developer/build-receipts.md)：阶段收尾与交付构建的时间、大小、SHA-256。
-- [安全入口](developer/safety.md)：改高风险代码前必读。运行时现实、高风险类别、完整发送链路的每一道门禁、已知未接线项、测试与提示词同步要求。
-- [Web API 契约](developer/api-contracts.md)：`/api/*` 与 `/v1/*` 路由的请求、响应、错误码与鉴权规则。
+- [安全入口](developer/safety.md)：改高风险代码前必读。总入口保留 §1–§2、§5–§6 与全章节索引表，§3 与 §4（含 §4.1–§4.14）按业务域拆至 `developer/safety/`（`laser.md`、`voice.md`、`agent-home.md`、`desktop.md`、`camera.md`、`ai-providers.md`）。
+- [Web API 契约](developer/api-contracts.md)：总索引与路由映射表，正文按 8 个业务域拆至 `developer/api-contracts/`（通用约定、开刻与设备、材料与试刻、画板、模型供应商、小智语音、摄像头、桌面命令）。
 - [数据库结构](developer/db-schema.md)：SQLite 表、schema 版本与材料库 JSON 冻结格式。
-- [前端行为契约](developer/frontend-behavior.md)：路由、状态词表与发送覆盖层映射、`localStorage` 键、必须保留的交互行为。
+- [前端行为契约](developer/frontend-behavior.md)：总索引与章节映射表，正文按前端功能目录拆至 `developer/frontend-behavior/`（路由与外壳、开刻与审批、画板、材料实验室、数字孪生、小智、AI 中心、导出与全局提示）。
 - [功能字典](developer/feature-glossary.md)：面向非技术读者的功能白话说明，按模块列出用途、逻辑与风险。
 - [语音 helper 源码与许可审计](developer/voice-helper-license-audit.md)：NV18 专用安装包的源码对应、包内容核查与原生依赖许可阻塞项（未闭环前不得对外分发）。
 
