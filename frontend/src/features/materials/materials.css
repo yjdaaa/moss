@@ -6,17 +6,18 @@
 
 .m-mat-page {
   width: 100%;
-  max-width: var(--m-w-page);
+  max-width: calc(var(--m-w-page) + var(--m-page-px) * 2);
   margin: 0 auto;
-  padding: 20px 24px 64px;
+  padding: var(--m-page-pt) var(--m-page-px) var(--m-page-pb);
 }
 
 html.is-phone .m-mat-page {
-  padding: 12px 16px 48px;
+  max-width: 100%;
+  padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) var(--m-page-pb) max(var(--m-page-px), env(safe-area-inset-left, 0px));
 }
 
 .m-mat-head {
-  margin-bottom: 20px;
+  margin-bottom: var(--m-head-gap);
 }
 
 .m-mat-head-back {
@@ -26,7 +27,7 @@ html.is-phone .m-mat-page {
 .m-mat-title-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--m-sp-3);
   min-width: 0;
 }
 
@@ -34,25 +35,34 @@ html.is-phone .m-mat-page {
   margin: 0;
   font-size: var(--m-fs-h1);
   font-weight: 700;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.032em;
   line-height: 1.15;
   color: var(--m-ink);
   word-break: break-word;
 }
 
+html[data-theme="dark"]:not(.is-phone) .m-mat-h1 {
+  font-weight: 600;
+  letter-spacing: -0.028em;
+}
+
+html.is-phone .m-mat-h1 {
+  font-size: var(--m-fs-28);
+}
+
 .m-mat-sub {
-  margin: 8px 0 0;
+  margin: var(--m-sub-gap) 0 0;
   font-size: var(--m-fs-15);
-  line-height: 1.5;
+  line-height: 1.48;
   color: var(--m-muted);
 }
 
 .m-mat-search {
-  margin-bottom: 20px;
+  margin-bottom: var(--m-head-gap);
 }
 
 .m-mat-banner {
-  margin-bottom: 18px;
+  margin-bottom: var(--m-sp-4);
 }
 
 /* ---------- 材料详情：厚度分段栏 + 添加按钮 ---------- */

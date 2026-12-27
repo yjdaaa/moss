@@ -2,11 +2,12 @@
   display: block;
   width: 100%;
   margin-top: 6px;
-  min-height: 44px;
-  padding: 0 10px;
-  background: var(--m-fill);
+  min-height: 40px;
+  padding: 0 12px;
+  background: var(--m-surface-2);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
   border: 0;
-  border-radius: var(--m-r-in);
+  border-radius: var(--m-r-ctl);
   color: var(--m-ink);
   font: inherit;
 }
@@ -14,19 +15,22 @@
 .m-laser-address {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 94px;
-  gap: 12px;
+  gap: var(--m-sp-3);
 }
 
 .m-laser-address > * { min-width: 0; }
 .m-laser-notice {
   display: flex;
-  gap: 10px;
+  gap: var(--m-btn-gap);
   align-items: flex-start;
   overflow-wrap: anywhere;
+  font-size: var(--m-fs-14);
+  line-height: 1.5;
 }
-.m-laser-notice svg { flex: none; width: 20px; height: 20px; }
-.m-laser-notice.is-ok { color: var(--m-green-ink); }
-.m-laser-notice:is(.is-warn, .is-bad) { color: var(--m-red-ink); }
+.m-laser-notice svg { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+.m-laser-notice.is-ok { background: var(--m-green-soft); color: var(--m-green-ink); }
+.m-laser-notice.is-warn { background: var(--m-amber-soft); color: var(--m-amber-ink); }
+.m-laser-notice.is-bad { background: var(--m-bad-bg); color: var(--m-red-ink); }
 .is-phone :is(.m-laser-connect, .m-laser-sheet, .m-laser-page) :is(button, input) {
   min-height: 44px;
   min-width: 44px;
@@ -36,31 +40,42 @@
 .m-jog-board {
   display: grid;
   place-items: center;
-  gap: 4px;
-  padding: 16px 0;
-  background-color: var(--m-fill);
-  background-image: linear-gradient(var(--m-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--m-line) 1px, transparent 1px);
-  background-size: 24px 24px;
-  border-radius: var(--m-r-in);
-  font-size: var(--m-fs-14);
+  gap: 5px;
+  padding: 18px var(--m-sp-4);
+  background-color: var(--m-pv);
+  background-image: radial-gradient(var(--m-dotc) 1px, transparent 1.2px);
+  background-size: 20px 20px;
+  border-radius: var(--m-r-card);
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
 }
-.m-jog-board svg { color: var(--m-sel-ink); }
-.m-jog-controls { margin: 14px 0; }
+.m-jog-board b { font-size: var(--m-fs-16); color: var(--m-ink); }
+.m-jog-board svg { width: 20px; height: 20px; color: var(--m-acc); }
+.m-jog-controls {
+  margin: var(--m-sp-4) 0 var(--m-group-gap);
+  padding: var(--m-sp-4);
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+}
 .m-jog-pad {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   grid-template-areas: ". up ." "left . right" ". down .";
-  gap: 4px;
-  margin-bottom: 14px;
+  gap: var(--m-sp-2);
+  margin-bottom: var(--m-sp-4);
 }
 .m-jog-pad .m-btn {
   min-height: 54px;
-  padding: 0;
-  font-size: var(--m-fs-14);
+  padding: 4px;
+  font-size: var(--m-fs-13);
+  background: var(--m-surface-2);
 }
-.m-jog-pad .m-btn-label { flex-direction: column; gap: 2px; }
-.m-jog-pad svg { width: 18px; height: 18px; }
+.m-jog-pad .m-btn-label { flex-direction: column; gap: 3px; }
+.m-jog-pad svg { width: 17px; height: 17px; }
+.m-jog-step-wrap { display: grid; gap: 6px; }
+.m-jog-step-label { font-size: var(--m-fs-12); font-weight: 500; color: var(--m-muted); padding-left: 2px; }
 .m-laser-feed, .m-laser-lines {
   font-size: var(--m-fs-13);
   background: var(--m-fill);

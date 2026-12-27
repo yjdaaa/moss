@@ -10,12 +10,19 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--m-sp-2) var(--m-sp-3);
   min-height: var(--m-h-row);
-  padding: 10px 14px;
+  padding: var(--m-row-py) var(--m-row-px);
   cursor: pointer;
   list-style: none;
   color: var(--m-ink);
+  transition: background var(--m-dur-fast) var(--m-ease);
+}
+
+@media (hover: hover) {
+  .m-reg-head:hover {
+    background: var(--m-surface-2);
+  }
 }
 
 .m-reg-head::-webkit-details-marker {
@@ -39,8 +46,8 @@
 .m-reg-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px 14px 16px;
+  gap: var(--m-sp-3);
+  padding: var(--m-sp-3) var(--m-row-px) var(--m-sp-4);
   border-top: 1px solid var(--m-line);
 }
 

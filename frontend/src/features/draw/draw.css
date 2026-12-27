@@ -5,8 +5,8 @@
   min-height: 0;
   display: grid;
   grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
-  gap: 12px;
-  padding: 4px 24px 18px;
+  gap: var(--m-sp-3);
+  padding: 4px var(--m-page-px) 18px;
   color: var(--m-ink);
 }
 .m-draw-stage {
@@ -14,7 +14,7 @@
   isolation: isolate;
   contain: layout paint;
   overflow: clip;
-  border-radius: 18px;
+  border-radius: var(--m-r-big);
   background: radial-gradient(var(--m-dotc) 1px, transparent 1px) center / 20px 20px var(--m-pv);
   box-shadow: var(--m-card-sh);
   container-type: size;
@@ -27,7 +27,7 @@
   left: 50%;
   transform: translate(-50%, -50%);
   background-size: cover;
-  border-radius: 16px;
+  border-radius: var(--m-r-card);
   box-shadow: inset 0 0 0 1px var(--m-line-2), 0 7px 0 -1px var(--m-line-2), var(--m-pop-sh);
 }
 .m-draw-stage .excalidraw { background: transparent; height: 100%; touch-action: none; }
@@ -39,16 +39,17 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   box-shadow: var(--m-ftabs-sh);
   display: flex;
   align-items: center;
-  border-radius: 15px;
+  border-radius: var(--m-r-pop);
   padding: 4px;
   gap: 2px;
   max-width: 100%;
 }
 .m-draw-float { flex: none; overflow: auto hidden; scrollbar-width: none; }
-.m-draw-float .m-iconbtn { flex: none; width: 38px; height: 36px; background: transparent; color: var(--m-ink-2); }
+.m-draw-float .m-iconbtn { flex: none; width: 38px; height: 36px; border-radius: var(--m-r-in); background: transparent; color: var(--m-ink-2); box-shadow: none; }
 .m-draw-float .m-iconbtn:is(.is-active, :hover) { background: var(--m-sel); color: var(--m-acc); }
 .m-draw-float .m-iconbtn:disabled { opacity: .35; }
 .m-draw-float .m-iconbtn svg { width: 18px; height: 18px; }
+.m-draw-tools-sep { width: 1px; height: 20px; margin: 0 3px; background: var(--m-line); flex: none; }
 #draw-ai-generate-btn { color: var(--m-acc); }
 .m-draw-tools, .m-draw-bottom, .m-draw-empty, .m-draw-status {
   position: absolute;
@@ -61,7 +62,7 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   display: flex;
   width: calc(100% - 28px);
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--m-btn-gap);
   pointer-events: none;
   bottom: 14px;
   align-items: end;
@@ -71,52 +72,67 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 .m-draw-selection > :is(button, select, span), .m-draw-zoom > button:not(.m-iconbtn) {
   flex: none;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--m-fs-13);
   min-height: 36px;
   padding: 0 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--m-r-in);
   color: var(--m-ink);
-  background: var(--m-surface);
+  background: transparent;
   display: flex;
   gap: 5px;
   align-items: center;
+  transition: background var(--m-dur-fast) var(--m-ease);
 }
 .m-draw-selection > button:disabled { opacity: .45; }
 .m-draw-selection > button:hover { background: var(--m-fill); }
 .m-draw-selection svg { color: var(--m-acc); }
-.m-draw-empty { top: 51%; transform: translate(-50%, -50%); display: grid; gap: 16px; justify-items: center; pointer-events: none; }
-.m-draw-empty b { font-size: 24px; color: var(--m-ink); background: var(--m-glass); border-radius: 14px; padding: 6px 12px; }
-.m-draw-empty > div { display: flex; gap: 8px; pointer-events: auto; }
+.m-draw-empty { top: 51%; transform: translate(-50%, -50%); display: grid; gap: var(--m-sp-4); justify-items: center; pointer-events: none; }
+.m-draw-empty b { font-size: var(--m-fs-22); color: var(--m-ink); background: var(--m-glass); border-radius: var(--m-r-card); padding: 6px 14px; box-shadow: var(--m-card-sh); }
+.m-draw-empty > div { display: flex; gap: var(--m-sp-2); pointer-events: auto; }
 .m-draw-status {
   top: 66px;
   width: max-content;
   max-width: calc(100% - 24px);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--m-muted);
-  padding: 3px 9px;
-  border-radius: 9px;
+  padding: 4px 12px;
+  border-radius: 999px;
   background: var(--m-mini-bg);
-  font-size: 13px;
+  box-shadow: var(--m-card-sh);
+  font-size: var(--m-fs-13);
   line-height: 18px;
   pointer-events: none;
 }
+.m-draw-status:empty { display: none; }
 .m-draw-status > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.m-draw-status button { pointer-events: auto; color: var(--m-acc); }
-#draw-sync-warning { flex: none; color: var(--m-amber-ink); }
-#draw-status-text { max-width: 420px; }
-.m-draw-bar { gap: 12px; padding: 10px 12px; box-shadow: var(--m-card-sh); }
-.m-draw-chip, .m-draw-size, .m-draw-tip, .m-draw-actions { display: flex; align-items: center; gap: 8px; }
-.m-draw-chip { background: var(--m-fill); border: 1px solid var(--m-line); height: 40px; border-radius: 10px; padding: 0 12px; white-space: nowrap; }
-.m-draw-chip img { height: 19px; width: 19px; border-radius: 5px; }
+.m-draw-status > span:empty { display: none; }
+#draw-status-text { max-width: 360px; color: var(--m-ink-2); font-weight: 500; }
+#draw-status-text + #draw-tool-hint:not(:empty)::before,
+#draw-status-close + #draw-tool-hint:not(:empty)::before,
+#draw-tool-hint:not(:empty) + #draw-sync-warning::before,
+#draw-status-text + #draw-sync-warning::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--m-faint);
+}
+.m-draw-status button { pointer-events: auto; color: var(--m-acc); display: inline-flex; align-items: center; }
+#draw-sync-warning { flex: none; color: var(--m-amber-ink); font-weight: 500; }
+.m-draw-bar { gap: var(--m-sp-3); padding: 10px 14px; border-radius: var(--m-r-card); box-shadow: var(--m-card-sh); }
+.m-draw-chip, .m-draw-size, .m-draw-tip, .m-draw-actions { display: flex; align-items: center; gap: var(--m-sp-2); }
+.m-draw-chip { background: var(--m-fill); box-shadow: inset 0 0 0 0.5px var(--m-line); height: 38px; border-radius: var(--m-r-seg); padding: 0 12px; font-size: var(--m-fs-14); font-weight: 500; white-space: nowrap; transition: background var(--m-dur-fast) var(--m-ease); }
+@media (hover: hover) {
+  .m-draw-chip:hover { background: var(--m-fill-2); }
+}
+.m-draw-chip img { height: 19px; width: 19px; border-radius: var(--m-r-sw-sm); }
 #draw-dock-material { min-width: 0; max-width: 25%; }
 #draw-dock-material span { overflow: hidden; text-overflow: ellipsis; }
-.m-draw-size { padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.m-draw-size span, .m-draw-tip { color: var(--m-muted); font-size: 13px; }
-.m-draw-tip { flex: 1; flex-wrap: wrap; gap: 4px; }
-.m-draw-tip button { font-size: 13px; }
+.m-draw-size { padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: var(--m-fs-14); }
+.m-draw-size span, .m-draw-tip { color: var(--m-muted); font-size: var(--m-fs-13); }
+.m-draw-tip { flex: 1; flex-wrap: wrap; gap: 6px; }
+.m-draw-tip button { font-size: var(--m-fs-13); }
 /* ---------- 弹层 ---------- */
 .m-draw-sheet .m-sheet-body > * + *, #draw-material-pane > * + *, .m-draw-send > * + * { margin-top: 16px; }
 .m-draw-sheet .m-disclosure-body { padding: 0 0 8px; }
@@ -155,41 +171,68 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 
 /* AI 生图弹层 */
 .m-draw-ai-sheet { max-width: min(640px, 100%); }
-.m-draw-ai-body { display: grid; gap: 14px; align-content: start; }
-.m-draw-ai-model-bar { display: grid; gap: 8px; }
-.m-draw-ai-channels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.m-draw-ai-channel { height: 34px; padding: 0 11px; gap: 6px; font-size: var(--m-fs-13); max-width: 100%; }
-.m-draw-ai-channel-val { font-size: var(--m-fs-12); opacity: 0.9; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.m-draw-ai-body { display: grid; gap: var(--m-sp-4); align-content: start; }
+.m-draw-ai-model-bar { display: grid; gap: var(--m-sp-2); }
+.m-draw-ai-channels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--m-sp-2);
+  align-items: stretch;
+}
+.m-draw-ai-channel {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: var(--m-fs-13);
+  justify-content: flex-start;
+}
+.m-draw-ai-channel > span { flex: 1; min-width: 0; gap: 5px; }
+.m-draw-ai-channel strong { flex: none; font-weight: 600; color: var(--m-ink); }
+.m-draw-ai-channel-val {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-draw-ai-back-row { display: flex; justify-content: flex-end; }
 .m-draw-ai-ok { color: var(--m-green-ink); }
 .m-draw-ai-warn { color: var(--m-amber-ink); }
-.m-draw-ai-chev { transition: transform var(--m-dur-fast); }
+.m-draw-ai-chev { flex: none; margin-left: auto; color: var(--m-chev); transition: transform var(--m-dur-fast) var(--m-ease); }
 .m-draw-ai-chev.is-open { transform: rotate(180deg); }
-.m-draw-ai-config { border-radius: var(--m-r-card); padding: 12px; }
+.m-draw-ai-config { border-radius: var(--m-r-card); padding: var(--m-sp-3); }
 .m-draw-ai-sheet .ai-inline-vendor-picker { max-height: none; overflow: visible; }
-.m-draw-ai-form { display: grid; gap: 12px; }
-.m-draw-ai-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.m-draw-ai-form { display: grid; gap: var(--m-sp-3); }
+.m-draw-ai-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--m-sp-2); }
 .m-draw-ai-preset {
   display: grid;
-  gap: 3px;
-  padding: 10px 12px;
+  gap: 4px;
+  padding: 11px 13px;
   border-radius: var(--m-r-card);
   background: var(--m-surface);
   box-shadow: var(--m-card-sh);
   text-align: left;
-  transition: background var(--m-dur-fast), box-shadow var(--m-dur-fast);
+  transition: background var(--m-dur-fast) var(--m-ease), box-shadow var(--m-dur-fast) var(--m-ease);
+}
+@media (hover: hover) {
+  .m-draw-ai-preset:hover:not(:disabled):not(.is-active) { background: var(--m-surface-2); }
 }
 .m-draw-ai-preset strong { font-size: var(--m-fs-14); font-weight: 600; color: var(--m-ink); }
 .m-draw-ai-preset span { font-size: var(--m-fs-12); color: var(--m-muted); line-height: 1.4; }
-.m-draw-ai-preset em { font-style: normal; font-size: var(--m-fs-12); color: var(--m-acc); }
+.m-draw-ai-preset em { font-style: normal; font-size: var(--m-fs-12); color: var(--m-muted); }
 .m-draw-ai-preset.is-active { background: var(--m-sel); box-shadow: inset 0 0 0 1.5px var(--m-acc); }
-.m-draw-ai-muted { font-size: var(--m-fs-13); color: var(--m-muted); line-height: 1.5; }
+.m-draw-ai-preset.is-active em { color: var(--m-sel-ink); font-weight: 500; }
+.m-draw-ai-muted { font-size: var(--m-fs-12); color: var(--m-muted); line-height: 1.5; }
 .m-draw-ai-message { font-size: var(--m-fs-13); color: var(--m-ink-2); line-height: 1.5; }
-.m-draw-ai-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.m-draw-ai-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: var(--m-sp-3); }
 .m-draw-ai-result {
   margin: 0;
-  padding: 12px;
+  padding: var(--m-sp-3);
   display: grid;
-  gap: 8px;
+  gap: var(--m-sp-2);
   border-radius: var(--m-r-card);
   background: var(--m-surface);
   box-shadow: var(--m-card-sh);
@@ -215,6 +258,7 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   .m-draw { padding: 4px 12px 10px; gap: 10px; }
   .m-draw-float .m-iconbtn, .m-draw-selection > :is(button, select), .m-draw :is(.m-btn, .m-draw-chip, .m-draw-size), .m-draw-tip button, .m-draw-status button { min-width: 44px; min-height: 44px; }
   .m-draw-tools { top: 10px; gap: 0; }
+  .m-draw-tools-sep { display: none; }
   .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
   .m-draw-selection { animation: m-draw-arm .35s step-end; }
   .m-draw-status:has(#draw-sync-warning) #draw-tool-hint { display: none; }
@@ -231,13 +275,18 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 }
 @media (max-width: 1100px) { .m-draw-size { flex-direction: column; gap: 2px; justify-content: center; } }
 @media (max-width: 850px) and (min-height: 501px) {
-  .m-draw-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 8px; }
-  .m-draw-chip,.m-draw-size { font-size: 13px; padding: 0 7px; gap: 4px; }
+  .m-draw-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; padding: 10px 12px; }
+  .m-draw-chip,.m-draw-size { font-size: var(--m-fs-13); padding: 0 10px; gap: 6px; }
   #draw-dock-material { max-width: 100%; }
   .m-draw-tip,.m-draw-actions { grid-column: 1/-1; justify-content: center; }
   .m-draw-tip:empty { display: none; }
+  .m-draw-actions { width: 100%; }
+  .m-draw-actions .m-btn-sec { padding: 0 16px; }
   .m-draw-actions .m-btn-pri { flex: 1; }
 }
+html.is-phone .m-draw-ai-channel { min-height: 44px; padding: 0 8px; }
+html.is-phone .m-draw-ai-channel > span { gap: 4px; }
+html.is-phone .m-draw-ai-channel-val { font-size: var(--m-fs-12); }
 @media (max-height: 500px) {
   .m-draw { padding-block: 2px 6px; gap: 5px; }
   .m-draw-bar { gap: 6px; padding: 4px 8px; }

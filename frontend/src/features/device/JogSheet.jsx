@@ -71,8 +71,11 @@ export function JogSheet({ open, onClose, onOpenConnection, ...state }) {
             </Button>
           ))}
         </div>
-        <Segmented label="每次移动多少毫米" id="laser-jog-step" value={step} disabled={guard.disabled}
-          onChange={setStep} options={WORKBENCH_JOG_STEPS_MM.map((mm) => ({ value: mm, label: String(mm) }))} />
+        <div className="m-jog-step-wrap">
+          <span className="m-jog-step-label">每次移动（mm）</span>
+          <Segmented label="每次移动多少毫米" id="laser-jog-step" value={step} disabled={guard.disabled}
+            onChange={setStep} options={WORKBENCH_JOG_STEPS_MM.map((mm) => ({ value: mm, label: String(mm) }))} />
+        </div>
       </div>
       <Group note="解除报警后，位置可能不准，请重新对准。两点对位和低功率点射在作品的「更多设置」里。">
         {actions.map(([kind, id, title]) => (
