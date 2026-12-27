@@ -207,7 +207,7 @@ impl ApiService {
             .and_then(serde_json::Value::as_bool)
             == Some(true);
         if require_dry_run
-            && !laser_contracts::is_safe_action_stop_or_halt(&args.action)
+            && crate::safe_action::needs_dry_run_check(&action_lower)
             && !self.is_dry_run_active()
         {
             let err = (
@@ -291,6 +291,12 @@ impl ApiService {
             Err((400, failure(res.result.clone(), detail)))
         };
         self.finish_r3_authority(&authority, &outcome, None);
+        // 锁存失败与入口拒绝共用 detail.error_code，其余动作保留原有字符串 detail。
+        if res.detail.as_deref() == Some(crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE)
+            && let Err((status, body)) = outcome
+        {
+            return http_json(status, body);
+        }
         let mut reply = serde_json::json!({
             "success": res.success,
             "result": res.result,

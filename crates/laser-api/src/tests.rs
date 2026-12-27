@@ -20,6 +20,7 @@ mod origin_support;
 mod p3_pipeline;
 mod preview;
 mod registration;
+mod safe_action_dry_run;
 mod send_gate;
 mod shapes;
 mod slot_probe;

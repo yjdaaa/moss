@@ -14,7 +14,7 @@ struct ActionIo {
     short_io_guard_slot: ActionSlot<ShortIoGuard>,
     mutating_epoch_slot: ActionSlot<(String, u64)>,
     require_bench_latched: bool,
-    bench_rejected_slot: ActionSlot<crate::access::BenchMotionRejection>,
+    open_rejection: ActionSlot<laser_contracts::ToolCallResult>,
     opener: laser_tools::TransportOpener,
 }
 
@@ -25,12 +25,13 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         job_id: Option<&str>,
         action: &str,
-        bench_state: crate::process_trace::BenchHeaderState,
+        require_dry_run: bool,
         is_mutating_sequential: bool,
         received_at: Option<std::time::Instant>,
         entry_resolved_spec: Option<laser_device::ConnectionSpec>,
         entry_target_epoch: Option<(String, u64)>,
     ) -> laser_contracts::ToolCallResult {
+        let bench_state = crate::process_trace::current_bench_state();
         let permit = match self.voice_permit(ctx) {
             Ok(permit) => permit,
             Err(_) => {
@@ -77,13 +78,14 @@ impl ApiService {
             short_io_guard_slot,
             mutating_epoch_slot,
             require_bench_latched,
-            bench_rejected_slot,
+            open_rejection,
             opener,
         } = self.prepare_action_io(
             &cancel,
             &safe_job_id,
             action,
             bench_state,
+            require_dry_run,
             is_mutating_sequential,
             received_at,
             entry_target_epoch,
@@ -129,12 +131,12 @@ impl ApiService {
             is_mutating_sequential.then_some(dispatched.as_ref()),
             Some(&channel_clean),
         );
-        if let Some(rejection) = bench_rejected_slot
+        if let Some(rejection) = open_rejection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
         {
-            return rejection.into_tool_result();
+            return rejection;
         }
         let result = if require_bench_latched && bench_state == crate::bench_run::DRYRUN {
             let registered = cleanup.registered.lock().unwrap_or_else(|p| p.into_inner());
@@ -185,6 +187,7 @@ impl ApiService {
         safe_job_id: &str,
         action: &str,
         bench_state: crate::process_trace::BenchHeaderState,
+        require_dry_run: bool,
         is_mutating_sequential: bool,
         received_at: Option<std::time::Instant>,
         entry_target_epoch: Option<(String, u64)>,
@@ -218,9 +221,14 @@ impl ApiService {
         let job_id_for_opener = safe_job_id.to_owned();
         let require_bench_latched =
             is_mutating_sequential && crate::access::is_bench_gated_safe_action(action, false);
-        let bench_rejected_slot: ActionSlot<crate::access::BenchMotionRejection> =
-            Arc::new(Mutex::new(None));
-        let bench_rejected_for_opener = bench_rejected_slot.clone();
+        // TransportOpener 只能返回字符串，另存结构化拒绝结果供路由与审批落账。
+        let open_rejection = Arc::new(Mutex::new(None));
+        let rejection_slot = open_rejection.clone();
+        let reject = move |result: laser_contracts::ToolCallResult| {
+            let message = result.result.clone();
+            *rejection_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
+            message
+        };
         let runs = self.bench_runs.clone();
         let bench_action = action.to_owned();
 
@@ -310,10 +318,7 @@ impl ApiService {
                     && bench_state == crate::bench_run::DRYRUN
                     && let Err(rejection) = runs.check_target(&target_desc, &uncertain_for_opener)
                 {
-                    *bench_rejected_for_opener
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) = Some(rejection);
-                    return Err(rejection.message().to_owned());
+                    return Err(reject(rejection.into_tool_result()));
                 }
                 if is_mutating_sequential {
                     release_uncertain_target_handle(&uncertain_for_opener, &target_desc);
@@ -363,14 +368,18 @@ impl ApiService {
                         None,
                     )
                 };
+                let transport_arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
+                    std::sync::Arc::from(opened);
+                // 建连期间空跑可能关闭或到期。未锁存时直接释放，不登记任务、不写握手。
+                if require_dry_run && !transport_arc.is_dry_run_latched() {
+                    return Err(reject(dry_run_required_result()));
+                }
                 if let Some(raw) = maybe_recyclable {
                     *recyclable_for_opener
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                         Some((spec.clone(), raw));
                 }
-                let transport_arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
-                    std::sync::Arc::from(opened);
                 if is_mutating_sequential {
                     let job = std::sync::Arc::new(ActiveJob {
                         workflow_id: job_id_for_opener.clone(),
@@ -406,10 +415,7 @@ impl ApiService {
                                 false,
                             )
                         {
-                            *bench_rejected_for_opener
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner()) = Some(rejection);
-                            return Err(rejection.message().to_owned());
+                            return Err(reject(rejection.into_tool_result()));
                         }
                         jobs.insert(job_id_for_opener.clone(), job.clone());
                         *registered_for_opener
@@ -462,7 +468,7 @@ impl ApiService {
             short_io_guard_slot,
             mutating_epoch_slot,
             require_bench_latched,
-            bench_rejected_slot,
+            open_rejection,
             opener,
         }
     }

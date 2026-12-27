@@ -12,6 +12,20 @@ pub(crate) use approval_summary::*;
 pub(crate) use framing::*;
 pub(crate) use short_job::*;
 
+/// 路由和执行层都传入已规范化的动作名。查询和关光也必须在空跑关闭时可用。
+pub(crate) fn needs_dry_run_check(action: &str) -> bool {
+    !laser_contracts::is_safe_action_stop_or_halt(action)
+        && !matches!(action, "status" | "laser_off")
+}
+
+fn dry_run_required_result() -> laser_contracts::ToolCallResult {
+    laser_contracts::ToolCallResult::with_detail(
+        false,
+        crate::workflow::DRY_RUN_REQUIRED_BLOCKED_MSG,
+        crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
+    )
+}
+
 fn estop_pressed_result() -> laser_contracts::ToolCallResult {
     laser_contracts::ToolCallResult::with_detail(
         false,
@@ -140,6 +154,7 @@ impl ApiService {
         // 与 laser-tools 一致：动作名大小写不敏感，避免 "Emergency_Stop" 落空而不发 0x18（2026-11-05）。
         let action_owned = args.action.trim().to_ascii_lowercase();
         let action = action_owned.as_str();
+        let require_dry_run = require_dry_run && needs_dry_run_check(action);
         let bench_state = crate::process_trace::current_bench_state();
         if crate::access::is_bench_gated_safe_action(action, args.dry_run == Some(true))
             && let Err(rejection) = self.check_bench_motion_allowed(bench_state)
@@ -253,6 +268,10 @@ impl ApiService {
                     ) {
                         return rejection.into_tool_result();
                     }
+                    // 中途打开空跑不会改变原任务已经下发的功率与进给。
+                    if require_dry_run && !job.transport.is_dry_run_latched() {
+                        return dry_run_required_result();
+                    }
                     match job.transport.write_realtime(cmd) {
                         Ok(()) => {
                             return laser_contracts::ToolCallResult::ok(format!(
@@ -364,7 +383,7 @@ impl ApiService {
             _ctx,
             job_id,
             action,
-            bench_state,
+            require_dry_run,
             is_mutating_sequential,
             received_at,
             entry_resolved_spec,

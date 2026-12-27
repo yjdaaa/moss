@@ -69,13 +69,9 @@ impl ApiService {
             }
         }
         let response = self.run_framing(&object, ctx, short_job_watch);
-        let outcome: Result<serde_json::Value, (u16, serde_json::Value)> =
-            if response.starts_with(b"HTTP/1.1 200") {
-                Ok(serde_json::Value::Null)
-            } else {
-                Err((400, failure("走边框未完成", None)))
-            };
-        if !response.starts_with(b"HTTP/1.1 200") {
+        let outcome = if response.starts_with(b"HTTP/1.1 200") {
+            Ok(serde_json::Value::Null)
+        } else {
             let body = http_response_json(&response);
             let message = body["result"].as_str().unwrap_or("走边框未完成").to_owned();
             self.emit_event(LaserEvent {
@@ -88,7 +84,12 @@ impl ApiService {
                 ),
                 detail: Some(body.to_string()),
             });
-        }
+            if body["detail"]["error_code"] == crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE {
+                Err((400, body))
+            } else {
+                Err((400, failure("走边框未完成", None)))
+            }
+        };
         self.finish_r3_authority(&framing_authority, &outcome, None);
         response
     }

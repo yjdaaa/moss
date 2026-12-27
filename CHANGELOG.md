@@ -18,6 +18,13 @@
 - **验证**：`check-crate-layers.mjs`、`check-frontend-layers.mjs`、`check-file-size.mjs`、`check-repo-hygiene.mjs`、ESLint（0 error / 0 warning）、938/938 项前端单测（含新增 `spring.test.mjs`、`stepperHold.test.mjs`）、`frontend` 生产构建及 50/50 项全量浏览器测试（`node scripts/test-frontend-browser.mjs --jobs 3`，含新增 `motion.browser.mjs`）全部通过；已逐张核验 11 张步进器/选中块/弹层收起/数字滚动截图；未连接真实设备（`unverified`）。
 - **关联**：`src/ui/{spring.js,useStepperHold.js,useSlidingIndicator.js,overlayGhost.js,RollingNumber.jsx,motion.css,index.css,index.js,Sheet.jsx,AppDialog.jsx}`、`src/ui/controls/Inputs.jsx`、`src/app/{ShellChrome.jsx,AuthModal.jsx}`、`src/features/run/RunJob.jsx`、`src/features/draw/AiGenerateModal.jsx`、`src/shared/ai/components/KeyManagerDrawer.jsx`、`frontend/tests/{spring.test.mjs,stepperHold.test.mjs,motion.browser.mjs}`、`docs/developer/frontend-behavior/{routing-and-shell.md,engrave-and-send.md}`。
 
+### 安全动作在发倍率和点动前复核空跑锁存，关光与查状态不受空跑开关限制
+
+- **现象**：中途开启空跑后，按空跑批准的提功率指令仍可写入原来的非空跑任务。建连时关闭空跑也可能让点动按原速执行，空跑关闭时关光和查询反而被拒。
+- **根因与修复**：入口开关不能证明任务已锁存空跑。带 `require_dry_run: true` 的倍率复核原任务，顺序动作在登记和握手前复核新包装的通道，失败零写入并返回 400 `dry_run_required_but_disabled`，安全动作和走边框审批同步记下错误码，停止与查询豁免。
+- **验证**：`safe_action_dry_run` 修前 7 项失败，修后 9/9 通过，覆盖直调、严格审批、建连时关闭空跑、零写入、预约释放与停止动作。仅用模拟设备，未连实机。
+- **关联**：`laser-api` 的 `handle_safe_action_with_override_job`、`prepare_action_io`、`handle_safe_action_route`、`framing_with_authority` 与 `tests/safe_action_dry_run.rs`。
+
 ### 统一美化小智、AI 账号与模型、设置、高级工具与摄像头页面并清理 `.m-legacy` 过渡壳
 
 - **现象**：小智模型页套用全宽 `.m-legacy` 过渡壳、快捷方案卡挤高到 209px，「本地模型与磁盘」展开后一次平铺十来块；手机端槽位底栏遮挡列表、MCP 表格挤成竖条且「已连接」误显橙色；密钥总管分散、多处折叠缺箭头、动作行无点击反馈、配网向导与事件页有重复元素、视觉页隐私提示被收进「了解更多」、设置页仍残留 `m-settings-compat` 兼容壳。
