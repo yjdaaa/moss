@@ -148,7 +148,7 @@ export const CASES = [
     },
   },
   {
-    name: "auth", path: "/settings", kinds: ["local"], box: ".auth-box-2", close: ".mat-modal-close", after: "keep",
+    name: "auth", path: "/settings", kinds: ["local"], box: "#auth-modal", close: '[aria-label="关闭"]', after: "keep",
     open: async (page) => { await page.locator("#nav-auth").click(); await page.locator("#auth-code-input").fill("1234"); },
     kept: async (page) => assert.match(await page.locator("#auth-code-input").inputValue(), /1234/),
   },
@@ -167,7 +167,7 @@ export const CASES = [
     },
   },
   {
-    name: "close-window", path: "/", kinds: ["desktop"], box: ".close-confirm-box .mat-modal", close: ".mat-modal-close", after: "keep",
+    name: "close-window", path: "/", kinds: ["desktop"], box: "#close-confirm", close: '[aria-label="关闭"]', after: "keep",
     open: (page) => page.evaluate(() => window.dispatchEvent(new Event("moss:close-requested"))),
   },
   {

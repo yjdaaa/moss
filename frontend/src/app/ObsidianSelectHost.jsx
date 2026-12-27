@@ -1,5 +1,6 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import "../ui/pages/tools.css";
 import { Check } from "lucide-react";
 import { HostPageContext } from "../shared/lib/hostPage.js";
 
@@ -79,8 +80,8 @@ function triggerSelectValue(selectEl, nextValue) {
 }
 
 /**
- * 全局 `<select>` 曜石浮层增强器：
- * - 拦截鼠标与键盘激活原生 `<select>` 弹出的系统灰白框，替换为曜石毛玻璃浮层菜单；
+ * 全局 `<select>` 下拉菜单增强器：
+ * - 拦截鼠标与键盘激活原生 `<select>` 弹出的系统灰白框，替换为与设置列表一致的菜单；
  * - 自动将当前选中项与方向键高亮项滚入可视区，并在底层选项异步更新时实时同步；
  * - 原生 `<select>` DOM 节点、id、value、aria-label 完全保留，自动化测试 `selectOption()` 零影响。
  */
@@ -127,7 +128,7 @@ export function ObsidianSelectHost() {
       );
       const viewportH = window.innerHeight || 800;
       const viewportW = window.innerWidth || 1280;
-      const estimatedH = Math.min(300, options.length * 38 + 16);
+      const estimatedH = Math.min(300, options.length * 44 + 16);
       const spaceBelow = viewportH - rect.bottom - 12;
       const openUpward = spaceBelow < estimatedH && rect.top > spaceBelow;
       const width = Math.min(Math.max(rect.width, 220), viewportW - 16);
@@ -364,9 +365,10 @@ export function ObsidianSelectHost() {
   const popover = (
     <div
       ref={popoverRef}
-      className="ob-select-popover"
+      className="m-ui m-raised m-select-menu ob-select-popover"
       data-upward={menu.upward ? "true" : undefined}
       role="listbox"
+      aria-label={menu.selectEl.getAttribute("aria-label") || "选择一项"}
       style={{
         left: `${menu.left}px`,
         width: `${menu.width}px`,

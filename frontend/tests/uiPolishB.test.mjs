@@ -618,13 +618,13 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       "画板图形 · 亚克力 2mm",
     );
 
-    // 3. 关闭窗口弹窗：去“杀死进程”黑话，偏好设置位置指明左侧栏底部
+    // 3. 关闭窗口弹窗：去“杀死进程”黑话，指出新的设置入口
     const closeModalHtml = renderToStaticMarkup(
       React.createElement(CloseConfirmModal, { visible: true, onClose: () => {}, onConfirm: () => {} }),
     );
     assert.doesNotMatch(closeModalHtml, /杀死进程|右上角设置/);
     assert.match(closeModalHtml, /停止激光任务与语音服务并直接退出程序/);
-    assert.match(closeModalHtml, /左侧栏底部的「偏好设置」/);
+    assert.match(closeModalHtml, /「设置 → 关窗口时」/);
     assert.doesNotMatch(navHtml, /窗口右上角/);
 
     // 4. 新外壳顶栏、实验室与发送覆盖层去掉重复英文小标，画板根节点不再嵌套 <main>

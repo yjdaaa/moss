@@ -93,6 +93,19 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     "app/VoiceDeviceAllowModal.jsx",
   ]) {
     const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    if (["app/AuthModal.jsx", "app/CloseConfirmModal.jsx", "app/VoiceDeviceAllowModal.jsx"].includes(rel)) {
+      assert.match(src, /<Sheet open layer="(auth|close|allow)"/);
+      const sheet = fs.readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
+      const stack = fs.readFileSync(path.join(SRC_DIR, "ui/modalStack.js"), "utf8");
+      assert.match(sheet, /createPortal\(content, document.body\)/);
+      assert.match(sheet, /isTopmostModalBackdrop\(backdropRef.current\)/);
+      assert.match(sheet, /isEscapeKeyEvent\(event\)/);
+      assert.match(stack, /event.key === "Escape"[\s\S]*!event.isComposing/);
+      assert.match(sheet, /e.button === 0 && e.target === e.currentTarget/);
+      assert.match(sheet, /startedOnBackdrop && endedOnBackdrop && canClose/);
+      assert.match(sheet, /aria-modal="true"/);
+      continue;
+    }
     assert.match(src, /createPortal\(content,\s*document\.body\)/, `${rel} 须通过 createPortal 挂载到 document.body，逃逸 .main-content-viewport 层叠上下文`);
     assert.match(src, /e\.key === "Escape"/, `${rel} 须支持 Escape 键关闭`);
     assert.match(src, /e\.isComposing/, `${rel} 须忽略中文输入法组合态按键`);
@@ -482,7 +495,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     const rejectPos = allowModalHtml.indexOf('id="voice-device-allow-reject"');
     const confirmPos = allowModalHtml.indexOf('id="voice-device-allow-confirm"');
     assert.ok(laterPos > 0 && rejectPos > laterPos && confirmPos > rejectPos, "主按钮允许并记住此设备须排在最右侧");
-    assert.match(allowModalHtml, /class="btn voice-device-allow-reject" id="voice-device-allow-reject"/);
+    assert.match(allowModalHtml, /class="m-btn m-allow-reject" id="voice-device-allow-reject"/);
     assert.doesNotMatch(allowModalHtml, /btn-danger/, "拒绝接入按钮须改为描边次要危险样式，不使用实心 btn-danger");
     assert.doesNotMatch(allowModalHtml, /id="voice-device-allow-confirm"[^>]*autofocus/i, "允许按钮不得带初始焦点");
     assert.match(
@@ -495,10 +508,9 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.match(ALLOW_SUCCESS_DETAIL, /常连模式.*重启设备/s);
     assert.match(ALLOW_SUCCESS_DETAIL, /拍照识图.*下次重启后才可用/s);
 
-    const addendaCss = fs.readFileSync(path.join(SRC_DIR, "styles/13-voice-devices.css"), "utf8");
-    const n133Css = addendaCss.slice(addendaCss.indexOf("/* 2026-11-26（n133）"));
-    assert.match(n133Css, /\.voice-device-allow-reject\s*\{[^}]*background:\s*transparent;[^}]*color:\s*var\(--ob-red\);/s);
-    assert.match(n133Css, /\.voice-device-allow-foot\s*\{[^}]*flex-wrap:\s*wrap;/s);
+    const n133Css = fs.readFileSync(path.join(SRC_DIR, "ui/pages/tools.css"), "utf8");
+    assert.match(n133Css, /\.m-allow-reject\s*\{[^}]*background:\s*transparent;[^}]*color:\s*var\(--m-red-ink\);/s);
+    assert.match(n133Css, /\.m-allow-actions[^{]*\{[^}]*flex-wrap:\s*wrap;/s);
     assert.doesNotMatch(n133Css, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, "n133 弹窗样式颜色只使用已有 CSS 变量，兼容深浅主题");
 });
 
