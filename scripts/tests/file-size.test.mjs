@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BASELINE_REL_PATH,
+  DOC_LIMIT_BYTES,
+  DOC_RATCHET_SHRINK_BYTES,
+  DOC_SPLIT_GUIDANCE,
   PROD_LIMIT,
   PROD_RECOMMENDED,
   RATCHET_SHRINK_THRESHOLD,
@@ -14,6 +17,8 @@ import {
   checkFileSizes,
   classifyFileKind,
   countCodeLines,
+  countDocBytes,
+  isTrackedDeveloperDocPath,
   isTrackedSourcePath,
   planBaselineUpdate,
   runCli,
@@ -386,4 +391,84 @@ test("--update-baseline 默认严格只降不升，拒绝抬高既有上限/新�
   });
   assert.equal(memPlan.ok, false);
   assert.equal(memPlan.rejected[0].kind, "grown");
+});
+
+test("开发者文档（docs/developer/**/*.md）60 KB 门禁：新文档超限、老文档变大报错并提示拆新分片，变小与正常通过，build-receipts.md 除外", () => {
+  assert.equal(isTrackedDeveloperDocPath("docs/developer/safety/laser.md"), true);
+  assert.equal(isTrackedDeveloperDocPath("docs\\developer\\api-contracts\\draw.md"), true);
+  assert.equal(isTrackedDeveloperDocPath("docs/developer/build-receipts.md"), false);
+  assert.equal(isTrackedDeveloperDocPath("docs/integration/draw-ai-design.md"), false);
+  assert.equal(classifyFileKind("docs/developer/safety/laser.md"), "doc");
+
+  // UTF-8 字节计数统一归一 CRLF -> LF
+  assert.equal(countDocBytes("中文\r\n测试\r\n"), Buffer.byteLength("中文\n测试\n", "utf8"));
+
+  const baseline = {
+    schema_version: 1,
+    exemptions: {},
+    files: {
+      "docs/developer/api-contracts/legacy-big.md": { kind: "doc", max_bytes: 80_000 },
+    },
+  };
+
+  // 1. 正常大小新文档（<= 60 KB）、老文档保持不变与小幅变小、以及超大的 build-receipts.md 全部通过
+  const okRes = makeMemoryCheck(
+    {
+      "docs/developer/safety/new-ok.md": "a".repeat(DOC_LIMIT_BYTES),
+      "docs/developer/api-contracts/legacy-big.md": "a".repeat(79_000),
+      "docs/developer/build-receipts.md": "a".repeat(200_000),
+    },
+    baseline,
+  );
+  assert.deepEqual(okRes.violations, []);
+
+  // 2. 新文档超过 60 KB -> 报错并提示“把新内容写到新的分片，并在总入口加链接”
+  const newOverRes = makeMemoryCheck(
+    {
+      "docs/developer/safety/new-over.md": "a".repeat(DOC_LIMIT_BYTES + 1),
+      "docs/developer/api-contracts/legacy-big.md": "a".repeat(80_000),
+    },
+    baseline,
+  );
+  assert.equal(newOverRes.violations.length, 1);
+  assert.equal(newOverRes.violations[0].file, "docs/developer/safety/new-over.md");
+  assert.ok(newOverRes.violations[0].reason.includes(DOC_SPLIT_GUIDANCE));
+
+  // 3. 基线老文档变大 1 字节 -> 报错只许变小并提示“把新内容写到新的分片，并在总入口加链接”
+  const oldGrownRes = makeMemoryCheck(
+    {
+      "docs/developer/api-contracts/legacy-big.md": "a".repeat(80_001),
+    },
+    baseline,
+  );
+  assert.equal(oldGrownRes.violations.length, 1);
+  assert.equal(oldGrownRes.violations[0].file, "docs/developer/api-contracts/legacy-big.md");
+  assert.match(oldGrownRes.violations[0].reason, /只许变小不许变大/);
+  assert.ok(oldGrownRes.violations[0].reason.includes(DOC_SPLIT_GUIDANCE));
+
+  // 4. 老文档大幅缩小（>= DOC_RATCHET_SHRINK_BYTES）或降回 60 KB 内 -> 触发同一套棘轮收紧提示，且 --update-baseline 可收紧/移出
+  const majorShrinkRes = makeMemoryCheck(
+    {
+      "docs/developer/api-contracts/legacy-big.md": "a".repeat(80_000 - DOC_RATCHET_SHRINK_BYTES),
+    },
+    baseline,
+  );
+  assert.equal(majorShrinkRes.violations.length, 1);
+  assert.match(majorShrinkRes.violations[0].reason, /--update-baseline/);
+
+  const tightened = planBaselineUpdate({
+    files: ["docs/developer/api-contracts/legacy-big.md"],
+    existingBaseline: baseline,
+    readFile: () => "a".repeat(70_000),
+  });
+  assert.equal(tightened.ok, true);
+  assert.equal(tightened.baseline.files["docs/developer/api-contracts/legacy-big.md"].max_bytes, 70_000);
+
+  const droppedOut = planBaselineUpdate({
+    files: ["docs/developer/api-contracts/legacy-big.md"],
+    existingBaseline: baseline,
+    readFile: () => "a".repeat(DOC_LIMIT_BYTES),
+  });
+  assert.equal(droppedOut.ok, true);
+  assert.equal(droppedOut.baseline.files["docs/developer/api-contracts/legacy-big.md"], undefined);
 });

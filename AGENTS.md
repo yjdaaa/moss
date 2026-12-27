@@ -37,7 +37,11 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 
 - 激光 MCP 工具在 `laser_tools::ToolCatalog` 登记，由 `laser_mcp::dispatch_tool_call_with` 分发；启动编排在 `laser-host`。
 - 行程、轴数、回零 / 软限位、急停引脚、`speed_map`、运动参数等机器能力，以 `laser-device` 从 FluidNC / GRBL 读回的字段为准（握手 `probe.rs`、解析 `protocol.rs`、发送前实时读 `connection.rs`），读不到按“未知”处理，不猜。界面行程按“手填 → 固件 → 默认 100 mm”取值，发送前仍按当场读到的固件行程复核（2026-11-26 用户确认，融合技术书 r65 / r68）。
-- crate 依赖只向下，激光域与语音域互不依赖（[`architecture.md`](docs/developer/architecture.md) §2）；新增 crate 先在 `scripts/check-crate-layers.mjs` 登记。脚本与文档按用途命名，任务代号只写正文。
+- crate 依赖只向下，激光域与语音域互不依赖（[`architecture.md`](docs/developer/architecture.md) §2）。脚本与文档按用途命名，任务代号只写正文。
+- 新增模块（crate、app）时，在同一次改动里一并完成：登记 `scripts/check-crate-layers.mjs`、补齐该模块的 `AGENTS.md`（≤ 20 行）和 `CLAUDE.md`、同步 [`architecture.md`](docs/developer/architecture.md) 的模块表；模块改名、搬家、删除时同样处理（2026-12-27 用户确认）。
+- 代码大小（`scripts/check-file-size.mjs`，2026-12-27 用户确认）：新文件争取 500 行内，超过 800 行（测试 2000 行）就按职责另开文件；基线里的老超限文件只许变小，不许为了通过检查抬高基线。
+- 文档大小（`scripts/check-file-size.mjs`，2026-12-27 用户确认）：新规则写进对应的业务分片，不写回总入口；`docs/developer/` 单文件超过 60 KB 就再拆新分片并在总入口加链接，老超限文档只许变小。
+- 换新必删旧（2026-12-27 用户确认）：新实现、新页面或新方案取代旧的，同一次改动里删掉旧代码、旧测试和旧文档，历史看 git；一时不能删的，写明原因和什么时候删。
 - 改契约、默认值、工具注册、提示词或用户可见行为时，同一次改动里同步实现、测试和 `docs/`。
 - 用户在对话中确认的设计决定，写入对应技术书的修订记录（[`docs/integration/revisions/`](docs/integration/revisions/)）并注明日期，后续以此为准。
 

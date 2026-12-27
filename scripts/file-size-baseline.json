@@ -3,7 +3,8 @@
   "limits": {
     "prod": 800,
     "prod_recommended": 500,
-    "test": 2000
+    "test": 2000,
+    "doc_bytes": 61440
   },
   "exemptions": {},
   "files": {
@@ -582,6 +583,22 @@
     "crates/moss-xiaozhi-proto/src/nvs.rs": {
       "kind": "prod",
       "max_lines": 1382
+    },
+    "docs/developer/api-contracts/engrave-device.md": {
+      "kind": "doc",
+      "max_bytes": 99866
+    },
+    "docs/developer/api-contracts/voice-xiaozhi.md": {
+      "kind": "doc",
+      "max_bytes": 119615
+    },
+    "docs/developer/feature-glossary.md": {
+      "kind": "doc",
+      "max_bytes": 62549
+    },
+    "docs/developer/frontend-behavior/voice.md": {
+      "kind": "doc",
+      "max_bytes": 85351
     },
     "frontend/src/features/camera/useMjpegCamera.js": {
       "kind": "prod",

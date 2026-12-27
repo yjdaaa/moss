@@ -2,8 +2,9 @@
 // 文件大小基线门禁：
 // 1. 生产代码文件上限 800 行（建议新文件控制在 500 行以内）；.rs 生产文件自动剔除顶层 #[cfg(test)] 测试项。
 // 2. 测试文件（tests/ 目录、tests.rs、_tests.rs / _test.rs、.test/.browser/.smoke.mjs）上限 2000 行。
-// 3. 既有超限老文件登记在 scripts/file-size-baseline.json，只许变小不许变大；已降回阈值内或缩小 >= 50 行必须执行棘轮收紧，已删除条目报错清理。
-// 4. 模型数据目录或紧急安全修复可在基线 exemptions 中显式登记 reason 与 max_lines。
+// 3. 开发者文档（docs/developer/**/*.md，不含流水账 build-receipts.md）上限 60 KB（按 UTF-8 字节）。
+// 4. 既有超限老文件统一登记在 scripts/file-size-baseline.json，只许变小不许变大；达到棘轮收紧阈值或降回上限内须执行收紧。
+// 5. 模型数据目录或紧急安全修复可在基线 exemptions 中显式登记 reason 与 max_lines / max_bytes。
 // 用法：
 //   node scripts/check-file-size.mjs
 //   node scripts/check-file-size.mjs --update-baseline              # 严格只降不升（仅降上限/移出降回阈值或已删条目）
@@ -12,6 +13,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { countDocBytes, countSourceCodeLines, stripRustNonCode } from "./file-size-metrics.mjs";
+
+export { countDocBytes, stripRustNonCode };
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const BASELINE_REL_PATH = "scripts/file-size-baseline.json";
@@ -19,35 +23,54 @@ export const PROD_LIMIT = 800;
 export const PROD_RECOMMENDED = 500;
 export const TEST_LIMIT = 2000;
 export const RATCHET_SHRINK_THRESHOLD = 50;
+export const DOC_LIMIT_BYTES = 60 * 1024;
+export const DOC_RATCHET_SHRINK_BYTES = 4 * 1024;
+export const DOC_SPLIT_GUIDANCE = "把新内容写到新的分片，并在总入口加链接";
+export const DOC_EXCLUDED_PATHS = new Set(["docs/developer/build-receipts.md"]);
 
 const SOURCE_EXT_RE = /\.(rs|js|jsx|mjs)$/;
-const SKIP_PREFIXES = [
+const WALK_SKIP_PREFIXES = [
   "apps/desktop/src-tauri/gen/",
   "target/",
   "frontend/dist/",
   "node_modules/",
-  "docs/",
 ];
+const SOURCE_SKIP_PREFIXES = [...WALK_SKIP_PREFIXES, "docs/"];
 const SKIP_SEGMENT_RE = /(?:^|\/)(?:target|node_modules)\//;
-const CFG_TEST_LINE_RE = /^\s*#\[cfg\(\s*(?:all\([^)]*\btest\b[^)]*\)|test)\s*\)\](.*)$/;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 export function normalizeRelPath(relPath) {
   return String(relPath).replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-/** 判断相对路径是否属于本门禁扫描范围。 */
+/** 判断相对路径是否属于受检源码范围。 */
 export function isTrackedSourcePath(relPath) {
   const norm = normalizeRelPath(relPath);
   if (!SOURCE_EXT_RE.test(norm)) return false;
-  if (SKIP_PREFIXES.some((prefix) => norm.startsWith(prefix))) return false;
+  if (SOURCE_SKIP_PREFIXES.some((prefix) => norm.startsWith(prefix))) return false;
   if (SKIP_SEGMENT_RE.test(norm)) return false;
   return true;
 }
 
-/** 将文件归类为 "test" 或 "prod"。 */
+/** 判断相对路径是否属于受检开发者文档范围（docs/developer/ 及其子目录下全部 .md，排除 build-receipts.md）。 */
+export function isTrackedDeveloperDocPath(relPath) {
+  const norm = normalizeRelPath(relPath);
+  if (!norm.startsWith("docs/developer/") || !norm.endsWith(".md")) return false;
+  if (DOC_EXCLUDED_PATHS.has(norm)) return false;
+  return true;
+}
+
+/** 判断相对路径是否属于本门禁受检文件（源码或开发者文档）。 */
+export function isTrackedPath(relPath) {
+  return isTrackedSourcePath(relPath) || isTrackedDeveloperDocPath(relPath);
+}
+
+/** 将文件归类为 "doc"、"test" 或 "prod"。 */
 export function classifyFileKind(relPath) {
   const norm = normalizeRelPath(relPath);
+  if (isTrackedDeveloperDocPath(norm)) {
+    return "doc";
+  }
   if (
     norm.startsWith("tests/") ||
     norm.includes("/tests/") ||
@@ -60,239 +83,25 @@ export function classifyFileKind(relPath) {
   return "prod";
 }
 
-function splitLines(text) {
-  if (!text) return [];
-  const normalized = text.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
-  }
-  return lines;
-}
-
-/**
- * 剔除 Rust 注释（// 与可嵌套块注释）以及字符串/字符字面量内容，保留换行符使行号一一对应。
- * 用于准确跟踪顶层括号/花括号深度与识别真实 #[cfg(test)] 属性，避免注释或原始字符串误触。
- */
-export function stripRustNonCode(text) {
-  const out = [];
-  let i = 0;
-  const n = text.length;
-  let blockDepth = 0;
-  while (i < n) {
-    const ch = text[i];
-    const next = text[i + 1];
-    if (blockDepth > 0) {
-      if (ch === "/" && next === "*") {
-        blockDepth += 1;
-        out.push("  ");
-        i += 2;
-        continue;
-      }
-      if (ch === "*" && next === "/") {
-        blockDepth -= 1;
-        out.push("  ");
-        i += 2;
-        continue;
-      }
-      out.push(ch === "\n" ? "\n" : " ");
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") {
-        out.push(" ");
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      blockDepth = 1;
-      out.push("  ");
-      i += 2;
-      continue;
-    }
-    // 原始字符串 r#"..."# / br#"..."# / cr#"..."#（排除 r#ident 原始标识符）
-    if (
-      (ch === "r" || ((ch === "b" || ch === "c") && next === "r")) &&
-      (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))
-    ) {
-      const start = i;
-      const hashStart = ch === "r" ? i + 1 : i + 2;
-      let j = hashStart;
-      while (j < n && text[j] === "#") j += 1;
-      if (j < n && text[j] === '"') {
-        const hashes = j - hashStart;
-        while (i <= j) {
-          out.push(" ");
-          i += 1;
-        }
-        while (i < n) {
-          if (text[i] === '"') {
-            let h = 0;
-            while (h < hashes && text[i + 1 + h] === "#") h += 1;
-            if (h === hashes) {
-              for (let k = 0; k <= hashes; k += 1) {
-                out.push(" ");
-                i += 1;
-              }
-              break;
-            }
-          }
-          out.push(text[i] === "\n" ? "\n" : " ");
-          i += 1;
-        }
-        continue;
-      }
-      i = start;
-    }
-    if (ch === '"') {
-      out.push(" ");
-      i += 1;
-      while (i < n) {
-        if (text[i] === "\\") {
-          out.push(text[i + 1] === "\n" ? " \n" : "  ");
-          i += 2;
-          continue;
-        }
-        if (text[i] === '"') {
-          out.push(" ");
-          i += 1;
-          break;
-        }
-        out.push(text[i] === "\n" ? "\n" : " ");
-        i += 1;
-      }
-      continue;
-    }
-    // 字符字面量（与生命周期 'a 区分；跳过转义字符如 '\'' / '\u{...}'）
-    if (ch === "'") {
-      if (next === "\\") {
-        let j = i + 3;
-        while (j < n && text[j] !== "'" && text[j] !== "\n" && j - i < 16) j += 1;
-        if (j < n && text[j] === "'") {
-          while (i <= j) {
-            out.push(" ");
-            i += 1;
-          }
-          continue;
-        }
-      } else if (i + 2 < n && text[i + 2] === "'" && next !== "\n") {
-        out.push("   ");
-        i += 3;
-        continue;
-      }
-    }
-    out.push(ch);
-    i += 1;
-  }
-  return out.join("");
-}
-
-/** 统计单个文件的受检行数；对 .rs 生产文件排除所有顶层 #[cfg(test)] 项（含文件底部 mod tests）。 */
+/** 统计单个源码文件的受检行数；对 .rs 生产文件排除所有顶层 #[cfg(test)] 项。 */
 export function countCodeLines(relPath, text, { kind } = {}) {
   const norm = normalizeRelPath(relPath);
   const resolvedKind = kind ?? classifyFileKind(norm);
-  if (resolvedKind !== "prod" || !norm.endsWith(".rs")) {
-    return splitLines(text).length;
-  }
-
-  const cleanLines = splitLines(stripRustNonCode(text));
-  let braceDepth = 0;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let pendingCfgTest = false;
-  let inCfgTest = false;
-  let cfgStartDepth = 0;
-  let count = 0;
-
-  const updateDelims = (s) => {
-    let openedTopBlock = false;
-    for (let k = 0; k < s.length; k += 1) {
-      const c = s[k];
-      if (c === "{") {
-        if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-          openedTopBlock = true;
-        }
-        braceDepth += 1;
-      } else if (c === "}") {
-        braceDepth = Math.max(0, braceDepth - 1);
-      } else if (c === "(") {
-        parenDepth += 1;
-      } else if (c === ")") {
-        parenDepth = Math.max(0, parenDepth - 1);
-      } else if (c === "[") {
-        bracketDepth += 1;
-      } else if (c === "]") {
-        bracketDepth = Math.max(0, bracketDepth - 1);
-      }
-    }
-    return openedTopBlock;
-  };
-
-  for (let i = 0; i < cleanLines.length; i += 1) {
-    const code = cleanLines[i];
-    const trimmed = code.trim();
-
-    if (inCfgTest) {
-      updateDelims(code);
-      if (braceDepth <= cfgStartDepth) {
-        inCfgTest = false;
-      }
-      continue;
-    }
-
-    if (pendingCfgTest) {
-      const beforeBrace = braceDepth;
-      const openedTopBlock = updateDelims(code);
-      if (openedTopBlock) {
-        cfgStartDepth = beforeBrace;
-        if (braceDepth > cfgStartDepth) inCfgTest = true;
-        pendingCfgTest = false;
-      } else if (parenDepth === 0 && bracketDepth === 0 && trimmed.endsWith(";")) {
-        pendingCfgTest = false;
-      }
-      continue;
-    }
-
-    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-      const m = code.match(CFG_TEST_LINE_RE);
-      if (m) {
-        const rest = m[1].trim();
-        if (!rest) {
-          pendingCfgTest = true;
-        } else {
-          const beforeBrace = braceDepth;
-          const openedTopBlock = updateDelims(rest);
-          if (openedTopBlock) {
-            cfgStartDepth = beforeBrace;
-            if (braceDepth > cfgStartDepth) inCfgTest = true;
-          } else if (!(parenDepth === 0 && bracketDepth === 0 && rest.endsWith(";"))) {
-            pendingCfgTest = true;
-          }
-        }
-        continue;
-      }
-    }
-
-    count += 1;
-    updateDelims(code);
-  }
-  return count;
+  return countSourceCodeLines(norm, text, resolvedKind);
 }
 
-function walkSourceFiles(root, relDir = "") {
+function walkTrackedFiles(root, relDir = "") {
   const absDir = relDir ? join(root, relDir) : root;
   const out = [];
   for (const entry of readdirSync(absDir, { withFileTypes: true })) {
     if (entry.name === ".git") continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      if (SKIP_PREFIXES.some((prefix) => `${rel}/`.startsWith(prefix)) || SKIP_SEGMENT_RE.test(`${rel}/`)) {
+      if (WALK_SKIP_PREFIXES.some((prefix) => `${rel}/`.startsWith(prefix)) || SKIP_SEGMENT_RE.test(`${rel}/`)) {
         continue;
       }
-      out.push(...walkSourceFiles(root, rel));
-    } else if (entry.isFile() && isTrackedSourcePath(rel)) {
+      out.push(...walkTrackedFiles(root, rel));
+    } else if (entry.isFile() && isTrackedPath(rel)) {
       out.push(rel);
     }
   }
@@ -307,9 +116,9 @@ function listCandidateFiles(root) {
       maxBuffer: GIT_MAX_BUFFER,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return raw.split("\0").filter(Boolean).map(normalizeRelPath).filter(isTrackedSourcePath);
+    return raw.split("\0").filter(Boolean).map(normalizeRelPath).filter(isTrackedPath);
   } catch {
-    return walkSourceFiles(root);
+    return walkTrackedFiles(root);
   }
 }
 
@@ -333,19 +142,39 @@ export function loadBaseline(baselinePath = join(REPO_ROOT, BASELINE_REL_PATH)) 
 }
 
 function limitForKind(kind) {
+  if (kind === "doc") return DOC_LIMIT_BYTES;
   return kind === "test" ? TEST_LIMIT : PROD_LIMIT;
 }
 
-function parseMaxLines(entry) {
+function shrinkThresholdForKind(kind) {
+  return kind === "doc" ? DOC_RATCHET_SHRINK_BYTES : RATCHET_SHRINK_THRESHOLD;
+}
+
+function unitForKind(kind) {
+  return kind === "doc" ? "字节" : "行";
+}
+
+function parseMaxMetric(entry, fallbackKind = null) {
   if (Number.isInteger(entry) && entry > 0) return entry;
-  if (entry && typeof entry === "object" && Number.isInteger(entry.max_lines) && entry.max_lines > 0) {
-    return entry.max_lines;
+  if (!entry || typeof entry !== "object") return null;
+  const kind = entry.kind ?? fallbackKind;
+  if (kind === "doc") {
+    return Number.isInteger(entry.max_bytes) && entry.max_bytes > 0 ? entry.max_bytes : null;
   }
+  if (kind === "prod" || kind === "test") {
+    return Number.isInteger(entry.max_lines) && entry.max_lines > 0 ? entry.max_lines : null;
+  }
+  if (Number.isInteger(entry.max_lines) && entry.max_lines > 0) return entry.max_lines;
+  if (Number.isInteger(entry.max_bytes) && entry.max_bytes > 0) return entry.max_bytes;
   return null;
 }
 
+function makeBaselineFileEntry(kind, metric) {
+  return kind === "doc" ? { kind: "doc", max_bytes: metric } : { kind, max_lines: metric };
+}
+
 function measureFiles({ root = REPO_ROOT, files = null, readFile = null } = {}) {
-  const candidates = (files ?? listCandidateFiles(root)).map(normalizeRelPath).filter(isTrackedSourcePath);
+  const candidates = (files ?? listCandidateFiles(root)).map(normalizeRelPath).filter(isTrackedPath);
   const unique = [...new Set(candidates)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const measurements = new Map();
   for (const relPath of unique) {
@@ -364,8 +193,8 @@ function measureFiles({ root = REPO_ROOT, files = null, readFile = null } = {}) 
       text = readFileSync(absPath, "utf8");
     }
     const kind = classifyFileKind(relPath);
-    const lines = countCodeLines(relPath, text, { kind });
-    measurements.set(relPath, { kind, lines, limit: limitForKind(kind) });
+    const metric = kind === "doc" ? countDocBytes(text) : countCodeLines(relPath, text, { kind });
+    measurements.set(relPath, { kind, metric, limit: limitForKind(kind) });
   }
   return measurements;
 }
@@ -385,8 +214,8 @@ export function buildBaseline({ root = REPO_ROOT, files = null, existingBaseline
   const baselineFiles = {};
   for (const [relPath, info] of measurements) {
     if (exemptions[relPath]) continue;
-    if (info.lines > info.limit) {
-      baselineFiles[relPath] = { kind: info.kind, max_lines: info.lines };
+    if (info.metric > info.limit) {
+      baselineFiles[relPath] = makeBaselineFileEntry(info.kind, info.metric);
     }
   }
   return {
@@ -395,6 +224,7 @@ export function buildBaseline({ root = REPO_ROOT, files = null, existingBaseline
       prod: PROD_LIMIT,
       prod_recommended: PROD_RECOMMENDED,
       test: TEST_LIMIT,
+      doc_bytes: DOC_LIMIT_BYTES,
     },
     exemptions: sortObjectKeys(exemptions),
     files: sortObjectKeys(baselineFiles),
@@ -404,8 +234,8 @@ export function buildBaseline({ root = REPO_ROOT, files = null, existingBaseline
 /**
  * 计算基线更新结果；默认严格只降不升（allowGrow=false）：
  * - 缺少既有基线时拒绝自动新建，提示首次建基线需加 --allow-grow；
- * - 拒绝抬高既有条目 max_lines，也拒绝新增超限文件进入基线；
- * - 仅允许调低既有条目 max_lines 或删除已降回阈值内/已删除文件的条目。
+ * - 拒绝抬高既有条目 max_lines / max_bytes，也拒绝新增超限文件进入基线；
+ * - 仅允许调低既有条目上限或删除已降回阈值内/已删除文件的条目。
  */
 export function planBaselineUpdate({
   root = REPO_ROOT,
@@ -433,7 +263,7 @@ export function planBaselineUpdate({
     const next = buildBaseline({ root, files, existingBaseline: null, readFile });
     const added = Object.entries(next.files).map(([file, entry]) => ({
       file,
-      lines: entry.max_lines,
+      metric: parseMaxMetric(entry),
       limit: limitForKind(entry.kind),
     }));
     return {
@@ -469,41 +299,43 @@ export function planBaselineUpdate({
 
   for (const [relPath, entry] of Object.entries(next.files)) {
     const limit = limitForKind(entry.kind);
+    const unit = unitForKind(entry.kind);
+    const curMax = parseMaxMetric(entry, entry.kind);
     if (!prevFiles.has(relPath)) {
-      added.push({ file: relPath, lines: entry.max_lines, limit });
+      added.push({ file: relPath, metric: curMax, limit });
       if (!allowGrow) {
         rejected.push({
           file: relPath,
           kind: "added",
-          lines: entry.max_lines,
+          metric: curMax,
           limit,
-          reason: `拒绝新增超限文件进入基线（当前 ${entry.max_lines} 行 > 上限 ${limit} 行）；默认只降不升，仅首次建基线或明确授权时加 --allow-grow`,
+          reason: `拒绝新增超限文件进入基线（当前 ${curMax} ${unit} > 上限 ${limit} ${unit}）；默认只降不升，仅首次建基线或明确授权时加 --allow-grow`,
         });
       }
       continue;
     }
-    const prevMax = parseMaxLines(prevFiles.get(relPath));
-    if (!prevMax || entry.max_lines > prevMax) {
-      grown.push({ file: relPath, lines: entry.max_lines, prevMax });
+    const prevMax = parseMaxMetric(prevFiles.get(relPath), entry.kind);
+    if (!prevMax || curMax > prevMax) {
+      grown.push({ file: relPath, metric: curMax, prevMax });
       if (!allowGrow) {
         rejected.push({
           file: relPath,
           kind: "grown",
-          lines: entry.max_lines,
+          metric: curMax,
           prevMax,
-          reason: `拒绝抬高既有基线上限（当前 ${entry.max_lines} 行 > 基线 ${prevMax ?? "非法"} 行）；默认只降不升，仅明确授权时加 --allow-grow`,
+          reason: `拒绝抬高既有基线上限（当前 ${curMax} ${unit} > 基线 ${prevMax ?? "非法"} ${unit}）；默认只降不升，仅明确授权时加 --allow-grow`,
         });
       }
       continue;
     }
-    if (entry.max_lines < prevMax) {
-      lowered.push({ file: relPath, lines: entry.max_lines, prevMax });
+    if (curMax < prevMax) {
+      lowered.push({ file: relPath, metric: curMax, prevMax });
     }
   }
 
   for (const [relPath, prevEntry] of prevFiles) {
     if (!Object.hasOwn(next.files, relPath)) {
-      removed.push({ file: relPath, prevMax: parseMaxLines(prevEntry) });
+      removed.push({ file: relPath, prevMax: parseMaxMetric(prevEntry, classifyFileKind(relPath)) });
     }
   }
 
@@ -540,7 +372,14 @@ export function checkFileSizes({
       return {
         violations: [{ file: BASELINE_REL_PATH, reason: err instanceof Error ? err.message : String(err) }],
         notices: [],
-        stats: { scanned: 0, prodOverLimit: 0, testOverLimit: 0, baselineCount: 0, exemptionCount: 0 },
+        stats: {
+          scanned: 0,
+          prodOverLimit: 0,
+          testOverLimit: 0,
+          docOverLimit: 0,
+          baselineCount: 0,
+          exemptionCount: 0,
+        },
       };
     }
   }
@@ -561,7 +400,14 @@ export function checkFileSizes({
     return {
       violations,
       notices,
-      stats: { scanned: measurements.size, prodOverLimit: 0, testOverLimit: 0, baselineCount: 0, exemptionCount: 0 },
+      stats: {
+        scanned: measurements.size,
+        prodOverLimit: 0,
+        testOverLimit: 0,
+        docOverLimit: 0,
+        baselineCount: 0,
+        exemptionCount: 0,
+      },
     };
   }
 
@@ -582,12 +428,14 @@ export function checkFileSizes({
         reason: "文件同时出现在基线 files 与 exemptions 中，请只保留一处",
       });
     }
-    const maxLines = parseMaxLines(entry);
+    const kind = classifyFileKind(relPath);
+    const maxVal = parseMaxMetric(entry, kind);
     const reason = typeof entry?.reason === "string" ? entry.reason.trim() : "";
-    if (!maxLines || !reason) {
+    if (!maxVal || !reason) {
+      const keyName = kind === "doc" ? "max_bytes" : "max_lines";
       violations.push({
         file: relPath,
-        reason: "exemptions 条目必须包含正整数 max_lines 与非空 reason 说明",
+        reason: `exemptions 条目必须包含正整数 ${keyName} 与非空 reason 说明`,
       });
       continue;
     }
@@ -601,11 +449,13 @@ export function checkFileSizes({
 
   // 2. 校验 baseline files 条目合法性与过期状态
   for (const [relPath, entry] of baselineMap) {
-    const maxLines = parseMaxLines(entry);
-    if (!maxLines) {
+    const kind = classifyFileKind(relPath);
+    const maxVal = parseMaxMetric(entry, kind);
+    if (!maxVal) {
+      const keyName = kind === "doc" ? "max_bytes" : "max_lines";
       violations.push({
         file: relPath,
-        reason: `基线条目 max_lines 非法（必须为正整数，${BASELINE_REL_PATH}）`,
+        reason: `基线条目 ${keyName} 非法（必须为正整数，${BASELINE_REL_PATH}）`,
       });
       continue;
     }
@@ -617,63 +467,69 @@ export function checkFileSizes({
     }
   }
 
-  // 3. 逐个核对实测行数
+  // 3. 逐个核对实测行数 / 字节数
   let prodOverLimit = 0;
   let testOverLimit = 0;
+  let docOverLimit = 0;
   for (const [relPath, info] of measurements) {
-    if (info.lines > info.limit) {
-      if (info.kind === "test") testOverLimit += 1;
+    const unit = unitForKind(info.kind);
+    const shrinkThreshold = shrinkThresholdForKind(info.kind);
+    if (info.metric > info.limit) {
+      if (info.kind === "doc") docOverLimit += 1;
+      else if (info.kind === "test") testOverLimit += 1;
       else prodOverLimit += 1;
     }
 
     if (exemptionMap.has(relPath)) {
       const entry = exemptionMap.get(relPath);
-      const maxLines = parseMaxLines(entry);
-      if (maxLines && info.lines > maxLines) {
+      const maxVal = parseMaxMetric(entry, info.kind);
+      if (maxVal && info.metric > maxVal) {
         violations.push({
           file: relPath,
-          lines: info.lines,
-          limit: maxLines,
-          reason: `豁免文件 ${info.lines} 行超过登记上限 ${maxLines} 行（原因：${entry.reason}）`,
+          limit: maxVal,
+          reason: `豁免文件 ${info.metric} ${unit}超过登记上限 ${maxVal} ${unit}（原因：${entry.reason}）`,
         });
       }
       continue;
     }
 
     if (baselineMap.has(relPath)) {
-      const maxLines = parseMaxLines(baselineMap.get(relPath));
-      if (!maxLines) continue;
-      if (info.lines > maxLines) {
+      const maxVal = parseMaxMetric(baselineMap.get(relPath), info.kind);
+      if (!maxVal) continue;
+      if (info.metric > maxVal) {
+        const reason =
+          info.kind === "doc"
+            ? `老文档大小增长超过基线上限（当前 ${info.metric} 字节 > 基线 ${maxVal} 字节，只许变小不许变大）；请${DOC_SPLIT_GUIDANCE}`
+            : `老文件行数增长超过基线上限（当前 ${info.metric} 行 > 基线 ${maxVal} 行，只许变小不许变大；建议拆分模块）`;
+        violations.push({ file: relPath, limit: maxVal, reason });
+      } else if (info.metric <= info.limit) {
+        const label = info.kind === "doc" ? "老文档" : "老文件";
         violations.push({
           file: relPath,
-          lines: info.lines,
-          limit: maxLines,
-          reason: `老文件行数增长超过基线上限（当前 ${info.lines} 行 > 基线 ${maxLines} 行，只许变小不许变大；建议拆分模块）`,
-        });
-      } else if (info.lines <= info.limit) {
-        violations.push({
-          file: relPath,
-          lines: info.lines,
           limit: info.limit,
-          reason: `老文件已降回阈值 ${info.limit} 行以内（当前 ${info.lines} 行，基线 ${maxLines} 行），请运行 node scripts/check-file-size.mjs --update-baseline 移出基线，防止后续涨回`,
+          reason: `${label}已降回阈值 ${info.limit} ${unit}以内（当前 ${info.metric} ${unit}，基线 ${maxVal} ${unit}），请运行 node scripts/check-file-size.mjs --update-baseline 移出基线，防止后续涨回`,
         });
-      } else if (maxLines - info.lines >= RATCHET_SHRINK_THRESHOLD) {
+      } else if (maxVal - info.metric >= shrinkThreshold) {
+        const label = info.kind === "doc" ? "老文档" : "老文件";
         violations.push({
           file: relPath,
-          lines: info.lines,
-          limit: maxLines,
-          reason: `老文件较基线已缩小 ${maxLines - info.lines} 行（当前 ${info.lines} 行，基线 ${maxLines} 行，达到 ${RATCHET_SHRINK_THRESHOLD} 行棘轮收紧阈值），请运行 node scripts/check-file-size.mjs --update-baseline 收紧基线上限`,
+          limit: maxVal,
+          reason: `${label}较基线已缩小 ${maxVal - info.metric} ${unit}（当前 ${info.metric} ${unit}，基线 ${maxVal} ${unit}，达到 ${shrinkThreshold} ${unit}棘轮收紧阈值），请运行 node scripts/check-file-size.mjs --update-baseline 收紧基线上限`,
         });
       }
       continue;
     }
 
-    if (info.lines > info.limit) {
-      const advice =
-        info.kind === "prod"
-          ? `生产文件 ${info.lines} 行，超过上限 ${PROD_LIMIT} 行（建议新文件控制在 ${PROD_RECOMMENDED} 行以内）；请拆分模块`
-          : `测试文件 ${info.lines} 行，超过上限 ${TEST_LIMIT} 行；请按场景拆分测试文件`;
-      violations.push({ file: relPath, lines: info.lines, limit: info.limit, reason: advice });
+    if (info.metric > info.limit) {
+      let advice;
+      if (info.kind === "doc") {
+        advice = `开发者文档 ${info.metric} 字节，超过上限 60 KB（${DOC_LIMIT_BYTES} 字节）；请${DOC_SPLIT_GUIDANCE}`;
+      } else if (info.kind === "prod") {
+        advice = `生产文件 ${info.metric} 行，超过上限 ${PROD_LIMIT} 行（建议新文件控制在 ${PROD_RECOMMENDED} 行以内）；请拆分模块`;
+      } else {
+        advice = `测试文件 ${info.metric} 行，超过上限 ${TEST_LIMIT} 行；请按场景拆分测试文件`;
+      }
+      violations.push({ file: relPath, limit: info.limit, reason: advice });
     }
   }
 
@@ -684,6 +540,7 @@ export function checkFileSizes({
       scanned: measurements.size,
       prodOverLimit,
       testOverLimit,
+      docOverLimit,
       baselineCount: baselineMap.size,
       exemptionCount: exemptionMap.size,
     },
@@ -730,8 +587,9 @@ export function runCli(
     writeFileSync(baselinePath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
     const prodCount = Object.values(next.files).filter((e) => e.kind === "prod").length;
     const testCount = Object.values(next.files).filter((e) => e.kind === "test").length;
+    const docCount = Object.values(next.files).filter((e) => e.kind === "doc").length;
     log(
-      `已更新 ${BASELINE_REL_PATH}：共 ${Object.keys(next.files).length} 个超限文件（生产 ${prodCount}、测试 ${testCount}），豁免 ${Object.keys(next.exemptions).length} 个（收紧 ${plan.changes.lowered.length}、移出 ${plan.changes.removed.length}）`,
+      `已更新 ${BASELINE_REL_PATH}：共 ${Object.keys(next.files).length} 个超限文件（生产 ${prodCount}、测试 ${testCount}、文档 ${docCount}），豁免 ${Object.keys(next.exemptions).length} 个（收紧 ${plan.changes.lowered.length}、移出 ${plan.changes.removed.length}）`,
     );
     return 0;
   }
