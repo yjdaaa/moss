@@ -75,7 +75,7 @@ await scenario("地址改过还没确认时，改出图方式或音色不会顺�
   await openGroup(page, "fixture-draw");
   const draw = cfgOf(page, "draw_image", "#voice-group-fixture-draw");
   await draw.locator('[data-open-source="p_custom"]').click();
-  await draw.locator(".ai-inline-advanced summary").click();
+  await draw.locator("[data-image-dialect-details] summary").click();
   await draw.getByLabel("出图方式").selectOption("chat_multimodal");
   await settle(page);
   assert.deepEqual(state.slotPuts, [], "没点「使用这个模型」就不能改绑定的地址范围");
@@ -270,7 +270,7 @@ await scenario("同一帧连点两次只保存一次；保存途中点本地模�
   await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   await cfg.locator('[data-open-source="p_deepgram"]').click();
-  await cfg.locator('[data-model-id="nova-3"] .ai-inline-model-pick').click();
+  await cfg.locator('[data-model-id="nova-3"] [data-model-pick]').click();
   let release;
   state.gates.slotPut = new Promise((resolve) => { release = resolve; });
   await cfg.locator('[data-confirm-model-btn="true"]').evaluate((el) => { el.click(); el.click(); });
@@ -290,7 +290,7 @@ await scenario("云端换云端也拦住缺密钥的供应商，按钮与快捷�
   await openGroup(page, "builtin-model-llm");
   const cfg = cfgOf(page, "voice_llm");
   await cfg.locator('[data-open-source="p_nokey"]').click();
-  await cfg.locator('[data-model-id="gpt-fake"] .ai-inline-model-pick').click();
+  await cfg.locator('[data-model-id="gpt-fake"] [data-model-pick]').click();
   await page.keyboard.press("Control+Enter");
   await settle(page);
   assert.deepEqual(state.slotPuts, [], "快捷键不能绕过检查");
@@ -303,7 +303,7 @@ await scenario("待确认的模型已被别处删除：不能再确认", null, a
   await openGroup(page, "builtin-model-llm");
   const cfg = cfgOf(page, "voice_llm");
   await cfg.locator('[data-open-source="p_custom"]').click();
-  await cfg.locator('[data-model-id="fake-vision"] .ai-inline-model-pick').click();
+  await cfg.locator('[data-model-id="fake-vision"] [data-model-pick]').click();
   const target = providerOf(state, "p_custom");
   target.models = target.models.filter((m) => m.id !== "fake-vision");
   state.registry.registry_revision += 1;

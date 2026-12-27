@@ -2,14 +2,16 @@
 // 供 InlineSlotConfigurator 与 KeyManagerDrawer 共同复用，保持完全一致的开合记忆、搜索自动展开与锚点摘要体验。
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { LinkButton } from "../../../ui/index.js";
+import "./aiModels.css";
 
 /**
- * 出品方分组容器（Neon 曜石质感）：
+ * 出品方分组容器（版本三）：
  * - 仅 1 个出品方时不渲染组头与批量开关，直出模型；
  * - >= 2 个出品方时：<= 12 个模型默认全展开；> 12 个模型保留首次展开的组，同时展开当前锚点所在组；
  * - 有搜索词时强制展开全部命中组，清空后恢复用户手动/默认开合状态；
  * - 开合记忆按 `providerId` 保留在组件内存态，切换服务商互不干扰；
- * - 含在用/待确认模型的组被收起时，组头右侧直接展示紧凑摘要徽标。
+ * - 含在用/待确认模型的组被收起时，组头右侧直接展示紧凑摘要胶囊。
  */
 export function ModelMakerGroups({
   providerId = "",
@@ -31,9 +33,7 @@ export function ModelMakerGroups({
   renderModel,
   renderGroupCapEditor,
 }) {
-  // 按 providerId 保留各出品方的手动开合状态：{ [providerId]: { [maker]: boolean } }
   const [internalManualByProvider, setInternalManualByProvider] = useState({});
-  // 按 providerId 固定 >12 模型首次计算出的默认展开出品方基线，避免用户点选新模型时原首组突然收起导致列表跳动
   const [initialOpenByProvider, setInitialOpenByProvider] = useState({});
   const manualByProvider = controlledManualByProvider !== undefined
     ? controlledManualByProvider
@@ -77,7 +77,6 @@ export function ModelMakerGroups({
         open.add(g.maker);
       }
     }
-    // 首次无锚点或原有组均已消失时，默认展开第一组。
     if (open.size === 0 && safeGroups[0]) {
       open.add(safeGroups[0].maker);
     }
@@ -89,7 +88,6 @@ export function ModelMakerGroups({
     [manualByProvider, providerKey],
   );
 
-  // 首次为该 providerId 渲染 >12 模型多出品方时固化初始默认展开基线
   useEffect(() => {
     if (hasSearchQuery || safeGroups.length <= 1 || effectiveTotal <= 12) return;
     if (Array.isArray(initialOpenByProvider[providerKey]) && initialOpenByProvider[providerKey].length > 0) {
@@ -103,7 +101,6 @@ export function ModelMakerGroups({
     });
   }, [hasSearchQuery, safeGroups.length, effectiveTotal, initialOpenByProvider, providerKey, defaultOpenMakers]);
 
-  // 手填模型添加后定位时，确保包含目标锚点模型的出品方组处于展开状态
   useEffect(() => {
     if (revealNonce <= 0 || revealNonce === prevRevealNonceRef.current) return;
     prevRevealNonceRef.current = revealNonce;
@@ -129,7 +126,6 @@ export function ModelMakerGroups({
 
   if (safeGroups.length === 0) return null;
 
-  // 仅 1 个出品方（如直连 Kimi / 阿里云百炼纯 Qwen）：不显组头与批量开关，点开服务商直接见模型
   if (safeGroups.length === 1) {
     const onlyGroup = safeGroups[0];
     const editingModel = editingModelId
@@ -137,18 +133,20 @@ export function ModelMakerGroups({
       : null;
     return (
       <div
-        className="ai-inline-maker-group is-single-maker"
+        className="m-ai-maker-group is-single-maker"
         data-single-maker={onlyGroup.maker}
       >
         {summary ? (
-          <div className="ai-inline-maker-toolbar"><span className="ai-inline-count">{summary}</span></div>
+          <div className="m-ai-maker-toolbar">
+            <span className="m-ai-count" data-maker-summary-text="true">{summary}</span>
+          </div>
         ) : null}
         {useCompactPills ? (
-          <div className="ai-inline-pill-grid">
+          <div className="m-ai-pill-grid">
             {onlyGroup.models.map((model) => renderModel(model, onlyGroup))}
           </div>
         ) : (
-          <div className="ai-inline-maker-rows">
+          <div className="m-ai-maker-rows">
             {onlyGroup.models.map((model) => renderModel(model, onlyGroup))}
           </div>
         )}
@@ -204,7 +202,7 @@ export function ModelMakerGroups({
       badges.push(
         <span
           key="pending"
-          className="ai-inline-maker-badge is-pending"
+          className="m-ai-tag is-acc"
           data-maker-summary="pending"
           title={`待确认 · ${pendingSummary.label}`}
         >
@@ -218,7 +216,7 @@ export function ModelMakerGroups({
       badges.push(
         <span
           key="active"
-          className={`ai-inline-maker-badge${activeSummary.isOverride ? " is-override" : " is-active"}`}
+          className={`m-ai-tag ${activeSummary.isOverride ? "is-warn" : "is-ok"}`}
           data-maker-summary={activeSummary.isOverride ? "cloud-selected" : "active"}
           data-bound-state={tag}
           title={`${tag} · ${activeSummary.label}`}
@@ -238,7 +236,7 @@ export function ModelMakerGroups({
         badges.push(
           <span
             key="drawer-active"
-            className="ai-inline-maker-badge is-active"
+            className="m-ai-tag is-ok"
             data-maker-summary="active"
             title={matchedActive.map((item) => item.label).join("、")}
           >
@@ -248,23 +246,21 @@ export function ModelMakerGroups({
       }
     }
 
-    return badges.length > 0 ? <span className="ai-inline-maker-badges">{badges}</span> : null;
+    return badges.length > 0 ? <span className="m-ai-maker-badges">{badges}</span> : null;
   };
 
   return (
-    <div className="ai-inline-maker-groups" data-maker-groups-provider={providerId || undefined}>
-      <div className="ai-inline-maker-toolbar">
-        <span className="ai-inline-count">{summary || `${safeGroups.length} 个出品方`}</span>
+    <div className="m-ai-maker-groups" data-maker-groups-provider={providerId || undefined}>
+      <div className="m-ai-maker-toolbar">
+        <span className="m-ai-count" data-maker-summary-text="true">{summary || `${safeGroups.length} 个出品方`}</span>
         {!hasSearchQuery ? (
-          <button
-            type="button"
-            className="ai-inline-maker-batch-btn"
+          <LinkButton
             data-maker-batch-toggle={allExpanded ? "collapse" : "expand"}
             aria-label={allExpanded ? "全部收起出品方分组" : "全部展开出品方分组"}
             onClick={handleBatchToggle}
           >
             {allExpanded ? "全部收起" : "全部展开"}
-          </button>
+          </LinkButton>
         ) : null}
       </div>
 
@@ -277,28 +273,28 @@ export function ModelMakerGroups({
         return (
           <section
             key={group.maker}
-            className={`ai-inline-maker-group${isOpen ? " is-open" : " is-collapsed"}`}
+            className={`m-ai-maker-group${isOpen ? " is-open" : " is-collapsed"}`}
             data-maker-expanded={isOpen ? "true" : "false"}
             {...sectionAttr}
           >
             <button
               type="button"
-              className={`ai-inline-maker-head-btn${useCompactPills ? "" : " is-subtle"}${isOpen ? " is-open" : ""}`}
+              className={`m-ai-maker-head-btn${isOpen ? " is-open" : ""}`}
               aria-expanded={isOpen}
               data-maker-group-toggle={group.maker}
               disabled={hasSearchQuery}
               onClick={() => handleToggleGroup(group.maker)}
             >
-              <ChevronRight size={13} className="ai-inline-maker-chev" aria-hidden="true" />
-              <span className="ai-inline-maker-title">{group.maker}</span>
-              <span className="ai-inline-maker-count">{group.models.length}</span>
+              <ChevronRight size={13} className="m-ai-maker-chev" aria-hidden="true" />
+              <span>{group.maker}</span>
+              <span className="m-ai-maker-count">{group.models.length}</span>
               {!isOpen ? renderCollapsedBadges(group) : null}
             </button>
 
             {isOpen ? (
               useCompactPills ? (
                 <>
-                  <div className="ai-inline-pill-grid">
+                  <div className="m-ai-pill-grid">
                     {group.models.map((model) => renderModel(model, group))}
                   </div>
                   {editingModel && renderGroupCapEditor
@@ -306,7 +302,7 @@ export function ModelMakerGroups({
                     : null}
                 </>
               ) : (
-                <div className="ai-inline-maker-rows">
+                <div className="m-ai-maker-rows">
                   {group.models.map((model) => renderModel(model, group))}
                 </div>
               )

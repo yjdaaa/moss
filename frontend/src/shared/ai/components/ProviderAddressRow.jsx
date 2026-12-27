@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Globe } from "lucide-react";
+import { Button, Field } from "../../../ui/index.js";
 import {
   aiProviderErrorCode,
   aiProviderErrorMessage,
@@ -8,6 +9,7 @@ import {
 import { analyzePastedProviderUrl } from "../aiCatalog.js";
 import { providerKeyTarget } from "../slotSourceState.js";
 import { validateRawApiKey } from "./InlineKeyReplaceRow.jsx";
+import "./aiModels.css";
 
 /** 自建中转、本机网关和自建声音克隆的地址由用户填写，可以改；官方服务商地址固定。 */
 export function providerAddressEditable(provider, vendorId) {
@@ -34,23 +36,23 @@ export function ProviderAddressRow({ provider, vendorId, catalog, disabled = fal
 
   if (draft === null || draft.target !== target) {
     return (
-      <div className="ai-inline-keybar" data-provider-address={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <Globe size={14} className="ai-inline-ico-muted" aria-hidden="true" />
-          <span className="mono ai-inline-key-text" data-address-value="true">{provider.base_url}</span>
-          <span className="ai-inline-keybar-grow" />
+      <div className="m-ai-keybar" data-provider-address={provider.id}>
+        <div className="m-ai-keybar-row">
+          <Globe size={14} className="m-ai-ico-muted" aria-hidden="true" />
+          <span className="m-mono m-ai-key-text" data-address-value="true">{provider.base_url}</span>
+          <span className="m-ai-grow" />
           {editable ? (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
+            <Button
+              variant="ghost"
+              size="sm"
               disabled={busy}
               data-edit-address-btn="true"
               onClick={() => start(provider.base_url)}
             >
               修改地址
-            </button>
+            </Button>
           ) : !disabled ? (
-            <span className="ai-inline-note">官方地址</span>
+            <span className="m-ai-note">官方地址</span>
           ) : null}
         </div>
       </div>
@@ -89,31 +91,31 @@ export function ProviderAddressRow({ provider, vendorId, catalog, disabled = fal
   };
 
   return (
-    <div className="ai-inline-keybar is-open" data-provider-address={provider.id}>
-      <div className="ai-inline-keybar-row">
-        <input
+    <div className="m-ai-keybar" data-provider-address={provider.id}>
+      <div className="m-ai-keybar-row">
+        <Field
           type="text"
-          className="text-input mono ai-inline-key-input"
+          inputClassName="m-mono"
           aria-label={`${provider.name} 的接口地址`}
           spellCheck={false}
           autoFocus
           value={url}
           disabled={busy}
-          onChange={(event) => start(event.target.value)}
+          onChange={(val) => start(val)}
           onKeyDown={onKeyDown}
         />
-        <button type="button" className="btn btn-primary btn-sm" disabled={!canSave} onClick={() => void save()}>
+        <Button variant="pri" size="sm" disabled={!canSave} onClick={() => void save()}>
           保存地址
-        </button>
-        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={close}>
+        </Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={close}>
           取消
-        </button>
+        </Button>
       </div>
       {needsKey ? (
-        <div className="ai-inline-keybar-row">
-          <input
+        <div className="m-ai-keybar-row">
+          <Field
             type="password"
-            className="text-input ai-inline-key-input"
+            data-key-input="true"
             autoComplete="new-password"
             spellCheck={false}
             autoFocus
@@ -121,13 +123,13 @@ export function ProviderAddressRow({ provider, vendorId, catalog, disabled = fal
             placeholder={keyOptional ? "新地址的密钥，免密可留空" : "新地址的密钥"}
             value={nextKey}
             disabled={busy}
-            onChange={(event) => change({ nextKey: event.target.value })}
+            onChange={(val) => change({ nextKey: val })}
             onKeyDown={onKeyDown}
           />
         </div>
       ) : null}
       <div
-        className={`ai-inline-key-hint${error || (!check.ok && !check.empty) || needsKey ? " is-warn" : ""}`}
+        className={`m-ai-key-hint${error || (!check.ok && !check.empty) || needsKey ? " is-warn" : ""}`}
         role={error ? "alert" : "status"}
       >
         {error

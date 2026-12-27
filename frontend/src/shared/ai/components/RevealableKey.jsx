@@ -1,9 +1,11 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { IconButton } from "../../../ui/index.js";
 import { aiProviderErrorMessage, revealAiProviderKey } from "../aiProviders.js";
 import { HostPageContext } from "../../lib/hostPage.js";
 import { listenWindowHidden } from "../../lib/windowHidden.js";
 import { useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+import "./aiModels.css";
 
 /**
  * 已存密钥：默认只显示头尾，点眼睛才向后端要完整内容，再点隐藏。
@@ -18,6 +20,7 @@ export function RevealableKey({ provider, disabled = false }) {
   const hostPage = useContext(HostPageContext);
   const requestRef = useRef(0);
   const trayReadyRef = useRef(null);
+
   // 任一“看不见”的信号到来，或显示它的页面、分组变了，都清一次
   useEffect(() => {
     const forget = () => {
@@ -63,31 +66,31 @@ export function RevealableKey({ provider, disabled = false }) {
   };
 
   return (
-    <span className="ai-inline-key-value">
-      <span className={`mono ai-inline-key-text${plain ? " is-plain" : ""}`} data-key-value={plain ? "plain" : "masked"}>
+    <span className="m-ai-key-val">
+      <span className={`m-mono m-ai-key-text${plain ? " is-plain" : ""}`} data-key-value={plain ? "plain" : "masked"}>
         {plain || provider.key_hint || "已存密钥"}
       </span>
       {!disabled ? (
-        <button
-          type="button"
-          className="ai-inline-icon-btn"
+        <IconButton
+          shape="square"
+          size="sm"
           data-key-reveal-btn="true"
-          aria-pressed={Boolean(plain)}
-          aria-label={`${plain ? "隐藏" : "显示"} ${provider.name} 的完整密钥`}
+          active={Boolean(plain)}
+          label={`${plain ? "隐藏" : "显示"} ${provider.name} 的完整密钥`}
           title={plain ? "隐藏密钥" : "显示完整密钥"}
           disabled={loading}
           onClick={() => void toggle()}
         >
           {loading ? (
-            <span className="ai-inline-spin" aria-hidden="true" />
+            <Loader2 size={14} className="m-spinner-ic" aria-hidden="true" />
           ) : plain ? (
             <EyeOff size={14} aria-hidden="true" />
           ) : (
             <Eye size={14} aria-hidden="true" />
           )}
-        </button>
+        </IconButton>
       ) : null}
-      {error ? <span className="ai-inline-note is-warn" role="alert">{error}</span> : null}
+      {error ? <span className="m-ai-note is-warn" role="alert">{error}</span> : null}
     </span>
   );
 }

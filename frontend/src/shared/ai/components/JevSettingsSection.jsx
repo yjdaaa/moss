@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link2 } from "lucide-react";
 import { getJson, postJson } from "../../../api/client.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../../api/authSession.js";
+import { Check, Disclosure, Group, Pill, Warn } from "../../../ui/index.js";
 import { InlineSlotConfigurator } from "./InlineSlotConfigurator.jsx";
-import { FoldHeader } from "../../../ui/FoldHeader.jsx";
-import { VoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+import { VoiceSurfaceVisibleContext, useVoiceDirty, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+import "./aiModels.css";
 
 /** 加工反馈开关关着时，选好的模型只算“已选用”。 */
 export const FEEDBACK_IDLE_TEXT = "加工反馈没开启，开启后才会用到";
@@ -17,17 +17,45 @@ const sources = {
   unconfigured: "未配置",
 };
 
+function VoiceJevFrame({ title, summary, dirty, visible, open, setOpen, children }) {
+  useVoiceDirty(dirty);
+  return (
+    <div className="m-ai-jev-root" id="voice-group-official-jev">
+      <Group>
+        <Disclosure
+          title={
+            <>
+              {title}
+              {dirty ? <>{" "}<Pill tone="warn" data-dirty-badge="true">未保存</Pill></> : null}
+            </>
+          }
+          summary={summary}
+          open={open}
+          onOpenChange={setOpen}
+          keepMounted
+        >
+          <VoiceSurfaceVisibleContext.Provider value={visible}>
+            {children}
+          </VoiceSurfaceVisibleContext.Provider>
+        </Disclosure>
+      </Group>
+    </div>
+  );
+}
+
 export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftChange, builtin }) {
   const [status, setStatus] = useState(null);
   const [pending, setPending] = useState(null);
   const [slotDraftDirty, setSlotDraftDirty] = useState(false);
+  const [open, setOpen] = useState(frame === "voice");
   const busy = pending !== null;
   const [error, setError] = useState("");
   const [readFailed, setReadFailed] = useState(false);
   const mountedRef = useRef(true);
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
-  const visible = useVoiceSurfaceVisible();
+  const parentVisible = useVoiceSurfaceVisible();
+  const visible = Boolean(parentVisible && (frame === "voice" ? open : true));
   const signal = JSON.stringify(builtin?.status?.jev);
   const canEditModels = hasDesktopSession() && !isReadOnlyReferenceClient();
 
@@ -96,21 +124,18 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
     : readFailed ? "读取失败" : "读取中…";
   const prefix = frame === "voice" ? "voice-official-jev" : "settings-jev";
   const body = (
-    <>
-      <label className="settings-label">
-        <input
-          id={`${prefix}-enabled`}
-          type="checkbox"
-          checked={pending ?? Boolean(status?.enabled)}
-          disabled={busy || !status}
-          onChange={(event) => void toggle(event.target.checked)}
-        />
-        启用 Jev 判断加工反馈
-      </label>
-      {status && <p className="settings-text">{status.configured ? "已就绪" : status.reason || "未配置"} {status.endpoint}</p>}
-      {readFailed && <span role="alert">读取 Jev 状态失败</span>}
-      {error && <span role="alert">{error}</span>}
-      <div style={{ marginTop: "10px" }}>
+    <div className="m-ai-jev-root">
+      <Check
+        id={`${prefix}-enabled`}
+        label="启用 Jev 判断加工反馈"
+        description={status ? `${status.configured ? "已就绪" : status.reason || "未配置"}${status.endpoint ? ` · ${status.endpoint}` : ""}` : null}
+        checked={pending ?? Boolean(status?.enabled)}
+        disabled={busy || !status}
+        onChange={(checked) => void toggle(checked)}
+      />
+      {readFailed ? <Warn tone="error">读取 Jev 状态失败</Warn> : null}
+      {error ? <Warn tone="error">{error}</Warn> : null}
+      <div className="m-ai-jev-slot">
         <InlineSlotConfigurator
           slotId="laser_feedback"
           compact
@@ -124,16 +149,38 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
           }}
         />
       </div>
-    </>
+    </div>
   );
+
   if (frame === "voice") {
-    return <VoiceGroup id="official-jev" title={title} summary={summary} dirty={slotDraftDirty}>{body}</VoiceGroup>;
+    return (
+      <VoiceJevFrame
+        title={title}
+        summary={summary}
+        dirty={slotDraftDirty}
+        visible={visible}
+        open={open}
+        setOpen={setOpen}
+      >
+        {body}
+      </VoiceJevFrame>
+    );
   }
+
   const foldSummary = slotDraftDirty ? `${summary} · 未保存` : summary;
   return (
-    <div className="ob-fold settings-box-3" id="settings-jev">
-      <FoldHeader variant="section" id="settings-jev" icon={Link2} title={title} summary={foldSummary} defaultOpen={false} />
-      {body}
+    <div className="m-ai-jev-root" id="settings-jev">
+      <Group>
+        <Disclosure
+          id="settings-jev-fold"
+          title={title}
+          summary={foldSummary}
+          defaultOpen={false}
+          keepMounted
+        >
+          {body}
+        </Disclosure>
+      </Group>
     </div>
   );
 }

@@ -695,14 +695,6 @@
       "kind": "prod",
       "max_lines": 815
     },
-    "frontend/src/shared/ai/components/InlineSlotConfigurator.jsx": {
-      "kind": "prod",
-      "max_lines": 3909
-    },
-    "frontend/src/shared/ai/components/KeyManagerDrawer.jsx": {
-      "kind": "prod",
-      "max_lines": 1364
-    },
     "frontend/src/shared/alerts/alertsState.js": {
       "kind": "prod",
       "max_lines": 1347

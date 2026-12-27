@@ -300,7 +300,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       React.createElement(JevSettingsSection, { frame: "settings" }),
     );
     assert.match(jevInitialHtml, /id="settings-jev"/, "偏好设置中的 Jev 折叠区必须带 settings-jev 锚点");
-    assert.match(jevInitialHtml, /<span class="ob-fold-summary">[^<]+<\/span>/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
+    assert.match(jevInitialHtml, /<span class="m-disclosure-sum">[^<]+<\/span>/, "settings-jev 必须向折叠头传入当前值摘要");
     assert.doesNotMatch(jevInitialHtml, /type="password"|保存并测试|删除 Jev API Key/);
     assert.match(jevInitialHtml, /settings-jev-enabled/);
     assert.match(jevInitialHtml, /data-slot-configurator="laser_feedback"/, "加工反馈原地嵌入 InlineSlotConfigurator");

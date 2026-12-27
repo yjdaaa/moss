@@ -2061,8 +2061,8 @@ test("Batch 2C：model-catalog API 包装、aiRegistryStore 回退/开关/立即
 
       const readonlyHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { disabled: true }));
       assert.match(readonlyHtml, /id="ai-km-model-catalog"/);
-      assert.match(readonlyHtml, /id="ai-km-catalog-auto-sync"[^>]*disabled=""/);
-      assert.match(readonlyHtml, /id="ai-km-catalog-sync-btn"[^>]*disabled=""/);
+      assert.match(readonlyHtml, /<button[^>]*id="ai-km-catalog-auto-sync"[^>]*disabled=""/);
+      assert.match(readonlyHtml, /<button[^>]*(?:disabled=""[^>]*id="ai-km-catalog-sync-btn"|id="ai-km-catalog-sync-btn"[^>]*disabled="")/);
       ssrStore.closeKeyManagerDrawer();
     } finally {
       ssrStore.resetAiRegistryStoreForTests();
@@ -2641,7 +2641,7 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
     assert.match(localOverrideHtml, /data-anchor-state="override"/);
     assert.match(localOverrideHtml, /已保存/);
     assert.match(localOverrideHtml, /当前实际用本地模型（Qwen3-TTS 1\.7B） · 切换时服务可能重启/);
-    assert.match(localOverrideHtml, /data-confirm-model-btn="true"[^>]*><span>使用这个模型/);
+    assert.match(localOverrideHtml, /data-confirm-model-btn="true"[^>]*><span[^>]*>使用这个模型/);
     assert.doesNotMatch(localOverrideHtml, /正在用/, "本地模型在用时云端配置器绝不得显示假的「正在用」");
 
     // Colab 接管：不能切换，不给切换按钮并讲清原因

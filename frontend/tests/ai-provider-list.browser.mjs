@@ -55,7 +55,7 @@ await withFixture("一次点击保存并切到云端，留在当前页；列表�
   assert.ok(await top(address) < await top(key) && await top(key) < await top(models));
 
   // 一次点击：绑定与实际来源都变
-  await models.locator(".ai-inline-model-pick").click();
+  await models.locator("[data-model-pick]").click();
   await cfg.locator('[data-confirm-model-btn="true"]').click();
   await cfg.locator('[data-switch-result="ok"]').waitFor();
   assert.equal(state.registry.slots.voice_asr.model_id, "nova-3");
@@ -228,7 +228,7 @@ await withFixture("Colab 接管时只保存不切换，并讲清原因", {}, asy
   assert.equal(await cfg.locator('[data-use-source="p_edge"]').isDisabled(), true);
   assert.equal(await cfg.locator('[data-use-source="local:local"]').isDisabled(), true);
   await cfg.locator('[data-open-source="p_deepgram"]').click();
-  await cfg.locator('[data-model-id="aura-2-thalia-en"] .ai-inline-model-pick').click();
+  await cfg.locator('[data-model-id="aura-2-thalia-en"] [data-model-pick]').click();
   const confirm = cfg.locator('[data-confirm-model-btn="true"]');
   assert.equal((await confirm.innerText()).trim(), "保存这个模型");
   await confirm.click();

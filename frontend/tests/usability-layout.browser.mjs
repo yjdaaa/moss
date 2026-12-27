@@ -804,7 +804,7 @@ try {
   // ---------- 5c. 有待确认模型草稿时，Esc 先关打开的菜单，不清草稿 ----------
   const llmCfg = page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]');
   await llmCfg.locator('[data-open-source="ali"]').click();
-  await llmCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
+  await llmCfg.locator('[data-model-id="qwen-plus"] [data-model-pick]').click();
   const llmPending = llmCfg.locator('[data-anchor-state="pending"]');
   await llmPending.waitFor();
   const moreSummary = page.locator("#voice-builtin-more-tests > summary");

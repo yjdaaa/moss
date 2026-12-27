@@ -176,7 +176,7 @@ try {
   const openRouterProvider = () => inlineCfg.locator('[data-open-source="p_router"]').click();
   await openRouterProvider();
   // 1a) 点选模型仅写入待确认草稿（0 次 PUT），按 Esc 仅取消草稿而不关闭外层 AI 生图弹窗
-  await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await inlineCfg.locator('[data-model-id="vendor/img"] [data-model-pick]').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   assert.equal(slotWrites.length, 0, "点选模型不得直接发送 PUT 请求");
   await page.keyboard.press("Escape");
@@ -185,7 +185,7 @@ try {
   assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0);
 
   // 1a-M3) 未绑定生图槽时在「生图」点选模型未确认 → 切「改图」选「放弃并切换」→ 子组件彻底重建清零草稿，切回「生图」无残留草稿
-  await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await inlineCfg.locator('[data-model-id="vendor/img"] [data-model-pick]').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   await page.locator("#draw-ai-channel-draw_edit").click();
   const switchDiscardDialog = page.locator('[data-testid="app-dialog"]');
@@ -209,7 +209,7 @@ try {
   await page.locator("#draw-ai-prompt").fill("一只猫");
   await page.locator("#draw-ai-channel-draw_image").click();
   await openRouterProvider();
-  await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await inlineCfg.locator('[data-model-id="vendor/img"] [data-model-pick]').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
 
   // 1c) 有待确认草稿时点击「回到画图」触发 showConfirm 二次确认，选「留在这里」保留草稿
@@ -246,7 +246,7 @@ try {
   assert.equal(await inlineCfg.locator("[data-key-value]").getAttribute("data-key-value"), "masked");
 
   // 1f) 切到别的页面后弹窗看不见、不挡点击、不抢焦点、不吃快捷键也不锁滚动；待确认草稿和描述回来都还在
-  const modelPick = inlineCfg.locator('[data-model-id="vendor/img-2"] .ai-inline-model-pick');
+  const modelPick = inlineCfg.locator('[data-model-id="vendor/img-2"] [data-model-pick]');
   await modelPick.click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   await goto("/");
@@ -369,7 +369,7 @@ try {
   // 5a) 添加供应商：厂商全部展开、只滚动弹窗；内层再限高滚动会把最后一行厂商截掉，看不全
   await inlineCfg.locator('[data-source-back="true"]').click();
   await inlineCfg.locator('[data-add-provider-btn="true"]').click();
-  const vendorPicker = inlineCfg.locator(".ai-inline-vendor-picker");
+  const vendorPicker = inlineCfg.locator("[data-vendor-picker]");
   await vendorPicker.waitFor({ state: "visible" });
   const viewport = page.viewportSize();
   for (const size of [viewport, { width: 620, height: 720 }]) {
@@ -391,7 +391,7 @@ try {
   await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"]').waitFor({ state: "visible" });
   assert.match((await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"]').textContent()) || "", /sk-or••••1234/);
   await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"] button', { hasText: "替换密钥" }).click();
-  await page.locator("#draw-ai-inline-config .ai-inline-key-input").fill("AIzaSyD1234567890abcdef");
+  await page.locator("#draw-ai-inline-config [data-key-input]").fill("AIzaSyD1234567890abcdef");
   assert.equal(
     await page.locator("#draw-ai-inline-config button", { hasText: "保存新密钥" }).isDisabled(),
     true,

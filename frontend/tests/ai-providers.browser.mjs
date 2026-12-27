@@ -969,7 +969,7 @@ try {
   assert.equal(await drawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "内置快照");
 
   assert.equal(
-    await drawer.locator(".ai-km-foot button", { hasText: "清理旧密钥" }).isDisabled(),
+    await drawer.locator("#ai-km-model-catalog button", { hasText: "清理旧密钥" }).isDisabled(),
     true,
     "未初始化时不得清理旧密钥",
   );
@@ -982,26 +982,26 @@ try {
   await drawer.waitFor({ state: "visible" });
 
   // 添加服务商：粘贴 OpenRouter Key 前缀纯离线高亮识别（确认前 0 次 AI 或外网请求）
-  await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
+  await drawer.locator('[data-km-add-btn="true"]').click();
   const vendorSearch = drawer.locator('input[aria-label="搜索厂商或粘贴密钥识别"]');
   await vendorSearch.waitFor({ state: "visible" });
   const hitsBeforePasteKey = aiOutboundHits.length;
   await vendorSearch.fill("sk-or-" + "demo123456");
-  await drawer.locator(".ai-inline-vcard", { hasText: "OpenRouter" }).waitFor({ state: "visible" });
-  assert.match((await drawer.locator(".ai-inline-vcard", { hasText: "OpenRouter" }).textContent()) || "", /已识别密钥/);
+  await drawer.locator("[data-vcard]", { hasText: "OpenRouter" }).waitFor({ state: "visible" });
+  assert.match((await drawer.locator("[data-vcard]", { hasText: "OpenRouter" }).textContent()) || "", /已识别密钥/);
   await page.waitForTimeout(80);
   assert.deepEqual(aiOutboundHits.slice(hitsBeforePasteKey), [], "离线前缀识别阶段必须 0 次 AI 或外网请求");
 
   // 点 OpenRouter 核验带入已粘贴密钥，再点返回不落盘
-  await drawer.locator(".ai-inline-vcard", { hasText: "OpenRouter" }).click();
-  assert.equal(await drawer.locator(".ai-inline-connect-form .ai-inline-key-input").inputValue(), "sk-or-" + "demo123456");
-  await drawer.locator(".ai-inline-connect-form button", { hasText: "返回" }).click();
+  await drawer.locator("[data-vcard]", { hasText: "OpenRouter" }).click();
+  assert.equal(await drawer.locator("[data-connect-vendor] [data-key-input]").inputValue(), "sk-or-" + "demo123456");
+  await drawer.locator("[data-connect-vendor] button", { hasText: "返回" }).click();
   await vendorSearch.fill("");
 
   // ── 2) 新增本机 Magpie（0 槽位自动绑定）、阿里云百炼（带 key_hint）、TypeSafe（0 自动付费测连 + 计费提示） ──
-  await drawer.locator(".ai-inline-vcard", { hasText: "Magpie" }).click();
-  await drawer.locator('.ai-inline-connect-form[data-connect-vendor="magpie"]').waitFor({ state: "visible" });
-  await drawer.locator(".ai-inline-connect-form button", { hasText: "保存并拉取列表" }).click();
+  await drawer.locator("[data-vcard]", { hasText: "Magpie" }).click();
+  await drawer.locator('[data-connect-vendor="magpie"]').waitFor({ state: "visible" });
+  await drawer.locator("[data-connect-vendor] button", { hasText: "保存并拉取列表" }).click();
   await drawer.locator('[data-km-provider-id="p_1"]').waitFor({ state: "visible" });
   assert.equal(createProviderPayloads[0].vendor_id, "magpie");
   assert.equal(createProviderPayloads[0].region_id, "loopback");
@@ -1009,10 +1009,10 @@ try {
   assert.deepEqual(registry.slots.draw_image, { mode: "unbound" }, "新增服务商绝不得自动绑定槽位");
 
   // 新增阿里云百炼
-  await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
-  await drawer.locator(".ai-inline-vcard", { hasText: "阿里云百炼" }).click();
-  const dashForm = drawer.locator('.ai-inline-connect-form[data-connect-vendor="dashscope"]');
-  await dashForm.locator(".ai-inline-key-input").fill("sk-ba" + "ilian9a8b");
+  await drawer.locator('[data-km-add-btn="true"]').click();
+  await drawer.locator("[data-vcard]", { hasText: "阿里云百炼" }).click();
+  const dashForm = drawer.locator('[data-connect-vendor="dashscope"]');
+  await dashForm.locator("[data-key-input]").fill("sk-ba" + "ilian9a8b");
   await dashForm.locator("button", { hasText: "保存并拉取列表" }).click();
   await drawer.locator('[data-km-provider-id="p_2"]').waitFor({ state: "visible" });
   const p2Card = drawer.locator('[data-km-provider-id="p_2"]');
@@ -1021,10 +1021,10 @@ try {
 
   // 新增 TypeSafe：首次免费刷新失败时明确显示内置预设，手动刷新可恢复、0 自动账号检查，检查按钮不再提示付费
   const testHitsBeforeTypeSafe = testProviderPayloads.length;
-  await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
-  await drawer.locator(".ai-inline-vcard", { hasText: "TypeSafe" }).click();
-  const tsForm = drawer.locator('.ai-inline-connect-form[data-connect-vendor="typesafe"]');
-  await tsForm.locator(".ai-inline-key-input").fill("ts-live-demo-1234");
+  await drawer.locator('[data-km-add-btn="true"]').click();
+  await drawer.locator("[data-vcard]", { hasText: "TypeSafe" }).click();
+  const tsForm = drawer.locator('[data-connect-vendor="typesafe"]');
+  await tsForm.locator("[data-key-input]").fill("ts-live-demo-1234");
   await tsForm.locator("button", { hasText: "保存并拉取列表" }).click();
   const tsCard = drawer.locator('[data-km-provider-id="p_3"]');
   await tsCard.waitFor({ state: "visible" });
@@ -1055,13 +1055,13 @@ try {
 
   // ── 3) 原地一行换密钥（跨厂商拦截 + key_hint 刷新）+ 409 版本冲突 + 抽屉手填模型与清理旧密钥二次确认 ──
   await p2Card.locator("button", { hasText: "替换密钥" }).click();
-  await p2Card.locator(".ai-inline-key-input").fill("AIzaSy" + "DemoCrossVendor123");
+  await p2Card.locator("[data-key-input]").fill("AIzaSy" + "DemoCrossVendor123");
   assert.equal(
     await p2Card.locator("button", { hasText: "保存新密钥" }).isDisabled(),
     true,
     "跨厂商密钥前缀必须被离线拦截",
   );
-  await p2Card.locator(".ai-inline-key-input").fill("sk-ne" + "wkey7c6d");
+  await p2Card.locator("[data-key-input]").fill("sk-ne" + "wkey7c6d");
   await p2Card.locator("button", { hasText: "保存新密钥" }).click();
   await p2Card.locator("text=sk-ne••••7c6d").waitFor({ state: "visible" });
   assert.equal(updateProviderPayloads[0].body.key_action.action, "set");
@@ -1072,7 +1072,7 @@ try {
   registry.providers.find((p) => p.id === "p_2").enabled = false;
   const bumpedRev = registry.registry_revision;
   await p2Card.locator("button", { hasText: "替换密钥" }).click();
-  await p2Card.locator(".ai-inline-key-input").fill("sk-ne" + "wkey7c6d");
+  await p2Card.locator("[data-key-input]").fill("sk-ne" + "wkey7c6d");
   await p2Card.locator("button", { hasText: "保存新密钥" }).click();
   await drawer.locator('[role="alert"]', { hasText: "配置已在其他位置更新" }).waitFor({ state: "visible" });
   await p2Card.locator("button", { hasText: "重新启用" }).click();
@@ -1083,8 +1083,8 @@ try {
   // 展开 Magpie 查看模型 → 手工添加模型校验严格 UpsertProviderModelInput
   const p1Card = drawer.locator('[data-km-provider-id="p_1"]');
   await p1Card.locator("button", { hasText: "查看模型 / 改能力" }).click();
-  await p1Card.locator(".ai-inline-manual-row input").fill("qwen2.5-custom");
-  await p1Card.locator(".ai-inline-manual-row button", { hasText: "添加" }).click();
+  await p1Card.locator("[data-manual-model-row] input").fill("qwen2.5-custom");
+  await p1Card.locator("[data-manual-model-row] button", { hasText: "添加" }).click();
   await p1Card.locator('[data-km-model-id="qwen2.5-custom"]').waitFor({ state: "visible" });
   assert.equal(upsertModelPayloads.length, 1);
   assert.deepEqual(upsertModelPayloads[0].body.capability_overrides, ["chat"]);
@@ -1092,7 +1092,7 @@ try {
 
   // 清理旧密钥：必须走 showConfirm 二次确认；取消 0 请求；确认仅发 expected_registry_revision
   const cleanupRev = registry.registry_revision;
-  await drawer.locator(".ai-km-foot button", { hasText: "清理旧密钥" }).click();
+  await drawer.locator("#ai-km-model-catalog button", { hasText: "清理旧密钥" }).click();
   const cleanupDialog = page.locator('[data-testid="app-dialog"]');
   await cleanupDialog.waitFor({ state: "visible" });
   assert.match((await cleanupDialog.textContent()) || "", /画板、Jev 与语音/);
@@ -1101,7 +1101,7 @@ try {
   await cleanupDialog.waitFor({ state: "detached" });
   assert.equal(cleanupPayloads.length, 0, "取消清理不得发起请求");
 
-  await drawer.locator(".ai-km-foot button", { hasText: "清理旧密钥" }).click();
+  await drawer.locator("#ai-km-model-catalog button", { hasText: "清理旧密钥" }).click();
   await cleanupDialog.waitFor({ state: "visible" });
   await cleanupDialog.locator("button", { hasText: "清理旧密钥" }).click();
   await drawer.locator('[role="status"]', { hasText: "已清理 3 项旧密钥" }).waitFor({ state: "visible" });
@@ -1126,22 +1126,22 @@ try {
   assert.equal(await imgCfg.locator("[data-model-id]").count(), 0);
   await openProvider(imgCfg, "Magpie");
   await imgCfg.locator('[data-model-id="flux-local"]').waitFor({ state: "visible" });
-  assert.equal(await imgCfg.locator(".ai-inline-maker-group.is-single-maker").count(), 1, "单出品方应直接展示模型");
+  assert.equal(await imgCfg.locator("[data-single-maker]").count(), 1, "单出品方应直接展示模型");
   assert.equal(await imgCfg.locator("[data-maker-group-toggle]").count(), 0, "单出品方不得显示折叠组头");
   assert.equal(await imgCfg.locator("[data-maker-batch-toggle]").count(), 0, "单出品方不得显示全收/全展按钮");
   assert.equal(await imgCfg.locator('[data-model-id="qwen2.5-local"]').count(), 0, "纯对话模型不应出现在生图主列表");
-  await imgCfg.locator(".ai-inline-fold", { hasText: "已隐藏" }).waitFor({ state: "visible" });
+  await imgCfg.locator("[data-fold-section]", { hasText: "已隐藏" }).waitFor({ state: "visible" });
 
   // 展开未标注折叠区 → 一键「标为能做生图」→ 立即升入主列表并可点选
-  await imgCfg.locator(".ai-inline-fold", { hasText: "还有 1 个没标能力" }).click();
+  await imgCfg.locator("[data-fold-section]", { hasText: "还有 1 个没标能力" }).click();
   await imgCfg.locator('[data-model-id="mystery-unlabeled"] button', { hasText: "标为能做生图" }).click();
   await imgCfg.locator('[role="status"]', { hasText: "已将 mystery-unlabeled 标为能做「生图」" }).waitFor({ state: "visible" });
-  assert.equal(await imgCfg.locator(".ai-inline-fold", { hasText: "没标能力" }).count(), 0);
+  assert.equal(await imgCfg.locator("[data-fold-section]", { hasText: "没标能力" }).count(), 0);
   await imgCfg.locator('[data-model-id="mystery-unlabeled"]').waitFor({ state: "visible" });
 
   // 先选后确认 + Esc 取消草稿不关外层弹窗 + 409 冲突刷新保留待确认选择不自动重试 + 确认只发 1 次 PUT 且模型列表不收起
   const slotPutsBeforeImg = slotPutPayloads.length;
-  await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-model-pick').click();
+  await imgCfg.locator('[data-model-id="flux-local"] [data-model-pick]').click();
   await imgCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   assert.equal(slotPutPayloads.length, slotPutsBeforeImg, "点选模型不得发送 PUT 请求");
   await page.keyboard.press("Escape");
@@ -1149,7 +1149,7 @@ try {
   assert.equal(await page.locator("#draw-ai-modal").isVisible(), true, "待确认草稿态按 Esc 不得关闭外层画板生图弹窗");
 
   simulateNextSlotConflict = true;
-  await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-model-pick').click();
+  await imgCfg.locator('[data-model-id="flux-local"] [data-model-pick]').click();
   await imgCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
   assert.equal(slotPutPayloads.length, slotPutsBeforeImg, "重新点选模型仍不得发送 PUT 请求");
   await imgCfg.locator('[data-confirm-model-btn="true"]').click();
@@ -1191,15 +1191,15 @@ try {
 
   // 原地改 8 项能力实时同步且不静默解绑：点「改能力」→ 核对 8 个能力芯片 → 取消「生图」后置顶标黄提醒而不解绑 → 再勾回「生图」
   await imgCfg.locator('[data-model-id="flux-local"] button', { hasText: "改能力" }).click();
-  assert.equal(await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-cap-toggle').count(), 8, "必须提供全部 8 项能力标签");
-  await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-cap-toggle', { hasText: "生图" }).click();
-  await imgCfg.locator(".ai-inline-pinned-warn").waitFor({ state: "visible" });
+  assert.equal(await imgCfg.locator('[data-model-id="flux-local"] [data-cap-toggle]').count(), 8, "必须提供全部 8 项能力标签");
+  await imgCfg.locator('[data-model-id="flux-local"] [data-cap-toggle]', { hasText: "生图" }).click();
+  await imgCfg.locator("[data-pinned-mismatch]").waitFor({ state: "visible" });
   assert.equal(registry.slots.draw_image.mode, "registry_ref", "改能力后绝不得静默解绑正在使用的模型");
-  await imgCfg.locator('.ai-inline-pinned-warn [data-model-id="flux-local"] .ai-inline-cap-toggle', { hasText: "生图" }).click();
-  await imgCfg.locator(".ai-inline-pinned-warn").waitFor({ state: "detached" });
+  await imgCfg.locator('[data-pinned-mismatch] [data-model-id="flux-local"] [data-cap-toggle]', { hasText: "生图" }).click();
+  await imgCfg.locator("[data-pinned-mismatch]").waitFor({ state: "detached" });
 
   // 高级出图方式持久化到 extras.image_dialect
-  await imgCfg.locator(".ai-inline-advanced > summary").click();
+  await imgCfg.locator("[data-image-dialect-details] > summary").click();
   await imgCfg.locator('select[aria-label="出图方式"]').selectOption("chat_multimodal");
   await imgCfg.locator('[role="status"]', { hasText: "已更新出图方式" }).waitFor({ state: "visible" });
   assert.equal(registry.slots.draw_image?.extras?.image_dialect, "chat_multimodal");
@@ -1234,7 +1234,7 @@ try {
 
   // R2-1：模拟 macOS WebKit 点击按钮不获焦，在 React 处理点选前让焦点落回 body。
   const slotPutsBeforeTxt = slotPutPayloads.length;
-  const textModelPick = txtCfg.locator('[data-model-id="qwen2.5-local"] .ai-inline-model-pick');
+  const textModelPick = txtCfg.locator('[data-model-id="qwen2.5-local"] [data-model-pick]');
   await textModelPick.evaluate((button) => {
     button.addEventListener("click", () => document.activeElement?.blur(), { once: true });
   });
@@ -1282,7 +1282,7 @@ try {
   await openProvider(txtCfg, "阿里云百炼");
   await txtCfg.locator('[data-single-maker="Qwen"] [data-model-id="qwen-plus"]').waitFor({ state: "visible" });
   assert.equal(await txtCfg.locator("[data-maker-group-toggle]").count(), 0, "直连百炼单出品方不得渲染组头");
-  await txtCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
+  await txtCfg.locator('[data-model-id="qwen-plus"] [data-model-pick]').click();
   await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
   assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse, "待确认选型期间 0 次 PUT");
   assert.match((await txtCfg.locator('[data-anchor-bar="draw_text"]').textContent()) || "", /将换成 阿里云百炼 DashScope · qwen-plus/);
@@ -1317,7 +1317,7 @@ try {
   await openProvider(txtCfg, "阿里云百炼");
   assert.equal(await txtCfg.locator('[data-slot-test-result="ok"]').count(), 1, "切回待确认服务商不得丢掉刚测出的结果");
   await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "替换密钥" }).click();
-  await txtCfg.locator('[data-keybar-provider="p_2"] .ai-inline-key-input').fill("sk-ab" + "cslot9z8y");
+  await txtCfg.locator('[data-keybar-provider="p_2"] [data-key-input]').fill("sk-ab" + "cslot9z8y");
   await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "保存新密钥" }).click();
   await txtCfg.locator('[data-slot-test-result]').waitFor({ state: "detached" });
   assert.equal(
@@ -1326,14 +1326,14 @@ try {
     "换密钥后测试目标仍是待确认模型",
   );
   await openProvider(txtCfg, "Magpie");
-  await txtCfg.locator('[data-model-id="qwen2.5-custom"] .ai-inline-model-pick').click();
+  await txtCfg.locator('[data-model-id="qwen2.5-custom"] [data-model-pick]').click();
   await txtCfg.locator('[data-model-id="qwen2.5-custom"][data-model-state="pending"]').waitFor({ state: "visible" });
   await txtCfg.locator('[data-slot-test-result]').waitFor({ state: "detached" });
   assert.equal(await txtCfg.locator('[data-slot-test-btn="true"]').getAttribute("data-test-model-id"), "qwen2.5-custom");
   assert.equal(slotPutPayloads.length, putsBeforeProbe, "换待确认模型仍不得发 PUT");
 
   await openProvider(txtCfg, "阿里云百炼");
-  await txtCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
+  await txtCfg.locator('[data-model-id="qwen-plus"] [data-model-pick]').click();
   await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
 
   await openProvider(txtCfg, "Magpie");
@@ -1356,7 +1356,7 @@ try {
 
   // M2 回归（密钥框焦点隔离）：焦点在原地替换密钥输入框时按 ⌘/Ctrl+Enter 绝不误提交待确认模型（0 PUT），按 Esc 仅退出密钥编辑不丢模型草稿
   await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "替换密钥" }).click();
-  const keyInput = txtCfg.locator('[data-keybar-provider="p_2"] .ai-inline-key-input');
+  const keyInput = txtCfg.locator('[data-keybar-provider="p_2"] [data-key-input]');
   await keyInput.waitFor({ state: "visible" });
   await keyInput.focus();
   await page.keyboard.press("ControlOrMeta+Enter");
@@ -1422,7 +1422,7 @@ try {
   const putsBeforeAbort = slotPutPayloads.length;
   const { settled: switchSettled } = await beginHeldSlotTest(() => txtCfg.locator('[data-slot-test-btn="true"]').click());
   await txtCfg.locator('[data-slot-test-running="true"]', { hasText: "停止测试" }).waitFor({ state: "visible" });
-  const customPick = txtCfg.locator('[data-model-id="qwen2.5-custom"] .ai-inline-model-pick');
+  const customPick = txtCfg.locator('[data-model-id="qwen2.5-custom"] [data-model-pick]');
   assert.equal(await customPick.isDisabled(), false, "测试进行中仍可点选其他模型");
   assert.equal(
     await txtCfg.locator("[data-source-back]").isDisabled(),
@@ -1457,7 +1457,7 @@ try {
 
   // m3：待确认服务商停用后，测试按钮仍指向该模型并禁用，绝不改去测正在用的旧模型
   await openProvider(txtCfg, "阿里云百炼");
-  await txtCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
+  await txtCfg.locator('[data-model-id="qwen-plus"] [data-model-pick]').click();
   await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
   const dashscope = registry.providers.find((p) => p.id === "p_2");
   assert.ok(dashscope, "缺少阿里云百炼服务商");
@@ -1555,7 +1555,7 @@ try {
   await openAccounts(page);
   await page.locator("#settings-open-key-manager-btn").click();
   await drawer.waitFor({ state: "visible" });
-  await drawer.locator(".ai-km-slot-pill.is-clickable", { hasText: "画板生图" }).click();
+  await drawer.locator('[data-km-slot-pill="clickable"]', { hasText: "画板生图" }).click();
   await drawer.waitFor({ state: "detached" });
   await page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]').waitFor({ state: "visible" });
   await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
@@ -1728,15 +1728,15 @@ try {
   await drawer.waitFor({ state: "visible" });
 
   // 豆包语音：单框密钥占位、隐藏数字 APPID、抽屉卡片不渲染死掉的检查按钮并标注载入预设
-  await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
-  await drawer.locator(".ai-inline-vcard", { hasText: "豆包" }).click();
-  const doubaoForm = drawer.locator('.ai-inline-connect-form[data-connect-vendor="doubao"]');
+  await drawer.locator('[data-km-add-btn="true"]').click();
+  await drawer.locator("[data-vcard]", { hasText: "豆包" }).click();
+  const doubaoForm = drawer.locator('[data-connect-vendor="doubao"]');
   await doubaoForm.waitFor({ state: "visible" });
   assert.match(
-    (await doubaoForm.locator(".ai-inline-key-input").getAttribute("placeholder")) || "",
+    (await doubaoForm.locator("[data-key-input]").getAttribute("placeholder")) || "",
     /API Key 或旧版 APPID:Token/,
   );
-  await doubaoForm.locator(".ai-inline-key-input").fill("123456:legacy-token");
+  await doubaoForm.locator("[data-key-input]").fill("123456:legacy-token");
   await doubaoForm.locator("button", { hasText: "保存并载入预设" }).click();
   const doubaoCard = drawer.locator('[data-km-provider-id="p_4"]');
   await doubaoCard.waitFor({ state: "visible" });
@@ -1746,11 +1746,11 @@ try {
   assert.equal(await doubaoCard.locator("button", { hasText: "载入预设" }).isVisible(), true);
 
   // Edge 朗读：免密钥不显示密钥输入框，保存后免密且禁用 HTTP 测试
-  await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
-  await drawer.locator(".ai-inline-vcard", { hasText: "Edge" }).click();
-  const edgeForm = drawer.locator('.ai-inline-connect-form[data-connect-vendor="edge_tts"]');
+  await drawer.locator('[data-km-add-btn="true"]').click();
+  await drawer.locator("[data-vcard]", { hasText: "Edge" }).click();
+  const edgeForm = drawer.locator('[data-connect-vendor="edge_tts"]');
   await edgeForm.waitFor({ state: "visible" });
-  assert.equal(await edgeForm.locator('input[type="password"], .ai-inline-key-input').count(), 0, "edge_tts 免密钥不得显示密钥输入框");
+  assert.equal(await edgeForm.locator('input[type="password"], [data-key-input]').count(), 0, "edge_tts 免密钥不得显示密钥输入框");
   await edgeForm.locator("button", { hasText: "保存并载入预设" }).click();
   const edgeCard = drawer.locator('[data-km-provider-id="p_5"]');
   await edgeCard.waitFor({ state: "visible" });
@@ -1762,11 +1762,11 @@ try {
   assert.match((await edgeCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
 
   // GPT-SoVITS 自建克隆：默认地址 http://127.0.0.1:9880，保存后禁用 HTTP 测试
-  await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
-  await drawer.locator(".ai-inline-vcard", { hasText: "GPT-SoVITS" }).click();
-  const sovitsForm = drawer.locator('.ai-inline-connect-form[data-connect-vendor="gpt_sovits"]');
+  await drawer.locator('[data-km-add-btn="true"]').click();
+  await drawer.locator("[data-vcard]", { hasText: "GPT-SoVITS" }).click();
+  const sovitsForm = drawer.locator('[data-connect-vendor="gpt_sovits"]');
   await sovitsForm.waitFor({ state: "visible" });
-  assert.equal(await sovitsForm.locator("input.mono").first().inputValue(), "http://127.0.0.1:9880");
+  assert.equal(await sovitsForm.getByLabel("本机服务地址").inputValue(), "http://127.0.0.1:9880");
   await sovitsForm.locator("button", { hasText: "保存并载入预设" }).click();
   const sovitsCard = drawer.locator('[data-km-provider-id="p_6"]');
   await sovitsCard.waitFor({ state: "visible" });
@@ -1780,11 +1780,11 @@ try {
     ["elevenlabs", "ElevenLabs", "https://api.elevenlabs.io"],
     ["assemblyai", "AssemblyAI", "wss://streaming.assemblyai.com/v3/ws"],
   ]) {
-    await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
-    await drawer.locator(".ai-inline-vcard", { hasText: label }).click();
-    const form = drawer.locator(`.ai-inline-connect-form[data-connect-vendor="${vendorId}"]`);
+    await drawer.locator('[data-km-add-btn="true"]').click();
+    await drawer.locator("[data-vcard]", { hasText: label }).click();
+    const form = drawer.locator(`[data-connect-vendor="${vendorId}"]`);
     await form.waitFor({ state: "visible" });
-    await form.locator(".ai-inline-key-input").fill("fixture-key-123456");
+    await form.locator("[data-key-input]").fill("fixture-key-123456");
     await form.locator("button", { hasText: "保存并载入预设" }).click();
     await form.waitFor({ state: "detached" });
     const created = createProviderPayloads.at(-1);
@@ -2009,7 +2009,7 @@ try {
     const accountChecksBeforeVoiceProto = testProviderPayloads.length;
     const slotTestsBeforeVoiceProto = slotTestPayloads.length;
     await openProvider(ttsCfg, "豆包");
-    await ttsCfg.locator('[data-model-id="seed-tts-2.0"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="seed-tts-2.0"] [data-model-pick]').click();
     await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     const doubaoProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
     await doubaoProbe.waitFor({ state: "visible" });
@@ -2037,7 +2037,7 @@ try {
     assert.equal(await ttsCfg.locator('[data-model-id="nova-2"]').count(), 0, "识别模型不得出现在合成槽");
     const auraRow = ttsCfg.locator('[data-model-id="aura-2-thalia-en"]');
     assert.match((await auraRow.textContent()) || "", /英文朗读/);
-    await auraRow.locator(".ai-inline-model-pick").click();
+    await auraRow.locator("[data-model-pick]").click();
     await ttsCfg.locator('[data-model-id="aura-2-thalia-en"][data-model-state="pending"]').waitFor({ state: "visible" });
     const auraProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
     assert.match((await auraProbe.getAttribute("title")) || "", /Hello/);
@@ -2051,7 +2051,7 @@ try {
     // ElevenLabs：确认使用后才显示音色；点「刷新音色」才读列表，选中的音色随测试与保存带上
     const elevenId = registry.providers.find((p) => p.protocol === "elevenlabs").id;
     await openProvider(ttsCfg, "ElevenLabs");
-    await ttsCfg.locator('[data-model-id="eleven_multilingual_v2"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="eleven_multilingual_v2"] [data-model-pick]').click();
     await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     const voiceField = ttsCfg.getByLabel("音色", { exact: true });
     await voiceField.waitFor({ state: "visible" });
@@ -2073,7 +2073,7 @@ try {
 
     const slotTestsBeforeFish = slotTestPayloads.length;
     await openProvider(ttsCfg, "Fish Audio");
-    await ttsCfg.locator('[data-model-id="s3-pro-free"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="s3-pro-free"] [data-model-pick]').click();
     await ttsCfg.locator('[data-model-id="s3-pro-free"][data-model-state="pending"]').waitFor({ state: "visible" });
     await ttsCfg.locator('[data-slot-test-btn="true"]').click();
     await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
@@ -2083,8 +2083,8 @@ try {
     });
 
     await openProvider(ttsCfg, "Edge");
-    assert.equal(await ttsCfg.locator('input[type="password"], .ai-inline-key-input').count(), 0, "voice_tts 下 edge_tts 不得显示密钥输入框");
-    await ttsCfg.locator('[data-model-id="edge-tts"] .ai-inline-model-pick').click();
+    assert.equal(await ttsCfg.locator('input[type="password"], [data-key-input]').count(), 0, "voice_tts 下 edge_tts 不得显示密钥输入框");
+    await ttsCfg.locator('[data-model-id="edge-tts"] [data-model-pick]').click();
     await ttsCfg.locator('[data-model-id="edge-tts"][data-model-state="pending"]').waitFor({ state: "visible" });
     await ttsCfg.locator("[data-slot-test-result]").waitFor({ state: "detached" });
     const edgeProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
@@ -2100,7 +2100,7 @@ try {
 
     // 选 GPT-SoVITS → 点选并确认绑定 gpt-sovits → 显示参考原话 prompt_text 并保存
     await openProvider(ttsCfg, "GPT-SoVITS");
-    await ttsCfg.locator('[data-model-id="gpt-sovits"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="gpt-sovits"] [data-model-pick]').click();
     await ttsCfg.locator('[data-model-id="gpt-sovits"][data-model-state="pending"]').waitFor({ state: "visible" });
     const sovitsPendingProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
     assert.match((await sovitsPendingProbe.textContent()) || "", /测试这个模型/);
@@ -2112,9 +2112,9 @@ try {
     assert.equal(slotTestPayloads.length, slotTestsBeforeFish + 2);
     assert.equal(slotTestsBeforeFish, slotTestsBeforeVoiceProto + 3);
     await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
-    const promptInput = ttsCfg.locator("label", { hasText: "参考原话" }).locator("input");
+    const promptInput = ttsCfg.getByLabel(/参考原话/);
     await promptInput.waitFor({ state: "visible" });
-    await ttsCfg.locator("label", { hasText: "音色" }).locator("input").fill("voices/ref.wav");
+    await ttsCfg.getByLabel("音色", { exact: true }).fill("voices/ref.wav");
     await promptInput.fill("这是一句参考录音里的原话。");
     await ttsCfg.locator("button", { hasText: "保存声音设置" }).click();
     await ttsCfg.locator('[role="status"]', { hasText: "声音设置已保存" }).waitFor({ state: "visible" });
@@ -2164,7 +2164,7 @@ try {
       ["create", "data:audio/wav;base64,UklGRiQAAA"],
       ["play"],
     ]);
-    await ttsCfg.locator("label", { hasText: "音色" }).locator("input").fill("voices/other.wav");
+    await ttsCfg.getByLabel("音色", { exact: true }).fill("voices/other.wav");
     await ttsCfg.locator("[data-slot-test-result]").waitFor({ state: "detached" });
     assert.equal(await ttsCfg.locator("[data-slot-test-preview]").count(), 0, "改音色后试听按钮必须消失");
     assert.deepEqual(await voiceTtsPage.evaluate(() => window.__previewLog.at(-1)), ["pause"]);
@@ -2231,7 +2231,7 @@ try {
       delete window.__previewAudioRestore;
     });
 
-    await ttsCfg.locator('[data-model-id="indextts"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="indextts"] [data-model-pick]').click();
     await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     await ttsCfg.locator('[data-slot-test-btn="true"]').click();
     await ttsCfg.locator('[data-slot-test-preview="true"]').waitFor({ state: "visible" });
@@ -2248,11 +2248,11 @@ try {
     // 切回阿里云百炼：验证 qwen-tts-realtime 被硬排除入隐藏区并标「需要专用接口」；
     // 点选 qwen3-tts-flash 待确认期间不显示原供应商的声音参数并预告清空音色/原话，确认后参考原话零残留且固定语速禁用
     await openProvider(ttsCfg, "阿里云百炼");
-    assert.equal(await ttsCfg.locator('.ai-inline-model-list > .ai-inline-maker-group [data-model-id="qwen-tts-realtime"]').count(), 0, "-realtime 模型即使手工标 tts 也不得进主列表");
-    await ttsCfg.locator(".ai-inline-fold", { hasText: "已隐藏" }).click();
+    assert.equal(await ttsCfg.locator('[data-model-list] > [data-single-maker] [data-model-id="qwen-tts-realtime"]').count(), 0, "-realtime 模型即使手工标 tts 也不得进主列表");
+    await ttsCfg.locator("[data-fold-section]", { hasText: "已隐藏" }).click();
     await ttsCfg.locator('[data-model-id="qwen-tts-realtime"] [data-dedicated-protocol-tag="true"]').waitFor({ state: "visible" });
 
-    await ttsCfg.locator('[data-model-id="qwen3-tts-flash"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="qwen3-tts-flash"] [data-model-pick]').click();
     await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     assert.equal(await ttsCfg.locator("label", { hasText: "音色" }).count(), 0, "百炼页不得显示原供应商的音色表单");
     assert.match((await ttsCfg.locator('[data-anchor-warnings="true"]').textContent()) || "", /清空当前音色/);
@@ -2268,7 +2268,7 @@ try {
     assert.equal(await ttsCfg.locator("label", { hasText: "参考原话" }).count(), 0, "非 gpt_sovits 协议绝不得显示参考原话输入框");
     assert.equal("prompt_text" in (registry.slots.voice_tts?.extras || {}), false, "切回非 gpt_sovits 后 extras 绝不得残留 prompt_text");
     assert.equal(
-      await ttsCfg.locator("label", { hasText: "语速" }).locator("input").isDisabled(),
+      await ttsCfg.getByLabel(/语速/).isDisabled(),
       true,
       "百炼 qwen3-tts-flash 固定语速输入框须处于禁用态",
     );
@@ -2277,7 +2277,7 @@ try {
     // M2 回归（上层弹窗与隐藏容器快捷键作用域隔离）：
     // ① 底层 ttsCfg 存在未确认草稿时，打开退出确认窗按 Esc 仅关闭顶层窗口，绝不先清掉底层草稿；
     // ② 底层 ttsCfg 所在容器被 hidden 隐藏时，按 ⌘/Ctrl+Enter 与 Esc 绝不误触发隐藏草稿确认或清空（0 PUT）。
-    await ttsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] [data-model-pick]').click();
     await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     const putsBeforeScopeGuard = slotPutPayloads.length;
 
@@ -2306,7 +2306,7 @@ try {
     assert.equal(await hostTtsCfg.locator('[data-use-source="local:local"]').getAttribute("aria-checked"), "true", "列表里选中的是本地模型");
     assert.equal((await hostTtsCfg.locator('[data-source-state="p_2"]').innerText()).trim(), "暂不可用", "后端判定还不能用时不能只写已保存");
     await openProvider(hostTtsCfg, "阿里云百炼");
-    assert.equal(await hostTtsCfg.locator(".ai-inline-inuse").count(), 0, "本地模型接管时云端列表绝不得显示假的「正在用」");
+    assert.equal(await hostTtsCfg.locator("[data-inuse-badge]").count(), 0, "本地模型接管时云端列表绝不得显示假的「正在用」");
     const useBtn = hostTtsCfg.locator('[data-confirm-model-btn="true"]');
     await useBtn.waitFor({ state: "visible" });
     // n247：分组外框是唯一一层边框，嵌进来的配置器、密钥条、附加设置都不再套框；选模型的卡片与贴底确认条仍有边框
@@ -2324,8 +2324,8 @@ try {
         group: seen(group),
         wrap: seen(cfg.closest(".voice-inline-slot-wrap")),
         cfg: seen(cfg),
-        inner: framed(".ai-inline-keybar:not(.is-warn), .ai-inline-extra-card, .ai-inline-advanced"),
-        keybars: cfg.querySelectorAll(".ai-inline-keybar").length,
+        inner: framed(".m-ai-keybar:not(.is-warn), .m-ai-extra-card, .m-ai-advanced"),
+        keybars: cfg.querySelectorAll(".m-ai-keybar").length,
         items: framed("[data-model-id]").length,
         bar: seen(cfg.querySelector("[data-anchor-bar]")),
         blur: getComputedStyle(cfg.closest(".voice-inline-slot-wrap")).backdropFilter,
@@ -2374,10 +2374,10 @@ try {
     assert.equal(slotPutPayloads.length, putsBeforeHostCheck, "测试这个模型不得改绑定");
 
     // 本地在用时点选另一个云端模型：按钮仍是「使用这个模型」，分组标题显「未保存」，返回列表不丢草稿
-    await hostTtsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
+    await hostTtsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] [data-model-pick]').click();
     assert.equal((await useBtn.innerText()).trim(), "使用这个模型");
     assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /将换成 .*cosyvoice-v3\.5-flash.*当前实际用本地模型.*可能重启/);
-    assert.equal((await hostTtsCfg.locator('[data-tts-extras-locked="true"] .ai-inline-pending-lock-hint').innerText()).trim(), "确认模型后可设置音色与语速");
+    assert.equal((await hostTtsCfg.locator('[data-tts-extras-locked="true"] [data-pending-lock-hint]').innerText()).trim(), "确认模型后可设置音色与语速");
     await builtinTts.locator(".voice-group-h .voice-dirty", { hasText: "未保存" }).waitFor({ state: "visible" });
     await openProvider(hostTtsCfg, "本地模型");
     assert.equal(await hostTtsCfg.getAttribute("data-slot-dirty"), "true", "看本地模型时未确认的云端草稿仍保留");
@@ -2414,7 +2414,7 @@ try {
     assert.equal(await colabUse.isDisabled(), true, "Colab 接管时列表里不能切换");
     assert.match((await colabUse.getAttribute("title")) || "", /关闭 Colab 接管/);
     await openProvider(colabLlmCfg, "阿里云百炼");
-    assert.equal(await colabLlmCfg.locator(".ai-inline-inuse").count(), 0, "Colab 接管时绝不得显示假的「正在用」");
+    assert.equal(await colabLlmCfg.locator("[data-inuse-badge]").count(), 0, "Colab 接管时绝不得显示假的「正在用」");
     assert.match((await colabLlmCfg.locator('[data-anchor-bar="voice_llm"]').textContent()) || "", /已保存.*当前实际用 Colab 临时接管（qwen3-vl-8b）.*关闭 Colab 接管/);
     assert.equal(await colabLlmCfg.locator('[data-confirm-model-btn="true"]').count(), 0, "Colab 接管时不可切回云端");
 
@@ -2470,7 +2470,7 @@ try {
     const slotTestsBeforeJev = slotTestPayloads.length;
     const accountBeforeJev = testProviderPayloads.length;
     await openProvider(voiceJevCfg, "TypeSafe");
-    await voiceJevCfg.locator('[data-model-id="jev-preview"] .ai-inline-model-pick').click();
+    await voiceJevCfg.locator('[data-model-id="jev-preview"] [data-model-pick]').click();
     await voiceJevCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     const jevBtn = voiceJevCfg.locator('[data-slot-test-btn="true"]');
     await jevBtn.waitFor({ state: "visible" });
@@ -2498,7 +2498,7 @@ try {
     // 无语音中心时，设置页直接显示加工反馈配置。
     const webSettings = voiceTtsPage.locator('[data-page="settings-sub"]');
     await webSettings.waitFor({ state: "visible" });
-    await webSettings.locator("#settings-jev .ob-fold-toggle").click();
+    await webSettings.locator("#settings-jev-fold-toggle").click();
     const jevCfg = webSettings.locator('#settings-jev [data-slot-configurator="laser_feedback"]');
     await jevCfg.waitFor({ state: "visible" });
     await openProvider(jevCfg, "TypeSafe");
@@ -2508,9 +2508,9 @@ try {
     await jevRefresh.click();
     await jevCfg.getByText(/已回退到 5 个内置预设模型/).waitFor({ state: "visible" });
     assert.equal(typesafeRefreshes, 3);
-    await jevCfg.locator('[data-model-id="jev-latest"] .ai-inline-model-pick').click();
+    await jevCfg.locator('[data-model-id="jev-latest"] [data-model-pick]').click();
     await jevCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
-    const dirtySummary = webSettings.locator("#settings-jev .ob-fold-summary", { hasText: "未保存" });
+    const dirtySummary = webSettings.locator("#settings-jev .m-disclosure-sum", { hasText: "未保存" });
     await dirtySummary.waitFor({ state: "visible" });
     const beforeCancel = slotPutPayloads.length;
     await jevCfg.locator('[data-cancel-model-btn="true"]').click();
@@ -2618,11 +2618,11 @@ try {
 
     // 切到 OpenRouter 聚合账号：默认进入「每系最新」+ 横向紧凑胶囊 + 另有 5 个旧款，且 >12 模型无锚点时默认仅展开第一组 DeepSeek
     await openProvider(llmCfg, "OpenRouter 聚合");
-    const latestBtn = llmCfg.locator(".ai-inline-seg-btn", { hasText: "每系最新" });
-    const allBtn = llmCfg.locator(".ai-inline-seg-btn", { hasText: "全部" });
+    const latestBtn = llmCfg.locator('[role="radio"]', { hasText: "每系最新" });
+    const allBtn = llmCfg.locator('[role="radio"]', { hasText: "全部" });
     await latestBtn.waitFor({ state: "visible" });
-    assert.equal(await latestBtn.getAttribute("aria-pressed"), "true", "超过 24 个模型时必须默认选中「每系最新」");
-    assert.match((await llmCfg.locator(".ai-inline-count").textContent()) || "", /能做对话的模型 · 24 个 · 另有 5 个旧款/);
+    assert.equal(await latestBtn.getAttribute("aria-checked"), "true", "超过 24 个模型时必须默认选中「每系最新」");
+    assert.match((await llmCfg.locator("[data-maker-summary-text]").textContent()) || "", /能做对话的模型 · 24 个 · 另有 5 个旧款/);
     assert.doesNotMatch((await llmCfg.textContent()) || "", /全选|全不选|仅所选|仅看用量/, "不得出现多选用量控件");
 
     // 核对 13 个出品方分组顺序，默认仅第一组 DeepSeek 展开，其余组闭合且顶部显示「全部展开」
@@ -2641,7 +2641,7 @@ try {
     const kimiGroup = llmCfg.locator('[data-maker-group="Kimi"]');
     const kimiModel = llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"]');
     await searchInput.fill("kimi");
-    await kimiModel.locator(".ai-inline-model-pick").click();
+    await kimiModel.locator("[data-model-pick]").click();
     assert.equal(await kimiModel.getAttribute("data-model-state"), "pending");
     await searchInput.fill("");
     assert.equal(await kimiGroup.getAttribute("data-maker-expanded"), "true", "清空搜索后待确认的 Kimi 组应保持展开");
@@ -2652,7 +2652,7 @@ try {
 
     // Minor #5 回归：首次默认展开首组 DeepSeek 后，手动展开 Kimi 组并点选其中模型，首组 DeepSeek 必须保持展开不被弹关跳动
     await llmCfg.locator('[data-maker-group-toggle="Kimi"]').click();
-    await llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"] .ai-inline-mpill-pick').click();
+    await llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"] [data-model-pick]').click();
     assert.equal(
       await llmCfg.locator('[data-maker-group="DeepSeek"]').getAttribute("data-maker-expanded"),
       "true",
@@ -2706,9 +2706,9 @@ try {
 
     // 切「全部」显示旧款，点旧款胶囊进待确认（收起组头显示待确认摘要），点「使用这个模型」落盘，列表不收起；切回「每系最新」在用旧款永不折叠
     await allBtn.click();
-    assert.equal(await allBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(await allBtn.getAttribute("aria-checked"), "true");
     const putsBeforeAggConfirm = slotPutPayloads.length;
-    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"] .ai-inline-mpill-pick').click();
+    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"] [data-model-pick]').click();
     assert.equal(slotPutPayloads.length, putsBeforeAggConfirm, "聚合胶囊点选仅置待确认，0 次 PUT");
     await llmCfg.locator('[data-maker-group-toggle="DeepSeek"]').click();
     await llmCfg.locator('[data-maker-group="DeepSeek"] [data-maker-summary="pending"]').waitFor({ state: "visible" });
@@ -2722,14 +2722,14 @@ try {
     // 确认前手动收起的 DeepSeek 组保持收起，组头写着正在用的模型；展开后旧款仍在
     await llmCfg.locator('[data-maker-group="DeepSeek"] [data-maker-summary="active"]').waitFor({ state: "visible" });
     await llmCfg.locator('[data-maker-group-toggle="DeepSeek"]').click();
-    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"].is-selected').waitFor({ state: "visible" });
+    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"][data-model-state="active"]').waitFor({ state: "visible" });
 
     // 点胶囊尾部按钮在对应出品方分组正下方展开 8 项能力编辑器并实时同步
-    await zhipuSection.locator('[data-model-id="glm-5.4"] .ai-inline-mpill-cap-btn').click();
-    const capPanel = zhipuSection.locator('.ai-inline-maker-cap-panel[data-editing-model-id="glm-5.4"]');
+    await zhipuSection.locator('[data-model-id="glm-5.4"] [data-cap-btn]').click();
+    const capPanel = zhipuSection.locator('[data-editing-model-id="glm-5.4"]');
     await capPanel.waitFor({ state: "visible" });
-    assert.equal(await capPanel.locator(".ai-inline-cap-toggle").count(), 8);
-    await capPanel.locator(".ai-inline-cap-toggle", { hasText: "视觉识图" }).click();
+    assert.equal(await capPanel.locator("[data-cap-toggle]").count(), 8);
+    await capPanel.locator("[data-cap-toggle]", { hasText: "视觉识图" }).click();
     const syncDeadline = Date.now() + 5_000;
     while (
       !registry.providers.find((p) => p.id === aggProviderId)?.models.find((m) => m.id === "glm-5.4")?.capability_overrides?.includes("vision")
@@ -2767,10 +2767,10 @@ try {
     await aggCard.locator('[data-km-maker-group="智谱"] [data-km-model-id="ZHIPU/GLM-5.4"]').waitFor({ state: "visible" });
     // 三段式抽屉布局防顶飞断言：展开长模型列表后，顶部头栏与底部模型目录栏仍完全贴在可视抽屉内且中间主区独立滚动
     const drawerLayout = await aggDrawer.evaluate((root) => {
-      const aside = root.querySelector(".ai-km-drawer");
-      const head = root.querySelector(".ai-km-head");
-      const body = root.querySelector(".ai-km-body");
-      const foot = root.querySelector(".ai-km-foot");
+      const aside = root;
+      const head = root.querySelector(".m-sb");
+      const body = root.querySelector(".m-sheet-body");
+      const foot = root.querySelector(".m-sf");
       const asideRect = aside.getBoundingClientRect();
       const headRect = head.getBoundingClientRect();
       const footRect = foot.getBoundingClientRect();
@@ -2808,7 +2808,7 @@ try {
     assert.equal(await aggCard.locator('[data-km-cap-unsupported]').count(), 0);
 
     await capFilters.locator('[data-km-cap-filter="vision"]').click();
-    await aggCard.locator(".ai-km-models-toolbar input").fill("智谱");
+    await aggCard.locator("[data-km-models-toolbar] input").fill("智谱");
     await aggCard.locator('[data-km-model-id="glm-5.4"]').waitFor({ state: "visible" });
     assert.equal(await aggCard.locator('[data-km-model-id="ZHIPU/GLM-5.4"]').count(), 0, "看图筛选+智谱搜索只保留刚补标了 vision 的 glm-5.4");
     assert.equal(await aggCard.locator('[data-km-model-id="deepseek/deepseek-r1"]').count(), 0);

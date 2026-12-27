@@ -72,11 +72,11 @@ await scenario("快捷方案：要绑的模型在保存后又被别处改掉，�
 // ── 新建供应商：密钥只属于填它时的地址 ──────────────────────────
 
 const connect = async (scope, vendor) => {
-  await scope.locator(".ai-inline-vcard", { hasText: vendor }).first().click();
+  await scope.locator("[data-vcard]", { hasText: vendor }).first().click();
   return scope.locator("[data-connect-vendor]");
 };
 const NEW_KEY = "sk-" + "fakekey-new-provider-0123456789";
-const keyOf = (form) => form.locator(".ai-inline-key-input").inputValue();
+const keyOf = (form) => form.locator("[data-key-input]").inputValue();
 
 for (const [where, open] of [
   ["供应商卡片", async (page) => {
@@ -97,7 +97,7 @@ for (const [where, open] of [
     const form = await connect(await open(page), "自定义 HTTPS 兼容地址");
     const address = form.getByLabel("接口地址");
     // 先填密钥、后填地址：第一次填上的地址就是它的归属
-    await form.locator(".ai-inline-key-input").fill(NEW_KEY);
+    await form.locator("[data-key-input]").fill(NEW_KEY);
     await address.pressSequentially("https://a.example.com/v1");
     assert.equal(await keyOf(form), NEW_KEY, "边输入边解析的中间状态不能清");
     await address.blur();
@@ -111,7 +111,7 @@ for (const [where, open] of [
     assert.deepEqual(state.providerCreates, [], "旧密钥不能发往新地址");
     assert.equal(await keyOf(form), "");
     assert.match(await form.innerText(), /重新填写/);
-    await form.locator(".ai-inline-key-input").fill(NEW_KEY);
+    await form.locator("[data-key-input]").fill(NEW_KEY);
     await form.getByRole("button", { name: /保存并拉取/ }).click();
     await page.waitForFunction(() => !document.querySelector("[data-connect-vendor]"));
     assert.deepEqual([state.providerCreates[0].base_url, state.providerCreates[0].api_key], ["https://b.example.net/v1", NEW_KEY]);
@@ -129,7 +129,7 @@ await scenario("新建供应商：粘贴密钥识别厂商后不误清；自己�
   await recognized.getByRole("button", { name: "返回" }).click();
   await cfg.getByLabel("搜索厂商或粘贴密钥识别").fill("");
   const gateway = await connect(cfg, "Ollama");
-  await gateway.locator(".ai-inline-key-input").fill(NEW_KEY);
+  await gateway.locator("[data-key-input]").fill(NEW_KEY);
   const before = await gateway.getByLabel("本机服务地址").inputValue();
   await gateway.getByLabel("网关类型").selectOption("one_api");
   assert.notEqual(await gateway.getByLabel("本机服务地址").inputValue(), before);
@@ -298,7 +298,7 @@ for (const [name, voiceSync, label] of [
     await notInUse(cfg, label, `${name}（详情）`);
     if (voiceSync.last_sync_error) {
       assert.match(await cfg.innerText(), new RegExp(voiceSync.last_sync_error));
-      assert.equal(await cfg.locator(".ai-inline-inuse, .ai-inline-anchor-badge.is-active").count(), 0, "没有生效不能显示成在用的绿色");
+      assert.equal(await cfg.locator("[data-inuse-badge]").count(), 0, "没有生效不能显示成在用的绿色");
     }
   });
 }

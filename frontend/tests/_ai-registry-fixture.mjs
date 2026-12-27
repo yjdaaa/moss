@@ -589,14 +589,14 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
 /** 展开某张卡片，返回它的分组容器。 */
 export async function openGroup(page, section) {
   const group = page.locator(`#voice-group-${section}`);
-  await group.locator("> .voice-group-h").click();
+  await group.locator("> .voice-group-h, [data-group-toggle]").first().click();
   return group;
 }
 
 /** 从列表进某家供应商，选中模型并点确认按钮。 */
 export async function pickModel(cfg, providerId, modelId) {
   await cfg.locator(`[data-open-source="${providerId}"]`).click();
-  await cfg.locator(`[data-model-id="${modelId}"] .ai-inline-model-pick`).click();
+  await cfg.locator(`[data-model-id="${modelId}"] [data-model-pick]`).click();
   await cfg.locator('[data-confirm-model-btn="true"]').click();
 }
 

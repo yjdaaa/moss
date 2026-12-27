@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, KeyRound, Wifi } from "lucide-react";
+import { Button, Field, LinkButton } from "../../../ui/index.js";
 import {
   aiProtocolInfo,
   dashscopeTokenPlanKeyError,
@@ -9,6 +10,7 @@ import {
 } from "../aiProviders.js";
 import { providerKeyTarget } from "../slotSourceState.js";
 import { RevealableKey } from "./RevealableKey.jsx";
+import "./aiModels.css";
 
 /** 保存前的本地密钥格式检查（不发请求）。 */
 export function validateRawApiKey(rawKey, { vendorId, catalog, affectedSlots = [], optional = false }) {
@@ -94,19 +96,19 @@ export function InlineKeyReplaceRow({
 
   if (!provider.enabled) {
     return (
-      <div className="ai-inline-keybar is-warn" data-keybar-provider={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <AlertTriangle size={14} className="ai-inline-ico-warn" aria-hidden="true" />
-          <span className="ai-inline-keybar-grow">{provider.name} 已停用</span>
+      <div className="m-ai-keybar is-warn" data-keybar-provider={provider.id}>
+        <div className="m-ai-keybar-row">
+          <AlertTriangle size={14} className="m-ai-ico-warn" aria-hidden="true" />
+          <span className="m-ai-grow">{provider.name} 已停用</span>
           {!disabled ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
+            <Button
+              variant="pri"
+              size="sm"
               disabled={busy}
               onClick={() => onEnableProvider?.(provider)}
             >
               重新启用
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -115,10 +117,10 @@ export function InlineKeyReplaceRow({
 
   if (isKeyless) {
     return (
-      <div className="ai-inline-keybar is-quiet" data-keybar-provider={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <Wifi size={14} className="ai-inline-ico-ok" aria-hidden="true" />
-          <span className="ai-inline-keybar-grow">微软 Edge 在线朗读免密钥，无需填写。</span>
+      <div className="m-ai-keybar" data-keybar-provider={provider.id}>
+        <div className="m-ai-keybar-row">
+          <Wifi size={14} className="m-ai-ico-ok" aria-hidden="true" />
+          <span className="m-ai-grow m-ai-note">微软 Edge 在线朗读免密钥，无需填写。</span>
         </div>
       </div>
     );
@@ -145,19 +147,19 @@ export function InlineKeyReplaceRow({
       ? `替换后「${[...new Set(usedSlots.map((u) => u.label))].join(" / ")}」会一起生效`
       : "";
     return (
-      <div className="ai-inline-keybar is-open" data-keybar-provider={provider.id}>
-        <div className="ai-inline-keybar-row">
-          <input
+      <div className="m-ai-keybar" data-keybar-provider={provider.id}>
+        <div className="m-ai-keybar-row">
+          <Field
             ref={inputRef}
             type="password"
-            className="text-input ai-inline-key-input"
+            data-key-input="true"
             autoComplete="new-password"
             spellCheck={false}
             aria-label={`${provider.name} 的新密钥`}
             placeholder="粘贴新密钥，回车保存…"
             value={nextKey}
             disabled={busy}
-            onChange={(e) => setDraft({ target, value: e.target.value })}
+            onChange={(val) => setDraft({ target, value: val })}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
@@ -168,26 +170,26 @@ export function InlineKeyReplaceRow({
               }
             }}
           />
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
+          <Button
+            variant="pri"
+            size="sm"
+            busy={busy}
             disabled={busy || !keyValidation.ok || keyValidation.empty}
             onClick={() => void submitReplace()}
           >
-            {busy ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
             保存新密钥
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={busy}
             onClick={cancelReplace}
           >
             取消
-          </button>
+          </Button>
         </div>
         <div
-          className={`ai-inline-key-hint${keyValidation.level === "warn" ? " is-warn" : keyValidation.level === "ok" ? " is-ok" : ""}`}
+          className={`m-ai-key-hint${keyValidation.level === "warn" ? " is-warn" : keyValidation.level === "ok" ? " is-ok" : ""}`}
           role="status"
         >
           {keyValidation.level === "warn" ? <AlertTriangle size={13} aria-hidden="true" /> : null}
@@ -215,38 +217,36 @@ export function InlineKeyReplaceRow({
 
   return (
     <div
-      className={`ai-inline-keybar${flashDone ? " is-done" : ""}${!provider.has_key && !isOptionalNoKey ? " is-warn" : ""}`}
+      className={`m-ai-keybar${flashDone ? " is-done" : ""}${!provider.has_key && !isOptionalNoKey ? " is-warn" : ""}`}
       data-keybar-provider={provider.id}
     >
-      <div className="ai-inline-keybar-row">
-        <KeyRound size={14} className={provider.has_key ? "ai-inline-ico-ok" : "ai-inline-ico-muted"} aria-hidden="true" />
+      <div className="m-ai-keybar-row">
+        <KeyRound size={14} className={provider.has_key ? "m-ai-ico-ok" : "m-ai-ico-muted"} aria-hidden="true" />
         {provider.has_key ? (
           <RevealableKey key={target} provider={provider} disabled={disabled} />
         ) : (
           <span>{isOptionalNoKey ? "免密钥运行" : "未填密钥"}</span>
         )}
-        <span className={`ai-inline-keybar-share${flashDone ? " is-ok" : ""}`} title={shareDisplay}>
+        <span className={`m-ai-key-share${flashDone ? " is-ok" : ""}`} title={shareDisplay}>
           {shareDisplay}
         </span>
         {!disabled && protoInfo?.allowsOptionalKey && provider.has_key && onClearKey ? (
-          <button
-            type="button"
-            className="ai-inline-link-subtle"
+          <LinkButton
             disabled={busy}
             onClick={() => void onClearKey(provider)}
           >
             清空密钥
-          </button>
+          </LinkButton>
         ) : null}
         {!disabled ? (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={busy}
             onClick={() => setDraft({ target, value: "" })}
           >
             {provider.has_key ? "替换密钥" : (isOptionalNoKey ? "补充密钥" : "填写密钥")}
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>
