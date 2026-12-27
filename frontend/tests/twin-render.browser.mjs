@@ -83,7 +83,7 @@ try {
   await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   // Linux CI 无头 SwiftShader 并发下初次编译着色器较慢，放宽等待但不放宽渲染断言
   await stage.waitFor({ timeout: 45_000 });
-  // 进入孪生页默认播放离线推演（激光头在动，每帧都要画）；先暂停，再检查静止画面
+  // 先暂停推演，再检查静止画面
   const pausePlayback = async () => {
     const pause = sheet.getByRole("button", { name: "暂停" });
     if (await pause.count()) await pause.click();

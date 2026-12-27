@@ -98,7 +98,7 @@ export function CameraNotices({
       )}
       {isMjpegSource && mjpegCaps.canConfigure && mjpegDirty && !displayError && (
         <p className="camera-hint camera-hint--warn" id="camera-mjpeg-dirty-hint">
-          局域网视频设置已修改，请先点击左侧「保存摄像头设置」后再连接。
+          局域网视频设置已修改，请先点击「保存摄像头设置」后再连接。
         </p>
       )}
       {isXiaozhiSource && disabledHint && Boolean(xiaozhi.frame?.data_url) && !xiaozhi.isOfficialMode && xiaozhi.view.running && (

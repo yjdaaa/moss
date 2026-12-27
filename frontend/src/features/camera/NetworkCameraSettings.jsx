@@ -54,7 +54,7 @@ export function NetworkCameraSettings({
               <div className="camera-empty-devices" id="camera-mjpeg-remote-card">
                 <p>观看电脑端分享的局域网视频</p>
                 <small>
-                  请在电脑桌面端「摄像头 → 局域网视频」勾选「本次允许已配对手机观看」并点击连接后，再点右侧「观看分享」。同时仅允许 1 台已配对手机观看，手机端不显示摄像头地址与账号密码。
+                  请在电脑桌面端「摄像头 → 手机 / 网络」勾选「本次允许已配对手机观看」并点击连接后，再点「观看分享」。同时仅允许 1 台已配对手机观看，手机端不显示摄像头地址与账号密码。
                 </small>
               </div>
             ) : (

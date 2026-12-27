@@ -88,7 +88,7 @@ export function CameraActions({
                   : mjpeg.isStreaming
                     ? (mjpegCaps.canWatchShare ? "断开观看电脑分享画面" : "断开局域网视频并释放摄像头连接")
                     : !mjpegCanConnect
-                      ? (mjpegDirty ? "地址或凭据有未保存改动，请先点击左侧「保存摄像头设置」" : "请先在左侧填写并保存局域网视频地址")
+                      ? (mjpegDirty ? "地址或凭据有未保存改动，请先点击「保存摄像头设置」" : "请先在下方填写并保存局域网视频地址")
                       : mjpegCaps.canWatchShare
                         ? "观看电脑端当前分享的局域网视频流"
                         : "连接已保存的局域网 MJPEG 视频流"

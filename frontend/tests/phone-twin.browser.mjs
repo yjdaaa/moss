@@ -105,6 +105,7 @@ try {
   assert.ok(desktopSettled, "不操作时画面不变");
   const orbit = () => page.getByTestId("twin-stage-3d").evaluate(({ dataset }) => [dataset.cameraTheta, dataset.cameraPhi, dataset.cameraDistance]);
   const initial = await orbit();
+  assert.ok(Number(initial[2]) >= 110 * 4.05, `首次打开应按整机预设取景，实际距离 ${initial[2]}`);
   await page.mouse.move(r.x + 150, r.y + 150);
   await page.mouse.down();
   await page.mouse.move(r.x + 230, r.y + 190, { steps: 5 });

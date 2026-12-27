@@ -193,7 +193,7 @@ export function CameraViewport({
                       ? "点下方「观看分享」查看电脑分享画面"
                       : mjpeg.settings?.configured
                         ? "点下方「连接」查看局域网视频"
-                        : "请先在左侧保存局域网视频地址"}
+                        : "请先在下方保存局域网视频地址"}
                 </strong>
                 <span>
                   {mjpegCaps.canWatchShare
