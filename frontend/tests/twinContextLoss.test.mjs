@@ -57,7 +57,12 @@ test("画布缺失时绑定为空操作", () => {
 });
 
 test("TwinStage3D 在恢复回调里标脏阴影并请求渲染，卸载时解绑", () => {
-  const source = readFileSync(new URL("../src/features/twin/TwinStage3D.jsx", import.meta.url), "utf8");
+  const source = [
+    "../src/features/twin/TwinStage3D.jsx",
+    "../src/features/twin/twinStageScene.js",
+  ]
+    .map((rel) => readFileSync(new URL(rel, import.meta.url), "utf8"))
+    .join("\n");
   assert.match(
     source,
     /bindContextLossRecovery\(renderer\.domElement, \{\s*onRestored: \(\) => \{[^}]*ctx\.shadowDirty = true;[^}]*ctx\.requestRender\?\.\(\);/,

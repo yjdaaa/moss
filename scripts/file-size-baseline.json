@@ -635,10 +635,6 @@
       "kind": "prod",
       "max_lines": 1568
     },
-    "frontend/src/features/twin/TwinStage3D.jsx": {
-      "kind": "prod",
-      "max_lines": 1630
-    },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
       "max_lines": 837

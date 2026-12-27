@@ -63,6 +63,9 @@ test("clearAndDispose 先释放再清空，组本身保留可复用", () => {
 test("TwinStage3D：每次重建前释放显存，偏置变化不重建机台，卸载时释放场景并复用渲染器", () => {
   const source = [
     "../src/features/twin/TwinStage3D.jsx",
+    "../src/features/twin/twinStageScene.js",
+    "../src/features/twin/twinStagePoseSync.js",
+    "../src/features/twin/useTwinStageOrbit.js",
     "../src/twin/stageVisuals.js",
     "../src/twin/buildMachineScene.js",
     "../src/twin/buildToolpathLines.js",
