@@ -83,6 +83,9 @@ try {
   await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   // Linux CI 无头 SwiftShader 并发下初次编译着色器较慢，放宽等待但不放宽渲染断言
   await stage.waitFor({ timeout: 45_000 });
+  await waitTwoFrames();
+  assert.match(await sheet.locator(".m-twin-caption").innerText(), /内置演示刀路/);
+  assert.ok(await sheet.getByTestId("twin-play-btn").isEnabled(), "空历史仍能播放内置演示刀路");
   // 先暂停推演，再检查静止画面
   const pausePlayback = async () => {
     const pause = sheet.getByRole("button", { name: "暂停" });

@@ -115,7 +115,8 @@ export default function DeviceTwin({ source, onClose, connectionStatus, setConne
       gcodeText: DEMO_GCODE,
       prebuiltToolpath: null,
     },
-    preserveOnError: false,
+    // 设备入口手动选择任务。自动加载会把没有最近任务时的演示刀路清空。
+    enabled: false,
   });
   const toolpath = rawToolpath || EMPTY_TOOLPATH;
 
