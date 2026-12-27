@@ -3,7 +3,8 @@ import "@excalidraw/excalidraw/index.css";
 import { DrawTools } from "../features/draw/DrawTools.jsx";
 import { DrawBar, DrawPanels } from "../features/draw/DrawWorkspace.jsx";
 import { DrawSelectionAiBar } from "../features/draw/DrawSelectionAiBar.jsx";
-import { materialLook } from "../materials/materialLook.js";
+import { DrawMaterialBoard } from "../features/draw/DrawMaterialBoard.jsx";
+import { useDrawBoard } from "../features/draw/useDrawBoard.js";
 import "../features/draw/draw.css";
 import {
   DRAW_SCENE_KEY,
@@ -513,6 +514,10 @@ export function DrawPage({
   };
 
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
+  const board = useDrawBoard({
+    excalidrawAPI, canvasElements, hasAssignedLayers, assignedElements: layersMembership.assignedElements,
+    form, drawMode, maxWidthMm, maxHeightMm, workflowId, previewStale, jobSummary, result, sceneDirtyRef,
+  });
   useAutoDrawDraft({
     enabled: Boolean(active && excalidrawAPI && lastPreviewHydrated && !busy && !confirmOpen && !localDrawJobActive),
     needsDraft: sceneRev !== "empty" && (!workflowId || previewStale),
@@ -578,17 +583,10 @@ export function DrawPage({
   const handleAssignLayer = (targetKind) => {
     const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
     const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
-    const outcome = assignElementsToDrawLayer(
-      layersStateRef.current,
-      liveEls,
-      liveSelected,
-      targetKind,
-      { surfaceOnlyMaterial: isSurfaceOnlyLibMat },
-    );
-    if (outcome.error) {
-      setStatus(outcome.error);
-      return;
-    }
+    const outcome = assignElementsToDrawLayer(layersStateRef.current, liveEls, liveSelected, targetKind, {
+      surfaceOnlyMaterial: isSurfaceOnlyLibMat,
+    });
+    if (outcome.error) { setStatus(outcome.error); return; }
     setCanvasElements(liveEls);
     persistLayersWithScene(outcome.state);
     setLayersPanelOpen(true);
@@ -598,19 +596,13 @@ export function DrawPage({
   const handleUnassignSelected = () => {
     const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
     const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
-    const nextLayers = removeElementsFromDrawLayers(layersStateRef.current, liveSelected, liveEls);
-    persistLayersWithScene(nextLayers);
+    persistLayersWithScene(removeElementsFromDrawLayers(layersStateRef.current, liveSelected, liveEls));
     setStatus("已把选中的图形移出图层");
   };
   const handleClearSelection = () => {
-    // 交给 Excalidraw updateScene 异步落定并经 onChange 刷新 selectionKey，
-    // 避免同步抢先清空 selectionKey 时 useDrawSelectionAiEdit 读到旧 appState.selectedElementIds 后被去重卡死。
+    // 交给 Excalidraw updateScene 异步落定并经 onChange 刷新 selectionKey，避免同步抢先清空被去重卡死。
     excalidrawApiRef.current?.updateScene?.({
-      appState: {
-        selectedElementIds: {},
-        selectedGroupIds: {},
-        editingGroupId: null,
-      },
+      appState: { selectedElementIds: {}, selectedGroupIds: {}, editingGroupId: null },
     });
   };
 
@@ -638,11 +630,12 @@ export function DrawPage({
       </div>
 
       <section className="m-draw-stage" ref={boardStageRef} data-testid="draw-stage">
-        <div className="m-draw-board" style={{ backgroundImage: `url(${materialLook(form.material).texture})` }} />
+        <DrawMaterialBoard api={excalidrawAPI} material={form.material} boardState={board} onOpenMaterial={() => setPanel("material")} />
         <DrawBoardCanvas setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} />
         <DrawTools api={excalidrawAPI} stage={boardStageRef} open={setPanel} empty={empty && !hasReferenceBackdrop}
           onAi={() => setAiGenerateOpen(true)} warning={panel ? "" : drawSyncWarning} undoClear={canUndoClear ? undoClearCanvas : null}
           status={status} statusSticky={statusSticky} onDismissStatus={() => setStatus("")}
+          boardNotice={board.overflowMessage} onFitView={board.fitView}
           alert={drawJobUnknown ? <button role="alert" onClick={() => setPanel("send")}>状态未知，请到设备旁确认</button>
             : !empty && previewError ? <button role="alert" onClick={() => setPanel("send")}>{previewError}</button>
             : hasReferenceBackdrop ? <button id="draw-clear-reference-chip" onClick={clearReferenceElements}>移除底图</button>
@@ -661,10 +654,11 @@ export function DrawPage({
         onOpenConnection, generatePreview,
       }} open={setPanel} onAi={() => setAiGenerateOpen(true)} jobActive={localDrawJobActive} />
       <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin} onOpenTwinHistory={onOpenTwinHistory}
-          status={status} previewError={previewError}
+          status={status} previewError={previewError} onFitView={board.fitView}
           files={{ importInputRef, importSvgInputRef, downloadScene, downloadPng, hasReferenceBackdrop,
             clearReferenceElements, canUndoClear, undoClearCanvas, clearCanvas }}
           materialCardProps={{
+            boardState: board,
             form,
             updateForm,
             drawMode,

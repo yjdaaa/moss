@@ -19,20 +19,117 @@
   box-shadow: var(--m-card-sh);
   container-type: size;
 }
-.m-draw-board {
+.m-draw-board-surface,
+.m-draw-board-chrome {
   position: absolute;
-  width: min(88%, 112cqh, 940px);
-  height: min(68%, 52cqw, 555px);
-  top: 51%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  background-size: cover;
-  border-radius: var(--m-r-card);
-  box-shadow: inset 0 0 0 1px var(--m-line-2), 0 7px 0 -1px var(--m-line-2), var(--m-pop-sh);
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  will-change: transform;
 }
+.m-draw-board-surface[data-ready="false"],
+.m-draw-board-chrome[data-ready="false"] {
+  opacity: 0;
+}
+.m-draw-board-surface {
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  border-radius: var(--m-r-in);
+  box-shadow: inset 0 0 0 1px var(--m-line-2), 0 6px 0 -1px var(--m-line), var(--m-card-sh);
+}
+.m-draw-board-surface.is-overflow {
+  box-shadow: inset 0 0 0 2px var(--m-amber), 0 6px 0 -1px var(--m-amber-line), var(--m-card-sh);
+}
+.m-draw-board-chrome {
+  z-index: 3;
+}
+.m-draw-board-bar {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: max(100%, 260px);
+  padding: 2px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface);
+  box-shadow: var(--m-ftabs-sh);
+  pointer-events: auto;
+}
+.m-draw-board-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--m-r-sw-sm);
+  background: transparent;
+  color: var(--m-ink);
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.m-draw-board-handle:active:not(.is-locked) { cursor: grabbing; }
+.m-draw-board-handle.is-locked { cursor: pointer; color: var(--m-ink-2); }
+.m-draw-board-handle:hover { background: var(--m-fill); }
+.m-draw-board-handle:focus-visible,
+.m-draw-board-lock:focus-visible,
+.m-draw-board-resize:focus-visible {
+  outline: 2px solid var(--m-acc);
+  outline-offset: 2px;
+}
+.m-draw-board-label { overflow: hidden; text-overflow: ellipsis; }
+.m-draw-board-lock-tag,
+.m-draw-board-note { color: var(--m-muted); font-weight: 400; }
+.m-draw-board-lock-tag::before,
+.m-draw-board-note::before { content: "·"; margin-right: 5px; color: var(--m-faint); }
+.m-draw-board-lock {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--m-r-sw-sm);
+  background: transparent;
+  color: var(--m-muted);
+  cursor: pointer;
+}
+.m-draw-board-lock:hover { background: var(--m-fill); color: var(--m-ink); }
+.m-draw-board-lock.is-locked { background: var(--m-sel); color: var(--m-acc); }
+.m-draw-board-resize {
+  position: absolute;
+  right: -10px;
+  bottom: -10px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid var(--m-acc);
+  border-radius: 50%;
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+  cursor: nwse-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+.m-draw-board-resize::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+.m-draw-board-resize:hover { background: var(--m-sel); }
 .m-draw-stage .excalidraw { background: transparent; height: 100%; touch-action: none; }
 .m-draw-stage .excalidraw :is(.mobile-misc-tools-container, .App-toolbar, .App-toolbar-content, .App-bottom-bar, .HintViewer, .layer-ui__wrapper__footer, .layer-ui__wrapper__top-right, .App-menu_top, .main-menu-trigger, .App-menu_bottom, .help-icon, .App-mobile-menu, .MobileMenu, .Island.App-menu__left) { display: none !important; }
-.m-draw-stage:has(.sidebar, .Modal, .context-menu) :is(.m-draw-tools,.m-draw-bottom,.m-draw-status,.m-draw-empty) { visibility: hidden; }
+.m-draw-stage:has(.sidebar, .Modal, .context-menu) :is(.m-draw-tools,.m-draw-bottom,.m-draw-status,.m-draw-empty,.m-draw-board-chrome) { visibility: hidden; }
 html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1px var(--m-muted)); }
 .m-draw-float, .m-draw-bar {
   background: var(--m-surface);
@@ -112,6 +209,12 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 #draw-status-text { max-width: 360px; color: var(--m-ink-2); font-weight: 500; }
 #draw-status-text + #draw-tool-hint:not(:empty)::before,
 #draw-status-close + #draw-tool-hint:not(:empty)::before,
+#draw-tool-hint:not(:empty) + #draw-board-overflow::before,
+#draw-status-text + #draw-board-overflow::before,
+#draw-status-close + #draw-board-overflow::before,
+#draw-white-note + #draw-board-overflow::before,
+#draw-clear-reference-chip + #draw-board-overflow::before,
+#draw-board-overflow + #draw-sync-warning::before,
 #draw-tool-hint:not(:empty) + #draw-sync-warning::before,
 #draw-status-text + #draw-sync-warning::before {
   content: "·";
@@ -119,6 +222,7 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   color: var(--m-faint);
 }
 .m-draw-status button { pointer-events: auto; color: var(--m-acc); display: inline-flex; align-items: center; }
+#draw-board-overflow { flex: none; color: var(--m-amber-ink); font-weight: 500; }
 #draw-sync-warning { flex: none; color: var(--m-amber-ink); font-weight: 500; }
 .m-draw-bar { gap: var(--m-sp-3); padding: 10px 14px; border-radius: var(--m-r-card); box-shadow: var(--m-card-sh); }
 .m-draw-chip, .m-draw-size, .m-draw-tip, .m-draw-actions { display: flex; align-items: center; gap: var(--m-sp-2); }
@@ -186,7 +290,10 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   .m-draw-tools-sep { display: none; }
   .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
   .m-draw-selection { animation: m-draw-arm .35s step-end; }
-  .m-draw-status:has(#draw-sync-warning) #draw-tool-hint { display: none; }
+  .m-draw-status:has(#draw-sync-warning, #draw-board-overflow) #draw-tool-hint { display: none; }
+  .m-draw-board-handle { min-height: 36px; padding: 0 10px; }
+  .m-draw-board-lock { width: 36px; height: 36px; }
+  .m-draw-board-resize::after { inset: -12px; }
   .m-draw-sheet :is(.m-btn, .m-link, .m-chip) { min-height: 44px; }
   .m-draw-jog > div:first-child { grid-template-columns: repeat(3, 96px); }
 }

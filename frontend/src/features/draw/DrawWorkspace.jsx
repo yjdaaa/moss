@@ -14,7 +14,7 @@ const titles = {
 };
 
 export function DrawPanels({
-  panel, open, drawSyncWarning, materialCardProps, sendCardProps, files, onOpenTwin, onOpenTwinHistory, status, previewError,
+  panel, open, drawSyncWarning, materialCardProps, sendCardProps, files, onOpenTwin, onOpenTwinHistory, status, previewError, onFitView,
 }) {
   const close = () => open("");
   const { excalidrawAPI: api, busy, result, workflowId, previewStale, jobStatusUnknown } = sendCardProps;
@@ -50,7 +50,7 @@ export function DrawPanels({
       </Group>}
       {panel === "more" && <Group label="画布">
         <Row title="线条和遮盖" id="draw-style" chevron onClick={() => open("style")} />
-        <Row title="让图案回到画面中间" onClick={run(() => fitDrawContent(api))} />
+        <Row id="draw-fit-view-menu" title="让图案回到画面中间" onClick={run(() => (onFitView ? onFitView() : fitDrawContent(api)))} />
         <Row title="搜索文字" onClick={run(() => api.toggleSidebar({ name: "default", tab: "search", force: true }))} />
         <Row title="快捷键和帮助" onClick={run(() => api.updateScene({ appState: { openDialog: { name: "help" } } }))} />
         {hasReferenceBackdrop && <Row id="draw-clear-reference" title="移除底图" subtitle="照片只能比着摆位置，不会刻；开刻前先走一圈边框"
