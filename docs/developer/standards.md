@@ -40,10 +40,16 @@
 | `scripts/voice-bridge/` | N 卡自建开源克隆模型流式兼容服务端脚本与单测（`indextts_server.py`、`test_indextts_server.py`，默认监听 `127.0.0.1`，未传 `--ref-audio` / `--voices-dir` 时仅自动挂载脚本同级 `voices/` 目录、禁回落任意 `cwd`，将 IndexTTS / IndexTTS2 暴露为兼容 `api_v2` `/tts` 的 HTTP chunked WAV 流）；受管 GPT-SoVITS 另有桥接程序 `gpt_sovits_server.py`（只暴露 `POST /tts`、回环 + 一次性令牌，随 `moss-voice` 打包，单测 `test_gpt_sovits_server.py`）与源码清单 / 依赖锁生成脚本（`gen-gpt-sovits-source-manifest.mjs`、`gen-gpt-sovits-uv-lock.mjs`） |
 | `scripts/laser-bench/` | 激光雕刻机 AI 自主测试（L0 隔离回环模拟机全自动与不变量检查、L1 真机只读白名单核对与脱敏归档，r74） |
 | `scripts/ai-test/` | AI 自主测试统一命令（`scripts/ai-test.mjs`）、测试清单 `registry.json`、统一脱敏归档、分位数统计与归因模块（操作步骤见 `.agents/skills/moss-test/SKILL.md`） |
+| `scripts/find-code/` | 接口与模块实时定位命令（`scripts/find-code.mjs`）的源码、契约文档与交叉引用扫描分片 |
 | `scripts/tests/` | 脚本单测，CI 以 `node --test scripts/tests/*.test.mjs` 运行 |
 | `.githooks/` | 受管本地 Git 钩子（`pre-commit`、`commit-msg`），通过 `node scripts/verify.mjs --install-hooks` 启用 |
 
 分层与依赖方向见 [架构总览](architecture.md) §2，由 `scripts/check-crate-layers.mjs` 把关；新增 crate 先在该脚本的 `LAYERS` 登记层级。脚本与文档按用途命名，任务代号（NVxx）只写在正文里。只有多个 crate 确实复用时才下沉到 `laser-core` 或 `laser-contracts`。
+
+定位现有 HTTP 路由（含 `/debug/v1` 与内置语音路由）、Tauri 命令、MCP 工具或工作区模块时，优先现场扫描源码而非全仓盲搜：
+
+- `node scripts/find-code.mjs <关键词…>`：大小写不敏感、多词同时匹配（中文可匹配契约标题与说明），输出后端处理函数、前端调用方、契约章节、相关测试与所属模块 `AGENTS.md` 的 `文件:行号`（默认最多 10 条，可加 `--type http|tauri|mcp` 缩小范围，无命中时提示 3 个近似名称）。
+- `node scripts/find-code.mjs --list [http|tauri|mcp|modules]`：按类别单行罗列全部条目或模块职责；加 `--json` 输出等价 JSON；`--check` 仅报告源码与契约文档之间的双向缺漏（退出码恒为 0）。
 
 ## 代码约定
 
