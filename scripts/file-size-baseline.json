@@ -23,10 +23,6 @@
       "kind": "prod",
       "max_lines": 1843
     },
-    "crates/laser-api/src/ai_providers.rs": {
-      "kind": "prod",
-      "max_lines": 5317
-    },
     "crates/laser-api/src/approval/lifecycle.rs": {
       "kind": "prod",
       "max_lines": 869
