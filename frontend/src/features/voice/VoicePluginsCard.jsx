@@ -1,8 +1,10 @@
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
+import { Button, CardBlock, Check, Field, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { useVoiceDirty } from "../../ui/VoiceLayout.jsx";
+import "./voice-cards.css";
 
 const browserUtcOffsetMinutes = () => {
   const offset = -new Date().getTimezoneOffset();
@@ -86,6 +88,7 @@ export function useVoicePlugins({ active = true, status = null }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
   const buildSnap = (cfg, src, ds) => {
     const customTz = Boolean(cfg.lunar_timezone_custom);
     let normOffset = null;
@@ -94,12 +97,7 @@ export function useVoicePlugins({ active = true, status = null }) {
       normOffset = /^[+-]?\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
     }
     return JSON.stringify({
-      cfg: {
-        ...cfg,
-        llm_web_search: Boolean(cfg.llm_web_search),
-        lunar_timezone_custom: customTz,
-        lunar_utc_offset_minutes: normOffset,
-      },
+      cfg: { ...cfg, llm_web_search: Boolean(cfg.llm_web_search), lunar_timezone_custom: customTz, lunar_utc_offset_minutes: normOffset },
       src: String(src || "").trim(),
       ds: String(ds || "").trim(),
     });
@@ -111,22 +109,17 @@ export function useVoicePlugins({ active = true, status = null }) {
   isDirtyRef.current = isDirty;
   const savingRef = useRef(saving);
   savingRef.current = saving;
+
   const statusSignal = status
     ? JSON.stringify([
-        status.local?.colab?.active,
-        status.local?.colab?.enabled,
-        status.local?.colab?.llm_model,
-        status.registry_bindings?.voice_llm?.binding_mode,
-        status.registry_bindings?.voice_llm?.provider_id,
-        status.registry_bindings?.voice_llm?.model_id,
-        status.registry_bindings?.voice_llm?.protocol,
-        Boolean(status.registry_bindings?.voice_llm?.enabled),
-        Boolean(status.registry_bindings?.voice_llm?.has_key),
-        Boolean(status.registry_bindings?.voice_llm?.valid),
-        status.timings?.[0]?.at_ms,
-        status.timings?.[0]?.turn,
+        status.local?.colab?.active, status.local?.colab?.enabled, status.local?.colab?.llm_model,
+        status.registry_bindings?.voice_llm?.binding_mode, status.registry_bindings?.voice_llm?.provider_id,
+        status.registry_bindings?.voice_llm?.model_id, status.registry_bindings?.voice_llm?.protocol,
+        Boolean(status.registry_bindings?.voice_llm?.enabled), Boolean(status.registry_bindings?.voice_llm?.has_key),
+        Boolean(status.registry_bindings?.voice_llm?.valid), status.timings?.[0]?.at_ms, status.timings?.[0]?.turn,
       ])
     : "";
+
   const applyLoaded = (data, isInitial = false) => {
     const sysOff = typeof data?.system_utc_offset_minutes === "number" && Number.isFinite(data.system_utc_offset_minutes)
       ? Math.max(-720, Math.min(840, Math.trunc(data.system_utc_offset_minutes)))
@@ -140,28 +133,15 @@ export function useVoicePlugins({ active = true, status = null }) {
       ...rawSettings,
       llm_web_search: Boolean(rawSettings.llm_web_search),
       lunar_timezone_custom: inferredCustom,
-      lunar_utc_offset_minutes: inferredCustom
-        ? (rawSettings.lunar_utc_offset_minutes ?? sysOff)
-        : sysOff,
+      lunar_utc_offset_minutes: inferredCustom ? (rawSettings.lunar_utc_offset_minutes ?? sysOff) : sysOff,
     };
-    const nextSources = (next.news_sources || []).map((s) => s.kind === "newsnow" ? [s.id, "newsnow", s.url, s.source_id].join("|") : [s.id, s.url].join("|")).join("\n");
+    const nextSources = (next.news_sources || []).map((s) => (s.kind === "newsnow" ? [s.id, "newsnow", s.url, s.source_id].join("|") : [s.id, s.url].join("|"))).join("\n");
     const nextDatasets = (next.rag_dataset_ids || []).join("\n");
     const rawKeys = data?.keys || {};
     const nextSavedLegacy = {
-      weather: Boolean(
-        next.weather_enabled
-        || String(next.weather_host || "").trim()
-        || next.weather_latitude !== null
-        || next.weather_longitude !== null
-        || rawKeys.weather
-      ),
+      weather: Boolean(next.weather_enabled || String(next.weather_host || "").trim() || next.weather_latitude !== null || next.weather_longitude !== null || rawKeys.weather),
       news: Boolean(next.news_enabled || String(nextSources || "").trim()),
-      rag: Boolean(
-        next.rag_enabled
-        || String(next.rag_host || "").trim()
-        || String(nextDatasets || "").trim()
-        || rawKeys.rag
-      ),
+      rag: Boolean(next.rag_enabled || String(next.rag_host || "").trim() || String(nextDatasets || "").trim() || rawKeys.rag),
     };
     setSystemOffset(sysOff);
     setLlmNativeSearch(data?.llm_native_search || null);
@@ -172,17 +152,15 @@ export function useVoicePlugins({ active = true, status = null }) {
     setDatasets(nextDatasets);
     setKeyChanges(emptyKeys());
     setBaselineSnap(buildSnap(next, nextSources, nextDatasets));
-    if (!nextSavedLegacy.weather && !nextSavedLegacy.news && !nextSavedLegacy.rag) {
-      setLegacyOpen(false);
-    }
-    if (isInitial && next.search_enabled) {
-      setSearchOpen(true);
-    }
+    if (!nextSavedLegacy.weather && !nextSavedLegacy.news && !nextSavedLegacy.rag) setLegacyOpen(false);
+    if (isInitial && next.search_enabled) setSearchOpen(true);
   };
+
   const load = async () => {
     const data = await voiceApi.pluginsStatus();
     applyLoaded(data, false);
   };
+
   useEffect(() => {
     let mounted = true;
     voiceApi.pluginsStatus().then((data) => {
@@ -192,6 +170,7 @@ export function useVoicePlugins({ active = true, status = null }) {
     return () => { mounted = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
   const prevRefreshRef = useRef({ active, statusSignal });
   useEffect(() => {
     if (loading) return;
@@ -214,6 +193,7 @@ export function useVoicePlugins({ active = true, status = null }) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, statusSignal, loading]);
+
   useEffect(() => {
     const clear = () => setKeyChanges(emptyKeys());
     const tray = listenWindowHidden(clear);
@@ -227,8 +207,8 @@ export function useVoicePlugins({ active = true, status = null }) {
 
   const set = (name, value) => setConfig((old) => ({ ...old, [name]: value }));
   const keyUpdate = (kind, patch) => setKeyChanges((old) => ({ ...old, [kind]: { ...old[kind], ...patch } }));
+
   const save = async () => {
-    // 选了“清除密钥”且本机确有已保存的密钥，保存时才真正删，先确认
     const clearing = Object.keys(keyChanges).filter((kind) => keyChanges[kind].action === "clear" && keyStatus[kind]);
     if (clearing.length > 0) {
       const names = clearing.map((kind) => `${KEY_LABEL[kind] || kind} API 密钥`).join("、");
@@ -240,16 +220,14 @@ export function useVoicePlugins({ active = true, status = null }) {
     setError(""); setMessage(""); setSaving(true);
     try {
       const nextSources = parseLines(sources);
-      if (sources.trim() && nextSources.some((row) => !row.id || !row.url || (row.kind === "newsnow" && !row.source_id))) throw new Error("RSS：编号|HTTPS地址；NewsNow：编号|newsnow|服务地址|来源ID，每行一个");
+      if (sources.trim() && nextSources.some((row) => !row.id || !row.url || (row.kind === "newsnow" && !row.source_id))) {
+        throw new Error("RSS：编号|HTTPS地址；NewsNow：编号|newsnow|服务地址|来源ID，每行一个");
+      }
       let lunarOffset = systemOffset;
       if (config.lunar_timezone_custom) {
         const rawText = String(config.lunar_utc_offset_minutes ?? "").trim();
-        if (!rawText) {
-          throw new Error("手动指定时区时请填写 UTC 偏移分钟数，或切换回跟随电脑系统时区");
-        }
-        if (!/^[+-]?\d+$/.test(rawText)) {
-          throw new Error("时区 UTC 偏移须为 -720 到 840 之间的整数分钟");
-        }
+        if (!rawText) throw new Error("手动指定时区时请填写 UTC 偏移分钟数，或切换回跟随电脑系统时区");
+        if (!/^[+-]?\d+$/.test(rawText)) throw new Error("时区 UTC 偏移须为 -720 到 840 之间的整数分钟");
         lunarOffset = Number(rawText);
         if (!Number.isSafeInteger(lunarOffset) || lunarOffset < -720 || lunarOffset > 840) {
           throw new Error("时区 UTC 偏移须为 -720 到 840 之间的整数分钟");
@@ -287,164 +265,213 @@ export default function VoicePluginsCard({ active = true, status = null }) {
     config, setConfig, llmNativeSearch, systemOffset, searchOpen, setSearchOpen, legacyOpen,
     setLegacyOpen, savedLegacy, keyStatus, keyChanges, sources, setSources, datasets, setDatasets,
     loading, saving, error, message, set, keyUpdate, save,
-  } = useVoicePlugins({ active, status});
+  } = useVoicePlugins({ active, status });
+
   const field = (name, label, placeholder = "", type = "text") => (
-    <label className="voice-form-group" key={name}>
-      <span>{label}</span>
-      <input
-        className="text-input"
-        type={type === "number" ? "text" : type}
-        inputMode={type === "number" ? "decimal" : undefined}
-        placeholder={placeholder}
-        disabled={saving}
-        value={config[name] ?? ""}
-        onChange={(e) => set(name, e.target.value)}
-      />
-    </label>
+    <Field
+      key={name}
+      label={label}
+      type={type === "number" ? "text" : type}
+      inputMode={type === "number" ? "decimal" : undefined}
+      placeholder={placeholder}
+      disabled={saving}
+      value={config[name] ?? ""}
+      onChange={(val) => set(name, val)}
+    />
   );
+
   const toggle = (name, label) => (
-    <label className="voice-form-group voice-check">
-      <input type="checkbox" disabled={saving} checked={!!config[name]} onChange={(e) => set(name, e.target.checked)} /> <span>{label}</span>
-    </label>
+    <Check
+      disabled={saving}
+      checked={Boolean(config[name])}
+      onChange={(checked) => set(name, checked)}
+      label={label}
+    />
   );
+
   const keyField = (kind, label) => (
-    <div className="voice-form-group">
-      <label>{label}：{keyStatus[kind] ? "已保存密钥" : "未设置密钥"}</label>
-      <select className="select-input" aria-label={label + " 密钥操作"} value={keyChanges[kind].action} disabled={saving}
-        onChange={(e) => keyUpdate(kind, { action: e.target.value, value: "" })}>
+    <div className="m-vc-field-group">
+      <label className="m-vc-field-label">{label}：{keyStatus[kind] ? "已保存密钥" : "未设置密钥"}</label>
+      <select
+        className="m-vc-select"
+        aria-label={`${label} 密钥操作`}
+        value={keyChanges[kind].action}
+        disabled={saving}
+        onChange={(e) => keyUpdate(kind, { action: e.target.value, value: "" })}
+      >
         <option value="keep">保留原密钥</option>
         <option value="set">设置新密钥</option>
         <option value="clear">清除密钥</option>
       </select>
-      {keyChanges[kind].action === "set" && <input className="text-input" aria-label={label + " 新密钥"} type="password" autoComplete="new-password" value={keyChanges[kind].value} disabled={saving}
-        onChange={(e) => keyUpdate(kind, { value: e.target.value })} />}
+      {keyChanges[kind].action === "set" && (
+        <Field
+          type="password"
+          aria-label={`${label} 新密钥`}
+          autoComplete="new-password"
+          value={keyChanges[kind].value}
+          disabled={saving}
+          onChange={(val) => keyUpdate(kind, { value: val })}
+        />
+      )}
     </div>
   );
-  const showLegacyWeather = Boolean(
-    savedLegacy.weather
-    || config.weather_enabled
-    || String(config.weather_host || "").trim()
-    || config.weather_latitude !== null
-    || config.weather_longitude !== null
-    || keyStatus.weather
-  );
+
+  const showLegacyWeather = Boolean(savedLegacy.weather || config.weather_enabled || String(config.weather_host || "").trim() || config.weather_latitude !== null || config.weather_longitude !== null || keyStatus.weather);
   const showLegacyNews = Boolean(savedLegacy.news || config.news_enabled || String(sources || "").trim());
-  const showLegacyRag = Boolean(
-    savedLegacy.rag
-    || config.rag_enabled
-    || String(config.rag_host || "").trim()
-    || String(datasets || "").trim()
-    || keyStatus.rag
-  );
+  const showLegacyRag = Boolean(savedLegacy.rag || config.rag_enabled || String(config.rag_host || "").trim() || String(datasets || "").trim() || keyStatus.rag);
   const hasLegacyConfigured = showLegacyWeather || showLegacyNews || showLegacyRag;
-  return <section className="voice-card" aria-label="语音信息插件">
-    <h3>联网查询插件</h3>
-    <p>所有联网服务默认关闭；开启后查询内容会发给对应服务商并可能产生 API 费用。</p>
-    {loading ? <p>正在读取服务设置…</p> : <>
-      <div className="voice-form-group">
-        {toggle("llm_web_search", "启用大模型原生联网搜索（推荐 · 免额外密钥）")}
-        <p className="voice-muted">{describeLlmNativeSearch(llmNativeSearch)}</p>
+
+  return (
+    <CardBlock className="m-vc-stack" aria-label="语音信息插件">
+      <div className="m-vc-head">
+        <h3>联网查询插件</h3>
+        <p className="m-vc-muted">所有联网服务默认关闭；开启后查询内容会发给对应服务商并可能产生 API 费用。</p>
       </div>
-      <div className="voice-form-group">
-        {toggle("lunar_enabled", "启用本机农历")}
-        <details className="voice-private-more">
-          <summary>
-            时区（当前：{config.lunar_timezone_custom
-              ? `手动固定 ${formatUtcOffset(config.lunar_utc_offset_minutes)}`
-              : `跟随电脑系统 ${formatUtcOffset(systemOffset)}`}）
-          </summary>
-          <label className="voice-form-group">农历计算时区
-            <select
-              className="select-input"
-              aria-label="农历计算时区"
-              value={config.lunar_timezone_custom ? "custom" : "system"}
-              disabled={saving}
-              onChange={(e) => {
-                const isCustom = e.target.value === "custom";
-                setConfig((old) => ({
-                  ...old,
-                  lunar_timezone_custom: isCustom,
-                  lunar_utc_offset_minutes: isCustom && String(old.lunar_utc_offset_minutes ?? "").trim() === ""
-                    ? systemOffset
-                    : old.lunar_utc_offset_minutes,
-                }));
-              }}
-            >
-              <option value="system">跟随电脑系统时区（当前 {formatUtcOffset(systemOffset)}）</option>
-              <option value="custom">手动指定时区</option>
-            </select>
-          </label>
-          {config.lunar_timezone_custom && field("lunar_utc_offset_minutes", "时区 UTC 偏移（分钟，如北京 480、纽约 -300）", String(systemOffset), "number")}
-        </details>
-      </div>
-      <details
-        className="voice-private-more"
-        open={searchOpen}
-        onToggle={(e) => setSearchOpen(Boolean(e.currentTarget.open))}
-      >
-        <summary>
-          第三方联网搜索补充（Tavily / 秘塔 / Exa / Keenable · 供无原生联网的大模型使用{config.search_enabled ? " · 已启用" : ""}）
-        </summary>
-        {searchOpen && <div className="voice-private-service">
-          {toggle("search_enabled", "启用联网搜索")}
-          <label className="voice-form-group">搜索服务
-            <select className="select-input" aria-label="搜索服务" value={config.search_provider} disabled={saving} onChange={(e) => set("search_provider", e.target.value)}>
-              <option value="tavily">Tavily</option><option value="metaso">秘塔 Metaso</option>
-              <option value="exa">Exa</option><option value="keenable">Keenable</option>
-            </select>
-          </label>
-          {config.search_provider === "metaso" ? <>
-            {field("metaso_host", "秘塔 API 地址", "https://metaso.cn")}
-            {keyField("metaso", "秘塔 API 密钥")}
-          </> : config.search_provider === "exa" ? keyField("exa", "Exa API 密钥")
-            : config.search_provider === "keenable" ? keyField("keenable", "Keenable API 密钥")
-            : <>
-            {field("search_host", "Tavily API 地址", "https://api.tavily.com")}
-            {keyField("search", "Tavily API 密钥")}
-          </>}
-        </div>}
-      </details>
-      {hasLegacyConfigured && <details
-        className="voice-private-more"
-        open={legacyOpen}
-        onToggle={(e) => setLegacyOpen(Boolean(e.currentTarget.open))}
-      >
-        <summary>已配置的旧版接口（天气 / 新闻 RSS / 外部 RAGFlow）</summary>
-        {legacyOpen && <div className="voice-private-service">
-          {showLegacyWeather && <div className="voice-form-group">
-            {toggle("weather_enabled", "启用实时天气")}
-            {field("weather_host", "和风天气专属 API 地址", "https://你的专属host")}
-            <div className="voice-form-grid">
-              {field("weather_latitude", "默认纬度", "39.9", "number")}
-              {field("weather_longitude", "默认经度", "116.4", "number")}
-            </div>
-            <label className="voice-form-group">鉴权方式
-              <select className="select-input" value={config.weather_auth} disabled={saving} onChange={(e) => set("weather_auth", e.target.value)}>
-                <option value="api_key">X-QW-Api-Key</option><option value="bearer">Bearer JWT</option>
-              </select>
-            </label>
-            {keyField("weather", "天气 API 密钥")}
-          </div>}
-          {showLegacyNews && <div className="voice-form-group">
-            {toggle("news_enabled", "启用新闻 RSS")}
-            <label className="voice-form-group">新闻来源，每行一个：RSS「编号|HTTPS地址」或 NewsNow「编号|newsnow|服务地址|来源ID」
-              <textarea className="text-input" rows={3} disabled={saving} value={sources} onChange={(e) => setSources(e.target.value)} placeholder="tech|https://example.com/feed.xml" />
-            </label>
-          </div>}
-          {showLegacyRag && <div className="voice-form-group">
-            <p className="voice-muted">连接外部部署的 RAGFlow 知识库服务器。若只需读取本机电脑文件夹，请前往「扩展 → 本地知识库」。</p>
-            {toggle("rag_enabled", "启用外部 RAGFlow 知识库检索")}
-            {field("rag_host", "RAGFlow 服务地址", "https://rag.example.com")}
-            <label className="voice-form-group">数据集白名单，每行一个 Dataset ID
-              <textarea className="text-input" rows={3} disabled={saving} value={datasets} onChange={(e) => setDatasets(e.target.value)} />
-            </label>
-            {keyField("rag", "RAGFlow API 密钥")}
-          </div>}
-        </div>}
-      </details>}
-      {error && <p role="alert">{error}</p>}
-      {message && <p role="status">{message}</p>}
-      <button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "正在保存…" : "保存联网查询插件"}</button>
-    </>}
-  </section>;
+      {loading ? <p className="m-vc-muted">正在读取服务设置…</p> : (
+        <>
+          <div className="m-vc-panel">
+            {toggle("llm_web_search", "启用大模型原生联网搜索（推荐 · 免额外密钥）")}
+            <p className="m-vc-muted">{describeLlmNativeSearch(llmNativeSearch)}</p>
+          </div>
+
+          <div className="m-vc-panel">
+            {toggle("lunar_enabled", "启用本机农历")}
+            <details className="m-vc-fold">
+              <summary>
+                时区（当前：{config.lunar_timezone_custom
+                  ? `手动固定 ${formatUtcOffset(config.lunar_utc_offset_minutes)}`
+                  : `跟随电脑系统 ${formatUtcOffset(systemOffset)}`}）
+              </summary>
+              <div className="m-vc-fold-body">
+                <div className="m-vc-field-group">
+                  <label className="m-vc-field-label">农历计算时区</label>
+                  <select
+                    className="m-vc-select"
+                    aria-label="农历计算时区"
+                    value={config.lunar_timezone_custom ? "custom" : "system"}
+                    disabled={saving}
+                    onChange={(e) => {
+                      const isCustom = e.target.value === "custom";
+                      setConfig((old) => ({
+                        ...old,
+                        lunar_timezone_custom: isCustom,
+                        lunar_utc_offset_minutes: isCustom && String(old.lunar_utc_offset_minutes ?? "").trim() === ""
+                          ? systemOffset
+                          : old.lunar_utc_offset_minutes,
+                      }));
+                    }}
+                  >
+                    <option value="system">跟随电脑系统时区（当前 {formatUtcOffset(systemOffset)}）</option>
+                    <option value="custom">手动指定时区</option>
+                  </select>
+                </div>
+                {config.lunar_timezone_custom && field("lunar_utc_offset_minutes", "时区 UTC 偏移（分钟，如北京 480、纽约 -300）", String(systemOffset), "number")}
+              </div>
+            </details>
+          </div>
+
+          <details className="m-vc-fold" open={searchOpen} onToggle={(e) => setSearchOpen(Boolean(e.currentTarget.open))}>
+            <summary>
+              第三方联网搜索补充（Tavily / 秘塔 / Exa / Keenable · 供无原生联网的大模型使用{config.search_enabled ? " · 已启用" : ""}）
+            </summary>
+            {searchOpen && (
+              <div className="m-vc-fold-body">
+                {toggle("search_enabled", "启用联网搜索")}
+                <div className="m-vc-field-group">
+                  <label className="m-vc-field-label">搜索服务</label>
+                  <select className="m-vc-select" aria-label="搜索服务" value={config.search_provider} disabled={saving} onChange={(e) => set("search_provider", e.target.value)}>
+                    <option value="tavily">Tavily</option>
+                    <option value="metaso">秘塔 Metaso</option>
+                    <option value="exa">Exa</option>
+                    <option value="keenable">Keenable</option>
+                  </select>
+                </div>
+                {config.search_provider === "metaso" ? (
+                  <>
+                    {field("metaso_host", "秘塔 API 地址", "https://metaso.cn")}
+                    {keyField("metaso", "秘塔 API 密钥")}
+                  </>
+                ) : config.search_provider === "exa" ? (
+                  keyField("exa", "Exa API 密钥")
+                ) : config.search_provider === "keenable" ? (
+                  keyField("keenable", "Keenable API 密钥")
+                ) : (
+                  <>
+                    {field("search_host", "Tavily API 地址", "https://api.tavily.com")}
+                    {keyField("search", "Tavily API 密钥")}
+                  </>
+                )}
+              </div>
+            )}
+          </details>
+
+          {hasLegacyConfigured && (
+            <details className="m-vc-fold" open={legacyOpen} onToggle={(e) => setLegacyOpen(Boolean(e.currentTarget.open))}>
+              <summary>已配置的旧版接口（天气 / 新闻 RSS / 外部 RAGFlow）</summary>
+              {legacyOpen && (
+                <div className="m-vc-fold-body">
+                  {showLegacyWeather && (
+                    <div className="m-vc-panel">
+                      {toggle("weather_enabled", "启用实时天气")}
+                      {field("weather_host", "和风天气专属 API 地址", "https://你的专属host")}
+                      <div className="m-vc-grid2">
+                        {field("weather_latitude", "默认纬度", "39.9", "number")}
+                        {field("weather_longitude", "默认经度", "116.4", "number")}
+                      </div>
+                      <div className="m-vc-field-group">
+                        <label className="m-vc-field-label">鉴权方式</label>
+                        <select className="m-vc-select" value={config.weather_auth} disabled={saving} onChange={(e) => set("weather_auth", e.target.value)}>
+                          <option value="api_key">X-QW-Api-Key</option>
+                          <option value="bearer">Bearer JWT</option>
+                        </select>
+                      </div>
+                      {keyField("weather", "天气 API 密钥")}
+                    </div>
+                  )}
+                  {showLegacyNews && (
+                    <div className="m-vc-panel">
+                      {toggle("news_enabled", "启用新闻 RSS")}
+                      <Field
+                        type="textarea"
+                        rows={3}
+                        label="新闻来源，每行一个：RSS「编号|HTTPS地址」或 NewsNow「编号|newsnow|服务地址|来源ID」"
+                        disabled={saving}
+                        value={sources}
+                        onChange={setSources}
+                        placeholder="tech|https://example.com/feed.xml"
+                      />
+                    </div>
+                  )}
+                  {showLegacyRag && (
+                    <div className="m-vc-panel">
+                      <p className="m-vc-muted">连接外部部署的 RAGFlow 知识库服务器。若只需读取本机电脑文件夹，请前往「我的资料」。</p>
+                      {toggle("rag_enabled", "启用外部 RAGFlow 知识库检索")}
+                      {field("rag_host", "RAGFlow 服务地址", "https://rag.example.com")}
+                      <Field
+                        type="textarea"
+                        rows={3}
+                        label="数据集白名单，每行一个 Dataset ID"
+                        disabled={saving}
+                        value={datasets}
+                        onChange={setDatasets}
+                      />
+                      {keyField("rag", "RAGFlow API 密钥")}
+                    </div>
+                  )}
+                </div>
+              )}
+            </details>
+          )}
+
+          {error && <Warn tone="error" role="alert">{error}</Warn>}
+          {message && <p className="m-vc-ok" role="status">{message}</p>}
+          <div>
+            <Button variant="pri" busy={saving} disabled={saving} onClick={save}>
+              {saving ? "正在保存…" : "保存联网查询插件"}
+            </Button>
+          </div>
+        </>
+      )}
+    </CardBlock>
+  );
 }

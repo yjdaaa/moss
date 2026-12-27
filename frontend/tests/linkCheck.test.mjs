@@ -242,7 +242,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
       "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
     );
     // 联调内容直接平铺在「AI 测试与验收」内，不再套外层折叠栏与重复页名
-    assert.doesNotMatch(testing, /id="voice-group-ai-bench-hub"|AI 联调与测试|voice-group-h/);
+    assert.doesNotMatch(testing, /id="voice-group-ai-bench-hub"|AI 联调与测试|data-voice-group-header/);
     assert.match(testing, /id="voice-group-ai-testing"[\s\S]*?id="voice-ai-bench-card"[\s\S]*?id="voice-laser-bench-box"/);
     assert.match(testing, /空跑/);
     assert.match(testing, /复制测试说明/);

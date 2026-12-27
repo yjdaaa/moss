@@ -192,10 +192,10 @@ const aiScene = () => scene("AI 生图", { viewport: PHONES.small }, async ({ pa
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-generate").waitFor();
   await page.waitForTimeout(200);
-  const cards = await page.locator(".draw-ai-preset").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)));
+  const cards = await page.locator("[data-draw-ai-preset]").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)));
   assert.equal(new Set(cards).size, 2, "风格卡两列");
   assert.ok(await hit(page, "#draw-ai-generate"), "生成按钮一打开就可点");
-  await page.locator("#draw-ai-modal").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await page.locator("#draw-ai-modal .m-sheet-body").evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await page.waitForTimeout(100);
   assert.ok(await hit(page, "#draw-ai-generate"), "滚到底仍可点");
 });

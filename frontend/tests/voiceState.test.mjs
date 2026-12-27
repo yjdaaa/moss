@@ -2636,17 +2636,11 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
   assert.match(aiHubSrc, /showConfirm\(\s*DEBUG_TEXT_INJECT_CONFIRM_TEXT/);
   assert.match(aiHubSrc, /debug_text_inject_enabled:\s*on/);
 
-  const devicesPanelSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url),
-    "utf8",
-  );
+  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
   assert.match(devicesPanelSrc, /debugInject\.showDeviceInput\(device,\s*online\)/);
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"inject_text"/);
 
-  const tracesSrc = readFileSync(
-    new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url),
-    "utf8",
-  );
+  const tracesSrc = readFileSync(new URL("../src/features/voice/builtin/useChatLog.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useTraceTools.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/ChatTraceItem.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url), "utf8");
   assert.match(tracesSrc, /trace\.simulated/);
   assert.match(tracesSrc, /模拟门禁已拒绝/);
 });
@@ -3003,10 +2997,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.ok(!asrPrompt.includes(fakeToken));
 
   // 4. VD6 组件源码守卫：测试时间窗标记与“立即结束测试”按钮、AI 联调与测试四块顺序与唯一主按钮、对话记录“模拟（整体测试）”
-  const devicesPanelSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url),
-    "utf8",
-  );
+  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
   assert.match(devicesPanelSrc, /deviceBenchBadge\(/, "设备行的测试标记走统一判断，到期或刷新失败时改说待确认");
   assert.doesNotMatch(devicesPanelSrc, /物理动作已锁定/, "设备面板不得自己写死「已锁定」");
   assert.match(devicesPanelSrc, /立即结束测试/);
@@ -3049,10 +3040,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.match(assistantSrc, /const isBuiltin = mode === "builtin"/, "LD：语音子块仅在 builtin 下展示，激光子块始终展示");
   assert.doesNotMatch(assistantSrc, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障");
 
-  const tracesSrc = readFileSync(
-    new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url),
-    "utf8",
-  );
+  const tracesSrc = readFileSync(new URL("../src/features/voice/builtin/useChatLog.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useTraceTools.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/ChatTraceItem.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url), "utf8");
   assert.match(tracesSrc, /模拟（整体测试）/);
   assert.match(tracesSrc, /trace\.bench_window/);
   assert.match(tracesSrc, /这轮有问题/);
@@ -3261,10 +3249,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   // 7. 删除前确认守卫
   assert.match(BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT, /删除/);
   assert.match(BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT, /删除全部/);
-  const recSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BenchRecordingsSection.jsx", import.meta.url),
-    "utf8",
-  );
+  const recSrc = readFileSync(new URL("../src/features/voice/builtin/BenchRecordingsSection.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useBenchRecordings.js", import.meta.url), "utf8");
   assert.match(recSrc, /showConfirm\(\s*BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT/);
   assert.match(recSrc, /showConfirm\(\s*BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT/);
   assert.match(recSrc, /voiceApi\.benchRecordingsManage\(/);
@@ -3690,8 +3675,8 @@ test("n191 已存云端卡片默认收起（忽略历史 localStorage 展开记�
       ),
     );
     assert.match(html, /aria-expanded="false"/, "persistFold=false 忽略历史 localStorage open 记忆");
-    assert.match(html, /class="voice-group-action"[^>]*>新增 \/ 修改</, "收起态标题右侧展示新增 / 修改入口提示");
-    assert.match(html, /class="voice-group-body" hidden=""/, "收起态隐藏内部表单且保留草稿容器");
+    assert.match(html, /class="m-vgroup-action"[^>]*>新增 \/ 修改</, "收起态标题右侧展示新增 / 修改入口提示");
+    assert.match(html, /class="m-vgroup-body" hidden=""/, "收起态隐藏内部表单且保留草稿容器");
   } finally {
     globalThis.window = prevWindow;
   }

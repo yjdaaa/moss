@@ -310,7 +310,12 @@ function findElement(node, predicate) {
     if (hit) return hit;
   }
   if (node.props?.children) {
-    return findElement(node.props.children, predicate);
+    const hit = findElement(node.props.children, predicate);
+    if (hit) return hit;
+  }
+  if (node.props?.footer) {
+    const hit = findElement(node.props.footer, predicate);
+    if (hit) return hit;
   }
   return null;
 }
@@ -441,7 +446,7 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
 
       const promptInput = findElement(tree, (n) => n.props?.id === "draw-ai-prompt");
       assert.ok(promptInput, "应渲染提示词输入框");
-      promptInput.props.onChange({ target: { value: "一只猫" } });
+      promptInput.props.onChange("一只猫");
       tree = driver.render(props);
 
       const genBtn = findElement(tree, (n) => n.props?.id === "draw-ai-generate");
@@ -452,9 +457,9 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
       assert.ok(genPost, "应发起生图请求");
       assert.equal(genPost.body.raster_px_per_mm, 12.5, "生图请求必须携带 raster_px_per_mm");
 
-      const slider = findElement(tree, (n) => n.props?.className === "draw-ai-threshold");
+      const slider = findElement(tree, (n) => n.props?.["data-draw-ai-threshold"]);
       assert.ok(slider, "应渲染黑白阈值滑块");
-      slider.props.onChange({ target: { value: "90" } });
+      slider.props.onChange(90);
       tree = driver.render(props);
       for (const t of pendingTimers.filter((x) => !x.cancelled)) {
         await t.fn();
@@ -548,7 +553,7 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
       assert.ok(readonlyNote, "无桌面会话时应展示只读提示");
       assert.match(textContent(readonlyNote), /电脑端主窗口/);
       const imgChip = findElement(tree, (n) => n.props?.id === "draw-ai-channel-draw_image");
-      assert.equal(imgChip.type, "span", "只读态顶部模型条不可点击编辑");
+      assert.equal(imgChip.type(imgChip.props).type, "span", "只读态顶部模型条不可点击编辑");
       assert.match(textContent(imgChip), /未设置/);
       assert.doesNotMatch(textContent(tree), /账本/, "界面严禁出现「账本」黑话");
     } finally {

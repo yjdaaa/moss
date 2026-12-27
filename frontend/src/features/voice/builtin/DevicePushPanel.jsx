@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Button, Warn } from "../../../ui/index.js";
 import { showAlert } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { screenPackDeviceView, voiceErrorText } from "../../../shared/voice/voiceState.js";
@@ -12,6 +13,7 @@ import {
   useWakeDraftPending,
   useWakeWithScreen,
 } from "./devicePush.js";
+import "./builtin.css";
 
 const DEVICE_PUSH_POLL_MS = 5000;
 
@@ -53,8 +55,6 @@ export function DevicePushPanel({ device }) {
     };
   }, []);
 
-  // 面板可见期间每 5 秒重读一次：设备上线、读完能力（tools_loading 结束）后状态自己更新；切标签、收起分组或卸载即停。
-  // 推送进行中（含确认框）不轮询，免得中途刷新界面。
   useEffect(() => {
     if (!surfaceVisible) return undefined;
     const runLoad = (checkHidden) => {
@@ -117,81 +117,81 @@ export function DevicePushPanel({ device }) {
   }
 
   return (
-    <div className="voice-device-controls" id={`voice-device-push-panel-${deviceId}`}>
-      <div className="voice-device-controls-head">
+    <div className="m-vb-control-box" id={`voice-device-push-panel-${deviceId}`}>
+      <div className="m-vb-between">
         <b>推送到这台设备</b>
-        <span className="voice-muted">每个按钮都会先让你确认这一台，不会批量静默推送；设备会重启并自己下载。</span>
+        <span className="m-vb-muted">每个按钮都会先让你确认这一台，不会批量静默推送；设备会重启并自己下载。</span>
       </div>
-      {loadError && <p className="voice-bad" role="alert">读取推送状态失败：{loadError}</p>}
-      <div className="voice-stack">
-        <div className="voice-device-control-item">
-          <span className="voice-device-control-label">
-            <span>唤醒词与全屏画风</span>
-            {packView && wakeDevice?.supported && <small className="voice-muted">{packView.text}</small>}
-          </span>
+      {loadError && <Warn tone="error" role="alert">读取推送状态失败：{loadError}</Warn>}
+      <div className="m-vb-stack">
+        <div className="m-vb-stack">
+          <div className="m-vb-between">
+            <span className="m-vb-field-label">唤醒词与全屏画风</span>
+            {packView && wakeDevice?.supported && <span className="m-vb-muted">{packView.text}</span>}
+          </div>
           {wakeNote ? (
-            <span className="voice-muted">{wakeNote}</span>
+            <span className="m-vb-muted">{wakeNote}</span>
           ) : wakeDevice?.supported ? (
-            <span className="voice-actions">
-              <button
-                type="button"
-                className="btn btn-ghost"
+            <div className="m-vb-row">
+              <Button
+                size="sm"
+                variant="sec"
                 id={`voice-device-push-wake-${deviceId}`}
                 disabled={busy || !word || draftPending}
                 title={draftPending ? WAKE_DRAFT_PENDING_HINT : undefined}
                 onClick={() => void pushWake("custom")}
               >
                 推送“{word?.text}”
-              </button>
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void pushWake("default")}>
+              </Button>
+              <Button size="sm" variant="sec" disabled={busy} onClick={() => void pushWake("default")}>
                 恢复“你好小智”
-              </button>
+              </Button>
               {packView?.canQuickPack && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
+                <Button
+                  size="sm"
+                  variant="sec"
                   data-device-quick-pack={deviceId}
                   disabled={busy}
                   onClick={() => void pushWake(quickPackTarget(wakeDevice, word), true)}
                 >
                   {packView.quickLabel}
-                </button>
+                </Button>
               )}
               {draftPending && (
-                <small className="voice-muted" id={`voice-device-push-draft-hint-${deviceId}`}>{WAKE_DRAFT_PENDING_HINT}</small>
+                <span className="m-vb-muted" id={`voice-device-push-draft-hint-${deviceId}`}>{WAKE_DRAFT_PENDING_HINT}</span>
               )}
-            </span>
+            </div>
           ) : null}
         </div>
-        <div className="voice-device-control-item">
-          <span className="voice-device-control-label">
-            <span>固件</span>
-            {firmwareDevice && <small className="voice-muted">当前 {firmwareDevice.firmware_version || "未知"}</small>}
-          </span>
+        <div className="m-vb-stack">
+          <div className="m-vb-between">
+            <span className="m-vb-field-label">固件</span>
+            {firmwareDevice && <span className="m-vb-muted">当前 {firmwareDevice.firmware_version || "未知"}</span>}
+          </div>
           {!firmware ? (
-            <span className="voice-muted">{loadError ? "" : "正在读取…"}</span>
+            <span className="m-vb-muted">{loadError ? "" : "正在读取…"}</span>
           ) : artifacts.length === 0 ? (
-            <span className="voice-muted">还没有导入固件：先在下面「固件升级」里导入自己编译的应用固件。</span>
+            <span className="m-vb-muted">还没有导入固件：先在「固件升级」里导入自己编译的应用固件。</span>
           ) : (
-            <span className="voice-actions">
+            <div className="m-vb-row">
               {artifacts.map((artifact) => (
-                <button
+                <Button
                   key={artifact.sha256}
-                  type="button"
-                  className="btn btn-ghost"
+                  size="sm"
+                  variant="sec"
                   data-device-push-firmware={artifact.sha256}
                   disabled={busy}
                   onClick={() => void pushFirmware(artifact)}
                 >
                   推送固件 {artifact.version}
                   {artifact.project ? ` · ${artifact.project}` : ""}
-                </button>
+                </Button>
               ))}
-            </span>
+            </div>
           )}
         </div>
       </div>
-      {notice && <div className="voice-ok" role="status" id={`voice-device-push-notice-${deviceId}`}>{notice}</div>}
+      {notice && <div className="m-vb-ok" role="status" id={`voice-device-push-notice-${deviceId}`}>{notice}</div>}
     </div>
   );
 }

@@ -643,29 +643,13 @@
       "kind": "prod",
       "max_lines": 1353
     },
-    "frontend/src/features/voice/builtin/BenchRecordingsSection.jsx": {
-      "kind": "prod",
-      "max_lines": 822
-    },
-    "frontend/src/features/voice/builtin/BuiltinDevicesPanel.jsx": {
-      "kind": "prod",
-      "max_lines": 830
-    },
     "frontend/src/features/voice/builtin/BuiltinModelGroups.jsx": {
       "kind": "prod",
       "max_lines": 911
     },
-    "frontend/src/features/voice/builtin/LiveDebugTraces.jsx": {
-      "kind": "prod",
-      "max_lines": 1653
-    },
     "frontend/src/features/voice/builtin/LocalModelsGroup.jsx": {
       "kind": "prod",
       "max_lines": 982
-    },
-    "frontend/src/features/voice/builtin/XiaozhiUsbProvisionCard.jsx": {
-      "kind": "prod",
-      "max_lines": 1541
     },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
@@ -753,11 +737,11 @@
     },
     "frontend/tests/voice-center.browser.mjs": {
       "kind": "test",
-      "max_lines": 3680
+      "max_lines": 3670
     },
     "frontend/tests/voiceState.test.mjs": {
       "kind": "test",
-      "max_lines": 4461
+      "max_lines": 4446
     },
     "scripts/ai-test/runners.mjs": {
       "kind": "prod",

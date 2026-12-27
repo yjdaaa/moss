@@ -1,0 +1,152 @@
+/* 语音中心可折叠分组与保存栏（新样式令牌，兼容深浅主题与手机端） */
+.m-vgroup {
+  background: var(--m-surface);
+  border-radius: var(--m-r-card);
+  box-shadow: var(--m-card-sh);
+  overflow: clip;
+}
+
+.m-vgroup-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--m-h-row);
+  padding: 10px 16px;
+  text-align: left;
+  color: var(--m-ink);
+  transition: background var(--m-dur-fast);
+}
+
+@media (hover: hover) {
+  .m-vgroup-h:hover {
+    background: var(--m-surface-2);
+  }
+}
+
+.m-vgroup-chev {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--m-chev);
+  transition: transform var(--m-dur-mid) var(--m-ease);
+}
+
+.m-vgroup.is-open > .m-vgroup-h .m-vgroup-chev {
+  transform: rotate(90deg);
+}
+
+.m-vgroup-title {
+  font-size: var(--m-fs-15);
+  font-weight: 600;
+  color: var(--m-ink);
+  flex: none;
+}
+
+.m-vgroup-dirty {
+  height: 24px;
+  padding: 0 9px;
+  font-size: var(--m-fs-12);
+}
+
+.m-vgroup-sum {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  text-align: right;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-vgroup-sum.is-ok {
+  color: var(--m-green-ink);
+  font-weight: 500;
+}
+
+.m-vgroup-sum.is-warn {
+  color: var(--m-amber-ink);
+  font-weight: 500;
+}
+
+.m-vgroup-sum.is-bad {
+  color: var(--m-red-ink);
+  font-weight: 500;
+}
+
+.m-vgroup-action {
+  flex: none;
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  color: var(--m-acc);
+}
+
+.m-vgroup-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 16px 16px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-vgroup-body[hidden] {
+  display: none;
+}
+
+.m-vsave {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-vsave[data-dirty="true"] {
+  position: sticky;
+  bottom: 12px;
+  z-index: 15;
+  padding: 10px 14px;
+  border: 1px solid var(--m-line-2);
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: var(--m-pop-sh);
+}
+
+.m-vsave-muted {
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+.m-vsave-ok,
+.m-vsave-bad {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--m-fs-13);
+}
+
+.m-vsave-ok {
+  color: var(--m-green-ink);
+}
+
+.m-vsave-bad {
+  color: var(--m-red-ink);
+}
+
+@media (max-width: 720px) {
+  .m-vgroup-sum:not(.is-warn) {
+    display: none;
+  }
+
+  .m-vgroup-sum.is-warn {
+    white-space: normal;
+  }
+}
+
+html.is-phone .m-vgroup-h {
+  min-height: var(--m-h-row);
+}

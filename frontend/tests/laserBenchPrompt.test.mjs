@@ -178,7 +178,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         initialDryRun: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
       }),
     );
-    assert.match(readonlyHtml, /id="voice-laser-bench-status"[^>]*>已连接 · 空跑关闭</);
+    assert.match(readonlyHtml, /id="voice-laser-bench-status"[^>]*>(?:<span>)?已连接 · 空跑关闭</);
     assert.match(readonlyHtml, /id="voice-laser-bench-copy-btn"/);
     assert.doesNotMatch(readonlyHtml, /id="voice-laser-dry-run-toggle"/);
     assert.doesNotMatch(readonlyHtml, /id="voice-laser-dry-run-feed"/);

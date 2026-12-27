@@ -67,7 +67,7 @@ export const CASES = [
     open: async (page) => { await preview(page); await page.locator("#draw-frame").click(); },
   },
   {
-    name: "ai-generate", path: "/draw", box: "#draw-ai-modal", close: ".icon-button", after: "keep",
+    name: "ai-generate", path: "/draw", box: "#draw-ai-modal", close: 'button[aria-label="关闭 AI 生图"]', after: "keep",
     open: async (page) => { await page.locator("#draw-ai-generate-btn").click(); await page.locator("#draw-ai-prompt").fill("柴犬"); },
     kept: async (page) => assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "柴犬"),
   },

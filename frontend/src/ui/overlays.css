@@ -17,6 +17,10 @@
   animation: mFadeIn var(--m-dur-mid) ease-out;
 }
 
+.m-scrim[hidden] {
+  display: none;
+}
+
 .m-scrim-over {
   z-index: var(--m-z-dialog);
 }

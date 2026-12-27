@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { FolderOpen, RefreshCw, Trash2 } from "lucide-react";
+import { Button, Check, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { VoiceGroup } from "../../ui/VoiceLayout.jsx";
+import "./voice-cards.css";
 
 export function useKnowledge() {
   const [roots, setRoots] = useState([]);
@@ -21,8 +23,7 @@ export function useKnowledge() {
 
   useEffect(() => {
     let alive = true;
-    voiceApi
-      .contextManage({ action: "knowledge_list" })
+    voiceApi.contextManage({ action: "knowledge_list" })
       .then((res) => {
         if (!alive) return;
         setRoots(Array.isArray(res?.roots) ? res.roots : []);
@@ -31,9 +32,7 @@ export function useKnowledge() {
       .catch((e) => {
         if (alive) setLoadError(e?.message || "本地知识库状态读取失败");
       });
-    return () => {
-      alive = false;
-    };
+    return () => { alive = false; };
   }, []);
 
   const pickFolder = async () => {
@@ -59,7 +58,6 @@ export function useKnowledge() {
     const prevEnabled = root.enabled;
     setBusyId(root.id);
     setResult(null);
-    // 先就地切换勾选，避免受控复选框在后端返回前弹回原状态；失败时立即回滚并尽力重载真实状态。
     setRoots((current) => current.map((item) => (item.id === root.id ? { ...item, enabled } : item)));
     try {
       const updated = await voiceApi.contextManage({
@@ -95,10 +93,7 @@ export function useKnowledge() {
 
   const removeRoot = async (root) => {
     const ok = await showConfirm(`移除知识库「${root.label}」？只会清除索引，不会删除磁盘上的原始文件。`, {
-      title: "移除知识库",
-      tone: "warning",
-      danger: true,
-      confirmText: "移除",
+      title: "移除知识库", tone: "warning", danger: true, confirmText: "移除",
     });
     if (!ok) return;
     setBusyId(root.id);
@@ -131,81 +126,51 @@ export default function VoiceKnowledgeCard() {
           : `共 ${roots.length} 个 · 未启用`;
 
   return (
-    <VoiceGroup
-      id="knowledge"
-      title="本地知识库"
-      label="本地知识库"
-      summary={summary}
-      tone={enabledCount > 0 && !loadError ? "ok" : undefined}
-    >
-      <p className="voice-muted">
+    <VoiceGroup id="knowledge" title="本地知识库" label="本地知识库" summary={summary} tone={enabledCount > 0 && !loadError ? "ok" : undefined}>
+      <p className="m-vc-muted">
         把本机电脑文件夹挂载为独立离线知识库（只读 txt / md / csv 文本，本机自动建索引、不上传、无需 API 密钥，勾选即在语音对话中生效）。
       </p>
-      {loadError && (
-        <div className="voice-hint voice-hint--bad" role="alert">
-          {loadError}
-        </div>
-      )}
-      <div className="voice-actions">
-        <button
-          type="button"
-          className="btn btn-ghost"
-          id="voice-knowledge-add"
-          disabled={picking || Boolean(busyId)}
-          onClick={pickFolder}
-        >
-          <FolderOpen size={13} /> {picking ? "正在索引…" : "添加资料文件夹…"}
-        </button>
+      {loadError && <Warn tone="error" role="alert">{loadError}</Warn>}
+      <div className="m-vc-row">
+        <Button size="sm" variant="sec" id="voice-knowledge-add" icon={<FolderOpen size={14} />} disabled={picking || Boolean(busyId)} onClick={pickFolder}>
+          {picking ? "正在索引…" : "添加资料文件夹…"}
+        </Button>
         {result && (
-          <span className={result.ok ? "voice-ok" : "voice-bad"} role={result.ok ? "status" : "alert"}>
+          <span className={result.ok ? "m-vc-ok" : "m-vc-bad"} role={result.ok ? "status" : "alert"}>
             {result.ok ? "✓ " : ""}
             {result.text}
           </span>
         )}
       </div>
-      {loaded && roots.length === 0 && <p className="voice-muted">尚未添加知识库文件夹。</p>}
+      {loaded && roots.length === 0 && <p className="m-vc-muted">尚未添加知识库文件夹。</p>}
       {roots.length > 0 && (
-        <div className="voice-kb-list" role="list" aria-label="本地知识库列表">
+        <div className="m-vc-stack" role="list" aria-label="本地知识库列表">
           {roots.map((root) => {
             const on = root.enabled !== false;
             const rowBusy = picking || busyId === root.id;
             return (
-              <div key={root.id} className="voice-kb-row" role="listitem" id={`voice-kb-${root.id}`}>
-                <label className="voice-kb-check">
-                  <input
-                    type="checkbox"
+              <div key={root.id} className="m-vc-item" role="listitem" id={`voice-kb-${root.id}`}>
+                <div className="m-vc-between">
+                  <Check
                     checked={on}
                     disabled={rowBusy}
                     aria-label={`对话时启用 ${root.label}`}
-                    onChange={(e) => toggleRoot(root, e.target.checked)}
-                  />
-                  <span className="voice-kb-main">
-                    <b>{root.label}</b>
-                    <small className="voice-muted">
-                      {on ? "已挂载" : "已停用"} · {root.files ?? 0} 个文件、{root.directories ?? 0} 个目录
-                      {root.indexed_at
+                    onChange={(checked) => toggleRoot(root, checked)}
+                    label={root.label}
+                    description={`${on ? "已挂载" : "已停用"} · ${root.files ?? 0} 个文件、${root.directories ?? 0} 个目录${
+                      root.indexed_at
                         ? ` · 更新于 ${new Date(root.indexed_at * 1000).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}`
-                        : ""}
-                    </small>
-                  </span>
-                </label>
-                <div className="voice-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost voice-inline-btn"
-                    disabled={rowBusy}
-                    onClick={() => reindexRoot(root)}
-                  >
-                    <RefreshCw size={12} /> 更新索引
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost voice-inline-btn"
-                    disabled={rowBusy}
-                    onClick={() => removeRoot(root)}
-                  >
-                    <Trash2 size={12} /> 移除
-                  </button>
+                        : ""
+                    }`}
+                  />
+                  <div className="m-vc-row">
+                    <Button size="sm" variant="sec" disabled={rowBusy} icon={<RefreshCw size={12} />} onClick={() => reindexRoot(root)}>
+                      更新索引
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={rowBusy} icon={<Trash2 size={12} />} onClick={() => removeRoot(root)}>
+                      移除
+                    </Button>
+                  </div>
                 </div>
               </div>
             );

@@ -293,14 +293,14 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         defaultOpen: false,
       }),
     );
-    assert.match(secHtml, /<span class="ob-fold-summary">端口 9666<\/span>/);
+    assert.match(secHtml, /<span class="m-fold-summary" data-fold-summary="true">端口 9666<\/span>/);
 
     // Jev 一节抽成独立组件（2026-11-26），核对绑定状态与开关
     const jevInitialHtml = renderToStaticMarkup(
       React.createElement(JevSettingsSection, { frame: "settings" }),
     );
     assert.match(jevInitialHtml, /id="settings-jev"/, "偏好设置中的 Jev 折叠区必须带 settings-jev 锚点");
-    assert.match(jevInitialHtml, /<span class="ob-fold-summary">[^<]+<\/span>/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
+    assert.match(jevInitialHtml, /<span class="m-fold-summary" data-fold-summary="true">[^<]+<\/span>/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
     assert.doesNotMatch(jevInitialHtml, /type="password"|保存并测试|删除 Jev API Key/);
     assert.match(jevInitialHtml, /settings-jev-enabled/);
     assert.match(jevInitialHtml, /data-slot-configurator="laser_feedback"/, "加工反馈原地嵌入 InlineSlotConfigurator");
@@ -936,7 +936,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         },
       }),
     );
-    assert.match(svcOtaHtml, /class="voice-ota-list"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
+    assert.match(svcOtaHtml, /data-ota-list="true"[\s\S]*?data-ota-row="primary"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?data-ota-row="fallback"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
 
     assert.equal(voiceBindingSummary({ binding_mode: "registry_ref", protocol: "dashscope", model_id: "qwen3-tts-flash", valid: true }), "qwen3-tts-flash");
 
@@ -1012,14 +1012,14 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
 
     // 12. 体检审查补充：分组/折叠框收起停麦与不开播、材料矩阵确认后重查过期
-    const benchRecSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/BenchRecordingsSection.jsx"), "utf8");
+    const benchRecSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/useBenchRecordings.js"), "utf8");
     assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
     assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
     const aiBenchSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/AiBenchAssistantCard.jsx"), "utf8");
     assert.match(aiBenchSrc, /onOpenChange=\{setAdvancedOpen\}/);
     assert.match(aiBenchSrc, /<BenchRecordingsSection builtin=\{builtin\} active=\{Boolean\(active && advancedOpen\)\} \/>/);
 
-    const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");
+    const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/useTraceTools.js"), "utf8");
     assert.match(tracesSrc, /if \(!surfaceVisible\)\s*\{\s*pendingAutoPlayKeyRef\.current = "";\s*return;\s*\}/, "收起状态下禁止自动开播录音");
 
     const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");

@@ -275,7 +275,7 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     const keepImageBox = () => findElement(host.tree(), (el) => el.props?.id === "voice-vision-keep-image");
     const sourceActive = (id) => findElement(host.tree(), (el) => el.props?.slotId === "voice_vision")
       .props.localSources.find((item) => item.id === id).active;
-    keepImageBox().props.onChange({ target: { checked: true } });
+    keepImageBox().props.onChange(true);
     await tick();
     assert.equal(sourceActive("dialog"), false);
     serverVision = {
@@ -408,10 +408,10 @@ test("D-1: VoiceContextCard 重新显示与设备列表签名变化时静默刷�
     // 3. 有未保存输入（新记忆输入框有草稿）时：重新显示只刷新只读 status，不冲掉草稿、不重刷列表
     const newInput = findElement(
       host.tree(),
-      (el) => el.type === "input" && el.props?.["aria-label"] === "新记忆内容",
+      (el) => el.props?.["aria-label"] === "新记忆内容",
     );
     assert.ok(newInput, "应找到新记忆输入框");
-    newInput.props.onChange({ target: { value: "还没保存的新偏好" } });
+    newInput.props.onChange("还没保存的新偏好");
     await tick();
 
     actions.length = 0;
@@ -425,7 +425,7 @@ test("D-1: VoiceContextCard 重新显示与设备列表签名变化时静默刷�
 
     const draftAfter = findElement(
       host.tree(),
-      (el) => el.type === "input" && el.props?.["aria-label"] === "新记忆内容",
+      (el) => el.props?.["aria-label"] === "新记忆内容",
     );
     assert.equal(draftAfter?.props?.value, "还没保存的新偏好", "未保存的新记忆草稿不得被冲掉");
 
@@ -511,9 +511,10 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
   };
 
   try {
-    const [{ ProcessTraceSection }, { LiveDebugTraces }, appDialog] = await Promise.all([
+    const [{ ProcessTraceSection }, { LiveDebugTraces }, { ChatTraceItem }, appDialog] = await Promise.all([
       server.ssrLoadModule("/src/features/settings/ProcessTraceSection.jsx"),
       server.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/ChatTraceItem.jsx"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     // 自动确认弹窗，避免测试挂起
@@ -537,9 +538,13 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
     await tick(30);
 
     // 初始应显示“▶ 听录音”
-    const hasListenBtn = (tree) => Boolean(
-      findElement(tree, (el) => el.type === "button" && JSON.stringify(el.props?.children || "").includes("听录音")),
-    );
+    const hasListenBtn = (tree) => {
+      const itemEl = findElement(tree, (el) => el.type === ChatTraceItem || el.type?.name === "ChatTraceItem");
+      const targetTree = itemEl ? itemEl.type(itemEl.props) : tree;
+      return Boolean(
+        findElement(targetTree, (el) => typeof el.props?.onClick === "function" && JSON.stringify(el.props?.children || "").includes("听录音")),
+      );
+    };
     assert.equal(hasListenBtn(tracesHost.tree()), true, "清空前该轮有录音时应显示听录音按钮");
 
     const statsBefore = statsCalls;
@@ -696,7 +701,7 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
     // 1. 家居审批卡批准 -> 派发 JOB_WAKEUP_EVENT
     const approveBtn = findElement(
       homeHost.tree(),
-      (el) => el.type === "button" && el.props?.children === "批准执行一次",
+      (el) => typeof el.props?.onClick === "function" && el.props?.children === "批准执行一次",
     );
     assert.ok(approveBtn, "应找到批准执行一次按钮");
     approveBtn.props.onClick();
@@ -711,7 +716,7 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
     await tick(30);
     const cancelBtn = findElement(
       homeHost.tree(),
-      (el) => el.type === "button" && el.props?.children === "拒绝 / 撤销此请求",
+      (el) => typeof el.props?.onClick === "function" && el.props?.children === "拒绝 / 撤销此请求",
     );
     assert.ok(cancelBtn, "应找到撤销按钮");
     cancelBtn.props.onClick();
@@ -1092,34 +1097,34 @@ test("F14: VoiceHomeCard 保存白名单 / 令牌 / 控制授权 / 恢复备份�
     await tick(30);
 
     // 1. 保存白名单
-    const saveBtn = findElement(host.tree(), (el) => el.type === "button" && el.props?.id === "voice-home-save-entities");
+    const saveBtn = findElement(host.tree(), (el) => typeof el.props?.onClick === "function" && el.props?.id === "voice-home-save-entities");
     assert.ok(saveBtn, "应找到保存所选设备按钮");
     await saveBtn.props.onClick();
     await tick(30);
     assert.equal(wakeupDetails.length, 1, "保存白名单成功后应派发 JOB_WAKEUP_EVENT");
 
     // 2. 开启/关闭控制授权
-    const consentBtn = findElement(host.tree(), (el) => el.type === "button" && el.props?.id === "voice-home-control-consent");
+    const consentBtn = findElement(host.tree(), (el) => typeof el.props?.onClick === "function" && el.props?.id === "voice-home-control-consent");
     assert.ok(consentBtn, "应找到控制授权按钮");
     await consentBtn.props.onClick();
     await tick(30);
     assert.equal(wakeupDetails.length, 2, "更改控制授权成功后应派发 JOB_WAKEUP_EVENT");
 
     // 3. 撤销令牌
-    const revokeBtn = findElement(host.tree(), (el) => el.type === "button" && el.props?.children === "撤销令牌");
+    const revokeBtn = findElement(host.tree(), (el) => typeof el.props?.onClick === "function" && el.props?.children === "撤销令牌");
     assert.ok(revokeBtn, "应找到撤销令牌按钮");
     await revokeBtn.props.onClick();
     await tick(30);
     assert.equal(wakeupDetails.length, 3, "保存/撤销令牌成功后应派发 JOB_WAKEUP_EVENT");
 
     // 4. 恢复备份
-    const backupArea = findElement(host.tree(), (el) => el.type === "textarea" && el.props?.rows === 5);
+    const backupArea = findElement(host.tree(), (el) => el.props?.type === "textarea" && el.props?.rows === 5);
     assert.ok(backupArea, "应找到备份 JSON 输入框");
-    backupArea.props.onChange({ target: { value: "{\"version\":1}" } });
+    backupArea.props.onChange("{\"version\":1}");
     await tick(20);
     const restoreBtn = findElement(
       host.tree(),
-      (el) => el.type === "button" && el.props?.children === "从粘贴的备份恢复（撤销旧令牌）",
+      (el) => typeof el.props?.onClick === "function" && el.props?.children === "从粘贴的备份恢复（撤销旧令牌）",
     );
     assert.ok(restoreBtn, "应找到恢复备份按钮");
     await restoreBtn.props.onClick();

@@ -1,0 +1,79 @@
+/* 可折叠标题（FoldHeader）：收起时隐藏同容器后续兄弟节点而不卸载内容 */
+.m-fold-h {
+  margin-bottom: 8px;
+}
+
+.m-fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 4px;
+  margin: -6px -4px;
+  border: 0;
+  border-radius: var(--m-r-in);
+  background: transparent;
+  color: var(--m-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--m-dur-fast);
+}
+
+@media (hover: hover) {
+  .m-fold-toggle:hover {
+    background: var(--m-surface-2);
+  }
+}
+
+.m-fold-icon {
+  flex: none;
+  color: var(--m-acc);
+}
+
+.m-fold-title {
+  font-size: var(--m-fs-15);
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+.m-fold-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.m-fold-summary {
+  flex: 0 1 auto;
+  max-width: 56%;
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  color: var(--m-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.m-fold-chev {
+  flex: none;
+  color: var(--m-chev);
+  transition: transform var(--m-dur-mid) var(--m-ease), color var(--m-dur-fast);
+}
+
+.m-fold-h[data-open="true"] > .m-fold-toggle .m-fold-chev {
+  transform: rotate(90deg);
+}
+
+:is(.ob-card, .wb-card-body, .wb-card-content, .ob-fold, .m-card, .m-fold):has(> .m-fold-h[data-open="false"]) > :not(.m-fold-h) {
+  display: none !important;
+}
+
+.wb-card-body:has(.m-fold-h[data-open="false"]) {
+  overflow: hidden !important;
+}
+
+:is(.ob-fold, .m-fold):has(> .m-fold-h[data-open="false"]) {
+  padding-bottom: 10px !important;
+  margin-bottom: 10px !important;
+}

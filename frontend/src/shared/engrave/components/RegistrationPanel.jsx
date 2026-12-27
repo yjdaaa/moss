@@ -1,4 +1,6 @@
 import React from "react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
+import { Button, Check, Field, Warn } from "../../../ui/index.js";
 import {
   JOG_STEPS_MM,
   POINTER_DURATION_OPTIONS,
@@ -8,6 +10,7 @@ import {
   registrationSummary,
 } from "../../device/registrationState.js";
 import { useRegistration } from "../../device/useRegistration.js";
+import "./registration.css";
 
 /**
  * 两点对位（2026-11-16，对齐 LightBurn Print and Cut，无摄像头）：默认收起。
@@ -27,8 +30,6 @@ export default function RegistrationPanel({
   idPrefix = "wb-reg",
   rootId = "wb-registration",
   sessionKey = REGISTRATION_SESSION_KEY,
-  // 2026-11-26 合并点动：页面已有统一移头面板（工作台「现场移头与对刀原点」）时传入说明文字，
-  // 这里不再放第二套方向键，改为提示并提供“打开移头面板”；画板页没有移头面板，仍用自带点动
   externalJog = null,
 }) {
   const {
@@ -43,130 +44,139 @@ export default function RegistrationPanel({
   const designText = (p) => (p ? `${p.x.toFixed(2)}, ${p.y.toFixed(2)} mm` : "—");
 
   return (
-    <details className="fill-options registration-panel" id={rootId}>
-      <summary>
-        <span className="fill-options-title">两点对位</span>
-        <span className="fill-options-summary">
+    <details className="m-reg" id={rootId}>
+      <summary className="m-reg-head">
+        <span className="m-reg-title">两点对位</span>
+        <span className="m-reg-summary">
           {isRegistered
             ? `当前是对位结果：${registrationSummary(workflow.registration).slice(0, 2).join("，")}`
-            : "材料上已有两个标记点时，点动对准后自动旋转平移刀路（对齐 LightBurn Print and Cut）"}
+            : "材料上已有两个标记点时，点动对准后自动旋转平移刀路"}
         </span>
       </summary>
-      <div className="fill-options-body">
+      <div className="m-reg-body">
         {elsewhere ? (
-          <p className="ob-sub fill-options-wide" id={`${idPrefix}-connected-elsewhere`}>
+          <Warn id={`${idPrefix}-connected-elsewhere`}>
             当前连着的是{elsewhere.modeLabel} {elsewhere.targetText}，所选通道还没连接；请切回已连接的通道，或先连接所选通道。
-          </p>
+          </Warn>
         ) : null}
         {!bounds ? (
-          <p className="ob-sub fill-options-wide">先生成加工轨迹；外部导入、没有相对起点范围的刀路不能选角点，可选“自定义”。</p>
+          <p className="m-reg-note">先生成加工轨迹；外部导入、没有相对起点范围的刀路不能选角点，可选“自定义”。</p>
         ) : null}
-        {[0, 1].map((index) => (
-          <label key={`anchor-${index}`}>
-            <span>设计参考点 {index + 1}（{designText(design[index])}）</span>
-            <select
-              id={`${idPrefix}-anchor-${index + 1}`}
-              value={anchors[index]}
-              disabled={blocked}
-              onChange={(e) => {
-                const next = [...anchors];
-                next[index] = e.target.value;
-                setAnchors(next);
-              }}
-            >
-              {REGISTRATION_ANCHORS.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
-            {anchors[index] === "custom" ? (
-              <span className="registration-custom">
-                {["x", "y"].map((axis) => (
-                  <input
-                    key={axis}
-                    id={`${idPrefix}-custom-${index + 1}-${axis}`}
-                    type="number"
-                    step={0.1}
-                    placeholder={axis === "x" ? "距左边 mm" : "距下边 mm"}
-                    value={custom[index][axis]}
-                    onChange={(e) => {
-                      const next = custom.map((c) => ({ ...c }));
-                      next[index][axis] = e.target.value;
-                      setCustom(next);
-                    }}
-                  />
+        <div className="m-reg-anchors">
+          {[0, 1].map((index) => (
+            <label key={`anchor-${index}`} className="m-reg-field">
+              <span>设计参考点 {index + 1}（{designText(design[index])}）</span>
+              <select
+                id={`${idPrefix}-anchor-${index + 1}`}
+                className="m-reg-select"
+                value={anchors[index]}
+                disabled={blocked}
+                onChange={(e) => {
+                  const next = [...anchors];
+                  next[index] = e.target.value;
+                  setAnchors(next);
+                }}
+              >
+                {REGISTRATION_ANCHORS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
-              </span>
-            ) : null}
-          </label>
-        ))}
+              </select>
+              {anchors[index] === "custom" ? (
+                <div className="m-reg-custom">
+                  {["x", "y"].map((axis) => (
+                    <Field
+                      key={axis}
+                      id={`${idPrefix}-custom-${index + 1}-${axis}`}
+                      type="number"
+                      step={0.1}
+                      placeholder={axis === "x" ? "距左边 mm" : "距下边 mm"}
+                      value={custom[index][axis]}
+                      onChange={(val) => {
+                        const next = custom.map((c) => ({ ...c }));
+                        next[index][axis] = val;
+                        setCustom(next);
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </label>
+          ))}
+        </div>
 
         {externalJog ? (
-          <div className="fill-options-wide registration-jog" id={`${idPrefix}-jog-external`}>
-            <span className="ob-sub">{externalJog.hint}</span>
+          <div className="m-reg-row" id={`${idPrefix}-jog-external`}>
+            <span className="m-reg-note">{externalJog.hint}</span>
             {externalJog.onOpen ? (
-              <button type="button" id={`${idPrefix}-open-head-jog`} className="btn btn-ghost wb-sec-btn" onClick={externalJog.onOpen}>
+              <Button id={`${idPrefix}-open-head-jog`} size="sm" onClick={externalJog.onOpen}>
                 {externalJog.openLabel || "打开移头面板"}
-              </button>
+              </Button>
             ) : null}
           </div>
         ) : (
-        <div className="fill-options-wide registration-jog">
-          <span className="ob-sub">点动（激光关闭）：</span>
-          {jogArmed ? (
-            <>
-              <select id={`${idPrefix}-step`} value={step} onChange={(e) => setStep(Number(e.target.value))} disabled={blocked}>
-                {JOG_STEPS_MM.map((value) => (
-                  <option key={value} value={value}>{value} mm</option>
-                ))}
-              </select>
-              <div className="wb-jog-pad registration-jog-pad" role="group" aria-label="十字点动方向">
-                {[
-                  ["↑", 0, 1, "y+", "up"],
-                  ["←", -1, 0, "x-", "left"],
-                  ["→", 1, 0, "x+", "right"],
-                  ["↓", 0, -1, "y-", "down"],
-                ].map(([label, dx, dy, key, area]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    id={`${idPrefix}-jog-${key}`}
-                    className={`btn btn-ghost wb-sec-btn wb-jog-pad--${area}`}
-                    disabled={blocked}
-                    onClick={() => jog(dx, dy)}
-                    title={`${key.toUpperCase()} 方向移动 ${step} mm`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <button type="button" className="btn btn-ghost wb-sec-btn" onClick={() => setJogArmed(false)}>
-                关闭点动
-              </button>
-            </>
-          ) : (
-            <button type="button" id={`${idPrefix}-arm-jog`} className="btn btn-ghost wb-sec-btn" disabled={blocked} onClick={armJog}>
-              开启点动
-            </button>
-          )}
-        </div>
+          <div className="m-reg-row">
+            <span className="m-reg-note">点动（激光关闭）：</span>
+            {jogArmed ? (
+              <>
+                <select
+                  id={`${idPrefix}-step`}
+                  className="m-reg-select"
+                  style={{ width: "auto" }}
+                  value={step}
+                  onChange={(e) => setStep(Number(e.target.value))}
+                  disabled={blocked}
+                >
+                  {JOG_STEPS_MM.map((value) => (
+                    <option key={value} value={value}>{value} mm</option>
+                  ))}
+                </select>
+                <div className="m-reg-jog-pad" role="group" aria-label="十字点动方向">
+                  {[
+                    [ArrowUp, 0, 1, "y+", "up", "向上"],
+                    [ArrowLeft, -1, 0, "x-", "left", "向左"],
+                    [ArrowRight, 1, 0, "x+", "right", "向右"],
+                    [ArrowDown, 0, -1, "y-", "down", "向下"],
+                  ].map(([Icon, dx, dy, key, area, dirLabel]) => (
+                    <Button
+                      key={key}
+                      id={`${idPrefix}-jog-${key}`}
+                      className={`m-reg-jog-${area}`}
+                      disabled={blocked}
+                      onClick={() => jog(dx, dy)}
+                      aria-label={`${dirLabel}移动 ${step} mm`}
+                      title={`${key.toUpperCase()} 方向移动 ${step} mm`}
+                    >
+                      <Icon size={16} aria-hidden="true" />
+                    </Button>
+                  ))}
+                </div>
+                <Button size="sm" onClick={() => setJogArmed(false)}>
+                  关闭点动
+                </Button>
+              </>
+            ) : (
+              <Button id={`${idPrefix}-arm-jog`} size="sm" disabled={blocked} onClick={armJog}>
+                开启点动
+              </Button>
+            )}
+          </div>
         )}
 
         {/* 低功率点射（对齐 LightBurn “Fire”）：没有红光点的机器用来看清激光头在哪；默认关闭 */}
-        <div className="fill-options-wide registration-jog registration-pointer">
-          <label className="checkbox-row">
-            <input
-              id={`${idPrefix}-pointer-enable`}
-              type="checkbox"
-              checked={pointerEnabled}
-              disabled={blocked}
-              onChange={(e) => setPointerEnabled(e.target.checked)}
-            />
-            <span>机器没有红光点时：低功率点射（会真实出光，每次都要确认）</span>
-          </label>
+        <div className="m-reg-row">
+          <Check
+            id={`${idPrefix}-pointer-enable`}
+            checked={pointerEnabled}
+            disabled={blocked}
+            onChange={setPointerEnabled}
+            label="机器没有红光点时：低功率点射（会真实出光，每次都要确认）"
+          />
           {pointerEnabled ? (
             <>
               <select
                 id={`${idPrefix}-pointer-power`}
+                className="m-reg-select"
+                style={{ width: "auto" }}
                 value={pointerPower}
                 disabled={blocked}
                 onChange={(e) => setPointerPower(Number(e.target.value))}
@@ -178,6 +188,8 @@ export default function RegistrationPanel({
               </select>
               <select
                 id={`${idPrefix}-pointer-duration`}
+                className="m-reg-select"
+                style={{ width: "auto" }}
                 value={pointerDuration}
                 disabled={blocked}
                 onChange={(e) => setPointerDuration(Number(e.target.value))}
@@ -187,66 +199,65 @@ export default function RegistrationPanel({
                   <option key={ms} value={ms}>{ms} ms</option>
                 ))}
               </select>
-              <button
-                type="button"
+              <Button
                 id={`${idPrefix}-pointer-fire`}
-                className="btn btn-ghost wb-sec-btn"
+                size="sm"
                 disabled={blocked}
+                busy={working === "fire"}
                 onClick={firePointer}
                 title="激光头不动，原地以极低功率打一个点后自动关光；机器须空闲（Idle）"
               >
                 {working === "fire" ? "点射中…" : "点射"}
-              </button>
+              </Button>
             </>
           ) : null}
         </div>
 
-        {[0, 1].map((index) => (
-          <div key={`point-${index}`} className="registration-point">
-            <button
-              type="button"
-              id={`${idPrefix}-record-${index + 1}`}
-              className="btn btn-ghost wb-sec-btn"
-              disabled={blocked || (index === 1 && !points[0])}
-              onClick={() => record(index)}
-              title="只读取激光头当前位置（状态查询），不移动机器"
-            >
-              {working === `record-${index}` ? "读取中…" : `记录第 ${index + 1} 点`}
-            </button>
-            <span className="ob-sub">{pointText(points[index])}</span>
-          </div>
-        ))}
+        <div className="m-reg-points">
+          {[0, 1].map((index) => (
+            <div key={`point-${index}`} className="m-reg-point">
+              <Button
+                id={`${idPrefix}-record-${index + 1}`}
+                size="sm"
+                disabled={blocked || (index === 1 && !points[0])}
+                busy={working === `record-${index}`}
+                onClick={() => record(index)}
+                title="只读取激光头当前位置（状态查询），不移动机器"
+              >
+                {working === `record-${index}` ? "读取中…" : `记录第 ${index + 1} 点`}
+              </Button>
+              <span className="m-reg-note m-num">{pointText(points[index])}</span>
+            </div>
+          ))}
+        </div>
 
-        <label className="checkbox-row">
-          <input
-            id={`${idPrefix}-allow-scale`}
-            type="checkbox"
-            checked={allowScale}
-            disabled={blocked}
-            onChange={(e) => setAllowScale(e.target.checked)}
-          />
-          <span>允许等比缩放（打印稿有缩放时勾选；默认只旋转平移，距离差超过 5% 会拒绝）</span>
-        </label>
+        <Check
+          id={`${idPrefix}-allow-scale`}
+          checked={allowScale}
+          disabled={blocked}
+          onChange={setAllowScale}
+          label="允许等比缩放（打印稿有缩放时勾选；默认只旋转平移，距离差超过 5% 会拒绝）"
+        />
 
-        <p className="ob-sub fill-options-wide">
+        <p className="m-reg-note">
           第 2 点记录后激光头就停在第 2 个标记上，对位后的任务从这里开刻；生成前会再读一次位置核对。生成后请先走边框，确认无误再开始雕刻。
         </p>
-        <div className="fill-options-wide registration-actions">
-          <button
-            type="button"
+        <div className="m-reg-row">
+          <Button
             id={`${idPrefix}-preview`}
-            className="btn btn-ghost wb-sec-btn"
+            variant="pri"
             disabled={blocked || !points[0] || !points[1] || !source?.workflow_id}
+            busy={working === "preview"}
             onClick={createPreview}
           >
             {working === "preview" ? "生成中…" : "生成对位预览"}
-          </button>
-          <button type="button" id={`${idPrefix}-reset`} className="btn btn-ghost wb-sec-btn" disabled={blocked} onClick={reset}>
+          </Button>
+          <Button id={`${idPrefix}-reset`} disabled={blocked} onClick={reset}>
             清空记录
-          </button>
+          </Button>
         </div>
         {isRegistered ? (
-          <ul className="ob-sub fill-options-wide registration-result" id={`${idPrefix}-result`}>
+          <ul className="m-reg-result" id={`${idPrefix}-result`}>
             {registrationSummary(workflow.registration).map((line) => (
               <li key={line}>{line}</li>
             ))}

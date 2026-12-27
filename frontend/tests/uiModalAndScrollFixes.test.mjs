@@ -313,7 +313,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     } = await server.ssrLoadModule("/src/app/VoiceDeviceAllowModal.jsx");
     const { AUTO_ALLOW_DEVICES_CONFIRM_TEXT } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     const builtinDevicesSrc = fs.readFileSync(
-      path.join(SRC_DIR, "features/voice/builtin/BuiltinDevicesPanel.jsx"),
+      path.join(SRC_DIR, "features/voice/builtin/useVoiceDevice.js"),
       "utf8",
     );
     assert.match(
@@ -593,10 +593,11 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
   assert.match(css, /\.btn-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;[^}]*padding:\s*0;/s, "纯图标按钮应使用低权重 .btn-icon");
   assert.match(css, /\.camera-banner\s*\{[^}]*flex-direction:\s*row;/s, ".camera-banner 须显式横排以免被 .ob-card 覆盖为纵排");
 
-  const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");
-  assert.match(tracesSrc, /<label className="voice-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的 .voice-check 中");
-  assert.match(tracesSrc, /className="voice-debug-text"/, "对话正文须包裹 .voice-debug-text 防长文折行错位");
-  assert.match(tracesSrc, /voice-tag/, "对话记录标题栏胶囊须使用统一高度 .voice-tag");
+  const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8")
+    + fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/ChatTraceItem.jsx"), "utf8");
+  assert.match(tracesSrc, /<label className="m-chat-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的勾选行中");
+  assert.match(tracesSrc, /className="m-chat-bubble-text"/, "对话正文须包裹 .m-chat-bubble-text 防长文折行错位");
+  assert.match(tracesSrc, /m-chat-tag/, "对话记录标题栏胶囊须使用统一高度 .m-chat-tag");
 });
 
 test("C-4 审批卡层级始终高于 AI 预览", () => {

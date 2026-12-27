@@ -322,7 +322,7 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
     );
     assert.match(
       serviceHtml,
-      /class="voice-group-summary[^"]*"[^>]*>运行中 · 对话模式 · 0 台在线 · <span title="最近 6 轮的一般水平：从你说完到小智开始出声">小智开口约 1\.2 秒<\/span>/,
+      /data-voice-group-summary="true">运行中 · 对话模式 · 0 台在线 · <span title="最近 6 轮的一般水平：从你说完到小智开始出声">小智开口约 1\.2 秒<\/span>/,
       "最近轮次汇总只在服务面板折叠摘要行显示",
     );
     assert.doesNotMatch(serviceHtml, /voice-service-latency-summary/, "不保留重复胶囊");

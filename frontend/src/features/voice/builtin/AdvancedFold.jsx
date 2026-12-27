@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import "./builtin.css";
 
 /**
  * “高级”折叠（n213 ⑤）：次要字段默认收起。`autoOpen`（有偏离默认的项、出错、没选预设）变为真时自动展开，
@@ -21,7 +22,7 @@ export function AdvancedFold({ id, label = "高级", hint = "", autoOpen = false
   return (
     <details
       ref={detailsRef}
-      className="voice-advanced-fold"
+      className="m-vb-fold"
       id={id}
       open={open}
       onToggle={(event) => {
@@ -32,10 +33,10 @@ export function AdvancedFold({ id, label = "高级", hint = "", autoOpen = false
       }}
     >
       <summary>
-        {label}
-        {hint ? <span className="voice-muted">{hint}</span> : null}
+        <span>{label}</span>
+        {hint ? <span className="m-vb-muted">{hint}</span> : null}
       </summary>
-      <div className="voice-advanced-fold-body">{children}</div>
+      <div className="m-vb-fold-body">{children}</div>
     </details>
   );
 }
