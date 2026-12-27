@@ -1758,8 +1758,8 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
   const server = await getViteSsrServer();
   try {
     const [{ ExperienceGroup }, { restartEffect }] = await Promise.all([
-      server.ssrLoadModule("/src/components/voice-builtin/ExperienceGroup.jsx"),
-      server.ssrLoadModule("/src/components/voice-builtin/shared.js"),
+      server.ssrLoadModule("/src/features/voice/builtin/ExperienceGroup.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/shared.js"),
     ]);
     assert.equal(restartEffect({ hot_applied: true, restarted: false }), "已立即生效，无需重启");
 
@@ -2565,7 +2565,7 @@ test("Colab T4 固定模型归一：笔记本忽略请求模型字段，表单�
   });
 
   const colabSectionSrc = readFileSync(
-    new URL("../src/components/voice-builtin/ColabBridgeSection.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/ColabBridgeSection.jsx", import.meta.url),
     "utf8",
   );
   assert.match(colabSectionSrc, /hasLegacyModelOverride/, "已存有历史自定义模型值时允许直接点保存归一");
@@ -2623,13 +2623,13 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
 
   // 4. 组件源码核验：开关已挪到“记录与诊断 › AI 联调与测试”（保留确认弹窗与原 id），服务页不再显示；输入框只在开启时渲染
   const servicePanelSrc = readFileSync(
-    new URL("../src/components/voice-builtin/BuiltinServicePanel.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/BuiltinServicePanel.jsx", import.meta.url),
     "utf8",
   );
   assert.doesNotMatch(servicePanelSrc, /voice-debug-inject-switch/);
 
   const aiHubSrc = readFileSync(
-    new URL("../src/components/voice-builtin/AiBenchAssistantCard.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/AiBenchAssistantCard.jsx", import.meta.url),
     "utf8",
   );
   assert.match(aiHubSrc, /voice-debug-inject-switch/);
@@ -2637,14 +2637,14 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
   assert.match(aiHubSrc, /debug_text_inject_enabled:\s*on/);
 
   const devicesPanelSrc = readFileSync(
-    new URL("../src/components/voice-builtin/BuiltinDevicesPanel.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url),
     "utf8",
   );
   assert.match(devicesPanelSrc, /debugInject\.showDeviceInput\(device,\s*online\)/);
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"inject_text"/);
 
   const tracesSrc = readFileSync(
-    new URL("../src/components/voice-builtin/LiveDebugTraces.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url),
     "utf8",
   );
   assert.match(tracesSrc, /trace\.simulated/);
@@ -3004,7 +3004,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
 
   // 4. VD6 组件源码守卫：测试时间窗标记与“立即结束测试”按钮、AI 联调与测试四块顺序与唯一主按钮、对话记录“模拟（整体测试）”
   const devicesPanelSrc = readFileSync(
-    new URL("../src/components/voice-builtin/BuiltinDevicesPanel.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url),
     "utf8",
   );
   assert.match(devicesPanelSrc, /deviceBenchBadge\(/, "设备行的测试标记走统一判断，到期或刷新失败时改说待确认");
@@ -3013,7 +3013,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"close_bench_window"\)/);
 
   const assistantSrc = readFileSync(
-    new URL("../src/components/voice-builtin/AiBenchAssistantCard.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/AiBenchAssistantCard.jsx", import.meta.url),
     "utf8",
   );
   assert.match(assistantSrc, /分析我标记的真实对话（推荐）/);
@@ -3050,7 +3050,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.doesNotMatch(assistantSrc, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障");
 
   const tracesSrc = readFileSync(
-    new URL("../src/components/voice-builtin/LiveDebugTraces.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url),
     "utf8",
   );
   assert.match(tracesSrc, /模拟（整体测试）/);
@@ -3262,7 +3262,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.match(BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT, /删除/);
   assert.match(BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT, /删除全部/);
   const recSrc = readFileSync(
-    new URL("../src/components/voice-builtin/BenchRecordingsSection.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/BenchRecordingsSection.jsx", import.meta.url),
     "utf8",
   );
   assert.match(recSrc, /showConfirm\(\s*BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT/);
@@ -3362,7 +3362,7 @@ test("云端模型预设与现行模型绑定显示", async () => {
   };
   try {
     const { BuiltinModelGroup } = await server.ssrLoadModule(
-      "/src/components/voice-builtin/BuiltinModelGroup.jsx",
+      "/src/features/voice/builtin/BuiltinModelGroup.jsx",
     );
     const makeStatus = (llmModel) => ({
       running: false,
@@ -3479,7 +3479,7 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
   };
   try {
     const { BuiltinModelGroup } = await server.ssrLoadModule(
-      "/src/components/voice-builtin/BuiltinModelGroup.jsx",
+      "/src/features/voice/builtin/BuiltinModelGroup.jsx",
     );
     const edgeStatus = {
       running: false,
@@ -3589,7 +3589,7 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
   const prevWindow = globalThis.window;
   globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
   try {
-    const { LocalModelsGroup } = await server.ssrLoadModule("/src/components/voice-builtin/LocalModelsGroup.jsx");
+    const { LocalModelsGroup } = await server.ssrLoadModule("/src/features/voice/builtin/LocalModelsGroup.jsx");
     const html = renderToStaticMarkup(
       React.createElement(LocalModelsGroup, {
         builtin: {

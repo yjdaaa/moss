@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ssrLoadModule } from "./_viteSsr.mjs";
 
-const { SendConfirmDialog } = await ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+const { SendConfirmDialog } = await ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
 const { drawOriginKind, drawSizeText, drawTimeText } = await ssrLoadModule("/src/features/draw/drawFormat.js");
 
 const confirm = (props = {}) => renderToStaticMarkup(React.createElement(SendConfirmDialog, {

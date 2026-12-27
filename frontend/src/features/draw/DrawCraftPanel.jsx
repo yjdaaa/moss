@@ -1,7 +1,7 @@
 import React from "react";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import { FillFields } from "../../components/FillFields.jsx";
-import { DrawLayersPanel } from "../../components/draw/DrawLayersPanel.jsx";
+import { DrawLayersPanel } from "./DrawLayersPanel.jsx";
 import { availableDrawVectorStyles, effectiveDrawVectorStyle, normalizeDrawImageStrategy } from "../../shared/engrave/drawConnection.js";
 import {
   CUT_MATERIAL_SETTING_KEYS,

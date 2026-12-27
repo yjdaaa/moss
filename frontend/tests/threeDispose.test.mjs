@@ -62,7 +62,7 @@ test("clearAndDispose 先释放再清空，组本身保留可复用", () => {
 // 运行层面的回归见 tests/twin-render.browser.mjs（上下文个数、静止不重画）。
 test("TwinStage3D：每次重建前释放显存，偏置变化不重建机台，卸载时释放场景并复用渲染器", () => {
   const source = [
-    "../src/components/TwinStage3D.jsx",
+    "../src/features/twin/TwinStage3D.jsx",
     "../src/twin/stageVisuals.js",
     "../src/twin/buildMachineScene.js",
     "../src/twin/buildToolpathLines.js",

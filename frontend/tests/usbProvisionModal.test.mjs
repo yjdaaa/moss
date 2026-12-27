@@ -31,7 +31,7 @@ import {
   usbOperationStageHint,
   validateUsbProvisionDraft,
   wifiBandLabel,
-} from "../src/components/voice-builtin/usbProvisionModel.js";
+} from "../src/features/voice/builtin/usbProvisionModel.js";
 
 test("串口挑选跳过激光端口并优先选择 ESP 端口", () => {
   const port = pickDefaultUsbPort([
@@ -228,9 +228,9 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
   try {
     const [{ XiaozhiUsbProvisionCard }, { BuiltinServicePanel }, { BuiltinDevicesPanel }] =
       await Promise.all([
-        server.ssrLoadModule("/src/components/voice-builtin/XiaozhiUsbProvisionCard.jsx"),
-        server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx"),
-        server.ssrLoadModule("/src/components/voice-builtin/BuiltinDevicesPanel.jsx"),
+        server.ssrLoadModule("/src/features/voice/builtin/XiaozhiUsbProvisionCard.jsx"),
+        server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx"),
+        server.ssrLoadModule("/src/features/voice/builtin/BuiltinDevicesPanel.jsx"),
       ]);
 
     const cardHtml = renderToStaticMarkup(
@@ -651,7 +651,7 @@ test("USB 配网在写入与等待报到期间拦截离开和卸载", async () =
   const read = (file) => readFileSync(new URL("../src/" + file, import.meta.url), "utf8");
   assert.match(read("pages/VoicePage.jsx"), /usb: \["连接新的小智", UsbPage\]/);
   assert.match(read("features/voice/HardwarePages.jsx"), /<XiaozhiUsbProvisionCard/);
-  assert.match(read("components/voice-builtin/XiaozhiUsbProvisionCard.jsx"), /useVoiceLeaveGuard\(busy === "write"[\s\S]+?: checkinPolling \?.*true\)/);
+  assert.match(read("features/voice/builtin/XiaozhiUsbProvisionCard.jsx"), /useVoiceLeaveGuard\(busy === "write"[\s\S]+?: checkinPolling \?.*true\)/);
   assert.match(read("features/voice/voiceLeave.js"), /addEventListener\("beforeunload"/);
   assert.match(read("app/useAppRouter.js"), /allowVoiceLeave\(\)/);
 });

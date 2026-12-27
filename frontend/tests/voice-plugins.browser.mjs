@@ -7,7 +7,7 @@ try {
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
     const { useState } = React;
-    const { default: Card } = await import('/src/components/VoicePluginsCard.jsx');
+    const { default: Card } = await import('/src/features/voice/VoicePluginsCard.jsx');
     function Host() {
       const [active, setActive] = useState(true);
       const [status, setStatus] = useState(null);

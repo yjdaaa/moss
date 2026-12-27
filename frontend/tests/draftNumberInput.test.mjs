@@ -55,7 +55,7 @@ function createFunctionComponentDriver(Component) {
 test("DraftNumberInput：输入草稿保留小数点、清空上报 NaN 不回弹 0、外部值变化丢弃旧草稿、失焦归一化", async () => {
   const server = await getViteSsrServer();
   const { DraftNumberInput } = await server.ssrLoadModule("/src/components/DraftNumberInput.jsx");
-    const { extractDryRun, LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
+    const { extractDryRun, LaserBenchSection } = await server.ssrLoadModule("/src/features/voice/LaserBenchSection.jsx");
 
     // 1. SSR 初始静态渲染
     const initialHtml = renderToStaticMarkup(

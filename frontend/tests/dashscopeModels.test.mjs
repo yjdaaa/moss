@@ -166,7 +166,7 @@ test("dashscope TTS：qwen3-tts* / qwen-tts* 地址预览切至 multimodal-gener
   assert.notEqual(sectionFingerprint("tts", qwen3Form), sectionFingerprint("tts", { ...qwen3Form, model: "qwen-audio-3.1-tts-flash" }));
 
   const server = await getViteSsrServer();
-  const { BuiltinModelGroup } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+  const { BuiltinModelGroup } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinModelGroup.jsx");
   const render = (protocol, model_id) => renderToStaticMarkup(React.createElement(BuiltinModelGroup, {
     section: "tts",
     builtin: { status: { registry_bindings: {

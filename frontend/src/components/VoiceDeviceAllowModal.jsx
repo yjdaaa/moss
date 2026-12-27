@@ -17,7 +17,7 @@ import {
 import { showAlert, showConfirm } from "../ui/appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
-import { formatTime } from "./voice-builtin/shared.js";
+import { formatTime } from "../features/voice/builtin/shared.js";
 import { createPollRunner } from "../shared/lib/pollGuard.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
 import {

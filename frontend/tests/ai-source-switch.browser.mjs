@@ -560,7 +560,7 @@ await scenario("切云端却没带齐核对字段：直接说明，不写入", (
   await openGroup(page, "builtin-model-asr");
   const before = state.localSaves.length;
   const result = await page.evaluate(async () => {
-    const { applyBuiltinSources } = await import("/src/components/voice-builtin/sourceSwitch.js");
+    const { applyBuiltinSources } = await import("/src/features/voice/builtin/sourceSwitch.js");
     return applyBuiltinSources(
       { setStatus() {} },
       [{ section: "asr", source: "cloud", target: { provider_id: "p_deepgram" } }],

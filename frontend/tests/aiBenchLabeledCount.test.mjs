@@ -35,7 +35,7 @@ test("没取到全部历史的数量时只按最近一小段数，并写明没�
 });
 
 test("复制识别测评提示词前向后端要全部历史的已标注数（只在这一种提示词时才遍历标注文件）", () => {
-  const card = readFileSync(new URL("../src/components/voice-builtin/AiBenchAssistantCard.jsx", import.meta.url), "utf8");
+  const card = readFileSync(new URL("../src/features/voice/builtin/AiBenchAssistantCard.jsx", import.meta.url), "utf8");
   assert.match(card, /kind === "asr"[\s\S]{0,300}voiceApi\.chatLogStats\(undefined, \{ labels: true \}\)/);
   assert.match(card, /options\.labeledCount = /);
   const api = readFileSync(new URL("../src/shared/voice/voiceApi.js", import.meta.url), "utf8");

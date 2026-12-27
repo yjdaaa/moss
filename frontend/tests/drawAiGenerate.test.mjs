@@ -431,7 +431,7 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
       throw new Error(`unexpected fetch: ${target}`);
     };
 
-    const { AiGenerateModal } = await server.ssrLoadModule("/src/components/draw/AiGenerateModal.jsx");
+    const { AiGenerateModal } = await server.ssrLoadModule("/src/features/draw/AiGenerateModal.jsx");
     const props = { open: true, onClose() {}, workArea: { width_mm: 300, height_mm: 200 }, rasterPxPerMm: 12.5, onPlace: async () => "" };
     const driver = createReactComponentDriver(React, AiGenerateModal);
     try {
@@ -520,7 +520,7 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
     };
 
     authMod = await server.ssrLoadModule("/src/shared/api/authSession.js");
-    const { AiGenerateModal } = await server.ssrLoadModule("/src/components/draw/AiGenerateModal.jsx");
+    const { AiGenerateModal } = await server.ssrLoadModule("/src/features/draw/AiGenerateModal.jsx");
     const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
 
     // 1) 独立 moss-host serve 回环页：can_edit=true 但 hasDesktopSession()=false → 严格只读，不挂载 InlineSlotConfigurator

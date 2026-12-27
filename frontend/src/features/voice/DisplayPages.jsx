@@ -1,9 +1,9 @@
 import React from "react";
 import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Switch, Warn } from "../../ui/index.js";
-import { useWakeWord } from "../../components/VoiceWakeWordCard.jsx";
-import { useScreenPackPush, useScreenStyle } from "../../components/voice-builtin/BuiltinScreenPreview.jsx";
-import { FIRMWARE_OFFERED_TEXT, offerFirmwareToDevice } from "../../components/voice-builtin/devicePush.js";
-import { useFirmware } from "../../components/VoiceFirmwareCard.jsx";
+import { useWakeWord } from "./VoiceWakeWordCard.jsx";
+import { useScreenPackPush, useScreenStyle } from "./builtin/BuiltinScreenPreview.jsx";
+import { FIRMWARE_OFFERED_TEXT, offerFirmwareToDevice } from "./builtin/devicePush.js";
+import { useFirmware } from "./VoiceFirmwareCard.jsx";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   applyWakeText, builtinDeviceView, firmwareDeliveryView, GOGGLE_BOT_POSES, normalizeWakeCommand,

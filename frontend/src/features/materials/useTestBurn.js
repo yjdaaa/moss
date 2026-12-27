@@ -13,7 +13,7 @@ import {
 } from "../../shared/job/approvalJobMonitor.js";
 import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "./calibrationWizard.js";
 import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../shared/job/confirmSend.js";
-import { useLabMatrixState } from "../../components/material-lab/useLabMatrixState.js";
+import { useLabMatrixState } from "./lab/useLabMatrixState.js";
 import {
   connectedTargetMismatch,
   connectionTargetKey,

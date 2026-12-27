@@ -116,7 +116,7 @@ test("VoiceHomeCard 保存白名单后须按后端返回值同步只读与控制
     "旧模拟回执未带开关字段时按未开启处理",
   );
 
-  const src = readFileSync(path.join(__dirname, "../src/components/VoiceHomeCard.jsx"), "utf8");
+  const src = readFileSync(path.join(__dirname, "../src/features/voice/VoiceHomeCard.jsx"), "utf8");
   const saveStart = src.indexOf("const save = async () => {");
   assert.ok(saveStart >= 0, "未找到 VoiceHomeCard.save()");
   const saveBlock = src.slice(saveStart, saveStart + 1200);

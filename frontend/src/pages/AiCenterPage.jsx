@@ -16,7 +16,7 @@ import {
   setVoiceGroupOpen,
   useVoiceSurfaceVisible,
 } from "../components/VoiceLayout.jsx";
-import { AiBenchAssistantCard } from "../components/VoiceBuiltinCard.jsx";
+import { AiBenchAssistantCard } from "../features/voice/VoiceBuiltinCard.jsx";
 import { MachineCheckupCard } from "../components/ai/MachineCheckupCard.jsx";
 import { TestCardCard } from "../components/ai/TestCardCard.jsx";
 import { CardReadCard } from "../components/ai/CardReadCard.jsx";

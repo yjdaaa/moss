@@ -1,4 +1,5 @@
 export const VOICE_ROOT = "/device/voice";
+export const VOICE_GOTO_EVENT = "moss:voice-goto";
 
 const groups = {
   "builtin-service": "help",
@@ -35,4 +36,13 @@ export function voicePathFor({ tab, group = "", target = "" }) {
     : targets[target] || groups[group] || tabs[tab];
   const anchor = target || (group === "home-approvals" ? group : group ? `voice-group-${group}` : "");
   return { path: page ? `${VOICE_ROOT}/${page}` : VOICE_ROOT, anchor };
+}
+
+export function requestVoiceGoto(detail) {
+  globalThis.window?.dispatchEvent?.(new CustomEvent(VOICE_GOTO_EVENT, { detail }));
+}
+
+export function isModelPage(path) {
+  const section = path.split("/")[3];
+  return path.startsWith(VOICE_ROOT + "/") && ["model", "clone", "dl", "role", "words", "tts"].includes(section);
 }

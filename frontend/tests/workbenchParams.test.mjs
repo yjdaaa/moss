@@ -337,10 +337,10 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   const homeSrc = readPageSource("pages/HomePage.jsx");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
   const connModalSrc = readFileSync(new URL("../src/components/DeviceConnectionModal.jsx", import.meta.url), "utf8");
-  const labConnSrc = readFileSync(new URL("../src/components/material-lab/LabConnectionBar.jsx", import.meta.url), "utf8");
+  const labConnSrc = readFileSync(new URL("../src/features/materials/lab/LabConnectionBar.jsx", import.meta.url), "utf8");
   const appDialogSrc = readFileSync(new URL("../src/components/AppDialog.jsx", import.meta.url), "utf8");
   // Colab 联动栏实现在 voice-builtin/ 下（2026-11-13 从 VoiceBuiltinCard.jsx 原样搬出）
-  const voiceBuiltinSrc = readFileSync(new URL("../src/components/voice-builtin/ColabBridgeSection.jsx", import.meta.url), "utf8");
+  const voiceBuiltinSrc = readFileSync(new URL("../src/features/voice/builtin/ColabBridgeSection.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(homeSrc, /window\.prompt\b/, "工作台不得使用阻塞式 window.prompt");
   assert.doesNotMatch(drawSrc, /window\.prompt\b/, "创作画板不得使用阻塞式 window.prompt");
   assert.doesNotMatch(connModalSrc, /window\.prompt\b/, "统一设备连接面板不得使用阻塞式 window.prompt");
@@ -716,7 +716,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
       assert.doesNotMatch(noTargetHtml, /wb-live-override-bar/, "N1：无运行中任务通道时不得退回 connectionForm 显示调参条");
 
       // 画板发送确认框同样在倍率非 100% 时显示提示
-      const { SendConfirmDialog } = await ssrServer.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+      const { SendConfirmDialog } = await ssrServer.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
       const drawDialogHtml = renderToStaticMarkup(
         React.createElement(SendConfirmDialog, {
           summary: { material: "椴木", thickness_mm: 3, can_send: true },

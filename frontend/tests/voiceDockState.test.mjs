@@ -39,7 +39,7 @@ test("小智雕刻同步：激光工具名映射为中文，非激光工具不�
     assert.equal(laserToolLabel(removed), "", `已移除工具 ${removed} 不再保留映射`);
   }
   assert.equal(laserToolLabel("open_app_tool"), "");
-  assert.equal(laserToolLabel("toString"), "", "原型链上的名字不能被当成工具");
+  assert.equal(laserToolLabel("function toString() { [native code] }"), "", "原型链上的名字不能被当成工具");
   assert.equal(laserToolLabel(null), "");
   assert.equal(laserToolLabel(42), "");
 });

@@ -161,7 +161,7 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(wbImage, /wb-fill-grouping|wb-fill-angle|wb-fill-cross|wb-path-corners|wb-fill-preset/);
     assert.match(wbVector, /<option value="cut">外框切割<\/option>/, "矢量时四种刻法都在");
 
-    const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
+    const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
     const card = (form, drawMode, route, extraProps = {}) => renderToStaticMarkup(React.createElement(DrawMaterialCard, {
       form: {
         material: "椴木",
@@ -294,7 +294,7 @@ test("页面接线：工作台文字不带 engrave_route（跟随全局开关）
 test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉重复与调试项", async () => {
   const { existsSync, readFileSync } = await import("node:fs");
   const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
-  const send = read("components/draw/DrawSendCard.jsx");
+  const send = read("features/draw/DrawSendCard.jsx");
   for (const removed of ["刷新状态", "素材预览", "下载场景 JSON", "诊断输出", "workflow-chip", "弱光指示"]) {
     assert.ok(!send.includes(removed), `画板发送卡不再有：${removed}`);
   }
@@ -367,7 +367,7 @@ test("r49 画板：画布与上次预览本机保存、切页面常驻、发送�
   assert.deepEqual(last, { workflowId: "draw-1", snap: { sceneRev: "a:2:7", formSig: "{}" } });
   assert.equal(serializeLastPreview("", { sceneRev: "x", formSig: "y" }), "");
 
-  const { drawSendNotice } = await ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
+  const { drawSendNotice } = await ssrLoadModule("/src/features/draw/DrawSendCard.jsx");
   const base = { canActOnWorkflow: true, previewStale: false, hostReady: true, summaryAllowsSend: true, form: {} };
   assert.equal(drawSendNotice(base), null);
   assert.equal(drawSendNotice({ ...base, previewStale: true, hostReady: false }).id, "draw-stale-notice", "旧预览最优先");

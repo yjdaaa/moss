@@ -5,7 +5,7 @@ import { openTestPage, registerFixtureMount } from "./_harness.mjs";
 const { page, fixtureUrl, close } = await openTestPage();
 try {
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-    const { useDrawBoardIO } = await import("/src/components/draw/useDrawBoardIO.js");
+    const { useDrawBoardIO } = await import("/src/features/draw/useDrawBoardIO.js");
     const { extractSvgVectors } = await import("/src/shared/engrave/svgImport.js");
     const elements = [];
     const files = {};

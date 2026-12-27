@@ -233,7 +233,7 @@ test("本机摄像头临时参考底图不进入自动存档、快照差异或�
   assert.equal(drawTempReferenceChanged(before, afterRemove), false);
 
   // I13：延迟恢复远端画板且画布已有活跃临时底图时，过滤远端旧参考底图避免叠加两张底图
-  const persistSrc = readPageSource("components/draw/useDrawScenePersistence.js");
+  const persistSrc = readPageSource("features/draw/useDrawScenePersistence.js");
   assert.match(
     persistSrc,
     /liveTempRefs\.length\s*>\s*0[\s\S]*?filter\(\(el\)\s*=>\s*!isDrawReferenceElement\(el\)\)/,

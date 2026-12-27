@@ -367,8 +367,8 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
 
 test("SSR 组件核验：PreviewImage 图例开关、SendConfirmDialog 逐层及切割醒目渲染", async () => {
   const vite = await getViteSsrServer();
-  const { PreviewImage } = await vite.ssrLoadModule("/src/components/draw/PreviewImage.jsx");
-    const { SendConfirmDialog } = await vite.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+  const { PreviewImage } = await vite.ssrLoadModule("/src/features/draw/PreviewImage.jsx");
+    const { SendConfirmDialog } = await vite.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
 
     const singleHtml = renderToStaticMarkup(
       React.createElement(PreviewImage, {

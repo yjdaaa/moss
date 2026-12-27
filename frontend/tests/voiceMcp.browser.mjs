@@ -16,7 +16,7 @@ try {
     page.on('pageerror',error=>errors.push(error.message));
     page.on('dialog',async dialog=>{dialogs.push(dialog.message());await dialog.accept();});
     await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-      const { VoiceMcpCard } = await import('/src/components/VoiceMcpCard.jsx');
+      const { VoiceMcpCard } = await import('/src/features/voice/VoiceMcpCard.jsx');
       window.__TAURI__ = { core: { invoke: (command, args) => window.__fakeInvoke(command, args) } };
       createRoot(rootEl).render(React.createElement('main', { className: 'ob-page voice-page', style: { padding: 20, maxWidth: 1200, margin: 'auto' } }, React.createElement(VoiceMcpCard)));
     });

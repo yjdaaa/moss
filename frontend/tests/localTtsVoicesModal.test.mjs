@@ -26,7 +26,7 @@ test("语音中心本地合成模型包名称可点击打开语言包与本机�
   );
 
   // LocalModelsGroup 实现在 voice-builtin/ 下（2026-11-13 从 VoiceBuiltinCard.jsx 原样搬出）
-  const cardSrc = fs.readFileSync(path.join(SRC_DIR, "components/voice-builtin/LocalModelsGroup.jsx"), "utf8");
+  const cardSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LocalModelsGroup.jsx"), "utf8");
   assert.match(
     cardSrc,
     /className="voice-tts-model-trigger"[\s\S]*?onClick=\{\(\)\s*=>\s*setTtsVoicesModalModel\(model\)\}/,
@@ -39,14 +39,14 @@ test("语音中心本地合成模型包名称可点击打开语言包与本机�
   );
 
   // n129：没有的功能不显示——单音色模型不渲染音色栏、不支持调语速的模型不渲染语速框，“查看语言包与试听”挪到试听那一行
-  const settingsSrc = fs.readFileSync(path.join(SRC_DIR, "components/voice-builtin/LocalTtsSettings.jsx"), "utf8");
+  const settingsSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LocalTtsSettings.jsx"), "utf8");
   assert.match(settingsSrc, /\{isCloneModel && \(/, "离线声音克隆模型就近渲染参考 WAV 上传与原话框");
   assert.match(settingsSrc, /\{voices && \(\s*<label>/, "只有多音色模型才渲染音色栏");
   assert.match(settingsSrc, /\{!speedFixed && \(\s*<label>/, "支持调语速的模型才渲染语速框");
   assert.match(settingsSrc, /\{!voices && !isCloneModel && \([\s\S]*?查看语言包与试听/, "非克隆的单音色模型在试听那一行保留语言包入口");
   assert.doesNotMatch(settingsSrc, /只有一个音色/, "不再用一行灰字占位");
 
-  const modalSrc = fs.readFileSync(path.join(SRC_DIR, "components/LocalTtsVoicesModal.jsx"), "utf8");
+  const modalSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/LocalTtsVoicesModal.jsx"), "utf8");
   assert.match(modalSrc, /支持的语言包/, "弹窗须展示支持的语言包区块");
   // n130：没有的筛选不显示——一种语言不做语种筛选（语言卡只展示），一种性别不显示性别筛选，一个音色不显示筛选栏
   assert.match(modalSrc, /const canFilterLang = languages\.length > 1/);

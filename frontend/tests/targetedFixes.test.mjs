@@ -269,7 +269,7 @@ function extractFunctionBody(source, signaturePattern, label) {
 
 test("画板同步失败或恢复时更新独立告警，保留撤销清空等操作提示", async () => {
   const [{ useDrawScenePersistence }, { DrawStatus }] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/draw/useDrawScenePersistence.js"),
+    ssrServer.ssrLoadModule("/src/features/draw/useDrawScenePersistence.js"),
     ssrServer.ssrLoadModule("/src/features/draw/DrawStatus.jsx"),
   ]);
 
@@ -512,7 +512,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
     });
   }
 
-  const { shouldSyncAgentFormOnPoll } = await ssrServer.ssrLoadModule("/src/components/VoiceAgentCard.jsx");
+  const { shouldSyncAgentFormOnPoll } = await ssrServer.ssrLoadModule("/src/features/voice/VoiceAgentCard.jsx");
   const { loadWorkbenchPreviewUrl } = await ssrServer.ssrLoadModule("/src/pages/HomePage.jsx");
   const {
     parseThicknessList,
@@ -978,8 +978,8 @@ test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送
 
   // 4. SSR 行为测试：PreviewImage 渲染期不拼接 Date.now() 缓存破坏参数，重复渲染 src 完全稳定
   const [{ PreviewImage }, { SendConfirmDialog }] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/draw/PreviewImage.jsx"),
-    ssrServer.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx"),
+    ssrServer.ssrLoadModule("/src/features/draw/PreviewImage.jsx"),
+    ssrServer.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx"),
   ]);
   const previewHtml1 = renderToStaticMarkup(
     React.createElement(PreviewImage, { title: "刀路", url: "/preview?path=draw_stable.png" }),
@@ -1178,23 +1178,23 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.match(settings, /slotId="laser_feedback"/);
   assert.doesNotMatch(settings, /jev_api_key|jev_delete_api_key|jev_endpoint|\/api\/jev\/test|requestAiRegistryGoto/);
 
-  const homeCard = readFileSync(path.join(srcRoot, "components/VoiceHomeCard.jsx"), "utf8");
+  const homeCard = readFileSync(path.join(srcRoot, "features/voice/VoiceHomeCard.jsx"), "utf8");
   assert.match(homeCard, /media_text:\s*raw/, "家居媒体白名单须保留原始换行草稿，避免回车被实时吃掉");
 
-  const pluginsCard = readFileSync(path.join(srcRoot, "components/VoicePluginsCard.jsx"), "utf8");
+  const pluginsCard = readFileSync(path.join(srcRoot, "features/voice/VoicePluginsCard.jsx"), "utf8");
   assert.match(pluginsCard, /parseOptionalNumber\(config\.weather_latitude/, "天气经纬度编辑期保留文本，保存时再转数字，不吃小数点与负号");
 
-  const { default: VoiceSpeakerCard } = await ssrServer.ssrLoadModule("/src/components/VoiceSpeakerCard.jsx");
+  const { default: VoiceSpeakerCard } = await ssrServer.ssrLoadModule("/src/features/voice/VoiceSpeakerCard.jsx");
   const speakerHtml = renderToStaticMarkup(React.createElement(VoiceSpeakerCard, { active: false }));
   assert.match(speakerHtml, /<button[^>]*disabled=""[^>]*>开始三段登记<\/button>/, "无有效在线会话时声纹登记按钮默认禁用");
-  const speakerCard = readFileSync(path.join(srcRoot, "components/VoiceSpeakerCard.jsx"), "utf8");
+  const speakerCard = readFileSync(path.join(srcRoot, "features/voice/VoiceSpeakerCard.jsx"), "utf8");
   assert.match(speakerCard, /disabled=\{busy\|\|!activeTarget/, "声纹采集按钮须校验有效在线会话，防设备重连后假亮静默");
 
   const cameraPage = readFileSync(path.join(srcRoot, "pages/CameraPage.jsx"), "utf8");
   assert.match(cameraPage, /prefers-reduced-motion:\s*reduce/, "系统开启减弱动画时须单层替换画面，避免旧帧残留 DOM");
 
   // 1. SSR 行为测试：TwinStage3D 实机遥测 MPos/WPos 坐标不得二次叠加虚拟木牌偏置与缩放，离线推演才叠加
-  const { TwinStage3D } = await ssrServer.ssrLoadModule("/src/components/TwinStage3D.jsx");
+  const { TwinStage3D } = await ssrServer.ssrLoadModule("/src/features/twin/TwinStage3D.jsx");
   const offsetWorkspace = {
     xTravelMm: 100,
     yTravelMm: 100,
@@ -1449,7 +1449,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.doesNotMatch(matLab, /\/api\/ui\/serial-ports/, "材料实验室挂载不得自行拉取串口列表覆写全局已存串口");
 
   // 6. SSR 行为测试 + 浏览器 Web Audio / 麦克风生命周期结构不变量：BuiltinModelGroups
-  const { BuiltinModelGroups } = await ssrServer.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroups.jsx");
+  const { BuiltinModelGroups } = await ssrServer.ssrLoadModule("/src/features/voice/builtin/BuiltinModelGroups.jsx");
   const minimalBuiltinStatus = {
     running: true,
     registry_bindings: {
@@ -1475,7 +1475,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.ok(idleLlmSelect && !/\bdisabled(?:="")?/.test(idleLlmSelect[0]), "空闲时模型切换下拉框应可操作");
 
   // 结构不变量：「用麦克风试跑」依赖浏览器 AudioContext / navigator.mediaDevices.getUserMedia 与内部录音态，无纯 Node 运行时等价
-  const builtinCard = readFileSync(path.join(srcRoot, "components/voice-builtin/BuiltinModelGroups.jsx"), "utf8");
+  const builtinCard = readFileSync(path.join(srcRoot, "features/voice/builtin/BuiltinModelGroups.jsx"), "utf8");
   assert.match(builtinCard, /if \(micOpeningRef\.current\)/, "「用麦克风试跑」在系统授权弹窗期间须防双击重入");
   assert.match(builtinCard, /ctx\.state === "suspended"[\s\S]{0,80}ctx\.resume\(\)/, "新建 AudioContext 处于挂起态时须调用 resume()");
   assert.match(builtinCard, /stopMicSession\(true\)/, "切换模型来源与卸载时须中止在途录音与麦克风授权");
@@ -1578,7 +1578,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     { WorkbenchMonitorCard },
     authSession,
   ] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/draw/PreviewImage.jsx"),
+    ssrServer.ssrLoadModule("/src/features/draw/PreviewImage.jsx"),
     ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx"),
     ssrServer.ssrLoadModule("/src/shared/api/authSession.js"),
   ]);
@@ -1704,7 +1704,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
 
   // C-13 行为测试：LiveDebugTraces 点击「清空对话记录」实际弹出的确认框必须使用合法 warning + danger + defaultFocus=cancel
   const [{ LiveDebugTraces }, appDialog] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/voice-builtin/LiveDebugTraces.jsx"),
+    ssrServer.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
     ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const traceStatus = {
@@ -1747,7 +1747,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   }
 
   // Round-1 行为测试：DrawMaterialCard 仅表面通用材料隐藏厚度选择框，常规材料显示厚度选择框
-  const { DrawMaterialCard } = await ssrServer.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
+  const { DrawMaterialCard } = await ssrServer.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
   const drawMatBaseProps = {
     panel: "material",
     updateForm: () => {},
@@ -1905,10 +1905,10 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   for (const rel of [
     "features/voice/useVoiceSettings.js",
     "features/voice/useApprovalHistory.js",
-    "components/VoiceFirmwareCard.jsx",
-    "components/VoiceWakeWordCard.jsx",
-    "components/VoiceAgentCard.jsx",
-    "components/VoiceHomeApprovalCard.jsx",
+    "features/voice/VoiceFirmwareCard.jsx",
+    "features/voice/VoiceWakeWordCard.jsx",
+    "features/voice/VoiceAgentCard.jsx",
+    "features/voice/VoiceHomeApprovalCard.jsx",
   ]) {
     const s = readFileSync(path.join(srcRoot, rel), "utf8");
     assert.match(s, /SeqRef\.current/, `${rel} 须有单调序号守卫防乱序覆盖`);

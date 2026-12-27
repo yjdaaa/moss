@@ -553,14 +553,14 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
     const { refreshDesktopSession } = await import("/src/shared/api/authSession.js");
     await refreshDesktopSession();
     const h = React.createElement;
-    const { BuiltinModelGroups } = await import("/src/components/voice-builtin/BuiltinModelGroups.jsx");
-    const { LocalModelsGroup } = await import("/src/components/voice-builtin/LocalModelsGroup.jsx");
-    const { BuiltinJevGroup } = await import("/src/components/voice-builtin/BuiltinJevGroup.jsx");
-    const { SchemeCardsSection } = await import("/src/components/voice-builtin/SchemeCardsSection.jsx");
-    const { useBuiltinStatus } = await import("/src/components/voice-builtin/useBuiltinStatus.js");
+    const { BuiltinModelGroups } = await import("/src/features/voice/builtin/BuiltinModelGroups.jsx");
+    const { LocalModelsGroup } = await import("/src/features/voice/builtin/LocalModelsGroup.jsx");
+    const { BuiltinJevGroup } = await import("/src/features/voice/builtin/BuiltinJevGroup.jsx");
+    const { SchemeCardsSection } = await import("/src/features/voice/builtin/SchemeCardsSection.jsx");
+    const { useBuiltinStatus } = await import("/src/features/voice/builtin/useBuiltinStatus.js");
     const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
     const { VoiceGroup } = await import("/src/components/VoiceLayout.jsx");
-    const { default: VoiceVisionCard } = await import("/src/components/VoiceVisionCard.jsx");
+    const { default: VoiceVisionCard } = await import("/src/features/voice/VoiceVisionCard.jsx");
     const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
     const { KeyManagerDrawer } = await import("/src/components/ai/KeyManagerDrawer.jsx");
     function Harness() {

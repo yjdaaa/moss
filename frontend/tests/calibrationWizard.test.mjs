@@ -153,7 +153,7 @@ test("确认框里说明向导测试图案（切缝会切穿材料）", () => {
 });
 
 test("标定向导面板：列出六步、当前步骤展开、只读时不给操作按钮", async () => {
-  const { CalibrationWizard } = await ssrLoadModule("/src/components/CalibrationWizard.jsx");
+  const { CalibrationWizard } = await ssrLoadModule("/src/features/materials/CalibrationWizard.jsx");
     const render = (props) =>
       renderToStaticMarkup(
         React.createElement(CalibrationWizard, {

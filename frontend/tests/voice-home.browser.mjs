@@ -9,7 +9,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (dialog) => dialog.accept());
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-    const { default: Card } = await import('/src/components/VoiceHomeCard.jsx');
+    const { default: Card } = await import('/src/features/voice/VoiceHomeCard.jsx');
     createRoot(rootEl).render(React.createElement(Card));
   });
   await page.addInitScript(() => {

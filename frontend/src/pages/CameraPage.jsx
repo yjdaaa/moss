@@ -43,7 +43,7 @@ import { useMjpegCamera } from "../features/camera/useMjpegCamera.js";
 import { useVoiceCameraAccess } from "../features/camera/useVoiceCameraAccess.js";
 import { useVoiceUsbWatch } from "../features/camera/useVoiceUsbWatch.js";
 import { useXiaozhiCapture } from "../features/camera/useXiaozhiCapture.js";
-import { VoiceCameraPreferences, VoiceCameraSwitch } from "../components/VoiceCameraAccess.jsx";
+import { VoiceCameraPreferences, VoiceCameraSwitch } from "../features/camera/VoiceCameraAccess.jsx";
 import {
   CAMERA_SOURCE_MJPEG,
   CAMERA_SOURCE_USB,

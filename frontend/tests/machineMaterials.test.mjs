@@ -277,8 +277,8 @@ test("保存位置默认项与校验规则、set/clear 载荷构造", () => {
 
 test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏按钮、弹窗单选未选禁保存、工作台来源与中间调", async () => {
   const server = await getViteSsrServer();
-  const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
-    const { MaterialSaveTargetModal } = await server.ssrLoadModule("/src/components/material-lab/MaterialSaveTargetModal.jsx");
+  const { LabParamsPanel } = await server.ssrLoadModule("/src/features/materials/lab/LabParamsPanel.jsx");
+    const { MaterialSaveTargetModal } = await server.ssrLoadModule("/src/features/materials/lab/MaterialSaveTargetModal.jsx");
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMaterialCard.jsx");
     const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx");
@@ -440,7 +440,7 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     }
 
     const targetModalSrc = readFileSync(
-      path.join(FRONTEND_ROOT, "src/components/material-lab/MaterialSaveTargetModal.jsx"),
+      path.join(FRONTEND_ROOT, "src/features/materials/lab/MaterialSaveTargetModal.jsx"),
       "utf8",
     );
     assert.match(targetModalSrc, /createPortal\(content,\s*document\.body\)/);
@@ -695,7 +695,7 @@ test("F13：LabParamsPanel 打开弹窗带 line_interval_mm，选只改这台机
   };
 
   try {
-    const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
+    const { LabParamsPanel } = await server.ssrLoadModule("/src/features/materials/lab/LabParamsPanel.jsx");
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
 
     // 1) LabParamsPanel 点击“管理材料”打开弹窗必须带上 line_interval_mm

@@ -87,7 +87,7 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     "components/MaterialModal.jsx",
     "components/AuthModal.jsx",
     "components/CloseConfirmModal.jsx",
-    "components/LocalTtsVoicesModal.jsx",
+    "features/voice/LocalTtsVoicesModal.jsx",
     "components/ApprovalCenter.jsx",
     "components/AiPreviewCenter.jsx",
     "components/VoiceDeviceAllowModal.jsx",
@@ -140,7 +140,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
     const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
-    const { LocalTtsVoicesModal } = await server.ssrLoadModule("/src/components/LocalTtsVoicesModal.jsx");
+    const { LocalTtsVoicesModal } = await server.ssrLoadModule("/src/features/voice/LocalTtsVoicesModal.jsx");
 
     // 验证多层模态叠加时仅最顶层遮罩命中 isTopmostModalBackdrop
     const matBackdrop = { z: "110", inObMain: false, closest: () => null };
@@ -277,7 +277,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     } = await server.ssrLoadModule("/src/components/VoiceDeviceAllowModal.jsx");
     const { AUTO_ALLOW_DEVICES_CONFIRM_TEXT } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     const builtinDevicesSrc = fs.readFileSync(
-      path.join(SRC_DIR, "components/voice-builtin/BuiltinDevicesPanel.jsx"),
+      path.join(SRC_DIR, "features/voice/builtin/BuiltinDevicesPanel.jsx"),
       "utf8",
     );
     assert.match(
@@ -504,7 +504,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
 
 test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按钮，已撤销设备默认折叠在底部并保留重新允许", async () => {
   const server = await getViteSsrServer();
-  const { BuiltinDevicesPanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinDevicesPanel.jsx");
+  const { BuiltinDevicesPanel } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinDevicesPanel.jsx");
     const status = {
       running: true,
       mode: "chat",
@@ -558,7 +558,7 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
   assert.match(css, /\.btn-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;[^}]*padding:\s*0;/s, "纯图标按钮应使用低权重 .btn-icon");
   assert.match(css, /\.camera-banner\s*\{[^}]*flex-direction:\s*row;/s, ".camera-banner 须显式横排以免被 .ob-card 覆盖为纵排");
 
-  const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "components/voice-builtin/LiveDebugTraces.jsx"), "utf8");
+  const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");
   assert.match(tracesSrc, /<label className="voice-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的 .voice-check 中");
   assert.match(tracesSrc, /className="voice-debug-text"/, "对话正文须包裹 .voice-debug-text 防长文折行错位");
   assert.match(tracesSrc, /voice-tag/, "对话记录标题栏胶囊须使用统一高度 .voice-tag");

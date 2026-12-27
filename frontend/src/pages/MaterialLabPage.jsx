@@ -11,7 +11,7 @@ import {
 import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { FoldHeader } from "../components/FoldHeader.jsx";
-import { CalibrationWizard } from "../components/CalibrationWizard.jsx";
+import { CalibrationWizard } from "../features/materials/CalibrationWizard.jsx";
 import { readWizardState, writeWizardState } from "../features/materials/calibrationWizard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
@@ -20,13 +20,13 @@ import {
   resolveMaterialLabSelection,
   resolveMatrixModeParams,
 } from "../features/materials/materialLabState.js";
-import { readLocalSafe, writeLocalSafe } from "../components/material-lab/labStorage.js";
-import { LabLibraryPanel } from "../components/material-lab/LabLibraryPanel.jsx";
-import { LabParamsPanel } from "../components/material-lab/LabParamsPanel.jsx";
-import { LabMatrixSettings } from "../components/material-lab/LabMatrixSettings.jsx";
-import { LabConnectionBar } from "../components/material-lab/LabConnectionBar.jsx";
-import { LabMatrixGrid } from "../components/material-lab/LabMatrixGrid.jsx";
-import { MaterialSaveTargetModal } from "../components/material-lab/MaterialSaveTargetModal.jsx";
+import { readLocalSafe, writeLocalSafe } from "../features/materials/lab/labStorage.js";
+import { LabLibraryPanel } from "../features/materials/lab/LabLibraryPanel.jsx";
+import { LabParamsPanel } from "../features/materials/lab/LabParamsPanel.jsx";
+import { LabMatrixSettings } from "../features/materials/lab/LabMatrixSettings.jsx";
+import { LabConnectionBar } from "../features/materials/lab/LabConnectionBar.jsx";
+import { LabMatrixGrid } from "../features/materials/lab/LabMatrixGrid.jsx";
+import { MaterialSaveTargetModal } from "../features/materials/lab/MaterialSaveTargetModal.jsx";
 import { useCurrentMachine } from "../features/materials/useCurrentMachine.js";
 import { useMaterialLibrary } from "../features/materials/useMaterialLibrary.js";
 import { useMaterialCell } from "../features/materials/useMaterialCell.js";

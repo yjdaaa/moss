@@ -893,7 +893,7 @@ test("【安全】useDrawJob：说不准的任务重新开刻成功后，接着�
 
 test("pollDisplayData：启动编号已确认结束时，展示状态与停止轮询用同一份，不再显示发送中", async () => {
   const { applyJobPoll, pollDisplayData } = await ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
-  const { isDrawJobActive } = await ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
+  const { isDrawJobActive } = await ssrLoadModule("/src/features/draw/DrawSendCard.jsx");
   const data = {
     success: true,
     result: {

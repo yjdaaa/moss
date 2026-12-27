@@ -537,7 +537,7 @@ try {
         const [{ default: { createRoot } }, { default: React }, { ProcessTraceSection }] = await Promise.all([
           import("/@id/react-dom/client"),
           import("/@id/react"),
-          import("/src/components/ProcessTraceSection.jsx"),
+          import("/src/features/settings/ProcessTraceSection.jsx"),
         ]);
         const mount = document.createElement("div");
         mount.id = "remote-process-trace-test";

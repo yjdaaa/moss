@@ -564,7 +564,7 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
   assert.deepEqual(summaryDisplayWarnings(summary), [speedWarn]);
   assert.ok(aiPreviewNotes({ artifacts: { warnings: [speedWarn] } }).includes(speedWarn));
 
-  const { SendConfirmDialog } = await ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+  const { SendConfirmDialog } = await ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
   const html = renderToStaticMarkup(
     React.createElement(SendConfirmDialog, {
       summary,
@@ -926,7 +926,7 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   const monitor = readPageSource("components/workbench/WorkbenchMonitorCard.jsx");
   const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
   assert.match(panel, /connectionStatus=\{connectionStatus\}/, "工作台要把连接状态交给对位面板");
-  const drawSend = readPageSource("components/draw/DrawSendCard.jsx");
+  const drawSend = readPageSource("features/draw/DrawSendCard.jsx");
   const drawReg = drawSend.slice(drawSend.indexOf("registration={canActOnWorkflow ? {"), drawSend.indexOf("} : null} />"));
   assert.match(drawReg, /\n\s+connectionStatus,/, "画板要把连接状态交给对位面板");
   assert.match(drawReg, /disabled: busy \|\| previewStale \|\| jobActive \|\| externalBusy,/);

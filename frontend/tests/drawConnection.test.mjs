@@ -289,7 +289,7 @@ test("#16/#17 画板派生预览沿用原快照、拦截过期采用，且严格
   const { readFileSync } = await import("node:fs");
   const { readPageSource } = await import("./pageSource.mjs");
   const drawPageSrc = readPageSource("pages/DrawPage.jsx");
-  const drawSendCardSrc = readFileSync(new URL("../src/components/draw/DrawSendCard.jsx", import.meta.url), "utf8");
+  const drawSendCardSrc = readFileSync(new URL("../src/features/draw/DrawSendCard.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(drawPageSrc, /setSceneRev\(revSnapshot\)/, "异步导出画板后不得回写旧 sceneRev 盖掉实时改动");
   assert.match(drawPageSrc, /isApprovalRequiredResponse\(res\)/, "画板发送前必须识别 202 待审批");
   assert.match(drawSendCardSrc, /disabled=\{busy \|\| previewStale \|\| jobActive\}/, "画板预览过期时必须禁用反馈调参");

@@ -1,6 +1,6 @@
 import { useVoiceNavigation } from "./useVoiceNavigation.js";
 import React, { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { useBuiltinStatus } from "../../components/voice-builtin/useBuiltinStatus.js";
+import { useBuiltinStatus } from "./builtin/useBuiltinStatus.js";
 import { useVoiceSettings } from "./useVoiceSettings.js";
 
 const Settings = createContext(null);

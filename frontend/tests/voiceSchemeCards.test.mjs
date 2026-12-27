@@ -339,7 +339,7 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { SchemeCardsSection } = await ssrLoadModule(
-    "/src/components/voice-builtin/SchemeCardsSection.jsx",
+    "/src/features/voice/builtin/SchemeCardsSection.jsx",
   );
     const html = renderToStaticMarkup(
       React.createElement(SchemeCardsSection, {

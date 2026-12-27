@@ -514,7 +514,7 @@ test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不
 
   // 5) DrawMaterialCard SSR：图片 + 切割层必须同时显示切割设置与光栅扫描设置
   const server = await getViteSsrServer();
-  const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
+  const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
     const renderCard = (extra = {}) =>
       renderToStaticMarkup(
         React.createElement(DrawMaterialCard, {
@@ -704,7 +704,7 @@ test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜�
 
   // 4. SSR 验证 DrawLayersPanel 渲染无推荐提示、表面禁切提示、已手动改徽标与恢复推荐按钮
   const server = await getViteSsrServer();
-  const { DrawLayersPanel } = await server.ssrLoadModule("/src/components/draw/DrawLayersPanel.jsx");
+  const { DrawLayersPanel } = await server.ssrLoadModule("/src/features/draw/DrawLayersPanel.jsx");
     const membership = resolveDrawLayersMembership(state, SAMPLE_ELEMENTS);
     const html = renderToStaticMarkup(
       React.createElement(DrawLayersPanel, {

@@ -135,8 +135,8 @@ async function renderJevAfterStatus(JevSettingsSection, props, statusPayload) {
 
 test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t) => {
   await withSsrServer(async (server) => {
-    const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
-    const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
+    const { LabParamsPanel } = await server.ssrLoadModule("/src/features/materials/lab/LabParamsPanel.jsx");
+    const { LabMatrixSettings } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixSettings.jsx");
     const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { FoldHeader } = await server.ssrLoadModule("/src/components/FoldHeader.jsx");
@@ -149,7 +149,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/components/OriginBadge.jsx");
     const { WorkbenchTextTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx");
     const { WorkbenchImageTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchImageTool.jsx");
-    const { SendConfirmDialog } = await server.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+    const { SendConfirmDialog } = await server.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
     const { AppDialogHost } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
     const { DEFAULT_IMAGE_EXTRAS, workbenchConfirmSendPrompt } = await server.ssrLoadModule("/src/shared/engrave/workbenchParams.js");
     const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/ui/appDialog.js");
@@ -458,7 +458,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(jevVoiceHtml, /Jev 加工反馈判断/);
     assert.doesNotMatch(jevVoiceHtml, /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/);
 
-    for (const rel of ["components/PhoneLinkSection.jsx", "components/ExportSettingsSection.jsx", "components/ProcessTraceSection.jsx"]) {
+    for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx", "features/settings/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.match(src, /<FoldHeader[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }
@@ -643,7 +643,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.doesNotMatch(drawSrc, /<main\s+className="app-shell/);
 
     // 5. 选择框、顶栏待审批提醒胶囊、底部抽屉可折叠与加工内容按钮对齐
-    const localModelsSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LocalModelsGroup.jsx"), "utf8");
+    const localModelsSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LocalModelsGroup.jsx"), "utf8");
     const consoleSrc = readFileSync(path.join(srcRoot, "components/ConsoleDrawer.jsx"), "utf8");
 
     assert.match(localModelsSrc, /<SchemeCardsSection/, "本地模型顶部统一由 SchemeCardsSection 提供整套方案切换");
@@ -674,7 +674,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
     await t.test("回归 6–7：校准矩阵状态与全站能力门禁", async () => {
     const twinHtml = getTwinHtml();
-    const { LabMatrixGrid, matrixStatusLabel } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
+    const { LabMatrixGrid, matrixStatusLabel } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixGrid.jsx");
     assert.equal(matrixStatusLabel("cancelled"), "已取消", "F3：cancelled 仅显示已取消，不宣称硬件已停止");
     assert.equal(matrixStatusLabel("canceled"), "已取消");
     assert.equal(matrixStatusLabel("failed"), "未完成 / 失败", "F3：failed 显示未完成 / 失败");
@@ -720,10 +720,10 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     for (const rel of [
       "components/FillOptionsPanel.jsx",
-      "components/VoiceAgentCard.jsx",
-      "components/VoiceHomeCard.jsx",
-      "components/VoiceHomeApprovalCard.jsx",
-      "components/VoiceContextCard.jsx",
+      "features/voice/VoiceAgentCard.jsx",
+      "features/voice/VoiceHomeCard.jsx",
+      "features/voice/VoiceHomeApprovalCard.jsx",
+      "features/voice/VoiceContextCard.jsx",
     ]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.doesNotMatch(src, /className="btn-ghost"|className="btn-link"/, `${rel} 不得遗留缺 .btn 基类或未定义的 .btn-link 类名`);
@@ -731,7 +731,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const voicePageSrc = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
     assert.match(voicePageSrc, /<VoiceMcpCard defaultOpen=\{false\} active \/>/);
     assert.match(voicePageSrc, /<VoiceAgentCard\s+active\s+strictEnabled=\{[^}]+\}\s+onEnableStrict=\{toggleStrict\}\s*\/>/);
-    const agentSrc = readFileSync(path.join(srcRoot, "components/VoiceAgentCard.jsx"), "utf8");
+    const agentSrc = readFileSync(path.join(srcRoot, "features/voice/VoiceAgentCard.jsx"), "utf8");
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 
     // 7. 2026-11-26 全站能力门禁：没有的功能不显示，有的才显示
@@ -873,8 +873,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     await t.test("回归 8–9：画板行程联动、取消/续雕门禁、焦点循环与网格排版", async () => {
     const imgToolHtml = getImgToolHtml();
     const readyJogHtml = getReadyJogHtml();
-    const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
-    const { DrawSendCard } = await server.ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
+    const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
+    const { DrawSendCard } = await server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx");
     const { resolveModalTabWrap } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
 
     const drawMat220Html = renderToStaticMarkup(
@@ -1031,7 +1031,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(runningSendHtml, /id="draw-cancel-job-btn"[\s\S]*?取消任务/, "运行态显示取消任务按钮");
     assert.doesNotMatch(runningSendHtml, /id="draw-resume-send-btn"/);
 
-    const { isDrawJobActive } = await server.ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
+    const { isDrawJobActive } = await server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx");
     const cancelledSendHtml = renderToStaticMarkup(
       React.createElement(DrawSendCard, {
         ...baseSendProps,
@@ -1251,7 +1251,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
     await t.test("回归 10–13：跨页排版、可见性上下文、F4/F7 护栏", async () => {
     const twinPeripheralsHtml = getTwinPeripheralsHtml();
-    const { BuiltinServicePanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx");
+    const { BuiltinServicePanel } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx");
     const { voiceBindingSummary } = await server.ssrLoadModule("/src/voiceState/sections.js");
     const svcOtaHtml = renderToStaticMarkup(
       React.createElement(BuiltinServicePanel, {
@@ -1306,7 +1306,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     );
     assert.match(closedGroupHtml, /data-vis="false"/, "折叠的 VoiceGroup 向子树暴露 visible=false");
 
-    const { BuiltinModelGroup } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+    const { BuiltinModelGroup } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinModelGroup.jsx");
     const renderBinding = (voice_llm) => renderToStaticMarkup(React.createElement(BuiltinModelGroup, {
       section: "llm", builtin: { status: { registry_bindings: { voice_llm } } },
     }));
@@ -1346,14 +1346,14 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
 
     // 12. 体检审查补充：分组/折叠框收起停麦与不开播、材料矩阵确认后重查过期
-    const benchRecSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/BenchRecordingsSection.jsx"), "utf8");
+    const benchRecSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/BenchRecordingsSection.jsx"), "utf8");
     assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
     assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
-    const aiBenchSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/AiBenchAssistantCard.jsx"), "utf8");
+    const aiBenchSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/AiBenchAssistantCard.jsx"), "utf8");
     assert.match(aiBenchSrc, /onToggle=\{\(e\)\s*=>\s*setAdvancedOpen\(Boolean\(e\.currentTarget\.open\)\)\}/);
     assert.match(aiBenchSrc, /<BenchRecordingsSection builtin=\{builtin\} active=\{Boolean\(active && advancedOpen\)\} \/>/);
 
-    const tracesSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LiveDebugTraces.jsx"), "utf8");
+    const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");
     assert.match(tracesSrc, /if \(!surfaceVisible\)\s*\{\s*pendingAutoPlayKeyRef\.current = "";\s*return;\s*\}/, "收起状态下禁止自动开播录音");
 
     const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");

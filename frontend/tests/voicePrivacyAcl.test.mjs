@@ -81,7 +81,7 @@ test("n67：敏感语音设置只授权给主窗口，通配 / 远程 default ca
 });
 
 test("私密设置只在对应的内置服务页面挂载", () => {
-  const main = frontend("src/features/voice/PrivacyPages.jsx") + frontend("src/features/voice/ExtensionPages.jsx") + frontend("src/components/VoiceHomeCard.jsx");
+  const main = frontend("src/features/voice/PrivacyPages.jsx") + frontend("src/features/voice/ExtensionPages.jsx") + frontend("src/features/voice/VoiceHomeCard.jsx");
   for (const card of ["<VoiceContextCard", "<VoicePluginsCard", "<VoiceSpeakerCard", "<VoiceHomeCard", "<VoiceHomeApprovalCard"]) {
     assert.match(main, new RegExp(card), card);
   }
@@ -89,14 +89,14 @@ test("私密设置只在对应的内置服务页面挂载", () => {
   assert.match(page, /blocked = mode === "official" && !officialPages\.has\(section\)/);
   assert.doesNotMatch(page.match(/const officialPages = .*/)[0], /priv|home|chat|who/);
   assert.match(page, /blocked[\s\S]*?需要切换[\s\S]+?: <Page /);
-  assert.match(frontend("src/components/VoiceFirmwareCard.jsx"), /useVoiceSurfaceVisible\(\)/, "固件卡收起或切走标签时暂停后台轮询");
+  assert.match(frontend("src/features/voice/VoiceFirmwareCard.jsx"), /useVoiceSurfaceVisible\(\)/, "固件卡收起或切走标签时暂停后台轮询");
   assert.doesNotMatch(frontend("src/features/voice/ExtensionPages.jsx"), /VoiceContextCard|VoiceHomeApprovalCard|VoiceSpeakerCard/);
   assert.equal(frontendExists("src/components/VoiceMemoryCard.jsx"), false, "薄壳 VoiceMemoryCard 已删除");
   assert.doesNotMatch(frontend("src/pages/VoicePage.jsx"), /VoiceContextCard|contextManage|contextPickFolder/, "长期记忆不挂到整页顶层");
 });
 
 test("单台硬件页带设备标识进入唤醒词、画风与固件，推送前仍逐台确认", () => {
-  assert.match(frontend("src/components/VoiceWakeWordCard.jsx"), /useVoiceSurfaceVisible\(\)/, "收起或切走标签时暂停后台轮询");
+  assert.match(frontend("src/features/voice/VoiceWakeWordCard.jsx"), /useVoiceSurfaceVisible\(\)/, "收起或切走标签时暂停后台轮询");
   const page = frontend("src/pages/VoicePage.jsx");
   const display = frontend("src/features/voice/DisplayPages.jsx");
   const devices = frontend("src/features/voice/HardwarePages.jsx");
@@ -107,15 +107,15 @@ test("单台硬件页带设备标识进入唤醒词、画风与固件，推送�
   for (const name of ["wake", "fw", "face"]) assert.ok(devices.includes('go("' + name + '", id)'));
   assert.match(devices, /<DeviceRange device=\{device\}[^>]*field="volume"/);
   assert.match(devices, /state\.sendDeviceControl\(device, "set_" \+ field/);
-  assert.match(frontend("src/components/VoiceBuiltinCard.jsx"), /export \{ BuiltinDevicesPanel \} from "\.\/voice-builtin\/BuiltinDevicesPanel\.jsx"/);
-  const builtinCard = frontend("src/components/voice-builtin/BuiltinDevicesPanel.jsx");
+  assert.match(frontend("src/features/voice/VoiceBuiltinCard.jsx"), /export \{ BuiltinDevicesPanel \} from "\.\/builtin\/BuiltinDevicesPanel\.jsx"/);
+  const builtinCard = frontend("src/features/voice/builtin/BuiltinDevicesPanel.jsx");
   const devicesPanel =builtinCard.split("export function BuiltinDevicesPanel")[1].split("\nexport function ")[0];
   assert.match(devicesPanel, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
   assert.match(devicesPanel, /useVoiceDevice\(\{ builtin \}\)/);
   assert.match(builtinCard.split("export function BuiltinDevicesPanel")[0], /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
   // n213 ④：推送入口收拢到 voice-builtin/devicePush.js：每台设备先弹自己的确认框，确认后才带 confirmed: true 调后端；
   // 唤醒词卡的“应用到设备”、行内“推送…”、副屏预览一键刷入、固件推送都只经这两个函数，不另写不确认的推送路径
-  const push = frontend("src/components/voice-builtin/devicePush.js");
+  const push = frontend("src/features/voice/builtin/devicePush.js");
   const wakePush = push.split("export async function pushWakeWordToDevice")[1].split("export function firmwareOfferText")[0];
   assert.ok(wakePush.indexOf("showConfirm(") >= 0 && wakePush.indexOf("showConfirm(") < wakePush.indexOf("wakewordManage("), "唤醒词推送前逐台确认");
   assert.match(wakePush, /if \(!ok\) return null;/);
@@ -124,13 +124,13 @@ test("单台硬件页带设备标识进入唤醒词、画风与固件，推送�
   assert.ok(fwPush.indexOf("showConfirm(") >= 0 && fwPush.indexOf("showConfirm(") < fwPush.indexOf("firmwareManage("), "固件推送前逐台确认");
   assert.match(fwPush, /defaultFocus: "cancel"/);
   assert.match(fwPush, /confirmed: true/);
-  for (const rel of ["src/components/VoiceWakeWordCard.jsx", "src/components/voice-builtin/DevicePushPanel.jsx", "src/components/voice-builtin/BuiltinScreenPreview.jsx"]) {
+  for (const rel of ["src/features/voice/VoiceWakeWordCard.jsx", "src/features/voice/builtin/DevicePushPanel.jsx", "src/features/voice/builtin/BuiltinScreenPreview.jsx"]) {
     assert.doesNotMatch(frontend(rel), /wakewordManage\(\{[^}]*action: "push"/, `${rel} 不直接调推送，必须经 pushWakeWordToDevice`);
   }
-  assert.doesNotMatch(frontend("src/components/voice-builtin/DevicePushPanel.jsx"), /firmwareManage\(/, "固件推送只经 offerFirmwareToDevice");
-  assert.match(frontend("src/components/VoiceWakeWordCard.jsx"), /pushWakeWordToDevice\(/);
-  assert.doesNotMatch(frontend("src/components/VoiceFirmwareCard.jsx"), /action: "offer"/, "固件卡不再自带推送路径");
-  const wakeCard = frontend("src/components/VoiceWakeWordCard.jsx");
+  assert.doesNotMatch(frontend("src/features/voice/builtin/DevicePushPanel.jsx"), /firmwareManage\(/, "固件推送只经 offerFirmwareToDevice");
+  assert.match(frontend("src/features/voice/VoiceWakeWordCard.jsx"), /pushWakeWordToDevice\(/);
+  assert.doesNotMatch(frontend("src/features/voice/VoiceFirmwareCard.jsx"), /action: "offer"/, "固件卡不再自带推送路径");
+  const wakeCard = frontend("src/features/voice/VoiceWakeWordCard.jsx");
   assert.doesNotMatch(wakeCard, /Promise\.all\([^)]*pushWakeWordToDevice/, "唤醒词多台推送必须串行逐台等确认，不能并发");
   const native = desktop("src/voice_builtin.rs");
   const firmwareImport = fnBody(native, "voice_firmware_import");
@@ -145,14 +145,14 @@ test("n67：全局审批卡的家居控制改为跳到语音中心家居审批�
   assert.match(center, /requestVoiceGoto\(\{ group: "home-approvals" \}\)/);
   assert.doesNotMatch(center, /openPrivateSettings/);
   assert.match(frontend("src/shared/lib/voiceRoutePaths.js"), /"home-approvals": "home"/);
-  assert.match(frontend("src/components/VoiceHomeCard.jsx"), /id="home-approvals"[\s\S]*<VoiceHomeApprovalCard/);
+  assert.match(frontend("src/features/voice/VoiceHomeCard.jsx"), /id="home-approvals"[\s\S]*<VoiceHomeApprovalCard/);
 });
 
 test("NV15 historical file picker is native read-only", () => {
   const native = desktop("src/voice_builtin.rs");
   assert.match(desktop("src/lib.rs"), /voice_builtin::voice_home_backup_audit/);
   assert.match(frontend("src/shared/voice/voiceApi.js"), /homeBackupAudit: \(\) => invokeVoice\("voice_home_backup_audit"\)/);
-  assert.match(frontend("src/components/VoiceHomeCard.jsx"), /选择历史备份文件并审计/);
+  assert.match(frontend("src/features/voice/VoiceHomeCard.jsx"), /选择历史备份文件并审计/);
   const fn = fnBody(native, "voice_home_backup_audit");
   assert.match(fn, /blocking_pick_file\(\)/);
   assert.match(fn, /audit_selected_file\(&path\)/);
@@ -209,10 +209,10 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
 
   assert.match(frontend("src/shared/voice/voiceApi.js"), /benchRecordingsManage: \(input\) => invokeVoice\("voice_bench_recordings_manage", \{ input \}\)/);
 
-  const servicePanel = frontend("src/components/voice-builtin/BuiltinServicePanel.jsx");
+  const servicePanel = frontend("src/features/voice/builtin/BuiltinServicePanel.jsx");
   assert.doesNotMatch(servicePanel, /voice-debug-inject-switch/, "VD6：调试注入开关不再显示在服务页");
 
-  const aiHub = frontend("src/components/voice-builtin/AiBenchAssistantCard.jsx");
+  const aiHub = frontend("src/features/voice/builtin/AiBenchAssistantCard.jsx");
   assert.match(aiHub, /id="ai-bench-hub"/);
   assert.match(aiHub, /title="AI 联调与测试"/);
   assert.match(aiHub, /const isBuiltin = mode === "builtin"/, "LD：语音联调子块仅在 builtin 模式下展示");
@@ -222,7 +222,7 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(aiHub, /<LaserBenchSection/, "LD：激光雕刻机测试子块接入 AI 联调与测试分组");
   assert.doesNotMatch(aiHub, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障，不在 AI 联调与测试单独展示");
 
-  const liveTraces = frontend("src/components/voice-builtin/LiveDebugTraces.jsx");
+  const liveTraces = frontend("src/features/voice/builtin/LiveDebugTraces.jsx");
   assert.match(liveTraces, /voiceApi\.asrCorpusManage\(/, "对话记录与排障复用主窗口受控命令读写过程记录真值、问题标记与录音");
   assert.match(liveTraces, /action:\s*"trace_mark_issue"/, "n151：标问题经主窗口 ACL 命令 voice_asr_corpus_manage 落盘");
   assert.match(liveTraces, /action:\s*"trace_unmark_issue"/, "n151：取消标记经主窗口 ACL 命令 voice_asr_corpus_manage 处理");
@@ -247,7 +247,7 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   const runtime = frontend("src/features/voice/VoiceRuntimeProvider.jsx");
   assert.match(runtime, /active = enabled &&/);
   assert.match(runtime, /active && \(settings.mode === "builtin" \|\| onAdvanced\)/, "官方小智模式下只在高级页轮询本机 AI 测试状态");
-  assert.match(frontend("src/components/voice-builtin/useBuiltinStatus.js"), /if \(!document.hidden\) void pollTick\(\)/);
+  assert.match(frontend("src/features/voice/builtin/useBuiltinStatus.js"), /if \(!document.hidden\) void pollTick\(\)/);
 });
 
 test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 且固定后端来源，通知与 Info.plist 对齐", async () => {
@@ -277,7 +277,7 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
     assert.ok(guardAt > 0 && runAt > guardAt, `${command} 须在入口首行固定主窗口来源后再调用 imp::run`);
     assert.match(body, /#\[cfg\(mobile\)\]\s*let result = desktop_only\(/, `${command} 须显式处理 mobile 分支`);
   }
-  const aiBenchCard = frontend("src/components/voice-builtin/AiBenchAssistantCard.jsx");
+  const aiBenchCard = frontend("src/features/voice/builtin/AiBenchAssistantCard.jsx");
   assert.match(aiBenchCard, /voice-debug-camera-view-grant-btn/, "桌面主窗口卡片须提供「允许 AI 看下一张照片」按钮");
   assert.match(aiBenchCard, /允许 AI 看下一张照片/);
   assert.match(aiBenchCard, /voiceApi\.debugCameraViewGrant\(/);
@@ -434,8 +434,8 @@ test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍
 
   try {
     const [{ default: VoiceWakeWordCard }, { default: VoiceFirmwareCard }] = await Promise.all([
-      server.ssrLoadModule("/src/components/VoiceWakeWordCard.jsx"),
-      server.ssrLoadModule("/src/components/VoiceFirmwareCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceWakeWordCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceFirmwareCard.jsx"),
     ]);
 
     let surfaceVisible = true;

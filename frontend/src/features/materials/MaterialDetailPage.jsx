@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Grid3X3, Layers, Plus, Trash2 } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { writeLocalSafe } from "../../components/material-lab/labStorage.js";
+import { writeLocalSafe } from "./lab/labStorage.js";
 import {
   LIBRARY_NOT_READY_REASON,
   isSurfaceKey,

@@ -611,10 +611,6 @@
       "kind": "prod",
       "max_lines": 939
     },
-    "frontend/src/components/TwinStage3D.jsx": {
-      "kind": "prod",
-      "max_lines": 1631
-    },
     "frontend/src/components/VoiceDeviceAllowModal.jsx": {
       "kind": "prod",
       "max_lines": 843
@@ -626,30 +622,6 @@
     "frontend/src/components/ai/KeyManagerDrawer.jsx": {
       "kind": "prod",
       "max_lines": 1364
-    },
-    "frontend/src/components/voice-builtin/BenchRecordingsSection.jsx": {
-      "kind": "prod",
-      "max_lines": 822
-    },
-    "frontend/src/components/voice-builtin/BuiltinDevicesPanel.jsx": {
-      "kind": "prod",
-      "max_lines": 830
-    },
-    "frontend/src/components/voice-builtin/BuiltinModelGroups.jsx": {
-      "kind": "prod",
-      "max_lines": 911
-    },
-    "frontend/src/components/voice-builtin/LiveDebugTraces.jsx": {
-      "kind": "prod",
-      "max_lines": 1653
-    },
-    "frontend/src/components/voice-builtin/LocalModelsGroup.jsx": {
-      "kind": "prod",
-      "max_lines": 982
-    },
-    "frontend/src/components/voice-builtin/XiaozhiUsbProvisionCard.jsx": {
-      "kind": "prod",
-      "max_lines": 1541
     },
     "frontend/src/engrave/useEngraveSend.js": {
       "kind": "prod",
@@ -683,9 +655,37 @@
       "kind": "prod",
       "max_lines": 1568
     },
+    "frontend/src/features/twin/TwinStage3D.jsx": {
+      "kind": "prod",
+      "max_lines": 1631
+    },
     "frontend/src/features/twin/twinState.js": {
       "kind": "prod",
       "max_lines": 1353
+    },
+    "frontend/src/features/voice/builtin/BenchRecordingsSection.jsx": {
+      "kind": "prod",
+      "max_lines": 822
+    },
+    "frontend/src/features/voice/builtin/BuiltinDevicesPanel.jsx": {
+      "kind": "prod",
+      "max_lines": 830
+    },
+    "frontend/src/features/voice/builtin/BuiltinModelGroups.jsx": {
+      "kind": "prod",
+      "max_lines": 911
+    },
+    "frontend/src/features/voice/builtin/LiveDebugTraces.jsx": {
+      "kind": "prod",
+      "max_lines": 1653
+    },
+    "frontend/src/features/voice/builtin/LocalModelsGroup.jsx": {
+      "kind": "prod",
+      "max_lines": 982
+    },
+    "frontend/src/features/voice/builtin/XiaozhiUsbProvisionCard.jsx": {
+      "kind": "prod",
+      "max_lines": 1541
     },
     "frontend/src/pages/CameraPage.jsx": {
       "kind": "prod",

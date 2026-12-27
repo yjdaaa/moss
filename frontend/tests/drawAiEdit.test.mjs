@@ -139,7 +139,7 @@ test("undo snapshot is valid only until the canvas changes again, and restores o
 });
 
 test("selection bar renders by mode", async () => {
-  const { DrawSelectionAiBar } = await ssrLoadModule("/src/components/draw/DrawSelectionAiBar.jsx");
+  const { DrawSelectionAiBar } = await ssrLoadModule("/src/features/draw/DrawSelectionAiBar.jsx");
     const render = (props) =>
       renderToStaticMarkup(React.createElement(DrawSelectionAiBar, { onAction() {}, onUndo() {}, working: "", ...props }));
     const none = resolveDrawAiSelection([], []);
@@ -242,7 +242,7 @@ test("G3：表面通用材料时浮条禁用“加切割外框”并说明原因
   assert.equal(selVec.actions.cut_frame, SURFACE_CUT_DISABLED_REASON, "表面通用材料时矢量必须禁用加切割外框并复用标准原因");
 
   const hookSrc = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/components/draw/useDrawSelectionAiEdit.js"),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/features/draw/useDrawSelectionAiEdit.js"),
     "utf8",
   );
   assert.match(hookSrc, /resolveDrawAiSelection\([\s\S]{0,120}surfaceOnlyMaterial/, "useDrawSelectionAiEdit 必须向 resolveDrawAiSelection 传入 surfaceOnlyMaterial");

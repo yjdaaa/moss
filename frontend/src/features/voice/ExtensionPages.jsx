@@ -1,10 +1,10 @@
 import React from "react";
 import { Button, CardBlock, Field, Group, Row, Switch, Warn } from "../../ui/index.js";
-import { useMusic } from "../../components/VoiceMusicCard.jsx";
-import { useKnowledge } from "../../components/VoiceKnowledgeCard.jsx";
-import VoicePluginsCard from "../../components/VoicePluginsCard.jsx";
-import VoiceAgentCard from "../../components/VoiceAgentCard.jsx";
-import { VoiceMcpCard } from "../../components/VoiceMcpCard.jsx";
+import { useMusic } from "./VoiceMusicCard.jsx";
+import { useKnowledge } from "./VoiceKnowledgeCard.jsx";
+import VoicePluginsCard from "./VoicePluginsCard.jsx";
+import VoiceAgentCard from "./VoiceAgentCard.jsx";
+import { VoiceMcpCard } from "./VoiceMcpCard.jsx";
 import { useVoiceRuntime, useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
 import { useVoiceLeaveGuard } from "./voiceLeave.js";
 

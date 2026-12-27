@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
 
 const mountSpeakerCard = async ({ React, createRoot, rootEl }) => {
-  const { default: Card } = await import("/src/components/VoiceSpeakerCard.jsx");
+  const { default: Card } = await import("/src/features/voice/VoiceSpeakerCard.jsx");
   const { useVoiceNavigation } = await import("/src/features/voice/useVoiceNavigation.js");
   function SpeakerFixture() {
     const [path, navigate] = React.useState("/device/voice/who");

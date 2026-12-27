@@ -1866,7 +1866,7 @@ try {
       const { refreshDesktopSession } = await import("/src/shared/api/authSession.js");
       await refreshDesktopSession();
       const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
-      const { BuiltinModelGroup } = await import("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+      const { BuiltinModelGroup } = await import("/src/features/voice/builtin/BuiltinModelGroup.jsx");
       const { SettingsHome } = await import("/src/features/settings/SettingsHome.jsx");
       const { CloseConfirmModal } = await import("/src/components/CloseConfirmModal.jsx");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");

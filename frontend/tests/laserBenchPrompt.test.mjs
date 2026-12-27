@@ -102,8 +102,8 @@ test("LB5: 空跑状态行、顶栏标记文案与开启前确认提示符合约
 
 test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链路可见、只读隐藏开关）、偏好设置不再出现且顶栏保留空跑标记", async () => {
   const server = await getViteSsrServer();
-  const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
-    const { AiBenchAssistantCard } = await server.ssrLoadModule("/src/components/voice-builtin/AiBenchAssistantCard.jsx");
+  const { LaserBenchSection } = await server.ssrLoadModule("/src/features/voice/LaserBenchSection.jsx");
+    const { AiBenchAssistantCard } = await server.ssrLoadModule("/src/features/voice/builtin/AiBenchAssistantCard.jsx");
     const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
 
@@ -183,7 +183,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.doesNotMatch(readonlyHtml, /id="voice-laser-dry-run-feed"/);
 
     // 4) 开关开启必须经 showConfirm 二次确认
-    const sectionSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/LaserBenchSection.jsx"), "utf8");
+    const sectionSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/voice/LaserBenchSection.jsx"), "utf8");
     assert.match(sectionSrc, /showConfirm\s*\(\s*DRY_RUN_CONFIRM_MESSAGE/);
 
     // 5) 偏好设置不再渲染激光测试卡片或空跑开关，完整过程记录保持不变
@@ -431,8 +431,8 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
 
   // 4. 画板 SendConfirmDialog、AiPreviewCenter、ApprovalCenter、LaserBenchSection 渲染与接线检查
   const server = await getViteSsrServer();
-  const { SendConfirmDialog } = await server.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
-    const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
+  const { SendConfirmDialog } = await server.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
+    const { LaserBenchSection } = await server.ssrLoadModule("/src/features/voice/LaserBenchSection.jsx");
     const drawConfirmHtml = renderToStaticMarkup(
       React.createElement(SendConfirmDialog, {
         summary: { actual_width_mm: 40, actual_height_mm: 20, can_send: true, material: "椴木" },

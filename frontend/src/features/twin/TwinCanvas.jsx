@@ -1,5 +1,5 @@
 import React from "react";
-import { TwinStage3D } from "../../components/TwinStage3D.jsx";
+import { TwinStage3D } from "./TwinStage3D.jsx";
 
 /**
  * 专供 TwinSheet 通过 React.lazy 动态导入的三维画布包装：

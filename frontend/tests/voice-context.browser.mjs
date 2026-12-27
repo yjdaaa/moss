@@ -10,7 +10,7 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-    const { default: Card } = await import("/src/components/VoiceContextCard.jsx");
+    const { default: Card } = await import("/src/features/voice/VoiceContextCard.jsx");
     const root = createRoot(rootEl);
     window.__root = root;
     root.render(React.createElement(Card));

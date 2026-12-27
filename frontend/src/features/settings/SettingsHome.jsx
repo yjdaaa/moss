@@ -25,10 +25,10 @@ import {
   appUpdateStatus,
 } from "../../shared/lib/appUpdate.js";
 import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../../shared/api/authSession.js";
-import { ExportSettingsSection } from "../../components/ExportSettingsSection.jsx";
+import { ExportSettingsSection } from "./ExportSettingsSection.jsx";
 import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
-import { PhoneLinkSection } from "../../components/PhoneLinkSection.jsx";
-import { ProcessTraceSection } from "../../components/ProcessTraceSection.jsx";
+import { PhoneLinkSection } from "./PhoneLinkSection.jsx";
+import { ProcessTraceSection } from "./ProcessTraceSection.jsx";
 import { shouldShowExportSettings } from "../../shared/lib/exportSettings.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { trayActionCopy } from "../../shared/lib/platform.js";

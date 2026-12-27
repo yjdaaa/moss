@@ -1,9 +1,9 @@
 import React from "react";
 import { Disclosure, Group, Row, Switch, Warn } from "../../ui/index.js";
-import VoiceContextCard, { useVoiceContext } from "../../components/VoiceContextCard.jsx";
-import VoiceSpeakerCard from "../../components/VoiceSpeakerCard.jsx";
-import VoiceHomeCard from "../../components/VoiceHomeCard.jsx";
-import { LiveDebugTraces, useChatLog } from "../../components/voice-builtin/LiveDebugTraces.jsx";
+import VoiceContextCard, { useVoiceContext } from "./VoiceContextCard.jsx";
+import VoiceSpeakerCard from "./VoiceSpeakerCard.jsx";
+import VoiceHomeCard from "./VoiceHomeCard.jsx";
+import { LiveDebugTraces, useChatLog } from "./builtin/LiveDebugTraces.jsx";
 import { CHAT_LOG_RETENTION_OPTIONS, retentionLabel, chatLogStatsText } from "../../voiceState/chatLogHistory.js";
 import { useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
 

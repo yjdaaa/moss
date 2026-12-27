@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { Usb } from "lucide-react";
 import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Segmented, Switch, Tile, Warn } from "../../ui/index.js";
-import { useVoiceDevice } from "../../components/voice-builtin/BuiltinDevicesPanel.jsx";
-import { XiaozhiUsbProvisionCard } from "../../components/voice-builtin/XiaozhiUsbProvisionCard.jsx";
+import { useVoiceDevice } from "./builtin/BuiltinDevicesPanel.jsx";
+import { XiaozhiUsbProvisionCard } from "./builtin/XiaozhiUsbProvisionCard.jsx";
 import {
   builtinDeviceControlsView, builtinDeviceInfoView, builtinDeviceLivePhaseView, builtinDeviceView,
   deviceBenchBadge, formatPreviewDeliveryNotice,

@@ -237,9 +237,9 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
   };
   try {
     const [{ LiveDebugTraces }, { BuiltinServicePanel }, { BuiltinModelGroups }] = await Promise.all([
-      server.ssrLoadModule("/src/components/voice-builtin/LiveDebugTraces.jsx"),
-      server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx"),
-      server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroups.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/BuiltinModelGroups.jsx"),
     ]);
     const status = {
       running: true,

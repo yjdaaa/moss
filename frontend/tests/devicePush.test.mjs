@@ -8,7 +8,7 @@ import {
   readWakeWithScreen,
   wakePushPlan,
   writeWakeWithScreen,
-} from "../src/components/voice-builtin/devicePush.js";
+} from "../src/features/voice/builtin/devicePush.js";
 
 const word = { text: "你好 MOSS", command: "ni hao mo si" };
 const colorDevice = { device_id: "aa:bb", name: "工坊小智", screen_pack_size: [320, 240], camera: true };
@@ -65,7 +65,7 @@ test("同时刷入全屏画风的本机偏好默认开，可关，读写失败�
 });
 
 test("唤醒词卡有未保存修改时广播草稿待保存，设备行据此禁用推送；重复设置不重复广播", async () => {
-  const { isWakeDraftPending, setWakeDraftPending, WAKE_DRAFT_PENDING_HINT } = await import("../src/components/voice-builtin/devicePush.js");
+  const { isWakeDraftPending, setWakeDraftPending, WAKE_DRAFT_PENDING_HINT } = await import("../src/features/voice/builtin/devicePush.js");
   const events = [];
   const onEvent = () => events.push(isWakeDraftPending());
   globalThis.addEventListener = (_name, fn) => { globalThis.__wakeDraftListener = fn; };
@@ -93,7 +93,7 @@ test("唤醒词卡有未保存修改时广播草稿待保存，设备行据此�
 test("设备推送面板切离可见表面时停止轮询", async () => {
   const server = await getViteSsrServer();
   const { shouldPollDevicePush } = await server.ssrLoadModule(
-    "/src/components/voice-builtin/DevicePushPanel.jsx",
+    "/src/features/voice/builtin/DevicePushPanel.jsx",
   );
 
   // DevicePushPanel 轮询必须同时满足 surfaceVisible、文档可见、未在确认/请求中

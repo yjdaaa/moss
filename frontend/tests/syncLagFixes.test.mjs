@@ -209,7 +209,7 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
   globalThis.document = docTarget;
 
   try {
-    const { default: VoiceVisionCard } = await server.ssrLoadModule("/src/components/VoiceVisionCard.jsx");
+    const { default: VoiceVisionCard } = await server.ssrLoadModule("/src/features/voice/VoiceVisionCard.jsx");
     let visible = true;
     const host = createHookHost(VoiceVisionCard, { getSurfaceVisible: () => visible });
 
@@ -352,7 +352,7 @@ test("D-1: VoiceContextCard 重新显示与设备列表签名变化时静默刷�
   globalThis.document = docTarget;
 
   try {
-    const { default: VoiceContextCard } = await server.ssrLoadModule("/src/components/VoiceContextCard.jsx");
+    const { default: VoiceContextCard } = await server.ssrLoadModule("/src/features/voice/VoiceContextCard.jsx");
     let surfaceVisible = true;
     const host = createHookHost(VoiceContextCard, { getSurfaceVisible: () => surfaceVisible });
 
@@ -511,8 +511,8 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
 
   try {
     const [{ ProcessTraceSection }, { LiveDebugTraces }, appDialog] = await Promise.all([
-      server.ssrLoadModule("/src/components/ProcessTraceSection.jsx"),
-      server.ssrLoadModule("/src/components/voice-builtin/LiveDebugTraces.jsx"),
+      server.ssrLoadModule("/src/features/settings/ProcessTraceSection.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     // 自动确认弹窗，避免测试挂起
@@ -675,7 +675,7 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
   const cleanups = [];
   try {
     const [{ default: VoiceHomeApprovalCard }, { ApprovalCenter }, appDialog, authSession] = await Promise.all([
-      server.ssrLoadModule("/src/components/VoiceHomeApprovalCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceHomeApprovalCard.jsx"),
       server.ssrLoadModule("/src/components/ApprovalCenter.jsx"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
       server.ssrLoadModule("/src/shared/api/authSession.js"),
@@ -807,7 +807,7 @@ test("D-3b: 严格模式切换广播事件，AiPreviewCenter 与 VoiceAgentCard�
   try {
     const [{ voiceApi }, { default: VoiceAgentCard }, { AiPreviewCenter }, authSession] = await Promise.all([
       server.ssrLoadModule("/src/shared/voice/voiceApi.js"),
-      server.ssrLoadModule("/src/components/VoiceAgentCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceAgentCard.jsx"),
       server.ssrLoadModule("/src/components/AiPreviewCenter.jsx"),
       server.ssrLoadModule("/src/shared/api/authSession.js"),
     ]);
@@ -906,8 +906,8 @@ test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 
   const cleanups = [];
   try {
     const [{ default: VoiceWakeWordCard }, { default: VoiceSpeakerCard }] = await Promise.all([
-      server.ssrLoadModule("/src/components/VoiceWakeWordCard.jsx"),
-      server.ssrLoadModule("/src/components/VoiceSpeakerCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceWakeWordCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceSpeakerCard.jsx"),
     ]);
 
     // 1. VoiceWakeWordCard 隐藏后重新显示 -> 立即拉一次（不依赖 5 秒定时器）
@@ -1074,7 +1074,7 @@ test("F14: VoiceHomeCard 保存白名单 / 令牌 / 控制授权 / 恢复备份�
   const cleanups = [];
   try {
     const [{ default: VoiceHomeCard }, { JOB_WAKEUP_EVENT }, appDialog] = await Promise.all([
-      server.ssrLoadModule("/src/components/VoiceHomeCard.jsx"),
+      server.ssrLoadModule("/src/features/voice/VoiceHomeCard.jsx"),
       server.ssrLoadModule("/src/api/client.js"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
@@ -1158,7 +1158,7 @@ test("D-4c: VoicePluginsCard 状态签名纳入 registry_bindings.voice_llm 的 
 
   const cleanups = [];
   try {
-    const { default: VoicePluginsCard } = await server.ssrLoadModule("/src/components/VoicePluginsCard.jsx");
+    const { default: VoicePluginsCard } = await server.ssrLoadModule("/src/features/voice/VoicePluginsCard.jsx");
     const host = createHookHost(VoicePluginsCard);
     cleanups.push(() => host.unmount());
 
@@ -1239,7 +1239,7 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
     const [routeMod, originMod, { DrawSendCard }, { WorkbenchMonitorCard }, { WorkbenchTextTool }] = await Promise.all([
       server.ssrLoadModule("/src/shared/engrave/useEngraveRoute.js"),
       server.ssrLoadModule("/src/shared/engrave/useTextOrigin.js"),
-      server.ssrLoadModule("/src/components/draw/DrawSendCard.jsx"),
+      server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx"),
       server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx"),
       server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx"),
     ]);
@@ -1496,7 +1496,7 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
   try {
     const [fillOpts, { CalibrationWizard }, appDialog] = await Promise.all([
       server.ssrLoadModule("/src/shared/materials/fillOptions.js"),
-      server.ssrLoadModule("/src/components/CalibrationWizard.jsx"),
+      server.ssrLoadModule("/src/features/materials/CalibrationWizard.jsx"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     cleanups.push(appDialog.subscribe((req) => {
