@@ -42,12 +42,12 @@
 - 样式文件布局（2026-11-13 纯搬移拆分；2026-12-01 n191 归位清理末尾日期补丁）：
   - `src/styles.css` 只是入口，按自上而下的层叠顺序 `@import` `src/styles/01-base.css` … `16-voice-tts-bench.css` 共 16 个按职责命名的分片（其中 `15-workbench-draw-lab.css` 承载工作台/画板/材料实验室规则，`16-voice-tts-bench.css` 承载语音中心/本地音色/联调测评规则，原按月份追加的 `15-addenda-2026-11.css` 已归位删除；Vite 构建时内联成同一个样式表）；分片顺序不得调换，新规则按职责写进对应分片。
   - 源码断言用 `tests/uiModalAndScrollFixes.test.mjs` 的 `readStylesheet` 按 `styles.css` 的 `@import` 顺序动态拼回完整样式表。
-- 桌面端关闭窗口时先弹出"最小化到托盘 / 退出"选择（macOS 显示“隐藏到菜单栏图标”并支持点 Dock 重开窗口；平台自适应文案统一在 `src/platform.js`，单元测试 `tests/platform.test.mjs`，还覆盖手动串口提示、手机连接防火墙提示、音乐目录与 Agent 路径占位及非 Windows 系统的 Agent 沙箱不可用提示）；选择可被记住到 `moss_close_action`。非 Tauri 环境下"退出"只关闭页面并显示会话终止提示。
+- 桌面端关闭窗口时先弹出"最小化到托盘 / 退出"选择（macOS 显示“隐藏到菜单栏图标”并支持点 Dock 重开窗口；平台自适应文案统一在 `src/shared/lib/platform.js`，单元测试 `tests/platform.test.mjs`，还覆盖手动串口提示、手机连接防火墙提示、音乐目录与 Agent 路径占位及非 Windows 系统的 Agent 沙箱不可用提示）；选择可被记住到 `moss_close_action`。非 Tauri 环境下"退出"只关闭页面并显示会话终止提示。
 - 关闭窗口退出、托盘/菜单栏“退出程序”与 macOS `Cmd+Q`（`RunEvent::Exit`）走同一安全收尾：先急停，再停止（或放开）语音服务端、内置语音服务与第三方 MCP 子进程，最后退出（2026-10-14 起托盘退出不再漏掉后两项）。
 - **画板发送与对刀**（r148）默认从图案中心开始，可选左下角，随签名校验。两点对位从第 2 个标记开始。未配置设备时主按钮打开连接面板。修改图形、材料、机器参数、图层或起点使刀路过期，更新时禁用开刻、续雕和走边框。走边框须确认，按预览的 `frame_mm` 相对激光头运动，固定 `power: 0`，中心及对位模式不得拿宽高推算左下范围。开刻确认默认聚焦取消，回车不发送，重复刻需重新勾选，SD 仅供非串口 FluidNC。确认前后复核目标与可用状态，急停作废等待中的确认。切页保留在途跟踪和原目标急停。
 - 「更多」的 `#draw-dock-connection`、任务面板和顶栏打开同一 `DeviceConnectionModal`，全站共用 `laser-forge-*` 连接配置。在线流式发送是默认选项，成功后按任务编号轮询到终态，取消任务仍需二次确认。自定义参数 `#draw-custom-params` 沿用 `manual_params`，画板预览仍校验 `computeSceneRevision` 与 `drawGenerationSignature`，发送沿用原文件 SHA-256 复核。
 - 顶栏换行规则（2026-12-23，r130）：标题、急停与收起按钮固定在首行，空跑、新版本、布局锁定与状态胶囊放在 `.ob-top-flow` 内，放不下只在这一段里换行；> 900px 保留锁按钮文字，空间不足先把「还原默认布局」收成图标；收起成右上悬浮胶囊时同样只在 `.ob-top-flow` 内换行，并预留解锁后两颗图标按钮的宽度。`tests/usability-layout.browser.mjs` 按宽度 × 侧栏 × 提示组合实测急停位置与可点。
-- 多设备实时状态与统一设备连接面板（`state/hardwareStatus.js`、`components/DeviceConnectionModal.jsx`）。
+- 多设备实时状态与统一设备连接面板（`state/hardwareStatus.js`、`app/DeviceConnectionModal.jsx`）。
   - 设备页和控制台通过 `state/mcpStatus.js::mcpPillState` 区分官方桥连接和内置设备会话。
   - 外壳机械眼由 `ShellChrome` 调用 `globalEyeSensorView`，内置服务启动而小智尚未连接时显示等待状态。
   - 工作台「通信链路」卡在已填有效目标时就地提供一键「连接」`#wb-quick-connect`、已连接时提供「断开」`#wb-quick-disconnect`（有本机在途或待确认停机任务时禁用）；
@@ -57,7 +57,7 @@
   - 面板顶部并列展示「USB 串口（优先推荐）」`#conn-channel-serial` 与「Wi-Fi 网络（免插线）」`#conn-channel-network` 双通道选择卡（`dualChannelCardsView`，两套参数独立保存、同时可见，同一时刻仅单活连接一条链路，已连接通道亮绿色「已连接」胶囊，有在途任务时锁定切换与断开）；打开面板、切换通道或填写控制器 IP / 端口均只写本地统一连接存储并复位连通态（原已连接时同步通知 `/api/connection/disconnect`），绝不自动发起连接探测；
   - 仅当用户显式点击「扫描局域网」`#conn-discover-btn`、「连接设备 / 重新检测」`#conn-probe-btn`、「断开连接」`#conn-disconnect-btn` 或在网络控制器 IP / Telnet 端口输入框按 `Enter` 回车（非输入法组合态且非忙碌）时才执行对应请求（连接成功提示写明“语音和 AI 发送时没指定串口或 IP 就用这个连接”，且连接/断开/扫描/刷新串口日志经 `DEVICE_LOG_EVENT` 同步写入工作台底部终端），不发 G-code、不触发运动。
   - 底部控制台抽屉「小智网关」标签（`#drawer-mcp-panel`）在内置语音链路分两行展示「内置服务（运行中 / 未启动）」与「小智连接（未连接 / 已连接 N 台在线）」及桌面端「打开语音中心」入口；官方链路展示客户端标识、网关端点、协议版本与连接状态；控制台“AI 工具路由与安全门禁”卡中的发送门禁、急停方式、核心调度工具标“固定规则 / 固定”，是设计说明，不是检测结果。
-- **机器体检 · 测通信速度**（2026-12-13，融合技术书 r108，`src/linkCheck.js`、`components/ai/MachineCheckupCard.jsx`，单元测试 `tests/linkCheck.test.mjs`）：
+- **机器体检 · 测通信速度**（2026-12-13，融合技术书 r108，`src/shared/device/linkCheck.js`、`shared/ai/components/MachineCheckupCard.jsx`，单元测试 `tests/linkCheck.test.mjs`）：
   - 测量卡片已独立放入左侧「AI 中心」的「AI 调机」分组（见第 12 节）。
   - 设备连接面板里当前这台已连接时，在气泵 / 功率映射信息下方仅保留一行只读入口 `#conn-link-check`：打开面板且这台已连接时读一次 `GET /api/device/link-check`，按 `linkCheckTarget`（与后端 `ConnectionSpec::describe` 同格式）找记录，左侧 `#conn-link-check-result` 写“每秒约能送 N 行 · 照片（0.1 mm 行距）建议不超过 X mm/min”（串口实测高于波特率折算时加“受串口波特率限制”），没测过写“还没测过”；
   - 右侧 `#conn-link-check-goto`「去 AI 中心体检」点击关闭面板并跳到 `/ai`，面板内不再直接发起测量。
@@ -74,7 +74,7 @@
 - 应用内对话框的回车与焦点（2026-12-05，`appDialog.js` 的 `enterKeyOutcome` / `trapTabTarget`，单元测试 `tests/appDialog.test.mjs`）：危险确认（`defaultFocus: "cancel"`，如清空记录、删除、撤销令牌）里，焦点不在任何按钮上时（点了说明文字，或弹出后 30 ms 内焦点还没挪过来）按回车**不确认**，只把焦点拉回取消键；焦点就在某个按钮上才按那个按钮办（明确移到确认键再回车才确认）；普通确认框与输入框弹窗回车行为不变。
   - 弹窗容器 `tabIndex={-1}`（点说明文字焦点留在弹窗里），Tab / Shift+Tab 在弹窗内循环，不跑到背后的页面。
 - 弹窗打开时的急停（2026-12-24，融合技术书 r135，取代 n247 只管全局对话框的做法）：
-  - `components/DialogEstop.jsx` 在 `App` 只挂一次，用 `elementsFromPoint` 检查顶栏 `#nav-estop` 的中心与四角；只要被弹窗、抽屉、下拉或画板自带弹窗盖住，就在最上层原位补 `#app-dialog-estop`，点击转发给 `#nav-estop`。
+  - `app/DialogEstop.jsx` 在 `App` 只挂一次，用 `elementsFromPoint` 检查顶栏 `#nav-estop` 的中心与四角；只要被弹窗、抽屉、下拉或画板自带弹窗盖住，就在最上层原位补 `#app-dialog-estop`，点击转发给 `#nav-estop`。
   - 发送进度浮层自带的 `#send-estop` 露着时不再补，任何时候最多一个。按钮不进 Tab 循环、不抢焦点。
   - 实测下边缘写进 `--estop-safe-top`，弹窗与抽屉从它下面开始；**新弹窗用 `.mat-modal-backdrop` / `.modal-backdrop` 即自动让位，自定义遮罩要自己用这个变量**。
 - 按下急停即放弃（r135）：顶栏、页面、任务浮层与发送浮层的急停都会调 `estopBus.js::announceEstopPressed`。
@@ -101,7 +101,7 @@
   - 取消试刻与任务浮层的停止带 `job_id`，只停那一台。
   - `getJson` / `postJson` 可带 `{ timeoutMs }`，超时返回 `{ ok:false, timedOut:true }` 并说明“后端是否已处理未知”。
 - 数字孪生页的急停按钮与顶栏走同一入口（见上）。读取工作台连接参数时存储被禁用也不会中断急停。
-- 偏好设置“完整过程记录”分区（n105 / n106 / r55 / r56，2026-11-22 用户决定；`components/ProcessTraceSection.jsx`，文案与状态行在 `processTrace.js`）：
+- 偏好设置“完整过程记录”分区（n105 / n106 / r55 / r56，2026-11-22 用户决定；`features/settings/ProcessTraceSection.jsx`，文案与状态行在 `processTrace.js`）：
   - 放在“导出”之后，手机连电脑（`isRemoteMode()`）时不显示。
   - 打开时读 `POST /api/process-trace {action:"status"}`；
   - 开关 `#settings-process-trace`（2026-12-04 n213 起未设置时默认勾上，显式关过的保持关；保留时长不在这里选，统一在语音中心“对话记录与排障”，默认永久；剩余磁盘不足 5 GB 时状态行追加“磁盘剩余不足 5 GB，已暂停保存录音”）重新勾选前弹 `showConfirm` 列明会保存的内容（统一时间线、录音、设备拍照看图的照片、识别文字、发给大模型的完整内容与原始回复、工具调用、合成语音、耗时与诊断、激光生成参数与产物及连接/确认发送/急停/审批/加工进度与结果等操作、不保存密钥、不限大小、按所选保留时长（默认永久）删除；n110 / n184 / n185 起写明本地判停与命令词抗噪每一步的判断也会记下），取消不写设置；
@@ -132,7 +132,7 @@
 
 2026-10-10 修补：审批与工作台覆盖层在通信未知或任务记录终态时仍保留急停，直到用户关闭该覆盖层。停止/取消的请求回复不直接将本地状态改成 cancelled，继续查询并明确提示物理停止未确认；急停绑定当前任务编号，旧请求返回不能修改后续任务。
 
-- 组件 `components/ApprovalCenter.jsx`，挂在 `main.jsx` 的 `App` 根组件，与 `AuthModal`、`CloseConfirmModal` 同级，任何页面都会弹出。纯逻辑在 `approvalState.js`（单元测试 `tests/approvalState.test.mjs`）。
+- 组件 `app/ApprovalCenter.jsx`，挂在 `main.jsx` 的 `App` 根组件，与 `AuthModal`、`CloseConfirmModal` 同级，任何页面都会弹出。纯逻辑在 `approvalState.js`（单元测试 `tests/approvalState.test.mjs`）。
 - **只在桌面端工作**：没有桌面会话（浏览器、Android、手机连接电脑的远程模式）时不轮询、不显示，顶栏也不显示“审批”按钮。
 - 每 4 秒请求 `GET /v1/approvals?status=pending`；出现新的请求时自动弹出（批准后的发送覆盖层显示期间不打断）。多个请求按创建时间先后处理，卡片顶部提示“还有 N 个请求等待处理”。
 - 卡片内容：
@@ -144,7 +144,7 @@
 - 顶栏“审批”按钮：没有请求为灰色，有请求变红并显示数量；没有请求时点击提示“当前没有待批准的请求”。
 - 雕刻工作台预览完成后，在“几何轮廓包络”下方以琥珀色显示后端返回的 `origin_note`（`#wb-origin-note`，按本次实际对刀起点 `center` / `lower_left` 显示对应提示：文字默认跟随全局文字起点，图片与画板后端现已支持 `center` / `lower_left`、不传时默认左下角），并写一条日志；创作画板在「预览与任务」追加 `fit_note`（自动缩小时）。
 - **AI 生成任务的预览窗**（2026-11-06 用户决定，技术书 r18）：
-  - 组件 `components/AiPreviewCenter.jsx` 挂在 `main.jsx` 的 `ApprovalCenter` 之后，只在桌面端工作；纯逻辑 `aiPreviewState.js`（单元测试 `tests/aiPreviewState.test.mjs`，浏览器测试 `tests/ai-preview.browser.mjs`）。
+  - 组件 `app/AiPreviewCenter.jsx` 挂在 `main.jsx` 的 `ApprovalCenter` 之后，只在桌面端工作；纯逻辑 `aiPreviewState.js`（单元测试 `tests/aiPreviewState.test.mjs`，浏览器测试 `tests/ai-preview.browser.mjs`）。
   - 每 3 秒请求 `POST /api/workflow {action:"recent"}` 与 `GET /v1/approvals?status=pending`；`origin` 为 `voice` / `mcp_bridge` / `gateway`、状态 `preview_ready`、生成于打开 MOSS 前 2 分钟之后、没被关掉且不在待审批列表里的任务自动弹出（最新的在前，多条时提示剩余数量）。
   - 卡片沿用审批卡样式：刀路预览、内容、材料、功率（带标尺）/ 速度 / 遍数、尺寸与时长、目标设备（读全站统一连接配置，未配置时就地提供 `#ai-preview-alert-open-conn`「配置设备连接」打开 `DeviceConnectionModal` 并禁用开刻，绝不猜设备；已配置时旁附 `#ai-preview-open-conn`「修改连接」）、自动缩放 / 抖动说明与严格模式提示。
   - 卡片醒目显示 `origin_note`（如“开刻前把激光头移到木牌中心”）与刻法；“先走边框”（`aiPreviewState.framingRequest`）确认后以 `relative_to_head:true` 沿预览返回的 `frame_mm` 不出光地绕一圈再回到起点，没有范围或设备目标时禁用。
@@ -155,7 +155,7 @@
   - 本机 Agent 请求（`kind=agent_run`）角标显示“本机 Agent · 本次批准”并展示 CLI 类型、工作目录名、任务摘要与读写/计费提示（后端 `agent.permission="workspace_write"`）。
   - 家居卡的“开启 / 关闭家居语音控制”按钮可双向切换（开启前确认）；声纹卡新增“简易标定”区（每人“录测试音”、“计算阈值并自检”、“清除标定”，`speakerCalibrationView`），标定通过前“按人使用对话记忆”不可勾选。
 - `SendOverlay` 新增可选属性 `onEmergencyStop`、`cancelLabel`、`badge`；不传时与原来完全一致（工作台发送不变）。通过 `createPortal(..., document.body)` 挂载并接入 `useModalFocusTrap`（初始焦点落在对话框容器 `tabIndex=-1` 上），进入终态后支持 `Escape` 关闭。
-- 激光任务进度浮层 `components/JobProgressDock.jsx`（2026-11-02 用户决定，App 级挂在 `main.jsx` 的 `ApprovalCenter` 之后，不在任何页面内）：
+- 激光任务进度浮层 `app/JobProgressDock.jsx`（2026-11-02 用户决定，App 级挂在 `main.jsx` 的 `ApprovalCenter` 之后，不在任何页面内）：
   - **不管谁发起的雕刻**（工作台、画板、内置语音、官方接入点）都能在任何页面看到进度，解决语音发起的任务原先只有顶栏急停知道、看不到进度与内容的问题。
   - 数据只读 `GET /api/jobs/stop-targets`（后端已补 `workflow_id` / `phase` / `lines_sent` / `total_lines` / `elapsed_ms` / `mode`），运行中每 1 秒轮询一次，纯逻辑在 `jobProgressState.js`（`jobView` / `jobsView` / `jobPercent` / `jobRemainingText` / `jobPhaseText` / `dockPillText`，单元测试 `tests/jobProgressState.test.mjs`，浏览器测试 `tests/job-dock.browser.mjs`）。
   - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足不显示）、设备与模式、任务标识；总行数未知或状态为 `unknown` 时明确显示“进度未知”，**不把旧百分比当成还在跑**，并提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。

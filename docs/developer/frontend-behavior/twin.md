@@ -4,7 +4,7 @@
 
 ## 10. 数字孪生舱 `/twin`
 
-- 页面 `pages/TwinPage.jsx`，三维机台视口 `components/TwinStage3D.jsx`，共享渲染器在 `src/twin/stageVisuals.js`，纯逻辑在 `src/twinState.js`（单元测试 `tests/twinState.test.mjs`）；左侧导航项 `数字孪生`，雕刻工作台「加工监视舱」卡片内另有快捷跳转入口。
+- 页面 `pages/TwinPage.jsx`，三维机台视口 `features/twin/TwinStage3D.jsx`，共享渲染器在 `src/twin/stageVisuals.js`，纯逻辑在 `src/features/twin/twinState.js`（单元测试 `tests/twinState.test.mjs`）；左侧导航项 `数字孪生`，雕刻工作台「加工监视舱」卡片内另有快捷跳转入口。
 - **Three.js 3D 翼宿 V1.0 真实机台、打印件总成与材料/坐标联动**：
   - 严格按《大鱼 DIY 翼宿 V1.0 图纸包》全套 STEP / DXF 建模，包含 `193×222×6mm` PETG 底板、`121.9×121.9×4.5mm` 排烟槽切割垫板、默认 `100×100mm` 可调有效雕刻工作区（支持 `100×100mm` 满行程 / `90×90mm` 安全区一键切换与 `20–2000mm` 行程微调，上限为 `twinState.js::MAX_XY_TRAVEL_MM`）、`3×140mm MGN9H` 线性导轨、后置双 `42` 步进电机与 `Ø8×186mm` 联动光轴、前置 Y 轴惰轮调节块与星形手拧螺帽、后置 `4028` 排烟风扇与 `G3` 主板盖、可开关的 `3mm` 半透防激光亚克力护罩（顶部观察板 `186.8×213mm` + 前遮光板 `158×107mm`），以及由《X轴连接件》《激光头转接板_5W》（含双侧竖向调焦滑槽与 M3 螺丝）《同步带卡齿》《线束固定器》与 `24V 5W` 散热鳍片激光头组成的移动刀头总成。
   - 3D 视口底部边框提供上下拖拽调节手柄（`.twin-stage-resize-handle`，支持 `220px ~ 960px` 放大/缩小 3D 工作台高度，拖拽过程同步更新 Three.js 渲染缓冲区并立即重绘，且在高度小于 `520px` 时对垂直 `fov` 做平滑补偿，双击恢复默认 `520px`，高度存 `localStorage` 键 `moss_yisu_stage_height_v1`）；

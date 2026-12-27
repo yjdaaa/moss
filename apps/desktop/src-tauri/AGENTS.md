@@ -18,7 +18,7 @@
 
 - 桌面壳单测（含 ACL 与通知权限断言）：`cargo test -p moss-desktop`
 - 前端对应 ACL 断言：`node --test frontend/tests/voicePrivacyAcl.test.mjs`
-- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish --no-update`（不授权不得覆盖本机 `/Applications/MOSS.app`）
+- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish`（默认按路径自动快更本机程序；不更新本机程序或仅做纯验证时加 `--no-update`）
 
 ## 4. 不可触碰的红线
 

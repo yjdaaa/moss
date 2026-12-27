@@ -16,7 +16,7 @@
   - 浏览器测试 `tests/voice-dock.browser.mjs`，单元测试 `tests/voiceDockState.test.mjs`。
 - **雕刻路线开关“矢量 / 转图片”**（r45，2026-11-17 用户决定）：
   - 一个全局值存在后端（`GET/POST /api/engrave-route`，`settings.json` 的 `laser_engrave_route`），前端只读写它、不存本地。
-  - 组件 `components/EngraveRouteSwitch.jsx`（`ob-chip` 两选一，下方 `-hint` 写“工作台、创作画板与语音共用这一个开关”），工作台 `#wb-engrave-route`（文字工具字高 / 刻法行上方）与画板「怎么刻 → 更多设置」里的“处理方式” `#draw-engrave-route`（写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
+  - 组件 `shared/engrave/components/EngraveRouteSwitch.jsx`（`ob-chip` 两选一，下方 `-hint` 写“工作台、创作画板与语音共用这一个开关”），工作台 `#wb-engrave-route`（文字工具字高 / 刻法行上方）与画板「怎么刻 → 更多设置」里的“处理方式” `#draw-engrave-route`（写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
   - `useEngraveRoute.js` 在挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_engrave_route`（`syncEngraveRouteFromSystemInfo`）跨窗口联动，切换时立即生效并以 window 事件 `moss:engrave-route` 广播给另一页，保存失败回到原值并弹提示（403 时“连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换”）；局域网（手机）模式禁用。
   - 纯逻辑在 `engraveRoute.js`（`normalizeEngraveRoute`、`engraveRouteSaveOutcome`、`textStyleAvailable`、`effectiveTextStyle` 等，单元测试 `tests/engraveRoute.test.mjs`）。
   - 语音 / AI 生成的文字任务在后端按同一个值生成，AI 预览窗注明“雕刻路线：转图片（文字渲染成位图逐行扫描）”与后端的 `route_note`。
@@ -24,7 +24,7 @@
   - 工作台文字的“对刀起点” `#wb-text-origin`（木牌中心默认 / 左下角）改为读写后端全局设置 `GET/POST /api/text-origin`（`useTextOrigin.js`，纯逻辑 `textOrigin.js`），挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_text_origin`（`syncTextOriginFromSystemInfo`）跨窗口联动，切换后以 window 事件 `moss:text-origin` 广播，保存失败回到原值并提示；
   - 语音 / AI 生成文字任务没说起点时也按它（下拉的 title 写明“工作台与语音共用”）。
   - 手机连电脑（局域网只读）时标签明确标示“对刀起点（只读 · 仅本次）”，改起点只对本次请求生效、不保存不弹窗，且本地临时切换后不再在 `focus` / 可见性切换或轮询时被静默冲回电脑默认值。文字请求照旧显式带 `origin`。
-  - 共用纯展示 `20×20` SVG 组件 `components/OriginBadge.jsx`（`inferOriginKind`：木牌中心红点 `center`、左下角红点 `lower_left`、两点对位第 2 标记起点 `point2`），统一放在工作台文字起点选择标签旁、图片起点提示 `#wb-image-origin-hint`、画板吸底条 `#draw-dock-origin`（与 `#draw-origin-note`）、画板发送确认框 `#draw-confirm-origin`、工作台开刻确认框（`workbenchConfirmSendPrompt` 透传 `origin` 由 `AppDialog` 在 `对刀起点：` 行前内联渲染）及 AI 预览窗 `#ai-preview-origin`。
+  - 共用纯展示 `20×20` SVG 组件 `ui/OriginBadge.jsx`（`inferOriginKind`：木牌中心红点 `center`、左下角红点 `lower_left`、两点对位第 2 标记起点 `point2`），统一放在工作台文字起点选择标签旁、图片起点提示 `#wb-image-origin-hint`、画板吸底条 `#draw-dock-origin`（与 `#draw-origin-note`）、画板发送确认框 `#draw-confirm-origin`、工作台开刻确认框（`workbenchConfirmSendPrompt` 透传 `origin` 由 `AppDialog` 在 `对刀起点：` 行前内联渲染）及 AI 预览窗 `#ai-preview-origin`。
 - **只显示当前模式能用的选项**（r46，2026-11-17 用户决定：“就像语音中心的 moss 内置服务只显示他有的功能”）：
   - 不能用的选项不列出，而不是置灰。
   - **工作台文字**：矢量时刻法四项（轮廓描边 / 实心填充 / 排线填充 / 外框切割）；
@@ -96,7 +96,7 @@
   - 预览后 `#wb-fill-note` 追加实际切割结果（`fillOptions.js::cutResultNote`，如“切缝外扩 0.10 mm，桥位 4 个，引线 2 条”与后端提示）。画板只生成雕刻任务，不显示切割设置。
   - 单元测试 `tests/fillOptions.test.mjs`、`tests/fillOptionsPanel.test.mjs`。
 - **质量预设“快速 / 均衡 / 精细”**（2026-11-16 用户决定，融合技术书 r41）：
-  - 组件 `components/QualityPresetBar.jsx`（复用 `ob-chip`），预设定义与识别在 `qualityPresets.js`（单元测试 `tests/qualityPresets.test.mjs`）。
+  - 组件 `shared/engrave/components/QualityPresetBar.jsx`（复用 `ob-chip`），预设定义与识别在 `qualityPresets.js`（单元测试 `tests/qualityPresets.test.mjs`）。
   - 预设只把高级字段填成固定值，不另存状态：当前字段与哪个预设一致就高亮哪个，改了预设字段就多显示“自定义”；“均衡”等于原默认值，不点预设时请求与以前完全相同。
   - ① 填充：`FillOptionsPanel` 有扫描填充时先显示 `#<前缀>-fill-preset`（工作台 `wb`、画板 `draw`），原折叠框标题改为“高级设置 · 填充与走刀设置”；快速 = 自动选最快 + 双向（2026-12-25 起，原为逐块填充；本机存着旧“快速”的由 `readFillSettings` 换成自动选最快，写回时带 `fastIsAuto` 标记，之后手动选的逐块填充不再改，材料库里存的不动），均衡 = 一次填完 + 双向，精细 = 一次填完 + 单向 + 交叉排线；
   - 过扫描、角度、扫描偏移 / 偏移表、机器加速度、走刀两项与切割设置不受预设影响（2026-11-17 技术书 r43：材料库 / 标定向导给的固定过扫描点预设后保留）。只描轮廓 / 外框切割不显示预设。
@@ -114,7 +114,7 @@
 - **工时自校准说明**（r40）：
   - `timeEstimateNote` 在 `time_estimate.calibration` 存在时追加“已按最近 N 次实际用时校准（×系数，原估 X 秒）”，工作台 `#wb-time-note`、画板状态栏与 AI 预览共用；显示的预计用时就是校准后的 `estimated_seconds`。
   - 标定向导第 6 步清除工时校准（`POST /api/time-calibration {action:"reset"}`）后派发 `moss:time-calibration-changed`，常驻工作台（`useWorkbenchAssets`）与创作画板（`DrawPage`）立即移除旧校准说明并回退到未校准估算值。
-- **“跟机器走”的设置统一存后端与一次性迁移**（r78，2026-11-28 用户决定，`src/machineProfileSync.js`，单元测试 `tests/machineProfileSync.test.mjs`）：
+- **“跟机器走”的设置统一存后端与一次性迁移**（r78，2026-11-28 用户决定，`src/shared/device/machineProfileSync.js`，单元测试 `tests/machineProfileSync.test.mjs`）：
   - 以下四项均以运行目录 `settings.json` 为唯一权威源，由 `main.jsx` 轮询 `GET /api/system/info` 同步到内存态并经 `POST /api/settings` 写入（复用操作者设置门禁，桌面主窗口可写、局域网只读客户端只读不可写，写入失败自动回滚并弹窗提示）：
   - ① 按连接目标 `target_key` 分桶的**手填行程**（`TwinPage` 预设/输入框/恢复固件值与 `DrawPage` 恢复固件值均调用 `saveManualWorkspaceLimits` / `resetManualWorkspaceLimits`，只读客户端禁用对应按钮与输入；`TwinPage` 手填 X/Y 行程连续输入合并防抖提交，小于 20 mm 或越界时就地显示 `#twin-travel-input-error` 提示而不静默回弹；握手发现换机时同步 `clearTargetMachineProfile`）；
   - ② 按目标分桶的**手填运动参数 / 手填加速度**（`FillOptionsPanel` 的 `accelerationMmS2`）；
@@ -129,13 +129,13 @@
 - **只刻选中的图形**（2026-11-16）：画板矢量模式的 `#draw-selected-only`，勾选后生成预览时用 `drawConnection.js::selectedElementIds(excalidrawAPI.getAppState())` 取选区并作为 `selected_element_ids` 提交，选中部分刻在它在整幅画里的位置；没有选中时弹窗不提交；选区变化（Excalidraw `onChange` 的 `appState`）计入预览签名。
 - **画板弹层与提示**（2026-12-26，融合技术书 r149）：
   - 弹层一律用 `src/ui` 控件，每个先只露出最常用的几样。
-  - ① 「怎么刻」（`DrawCraftPanel.jsx`）：刻法与“这次自定义功率和速度”直接可见，分层、图片怎么转、更多设置收进可展开行；填充、切割与走刀细项 `components/FillFields.jsx` 与创作弹层共用。
+  - ① 「怎么刻」（`DrawCraftPanel.jsx`）：刻法与“这次自定义功率和速度”直接可见，分层、图片怎么转、更多设置收进可展开行；填充、切割与走刀细项 `shared/engrave/components/FillFields.jsx` 与创作弹层共用。
   - ② 「预览与任务」（`DrawSendCard.jsx`）：有任务时进度最前，其后依次是效果图、起点与走边框、移动激光头（`DrawJog.jsx`）、对准两个标记点（`DrawRegistration.jsx`，逻辑在 `useRegistration.js`，与工作台面板共用），原始刀路与导出放最后；材料、大小、功率不重复。
   - ③ 开刻确认（`SendConfirmDialog.jsx`）的清单、提醒与措辞取自 `engrave/makeConfirmPrompt.js::buildMakeConfirmDialogOptions`，另加逐层参数、对位说明与 SD 卡开关；按钮为“确认开刻 / 确认空跑 / 存到 SD 卡里刻”，默认焦点、回车不发、重复刻勾选与急停收起不变。
   - ④ 画布提示（`useDrawStatus.js`）按字数停留几秒后消失；没同步、预览失败、状态未知，以及发送被拒、加工没完成等 `{ sticky: true }` 的提示一直留着。导入时有内容没能导入会弹窗说明。
   - ⑤ 尺寸最多一位小数，时间按整秒或“约 1 分 20 秒”。
 - **导入图形的框含线条粗细**（2026-12-26）：`svgImport.js::strokeMargins` / `dxfImport.js` 在 `moss_vector.size` 四周留出描边宽度，轮廓随之错开；画布与转图片导出不再裁掉最外侧线条的一半，按线条刻的刀路与成品尺寸不变。`content_mm` 记不含留边的图形尺寸，供“缩到 80 mm 宽”换算。旧画布里已导入的图形保持原样，需重新导入。
-- **创作画板独立图层面板与气泵开关**（r95 / r96，`src/drawLayers.js`、`components/draw/DrawLayersPanel.jsx`，单元测试 `tests/drawLayers.test.mjs`，浏览器测试 `tests/draw-layers.browser.mjs`）：
+- **创作画板独立图层面板与气泵开关**（r95 / r96，`src/features/draw/drawLayers.js`、`features/draw/DrawLayersPanel.jsx`，单元测试 `tests/drawLayers.test.mjs`，浏览器测试 `tests/draw-layers.browser.mjs`）：
   - ① 默认收起在「怎么刻」面板（`#draw-layers-panel`），有元素归入任一图层时自动展开，不新增弹窗；
   - 固定三行「图片雕刻（`image`）/ 线条雕刻（`engrave`）/ 切割（`cut`）」（界面写“线条雕刻”，后端与审批卡仍叫“矢量雕刻”），每行显示成员数（`#draw-layer-count-{kind}`）、只读刻法说明（`#draw-layer-mode-{kind}`）、功率 %（`1~100%`）、速度 mm/min（`100~6000` 整数）、遍数（`1~5` 整数）与气泵开关（`#draw-layer-air-{kind}`），默认值按当前材料厚度分别取光栅 / 矢量（轮廓或填充）/ 切割推荐值，越界即时显示 `#draw-layer-error-{kind}` 并阻断生成。
   - ② 选中画布元素后用「放入图片雕刻 / 放入线条雕刻 / 放入切割」（`#draw-layer-assign-{kind}`）或「移出图层」显式归层；位图（`type === "image"` 且非导入 SVG 矢量与参考底图）只能放入图片雕刻层，选区含位图时「放入线条雕刻 / 放入切割」禁用并在 `#draw-layer-assign-reason` 说明原因；
@@ -149,14 +149,14 @@
   - ① 画板多图层任务（`artifacts.mode === "layers"`）原色展示白底合成预览图（不反色）并在下方显示 `#draw-preview-legend` 图例（灰色：图片雕刻 / 蓝色：线条雕刻 / 红色：切割），单一刻法任务保持原样不显示图例；
   - ② `SendConfirmDialog` 在多图层时经 `formatLayerSummaryRows` 渲染 `#job-summary-layers`，逐层列出刻法、功率 %、速度 mm/min、遍数与气泵（`开(M8)` / `开(M7)` / `关`），切割层以 `.is-cut` 与「会切穿」单独醒目高亮；`SendConfirmDialog` 拦截回车键激活确认（即便焦点移到 `#send-confirm-submit-btn` 上按回车也不下发），点遮罩背景只关闭不确认，必须显式点击 `#send-confirm-submit-btn` 才发送；
   - ③ 用户自己上传的 G-code 含 `M7`/`M8` 而固件未报告气泵时，工作台预览警示（`workbenchPreviewWarnings`）、开刻确认框（`workbenchConfirmSendPrompt` / `SendConfirmDialog`）、审批卡与 AI 预览窗均显示后端返回的 `air_assist_notice` 提示。
-- **SVG 导入防丢图与工作台直导**（r80，2026-11-28 用户决定，`src/svgImport.js`，单元测试 `tests/svgImport.test.mjs`，浏览器测试 `tests/svg-import.browser.mjs`）：
+- **SVG 导入防丢图与工作台直导**（r80，2026-11-28 用户决定，`src/shared/engrave/svgImport.js`，单元测试 `tests/svgImport.test.mjs`，浏览器测试 `tests/svg-import.browser.mjs`）：
   - ① **内存中安全展开 `<use>` / `<symbol>`**：清洗阶段先展开同文档 `#id` 引用（`href` / `xlink:href`），套用 `<use>` 的 `x` / `y` / `transform` 及 `<symbol>`（或引用 `<svg>`）的 `viewBox` 与 `width` / `height` 缩放（非默认 `preserveAspectRatio` 退化为默认 `xMidYMid meet` 并记提示），外部链接 / `data:` / `javascript:` / 相对路径一律丢弃；
   - 内置最大嵌套深度 `8`（`maxUseDepth`）、展开元素上限 `20000`（`maxExpandedElements`）、展开累计几何/属性数据上限 `10 MB`（`maxExpandedBytes`，`2 × maxBytes`）、总路径段数上限 `250000`（`maxPathSegments`）与祖先/互循环检测，超限立即截停；测量前再由 `checkSvgGeometryBudget` 按总几何字节（`maxGeometryBytes`）与路径段数做二次预检（r81），防止小文件大放大卡死主线程与屏幕急停按钮；
   - 展开结果全部再走原白名单清洗，输出不含 `<use>` / `<symbol>`。
   - ② **工作台图片入口支持 `.svg`**：`WorkbenchImageTool` 接受 `.svg`，经 `isSvgFile` 识别后不调用 `/api/upload`、不走位图流程，直接在浏览器本地 `extractSvgVectors` 解析清洗并经内存交接（`offerDrawVector` / `DRAW_VECTOR_EVENT`）跳到 `/draw` 放入画板（与 `CameraPage` 参考底图同模式；桌面、网页与手机局域网共用同一前端本地解析，不经后端中转）。
   - ③ **`<text>` 可见提示与统一摘要**：跳过 `<text>` 时摘录前 3 段非空文本（单段截断 16 字）并附引导“文字请用工作台『矢量文字』重新添加，或在设计软件里先把文字转曲再导出”；`ignoredSummary` 与 `formatSvgImportStatus` 统一区分已展开的复用图形数、因外部链接 / 超限 / 循环丢弃数、跳过文字段数与其他忽略标签。
 - **两点对位**（2026-11-16，对齐 LightBurn Print and Cut，无摄像头，融合技术书 r39）：
-  - 工作台生成预览后，加工监视舱辅助条下方出现默认收起的 `components/RegistrationPanel.jsx`（`#wb-registration`，复用填充设置的折叠框样式），纯逻辑在 `registrationState.js`（单元测试 `tests/registrationState.test.mjs`）。步骤：
+  - 工作台生成预览后，加工监视舱辅助条下方出现默认收起的 `shared/engrave/components/RegistrationPanel.jsx`（`#wb-registration`，复用填充设置的折叠框样式），纯逻辑在 `registrationState.js`（单元测试 `tests/registrationState.test.mjs`）。步骤：
   - ① 两个设计参考点 `#wb-reg-anchor-1/2` 从任务出光范围（`jobBounds`：优先 `frame_hull_mm` 外接矩形，不含光栅过扫描；否则 `frame_mm`）的左下 / 右下 / 右上 / 左上 / 中心中选，或“自定义（距左下角）”填 mm；
   - ② 点动：先点 `#wb-reg-arm-jog` 弹 `showConfirm`（说明机器将移动、激光关闭）后才出现方向键 `#wb-reg-jog-{x-,x+,y+,y-}` 与步长 `#wb-reg-step`（0.1 / 1 / 10 mm），每次点击走既有 `/api/safe-action {action:"relative_move", confirmed:true, feed_rate:1000}`（`jogRequest` + `estopTargetArgs`，严格模式下照常按 R3 授权；失败即关闭点动）；
   - ③ `#wb-reg-record-1` / `#wb-reg-record-2` 依次调 `/api/registration/read-position`（只发状态查询，机器不在 Idle 时后端拒绝），记下坐标与 MPos / WPos 类型；
@@ -178,7 +178,7 @@
 
 ## 4. 画板重复发送防呆
 
-实现：`src/repeatSendGuard.js`；测试：`tests/repeatSendGuard.test.mjs`。
+实现：`src/shared/job/repeatSendGuard.js`；测试：`tests/repeatSendGuard.test.mjs`。
 
 - 预览成功后记录响应中的 64 位十六进制 `content_fingerprint`。
 - 当前指纹与上次已接受指纹相同时，确认发送必须勾选"已移动材料/原点"确认框，否则 `canSubmitConfirmSend` 返回 false。

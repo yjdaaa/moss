@@ -17,7 +17,7 @@
 
 - 模块单测：`cargo test -p laser-host`
 - 涉及第三方 MCP 联动：`cargo test -p moss-mcp-client -p laser-host`
-- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish --no-update`（改跨平台 `cfg` 分支时留意末尾跨平台提示）
+- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish`（默认按路径自动快更本机程序，不更新本机程序或仅做纯验证时加 `--no-update`；改跨平台 `cfg` 分支时留意末尾跨平台提示）
 
 ## 4. 不可触碰的红线
 
