@@ -1,326 +1,56 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Grid3X3, Layers, Plus, Trash2 } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { Check, ChevronRight, Grid3X3, Layers, PencilLine, Plus } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { writeLocalSafe } from "./lab/labStorage.js";
 import {
   LIBRARY_NOT_READY_REASON,
   isSurfaceKey,
-  resolveCellEditorValues,
+  powerScaleToPercent,
   thicknessChipLabel,
 } from "./materialLabState.js";
-import { materialLook } from "../../materials/materialLook.js";
 import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import {
   Button,
   CardBlock,
   Empty,
-  Field,
   Group,
   LinkButton,
-  Row,
   Segmented,
-  Sheet,
-  Stepper,
-  Swatch,
-  Switch,
-  Tile,
   Warn,
 } from "../../ui/index.js";
 import { MaterialRecipeSheet } from "./MaterialRecipeSheet.jsx";
+import { AddThicknessSheet, MaterialManageSheet } from "./MaterialDetailSheets.jsx";
+import { MaterialUseSample } from "./MaterialUseSample.jsx";
+import { resolveMaterialDetailLook } from "./materialSampleLook.js";
 import { buildDetailPurposeRows, sortedThicknessKeys } from "./materialHelpers.js";
-import { buildMaterialSavePayload } from "../../shared/materials/materialPayloads.js";
 import { useCurrentMachine } from "./useCurrentMachine.js";
 import { useMaterialLibrary } from "./useMaterialLibrary.js";
 import "./materials.css";
+import "./materialDetail.css";
 
-/** 添加一种厚度小弹层。 */
-function AddThicknessSheet({
-  open,
-  onClose,
-  materialName,
-  materialObj,
-  libraryReady,
-  readOnly,
-  onAdded,
-}) {
-  const [thicknessMm, setThicknessMm] = useState(5);
-  const [surfaceOnly, setSurfaceOnly] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const handleSave = async () => {
-    if (!libraryReady || readOnly || busy) return;
-    const existing = materialObj?.thicknesses || {};
-    const existingKeys = Object.keys(existing);
-    const firstNumeric = existingKeys.find((k) => !isSurfaceKey(k));
-    const sampleCell = (firstNumeric ? existing[firstNumeric]?.engrave?.raster : null)
-      || existing.surface?.engrave?.raster
-      || { laser_max_power: 400, feed_rate: 1500, passes: 1 };
-
-    const powerPct = Math.max(1, Math.min(100, Math.round((Number(sampleCell.laser_max_power) || 400) / 10)));
-    const feedRate = Math.max(60, Math.round(Number(sampleCell.feed_rate) || 1500));
-
-    const payload = buildMaterialSavePayload({
-      material: materialName,
-      thickList: surfaceOnly ? [] : [thicknessMm],
-      surfaceOnly,
-      power: powerPct,
-      feedRate,
-      laserMode: "engrave",
-      engravingMode: "raster",
-      existingThicknesses: existing,
-      paramsChanged: true,
-      pruneMissingThicknesses: false,
-    });
-
-    setBusy(true);
-    setError("");
-    try {
-      const res = await postJson("/api/material-lab/manage", payload);
-      if (res.ok && res.data?.success) {
-        notifyMaterialsUpdated();
-        const nextKey = surfaceOnly ? "surface" : String(thicknessMm);
-        onAdded?.(nextKey);
-        onClose?.("saved");
-      } else {
-        setError(res.data?.result || "添加厚度失败");
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title={`给「${materialName}」加一种厚度`}
-      size="sm"
-      canClose={!busy}
-      data-testid="add-thickness-sheet"
-      footer={
-        <div className="m-mat-sheet-foot">
-          <Button variant="sec" disabled={busy} onClick={() => onClose?.("cancel")}>
-            取消
-          </Button>
-          <Button
-            variant="pri"
-            busy={busy}
-            disabled={!libraryReady || readOnly}
-            onClick={() => void handleSave()}
-            data-testid="add-thickness-save-btn"
-          >
-            添加厚度
-          </Button>
-        </div>
-      }
-    >
-      <div className="m-mat-stack">
-        {error ? <Warn tone="error">{error}</Warn> : null}
-        <Group note="新厚度会先复制当前材料的参考雕刻参数，之后可以单独改或试刻。">
-          <Row
-            title="表面通用（不分厚度）"
-            subtitle="只刻表面时使用"
-            trailing={
-              <Switch
-                label="表面通用"
-                checked={surfaceOnly}
-                onChange={setSurfaceOnly}
-                disabled={busy}
-              />
-            }
-          />
-          {!surfaceOnly ? (
-            <Row
-              title="厚度"
-              trailing={
-                <Stepper
-                  label="新厚度"
-                  value={thicknessMm}
-                  onChange={setThicknessMm}
-                  min={0.1}
-                  max={30}
-                  step={0.5}
-                  unit="mm"
-                  disabled={busy}
-                />
-              }
-            />
-          ) : null}
-        </Group>
-      </div>
-    </Sheet>
-  );
-}
-
-/** 备注、别名与删除弹层（不做材料改名，删除前必先确认）。 */
-function MaterialManageSheet({
-  open,
-  onClose,
-  materials,
-  materialName,
-  selectedThickness,
-  thicknessCount,
-  libraryReady,
-  readOnly,
-  onUpdated,
-  onDeleteThickness,
-  onDeleteMaterial,
-}) {
-  const matObj = materials?.[materialName] || null;
-  const baseline = useMemo(
-    () => resolveCellEditorValues(materials, materialName, selectedThickness, "raster"),
-    [materials, materialName, selectedThickness],
-  );
-  const [aliases, setAliases] = useState("");
-  const [notes, setNotes] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    setAliases(Array.isArray(matObj?.aliases) ? matObj.aliases.join(", ") : "");
-    setNotes(baseline.notes || "");
-    setError("");
-    setBusy(false);
-  }, [open, matObj, baseline.notes]);
-
-  const handleSaveMeta = async () => {
-    if (!libraryReady || readOnly || busy) return;
-    const surface = isSurfaceKey(selectedThickness);
-    const thickNum = Number(selectedThickness);
-    if (!surface && (!Number.isFinite(thickNum) || thickNum <= 0)) {
-      setError("当前厚度无效，无法保存备注");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      const res = await postJson("/api/material-lab/manage", {
-        action: "save",
-        material: materialName,
-        ...(surface ? { surface: true } : { thickness_mm: thickNum }),
-        title: baseline.title || "",
-        laser_mode: "engrave",
-        engraving_mode: "raster",
-        laser_min_power: baseline.minPower,
-        laser_max_power: Math.round(baseline.maxPower),
-        feed_rate: baseline.feedRate,
-        travel_rate: baseline.travelRate,
-        passes: baseline.passes,
-        pixel_size_mm: baseline.pixelSize,
-        threshold: baseline.threshold,
-        notes: notes.trim(),
-        aliases: aliases.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
-      });
-      if (res.ok && res.data?.success) {
-        notifyMaterialsUpdated();
-        await onUpdated?.();
-        onClose?.("saved");
-      } else {
-        setError(res.data?.result || "保存失败");
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title="备注、别名与删除"
-      size="sm"
-      canClose={!busy}
-      data-testid="material-manage-sheet"
-      footer={
-        !readOnly ? (
-          <div className="m-mat-sheet-foot">
-            <Button variant="sec" disabled={busy} onClick={() => onClose?.("cancel")}>
-              取消
-            </Button>
-            <Button
-              variant="pri"
-              busy={busy}
-              disabled={!libraryReady}
-              onClick={() => void handleSaveMeta()}
-              data-testid="material-meta-save-btn"
-            >
-              保存信息
-            </Button>
-          </div>
-        ) : null
-      }
-    >
-      <div className="m-mat-stack">
-        {error ? <Warn tone="error">{error}</Warn> : null}
-
-        <Group note="机器实测参数按材料名关联，暂不支持直接改名。">
-          <CardBlock className="m-mat-stack">
-            <Field label="材料名字（不可改名）" value={materialName} readOnly />
-            <Field
-              label="别的叫法（小智听到这些词也认得）"
-              value={aliases}
-              readOnly={readOnly}
-              onChange={setAliases}
-              placeholder="逗号分隔，例如 木牌, basswood"
-              data-testid="material-meta-aliases"
-            />
-            <Field
-              label="备注"
-              type="textarea"
-              rows={2}
-              value={notes}
-              readOnly={readOnly}
-              onChange={setNotes}
-              placeholder="例如：双面覆膜、浅色木纹"
-              data-testid="material-meta-notes"
-            />
-          </CardBlock>
-        </Group>
-
-        {!readOnly ? (
-          <Group note="删除前会再次确认，避免误删。">
-            {thicknessCount > 1 ? (
-              <Row
-                leading={<Trash2 size={17} aria-hidden="true" />}
-                title={`删掉 ${thicknessChipLabel(selectedThickness)} 这个厚度`}
-                danger
-                disabled={!libraryReady || busy}
-                onClick={() => void onDeleteThickness?.()}
-                data-testid="material-delete-thickness-btn"
-              />
-            ) : null}
-            <Row
-              leading={<Trash2 size={17} aria-hidden="true" />}
-              title={`删掉「${materialName}」`}
-              subtitle="删除这种材料的全部厚度与通用推荐"
-              danger
-              disabled={!libraryReady || busy}
-              onClick={() => void onDeleteMaterial?.()}
-              data-testid="material-delete-all-btn"
-            />
-          </Group>
-        ) : null}
-      </div>
-    </Sheet>
-  );
+function detailHeroDescription(rows, thicknessCount) {
+  if (thicknessCount === 0) {
+    return "还没设厚度，先添加厚度或试刻一小块";
+  }
+  const hasMachine = rows.some((r) => r.sourceKind === "machine" || r.sourceKind === "machine_fallback");
+  if (hasMachine) return "软件自动选功率和速度，你不用记";
+  const hasLibrary = rows.some((r) => r.sourceKind === "library");
+  if (hasLibrary) return "用的是通用推荐，建议先试刻一小块";
+  return "还没试过参数，建议先试刻一小块";
 }
 
 /**
- * 材料详情页（对标原型 matd.html）：
- * - 真实小样图、厚度切换、描边 / 涂满 / 照片 / 切断四行参数；
- * - 点任一行进入 `MaterialRecipeSheet`（保存前必选“只给这台机器”还是“所有机器都用”，不预选）；
- * - 提供「试刻一小块，自动挑」、「用它刻东西」、「备注、别名与删除」（不做材料改名，删除先确认）。
+ * 材料详情页（电脑端带材质色标题卡 + 两列刻法样例图卡 + 底部两卡；手机端小图单列）：
+ * - 可选 `embedded`：为真时嵌在双栏布局右栏内，不显示返回链接和外层窄页边距；
+ * - 描边 / 涂满 / 照片 / 切断（表面通用不含切断）全部展示真实数据与真实来源；
+ * - 点任一卡片仍打开现有 `MaterialRecipeSheet`（存给谁用绝不预选）；
+ * - 完整保留只读提示、加载失败与重试、未连接实测提示、加厚度、试刻、用它刻东西、备注别名与删除。
  */
 export function MaterialDetailPage({
   name = "",
   connectionStatus = null,
+  embedded = false,
   hideInlineBack = false,
   onBack = null,
   onStartTestBurn = null,
@@ -353,7 +83,7 @@ export function MaterialDetailPage({
   const [addThicknessOpen, setAddThicknessOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
 
-  const look = materialLook(name);
+  const detailLook = useMemo(() => resolveMaterialDetailLook(name), [name]);
   const purposeView = useMemo(
     () =>
       buildDetailPurposeRows({
@@ -363,6 +93,11 @@ export function MaterialDetailPage({
         registeredMachine: machine.registeredMachine,
       }),
     [materials, name, effectiveThickness, machine.registeredMachine],
+  );
+
+  const heroSubtitle = useMemo(
+    () => detailHeroDescription(purposeView.rows, thicknessKeys.length),
+    [purposeView.rows, thicknessKeys.length],
   );
 
   const handleUseMaterial = () => {
@@ -410,26 +145,27 @@ export function MaterialDetailPage({
     }
   };
 
+  const showBackLink = !embedded && Boolean(onBack) && !hideInlineBack;
+  const TitleTag = embedded ? "h2" : "h1";
+  const singleThicknessLabel = thicknessKeys.length === 1
+    ? (isSurfaceKey(thicknessKeys[0]) ? "表面" : `${thicknessKeys[0]} mm`)
+    : "";
+
   return (
     <div
-      className="m-mat-page"
+      className={`m-matd-page${embedded ? " is-embedded" : ""}`}
       data-testid="material-detail-page"
       data-material-name={name}
       data-selected-thickness={effectiveThickness}
+      data-embedded={embedded ? "true" : "false"}
     >
-      <header className="m-mat-head">
-        {onBack && !hideInlineBack ? (
-          <div className="m-mat-head-back">
-            <LinkButton back onClick={onBack} data-testid="material-detail-back">
-              材料
-            </LinkButton>
-          </div>
-        ) : null}
-        <div className="m-mat-title-row">
-          <Swatch size="lg" image={look.swatch} />
-          <h1 className="m-mat-h1">{name || "未命名材料"}</h1>
+      {showBackLink ? (
+        <div className="m-matd-back-bar">
+          <LinkButton back onClick={onBack} data-testid="material-detail-back">
+            材料
+          </LinkButton>
         </div>
-      </header>
+      ) : null}
 
       {readOnly ? (
         <div className="m-mat-banner">
@@ -461,7 +197,7 @@ export function MaterialDetailPage({
               title={`找不到「${name}」`}
               detail="这种材料可能已被删除或还没导入。"
               actions={
-                onBack ? (
+                onBack && !embedded ? (
                   <Button variant="pri" size="sm" onClick={onBack}>
                     返回材料列表
                   </Button>
@@ -472,19 +208,44 @@ export function MaterialDetailPage({
         </Group>
       ) : (
         <>
-          <Group label="厚度">
-            <CardBlock>
-              <div className="m-mat-th-bar">
-                <Segmented
-                  label="材料厚度"
-                  value={effectiveThickness}
-                  onChange={setSelectedThickness}
-                  options={thicknessKeys.map((key) => ({
-                    value: key,
-                    label: isSurfaceKey(key) ? "表面" : `${key} mm`,
-                  }))}
-                  data-testid="material-thickness-seg"
-                />
+          <section
+            className="m-matd-hero"
+            style={{ "--m-mat-tint": detailLook.tint }}
+            data-testid="material-detail-hero"
+          >
+            <div className="m-matd-hero-id">
+              <span
+                className={`m-matd-swatch${detailLook.hasTexture ? "" : " is-custom"}`}
+                style={detailLook.hasTexture ? { backgroundImage: `url(${detailLook.texture})` } : undefined}
+                aria-hidden="true"
+                data-material-swatch-kind={detailLook.kind}
+              >
+                {!detailLook.hasTexture ? <Layers aria-hidden="true" /> : null}
+              </span>
+              <div className="m-matd-hero-meta">
+                <TitleTag className="m-matd-name">{name || "未命名材料"}</TitleTag>
+                <p className="m-matd-sub">{heroSubtitle}</p>
+              </div>
+            </div>
+
+            <div className="m-matd-hero-ctrl">
+              <div className="m-matd-th-wrap">
+                {thicknessKeys.length > 1 ? (
+                  <Segmented
+                    label="材料厚度"
+                    value={effectiveThickness}
+                    onChange={setSelectedThickness}
+                    options={thicknessKeys.map((key) => ({
+                      value: key,
+                      label: isSurfaceKey(key) ? "表面" : `${key} mm`,
+                    }))}
+                    data-testid="material-thickness-seg"
+                  />
+                ) : (
+                  <span className="m-matd-th-single" data-testid="material-thickness-seg">
+                    {singleThicknessLabel || "未设厚度"}
+                  </span>
+                )}
                 {!readOnly ? (
                   <button
                     type="button"
@@ -499,34 +260,91 @@ export function MaterialDetailPage({
                   </button>
                 ) : null}
               </div>
-            </CardBlock>
-          </Group>
 
-          <Group
-            label="用多大功率、多快"
-            note={purposeView.headerNotice || undefined}
+              <Button
+                variant="pri"
+                size="big"
+                onClick={handleUseMaterial}
+                data-testid="material-detail-use-btn"
+              >
+                用它刻东西
+              </Button>
+            </div>
+          </section>
+
+          {purposeView.headerNotice ? (
+            <p className="m-matd-notice" data-testid="material-detail-notice">
+              {purposeView.headerNotice}
+            </p>
+          ) : null}
+
+          <section
+            className="m-matd-uses"
+            aria-label="不同刻法的功率和速度"
             data-testid="material-purpose-group"
           >
-            {purposeView.rows.map((row) => (
-              <Row
-                key={row.mode}
-                title={row.title}
-                subtitle={row.subtitle}
-                value={row.valueText}
-                chevron
-                onClick={() => setEditingMode(row.mode)}
-                data-testid={`material-purpose-${row.mode}`}
-                data-source-kind={row.sourceKind}
-              />
-            ))}
-          </Group>
+            {purposeView.rows.map((row) => {
+              const entry = row.hasEffective ? row.effectiveEntry : null;
+              const powerPct = entry ? powerScaleToPercent(entry.laser_max_power) : null;
+              const speedVal = entry ? Math.round(Number(entry.feed_rate)) : null;
+              const passesVal = entry ? Math.max(1, Math.round(Number(entry.passes) || 1)) : 1;
+              const isMachineSource = row.sourceKind === "machine" || row.sourceKind === "machine_fallback";
 
-          <Group>
-            <Row
-              tile={<Tile tone="indigo" icon={<Grid3X3 />} />}
-              title="试刻一小块，自动挑"
-              subtitle="刻一片深浅不同的格子，拍张照就行"
-              chevron
+              return (
+                <button
+                  key={row.mode}
+                  type="button"
+                  className="m-matd-use"
+                  onClick={() => setEditingMode(row.mode)}
+                  data-testid={`material-purpose-${row.mode}`}
+                  data-source-kind={row.sourceKind}
+                >
+                  <MaterialUseSample mode={row.mode} look={detailLook} />
+                  <span className="m-matd-use-body">
+                    <span className="m-matd-use-head">
+                      <span className="m-matd-use-title">{row.title}</span>
+                      <span className="m-matd-use-desc">{row.description}</span>
+                    </span>
+
+                    <span className="m-matd-use-vals">
+                      {entry ? (
+                        <>
+                          <span className="m-matd-metric m-num">
+                            <small>功率</small>
+                            {powerPct}%
+                          </span>
+                          <span className="m-matd-metric m-num">
+                            <small>速度</small>
+                            {speedVal}
+                          </span>
+                          {passesVal > 1 ? (
+                            <span className="m-matd-metric m-num">
+                              <small>遍数</small>
+                              {passesVal} 遍
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="m-matd-untested">没试过</span>
+                      )}
+                    </span>
+                    {entry ? (
+                      <span className={`m-matd-src${isMachineSource ? " is-ok" : ""}`}>
+                        {row.sourceKind === "machine" ? <Check aria-hidden="true" /> : null}
+                        {row.sourceTag}
+                      </span>
+                    ) : null}
+                  </span>
+                  <ChevronRight className="m-matd-use-chev" aria-hidden="true" />
+                </button>
+              );
+            })}
+          </section>
+
+          <section className="m-matd-foot" aria-label="材料工具">
+            <button
+              type="button"
+              className="m-matd-foot-btn"
               onClick={() =>
                 onStartTestBurn?.({
                   material: name,
@@ -535,23 +353,33 @@ export function MaterialDetailPage({
                 })
               }
               data-testid="material-detail-test-btn"
-            />
-          </Group>
+            >
+              <span className="m-matd-foot-ic" aria-hidden="true">
+                <Grid3X3 />
+              </span>
+              <span className="m-matd-foot-txt">
+                <b>试刻一小块，自动挑</b>
+                <span>刻一片深浅不同的格子，拍张照就行</span>
+              </span>
+              <ChevronRight className="m-matd-foot-chev" aria-hidden="true" />
+            </button>
 
-          <Group>
-            <Row
-              title="用它刻东西"
-              chevron
-              onClick={handleUseMaterial}
-              data-testid="material-detail-use-btn"
-            />
-            <Row
-              title="备注、别名与删除"
-              chevron
+            <button
+              type="button"
+              className="m-matd-foot-btn"
               onClick={() => setManageOpen(true)}
               data-testid="material-detail-manage-btn"
-            />
-          </Group>
+            >
+              <span className="m-matd-foot-ic" aria-hidden="true">
+                <PencilLine />
+              </span>
+              <span className="m-matd-foot-txt">
+                <b>备注、别名与删除</b>
+                <span>{readOnly ? "查看备注和别的叫法" : "换个你习惯的叫法"}</span>
+              </span>
+              <ChevronRight className="m-matd-foot-chev" aria-hidden="true" />
+            </button>
+          </section>
         </>
       )}
 
