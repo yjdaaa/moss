@@ -43,7 +43,7 @@
   - 有弹窗或在首页以外的页面时不接收，但阻止浏览器将整页跳成拖入的文件；画板（`/draw`）内 `.excalidraw` 区域放行 Excalidraw 自带拖放。
 - **全部作品搜索与全局搜索**（2026-12-27，`features/home/WorksPage.jsx`、`shared/lib/searchHighlight.js`、`app/GlobalSearchModal.jsx`、`app/globalSearchIndex.js`、`app/useGlobalSearch.js`、`app/ShellChrome.jsx`）：
   - 全部作品页（`/?p=works`）按需调用 `useRecentWorks` 拉取接口上限 200 条（首页仍维持 50 条不拖慢首屏），达到上限时显示“只搜最近 200 件”；搜索框匹配名字与材料并与现有 4 个分类叠加，匹配字以 `<mark>` 高亮，提供清空按钮、实时件数与空态“清空搜索”，内层 `<input>` 去除重复焦点蓝框。
-  - 全局搜索由 `Ctrl/⌘ + K` 或顶栏 `#nav-search`（桌面端带快捷键徽标，960 宽自动隐藏键帽，手机竖屏为 ≥44 px 图标按钮，手机横屏因顶栏已放状态与停止入口仅保留作品页搜索）打开；按需加载材料库与 200 条作品，分“作品 / 材料 / 页面和设置”三组（空词每组最多 3 条、检索每组最多 4 条），支持“木头 / 密钥 / 连不上”等常见同义词；支持 `↑/↓` 选、`Enter` 打开、`Esc` 关闭并还原触发前焦点，中文输入法组词态按回车不触发打开；焦点在输入框或已有其他弹窗/审批窗时快捷键不拦截、不盖住它们；浮层顶部让出 `--estop-safe-top`、层级低于 `#nav-estop` 且按下急停立即收起；作品仅回填预览、材料打开对应详情、页面和设置全部对应真实入口，绝不包含任何让机器动的操作。单测见 `tests/homeDrop.test.mjs`、`tests/globalSearch.test.mjs`，浏览器测试见 `tests/open-drop-search.browser.mjs`。
+  - 全局搜索由 `Ctrl/⌘ + K` 或顶栏 `#nav-search`（桌面端带快捷键徽标，960 宽自动隐藏键帽，手机为 ≥44 px 图标按钮，横屏有任务在跑时让位给状态、停止与急停）打开；按需加载材料库与 200 条作品，分“作品 / 材料 / 页面和设置”三组（空词每组最多 3 条、检索每组最多 4 条），支持“木头 / 密钥 / 连不上”等常见同义词；支持 `↑/↓` 选、`Enter` 打开、`Esc` 关闭并还原触发前焦点，中文输入法组词态按回车不触发打开；焦点在输入框或已有其他弹窗/审批窗时快捷键不拦截、不盖住它们；浮层顶部让出 `--estop-safe-top`、层级低于 `#nav-estop` 且按下急停立即收起；作品仅回填预览、材料打开对应详情、页面和设置全部对应真实入口，绝不包含任何让机器动的操作。单测见 `tests/homeDrop.test.mjs`、`tests/globalSearch.test.mjs`，浏览器测试见 `tests/open-drop-search.browser.mjs`。
 - 应用渲染前，Tauri 内嵌页通过 `get_backend_origin` 获取实际回环端口；获取失败显示错误与重试入口，不猜测 9666。
 - `authSession.getApiBaseUrl` 先用 Tauri 宿主或连接电脑模式给出的后端地址（`backendOrigin`，与页面端口无关）；没有时，在 `127.0.0.1` 或 `localhost` 且非 Vite 端口（5173/5177/5178）时同源；独立 Vite 开发页使用默认 `http://127.0.0.1:9666`。
 - 所有请求经 `apiFetch` 附加 Bearer token，收到 401 时派发 `laser-auth-required` 事件弹出配对窗口。

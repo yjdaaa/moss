@@ -240,6 +240,11 @@ export function ShellTopBar({
         <span className="m-num">{hardwareText}</span>
       </button>
     );
+    const phoneSearchButton = onOpenSearch ? (
+      <IconButton id="nav-search" data-testid="top-search-btn" className="m-top-search-phone" label="搜索" onClick={onOpenSearch}>
+        <Search aria-hidden="true" />
+      </IconButton>
+    ) : null;
     if (phoneLandscape) {
       const item = run?.single;
       const quickStop = item && (item.framing ? item.canControlFraming : item.canCancel);
@@ -261,6 +266,8 @@ export function ShellTopBar({
           )}
           <span className="m-top-spacer" aria-hidden="true" />
           <div className="m-top-flags">{flags}</div>
+          {/* 横放只有一行：有任务在跑时先让位给状态、停止和急停 */}
+          {item || run?.external || activeJobs.length > 0 ? null : phoneSearchButton}
           <EstopButton id="nav-estop" onClick={onEmergencyStop} />
         </header>
       );
@@ -278,17 +285,7 @@ export function ShellTopBar({
           ) : (
             <h1 className="m-top-phone-title">{title}</h1>
           )}
-          {onOpenSearch ? (
-            <IconButton
-              id="nav-search"
-              data-testid="top-search-btn"
-              className="m-top-search-phone"
-              label="搜索"
-              onClick={onOpenSearch}
-            >
-              <Search aria-hidden="true" />
-            </IconButton>
-          ) : null}
+          {phoneSearchButton}
           <EstopButton id="nav-estop" onClick={onEmergencyStop} />
         </header>
         <div className="m-phone-status" ref={statusRowRef}>

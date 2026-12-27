@@ -626,12 +626,12 @@ try {
   }
 
   // ========================================================================
-  // 2. 手机端（390×844）：无拖放遮罩、顶栏图标按钮放得下且 ≥44px、作品搜索无溢出
+  // 2. 手机端（竖放、小屏、横放）：无拖放遮罩、顶栏图标按钮放得下且 ≥44px、作品搜索无溢出
   // ========================================================================
-  {
+  for (const size of ["portrait", "small", "landscape"]) {
     const { context, page, st, open } = await openApp(env, {
       kind: "local",
-      viewport: PHONES.portrait,
+      viewport: PHONES[size],
       touch: true,
       theme: "light",
       handler(reqPath) {
