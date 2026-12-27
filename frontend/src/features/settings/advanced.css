@@ -1,0 +1,18 @@
+.m-advanced-alert { color: var(--m-amber-ink); font-weight: 600; }
+.m-advanced-detail { display: grid; gap: 16px; min-width: 0; color: var(--m-ink); }
+.m-advanced-detail > * { min-width: 0; }
+.m-advanced-detail > :is(.voice-block, .voice-group, .ob-card) {
+  background: var(--m-surface);
+  border-radius: var(--m-r-card);
+  border: none;
+  box-shadow: none;
+  padding: 16px;
+  color: var(--m-ink);
+}
+.m-advanced-detail :is(.voice-block, .voice-group, .ai-records-list) { overflow-wrap: anywhere; }
+.m-advanced-detail .voice-group-h { background: var(--m-fill); border-radius: var(--m-r-ctl); }
+.m-advanced-detail .btn { background: var(--m-fill); color: var(--m-ink); border-radius: var(--m-r-ctl); box-shadow: none; }
+.m-advanced-detail .btn-primary { background: var(--m-primary); color: var(--m-primary-ink); }
+.m-advanced-detail :is(.ai-checkup-head, .voice-block h3, .ai-records-toolbar) { font-size: var(--m-fs-16); }
+html.is-phone .m-advanced-detail :is(button,select,summary,label.voice-check) { min-height: 44px; min-width: 44px; }
+html.is-phone .m-advanced-detail :is(.ai-records-toolbar,.ai-records-controls,.ai-checkup-row) { flex-wrap: wrap; }

@@ -428,7 +428,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
         ) : null}
       </Group>
 
-      <div className="m-legacy m-legacy-embed">
+      <div className="m-advanced-detail">
         <ProcessTraceSection canEdit={canEdit} hasVoice={voiceEnabled} />
       </div>
     </>
@@ -448,7 +448,8 @@ export function SettingsHome({
   onNavigate,
   onBack,
   onOpenAuth,
-  advancedLegacyNode = null,
+  advancedTools = null,
+  advancedTitle = "",
 }) {
   const phone = usePhoneLayout();
   const { pref, setPref } = useTheme();
@@ -589,19 +590,17 @@ export function SettingsHome({
   if (section === "advanced") {
     return (
       <SubPageShell
-        title="高级"
-        subtitle="端口、过程记录、空跑测试、通信体检与 AI 联调工具。"
+        title={advancedTitle || "高级"}
+        parentLabel={advancedTitle ? "高级" : "设置"}
         onBack={onBack}
         phone={phone}
       >
-        <SettingsAdvancedExtras
+        {advancedTools}
+        {!advancedTitle && <SettingsAdvancedExtras
           systemInfo={systemInfo}
           voiceEnabled={voiceEnabled}
           canEdit={canEdit}
-        />
-        {advancedLegacyNode ? (
-          <div className="m-legacy m-legacy-embed">{advancedLegacyNode}</div>
-        ) : null}
+        />}
       </SubPageShell>
     );
   }

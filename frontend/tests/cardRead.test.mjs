@@ -459,17 +459,20 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     } = await server.ssrLoadModule("/src/features/materials/CardReadCard.jsx");
 
     // 1) AI 中心页：拍照读卡卡片排在综合测试卡卡片下面，空态提示先烧一张综合测试卡
-    const pageHtml = renderToStaticMarkup(
-      React.createElement(AiCenterPage, {
+    const renderTool = (tool) => renderToStaticMarkup(
+      React.createElement(AiCenterPage, { tool,
         voiceEnabled: false,
         connectionStatus: { connected: false },
         onOpenConnection: () => {},
         onNavigate: () => {},
       }),
     );
+    const pageHtml = renderTool("read");
+    const listHtml = renderTool("");
     assert.match(pageHtml, /id="ai-card-read"/);
+    assert.match(listHtml, /advanced-card/);
     assert.ok(
-      pageHtml.indexOf('id="ai-test-card"') < pageHtml.indexOf('id="ai-card-read"'),
+      listHtml.indexOf("advanced-card") < listHtml.indexOf("advanced-read"),
       "拍照读卡卡片必须排在综合测试卡卡片下面",
     );
     assert.match(pageHtml, /id="ai-card-read-empty"[\s\S]*?先在上方烧一张综合测试卡/);

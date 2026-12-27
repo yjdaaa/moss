@@ -1038,9 +1038,10 @@ try {
     await page.getByTestId("device-entry-voice").click();
     await page.locator("#voice-mode-card").waitFor();
   };
-  const openAdvanced = async () => {
+  const openAdvanced = async (tool) => {
     await nav("设置");
     await page.getByTestId("settings-entry-advanced").click();
+    if (tool) await page.getByTestId("advanced-" + tool).click();
   };
   const openGroup = async (id) => {
     const header = page.locator(`#voice-group-${id} > .voice-group-h`);
@@ -1123,9 +1124,11 @@ try {
   assert.equal(await page.locator("#voice-group-ai-bench-hub").count(), 0, "语音中心记录与诊断不再直接挂载 AI 联调与测试");
   await openAdvanced();
   await page.locator("#ai-center-page").waitFor();
-  assert.ok(await page.locator("#voice-group-ai-tuning").isVisible(), "AI 中心显示 AI 调机分组");
-  assert.ok(await page.locator("#voice-group-ai-testing").isVisible(), "AI 中心显示 AI 测试与验收分组");
-  assert.ok(await page.locator("#voice-group-ai-records").isVisible(), "AI 中心显示 AI 任务记录分组");
+  for (const tool of ["checkup", "card", "read", "testing", "records"]) {
+    assert.ok(await page.getByTestId("advanced-" + tool).isVisible());
+  }
+  assert.equal(await page.locator("#voice-ai-bench-card, #ai-task-records").count(), 0);
+  await page.getByTestId("advanced-testing").click();
   // r109 二期：待实机验收清单勾选备忘、脱敏复制提示语与重置
   await page.locator("#ai-hardware-acceptance > summary").click();
   await page.locator("#ai-hw-list").waitFor({ state: "visible" });
@@ -1147,13 +1150,7 @@ try {
   await page.locator("#ai-hw-reset").click();
   assert.match(await page.locator("#ai-hw-progress-pill").innerText(), /剩余 6 \/ 6/);
   await page.locator("#ai-hardware-acceptance > summary").click();
-  // r109 二期：AI 任务记录分组默认折叠，展开后按来源显示 AI 任务与审批记录（过滤手工任务，纯只读）
-  assert.equal(
-    await page.locator("#voice-group-ai-records > .voice-group-h").getAttribute("aria-expanded"),
-    "false",
-    "AI 任务记录分组默认收起",
-  );
-  await openGroup("ai-records");
+  await openAdvanced("records");
   await page.locator("#ai-records-list").waitFor({ state: "visible" });
   const allRecordsText = await page.locator("#ai-records-list").innerText();
   assert.match(allRecordsText, /小智刻字/);
@@ -1172,7 +1169,8 @@ try {
   assert.match(aprOnlyText, /椴木书签/);
   assert.doesNotMatch(aprOnlyText, /接入点标牌/);
   await page.locator("#ai-records-tab-all").click();
-  assert.ok(await page.locator("#ai-tuning-connect").isVisible(), "未连接激光机时 AI 调机顶部统一栏显示连接设备入口");
+  await openAdvanced("testing");
+  await page.locator("#ai-tuning-connect").waitFor({ state: "visible" });
   assert.equal(await page.locator("#voice-group-ai-bench-hub").count(), 0, "联调内容直接平铺在「AI 测试与验收」内，不再套第二层分组框");
   assert.match(await page.locator("#voice-group-ai-testing > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
   assert.ok(await page.locator("#voice-group-ai-testing #voice-laser-bench-box").isVisible(), "LD：非 builtin 模式显示激光雕刻机测试子块");
@@ -1213,7 +1211,10 @@ try {
   assert.equal(await connModal.locator("#conn-link-check-btn").count(), 0, "设备连接面板不再直接提供测通信速度按钮");
   await page.keyboard.press("Escape");
   await connModal.waitFor({ state: "detached" });
-  assert.ok(await page.locator("#ai-link-check-btn").isVisible(), "连接后 AI 中心机器体检卡片显示测通信速度按钮");
+  await openAdvanced("checkup");
+  await page.locator("#ai-link-check-btn").waitFor();
+  await openAdvanced("testing");
+  await officialDryRunToggle.waitFor();
   assert.equal(await officialDryRunToggle.isDisabled(), false, "r79：激光机握手连通后空跑开关解锁");
   await officialDryRunToggle.click();
   await confirmDialog("开启空跑");
@@ -2401,8 +2402,7 @@ try {
   await visit("events", "最近发生了什么");
   assert.equal(await surface.locator("#voice-ai-bench-moved, #voice-group-ai-bench-hub, #voice-live-debug").count(), 0);
   console.log("voice models, agent, privacy passed");
-  await openAdvanced();
-  await page.locator("#ai-center-page").waitFor();
+  await openAdvanced("testing");
   await page.locator("#voice-group-ai-testing > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   await page.locator("#voice-ai-bench-checklist").waitFor();
   // UI 布局与防穿模回归断言：3 列状态卡零溢出/零重叠、提示不单行截断、可选录音折叠栏带卡片边框与内边距
@@ -2625,7 +2625,7 @@ try {
     return { clipped: el.scrollWidth > el.clientWidth, inside: r.left >= h.left && r.right <= h.right && r.bottom <= h.bottom };
   });
   assert.deepEqual(narrowSummary, { clipped: false, inside: true }, "窄屏警告文字完整显示");
-  assert.equal(await page.locator("#voice-group-ai-tuning > .voice-group-h .voice-group-summary").isVisible(), false, "窄屏普通摘要仍收起");
+  assert.equal(await page.locator("#ai-link-check").count(), 0, "测试页不挂载机器体检");
   await page.setViewportSize(origVpForBench);
   await testingHead.click();
   assert.match(await page.locator("#voice-ai-bench-active-banner").innerText(), /测试状态待确认：状态刷新失败（.*模拟刷新失败.*）/);
@@ -2807,8 +2807,7 @@ try {
   await editor.getByRole("button", { name: /^取消$/ }).click();
   await editor.waitFor({ state: "detached" });
   // 跳到 AI 中心核对问题回归集状态卡同步显示已保留的回归用例数，再返回语音中心继续
-  await openAdvanced();
-  await page.locator("#ai-center-page").waitFor();
+  await openAdvanced("testing");
   await page.locator("#voice-group-ai-testing > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   await page.locator("#voice-ai-bench-item-regression").waitFor();
   assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
@@ -3694,7 +3693,7 @@ try {
   webPage.on("pageerror", (error) => webErrors.push(error.message));
   await webPage.goto(new URL("ai", local).href, { waitUntil: "domcontentloaded" });
   await webPage.locator("#ai-center-page").waitFor();
-  await webPage.locator("#voice-group-ai-records > .voice-group-h").click();
+  await webPage.getByTestId("advanced-records").click();
   await webPage.locator("#ai-records-list").waitFor({ state: "visible" });
   assert.equal(webApprovalsHits, 0, "非桌面环境展开 AI 任务记录不得请求 /v1/approvals");
   assert.equal(await webPage.locator("#ai-records-tab-approvals").count(), 0, "非桌面环境隐藏审批记录页签");

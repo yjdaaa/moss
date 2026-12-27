@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Link2 } from "lucide-react";
+import { Activity, ClipboardCheck, History, ScanLine, SquareDashed } from "lucide-react";
+import { Button, Group, Row, Tile } from "../ui/index.js";
+import "../features/settings/advanced.css";
 import { emitDeviceLog } from "../shared/device/deviceConnection.js";
 import {
   backendTargetMatchesLocal,
@@ -109,13 +111,16 @@ function AiTestingGroup({
   );
 }
 
-/**
- * AI 中心（/ai）：所有环境都显示，集中放 AI 调机、测试验收与任务记录（激光与语音都在这里，r109）。
- * - 「AI 调机」：机器体检 · 通信速度、综合测试卡、拍照读卡；
- * - 「AI 测试与验收」：原语音中心「AI 联调与测试」（桌面内置语音显示语音与激光两块；非桌面或官方链路仅显示激光雕刻机测试）+「待实机验收」清单与提示语复制；
- * - 「AI 任务记录」：按 AI 来源查看最近生成的任务与桌面审批记录（只读，审批与开刻仍在操作发生处）。
- */
+const tools = [
+  ["checkup", "机器体检", "测通信速度", Activity, "blue"],
+  ["card", "综合测试卡", "试刻不同深浅，找出合适的参数", SquareDashed, "orange"],
+  ["read", "拍照读卡", "选一张测试卡照片，分析每格深浅", ScanLine, "teal"],
+  ["testing", "AI 测试与验收", "空跑、测试说明和实机验收清单", ClipboardCheck, "indigo"],
+  ["records", "AI 任务记录", "按来源查看任务和审批记录", History, "gray"],
+];
+
 export function AiCenterPage({
+  tool = "",
   onNavigate = null,
   voiceEnabled = false,
   voiceMode = null,
@@ -167,73 +172,73 @@ export function AiCenterPage({
 
   const isDesktopBuiltin = Boolean(voiceEnabled && resolvedVoiceMode === "builtin");
 
+  const status = useVoiceBuiltin((builtin) => builtin.status);
+  const bench = aiBenchSummaryView({
+    mode: isDesktopBuiltin ? "builtin" : "official",
+    status,
+    connectionStatus,
+    dryRunStatus,
+  });
+  const openTool = (name) => onNavigate?.("/settings/advanced/" + name);
+
+  if (!tool) {
+    return (
+      <Group label="调机与测试" id="ai-center-page">
+        {tools.map(([name, title, hint, Icon, tone]) => (
+          <Row
+            key={name}
+            data-testid={`advanced-${name}`}
+            tile={<Tile tone={tone} icon={<Icon />} />}
+            title={title}
+            subtitle={name === "testing" && bench.benchOrDryRunActive ? (
+              <span className="m-advanced-alert">{bench.summary}</span>
+            ) : hint}
+            chevron
+            onClick={() => openTool(name)}
+          />
+        ))}
+      </Group>
+    );
+  }
+
   return (
     <VoiceDirtyProvider report={NOOP_DIRTY_REPORT}>
-      <div className="ob-page ai-center-page" id="ai-center-page">
-        <section className="ob-card ai-center-shell">
-          <div className="voice-stack">
-            <VoiceGroup
-              id="ai-tuning"
-              title="AI 调机"
-              summary="机器体检 · 综合测试卡 · 拍照读卡"
-              defaultOpen
-            >
-              <div className="ai-tuning-conn-bar" id="ai-tuning-connection-bar">
-                <div className="ai-tuning-conn-info">
-                  <span className="ai-tuning-conn-label">当前雕刻机</span>
-                  <span
-                    id="ai-tuning-machine"
-                    className={`ob-pill ${isCurrentTargetConnected ? "ob-pill--ok" : "ob-pill--off"}${isCurrentTargetConnected && machineLabel === linkTarget ? " mono" : ""}`}
-                    title={isCurrentTargetConnected && machineLabel !== linkTarget ? linkTarget : undefined}
-                  >
-                    {isCurrentTargetConnected ? machineLabel : "未连接"}
-                  </span>
-                </div>
-                {!isCurrentTargetConnected ? (
-                  <button
-                    type="button"
-                    id="ai-tuning-connect"
-                    className="btn btn-ghost"
-                    onClick={() => onOpenConnection?.()}
-                  >
-                    <Link2 size={13} className="wb-icon" aria-hidden="true" />
-                    <span>连接设备</span>
-                  </button>
-                ) : null}
-              </div>
-              <MachineCheckupCard
-                connectionStatus={connectionStatus}
-                hasActiveJob={hasActiveJob}
-                onLog={onLog}
-              />
-              <TestCardCard
-                connectionStatus={connectionStatus}
-                onNavigate={onNavigate}
-              />
-              <CardReadCard
-                connectionStatus={connectionStatus}
-                onOpenConnection={onOpenConnection}
-                onLog={onLog}
-              />
-            </VoiceGroup>
-            <AiTestingGroup
-              voiceEnabled={voiceEnabled}
-              isDesktopBuiltin={isDesktopBuiltin}
-              connectionStatus={connectionStatus}
-              dryRunStatus={dryRunStatus}
-              onDryRunChange={onDryRunChange}
-              onOpenConnection={onOpenConnection}
+      <div className="m-advanced-detail" id="ai-center-page">
+        {tool !== "records" && (
+          <Group id="ai-tuning">
+            <Row
+              id="ai-tuning-connection-bar"
+              title="当前雕刻机"
+              subtitle={
+                <span id="ai-tuning-machine" title={isCurrentTargetConnected && machineLabel !== linkTarget ? linkTarget : undefined}>
+                  {isCurrentTargetConnected ? machineLabel : "未连接"}
+                </span>
+              }
+              trailing={!isCurrentTargetConnected && (
+                <Button id="ai-tuning-connect" onClick={onOpenConnection}>连接设备</Button>
+              )}
             />
-            <VoiceGroup
-              id="ai-records"
-              title="AI 任务记录"
-              summary="按 AI 来源查看最近生成的任务与审批记录（只读）"
-              defaultOpen={false}
-            >
-              <AiTaskRecordsCard />
-            </VoiceGroup>
-          </div>
-        </section>
+            {tool === "read" && <Row title="综合测试卡" chevron onClick={() => openTool("card")} />}
+          </Group>
+        )}
+        {tool === "checkup" && (
+          <MachineCheckupCard connectionStatus={connectionStatus} hasActiveJob={hasActiveJob} onLog={onLog} />
+        )}
+        {tool === "card" && <TestCardCard connectionStatus={connectionStatus} onNavigate={onNavigate} />}
+        {tool === "read" && (
+          <CardReadCard connectionStatus={connectionStatus} onOpenConnection={onOpenConnection} onLog={onLog} />
+        )}
+        {tool === "testing" && (
+          <AiTestingGroup
+            voiceEnabled={voiceEnabled}
+            isDesktopBuiltin={isDesktopBuiltin}
+            connectionStatus={connectionStatus}
+            dryRunStatus={dryRunStatus}
+            onDryRunChange={onDryRunChange}
+            onOpenConnection={onOpenConnection}
+          />
+        )}
+        {tool === "records" && <AiTaskRecordsCard />}
       </div>
     </VoiceDirtyProvider>
   );

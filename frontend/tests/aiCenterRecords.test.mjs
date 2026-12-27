@@ -220,17 +220,18 @@ test("AiCenterPage SSR：渲染待实机验收清单与 AI 任务记录分组，
     import("react-dom/server"),
   ]);
   const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
-    const html = renderToStaticMarkup(
-      React.createElement(AiCenterPage, {
+    const renderTool = (tool) => renderToStaticMarkup(
+      React.createElement(AiCenterPage, { tool,
         voiceEnabled: false,
         voiceMode: null,
         connectionStatus: { connected: false },
         dryRunStatus: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
       }),
     );
+    const html = renderTool("testing") + renderTool("records");
     assert.match(html, /id="ai-hardware-acceptance"/, "AI 测试与验收分组内挂载待实机验收清单");
     assert.match(html, /id="ai-hw-copy-pending"/, "提供复制待验收提示语按钮");
-    assert.match(html, /id="voice-group-ai-records"/, "AI 中心包含第三分组「AI 任务记录」");
+    assert.match(renderTool(""), /data-testid="advanced-records"/, "高级页包含 AI 任务记录入口");
     assert.match(html, /id="ai-task-records"/, "AI 任务记录卡片已挂载");
     assert.match(html, /id="ai-records-source"/, "提供按 AI 来源筛选下拉");
     assert.match(html, /class="ob-chip on"[^>]*id="ai-records-tab-all"|id="ai-records-tab-all"[^>]*class="ob-chip on"/, "默认选中的全部筛选标签使用全站高亮样式 .ob-chip.on");

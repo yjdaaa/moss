@@ -561,9 +561,11 @@ export function AppShell() {
 
     if (resolvedRoute.tab === "settings") {
       const section = params?.section || "";
-      const advancedLegacyNode = section === "advanced" ? (
+      const tool = params?.subpath && routeLabel(currentPath) !== "高级" ? params.subpath : "";
+      const advancedTools = section === "advanced" ? (
         <VoiceErrorBoundary onBack={navigateTo}>
           <AiCenterPage
+            tool={tool}
             onNavigate={navigateTo}
             voiceEnabled={voiceEnabled}
             voiceMode={voiceStatus?.mode ?? null}
@@ -586,7 +588,8 @@ export function AppShell() {
           onNavigate={navigateTo}
           onBack={goUp}
           onOpenAuth={() => setShowAuthModal(true)}
-          advancedLegacyNode={advancedLegacyNode}
+          advancedTitle={tool && routeLabel(currentPath)}
+          advancedTools={advancedTools}
         />
       );
     }
@@ -596,7 +599,8 @@ export function AppShell() {
 
   return (
     <HostPageContext.Provider value={currentPath}>
-      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath} navigate={navigateTo}>
+      {/* 语音联调的旧锚点都在高级页，保留同页聚焦和展开。 */}
+      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath === "/settings/advanced/testing" ? "/settings/advanced" : currentPath} navigate={navigateTo}>
       <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
         <ShellTopBar
           activeTab={resolvedRoute.tab}
@@ -613,7 +617,7 @@ export function AppShell() {
           voiceStatus={voiceStatus}
           activeJobs={activeJobs}
           dryRunStatus={dryRunStatus}
-          onDryRunClick={() => navigateTo("/settings/advanced")}
+          onDryRunClick={() => navigateTo("/settings/advanced/testing")}
           approvalsEnabled={approvalsEnabled}
           approvalCount={approvalCount}
           onApprovalsClick={openApprovals}
@@ -679,7 +683,7 @@ export function AppShell() {
         <DeviceConnectionModal
           visible={showConnectionModal}
           onClose={() => setShowConnectionModal(false)}
-          onNavigate={navigateTo}
+          onNavigate={(path) => navigateTo(path === "/settings/advanced" ? "/settings/advanced/checkup" : path)}
           connectionStatus={connectionStatus}
           setConnectionStatus={setConnectionStatus}
           onLog={emitDeviceLog}
