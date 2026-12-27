@@ -506,8 +506,8 @@ html:not(.is-phone) .m-covers.is-low .m-cover-art {
   color: var(--m-muted);
 }
 
-.m-works-search input:focus,
-.m-works-search input:focus-visible {
+.m-ui .m-works-search input:focus,
+.m-ui .m-works-search input:focus-visible {
   outline: none;
   box-shadow: none;
 }

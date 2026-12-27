@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -115,15 +115,12 @@ function GlobalSearchPortal({
     setActiveIndex(0);
   }, [query]);
 
-  // 聚焦输入框并在关闭卸载时把焦点还原到原处（选中条目跳转页面或打开其他弹窗时除外）
-  useEffect(() => {
+  // 挂载即同步聚焦输入框（快打字不漏首字），关闭卸载时把焦点还原到原处（选中条目跳转或打开其他弹窗时除外）
+  useLayoutEffect(() => {
     const previousFocus = previousFocusRef.current;
     const backdropEl = backdropRef.current;
-    const timer = window.setTimeout(() => {
-      inputRef.current?.focus?.({ preventScroll: true });
-    }, 0);
+    inputRef.current?.focus?.({ preventScroll: true });
     return () => {
-      window.clearTimeout(timer);
       if (skipFocusRestoreRef.current) return;
       const topModal = getTopmostModalContainer(document, window, backdropEl);
       if (topModal) return;

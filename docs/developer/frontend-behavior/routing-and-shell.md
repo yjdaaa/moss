@@ -36,6 +36,14 @@
 
 - 路由在 `main.jsx` 按 `pathname` 前缀切换，`popstate` 同步；`/ai`（左侧导航「AI 中心」，位于「数字孪生」之后、「摄像头」之前）在所有环境均显示与可访问，`/camera` 在桌面端（不区分内置语音或官方小智模式）、已配对远程/局域网客户端（只读观看桌面分享画面）及本机安全桌面浏览器（`cameraPageAvailable`，独立 Android 隐藏）显示与可进，`/voice` 只在桌面端（`isVoiceCenterAvailable`）可进，其他环境回到工作台。
 - **电脑端左右两栏骨架**（2026-12-27，`ui/SplitLayout.jsx`、`app/SplitTabView.jsx`、`shared/lib/phoneLayout.js::useDesktopSplitLayout`）：电脑且视口宽 ≥ 900 px（非触屏手机/横屏）时，设备、设置、材料三个页签采用左右两栏（总宽上限 1240 px；左栏 292 px，≤ 1120 px 缩至 232 px，粘滞独立滚动且放在带 `key` 的右栏 `<main>` 之外，切换条目不重建并保留搜索词、焦点与滚动位置）。`/device`、`/settings`、`/material-lab` 在电脑端右栏直接呈现雕刻机、常用、首个材料（空库展示添加引导，读库失败绝不渲染保存入口），不改写地址历史；第二层隐藏返回链接改用 26 号右栏标题，第三层及以上保留返回链接且左栏维持高亮；`/device/twin` 内嵌右栏并支持占满整宽切换；左栏支持 `ArrowUp/ArrowDown/Home/End` 键盘导航与 `aria-current="page"`。手机与 `< 900` 窄窗口保持单列；回归见 `tests/split-layout.browser.mjs`。
+- **首页整页拖入文件**（2026-12-27，`app/useHomeFileDrop.js`、`app/HomeDropOverlay.jsx`、`app/homeDropState.js`、`engrave/makeFileRouter.js`、`apps/desktop/src-tauri/tauri.conf.json`）：
+  - 桌面主窗口 `tauri.conf.json` 显式设 `dragDropEnabled: false` 关闭 Tauri 原生拖放截获，让 WebView 正常接收 HTML5 拖放（Android 继承该窗口配置且仅覆盖 CSP，移动端不启用拖放遮罩与提示）。
+  - 仅桌面端、位于首页且无弹窗/抽屉/审批窗时接收文件拖放（忽略纯文字或页面元素拖动）；悬停期以浅色半透明遮罩与虚线框展示松手结果，只认浏览器明确给出的文件名或 MIME（拿不到类型时给通用文案不猜），经过子元素不闪，拖出窗口、按 `Escape`、窗口失焦或松手立即收起；层级低于 `#nav-estop`（`--m-z-toast`）且 `pointer-events: none`。
+  - 松手复用 `makeFileRouter.js::classifyMakeFile` / `routeMakeFile` 分流：照片打开 `MakeSheet(tool="image")` 并传入 `incomingFile: { seq, file, mode: "image" }`；G 码（`.gcode`/`.nc`）打开 `MakeSheet(tool="file")` 并传入 `incomingFile: { seq, file, mode: "file" }`；SVG / DXF 仅在浏览器内存清洗并移交画板，绝不调用上传接口；多文件提示“一次请只放一个文件”，不支持格式列明支持的后缀；只打开预览，绝不自动开刻。
+  - 有弹窗或在首页以外的页面时不接收，但阻止浏览器将整页跳成拖入的文件；画板（`/draw`）内 `.excalidraw` 区域放行 Excalidraw 自带拖放。
+- **全部作品搜索与全局搜索**（2026-12-27，`features/home/WorksPage.jsx`、`shared/lib/searchHighlight.js`、`app/GlobalSearchModal.jsx`、`app/globalSearchIndex.js`、`app/useGlobalSearch.js`、`app/ShellChrome.jsx`）：
+  - 全部作品页（`/?p=works`）按需调用 `useRecentWorks` 拉取接口上限 200 条（首页仍维持 50 条不拖慢首屏），达到上限时显示“只搜最近 200 件”；搜索框匹配名字与材料并与现有 4 个分类叠加，匹配字以 `<mark>` 高亮，提供清空按钮、实时件数与空态“清空搜索”，内层 `<input>` 去除重复焦点蓝框。
+  - 全局搜索由 `Ctrl/⌘ + K` 或顶栏 `#nav-search`（桌面端带快捷键徽标，960 宽自动隐藏键帽，手机竖屏为 ≥44 px 图标按钮，手机横屏因顶栏已放状态与停止入口仅保留作品页搜索）打开；按需加载材料库与 200 条作品，分“作品 / 材料 / 页面和设置”三组（空词每组最多 3 条、检索每组最多 4 条），支持“木头 / 密钥 / 连不上”等常见同义词；支持 `↑/↓` 选、`Enter` 打开、`Esc` 关闭并还原触发前焦点，中文输入法组词态按回车不触发打开；焦点在输入框或已有其他弹窗/审批窗时快捷键不拦截、不盖住它们；浮层顶部让出 `--estop-safe-top`、层级低于 `#nav-estop` 且按下急停立即收起；作品仅回填预览、材料打开对应详情、页面和设置全部对应真实入口，绝不包含任何让机器动的操作。单测见 `tests/homeDrop.test.mjs`、`tests/globalSearch.test.mjs`，浏览器测试见 `tests/open-drop-search.browser.mjs`。
 - 应用渲染前，Tauri 内嵌页通过 `get_backend_origin` 获取实际回环端口；获取失败显示错误与重试入口，不猜测 9666。
 - `authSession.getApiBaseUrl` 先用 Tauri 宿主或连接电脑模式给出的后端地址（`backendOrigin`，与页面端口无关）；没有时，在 `127.0.0.1` 或 `localhost` 且非 Vite 端口（5173/5177/5178）时同源；独立 Vite 开发页使用默认 `http://127.0.0.1:9666`。
 - 所有请求经 `apiFetch` 附加 Bearer token，收到 401 时派发 `laser-auth-required` 事件弹出配对窗口。
