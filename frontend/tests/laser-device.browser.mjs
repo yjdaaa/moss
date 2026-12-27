@@ -66,6 +66,25 @@ try {
       }
     }
   }
+  const offline = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
+    handler: (p) => p === "/api/connection/check" ? { connected: false, summary: "未连接" } : null,
+  });
+  try {
+    const { page, open, st } = offline;
+    await open("/device/laser");
+    await page.getByRole("button", { name: /能刻多大.*未知/ }).waitFor();
+    await page.getByRole("button", { name: /吹气泵.*未知/ }).waitFor();
+    await page.locator("#laser-open-jog").click();
+    await page.locator("#laser-jog-x-plus:disabled").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#laser-quick-connect").click();
+    await page.getByTestId("app-dialog").filter({ hasText: "连接设备未成功" }).waitFor();
+    assert.equal(st.posts.some((p) => p.path === "/api/safe-action"), false);
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await offline.context.close();
+  }
   console.log("LASER_DEVICE_BROWSER_TEST=PASS");
 } finally {
   await env.close();

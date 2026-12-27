@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Button, CardBlock, Group, Row, Sheet } from "../../ui/index.js";
+import { useRecentWorks } from "../../engrave/useRecentWorks.js";
 import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import {
   clearBufferedDeviceLogs, DEVICE_LOG_EVENT, emitDeviceLog, readBufferedDeviceLogs,
@@ -7,14 +8,14 @@ import {
 import { ConsoleDrawer } from "../../shared/workbench/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../../shared/workbench/FeedbackPanel.jsx";
 import {
-  actualParamsText, formatControllerOverrideText, workflowMidtoneNote, workflowParamSourceInfo,
+  recentTaskLabel, actualParamsText, formatControllerOverrideText, workflowMidtoneNote, workflowParamSourceInfo,
   workbenchPreviewWarnings, workbenchSendWarnings,
 } from "../../shared/engrave/workbenchParams.js";
 import { timeEstimateNote } from "../../shared/materials/fillOptions.js";
 
 export function LaserProgress({ send, activeJobs, workflow, connectionForm }) {
   const { sendProgress, overlayStatus, pollSafetyNotice } = send;
-  const { canOverride, liveOverrideState, busyAction, sendOverride, error } = useLiveOverride({
+  const { canOverride, liveOverrideState, overrideModified, busyAction, sendOverride, error } = useLiveOverride({
     sendProgress, activeJobs, currentWorkflow: workflow, connectionTarget: connectionForm, overlayStatus, onLog: emitDeviceLog,
   });
   const warnings = workbenchSendWarnings(sendProgress, workflow);
@@ -36,7 +37,7 @@ export function LaserProgress({ send, activeJobs, workflow, connectionForm }) {
           {error && <CardBlock role="alert">{error}</CardBlock>}
         </div>
       )}
-      {liveOverrideState && <Row id="laser-live-override-status" title="最近报告的倍率" subtitle={formatControllerOverrideText(liveOverrideState)} />}
+      {liveOverrideState && <Row id="laser-live-override-status" title={overrideModified ? "最近报告的倍率（非 100%）" : "最近报告的倍率"} subtitle={formatControllerOverrideText(liveOverrideState)} />}
     </Group>
   );
 }
@@ -60,6 +61,7 @@ export function LaserSummary({ workflow, assets, stale, gcodeExport }) {
 }
 
 export function LaserRecords({ engrave, onClose, onOpenMake, ...gateway }) {
+  const recent = useRecentWorks({ limit: 20, recallableOnly: true });
   const [logs, setLogs] = useState(readBufferedDeviceLogs);
   useEffect(() => {
     const append = (event) => setLogs((prev) => [...prev.slice(-99), event.detail]);
@@ -93,6 +95,32 @@ export function LaserRecords({ engrave, onClose, onOpenMake, ...gateway }) {
           </CardBlock>
         </Group>
       )}
+      {(draft.uploadedImagePath || draft.uploadedGcodePath) && (
+        <Group label="已选文件" note="只从当前草稿里移除，原文件还在。">
+          {draft.uploadedImagePath && <Row title="移除照片" subtitle={draft.uploadedImageName} disabled={preview.busy}
+            onClick={() => {
+              draft.imageUploadSeqRef.current += 1;
+              draft.setUploadedImagePath("");
+              draft.setUploadedImageName("");
+              draft.setUploadedImageThumb("");
+              draft.setUploadedImageMeta(null);
+            }} />}
+          {draft.uploadedGcodePath && <Row title="移除刀路文件" subtitle={draft.uploadedGcodeName} disabled={preview.busy}
+            onClick={() => {
+              draft.gcodeUploadSeqRef.current += 1;
+              draft.setUploadedGcodePath("");
+              draft.setUploadedGcodeName("");
+            }} />}
+        </Group>
+      )}
+      <Group label="最近任务" note="只填回参数并重新预览，不会直接发送。">
+        <Row title={recent.loading ? "读取中…" : recent.status === "idle" ? "查看可回填的任务" : "刷新任务"}
+          disabled={recent.loading} onClick={() => void recent.reload()} />
+        {recent.error && <CardBlock role="alert">{recent.error}</CardBlock>}
+        {recent.status === "ready" && !recent.items.length && <Row title="还没有可回填的任务" />}
+        {recent.items.map((item) => <Row key={item.workflow_id} title={recentTaskLabel(item)}
+          disabled={preview.busy} chevron onClick={() => { onClose(); onOpenMake(item.source_type, item); }} />)}
+      </Group>
     </Sheet>
   );
 }

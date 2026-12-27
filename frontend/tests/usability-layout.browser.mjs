@@ -719,6 +719,8 @@ try {
   await page.getByRole("button", { name: /发送记录和 G 码/ }).click();
   assert.equal(await page.getByRole("radio", { name: "终端" }).getAttribute("aria-checked"), "true");
   await page.locator("#consoleFeed").filter({ hasText: "语音和 AI 发送时没指定串口或 IP 就用这个连接" }).waitFor({ timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await page.locator("#consoleFeed").waitFor({ state: "detached" });
   await page.evaluate(() => {
     localStorage.setItem("laser-forge-conn-mode", "serial");
     localStorage.setItem("laser-forge-serial-port", "/dev/ttyUSB-SAVED-LASER");

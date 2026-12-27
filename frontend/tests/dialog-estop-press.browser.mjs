@@ -47,23 +47,28 @@ async function sendHandshake() {
   const probe = new Promise((resolve) => { releaseProbe = resolve; });
   let holding = false;
   const late = await openApp(env, {
-    kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
+    kind: "desktop", viewport: { width: 1440, height: 900 }, connected: true,
     handler: async (p) => {
+      if (holding && p === "/api/system/info") return { mcp: { connected: false }, laser_connected: false, laser_disconnect_at_ms: Date.now() };
       if (p !== "/api/connection/check") return null;
-      if (!holding) return { connected: false, summary: "未连接" };
+      if (!holding) return null;
       await probe;
+      holding = false;
       late.st.connected = true;
       return { connected: true, network_connected: true, summary: "控制器已连接", machine_limits: {}, features: {}, capabilities: {} };
     },
   });
-  await late.open("/?p=workbench");
-  await late.page.waitForTimeout(900);
-  holding = true;
+  await late.open("/?p=workbench&tool=text");
   await calculate(late.page);
-  await late.page.locator("#wb-btn-send").dispatchEvent("click");
+  await late.page.getByTestId("make-primary-btn").click();
+  await dialog(late.page).waitFor();
+  late.st.connected = false;
+  holding = true;
+  await late.page.locator("#nav-hardware-status", { hasText: "未连接" }).waitFor();
+  const before = late.st.posts.length;
   await dialog(late.page).locator('[data-dialog-action="confirm"]').click();
   await late.page.waitForTimeout(200);
-  assert.ok(late.st.posts.some((post) => post.path === "/api/connection/check"), "确认后正在自动握手");
+  assert.ok(late.st.posts.slice(before).some((post) => post.path === "/api/connection/check"), "确认后正在自动握手");
   await late.page.locator("#nav-estop").click();
   releaseProbe();
   await late.page.waitForTimeout(700);

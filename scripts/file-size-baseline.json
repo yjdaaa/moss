@@ -607,10 +607,6 @@
       "kind": "prod",
       "max_lines": 939
     },
-    "frontend/src/app/AppShell.jsx": {
-      "kind": "prod",
-      "max_lines": 806
-    },
     "frontend/src/app/VoiceDeviceAllowModal.jsx": {
       "kind": "prod",
       "max_lines": 843

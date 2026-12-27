@@ -114,7 +114,7 @@ try {
     return json(route, { mcp: {}, approvals: [], jobs: [] });
   });
 
-  await page.goto(`${local}?p=workbench`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${local}`, { waitUntil: "domcontentloaded" });
 
   // 1. AI 生成的预览在任何页面自动弹出，显示内容、材料、参数、尺寸、时长与工作台保存的设备
   const card = page.locator("#ai-preview-card");
@@ -198,13 +198,14 @@ try {
   await waitSendCompletedAndClose();
 
   // 3. 严格模式开启：提示只能在界面同意；“取消这个任务”走 workflow cancel；用户正在输入框打字时自动弹窗不抢焦（F4）
-  await page.locator("#wb-text-content").focus();
+  await page.locator("nav.m-ftabs button", { hasText: "材料" }).click();
+  await page.getByTestId("materials-search-input").focus();
   state.strict = true;
   state.workflows = [aiRecord("wf-ai-2", { origin: "voice", created_at: now + 1 }), ...state.workflows];
   await page.clock.fastForward(3_100);
   await page.locator("#ai-preview-card").filter({ hasText: "MOSS 语音生成了雕刻预览" }).waitFor({ timeout: 10_000 });
   await waitFocusTrapSettled();
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "wb-text-content", "用户在模态外输入框时 AI 预览窗不抢焦点（F4）");
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), "materials-search-input", "用户在模态外输入框时 AI 预览窗不抢焦点（F4）");
   await page.keyboard.press(" ");
   assert.equal(await page.locator("#ai-preview-card").count(), 1, "继续输入空格不会误点关闭按钮收起 AI 预览窗（F4）");
   await page.locator("#ai-preview-strict-hint").filter({ hasText: "口头确认不会直接开刻" }).waitFor();
@@ -216,13 +217,13 @@ try {
   assert.deepEqual(posts.filter((item) => item.body.action === "cancel").map((item) => item.body), [{ action: "cancel", workflow_id: "wf-ai-2" }]);
 
   // 4. 严格模式下 AI 口头确认生成了审批：交给审批卡，本窗口不重复弹出；审批卡弹出同样不抢模态外输入框焦点（F4）
-  await page.locator("#wb-text-content").focus();
+  await page.getByTestId("materials-search-input").focus();
   state.workflows = [aiRecord("wf-ai-3", { origin: "gateway", created_at: now + 2 }), ...state.workflows];
   state.approvals = [{ approval_id: "ap-1", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ai-3", source: "gateway", digest: "d".repeat(64), summary: "开始加工", expires_at: now + 120, target: {} }];
   await page.clock.fastForward(3_100);
   await page.locator("#approval-card").waitFor({ timeout: 10_000 });
   await waitFocusTrapSettled();
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "wb-text-content", "用户在模态外输入框时审批卡不抢焦点（F4）");
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), "materials-search-input", "用户在模态外输入框时审批卡不抢焦点（F4）");
   await page.keyboard.press(" ");
   assert.equal(await page.locator("#approval-card").count(), 1, "继续输入空格不会误关审批卡（F4）");
   assert.equal(await page.locator("#ai-preview-card").count(), 0, "进入审批的任务不再弹 AI 预览窗");

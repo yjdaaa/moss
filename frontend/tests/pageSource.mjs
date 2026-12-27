@@ -1,7 +1,5 @@
 // 按页面源码断言的辅助函数（不是测试文件）。
-// 2026-11-16 起 pages/HomePage.jsx、DrawPage.jsx、MaterialLabPage.jsx 的大块界面原样搬到
-// components/workbench/、components/draw/、components/material-lab/：读页面时按 import 顺序把这些分片
-// （含分片之间的相互引用）接在页面源码后面，断言字符串保持不变。
+// 页面分片按 import 顺序递归读取。
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

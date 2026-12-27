@@ -4,6 +4,7 @@ import { DEFAULT_READ_TIMEOUT_MS, getJson } from "../../api/client.js";
 import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
 import { connectedTargetMismatch, resolveAirAssistCapability } from "../../shared/device/deviceConnection.js";
 import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../../shared/device/linkCheck.js";
+import { drawTargetLabel, drawTargetReady } from "../../shared/engrave/drawConnection.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { Group, LinkButton, Row, Sheet, Tile } from "../../ui/index.js";
@@ -30,7 +31,7 @@ function useLinkResult(target) {
 const enabledLabel = (value) => typeof value === "boolean" ? (value ? "已开启" : "已关闭") : "未知";
 const mm = (value) => Number.isFinite(value) ? `${value} mm` : "未知";
 
-export function LaserPage({ engrave, onBack, onNavigate, onOpenMake, onReplace, initialPanel, mcpStatus, voiceStatus, onOpenVoice, ...connection }) {
+export function LaserPage({ engrave, laserProbe, onBack, onNavigate, onOpenMake, onReplace, initialPanel, mcpStatus, voiceStatus, onOpenVoice, ...connection }) {
   const [panel, setPanel] = useState(initialPanel);
   const close = () => {
     setPanel("");
@@ -66,6 +67,12 @@ export function LaserPage({ engrave, onBack, onNavigate, onOpenMake, onReplace, 
           <h1 className="m-page-h1">雕刻机</h1>
         </>}
         <LaserConnectionCard {...connection} />
+        {!current && drawTargetReady(connectionForm) && <Group>
+          <Row id="laser-quick-connect" title={laserProbe.connecting ? "连接中…" : "连接已保存的雕刻机"}
+            subtitle={drawTargetLabel(connectionForm)} chevron
+            disabled={laserProbe.connecting || frameBusy || Boolean(activeJobs?.length)}
+            onClick={() => void laserProbe.quickConnect(engrave)} />
+        </Group>}
         <LaserProgress {...{ send, activeJobs, workflow, connectionForm }} />
         <Group>
           <Row id="laser-open-jog" tile={<Tile tone="indigo" icon={<Move />} />} title="移动激光头"

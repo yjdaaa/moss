@@ -3,7 +3,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair } from "lucide-rea
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { Button, Group, Row, Segmented, Sheet } from "../../ui/index.js";
-import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
+import { connectedTargetMismatch, emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import {
   WORKBENCH_JOG_STEPS_MM,
   createHeadSafeActionRunner,
@@ -46,7 +46,7 @@ export function JogSheet({ open, onClose, onOpenConnection, ...state }) {
       onLog: (text, level) => emitDeviceLog("SAFE", text, level),
     });
   });
-  const live = state.connectionStatus?.connected && guard.code !== "connected_elsewhere"
+  const live = state.connectionStatus?.connected && !connectedTargetMismatch(state.connectionStatus, state.connectionForm)
     ? state.connectionStatus.liveStatus : null;
   const useWork = positionText(live?.wpos) !== "未知";
   const needsConnection = ["unconfigured", "unprobed", "disconnected", "connected_elsewhere"].includes(guard.code);

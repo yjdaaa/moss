@@ -900,12 +900,12 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
     statusTone: "ok",
   });
 
-  const home = readPageSource("pages/HomePage.jsx");
+  const home = readPageSource("engrave/useEngraveSession.js");
   const sendHook = readPageSource("engrave/useEngraveSend.js");
   const framingHook = readPageSource("engrave/useEngraveFraming.js");
   assert.doesNotMatch(home, /连接参数已更改，请点击「连接」重新连接设备/, "工作台不得绕过 main.jsx 的通道判断自行清掉连接状态");
-  assert.match(home, /useEngraveSend\(/, "HomePage 开刻与续雕委托给 useEngraveSend");
-  assert.match(home, /useEngraveFraming\(/, "HomePage 走边框委托给 useEngraveFraming");
+  assert.match(home, /useEngraveSend\(/, "创作会话开刻与续雕委托给 useEngraveSend");
+  assert.match(home, /useEngraveFraming\(/, "创作会话走边框委托给 useEngraveFraming");
   const gates = sendHook.match(/blockIfConnectedElsewhere\("(?:发送失败|无法接着刻) · 所选通道未连接"\)/g) || [];
   assert.equal(gates.length, 6, "开刻与续雕在确认前、确认后、自动握手后各拦一次");
   const sendGate = sendHook.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
@@ -923,7 +923,7 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
   const registration = readPageSource("shared/device/useRegistration.js");
   assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
-  const monitor = readPageSource("shared/workbench/WorkbenchMonitorCard.jsx");
+  const monitor = readPageSource("features/make/MakeMoreSheet.jsx");
   const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
   assert.match(panel, /connectionStatus=\{connectionStatus\}/, "工作台要把连接状态交给对位面板");
   const drawSend = readPageSource("features/draw/DrawSendCard.jsx");

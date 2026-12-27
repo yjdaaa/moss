@@ -1,3 +1,4 @@
+import { makeRenderer } from "./_makeRender.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
@@ -1236,12 +1237,10 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
 
   const cleanups = [];
   try {
-    const [routeMod, originMod, { DrawSendCard }, { WorkbenchMonitorCard }, { WorkbenchTextTool }] = await Promise.all([
+    const [routeMod, originMod, { DrawSendCard }] = await Promise.all([
       server.ssrLoadModule("/src/shared/engrave/useEngraveRoute.js"),
       server.ssrLoadModule("/src/shared/engrave/useTextOrigin.js"),
       server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx"),
-      server.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx"),
-      server.ssrLoadModule("/src/shared/workbench/WorkbenchTextTool.jsx"),
     ]);
 
     // 1. /api/system/info 轮询同步函数存在并广播变更
@@ -1275,33 +1274,10 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
     assert.ok(drawHull, "应渲染画板“贴着图案走”开关");
     assert.match(drawHull, /disabled=""/, "只读端必须禁用画板“贴着图案走”开关");
 
-    const wbTree = WorkbenchMonitorCard({
-      onNavigate: () => {},
-      previewUrl: "",
-      previewStale: false,
-      currentWorkflow: {
-        workflow_id: "wf-2",
-        artifacts: {
-          frame_mm: { min_x: 0, min_y: 0, max_x: 10, max_y: 10 },
-          frame_hull_mm: [[0, 0], [10, 0], [10, 10]],
-        },
-      },
-      dimensions: { width: 10, height: 10 },
-      sendProgress: null,
-      gcodeText: "",
-      timeEstimate: null,
-      busy: false,
-      framingBusy: false,
-      overlayStatus: "ready",
-      framingShape: "hull",
-      setFramingShape: () => {},
-      framingShapeReadOnly: true,
-      connectionForm: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" },
-      motionPayload: {},
-    });
-    const wbHull = findElement(wbTree, (el) => el.type === "input" && el.props?.id === "wb-framing-hull");
-    assert.ok(wbHull, "应渲染工作台沿外轮廓复选框");
-    assert.equal(wbHull.props.disabled, true, "只读端必须禁用工作台「沿外轮廓」复选框");
+    const renderMake = await makeRenderer(server);
+    const hull = renderMake("text", { calibration: { canEditProfiles: false, framingShape: "hull" } }, true);
+    assert.match(hull, /aria-checked="true" aria-label="走边框时贴着图案走"[^>]*disabled/);
+    assert.match(hull, /手机只读，请在电脑主窗口修改/);
 
     // 3. 只读端 useTextOrigin 临时改动后，focus / visibilitychange / system/info 不得静默冲回
     let latestOrigin = null;
@@ -1325,28 +1301,9 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
     await tick(30);
     assert.equal(latestOrigin.origin, "lower_left", "只读端 focus 与轮询不得静默冲回用户已选的临时对刀起点");
 
-    // 4. 工作台文字工具在只读端明确标注“只读”
-    const textToolTree = WorkbenchTextTool({
-      textContent: "MOSS",
-      setTextContent: () => {},
-      fontSizeMm: 12,
-      setFontSizeMm: () => {},
-      textStyle: "outline",
-      setTextStyle: () => {},
-      textOrigin: "lower_left",
-      setTextOrigin: () => {},
-      textOriginReadOnly: true,
-      fillSettings: {},
-      updateFillSettings: () => {},
-      textUsesFill: false,
-      textIsCut: false,
-    });
-    const originSelectLabel = findElement(
-      textToolTree,
-      (el) => el.type === "label" && findElement(el, (c) => c.props?.id === "wb-text-origin"),
-    );
-    assert.ok(originSelectLabel, "应找到对刀起点控件容器");
-    assert.match(JSON.stringify(originSelectLabel), /只读/, "只读端对刀起点应明确标示只读（仅本次生效）");
+    const originHtml = renderMake("text", { textOriginReadOnly: true, textOrigin: "lower_left" });
+    assert.match(originHtml, /手机只读：仅本次生效/);
+    assert.match(originHtml, /左下角/);
   } finally {
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;

@@ -435,7 +435,7 @@ test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误
   );
 });
 
-test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
+test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作会话 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
   const voicePageSource = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
@@ -513,7 +513,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
   }
 
   const { shouldSyncAgentFormOnPoll } = await ssrServer.ssrLoadModule("/src/features/voice/VoiceAgentCard.jsx");
-  const { loadWorkbenchPreviewUrl } = await ssrServer.ssrLoadModule("/src/pages/HomePage.jsx");
+  const { loadWorkbenchPreviewUrl } = await ssrServer.ssrLoadModule("/src/shared/workbench/useWorkbenchAssets.js");
   const {
     parseThicknessList,
     formatFeedRateHint,
@@ -783,8 +783,8 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
     artifacts: { gcode_file: "out/real_sha.gcode", gcode_lines: 18, gcode_sha256: "abcdef1234567890" },
   });
   assert.ok(logs.some((entry) => entry.tag === "PREVIEW" && entry.msg.includes("物理 SHA-256: abcdef12...")));
-  // 负面结构不变量：确保 HomePage 及工作台分片任何分支都不残留硬编码假摘要或绕过 fetchPreviewText 直拉 G-code
-  const home = readPageSource("pages/HomePage.jsx");
+  // 负面结构不变量：确保 创作会话 及工作台分片任何分支都不残留硬编码假摘要或绕过 fetchPreviewText 直拉 G-code
+  const home = ["features/make/MakeSheet.jsx", "features/device/LaserRecords.jsx", "shared/workbench/useWorkbenchAssets.js"].map(readPageSource).join("\n");
   assert.doesNotMatch(home, /d8f2b1a9/, "不得用假摘要兜底");
   assert.doesNotMatch(home, /preview\?path=\$\{encodeURIComponent\([^)]*gcode/i, "G-code 预览统一走 fetchPreviewText");
 
@@ -880,7 +880,7 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
 });
 
 test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送先确认，急停路径不加确认", async () => {
-  for (const file of ["pages/HomePage.jsx", "pages/TwinPage.jsx", "features/materials/useTestBurn.js", "jobs/useTrackedJob.js", "app/AppShell.jsx"]) {
+  for (const file of ["pages/TwinPage.jsx", "features/materials/useTestBurn.js", "jobs/useTrackedJob.js", "app/AppShell.jsx"]) {
     assert.match(readPageSource(file), /pressEstop/, `${file} 必须调共用的急停入口`);
   }
 
@@ -964,9 +964,9 @@ test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送
   );
   assert.match(framing, /if \(!confirmed \|\| press !== estopPressCount\(\)\)/);
   assert.match(framing, /buildDrawFramingPayload\(/, "画板走边框必须经 buildDrawFramingPayload 附带 relative_to_head");
-  const home = readPageSource("pages/HomePage.jsx");
+  const home = readPageSource("engrave/useEngraveSession.js");
   const framingHook = readPageSource("engrave/useEngraveFraming.js");
-  assert.match(home, /useEngraveFraming\(/, "HomePage 走边框委托给 useEngraveFraming");
+  assert.match(home, /useEngraveFraming\(/, "创作会话 走边框委托给 useEngraveFraming");
   const wbFramingEntry = extractFunctionBody(framingHook, /const runFraming = useCallback\(async \(\) =>/, "useEngraveFraming.runFraming");
   assert.match(wbFramingEntry, /runExclusive\(framingFlowRef,\s*framingFlow\)/, "runFraming 须经 runExclusive 委托 framingFlow");
   const wbFraming = extractFunctionBody(framingHook, /const framingFlow = useCallback\(async \(\) =>/, "useEngraveFraming.framingFlow");
@@ -1226,44 +1226,10 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.match(simTwinHtml, /<span class="twin-coord-axis">X<\/span><b>45\.00<\/b>/, "离线推演局部坐标应叠加虚拟缩放与偏置 (12.5*2+20)");
   assert.match(simTwinHtml, /<span class="twin-coord-axis">Y<\/span><b>31\.50<\/b>/, "离线推演局部坐标应叠加虚拟缩放与偏置 (8.25*2+15)");
 
-  // 2. 行为测试：WorkbenchMaterialCard 点击「调整库内参数」真实拉取 /api/material-lab/export 并传入完整 existing_thicknesses
-  const [{ WorkbenchMaterialCard }, appDialog] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchMaterialCard.jsx"),
-    ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
-  ]);
-  const modalDataCalls = [];
-  const modalOpenCalls = [];
-  const matCardTree = WorkbenchMaterialCard({
-    activeTool: "text",
-    textStyle: "outline",
-    imageEngravingMode: "raster",
-    materials: [{ name: "椴木", thicknesses: [3, 5] }],
-    selectedMaterial: "椴木",
-    setSelectedMaterial: () => {},
-    selectedThickness: "3",
-    setSelectedThickness: () => {},
-    availableThicknesses: [3, 5],
-    powerPercent: 55,
-    recommendedFeedRate: 1800,
-    recommendedPasses: 1,
-    hasRecommendation: true,
-    setMaterialModalData: (data) => modalDataCalls.push(data),
-    setShowMaterialModal: (open) => modalOpenCalls.push(open),
-    customParams: false,
-    setCustomParams: () => {},
-    customPower: 50,
-    setCustomPower: () => {},
-    customFeed: 1500,
-    setCustomFeed: () => {},
-    customPasses: 1,
-    setCustomPasses: () => {},
-  });
-  const editMatBtn = findElement(
-    matCardTree,
-    (el) => el.type === "button" && elementText(el).includes("调整库内参数"),
-  );
-  assert.ok(editMatBtn?.props?.onClick, "工作台材料卡须渲染「调整库内参数」按钮");
-
+  // 2. 新材料详情从完整库读取所有厚度，加载失败时不交付空库给编辑器。
+  const { useMaterialLibrary } = await ssrServer.ssrLoadModule("/src/features/materials/useMaterialLibrary.js");
+  const snapshots = [];
+  const library = captureHook(useMaterialLibrary, { autoLoad: false, onBootstrapped: (mats) => snapshots.push(mats) });
   const exportedThicknesses = {
     "3": { engrave: { outline: { laser_max_power: 550, feed_rate: 1800, passes: 1 } } },
     "5": { cut: { laser_max_power: 820, feed_rate: 420, passes: 2 } },
@@ -1274,37 +1240,20 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
       exportRequests.push(String(url));
       return jsonResponse({
         success: true,
-        result: { library: { materials: { 椴木: { thicknesses: exportedThicknesses } } } },
+        result: { materials: { materials: { 椴木: { thicknesses: exportedThicknesses } } } },
       });
     },
     async () => {
-      await editMatBtn.props.onClick();
+      await library.reload();
     },
   );
   assert.equal(exportRequests.length, 1);
-  assert.match(exportRequests[0], /\/api\/material-lab\/export$/);
-  assert.deepEqual(modalDataCalls[0].existing_thicknesses, exportedThicknesses, "须把完整各厚度参数传给 MaterialModal");
-  assert.deepEqual(modalDataCalls[0].thicknesses, ["3", "5"]);
-  assert.deepEqual(modalOpenCalls, [true]);
-
-  // export 失败时必须中止打开弹窗并提示，绝不拿空规格覆盖库内其他厚度
-  const alertDialogs = [];
-  const unsubMatAlert = appDialog.subscribe((dlg) => {
-    if (dlg) {
-      alertDialogs.push(dlg);
-      appDialog.resolveDialog(dlg.id, true);
-    }
+  assert.match(exportRequests[0], /\/v1\/material-lab\/bootstrap$/);
+  assert.deepEqual(snapshots[0].椴木.thicknesses, exportedThicknesses);
+  await withLocalFetch(async () => jsonResponse({ success: false, result: "boom" }, 500), async () => {
+    assert.equal(await library.reload(), null);
   });
-  try {
-    await withLocalFetch(async () => jsonResponse({ success: false, result: "boom" }, 500), async () => {
-      await editMatBtn.props.onClick();
-    });
-    assert.equal(modalOpenCalls.length, 1, "export 失败时不得打开材料编辑弹窗");
-    assert.equal(alertDialogs.length, 1);
-  } finally {
-    unsubMatAlert();
-    appDialog.resetDialogs();
-  }
+  assert.equal(snapshots.length, 1, "失败时不得用空规格覆盖其他厚度");
 
   // 3. 行为测试：MaterialModal 编辑缺省 existing_thicknesses 时自动兜底拉取 /api/material-lab/export；拉取失败时中止保存
   const { MaterialModal } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
@@ -1566,20 +1515,18 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.match(aiPreviewSrc, /isLaunchResultUnsure\(res\)[\s\S]{0,600}connectionLost:\s*true/, "AI 预览窗开刻断连须转入跟踪态");
   assert.match(aiPreviewSrc, /const canonicalTarget =[\s\S]{0,160}\$\{liveConn\.payload\.port\}@\$\{Number\(liveConn\.payload\.baudrate\) \|\| 115200\}/);
 
-  // C-2 结构不变量：WorkbenchCanvas 拖拽依赖浏览器 PointerEvent 坐标与 capture 阶段 document.addEventListener，无纯 Node 运行时等价
-  const canvasSrc = readFileSync(path.join(srcRoot, "shared/workbench/WorkbenchCanvas.jsx"), "utf8");
-  assert.match(canvasSrc, /document\.removeEventListener\("click",\s*swallowClick,\s*\{\s*capture:\s*true\s*\}\)/);
-  assert.match(canvasSrc, /window\.setTimeout\(stopSwallowing,\s*0\)/);
-  assert.match(canvasSrc, /pointercancel/);
-
-  // C-3 行为测试：PreviewImage 与 WorkbenchMonitorCard 在局域网配对（有 authToken）时走鉴权，绝不直链无鉴权 /preview
+  // C-2 不再靠拖动卡片布局，操作中急停可达性由 workbench-layout.browser.mjs 守护。
+  const shell = readPageSource("app/AppShell.jsx");
+  assert.doesNotMatch(shell, /LegacyWorkbenchView|WorkbenchCanvas/);
+  assert.match(shell, /<LaserPage /);
+  // C-3 做作品与画板预览均禁止未鉴权的直链回退。
   const [
     { PreviewImage },
-    { WorkbenchMonitorCard },
+    { MakePreviewStage },
     authSession,
   ] = await Promise.all([
     ssrServer.ssrLoadModule("/src/features/draw/PreviewImage.jsx"),
-    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx"),
+    ssrServer.ssrLoadModule("/src/features/make/MakePreviewStage.jsx"),
     ssrServer.ssrLoadModule("/src/shared/api/authSession.js"),
   ]);
   const pairedSessionStorage = createMemoryStorage();
@@ -1595,41 +1542,9 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
         React.createElement(PreviewImage, { title: "预览", url: "/preview?path=cut.png", empty: "鉴权加载中" }),
       );
       assert.match(localPreviewHtml, /<img src="\/preview\?path=cut\.png"/);
-
-      const monitorProps = {
-        previewUrl: "blob:http://127.0.0.1/orig",
-        previewStale: false,
-        currentWorkflow: { artifacts: { image_file: "out/p1.png" } },
-        dimensions: null,
-        sendProgress: null,
-        gcodeText: "",
-        timeEstimate: null,
-        busy: false,
-        framingBusy: false,
-        overlayStatus: "idle",
-        framingShape: "box",
-        setFramingShape: () => {},
-        connectionForm: {},
-        motionPayload: {},
-        addLog: () => {},
-        adoptDerivedWorkflow: () => {},
-        handleGeneratePreview: () => {},
-        handleConfirmSend: () => {},
-        handleResumeSend: () => {},
-        handleFraming: () => {},
-        handleExportGcode: () => {},
-        handleCancelJob: () => {},
-        handleEStop: () => {},
-      };
-      const localMonitorTree = WorkbenchMonitorCard(monitorProps);
-      const localImg = findElement(localMonitorTree, (el) => el.type === "img" && el.props?.src === "blob:http://127.0.0.1/orig");
-      assert.ok(localImg?.props?.onError);
-      const localTarget = { dataset: {}, src: "blob:http://127.0.0.1/orig" };
-      localImg.props.onError({ currentTarget: localTarget });
-      assert.equal(localTarget.dataset.retried, "true");
-      assert.match(localTarget.src, /^\/preview\?path=out%2Fp1\.png&t=\d+$/);
-
-      // 有配对 token（局域网浏览器）：PreviewImage 不得输出未鉴权 <img src="/preview...">；MonitorCard onError 必须直接 return
+      const stageProps = { hasContent: true, workflow: { artifacts: { image_file: "out/p1.png" } } };
+      assert.doesNotMatch(renderToStaticMarkup(React.createElement(MakePreviewStage, stageProps)), /src="\/preview/);
+      // 配对后加载失败，只能经 apiFetch 携带令牌读取，绝不能给 img 拼回直链。
       authSession.storeAuthToken("lan-pair-token-xyz");
       const pairedPreviewHtml = renderToStaticMarkup(
         React.createElement(PreviewImage, { title: "预览", url: "/preview?path=cut.png", empty: "鉴权加载中" }),
@@ -1637,12 +1552,16 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
       assert.doesNotMatch(pairedPreviewHtml, /<img /, "局域网配对模式下 PreviewImage 不得直链未鉴权 /preview");
       assert.match(pairedPreviewHtml, /鉴权加载中/);
 
-      const pairedMonitorTree = WorkbenchMonitorCard(monitorProps);
-      const pairedImg = findElement(pairedMonitorTree, (el) => el.type === "img" && el.props?.src === "blob:http://127.0.0.1/orig");
-      const pairedTarget = { dataset: {}, src: "blob:http://127.0.0.1/orig" };
-      pairedImg.props.onError({ currentTarget: pairedTarget });
-      assert.equal(pairedTarget.dataset.retried, undefined, "局域网鉴权模式下 onError 不得回写未鉴权直链");
-      assert.equal(pairedTarget.src, "blob:http://127.0.0.1/orig");
+      assert.doesNotMatch(renderToStaticMarkup(React.createElement(MakePreviewStage, stageProps)), /src="\/preview/);
+      const { loadSourceRgba } = await ssrServer.ssrLoadModule("/src/materials/burnArt.js");
+      const calls = [];
+      await withMockGlobals({ document: {}, fetch: async (url, init) => {
+        calls.push({ url: String(url), auth: new Headers(init.headers).get("authorization") });
+        return new Response("", { status: 404 });
+      } }, async () => assert.equal(await loadSourceRgba("out/p1.png"), null));
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].url, /preview\?path=out%2Fp1\.png/);
+      assert.equal(calls[0].auth, "Bearer lan-pair-token-xyz");
 
       authSession.clearAuthToken();
     },
@@ -2015,7 +1934,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   assert.ok(matLogs.some((entry) => entry.tag === "PREVIEW" && entry.level === "ok" && entry.msg.includes("后台落盘中")));
   assert.ok(matLogs.every((entry) => !entry.msg.includes("摘要不可用")), "后台物化中分支不得误报摘要不可用");
 
-  // 2. 行为测试：beginOwnedUpload 与 WorkbenchImageTool / WorkbenchGcodeTool 真实 onChange 上传（含切标签写回、新上传/移除作废、拥有者卸载拦截及异常分支）
+  // 2. 行为测试：beginOwnedUpload 与 routeMakeFile 图片和刀路上传（含切标签写回、新上传/移除作废、拥有者卸载拦截及异常分支）
   const seqUnit = { current: 0 };
   const mountedUnit = { current: true };
   const check1 = beginOwnedUpload(seqUnit, mountedUnit);
@@ -2026,15 +1945,8 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   mountedUnit.current = false;
   assert.equal(check2(), false, "拥有者卸载后必须拒绝写回");
 
-  const [
-    { WorkbenchImageTool },
-    { WorkbenchGcodeTool },
-    appDialog,
-  ] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchImageTool.jsx"),
-    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchGcodeTool.jsx"),
-    ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
-  ]);
+  const { routeMakeFile } = await ssrServer.ssrLoadModule("/src/engrave/makeFileRouter.js");
+  const appDialog = await ssrServer.ssrLoadModule("/src/ui/appDialog.js");
 
   const toolAlerts = [];
   const unsubToolAlerts = appDialog.subscribe((dlg) => {
@@ -2046,54 +1958,9 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   const origCreateObj = URL.createObjectURL;
   URL.createObjectURL = () => "blob:http://127.0.0.1/thumb-test";
   try {
-    // 测试 WorkbenchImageTool 与 WorkbenchGcodeTool 的统一拥有者上传契约
     const toolSpecs = [
-      {
-        name: "WorkbenchImageTool",
-        inputId: "wb-image-file-input",
-        file: Object.assign(new Blob([new Uint8Array([1, 2, 3, 4])]), { name: "cat.png" }),
-        buildTree: (ownerUploadSeqRef, ownerMountedRef, state) =>
-          captureElementTree(WorkbenchImageTool, {
-            addLog: (tag, msg, level) => state.logs.push({ tag, msg, level }),
-            uploadedImagePath: "",
-            setUploadedImagePath: (p) => state.paths.push(p),
-            uploadedImageName: "",
-            setUploadedImageName: (n) => state.names.push(n),
-            uploadedImageThumb: "",
-            setUploadedImageThumb: (t) => state.thumbs.push(t),
-            imageEngravingMode: "raster",
-            setImageEngravingMode: () => {},
-            imageMode: "dither",
-            setImageMode: () => {},
-            imageExtras: {},
-            setImageExtra: () => {},
-            imageFields: [],
-            applyImageQualityPreset: () => {},
-            imageWidthMm: 50,
-            setImageWidthMm: () => {},
-            imageHeightMm: 50,
-            setImageHeightMm: () => {},
-            fillSettings: {},
-            updateFillSettings: () => {},
-            uploadSeqRef: ownerUploadSeqRef,
-            ownerMountedRef,
-          }),
-      },
-      {
-        name: "WorkbenchGcodeTool",
-        inputId: "wb-gcode-file-input",
-        file: Object.assign(new Blob(["G21\nG0 X0 Y0\n"]), { name: "path.gcode" }),
-        buildTree: (ownerUploadSeqRef, ownerMountedRef, state) =>
-          captureElementTree(WorkbenchGcodeTool, {
-            addLog: (tag, msg, level) => state.logs.push({ tag, msg, level }),
-            uploadedGcodePath: "",
-            setUploadedGcodePath: (p) => state.paths.push(p),
-            uploadedGcodeName: "",
-            setUploadedGcodeName: (n) => state.names.push(n),
-            uploadSeqRef: ownerUploadSeqRef,
-            ownerMountedRef,
-          }),
-      },
+      { name: "image", file: Object.assign(new Blob([new Uint8Array([1, 2, 3, 4])]), { name: "cat.png" }) },
+      { name: "file", file: Object.assign(new Blob(["G21\nG0 X0 Y0\n"]), { name: "path.gcode" }) },
     ];
 
     for (const spec of toolSpecs) {
@@ -2101,9 +1968,14 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
       const ownerSeq = { current: 10 };
       const ownerMounted = { current: true };
       const okState = { logs: [], paths: [], names: [], thumbs: [] };
-      const tree = spec.buildTree(ownerSeq, ownerMounted, okState);
-      const inputEl = findElement(tree, (el) => el.props?.id === spec.inputId);
-      assert.ok(inputEl?.props?.onChange, `${spec.name} 须渲染文件输入 #${spec.inputId}`);
+      const upload = async (file, state) => {
+        const result = await routeMakeFile(file, {
+          mode: spec.name, uploadSeqRef: ownerSeq, ownerMountedRef: ownerMounted,
+          addLog: (tag, msg, level) => state.logs.push({ tag, msg, level }),
+        });
+        if (result.ok) state.paths.push(result.filePath);
+        return result;
+      };
 
       const uploadGate = createDeferred();
       await withLocalFetch(
@@ -2112,7 +1984,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
           return jsonResponse({ success: true, result: { file_path: `saved/${spec.file.name}` } });
         },
         async () => {
-          const uploadPromise = inputEl.props.onChange({ target: { files: [spec.file], value: "x" } });
+          const uploadPromise = upload(spec.file, okState);
           assert.equal(ownerSeq.current, 11, `${spec.name} 须递增拥有者上传序号`);
           uploadGate.resolve();
           await uploadPromise;
@@ -2122,8 +1994,6 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
 
       // (b) 成功分支作废：在途期间序号被递增（例如点击移除或重选）时必须放弃写回
       const staleState = { logs: [], paths: [], names: [], thumbs: [] };
-      const staleTree = spec.buildTree(ownerSeq, ownerMounted, staleState);
-      const staleInput = findElement(staleTree, (el) => el.props?.id === spec.inputId);
       const staleGate = createDeferred();
       await withLocalFetch(
         async () => {
@@ -2131,7 +2001,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
           return jsonResponse({ success: true, result: { file_path: "stale/ignored" } });
         },
         async () => {
-          const p = staleInput.props.onChange({ target: { files: [spec.file], value: "x" } });
+          const p = upload(spec.file, staleState);
           ownerSeq.current += 1;
           staleGate.resolve();
           await p;
@@ -2151,11 +2021,9 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
       };
       const liveErrAlertsBefore = toolAlerts.length;
       const liveErrState = { logs: [], paths: [], names: [], thumbs: [] };
-      const liveErrTree = spec.buildTree(ownerSeq, ownerMounted, liveErrState);
-      const liveErrInput = findElement(liveErrTree, (el) => el.props?.id === spec.inputId);
       // 返回 404 促使 uploadRawFile 进入本地读文件回退路径，从而在 arrayBuffer() 抛错时命中组件真实 catch (err) 分支
       await withLocalFetch(async () => jsonResponse({ success: false, result: "not found" }, 404), async () => {
-        const p = liveErrInput.props.onChange({ target: { files: [unreadableFile], value: "x" } });
+        const p = upload(unreadableFile, liveErrState);
         liveErrGate.resolve();
         await p;
       });
@@ -2164,8 +2032,6 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
 
       const alertsBefore = toolAlerts.length;
       const errState = { logs: [], paths: [], names: [], thumbs: [] };
-      const errTree = spec.buildTree(ownerSeq, ownerMounted, errState);
-      const errInput = findElement(errTree, (el) => el.props?.id === spec.inputId);
       const errGate = createDeferred();
       const staleUnreadableFile = {
         name: spec.file.name,
@@ -2176,7 +2042,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
         },
       };
       await withLocalFetch(async () => jsonResponse({ success: false, result: "not found" }, 404), async () => {
-        const p = errInput.props.onChange({ target: { files: [staleUnreadableFile], value: "x" } });
+        const p = upload(staleUnreadableFile, errState);
         ownerMounted.current = false;
         errGate.resolve();
         await p;
@@ -2190,7 +2056,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     appDialog.resetDialogs();
   }
 
-  // 结构不变量：useEngravePreview 的 defer_gcode 预览入参、useEngraveDraft thumb 回收 effect、useEngraveSend 发送前 ref 复核，WorkbenchImageTool 禁 revokeObjectURL，以及 DrawPage purpose:"draw" 调用点
+  // 结构不变量：useEngravePreview 的 defer_gcode 预览入参、useEngraveDraft thumb 回收 effect、useEngraveSend 发送前 ref 复核，MakeSheet 禁 revokeObjectURL，以及 DrawPage purpose:"draw" 调用点
   const previewSrc = readFileSync(path.join(srcRoot, "engrave/useEngravePreview.js"), "utf8");
   const draftSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveDraft.js"), "utf8");
   const sendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
@@ -2205,8 +2071,8 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     /previewStaleRef\?\.current[\s\S]{0,60}workflowRef\?\.current\?\.workflow_id !== expectedWorkflowId/,
     "useEngraveSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
   );
-  const imgToolSrc = readFileSync(path.join(srcRoot, "shared/workbench/WorkbenchImageTool.jsx"), "utf8");
-  assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");
+  const imgToolSrc = readFileSync(path.join(srcRoot, "features/make/MakeSheet.jsx"), "utf8");
+  assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "MakeSheet 卸载时不得吊销由 创作会话 持有的缩略图 blob URL");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
   const drawPreviewSrc = readFileSync(path.join(srcRoot, "features/draw/useDrawPreview.js"), "utf8");
   assert.match(drawSrc, /useDrawPreview\(/, "DrawPage 预览必须委托给 useDrawPreview");

@@ -17,7 +17,6 @@ const MAKE_TOOLS = new Set(["text", "image", "gcode"]);
 const ROUTE_TITLES = Object.freeze({
   "/": "首页",
   "/?p=works": "全部作品",
-  "/?p=workbench": "雕刻工作台",
   "/draw": "画板",
   "/material-lab": "材料",
   "/device": "设备",
@@ -172,12 +171,7 @@ export function resolveRoute(input, caps = {}) {
     }
     if (p === "workbench") {
       const rawTool = url.searchParams.get("tool");
-      const tool = MAKE_TOOLS.has(rawTool) ? rawTool : null;
-      return {
-        tab: "home",
-        page: "workbench",
-        params: tool ? { p: "workbench", tool } : { p: "workbench" },
-      };
+      return { tab: "home", page: "home", params: MAKE_TOOLS.has(rawTool) ? { makeTool: rawTool } : {}, redirect: "/" };
     }
     return { tab: "home", page: "home", params: {} };
   }
@@ -223,10 +217,6 @@ export function canonicalRoutePath(input, caps = {}) {
   if (pathname === "/") {
     const p = url.searchParams.get("p");
     if (p === "works") return "/?p=works";
-    if (p === "workbench") {
-      const rawTool = url.searchParams.get("tool");
-      return MAKE_TOOLS.has(rawTool) ? `/?p=workbench&tool=${rawTool}` : "/?p=workbench";
-    }
     return "/";
   }
   if (pathname === "/material-lab") {
@@ -270,7 +260,7 @@ export function parentOf(pageOrPath) {
     return `/${segments.slice(0, -1).join("/")}`;
   }
 
-  if (raw === "works" || raw === "workbench") return "/";
+  if (raw === "works") return "/";
   if (raw === "material-lab-detail" || raw === "material-lab-fix") return "/material-lab";
   if (raw === "home" || raw === "draw" || raw === "material-lab" || raw === "device" || raw === "settings") {
     return null;
@@ -291,7 +281,6 @@ export function routeLabel(path) {
   if (pathname === "/") {
     const p = url.searchParams.get("p");
     if (p === "works") return ROUTE_TITLES["/?p=works"];
-    if (p === "workbench") return ROUTE_TITLES["/?p=workbench"];
     return ROUTE_TITLES["/"];
   }
   if (pathname === "/material-lab") {
