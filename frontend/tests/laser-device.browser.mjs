@@ -30,7 +30,7 @@ try {
       try {
         await open("/device/laser");
         await page.getByRole("button", { name: "断开", exact: true }).waitFor();
-        await page.getByText("200 × 200 mm", { exact: true }).waitFor();
+        await page.getByRole("button", { name: /能刻多大.*200 × 200 mm/ }).waitFor();
         await capture("laser");
         await page.locator("#laser-open-jog").click();
         await page.locator("#laser-jog-x-plus:enabled").waitFor();
