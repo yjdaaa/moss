@@ -16,5 +16,5 @@
 - `cargo test -p moss-lan-camera`、`cargo test -p laser-api camera`、`node scripts/check-crate-layers.mjs`
 
 ## 4. 不可触碰的红线
-
-- 网络、凭据、资源上限和测试隔离均遵循[摄像头安全规范](../../docs/developer/safety/camera.md)。
+- **只连直连局域网、不放宽证书**：只收同子网 IPv4 字面量，禁重定向与系统代理；严禁 `danger_accept_invalid_certs` 等放宽 TLS 的写法。
+- **测试开关不进正式版**：放宽网段或超时的入口只在 `test-fixtures` 下，只许 `[dev-dependencies]` 开启。
