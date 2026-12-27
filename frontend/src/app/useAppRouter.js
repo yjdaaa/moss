@@ -43,6 +43,7 @@ const ROUTE_LOADERS = {
 };
 
 export const DrawPage = lazy(ROUTE_LOADERS["/draw"]);
+export const DeviceTwinPage = lazy(ROUTE_LOADERS["/twin"]);
 export const AiCenterPage = lazy(ROUTE_LOADERS["/ai"]);
 export const CameraPage = lazy(ROUTE_LOADERS["/camera"]);
 export const VoicePage = lazy(ROUTE_LOADERS["/voice"]);
@@ -260,7 +261,7 @@ export function useAppRouter({
     if (
       scroller === main
       && !document.querySelector('[role="dialog"], [data-testid="app-dialog"], [data-testid="key-manager-drawer-root"]')
-      && !document.activeElement?.closest?.("input, textarea, select, [contenteditable]")
+      && !document.activeElement?.closest?.("input, textarea, select, [contenteditable], .m-split-side")
     ) {
       main.focus?.({ preventScroll: true });
     }

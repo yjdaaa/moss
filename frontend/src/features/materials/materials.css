@@ -173,7 +173,7 @@ html.is-phone .m-mat-sheet-foot-wide .m-btn {
 
 .m-mat-inline-note {
   margin: 0;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   line-height: 1.5;
   color: var(--m-muted);
 }
@@ -546,4 +546,38 @@ html.is-phone .m-test-board-pv {
   align-items: center;
   gap: 8px;
   margin-bottom: 18px;
+}
+
+/* ---------- 电脑两栏 · 材料左栏 ---------- */
+.m-mat-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.m-mat-side-search {
+  margin-bottom: 4px;
+}
+
+.m-mat-side-banner {
+  margin-bottom: 4px;
+}
+
+.m-mat-side-note {
+  margin: 6px 12px;
+  font-size: var(--m-fs-14);
+  color: var(--m-muted);
+  line-height: 1.5;
+}
+
+.m-mat-side-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 12px;
+}
+
+.m-mat-side-empty .m-mat-side-note {
+  margin: 0;
 }

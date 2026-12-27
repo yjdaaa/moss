@@ -4,7 +4,7 @@ import { hasDesktopSession, isReadOnlyReferenceClient } from "../shared/api/auth
 import { showAlert } from "../ui/appDialog.js";
 import { emitDeviceLog } from "../shared/device/deviceConnection.js";
 import { HostPageContext } from "../shared/lib/hostPage.js";
-import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
+import { useDesktopSplitLayout, usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { isVoiceCenterAvailable } from "../shared/voice/voiceApi.js";
 import { AiPreviewCenter } from "./AiPreviewCenter.jsx";
 import { AlertStack } from "./AlertStack.jsx";
@@ -48,6 +48,7 @@ import { recentTaskRecall } from "../shared/engrave/workbenchParams.js";
 import { pressEstop } from "../shared/job/usePageEstop.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
+import { SplitTabView } from "./SplitTabView.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
 import { detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
 import { useAlertNavigation } from "./useAlertNavigation.js";
@@ -91,6 +92,7 @@ export function AppShell() {
   const cameraEnabled = detectCameraEnabled(voiceEnabled);
   const mainRef = useRef(null);
   const phone = usePhoneLayout();
+  const split = useDesktopSplitLayout();
 
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
@@ -360,6 +362,14 @@ export function AppShell() {
   });
 
   const hasRunningJob = useMemo(() => activeJobs.some((j) => j && !j.stateUnknown), [activeJobs]);
+  const splitTab = split && ["device", "settings", "materials"].includes(resolvedRoute.tab)
+    ? resolvedRoute.tab
+    : "";
+  const singlePaneKey = isModelPage(currentPath)
+    ? "voice-models"
+    : currentPath.startsWith("/device/voice/home")
+      ? "voice-home"
+      : currentPath;
 
   const renderMainPage = () => {
     const { page, params } = resolvedRoute;
@@ -614,8 +624,44 @@ export function AppShell() {
           ) : null}
 
           {drawActive ? null : (
-            <main key={isModelPage(currentPath) ? "voice-models" : currentPath.startsWith("/device/voice/home") ? "voice-home" : currentPath}>
-              <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
+            <main key={splitTab ? `split-${splitTab}` : singlePaneKey}>
+              {splitTab ? (
+                <SplitTabView
+                  tab={splitTab}
+                  currentPath={currentPath}
+                  resolvedRoute={resolvedRoute}
+                  phone={phone}
+                  voiceEnabled={voiceEnabled}
+                  cameraEnabled={cameraEnabled}
+                  sys={sys}
+                  connectionStatus={connectionStatus}
+                  setConnectionStatus={setConnectionStatus}
+                  dryRunStatus={dryRunStatus}
+                  mcpStatus={mcpStatus}
+                  voiceStatus={voiceStatus}
+                  activeJobs={activeJobs}
+                  airAlerts={activeJobsState.airAlerts}
+                  hasInflightJob={hasInflightJob}
+                  homeData={homeData}
+                  engrave={engrave}
+                  laserProbe={laserProbe}
+                  run={run}
+                  approvalCount={approvalCount}
+                  materialsLibrary={materialsLibrary}
+                  materialsMachine={materialsMachine}
+                  shellTestBurn={shellTestBurn}
+                  navigateTo={navigateTo}
+                  replacePath={replacePath}
+                  goUp={goUp}
+                  openMake={openMake}
+                  openTestBurn={openTestBurn}
+                  handleUseMaterial={handleUseMaterial}
+                  openConnectionModal={openConnectionModal}
+                  onOpenAuth={() => setShowAuthModal(true)}
+                />
+              ) : (
+                <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
+              )}
             </main>
           )}
         </div>
@@ -711,13 +757,13 @@ export function AppShell() {
           onUseMaterial={handleUseMaterial}
         />
         <TwinSheet
-          open={twinRoute || twinSheetOpen}
-          deviceTools={twinRoute || deviceTools}
+          open={(!split && twinRoute) || twinSheetOpen}
+          deviceTools={(!split && twinRoute) || deviceTools}
           onClose={() => {
             setTwinSheetOpen(false);
-            if (twinRoute) goUp();
+            if (!split && twinRoute) goUp();
           }}
-          source={twinRoute ? null : twinSheetSource}
+          source={!split && twinRoute ? null : twinSheetSource}
           setConnectionStatus={setConnectionStatus}
           onOpenConnection={openConnectionModal}
           connectionStatus={connectionStatus}

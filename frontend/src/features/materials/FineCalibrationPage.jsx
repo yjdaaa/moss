@@ -12,6 +12,7 @@ import {
   LinkButton,
   Row,
   Segmented,
+  SplitPaneHeader,
   Swatch,
   Warn,
 } from "../../ui/index.js";
@@ -37,6 +38,7 @@ import "./materials.css";
 function FineCalibrationView({
   connectionStatus = null,
   dryRunStatus = null,
+  embedded = false,
   hideInlineBack = false,
   backLabel = "材料",
   onBack = null,
@@ -106,24 +108,34 @@ function FineCalibrationView({
 
   return (
     <div
-      className="m-mat-page"
+      className={`m-mat-page${embedded ? " is-embedded m-split-readable" : ""}`}
       data-testid="fine-cal-page"
       data-cal-material={activeMaterial}
       data-cal-thickness={activeThickness}
     >
-      <header className="m-mat-head">
-        {onBack && !hideInlineBack ? (
-          <div className="m-mat-head-back">
-            <LinkButton back onClick={onBack} data-testid="fine-cal-back">
-              {backLabel}
-            </LinkButton>
-          </div>
-        ) : null}
-        <h1 className="m-mat-h1">让它刻得更准</h1>
-        <p className="m-mat-sub">
-          看看是哪种毛病，点进去照着做。每项都会先确认再动机器，当前进度 {cal.progress.done} / {cal.progress.total}。
-        </p>
-      </header>
+      {embedded ? (
+        <SplitPaneHeader
+          title="让它刻得更准"
+          subtitle={`看看是哪种毛病，点进去照着做。每项都会先确认再动机器，当前进度 ${cal.progress.done} / ${cal.progress.total}。`}
+          backLabel={onBack && !hideInlineBack ? backLabel : ""}
+          onBack={onBack && !hideInlineBack ? onBack : null}
+          backTestId="fine-cal-back"
+        />
+      ) : (
+        <header className="m-mat-head">
+          {onBack && !hideInlineBack ? (
+            <div className="m-mat-head-back">
+              <LinkButton back onClick={onBack} data-testid="fine-cal-back">
+                {backLabel}
+              </LinkButton>
+            </div>
+          ) : null}
+          <h1 className="m-mat-h1">让它刻得更准</h1>
+          <p className="m-mat-sub">
+            看看是哪种毛病，点进去照着做。每项都会先确认再动机器，当前进度 {cal.progress.done} / {cal.progress.total}。
+          </p>
+        </header>
+      )}
 
       {library.readOnly ? (
         <div className="m-mat-banner">

@@ -321,6 +321,7 @@ function MaterialManageSheet({
 export function MaterialDetailPage({
   name = "",
   connectionStatus = null,
+  embedded = false,
   hideInlineBack = false,
   onBack = null,
   onStartTestBurn = null,
@@ -412,13 +413,13 @@ export function MaterialDetailPage({
 
   return (
     <div
-      className="m-mat-page"
+      className={`m-mat-page${embedded ? " is-embedded" : ""}`}
       data-testid="material-detail-page"
       data-material-name={name}
       data-selected-thickness={effectiveThickness}
     >
       <header className="m-mat-head">
-        {onBack && !hideInlineBack ? (
+        {onBack && !hideInlineBack && !embedded ? (
           <div className="m-mat-head-back">
             <LinkButton back onClick={onBack} data-testid="material-detail-back">
               材料
@@ -427,7 +428,11 @@ export function MaterialDetailPage({
         ) : null}
         <div className="m-mat-title-row">
           <Swatch size="lg" image={look.swatch} />
-          <h1 className="m-mat-h1">{name || "未命名材料"}</h1>
+          {embedded ? (
+            <h2 className="m-split-h2">{name || "未命名材料"}</h2>
+          ) : (
+            <h1 className="m-mat-h1">{name || "未命名材料"}</h1>
+          )}
         </div>
       </header>
 
