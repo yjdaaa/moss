@@ -79,10 +79,6 @@
       "kind": "prod",
       "max_lines": 977
     },
-    "crates/laser-api/src/jobs.rs": {
-      "kind": "prod",
-      "max_lines": 3059
-    },
     "crates/laser-api/src/machine_registry.rs": {
       "kind": "prod",
       "max_lines": 1683
