@@ -163,13 +163,17 @@ try {
   };
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
-  // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型；
+  // 1. 未绑定时打开弹窗：无多余页签，首屏保留六种风格样图并直接写明未配置原因与一键「去配置」入口，
+  //    点「去配置」展开三通道（均为未设置）与原地 draw_image 选型；
   //    验证先选后确认闭环：点选模型 0 次 PUT、Esc 只清草稿不关弹窗、配置展开时不显示画图表单、有待确认草稿时回到画图先弹二次确认、点「使用这个模型」只发 1 次 PUT
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#draw-ai-tab-settings, #draw-ai-tab-registry").count(), 0, "不再展示旧模型设置 / 账号与模型页签");
+  await page.locator("#draw-ai-not-ready").waitFor({ state: "visible" });
+  assert.match((await page.locator("#draw-ai-footer-model").textContent()) || "", /描述会发送给绑定的模型，可能产生费用/);
+  await page.locator("#draw-ai-setup-btn").click();
   const inlineCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]');
   await inlineCfg.waitFor({ state: "visible" });
-  assert.equal(await page.locator("#draw-ai-tab-settings, #draw-ai-tab-registry").count(), 0, "不再展示旧模型设置 / 账号与模型页签");
   assert.equal(await page.locator("#draw-ai-model-bar [data-channel-key]").filter({ hasText: "未设置" }).count(), 3);
 
   assert.equal(await inlineCfg.getAttribute("data-source-screen"), "list", "先显示供应商列表");
@@ -207,7 +211,7 @@ try {
   await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
   await page.locator("#draw-ai-preset-line_art").click();
   await page.locator("#draw-ai-prompt").fill("一只猫");
-  await page.locator("#draw-ai-channel-draw_image").click();
+  await page.locator("#draw-ai-switch-model-btn").click();
   await openRouterProvider();
   await inlineCfg.locator('[data-model-id="vendor/img"] [data-model-pick]').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
@@ -364,7 +368,7 @@ try {
 
   // 5. 原地替换密钥拦截跨厂商前缀（0 写入）+ 主动解除绑定后不再发送生成请求
   await page.locator("#draw-ai-generate-btn").click();
-  await page.locator("#draw-ai-channel-draw_image").click();
+  await page.locator("#draw-ai-switch-model-btn").click();
   await openRouterProvider();
   // 5a) 添加供应商：厂商全部展开、只滚动弹窗；内层再限高滚动会把最后一行厂商截掉，看不全
   await inlineCfg.locator('[data-source-back="true"]').click();

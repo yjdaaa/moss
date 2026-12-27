@@ -1114,12 +1114,12 @@ try {
   assert.match((await settings.textContent()) || "", /已接入 3 家服务商/);
   await navigate(page, "画板");
 
-  // ── 4) 画板「AI 生图」顶部紧凑模型条 + 原地选型：能力真筛选、未标注一键补标、8 项能力实时同步、409 冲突、出图方言、取消生图 ──
+  // ── 4) 画板「AI 生图」首屏未配置写明 + 一键「去配置」展开三通道原地选型 ──
   await page.locator("#draw-ai-generate-btn").click();
-  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-not-ready").waitFor({ state: "visible" });
   assert.equal(await page.locator("#draw-ai-tab-settings, #draw-ai-tab-registry").count(), 0, "旧多余页签已彻底移除");
-  const imgCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]');
-  await imgCfg.waitFor({ state: "visible" });
+  await page.locator("#draw-ai-setup-btn").click();
+  const imgCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]'); await imgCfg.waitFor({ state: "visible" });
 
   // 先看到供应商列表，点进 Magpie 才有模型：验证能力真筛选（主列表仅有 flux-local，qwen2.5-local/qwen2.5-custom 归入隐藏区，mystery-unlabeled 归入未标注区）及单出品方无组头
   assert.equal(await imgCfg.getAttribute("data-source-screen"), "list", "首次进入先显示供应商列表");
@@ -2905,9 +2905,9 @@ try {
     await roDrawer.waitFor({ state: "detached" });
     await navigate(roPage, "画板");
 
-    // 只读端 AI 生图弹窗：顶部状态条不可编辑，不挂载原地配置器
+    // 只读端 AI 生图弹窗：点「查看模型」展开三通道只读状态条，不可编辑，不挂载原地配置器
     await roPage.locator("#draw-ai-generate-btn").click();
-    await roPage.locator("#draw-ai-readonly-note").waitFor({ state: "visible" });
+    await roPage.locator("#draw-ai-switch-model-btn").click(); await roPage.locator("#draw-ai-readonly-note").waitFor({ state: "visible" });
     assert.equal(await roPage.locator("#draw-ai-inline-config").count(), 0);
     assert.equal(await roPage.locator("#draw-ai-channel-draw_image").evaluate((el) => el.tagName), "SPAN");
     assert.deepEqual(roRegistryRequests, [], "只读端不得发起 /api/ai/* 读写请求");

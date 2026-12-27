@@ -317,6 +317,10 @@ function findElement(node, predicate) {
     const hit = findElement(node.props.footer, predicate);
     if (hit) return hit;
   }
+  if (node.props?.action) {
+    const hit = findElement(node.props.action, predicate);
+    if (hit) return hit;
+  }
   return null;
 }
 
@@ -487,7 +491,37 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
   }
 });
 
-test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlotConfigurator，且严格守门非桌面只读态", async () => {
+test("AI 生图首屏风格说明与底部模型摘要：显示用谁生图、改图/文字异常与恒定费用外发提示", async () => {
+  const {
+    formatSelectedPresetSummary,
+    formatFooterModelSummary,
+  } = await import("../src/features/draw/aiGenerateView.js");
+
+  assert.match(formatSelectedPresetSummary("line_art", { centerline: false }), /白底粗黑线.*图片雕刻层/);
+  assert.match(formatSelectedPresetSummary("line_art", { centerline: true }), /单线矢量.*线条雕刻层/);
+  assert.match(formatSelectedPresetSummary("cut_silhouette"), /切割层/);
+  assert.match(formatSelectedPresetSummary("simple_svg"), /线条雕刻层/);
+
+  const allReady = formatFooterModelSummary(ready, "line_art");
+  assert.match(allReady.fullLine, /用 OpenRouter（vendor\/img） 生图/);
+  assert.equal(allReady.otherIssuesText, "");
+  assert.match(allReady.fullLine, /描述会发送给绑定的模型，可能产生费用/);
+
+  const editBroken = formatFooterModelSummary({
+    ...ready,
+    draw_edit: { binding_mode: "registry_ref", readiness: "invalid", model: "z-image-turbo" },
+    draw_text: unbound,
+  }, "line_art");
+  assert.match(editBroken.fullLine, /改图配置失效/);
+  assert.match(editBroken.fullLine, /文字未设置/);
+  assert.match(editBroken.fullLine, /描述会发送给绑定的模型，可能产生费用/);
+
+  const noneReady = formatFooterModelSummary({ can_edit: true, draw_image: unbound, draw_edit: unbound, draw_text: unbound }, "line_art");
+  assert.match(noneReady.fullLine, /未设置生图模型/);
+  assert.match(noneReady.fullLine, /描述会发送给绑定的模型，可能产生费用/);
+});
+
+test("AiGenerateModal 首屏六种风格样图 + 底部换模型入口 + 展开三通道原地 InlineSlotConfigurator，且严格守门非桌面只读态", async () => {
   const React = (await import("react")).default;
   const server = await getViteSsrServer();
   const prevFetch = globalThis.fetch;
@@ -584,8 +618,19 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
 
       assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-settings"), null);
       assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), null);
+      // 未配置时首屏保持六种风格样图可见，并直接写明未配置原因与一键「去配置」入口
+      assert.equal(findElement(tree, (n) => n.type === InlineSlotConfigurator), null, "首屏先显示风格样图与未配置提示，不直接盖住画图界面");
+      const notReady = findElement(tree, (n) => n.props?.id === "draw-ai-not-ready");
+      assert.ok(notReady, "未配置时首屏必须直接写明");
+      assert.match(textContent(notReady), /未设置生图模型/);
+      assert.match(textContent(findElement(tree, (n) => n.props?.id === "draw-ai-footer-model")), /描述会发送给绑定的模型，可能产生费用/);
+      const setupBtn = findElement(tree, (n) => n.props?.id === "draw-ai-setup-btn");
+      assert.ok(setupBtn, "桌面可写态必须提供一键去配置按钮");
+      setupBtn.props.onClick();
+      tree = desktopDriver.render(desktopProps);
+
       const inlineCfg = findElement(tree, (n) => n.type === InlineSlotConfigurator);
-      assert.ok(inlineCfg, "未配置时桌面主窗口自动原地展开 InlineSlotConfigurator");
+      assert.ok(inlineCfg, "点击去配置后原地展开 InlineSlotConfigurator");
       assert.equal(inlineCfg.props.slotId, "draw_image");
       assert.equal(inlineCfg.props.disabled, false);
 
@@ -603,7 +648,7 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
       assert.ok(textCfg, "文字未配置时点击生成应原地展开 draw_text 配置器");
       assert.equal(textCfg.props.slotId, "draw_text");
 
-      // 已就绪状态下改图不借用生图就绪状态
+      // 已就绪状态下改图不借用生图就绪状态：首屏底部可见异常提醒，点「换模型」可展开三通道并切到改图
       currentSettings = {
         ...ready,
         draw_edit: {
@@ -620,11 +665,17 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
         let pTree = partialDriver.render(desktopProps);
         await new Promise((resolve) => setTimeout(resolve, 0));
         pTree = partialDriver.render(desktopProps);
+        assert.equal(findElement(pTree, (n) => n.type === InlineSlotConfigurator), null, "生图已就绪时默认收起配置器");
+        const footerText = textContent(findElement(pTree, (n) => n.props?.id === "draw-ai-footer-model"));
+        assert.match(footerText, /OpenRouter（vendor\/img）/);
+        assert.match(footerText, /改图配置失效/);
+        assert.match(footerText, /文字未设置/);
+        findElement(pTree, (n) => n.props?.id === "draw-ai-switch-model-btn").props.onClick();
+        pTree = partialDriver.render(desktopProps);
         const editChip = findElement(pTree, (n) => n.props?.id === "draw-ai-channel-draw_edit");
         assert.equal(editChip.props["data-channel-ready"], "false");
         assert.match(textContent(editChip), /z-image-turbo · 配置失效/);
         assert.equal(findElement(pTree, (n) => n.props?.id === "draw-ai-channel-draw_image").props["data-channel-ready"], "true");
-        assert.equal(findElement(pTree, (n) => n.type === InlineSlotConfigurator), null, "生图已就绪时默认收起配置器");
         // 点「改图」原地展开 draw_image forEdit=true
         editChip.props.onClick();
         pTree = partialDriver.render(desktopProps);
