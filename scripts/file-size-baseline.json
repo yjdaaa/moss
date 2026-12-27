@@ -647,10 +647,6 @@
       "kind": "prod",
       "max_lines": 1347
     },
-    "frontend/src/shared/device/deviceConnection.js": {
-      "kind": "prod",
-      "max_lines": 1469
-    },
     "frontend/src/shared/device/machineProfileSync.js": {
       "kind": "prod",
       "max_lines": 878
