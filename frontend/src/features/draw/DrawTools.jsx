@@ -81,7 +81,7 @@ export function DrawStyle({ api, close }) {
   </>;
 }
 
-export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky, onDismissStatus, warning, alert, undoClear, children }) {
+export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky, onDismissStatus, warning, alert, boardNotice, undoClear, onFitView, children }) {
   const touch = useTouchPointer();
   const [tool, setTool] = useState("selection");
   const [outside, setOutside] = useState(false);
@@ -142,8 +142,8 @@ export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky,
         <Button size="sm" onClick={() => open("import")}>导入图案</Button>
       </div>
     </div> : null}
-    {outside && <Button id="draw-return" onClick={() => api.scrollToContent()}>滚动回到内容</Button>}
-    <DrawStatus {...{ status, hint, warning, alert, undoClear }} sticky={statusSticky} onDismiss={onDismissStatus} />
+    {outside && <Button id="draw-return" onClick={() => (onFitView ? onFitView() : fitDrawContent(api))}>滚动回到内容</Button>}
+    <DrawStatus {...{ status, hint, warning, alert, boardNotice, undoClear }} sticky={statusSticky} onDismiss={onDismissStatus} />
     <div className="m-draw-bottom">
       <div className="m-draw-float">
         <IconButton shape="square" id="draw-undo" label="撤销" disabled={!history.undo} onClick={() => click('[data-testid="button-undo"]')}><Undo2 /></IconButton>
@@ -152,7 +152,7 @@ export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky,
       {children}
       <div className="m-draw-float m-draw-zoom">
         <IconButton shape="square" label="缩小" onClick={() => click(".zoom-out-button")}><Minus /></IconButton>
-        <button type="button" title="让图案回到画面中间" onClick={() => api && fitDrawContent(api)}>{zoom}%</button>
+        <button type="button" id="draw-fit-view" title="让图案回到画面中间" onClick={() => (onFitView ? onFitView() : api && fitDrawContent(api))}>{zoom}%</button>
         <IconButton shape="square" label="放大" onClick={() => click(".zoom-in-button")}><Plus /></IconButton>
       </div>
     </div>
