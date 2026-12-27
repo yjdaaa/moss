@@ -22,7 +22,7 @@
 
 ## 4. 不可触碰的红线
 
-- **分层与目录约束**：严禁 `features/<A>` 引用 `features/<B>`、`shared` 引用 `features`/`app`、`features` 引用 `app`/`pages`；禁止在 `src/` 顶层（除 `main.jsx`）或已删除的 `src/components/`、`src/styles/` 新增文件；禁止调换 `src/ui/index.css` `@import` 顺序。
+- **分层与目录约束**：严禁 `features/<A>` 引用 `features/<B>`、`shared` 引用 `features`/`app`、`features` 引用 `app`/`pages`；禁止在 `src/` 顶层（除 `main.jsx`）或已删除的旧 `components/`、`styles/` 子目录新增文件；禁止调换 `src/ui/index.css` `@import` 顺序。
 - **急停与发送状态诚实**：急停按钮一律直调 `pressEstop` 发一次 `/api/safe-action {action:"emergency_stop"}`，绝不改走 `workflow cancel`、不排队、不在前端猜停哪几台；新弹窗须接入 `DialogEstop` 避让（`--estop-safe-top`）、`Escape` 栈顶关闭与危险确认默认聚焦取消；后端答 `unknown`/`indeterminate` 时严禁猜成“已停止”或自动解锁重试。
 - **只读与隐私红线**：前端只调后端路由不直连硬件；全局提示与系统通知只做展示与导航，绝不发写请求；供应商明文密钥仅存于组件内存并经 `RevealableKey` 切页/隐藏立即清除；USB/MJPEG 摄像头离页或收进托盘必须立即停流，`.svg` 仅在前端清洗绝不上传 `/api/upload`。
 - **令牌与测试陷阱**：字号与圆角须过 `tests/designTokens.test.mjs`；手机布局只认 `<html>` 类名（`is-phone` 等）；比较截图二进制必须用 `assert.ok(a.equals(b))`，严禁 `deepEqual` 撑爆内存。
