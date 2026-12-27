@@ -1,11 +1,11 @@
 import React, { useLayoutEffect, useRef } from "react";
-import { Cpu, Home, Layers, PenTool, Settings } from "lucide-react";
+import { Cpu, Home, Layers, OctagonX, PenTool, Settings } from "lucide-react";
 import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
 import { MossEye } from "../ui/MossEye.jsx";
 import { formatDryRunBannerText } from "../shared/device/laserBenchPrompt.js";
 import { externalMachineBusyReason, hardwarePillView, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { globalEyeSensorView } from "../shared/voice/voiceState.js";
-import { Dot, EstopButton, LinkButton, Pill } from "../ui/index.js";
+import { Button, Dot, EstopButton, IconButton, LinkButton, Pill } from "../ui/index.js";
 import { TABS, routeLabel } from "./routes.js";
 
 const TAB_ICONS = Object.freeze({
@@ -99,6 +99,7 @@ export function ShellTopBar({
   onGoUp,
   onPreload,
   onHardwareClick,
+  run = null,
   onEmergencyStop,
   connectionStatus,
   pillStatus,
@@ -169,6 +170,10 @@ export function ShellTopBar({
     activeJobs,
   });
   const hardware = deriveShellHardwarePill({ connectionStatus, pillStatus, activeJobs });
+  const hardwareClick = run?.available ? run.open : onHardwareClick;
+  const hardwareText = run?.available ? run.text : hardware.text;
+  const hardwareTitle = run?.available ? "查看任务和设备连接" : hardware.title;
+  const dotTone = run?.stale || run?.mustShowAir ? "bad" : hardware.dotTone;
   const dryRunText = formatDryRunBannerText(dryRunStatus);
 
   const flags = (
@@ -181,7 +186,7 @@ export function ShellTopBar({
           title={dryRunText}
           onClick={onDryRunClick}
         >
-          空跑中，激光不亮
+          空跑，不出光
         </Pill>
       ) : null}
       {approvalsEnabled && approvalCount > 0 ? (
@@ -214,15 +219,17 @@ export function ShellTopBar({
         type="button"
         className="m-phone-status-btn"
         id="nav-hardware-status"
-        title={hardware.title}
+        title={hardwareTitle}
         aria-haspopup="dialog"
-        onClick={onHardwareClick}
+        onClick={hardwareClick}
       >
-        <Dot tone={hardware.dotTone} />
-        <span className="m-num">{hardware.text}</span>
+        <Dot tone={dotTone} />
+        <span className="m-num">{hardwareText}</span>
       </button>
     );
     if (phoneLandscape) {
+      const item = run?.single;
+      const quickStop = item && (item.framing ? item.canControlFraming : item.canCancel);
       return (
         <header className="m-top" ref={headerRef} data-estop-anchor="true">
           {parentPath ? (
@@ -233,6 +240,12 @@ export function ShellTopBar({
             <h1 className="m-top-phone-title">{title}</h1>
           )}
           {statusButton}
+          {quickStop && <Button id="job-progress-pill-cancel" disabled={run.state.busy}
+            onClick={() => item.framing ? run.state.controlFraming(item, "stop_framing") : run.state.cancel(item)}>停止</Button>}
+          {(item?.canEstop || run?.external) && (
+            <IconButton id="job-progress-pill-estop" data-estop="true" className="m-run-quick" label="只急停这台"
+              onClick={() => item ? run.estop(item) : run.estopExternal()}><OctagonX /></IconButton>
+          )}
           <span className="m-top-spacer" aria-hidden="true" />
           <div className="m-top-flags">{flags}</div>
           <EstopButton id="nav-estop" onClick={onEmergencyStop} />
@@ -314,13 +327,13 @@ export function ShellTopBar({
         <Pill
           id="nav-hardware-status"
           tone={hardware.pillTone}
-          title={hardware.title}
+          title={hardwareTitle}
           aria-haspopup="dialog"
-          onClick={onHardwareClick}
+          onClick={hardwareClick}
         >
           <span className="m-pill-inner">
-            <Dot tone={hardware.dotTone} />
-            <span className="m-num">{hardware.text}</span>
+            <Dot tone={dotTone} />
+            <span className="m-num">{hardwareText}</span>
           </span>
         </Pill>
         <EstopButton id="nav-estop" onClick={onEmergencyStop} />

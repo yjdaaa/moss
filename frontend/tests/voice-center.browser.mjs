@@ -1218,7 +1218,7 @@ try {
   await officialDryRunToggle.click();
   await confirmDialog("开启空跑");
   await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.checked === true);
-  await page.locator("#nav-dry-run-badge").getByText("空跑中，激光不亮").or(page.getByText("空跑中，激光不亮", {exact:true})).waitFor();
+  await page.locator("#nav-dry-run-badge").getByText("空跑，不出光").or(page.getByText("空跑，不出光", {exact:true})).waitFor();
   assert.match(await page.locator("#nav-dry-run-badge").getAttribute("title"), /空跑模式（不出光 · 最快 1000 mm\/min/);
   if (process.env.VOICE_QA_DIR) {
     await page.locator("#voice-group-ai-testing").screenshot({

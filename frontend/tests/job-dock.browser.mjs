@@ -90,7 +90,8 @@ try {
   assert.deepEqual(cancel.body, { action: "cancel", workflow_id: "wf-9" }, "取消只提交当前 workflow_id");
 
   // 3. 任务消失后只说“已结束”，不冒充雕刻成功
-  await page.locator(".job-dock-note").filter({ hasText: /已完成、已取消或已失败/ }).waitFor({ timeout: 10_000 });
+  await page.locator("#job-progress-ended").filter({ hasText: /^已结束$/ }).waitFor({ timeout: 10_000 });
+  assert.doesNotMatch(await dock.innerText(), /刻好了|雕刻成功|已完成/);
 
   // 4. 新任务出现时改走急停：必须带 confirmed 与原 job_id
   state.jobs = [{ job_id: "job-10", workflow_id: "wf-10", state: "running", phase: "awaiting_completion", mode: "serial", target: "COM3", lines_sent: 100, total_lines: 100, elapsed_ms: 90_000 }];
@@ -114,9 +115,9 @@ try {
 
   // 6. 收成胶囊后仍显示进度，可再展开；未知态仍允许重试 0x18 急停
   await page.locator("#job-progress-minimize").click();
-  await page.locator("#job-progress-pill").waitFor();
-  assert.equal(await page.locator("#job-progress-pill-text").innerText(), "100%");
-  await page.locator("#job-progress-pill-open").click();
+  await dock.waitFor({ state: "detached" });
+  assert.equal(await page.locator("#nav-hardware-status").innerText(), "正在雕刻 100%");
+  await page.locator("#nav-hardware-status").click();
   await page.locator("#job-progress-dock").waitFor();
 
   state.jobs = [{ job_id: "job-unknown", workflow_id: "wf-unknown", state: "unknown", mode: "network", target: "127.0.0.1:2301" }];

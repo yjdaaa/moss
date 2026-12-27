@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronUp,
   OctagonAlert,
+  Activity,
   Wifi,
   Wind,
   X,
@@ -280,7 +281,7 @@ function BannerItem({
         </div>
         <div className="m-banner-body">
           <b className="m-banner-title">{banner.title}</b>
-          <small className="m-banner-sub">{banner.detail}</small>
+          <small className="m-banner-sub">{banner.detail} 要续刻，材料别挪动。</small>
           <div className="m-banner-btns">
             <Button
               size="sm"
@@ -383,7 +384,8 @@ export function HomeBanner({
   onDismissDone,
 }) {
   const [expanded, setExpanded] = useState(false);
-  if (!banners?.primary) return null;
+  const run = banners?.run;
+  if (!banners?.primary && !run) return null;
 
   const rest = banners.rest || [];
   const sharedProps = {
@@ -403,6 +405,18 @@ export function HomeBanner({
 
   return (
     <div className="m-banner-wrap" data-testid="home-banner-stack">
+      {run && (
+        <button type="button" className="m-banner m-banner-draft m-run-banner" data-testid="home-run" onClick={run.open}>
+          {run.work ? (
+            <span className="m-banner-cover-sm"><WorkCover {...run.work} /></span>
+          ) : <Tile tone="blue" size="lg" icon={<Activity />} />}
+          <span className="m-banner-body">
+            <b className="m-banner-title">{run.title}</b>
+            <small className="m-banner-sub">{run.detail}</small>
+          </span>
+          <ChevronRight className="m-chev" aria-hidden="true" />
+        </button>
+      )}
       <BannerItem banner={banners.primary} {...sharedProps} />
       {rest.length > 0 ? (
         <div className="m-banner-more-row">

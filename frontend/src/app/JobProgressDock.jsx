@@ -1,22 +1,22 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { OctagonX, Wind } from "lucide-react";
+import { Button, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
+import { RunJob } from "../features/run/RunJob.jsx";
+import { formatWorkCard } from "../features/home/homeState.js";
+import "../features/run/run.css";
 import { getCurrentDialog, showConfirm, showEstopResult } from "../ui/appDialog.js";
 import { announceEstopPressed, beginEstopRun } from "../shared/job/estopBus.js";
 import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
 import { estopTargetFromDescription, estopTargetKey } from "../shared/job/globalEstop.js";
 import { sendEstopRequest, trackEstop } from "../shared/job/usePageEstop.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
-import { dockPillText, estopPayload } from "../shared/job/jobProgressState.js";
-import { useActiveJobs } from "../jobs/useActiveJobs.js";
+import { estopPayload } from "../shared/job/jobProgressState.js";
 
 function shortTaskId(id) {
   const raw = String(id || "");
   if (raw.length <= 22) return raw;
   return `${raw.slice(0, 10)}…${raw.slice(-8)}`;
 }
-
-// 激光任务进度浮层（2026-11-02 用户决定）：数据与控制由 jobs/useActiveJobs.js 提供（App 级挂一次），
-// 本组件仅负责展示与旧界面浮层急停按钮。
 
 const MINIMIZED_KEY = "moss_job_dock_minimized";
 
@@ -36,62 +36,41 @@ function writeMinimized(value) {
   }
 }
 
-export function JobProgressDock({
-  activeJobCount = null,
-  activeJobsState = null,
-  liveMachineStatus = null,
-  onJobsChange = null,
-  onAirAlertsChange = null,
-} = {}) {
-  const localState = useActiveJobs({
-    activeJobCount,
-    enabled: !activeJobsState,
-  });
-  const state = activeJobsState || localState;
-  const {
-    jobs: views,
-    airAlerts,
-    error,
-    lingering,
-    busy,
-    downloading,
-    note,
-    setNote,
-    cancel,
-    controlFraming,
-    acknowledgeStop,
-    acknowledgeAirOff,
-    downloadGcode: download,
-  } = state;
-
-  const [savedMinimized, setSavedMinimized] = useState(readMinimized);
-  // 手机横放时展开的浮层会盖住大半个页面：默认收成胶囊，展开只管这一次，不改记住的偏好
+// 只协调面板显示。任务身份、按钮权限、轮询和所有操作仍由外壳唯一的 useActiveJobs 提供。
+export function useRunPanel(state, connectionStatus, homeData, send) {
+  const { jobs, airAlerts, error, setNote } = state;
+  const liveMachineStatus = connectionStatus?.connected ? connectionStatus.liveStatus : null;
+  const external = !jobs.length && liveMachineStatus?.non_idle && !liveMachineStatus.local_active
+    ? liveMachineStatus : null;
   const short = usePhoneLandscape();
-  const [shortExpanded, setShortExpanded] = useState(false);
-  const minimized = short ? !shortExpanded : savedMinimized;
-
+  const [collapsed, setCollapsed] = useState(readMinimized);
+  const [landscapeOpen, setLandscapeOpen] = useState(false);
+  const [showSend, setShowSend] = useState(true);
+  const [tracking, setTracking] = useState([]);
+  const register = useCallback((id) => {
+    setTracking(prev => [...prev, id]);
+    setShowSend(true);
+    setCollapsed(false);
+    setLandscapeOpen(true);
+    return () => setTracking(prev => prev.filter(item => item !== id));
+  }, []);
+  const lastIds = useRef(null);
   useEffect(() => {
-    if (typeof onJobsChange === "function") {
-      onJobsChange(views);
-    }
-  }, [views, onJobsChange]);
+    const ids = jobs.filter(j => !j.stateUnknown && (j.workflowId || j.framing)).map(j => j.jobId || j.workflowId);
+    if (lastIds.current && ids.some(id => !lastIds.current.includes(id))) setCollapsed(false);
+    if (!jobs.length && !tracking.length) setLandscapeOpen(false);
+    if (ids.length || lastIds.current) lastIds.current = ids;
+  }, [jobs, tracking]);
 
-  useEffect(() => {
-    if (typeof onAirAlertsChange === "function") {
-      onAirAlertsChange(airAlerts);
+  const selectOpen = (open) => {
+    if (short) setLandscapeOpen(open);
+    else {
+      setCollapsed(!open);
+      writeMinimized(!open);
     }
-  }, [airAlerts, onAirAlertsChange]);
-
-  const toggleMinimized = useCallback(() => {
-    if (short) {
-      setShortExpanded((value) => !value);
-      return;
-    }
-    setSavedMinimized((value) => {
-      writeMinimized(!value);
-      return !value;
-    });
-  }, [short]);
+  };
+  const open = () => selectOpen(true);
+  const hide = () => selectOpen(false);
 
   // 浮层的小字会随任务消失或收成胶囊，没停住必须弹出来
   const reportEstop = useCallback((res, run, target) => {
@@ -151,258 +130,114 @@ export function JobProgressDock({
     reportEstop(res, run, targetArgs);
   }, [liveMachineStatus?.target_key, reportEstop, setNote]);
 
-  const hasAirAlerts = airAlerts.length > 0;
-  const hasViews = views.length > 0;
-  const hasExternalLive = !hasViews && Boolean(liveMachineStatus?.non_idle && !liveMachineStatus?.local_active);
-  const visible = hasViews || hasAirAlerts || hasExternalLive;
-  if (!visible && !lingering) return null;
+  const single = jobs.length === 1 ? jobs[0] : null;
+  const lostSend = Boolean(send.isJobActive && send.pollSafetyNotice && send.activeWorkflowId
+    && !jobs.some(job => job.workflowId === send.activeWorkflowId));
+  const hasDetail = Boolean(jobs.length || external || airAlerts.length || lostSend);
+  const available = hasDetail || state.lingering || tracking.length > 0;
+  const mustShowAir = airAlerts.some(item => item.canAcknowledge);
+  const expanded = available && (mustShowAir || (short ? landscapeOpen : !collapsed));
+  const stale = Boolean((error && jobs.length) || lostSend);
+  const workFor = (job) => {
+    const record = homeData.recentWorks.find(w => w.workflow_id === job.workflowId && w.status === "sending");
+    return record ? formatWorkCard(record) : null;
+  };
+  const text = stale ? "状态未知"
+    : jobs.length > 1 ? `${jobs.length} 个任务`
+      : single?.stateUnknown ? "等你确认停稳"
+        : single?.framing ? (single.paused ? "走边框已暂停" : "正在走边框")
+          : single ? (single.workflowId ? `正在雕刻 ${single.percentText}` : "设备操作中")
+            : airAlerts.length ? "请手动关气泵"
+              : external ? external.label_zh || external.state
+                : tracking.length ? "查看发送进度" : "已结束";
+  const ongoing = jobs.some(job => !job.stateUnknown);
+  const work = single && ongoing ? workFor(single) : null;
+  const banner = ongoing || stale || tracking.length ? {
+    title: work ? `${text} · ${work.name}` : text,
+    detail: stale ? "机器可能仍在运行，请到现场确认" : single?.remainingText || "查看进度和停止操作",
+    work, open,
+  } : null;
+  return {
+    state, available, expanded, open, hide, banner, single, workFor, external, text,
+    estop, estopExternal, mustShowAir, stale, lostSend, send, tracking, register,
+    showSend: showSend && !mustShowAir, setShowSend, hasDetail,
+  };
+}
 
-  const externalPillText = hasExternalLive
-    ? `激光机 · ${liveMachineStatus.label_zh || liveMachineStatus.state}`
-    : "";
-  const pillText = hasViews || hasAirAlerts
-    ? dockPillText(views, airAlerts)
-    : hasExternalLive
-      ? externalPillText
-      : "已结束";
-  const single = views.length === 1 ? views[0] : null;
-
-  if (minimized && !hasAirAlerts) {
-    return (
-      <div className="job-dock job-dock--pill" id="job-progress-pill">
-        <button type="button" className="job-dock-pill-main" onClick={toggleMinimized} id="job-progress-pill-open" title="展开雕刻任务面板">
-          <span className="job-dock-pill-dot" aria-hidden="true" />
-          <span className="job-dock-pill-text" id="job-progress-pill-text">{pillText}</span>
-        </button>
-        {short && single && (single.framing ? single.canControlFraming : single.canCancel) ? (
-          <button
-            type="button"
-            className="job-dock-pill-cancel"
-            disabled={busy}
-            onClick={() => (single.framing ? controlFraming(single, "stop_framing") : cancel(single))}
-            id="job-progress-pill-cancel"
-          >
-            {single.framing ? "停止" : "取消"}
-          </button>
-        ) : null}
-        {single && single.canEstop ? (
-          <button
-            type="button"
-            className="job-dock-pill-estop"
-            onClick={() => estop(single)}
-            id="job-progress-pill-estop"
-            title="急停（0x18 实时软复位）"
-          >
-            <OctagonX size={14} />
-          </button>
-        ) : hasExternalLive ? (
-          <button
-            type="button"
-            className="job-dock-pill-estop"
-            onClick={() => void estopExternal()}
-            id="job-progress-pill-estop"
-            title="急停（0x18 实时软复位）"
-          >
-            <OctagonX size={14} />
-          </button>
-        ) : null}
-      </div>
-    );
-  }
-
-  const externalMetrics = hasExternalLive ? formatLiveMachineMetrics(liveMachineStatus) : "";
-  const externalSdPercent = hasExternalLive && Number.isFinite(liveMachineStatus?.sd_percent)
-    ? Math.max(0, Math.min(100, Number(liveMachineStatus.sd_percent)))
-    : null;
-
-  return (
-    <div className="job-dock" id="job-progress-dock" role="region" aria-label="激光雕刻任务">
-      <div className="job-dock-h">
-        <span className="job-dock-title">
-          {hasExternalLive ? "激光机实时动态" : `激光任务${hasViews ? `（${views.length}）` : ""}`}
-        </span>
-        {!hasAirAlerts ? (
-          <button type="button" className="job-dock-icon" onClick={toggleMinimized} id="job-progress-minimize" title="收成小胶囊">
-            <ChevronDown size={14} />
-          </button>
-        ) : null}
-      </div>
-
-      <div className="job-dock-scroll" id="job-progress-scroll">
-        {!hasViews && !hasAirAlerts && !hasExternalLive && (
-          <p className="job-dock-note">任务已从运行列表消失：可能已完成、已取消或已失败，请到工作台或记录里查看结果。</p>
-        )}
-        {error && <p className="job-dock-warn">{error}</p>}
-
-        {hasExternalLive ? (
-          <div className="job-dock-item" id="job-external-live-card">
-            <div className="job-dock-item-h">
-              <span className="job-dock-percent" id="job-external-live-state">
-                {externalSdPercent !== null ? `${Math.round(externalSdPercent)}%` : (liveMachineStatus.label_zh || liveMachineStatus.state)}
-              </span>
-              <span className="job-dock-phase">
-                {externalSdPercent !== null ? (liveMachineStatus.label_zh || "SD 脱机加工中") : `控制器 ${liveMachineStatus.state}`}
-              </span>
-            </div>
-            {externalSdPercent !== null ? (
-              <div className="job-dock-bar" aria-hidden="true">
-                <div className="job-dock-bar-fill" style={{ width: `${externalSdPercent}%` }} />
-              </div>
-            ) : null}
-            {externalMetrics ? (
-              <div className="job-dock-meta mono" id="job-external-live-metrics">
-                <span>{externalMetrics}</span>
-              </div>
-            ) : null}
-            {liveMachineStatus.target_key ? (
-              <div className="job-dock-meta">
-                <span className="mono">{liveMachineStatus.target_key}</span>
-                {liveMachineStatus.sd_path ? <span className="mono">{liveMachineStatus.sd_path}</span> : null}
-              </div>
-            ) : null}
-            {liveMachineStatus.busy && externalSdPercent === null ? (
-              <p className="job-dock-note">
-                其他设备正在控制此激光机，仅同步实时坐标、速度与出光功率。
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-
-        {airAlerts.map((alert, index) => (
-          <div className="job-dock-air-alert" key={`air-${alert.jobId}-${index}`} id={`job-air-off-alert-${index}`} role="alert">
-            <div className="job-dock-air-head">
-              <strong>请手动关闭气泵</strong>
-              {alert.target ? <span className="mono">{alert.target}</span> : null}
-            </div>
-            <p className="job-dock-air-text">{alert.hint}</p>
-            {alert.canAcknowledge ? (
-              <button
-                type="button"
-                className="btn btn-primary job-dock-air-btn"
-                id={`job-air-off-ack-${index}`}
-                disabled={busy}
-                onClick={() => acknowledgeAirOff(alert)}
-              >
-                我已关闭气泵
-              </button>
-            ) : null}
-          </div>
-        ))}
-
-        {views.map((view, index) => (
-          <div className="job-dock-item" key={`${view.jobId || view.workflowId}-${index}`} id={`job-progress-item-${index}`}>
-            <div className="job-dock-item-h">
-              <span className="job-dock-percent" id={`job-progress-percent-${index}`}>{view.percentText}</span>
-              <span className="job-dock-phase">{view.phaseText}</span>
-            </div>
-            <div className="job-dock-bar" aria-hidden="true">
-              <div className="job-dock-bar-fill" style={{ width: `${view.unknown ? 0 : view.percent}%` }} />
-            </div>
-            {view.layerText ? (
-              <div className="job-dock-layer" id={`job-progress-layer-${index}`}>
-                {view.layerText}
-              </div>
-            ) : null}
-            <div className="job-dock-meta">
-              <span>{view.linesText}</span>
-              <span>{view.elapsedText}</span>
-              {view.remainingText && <span>{view.remainingText}</span>}
-            </div>
-            <div className="job-dock-meta">
-              {view.target && <span className="mono">{view.target}</span>}
-              {view.mode && <span>{view.mode}</span>}
-              <span className="mono" title={`任务标识：${view.workflowId || view.jobId}`}>
-                {shortTaskId(view.workflowId || view.jobId)}
-              </span>
-            </div>
-            <div className="job-dock-actions">
-              {view.framing ? (
-                view.canControlFraming && (
-                  <>
-                    {view.paused ? (
-                      <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "resume")} id={`job-progress-resume-${index}`}>
-                        <Play size={13} /> 继续
-                      </button>
-                    ) : (
-                      <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "pause")} id={`job-progress-pause-${index}`}>
-                        <Pause size={13} /> 暂停
-                      </button>
-                    )}
-                    <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "stop_framing")} id={`job-progress-stop-framing-${index}`}>
-                      <Square size={13} /> 停止走边框
-                    </button>
-                  </>
-                )
-              ) : (
-                <>
-                  {view.workflowId ? (
-                    <button type="button" className="btn btn-ghost" disabled={busy || downloading} onClick={() => download(view)} id={`job-progress-gcode-${index}`}>
-                      <Download size={13} /> G-code
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={busy || !view.canCancel}
-                    title={!view.canCancel && view.cancelHint ? view.cancelHint : undefined}
-                    onClick={() => cancel(view)}
-                    id={`job-progress-cancel-${index}`}
-                  >
-                    <Square size={13} /> 取消（记断点）
-                  </button>
-                </>
-              )}
-              {(view.canAcknowledgeStop ?? (view.unknown && Boolean(view.jobId))) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={busy}
-                  onClick={() => acknowledgeStop(view)}
-                  id={`job-progress-ack-${index}`}
-                >
-                  已确认停稳
-                </button>
-              )}
-            </div>
-            {view.cancelHint && <p className="job-dock-note">{view.cancelHint}</p>}
-          </div>
-        ))}
-
-        {note && <p className="job-dock-note" role="status" id="job-progress-note">{note}</p>}
-      </div>
-
-      {views.some((view) => view.canEstop !== false) ? (
-        <div className="job-dock-estop-bar" id="job-progress-estop-bar">
-          {views.map((view, index) => (
-            view.canEstop === false ? null : (
-              <button
-                key={`estop-${view.jobId || view.workflowId}-${index}`}
-                type="button"
-                className="btn btn-danger"
-                onClick={() => estop(view)}
-                id={`job-progress-estop-${index}`}
-              >
-                <OctagonX size={13} />
-                {views.length > 1
-                  ? `急停（${view.target || shortTaskId(view.workflowId || view.jobId)}）`
-                  : "急停"}
-              </button>
-            )
+export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, onOpenConnection, dryRunStatus }) {
+  const { state, external, single, mustShowAir, lostSend, send } = run;
+  const { jobs, busy, note, airAlerts, error, acknowledgeAirOff, acknowledgeStop } = state;
+  if (!run.expanded || (run.tracking.length && run.showSend)) return null;
+  const sd = Number.isFinite(external?.sd_percent) ? Math.max(0, Math.min(100, external.sd_percent)) : null;
+  const title = run.stale ? "状态未知" : mustShowAir ? "请手动关闭气泵"
+    : single?.stateUnknown ? "请确认停稳"
+      : single?.framing ? (single.paused ? "走边框已暂停" : "正在走边框")
+        : single?.workflowId ? "正在雕刻"
+          : external ? "激光机实时动态" : jobs.length ? "激光任务" : "任务进度";
+  const footer = (
+    <div className="m-run-footer">
+      {note && <div role="status" id="job-progress-note">{note}</div>}
+      {jobs.some(j => j.canEstop) || external ? (
+        <div className="m-run-estops" id="job-progress-estop-bar">
+          {jobs.map((job, i) => job.canEstop && (
+            <Button key={job.jobId} id={`job-progress-estop-${i}`} data-estop="true"
+              icon={<OctagonX />} onClick={() => run.estop(job)}>
+              {single ? "只急停这台" : `急停（${job.target || shortTaskId(job.jobId)}）`}
+            </Button>
           ))}
-        </div>
-      ) : hasExternalLive ? (
-        <div className="job-dock-estop-bar" id="job-progress-estop-bar">
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => void estopExternal()}
-            id="job-external-estop"
-          >
-            <OctagonX size={13} />
-            急停
-          </button>
+          {external && <Button id="job-external-estop" data-estop="true" onClick={run.estopExternal}>急停这台</Button>}
         </div>
       ) : null}
     </div>
+  );
+  return (
+    <Sheet open id="job-progress-dock" className="m-run" size={single?.workflowId && !single.framing && !single.stateUnknown ? "np" : "md"}
+      layer={single?.framing ? "preview" : "sheet-2"} title={title} onClose={run.hide} canClose={!mustShowAir}
+      headerLeft={mustShowAir ? null : <LinkButton id="job-progress-minimize" onClick={run.hide}>收起</LinkButton>}
+      headerRight={mustShowAir ? null : <LinkButton onClick={onOpenConnection}>连接</LinkButton>}
+      footer={note || jobs.some(j => j.canEstop) || external ? footer : null}>
+      <div className="m-run-list" id="job-progress-scroll">
+        {airAlerts.map((item, i) => (
+          <div className="m-run-warning" key={item.jobId} id={`job-air-off-alert-${i}`} role="alert">
+            <strong><Wind /> 请手动关闭气泵 · {item.target || "设备未知"}</strong>
+            <div>{item.hint}</div>
+            {item.canAcknowledge ? (
+              <Button variant="pri" id={`job-air-off-ack-${i}`} disabled={busy}
+                onClick={() => acknowledgeAirOff(item)}>我已关闭气泵</Button>
+            ) : <span>请在电脑端确认</span>}
+          </div>
+        ))}
+        {error && <div className="m-run-warning" role="alert">状态未知，机器可能仍在运行。{error}</div>}
+        {send.pollSafetyNotice && send.isJobActive && <div className="m-run-warning" role="alert">
+          {send.pollSafetyNotice}
+          {lostSend && <Button onClick={() => send.cancelJob(send.activeWorkflowId)}>停下来 · {shortTaskId(send.activeWorkflowId)}</Button>}
+        </div>}
+        {dryRunStatus?.enabled && <strong className="m-run-dry">空跑，不出光</strong>}
+        {external && (
+          <section id="job-external-live-card" className="m-run-card">
+            <b id="job-external-live-state">{sd !== null ? `${Math.round(sd)}% · ` : ""}{external.label_zh || external.state}</b>
+            {sd !== null && <ProgressBar value={sd} />}
+            <div id="job-external-live-metrics">{formatLiveMachineMetrics(external)}</div>
+            <div>{external.target_key} {external.sd_path}</div>
+            {external.busy && sd === null && <p>其他设备正在控制此激光机，仅同步实时坐标、速度与出光功率。</p>}
+          </section>
+        )}
+        {jobs.map((job, i) => (
+          <RunJob key={job.jobId || job.workflowId} view={job} index={i} work={run.workFor(job)}
+            state={state} compact={!single} shortId={shortTaskId(job.workflowId || job.jobId)}
+            dryRun={dryRunStatus?.enabled} send={send}
+            onCamera={cameraEnabled && !mustShowAir ? () => { run.hide(); onNavigate("/device/camera"); } : null}
+            onTwin={mustShowAir ? null : (record) => { run.hide(); onOpenTwin(record); }}>
+            {job.canAcknowledgeStop && (
+              <Button id={`job-progress-ack-${i}`} disabled={busy} variant="pri" onClick={() => acknowledgeStop(job)}>
+                已确认停稳
+              </Button>
+            )}
+          </RunJob>
+        ))}
+        {!run.hasDetail && <p id="job-progress-ended">已结束</p>}
+        {run.tracking.length > 0 && !mustShowAir && <Button onClick={() => run.setShowSend(true)}>查看发送详情</Button>}
+      </div>
+    </Sheet>
   );
 }

@@ -613,6 +613,7 @@ try {
       await aSentDlg.locator('[data-dialog-action="confirm"]').click();
       await aSentDlg.waitFor({ state: "detached" });
 
+      await page.locator("#job-progress-minimize").click();
       // 5b. 外壳 activeJobs 有其他运行中任务（语音/试刻/重启前）时，打开创作弹层，“开始雕刻”必须禁用且底栏明说原因
       await page.locator('[data-testid="home-make-text"]').click();
       await page.locator('[data-testid="make-sheet"]').waitFor();

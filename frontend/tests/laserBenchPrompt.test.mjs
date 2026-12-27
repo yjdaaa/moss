@@ -354,7 +354,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.match(navOn, /id="nav-dry-run-badge"/);
-    assert.match(navOn, /空跑中，激光不亮/);
+    assert.match(navOn, /空跑，不出光/);
     assert.match(navOn, /空跑模式（不出光 · 最快 900 mm\/min · 剩余 50 分钟）/);
 
     const navOff = renderToStaticMarkup(

@@ -260,8 +260,14 @@ const labScene = () => scene("新材料页与 360 宽试刻停止按钮", { view
 
 const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], jobs: [JOB] }, async ({ page, st, open }) => {
   for (const url of ["/", "/draw"]) {
+    await page.addInitScript(() => localStorage.removeItem("moss_job_dock_minimized"));
     await open(url);
-    const dock = page.locator(vp !== "portrait" ? "#job-progress-pill" : "#job-progress-dock");
+    if (vp === "portrait") {
+      await page.locator("#job-progress-dock").waitFor();
+      assert.ok(await hit(page, "#nav-estop"), "弹层中急停可点");
+      await page.locator("#job-progress-minimize").click();
+    }
+    const dock = page.locator("#nav-hardware-status");
     await dock.waitFor();
     await page.waitForTimeout(700);
     const r = await dock.boundingBox();
@@ -279,7 +285,7 @@ const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], job
     await page.locator('[data-dialog-action="confirm"]').click();
     await page.waitForTimeout(200);
     assert.ok(st.posts.some((post) => post.body.action === "cancel"), "胶囊上能取消");
-    await page.locator("#job-progress-pill-open").click();
+    await page.locator("#nav-hardware-status").click();
     await page.locator("#job-progress-dock").waitFor();
   }
 });

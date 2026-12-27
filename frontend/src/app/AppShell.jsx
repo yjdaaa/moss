@@ -14,7 +14,7 @@ import { AuthModal } from "./AuthModal.jsx";
 import { CloseConfirmModal } from "./CloseConfirmModal.jsx";
 import { DeviceConnectionModal } from "./DeviceConnectionModal.jsx";
 import { DialogEstop } from "./DialogEstop.jsx";
-import { JobProgressDock } from "./JobProgressDock.jsx";
+import { JobProgressDock, useRunPanel } from "./JobProgressDock.jsx";
 import { ObsidianSelectHost } from "./ObsidianSelectHost.jsx";
 import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceActivityDock } from "./VoiceActivityDock.jsx";
@@ -25,10 +25,7 @@ import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
 import { LegacyWorkbenchView } from "./LegacyWorkbenchView.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
-import {
-  makeToolTitle,
-  normalizeMakeTool,
-} from "../features/home/makeBridge.js";
+import { makeToolTitle, normalizeMakeTool } from "../features/home/makeBridge.js";
 import { useHomeData } from "../features/home/useHomeData.js";
 import { MakeSheet } from "../features/make/MakeSheet.jsx";
 import {
@@ -242,6 +239,7 @@ export function AppShell() {
     explicitImageOrigin: true,
     confirmStyle: "sheet",
     onSendAccepted: () => {
+      run.open();
       setMakeSheet((prev) => ({ ...prev, open: false }));
       void homeDataReloadRef.current?.({ silent: true });
     },
@@ -256,6 +254,7 @@ export function AppShell() {
     enabled: true,
   });
   homeDataReloadRef.current = homeData.reload;
+  const run = useRunPanel(activeJobsState, connectionStatus, homeData, engrave.send);
 
   /**
    * 全站统一创作入口：直接打开 MakeSheet；传入作品/草稿时走回填再打开，只出预览绝不重发；画板作品转 /draw。
@@ -358,10 +357,7 @@ export function AppShell() {
     lowDisk: sys.hints.processTraceLowDisk,
   });
 
-  const hasRunningJob = useMemo(
-    () => activeJobs.some((j) => j && !j.stateUnknown),
-    [activeJobs],
-  );
+  const hasRunningJob = useMemo(() => activeJobs.some((j) => j && !j.stateUnknown), [activeJobs]);
 
   const activeWorkbenchTool =
     resolvedRoute.page === "workbench"
@@ -374,7 +370,7 @@ export function AppShell() {
     if (page === "home") {
       return (
         <HomePageV3
-          homeData={homeData}
+          homeData={{ ...homeData, banners: { ...homeData.banners, run: run.banner } }}
           hasRunningJob={hasRunningJob}
           resumeBusy={engrave.send.isPreparing}
           onResumeWork={handleResumeWork}
@@ -618,7 +614,7 @@ export function AppShell() {
     <HostPageContext.Provider value={currentPath}>
       <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath} navigate={navigateTo}>
       <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
-        <ShellTopBar
+        <ShellTopBar run={run}
           activeTab={resolvedRoute.tab}
           parentPath={parentPath}
           phone={phone}
@@ -707,7 +703,7 @@ export function AppShell() {
         />
         <KeyManagerDrawer disabled={!isDesktopWritable} onJumpToSlot={alerts.jumpToSlot} />
         <CloseConfirmModal visible={showCloseModal} onClose={closeWindowModal} onConfirm={handleCloseConfirm} />
-        <ApprovalCenter
+        <ApprovalCenter run={run}
           open={approvalOpen}
           onOpenChange={setApprovalOpen}
           onPendingCountChange={setApprovalCount}
@@ -715,7 +711,7 @@ export function AppShell() {
           pendingApprovalSig={sys.hints.pendingApprovalSig}
           dryRunStatus={dryRunStatus}
         />
-        <AiPreviewCenter
+        <AiPreviewCenter run={run}
           pendingApprovalTargets={pendingApprovalTargets}
           onWaitingChange={setAiPreviewWaiting}
           reopenNonce={aiPreviewReopen}
@@ -781,21 +777,17 @@ export function AppShell() {
         />
         <DialogEstop />
 
-        <div className="float-dock-stack">
-          <VoiceActivityDock
-            voiceEnabled={voiceEnabled}
-            voiceStatus={voiceStatus}
-            jobs={activeJobs}
-            previewWaiting={aiPreviewWaiting}
-            onOpenPreview={reopenAiPreview}
-            approvalWaiting={approvalOpen ? 0 : approvalCount}
-            onOpenApprovals={openApprovals}
-          />
-          <JobProgressDock
-            activeJobsState={activeJobsState}
-            liveMachineStatus={connectionStatus?.connected ? connectionStatus?.liveStatus || null : null}
-          />
-        </div>
+        <VoiceActivityDock
+          voiceEnabled={voiceEnabled}
+          voiceStatus={voiceStatus}
+          jobs={activeJobs}
+          previewWaiting={aiPreviewWaiting}
+          onOpenPreview={reopenAiPreview}
+          approvalWaiting={approvalOpen ? 0 : approvalCount}
+          onOpenApprovals={openApprovals}
+        />
+        <JobProgressDock run={run} cameraEnabled={cameraEnabled} dryRunStatus={dryRunStatus}
+          onNavigate={navigateTo} onOpenTwin={openTwinFromMake} onOpenConnection={openConnectionModal} />
 
         <ObsidianSelectHost />
         <AppDialogHost />
