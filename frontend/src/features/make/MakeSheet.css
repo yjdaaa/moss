@@ -827,3 +827,57 @@ html.is-phone .m-make-btns .m-btn-pri {
 html.is-phone .m-make-btns .m-btn-sec {
   padding: 0 16px;
 }
+
+/* ---------- 手机横放（高度 ≤500px）：左预览、右设置各自滚动，底栏压成一行 ---------- */
+html.is-phone-landscape .m-sheet-make .m-sb {
+  min-height: 40px;
+}
+
+html.is-phone-landscape .m-sheet-make .m-sf {
+  padding: 6px max(16px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+}
+
+html.is-phone-landscape .m-make-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  overflow: hidden;
+  padding: 0 max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
+}
+
+html.is-phone-landscape .m-make-pv,
+html.is-phone-landscape .m-make-pv.has-compare-modes {
+  height: 100%;
+  min-height: 0;
+}
+
+html.is-phone-landscape .m-make-slab-stage.has-compare-modes {
+  padding: 46px 12px 10px;
+}
+
+html.is-phone-landscape .m-make-form {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 12px;
+}
+
+html.is-phone-landscape .m-make-foot {
+  flex-direction: row;
+  align-items: center;
+}
+
+html.is-phone-landscape .m-make-inf {
+  flex: 1;
+  min-width: 0;
+}
+
+html.is-phone-landscape .m-make-inf-top {
+  justify-content: flex-start;
+}
+
+html.is-phone-landscape .m-make-btns {
+  width: auto;
+  flex: 0 0 46%;
+}

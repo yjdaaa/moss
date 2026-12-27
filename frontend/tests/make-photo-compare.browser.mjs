@@ -955,11 +955,12 @@ try {
   console.log("PASS 4/6: 1440×900 大窗口三工具免滚、顶栏急停不遮挡、960×640 矮窗自滚且底栏可见");
 
   // === 5. 手机 390×844（浅色 & 深色）：单列不放大、对比可拖不滚页、图面保留滚页、竖图不压按钮 ===
-  for (const theme of ["light", "dark"]) {
+  for (const [theme, width, height] of [["light", 390, 844], ["dark", 390, 844], ["light", 360, 740], ["light", 844, 390]]) {
+    const size = `${width}x${height}`;
     const { context, page, st } = await mountCompareShell(env, {
       theme,
       phone: true,
-      viewport: { width: 390, height: 844 },
+      viewport: { width, height },
       initialTool: "image",
       preload: { path: "history-lake.png", name: "山湖日落.png", thumbDataUrl: LANDSCAPE_ORIG_DATA_URL, widthMm: 60 },
     });
@@ -967,7 +968,7 @@ try {
       await page.locator('[data-testid="make-photo-compare"]').waitFor({ state: "visible" });
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       await page.waitForTimeout(120);
-      await assertEstopUncovered(page, `390×844 手机 ${theme}`);
+      await assertEstopUncovered(page, `${size} 手机 ${theme}`);
 
       const phoneCheck = await page.evaluate(() => {
         const cols = document.querySelector(".m-make-cols");
@@ -986,56 +987,58 @@ try {
           slab,
         };
       });
-      assert.equal(phoneCheck.colsDisplay, "flex", "手机端应保持单列布局");
-      assert.equal(phoneCheck.colsDir, "column", "手机端应保持纵向单列");
+      const landscape = width > height;
+      if (landscape) {
+        assert.equal(phoneCheck.colsDisplay, "grid", "手机横放应左预览、右设置");
+      } else {
+        assert.equal(phoneCheck.colsDisplay, "flex", "手机端应保持单列布局");
+        assert.equal(phoneCheck.colsDir, "column", "手机端应保持纵向单列");
+      }
       assert.equal(phoneCheck.cmpTouchAction, "pan-y", "手机端图面应允许上下滑页（touch-action: pan-y）");
       assert.equal(phoneCheck.handleTouchAction, "none", "手机端圆钮/分界线应设 touch-action: none 防拖线时页面跟着滚");
       assert.equal(rectsOverlap(phoneCheck.modes, phoneCheck.slab), false, "手机端木板不得压住切换按钮");
       assert.equal(rectsOverlap(phoneCheck.modes, phoneCheck.twin), false, "手机端切换按钮不得压住立体看看");
 
-      // 在圆钮上模拟触屏横向拖拽 -> 分界更新且滚页位置不变
-      const dragResult = await page.evaluate(async () => {
-        const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        const cols = document.querySelector(".m-make-cols");
+      // 真实触摸：拖圆钮改分界且页面不滚；在图面上竖着滑只滚页、不改分界
+      const cdp = await context.newCDPSession(page);
+      const swipe = async (x, y, dx, dy) => {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        for (let i = 1; i <= 8; i += 1) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + (dx * i) / 8, y: y + (dy * i) / 8 }] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await page.waitForTimeout(120);
+      };
+      const read = () => page.evaluate(() => {
         const cmp = document.querySelector('[data-testid="make-photo-compare"]');
-        const handle = document.querySelector('[data-testid="make-compare-handle"]');
+        const knob = document.querySelector(".m-make-cmp-knob").getBoundingClientRect();
         const r = cmp.getBoundingClientRect();
-        const startScroll = cols.scrollTop;
-        handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 11, pointerType: "touch", clientX: r.left + r.width * 0.5, clientY: r.top + r.height * 0.5 }));
-        await nextFrame();
-        cmp.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 11, pointerType: "touch", clientX: r.left + r.width * 0.28, clientY: r.top + r.height * 0.5 }));
-        await nextFrame();
-        cmp.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 11, pointerType: "touch", clientX: r.left + r.width * 0.28, clientY: r.top + r.height * 0.5 }));
-        await nextFrame();
-        const afterHandle = Number(cmp.getAttribute("data-compare-x"));
-
-        // 在图面非圆钮区触发触屏滑动 -> 不劫持分界
-        cmp.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 12, pointerType: "touch", clientX: r.left + r.width * 0.85, clientY: r.top + r.height * 0.2 }));
-        await nextFrame();
-        cmp.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 12, pointerType: "touch", clientX: r.left + r.width * 0.85, clientY: r.top + r.height * 0.8 }));
-        await nextFrame();
-        cmp.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 12, pointerType: "touch", clientX: r.left + r.width * 0.85, clientY: r.top + r.height * 0.8 }));
-        await nextFrame();
-        const afterBodyTouch = Number(cmp.getAttribute("data-compare-x"));
-
-        return { afterHandle, afterBodyTouch, scrollMoved: cols.scrollTop !== startScroll };
+        return { split: Number(cmp.dataset.compareX), top: r.top, left: r.left, width: r.width, height: r.height, knobX: knob.left + knob.width / 2, knobY: knob.top + knob.height / 2 };
       });
-      assert.ok(dragResult.afterHandle >= 24 && dragResult.afterHandle <= 32, `手机拖圆钮应改分界至 ~28%，实际 ${dragResult.afterHandle}%`);
-      assert.equal(dragResult.afterBodyTouch, dragResult.afterHandle, "手机在图面空白处触屏滑动不得误改分界");
-      assert.equal(dragResult.scrollMoved, false, "手机拖线期间页面不跟着滚");
+      const before = await read();
+      await swipe(before.knobX, before.knobY, -before.width * 0.22, 6);
+      const dragged = await read();
+      assert.ok(dragged.split >= 24 && dragged.split <= 32, `${size} 手指拖圆钮应改分界至约 28%，实际 ${dragged.split}%`);
+      assert.equal(dragged.top, before.top, `${size} 拖线期间页面不跟着滚`);
+      await swipe(dragged.left + dragged.width * 0.85, dragged.top + dragged.height * 0.8, 0, -dragged.height * 0.6);
+      const scrolled = await read();
+      assert.equal(scrolled.split, dragged.split, `${size} 在图面上竖滑不得误改分界`);
+      if (landscape) assert.equal(scrolled.top, dragged.top, `${size} 横放时预览固定，不随滑动移位`);
+      else assert.ok(scrolled.top < dragged.top - 5, `${size} 在图面上竖滑应能滚动页面`);
+      await page.locator(".m-make-cols").evaluate((el) => { el.scrollTop = 0; });
 
       if (shotDir) {
         await page.locator('[data-testid="make-compare-modes"]').getByRole("radio", { name: "刻出来" }).click();
         await page.locator('[data-testid="make-compare-modes"]').getByRole("radio", { name: "左右对比" }).click();
         await page.waitForTimeout(80);
-        await page.screenshot({ path: path.join(shotDir, `390x844-photo-${theme}.png`), animations: "disabled" });
+        await page.screenshot({ path: path.join(shotDir, `${size}-photo-${theme}.png`), animations: "disabled" });
       }
       assert.deepEqual(st.errors, []);
     } finally {
       await context.close();
     }
   }
-  console.log("PASS 5/6: 手机 390×844 单列布局、触屏拖线与图面滚页隔离、浅色深色正常");
+  console.log("PASS 5/6: 手机竖放、小屏、横放单列布局、触屏拖线与图面滚页隔离、浅色深色正常");
 
   // === 6. incomingFile 约定接口：同一 seq 只载入一次（含重渲染与关闭重开），绝不自动开刻或走边框 ===
   {
