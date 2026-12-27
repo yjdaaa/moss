@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { AlertTriangle, CheckCircle2, ShieldAlert, X } from "lucide-react";
-import { DONE_FADE_MS, SEVERITY } from "../alertsState.js";
+import { DONE_FADE_MS, SEVERITY } from "../shared/alerts/alertsState.js";
 
 // 全局醒目提示栈（融合技术书 r89，2026-12-06 升级为屏幕顶部居中醒目横幅）：红 = 安全、黄 = 需要处理、绿 = 完成。
 // 只展示与导航：按钮只把用户带到现有界面，由用户自己在那里处理；这里没有批准、启停或任何设备命令。

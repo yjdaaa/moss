@@ -4,7 +4,7 @@ import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
 import { isReadOnlyReferenceClient } from "../../authSession.js";
 import { unwrapImportedMaterialLibrary } from "../../materialLabState.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../../materialSelectState.js";
-import { exportFile } from "../../saveFile.js";
+import { exportFile } from "../../shared/lib/saveFile.js";
 import { buildMaterialDeletePayload } from "./materialPayloads.js";
 
 /**

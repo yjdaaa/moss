@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appUpdateActionLabel, appUpdateBusy, appUpdateProgressView, appUpdateAvailable, appUpdateScopeProgress } from "../src/appUpdate.js";
+import { appUpdateActionLabel, appUpdateBusy, appUpdateProgressView, appUpdateAvailable, appUpdateScopeProgress } from "../src/shared/lib/appUpdate.js";
 
 test("应用内更新进度文字与百分比", () => {
   assert.equal(appUpdateBusy({ phase: "downloading" }), true);

@@ -7,7 +7,7 @@ import {
   musicDirPlaceholder,
   phoneLinkHostCopy,
   trayActionCopy,
-} from "../src/platform.js";
+} from "../src/shared/lib/platform.js";
 
 test("detectClientOs distinguishes macOS, Windows, Linux and Android", () => {
   assert.equal(detectClientOs({ platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" }), "macos");

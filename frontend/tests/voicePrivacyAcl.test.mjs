@@ -144,7 +144,7 @@ test("n67：全局审批卡的家居控制改为跳到语音中心家居审批�
   const center = frontend("src/components/ApprovalCenter.jsx");
   assert.match(center, /requestVoiceGoto\(\{ group: "home-approvals" \}\)/);
   assert.doesNotMatch(center, /openPrivateSettings/);
-  assert.match(frontend("src/features/voice/voiceRoutes.js"), /"home-approvals": "home"/);
+  assert.match(frontend("src/shared/lib/voiceRoutePaths.js"), /"home-approvals": "home"/);
   assert.match(frontend("src/components/VoiceHomeCard.jsx"), /id="home-approvals"[\s\S]*<VoiceHomeApprovalCard/);
 });
 
@@ -289,7 +289,7 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
   const notifyRs = desktop("src/notify.rs");
   assert.match(notifyRs, /Category::VoiceCamera\s*=>\s*"voice-camera"/);
   assert.match(notifyRs, /Category::VoiceCamera\s*=>\s*"已按语音指令用摄像头拍了一张"\.to_owned\(\)/);
-  const alertsMod = await import("../src/alertsState.js");
+  const alertsMod = await import("../src/shared/alerts/alertsState.js");
   const bodyText = alertsMod.notifyBody("voice-camera", 1);
   assert.equal(bodyText, "已按语音指令用摄像头拍了一张");
   assert.ok(bodyText.length > 0 && bodyText.length <= 24);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { listenWindowHidden } from "../windowHidden.js";
-import { usePhoneLayout } from "../phoneLayout.js";
+import { listenWindowHidden } from "../shared/lib/windowHidden.js";
+import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { LinkButton, Warn } from "../ui/index.js";
 import { VoiceDirtyProvider, VoiceSurfaceVisibleContext } from "../components/VoiceLayout.jsx";
 import { isModelPage } from "../features/voice/voiceRoutes.js";

@@ -1,4 +1,4 @@
-import { listenWindowHidden } from "../../windowHidden.js";
+import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { showConfirm, showAlert } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";

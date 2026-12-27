@@ -1,5 +1,5 @@
 import React from "react";
-import { reportBoundaryError } from "../errorReport.js";
+import { reportBoundaryError } from "../shared/lib/errorReport.js";
 
 /**
  * Prevent a voice plug-in/card render error from unmounting the entire desktop

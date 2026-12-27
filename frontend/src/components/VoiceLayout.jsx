@@ -1,7 +1,7 @@
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Save } from "lucide-react";
-import { readFoldOpen, writeFoldOpen } from "../foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../shared/lib/foldState.js";
 
 // 语音中心的分组与保存栏（UI-3，技术书 §9.5.1 r15）：
 // 每个分组折叠时只显示一行摘要，展开后填写；每组一个保存按钮，按钮写明保存对象；

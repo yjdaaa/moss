@@ -1,5 +1,5 @@
-import { isTauriHost } from "./authSession.js";
-import { CAMERA_WINDOW_HIDDEN_EVENT } from "./cameraState.js";
+import { isTauriHost } from "../../authSession.js";
+import { CAMERA_WINDOW_HIDDEN_EVENT } from "../../cameraState.js";
 
 /**
  * 主窗口收进托盘时通知一次。桌面端由 Rust 发 Tauri 事件，页面上的 `visibilitychange` 不会触发，必须用 `event.listen` 收。

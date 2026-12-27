@@ -9,7 +9,7 @@
  * 记录再多也会增长的内容（如语音对话记录）不要走这里：桌面端用后端直接写文件的专用命令
  * （`voice_chat_log_export`，见 `voiceApi.chatLogExport`），浏览器模式才用本函数的 `<a download>`。
  */
-import { showAlert, showChoice } from "./appDialog.js";
+import { showAlert, showChoice } from "../../appDialog.js";
 
 export const EXPORT_DIR_UNAVAILABLE = "export_dir_unavailable:";
 /** 与宿主 `save_export_file` 的上限一致（`EXPORT_MAX_BYTES`）；字节要变成 JSON 数字数组过 IPC，超过就在页面里先拒绝，免得白白卡死窗口。 */

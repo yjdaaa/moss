@@ -5,7 +5,7 @@ import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { clearAuthToken, isRemoteMode, remoteOriginLabel } from "../authSession.js";
 import { clearRemoteOrigin, isAndroidDevice, normalizeRemoteOrigin, probeRemoteOrigin, saveRemoteOrigin } from "../remoteHost.js";
-import { phoneLinkHostCopy } from "../platform.js";
+import { phoneLinkHostCopy } from "../shared/lib/platform.js";
 
 function formatRemainingTime(remainingMs) {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));

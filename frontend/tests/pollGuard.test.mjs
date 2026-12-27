@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getViteSsrServer } from "./_viteSsr.mjs";
-import { createPollRunner } from "../src/pollGuard.js";
+import { createPollRunner } from "../src/shared/lib/pollGuard.js";
 
 test("轮询守卫：请求未返回时跳过节拍，不叠加并发请求", async () => {
   let inFlight = 0;

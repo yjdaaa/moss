@@ -49,8 +49,8 @@ import {
   voiceRunFromSystemInfo,
   windowInFront,
   writeDesktopNotify,
-} from "../src/alertsState.js";
-import { createNotifier } from "../src/alertNotifier.js";
+} from "../src/shared/alerts/alertsState.js";
+import { createNotifier } from "../src/shared/alerts/alertNotifier.js";
 import { jobView } from "../src/jobProgressState.js";
 
 const T0 = 1_000_000;

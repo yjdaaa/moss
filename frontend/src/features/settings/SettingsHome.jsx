@@ -12,7 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { openKeyManagerDrawer, useAiRegistry } from "../../aiRegistryStore.js";
-import { readDesktopNotify, writeDesktopNotify } from "../../alertsState.js";
+import { readDesktopNotify, writeDesktopNotify } from "../../shared/alerts/alertsState.js";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import {
@@ -23,15 +23,15 @@ import {
   appUpdateProgressView,
   appUpdateScopeProgress,
   appUpdateStatus,
-} from "../../appUpdate.js";
+} from "../../shared/lib/appUpdate.js";
 import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../../authSession.js";
 import { ExportSettingsSection } from "../../components/ExportSettingsSection.jsx";
 import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
 import { PhoneLinkSection } from "../../components/PhoneLinkSection.jsx";
 import { ProcessTraceSection } from "../../components/ProcessTraceSection.jsx";
-import { shouldShowExportSettings } from "../../exportSettings.js";
-import { usePhoneLayout } from "../../phoneLayout.js";
-import { trayActionCopy } from "../../platform.js";
+import { shouldShowExportSettings } from "../../shared/lib/exportSettings.js";
+import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
+import { trayActionCopy } from "../../shared/lib/platform.js";
 import { useHasAuthToken } from "../../useHasAuthToken.js";
 import { preferencesShowJev } from "../../voiceState.js";
 import { useVoiceLeaveGuard } from "../voice/voiceLeave.js";

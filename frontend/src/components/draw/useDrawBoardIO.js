@@ -21,7 +21,7 @@ import { computeDrawElementsBounds, needsDrawImageFrame, serializeDrawLayersStat
 import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
 import { getLaserExportDimensions } from "../../laserExportDimensions.js";
 import { prepareRasterExportElements } from "../../rasterInkElements.js";
-import { exportFile, savedMessage } from "../../saveFile.js";
+import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
 import {
   DRAW_VECTOR_EVENT,
   MIN_VECTOR_IMAGE_MM,

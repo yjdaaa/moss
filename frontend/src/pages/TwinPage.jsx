@@ -21,7 +21,7 @@ import {
 import { DEFAULT_READ_TIMEOUT_MS, postJson } from "../api/client.js";
 import { DraftNumberInput } from "../components/DraftNumberInput.jsx";
 import { FoldHeader } from "../components/FoldHeader.jsx";
-import { readFoldOpen, writeFoldOpen } from "../foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../shared/lib/foldState.js";
 import { TwinStage3D } from "../components/TwinStage3D.jsx";
 import { parseGcodeAsync } from "../twin/gcodeWorkerClient.js";
 import { useTwinToolpath } from "../features/twin/useTwinToolpath.js";

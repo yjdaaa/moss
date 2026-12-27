@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
-import { HostPageContext } from "../hostPage.js";
+import { HostPageContext } from "../shared/lib/hostPage.js";
 
 /**
  * 拆分选项文本中的主标题与括号说明，例如：

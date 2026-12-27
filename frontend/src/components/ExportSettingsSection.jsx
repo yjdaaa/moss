@@ -2,8 +2,8 @@ import React, { useEffect, useState } from "react";
 import { FolderOpen, FolderSearch, RotateCcw, AlertTriangle } from "lucide-react";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { showAlert } from "../appDialog.js";
-import { tauriInvoke } from "../saveFile.js";
-import { shouldShowExportSettings } from "../exportSettings.js";
+import { tauriInvoke } from "../shared/lib/saveFile.js";
+import { shouldShowExportSettings } from "../shared/lib/exportSettings.js";
 
 /**
  * 偏好设置 → “导出”分区（技术书 §9.7.2）。只在 Windows / 桌面版 Tauri 中显示；

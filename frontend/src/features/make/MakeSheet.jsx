@@ -10,7 +10,7 @@ import {
 } from "../../estopResumeState.js";
 import { formatParamSourceLabel } from "../../machineMaterials.js";
 import { materialLook } from "../../materials/materialLook.js";
-import { usePhoneLayout } from "../../phoneLayout.js";
+import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { applyFillPreset, detectFillPreset, detectImagePreset } from "../../qualityPresets.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {

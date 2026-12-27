@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { resolvePhoneLayout } from "../src/phoneLayout.js";
+import { resolvePhoneLayout } from "../src/shared/lib/phoneLayout.js";
 import { DRAW_PAN_HINT_TOUCH, drawToolHint } from "../src/drawToolHints.js";
 import { announceEstopPressed, estopPressCount, onEstopPressed } from "../src/estopBus.js";
 

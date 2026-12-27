@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Layers } from "lucide-react";
 import { Button, Empty, LinkButton, Segmented, Spinner, Warn } from "../../ui/index.js";
-import { usePhoneLayout } from "../../phoneLayout.js";
+import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { WorkCover } from "./WorkCover.jsx";
 import { filterWorksByTab, formatWorkCard } from "./homeState.js";
 

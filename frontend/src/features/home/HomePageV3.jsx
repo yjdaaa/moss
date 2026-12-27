@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import { Folder, Image as ImageIcon, PenTool, Type } from "lucide-react";
 import { Button, LinkButton, Tile, Warn, useTheme } from "../../ui/index.js";
-import { usePhoneLayout } from "../../phoneLayout.js";
+import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import textLight from "./shots/text-light.webp";
 import textDark from "./shots/text-dark.webp";
 import photoLight from "./shots/photo-light.webp";

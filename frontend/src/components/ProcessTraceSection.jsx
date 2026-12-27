@@ -4,8 +4,8 @@ import { FoldHeader } from "./FoldHeader.jsx";
 import { postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { isReadOnlyReferenceClient } from "../authSession.js";
-import { shouldShowExportSettings } from "../exportSettings.js";
-import { tauriInvoke } from "../saveFile.js";
+import { shouldShowExportSettings } from "../shared/lib/exportSettings.js";
+import { tauriInvoke } from "../shared/lib/saveFile.js";
 import {
   PROCESS_TRACE_CHANGED_EVENT,
   PROCESS_TRACE_CONFIRM,

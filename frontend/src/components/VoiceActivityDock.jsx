@@ -1,7 +1,7 @@
 import { useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Mic, ShieldAlert, Sparkles } from "lucide-react";
-import { createPollRunner } from "../pollGuard.js";
+import { createPollRunner } from "../shared/lib/pollGuard.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import {
   VOICE_DOCK_POLL_MS,

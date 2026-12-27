@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { Button, Group, IconButton, Row } from "../../ui/index.js";
 import { drawToolHint } from "../../drawToolHints.js";
-import { useTouchPointer } from "../../phoneLayout.js";
+import { useTouchPointer } from "../../shared/lib/phoneLayout.js";
 
 const shapes = [
   ["rectangle", "方形", Square], ["ellipse", "圆形", Circle], ["line", "直线", Minus],

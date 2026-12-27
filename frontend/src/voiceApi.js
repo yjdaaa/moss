@@ -2,7 +2,7 @@
  * 语音中心的 Tauri 命令封装（技术书 §9.4.6）。命令只存在于 MOSS 桌面端；
  * 错误统一抛出带 `code` 的 Error，页面用 voiceErrorText 显示。
  */
-import { markVoiceLifecycle, markVoiceUserStop, signalAlertEvent } from "./alertSignals.js";
+import { markVoiceLifecycle, markVoiceUserStop, signalAlertEvent } from "./shared/alerts/alertSignals.js";
 import { hasDesktopSession, isRemoteMode } from "./authSession.js";
 import { voiceCenterAvailable } from "./voiceState.js";
 

@@ -34,7 +34,7 @@ import {
   savedConnectionForm,
   strictHintText,
 } from "../aiPreviewState.js";
-import { createSigGatedPoller } from "../pollGuard.js";
+import { createSigGatedPoller } from "../shared/lib/pollGuard.js";
 import { runExclusive } from "../workbenchParams.js";
 import {
   DEVICE_CONNECTION_EVENT,

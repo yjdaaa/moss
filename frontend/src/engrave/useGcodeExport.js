@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { showAlert } from "../appDialog.js";
-import { exportFile } from "../saveFile.js";
+import { exportFile } from "../shared/lib/saveFile.js";
 
 /**
  * 导出当前 G-code 刀路 Hook：

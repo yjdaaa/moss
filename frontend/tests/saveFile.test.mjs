@@ -7,7 +7,7 @@ import {
   parseExportDirUnavailable,
   saveFile,
   savedMessage,
-} from "../src/saveFile.js";
+} from "../src/shared/lib/saveFile.js";
 
 function tauri(handler) {
   const calls = [];

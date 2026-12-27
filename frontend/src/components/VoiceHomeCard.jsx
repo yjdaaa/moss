@@ -1,4 +1,4 @@
-import { listenWindowHidden } from "../windowHidden.js";
+import { listenWindowHidden } from "../shared/lib/windowHidden.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { JOB_WAKEUP_EVENT } from "../api/client.js";
 import { voiceApi } from "../voiceApi.js";

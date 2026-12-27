@@ -12,7 +12,7 @@ import {
   getDryRunResumeBlockedMessage,
   sendProgressFromResult,
 } from "../../estopResumeState.js";
-import { readFoldOpen, writeFoldOpen } from "../../foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../../shared/lib/foldState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { useBurnArt } from "../../materials/useBurnArt.js";
 import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../registrationState.js";

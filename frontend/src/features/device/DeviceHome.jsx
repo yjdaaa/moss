@@ -12,7 +12,7 @@ import {
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { disconnectControllerConnection, emitDeviceLog } from "../../deviceConnection.js";
-import { usePhoneLayout } from "../../phoneLayout.js";
+import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { mcpPillState } from "../../state/mcpStatus.js";
 import { Button, Group, Row, Tile } from "../../ui/index.js";
 

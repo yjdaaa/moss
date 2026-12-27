@@ -45,7 +45,7 @@ import {
   wizardPatternContextSignature,
 } from "../../materialLabState.js";
 import { notifyMaterialsUpdated } from "../../materialSelectState.js";
-import { exportFile, savedMessage } from "../../saveFile.js";
+import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { pressEstop } from "../../usePageEstop.js";
 import { runExclusive } from "../../workbenchParams.js";

@@ -4,7 +4,7 @@ import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
 import { agentErrorText, agentView, formDirty, savedNoteText } from "../voiceState.js";
 import { showConfirm } from "../appDialog.js";
 import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
-import { agentPlatformCopy } from "../platform.js";
+import { agentPlatformCopy } from "../shared/lib/platform.js";
 
 // NV13 Claude Code / Codex（2026-10-15 用户决定）：
 // 小智说一句话就能让本机的官方 CLI 在指定工作目录里干活，可以修改该目录的文件。

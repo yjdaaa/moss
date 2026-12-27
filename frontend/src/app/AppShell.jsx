@@ -3,8 +3,8 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
 import { showAlert } from "../appDialog.js";
 import { emitDeviceLog } from "../deviceConnection.js";
-import { HostPageContext } from "../hostPage.js";
-import { usePhoneLayout } from "../phoneLayout.js";
+import { HostPageContext } from "../shared/lib/hostPage.js";
+import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { isVoiceCenterAvailable } from "../voiceApi.js";
 import { AiPreviewCenter } from "../components/AiPreviewCenter.jsx";
 import { AlertStack } from "../components/AlertStack.jsx";

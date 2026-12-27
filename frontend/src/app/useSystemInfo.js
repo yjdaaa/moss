@@ -6,7 +6,7 @@ import { emitDeviceLog, syncVerifiedCapabilitiesFromSystemInfo } from "../device
 import { writeMachineMotion } from "../fillOptions.js";
 import { hydrateMachineProfilesFromSystemInfo } from "../machineProfileSync.js";
 import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "../materialSelectState.js";
-import { createPollRunner } from "../pollGuard.js";
+import { createPollRunner } from "../shared/lib/pollGuard.js";
 import { syncEngraveRouteFromSystemInfo } from "../useEngraveRoute.js";
 import { syncTextOriginFromSystemInfo } from "../useTextOrigin.js";
 import { derivePillStatus, reduceConnection } from "./connectionReducer.js";

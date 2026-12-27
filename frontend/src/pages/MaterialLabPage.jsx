@@ -8,7 +8,7 @@ import {
   Square,
   ArrowUpRight,
 } from "lucide-react";
-import { usePhoneLayout } from "../phoneLayout.js";
+import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { CalibrationWizard } from "../components/CalibrationWizard.jsx";

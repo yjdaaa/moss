@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import "../../styles.css";
 import "../index.css";
 import "./gallery.css";
-import { installPhoneLayout } from "../../phoneLayout.js";
+import { installPhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { AppDialogHost } from "../../components/AppDialog.jsx";
 import { DialogEstop } from "../../components/DialogEstop.jsx";
 import { GalleryApp } from "./GalleryApp.jsx";

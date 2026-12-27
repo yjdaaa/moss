@@ -1,8 +1,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { initializeBackendOrigin, refreshDesktopSession } from "./authSession.js";
-import { installErrorReporter } from "./errorReport.js";
-import { installPhoneLayout } from "./phoneLayout.js";
+import { installErrorReporter } from "./shared/lib/errorReport.js";
+import { installPhoneLayout } from "./shared/lib/phoneLayout.js";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
 import { AppShell } from "./app/AppShell.jsx";
 import { BootErrorView } from "./app/BootErrorView.jsx";

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { readFoldOpen, writeFoldOpen } from "../foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../shared/lib/foldState.js";
 
 /**
  * 可折叠标题（卡片与设置分区共用）。点击标题收起 / 展开同一容器里标题以外的内容；

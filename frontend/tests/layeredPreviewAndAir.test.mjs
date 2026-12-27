@@ -29,7 +29,7 @@ import {
   emptyMemory,
   emptyStack,
   expireAlerts,
-} from "../src/alertsState.js";
+} from "../src/shared/alerts/alertsState.js";
 import {
   describeMachinePeripherals,
   parseGcodeToolpath,

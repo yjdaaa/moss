@@ -9,7 +9,7 @@ import {
   WifiOff,
   ChevronDown,
 } from "lucide-react";
-import { readFoldOpen, writeFoldOpen } from "../foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../shared/lib/foldState.js";
 import { mcpPillState } from "../state/mcpStatus.js";
 
 const DRAWER_FOLD_ID = "wb-console-drawer";

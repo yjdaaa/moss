@@ -1,8 +1,8 @@
 import { useCallback, useRef } from "react";
-import { dismissOnAction, visibleAlerts } from "../alertsState.js";
+import { dismissOnAction, visibleAlerts } from "../shared/alerts/alertsState.js";
 import { postJson } from "../api/client.js";
-import { writeFoldOpen } from "../foldState.js";
-import { useAlerts } from "../useAlerts.js";
+import { writeFoldOpen } from "../shared/lib/foldState.js";
+import { useAlerts } from "../shared/alerts/useAlerts.js";
 import { voicePathFor, requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 
 const VOICE_SLOT_GROUP_MAP = {

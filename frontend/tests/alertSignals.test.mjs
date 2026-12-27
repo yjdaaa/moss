@@ -34,7 +34,7 @@ globalThis.window = {
 };
 
 const { VOICE_BUILTIN_STATUS_EVENT, voiceApi } = await import("../src/voiceApi.js");
-const { resetAlertSignalsForTest, subscribeAlertSignals } = await import("../src/alertSignals.js");
+const { resetAlertSignalsForTest, subscribeAlertSignals } = await import("../src/shared/alerts/alertSignals.js");
 
 function collect() {
   const events = [];

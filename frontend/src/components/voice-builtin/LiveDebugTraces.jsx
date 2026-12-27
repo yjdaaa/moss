@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
 import { PROCESS_TRACE_CHANGED_EVENT, dispatchProcessTraceChanged } from "../../processTrace.js";
-import { exportFile, tauriInvoke } from "../../saveFile.js";
+import { exportFile, tauriInvoke } from "../../shared/lib/saveFile.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { useUndoableDelete } from "../useUndoableDelete.js";

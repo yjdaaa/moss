@@ -3,7 +3,7 @@ import { FolderOpen } from "lucide-react";
 import { voiceApi } from "../voiceApi.js";
 import { formDirty, savedNoteText } from "../voiceState.js";
 import { SaveBar, VoiceGroup } from "./VoiceLayout.jsx";
-import { musicDirPlaceholder } from "../platform.js";
+import { musicDirPlaceholder } from "../shared/lib/platform.js";
 
 const EMPTY = { enabled: false, directory: "" };
 // 选了目录就是启用、清空就是停用（n253）；以前停用却留着的目录按没选处理，不会自己变成启用

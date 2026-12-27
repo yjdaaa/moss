@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFoldOpen, writeFoldOpen } from "../src/foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../src/shared/lib/foldState.js";
 
 function memory() {
   const map = new Map();

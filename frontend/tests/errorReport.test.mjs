@@ -6,7 +6,7 @@ import {
   installErrorReporter,
   reportBoundaryError,
   sanitizeRoute,
-} from "../src/errorReport.js";
+} from "../src/shared/lib/errorReport.js";
 
 function makeFakeWindow({ withTauri = true, pathname = "/voice", hash = "#diag?token=secret" } = {}) {
   const listeners = new Map();

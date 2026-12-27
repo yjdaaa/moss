@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../appDialog.js";
-import { readFoldOpen, writeFoldOpen } from "../../foldState.js";
+import { readFoldOpen, writeFoldOpen } from "../../shared/lib/foldState.js";
 import {
   HEAD_JOG_FOLD_ID,
   WORKBENCH_JOG_STEPS_MM,

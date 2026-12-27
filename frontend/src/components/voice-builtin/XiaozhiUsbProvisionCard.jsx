@@ -20,7 +20,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { showChoice } from "../../appDialog.js";
-import { detectClientOs } from "../../platform.js";
+import { detectClientOs } from "../../shared/lib/platform.js";
 import { voiceApi } from "../../voiceApi.js";
 import { voiceErrorText } from "../../voiceState.js";
 import { useVoiceDirty, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";

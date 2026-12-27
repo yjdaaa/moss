@@ -1,5 +1,5 @@
-import { getTopmostModalContainer } from "./ui/modalStack.js";
-import { OPEN_MENU_ATTR } from "./components/useMenuEscape.js";
+import { getTopmostModalContainer } from "../ui/modalStack.js";
+import { OPEN_MENU_ATTR } from "../components/useMenuEscape.js";
 
 const KEY_DRAWER = '[data-testid="key-manager-drawer-root"]';
 const EXCALIDRAW_TEXT = ".excalidraw-wysiwyg";

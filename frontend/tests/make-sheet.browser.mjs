@@ -212,7 +212,7 @@ async function mountMakeShell(env, {
     async ({ React, createRoot, rootEl }, cfg) => {
       await import("/src/ui/index.css");
       const { useEffect, useMemo, useState } = React;
-      const { installPhoneLayout } = await import("/src/phoneLayout.js");
+      const { installPhoneLayout } = await import("/src/shared/lib/phoneLayout.js");
       const { applyTheme } = await import("/src/ui/theme.js");
       const { EstopButton, Button } = await import("/src/ui/index.js");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");

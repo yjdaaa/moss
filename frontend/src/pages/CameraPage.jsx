@@ -25,7 +25,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { offerDrawReference } from "../drawReference.js";
-import { exportFile } from "../saveFile.js";
+import { exportFile } from "../shared/lib/saveFile.js";
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {
   formatBytes,

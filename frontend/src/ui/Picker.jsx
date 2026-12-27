@@ -2,7 +2,7 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "reac
 import { createPortal } from "react-dom";
 import { OPEN_MENU_ATTR } from "../components/useMenuEscape.js";
 import { MODAL_FOCUSABLE_SELECTOR, resolveModalTabWrap } from "../components/useModalFocusTrap.js";
-import { usePhoneLayout } from "../phoneLayout.js";
+import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { isEscapeKeyEvent, isTopmostModalBackdrop } from "./modalStack.js";
 import { Row } from "./controls/List.jsx";
 

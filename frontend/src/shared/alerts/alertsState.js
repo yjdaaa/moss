@@ -1,4 +1,4 @@
-import { voicePathFor } from "./features/voice/voiceRoutes.js";
+import { voicePathFor } from "../lib/voiceRoutePaths.js";
 // 全局醒目提示与系统通知的纯逻辑（融合技术书 r89，2026-12-05）。
 //
 // 只做展示和导航：这里没有任何网络请求、设备写入或“批准 / 开始 / 停止”的动作。

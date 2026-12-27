@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { showAlert } from "../../appDialog.js";
 import { AI_REGISTRY_CHANGED_EVENT } from "../../aiRegistryStore.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../voiceApi.js";
-import { createPollRunner } from "../../pollGuard.js";
+import { createPollRunner } from "../../shared/lib/pollGuard.js";
 import {
   VOICE_POLL_MS,
   reportedBenchWindows,

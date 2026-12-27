@@ -26,7 +26,7 @@ import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,
 } from "../machineProfileSync.js";
-import { defaultSerialPortHint } from "../platform.js";
+import { defaultSerialPortHint } from "../shared/lib/platform.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { describeMachinePeripherals } from "../twinState.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";

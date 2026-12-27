@@ -5,7 +5,7 @@ import { hasDesktopSession } from "../authSession.js";
 import { isDryRunEnabled } from "../confirmSend.js";
 import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
-import { createSigGatedPoller } from "../pollGuard.js";
+import { createSigGatedPoller } from "../shared/lib/pollGuard.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
 import { freezeLaunchedDesign } from "../repeatSendGuard.js";
 import { useEstopAbandon } from "../usePageEstop.js";

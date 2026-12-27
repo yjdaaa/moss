@@ -615,10 +615,6 @@
       "kind": "prod",
       "max_lines": 815
     },
-    "frontend/src/alertsState.js": {
-      "kind": "prod",
-      "max_lines": 1347
-    },
     "frontend/src/app/AppShell.jsx": {
       "kind": "prod",
       "max_lines": 806
@@ -714,6 +710,10 @@
     "frontend/src/pages/TwinPage.jsx": {
       "kind": "prod",
       "max_lines": 1772
+    },
+    "frontend/src/shared/alerts/alertsState.js": {
+      "kind": "prod",
+      "max_lines": 1347
     },
     "frontend/src/svgImport.js": {
       "kind": "prod",
