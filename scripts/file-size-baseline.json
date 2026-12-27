@@ -639,10 +639,6 @@
       "kind": "prod",
       "max_lines": 1630
     },
-    "frontend/src/features/twin/twinState.js": {
-      "kind": "prod",
-      "max_lines": 1353
-    },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
       "max_lines": 837
