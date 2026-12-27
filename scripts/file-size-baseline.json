@@ -179,10 +179,6 @@
       "kind": "test",
       "max_lines": 8858
     },
-    "crates/laser-api/src/workflow.rs": {
-      "kind": "prod",
-      "max_lines": 1003
-    },
     "crates/laser-contracts/src/lib.rs": {
       "kind": "prod",
       "max_lines": 1253
