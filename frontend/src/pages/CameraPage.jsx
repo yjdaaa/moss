@@ -12,7 +12,7 @@ import { exportFile } from "../shared/lib/saveFile.js";
 import { voiceErrorText, voiceUsbBound } from "../shared/voice/voiceState.js";
 import { offerDrawReference } from "../shared/engrave/drawReference.js";
 import { VoiceCameraSwitch, VoiceCameraPreferences } from "../features/camera/VoiceCameraAccess.jsx";
-import { Group, LinkButton, Row, Switch } from "../ui/index.js";
+import { Group, LinkButton, Row, SplitPaneHeader, Switch } from "../ui/index.js";
 import { CameraViewport } from "../features/camera/CameraViewport.jsx";
 import { CameraActions } from "../features/camera/CameraActions.jsx";
 import { CameraNotices } from "../features/camera/CameraNotices.jsx";
@@ -101,6 +101,8 @@ export function CameraPage({
   onNavigate,
   onBack,
   phone = false,
+  embedded = false,
+  onLiveChange = null,
   voiceMode = null,
   isDesktop = undefined,
   hasXiaozhi = true,
@@ -265,6 +267,13 @@ export function CameraPage({
     : isMjpegSource
       ? (mjpeg.isStreaming && mjpeg.hasFrame)
       : Boolean(xiaozhi.frame?.data_url);
+
+  useEffect(() => {
+    onLiveChange?.(hasExportableFrame);
+    return () => {
+      onLiveChange?.(false);
+    };
+  }, [hasExportableFrame, onLiveChange]);
 
   const handleDownloadFrame = useCallback(async () => {
     if (!hasExportableFrame || savingFrame) return;
@@ -517,11 +526,42 @@ export function CameraPage({
             ? { label: "连接异常", tone: TONE_MAP.bad }
             : { label: "未连接", tone: TONE_MAP.off };
 
+  const sourceTabsProps = {
+    embedded,
+    showSourceTabs,
+    availableSources,
+    SOURCE_TAB_META,
+    effectiveSource,
+    handleSelectSource,
+    handleSourceTabKeyDown,
+    isUsbSource,
+    usbStatusPill,
+    usb,
+    selectedUsbDeviceMissing,
+    selectedUsbDevicePending,
+    isMjpegSource,
+    mjpegCaps,
+    mjpegStatusPill,
+    networkForm,
+    mjpeg,
+    voiceAccess,
+    onNavigate,
+    xiaozhi,
+    setActionError,
+    TONE_MAP,
+  };
+
   return (
-    <div className="m-page m-camera" id="camera-page">
+    <div className={`m-page m-camera${embedded ? " is-embedded" : ""}`} id="camera-page">
       <div className="m-page-in">
-        {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>设备</LinkButton></div>}
-        <h1 className="m-page-h1">摄像头</h1>
+        {embedded ? (
+          <SplitPaneHeader title="摄像头" subtitle="本机、手机或网络画面" />
+        ) : (
+          <>
+            {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>设备</LinkButton></div>}
+            <h1 className="m-page-h1">摄像头</h1>
+          </>
+        )}
         <section className={`m-camera-stage${hasExportableFrame ? " is-live" : " is-empty"}`} aria-label="摄像头画面">
           <CameraViewport
             viewportRef={viewportRef}
@@ -593,34 +633,16 @@ export function CameraPage({
           disabledHint={disabledHint}
           handleDismissError={handleDismissError}
         />
+        {embedded && showSourceTabs ? (
+          <CameraSources {...sourceTabsProps} part="tabs" />
+        ) : null}
         <Group
+          className={embedded ? "m-camera-settings-group" : ""}
           note={isUsbSource
             ? (usb.support.supported ? "记住上次选择，清晰度以镜头支持为准。切页或收进托盘就停。" : usb.support.reason)
             : null}
         >
-          <CameraSources
-            showSourceTabs={showSourceTabs}
-            availableSources={availableSources}
-            SOURCE_TAB_META={SOURCE_TAB_META}
-            effectiveSource={effectiveSource}
-            handleSelectSource={handleSelectSource}
-            handleSourceTabKeyDown={handleSourceTabKeyDown}
-            isUsbSource={isUsbSource}
-            usbStatusPill={usbStatusPill}
-            usb={usb}
-            selectedUsbDeviceMissing={selectedUsbDeviceMissing}
-            selectedUsbDevicePending={selectedUsbDevicePending}
-            isMjpegSource={isMjpegSource}
-            mjpegCaps={mjpegCaps}
-            mjpegStatusPill={mjpegStatusPill}
-            networkForm={networkForm}
-            mjpeg={mjpeg}
-            voiceAccess={voiceAccess}
-            onNavigate={onNavigate}
-            xiaozhi={xiaozhi}
-            setActionError={setActionError}
-            TONE_MAP={TONE_MAP}
-          />
+          <CameraSources {...sourceTabsProps} part={embedded && showSourceTabs ? "panel" : "all"} />
           <Row title="左右翻过来" trailing={<Switch id="camera-mirror-btn" label="水平镜像" checked={viewPrefs.mirror} onChange={() => updateViewPref("mirror")} />} />
           <Row title="上下颠倒" subtitle="摄像头倒着装时，旋转 180°" trailing={<Switch id="camera-flip-btn" label="旋转 180°" checked={viewPrefs.flip180} onChange={() => updateViewPref("flip180")} />} />
         </Group>

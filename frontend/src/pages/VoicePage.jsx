@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { listenWindowHidden } from "../shared/lib/windowHidden.js";
 import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
-import { LinkButton, Warn } from "../ui/index.js";
+import { LinkButton, SplitPaneHeader, Warn } from "../ui/index.js";
 import { VoiceDirtyProvider, VoiceSurfaceVisibleContext } from "../ui/VoiceLayout.jsx";
 import { isModelPage } from "../features/voice/voiceRoutes.js";
 import { useVoiceLeaveGuard } from "../shared/voice/voiceLeave.js";
@@ -47,7 +47,7 @@ const pages = {
 };
 const officialPages = new Set(["", "mode", "mode/off", "tools", "tools/strict", "events", "model/more", "adv", "adv/developer"]);
 
-export function VoicePage({ path, onBack, onNavigate, ...props }) {
+export function VoicePage({ path, onBack, onNavigate, embedded = false, ...props }) {
   const phone = usePhoneLayout();
   const { status, loadError, mode } = useVoiceRuntime();
   const pollError = useVoiceBuiltin((s) => s.status?.poll_error || s.status?.error);
@@ -85,18 +85,32 @@ export function VoicePage({ path, onBack, onNavigate, ...props }) {
   }, [path]);
   const go = (page, id) => onNavigate(`/device/voice${page ? "/" + page : ""}${id ? "?device=" + encodeURIComponent(id) : ""}`);
   const blocked = mode === "official" && !officialPages.has(section);
+  const isRoot = !section && !model;
+  const useEmbeddedHomeHeader = embedded && isRoot && Boolean(status) && !blocked;
   return (
-    <div className="m-page m-voice" ref={surface} data-page="voice" data-voice-page={section || "start"}>
-      <div className="m-page-in">
-        {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>{parent}</LinkButton></div>}
-        <h1 className="m-page-h1">{title}</h1>
+    <div className={`m-page m-voice${embedded ? " is-embedded" : ""}`} ref={surface} data-page="voice" data-voice-page={section || "start"}>
+      <div className={`m-page-in${embedded && !isRoot && !model ? " m-split-readable" : ""}`}>
+        {embedded ? (
+          !useEmbeddedHomeHeader ? (
+            <SplitPaneHeader
+              title={title}
+              backLabel={isRoot ? "" : parent}
+              onBack={isRoot ? null : onBack}
+            />
+          ) : null
+        ) : (
+          <>
+            {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>{parent}</LinkButton></div>}
+            <h1 className="m-page-h1">{title}</h1>
+          </>
+        )}
         {loadError && <Warn tone="error">{loadError}{status && "，显示的是上次结果。"}</Warn>}
         {mode === "builtin" && pollError && <Warn tone="error">{pollError}。暂时读不到最新状态，有数据时显示上次结果。</Warn>}
         <VoiceDirtyProvider report={report}>
           <VoiceSurfaceVisibleContext.Provider value={visible}>
             {!status ? <p role="status">正在读取小智设置…</p> : blocked
               ? <LinkButton onClick={() => go("mode")}>这项功能需要切换到 MOSS 内置服务</LinkButton>
-              : <Page {...props} go={go} onNavigate={onNavigate} section={section} deviceId={searchParams.get("device")} />}
+              : <Page {...props} embedded={embedded} go={go} onNavigate={onNavigate} section={section} deviceId={searchParams.get("device")} />}
           </VoiceSurfaceVisibleContext.Provider>
         </VoiceDirtyProvider>
       </div>

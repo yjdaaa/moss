@@ -237,7 +237,7 @@
 
 .m-camera .m-camera-note {
   margin: 0;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   line-height: 1.5;
   color: var(--m-muted);
   overflow-wrap: anywhere;
@@ -312,6 +312,28 @@
   background: var(--m-line);
   transform: scaleY(0.5);
   transform-origin: top;
+}
+
+.m-camera .m-camera-source-cards {
+  margin-top: 0;
+  margin-bottom: 18px;
+}
+
+.m-camera.is-embedded .m-camera-stage {
+  border-radius: var(--m-r-panel);
+  margin-bottom: 18px;
+}
+
+.m-camera.is-embedded .m-camera-viewport {
+  height: clamp(330px, 42vh, 460px);
+}
+
+.m-camera.is-embedded .m-camera-viewport .m-empty-ic {
+  border-radius: 50%;
+}
+
+.m-camera .m-camera-settings-group {
+  margin-top: 0;
 }
 
 html.is-phone .m-camera .m-camera-stage {
