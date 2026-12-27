@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Button, Group, Row, Segmented } from "../../ui/index.js";
 import { mcpPillState } from "../../state/mcpStatus.js";
+import "./workbench.css";
 
 export function ConsoleDrawer({
   logs = [],
@@ -94,7 +95,7 @@ export function ConsoleDrawer({
   );
 
   return (
-    <>
+    <div className="m-wb-console">
       <Segmented label="查看记录" value={activeTab} onChange={setActiveTab} options={[
         { value: "console", label: "终端" },
         { value: "gcode", label: "G 码" },
@@ -195,6 +196,6 @@ export function ConsoleDrawer({
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }

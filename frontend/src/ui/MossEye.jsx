@@ -1,5 +1,6 @@
 import React from "react";
 import { mossEyeCorePalette } from "../shared/voice/voiceState.js";
+import "./moss-eye.css";
 
 /** 7×7 点阵几何（viewBox 0..100）：点距 7.5、首点 27.5，四角距圆心约 31.8，落在外圈 r38 以内。 */
 const GRID = 7;
@@ -33,7 +34,7 @@ const spinner = {
 };
 
 /**
- * 每个状态一段会动的点阵小图标（逐帧切换，帧数对应 styles.css 中的 moss-eye-pf2/3/6/8）。
+ * 每个状态一段会动的点阵小图标（逐帧切换，帧数对应 moss-eye.css 中的 moss-eye-pf2/3/6/8）。
  * 区分状态靠图形本身，不只靠颜色（2026-11-06 用户反馈旧版“状态之间看不出区别”）。
  */
 const PIXEL_ANIMS = {
@@ -109,6 +110,9 @@ export function MossEye({ state = "idle", level = 0, hardware = "", size = "sm",
         "--eye-glow-0": palette.glowStops[0],
         "--eye-glow-1": palette.glowStops[1],
         "--eye-glow-2": palette.glowStops[2],
+        "--eye-socket": "#121218",
+        "--eye-off": "#1f1f26",
+        "--eye-sleep": "#cbd5e1",
       }}
     >
       <span className="moss-eye-halo" />

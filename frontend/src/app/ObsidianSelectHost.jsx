@@ -377,7 +377,7 @@ export function ObsidianSelectHost() {
         maxHeight: `${menu.maxHeight}px`,
       }}
     >
-      <div className="ob-select-popover-list">
+      <div className="m-select-list">
         {menu.options.map((opt, idx) => {
           const selected = opt.value === menu.value;
           const active = idx === menu.activeIndex;
@@ -386,7 +386,7 @@ export function ObsidianSelectHost() {
           return (
             <React.Fragment key={`${opt.index}-${opt.value}`}>
               {showGroupHeader && (
-                <div className="ob-select-group-label" role="presentation">
+                <div className="m-select-group-label ob-select-group-label" role="presentation">
                   {opt.group}
                 </div>
               )}
@@ -397,7 +397,7 @@ export function ObsidianSelectHost() {
                 aria-selected={selected}
                 disabled={opt.disabled}
                 title={opt.label}
-                className={`ob-select-option${selected ? " is-selected" : ""}${active ? " is-active" : ""}`}
+                className={`m-select-option ob-select-option${selected ? " is-selected" : ""}${active ? " is-active" : ""}`}
                 onMouseEnter={() => setMenu((prev) => (prev ? { ...prev, activeIndex: idx } : prev))}
                 onMouseDown={(e) => {
                   e.preventDefault();
@@ -413,15 +413,15 @@ export function ObsidianSelectHost() {
                   targetSelect?.focus?.();
                 }}
               >
-                <span className="ob-select-option-main">
-                  <span className="ob-select-option-title">{opt.title}</span>
+                <span className="m-select-option-main">
+                  <span className="m-select-option-title">{opt.title}</span>
                   {opt.badge && (
-                    <span className={`ob-select-option-badge ob-select-option-badge--${opt.tone}`}>
+                    <span className={`m-select-badge m-select-badge--${opt.tone}`}>
                       {opt.badge}
                     </span>
                   )}
                 </span>
-                <span className="ob-select-option-check" aria-hidden="true">
+                <span className="m-select-check" aria-hidden="true">
                   {selected && <Check size={14} strokeWidth={2.4} />}
                 </span>
               </button>

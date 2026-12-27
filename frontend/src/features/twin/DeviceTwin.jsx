@@ -448,9 +448,11 @@ export default function DeviceTwin({ source, onClose, connectionStatus, setConne
             setDriveMode(mode);
             if (mode === "telemetry") void sampleControllerStatus(false);
           }} />
-        {driveMode === "job" && <p id="twin-pose-source">{activePose.sourceLabel}</p>}
-        <Row title="更多视角和读数" subtitle="护罩、跟随、空移、提亮与视口高度"
-          trailing={<Switch label="更多视角和读数" checked={inspect} onChange={setInspect} />} />
+        {driveMode === "job" && <p id="twin-pose-source" className="m-twin-pose-source">{activePose.sourceLabel}</p>}
+        <div className="m-card">
+          <Row title="更多视角和读数" subtitle="护罩、跟随、空移、提亮与视口高度"
+            trailing={<Switch label="更多视角和读数" checked={inspect} onChange={setInspect} />} />
+        </div>
         <TwinPlaybackDetails
           setSimPlaying={setSimPlaying}
           setSimProgressImmediate={setSimProgressImmediate}

@@ -1377,48 +1377,48 @@ export function TwinStage3D({
       className={
         minimal
           ? "m-twin-canvas-wrap"
-          : `twin-stage-wrap ${brightMode ? "twin-stage-wrap--bright" : ""} ${resizingStage ? "is-resizing" : ""}`
+          : `m-twin-stage-wrap${brightMode ? " is-bright" : ""}${resizingStage ? " is-resizing" : ""}`
       }
       style={!minimal && stageHeight !== null ? { height: `${stageHeight}px` } : undefined}
     >
-      {/* 视口浮层（仅旧 /twin 页展示；新弹层 minimal 模式彻底隐藏） */}
+      {/* 视口浮层（仅检查模式展示；简洁模式 minimal 彻底隐藏） */}
       {!minimal && (
-        <div className={`twin-hud-top ${hudCollapsed ? "is-collapsed" : ""}`}>
+        <div className={`m-twin-hud-top${hudCollapsed ? " is-collapsed" : ""}`}>
           {hudCollapsed ? (
             <button
               type="button"
-              className="twin-hud-collapse-btn is-collapsed"
+              className="m-twin-hud-collapse-btn is-collapsed"
               onClick={toggleHudCollapsed}
               title="展开浮层：显示坐标、激光状态与视角控制"
               aria-label="展开浮层"
             >
               <Eye size={13} />
               <span>展开浮层</span>
-              <span className={`twin-laser-dot ${pose?.laserOn ? "is-firing" : ""}`} />
+              <span className={`m-twin-laser-dot${pose?.laserOn ? " is-firing" : ""}`} />
             </button>
           ) : (
-            <div className="twin-readout" aria-label={isDirectHardwareCoord ? "激光头实时坐标" : "刀路推演坐标"}>
-              <div className={`twin-laser-badge ${pose?.laserOn ? "is-firing" : ""}`}>
-                <span className="twin-laser-dot" />
+            <div className="m-twin-readout" aria-label={isDirectHardwareCoord ? "激光头实时坐标" : "刀路推演坐标"}>
+              <div className={`m-twin-laser-badge${pose?.laserOn ? " is-firing" : ""}`}>
+                <span className="m-twin-laser-dot" />
                 <span>{pose?.laserOn ? `出光 S${Math.round(pose?.power || 0)}` : "未出光 M5"}</span>
               </div>
-              <div className="twin-readout-coords">
-                <span className="twin-coord-chip">
-                  <span className="twin-coord-axis">X</span>
+              <div className="m-twin-readout-coords">
+                <span className="m-twin-coord-chip">
+                  <span className="m-twin-coord-axis">X</span>
                   <b>{readoutX.toFixed(2)}</b>
                 </span>
-                <span className="twin-coord-chip">
-                  <span className="twin-coord-axis">Y</span>
+                <span className="m-twin-coord-chip">
+                  <span className="m-twin-coord-axis">Y</span>
                   <b>{readoutY.toFixed(2)}</b>
                 </span>
                 {showReadoutZ && (
-                  <span className="twin-coord-chip">
-                    <span className="twin-coord-axis">Z</span>
+                  <span className="m-twin-coord-chip">
+                    <span className="m-twin-coord-axis">Z</span>
                     <b>{(pose?.z ?? 0).toFixed(2)}</b>
                   </span>
                 )}
-                <span className="twin-coord-chip twin-feed-chip">
-                  <span className="twin-coord-axis">F</span>
+                <span className="m-twin-coord-chip m-twin-feed-chip">
+                  <span className="m-twin-coord-axis">F</span>
                   <b>{Math.round(pose?.feedRate || 0)}</b>
                   <small>mm/min</small>
                 </span>
@@ -1429,13 +1429,13 @@ export function TwinStage3D({
       )}
 
       {!minimal && !hudCollapsed && (
-        <div className="twin-view-rail" role="toolbar" aria-label="三维视角控制">
-          <div className="twin-view-group">
+        <div className="m-twin-view-rail" role="toolbar" aria-label="三维视角控制">
+          <div className="m-twin-view-group">
             {Object.entries(CAMERA_PRESETS).map(([key, item]) => (
               <button
                 key={key}
                 type="button"
-                className={`twin-rail-btn ${activePreset === key ? "active" : ""}`}
+                className={`m-twin-rail-btn${activePreset === key ? " is-active" : ""}`}
                 onClick={() => selectPreset(key)}
                 title={item.title}
                 aria-pressed={activePreset === key}
@@ -1444,10 +1444,10 @@ export function TwinStage3D({
               </button>
             ))}
           </div>
-          <div className="twin-view-group">
+          <div className="m-twin-view-group">
             <button
               type="button"
-              className={`twin-rail-btn twin-rail-icon ${showEnclosure ? "active" : ""}`}
+              className={`m-twin-rail-btn m-twin-rail-icon${showEnclosure ? " is-active" : ""}`}
               onClick={() => setShowEnclosure((v) => !v)}
               title="显示/隐藏亚克力护罩、侧框与后置风扇"
               aria-label="亚克力护罩"
@@ -1458,7 +1458,7 @@ export function TwinStage3D({
             </button>
             <button
               type="button"
-              className={`twin-rail-btn twin-rail-icon ${followHead ? "active" : ""}`}
+              className={`m-twin-rail-btn m-twin-rail-icon${followHead ? " is-active" : ""}`}
               onClick={onToggleFollow}
               title="视角跟随激光头移动"
               aria-label="跟随刀头"
@@ -1469,7 +1469,7 @@ export function TwinStage3D({
             </button>
             <button
               type="button"
-              className={`twin-rail-btn twin-rail-icon ${showRapid ? "active" : ""}`}
+              className={`m-twin-rail-btn m-twin-rail-icon${showRapid ? " is-active" : ""}`}
               onClick={onToggleRapid}
               title="显示/隐藏 G0 空移轨迹与方向箭头"
               aria-label="G0 空移"
@@ -1480,7 +1480,7 @@ export function TwinStage3D({
             </button>
             <button
               type="button"
-              className={`twin-rail-btn twin-rail-icon ${brightMode ? "active" : ""}`}
+              className={`m-twin-rail-btn m-twin-rail-icon${brightMode ? " is-active" : ""}`}
               onClick={() => setBrightMode((v) => !v)}
               title="切换明亮影棚光 / 暗场光"
               aria-label="提亮"
@@ -1490,10 +1490,10 @@ export function TwinStage3D({
               <span>提亮</span>
             </button>
           </div>
-          <div className="twin-view-group">
+          <div className="m-twin-view-group">
             <button
               type="button"
-              className="twin-rail-btn twin-rail-icon"
+              className="m-twin-rail-btn m-twin-rail-icon"
               onClick={() => selectPreset(DEFAULT_PRESET)}
               title="复位到整机视角"
               aria-label="复位视角"
@@ -1503,7 +1503,7 @@ export function TwinStage3D({
             </button>
             <button
               type="button"
-              className="twin-rail-btn twin-rail-icon"
+              className="m-twin-rail-btn m-twin-rail-icon"
               onClick={toggleHudCollapsed}
               title="收起浮层：隐藏视口上的文字与按钮，不遮挡 3D 工作台"
               aria-label="收起浮层"
@@ -1518,12 +1518,12 @@ export function TwinStage3D({
       {/* Three.js WebGL 渲染画布（若环境无 WebGL 则展示 2D 平面降级视图） */}
       {webglError ? (
         <div
-          className={minimal ? "m-twin-fallback" : "twin-fallback-stage"}
+          className="m-twin-fallback"
           role="region"
           aria-label="平面路线视图"
           data-testid={minimal ? "twin-webgl-fallback" : undefined}
         >
-          <svg viewBox={`-12 -12 ${xMax + 24} ${yMax + 24}`} className={minimal ? "m-twin-fallback-svg" : "twin-fallback-svg"}>
+          <svg viewBox={`-12 -12 ${xMax + 24} ${yMax + 24}`} className="m-twin-fallback-svg">
             <rect
               x="0"
               y="0"
@@ -1562,7 +1562,7 @@ export function TwinStage3D({
               fill={pose?.laserOn ? fallbackPalette.headFire : fallbackPalette.headIdle}
             />
           </svg>
-          <div className={minimal ? "m-twin-fallback-note" : "twin-fallback-note"} role="status">
+          <div className="m-twin-fallback-note" role="status">
             {minimal
               ? "当前浏览器不支持三维画面，已切换为平面路线图"
               : "当前环境未启用 WebGL，已自动切换为 2D 矢量孪生视图"}
@@ -1571,7 +1571,7 @@ export function TwinStage3D({
       ) : (
         <div
           ref={mountRef}
-          className={minimal ? "m-twin-webgl-canvas" : "twin-webgl-canvas"}
+          className="m-twin-webgl-canvas"
           title={minimal ? "拖动旋转 · 滚轮或双指缩放" : "左键拖动旋转 · 右键或 Shift 拖动平移 · 滚轮缩放"}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -1581,28 +1581,28 @@ export function TwinStage3D({
         />
       )}
 
-      {/* 底部图例与机台规格（仅旧 /twin 页显示） */}
+      {/* 底部图例与机台规格（仅检查模式显示） */}
       {!minimal && !hudCollapsed && (
-        <div className="twin-hud-bottom">
-          <div className="twin-legend">
-            <span className="twin-legend-item">
-              <i className="twin-swatch twin-swatch--todo" />
+        <div className="m-twin-hud-bottom">
+          <div className="m-twin-legend">
+            <span className="m-twin-legend-item">
+              <i className="m-twin-swatch m-twin-swatch--todo" />
               待雕刻
             </span>
-            <span className="twin-legend-item">
-              <i className="twin-swatch twin-swatch--cut" />
+            <span className="m-twin-legend-item">
+              <i className="m-twin-swatch m-twin-swatch--cut" />
               已雕刻
             </span>
-            <span className="twin-legend-item">
-              <i className="twin-swatch twin-swatch--rapid" />
+            <span className="m-twin-legend-item">
+              <i className="m-twin-swatch m-twin-swatch--rapid" />
               空移
             </span>
-            <span className="twin-legend-item">
-              <i className="twin-swatch twin-swatch--area" />
+            <span className="m-twin-legend-item">
+              <i className="m-twin-swatch m-twin-swatch--area" />
               工作区
             </span>
           </div>
-          <div className="twin-workspace-tag">
+          <div className="m-twin-workspace-tag">
             <span>{workspace?.hasHardwareLimits ? "实机行程" : "工作区"} · {xMax}×{yMax} mm</span>
             <span>
               {matName} {matWidth}×{matHeight}×{matThick} mm
@@ -1611,10 +1611,10 @@ export function TwinStage3D({
         </div>
       )}
 
-      {/* 3D 工作台底部可上下拖拽调节高度边框手柄（仅旧 /twin 页显示） */}
+      {/* 3D 工作台底部可上下拖拽调节高度边框手柄（仅检查模式显示） */}
       {!minimal && (
         <div
-          className="twin-stage-resize-handle"
+          className="m-twin-stage-resize-handle"
           role="separator"
           aria-orientation="horizontal"
           aria-label="上下拖动边框放大或缩小 3D 工作台高度"
@@ -1622,7 +1622,7 @@ export function TwinStage3D({
           onPointerDown={handleStageResizeStart}
           onDoubleClick={() => updateStageHeight(null)}
         >
-          <span className="twin-stage-resize-grip" />
+          <span className="m-twin-stage-resize-grip" />
         </div>
       )}
     </div>

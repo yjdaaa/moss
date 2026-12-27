@@ -426,7 +426,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.equal(formatFeedRateHint(1000), "约 16.7 mm/s");
 
     // 2. 数字孪生：3D 摆位默认收起并注明不影响实际 G-code；任务标签展示内容摘要且不裸露 workflow_id；无 $CD 与 LINE 残留
-    assert.match(twinHtml, /<details class="fill-options twin-layout-fold" id="twin-scene-layout">/);
+    assert.match(twinHtml, /<details class="m-twin-fold" id="twin-scene-layout">/);
     assert.doesNotMatch(twinHtml, /id="twin-scene-layout"[^>]*open/);
     assert.match(twinHtml, /3D 摆位预览（仅影响仿真画面）/);
     assert.match(twinHtml, /不改动实际 G-code 刀路/);

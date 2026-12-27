@@ -164,7 +164,7 @@ export function AppDialogHost() {
                 {String(dialog.message).split("\n").map((line, idx) => {
                   const isOriginLine = line.startsWith("对刀起点：");
                   return (
-                    <div key={idx} className={isOriginLine ? "app-dialog-origin-line" : undefined}>
+                    <div key={idx} className={isOriginLine ? "m-dlg-origin-line app-dialog-origin-line" : undefined}>
                       {isOriginLine ? <OriginBadge origin={dialog.origin} /> : null}
                       <span>{line}</span>
                     </div>

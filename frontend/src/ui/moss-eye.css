@@ -1,0 +1,252 @@
+/* ============================================================
+   MOSS 像素点阵状态眼（MossEye）
+   - 仅使用 --m-* 与 --eye-* 令牌，无颜色字面量、无 backdrop-filter；
+   - 光晕、外环旋转、离线 z 漂浮、逐帧切换与告警抖动挂在 HTML <span> 层上，
+     无限循环动画仅动 transform / opacity。
+   ============================================================ */
+
+.moss-eye {
+  position: relative;
+  display: block;
+  overflow: visible;
+  contain: layout style;
+}
+
+.moss-eye-halo {
+  position: absolute;
+  inset: 1%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--eye-glow-0) 0%, var(--eye-glow-1) 66%, var(--eye-glow-2) 100%);
+  opacity: calc(0.45 + var(--eye-level, 0) * 0.55);
+  transform: scale(calc(0.92 + var(--eye-level, 0) * 0.12));
+  transition: opacity var(--m-dur-mid) ease, transform var(--m-dur-mid) ease;
+}
+
+.moss-eye-core,
+.moss-eye-hw-layer,
+.moss-eye-z-layer,
+.moss-eye-px-lit,
+.moss-eye-px-frame,
+.moss-eye-layer-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.moss-eye-hw {
+  stroke: transparent;
+  transition: stroke var(--m-dur-slow) ease;
+}
+
+.moss-eye-hw--online .moss-eye-hw {
+  stroke: var(--m-green);
+}
+
+.moss-eye-hw--engraving .moss-eye-hw {
+  stroke: var(--m-green);
+  stroke-dasharray: 14 8;
+}
+
+.moss-eye-hw--engraving .moss-eye-hw-layer {
+  animation: moss-eye-spin 1.6s linear infinite;
+}
+
+.moss-eye-hw--fault .moss-eye-hw {
+  stroke: var(--m-amber);
+  stroke-dasharray: 6 6;
+}
+
+.moss-eye-socket {
+  fill: var(--eye-socket);
+  stroke: var(--eye-accent);
+  transition: stroke var(--m-dur-slow) ease;
+}
+
+.moss-eye-px-off {
+  fill: var(--eye-off);
+}
+
+.moss-eye-px-on {
+  fill: var(--eye-accent);
+}
+
+.moss-eye-px-tail {
+  fill: var(--eye-accent);
+  opacity: 0.45;
+}
+
+.moss-eye-px-base {
+  fill: var(--eye-accent);
+  opacity: 0.18;
+}
+
+.moss-eye-px-lit {
+  transform: translate3d(calc(var(--eye-gaze-x, 0) * 1.5%), calc(var(--eye-gaze-y, 0) * 1.5%), 0);
+  transition: transform var(--m-dur-slow) var(--m-ease);
+}
+
+.moss-eye-px-frame {
+  animation-duration: var(--px-t, 1s);
+  animation-delay: var(--px-d, 0s);
+  animation-timing-function: step-end;
+  animation-iteration-count: infinite;
+}
+
+.moss-eye-pf--blink-open {
+  animation-name: moss-eye-pf-blink-open;
+}
+
+.moss-eye-pf--blink-shut {
+  animation-name: moss-eye-pf-blink-shut;
+}
+
+.moss-eye-pf--2 {
+  animation-name: moss-eye-pf2;
+}
+
+.moss-eye-pf--3 {
+  animation-name: moss-eye-pf3;
+}
+
+.moss-eye-pf--6 {
+  animation-name: moss-eye-pf6;
+}
+
+.moss-eye-pf--8 {
+  animation-name: moss-eye-pf8;
+}
+
+.moss-eye-sleep path {
+  stroke: var(--eye-sleep);
+}
+
+.moss-eye-z {
+  font: 700 var(--m-fs-18) var(--m-font);
+  fill: var(--eye-sleep);
+}
+
+.moss-eye-z-layer {
+  animation: moss-eye-snooze 2.8s ease-in-out infinite;
+}
+
+.moss-eye--offline .moss-eye-halo {
+  opacity: 0.25;
+}
+
+.moss-eye--waiting .moss-eye-halo {
+  opacity: 0.36;
+}
+
+.moss-eye--idle .moss-eye-halo {
+  animation: moss-eye-breathe 3.2s ease-in-out infinite;
+}
+
+.moss-eye--listening .moss-eye-halo {
+  animation: moss-eye-breathe 1.4s ease-in-out infinite;
+}
+
+.moss-eye--speaking .moss-eye-halo {
+  animation: moss-eye-breathe 0.8s ease-in-out infinite;
+}
+
+.moss-eye--alert .moss-eye-core {
+  animation: moss-eye-wobble 0.5s ease-in-out infinite;
+}
+
+@keyframes moss-eye-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes moss-eye-breathe {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+@keyframes moss-eye-wobble {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-6deg);
+  }
+  75% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes moss-eye-snooze {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4%, 0);
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(7%, -9%, 0);
+  }
+}
+
+@keyframes moss-eye-pf-blink-open {
+  0% { opacity: 1; }
+  83.333% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes moss-eye-pf-blink-shut {
+  0% { opacity: 0; }
+  83.333% { opacity: 1; }
+  100% { opacity: 1; }
+}
+
+@keyframes moss-eye-pf2 {
+  0% { opacity: 1; }
+  50% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes moss-eye-pf3 {
+  0% { opacity: 1; }
+  33.333% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes moss-eye-pf6 {
+  0% { opacity: 1; }
+  16.667% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes moss-eye-pf8 {
+  0% { opacity: 1; }
+  12.5% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moss-eye,
+  .moss-eye * {
+    animation: none !important;
+    transition: none !important;
+  }
+  .moss-eye-px-lit {
+    transform: none !important;
+  }
+  .moss-eye-px-frame ~ .moss-eye-px-frame {
+    display: none;
+  }
+}

@@ -1,7 +1,7 @@
 /* ============================================================
-   MOSS 立体看看弹层（TwinSheet）样式
-   - 对标版本三原型 d3 / d3-dark 电脑与手机布局；
-   - 不新增 backdrop-filter；所有字号、圆角与常规色均走 --m-* 令牌；
+   MOSS 立体看看弹层与设备详情面板（TwinSheet / DeviceTwin / TwinStage3D）样式
+   - 对标版本三设计语言：单层分组卡、发丝分隔网格、深浅双色影棚背景；
+   - 不新增 backdrop-filter；常规颜色、字号、圆角均使用 --m-* 令牌；
    - 三维画布锁死 touch-action: none，单指旋转与双指缩放不带动底页滚动。
    ============================================================ */
 
@@ -84,6 +84,345 @@ html[data-theme="dark"] .m-twin-stage {
   pointer-events: none;
 }
 
+/* ---------- 检查模式 3D 视口与浮层 HUD（深浅双色自适应，零 backdrop-filter） ---------- */
+.m-twin-inspect {
+  margin: 0 20px;
+}
+
+.m-twin-stage-wrap {
+  position: relative;
+  width: 100%;
+  height: clamp(320px, 55vh, 560px);
+  min-height: 220px;
+  max-height: 960px;
+  border-radius: var(--m-r-big);
+  background: radial-gradient(110% 85% at 50% 24%, #FFFFFF 0%, #ECECF2 58%, #DFDFE8 100%);
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overscroll-behavior: contain;
+}
+
+.m-twin-stage-wrap.is-bright {
+  background: radial-gradient(110% 85% at 50% 24%, #FFFFFF 0%, #F5F5FA 62%, #E8E8F0 100%);
+}
+
+html[data-theme="dark"] .m-twin-stage-wrap {
+  background: radial-gradient(110% 85% at 50% 22%, #212128 0%, #141418 58%, #0B0B0E 100%);
+  box-shadow: 0 0 0 1px var(--m-line);
+}
+
+html[data-theme="dark"] .m-twin-stage-wrap.is-bright {
+  background: radial-gradient(110% 85% at 50% 22%, #2E3242 0%, #1D202C 58%, #13151D 100%);
+}
+
+.m-twin-stage-wrap.is-resizing {
+  box-shadow: 0 0 0 2px var(--m-acc);
+}
+
+.m-twin-hud-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 76px;
+  z-index: 3;
+  display: flex;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.m-twin-hud-top.is-collapsed {
+  right: 12px;
+}
+
+.m-twin-readout {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--m-r-card);
+  background: var(--m-glass);
+  box-shadow: var(--m-card-sh);
+  color: var(--m-ink);
+  pointer-events: auto;
+}
+
+.m-twin-readout-coords {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.m-twin-coord-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-family: var(--m-mono);
+  font-size: var(--m-fs-13);
+  font-variant-numeric: tabular-nums;
+  color: var(--m-ink);
+}
+
+.m-twin-coord-chip b {
+  font-weight: 600;
+  min-width: 5.2ch;
+  text-align: right;
+}
+
+.m-twin-coord-axis,
+.m-twin-coord-chip small {
+  color: var(--m-muted);
+  font-size: var(--m-fs-12);
+}
+
+.m-twin-coord-axis {
+  font-weight: 700;
+}
+
+.m-twin-feed-chip b {
+  min-width: 4ch;
+}
+
+.m-twin-laser-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  background: var(--m-green-soft);
+  border: 1px solid var(--m-green-line);
+  color: var(--m-green-ink);
+  white-space: nowrap;
+}
+
+.m-twin-laser-badge.is-firing {
+  background: var(--m-sel);
+  border-color: var(--m-acc);
+  color: var(--m-sel-ink);
+}
+
+.m-twin-laser-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--m-green);
+}
+
+.m-twin-laser-badge .m-twin-laser-dot {
+  color: inherit;
+}
+
+.m-twin-laser-dot.is-firing,
+.m-twin-laser-badge.is-firing .m-twin-laser-dot {
+  color: var(--m-acc);
+}
+
+.m-twin-laser-dot.is-firing::after,
+.m-twin-laser-badge.is-firing .m-twin-laser-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+  animation: mTwinLaserPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes mTwinLaserPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.m-twin-hud-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  border-radius: 999px;
+  background: var(--m-glass);
+  box-shadow: var(--m-card-sh);
+  color: var(--m-ink);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.m-twin-view-rail {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 22px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+
+.m-twin-view-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.m-twin-view-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--m-r-card);
+  background: var(--m-glass);
+  box-shadow: var(--m-card-sh);
+  pointer-events: auto;
+}
+
+.m-twin-rail-btn {
+  width: 46px;
+  min-height: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border-radius: var(--m-r-in);
+  background: transparent;
+  color: var(--m-ink-2);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  line-height: 1.1;
+  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+}
+
+.m-twin-rail-icon span {
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .m-twin-rail-btn:hover {
+    background: var(--m-fill);
+    color: var(--m-ink);
+  }
+}
+
+.m-twin-rail-btn.is-active {
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+}
+
+.m-twin-hud-bottom {
+  position: absolute;
+  left: 12px;
+  right: 76px;
+  bottom: 16px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  font-size: var(--m-fs-12);
+  color: var(--m-ink-2);
+}
+
+.m-twin-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-radius: var(--m-r-in);
+  background: var(--m-glass);
+  box-shadow: var(--m-card-sh);
+}
+
+.m-twin-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.m-twin-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.m-twin-swatch--todo {
+  background: #0ea5e9;
+}
+
+.m-twin-swatch--cut {
+  background: #5c3416;
+  height: 4px;
+}
+
+.m-twin-swatch--rapid {
+  background: repeating-linear-gradient(90deg, #7c6cff 0 3px, transparent 3px 5px);
+}
+
+.m-twin-swatch--area {
+  background: var(--m-acc);
+}
+
+.m-twin-workspace-tag {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  padding: 4px 9px;
+  border-radius: var(--m-r-in);
+  background: var(--m-glass);
+  font-family: var(--m-mono);
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.m-twin-stage-resize-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+}
+
+.m-twin-stage-resize-grip {
+  width: 46px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--m-handle-bg);
+  transition: width var(--m-dur-fast), background var(--m-dur-fast);
+}
+
+.m-twin-stage-resize-handle:hover .m-twin-stage-resize-grip,
+.m-twin-stage-wrap.is-resizing .m-twin-stage-resize-grip {
+  width: 68px;
+  background: var(--m-acc);
+}
+
 /* ---------- 无 WebGL 时的 2D 平面降级视图 ---------- */
 .m-twin-fallback {
   width: 100%;
@@ -116,7 +455,7 @@ html[data-theme="dark"] .m-twin-stage {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 16px 20px 20px;
+  padding: 16px 20px 14px;
 }
 
 .m-twin-view-seg {
@@ -178,15 +517,565 @@ html[data-theme="dark"] .m-twin-stage {
   color: var(--m-ink-2);
 }
 
-/* ---------- 手机端适配：顶部舞台留白 16px，底栏自动折两行 ---------- */
-html.is-phone .m-twin-stage {
+/* ---------- 设备入口扩展工具区（DeviceTwin） ---------- */
+.m-sheet-body.m-twin-device {
+  padding: 0 0 22px;
+  overflow-y: auto;
+}
+
+.m-twin-device .m-twin-stage {
+  flex: none;
+  height: clamp(320px, 52vh, 560px);
+}
+
+.m-twin-caption,
+.m-twin-warning {
+  padding: 0 20px 12px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  overflow-wrap: anywhere;
+}
+
+.m-twin-warning {
+  color: var(--m-amber-ink);
+  font-weight: 500;
+}
+
+.m-twin-tools:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 20px 0;
+}
+
+.m-twin-pose-source {
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  padding: 0 4px;
+}
+
+.m-twin-card {
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+  padding: 16px;
+  min-width: 0;
+}
+
+.m-twin-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.m-twin-card-head h3 {
+  font-size: var(--m-fs-15);
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+.m-twin-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 推演控制与 G-code 状态条 */
+.m-twin-playback {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.m-twin-playback-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m-twin-step-group,
+.m-twin-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-twin-icon-btn {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--m-r-in);
+}
+
+.m-twin-loop-btn.is-active,
+.m-twin-preset-btn.is-active {
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+  box-shadow: inset 0 0 0 1px var(--m-acc);
+}
+
+.m-twin-gcode-ticker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+  font-size: var(--m-fs-12);
+}
+
+.m-twin-gcode-line {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+  font-weight: 600;
+}
+
+.m-twin-layer-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  font-weight: 600;
+}
+
+.m-twin-layer-pill.is-cut {
+  background: var(--m-red-soft);
+  color: var(--m-red-ink);
+}
+
+.m-twin-gcode-code {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--m-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-twin-traveled {
+  color: var(--m-muted);
+  white-space: nowrap;
+}
+
+/* 任务选择行与上传 */
+.m-twin-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-twin-select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 32px 0 12px;
+  border: 1px solid var(--m-line-2);
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+  color: var(--m-ink);
+  font-size: var(--m-fs-14);
+  cursor: pointer;
+}
+
+.m-twin-upload-btn {
+  cursor: pointer;
+}
+
+.m-twin-source-banner,
+.m-twin-layer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+  font-size: var(--m-fs-13);
+}
+
+.m-twin-layer-box.is-cut {
+  background: var(--m-red-soft);
+  color: var(--m-red-ink);
+}
+
+.m-twin-field-label {
+  display: block;
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.m-twin-source-value {
+  font-size: var(--m-fs-14);
+  font-weight: 600;
+  color: var(--m-ink);
+  overflow-wrap: anywhere;
+}
+
+/* 单层发丝分隔指标网格 */
+.m-twin-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  border-radius: var(--m-r-in);
+  background: var(--m-line);
+  border: 1px solid var(--m-line);
+  overflow: hidden;
+}
+
+.m-twin-metric-cell,
+.m-twin-metric-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--m-surface-2);
+  min-width: 0;
+}
+
+.m-twin-metric-cell--wide {
+  grid-column: 1 / -1;
+}
+
+.m-twin-metric-cell span,
+.m-twin-metric-field > span {
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.m-twin-metric-cell b {
+  font-size: var(--m-fs-14);
+  font-weight: 600;
+  color: var(--m-ink);
+  overflow-wrap: anywhere;
+}
+
+.m-twin-metric-sub {
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+label.m-twin-metric-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+label.m-twin-metric-field > span {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-twin-range {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--m-acc);
+  cursor: pointer;
+}
+
+.m-twin-num-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  color: var(--m-ink);
+  font-size: var(--m-fs-13);
+  text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.m-twin-num-input:focus {
+  box-shadow: 0 0 0 2px var(--m-acc);
+}
+
+.m-twin-num-input::-webkit-outer-spin-button,
+.m-twin-num-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.m-twin-num-input--full {
+  grid-column: 1 / -1;
+  text-align: left;
+  height: 36px;
+  padding: 0 10px;
+  font-size: var(--m-fs-14);
+}
+
+/* 可折叠区（3D 摆位 / 原始报文） */
+.m-twin-fold {
+  border-top: 1px solid var(--m-line);
+  padding-top: 10px;
+}
+
+.m-twin-fold-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  color: var(--m-ink-2);
+  user-select: none;
+}
+
+.m-twin-fold-summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-twin-fold-summary::after {
+  content: "▸";
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+  transition: transform var(--m-dur-fast);
+}
+
+.m-twin-fold[open] > .m-twin-fold-summary::after {
+  transform: rotate(90deg);
+}
+
+.m-twin-fold-meta {
+  margin-left: auto;
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  color: var(--m-muted);
+}
+
+.m-twin-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.m-twin-note {
+  font-size: var(--m-fs-12);
+  line-height: 1.5;
+  color: var(--m-muted);
+}
+
+/* 任务下发同步进度 */
+.m-twin-job-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--m-r-in);
+  background: var(--m-sel);
+}
+
+.m-twin-job-sync-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink);
+}
+
+/* 控制器连接摘要与坐标表 */
+.m-twin-conn-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+}
+
+.m-twin-conn-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink);
+}
+
+.m-twin-conn-mode {
+  font-weight: 600;
+}
+
+.m-twin-conn-sep {
+  color: var(--m-faint);
+}
+
+.m-twin-conn-target.is-empty {
+  color: var(--m-muted);
+}
+
+.m-twin-conn-status.is-ok {
+  color: var(--m-green-ink);
+  font-weight: 500;
+}
+
+.m-twin-conn-status.is-warn {
+  color: var(--m-amber-ink);
+  font-weight: 500;
+}
+
+.m-twin-conn-status.is-bad {
+  color: var(--m-red-ink);
+  font-weight: 500;
+}
+
+.m-twin-telemetry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m-twin-telemetry-time {
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.m-twin-pos-table {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--m-r-in);
+  border: 1px solid var(--m-line);
+  overflow: hidden;
+  font-size: var(--m-fs-13);
+}
+
+.m-twin-pos-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid var(--m-line);
+  color: var(--m-ink);
+}
+
+.m-twin-pos-row > :not(:first-child) {
+  text-align: right;
+}
+
+.m-twin-pos-row--head {
+  border-top: 0;
+  background: var(--m-surface-2);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  color: var(--m-muted);
+}
+
+.m-twin-axis-tag {
+  color: var(--m-acc);
+  font-weight: 600;
+}
+
+/* 安全开关、外设与越界提示 */
+.m-twin-safety-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-twin-pin-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 默认中性灰；只有读到正常才加 is-ok 使用 --m-green-ink */
+.m-twin-pin-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+.m-twin-pin-state.is-ok {
+  color: var(--m-green-ink);
+  font-weight: 500;
+}
+
+.m-twin-pin-state code {
+  font-family: var(--m-mono);
+}
+
+.m-twin-raw-status {
+  display: block;
+  padding: 8px 10px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+  font-size: var(--m-fs-12);
+  color: var(--m-ink-2);
+  word-break: break-all;
+}
+
+.m-twin-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--m-r-in);
+  font-size: var(--m-fs-13);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.m-twin-alert svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.m-twin-alert.is-bad {
+  background: var(--m-bad-bg);
+  border: 1px solid var(--m-bad-line);
+  color: var(--m-red-ink);
+}
+
+.m-twin-alert.is-ok {
+  background: var(--m-green-soft);
+  border: 1px solid var(--m-green-line);
+  color: var(--m-green-ink);
+}
+
+.m-twin-estop {
+  width: 100%;
+  height: var(--m-h-btn-big);
+  border-radius: var(--m-r-ctl);
+  font-size: var(--m-fs-15);
+}
+
+/* ---------- 手机端适配 ---------- */
+html.is-phone .m-twin-stage,
+html.is-phone .m-twin-inspect {
   margin: 0 16px;
 }
 
 html.is-phone .m-twin-controls {
   flex-wrap: wrap;
   gap: 12px 14px;
-  padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
 html.is-phone .m-twin-view-seg {
@@ -200,7 +1089,6 @@ html.is-phone .m-twin-view-seg .m-seg-item {
   font-size: var(--m-fs-14);
 }
 
-/* 手机深色弹层抬高时让分段选中块明显亮于槽底 */
 html[data-theme="dark"].is-phone .m-twin-sheet .m-twin-view-seg {
   --m-seg-on: var(--m-fill-2);
 }
@@ -209,59 +1097,76 @@ html.is-phone .m-twin-live-status {
   min-height: 44px;
 }
 
-.m-sheet-body.m-twin-device { padding: 0 0 18px; overflow-y: auto; }
-.m-twin-device .m-twin-stage { flex: none; height: clamp(320px, 55vh, 620px); }
-.m-twin-inspect { margin: 0 16px; }
-.m-twin-caption, .m-twin-warning {
-  padding: 0 20px 10px;
-  font-size: var(--m-fs-14);
-  color: var(--m-muted);
-  overflow-wrap: anywhere;
+html.is-phone .m-twin-device .m-twin-stage,
+html.is-phone .m-twin-device .m-twin-stage-wrap {
+  height: min(46dvh, 400px);
 }
-.m-twin-warning { color: var(--m-amber-ink); }
-.m-twin-tools:not([hidden]) { display: grid; padding: 0 20px; gap: 12px; }
-.m-twin-group, .m-twin-playback-details {
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  min-width: 0;
-  padding: 16px;
+
+html.is-phone .m-twin-caption,
+html.is-phone .m-twin-warning {
+  padding-inline: 16px;
 }
-.m-twin-group h3 { font-size: var(--m-fs-17); margin: 0 0 10px; color: var(--m-ink); }
-.m-twin-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.m-twin-tools .m-btn { min-height: 44px; min-width: 44px; gap: 5px; }
-.m-twin-tools .twin-metric-box, .m-twin-tools .twin-gcode-ticker {
-  background: var(--m-surface);
-  border: 0;
-  border-radius: var(--m-r-ctl);
-  color: var(--m-ink);
-  overflow-wrap: anywhere;
-  white-space: normal;
+
+html.is-phone .m-twin-tools {
+  padding-inline: 16px;
 }
-.m-twin-tools .twin-gcode-ticker { margin-top: 12px; display: flex; flex-wrap: wrap; }
-.m-twin-tools .twin-select { color: var(--m-ink); background-color: var(--m-surface); min-height: 44px; }
-html.is-phone .m-twin-device .m-twin-stage { height: min(47dvh, 420px); }
-html.is-phone .m-twin-tools { padding-inline: 12px; }
-html.is-phone .m-twin-group { padding: 12px; }
-html.is-phone .m-twin-tools .twin-row-actions { flex-wrap: wrap; }
-html.is-phone .m-twin-device :is(.m-seg-item,button,summary) { min-height: 44px; min-width: 44px; }
-html.is-phone .m-twin-tools .twin-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.m-twin-inspect .twin-stage-wrap { border-radius: var(--m-r-card); }
-html.is-phone .m-twin-inspect:has(.twin-view-rail) { padding-bottom: 154px; }
-html.is-phone .m-twin-inspect .twin-stage-wrap { overflow: visible; }
-html.is-phone .m-twin-inspect .twin-view-rail {
+
+html.is-phone .m-twin-card {
+  padding: 14px;
+}
+
+html.is-phone .m-twin-select {
+  min-height: 44px;
+  font-size: var(--m-fs-16);
+}
+
+html.is-phone .m-twin-num-input {
+  min-height: 44px;
+  font-size: var(--m-fs-16);
+}
+
+html.is-phone .m-twin-device :is(.m-seg-item, button, summary, .m-twin-upload-btn) {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+html.is-phone .m-twin-inspect:has(.m-twin-view-rail) {
+  padding-bottom: 158px;
+}
+
+html.is-phone .m-twin-inspect .m-twin-stage-wrap {
+  overflow: visible;
+}
+
+html.is-phone .m-twin-inspect .m-twin-view-rail {
   inset: calc(100% + 8px) 0 auto;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
+  gap: 6px;
   height: auto;
   max-height: none;
+  overflow: visible;
+  pointer-events: auto;
 }
-html.is-phone .m-twin-inspect .twin-view-group { display: contents; }
-html.is-phone .m-twin-inspect .twin-view-rail .twin-rail-btn {
+
+html.is-phone .m-twin-inspect .m-twin-view-group {
+  display: contents;
+}
+
+html.is-phone .m-twin-inspect .m-twin-view-rail .m-twin-rail-btn {
   width: 100%;
   height: 44px;
   color: var(--m-ink);
   background: var(--m-fill);
   border-radius: var(--m-r-in);
 }
-html.is-phone .m-twin-inspect .twin-view-rail .twin-rail-btn.active { color: var(--m-primary-ink); background: var(--m-acc); }
+
+html.is-phone .m-twin-inspect .m-twin-view-rail .m-twin-rail-btn.is-active {
+  color: var(--m-primary-ink);
+  background: var(--m-primary);
+}
+
+html.is-phone-landscape .m-twin-device .m-twin-stage,
+html.is-phone-landscape .m-twin-device .m-twin-stage-wrap {
+  max-height: calc(100dvh - var(--ob-top-h, 48px) - 44px - env(safe-area-inset-bottom, 0px) - 48px);
+}

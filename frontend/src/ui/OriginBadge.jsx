@@ -1,4 +1,5 @@
 import React from "react";
+import "./origin-badge.css";
 
 /**
  * 从对刀起点枚举值或提示文本推断图示类型：

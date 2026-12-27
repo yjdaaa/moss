@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { Smartphone, KeyRound, RefreshCw, Unlink } from "lucide-react";
 import { FoldHeader } from "../../ui/FoldHeader.jsx";
+import { Button, Check, Pill, Warn } from "../../ui/index.js";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { clearAuthToken, isRemoteMode, remoteOriginLabel } from "../../shared/api/authSession.js";
 import { clearRemoteOrigin, isAndroidDevice, normalizeRemoteOrigin, probeRemoteOrigin, saveRemoteOrigin } from "../../shared/api/remoteHost.js";
 import { phoneLinkHostCopy } from "../../shared/lib/platform.js";
+import "./settings-sections.css";
 
 function formatRemainingTime(remainingMs) {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
@@ -180,116 +182,126 @@ function ComputerHostPanel({ onDraftChange = null }) {
   const codeExpired = Boolean(code && codeRemainingMs <= 0);
 
   return (
-    <div className="ob-fold settings-box-3">
+    <div className="m-ui m-card m-fold m-settings-card">
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="手机连接" summary={hostSummary} defaultOpen={false} />
-      <div className="settings-box-4">
-        开启后，同一 Wi-Fi 下的手机 App 可连接这台电脑操作雕刻机（连接、预览、发送、急停）。配对成功后长期记住，重启无需重配。
-      </div>
-      <label className="phone-link-label">
-        <input
-          type="checkbox"
+      <div className="m-settings-body">
+        <p className="m-settings-desc">
+          开启后，同一 Wi-Fi 下的手机 App 可连接这台电脑操作雕刻机（连接、预览、发送、急停）。配对成功后长期记住，重启无需重配。
+        </p>
+
+        <Check
           checked={Boolean(info.lan_access_saved)}
           disabled={busy}
-          onChange={(event) => void toggle(event.target.checked)}
+          onChange={(checked) => void toggle(checked)}
+          label="允许手机连接（重启生效）"
         />
-        <span>允许手机连接（重启生效）</span>
-      </label>
-      {info.restart_required && (
-        <div className="phone-link-box">设置已保存，重启 MOSS 后生效。</div>
-      )}
-      {info.lan_access_active && (
-        <>
-          <div className="phone-link-box-2">
-            手机 App 中填写的电脑地址：{" "}
-            <span className="mono phone-link-text">{address || `本机 IP:${info.port}`}</span>
-            {!address && <span className="phone-link-text-2">{phoneLinkHostCopy().missingIpHint}</span>}
-          </div>
 
-          <div className="phone-link-box-2" style={{ marginTop: "10px" }}>
-            <div style={{ fontSize: "var(--ob-text-caption)", fontWeight: 600, marginBottom: "6px" }}>
-              固定配对码（6 位数字，长期有效）：
-              {info.static_pin_set && (
-                <span style={{ color: "var(--green)", marginLeft: "6px" }}>● 已设置生效</span>
-              )}
+        {info.restart_required && (
+          <Warn tone="warn">设置已保存，重启 MOSS 后生效。</Warn>
+        )}
+
+        {info.lan_access_active && (
+          <>
+            <div className="m-settings-address-box">
+              <span className="m-settings-address-label">手机 App 中填写的电脑地址</span>
+              <span className="m-mono m-settings-address-val">{address || `本机 IP:${info.port}`}</span>
+              {!address && <span className="m-settings-hint">{phoneLinkHostCopy().missingIpHint}</span>}
             </div>
-            <div className="phone-link-row" style={{ flexWrap: "wrap", gap: "8px" }}>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                value={staticPinInput}
-                onChange={(e) => setStaticPinInput(e.target.value.replace(/\D/g, ""))}
-                onKeyDown={(e) => {
-                  if (e.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" && !busy && staticPinInput.length === 6) {
-                    e.preventDefault();
-                    void saveStaticPin();
-                  }
-                }}
-                className="text-input phone-link-field"
-                style={{ maxWidth: "210px" }}
-                placeholder={info.static_pin_set ? "输入新 6 位数字可修改" : "例如 888888"}
-                autoComplete="new-password"
-                id="settings-lan-static-pin"
-              />
-              <button
-                type="button"
-                className="btn btn-hud-primary phone-link-btn"
-                disabled={busy || staticPinInput.length !== 6}
-                onClick={() => void saveStaticPin()}
-                id="settings-lan-static-pin-save"
-              >
-                <span>保存固定码</span>
-              </button>
-              {info.static_pin_set && (
-                <button
-                  type="button"
-                  className="btn btn-ghost phone-link-btn"
-                  disabled={busy}
-                  onClick={() => void clearStaticPin()}
-                  id="settings-lan-static-pin-clear"
+
+            <div className="m-settings-block">
+              <div className="m-settings-block-head">
+                <span>固定配对码（6 位数字，长期有效）</span>
+                {info.static_pin_set && <Pill tone="ok">已设置生效</Pill>}
+              </div>
+              <div className="m-settings-row">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={staticPinInput}
+                  onChange={(e) => setStaticPinInput(e.target.value.replace(/\D/g, ""))}
+                  onKeyDown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter" && !busy && staticPinInput.length === 6) {
+                      e.preventDefault();
+                      void saveStaticPin();
+                    }
+                  }}
+                  className="m-settings-input m-settings-input--pin m-mono"
+                  placeholder={info.static_pin_set ? "输入新 6 位数字可修改" : "例如 888888"}
+                  autoComplete="new-password"
+                  id="settings-lan-static-pin"
+                />
+                <Button
+                  size="sm"
+                  variant="pri"
+                  disabled={busy || staticPinInput.length !== 6}
+                  onClick={() => void saveStaticPin()}
+                  id="settings-lan-static-pin-save"
                 >
-                  <span>清除固定码</span>
-                </button>
-              )}
-              {pinStatus && <span className="settings-text">{pinStatus}</span>}
+                  保存固定码
+                </Button>
+                {info.static_pin_set && (
+                  <Button
+                    size="sm"
+                    variant="sec"
+                    disabled={busy}
+                    onClick={() => void clearStaticPin()}
+                    id="settings-lan-static-pin-clear"
+                  >
+                    清除固定码
+                  </Button>
+                )}
+              </div>
+              {pinStatus && <span className="m-settings-status-ok" role="status">{pinStatus}</span>}
             </div>
-          </div>
 
-          <div className="phone-link-row" style={{ marginTop: "10px", flexWrap: "wrap", gap: "8px" }}>
-            <button type="button" className="btn btn-ghost phone-link-btn" disabled={busy} onClick={() => void generateCode()}>
-              <KeyRound size={13} />
-              <span>{codeExpired ? "重新生成临时配对码 (5分钟)" : "生成临时配对码 (5分钟)"}</span>
-            </button>
-            {codeActive && (
-              <span className="mono phone-link-text-3">
-                {code.value}
-              </span>
-            )}
-            {Number(info.paired_devices_count) > 0 && (
-              <button
-                type="button"
-                className="btn btn-ghost phone-link-btn"
-                disabled={busy}
-                onClick={() => void revokePairedDevices()}
-                title="清除所有已记住的手机连接授权"
-              >
-                <span>撤销已配对设备 ({info.paired_devices_count}台)</span>
-              </button>
-            )}
-          </div>
-          {codeActive && (
-            <div className="phone-link-box-3">
-              剩余 {formatRemainingTime(codeRemainingMs)} 内在手机上输入，配对成功后自动记住。
+            <div className="m-settings-block">
+              <div className="m-settings-block-head">
+                <span>临时配对码与已配对设备</span>
+              </div>
+              <div className="m-settings-row">
+                <Button
+                  size="sm"
+                  variant="sec"
+                  icon={<KeyRound aria-hidden="true" />}
+                  disabled={busy}
+                  onClick={() => void generateCode()}
+                >
+                  {codeExpired ? "重新生成临时配对码 (5分钟)" : "生成临时配对码 (5分钟)"}
+                </Button>
+                {codeActive && (
+                  <span className="m-mono m-phone-code-display" aria-label="临时配对码">
+                    {code.value}
+                  </span>
+                )}
+                {Number(info.paired_devices_count) > 0 && (
+                  <Button
+                    size="sm"
+                    variant="sec"
+                    className="m-settings-danger-btn"
+                    disabled={busy}
+                    onClick={() => void revokePairedDevices()}
+                    title="清除所有已记住的手机连接授权"
+                  >
+                    撤销已配对设备 ({info.paired_devices_count}台)
+                  </Button>
+                )}
+              </div>
+              {codeActive && (
+                <p className="m-settings-hint">
+                  剩余 {formatRemainingTime(codeRemainingMs)} 内在手机上输入，配对成功后自动记住。
+                </p>
+              )}
+              {codeExpired && (
+                <Warn tone="warn" role="status">
+                  临时配对码已满 5 分钟过期，请点击上方重新生成。
+                </Warn>
+              )}
             </div>
-          )}
-          {codeExpired && (
-            <div className="phone-link-box-3" role="status" style={{ color: "var(--gold)" }}>
-              临时配对码已满 5 分钟过期，请点击上方重新生成。
-            </div>
-          )}
-        </>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -317,32 +329,39 @@ function ConnectToComputerPanel() {
   };
 
   return (
-    <div className="ob-fold settings-box-3">
+    <div className="m-ui m-card m-fold m-settings-card">
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="连接电脑 MOSS" summary="本机独立模式" defaultOpen={false} />
-      <div className="settings-box-4">
-        连接后手机使用电脑上的数据（材料库、任务记录），通过电脑操作雕刻机；手机上材料与设置只读。
-        需要电脑开着 MOSS 并在“偏好设置 → 手机连接”中允许手机连接，手机与电脑在同一个 WiFi。
-      </div>
-      <div className="phone-link-row">
-        <input
-          type="text"
-          inputMode="url"
-          className="text-input phone-link-field"
-          value={input}
-          placeholder="例如 192.168.1.20:9666"
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={(e) => {
-            if (e.isComposing || e.keyCode === 229) return;
-            if (e.key === "Enter" && !busy && input.trim()) {
-              e.preventDefault();
-              void connect();
-            }
-          }}
-        />
-        <button type="button" className="btn btn-hud-primary phone-link-btn" disabled={busy} onClick={() => void connect()}>
-          <RefreshCw size={13} />
-          <span>{busy ? "连接中…" : "连接"}</span>
-        </button>
+      <div className="m-settings-body">
+        <p className="m-settings-desc">
+          连接后手机使用电脑上的数据（材料库、任务记录），通过电脑操作雕刻机；手机上材料与设置只读。
+          需要电脑开着 MOSS 并在“偏好设置 → 手机连接”中允许手机连接，手机与电脑在同一个 WiFi。
+        </p>
+        <div className="m-settings-row">
+          <input
+            type="text"
+            inputMode="url"
+            className="m-settings-input m-mono"
+            value={input}
+            placeholder="例如 192.168.1.20:9666"
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(e) => {
+              if (e.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" && !busy && input.trim()) {
+                e.preventDefault();
+                void connect();
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="pri"
+            icon={<RefreshCw aria-hidden="true" />}
+            disabled={busy}
+            onClick={() => void connect()}
+          >
+            {busy ? "连接中…" : "连接"}
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -363,17 +382,25 @@ function RemoteConnectedPanel() {
   };
 
   return (
-    <div className="ob-fold settings-box-3">
+    <div className="m-ui m-card m-fold m-settings-card">
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="连接电脑 MOSS" summary={`已连 ${remoteOriginLabel()}`} defaultOpen />
-      <div className="settings-box-4">
-        已连接电脑：<span className="mono phone-link-text">{remoteOriginLabel()}</span>
-        <br />
-        材料、校准参数和系统设置只读，请在电脑上修改；以下其他设置项已隐藏。
+      <div className="m-settings-body">
+        <div className="m-settings-address-box">
+          <span className="m-settings-address-label">已连接电脑</span>
+          <span className="m-mono m-settings-address-val">{remoteOriginLabel()}</span>
+          <span className="m-settings-hint">材料、校准参数和系统设置只读，请在电脑上修改；以下其他设置项已隐藏。</span>
+        </div>
+        <div className="m-settings-row">
+          <Button
+            size="sm"
+            variant="sec"
+            icon={<Unlink aria-hidden="true" />}
+            onClick={() => void disconnect()}
+          >
+            断开，改用手机本机模式
+          </Button>
+        </div>
       </div>
-      <button type="button" className="btn btn-ghost phone-link-btn" onClick={() => void disconnect()}>
-        <Unlink size={13} />
-        <span>断开，改用手机本机模式</span>
-      </button>
     </div>
   );
 }

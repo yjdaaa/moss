@@ -9,6 +9,7 @@ import {
   useEngraveFeedback,
 } from "../../engrave/useEngraveFeedback.js";
 import { feedbackSourceLabel } from "../engrave/feedbackView.js";
+import "./workbench.css";
 
 export { FEEDBACK_SYMPTOM_CHIPS, applyFeedbackChip };
 
@@ -52,7 +53,7 @@ export function FeedbackPanel({ workflowId, origin = null, disabled = false, sho
           <MessageSquare size={15} />{busy ? "处理中..." : "提交反馈"}
         </Button>
       </form>
-      {error && <p role="alert">{String(error)}</p>}
+      {error && <p className="m-laser-feedback-error" role="alert">{String(error)}</p>}
       <div className="m-laser-feedback-history">
         {[...history].reverse().concat(origin ? [origin] : []).map((entry) => (
           <details key={entry.feedback_id} open>

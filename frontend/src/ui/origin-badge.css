@@ -1,0 +1,41 @@
+/* 对刀起点 20×20 纯展示 SVG 图示与弹窗起点行（仅使用 --m-* 令牌） */
+
+.origin-badge {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.origin-badge-board {
+  fill: var(--m-fill);
+  stroke: var(--m-muted);
+  stroke-width: 1.25;
+}
+
+.origin-badge-guide {
+  fill: none;
+  stroke: var(--m-line-2);
+  stroke-width: 1;
+  stroke-dasharray: 2 1.6;
+}
+
+.origin-badge-ref {
+  fill: var(--m-muted);
+}
+
+.origin-badge-halo {
+  fill: var(--m-red-soft);
+}
+
+.origin-badge-dot {
+  fill: var(--m-red);
+}
+
+.m-dlg-origin-line,
+.app-dialog-origin-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

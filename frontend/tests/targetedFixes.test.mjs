@@ -1204,8 +1204,8 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
     }),
   );
   assert.match(liveTwinHtml, /aria-label="激光头实时坐标"/, "实机遥测坐标须按机台真实物理坐标显示");
-  assert.match(liveTwinHtml, /<span class="twin-coord-axis">X<\/span><b>12\.50<\/b>/, "实机 X 坐标不得再叠加虚拟偏置与缩放");
-  assert.match(liveTwinHtml, /<span class="twin-coord-axis">Y<\/span><b>8\.25<\/b>/, "实机 Y 坐标不得再叠加虚拟偏置与缩放");
+  assert.match(liveTwinHtml, /<span class="m-twin-coord-axis">X<\/span><b>12\.50<\/b>/, "实机 X 坐标不得再叠加虚拟偏置与缩放");
+  assert.match(liveTwinHtml, /<span class="m-twin-coord-axis">Y<\/span><b>8\.25<\/b>/, "实机 Y 坐标不得再叠加虚拟偏置与缩放");
 
   const simTwinHtml = renderToStaticMarkup(
     React.createElement(TwinStage3D, {
@@ -1215,8 +1215,8 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
     }),
   );
   assert.match(simTwinHtml, /aria-label="刀路推演坐标"/);
-  assert.match(simTwinHtml, /<span class="twin-coord-axis">X<\/span><b>45\.00<\/b>/, "离线推演局部坐标应叠加虚拟缩放与偏置 (12.5*2+20)");
-  assert.match(simTwinHtml, /<span class="twin-coord-axis">Y<\/span><b>31\.50<\/b>/, "离线推演局部坐标应叠加虚拟缩放与偏置 (8.25*2+15)");
+  assert.match(simTwinHtml, /<span class="m-twin-coord-axis">X<\/span><b>45\.00<\/b>/, "离线推演局部坐标应叠加虚拟缩放与偏置 (12.5*2+20)");
+  assert.match(simTwinHtml, /<span class="m-twin-coord-axis">Y<\/span><b>31\.50<\/b>/, "离线推演局部坐标应叠加虚拟缩放与偏置 (8.25*2+15)");
 
   // 2. 新材料详情从完整库读取所有厚度，加载失败时不交付空库给编辑器。
   const { useMaterialLibrary } = await ssrServer.ssrLoadModule("/src/features/materials/useMaterialLibrary.js");

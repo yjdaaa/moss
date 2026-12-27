@@ -1,14 +1,44 @@
-.m-tools-loading { display: grid; place-items: center; min-height: 40vh; }
-.m-tools-note, .m-close-choice small, .m-close-remember {
+/* ============================================================
+   全局辅助弹窗与下拉菜单（Auth / CloseConfirm / BootError / VoiceDeviceAllow / SelectMenu）
+   仅使用 --m-* 令牌（无颜色字面量、无非令牌字号或圆角、无 backdrop-filter）。
+   ============================================================ */
+
+.m-tools-loading {
+  display: grid;
+  place-items: center;
+  min-height: 40vh;
+}
+
+.m-tools-note,
+.m-close-choice small,
+.m-close-remember {
   font-size: var(--m-fs-14);
   color: var(--m-muted);
   line-height: 1.55;
 }
-.m-tools-note { margin: 0 0 14px; }
-.m-tools-dialog .m-sb { grid-template-columns: 44px minmax(0,1fr) 44px; }
-.m-tools-dialog .m-sb-title { text-align: center; overflow-wrap: anywhere; }
-.m-tools-dialog .m-sb-right button { width: 44px; height: 44px; }
-.m-tools-dialog .m-sf .m-btn { min-height: 44px; }
+
+.m-tools-note {
+  margin: 0 0 14px;
+}
+
+.m-tools-dialog .m-sb {
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+}
+
+.m-tools-dialog .m-sb-title {
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.m-tools-dialog .m-sb-right button {
+  width: 44px;
+  height: 44px;
+}
+
+.m-tools-dialog .m-sf .m-btn {
+  min-height: 44px;
+}
+
 .m-boot-error {
   padding: 14px;
   margin-bottom: 16px;
@@ -18,7 +48,9 @@
   color: var(--m-ink);
   border-radius: var(--m-r-ctl);
 }
-.m-close-choice, .m-close-remember {
+
+.m-close-choice,
+.m-close-remember {
   display: flex;
   gap: 12px;
   align-items: center;
@@ -27,98 +59,425 @@
   margin-block: 6px;
   border-radius: var(--m-r-ctl);
 }
-.m-close-choice { background: var(--m-fill); font-size: var(--m-fs-16); color: var(--m-ink); }
-.m-close-choice small { display: block; margin-top: 4px; }
-.m-close-choice:has(:checked) { box-shadow: inset 0 0 0 2px var(--m-acc); }
-.m-tools-dialog input:is([type="checkbox"],[type="radio"]) { width: 18px; height: 18px; flex: none; accent-color: var(--m-acc); }
-.m-allow-actions, .m-allow-body .voice-device-allow-queue-nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.m-allow-body { display: grid; gap: 12px; overflow-wrap: anywhere; }
-.m-allow-body > * { min-width: 0; }
-.m-allow-body .m-tools-note { margin: 0; }
-.m-allow-body .voice-device-allow-queue {
+
+.m-close-choice {
+  background: var(--m-fill);
+  font-size: var(--m-fs-16);
+  color: var(--m-ink);
+}
+
+.m-close-choice small {
+  display: block;
+  margin-top: 4px;
+}
+
+.m-close-choice:has(:checked) {
+  box-shadow: inset 0 0 0 2px var(--m-acc);
+}
+
+.m-tools-dialog input:is([type="checkbox"], [type="radio"]) {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--m-acc);
+}
+
+/* ---------- 小智新设备接入确认弹窗（VoiceDeviceAllowModal） ---------- */
+.m-allow-actions,
+.m-allow-queue-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.m-allow-body {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.m-allow-body > * {
+  min-width: 0;
+}
+
+.m-allow-body .m-tools-note {
+  margin: 0;
+}
+
+.m-allow-queue {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px;
+  padding: 10px 12px;
   color: var(--m-ink);
   background: var(--m-surface-2);
   border: 1px solid var(--m-line);
   border-radius: var(--m-r-ctl);
 }
-.m-allow-body .voice-device-allow-verify {
+
+.m-allow-queue-label {
+  font-size: var(--m-fs-14);
+  color: var(--m-ink-2);
+}
+
+.m-allow-queue-label b {
+  color: var(--m-ink);
+}
+
+.m-allow-verify {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   background: var(--m-amber-soft);
   color: var(--m-amber-ink);
   border: 1px solid var(--m-amber-line);
   border-radius: var(--m-r-ctl);
-  padding: 12px;
+  padding: 10px 12px;
+  font-size: var(--m-fs-14);
+  font-weight: 600;
+  line-height: 1.45;
 }
-.m-allow-body .voice-device-allow-kv {
-  background: var(--m-fill);
-  border: none;
-  border-radius: var(--m-r-card);
-  padding: 14px;
-  margin: 0;
-  color: var(--m-ink);
+
+.m-allow-verify svg {
+  flex: none;
+  margin-top: 2px;
 }
-.m-allow-body .voice-device-allow-kv dd { min-width: 0; overflow-wrap: anywhere; color: var(--m-ink); }
-.m-allow-body .voice-device-allow-kv dt, .m-allow-body .voice-muted { color: var(--m-muted); }
-.m-allow-body .voice-device-allow-input {
-  width: 100%;
-  min-height: 44px;
+
+.m-allow-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
   border-radius: var(--m-r-ctl);
-  background: var(--m-fill);
+  background: var(--m-surface-2);
+  border: 1px solid var(--m-line);
+  color: var(--m-ink);
+  font-size: var(--m-fs-14);
+  line-height: 1.5;
+}
+
+.m-allow-status-ok {
+  background: var(--m-green-soft);
+  border-color: var(--m-green-line);
+  color: var(--m-green-ink);
+}
+
+.m-allow-status svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.m-allow-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.m-allow-status-body span {
+  font-size: var(--m-fs-13);
+  color: var(--m-ink-2);
+}
+
+.m-allow-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 14px;
+  background: var(--m-surface-2);
+  border-radius: var(--m-r-card);
+  padding: 12px 14px;
+  margin: 0;
+  font-size: var(--m-fs-14);
   color: var(--m-ink);
 }
-.m-allow-body .voice-device-allow-check { display: flex; min-height: 44px; gap: 10px; align-items: flex-start; }
-.m-allow-body .voice-device-allow-check-text { min-width: 0; white-space: normal; }
-.m-ui .m-allow-reject { background: transparent; color: var(--m-red-ink); border: 1px solid currentColor; }
-.m-device-request .m-sb-title span { display: block; line-height: 32px; overflow: hidden; text-overflow: ellipsis; }
-.m-device-request button { min-width: 44px; min-height: 44px; }
+
+.m-allow-kv dt {
+  color: var(--m-muted);
+  font-size: var(--m-fs-13);
+  white-space: nowrap;
+}
+
+.m-allow-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--m-ink);
+}
+
+.m-allow-mac-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.m-allow-copy {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: var(--m-fs-12);
+}
+
+.m-allow-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.m-allow-label {
+  display: block;
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  color: var(--m-ink-2);
+}
+
+.m-allow-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  color: var(--m-ink);
+  font-size: var(--m-fs-15);
+}
+
+.m-allow-input:focus {
+  box-shadow: 0 0 0 2px var(--m-acc);
+}
+
+.m-allow-input::placeholder {
+  color: var(--m-muted);
+}
+
+.m-allow-check {
+  display: flex;
+  min-height: 44px;
+  gap: 10px;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.m-allow-check input {
+  margin-top: 3px;
+}
+
+.m-allow-check-text {
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: var(--m-fs-14);
+  line-height: 1.45;
+  color: var(--m-ink-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.m-allow-note {
+  margin: 0;
+  font-size: var(--m-fs-13);
+  line-height: 1.5;
+  color: var(--m-muted);
+}
+
+.m-ui .m-allow-reject {
+  background: transparent;
+  color: var(--m-red-ink);
+  border: 1px solid currentColor;
+}
+
+@media (hover: hover) {
+  .m-ui .m-allow-reject:hover:not(:disabled) {
+    background: var(--m-red-soft);
+  }
+}
+
+.m-device-request .m-sb-title span {
+  display: block;
+  line-height: 32px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-device-request .m-sf button,
+.m-device-request .m-sb-right button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* ---------- 全局 <select> 下拉浮层（ObsidianSelectHost） ---------- */
+@keyframes mSelectPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mSelectPopInUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .m-ui.m-select-menu {
   position: fixed;
+  z-index: var(--m-z-pop);
+  display: flex;
+  flex-direction: column;
   padding: 6px;
   background: var(--m-surface);
   color: var(--m-ink);
   border: 1px solid var(--m-line);
   box-shadow: var(--m-pop-sh);
   border-radius: var(--m-r-pop);
-  z-index: var(--m-z-pop);
-  overflow-y: auto;
+  overflow: hidden;
+  animation: mSelectPopIn var(--m-dur-fast) var(--m-ease);
 }
-.m-select-menu .ob-select-option {
-  color: var(--m-ink);
-  font-size: var(--m-fs-15);
-  min-height: 44px;
-  background: transparent;
-  border-radius: var(--m-r-in);
-}
-.m-select-menu .ob-select-option:is(.is-active,:hover) { background: var(--m-fill); }
-.m-select-menu .ob-select-option.is-selected, .m-select-menu .ob-select-option-check { color: var(--m-acc); }
-.m-select-menu .ob-select-group-label { background: var(--m-surface); color: var(--m-muted); }
-html.is-phone .m-device-request .m-sf { padding: 12px; }
-html.is-phone .m-allow-actions .m-btn { padding-inline: 10px; }
 
-/* 复用的设备读数和表单仍引用旧色值，在各工具内跟随当前主题。 */
-:is(.m-advanced-detail, .m-camera, .m-twin-tools, .m-select-menu, .m-tools-dialog, .m-device-request) {
-  --ob-ink: var(--m-ink);
-  --ob-ink-2: var(--m-ink-2);
-  --ob-ink-3: var(--m-muted);
-  --ob-raise: var(--m-fill);
-  --ob-raise-2: var(--m-fill-2);
-  --ob-panel: var(--m-surface);
-  --ob-panel-2: var(--m-surface);
-  --ob-well: var(--m-surface-2);
-  --ob-line: var(--m-line);
-  --ob-line-2: var(--m-line);
-  --ob-accent-2: var(--m-acc);
-  --ob-accent-bg: var(--m-sel);
-  --ob-red: var(--m-red-ink);
-  --ob-amber: var(--m-amber-ink);
-  --ob-green: var(--m-green-ink);
-  --ink: var(--m-ink);
-  --ink-dim: var(--m-ink-2);
-  --ink-faint: var(--m-muted);
+.m-ui.m-select-menu[data-upward="true"] {
+  animation-name: mSelectPopInUp;
 }
-.m-ui.m-select-menu .ob-select-option.is-selected .ob-select-option-title { color: var(--m-acc); }
+
+.m-select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: inherit;
+}
+
+.m-select-group-label {
+  padding: 6px 10px 4px;
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  color: var(--m-muted);
+  background: var(--m-surface);
+  user-select: none;
+  pointer-events: none;
+}
+
+.m-select-group-label:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--m-r-in);
+  background: transparent;
+  color: var(--m-ink);
+  font-size: var(--m-fs-14);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+}
+
+.m-select-option:is(.is-active, :hover):not(:disabled) {
+  background: var(--m-fill);
+}
+
+.m-select-option.is-selected {
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+  font-weight: 600;
+}
+
+.m-select-option:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.m-select-option-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.m-select-option-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-select-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  line-height: 1.4;
+  background: var(--m-fill);
+  color: var(--m-muted);
+  white-space: nowrap;
+}
+
+.m-select-badge--accent {
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+}
+
+.m-select-badge--ok {
+  background: var(--m-green-soft);
+  color: var(--m-green-ink);
+}
+
+.m-select-badge--warn {
+  background: var(--m-amber-soft);
+  color: var(--m-amber-ink);
+}
+
+.m-select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--m-acc);
+}
+
+html.is-phone .m-select-option {
+  min-height: 44px;
+  font-size: var(--m-fs-15);
+}
+
+html.is-phone .m-device-request .m-sf {
+  padding: 12px;
+}
+
+html.is-phone .m-allow-actions .m-btn {
+  padding-inline: 10px;
+}

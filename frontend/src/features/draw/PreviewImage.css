@@ -1,0 +1,112 @@
+/* 创作画板刀路 / 素材预览图（PreviewImage）新样式 */
+
+.m-preview-box {
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-card);
+  background: var(--m-pv);
+  padding: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.m-preview-title {
+  margin: 0 0 8px;
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  color: var(--m-ink-2);
+}
+
+.m-preview-box img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 260px;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--m-r-in);
+  background: #ffffff;
+}
+
+.m-preview-empty {
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  padding: 12px 0;
+  text-align: center;
+}
+
+.m-preview-box.is-stale img {
+  opacity: 0.55;
+  filter: grayscale(0.35);
+}
+
+.m-preview-box.is-stale .m-preview-title {
+  color: var(--m-amber-ink);
+}
+
+/* 矢量 / 轮廓刀路图是透明底青色发光线：固定深底以保证亮线在浅色主题下依然清晰 */
+.preview-box--dark {
+  background: #121216;
+  border-color: var(--m-line);
+  padding: 10px;
+}
+
+.preview-box--dark .m-preview-title {
+  color: #d4d4d8;
+}
+
+.preview-box--dark img { background: transparent; max-height: 320px; filter: none; }
+
+/* 光栅扫描的黑白位图（白底黑点）反成黑底白点 */
+.preview-box--dark.is-invert img {
+  background: #ffffff;
+  filter: invert(1);
+}
+
+.preview-box--dark .m-preview-empty {
+  padding: 36px 8px;
+  color: #9a9aa3;
+}
+
+.m-preview-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--m-line);
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.preview-box--dark .m-preview-legend {
+  border-top-color: rgba(255, 255, 255, 0.12);
+  color: #b4b4bd;
+}
+
+.m-preview-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.m-preview-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.m-preview-swatch.is-image {
+  background: #8c8c96;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.m-preview-swatch.is-engrave {
+  background: #1971c2;
+}
+
+.m-preview-swatch.is-cut {
+  background: #e03131;
+}

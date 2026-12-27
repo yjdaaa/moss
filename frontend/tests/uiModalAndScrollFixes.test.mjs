@@ -155,7 +155,7 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
   );
   assert.match(
     selectSrc,
-    /className="ob-select-group-label"/,
+    /className="[^"]*\bob-select-group-label\b[^"]*"/,
     "ObsidianSelectHost 须渲染 <optgroup> 分组小标题，避免本地音色语种与方言分组在浮层中丢失",
   );
 
@@ -483,17 +483,17 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     // C1 防冒认提示出现在设备信息 <dl> 上方
     assert.ok(allowModalHtml.includes(ANTI_SPOOF_PROMPT_TEXT), "须包含防冒认核对提示");
     assert.ok(
-      allowModalHtml.indexOf('id="voice-device-allow-verify-tip"') < allowModalHtml.indexOf('class="approval-kv'),
+      allowModalHtml.indexOf('id="voice-device-allow-verify-tip"') < allowModalHtml.indexOf('id="voice-device-allow-kv"'),
       "防冒认提示须排在设备信息列表上方",
     );
     // C2 型号标题、等宽 MAC + 复制按钮、首次出现 / 最近来访相对时间
     assert.match(allowModalHtml, /id="voice-device-allow-heading">lichuang-dev</);
     assert.match(allowModalHtml, /发现小智设备请求连接/);
-    assert.match(allowModalHtml, /<code class="mono" id="voice-device-allow-mac">aa:bb:01<\/code>/);
+    assert.match(allowModalHtml, /<code class="m-mono" id="voice-device-allow-mac">aa:bb:01<\/code>/);
     assert.match(allowModalHtml, /id="voice-device-allow-copy-mac"/);
     assert.match(allowModalHtml, /id="voice-device-allow-seen"[^>]*>5 分钟前 \/ 刚刚</);
     // C3 可切换队列（第 1 / 2 台，上一台禁用、下一台可点）及草稿回显
-    assert.match(allowModalHtml, /第 <b class="mono">1<\/b> \/ <b class="mono">2<\/b> 台待允许设备/);
+    assert.match(allowModalHtml, /第 <b class="m-mono">1<\/b> \/ <b class="m-mono">2<\/b> 台待允许设备/);
     assert.match(allowModalHtml, /id="voice-device-allow-prev"[^>]*disabled=""/);
     assert.doesNotMatch(allowModalHtml, /id="voice-device-allow-next"[^>]*disabled/);
     assert.match(allowModalHtml, /id="voice-device-allow-name"[^>]*value="工作台小智草稿"/);
@@ -510,7 +510,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
       }),
     );
     assert.match(secondModalHtml, /id="voice-device-allow-heading">书桌小智</);
-    assert.match(secondModalHtml, /第 <b class="mono">2<\/b> \/ <b class="mono">2<\/b> 台待允许设备/);
+    assert.match(secondModalHtml, /第 <b class="m-mono">2<\/b> \/ <b class="m-mono">2<\/b> 台待允许设备/);
     assert.doesNotMatch(secondModalHtml, /id="voice-device-allow-prev"[^>]*disabled/);
     assert.match(secondModalHtml, /id="voice-device-allow-next"[^>]*disabled=""/);
     assert.match(secondModalHtml, /id="voice-device-allow-name"[^>]*value="书桌小智"/);

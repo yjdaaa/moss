@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { fetchPreviewBlobUrl } from "../../api/client.js";
 import { isRemoteMode, readAuthToken, resolveApiUrl } from "../../shared/api/authSession.js";
+import "./PreviewImage.css";
 
 // 创意画板预览图。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）
 
@@ -43,24 +44,24 @@ export function PreviewImage({
   const src = needsAuthBlob ? blobUrl : (url ? resolveApiUrl(url) : "");
   return (
     <div
-      className={`preview-box${stale ? " is-stale" : ""}${tone === "dark" ? " preview-box--dark" : ""}${
+      className={`m-preview-box preview-box${stale ? " is-stale" : ""}${tone === "dark" ? " preview-box--dark" : ""}${
         tone === "dark" && invert ? " is-invert" : ""
       }`}
     >
-      {title ? <div className="preview-title">{title}{stale && src ? "（旧图 · 需重新生成）" : ""}</div> : null}
-      {src ? <img src={src} alt={title || "刀路预览"} /> : <div className="preview-empty">{empty}</div>}
+      {title ? <div className="m-preview-title">{title}{stale && src ? "（旧图 · 需重新生成）" : ""}</div> : null}
+      {src ? <img src={src} alt={title || "刀路预览"} /> : <div className="m-preview-empty">{empty}</div>}
       {layered && src ? (
-        <div className="preview-legend" id="draw-preview-legend" aria-label="多图层刀路图例">
-          <span className="preview-legend-item">
-            <i className="preview-legend-swatch is-image" aria-hidden="true" />
+        <div className="m-preview-legend" id="draw-preview-legend" aria-label="多图层刀路图例">
+          <span className="m-preview-legend-item">
+            <i className="m-preview-swatch is-image" aria-hidden="true" />
             <span>灰色：图片雕刻</span>
           </span>
-          <span className="preview-legend-item">
-            <i className="preview-legend-swatch is-engrave" aria-hidden="true" />
+          <span className="m-preview-legend-item">
+            <i className="m-preview-swatch is-engrave" aria-hidden="true" />
             <span>蓝色：线条雕刻</span>
           </span>
-          <span className="preview-legend-item">
-            <i className="preview-legend-swatch is-cut" aria-hidden="true" />
+          <span className="m-preview-legend-item">
+            <i className="m-preview-swatch is-cut" aria-hidden="true" />
             <span>红色：切割</span>
           </span>
         </div>

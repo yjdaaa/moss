@@ -136,7 +136,7 @@ export function DialogEstop() {
     });
     // 顶栏换行、侧栏收起都会挪动急停
     const sizes = new ResizeObserver(schedule);
-    for (const el of document.querySelectorAll(".ob-top, .ob-side, .m-top, [data-estop-anchor], #nav-estop")) sizes.observe(el);
+    for (const el of document.querySelectorAll(".m-top, [data-estop-anchor], #nav-estop")) sizes.observe(el);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
     document.addEventListener("transitionend", schedule, true);
@@ -161,11 +161,11 @@ export function DialogEstop() {
   }, []);
 
   if (!box) return null;
-  const { isNewUi, label, ...boxStyle } = box;
+  const { isNewUi: _isNewUi, label, ...boxStyle } = box;
   return createPortal(
     <button
       type="button"
-      className={isNewUi ? "m-ui m-estop m-dialog-estop" : "ob-estop app-dialog-estop"}
+      className="m-ui m-estop m-dialog-estop"
       id={PROXY_ID}
       data-estop="true"
       tabIndex={-1}

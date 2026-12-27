@@ -334,7 +334,7 @@ export function VoiceDeviceAllowModal({
   const modalOpen = Boolean(queue.current || allowFeedback);
   if (!modalOpen) {
     return statusAnnouncement ? (
-      <div className="voice-device-allow-sr-status" role="status" aria-live="polite">
+      <div className="m-sr-only" role="status" aria-live="polite">
         {statusAnnouncement}
       </div>
     ) : null;
@@ -575,7 +575,7 @@ function VoiceDeviceAllowModalDialog({
             >
               {busyAction === "reject" ? (
                 <>
-                  <Loader2 size={14} className="spin" aria-hidden="true" />
+                  <Loader2 size={14} className="m-spin" aria-hidden="true" />
                   <span>正在拒绝…</span>
                 </>
               ) : (
@@ -601,7 +601,7 @@ function VoiceDeviceAllowModalDialog({
               </>
             ) : busyAction === "allow" ? (
               <>
-                <Loader2 size={14} className="spin" aria-hidden="true" />
+                <Loader2 size={14} className="m-spin" aria-hidden="true" />
                 <span>正在允许…</span>
               </>
             ) : (
@@ -617,14 +617,14 @@ function VoiceDeviceAllowModalDialog({
       <div className="m-allow-body">
         <p className="m-tools-note">{allowFeedback ? "已允许" : "发现小智设备请求连接"}</p>
         {!allowFeedback && queue.total > 1 && (
-          <div className="voice-device-allow-queue" id="voice-device-allow-queue">
-            <span className="voice-device-allow-queue-label">
-              第 <b className="mono">{queue.index + 1}</b> / <b className="mono">{queue.total}</b> 台待允许设备
+          <div className="m-allow-queue" id="voice-device-allow-queue">
+            <span className="m-allow-queue-label">
+              第 <b className="m-mono">{queue.index + 1}</b> / <b className="m-mono">{queue.total}</b> 台待允许设备
             </span>
-            <div className="voice-device-allow-queue-nav">
+            <div className="m-allow-queue-nav">
               <button
                 type="button"
-                className="m-btn m-btn-sec voice-device-allow-queue-btn"
+                className="m-btn m-btn-sec m-btn-sm m-allow-queue-btn"
                 id="voice-device-allow-prev"
                 disabled={busy || !queue.hasPrev}
                 onClick={() =>
@@ -636,7 +636,7 @@ function VoiceDeviceAllowModalDialog({
               </button>
               <button
                 type="button"
-                className="m-btn m-btn-sec voice-device-allow-queue-btn"
+                className="m-btn m-btn-sec m-btn-sm m-allow-queue-btn"
                 id="voice-device-allow-next"
                 disabled={busy || !queue.hasNext}
                 onClick={() =>
@@ -652,20 +652,20 @@ function VoiceDeviceAllowModalDialog({
 
         {allowFeedback ? (
           <div
-            className="voice-hint voice-hint--ok voice-device-allow-status"
+            className="m-allow-status m-allow-status-ok"
             id="voice-device-allow-status"
             role="status"
             aria-live="polite"
           >
             <CheckCircle2 size={16} aria-hidden="true" />
-            <div className="voice-device-allow-status-body">
+            <div className="m-allow-status-body">
               <b>{ALLOW_SUCCESS_HEADLINE}</b>
               <span>{ALLOW_SUCCESS_DETAIL}</span>
             </div>
           </div>
         ) : statusAnnouncement ? (
           <div
-            className="voice-hint voice-device-allow-status"
+            className="m-allow-status"
             id="voice-device-allow-status"
             role="status"
             aria-live="polite"
@@ -676,7 +676,7 @@ function VoiceDeviceAllowModalDialog({
 
         {!allowFeedback && (
           <div
-            className="voice-hint voice-hint--warn voice-device-allow-verify"
+            className="m-allow-verify"
             id="voice-device-allow-verify-tip"
           >
             <AlertTriangle size={15} aria-hidden="true" />
@@ -684,15 +684,15 @@ function VoiceDeviceAllowModalDialog({
           </div>
         )}
 
-        <dl className="approval-kv voice-device-allow-kv">
+        <dl className="m-allow-kv" id="voice-device-allow-kv">
           <dt>设备编号</dt>
-          <dd className="voice-device-allow-mac-row">
-            <code className="mono" id="voice-device-allow-mac">
+          <dd className="m-allow-mac-row">
+            <code className="m-mono" id="voice-device-allow-mac">
               {activeDevice.device_id}
             </code>
             <button
               type="button"
-              className="m-btn m-btn-sec voice-device-allow-copy"
+              className="m-btn m-btn-sec m-btn-sm m-allow-copy"
               id="voice-device-allow-copy-mac"
               onClick={handleCopyMac}
               aria-label={`复制设备编号 ${activeDevice.device_id}`}
@@ -707,7 +707,7 @@ function VoiceDeviceAllowModalDialog({
           {activeDevice.last_ip && (
             <>
               <dt>局域网地址</dt>
-              <dd className="mono">{activeDevice.last_ip}</dd>
+              <dd className="m-mono">{activeDevice.last_ip}</dd>
             </>
           )}
           <dt>首次出现 / 最近来访</dt>
@@ -718,14 +718,14 @@ function VoiceDeviceAllowModalDialog({
 
         {!allowFeedback && (
           <>
-            <div className="voice-device-allow-field">
-              <label htmlFor="voice-device-allow-name" className="voice-device-allow-label">
+            <div className="m-allow-field">
+              <label htmlFor="voice-device-allow-name" className="m-allow-label">
                 设备备注名称（可选，方便区分多台小智）
               </label>
               <input
                 ref={nameInputRef}
                 type="text"
-                className="text-input voice-device-allow-input"
+                className="m-allow-input"
                 id="voice-device-allow-name"
                 maxLength={32}
                 value={activeDraft.nameDraft}
@@ -746,7 +746,7 @@ function VoiceDeviceAllowModalDialog({
             </div>
 
             {!alreadyAutoAllow && (
-              <label className="voice-check voice-device-allow-check" id="voice-device-allow-auto-label">
+              <label className="m-allow-check" id="voice-device-allow-auto-label">
                 <input
                   type="checkbox"
                   id="voice-device-allow-auto-all"
@@ -759,13 +759,13 @@ function VoiceDeviceAllowModalDialog({
                     );
                   }}
                 />
-                <span className="voice-device-allow-check-text" id="voice-device-allow-auto-text">
+                <span className="m-allow-check-text" id="voice-device-allow-auto-text">
                   以后自动允许局域网内新小智设备连接（免弹窗，仅建议在家庭或工作室网络开启）
                 </span>
               </label>
             )}
 
-            <p className="voice-muted" id="voice-device-allow-desc" style={{ margin: 0 }}>
+            <p className="m-allow-note" id="voice-device-allow-desc">
               允许后将永久记住这台设备，直接唤醒小智即可对话（常连模式需重启设备生效）；免重启接通时，拍照识图要等设备下次重启后才可用。
             </p>
           </>

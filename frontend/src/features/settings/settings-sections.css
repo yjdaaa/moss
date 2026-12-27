@@ -1,0 +1,133 @@
+/* 设置页子分区（PhoneLinkSection / ExportSettingsSection）新样式：仅使用 --m-* 令牌 */
+
+.m-settings-card {
+  padding: 14px 16px;
+}
+
+.m-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.m-settings-desc {
+  font-size: var(--m-fs-13);
+  line-height: 1.55;
+  color: var(--m-muted);
+}
+
+.m-settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-settings-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+.m-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.m-settings-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  color: var(--m-ink);
+  font-size: var(--m-fs-14);
+}
+
+.m-settings-input:focus {
+  box-shadow: 0 0 0 2px var(--m-acc);
+}
+
+.m-settings-input::placeholder {
+  color: var(--m-muted);
+}
+
+.m-settings-input--pin {
+  max-width: 220px;
+}
+
+.m-settings-address-box,
+.m-export-path-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--m-r-in);
+  background: var(--m-surface-2);
+}
+
+.m-settings-address-label {
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.m-settings-address-val {
+  font-size: var(--m-fs-15);
+  font-weight: 600;
+  color: var(--m-ink);
+  overflow-wrap: anywhere;
+}
+
+.m-settings-hint {
+  font-size: var(--m-fs-12);
+  line-height: 1.5;
+  color: var(--m-muted);
+}
+
+.m-settings-status-ok {
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  color: var(--m-green-ink);
+}
+
+.m-phone-code-display {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border-radius: var(--m-r-in);
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+  font-size: var(--m-fs-22);
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.m-settings-danger-btn {
+  color: var(--m-red-ink);
+}
+
+@media (hover: hover) {
+  .m-settings-danger-btn:hover:not(:disabled) {
+    background: var(--m-red-soft);
+    color: var(--m-red-ink);
+  }
+}
+
+html.is-phone .m-settings-input {
+  min-height: 44px;
+  font-size: var(--m-fs-16);
+}
+
+html.is-phone .m-settings-row .m-btn {
+  min-height: 44px;
+}
