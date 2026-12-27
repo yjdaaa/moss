@@ -1,20 +1,56 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { listRequiredAgentModules } from "../check-repo-hygiene.mjs";
 
 const slash = (s) => s.replaceAll("\\", "/");
 const rule = /^(AGENTS|CLAUDE)\.md$/i;
 
-export function locate(root, cwd, modules, file) {
-  if (typeof file !== "string") return;
-  const absolute = resolve(cwd, slash(file));
-  let path = slash(relative(root, absolute));
-  // macOS 临时目录等可能同时以符号链接和真实路径出现。
-  if (path.startsWith("../")) {
-    try { path = slash(relative(root, join(realpathSync(dirname(absolute)), basename(absolute)))); }
-    catch { return; }
+function commonDir(cwd) {
+  const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+    cwd, encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined },
+  });
+  return realpathSync(resolve(cwd, common.trimEnd()));
+}
+
+// 从文件所在目录向上找最近的检出，兼容尚未创建的文件和嵌套仓库。
+// 只有遇到其他检出时才调用 Git，按公共目录判断归属，不猜工作树目录名。
+export function moduleLocator(root, modules) {
+  const trees = new Map([[root, root]]);
+  const lists = new Map([[root, modules]]);
+  let common;
+  function treeOf(dir) {
+    if (trees.has(dir)) return trees.get(dir);
+    let tree;
+    if (existsSync(join(dir, ".git"))) {
+      common ??= commonDir(root);
+      if (commonDir(dir) === common) tree = dir;
+    } else if (dirname(dir) !== dir) {
+      tree = treeOf(dirname(dir));
+    }
+    trees.set(dir, tree);
+    return tree;
   }
-  const dir = modules.find((m) => path.startsWith(m + "/"));
-  if (dir) return { dir, rules: rule.test(path.slice(dir.length + 1)) };
+  return (cwd, file) => {
+    if (typeof file !== "string") return;
+    const absolute = resolve(cwd, slash(file));
+    const tree = treeOf(dirname(absolute));
+    if (!tree) return;
+    if (!lists.has(tree)) lists.set(tree, listRequiredAgentModules(tree).sort((a, b) => b.length - a.length));
+    const path = slash(relative(tree, absolute));
+    const dir = lists.get(tree).find((m) => path.startsWith(m + "/"));
+    if (dir) return { tree, dir, rules: rule.test(path.slice(dir.length + 1)) };
+  };
+}
+
+// Antigravity 的 transcript 把单个参数再次 JSON 编码，钩子输入也兼容未编码的值。
+export function argument(value) {
+  if (typeof value === "string" && value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value); } catch { /* 保留命令本身的引号 */ }
+  }
+  return value;
 }
 
 function patchFiles(patch) {
@@ -119,61 +155,100 @@ export function targets(name, args, cwd, root) {
   switch (name) {
     case "Edit": case "Write": case "MultiEdit": case "NotebookEdit":
     case "edit_file": case "write_file":
-      return [value(args.file_path ?? args.notebook_path ?? args.Path)];
+      return [value(args.file_path ?? args.notebook_path ?? argument(args.Path))];
     case "apply_patch": {
       const paths = patchFiles(value(args.command));
       if (!paths.length) throw Error();
       return paths;
     }
     case "Bash": case "run_command": case "PowerShell":
-      return shellWrites(value(args.command ?? args.CommandLine), cwd, root);
+      return shellWrites(value(args.command ?? argument(args.CommandLine)), cwd, root);
     case "Read": case "read_file": return [];
     default: throw Error();
   }
 }
 
-export function readModules(transcript, root, cwd, modules, claude) {
+function reader(cwd, claude, locate) {
   const seen = new Set();
   function read(path, auto = false, base = cwd) {
-    const item = locate(root, base, modules, path);
+    if (typeof path !== "string" || (!auto && !/(AGENTS|CLAUDE)\.md$/i.test(path))) return;
+    const item = locate(base, path);
     if (item && (item.rules || (auto && claude))) seen.add(item.dir);
   }
-  function visit(event) {
-    if (!event || typeof event !== "object") return;
-    if (Array.isArray(event)) return event.forEach(visit);
-    if (event.role === "user" || event.type === "user") return;
-    const name = event.tool_name ?? event.name;
-    let args = event.tool_input ?? event.input ?? event.args ?? event.arguments;
-    if (typeof args === "string") {
-      try { args = JSON.parse(args); } catch { return; }
-    }
-    if (name === "Read" || name === "read_file" || name === "view_file") {
-      read(args?.file_path ?? args?.Path ?? args?.AbsolutePath, true);
-    }
-    if (["Bash", "exec_command", "shell_command", "run_command", "PowerShell"].includes(name)) {
-      const cmd = args?.command ?? args?.cmd ?? args?.CommandLine;
-      if (typeof cmd === "string") {
-        let base = args.workdir ?? cwd;
-        for (const [tool, ...paths] of commands(cmd)) {
-          if (tool === "cd" && paths[0]) base = resolve(base, slash(paths[0]));
-          if (/^(cat|head|tail|less|more|sed|awk|type|Get-Content|gc|bat)$/.test(tool)
-              && !paths.some((arg) => typeof arg === "string" && arg.startsWith("-i"))) {
-            for (const path of paths) {
-              if (path === redirect) break;
-              read(path, false, base);
-            }
-          }
+  function shell(cmd, base = cwd) {
+    if (typeof cmd !== "string") return;
+    for (const [tool, ...paths] of commands(cmd)) {
+      if (tool === "cd" && typeof paths[0] === "string") base = resolve(base, slash(paths[0]));
+      if (/^(cat|head|tail|less|more|sed|awk|type|Get-Content|gc|bat)$/.test(tool)
+          && !paths.some((arg) => typeof arg === "string" && arg.startsWith("-i"))) {
+        for (const path of paths) {
+          if (path === redirect) break;
+          read(path, false, base);
         }
       }
     }
-    if (claude && event.type === "nested_memory") read(event.path ?? event.content?.path);
-    for (const key of ["payload", "message", "content", "toolCall", "toolCalls", "attachment", "functionCall"]) {
-      visit(event[key]);
+  }
+  function visit(event) {
+    if (!event || typeof event !== "object" || event.role === "user" || event.type === "user") return;
+    if (Array.isArray(event)) return event.forEach(visit);
+    if (event.type === "event_msg" && event.payload?.type === "item_completed") {
+      const item = event.payload.item;
+      if (item?.type !== "CommandExecution" || item.status !== "completed" || item.exit_code !== 0
+          || !Array.isArray(item.command)) return;
+      let base = item.cwd || cwd;
+      if (base.startsWith("file:")) {
+        try { base = fileURLToPath(base); } catch { return; }
+      }
+      shell(item.command.at(-1), base);
+    }
+    if (event.type === "PLANNER_RESPONSE" && Array.isArray(event.tool_calls)) {
+      for (const { name, args } of event.tool_calls) {
+        if (name === "read_file") read(argument(args?.Path));
+        if (name === "run_command") shell(argument(args?.CommandLine), argument(args?.Cwd) || cwd);
+      }
+    }
+    if (!claude) return;
+    if (event.name === "Read") read(event.input?.file_path, true);
+    if (event.name === "Bash" || event.name === "PowerShell") shell(event.input?.command);
+    if (event.type === "nested_memory") read(event.path ?? event.content?.path);
+    for (const key of ["message", "content", "attachment"]) visit(event[key]);
+  }
+  function consume(transcript) {
+    for (const line of transcript.split("\n")) {
+      if (!/AGENTS\.md|CLAUDE\.md/i.test(line) && !(claude && line.includes('"Read"'))) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; } // 末行可能正在写入
+      visit(event);
     }
   }
-  for (const line of transcript.split("\n")) {
-    if (!/AGENTS\.md|CLAUDE\.md/i.test(line) && !(claude && line.includes('"Read"'))) continue;
-    try { visit(JSON.parse(line)); } catch { /* 忽略尚未写完的行 */ }
-  }
+  return { consume, seen };
+}
+
+export function readModules(transcript, root, cwd, modules, claude) {
+  const { consume, seen } = reader(cwd, claude, moduleLocator(root, modules));
+  consume(transcript);
   return seen;
+}
+
+// 按完整 JSONL 行解码，避免 UTF-8 字符在块边界被截断。只保留当前未结束的一行。
+export function scanTranscript(path, root, cwd, modules, claude, wanted = [], locate = moduleLocator(root, modules)) {
+  const { consume, seen } = reader(cwd, claude, locate);
+  const fd = openSync(path, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let fragments = [];
+    let n;
+    while ((n = readSync(fd, buffer, 0, buffer.length, null))) {
+      const end = buffer.subarray(0, n).lastIndexOf(10) + 1;
+      if (end) {
+        const lines = buffer.subarray(0, end);
+        consume((fragments.length ? Buffer.concat([...fragments, lines]) : lines).toString());
+        if (wanted.length && wanted.every((dir) => seen.has(dir))) return seen;
+        fragments = [];
+      }
+      if (end < n) fragments.push(Buffer.from(buffer.subarray(end, n)));
+    }
+    if (fragments.length) consume(Buffer.concat(fragments).toString());
+    return seen;
+  } finally { closeSync(fd); }
 }

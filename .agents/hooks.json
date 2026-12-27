@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"import(require('node:url').pathToFileURL(require('node:child_process').execFileSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8',timeout:1500}).trimEnd()+'/scripts/agent-hooks/module-rules.mjs'))\" Antigravity",
+            "command": "node -e \"const p=require('node:child_process').execFileSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8',timeout:1500}).trimEnd()+'/scripts/agent-hooks/module-rules.mjs';if(require('node:fs').existsSync(p))import(require('node:url').pathToFileURL(p))\" Antigravity",
             "timeout": 10
           }
         ]

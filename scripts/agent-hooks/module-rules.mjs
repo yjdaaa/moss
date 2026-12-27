@@ -4,7 +4,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { homedir } from "node:os";
 import { listRequiredAgentModules } from "../check-repo-hygiene.mjs";
 import { agents, record, repository } from "./log.mjs";
-import { locate, readModules, targets } from "./paths.mjs";
+import { argument, moduleLocator, scanTranscript, targets } from "./paths.mjs";
 
 const deadline = Date.now() + 7000;
 const requested = process.argv.at(-1);
@@ -22,19 +22,20 @@ function identify(input) {
   if (!key || (input.hook_event_name ?? input.hookEventName ?? "PreToolUse") !== "PreToolUse") throw Error();
 }
 
-// 文件和命令解析隔离在工作线程，主线程即使遇到阻塞或超时仍可记录并放行。
+// 短命令和小记录直接处理，避免每个只读命令都启动工作线程。
 function inspect(input, root, claude) {
   const name = input.toolCall?.name ?? input.tool_name;
   const transcript = input.transcriptPath ?? input.transcript_path;
   const args = input.toolCall?.args ?? input.tool_input;
-  const cwd = resolve(input.cwd || process.cwd(), args?.workdir || args?.Cwd || ".");
+  const cwd = resolve(input.cwd || process.cwd(), args?.workdir || argument(args?.Cwd) || ".");
   const files = targets(name, args, cwd, root);
   if (files.length) {
     const dirs = listRequiredAgentModules(root).sort((a, b) => b.length - a.length);
+    const locate = moduleLocator(root, dirs);
     for (const file of files) {
-      const item = locate(root, cwd, dirs, file);
+      const item = locate(cwd, file);
       if (!item || item.rules || modules.has(item.dir)) continue;
-      const path = join(root, item.dir, "AGENTS.md");
+      const path = join(item.tree, item.dir, "AGENTS.md");
       modules.set(item.dir, null);
       if (!statSync(path).isFile()) throw Error();
       modules.set(item.dir, readFileSync(path, "utf8"));
@@ -42,14 +43,16 @@ function inspect(input, root, claude) {
     if (modules.size && transcript) {
       const path = resolve(cwd, transcript.replace(/^~[/\\]/, () => homedir() + "/"));
       const info = statSync(path, { throwIfNoEntry: false });
-      if (info && (!info.isFile() || info.size > 128 * 1024 * 1024)) throw Error();
-      if (info) return readModules(readFileSync(path, "utf8"), root, cwd, dirs, claude);
+      if (info && !info.isFile()) throw Error();
+      if (isMainThread && info?.size > 4 * 1024 * 1024) return null;
+      if (info) return scanTranscript(path, root, cwd, dirs, claude, [...modules.keys()], locate);
     }
   }
   return new Set();
 }
 
-function check(input, root) {
+// 长命令或大记录仍隔离到可终止的线程，超时由主线程记录并放行。
+function checkInWorker(input, root) {
   return new Promise((resolveCheck) => {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { input, root, claude: agent === "Claude" }, execArgv: [],
@@ -81,7 +84,8 @@ async function run() {
     const input = JSON.parse(raw);
     identify(input);
     clearTimeout(timer);
-    checked = await check(input, root);
+    const seen = raw.length <= 4096 && inspect(input, root, agent === "Claude");
+    checked = seen ? { modules, seen } : await checkInWorker(input, root);
   } catch { checked = null; }
   finally { clearTimeout(timer); }
   const reason = record(dir, agent ?? "未知", session, key, checked?.modules ?? modules, checked?.seen, deadline);

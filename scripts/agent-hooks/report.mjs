@@ -25,11 +25,13 @@ for (const agent of [...agents, "未知"]) {
   const recent = all.filter((row) => Date.parse(row.time) >= since);
   if (!recent.length && agent === "未知") continue;
   const modules = new Set();
+  let hasRead = false;
   let missed = 0, errors = 0;
   for (const { result } of recent) {
     if (result === "出错放行") errors++;
     if (typeof result !== "object") continue;
     if (Object.values(result).includes("出错放行")) errors++;
+    if (Object.values(result).includes("已读放行")) hasRead = true;
     const missing = Object.keys(result).filter((dir) => result[dir] === "漏读拦下");
     if (missing.length) missed++;
     for (const dir of missing) modules.add(dir);
@@ -37,6 +39,7 @@ for (const agent of [...agents, "未知"]) {
   console.log(agent + " 跑了 " + recent.length + " 次，漏读 " + missed + " 次，出错 " + errors +
     " 次，最近一次运行 " + (all.at(-1)?.time ?? "无记录"));
   if (modules.size) console.log("  漏读的模块有 " + [...modules].sort().join("、"));
+  if (missed >= 5 && !hasRead) console.log("  可能是对话记录格式变了，钩子认不出来。请回放一条确实读过模块规则的会话核对。");
   if (!recent.length) console.log("  可能没启用，请" + checks[agent] + "，确认能运行 node 和 git。");
 }
 if (damaged) console.log("无法解析的日志行数为 " + damaged);
