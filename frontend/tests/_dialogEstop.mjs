@@ -29,17 +29,8 @@ const preview = async (page) => {
   await page.locator("#draw-dock-send-btn:enabled").filter({ hasText: "开始雕刻" }).waitFor({ timeout: 8000 });
 };
 export const calculate = async (page) => {
-  await page.locator("#wb-select-material, select").filter({ hasText: "椴木" }).first().waitFor();
-  // 连接状态稍后才读回来，会让刚算好的刀路过期：过期就重算，直到稳定可发送
-  const ready = page.locator("#wb-btn-send:enabled");
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await page.waitForTimeout(300);
-    await page.getByRole("button", { name: /计算加工|重新生成轨迹/ }).first().click();
-    if (!(await ready.waitFor({ timeout: 3_000 }).then(() => true, () => false))) continue;
-    await page.waitForTimeout(400);
-    if (await ready.count()) return;
-  }
-  throw new Error("工作台刀路没有就绪");
+  await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+  await page.getByTestId("make-primary-btn").filter({ hasText: "开始雕刻" }).waitFor();
 };
 const openTwinSheet = (page) => page.locator('[data-testid="device-entry-twin-sheet"]').click();
 /** 等顶栏显示机器已连上再按急停；不等的话测到的是“没连机器”那条路。 */
@@ -153,17 +144,17 @@ export const CASES = [
     kept: async (page) => assert.match(await page.locator("#auth-code-input").inputValue(), /1234/),
   },
   {
-    name: "home-framing", path: "/?p=workbench", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    name: "home-framing", path: "/?p=workbench&tool=text", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
     open: async (page) => {
       await calculate(page);
-      await page.locator("#wb-btn-framing").dispatchEvent("click");
+      await page.getByTestId("make-framing-btn").dispatchEvent("click");
     },
   },
   {
-    name: "home-send", path: "/?p=workbench", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
+    name: "home-send", path: "/?p=workbench&tool=text", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
     open: async (page) => {
       await calculate(page);
-      await page.locator("#wb-btn-send").dispatchEvent("click");
+      await page.getByTestId("make-primary-btn").dispatchEvent("click");
     },
   },
   {
@@ -303,17 +294,19 @@ export async function runCase(env, item, kind, vpName, viewport) {
 /** 展开的下拉菜单盖住急停：菜单按下就收起，补位按钮必须撑到松手，这一下才算数，而且只算一次。 */
 export async function dropdownCoversEstop(pointer) {
   const { page, st, context, open } = await openApp(env, {
-    kind: pointer === "touch" ? "local" : "desktop",
+    kind: pointer === "touch" ? "remote" : "desktop",
     viewport: pointer === "touch" ? PHONES.tablet : { width: 1440, height: 900 },
   });
   try {
-    await open("/?p=workbench");
+    await open("/");
+    await page.locator("#nav-hardware-status").click();
+    await page.locator("#conn-channel-serial").click();
     await page.evaluate(() => {
       window.presses = 0;
       window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
     });
     const cover = async () => {
-      const select = page.locator("select").filter({ hasText: "椴木" }).first();
+      const select = page.locator("#conn-baudrate");
       // 聚焦引起的滚动会收起菜单，先滚到位
       await select.focus();
       await page.waitForTimeout(150);
@@ -365,7 +358,7 @@ export async function dropdownCoversEstop(pointer) {
 export async function secondFingerDoesNotCancel() {
   const { page, st, context, open } = await openApp(env, { viewport: PHONES.tablet });
   try {
-    await open("/?p=workbench");
+    await open("/");
     await page.evaluate(() => {
       window.presses = 0;
       window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
@@ -405,7 +398,7 @@ export async function secondFingerDoesNotCancel() {
 export async function topbarEstopByTouch() {
   const { page, st, context, open } = await openApp(env, { viewport: PHONES.portrait });
   try {
-    await open("/?p=workbench");
+    await open("/");
     await page.evaluate(() => {
       window.presses = 0;
       window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
@@ -563,7 +556,7 @@ export async function noStaleWaitingNotice() {
     kind: "desktop", viewport: { width: 1440, height: 900 },
   });
   try {
-    await open("/?p=workbench");
+    await open("/");
     await page.waitForTimeout(500);
     // 第二次按下在页面里紧跟着结果发出，不受测试工具的等待影响
     await page.evaluate(() => {
@@ -601,7 +594,7 @@ export async function estopResultsSurviveAnotherPress() {
   });
   const { page, st, context, open } = app;
   try {
-    await open("/?p=workbench");
+    await open("/");
     await page.waitForTimeout(500);
     reply = async () => failed;
     await page.locator("#nav-estop").click();
@@ -646,35 +639,35 @@ export async function estopResultsSurviveAnotherPress() {
 /** 断点续雕确认后正在自动握手时按急停：握手成功也不续雕，重新确认后照常续雕。 */
 export async function resumeHandshake() {
   const progress = { success: false, running: false, target: "192.0.2.10:23", lines_sent: 40, lines_completed: 40, resumable_from_line: 40, total_lines: 100, can_resume: true, resume_boundary_source: "device_hold_ln", mode: "network" };
-  let sentOnce = false;
   let release = null;
   const app = await openApp(env, {
     kind: "desktop", viewport: { width: 1440, height: 900 },
+    connected: false,
     handler: async (p, body, st) => {
-      if (p === "/api/workflow" && body.action === "confirm_send") sentOnce = true;
-      if (p === "/api/workflow" && body.action === "status" && sentOnce) {
-        return { ...st.workflow(body.workflow_id), status: "cancelled", send_result: progress };
+      if (p === "/api/workflow" && body.action === "recent") {
+        return { workflows: body.include_drafts ? [] : [st.workflow("wf-stop-40", {
+          status: "cancelled", updated_at: Math.floor(Date.now() / 1000),
+          input: { text: "门牌", material: "椴木", thickness_mm: 3 }, send_result: progress,
+        })] };
       }
       if (p === "/api/workflow" && body.action === "resume") {
         return { workflow_id: body.workflow_id, status: "sending", send_result: { running: true, target: progress.target, lines_sent: 40, total_lines: 100 } };
       }
-      if (p === "/api/connection/check" && release) await release.promise;
+      if (p === "/api/connection/check") {
+        if (!release) return { connected: false, summary: "未连接" };
+        await release.promise;
+        st.connected = true;
+        return { connected: true, network_connected: true, summary: "控制器已连接", machine_limits: {}, features: {}, capabilities: {} };
+      }
       return null;
     },
   });
   const { page, st, context, open } = app;
   const isResume = ({ path: p, body }) => p === "/api/workflow" && body.action === "resume";
   try {
-    await open("/?p=workbench");
-    await page.locator("#nav-hardware-status", { hasText: "已连接" }).waitFor();
-    await calculate(page);
-    await page.locator("#wb-btn-send").click();
-    await dialog(page).locator('[data-dialog-action="confirm"]').click();
-    const resume = page.locator("#wb-btn-send:enabled").filter({ hasText: /续雕/ });
+    await open("/");
+    const resume = page.locator('[data-banner-kind="stopped"]').getByRole("button", { name: "接着刻" });
     await resume.waitFor();
-    while (await dialog(page).count()) { await page.keyboard.press("Escape"); await page.waitForTimeout(60); }
-    await page.locator("#wb-quick-disconnect").click();
-    await page.locator("#nav-hardware-status", { hasText: "未连接" }).waitFor();
     release = {};
     release.promise = new Promise((resolve) => { release.done = resolve; });
     const before = st.posts.length;
@@ -778,8 +771,8 @@ export async function allTabsAndViewportsEstopReachable() {
         );
       }
       if (cfg.name === "phone-portrait") {
-        await open("/?p=workbench");
-        const field = page.locator(".home-page textarea").first();
+        await open("/material-lab");
+        const field = page.getByTestId("materials-search-input");
         await field.click();
         await page.setViewportSize({ width: 390, height: 500 });
         await page.waitForFunction(() => document.documentElement.classList.contains("is-keyboard-open"), null, { timeout: 3_000 });

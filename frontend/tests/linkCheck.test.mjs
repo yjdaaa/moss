@@ -356,7 +356,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(cardGridHtml, /10 级抖动灰阶条/);
     assert.match(cardGridHtml, /四角定位标记/);
 
-    // 4) 设备连接面板只保留结果与「去 AI 中心体检」入口，不再内置测量逻辑
+    // 4) 设备连接面板只保留结果与「去机器体检测一下」入口，不再内置测量逻辑
     const modalHtml = renderToStaticMarkup(
       React.createElement(DeviceConnectionModal, {
         visible: true,
@@ -367,7 +367,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     assert.match(modalHtml, /id="conn-link-check"/);
     assert.match(modalHtml, /id="conn-link-check-result"[^>]*>还没测过</);
-    assert.match(modalHtml, /id="conn-link-check-goto"[\s\S]*?去 AI 中心体检/);
+    assert.match(modalHtml, /id="conn-link-check-goto"[\s\S]*?去机器体检测一下/);
     assert.doesNotMatch(modalHtml, /id="conn-link-check-btn"/);
 
     const modalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/app/DeviceConnectionModal.jsx"), "utf8");

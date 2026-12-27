@@ -1,3 +1,4 @@
+import { makeRenderer } from "./_makeRender.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
@@ -128,38 +129,20 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.equal((readOnly.match(/disabled=""/g) || []).length, 2, "连接电脑时两个选项都不可点");
     assert.match(readOnly, /只能查看雕刻路线/);
 
-    const { WorkbenchTextTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchTextTool.jsx");
-    const textTool = (props) => renderToStaticMarkup(React.createElement(WorkbenchTextTool, {
-      textContent: "MOSS",
-      setTextContent: () => {},
-      fontSizeMm: 12,
-      setFontSizeMm: () => {},
-      textStyle: "outline",
-      setTextStyle: () => {},
-      textOrigin: "center",
-      setTextOrigin: () => {},
-      fillSettings: DEFAULT_FILL_SETTINGS,
-      updateFillSettings: () => {},
-      textUsesFill: false,
-      textIsCut: false,
-      materialApplied: [],
-      materialLayer: null,
-      saveFillToMaterial: () => {},
-      ...props,
-    }));
-    const wbVector = textTool();
-    assert.match(wbVector, /id="wb-engrave-route"/);
-    assert.doesNotMatch(wbVector, /仅矢量/);
-    assert.doesNotMatch(wbVector, /wb-text-route-note/);
-    const wbImage = textTool({ engraveRoute: "image", textStyle: "fill", textUsesFill: true });
-    // r46：只列能用的——转图片时只有实心扫描，描边 / 排线 / 切割不出现（不是置灰）
-    assert.doesNotMatch(wbImage, /value="outline"|value="hatch"|value="cut"|仅矢量|disabled=""/);
-    assert.match(wbImage, /<option value="fill" selected="">实心扫描（转图片逐行扫描）<\/option>/);
-    assert.match(wbImage, /id="wb-text-route-note"[^>]*>转图片：文字渲染成黑白图逐行扫描/);
-    // 转图片时只显示扫描设置，不显示分组 / 角度 / 交叉排线 / 走刀
-    assert.match(wbImage, /id="wb-fill-offset"/);
-    assert.doesNotMatch(wbImage, /wb-fill-grouping|wb-fill-angle|wb-fill-cross|wb-path-corners|wb-fill-preset/);
-    assert.match(wbVector, /<option value="cut">外框切割<\/option>/, "矢量时四种刻法都在");
+    const renderMake = await makeRenderer(server);
+    const vectorMore = renderMake("text", {}, true);
+    assert.match(vectorMore, /线条画法/);
+    assert.match(vectorMore, /纯文字整件切穿/);
+    assert.match(vectorMore, /排线填充/);
+    const asImage = { engraveRoute: "image", textStyleEffective: "fill", textUsesFill: true };
+    const imageText = renderMake("text", asImage);
+    assert.match(imageText, /转图片路线固定为实心扫描/);
+    assert.match(imageText, /disabled=""[^>]*><span>描边/);
+    assert.doesNotMatch(imageText, /精细程度/);
+    const scan = renderMake("text", asImage, true);
+    assert.match(scan, /aria-label="排线填充"[^>]*disabled/);
+    assert.doesNotMatch(scan, /分组|交叉排线|走刀顺序/);
+    assert.match(scan, /扫描/);
 
     const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
     const card = (form, drawMode, route, extraProps = {}) => renderToStaticMarkup(React.createElement(DrawMaterialCard, {
@@ -261,7 +244,7 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
 });
 
 test("页面接线：工作台文字不带 engrave_route（跟随全局开关），画板写明实际 mode，图片带扫描子集", () => {
-  const home = readPageSource("pages/HomePage.jsx");
+  const home = readPageSource("engrave/useEngraveSession.js");
   const draftHook = readPageSource("engrave/useEngraveDraft.js");
   const previewHook = readPageSource("engrave/useEngravePreview.js");
   assert.match(home, /useEngraveDraft\(/);
@@ -280,7 +263,7 @@ test("页面接线：工作台文字不带 engrave_route（跟随全局开关）
   );
   assert.match(imageRequest, /\.\.\.scanPayload/);
   assert.match(draftHook, /scanSignature: rasterScanSignature\(fillSettings\)/);
-  assert.match(home, /routeNote=\{routeNote\}/);
+  assert.match(readPageSource("features/make/MakeSheet.jsx"), /routeNote/);
 
   const draw = readPageSource("pages/DrawPage.jsx");
   assert.match(draw, /useEngraveRoute\(\)/);
@@ -309,9 +292,9 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
     false,
     "独立 DrawDeviceCard 已合入画布底部连接条并删除",
   );
-  const monitor = read("shared/workbench/WorkbenchMonitorCard.jsx");
+  const monitor = read("features/make/MakeSheet.jsx");
   assert.doesNotMatch(monitor, />\s*(物理 SHA-256|刀路总行数)\s*</, "监视舱不再显示 SHA-256 与总行数");
-  assert.match(monitor, /预估耗时/);
+  assert.match(monitor, /data-testid="make-time"/);
   const page = readPageSource("pages/DrawPage.jsx");
   assert.match(page, /id="draw-dock-connection"/, "画板连接入口收口在画布底部常驻连接条");
   assert.doesNotMatch(page, /DrawDeviceCard|onClick=\{saveConfiguration\}|>\s*保存配置\s*</, "画板不再渲染独立设备卡或保存配置按钮");

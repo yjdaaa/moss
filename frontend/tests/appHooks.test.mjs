@@ -128,10 +128,12 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   });
   assert.deepEqual(resolveRoute("/?p=workbench&tool=image", desktop), {
     tab: "home",
-    page: "workbench",
-    params: { p: "workbench", tool: "image" },
+    page: "home",
+    params: { makeTool: "image" },
+    redirect: "/",
   });
 
+  assert.deepEqual(resolveRoute("/?p=workbench", desktop), { tab: "home", page: "home", params: {}, redirect: "/" });
   // parentOf 同时支持 page 名与多级路径
   assert.equal(parentOf("works"), "/");
   assert.equal(parentOf("/?p=works"), "/");

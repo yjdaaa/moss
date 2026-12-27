@@ -1,3 +1,4 @@
+import { makeRenderer } from "./_makeRender.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -280,9 +281,8 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
   const { LabParamsPanel } = await server.ssrLoadModule("/src/features/materials/lab/LabParamsPanel.jsx");
     const { MaterialSaveTargetModal } = await server.ssrLoadModule("/src/features/materials/lab/MaterialSaveTargetModal.jsx");
     const { MaterialModal } = await server.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
-    const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMaterialCard.jsx");
-    const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx");
-    const { WorkbenchImageTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchImageTool.jsx");
+    const renderMake = await makeRenderer(server);
+    const { LaserSummary } = await server.ssrLoadModule("/src/features/device/LaserRecords.jsx");
     const { DEFAULT_IMAGE_EXTRAS } = await server.ssrLoadModule("/src/shared/engrave/workbenchParams.js");
 
     const ts = Math.floor(new Date(2026, 11, 13, 14, 0, 0).getTime() / 1000);
@@ -447,55 +447,15 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     assert.match(targetModalSrc, /isTopmostModalBackdrop\(backdropRef\.current\)/);
     assert.match(targetModalSrc, /aria-modal="true"/);
 
-    // 6) 工作台材质卡：展示来源标签（这台机器实测 · 月/日 或 通用推荐）
-    const baseWbMat = {
-      activeTool: "image",
-      textStyle: "outline",
-      imageEngravingMode: "raster",
-      materials: [{ name: "椴木", thicknesses: [3], surface: false }],
-      selectedMaterial: "椴木",
-      setSelectedMaterial: () => {},
-      selectedThickness: "3",
-      setSelectedThickness: () => {},
-      availableThicknesses: [3],
-      powerPercent: 40,
-      recommendedFeedRate: 2400,
-      recommendedPasses: 1,
-      hasRecommendation: true,
-      setMaterialModalData: () => {},
-      setShowMaterialModal: () => {},
-      customParams: false,
-      setCustomParams: () => {},
-      customPower: "40",
-      setCustomPower: () => {},
-      customFeed: "2400",
-      setCustomFeed: () => {},
-      customPasses: "1",
-      setCustomPasses: () => {},
-    };
-    const wbMatMachine = renderToStaticMarkup(
-      React.createElement(WorkbenchMaterialCard, {
-        ...baseWbMat,
-        paramSource: { kind: "machine", machine_name: "Studio-3020", updated_at: ts },
-      }),
-    );
-    assert.match(wbMatMachine, /id="wb-params-source"[^>]*>这台机器实测 · 12\/13</);
-
-    const wbMatLibrary = renderToStaticMarkup(
-      React.createElement(WorkbenchMaterialCard, {
-        ...baseWbMat,
-        paramSource: { kind: "library" },
-      }),
-    );
-    assert.match(wbMatLibrary, /id="wb-params-source"[^>]*>通用推荐</);
-
-    // 7) 加工监视舱：参数一行旁显示 artifacts.param_source 与 artifacts.midtone_gamma_source
+    const showSource = (paramSource) => renderMake("image", { assets: {
+      hasRecommendation: true, powerPercent: 40, recommendedFeedRate: 2400, recommendedPasses: 1, paramSource,
+    } });
+    assert.match(showSource({ kind: "machine", machine_name: "Studio-3020", updated_at: ts }), /这台机器实测 · 12\/13/);
+    assert.match(showSource({ kind: "library" }), /通用推荐/);
     const monitorMachine = renderToStaticMarkup(
-      React.createElement(WorkbenchMonitorCard, {
-        onNavigate: () => {},
-        previewUrl: "",
-        previewStale: false,
-        currentWorkflow: {
+      React.createElement(LaserSummary, {
+        assets: {}, gcodeExport: {},
+        workflow: {
           workflow_id: "wf-m-1",
           artifacts: {
             actual_params: { laser_max_power: 400, feed_rate: 2400, passes: 1, power_scale: 1000 },
@@ -504,82 +464,19 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
             midtone_gamma_source: "machine",
           },
         },
-        dimensions: null,
-        sendProgress: null,
-        gcodeText: "",
-        timeEstimate: null,
-        fitNote: "",
-        routeNote: "",
-        fillNote: "",
-        busy: false,
-        framingBusy: false,
-        overlayStatus: "pending",
-        framingShape: "box",
-        setFramingShape: () => {},
-        connectionForm: {},
-        motionPayload: {},
-        addLog: () => {},
-        adoptDerivedWorkflow: () => {},
-        handleGeneratePreview: () => {},
-        handleConfirmSend: () => {},
-        handleResumeSend: () => {},
-        handleFraming: () => {},
-        handleExportGcode: () => {},
-        handleCancelJob: () => {},
-        handleEStop: () => {},
       }),
     );
-    assert.match(monitorMachine, /id="wb-actual-params-source"[^>]*>这台机器实测 · 12\/13</);
-    assert.match(monitorMachine, /id="wb-actual-midtone-source"[^>]*>中间调 1\.35（这台机器实测）</);
-
-    // 8) 工作台图片中间调滑块：没动过时按机器值显示并标“这台机器实测”；动过后按手动值显示并提供恢复按钮
-    const baseImgProps = {
-      addLog: () => {},
-      uploadedImagePath: "photo.png",
-      setUploadedImagePath: () => {},
-      uploadedImageName: "photo.png",
-      setUploadedImageName: () => {},
-      uploadedImageThumb: "",
-      setUploadedImageThumb: () => {},
-      imageEngravingMode: "raster",
-      setImageEngravingMode: () => {},
-      imageMode: "jarvis",
-      setImageMode: () => {},
-      imageExtras: { ...DEFAULT_IMAGE_EXTRAS },
-      setImageExtra: () => {},
-      imageFields: { halftone: false, grayscale: false },
-      applyImageQualityPreset: () => {},
-      imageWidthMm: "50",
-      setImageWidthMm: () => {},
-      imageHeightMm: "",
-      setImageHeightMm: () => {},
-      fillSettings: null,
-      updateFillSettings: null,
-      onChangeMidtone: () => {},
-      onResetMidtone: () => {},
-    };
-    const imgUntouchedMachine = renderToStaticMarkup(
-      React.createElement(WorkbenchImageTool, {
-        ...baseImgProps,
-        midtoneTouched: false,
-        machineMidtoneGamma: 1.35,
-      }),
-    );
-    assert.match(imgUntouchedMachine, /id="wb-image-midtone-value">1\.35 · 更深 · 这台机器实测</);
-    assert.match(imgUntouchedMachine, /id="wb-image-midtone"[^>]*value="1\.35"/);
-    assert.doesNotMatch(imgUntouchedMachine, /id="wb-image-midtone-reset"/);
-
-    const imgTouchedBackToOne = renderToStaticMarkup(
-      React.createElement(WorkbenchImageTool, {
-        ...baseImgProps,
-        imageExtras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "1" },
-        midtoneTouched: true,
-        machineMidtoneGamma: 1.35,
-      }),
-    );
-    assert.match(imgTouchedBackToOne, /id="wb-image-midtone-value">1\.00 · 不调整</);
-    assert.match(imgTouchedBackToOne, /id="wb-image-midtone"[^>]*value="1"/);
-    assert.match(imgTouchedBackToOne, /id="wb-image-midtone-reset"[^>]*>恢复机器实测</);
+    assert.match(monitorMachine, /这台机器实测 · 12\/13/);
+    assert.match(monitorMachine, /中间调 1\.35（这台机器实测）/);
+    const assets = { recommendedMidtoneGamma: 1.35 };
+    const machineImage = renderMake("image", { assets, midtoneTouched: false }, true);
+    assert.match(machineImage, /1\.35 · 更深 · 这台机器实测/);
+    assert.match(machineImage, /type="range"[^>]*value="1\.35"/);
+    assert.doesNotMatch(machineImage, /恢复机器实测/);
+    const manual = renderMake("image", { assets, midtoneTouched: true, imageExtras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "1" } }, true);
+    assert.match(manual, /1\.00 · 不调整/);
+    assert.match(manual, /type="range"[^>]*value="1"/);
+    assert.match(manual, /恢复机器实测/);
 });
 
 test("F13：LabParamsPanel 打开弹窗带 line_interval_mm，选只改这台机器预填机器当前值且改过厚度时提示并还原", async () => {

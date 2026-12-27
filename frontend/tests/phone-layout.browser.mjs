@@ -201,8 +201,8 @@ const aiScene = () => scene("AI 生图", { viewport: PHONES.small }, async ({ pa
 });
 
 const keyboardScene = () => scene("软键盘", { viewport: PHONES.portrait }, async ({ page, open }) => {
-  await open("/?p=workbench");
-  const field = page.locator(".home-page textarea").first();
+  await open("/material-lab");
+  const field = page.getByTestId("materials-search-input");
   await field.click();
   assert.ok(await page.locator(TABBAR).isVisible(), "没有键盘时导航还在");
   await page.setViewportSize({ width: 390, height: 500 });
@@ -211,7 +211,7 @@ const keyboardScene = () => scene("软键盘", { viewport: PHONES.portrait }, as
   await page.locator(TABBAR).waitFor({ state: "visible" });
 });
 
-const homeScene = () => scene("新首页、创作弹层与工作台", { viewport: PHONES.small }, async ({ page, open }) => {
+const homeScene = () => scene("新首页、创作弹层与移头", { viewport: PHONES.small }, async ({ page, open }) => {
   await open("/");
   await page.locator('[data-testid="home-make-text"]').click();
   await page.locator('[data-testid="make-sheet"]').waitFor();
@@ -222,17 +222,14 @@ const homeScene = () => scene("新首页、创作弹层与工作台", { viewport
   await page.keyboard.press("Escape");
   await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
 
-  // 过渡期旧工作台（/?p=workbench）在 360 宽下仍保持不溢出与大按钮
-  await open("/?p=workbench");
-  await page.locator(".home-page").waitFor();
+  await open("/device/laser");
+  const jog = page.locator("#laser-open-jog");
   assert.equal(await page.locator("#wb-layout-lock:visible").count(), 0, "竖屏没有布局锁");
-  assert.equal(await page.locator(".job-dispatch-card").evaluate((el) => getComputedStyle(el).position), "static", "操作卡不吸底");
-  const recent = await page.locator("#wb-recent-tasks > summary").evaluate((el) => el.getBoundingClientRect().height);
-  assert.ok(recent < 48, `最近任务一行（${recent}）`);
-  await page.locator('details[id$="head-jog"] > summary').click();
-  const sizes = await page.locator(".wb-jog-body .wb-jog-btn").evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [Math.round(r.width), Math.round(r.height)]));
-  assert.ok(sizes.length >= 5 && sizes.every(([w, h]) => w >= 44 && h >= 44), `移头按钮够大 ${JSON.stringify(sizes)}`);
-  await page.locator(".wb-jog-body").scrollIntoViewIfNeeded();
+  assert.ok(!["fixed", "sticky"].includes(await jog.evaluate((el) => getComputedStyle(el).position)), "移动入口不吸底");
+  await jog.click();
+  const sizes = await page.locator('#laser-jog button[id^="laser-jog-"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [Math.round(r.width), Math.round(r.height)]));
+  assert.ok(sizes.length >= 8 && sizes.every(([w, h]) => w >= 44 && h >= 44), `移头按钮够大 ${JSON.stringify(sizes)}`);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "移头弹层无横向溢出");
   await shot(page, "home-jog-small");
 });
 
@@ -348,9 +345,9 @@ const landscapeScene = (vp) => scene(`横屏 ${vp}`, { viewport: PHONES[vp] }, a
 
 /** 横放平板打字时键盘把页面压矮，不能因此跳成手机布局。 */
 const tabletKeyboardScene = () => scene("平板键盘", { viewport: { width: 1180, height: 820 } }, async ({ page, open }) => {
-  await open("/?p=workbench");
+  await open("/material-lab");
   assert.equal(await page.locator(TABBAR).count(), 0, "横放平板用电脑布局");
-  await page.locator(".home-page textarea").first().click();
+  await page.getByTestId("materials-search-input").click();
   await page.setViewportSize({ width: 1180, height: 420 });
   await page.waitForTimeout(200);
   assert.equal(await page.locator(TABBAR).count(), 0, "弹出键盘仍是电脑布局");

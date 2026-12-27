@@ -229,10 +229,10 @@ test("工作台上传结果归 HomePage：切换工具标签卸载上传组件�
   assert.equal(third(), false);
   assert.equal(beginOwnedUpload({ current: 0 }, null)(), false, "没有存活标志时不写回");
 
-  const home = readPageSource("pages/HomePage.jsx");
+  const home = readPageSource("features/make/MakeSheet.jsx");
   const draftHook = readPageSource("engrave/useEngraveDraft.js");
-  assert.match(home, /uploadSeqRef=\{imageUploadSeqRef\}\s*ownerMountedRef=\{ownerMountedRef\}/);
-  assert.match(home, /uploadSeqRef=\{gcodeUploadSeqRef\}\s*ownerMountedRef=\{ownerMountedRef\}/);
+  assert.match(home, /uploadSeqRef: mode === "image" \? imageUploadSeqRef : gcodeUploadSeqRef,\s*ownerMountedRef/);
+  assert.match(home, /if \(!result.ok\) return;[\s\S]*setUploadedImagePath\(result.filePath\)[\s\S]*setUploadedGcodePath\(result.filePath\)/);
   assert.match(draftHook, /imageUploadSeqRef\.current \+= 1;\s*setUploadedImagePath\(recall\.imagePath\)/, "回填最近任务作废迟到的图片上传");
   assert.match(draftHook, /gcodeUploadSeqRef\.current \+= 1;\s*setUploadedGcodePath\(recall\.gcodePath\)/, "回填最近任务作废迟到的 G-code 上传");
 });
@@ -334,7 +334,7 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
     unsub();
   }
 
-  const homeSrc = readPageSource("pages/HomePage.jsx");
+  const homeSrc = readPageSource("features/make/MakeSheet.jsx");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
   const connModalSrc = readFileSync(new URL("../src/app/DeviceConnectionModal.jsx", import.meta.url), "utf8");
   const labConnSrc = readFileSync(new URL("../src/features/materials/lab/LabConnectionBar.jsx", import.meta.url), "utf8");
@@ -381,7 +381,8 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   assert.equal(okAdopt.ok, true);
   assert.equal(okAdopt.inheritedSignature, "sig-old");
 
-  assert.match(homeSrc, /framingBusy \|\| previewStale/, "工作台预览过期时必须禁用反馈调参");
+  assert.match(readPageSource("features/device/LaserRecords.jsx"), /disabled=\{!preview.canActOnPreview \|\| framing.framingBusy \|\| send.isJobActive\}/);
+  assert.match(readPageSource("engrave/useEngravePreview.js"), /const canActOnPreview =[^;]*&& !previewStale/, "预览过期时必须禁用反馈调参");
   const framingHookSrc = readPageSource("engrave/useEngraveFraming.js");
   assert.match(sendHookSrc, /isApprovalRequiredResponse\(res\)/, "工作台发送与续雕必须拦截严格模式 202 待审批");
   assert.match(framingHookSrc, /isApprovalRequiredResponse\(res\)/, "工作台走边框必须拦截严格模式 202 待审批");
@@ -550,7 +551,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
   assert.doesNotMatch(cleanPrompt.message, /风险提示/);
   assert.deepEqual(cleanPrompt.warnings, []);
 
-  // 4) 发送后的 warnings 经 sendProgressFromResult 提取并在 WorkbenchMonitorCard 监视区渲染（无提示时不渲染警告块）
+  // 4) 发送后的 warnings 经 sendProgressFromResult 提取并在 Records 监视区渲染（无提示时不渲染警告块）
   const progressWithWarnings = sendProgressFromResult({
     running: true,
     lines_sent: 12,
@@ -562,60 +563,35 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
   assert.deepEqual(workbenchSendWarnings(progressWithWarnings, baseWorkflow), [softOffWarn, mposWarn]);
 
   const ssrServer = await getViteSsrServer();
-  const { WorkbenchMonitorCard } = await ssrServer.ssrLoadModule(
-      "/src/shared/workbench/WorkbenchMonitorCard.jsx",
+  const { LaserSummary, LaserProgress } = await ssrServer.ssrLoadModule("/src/features/device/LaserRecords.jsx");
+  function Records({ currentWorkflow: workflow, activeJobs, connectionForm, gcodeText, ...send }) {
+    return React.createElement(React.Fragment, null,
+      React.createElement(LaserProgress, { workflow, send, activeJobs, connectionForm }),
+      React.createElement(LaserSummary, { workflow, assets: { gcodeText }, gcodeExport: {} }),
     );
-    const commonProps = {
-      onNavigate: () => {},
-      previewUrl: "",
-      previewStale: false,
-      dimensions: { width: 30, height: 15, originNote: "" },
-      gcodeText: "G1 X10",
-      timeEstimate: null,
-      fitNote: "",
-      routeNote: "",
-      fillNote: "",
-      busy: false,
-      framingBusy: false,
-      overlayStatus: "pending",
-      framingShape: "box",
-      setFramingShape: () => {},
-      connectionForm: targetForm,
-      connectionStatus: null,
-      activeJobs: [],
-      motionPayload: {},
-      addLog: () => {},
-      adoptDerivedWorkflow: () => {},
-      handleGeneratePreview: () => {},
-      handleConfirmSend: () => {},
-      handleResumeSend: () => {},
-      handleFraming: () => {},
-      handleExportGcode: () => {},
-      handleCancelJob: () => {},
-      handleEStop: () => {},
-    };
-
+  }
+  const commonProps = { connectionForm: targetForm, activeJobs: [], overlayStatus: "pending" };
     const cleanHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchMonitorCard, {
+      React.createElement(Records, {
         ...commonProps,
         currentWorkflow: baseWorkflow,
         sendProgress: null,
       }),
     );
-    assert.doesNotMatch(cleanHtml, /wb-preview-warnings/);
-    assert.doesNotMatch(cleanHtml, /wb-send-warnings/);
+    assert.doesNotMatch(cleanHtml, /laser-preview-warnings/);
+    assert.doesNotMatch(cleanHtml, /laser-send-warnings/);
 
     const warnHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchMonitorCard, {
+      React.createElement(Records, {
         ...commonProps,
         currentWorkflow: wfWithSpeedWarn,
         overlayStatus: "running",
         sendProgress: progressWithWarnings,
       }),
     );
-    assert.match(warnHtml, /wb-preview-warnings/);
+    assert.match(warnHtml, /laser-preview-warnings/);
     assert.match(warnHtml, /超过固件最大速度 3000 mm\/min/);
-    assert.match(warnHtml, /wb-send-warnings/);
+    assert.match(warnHtml, /laser-send-warnings/);
     assert.match(warnHtml, /固件未报告行程且软限位未开启，越界不会被拦截/);
     assert.match(warnHtml, /可能撞到行程尽头/);
 
@@ -689,7 +665,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
 
       // 监视区 SSR：显示 Ov: 倍率；即使连接表单改成另一台或留空，只要运行任务有原通道，实时调参条仍按原通道可用
       const ovHtml = renderToStaticMarkup(
-        React.createElement(WorkbenchMonitorCard, {
+        React.createElement(Records, {
           ...commonProps,
           connectionForm: { connection_mode: "network", network_host: "", network_telnet_port: "23" },
           currentWorkflow: baseWorkflow,
@@ -697,14 +673,14 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
           sendProgress: progressWithOv,
         }),
       );
-      assert.match(ovHtml, /wb-live-override-bar/, "运行中任务具备原通道时实时调参条可见，不依赖连接表单");
-      assert.match(ovHtml, /wb-live-override-status/);
+      assert.match(ovHtml, /laser-live-override-bar/, "运行中任务具备原通道时实时调参条可见，不依赖连接表单");
+      assert.match(ovHtml, /laser-live-override-status/);
       assert.match(ovHtml, /进给 90% · 快移 100% · 主轴 120%/);
       assert.match(ovHtml, /非 100%/);
 
       // 监视区无运行中任务通道时：即使连接表单有填，也不渲染实时调参按钮（N1）
       const noTargetHtml = renderToStaticMarkup(
-        React.createElement(WorkbenchMonitorCard, {
+        React.createElement(Records, {
           ...commonProps,
           connectionForm: targetForm,
           currentWorkflow: baseWorkflow,
@@ -713,7 +689,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
           activeJobs: [],
         }),
       );
-      assert.doesNotMatch(noTargetHtml, /wb-live-override-bar/, "N1：无运行中任务通道时不得退回 connectionForm 显示调参条");
+      assert.doesNotMatch(noTargetHtml, /laser-live-override-bar/, "N1：无运行中任务通道时不得退回 connectionForm 显示调参条");
 
       // 画板发送确认框同样在倍率非 100% 时显示提示
       const { SendConfirmDialog } = await ssrServer.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
@@ -736,15 +712,15 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
       assert.equal(resolveArtifactGcodeLines({}), 0);
 
       const lazyExportHtml = renderToStaticMarkup(
-        React.createElement(WorkbenchMonitorCard, {
+        React.createElement(Records, {
           ...commonProps,
           gcodeText: "",
           currentWorkflow: { ...baseWorkflow, artifacts: { gcode_file: "img-1.gcode", gcode_lines: 720155 } },
           sendProgress: null,
         }),
       );
-      assert.match(lazyExportHtml, /id="wb-btn-export-gcode"/);
-      assert.doesNotMatch(lazyExportHtml, /id="wb-btn-export-gcode"[^>]*disabled/, "未拉取完整文本时只要有 gcode_file 仍应允许导出");
+      assert.match(lazyExportHtml, /id="laser-export"/);
+      assert.doesNotMatch(lazyExportHtml, /id="laser-export"[^>]*disabled/, "未拉取完整文本时只要有 gcode_file 仍应允许导出");
 
       const { ConsoleDrawer } = await ssrServer.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
       const lazyDrawerHtml = renderToStaticMarkup(

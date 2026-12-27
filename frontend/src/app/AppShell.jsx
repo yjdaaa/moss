@@ -23,9 +23,10 @@ import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
 import { KeyManagerDrawer } from "../shared/ai/components/KeyManagerDrawer.jsx";
 import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
-import { LegacyWorkbenchView } from "./LegacyWorkbenchView.jsx";
+import { useLaserProbe } from "../features/device/useLaserProbe.js";
+import { LaserPage } from "../features/device/LaserPage.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
-import { makeToolTitle, normalizeMakeTool } from "../features/home/makeBridge.js";
+import { normalizeMakeTool } from "../features/home/makeBridge.js";
 import { useHomeData } from "../features/home/useHomeData.js";
 import { MakeSheet } from "../features/make/MakeSheet.jsx";
 import {
@@ -125,6 +126,9 @@ export function AppShell() {
   const homeDataReloadRef = useRef(null);
 
   const handleLegacyRedirect = useCallback((params) => {
+    if (params?.makeTool) {
+      setMakeSheet({ open: true, tool: params.makeTool === "gcode" ? "file" : params.makeTool });
+    }
     if (params?.open3d) {
       openTwinWithLatestRef.current?.();
     }
@@ -135,6 +139,7 @@ export function AppShell() {
     route: resolvedRoute,
     parentPath,
     navigate: navigateTo,
+    replace: replacePath,
     goUp,
     preload,
   } = useAppRouter({
@@ -224,7 +229,9 @@ export function AppShell() {
   });
 
   // 创作会话外壳级常驻：与旧工作台隔离本地草稿键（moss-make-v3-*），收起弹层后在途轮询与急停登记完整保留
+  const laserProbe = useLaserProbe(connectionForm, setConnectionStatus);
   const engrave = useEngraveSession({
+    verifyConnectionBeforeSend: () => laserProbe.probe(engrave.connectionStatusRef),
     connectionForm,
     connectionStatus,
     activeJobs,
@@ -359,11 +366,6 @@ export function AppShell() {
 
   const hasRunningJob = useMemo(() => activeJobs.some((j) => j && !j.stateUnknown), [activeJobs]);
 
-  const activeWorkbenchTool =
-    resolvedRoute.page === "workbench"
-      ? normalizeMakeTool(resolvedRoute.params?.tool || "text")
-      : "text";
-
   const renderMainPage = () => {
     const { page, params } = resolvedRoute;
 
@@ -392,30 +394,6 @@ export function AppShell() {
       );
     }
 
-    if (page === "workbench") {
-      return (
-        <LegacySubpageFrame
-          backLabel="首页"
-          title={makeToolTitle(activeWorkbenchTool)}
-          onBack={goUp}
-          phone={phone}
-        >
-          <LegacyWorkbenchView
-            tool={activeWorkbenchTool}
-            onNavigate={navigateTo}
-            connectionStatus={connectionStatus}
-            setConnectionStatus={setConnectionStatus}
-            dryRunStatus={dryRunStatus}
-            onOpenConnection={openConnectionModal}
-            mcpStatus={mcpStatus}
-            voiceStatus={voiceStatus}
-            onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null}
-            activeJobs={activeJobs}
-          />
-        </LegacySubpageFrame>
-      );
-    }
-
     if (resolvedRoute.tab === "materials") {
       const sub = params?.subpath || "";
       if (page === "material-lab-fix" || sub === "fix") {
@@ -431,7 +409,7 @@ export function AppShell() {
             backLabel="材料"
             onBack={goUp}
             onStartTestBurn={openTestBurn}
-            onOpenJog={() => navigateTo("/device/laser")}
+            onOpenJog={() => navigateTo("/device/laser/jog")}
             onOpenConnection={openConnectionModal}
           />
         );
@@ -497,7 +475,7 @@ export function AppShell() {
           backLabel="雕刻机"
           onBack={goUp}
           onStartTestBurn={openTestBurn}
-          onOpenJog={() => navigateTo("/device/laser")}
+          onOpenJog={() => navigateTo("/device/laser/jog")}
           onOpenConnection={openConnectionModal}
         />
       );
@@ -505,25 +483,13 @@ export function AppShell() {
 
     if (page === "device-laser" || page.startsWith("device-laser-")) {
       return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="雕刻机设置"
-          onBack={goUp}
-          phone={phone}
-        >
-          <LegacyWorkbenchView
-            tool="text"
-            onNavigate={navigateTo}
-            connectionStatus={connectionStatus}
-            setConnectionStatus={setConnectionStatus}
-            dryRunStatus={dryRunStatus}
-            onOpenConnection={openConnectionModal}
-            mcpStatus={mcpStatus}
-            voiceStatus={voiceStatus}
-            onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null}
-            activeJobs={activeJobs}
-          />
-        </LegacySubpageFrame>
+        <LaserPage key={page} initialPanel={params?.subpath} onReplace={replacePath} onBack={goUp} onNavigate={navigateTo}
+          engrave={engrave} onOpenMake={openMake} laserProbe={laserProbe}
+          connectionStatus={connectionStatus} setConnectionStatus={setConnectionStatus}
+          activeJobs={activeJobs} airAlerts={activeJobsState.airAlerts} hasInflightJob={hasInflightJob}
+          homeData={homeData} onOpenConnection={openConnectionModal}
+          mcpStatus={mcpStatus} voiceStatus={voiceStatus}
+          onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null} />
       );
     }
 
@@ -734,7 +700,7 @@ export function AppShell() {
           onOpenConnect={openConnectionModal}
           onOpenJog={() => {
             setMakeSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/device/laser");
+            navigateTo("/device/laser/jog");
           }}
           onOpenTwin={openTwinFromMake}
           onOpenAddMaterial={() => {
@@ -763,7 +729,7 @@ export function AppShell() {
           }
           onOpenJog={() => {
             setTestBurnSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/device/laser");
+            navigateTo("/device/laser/jog");
           }}
           onOpenConnection={openConnectionModal}
           onUseMaterial={handleUseMaterial}

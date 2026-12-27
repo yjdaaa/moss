@@ -716,10 +716,11 @@ try {
   assert.equal(apiCalls.connectionDisconnect, 1);
   // 终端随「雕刻机」进入设备子页，先前在连接面板发生的握手也要能回看。
   await page.getByTestId("device-entry-laser").click();
-  if (await page.locator("#tab-console-feed").getAttribute("aria-selected") !== "true") {
-    await page.locator("#tab-console-feed").click();
-  }
+  await page.getByRole("button", { name: /发送记录和 G 码/ }).click();
+  assert.equal(await page.getByRole("radio", { name: "终端" }).getAttribute("aria-checked"), "true");
   await page.locator("#consoleFeed").filter({ hasText: "语音和 AI 发送时没指定串口或 IP 就用这个连接" }).waitFor({ timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await page.locator("#consoleFeed").waitFor({ state: "detached" });
   await page.evaluate(() => {
     localStorage.setItem("laser-forge-conn-mode", "serial");
     localStorage.setItem("laser-forge-serial-port", "/dev/ttyUSB-SAVED-LASER");

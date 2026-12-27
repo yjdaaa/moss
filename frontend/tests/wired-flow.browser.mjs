@@ -532,7 +532,10 @@ try {
       await page.locator('[data-testid="home-make-text"]').click();
       await page.locator('[data-testid="make-sheet"]').waitFor();
       await page.locator('[data-testid="make-sheet"]').getByText("移动激光头").click();
-      await page.waitForFunction(() => location.pathname === "/device/laser", null, { timeout: 5_000 });
+      await page.waitForFunction(() => location.pathname === "/device/laser/jog", null, { timeout: 5_000 });
+      await page.locator("#laser-jog").waitFor();
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => location.pathname === "/device/laser");
       assert.deepEqual(st.errors, []);
       console.log("PASS 4/5: 辅入口与未连机器首页急停（不猜旧表单、SVG转画板零上传）");
     } finally {

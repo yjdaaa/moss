@@ -547,12 +547,14 @@ test("r80 工作台 .svg 路由：本地解析并移交画板，绝不上传原�
   assert.equal(handed?.report?.useExpanded, 2);
   assert.equal(takeDrawVector(), null, "内存移交取一次即清空");
 
-  // 确认后端 IMAGE_UPLOAD_SUFFIXES 与 WorkbenchImageTool 未放开 .svg 走 /api/upload
+  // 确认后端 IMAGE_UPLOAD_SUFFIXES 与 routeMakeFile 未放开 .svg 走 /api/upload
   const backendFiles = fs.readFileSync(new URL("../../crates/laser-api/src/files.rs", import.meta.url), "utf8");
   const suffixMatch = /IMAGE_UPLOAD_SUFFIXES[^=]*=\s*&\[([^\]]+)\]/.exec(backendFiles);
   assert.ok(suffixMatch && !suffixMatch[1].includes(".svg"), "后端 IMAGE_UPLOAD_SUFFIXES 绝不包含 .svg");
-  const wbImageSrc = fs.readFileSync(new URL("../src/shared/workbench/WorkbenchImageTool.jsx", import.meta.url), "utf8");
-  assert.match(wbImageSrc, /if\s*\(\s*isSvgFile\(file\)\s*\)\s*\{[\s\S]*handleWorkbenchSvgFile[\s\S]*return;/, "工作台识别 SVG 后立即本地处理并返回，不触达 /api/upload");
+  const router = fs.readFileSync(new URL("../src/engrave/makeFileRouter.js", import.meta.url), "utf8");
+  const svgBranch = router.slice(router.indexOf('if (kind === "svg")'), router.indexOf('if (kind === "dxf")'));
+  assert.match(svgBranch, /await handleWorkbenchSvgFile[\s\S]*return \{ kind: "svg", route: "draw"/);
+  assert.doesNotMatch(svgBranch, /uploadRaw|\/api\/upload/);
 });
 
 test("带矢量轮廓的导入 SVG 不算位图，矢量模式照样可刻", () => {

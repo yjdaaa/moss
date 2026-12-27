@@ -765,7 +765,7 @@
     },
     "frontend/tests/targetedFixes.test.mjs": {
       "kind": "test",
-      "max_lines": 2211
+      "max_lines": 2077
     },
     "frontend/tests/voice-center.browser.mjs": {
       "kind": "test",

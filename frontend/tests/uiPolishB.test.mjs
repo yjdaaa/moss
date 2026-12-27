@@ -1,3 +1,4 @@
+import { makeRenderer } from "./_makeRender.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -141,14 +142,12 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { FoldHeader } = await server.ssrLoadModule("/src/ui/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
-    const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx");
-    const { WorkbenchHeadJogPanel } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchHeadJogPanel.jsx");
+    const { JogSheet } = await server.ssrLoadModule("/src/features/device/JogSheet.jsx");
+    const renderMake = await makeRenderer(server);
     const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
     const { JevSettingsSection } = await server.ssrLoadModule("/src/shared/ai/components/JevSettingsSection.jsx");
     const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/shared/workbench/FeedbackPanel.jsx");
     const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/ui/OriginBadge.jsx");
-    const { WorkbenchTextTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchTextTool.jsx");
-    const { WorkbenchImageTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchImageTool.jsx");
     const { SendConfirmDialog } = await server.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
     const { AppDialogHost } = await server.ssrLoadModule("/src/ui/AppDialog.jsx");
     const { DEFAULT_IMAGE_EXTRAS, workbenchConfirmSendPrompt } = await server.ssrLoadModule("/src/shared/engrave/workbenchParams.js");
@@ -156,7 +155,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     const drawSrc = readPageSource("pages/DrawPage.jsx");
     const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
-    const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
+    const homeSrc = readFileSync(path.join(srcRoot, "features/home/HomePageV3.jsx"), "utf8");
     const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
 
     let paramsHtmlCache;
@@ -203,42 +202,11 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       React.createElement(ShellTopBar, { activeTab: "home", onNavigate: () => {}, onEmergencyStop: () => {} }),
     ));
 
-    let monitorHtmlCache;
-    const getMonitorHtml = () => (monitorHtmlCache ??= renderToStaticMarkup(
-      React.createElement(WorkbenchMonitorCard, {
-        onNavigate: () => {},
-        previewUrl: "",
-        previewStale: false,
-        currentWorkflow: null,
-        dimensions: null,
-        sendProgress: null,
-        gcodeText: "",
-        timeEstimate: null,
-        fitNote: "",
-        routeNote: "",
-        fillNote: "",
-        busy: false,
-        framingBusy: false,
-        overlayStatus: "idle",
-        framingShape: "box",
-        setFramingShape: () => {},
-        connectionForm: {},
-        motionPayload: {},
-        addLog: () => {},
-        adoptDerivedWorkflow: () => {},
-        handleGeneratePreview: () => {},
-        handleConfirmSend: () => {},
-        handleResumeSend: () => {},
-        handleFraming: () => {},
-        handleExportGcode: () => {},
-        handleCancelJob: () => {},
-        handleEStop: () => {},
-      }),
-    ));
+    const getMonitorHtml = () => renderToStaticMarkup(React.createElement(JogSheet, { open: true }));
 
     let readyJogHtmlCache;
     const getReadyJogHtml = () => (readyJogHtmlCache ??= renderToStaticMarkup(
-      React.createElement(WorkbenchHeadJogPanel, {
+      React.createElement(JogSheet, { open: true,
         connectionForm: { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" },
         connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
         busy: false,
@@ -258,30 +226,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       }),
     ));
 
-    let imgToolHtmlCache;
-    const getImgToolHtml = () => (imgToolHtmlCache ??= renderToStaticMarkup(
-      React.createElement(WorkbenchImageTool, {
-        addLog: () => {},
-        uploadedImagePath: "",
-        setUploadedImagePath: () => {},
-        uploadedImageName: "",
-        setUploadedImageName: () => {},
-        uploadedImageThumb: "",
-        setUploadedImageThumb: () => {},
-        imageMode: "auto",
-        setImageMode: () => {},
-        imageExtras: DEFAULT_IMAGE_EXTRAS,
-        setImageExtra: () => {},
-        imageFields: { halftone: false, grayscale: false },
-        applyImageQualityPreset: () => {},
-        imageWidthMm: "",
-        setImageWidthMm: () => {},
-        imageHeightMm: "",
-        setImageHeightMm: () => {},
-        fillSettings: null,
-        updateFillSettings: null,
-      }),
-    ));
 
     let twinPeripheralsHtmlCache;
     const getTwinPeripheralsHtml = () => (twinPeripheralsHtmlCache ??= renderToStaticMarkup(
@@ -380,9 +324,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(drawerHtml, /开始雕刻或探测设备后，这里显示与雕刻机的实时通信记录/);
     assert.doesNotMatch(drawerHtml, /JobWorker|CONSOLE FEED|RPC AUDIT LOG/);
 
-    const monitorHtml = getMonitorHtml();
-    assert.match(monitorHtml, /id="btn-estop-trigger"[^>]*>.*紧急停止（软件复位）<\/span><\/button>/);
-    assert.match(monitorHtml, /title="发送 0x18 软件复位；紧急情况请按机器实体急停"/);
+    assert.match(getNavHtml(), /id="nav-estop"/);
+    assert.match(getNavHtml(), /data-estop/);
 
     assert.doesNotMatch(drawSrc, /onClick=\{\(\) => onNavigate\("\/"\)\}/, "画板顶部工具栏去掉与侧栏重复的工作台跳转按钮");
 
@@ -392,27 +335,26 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     });
 
     // ---------- B3 ----------
-    await t.test("B3：工作台现场移头点动与数字孪生连接摘要", () => {
+    await t.test("B3：雕刻机现场移头点动与数字孪生连接摘要", () => {
     const monitorHtml = getMonitorHtml();
-    // 1. 工作台加工监视舱包含默认收起的「现场移头与对刀原点」面板，仅含 1/5/10 mm 步长、四向点动、设为工作原点、解锁 $X，无连续点动与出光按钮
-    assert.match(monitorHtml, /<details class="fill-options wb-jog-panel" id="wb-head-jog">/);
-    assert.doesNotMatch(monitorHtml, /id="wb-head-jog"[^>]*open/);
-    assert.match(monitorHtml, />现场移头与对刀原点</);
-    assert.match(monitorHtml, /id="wb-jog-step"[^>]*disabled=""/);
-    assert.deepEqual(
-      Array.from(monitorHtml.matchAll(/<option value="(\d+)"[^>]*>\d+ mm<\/option>/g), (m) => Number(m[1])),
-      [1, 5, 10],
-    );
-    for (const id of ["wb-jog-x-minus", "wb-jog-x-plus", "wb-jog-y-plus", "wb-jog-y-minus", "wb-jog-set-origin", "wb-jog-unlock"]) {
-      assert.match(monitorHtml, new RegExp(`id="${id}"[^>]*disabled=""`), `未连接时 ${id} 必须禁用`);
+    assert.match(monitorHtml, /移动激光头/);
+    assert.match(monitorHtml, /向右 1 mm/);
+    assert.equal((monitorHtml.match(/role="radio"[^>]*disabled/g) || []).length, 5);
+    for (const step of ["0.1", "0.5", "1", "5", "10"]) assert.ok(monitorHtml.includes("<span>" + step + "</span>"));
+    for (const id of ["laser-jog-x-minus", "laser-jog-x-plus", "laser-jog-y-plus", "laser-jog-y-minus", "laser-jog-set-origin", "laser-jog-unlock"]) {
+      assert.match(monitorHtml, new RegExp(`<button(?=[^>]*id="${id}")[^>]*disabled=""`), `未连接时 ${id} 必须禁用`);
     }
-    assert.match(monitorHtml, /id="wb-jog-reason"[^>]*>尚未配置设备地址/);
-    assert.doesNotMatch(monitorHtml, /wb-jog-pointer|pointer-fire|连续点动|出光按钮/);
+    assert.match(monitorHtml, /id="laser-jog-reason"[^>]*>尚未配置设备地址/);
+    assert.doesNotMatch(monitorHtml, /laser-jog-pointer|pointer-fire|连续点动|出光按钮/);
 
     // 已连接且握手探测通过、无在途任务时，按钮恢复可用
     const readyJogHtml = getReadyJogHtml();
-    for (const id of ["wb-jog-step", "wb-jog-x-minus", "wb-jog-x-plus", "wb-jog-y-plus", "wb-jog-y-minus", "wb-jog-set-origin", "wb-jog-unlock"]) {
-      assert.doesNotMatch(readyJogHtml, new RegExp(`id="${id}"[^>]*disabled`), `握手通过且空闲时 ${id} 应可点`);
+    assert.equal((readyJogHtml.match(/role="radio"/g) || []).length, 5);
+    assert.doesNotMatch(readyJogHtml, /<button(?=[^>]*role="radio")[^>]*disabled/);
+    for (const id of ["laser-jog-x-minus", "laser-jog-x-plus", "laser-jog-y-plus", "laser-jog-y-minus", "laser-jog-set-origin", "laser-jog-unlock", "laser-jog-home", "laser-jog-return-origin"]) {
+      const button = readyJogHtml.match(new RegExp('<button[^>]*id="' + id + '"[^>]*>'));
+      assert.ok(button, id);
+      assert.doesNotMatch(button[0], /disabled/, id);
     }
 
     // 2. 数字孪生遥测卡顶部接入与工作台一致的连接摘要（方式 · 地址 · 状态）与「修改连接」按钮，main.jsx 传入 openConnectionModal
@@ -475,14 +417,15 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       React.createElement(FeedbackPanel, { workflowId: "wf-1", disabled: false, onAdopt: () => {} }),
     );
     for (const chip of FEEDBACK_SYMPTOM_CHIPS) {
-      assert.match(panelHtml, new RegExp(`class="ob-chip feedback-chip"[^>]*>${chip}<\\/button>`));
+      assert.ok(panelHtml.includes(`<span>${chip}</span>`));
     }
-    const chipsPos = panelHtml.indexOf("feedback-chips");
+    const chipsPos = panelHtml.indexOf("常见症状快捷选择");
     const textareaPos = panelHtml.indexOf("<textarea");
     assert.ok(chipsPos > 0 && textareaPos > chipsPos, "症状快捷胶囊须排在反馈输入框上方");
 
-    assert.match(homeSrc, /id="wb-feedback"[\s\S]*?defaultOpen=\{Boolean\(currentWorkflow\?\.workflow_id \|\| currentWorkflow\?\.feedback_origin\)\}/);
-    assert.match(homeSrc, /autoExpandKey=\{[\s\S]*?overlayStatus === "completed"/);
+    const records = readFileSync(path.join(srcRoot, "features/device/LaserRecords.jsx"), "utf8");
+    assert.match(records, /activeTool !== "gcode" && workflow\?\.workflow_id && \([\s\S]*<FeedbackPanel/);
+    assert.match(records, /disabled=\{!preview.canActOnPreview \|\| framing.framingBusy \|\| send.isJobActive\}/);
     });
 
     // ---------- B8 ----------
@@ -500,29 +443,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(lowerLeftSvg, /data-origin="lower_left"/);
     assert.match(lowerLeftSvg, /cx="4\.5" cy="15\.5" r="2\.2"/);
 
-    const textToolHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchTextTool, {
-        textContent: "MOSS",
-        setTextContent: () => {},
-        fontSizeMm: 12,
-        setFontSizeMm: () => {},
-        textStyle: "outline",
-        setTextStyle: () => {},
-        textOrigin: "center",
-        setTextOrigin: () => {},
-        fillSettings: {},
-        updateFillSettings: () => {},
-        textUsesFill: false,
-        textIsCut: false,
-        materialApplied: false,
-        materialLayer: null,
-        saveFillToMaterial: null,
-      }),
-    );
-    assert.match(textToolHtml, /wb-origin-label-row[\s\S]*?data-origin="center"/);
-
-    const imgToolHtml = getImgToolHtml();
-    assert.match(imgToolHtml, /id="wb-image-origin-hint"[\s\S]*?data-origin="lower_left"/);
+    assert.match(renderMake("text"), /正中间/);
+    assert.match(renderMake("image", { imageOrigin: "lower_left" }), /左下角/);
     assert.match(drawSrc, /id="draw-dock-origin"[\s\S]*?<OriginBadge/);
 
     const drawConfirmHtml = renderToStaticMarkup(
@@ -664,11 +586,10 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const drawerTabsHtml = renderToStaticMarkup(
       React.createElement(ConsoleDrawer, { logs: [], onClear: () => {}, mcpStatus: { configured: true, connected: true } }),
     );
-    assert.match(drawerTabsHtml, /role="tablist"[\s\S]*?<button[^>]*role="tab"[^>]*id="tab-console-feed"/);
-    assert.match(drawerTabsHtml, /id="drawer-fold-toggle"[^>]*aria-expanded="true"/);
+    assert.match(drawerTabsHtml, /role="radiogroup" aria-label="查看记录"/);
+    assert.match(drawerTabsHtml, /role="radio" aria-checked="true"[^>]*><span>终端/);
     assert.doesNotMatch(consoleSrc, /borderRadius:\s*"50%"|var\(--laser-green/, "网关状态点与文字颜色已迁入样式表");
-    assert.doesNotMatch(homeSrc, /hud-tool-sub/, "工作台加工内容四个按钮统一两元素结构");
-    assert.match(homeSrc, /hud-tool-jump-icon/, "创意画板按钮保留内联外跳箭头提示");
+    assert.match(homeSrc, /tool === "draw" \? onNavigate\("\/draw"\) : onOpenMake/);
     });
 
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
@@ -735,7 +656,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 
     // 7. 2026-11-26 全站能力门禁：没有的功能不显示，有的才显示
-    const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMaterialCard.jsx");
     const cutParamsHtml = renderToStaticMarkup(
       React.createElement(LabParamsPanel, {
         materials: { 椴木: { thicknesses: { surface: {} } } },
@@ -812,58 +732,11 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     );
     assert.doesNotMatch(intervalMatrixHtml, /功率区间|速度区间|矩阵行数|矩阵列数/, "线距测试隐藏功率/速度区间与矩阵行列数");
 
-    const wbGcodeMatHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchMaterialCard, {
-        activeTool: "gcode",
-        textStyle: "outline",
-        materials: [{ name: "椴木", thicknesses: [3], surface: false }],
-        selectedMaterial: "椴木",
-        setSelectedMaterial: () => {},
-        selectedThickness: "3",
-        setSelectedThickness: () => {},
-        availableThicknesses: [3],
-        powerPercent: 40,
-        recommendedFeedRate: 1500,
-        recommendedPasses: 1,
-        hasRecommendation: true,
-        setMaterialModalData: () => {},
-        setShowMaterialModal: () => {},
-        customParams: false,
-        setCustomParams: () => {},
-        customPower: "40",
-        setCustomPower: () => {},
-        customFeed: "1500",
-        setCustomFeed: () => {},
-        customPasses: "1",
-        setCustomPasses: () => {},
-      }),
-    );
-    assert.doesNotMatch(wbGcodeMatHtml, /厚度规格|调整库内参数|wb-params/, "已有 G 码模式隐藏不参与生成的厚度、调参与功率速度面板");
-
-    const passThroughImgHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchImageTool, {
-        addLog: () => {},
-        uploadedImagePath: "demo.png",
-        setUploadedImagePath: () => {},
-        uploadedImageName: "demo.png",
-        setUploadedImageName: () => {},
-        uploadedImageThumb: "",
-        setUploadedImageThumb: () => {},
-        imageMode: "dither",
-        setImageMode: () => {},
-        imageExtras: { ...DEFAULT_IMAGE_EXTRAS, passThrough: true },
-        setImageExtra: () => {},
-        imageFields: { halftone: false, grayscale: false },
-        applyImageQualityPreset: () => {},
-        imageWidthMm: "40",
-        setImageWidthMm: () => {},
-        imageHeightMm: "",
-        setImageHeightMm: () => {},
-        fillSettings: null,
-        updateFillSettings: null,
-      }),
-    );
-    assert.doesNotMatch(passThroughImgHtml, /wb-image-preset|wb-image-interval-scale/, "直通模式隐藏不生效的质量预设与行间距倍数");
+    const file = renderMake("file", { uploadedGcodePath: "sample.nc" });
+    assert.match(file, /按 G 码文件内参数执行/);
+    assert.doesNotMatch(file, /厚度规格|调整库内参数|make-row-power/);
+    const pass = { imageExtras: { ...DEFAULT_IMAGE_EXTRAS, passThrough: true } };
+    assert.doesNotMatch(renderMake("image", pass) + renderMake("image", pass, true), /照片精细程度|行间距倍数/);
 
     assert.doesNotMatch(twinHtml, />Z 轴<|规划缓冲/, "2 轴机台与未上报 Bf 的固件不显示假 Z 轴与假 0/15 缓冲");
     assert.match(twinHtml, /默认 100/);
@@ -871,7 +744,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     // 8. 2026-11-26 创作画板行程动态联动、运行态取消与断点续雕门禁、实验室脏状态提示、弹窗 Tab 焦点循环
     await t.test("回归 8–9：画板行程联动、取消/续雕门禁、焦点循环与网格排版", async () => {
-    const imgToolHtml = getImgToolHtml();
+    const imgToolHtml = renderMake("image");
     const readyJogHtml = getReadyJogHtml();
     const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
     const { DrawSendCard } = await server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx");
@@ -1196,8 +1069,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.equal(resolveModalTabWrap({ dialogEl: fakeDialog, activeElement: {}, shiftKey: false }), btnA);
 
     // 9. 2026-11-26 雕刻工作台与跨页各卡片选择框排列、两列网格、点动步长 select-input 类名与反馈卡去重标题契约
-    assert.match(imgToolHtml, /wb-params-grid wb-params-grid--2[\s\S]*?id="wb-image-width"/, "图片成品尺寸与高级设置使用 2 列网格消除右侧 1/3 空洞");
-    assert.match(readyJogHtml, /id="wb-jog-step"[^>]*class="select-input wb-compact-select"/, "点动步长下拉框挂齐 select-input 与 wb-compact-select");
+    assert.match(imgToolHtml, /成品宽度/);
+    assert.match(readyJogHtml, /aria-label="每次移动多少毫米"/);
     const panelNoHeadHtml = renderToStaticMarkup(
       React.createElement(FeedbackPanel, { workflowId: "wf-1", showHeading: false, disabled: false, onAdopt: () => {} }),
     );

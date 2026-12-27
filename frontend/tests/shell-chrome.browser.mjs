@@ -1,5 +1,5 @@
 // 新外壳浏览器测试（版本三）：五页签导航、多级路由层级返回与刷新驻留、旧地址重定向、
-// 主区独立滚动与滚位恢复、960 宽窗口适配、主题切换、首页四卡与全部作品、旧工作台 <select> 键盘操作。
+// 主区独立滚动与滚位恢复、960 宽窗口适配、主题切换、首页四卡与全部作品、连接弹层 <select> 键盘操作。
 // Run: node tests/shell-chrome.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
 import assert from "node:assert/strict";
 import { openApp, openAppEnv } from "./_appFixture.mjs";
@@ -63,8 +63,8 @@ try {
     await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
 
     // 3. 主区独立纵向滚动、PageDown 翻动、后退/前进恢复滚位（并验证新材料页列表/详情/校准刷新与返回）
-    await open("/?p=workbench");
-    await page.locator(".home-page").waitFor();
+    await open("/device/laser");
+    await page.locator("[data-page=laser]").waitFor();
     await page.setViewportSize({ width: 960, height: 640 });
     await waitFrames();
     // 960 宽窗口下顶栏五个页签与急停全部留在单行视口内且不横向溢出
@@ -86,8 +86,8 @@ try {
     );
     assert.equal(rootOverflow, false, "桌面下 html/body 不出现纵向溢出");
     await main.evaluate((el) => { el.scrollTop = 180; });
-    const savedWbTop = await mainTop();
-    assert.ok(savedWbTop >= 100, `旧工作台主区可滚动（${savedWbTop}）`);
+    const savedLaserTop = await mainTop();
+    assert.ok(savedLaserTop >= 100, `雕刻机主区可滚动（${savedLaserTop}）`);
 
     await page.locator("nav.m-ftabs button", { hasText: "材料" }).click();
     await page.locator('[data-testid="materials-page"]').waitFor();
@@ -96,9 +96,9 @@ try {
     await main.evaluate((el) => { el.scrollTop = 140; });
     const savedMatTop = await mainTop();
     await page.goBack();
-    await page.locator(".home-page").waitFor();
+    await page.locator("[data-page=laser]").waitFor();
     await waitFrames();
-    assert.equal(await mainTop(), savedWbTop, "后退恢复上一页滚位");
+    assert.equal(await mainTop(), savedLaserTop, "后退恢复上一页滚位");
     await page.goForward();
     await page.locator('[data-testid="materials-page"]').waitFor();
     await waitFrames();
@@ -152,18 +152,20 @@ try {
     await page.locator("#nav-estop").waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark", "刷新后深色主题保留");
 
-    // 6. 旧工作台内原生 <select> 的键盘曜石浮层仍正常工作
-    await open("/?p=workbench");
-    const matSelect = page.locator("#wb-select-material, select").filter({ hasText: "椴木" }).first();
-    await matSelect.waitFor();
-    await matSelect.scrollIntoViewIfNeeded();
+    // 6. 连接弹层内原生 <select> 的键盘曜石浮层仍正常工作
+    await open("/");
+    await page.locator("#nav-hardware-status").click();
+    await page.locator("#conn-channel-serial").click();
+    const baudSelect = page.locator("#conn-baudrate");
+    await baudSelect.waitFor();
+    await baudSelect.scrollIntoViewIfNeeded();
     await waitFrames();
-    await matSelect.focus();
+    await baudSelect.focus();
     await page.keyboard.press(" ");
     await page.locator(".ob-select-popover").waitFor({ timeout: 5_000 });
     await page.keyboard.press("End");
     const lastIdx = (await page.locator(".ob-select-option").count()) - 1;
-    assert.ok(lastIdx >= 1, "材料下拉至少有两个选项");
+    assert.ok(lastIdx >= 1, "通信速率下拉至少有两个选项");
     assert.equal(await page.locator(".ob-select-option.is-active").getAttribute("data-ob-idx"), String(lastIdx));
     await page.keyboard.press("Home");
     assert.equal(await page.locator(".ob-select-option.is-active").getAttribute("data-ob-idx"), "0");
