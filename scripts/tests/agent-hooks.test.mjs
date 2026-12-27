@@ -32,6 +32,9 @@ function sandbox(t, agent) {
   const cwd = mkdtempSync(join(tmpdir(), "moss 规则 "));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|MOSS_AGENT_HOOKS_OFF)/.test(k)));
+  env.HOME = env.USERPROFILE = join(cwd, "home");
+  env.CODEX_HOME = join(env.HOME, "custom");
+  mkdirSync(env.HOME);
   const opts = { cwd, encoding: "utf8", env };
   execFileSync("git", ["init", "-q"], opts);
   const log = join(cwd, ".git/moss-agent-hooks/log.jsonl");
@@ -208,8 +211,7 @@ for (const agent of Object.keys(configs)) {
   });
 }
 
-test("跨工作树使用目标的模块清单与规则，已读按模块共享，排除其他仓库", (t) => {
-  const { cwd, opts, put, run, entries } = sandbox(t, "Codex");
+function linkedSandbox(t, opts) {
   const parent = mkdtempSync(join(tmpdir(), "其他 工作树 "));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
   const linked = join(parent, "linked");
@@ -218,6 +220,12 @@ test("跨工作树使用目标的模块清单与规则，已读按模块共享�
   git("worktree", "add", "-q", "--detach", linked);
   const other = join(parent, "other");
   git("init", "-q", other);
+  return { linked, other, git };
+}
+
+test("跨工作树使用目标的模块清单与规则，已读按模块共享，排除其他仓库", (t) => {
+  const { cwd, opts, put, run, entries } = sandbox(t, "Codex");
+  const { linked, other, git } = linkedSandbox(t, opts);
   for (const dir of [linked, other]) {
     writeFileSync(join(dir, "Cargo.toml"), 'members = ["crates/demo","crates/new"]');
     for (const mod of ["demo", "new"]) {
@@ -270,4 +278,121 @@ test("超过 128 MiB 仍能找到开头的已读记录，缺少目标时仍拦",
   assert.equal(run(sample("Claude", "long", { transcript })), "");
   assert.equal(entries()[0].result["crates/demo"], "已读放行");
   assert.match(run(sample("Claude", "long", { transcript, file: "frontend/a" })), /deny/);
+});
+
+// 会话样例只保留本机 2026-12-27 记录里与归属、工具执行和时间有关的字段。
+function audit(t) {
+  const box = sandbox(t, "Codex");
+  const base = Date.now() - 3600000;
+  const time = (seconds) => new Date(base + seconds * 1000).toISOString();
+  const lines = (file, rows) => box.put(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+  function log(...rows) {
+    lines(".git/moss-agent-hooks/log.jsonl", rows.map(([agent, session, seconds]) =>
+      ({ agent, session, time: time(seconds), result: "已读放行" })));
+  }
+  function codex(id, seconds, { home = ".codex/sessions", cwd = box.cwd, session = id,
+    tool = "CommandExecution", when = seconds + 1 } = {}) {
+    lines("home/" + home + "/" + id + ".jsonl", [
+      { type: "session_meta", payload: { id, session_id: session, timestamp: time(seconds), cwd } },
+      { type: "event_msg", timestamp: time(when), payload: { type: "item_completed",
+        item: { type: tool, status: "completed", command: ["private-command"] } } },
+    ]);
+  }
+  return { ...box, log, lines, time, codex };
+}
+
+test("报告核对 Codex 多账号和归档，排除有日志、启用前、未执行、异仓及重复记录", (t) => {
+  const { report, log, codex, time, cwd, opts } = audit(t);
+  log(["Codex", "active", 10]);
+  codex("active", 9);
+  codex("early", 1);
+  codex("inactive", 11, { tool: "AgentMessage" });
+  codex("child", 11, { session: "active" });
+  codex("missing", 15, { home: ".kettu/agents/codex~team1/archived_sessions", tool: "FileChange" });
+  codex("missing", 15, { home: "custom/sessions" });
+  codex("custom-only", 16, { home: "custom/archived_sessions" });
+  codex("default-home", 18, { home: ".codex/archived_sessions" });
+  const other = join(cwd, "nested");
+  execFileSync("git", ["init", "-q", other], opts);
+  codex("foreign", 11, { cwd: other });
+  const out = report();
+  assert.match(out, /Codex.*无钩子记录 3 个/);
+  assert.equal(out.split("missing").length, 2);
+  assert.ok(out.includes(time(15)));
+  assert.match(out, /custom-only/);
+  assert.match(out, /default-home/);
+  assert.doesNotMatch(out, /active|early|child|foreign|private-command/);
+  assert.ok(!out.includes(cwd));
+  assert.match(out, /旧分支/);
+});
+
+test("报告区分轮转边界、启用交界与已删除工作树，无法核实的单独计数", (t) => {
+  const { report, log, codex, cwd } = audit(t);
+  log(["Claude", "first", 10], ["Codex", "observed", 40]);
+  codex("observed", 12);
+  codex("rotated", 5, { when: 60 });
+  codex("before", 11, { when: 60 });
+  codex("ended", 16);
+  codex("overlap", 20, { when: 45, cwd: join(cwd + "-worktrees", "gone") });
+  codex("unknown-id", 50, { cwd: join(tmpdir(), "no-such-moss-session", "gone") });
+  const out = report();
+  assert.match(out, /Codex.*无钩子记录 0 个/);
+  assert.match(out, /启用交界.*1 个[^]*overlap/);
+  assert.match(out, /按已删除工作树目录推断/);
+  assert.match(out, /归属不明 1 个/);
+  assert.doesNotMatch(out, /rotated|before|ended|unknown-id/);
+});
+
+test("报告按 Git 公共目录识别链接工作树，跨块读取中文事件，按开始时间排除旧会话", (t) => {
+  const { report, log, lines, time, opts, codex } = audit(t);
+  const { linked, other } = linkedSandbox(t, opts);
+  log(["Codex", "first", -9 * 86400]);
+  codex("expired", -8 * 86400, { cwd: linked, when: 11 });
+  codex("outside", 21, { cwd: other });
+  lines("home/.kettu/agents/codex~team/sessions/2026/12/27/linked.jsonl", [
+    { type: "session_meta", payload: { id: "linked-id", timestamp: time(20), cwd: pathToFileURL(linked).href } },
+    { type: "response_item", payload: { text: "私密内容".repeat(25000) } },
+    { ...completed(linked, "hidden"), timestamp: time(21) },
+  ]);
+  const out = report();
+  assert.match(out, /Codex.*无钩子记录 1 个[^]*linked-id/);
+  assert.doesNotMatch(out, /expired|outside|私密内容|hidden|file:\/\//);
+});
+
+test("报告核对 Claude 嵌套子会话及 Antigravity 工具结果，排除仅读文件及未执行请求", (t) => {
+  const { report, log, lines, time, cwd } = audit(t);
+  log(["Claude", "parent", 10], ["Antigravity", "recorded", 10]);
+  const claude = (sessionId, name) => [
+    { type: "assistant", timestamp: time(20), sessionId, cwd, message: { content: [{ type: "tool_use", id: "t", name }] } },
+    { type: "user", timestamp: time(21), sessionId, cwd, message: { content: [{ type: "tool_result", tool_use_id: "t" }] } },
+  ];
+  const project = "home/.claude/projects/project/";
+  lines(project + "parent/subagents/nested/subagents/agent-x.jsonl", claude("parent", "Write"));
+  lines(project + "only-read.jsonl", claude("only-read", "Read"));
+  lines(project + "planned.jsonl", claude("planned", "Edit").slice(0, 1));
+  lines(project + "resumed.jsonl", claude("claude-id", "Bash"));
+  const agy = (id, name, done) => {
+    const rows = [{ type: "USER_INPUT", created_at: time(20) },
+      { ...planner(name, { Path: JSON.stringify(join(cwd, "a")) }), created_at: time(21), status: "DONE" }];
+    if (done) rows.push({ type: "GENERIC", status: "DONE", created_at: time(22) });
+    lines("home/.gemini/antigravity-cli/brain/" + id + "/.system_generated/logs/transcript.jsonl", rows);
+  };
+  agy("agy-id", "edit_file", true);
+  agy("recorded", "write_file", true);
+  agy("not-written", "write_file", false);
+  agy("viewed", "read_file", true);
+  const out = report();
+  assert.match(out, /Claude.*无钩子记录 1 个[^]*claude-id/);
+  assert.match(out, /Antigravity.*无钩子记录 1 个[^]*agy-id/);
+  assert.doesNotMatch(out, /only-read|planned|agent-x|parent|recorded|not-written|viewed/);
+});
+
+test("报告在会话目录缺失、某家从未启用时不猜测", (t) => {
+  const { report, log, codex } = audit(t);
+  log(["Claude", "logged", 10]);
+  codex("no-baseline", 20);
+  const out = report();
+  assert.match(out, /Claude.*无钩子记录 0 个/);
+  assert.match(out, /可能没启用/);
+  assert.doesNotMatch(out, /no-baseline/);
 });

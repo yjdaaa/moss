@@ -55,6 +55,10 @@
 
 运行 `node scripts/agent-hooks/report.mjs --days 7`（默认 7 天）查看各家运行、漏读、错误和最近时间。只读等无需检查的调用也计运行次数。某家在统计期内漏读至少 5 次且没有涉及模块的已读放行时，报告会提示排查对话记录格式。各工作树共用 Git 公共目录下的 `moss-agent-hooks/log.jsonl`，仅记时间、来源、会话编号、模块及结果，超过 2 MiB 保留最近约一半。单独按会话散列保存拦过的模块名，轮转后重试仍放行。未启动或无法写日志的钩子不会留下记录。
 
+报告还会只读核对本机的会话记录。Codex 扫描 `~/.codex`、`$CODEX_HOME` 和 `~/.kettu/agents/codex~*` 的 `sessions` 与 `archived_sessions`，Claude 扫描 `~/.claude/projects`，Antigravity 扫描 `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`。只在运行报告时扫描，按文件修改时间预筛，再按块读执行事件。按钩子使用的会话编号合并恢复和子会话。
+
+“无钩子记录”列出实际执行过匹配工具、但没有任何钩子记录的会话编号和 UTC 开始时间。只统计报告期内、该客户端首条保留日志之后开始的会话。与首个有记录的会话同时进行、在首条日志后执行过工具的较早会话单列为“启用交界待核对”。两项都排除早于整个保留日志的会话。现存检出按 Git 公共目录核对，已删除工作树按主检出旁的 `<仓库名>-worktrees` 目录推断并标注，归属不明的只计数。旧分支没有脚本、临时关闭或写日志失败都可能造成无记录。
+
 Codex 0.180 在受信任项目内输入 `/hooks`，方向键选 `PreToolUse` 并回车，选中运行 `module-rules.mjs` 的条目，核对来源和命令后在该条目按 `t` 信任（事件列表页的 `t` 会信任全部）。已信任条目可用空格切换启用状态。用户信任记录在 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）的 `hooks.state` 下，按条目保存 `trusted_hash`。定义变化后重新审阅。链接工作树可能从主检出加载配置，以列表显示的来源为准，命令从当前工作树找脚本。
 
 临时关闭可在启动客户端前设置环境变量 `MOSS_AGENT_HOOKS_OFF=1`，取消变量并重新启动即可恢复。此开关只跳过本检查和记录。
