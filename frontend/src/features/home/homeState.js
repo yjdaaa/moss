@@ -522,7 +522,9 @@ export function buildHomeRunItems({
 /** 电脑端首页标题：无在刻任务时问“想刻点什么？”，有任务时如实反映任务类型。 */
 export function resolveHomeRunHeading(items) {
   if (!Array.isArray(items) || items.length === 0) return "想刻点什么？";
+  if (items.every((item) => item.stale)) return "机器状态未知";
   if (items.every((item) => item.kind === "job" && item.view?.framing)) return "正在走边框";
+  if (items.every((item) => item.kind === "job" && !item.view?.framing && !item.view?.workflowId)) return "机器正在动";
   if (items.length === 1 && items[0].kind === "external") return "激光机忙碌中";
   if (items.length === 1 && items[0].kind === "sending") return "正在发送";
   return "正在雕刻";

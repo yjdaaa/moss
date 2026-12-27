@@ -216,6 +216,10 @@ test("buildHomeRunItems 与 resolveHomeRunHeading：严格区分单台、多台�
   });
   assert.equal(resolveHomeRunHeading(framing), "正在走边框");
 
+  // 单步动作和断线都不能写成“正在雕刻”
+  assert.equal(resolveHomeRunHeading(buildHomeRunItems({ jobs: [{ jobId: "job-jog", stateUnknown: false }] })), "机器正在动");
+  assert.equal(resolveHomeRunHeading(buildHomeRunItems({ jobs: [{ jobId: "job-r", workflowId: "wf-r" }], stale: true })), "机器状态未知");
+
   // 外部程序占用（Alarm 不出外部大卡片，Run 出外部大卡片且不编造百分比）
   assert.deepEqual(buildHomeRunItems({ external: { state: "Alarm", label_zh: "报警" } }), []);
   const extNoSd = buildHomeRunItems({
