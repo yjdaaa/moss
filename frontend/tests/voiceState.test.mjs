@@ -2640,10 +2640,7 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
   assert.match(devicesPanelSrc, /debugInject\.showDeviceInput\(device,\s*online\)/);
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"inject_text"/);
 
-  const tracesSrc = readFileSync(
-    new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url),
-    "utf8",
-  );
+  const tracesSrc = readFileSync(new URL("../src/features/voice/builtin/useChatLog.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useTraceTools.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/ChatTraceItem.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url), "utf8");
   assert.match(tracesSrc, /trace\.simulated/);
   assert.match(tracesSrc, /模拟门禁已拒绝/);
 });
@@ -3043,10 +3040,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.match(assistantSrc, /const isBuiltin = mode === "builtin"/, "LD：语音子块仅在 builtin 下展示，激光子块始终展示");
   assert.doesNotMatch(assistantSrc, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障");
 
-  const tracesSrc = readFileSync(
-    new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url),
-    "utf8",
-  );
+  const tracesSrc = readFileSync(new URL("../src/features/voice/builtin/useChatLog.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useTraceTools.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/ChatTraceItem.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url), "utf8");
   assert.match(tracesSrc, /模拟（整体测试）/);
   assert.match(tracesSrc, /trace\.bench_window/);
   assert.match(tracesSrc, /这轮有问题/);
@@ -3255,10 +3249,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   // 7. 删除前确认守卫
   assert.match(BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT, /删除/);
   assert.match(BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT, /删除全部/);
-  const recSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BenchRecordingsSection.jsx", import.meta.url),
-    "utf8",
-  );
+  const recSrc = readFileSync(new URL("../src/features/voice/builtin/BenchRecordingsSection.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useBenchRecordings.js", import.meta.url), "utf8");
   assert.match(recSrc, /showConfirm\(\s*BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT/);
   assert.match(recSrc, /showConfirm\(\s*BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT/);
   assert.match(recSrc, /voiceApi\.benchRecordingsManage\(/);

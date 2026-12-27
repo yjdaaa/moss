@@ -647,17 +647,9 @@
       "kind": "prod",
       "max_lines": 1353
     },
-    "frontend/src/features/voice/builtin/BenchRecordingsSection.jsx": {
-      "kind": "prod",
-      "max_lines": 822
-    },
     "frontend/src/features/voice/builtin/BuiltinModelGroups.jsx": {
       "kind": "prod",
       "max_lines": 911
-    },
-    "frontend/src/features/voice/builtin/LiveDebugTraces.jsx": {
-      "kind": "prod",
-      "max_lines": 1653
     },
     "frontend/src/features/voice/builtin/LocalModelsGroup.jsx": {
       "kind": "prod",

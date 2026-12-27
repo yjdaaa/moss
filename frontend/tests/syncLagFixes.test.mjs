@@ -511,9 +511,10 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
   };
 
   try {
-    const [{ ProcessTraceSection }, { LiveDebugTraces }, appDialog] = await Promise.all([
+    const [{ ProcessTraceSection }, { LiveDebugTraces }, { ChatTraceItem }, appDialog] = await Promise.all([
       server.ssrLoadModule("/src/features/settings/ProcessTraceSection.jsx"),
       server.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
+      server.ssrLoadModule("/src/features/voice/builtin/ChatTraceItem.jsx"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     // 自动确认弹窗，避免测试挂起
@@ -537,9 +538,13 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
     await tick(30);
 
     // 初始应显示“▶ 听录音”
-    const hasListenBtn = (tree) => Boolean(
-      findElement(tree, (el) => el.type === "button" && JSON.stringify(el.props?.children || "").includes("听录音")),
-    );
+    const hasListenBtn = (tree) => {
+      const itemEl = findElement(tree, (el) => el.type === ChatTraceItem || el.type?.name === "ChatTraceItem");
+      const targetTree = itemEl ? itemEl.type(itemEl.props) : tree;
+      return Boolean(
+        findElement(targetTree, (el) => typeof el.props?.onClick === "function" && JSON.stringify(el.props?.children || "").includes("听录音")),
+      );
+    };
     assert.equal(hasListenBtn(tracesHost.tree()), true, "清空前该轮有录音时应显示听录音按钮");
 
     const statsBefore = statsCalls;

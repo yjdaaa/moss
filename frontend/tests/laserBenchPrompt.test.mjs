@@ -118,7 +118,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     );
     assert.match(offHtml, /id="voice-laser-bench-box"/);
     assert.match(offHtml, /激光雕刻机测试/);
-    assert.match(offHtml, /id="voice-laser-bench-status"[^>]*>已连接 · 空跑关闭</);
+    assert.match(offHtml, /id="voice-laser-bench-status"[^>]*>(?:<span>)?已连接 · 空跑关闭</);
     assert.match(offHtml, /id="voice-laser-dry-run-toggle"/);
     assert.match(offHtml, /允许 AI 真机空跑测试（不出光、限速）/);
     assert.match(offHtml, /id="voice-laser-dry-run-feed"/);
@@ -139,7 +139,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         initialDryRun: { enabled: true, max_feed_mm_min: 1500, remaining_seconds: 2400 },
       }),
     );
-    assert.match(onHtml, /id="voice-laser-dry-run-remaining"[^>]*>剩余 40 分钟</);
+    assert.match(onHtml, /id="voice-laser-dry-run-remaining"[^>]*>(?:<span>)?剩余 40 分钟</);
     assert.match(onHtml, /已连接 · 空跑开启（实际下发 F750，200% 倍率下不超过 1500 mm\/min · 剩余 40 分钟）/);
 
     // 2b) 未连接激光机：关闭态禁用空跑开关、呈现 is-disabled 灰态连接按钮只在 AI 中心顶部留一个（r136）；已开启态即使中途断连仍允许随时关闭
@@ -152,7 +152,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         onOpenConnection: () => {},
       }),
     );
-    assert.match(disconnectedOffHtml, /class="voice-check is-disabled"/);
+    assert.match(disconnectedOffHtml, /class="m-check is-disabled"/);
     assert.match(disconnectedOffHtml, /id="voice-laser-dry-run-toggle"[^>]*disabled=""/);
     assert.doesNotMatch(disconnectedOffHtml, />连接设备<|未连接 ·/);
     assert.match(disconnectedOffHtml, /id="voice-laser-bench-hint"[^>]*>请先连接激光雕刻机后再开启真机空跑/);
@@ -177,7 +177,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         initialDryRun: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
       }),
     );
-    assert.match(readonlyHtml, /id="voice-laser-bench-status"[^>]*>已连接 · 空跑关闭</);
+    assert.match(readonlyHtml, /id="voice-laser-bench-status"[^>]*>(?:<span>)?已连接 · 空跑关闭</);
     assert.match(readonlyHtml, /id="voice-laser-bench-copy-btn"/);
     assert.doesNotMatch(readonlyHtml, /id="voice-laser-dry-run-toggle"/);
     assert.doesNotMatch(readonlyHtml, /id="voice-laser-dry-run-feed"/);

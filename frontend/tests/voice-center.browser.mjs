@@ -1200,7 +1200,7 @@ try {
   assert.doesNotMatch(await page.locator("#voice-laser-bench-status").innerText(), /未连接/);
   assert.match(await page.locator("#voice-laser-bench-hint").innerText(), /请先连接激光雕刻机后再开启真机空跑/);
   // 未连接时用真实鼠标坐标直接点击被禁用的「允许 AI 真机空跑测试」复选框（含 input 小方块位置），验证穿透触发提示且点「去连接设备」直达统一连接弹窗
-  const dryRunLabelBox = await page.locator("#voice-group-ai-testing label.voice-check").boundingBox();
+  const dryRunLabelBox = await page.locator('#voice-group-ai-testing label[for="voice-laser-dry-run-toggle"]').boundingBox();
   assert.ok(dryRunLabelBox, "空跑开关标签须可见");
   await page.mouse.click(dryRunLabelBox.x + 8, dryRunLabelBox.y + dryRunLabelBox.height / 2);
   await confirmDialog("去连接设备");
@@ -2745,12 +2745,12 @@ try {
   await page.locator("#voice-live-debug #voice-trace-advanced > summary").click();
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
   // n152：问题类型不预选，未选类型时不能保存（此前默认“识别错了”，只写备注会被错记）
-  assert.equal(await page.locator('#voice-live-debug .voice-issue-types button[aria-pressed="true"]').count(), 0, "问题类型不预选");
+  assert.equal(await page.locator('#voice-live-debug [data-issue-types] button[aria-pressed="true"]').count(), 0, "问题类型不预选");
   assert.ok(await page.locator('#voice-live-debug button[data-action="save-issue"]').isDisabled(), "未选类型时保存置灰");
   await page.locator("#voice-live-debug [data-issue-type-hint]").waitFor();
-  await page.locator("#voice-live-debug .voice-issue-editor").getByRole("button", { name: "回答或动作不对" }).click();
-  await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="期望说明"]').fill("应先询问材料厚度");
-  await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="应调用的工具名"]').fill("laser_workflow_tool");
+  await page.locator("#voice-live-debug [data-issue-editor]").getByRole("button", { name: "回答或动作不对" }).click();
+  await page.locator('#voice-live-debug [data-issue-editor] input[aria-label="期望说明"]').fill("应先询问材料厚度");
+  await page.locator('#voice-live-debug [data-issue-editor] input[aria-label="应调用的工具名"]').fill("laser_workflow_tool");
   await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
   await page.locator("#voice-live-debug").getByText(/问题：回答或动作不对 · 已入回归集/).waitFor();
   assert.equal(state.builtin.regression.total_cases, 1, "标记后自动收入本机回归集");
@@ -2759,9 +2759,9 @@ try {
   await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
   assert.equal(state.builtin.regression.total_cases, 1, "选择保留在回归集时计数不变");
   // n152 / n153：不选类型只写原话也能保存——“小智不出声”自动归到「没出声 / 没回应」并要求应答
-  const editor = page.locator("#voice-live-debug .voice-issue-editor");
-  const shouldReplySel = page.locator('#voice-live-debug .voice-issue-editor select[aria-label="这句是否应该回答"]');
-  const latencyInput = page.locator('#voice-live-debug .voice-issue-editor input[aria-label="时延上限毫秒"]');
+  const editor = page.locator("#voice-live-debug [data-issue-editor]");
+  const shouldReplySel = page.locator('#voice-live-debug [data-issue-editor] select[aria-label="这句是否应该回答"]');
+  const latencyInput = page.locator('#voice-live-debug [data-issue-editor] input[aria-label="时延上限毫秒"]');
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
   await editor.locator('input[aria-label="期望说明"]').fill("小智不出声");
   assert.equal(await editor.getByRole("button", { name: "没出声 / 没回应" }).getAttribute("aria-pressed"), "true", "按原话自动归类");
@@ -2787,7 +2787,7 @@ try {
   await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
   await editor.locator('input[aria-label="期望说明"]').fill("材料库名字显示乱码");
-  assert.equal(await editor.locator('.voice-issue-types button[aria-pressed="true"]').count(), 0);
+  assert.equal(await editor.locator('[data-issue-types] button[aria-pressed="true"]').count(), 0);
   assert.match(await page.locator("#voice-live-debug [data-issue-type-hint]").innerText(), /将记为「其他」/);
   await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
   await page.locator("#voice-live-debug").getByText(/问题：其他 · 材料库名字显示乱码 · 已入回归集/).waitFor();
@@ -2830,12 +2830,12 @@ try {
   assert.ok(calls.some((c) => c.command === "voice_asr_corpus_manage" && c.args?.input?.action === "chat_log_list"), "列表由后端分页读取");
   // 单条删除：先隐藏并显示“已删除 · 撤销”，5 秒后才调用删除接口；撤销的不调用
   const deleteCalls = () => calls.filter((c) => c.args?.input?.action === "chat_log_delete");
-  await page.locator('#voice-live-debug .voice-debug-card button[data-action="delete-trace"]').nth(0).click();
+  await page.locator('#voice-live-debug [data-chat-trace-card] button[data-action="delete-trace"]').nth(0).click();
   await page.locator("#voice-live-debug [data-undo-for]").getByRole("button", { name: "撤销" }).click();
-  assert.equal(await page.locator("#voice-live-debug .voice-debug-card").count(), 3, "撤销后这条回到列表");
-  await page.locator('#voice-live-debug .voice-debug-card button[data-action="delete-trace"]').nth(1).click();
+  assert.equal(await page.locator("#voice-live-debug [data-chat-trace-card]").count(), 3, "撤销后这条回到列表");
+  await page.locator('#voice-live-debug [data-chat-trace-card] button[data-action="delete-trace"]').nth(1).click();
   await page.locator("#voice-live-debug [data-undo-for]").getByText(/已删除第 1 轮“很久以前的一句”/).waitFor();
-  assert.equal(await page.locator("#voice-live-debug .voice-debug-card").count(), 2, "删除先隐藏");
+  assert.equal(await page.locator("#voice-live-debug [data-chat-trace-card]").count(), 2, "删除先隐藏");
   assert.equal(deleteCalls().length, 0, "5 秒内还没有调用删除接口");
   await page.clock.fastForward(4_500);
   await flushUi();
@@ -2911,7 +2911,7 @@ try {
   state.mockExportCancel = false;
   await page.locator("#voice-chat-log-search").fill("");
   await page.clock.fastForward(260);
-  await page.locator("#voice-live-debug .voice-debug-card").first().waitFor();
+  await page.locator("#voice-live-debug [data-chat-trace-card]").first().waitFor();
   // 清空：二次确认写明条数与“不删过程记录与录音”，默认焦点在取消
   await page.locator("#voice-debug-trace-clear").click();
   await appDialog.getByText(/将删除本机全部 1 条对话记录，不能恢复/).waitFor();
@@ -3029,12 +3029,12 @@ try {
   await page.locator("#voice-chat-log-search").fill("");
   await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByText(/找到 \d+\+? 条/).waitFor({ state: "detached" });
-  await page.waitForFunction(() => document.querySelectorAll("#voice-live-debug > .voice-debug-card").length === 30, null, { timeout: 5000 });
-  assert.equal(await page.locator("#voice-live-debug > .voice-debug-card").count(), 30, "对话记录超过 30 条时首屏先渲染 30 条");
+  await page.waitForFunction(() => document.querySelectorAll("#voice-live-debug [data-chat-trace-card]").length === 30, null, { timeout: 5000 });
+  assert.equal(await page.locator("#voice-live-debug [data-chat-trace-card]").count(), 30, "对话记录超过 30 条时首屏先渲染 30 条");
   await page.locator("#voice-traces-show-more").click();
-  await page.waitForFunction((n) => document.querySelectorAll("#voice-live-debug > .voice-debug-card").length === n, 80, { timeout: 5000 });
+  await page.waitForFunction((n) => document.querySelectorAll("#voice-live-debug [data-chat-trace-card]").length === n, 80, { timeout: 5000 });
   await page.locator("#voice-traces-show-more").click();
-  await page.waitForFunction((n) => document.querySelectorAll("#voice-live-debug > .voice-debug-card").length === n, 95, { timeout: 5000 });
+  await page.waitForFunction((n) => document.querySelectorAll("#voice-live-debug [data-chat-trace-card]").length === n, 95, { timeout: 5000 });
   state.builtin.events = savedEvents;
   state.builtin.debug_traces = savedTraces;
   await page.locator("#voice-debug-trace-switch").uncheck();

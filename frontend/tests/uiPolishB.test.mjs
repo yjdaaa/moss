@@ -1012,14 +1012,14 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
 
     // 12. 体检审查补充：分组/折叠框收起停麦与不开播、材料矩阵确认后重查过期
-    const benchRecSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/BenchRecordingsSection.jsx"), "utf8");
+    const benchRecSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/useBenchRecordings.js"), "utf8");
     assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
     assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
     const aiBenchSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/AiBenchAssistantCard.jsx"), "utf8");
     assert.match(aiBenchSrc, /onToggle=\{\(e\)\s*=>\s*setAdvancedOpen\(Boolean\(e\.currentTarget\.open\)\)\}/);
     assert.match(aiBenchSrc, /<BenchRecordingsSection builtin=\{builtin\} active=\{Boolean\(active && advancedOpen\)\} \/>/);
 
-    const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");
+    const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/useTraceTools.js"), "utf8");
     assert.match(tracesSrc, /if \(!surfaceVisible\)\s*\{\s*pendingAutoPlayKeyRef\.current = "";\s*return;\s*\}/, "收起状态下禁止自动开播录音");
 
     const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
