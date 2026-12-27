@@ -320,7 +320,7 @@ html.is-phone .m-glabel {
 
 .m-gnote {
   padding: var(--m-sp-2) var(--m-row-px) 0;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   line-height: 1.5;
   color: var(--m-muted);
 }
@@ -361,11 +361,11 @@ html.is-phone .m-glabel {
 }
 
 .m-row + .m-row.m-row-has-tile::before {
-  left: 58px;
+  left: 64px;
 }
 
 html.is-phone .m-row + .m-row.m-row-has-tile::before {
-  left: 57px;
+  left: 62px;
 }
 
 .m-row + .m-row.m-row-has-sw::before {
@@ -419,10 +419,10 @@ html.is-phone .m-row-t {
 .m-row-t small {
   display: block;
   margin-top: 2px;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   font-weight: 400;
   color: var(--m-muted);
-  line-height: 1.38;
+  line-height: 1.45;
 }
 
 .m-row-reason {
@@ -1017,7 +1017,7 @@ html.is-phone .m-check {
 .m-check-desc {
   display: block;
   margin-top: 2px;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   color: var(--m-muted);
 }
 
@@ -1248,6 +1248,34 @@ html.is-phone .m-tile-lg svg {
   background: var(--m-tile-gray-bg);
   color: var(--m-tile-gray-ink);
   box-shadow: var(--m-tile-sh), inset 0 0 0 1px var(--m-tile-gray-bd);
+}
+
+/* 列表行内图标统一浅灰底深色图标，仅保留红色警告（.m-tile-red）和明确表示状态的颜色（.m-tile-status） */
+.m-row .m-tile {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--m-r-ic);
+}
+
+.m-row .m-tile svg {
+  width: 19px;
+  height: 19px;
+}
+
+.m-row .m-tile:not(.m-tile-red):not(.m-tile-status) {
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  box-shadow: none;
+}
+
+html.is-phone .m-row .m-tile {
+  width: 34px;
+  height: 34px;
+}
+
+html.is-phone .m-row .m-tile svg {
+  width: 18px;
+  height: 18px;
 }
 
 .m-sw {

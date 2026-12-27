@@ -63,3 +63,4 @@ export {
 export { Picker, computePickerPosition } from "./Picker.jsx";
 export { RollingNumber, diffRollingChars } from "./RollingNumber.jsx";
 export { Toast, ToastStack } from "./Toast.jsx";
+export { SplitLayout, SplitNavItem, SplitNavList, SplitPaneHeader } from "./SplitLayout.jsx";

@@ -35,6 +35,28 @@ const useLayoutFlag = (key) => useSyncExternalStore(subscribe, () => layout[key]
 export const usePhoneLayout = () => useLayoutFlag("phone");
 export const usePhoneLandscape = () => useLayoutFlag("landscape");
 
+const DESKTOP_SPLIT_MIN_WIDTH = 900;
+const SPLIT_WIDTH_QUERY = `(min-width: ${DESKTOP_SPLIT_MIN_WIDTH}px)`;
+
+function subscribeSplitWidth(onChange) {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const list = window.matchMedia(SPLIT_WIDTH_QUERY);
+  list.addEventListener("change", onChange);
+  return () => list.removeEventListener("change", onChange);
+}
+
+function getSplitWidthSnapshot() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(SPLIT_WIDTH_QUERY).matches;
+}
+
+/** 电脑且视口宽度 ≥ 900 px 时启用左右两栏（触屏手机/横屏手机走单列，绝不误入两栏）。 */
+export function useDesktopSplitLayout() {
+  const phone = usePhoneLayout();
+  const wide = useSyncExternalStore(subscribeSplitWidth, getSplitWidthSnapshot, () => false);
+  return !phone && wide;
+}
+
 /** 主要用手指操作（含平板），与屏幕大小无关 */
 export const useTouchPointer = () =>
   useSyncExternalStore(

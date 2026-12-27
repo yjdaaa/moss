@@ -107,6 +107,12 @@ html[data-theme="light"] {
   --m-cover-badge-bg: rgba(20, 20, 24, 0.86);
   --m-cover-badge-ink: #FFFFFF;
   --m-bad-sh: 0 4px 18px -6px rgba(224, 24, 46, 0.16), 0 0 0 0.5px rgba(224, 24, 46, 0.24);
+  --m-status-on-bg: #0071E3;
+  --m-status-on-ink: #FFFFFF;
+  --m-status-bad-bg: #E0182E;
+  --m-status-bad-ink: #FFFFFF;
+  --m-bed-cross-fill: rgba(0, 113, 227, 0.16);
+  --m-bed-cross-stroke: #0071E3;
 }
 
 /* ---------- 2. 电脑深色 ---------- */
@@ -203,6 +209,12 @@ html[data-theme="dark"] {
   --m-cover-badge-bg: rgba(20, 20, 24, 0.88);
   --m-cover-badge-ink: #FFFFFF;
   --m-bad-sh: 0 0 0 1px rgba(248, 113, 113, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --m-status-on-bg: #1E6FD9;
+  --m-status-on-ink: #FFFFFF;
+  --m-status-bad-bg: #DC2B3F;
+  --m-status-bad-ink: #FFFFFF;
+  --m-bed-cross-fill: rgba(59, 130, 246, 0.22);
+  --m-bed-cross-stroke: #60A5FA;
 }
 
 /* ---------- 3. 手机深色 ---------- */
@@ -299,6 +311,12 @@ html[data-theme="dark"].is-phone {
   --m-cover-badge-bg: rgba(20, 20, 24, 0.88);
   --m-cover-badge-ink: #FFFFFF;
   --m-bad-sh: 0 0 0 1px rgba(255, 69, 58, 0.32);
+  --m-status-on-bg: #0071E3;
+  --m-status-on-ink: #FFFFFF;
+  --m-status-bad-bg: #E0253A;
+  --m-status-bad-ink: #FFFFFF;
+  --m-bed-cross-fill: rgba(10, 132, 255, 0.22);
+  --m-bed-cross-stroke: #4DA6FF;
 }
 
 /* ---------- 4. 电脑深色 · 弹层抬高 ---------- */
@@ -362,6 +380,10 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-r-ftabs: 999px;
   --m-r-ftab: 999px;
   --m-r-badge: 7px;
+  --m-r-nav: 15px;
+  --m-r-ic: 10px;
+  --m-r-sw-nav: 11px;
+  --m-r-panel: 18px;
 
   /* 间距与版面松紧 */
   --m-sp-1: 4px;
@@ -393,6 +415,7 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-h-tabs: calc(54px + env(safe-area-inset-bottom, 0px));
   --m-w-page: 720px;
   --m-w-home: 1080px;
+  --m-w-split: 1240px;
   --m-w-sheet: 950px;
   --m-w-sheet-md: 568px;
   --m-w-sheet-sm: 484px;
@@ -409,7 +432,9 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-fs-18: 18px;
   --m-fs-20: 20px;
   --m-fs-22: 22px;
+  --m-fs-26: 26px;
   --m-fs-28: 28px;
+  --m-fs-30: 30px;
   --m-fs-h1: 36px;
 
   /* 字体与动效 */
@@ -452,6 +477,8 @@ html[data-theme="dark"]:not(.is-phone) {
   --m-r-banner: 14px;
   --m-r-ftabs: 10px;
   --m-r-ftab: 7px;
+  --m-r-nav: 12px;
+  --m-r-panel: 14px;
   --m-h-top: 60px;
   --m-h-estop: 36px;
   --m-fs-h1: 32px;
