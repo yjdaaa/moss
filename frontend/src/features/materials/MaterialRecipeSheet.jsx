@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { RotateCcw, Sparkles } from "lucide-react";
 import { findMachineMaterialEntry } from "../../shared/materials/machineMaterials.js";
 import {
@@ -22,6 +22,8 @@ import {
   Warn,
 } from "../../ui/index.js";
 import { MATERIAL_PURPOSE_LIST } from "./materialHelpers.js";
+import { RecipeSlider } from "./RecipeSlider.jsx";
+import { resolveRecipeRecommendations } from "./recipeSliderLogic.js";
 import { useMaterialCell } from "./useMaterialCell.js";
 
 /**
@@ -92,7 +94,24 @@ export function MaterialRecipeSheet({
   );
 
   const powerPct = Math.max(0, Math.min(100, powerScaleToPercent(cell.maxPower)));
-  const speedSliderVal = Math.max(100, Math.min(6000, Math.round(Number(cell.feedRate) || 1500)));
+  const rawFeedRate = Number(cell.feedRate);
+  const feedRateDisplay = Number.isFinite(rawFeedRate) ? Math.round(rawFeedRate) : 0;
+
+  // 仅取真实来源（机器实测或通用推荐）作为滑杆推荐标记；拿不到真实来源时不标推荐、不吸附
+  const recommendations = useMemo(
+    () =>
+      resolveRecipeRecommendations({
+        materials,
+        materialName,
+        thicknessKey,
+        mode,
+        registeredMachine,
+        saveTarget,
+        libraryReady,
+      }),
+    [materials, materialName, thicknessKey, mode, registeredMachine, saveTarget, libraryReady],
+  );
+  const hasAnyRec = recommendations.power != null || recommendations.feedRate != null;
 
   const needsExplicitTargetChoice = hasRegisteredMachine;
   const targetReady = isPhotoMode
@@ -177,15 +196,21 @@ export function MaterialRecipeSheet({
           </Warn>
         ) : null}
 
-        <Group label={`${thicknessChipLabel(thicknessKey)} · ${purposeMeta.description}`}>
+        <Group
+          label={`${thicknessChipLabel(thicknessKey)} · ${purposeMeta.description}`}
+          note={!readOnly && hasAnyRec ? "拖到推荐值附近会轻轻吸住" : undefined}
+        >
           <CardBlock className="m-mat-stack">
-            <Range
+            <RecipeSlider
               label="功率"
               min={1}
               max={100}
               step={1}
-              value={Math.max(1, Math.round(powerPct))}
-              valueText={`${powerPct}%`}
+              value={powerPct}
+              unit="%"
+              recommended={recommendations.power}
+              recommendedSource={recommendations.source || ""}
+              snapRadius={2}
               disabled={readOnly || cell.saving}
               onChange={(val) => {
                 setEditedParams(true);
@@ -194,13 +219,16 @@ export function MaterialRecipeSheet({
               data-testid="recipe-power-range"
             />
 
-            <Range
+            <RecipeSlider
               label="速度"
               min={100}
               max={6000}
               step={50}
-              value={speedSliderVal}
-              valueText={`${Math.round(Number(cell.feedRate) || 0)} mm/min`}
+              value={feedRateDisplay}
+              unit="mm/min"
+              recommended={recommendations.feedRate}
+              recommendedSource={recommendations.source || ""}
+              snapRadius={150}
               disabled={readOnly || cell.saving}
               onChange={(val) => {
                 setEditedParams(true);

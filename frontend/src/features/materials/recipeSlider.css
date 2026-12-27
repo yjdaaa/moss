@@ -1,0 +1,150 @@
+/* ============================================================
+   材料配方弹层专用粗滑杆（RecipeSlider）
+   - 仅引用现有 --m-* 颜色 / 字号 / 圆角令牌，浅色与电脑/手机深色协调；
+   - 触屏轨道使用 touch-action: pan-y，确保手指竖滑弹层流畅且不误改数值。
+   ============================================================ */
+
+.m-rsl {
+  padding: 2px 0 0;
+}
+
+.m-rsl.has-rec {
+  padding-bottom: 2px;
+}
+
+.m-rsl-hd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.m-rsl-label {
+  font-size: var(--m-fs-15);
+  font-weight: 500;
+  color: var(--m-ink);
+}
+
+.m-rsl-val {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--m-ink);
+  white-space: nowrap;
+}
+
+.m-rsl-val small {
+  font-size: var(--m-fs-14);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--m-muted);
+}
+
+.m-rsl-val small.is-tight {
+  margin-left: 2px;
+}
+
+.m-rsl-track {
+  position: relative;
+  height: 40px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-fill);
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  touch-action: pan-y;
+}
+
+.m-rsl-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--m-rsl-w, 18px);
+  max-width: 100%;
+  border-radius: inherit;
+  background: var(--m-primary);
+  pointer-events: none;
+}
+
+.m-rsl-fill::after {
+  content: "";
+  position: absolute;
+  right: 7px;
+  top: 10px;
+  bottom: 10px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--m-primary-ink);
+  opacity: 0.92;
+}
+
+.m-rsl-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.m-rsl-input:disabled {
+  cursor: default;
+}
+
+.m-rsl-track:has(.m-rsl-input:focus-visible) {
+  outline: 3px solid color-mix(in srgb, var(--m-acc) 38%, transparent);
+  outline-offset: 2px;
+}
+
+.m-rsl.is-disabled .m-rsl-track {
+  opacity: 0.48;
+}
+
+.m-rsl.is-disabled .m-rsl-val {
+  color: var(--m-muted);
+}
+
+.m-rsl-rec {
+  position: relative;
+  height: 30px;
+  margin-top: 6px;
+}
+
+.m-rsl-tick {
+  position: absolute;
+  top: 0;
+  left: var(--m-rsl-p, 50%);
+  width: 2px;
+  height: 8px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--m-faint);
+}
+
+.m-rsl-rec-text {
+  position: absolute;
+  top: 11px;
+  left: var(--m-rsl-p, 50%);
+  transform: translateX(-50%);
+  font-size: var(--m-fs-13);
+  line-height: 1.3;
+  color: var(--m-muted);
+  white-space: nowrap;
+}
+
+.m-rsl-rec.is-align-start .m-rsl-rec-text {
+  transform: translateX(-14%);
+}
+
+.m-rsl-rec.is-align-end .m-rsl-rec-text {
+  transform: translateX(-86%);
+}
+
+.m-rsl.is-rec .m-rsl-tick {
+  background: var(--m-green);
+}
+
+.m-rsl.is-rec .m-rsl-rec-text {
+  color: var(--m-green-ink);
+  font-weight: 600;
+}
