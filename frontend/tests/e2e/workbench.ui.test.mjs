@@ -485,7 +485,10 @@ test("[UI-06] 材料实验室: 合并导入确认框 + 保存不跳首项 + 标�
     await page.getByTestId("test-burn-status").filter({ hasText: "刻好了" }).waitFor({ timeout: STEP_TIMEOUT_MS });
     assert.deepEqual(sends.map((req) => req.calibration_id), [next.calibration_id]);
     assert.ok(rec.events.includes("line"));
+    // 任务面板显示约 5 秒「已结束」后自动收起，收起后 Esc 关的才是试刻弹层
+    await page.locator("#job-progress-dock").waitFor({ state: "detached" });
     await page.keyboard.press("Escape");
+    await page.getByTestId("test-burn-sheet").waitFor({ state: "detached" });
     await detail.getByTestId("material-detail-use-btn").click();
     await page.getByTestId("make-text-input").fill("竹");
     await page.getByTestId("make-row-more").click();
