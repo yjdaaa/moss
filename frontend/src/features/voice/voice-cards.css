@@ -184,6 +184,29 @@
   border-top: 1px solid var(--m-line);
 }
 
+.m-vc-panel .m-vc-fold,
+.m-block .m-vc-fold {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-vc-panel .m-vc-fold > summary,
+.m-block .m-vc-fold > summary {
+  padding: 10px 0;
+}
+
+.m-vc-panel .m-vc-fold-body,
+.m-block .m-vc-fold-body {
+  padding: 8px 0 4px;
+  border-top: 0;
+}
+
+.m-block > .m-vc-panel {
+  box-shadow: none;
+}
+
 /* 视觉本地模型选择行 */
 .m-vc-local-row {
   display: flex;

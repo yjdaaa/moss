@@ -158,6 +158,23 @@
   gap: 8px;
 }
 
+.m-usb-saved-head .m-link {
+  flex: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .m-usb-block .m-warn {
+    flex-wrap: wrap;
+  }
+
+  .m-usb-block .m-warn-act {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-top: 4px;
+  }
+}
+
 .m-usb-confirm {
   display: grid;
   gap: 10px;

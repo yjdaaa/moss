@@ -2316,7 +2316,7 @@ try {
         const visible = ["Top", "Right", "Bottom", "Left"].some(
           (side) => parseFloat(css[`border${side}Width`]) > 0 && css[`border${side}Style`] !== "none" && !/^rgba\(.*, 0\)$|^transparent$/.test(css[`border${side}Color`]),
         );
-        return visible || css.boxShadow.includes("inset");
+        return visible || (css.boxShadow !== "none" && /(?:inset|0px 0px 0px (?!0px)[0-9.]+px)/.test(css.boxShadow));
       };
       const group = cfg.closest("[data-voice-group]");
       const framed = (sel) => [...cfg.querySelectorAll(sel)].filter(seen).map((el) => el.className);

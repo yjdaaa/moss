@@ -36,10 +36,21 @@
 }
 
 .m-voice-scenes button {
+  width: 100%;
   height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   padding: 6px;
   font-size: var(--m-fs-14);
   white-space: normal;
+  text-align: center;
+}
+
+.m-voice-scenes button > span {
+  display: block;
+  width: 100%;
 }
 
 .m-voice-scenes img {
