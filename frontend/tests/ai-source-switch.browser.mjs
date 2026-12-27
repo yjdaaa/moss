@@ -883,7 +883,7 @@ await scenario("不可用分支的旧读取不能盖住更新的来源", (state)
 // ── 供应商、模型和地址范围必须来自同一次语音状态 ────────────────
 
 const ensureJevOpen = async (page) => {
-  const header = page.locator("#voice-group-builtin-model-jev > .voice-group-h");
+  const header = page.locator("#voice-group-builtin-model-jev > [data-group-toggle]");
   if (await header.getAttribute("aria-expanded") !== "true") await header.click();
 };
 const cloudTarget = (state, section, providerId, modelId) => ({

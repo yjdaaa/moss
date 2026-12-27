@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cpu, Download, SlidersHorizontal } from "lucide-react";
+import { Button, Check as Checkbox, LinkButton } from "../../../ui/index.js";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { openKeyManagerDrawer } from "../../../shared/ai/aiRegistryStore.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
@@ -14,9 +15,11 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
-import { VoiceGroup, focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
+import { focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
+import { ModelSectionGroup } from "./ModelSectionGroup.jsx";
 import { FEEDBACK_IDLE_TEXT, voiceIdleReason, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
+import "./builtinModels.css";
 
 export function BuiltinJevGroup({ builtin }) {
   const { status, setStatus, refresh } = builtin;
@@ -147,9 +150,9 @@ export function BuiltinJevGroup({ builtin }) {
   }, [enabled, isLocalActive, view.selectedLocalModel?.label, activeLocalId, status.running]);
 
   const renderLocalJev = ({ applySource, busy, stateLabel }) => (
-    <div className="voice-stack" id="voice-jev-local-pane">
+    <div className="m-vm-stack" id="voice-jev-local-pane">
       {localJevModels.length > 0 ? (
-        <div className="voice-local-pick-list" role="radiogroup" aria-label="本地 Jev 决策模型">
+        <div className="m-vm-pick-list" role="radiogroup" aria-label="本地 Jev 决策模型">
           {localJevModels.map((model) => {
             const mv = localModelView(model);
             const chosen = Boolean(enabled && isLocalActive && activeLocalId === model.id);
@@ -157,47 +160,48 @@ export function BuiltinJevGroup({ builtin }) {
             return (
               <div
                 key={model.id}
-                className={`voice-local-pick-row${chosen ? " is-selected" : ""}`}
+                className={`m-vm-pick-row${chosen ? " is-selected" : ""}`}
                 data-local-jev={model.id}
               >
                 <button
                   type="button"
                   role="radio"
                   aria-checked={chosen}
-                  className="voice-local-pick-btn"
+                  className="m-vm-pick-btn"
                   disabled={!canPick}
                   onClick={() => void applySource(() => switchLocalJev(model.id))}
                 >
-                  <span className="voice-local-pick-radio" aria-hidden="true">
+                  <span className="m-vm-pick-radio" aria-hidden="true">
                     <Check size={10} strokeWidth={3} />
                   </span>
-                  <span className="voice-local-pick-tx">
-                    <span className="voice-local-pick-name">
+                  <span className="m-vm-pick-tx">
+                    <span className="m-vm-pick-name">
                       <b>{model.label}</b>
-                      <span className="ob-pill ob-pill--info voice-tag">
+                      <span className="m-vm-tag is-info">
                         {model.id === "laya_multilingual" ? "需 Python 环境" : "免 Python"}
                       </span>
                     </span>
-                    {model.note && <small className="voice-muted">{model.note}</small>}
+                    {model.note ? <small className="m-vm-muted">{model.note}</small> : null}
                   </span>
                 </button>
-                <span className="mono voice-local-pick-size">{formatBytes(model.size)}</span>
-                <span className="voice-local-pick-ops">
+                <span className="m-mono m-vm-pick-size">{formatBytes(model.size)}</span>
+                <span className="m-vm-pick-ops">
                   {chosen ? (
-                    <span className="voice-inuse-pill">{stateLabel}</span>
+                    <span className="m-vm-tag is-ok">{stateLabel}</span>
                   ) : model.installed && !model.runtime_missing ? (
-                    <span className="voice-muted">已安装</span>
+                    <span className="m-vm-muted">已安装</span>
                   ) : mv.canCancel ? (
-                    <span className="voice-muted">{mv.text}</span>
+                    <span className="m-vm-muted">{mv.text}</span>
                   ) : (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
+                    <Button
+                      variant="pri"
+                      size="sm"
+                      icon={<Download size={12} aria-hidden="true" />}
                       disabled={sectionBusy}
                       onClick={() => void downloadJevModel(model)}
                     >
-                      <Download size={12} aria-hidden="true" /> 下载
-                    </button>
+                      下载
+                    </Button>
                   )}
                 </span>
               </div>
@@ -205,19 +209,15 @@ export function BuiltinJevGroup({ builtin }) {
           })}
         </div>
       ) : (
-        <p className="voice-muted">在下方「本地模型与磁盘」中下载 OneJev 或 Laya 后即可离线使用，免密钥。</p>
+        <p className="m-vm-muted">在下方「本地模型与磁盘」中下载 OneJev 或 Laya 后即可离线使用，免密钥。</p>
       )}
-      <div className="voice-inline">
-        {status?.local?.onejev_env?.summary && (
-          <span className="voice-muted">{status.local.onejev_env.summary}</span>
-        )}
-        <button
-          type="button"
-          className="voice-link-btn"
-          onClick={() => focusVoiceGroup("local-models", "voice-group-local-models")}
-        >
+      <div className="m-vm-inline">
+        {status?.local?.onejev_env?.summary ? (
+          <span className="m-vm-muted">{status.local.onejev_env.summary}</span>
+        ) : null}
+        <LinkButton onClick={() => focusVoiceGroup("local-models", "voice-group-local-models")}>
           去本地模型管理
-        </button>
+        </LinkButton>
       </div>
     </div>
   );
@@ -240,26 +240,24 @@ export function BuiltinJevGroup({ builtin }) {
   }];
 
   return (
-    <VoiceGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
-      {/* 分区 1：语音前置粗筛（本地 OneJev/Laya ↔ 云端 voice_jev） */}
-      <div className="voice-jev-block" id="voice-builtin-jev-voice-block">
-        <div className="voice-inline" id="voice-builtin-jev-voice-state">
+    <ModelSectionGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
+      <div className="m-vm-jev-block" id="voice-builtin-jev-voice-block">
+        <div className="m-vm-inline" id="voice-builtin-jev-voice-state">
           <b>语音前置粗筛</b>
-          <span className="voice-muted">先用小模型判断意图，回答更快、少抢话</span>
-          {enabled && (
-            <button
-              type="button"
-              className="voice-link-btn voice-push"
+          <span className="m-vm-muted">先用小模型判断意图，回答更快、少抢话</span>
+          {enabled ? (
+            <LinkButton
+              className="m-vm-push"
               id="voice-builtin-jev-filter-off"
               disabled={sectionBusy}
               onClick={() => void saveJev({ jev_filter_enabled: false })}
             >
               关闭粗筛
-            </button>
-          )}
+            </LinkButton>
+          ) : null}
         </div>
 
-        <div className="voice-inline-slot-wrap">
+        <div className="m-vm-slot-wrap" data-slot-wrap="jev">
           <InlineSlotConfigurator
             slotId="voice_jev"
             compact
@@ -278,35 +276,30 @@ export function BuiltinJevGroup({ builtin }) {
         </div>
       </div>
 
-      {/* 分区 2：加工反馈判断（laser_feedback 原地配置） */}
-      <div className="voice-jev-block voice-jev-feedback-block" id="voice-builtin-jev-feedback-block">
-        <div className="voice-inline">
-          <label className="voice-check">
-            <input
-              type="checkbox"
-              id="voice-builtin-jev-feedback-enabled"
-              disabled={sectionBusy}
-              checked={feedbackPending ?? Boolean(status.jev?.feedback_enabled)}
-              onChange={(e) => void toggleFeedback(e.target.checked)}
-            />
-            加工反馈判断
-          </label>
-          <span className="voice-muted" id="voice-builtin-jev-feedback-note">
+      <div className="m-vm-jev-block" id="voice-builtin-jev-feedback-block">
+        <div className="m-vm-inline">
+          <Checkbox
+            id="voice-builtin-jev-feedback-enabled"
+            label="加工反馈判断"
+            disabled={sectionBusy}
+            checked={feedbackPending ?? Boolean(status.jev?.feedback_enabled)}
+            onChange={(checked) => void toggleFeedback(checked)}
+          />
+          <span className="m-vm-muted" id="voice-builtin-jev-feedback-note">
             {[feedback.model, feedback.ready ? "已就绪" : feedback.reason || "未配置"].filter(Boolean).join(" · ")}
           </span>
-          <button
-            type="button"
-            className="voice-link-btn voice-push"
+          <LinkButton
+            className="m-vm-push"
             id="voice-jev-feedback-config-toggle"
             aria-expanded={feedbackConfigOpen}
             onClick={requestToggleFeedbackConfig}
           >
             <SlidersHorizontal size={12} aria-hidden="true" />
-            {feedbackConfigOpen ? "收起模型配置" : "配置加工反馈模型"}
-          </button>
+            {" "}{feedbackConfigOpen ? "收起模型配置" : "配置加工反馈模型"}
+          </LinkButton>
         </div>
-        {feedbackConfigOpen && (
-          <div className="voice-inline-slot-wrap" id="voice-jev-feedback-slot-wrap">
+        {feedbackConfigOpen ? (
+          <div className="m-vm-slot-wrap" id="voice-jev-feedback-slot-wrap">
             <InlineSlotConfigurator
               slotId="laser_feedback"
               compact
@@ -319,14 +312,14 @@ export function BuiltinJevGroup({ builtin }) {
               onBusyChange={(on) => builtin.setBusy(on ? "slot-laser-feedback" : "")}
             />
           </div>
-        )}
+        ) : null}
       </div>
 
-      {saveResult && (
-        <span className={saveResult.ok ? "voice-ok" : "voice-bad"} role={saveResult.ok ? "status" : "alert"} id="voice-jev-save-result">
+      {saveResult ? (
+        <span className={saveResult.ok ? "m-vm-ok" : "m-vm-bad"} role={saveResult.ok ? "status" : "alert"} id="voice-jev-save-result">
           {saveResult.text}
         </span>
-      )}
-    </VoiceGroup>
+      ) : null}
+    </ModelSectionGroup>
   );
 }

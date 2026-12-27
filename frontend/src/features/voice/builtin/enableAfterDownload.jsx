@@ -1,8 +1,10 @@
 import React, { useState } from "react";
 import { X } from "lucide-react";
+import { Button, Warn } from "../../../ui/index.js";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { formatBytes, isAudioCppTtsModel, localModelView, voiceErrorText } from "../../../shared/voice/voiceState.js";
+import "./builtinModels.css";
 
 // 「下载并启用」（n254）：下完自动切换由后端负责，关掉弹窗或离开页面都不影响；这里只发起、显示和取消。
 
@@ -56,13 +58,13 @@ export function DownloadProgress({ status, model, setStatus }) {
     }
   };
   return (
-    <span className="voice-inline" data-local-progress={model.id}>
-      <span className="voice-muted" role="status">
+    <span className="m-vm-inline" data-local-progress={model.id}>
+      <span className="m-vm-muted" role="status">
         {localModelView(model).text}{waiting ? " · 下载完自动启用" : ""}
       </span>
-      <button type="button" className="btn btn-ghost btn-sm" disabled={cancelling} onClick={() => void cancel()}>
-        <X size={12} aria-hidden="true" /> 取消
-      </button>
+      <Button variant="ghost" size="sm" icon={<X size={12} aria-hidden="true" />} disabled={cancelling} onClick={() => void cancel()}>
+        取消
+      </Button>
     </span>
   );
 }
@@ -72,9 +74,9 @@ export function EnableStoppedNote({ status, kind }) {
   const task = status?.local?.enable_after_download?.[kind];
   if (task?.state !== "stopped") return null;
   return (
-    <div className="voice-hint voice-hint--warn" role="status" data-enable-stopped={kind}>
+    <Warn tone="warn" data-enable-stopped={kind}>
       没有自动启用「{liveModel(status, task.model_id)?.label || task.model_id}」：{task.message}
-    </div>
+    </Warn>
   );
 }
 
@@ -83,7 +85,7 @@ export function EnableWaitingLines({ status, setStatus }) {
   return ["vision", "tts"].map((kind) => {
     const model = liveModel(status, waitingEnable(status, kind)?.model_id);
     return model && (
-      <div key={kind} className="voice-inline" data-enable-waiting={kind}>
+      <div key={kind} className="m-vm-inline" data-enable-waiting={kind}>
         <span>{model.label}</span>
         <DownloadProgress status={status} model={model} setStatus={setStatus} />
       </div>

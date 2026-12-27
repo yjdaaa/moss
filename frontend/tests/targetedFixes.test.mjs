@@ -1346,14 +1346,15 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.ok(idleLlmSelect && !/\bdisabled(?:="")?/.test(idleLlmSelect[0]), "空闲时模型切换下拉框应可操作");
 
   // 结构不变量：「用麦克风试跑」依赖浏览器 AudioContext / navigator.mediaDevices.getUserMedia 与内部录音态，无纯 Node 运行时等价
-  const builtinCard = readFileSync(path.join(srcRoot, "features/voice/builtin/BuiltinModelGroups.jsx"), "utf8");
-  assert.match(builtinCard, /if \(micOpeningRef\.current\)/, "「用麦克风试跑」在系统授权弹窗期间须防双击重入");
-  assert.match(builtinCard, /ctx\.state === "suspended"[\s\S]{0,80}ctx\.resume\(\)/, "新建 AudioContext 处于挂起态时须调用 resume()");
-  assert.match(builtinCard, /stopMicSession\(true\)/, "切换模型来源与卸载时须中止在途录音与麦克风授权");
-  assert.match(builtinCard, /const testBlocked = Boolean\(busy \|\| mixBusy \|\| pipeline\?\.running \|\| recordingChain \|\| openingMic\);/);
-  assert.match(builtinCard, /value=\{view\.selectValue\}\s+disabled=\{testBlocked\}/, "试跑与录音期间须禁用整栏模型切换下拉框");
+  const pipelineHook = readFileSync(path.join(srcRoot, "features/voice/builtin/useBuiltinPipeline.js"), "utf8");
+  const flowOverview = readFileSync(path.join(srcRoot, "features/voice/builtin/BuiltinFlowOverview.jsx"), "utf8");
+  assert.match(pipelineHook, /if \(micOpeningRef\.current\)/, "「用麦克风试跑」在系统授权弹窗期间须防双击重入");
+  assert.match(pipelineHook, /ctx\.state === "suspended"[\s\S]{0,80}ctx\.resume\(\)/, "新建 AudioContext 处于挂起态时须调用 resume()");
+  assert.match(pipelineHook, /stopMicSession\(true\)/, "切换模型来源与卸载时须中止在途录音与麦克风授权");
+  assert.match(flowOverview, /const testBlocked = Boolean\(busy \|\| flow\.mixBusy \|\| flow\.pipeline\?\.running \|\| flow\.recordingChain \|\| flow\.openingMic\);/);
+  assert.match(flowOverview, /value=\{view\.selectValue\}\s+disabled=\{testBlocked\}/, "试跑与录音期间须禁用整栏模型切换下拉框");
   for (const id of ["voice-builtin-use-recommended", "voice-builtin-test-chain", "voice-builtin-test-all"]) {
-    assert.match(builtinCard, new RegExp(`id="${id}"[\\s\\S]{0,120}?disabled=\\{testBlocked\\}`), `${id} 在试跑与录音期间须禁用`);
+    assert.match(flowOverview, new RegExp(`id="${id}"[\\s\\S]{0,120}?disabled=\\{testBlocked\\}`), `${id} 在试跑与录音期间须禁用`);
   }
 });
 

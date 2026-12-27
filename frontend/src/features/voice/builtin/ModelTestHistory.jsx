@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import { Button, Warn } from "../../../ui/index.js";
 import { aiProviderErrorMessage, fetchAiProviders, slotDisplayName } from "../../../shared/ai/aiProviders.js";
 import { showConfirm } from "../../../ui/appDialog.js";
 import { batchTargets, measureModel, subscribeTests, summarizeTests, testHistory, testLabels, testsCsv } from "../../../shared/ai/modelTestHistory.js";
 import { exportFile } from "../../../shared/lib/saveFile.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
+import "./builtinModels.css";
 
 export function ModelTestHistory({ disabled }) {
   const [{ rows, error }, setData] = useState(testHistory);
@@ -11,6 +14,7 @@ export function ModelTestHistory({ disabled }) {
   const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState("");
   const controller = useRef(null);
+
   useEffect(() => {
     const update = () => setData(testHistory());
     const unsubscribe = subscribeTests(update);
@@ -41,27 +45,28 @@ export function ModelTestHistory({ disabled }) {
         setNote("没有可测试的已绑定模型。");
         return;
       }
-      const names = targets.map(t => slotDisplayName(t.slot) + " · " + t.provider.name + " · " + t.payload.model_id);
+      const names = targets.map((t) => `${slotDisplayName(t.slot)} · ${t.provider.name} · ${t.payload.model_id}`);
       const confirmed = await showConfirm([
         "以下用途各执行一次真实测试，可能计费。同一模型用于不同用途会分别测试。",
-        ...names, "只测绑定的主模型，使用内置样例。不生成图片，不更改绑定。",
-        ...(targets.some(t => t.slot === "voice_tts" && t.provider.protocol === "gpt_sovits")
+        ...names,
+        "只测绑定的主模型，使用内置样例。不生成图片，不更改绑定。",
+        ...(targets.some((t) => t.slot === "voice_tts" && t.provider.protocol === "gpt_sovits")
           ? ["GPT-SoVITS 会将已配置的参考音频路径和原话发送给所选服务。"] : []),
       ].join("\n"), { title: "批量实测已绑定模型", confirmText: "开始测试", tone: "warning" });
       if (!confirmed || batch.signal.aborted) return;
-      if (targets.some(t => t.slot === "voice_jev" && t.provider.protocol === "typesafe")) {
+      if (targets.some((t) => t.slot === "voice_jev" && t.provider.protocol === "typesafe")) {
         await voiceApi.builtinModelsTest("jev_preconnect", {}).catch(() => setNote("预连未启动，继续按正常流程测试。"));
       }
       let passed = 0;
       for (const [i, target] of targets.entries()) {
         if (batch.signal.aborted) return;
-        setNote(`正在测试 ${i+1}/${targets.length} · ${names[i]}`);
+        setNote(`正在测试 ${i + 1}/${targets.length} · ${names[i]}`);
         const result = await measureModel(target.slot, target.payload, target.provider, "batch", batch.signal);
         if (result?.status === 409) {
           setNote("模型配置发生变化，已停止批量实测。请核对后重新开始。");
           return;
         }
-        if (result?.ok && result.data?.success) passed++;
+        if (result?.ok && result.data?.success) passed += 1;
       }
       setNote(`批量实测完成，${passed}/${targets.length} 项通过。`);
     } catch (err) {
@@ -82,30 +87,45 @@ export function ModelTestHistory({ disabled }) {
   };
 
   return (
-    <details className="voice-test-history" onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary>模型测试统计 · {rows.length} 条{running && " · 测试中"}{error && " · 存储异常"}</summary>
-      <div className="voice-test-toolbar">
-        {running
-          ? <button type="button" className="btn btn-ghost" onClick={() => controller.current?.abort()}>停止批量测试</button>
-          : <button type="button" className="btn btn-ghost" disabled={disabled} onClick={run}>批量实测（可能计费）</button>}
-        <button type="button" className="btn btn-ghost" disabled={!rows.length} onClick={download}>导出明细 CSV</button>
-        <span className="voice-muted">本机保留最近 2000 条 · 耗时分布只统计成功记录，单位为毫秒</span>
+    <details className="m-vm-details" data-test-history="true" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary>
+        <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
+        <span>模型测试统计 · {rows.length} 条{running ? " · 测试中" : ""}{error ? " · 存储异常" : ""}</span>
+      </summary>
+      <div className="m-vm-details-body">
+        <div className="m-vm-inline">
+          {running
+            ? <Button variant="ghost" size="sm" onClick={() => controller.current?.abort()}>停止批量测试</Button>
+            : <Button variant="sec" size="sm" disabled={disabled} onClick={() => void run()}>批量实测（可能计费）</Button>}
+          <Button variant="ghost" size="sm" disabled={!rows.length} onClick={() => void download()}>导出明细 CSV</Button>
+          <span className="m-vm-muted">本机保留最近 2000 条 · 耗时分布只统计成功记录，单位为毫秒</span>
+        </div>
+        {error ? <Warn tone="error">{error}</Warn> : null}
+        {note ? <p className="m-vm-muted" role="status">{note}</p> : null}
+        {expanded && rows.length > 0 ? (
+          <div className="m-vm-table-wrap">
+            <table className="m-vm-table">
+              <thead>
+                <tr>
+                  {["用途", "供应商", "模型", "测试方式", "次数", "成功率", "中位数", "P95", "最近一次"].map((h) => <th key={h}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {summarizeTests(rows).map(({ id, count, last, successes, median, p95 }) => (
+                  <tr key={id}>
+                    {testLabels(last).map((label, i) => <td key={i}>{label}</td>)}
+                    <td className="m-num">{count}</td>
+                    <td className="m-num">{Math.round((successes / count) * 1000) / 10}%</td>
+                    <td className="m-num">{median ?? "—"}</td>
+                    <td className="m-num">{p95 ?? "—"}</td>
+                    <td title={new Date(last.at).toLocaleString()}>{last.ok ? "通过" : "失败"} · {last.ms}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </div>
-      {error && <div className="voice-hint voice-hint--warn" role="alert">{error}</div>}
-      {note && <div className="voice-hint" role="status">{note}</div>}
-      {expanded && rows.length > 0 && <div className="voice-table-wrap">
-        <table className="voice-table">
-          <thead><tr>{["用途", "供应商", "模型", "测试方式", "次数", "成功率", "中位数", "P95", "最近一次"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{summarizeTests(rows).map(({ id, count, last, successes, median, p95 }) => (
-            <tr key={id}>
-              {testLabels(last).map((label, i) => <td key={i}>{label}</td>)}
-              <td>{count}</td><td>{Math.round(successes / count * 1000) / 10}%</td>
-              <td>{median ?? "—"}</td><td>{p95 ?? "—"}</td>
-              <td title={new Date(last.at).toLocaleString()}>{last.ok ? "通过" : "失败"} · {last.ms}</td>
-            </tr>
-          ))}</tbody>
-        </table>
-      </div>}
     </details>
   );
 }

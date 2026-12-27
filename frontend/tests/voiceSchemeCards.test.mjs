@@ -360,10 +360,10 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
     assert.match(html, /id="voice-scheme-desc-moss_recommended"/);
     assert.doesNotMatch(html, /开源参考延迟|全本地省钱/, "不再渲染张冠李戴的开源参考延迟或假全本地标题");
     assert.doesNotMatch(html, /voice-scheme-issue-input|voice-scheme-copy-diagnose|voice-scheme-diagnose-bar/, "n213：排查提示词只在「记录与诊断」，方案卡片不再重复一份");
-    assert.match(html, /<span class="voice-scheme-seg">听：TEN-VAD<\/span>/, "首段也为独立胶囊标签");
-    assert.match(html, /<span class="voice-scheme-seg">大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
+    assert.match(html, /<span[^>]*data-scheme-seg="true"[^>]*>听：TEN-VAD<\/span>/, "首段也为独立胶囊标签");
+    assert.match(html, /<span[^>]*data-scheme-seg="true"[^>]*>大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
     assert.doesNotMatch(html, /voice-scheme-sep|｜/, "卡片不渲染任何竖线分隔符，换行绝不留孤立符号");
-    assert.match(html, /id="voice-scheme-apply-ten"[^>]*disabled=""[^>]*>使用中</);
+    assert.match(html, /<button[^>]*disabled=""[^>]*id="voice-scheme-apply-ten"[^>]*><span[^>]*>使用中</);
 
   // 9) n231：顶部当前语音链路栏按后端 current_combo_key 展示（真机中位数优先、估算兜底、无 key 不展示）
   const edgeKey = "silero_vad_v6|-|qwen3_asr_0_6b|edge/zh-CN-XiaoxiaoNeural@deepseek-chat";

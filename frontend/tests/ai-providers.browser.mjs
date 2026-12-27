@@ -2300,7 +2300,7 @@ try {
 
     // 用例 6 + M4 就绪门禁回归：BuiltinModelGroup 本地模型运行态（先测云端未就绪时如实报没切换成功且 0 写入，就绪后一次切换）与 Colab 临时接管态
     const builtinTts = voiceTtsPage.locator("#fixture-builtin-tts");
-    await builtinTts.locator("#voice-group-builtin-model-tts > .voice-group-h").click();
+    await builtinTts.locator("#voice-group-builtin-model-tts > [data-group-toggle]").click();
     const hostTtsCfg = builtinTts.locator('[data-slot-configurator="voice_tts"]');
     await hostTtsCfg.waitFor({ state: "visible" });
     assert.equal(await hostTtsCfg.locator('[data-use-source="local:local"]').getAttribute("aria-checked"), "true", "列表里选中的是本地模型");
@@ -2318,17 +2318,17 @@ try {
         );
         return visible || css.boxShadow.includes("inset");
       };
-      const group = cfg.closest(".voice-group");
+      const group = cfg.closest("[data-model-group]");
       const framed = (sel) => [...cfg.querySelectorAll(sel)].filter(seen).map((el) => el.className);
       return {
         group: seen(group),
-        wrap: seen(cfg.closest(".voice-inline-slot-wrap")),
+        wrap: seen(cfg.closest("[data-slot-wrap]")),
         cfg: seen(cfg),
         inner: framed(".m-ai-keybar:not(.is-warn), .m-ai-extra-card, .m-ai-advanced"),
         keybars: cfg.querySelectorAll(".m-ai-keybar").length,
         items: framed("[data-model-id]").length,
         bar: seen(cfg.querySelector("[data-anchor-bar]")),
-        blur: getComputedStyle(cfg.closest(".voice-inline-slot-wrap")).backdropFilter,
+        blur: getComputedStyle(cfg.closest("[data-slot-wrap]")).backdropFilter,
       };
     });
     assert.ok(frames.keybars > 0 && frames.items > 0, `配置器已渲染密钥条与模型：${JSON.stringify(frames)}`);
@@ -2378,7 +2378,7 @@ try {
     assert.equal((await useBtn.innerText()).trim(), "使用这个模型");
     assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /将换成 .*cosyvoice-v3\.5-flash.*当前实际用本地模型.*可能重启/);
     assert.equal((await hostTtsCfg.locator('[data-tts-extras-locked="true"] [data-pending-lock-hint]').innerText()).trim(), "确认模型后可设置音色与语速");
-    await builtinTts.locator(".voice-group-h .voice-dirty", { hasText: "未保存" }).waitFor({ state: "visible" });
+    await builtinTts.locator("[data-dirty-badge]", { hasText: "未保存" }).waitFor({ state: "visible" });
     await openProvider(hostTtsCfg, "本地模型");
     assert.equal(await hostTtsCfg.getAttribute("data-slot-dirty"), "true", "看本地模型时未确认的云端草稿仍保留");
     await hostTtsCfg.locator('[data-cancel-model-btn="true"]').click();
@@ -2407,7 +2407,7 @@ try {
 
     // Colab 临时接管（canSwitchToCloud=false）：显示「已保存 · 当前实际用 Colab 临时接管」和原因，无假「正在用」，也不给切换按钮
     const builtinColab = voiceTtsPage.locator("#fixture-builtin-llm-colab");
-    await builtinColab.locator("#voice-group-builtin-model-llm > .voice-group-h").click();
+    await builtinColab.locator("#voice-group-builtin-model-llm > [data-group-toggle]").click();
     const colabLlmCfg = builtinColab.locator('[data-slot-configurator="voice_llm"]');
     await colabLlmCfg.waitFor({ state: "visible" });
     const colabUse = colabLlmCfg.locator('[data-use-source="p_2"]');

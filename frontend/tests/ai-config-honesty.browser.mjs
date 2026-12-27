@@ -27,7 +27,7 @@ const withoutEdge = (state) => {
 };
 const quickApply = (page) => page.locator("#voice-scheme-quick-apply-balanced");
 const quickFeedback = (page) => page.locator("#voice-scheme-quick-feedback");
-const feedbackOk = (page) => quickFeedback(page).evaluate((el) => el.classList.contains("voice-hint--ok"));
+const feedbackOk = (page) => quickFeedback(page).evaluate((el) => el.dataset.feedbackOk === "true");
 
 await scenario("快捷方案：首次套用一次成功，新建的朗读真的绑上", withoutEdge, async ({ page, state }) => {
   await quickApply(page).click();
@@ -50,7 +50,7 @@ await scenario("快捷方案：中途撞版本就停，不切来源，说清保�
   assert.equal(await feedbackOk(page), false, "不能报成功");
   assert.match(await quickFeedback(page).innerText(), /没有套用.*已保存.*Edge.*没做.*合成/s);
   await quickApply(page).click();
-  await page.locator("#voice-scheme-quick-feedback.voice-hint--ok").waitFor();
+  await page.locator('#voice-scheme-quick-feedback[data-feedback-ok="true"]').waitFor();
   assert.equal(state.providerCreates.length, 1, "重试不重复新建供应商");
   assert.equal(state.registry.slots.voice_tts.provider_id, "p_new_1");
   assert.equal(state.localSaves.length, 1);

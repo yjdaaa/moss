@@ -1,9 +1,11 @@
 import React, { useRef, useState } from "react";
-import { Upload, RefreshCw } from "lucide-react";
+import { RefreshCw, Upload } from "lucide-react";
+import { Button, Warn } from "../../../ui/index.js";
 import { aiProviderErrorMessage, bindingScopeStale, fetchAiProviders, selectProviderById, setAiSlotBinding } from "../../../shared/ai/aiProviders.js";
 import { applyAiRegistryMutationResult } from "../../../shared/ai/aiRegistryStore.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { inferDashscopeVoiceTargetModel, isDashscopeMultimodalTtsModel, voiceErrorText } from "../../../shared/voice/voiceState.js";
+import "./builtinModels.css";
 
 async function bindVoice(binding, voice) {
   const res = await fetchAiProviders();
@@ -11,7 +13,6 @@ async function bindVoice(binding, voice) {
   const { registry_revision, slots, providers } = res.data.result;
   const slot = slots?.voice_tts;
   const provider = selectProviderById(providers, binding.provider_id);
-  // 复刻可能持续数十秒，期间即使只改了语速，也不能拿旧快照覆盖新绑定。
   if (
     registry_revision !== binding.registry_revision ||
     slot?.mode !== "registry_ref" ||
@@ -22,7 +23,6 @@ async function bindVoice(binding, voice) {
   ) {
     throw new Error("模型配置已变化，请刷新后重新选择音色");
   }
-  // 换音色不能顺带认下供应商的新地址
   if (bindingScopeStale(slot, provider)) throw new Error("供应商地址改过，请先点「使用这个模型」确认新地址，再选音色");
   const saved = await setAiSlotBinding(
     "voice_tts",
@@ -51,8 +51,8 @@ export function DashscopeCloneCard({ binding, builtin }) {
 
   if (isDashscopeMultimodalTtsModel(binding.model_id)) {
     return (
-      <div className="voice-dashscope-clone-card" id="voice-dashscope-clone">
-        <p className="voice-muted">
+      <div className="m-vm-subpanel" id="voice-dashscope-clone">
+        <p className="m-vm-muted">
           当前千问模型仅支持系统音色。要复刻声音，请在上方改选支持复刻的模型（如 qwen-audio-3.1-tts-flash）。
         </p>
       </div>
@@ -114,15 +114,15 @@ export function DashscopeCloneCard({ binding, builtin }) {
   };
 
   return (
-    <div className="voice-stack voice-dashscope-clone-card" id="voice-dashscope-clone">
-      <div className="voice-dashscope-clone-head">
+    <div className="m-vm-subpanel" id="voice-dashscope-clone">
+      <div className="m-vm-field-head">
         <b>千问声音复刻</b>
-        {binding.voice ? <span className="voice-inuse-pill">当前音色 {binding.voice}</span> : null}
+        {binding.voice ? <span className="m-vm-tag is-ok">当前音色 {binding.voice}</span> : null}
       </div>
-      <small className="voice-muted">
+      <p className="m-vm-muted">
         录音会上传到当前百炼账号。请选择自有或已获授权的单人录音（WAV、MP3 或 M4A，最多 7 MB）。复刻并试听成功后自动绑定，原有语速设置会保留。
-      </small>
-      <div className="voice-inline voice-actions">
+      </p>
+      <div className="m-vm-actions">
         <input
           ref={fileRef}
           hidden
@@ -136,58 +136,50 @@ export function DashscopeCloneCard({ binding, builtin }) {
             if (file) void run("clone", file);
           }}
         />
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
+        <Button
+          variant="pri"
+          size="sm"
+          busy={pending === "clone"}
+          icon={<Upload size={13} aria-hidden="true" />}
           disabled={disabled}
           onClick={() => fileRef.current?.click()}
         >
-          <Upload size={13} aria-hidden="true" />
           {pending === "clone" ? "正在复刻…" : "上传录音复刻并绑定"}
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
+        </Button>
+        <Button
+          variant="sec"
+          size="sm"
+          busy={pending === "list"}
+          icon={<RefreshCw size={13} aria-hidden="true" />}
           disabled={disabled}
           onClick={() => void run("list")}
         >
-          <RefreshCw size={13} className={pending === "list" ? "voice-spin" : undefined} aria-hidden="true" />
           {pending === "list" ? "读取中…" : "读取复刻音色"}
-        </button>
-        {voices?.length > 0 && (
+        </Button>
+        {voices?.length > 0 ? (
           <select
             aria-label="绑定复刻音色"
-            className="text-input"
+            className="m-vm-select"
             disabled={disabled}
             value=""
             onChange={(event) => void run("bind", null, event.target.value)}
           >
-            <option disabled value="">
-              选择音色并绑定
-            </option>
+            <option disabled value="">选择音色并绑定</option>
             {voices.map((v) => {
               const ready = /^(OK|PUBLISHED|SUCCESS|SUCCEEDED)$/i.test(v.status);
               return (
                 <option key={v.voice_id} value={v.voice_id} disabled={!ready}>
                   {v.voice_id}
-                  {!ready && "（处理中）"}
+                  {!ready ? "（处理中）" : ""}
                 </option>
               );
             })}
           </select>
-        )}
+        ) : null}
       </div>
-      {preview && <audio controls src={preview} />}
-      {message && (
-        <span className="voice-ok" role="status">
-          {message}
-        </span>
-      )}
-      {error && (
-        <span className="voice-bad" role="alert">
-          {error}
-        </span>
-      )}
+      {preview ? <audio controls src={preview} /> : null}
+      {message ? <span className="m-vm-ok" role="status">{message}</span> : null}
+      {error ? <Warn tone="error">{error}</Warn> : null}
     </div>
   );
 }
