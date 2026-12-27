@@ -11,13 +11,13 @@ export function BuiltinModelGroups({ builtin }) {
   const flow = useBuiltinPipeline(builtin);
   if (!status || status.error) return <p className="m-vm-muted">{status?.error || "正在读取内置服务状态…"}</p>;
   return (
-    <div className="m-vm-surface">
+    <>
       <BuiltinFlowOverview builtin={builtin} flow={flow} />
-      <div className="m-vm-section-h">云端与自建服务</div>
+      <h3 className="m-vm-section-h">云端与自建服务</h3>
       <BuiltinModelGroup section="asr" builtin={builtin} />
       <BuiltinModelGroup section="llm" builtin={builtin} />
       <BuiltinModelGroup section="tts" builtin={builtin} />
-    </div>
+    </>
   );
 }
 

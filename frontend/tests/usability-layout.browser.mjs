@@ -809,7 +809,7 @@ try {
   await llmPending.waitFor();
   const moreSummary = page.locator("#voice-builtin-more-tests > summary");
   const menus = [
-    ["更多", moreSummary, page.locator(".voice-mix-more-pop")],
+    ["更多", moreSummary, page.locator(".m-vm-more-pop")],
   ];
   for (const [name, trigger, menu] of menus) {
     for (const blurFirst of [false, true]) {

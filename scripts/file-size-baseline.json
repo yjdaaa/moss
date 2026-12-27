@@ -659,10 +659,6 @@
       "kind": "prod",
       "max_lines": 1653
     },
-    "frontend/src/features/voice/builtin/LocalModelsGroup.jsx": {
-      "kind": "prod",
-      "max_lines": 982
-    },
     "frontend/src/features/voice/builtin/XiaozhiUsbProvisionCard.jsx": {
       "kind": "prod",
       "max_lines": 1541

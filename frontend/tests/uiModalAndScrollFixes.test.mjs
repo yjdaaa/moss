@@ -92,10 +92,14 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     "app/VoiceDeviceAllowModal.jsx",
   ]) {
     const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
-    if (["app/ApprovalCenter.jsx", "app/AiPreviewCenter.jsx"].includes(rel)) {
-      assert.match(src, /<Sheet open/);
-      assert.match(src, /preserveInputFocus/);
-      assert.match(src, /onClose=.*canClose=\{!busy\}/);
+    if (["app/ApprovalCenter.jsx", "app/AiPreviewCenter.jsx", "features/voice/LocalTtsVoicesModal.jsx"].includes(rel)) {
+      assert.match(src, /<Sheet\s+open/);
+      if (rel !== "features/voice/LocalTtsVoicesModal.jsx") {
+        assert.match(src, /preserveInputFocus/);
+        assert.match(src, /onClose=.*canClose=\{!busy\}/);
+      } else {
+        assert.match(src, /onClose=[\s\S]*?canClose=\{!v\.modalBusy\}/);
+      }
       const sheet = fs.readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
       const stack = fs.readFileSync(path.join(SRC_DIR, "ui/modalStack.js"), "utf8");
       assert.match(sheet, /createPortal\(content, document.body\)/);

@@ -25,24 +25,25 @@ test("语音中心本地合成模型包名称可点击打开语言包与本机�
     "voiceApi 须复用已授权的 voice_builtin_models_test('local_tts_clone') 管理本地克隆参考录音",
   );
 
-  // LocalModelsGroup 实现在 voice-builtin/ 下（2026-11-13 从 VoiceBuiltinCard.jsx 原样搬出）
+  // LocalModelsGroup 实现在 voice-builtin/ 下（拆出 LocalModelsTable）
   const cardSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LocalModelsGroup.jsx"), "utf8");
+  const tableSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LocalModelsTable.jsx"), "utf8");
   assert.match(
-    cardSrc,
-    /className="voice-tts-model-trigger"[\s\S]*?onClick=\{\(\)\s*=>\s*setTtsVoicesModalModel\(model\)\}/,
+    tableSrc,
+    /data-tts-voices-trigger=\{model\.id\}[\s\S]*?onClick=\{\(\)\s*=>\s*onOpenVoices\(model\)\}/,
     "合成模型包表格中的模型名称须可点击并打开音色试听弹窗",
   );
   assert.match(
     cardSrc,
-    /<LocalTtsVoicesModal[\s\S]*?visible=\{Boolean\(ttsVoicesModalModel\)\}[\s\S]*?onApplyVoice=\{applyVoiceFromModal\}/,
+    /<LocalTtsVoicesModal[\s\S]*?visible=\{Boolean\(m\.ttsVoicesModalModel\)\}[\s\S]*?onApplyVoice=\{applyVoiceFromModal\}/,
     "LocalModelsGroup 须挂载 LocalTtsVoicesModal 并接入一键选用音色回调",
   );
 
   // n129：没有的功能不显示——单音色模型不渲染音色栏、不支持调语速的模型不渲染语速框，“查看语言包与试听”挪到试听那一行
   const settingsSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LocalTtsSettings.jsx"), "utf8");
   assert.match(settingsSrc, /\{isCloneModel && \(/, "离线声音克隆模型就近渲染参考 WAV 上传与原话框");
-  assert.match(settingsSrc, /\{voices && \(\s*<label>/, "只有多音色模型才渲染音色栏");
-  assert.match(settingsSrc, /\{!speedFixed && \(\s*<label>/, "支持调语速的模型才渲染语速框");
+  assert.match(settingsSrc, /\{voices && \(\s*<label/, "只有多音色模型才渲染音色栏");
+  assert.match(settingsSrc, /\{!speedFixed && \(\s*<label/, "支持调语速的模型才渲染语速框");
   assert.match(settingsSrc, /\{!voices && !isCloneModel && \([\s\S]*?查看语言包与试听/, "非克隆的单音色模型在试听那一行保留语言包入口");
   assert.doesNotMatch(settingsSrc, /只有一个音色/, "不再用一行灰字占位");
 

@@ -994,7 +994,7 @@ test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，跟随加
     docTarget.dispatchEvent(new Event("visibilitychange"));
     await tick(30);
     assert.match(JSON.stringify(host.tree()), /未绑定加工反馈/);
-    assert.equal(findElement(host.tree(), (el) => el.props?.type === "checkbox").props.checked, false);
+    assert.equal(findElement(host.tree(), (el) => el.props?.type === "checkbox" || el.props?.id === "voice-official-jev-enabled").props.checked, false);
   } finally {
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;

@@ -47,7 +47,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
   const [status, setStatus] = useState(null);
   const [pending, setPending] = useState(null);
   const [slotDraftDirty, setSlotDraftDirty] = useState(false);
-  const [open, setOpen] = useState(frame === "voice");
+  const [open, setOpen] = useState(false);
   const busy = pending !== null;
   const [error, setError] = useState("");
   const [readFailed, setReadFailed] = useState(false);
@@ -55,7 +55,8 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
   const parentVisible = useVoiceSurfaceVisible();
-  const visible = Boolean(parentVisible && (frame === "voice" ? open : true));
+  const visible = Boolean(parentVisible);
+  const bodyVisible = Boolean(parentVisible && (frame === "voice" ? open : true));
   const signal = JSON.stringify(builtin?.status?.jev);
   const canEditModels = hasDesktopSession() && !isReadOnlyReferenceClient();
 
@@ -158,7 +159,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
         title={title}
         summary={summary}
         dirty={slotDraftDirty}
-        visible={visible}
+        visible={bodyVisible}
         open={open}
         setOpen={setOpen}
       >

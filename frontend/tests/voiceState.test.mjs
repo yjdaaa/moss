@@ -2565,7 +2565,7 @@ test("Colab T4 固定模型归一：笔记本忽略请求模型字段，表单�
   });
 
   const colabSectionSrc = readFileSync(
-    new URL("../src/features/voice/builtin/ColabBridgeSection.jsx", import.meta.url),
+    new URL("../src/features/voice/builtin/useColabBridge.js", import.meta.url),
     "utf8",
   );
   assert.match(colabSectionSrc, /hasLegacyModelOverride/, "已存有历史自定义模型值时允许直接点保存归一");
