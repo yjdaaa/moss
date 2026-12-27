@@ -153,6 +153,7 @@ export function useCapsuleSheet({
     if (!origin) return null;
     const isPhone = document.documentElement.classList.contains("is-phone");
     const isPhoneLandscape = document.documentElement.classList.contains("is-phone-landscape");
+    const isTablet = document.documentElement.classList.contains("is-tablet");
     const estopRect = measureNavEstopRect(document);
     const panelRadius = readPanelRadius(panel, window);
     const layout = computeCapsuleDockLayout({
@@ -161,6 +162,7 @@ export function useCapsuleSheet({
       viewport: { width: window.innerWidth, height: window.innerHeight },
       isPhone,
       isPhoneLandscape,
+      isTablet,
       size: overrideSize ?? sizeRef.current,
       panelRadius,
     });

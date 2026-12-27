@@ -519,7 +519,8 @@ export function spawnOverlayGhost({
 
   restoreScrollPositions(panelClone, scrollPositions);
 
-  const isPhone = document.documentElement.classList.contains("is-phone");
+  const isPhone = document.documentElement.classList.contains("is-phone")
+    && !document.documentElement.classList.contains("is-tablet-portrait");
   const phoneDropPx = Math.min(Math.max(rect.height * 0.55, 120), 340);
   let alive = true;
   let fallbackTimer = 0;

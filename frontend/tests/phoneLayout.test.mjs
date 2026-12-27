@@ -7,25 +7,38 @@ import { resolvePhoneLayout } from "../src/shared/lib/phoneLayout.js";
 import { DRAW_PAN_HINT_TOUCH, drawToolHint } from "../src/features/draw/drawToolHints.js";
 import { announceEstopPressed, estopPressCount, onEstopPressed } from "../src/shared/job/estopBus.js";
 
-test("手机布局只有一处判断：触屏加尺寸，横屏手机跨过 900 宽也算手机", () => {
+test("手机与平板布局只有一处判断：触屏加尺寸，平板按短边 ≥ 600 识别且区分竖放与横放", () => {
   const of = (touch, width, height) => {
-    const { phone, handset, landscape } = resolvePhoneLayout({ touch, width, height });
-    return [phone && "phone", handset && "handset", landscape && "landscape"].filter(Boolean).join("+");
+    const r = resolvePhoneLayout({ touch, width, height });
+    return [
+      r.phone && "phone",
+      r.handset && "handset",
+      r.landscape && "landscape",
+      r.tablet && "tablet",
+      r.tabletPortrait && "tablet-portrait",
+      r.tabletLandscape && "tablet-landscape",
+    ].filter(Boolean).join("+");
   };
+  assert.equal(of(true, 360, 740), "phone+handset");
   assert.equal(of(true, 390, 844), "phone+handset");
   for (const [w, h] of [[640, 360], [844, 390], [915, 364], [960, 400], [1010, 412]]) {
     assert.equal(of(true, w, h), "phone+handset+landscape", `${w}×${h}`);
   }
-  assert.equal(of(true, 411, 400), "phone+handset", "竖屏弹出键盘不算横放");
-  assert.equal(of(true, 820, 1180), "phone", "竖放平板用底部导航，但不按手机收窄");
-  assert.equal(of(true, 1180, 820), "", "横放平板用电脑布局");
-  assert.equal(of(false, 390, 844), "", "电脑窗口拉窄不算手机");
+  assert.equal(of(true, 411, 400), "phone+handset", "竖屏弹出键盘不算横放也不算平板");
+  for (const [w, h] of [[600, 960], [673, 841], [768, 1024], [820, 1180], [884, 1104]]) {
+    assert.equal(of(true, w, h), "phone+tablet+tablet-portrait", `${w}×${h} 竖放平板/折叠屏`);
+  }
+  for (const [w, h] of [[1024, 768], [1180, 820], [1366, 1024], [960, 600]]) {
+    assert.equal(of(true, w, h), "tablet+tablet-landscape", `${w}×${h} 横放平板`);
+  }
+  assert.equal(of(false, 390, 844), "", "电脑窗口拉窄不算手机也不算平板");
+  assert.equal(of(false, 820, 1180), "", "鼠标环境不算平板");
   assert.equal(of(false, 1366, 480), "", "触屏笔记本主指针是鼠标");
 });
 
-test("样式不另写触屏加尺寸的条件", () => {
+test("全站样式不另写触屏加尺寸的条件", () => {
   const files = [];
-  const uiDir = fileURLToPath(new URL("../src/ui", import.meta.url));
+  const srcDir = fileURLToPath(new URL("../src", import.meta.url));
   const walkCss = (dir) => {
     if (!existsSync(dir)) return;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -34,11 +47,11 @@ test("样式不另写触屏加尺寸的条件", () => {
       else if (entry.isFile() && entry.name.endsWith(".css")) files.push(full);
     }
   };
-  walkCss(uiDir);
-  assert.ok(files.length > 0, "应扫描到 src/ui 样式文件");
+  walkCss(srcDir);
+  assert.ok(files.length > 0, "应扫描到 src 样式文件");
   for (const file of files) {
     const css = readFileSync(file, "utf8");
-    assert.doesNotMatch(css, /@media[^{]*pointer:\s*coarse[^{]*(width|height)/, `${file} 不得写触屏加尺寸媒体查询，改认 html.is-phone`);
+    assert.doesNotMatch(css, /@media[^{]*pointer:\s*coarse[^{]*(width|height)/, `${file} 不得写触屏加尺寸媒体查询，改认 html.is-phone / html.is-tablet`);
   }
 });
 

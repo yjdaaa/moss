@@ -186,7 +186,7 @@ export function SplitTabView({
 
     return (
       <SplitLayout
-        title="设备"
+        title={phone ? "" : "设备"}
         navLabel="设备导航"
         fullWidth={deviceSection === "twin" && twinFullWidth}
         nav={
@@ -233,7 +233,7 @@ export function SplitTabView({
 
     return (
       <SplitLayout
-        title="设置"
+        title={phone ? "" : "设置"}
         navLabel="设置导航"
         nav={
           <SettingsSplitNav
@@ -368,7 +368,7 @@ export function SplitTabView({
 
   return (
     <SplitLayout
-      title="材料"
+      title={phone ? "" : "材料"}
       navLabel="材料列表"
       nav={
         <MaterialsPage

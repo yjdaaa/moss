@@ -35,6 +35,7 @@ export function computeCapsuleDockLayout({
   viewport,
   isPhone = false,
   isPhoneLandscape = false,
+  isTablet = false,
   size = "np",
   panelRadius = 22,
 } = {}) {
@@ -52,8 +53,11 @@ export function computeCapsuleDockLayout({
   const estopSafeTop = estopRect && estopRect.height > 0 ? Math.ceil(estopRect.bottom) + CAPSULE_ESTOP_GAP : 12;
 
   if (isPhone) {
-    const width = Math.max(200, Math.floor(vw - CAPSULE_EDGE_GAP * 2));
-    const left = Math.max(0, Math.round((vw - width) / 2));
+    const availW = Math.floor(vw - CAPSULE_EDGE_GAP * 2);
+    const width = Math.max(200, isTablet ? Math.min(preferredWidthForSheetSize(size), availW) : availW);
+    const left = isTablet
+      ? Math.max(CAPSULE_EDGE_GAP, Math.min(Math.round(originRect.left), vw - CAPSULE_EDGE_GAP - width))
+      : Math.max(0, Math.round((vw - width) / 2));
     const top = Math.max(Math.round(originRect.top), estopSafeTop);
     const maxHeight = Math.max(220, Math.floor(vh - top - CAPSULE_EDGE_GAP));
     return {

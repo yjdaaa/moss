@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { safeBrowserStorage } from "../../shared/engrave/drawConnection.js";
-import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
+import { usePhoneLayout, useTabletLayout } from "../../shared/lib/phoneLayout.js";
 import {
   BOARD_OVERFLOW_MESSAGE,
   boardSceneRect,
@@ -38,6 +38,8 @@ export function useDrawBoard({
   sceneDirtyRef,
 }) {
   const phoneLayout = usePhoneLayout();
+  const tabletLayout = useTabletLayout();
+  const autoFitInitial = phoneLayout || tabletLayout;
   const initialRecord = useMemo(() => readDrawBoard(safeBrowserStorage()), []);
   const userTouchedRef = useRef(initialRecord.saved);
   const alignedToEmptyRef = useRef(false);
@@ -239,11 +241,11 @@ export function useDrawBoard({
     [excalidrawAPI],
   );
 
-  // 手机布局下首次进入画板且场景恢复完成后，自动将图案与材料板一起放进画面一次（避免沿用电脑大屏视图看不到板子）；
-  // 之后用户自行缩放平移不再干预，电脑端行为不变。
+  // 手机与平板首次进入画板且场景恢复完成后，自动将图案与材料板一起放进画面一次（避免沿用电脑大屏视图缩在角落）；
+  // 之后用户自行缩放平移不再干预，电脑鼠标端行为不变。
   useEffect(() => {
     if (
-      !phoneLayout
+      !autoFitInitial
       || !active
       || !excalidrawAPI
       || !lastPreviewHydrated
@@ -265,7 +267,7 @@ export function useDrawBoard({
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-  }, [phoneLayout, active, excalidrawAPI, lastPreviewHydrated, boardRect]);
+  }, [autoFitInitial, active, excalidrawAPI, lastPreviewHydrated, boardRect]);
 
   return {
     board,

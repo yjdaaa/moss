@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { WorkCover } from "../features/home/WorkCover.jsx";
 import { onEstopPressed } from "../shared/job/estopBus.js";
+import { useTabletLayout } from "../shared/lib/phoneLayout.js";
 import { splitHighlightParts } from "../shared/lib/searchHighlight.js";
 import {
   getTopmostModalContainer,
@@ -90,6 +91,8 @@ function GlobalSearchPortal({
   onSelectPage,
 }) {
   const listId = useId();
+  const tablet = useTabletLayout();
+  const hideShortcuts = phone || tablet;
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -297,7 +300,7 @@ function GlobalSearchPortal({
               <CircleX aria-hidden="true" />
             </button>
           ) : null}
-          {phone ? (
+          {hideShortcuts ? (
             <button
               type="button"
               className="m-link m-gsearch-cancel"
@@ -393,7 +396,7 @@ function GlobalSearchPortal({
         </ul>
 
         <div className="m-gsearch-foot">
-          {!phone ? (
+          {!hideShortcuts ? (
             <>
               <span>
                 <kbd className="m-gsearch-kbd">↑</kbd>

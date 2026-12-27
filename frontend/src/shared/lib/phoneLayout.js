@@ -1,25 +1,42 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * 「是不是手机布局」全站只在这里判断一次，写成 <html> 上的类名；样式（styles/19-phone.css、06-shell.css）只认类名，
+ * 「是不是手机 / 平板布局」全站只在这里判断一次，写成 <html> 上的类名；样式只认类名，
  * 不再各写一份媒体条件——横屏手机宽 850～960，正好跨过 900 断点，两边各判各的就会混用两套排版。
  *
- * - `is-phone`：触屏，且宽 ≤ 900px 或高 ≤ 500px（含竖放的平板）。电脑窗口拉窄不算，主指针是鼠标；
- * - `is-handset`：其中的手机本身（宽 ≤ 760px，或横放），不含平板；
- * - `is-phone-landscape`：手机横放。
+ * - `is-phone`：触屏，且宽 ≤ 900px 或高 ≤ 500px（含竖放的平板，沿用底部导航壳与触屏深色）；
+ * - `is-handset`：其中的手机本身（不含短边 ≥ 600px 的平板）；
+ * - `is-phone-landscape`：手机横放（高 ≤ 500px 且宽 ≥ 600px）；
+ * - `is-tablet`：触屏、短边 ≥ 600px 且不是手机横放（竖放与横放平板均命中）；
+ * - `is-tablet-portrait`：竖放平板（带底部导航壳，但设备/设置/材料走两栏且各页利用宽幅）；
+ * - `is-tablet-landscape`：横放平板（保持电脑两栏与顶栏，按手指触控放大至 ≥ 44px）。
  */
 const TOUCH_QUERY = "(pointer: coarse)";
 const PHONE_MAX_WIDTH = 900;
-const HANDSET_MAX_WIDTH = 760;
+const TABLET_MIN_SHORT_EDGE = 600;
 const SHORT_MAX_HEIGHT = 500;
 /** 竖屏弹出键盘后也很矮，靠宽度和横放区分 */
 const LANDSCAPE_MIN_WIDTH = 600;
 
 export function resolvePhoneLayout({ touch, width, height }) {
+  const isTouch = Boolean(touch);
   const short = height <= SHORT_MAX_HEIGHT;
-  const phone = touch && (width <= PHONE_MAX_WIDTH || short);
+  const phone = isTouch && (width <= PHONE_MAX_WIDTH || short);
   const landscape = phone && short && width >= LANDSCAPE_MIN_WIDTH;
-  return { phone, landscape, handset: phone && (landscape || width <= HANDSET_MAX_WIDTH) };
+  const shortEdge = Math.min(width, height);
+  const tablet = isTouch && shortEdge >= TABLET_MIN_SHORT_EDGE && !landscape;
+  const tabletPortrait = tablet && phone;
+  const tabletLandscape = tablet && !phone;
+  const handset = phone && !tablet;
+  return {
+    touch: isTouch,
+    phone,
+    landscape,
+    handset,
+    tablet,
+    tabletPortrait,
+    tabletLandscape,
+  };
 }
 
 const DESKTOP = resolvePhoneLayout({ touch: false, width: 1280, height: 800 });
@@ -34,6 +51,10 @@ function subscribe(listener) {
 const useLayoutFlag = (key) => useSyncExternalStore(subscribe, () => layout[key], () => DESKTOP[key]);
 export const usePhoneLayout = () => useLayoutFlag("phone");
 export const usePhoneLandscape = () => useLayoutFlag("landscape");
+export const useHandsetLayout = () => useLayoutFlag("handset");
+export const useTabletLayout = () => useLayoutFlag("tablet");
+export const useTabletPortrait = () => useLayoutFlag("tabletPortrait");
+export const useTabletLandscape = () => useLayoutFlag("tabletLandscape");
 
 const DESKTOP_SPLIT_MIN_WIDTH = 900;
 const SPLIT_WIDTH_QUERY = `(min-width: ${DESKTOP_SPLIT_MIN_WIDTH}px)`;
@@ -56,11 +77,12 @@ function getSplitWidthSnapshot() {
   return typeof window.matchMedia === "function" ? window.matchMedia(SPLIT_WIDTH_QUERY).matches : false;
 }
 
-/** 电脑且视口宽度 ≥ 900 px 时启用左右两栏（触屏手机/横屏手机走单列，绝不误入两栏）。 */
+/** 电脑宽屏（≥ 900 px）、横放平板与竖放平板启用左右两栏（手机竖屏/横屏始终单列，绝不误入两栏）。 */
 export function useDesktopSplitLayout() {
   const phone = usePhoneLayout();
+  const tabletPortrait = useTabletPortrait();
   const wide = useSyncExternalStore(subscribeSplitWidth, getSplitWidthSnapshot, () => false);
-  return !phone && wide;
+  return tabletPortrait || (!phone && wide);
 }
 
 /** 主要用手指操作（含平板），与屏幕大小无关 */
@@ -104,6 +126,9 @@ export function installPhoneLayout(win = window) {
     root.classList.toggle("is-phone", next.phone);
     root.classList.toggle("is-handset", next.handset);
     root.classList.toggle("is-phone-landscape", next.landscape);
+    root.classList.toggle("is-tablet", next.tablet);
+    root.classList.toggle("is-tablet-portrait", next.tabletPortrait);
+    root.classList.toggle("is-tablet-landscape", next.tabletLandscape);
     if (Object.keys(next).every((key) => next[key] === layout[key])) return;
     layout = next;
     for (const listener of listeners) listener();

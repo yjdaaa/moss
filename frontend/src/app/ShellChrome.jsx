@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { Cpu, Home, Layers, OctagonX, PenTool, Search, Settings } from "lucide-react";
-import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
+import { usePhoneLandscape, useTabletLayout } from "../shared/lib/phoneLayout.js";
 import { MossEye } from "../ui/MossEye.jsx";
 import { formatDryRunBannerText } from "../shared/device/laserBenchPrompt.js";
 import { externalMachineBusyReason, hardwarePillView, isExternalMachineBusy } from "../state/hardwareStatus.js";
@@ -121,11 +121,12 @@ export function ShellTopBar({
   const statusRowRef = useRef(null);
   const tabRefs = useRef({});
   const phoneLandscape = usePhoneLandscape();
+  const tablet = useTabletLayout();
   const activeDesktopTab = !phone && TABS.some((tab) => tab.id === activeTab) ? activeTab : null;
   const { containerRef: tabsRef, indicatorRef: tabIndicatorRef } = useSlidingIndicator({
     activeKey: activeDesktopTab,
     getActiveElement: () => (activeDesktopTab ? tabRefs.current[activeDesktopTab] : null),
-    layoutSignature: `${phone ? "phone" : "desk"}:${hasUpdate ? 1 : 0}`,
+    layoutSignature: `${phone ? "phone" : tablet ? "tablet" : "desk"}:${hasUpdate ? 1 : 0}`,
   });
 
   // 实时同步 --ob-top-h / --ob-top-bottom，供提示栈 #alert-stack 与旧页面吸顶区精准避让顶栏与急停
@@ -169,7 +170,7 @@ export function ShellTopBar({
         window.removeEventListener("resize", schedule);
       }
     };
-  }, [phone, phoneLandscape, parentPath]);
+  }, [phone, phoneLandscape, tablet, parentPath]);
 
   const eye = globalEyeSensorView({
     mcpStatus,
@@ -356,12 +357,12 @@ export function ShellTopBar({
             data-testid="top-search-btn"
             className="m-top-search"
             onClick={onOpenSearch}
-            title={`搜索作品、材料与设置（${searchShortcutLabel}）`}
-            aria-label={`搜索（${searchShortcutLabel}）`}
+            title={tablet ? "搜索作品、材料与设置" : `搜索作品、材料与设置（${searchShortcutLabel}）`}
+            aria-label={tablet ? "搜索" : `搜索（${searchShortcutLabel}）`}
           >
             <Search aria-hidden="true" />
             <span>搜索</span>
-            <kbd>{searchShortcutLabel}</kbd>
+            {tablet ? null : <kbd>{searchShortcutLabel}</kbd>}
           </button>
         ) : null}
         <Pill

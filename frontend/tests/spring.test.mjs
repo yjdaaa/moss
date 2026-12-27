@@ -365,6 +365,23 @@ test("createSpring 支持继承初速度掉头，且胶囊停靠布局在各视�
     assert.ok(phoneLayout.top >= estopPhone.bottom + 8, "手机竖屏顶部不得压到急停");
   }
 
+  // 4b. 竖放平板 820×1180：限宽不贴满整屏，贴近状态胶囊且严格低于急停
+  const estopTab = { left: 712, top: 6, right: 800, bottom: 50, width: 88, height: 44 };
+  const capTab = { left: 20, top: 58, right: 160, bottom: 102, width: 140, height: 44, radius: 10 };
+  const tabLayout = computeCapsuleDockLayout({
+    originRect: capTab,
+    estopRect: estopTab,
+    viewport: { width: 820, height: 1180 },
+    isPhone: true,
+    isPhoneLandscape: false,
+    isTablet: true,
+    size: "np",
+  });
+  assert.equal(tabLayout.mode, "phone");
+  assert.equal(tabLayout.width, 454, "竖放平板单任务面板按 np 宽度限宽，不拉成 792px 全宽");
+  assert.equal(tabLayout.left, 20, "对齐左侧状态胶囊");
+  assert.ok(tabLayout.top >= estopTab.bottom + 8, "竖放平板顶部不得压到急停");
+
   // 5. 手机横屏与不可见胶囊均返回 null（退回普通弹层）
   assert.equal(computeCapsuleDockLayout({
     originRect: capDesk,

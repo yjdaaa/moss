@@ -503,7 +503,7 @@ export function AppShell() {
           <ShellTopBar
             run={run}
             activeTab={resolvedRoute.tab}
-            parentPath={parentPath}
+            parentPath={splitTab ? null : parentPath}
             phone={phone}
             onNavigate={navigateTo}
             onGoUp={goUp}

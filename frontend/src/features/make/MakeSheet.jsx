@@ -10,7 +10,7 @@ import {
 } from "../../shared/job/estopResumeState.js";
 import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
 import { materialLook } from "../../materials/materialLook.js";
-import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
+import { usePhoneLayout, useTabletLayout } from "../../shared/lib/phoneLayout.js";
 import {
   CUSTOM_PRESET,
   QUALITY_PRESET_OPTIONS,
@@ -86,6 +86,7 @@ function MakeSheetContent({
   onLog = null,
 }) {
   const isPhone = usePhoneLayout();
+  const isTablet = useTabletLayout();
   const normalizedTool = tool === "image" ? "image" : tool === "file" ? "file" : "text";
   const mappedDraftTool = normalizedTool === "file" ? "gcode" : normalizedTool;
 
@@ -213,7 +214,7 @@ function MakeSheetContent({
     }
   }, [open, activeTool, mappedDraftTool, setActiveTool]);
 
-  const { vvHeight, handleInputFocus } = usePhoneViewportHeight(open, isPhone);
+  const { vvHeight, handleInputFocus } = usePhoneViewportHeight(open, isPhone || isTablet);
 
   // 小窗与二级设置面板状态
   const [activePicker, setActivePicker] = useState(null); // "mat" | "pow" | "border" | "origin" | null
