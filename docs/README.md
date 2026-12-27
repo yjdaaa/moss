@@ -36,9 +36,10 @@
 ### 现行规范与实机手册
 
 - [实机验证顺序与操作手册](integration/moss-hardware-acceptance-plan.md)：从单电脑到三件套的六个阶段，每档的目的、准备、操作与判据。接设备前先看这个。
-- [内置语音技术书](integration/moss-native-voice-spec.md)：内置语音总体设计与安全边界（含 NV19 长期记忆与智能上下文）。
+- [内置语音技术书](integration/moss-native-voice-spec.md)：内置语音现行运行规则、用户决定、依赖许可证与来源、NV19 长期记忆设计及未完成待验收项。
 - [第三方 MCP](integration/moss-external-mcp.md)：NV9 语音中心接入 stdio / Streamable HTTP 服务的用法与契约。
-- [语音中心敏感 ACL](integration/voice-private-acl.md)：声纹、记忆、固件等敏感命令的窗口与来源校验。
+- [语音中心敏感 ACL](integration/voice-private-acl.md)：敏感语音命令的主窗口精确来源校验、两次权限扩大的用户确认记录与验证方法。
+- [小智页面与回归核对表](integration/voice-pages.md)：小智分层页面入口与前端回归守护测试对照表。
 - [声纹登记](integration/speaker-enrollment.md)：NV16 本地声纹模型、协议与验收边界。
 - [小智提示词](integration/xiaozhi-prompts/README.md)只维护 [latest.md](integration/xiaozhi-prompts/latest.md) 中的控制台提示词与知识库文本，历史版本查 Git。
 

@@ -115,7 +115,7 @@ pub fn sync_barge_in(local: &mut BuiltinLocal) {
     local.barge_in = local.barge_in_mode.is_auto();
 }
 
-/// 内置语音服务的本地模型开关与选用的模型（NV6；可选模型见技术书 §13.7）。
+/// 内置语音服务的本地模型开关与选用的模型（NV6；可选模型见内置语音技术书 §7）。
 /// 模型文件在运行目录 `models/`，由辅助程序 `moss-voice-local` 运行。
 /// 旧设置没有 `*_model` 字段，按 NV6 的默认模型（Silero、SenseVoice 2024、Kokoro v1.0）读取，行为不变。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

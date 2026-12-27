@@ -1,6 +1,6 @@
 # moss-voice-local
 
-MOSS 内置语音服务的本地模型辅助程序（内置语音技术书 §11.2，NV6；可选模型见 §13.10）：判停（Silero / TEN-VAD）、命令词抗噪（Zipformer KWS）、识别（SenseVoice / Qwen3-ASR / FireRedASR2-CTC 周期增量重认 + 整段 / X-ASR 与 Paraformer 原生流式）及合成（Kokoro / Matcha / MeloTTS 中英 VITS / ZipVoice / 中文 VITS：MOSS 原声）。
+MOSS 内置语音服务的本地模型辅助程序（内置语音技术书 §11.2，NV6；可选模型见 §7）：判停（Silero / TEN-VAD）、命令词抗噪（Zipformer KWS）、识别（SenseVoice / Qwen3-ASR / FireRedASR2-CTC 周期增量重认 + 整段 / X-ASR 与 Paraformer 原生流式）及合成（Kokoro / Matcha / MeloTTS 中英 VITS / ZipVoice / 中文 VITS：MOSS 原声）。
 
 ## 许可证
 

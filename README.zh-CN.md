@@ -198,7 +198,7 @@ node scripts/test_e2e.mjs
 | 实机验收手册 | 从单电脑到 ESP32 + FluidNC 实机的六阶段联调顺序与判据 | [docs/integration/moss-hardware-acceptance-plan.md](./docs/integration/moss-hardware-acceptance-plan.md) |
 | 系统架构总览 | 进程入口、6 层 crate 边界、进程内 MCP 桥接与退出/急停复位路径 | [docs/developer/architecture.md](./docs/developer/architecture.md) |
 | 安全门禁规范 | 双重 SHA-256 复核、材料拦截、功率换算、`0x18` 实时通道与桌面审批权限边界 | [docs/developer/safety.md](./docs/developer/safety.md) |
-| 内置语音技术书 | 小智协议服务端、云端/显卡/离线模型、`ContextHost` 长期记忆与私密窗口权限边界 | [docs/integration/moss-native-voice-spec.md](./docs/integration/moss-native-voice-spec.md) |
+| 内置语音技术书 | 小智协议服务端、云端/显卡/离线模型、`ContextHost` 长期记忆与隐私权限边界 | [docs/integration/moss-native-voice-spec.md](./docs/integration/moss-native-voice-spec.md) |
 | Web API 与桌面命令契约 | `/api/*` 与 `/v1/*` 路由定义、Tauri 桌面命令、错误码与局域网配对鉴权 | [docs/developer/api-contracts.md](./docs/developer/api-contracts.md) |
 | 前端行为契约 | 工作台、画板、数字孪生、材料实验室交互、状态词表与全局审批卡规范 | [docs/developer/frontend-behavior.md](./docs/developer/frontend-behavior.md) |
 | 数据库结构 | `<RuntimeRoot>/moss.sqlite` WAL 表结构（schema v25）、迁移、统一 AI 供应商账本、审批审计与材料库格式 | [docs/developer/db-schema.md](./docs/developer/db-schema.md) |
