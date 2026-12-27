@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 
 impl ApiService {
     /// 真实发送：打开连接 → 有界握手（$32=1 门禁）→ 后台 JobWorker 逐行下发并等待 ok。
@@ -162,7 +163,6 @@ impl ApiService {
         voice_permit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         mark_connected: bool,
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
-        use std::sync::atomic::Ordering;
         let plan = self.validate_send_launch_plan(object)?;
         let estop_epoch = crate::jobs::launch_estop_epoch(
             &self.target_estop_epochs,
@@ -173,48 +173,7 @@ impl ApiService {
         let launch_id = object.get("_launch_id").and_then(|v| v.as_str());
         let (cancel, _owned_reservation) =
             self.reserve_send_launch(workflow_id, &plan.target, launch_id)?;
-        if self.is_shutdown_requested() {
-            return Err((
-                503,
-                failure(
-                    "服务正在关闭，已拒绝建立新的发送任务",
-                    Some(serde_json::json!({"error_code": "host_shutting_down"})),
-                ),
-            ));
-        }
-        if voice_permit
-            .as_ref()
-            .is_some_and(|permit| !permit.load(Ordering::Acquire))
-        {
-            return Err((
-                403,
-                failure(
-                    "语音设备授权已撤销，未开始加工",
-                    Some(serde_json::json!({"error_code":"voice_session_revoked"})),
-                ),
-            ));
-        }
-        if cancel.is_cancelled() {
-            return Err((
-                409,
-                failure(
-                    "任务已在启动前取消，未开始发送",
-                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
-                ),
-            ));
-        }
-        if plan.start_from_line > 0 && plan.is_offline_sd {
-            return Err((
-                400,
-                failure(
-                    "SD 脱机作业由控制器整文件执行，不支持按行断点续雕，请重新发起确认发送",
-                    Some(serde_json::json!({"error_code": "workflow_not_resumable"})),
-                ),
-            ));
-        }
-        let bench_state = crate::process_trace::current_bench_state();
-        self.check_bench_motion_allowed(bench_state)
-            .map_err(crate::access::BenchMotionRejection::into_http_error)?;
+        self.check_reserved_send_launch(&plan, &cancel, voice_permit.as_deref())?;
         let require_dry_run_from_resume =
             object.get("_require_dry_run").and_then(|v| v.as_bool()) == Some(true);
         let require_dry_run_from_request =
@@ -279,72 +238,14 @@ impl ApiService {
             &self.target_estop_epochs,
             estop_epoch,
         )?;
-        match self.preflight_query_and_register_identity(
+        self.verify_send_after_preflight(
             &mut device,
-            &plan.spec,
+            &plan,
+            object,
             &cancel,
             estop_epoch,
-        ) {
-            crate::machine_registry::PreflightIdentityOutcome::Ok => {
-                // 读完身份后名册已反映这台真实机器（含同址换机），按实际目标再核对一次预览绑定的机器
-                if let Some(binding) = object.get(crate::materials::PREVIEW_MACHINE_BINDING_KEY) {
-                    let bound = serde_json::json!({ "artifacts": { "machine_binding": binding } });
-                    self.verify_preview_machine_binding(&bound, &plan.spec)?;
-                }
-            }
-            crate::machine_registry::PreflightIdentityOutcome::Cancelled => {
-                return Err((
-                    409,
-                    failure(
-                        "预检读取机器身份期间收到急停/取消，未启动发送线程",
-                        Some(serde_json::json!({"error_code": "workflow_cancelled"})),
-                    ),
-                ));
-            }
-            crate::machine_registry::PreflightIdentityOutcome::NotReady(msg) => {
-                return Err((
-                    400,
-                    failure(
-                        msg,
-                        Some(serde_json::json!({"error_code": "device_not_ready"})),
-                    ),
-                ));
-            }
-        }
-        if cancel.is_cancelled()
-            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
-                != estop_epoch
-        {
-            cancel.cancel();
-            return Err((
-                409,
-                failure(
-                    "预检完成前收到急停/取消，未启动发送线程",
-                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
-                ),
-            ));
-        }
-        if voice_permit
-            .as_ref()
-            .is_some_and(|permit| !permit.load(Ordering::Acquire))
-        {
-            return Err((
-                403,
-                failure(
-                    "预检期间设备授权已撤销，未开始加工",
-                    Some(serde_json::json!({"error_code":"voice_session_revoked"})),
-                ),
-            ));
-        }
-        if self.is_shutdown_requested() {
-            return Err((
-                503,
-                failure(
-                    "服务正在关闭，已终止启动",
-                    Some(serde_json::json!({"error_code": "host_shutting_down"})),
-                ),
-            ));
-        }
+            voice_permit.as_deref(),
+        )?;
         let dry_run_policy = device.transport.dry_run_policy();
         // SD 脱机文件与流式发送使用同一功率标尺与空跑策略：空跑时改写为 S0 + 限速；
         // 设备 $30 不是 1000 时上传按标尺换算后的已校验行，并以实际上传字节的 SHA-256 做固件侧哈希门禁。
@@ -537,5 +438,123 @@ impl ApiService {
         drop(transition);
         self.notify_twin_events();
         Ok(saved.payload)
+    }
+
+    fn check_reserved_send_launch(
+        &self,
+        plan: &SendLaunchPlan,
+        cancel: &laser_device::CancellationToken,
+        voice_permit: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(), (u16, serde_json::Value)> {
+        if self.is_shutdown_requested() {
+            return Err((
+                503,
+                failure(
+                    "服务正在关闭，已拒绝建立新的发送任务",
+                    Some(serde_json::json!({"error_code": "host_shutting_down"})),
+                ),
+            ));
+        }
+        if voice_permit.is_some_and(|permit| !permit.load(Ordering::Acquire)) {
+            return Err((
+                403,
+                failure(
+                    "语音设备授权已撤销，未开始加工",
+                    Some(serde_json::json!({"error_code":"voice_session_revoked"})),
+                ),
+            ));
+        }
+        if cancel.is_cancelled() {
+            return Err((
+                409,
+                failure(
+                    "任务已在启动前取消，未开始发送",
+                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                ),
+            ));
+        }
+        if plan.start_from_line > 0 && plan.is_offline_sd {
+            return Err((
+                400,
+                failure(
+                    "SD 脱机作业由控制器整文件执行，不支持按行断点续雕，请重新发起确认发送",
+                    Some(serde_json::json!({"error_code": "workflow_not_resumable"})),
+                ),
+            ));
+        }
+        let bench_state = crate::process_trace::current_bench_state();
+        self.check_bench_motion_allowed(bench_state)
+            .map_err(crate::access::BenchMotionRejection::into_http_error)?;
+        Ok(())
+    }
+
+    fn verify_send_after_preflight(
+        &self,
+        device: &mut SharedDeviceConnection,
+        plan: &SendLaunchPlan,
+        object: &serde_json::Map<String, serde_json::Value>,
+        cancel: &laser_device::CancellationToken,
+        estop_epoch: u64,
+        voice_permit: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(), (u16, serde_json::Value)> {
+        match self.preflight_query_and_register_identity(device, &plan.spec, cancel, estop_epoch) {
+            crate::machine_registry::PreflightIdentityOutcome::Ok => {
+                // 读完身份后名册已反映这台真实机器（含同址换机），按实际目标再核对一次预览绑定的机器
+                if let Some(binding) = object.get(crate::materials::PREVIEW_MACHINE_BINDING_KEY) {
+                    let bound = serde_json::json!({ "artifacts": { "machine_binding": binding } });
+                    self.verify_preview_machine_binding(&bound, &plan.spec)?;
+                }
+            }
+            crate::machine_registry::PreflightIdentityOutcome::Cancelled => {
+                return Err((
+                    409,
+                    failure(
+                        "预检读取机器身份期间收到急停/取消，未启动发送线程",
+                        Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                    ),
+                ));
+            }
+            crate::machine_registry::PreflightIdentityOutcome::NotReady(msg) => {
+                return Err((
+                    400,
+                    failure(
+                        msg,
+                        Some(serde_json::json!({"error_code": "device_not_ready"})),
+                    ),
+                ));
+            }
+        }
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return Err((
+                409,
+                failure(
+                    "预检完成前收到急停/取消，未启动发送线程",
+                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                ),
+            ));
+        }
+        if voice_permit.is_some_and(|permit| !permit.load(Ordering::Acquire)) {
+            return Err((
+                403,
+                failure(
+                    "预检期间设备授权已撤销，未开始加工",
+                    Some(serde_json::json!({"error_code":"voice_session_revoked"})),
+                ),
+            ));
+        }
+        if self.is_shutdown_requested() {
+            return Err((
+                503,
+                failure(
+                    "服务正在关闭，已终止启动",
+                    Some(serde_json::json!({"error_code": "host_shutting_down"})),
+                ),
+            ));
+        }
+        Ok(())
     }
 }
