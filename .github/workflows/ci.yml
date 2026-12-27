@@ -26,6 +26,8 @@ jobs:
       - name: Static checks, lint, unit tests, and build
         run: |
           node scripts/check-crate-layers.mjs
+          node scripts/check-file-size.mjs
+          node scripts/check-frontend-layers.mjs
           node scripts/check-repo-hygiene.mjs
           cd frontend
           npm ci

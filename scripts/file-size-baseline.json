@@ -1,0 +1,867 @@
+{
+  "schema_version": 1,
+  "limits": {
+    "prod": 800,
+    "prod_recommended": 500,
+    "test": 2000
+  },
+  "exemptions": {},
+  "files": {
+    "apps/desktop/src-tauri/src/app_update.rs": {
+      "kind": "prod",
+      "max_lines": 918
+    },
+    "apps/desktop/src-tauri/src/voice_builtin.rs": {
+      "kind": "prod",
+      "max_lines": 1180
+    },
+    "apps/moss-voice-local/src/kokoro_prosody.rs": {
+      "kind": "prod",
+      "max_lines": 1173
+    },
+    "apps/moss-voice-local/src/main.rs": {
+      "kind": "prod",
+      "max_lines": 1843
+    },
+    "crates/laser-api/src/ai_providers.rs": {
+      "kind": "prod",
+      "max_lines": 5317
+    },
+    "crates/laser-api/src/approval/lifecycle.rs": {
+      "kind": "prod",
+      "max_lines": 869
+    },
+    "crates/laser-api/src/camera/mod.rs": {
+      "kind": "prod",
+      "max_lines": 1673
+    },
+    "crates/laser-api/src/camera/multipart.rs": {
+      "kind": "prod",
+      "max_lines": 827
+    },
+    "crates/laser-api/src/camera/stream.rs": {
+      "kind": "prod",
+      "max_lines": 2170
+    },
+    "crates/laser-api/src/connection/mod.rs": {
+      "kind": "prod",
+      "max_lines": 2587
+    },
+    "crates/laser-api/src/draw_ai_cloud.rs": {
+      "kind": "prod",
+      "max_lines": 1499
+    },
+    "crates/laser-api/src/draw_ai_cloud/async_upstream.rs": {
+      "kind": "prod",
+      "max_lines": 1604
+    },
+    "crates/laser-api/src/estop.rs": {
+      "kind": "prod",
+      "max_lines": 975
+    },
+    "crates/laser-api/src/feedback.rs": {
+      "kind": "prod",
+      "max_lines": 1284
+    },
+    "crates/laser-api/src/gcode_materializer.rs": {
+      "kind": "prod",
+      "max_lines": 941
+    },
+    "crates/laser-api/src/generation/draw.rs": {
+      "kind": "prod",
+      "max_lines": 1577
+    },
+    "crates/laser-api/src/generation/draw_layers.rs": {
+      "kind": "prod",
+      "max_lines": 1195
+    },
+    "crates/laser-api/src/generation/image_upload.rs": {
+      "kind": "prod",
+      "max_lines": 1295
+    },
+    "crates/laser-api/src/generation/options.rs": {
+      "kind": "prod",
+      "max_lines": 977
+    },
+    "crates/laser-api/src/jobs.rs": {
+      "kind": "prod",
+      "max_lines": 3059
+    },
+    "crates/laser-api/src/machine_registry.rs": {
+      "kind": "prod",
+      "max_lines": 1683
+    },
+    "crates/laser-api/src/material_lab/preview.rs": {
+      "kind": "prod",
+      "max_lines": 842
+    },
+    "crates/laser-api/src/materials.rs": {
+      "kind": "prod",
+      "max_lines": 1956
+    },
+    "crates/laser-api/src/process_trace.rs": {
+      "kind": "prod",
+      "max_lines": 1796
+    },
+    "crates/laser-api/src/routes/system.rs": {
+      "kind": "prod",
+      "max_lines": 1583
+    },
+    "crates/laser-api/src/routes/workflow.rs": {
+      "kind": "prod",
+      "max_lines": 1489
+    },
+    "crates/laser-api/src/safe_action.rs": {
+      "kind": "prod",
+      "max_lines": 2847
+    },
+    "crates/laser-api/src/send.rs": {
+      "kind": "prod",
+      "max_lines": 2619
+    },
+    "crates/laser-api/src/server.rs": {
+      "kind": "prod",
+      "max_lines": 1250
+    },
+    "crates/laser-api/src/service.rs": {
+      "kind": "prod",
+      "max_lines": 1381
+    },
+    "crates/laser-api/src/sketch.rs": {
+      "kind": "prod",
+      "max_lines": 1157
+    },
+    "crates/laser-api/src/tests/ai_providers.rs": {
+      "kind": "test",
+      "max_lines": 6035
+    },
+    "crates/laser-api/src/tests/bench_dry_run_gate.rs": {
+      "kind": "test",
+      "max_lines": 2271
+    },
+    "crates/laser-api/src/tests/camera.rs": {
+      "kind": "test",
+      "max_lines": 4389
+    },
+    "crates/laser-api/src/tests/draft_and_recent.rs": {
+      "kind": "test",
+      "max_lines": 3096
+    },
+    "crates/laser-api/src/tests/draw_ai_cloud.rs": {
+      "kind": "test",
+      "max_lines": 2067
+    },
+    "crates/laser-api/src/tests/draw_ai_phase3.rs": {
+      "kind": "test",
+      "max_lines": 2465
+    },
+    "crates/laser-api/src/tests/material_test_routes.rs": {
+      "kind": "test",
+      "max_lines": 4116
+    },
+    "crates/laser-api/src/tests/origin_support.rs": {
+      "kind": "test",
+      "max_lines": 2093
+    },
+    "crates/laser-api/src/tests/preview.rs": {
+      "kind": "test",
+      "max_lines": 6710
+    },
+    "crates/laser-api/src/tests/slot_probe.rs": {
+      "kind": "test",
+      "max_lines": 2658
+    },
+    "crates/laser-api/src/tests/stop_and_resume.rs": {
+      "kind": "test",
+      "max_lines": 6951
+    },
+    "crates/laser-api/src/tests/strict_mode.rs": {
+      "kind": "test",
+      "max_lines": 2148
+    },
+    "crates/laser-api/src/tests/system_routes.rs": {
+      "kind": "test",
+      "max_lines": 8858
+    },
+    "crates/laser-api/src/workflow.rs": {
+      "kind": "prod",
+      "max_lines": 3104
+    },
+    "crates/laser-contracts/src/lib.rs": {
+      "kind": "prod",
+      "max_lines": 1253
+    },
+    "crates/laser-core/src/card_reader.rs": {
+      "kind": "prod",
+      "max_lines": 2416
+    },
+    "crates/laser-core/src/craft_post.rs": {
+      "kind": "prod",
+      "max_lines": 1164
+    },
+    "crates/laser-core/src/engine.rs": {
+      "kind": "prod",
+      "max_lines": 1376
+    },
+    "crates/laser-core/src/gcode/parse.rs": {
+      "kind": "prod",
+      "max_lines": 1073
+    },
+    "crates/laser-core/src/gcode/preview.rs": {
+      "kind": "prod",
+      "max_lines": 1138
+    },
+    "crates/laser-core/src/gcode/raster.rs": {
+      "kind": "prod",
+      "max_lines": 2579
+    },
+    "crates/laser-core/src/gcode/tests.rs": {
+      "kind": "test",
+      "max_lines": 2512
+    },
+    "crates/laser-core/src/gcode/twin_bundle.rs": {
+      "kind": "prod",
+      "max_lines": 1232
+    },
+    "crates/laser-core/src/gcode/writer.rs": {
+      "kind": "prod",
+      "max_lines": 805
+    },
+    "crates/laser-core/src/raster.rs": {
+      "kind": "prod",
+      "max_lines": 1411
+    },
+    "crates/laser-device/src/connection.rs": {
+      "kind": "prod",
+      "max_lines": 1934
+    },
+    "crates/laser-device/src/dry_run.rs": {
+      "kind": "prod",
+      "max_lines": 1133
+    },
+    "crates/laser-device/src/protocol.rs": {
+      "kind": "prod",
+      "max_lines": 924
+    },
+    "crates/laser-device/src/transport.rs": {
+      "kind": "prod",
+      "max_lines": 1237
+    },
+    "crates/laser-host/src/lib.rs": {
+      "kind": "prod",
+      "max_lines": 1370
+    },
+    "crates/laser-mcp/src/dispatch.rs": {
+      "kind": "prod",
+      "max_lines": 941
+    },
+    "crates/laser-mcp/src/tests.rs": {
+      "kind": "test",
+      "max_lines": 2129
+    },
+    "crates/laser-runtime/src/db/migrate.rs": {
+      "kind": "prod",
+      "max_lines": 816
+    },
+    "crates/laser-runtime/src/db/voice.rs": {
+      "kind": "prod",
+      "max_lines": 946
+    },
+    "crates/laser-runtime/src/process_trace.rs": {
+      "kind": "prod",
+      "max_lines": 1215
+    },
+    "crates/laser-runtime/src/provider_registry/legacy_import.rs": {
+      "kind": "prod",
+      "max_lines": 1292
+    },
+    "crates/laser-runtime/src/provider_registry/mod.rs": {
+      "kind": "prod",
+      "max_lines": 973
+    },
+    "crates/laser-runtime/src/provider_registry/storage.rs": {
+      "kind": "prod",
+      "max_lines": 1367
+    },
+    "crates/laser-runtime/src/store.rs": {
+      "kind": "prod",
+      "max_lines": 1526
+    },
+    "crates/laser-runtime/tests/provider_registry.rs": {
+      "kind": "test",
+      "max_lines": 6098
+    },
+    "crates/laser-tools/src/lib.rs": {
+      "kind": "prod",
+      "max_lines": 1380
+    },
+    "crates/moss-agent/src/engine.rs": {
+      "kind": "prod",
+      "max_lines": 843
+    },
+    "crates/moss-agent/src/lib.rs": {
+      "kind": "prod",
+      "max_lines": 1129
+    },
+    "crates/moss-ai-protocol/src/capability.rs": {
+      "kind": "prod",
+      "max_lines": 1168
+    },
+    "crates/moss-ai-protocol/src/catalog.rs": {
+      "kind": "prod",
+      "max_lines": 2947
+    },
+    "crates/moss-ai-protocol/src/model_catalog.rs": {
+      "kind": "prod",
+      "max_lines": 1409
+    },
+    "crates/moss-ai-protocol/src/url.rs": {
+      "kind": "prod",
+      "max_lines": 1104
+    },
+    "crates/moss-local-camera/src/encode.rs": {
+      "kind": "prod",
+      "max_lines": 845
+    },
+    "crates/moss-local-camera/src/windows.rs": {
+      "kind": "prod",
+      "max_lines": 1294
+    },
+    "crates/moss-usb-provision/src/lib.rs": {
+      "kind": "prod",
+      "max_lines": 1031
+    },
+    "crates/moss-usb-provision/src/wifi.rs": {
+      "kind": "prod",
+      "max_lines": 1160
+    },
+    "crates/moss-voice-host/src/builtin/ai_test.rs": {
+      "kind": "test",
+      "max_lines": 2552
+    },
+    "crates/moss-voice-host/src/builtin/ai_test_senses.rs": {
+      "kind": "prod",
+      "max_lines": 3138
+    },
+    "crates/moss-voice-host/src/builtin/ai_test_senses_tests.rs": {
+      "kind": "test",
+      "max_lines": 2653
+    },
+    "crates/moss-voice-host/src/builtin/ai_test_tests.rs": {
+      "kind": "test",
+      "max_lines": 4578
+    },
+    "crates/moss-voice-host/src/builtin/asr_corpus.rs": {
+      "kind": "prod",
+      "max_lines": 1135
+    },
+    "crates/moss-voice-host/src/builtin/bench_recordings.rs": {
+      "kind": "prod",
+      "max_lines": 1219
+    },
+    "crates/moss-voice-host/src/builtin/camera_host.rs": {
+      "kind": "prod",
+      "max_lines": 1317
+    },
+    "crates/moss-voice-host/src/builtin/chain_test.rs": {
+      "kind": "test",
+      "max_lines": 2283
+    },
+    "crates/moss-voice-host/src/builtin/colab.rs": {
+      "kind": "prod",
+      "max_lines": 987
+    },
+    "crates/moss-voice-host/src/builtin/colab_runner.rs": {
+      "kind": "prod",
+      "max_lines": 920
+    },
+    "crates/moss-voice-host/src/builtin/conversation.rs": {
+      "kind": "prod",
+      "max_lines": 2606
+    },
+    "crates/moss-voice-host/src/builtin/device_switch_tests.rs": {
+      "kind": "test",
+      "max_lines": 4797
+    },
+    "crates/moss-voice-host/src/builtin/laya_jev.rs": {
+      "kind": "prod",
+      "max_lines": 1026
+    },
+    "crates/moss-voice-host/src/builtin/lifecycle.rs": {
+      "kind": "prod",
+      "max_lines": 2745
+    },
+    "crates/moss-voice-host/src/builtin/local_runtime_tests.rs": {
+      "kind": "test",
+      "max_lines": 2947
+    },
+    "crates/moss-voice-host/src/builtin/models.rs": {
+      "kind": "prod",
+      "max_lines": 1521
+    },
+    "crates/moss-voice-host/src/builtin/phase4_registry_tests.rs": {
+      "kind": "test",
+      "max_lines": 3434
+    },
+    "crates/moss-voice-host/src/builtin/registry_bridge.rs": {
+      "kind": "prod",
+      "max_lines": 1569
+    },
+    "crates/moss-voice-host/src/builtin/tts_bench.rs": {
+      "kind": "prod",
+      "max_lines": 1049
+    },
+    "crates/moss-voice-host/src/builtin/tts_preview.rs": {
+      "kind": "prod",
+      "max_lines": 982
+    },
+    "crates/moss-voice-host/src/builtin/vision.rs": {
+      "kind": "prod",
+      "max_lines": 1866
+    },
+    "crates/moss-voice-host/src/context.rs": {
+      "kind": "prod",
+      "max_lines": 1595
+    },
+    "crates/moss-voice-providers/src/audio_cpp.rs": {
+      "kind": "prod",
+      "max_lines": 1076
+    },
+    "crates/moss-voice-providers/src/dashscope.rs": {
+      "kind": "prod",
+      "max_lines": 1188
+    },
+    "crates/moss-voice-providers/src/doubao.rs": {
+      "kind": "prod",
+      "max_lines": 855
+    },
+    "crates/moss-voice-providers/src/edge.rs": {
+      "kind": "prod",
+      "max_lines": 922
+    },
+    "crates/moss-voice-providers/src/gpt_sovits.rs": {
+      "kind": "prod",
+      "max_lines": 883
+    },
+    "crates/moss-voice-providers/src/local.rs": {
+      "kind": "prod",
+      "max_lines": 1125
+    },
+    "crates/moss-voice-providers/src/openai.rs": {
+      "kind": "prod",
+      "max_lines": 2095
+    },
+    "crates/moss-voice-providers/src/openai/tests.rs": {
+      "kind": "test",
+      "max_lines": 2296
+    },
+    "crates/moss-voice-providers/src/speech_cpp.rs": {
+      "kind": "prod",
+      "max_lines": 1257
+    },
+    "crates/moss-voice-providers/src/text.rs": {
+      "kind": "prod",
+      "max_lines": 932
+    },
+    "crates/moss-voice-providers/src/vision.rs": {
+      "kind": "prod",
+      "max_lines": 1135
+    },
+    "crates/moss-voice-server/src/context.rs": {
+      "kind": "prod",
+      "max_lines": 987
+    },
+    "crates/moss-voice-server/src/context/extract.rs": {
+      "kind": "prod",
+      "max_lines": 2052
+    },
+    "crates/moss-voice-server/src/context/knowledge.rs": {
+      "kind": "prod",
+      "max_lines": 1042
+    },
+    "crates/moss-voice-server/src/context/service.rs": {
+      "kind": "prod",
+      "max_lines": 952
+    },
+    "crates/moss-voice-server/src/conversation/service.rs": {
+      "kind": "prod",
+      "max_lines": 808
+    },
+    "crates/moss-voice-server/src/conversation/turn_answer.rs": {
+      "kind": "prod",
+      "max_lines": 1059
+    },
+    "crates/moss-voice-server/src/debug_api.rs": {
+      "kind": "prod",
+      "max_lines": 2007
+    },
+    "crates/moss-voice-server/src/jev.rs": {
+      "kind": "prod",
+      "max_lines": 2076
+    },
+    "crates/moss-voice-server/src/lib.rs": {
+      "kind": "prod",
+      "max_lines": 2699
+    },
+    "crates/moss-voice-server/src/session.rs": {
+      "kind": "prod",
+      "max_lines": 1360
+    },
+    "crates/moss-voice-server/src/session/device.rs": {
+      "kind": "prod",
+      "max_lines": 2832
+    },
+    "crates/moss-voice-server/src/session/input.rs": {
+      "kind": "prod",
+      "max_lines": 801
+    },
+    "crates/moss-voice-server/src/session/lifecycle.rs": {
+      "kind": "prod",
+      "max_lines": 1561
+    },
+    "crates/moss-voice-server/src/session/listen.rs": {
+      "kind": "prod",
+      "max_lines": 1061
+    },
+    "crates/moss-voice-server/src/session/trace.rs": {
+      "kind": "prod",
+      "max_lines": 1297
+    },
+    "crates/moss-voice-server/src/session/turn.rs": {
+      "kind": "prod",
+      "max_lines": 2331
+    },
+    "crates/moss-voice-server/src/state.rs": {
+      "kind": "prod",
+      "max_lines": 1267
+    },
+    "crates/moss-voice-server/src/tests/chat/context.rs": {
+      "kind": "test",
+      "max_lines": 2252
+    },
+    "crates/moss-voice-server/src/tests/chat/mqtt.rs": {
+      "kind": "test",
+      "max_lines": 3104
+    },
+    "crates/moss-voice-server/src/tests/chat/simulated_inject.rs": {
+      "kind": "test",
+      "max_lines": 4442
+    },
+    "crates/moss-voice-server/src/tests/chat/turns.rs": {
+      "kind": "test",
+      "max_lines": 4227
+    },
+    "crates/moss-voice-server/src/vision.rs": {
+      "kind": "prod",
+      "max_lines": 3134
+    },
+    "crates/moss-voice/src/audio_cpp.rs": {
+      "kind": "prod",
+      "max_lines": 1121
+    },
+    "crates/moss-voice/src/laya_env.rs": {
+      "kind": "prod",
+      "max_lines": 1080
+    },
+    "crates/moss-voice/src/local_models.rs": {
+      "kind": "prod",
+      "max_lines": 2102
+    },
+    "crates/moss-voice/src/managed_clone.rs": {
+      "kind": "prod",
+      "max_lines": 1346
+    },
+    "crates/moss-voice/src/managed_gpt_sovits.rs": {
+      "kind": "prod",
+      "max_lines": 1675
+    },
+    "crates/moss-voice/src/models/probe.rs": {
+      "kind": "prod",
+      "max_lines": 992
+    },
+    "crates/moss-voice/src/onejev/gateway.rs": {
+      "kind": "prod",
+      "max_lines": 883
+    },
+    "crates/moss-xiaozhi-display/src/glyph_font.rs": {
+      "kind": "prod",
+      "max_lines": 1087
+    },
+    "crates/moss-xiaozhi-display/src/goggle_bot.rs": {
+      "kind": "prod",
+      "max_lines": 1030
+    },
+    "crates/moss-xiaozhi-display/src/render.rs": {
+      "kind": "prod",
+      "max_lines": 1319
+    },
+    "crates/moss-xiaozhi-display/src/screen_pack.rs": {
+      "kind": "prod",
+      "max_lines": 1519
+    },
+    "crates/moss-xiaozhi-proto/src/nvs.rs": {
+      "kind": "prod",
+      "max_lines": 1382
+    },
+    "frontend/src/aiCatalog.js": {
+      "kind": "prod",
+      "max_lines": 1293
+    },
+    "frontend/src/aiProviders.js": {
+      "kind": "prod",
+      "max_lines": 1973
+    },
+    "frontend/src/aiRegistryStore.js": {
+      "kind": "prod",
+      "max_lines": 815
+    },
+    "frontend/src/alertsState.js": {
+      "kind": "prod",
+      "max_lines": 1347
+    },
+    "frontend/src/app/AppShell.jsx": {
+      "kind": "prod",
+      "max_lines": 806
+    },
+    "frontend/src/components/AiPreviewCenter.jsx": {
+      "kind": "prod",
+      "max_lines": 939
+    },
+    "frontend/src/components/TwinStage3D.jsx": {
+      "kind": "prod",
+      "max_lines": 1631
+    },
+    "frontend/src/components/VoiceDeviceAllowModal.jsx": {
+      "kind": "prod",
+      "max_lines": 843
+    },
+    "frontend/src/components/ai/InlineSlotConfigurator.jsx": {
+      "kind": "prod",
+      "max_lines": 3909
+    },
+    "frontend/src/components/ai/KeyManagerDrawer.jsx": {
+      "kind": "prod",
+      "max_lines": 1364
+    },
+    "frontend/src/components/voice-builtin/BenchRecordingsSection.jsx": {
+      "kind": "prod",
+      "max_lines": 822
+    },
+    "frontend/src/components/voice-builtin/BuiltinDevicesPanel.jsx": {
+      "kind": "prod",
+      "max_lines": 830
+    },
+    "frontend/src/components/voice-builtin/BuiltinModelGroups.jsx": {
+      "kind": "prod",
+      "max_lines": 911
+    },
+    "frontend/src/components/voice-builtin/LiveDebugTraces.jsx": {
+      "kind": "prod",
+      "max_lines": 1653
+    },
+    "frontend/src/components/voice-builtin/LocalModelsGroup.jsx": {
+      "kind": "prod",
+      "max_lines": 982
+    },
+    "frontend/src/components/voice-builtin/XiaozhiUsbProvisionCard.jsx": {
+      "kind": "prod",
+      "max_lines": 1541
+    },
+    "frontend/src/deviceConnection.js": {
+      "kind": "prod",
+      "max_lines": 1469
+    },
+    "frontend/src/drawLayers.js": {
+      "kind": "prod",
+      "max_lines": 960
+    },
+    "frontend/src/engrave/useEngraveSend.js": {
+      "kind": "prod",
+      "max_lines": 1389
+    },
+    "frontend/src/features/make/MakeSheet.jsx": {
+      "kind": "prod",
+      "max_lines": 920
+    },
+    "frontend/src/features/materials/TestBurnSheet.jsx": {
+      "kind": "prod",
+      "max_lines": 1098
+    },
+    "frontend/src/features/materials/useTestBurn.js": {
+      "kind": "prod",
+      "max_lines": 1568
+    },
+    "frontend/src/fillOptions.js": {
+      "kind": "prod",
+      "max_lines": 913
+    },
+    "frontend/src/machineProfileSync.js": {
+      "kind": "prod",
+      "max_lines": 878
+    },
+    "frontend/src/materialLabState.js": {
+      "kind": "prod",
+      "max_lines": 1101
+    },
+    "frontend/src/pages/CameraPage.jsx": {
+      "kind": "prod",
+      "max_lines": 1951
+    },
+    "frontend/src/pages/DrawPage.jsx": {
+      "kind": "prod",
+      "max_lines": 837
+    },
+    "frontend/src/pages/TwinPage.jsx": {
+      "kind": "prod",
+      "max_lines": 1772
+    },
+    "frontend/src/svgImport.js": {
+      "kind": "prod",
+      "max_lines": 1243
+    },
+    "frontend/src/twin/buildMachineScene.js": {
+      "kind": "prod",
+      "max_lines": 1173
+    },
+    "frontend/src/twin/twinBundle.js": {
+      "kind": "prod",
+      "max_lines": 1186
+    },
+    "frontend/src/twinState.js": {
+      "kind": "prod",
+      "max_lines": 1978
+    },
+    "frontend/src/ui/gallery/GalleryApp.jsx": {
+      "kind": "prod",
+      "max_lines": 1066
+    },
+    "frontend/src/useMjpegCamera.js": {
+      "kind": "prod",
+      "max_lines": 842
+    },
+    "frontend/src/useUsbCamera.js": {
+      "kind": "prod",
+      "max_lines": 807
+    },
+    "frontend/src/voiceState/aiBench.js": {
+      "kind": "prod",
+      "max_lines": 819
+    },
+    "frontend/src/voiceState/sections.js": {
+      "kind": "prod",
+      "max_lines": 1400
+    },
+    "frontend/src/workbenchParams.js": {
+      "kind": "prod",
+      "max_lines": 1249
+    },
+    "frontend/tests/ai-providers.browser.mjs": {
+      "kind": "test",
+      "max_lines": 2922
+    },
+    "frontend/tests/aiProviders.test.mjs": {
+      "kind": "test",
+      "max_lines": 2981
+    },
+    "frontend/tests/engraveHooks.test.mjs": {
+      "kind": "test",
+      "max_lines": 2100
+    },
+    "frontend/tests/materialsHooks.test.mjs": {
+      "kind": "test",
+      "max_lines": 2153
+    },
+    "frontend/tests/targetedFixes.test.mjs": {
+      "kind": "test",
+      "max_lines": 2215
+    },
+    "frontend/tests/voice-center.browser.mjs": {
+      "kind": "test",
+      "max_lines": 3711
+    },
+    "frontend/tests/voiceState.test.mjs": {
+      "kind": "test",
+      "max_lines": 4461
+    },
+    "scripts/ai-test/runners.mjs": {
+      "kind": "prod",
+      "max_lines": 2012
+    },
+    "scripts/check-protocol-catalog.mjs": {
+      "kind": "prod",
+      "max_lines": 2001
+    },
+    "scripts/laser-bench/geometry-cases.mjs": {
+      "kind": "prod",
+      "max_lines": 1034
+    },
+    "scripts/laser-bench/geometry-compare.mjs": {
+      "kind": "prod",
+      "max_lines": 1815
+    },
+    "scripts/laser-bench/invariants.mjs": {
+      "kind": "prod",
+      "max_lines": 981
+    },
+    "scripts/laser-bench/laser-dryrun-bench.mjs": {
+      "kind": "prod",
+      "max_lines": 934
+    },
+    "scripts/laser-bench/laser-geometry-bench.mjs": {
+      "kind": "prod",
+      "max_lines": 2087
+    },
+    "scripts/laser-bench/laser-readonly-check.mjs": {
+      "kind": "prod",
+      "max_lines": 820
+    },
+    "scripts/laser-bench/laser-sim-bench.mjs": {
+      "kind": "prod",
+      "max_lines": 1794
+    },
+    "scripts/laser-bench/sim-grbl.mjs": {
+      "kind": "prod",
+      "max_lines": 1070
+    },
+    "scripts/tests/ai-test.test.mjs": {
+      "kind": "test",
+      "max_lines": 2624
+    },
+    "scripts/tests/laser-bench.test.mjs": {
+      "kind": "test",
+      "max_lines": 2004
+    },
+    "scripts/tests/xiaozhi-e2e.test.mjs": {
+      "kind": "test",
+      "max_lines": 2281
+    },
+    "scripts/verify.mjs": {
+      "kind": "prod",
+      "max_lines": 1930
+    },
+    "scripts/voice-bench/asr-bench.mjs": {
+      "kind": "prod",
+      "max_lines": 2787
+    },
+    "scripts/voice-bench/live-xiaozhi-debug.mjs": {
+      "kind": "prod",
+      "max_lines": 890
+    },
+    "scripts/voice-bench/regression-replay.mjs": {
+      "kind": "prod",
+      "max_lines": 1435
+    },
+    "scripts/voice-bench/tts-bench.mjs": {
+      "kind": "prod",
+      "max_lines": 878
+    },
+    "scripts/voice-bench/voice-assets.mjs": {
+      "kind": "prod",
+      "max_lines": 1387
+    },
+    "scripts/voice-bench/xiaozhi-e2e.mjs": {
+      "kind": "prod",
+      "max_lines": 3396
+    }
+  }
+}

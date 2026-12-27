@@ -5,6 +5,8 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
 node scripts/check-crate-layers.mjs
+node scripts/check-file-size.mjs
+node scripts/check-frontend-layers.mjs
 node scripts/check-repo-hygiene.mjs --staged
 
 git diff --cached --name-only -z --diff-filter=ACMR -- '*.rs' | node -e '

@@ -48,6 +48,8 @@ test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   assert.deepEqual(ids, [
     "check-crate-layers",
     "check-protocol-catalog",
+    "check-file-size",
+    "check-frontend-layers",
     "check-repo-hygiene",
     "scripts-tests",
     "frontend-lint",
@@ -319,6 +321,8 @@ test("分阶段执行：静态门禁先行，Rust 与前端两条线并行，前
   steps.push(quickUpdateStep({ quickUpdate: true, withVoiceHelper: false, withHost: true }, "darwin"));
   const groups = groupStages(steps).map((group) => group.map((lane) => lane.map((s) => s.id)));
   assert.equal(groups.length, 3);
+  assert.ok(groups[0][0].includes("check-file-size"));
+  assert.ok(groups[0][0].includes("check-frontend-layers"));
   assert.ok(groups[0][0].includes("check-repo-hygiene"));
   assert.deepEqual(groups[1], [
     ["root-clippy", "root-test"],
@@ -1134,13 +1138,17 @@ test(".verify.lock 原子发布完整 JSON、不留临时文件，新近未就�
   assert.equal(existsSync(lockPath), true, "inode 不一致时不删除");
 });
 
-test("planVerification 脚本单测占位清单与 resolveStep 实际展开一致，包含 worktree-setup.test.mjs", () => {
+test("planVerification 脚本单测占位清单与 resolveStep 实际展开一致，包含新增门禁与 worktree-setup 单测", () => {
   const planned = planVerification([]).find((s) => s.id === "scripts-tests");
+  assert.ok(planned.args.includes("scripts/tests/file-size.test.mjs"));
+  assert.ok(planned.args.includes("scripts/tests/frontend-layers.test.mjs"));
   assert.ok(planned.args.includes("scripts/tests/worktree-setup.test.mjs"));
   const resolved = resolveStep(planned, REPO_ROOT);
   for (const file of planned.args.slice(1)) {
     assert.ok(resolved.args.includes(file), `${file} 必须真实存在于 scripts/tests/`);
   }
+  assert.ok(existsSync(join(REPO_ROOT, "scripts", "tests", "file-size.test.mjs")));
+  assert.ok(existsSync(join(REPO_ROOT, "scripts", "tests", "frontend-layers.test.mjs")));
   assert.ok(existsSync(join(REPO_ROOT, "scripts", "tests", "worktree-setup.test.mjs")));
   assert.ok(statSync(join(REPO_ROOT, "scripts", "tests", "worktree-setup.test.mjs")).isFile());
 });

@@ -489,8 +489,10 @@ export function planVerification(changedFiles, options = {}) {
   const steps = [
     { id: "check-crate-layers", label: "crate 分层与清单检查", cmd: process.execPath, args: ["scripts/check-crate-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
     { id: "check-protocol-catalog", label: "AI 协议目录与受控域名检查", cmd: process.execPath, args: ["scripts/check-protocol-catalog.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
+    { id: "check-file-size", label: "文件大小基线检查", cmd: process.execPath, args: ["scripts/check-file-size.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
+    { id: "check-frontend-layers", label: "前端单向引用层级检查", cmd: process.execPath, args: ["scripts/check-frontend-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
     { id: "check-repo-hygiene", label: "仓库静态规范检查", cmd: process.execPath, args: ["scripts/check-repo-hygiene.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
-    { id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs", "scripts/tests/worktree-setup.test.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
+    { id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/file-size.test.mjs", "scripts/tests/frontend-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs", "scripts/tests/worktree-setup.test.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
   ];
 
   const changedRootRs = files.filter((p) => p.endsWith(".rs") && !p.startsWith("apps/moss-voice-local/") && !p.startsWith("apps/desktop/src-tauri/gen/"));
