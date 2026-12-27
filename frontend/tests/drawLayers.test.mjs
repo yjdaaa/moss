@@ -730,7 +730,7 @@ test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜�
     assert.match(html, /id="draw-layer-reset-engrave"[\s\S]*?恢复推荐值/);
 });
 
-test("导入图形按图片加工才带紧致 image_frame，手填与纯手绘保留旧请求", () => {
+test("宽高留空按图片加工统一带紧致 image_frame，手填宽/高与纯矢量不带", () => {
   const [bitmap, svg, rect, text, , reference] = SAMPLE_ELEMENTS;
   const form = { ...BASE_FORM, width_mm: "" };
   const tight = { x: 80, y: 20, width: 40, height: 40 };
@@ -742,14 +742,22 @@ test("导入图形按图片加工才带紧致 image_frame，手填与纯手绘�
     assert.deepEqual(request(mode, [svg]).image_frame, tight);
     for (const sizes of [{ width_mm: "80" }, { height_mm: "40" }]) {
       assert.ok(!("image_frame" in request(mode, [svg], sizes)));
+      assert.ok(!("image_frame" in request(mode, [bitmap, rect], sizes)));
     }
-    assert.ok(!("image_frame" in request(mode, [bitmap, rect, text, reference])));
+    assert.deepEqual(
+      request(mode, [bitmap, rect, text, reference]).image_frame,
+      computeDrawElementsBounds([bitmap, rect, text, reference]),
+    );
+    assert.ok(!("image_frame" in request(mode, [reference])));
   }
   assert.ok(!("image_frame" in request("vector", [svg, reference])));
+  assert.ok(!("image_frame" in request("vector", [rect, text, reference])));
   assert.deepEqual(request("vector", [bitmap, svg]).image_frame, { x: 10, y: 20, width: 110, height: 40 });
-  assert.ok(!("image_frame" in request("raster", [{ ...svg, opacity: 0 }, text])));
-  assert.equal(needsDrawImageFrame([svg, bitmap], "vector", form, [bitmap]), false);
+  assert.deepEqual(request("vector", [bitmap, rect]).image_frame, computeDrawElementsBounds([bitmap, rect]));
+  assert.ok(!("image_frame" in request("raster", [{ ...svg, opacity: 0 }, reference])));
+  assert.equal(needsDrawImageFrame([svg, bitmap], "vector", form, [bitmap]), true);
   assert.equal(needsDrawImageFrame([svg], "vector", form, [svg]), true);
+  assert.equal(needsDrawImageFrame([rect], "vector", form, []), false);
   const layersState = assignElementsToDrawLayer(createEmptyDrawLayersState(), [svg], [svg.id], "image").state;
   const built = buildDrawPreviewRequest({
     form, elements: [svg], layersState, layerRecs: SAMPLE_RECS,

@@ -26,7 +26,6 @@ export function useDrawBoard({
   hasAssignedLayers,
   assignedElements,
   form,
-  drawMode,
   maxWidthMm,
   maxHeightMm,
   workflowId,
@@ -61,7 +60,6 @@ export function useDrawBoard({
         maxWidthMm,
         maxHeightMm,
         previewSize: previewW && previewH ? { widthMm: previewW, heightMm: previewH, autoFitted: previewAutoFitted } : null,
-        drawMode,
       }),
     [
       canvasElements,
@@ -73,7 +71,6 @@ export function useDrawBoard({
       previewW,
       previewH,
       previewAutoFitted,
-      drawMode,
     ],
   );
 

@@ -355,8 +355,8 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         .as_ref()
         .map_or(IMAGE_OVERSCAN_MM, |scan| scan.options.overscan_mm);
 
-    // 成品尺寸：填了宽 / 高按填的尺寸（锁定比例，取能放进去的最大尺寸）；都没填优先用导入比例，旧图片请求按 0.1 mm/像素。
-    // 2026-11-06 起按机器幅面（默认 100 mm，请求可传 work_area_*，上限 2000 mm）而不是 400 mm 画布限制；光栅模式宽度另留两侧过扫描
+    // 成品尺寸：填了宽 / 高按填的尺寸（锁定比例，取能放进去的最大尺寸）；都没填时按画板范围 × 0.25 mm/单位（导入图用其自带比例），
+    // 无场景和范围信息的旧图片请求保持 0.1 mm/像素。按机器幅面自动缩小，光栅模式宽度另留两侧过扫描。
     let (area_w, area_h) = (
         parse_work_area_mm(object.get("work_area_width_mm"), "work_area_width_mm")?,
         parse_work_area_mm(object.get("work_area_height_mm"), "work_area_height_mm")?,
@@ -369,32 +369,14 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
     let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
     let image_frame = parse_image_frame(object)?;
-    let native_mm = if let Some((w, h)) = image_frame
-        && mode != "vector"
-        && width_given.is_none()
-        && height_given.is_none()
-    {
-        // 矢量回退已解析过场景，直接复用；其余图片路径只读比例。
-        let unit = if let Some(sketch) = &sketch {
-            sketch.vector_unit_mm
-        } else {
-            let parsed;
-            let scene = match object.get("scene_json") {
-                Some(serde_json::Value::String(raw)) => {
-                    parsed = serde_json::from_str(raw)
-                        .map_err(|e| format!("scene_json 解析失败: {e}"))?;
-                    &parsed
-                }
-                Some(scene) => scene,
-                None => &serde_json::Value::Null,
-            };
-            let elements = scene.get("elements").unwrap_or(scene).as_array();
-            crate::sketch::imported_unit_mm(elements.map_or(&[], Vec::as_slice))?
-        };
-        unit.map(|u| (w * u, h * u))
-    } else {
-        None
-    };
+    let native_mm = resolve_draw_native_mm(
+        object,
+        sketch.as_ref(),
+        image_frame,
+        mode,
+        width_given,
+        height_given,
+    )?;
     let (mut width_mm, mut height_mm, mut draw_auto_fitted) = draw_target_size_mm(
         (img_w, img_h),
         native_mm,
@@ -450,11 +432,12 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             None
         };
         let layout = layout_sketch.as_ref().unwrap_or(sketch);
-        // 原尺寸（r70）：画板里有导入的 SVG / DXF 且宽、高都没填时，按导入比例 1:1，超出幅面等比缩小
-        let native = (width_given.is_none() && height_given.is_none())
-            .then_some(layout.vector_unit_mm)
-            .flatten()
-            .map(|unit| (unit, (area_w, area_h)));
+        // 宽、高留空时按画板真实比例 1:1（导入图沿用自带 canvas_mm_per_unit，其余按 0.25 mm/单位），超出幅面等比缩小
+        let unit = layout
+            .vector_unit_mm
+            .unwrap_or(crate::sketch::DEFAULT_VECTOR_UNIT_MM);
+        let native =
+            (width_given.is_none() && height_given.is_none()).then_some((unit, (area_w, area_h)));
         let writer = laser_core::gcode::WriterOptions {
             width_mm,
             height_mm,
@@ -759,11 +742,11 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             "fit_note".into(),
             serde_json::json!(if shrunk {
                 format!(
-                    "导入图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
+                    "画板图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
                 )
             } else {
                 format!(
-                    "宽 / 高留空：导入图形按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm"
+                    "宽 / 高留空：画板按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm"
                 )
             }),
         );
@@ -913,9 +896,10 @@ impl LayoutTransform {
         let (frame_w, frame_h) = ((x1 - x0) + 2.0 * padding, (y1 - y0) + 2.0 * padding);
         let (width_mm, height_mm, scale, native_size) = match native {
             Some((unit, (area_w, area_h))) => {
+                let min_side = super::DRAW_PIXEL_MM;
                 let (need_w, need_h) = (
-                    frame_w * unit + 2.0 * reach_x,
-                    frame_h * unit + 2.0 * reach_y,
+                    (frame_w * unit + 2.0 * reach_x).max(min_side),
+                    (frame_h * unit + 2.0 * reach_y).max(min_side),
                 );
                 if need_w <= area_w + 1e-9 && need_h <= area_h + 1e-9 {
                     (need_w, need_h, unit, Some(false))
@@ -940,8 +924,8 @@ impl LayoutTransform {
                         );
                     }
                     (
-                        frame_w * s + 2.0 * reach_x,
-                        frame_h * s + 2.0 * reach_y,
+                        (frame_w * s + 2.0 * reach_x).max(min_side),
+                        (frame_h * s + 2.0 * reach_y).max(min_side),
                         s,
                         Some(true),
                     )

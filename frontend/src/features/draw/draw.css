@@ -87,10 +87,8 @@
   outline-offset: 2px;
 }
 .m-draw-board-label { overflow: hidden; text-overflow: ellipsis; }
-.m-draw-board-lock-tag,
-.m-draw-board-note { color: var(--m-muted); font-weight: 400; }
-.m-draw-board-lock-tag::before,
-.m-draw-board-note::before { content: "·"; margin-right: 5px; color: var(--m-faint); }
+.m-draw-board-lock-tag { color: var(--m-muted); font-weight: 400; }
+.m-draw-board-lock-tag::before { content: "·"; margin-right: 5px; color: var(--m-faint); }
 .m-draw-board-lock {
   flex: none;
   display: inline-flex;

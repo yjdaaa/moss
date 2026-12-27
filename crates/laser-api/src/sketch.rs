@@ -612,8 +612,8 @@ fn arrow_head(from: Point, tip: Point, length: f64) -> [Vec<Point>; 2] {
     [wing(0.45), wing(-0.45)]
 }
 
-/// 导入时 1 mm 放成 4 个画板单位（前端 `SVG_CANVAS_PX_PER_MM`）；旧数据没写 `canvas_mm_per_unit` 时按它算。
-const DEFAULT_VECTOR_UNIT_MM: f64 = 0.25;
+/// 画板约定：1 mm = 4 个画板单位（前端 `SVG_CANVAS_PX_PER_MM`）；未填成品宽高且无自定义导入比例时一律按它算。
+pub(crate) const DEFAULT_VECTOR_UNIT_MM: f64 = 0.25;
 
 /// 三种画板排版共用导入比例，旧场景沿用导入时的缺省值。
 fn vector_unit_mm(data: &Value) -> Result<f64, String> {

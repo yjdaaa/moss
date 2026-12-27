@@ -1,6 +1,6 @@
 // 创作画板选中元素的本地微调（设计文档 docs/integration/draw-ai-design.md §2.3，DA-05）。
 // 纯函数：选中判断、毫米与画布单位换算、切割外框路径落画布、位图换图后的几何、撤回快照与作废规则。
-// 画布约定沿用导入 SVG：1 mm 放成 SVG_CANVAS_PX_PER_MM 个画布单位（成品尺寸仍由「宽 / 高」决定）。
+// 画布约定沿用导入 SVG：1 mm 放成 SVG_CANVAS_PX_PER_MM 个画布单位（宽高留空时按板上实际大小 1:1 刻，另填宽高则以所填为准）。
 
 import { isDrawReferenceElement } from "../../shared/engrave/drawReference.js";
 import {

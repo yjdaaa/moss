@@ -473,6 +473,171 @@ fn parse_image_frame(
         .transpose()
 }
 
+fn rotate_canvas_point(px: f64, py: f64, cx: f64, cy: f64, angle: f64) -> (f64, f64) {
+    if angle.abs() < 1e-12 {
+        return (px, py);
+    }
+    let (sin, cos) = angle.sin_cos();
+    let (dx, dy) = (px - cx, py - cy);
+    (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+}
+
+/// 计算 `scene_json` 里参与加工的元素在画板坐标系下的外接宽高（排除已删除、完全透明与参考底图）。
+/// 用于直接传 `scene_json` 但未附 `image_frame` 的光栅 / 轮廓请求；若场景中没有任何带几何尺寸的元素则返回 `None`。
+pub(super) fn scene_canvas_bounds(elements: &[serde_json::Value]) -> Option<(f64, f64)> {
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let mut found = false;
+
+    for el in elements {
+        if !crate::sketch::is_active_scene_element(el) {
+            continue;
+        }
+        let x = el.get("x").and_then(serde_json::Value::as_f64);
+        let y = el.get("y").and_then(serde_json::Value::as_f64);
+        let angle = el
+            .get("angle")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+
+        if let Some(points) = el.get("points").and_then(serde_json::Value::as_array)
+            && !points.is_empty()
+        {
+            let ox = x.filter(|v| v.is_finite()).unwrap_or(0.0);
+            let oy = y.filter(|v| v.is_finite()).unwrap_or(0.0);
+            let mut pts = Vec::with_capacity(points.len());
+            let (mut p_min_x, mut p_min_y, mut p_max_x, mut p_max_y) = (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            );
+            for pt in points {
+                let Some(pair) = pt.as_array() else {
+                    continue;
+                };
+                let (Some(dx), Some(dy)) = (
+                    pair.first()
+                        .and_then(serde_json::Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    pair.get(1)
+                        .and_then(serde_json::Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                ) else {
+                    continue;
+                };
+                let (px, py) = (ox + dx, oy + dy);
+                p_min_x = p_min_x.min(px);
+                p_min_y = p_min_y.min(py);
+                p_max_x = p_max_x.max(px);
+                p_max_y = p_max_y.max(py);
+                pts.push((px, py));
+            }
+            if !pts.is_empty() {
+                let (cx, cy) = ((p_min_x + p_max_x) / 2.0, (p_min_y + p_max_y) / 2.0);
+                for (px, py) in pts {
+                    let (rx, ry) = rotate_canvas_point(px, py, cx, cy, angle);
+                    min_x = min_x.min(rx);
+                    min_y = min_y.min(ry);
+                    max_x = max_x.max(rx);
+                    max_y = max_y.max(ry);
+                }
+                found = true;
+            }
+            continue;
+        }
+
+        let (Some(raw_w), Some(raw_h)) = (
+            el.get("width")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite()),
+            el.get("height")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite()),
+        ) else {
+            continue;
+        };
+        if raw_w.abs() <= 0.0 && raw_h.abs() <= 0.0 {
+            continue;
+        }
+        let ox = x.filter(|v| v.is_finite()).unwrap_or(0.0);
+        let oy = y.filter(|v| v.is_finite()).unwrap_or(0.0);
+        let x0 = if raw_w >= 0.0 { ox } else { ox + raw_w };
+        let y0 = if raw_h >= 0.0 { oy } else { oy + raw_h };
+        let (w, h) = (raw_w.abs(), raw_h.abs());
+        let (cx, cy) = (x0 + w / 2.0, y0 + h / 2.0);
+        for (px, py) in [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)] {
+            let (rx, ry) = rotate_canvas_point(px, py, cx, cy, angle);
+            min_x = min_x.min(rx);
+            min_y = min_y.min(ry);
+            max_x = max_x.max(rx);
+            max_y = max_y.max(ry);
+        }
+        found = true;
+    }
+
+    if !found
+        || !min_x.is_finite()
+        || !min_y.is_finite()
+        || !max_x.is_finite()
+        || !max_y.is_finite()
+    {
+        return None;
+    }
+    let w = (max_x - min_x).max(1.0);
+    let h = (max_y - min_y).max(1.0);
+    Some((w, h))
+}
+
+/// 宽高留空时把非矢量路径（光栅 / 轮廓 / 矢量回退光栅）的画板范围换算为真实毫米：
+/// 优先使用前端导出时带入的 `image_frame`（含描边留白），其次使用 `scene_json` 的画板元素外框；
+/// 两者都没有（纯图片旧请求）时返回 `None`，由 `draw_target_size_mm` 继续按旧规则 0.1 mm/像素换算。
+pub(super) fn resolve_draw_native_mm(
+    object: &serde_json::Map<String, serde_json::Value>,
+    sketch: Option<&crate::sketch::SketchGeometry>,
+    image_frame: Option<(f64, f64)>,
+    mode: &str,
+    width_given: Option<f64>,
+    height_given: Option<f64>,
+) -> Result<Option<(f64, f64)>, String> {
+    if mode == "vector" || width_given.is_some() || height_given.is_some() {
+        return Ok(None);
+    }
+    let parsed_scene: serde_json::Value;
+    let elements: &[serde_json::Value] = match object.get("scene_json") {
+        Some(serde_json::Value::String(raw)) => {
+            parsed_scene =
+                serde_json::from_str(raw).map_err(|e| format!("scene_json 解析失败: {e}"))?;
+            parsed_scene
+                .get("elements")
+                .unwrap_or(&parsed_scene)
+                .as_array()
+                .map_or(&[], Vec::as_slice)
+        }
+        Some(scene) => scene
+            .get("elements")
+            .unwrap_or(scene)
+            .as_array()
+            .map_or(&[], Vec::as_slice),
+        None => &[],
+    };
+    let imported_unit = if let Some(sketch) = sketch {
+        sketch.vector_unit_mm
+    } else {
+        crate::sketch::imported_unit_mm(elements)?
+    };
+    let Some((w, h)) = image_frame.or_else(|| scene_canvas_bounds(elements)) else {
+        return Ok(None);
+    };
+    let unit = imported_unit.unwrap_or(crate::sketch::DEFAULT_VECTOR_UNIT_MM);
+    Ok(Some((w * unit, h * unit)))
+}
+
 /// 手填尺寸按导出像素比例放入指定框，超出可用范围直接拒绝。
 /// 留空时用导入原尺寸或每像素 0.1 mm，超出时按扣掉过扫描的可用范围留边缩小。
 pub(crate) fn draw_target_size_mm(

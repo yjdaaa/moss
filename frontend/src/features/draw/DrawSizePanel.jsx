@@ -2,7 +2,7 @@ import React from "react";
 import { formatWorkspaceLimitsLabel, workspaceLimitsExceedsHardwareWarning } from "../../shared/device/deviceConnection.js";
 import { Button, CardBlock, Field, Group, Row, Segmented, Warn } from "../../ui/index.js";
 
-/** 大小和起点。留空就按图案原来的大小；起点决定开刻前激光头对准哪里。 */
+/** 大小和起点。留空就按画板上实际大小刻；起点决定开刻前激光头对准哪里。 */
 export function DrawSizePanel({ form, updateForm, maxWidthMm = 100, maxHeightMm = 100, workspaceLimits = null, onResetManualLimits = null }) {
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : 100;
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 100;
@@ -14,7 +14,7 @@ export function DrawSizePanel({ form, updateForm, maxWidthMm = 100, maxHeightMm 
       placeholder={`自动 (≤${limit})`} value={form[`${key}_mm`]} onChange={(value) => updateForm(`${key}_mm`, value)} />
   );
   return <>
-    <Group label="成品大小" note="不填就按图案原来的大小；只填一个，另一个按比例算。超出机器范围会自动缩小。">
+    <Group label="成品大小" note="留空就按画板上实际大小刻；只填一个，另一个按比例算。超出机器范围会自动缩小。">
       <div className="m-make-inline-grid" id="draw-size-fields">
         {field("width", "宽", limitW)}
         {field("height", "高", limitH)}

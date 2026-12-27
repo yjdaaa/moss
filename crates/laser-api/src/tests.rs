@@ -8,6 +8,7 @@ mod draft_and_recent;
 mod draw_ai;
 mod draw_ai_cloud;
 mod draw_ai_phase3;
+mod draw_canvas_scale;
 mod engrave_route;
 mod estop_targets;
 mod estop_waits;

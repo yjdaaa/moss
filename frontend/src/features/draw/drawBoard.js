@@ -3,7 +3,6 @@ import { isDrawReferenceElement } from "../../shared/engrave/drawReference.js";
 import { SVG_CANVAS_PX_PER_MM, isVectorImageElement } from "../../shared/engrave/svgImport.js";
 import { DRAW_BOARD_KEY } from "../../shared/lib/storageKeys.js";
 import { computeDrawElementsBounds, isLaserCanvasElement } from "./drawLayers.js";
-import { getLaserExportDimensions } from "./laserExportDimensions.js";
 
 export { DRAW_BOARD_KEY };
 
@@ -13,10 +12,7 @@ export const MIN_BOARD_MM = 1;
 export const MIN_DRAG_BOARD_MM = 10;
 export const MAX_BOARD_MM = 2000;
 export const BOARD_OVERFLOW_MESSAGE = "图案有一部分在板子外面";
-export const BOARD_UNCERTAIN_NOTE = "大小以预览为准";
 
-const DRAW_EXPORT_PADDING = 16;
-const DRAW_PIXEL_MM = 0.1;
 const DEFAULT_WORK_AREA_MM = 100;
 
 export function defaultDrawBoard() {
@@ -187,10 +183,9 @@ function normalizeWorkArea(value) {
  *
  * 优先级：
  * 1. 空画布：按 MOSS 画布约定 `SVG_CANVAS_PX_PER_MM`（4 单位/mm）；
- * 2. 新鲜预览（未过期且带 `actual_width_mm / actual_height_mm`）：以预览成品尺寸为准；
+ * 2. 未过期预览（含旧算法生成的未过期预览）：以预览的 `actual_width_mm / actual_height_mm` 为准；
  * 3. 用户手填成品宽 / 高：按锁定比例换算（只填宽、只填高、宽高都填取紧约束）；
- * 4. 留空且含导入 SVG/DXF：按导入原比例（默认 1/4 mm/单位），超出机器行程按后端余量规则自动缩小；
- * 5. 留空且仅手画图形 / 照片、暂无新鲜预览：按后端导出像素×0.1 mm/px 与幅面缩算估计，同时标 `uncertain: true`（“大小以预览为准”）。
+ * 4. 宽高留空：统一按画板原比例（导入图取 `canvas_mm_per_unit`，其余固定 `0.25 mm/单位`），超出机器行程按后端余量规则自动缩小。
  */
 export function resolveDrawBoardScale({
   elements = [],
@@ -200,7 +195,6 @@ export function resolveDrawBoardScale({
   maxWidthMm = DEFAULT_WORK_AREA_MM,
   maxHeightMm = DEFAULT_WORK_AREA_MM,
   previewSize = null,
-  drawMode = "vector",
 } = {}) {
   const patternElements = selectBoardPatternElements(elements, { hasAssignedLayers, assignedElements });
   const patternBounds = computeDrawElementsBounds(patternElements);
@@ -211,8 +205,6 @@ export function resolveDrawBoardScale({
       patternSizeMm: null,
       source: "empty",
       autoFitted: false,
-      uncertain: false,
-      note: "",
     };
   }
 
@@ -245,8 +237,6 @@ export function resolveDrawBoardScale({
         patternSizeMm: { widthMm: previewW, heightMm: previewH },
         source: "preview",
         autoFitted: Boolean(previewSize?.autoFitted),
-        uncertain: false,
-        note: "",
       };
     }
   }
@@ -268,63 +258,21 @@ export function resolveDrawBoardScale({
         patternSizeMm: { widthMm: sceneW * mmPerUnit, heightMm: sceneH * mmPerUnit },
         source: "form",
         autoFitted: false,
-        uncertain: false,
-        note: "",
       };
     }
   }
 
-  const vectorUnit = importedVectorUnitMm(patternElements);
-  if (vectorUnit) {
-    const nativeW = sceneW * vectorUnit;
-    const nativeH = sceneH * vectorUnit;
-    const fitted = autoFitToWorkArea(nativeW, nativeH, areaW, areaH);
-    const pxPerMm = sceneW >= sceneH ? sceneW / fitted.widthMm : sceneH / fitted.heightMm;
-    // 光栅模式下宽幅接近机器行程时，实际过扫描留白会影响可用宽度，提示以预览为准。
-    const nearRasterOverscanEdge = drawMode === "raster" && nativeW > areaW - 6;
-    if (Number.isFinite(pxPerMm) && pxPerMm > 0) {
-      return {
-        pxPerMm,
-        patternBounds,
-        patternSizeMm: { widthMm: fitted.widthMm, heightMm: fitted.heightMm },
-        source: "imported_vector",
-        autoFitted: fitted.autoFitted,
-        uncertain: nearRasterOverscanEdge,
-        note: nearRasterOverscanEdge ? BOARD_UNCERTAIN_NOTE : "",
-      };
-    }
-  }
-
-  // 手画图形或位图照片在宽高留空且尚未拿到预览时：按后端 exportToBlob + 0.1 mm/px + 自动缩算估计，并提示以预览为准。
-  try {
-    const dims = getLaserExportDimensions(sceneW + 2 * DRAW_EXPORT_PADDING, sceneH + 2 * DRAW_EXPORT_PADDING);
-    const estW = dims.width * DRAW_PIXEL_MM;
-    const estH = dims.height * DRAW_PIXEL_MM;
-    const fitted = autoFitToWorkArea(estW, estH, areaW, areaH);
-    const pxPerMm = sceneW >= sceneH ? sceneW / fitted.widthMm : sceneH / fitted.heightMm;
-    if (Number.isFinite(pxPerMm) && pxPerMm > 0) {
-      return {
-        pxPerMm,
-        patternBounds,
-        patternSizeMm: { widthMm: fitted.widthMm, heightMm: fitted.heightMm },
-        source: "estimated",
-        autoFitted: fitted.autoFitted,
-        uncertain: true,
-        note: BOARD_UNCERTAIN_NOTE,
-      };
-    }
-  } catch {
-    // 异常退回默认画布比例并明确提示以预览为准
-  }
-
+  const unitMm = importedVectorUnitMm(patternElements) ?? (1 / SVG_CANVAS_PX_PER_MM);
+  const nativeW = sceneW * unitMm;
+  const nativeH = sceneH * unitMm;
+  const fitted = autoFitToWorkArea(nativeW, nativeH, areaW, areaH);
+  const pxPerMm = sceneW >= sceneH ? sceneW / fitted.widthMm : sceneH / fitted.heightMm;
   return {
-    pxPerMm: SVG_CANVAS_PX_PER_MM,
+    pxPerMm: Number.isFinite(pxPerMm) && pxPerMm > 0 ? pxPerMm : SVG_CANVAS_PX_PER_MM,
     patternBounds,
-    patternSizeMm: null,
-    source: "fallback",
-    autoFitted: false,
-    uncertain: true,
-    note: BOARD_UNCERTAIN_NOTE,
+    patternSizeMm: { widthMm: fitted.widthMm, heightMm: fitted.heightMm },
+    source: "canvas",
+    autoFitted: fitted.autoFitted,
   };
 }
 

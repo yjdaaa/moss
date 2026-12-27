@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BOARD_OVERFLOW_MESSAGE,
-  BOARD_UNCERTAIN_NOTE,
   DEFAULT_BOARD_HEIGHT_MM,
   DEFAULT_BOARD_WIDTH_MM,
   DRAW_BOARD_KEY,
@@ -99,7 +98,7 @@ test("比例换算：空画布按 4 单位/mm，参考底图不算图案", () =>
   const empty = resolveDrawBoardScale({ elements: [] });
   assert.equal(empty.pxPerMm, SVG_CANVAS_PX_PER_MM);
   assert.equal(empty.patternBounds, null);
-  assert.equal(empty.uncertain, false);
+  assert.equal(empty.source, "empty");
 
   const onlyRef = resolveDrawBoardScale({
     elements: [refEl("r1", -500, -500, 1200, 900, true), refEl("r2", 0, 0, 800, 600, false)],
@@ -114,7 +113,7 @@ test("比例换算：只填宽、只填高、宽高都填时，屏幕上 图案:
 
   // 只填宽 = 50 mm -> 成品 50 × 25 mm；图案宽 / 板子宽 必须 = 50 / 100 = 0.5
   const onlyW = resolveDrawBoardScale({ elements: els, form: { width_mm: "50", height_mm: "" } });
-  assert.equal(onlyW.uncertain, false);
+  assert.equal(onlyW.source, "form");
   assert.equal(onlyW.pxPerMm, 4);
   const rectOnlyW = boardSceneRect(board, onlyW.pxPerMm);
   assert.ok(Math.abs(onlyW.patternBounds.width / rectOnlyW.width - 50 / 100) < 1e-9);
@@ -137,20 +136,63 @@ test("比例换算：只填宽、只填高、宽高都填时，屏幕上 图案:
   assert.ok(Math.abs(both.patternBounds.height / rectBoth.height - 20 / 80) < 1e-9);
 });
 
-test("比例换算：导入 SVG 留空按 1:1，超出机器行程自动缩小后比例仍然准确", () => {
-  // 50 × 25 mm SVG 在 100 × 100 机器内：1:1，4 单位/mm
+test("比例换算：留空时手画图形、照片与导入 SVG 统一按画板原比例，超行程自动缩小", () => {
+  // 200 × 100 单位手画框 -> 50 × 25 mm，比例恒为 4 单位/mm（板子不会突然缩小）
+  const hand = resolveDrawBoardScale({
+    elements: [rect("h1", 0, 0, 200, 100)],
+    form: { width_mm: "", height_mm: "" },
+    maxWidthMm: 100,
+    maxHeightMm: 100,
+  });
+  assert.equal(hand.source, "canvas");
+  assert.equal(hand.autoFitted, false);
+  assert.equal(hand.pxPerMm, 4);
+  assert.deepEqual(hand.patternSizeMm, { widthMm: 50, heightMm: 25 });
+
+  // 200 × 100 单位照片同样按 0.25 mm/单位 -> 50 × 25 mm
+  const smallPhoto = resolveDrawBoardScale({
+    elements: [photoEl("p0", 0, 0, 200, 100)],
+    form: { width_mm: "", height_mm: "" },
+    maxWidthMm: 100,
+    maxHeightMm: 100,
+  });
+  assert.equal(smallPhoto.autoFitted, false);
+  assert.equal(smallPhoto.pxPerMm, 4);
+  assert.deepEqual(smallPhoto.patternSizeMm, { widthMm: 50, heightMm: 25 });
+
+  // 500 × 400 单位照片（125 × 100 mm）在 100 × 100 机器内自动缩小 -> 96 × 76.8 mm
+  const bigPhoto = resolveDrawBoardScale({
+    elements: [photoEl("p1", 0, 0, 500, 400)],
+    form: { width_mm: "", height_mm: "" },
+    maxWidthMm: 100,
+    maxHeightMm: 100,
+  });
+  assert.equal(bigPhoto.autoFitted, true);
+  assert.ok(Math.abs(bigPhoto.patternSizeMm.widthMm - 96) < 1e-6);
+  assert.ok(Math.abs(bigPhoto.patternSizeMm.heightMm - 76.8) < 1e-6);
+  assert.ok(Math.abs(bigPhoto.pxPerMm - 500 / 96) < 1e-9);
+
+  // 50 × 25 mm 导入 SVG：1:1，4 单位/mm；自定义 canvas_mm_per_unit=0.125 仍沿用
   const smallSvg = resolveDrawBoardScale({
     elements: [svgEl("s1", 0, 0, 50, 25)],
     form: { width_mm: "", height_mm: "" },
     maxWidthMm: 100,
     maxHeightMm: 100,
   });
-  assert.equal(smallSvg.source, "imported_vector");
+  assert.equal(smallSvg.source, "canvas");
   assert.equal(smallSvg.autoFitted, false);
-  assert.equal(smallSvg.uncertain, false);
   assert.equal(smallSvg.pxPerMm, 4);
 
-  // 200 × 100 mm SVG（800 × 400 单位）在 100 × 100 机器内：每边留 2 mm -> 缩到 96 × 48 mm
+  const customSvg = resolveDrawBoardScale({
+    elements: [svgEl("s-custom", 0, 0, 50, 25, 0.125)],
+    form: { width_mm: "", height_mm: "" },
+    maxWidthMm: 100,
+    maxHeightMm: 100,
+  });
+  assert.equal(customSvg.pxPerMm, 8);
+  assert.deepEqual(customSvg.patternSizeMm, { widthMm: 50, heightMm: 25 });
+
+  // 200 × 100 mm 导入 SVG（800 × 400 单位）在 100 × 100 机器内：每边留 2 mm -> 缩到 96 × 48 mm
   const bigSvg = resolveDrawBoardScale({
     elements: [svgEl("s2", 0, 0, 200, 100)],
     form: { width_mm: "", height_mm: "" },
@@ -158,7 +200,6 @@ test("比例换算：导入 SVG 留空按 1:1，超出机器行程自动缩小�
     maxHeightMm: 100,
   });
   assert.equal(bigSvg.autoFitted, true);
-  assert.equal(bigSvg.uncertain, false);
   assert.ok(Math.abs(bigSvg.patternSizeMm.widthMm - 96) < 1e-6);
   assert.ok(Math.abs(bigSvg.patternSizeMm.heightMm - 48) < 1e-6);
   const boardRect = boardSceneRect({ widthMm: 100, heightMm: 80, cx: 400, cy: 200, locked: false }, bigSvg.pxPerMm);
@@ -166,32 +207,25 @@ test("比例换算：导入 SVG 留空按 1:1，超出机器行程自动缩小�
   assert.ok(Math.abs(bigSvg.patternBounds.height / boardRect.height - 48 / 80) < 1e-9);
 });
 
-test("比例换算：手画图形和照片在留空且无预览时提示“大小以预览为准”，拿到预览后精确对齐", () => {
+test("比例换算：未过期的旧算法预览显示其真实尺寸，重新预览后切到新尺寸", () => {
   const hand = [rect("h1", 0, 0, 200, 100)];
-  const photo = [photoEl("p1", 0, 0, 500, 400)];
-
-  const handEst = resolveDrawBoardScale({ elements: hand, form: { width_mm: "", height_mm: "" }, maxWidthMm: 100, maxHeightMm: 100 });
-  assert.equal(handEst.source, "estimated");
-  assert.equal(handEst.uncertain, true);
-  assert.equal(handEst.note, BOARD_UNCERTAIN_NOTE);
-  assert.ok(handEst.pxPerMm > 0);
-
-  // 大照片在 100 × 100 机器内自动缩小估计
-  const photoEst = resolveDrawBoardScale({ elements: photo, form: { width_mm: "", height_mm: "" }, maxWidthMm: 100, maxHeightMm: 100 });
-  assert.equal(photoEst.autoFitted, true);
-  assert.equal(photoEst.uncertain, true);
-  assert.equal(photoEst.note, BOARD_UNCERTAIN_NOTE);
-
-  // 新鲜预览返回后取消不确定标记，按实际预览尺寸换算
-  const withPreview = resolveDrawBoardScale({
-    elements: photo,
+  // 旧算法生成的未过期预览（92.8 × 52.8 mm）打开时按该预览真实尺寸换算
+  const legacyPreview = resolveDrawBoardScale({
+    elements: hand,
     form: { width_mm: "", height_mm: "" },
-    previewSize: { widthMm: 80, heightMm: 64, autoFitted: true },
+    previewSize: { widthMm: 92.8, heightMm: 52.8, autoFitted: false },
   });
-  assert.equal(withPreview.source, "preview");
-  assert.equal(withPreview.uncertain, false);
-  assert.equal(withPreview.note, "");
-  assert.ok(Math.abs(withPreview.pxPerMm - 500 / 80) < 1e-9);
+  assert.equal(legacyPreview.source, "preview");
+  assert.ok(Math.abs(legacyPreview.pxPerMm - 200 / 92.8) < 1e-9);
+
+  // 重新预览后得到新算法的 50 × 25 mm，比例回到 4 单位/mm
+  const freshPreview = resolveDrawBoardScale({
+    elements: hand,
+    form: { width_mm: "", height_mm: "" },
+    previewSize: { widthMm: 50, heightMm: 25, autoFitted: false },
+  });
+  assert.equal(freshPreview.source, "preview");
+  assert.equal(freshPreview.pxPerMm, 4);
 });
 
 test("屏幕坐标换算：平移和缩放后板子与图案的相对屏幕位置误差为 0", () => {
