@@ -16,22 +16,22 @@ use moss_local_camera::encode::{frame_quality_luma, select_best_frame_index};
 use super::VoiceCameraFrame;
 
 pub(crate) const MAX_BOUNDARY_LEN: usize = 70;
-pub(crate) const MAX_PART_HEADER_BYTES: usize = 8 * 1024;
-pub(crate) const MAX_JPEG_FRAME_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_PART_HEADER_BYTES: usize = 8 * 1024;
+pub const MAX_JPEG_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_FRAME_SIDE_PX: u32 = 4096;
 pub(crate) const MAX_FRAME_PIXELS: u64 = 4_000_000;
 pub(crate) const VOICE_BURST_FRAME_COUNT: usize = 3;
 const MAX_DECODE_ALLOC_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MultipartError {
+pub enum MultipartError {
     InvalidStream(&'static str),
     FrameTooLarge,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ValidatedJpegFrame {
-    pub(crate) bytes: Vec<u8>,
+pub struct ValidatedJpegFrame {
+    pub bytes: Vec<u8>,
     #[cfg(test)]
     pub(crate) width: u32,
     #[cfg(test)]
@@ -193,7 +193,7 @@ pub(crate) fn validate_jpeg_header(bytes: Vec<u8>) -> Result<ParsedFrame, Multip
 }
 
 /// 完整解码校验 JPEG 像素内容（用于首帧与所有真正发布下发给客户端的帧）。
-pub(crate) fn verify_jpeg_full_decode(bytes: &[u8]) -> Result<(), &'static str> {
+pub fn verify_jpeg_full_decode(bytes: &[u8]) -> Result<(), &'static str> {
     let mut decoder = ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
     decoder.limits(jpeg_decode_limits());
     decoder
@@ -205,7 +205,7 @@ pub(crate) fn verify_jpeg_full_decode(bytes: &[u8]) -> Result<(), &'static str> 
 /// 单次完整解码校验 JPEG 像素内容，并同步由第 0 层 `moss_local_camera::encode::frame_quality_luma`
 /// 计算 1px 4-邻域拉普拉斯锐度与平均亮度（严守 `MAX_JPEG_FRAME_BYTES` / `MAX_FRAME_SIDE_PX` /
 /// `MAX_FRAME_PIXELS` / `MAX_DECODE_ALLOC_BYTES` 门禁，消除重复解码）。
-pub(crate) fn decode_verify_jpeg_with_quality(
+pub fn decode_verify_jpeg_with_quality(
     bytes: &[u8],
 ) -> Result<(u32, u32, FrameQuality), &'static str> {
     if bytes.len() > MAX_JPEG_FRAME_BYTES {
@@ -549,7 +549,7 @@ fn find_delimited_body_end(buf: &[u8], delims: &[Vec<u8>], start_pos: usize) -> 
 }
 
 /// 有界流式 MJPEG 解析器：按状态增量消费任意网络分块，O(n) 扫描边界，产出帧校验结果。
-pub(crate) struct MultipartParser {
+pub struct MultipartParser {
     delims: Vec<Vec<u8>>,
     max_delim_len: usize,
     state: ParserState,
@@ -560,7 +560,7 @@ pub(crate) struct MultipartParser {
 }
 
 impl MultipartParser {
-    pub(crate) fn new(content_type: &str) -> Result<Self, MultipartError> {
+    pub fn new(content_type: &str) -> Result<Self, MultipartError> {
         let delims = parse_multipart_boundaries(content_type)?;
         let max_delim_len = delims.iter().map(Vec::len).max().unwrap_or(0);
         Ok(Self {
@@ -574,13 +574,13 @@ impl MultipartParser {
         })
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> bool {
         self.state == ParserState::Finished
     }
 
     /// 严格全解码接口（供单测与全校验调用方使用）：任意损坏帧直接返回 `Err`。
-    #[cfg(test)]
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<ValidatedJpegFrame>, MultipartError> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<ValidatedJpegFrame>, MultipartError> {
         let outcomes = self.push_outcomes(chunk)?;
         let mut out = Vec::with_capacity(outcomes.len());
         for item in outcomes {

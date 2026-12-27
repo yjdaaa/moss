@@ -29,15 +29,7 @@
     },
     "crates/laser-api/src/camera/mod.rs": {
       "kind": "prod",
-      "max_lines": 1673
-    },
-    "crates/laser-api/src/camera/multipart.rs": {
-      "kind": "prod",
-      "max_lines": 827
-    },
-    "crates/laser-api/src/camera/stream.rs": {
-      "kind": "prod",
-      "max_lines": 2170
+      "max_lines": 1570
     },
     "crates/laser-api/src/connection/mod.rs": {
       "kind": "prod",
@@ -125,7 +117,7 @@
     },
     "crates/laser-api/src/tests/camera.rs": {
       "kind": "test",
-      "max_lines": 4389
+      "max_lines": 3829
     },
     "crates/laser-api/src/tests/draft_and_recent.rs": {
       "kind": "test",
@@ -298,6 +290,14 @@
     "crates/moss-ai-protocol/src/url.rs": {
       "kind": "prod",
       "max_lines": 1104
+    },
+    "crates/moss-lan-camera/src/multipart.rs": {
+      "kind": "prod",
+      "max_lines": 827
+    },
+    "crates/moss-lan-camera/src/stream.rs": {
+      "kind": "prod",
+      "max_lines": 2166
     },
     "crates/moss-local-camera/src/encode.rs": {
       "kind": "prod",

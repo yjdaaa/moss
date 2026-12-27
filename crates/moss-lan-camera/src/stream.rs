@@ -29,24 +29,24 @@ pub(crate) const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const VOICE_REUSE_STREAM_WAIT_CAP: Duration = Duration::from_secs(3);
 pub(crate) const VOICE_BURST_GRACE_WINDOW: Duration = Duration::from_millis(600);
 pub(crate) const VOICE_BURST_HEADROOM: Duration = Duration::from_millis(300);
-pub(crate) const SLOW_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-pub(crate) const DESKTOP_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
-pub(crate) const LAN_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
+pub const SLOW_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+pub const DESKTOP_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
+pub const LAN_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) const OLD_WORKER_RELEASE_WAIT: Duration = Duration::from_millis(1500);
 pub(crate) const MAX_UPSTREAM_BYTES_PER_SEC: u64 = 16 * 1024 * 1024;
 /// 流中偶发 Wi-Fi 丢包/截断 JPEG 帧的最大连续容忍次数（首帧永不容忍，非 JPEG / 超尺寸立即断流）。
 pub(crate) const MAX_CONSECUTIVE_CORRUPT_FRAMES: u8 = 3;
 
 #[derive(Debug, Clone)]
-pub(crate) struct BasicCredentials {
-    pub(crate) username: String,
-    pub(crate) password: String,
+pub struct BasicCredentials {
+    pub username: String,
+    pub password: String,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SharedJpegFrame {
-    pub(crate) seq: u64,
-    pub(crate) bytes: Arc<Vec<u8>>,
+pub struct SharedJpegFrame {
+    pub seq: u64,
+    pub bytes: Arc<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +67,7 @@ struct StartingSlot {
 }
 
 /// 已通过鉴权并消费一次性票据的桌面启动凭证（在释放 HTTP 并发槽后由 `complete_desktop_start` 阻塞等待首帧，修复 B1）。
-pub(crate) struct ClaimedDesktopStart {
+pub struct ClaimedDesktopStart {
     hub: Arc<CameraMjpegHub>,
     ticket: u64,
     stop_epoch: u64,
@@ -87,7 +87,7 @@ impl Drop for ClaimedDesktopStart {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StreamOwner {
+pub enum StreamOwner {
     DesktopPreview,
     VoiceSnapshot,
 }
@@ -150,31 +150,31 @@ fn shutdown_sockets(sockets: Vec<Arc<TcpStream>>) {
 
 /// 进程内唯一 MJPEG 代理枢纽：绝不持有激光设备锁、作业表锁或数据库锁。
 #[derive(Default)]
-pub(crate) struct CameraMjpegHub {
+pub struct CameraMjpegHub {
     inner: Mutex<HubInner>,
     cond: Condvar,
-    /// 测试可覆盖首帧与帧停滞超时以加速边界单测（仅 `#[cfg(test)]` 暴露修改入口）。
-    #[cfg(test)]
+    /// 测试可覆盖首帧与帧停滞超时以加速边界单测（仅 `#[cfg(any(test, feature = "test-fixtures"))]` 暴露修改入口）。
+    #[cfg(any(test, feature = "test-fixtures"))]
     test_timeouts: Mutex<Option<(Duration, Duration)>>,
-    /// 测试观测 `ReuseDesktop` 抓拍已实际消费的帧序号（仅 `#[cfg(test)]` 编译，零生产开销）。
-    #[cfg(test)]
+    /// 测试观测 `ReuseDesktop` 抓拍已实际消费的帧序号（仅 `#[cfg(any(test, feature = "test-fixtures"))]` 编译，零生产开销）。
+    #[cfg(any(test, feature = "test-fixtures"))]
     test_reuse_consumed_seq: std::sync::atomic::AtomicU64,
 }
 
 impl CameraMjpegHub {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_test_timeouts(&self, first_frame: Duration, stall: Duration) {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn set_test_timeouts(&self, first_frame: Duration, stall: Duration) {
         if let Ok(mut guard) = self.test_timeouts.lock() {
             *guard = Some((first_frame, stall));
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn install_busy_worker_for_test(&self, session_id: &str) -> u64 {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn install_busy_worker_for_test(&self, session_id: &str) -> u64 {
         let mut guard = self
             .inner
             .lock()
@@ -203,8 +203,8 @@ impl CameraMjpegHub {
         stream_gen
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_generation_and_seq(&self) -> Option<(u64, u64)> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn active_generation_and_seq(&self) -> Option<(u64, u64)> {
         self.inner.lock().ok().and_then(|g| {
             g.active
                 .as_ref()
@@ -213,21 +213,21 @@ impl CameraMjpegHub {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn reuse_snapshot_consumed_seq(&self) -> u64 {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn reuse_snapshot_consumed_seq(&self) -> u64 {
         self.test_reuse_consumed_seq.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_active_upstream(&self) -> bool {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn has_active_upstream(&self) -> bool {
         self.inner
             .lock()
             .ok()
             .is_some_and(|g| g.active.as_ref().is_some_and(|a| !a.worker_exited))
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_owner(&self) -> Option<StreamOwner> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn active_owner(&self) -> Option<StreamOwner> {
         self.inner.lock().ok().and_then(|g| {
             g.active
                 .as_ref()
@@ -245,17 +245,13 @@ impl CameraMjpegHub {
             .unwrap_or(false)
     }
 
-    #[cfg(test)]
-    pub(crate) fn finish_busy_worker_for_test(&self, stream_gen: u64) {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn finish_busy_worker_for_test(&self, stream_gen: u64) {
         self.mark_worker_finished(stream_gen, None);
     }
 
-    #[cfg(test)]
-    pub(crate) fn finish_busy_worker_with_error_for_test(
-        &self,
-        stream_gen: u64,
-        error: CameraError,
-    ) {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn finish_busy_worker_with_error_for_test(&self, stream_gen: u64, error: CameraError) {
         self.mark_worker_finished(stream_gen, Some(error));
     }
 
@@ -271,7 +267,7 @@ impl CameraMjpegHub {
     }
 
     fn effective_timeouts(&self) -> (Duration, Duration) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if let Ok(guard) = self.test_timeouts.lock()
             && let Some(pair) = *guard
         {
@@ -281,7 +277,7 @@ impl CameraMjpegHub {
     }
 
     /// 创建一次性桌面预览会话票据（仅存内存，5 秒有效，绝不主动连接上游）。
-    pub(crate) fn create_session(
+    pub fn create_session(
         &self,
         expected_revision: u64,
         share_lan: bool,
@@ -306,7 +302,7 @@ impl CameraMjpegHub {
     }
 
     /// 阶段 1（非阻塞，在持有 HTTP 并发槽期间毫秒级完成）：校验并一次性消费票据、登记独立启动名额并立即触发旧上游取消（B1）。
-    pub(crate) fn claim_desktop_start(
+    pub fn claim_desktop_start(
         self: &Arc<Self>,
         session_id: &str,
         config_revision: u64,
@@ -398,7 +394,7 @@ impl CameraMjpegHub {
     }
 
     /// 阶段 2（已在 HTTP 接入层归还连接槽后执行）：等待旧上游退出、拉起唯一新上游并等待首张完整 JPEG（B1）。
-    pub(crate) fn complete_desktop_start(
+    pub fn complete_desktop_start(
         self: &Arc<Self>,
         mut claimed: ClaimedDesktopStart,
     ) -> Result<(DesktopStreamGuard, SharedJpegFrame), CameraError> {
@@ -632,8 +628,8 @@ impl CameraMjpegHub {
     }
 
     /// 供单测直接串行调用的便捷入口（内部走与生产完全一致的 claim + complete 两段流程）。
-    #[cfg(test)]
-    pub(crate) fn start_desktop_stream(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn start_desktop_stream(
         self: &Arc<Self>,
         session_id: &str,
         config_revision: u64,
@@ -646,7 +642,7 @@ impl CameraMjpegHub {
     }
 
     /// 占用唯一手机观看名额（绝不启动上游；不提前克隆未复核首帧，首帧在写流前统一复核，修复 I1）。
-    pub(crate) fn claim_lan_viewer(self: &Arc<Self>) -> Result<LanStreamGuard, CameraError> {
+    pub fn claim_lan_viewer(self: &Arc<Self>) -> Result<LanStreamGuard, CameraError> {
         let mut guard = self
             .inner
             .lock()
@@ -695,7 +691,7 @@ impl CameraMjpegHub {
     }
 
     /// 登记桌面下行 socket 以便停流/隐藏时主动唤醒阻塞写（I3）。
-    pub(crate) fn attach_desktop_socket(&self, generation: u64, sock: Arc<TcpStream>) -> bool {
+    pub fn attach_desktop_socket(&self, generation: u64, sock: Arc<TcpStream>) -> bool {
         let mut guard = self
             .inner
             .lock()
@@ -714,7 +710,7 @@ impl CameraMjpegHub {
     }
 
     /// 登记手机下行 socket 以便撤销/停流/隐藏时主动关闭慢连接（I3）。
-    pub(crate) fn attach_lan_viewer_socket(&self, generation: u64, sock: Arc<TcpStream>) -> bool {
+    pub fn attach_lan_viewer_socket(&self, generation: u64, sock: Arc<TcpStream>) -> bool {
         let mut guard = self
             .inner
             .lock()
@@ -734,7 +730,7 @@ impl CameraMjpegHub {
     }
 
     /// 在真正写出 HTTP 200 与首帧前复核流态与分享权限，并即时提取最新帧（修复 I1 首帧竞态）。
-    pub(crate) fn snapshot_frame_if_allowed(
+    pub fn snapshot_frame_if_allowed(
         &self,
         generation: u64,
         require_lan_share: bool,
@@ -757,7 +753,7 @@ impl CameraMjpegHub {
     }
 
     /// 快速核对当前连接代次与分享权限是否仍有效（供整帧写循环和每帧发送前统一复核）。
-    pub(crate) fn is_stream_allowed(&self, generation: u64, require_lan_share: bool) -> bool {
+    pub fn is_stream_allowed(&self, generation: u64, require_lan_share: bool) -> bool {
         let guard = self
             .inner
             .lock()
@@ -778,7 +774,7 @@ impl CameraMjpegHub {
     }
 
     /// 等待指定代次的下一张更新帧（若会话已停止、被替换、或手机分享已关闭则返回 `None`）。
-    pub(crate) fn wait_next_frame(
+    pub fn wait_next_frame(
         &self,
         generation: u64,
         last_seq: u64,
@@ -821,7 +817,7 @@ impl CameraMjpegHub {
 
     /// 停止指定会话 ID（绝不误停之后新建的其他会话），主动关闭活跃下行 socket（I3），
     /// 并一次性取出该会话的上游失败原因（若有）供前端提示真实断流理由。
-    pub(crate) fn stop_session(&self, session_id: &str) -> (bool, Option<CameraError>) {
+    pub fn stop_session(&self, session_id: &str) -> (bool, Option<CameraError>) {
         let mut sockets_to_close = Vec::new();
         let (stopped, last_error) = {
             let mut guard = self
@@ -883,7 +879,7 @@ impl CameraMjpegHub {
     }
 
     /// 立即停止所有待消费与活跃视频会话（配置保存/遗忘、托盘隐藏、进程退出共用；绝不阻塞），并主动关闭下行 socket（I3）。
-    pub(crate) fn stop_all(&self) {
+    pub fn stop_all(&self) {
         let mut sockets_to_close = Vec::new();
         {
             let mut guard = self
@@ -918,7 +914,7 @@ impl CameraMjpegHub {
     }
 
     /// 立即切断当前手机旁观、主动关闭其下行 socket，并同步作废待消费票据与启动中的分享授权（修复 I2 / I3；不打断桌面观看）。
-    pub(crate) fn kick_lan_viewers(&self) {
+    pub fn kick_lan_viewers(&self) {
         let mut sockets_to_close = Vec::new();
         {
             let mut guard = self
@@ -944,8 +940,8 @@ impl CameraMjpegHub {
     }
 
     /// 供状态检查与测试确认当前是否处于流式分享状态。
-    #[cfg(test)]
-    pub(crate) fn is_lan_sharing_active(&self) -> bool {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn is_lan_sharing_active(&self) -> bool {
         self.inner
             .lock()
             .ok()
@@ -965,7 +961,7 @@ impl CameraMjpegHub {
     /// - 桌面正在播放不同配置、正在切换建连或已有另一路抓拍时，直接返回 `Busy`，绝不踢掉桌面或手机；
     /// - 空闲时占用单活位（`owner = VoiceSnapshot, share_lan = false`）在首帧到达后最多再等 600ms 连取最多 3 帧挑最清晰后立即断开上游并释放单活位，
     ///   支持外部 `cancel`、停机与桌面开流即时抢占。
-    pub(crate) fn voice_snapshot(
+    pub fn voice_snapshot(
         self: &Arc<Self>,
         config_revision: u64,
         endpoint: ValidatedCameraEndpoint,
@@ -1113,7 +1109,7 @@ impl CameraMjpegHub {
                 let total_deadline = start_at + wait_cap;
                 let burst_cap_deadline = start_at + wait_cap.saturating_sub(VOICE_BURST_HEADROOM);
                 let mut last_seq = baseline_seq;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-fixtures"))]
                 self.test_reuse_consumed_seq
                     .store(baseline_seq, Ordering::Release);
                 let mut burst_deadline: Option<Instant> = None;
@@ -1166,7 +1162,7 @@ impl CameraMjpegHub {
                                             > BURST_MIN_INTERVAL
                                     {
                                         pending_skipped = Some(candidate);
-                                        #[cfg(test)]
+                                        #[cfg(any(test, feature = "test-fixtures"))]
                                         self.test_reuse_consumed_seq
                                             .store(last_seq, Ordering::Release);
                                         continue;
@@ -1174,7 +1170,7 @@ impl CameraMjpegHub {
                                     last_kept_at = Some(now);
                                     pending_skipped = None;
                                     frames.push(candidate);
-                                    #[cfg(test)]
+                                    #[cfg(any(test, feature = "test-fixtures"))]
                                     self.test_reuse_consumed_seq
                                         .store(last_seq, Ordering::Release);
                                     if now >= b_deadline {
@@ -1484,20 +1480,20 @@ impl CameraMjpegHub {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum FrameWaitOutcome {
+pub enum FrameWaitOutcome {
     Frame(SharedJpegFrame),
     Tick,
     Closed,
 }
 
 /// 桌面流连接守卫：桌面断开即自动取消同代次上游与全部旁观订阅。
-pub(crate) struct DesktopStreamGuard {
+pub struct DesktopStreamGuard {
     hub: Arc<CameraMjpegHub>,
     generation: u64,
 }
 
 impl DesktopStreamGuard {
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.generation
     }
 }
@@ -1509,13 +1505,13 @@ impl Drop for DesktopStreamGuard {
 }
 
 /// 手机订阅守卫：手机断开即释放唯一手机观看名额（不影响桌面流）。
-pub(crate) struct LanStreamGuard {
+pub struct LanStreamGuard {
     hub: Arc<CameraMjpegHub>,
     generation: u64,
 }
 
 impl LanStreamGuard {
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.generation
     }
 }

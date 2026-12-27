@@ -27,7 +27,7 @@ pub(crate) const MAX_CAMERA_URL_LEN: usize = 512;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CameraScheme {
+pub enum CameraScheme {
     Http,
     Https,
 }
@@ -50,7 +50,7 @@ impl CameraScheme {
 
 /// 经过严格白名单校验后的规范化局域网 MJPEG 端点。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ValidatedCameraEndpoint {
+pub struct ValidatedCameraEndpoint {
     pub(crate) scheme: CameraScheme,
     pub(crate) ip: Ipv4Addr,
     pub(crate) port: u16,
@@ -59,11 +59,23 @@ pub(crate) struct ValidatedCameraEndpoint {
     pub(crate) endpoint_sha256: String,
 }
 
+impl ValidatedCameraEndpoint {
+    pub fn scheme(&self) -> CameraScheme {
+        self.scheme
+    }
+    pub fn canonical_url(&self) -> &str {
+        &self.canonical_url
+    }
+    pub fn endpoint_sha256(&self) -> &str {
+        &self.endpoint_sha256
+    }
+}
+
 /// 本机一张有效局域网网卡的 IPv4 与子网掩码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LocalLanSubnet {
-    pub(crate) local_ip: Ipv4Addr,
-    pub(crate) netmask: Ipv4Addr,
+pub struct LocalLanSubnet {
+    pub local_ip: Ipv4Addr,
+    pub netmask: Ipv4Addr,
 }
 
 impl LocalLanSubnet {
@@ -122,26 +134,26 @@ impl LocalLanSubnet {
     }
 }
 
-/// 局域网目标校验策略：生产模式始终枚举真实本机网卡；仅 `#[cfg(test)]` 可注入模拟子网或回环测试源。
+/// 局域网目标校验策略：生产模式始终枚举真实本机网卡；仅 `#[cfg(any(test, feature = "test-fixtures"))]` 可注入模拟子网或回环测试源。
 #[derive(Debug, Clone, Default)]
-pub(crate) enum CameraNetworkPolicy {
+pub enum CameraNetworkPolicy {
     #[default]
     SystemLan,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     InjectedSubnets(Vec<LocalLanSubnet>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     TestLoopback { allowed_ports: Vec<u16> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CameraError {
-    pub(crate) status: u16,
-    pub(crate) code: &'static str,
-    pub(crate) message: String,
+pub struct CameraError {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
 }
 
 impl CameraError {
-    pub(crate) fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
@@ -477,7 +489,7 @@ fn verify_outbound_lan_route(
 }
 
 /// 按严格白名单校验并规范化局域网 MJPEG 地址（保存配置与每次建立连接时各调用一次）。
-pub(crate) fn validate_camera_endpoint(
+pub fn validate_camera_endpoint(
     raw_url: &str,
     policy: &CameraNetworkPolicy,
 ) -> Result<ValidatedCameraEndpoint, CameraError> {
@@ -640,7 +652,7 @@ fn validate_ip_and_port(
             verify_outbound_lan_route(ip, port, &matching_subnets)?;
             Ok(())
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         CameraNetworkPolicy::InjectedSubnets(subnets) => {
             if !ALLOWED_PORTS.contains(&port) {
                 return Err(CameraError::address_blocked(
@@ -669,7 +681,7 @@ fn validate_ip_and_port(
             }
             Ok(())
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         CameraNetworkPolicy::TestLoopback { allowed_ports } => {
             if !ip.is_loopback() {
                 return Err(CameraError::address_blocked("测试模式仅允许回环模拟源地址"));
@@ -726,7 +738,7 @@ fn is_tls_certificate_error(err: &reqwest::Error) -> bool {
 }
 
 /// 将 `reqwest` 底层错误折叠为固定脱敏中文提示与错误码，不回显上游 URL 或原始底层细节。
-pub(crate) fn map_reqwest_error(err: &reqwest::Error) -> CameraError {
+pub fn map_reqwest_error(err: &reqwest::Error) -> CameraError {
     if err.is_timeout() {
         CameraError::new(
             504,

@@ -1,0 +1,33 @@
+[package]
+name = "moss-lan-camera"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+test-fixtures = []
+
+[dependencies]
+getrandom.workspace = true
+hex.workspace = true
+image = { workspace = true, features = ["jpeg"] }
+moss-local-camera = { path = "../moss-local-camera" }
+reqwest = { workspace = true, features = ["rustls"] }
+ring.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net"] }
+url.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+if-addrs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+[lints]
+workspace = true
