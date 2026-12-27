@@ -215,6 +215,20 @@ export function resolveDrawBoardScale({
   const areaW = normalizeWorkArea(maxWidthMm);
   const areaH = normalizeWorkArea(maxHeightMm);
 
+  const previewUnitMm = Number(previewSize?.canvasMmPerUnit);
+  if (Number.isFinite(previewUnitMm) && previewUnitMm > 0) {
+    const pxPerMm = 1 / previewUnitMm;
+    if (Number.isFinite(pxPerMm) && pxPerMm > 0) {
+      return {
+        pxPerMm,
+        patternBounds,
+        patternSizeMm: { widthMm: sceneW * previewUnitMm, heightMm: sceneH * previewUnitMm },
+        source: "preview",
+        autoFitted: Boolean(previewSize?.autoFitted),
+      };
+    }
+  }
+
   const previewW = Number(previewSize?.widthMm);
   const previewH = Number(previewSize?.heightMm);
   const hasPreview = Number.isFinite(previewW) && previewW > 0 && Number.isFinite(previewH) && previewH > 0;

@@ -369,7 +369,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
     let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
     let image_frame = parse_image_frame(object)?;
-    let native_mm = resolve_draw_native_mm(
+    let (canvas_extent, native_mm) = resolve_draw_canvas_sizing(
         object,
         sketch.as_ref(),
         image_frame,
@@ -385,6 +385,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         (usable_w, area_h),
         (area_w, area_h),
     )?;
+    let mut canvas_mm_per_unit = canvas_extent.map(|(cw, _)| width_mm / cw);
     // 原尺寸排版结果（r70）：None = 没用；Some(false) = 1:1；Some(true) = 超出幅面已等比缩小
     let mut native_layout = native_mm.map(|_| draw_auto_fitted);
     let mut path_preview_name = format!("{id}.path.png");
@@ -447,7 +448,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             laser_mode: "M4",
             power_scale: None,
         };
-        let (engraved, cut_report, native_size) = plan_sketch(
+        let (engraved, cut_report, native_size, layout_scale) = plan_sketch(
             sketch,
             layout,
             &writer,
@@ -460,6 +461,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             cut_setup.as_ref().map(|(cut, _)| cut),
             native,
         )?;
+        canvas_mm_per_unit = Some(layout_scale);
         let planned = engraved.planned;
         if let Some((w, h, shrunk)) = native_size {
             (width_mm, height_mm) = (w, h);
@@ -735,6 +737,9 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     res_map.insert("thickness_mm".into(), serde_json::json!(thickness));
     res_map.insert("width_mm".into(), serde_json::json!(width_mm));
     res_map.insert("height_mm".into(), serde_json::json!(height_mm));
+    if let Some(unit) = canvas_mm_per_unit {
+        res_map.insert("canvas_mm_per_unit".into(), serde_json::json!(unit));
+    }
     res_map.insert("auto_fitted".into(), serde_json::json!(draw_auto_fitted));
     if let Some(shrunk) = native_layout {
         res_map.insert("native_size".into(), serde_json::json!(true));
@@ -1441,6 +1446,7 @@ fn plan_sketch(
         laser_core::vector_plan::FillPlan,
         Option<laser_core::cut::CutReport>,
         NativeSize,
+        f64,
     ),
     String,
 > {
@@ -1474,7 +1480,7 @@ fn plan_sketch(
             options: fill,
             candidates: Vec::new(),
         };
-        return Ok((plan, report, transform.native_size));
+        return Ok((plan, report, transform.native_size, transform.scale));
     }
     // 激光头起点在左下角：y 向下坐标里是 (0, height)；规划内部自检出光总长度不变
     let writer = laser_core::gcode::WriterOptions {
@@ -1482,7 +1488,7 @@ fn plan_sketch(
         ..writer.clone()
     };
     let planned = plan_engrave(&mm, start, fill, path_options, &writer, profile)?;
-    Ok((planned, None, transform.native_size))
+    Ok((planned, None, transform.native_size, transform.scale))
 }
 
 /// 点在多边形里（射线法，首尾点可重复）。
