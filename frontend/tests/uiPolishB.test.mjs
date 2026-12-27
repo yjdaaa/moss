@@ -475,9 +475,9 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       React.createElement(FeedbackPanel, { workflowId: "wf-1", disabled: false, onAdopt: () => {} }),
     );
     for (const chip of FEEDBACK_SYMPTOM_CHIPS) {
-      assert.match(panelHtml, new RegExp(`class="ob-chip feedback-chip"[^>]*>${chip}<\\/button>`));
+      assert.ok(panelHtml.includes(`<span>${chip}</span>`));
     }
-    const chipsPos = panelHtml.indexOf("feedback-chips");
+    const chipsPos = panelHtml.indexOf("常见症状快捷选择");
     const textareaPos = panelHtml.indexOf("<textarea");
     assert.ok(chipsPos > 0 && textareaPos > chipsPos, "症状快捷胶囊须排在反馈输入框上方");
 
@@ -664,8 +664,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const drawerTabsHtml = renderToStaticMarkup(
       React.createElement(ConsoleDrawer, { logs: [], onClear: () => {}, mcpStatus: { configured: true, connected: true } }),
     );
-    assert.match(drawerTabsHtml, /role="tablist"[\s\S]*?<button[^>]*role="tab"[^>]*id="tab-console-feed"/);
-    assert.match(drawerTabsHtml, /id="drawer-fold-toggle"[^>]*aria-expanded="true"/);
+    assert.match(drawerTabsHtml, /role="radiogroup" aria-label="查看记录"/);
+    assert.match(drawerTabsHtml, /role="radio" aria-checked="true"[^>]*><span>终端/);
     assert.doesNotMatch(consoleSrc, /borderRadius:\s*"50%"|var\(--laser-green/, "网关状态点与文字颜色已迁入样式表");
     assert.doesNotMatch(homeSrc, /hud-tool-sub/, "工作台加工内容四个按钮统一两元素结构");
     assert.match(homeSrc, /hud-tool-jump-icon/, "创意画板按钮保留内联外跳箭头提示");

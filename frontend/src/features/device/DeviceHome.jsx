@@ -48,7 +48,7 @@ function connectionChannelText(connectionStatus, activeJobs) {
 
 /**
  * 新「设备」首页（`/device`）：
- * 激光雕刻机连接与状态、雕刻机设置（进旧工作台 / 移头 / 对位 / 记录）、小智（桌面端）、摄像头（可用环境）、立体看看（数字孪生）。
+ * 激光雕刻机连接与状态、雕刻机设置（移头 / 对位 / 记录）、小智（桌面端）、摄像头（可用环境）、立体看看（数字孪生）。
  */
 export function DeviceHome({
   connectionStatus,
@@ -66,152 +66,12 @@ export function DeviceHome({
   onOpenTwinSheet = null,
 }) {
   const phone = usePhoneLayout();
-  const [disconnecting, setDisconnecting] = useState(false);
-
-  const connected = connectionStatus?.connected === true;
-  const isAlarm = connected && connectionStatus?.liveStatus?.state === "Alarm";
-  const unknownJob = Array.isArray(activeJobs) ? activeJobs.find((j) => j?.stateUnknown) : null;
-  const firstAirAlert = Array.isArray(airAlerts) && airAlerts.length > 0 ? airAlerts[0] : null;
-
-  const handleDisconnect = async () => {
-    if (disconnecting) return;
-    if (hasInflightJob) {
-      await showAlert("当前有进行中或待确认停机的任务，完工或确认停稳前不能断开连接。", {
-        title: "暂时不能断开",
-        tone: "warning",
-      });
-      return;
-    }
-    const ok = await showConfirm("确定要断开当前激光雕刻机的连接吗？", {
-      title: "断开雕刻机？",
-      tone: "warning",
-      confirmText: "断开",
-      cancelText: "取消",
-    });
-    if (!ok) return;
-    setDisconnecting(true);
-    try {
-      const res = await disconnectControllerConnection(postJson);
-      if (res?.ok) {
-        setConnectionStatus?.({ connected: false, summary: "已手动断开连接" });
-        emitDeviceLog("DEVICE", "已手动断开雕刻机连接", "info");
-      } else {
-        await showAlert(res?.message || "断开连接失败，请重试", {
-          title: "断开失败",
-          tone: "error",
-        });
-      }
-    } finally {
-      setDisconnecting(false);
-    }
-  };
-
   return (
     <div className="m-page" data-page="device">
       <div className="m-page-in">
         {!phone ? <h1 className="m-page-h1">设备</h1> : null}
 
-        {firstAirAlert ? (
-          <Group>
-            <div className="m-alarm-card" role="alert">
-              <Wind className="m-alarm-card-ic" aria-hidden="true" />
-              <div className="m-alarm-card-body">
-                <b>请手动关闭气泵</b>
-                <small>{firstAirAlert.hint}</small>
-              </div>
-              {firstAirAlert.canAcknowledge ? (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  busy={homeData?.busyAction === "air-off"}
-                  onClick={() => void homeData?.acknowledgeAirOff?.(firstAirAlert)}
-                >
-                  我已关闭气泵
-                </Button>
-              ) : null}
-            </div>
-          </Group>
-        ) : null}
-
-        {unknownJob ? (
-          <Group>
-            <div className="m-alarm-card" role="alert">
-              <OctagonAlert className="m-alarm-card-ic" aria-hidden="true" />
-              <div className="m-alarm-card-body">
-                <b>设备停机结果未确认</b>
-                <small>到机器旁看看，激光灭了、激光头停稳了，再点「已经停稳」。</small>
-              </div>
-              {unknownJob.canAcknowledgeStop ? (
-                <Button
-                  size="sm"
-                  variant="pri"
-                  busy={homeData?.busyAction === "halt"}
-                  onClick={() => void homeData?.acknowledgeHalt?.(unknownJob)}
-                >
-                  已经停稳
-                </Button>
-              ) : null}
-            </div>
-          </Group>
-        ) : null}
-
-        {isAlarm ? (
-          <Group>
-            <div className="m-alarm-card" role="alert">
-              <AlertTriangle className="m-alarm-card-ic" aria-hidden="true" />
-              <div className="m-alarm-card-body">
-                <b>雕刻机报警了</b>
-                <small>先看看激光头有没有卡住东西，再解除。解除后位置会丢，要重新对准。</small>
-              </div>
-              <Button
-                size="sm"
-                variant="pri"
-                disabled={homeData?.unlockDisabled}
-                busy={homeData?.busyAction === "unlock"}
-                onClick={() => void homeData?.unlockAlarm?.()}
-              >
-                解除报警
-              </Button>
-            </div>
-          </Group>
-        ) : null}
-
-        <Group>
-          {connected ? (
-            <Row
-              tile={<Tile tone="blue" icon={<Cpu />} />}
-              title="激光雕刻机"
-              subtitle={connectionChannelText(connectionStatus, activeJobs)}
-              trailing={
-                <>
-                  <Button size="sm" variant="sec" onClick={onOpenConnection}>
-                    连接设置
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="sec"
-                    busy={disconnecting}
-                    disabled={hasInflightJob}
-                    onClick={() => void handleDisconnect()}
-                  >
-                    断开
-                  </Button>
-                </>
-              }
-            />
-          ) : (
-            <Row
-              tile={<Tile tone="blue" icon={<Cpu />} />}
-              title="还没连接雕刻机"
-              subtitle="给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线"
-              trailing={
-                <Button size="sm" variant="pri" onClick={onOpenConnection}>
-                  自动找机器
-                </Button>
-              }
-            />
-          )}
-        </Group>
+        <LaserConnectionCard {...{ connectionStatus, setConnectionStatus, activeJobs, airAlerts, hasInflightJob, homeData, onOpenConnection }} />
 
         <Group>
           <Row
@@ -263,5 +123,157 @@ export function DeviceHome({
         </Group>
       </div>
     </div>
+  );
+}
+
+
+export function LaserConnectionCard({
+  connectionStatus, setConnectionStatus, activeJobs, airAlerts, hasInflightJob, homeData, onOpenConnection,
+}) {
+  const [disconnecting, setDisconnecting] = useState(false);
+
+  const connected = connectionStatus?.connected === true;
+  const isAlarm = connected && connectionStatus?.liveStatus?.state === "Alarm";
+  const unknownJob = Array.isArray(activeJobs) ? activeJobs.find((j) => j?.stateUnknown) : null;
+  const firstAirAlert = Array.isArray(airAlerts) && airAlerts.length > 0 ? airAlerts[0] : null;
+
+  const handleDisconnect = async () => {
+    if (disconnecting) return;
+    if (hasInflightJob) {
+      await showAlert("当前有进行中或待确认停机的任务，完工或确认停稳前不能断开连接。", {
+        title: "暂时不能断开",
+        tone: "warning",
+      });
+      return;
+    }
+    const ok = await showConfirm("确定要断开当前激光雕刻机的连接吗？", {
+      title: "断开雕刻机？",
+      tone: "warning",
+      confirmText: "断开",
+      cancelText: "取消",
+    });
+    if (!ok) return;
+    setDisconnecting(true);
+    try {
+      const res = await disconnectControllerConnection(postJson);
+      if (res?.ok) {
+        setConnectionStatus?.({ connected: false, summary: "已手动断开连接" });
+        emitDeviceLog("DEVICE", "已手动断开雕刻机连接", "info");
+      } else {
+        await showAlert(res?.message || "断开连接失败，请重试", {
+          title: "断开失败",
+          tone: "error",
+        });
+      }
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
+  return (
+    <>
+      {firstAirAlert ? (
+        <Group>
+          <div className="m-alarm-card" role="alert">
+            <Wind className="m-alarm-card-ic" aria-hidden="true" />
+            <div className="m-alarm-card-body">
+              <b>请手动关闭气泵</b>
+              <small>{firstAirAlert.hint}</small>
+            </div>
+            {firstAirAlert.canAcknowledge ? (
+              <Button
+                size="sm"
+                variant="danger"
+                busy={homeData?.busyAction === "air-off"}
+                onClick={() => void homeData?.acknowledgeAirOff?.(firstAirAlert)}
+              >
+                我已关闭气泵
+              </Button>
+            ) : null}
+          </div>
+        </Group>
+      ) : null}
+
+      {unknownJob ? (
+        <Group>
+          <div className="m-alarm-card" role="alert">
+            <OctagonAlert className="m-alarm-card-ic" aria-hidden="true" />
+            <div className="m-alarm-card-body">
+              <b>设备停机结果未确认</b>
+              <small>到机器旁看看，激光灭了、激光头停稳了，再点「已经停稳」。</small>
+            </div>
+            {unknownJob.canAcknowledgeStop ? (
+              <Button
+                size="sm"
+                variant="pri"
+                busy={homeData?.busyAction === "halt"}
+                onClick={() => void homeData?.acknowledgeHalt?.(unknownJob)}
+              >
+                已经停稳
+              </Button>
+            ) : null}
+          </div>
+        </Group>
+      ) : null}
+
+      {isAlarm ? (
+        <Group>
+          <div className="m-alarm-card" role="alert">
+            <AlertTriangle className="m-alarm-card-ic" aria-hidden="true" />
+            <div className="m-alarm-card-body">
+              <b>雕刻机报警了</b>
+              <small>先看看激光头有没有卡住东西，再解除。解除后位置会丢，要重新对准。</small>
+            </div>
+            <Button
+              size="sm"
+              variant="pri"
+              disabled={homeData?.unlockDisabled}
+              busy={homeData?.busyAction === "unlock"}
+              onClick={() => void homeData?.unlockAlarm?.()}
+            >
+              解除报警
+            </Button>
+          </div>
+        </Group>
+      ) : null}
+
+      <Group>
+        {connected ? (
+          <Row
+            tile={<Tile tone="blue" icon={<Cpu />} />}
+            title="激光雕刻机"
+            subtitle={connectionChannelText(connectionStatus, activeJobs)}
+            trailing={
+              <>
+                <Button size="sm" variant="sec" onClick={onOpenConnection}>
+                  连接设置
+                </Button>
+                <Button
+                  size="sm"
+                  variant="sec"
+                  busy={disconnecting}
+                  disabled={hasInflightJob}
+                  onClick={() => void handleDisconnect()}
+                >
+                  断开
+                </Button>
+              </>
+            }
+          />
+        ) : (
+          <Row
+            tile={<Tile tone="blue" icon={<Cpu />} />}
+            title={connectionStatus?.connected === null ? "连接状态未知" : "还没连接雕刻机"}
+            subtitle={connectionStatus?.summary || "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线"}
+            trailing={
+              <Button size="sm" variant="pri" onClick={onOpenConnection}>
+                自动找机器
+              </Button>
+            }
+          />
+        )}
+      </Group>
+
+    </>
   );
 }

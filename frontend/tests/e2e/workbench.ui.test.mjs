@@ -574,7 +574,7 @@ test("[UI-07] 统一连接与常驻画板切页: 切到首页改连接后按顶�
   }
 });
 
-test("[UI-08] 设备页现场移头与对刀原点: 未探测时按钮禁用，握手通过后点动取消零发送、确认后经 /api/safe-action 到达模拟器", async () => {
+test("[UI-08] 设备页现场移头与对刀原点: 未探测时按钮禁用，握手通过后回起点取消零发送、单击标明距离的方向后经 /api/safe-action 到达模拟器", async () => {
   const rec = await startRecordingGrbl({ ackDelayMs: 0 });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
@@ -585,28 +585,29 @@ test("[UI-08] 设备页现场移头与对刀原点: 未探测时按钮禁用，�
     await nav(page, "设备").click();
     await page.getByTestId("device-entry-laser").click();
     // 1. 面板默认收起；展开后因尚未握手探测，点动与设原点按钮禁用
-    assert.equal(await page.locator("#wb-head-jog").evaluate((el) => el.open), false);
-    await page.locator("#wb-head-jog-toggle").click();
-    assert.equal(await page.locator("#wb-jog-x-plus").isDisabled(), true, "未连接时点动按钮必须禁用");
-    assert.match(await page.locator("#wb-jog-reason").innerText(), /尚未连接|连接设备/);
+    assert.equal(await page.locator("#laser-jog").count(), 0);
+    await page.locator("#laser-open-jog").click();
+    assert.equal(await page.locator("#laser-jog-x-plus").isDisabled(), true, "未连接时点动按钮必须禁用");
+    assert.match(await page.locator("#laser-jog-reason").innerText(), /尚未连接|连接设备/);
 
     // 2. 在统一连接弹窗完成握手探测后，移头面板按钮解锁可用
-    assert.equal(await page.locator("#wb-jog-set-origin").isDisabled(), true);
+    assert.equal(await page.locator("#laser-jog-set-origin").isDisabled(), true);
+    await page.keyboard.press("Escape");
     await connect(page, rec.port);
-    assert.equal(await page.locator("#wb-jog-x-plus").isDisabled(), false, "握手通过后点动按钮可用");
+    await page.locator("#laser-open-jog").click();
+    assert.equal(await page.locator("#laser-jog-x-plus").isDisabled(), false, "握手通过后点动按钮可用");
 
-    // 3. 选 5 mm 步长点 X+：取消二次确认时模拟器不收任何运动指令；确认后经 /api/safe-action 收到 M5 / G91 / G0 X5.000 Y0.000 F1000 / G90
-    await page.locator("#wb-jog-step").selectOption("5");
+    // 3. 选 5 mm 步长：回起点取消确认时模拟器不收任何运动指令；确认后经 /api/safe-action 收到 M5 / G91 / G0 X5.000 Y0.000 F1000 / G90
+    await page.locator("#laser-jog-step").getByRole("radio", { name: "5", exact: true }).click();
     const linesBefore = rec.lines.length;
-    await page.locator("#wb-jog-x-plus").click();
+    await page.locator("#laser-jog-return-origin").click();
     // 弹窗右上角关闭钮的 aria-label 也是“取消”，点底部的取消按钮
     await page.getByTestId("app-dialog").locator('[data-dialog-action="cancel"]').click();
     await page.getByTestId("app-dialog").waitFor({ state: "detached", timeout: STEP_TIMEOUT_MS });
-    assert.deepEqual(rec.lines.slice(linesBefore), [], "取消点动确认不得向模拟器发送任何指令");
+    assert.deepEqual(rec.lines.slice(linesBefore), [], "取消回起点确认不得向模拟器发送任何指令");
 
     const jog = page.waitForRequest((req) => req.url().endsWith("/api/safe-action"));
-    await page.locator("#wb-jog-x-plus").click();
-    await page.getByTestId("app-dialog").getByRole("button", { name: "确认移动", exact: true }).click();
+    await page.getByRole("button", { name: /向右 5 mm/ }).click();
     await waitFor(
       () => {
         const lines = rec.lines.slice(linesBefore);

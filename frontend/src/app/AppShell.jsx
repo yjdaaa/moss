@@ -23,6 +23,7 @@ import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
 import { KeyManagerDrawer } from "../shared/ai/components/KeyManagerDrawer.jsx";
 import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
+import { LaserPage } from "../features/device/LaserPage.jsx";
 import { LegacyWorkbenchView } from "./LegacyWorkbenchView.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
 import {
@@ -138,6 +139,7 @@ export function AppShell() {
     route: resolvedRoute,
     parentPath,
     navigate: navigateTo,
+    replace: replacePath,
     goUp,
     preload,
   } = useAppRouter({
@@ -435,7 +437,7 @@ export function AppShell() {
             backLabel="材料"
             onBack={goUp}
             onStartTestBurn={openTestBurn}
-            onOpenJog={() => navigateTo("/device/laser")}
+            onOpenJog={() => navigateTo("/device/laser/jog")}
             onOpenConnection={openConnectionModal}
           />
         );
@@ -501,7 +503,7 @@ export function AppShell() {
           backLabel="雕刻机"
           onBack={goUp}
           onStartTestBurn={openTestBurn}
-          onOpenJog={() => navigateTo("/device/laser")}
+          onOpenJog={() => navigateTo("/device/laser/jog")}
           onOpenConnection={openConnectionModal}
         />
       );
@@ -509,25 +511,13 @@ export function AppShell() {
 
     if (page === "device-laser" || page.startsWith("device-laser-")) {
       return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="雕刻机设置"
-          onBack={goUp}
-          phone={phone}
-        >
-          <LegacyWorkbenchView
-            tool="text"
-            onNavigate={navigateTo}
-            connectionStatus={connectionStatus}
-            setConnectionStatus={setConnectionStatus}
-            dryRunStatus={dryRunStatus}
-            onOpenConnection={openConnectionModal}
-            mcpStatus={mcpStatus}
-            voiceStatus={voiceStatus}
-            onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null}
-            activeJobs={activeJobs}
-          />
-        </LegacySubpageFrame>
+        <LaserPage key={page} initialPanel={params?.subpath} onReplace={replacePath} onBack={goUp} onNavigate={navigateTo}
+          engrave={engrave} onOpenMake={openMake}
+          connectionStatus={connectionStatus} setConnectionStatus={setConnectionStatus}
+          activeJobs={activeJobs} airAlerts={activeJobsState.airAlerts} hasInflightJob={hasInflightJob}
+          homeData={homeData} onOpenConnection={openConnectionModal}
+          mcpStatus={mcpStatus} voiceStatus={voiceStatus}
+          onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null} />
       );
     }
 
@@ -738,7 +728,7 @@ export function AppShell() {
           onOpenConnect={openConnectionModal}
           onOpenJog={() => {
             setMakeSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/device/laser");
+            navigateTo("/device/laser/jog");
           }}
           onOpenTwin={openTwinFromMake}
           onOpenAddMaterial={() => {
@@ -767,7 +757,7 @@ export function AppShell() {
           }
           onOpenJog={() => {
             setTestBurnSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/device/laser");
+            navigateTo("/device/laser/jog");
           }}
           onOpenConnection={openConnectionModal}
           onUseMaterial={handleUseMaterial}

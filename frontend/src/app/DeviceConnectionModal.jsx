@@ -333,7 +333,7 @@ function DeviceConnectionModalBody({
                     const livePart = live?.non_idle
                       ? ` · 激光机${live.label_zh || live.state}${metrics ? `（${metrics}）` : ""}`
                       : "";
-                    return `当前已连接：${connectionStatus.summary || "控制器在线"}${livePart}`;
+                    return `${connectionStatus.summary || "已连接"}${livePart}`;
                   })()
                 : `当前未连接：${connectionStatus.summary || "连接失败"}`,
             }

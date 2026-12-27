@@ -22,6 +22,7 @@ const ROUTE_TITLES = Object.freeze({
   "/material-lab": "材料",
   "/device": "设备",
   "/device/laser": "雕刻机",
+  "/device/laser/jog": "雕刻机",
   "/device/voice": "小智",
   "/device/voice/model": "用什么模型",
   "/device/voice/mode": "由谁来回答",
