@@ -48,6 +48,7 @@ try {
       kind: "desktop",
       viewport: { width: 1440, height: 900 },
       theme: "light",
+      homing: true,
       live: { state: "Idle", mpos: [40, 80, 0], wpos: [12.5, 34, 0], raw: "<Idle|MPos:40,80,0|WPos:12.5,34,0>" },
       handler: (p) => {
         if (p === "/api/device/link-check") return { targets: {} };
@@ -69,6 +70,7 @@ try {
       await bed.waitFor();
       assert.equal(await bed.getAttribute("data-bed-has-marker"), "true", "真行程与真机器坐标应画落点");
       await page.getByTestId("laser-bed-marker").waitFor();
+      await page.getByTestId("laser-bed-origin").waitFor();
       const safeBefore = st.posts.filter((p) => p.path === "/api/safe-action").length;
       await bed.click({ position: { x: 80, y: 80 } });
       assert.equal(st.posts.filter((p) => p.path === "/api/safe-action").length, safeBefore, "位置图只看不能点着移动");

@@ -6,9 +6,9 @@ import { resolveLaserBedView } from "./laserBedPosition.js";
  * - 只有真实行程和真实机器坐标齐全且落入工作区范围时才画蓝色十字落点；
  * - 否则只画工作区轮廓与文字坐标 / 位置未知，绝不猜测落点。
  */
-export function LaserBedMap({ connectionStatus, connectionForm, hardware }) {
+export function LaserBedMap({ connectionStatus, connectionForm, hardware, homingEnabled }) {
   const gridId = useId();
-  const view = resolveLaserBedView({ connectionStatus, connectionForm, hardware });
+  const view = resolveLaserBedView({ connectionStatus, connectionForm, hardware, homingEnabled });
 
   const vbW = 440;
   const vbH = 238;
@@ -47,6 +47,10 @@ export function LaserBedMap({ connectionStatus, connectionForm, hardware }) {
     labelY = lineEndY + 4;
     labelAnchor = placeLeft ? "end" : "start";
   }
+
+  const originX = view.origin ? boxX + view.origin.normX * boxW : 0;
+  const originY = view.origin ? boxY + (1 - view.origin.normY) * boxH : 0;
+  const originLeft = view.origin ? view.origin.normX < 0.5 : true;
 
   const ariaLabel = view.showMarker && view.marker
     ? `工作区位置图，${view.marker.label}，行程 ${view.xTravel} 乘 ${view.yTravel} 毫米`
@@ -101,15 +105,6 @@ export function LaserBedMap({ connectionStatus, connectionForm, hardware }) {
 
         {view.hasTravel ? (
           <>
-            <circle cx={boxX} cy={boxY + boxH} r="4.5" fill="var(--m-green)" />
-            <text
-              x={boxX - 10}
-              y={boxY + boxH + 3}
-              textAnchor="end"
-              className="m-laser-bed-axis"
-            >
-              起点
-            </text>
             <text
               x={boxX + boxW + 12}
               y={boxY + boxH / 2 + 4}
@@ -128,6 +123,15 @@ export function LaserBedMap({ connectionStatus, connectionForm, hardware }) {
               </text>
             ) : null}
           </>
+        ) : null}
+
+        {view.origin ? (
+          <g data-testid="laser-bed-origin">
+            <circle cx={originX} cy={originY} r="4.5" fill="var(--m-green)" />
+            <text x={originX + (originLeft ? -10 : 10)} y={originY + 16} textAnchor={originLeft ? "end" : "start"} className="m-laser-bed-axis">
+              起点
+            </text>
+          </g>
         ) : null}
 
         {view.showMarker && view.marker ? (
@@ -173,8 +177,8 @@ export function LaserBedMap({ connectionStatus, connectionForm, hardware }) {
           </g>
         )}
       </svg>
-      {view.showMarker && view.coordText ? (
-        <p className="m-laser-bed-foot m-num">{view.coordText}</p>
+      {view.showMarker ? (
+        <p className="m-laser-bed-foot m-num">{[view.coordText, "按机器报的坐标画，解除报警后要先回零才准"].filter(Boolean).join(" · ")}</p>
       ) : null}
     </div>
   );

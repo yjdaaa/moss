@@ -68,6 +68,8 @@ export function LaserPage({
   const verified = current && !current.deferredHandshake;
   const live = current?.liveStatus;
   const hardware = verified ? draft.calibration.effectiveWorkspaceLimits?.hardware : null;
+  const homingEnabled = verified
+    ? current.homingEnabled ?? draft.calibration.effectiveWorkspaceLimits?.safety?.homing_enabled ?? null : null;
   const size = hardware?.x && hardware.y ? `${hardware.x} × ${hardware.y} mm` : "未知";
   const air = verified ? resolveAirAssistCapability(connectionForm, current) : null;
   const pump = air?.state === "present" ? `支持 ${air.command}` : air?.state === "absent" ? "不支持" : "未知";
@@ -165,6 +167,7 @@ export function LaserPage({
                   connectionStatus={connectionStatus}
                   connectionForm={connectionForm}
                   hardware={hardware}
+                  homingEnabled={homingEnabled}
                 />
                 <div className="m-laser-bed-acts">
                   <Button
@@ -333,7 +336,7 @@ export function LaserPage({
           <Row title="机器坐标" subtitle={positionText(live?.mpos)} />
           <Row title="工作坐标" subtitle={positionText(live?.wpos)} />
           <Row title="软限位" value={enabledLabel(verified ? current.softLimitsEnabled : null)} />
-          <Row title="机械回零" value={enabledLabel(verified ? current.homingEnabled : null)} />
+          <Row title="机械回零" value={enabledLabel(homingEnabled)} />
           <Row title="限位与安全开关信号" value={live?.pins || "未知"} />
           <Row title="控制器报告" subtitle={live?.raw || "未知"} />
           <Row title="立体看看" onClick={() => onNavigate("/device/twin")} chevron />
