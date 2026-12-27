@@ -414,8 +414,8 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
                     }
                 }
             };
-            let limit_x = fw_x_max.and_then(|mx| (max_ux > 1e-9).then(|| mx / max_ux));
-            let limit_y = fw_y_max.and_then(|my| (max_uy > 1e-9).then(|| my / max_uy));
+            let limit_x = fw_x_max.and_then(|mx| (max_ux > 1e-9).then_some(mx / max_ux));
+            let limit_y = fw_y_max.and_then(|my| (max_uy > 1e-9).then_some(my / max_uy));
             let allowed_feed = match (limit_x, limit_y) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (Some(a), None) => Some(a),

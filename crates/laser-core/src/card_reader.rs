@@ -1553,7 +1553,7 @@ fn sample_projected_square_mean(
             }
         }
     }
-    (count >= 9).then(|| sum / count as f64)
+    (count >= 9).then_some(sum / count as f64)
 }
 
 fn local_jacobian_det(proj: &Projection, pt_mm: (f64, f64)) -> f64 {
