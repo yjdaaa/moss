@@ -171,16 +171,15 @@ pub trait DeviceRegistry: Send + Sync {
         client: &str,
         session: &str,
     ) -> Result<Arc<std::sync::atomic::AtomicBool>, String>;
-    /// NV12 pure read-only authorization, no seen/last_seen writes or session creation.
-    /// Default deny protects other registry implementations until explicitly updated.
-    /// Returns the current grant generation; a previously acquired HTTP permit may
-    /// not revive after revoke and allow, even if both happen while a model is working.
+    /// NV12 只读核对绑定，默认拒绝。返回授权代次，撤销后重新允许也不能复用旧许可。
     fn authorize_http(&self, _device: &str, _client: &str) -> Result<Option<u64>, String> {
         Ok(None)
     }
-    /// n133：设备在 `Pending` 状态下已跑过开机 OTA（当时未获发 token），随后用户在桌面端点击了「允许」：
-    /// 宿主可在宽限期内（允许后 7 天内且尚未完成下次已绑定的开机 OTA）按已绑定的 `(device_id, client_id)` 放行无 token WebSocket 连接，
-    /// 使设备免去手动重启即可直接唤醒对话；默认返回 `false`。
+    /// 已绑定的开机 OTA，即使正文无法保存也要关闭本次授权的免令牌宽限期。
+    fn bound_ota(&self, visit: &DeviceVisit, _grant: u64, body: &str) {
+        self.device_snapshot(&visit.device_id, SNAPSHOT_INFO, body);
+    }
+    /// n133：仅在允许后 7 天内、尚未完成绑定 OTA 时按绑定放行免重启直连，默认拒绝。
     fn allow_tokenless_session(&self, _device: &str, _client: &str) -> bool {
         false
     }
@@ -191,9 +190,7 @@ pub trait DeviceRegistry: Send + Sync {
     fn pulse_changed(&self, _phase: Option<&str>, _level: u8) {}
 
     /// 记录设备快照（开机 OTA 上报 / hello 握手 / 实时状态），`kind` 取 [`SNAPSHOT_INFO`] 等。
-    /// 默认忽略：不关心设备信息的宿主不必实现。
     fn device_snapshot(&self, _device: &str, _kind: &str, _json: &str) {}
-
     /// 读取用户在上位机为该设备记忆的硬件偏好；无设置时返回 `None`，连接握手不额外发指令。
     fn device_hardware_prefs(&self, _device: &str) -> Option<HardwarePrefs> {
         None

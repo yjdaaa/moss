@@ -12,7 +12,7 @@
 - ① 状态为 `allowed`；
 - ② `client_id` 非空且与绑定记录严格一致；
 - ③ `decided_at` 存在且距当前不超过 7 天（`TOKENLESS_GRACE_SECS`）；
-- ④ 允许后尚未完成过已绑定的开机 OTA（`info_at` 为空或早于 `decided_at`，一旦下次重启走 OTA 签发 token 即关闭宽限期；无 token 宽限会话内通过 MCP `self.get_system_info` 刷新设备信息走 `SNAPSHOT_INFO_LIVE`，只更新 `info_json`、不改写 `info_at`，避免在线刷新提前关闭宽限期）；携带无效或过期 token 的连接照旧拒绝，且无 token 会话不下发拍照识图能力。
+- ④ 允许后尚未完成过已绑定的开机 OTA（`info_at` 为空或早于 `decided_at`，每次允许后首次绑定 OTA 签发 token 即关闭宽限期，正文为空或超过 8 KiB 仍更新 `info_at`，保留原 `info_json`；写入时复核绑定和允许时间，避免旧请求影响新授权；无 token 宽限会话内通过 MCP `self.get_system_info` 刷新设备信息走 `SNAPSHOT_INFO_LIVE`，只更新 `info_json`、不改写 `info_at`，避免在线刷新提前关闭宽限期）；携带无效或过期 token 的连接照旧拒绝，且无 token 会话不下发拍照识图能力。
 - `auto_allow_devices` 默认关闭，只允许在经来源校验的桌面主窗口经局域网信任确认后开启，且只对开启后新连入的陌生设备生效，不自动放行存量 `pending` 记录和已 `revoked` 设备。
 - 移除只适用于 `allowed` / `pending` 设备；`revoked` 设备不可移除，以免绕过撤销。
 

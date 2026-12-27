@@ -268,24 +268,21 @@ async fn ota_post(
     };
     // 登记、授权核对与快照都走本地 SQLite（同步锁）：放到阻塞线程，不占 tokio 工作线程。
     let registry = shared.registry.clone();
-    let (device_id, client_id, report) = (info.device_id.clone(), info.client_id.clone(), body);
     let registered = tokio::task::spawn_blocking(move || {
         let status = registry.seen(&visit)?;
-        // 2026-11-02：把这次上报的完整 JSON 存成设备快照（固件版本、芯片、flash/psram、MAC、
-        // 分区表等）；字段随固件版本变化时不改表结构。
-        // 2026-11-05：OTA 请求不带 token，`seen` 对“同 Device-Id、不同 Client-Id”的来访仍返回已绑定记录的状态，
-        // 所以只在设备已允许且 Client-Id 与绑定记录一致（`authorize_http`，纯读）时才写快照，
-        // 冒用 Device-Id 的局域网主机不能改写桌面端「设备信息」。
-        let bound = status == DeviceStatus::Allowed
-            && registry
-                .authorize_http(&device_id, &client_id)
+        // 同 Device-Id 的冒用者也可能从 seen 拿到 Allowed，必须再核对 Client-Id。
+        let grant = if status == DeviceStatus::Allowed {
+            registry
+                .authorize_http(&visit.device_id, &visit.client_id)
                 .ok()
                 .flatten()
-                .is_some();
-        if bound {
-            registry.device_snapshot(&device_id, crate::SNAPSHOT_INFO, &report);
+        } else {
+            None
+        };
+        if let Some(grant) = grant {
+            registry.bound_ota(&visit, grant, &body);
         }
-        Ok::<_, String>((status, bound))
+        Ok::<_, String>((status, grant.is_some()))
     })
     .await
     .unwrap_or_else(|error| Err(format!("登记任务失败：{error}")));
