@@ -105,7 +105,7 @@
     },
     "crates/laser-api/src/safe_action.rs": {
       "kind": "prod",
-      "max_lines": 2847
+      "max_lines": 1012
     },
     "crates/laser-api/src/server.rs": {
       "kind": "prod",
