@@ -81,7 +81,7 @@ export function RunJob({ view, index, work, machineName = "", state, compact, sh
   const twin = onTwin && workflowId && !framing
     ? () => onTwin(work?.workflow || { workflow_id: workflowId, status: "sending" }) : null;
   const name = framing ? view.phaseText : work?.name || (workflowId ? "未命名任务" : "设备操作");
-  const machineDisplay = machineName || view.target || "设备未知";
+  const machineDisplay = (compact ? [machineName, view.target].filter(Boolean).join(" · ") : machineName || view.target) || "设备未知";
   const subtitleParts = framing
     ? [machineDisplay]
     : [details?.material, details?.size, machineDisplay].filter(Boolean);

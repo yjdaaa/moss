@@ -424,6 +424,24 @@ try {
   state.jobs = [];
   await page.clock.fastForward(1_100);
   await homeHalt.waitFor({ state: "detached", timeout: 10_000 });
+
+  // 两台同时没停稳：首页横幅只说得了一台，另一台的红色提醒必须照常显示，不能一起收掉
+  const two = ["wf-5", "wf-6"].map((id, i) => ({ job_id: id, workflow_id: id, mode: "network", target: `127.0.0.${i + 1}:2301` }));
+  for (const job of two) state.workflowStatus[job.job_id] = "sending";
+  state.jobs = two.map((job) => ({ ...job, state: "running", phase: "streaming", lines_sent: 20, total_lines: 100, elapsed_ms: 6_000 }));
+  await waitJobSeen("wf-5");
+  state.jobs = two.map((job) => ({ ...job, state: "unknown" }));
+  await page.clock.fastForward(1_100);
+  await homeHalt.waitFor({ timeout: 15_000 });
+  await abnormal.first().waitFor({ timeout: 15_000 });
+  assert.equal(await abnormal.count(), 1, "横幅展示一台，另一台保留顶部红卡");
+  for (const job of two) state.workflowStatus[job.job_id] = "cancelled";
+  await page.clock.fastForward(1_600);
+  await flushUi();
+  state.jobs = [];
+  await page.clock.fastForward(1_100);
+  await homeHalt.waitFor({ state: "detached", timeout: 10_000 });
+  await abnormal.waitFor({ state: "detached", timeout: 10_000 });
   await page.evaluate(() => {
     window.__focused = true;
   });

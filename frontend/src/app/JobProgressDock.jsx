@@ -19,20 +19,6 @@ function shortTaskId(id) {
   return `${raw.slice(0, 10)}…${raw.slice(-8)}`;
 }
 
-function friendlyLiveState(live) {
-  if (!live) return "";
-  const raw = String(live.state || "").trim();
-  const label = String(live.label_zh || "").trim();
-  if (label && label !== raw && !/^[A-Za-z0-9:_ -]+$/.test(label)) return label;
-  if (raw === "Alarm") return "雕刻机报警";
-  if (raw === "Run" || raw === "Starting") return "雕刻机加工中";
-  if (raw === "Jog") return "移头中";
-  if (raw === "Home") return "回零中";
-  if (raw.startsWith("Hold")) return "雕刻机暂停中";
-  if (raw.startsWith("Door")) return "安全门已开";
-  return label || raw || "状态未知";
-}
-
 function normalizeMachineKey(raw) {
   return String(raw || "")
     .trim()
@@ -193,7 +179,7 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
         : single?.framing ? (single.paused ? "走边框已暂停" : "正在走边框")
           : single ? (single.workflowId ? `正在雕刻 ${single.percentText}` : "设备操作中")
             : airAlerts.length ? "请手动关气泵"
-              : external ? friendlyLiveState(external)
+              : external ? external.label_zh
                 : tracking.length ? "查看发送进度" : "已结束";
   const ongoing = jobs.some(job => !job.stateUnknown);
   const work = single && ongoing ? workFor(single) : null;
@@ -213,24 +199,17 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
   const { state, external, single, mustShowAir, lostSend, send } = run;
   const { jobs, busy, note, airAlerts, error, acknowledgeAirOff, acknowledgeStop } = state;
   const [machines, setMachines] = useState([]);
-  const loadedMachinesRef = useRef(false);
   const visible = Boolean(run.expanded && !(run.tracking.length && run.showSend));
+  const needNames = visible && (jobs.length > 0 || Boolean(external));
 
   useEffect(() => {
-    if (!visible || loadedMachinesRef.current || (jobs.length === 0 && !external)) return;
-    loadedMachinesRef.current = true;
+    if (!needNames) return undefined;
     let alive = true;
-    getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
-      .then((res) => {
-        if (alive && res?.ok && res?.data?.success && Array.isArray(res.data.result?.machines)) {
-          setMachines(res.data.result.machines);
-        }
-      })
-      .catch(() => {
-        /* 拿不到机器名册时直接显示设备地址 */
-      });
+    void getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS }).then((res) => {
+      if (alive && res.ok && res.data?.success) setMachines(res.data.result?.machines || []);
+    });
     return () => { alive = false; };
-  }, [visible, jobs.length, external]);
+  }, [needNames]);
 
   const machineNames = useMemo(() => buildMachineNameMap(machines), [machines]);
   const resolveMachineName = (target) => {
@@ -253,8 +232,9 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
         <div className="m-run-estops" id="job-progress-estop-bar">
           {jobs.map((job, i) => {
             if (!job.canEstop) return null;
-            const mName = resolveMachineName(job.target);
-            const label = single ? "只急停这台" : `急停（${mName || job.target || shortTaskId(job.jobId)}）`;
+            // 名字可能重复或登记过旧地址，按钮上必须同时写地址才能认准是哪台
+            const which = [resolveMachineName(job.target), job.target].filter(Boolean).join(" · ") || shortTaskId(job.jobId);
+            const label = single ? "只急停这台" : `急停（${which}）`;
             return (
               <Button key={job.jobId} id={`job-progress-estop-${i}`} data-estop="true"
                 title={job.target ? `目标设备：${job.target}` : undefined}
@@ -293,7 +273,7 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
         {dryRunStatus?.enabled && <strong className="m-run-dry">空跑，不出光</strong>}
         {external && (
           <section id="job-external-live-card" className="m-run-card">
-            <b id="job-external-live-state">{sd !== null ? `${Math.round(sd)}% · ` : ""}{friendlyLiveState(external)}</b>
+            <b id="job-external-live-state">{sd !== null ? `${Math.round(sd)}% · ` : ""}{external.label_zh}</b>
             {sd !== null && <ProgressBar value={sd} />}
             <div id="job-external-live-metrics">{formatLiveMachineMetrics(external)}</div>
             <div>{resolveMachineName(external.target_key) || external.target_key} {external.sd_path}</div>
