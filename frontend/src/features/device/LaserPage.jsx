@@ -82,6 +82,15 @@ export function LaserPage({
       : draft.activeTool === "gcode" && workflow
         ? "文件没有边框范围，返回作品查看"
         : "先打开作品，生成预览后再走边框";
+  const frameCompactHint = frameBusy
+    ? "等待当前任务结束"
+    : !current
+      ? "先连接雕刻机"
+      : frameAvailable
+        ? "激光不亮"
+        : draft.activeTool === "gcode" && workflow
+          ? "文件无边框范围"
+          : "先打开作品预览";
   const frameAction = () => {
     if (!current) onOpenConnection();
     else if (frameAvailable) void framing.runFraming();
@@ -178,9 +187,7 @@ export function LaserPage({
                   >
                     <span className="m-laser-frame-tx">
                       <span>先走一圈边框</span>
-                      <span className="m-laser-frame-hint">
-                        {frameBusy ? "请等当前任务或预览结束" : frameSubtitle}
-                      </span>
+                      <span className="m-laser-frame-hint">{frameCompactHint}</span>
                     </span>
                   </Button>
                 </div>

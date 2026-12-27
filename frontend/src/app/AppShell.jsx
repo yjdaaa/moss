@@ -623,45 +623,44 @@ export function AppShell() {
             </div>
           ) : null}
 
-          {drawActive ? null : (
-            <main key={splitTab ? `split-${splitTab}` : singlePaneKey}>
-              {splitTab ? (
-                <SplitTabView
-                  tab={splitTab}
-                  currentPath={currentPath}
-                  resolvedRoute={resolvedRoute}
-                  phone={phone}
-                  voiceEnabled={voiceEnabled}
-                  cameraEnabled={cameraEnabled}
-                  sys={sys}
-                  connectionStatus={connectionStatus}
-                  setConnectionStatus={setConnectionStatus}
-                  dryRunStatus={dryRunStatus}
-                  mcpStatus={mcpStatus}
-                  voiceStatus={voiceStatus}
-                  activeJobs={activeJobs}
-                  airAlerts={activeJobsState.airAlerts}
-                  hasInflightJob={hasInflightJob}
-                  homeData={homeData}
-                  engrave={engrave}
-                  laserProbe={laserProbe}
-                  run={run}
-                  approvalCount={approvalCount}
-                  materialsLibrary={materialsLibrary}
-                  materialsMachine={materialsMachine}
-                  shellTestBurn={shellTestBurn}
-                  navigateTo={navigateTo}
-                  replacePath={replacePath}
-                  goUp={goUp}
-                  openMake={openMake}
-                  openTestBurn={openTestBurn}
-                  handleUseMaterial={handleUseMaterial}
-                  openConnectionModal={openConnectionModal}
-                  onOpenAuth={() => setShowAuthModal(true)}
-                />
-              ) : (
-                <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
-              )}
+          {drawActive ? null : splitTab ? (
+            <SplitTabView
+              key={`split-${splitTab}`}
+              tab={splitTab}
+              currentPath={currentPath}
+              resolvedRoute={resolvedRoute}
+              phone={phone}
+              voiceEnabled={voiceEnabled}
+              cameraEnabled={cameraEnabled}
+              sys={sys}
+              connectionStatus={connectionStatus}
+              setConnectionStatus={setConnectionStatus}
+              dryRunStatus={dryRunStatus}
+              mcpStatus={mcpStatus}
+              voiceStatus={voiceStatus}
+              activeJobs={activeJobs}
+              airAlerts={activeJobsState.airAlerts}
+              hasInflightJob={hasInflightJob}
+              homeData={homeData}
+              engrave={engrave}
+              laserProbe={laserProbe}
+              run={run}
+              approvalCount={approvalCount}
+              materialsLibrary={materialsLibrary}
+              materialsMachine={materialsMachine}
+              shellTestBurn={shellTestBurn}
+              navigateTo={navigateTo}
+              replacePath={replacePath}
+              goUp={goUp}
+              openMake={openMake}
+              openTestBurn={openTestBurn}
+              handleUseMaterial={handleUseMaterial}
+              openConnectionModal={openConnectionModal}
+              onOpenAuth={() => setShowAuthModal(true)}
+            />
+          ) : (
+            <main key={singlePaneKey}>
+              <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
             </main>
           )}
         </div>

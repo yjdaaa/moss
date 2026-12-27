@@ -8,7 +8,7 @@ import { openTestEnv } from "./_harness.mjs";
 async function checkSettingsDrafts(page) {
   const settingsTab = page.locator("nav.m-ftabs button", { hasText: "设置" });
   const homeTab = page.locator("nav.m-ftabs button", { hasText: "首页" });
-  const back = page.locator('[data-page="settings-sub"] .m-link-back');
+  const back = page.getByTestId("settings-entry-general");
   const settings = page.locator('[data-page="settings"]');
   const dialog = page.getByTestId("app-dialog");
   const discard = page.getByRole("alertdialog", { name: "放弃没保存的修改？" });
@@ -433,7 +433,7 @@ try {
 
     if (platform === "macos") {
       // 完整过程记录移至「设置 › 高级」；打开前先弹确认框说明会保存哪些内容，取消则不保存
-      await page.locator(".m-page-back .m-link-back").click();
+      await page.getByTestId("settings-entry-general").click();
       await page.getByTestId("settings-entry-close-action").click();
       await page.getByText(/完全退出会停止正在下发的任务.*紧急情况请用实体急停/).waitFor();
       await page.keyboard.press("Escape");

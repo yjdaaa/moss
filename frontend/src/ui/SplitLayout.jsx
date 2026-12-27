@@ -31,7 +31,7 @@ export function SplitLayout({
             {nav}
           </aside>
         ) : null}
-        <div className="m-split-body">{children}</div>
+        <main className="m-split-body">{children}</main>
       </div>
     </div>
   );
@@ -158,7 +158,7 @@ export function SplitPaneHeader({
   return (
     <header className={cx("m-split-head", className)}>
       {backLabel && onBack ? (
-        <div className="m-split-back">
+        <div className="m-page-back m-split-back">
           <LinkButton back onClick={onBack} data-testid={backTestId}>
             {backLabel}
           </LinkButton>

@@ -35,6 +35,7 @@
   - USB 沿用本页选中的那台，按名字与后台设备对应，认不准让用户选，内置与虚拟摄像头拒绝。允许过任一主机摄像头后才显示「小智默认用哪个摄像头」与收起的「更多选项」（自动换下一个及顺序、哪些小智可以用）。没有看图模型或看图工具被关掉时照样能允许，下面写明后端给的 `unavailable_reason`，缺模型时带「去选看图模型」。语音中心「视觉理解」只留一行「小智可用的摄像头」与跳转。
 
 - 路由在 `main.jsx` 按 `pathname` 前缀切换，`popstate` 同步；`/ai`（左侧导航「AI 中心」，位于「数字孪生」之后、「摄像头」之前）在所有环境均显示与可访问，`/camera` 在桌面端（不区分内置语音或官方小智模式）、已配对远程/局域网客户端（只读观看桌面分享画面）及本机安全桌面浏览器（`cameraPageAvailable`，独立 Android 隐藏）显示与可进，`/voice` 只在桌面端（`isVoiceCenterAvailable`）可进，其他环境回到工作台。
+- **电脑端左右两栏骨架**（2026-12-27，`ui/SplitLayout.jsx`、`app/SplitTabView.jsx`、`shared/lib/phoneLayout.js::useDesktopSplitLayout`）：电脑且视口宽 ≥ 900 px（非触屏手机/横屏）时，设备、设置、材料三个页签采用左右两栏（总宽上限 1240 px；左栏 292 px，≤ 1120 px 缩至 232 px，粘滞独立滚动且放在带 `key` 的右栏 `<main>` 之外，切换条目不重建并保留搜索词、焦点与滚动位置）。`/device`、`/settings`、`/material-lab` 在电脑端右栏直接呈现雕刻机、常用、首个材料（空库展示添加引导，读库失败绝不渲染保存入口），不改写地址历史；第二层隐藏返回链接改用 26 号右栏标题，第三层及以上保留返回链接且左栏维持高亮；`/device/twin` 内嵌右栏并支持占满整宽切换；左栏支持 `ArrowUp/ArrowDown/Home/End` 键盘导航与 `aria-current="page"`。手机与 `< 900` 窄窗口保持单列；回归见 `tests/split-layout.browser.mjs`。
 - 应用渲染前，Tauri 内嵌页通过 `get_backend_origin` 获取实际回环端口；获取失败显示错误与重试入口，不猜测 9666。
 - `authSession.getApiBaseUrl` 先用 Tauri 宿主或连接电脑模式给出的后端地址（`backendOrigin`，与页面端口无关）；没有时，在 `127.0.0.1` 或 `localhost` 且非 Vite 端口（5173/5177/5178）时同源；独立 Vite 开发页使用默认 `http://127.0.0.1:9666`。
 - 所有请求经 `apiFetch` 附加 Bearer token，收到 401 时派发 `laser-auth-required` 事件弹出配对窗口。
@@ -64,7 +65,7 @@
 
 ## 13. 全站字号阶梯与圆角令牌（2026-12-23 r132；2026-12-27 统一迁入 `src/ui/tokens.css`）
 
-- 令牌定义在 `src/ui/tokens.css`：字号按 `--m-fs-12`（12px）、`--m-fs-13`（13px）、`--m-fs-14`（14px）至 `--m-fs-h1` 收口为 ≥ 12px 的整数档；圆角由 `--m-r-in`（8px）、`--m-r-ctl`（12px）、`--m-r-card`（13px / 深色 11px）等令牌统一定义，胶囊（`999px`）与正圆（`50%`）保持原样。
+- 令牌定义在 `src/ui/tokens.css`：字号按 `--m-fs-12`（12px）、`--m-fs-13`（13px）、`--m-fs-14`（14px）至 `--m-fs-h1` 收口为 ≥ 12px 的整数档；圆角由 `--m-r-in`（8px）、`--m-r-ctl`（12px）、`--m-r-card`（13px / 深色 11px）等令牌统一定义，胶囊（`999px`）与正圆（`50%`）保持原样。列表行（`.m-row`）内普通 `Tile` 统一浅灰底深色图标（仅首页四入口、红色警告与显式 `status` 状态色保留彩色），说明文字字号统一提升为 `--m-fs-14`（窄处保持 `--m-fs-13`），手机端同步生效。
 - 静态门禁 `tests/designTokens.test.mjs` 扫描 `src/ui/**/*.css`、`src/features/**/*.css`、`src/shared/**/*.css` 与 JSX：
   - `src/ui/**` 严格要求字号仅用 `var(--m-fs-*)`、圆角仅用 `var(--m-r-*)` / `0` / `50%` / `999px` / `inherit`，颜色字面量仅允许出现在 `src/ui/tokens.css`，并校验五套颜色主题的对比度 ≥ 4.5。
   - 功能域与共享样式禁止半像素字号和小于 12px 的可读文字；JSX 内联样式同时校验字号与圆角白名单。

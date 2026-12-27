@@ -104,19 +104,17 @@ try {
     await waitFrames();
     assert.equal(await mainTop(), savedMatTop, "前进恢复材料页滚位");
 
-    // 材料下级页（详情 / 让它刻得更准）刷新驻留与逐层返回
+    // 材料两栏（左栏常驻，右栏详情 / 让它刻得更准刷新驻留与切换）
     await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
     await page.locator('[data-testid="material-detail-page"]').waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
-    await page.locator('[data-testid="material-detail-back"]').click();
-    await page.locator('[data-testid="materials-page"]').waitFor();
     await page.locator('[data-testid="materials-fine-cal-btn"]').click();
     await page.locator('[data-testid="fine-cal-page"]').waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="fine-cal-page"]').waitFor();
-    await page.locator('[data-testid="fine-cal-back"]').click();
-    await page.locator('[data-testid="materials-page"]').waitFor();
+    await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+    await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
 
     // 4. 旧地址重定向（/voice、/camera、/ai、/twin）与多级路由层级返回、刷新驻留
     await open("/ai");
@@ -131,11 +129,12 @@ try {
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator("#nav-estop").waitFor();
     assert.equal(new URL(page.url()).pathname, "/device/voice/model", "刷新停在原多级页");
-    // 点击顶部返回按层级回上一层 /device/voice，再点回 /device
+    // 点击顶部返回按层级回上一层 /device/voice；两栏下第二层不再显示返回设备，点左栏可切回雕刻机
     await page.locator('[data-voice-page="model"]').getByRole("button", { name: "小智", exact: true }).click();
     assert.equal(new URL(page.url()).pathname, "/device/voice", "按层级回上一层 /device/voice");
-    await page.locator('[data-voice-page="start"]').getByRole("button", { name: "设备", exact: true }).click();
-    assert.equal(new URL(page.url()).pathname, "/device", "再回一层到 /device");
+    assert.equal(await page.locator('[data-voice-page="start"] .m-link-back').count(), 0, "两栏下小智第二层不显示返回设备");
+    await page.getByTestId("device-entry-laser").click();
+    assert.equal(new URL(page.url()).pathname, "/device/laser", "左栏切回 /device/laser");
 
     // /twin 跳转到首页并打开立体看看弹层
     await open("/twin");

@@ -149,7 +149,7 @@ try {
 
   // 总则 §6 去掉了动态背景，十次切页只能创建一个三维上下文。
   for (let i = 0; i < 10; i += 1) {
-    await sheet.getByRole("button", { name: "完成" }).click();
+    await page.getByTestId("device-entry-laser").click();
     await stage.waitFor({ state: "detached" });
     await waitTwoFrames();
     await page.getByTestId("device-entry-twin").click();
