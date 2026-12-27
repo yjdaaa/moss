@@ -141,40 +141,40 @@ try {
   await page.getByLabel("新记忆内容").fill("我常切 3mm 椴木板");
   await page.getByRole("button", { name: "保存新记忆" }).click();
   await status("已记住");
-  assert.equal(await page.locator(".voice-context-row").count(), 2);
+  assert.equal(await page.locator("[data-memory-row]").count(), 2);
 
   // Inline edit + cancelable delete + clear all.
-  await page.locator(".voice-context-row").first().getByRole("button", { name: "编辑" }).click();
+  await page.locator("[data-memory-row]").first().getByRole("button", { name: "编辑" }).click();
   await page.getByLabel("编辑记忆内容").fill("我常切 5mm 椴木板");
   await page.getByRole("button", { name: "保存这条记忆" }).click();
   await status("已保存这条记忆");
-  assert.ok((await page.locator(".voice-context-row").first().innerText()).includes("5mm 椴木板"));
+  assert.ok((await page.locator("[data-memory-row]").first().innerText()).includes("5mm 椴木板"));
 
   // 单条删除不弹窗：立即隐藏并提示“已删除 · 撤销”，撤销不调接口，5 秒后才真正删除。
   const deleteCalls = () => page.evaluate(() => window.__calls.filter((c) => c.action === "delete").length);
   const confirmCount = () => page.evaluate(() => window.__confirms.length);
   const confirmsBefore = await confirmCount();
-  await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
+  await page.locator("[data-memory-row]").first().getByRole("button", { name: "删除" }).click();
   await page.locator("[data-undo-for]").waitFor();
-  assert.equal(await page.locator(".voice-context-row").count(), 1, "点删除后条目立即从列表隐藏");
-  assert.match(await page.locator("[data-undo-for]").innerText(), /已删除“我常切 5mm 椴木板” · 撤销/, "提示里带被删内容");
+  assert.equal(await page.locator("[data-memory-row]").count(), 1, "点删除后条目立即从列表隐藏");
+  assert.match(await page.locator("[data-undo-for]").innerText(), /已删除“我常切 5mm 椴木板” ·\s*撤销/, "提示里带被删内容");
   assert.equal(await deleteCalls(), 0, "撤销窗口内不调用删除接口");
   assert.equal(await confirmCount(), confirmsBefore, "单条删除不弹确认框");
   await page.locator("[data-undo-for]").getByRole("button", { name: "撤销" }).click();
-  assert.equal(await page.locator(".voice-context-row").count(), 2, "撤销后条目恢复显示");
+  assert.equal(await page.locator("[data-memory-row]").count(), 2, "撤销后条目恢复显示");
   assert.equal(await page.locator("[data-undo-for]").count(), 0);
   await page.clock.fastForward(5500);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
   assert.equal(await deleteCalls(), 0, "撤销后到期也不调用删除接口");
 
-  await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
+  await page.locator("[data-memory-row]").first().getByRole("button", { name: "删除" }).click();
   await page.locator("[data-undo-for]").waitFor();
   await page.clock.fastForward(1000);
   assert.equal(await deleteCalls(), 0, "未到 5 秒不删除");
   await page.clock.fastForward(4100);
   await page.waitForFunction(() => window.__calls.some((c) => c.action === "delete"), null, { timeout: 5000 });
   await status("已删除");
-  assert.equal(await page.locator(".voice-context-row").count(), 1);
+  assert.equal(await page.locator("[data-memory-row]").count(), 1);
   assert.equal(await page.locator("[data-undo-for]").count(), 0, "真正删除后撤销提示消失");
   assert.equal(await deleteCalls(), 1);
 
@@ -185,12 +185,12 @@ try {
   await page.waitForFunction((n) => window.__confirmSettled > n, settledBefore);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.match(await page.evaluate(() => window.__confirms.at(-1)), /全部 1 条记忆.*不能恢复/, "清空确认写明条数与不可恢复");
-  assert.equal(await page.locator(".voice-context-row").count(), 1, "取消清空时保留条目");
+  assert.equal(await page.locator("[data-memory-row]").count(), 1, "取消清空时保留条目");
   assert.equal((await calls()).some((c) => c.action === "clear_all"), false);
   await page.evaluate(() => { window.__confirmAnswer = true; });
   await page.getByRole("button", { name: "清空全部" }).click();
   await status("已清空全部记忆");
-  assert.equal(await page.locator(".voice-context-row").count(), 0);
+  assert.equal(await page.locator("[data-memory-row]").count(), 0);
 
   // Reverse half-open state (retrieval=false, extraction=true, rows=[]): must expose active background extraction and 1-click stop button.
   await page.evaluate(() => window.localStorage.setItem("__nv19_init_mode", "extraction_only"));
@@ -213,7 +213,7 @@ try {
   await page.evaluate(() => window.localStorage.setItem("__nv19_init_mode", "retrieval_only"));
   await page.reload();
   await page.getByRole("heading", { name: "对话记忆" }).waitFor();
-  await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
+  await page.locator("[data-memory-row]").first().getByRole("button", { name: "删除" }).click();
   await page.locator("[data-undo-for]").waitFor();
   assert.equal(await deleteCalls(), 0);
   await page.evaluate(() => window.__root.unmount());
