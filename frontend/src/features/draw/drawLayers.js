@@ -557,13 +557,12 @@ function rotatePoint(px, py, cx, cy, angle) {
   return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos];
 }
 
-/** 主图只有在按导入比例加工图片时才改用实际导出范围。 */
+/** 宽高留空、按图片加工（光栅、轮廓、矢量回退光栅或图片层）时带紧致导出范围，统一按画板 0.25 mm/单位换算。 */
 export function needsDrawImageFrame(elements, mode, form, rasterLayerElements = null) {
   if (!form || drawSizeValue(form.width_mm) || drawSizeValue(form.height_mm)) return false;
   const visible = (el) => isLaserCanvasElement(el) && Number(el.opacity ?? 100) > 0;
-  const imported = (el) => visible(el) && isVectorImageElement(el);
-  if (Array.isArray(rasterLayerElements)) return rasterLayerElements.some(imported);
-  return elements.some(imported)
+  if (Array.isArray(rasterLayerElements)) return rasterLayerElements.some(visible);
+  return elements.some(visible)
     && (mode !== "vector" || elements.some((el) => visible(el) && isBitmapDrawElement(el)));
 }
 

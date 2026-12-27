@@ -64,8 +64,19 @@ const { page, st, open, context } = await openApp(env, {
     if (path === "/api/draw/preview") {
       drawPreviewCount += 1;
       lastPreviewPayload = body;
-      const reqW = Number(body.width_mm) || 50;
-      const reqH = Number(body.height_mm) || (reqW * 0.5);
+      const liveEls = (body.scene_json?.elements || []).filter((e) => e && !e.isDeleted);
+      let autoW = 50;
+      let autoH = 25;
+      if (liveEls.length > 0) {
+        const minX = Math.min(...liveEls.map((e) => e.x));
+        const minY = Math.min(...liveEls.map((e) => e.y));
+        const maxX = Math.max(...liveEls.map((e) => e.x + Math.abs(e.width || 0)));
+        const maxY = Math.max(...liveEls.map((e) => e.y + Math.abs(e.height || 0)));
+        autoW = Math.max((maxX - minX) * 0.25, 1);
+        autoH = Math.max((maxY - minY) * 0.25, 1);
+      }
+      const reqW = Number(body.width_mm) || autoW;
+      const reqH = Number(body.height_mm) || (Number(body.width_mm) ? reqW * (autoH / autoW) : autoH);
       const record = state.workflow(`draw-board-${drawPreviewCount}`);
       return {
         ...record,
@@ -390,6 +401,45 @@ try {
     fittedEmpty.x >= stBox.x && fittedEmpty.x + fittedEmpty.width <= stBox.x + stBox.width
       && fittedEmpty.y >= stBox.y && fittedEmpty.y + fittedEmpty.height <= stBox.y + stBox.height,
     "空画布居中视图应把板子完整放进画面",
+  );
+
+  // 10. 空板 → 手画图形 → 出预览全过程，板子屏幕尺寸保持不变（绝不忽大忽小）
+  const emptyBoardW = fittedEmpty.width;
+  const emptyBoardH = fittedEmpty.height;
+  // 清空前面留下的手填成品宽度，模拟真正留空场景
+  await page.click("#draw-size");
+  await page.fill("#draw-width-mm", "");
+  await page.fill("#draw-height-mm", "");
+  await page.click("#draw-panel-close");
+  await page.waitForTimeout(80);
+  const beforeDrawBox = await boardBox();
+  assert.ok(
+    Math.abs(beforeDrawBox.width - emptyBoardW) <= 1 && Math.abs(beforeDrawBox.height - emptyBoardH) <= 1,
+    "清空成品宽度后空板尺寸不变",
+  );
+
+  // 在空板正中手画一个宽约板子一半的矩形（约 50 × 25 mm）
+  await page.click("#draw-tool-shape");
+  await page.click("#draw-tool-rectangle");
+  await page.mouse.move(beforeDrawBox.x + beforeDrawBox.width * 0.25, beforeDrawBox.y + beforeDrawBox.height * 0.35);
+  await page.mouse.down();
+  await page.mouse.move(beforeDrawBox.x + beforeDrawBox.width * 0.75, beforeDrawBox.y + beforeDrawBox.height * 0.65, { steps: 6 });
+  await page.mouse.up();
+  // 画完刚停手（预览尚未返回时）：板子屏幕尺寸必须不变
+  const rightAfterDrawBox = await boardBox();
+  assert.ok(
+    Math.abs(rightAfterDrawBox.width - beforeDrawBox.width) <= 1
+      && Math.abs(rightAfterDrawBox.height - beforeDrawBox.height) <= 1,
+    `画完未出预览前板子不得缩小或跳变: before=${beforeDrawBox.width}x${beforeDrawBox.height}, after=${rightAfterDrawBox.width}x${rightAfterDrawBox.height}`,
+  );
+  // 等待自动预览返回（假后端按 0.25 mm/单位返回真实成品尺寸）
+  await ready();
+  await page.waitForTimeout(80);
+  const afterPreviewBox = await boardBox();
+  assert.ok(
+    Math.abs(afterPreviewBox.width - beforeDrawBox.width) <= 1.5
+      && Math.abs(afterPreviewBox.height - beforeDrawBox.height) <= 1.5,
+    `出预览后板子屏幕尺寸仍保持稳定: before=${beforeDrawBox.width}x${beforeDrawBox.height}, after=${afterPreviewBox.width}x${afterPreviewBox.height}`,
   );
 
   assert.deepEqual(st.errors, []);

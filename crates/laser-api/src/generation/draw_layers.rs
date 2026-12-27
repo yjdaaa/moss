@@ -325,7 +325,7 @@ pub(super) fn generate_draw_layers_artifacts(
     let font = &laser_core::font::find_system_font_for_text;
     let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
     let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
-    let image_frame = parse_image_frame(object)?;
+    let _image_frame = parse_image_frame(object)?;
     let mut image_unit = None;
     let mut active_image: Option<(ParsedLayerSpec, usize)> = None;
     let mut active_engrave: Option<(ParsedLayerSpec, usize, SketchGeometry)> = None;
@@ -340,8 +340,8 @@ pub(super) fn generate_draw_layers_artifacts(
         let elem_count = matched.len();
         match spec.kind {
             LayerKind::Image => {
-                // 老请求保留原有的雕刻层、切割层取值顺序。只查看实际归到图片层的元素。
-                if image_frame.is_some() && width_given.is_none() && height_given.is_none() {
+                // 宽、高留空时读取图片层导入图形自带的比例（其余情况统一按 0.25 mm/画板单位）。
+                if width_given.is_none() && height_given.is_none() {
                     image_unit = crate::sketch::imported_unit_mm(&matched)?;
                 }
                 active_image = Some((spec, elem_count));
@@ -621,15 +621,14 @@ pub(super) fn generate_draw_layers_artifacts(
         engrave_ext_y.max(cut_ext),
     );
 
-    let imported_unit = engrave_setup
+    let unit = engrave_setup
         .as_ref()
         .and_then(|s| s.2.vector_unit_mm)
         .or_else(|| cut_setup.as_ref().and_then(|s| s.1.vector_unit_mm))
-        .or(image_unit);
-    let native = (width_given.is_none() && height_given.is_none())
-        .then_some(imported_unit)
-        .flatten()
-        .map(|unit| (unit, (area_w, area_h)));
+        .or(image_unit)
+        .unwrap_or(crate::sketch::DEFAULT_VECTOR_UNIT_MM);
+    let native =
+        (width_given.is_none() && height_given.is_none()).then_some((unit, (area_w, area_h)));
 
     let layout = LayoutTransform::compute(bounds, reach, width_mm, height_mm, native)?;
     let mut native_layout: Option<bool> = None;
@@ -1096,9 +1095,9 @@ pub(super) fn generate_draw_layers_artifacts(
     res_map.insert("path_preview_file".into(), Value::String(path_preview_name));
     res_map.insert("material".into(), Value::String(material.to_string()));
     res_map.insert("thickness_mm".into(), json!(thickness));
-    // 仅图片层按导入比例排版时，成品同单层光栅。上面的刀路和行程校验保留两侧关光滑行。
+    // 仅图片层按画板原比例排版时，成品同单层光栅。上面的刀路和行程校验保留两侧关光滑行。
     let has_engrave = engrave_extra.is_some();
-    let lower_left_extra_x = if image_unit.is_some() && !has_engrave && !has_cut {
+    let lower_left_extra_x = if native_layout.is_some() && !has_engrave && !has_cut {
         2.0 * image_overscan
     } else {
         0.0
@@ -1113,10 +1112,10 @@ pub(super) fn generate_draw_layers_artifacts(
             "fit_note".into(),
             json!(if shrunk {
                 format!(
-                    "导入图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
+                    "画板图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
                 )
             } else {
-                format!("宽 / 高留空：导入图形按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm")
+                format!("宽 / 高留空：画板按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm")
             }),
         );
     } else if draw_auto_fitted {

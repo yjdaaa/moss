@@ -2479,16 +2479,18 @@ fn draw_vector_imported_shapes_keep_native_size_and_shrink_only_when_too_big() {
         "按 60 mm 宽放进去（含留边）：{e:?}"
     );
 
-    // 纯手绘画板：不受影响（仍按导出图 0.1 mm/像素）
+    // 纯手绘画板：宽、高留空同样按画板 0.25 mm/单位（40 × 20 单位 → 10 × 5 mm）
     let mut plain = base(40.0);
     plain["scene_json"] = serde_json::json!({"elements": [
         {"type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20, "strokeColor": "#000", "backgroundColor": "transparent"}
     ]});
     let res = post_json(&service, "/api/draw/preview", &plain);
     assert_eq!(res["success"], true, "{res}");
+    let pa = &res["result"]["artifacts"];
+    assert_eq!(pa["native_size"], true, "{pa}");
     assert!(
-        res["result"]["artifacts"].get("native_size").is_none(),
-        "{res}"
+        (pa["width_mm"].as_f64().unwrap() - 10.0).abs() < 0.05
+            && (pa["height_mm"].as_f64().unwrap() - 5.0).abs() < 0.05
     );
 }
 
@@ -6635,29 +6637,27 @@ fn draw_image_frame_layers_and_legacy() {
     req.as_object_mut().unwrap().remove("fill_options");
     let auto = preview(&req);
     let over = auto["scan_options"]["overscan_mm"].as_f64().unwrap();
-    assert!(over > 0.);
-    assert_eq!(auto["width_mm"], 100.0);
-    assert_eq!(auto["height_mm"], 50.0);
+    assert!(over > 0. && auto["width_mm"] == 100.0 && auto["height_mm"] == 50.0);
     assert_eq!(auto["frame_mm"]["max_x"], 100.0 + 2.0 * over);
     assert!(auto["fit_note"].as_str().unwrap().contains("100.0 × 50.0"));
     req["origin"] = json!("center");
     let centered = preview(&req);
-    assert_eq!(centered["frame_mm"]["min_x"], -50.0);
-    assert_eq!(centered["frame_mm"]["max_x"], 50.0);
+    assert!(centered["frame_mm"]["min_x"] == -50.0 && centered["frame_mm"]["max_x"] == 50.0);
+    // 多图层自带 layers.raster_frame，省略顶层 image_frame 仍按原比例 100 × 50 mm
     req.as_object_mut().unwrap().remove("image_frame");
-    assert!(preview(&req).get("native_size").is_none());
+    let no_top = preview(&req);
+    assert!(
+        no_top["native_size"] == true && no_top["width_mm"] == 100.0 && no_top["height_mm"] == 50.0
+    );
     for mode in ["raster", "outline"] {
-        for key in ["width_mm", "height_mm", "plain", "legacy"] {
+        for key in ["width_mm", "height_mm", "legacy"] {
             let mut old = imported_draw_request(mode);
             old["image_data_url"] = json!(solid_black_png(432, 232));
             let frame = old.as_object_mut().unwrap().remove("image_frame").unwrap();
-            match key {
-                "plain" => {
-                    old["scene_json"] =
-                        json!({"elements":[{"type":"text","text":"MOSS"},{"type":"freedraw"}]})
-                }
-                "legacy" => {}
-                _ => old[key] = json!(if key == "width_mm" { 80 } else { 40 }),
+            if key == "legacy" {
+                old.as_object_mut().unwrap().remove("scene_json");
+            } else {
+                old[key] = json!(if key == "width_mm" { 80 } else { 40 });
             }
             let before = preview(&old);
             assert!(before.get("native_size").is_none());

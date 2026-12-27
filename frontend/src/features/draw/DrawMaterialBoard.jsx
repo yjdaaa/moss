@@ -229,7 +229,6 @@ export function DrawMaterialBoard({ api, material, boardState, onOpenMaterial })
         data-height-mm={formatBoardMm(board.heightMm)}
         data-locked={board.locked ? "true" : "false"}
         data-overflow={overflowing ? "true" : "false"}
-        data-uncertain={scale.uncertain ? "true" : "false"}
         className={`m-draw-board-surface${overflowing ? " is-overflow" : ""}${board.locked ? " is-locked" : ""}`}
         style={{ backgroundImage: `url(${look.texture})` }}
         aria-hidden="true"
@@ -268,7 +267,6 @@ export function DrawMaterialBoard({ api, material, boardState, onOpenMaterial })
             {board.locked ? <Lock size={13} aria-hidden="true" /> : <GripVertical size={13} aria-hidden="true" />}
             <span className="m-draw-board-label">{materialLabel} {sizeLabel}</span>
             {board.locked ? <span className="m-draw-board-lock-tag">已锁</span> : null}
-            {scale.uncertain ? <span id="draw-board-scale-note" className="m-draw-board-note">{scale.note}</span> : null}
           </button>
           <button
             id="draw-board-lock-btn"
