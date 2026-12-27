@@ -32,7 +32,7 @@ export const calculate = async (page) => {
   await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
   await page.getByTestId("make-primary-btn").filter({ hasText: "开始雕刻" }).waitFor();
 };
-const openTwinSheet = (page) => page.locator('[data-testid="device-entry-twin-sheet"]').click();
+const openTwinSheet = (page) => page.locator('[data-testid="device-entry-twin"]').click();
 /** 等顶栏显示机器已连上再按急停；不等的话测到的是“没连机器”那条路。 */
 const deviceConnected = (page) => page.getByText(/雕刻机已连接|正在雕刻/).first().waitFor({ timeout: 8_000 });
 

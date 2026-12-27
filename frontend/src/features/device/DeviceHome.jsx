@@ -48,7 +48,7 @@ function connectionChannelText(connectionStatus, activeJobs) {
 
 /**
  * 新「设备」首页（`/device`）：
- * 激光雕刻机连接与状态、雕刻机设置（移头 / 对位 / 记录）、小智（桌面端）、摄像头（可用环境）、立体看看（数字孪生）。
+ * 激光雕刻机连接与状态、雕刻机设置（移头 / 对位 / 记录）、小智（桌面端）、摄像头（可用环境）、立体看看。
  */
 export function DeviceHome({
   connectionStatus,
@@ -63,7 +63,6 @@ export function DeviceHome({
   homeData = null,
   onNavigate,
   onOpenConnection,
-  onOpenTwinSheet = null,
 }) {
   const phone = usePhoneLayout();
   return (
@@ -104,22 +103,12 @@ export function DeviceHome({
           ) : null}
           <Row
             tile={<Tile tone="teal" icon={<Box />} />}
-            title="数字孪生"
-            subtitle="在三维画面里查看机器、刀路与实时遥测"
+            title="立体看看"
+            subtitle="在三维画面里看机器、刀路和实时位置"
             chevron
             data-testid="device-entry-twin"
             onClick={() => onNavigate?.("/device/twin")}
           />
-          {typeof onOpenTwinSheet === "function" ? (
-            <Row
-              tile={<Tile tone="blue" icon={<Box />} />}
-              title="立体看看（最近作品）"
-              subtitle="快速打开三维弹层预览最近刀路"
-              chevron
-              data-testid="device-entry-twin-sheet"
-              onClick={onOpenTwinSheet}
-            />
-          ) : null}
         </Group>
       </div>
     </div>

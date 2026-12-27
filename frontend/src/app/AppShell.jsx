@@ -453,7 +453,6 @@ export function AppShell() {
           homeData={homeData}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
-          onOpenTwinSheet={openTwinWithLatest}
         />
       );
     }
