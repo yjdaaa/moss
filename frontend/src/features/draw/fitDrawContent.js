@@ -33,7 +33,7 @@ export function computeFitViewport({
 
   // 顶部留出工具条、状态条与板子外沿标签高度；底部留出撤销与缩放条高度。
   const padX = Math.min(36, width * 0.08);
-  const padTop = Math.min(104, height * 0.22);
+  const padTop = Math.min(138, height * 0.28);
   const padBottom = Math.min(76, height * 0.16);
   const availW = Math.max(width - padX * 2, width * 0.5);
   const availH = Math.max(height - padTop - padBottom, height * 0.45);
