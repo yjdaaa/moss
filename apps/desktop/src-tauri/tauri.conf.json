@@ -20,6 +20,7 @@
         "minWidth": 960,
         "minHeight": 640,
         "label": "main",
+        "dragDropEnabled": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-high-performance-gpu"
       }
     ],
