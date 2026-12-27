@@ -57,7 +57,7 @@ function AuthModalDialog({ onClose, onAuthenticated }) {
   };
 
   return (
-    <Sheet open layer="auth" size="sm" title="局域网访问配对认证" headerLeft={null}
+    <Sheet open layer="auth" size="sm" sensitive title="局域网访问配对认证" headerLeft={null}
       id="auth-modal" onClose={onClose} canClose={!busy} initialFocusRef={codeInputRef}
       className="m-tools-dialog"
       footer={

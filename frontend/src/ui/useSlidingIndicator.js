@@ -129,7 +129,6 @@ export function useSlidingIndicator({
   // activeKey 变化时按切换滑行；layoutSignature（选项增删/文案变动）变化但 activeKey 未变时直接到位
   useIsomorphicLayoutEffect(() => {
     sync(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeKey, layoutSignature]);
 
   // 监听容器、各子项尺寸变动、窗口缩放及字体加载完成：一律直接到位不滑

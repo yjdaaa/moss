@@ -1,14 +1,18 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, subscribe, trapTabTarget } from "./appDialog.js";
+import { estopPressCount } from "../shared/job/estopBus.js";
 import { useEstopAbandon } from "../shared/job/usePageEstop.js";
+import { notifyOverlayOpened, spawnOverlayGhost } from "./overlayGhost.js";
 import { Button } from "./controls/Button.jsx";
 import { Check, Field } from "./controls/Inputs.jsx";
 import { Warn } from "./controls/Display.jsx";
 import { OriginBadge } from "./OriginBadge.jsx";
 
 export { getTopmostModalContainer, isTopmostModalBackdrop } from "./modalStack.js";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const TONE_META = {
   info: { Icon: Info, cls: "" },
@@ -35,11 +39,29 @@ export function AppDialogHost() {
   const cancelRef = useRef(null);
   const checkRef = useRef(null);
   const inputRef = useRef(null);
+  const backdropRef = useRef(null);
   const dialogRef = useRef(null);
 
   useEffect(() => subscribe(setDialog), []);
   // 按下急停即放弃排队中等待确认的对话框（等同 Esc）；上一次的急停结果留着，直到新结果顶替
   useEstopAbandon(abandonDialogs);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!dialog) return undefined;
+    const openedAtEstopCount = estopPressCount();
+    notifyOverlayOpened();
+    const backdropEl = backdropRef.current;
+    const panelEl = dialogRef.current;
+    return () => {
+      spawnOverlayGhost({
+        backdropEl,
+        panelEl,
+        sensitive: false,
+        closedByEstop: false,
+        openedAtEstopCount,
+      });
+    };
+  }, [dialog]);
 
   useEffect(() => {
     if (!dialog) return undefined;
@@ -125,7 +147,7 @@ export function AppDialogHost() {
   const confirmVariant = dialog.danger || dialog.tone === "error" ? "danger" : "pri";
 
   const content = (
-    <div className="m-ui m-scrim m-scrim-over" data-modal-layer="dialog">
+    <div ref={backdropRef} className="m-ui m-scrim m-scrim-over" data-modal-layer="dialog">
       <div
         ref={dialogRef}
         tabIndex={-1}

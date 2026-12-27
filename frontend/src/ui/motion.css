@@ -110,3 +110,93 @@ html.is-phone .m-stepper-input {
   box-shadow: none;
 }
 
+/* ---------- 3. 弹层弹性打开（linear() 渐进增强，旧浏览器退回现有曲线）与收起影子 ---------- */
+:root {
+  --m-ease-spring-open: var(--m-ease);
+  --m-dur-spring-open: var(--m-dur-slow);
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    /* 对应 spring.js SPRING_PRESETS.open (ω=17, ζ=0.76, 460ms) 采样曲线 */
+    --m-ease-spring-open: linear(
+      0, 0.0318, 0.1077, 0.2087, 0.321, 0.4344, 0.5422, 0.6402, 0.7261, 0.799,
+      0.8592, 0.9074, 0.9449, 0.9731, 0.9935, 1.0075, 1.0165, 1.0216, 1.0237, 1.0239,
+      1.0226, 1.0205, 1.0179, 1.0152, 1.0125, 1.01, 1.0078, 1.0058, 1.0042, 1.0029, 1
+    );
+    --m-dur-spring-open: 0.46s;
+  }
+
+  .m-sheet,
+  .m-dlg {
+    animation: mSpringPopIn var(--m-dur-spring-open) var(--m-ease-spring-open);
+  }
+
+  html.is-phone .m-sheet,
+  html.is-phone .m-dlg {
+    animation: mSpringSheetUp var(--m-dur-spring-open) var(--m-ease-spring-open);
+  }
+}
+
+@keyframes mSpringPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.94);
+  }
+  32% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mSpringSheetUp {
+  from {
+    opacity: 0.4;
+    transform: translateY(28px);
+  }
+  35% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.m-ghost-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+
+.m-ghost-layer * {
+  pointer-events: none !important;
+}
+
+.m-ghost-bg {
+  position: absolute;
+  inset: 0;
+  background: var(--m-scrim);
+  will-change: opacity;
+}
+
+.m-ghost-panel {
+  position: fixed !important;
+  margin: 0 !important;
+  animation: none !important;
+  transition: none !important;
+  will-change: transform, opacity;
+}
+
+.m-ghost-media-fallback {
+  background: var(--m-pv);
+  display: block;
+}
+
+

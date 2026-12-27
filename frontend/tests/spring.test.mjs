@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SPRING_PRESETS, createSpring, prefersReducedMotion, stepSpring } from "../src/ui/spring.js";
 import { measureIndicatorBox } from "../src/ui/useSlidingIndicator.js";
+import {
+  containsSensitiveOverlayContent,
+  resolveGhostZIndex,
+  sanitizeGhostTree,
+} from "../src/ui/overlayGhost.js";
 
 function createFakeClock() {
   let now = 0;
@@ -177,4 +182,69 @@ test("measureIndicatorBox 精确抵消祖先缩放并累加滚动偏移", () => 
 
   assert.equal(measureIndicatorBox(container, { getBoundingClientRect: () => ({ width: 0, height: 0 }) }), null);
   assert.equal(measureIndicatorBox(container, null), null);
+});
+
+test("overlayGhost 层级封顶、敏感内容拦截与 DOM 清洗", () => {
+  // 层级不高于原弹层，永远低于顶栏急停 200
+  assert.equal(resolveGhostZIndex("115"), 115);
+  assert.equal(resolveGhostZIndex("150"), 150);
+  assert.equal(resolveGhostZIndex("9999"), 199);
+  assert.equal(resolveGhostZIndex("auto"), 115);
+
+  // 敏感内容识别（含显示密码后的 data-secret-input、RevealableKey、密钥总管）
+  assert.equal(containsSensitiveOverlayContent({
+    matches: () => false,
+    querySelector: (sel) => (sel.includes("data-secret-input") ? {} : null),
+  }), true);
+  assert.equal(containsSensitiveOverlayContent({
+    matches: () => false,
+    querySelector: () => null,
+  }), false);
+
+  // DOM 清洗：去 id / data-* / name / role / tabindex / 旧弹层类名，清空密码值，移出 script
+  const makeEl = (tag, attrs = {}, classes = [], children = []) => {
+    const attrMap = new Map(Object.entries(attrs));
+    const classSet = new Set(classes);
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      value: attrs.value ?? "",
+      removed: false,
+      children,
+      get attributes() {
+        return [...attrMap.entries()].map(([name, value]) => ({ name, value }));
+      },
+      getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+      removeAttribute: (k) => { attrMap.delete(k); },
+      classList: {
+        remove: (...names) => names.forEach((n) => classSet.delete(n)),
+        has: (n) => classSet.has(n),
+      },
+      remove: () => { el.removed = true; },
+      _attrs: attrMap,
+      _classes: classSet,
+    };
+    return el;
+  };
+
+  const pwdInput = makeEl("input", { id: "pwd", name: "api_key", type: "password", "data-testid": "k", value: "sk-secret", tabindex: "0" });
+  const scriptEl = makeEl("script", {});
+  const root = makeEl(
+    "div",
+    { id: "approval-card", "data-modal-layer": "sheet", "data-estop": "true", role: "dialog", "aria-modal": "true", tabindex: "-1" },
+    ["m-sheet", "m-scrim", "send-overlay", "show", "mat-modal-backdrop"],
+    [pwdInput, scriptEl],
+  );
+
+  sanitizeGhostTree(root);
+  assert.equal(root._attrs.size, 0, "根节点的 id / data-* / role / aria-* / tabindex 应全部剥除");
+  assert.equal(root._classes.has("m-sheet"), true, "保留视觉样式类");
+  assert.equal(root._classes.has("m-scrim"), false);
+  assert.equal(root._classes.has("send-overlay"), false);
+  assert.equal(root._classes.has("mat-modal-backdrop"), false);
+  assert.equal(pwdInput._attrs.has("id"), false);
+  assert.equal(pwdInput._attrs.has("name"), false);
+  assert.equal(pwdInput._attrs.has("data-testid"), false);
+  assert.equal(pwdInput.value, "", "密码值必须被彻底清空");
+  assert.equal(scriptEl.removed, true, "script 节点必须被移除");
 });

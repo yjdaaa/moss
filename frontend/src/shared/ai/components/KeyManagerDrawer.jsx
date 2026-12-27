@@ -118,6 +118,7 @@ function KeyManagerDrawerBody({
   return (
     <Sheet
       open
+      sensitive
       onClose={() => onClose?.()}
       title={km.effectiveAddMode ? "添加服务商" : "模型与密钥"}
       size="lg"

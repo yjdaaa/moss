@@ -241,6 +241,7 @@ export function AiGenerateModal({
     <Sheet
       open={open}
       active={active}
+      sensitive
       onClose={requestClose}
       title="AI 生图"
       size="md"

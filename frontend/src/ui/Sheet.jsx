@@ -1,12 +1,14 @@
-import React, { useEffect, useId, useRef } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { onEstopPressed } from "../shared/job/estopBus.js";
+import { estopPressCount, onEstopPressed } from "../shared/job/estopBus.js";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { isEscapeKeyEvent, isTopmostModalBackdrop } from "./modalStack.js";
+import { notifyOverlayOpened, spawnOverlayGhost } from "./overlayGhost.js";
 import { IconButton, LinkButton } from "./controls/Button.jsx";
 
 const cx = (...parts) => parts.filter(Boolean).join(" ");
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const SHEET_LAYER_VARS = {
   sheet: "var(--m-z-sheet)",
@@ -53,6 +55,7 @@ export function Sheet({
   initialFocusRef = null,
   layer = "sheet",
   abandonOnEstop = false,
+  sensitive = false,
   headerLeft = undefined,
   headerRight = undefined,
   closeLabel = "取消",
@@ -71,11 +74,34 @@ export function Sheet({
   const backdropPressRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const escapeCheckRef = useRef(escapeCheck);
+  const closedByEstopRef = useRef(false);
+  const latestVisRef = useRef({ open, active });
+  latestVisRef.current = { open, active };
 
   useEffect(() => {
     onCloseRef.current = onClose;
     escapeCheckRef.current = escapeCheck;
   });
+
+  useIsomorphicLayoutEffect(() => {
+    if (!open || !active) return undefined;
+    closedByEstopRef.current = false;
+    const openedAtEstopCount = estopPressCount();
+    notifyOverlayOpened();
+    const backdropEl = backdropRef.current;
+    const panelEl = dialogRef.current;
+    return () => {
+      // 仅因切页隐藏（open 仍为 true 且 active 变 false）时不产生收起影子
+      if (latestVisRef.current.open && !latestVisRef.current.active) return;
+      spawnOverlayGhost({
+        backdropEl,
+        panelEl,
+        sensitive,
+        closedByEstop: closedByEstopRef.current,
+        openedAtEstopCount,
+      });
+    };
+  }, [open, active, sensitive]);
 
   useModalFocusTrap({
     backdropRef,
@@ -108,6 +134,7 @@ export function Sheet({
   useEffect(() => {
     if (!open || !abandonOnEstop) return undefined;
     return onEstopPressed(() => {
+      closedByEstopRef.current = true;
       onCloseRef.current?.("estop");
     });
   }, [open, abandonOnEstop]);
@@ -153,6 +180,7 @@ export function Sheet({
       ref={backdropRef}
       className="m-ui m-scrim"
       data-modal-layer="sheet"
+      data-sensitive-overlay={sensitive ? "true" : undefined}
       hidden={!active || undefined}
       style={{ zIndex }}
       {...(backdropProps || {})}
