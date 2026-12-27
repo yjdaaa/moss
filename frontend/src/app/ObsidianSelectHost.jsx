@@ -89,6 +89,7 @@ export function ObsidianSelectHost() {
   const [menu, setMenu] = useState(null);
   const popoverRef = useRef(null);
   const activeSelectRef = useRef(null);
+  const lastPointerRef = useRef({ x: null, y: null });
   const hostPage = useContext(HostPageContext);
 
   // 换了页面，下拉框所在的画板或弹窗已经看不见，菜单不能留在别的页面上
@@ -398,7 +399,12 @@ export function ObsidianSelectHost() {
                 disabled={opt.disabled}
                 title={opt.label}
                 className={`m-select-option ob-select-option${selected ? " is-selected" : ""}${active ? " is-active" : ""}`}
-                onMouseEnter={() => setMenu((prev) => (prev ? { ...prev, activeIndex: idx } : prev))}
+                onMouseMove={(e) => {
+                  const last = lastPointerRef.current;
+                  if (last.x === e.clientX && last.y === e.clientY) return;
+                  lastPointerRef.current = { x: e.clientX, y: e.clientY };
+                  setMenu((prev) => (prev && prev.activeIndex !== idx ? { ...prev, activeIndex: idx } : prev));
+                }}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();

@@ -82,11 +82,11 @@ export function Chip({
 
 const TILE_TONES = new Set(["blue", "orange", "indigo", "green", "teal", "red", "gray"]);
 
-export function Tile({ tone = "gray", size = "md", icon = null, className = "", children = null, ...rest }) {
+export function Tile({ tone = "gray", size = "md", status = false, icon = null, className = "", children = null, ...rest }) {
   const resolvedTone = TILE_TONES.has(tone) ? tone : "gray";
   return (
     <span
-      className={cx("m-tile", `m-tile-${resolvedTone}`, size === "lg" && "m-tile-lg", className)}
+      className={cx("m-tile", `m-tile-${resolvedTone}`, size === "lg" && "m-tile-lg", status && "m-tile-status", className)}
       aria-hidden="true"
       {...rest}
     >

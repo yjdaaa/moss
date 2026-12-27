@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Folder, Layers, Plus, SlidersHorizontal } from "lucide-react";
+import { Folder, FolderInput, Layers, Plus, SlidersHorizontal } from "lucide-react";
 import { LIBRARY_NOT_READY_REASON } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import {
@@ -9,6 +9,8 @@ import {
   Field,
   Group,
   Row,
+  SplitNavItem,
+  SplitNavList,
   Swatch,
   Tile,
   Warn,
@@ -21,14 +23,19 @@ import { useMaterialLibrary } from "./useMaterialLibrary.js";
 import "./materials.css";
 
 /**
- * 材料列表页（对标原型 mat.html）：
- * - 展示真实材料小样图、厚度与真实来源（这台机器试过 / 通用推荐 / 没试过）；
- * - 支持按名称和别名搜索、添加（含借用相近材料参数）、导入（先展示差异确认后再写）与导出；
+ * 材料列表页：
+ * - 单列模式（手机、窄窗及组件廊）：完整分组列表；
+ * - 两栏左栏模式（`splitSidebar`）：搜索框、46 px 真实材质小图列表、添加、导入导出、让它刻得更准；
  * - 没读到真实材料库时，新建与导入停用，只给重试，绝不冒充材料库为空。
  */
 export function MaterialsPage({
   connectionStatus = null,
   hidePageTitle = false,
+  splitSidebar = false,
+  activeMaterial = "",
+  activeFix = false,
+  addSheetOpen = undefined,
+  onAddSheetOpenChange = null,
   onSelectMaterial = null,
   onStartTestBurn = null,
   onOpenFineCalibration = null,
@@ -46,7 +53,12 @@ export function MaterialsPage({
   });
   const library = externalLibrary || internalLibrary;
 
-  const [addOpen, setAddOpen] = useState(false);
+  const [innerAddOpen, setInnerAddOpen] = useState(false);
+  const addOpen = addSheetOpen !== undefined ? Boolean(addSheetOpen) : innerAddOpen;
+  const setAddOpen = (next) => {
+    if (addSheetOpen === undefined) setInnerAddOpen(next);
+    onAddSheetOpenChange?.(next);
+  };
   const [ioOpen, setIoOpen] = useState(false);
 
   const {
@@ -66,6 +78,158 @@ export function MaterialsPage({
   } = library;
 
   const totalCount = Object.keys(materials || {}).length;
+
+  const sheets = (
+    <>
+      <AddMaterialSheet
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        materials={materials}
+        libraryReady={ready}
+        readOnly={readOnly}
+        onCreated={({ name }) => {
+          void reload({ material: name });
+          onSelectMaterial?.(name);
+        }}
+        onStartTestBurn={onStartTestBurn}
+      />
+
+      <MaterialIoSheet
+        open={ioOpen}
+        onClose={() => setIoOpen(false)}
+        materials={materials}
+        libraryReady={ready}
+        readOnly={readOnly}
+        onExport={exportLibrary}
+        onCommitImport={commitImportLibrary}
+      />
+    </>
+  );
+
+  if (splitSidebar) {
+    return (
+      <div
+        className="m-mat-side"
+        data-testid="materials-page"
+        data-library-ready={ready ? "true" : "false"}
+      >
+        <div className="m-mat-side-search">
+          <Field
+            type="search"
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="找材料，比如松木、皮革"
+            aria-label="找材料"
+            data-testid="materials-search-input"
+          />
+        </div>
+
+        {readOnly ? (
+          <div className="m-mat-side-banner">
+            <Warn tone="info" data-testid="materials-readonly-note">
+              当前为只读连接：添加或修改请在电脑上进行。
+            </Warn>
+          </div>
+        ) : null}
+
+        {error ? (
+          <div className="m-mat-side-banner">
+            <Warn
+              tone="error"
+              title="材料库没读到"
+              data-testid="materials-load-error"
+              action={
+                <Button
+                  variant="sec"
+                  size="sm"
+                  busy={retrying}
+                  onClick={() => void retry()}
+                  data-testid="materials-load-retry"
+                >
+                  重试
+                </Button>
+              }
+            >
+              {error}。读到之前停用新建和导入。
+            </Warn>
+          </div>
+        ) : null}
+
+        {machine.machinesError ? (
+          <div className="m-mat-side-banner">
+            <Warn tone="warn">{machine.machinesError}</Warn>
+          </div>
+        ) : null}
+
+        <SplitNavList label="材料列表" data-testid="materials-list-group">
+          {!ready && !loaded && !error ? (
+            <p className="m-mat-side-note" role="status">正在读取材料库…</p>
+          ) : error ? (
+            <p className="m-mat-side-note">暂时读不到材料列表，请点上方重试。</p>
+          ) : totalCount === 0 ? (
+            <p className="m-mat-side-note">还没有材料</p>
+          ) : filteredMaterials.length === 0 ? (
+            <div className="m-mat-side-empty">
+              <p className="m-mat-side-note">没找到「{searchQuery.trim()}」</p>
+              <Button variant="sec" size="sm" onClick={() => setSearchQuery("")}>
+                清空搜索
+              </Button>
+            </div>
+          ) : (
+            filteredMaterials.map((matName) => {
+              const matObj = materials[matName];
+              const look = materialLook(matName);
+              const source = resolveMaterialListSource(matName, matObj, machine.registeredMachine);
+              return (
+                <SplitNavItem
+                  key={matName}
+                  swatch={look.swatch}
+                  title={matName}
+                  subtitle={formatThicknessSummary(matObj)}
+                  active={!activeFix && activeMaterial === matName}
+                  onClick={() => onSelectMaterial?.(matName)}
+                  data-testid="material-item"
+                  data-material-name={matName}
+                  data-material-source={source.kind}
+                />
+              );
+            })
+          )}
+
+          <div className="m-split-hr" />
+
+          <SplitNavItem
+            plain
+            icon={<Plus />}
+            title="添加一种材料"
+            disabled={!ready || readOnly}
+            aria-description={!ready ? LIBRARY_NOT_READY_REASON : readOnly ? "只读端不可添加材料" : undefined}
+            onClick={() => setAddOpen(true)}
+            data-testid="materials-add-btn"
+          />
+          <SplitNavItem
+            plain
+            icon={<FolderInput />}
+            title="导入、导出材料库"
+            onClick={() => setIoOpen(true)}
+            data-testid="materials-io-btn"
+          />
+          {onOpenFineCalibration ? (
+            <SplitNavItem
+              plain
+              icon={<SlidersHorizontal />}
+              title="让它刻得更准"
+              active={activeFix}
+              onClick={onOpenFineCalibration}
+              data-testid="materials-fine-cal-btn"
+            />
+          ) : null}
+        </SplitNavList>
+
+        {sheets}
+      </div>
+    );
+  }
 
   return (
     <div className="m-mat-page" data-testid="materials-page" data-library-ready={ready ? "true" : "false"}>
@@ -195,7 +359,7 @@ export function MaterialsPage({
 
       <Group>
         <Row
-          tile={<Tile tone="green" icon={<Plus />} />}
+          tile={<Tile tone="gray" icon={<Plus />} />}
           title="添加一种材料"
           subtitle="只要名字和厚度，功率不知道也没关系"
           chevron
@@ -214,7 +378,7 @@ export function MaterialsPage({
         />
         {onOpenFineCalibration ? (
           <Row
-            tile={<Tile tone="indigo" icon={<SlidersHorizontal />} />}
+            tile={<Tile tone="gray" icon={<SlidersHorizontal />} />}
             title="让它刻得更准"
             subtitle="边缘发毛、两头黑点、切下来偏小，按毛病找"
             chevron
@@ -224,28 +388,7 @@ export function MaterialsPage({
         ) : null}
       </Group>
 
-      <AddMaterialSheet
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        materials={materials}
-        libraryReady={ready}
-        readOnly={readOnly}
-        onCreated={({ name }) => {
-          void reload({ material: name });
-          onSelectMaterial?.(name);
-        }}
-        onStartTestBurn={onStartTestBurn}
-      />
-
-      <MaterialIoSheet
-        open={ioOpen}
-        onClose={() => setIoOpen(false)}
-        materials={materials}
-        libraryReady={ready}
-        readOnly={readOnly}
-        onExport={exportLibrary}
-        onCommitImport={commitImportLibrary}
-      />
+      {sheets}
     </div>
   );
 }

@@ -77,7 +77,6 @@ try {
   await page.getByTestId("material-recipe-sheet").getByText("77.7%", { exact: true }).waitFor();
   assert.equal(await save.isEnabled(), true);
   await page.keyboard.press("Escape");
-  await page.getByTestId("material-detail-back").click();
   await lab.getByTestId("materials-fine-cal-btn").click();
   await page.getByTestId("fine-cal-page").waitFor();
   assert.equal(await page.locator('[data-testid^="fine-cal-item-"]').count(), 6);

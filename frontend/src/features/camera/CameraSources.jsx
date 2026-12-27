@@ -1,11 +1,13 @@
 import React from "react";
 import { ArrowUpRight, Lock, Radio } from "lucide-react";
 import { Button, CardBlock, Pill, Row } from "../../ui/index.js";
-import { USB_FPS_PRESETS, USB_RESOLUTION_PRESETS } from "./cameraState.js";
+import { CAMERA_SOURCE_MJPEG, CAMERA_SOURCE_USB, USB_FPS_PRESETS, USB_RESOLUTION_PRESETS } from "./cameraState.js";
 import { requestVoiceGoto } from "../../shared/lib/voiceRoutePaths.js";
 import { NetworkCameraSettings } from "./NetworkCameraSettings.jsx";
 
 export function CameraSources({
+  embedded = false,
+  part = "all",
   showSourceTabs,
   availableSources,
   SOURCE_TAB_META,
@@ -28,9 +30,62 @@ export function CameraSources({
   setActionError,
   TONE_MAP,
 }) {
+  const sourceSubtitle = (srcKey) => {
+    if (srcKey === CAMERA_SOURCE_USB) return usbStatusPill.label;
+    if (srcKey === CAMERA_SOURCE_MJPEG) {
+      return mjpeg.isStreaming || mjpeg.isConnecting || mjpeg.isReconnecting
+        ? mjpegStatusPill.label
+        : (mjpegCaps.canWatchShare ? "观看电脑分享画面" : "用闲置手机当摄像头");
+    }
+    return xiaozhi.view.devices.length > 0
+      ? `${xiaozhi.view.devices.length} 台已允许`
+      : "让小智看一眼材料";
+  };
+
+  if (part === "tabs") {
+    if (!showSourceTabs) return null;
+    return (
+      <div
+        className="m-split-cards m-camera-source-cards"
+        id="camera-source-tabs"
+        data-count={availableSources.length}
+        role="tablist"
+        aria-label="视频源"
+      >
+        {availableSources.map((srcKey) => {
+          const meta = SOURCE_TAB_META[srcKey];
+          const Icon = meta.Icon;
+          const activeTab = effectiveSource === srcKey;
+          return (
+            <button
+              key={srcKey}
+              type="button"
+              role="tab"
+              id={meta.id}
+              aria-selected={activeTab}
+              aria-controls={meta.panelId}
+              tabIndex={activeTab ? 0 : -1}
+              className={`m-split-card-btn${activeTab ? " is-active" : ""}`}
+              onClick={() => handleSelectSource(srcKey)}
+              onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
+            >
+              <span className="m-split-card-ic" aria-hidden="true">
+                <Icon />
+              </span>
+              <b className="m-split-card-title">{meta.label}</b>
+              <span className="m-split-card-sub">{sourceSubtitle(srcKey)}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const renderInlineTabs = part !== "panel" && !embedded && showSourceTabs;
+
   return (
     <>
-      {showSourceTabs ? (
+      {renderInlineTabs ? (
         <div className="m-camera-tabs-wrap">
           <div
             className="m-camera-tabs"

@@ -148,3 +148,110 @@ test("extractWorkThumbPath：画板作品优先取 path_preview_file，文字/�
     "text-1.png",
   );
 });
+
+test("resolveHomeJobTint：木头偏暖、金属/亚克力偏冷、材料未知用中性色", async () => {
+  const { resolveHomeJobTint } = await ssrLoadModule("/src/features/home/homeState.js");
+  assert.equal(resolveHomeJobTint("椴木"), "wood");
+  assert.equal(resolveHomeJobTint("竹片"), "wood");
+  assert.equal(resolveHomeJobTint("胡桃木"), "wood-deep");
+  assert.equal(resolveHomeJobTint("植鞣皮革"), "wood-deep");
+  assert.equal(resolveHomeJobTint("透明亚克力"), "acrylic");
+  assert.equal(resolveHomeJobTint("阳极氧化铝"), "metal");
+  assert.equal(resolveHomeJobTint("不锈钢"), "metal");
+  assert.equal(resolveHomeJobTint(""), "neutral");
+  assert.equal(resolveHomeJobTint(null), "neutral");
+  assert.equal(resolveHomeJobTint("自定义未知材料"), "neutral");
+});
+
+test("canTuneHomeJob：与任务面板一致，仅流式进行中且非未知/非走边框/非 SD 脱机可用", async () => {
+  const { canTuneHomeJob } = await ssrLoadModule("/src/features/home/homeState.js");
+  const base = {
+    jobId: "job-1",
+    workflowId: "wf-1",
+    framing: false,
+    stateUnknown: false,
+    canCancel: true,
+    mode: "网络",
+    target: "192.0.2.10:23",
+  };
+  assert.equal(canTuneHomeJob(base, { mode: "network" }, false), true);
+  assert.equal(canTuneHomeJob(base, { mode: "sd_offline" }, false), false);
+  assert.equal(canTuneHomeJob(base, { mode: "network" }, true), false);
+  assert.equal(canTuneHomeJob({ ...base, framing: true }, null, false), false);
+  assert.equal(canTuneHomeJob({ ...base, canCancel: false }, null, false), false);
+  assert.equal(canTuneHomeJob({ ...base, mode: "" }, null, false), false);
+  assert.equal(canTuneHomeJob({ ...base, stateUnknown: true }, null, false), false);
+});
+
+test("buildHomeRunItems 与 resolveHomeRunHeading：严格区分单台、多台、待停稳+在刻、走边框、外部占用、发送中与断线", async () => {
+  const { buildHomeRunItems, resolveHomeRunHeading } = await ssrLoadModule("/src/features/home/homeState.js");
+
+  // 空闲态
+  assert.deepEqual(buildHomeRunItems({}), []);
+  assert.equal(resolveHomeRunHeading([]), "想刻点什么？");
+
+  // 仅待确认停稳（stateUnknown）：由红色 halt 横幅负责，不出大卡片
+  const haltOnly = buildHomeRunItems({
+    jobs: [{ jobId: "job-h", workflowId: "wf-h", stateUnknown: true }],
+  });
+  assert.deepEqual(haltOnly, []);
+
+  // 待确认停稳 + 另一台在刻：只把在刻那台放进大卡片
+  const mixed = buildHomeRunItems({
+    jobs: [
+      { jobId: "job-h", workflowId: "wf-h", stateUnknown: true },
+      { jobId: "job-r", workflowId: "wf-r", stateUnknown: false, target: "192.0.2.11:23", canCancel: true },
+    ],
+    resolveMachineName: (t) => (t === "192.0.2.11:23" ? "二号机" : ""),
+  });
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].kind, "job");
+  assert.equal(mixed[0].view.jobId, "job-r");
+  assert.equal(mixed[0].machineName, "二号机");
+  assert.equal(resolveHomeRunHeading(mixed), "正在雕刻");
+
+  // 走边框
+  const framing = buildHomeRunItems({
+    jobs: [{ jobId: "framing-1", workflowId: "framing-1", framing: true, stateUnknown: false }],
+  });
+  assert.equal(resolveHomeRunHeading(framing), "正在走边框");
+
+  // 单步动作和断线都不能写成“正在雕刻”
+  assert.equal(resolveHomeRunHeading(buildHomeRunItems({ jobs: [{ jobId: "job-jog", stateUnknown: false }] })), "机器正在动");
+  assert.equal(resolveHomeRunHeading(buildHomeRunItems({ jobs: [{ jobId: "job-r", workflowId: "wf-r" }], stale: true })), "机器状态未知");
+
+  // 外部程序占用（Alarm 不出外部大卡片，Run 出外部大卡片且不编造百分比）
+  assert.deepEqual(buildHomeRunItems({ external: { state: "Alarm", label_zh: "报警" } }), []);
+  const extNoSd = buildHomeRunItems({
+    external: { state: "Run", label_zh: "正在运行", target_key: "network:192.0.2.10:23" },
+  });
+  assert.equal(extNoSd.length, 1);
+  assert.equal(extNoSd[0].kind, "external");
+  assert.equal(extNoSd[0].sdPercent, null);
+  assert.equal(resolveHomeRunHeading(extNoSd), "激光机忙碌中");
+
+  const extSd = buildHomeRunItems({
+    external: { state: "Run", label_zh: "SD 脱机雕刻", sd_percent: 48.6, target_key: "network:192.0.2.10:23" },
+  });
+  assert.equal(extSd[0].sdPercent, 49);
+
+  // 发送中（刚开始还没编号，无 total_lines 时 percent 为 null，绝不编假数字）
+  const sendingNoTotal = buildHomeRunItems({
+    tracking: ["track-1"],
+    send: { isJobActive: true, activeWorkflowId: "", sendProgress: { lines_sent: 0, total_lines: 0 } },
+  });
+  assert.equal(sendingNoTotal.length, 1);
+  assert.equal(sendingNoTotal[0].kind, "sending");
+  assert.equal(sendingNoTotal[0].percent, null);
+  assert.equal(resolveHomeRunHeading(sendingNoTotal), "正在发送");
+
+  // 断线失联（lostSend）：标记 stale=true
+  const lost = buildHomeRunItems({
+    lostSend: true,
+    stale: true,
+    send: { activeWorkflowId: "wf-lost", pollSafetyNotice: "连接断开" },
+  });
+  assert.equal(lost.length, 1);
+  assert.equal(lost[0].kind, "lost-send");
+  assert.equal(lost[0].stale, true);
+});

@@ -27,7 +27,7 @@
 
 .m-voice-notice {
   margin: 10px 16px 0;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   color: var(--m-muted);
 }
 
@@ -62,6 +62,15 @@
   width: 100%;
   max-width: var(--m-w-page);
   margin: 0 auto;
+}
+
+.m-voice-models-inner.is-embedded {
+  max-width: 820px;
+  margin: 0;
+}
+
+.m-voice-more-group {
+  margin-top: 18px;
 }
 
 .m-voice-stack {

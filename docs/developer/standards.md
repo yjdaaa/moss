@@ -51,6 +51,24 @@
 - `node scripts/find-code.mjs <关键词…>`：大小写不敏感、多词同时匹配（中文可匹配契约标题与说明），输出后端处理函数、前端调用方、契约章节、相关测试与所属模块 `AGENTS.md` 的 `文件:行号`（默认最多 10 条，可加 `--type http|tauri|mcp` 缩小范围，无命中时提示 3 个近似名称）。
 - `node scripts/find-code.mjs --list [http|tauri|mcp|modules]`：按类别单行罗列全部条目或模块职责；加 `--json` 输出等价 JSON；`--check` 仅报告源码与契约文档之间的双向缺漏（退出码恒为 0）。
 
+## AI 改模块前的规则检查
+
+[Claude Code](https://code.claude.com/docs/en/hooks)、[Codex](https://developers.openai.com/codex/hooks) 和 [Antigravity](https://antigravity.google/docs/hooks) 的项目级 PreToolUse 都调用 `scripts/agent-hooks/module-rules.mjs`（需 Node 和 Git）。编辑、补丁或明确写文件的命令涉及模块时，检查当前会话记录中的读规则动作（含 Claude 自动加载）。没有读过就合并拦一次，给出各模块 AGENTS.md 全文，看完按规则重试即可。不修改命令、不批准操作。读命令、模块外、规则文件本身和无法判断的写法放行。对话记录缺失时按未读处理，连会话编号和记录路径都没有、解析或执行出错时放行。复杂 shell、变量路径和对话格式变化可能造成漏判或误判。
+
+按完整 JSONL 行分块扫描，目标模块都已读时提前结束，不设 128 MiB 文件上限。Codex 认成功完成的 `CommandExecution`，按该命令的工作目录解析路径。Antigravity 认 `tool_calls` 中的 `read_file` 和 `run_command`，兼容普通和二次 JSON 编码的参数。仅在任务书、搜索结果中出现路径不算读过。
+
+跨工作树写入按目标检出的模块清单取规则，Git 公共目录相同的工作树按模块共享已读状态。已移除的工作树无法再核实归属，其历史读取可能不计入。旧检出缺少脚本时静默放行，不产生记录。
+
+运行 `node scripts/agent-hooks/report.mjs --days 7`（默认 7 天）查看各家运行、漏读、错误和最近时间。只读等无需检查的调用也计运行次数。某家在统计期内漏读至少 5 次且没有涉及模块的已读放行时，报告会提示排查对话记录格式。各工作树共用 Git 公共目录下的 `moss-agent-hooks/log.jsonl`，仅记时间、来源、会话编号、模块及结果，超过 2 MiB 保留最近约一半。单独按会话散列保存拦过的模块名，轮转后重试仍放行。未启动或无法写日志的钩子不会留下记录。
+
+报告还会只读核对本机的会话记录。Codex 扫描 `~/.codex`、`$CODEX_HOME` 和 `~/.kettu/agents/codex~*` 的 `sessions` 与 `archived_sessions`，Claude 扫描 `~/.claude/projects`，Antigravity 扫描 `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`。只在运行报告时扫描，按文件修改时间预筛，再按块读执行事件。按钩子使用的会话编号合并恢复和子会话。
+
+“无钩子记录”列出实际执行过匹配工具、但没有任何钩子记录的会话编号和 UTC 开始时间。只统计报告期内、该客户端首条保留日志之后开始的会话。与首个有记录的会话同时进行、在首条日志后执行过工具的较早会话单列为“启用交界待核对”。两项都排除早于整个保留日志的会话。现存检出按 Git 公共目录核对，已删除工作树按主检出旁的 `<仓库名>-worktrees` 目录推断并标注，归属不明的只计数。旧分支没有脚本、临时关闭或写日志失败都可能造成无记录。
+
+Codex 0.180 在受信任项目内输入 `/hooks`，方向键选 `PreToolUse` 并回车，选中运行 `module-rules.mjs` 的条目，核对来源和命令后在该条目按 `t` 信任（事件列表页的 `t` 会信任全部）。已信任条目可用空格切换启用状态。用户信任记录在 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）的 `hooks.state` 下，按条目保存 `trusted_hash`。定义变化后重新审阅。链接工作树可能从主检出加载配置，以列表显示的来源为准，命令从当前工作树找脚本。
+
+临时关闭可在启动客户端前设置环境变量 `MOSS_AGENT_HOOKS_OFF=1`，取消变量并重新启动即可恢复。此开关只跳过本检查和记录。
+
 ## 代码约定
 
 - 新增或删除激光 MCP 工具：同步 `ToolCatalog`（`LASER_TOOLS` / `DESKTOP_TOOLS`）、`dispatch_tool_call_with`、`laser-contracts` 参数结构与 `risk.rs::tool_risk` 分级、`tests/golden/mcp_tools.json` 及 `moss-voice-server/src/jev.rs::groups_of_builtin_tool` 粗筛归组。

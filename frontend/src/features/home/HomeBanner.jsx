@@ -5,7 +5,6 @@ import {
   ChevronRight,
   ChevronUp,
   OctagonAlert,
-  Activity,
   Wifi,
   Wind,
   X,
@@ -385,8 +384,7 @@ export function HomeBanner({
   onDismissDone,
 }) {
   const [expanded, setExpanded] = useState(false);
-  const run = banners?.run;
-  if (!banners?.primary && !run) return null;
+  if (!banners?.primary) return null;
 
   const rest = banners.rest || [];
   const sharedProps = {
@@ -406,25 +404,6 @@ export function HomeBanner({
 
   return (
     <div className="m-banner-wrap" data-testid="home-banner-stack">
-      {run && (
-        <button type="button" className="m-banner m-banner-draft m-run-banner" data-testid="home-run" onClick={run.open}>
-          {run.work ? (
-            <span className="m-banner-cover-sm">
-              <WorkCover
-                thumbPath={run.work.thumbPath}
-                material={run.work.material}
-                name={run.work.name}
-                sourceType={run.work.sourceType}
-              />
-            </span>
-          ) : <Tile tone="blue" size="lg" icon={<Activity />} />}
-          <span className="m-banner-body">
-            <b className="m-banner-title">{run.title}</b>
-            <small className="m-banner-sub">{run.detail}</small>
-          </span>
-          <ChevronRight className="m-chev" aria-hidden="true" />
-        </button>
-      )}
       <BannerItem banner={banners.primary} {...sharedProps} />
       {rest.length > 0 ? (
         <div className="m-banner-more-row">

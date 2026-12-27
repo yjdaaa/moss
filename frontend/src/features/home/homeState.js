@@ -1,5 +1,6 @@
 import { canResumeJob, sendProgressFromResult } from "../../shared/job/estopResumeState.js";
 import { materialLook } from "../../materials/materialLook.js";
+import { resolveLiveOverrideTarget } from "../../shared/device/registrationState.js";
 
 /** 总则第 18 条：「最近刻过」后端筛选请求体。 */
 export const RECENT_WORKS_REQUEST = Object.freeze({
@@ -387,4 +388,144 @@ export function resolveHomeBanners({
     rest: items.slice(1),
     all: items,
   };
+}
+
+const HOME_TINT_RULES = Object.freeze([
+  ["wood-deep", /胡桃|walnut|黑檀|紫檀|鸡翅|柚木|teak|樱桃|cherry|红木|花梨|桃花心|mahogany|皮|leather|suede/i],
+  ["wood", /椴木|松木|杨木|桦木|木|竹|软木|纸|卡片|basswood|plywood|wood|pine|mdf|bamboo|cork|cardboard|paper|kraft/i],
+  ["acrylic", /亚克力|有机玻璃|玻璃|acrylic|plexi|pmma|glass/i],
+  ["metal", /氧化|铝|钢|铁|金属|铜|钛|anodi[sz]ed|alumini?um|steel|metal|brass|titanium/i],
+]);
+
+/**
+ * 首页正在雕刻大卡片的背景色分类：
+ * - 木头/竹/软木/纸/皮偏暖；
+ * - 金属/亚克力偏冷；
+ * - 材料为空或认不出时用中性色，绝不硬套木色。
+ */
+export function resolveHomeJobTint(material) {
+  const text = typeof material === "string" ? material.trim() : "";
+  if (!text) return "neutral";
+  return HOME_TINT_RULES.find(([, pattern]) => pattern.test(text))?.[0] ?? "neutral";
+}
+
+/**
+ * 与任务面板 RunJob 保持完全一致的“微调”可用条件：
+ * 仅正在流式发送且非状态未知、非走边框、非 SD 脱机、且可解析到原任务通道时可用。
+ */
+export function canTuneHomeJob(view, progress = null, stale = false) {
+  if (stale || !view || view.framing || view.stateUnknown || !view.canCancel || !view.mode) {
+    return false;
+  }
+  if (progress?.mode === "sd_offline") return false;
+  const target = resolveLiveOverrideTarget({
+    activeJobs: [view],
+    currentWorkflow: view,
+    requireWorkflowMatch: true,
+  });
+  return Boolean(target);
+}
+
+/**
+ * 将 `useRunPanel` 提供的实时运行态整理为首页大卡片条目：
+ * - `stateUnknown` 交由顶部的红色停稳横幅处理，不混进正在雕刻大卡片；
+ * - 外部状态为 `Alarm` 交由红色报警横幅处理，不重复渲染外部占用大卡片；
+ * - 轮询失败（stale）或 lostSend 时保留停止入口但绝不显示旧百分比。
+ */
+export function buildHomeRunItems({
+  jobs = [],
+  external = null,
+  stale = false,
+  lostSend = false,
+  send = null,
+  tracking = [],
+  workFor = null,
+  resolveMachineName = null,
+  recentWorks = [],
+} = {}) {
+  const activeList = Array.isArray(jobs) ? jobs.filter((j) => j && !j.stateUnknown) : [];
+  const findRecentCard = (workflowId) => {
+    if (!workflowId || !Array.isArray(recentWorks)) return null;
+    const hit = recentWorks.find((w) => w?.workflow_id === workflowId);
+    return hit ? formatWorkCard(hit) : null;
+  };
+  const machineOf = (target) => (typeof resolveMachineName === "function" ? resolveMachineName(target) : "");
+
+  if (activeList.length > 0) {
+    return activeList.map((view) => {
+      const work = typeof workFor === "function" ? workFor(view) : findRecentCard(view.workflowId);
+      const current = Boolean(send?.activeWorkflowId && send.activeWorkflowId === view.workflowId && send.isJobActive);
+      const progress = current ? send.sendProgress : work?.workflow?.send_result || null;
+      return {
+        kind: "job",
+        key: view.jobId || view.workflowId || `job-${view.target || "unknown"}`,
+        view,
+        work,
+        progress,
+        machineName: machineOf(view.target),
+        stale: Boolean(stale),
+      };
+    });
+  }
+
+  if (lostSend && send?.activeWorkflowId) {
+    const work = findRecentCard(send.activeWorkflowId);
+    return [{
+      kind: "lost-send",
+      key: `lost:${send.activeWorkflowId}`,
+      workflowId: send.activeWorkflowId,
+      work,
+      machineName: machineOf(send.sendProgress?.target || ""),
+      target: send.sendProgress?.target || "",
+      notice: send.pollSafetyNotice || "状态未知，机器可能仍在运行，请到现场确认",
+      stale: true,
+    }];
+  }
+
+  if (external && external.state !== "Alarm") {
+    const sdPercent = Number.isFinite(external.sd_percent)
+      ? Math.max(0, Math.min(100, Math.round(external.sd_percent)))
+      : null;
+    return [{
+      kind: "external",
+      key: `ext:${external.target_key || external.state || "busy"}`,
+      external,
+      machineName: machineOf(external.target_key),
+      sdPercent,
+      stale: false,
+    }];
+  }
+
+  if ((Array.isArray(tracking) && tracking.length > 0) || send?.isJobActive) {
+    const wfId = send?.activeWorkflowId || "";
+    const work = findRecentCard(wfId);
+    const prog = send?.sendProgress || null;
+    const total = Number(prog?.total_lines) || 0;
+    const sent = Number(prog?.lines_sent) || 0;
+    const percent = !stale && total > 0 ? Math.max(0, Math.min(100, Math.floor((sent / total) * 100))) : null;
+    return [{
+      kind: "sending",
+      key: `sending:${wfId || tracking[0] || "pending"}`,
+      workflowId: wfId,
+      work,
+      progress: prog,
+      machineName: machineOf(prog?.target || ""),
+      target: prog?.target || "",
+      percent,
+      stale: Boolean(stale),
+    }];
+  }
+
+  return [];
+}
+
+/** 电脑端首页标题：无在刻任务时问“想刻点什么？”，有任务时如实反映任务类型。 */
+export function resolveHomeRunHeading(items) {
+  if (!Array.isArray(items) || items.length === 0) return "想刻点什么？";
+  if (items.every((item) => item.stale)) return "机器状态未知";
+  if (items.every((item) => item.kind === "job" && item.view?.framing)) return "正在走边框";
+  if (items.every((item) => item.kind === "job" && !item.view?.framing && !item.view?.workflowId)) return "机器正在动";
+  if (items.length === 1 && items[0].kind === "external") return "激光机忙碌中";
+  if (items.length === 1 && items[0].kind === "sending") return "正在发送";
+  return "正在雕刻";
 }

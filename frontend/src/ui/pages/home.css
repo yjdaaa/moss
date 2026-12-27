@@ -3,6 +3,12 @@
    颜色全部引用 --m-* 令牌，字号 --m-fs-*，圆角 --m-r-*，不使用 backdrop-filter。
    ============================================================ */
 
+/* 电脑端首页与全部作品页放宽到 1240，对齐入口与四列作品图 */
+html:not(.is-phone) [data-page="home"] .m-page-in.is-wide,
+html:not(.is-phone) [data-page="works"] .m-page-in.is-wide {
+  max-width: 1240px;
+}
+
 /* ---------- 顶部状态横条 ---------- */
 .m-banner-wrap {
   margin-bottom: var(--m-head-gap);
@@ -166,7 +172,7 @@ html:not(.is-phone) .m-makes.is-large {
   flex-direction: column;
   justify-content: space-between;
   gap: 14px;
-  padding: 16px 16px 14px;
+  padding: 14px;
   border-radius: var(--m-r-big);
   background: var(--m-surface);
   box-shadow: var(--m-card-sh);
@@ -201,7 +207,7 @@ html:not(.is-phone) .m-makes.is-large {
 
 .m-make-title {
   display: block;
-  font-size: var(--m-fs-18);
+  font-size: var(--m-fs-17);
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.25;
@@ -211,7 +217,7 @@ html:not(.is-phone) .m-makes.is-large {
 .m-make-sub {
   display: block;
   margin-top: 2px;
-  font-size: var(--m-fs-13);
+  font-size: var(--m-fs-14);
   color: var(--m-muted);
   line-height: 1.35;
 }
@@ -219,7 +225,7 @@ html:not(.is-phone) .m-makes.is-large {
 .m-make-art {
   display: block;
   width: 100%;
-  height: 112px;
+  height: 172px;
   border-radius: var(--m-r-art);
   background: var(--m-make-art-bg);
   box-shadow: var(--m-make-art-sh);
@@ -231,6 +237,23 @@ html:not(.is-phone) .m-makes.is-large {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+/* 正在雕刻时入口收成细条 */
+.m-makes-head {
+  margin: 22px 2px 12px;
+}
+
+.m-makes.is-slim .m-make {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 11px 14px;
+  gap: 0;
+}
+
+.m-makes.is-slim .m-make-h {
+  flex: 1;
 }
 
 html:not(.is-phone) .m-makes.is-large .m-make {
@@ -250,7 +273,7 @@ html:not(.is-phone) .m-makes.is-large .m-make-art {
   height: 176px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1060px) {
   html:not(.is-phone) .m-makes {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -266,9 +289,9 @@ html:not(.is-phone) .m-makes.is-large .m-make-art {
 }
 
 .m-sec-head h2 {
-  font-size: var(--m-fs-22);
+  font-size: var(--m-fs-20);
   font-weight: 700;
-  letter-spacing: -0.022em;
+  letter-spacing: -0.02em;
   color: var(--m-ink);
 }
 
@@ -282,23 +305,40 @@ html[data-theme="dark"]:not(.is-phone) .m-sec-head h2 {
 
 .m-covers {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px 16px;
 }
 
 .m-covers.is-grid {
   gap: 22px 16px;
 }
 
-@media (max-width: 1100px) {
-  html:not(.is-phone) .m-covers {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+html:not(.is-phone) .m-covers .m-cover {
+  aspect-ratio: auto;
+  height: 206px;
+}
+
+html:not(.is-phone) .m-covers.is-low .m-cover {
+  height: 150px;
+}
+
+html:not(.is-phone) .m-covers.is-low .m-cover-art {
+  padding: 6% 8%;
+}
+
+@media (max-width: 1060px) {
+  html:not(.is-phone) .m-covers .m-cover {
+    height: 164px;
+  }
+
+  html:not(.is-phone) .m-covers.is-low .m-cover {
+    height: 128px;
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 780px) {
   html:not(.is-phone) .m-covers {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -399,8 +439,8 @@ html[data-theme="dark"]:not(.is-phone) .m-sec-head h2 {
 
 .m-work-name {
   display: block;
-  margin-top: 9px;
-  font-size: var(--m-fs-14);
+  margin-top: 10px;
+  font-size: var(--m-fs-15);
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--m-ink);
@@ -412,7 +452,7 @@ html[data-theme="dark"]:not(.is-phone) .m-sec-head h2 {
 .m-work-meta {
   display: block;
   margin-top: 2px;
-  font-size: var(--m-fs-12);
+  font-size: var(--m-fs-13);
   color: var(--m-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -478,14 +518,23 @@ html.is-phone .m-banner-btns .m-btn-sm {
   padding: 0 12px;
 }
 
+html.is-phone .m-makes-head {
+  margin: 14px 0 8px;
+}
+
 html.is-phone .m-makes {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 html.is-phone .m-make {
   padding: 11px 11px 10px;
   gap: 9px;
+}
+
+html.is-phone .m-makes.is-slim .m-make {
+  padding: 10px 11px;
+  min-height: 54px;
 }
 
 html.is-phone .m-make-h {

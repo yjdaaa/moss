@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 import { workflowDetails } from "../../shared/job/approvalState.js";
 import { useTwinToolpath } from "./useTwinToolpath.js";
@@ -11,7 +12,7 @@ import { showAlert } from "../../ui/appDialog.js";
 import { parseGcodeAsync } from "../../twin/gcodeWorkerClient.js";
 import { readFoldOpen, writeFoldOpen } from "../../shared/lib/foldState.js";
 import { TwinStage3D } from "./TwinStage3D.jsx";
-import { LinkButton, Sheet, Segmented, Switch, Row, useTheme } from "../../ui/index.js";
+import { Button, LinkButton, Sheet, Segmented, SplitPaneHeader, Switch, Row, useTheme } from "../../ui/index.js";
 import { onEstopPressed } from "../../shared/job/estopBus.js";
 import { formatTwinClock, resolveTwinLiveProgress } from "./twinSheetState.js";
 import { useTwinMachine } from "./useTwinMachine.js";
@@ -93,7 +94,16 @@ const DEMO_GCODE = [
   "G0 X0 Y0",
 ].join("\n");
 
-export default function DeviceTwin({ source, onClose, connectionStatus, setConnectionStatus, onOpenConnection }) {
+export default function DeviceTwin({
+  source,
+  onClose,
+  connectionStatus,
+  setConnectionStatus,
+  onOpenConnection,
+  embedded = false,
+  fullWidth = false,
+  onToggleFullWidth = null,
+}) {
   // 驱动模式：sim (离线刀路推演) | job (加工下发同步) | telemetry (实机坐标映射)
   const [driveMode, setDriveMode] = useState("sim");
 
@@ -404,11 +414,8 @@ export default function DeviceTwin({ source, onClose, connectionStatus, setConne
   const progress = driveMode === "job"
     ? resolveTwinLiveProgress({ toolpath, sendResult: jobSendResult, telemetry: effectiveTelemetry })
     : { known: effectiveTelemetry.online, label: effectiveTelemetry.online ? activePose.sourceLabel : "未读到坐标" };
-  return (
-    <Sheet open title="立体看看" onClose={onClose} closeLabel="完成"
-      headerRight={<LinkButton aria-expanded={more} onClick={toggleDetails}>{more ? "收起" : "更多"}</LinkButton>}
-      className="m-twin-sheet" bodyClassName="m-twin-device" data-testid="twin-sheet"
-      data-twin-live={driveMode === "job" ? "true" : "false"}>
+  const content = (
+    <>
       <div className={inspect ? "m-twin-inspect" : "m-twin-stage"} data-testid="twin-stage-box">
         {loadError ? <p role="alert" className="m-twin-warning">{loadError}</p> : <TwinStage3D key={inspect ? "inspect" : "simple"} minimal={!inspect} view={view} theme={theme}
               workspace={workspace}
@@ -520,6 +527,48 @@ export default function DeviceTwin({ source, onClose, connectionStatus, setConne
           toolpath={toolpath}
         />
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        className={`m-twin-embedded m-twin-device${fullWidth ? " is-full" : ""}`}
+        data-testid="twin-sheet"
+        data-twin-live={driveMode === "job" ? "true" : "false"}
+      >
+        <SplitPaneHeader
+          title="立体看看"
+          subtitle={loadingWorkflow ? "正在读取雕刻路线…" : gcodeSourceLabel}
+          actions={
+            <>
+              <Button size="sm" variant="sec" aria-expanded={more} onClick={toggleDetails}>
+                {more ? "收起" : "更多"}
+              </Button>
+              {onToggleFullWidth ? (
+                <Button
+                  size="sm"
+                  variant="sec"
+                  icon={fullWidth ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+                  onClick={onToggleFullWidth}
+                >
+                  {fullWidth ? "显示设备栏" : "打开完整画面"}
+                </Button>
+              ) : null}
+            </>
+          }
+        />
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <Sheet open title="立体看看" onClose={onClose} closeLabel="完成"
+      headerRight={<LinkButton aria-expanded={more} onClick={toggleDetails}>{more ? "收起" : "更多"}</LinkButton>}
+      className="m-twin-sheet" bodyClassName="m-twin-device" data-testid="twin-sheet"
+      data-twin-live={driveMode === "job" ? "true" : "false"}>
+      {content}
     </Sheet>
   );
 }

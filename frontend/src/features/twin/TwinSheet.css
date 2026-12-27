@@ -1187,3 +1187,31 @@ html.is-phone-landscape .m-twin-device .m-twin-stage,
 html.is-phone-landscape .m-twin-device .m-twin-stage-wrap {
   max-height: calc(100dvh - var(--ob-top-h, 48px) - 44px - env(safe-area-inset-bottom, 0px) - 48px);
 }
+
+/* ---------- 电脑两栏 · 设备右栏内嵌立体看看 ---------- */
+.m-twin-embedded {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.m-twin-embedded .m-twin-stage,
+.m-twin-embedded .m-twin-inspect {
+  margin: 0;
+}
+
+.m-twin-embedded .m-twin-stage {
+  height: clamp(420px, 56vh, 560px);
+  border-radius: var(--m-r-panel);
+}
+
+.m-twin-embedded.is-full .m-twin-stage {
+  height: clamp(480px, 64vh, 660px);
+}
+
+.m-twin-embedded .m-twin-controls,
+.m-twin-embedded .m-twin-caption,
+.m-twin-embedded .m-twin-warning,
+.m-twin-embedded .m-twin-tools {
+  padding-inline: 0;
+}
