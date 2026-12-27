@@ -3,7 +3,7 @@
   background: var(--m-surface);
   border-radius: var(--m-r-card);
   box-shadow: var(--m-card-sh);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .m-vgroup-h {

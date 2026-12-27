@@ -226,9 +226,11 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
   };
   const server = await getViteSsrServer();
   try {
-    const [{ XiaozhiUsbProvisionCard }, { BuiltinServicePanel }, { BuiltinDevicesPanel }] =
+    const [{ XiaozhiUsbProvisionCard }, { UsbStepWifi }, { UsbStepWrite }, { BuiltinServicePanel }, { BuiltinDevicesPanel }] =
       await Promise.all([
         server.ssrLoadModule("/src/features/voice/builtin/XiaozhiUsbProvisionCard.jsx"),
+        server.ssrLoadModule("/src/features/voice/builtin/UsbStepWifi.jsx"),
+        server.ssrLoadModule("/src/features/voice/builtin/UsbStepWrite.jsx"),
         server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx"),
         server.ssrLoadModule("/src/features/voice/builtin/BuiltinDevicesPanel.jsx"),
       ]);
@@ -238,16 +240,37 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
         serviceStatus: { ota_ip_url: "http://192.168.1.50:9666/xiaozhi/ota/", ws_port: 9667 },
       }),
     );
-    assert.match(cardHtml, /Wi-Fi 配置/);
-    assert.match(cardHtml, /高级选项/);
-    assert.match(cardHtml, /已保存的 Wi-Fi/);
-    assert.match(cardHtml, /新的 Wi-Fi/);
-    assert.match(cardHtml, /连接 \/ 写入板子/);
+    assert.match(cardHtml, /插线读板/);
+    assert.match(cardHtml, /选 Wi-Fi/);
+    assert.match(cardHtml, /填密码写入/);
+    assert.match(cardHtml, /配好报到/);
     assert.match(cardHtml, /读取板子配置/);
-    assert.match(cardHtml, /id="xiaozhi-wifi-use-current"[^>]*>.*用本机当前 Wi-Fi/);
-    assert.match(cardHtml, /id="xiaozhi-wifi-scan"[^>]*>.*扫描附近/);
     assert.doesNotMatch(cardHtml, /xiaozhi-usb-service-stopped/, "未传 running=false 时不误报服务未启动");
     assert.doesNotMatch(cardHtml, /modal-backdrop|role="dialog"|xiaozhi-usb-close/);
+
+    const mockUsb = {
+      ports: [], selectedPort: "", selectPort: () => {}, busy: "", busyElapsedSec: 0,
+      inspectData: null, draft: createDraftFromInspect(null, { ota_ip_url: "http://192.168.1.50:9666/xiaozhi/ota/", ws_port: 9667 }),
+      lastWifi: null, wifiBusy: "", wifiNotice: null, wifiScan: null, setWifiScan: () => {},
+      ssidInputRef: { current: null }, lastWifiActionRef: { current: "wifi_current" },
+      otaTouchedRef: { current: false }, updateDraft: () => {}, openWifiSettings: () => {},
+      queryHostWifi: () => {}, pickScannedWifi: () => {}, useLastWrittenWifi: () => {},
+      clearLastWifi: () => {}, resetSavedSlots: () => {}, setStep: () => {},
+      pendingWrite: null, setPendingWrite: () => {}, recognizedXiaozhi: true, laserBusy: false,
+      requestWrite: () => {}, confirmWrite: () => {}, advancedOpen: false, setAdvancedOpen: () => {},
+    };
+    const wifiHtml = renderToStaticMarkup(React.createElement(UsbStepWifi, { usb: mockUsb }));
+    assert.match(wifiHtml, /板子里已保存的 Wi-Fi/);
+    assert.match(wifiHtml, /id="xiaozhi-wifi-use-current"[^>]*>.*用本机当前 Wi-Fi/);
+    assert.match(wifiHtml, /id="xiaozhi-wifi-scan"[^>]*>.*扫描附近/);
+    const writeHtml = renderToStaticMarkup(
+      React.createElement(UsbStepWrite, {
+        usb: mockUsb,
+        serviceStatus: { ota_ip_url: "http://192.168.1.50:9666/xiaozhi/ota/", ws_port: 9667 },
+      }),
+    );
+    assert.match(writeHtml, /高级选项/);
+    assert.match(writeHtml, /连接 \/ 写入板子/);
 
     const stoppedCardHtml = renderToStaticMarkup(
       React.createElement(XiaozhiUsbProvisionCard, {

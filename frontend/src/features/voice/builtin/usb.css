@@ -1,0 +1,233 @@
+/* 小智 USB 配网一步一屏向导样式（全部使用 --m-* 令牌） */
+.m-usb {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  outline: none;
+}
+
+.m-usb-header {
+  display: grid;
+  gap: 10px;
+}
+
+.m-usb-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.m-usb-step-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.m-usb-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--m-fill);
+  color: var(--m-muted);
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+}
+
+.m-usb-step-pill.is-active {
+  background: var(--m-sel);
+  color: var(--m-sel-ink);
+  font-weight: 600;
+}
+
+.m-usb-step-pill.is-done {
+  color: var(--m-green-ink);
+  background: var(--m-green-soft);
+}
+
+.m-usb-step-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.m-usb-intro {
+  font-size: var(--m-fs-14);
+  color: var(--m-muted);
+  line-height: 1.55;
+}
+
+.m-usb-block {
+  display: grid;
+  gap: 12px;
+}
+
+.m-usb-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  font-size: var(--m-fs-14);
+}
+
+.m-usb-select:disabled {
+  opacity: 0.52;
+}
+
+.m-usb-port-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-usb-port-row .m-usb-select {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.m-usb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-usb-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.m-usb-board-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.m-usb-board-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink-2);
+}
+
+.m-usb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.m-usb-scan-list {
+  display: grid;
+  gap: 0;
+}
+
+.m-usb-scan-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.m-usb-mini-pill {
+  height: 24px;
+  padding: 0 8px;
+  font-size: var(--m-fs-12);
+}
+
+.m-usb-saved-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m-usb-confirm {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--m-r-card);
+  background: var(--m-amber-soft);
+  box-shadow: inset 0 0 0 1px var(--m-amber-line);
+}
+
+.m-usb-confirm-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--m-fs-14);
+  font-weight: 600;
+  color: var(--m-amber-ink);
+}
+
+.m-usb-confirm-lines {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink-2);
+  line-height: 1.5;
+}
+
+.m-usb-grid2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.m-usb-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  color: var(--m-ink-2);
+}
+
+.m-usb-byte-over {
+  color: var(--m-red-ink);
+  font-weight: 600;
+}
+
+.m-usb-err {
+  font-size: var(--m-fs-13);
+  color: var(--m-red-ink);
+}
+
+.m-usb-muted {
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  line-height: 1.5;
+}
+
+.m-usb-ota-code {
+  font-family: var(--m-mono);
+  font-size: var(--m-fs-13);
+  overflow-wrap: anywhere;
+}
+
+html.is-phone .m-usb-select {
+  font-size: var(--m-fs-16);
+}
+
+html.is-phone .m-usb-step-pill {
+  min-height: 36px;
+}

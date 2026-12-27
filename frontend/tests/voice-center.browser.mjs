@@ -1597,12 +1597,12 @@ try {
   state.builtin.local.laya_env = savedLayaEnv;
   state.builtin.local.laya_setup = { state: "idle" };
   // 5e. 2026-12-06 模型标签分区整理：总控台 → 云端与自建服务（识别 → 大模型 → 合成 → 视觉理解 → Jev）→ 本地模型与声音克隆（本地模型与磁盘 → 本机声音克隆）→ 对话体验
-  const modelOrder = await page.locator("#voice-builtin-models-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
+  const modelOrder = await page.locator("#voice-builtin-models-panel > [data-voice-group]").evaluateAll((els) => els.map((el) => el.id));
   assert.deepEqual(modelOrder, [
     "voice-group-builtin-model-asr", "voice-group-builtin-model-llm", "voice-group-builtin-model-tts", "voice-group-vision",
     "voice-group-builtin-model-jev", "voice-group-local-models", "voice-group-managed-clone", "voice-group-experience",
   ]);
-  const modelHeadings = await page.locator("#voice-builtin-models-panel > .voice-section-h").allInnerTexts();
+  const modelHeadings = await page.locator("#voice-builtin-models-panel > h3").allInnerTexts();
   assert.deepEqual(
     modelHeadings,
     ["云端与自建服务", "本地模型与声音克隆（断网 / 本机推理）"],
@@ -2592,7 +2592,7 @@ try {
       probe.style.color = `var(${name})`;
       return getComputedStyle(probe).color;
     };
-    const colors = { actual: getComputedStyle(el).color, amber: resolve("--ob-amber"), gray: resolve("--ob-ink-3") };
+    const colors = { actual: getComputedStyle(el).color, amber: resolve("--m-amber-ink"), gray: resolve("--m-muted") };
     probe.remove();
     return colors;
   });
@@ -2695,28 +2695,28 @@ try {
   await page.locator("#voice-approvals-card").getByText("控制器忙，未开始加工（错误码 controller_busy）").waitFor();
   assert.match(await page.locator("#voice-approvals-card").innerText(), /最近 1 条/);
   const eventsCard = surface;
-  assert.equal(await eventsCard.locator(".voice-event").count(), 5, "全部保留的事件都显示，不再只截 20 条");
+  assert.equal(await eventsCard.locator(".m-voice-event").count(), 5, "全部保留的事件都显示，不再只截 20 条");
   // 每条前面标明来源；旧记录没有 source 时按小智显示
   assert.deepEqual(
-    await eventsCard.locator(".voice-event-source").allInnerTexts(),
+    await eventsCard.locator(".m-voice-event-source").allInnerTexts(),
     ["激光雕刻", "MOSS 软件", "小智", "小智", "小智"],
   );
   assert.match(await page.locator("#voice-events-source-laser").innerText(), /激光雕刻 1 · 问题 1/);
   await page.locator("#voice-events-source-laser").click();
-  assert.equal(await eventsCard.locator(".voice-event").count(), 1, "只看激光雕刻");
-  assert.match(await eventsCard.locator(".voice-event").innerText(), /激光雕刻[\s\S]*加工失败：wf-9，停在第 88\/400 行[\s\S]*怎么办：图形超出了机器行程/);
+  assert.equal(await eventsCard.locator(".m-voice-event").count(), 1, "只看激光雕刻");
+  assert.match(await eventsCard.locator(".m-voice-event").innerText(), /激光雕刻[\s\S]*加工失败：wf-9，停在第 88\/400 行[\s\S]*怎么办：图形超出了机器行程/);
   await page.locator("#voice-events-source-moss").click();
-  assert.match(await eventsCard.locator(".voice-event").innerText(), /MOSS 软件[\s\S]*本地视觉模型/);
+  assert.match(await eventsCard.locator(".m-voice-event").innerText(), /MOSS 软件[\s\S]*本地视觉模型/);
   await page.locator("#voice-events-source-all").click();
   await eventsCard.getByText("有 12 条较早的日常记录已被覆盖（最多保留 300 条）").waitFor();
   await eventsCard.getByText(/本地音乐目录当前不可用/).waitFor();
-  const errorEvent = eventsCard.locator('.voice-event[data-level="error"][data-source="xiaozhi"]');
+  const errorEvent = eventsCard.locator('.m-voice-event[data-level="error"][data-source="xiaozhi"]');
   assert.match(await errorEvent.innerText(), /错误[\s\S]*密钥\/权限[\s\S]*怎么办：密钥填错/);
   await errorEvent.getByText("技术细节").click();
   await errorEvent.getByText("服务方原话：Incorrect API key provided").waitFor();
-  assert.match(await eventsCard.locator('.voice-event[data-level="warn"][data-source="xiaozhi"]').innerText(), /怎么办：检查设备供电和 Wi-Fi/, "没有自带建议时用分类的大白话建议");
+  assert.match(await eventsCard.locator('.m-voice-event[data-level="warn"][data-source="xiaozhi"]').innerText(), /怎么办：检查设备供电和 Wi-Fi/, "没有自带建议时用分类的大白话建议");
   await page.locator("#voice-events-only-problems").click();
-  assert.equal(await eventsCard.locator(".voice-event").count(), 4, "只看错误和警告（三类来源都算）");
+  assert.equal(await eventsCard.locator(".m-voice-event").count(), 4, "只看错误和警告（三类来源都算）");
   await page.locator("#voice-events-only-problems").click();
   await page.locator("#voice-diagnostics-export").click();
   await page.locator("#voice-diagnostics-export-result").getByText(/诊断包已保存：moss-voice-diagnostics-1790000000\.json（5 条事件/).waitFor();
@@ -3015,11 +3015,11 @@ try {
   await page.locator("#voice-debug-trace-switch").check();
   await visit("events", "最近发生了什么");
   await page.locator("#voice-events-show-more").waitFor();
-  assert.equal(await eventsCard.locator(".voice-event").count(), 30, "事件超过 30 条时首屏先渲染 30 条");
+  assert.equal(await eventsCard.locator(".m-voice-event").count(), 30, "事件超过 30 条时首屏先渲染 30 条");
   await page.locator("#voice-events-show-more").click();
-  assert.equal(await eventsCard.locator(".voice-event").count(), 80, "点再显示每次多展开 50 条事件");
+  assert.equal(await eventsCard.locator(".m-voice-event").count(), 80, "点再显示每次多展开 50 条事件");
   await page.locator("#voice-events-show-more").click();
-  assert.equal(await eventsCard.locator(".voice-event").count(), 95, "继续展开可查看全部事件");
+  assert.equal(await eventsCard.locator(".m-voice-event").count(), 95, "继续展开可查看全部事件");
   assert.equal(await page.locator("#voice-events-show-more").count(), 0, "全部展开后隐藏加载更多栏");
   await visit("chat", "记忆和隐私", "查看对话记录");
   // 整批换数据（测试专用）：用一次搜索与清空让列表从后端第一页重新读取
@@ -3061,55 +3061,53 @@ try {
   assert.equal(await page.locator('[role="dialog"], [role="alertdialog"], .modal-backdrop').count(), 0, "USB 配网卡片无模态弹窗");
   const usbTheme = await page.evaluate(() => {
     const card = document.querySelector("#xiaozhi-usb-card");
-    const step1 = card?.querySelector(".xiaozhi-usb-serial-bar");
+    const step1 = card?.querySelector('[data-usb-step-panel="board"]');
     const body = card?.parentElement;
-    const bodyStyle = body ? getComputedStyle(body) : null;
-    const innerW = body && bodyStyle
-      ? body.clientWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight)
-      : 0;
-    return {
-      cardBg: card ? getComputedStyle(card).backgroundColor : "",
-      step1Bg: step1 ? getComputedStyle(step1).backgroundColor : "",
-      cardW: card ? Math.round(card.getBoundingClientRect().width) : 0,
-      innerW: Math.round(innerW),
-    };
+    const bs = body ? getComputedStyle(body) : null;
+    const innerW = body && bs ? body.clientWidth - parseFloat(bs.paddingLeft) - parseFloat(bs.paddingRight) : 0;
+    return { step1Bg: step1 ? getComputedStyle(step1).backgroundColor : "", cardW: card ? Math.round(card.getBoundingClientRect().width) : 0, innerW: Math.round(innerW) };
   });
-  assert.ok(usbTheme.cardBg && usbTheme.step1Bg);
+  assert.ok(usbTheme.step1Bg);
   assert.equal(await page.locator("#xiaozhi-usb-card").evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   assert.ok(Math.abs(usbTheme.cardW - usbTheme.innerW) <= 4, `USB 配网卡片铺满分组宽度与上方卡片对齐 (${usbTheme.cardW} vs ${usbTheme.innerW})`);
+  const waitUsbStep = (n) => page.locator(`#xiaozhi-usb-card[data-usb-step="${n}"]`).waitFor();
   await page.waitForFunction(() => document.querySelector("#xiaozhi-usb-port-select")?.value === "/dev/cu.usbmodem14201");
   await page.locator("#xiaozhi-usb-inspect").click();
-  await page.locator("#xiaozhi-usb-card .xiaozhi-usb-board-chip").getByText("esp32s3").waitFor();
+  await waitUsbStep(1);
+  await page.locator('#xiaozhi-usb-card [data-usb-board-chip]').getByText("esp32s3").waitFor();
   await page.locator("#xiaozhi-usb-card").getByText("HomeNet").waitFor();
-  // 板子里存的 OTA 地址已不是 MOSS 当前地址：提醒且默认不替换，点按钮才换成当前地址
+  await page.locator("#xiaozhi-usb-next-write").click();
+  await waitUsbStep(2);
   const staleOta = page.locator("#xiaozhi-ota-stale");
   await staleOta.getByText("http://192.0.2.99:8003/xiaozhi/ota/").waitFor();
-  assert.equal(await page.locator("#xiaozhi-usb-card .xz-ota-preview code").innerText(), "http://192.0.2.99:8003/xiaozhi/ota/", "默认保留板子原来的地址");
+  assert.equal(await page.locator('#xiaozhi-usb-card [data-usb-ota-preview] code').innerText(), "http://192.0.2.99:8003/xiaozhi/ota/", "默认保留板子原来的地址");
   await staleOta.getByRole("button", { name: "换成 MOSS 当前地址" }).click();
   await staleOta.waitFor({ state: "detached" });
-  assert.equal(await page.locator("#xiaozhi-usb-card .xz-ota-preview code").innerText(), state.builtin.ota_url);
+  assert.equal(await page.locator('#xiaozhi-usb-card [data-usb-ota-preview] code').innerText(), state.builtin.ota_url);
   if (process.env.VOICE_QA_DIR) {
     await page.locator("#xiaozhi-usb-card").scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-usb-inline-inspected.png") });
   }
-  // 删除一条已存 Wi-Fi 再切换串口，应连带清空上一块板子的已保存列表与“恢复读取前顺序”
+  await page.locator("#xiaozhi-usb-step-1").click();
+  await waitUsbStep(1);
   await page.getByRole("button", { name: "删除 HomeNet" }).click();
   await page.locator("#xiaozhi-usb-card").getByRole("button", { name: "恢复读取前顺序" }).waitFor();
   await page.locator("#xiaozhi-usb-port-select").selectOption("/dev/cu.usbserial-ALT2");
-  assert.equal(await page.locator("#xiaozhi-usb-card .xiaozhi-usb-board-chip").count(), 0, "切换串口后清空旧板子芯片信息");
-  assert.equal(await page.locator("#xiaozhi-usb-card .xz-saved-item").count(), 0, "切换串口后清空旧板子已存 Wi-Fi 列表");
+  await waitUsbStep(0);
+  assert.equal(await page.locator('#xiaozhi-usb-card [data-usb-board-chip]').count(), 0, "切换串口后清空旧板子芯片信息");
+  assert.equal(await page.locator('#xiaozhi-usb-card [data-usb-saved-item]').count(), 0, "切换串口后清空旧板子已存 Wi-Fi 列表");
   assert.equal(await page.locator("#xiaozhi-usb-card").getByRole("button", { name: "恢复读取前顺序" }).count(), 0, "切换串口后不再显示“恢复读取前顺序”死按钮");
   await page.locator("#xiaozhi-usb-port-select").selectOption("/dev/cu.usbmodem14201");
   await page.locator("#xiaozhi-usb-inspect").click();
-  await page.locator("#xiaozhi-usb-card .xiaozhi-usb-board-chip").getByText("esp32s3").waitFor();
+  await waitUsbStep(1);
+  await page.locator('#xiaozhi-usb-card [data-usb-board-chip]').getByText("esp32s3").waitFor();
+  await page.locator("#xiaozhi-usb-next-write").click();
+  await waitUsbStep(2);
   assert.equal(await page.locator("#xiaozhi-ota-stale").count(), 0, "板子里存的就是 MOSS 当前地址时不提醒");
-  // n103：一键填入电脑当前 Wi-Fi；电脑连的是 5 GHz 时提醒板子只认 2.4 GHz，密码不自动填
   await page.locator("#xiaozhi-wifi-pass").fill("old-pass");
-  // 没有定位权限：弹窗给“去系统设置打开 / 手动输入”，先选手动输入，之后再从提示里去设置打开，切回 MOSS 自动重查
-  const clientOs = await page.evaluate(() => {
-    const p = String(navigator.userAgentData?.platform || navigator.platform || "");
-    return /Mac/i.test(p) ? "macos" : /Win/i.test(p) ? "windows" : "other";
-  });
+  await page.locator("#xiaozhi-usb-step-1").click();
+  await waitUsbStep(1);
+  const clientOs = await page.evaluate(() => (/Mac/i.test(navigator.userAgentData?.platform || navigator.platform || "") ? "macos" : /Win/i.test(navigator.userAgentData?.platform || navigator.platform || "") ? "windows" : "other"));
   await page.locator("#xiaozhi-wifi-use-current").click();
   if (clientOs === "macos" || clientOs === "windows") {
     const permDialog = page.locator('[data-testid="app-dialog"]');
@@ -3125,19 +3123,16 @@ try {
     assert.deepEqual(state.wifiSettingsOpened, ["location"], "后来改主意可以从提示里去系统设置打开定位权限页");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   } else {
-    // 没有可跳转设置页的系统：只给提示并聚焦输入框，用“重新检查”再读
     await page.waitForFunction(() => document.activeElement?.id === "xiaozhi-wifi-ssid");
     state.wifiPermission = "granted";
     await page.locator("#xiaozhi-wifi-recheck").click();
   }
   await page.locator("#xiaozhi-wifi-notice").getByText(/已填入电脑当前连接的“OfficeNet”.*这块板子（esp32s3）只支持 2\.4 GHz/).waitFor();
   assert.equal(await page.locator("#xiaozhi-wifi-ssid").inputValue(), "OfficeNet");
-  assert.equal(await page.locator("#xiaozhi-wifi-pass").inputValue(), "", "换了网络名就清掉之前填的密码");
-  // 扫描附近：按读到的 ESP32-S3 只显示 2.4 GHz，仅 5 GHz 的网络隐藏，双频网络只标 2.4 GHz 并按 2.4G 信号显示
   await page.locator("#xiaozhi-wifi-scan").click();
   const scanList = page.locator("#xiaozhi-wifi-scan-list");
   await scanList.waitFor();
-  assert.deepEqual(await scanList.locator(".xz-scan-ssid").allInnerTexts(), ["CafeFree", "StudioNet", "StrictWpa3"], "只列板子能连的网络，按 2.4G 信号排序");
+  assert.deepEqual(await scanList.locator("[data-usb-scan-ssid]").allInnerTexts(), ["CafeFree", "StudioNet", "StrictWpa3"], "只列板子能连的网络，按 2.4G 信号排序");
   await scanList.locator("#xiaozhi-wifi-scan-filter").getByText("按板子 esp32s3 只显示 2.4 GHz，已隐藏 1 个板子连不上的网络").waitFor();
   const wpa3Row = scanList.getByRole("button", { name: /StrictWpa3/ });
   await wpa3Row.getByText("仅 WPA3").waitFor();
@@ -3146,23 +3141,22 @@ try {
   const studio = scanList.getByRole("button", { name: /StudioNet/ });
   assert.equal(await studio.getByText("5 GHz").count(), 0, "2.4G 芯片不显示 5 GHz 标签");
   await studio.getByText("信号 35%").waitFor();
-  await scanList.getByRole("button", { name: /StudioNet/ }).click();
+  await studio.click();
   assert.equal(await page.locator("#xiaozhi-wifi-ssid").inputValue(), "StudioNet");
   await page.locator("#xiaozhi-wifi-notice").getByText(/已选“StudioNet”，请填写它的密码/).waitFor();
-  // 列表里的“重新扫描”再发一次 wifi_scan，结果刷新后仍可点选
   await scanList.locator("#xiaozhi-wifi-rescan").click();
   await page.waitForFunction(() => document.querySelector("#xiaozhi-wifi-rescan")?.textContent.includes("重新扫描"));
-  assert.equal(await scanList.locator(".xz-scan-item").count(), 3);
+  assert.equal(await scanList.locator("[data-usb-scan-item]").count(), 3);
   assert.equal(calls.filter((c) => c.command === "voice_usb_provision" && c.args?.input?.action === "wifi_scan").length, 2, "重新扫描再查询一次");
   assert.equal(calls.filter((c) => c.command === "voice_usb_provision" && String(c.args?.input?.action).startsWith("wifi_")).length, 4, "每次点击 / 切回重查各只查询一次本机 Wi-Fi");
-  // 高级选项列出全部真实局域网 IP 供一键填入
-  await page.locator("#xiaozhi-tab-advanced").click();
+  await page.locator("#xiaozhi-usb-next-write").click();
+  await waitUsbStep(2);
+  assert.equal(await page.locator("#xiaozhi-wifi-pass").inputValue(), "", "换了网络名就清掉之前填的密码");
+  await page.locator("#xiaozhi-tab-advanced-toggle").click();
   await page.locator("#xiaozhi-ota-quick-fills").getByRole("button", { name: "填入 192.0.2.10（首选）" }).waitFor();
   await page.locator("#xiaozhi-ota-quick-fills").getByRole("button", { name: "填入 192.0.2.20" }).click();
   assert.equal(await page.locator("#xiaozhi-ota-url").inputValue(), "http://192.0.2.20:8003/xiaozhi/ota/");
   await page.locator("#xiaozhi-ota-quick-fills").getByRole("button", { name: "填入 192.0.2.10（首选）" }).click();
-  await page.locator("#xiaozhi-tab-wifi").click();
-  await page.locator("#xiaozhi-wifi-ssid").fill("StudioNet");
   await page.locator("#xiaozhi-wifi-pass").fill("pass-1234");
   const writeCountBefore = calls.filter((c) => c.command === "voice_usb_provision" && c.args?.input?.action === "write").length;
   await page.locator("#xiaozhi-usb-write-wifi").click();
@@ -3173,12 +3167,16 @@ try {
   assert.equal(await page.locator("#xiaozhi-usb-confirm-box").count(), 0, "点击内联取消按钮可撤回待确认状态");
   await page.locator("#xiaozhi-usb-write-wifi").click();
   await page.locator("#xiaozhi-usb-confirm-box").waitFor();
-  await page.locator("#xiaozhi-wifi-ssid").fill("StudioNet5G");
+  await page.locator("#xiaozhi-wifi-pass").fill("pass-12345");
   assert.equal(await page.locator("#xiaozhi-usb-confirm-box").count(), 0, "修改表单字段自动撤销待确认状态");
+  await page.locator("#xiaozhi-usb-step-1").click();
+  await page.locator("#xiaozhi-wifi-ssid").fill("StudioNet5G");
+  await page.locator("#xiaozhi-usb-next-write").click();
+  await page.locator("#xiaozhi-wifi-pass").fill("pass-1234");
   await page.locator("#xiaozhi-usb-write-wifi").click();
   await page.locator("#xiaozhi-usb-confirm-write").click();
+  await waitUsbStep(3);
   await page.locator('#xiaozhi-usb-card [role="status"]').getByText(/已写入 NVS 并回读校验无误，小智板子正在重启/).waitFor();
-  // 内置服务未启动时，卡片顶部和写后报到栏均提醒并支持一键启动；启动后进入等待报到，板子连上 MOSS 后变绿上线
   await page.locator("#xiaozhi-usb-service-stopped").waitFor();
   await page.locator("#xiaozhi-usb-checkin[data-phase=service_stopped]").waitFor();
   await page.locator("#xiaozhi-usb-start-service").click();
@@ -3188,29 +3186,21 @@ try {
   await page.getByTestId("app-dialog").getByText(/正在等这台小智报到/).waitFor();
   await page.getByTestId("app-dialog").locator('[data-dialog-action="confirm"]').click();
   await onPage("usb");
-  state.builtin.sessions.push({
-    session_id: "s-usb-new",
-    device_id: "dc:da:0c:11:22:33",
-    ip: "192.0.2.88",
-    protocol_version: 1,
-    connected_at: 1_790_000_200,
-    state: "idle",
-  });
+  state.builtin.sessions.push({ session_id: "s-usb-new", device_id: "dc:da:0c:11:22:33", ip: "192.0.2.88", protocol_version: 1, connected_at: 1_790_000_200, state: "idle" });
   await page.clock.fastForward(4_100);
   await page.locator("#xiaozhi-usb-checkin[data-phase=online]").waitFor({ timeout: 6000 });
   state.builtin.sessions = state.builtin.sessions.filter((s) => s.session_id !== "s-usb-new");
   state.builtin.running = false;
   const writeArgs = last("voice_usb_provision").args.input;
-  assert.equal(writeArgs.action, "write");
-  assert.equal(writeArgs.confirmed, true);
-  assert.equal(writeArgs.expected_mac, "dc:da:0c:11:22:33");
-  assert.equal(writeArgs.patch.new_wifi.ssid, "StudioNet5G");
+  assert.deepEqual([writeArgs.action, writeArgs.confirmed, writeArgs.expected_mac, writeArgs.patch.new_wifi.ssid], ["write", true, "dc:da:0c:11:22:33", "StudioNet5G"]);
   assert.equal(await page.locator('[role="dialog"], [role="alertdialog"], .modal-backdrop').count(), 0, "整个 USB 配网写入过程零弹窗");
-  assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1);
-  await page.waitForFunction(() => document.querySelector("#xiaozhi-usb-port-select")?.value === "/dev/cu.usbmodem14201");
+  await page.locator("#xiaozhi-usb-step-1").click();
+  await waitUsbStep(1);
   await page.locator("#xiaozhi-wifi-use-last").click();
   assert.equal(await page.locator("#xiaozhi-wifi-ssid").inputValue(), "StudioNet5G");
+  await page.locator("#xiaozhi-usb-next-write").click();
   assert.equal(await page.locator("#xiaozhi-wifi-pass").inputValue(), "pass-1234", "复用上次成功写入的 Wi-Fi 与密码");
+  await page.locator("#xiaozhi-usb-step-1").click();
   await page.locator("#xiaozhi-wifi-ssid").fill("");
   await page.locator("#xiaozhi-wifi-clear-last").click();
   assert.equal(await page.locator("#xiaozhi-wifi-use-last").count(), 0, "清除记忆后不再显示复用按钮");

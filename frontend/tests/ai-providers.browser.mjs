@@ -2318,7 +2318,7 @@ try {
         );
         return visible || css.boxShadow.includes("inset");
       };
-      const group = cfg.closest(".voice-group");
+      const group = cfg.closest("[data-voice-group]");
       const framed = (sel) => [...cfg.querySelectorAll(sel)].filter(seen).map((el) => el.className);
       return {
         group: seen(group),
