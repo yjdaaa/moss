@@ -79,10 +79,6 @@
       "kind": "prod",
       "max_lines": 977
     },
-    "crates/laser-api/src/jobs.rs": {
-      "kind": "prod",
-      "max_lines": 3059
-    },
     "crates/laser-api/src/machine_registry.rs": {
       "kind": "prod",
       "max_lines": 1683
@@ -106,14 +102,6 @@
     "crates/laser-api/src/routes/workflow.rs": {
       "kind": "prod",
       "max_lines": 1489
-    },
-    "crates/laser-api/src/safe_action.rs": {
-      "kind": "prod",
-      "max_lines": 2847
-    },
-    "crates/laser-api/src/send.rs": {
-      "kind": "prod",
-      "max_lines": 2619
     },
     "crates/laser-api/src/server.rs": {
       "kind": "prod",
@@ -178,10 +166,6 @@
     "crates/laser-api/src/tests/system_routes.rs": {
       "kind": "test",
       "max_lines": 8858
-    },
-    "crates/laser-api/src/workflow.rs": {
-      "kind": "prod",
-      "max_lines": 3104
     },
     "crates/laser-contracts/src/lib.rs": {
       "kind": "prod",
