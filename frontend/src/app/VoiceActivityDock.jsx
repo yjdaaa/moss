@@ -140,7 +140,7 @@ export function VoiceActivityDock({
         {view.voice && <span id="voice-dock-voice">
           <Dot tone="ok" /><span id="voice-dock-phase">{view.voice.phaseText}</span> {view.voice.devicesText}
         </span>}
-        <IconButton id="voice-dock-collapse" onClick={toggle} label="收起小智活动"><ChevronDown /></IconButton>
+        <IconButton shape="square" size="sm" id="voice-dock-collapse" onClick={toggle} label="收起小智活动"><ChevronDown /></IconButton>
       </div>
       {view.tool && <div id="voice-dock-tool" data-active={view.tool.active}>{view.tool.text}</div>}
       {view.job && (

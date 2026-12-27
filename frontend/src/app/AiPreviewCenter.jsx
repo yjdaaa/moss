@@ -678,7 +678,7 @@ export function AiPreviewCenter({
           title={<span id="ai-preview-title">{aiOriginLabel(shown.origin)}生成了雕刻预览</span>}
           onClose={later} canClose={!busy}
           headerLeft={<LinkButton id="ai-preview-later" onClick={later} disabled={busy}>稍后再看</LinkButton>}
-          headerRight={<IconButton id="ai-preview-close" label="稍后再看" disabled={busy} onClick={later}><X /></IconButton>}
+          headerRight={<IconButton shape="square" size="sm" id="ai-preview-close" label="稍后再看" disabled={busy} onClick={later}><X /></IconButton>}
           footer={<>
             <Button id="ai-preview-frame" onClick={handleFraming} disabled={busy || !canFrame || externalBusy}
               title={externalBusy ? externalReason : !connection.ready ? "请先配置目标设备连接"

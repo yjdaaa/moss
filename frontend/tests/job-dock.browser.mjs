@@ -74,12 +74,13 @@ try {
 
   await page.goto(local, { waitUntil: "domcontentloaded" });
 
-  // 1. 有活动任务时，浮层在任何页面都自动出现，并显示真实进度而不是编造的数字
+  // 1. 有活动任务时，浮层在任何页面都自动出现，并显示真实进度而不是编造的数字；技术细项收在「更多」里可展开核对
   const dock = page.locator("#job-progress-dock");
   await dock.waitFor({ timeout: 20_000 });
   assert.equal(await page.locator("#job-progress-percent-0").innerText(), "37%");
-  assert.match(await dock.innerText(), /已发 37 \/ 100 行/);
   assert.match(await dock.innerText(), /127\.0\.0\.1:2301/);
+  await page.locator("#job-progress-more-0-toggle").click();
+  assert.match(await dock.innerText(), /已发 37 \/ 100 行/);
   assert.match(await dock.innerText(), /wf-9/);
 
   // 2. 「取消（记断点）」走 workflow cancel，只带当前 workflow_id
@@ -102,7 +103,8 @@ try {
   const estop = posts.find((item) => item.path === "/api/safe-action");
   assert.deepEqual(estop.body, { action: "emergency_stop", confirmed: true, job_id: "job-10" }, "急停带 confirmed 与原 job_id");
 
-  // 5. G-code 下载走鉴权 apiFetch + saveFile，不走裸 window.open；下载弹窗打开期间绝不禁用急停与取消
+  // 5. G-code 下载收在「更多」里，走鉴权 apiFetch + saveFile，不走裸 window.open；下载弹窗打开期间绝不禁用急停与取消
+  await page.locator("#job-progress-more-0-toggle").click();
   await page.locator("#job-progress-gcode-0").click();
   await page.getByRole("alertdialog").waitFor();
   assert.equal(await page.locator("#job-progress-gcode-0").isDisabled(), true);

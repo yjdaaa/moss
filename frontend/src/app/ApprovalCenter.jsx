@@ -1,6 +1,6 @@
 import React from "react";
 import { MessageCircle, ShieldAlert, X } from "lucide-react";
-import { Button, Check, IconButton, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
+import { Button, Check, Disclosure, IconButton, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
 import { RequestDetails } from "../features/run/RequestDetails.jsx";
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {
@@ -21,6 +21,15 @@ import { startApprovalCenterPolling, useApprovalQueue } from "../approvals/useAp
 export { startApprovalCenterPolling };
 
 const SOURCE_SHORT = { mcp_bridge: "小智", lan: "局域网设备", gateway: "小智", voice: "小智" };
+
+function plainRiskHint(kind) {
+  if (kind === "external_tool") return "将调用第三方外部工具，请先核对参数与数据范围";
+  if (kind === "agent_run") return "将在本机工作目录里运行 Agent，可能修改文件并产生费用";
+  if (kind === "home_control") return "将控制家居设备，请在家居审批里核对参数后批准";
+  if (kind === "framing") return "激光头将沿边框移动，请确认机器周围无障碍";
+  if (kind === "safe_action") return "将驱动激光机执行设备动作，请确认机器旁安全";
+  return "将驱动激光头运动并出光，请先核对参数与现场安全";
+}
 
 /**
  * 全局审批卡（技术书 §9.5.2，实施清单 P1-09）：挂在 App 根组件，任何页面都会弹出。
@@ -89,7 +98,7 @@ export function ApprovalCenter({
           title={<span id="approval-title">{source}{isWorkflow ? "想开始雕刻" : `请求${kindLabel(shown.kind)}`}</span>}
           onClose={dismissApproval} canClose={!busy}
           headerLeft={failure ? null : <LinkButton id="approval-later" onClick={handleLater} disabled={busy}>稍后处理</LinkButton>}
-          headerRight={<IconButton id="approval-dismiss" label={failure ? "关闭" : "稍后处理"} disabled={busy}
+          headerRight={<IconButton shape="square" size="sm" id="approval-dismiss" label={failure ? "关闭" : "稍后处理"} disabled={busy}
             onClick={dismissApproval}><X /></IconButton>}
           footer={failure ? (
             <Button id="approval-close" onClick={() => removeShown(shown.approval_id)}>关闭</Button>
@@ -107,15 +116,12 @@ export function ApprovalCenter({
           </>}>
           {dryRunNotice && <div className="m-run-dry" id="approval-dry-run-notice" role="status">{dryRunNotice}</div>}
           {pending.length > 1 && <p>还有 {pending.length - 1} 个请求等待处理</p>}
-          <div className="m-request-intro"><ShieldAlert />{approvalTagText(shown.kind)}</div>
+          <div className="m-request-intro"><ShieldAlert />{plainRiskHint(shown.kind)}</div>
           {shown.summary && details?.content && details.content !== shown.summary && (
             <p className="m-request-message"><MessageCircle aria-hidden="true" />{shown.summary}</p>
           )}
           <RequestDetails prefix="approval" workflow={isWorkflow} details={details} previewUrl={previewUrl}
-            summary={shown.summary} target={targetText(shown.target)}>
-            <dt>来源</dt><dd>{sourceLabel(shown.source, shown.session_id)}</dd>
-            <dt>摘要</dt><dd className="m-num" title={shown.digest}>sha256 {shortDigest(shown.digest)}</dd>
-          </RequestDetails>
+            summary={shown.summary} target={targetText(shown.target)} />
           {shown.kind === "external_tool" && (
             <div className="m-request-note">
               <b>参数预览（敏感字段已隐藏，长内容可能截断）</b>
@@ -144,6 +150,18 @@ export function ApprovalCenter({
             <Check id="approval-site-check" checked={checked} disabled={Boolean(failure) || busy}
               onChange={setChecked} label={approvalCheckText(shown.kind)} />
           )}
+          <div className="m-request-more">
+            <Disclosure title="详细" id="approval-more-details" summary={sourceLabel(shown.source, shown.session_id)} keepMounted>
+              <dl className="m-request-more-kv">
+                <dt>风险级别</dt>
+                <dd>{approvalTagText(shown.kind)}</dd>
+                <dt>来源</dt>
+                <dd>{sourceLabel(shown.source, shown.session_id)}</dd>
+                <dt>校验摘要</dt>
+                <dd className="m-mono" title={shown.digest}>sha256 {shortDigest(shown.digest)}</dd>
+              </dl>
+            </Disclosure>
+          </div>
           {failure && <div className="m-run-warning" role="alert" id="approval-error">{failure.text}</div>}
         </Sheet>
       )}
@@ -151,7 +169,6 @@ export function ApprovalCenter({
         visible={Boolean(job)}
         status={job?.status}
         progress={job?.progress}
-        badge="桌面审批"
         safetyNotice={jobSafetyNotice(job)}
         unknown={job?.connectionLost || job?.awaitingLaunch}
         keepEmergencyStop={Boolean(job)}
