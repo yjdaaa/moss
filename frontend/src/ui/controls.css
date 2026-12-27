@@ -100,6 +100,10 @@
   box-shadow: none;
 }
 
+.m-btn-sec:disabled {
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+}
+
 @media (hover: hover) {
   .m-btn-pri:hover:not(:disabled) {
     background: var(--m-primary-h);
@@ -1474,6 +1478,10 @@ html.is-phone .m-sw-lg {
 
 .m-disclosure-body {
   padding: var(--m-sp-1) var(--m-row-px) var(--m-sp-4);
+}
+
+.m-disclosure-body[hidden] {
+  display: none;
 }
 
 @media (hover: hover) {

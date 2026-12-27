@@ -117,7 +117,8 @@
 }
 .m-run-more .m-disclosure-btn { min-height: 44px; padding: 8px 14px; }
 .m-run-more .m-disclosure-title { font-size: var(--m-fs-14); color: var(--m-ink-2); }
-.m-run-more .m-disclosure-body { padding: 4px 14px 12px; display: flex; flex-direction: column; gap: 10px; }
+.m-run-more .m-disclosure-body { padding: 4px 14px 12px; }
+.m-run-more .m-disclosure-body:not([hidden]) { display: flex; flex-direction: column; gap: 10px; }
 .m-run-more-kv {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

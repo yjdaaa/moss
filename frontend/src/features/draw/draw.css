@@ -284,9 +284,29 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
   .m-draw-actions .m-btn-sec { padding: 0 16px; }
   .m-draw-actions .m-btn-pri { flex: 1; }
 }
-html.is-phone .m-draw-ai-channel { min-height: 44px; padding: 0 8px; }
-html.is-phone .m-draw-ai-channel > span { gap: 4px; }
-html.is-phone .m-draw-ai-channel-val { font-size: var(--m-fs-12); }
+html.is-phone .m-draw-ai-channel {
+  height: auto;
+  min-height: 52px;
+  padding: 7px 9px;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+}
+html.is-phone .m-draw-ai-channel > svg { display: none; }
+html.is-phone .m-draw-ai-channel > span {
+  width: 100%;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  column-gap: 4px;
+}
+html.is-phone .m-draw-ai-channel strong { font-size: var(--m-fs-13); }
+html.is-phone .m-draw-ai-channel-val {
+  flex: 1 0 100%;
+  order: 3;
+  font-size: var(--m-fs-12);
+  text-align: left;
+}
+html.is-phone .m-draw-ai-channel .m-draw-ai-chev { order: 2; }
 @media (max-height: 500px) {
   .m-draw { padding-block: 2px 6px; gap: 5px; }
   .m-draw-bar { gap: 6px; padding: 4px 8px; }

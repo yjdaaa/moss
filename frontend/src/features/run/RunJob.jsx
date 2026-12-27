@@ -143,7 +143,6 @@ export function RunJob({ view, index, work, machineName = "", state, compact, sh
         <Disclosure
           id={`job-progress-more-${index}`}
           title="更多"
-          summary={!stale ? view.linesText : undefined}
           keepMounted
         >
           <dl className="m-run-more-kv">

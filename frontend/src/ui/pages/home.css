@@ -465,6 +465,15 @@ html.is-phone .m-banner-btns {
   gap: 8px;
 }
 
+html.is-phone [data-banner-kind="done"] .m-banner-btns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html.is-phone [data-banner-kind="stopped"] .m-banner-btns .m-btn-sm {
+  flex: 1 1 0;
+}
+
 html.is-phone .m-banner-btns .m-btn-sm {
   padding: 0 12px;
 }
