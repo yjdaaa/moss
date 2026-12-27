@@ -74,7 +74,7 @@ export function formatFooterModelSummary(status, presetId) {
     const who = primary.provider_name && primary.model
       ? `${primary.provider_name}（${primary.model}）`
       : primary.provider_name || primary.model || "已绑定模型";
-    primaryText = `用 ${who} ${verb}`;
+    primaryText = `用${who}${verb}`;
   } else if (!primary || primary.binding_mode === "unbound") {
     primaryText = svg ? "未设置文字模型" : "未设置生图模型";
   } else {

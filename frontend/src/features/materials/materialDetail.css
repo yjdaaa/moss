@@ -285,11 +285,13 @@ html[data-theme="dark"]:not(.is-phone) .m-matd-name {
   background-position: center;
   overflow: hidden;
   box-shadow: inset 0 0 0 0.5px var(--m-line);
+  --m-samp-hole-bg: var(--m-surface-2);
   --m-samp-hole-sh: rgba(0, 0, 0, 0.20);
 }
 
 html[data-theme="dark"] .m-matd-sample {
-  --m-samp-hole-sh: rgba(0, 0, 0, 0.44);
+  --m-samp-hole-bg: var(--m-pv);
+  --m-samp-hole-sh: rgba(0, 0, 0, 0.52);
 }
 
 .m-matd-sample.is-custom {
@@ -299,6 +301,11 @@ html[data-theme="dark"] .m-matd-sample {
   --m-samp-photo-mid: var(--m-muted);
   --m-samp-photo-deep: var(--m-ink);
   --m-samp-cut: var(--m-ink-2);
+}
+
+html[data-theme="dark"] .m-matd-sample.is-custom {
+  background: linear-gradient(145deg, var(--m-fill-2), var(--m-fill));
+  --m-samp-cut: var(--m-bg);
 }
 
 .m-matd-sample > svg {

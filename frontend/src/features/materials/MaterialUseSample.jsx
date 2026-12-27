@@ -58,8 +58,8 @@ function PhotoSvg() {
 function CutSvg() {
   return (
     <svg viewBox="95 25 230 230" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-      {/* 切掉的圆洞：透出下方底面，顶部弧形内影表现板材厚度，外圈深色切痕 */}
-      <circle cx="210" cy="140" r="88" fill="var(--m-surface-2)" />
+      {/* 切掉的圆洞：透出下方较深底面，顶部弧形内影表现板材厚度，外圈切口焦边 */}
+      <circle cx="210" cy="140" r="88" fill="var(--m-samp-hole-bg)" />
       <path
         d="M128 134 A84 84 0 0 1 292 134"
         fill="none"

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { RotateCcw, Sparkles } from "lucide-react";
 import { findMachineMaterialEntry } from "../../shared/materials/machineMaterials.js";
 import {
@@ -25,6 +25,8 @@ import { MATERIAL_PURPOSE_LIST } from "./materialHelpers.js";
 import { RecipeSlider } from "./RecipeSlider.jsx";
 import { resolveRecipeRecommendations } from "./recipeSliderLogic.js";
 import { useMaterialCell } from "./useMaterialCell.js";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
  * 材料详情单行参数编辑弹层（对标原型 rec）：
@@ -75,8 +77,8 @@ export function MaterialRecipeSheet({
 
   const { applyFromLibrary, flashStatus } = cell;
 
-  // 打开或切换用途时重新按当前生效值灌入草稿，清空保存位置选择（强制不预选）
-  useEffect(() => {
+  // 打开或切换用途时在首帧绘制前同步灌入真实生效值，避免首帧闪旧值并清空保存位置（强制不预选）
+  useIsomorphicLayoutEffect(() => {
     if (!open || !materialName) return;
     applyFromLibrary(materials, materialName, thicknessKey, mode, {
       preferMachine: true,

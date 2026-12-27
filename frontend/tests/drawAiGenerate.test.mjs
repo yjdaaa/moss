@@ -503,7 +503,7 @@ test("AI 生图首屏风格说明与底部模型摘要：显示用谁生图、�
   assert.match(formatSelectedPresetSummary("simple_svg"), /线条雕刻层/);
 
   const allReady = formatFooterModelSummary(ready, "line_art");
-  assert.match(allReady.fullLine, /用 OpenRouter（vendor\/img） 生图/);
+  assert.match(allReady.fullLine, /用OpenRouter（vendor\/img）生图/);
   assert.equal(allReady.otherIssuesText, "");
   assert.match(allReady.fullLine, /描述会发送给绑定的模型，可能产生费用/);
 
