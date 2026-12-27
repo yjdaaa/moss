@@ -37,7 +37,7 @@ function writeMinimized(value) {
 }
 
 // 只协调面板显示。任务身份、按钮权限、轮询和所有操作仍由外壳唯一的 useActiveJobs 提供。
-export function useRunPanel(state, connectionStatus, homeData, send) {
+export function useRunPanel(state, connectionStatus, homeData, send, activeJobCount) {
   const { jobs, airAlerts, error, setNote } = state;
   const liveMachineStatus = connectionStatus?.connected ? connectionStatus.liveStatus : null;
   const external = !jobs.length && liveMachineStatus?.non_idle && !liveMachineStatus.local_active
@@ -54,15 +54,22 @@ export function useRunPanel(state, connectionStatus, homeData, send) {
     setLandscapeOpen(true);
     return () => setTracking(prev => prev.filter(item => item !== id));
   }, []);
+  const cycleSend = () => setTracking(prev => prev.length > 1 ? [...prev.slice(1), prev[0]] : prev);
+  const [alarmOpen, setAlarmOpen] = useState(false);
+  const lostSend = Boolean(send.isJobActive && send.pollSafetyNotice && send.activeWorkflowId
+    && !jobs.some(job => job.workflowId === send.activeWorkflowId));
+  const alarmOnly = external?.state === "Alarm" && !airAlerts.length && !tracking.length && !lostSend;
   const lastIds = useRef(null);
   useEffect(() => {
     const ids = jobs.filter(j => !j.stateUnknown && (j.workflowId || j.framing)).map(j => j.jobId || j.workflowId);
     if (lastIds.current && ids.some(id => !lastIds.current.includes(id))) setCollapsed(false);
     if (!jobs.length && !tracking.length) setLandscapeOpen(false);
-    if (ids.length || lastIds.current) lastIds.current = ids;
-  }, [jobs, tracking]);
+    if (ids.length || lastIds.current || activeJobCount === 0) lastIds.current = ids;
+    if (!alarmOnly) setAlarmOpen(false);
+  }, [jobs, tracking, activeJobCount, alarmOnly]);
 
   const selectOpen = (open) => {
+    if (alarmOnly) setAlarmOpen(open);
     if (short) setLandscapeOpen(open);
     else {
       setCollapsed(!open);
@@ -72,7 +79,7 @@ export function useRunPanel(state, connectionStatus, homeData, send) {
   const open = () => selectOpen(true);
   const hide = () => selectOpen(false);
 
-  // 浮层的小字会随任务消失或收成胶囊，没停住必须弹出来
+  // 面板收起后看不到提示，没停住必须弹出来
   const reportEstop = useCallback((res, run, target) => {
     const sent = Boolean(res?.ok && res?.data?.success);
     const reason = res?.data?.result || "请用实体急停";
@@ -131,12 +138,10 @@ export function useRunPanel(state, connectionStatus, homeData, send) {
   }, [liveMachineStatus?.target_key, reportEstop, setNote]);
 
   const single = jobs.length === 1 ? jobs[0] : null;
-  const lostSend = Boolean(send.isJobActive && send.pollSafetyNotice && send.activeWorkflowId
-    && !jobs.some(job => job.workflowId === send.activeWorkflowId));
   const hasDetail = Boolean(jobs.length || external || airAlerts.length || lostSend);
   const available = hasDetail || state.lingering || tracking.length > 0;
   const mustShowAir = airAlerts.some(item => item.canAcknowledge);
-  const expanded = available && (mustShowAir || (short ? landscapeOpen : !collapsed));
+  const expanded = available && (!alarmOnly || alarmOpen) && (mustShowAir || (short ? landscapeOpen : !collapsed));
   const stale = Boolean((error && jobs.length) || lostSend);
   const workFor = (job) => {
     const record = homeData.recentWorks.find(w => w.workflow_id === job.workflowId && w.status === "sending");
@@ -148,7 +153,7 @@ export function useRunPanel(state, connectionStatus, homeData, send) {
         : single?.framing ? (single.paused ? "走边框已暂停" : "正在走边框")
           : single ? (single.workflowId ? `正在雕刻 ${single.percentText}` : "设备操作中")
             : airAlerts.length ? "请手动关气泵"
-              : external ? external.label_zh || external.state
+              : external ? external.label_zh || (alarmOnly ? "雕刻机报警了" : external.state)
                 : tracking.length ? "查看发送进度" : "已结束";
   const ongoing = jobs.some(job => !job.stateUnknown);
   const work = single && ongoing ? workFor(single) : null;
@@ -159,7 +164,7 @@ export function useRunPanel(state, connectionStatus, homeData, send) {
   } : null;
   return {
     state, available, expanded, open, hide, banner, single, workFor, external, text,
-    estop, estopExternal, mustShowAir, stale, lostSend, send, tracking, register,
+    estop, estopExternal, mustShowAir, stale, lostSend, send, tracking, register, cycleSend,
     showSend: showSend && !mustShowAir, setShowSend, hasDetail,
   };
 }
@@ -192,7 +197,7 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
   );
   return (
     <Sheet open id="job-progress-dock" className="m-run" size={single?.workflowId && !single.framing && !single.stateUnknown ? "np" : "md"}
-      layer={single?.framing ? "preview" : "sheet-2"} title={title} onClose={run.hide} canClose={!mustShowAir}
+      layer={single?.framing ? "preview" : "sheet-2"} preserveInputFocus title={title} onClose={run.hide} canClose={!mustShowAir}
       headerLeft={mustShowAir ? null : <LinkButton id="job-progress-minimize" onClick={run.hide}>收起</LinkButton>}
       headerRight={mustShowAir ? null : <LinkButton onClick={onOpenConnection}>连接</LinkButton>}
       footer={note || jobs.some(j => j.canEstop) || external ? footer : null}>

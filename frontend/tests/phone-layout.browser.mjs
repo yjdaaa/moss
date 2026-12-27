@@ -313,7 +313,7 @@ const sendOverlayScene = (vp) => scene(`发送进度 ${vp}`, {
   assert.equal(reachable.length, 1, `发送进度浮层上只有一个急停 ${reachable}`);
   await page.locator(`#${reachable[0]}`).click();
   await page.locator('[data-testid="app-dialog"]').filter({ hasText: /急停/ }).waitFor();
-  assert.ok(st.posts.some((post) => post.path === "/api/safe-action" && post.body.action === "emergency_stop"));
+  assert.equal(st.posts.filter((post) => post.path === "/api/safe-action" && post.body.action === "emergency_stop").length, 1);
 });
 
 /** 横屏手机跨过 900px 断点后不得混进电脑排版。 */

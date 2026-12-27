@@ -1,5 +1,5 @@
 import React from "react";
-import { ShieldAlert, X } from "lucide-react";
+import { MessageCircle, ShieldAlert, X } from "lucide-react";
 import { Button, Check, IconButton, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
 import { RequestDetails } from "../features/run/RequestDetails.jsx";
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
@@ -108,6 +108,9 @@ export function ApprovalCenter({
           {dryRunNotice && <div className="m-run-dry" id="approval-dry-run-notice" role="status">{dryRunNotice}</div>}
           {pending.length > 1 && <p>还有 {pending.length - 1} 个请求等待处理</p>}
           <div className="m-request-intro"><ShieldAlert />{approvalTagText(shown.kind)}</div>
+          {shown.summary && details?.content && details.content !== shown.summary && (
+            <p className="m-request-message"><MessageCircle aria-hidden="true" />{shown.summary}</p>
+          )}
           <RequestDetails prefix="approval" workflow={isWorkflow} details={details} previewUrl={previewUrl}
             summary={shown.summary} target={targetText(shown.target)}>
             <dt>来源</dt><dd>{sourceLabel(shown.source, shown.session_id)}</dd>
@@ -126,7 +129,6 @@ export function ApprovalCenter({
               <pre>{agent.task}</pre>{agent.warning}
             </div>
           )}
-          {shown.summary && details?.content && details.content !== shown.summary && <p>{shown.summary}</p>}
           {approvalWarnings.length > 0 && (
             <div className="m-request-note" id="approval-risk-warnings" role="note">风险提示：{approvalWarnings.join("；")}</div>
           )}

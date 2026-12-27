@@ -61,3 +61,10 @@ html.is-phone .m-request button { min-height: 44px; min-width: 44px; }
 html.is-phone .m-request .m-sb { grid-template-columns: auto 1fr auto; }
 html.is-phone .m-request .m-sb-title { font-size: var(--m-fs-15); }
 html.is-phone .m-request .m-sb-left .m-link { font-size: var(--m-fs-14); }
+.m-request-message { display: flex; align-items: center; gap: 10px; }
+.m-request-message svg { width: 20px; flex: none; color: var(--m-acc); }
+html.is-phone .m-request .m-sheet-body { gap: 8px; }
+html.is-phone .m-request-picture { height: clamp(104px, 16dvh, 152px); }
+html.is-phone .m-request-details :is(dt,dd) { padding-block: 6px; }
+html.is-phone .m-request :is(button, .m-check) { min-height: 44px; min-width: 44px; }
+html.is-phone .m-send .m-sf { flex-wrap: wrap; }

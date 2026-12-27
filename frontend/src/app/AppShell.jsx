@@ -254,7 +254,7 @@ export function AppShell() {
     enabled: true,
   });
   homeDataReloadRef.current = homeData.reload;
-  const run = useRunPanel(activeJobsState, connectionStatus, homeData, engrave.send);
+  const run = useRunPanel(activeJobsState, connectionStatus, homeData, engrave.send, sys.hints.activeJobCount);
 
   /**
    * 全站统一创作入口：直接打开 MakeSheet；传入作品/草稿时走回填再打开，只出预览绝不重发；画板作品转 /draw。

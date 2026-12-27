@@ -31,6 +31,7 @@ function SendOverlayDialog({
         headerLeft={canHide ? <LinkButton onClick={run.hide}>收起</LinkButton> : null}
         headerRight={null} title={<span id="send-title">{badge ? `${badge} · ` : ""}{unknown ? "状态未知" : stage.title}</span>}
         footer={<>
+          {run?.tracking.length > 1 && <Button onClick={run.cycleSend}>另一条发送</Button>}
           {run?.hasDetail && <Button onClick={() => run.setShowSend(false)}>查看任务</Button>}
           {stage.terminal ? <Button variant="pri" onClick={onClose}>关闭窗口</Button>
             : <Button id="send-cancel" onClick={onCancel}>{cancelLabel}</Button>}
@@ -44,14 +45,14 @@ function SendOverlayDialog({
           <span>{[progress?.target || target, taskId].filter(Boolean).join(" · ")}</span>
           {pct !== null && <span>已确认 {progress.sent} / {progress.total} 行</span>}
         </div>
-        <div className="m-send-stages">
+        {!unknown && <div className="m-send-stages">
           {steps.map(([label, Icon], i) => {
             const failed = stage.isError && i === stage.step;
             const Symbol = failed ? CircleAlert : Icon;
             return <div id={`st-${i}`} key={label} data-active={stage.isSuccess || i <= stage.step}
               data-failed={failed}><Symbol />{label}</div>;
           })}
-        </div>
+        </div>}
         <p id="send-status-desc" data-status={stage.normalized}>
           {unknown ? "请到机器旁核实实际状态" : stage.terminal ? stage.isSuccess ? "本次刀路已全部下发完成" : "请在机器旁核实实际状态"
             : "正在与控制器通信，请勿关闭页面"}

@@ -256,6 +256,7 @@ try {
       const stoppedBanner = page.locator('[data-testid="home-banner"][data-banner-kind="stopped"]');
       await stoppedBanner.waitFor();
       assert.match(await stoppedBanner.innerText(), /停在 39%/);
+      assert.match(await stoppedBanner.innerText(), /材料没挪动/);
 
       // 点“接着刻”：确认框必须写第 40 行且默认焦点在取消（回车不发）
       await stoppedBanner.getByRole("button", { name: "接着刻" }).click();

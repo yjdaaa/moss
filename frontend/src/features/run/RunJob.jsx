@@ -13,7 +13,7 @@ function WorkPicture({ work, details, onTwin, framing }) {
   const art = useBurnArt({ source, material: work?.material || "", maxSize: 900 });
   return (
     <PreviewBox className="m-run-picture">
-      {framing ? <Scan size={68} aria-hidden="true" /> : art.url && art.source === source ? (
+      {framing ? <div className="m-run-frame" aria-hidden="true"><Scan size={42} /></div> : art.url && art.source === source ? (
         <div className="m-run-slab" style={{
           backgroundImage: work?.material ? `url("${work.look.texture}")` : undefined,
           aspectRatio: `${art.width} / ${art.height}`,
@@ -88,6 +88,7 @@ export function RunJob({ view, index, work, state, compact, shortId, send, dryRu
       {!compact && !stateUnknown && (workflowId || framing) && <WorkPicture work={work} details={details} framing={framing} onTwin={twin} />}
       <div className="m-run-name">
         <b>{stateUnknown ? "停机结果未确认" : stale && framing ? "走边框状态未知" : name}</b>
+        {framing && !stale && <div>激光没亮，只是走一圈给你看。</div>}
         {!framing && workflowId && <div>{details?.material || "材料未知"} · {details?.size || "大小未知"}</div>}
         <div title={`任务标识：${workflowId || jobId}`}>{info}{shortId !== name && ` · ${shortId}`}</div>
       </div>
