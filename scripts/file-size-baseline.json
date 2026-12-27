@@ -651,10 +651,6 @@
       "kind": "prod",
       "max_lines": 1293
     },
-    "frontend/src/shared/ai/aiProviders.js": {
-      "kind": "prod",
-      "max_lines": 1973
-    },
     "frontend/src/shared/ai/aiRegistryStore.js": {
       "kind": "prod",
       "max_lines": 815
