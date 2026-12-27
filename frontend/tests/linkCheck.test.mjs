@@ -191,7 +191,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(connectedHtml, /id="ai-link-check-btn"/);
     assert.match(connectedHtml, /只发停顿 0 秒的指令（G4），激光头不动、不出光/);
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-history"/);
-    assert.doesNotMatch(connectedHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
+    assert.doesNotMatch(connectedHtml, /disabled=""[^>]*id="ai-link-check-btn"|id="ai-link-check-btn"[^>]*disabled=""/);
 
     const cardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/shared/ai/components/MachineCheckupCard.jsx"), "utf8");
     assert.match(cardSrc, /id="ai-link-check-history"/);
@@ -202,7 +202,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
         hasActiveJob: true,
       }),
     );
-    assert.match(busyHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
+    assert.match(busyHtml, /disabled=""[^>]*id="ai-link-check-btn"|id="ai-link-check-btn"[^>]*disabled=""/);
 
     // 3) AI 中心页包含 ai-tuning / ai-testing 两个分组；AI 调机顶部统一展示连接状态与唯一连接入口，无重复按钮
     const renderTool = (tool) => renderToStaticMarkup(
@@ -241,10 +241,12 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
       list.indexOf("advanced-checkup") < list.indexOf("advanced-card"),
       "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
     );
-    // 2026-12-23：联调内容直接平铺在「AI 测试与验收」内，不再套第二层分组框与重复标题；状态摘要显示在外层组头
-    assert.doesNotMatch(testing, /id="voice-group-ai-bench-hub"|AI 联调与测试/);
-    assert.match(testing, /id="voice-group-ai-testing"[\s\S]*?voice-group-summary">激光雕刻机测试 · 空跑关闭<[\s\S]*?id="voice-ai-bench-card"/);
-    assert.match(testing, /id="voice-laser-bench-box"/);
+    // 联调内容直接平铺在「AI 测试与验收」内，不再套外层折叠栏与重复页名
+    assert.doesNotMatch(testing, /id="voice-group-ai-bench-hub"|AI 联调与测试|voice-group-h/);
+    assert.match(testing, /id="voice-group-ai-testing"[\s\S]*?id="voice-ai-bench-card"[\s\S]*?id="voice-laser-bench-box"/);
+    assert.match(testing, /空跑/);
+    assert.match(testing, /复制测试说明/);
+    assert.match(testing, /id="ai-hardware-acceptance"/);
     assert.doesNotMatch(testing, /voice-ai-bench-checklist|voice-debug-inject-switch/);
 
     // 已连接且带已登记机器名时，AI 调机顶部状态栏显示机器名并用 title 保留连接描述，且隐藏连接设备按钮

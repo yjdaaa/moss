@@ -460,7 +460,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx", "features/settings/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
-      assert.match(src, /<FoldHeader[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
+      assert.match(src, /<(?:FoldHeader|Disclosure)[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }
     });
 
@@ -1350,7 +1350,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
     assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
     const aiBenchSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/AiBenchAssistantCard.jsx"), "utf8");
-    assert.match(aiBenchSrc, /onToggle=\{\(e\)\s*=>\s*setAdvancedOpen\(Boolean\(e\.currentTarget\.open\)\)\}/);
+    assert.match(aiBenchSrc, /onOpenChange=\{setAdvancedOpen\}/);
     assert.match(aiBenchSrc, /<BenchRecordingsSection builtin=\{builtin\} active=\{Boolean\(active && advancedOpen\)\} \/>/);
 
     const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");

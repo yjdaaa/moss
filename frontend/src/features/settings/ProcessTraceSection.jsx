@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { FolderOpen, FolderSearch, History, RotateCcw, Trash2 } from "lucide-react";
-import { FoldHeader } from "../../ui/FoldHeader.jsx";
+import { FolderOpen, FolderSearch, RotateCcw, Trash2 } from "lucide-react";
+import { Button, Check, Disclosure } from "../../ui/index.js";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
@@ -14,7 +14,7 @@ import {
 } from "../../shared/lib/processTrace.js";
 
 /**
- * 偏好设置 → “完整过程记录”（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）。2026-12-04（n213）起默认开启；关着时 MOSS
+ * 设置 → 高级 → “完整过程记录”（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）。2026-12-04（n213）起默认开启；关着时 MOSS
  * 行为与从前一致。只在具备操作者设置权限的本机环境显示（手机连电脑、局域网只读或未带桌面会话的旁路浏览器不显示）。
  */
 export function ProcessTraceSection({ canEdit = true, hasVoice = true } = {}) {
@@ -153,63 +153,106 @@ function ProcessTracePanel({ hasVoice = true }) {
     : "已关闭";
 
   return (
-    <div className="ob-fold settings-spacer" id="settings-process-trace-section">
-      <FoldHeader variant="section" id="settings-process-trace" icon={History} title="完整过程记录" summary={traceSummary} defaultOpen={false} />
-      <div className="settings-box-4">
-        {hasVoice
-          ? "按先后记录语音对话、模型调用与激光操作，方便事后排障；默认开启，不保存密钥，明细见开启前确认提示。"
-          : "按先后记录激光生成、连接与加工操作，方便事后排障；默认开启，不保存密钥，明细见开启前确认提示。"}
-      </div>
-      <label className="settings-label">
-        <input
-          type="checkbox"
+    <Disclosure
+      id="settings-process-trace-section"
+      title="完整过程记录"
+      summary={traceSummary}
+      defaultOpen={false}
+    >
+      <div className="m-advanced-stack">
+        <p className="m-advanced-note">
+          {hasVoice
+            ? "按先后记录语音对话、模型调用与激光操作，方便事后排障；默认开启，不保存密钥，明细见开启前确认提示。"
+            : "按先后记录激光生成、连接与加工操作，方便事后排障；默认开启，不保存密钥，明细见开启前确认提示。"}
+        </p>
+
+        <Check
           id="settings-process-trace"
           checked={Boolean(status?.enabled)}
           disabled={busy || !status}
-          onChange={(e) => void toggle(e.target.checked)}
+          onChange={(checked) => void toggle(checked)}
+          label="开启完整过程记录"
         />
-        <span>开启完整过程记录</span>
-      </label>
-      <div className="settings-box-4" id="settings-process-trace-status" style={{ marginTop: "6px" }}>
-        {processTraceSummary(status)}
-        {status?.dir ? (
+
+        <div className="m-advanced-note" id="settings-process-trace-status">
+          {processTraceSummary(status)}
+          {status?.dir ? (
+            <>
+              <br />
+              保存位置：<span className="m-advanced-mono">{status.dir}</span>
+            </>
+          ) : null}
+          {status?.available === false && status.error ? (
+            <>
+              <br />
+              {status.error}
+            </>
+          ) : null}
+        </div>
+
+        {canChooseDirectory ? (
           <>
-            <br />
-            保存位置：<span className="mono">{status.dir}</span>
+            <div className="m-advanced-actions">
+              <Button
+                size="sm"
+                variant="sec"
+                id="settings-process-trace-pick"
+                icon={<FolderSearch aria-hidden="true" />}
+                disabled={busy || !status}
+                onClick={() => void directoryCommand("pick_process_trace_dir")}
+              >
+                选择文件夹…
+              </Button>
+              <Button
+                size="sm"
+                variant="sec"
+                id="settings-process-trace-reset"
+                icon={<RotateCcw aria-hidden="true" />}
+                disabled={busy || !status?.custom_dir}
+                onClick={() => void directoryCommand("reset_process_trace_dir")}
+              >
+                恢复默认
+              </Button>
+              <Button
+                size="sm"
+                variant="sec"
+                id="settings-process-trace-open"
+                icon={<FolderOpen aria-hidden="true" />}
+                disabled={busy || !status || status.available === false}
+                onClick={() => void directoryCommand("open_process_trace_dir")}
+              >
+                打开文件夹
+              </Button>
+              <Button
+                size="sm"
+                variant="sec"
+                id="settings-app-log-open"
+                icon={<FolderOpen aria-hidden="true" />}
+                disabled={busy}
+                onClick={() => void directoryCommand("open_app_log_dir")}
+              >
+                打开运行日志
+              </Button>
+            </div>
+            <p className="m-advanced-note">
+              自选位置会使用其中的 moss-process-trace 文件夹；更换后旧记录留在原处，需自行清理。
+            </p>
           </>
         ) : null}
-        {status?.available === false && status.error ? <><br />{status.error}</> : null}
+
+        <div className="m-advanced-actions">
+          <Button
+            size="sm"
+            variant="sec"
+            id="settings-process-trace-clear"
+            icon={<Trash2 aria-hidden="true" />}
+            disabled={busy || !status?.bytes || status.available === false}
+            onClick={() => void clear()}
+          >
+            清空过程记录
+          </Button>
+        </div>
       </div>
-      {canChooseDirectory ? (
-        <>
-          <div className="export-settings-row">
-            <button type="button" className="btn btn-ghost" id="settings-process-trace-pick" disabled={busy || !status} onClick={() => void directoryCommand("pick_process_trace_dir")}>
-              <FolderSearch size={14} /> 选择文件夹…
-            </button>
-            <button type="button" className="btn btn-ghost" id="settings-process-trace-reset" disabled={busy || !status?.custom_dir} onClick={() => void directoryCommand("reset_process_trace_dir")}>
-              <RotateCcw size={14} /> 恢复默认
-            </button>
-            <button type="button" className="btn btn-ghost" id="settings-process-trace-open" disabled={busy || !status || status.available === false} onClick={() => void directoryCommand("open_process_trace_dir")}>
-              <FolderOpen size={14} /> 打开文件夹
-            </button>
-            <button type="button" className="btn btn-ghost" id="settings-app-log-open" disabled={busy} onClick={() => void directoryCommand("open_app_log_dir")}>
-              <FolderOpen size={14} /> 打开运行日志
-            </button>
-          </div>
-          <div className="settings-box-4">自选位置会使用其中的 moss-process-trace 文件夹；更换后旧记录留在原处，需自行清理。</div>
-        </>
-      ) : null}
-      <div className="settings-row" style={{ marginTop: "8px" }}>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          id="settings-process-trace-clear"
-          disabled={busy || !status?.bytes || status.available === false}
-          onClick={() => void clear()}
-        >
-          <Trash2 size={14} /> 清空过程记录
-        </button>
-      </div>
-    </div>
+    </Disclosure>
   );
 }

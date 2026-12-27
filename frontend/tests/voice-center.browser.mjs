@@ -1129,8 +1129,8 @@ try {
   }
   assert.equal(await page.locator("#voice-ai-bench-card, #ai-task-records").count(), 0);
   await page.getByTestId("advanced-testing").click();
-  // r109 二期：待实机验收清单勾选备忘、脱敏复制提示语与重置
-  await page.locator("#ai-hardware-acceptance > summary").click();
+  // r109 二期：待实机验收清单（一行入口，点开浮层核对 6 项、脱敏复制提示语与重置）
+  await page.locator("#ai-hardware-acceptance").click();
   await page.locator("#ai-hw-list").waitFor({ state: "visible" });
   await page.locator("#ai-hw-check-hw-link-check").check();
   assert.match(await page.locator("#ai-hw-progress-pill").innerText(), /剩余 5 \/ 6/);
@@ -1149,7 +1149,8 @@ try {
   assert.doesNotMatch(hwCopied, /192\.168\.1\.77/);
   await page.locator("#ai-hw-reset").click();
   assert.match(await page.locator("#ai-hw-progress-pill").innerText(), /剩余 6 \/ 6/);
-  await page.locator("#ai-hardware-acceptance > summary").click();
+  await page.keyboard.press("Escape");
+  await page.locator("#ai-hw-list").waitFor({ state: "detached" });
   await openAdvanced("records");
   await page.locator("#ai-records-list").waitFor({ state: "visible" });
   const allRecordsText = await page.locator("#ai-records-list").innerText();
@@ -1159,11 +1160,13 @@ try {
   assert.match(allRecordsText, /控制器忙，未开始加工（错误码 controller_busy）/);
   assert.doesNotMatch(allRecordsText, /手工任务不应出现在AI记录/, "手工任务不得混入 AI 任务记录");
   assert.equal(await page.locator("#ai-records-list button").count(), 0, "AI 任务记录列表内不得渲染任何批准、拒绝或发送按钮");
-  await page.locator("#ai-records-source").selectOption("mcp_bridge");
+  await page.locator("#ai-records-source").click();
+  await page.getByRole("option", { name: "小智（MCP）" }).click();
   const mcpOnlyText = await page.locator("#ai-records-list").innerText();
   assert.match(mcpOnlyText, /接入点标牌/);
   assert.doesNotMatch(mcpOnlyText, /小智刻字/);
-  await page.locator("#ai-records-source").selectOption("all");
+  await page.locator("#ai-records-source").click();
+  await page.getByRole("option", { name: "全部来源" }).click();
   await page.locator("#ai-records-tab-approvals").click();
   const aprOnlyText = await page.locator("#ai-records-list").innerText();
   assert.match(aprOnlyText, /椴木书签/);
@@ -1171,9 +1174,9 @@ try {
   await page.locator("#ai-records-tab-all").click();
   await openAdvanced("testing");
   await page.locator("#ai-tuning-connect").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#voice-group-ai-bench-hub").count(), 0, "联调内容直接平铺在「AI 测试与验收」内，不再套第二层分组框");
-  assert.match(await page.locator("#voice-group-ai-testing > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
-  assert.ok(await page.locator("#voice-group-ai-testing #voice-laser-bench-box").isVisible(), "LD：非 builtin 模式显示激光雕刻机测试子块");
+  assert.equal(await page.locator("#voice-group-ai-bench-hub, #voice-group-ai-testing > .voice-group-h").count(), 0, "联调内容直接平铺，不再套外层折叠栏");
+  assert.match(await page.locator("#voice-group-ai-testing #voice-laser-bench-status").innerText(), /空跑关闭/, "LD：非 builtin 模式显示激光空跑状态");
+  assert.ok(await page.locator("#voice-group-ai-testing #voice-laser-bench-box").isVisible(), "LD：非 builtin 模式显示激光空跑与复制测试说明分组");
   assert.equal(
     await page.locator("#voice-group-ai-testing #voice-ai-bench-checklist, #voice-group-ai-testing #voice-ai-bench-prompt-actions, #voice-group-ai-testing #voice-bench-recordings-fold").count(),
     0,
@@ -1185,11 +1188,11 @@ try {
   assert.equal(await officialDebugSwitch.isChecked(), false, "官方模式下调试开关默认关闭");
   await officialDebugSwitch.click();
   await confirmDialog("开启调试注入");
-  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === true);
+  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "true");
   assert.match(await page.locator("#voice-debug-inject-quota").innerText(), /已用 0\/100/);
   assert.match(await page.locator("#voice-ai-bench-item-debug_inject").innerText(), /模型测试可用，真小智测试要先启动语音/);
   await officialDebugSwitch.click();
-  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === false);
+  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "false");
   const officialDryRunToggle = page.locator("#voice-group-ai-testing #voice-laser-dry-run-toggle");
   assert.equal(await officialDryRunToggle.isChecked(), false, "空跑开关默认关闭");
   assert.equal(await officialDryRunToggle.isDisabled(), true, "r79：未连接激光机时必须禁用空跑开关");
@@ -1197,10 +1200,10 @@ try {
   assert.equal(await page.locator("#ai-center-page").getByText("未连接", { exact: true }).count(), 1, "未连接状态只显示一处");
   assert.doesNotMatch(await page.locator("#voice-laser-bench-status").innerText(), /未连接/);
   assert.match(await page.locator("#voice-laser-bench-hint").innerText(), /请先连接激光雕刻机后再开启真机空跑/);
-  // 未连接时用真实鼠标坐标直接点击被禁用的「允许 AI 真机空跑测试」复选框（含 input 小方块位置），验证穿透触发提示且点「去连接设备」直达统一连接弹窗
-  const dryRunLabelBox = await page.locator("#voice-group-ai-testing label.voice-check").boundingBox();
-  assert.ok(dryRunLabelBox, "空跑开关标签须可见");
-  await page.mouse.click(dryRunLabelBox.x + 8, dryRunLabelBox.y + dryRunLabelBox.height / 2);
+  // 未连接时用真实鼠标坐标直接点击被禁用的空跑开关位置，验证穿透触发提示且点「去连接设备」直达统一连接弹窗
+  const dryRunSwitchBox = await page.locator('#voice-group-ai-testing [data-testid="dry-run-switch-wrap"]').boundingBox();
+  assert.ok(dryRunSwitchBox, "空跑开关容器须可见");
+  await page.mouse.click(dryRunSwitchBox.x + dryRunSwitchBox.width / 2, dryRunSwitchBox.y + dryRunSwitchBox.height / 2);
   await confirmDialog("去连接设备");
   const connModal = page.locator("#device-connection-modal");
   await connModal.waitFor();
@@ -1218,7 +1221,7 @@ try {
   assert.equal(await officialDryRunToggle.isDisabled(), false, "r79：激光机握手连通后空跑开关解锁");
   await officialDryRunToggle.click();
   await confirmDialog("开启空跑");
-  await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.checked === true);
+  await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.getAttribute("aria-checked") === "true");
   await page.locator("#nav-dry-run-badge").getByText("空跑中，激光不亮").or(page.getByText("空跑中，激光不亮", {exact:true})).waitFor();
   assert.match(await page.locator("#nav-dry-run-badge").getAttribute("title"), /空跑模式（不出光 · 最快 1000 mm\/min/);
   if (process.env.VOICE_QA_DIR) {
@@ -1227,7 +1230,7 @@ try {
     });
   }
   await officialDryRunToggle.click();
-  await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.checked === false);
+  await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.getAttribute("aria-checked") === "false");
   await page.locator("#nav-dry-run-badge").waitFor({ state: "detached" });
   await openVoice();
   await page.locator("#voice-mode-card").waitFor();
@@ -2403,22 +2406,21 @@ try {
   assert.equal(await surface.locator("#voice-ai-bench-moved, #voice-group-ai-bench-hub, #voice-live-debug").count(), 0);
   console.log("voice models, agent, privacy passed");
   await openAdvanced("testing");
-  await page.locator("#voice-group-ai-testing > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   await page.locator("#voice-ai-bench-checklist").waitFor();
-  // UI 布局与防穿模回归断言：3 列状态卡零溢出/零重叠、提示不单行截断、可选录音折叠栏带卡片边框与内边距
+  // UI 布局与防穿模回归断言：3 项状态行零溢出/零重叠、说明不截断、可选录音折叠栏默认折叠
   const benchLayout = await page.evaluate(() => {
     const hub = document.getElementById("voice-group-ai-testing");
-    const cards = Array.from(document.querySelectorAll("#voice-ai-bench-checklist .ai-bench-check-card"));
-    const cardRects = cards.map((card) => {
-      const r = card.getBoundingClientRect();
-      const pill = card.querySelector(".ob-pill");
+    const items = Array.from(document.querySelectorAll('#voice-ai-bench-checklist [role="listitem"]'));
+    const itemRects = items.map((item) => {
+      const r = item.getBoundingClientRect();
+      const pill = item.querySelector(".m-pill");
       const pr = pill ? pill.getBoundingClientRect() : null;
-      const btn = card.querySelector("button, input");
+      const btn = item.querySelector("button, input");
       const br = btn ? btn.getBoundingClientRect() : null;
-      const hint = card.querySelector(".ai-bench-check-hint");
+      const hint = item.querySelector("small");
       const hs = hint ? getComputedStyle(hint) : null;
       return {
-        id: card.id,
+        id: item.id,
         left: r.left,
         right: r.right,
         top: r.top,
@@ -2430,47 +2432,33 @@ try {
       };
     });
     let overlapCount = 0;
-    for (let i = 0; i < cardRects.length; i += 1) {
-      for (let j = i + 1; j < cardRects.length; j += 1) {
-        const a = cardRects[i];
-        const b = cardRects[j];
+    for (let i = 0; i < itemRects.length; i += 1) {
+      for (let j = i + 1; j < itemRects.length; j += 1) {
+        const a = itemRects[i];
+        const b = itemRects[j];
         if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) {
           overlapCount += 1;
         }
       }
     }
-    const distinctCols = new Set(cardRects.map((c) => Math.round(c.left / 20))).size;
-    const distinctRows = new Set(cardRects.map((c) => Math.round(c.top / 20))).size;
-    const fold = document.getElementById("voice-ai-bench-advanced-fold");
-    const foldStyle = fold ? getComputedStyle(fold) : null;
+    const foldBtn = document.getElementById("voice-ai-bench-advanced-fold-toggle");
     return {
       hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
-      cardCount: cardRects.length,
-      distinctCols,
-      distinctRows,
+      itemCount: itemRects.length,
       overlapCount,
-      anyPillOverflow: cardRects.some((c) => c.pillOverflow),
-      anyBtnOverflow: cardRects.some((c) => c.btnOverflow),
-      anyHintNowrap: cardRects.some((c) => c.hintNowrap || c.hintClipped),
-      foldClosedByDefault: Boolean(fold && !fold.open),
-      foldStyled: Boolean(
-        fold &&
-          fold.classList.contains("voice-fold") &&
-          parseFloat(foldStyle.borderTopWidth) > 0 &&
-          parseFloat(foldStyle.paddingLeft) >= 10,
-      ),
+      anyPillOverflow: itemRects.some((c) => c.pillOverflow),
+      anyBtnOverflow: itemRects.some((c) => c.btnOverflow),
+      anyHintNowrap: itemRects.some((c) => c.hintNowrap || c.hintClipped),
+      foldClosedByDefault: Boolean(foldBtn && foldBtn.getAttribute("aria-expanded") === "false"),
     };
   });
   assert.equal(benchLayout.hubOverflow, false, "AI 联调与测试分组不得横向溢出");
-  assert.equal(benchLayout.cardCount, 3, "n151 主区联调清单固定 3 张必要状态卡（联调开关、小智在线、问题回归集）");
-  assert.equal(benchLayout.distinctCols, 3, "桌面宽度下主区 3 张状态卡须并排 3 列");
-  assert.equal(benchLayout.distinctRows, 1, "桌面宽度下主区 3 张状态卡须为 1 行");
-  assert.equal(benchLayout.overlapCount, 0, "3 张状态卡彼此不得重叠");
-  assert.equal(benchLayout.anyPillOverflow, false, "状态胶囊不得穿出卡片边框");
-  assert.equal(benchLayout.anyBtnOverflow, false, "卡片操作按钮不得穿出卡片边框");
-  assert.equal(benchLayout.anyHintNowrap, false, "状态卡提示说明不得单行强制截断");
+  assert.equal(benchLayout.itemCount, 3, "n151 主区联调清单固定 3 项必要状态行（联调开关、小智在线、问题回归集）");
+  assert.equal(benchLayout.overlapCount, 0, "3 项状态行彼此不得重叠");
+  assert.equal(benchLayout.anyPillOverflow, false, "状态胶囊不得穿出边框");
+  assert.equal(benchLayout.anyBtnOverflow, false, "操作按钮不得穿出边框");
+  assert.equal(benchLayout.anyHintNowrap, false, "提示说明不得单行强制截断");
   assert.equal(benchLayout.foldClosedByDefault, true, "n151 高级分组默认折叠");
-  assert.equal(benchLayout.foldStyled, true, "高级折叠栏须应用 .voice-fold 边框与内边距");
   assert.ok(await page.locator("#voice-ai-bench-issue-input").isVisible(), "主区显示手动问题说明输入框");
   assert.ok(await page.locator("#voice-ai-bench-copy-analyze").isVisible(), "主区显示“分析我标记的真实对话（推荐）”按钮");
   assert.ok(await page.locator("#voice-ai-bench-copy-audit").isVisible(), "主区显示“检查最近语音（只读）”按钮");
@@ -2480,38 +2468,29 @@ try {
     await page.locator("#voice-group-ai-testing").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub.png"),
     });
-    const foldSummary = page.locator("#voice-ai-bench-advanced-fold > summary");
-    await foldSummary.click();
+    const foldToggle = page.locator("#voice-ai-bench-advanced-fold-toggle");
+    await foldToggle.click();
     await page.locator("#voice-bench-recordings-box").waitFor({ state: "visible" });
     await page.locator("#voice-group-ai-testing").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-recorder-open.png"),
     });
-    await foldSummary.click();
+    await foldToggle.click();
   }
   const origVpForBench = page.viewportSize();
   await page.setViewportSize({ width: 720, height: 1000 });
   const narrowBench = await page.evaluate(() => {
     const hub = document.getElementById("voice-group-ai-testing");
-    const cards = Array.from(document.querySelectorAll("#voice-ai-bench-checklist .ai-bench-check-card"));
-    const cols = new Set(cards.map((c) => Math.round(c.getBoundingClientRect().left / 20))).size;
     return {
       overflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
-      cols,
     };
   });
   assert.equal(narrowBench.overflow, false, "窄屏 720px 下 AI 联调与测试不得横向溢出");
-  assert.equal(narrowBench.cols, 1, "窄屏 720px 下联调清单须自动折为单列");
   if (process.env.VOICE_QA_DIR) {
     await page.locator("#voice-group-ai-testing").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-narrow.png"),
     });
   }
   if (origVpForBench) await page.setViewportSize(origVpForBench);
-  assert.equal(
-    await page.locator("#voice-group-ai-testing > .voice-group-h").getAttribute("aria-expanded"),
-    "true",
-    "展开后缩放视口保持展开态",
-  );
   const hubOrderOk = await page.evaluate(() => {
     const ids = [
       "voice-ai-bench-checklist",
@@ -2527,15 +2506,15 @@ try {
     }
     return true;
   });
-  assert.equal(hubOrderOk, true, "VD6/LD/n151：AI 联调与测试内部顺序（状态清单 → 双主按钮 → 默认折叠高级分组［含外放与录音台］→ 激光雕刻机测试）必须严格一致");
+  assert.equal(hubOrderOk, true, "VD6/LD/n151：AI 联调与测试内部顺序（状态清单 → 提示词复制 → 默认折叠高级分组［含外放与录音台］→ 激光空跑与测试说明）必须严格一致");
   assert.equal(await page.locator("#voice-debug-inject-box").count(), 0, "不再在底部重复渲染第二份调试注入开关卡片");
   assert.equal(await page.locator("#voice-asr-corpus-section").count(), 0, "识别语料已并入完整过程记录与对话记录与排障");
-  // 验证合并进清单首卡的调试注入开关仍保留确认弹窗、原 id 与开启后令牌元信息
+  // 验证合并进清单首行的调试注入开关仍保留确认弹窗、原 id 与开启后令牌元信息
   const debugSwitch = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-inject-switch");
   assert.equal(await debugSwitch.isChecked(), false, "调试注入开关默认关闭");
   await debugSwitch.click();
   await confirmDialog("开启调试注入");
-  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === true);
+  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "true");
   await page.locator("#voice-ai-bench-item-debug_inject #voice-debug-inject-meta").waitFor({ state: "visible" });
   // 桌面主窗口「允许 AI 看下一张照片」一次性许可按钮：先确认再调 voice_debug_camera_view_grant，关开关后隐藏
   const grantBtn = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-grant-btn");
@@ -2551,11 +2530,10 @@ try {
     });
   }
   await debugSwitch.click();
-  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === false);
+  await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "false");
   assert.equal(await grantBtn.count(), 0, "关闭调试开关后必须隐藏看图许可按钮");
-  // 测试时间窗：分组收起后组头仍跟随刷新；刷新失败或到期立刻停止宣称「已锁定」，警告色与窄屏可见
-  const testingHead = page.locator("#voice-group-ai-testing > .voice-group-h");
-  const testingSummary = testingHead.locator(".voice-group-summary");
+  // 测试时间窗：平铺警告条持续刷新；刷新失败或到期立刻停止宣称「已锁定」，警告色与窄屏可见
+  const activeBanner = page.locator("#voice-ai-bench-active-banner");
   const statusCalls = () => calls.filter((c) => c.command === "voice_builtin_status").length;
   const pollOnce = async () => {
     const before = statusCalls();
@@ -2585,74 +2563,66 @@ try {
     await flushUi();
     assert.equal(await locked.count(), 0, "旧响应不得把锁定标记写回");
   };
-  const summaryColors = () => testingSummary.evaluate((el) => {
+  const bannerColors = () => activeBanner.evaluate((el) => {
     const probe = document.createElement("i");
     el.parentElement.append(probe);
     const resolve = (name) => {
       probe.style.color = `var(${name})`;
       return getComputedStyle(probe).color;
     };
-    const colors = { actual: getComputedStyle(el).color, amber: resolve("--ob-amber"), gray: resolve("--ob-ink-3") };
+    const colors = { actual: getComputedStyle(el).color, amber: resolve("--m-amber-ink"), gray: resolve("--m-muted") };
     probe.remove();
     return colors;
   });
   const assertAmber = async (label) => {
-    const { actual, amber, gray } = await summaryColors();
-    assert.equal(actual, amber, `${label}：组头摘要必须是琥珀警告色`);
-    assert.notEqual(actual, gray, `${label}：不得被普通摘要的灰色盖掉`);
+    const { actual, amber, gray } = await bannerColors();
+    assert.equal(actual, amber, `${label}：警告条必须是琥珀警告色`);
+    assert.notEqual(actual, gray, `${label}：不得被普通文字灰色盖掉`);
   };
   const LOCKED = "整体测试中（物理动作已锁定）";
-  const UNCONFIRMED = "测试状态待确认（请展开检查）";
   const idleSession = state.builtin.sessions[0];
   const readStatus = handlers.voice_builtin_status;
   const windowEnd = Math.floor((await page.evaluate(() => Date.now())) / 1000) + 120;
   state.builtin.sessions = [{ ...idleSession, bench_window: { active: true, max_minutes: 30, expires_at: windowEnd } }];
   await pollOnce();
-  await testingSummary.filter({ hasText: LOCKED }).waitFor();
+  await activeBanner.filter({ hasText: LOCKED }).waitFor();
   await assertAmber("测试进行中");
-  await testingHead.click();
-  assert.equal(await testingHead.getAttribute("aria-expanded"), "false");
   handlers.voice_builtin_status = () => { throw new Error("模拟刷新失败"); };
   await pollOnce();
-  await testingSummary.filter({ hasText: UNCONFIRMED }).waitFor();
-  await assertAmber("收起后刷新失败");
+  await activeBanner.filter({ hasText: /测试状态待确认：状态刷新失败（.*模拟刷新失败.*）/ }).waitFor();
+  await assertAmber("刷新失败");
   await page.setViewportSize({ width: 375, height: 844 });
-  assert.ok(await testingSummary.isVisible(), "窄屏必须保留警告摘要");
+  assert.ok(await activeBanner.isVisible(), "窄屏必须保留警告横幅");
   await assertAmber("窄屏");
-  const narrowSummary = await testingSummary.evaluate((el) => {
+  const narrowBanner = await activeBanner.evaluate((el) => {
     const r = el.getBoundingClientRect();
-    const h = el.parentElement.getBoundingClientRect();
-    return { clipped: el.scrollWidth > el.clientWidth, inside: r.left >= h.left && r.right <= h.right && r.bottom <= h.bottom };
+    return { clipped: el.scrollWidth > el.clientWidth + 1, inside: r.left >= 0 && r.right <= 376 };
   });
-  assert.deepEqual(narrowSummary, { clipped: false, inside: true }, "窄屏警告文字完整显示");
+  assert.deepEqual(narrowBanner, { clipped: false, inside: true }, "窄屏警告横幅完整显示不截断");
   assert.equal(await page.locator("#ai-link-check").count(), 0, "测试页不挂载机器体检");
   await page.setViewportSize(origVpForBench);
-  await testingHead.click();
-  assert.match(await page.locator("#voice-ai-bench-active-banner").innerText(), /测试状态待确认：状态刷新失败（.*模拟刷新失败.*）/);
-  assert.ok(await page.locator("#voice-ai-bench-active-banner button").filter({ hasText: "立即结束测试" }).isVisible());
-  await testingHead.click();
+  assert.ok(await activeBanner.locator("button").filter({ hasText: "立即结束测试" }).isVisible());
   handlers.voice_builtin_status = readStatus;
   await pollOnce();
-  await testingSummary.filter({ hasText: LOCKED }).waitFor();
+  await activeBanner.filter({ hasText: LOCKED }).waitFor();
   // 下一次刷新迟迟不返回时，到期当刻也要自行改口
   const pendingStatus = []; // 全局提示等后台也会读同一状态，全部挂起、稍后一并放行
   handlers.voice_builtin_status = () => new Promise((resolve) => pendingStatus.push(resolve));
   await pollOnce();
   await page.clock.fastForward(120_000);
-  await testingSummary.filter({ hasText: UNCONFIRMED }).waitFor();
-  await assertAmber("收起后到期");
+  await activeBanner.filter({ hasText: /测试状态待确认：测试时间窗已到期/ }).waitFor();
+  await assertAmber("到期当刻");
   state.builtin.sessions = [idleSession];
   handlers.voice_builtin_status = readStatus;
   for (const resolve of pendingStatus) resolve(readStatus());
-  await testingSummary.filter({ hasText: /小智语音联调/ }).waitFor();
-  await testingHead.click();
+  await activeBanner.waitFor({ state: "detached" });
   await assertStopDropsStalePoll({
     deviceId: idleSession.device_id,
     stopButton: page.locator(`[id="voice-ai-bench-stop-${idleSession.device_id}"]`),
-    locked: page.locator("#voice-ai-bench-active-banner"),
+    locked: activeBanner,
   });
 
-  // 麦克风初始化（AudioContext.resume 未返回）时收起分组：立即停掉媒体流，resume 迟到也不得开始录音
+  // 麦克风初始化（AudioContext.resume 未返回）时收起录音台折叠区：立即停掉媒体流，resume 迟到也不得开始录音
   await page.evaluate(() => {
     const mic = { stops: 0, closes: 0, sources: 0, resume: null };
     window.__benchMic = mic;
@@ -2668,10 +2638,11 @@ try {
       createMediaStreamSource() { mic.sources += 1; throw new Error("收起后不得继续建立录音"); }
     };
   });
-  await page.locator("#voice-ai-bench-advanced-fold > summary").click();
+  const advFoldBtn = page.locator("#voice-ai-bench-advanced-fold-toggle");
+  await advFoldBtn.click();
   await page.locator("#voice-bench-rec-start").click();
   await page.waitForFunction(() => typeof window.__benchMic.resume === "function");
-  await testingHead.click();
+  await advFoldBtn.click();
   await page.waitForFunction(() => window.__benchMic.stops > 0, null, { timeout: 3_000 });
   await page.evaluate(() => window.__benchMic.resume());
   await flushUi();
@@ -2680,10 +2651,10 @@ try {
     { stops: 1, closes: 1, sources: 0 },
     "收起时媒体流与音频上下文各释放一次，迟到的 resume 不再继续",
   );
-  await testingHead.click();
+  await advFoldBtn.click();
   assert.ok(await page.locator("#voice-bench-rec-start").isEnabled(), "重新展开后可再次开始录音");
   assert.equal(await page.locator("#voice-bench-rec-feedback").count(), 0, "收起取消不算录音失败");
-  await page.locator("#voice-ai-bench-advanced-fold > summary").click();
+  await advFoldBtn.click();
   await page.evaluate(() => {
     delete navigator.mediaDevices;
     window.AudioContext = window.__realAudioContext;
@@ -2808,7 +2779,6 @@ try {
   await editor.waitFor({ state: "detached" });
   // 跳到 AI 中心核对问题回归集状态卡同步显示已保留的回归用例数，再返回语音中心继续
   await openAdvanced("testing");
-  await page.locator("#voice-group-ai-testing > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   await page.locator("#voice-ai-bench-item-regression").waitFor();
   assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
   await openVoice();

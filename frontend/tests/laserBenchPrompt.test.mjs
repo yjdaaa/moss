@@ -117,17 +117,18 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.match(offHtml, /id="voice-laser-bench-box"/);
-    assert.match(offHtml, /激光雕刻机测试/);
+    assert.match(offHtml, /空跑/);
+    assert.match(offHtml, /复制测试说明/);
     assert.match(offHtml, /id="voice-laser-bench-status"[^>]*>已连接 · 空跑关闭</);
     assert.match(offHtml, /id="voice-laser-dry-run-toggle"/);
-    assert.match(offHtml, /允许 AI 真机空跑测试（不出光、限速）/);
+    assert.match(offHtml, /允许 AI 真机空跑测试/);
     assert.match(offHtml, /id="voice-laser-dry-run-feed"/);
     assert.match(offHtml, /空跑限速/);
     assert.match(offHtml, /约 33 mm\/s/);
     assert.match(offHtml, /id="voice-laser-bench-copy-btn"/);
-    assert.match(offHtml, /一键复制 AI 激光测试提示词/);
+    assert.match(offHtml, /复制提示词/);
     assert.doesNotMatch(offHtml, /settings-laser-bench-levels|L0 模拟机全自动|L1 真机只读核对|L2 真机空跑|查看记录/);
-    const actionButtons = offHtml.match(/<button\b/g) || [];
+    const actionButtons = (offHtml.match(/<button\b[^>]*>/g) || []).filter((tag) => !tag.includes('role="switch"'));
     assert.equal(actionButtons.length, 1, `卡片内只应有一个操作按钮，实际 ${actionButtons.length} 个`);
 
     // 2) 开启态渲染：显示剩余时间
@@ -139,7 +140,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         initialDryRun: { enabled: true, max_feed_mm_min: 1500, remaining_seconds: 2400 },
       }),
     );
-    assert.match(onHtml, /id="voice-laser-dry-run-remaining"[^>]*>剩余 40 分钟</);
+    assert.match(onHtml, /id="voice-laser-dry-run-remaining"[\s\S]*?剩余 40 分钟/);
     assert.match(onHtml, /已连接 · 空跑开启（实际下发 F750，200% 倍率下不超过 1500 mm\/min · 剩余 40 分钟）/);
 
     // 2b) 未连接激光机：关闭态禁用空跑开关、呈现 is-disabled 灰态连接按钮只在 AI 中心顶部留一个（r136）；已开启态即使中途断连仍允许随时关闭
@@ -152,7 +153,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         onOpenConnection: () => {},
       }),
     );
-    assert.match(disconnectedOffHtml, /class="voice-check is-disabled"/);
+    assert.match(disconnectedOffHtml, /class="m-advanced-switch-wrap is-locked"/);
     assert.match(disconnectedOffHtml, /id="voice-laser-dry-run-toggle"[^>]*disabled=""/);
     assert.doesNotMatch(disconnectedOffHtml, />连接设备<|未连接 ·/);
     assert.match(disconnectedOffHtml, /id="voice-laser-bench-hint"[^>]*>请先连接激光雕刻机后再开启真机空跑/);
@@ -166,7 +167,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.doesNotMatch(disconnectedOnHtml, /id="voice-laser-dry-run-toggle"[^>]*disabled=""/);
-    assert.match(disconnectedOnHtml, /id="voice-laser-bench-hint"[^>]*>当前未连接激光机，可随时取消勾选关闭空跑/);
+    assert.match(disconnectedOnHtml, /id="voice-laser-bench-hint"[^>]*>当前未连接激光机，可随时关闭空跑/);
 
     // 3) 只读客户端（canEdit=false）：仍显示状态行与复制提示词按钮，隐藏空跑开关与限速输入框
     const readonlyHtml = renderToStaticMarkup(
@@ -298,9 +299,9 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
         dryRunStatus: { enabled: true, max_feed_mm_min: 2000, remaining_seconds: 600 },
       }),
     );
-    assert.match(embeddedHtml, /^<div class="voice-stack" id="voice-ai-bench-card">/);
+    assert.match(embeddedHtml, /^<div class="m-advanced-stack" id="voice-ai-bench-card">/);
     assert.match(embeddedHtml, /id="voice-laser-bench-box"/);
-    assert.doesNotMatch(embeddedHtml, /class="voice-group|AI 联调与测试/);
+    assert.doesNotMatch(embeddedHtml, /id="voice-group-ai-bench-hub"|AI 联调与测试/);
     const { aiBenchSummaryView } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     assert.deepEqual(
       aiBenchSummaryView({ mode: "official", connectionStatus: { connected: false }, dryRunStatus: { enabled: false } }),
@@ -337,7 +338,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
 
     // 7) AI 中心平铺挂载联调内容（桌面内置与非内置两种分支），语音中心记录与诊断改为搬迁提示
     const aiCenterSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/AiCenterPage.jsx"), "utf8");
-    assert.match(aiCenterSrc, /id="ai-testing"/);
+    assert.match(aiCenterSrc, /id="voice-group-ai-testing"/);
     assert.match(aiCenterSrc, /<AiBenchAssistantCard/);
     const voicePageSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/VoicePage.jsx"), "utf8");
     const recordsTab = voicePageSrc + readFileSync(path.join(FRONTEND_ROOT, "src/features/voice/DiagnosticPages.jsx"), "utf8");

@@ -9,7 +9,7 @@ import { useVoiceCameraAccess } from "../features/camera/useVoiceCameraAccess.js
 import { useVoiceUsbWatch } from "../features/camera/useVoiceUsbWatch.js";
 import { exportVideoFramePng, exportBlobFramePng, exportImageFramePng, captureVideoReferenceDataUrl, captureBlobReferenceDataUrl } from "../features/camera/cameraFrame.js";
 import { exportFile } from "../shared/lib/saveFile.js";
-import { voiceErrorText } from "../shared/voice/voiceState.js";
+import { voiceErrorText, voiceUsbBound } from "../shared/voice/voiceState.js";
 import { offerDrawReference } from "../shared/engrave/drawReference.js";
 import { VoiceCameraSwitch, VoiceCameraPreferences } from "../features/camera/VoiceCameraAccess.jsx";
 import { Group, LinkButton, Row, Switch } from "../ui/index.js";
@@ -28,12 +28,12 @@ const ZOOM_MIN = 1;
 const ZOOM_MAX = 4;
 const ZOOM_STEP = 0.25;
 const DEFAULT_ZOOM_STATE = Object.freeze({ scale: 1, x: 0, y: 0 });
-const TONE_CLASS = {
-  ok: "ob-pill--ok",
-  info: "ob-pill--info",
-  warn: "ob-pill--warn",
-  bad: "ob-pill--bad",
-  off: "ob-pill--off",
+const TONE_MAP = {
+  ok: "ok",
+  info: "neutral",
+  warn: "warn",
+  bad: "bad",
+  off: "neutral",
 };
 
 function readAllViewPrefs() {
@@ -496,85 +496,86 @@ export function CameraPage({
   const networkForm = useNetworkCameraForm(mjpeg, mjpegCaps, setActionError, mountedRef);
   const { mjpegBusy, mjpegCanConnect, mjpegDirty, mjpegCorrupted } = networkForm;
   const usbStatusPill = !usb.support.supported
-    ? { label: "不支持", tone: TONE_CLASS.off }
+    ? { label: "不支持", tone: TONE_MAP.off }
     : usb.isLive
-      ? { label: "实时预览中", tone: TONE_CLASS.ok }
+      ? { label: "实时预览中", tone: TONE_MAP.ok }
       : usb.isStarting
-        ? { label: "正在打开…", tone: TONE_CLASS.info }
+        ? { label: "正在打开…", tone: TONE_MAP.info }
         : usb.status === "error"
-          ? { label: "连接异常", tone: TONE_CLASS.bad }
-          : { label: "未启动", tone: TONE_CLASS.off };
+          ? { label: "连接异常", tone: TONE_MAP.bad }
+          : { label: "未启动", tone: TONE_MAP.off };
 
   const mjpegStatusPill = mjpeg.isStreaming
-    ? { label: mjpegCaps.canWatchShare ? "观看分享中" : "实时流中", tone: TONE_CLASS.ok }
+    ? { label: mjpegCaps.canWatchShare ? "观看分享中" : "实时流中", tone: TONE_MAP.ok }
     : mjpeg.isConnecting
-      ? { label: "正在连接…", tone: TONE_CLASS.info }
+      ? { label: "正在连接…", tone: TONE_MAP.info }
       : mjpeg.isReconnecting
-        ? { label: `等待重连 (${mjpeg.reconnectAttempt}/${mjpeg.maxReconnectAttempts})`, tone: TONE_CLASS.warn }
+        ? { label: `等待重连 (${mjpeg.reconnectAttempt}/${mjpeg.maxReconnectAttempts})`, tone: TONE_MAP.warn }
         : mjpeg.isInterrupted
-          ? { label: "连接已中断", tone: TONE_CLASS.warn }
+          ? { label: "连接已中断", tone: TONE_MAP.warn }
           : mjpeg.status === "error"
-            ? { label: "连接异常", tone: TONE_CLASS.bad }
-            : { label: "未连接", tone: TONE_CLASS.off };
+            ? { label: "连接异常", tone: TONE_MAP.bad }
+            : { label: "未连接", tone: TONE_MAP.off };
 
   return (
     <div className="m-page m-camera" id="camera-page">
       <div className="m-page-in">
         {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>设备</LinkButton></div>}
         <h1 className="m-page-h1">摄像头</h1>
-        <section className="m-camera-stage" aria-label="摄像头画面">
-        <CameraViewport
-          viewportRef={viewportRef}
-          zoomState={zoomState}
-          ZOOM_MIN={ZOOM_MIN}
-          hasExportableFrame={hasExportableFrame}
-          isPanning={isPanning}
-          handleViewportPointerDown={handleViewportPointerDown}
-          handleViewportPointerMove={handleViewportPointerMove}
-          handleViewportPointerEnd={handleViewportPointerEnd}
-          resetZoom={resetZoom}
-          isUsbSource={isUsbSource}
-          usb={usb}
-          imgTransform={imgTransform}
-          isMjpegSource={isMjpegSource}
-          mjpeg={mjpeg}
-          mjpegCaps={mjpegCaps}
-          xiaozhi={xiaozhi}
-          effectiveCanCapture={effectiveCanCapture}
-          disabledHint={disabledHint}
-          TONE_CLASS={TONE_CLASS}
-          sourceBadge={sourceBadge}
-          overlayMode={overlayMode}
-        />
-        <CameraActions
-          isUsbSource={isUsbSource}
-          usb={usb}
-          isMjpegSource={isMjpegSource}
-          mjpegBusy={mjpegBusy}
-          mjpegCanConnect={mjpegCanConnect}
-          mjpeg={mjpeg}
-          mjpegCaps={mjpegCaps}
-          mjpegDirty={mjpegDirty}
-          xiaozhi={xiaozhi}
-          effectiveCanCapture={effectiveCanCapture}
-          setActionError={setActionError}
-          disabledHint={disabledHint}
-          overlayMode={overlayMode}
-          cycleOverlayMode={cycleOverlayMode}
-          OVERLAY_LABELS={OVERLAY_LABELS}
-          hasExportableFrame={hasExportableFrame}
-          zoomState={zoomState}
-          ZOOM_MIN={ZOOM_MIN}
-          adjustZoom={adjustZoom}
-          ZOOM_STEP={ZOOM_STEP}
-          resetZoom={resetZoom}
-          ZOOM_MAX={ZOOM_MAX}
-          savingFrame={savingFrame}
-          handleDownloadFrame={handleDownloadFrame}
-          isXiaozhiSource={isXiaozhiSource}
-          onNavigate={onNavigate}
-          handleOfferDrawReference={handleOfferDrawReference}
-        />
+        <section className={`m-camera-stage${hasExportableFrame ? " is-live" : " is-empty"}`} aria-label="摄像头画面">
+          <CameraViewport
+            viewportRef={viewportRef}
+            zoomState={zoomState}
+            ZOOM_MIN={ZOOM_MIN}
+            hasExportableFrame={hasExportableFrame}
+            isPanning={isPanning}
+            handleViewportPointerDown={handleViewportPointerDown}
+            handleViewportPointerMove={handleViewportPointerMove}
+            handleViewportPointerEnd={handleViewportPointerEnd}
+            resetZoom={resetZoom}
+            isUsbSource={isUsbSource}
+            usb={usb}
+            imgTransform={imgTransform}
+            isMjpegSource={isMjpegSource}
+            mjpeg={mjpeg}
+            mjpegBusy={mjpegBusy}
+            mjpegCanConnect={mjpegCanConnect}
+            mjpegDirty={mjpegDirty}
+            mjpegCaps={mjpegCaps}
+            xiaozhi={xiaozhi}
+            effectiveCanCapture={effectiveCanCapture}
+            disabledHint={disabledHint}
+            setActionError={setActionError}
+            TONE_MAP={TONE_MAP}
+            sourceBadge={sourceBadge}
+            overlayMode={overlayMode}
+          />
+          <CameraActions
+            isUsbSource={isUsbSource}
+            usb={usb}
+            isMjpegSource={isMjpegSource}
+            mjpeg={mjpeg}
+            mjpegCaps={mjpegCaps}
+            xiaozhi={xiaozhi}
+            effectiveCanCapture={effectiveCanCapture}
+            setActionError={setActionError}
+            disabledHint={disabledHint}
+            overlayMode={overlayMode}
+            cycleOverlayMode={cycleOverlayMode}
+            OVERLAY_LABELS={OVERLAY_LABELS}
+            hasExportableFrame={hasExportableFrame}
+            zoomState={zoomState}
+            ZOOM_MIN={ZOOM_MIN}
+            adjustZoom={adjustZoom}
+            ZOOM_STEP={ZOOM_STEP}
+            resetZoom={resetZoom}
+            ZOOM_MAX={ZOOM_MAX}
+            savingFrame={savingFrame}
+            handleDownloadFrame={handleDownloadFrame}
+            isXiaozhiSource={isXiaozhiSource}
+            onNavigate={onNavigate}
+            handleOfferDrawReference={handleOfferDrawReference}
+          />
         </section>
         <CameraNotices
           isXiaozhiSource={isXiaozhiSource}
@@ -592,40 +593,43 @@ export function CameraPage({
           disabledHint={disabledHint}
           handleDismissError={handleDismissError}
         />
-        <Group cardClassName="m-camera-settings">
-        <CameraSources
-          showSourceTabs={showSourceTabs}
-          availableSources={availableSources}
-          SOURCE_TAB_META={SOURCE_TAB_META}
-          effectiveSource={effectiveSource}
-          handleSelectSource={handleSelectSource}
-          handleSourceTabKeyDown={handleSourceTabKeyDown}
-          isUsbSource={isUsbSource}
-          usbStatusPill={usbStatusPill}
-          usb={usb}
-          selectedUsbDeviceMissing={selectedUsbDeviceMissing}
-          selectedUsbDevicePending={selectedUsbDevicePending}
-          isMjpegSource={isMjpegSource}
-          mjpegCaps={mjpegCaps}
-          mjpegStatusPill={mjpegStatusPill}
-          networkForm={networkForm}
-          mjpeg={mjpeg}
-          voiceAccess={voiceAccess}
-          onNavigate={onNavigate}
-          xiaozhi={xiaozhi}
-          setActionError={setActionError}
-          TONE_CLASS={TONE_CLASS}
-        />
+        <Group
+          note={isUsbSource
+            ? (usb.support.supported ? "记住上次选择，清晰度以镜头支持为准。切页或收进托盘就停。" : usb.support.reason)
+            : null}
+        >
+          <CameraSources
+            showSourceTabs={showSourceTabs}
+            availableSources={availableSources}
+            SOURCE_TAB_META={SOURCE_TAB_META}
+            effectiveSource={effectiveSource}
+            handleSelectSource={handleSelectSource}
+            handleSourceTabKeyDown={handleSourceTabKeyDown}
+            isUsbSource={isUsbSource}
+            usbStatusPill={usbStatusPill}
+            usb={usb}
+            selectedUsbDeviceMissing={selectedUsbDeviceMissing}
+            selectedUsbDevicePending={selectedUsbDevicePending}
+            isMjpegSource={isMjpegSource}
+            mjpegCaps={mjpegCaps}
+            mjpegStatusPill={mjpegStatusPill}
+            networkForm={networkForm}
+            mjpeg={mjpeg}
+            voiceAccess={voiceAccess}
+            onNavigate={onNavigate}
+            xiaozhi={xiaozhi}
+            setActionError={setActionError}
+            TONE_MAP={TONE_MAP}
+          />
           <Row title="左右翻过来" trailing={<Switch id="camera-mirror-btn" label="水平镜像" checked={viewPrefs.mirror} onChange={() => updateViewPref("mirror")} />} />
           <Row title="上下颠倒" subtitle="摄像头倒着装时，旋转 180°" trailing={<Switch id="camera-flip-btn" label="旋转 180°" checked={viewPrefs.flip180} onChange={() => updateViewPref("flip180")} />} />
         </Group>
-        {voiceAccess && !isXiaozhiSource && (
-          <Group label="让小智看" note="电脑内置摄像头不会给小智用。">
-            {isUsbSource && <VoiceCameraSwitch source="usb" access={voiceAccess} usbWatch={voiceUsb} usbLabel={usbVoiceLabel} onNavigate={onNavigate} />}
+        {voiceAccess && (isUsbSource || voiceUsbBound(voiceAccess.cameras) || voiceAccess.cameras.lan_enabled) ? (
+          <Group label="让小智看" note={!isXiaozhiSource ? "电脑内置摄像头不会给小智用。" : null}>
+            {isUsbSource ? <VoiceCameraSwitch source="usb" access={voiceAccess} usbWatch={voiceUsb} usbLabel={usbVoiceLabel} onNavigate={onNavigate} /> : null}
             <VoiceCameraPreferences access={voiceAccess} />
           </Group>
-        )}
-        {voiceAccess && isXiaozhiSource && <VoiceCameraPreferences access={voiceAccess} />}
+        ) : null}
       </div>
     </div>
   );

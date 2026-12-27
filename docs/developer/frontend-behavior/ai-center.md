@@ -7,23 +7,17 @@
 - 旧书签 `/ai` 转到 `/settings/advanced`。桌面端、普通浏览器和手机远程模式都能进入，仍按运行环境限制各项能力。
 - `SettingsHome` 在高级页显示调机与测试列表、服务端口和过程记录。`AiCenterPage` 只挂载当前工具，返回上一级回到列表。五个子路径依次是 `checkup`、`card`、`read`、`testing`、`records`。
 - 空跑状态入口直达测试与验收，设备连接面板的测速入口直达机器体检。付费测试仍需用户阅读说明并主动触发，进入列表和详情均不发起付费探测。
-- **调机工具**，各自独立显示机器状态和连接入口。
-  - **机器体检 · 通信速度**（`shared/ai/components/MachineCheckupCard.jsx`，`#ai-link-check`，纯逻辑在 `shared/device/linkCheck.js`，单元测试 `tests/linkCheck.test.mjs`）：
+- **调机工具**：各自使用统一 `ui/` 控件与 `m-` 样式，不再保留旧卡片套娃或重复标题。
+  - **机器体检**（`shared/ai/components/MachineCheckupCard.jsx`，`#ai-link-check`，纯逻辑在 `shared/device/linkCheck.js`，单元测试 `tests/linkCheck.test.mjs`）：
     - 数据来源：用 `useDeviceConnection` 读出已保存的连接方式、串口 / 波特率或 IP / 端口，由 `linkCheckTarget` 算出机器标识，并结合父级 `connectionStatus` 与 `hasActiveJob` 判断当前机器是否已连接及是否存在在途/待确认停机任务。
-    - 已连接时：
-      - 挂载或切换目标后读一次 `GET /api/device/link-check` 与 `GET /api/machines`，标题旁胶囊优先显示已登记机器名（`machine.display_name`，由 `linkMachineName` 依次取测速记录 `entry.machine` → `connectionStatus.machine` → 名册匹配结果，没有就回退连接描述），悬停 `title` 保留连接描述；
-      - 在 `#ai-link-check-result` 显示记下的结果（没测过时提示测一下），结果下方在存在历史记录时加一行 `#ai-link-check-history`（`linkHistoryText`：“最近 N 次：月/日 时:分 约 X 行/秒 · …”，最多显示最近 5 条且最新在前，没有历史不显示）；
-      - 右侧按钮 `#ai-link-check-btn`（「测通信速度 / 重新测」，悬停提示“只发停顿 0 秒的指令（G4），激光头不动、不出光，几秒钟测完”）发 `POST /api/device/link-check`（`linkCheckBody`），测量中显示「测量中…」并禁用，结果或失败原因就地显示并同步写入设备日志；有进行中或待确认停机的任务时按钮禁用并给出提示。
-    - 未连接时：`#ai-link-check-result` 显示“先连接雕刻机再体检”，右侧显示「连接设备」按钮 `#ai-link-check-connect`（调用 `openConnectionModal` 打开统一设备连接面板）。
+    - 合并为单个分组，依次展示当前雕刻机（`#ai-tuning-connection-bar`）、上次结果（`#ai-link-check-result`，长结果与历史 `#ai-link-check-history` 折行展示防溢出）和「测通信速度」主按钮（`#ai-link-check-btn`，悬停提示“只发停顿 0 秒的指令（G4），激光头不动、不出光，几秒钟测完”），组底附一句说明；有进行中或待确认停机的任务时按钮禁用并给出提示，未连接时由当前雕刻机行提供唯一「连接设备」按钮 `#ai-tuning-connect`。
   - **综合测试卡**（`features/materials/TestCardCard.jsx`，`#ai-test-card`）：
-    - 展示一句说明 `#ai-test-card-desc`（“一次烧出功率×速度格子、灰阶条、四角定位标记，用来定这台机器的参数和中间调。”）、标题旁机器名胶囊 `#ai-test-card-machine`（已连接显示已登记机器名或连接描述，未连接显示「未连接」并附提示 `#ai-test-card-connect-hint` 与「连接设备」按钮 `#ai-test-card-connect`）；
-    - 提供「激光器类型」下拉 `#ai-laser-class`（`二极管 5–10W` / `二极管 20W 以上` / `CO2 激光管`），已连接时读 `GET /api/machines` 默认填入该机器名册值（无则二极管 5–10W），修改时在非只读模式下发 `POST /api/machines {action:"set_laser_class", target, laser_class}` 写入名册（机器未登记时不报错打扰）；
-    - 按钮 `#ai-test-card-open`（「去材料实验室生成并烧制」）写入一次性跳转意图 `requestMaterialLabIntent({ testType: "card", laserClass })` 并跳到 `/material-lab`（材料实验室自动选中综合测试卡，读取一次后清除），卡片内绝不自动生成、绝不直接发送出光。
-  - **拍照读卡**（`features/materials/CardReadCard.jsx`，`#ai-card-read`，上方有综合测试卡入口，纯逻辑在 `features/materials/cardRead.js`，单元测试 `tests/cardRead.test.mjs`）：
+    - 使用分组行 `#ai-laser-class` 经 `Picker` 选择激光器类型（`二极管 5–10W` / `二极管 20W 以上` / `CO2 激光管`），已连接时读 `GET /api/machines` 默认填入名册值，修改时在非只读模式下发 `POST /api/machines {action:"set_laser_class", target, laser_class}` 写入名册（机器未登记时不报错打扰）；
+    - 主按钮 `#ai-test-card-open`（「去材料实验室生成并烧制」）写入一次性跳转意图 `requestMaterialLabIntent({ testType: "card", laserClass })` 并跳到 `/material-lab`，底部附一句说明 `#ai-test-card-desc`；卡片内绝不自动生成、绝不直接发送出光。
+  - **拍照读卡**（`features/materials/CardReadCard.jsx`，`#ai-card-read`，纯逻辑在 `features/materials/cardRead.js`，单元测试 `tests/cardRead.test.mjs`）：
     - 选卡与上传：
-      - 挂载与回到前台时经 `GET /api/material-lab/calibrations?test_type=card&limit=10` 从服务端拉取最近综合测试卡摘要列表（电脑端生成的卡在局域网已配对手机端同样可直接选到；另提供 `#ai-card-read-refresh` 手动刷新与失败重试 `#ai-card-read-list-retry`），选中后调用 `POST /api/material-lab/status` 拉取完整 `card_layout` 与已有 `card_reading`；
-      - 显示“材料 · 厚度 · 生成时间”，没有任何测试卡时显示 `#ai-card-read-empty`（“先烧一张综合测试卡”）与 `#ai-card-read-go-lab`（复用 `requestMaterialLabIntent({ testType: "card" })` 跳去材料实验室）。
-      - 上传按钮 `#ai-card-read-pick-btn` / `<input id="ai-card-read-file" accept="image/jpeg,image/png">` 仅在触屏设备（`isTouchCameraDevice`）附加 `capture="environment"`，下方附一行拍摄小贴士 `#ai-card-read-tip`。
+      - 挂载与回到前台时经 `GET /api/material-lab/calibrations?test_type=card&limit=10` 从服务端拉取最近综合测试卡摘要列表，选中后调用 `POST /api/material-lab/status` 拉取完整 `card_layout` 与已有 `card_reading`；
+      - 没有任何测试卡时，以可点分组行 `#ai-card-read-empty`（「先烧一张综合测试卡 → 去综合测试卡」）直达 `/settings/advanced/card`，不再显示虚线框、重复标题与黄色未登记胶囊；有测试卡时用 `#ai-card-read-select` 经 `Picker` 选卡，配合 `#ai-card-read-pick-btn` / `#ai-card-read-file`（仅触屏设备加 `capture="environment"`）和 `#ai-card-read-refresh` 上传读卡。
     - 读卡与结果：
       - 选照片后经现有 `uploadRawFile` 上传取上传目录相对路径 `file_path`，再调用 `POST /api/material-lab/read-card {calibration_id, image_file}`；过程中显示 `#ai-card-read-loading`（“正在读卡…”），失败按 `detail.error_code` 显示 `#ai-card-read-error`（原因与重拍建议）并可重选照片。
       - 成功后左栏 `#ai-card-read-stage` 经与 `PreviewImage` 相同的鉴权取图方式展示摆正图并按 `card_layout` 坐标叠加雕刻 / 照片推荐描框（缺 `card_layout` 时降级由右侧表格高亮）；
@@ -33,22 +27,20 @@
       - 全部成功显示“已存到 `<机器名>`，之后这台机器雕这种材料会自动用这组参数”，部分失败明确列出已保存与未保存项及原因，只要任一项写入成功即调用 `notifyMaterialsUpdated` 通知工作台 / 材料实验室刷新。
       - 局域网只读客户端隐藏保存控件并显示 `#ai-card-read-readonly`（“当前是只读连接，请在电脑上确认保存。”）；没连机器或未登记时结果照常显示，保存区显示 `#ai-card-read-need-machine`（“连上这台机器后才能保存”）与「连接设备」按钮 `#ai-card-read-connect`。
       - 卡片内绝不发 `/api/material-lab/send` 或 `/api/workflow`。
-- **「AI 测试与验收」分组（`#voice-group-ai-testing`）**：原语音中心的 `AiBenchAssistantCard` 以 `embedded` 方式直接平铺在组内（2026-12-23，r130：不再套第二层分组框与「AI 联调与测试」标题，内部元素 id 不变）；联调状态摘要与警告色由 `aiBenchSummaryView` 算出并显示在本组组头（警告摘要在窄屏也保留）；
-  - 测试时间窗进行中即使收起分组也继续刷新，到期或刷新失败立刻由「物理动作已锁定」改为「测试状态待确认（请展开检查）」（`benchWindowsUnconfirmed`），空跑或测试时间窗激活时自动展开本组：
-  - **桌面端且为内置语音链路**（`isVoiceCenterAvailable()` 为真且语音模式为 `builtin`，优先读 `main.jsx` 的 `voiceStatus?.mode` 并在挂载时通过 `voiceApi.status()` 校准）：
-    - 挂载内层子组件调用 `useBuiltinStatus({ pollEnabled: surfaceVisible })`，仅在 `/settings/advanced/testing` 页面与分组可见时轮询；状态尚未返回或拉取失败时显式展示 `#voice-ai-bench-voice-loading` / `#voice-ai-bench-voice-error`（附 `#voice-ai-bench-retry` 重试按钮）而非静默隐去语音联调；
-    - 就绪后同时展示「小智语音联调」（① `#voice-ai-bench-checklist` 3 项状态清单含 `#voice-debug-inject-switch` 开关、确认框与 `#voice-debug-inject-meta`，≤1080px 自动折单列；② `#voice-ai-bench-prompt-actions` 手动问题说明 `#voice-ai-bench-issue-input` 与 `#voice-ai-bench-copy-analyze` / `#voice-ai-bench-copy-audit` / `#voice-ai-bench-copy-replay`；③ 默认折叠 `#voice-ai-bench-advanced-fold` 含 `#voice-ai-bench-copy-e2e` 与 `#voice-bench-recordings-box`）与「激光雕刻机测试」子块。
-    - 卡片内“去连接 / 去标记”按钮仍调用 `gotoVoiceGroup`，由 `AiCenterPage` 监听 `VOICE_GOTO_EVENT` 经 `requestVoiceGoto` 转发并跳到 `/voice` 对应分组。
+- **「AI 测试与验收」子页（`#voice-group-ai-testing`）**：去掉外层折叠框与重复标题，直接平铺为独立分组：桌面端在顶部按需平铺「小智语音联调」（状态清单、提示词复制与默认折叠的高级录音台 `#voice-ai-bench-advanced-fold`）或「本机 AI 联调」开关；其下平铺「空跑」（`#voice-laser-bench-box`，含 `Switch` 空跑开关 `#voice-laser-dry-run-toggle`、限速输入 `#voice-laser-dry-run-feed`、倒计时 `#voice-laser-dry-run-remaining` 与底部说明 `#voice-laser-bench-hint`）、「复制测试说明」（主按钮 `#voice-laser-bench-copy-btn`）与「实机验收清单」单行入口（`#ai-hardware-acceptance`，点开 `Sheet` 核对 6 项）。
+  - 测试时间窗进行中持续刷新，到期或刷新失败在平铺警告条 `#voice-ai-bench-active-banner` 立刻由「物理动作已锁定」改为「测试状态待确认」（`benchWindowsUnconfirmed`），不依赖折叠栏：
+  - **桌面端且为内置语音链路**（`isVoiceCenterAvailable()` 为真且语音模式为 `builtin`）：
+    - 挂载内层子组件复用 `useVoiceBuiltin()`；状态尚未返回或拉取失败时显式展示 `#voice-ai-bench-voice-loading` / `#voice-ai-bench-voice-error`（附 `#voice-ai-bench-retry` 重试按钮）而非静默隐去语音联调；
+    - 就绪后平铺展示「小智语音联调」（① `#voice-ai-bench-checklist` 3 项状态行含 `Switch` `#voice-debug-inject-switch`、确认框与 `#voice-debug-inject-meta`；② `#voice-ai-bench-prompt-actions` 手动问题说明 `#voice-ai-bench-issue-input` 与 `#voice-ai-bench-copy-analyze` / `#voice-ai-bench-copy-audit` / `#voice-ai-bench-copy-replay`；③ 默认折叠 `Disclosure` `#voice-ai-bench-advanced-fold` 含 `#voice-ai-bench-copy-e2e` 与 `#voice-bench-recordings-box`，收起立即停麦）与下方的「空跑」「复制测试说明」。
+    - 卡片内“去连接 / 去标记”按钮仍调用 `gotoVoiceGroup`，经路由跳到 `/device/voice` 对应分组。
   - **非桌面端（网页 / 手机）或官方语音链路**：
-    - 不调用 `useBuiltinStatus`，按非内置模式渲染 `AiBenchAssistantCard`，仅显示「激光雕刻机测试」子块（`LaserBenchSection embedded`，`#voice-laser-bench-box`）：
-    - ① 状态行 `#voice-laser-bench-status`（未连接时只写空跑状态；未连接标记与「连接设备」按钮整页只在 AI 调机顶部各留一处，r136）；
-    - ② 「允许 AI 真机空跑测试（不出光、限速）」开关 `#voice-laser-dry-run-toggle`（未连接禁灰且点击弹 `showConfirm` 引导连接，开启二次确认走 `/api/settings`，旁置限速 `#voice-laser-dry-run-feed` 与剩余时间 `#voice-laser-dry-run-remaining`，输入框聚焦时不吞掉远端限速同步，失焦后未编辑时自动对齐远端值；只读客户端隐藏开关与限速框）；
-    - ③ 「一键复制 AI 激光测试提示词」按钮 `#voice-laser-bench-copy-btn`（纯函数 `buildLaserBenchPrompt`）。
-    - 空跑开启时顶栏显示 `#nav-dry-run-badge` 并同时标注折算 200% 倍率后的实际下发 `F` 值（如「实际下发 F1000，200% 倍率下不超过 2000 mm/min」），工作台、画板、材料实验室、AI 预览与审批中心 5 处开刻 / 续雕确认框顶部均醒目提示「空跑模式：本次强制 S0 不出光」，点射与走边框收到 `dry_run: true` / `laser_on: false` 回执时明确提示「空跑模式已拦截出光」，所有环境下点击顶栏徽标均直达 `/settings/advanced/testing`。
-  - **待实机验收清单**（`shared/ai/components/HardwareAcceptanceCard.jsx`，`#ai-hardware-acceptance`，r109 二期，纯逻辑在 `shared/ai/aiCenterState.js`，单元测试 `tests/aiCenterRecords.test.mjs`）：
-    - 默认折叠的 `<details>` 卡片，按风险从低到高列出 6 项真机待验条目，勾选状态保存在 `localStorage` 的 `moss_ai_hardware_acceptance_v1` 仅作本机备忘；
+    - 不渲染小智语音联调提示词与录音台（桌面官方模式保留「本机 AI 联调」开关），仅展示平铺的「空跑」「复制测试说明」与「实机验收清单」：
+    - ① 「允许 AI 真机空跑测试」`Switch` `#voice-laser-dry-run-toggle`（未连接禁灰且点击穿透触发 `showConfirm` 引导连接，开启二次确认走 `/api/settings`，状态行 `#voice-laser-bench-status`、限速 `#voice-laser-dry-run-feed` 与剩余时间 `#voice-laser-dry-run-remaining`，输入框聚焦时不吞掉远端限速同步，只读客户端隐藏开关与限速框）；
+    - ② 「复制测试说明」按钮 `#voice-laser-bench-copy-btn`（纯函数 `buildLaserBenchPrompt`）。
+    - 空跑开启时顶栏显示 `#nav-dry-run-badge` 并同时标注折算 200% 倍率后的实际下发 `F` 值，工作台、画板、材料实验室、AI 预览与审批中心 5 处开刻 / 续雕确认框顶部均醒目提示「空跑模式：本次强制 S0 不出光」，点射与走边框收到 `dry_run: true` / `laser_on: false` 回执时明确提示「空跑模式已拦截出光」，所有环境下点击顶栏徽标均直达 `/settings/advanced/testing`。
+  - **实机验收清单**（`shared/ai/components/HardwareAcceptanceCard.jsx`，`#ai-hardware-acceptance`，r109 二期，纯逻辑在 `shared/ai/aiCenterState.js`，单元测试 `tests/aiCenterRecords.test.mjs`）：
+    - 在页面中以单行可点 `Row` 展示剩余待核对数量（`#ai-hw-progress-pill`），点开 `Sheet` 按风险从低到高列出 6 项真机待验条目，勾选状态保存在 `localStorage` 的 `moss_ai_hardware_acceptance_v1` 仅作本机备忘；
     - 支持可选现场说明 `#ai-hw-note`、一键复制仅未勾选项（`#ai-hw-copy-pending`）或全部项（`#ai-hw-copy-all`）的脱敏验收引导提示语（`buildHardwareAcceptancePrompt` 复用 `stripSecretsAndPaths` 并补充 MAC、串口、非回环 IPv4/IPv6 与其余路径脱敏，声明每次运动/出光/计费前须征得当次同意）及「重置勾选」`#ai-hw-reset`，绝不向设备发送指令。
 - **「AI 任务记录」子页**：挂载只读卡片 `shared/ai/components/AiTaskRecordsCard.jsx`（`#ai-task-records`，纯逻辑在 `shared/ai/aiCenterState.js`）：
-  - 每次进入子页或页面重新可见（`useVoiceSurfaceVisible()`）时拉取 `POST /api/workflow {action:"recent"}`（经 `isAiOrigin` 过滤出 `voice` / `mcp_bridge` / `gateway` 等 AI 来源任务，排除手工工作台/画板任务），桌面会话下（`hasDesktopSession()`）同时拉取 `GET /v1/approvals?status=all`（最多最近 50 条，复用 `approvalHistoryStatus` / `approvalOutcomeReason` / `approvalListSummary`）；
-    - 非桌面端跳过审批接口并说明“审批记录仅在电脑端桌面窗口可见”。
-  - 提供类型切换（`#ai-records-tab-all` / `#ai-records-tab-workflows` / `#ai-records-tab-approvals`）、按 AI 来源筛选（`#ai-records-source`）与手动刷新（`#ai-records-refresh`），**严格只读**，不在此提供批准、拒绝或发送按钮（所有安全操作仍留在全局审批卡与原页面）。
+  - 每次进入子页或页面重新可见（`useVoiceSurfaceVisible()`）时拉取 `POST /api/workflow {action:"recent"}`（经 `isAiOrigin` 过滤出 AI 来源任务），桌面会话下（`hasDesktopSession()`）同时拉取 `GET /v1/approvals?status=all`（最多最近 50 条）；非桌面端跳过审批接口并说明“审批记录仅在电脑端桌面窗口可见”。
+  - 类型切换使用 `Segmented`（`#ai-records-tab-all` / `#ai-records-tab-workflows` / `#ai-records-tab-approvals`），按来源筛选使用 `Button` + `Picker`（`#ai-records-source`），刷新使用 `Button`（`#ai-records-refresh`）；没有记录时使用统一 `Empty` 空状态且不显示“0 条”；**严格只读**，不在此提供批准、拒绝或发送按钮。

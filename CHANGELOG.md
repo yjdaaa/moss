@@ -4,12 +4,12 @@
 
 ## [Unreleased]
 
-### 摄像头放大取景，立体看看统一为弹层，高级工具按需打开
+### 摄像头、立体看看、高级二级页与全局弹层全部换用新界面
 
-- **现象**：设备和高级工具仍挤在旧页面中，立体画面首次打开时可能只看到机台局部，浅色界面的部分文字不清晰。
-- **根因与修复**：拆分摄像头的取景和来源设置，立体弹层在首帧前读取视角，空历史保留演示刀路。高级设置分五行进入，配对、关闭、小智接入、启动错误和选择菜单跟随主题。保留旧地址、摄像头授权与释放、空跑确认和急停逻辑。
-- **验证**：前端单测 942 项通过，浏览器首轮 44/46，做作品单独复跑通过，空历史修复后 twin-render 通过。分层、文件大小、lint、构建和电脑手机双主题截图检查通过，未连实机或真实摄像头。
-- **关联**：`CameraPage.jsx`、`TwinSheet.jsx`、`DeviceTwin.jsx`、`TwinStage3D.jsx`、`AiCenterPage.jsx`、`SettingsHome.jsx`、`AppShell.jsx`、`ui/pages/tools.css`。
+- **现象**：设备和高级工具二级页仍混用旧卡片、嵌套折叠栏、黄色胶囊和虚线框，完整过程记录飘在卡片外，摄像头画面和设置紧贴且无画面时堆满不可用按钮，立体画面首次打开时可能只看到局部。
+- **根因与修复**：摄像头拆为点阵底预览块与设置分组，无画面时仅展示居中主按钮并隐藏不可用操作；高级首页把完整过程记录收进「服务与过程记录」分组；机器体检、综合测试卡、拍照读卡、AI 测试与验收、AI 任务记录全部平铺改用 `ui/` 控件与 `m-` 类名（实机验收清单改为单行入口点开浮层，拍照读卡空态改为可点行直达综合测试卡）；立体弹层首帧对准整机并保留空历史演示刀路；全局弹层与选择菜单统一跟随主题。空跑确认、摄像头权限与停流、只读记录和急停逻辑均保持不变。
+- **验证**：分层、文件大小、仓库规范、前端 lint、前端单测 942 项、前端构建与全量浏览器测试 46/46 通过；电脑 1440×900 与手机 390×844 浅深四套截图逐张核验无溢出；未连实机或真实摄像头（`unverified`）。
+- **关联**：`CameraPage.jsx`、`CameraViewport.jsx`、`CameraActions.jsx`、`TwinSheet.jsx`、`SettingsHome.jsx`、`ProcessTraceSection.jsx`、`AiCenterPage.jsx`、`MachineCheckupCard.jsx`、`TestCardCard.jsx`、`CardReadCard.jsx`、`AiTaskRecordsCard.jsx`、`HardwareAcceptanceCard.jsx`、`AiBenchAssistantCard.jsx`、`LaserBenchSection.jsx`。
 
 ### 画板导入图案转成图片后按导入比例保留尺寸
 

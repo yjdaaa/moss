@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
+import { CardBlock, Check, IconButton, LinkButton, Row, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { cameraDevicesView } from "./cameraState.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
@@ -21,10 +22,11 @@ const FRAME_TAG = { usb: "voice_usb", lan: "voice_lan" };
 
 function Note({ note }) {
   if (!note) return null;
+  const tone = note.tone === "bad" ? "error" : note.tone === "warn" ? "warn" : "info";
   return (
-    <div className={`voice-hint voice-hint--${note.tone}`} role={note.tone === "ok" ? "status" : "alert"} data-voice-camera-note={note.tone}>
+    <Warn tone={tone} data-voice-camera-note={note.tone}>
       {note.text}
-    </div>
+    </Warn>
   );
 }
 
@@ -162,66 +164,72 @@ export function VoiceCameraSwitch({ source, access, usbWatch = null, usbLabel = 
   const lastFrame = access.lastHostFrame?.source_tag === FRAME_TAG[source] ? voiceCameraLastFrameText(access.lastHostFrame) : "";
 
   return (
-    <div className="camera-voice-access" id={`${idPrefix}-row`}>
-      <label className="camera-voice-toggle">
-        <input
-          type="checkbox"
-          id={`${idPrefix}-enabled`}
-          checked={allowed}
-          disabled={busy || (!allowed && lanMissing)}
-          onChange={(e) => {
-            const next = e.target.checked;
-            void access.run(() => (next ? allow() : revoke()));
-          }}
-        />
-        <span>允许小智用这个摄像头</span>
-      </label>
-      {!allowed && lanMissing && <p className="camera-usb-note">先在上面填写并保存视频地址，再打开。</p>}
-      {bound && (
-        <p className="camera-usb-note" id="camera-usb-voice-device">
-          小智用的是「{usbName}」
-          {canReplace && (
-            <button type="button" className="voice-link-btn" id="camera-usb-voice-replace" disabled={busy} onClick={() => void access.run(() => allowUsb())}>
+    <CardBlock className="m-camera-stack" id={`${idPrefix}-row`}>
+      <Check
+        id={`${idPrefix}-enabled`}
+        checked={allowed}
+        disabled={busy || (!allowed && lanMissing)}
+        onChange={(next) => void access.run(() => (next ? allow() : revoke()))}
+        label="允许小智用这个摄像头"
+      />
+      {!allowed && lanMissing ? (
+        <p className="m-camera-note">先在上面填写并保存视频地址，再打开。</p>
+      ) : null}
+      {bound ? (
+        <p className="m-camera-note" id="camera-usb-voice-device">
+          小智用的是「{usbName}」{" "}
+          {canReplace ? (
+            <LinkButton
+              id="camera-usb-voice-replace"
+              disabled={busy}
+              onClick={() => void access.run(() => allowUsb())}
+            >
               改用当前选的这台
-            </button>
-          )}
+            </LinkButton>
+          ) : null}
         </p>
-      )}
-      {pending && <p className="camera-usb-note" id="camera-usb-voice-pending" role="status">{pending.text}</p>}
-      {selectable.length > 0 && (
-        <label className="camera-usb-field">
-          <span>给小智用哪一台</span>
-          <select
-            id="camera-usb-voice-choice"
-            className="text-input camera-usb-select"
-            value=""
-            disabled={busy}
-            onChange={(e) => {
-              const id = e.target.value;
-              void access.run(() => allowUsb(id));
-            }}
-          >
-            <option value="" disabled>请选择</option>
-            {selectable.map((item) => (
-              <option key={item.id} value={item.id}>{item.name}</option>
-            ))}
-          </select>
-        </label>
-      )}
-      {allowed && unavailable && (
-        <p className="camera-usb-note" id={`${idPrefix}-unavailable`}>
-          {unavailable}
-          {!access.toolOff && onNavigate && (
-            <button type="button" className="voice-link-btn" data-voice-camera-goto-vision onClick={openVision}>去选看图模型</button>
+      ) : null}
+      {pending ? (
+        <p className="m-camera-note" id="camera-usb-voice-pending" role="status">{pending.text}</p>
+      ) : null}
+      {selectable.length > 0 ? (
+        <Row
+          title={<label htmlFor="camera-usb-voice-choice">给小智用哪一台</label>}
+          trailing={(
+            <select
+              id="camera-usb-voice-choice"
+              className="m-camera-select"
+              value=""
+              disabled={busy}
+              onChange={(e) => {
+                const id = e.target.value;
+                void access.run(() => allowUsb(id));
+              }}
+            >
+              <option value="" disabled>请选择</option>
+              {selectable.map((item) => (
+                <option key={item.id} value={item.id}>{item.name}</option>
+              ))}
+            </select>
           )}
+        />
+      ) : null}
+      {allowed && unavailable ? (
+        <p className="m-camera-note" id={`${idPrefix}-unavailable`}>
+          {unavailable}{" "}
+          {!access.toolOff && onNavigate ? (
+            <LinkButton data-voice-camera-goto-vision onClick={openVision}>
+              去选看图模型
+            </LinkButton>
+          ) : null}
         </p>
-      )}
-      {source === "lan" && allowed && lanConfigured && access.lanStatus?.ready === false && access.lanStatus.reason && (
-        <p className="camera-usb-note" id="camera-mjpeg-voice-reason">{access.lanStatus.reason}</p>
-      )}
+      ) : null}
+      {source === "lan" && allowed && lanConfigured && access.lanStatus?.ready === false && access.lanStatus.reason ? (
+        <p className="m-camera-note" id="camera-mjpeg-voice-reason">{access.lanStatus.reason}</p>
+      ) : null}
       <Note note={note || usbWatch?.note} />
-      {lastFrame && <p className="camera-usb-note" id={`${idPrefix}-last-frame`}>{lastFrame}</p>}
-    </div>
+      {lastFrame ? <p className="m-camera-note" id={`${idPrefix}-last-frame`}>{lastFrame}</p> : null}
+    </CardBlock>
   );
 }
 
@@ -264,104 +272,113 @@ export function VoiceCameraPreferences({ access }) {
   const limited = cameras.allowed_devices.length > 0;
 
   return (
-    <div className="camera-voice-access" id="camera-voice-preferences">
-      <label className="camera-usb-field">
-        <span>小智默认用哪个摄像头</span>
-        <select
-          id="camera-voice-default"
-          className="text-input camera-usb-select"
-          value={cameras.default_source}
-          disabled={busy}
-          onChange={(e) => save({ default_source: e.target.value })}
+    <div id="camera-voice-preferences">
+      <Row
+        title={<label htmlFor="camera-voice-default">小智默认用哪个摄像头</label>}
+        trailing={(
+          <select
+            id="camera-voice-default"
+            className="m-camera-select"
+            value={cameras.default_source}
+            disabled={busy}
+            onChange={(e) => save({ default_source: e.target.value })}
+          >
+            {VOICE_CAMERA_DEFAULT_OPTIONS.filter((item) => usable(item.value) || item.value === cameras.default_source).map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}{usable(item.value) ? "" : "（未允许）"}
+              </option>
+            ))}
+          </select>
+        )}
+      />
+      <div className={`m-disclosure${open ? " is-open" : ""}`}>
+        <button
+          type="button"
+          id="camera-voice-more"
+          className="m-disclosure-btn"
+          aria-expanded={open}
+          onClick={() => setOpen((prev) => !prev)}
         >
-          {VOICE_CAMERA_DEFAULT_OPTIONS.filter((item) => usable(item.value) || item.value === cameras.default_source).map((item) => (
-            <option key={item.value} value={item.value}>{item.label}{usable(item.value) ? "" : "（未允许）"}</option>
-          ))}
-        </select>
-      </label>
-      <button
-        type="button"
-        id="camera-voice-more"
-        className="camera-mjpeg-auth-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <span>更多选项</span>
-        {open ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-      </button>
-      {open && (
-        <>
-          <label className="camera-voice-toggle">
-            <input
-              type="checkbox"
-              id="camera-voice-fallback"
-              checked={cameras.auto_fallback_unavailable}
-              disabled={busy}
-              onChange={(e) => save({
-                auto_fallback_unavailable: e.target.checked,
-                priority_order: e.target.checked ? cameras.priority_order : [],
-              })}
-            />
-            <span>默认的用不了时，自动换下一个（会先说一声）</span>
-          </label>
-          {cameras.auto_fallback_unavailable && (
-            <ol className="camera-voice-order" id="camera-voice-order">
-              {cameras.priority_order.map((key, index) => (
-                <li key={key} data-source={key}>
-                  <span>{index + 1}. {VOICE_CAMERA_SOURCE_LABELS[key]}</span>
-                  {[[-1, "上移", ArrowUp], [1, "下移", ArrowDown]].map(([delta, text, Icon]) => (
-                    <button
-                      key={text}
-                      type="button"
-                      className="camera-icon-btn"
-                      aria-label={`${text} ${VOICE_CAMERA_SOURCE_LABELS[key]}`}
-                      disabled={busy || !cameras.priority_order[index + delta]}
-                      onClick={() => save({ priority_order: moveVoiceCameraPriority(cameras.priority_order, index, delta) })}
-                    >
-                      <Icon size={13} aria-hidden="true" />
-                    </button>
+          <span className="m-disclosure-title">更多选项</span>
+          <ChevronRight className="m-disclosure-chev" aria-hidden="true" />
+        </button>
+        {open ? (
+          <div className="m-disclosure-body">
+            <div className="m-camera-stack">
+              <Check
+                id="camera-voice-fallback"
+                checked={cameras.auto_fallback_unavailable}
+                disabled={busy}
+                onChange={(checked) => save({
+                  auto_fallback_unavailable: checked,
+                  priority_order: checked ? cameras.priority_order : [],
+                })}
+                label="默认的用不了时，自动换下一个（会先说一声）"
+              />
+              {cameras.auto_fallback_unavailable ? (
+                <ol className="m-camera-order" id="camera-voice-order">
+                  {cameras.priority_order.map((key, index) => (
+                    <li key={key} data-source={key}>
+                      <span>{index + 1}. {VOICE_CAMERA_SOURCE_LABELS[key]}</span>
+                      {[[-1, "上移", ArrowUp], [1, "下移", ArrowDown]].map(([delta, text, Icon]) => (
+                        <IconButton
+                          key={text}
+                          size="sm"
+                          label={`${text} ${VOICE_CAMERA_SOURCE_LABELS[key]}`}
+                          disabled={busy || !cameras.priority_order[index + delta]}
+                          onClick={() => save({ priority_order: moveVoiceCameraPriority(cameras.priority_order, index, delta) })}
+                        >
+                          <Icon aria-hidden="true" />
+                        </IconButton>
+                      ))}
+                    </li>
                   ))}
-                </li>
-              ))}
-            </ol>
-          )}
-          <label className="camera-usb-field">
-            <span>哪些小智可以用</span>
-            <select
-              id="camera-voice-allowed"
-              className="text-input camera-usb-select"
-              value={limited ? "some" : "all"}
-              disabled={busy || rows.length === 0}
-              onChange={(e) => save({ allowed_devices: e.target.value === "all" ? [] : rows.map((item) => item.id) })}
-            >
-              <option value="all">所有已允许的小智</option>
-              <option value="some">只限下面勾选的</option>
-            </select>
-          </label>
-          {limited && rows.map((item) => {
-            const checked = cameras.allowed_devices.includes(item.id);
-            // 名单清空等于全部放行，所以最后一台不能取消
-            const last = checked && cameras.allowed_devices.length === 1;
-            return (
-              <label className="camera-voice-toggle" key={item.id} title={last ? "至少留一台；要全部允许，请在上面选「所有已允许的小智」" : undefined}>
-                <input
-                  type="checkbox"
-                  data-voice-camera-device={item.id}
-                  checked={checked}
-                  disabled={busy || last}
-                  onChange={() => save({
-                    allowed_devices: checked
-                      ? cameras.allowed_devices.filter((id) => id !== item.id)
-                      : [...cameras.allowed_devices, item.id],
-                  })}
-                />
-                <span>{item.title}</span>
-              </label>
-            );
-          })}
-        </>
-      )}
-      {error && <div className="voice-hint voice-hint--bad" role="alert" id="camera-voice-preferences-error">{error}</div>}
+                </ol>
+              ) : null}
+              <Row
+                title={<label htmlFor="camera-voice-allowed">哪些小智可以用</label>}
+                trailing={(
+                  <select
+                    id="camera-voice-allowed"
+                    className="m-camera-select"
+                    value={limited ? "some" : "all"}
+                    disabled={busy || rows.length === 0}
+                    onChange={(e) => save({ allowed_devices: e.target.value === "all" ? [] : rows.map((item) => item.id) })}
+                  >
+                    <option value="all">所有已允许的小智</option>
+                    <option value="some">只限下面勾选的</option>
+                  </select>
+                )}
+              />
+              {limited ? rows.map((item) => {
+                const checked = cameras.allowed_devices.includes(item.id);
+                // 名单清空等于全部放行，所以最后一台不能取消
+                const last = checked && cameras.allowed_devices.length === 1;
+                return (
+                  <Check
+                    key={item.id}
+                    data-voice-camera-device={item.id}
+                    checked={checked}
+                    disabled={busy || last}
+                    title={last ? "至少留一台；要全部允许，请在上面选「所有已允许的小智」" : undefined}
+                    onChange={() => save({
+                      allowed_devices: checked
+                        ? cameras.allowed_devices.filter((id) => id !== item.id)
+                        : [...cameras.allowed_devices, item.id],
+                    })}
+                    label={item.title}
+                  />
+                );
+              }) : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+      {error ? (
+        <CardBlock>
+          <Warn tone="error" id="camera-voice-preferences-error">{error}</Warn>
+        </CardBlock>
+      ) : null}
     </div>
   );
 }

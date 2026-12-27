@@ -20,7 +20,7 @@
   - `GET` / `POST /api/device/link-check`、`GET` / `POST /api/machines`、`/api/upload`（或 `/api/upload/raw`）、`GET /api/material-lab/calibrations`、`POST /api/material-lab/status` / `read-card` / `select-cell`、`/preview`、`/api/system/info`、`/api/settings`（空跑开关与限速）、`POST /api/workflow {action:"recent"}`（AI 任务记录）；
   - 桌面端另读 `GET /v1/approvals?status=all`（只读审批记录），桌面端且为内置语音链路时另经 Tauri 命令 `voice_status`、`voice_builtin_status`、`voice_local_save`、`voice_device_request`、`voice_bench_recordings_manage`、`voice_chat_log_stats`（见第 12 节）
 - **`/camera`（主要调用）**：
-  - `CameraPage` 顶部是取景区。画面下方按来源显示预览、连接或抓拍，保留辅助线、缩放、保存图片、设为画板参考底图和清空抓拍。来源下方设置设备、清晰度、帧率、翻转和小智访问。切源、离页和收进托盘仍按原规则释放画面。
+  - `CameraPage` 顶部画面区与下方设置分组拆为两块并留出间隔。无画面时以点阵底与居中主按钮（「打开摄像头」/「连接」/「抓拍」）呈现，不显示不可用的辅助线、缩放、拍照保存、放进画板和清空按钮；有画面后在画面底部展示完整操作条。来源设置、镜像/旋转 180° 与小智访问统一使用 `ui/` 控件。切源、离页和收进托盘仍按原规则释放画面。
   - 给小智看仅能选外接摄像头或已保存的局域网视频，电脑内置摄像头不可授权。可在外接摄像头缺席时先选用，原设备插回后按原绑定恢复，更换设备仍需用户确认。
   - 支持「本机摄像头（`#camera-source-usb`）」、「手机 / 网络（局域网视频，`#camera-source-mjpeg`）」与「小智抓拍（`#camera-source-xiaozhi`）」三视频源（符合 WAI-ARIA Tabs 键盘语义；仅 1 源可用时省略切换条直出面板），切源偏好存 `moss_camera_source_v1`、各源镜像/旋转 180° 分开存 `moss_camera_view_prefs_v2`（兼容迁移旧 `moss_camera_view_prefs`）、USB 镜头/分辨率/帧率偏好存 `moss_camera_usb_prefs_v1`（绝不存手机分享开关）。
   - ① **本机 USB 实时预览（`useUsbCamera.js` / `cameraFrame.js`）**：按用户可选分辨率（`640×480` / 默认 `1280×720` / `1920×1080`）与帧率（`15` / 默认 `30` FPS，均用 `ideal` 兼容廉价摄像头降级）经 `getUserMedia` 本地直出，不走后端；进页不自动开启摄像头，切入 USB 标签或插拔设备时主动只读枚举设备列表（不弹权限框，代次锁防陈旧覆盖），记住持久 `deviceId` 绝不用序号绑定；

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, FlaskConical } from "lucide-react";
-import { FoldHeader } from "../../ui/FoldHeader.jsx";
+import { Check, Copy } from "lucide-react";
+import { Button, Disclosure, Group, Pill, Row, Switch } from "../../ui/index.js";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
@@ -38,12 +38,10 @@ function broadcastDryRun(next) {
 }
 
 /**
- * LB5 / LD 激光雕刻机 AI 自主测试精简卡片（三项核心元素）：
- * 1. 一行状态（已连接/未连接 · 空跑开启/关闭）；
- * 2. 「允许 AI 真机空跑测试（不出光、限速）」开关 + 速度上限输入框 + 剩余时间（只读客户端隐藏开关，仅保留状态与复制按钮）；
- * 3. 「一键复制 AI 激光测试提示词」按钮。
- *
- * `embedded=true` 用于语音中心「记录与诊断 › AI 联调与测试」分组内的「激光雕刻机测试」子块。
+ * LB5 / LD 激光雕刻机 AI 自主测试精简分组：
+ * 1. 「空跑」分组：空跑开关（含未连接引导与二次确认）、限速输入框与剩余时间、说明；
+ *    只读客户端隐藏空跑开关与限速框，仅保留状态与复制按钮；
+ * 2. 「复制测试说明」分组：一键复制 AI 激光测试提示词。
  */
 export function LaserBenchSection({
   canEdit = true,
@@ -299,9 +297,9 @@ function LaserBenchPanel({
 
   const laserHintText = !connected
     ? dryRun.enabled
-      ? "当前未连接激光机，可随时取消勾选关闭空跑；重新连接后再跑真机空跑。"
+      ? "当前未连接激光机，可随时关闭空跑；重新连接后再跑真机空跑。"
       : "请先连接激光雕刻机后再开启真机空跑（未连接时仅可跑 L0 模拟机，不能进入真机测试）。"
-    : "模拟机与只读核对不用开开关；跑真机空跑再勾选（不出光、气泵照常开关、60 分钟自动关）。";
+    : "模拟机与只读核对不用开开关；跑真机空跑再打开（不出光、气泵照常开关、60 分钟自动关）。";
 
   const previewFeed = parseFeed() ?? (Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED);
   const effectivePreviewFeed = effectiveDryRunFeed(previewFeed);
@@ -311,115 +309,123 @@ function LaserBenchPanel({
   const feedId = embedded ? "voice-laser-dry-run-feed" : "settings-laser-dry-run-feed";
   const remainingId = embedded ? "voice-laser-dry-run-remaining" : "settings-laser-dry-run-remaining";
   const copyBtnId = embedded ? "voice-laser-bench-copy-btn" : "settings-laser-bench-copy-btn";
+  const statusId = embedded ? "voice-laser-bench-status" : "settings-laser-bench-status";
 
-  const controlsRow = editable ? (
-    <div className={embedded ? "ai-bench-laser-controls" : "settings-row"} style={embedded ? undefined : { flexWrap: "wrap", alignItems: "center", gap: "10px", marginBottom: "10px" }}>
-      <label
-        className={`${embedded ? "voice-check" : "settings-label"}${busy || !canToggleDryRun ? " is-disabled" : ""}`}
-        style={embedded ? undefined : { marginBottom: 0 }}
-        title={!canToggleDryRun ? "请先连接激光雕刻机后再开启真机空跑（点击可前往连接）" : undefined}
-        onClick={handleDisabledToggleClick}
-      >
-        <input
-          type="checkbox"
-          id={toggleId}
-          checked={Boolean(dryRun.enabled)}
-          disabled={busy || !canToggleDryRun}
-          onChange={(e) => void handleToggleDryRun(e.target.checked)}
+  const dryRunRows = editable ? (
+    <>
+      <Row
+        title="允许 AI 真机空跑测试"
+        subtitle={<span id={statusId}>{statusLine}</span>}
+        trailing={(
+          <span
+            data-testid="dry-run-switch-wrap"
+            className={`m-advanced-switch-wrap${busy || !canToggleDryRun ? " is-locked" : ""}`}
+            title={!canToggleDryRun ? "请先连接激光雕刻机后再开启真机空跑（点击可前往连接）" : undefined}
+            onClick={handleDisabledToggleClick}
+          >
+            <Switch
+              id={toggleId}
+              checked={Boolean(dryRun.enabled)}
+              disabled={busy || !canToggleDryRun}
+              label="允许 AI 真机空跑测试（不出光、限速）"
+              onChange={(next) => void handleToggleDryRun(next)}
+            />
+          </span>
+        )}
+      />
+      <Row
+        title="空跑限速"
+        subtitle={`实际下发 F${effectivePreviewFeed}，200% 倍率下不超过 ${previewFeed} mm/min，约 ${approxMmPerSec} mm/s`}
+        trailing={(
+          <span className="m-advanced-feed-box">
+            <input
+              ref={feedInputRef}
+              type="number"
+              id={feedId}
+              className="m-advanced-feed-input"
+              min={DRY_RUN_MIN_FEED}
+              max={DRY_RUN_MAX_FEED}
+              step={100}
+              value={feedInput}
+              disabled={busy}
+              onChange={(e) => setFeedInput(e.target.value)}
+              onBlur={() => void handleCommitFeed()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleCommitFeed();
+                }
+              }}
+              aria-label="空跑速度上限（mm/min）"
+            />
+            <span className="m-advanced-feed-unit">mm/min</span>
+          </span>
+        )}
+      />
+      {dryRun.enabled ? (
+        <Row
+          title="空跑剩余时间"
+          trailing={(
+            <Pill tone="warn" id={remainingId}>
+              剩余 {formatDryRunRemaining(dryRun.remaining_seconds)}
+            </Pill>
+          )}
         />
-        <span>允许 AI 真机空跑测试（不出光、限速）</span>
-      </label>
-      <label className={embedded ? "ai-bench-laser-feed" : undefined} style={embedded ? undefined : { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--ob-text-caption)" }}>
-        <span>空跑限速</span>
-        <input
-          ref={feedInputRef}
-          type="number"
-          id={feedId}
-          className="text-input"
-          style={{ width: "86px", padding: "4px 8px" }}
-          min={DRY_RUN_MIN_FEED}
-          max={DRY_RUN_MAX_FEED}
-          step={100}
-          value={feedInput}
-          disabled={busy}
-          onChange={(e) => setFeedInput(e.target.value)}
-          onBlur={() => void handleCommitFeed()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void handleCommitFeed();
-            }
-          }}
-          aria-label="空跑速度上限（mm/min）"
-        />
-        <span>mm/min</span>
-        <span className="voice-muted ai-bench-laser-speed-equiv">
-          （实际下发 F{effectivePreviewFeed}，200% 倍率下不超过 {previewFeed} mm/min，约 {approxMmPerSec} mm/s）
-        </span>
-      </label>
-      {dryRun.enabled && (
-        <span className="ob-pill ob-pill--warn" id={remainingId}>
-          剩余 {formatDryRunRemaining(dryRun.remaining_seconds)}
-        </span>
+      ) : null}
+    </>
+  ) : (
+    <Row
+      title="空跑状态"
+      subtitle={<span id={statusId}>{statusLine}</span>}
+    />
+  );
+
+  const copyRow = (
+    <Row
+      title="AI 激光测试提示词"
+      subtitle="不含密钥与路径，复制后直接发给 AI"
+      trailing={(
+        <Button
+          size="sm"
+          variant="pri"
+          id={copyBtnId}
+          icon={copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          onClick={() => void handleCopyPrompt()}
+        >
+          {copied ? "已复制" : "复制提示词"}
+        </Button>
       )}
-    </div>
-  ) : null;
-
-  const copyButton = (
-    <button
-      type="button"
-      className={embedded ? "btn btn-primary" : "btn btn-hud-primary settings-btn"}
-      id={copyBtnId}
-      onClick={() => void handleCopyPrompt()}
-    >
-      {copied ? <Check size={13} /> : <Copy size={13} />}
-      <span>{copied ? "已复制，直接发给 AI 即可" : "一键复制 AI 激光测试提示词"}</span>
-    </button>
+    />
   );
 
   if (embedded) {
     return (
-      <div
-        className={`voice-block ai-bench-panel-card ai-bench-laser-block${dryRun.enabled ? " is-active" : ""}`}
-        id="voice-laser-bench-box"
-      >
-        <div className="voice-block-h">
-          <h3>
-            <FlaskConical size={14} aria-hidden="true" className="ai-bench-laser-icon" />
-            <span>激光雕刻机测试</span>
-          </h3>
-          <span className="ai-bench-check-meta">
-            <span className={`ob-pill ${dryRun.enabled ? "ob-pill--warn" : connected ? "ob-pill--ok" : "ob-pill--off"}`} id="voice-laser-bench-status">
-              {statusLine}
-            </span>
-          </span>
-        </div>
-        {controlsRow}
-        <div className="voice-actions ai-bench-laser-actions">
-          {copyButton}
-          <span className="voice-muted ai-bench-laser-hint" id="voice-laser-bench-hint">
-            {laserHintText}
-          </span>
-        </div>
+      <div className="m-advanced-stack" id="voice-laser-bench-box">
+        <Group
+          label="空跑"
+          note={<span id="voice-laser-bench-hint">{laserHintText}</span>}
+        >
+          {dryRunRows}
+        </Group>
+        <Group label="复制测试说明">
+          {copyRow}
+        </Group>
       </div>
     );
   }
 
   return (
-    <div className="ob-fold settings-spacer" id="settings-laser-bench-section">
-      <FoldHeader
-        variant="section"
-        id="settings-laser-bench"
-        icon={FlaskConical}
-        title="AI 激光自主测试"
-        summary={statusLine}
-        defaultOpen={false}
-      />
-      <div className="settings-box-4" id="settings-laser-bench-status">
-        {statusLine}
-      </div>
-      {controlsRow}
-      {copyButton}
-    </div>
+    <Group id="settings-laser-bench-section">
+      <Disclosure id="settings-laser-bench" title="AI 激光自主测试" summary={statusLine} defaultOpen={false}>
+        <div className="m-advanced-stack">
+          <Group note={<span id="settings-laser-bench-hint">{laserHintText}</span>}>
+            {dryRunRows}
+          </Group>
+          <Group>
+            {copyRow}
+          </Group>
+        </div>
+      </Disclosure>
+    </Group>
   );
 }

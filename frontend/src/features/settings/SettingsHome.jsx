@@ -50,6 +50,7 @@ import {
   Warn,
   useTheme,
 } from "../../ui/index.js";
+import "./advanced.css";
 import { version as packageVersion } from "../../../package.json";
 
 const FALLBACK_APP_VERSION =
@@ -426,11 +427,9 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
             </div>
           </CardBlock>
         ) : null}
-      </Group>
 
-      <div className="m-advanced-detail">
         <ProcessTraceSection canEdit={canEdit} hasVoice={voiceEnabled} />
-      </div>
+      </Group>
     </>
   );
 }
