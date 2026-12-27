@@ -1105,19 +1105,18 @@ pub(super) fn generate_draw_layers_artifacts(
     let width_mm = width_mm - lower_left_extra_x;
     res_map.insert("width_mm".into(), json!(width_mm));
     res_map.insert("height_mm".into(), json!(height_mm));
+    res_map.insert("canvas_mm_per_unit".into(), json!(layout.scale));
     res_map.insert("auto_fitted".into(), json!(draw_auto_fitted));
     if let Some(shrunk) = native_layout {
         res_map.insert("native_size".into(), json!(true));
-        res_map.insert(
-            "fit_note".into(),
-            json!(if shrunk {
-                format!(
-                    "画板图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
-                )
-            } else {
-                format!("宽 / 高留空：画板按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm")
-            }),
-        );
+        let note = if shrunk {
+            format!(
+                "画板图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
+            )
+        } else {
+            format!("宽 / 高留空：画板按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm")
+        };
+        res_map.insert("fit_note".into(), json!(note));
     } else if draw_auto_fitted {
         res_map.insert(
             "fit_note".into(),

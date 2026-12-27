@@ -47,6 +47,8 @@ const env = await openAppEnv();
 let drawPreviewCount = 0;
 let drawStatePostCount = 0;
 let lastPreviewPayload = null;
+let lastPreviewRecord = null;
+let simulateFillOverscanMm = 0;
 let serverScene = makeScene([INIT_RECT]);
 
 const { page, st, open, context } = await openApp(env, {
@@ -61,24 +63,33 @@ const { page, st, open, context } = await openApp(env, {
       }
       return { exists: true, scene: serverScene };
     }
+    if (path === "/api/workflow" && body?.action === "status" && lastPreviewRecord && body.workflow_id === lastPreviewRecord.workflow_id) {
+      return lastPreviewRecord;
+    }
     if (path === "/api/draw/preview") {
       drawPreviewCount += 1;
       lastPreviewPayload = body;
       const liveEls = (body.scene_json?.elements || []).filter((e) => e && !e.isDeleted);
-      let autoW = 50;
-      let autoH = 25;
+      let spanW = 200;
+      let spanH = 100;
       if (liveEls.length > 0) {
         const minX = Math.min(...liveEls.map((e) => e.x));
         const minY = Math.min(...liveEls.map((e) => e.y));
         const maxX = Math.max(...liveEls.map((e) => e.x + Math.abs(e.width || 0)));
         const maxY = Math.max(...liveEls.map((e) => e.y + Math.abs(e.height || 0)));
-        autoW = Math.max((maxX - minX) * 0.25, 1);
-        autoH = Math.max((maxY - minY) * 0.25, 1);
+        spanW = Math.max(maxX - minX, 1);
+        spanH = Math.max(maxY - minY, 1);
       }
-      const reqW = Number(body.width_mm) || autoW;
-      const reqH = Number(body.height_mm) || (Number(body.width_mm) ? reqW * (autoH / autoW) : autoH);
+      const autoW = spanW * 0.25;
+      const autoH = spanH * 0.25;
+      const explicitW = Number(body.width_mm) || 0;
+      const explicitH = Number(body.height_mm) || 0;
+      const extraOverscan = !explicitW && !explicitH ? simulateFillOverscanMm * 2 : 0;
+      const reqW = (explicitW || autoW) + extraOverscan;
+      const reqH = explicitH || (explicitW ? explicitW * (autoH / autoW) : autoH);
+      const canvasMmPerUnit = explicitW ? explicitW / spanW : explicitH ? explicitH / spanH : 0.25;
       const record = state.workflow(`draw-board-${drawPreviewCount}`);
-      return {
+      lastPreviewRecord = {
         ...record,
         draft: true,
         source_type: "draw",
@@ -87,6 +98,7 @@ const { page, st, open, context } = await openApp(env, {
           origin: body.origin,
           width_mm: reqW,
           height_mm: reqH,
+          canvas_mm_per_unit: canvasMmPerUnit,
           frame_mm: { min_x: -reqW / 2, max_x: reqW / 2, min_y: -reqH / 2, max_y: reqH / 2 },
         },
         draw_lab: {
@@ -102,6 +114,7 @@ const { page, st, open, context } = await openApp(env, {
           },
         },
       };
+      return lastPreviewRecord;
     }
   },
 });
@@ -403,7 +416,9 @@ try {
     "空画布居中视图应把板子完整放进画面",
   );
 
-  // 10. 空板 → 手画图形 → 出预览全过程，板子屏幕尺寸保持不变（绝不忽大忽小）
+  // 10. 空板 → 手画图形 → 带 3 mm 过扫描（width_mm 比图案宽 6 mm，但 canvas_mm_per_unit=0.25）的预览返回后，
+  // 板子屏幕尺寸分毫不变，刷新恢复上次预览后同样保持不变
+  simulateFillOverscanMm = 3;
   const emptyBoardW = fittedEmpty.width;
   const emptyBoardH = fittedEmpty.height;
   // 清空前面留下的手填成品宽度，模拟真正留空场景
@@ -432,14 +447,28 @@ try {
       && Math.abs(rightAfterDrawBox.height - beforeDrawBox.height) <= 1,
     `画完未出预览前板子不得缩小或跳变: before=${beforeDrawBox.width}x${beforeDrawBox.height}, after=${rightAfterDrawBox.width}x${rightAfterDrawBox.height}`,
   );
-  // 等待自动预览返回（假后端按 0.25 mm/单位返回真实成品尺寸）
+  // 等待自动预览返回（宽含 6 mm 过扫描，但 canvas_mm_per_unit=0.25）
   await ready();
   await page.waitForTimeout(80);
   const afterPreviewBox = await boardBox();
   assert.ok(
-    Math.abs(afterPreviewBox.width - beforeDrawBox.width) <= 1.5
-      && Math.abs(afterPreviewBox.height - beforeDrawBox.height) <= 1.5,
-    `出预览后板子屏幕尺寸仍保持稳定: before=${beforeDrawBox.width}x${beforeDrawBox.height}, after=${afterPreviewBox.width}x${afterPreviewBox.height}`,
+    Math.abs(afterPreviewBox.width - beforeDrawBox.width) <= 1
+      && Math.abs(afterPreviewBox.height - beforeDrawBox.height) <= 1,
+    `带过扫描预览返回后板子屏幕尺寸必须分毫不变: before=${beforeDrawBox.width}x${beforeDrawBox.height}, after=${afterPreviewBox.width}x${afterPreviewBox.height}`,
+  );
+  // 刷新页面并通过 /api/workflow status 恢复同一份带过扫描的预览：板子仍按 canvas_mm_per_unit 保持真实比例
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  serverScene = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  await page.waitForTimeout(100);
+  const restoredBox = await boardBox();
+  const restoredScene = await readSceneView();
+  const restoredZoom = restoredScene?.appState?.zoom?.value || 1;
+  const expectedBoardPx = 100 * 4 * restoredZoom;
+  assert.ok(
+    Math.abs(restoredBox.width - expectedBoardPx) <= 1.5,
+    `重开恢复上次预览后应沿用 canvas_mm_per_unit=0.25: got=${restoredBox.width}, expected=${expectedBoardPx}`,
   );
 
   assert.deepEqual(st.errors, []);

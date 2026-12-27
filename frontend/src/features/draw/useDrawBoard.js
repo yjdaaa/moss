@@ -45,10 +45,16 @@ export function useDrawBoard({
   const rawPreviewH = previewReady
     ? Number(jobSummary?.actual_height_mm ?? result?.result?.artifacts?.height_mm)
     : NaN;
+  const rawCanvasMmPerUnit = previewReady
+    ? Number(result?.result?.artifacts?.canvas_mm_per_unit)
+    : NaN;
   const previewAutoFitted = Boolean(previewReady && result?.result?.artifacts?.auto_fitted);
-  const hasPreviewSize = Number.isFinite(rawPreviewW) && rawPreviewW > 0 && Number.isFinite(rawPreviewH) && rawPreviewH > 0;
-  const previewW = hasPreviewSize ? rawPreviewW : null;
-  const previewH = hasPreviewSize ? rawPreviewH : null;
+  const hasPreviewDims = Number.isFinite(rawPreviewW) && rawPreviewW > 0 && Number.isFinite(rawPreviewH) && rawPreviewH > 0;
+  const previewW = hasPreviewDims ? rawPreviewW : null;
+  const previewH = hasPreviewDims ? rawPreviewH : null;
+  const previewCanvasMmPerUnit = Number.isFinite(rawCanvasMmPerUnit) && rawCanvasMmPerUnit > 0
+    ? rawCanvasMmPerUnit
+    : null;
 
   const scale = useMemo(
     () =>
@@ -59,7 +65,14 @@ export function useDrawBoard({
         form,
         maxWidthMm,
         maxHeightMm,
-        previewSize: previewW && previewH ? { widthMm: previewW, heightMm: previewH, autoFitted: previewAutoFitted } : null,
+        previewSize: (previewW && previewH) || previewCanvasMmPerUnit
+          ? {
+              widthMm: previewW,
+              heightMm: previewH,
+              canvasMmPerUnit: previewCanvasMmPerUnit,
+              autoFitted: previewAutoFitted,
+            }
+          : null,
       }),
     [
       canvasElements,
@@ -70,6 +83,7 @@ export function useDrawBoard({
       maxHeightMm,
       previewW,
       previewH,
+      previewCanvasMmPerUnit,
       previewAutoFitted,
     ],
   );

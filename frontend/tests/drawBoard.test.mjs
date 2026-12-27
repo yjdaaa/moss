@@ -207,9 +207,27 @@ test("比例换算：留空时手画图形、照片与导入 SVG 统一按画板
   assert.ok(Math.abs(bigSvg.patternBounds.height / boardRect.height - 48 / 80) < 1e-9);
 });
 
-test("比例换算：未过期的旧算法预览显示其真实尺寸，重新预览后切到新尺寸", () => {
+test("比例换算：带 canvas_mm_per_unit 的预览优先用真值（不受过扫描和描边影响），旧预览回退 actual_width_mm", () => {
   const hand = [rect("h1", 0, 0, 200, 100)];
-  // 旧算法生成的未过期预览（92.8 × 52.8 mm）打开时按该预览真实尺寸换算
+  // 矢量填充带 3 mm 过扫描：预览总宽 56 mm，但后端排版比例仍为 0.25 mm/单位 -> 板子比例恒为 4 单位/mm，不缩放
+  const fillWithOverscan = resolveDrawBoardScale({
+    elements: hand,
+    form: { width_mm: "", height_mm: "" },
+    previewSize: { widthMm: 56, heightMm: 25, canvasMmPerUnit: 0.25, autoFitted: false },
+  });
+  assert.equal(fillWithOverscan.source, "preview");
+  assert.equal(fillWithOverscan.pxPerMm, 4);
+  assert.deepEqual(fillWithOverscan.patternSizeMm, { widthMm: 50, heightMm: 25 });
+
+  // 光栅含描边留白：预览总宽 50.5 mm，但比例仍是 0.25 mm/单位 -> 板子不缩 1%
+  const rasterStroke = resolveDrawBoardScale({
+    elements: hand,
+    form: { width_mm: "", height_mm: "" },
+    previewSize: { widthMm: 50.5, heightMm: 25.5, canvasMmPerUnit: 0.25, autoFitted: false },
+  });
+  assert.equal(rasterStroke.pxPerMm, 4);
+
+  // 旧算法生成的未过期预览（不含 canvas_mm_per_unit，92.8 × 52.8 mm）回退按 actual_width_mm 换算
   const legacyPreview = resolveDrawBoardScale({
     elements: hand,
     form: { width_mm: "", height_mm: "" },
@@ -218,11 +236,11 @@ test("比例换算：未过期的旧算法预览显示其真实尺寸，重新�
   assert.equal(legacyPreview.source, "preview");
   assert.ok(Math.abs(legacyPreview.pxPerMm - 200 / 92.8) < 1e-9);
 
-  // 重新预览后得到新算法的 50 × 25 mm，比例回到 4 单位/mm
+  // 重新预览后带回新算法的 0.25 mm/单位，比例回到 4 单位/mm
   const freshPreview = resolveDrawBoardScale({
     elements: hand,
     form: { width_mm: "", height_mm: "" },
-    previewSize: { widthMm: 50, heightMm: 25, autoFitted: false },
+    previewSize: { widthMm: 50, heightMm: 25, canvasMmPerUnit: 0.25, autoFitted: false },
   });
   assert.equal(freshPreview.source, "preview");
   assert.equal(freshPreview.pxPerMm, 4);

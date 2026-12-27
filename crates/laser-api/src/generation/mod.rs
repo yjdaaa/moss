@@ -594,19 +594,20 @@ pub(super) fn scene_canvas_bounds(elements: &[serde_json::Value]) -> Option<(f64
     Some((w, h))
 }
 
-/// 宽高留空时把非矢量路径（光栅 / 轮廓 / 矢量回退光栅）的画板范围换算为真实毫米：
-/// 优先使用前端导出时带入的 `image_frame`（含描边留白），其次使用 `scene_json` 的画板元素外框；
-/// 两者都没有（纯图片旧请求）时返回 `None`，由 `draw_target_size_mm` 继续按旧规则 0.1 mm/像素换算。
-pub(super) fn resolve_draw_native_mm(
+/// 解析非矢量路径（光栅 / 轮廓 / 矢量回退光栅）的画板外框（画板单位）与留空时的真实毫米尺寸：
+/// - 返回 `(canvas_extent, native_mm)`；
+/// - `canvas_extent` 优先取前端 `image_frame`（含描边留白），其次取 `scene_json` 元素外框；两者皆无（纯图旧请求）为 `None`；
+/// - 填了宽或高时仍返回 `canvas_extent`（供回传真实 `canvas_mm_per_unit`），但 `native_mm` 为 `None` 以保持显式尺寸算法不变。
+pub(super) fn resolve_draw_canvas_sizing(
     object: &serde_json::Map<String, serde_json::Value>,
     sketch: Option<&crate::sketch::SketchGeometry>,
     image_frame: Option<(f64, f64)>,
     mode: &str,
     width_given: Option<f64>,
     height_given: Option<f64>,
-) -> Result<Option<(f64, f64)>, String> {
-    if mode == "vector" || width_given.is_some() || height_given.is_some() {
-        return Ok(None);
+) -> Result<(Option<(f64, f64)>, Option<(f64, f64)>), String> {
+    if mode == "vector" {
+        return Ok((None, None));
     }
     let parsed_scene: serde_json::Value;
     let elements: &[serde_json::Value] = match object.get("scene_json") {
@@ -626,16 +627,20 @@ pub(super) fn resolve_draw_native_mm(
             .map_or(&[], Vec::as_slice),
         None => &[],
     };
+    let extent = image_frame.or_else(|| scene_canvas_bounds(elements));
+    if width_given.is_some() || height_given.is_some() {
+        return Ok((extent, None));
+    }
     let imported_unit = if let Some(sketch) = sketch {
         sketch.vector_unit_mm
     } else {
         crate::sketch::imported_unit_mm(elements)?
     };
-    let Some((w, h)) = image_frame.or_else(|| scene_canvas_bounds(elements)) else {
-        return Ok(None);
+    let Some((w, h)) = extent else {
+        return Ok((None, None));
     };
     let unit = imported_unit.unwrap_or(crate::sketch::DEFAULT_VECTOR_UNIT_MM);
-    Ok(Some((w * unit, h * unit)))
+    Ok((Some((w, h)), Some((w * unit, h * unit))))
 }
 
 /// 手填尺寸按导出像素比例放入指定框，超出可用范围直接拒绝。
