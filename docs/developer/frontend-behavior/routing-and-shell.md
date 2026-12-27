@@ -9,9 +9,9 @@
 | `/` | `HomePage` | 见下方「`/`」详述 |
 | `/draw` | `DrawPage` | `/api/draw/preview`、`/api/draw/state`、`/api/draw/local-op`、`/api/draw/ai-*`（`ai-settings` / `ai-generate` / `ai-edit` / `ai-parse-instruction` / `ai-cancel`）、`/api/ai/providers*`、`/api/ai/slots*`、`/api/ui/material-recommendation`（带 `target` 及图片层 `purpose=photo`）、`/api/upload/raw`（≥ 128 KiB 的导图，`purpose=draw`）、`/api/connection/check`、`/api/device/framing`、`/api/workflow` |
 | `/material-lab` | `MaterialLabPage` | `/v1/material-lab/bootstrap`（首屏一次）、`/api/material-lab/manage` / `recent` / `export` / `preview` / `send` / `status` / `select-cell`（支持 `save_to` 与 `target`）、`GET` / `POST /api/machines`（读写激光器类型及机器实测材料参数 `set_material_params` / `clear_material_params`） |
-| `/twin` | `TwinPage` | `/api/twin/bundle`、`/v1/events?stream=1`、`/api/workflow`（`recent` / `status`）、`/preview`、`/api/connection/check`、`/api/safe-action`（`status` / `emergency_stop`） |
-| `/ai` | `AiCenterPage`（全环境） | 见下方「`/ai`」详述 |
-| `/camera` | `CameraPage`（桌面端、已配对远程端与本机安全浏览器；独立 Android 隐藏） | 见下方「`/camera`」详述 |
+| `/device/twin`、`/twin` | `TwinSheet`（设备页或首页上方） | `/api/twin/bundle`、`/v1/events?stream=1`、`/api/workflow`（`recent` / `status`）、`/preview`、`/api/connection/check`、`/api/safe-action`（`status` / `emergency_stop`） |
+| `/settings/advanced`（兼容 `/ai`） | `SettingsHome`、`AiCenterPage` | 见下方「`/ai`」详述 |
+| `/device/camera`（兼容 `/camera`） | `CameraPage`（桌面端、已配对远程端与本机安全浏览器；独立 Android 隐藏） | 见下方「`/camera`」详述 |
 | `/voice` | `VoicePage`（仅桌面端） | 见第 9 节 |
 
 - **`/`（主要调用）**：
@@ -20,7 +20,9 @@
   - `GET` / `POST /api/device/link-check`、`GET` / `POST /api/machines`、`/api/upload`（或 `/api/upload/raw`）、`GET /api/material-lab/calibrations`、`POST /api/material-lab/status` / `read-card` / `select-cell`、`/preview`、`/api/system/info`、`/api/settings`（空跑开关与限速）、`POST /api/workflow {action:"recent"}`（AI 任务记录）；
   - 桌面端另读 `GET /v1/approvals?status=all`（只读审批记录），桌面端且为内置语音链路时另经 Tauri 命令 `voice_status`、`voice_builtin_status`、`voice_local_save`、`voice_device_request`、`voice_bench_recordings_manage`、`voice_chat_log_stats`（见第 12 节）
 - **`/camera`（主要调用）**：
-  - 支持「本机摄像头（`#camera-source-usb`）」、「局域网视频（`#camera-source-mjpeg`）」与「小智抓拍（`#camera-source-xiaozhi`）」三视频源（符合 WAI-ARIA Tabs 键盘语义；仅 1 源可用时省略切换条直出面板），切源偏好存 `moss_camera_source_v1`、各源镜像/旋转 180° 分开存 `moss_camera_view_prefs_v2`（兼容迁移旧 `moss_camera_view_prefs`）、USB 镜头/分辨率/帧率偏好存 `moss_camera_usb_prefs_v1`（绝不存手机分享开关）。
+  - `CameraPage` 顶部是取景区。画面下方按来源显示预览、连接或抓拍，保留辅助线、缩放、保存图片、设为画板参考底图和清空抓拍。来源下方设置设备、清晰度、帧率、翻转和小智访问。切源、离页和收进托盘仍按原规则释放画面。
+  - 给小智看仅能选外接摄像头或已保存的局域网视频，电脑内置摄像头不可授权。可在外接摄像头缺席时先选用，原设备插回后按原绑定恢复，更换设备仍需用户确认。
+  - 支持「本机摄像头（`#camera-source-usb`）」、「手机 / 网络（局域网视频，`#camera-source-mjpeg`）」与「小智抓拍（`#camera-source-xiaozhi`）」三视频源（符合 WAI-ARIA Tabs 键盘语义；仅 1 源可用时省略切换条直出面板），切源偏好存 `moss_camera_source_v1`、各源镜像/旋转 180° 分开存 `moss_camera_view_prefs_v2`（兼容迁移旧 `moss_camera_view_prefs`）、USB 镜头/分辨率/帧率偏好存 `moss_camera_usb_prefs_v1`（绝不存手机分享开关）。
   - ① **本机 USB 实时预览（`useUsbCamera.js` / `cameraFrame.js`）**：按用户可选分辨率（`640×480` / 默认 `1280×720` / `1920×1080`）与帧率（`15` / 默认 `30` FPS，均用 `ideal` 兼容廉价摄像头降级）经 `getUserMedia` 本地直出，不走后端；进页不自动开启摄像头，切入 USB 标签或插拔设备时主动只读枚举设备列表（不弹权限框，代次锁防陈旧覆盖），记住持久 `deviceId` 绝不用序号绑定；
   - 打开后若轨道 `getCapabilities()` 支持 `"manual"` 对焦/曝光则按需展示「锁定对焦 / 锁定曝光」按钮；桌面端通过 `isTauriHost()` 检测宿主并先确认 Tauri 托盘隐藏监听注册成功再允许采集（缺失或失败一律报错阻断），宿主 `hide_main_window` 先切后端 MJPEG 流再发 `moss:window-hidden` 再隐藏（发事件失败保持窗口可见）；
   - 切设备先停旧流，设备拔出保留禁用占位不静默回退内置镜头、重插恢复，且 `requestVideoFrameCallback` 持续 3 秒无新帧时清空 FPS 并提示「画面已停住，请重新开始预览」（恢复出帧自动消除）；切源、离开页、`visibilitychange`/`pagehide` 及 `moss:window-hidden` 立即释放全部视频轨；macOS `Info.plist` 声明 `NSCameraUsageDescription`；

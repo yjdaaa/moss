@@ -2,6 +2,12 @@
 
 > 所属总索引：[`frontend-behavior.md`](../frontend-behavior.md)（本文件保留原 `§7`、`§11` 编号；对应 `frontend/src/features/settings/`、`shared/alerts/`、`shared/lib/`、`shared/workbench/`）。
 
+## 设置与全局弹层
+
+- 设置 → 高级的五个调机与测试入口见 [高级工具](ai-center.md)。服务端口、过程记录仍在列表下方。
+- 配对、关闭主窗口和小智接入申请使用 `Sheet`，分别聚焦配对码、取消、设备备注名。每次打开关闭询问都默认选收进托盘且不记住选择。接入申请仍按队列处理，保留设备核对和自动允许的额外确认。
+- 启动失败弹层不能直接关闭，可重试。桌面端可打开日志，远程端可清除连接设置。选择菜单仍与原生控件同步，保留键盘选择、分组和禁用项。
+
 ## 7. 设置页的导出目录与导出流程
 
 - 所有导出（画板 PNG / 场景 JSON、预览 G-code / 场景下载、材料库导出）都经 `frontend/src/saveFile.js` 的 `exportFile`；不得在组件里直接用 `<a download>`。
