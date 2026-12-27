@@ -6,8 +6,9 @@
 //     2. shared 禁止引用 features/** 或 app/**
 //     3. features/** 禁止引用 app/**（含 pages/**、main.jsx）
 //     4. 禁止在 frontend/src/ 顶层（除 main.jsx）或已清空的 frontend/src/components/ 放置新源码文件
+//     5. 禁止非 ui/gallery/** 源码引用 ui/gallery/**（样张目录内部豁免向外引用，但不得被外部借道中转）
 //   既有反向引用登记在 scripts/frontend-layers-allowlist.json（现已清零），清一条删一条、绝不允许新增一条；
-//   忽略 frontend/src/ui/gallery/** 样张页与第三方 npm 包。
+//   扫描 frontend/src/**/*.{js,jsx,mjs,cjs,ts,tsx}（跳过 .d.ts），忽略第三方 npm 包。
 // 用法：
 //   node scripts/check-frontend-layers.mjs
 //   node scripts/check-frontend-layers.mjs --update-allowlist
@@ -36,7 +37,8 @@ export const SHARED_DIRS = Object.freeze(
   ]),
 );
 
-const JS_SOURCE_RE = /\.(js|jsx)$/;
+const FRONTEND_SOURCE_EXT_RE = /\.(?:js|jsx|mjs|cjs|ts|tsx)$/i;
+const DTS_EXT_RE = /\.d\.[cm]?ts$/i;
 const ASSET_EXT_RE = /\.(css|scss|less|svg|png|jpe?g|webp|gif|ico|json|woff2?|ttf|otf|html|mp3|wav|ogg)$/i;
 const REGEX_PREV_PUNCTS = new Set(["(", "[", "{", ",", ";", ":", "=", "?", "!", "&", "|", "^", "~", "+", "-", "*", "%", ">"]);
 const REGEX_PREV_KEYWORDS = new Set([
@@ -60,11 +62,17 @@ export function normalizeRelPath(relPath) {
   return String(relPath).replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+/** 判断相对路径是否为受检前端源码文件（支持 js/jsx/mjs/cjs/ts/tsx，跳过 .d.ts 类型声明）。 */
+export function isFrontendSourceFile(relPath) {
+  const norm = normalizeRelPath(relPath);
+  return FRONTEND_SOURCE_EXT_RE.test(norm) && !DTS_EXT_RE.test(norm);
+}
+
 /** 将 frontend/src/** 路径归类到前端分层；非 frontend/src/** 返回 null。 */
 export function classifyFrontendLayer(relPath) {
   const norm = normalizeRelPath(relPath);
   if (!norm.startsWith(FRONTEND_SRC_PREFIX)) return null;
-  if (norm.startsWith(GALLERY_PREFIX)) {
+  if (norm === "frontend/src/ui/gallery" || norm.startsWith(GALLERY_PREFIX)) {
     return { layer: "gallery", exempt: true };
   }
   const sub = norm.slice(FRONTEND_SRC_PREFIX.length);
@@ -77,9 +85,6 @@ export function classifyFrontendLayer(relPath) {
       return { layer: "feature", feature: parts[1] };
     }
     return { layer: "feature-root" };
-  }
-  if (sub.startsWith("components/ui/")) {
-    return { layer: "shared" };
   }
   const slashIdx = sub.indexOf("/");
   if (slashIdx === -1) {
@@ -135,18 +140,31 @@ function tokenizeJsForImports(code) {
   // 记录模板字符串 ${...} 外层进入时的 braceDepth，匹配到对应 } 后继续扫模板文本
   const templateBraceStack = [];
 
-  const scanTemplateTail = () => {
+  const scanTemplateTail = (isHead) => {
     const startLine = line;
+    let val = "";
     while (i < n) {
       const ch = code[i];
       if (ch === "\\") {
-        if (code[i + 1] === "\n") line += 1;
-        i += 2;
-        continue;
+        if (code[i + 1] === "\n") {
+          line += 1;
+          i += 2;
+          continue;
+        }
+        if (code[i + 1] === "\r" && code[i + 2] === "\n") {
+          line += 1;
+          i += 3;
+          continue;
+        }
+        if (i + 1 < n) {
+          if (isHead) val += code[i + 1];
+          i += 2;
+          continue;
+        }
       }
       if (ch === "`") {
         i += 1;
-        tokens.push({ type: "template", line: startLine });
+        tokens.push(isHead ? { type: "template-literal", value: val, line: startLine } : { type: "template", line: startLine });
         return;
       }
       if (ch === "$" && code[i + 1] === "{") {
@@ -158,6 +176,7 @@ function tokenizeJsForImports(code) {
         return;
       }
       if (ch === "\n") line += 1;
+      if (isHead) val += ch;
       i += 1;
     }
     tokens.push({ type: "template", line: startLine });
@@ -229,7 +248,7 @@ function tokenizeJsForImports(code) {
     }
     if (ch === "`") {
       i += 1;
-      scanTemplateTail();
+      scanTemplateTail(true);
       continue;
     }
     if (ch === "/") {
@@ -272,7 +291,7 @@ function tokenizeJsForImports(code) {
       i += 1;
       if (templateBraceStack.length > 0 && templateBraceStack.at(-1) === closingDepth) {
         templateBraceStack.pop();
-        scanTemplateTail();
+        scanTemplateTail(false);
       }
       continue;
     }
@@ -297,11 +316,15 @@ export function extractModuleSpecifiers(code) {
       const next = tokens[i + 1];
       if (!next) continue;
 
-      // 1. 动态 import('...') 或 import('...', { with: ... })
+      // 1. 动态 import('...')、import(`...`) 或带选项的第二参数
       if (next.type === "punct" && next.value === "(") {
         const arg = tokens[i + 2];
         const afterArg = tokens[i + 3];
-        if (arg?.type === "string" && afterArg?.type === "punct" && (afterArg.value === ")" || afterArg.value === ",")) {
+        if (
+          (arg?.type === "string" || arg?.type === "template-literal") &&
+          afterArg?.type === "punct" &&
+          (afterArg.value === ")" || afterArg.value === ",")
+        ) {
           results.push({ specifier: arg.value, line: tok.line, kind: "dynamic-import" });
         }
         continue;
@@ -339,10 +362,14 @@ export function extractModuleSpecifiers(code) {
     }
 
     if (tok.value === "export" && tok.depth === 0) {
-      const next = tokens[i + 1];
+      let startIdx = i + 1;
+      if (tokens[startIdx]?.type === "ident" && tokens[startIdx].value === "type") {
+        startIdx += 1;
+      }
+      const next = tokens[startIdx];
       if (!next || next.type !== "punct") continue;
       if (next.value === "*") {
-        let j = i + 2;
+        let j = startIdx + 1;
         if (tokens[j]?.type === "ident" && tokens[j].value === "as") {
           j += 2;
         }
@@ -353,7 +380,7 @@ export function extractModuleSpecifiers(code) {
         continue;
       }
       if (next.value === "{") {
-        let j = i + 2;
+        let j = startIdx + 1;
         let depth = 1;
         while (j < tokens.length && depth > 0) {
           if (tokens[j].type === "punct" && tokens[j].value === "{") depth += 1;
@@ -393,9 +420,15 @@ export function resolveFrontendImport(fromRelPath, specifier, existingFiles = nu
       `${base}.js`,
       `${base}.jsx`,
       `${base}.mjs`,
+      `${base}.cjs`,
+      `${base}.ts`,
+      `${base}.tsx`,
       `${base}/index.js`,
       `${base}/index.jsx`,
       `${base}/index.mjs`,
+      `${base}/index.cjs`,
+      `${base}/index.ts`,
+      `${base}/index.tsx`,
     ];
     for (const candidate of candidates) {
       if (existingFiles.has(candidate)) {
@@ -411,6 +444,13 @@ export function evaluateEdgeViolation(fromRelPath, toRelPath) {
   const fromLayer = classifyFrontendLayer(fromRelPath);
   const toLayer = classifyFrontendLayer(toRelPath);
   if (!fromLayer || !toLayer) return null;
+  if (fromLayer.layer === "gallery") return null;
+  if (toLayer.layer === "gallery") {
+    return {
+      rule: "import-gallery",
+      reason: "禁止非样张源码引用 ui/gallery/**（防止借样张目录中转绕过分层约束）；共用组件请放到 ui/ 或 shared/",
+    };
+  }
   if (fromLayer.exempt || toLayer.exempt) return null;
 
   if (fromLayer.layer === "feature" && toLayer.layer === "feature" && fromLayer.feature !== toLayer.feature) {
@@ -496,7 +536,7 @@ function scanFrontendEdges({ root = REPO_ROOT, files = null, readFile = null } =
       }
     }
     existingSet.add(relPath);
-    if (JS_SOURCE_RE.test(relPath)) {
+    if (isFrontendSourceFile(relPath)) {
       jsFiles.push(relPath);
     }
   }

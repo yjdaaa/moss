@@ -10,6 +10,7 @@ import {
   classifyFrontendLayer,
   evaluateEdgeViolation,
   extractModuleSpecifiers,
+  isFrontendSourceFile,
   resolveFrontendImport,
 } from "../check-frontend-layers.mjs";
 
@@ -41,6 +42,7 @@ test("分层分类覆盖 app、features/<name>、shared、legacy 与 gallery 豁
   assert.deepEqual(classifyFrontendLayer("frontend/src/ui/gallery/GalleryApp.jsx"), { layer: "gallery", exempt: true });
   assert.deepEqual(classifyFrontendLayer("frontend/src/authSession.js"), { layer: "legacy-root" });
   assert.deepEqual(classifyFrontendLayer("frontend/src/components/AppDialog.jsx"), { layer: "legacy-components" });
+  assert.deepEqual(classifyFrontendLayer("frontend/src/components/ui/Button.jsx"), { layer: "legacy-components" });
   assert.deepEqual(classifyFrontendLayer("frontend/src/mystery/foo.js"), { layer: "unknown", topDir: "mystery" });
   assert.deepEqual(classifyFrontendLayer("frontend/src/features/stray.js"), { layer: "feature-root" });
   assert.equal(classifyFrontendLayer("scripts/verify.mjs"), null);
@@ -247,4 +249,70 @@ test("拒绝未知前端顶层目录、features 根散文件与重复白名单�
   });
   assert.equal(built.entries.length, 1);
   assert.equal(built.entries[0].reason, "保留原说明");
+});
+
+test("覆盖 4 类加固缺口：mjs/cjs/ts/tsx（跳过 .d.ts）、components/ui 永久禁用、反引号动态导入、禁止非 gallery 引用 ui/gallery", () => {
+  // 1. 源码后缀扫描范围：含 .js/.jsx/.mjs/.cjs/.ts/.tsx，跳过 .d.ts
+  for (const ext of ["a.js", "a.jsx", "a.mjs", "a.cjs", "a.ts", "a.tsx"]) {
+    assert.equal(isFrontendSourceFile(`frontend/src/shared/${ext}`), true, ext);
+  }
+  assert.equal(isFrontendSourceFile("frontend/src/shared/types.d.ts"), false);
+  assert.equal(isFrontendSourceFile("frontend/src/shared/types.d.mts"), false);
+  assert.equal(isFrontendSourceFile("frontend/src/styles/app.css"), false);
+
+  const extRes = makeMemoryCheck({
+    "frontend/src/features/a/mod.mjs": `import { x } from "../b/mod.ts";\nexport const a = x;\n`,
+    "frontend/src/features/b/mod.ts": `export const x = 1;\n`,
+    "frontend/src/shared/helper.tsx": `export type { Foo } from "../features/b/mod";\n`,
+    "frontend/src/features/c/legacy.cjs": `import { Home } from "../../pages/HomePage.jsx";\n`,
+    "frontend/src/pages/HomePage.jsx": `export const Home = () => null;\n`,
+    // .d.ts 类型声明文件不计入受检源码
+    "frontend/src/shared/ambient.d.ts": `import { Home } from "../pages/HomePage.jsx";\n`,
+  });
+  const extRules = extRes.violations.map((v) => `${v.rule}:${v.from}->${v.to}`).sort();
+  assert.deepEqual(extRules, [
+    "cross-feature:frontend/src/features/a/mod.mjs->frontend/src/features/b/mod.ts",
+    "feature-to-app:frontend/src/features/c/legacy.cjs->frontend/src/pages/HomePage.jsx",
+    "shared-upward:frontend/src/shared/helper.tsx->frontend/src/features/b/mod.ts",
+  ]);
+
+  // 2. components/ui/** 统一归入 legacy-components，禁止放回文件
+  const compUiRes = makeMemoryCheck({
+    "frontend/src/components/ui/Button.jsx": `export const Button = () => null;\n`,
+  });
+  assert.equal(compUiRes.violations.length, 1);
+  assert.equal(compUiRes.violations[0].rule, "legacy-placement");
+
+  // 3. 动态 import(`...`) 无插值模板字面量识别，同时不误判带插值/标签模板与字符串内伪 import
+  const tplSpecs = extractModuleSpecifiers(`
+    const a = () => import(\`../b/lazy.js\`);
+    const b = () => import(\`../../pages/HomePage.jsx\`, { with: {} });
+    const c = () => import(\`../b/\${name}.js\`);
+    const d = () => import(tag\`../b/tagged.js\`);
+    const fake = \`import x from '../b/fake.js'\`;
+  `).map((s) => s.specifier);
+  assert.deepEqual(tplSpecs, ["../b/lazy.js", "../../pages/HomePage.jsx"]);
+
+  const tplRes = makeMemoryCheck({
+    "frontend/src/features/a/a.js": `export const load = () => import(\`../b/b.js\`);\n`,
+    "frontend/src/features/b/b.js": `export const b = 1;\n`,
+  });
+  assert.equal(tplRes.violations.length, 1);
+  assert.equal(tplRes.violations[0].rule, "cross-feature");
+
+  // 4. 封堵借 ui/gallery/** 中转绕过：非 gallery 禁止引用 gallery，gallery 内部互引与向外引用仍豁免
+  const galleryRes = makeMemoryCheck({
+    "frontend/src/shared/sneaky.js": `import { G } from "../ui/gallery/GalleryApp.jsx";\nexport { G };\n`,
+    "frontend/src/features/draw/sneaky.js": `export const load = () => import(\`../../ui/gallery/GalleryApp.jsx\`);\n`,
+    "frontend/src/app/AppShell.jsx": `import { G } from "../ui/gallery/GalleryApp.jsx";\nexport const A = G;\n`,
+    "frontend/src/ui/gallery/GalleryApp.jsx": `import { Demo } from "./Demo.jsx";\nimport { Draw } from "../../features/draw/Draw.jsx";\nexport const G = [Demo, Draw];\n`,
+    "frontend/src/ui/gallery/Demo.jsx": `export const Demo = () => null;\n`,
+    "frontend/src/features/draw/Draw.jsx": `export const Draw = () => null;\n`,
+  });
+  const galleryRules = galleryRes.violations.map((v) => `${v.rule}:${v.from}->${v.to}`).sort();
+  assert.deepEqual(galleryRules, [
+    "import-gallery:frontend/src/app/AppShell.jsx->frontend/src/ui/gallery/GalleryApp.jsx",
+    "import-gallery:frontend/src/features/draw/sneaky.js->frontend/src/ui/gallery/GalleryApp.jsx",
+    "import-gallery:frontend/src/shared/sneaky.js->frontend/src/ui/gallery/GalleryApp.jsx",
+  ]);
 });

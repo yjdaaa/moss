@@ -47,7 +47,7 @@ test("only AI-originated previews that still await confirmation pop up, newest f
 test("origin labels and started states", () => {
   assert.equal(isAiOrigin("voice"), true);
   assert.equal(isAiOrigin("desktop"), false);
-  assert.equal(isAiOrigin("function toString() { [native code] }"), false);
+  assert.equal(isAiOrigin("toString"), false);
   assert.equal(aiOriginLabel("mcp_bridge"), "小智");
   assert.equal(aiOriginLabel("unknown"), "AI");
   assert.equal(aiWorkflowStarted({ status: "sending" }), true);

@@ -233,7 +233,7 @@ mod tests {
     /// 前端回退用的正文（`alertsState.js`）必须与这里一致，否则桌面与浏览器提示会各说各话。
     #[test]
     fn frontend_notification_text_matches_rust_text() {
-        let frontend = include_str!("../../../../frontend/src/alertsState.js");
+        let frontend = include_str!("../../../../frontend/src/shared/alerts/alertsState.js");
         for category in Category::ALL {
             let text = category.text(Some(2));
             let expected = text.replace('2', "${count}");

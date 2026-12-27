@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import os from "node:os";
 import { join } from "node:path";
 import {
+  DESKTOP_INCLUDED_FRONTEND_FILES,
   LOCAL_RELEASE_ENV,
   LOCK_INIT_GRACE_MS,
   LOCK_REL_PATH,
@@ -257,7 +258,16 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.equal(planFinish(["frontend/src/shared/engrave/components/RegistrationPanel.jsx"]).e2e, true);
   assert.equal(planFinish(["frontend/src/app/ApprovalCenter.jsx"]).e2e, true);
   assert.equal(planFinish(["frontend/src/app/JobProgressDock.jsx"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/app/SendOverlay.jsx"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/engrave/useEngraveSend.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/engrave/useEngraveFraming.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/draw/useDrawJob.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/draw/useDrawFraming.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/materials/useTestBurn.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/app/AppShell.jsx"]).e2e, false);
+  assert.equal(planFinish(["frontend/src/engrave/useEngraveDraft.js"]).e2e, false);
+  assert.equal(planFinish(["frontend/src/features/draw/DrawTools.jsx"]).e2e, false);
+  assert.equal(planFinish(["frontend/src/features/materials/MaterialsPage.jsx"]).e2e, false);
   assert.equal(planFinish(["frontend/src/globalEstop.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/deviceConnection.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/api/client.js"]).e2e, true);
@@ -1163,4 +1173,48 @@ test("planVerification 脚本单测占位清单与 resolveStep 实际展开一�
   assert.ok(existsSync(join(REPO_ROOT, "scripts", "tests", "frontend-layers.test.mjs")));
   assert.ok(existsSync(join(REPO_ROOT, "scripts", "tests", "worktree-setup.test.mjs")));
   assert.ok(statSync(join(REPO_ROOT, "scripts", "tests", "worktree-setup.test.mjs")).isFile());
+});
+
+test("改动桌面端 Rust 测试 include_str! 读取的 5 个前端文件时触发根工作区 Rust 检查与 moss-desktop 测试，其余前端文件不误触发", () => {
+  const included = [
+    "frontend/src/shared/alerts/alertsState.js",
+    "frontend/src/features/voice/PrivacyPages.jsx",
+    "frontend/src/features/voice/ExtensionPages.jsx",
+    "frontend/src/features/voice/DisplayPages.jsx",
+    "frontend/src/pages/VoicePage.jsx",
+  ];
+  assert.deepEqual([...DESKTOP_INCLUDED_FRONTEND_FILES].sort(), [...included].sort());
+
+  for (const file of included) {
+    assert.ok(existsSync(join(REPO_ROOT, file)), `${file} 必须真实存在`);
+    const fullIds = planVerification([file]).map((s) => s.id);
+    assert.ok(fullIds.includes("root-fmt"), `${file} 应触发 root-fmt`);
+    assert.ok(fullIds.includes("root-clippy"), `${file} 应触发 root-clippy`);
+    assert.ok(fullIds.includes("root-test"), `${file} 应触发 root-test`);
+    assert.ok(fullIds.includes("frontend-test"), `${file} 仍应触发 frontend-test`);
+
+    const affectedSteps = planVerification([file], { affected: true, crates: CRATES });
+    assert.deepEqual(
+      affectedSteps.find((s) => s.id === "root-clippy")?.args,
+      ["clippy", "-p", "moss-desktop", "--all-targets", "--", "-D", "warnings"],
+    );
+    assert.deepEqual(
+      affectedSteps.find((s) => s.id === "root-test")?.args,
+      ["test", "-p", "moss-desktop"],
+    );
+    // crates 清单不含 moss-desktop 时 fail-closed 退回全工作区
+    assert.equal(affectedCrates([file], [{ dir: "crates/laser-core", name: "laser-core" }]), null);
+  }
+
+  for (const ordinary of [
+    "frontend/src/pages/HomePage.jsx",
+    "frontend/src/features/voice/VoiceTabBar.jsx",
+    "frontend/src/shared/alerts/alertSignals.js",
+  ]) {
+    const ids = planVerification([ordinary]).map((s) => s.id);
+    assert.ok(!ids.includes("root-fmt"), `${ordinary} 不应触发 root-fmt`);
+    assert.ok(!ids.includes("root-clippy"), `${ordinary} 不应触发 root-clippy`);
+    assert.ok(!ids.includes("root-test"), `${ordinary} 不应触发 root-test`);
+    assert.deepEqual(affectedCrates([ordinary], CRATES), []);
+  }
 });

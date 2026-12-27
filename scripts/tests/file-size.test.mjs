@@ -1,18 +1,22 @@
 // 文件大小基线门禁测试：真实仓库零违规，纯函数覆盖阈值、#[cfg(test)] 剔除、基线只许变小、过期清理与豁免机制。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BASELINE_REL_PATH,
   PROD_LIMIT,
   PROD_RECOMMENDED,
+  RATCHET_SHRINK_THRESHOLD,
   TEST_LIMIT,
   buildBaseline,
   checkFileSizes,
   classifyFileKind,
   countCodeLines,
   isTrackedSourcePath,
+  planBaselineUpdate,
+  runCli,
 } from "../check-file-size.mjs";
 
 function makeLines(n, prefix = "const x = 1;") {
@@ -142,34 +146,78 @@ test(".rs 生产文件只统计非 #[cfg(test)] 生产行数，且不被注释/�
   assert.equal(countCodeLines("crates/demo/src/foo_tests.rs", trailingTests), 1253);
 });
 
-test("老文件比基线多 1 行必失败，变小或降回阈值以下通过并提示收紧", () => {
+test("棘轮规则：老文件增长 1 行必失败，缩小 1~49 行放行，缩小 >= 50 行或降回阈值以内必报 violation 要求收紧", () => {
   const baseline = {
     schema_version: 1,
     exemptions: {},
     files: {
       "crates/laser-api/src/big.rs": { kind: "prod", max_lines: 1000 },
+      "frontend/tests/big.test.mjs": { kind: "test", max_lines: 2200 },
     },
   };
 
   // 相等 -> 通过
-  const eqRes = makeMemoryCheck({ "crates/laser-api/src/big.rs": makeLines(1000, "fn a() {}") }, baseline);
+  const eqRes = makeMemoryCheck(
+    {
+      "crates/laser-api/src/big.rs": makeLines(1000, "fn a() {}"),
+      "frontend/tests/big.test.mjs": makeLines(2200),
+    },
+    baseline,
+  );
   assert.deepEqual(eqRes.violations, []);
-  assert.deepEqual(eqRes.notices, []);
 
   // 多 1 行 -> 必失败
-  const grownRes = makeMemoryCheck({ "crates/laser-api/src/big.rs": makeLines(1001, "fn a() {}") }, baseline);
+  const grownRes = makeMemoryCheck(
+    {
+      "crates/laser-api/src/big.rs": makeLines(1001, "fn a() {}"),
+      "frontend/tests/big.test.mjs": makeLines(2200),
+    },
+    baseline,
+  );
   assert.equal(grownRes.violations.length, 1);
   assert.match(grownRes.violations[0].reason, /只许变小不许变大/);
 
-  // 变小但仍超 800 -> 通过
-  const shrunkRes = makeMemoryCheck({ "crates/laser-api/src/big.rs": makeLines(900, "fn a() {}") }, baseline);
-  assert.deepEqual(shrunkRes.violations, []);
+  // 缩小 49 行（< RATCHET_SHRINK_THRESHOLD）且仍在阈值以上 -> 不误伤普通小修复
+  const minorShrink = makeMemoryCheck(
+    {
+      "crates/laser-api/src/big.rs": makeLines(1000 - (RATCHET_SHRINK_THRESHOLD - 1), "fn a() {}"),
+      "frontend/tests/big.test.mjs": makeLines(2200 - (RATCHET_SHRINK_THRESHOLD - 1)),
+    },
+    baseline,
+  );
+  assert.deepEqual(minorShrink.violations, []);
 
-  // 降回 800 以内 -> 通过并给出 --update-baseline 收紧提示
-  const belowRes = makeMemoryCheck({ "crates/laser-api/src/big.rs": makeLines(700, "fn a() {}") }, baseline);
-  assert.deepEqual(belowRes.violations, []);
-  assert.equal(belowRes.notices.length, 1);
-  assert.match(belowRes.notices[0].message, /--update-baseline/);
+  // 缩小刚好 50 行且仍 > limit -> 必须报 violation 要求 --update-baseline 收紧上限
+  const majorShrink = makeMemoryCheck(
+    {
+      "crates/laser-api/src/big.rs": makeLines(1000 - RATCHET_SHRINK_THRESHOLD, "fn a() {}"),
+      "frontend/tests/big.test.mjs": makeLines(2200 - RATCHET_SHRINK_THRESHOLD),
+    },
+    baseline,
+  );
+  assert.equal(majorShrink.violations.length, 2);
+  assert.ok(majorShrink.violations.every((v) => /棘轮收紧/.test(v.reason) && /--update-baseline/.test(v.reason)));
+
+  // 降回阈值以内（含恰好等于 limit）-> 必须报 violation 要求 --update-baseline 移出基线
+  const atLimit = makeMemoryCheck(
+    {
+      "crates/laser-api/src/big.rs": makeLines(PROD_LIMIT, "fn a() {}"),
+      "frontend/tests/big.test.mjs": makeLines(TEST_LIMIT),
+    },
+    baseline,
+  );
+  assert.equal(atLimit.violations.length, 2);
+  assert.ok(atLimit.violations.every((v) => /移出基线/.test(v.reason) && /--update-baseline/.test(v.reason)));
+
+  const belowLimit = makeMemoryCheck(
+    {
+      "crates/laser-api/src/big.rs": makeLines(700, "fn a() {}"),
+      "frontend/tests/big.test.mjs": makeLines(1500),
+    },
+    baseline,
+  );
+  assert.equal(belowLimit.violations.length, 2);
+  assert.ok(belowLimit.violations.every((v) => /移出基线/.test(v.reason)));
 });
 
 test("基线含已删除文件必失败，防止基线漂移", () => {
@@ -263,4 +311,79 @@ test("buildBaseline 在临时目录重建基线时保留有效 exemptions 并排
   assert.deepEqual(Object.keys(next.files), ["crates/demo/src/big.rs"]);
   assert.equal(next.files["crates/demo/src/big.rs"].max_lines, 950);
   assert.deepEqual(Object.keys(next.exemptions), ["crates/demo/src/exempt.rs"]);
+});
+
+test("--update-baseline 默认严格只降不升，拒绝抬高既有上限/新增超限文件/无基线新建，仅加 --allow-grow 才放行", (t) => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), "moss-file-size-cli-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  mkdirSync(join(tmpRoot, "crates", "demo", "src"), { recursive: true });
+  mkdirSync(join(tmpRoot, "scripts"), { recursive: true });
+
+  const baselinePath = join(tmpRoot, BASELINE_REL_PATH);
+  const bigPath = join(tmpRoot, "crates", "demo", "src", "big.rs");
+  const droppedPath = join(tmpRoot, "crates", "demo", "src", "dropped.rs");
+  const roguePath = join(tmpRoot, "crates", "demo", "src", "rogue.rs");
+  writeFileSync(bigPath, makeLines(950, "fn a() {}"), "utf8");
+  writeFileSync(droppedPath, makeLines(860, "fn b() {}"), "utf8");
+
+  const run = (argv) => {
+    const out = [];
+    const err = [];
+    const code = runCli(argv, { root: tmpRoot, baselinePath, log: (m) => out.push(m), error: (m) => err.push(m) });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+
+  // 1. 单独传 --allow-grow 报参数错误
+  assert.equal(run(["--allow-grow"]).code, 2);
+
+  // 2. 尚无基线文件时默认 --update-baseline 拒绝新建，加 --allow-grow 允许首次建基线
+  const noBase = run(["--update-baseline"]);
+  assert.equal(noBase.code, 1);
+  assert.match(noBase.err, /--allow-grow/);
+  const initRes = run(["--update-baseline", "--allow-grow"]);
+  assert.equal(initRes.code, 0);
+  assert.equal(JSON.parse(readFileSync(baselinePath, "utf8")).files["crates/demo/src/big.rs"].max_lines, 950);
+
+  // 3. 既有文件变大 1 行 -> 默认 --update-baseline 拒绝并保持原基线不变
+  writeFileSync(bigPath, makeLines(951, "fn a() {}"), "utf8");
+  const grownBlocked = run(["--update-baseline"]);
+  assert.equal(grownBlocked.code, 1);
+  assert.match(grownBlocked.err, /拒绝抬高既有基线上限/);
+  assert.match(grownBlocked.err, /--allow-grow/);
+  assert.equal(JSON.parse(readFileSync(baselinePath, "utf8")).files["crates/demo/src/big.rs"].max_lines, 950);
+
+  // 4. 新增超限文件 -> 默认 --update-baseline 拒绝并保持原基线不变
+  writeFileSync(bigPath, makeLines(950, "fn a() {}"), "utf8");
+  writeFileSync(roguePath, makeLines(820, "fn r() {}"), "utf8");
+  const addedBlocked = run(["--update-baseline"]);
+  assert.equal(addedBlocked.code, 1);
+  assert.match(addedBlocked.err, /拒绝新增超限文件进入基线/);
+  assert.equal(JSON.parse(readFileSync(baselinePath, "utf8")).files["crates/demo/src/rogue.rs"], undefined);
+
+  // 显式 --allow-grow 时允许纳入新增超限文件
+  assert.equal(run(["--update-baseline", "--allow-grow"]).code, 0);
+  assert.equal(JSON.parse(readFileSync(baselinePath, "utf8")).files["crates/demo/src/rogue.rs"].max_lines, 820);
+
+  // 5. 纯收紧操作（调低 big、dropped 降回阈值以下、删除 rogue）-> 默认 --update-baseline 放行并落盘
+  writeFileSync(bigPath, makeLines(880, "fn a() {}"), "utf8");
+  writeFileSync(droppedPath, makeLines(750, "fn b() {}"), "utf8");
+  rmSync(roguePath);
+  // 收紧前检查必须因棘轮/过期报错
+  assert.equal(run([]).code, 1);
+  // 运行默认 --update-baseline 成功收紧，随后检查全绿
+  const shrinkOk = run(["--update-baseline"]);
+  assert.equal(shrinkOk.code, 0);
+  const updated = JSON.parse(readFileSync(baselinePath, "utf8"));
+  assert.deepEqual(Object.keys(updated.files), ["crates/demo/src/big.rs"]);
+  assert.equal(updated.files["crates/demo/src/big.rs"].max_lines, 880);
+  assert.equal(run([]).code, 0);
+
+  // 6. 纯函数 planBaselineUpdate 覆盖内存只降不升校验
+  const memPlan = planBaselineUpdate({
+    files: ["crates/demo/src/big.rs"],
+    existingBaseline: { schema_version: 1, exemptions: {}, files: { "crates/demo/src/big.rs": { kind: "prod", max_lines: 850 } } },
+    readFile: () => makeLines(860, "fn a() {}"),
+  });
+  assert.equal(memPlan.ok, false);
+  assert.equal(memPlan.rejected[0].kind, "grown");
 });
