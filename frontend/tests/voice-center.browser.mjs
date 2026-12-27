@@ -2306,8 +2306,8 @@ try {
   await page.locator("#voice-agent-enabled").check();
   assert.ok(await agentGroup.getByText("开启前必须填写工作目录").isVisible(), "缺工作目录时说明原因");
   assert.ok(await page.locator("#voice-agent-save").isDisabled(), "缺工作目录不能保存");
-  await agentGroup.locator("input.text-input").nth(0).fill("C:\\agent-workspace");
-  await agentGroup.locator("input.text-input").nth(1).fill("C:\\tools\\codex.exe");
+  await agentGroup.locator("input.m-field-input").nth(0).fill("C:\\agent-workspace");
+  await agentGroup.locator("input.m-field-input").nth(1).fill("C:\\tools\\codex.exe");
   assert.equal(await page.locator("#voice-agent-save").isDisabled(), false, "填好工作目录与 CLI 后可以保存");
   await page.locator("#voice-agent-save").click();
   await agentGroup.locator("[role=status]").filter({ hasText: "已保存Agent 设置" }).waitFor();

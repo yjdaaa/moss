@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Square } from "lucide-react";
+import { Button, Check, Field, LinkButton, Warn } from "../../ui/index.js";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
 import { agentErrorText, agentView, formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 import { agentPlatformCopy } from "../../shared/lib/platform.js";
+import "./voice-cards.css";
 
-// NV13 Claude Code / Codex（2026-10-15 用户决定）：
-// 小智说一句话就能让本机的官方 CLI 在指定工作目录里干活，可以修改该目录的文件。
-// 每次运行都要在电脑上批准一次；只在严格模式开启时运行（Agent 即使调用本机 MOSS 接口也动不了激光机）。
 const EMPTY = { enabled: false, workspace: "", codex_executable: "", claude_executable: "" };
 
 export function shouldSyncAgentFormOnPoll({
@@ -125,13 +124,11 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       if (seq === pollSeqRef.current) pollInFlightRef.current = false;
     }
   };
-  // 小智可能随时发起任务：仅在当前标签页激活且窗口可见时每 5 秒刷新一次状态，切回标签或恢复窗口时立即刷新一次。
+
   const surfaceVisible = useVoiceSurfaceVisible();
   const pollActive = Boolean(active && surfaceVisible);
   const refreshRef = useRef(refresh);
-  useEffect(() => {
-    refreshRef.current = refresh;
-  });
+  useEffect(() => { refreshRef.current = refresh; });
   useEffect(() => {
     if (!pollActive) return undefined;
     if (loadedRef.current && !document.hidden) void refreshRef.current(true);
@@ -147,6 +144,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [pollActive]);
+
   const change = (name, value) => {
     epochRef.current += 1;
     setConfig((current) => {
@@ -219,36 +217,41 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
     : config.enabled && !hasCodex && !hasClaude
       ? "开启前至少要填一个 CLI 路径（本机暂未自动检测到）"
       : "";
+
   return (
-    <VoiceGroup id="agent" title="Claude Code / Codex" label="本机编程代理"
+    <VoiceGroup
+      id="agent"
+      title="Claude Code / Codex"
+      label="本机编程代理"
       summary={loadError ? "读取失败" : !loaded ? "读取中…" : view.summary}
-      tone={view.summary === "可用" ? "ok" : undefined} dirty={dirty}>
-      <p className="voice-muted">
+      tone={view.summary === "可用" ? "ok" : undefined}
+      dirty={dirty}
+    >
+      <p className="m-vc-muted">
         让小智调用本机官方 Codex / Claude Code 在指定工作目录里写代码。默认关闭，CLI 路径留空会自动检测，每次运行仍需本机审批。
       </p>
       {!platformCopy.sandboxSupported && (
-        <div className="voice-hint voice-hint--warn" role="note">
-          当前系统暂未启用本机 Agent 进程树沙箱，发起任务会按安全策略拒绝运行。
-        </div>
+        <Warn role="note">当前系统暂未启用本机 Agent 进程树沙箱，发起任务会按安全策略拒绝运行。</Warn>
       )}
-      <div className="voice-hint voice-hint--warn">
-        CLI 仍可能读取工作目录外的文件，请指定专用工作目录，切勿指向 MOSS 数据或密钥目录。
-      </div>
-      {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
+      <Warn>CLI 仍可能读取工作目录外的文件，请指定专用工作目录，切勿指向 MOSS 数据或密钥目录。</Warn>
+      {loadError && <Warn tone="error" role="alert">{loadError}</Warn>}
       {loaded && saved.enabled && !effectiveStrict && (
-        <div className="voice-hint voice-hint--warn voice-inline" role="alert">
-          <span>严格模式当前未开启，Agent 不会运行。</span>
-          <button type="button" className="voice-link-btn" id="voice-agent-enable-strict" onClick={onEnableStrict}>
-            去开启严格模式
-          </button>
-        </div>
+        <Warn
+          role="alert"
+          action={<LinkButton id="voice-agent-enable-strict" onClick={onEnableStrict}>去开启严格模式</LinkButton>}
+        >
+          严格模式当前未开启，Agent 不会运行。
+        </Warn>
       )}
-      <div className="voice-form-grid">
-        <label className="voice-check voice-wide">
-          <input type="checkbox" id="voice-agent-enabled" checked={!!config.enabled} disabled={!loaded || busy}
-            onChange={(event) => change("enabled", event.target.checked)} />
-          <span>允许小智发起本机 Agent 任务（每次运行仍需在电脑批准）</span>
-        </label>
+
+      <div className="m-vc-stack">
+        <Check
+          id="voice-agent-enabled"
+          checked={Boolean(config.enabled)}
+          disabled={!loaded || busy}
+          onChange={(checked) => change("enabled", checked)}
+          label="允许小智发起本机 Agent 任务（每次运行仍需在电脑批准）"
+        />
         {[
           ["workspace", "专用工作目录（仅允许在此读写，勿指向 MOSS 数据或密钥目录）", platformCopy.workspacePlaceholder],
           ["codex_executable", platformCopy.codexLabel, platformCopy.codexPlaceholder],
@@ -257,56 +260,69 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
           const autoPath = name !== "workspace" ? detected[name] : "";
           const manualValue = String(config[name] || "").trim();
           return (
-            <label className="voice-wide" key={name}>
-              <span>{label}</span>
-              <input className="text-input mono" value={config[name] || ""} placeholder={hint}
-                disabled={!loaded || busy} autoComplete="off" onChange={(e) => change(name, e.target.value)} />
+            <div className="m-vc-field-group" key={name}>
+              <Field
+                label={label}
+                inputClassName="m-mono"
+                value={config[name] || ""}
+                placeholder={hint}
+                disabled={!loaded || busy}
+                autoComplete="off"
+                onChange={(val) => change(name, val)}
+              />
               {autoPath && !manualValue && (
-                <small className="voice-muted mono">已自动读取本机路径：{autoPath}</small>
+                <small className="m-vc-muted m-mono">已自动读取本机路径：{autoPath}</small>
               )}
               {autoPath && manualValue && manualValue !== autoPath && (
-                <small className="voice-muted">
-                  本机已检测到 <span className="mono">{autoPath}</span>{" "}
-                  <button type="button" className="voice-link-btn" disabled={!loaded || busy} onClick={() => change(name, "")}>
-                    改用自动读取
-                  </button>
-                </small>
+                <div className="m-vc-row">
+                  <small className="m-vc-muted">本机已检测到 <span className="m-mono">{autoPath}</span></small>
+                  <LinkButton disabled={!loaded || busy} onClick={() => change(name, "")}>改用自动读取</LinkButton>
+                </div>
               )}
-            </label>
+            </div>
           );
         })}
       </div>
+
       {loaded && saved.enabled && (view.providers.length > 0 ? (
-        <ul className="voice-agent-providers" aria-label="CLI 可用情况">
+        <ul className="m-vc-list" aria-label="CLI 可用情况">
           {view.providers.map((provider) => (
-            <li key={provider.name} className={provider.ready ? "voice-ok" : "voice-bad"}>
+            <li key={provider.name} className={provider.ready ? "m-vc-ok" : "m-vc-bad"}>
               {provider.name}：{provider.text}
             </li>
           ))}
         </ul>
-      ) : <p className="voice-muted">本机暂未检测到已安装的 CLI，请安装官方 Codex / Claude Code 或手动填写路径。</p>)}
-      <SaveBar id="voice-agent-save" target="Agent 设置" dirty={dirty} busy={busy} saving={saving}
-        blocked={blocked} result={result} onSave={save} />
-      <h3>最近任务记录</h3>
-      {!loaded ? null : view.runs.length === 0 ? (
-        <p className="voice-muted">暂无执行记录。</p>
       ) : (
-        view.runs.map((item) => (
-          <article key={item.id} className="voice-agent-run">
-            <strong>{item.provider === "codex" ? "Codex" : "Claude Code"}</strong>
-            <span> · {item.statusText} · {item.workspace_name || "未知工作区"}</span>
-            {item.stoppable && (
-              <button type="button" className="btn btn-ghost voice-inline-btn" disabled={busy}
-                onClick={() => stop(item)}>
-                <Square size={12} /> {stopping === item.id ? "停止中…" : "停止"}
-              </button>
-            )}
-            <p className="voice-muted">{item.detail ? String(item.detail).slice(0, 400) : "无结果"}</p>
-            {item.error_code && item.error_code !== "agent_stopped" && (
-              <p className="voice-bad">{agentErrorText(item.error_code)}</p>
-            )}
-          </article>
-        ))
+        <p className="m-vc-muted">本机暂未检测到已安装的 CLI，请安装官方 Codex / Claude Code 或手动填写路径。</p>
+      ))}
+
+      <SaveBar id="voice-agent-save" target="Agent 设置" dirty={dirty} busy={busy} saving={saving} blocked={blocked} result={result} onSave={save} />
+
+      <h3 className="m-vc-subhead">最近任务记录</h3>
+      {!loaded ? null : view.runs.length === 0 ? (
+        <p className="m-vc-muted">暂无执行记录。</p>
+      ) : (
+        <div className="m-vc-stack">
+          {view.runs.map((item) => (
+            <article key={item.id} className="m-vc-item">
+              <div className="m-vc-between">
+                <div>
+                  <strong>{item.provider === "codex" ? "Codex" : "Claude Code"}</strong>
+                  <span className="m-vc-muted"> · {item.statusText} · {item.workspace_name || "未知工作区"}</span>
+                </div>
+                {item.stoppable && (
+                  <Button size="sm" variant="sec" disabled={busy} icon={<Square size={12} />} onClick={() => stop(item)}>
+                    {stopping === item.id ? "停止中…" : "停止"}
+                  </Button>
+                )}
+              </div>
+              <p className="m-vc-muted">{item.detail ? String(item.detail).slice(0, 400) : "无结果"}</p>
+              {item.error_code && item.error_code !== "agent_stopped" && (
+                <p className="m-vc-bad">{agentErrorText(item.error_code)}</p>
+              )}
+            </article>
+          ))}
+        </div>
       )}
     </VoiceGroup>
   );
