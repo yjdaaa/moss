@@ -20,7 +20,18 @@ import "./builtinModels.css";
  * - 离线声音克隆模型只读显示参考录音并跳到「本机声音克隆」更换；
  * - 音色下拉改了立即保存；语速随组底“保存”；不支持调语速的模型不显示语速框。
  */
-export function LocalTtsSettings({ form, update, models, voices, local = null, onBrowse, onPickSpeaker = null, speakerSaving = false }) {
+export function LocalTtsSettings({
+  form,
+  update,
+  models,
+  voices,
+  local = null,
+  onBrowse,
+  onPickSpeaker = null,
+  speakerSaving = false,
+  onSpeakerNameChange = null,
+  onTrialErrorChange = null,
+}) {
   const model = models.find((item) => item.kind === "tts" && item.id === form.tts_model) || null;
   const isCloneModel = isAudioCppTtsModel(model);
   const speedFixed = localTtsSpeedFixed(model);
@@ -78,6 +89,13 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
 
   const speakers = catalog.modelId === modelId ? catalog.speakers : null;
   const groups = speakers ? localTtsSpeakerGroups(speakers, form.tts_speaker) : null;
+  const currentSpeakerName = speakers?.find((sp) => String(sp.id) === String(form.tts_speaker))?.name || "";
+  useEffect(() => {
+    onSpeakerNameChange?.(currentSpeakerName);
+  }, [currentSpeakerName, onSpeakerNameChange]);
+  useEffect(() => {
+    onTrialErrorChange?.(trial.state === "error" ? trial.text : "");
+  }, [trial.state, trial.text, onTrialErrorChange]);
   const pickSpeaker = (value) => {
     if (!onPickSpeaker) { update("tts_speaker", value); return; }
     onPickSpeaker(value);
@@ -253,9 +271,7 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
         <small className={trial.state === "error" ? "m-vm-bad" : "m-vm-muted"} id="voice-local-tts-try-note" role="status">
           {trial.text
             || trialBlocked
-            || (isCloneModel
-              ? "参考录音和原话上传、修改后已自动保存"
-              : "音色选好即保存；语速改完要点下方“保存”，试听不用先保存")}
+            || (isCloneModel ? "参考录音已自动保存" : "试听不用先保存")}
         </small>
       </div>
     </div>

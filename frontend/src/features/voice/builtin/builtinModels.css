@@ -666,7 +666,81 @@ html.is-phone .m-vm-select {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 4px 0 8px;
+  padding: 6px 0 12px;
+}
+
+/* ---------- 统一折叠行列表（本地模型次要项：标题 + 右侧灰/橙/红字当前值 + 箭头） ---------- */
+.m-vm-folds {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--m-line);
+}
+
+.m-vm-fold-row > summary.m-vm-fold-summary {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 2px;
+}
+
+.m-vm-fold-title {
+  flex: none;
+  font-size: var(--m-fs-14);
+  font-weight: 500;
+  color: var(--m-ink);
+  white-space: nowrap;
+}
+
+.m-vm-fold-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: var(--m-fs-13);
+  font-weight: 400;
+  color: var(--m-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-vm-fold-val.is-warn {
+  color: var(--m-amber-ink);
+  font-weight: 500;
+}
+
+.m-vm-fold-val.is-bad {
+  color: var(--m-red-ink);
+  font-weight: 500;
+}
+
+.m-vm-fold-dirty {
+  flex: none;
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  color: var(--m-amber-ink);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .m-vm-fold-row > summary.m-vm-fold-summary {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .m-vm-fold-val.is-warn,
+  .m-vm-fold-val.is-bad {
+    flex: 1 0 100%;
+    order: 3;
+    text-align: left;
+    white-space: normal;
+    line-height: 1.4;
+  }
+
+  .m-vm-fold-row > summary.m-vm-fold-summary .m-vm-details-chev {
+    margin-left: auto;
+  }
 }
 
 /* ---------- 表格（测试统计、本地模型列表） ---------- */
@@ -698,6 +772,18 @@ html.is-phone .m-vm-select {
 
 .m-vm-table tr.is-chosen td {
   background: var(--m-sel);
+}
+
+@media (min-width: 641px) {
+  .m-vm-table td:nth-child(2),
+  .m-vm-table td:nth-child(3),
+  .m-vm-table td:nth-child(4) {
+    white-space: nowrap;
+  }
+
+  .m-vm-table td:nth-child(5) .m-vm-actions {
+    flex-wrap: nowrap;
+  }
 }
 
 @media (max-width: 640px) {
@@ -839,8 +925,7 @@ html[data-theme="dark"]:not(.is-phone) .m-vm-disk-seg-jev { background: var(--m-
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
-  padding: 10px 0;
-  border-top: 1px solid var(--m-line);
+  padding: 0 0 10px;
   border-bottom: 1px solid var(--m-line);
   background: transparent;
 }

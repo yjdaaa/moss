@@ -502,9 +502,7 @@ export function SettingsHome({
         onBack={onBack}
         phone={phone}
       >
-        <div className="m-settings-compat">
-          <PhoneLinkSection canEdit={canEdit} onDraftChange={setPhonePinDirty} />
-        </div>
+        <PhoneLinkSection canEdit={canEdit} onDraftChange={setPhonePinDirty} />
         {!voiceEnabled ? (
           <Group>
             <Row
@@ -567,9 +565,7 @@ export function SettingsHome({
         onBack={onBack}
         phone={phone}
       >
-        <div className="m-settings-compat">
-          <ExportSettingsSection />
-        </div>
+        <ExportSettingsSection />
       </SubPageShell>
     );
   }

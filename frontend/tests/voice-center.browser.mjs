@@ -1547,11 +1547,11 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-local-avail-fold")?.open === true);
   await page.waitForFunction(() => document.activeElement?.id === "voice-local-download-onejev_1_6_9b");
   assert.match(await page.locator("#voice-local-row-onejev_1_6_9b").getAttribute("class"), /voice-local-row--flash/, "跳转后高亮目标行");
-  // Neon 版「本地模型与磁盘」：5px 统一冷紫/靛蓝容量条 + 单行硬件加速 + 高对比分类胶囊 + 平铺模型表
-  const diskBarHeight = await page.locator("#voice-local-disk-bar .m-vm-disk-bar").evaluate((el) => el.getBoundingClientRect().height);
+  await openFold("voice-local-disk-fold"); const diskBarHeight = await page.locator("#voice-local-disk-bar .m-vm-disk-bar").evaluate((el) => el.getBoundingClientRect().height);
   assert.ok(diskBarHeight > 0 && diskBarHeight <= 7, `容量条应为 5~6px 细轨，实际 ${diskBarHeight}px`);
   assert.match(await page.locator("#voice-local-hw-note").innerText(), /Apple Metal/);
-  assert.match(await page.locator("#voice-local-group-tts .m-vm-field-head b").first().innerText(), /本地合成音色与语速/);
+  assert.match(await page.locator("#voice-local-group-tts > summary").innerText(), /音色与语速/); await openFold("voice-local-group-tts");
+  assert.match(await page.locator("#voice-local-jev-summary").innerText(), /本地 Jev 启动失败：OneJev 模型加载超时/); await openFold("voice-local-group-jev");
   assert.match(await page.locator("#voice-local-onejev-env-hint").innerText(), /Apple Metal GPU 加速/);
   assert.match(await page.locator("#voice-local-jev-runtime").innerText(), /本地 Jev 启动失败：OneJev 模型加载超时/);
   await page.locator("#voice-local-jev-goto").click();
@@ -1656,7 +1656,7 @@ try {
   // n111：补字库自动下载、下好即生效，不是可选模型——界面不列出
   assert.equal(await page.locator("#voice-local-row-xiaozhi_noto_v1_full").count(), 0, "补字库不在本地模型区显示");
   // n185：判停附加插件框（#voice-local-vad-addons 仅保留命令词抗噪直接显示），支持勾选即存
-  await page.locator("#voice-local-vad-addons #voice-local-group-kws #voice-local-kws-toggle").waitFor();
+  await openFold("voice-local-vad-addons"); await page.locator("#voice-local-vad-addons #voice-local-group-kws #voice-local-kws-toggle").waitFor();
   assert.equal(await page.locator("#voice-local-vad-more").count(), 0, "更多附加插件折叠框已删除");
   assert.equal(await page.locator("#voice-local-turn-toggle").count(), 0, "语义判停开关已删除");
   const addonsText = await page.locator("#voice-local-vad-addons").innerText();
@@ -1669,7 +1669,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-local-avail-fold")?.open === true);
   await page.waitForFunction(() => document.activeElement?.id === "voice-local-download-ten_vad");
   // 展开单行底栏「下载源 · 存放目录 [更改]」填写镜像草稿，验证局部判停/插件切换既不误提交也不冲掉草稿
-  await page.locator("#voice-local-footer-toggle").click();
+  await openFold("voice-local-disk-fold"); await page.locator("#voice-local-footer-toggle").click();
   const mirrorInput = page.locator("#voice-local-mirror-input");
   await mirrorInput.fill("https://mirror.example.test/models");
   assert.equal(await page.locator("#voice-group-local-models [data-voice-dirty]").isVisible(), true, "填写镜像草稿后分组标未保存");

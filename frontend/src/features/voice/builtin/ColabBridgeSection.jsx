@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   Check as CheckIcon,
   ChevronRight,
@@ -24,40 +24,54 @@ const confirmDanger = (message, title, confirmText) =>
 export function ColabBridgeSection({ builtin }) {
   const { busy } = builtin;
   const c = useColabBridge(builtin);
+  const detailsRef = useRef(null);
+  const { setOpenOverride } = c;
 
-  const statePillText = c.active
-    ? "已开启 · 接管中"
-    : c.runnerBusy
-      ? "正在自动拉起 Colab T4…"
-      : c.form.enabled
-        ? c.cliLoggedIn
-          ? "待自动连接云端 T4"
-          : "待登录 Colab CLI 或填地址"
-        : "未开启（保持原配置）";
+  useEffect(() => {
+    const el = detailsRef.current;
+    if (!el) return undefined;
+    const onReveal = () => setOpenOverride(true);
+    el.addEventListener("moss:details-reveal", onReveal);
+    return () => el.removeEventListener("moss:details-reveal", onReveal);
+  }, [setOpenOverride]);
+
+  const summary = c.cli.runner_error
+    ? { tone: "bad", text: `拉起失败：${c.cli.runner_error}` }
+    : c.dirty && c.validationError
+      ? { tone: "bad", text: c.validationError }
+      : c.active
+        ? { tone: "", text: "已开启 · 接管中" }
+        : c.runnerBusy
+          ? { tone: "warn", text: "正在自动拉起 Colab T4…" }
+          : c.form.enabled
+            ? { tone: "warn", text: c.cliLoggedIn ? "待自动连接云端 T4" : "待登录 Colab CLI 或填地址" }
+            : { tone: "", text: "未开启" };
 
   return (
     <details
-      className="m-vm-details"
+      ref={detailsRef}
+      className="m-vm-details m-vm-fold-row"
       id="voice-local-colab-bridge"
       open={c.open}
-      onToggle={(e) => c.setOpenOverride(e.currentTarget.open)}
+      onToggle={(e) => setOpenOverride(e.currentTarget.open)}
     >
-      <summary>
-        <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
-        <b>Colab T4 专属联动（多模态大脑 + 自定义克隆声）</b>
+      <summary className="m-vm-fold-summary">
+        <span className="m-vm-fold-title">Colab 联动</span>
         <span
-          className={`m-vm-tag ${c.active ? "is-ok" : c.form.enabled || c.runnerBusy ? "is-warn" : ""}`}
+          className={`m-vm-fold-val${summary.tone ? ` is-${summary.tone}` : ""}`}
           id="voice-colab-state-pill"
+          title={summary.text}
         >
-          {statePillText}
+          {summary.text}
         </span>
-        {c.dirty ? <span className="m-vm-tag is-warn" data-voice-dirty="true">未保存</span> : null}
+        {c.dirty ? <span className="m-vm-fold-dirty" data-voice-dirty="true">未保存</span> : null}
+        <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
       </summary>
 
       <div className="m-vm-details-body">
         <div className="m-vm-field-head">
           <p className="m-vm-muted m-vm-grow">
-            Colab T4 临时接管对话、看图和语音合成。关闭后恢复原有的云端与本地模型设置。
+            临时接管大模型、看图和克隆声，关闭即恢复原配置。
           </p>
           <Button
             variant="sec"
