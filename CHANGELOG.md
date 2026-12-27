@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增四项界面动效（步进器长按、选中块滑动、弹层弹性开合、进度数字滚动）并修复步进器宽数值拥挤
+
+- **现象**：步进器只支持逐次点击且显示“1900 mm/min”等长数值时文字与两侧分隔线紧贴，长按或切输入态时按钮宽度抖动；分段选择器与电脑顶栏页签选中底色生硬切换；`Sheet` 与 `AppDialog` 关闭直接消失缺少过渡；任务面板进度百分比与剩余时间跳变生硬。
+- **根因与修复**：新增二阶弹簧 `src/ui/spring.js`（参考 `fursonek/smooth` 的 `smooth-motion` 参数）与独立样式 `src/ui/motion.css`（不增加 `controls.css` 行数）；`Stepper` 接入 `useStepperHold.js` 长按加速（400 ms 起跳、150→28 ms，含滑移/手机滑屏/到界/禁用/失焦/隐藏/急停全退出，移头不加）并用 `.m-stepper-sizer` 按最长值固定等宽与 14 px 内边距（宽字体两侧 ≥10 px、输入态同宽、手机 360/390 不溢出）；`Segmented` 与电脑顶栏 `.m-ftabs` 共用 `useSlidingIndicator.js` 弹簧滑块（手机底栏不加）；`Sheet` / `AppDialog` 启用 `linear()` 弹性打开与脱敏隔离收起影子 `overlayGhost.js`（真弹层立刻卸载，焦点/Esc/急停/发送时序不变，影子层级 ≤199，减少动态效果/急停/同刻换弹层/含密钥弹层均跳过）；`RunJob` 接入 `RollingNumber.jsx` 伪元素数字滚动（真实文字留底，过期/未知直换）。急停与安全门禁不变。
+- **验证**：`check-crate-layers.mjs`、`check-frontend-layers.mjs`、`check-file-size.mjs`、`check-repo-hygiene.mjs`、ESLint（0 error / 0 warning）、938/938 项前端单测（含新增 `spring.test.mjs`、`stepperHold.test.mjs`）、`frontend` 生产构建及 50/50 项全量浏览器测试（`node scripts/test-frontend-browser.mjs --jobs 3`，含新增 `motion.browser.mjs`）全部通过；已逐张核验 11 张步进器/选中块/弹层收起/数字滚动截图；未连接真实设备（`unverified`）。
+- **关联**：`src/ui/{spring.js,useStepperHold.js,useSlidingIndicator.js,overlayGhost.js,RollingNumber.jsx,motion.css,index.css,index.js,Sheet.jsx,AppDialog.jsx}`、`src/ui/controls/Inputs.jsx`、`src/app/{ShellChrome.jsx,AuthModal.jsx}`、`src/features/run/RunJob.jsx`、`src/features/draw/AiGenerateModal.jsx`、`src/shared/ai/components/KeyManagerDrawer.jsx`、`frontend/tests/{spring.test.mjs,stepperHold.test.mjs,motion.browser.mjs}`、`docs/developer/frontend-behavior/{routing-and-shell.md,engrave-and-send.md}`。
+
 ### 统一美化小智、AI 账号与模型、设置、高级工具与摄像头页面并清理 `.m-legacy` 过渡壳
 
 - **现象**：小智模型页套用全宽 `.m-legacy` 过渡壳、快捷方案卡挤高到 209px，「本地模型与磁盘」展开后一次平铺十来块；手机端槽位底栏遮挡列表、MCP 表格挤成竖条且「已连接」误显橙色；密钥总管分散、多处折叠缺箭头、动作行无点击反馈、配网向导与事件页有重复元素、视觉页隐私提示被收进「了解更多」、设置页仍残留 `m-settings-compat` 兼容壳。

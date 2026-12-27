@@ -40,7 +40,7 @@
 - 串口下拉只显示 `/api/ui/serial-ports` 返回的真实串口，无结果时提示并允许手动输入；不再提供硬编码的 COM 预设。
 - Excalidraw 主题变量覆盖 `--color-primary`（`src/ui/global.css`），语言 `zh-CN`。
 - 样式文件布局（2026-12-27 完成版本三清理，删除全部 `src/styles/01-*.css`…`19-*.css` 与 `src/styles.css`）：
-  - 全站基础样式入口为 `src/ui/index.css`，按固定顺序 `@import` `tokens.css`、`global.css`、`base.css`、`controls.css`、`overlays.css`、`shell.css`、`pages/home.css`；各业务功能与共享组件自带局部样式（`features/*/*.css`、`shared/*/*.css`、`ui/{moss-eye,origin-badge,fold,voice-layout}.css`、`ui/pages/tools.css`），统一使用 `m-` 类名与 `--m-*` 令牌。
+  - 全站基础样式入口为 `src/ui/index.css`，按固定顺序 `@import` `tokens.css`、`global.css`、`base.css`、`controls.css`、`overlays.css`、`shell.css`、`pages/home.css`、`motion.css`；各业务功能与共享组件自带局部样式（`features/*/*.css`、`shared/*/*.css`、`ui/{moss-eye,origin-badge,fold,voice-layout}.css`、`ui/pages/tools.css`），统一使用 `m-` 类名与 `--m-*` 令牌。
   - 源码断言用 `tests/uiModalAndScrollFixes.test.mjs` 的 `readStylesheet` 按 `src/ui/index.css` 的 `@import` 顺序动态拼回基础样式表。
 - 桌面端关闭窗口时先弹出"最小化到托盘 / 退出"选择（macOS 显示“隐藏到菜单栏图标”并支持点 Dock 重开窗口；平台自适应文案统一在 `src/shared/lib/platform.js`，单元测试 `tests/platform.test.mjs`，还覆盖手动串口提示、手机连接防火墙提示、音乐目录与 Agent 路径占位及非 Windows 系统的 Agent 沙箱不可用提示）；选择可被记住到 `moss_close_action`。非 Tauri 环境下"退出"只关闭页面并显示会话终止提示。
 - 关闭窗口退出、托盘/菜单栏“退出程序”与 macOS `Cmd+Q`（`RunEvent::Exit`）走同一安全收尾：先急停，再停止（或放开）语音服务端、内置语音服务与第三方 MCP 子进程，最后退出（2026-10-14 起托盘退出不再漏掉后两项）。
@@ -157,7 +157,7 @@
 - 任务面板（2026-12-27，融合技术书 r151）。`AppShell` 只保留一份 `useActiveJobs`。`app/JobProgressDock.jsx` 管理展示与入口，`features/run/RunJob.jsx` 逐条展示，`tests/run-panel.browser.mjs` 用模拟接口验证。
   - **不管谁发起的雕刻**（做作品弹层、画板、内置语音、官方接入点）都能在任何页面看到进度，解决语音发起的任务原先只有顶栏急停知道、看不到进度与内容的问题。
   - 数据只读 `GET /api/jobs/stop-targets`（后端已补 `workflow_id` / `phase` / `lines_sent` / `total_lines` / `elapsed_ms` / `mode`），运行中每 1 秒轮询一次，纯逻辑在 `jobProgressState.js`（`jobView` / `jobsView` / `jobPercent` / `jobRemainingText` / `jobPhaseText` / `dockPillText`，单元测试 `tests/jobProgressState.test.mjs`，浏览器测试 `tests/job-dock.browser.mjs`）。
-  - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足显示剩余时间未知）、设备与模式、任务标识；总行数未知或状态为 `unknown` 时明确显示“进度未知”，**不把旧百分比当成还在跑**。仅当后端报告未知状态且允许当前会话确认时提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。
+  - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足显示剩余时间未知）、设备与模式、任务标识；百分比与剩余时间经 `ui/RollingNumber.jsx` 只对变化数字位用伪元素滚动（百分比往上、剩余时间往下，真实文字保留给读屏与测试读取），位数变化、总行数未知、轮询失败或状态为 `unknown` 时直接换字且清空旧基线，明确显示“进度未知”，**不把旧百分比当成还在跑或滚出假进度**。仅当后端报告未知状态且允许当前会话确认时提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。
   - 动作分两个通道，都复用既有接口：`#job-progress-cancel-{i}` 走 `POST /api/workflow {action:"cancel", workflow_id}`（「停下来」先确认，只取消所选任务。提醒不要移动材料，能否续刻以后端记录为准），`#job-progress-estop-{i}` 走 `POST /api/safe-action {action:"emergency_stop", confirmed:true, job_id}`（实时 0x18，危险确认，并注明请求成功不等于物理停机；急停按钮与胶囊急停不受 `busy` 禁用，取消 / 确认停稳请求挂起时仍可立即发出，2026-11-05）；
   - 缺少 `workflow_id` 时按钮说明只能急停，绝不猜任务。
   - 走边框作业（`framing-…`，2026-11-18 r52）不显示 G-code 与“取消（记断点）”，改为 `#job-progress-pause-{i}` / `#job-progress-resume-{i}`（按停止目标的 `paused` 切换）与 `#job-progress-stop-framing-{i}`，都走 `POST /api/safe-action {action, job_id}`：暂停与停止不弹确认（只会让机器停下），继续先确认再带 `confirmed:true`；阶段文案“正在走边框 / 走边框已暂停（不出光）”；状态未知时只剩急停与已确认停稳。

@@ -68,6 +68,11 @@
 - 静态门禁 `tests/designTokens.test.mjs` 扫描 `src/ui/**/*.css`、`src/features/**/*.css`、`src/shared/**/*.css` 与 JSX：
   - `src/ui/**` 严格要求字号仅用 `var(--m-fs-*)`、圆角仅用 `var(--m-r-*)` / `0` / `50%` / `999px` / `inherit`，颜色字面量仅允许出现在 `src/ui/tokens.css`，并校验五套颜色主题的对比度 ≥ 4.5。
   - 功能域与共享样式禁止半像素字号和小于 12px 的可读文字；JSX 内联样式同时校验字号与圆角白名单。
+- **公共动效与步进器留白**（2026-12-27，`src/ui/{spring.js,useStepperHold.js,useSlidingIndicator.js,overlayGhost.js,RollingNumber.jsx,motion.css}`；单测 `tests/spring.test.mjs`、`tests/stepperHold.test.mjs`，浏览器测试 `tests/motion.browser.mjs`）：
+  - 弹簧参数集中声明在 `spring.js`（参考 `fursonek/smooth` 的 `smooth-motion` 参数，MIT/Apache-2.0，不引入动画库）：打开 ω=17/ζ=0.76，收起 ω=24/ζ=1，选中块 ω=22/ζ=0.82；系统开启 `prefers-reduced-motion: reduce` 时全部动效直接到位或关闭；动效样式集中放 `src/ui/motion.css`（追加在 `src/ui/index.css` 末尾）。
+  - `Stepper` 单击仍走 `onClick` 加一格；按住 400 ms 后连续加减（150 ms → 28 ms），每次基于最新值计算，长按或滑移超 8 px 后的紧邻指针 `click` 不再多加；松手、指针取消、移动超 8 px、失去捕获、窗口失焦、页面隐藏、到上下限、变禁用、卸载与按下急停（`estopBus`）一律立即停；手机从按钮起手竖向滑屏不改数值；仅用于参数草稿，移头（`JogSheet`）不加长按连续移动。`.m-stepper-val` 左右内边距 14 px、不换行，由 `.m-stepper-sizer` 按最长可能值预留等宽避免长按按钮晃动（含 Verdana 加粗宽字体两侧到分隔线均 ≥10 px），直接输入态同宽，手机 360/390 宽不溢出。
+  - 选中块滑动由 `useSlidingIndicator` 统一服务 `Segmented` 与电脑顶栏 `.m-ftabs`：首次出现、尺寸变化、动态增删选项直接到位，仅切换选项时弹簧滑行；无选中项隐藏，支持多行与横向滚动并抵消祖先缩放；脚本未运行前保留原选中底色；手机底部五格 `.m-tabbar` 不加滑块。
+  - `Sheet` 与 `AppDialog` 在支持 CSS `linear()` 的浏览器使用带轻微回弹的打开动画（旧浏览器退回现有曲线）；关闭/卸载时真实弹层立刻卸载，焦点、Esc、`abandonOnEstop` 与发送确认时序不变，另挂视觉影子（`aria-hidden="true"`、`inert`、`pointer-events: none`，剥除全部 `id`/`data-*`/`name`/`role`/`tabindex` 与旧遮罩类名，层级不高于原弹层且 ≤199 永远低于急停，保留内部滚动位置，手机底部向下收）约 0.2 s 收完即删；减少动态效果、因急停关闭（按急停同时清掉已有影子）、同刻换弹层、含密钥弹层（`KeyManagerDrawer`、`AuthModal`、`AiGenerateModal` 及任何密码框/`data-secret-input`/`RevealableKey`）一律不做影子；画布与视频无法拷贝有效像素时替换为静态主题底色不闪黑。急停按钮不加任何动画或延迟。
 
 ## 14. 手机布局（2026-12-24，融合技术书 r135）
 
