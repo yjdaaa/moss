@@ -23,19 +23,23 @@ export function WorkCover({
   sourceType = "text",
   badge = null,
   className = "",
+  maxSize = 560,
+  neutralWhenUnknown = false,
 }) {
   const look = materialLook(material);
-  const burn = useBurnArt({ source: thumbPath, material, maxSize: 320 });
-  const isLightInkSurface = look.blend === "normal";
+  const burn = useBurnArt({ source: thumbPath, material, maxSize });
+  const hasArt = Boolean(burn.url && !burn.failed);
+  const useNeutralBoard = Boolean(neutralWhenUnknown && !String(material || "").trim());
+  const isLightInkSurface = !useNeutralBoard && look.blend === "normal";
   const FallbackIcon = SOURCE_ICONS[sourceType] || Type;
 
   return (
     <span
-      className={`m-cover${className ? ` ${className}` : ""}`}
-      style={{ backgroundImage: `url("${look.texture}")` }}
-      data-material-kind={look.kind}
+      className={`m-cover${useNeutralBoard && hasArt ? " is-neutral-board" : ""}${className ? ` ${className}` : ""}`}
+      style={useNeutralBoard ? undefined : { backgroundImage: `url("${look.texture}")` }}
+      data-material-kind={useNeutralBoard ? "unknown" : look.kind}
     >
-      {burn.url && !burn.failed ? (
+      {hasArt ? (
         <img
           src={burn.url}
           alt=""

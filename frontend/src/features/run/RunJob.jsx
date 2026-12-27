@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Box, Camera, Download, Link2, Pause, Play, Scan, SlidersHorizontal, Square } from "lucide-react";
 import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import { useBurnArt } from "../../materials/useBurnArt.js";
@@ -63,7 +63,7 @@ function FramingActions({ view, state, index }) {
   );
 }
 
-export function RunJob({ view, index, work, machineName = "", state, compact, shortId, send, dryRun, onCamera, onTwin, onOpenConnection, children }) {
+export function RunJob({ view, index, work, machineName = "", autoTuneNonce = 0, state, compact, shortId, send, dryRun, onCamera, onTwin, onOpenConnection, children }) {
   const [tuning, setTuning] = useState(false);
   const { jobId, workflowId, framing, stateUnknown } = view;
   const stale = Boolean(state.error || stateUnknown);
@@ -78,6 +78,9 @@ export function RunJob({ view, index, work, machineName = "", state, compact, sh
     explicitTarget: target, sendProgress: progress, overlayStatus: stale || !view.canCancel ? "pending" : "running", onLog: emitDeviceLog,
   });
   const allowTune = !stale && !framing && override.canOverride && Boolean(view.mode);
+  useEffect(() => {
+    if (autoTuneNonce > 0 && allowTune) setTuning(true);
+  }, [autoTuneNonce, allowTune]);
   const twin = onTwin && workflowId && !framing
     ? () => onTwin(work?.workflow || { workflow_id: workflowId, status: "sending" }) : null;
   const name = framing ? view.phaseText : work?.name || (workflowId ? "未命名任务" : "设备操作");

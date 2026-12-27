@@ -259,6 +259,7 @@ export function useHomeData({
     error,
     banners,
     busyAction,
+    dryRunEnabled: Boolean(dryRunStatus?.enabled),
     unlockDisabled: currentUnlockGuard.disabled,
     unlockDisabledReason: currentUnlockGuard.reason || "",
     reload: loadRecent,
