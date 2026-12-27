@@ -106,22 +106,13 @@ export function LaserBedMap({ connectionStatus, connectionForm, hardware, homing
         {view.hasTravel ? (
           <>
             <text
-              x={boxX + boxW + 12}
-              y={boxY + boxH / 2 + 4}
+              x={boxX + boxW / 2}
+              y={boxY + boxH + 18}
+              textAnchor="middle"
               className="m-laser-bed-axis"
             >
-              {view.yTravel} mm
+              {view.xTravel} × {view.yTravel} mm
             </text>
-            {view.xTravel !== view.yTravel ? (
-              <text
-                x={boxX + boxW / 2}
-                y={boxY + boxH + 18}
-                textAnchor="middle"
-                className="m-laser-bed-axis"
-              >
-                {view.xTravel} mm
-              </text>
-            ) : null}
           </>
         ) : null}
 

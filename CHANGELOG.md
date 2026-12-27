@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 电脑端设备、材料、设置改成左右两栏，首页正在雕刻换成大卡片
+
+- **现象**：电脑端内容固定 720 px 宽，两侧空一半，设备、材料、设置要一层层点进去；正在雕刻只有一条细横幅；列表图标颜色杂乱、说明字偏小；AI 生图六种风格只有文字。
+- **根因与修复**：页面沿用手机单列。窗口 ≥ 900 px 时改用 `SplitLayout` 两栏，左栏常驻，地址与返回规则不变，手机保持单列。首页每台任务一张卡片，“停下来”复用任务面板同一函数与确认框，红色提醒始终排在卡片上面。材料详情配样例图，功率、速度换成粗滑杆，只标真实推荐值。雕刻机位置图仅在行程、机器坐标和自动回零都确认时标落点与真实工作原点，未回零或报警时只写坐标。列表图标统一浅灰，说明文字 14 px。AI 生图的三个模型入口收进“换模型”，未配置时首屏写明。急停、停止、移头、发送与审批逻辑不变。
+- **验证**：前端 lint、单测、生产构建、全部浏览器测试（含新增 `split-layout`、`home-layout`、`parts-v7`）、Rust 全量测试、端到端与双模拟机急停测试通过；未连接真实设备（`unverified`）。
+- **关联**：`src/ui/{SplitLayout.jsx,split.css}`、`src/app/{SplitTabView.jsx,JobProgressDock.jsx}`、`src/features/home/HomeRunSection.jsx`、`src/features/device/{LaserPage.jsx,LaserBedMap.jsx,laserBedPosition.js}`、`src/features/materials/{MaterialDetailPage.jsx,RecipeSlider.jsx}`、`src/features/settings/SettingsSplitNav.jsx`、`src/features/draw/AiGenerateModal.jsx`
+
 ### 局域网 MJPEG 地址校验、解析与取流拆为独立库
 
 - **现象**：摄像头底层与 HTTP 业务同在 `laser-api`，取流和解析文件过长，难以单独验证。
