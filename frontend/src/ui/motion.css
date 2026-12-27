@@ -64,3 +64,49 @@ html.is-phone .m-stepper-val,
 html.is-phone .m-stepper-input {
   font-size: var(--m-fs-16);
 }
+
+/* ---------- 2. 选中块滑动（Segmented 与电脑顶栏五页签） ---------- */
+.m-seg,
+.m-ftabs {
+  position: relative;
+}
+
+.m-seg-item,
+.m-ftab {
+  position: relative;
+}
+
+.m-slide-ind {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  will-change: transform, width, height;
+}
+
+.m-seg > .m-slide-ind {
+  background: var(--m-seg-on);
+  box-shadow: var(--m-seg-on-sh);
+  border-radius: var(--m-r-in);
+}
+
+.m-ftabs > .m-slide-ind {
+  background: var(--m-sel);
+  box-shadow: var(--m-ftab-on-sh);
+  border-radius: var(--m-r-ftab);
+}
+
+.m-seg[data-sliding-ready="true"] > .m-slide-ind,
+.m-ftabs[data-sliding-ready="true"] > .m-slide-ind {
+  opacity: 1;
+  visibility: visible;
+}
+
+.m-seg[data-sliding-ready="true"] .m-seg-item[aria-checked="true"],
+.m-ftabs[data-sliding-ready="true"] .m-ftab[aria-current="page"] {
+  background: transparent;
+  box-shadow: none;
+}
+

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check as CheckIcon, Eye, EyeOff, Loader2, Minus, Plus, Search, X } from "lucide-react";
+import { useSlidingIndicator } from "../useSlidingIndicator.js";
 import { useStepperHold } from "../useStepperHold.js";
 
 const cx = (...parts) => parts.filter(Boolean).join(" ");
@@ -127,9 +128,17 @@ export function Segmented({
   ...rest
 }) {
   const itemRefs = useRef([]);
+  const selectedIndex = options.findIndex((opt) => opt.value === value);
   const activeIndex = options.findIndex((opt) => opt.value === value && !opt.disabled && !disabled);
   const firstEnabledIndex = options.findIndex((opt) => !opt.disabled && !disabled);
   const tabStopIndex = activeIndex >= 0 ? activeIndex : firstEnabledIndex;
+  const activeKey = selectedIndex >= 0 ? String(options[selectedIndex].value) : null;
+  const layoutSignature = options.map((opt) => `${String(opt.value)}:${String(opt.label ?? "")}:${opt.disabled ? 1 : 0}`).join("|");
+  const { containerRef, indicatorRef } = useSlidingIndicator({
+    activeKey,
+    getActiveElement: () => (selectedIndex >= 0 ? itemRefs.current[selectedIndex] : null),
+    layoutSignature,
+  });
 
   const handleKeyDown = (event, index) => {
     if (disabled || event.isComposing || event.keyCode === 229) return;
@@ -145,11 +154,13 @@ export function Segmented({
 
   return (
     <div
+      ref={containerRef}
       role="radiogroup"
       aria-label={label}
       className={cx("m-seg", size === "sm" && "m-seg-sm", className)}
       {...rest}
     >
+      <span ref={indicatorRef} className="m-slide-ind" aria-hidden="true" />
       {options.map((opt, index) => {
         const selected = opt.value === value;
         const itemDisabled = Boolean(disabled || opt.disabled);

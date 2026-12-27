@@ -6,6 +6,7 @@ import { formatDryRunBannerText } from "../shared/device/laserBenchPrompt.js";
 import { externalMachineBusyReason, hardwarePillView, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { globalEyeSensorView } from "../shared/voice/voiceState.js";
 import { Button, Dot, EstopButton, IconButton, LinkButton, Pill } from "../ui/index.js";
+import { useSlidingIndicator } from "../ui/useSlidingIndicator.js";
 import { TABS, routeLabel } from "./routes.js";
 
 const TAB_ICONS = Object.freeze({
@@ -117,7 +118,14 @@ export function ShellTopBar({
 }) {
   const headerRef = useRef(null);
   const statusRowRef = useRef(null);
+  const tabRefs = useRef({});
   const phoneLandscape = usePhoneLandscape();
+  const activeDesktopTab = !phone && TABS.some((tab) => tab.id === activeTab) ? activeTab : null;
+  const { containerRef: tabsRef, indicatorRef: tabIndicatorRef } = useSlidingIndicator({
+    activeKey: activeDesktopTab,
+    getActiveElement: () => (activeDesktopTab ? tabRefs.current[activeDesktopTab] : null),
+    layoutSignature: `${phone ? "phone" : "desk"}:${hasUpdate ? 1 : 0}`,
+  });
 
   // 实时同步 --ob-top-h / --ob-top-bottom，供提示栈 #alert-stack 与旧页面吸顶区精准避让顶栏与急停
   useLayoutEffect(() => {
@@ -297,12 +305,16 @@ export function ShellTopBar({
         </button>
       </div>
 
-      <nav className="m-ftabs" aria-label="主导航">
+      <nav ref={tabsRef} className="m-ftabs" aria-label="主导航">
+        <span ref={tabIndicatorRef} className="m-slide-ind" aria-hidden="true" />
         {TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
               type="button"
               className="m-ftab"
               aria-current={active ? "page" : undefined}

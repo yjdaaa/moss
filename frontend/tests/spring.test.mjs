@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SPRING_PRESETS, createSpring, prefersReducedMotion, stepSpring } from "../src/ui/spring.js";
+import { measureIndicatorBox } from "../src/ui/useSlidingIndicator.js";
 
 function createFakeClock() {
   let now = 0;
@@ -151,4 +152,29 @@ test("stepSpring 对异常输入和过大 dt 具备安全边界", () => {
   const res = stepSpring(0, 0, 10, 5, { omega: 20, zeta: 1 });
   assert.ok(res.value > 0 && res.value < 10, "单帧 dt 钳位到 0.05s，切后台回来不会单帧炸飞");
   assert.deepEqual(stepSpring(NaN, 0, 5, 0.016), { value: 5, velocity: 0, settled: true });
+});
+
+test("measureIndicatorBox 精确抵消祖先缩放并累加滚动偏移", () => {
+  const container = {
+    offsetWidth: 200,
+    offsetHeight: 40,
+    clientLeft: 1,
+    clientTop: 1,
+    scrollLeft: 30,
+    scrollTop: 0,
+    // 模拟外层弹层缩放 0.94x 时的 visual rect
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 188, height: 37.6 }),
+  };
+  const activeEl = {
+    // 本地坐标应为 left=50, top=2, width=80, height=36（未计 clientLeft/scrollLeft 时视觉偏移 50*0.94=47）
+    getBoundingClientRect: () => ({ left: 147, top: 51.88, width: 75.2, height: 33.84 }),
+  };
+  const box = measureIndicatorBox(container, activeEl);
+  assert.ok(Math.abs(box.x - 79) < 0.01, `x=${box.x}`);
+  assert.ok(Math.abs(box.y - 1) < 0.01, `y=${box.y}`);
+  assert.ok(Math.abs(box.w - 80) < 0.01, `w=${box.w}`);
+  assert.ok(Math.abs(box.h - 36) < 0.01, `h=${box.h}`);
+
+  assert.equal(measureIndicatorBox(container, { getBoundingClientRect: () => ({ width: 0, height: 0 }) }), null);
+  assert.equal(measureIndicatorBox(container, null), null);
 });
