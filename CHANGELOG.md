@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 立体看看、手机连接、导出设置与公共弹窗换用新版样式，并删除全部旧 `src/styles/` 分片
+
+- **现象**：旧样式分片 `src/styles/01-base.css`…`19-phone.css`（约 1.5 万行）与 `src/styles.css` 仍残留在主样式入口中，立体看看扩展面板、手机连接、导出设置、小智接入确认窗、全局下拉、预览图、工作台终端/反馈面板及机械眼、起点徽章仍混用旧暗色样式并出现浅色黑块与顶栏红晕溢出。
+- **根因与修复**：将上述全部组件迁至版本三 `m-` 类与 `--m-*` 令牌样式（新增 `TwinSheet.css` 扩展面板与深浅双色影棚 HUD、`settings-sections.css`、`PreviewImage.css`、`workbench.css`、`moss-eye.css`、`origin-badge.css` 并重写 `ui/pages/tools.css`），立体看看分组卡片单层化并保持急停、越界提示与安全开关常显不可收起；将文档重置、滚动条、焦点圈、滚动安全留白、画板常驻弹窗隐藏与 Excalidraw 全屏急停避让（`--estop-safe-top`）及零散保留类迁入 `src/ui/global.css`，删除全部 19 个 `src/styles/` 分片与 `src/styles.css`（`main-*.css` 打包体积降至约 151 kB / gzip 27 kB），最后单独删除 `base.css`/`shell.css` 中的 `.m-legacy*` 过渡定义，并同步测试、脚本与文档。所有急停直发、安全门禁与交互逻辑均未改动。
+- **验证**：`check-frontend-layers.mjs`、`check-file-size.mjs`、`check-repo-hygiene.mjs`、ESLint、927/927 项前端单测、51/51 项脚本单测、`frontend` 生产构建全部通过；全量浏览器测试 47/48 通过（唯一失败为起点已知 `voice-center.browser.mjs:3437` 快捷方案条高度，归属另一会话未动）；电脑 1440×900 与手机 390×844 浅深四套共 64 张删前/删后截图逐张核对无视觉退化；未连真实设备与端到端实测（`unverified`）。
+- **关联**：`src/features/twin/{DeviceTwin,TwinStage3D,TwinSources,TwinMonitor,TwinLimits,TwinPlaybackDetails,TwinSheet.css}`、`src/features/settings/{PhoneLinkSection,ExportSettingsSection,settings-sections.css}`、`src/app/{VoiceDeviceAllowModal,ObsidianSelectHost,DialogEstop}.jsx`、`src/features/draw/PreviewImage.{jsx,css}`、`src/shared/workbench/{ConsoleDrawer,FeedbackPanel,workbench.css}`、`src/ui/{global,moss-eye,origin-badge,index,base,shell}.css`、`src/ui/pages/tools.css`、`src/styles/**`（已删）。
+
 ### AI 账号、模型配置、本地模型与声音克隆里层页面全面换用版本三界面并拆分超长文件
 
 - **现象**：AI 账号与小智模型页外层已换新，但点进模型配置器、密钥总管抽屉、5 步对话流程、一键方案、本地模型、声音克隆、Colab 联动与本机音色试听弹层时仍为旧暗色控件与密集平铺布局，且 4 个前端核心文件超过 800 行基线。

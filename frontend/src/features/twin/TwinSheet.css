@@ -1135,6 +1135,22 @@ html.is-phone .m-twin-inspect:has(.m-twin-view-rail) {
   padding-bottom: 158px;
 }
 
+html.is-phone .m-twin-hud-top,
+html.is-phone .m-twin-hud-bottom {
+  right: 12px;
+}
+
+html.is-phone .m-twin-workspace-tag {
+  display: none;
+}
+
+html.is-phone .m-twin-legend {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
 html.is-phone .m-twin-inspect .m-twin-stage-wrap {
   overflow: visible;
 }
