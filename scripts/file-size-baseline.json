@@ -603,14 +603,6 @@
       "kind": "prod",
       "max_lines": 1382
     },
-    "frontend/src/app/AiPreviewCenter.jsx": {
-      "kind": "prod",
-      "max_lines": 939
-    },
-    "frontend/src/app/AppShell.jsx": {
-      "kind": "prod",
-      "max_lines": 806
-    },
     "frontend/src/app/VoiceDeviceAllowModal.jsx": {
       "kind": "prod",
       "max_lines": 843
@@ -773,7 +765,7 @@
     },
     "frontend/tests/targetedFixes.test.mjs": {
       "kind": "test",
-      "max_lines": 2215
+      "max_lines": 2211
     },
     "frontend/tests/voice-center.browser.mjs": {
       "kind": "test",
@@ -837,7 +829,7 @@
     },
     "scripts/verify.mjs": {
       "kind": "prod",
-      "max_lines": 1930
+      "max_lines": 1924
     },
     "scripts/voice-bench/asr-bench.mjs": {
       "kind": "prod",

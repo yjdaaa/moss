@@ -8,18 +8,18 @@
   - 页面 `pages/AiCenterPage.jsx`（按 `ROUTE_LOADERS` + `lazy` 在 `main.jsx` 注册），左侧导航 `SideNav.jsx` 新增「AI 中心」（`/ai`，位于「数字孪生」之后、「摄像头」之前），**所有环境均显示**（桌面端、普通浏览器与手机远程模式均可进入，不是 `desktopOnly`；单元测试 `tests/sideNavItems.test.mjs`）；顶栏 `Navbar.jsx` 路径标题映射 `"/ai": "AI 中心"`。
   - 容器 `#ai-center-page` 不放介绍文字（r136；精简顶栏下自动留 44px 顶距避让右上悬浮胶囊），以 `VoiceDirtyProvider` 包裹三个可折叠 `VoiceGroup` 分组：`#voice-group-ai-tuning`（默认展开）、`#voice-group-ai-testing`（默认展开）与 `#voice-group-ai-records`（默认收起，按需读取）。
 - **「AI 调机」分组（`#voice-group-ai-tuning`，摘要「机器体检 · 综合测试卡 · 拍照读卡」）**：自上而下内嵌三张卡片：
-  - **机器体检 · 通信速度**（`components/ai/MachineCheckupCard.jsx`，`#ai-link-check`，纯逻辑在 `src/linkCheck.js`，单元测试 `tests/linkCheck.test.mjs`）：
+  - **机器体检 · 通信速度**（`shared/ai/components/MachineCheckupCard.jsx`，`#ai-link-check`，纯逻辑在 `src/shared/device/linkCheck.js`，单元测试 `tests/linkCheck.test.mjs`）：
     - 数据来源：用 `useDeviceConnection` 读出已保存的连接方式、串口 / 波特率或 IP / 端口，由 `linkCheckTarget` 算出机器标识，并结合父级 `connectionStatus` 与 `hasActiveJob` 判断当前机器是否已连接及是否存在在途/待确认停机任务。
     - 已连接时：
       - 挂载或切换目标后读一次 `GET /api/device/link-check` 与 `GET /api/machines`，标题旁胶囊优先显示已登记机器名（`machine.display_name`，由 `linkMachineName` 依次取测速记录 `entry.machine` → `connectionStatus.machine` → 名册匹配结果，没有就回退连接描述），悬停 `title` 保留连接描述；
       - 在 `#ai-link-check-result` 显示记下的结果（没测过时提示测一下），结果下方在存在历史记录时加一行 `#ai-link-check-history`（`linkHistoryText`：“最近 N 次：月/日 时:分 约 X 行/秒 · …”，最多显示最近 5 条且最新在前，没有历史不显示）；
       - 右侧按钮 `#ai-link-check-btn`（「测通信速度 / 重新测」，悬停提示“只发停顿 0 秒的指令（G4），激光头不动、不出光，几秒钟测完”）发 `POST /api/device/link-check`（`linkCheckBody`），测量中显示「测量中…」并禁用，结果或失败原因就地显示并同步写入设备日志；有进行中或待确认停机的任务时按钮禁用并给出提示。
     - 未连接时：`#ai-link-check-result` 显示“先连接雕刻机再体检”，右侧显示「连接设备」按钮 `#ai-link-check-connect`（调用 `openConnectionModal` 打开统一设备连接面板）。
-  - **综合测试卡**（`components/ai/TestCardCard.jsx`，`#ai-test-card`，排在机器体检卡下方）：
+  - **综合测试卡**（`features/materials/TestCardCard.jsx`，`#ai-test-card`，排在机器体检卡下方）：
     - 展示一句说明 `#ai-test-card-desc`（“一次烧出功率×速度格子、灰阶条、四角定位标记，用来定这台机器的参数和中间调。”）、标题旁机器名胶囊 `#ai-test-card-machine`（已连接显示已登记机器名或连接描述，未连接显示「未连接」并附提示 `#ai-test-card-connect-hint` 与「连接设备」按钮 `#ai-test-card-connect`）；
     - 提供「激光器类型」下拉 `#ai-laser-class`（`二极管 5–10W` / `二极管 20W 以上` / `CO2 激光管`），已连接时读 `GET /api/machines` 默认填入该机器名册值（无则二极管 5–10W），修改时在非只读模式下发 `POST /api/machines {action:"set_laser_class", target, laser_class}` 写入名册（机器未登记时不报错打扰）；
     - 按钮 `#ai-test-card-open`（「去材料实验室生成并烧制」）写入一次性跳转意图 `requestMaterialLabIntent({ testType: "card", laserClass })` 并跳到 `/material-lab`（材料实验室自动选中综合测试卡，读取一次后清除），卡片内绝不自动生成、绝不直接发送出光。
-  - **拍照读卡**（`components/ai/CardReadCard.jsx`，`#ai-card-read`，排在综合测试卡下方，纯逻辑在 `src/cardRead.js`，单元测试 `tests/cardRead.test.mjs`）：
+  - **拍照读卡**（`features/materials/CardReadCard.jsx`，`#ai-card-read`，排在综合测试卡下方，纯逻辑在 `src/features/materials/cardRead.js`，单元测试 `tests/cardRead.test.mjs`）：
     - 选卡与上传：
       - 挂载与回到前台时经 `GET /api/material-lab/calibrations?test_type=card&limit=10` 从服务端拉取最近综合测试卡摘要列表（电脑端生成的卡在局域网已配对手机端同样可直接选到；另提供 `#ai-card-read-refresh` 手动刷新与失败重试 `#ai-card-read-list-retry`），选中后调用 `POST /api/material-lab/status` 拉取完整 `card_layout` 与已有 `card_reading`；
       - 显示“材料 · 厚度 · 生成时间”，没有任何测试卡时显示 `#ai-card-read-empty`（“先烧一张综合测试卡”）与 `#ai-card-read-go-lab`（复用 `requestMaterialLabIntent({ testType: "card" })` 跳去材料实验室）。
@@ -45,10 +45,10 @@
     - ② 「允许 AI 真机空跑测试（不出光、限速）」开关 `#voice-laser-dry-run-toggle`（未连接禁灰且点击弹 `showConfirm` 引导连接，开启二次确认走 `/api/settings`，旁置限速 `#voice-laser-dry-run-feed` 与剩余时间 `#voice-laser-dry-run-remaining`，输入框聚焦时不吞掉远端限速同步，失焦后未编辑时自动对齐远端值；只读客户端隐藏开关与限速框）；
     - ③ 「一键复制 AI 激光测试提示词」按钮 `#voice-laser-bench-copy-btn`（纯函数 `buildLaserBenchPrompt`）。
     - 空跑开启时顶栏显示 `#nav-dry-run-badge` 并同时标注折算 200% 倍率后的实际下发 `F` 值（如「实际下发 F1000，200% 倍率下不超过 2000 mm/min」），工作台、画板、材料实验室、AI 预览与审批中心 5 处开刻 / 续雕确认框顶部均醒目提示「空跑模式：本次强制 S0 不出光」，点射与走边框收到 `dry_run: true` / `laser_on: false` 回执时明确提示「空跑模式已拦截出光」，所有环境下点击顶栏徽标均直达 `/ai`。
-  - **待实机验收清单**（`components/ai/HardwareAcceptanceCard.jsx`，`#ai-hardware-acceptance`，r109 二期，纯逻辑在 `src/aiCenterState.js`，单元测试 `tests/aiCenterRecords.test.mjs`）：
+  - **待实机验收清单**（`shared/ai/components/HardwareAcceptanceCard.jsx`，`#ai-hardware-acceptance`，r109 二期，纯逻辑在 `src/shared/ai/aiCenterState.js`，单元测试 `tests/aiCenterRecords.test.mjs`）：
     - 默认折叠的 `<details>` 卡片，按风险从低到高列出 6 项真机待验条目，勾选状态保存在 `localStorage` 的 `moss_ai_hardware_acceptance_v1` 仅作本机备忘；
     - 支持可选现场说明 `#ai-hw-note`、一键复制仅未勾选项（`#ai-hw-copy-pending`）或全部项（`#ai-hw-copy-all`）的脱敏验收引导提示语（`buildHardwareAcceptancePrompt` 复用 `stripSecretsAndPaths` 并补充 MAC、串口、非回环 IPv4/IPv6 与其余路径脱敏，声明每次运动/出光/计费前须征得当次同意）及「重置勾选」`#ai-hw-reset`，绝不向设备发送指令。
-- **「AI 任务记录」分组（`#voice-group-ai-records`，默认收起，r109 二期）**：挂载只读卡片 `components/ai/AiTaskRecordsCard.jsx`（`#ai-task-records`，纯逻辑在 `src/aiCenterState.js`）：
+- **「AI 任务记录」分组（`#voice-group-ai-records`，默认收起，r109 二期）**：挂载只读卡片 `shared/ai/components/AiTaskRecordsCard.jsx`（`#ai-task-records`，纯逻辑在 `src/shared/ai/aiCenterState.js`）：
   - 每次分组展开或页面重新可见（`useVoiceSurfaceVisible()`）时拉取 `POST /api/workflow {action:"recent"}`（经 `isAiOrigin` 过滤出 `voice` / `mcp_bridge` / `gateway` 等 AI 来源任务，排除手工工作台/画板任务），桌面会话下（`hasDesktopSession()`）同时拉取 `GET /v1/approvals?status=all`（最多最近 50 条，复用 `approvalHistoryStatus` / `approvalOutcomeReason` / `approvalListSummary`）；
     - 非桌面端跳过审批接口并说明“审批记录仅在电脑端桌面窗口可见”。
   - 提供类型切换（`#ai-records-tab-all` / `#ai-records-tab-workflows` / `#ai-records-tab-approvals`）、按 AI 来源筛选（`#ai-records-source`）与手动刷新（`#ai-records-refresh`），**严格只读**，不在此提供批准、拒绝或发送按钮（所有安全操作仍留在全局审批卡与原页面）。

@@ -21,7 +21,7 @@
 
 - 迭代自检：`cargo test -p laser-api` 与 `node scripts/verify.mjs --affected --fmt-write`
 - 改协议目录/供应商准入另跑：`node scripts/check-protocol-catalog.mjs`
-- 收尾验收：`node scripts/verify.mjs --finish --no-update`（本目录变更会自动触发全量 Rust/前端单测与 E2E；本地快更须经授权去掉 `--no-update`）
+- 收尾验收：`node scripts/verify.mjs --finish`（本目录变更会自动触发全量 Rust/前端单测、E2E 并按路径自动快更本机程序；不更新本机程序或仅做纯验证时加 `--no-update`）
 
 ## 4. 不可触碰的红线
 

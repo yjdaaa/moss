@@ -90,7 +90,7 @@
   - `wires[]` 含全部 19 项封闭协议线型标识（`WireKind` `snake_case`，按固定顺序为 `openai_chat`、`openai_images`、`gemini_generate`、`dashscope_async_image`、`openai_speech`、`openai_transcribe`、`dashscope_tts`、`dashscope_asr`、`doubao_asr_ws`、`doubao_tts_ws`、`edge_tts`、`deepgram_asr_ws`、`fish_tts`、`deepgram_tts`、`elevenlabs_tts`、`assemblyai_asr_ws`、`local_engine`、`decide_openrouter`、`decide_systemone`；其中豆包流式拆分为 `doubao_asr_ws`［`DoubaoAsrWs`］与 `doubao_tts_ws`［`DoubaoTtsWs`］，分别对应 `voice_asr` 与 `voice_tts`）。
 - **前端双层分工、原地配置与能力真筛选（2026-12-22，n242 / r123；n243 / r124 增公开能力目录同步与两层分组）**：
   - 取消侧栏新增“模型”入口、取消画板弹窗「模型设置 / 账号与模型」旧页签及跨页跳 `/draw` 的 `aiRegistryFocus.js`（已删除 `AiProviderRegistryPanel.jsx`、`DrawAiSettingsPanel.jsx`、`aiRegistryFocus.js`）；
-  - 前端（`frontend/src/aiCatalog.js`、`aiProviders.js`、`aiRegistryStore.js`、`components/ai/{InlineSlotConfigurator,KeyManagerDrawer}.jsx`）采用“使用处原地选模型与首填/一行换密钥 + 偏好设置 ›「模型与密钥」滑出总管抽屉”双层分工：
+  - 前端（`frontend/src/shared/ai/aiCatalog.js`、`frontend/src/shared/ai/aiProviders.js`、`frontend/src/shared/ai/aiRegistryStore.js`、`frontend/src/shared/ai/components/{InlineSlotConfigurator,KeyManagerDrawer}.jsx`）采用“使用处原地选模型与首填/一行换密钥 + 偏好设置 ›「模型与密钥」滑出总管抽屉”双层分工：
   - ① 语音中心 5 路（对话/识别/合成/识图/Jev）、画板 AI 生图顶栏（生图/改图/文字）与偏好设置加工反馈均原地复用 `InlineSlotConfigurator`，支持按当前槽位过滤可用厂商（离线前缀识别、排除厂商说明、自定义 HTTPS 拦明文 HTTP/内网 IP）、原地一行替换密钥（显示 `key_hint` 与共用位置、跨厂商前缀防呆）与 `slotModelMatch` / `partitionSlotModels` 能力真筛选（`capability_overrides` 严格优先、`voice_jev`/`laser_feedback` 置顶 `jev-*` 防误杀、`unknown` 默认折叠可一键补标、原地 8 项能力芯片实时全站联动、去掉在用模型关键能力仅黄标不解绑）；
   - 模型列表支持“接入账号 → 模型出品方（14 出品方）”两层分组，超 12 个模型切换横向紧凑胶囊（重名补精简 ID、无冲突上下文徽标与尾部原地改能力），超 24 个模型默认开启「每系最新 / 全部」按去日期去版本词干分桶（正在用/手加/手改/无日期永不折叠，搜索覆全量）；
   - ② 偏好设置 ›「模型与密钥」与原地选厂商底部「管理全部密钥与服务商 ›」共开顶层 `KeyManagerDrawer`（支持添加服务商、查模型/改能力、换密、停用确认、清理旧密钥二次确认，底部提供「自动更新（每 24 小时）」开关与「立即更新」按钮）；
@@ -102,7 +102,7 @@
   - ③ `POST /api/ai/providers/model-catalog/sync` 仅收空体或 `{}`，走慢 AI 异步单飞分发（并发 `429 model_catalog_sync_busy`、取消 `409 draw_ai_cancelled`、失败 `502 model_catalog_sync_failed` 保留旧缓存），向写死的 `https://models.dev/api.json` 匿名流式拉取（DNS 固定、禁重定向、ETag `304`、边读边限流 `≤ 16 MiB`、原子落盘 `<runtime_root>/cache/model_catalog.json`）并返回 `{ outcome: "updated"|"not_modified"|"kept_builtin_newer", status }`；
   - 桌面与 `moss-host` 启动时同步读本地缓存，8 秒后按 24 小时到期判据静默后台同步（最长每 30 分钟检查一次是否到期，失败自动重试，打开自动同步开关时立即唤醒检查；`MOSS_DISABLE_MODEL_CATALOG_AUTO_SYNC=1` 关闭）。
 - **协议目录防漂移与单一鉴权头静态门禁（`scripts/check-protocol-catalog.mjs`）**：
-  - 接入 `scripts/verify.mjs` `pre` 阶段，静态校验 `crates/moss-ai-protocol/src/catalog.rs`（`SLOTS`/`VENDORS`）与 `frontend/src/aiCatalog.js`（`FALLBACK_AI_CATALOG`）的 8 槽位 ID、13 协议矩阵、单层 `fallback` 策略以及 `auth_scheme` 与 `legacy_protocol` 1:1 唯一确定性一致；
+  - 接入 `scripts/verify.mjs` `pre` 阶段，静态校验 `crates/moss-ai-protocol/src/catalog.rs`（`SLOTS`/`VENDORS`）与 `frontend/src/shared/ai/aiCatalog.js`（`FALLBACK_AI_CATALOG`）的 8 槽位 ID、13 协议矩阵、单层 `fallback` 策略以及 `auth_scheme` 与 `legacy_protocol` 1:1 唯一确定性一致；
   - 按函数作用域扫描 `crates/laser-api/src/` 与 `crates/moss-voice-providers/src/` 拦截同一请求构建函数同时出现 `bearer_auth(` 与 `x-api-key`/`xi-api-key`/`x-goog-api-key`/`x-api-access-key` 等双头并喷（`doubao.rs::auth_headers` 与 `async_upstream.rs` 须维持显式互斥 `match` 分支）；
   - 并拦截显式历史白名单之外新增散落硬编码受控厂商官方主机名（`api.deepseek.com`、`api.moonshot.ai`、`api.moonshot.cn`、`open.bigmodel.cn`、`api.x.ai`、`api.groq.com`、`api.siliconflow.com`、`api.minimax.io`、`api.minimaxi.com`、`api.typesafe.ai`）。
 

@@ -25,23 +25,8 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
-  closeSync,
-  createWriteStream,
-  existsSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-  writeSync,
+  chmodSync, closeSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, openSync,
+  readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, join, posix as posixPath, resolve, win32 as win32Path } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +39,13 @@ const HELPER_DIR = "apps/moss-voice-local";
 const HELPER_TRIGGER_PREFIXES = ["apps/moss-voice-local/", "crates/moss-voice-local-proto/"];
 const ROOT_RUST_PREFIXES = ["crates/", "apps/desktop/", "apps/moss-host/"];
 const ROOT_RUST_FILES = new Set(["Cargo.toml", "Cargo.lock", "clippy.toml"]);
+export const DESKTOP_INCLUDED_FRONTEND_FILES = new Set([
+  "frontend/src/shared/alerts/alertsState.js",
+  "frontend/src/features/voice/PrivacyPages.jsx",
+  "frontend/src/features/voice/ExtensionPages.jsx",
+  "frontend/src/features/voice/DisplayPages.jsx",
+  "frontend/src/pages/VoicePage.jsx",
+]);
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const SUBPROCESS_PROBE_TIMEOUT_MS = 15_000;
 
@@ -131,7 +123,7 @@ function isAbsoluteFsPath(p, platform = process.platform) {
 }
 
 function isRootRustPath(p) {
-  return ROOT_RUST_FILES.has(p) || ROOT_RUST_PREFIXES.some((prefix) => p.startsWith(prefix));
+  return ROOT_RUST_FILES.has(p) || DESKTOP_INCLUDED_FRONTEND_FILES.has(p) || ROOT_RUST_PREFIXES.some((prefix) => p.startsWith(prefix));
 }
 
 function isHelperPath(p) {
@@ -221,7 +213,7 @@ export function localReleaseEnv(platform = process.platform, options = {}) {
 // 收尾级自动追加规则：命中即必跑，模型仍可手动再加 --browser / --e2e。
 const BROWSER_TRIGGER_RE = /^(frontend\/src\/|frontend\/index\.html$|frontend\/tests\/[^/]+\.browser\.mjs$|scripts\/test-frontend-browser\.mjs$)/;
 // 发送链路、设备层、HTTP 宿主与前端调后端 / 急停 / 发送相关模块（对应 safety.md §2 高风险类别）
-const E2E_TRIGGER_RE = /^(crates\/laser-[^/]+\/src\/|apps\/moss-host\/src\/|frontend\/src\/api\/|frontend\/src\/shared\/(device|job)\/|frontend\/tests\/e2e\/|scripts\/test_e2e\.mjs$|frontend\/src\/(?:app\/|shared\/(?:device|job|engrave)(?:\/components)?\/)?[^/]*(estop|deviceConnection|drawConnection|engraveRoute|repeatSend|approval|jobProgress|registration|safeAction|confirmSend|aiPreview)[^/]*$)/i;
+const E2E_TRIGGER_RE = /^(crates\/laser-[^/]+\/src\/|apps\/moss-host\/src\/|frontend\/src\/api\/|frontend\/src\/shared\/(device|job)\/|frontend\/tests\/e2e\/|scripts\/test_e2e\.mjs$|frontend\/src\/(?:engrave\/useEngrave(?:Send|Framing)\.js|features\/draw\/useDraw(?:Job|Framing)\.js|features\/materials\/useTestBurn\.js|app\/SendOverlay\.jsx)$|frontend\/src\/(?:app\/|shared\/(?:device|job|engrave)(?:\/components)?\/)?[^/]*(estop|deviceConnection|drawConnection|engraveRoute|repeatSend|approval|jobProgress|registration|safeAction|confirmSend|aiPreview)[^/]*$)/i;
 const DESKTOP_RUNTIME_RE = /^(crates\/[^/]+\/(src|build\.rs|Cargo\.toml)|apps\/desktop\/src-tauri\/(src|build\.rs|Cargo\.toml|tauri\.conf\.json|Info\.plist|capabilities)|apps\/moss-host\/src\/|apps\/moss-voice-local\/src\/|frontend\/(src\/|index\.html$|package\.json$|vite\.config)|Cargo\.(toml|lock)$)/;
 
 /** 收尾级：按改动路径判断要追加的浏览器测试 / E2E 与快更参数（纯函数）。 */
@@ -404,8 +396,10 @@ export function loadWorkspaceCrates(root = REPO_ROOT, readFile = (p) => readFile
 /** 把改动路径映射到所属根工作区 crate；有任一根工作区 Rust 改动无法归属（如根 Cargo.toml）时返回 null 表示需全量。 */
 export function affectedCrates(files, crates) {
   const names = new Set();
-  for (const p of files.filter(isRootRustPath)) {
-    const hit = crates.find((c) => p.startsWith(`${c.dir}/`));
+  for (const p of files.map(normalizeRelPath).filter(isRootRustPath)) {
+    const hit = DESKTOP_INCLUDED_FRONTEND_FILES.has(p)
+      ? crates.find((c) => c.name === "moss-desktop")
+      : crates.find((c) => p.startsWith(`${c.dir}/`));
     if (!hit) return null;
     names.add(hit.name);
   }

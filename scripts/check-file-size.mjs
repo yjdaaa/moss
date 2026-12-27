@@ -2,11 +2,12 @@
 // 文件大小基线门禁：
 // 1. 生产代码文件上限 800 行（建议新文件控制在 500 行以内）；.rs 生产文件自动剔除顶层 #[cfg(test)] 测试项。
 // 2. 测试文件（tests/ 目录、tests.rs、_tests.rs / _test.rs、.test/.browser/.smoke.mjs）上限 2000 行。
-// 3. 既有超限老文件登记在 scripts/file-size-baseline.json，只许变小不许变大；已删除基线条目报错清理。
+// 3. 既有超限老文件登记在 scripts/file-size-baseline.json，只许变小不许变大；已降回阈值内或缩小 >= 50 行必须执行棘轮收紧，已删除条目报错清理。
 // 4. 模型数据目录或紧急安全修复可在基线 exemptions 中显式登记 reason 与 max_lines。
 // 用法：
 //   node scripts/check-file-size.mjs
-//   node scripts/check-file-size.mjs --update-baseline
+//   node scripts/check-file-size.mjs --update-baseline              # 严格只降不升（仅降上限/移出降回阈值或已删条目）
+//   node scripts/check-file-size.mjs --update-baseline --allow-grow # 仅首次建基线或明确授权时允许抬高/新增超限条目
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +18,7 @@ export const BASELINE_REL_PATH = "scripts/file-size-baseline.json";
 export const PROD_LIMIT = 800;
 export const PROD_RECOMMENDED = 500;
 export const TEST_LIMIT = 2000;
+export const RATCHET_SHRINK_THRESHOLD = 50;
 
 const SOURCE_EXT_RE = /\.(rs|js|jsx|mjs)$/;
 const SKIP_PREFIXES = [
@@ -399,6 +401,129 @@ export function buildBaseline({ root = REPO_ROOT, files = null, existingBaseline
   };
 }
 
+/**
+ * 计算基线更新结果；默认严格只降不升（allowGrow=false）：
+ * - 缺少既有基线时拒绝自动新建，提示首次建基线需加 --allow-grow；
+ * - 拒绝抬高既有条目 max_lines，也拒绝新增超限文件进入基线；
+ * - 仅允许调低既有条目 max_lines 或删除已降回阈值内/已删除文件的条目。
+ */
+export function planBaselineUpdate({
+  root = REPO_ROOT,
+  files = null,
+  existingBaseline = null,
+  readFile = null,
+  allowGrow = false,
+} = {}) {
+  const emptyChanges = { lowered: [], removed: [], added: [], grown: [] };
+  if (!existingBaseline) {
+    if (!allowGrow) {
+      return {
+        ok: false,
+        baseline: null,
+        rejected: [
+          {
+            file: BASELINE_REL_PATH,
+            kind: "missing-baseline",
+            reason: `缺少既有基线文件 ${BASELINE_REL_PATH}；默认只降不升，首次建基线请加 --allow-grow`,
+          },
+        ],
+        changes: emptyChanges,
+      };
+    }
+    const next = buildBaseline({ root, files, existingBaseline: null, readFile });
+    const added = Object.entries(next.files).map(([file, entry]) => ({
+      file,
+      lines: entry.max_lines,
+      limit: limitForKind(entry.kind),
+    }));
+    return {
+      ok: true,
+      baseline: next,
+      rejected: [],
+      changes: { lowered: [], removed: [], added, grown: [] },
+    };
+  }
+
+  const rawFiles = existingBaseline.files ?? {};
+  const rawExemptions = existingBaseline.exemptions ?? {};
+  if (typeof rawFiles !== "object" || Array.isArray(rawFiles) || typeof rawExemptions !== "object" || Array.isArray(rawExemptions)) {
+    return {
+      ok: false,
+      baseline: null,
+      rejected: [{ file: BASELINE_REL_PATH, kind: "invalid-baseline", reason: `${BASELINE_REL_PATH} 的 files/exemptions 必须为对象` }],
+      changes: emptyChanges,
+    };
+  }
+
+  const next = buildBaseline({ root, files, existingBaseline, readFile });
+  const prevFiles = new Map();
+  for (const [rawPath, entry] of Object.entries(rawFiles)) {
+    prevFiles.set(normalizeRelPath(rawPath), entry);
+  }
+
+  const lowered = [];
+  const removed = [];
+  const added = [];
+  const grown = [];
+  const rejected = [];
+
+  for (const [relPath, entry] of Object.entries(next.files)) {
+    const limit = limitForKind(entry.kind);
+    if (!prevFiles.has(relPath)) {
+      added.push({ file: relPath, lines: entry.max_lines, limit });
+      if (!allowGrow) {
+        rejected.push({
+          file: relPath,
+          kind: "added",
+          lines: entry.max_lines,
+          limit,
+          reason: `拒绝新增超限文件进入基线（当前 ${entry.max_lines} 行 > 上限 ${limit} 行）；默认只降不升，仅首次建基线或明确授权时加 --allow-grow`,
+        });
+      }
+      continue;
+    }
+    const prevMax = parseMaxLines(prevFiles.get(relPath));
+    if (!prevMax || entry.max_lines > prevMax) {
+      grown.push({ file: relPath, lines: entry.max_lines, prevMax });
+      if (!allowGrow) {
+        rejected.push({
+          file: relPath,
+          kind: "grown",
+          lines: entry.max_lines,
+          prevMax,
+          reason: `拒绝抬高既有基线上限（当前 ${entry.max_lines} 行 > 基线 ${prevMax ?? "非法"} 行）；默认只降不升，仅明确授权时加 --allow-grow`,
+        });
+      }
+      continue;
+    }
+    if (entry.max_lines < prevMax) {
+      lowered.push({ file: relPath, lines: entry.max_lines, prevMax });
+    }
+  }
+
+  for (const [relPath, prevEntry] of prevFiles) {
+    if (!Object.hasOwn(next.files, relPath)) {
+      removed.push({ file: relPath, prevMax: parseMaxLines(prevEntry) });
+    }
+  }
+
+  if (rejected.length > 0) {
+    return {
+      ok: false,
+      baseline: null,
+      rejected,
+      changes: { lowered, removed, added, grown },
+    };
+  }
+
+  return {
+    ok: true,
+    baseline: next,
+    rejected: [],
+    changes: { lowered, removed, added, grown },
+  };
+}
+
 /** 执行文件大小基线检查，返回 { violations, notices, stats }。 */
 export function checkFileSizes({
   root = REPO_ROOT,
@@ -526,11 +651,18 @@ export function checkFileSizes({
           reason: `老文件行数增长超过基线上限（当前 ${info.lines} 行 > 基线 ${maxLines} 行，只许变小不许变大；建议拆分模块）`,
         });
       } else if (info.lines <= info.limit) {
-        notices.push({
+        violations.push({
           file: relPath,
           lines: info.lines,
           limit: info.limit,
-          message: `${relPath} 已降回阈值 ${info.limit} 行以内（当前 ${info.lines} 行），可运行 node scripts/check-file-size.mjs --update-baseline 收紧基线`,
+          reason: `老文件已降回阈值 ${info.limit} 行以内（当前 ${info.lines} 行，基线 ${maxLines} 行），请运行 node scripts/check-file-size.mjs --update-baseline 移出基线，防止后续涨回`,
+        });
+      } else if (maxLines - info.lines >= RATCHET_SHRINK_THRESHOLD) {
+        violations.push({
+          file: relPath,
+          lines: info.lines,
+          limit: maxLines,
+          reason: `老文件较基线已缩小 ${maxLines - info.lines} 行（当前 ${info.lines} 行，基线 ${maxLines} 行，达到 ${RATCHET_SHRINK_THRESHOLD} 行棘轮收紧阈值），请运行 node scripts/check-file-size.mjs --update-baseline 收紧基线上限`,
         });
       }
       continue;
@@ -558,49 +690,66 @@ export function checkFileSizes({
   };
 }
 
-function runCli() {
-  const args = process.argv.slice(2);
-  const unknown = args.filter((a) => a !== "--update-baseline");
+export function runCli(
+  argv = process.argv.slice(2),
+  { root = REPO_ROOT, baselinePath = join(root, BASELINE_REL_PATH), log = console.log, error = console.error } = {},
+) {
+  const allowedFlags = new Set(["--update-baseline", "--allow-grow"]);
+  const unknown = argv.filter((a) => !allowedFlags.has(a));
   if (unknown.length > 0) {
-    console.error(`未知参数：${unknown.join(" ")}；用法：node scripts/check-file-size.mjs [--update-baseline]`);
-    process.exitCode = 2;
-    return;
+    error(`未知参数：${unknown.join(" ")}；用法：node scripts/check-file-size.mjs [--update-baseline [--allow-grow]]`);
+    return 2;
   }
 
-  const baselineAbs = join(REPO_ROOT, BASELINE_REL_PATH);
-  if (args.includes("--update-baseline")) {
+  const updateBaseline = argv.includes("--update-baseline");
+  const allowGrow = argv.includes("--allow-grow");
+  if (allowGrow && !updateBaseline) {
+    error("--allow-grow 仅可与 --update-baseline 联合使用");
+    return 2;
+  }
+
+  if (updateBaseline) {
     let existingBaseline = null;
-    if (existsSync(baselineAbs)) {
+    if (existsSync(baselinePath)) {
       try {
-        existingBaseline = loadBaseline(baselineAbs);
-      } catch {
-        existingBaseline = null;
+        existingBaseline = loadBaseline(baselinePath);
+      } catch (err) {
+        error(`无法读取既有基线文件：${err instanceof Error ? err.message : String(err)}`);
+        return 1;
       }
     }
-    const next = buildBaseline({ root: REPO_ROOT, existingBaseline });
-    writeFileSync(baselineAbs, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+    const plan = planBaselineUpdate({ root, existingBaseline, allowGrow });
+    if (!plan.ok) {
+      for (const item of plan.rejected) {
+        error(`✗ ${item.file}：${item.reason}`);
+      }
+      error("提示：--update-baseline 默认严格只降不升；仅在首次建基线或明确授权时追加 --allow-grow。");
+      return 1;
+    }
+    const next = plan.baseline;
+    writeFileSync(baselinePath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
     const prodCount = Object.values(next.files).filter((e) => e.kind === "prod").length;
     const testCount = Object.values(next.files).filter((e) => e.kind === "test").length;
-    console.log(
-      `已更新 ${BASELINE_REL_PATH}：共 ${Object.keys(next.files).length} 个超限文件（生产 ${prodCount}、测试 ${testCount}），豁免 ${Object.keys(next.exemptions).length} 个`,
+    log(
+      `已更新 ${BASELINE_REL_PATH}：共 ${Object.keys(next.files).length} 个超限文件（生产 ${prodCount}、测试 ${testCount}），豁免 ${Object.keys(next.exemptions).length} 个（收紧 ${plan.changes.lowered.length}、移出 ${plan.changes.removed.length}）`,
     );
-    return;
+    return 0;
   }
 
-  const result = checkFileSizes({ root: REPO_ROOT, baselinePath: baselineAbs });
+  const result = checkFileSizes({ root, baselinePath });
   for (const notice of result.notices) {
-    console.log(`ℹ ${notice.message}`);
+    log(`ℹ ${notice.message}`);
   }
   if (result.violations.length === 0) {
-    console.log(
+    log(
       `文件大小基线检查通过（扫描 ${result.stats.scanned} 个文件；基线老文件 ${result.stats.baselineCount} 个，豁免 ${result.stats.exemptionCount} 个）`,
     );
-    return;
+    return 0;
   }
   for (const v of result.violations) {
-    console.error(`✗ ${v.file}：${v.reason}`);
+    error(`✗ ${v.file}：${v.reason}`);
   }
-  process.exitCode = 1;
+  return 1;
 }
 
 if (
@@ -608,5 +757,6 @@ if (
   existsSync(process.argv[1]) &&
   realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 ) {
-  runCli();
+  const code = runCli();
+  if (code !== 0) process.exitCode = code;
 }

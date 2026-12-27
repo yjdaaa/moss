@@ -13,7 +13,7 @@
 - 多厚度保存由后端单次 `/api/material-lab/manage` 原子完成，前端不循环发送 N 次请求；`MaterialModal` 的推荐速度输入与全站统一为 `mm/min`（新建默认 `1500 mm/min`，旁附折算 `mm/s` 提示，直接写入 `feed_rate` 无取整漂移）；
   - 编辑已有材料增删厚度规格时附带 `prune_missing_thicknesses:true` 保留各厚度既有精细参数并同步清理移除的厚度（`HomePage`「调整库内参数」打开弹窗前先读 `/api/material-lab/export` 传入 `existing_thicknesses`，`MaterialModal` 保存编辑态时若缺 `existing_thicknesses` 亦自动兜底补拉、拉取失败阻断保存，防止单厚度微调冲掉其余厚度参数；材料实验室连接条 `LabConnectionBar` 与工作台、画板一样展示紧凑连接摘要并经 `#lab-open-connection` 打开统一的 `DeviceConnectionModal`，挂载不自行枚举覆写全局已存串口，弹窗串口下拉提供 `__custom__` 手动输入项与唯一共享常量 `SERIAL_BAUDRATES`，刷新串口仅在尚未保存串口时填首项、绝不覆盖已存非空串口）。
 - **首次标定向导**（r40，2026-11-16 用户决定；r58，2026-11-23 可整体收起）：
-  - 材料实验室三栏上方的折叠卡 `#lab-wizard`（`components/CalibrationWizard.jsx`，状态函数在 `calibrationWizard.js`），切换左侧材料或厚度（`materialKey` 变化）时自动清空当前步骤未提交的测量与过扫描草稿、且过扫描保存区要求 `pattern && overscanAnswer === "dark"` 同时满足以防跨材料串台写入；
+  - 材料实验室三栏上方的折叠卡 `#lab-wizard`（`features/materials/CalibrationWizard.jsx`，状态函数在 `calibrationWizard.js`），切换左侧材料或厚度（`materialKey` 变化）时自动清空当前步骤未提交的测量与过扫描草稿、且过扫描保存区要求 `pattern && overscanAnswer === "dark"` 同时满足以防跨材料串台写入；
   - 头部 `.lab-wizard-head` 为并排双按钮结构（左侧展开按钮 `#lab-wizard-toggle` + 右侧独立按钮 `#lab-wizard-defer`，不嵌套交互元素），还有没处理的步骤且未主动收起时默认展开，六步全部完成/跳过或用户点击右上「稍后」`#lab-wizard-defer` 后默认收成一行摘要（`首次标定向导 · 材料 · 厚度 · 已完成 x / 6 · 继续`），整体收起偏好记在 `localStorage` 的 `moss_ui_fold_lab-wizard`（`resolveWizardExpanded` / `readWizardFold` / `writeWizardFold`，读写 `try/catch`；6/6 全部完成时展开按钮文案为「收起」且收起不写全局 `closed`，切换到未标定新材料仍自动展开）；
   - 每步只保留一句操作说明，且设置/完成与「跳过这一步 / 重做这一步」合并排在同一 `.lab-wizard-actions` 行内（窄屏自然换行）。
   - 每一步的标题 `.lab-wizard-step-head` 都能单独展开 / 收起（r54，2026-11-22；`resolveOpenWizardStep` / `toggleWizardStep`）：六步标题并成一行，只写步骤名与完成状态（当前 / 待做 / 已完成 / 已跳过，窄屏自然换行），点开的那一步内容整行排在下面（2026-12-24 r136）；默认跟随当前该做的一步，点已展开的那步就全部收起、不会回落重新展开，点别的步骤换成那一步，一次只展开一步；完成或跳过一步后回到跟随下一步；标题带 `aria-expanded`。六步依次为
@@ -40,7 +40,7 @@
   - 开刻确认（`buildMatrixConfirmPrompt`）写明功率百分比与 S 值、轴参数或线距区间（综合测试卡标题与正文均注明“综合测试卡”与三部分内容）、加工顺序与标注功率速度；发送、轮询与选格写回完全复用现有矩阵流程，不新增发送路径。
   - ④ 跨页一次性跳转意图（`materialLabState.js::requestMaterialLabIntent` / `takeMaterialLabIntent`，`sessionStorage` 键 `moss_material_lab_intent` + 事件 `moss:material-lab-intent`）：从 AI 中心等处跳到材料实验室时自动选中综合测试卡并带入所选激光器类型，挂载读取一次后立即清除，绝不自动生成或自动发送。
   - ⑤ 参数编辑器“材料别名”跨两列（`.lab-box-3`），新增“条目标题（可选）”、点距字段改名“线距 / 点距 (mm)”，雕刻模式下多一个“存为表面通用”按钮；厚度标签对表面条目显示“表面通用”（`thicknessChipLabel`），删除表面条目发送 `surface:true`，不会误删整材料。选格写回线距与遍数，表面条目矩阵写回表面条目。
-- **每台机器实测材料参数表与来源标识**（2026-12-13，融合技术书 r111，纯逻辑 `src/machineMaterials.js` + `src/workbenchParams.js`，单测 `tests/machineMaterials.test.mjs`、`tests/workbenchParams.test.mjs`）：
+- **每台机器实测材料参数表与来源标识**（2026-12-13，融合技术书 r111，纯逻辑 `src/shared/materials/machineMaterials.js` + `src/shared/engrave/workbenchParams.js`，单测 `tests/machineMaterials.test.mjs`、`tests/workbenchParams.test.mjs`）：
   - ① **材料实验室两份参数展示（`LabParamsPanel` `#lab-dual-params-list`）**：按当前选中的材料与厚度列出光栅雕刻 / 轮廓扫描 / 边缘切割（表面通用条目不含切割）/ 照片四行（`photo` 行带中间调）；
   - 连着且当前目标已在 `GET /api/machines` 名册里（经 `linkCheckTarget` / `findRegisteredMachine` 匹配，同时保留名册 `materials`）时，每行显示「当前生效：功率 X% · 速度 Y mm/min · N 遍」及来源标签（有机器实测为「这台机器实测 · `<机器名>` · 月/日」，无实测为「通用推荐」；照片未单独实测但光栅有实测时如实展示沿用光栅实测与中间调 1.00 并标未单独实测），有实测行下方附小字「通用推荐：…（没有实测值时才用）」并提供「清除实测值」按钮 `#lab-clear-machine-{mode}`（`showConfirm` 说明“清除后回到通用推荐”后调 `POST /api/machines {action:"clear_material_params"}`），没实测行显示「还没在这台机器上实测」；
   - 没连机器或机器未登记时顶部显示 `#lab-dual-params-notice`（「连上机器后显示这台机器的实测参数」）并只显示通用推荐；局域网只读客户端隐藏清除与修改按钮。

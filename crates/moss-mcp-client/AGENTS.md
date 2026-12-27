@@ -18,7 +18,7 @@
 
 - 模块单测：`cargo test -p moss-mcp-client`
 - 宿主装配联动：`cargo test -p laser-host`
-- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish --no-update`
+- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish`（默认按路径自动快更本机程序；不更新本机程序或仅做纯验证时加 `--no-update`）
 
 ## 4. 不可触碰的红线
 

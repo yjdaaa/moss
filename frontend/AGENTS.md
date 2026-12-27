@@ -18,7 +18,7 @@
 
 - 静态门禁与单测：`node scripts/check-frontend-layers.mjs && node scripts/check-file-size.mjs && npm --prefix frontend run lint && npm --prefix frontend test`
 - 浏览器测试（改交互、弹窗、急停、布局或页面时）：`node scripts/test-frontend-browser.mjs`（可按改动跑对应 `frontend/tests/*.browser.mjs`）
-- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish --no-update`（自动跑 lint、单测、构建、浏览器测试；改 API/急停/发送路径自动追加 E2E）
+- 迭代 / 收尾验证：`node scripts/verify.mjs --affected --fmt-write`；收尾跑 `node scripts/verify.mjs --finish`（自动跑 lint、单测、构建、浏览器测试并按路径自动快更本机程序，改 API/急停/发送路径自动追加 E2E；不更新本机程序或仅做纯验证时加 `--no-update`）
 
 ## 4. 不可触碰的红线
 

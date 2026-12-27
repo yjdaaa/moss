@@ -4,14 +4,14 @@
 
 ## 7. 设置页的导出目录与导出流程
 
-- 所有导出（画板 PNG / 场景 JSON、预览 G-code / 场景下载、材料库导出）都经 `frontend/src/saveFile.js` 的 `exportFile`；不得在组件里直接用 `<a download>`。
+- 所有导出（画板 PNG / 场景 JSON、预览 G-code / 场景下载、材料库导出）都经 `frontend/src/shared/lib/saveFile.js` 的 `exportFile`；不得在组件里直接用 `<a download>`。
 - Tauri 中调用宿主命令 `save_export_file`；返回 `null` 表示用户在“另存为”框中取消，提示“已取消导出”，不当作错误。
 - 宿主返回 `export_dir_unavailable:<路径>|<原因>` 时弹出两个动作：“本次保存到下载文件夹”（带 `fallbackDefault: true` 只重试一次）与“重新选择”（调用 `pick_export_dir` 后重试；选择框取消则放弃）。关闭弹窗视为放弃。不得静默改存其他目录。
 - 成功后弹出“导出完成”，可“打开所在文件夹”（`reveal_exported_file`）。
 - “导出”分区只在桌面版 Tauri 显示（`shouldShowExportSettings`）；Android 与浏览器不显示。目录只能经 `pick_export_dir` 的系统选择框修改，没有路径输入框。
 - 偏好设置各分区与工作台卡片可折叠，状态存 `localStorage` 键 `moss_ui_fold_<id>`（值 `open` / `closed`，读写失败时按默认值显示；`FoldHeader` 支持 `persist={false}` 会话内折叠与 `autoExpandKey` 状态推进自动展开，且偏好设置 `variant="section"` 分区标题右侧通过 `.ob-fold-summary` 展示当前已生效值的只读摘要；全站侧栏与卡片头去掉重复的英文徽标 `.ob-nav-tag` / `.ob-k`）。
   - 工作台与数字孪生卡内急停按钮（`#btn-estop-trigger` / `.btn-estop-large`）文案统一为「紧急停止（软件复位）」、`title="发送 0x18 软件复位；紧急情况请按机器实体急停"`，实时 `0x18` 行为不变；底部终端空态改为直白中文提示。
-  - 工作台「加工反馈」卡（`wb-feedback`、`components/FeedbackPanel.jsx`）在无刀路且无反馈历史时默认收起成单行标题条，生成预览或加工完成（`completed`）后自动展开；反馈输入框上方提供常见症状快捷胶囊（`FEEDBACK_SYMPTOM_CHIPS`：刻太浅 / 发黑过焦 / 没切透 / 边缘断线 / 毛边，`applyFeedbackChip` 去重填入），后续提交与「采用并生成新预览」二次确认保持不变。
+  - 工作台「加工反馈」卡（`wb-feedback`、`shared/workbench/FeedbackPanel.jsx`）在无刀路且无反馈历史时默认收起成单行标题条，生成预览或加工完成（`completed`）后自动展开；反馈输入框上方提供常见症状快捷胶囊（`FEEDBACK_SYMPTOM_CHIPS`：刻太浅 / 发黑过焦 / 没切透 / 边缘断线 / 毛边，`applyFeedbackChip` 去重填入），后续提交与「采用并生成新预览」二次确认保持不变。
 - 工作台“材质与参数”卡（n73，2026-11-08 用户决定）：
   - 显示材料库推荐的功率、速度；“这次自定义功率和速度”开关 `#wb-custom-params` 打开后可填功率 %、速度 mm/min、遍数（`#wb-custom-power` / `#wb-custom-feed` / `#wb-custom-passes`，`manualParamsPayload` 校验 1~100%、100~6000、1~5），生成文字 / 图片预览时提交 `manual_params`，只影响这一次、不写回材料库；上传 G-code 时开关不可用；
   - 刀路摘要 `#wb-actual-params` 显示这次实际参数、文字刻法与来源（`actualParamsText`）。
@@ -28,19 +28,19 @@
   - ④ 监视舱下发主按钮文案内聚为「开始雕刻」（`#wb-btn-send`），点击后先弹 `showConfirm` 核对目标设备、材料厚度、尺寸、参数与对刀起点（若当前刀路物理 SHA-256 与上次已下发的 `laser-forge-last-sent-sha256` 相同，升级为防原位重复烧穿危险提醒）；
   - 生成有效预览后显示紧凑辅助条 `#wb-secondary-actions`，含「先走边框」`#wb-btn-framing`（复用 `framingRequest`，`showConfirm` 确认后调 `/api/device/framing`）、「导出 G-code」`#wb-btn-export-gcode`（走 `exportFile`）及发送中的「暂停取消（记断点）」`#wb-btn-cancel`，轮询失联安全提示 `pollSafetyNotice` 显示在监视舱急停按钮上方（`#wb-poll-safety-notice`，`role="alert"`），底部流式进度栏仅在有下发行数或进入发送/终态时渲染并由 `workbenchStatusLabel` 显示中文状态说明。
 - 工作台自由画布（2026-10-18 / 2026-10-20 / 2026-10-23 用户决定；2026-12-01 n191 抽离公共标定与子 Hook）：
-  - `pages/HomePage.jsx`（五张卡：通信链路 / 加工内容 / 材质与参数 / 加工监视舱 / 加工反馈，默认排布 `DEFAULT_LAYOUT` 为**左窄右宽双栏**——左栏 16 列竖排 `link` / `source` / `material`，右栏 32 列上方 `monitor`、下方紧贴 `feedback`，存储键 `moss_wb_layout_v3`；素材与图片预览在 `components/workbench/useWorkbenchAssets.js`，通信链路 / 加工内容各工具 / 材质与参数 / 加工监视舱的卡片界面在 `components/workbench/`，2026-11-16 拆分；与画板共用 `src/useLaserMachineCalibration.js` 维护机器标定、行程、运动参数、走边框轮廓与材料层回填）接入 `components/WorkbenchCanvas.jsx` 与 `WbCard`，每张卡有独立的栅格位置与宽高，解锁后可拖动、可缩放、可跨列、可折叠收起。
+  - `pages/HomePage.jsx`（五张卡：通信链路 / 加工内容 / 材质与参数 / 加工监视舱 / 加工反馈，默认排布 `DEFAULT_LAYOUT` 为**左窄右宽双栏**——左栏 16 列竖排 `link` / `source` / `material`，右栏 32 列上方 `monitor`、下方紧贴 `feedback`，存储键 `moss_wb_layout_v3`；素材与图片预览在 `shared/workbench/useWorkbenchAssets.js`，通信链路 / 加工内容各工具 / 材质与参数 / 加工监视舱的卡片界面在 `shared/workbench/`，2026-11-16 拆分；与画板共用 `src/shared/engrave/useLaserMachineCalibration.js` 维护机器标定、行程、运动参数、走边框轮廓与材料层回填）接入 `shared/workbench/WorkbenchCanvas.jsx` 与 `WbCard`，每张卡有独立的栅格位置与宽高，解锁后可拖动、可缩放、可跨列、可折叠收起。
   - **48 列栅格**（列是 `1fr`）+ **4px 行单位**（行间 8px）：**拖动过程按像素跟手**（直接写 `transform` / `width` / `height` 并实时钳制在画布合法列边界与最小宽高内，不重排），**松手才吸附到栅格并让位**，落点步进约 27–33px（宽）/ 12px（高）。
   - 拖卡片顶部移动；展开卡片有**四条边 + 四个角共 8 个把手**（`[data-wb-resize]`，光标随方向变化）改宽高；与其它卡相交时把对方往下推（不允许重叠）。
   - **表单类卡片自动贴合内容高度与双栏底边对齐**（`fitCardRows` + `alignDualColumns`）：除带弹性视口的 `monitor`（`.chamber-viewport` 设为 `flex: 1 1 180px` 自动吸收高度）外，其余卡片通过 `ResizeObserver` 监听 `.wb-card-content` 实际高度并自动换算栅格行数（双击上下缩放把手也可恢复自动贴合），消除卡片底部大片空白框；
   - 且在双栏默认列位置下，若用户未手动拖拽过 `monitor` 高度且 `monitor` 未折叠，`monitor` 自动随左栏总高度伸缩使左右两栏底边齐平（消除切换工具或折叠左栏卡片时的单侧留白）。
   - **折叠时高度收成标题条**（8 行 ≈ 88px，卡片主体隐藏且移除纵向缩放把手、禁止滚轮下滑或往下拉高），同列下方关联卡片自动往上贴合消除空白洞，展开或调高时再将同列下方卡片推回（`reflowVertical`）；`WbCard` 用 MutationObserver 盯 `FoldHeader` 的 `data-open` 交给画布。
   - 滚动在卡片内层 `.wb-card-body`，边缘留给把手。
-  - 纯逻辑在 `src/workbenchLayout.js`（`LAYOUT_VERSION = 5`、`MIN_ROWS = 10`、`settle`、`reflowVertical`、`normalizeLayout`、`readLayout` / `writeLayout` / `clearLayout`，单元测试 `tests/workbenchLayout.test.mjs`）；**每次进入默认锁定**（2026-12-23，r130）：挂载时恒为锁定态，只从记忆恢复位置与大小（不再保存锁定字段，旧记录里的 `locked` 忽略）；
+  - 纯逻辑在 `src/shared/engrave/workbenchLayout.js`（`LAYOUT_VERSION = 5`、`MIN_ROWS = 10`、`settle`、`reflowVertical`、`normalizeLayout`、`readLayout` / `writeLayout` / `clearLayout`，单元测试 `tests/workbenchLayout.test.mjs`）；**每次进入默认锁定**（2026-12-23，r130）：挂载时恒为锁定态，只从记忆恢复位置与大小（不再保存锁定字段，旧记录里的 `locked` 忽略）；
   - 手动拉过的高度随布局落盘，刷新、切页或收起后都不被内容自适应覆写，收起的卡片按 8 行（`ROWS_COLLAPSED`）原样存取、读取时不重排，双击上下把手或还原默认布局才清除；拖拽 / 缩放途中重新锁定会立即放弃本次操作，不改布局也不落盘；锁定时不渲染任何把手、不能拖动缩放、标题栏不出现抓取光标。
   - 锁定开关 `#wb-layout-lock` 经 Portal 直接放在顶栏 `#ob-top-page-actions`（`aria-pressed` 表示是否锁定，锁定显示「布局已锁定」，解锁后变琥珀色「调整布局中 · 完成锁定」），仅解锁时在旁边显示「还原默认布局」`#wb-layout-reset`，还原后仍停在调整态；原「布局」菜单已移除。
   - 窗口宽 ≥ 1280px 且顶栏没有空跑 / 新版本提示时显示文字，其余收成图标（保留 `aria-label` 与 `title`）；顶栏按解锁后的总宽预留位置，解锁前后 `#nav-estop` 不挪位。
   - `≤ 760px` 单列时首行固定为标题 + `#nav-estop`，解锁后 `title` 如实说明单列不可拖动。
-  - 雕刻工作台「加工监视舱」顶部内置默认收起的「现场移头与对刀原点」折叠栏 `components/workbench/WorkbenchHeadJogPanel.jsx`（`#wb-head-jog`，折叠状态经 `foldState` 键 `moss_ui_fold_wb-head-jog` 记忆，纯逻辑在 `registrationState.js` 的 `workbenchJogRequest` / `safeOriginActionRequest` / `resolveHeadJogGuard` / `planHeadSafeAction` / `createHeadSafeActionRunner`）：提供 `0.1 / 0.5 / 1 / 5 / 10 mm` 五档单步步长（`#wb-jog-step`，默认 `1 mm`、上限 `10 mm`，越界拒绝不截断，不提供连续点动、不提供出光按钮）、`X− / X+ / Y+ / Y−` 四向点动（`#wb-jog-x-minus` / `#wb-jog-x-plus` / `#wb-jog-y-plus` / `#wb-jog-y-minus`，复用 `jogRequest` 与 `estopTargetArgs`）、「设为工作原点」`#wb-jog-set-origin`（`set_origin`）、
+  - 雕刻工作台「加工监视舱」顶部内置默认收起的「现场移头与对刀原点」折叠栏 `shared/workbench/WorkbenchHeadJogPanel.jsx`（`#wb-head-jog`，折叠状态经 `foldState` 键 `moss_ui_fold_wb-head-jog` 记忆，纯逻辑在 `registrationState.js` 的 `workbenchJogRequest` / `safeOriginActionRequest` / `resolveHeadJogGuard` / `planHeadSafeAction` / `createHeadSafeActionRunner`）：提供 `0.1 / 0.5 / 1 / 5 / 10 mm` 五档单步步长（`#wb-jog-step`，默认 `1 mm`、上限 `10 mm`，越界拒绝不截断，不提供连续点动、不提供出光按钮）、`X− / X+ / Y+ / Y−` 四向点动（`#wb-jog-x-minus` / `#wb-jog-x-plus` / `#wb-jog-y-plus` / `#wb-jog-y-minus`，复用 `jogRequest` 与 `estopTargetArgs`）、「设为工作原点」`#wb-jog-set-origin`（`set_origin`）、
   - 「回工作原点」`#wb-jog-return-origin`（`absolute_move X0 Y0`，发送 `G1 X0 Y0 S0 F1000` 激光关闭按指定速度移回）、「机械回零 `$H`」`#wb-jog-home`（`home`，固件 `$22=0` 时自动禁用并提示）与「解锁 `$X`」`#wb-jog-unlock`（`unlock`）；
   - 每次操作必先经 `showConfirm` 二次确认后才向 `/api/safe-action` 发送请求，严格模式（`MOSS_FUSION_STRICT=true`）下照既有 R3 门禁处理 `202 approval_required` 桌面审批，未配置连接、未握手探测、未连接、正在加工/走边框或在途执行时全部按钮禁用并在 `#wb-jog-reason` 说明原因，同步锁拦截快速连点防排队。
   - 加工监视舱在流式下发运行中显示实时功率 / 速度微调条 `#wb-live-override-bar`（`−10% / 100% / +10%`，目标严格取自正在运行任务的原通道 `resolveLiveOverrideTarget`，绝不随连接表单改动发往别的设备），并在 `#wb-live-override-status` 复用 `parseGrblStatusReport` 展示控制器状态报告中的当前 `Ov:` 倍率（进给 / 快移 / 主轴）；倍率非 100% 时，工作台与画板开刻/续雕确认框给出非阻断提示（r73）。
