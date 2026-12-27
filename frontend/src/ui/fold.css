@@ -18,7 +18,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background var(--m-dur-fast);
+  transition: background var(--m-dur-fast) var(--m-ease);
 }
 
 @media (hover: hover) {

@@ -299,7 +299,7 @@ html.is-phone-landscape .m-phone-status {
 
 .m-page {
   width: 100%;
-  padding: 12px 24px 96px;
+  padding: var(--m-page-pt) var(--m-page-px) var(--m-page-pb);
 }
 
 .m-page-in {
@@ -312,12 +312,24 @@ html.is-phone-landscape .m-phone-status {
   max-width: var(--m-w-home);
 }
 
+.m-page-head {
+  margin-bottom: var(--m-head-gap);
+}
+
+.m-page-head .m-page-h1 {
+  margin-bottom: 0;
+}
+
+.m-page-head .m-page-sub {
+  margin: var(--m-sub-gap) 0 0;
+}
+
 .m-page-h1 {
   font-size: var(--m-fs-h1);
   font-weight: 700;
   letter-spacing: -0.032em;
   line-height: 1.15;
-  margin-bottom: 20px;
+  margin-bottom: var(--m-head-gap);
   color: var(--m-ink);
 }
 
@@ -327,27 +339,27 @@ html[data-theme="dark"]:not(.is-phone) .m-page-h1 {
 }
 
 .m-page-sub {
-  margin: -12px 0 20px;
+  margin: calc(var(--m-sub-gap) - var(--m-head-gap)) 0 var(--m-head-gap);
   color: var(--m-muted);
   font-size: var(--m-fs-15);
-  line-height: 1.45;
+  line-height: 1.48;
 }
 
 .m-page-back {
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 html.is-phone .m-page {
-  padding: 4px max(16px, env(safe-area-inset-right, 0px)) 32px max(16px, env(safe-area-inset-left, 0px));
+  padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) var(--m-page-pb) max(var(--m-page-px), env(safe-area-inset-left, 0px));
 }
 
 html.is-phone .m-page-h1 {
   font-size: var(--m-fs-28);
-  margin-bottom: 14px;
+  margin-bottom: var(--m-head-gap);
 }
 
 html.is-phone .m-page-sub {
-  margin: -6px 0 16px;
+  margin: calc(var(--m-sub-gap) - var(--m-head-gap)) 0 var(--m-head-gap);
   font-size: var(--m-fs-15);
 }
 

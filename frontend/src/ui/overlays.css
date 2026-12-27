@@ -80,16 +80,17 @@ html.is-phone .m-ui .m-sheet[tabindex="-1"]:focus-visible {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 8px;
+  gap: var(--m-sp-2);
   min-height: 54px;
-  padding: 0 20px;
+  padding: 0 var(--m-sp-5);
 }
 
 .m-sb-left {
   justify-self: start;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--m-sp-2);
+  min-width: 0;
 }
 
 html[data-theme="dark"]:not(.is-phone) .m-sb .m-link {
@@ -109,13 +110,18 @@ html[data-theme="dark"]:not(.is-phone) .m-sb .m-link {
   letter-spacing: -0.015em;
   color: var(--m-ink);
   text-align: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .m-sb-right {
   justify-self: end;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--m-sp-2);
+  min-width: 0;
 }
 
 .m-sheet-body {
@@ -123,7 +129,7 @@ html[data-theme="dark"]:not(.is-phone) .m-sb .m-link {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px 20px 22px;
+  padding: var(--m-sp-1) var(--m-sp-5) var(--m-sp-6);
 }
 
 .m-sf {
@@ -131,8 +137,8 @@ html[data-theme="dark"]:not(.is-phone) .m-sb .m-link {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
-  padding: 14px 20px;
+  gap: var(--m-btn-gap);
+  padding: 14px var(--m-sp-5);
   border-top: 1px solid var(--m-line);
   background: var(--m-tab);
   backdrop-filter: blur(20px) saturate(180%);
@@ -176,15 +182,20 @@ html.is-phone .m-sheet-np {
 
 html.is-phone .m-sb {
   min-height: 48px;
-  padding: 0 16px;
+  padding: 0 var(--m-sp-4);
 }
 
 html.is-phone .m-sheet-body {
-  padding: 0 16px 20px;
+  padding: 0 var(--m-sp-4) var(--m-sp-5);
 }
 
 html.is-phone .m-sf {
-  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 10px var(--m-sp-4) calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+html.is-phone .m-sf > .m-btn {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 /* ---------- 确认框 Dialog（AppDialog 新样式） ---------- */
