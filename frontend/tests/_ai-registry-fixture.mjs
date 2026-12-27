@@ -558,11 +558,11 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
     const { BuiltinJevGroup } = await import("/src/features/voice/builtin/BuiltinJevGroup.jsx");
     const { SchemeCardsSection } = await import("/src/features/voice/builtin/SchemeCardsSection.jsx");
     const { useBuiltinStatus } = await import("/src/features/voice/builtin/useBuiltinStatus.js");
-    const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
-    const { VoiceGroup } = await import("/src/components/VoiceLayout.jsx");
+    const { InlineSlotConfigurator } = await import("/src/shared/ai/components/InlineSlotConfigurator.jsx");
+    const { VoiceGroup } = await import("/src/ui/VoiceLayout.jsx");
     const { default: VoiceVisionCard } = await import("/src/features/voice/VoiceVisionCard.jsx");
-    const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
-    const { KeyManagerDrawer } = await import("/src/components/ai/KeyManagerDrawer.jsx");
+    const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
+    const { KeyManagerDrawer } = await import("/src/shared/ai/components/KeyManagerDrawer.jsx");
     function Harness() {
       const builtin = useBuiltinStatus();
       if (!builtin.status) return null;

@@ -17,8 +17,8 @@ import {
   voiceUsbBound,
 } from "../../shared/voice/voiceState.js";
 import { AI_REGISTRY_CHANGED_EVENT, openKeyManagerDrawer } from "../../shared/ai/aiRegistryStore.js";
-import { InlineSlotConfigurator } from "../../components/ai/InlineSlotConfigurator.jsx";
-import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../../components/VoiceLayout.jsx";
+import { InlineSlotConfigurator } from "../../shared/ai/components/InlineSlotConfigurator.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 import { DownloadProgress, EnableStoppedNote, downloadAndEnable, liveModel, waitingEnable } from "./builtin/enableAfterDownload.jsx";
 import { voiceIdleReason } from "./builtin/shared.js";
 import { bindingChangedText } from "./builtin/sourceSwitch.js";

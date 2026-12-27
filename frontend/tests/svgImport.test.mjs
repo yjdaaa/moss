@@ -551,7 +551,7 @@ test("r80 工作台 .svg 路由：本地解析并移交画板，绝不上传原�
   const backendFiles = fs.readFileSync(new URL("../../crates/laser-api/src/files.rs", import.meta.url), "utf8");
   const suffixMatch = /IMAGE_UPLOAD_SUFFIXES[^=]*=\s*&\[([^\]]+)\]/.exec(backendFiles);
   assert.ok(suffixMatch && !suffixMatch[1].includes(".svg"), "后端 IMAGE_UPLOAD_SUFFIXES 绝不包含 .svg");
-  const wbImageSrc = fs.readFileSync(new URL("../src/components/workbench/WorkbenchImageTool.jsx", import.meta.url), "utf8");
+  const wbImageSrc = fs.readFileSync(new URL("../src/shared/workbench/WorkbenchImageTool.jsx", import.meta.url), "utf8");
   assert.match(wbImageSrc, /if\s*\(\s*isSvgFile\(file\)\s*\)\s*\{[\s\S]*handleWorkbenchSvgFile[\s\S]*return;/, "工作台识别 SVG 后立即本地处理并返回，不触达 /api/upload");
 });
 

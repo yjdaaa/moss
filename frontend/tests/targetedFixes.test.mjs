@@ -467,9 +467,9 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
   assert.equal(readonlyViews[0].canAcknowledgeStop, false);
 
   // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
-  const approvalSource = readFileSync(path.join(srcRoot, "components/ApprovalCenter.jsx"), "utf8");
+  const approvalSource = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
-  const dockSource = readFileSync(path.join(srcRoot, "components/JobProgressDock.jsx"), "utf8");
+  const dockSource = readFileSync(path.join(srcRoot, "app/JobProgressDock.jsx"), "utf8");
   assert.match(dockSource, /已确认停稳/);
   {
     const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
@@ -519,7 +519,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
     formatFeedRateHint,
     buildMaterialSavePayload,
     buildMaterialDeletePayload,
-  } = await ssrServer.ssrLoadModule("/src/components/MaterialModal.jsx");
+  } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
 
   const saved = { enabled: false, workspace: "", codex_executable: "", claude_executable: "" };
   assert.equal(
@@ -763,7 +763,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage
 
 test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一走 fetchPreviewText", async () => {
   const [{ useWorkbenchAssets }, { fetchPreviewText, fetchTwinBundle }] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/workbench/useWorkbenchAssets.js"),
+    ssrServer.ssrLoadModule("/src/shared/workbench/useWorkbenchAssets.js"),
     ssrServer.ssrLoadModule("/src/api/client.js"),
   ]);
 
@@ -1062,7 +1062,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.equal(canApprove({ checked: true, busy: false, failed: false, remaining: 0 }), false);
 
   // 结构不变量：以下 9 项均为挂在内部 useEffect / 输入事件或浏览器媒体 API 上的状态守卫（无纯无挂载入口）
-  const aiPreview = readFileSync(path.join(srcRoot, "components/AiPreviewCenter.jsx"), "utf8");
+  const aiPreview = readFileSync(path.join(srcRoot, "app/AiPreviewCenter.jsx"), "utf8");
   assert.match(aiPreview, /const liveConn = connectionView\(savedConnectionForm\(\)\)/, "AI 预览窗提交前必须实时复核最新设备连接目标");
   assert.match(aiPreview, /目标设备已变更为/, "设备目标变更时须拦截并要求重新确认");
 
@@ -1173,7 +1173,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   }
 
   // 2026-11-26 Jev 一节抽成 JevSettingsSection（偏好设置与语音中心官方链路共用）
-  const settings = readFileSync(path.join(srcRoot, "components/JevSettingsSection.jsx"), "utf8");
+  const settings = readFileSync(path.join(srcRoot, "shared/ai/components/JevSettingsSection.jsx"), "utf8");
   assert.match(settings, /postJson\("\/api\/settings", \{ jev_enabled: enabled \}\)/);
   assert.match(settings, /slotId="laser_feedback"/);
   assert.doesNotMatch(settings, /jev_api_key|jev_delete_api_key|jev_endpoint|\/api\/jev\/test|requestAiRegistryGoto/);
@@ -1228,7 +1228,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
 
   // 2. 行为测试：WorkbenchMaterialCard 点击「调整库内参数」真实拉取 /api/material-lab/export 并传入完整 existing_thicknesses
   const [{ WorkbenchMaterialCard }, appDialog] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchMaterialCard.jsx"),
+    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchMaterialCard.jsx"),
     ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const modalDataCalls = [];
@@ -1307,7 +1307,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   }
 
   // 3. 行为测试：MaterialModal 编辑缺省 existing_thicknesses 时自动兜底拉取 /api/material-lab/export；拉取失败时中止保存
-  const { MaterialModal } = await ssrServer.ssrLoadModule("/src/components/MaterialModal.jsx");
+  const { MaterialModal } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
   const editInnerEl = MaterialModal({
     visible: true,
     initialData: {
@@ -1379,7 +1379,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.match(abortedSaveCalls[0], /\/api\/material-lab\/export$/);
 
   // 4. SSR + 行为测试：DeviceConnectionModal 串口下拉含「✎ 手动输入串口…」，刷新串口列表不覆盖已有非空串口、为空时才自动填充
-  const { DeviceConnectionModal } = await ssrServer.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
+  const { DeviceConnectionModal } = await ssrServer.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
   const serialStorage = createMemoryStorage({
     "laser-forge-conn-mode": "serial",
     "laser-forge-serial-port": "COM9",
@@ -1562,12 +1562,12 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   const testBurnSrc = readFileSync(path.join(srcRoot, "features/materials/useTestBurn.js"), "utf8");
   assert.match(testBurnSrc, /matrixSendOutcome\(res, built\)[\s\S]{0,600}startMatrixPolling\(activeId/, "材料矩阵试刻须按发送结果的 poll 继续轮询原任务");
 
-  const aiPreviewSrc = readFileSync(path.join(srcRoot, "components/AiPreviewCenter.jsx"), "utf8");
+  const aiPreviewSrc = readFileSync(path.join(srcRoot, "app/AiPreviewCenter.jsx"), "utf8");
   assert.match(aiPreviewSrc, /isLaunchResultUnsure\(res\)[\s\S]{0,600}connectionLost:\s*true/, "AI 预览窗开刻断连须转入跟踪态");
   assert.match(aiPreviewSrc, /const canonicalTarget =[\s\S]{0,160}\$\{liveConn\.payload\.port\}@\$\{Number\(liveConn\.payload\.baudrate\) \|\| 115200\}/);
 
   // C-2 结构不变量：WorkbenchCanvas 拖拽依赖浏览器 PointerEvent 坐标与 capture 阶段 document.addEventListener，无纯 Node 运行时等价
-  const canvasSrc = readFileSync(path.join(srcRoot, "components/WorkbenchCanvas.jsx"), "utf8");
+  const canvasSrc = readFileSync(path.join(srcRoot, "shared/workbench/WorkbenchCanvas.jsx"), "utf8");
   assert.match(canvasSrc, /document\.removeEventListener\("click",\s*swallowClick,\s*\{\s*capture:\s*true\s*\}\)/);
   assert.match(canvasSrc, /window\.setTimeout\(stopSwallowing,\s*0\)/);
   assert.match(canvasSrc, /pointercancel/);
@@ -1579,7 +1579,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     authSession,
   ] = await Promise.all([
     ssrServer.ssrLoadModule("/src/features/draw/PreviewImage.jsx"),
-    ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx"),
+    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx"),
     ssrServer.ssrLoadModule("/src/shared/api/authSession.js"),
   ]);
   const pairedSessionStorage = createMemoryStorage();
@@ -1649,11 +1649,11 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
 
   // C-4 结构不变量：ApprovalCenter 仅在桌面会话轮询到待审批项后渲染遮罩，验证其 z-index 专用类名压在 AiPreviewCenter 之上
-  const approvalSrc = readFileSync(path.join(srcRoot, "components/ApprovalCenter.jsx"), "utf8");
+  const approvalSrc = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSrc, /approval-center-modal/);
 
   // C-5 行为测试：MaterialModal 过滤 surface 非数字键，仅编辑且拿到 existing_thicknesses 时才裁剪，新建材料不裁剪
-  const { MaterialModal, buildMaterialSavePayload, isSurfaceOnlyModalData } = await ssrServer.ssrLoadModule("/src/components/MaterialModal.jsx");
+  const { MaterialModal, buildMaterialSavePayload, isSurfaceOnlyModalData } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
   assert.equal(isSurfaceOnlyModalData({ name: "阳极氧化铝", thicknesses: ["surface"] }), true);
   assert.equal(isSurfaceOnlyModalData({ name: "椴木", thicknesses: ["surface", 3, 5] }), false);
   const mixedSurfaceHtml = renderToStaticMarkup(
@@ -1690,7 +1690,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.equal(createPayload.prune_missing_thicknesses, undefined, "新建材料不得带 prune_missing_thicknesses");
 
 
-  const { CloseConfirmModal } = await ssrServer.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
+  const { CloseConfirmModal } = await ssrServer.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
   assert.equal(CloseConfirmModal({ visible: false, onClose: () => {}, onConfirm: () => {} }), null, "CloseConfirmModal 关闭时必须卸载内层状态");
   assert.equal(renderToStaticMarkup(React.createElement(CloseConfirmModal, { visible: false, onClose: () => {}, onConfirm: () => {} })), "");
   const closeOpenEl = CloseConfirmModal({ visible: true, onClose: () => {}, onConfirm: () => {} });
@@ -1809,7 +1809,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.match(rowOf("厚度 5 mm"), /aria-pressed="false"/);
 
   // Round-1 行为测试：useWorkbenchAssets 过期序号到达时必须回收过期 blobUrl 并放弃提交（生成与派生两条路径均测）
-  const { useWorkbenchAssets } = await ssrServer.ssrLoadModule("/src/components/workbench/useWorkbenchAssets.js");
+  const { useWorkbenchAssets } = await ssrServer.ssrLoadModule("/src/shared/workbench/useWorkbenchAssets.js");
   const raceLogs = [];
   const revokedUrls = [];
   let createdBlobSeq = 0;
@@ -2001,7 +2001,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   );
 
   // 1. 行为测试：useWorkbenchAssets 在 artifacts.gcode_materializing=true 时按后台落盘中提示，绝不误报“摘要不可用”
-  const { useWorkbenchAssets } = await ssrServer.ssrLoadModule("/src/components/workbench/useWorkbenchAssets.js");
+  const { useWorkbenchAssets } = await ssrServer.ssrLoadModule("/src/shared/workbench/useWorkbenchAssets.js");
   const matLogs = [];
   const matAssets = captureWorkbenchAssets(
     useWorkbenchAssets,
@@ -2031,8 +2031,8 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     { WorkbenchGcodeTool },
     appDialog,
   ] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchImageTool.jsx"),
-    ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchGcodeTool.jsx"),
+    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchImageTool.jsx"),
+    ssrServer.ssrLoadModule("/src/shared/workbench/WorkbenchGcodeTool.jsx"),
     ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
 
@@ -2205,7 +2205,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     /previewStaleRef\?\.current[\s\S]{0,60}workflowRef\?\.current\?\.workflow_id !== expectedWorkflowId/,
     "useEngraveSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
   );
-  const imgToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchImageTool.jsx"), "utf8");
+  const imgToolSrc = readFileSync(path.join(srcRoot, "shared/workbench/WorkbenchImageTool.jsx"), "utf8");
   assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
   const drawPreviewSrc = readFileSync(path.join(srcRoot, "features/draw/useDrawPreview.js"), "utf8");

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Smartphone, KeyRound, RefreshCw, Unlink } from "lucide-react";
-import { FoldHeader } from "../../components/FoldHeader.jsx";
+import { FoldHeader } from "../../ui/FoldHeader.jsx";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { clearAuthToken, isRemoteMode, remoteOriginLabel } from "../../shared/api/authSession.js";

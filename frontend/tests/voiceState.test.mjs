@@ -244,7 +244,7 @@ test("内置服务设备：状态、显示名与可用操作（内置语音技�
 test("NV5: 内置服务模式与已存密钥默认脱敏", async () => {
   const { default: React } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { RevealableKey } = await (await getViteSsrServer()).ssrLoadModule("/src/components/ai/RevealableKey.jsx");
+  const { RevealableKey } = await (await getViteSsrServer()).ssrLoadModule("/src/shared/ai/components/RevealableKey.jsx");
   const provider = { id: "test", has_key: true, key_hint: "ab…yz", api_key: "synthetic-secret" };
   const html = renderToStaticMarkup(React.createElement(RevealableKey, { provider }));
   assert.match(html, /ab…yz/);
@@ -3674,7 +3674,7 @@ test("n191 已存云端卡片默认收起（忽略历史 localStorage 展开记�
     },
   };
   try {
-    const { VoiceGroup } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
+    const { VoiceGroup } = await server.ssrLoadModule("/src/ui/VoiceLayout.jsx");
     const html = renderToStaticMarkup(
       React.createElement(
         VoiceGroup,

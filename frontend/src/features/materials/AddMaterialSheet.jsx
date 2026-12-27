@@ -22,7 +22,7 @@ import {
   buildBorrowedMaterialPayload,
   formatThicknessSummary,
 } from "./materialHelpers.js";
-import { buildMaterialSavePayload, parseThicknessList } from "./materialPayloads.js";
+import { buildMaterialSavePayload, parseThicknessList } from "../../shared/materials/materialPayloads.js";
 
 /**
  * 「添加一种材料」弹层（对标原型 addMat）：

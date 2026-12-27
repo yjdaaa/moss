@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { SOURCE_LABEL, VOICE_MEMORY_CHANGED_EVENT, scopeLabel, scopeOptions } from "./voiceContextState.js";
-import { useVoiceDirty, useVoiceSurfaceVisible } from "../../components/VoiceLayout.jsx";
+import { useVoiceDirty, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 import { useUndoableDelete } from "./useUndoableDelete.js";
 
 // 无感合一版语音记忆面板（技术书 n50）：

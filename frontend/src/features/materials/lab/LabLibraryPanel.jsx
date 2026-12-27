@@ -1,7 +1,7 @@
 import React from "react";
 import { Plus, Search, X } from "lucide-react";
 import { LIBRARY_NOT_READY_REASON, thicknessChipLabel } from "../materialLabState.js";
-import { FoldHeader } from "../../../components/FoldHeader.jsx";
+import { FoldHeader } from "../../../ui/FoldHeader.jsx";
 
 /** 材料实验室 ① 材料库：搜索、新建与材料 / 厚度表。原样搬自 pages/MaterialLabPage.jsx（2026-11-16 按职责拆分） */
 export function LabLibraryPanel({

@@ -221,7 +221,7 @@ test("Tab 在弹窗内循环：焦点在弹窗外时拉回，首尾互相接上�
 
 test("AppDialogHost 的回车处理走 enterKeyOutcome，弹窗容器可接收焦点并按 Tab 循环", async () => {
   const { readFileSync } = await import("node:fs");
-  const source = readFileSync(new URL("../src/components/AppDialog.jsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/ui/AppDialog.jsx", import.meta.url), "utf8");
   assert.match(source, /enterKeyOutcome\(dialog, action\)/);
   assert.match(source, /outcome === "focus-cancel"[\s\S]{0,80}cancelRef\.current\?\.focus\(\)/);
   assert.match(source, /tabIndex=\{-1\}/, "点说明文字时焦点留在弹窗容器内，不掉到 body");

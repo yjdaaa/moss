@@ -848,7 +848,7 @@ test("B-3：套用最近工作流映射真实线距/阈值并清空条目标题�
 });
 
 test("F6：未连接当前目标时，工作台、画板与材料实验室不带 target、不展示机器来源且不套用旧机激光器类型", () => {
-  const workbenchAssets = readPageSource("components/workbench/useWorkbenchAssets.js");
+  const workbenchAssets = readPageSource("shared/workbench/useWorkbenchAssets.js");
   const drawMaterials = readPageSource("features/draw/useDrawMaterials.js");
   const testBurnSrc = readPageSource("features/materials/useTestBurn.js");
   assert.match(

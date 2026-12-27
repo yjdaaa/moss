@@ -1,5 +1,5 @@
 import { Steps } from "../../../ui/index.js";
-import { useVoiceLeaveGuard } from "../voiceLeave.js";
+import { useVoiceLeaveGuard } from "../../../shared/voice/voiceLeave.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -23,7 +23,7 @@ import { showChoice } from "../../../ui/appDialog.js";
 import { detectClientOs } from "../../../shared/lib/platform.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { voiceErrorText } from "../../../shared/voice/voiceState.js";
-import { useVoiceDirty, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { useVoiceDirty, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import {
   MAX_TX_POWER_OPTIONS,
   USB_CHECKIN_POLL_MS,

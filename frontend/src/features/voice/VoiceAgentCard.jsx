@@ -3,7 +3,7 @@ import { Square } from "lucide-react";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
 import { agentErrorText, agentView, formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "../../components/VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 import { agentPlatformCopy } from "../../shared/lib/platform.js";
 
 // NV13 Claude Code / Codex（2026-10-15 用户决定）：

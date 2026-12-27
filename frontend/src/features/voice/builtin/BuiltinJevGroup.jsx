@@ -13,8 +13,8 @@ import {
   savedNoteText,
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
-import { InlineSlotConfigurator } from "../../../components/ai/InlineSlotConfigurator.jsx";
-import { VoiceGroup, focusVoiceGroup } from "../../../components/VoiceLayout.jsx";
+import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
+import { VoiceGroup, focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { FEEDBACK_IDLE_TEXT, voiceIdleReason, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 

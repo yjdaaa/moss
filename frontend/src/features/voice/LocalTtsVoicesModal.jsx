@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { Volume2, Play, Square, Check, X, Download, Sparkles } from "lucide-react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { localModelView, voiceErrorText } from "../../shared/voice/voiceState.js";
-import { isTopmostModalBackdrop } from "../../components/AppDialog.jsx";
-import { useModalFocusTrap } from "../../components/useModalFocusTrap.js";
+import { isTopmostModalBackdrop } from "../../ui/AppDialog.jsx";
+import { useModalFocusTrap } from "../../ui/useModalFocusTrap.js";
 import { DownloadProgress, EnableStoppedNote, waitingEnable } from "./builtin/enableAfterDownload.jsx";
 
 export function LocalTtsVoicesModal({ visible, ...props }) {

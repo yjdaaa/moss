@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, OctagonX, X } from "lucide-react";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { VoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../../../components/VoiceLayout.jsx";
+import { VoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../../../ui/VoiceLayout.jsx";
 import { LaserBenchSection } from "../LaserBenchSection.jsx";
 import {
   DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS,

@@ -419,7 +419,7 @@ test("C1-4：画板采用反馈回填左侧自定义参数，工作台派生资�
   assert.match(adoptBlock, /setCustomFeed\(/);
   assert.match(adoptBlock, /setCustomPasses\(/);
 
-  const assetsSrc = readPageSource("components/workbench/useWorkbenchAssets.js");
+  const assetsSrc = readPageSource("shared/workbench/useWorkbenchAssets.js");
   const derivedBlock = assetsSrc.slice(
     assetsSrc.indexOf("const hydrateDerivedWorkflowAssets"),
     assetsSrc.indexOf("return {", assetsSrc.indexOf("const hydrateDerivedWorkflowAssets")),

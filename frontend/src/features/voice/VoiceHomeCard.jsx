@@ -6,8 +6,8 @@ import { showConfirm } from "../../ui/appDialog.js";
 import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../../shared/engrave/homeSettingsRules.js";
 import { Group, Row, Switch, Warn } from "../../ui/index.js";
 import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
-import { useVoiceLeaveGuard } from "./voiceLeave.js";
-import { useVoiceDirty } from "../../components/VoiceLayout.jsx";
+import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
+import { useVoiceDirty } from "../../ui/VoiceLayout.jsx";
 
 function notifyHomeStateChanged(action) {
   if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;

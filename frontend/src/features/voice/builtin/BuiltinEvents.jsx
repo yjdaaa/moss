@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Download } from "lucide-react";
 import { showAlert } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { VoiceGroup } from "../../../components/VoiceLayout.jsx";
+import { VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import {
   filterVoiceEvents,
   voiceEventDropNotices,

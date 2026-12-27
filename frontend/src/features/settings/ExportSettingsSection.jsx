@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen, FolderSearch, RotateCcw, AlertTriangle } from "lucide-react";
-import { FoldHeader } from "../../components/FoldHeader.jsx";
+import { FoldHeader } from "../../ui/FoldHeader.jsx";
 import { showAlert } from "../../ui/appDialog.js";
 import { tauriInvoke } from "../../shared/lib/saveFile.js";
 import { shouldShowExportSettings } from "../../shared/lib/exportSettings.js";

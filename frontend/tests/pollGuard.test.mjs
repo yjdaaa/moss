@@ -59,10 +59,10 @@ test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常�
   };
 
     const { startApprovalCenterPolling } = await server.ssrLoadModule(
-      "/src/components/ApprovalCenter.jsx",
+      "/src/app/ApprovalCenter.jsx",
     );
     const { startAiPreviewCenterPolling } = await server.ssrLoadModule(
-      "/src/components/AiPreviewCenter.jsx",
+      "/src/app/AiPreviewCenter.jsx",
     );
     const { JOB_WAKEUP_EVENT, postJson } = await server.ssrLoadModule(
       "/src/api/client.js",

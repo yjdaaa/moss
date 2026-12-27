@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, FlaskConical } from "lucide-react";
-import { FoldHeader } from "../../components/FoldHeader.jsx";
+import { FoldHeader } from "../../ui/FoldHeader.jsx";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";

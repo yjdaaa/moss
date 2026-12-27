@@ -141,7 +141,7 @@ test("单台硬件页带设备标识进入唤醒词、画风与固件，推送�
 });
 
 test("n67：全局审批卡的家居控制改为跳到语音中心家居审批，不再打开窗口", () => {
-  const center = frontend("src/components/ApprovalCenter.jsx");
+  const center = frontend("src/app/ApprovalCenter.jsx");
   assert.match(center, /requestVoiceGoto\(\{ group: "home-approvals" \}\)/);
   assert.doesNotMatch(center, /openPrivateSettings/);
   assert.match(frontend("src/shared/lib/voiceRoutePaths.js"), /"home-approvals": "home"/);

@@ -101,7 +101,7 @@ test("图片预设：均衡请求与原来相同，快速 / 精细换行间距�
 });
 
 test("预设条：当前预设高亮，与三个预设都不同时显示“自定义”", async () => {
-  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/shared/engrave/components/FillOptionsPanel.jsx");
     const render = (settings) =>
       renderToStaticMarkup(React.createElement(FillOptionsPanel, { idPrefix: "draw", settings, onChange: () => {} }));
     const balanced = render(DEFAULT_FILL_SETTINGS);

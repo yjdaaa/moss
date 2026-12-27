@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { SaveBar, VoiceGroup } from "../../../components/VoiceLayout.jsx";
+import { SaveBar, VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
   EXPERIENCE_KEYS,

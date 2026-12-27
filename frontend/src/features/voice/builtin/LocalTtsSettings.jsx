@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { focusVoiceGroup, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import {
   QWEN3_TTS_1_7B_SPEED_OPTIONS,
   isAudioCppTtsModel,

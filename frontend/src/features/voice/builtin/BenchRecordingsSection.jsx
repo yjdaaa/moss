@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, Play, RotateCcw, Save, SkipForward, Square, Trash2 } from "lucide-react";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
-import { useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import {
   BENCH_REC_MAX_DURATION_MS,

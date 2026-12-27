@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FolderOpen, FolderSearch, History, RotateCcw, Trash2 } from "lucide-react";
-import { FoldHeader } from "../../components/FoldHeader.jsx";
+import { FoldHeader } from "../../ui/FoldHeader.jsx";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";

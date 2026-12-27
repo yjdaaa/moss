@@ -8,7 +8,7 @@ import { extractUploadedAirAssistNotice, formatLayerSummaryRows, summaryDisplayW
 import { drawOriginNote } from "../../shared/device/registrationState.js";
 import { useEstopAbandon } from "../../shared/job/usePageEstop.js";
 import { readControllerOverride } from "../../shared/engrave/workbenchParams.js";
-import { OriginBadge } from "../../components/OriginBadge.jsx";
+import { OriginBadge } from "../../ui/OriginBadge.jsx";
 
 const layerName = (row) => DRAW_LAYER_SPECS.find(({ kind }) => kind === row.kind)?.label || row.label;
 

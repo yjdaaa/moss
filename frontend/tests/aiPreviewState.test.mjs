@@ -193,7 +193,7 @@ test("F2：AiPreviewCenter 切换连接目标后禁止直接开刻并要求重�
     "切换连接目标后即使重新勾选也不得允许直接开刻",
   );
   const { readPageSource } = await import("./pageSource.mjs");
-  const centerSrc = readPageSource("components/AiPreviewCenter.jsx");
+  const centerSrc = readPageSource("app/AiPreviewCenter.jsx");
   assert.match(centerSrc, /targetChanged/, "AiPreviewCenter 必须追踪目标切换并阻断直接发送");
   assert.match(centerSrc, /重新生成预览|重新预览/, "AiPreviewCenter 目标切换后应提示重新预览");
 });

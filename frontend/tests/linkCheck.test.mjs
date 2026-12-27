@@ -161,13 +161,13 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
 
   const server = await getViteSsrServer();
   try {
-    const { MachineCheckupCard } = await server.ssrLoadModule("/src/components/ai/MachineCheckupCard.jsx");
-    const { TestCardCard } = await server.ssrLoadModule("/src/components/ai/TestCardCard.jsx");
+    const { MachineCheckupCard } = await server.ssrLoadModule("/src/shared/ai/components/MachineCheckupCard.jsx");
+    const { TestCardCard } = await server.ssrLoadModule("/src/features/materials/TestCardCard.jsx");
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const { MaterialLabPage } = await server.ssrLoadModule("/src/pages/MaterialLabPage.jsx");
     const { LabMatrixGrid } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixGrid.jsx");
     const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
-    const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
+    const { DeviceConnectionModal } = await server.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
     const { resolveRoute } = await server.ssrLoadModule("/src/app/routes.js");
 
     // 1) 未连接时机器体检子卡只显示提示，不重复画连接设备按钮（由 AI 调机顶部统一栏提供）
@@ -193,7 +193,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-history"/);
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
 
-    const cardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/MachineCheckupCard.jsx"), "utf8");
+    const cardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/shared/ai/components/MachineCheckupCard.jsx"), "utf8");
     assert.match(cardSrc, /id="ai-link-check-history"/);
 
     const busyHtml = renderToStaticMarkup(
@@ -287,7 +287,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     assert.doesNotMatch(cardConnectedHtml, /id="ai-test-card-machine"|id="ai-test-card-connect"/);
 
-    const testCardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/TestCardCard.jsx"), "utf8");
+    const testCardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/TestCardCard.jsx"), "utf8");
     assert.doesNotMatch(testCardSrc, /\/api\/material-lab\/(?:send|preview)/, "AI 中心综合测试卡卡片不得直接生成或发送出光");
     assert.doesNotMatch(testCardSrc, /\/api\/workflow/, "AI 中心综合测试卡卡片不得直接触发工作流发送");
 
@@ -370,7 +370,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(modalHtml, /id="conn-link-check-goto"[\s\S]*?去 AI 中心体检/);
     assert.doesNotMatch(modalHtml, /id="conn-link-check-btn"/);
 
-    const modalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/DeviceConnectionModal.jsx"), "utf8");
+    const modalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/app/DeviceConnectionModal.jsx"), "utf8");
     assert.doesNotMatch(modalSrc, /postJson\([^)]*\/api\/device\/link-check/);
     assert.doesNotMatch(modalSrc, /conn-link-check-btn/);
 

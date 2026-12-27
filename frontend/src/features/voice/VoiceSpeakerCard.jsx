@@ -3,7 +3,7 @@ import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { speakerCalibrationView } from "../../shared/voice/voiceState.js";
 import { VOICE_MEMORY_CHANGED_EVENT, gotoMemoryCard } from "./voiceContextState.js";
-import { gotoVoiceGroup, useVoiceDirty } from "../../components/VoiceLayout.jsx";
+import { gotoVoiceGroup, useVoiceDirty } from "../../ui/VoiceLayout.jsx";
 
 const MEMORY_POLL_MS = 8000;
 

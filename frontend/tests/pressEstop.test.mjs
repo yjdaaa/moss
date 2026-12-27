@@ -248,7 +248,7 @@ test("不变量：不指明机器的急停只有一个入口，前端源码里�
   const read = (name) => readFileSync(new URL(name.replaceAll("\\", "/"), root), "utf8");
   const senders = files.filter((name) => /action:\s*"emergency_stop"/.test(read(name))).map((name) => name.replaceAll("\\", "/")).sort();
   // 浮层只停用户点的那一台：任务编号，或后端报告的正在运行的那台
-  assert.deepEqual(senders, ["components/JobProgressDock.jsx", "shared/job/jobProgressState.js", "shared/job/usePageEstop.js"]);
+  assert.deepEqual(senders, ["app/JobProgressDock.jsx", "shared/job/jobProgressState.js", "shared/job/usePageEstop.js"]);
   for (const name of files) {
     assert.doesNotMatch(read(name), /trackInFlight|claimTarget|startup_target|connectedEstopTarget|requestEmergencyStop/, name);
   }

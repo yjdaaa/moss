@@ -221,7 +221,7 @@ export function localReleaseEnv(platform = process.platform, options = {}) {
 // 收尾级自动追加规则：命中即必跑，模型仍可手动再加 --browser / --e2e。
 const BROWSER_TRIGGER_RE = /^(frontend\/src\/|frontend\/index\.html$|frontend\/tests\/[^/]+\.browser\.mjs$|scripts\/test-frontend-browser\.mjs$)/;
 // 发送链路、设备层、HTTP 宿主与前端调后端 / 急停 / 发送相关模块（对应 safety.md §2 高风险类别）
-const E2E_TRIGGER_RE = /^(crates\/laser-[^/]+\/src\/|apps\/moss-host\/src\/|frontend\/src\/api\/|frontend\/src\/shared\/(device|job)\/|frontend\/tests\/e2e\/|scripts\/test_e2e\.mjs$|frontend\/src\/(?:shared\/(?:device|job|engrave)\/)?[^/]*(estop|deviceConnection|drawConnection|engraveRoute|repeatSend|approval|jobProgress|registration|safeAction|confirmSend|aiPreview)[^/]*$)/i;
+const E2E_TRIGGER_RE = /^(crates\/laser-[^/]+\/src\/|apps\/moss-host\/src\/|frontend\/src\/api\/|frontend\/src\/shared\/(device|job)\/|frontend\/tests\/e2e\/|scripts\/test_e2e\.mjs$|frontend\/src\/(?:app\/|shared\/(?:device|job|engrave)(?:\/components)?\/)?[^/]*(estop|deviceConnection|drawConnection|engraveRoute|repeatSend|approval|jobProgress|registration|safeAction|confirmSend|aiPreview)[^/]*$)/i;
 const DESKTOP_RUNTIME_RE = /^(crates\/[^/]+\/(src|build\.rs|Cargo\.toml)|apps\/desktop\/src-tauri\/(src|build\.rs|Cargo\.toml|tauri\.conf\.json|Info\.plist|capabilities)|apps\/moss-host\/src\/|apps\/moss-voice-local\/src\/|frontend\/(src\/|index\.html$|package\.json$|vite\.config)|Cargo\.(toml|lock)$)/;
 
 /** 收尾级：按改动路径判断要追加的浏览器测试 / E2E 与快更参数（纯函数）。 */

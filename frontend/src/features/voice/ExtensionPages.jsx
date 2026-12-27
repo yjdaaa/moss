@@ -6,7 +6,7 @@ import VoicePluginsCard from "./VoicePluginsCard.jsx";
 import VoiceAgentCard from "./VoiceAgentCard.jsx";
 import { VoiceMcpCard } from "./VoiceMcpCard.jsx";
 import { useVoiceRuntime, useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
-import { useVoiceLeaveGuard } from "./voiceLeave.js";
+import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 
 export function MusicPage() {
   const { saved, config, warning, loadError, result, loaded, busy, dirty, changeDirectory, pick, save } = useMusic(true);

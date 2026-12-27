@@ -40,4 +40,4 @@ export {
   buildMaterialSavePayload,
   buildMaterialDeletePayload,
   isSurfaceOnlyModalData,
-} from "./materialPayloads.js";
+} from "../../shared/materials/materialPayloads.js";

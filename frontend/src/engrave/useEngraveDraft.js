@@ -22,7 +22,7 @@ import {
   textBorderCutAllowed,
   workbenchInputSignature,
 } from "../shared/engrave/workbenchParams.js";
-import { useWorkbenchAssets } from "../components/workbench/useWorkbenchAssets.js";
+import { useWorkbenchAssets } from "../shared/workbench/useWorkbenchAssets.js";
 
 function readLocal(key, fallback) {
   try {

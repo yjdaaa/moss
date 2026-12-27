@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Play, Square, Check, FlaskConical, Trash2, Download, Copy, RefreshCw, Volume2 } from "lucide-react";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { SaveBar, useVoiceDirty } from "../../../components/VoiceLayout.jsx";
+import { SaveBar, useVoiceDirty } from "../../../ui/VoiceLayout.jsx";
 import {
   colabBridgeDefaultOpen,
   colabSavePayload,

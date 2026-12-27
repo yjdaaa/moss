@@ -923,14 +923,14 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
   const registration = readPageSource("shared/device/useRegistration.js");
   assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
-  const monitor = readPageSource("components/workbench/WorkbenchMonitorCard.jsx");
+  const monitor = readPageSource("shared/workbench/WorkbenchMonitorCard.jsx");
   const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
   assert.match(panel, /connectionStatus=\{connectionStatus\}/, "工作台要把连接状态交给对位面板");
   const drawSend = readPageSource("features/draw/DrawSendCard.jsx");
   const drawReg = drawSend.slice(drawSend.indexOf("registration={canActOnWorkflow ? {"), drawSend.indexOf("} : null} />"));
   assert.match(drawReg, /\n\s+connectionStatus,/, "画板要把连接状态交给对位面板");
   assert.match(drawReg, /disabled: busy \|\| previewStale \|\| jobActive \|\| externalBusy,/);
-  const aiPreview = readPageSource("components/AiPreviewCenter.jsx");
+  const aiPreview = readPageSource("app/AiPreviewCenter.jsx");
   assert.equal((aiPreview.match(/= connectedElsewhereMessage\(liveConn\.label\);/g) || []).length, 3, "AI 预览开刻一次、走边框确认前后各一次");
 });
 

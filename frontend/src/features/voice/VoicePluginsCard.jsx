@@ -2,7 +2,7 @@ import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
 import { showConfirm } from "../../ui/appDialog.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
-import { useVoiceDirty } from "../../components/VoiceLayout.jsx";
+import { useVoiceDirty } from "../../ui/VoiceLayout.jsx";
 
 const browserUtcOffsetMinutes = () => {
   const offset = -new Date().getTimezoneOffset();

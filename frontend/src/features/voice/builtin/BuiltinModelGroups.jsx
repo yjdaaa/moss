@@ -18,7 +18,7 @@ import { showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { chainSamples, saveTests } from "../../../shared/ai/modelTestHistory.js";
 import { ModelTestHistory } from "./ModelTestHistory.jsx";
-import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import {
   MIX_SECTIONS,
   builtinSectionSourceView,
@@ -42,7 +42,7 @@ import { focusLocalModel, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 import { BuiltinModelGroup, focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
-import { useMenuEscape } from "../../../components/useMenuEscape.js";
+import { useMenuEscape } from "../../../ui/useMenuEscape.js";
 
 const NODE_ICONS = {
   vad: Activity,

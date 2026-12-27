@@ -19,8 +19,8 @@ import {
   Settings2,
 } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, postJson } from "../api/client.js";
-import { DraftNumberInput } from "../components/DraftNumberInput.jsx";
-import { FoldHeader } from "../components/FoldHeader.jsx";
+import { DraftNumberInput } from "../ui/DraftNumberInput.jsx";
+import { FoldHeader } from "../ui/FoldHeader.jsx";
 import { readFoldOpen, writeFoldOpen } from "../shared/lib/foldState.js";
 import { TwinStage3D } from "../features/twin/TwinStage3D.jsx";
 import { parseGcodeAsync } from "../twin/gcodeWorkerClient.js";

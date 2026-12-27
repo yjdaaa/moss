@@ -18,7 +18,7 @@ import { useBurnArt } from "../../materials/useBurnArt.js";
 import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../shared/device/registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { Button, CardBlock, Disclosure, Group, ProgressBar, Row, Switch, Warn } from "../../ui/index.js";
-import { OriginBadge } from "../../components/OriginBadge.jsx";
+import { OriginBadge } from "../../ui/OriginBadge.jsx";
 import { PreviewImage } from "./PreviewImage.jsx";
 
 const JOG_FOLD = "draw-head-jog";

@@ -8,7 +8,7 @@ import {
   SETTINGS_GROUPS, savedNoteText, settingsGroupPayload, settingsSaveEffect, toolStatText, toolSwitchPayload, voiceErrorText,
 } from "../../shared/voice/voiceState.js";
 import { useVoiceRuntime } from "./VoiceRuntimeProvider.jsx";
-import { useVoiceLeaveGuard } from "./voiceLeave.js";
+import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 
 export function ModePage({ go }) {
   const { mode, busy, switchMode } = useVoiceRuntime();

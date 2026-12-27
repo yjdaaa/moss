@@ -102,7 +102,7 @@ test("结果说明：取自材料库的设置与工时校准都写明", () => {
 });
 
 test("填充面板：来自材料库提示与保存按钮", async () => {
-  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/shared/engrave/components/FillOptionsPanel.jsx");
     const render = (props) =>
       renderToStaticMarkup(
         React.createElement(FillOptionsPanel, { idPrefix: "wb", settings: DEFAULT_FILL_SETTINGS, onChange: () => {}, ...props }),

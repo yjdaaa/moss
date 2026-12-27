@@ -57,7 +57,7 @@ test("small controls and scrolling cards do not stack backdrop-filter layers and
   assert.doesNotMatch(ruleBody(base, ".cyber-noise-overlay"), /feTurbulence|mix-blend-mode/, "噪点层不得使用实时 SVG 滤镜或 overlay 混合模式");
 
   // MossEye 将呼吸光晕、离线 z 漂浮与逐帧切换挂在 HTML <span> 层上，避免 SVG 子节点变换触发主线程重排
-  const eyeSrc = fs.readFileSync(path.join(SRC_DIR, "components/MossEye.jsx"), "utf8");
+  const eyeSrc = fs.readFileSync(path.join(SRC_DIR, "ui/MossEye.jsx"), "utf8");
   assert.match(eyeSrc, /<span className="moss-eye-halo"\s*\/>/);
   assert.match(eyeSrc, /<span className="moss-eye-z-layer">/);
   assert.doesNotMatch(eyeSrc, /<circle className="moss-eye-halo"/);

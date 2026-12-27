@@ -4,8 +4,8 @@ import "../../styles.css";
 import "../index.css";
 import "./gallery.css";
 import { installPhoneLayout } from "../../shared/lib/phoneLayout.js";
-import { AppDialogHost } from "../../components/AppDialog.jsx";
-import { DialogEstop } from "../../components/DialogEstop.jsx";
+import { AppDialogHost } from "../AppDialog.jsx";
+import { DialogEstop } from "../../app/DialogEstop.jsx";
 import { GalleryApp } from "./GalleryApp.jsx";
 
 if (!import.meta.env.DEV) {

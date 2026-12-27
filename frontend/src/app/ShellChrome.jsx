@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { Cpu, Home, Layers, PenTool, Settings } from "lucide-react";
 import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
-import { MossEye } from "../components/MossEye.jsx";
+import { MossEye } from "../ui/MossEye.jsx";
 import { formatDryRunBannerText } from "../shared/device/laserBenchPrompt.js";
 import { externalMachineBusyReason, hardwarePillView, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { globalEyeSensorView } from "../shared/voice/voiceState.js";

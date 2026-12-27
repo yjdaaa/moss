@@ -1,5 +1,6 @@
-import { focusVoiceGroup, gotoVoiceGroup } from "../../../components/VoiceLayout.jsx";
+import { focusVoiceGroup, gotoVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { isFoldedLocalModel, restartEffect } from "../../../shared/voice/voiceState.js";
+import { FEEDBACK_IDLE_TEXT } from "../../../shared/ai/components/JevSettingsSection.jsx";
 
 /** 跳到“模型”标签顶部链路栏某一栏的下拉框（n213：来源只在那里选用，其他位置给跳转）。 */
 function focusMixSelect(key) {
@@ -11,9 +12,6 @@ function voiceIdleReason(status) {
   if (!status?.running) return "内置语音服务没在运行，启动后才会用到";
   return status.mode === "echo" ? "语音服务在回声模式，识别、大模型和合成都配好后才会用到" : "";
 }
-
-/** 加工反馈开关关着时，选好的模型只算“已选用”。 */
-const FEEDBACK_IDLE_TEXT = "加工反馈没开启，开启后才会用到";
 
 const TONE_CLASS = { ok: "ob-pill--ok", info: "ob-pill--info", warn: "ob-pill--warn", bad: "ob-pill--bad", off: "ob-pill--off" };
 const LAYA_HINT_CLASS = { ok: "voice-hint--ok", warn: "voice-hint--warn", bad: "voice-hint--bad" };

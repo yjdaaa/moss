@@ -465,9 +465,9 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
   assert.match(shellSrc, /<MakeSheet[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
   assert.match(shellSrc, /<ApprovalCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
   assert.match(shellSrc, /<AiPreviewCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
-  const aiPreviewSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/AiPreviewCenter.jsx"), "utf8");
+  const aiPreviewSrc = readFileSync(path.join(FRONTEND_ROOT, "src/app/AiPreviewCenter.jsx"), "utf8");
   assert.match(aiPreviewSrc, /id="ai-preview-dry-run-notice"/);
-  const approvalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ApprovalCenter.jsx"), "utf8");
+  const approvalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSrc, /id="approval-dry-run-notice"/);
   const regSrc = readFileSync(path.join(FRONTEND_ROOT, "src/shared/device/useRegistration.js"), "utf8");
   assert.match(regSrc, /空跑模式已拦截出光/);

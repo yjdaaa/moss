@@ -3,7 +3,7 @@ import { Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../../shared/voice/voiceState.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { VoiceGroup, useVoiceSurfaceVisible } from "../../components/VoiceLayout.jsx";
+import { VoiceGroup, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 import { MCP_POLICIES, mcpForm, mcpFormError, mcpSavePayload, mcpConfirmation, mcpConnectionText } from "./voiceMcpState.js";
 
 const time = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false }) : "未调用";

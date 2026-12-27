@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { firmwareDeliveryView } from "../../shared/voice/voiceState.js";
-import { useVoiceSurfaceVisible } from "../../components/VoiceLayout.jsx";
+import { useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 
 // NV17 固件 OTA（2026-10-15 用户决定：逐台确认推送）。导入自己编译的 ESP32 应用固件；
 // 设备下次检查更新时自动下载刷写，上报新版本后才算升级完成。

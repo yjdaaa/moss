@@ -9,8 +9,8 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
-import { MaterialModal } from "../components/MaterialModal.jsx";
-import { FoldHeader } from "../components/FoldHeader.jsx";
+import { MaterialModal } from "../shared/materials/MaterialModal.jsx";
+import { FoldHeader } from "../ui/FoldHeader.jsx";
 import { CalibrationWizard } from "../features/materials/CalibrationWizard.jsx";
 import { readWizardState, writeWizardState } from "../features/materials/calibrationWizard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";

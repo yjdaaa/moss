@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Layers, X } from "lucide-react";
-import { isTopmostModalBackdrop } from "../../../components/AppDialog.jsx";
-import { useModalFocusTrap } from "../../../components/useModalFocusTrap.js";
+import { isTopmostModalBackdrop } from "../../../ui/AppDialog.jsx";
+import { useModalFocusTrap } from "../../../ui/useModalFocusTrap.js";
 
 /** 主按钮写明这次存到哪里，选项变了跟着变。 */
 const CONFIRM_TEXT = { machine: "保存到这台机器", library: "保存到材料库", both: "两边都保存" };

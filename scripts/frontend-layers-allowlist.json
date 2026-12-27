@@ -5,18 +5,5 @@
     "shared 禁止引用 features/** 或 app/**",
     "features/** 禁止引用 app/**（含 pages/**、main.jsx）"
   ],
-  "entries": [
-    {
-      "from": "frontend/src/features/home/LegacyWorkbenchView.jsx",
-      "to": "frontend/src/pages/HomePage.jsx",
-      "rule": "feature-to-app",
-      "reason": "过渡期旧工作台桥接视图临时复用 HomePage，待瘦身拆出共享壳后移除"
-    },
-    {
-      "from": "frontend/src/features/settings/SettingsHome.jsx",
-      "to": "frontend/src/features/voice/voiceLeave.js",
-      "rule": "cross-feature",
-      "reason": "设置页既有跨功能引用语音离开守卫，待下沉至 shared/ 后移除"
-    }
-  ]
+  "entries": []
 }

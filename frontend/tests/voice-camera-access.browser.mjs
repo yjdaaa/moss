@@ -108,7 +108,7 @@ async function open({ cameras = {}, webDevices = [web("w-c920", "Logitech C920")
     const h = React.createElement;
     const { default: CameraPage } = await import("/src/pages/CameraPage.jsx").then((m) => ({ default: m.default || m.CameraPage }));
     const { default: VoiceVisionCard } = await import("/src/features/voice/VoiceVisionCard.jsx");
-    const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
+    const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
     const { useVoiceNavigation } = await import("/src/features/voice/useVoiceNavigation.js");
     function App() {
       const [route, setRoute] = React.useState("/camera");

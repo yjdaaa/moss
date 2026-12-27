@@ -254,6 +254,10 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.equal(planFinish(["frontend/src/shared/device/useRegistration.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/shared/engrave/drawConnection.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/shared/engrave/engraveRoute.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/engrave/components/RegistrationPanel.jsx"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/app/ApprovalCenter.jsx"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/app/JobProgressDock.jsx"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/app/AppShell.jsx"]).e2e, false);
   assert.equal(planFinish(["frontend/src/globalEstop.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/deviceConnection.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/api/client.js"]).e2e, true);

@@ -15,7 +15,7 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
-import { VoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { VoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 
 const ENGINES = {
   index_tts: "IndexTTS 2.5",

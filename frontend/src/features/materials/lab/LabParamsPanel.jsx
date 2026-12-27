@@ -2,8 +2,8 @@ import React from "react";
 import { RotateCcw, Save, Settings2, Trash2 } from "lucide-react";
 import { buildMaterialDualRows } from "../../../shared/materials/machineMaterials.js";
 import { LIBRARY_NOT_READY_REASON, formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../materialLabState.js";
-import { DraftNumberInput } from "../../../components/DraftNumberInput.jsx";
-import { FoldHeader } from "../../../components/FoldHeader.jsx";
+import { DraftNumberInput } from "../../../ui/DraftNumberInput.jsx";
+import { FoldHeader } from "../../../ui/FoldHeader.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";
 
 /** 材料实验室 ② 材料参数：模式切换、参数编辑、管理材料与保存到材料库。原样搬自 pages/MaterialLabPage.jsx（2026-11-16 按职责拆分） */

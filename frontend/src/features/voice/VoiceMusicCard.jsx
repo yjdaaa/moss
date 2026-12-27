@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { FolderOpen } from "lucide-react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
-import { SaveBar, VoiceGroup } from "../../components/VoiceLayout.jsx";
+import { SaveBar, VoiceGroup } from "../../ui/VoiceLayout.jsx";
 import { musicDirPlaceholder } from "../../shared/lib/platform.js";
 
 const EMPTY = { enabled: false, directory: "" };

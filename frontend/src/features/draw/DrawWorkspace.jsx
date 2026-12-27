@@ -4,7 +4,7 @@ import { Button, Group, LinkButton, Row, Sheet, Warn } from "../../ui/index.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { DrawMaterialCard } from "./DrawMaterialCard.jsx";
 import { DrawSendCard, DrawSendFooter } from "./DrawSendCard.jsx";
-import { OriginBadge } from "../../components/OriginBadge.jsx";
+import { OriginBadge } from "../../ui/OriginBadge.jsx";
 import { ORIGIN_LABELS, drawOriginKind, drawSizeText, drawTimeText } from "./drawFormat.js";
 import { DrawStyle, ShapeChoices } from "./DrawTools.jsx";
 

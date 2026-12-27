@@ -1865,11 +1865,11 @@ try {
       const { useState } = React;
       const { refreshDesktopSession } = await import("/src/shared/api/authSession.js");
       await refreshDesktopSession();
-      const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
+      const { InlineSlotConfigurator } = await import("/src/shared/ai/components/InlineSlotConfigurator.jsx");
       const { BuiltinModelGroup } = await import("/src/features/voice/builtin/BuiltinModelGroup.jsx");
       const { SettingsHome } = await import("/src/features/settings/SettingsHome.jsx");
-      const { CloseConfirmModal } = await import("/src/components/CloseConfirmModal.jsx");
-      const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
+      const { CloseConfirmModal } = await import("/src/app/CloseConfirmModal.jsx");
+      const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
 
       function HostHarness() {
         const [closeVisible, setCloseVisible] = useState(false);
@@ -2589,10 +2589,10 @@ try {
   aggPage.on("pageerror", (err) => aggErrors.push(err.message));
   try {
     await registerFixtureMount(aggPage, async ({ React, createRoot, rootEl }) => {
-      const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
-      const { KeyManagerDrawer } = await import("/src/components/ai/KeyManagerDrawer.jsx");
+      const { InlineSlotConfigurator } = await import("/src/shared/ai/components/InlineSlotConfigurator.jsx");
+      const { KeyManagerDrawer } = await import("/src/shared/ai/components/KeyManagerDrawer.jsx");
       const { openKeyManagerDrawer } = await import("/src/shared/ai/aiRegistryStore.js");
-      const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
+      const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
       createRoot(rootEl).render(
         React.createElement(
           "main",

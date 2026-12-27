@@ -21,9 +21,10 @@ function makeMemoryCheck(fileMap, allowlist = { schema_version: 1, entries: [] }
   });
 }
 
-test("当前仓库通过前端单向引用层级检查", () => {
+test("当前仓库通过前端单向引用层级检查且既有反向引用白名单已清零", () => {
   const res = checkFrontendLayers();
   assert.deepEqual(res.violations, []);
+  assert.equal(res.allowed.length, 0, "全前端反向引用待清白名单应保持 0 条");
   assert.ok(res.stats.scannedFiles > 200, "应扫描全部 frontend/src JS/JSX 文件");
 });
 
@@ -141,19 +142,27 @@ test("拦截三类禁止方向：features/a -> features/b、shared -> features/a
   ]);
 });
 
-test("允许正向单向引用、同层互引、过渡期 shared -> legacy-* 与 ui/gallery 豁免", () => {
+test("允许正向单向引用、同层互引与 ui/gallery 豁免，禁止在顶层或已废弃 components/ 放回文件", () => {
   const res = makeMemoryCheck({
     "frontend/src/main.jsx": `import { AppShell } from "./app/AppShell.jsx";\n`,
     "frontend/src/app/AppShell.jsx": `import { Draw } from "../features/draw/Draw.jsx";\nimport { Button } from "../ui/Button.jsx";\n`,
     "frontend/src/features/draw/Draw.jsx": `import { fmt } from "./fmt.js";\nimport { Button } from "../../ui/Button.jsx";\n`,
     "frontend/src/features/draw/fmt.js": `export const fmt = () => "";\n`,
-    "frontend/src/ui/Button.jsx": `import { auth } from "../authSession.js";\nimport { trap } from "../components/trap.js";\nexport const Button = () => null;\n`,
-    "frontend/src/authSession.js": `export const auth = {};\n`,
-    "frontend/src/components/trap.js": `export const trap = () => {};\n`,
+    "frontend/src/ui/Button.jsx": `import { auth } from "../shared/api/authSession.js";\nimport { trap } from "./useModalFocusTrap.js";\nexport const Button = () => [auth, trap];\n`,
+    "frontend/src/shared/api/authSession.js": `export const auth = {};\n`,
+    "frontend/src/ui/useModalFocusTrap.js": `export const trap = () => {};\n`,
     // ui/gallery 样张页引用 features 与 app 必须豁免
     "frontend/src/ui/gallery/GalleryApp.jsx": `import { Draw } from "../../features/draw/Draw.jsx";\nimport { AppShell } from "../../app/AppShell.jsx";\n`,
   });
   assert.deepEqual(res.violations, []);
+
+  // 已清空的 frontend/src/ 顶层散文件与 frontend/src/components/ 严禁回流
+  const legacyRes = makeMemoryCheck({
+    "frontend/src/strayUtil.js": `export const x = 1;\n`,
+    "frontend/src/components/OldModal.jsx": `export const OldModal = () => null;\n`,
+  });
+  assert.equal(legacyRes.violations.length, 2);
+  assert.ok(legacyRes.violations.every((v) => v.rule === "legacy-placement"));
 });
 
 test("白名单自动收敛：既有反向引用放行，消除后过期白名单条目必报错提醒清理", () => {

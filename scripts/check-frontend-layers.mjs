@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // 前端单向引用层级门禁：
-//   允许方向：app -> features -> shared（以及各层内部互引；过渡期放行 legacy-root / legacy-components）
+//   允许方向：app -> features -> shared（以及各层内部互引）
 //   禁止方向：
 //     1. features/<A> 禁止引用 features/<B>（A !== B）
 //     2. shared 禁止引用 features/** 或 app/**
 //     3. features/** 禁止引用 app/**（含 pages/**、main.jsx）
-//   既有反向引用登记在 scripts/frontend-layers-allowlist.json，清一条删一条、绝不允许新增一条；
+//     4. 禁止在 frontend/src/ 顶层（除 main.jsx）或已清空的 frontend/src/components/ 放置新源码文件
+//   既有反向引用登记在 scripts/frontend-layers-allowlist.json（现已清零），清一条删一条、绝不允许新增一条；
 //   忽略 frontend/src/ui/gallery/** 样张页与第三方 npm 包。
 // 用法：
 //   node scripts/check-frontend-layers.mjs
@@ -518,6 +519,17 @@ function scanFrontendEdges({ root = REPO_ROOT, files = null, readFile = null } =
         from: fromPath,
         rule: "unknown-layer",
         reason: "frontend/src/features/ 下禁止散放顶层文件，请归入具体功能域子目录 frontend/src/features/<域>/",
+      });
+      continue;
+    }
+    if (fromLayer.layer === "legacy-root" || fromLayer.layer === "legacy-components") {
+      unknownLayerViolations.push({
+        from: fromPath,
+        rule: "legacy-placement",
+        reason:
+          fromLayer.layer === "legacy-root"
+            ? "禁止在 frontend/src/ 顶层散放源码文件（仅保留 main.jsx），请归入 app/、features/<域>/、shared/ 或 ui/"
+            : "frontend/src/components/ 已清空废弃，禁止再放回文件；请归入 app/、features/<域>/、shared/ 或 ui/",
       });
       continue;
     }

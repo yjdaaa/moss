@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
-const PART_DIRS = ["components/workbench", "features/draw", "features/materials/lab"].map(
+const PART_DIRS = ["shared/workbench", "features/draw", "features/materials/lab"].map(
   (dir) => path.join(SRC_ROOT, dir) + path.sep,
 );
 

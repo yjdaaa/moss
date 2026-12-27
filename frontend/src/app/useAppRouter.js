@@ -1,4 +1,4 @@
-import { allowVoiceLeave, voiceLeavePending } from "../features/voice/voiceLeave.js";
+import { allowVoiceLeave, voiceLeavePending } from "../shared/voice/voiceLeave.js";
 import { isModelPage } from "../features/voice/voiceRoutes.js";
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { closeTopLayer } from "./backNavigation.js";

@@ -5,7 +5,7 @@ import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import { unwrapImportedMaterialLibrary } from "./materialLabState.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { exportFile } from "../../shared/lib/saveFile.js";
-import { buildMaterialDeletePayload } from "./materialPayloads.js";
+import { buildMaterialDeletePayload } from "../../shared/materials/materialPayloads.js";
 
 /**
  * 对比当前材料库与待导入材料库，给出将新增、更新与替换移除的材料名清单。

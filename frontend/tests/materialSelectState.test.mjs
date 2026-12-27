@@ -564,7 +564,7 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
     MaterialModal,
     buildMaterialSavePayload,
     isSurfaceOnlyModalData,
-  } = await ssrLoadModule("/src/components/MaterialModal.jsx");
+  } = await ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
 
     assert.equal(typeof isSurfaceOnlyModalData, "function");
     const surfaceInitial = {

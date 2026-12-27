@@ -456,7 +456,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     const {
       CardReadControlsView,
       CardReadResultView,
-    } = await server.ssrLoadModule("/src/components/ai/CardReadCard.jsx");
+    } = await server.ssrLoadModule("/src/features/materials/CardReadCard.jsx");
 
     // 1) AI 中心页：拍照读卡卡片排在综合测试卡卡片下面，空态提示先烧一张综合测试卡
     const pageHtml = renderToStaticMarkup(
@@ -667,7 +667,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     assert.match(overrideHtml, /id="ai-card-read-photo-unmet"[\s\S]*?整体偏浅，建议加大功率或降低速度重烧/);
 
     // 4) 安全守卫：拍照读卡组件与 hook 绝不调用发送或生成接口、不把照片参数同步进通用库
-    const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
+    const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/CardReadCard.jsx"), "utf8");
     const cardReadHookSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useCardReading.js"), "utf8");
     const cardReadLogicSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/cardRead.js"), "utf8");
     for (const [label, src] of [["CardReadCard", cardReadSrc], ["useCardReading", cardReadHookSrc]]) {

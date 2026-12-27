@@ -8,7 +8,7 @@ import {
   deviceBenchBadge, formatPreviewDeliveryNotice,
 } from "../../shared/voice/voiceState.js";
 import { useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
-import { useVoiceLeaveGuard } from "./voiceLeave.js";
+import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 
 export function DevicesPage({ go }) {
   const builtin = useVoiceBuiltin();

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { ShieldCheck, ShieldOff, Trash2, Pencil, Check, X } from "lucide-react";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { VoiceGroup, gotoVoiceGroup } from "../../../components/VoiceLayout.jsx";
+import { VoiceGroup, gotoVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import {
   AUTO_ALLOW_DEVICES_CONFIRM_OPTIONS,
   AUTO_ALLOW_DEVICES_CONFIRM_TEXT,

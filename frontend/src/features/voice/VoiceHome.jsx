@@ -1,9 +1,9 @@
 import React, { useState } from "react";
 import { CircleHelp, FolderOpen, Globe, House, Volume2 } from "lucide-react";
-import { MossEye } from "../../components/MossEye.jsx";
+import { MossEye } from "../../ui/MossEye.jsx";
 import { BuiltinModelGroups, BuiltinJevModelGroup, ExperienceGroup, LocalModelsGroup, ManagedCloneGroup } from "./VoiceBuiltinCard.jsx";
 import VoiceVisionCard from "./VoiceVisionCard.jsx";
-import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
+import { JevSettingsSection } from "../../shared/ai/components/JevSettingsSection.jsx";
 import { Button, Disclosure, Group, Row, Switch, Tile } from "../../ui/index.js";
 import { builtinDeviceView, builtinSetupChecklist, dismissVoiceHint, managedCloneLoadNotice, mossEyeTwinView, readDismissedVoiceHints, voiceDeviceHint, voiceTopbarTodo } from "../../shared/voice/voiceState.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";

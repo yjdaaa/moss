@@ -9,8 +9,8 @@ try {
 
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
     const { useState } = React;
-    const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
-    const { VoiceDeviceAllowModal } = await import("/src/components/VoiceDeviceAllowModal.jsx");
+    const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
+    const { VoiceDeviceAllowModal } = await import("/src/app/VoiceDeviceAllowModal.jsx");
 
     function Harness() {
       const [open, setOpen] = useState(false);

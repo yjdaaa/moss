@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Download, Trash2, Volume2, X } from "lucide-react";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { SaveBar, VoiceGroup, focusVoiceGroup, setVoiceGroupOpen } from "../../../components/VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup, setVoiceGroupOpen } from "../../../ui/VoiceLayout.jsx";
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
 import { canEnableAfterDownload, downloadAndEnable, liveModel } from "./enableAfterDownload.jsx";
 import {

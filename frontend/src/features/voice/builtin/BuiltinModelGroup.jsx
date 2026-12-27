@@ -17,8 +17,8 @@ import {
   voiceBindingReady,
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
-import { InlineSlotConfigurator } from "../../../components/ai/InlineSlotConfigurator.jsx";
-import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
+import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import { DashscopeCloneCard } from "./DashscopeCloneCard.jsx";
 import { DownloadProgress, EnableStoppedNote, canEnableAfterDownload, downloadAndEnable, waitingEnable } from "./enableAfterDownload.jsx";
 import { voiceIdleReason } from "./shared.js";

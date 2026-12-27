@@ -3,7 +3,7 @@ import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../../shared/voice/voiceState.js";
 import { pushWakeWordToDevice, setWakeDraftPending, useWakeWithScreen } from "./builtin/devicePush.js";
-import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../../components/VoiceLayout.jsx";
+import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 
 // n61 设备唤醒词（2026-11-06 用户决定：唤醒词改为 MOSS，并能在设置里修改）。
 // 唤醒词由小智设备自己识别；MOSS 生成资源包，逐台确认后让设备重启、自己下载写入资源分区。

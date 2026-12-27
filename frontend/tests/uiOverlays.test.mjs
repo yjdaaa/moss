@@ -70,15 +70,15 @@ test("modalStack 统一识别旧弹窗与新 data-modal-layer，并正确比较�
 });
 
 test("三处最顶层判断源码均已接入 data-modal-layer", () => {
-  const inlineSrc = readFileSync(path.join(SRC_DIR, "components/ai/InlineSlotConfigurator.jsx"), "utf8");
+  const inlineSrc = readFileSync(path.join(SRC_DIR, "shared/ai/components/InlineSlotConfigurator.jsx"), "utf8");
   const drawSrc = readFileSync(path.join(SRC_DIR, "features/draw/DrawWorkspace.jsx"), "utf8");
   const backSrc = readFileSync(path.join(SRC_DIR, "app/backNavigation.js"), "utf8");
-  const menuEscSrc = readFileSync(path.join(SRC_DIR, "components/useMenuEscape.js"), "utf8");
+  const menuEscSrc = readFileSync(path.join(SRC_DIR, "ui/useMenuEscape.js"), "utf8");
   assert.match(inlineSrc, /\[data-modal-layer\]/);
   assert.match(drawSrc, /<Sheet key=\{panel\}/);
   assert.doesNotMatch(backSrc, /draw-drawer/);
   assert.match(backSrc, /ui\/modalStack\.js/);
-  assert.match(menuEscSrc, /ui\/modalStack\.js/);
+  assert.match(menuEscSrc, /\.\/modalStack\.js/);
 });
 
 test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时不可关 / 按急停收起", async () => {
@@ -128,7 +128,7 @@ test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时�
   assert.match(sheetSrc, /if \(!open \|\| !abandonOnEstop\) return undefined;/);
   assert.match(sheetSrc, /initialFocusRef:\s*initialFocusRef \|\| dialogRef/);
 
-  const { resolveModalTabWrap } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
+  const { resolveModalTabWrap } = await server.ssrLoadModule("/src/ui/useModalFocusTrap.js");
   const btnFirst = { id: "first" };
   const btnLast = { id: "last" };
   const fakeSheetDialog = {
@@ -199,7 +199,7 @@ test("appDialog 新能力：清单、警告条、勾选后才能确认，未勾�
     showConfirm,
     subscribe,
   } = await server.ssrLoadModule("/src/ui/appDialog.js");
-  const { AppDialogHost } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
+  const { AppDialogHost } = await server.ssrLoadModule("/src/ui/AppDialog.jsx");
 
   resetDialogs();
   const unsubscribe = subscribe(() => {});

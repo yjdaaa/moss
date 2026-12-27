@@ -26,7 +26,7 @@ import {
 } from "../../shared/lib/appUpdate.js";
 import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../../shared/api/authSession.js";
 import { ExportSettingsSection } from "./ExportSettingsSection.jsx";
-import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
+import { JevSettingsSection } from "../../shared/ai/components/JevSettingsSection.jsx";
 import { PhoneLinkSection } from "./PhoneLinkSection.jsx";
 import { ProcessTraceSection } from "./ProcessTraceSection.jsx";
 import { shouldShowExportSettings } from "../../shared/lib/exportSettings.js";
@@ -34,7 +34,7 @@ import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { trayActionCopy } from "../../shared/lib/platform.js";
 import { useHasAuthToken } from "./useHasAuthToken.js";
 import { preferencesShowJev } from "../../shared/voice/voiceState.js";
-import { useVoiceLeaveGuard } from "../voice/voiceLeave.js";
+import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 import {
   Button,
   CardBlock,

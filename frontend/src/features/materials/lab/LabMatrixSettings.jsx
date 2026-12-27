@@ -9,7 +9,7 @@ import {
   testTypeOptionsForMode,
   thicknessChipLabel,
 } from "../materialLabState.js";
-import { DraftNumberInput } from "../../../components/DraftNumberInput.jsx";
+import { DraftNumberInput } from "../../../ui/DraftNumberInput.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";
 
 /** 材料实验室 ③ 校准矩阵 · 标定条件：标题与模式、状态行、功率 / 速度区间、行列、测试类型与轴参数。原样搬自 pages/MaterialLabPage.jsx（2026-11-16 按职责拆分） */

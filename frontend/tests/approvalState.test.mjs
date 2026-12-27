@@ -230,7 +230,7 @@ test("N5：审批记录缺少 target.fields 时不退回读取当前界面连接
   );
 
   // 行为校验 + 源码守卫：useApprovalQueue 与 ApprovalCenter 均不得回退读取当前界面连接
-  const centerSrc = readFileSync(new URL("../src/components/ApprovalCenter.jsx", import.meta.url), "utf8");
+  const centerSrc = readFileSync(new URL("../src/app/ApprovalCenter.jsx", import.meta.url), "utf8");
   const queueSrc = readFileSync(new URL("../src/approvals/useApprovalQueue.js", import.meta.url), "utf8");
   assert.doesNotMatch(centerSrc, /readUnifiedConnection/, "ApprovalCenter 不得退回读取当前界面连接");
   assert.doesNotMatch(queueSrc, /readUnifiedConnection/, "useApprovalQueue 不得退回读取当前界面连接");

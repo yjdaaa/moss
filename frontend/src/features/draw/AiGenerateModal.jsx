@@ -12,9 +12,9 @@ import {
   drawAiReadiness,
 } from "./drawAiGenerate.js";
 import { useDrawAiGenerate } from "./useDrawAiGenerate.js";
-import { isTopmostModalBackdrop } from "../../components/AppDialog.jsx";
-import { useModalFocusTrap } from "../../components/useModalFocusTrap.js";
-import { InlineSlotConfigurator } from "../../components/ai/InlineSlotConfigurator.jsx";
+import { isTopmostModalBackdrop } from "../../ui/AppDialog.jsx";
+import { useModalFocusTrap } from "../../ui/useModalFocusTrap.js";
+import { InlineSlotConfigurator } from "../../shared/ai/components/InlineSlotConfigurator.jsx";
 
 const EMPTY_MODEL_DRAFT = Object.freeze({
   dirty: false,

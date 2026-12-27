@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { Download, RotateCcw, Target } from "lucide-react";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
-import { FillFields } from "../../components/FillFields.jsx";
-import RegistrationPanel from "../../components/RegistrationPanel.jsx";
+import { FillFields } from "../../shared/engrave/components/FillFields.jsx";
+import RegistrationPanel from "../../shared/engrave/components/RegistrationPanel.jsx";
 import {
   fillSettingsSummary,
   materialLayerHint,

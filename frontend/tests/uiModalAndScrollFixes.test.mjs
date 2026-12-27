@@ -83,14 +83,14 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
 
 test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖拽安全背景点击", () => {
   for (const rel of [
-    "components/DeviceConnectionModal.jsx",
-    "components/MaterialModal.jsx",
-    "components/AuthModal.jsx",
-    "components/CloseConfirmModal.jsx",
+    "app/DeviceConnectionModal.jsx",
+    "shared/materials/MaterialModal.jsx",
+    "app/AuthModal.jsx",
+    "app/CloseConfirmModal.jsx",
     "features/voice/LocalTtsVoicesModal.jsx",
-    "components/ApprovalCenter.jsx",
-    "components/AiPreviewCenter.jsx",
-    "components/VoiceDeviceAllowModal.jsx",
+    "app/ApprovalCenter.jsx",
+    "app/AiPreviewCenter.jsx",
+    "app/VoiceDeviceAllowModal.jsx",
   ]) {
     const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
     assert.match(src, /createPortal\(content,\s*document\.body\)/, `${rel} 须通过 createPortal 挂载到 document.body，逃逸 .main-content-viewport 层叠上下文`);
@@ -102,7 +102,7 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     assert.match(src, /aria-modal="true"/, `${rel} 对话框须标注 aria-modal="true"`);
   }
 
-  const selectSrc = fs.readFileSync(path.join(SRC_DIR, "components/ObsidianSelectHost.jsx"), "utf8");
+  const selectSrc = fs.readFileSync(path.join(SRC_DIR, "app/ObsidianSelectHost.jsx"), "utf8");
   assert.match(
     selectSrc,
     /createPortal\(popover,\s*document\.body\)/,
@@ -134,12 +134,12 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
 
 test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTopmostModalBackdrop 按真实层级栈判定", async () => {
   const server = await getViteSsrServer();
-  const { isTopmostModalBackdrop } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
-    const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
-    const { AuthModal } = await server.ssrLoadModule("/src/components/AuthModal.jsx");
-    const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
+  const { isTopmostModalBackdrop } = await server.ssrLoadModule("/src/ui/AppDialog.jsx");
+    const { MaterialModal } = await server.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+    const { AuthModal } = await server.ssrLoadModule("/src/app/AuthModal.jsx");
+    const { CloseConfirmModal } = await server.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
     const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
-    const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
+    const { DeviceConnectionModal } = await server.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
     const { LocalTtsVoicesModal } = await server.ssrLoadModule("/src/features/voice/LocalTtsVoicesModal.jsx");
 
     // 验证多层模态叠加时仅最顶层遮罩命中 isTopmostModalBackdrop
@@ -245,7 +245,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
       else delete globalThis.localStorage;
     }
 
-    const { buildSelectOptions } = await server.ssrLoadModule("/src/components/ObsidianSelectHost.jsx");
+    const { buildSelectOptions } = await server.ssrLoadModule("/src/app/ObsidianSelectHost.jsx");
     const parsedOpts = buildSelectOptions({
       options: [
         { value: "45", textContent: "45 · 晓北（女声）", disabled: false, parentElement: { tagName: "OPTGROUP", label: "中文普通话（推荐）" } },
@@ -274,7 +274,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
       stepPendingQueueDeviceId,
       voiceDeviceAllowHeading,
       writeDeviceAllowDraft,
-    } = await server.ssrLoadModule("/src/components/VoiceDeviceAllowModal.jsx");
+    } = await server.ssrLoadModule("/src/app/VoiceDeviceAllowModal.jsx");
     const { AUTO_ALLOW_DEVICES_CONFIRM_TEXT } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     const builtinDevicesSrc = fs.readFileSync(
       path.join(SRC_DIR, "features/voice/builtin/BuiltinDevicesPanel.jsx"),

@@ -521,7 +521,7 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
 
     authMod = await server.ssrLoadModule("/src/shared/api/authSession.js");
     const { AiGenerateModal } = await server.ssrLoadModule("/src/features/draw/AiGenerateModal.jsx");
-    const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
+    const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/shared/ai/components/InlineSlotConfigurator.jsx");
 
     // 1) 独立 moss-host serve 回环页：can_edit=true 但 hasDesktopSession()=false → 严格只读，不挂载 InlineSlotConfigurator
     authMod.clearDesktopSession();
@@ -645,7 +645,7 @@ test("JevSettingsSection 与 SettingsHome 接入原地选型与「模型与密�
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const server = await getViteSsrServer();
-  const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
+  const { JevSettingsSection } = await server.ssrLoadModule("/src/shared/ai/components/JevSettingsSection.jsx");
   const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
 
   const jevHtml = renderToStaticMarkup(React.createElement(JevSettingsSection, { frame: "settings" }));

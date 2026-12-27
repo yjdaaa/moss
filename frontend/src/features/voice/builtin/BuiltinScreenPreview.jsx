@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Bot, Satellite, Send, Sparkles } from "lucide-react";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { VoiceGroup, gotoVoiceGroup, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { VoiceGroup, gotoVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import {
   GOGGLE_BOT_POSES,
   SCREEN_CARD_STYLE_OPTIONS,

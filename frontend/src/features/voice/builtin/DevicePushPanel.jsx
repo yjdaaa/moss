@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { showAlert } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { screenPackDeviceView, voiceErrorText } from "../../../shared/voice/voiceState.js";
-import { useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import {
   FIRMWARE_OFFERED_TEXT,
   WAKE_DRAFT_PENDING_HINT,

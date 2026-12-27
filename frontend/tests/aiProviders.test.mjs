@@ -378,10 +378,10 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
   const server = await getViteSsrServer();
   const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule(
-    "/src/components/ai/InlineSlotConfigurator.jsx",
+    "/src/shared/ai/components/InlineSlotConfigurator.jsx",
   );
   const { KeyManagerDrawer } = await server.ssrLoadModule(
-    "/src/components/ai/KeyManagerDrawer.jsx",
+    "/src/shared/ai/components/KeyManagerDrawer.jsx",
   );
   ssrStore.resetAiRegistryStoreForTests();
   try {
@@ -494,7 +494,7 @@ test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百
   const server = await getViteSsrServer();
   const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule(
-    "/src/components/ai/InlineSlotConfigurator.jsx",
+    "/src/shared/ai/components/InlineSlotConfigurator.jsx",
   );
   ssrStore.resetAiRegistryStoreForTests();
   try {
@@ -983,8 +983,8 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
   // 2) Vite SSR 模块图内同步验证 InlineSlotConfigurator 与 KeyManagerDrawer 渲染契约
   const server = await getViteSsrServer();
   const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
-  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
-  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
+  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/shared/ai/components/InlineSlotConfigurator.jsx");
+  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/shared/ai/components/KeyManagerDrawer.jsx");
 
   ssrStore.resetAiRegistryStoreForTests();
   try {
@@ -1173,7 +1173,7 @@ test("aiRegistryStore：voice_sync pending 持续轮询、满 60 秒超时停轮
     // 3) SSR 验证 InlineSlotConfigurator 在超时态明确展示「立即刷新」按钮
     const server = await getViteSsrServer();
     const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
-    const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
+    const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/shared/ai/components/InlineSlotConfigurator.jsx");
     let ssrNow = 1_000;
     ssrStore.resetAiRegistryStoreForTests({ pollIntervalMs: 5, pollTimeoutMs: 60_000, now: () => ssrNow });
     const ssrUnsub = ssrStore.subscribeAiRegistry(() => {});
@@ -1642,8 +1642,8 @@ test("Batch 1C：slotModelMatch 兼容 public_catalog、inferModelMaker、format
 test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名消歧+抽屉目录摘要", async () => {
   const server = await getViteSsrServer();
   const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
-  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
-  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
+  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/shared/ai/components/InlineSlotConfigurator.jsx");
+  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/shared/ai/components/KeyManagerDrawer.jsx");
 
   const aggModels = [
     { id: "deepseek/deepseek-v3-2024-12-26", display_name: "DeepSeek V3", maker: "DeepSeek", family: "deepseek-v3", release_date: "2024-12-26", context_window: 131_072, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
@@ -1741,7 +1741,7 @@ test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名
     assert.match(unboundFirstOpenHtml, /data-compact-caps="思考"/, "紧凑胶囊直标核心思考能力短标");
     assert.doesNotMatch(unboundFirstOpenHtml, /data-model-id="deepseek\/deepseek-v3-2024-12-26"/, "默认每系最新应折叠旧快照");
 
-    const { ModelMakerGroups } = await server.ssrLoadModule("/src/components/ai/ModelMakerGroups.jsx");
+    const { ModelMakerGroups } = await server.ssrLoadModule("/src/shared/ai/components/ModelMakerGroups.jsx");
     const latestVisible = filterLatestPerFamily(partitionSlotModels("voice_llm", ssrStore.getAiRegistryState().snapshot.providers[0]).matched).visible;
     const allOpenGroupsHtml = renderToStaticMarkup(
       React.createElement(ModelMakerGroups, {
@@ -2043,7 +2043,7 @@ test("Batch 2C：model-catalog API 包装、aiRegistryStore 回退/开关/立即
     // 6) SSR 验证 KeyManagerDrawer 在在线已同步态与只读禁用态的精确渲染
     const server = await getViteSsrServer();
     const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
-    const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
+    const { KeyManagerDrawer } = await server.ssrLoadModule("/src/shared/ai/components/KeyManagerDrawer.jsx");
     ssrStore.resetAiRegistryStoreForTests();
     try {
       await ssrStore.refreshModelCatalogStatus({ force: true });
@@ -2493,8 +2493,8 @@ test("两层收起与先选后确认纯逻辑：-realtime/-filetrans 硬排除�
 test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlotConfigurator 本地/Colab runtimeOverride", async () => {
   const server = await getViteSsrServer();
   const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
-  const { ModelMakerGroups } = await server.ssrLoadModule("/src/components/ai/ModelMakerGroups.jsx");
-  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
+  const { ModelMakerGroups } = await server.ssrLoadModule("/src/shared/ai/components/ModelMakerGroups.jsx");
+  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/shared/ai/components/InlineSlotConfigurator.jsx");
 
   // 1) ModelMakerGroups：<=12 模型多出品方默认全展；手动收起含在用/待确认模型的组显摘要徽标；搜索强制展开
   const twoGroups = groupModelsByMaker([
@@ -2719,8 +2719,8 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
 
   const server = await getViteSsrServer();
   const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
-  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
-  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
+  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/shared/ai/components/InlineSlotConfigurator.jsx");
+  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/shared/ai/components/KeyManagerDrawer.jsx");
 
   const providerView = (view) => ({
     ok: true,

@@ -29,7 +29,7 @@ import {
 } from "../../ui/index.js";
 import { MaterialRecipeSheet } from "./MaterialRecipeSheet.jsx";
 import { buildDetailPurposeRows, sortedThicknessKeys } from "./materialHelpers.js";
-import { buildMaterialSavePayload } from "./materialPayloads.js";
+import { buildMaterialSavePayload } from "../../shared/materials/materialPayloads.js";
 import { useCurrentMachine } from "./useCurrentMachine.js";
 import { useMaterialLibrary } from "./useMaterialLibrary.js";
 import "./materials.css";

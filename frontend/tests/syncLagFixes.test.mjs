@@ -676,7 +676,7 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
   try {
     const [{ default: VoiceHomeApprovalCard }, { ApprovalCenter }, appDialog, authSession] = await Promise.all([
       server.ssrLoadModule("/src/features/voice/VoiceHomeApprovalCard.jsx"),
-      server.ssrLoadModule("/src/components/ApprovalCenter.jsx"),
+      server.ssrLoadModule("/src/app/ApprovalCenter.jsx"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
       server.ssrLoadModule("/src/shared/api/authSession.js"),
     ]);
@@ -808,7 +808,7 @@ test("D-3b: 严格模式切换广播事件，AiPreviewCenter 与 VoiceAgentCard�
     const [{ voiceApi }, { default: VoiceAgentCard }, { AiPreviewCenter }, authSession] = await Promise.all([
       server.ssrLoadModule("/src/shared/voice/voiceApi.js"),
       server.ssrLoadModule("/src/features/voice/VoiceAgentCard.jsx"),
-      server.ssrLoadModule("/src/components/AiPreviewCenter.jsx"),
+      server.ssrLoadModule("/src/app/AiPreviewCenter.jsx"),
       server.ssrLoadModule("/src/shared/api/authSession.js"),
     ]);
     await authSession.refreshDesktopSession();
@@ -969,7 +969,7 @@ test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，跟随加
 
   const cleanups = [];
   try {
-    const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
+    const { JevSettingsSection } = await server.ssrLoadModule("/src/shared/ai/components/JevSettingsSection.jsx");
     let surfaceVisible = true;
     const host = createHookHost(JevSettingsSection, { getSurfaceVisible: () => surfaceVisible });
     cleanups.push(() => host.unmount());
@@ -1240,8 +1240,8 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
       server.ssrLoadModule("/src/shared/engrave/useEngraveRoute.js"),
       server.ssrLoadModule("/src/shared/engrave/useTextOrigin.js"),
       server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx"),
-      server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx"),
-      server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx"),
+      server.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx"),
+      server.ssrLoadModule("/src/shared/workbench/WorkbenchTextTool.jsx"),
     ]);
 
     // 1. /api/system/info 轮询同步函数存在并广播变更
@@ -1531,7 +1531,7 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
     assert.match(strippedStatus, /按机器加速度 1000 mm\/s² 估算加减速/);
 
     // 2. 标定向导第 6 步点击清除校准记录 -> 派发 moss:time-calibration-changed，常驻工作台 hook 立即刷新工时说明
-    const { useWorkbenchAssets } = await server.ssrLoadModule("/src/components/workbench/useWorkbenchAssets.js");
+    const { useWorkbenchAssets } = await server.ssrLoadModule("/src/shared/workbench/useWorkbenchAssets.js");
     let wbAssets = null;
     function WbAssetsProbe() {
       wbAssets = useWorkbenchAssets({

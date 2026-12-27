@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { FolderOpen, RefreshCw, Trash2 } from "lucide-react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { VoiceGroup } from "../../components/VoiceLayout.jsx";
+import { VoiceGroup } from "../../ui/VoiceLayout.jsx";
 
 export function useKnowledge() {
   const [roots, setRoots] = useState([]);

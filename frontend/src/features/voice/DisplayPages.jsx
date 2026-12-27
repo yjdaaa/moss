@@ -10,7 +10,7 @@ import {
   SCREEN_CARD_STYLE_OPTIONS, screenPackDeviceView, WAKE_WORD_PRESETS,
 } from "../../shared/voice/voiceState.js";
 import { useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
-import { useVoiceLeaveGuard } from "./voiceLeave.js";
+import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 
 export function WakePage({ deviceId, go }) {
   const { draft, setDraft, saved, error, message, busy, withScreen, toPinyin, dirty, draftError,

@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { onEstopPressed } from "../shared/job/estopBus.js";
-import { useModalFocusTrap } from "../components/useModalFocusTrap.js";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { isEscapeKeyEvent, isTopmostModalBackdrop } from "./modalStack.js";
 import { IconButton, LinkButton } from "./controls/Button.jsx";
 

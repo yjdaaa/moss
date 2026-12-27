@@ -15,13 +15,13 @@ import {
   VoiceGroup,
   setVoiceGroupOpen,
   useVoiceSurfaceVisible,
-} from "../components/VoiceLayout.jsx";
+} from "../ui/VoiceLayout.jsx";
 import { AiBenchAssistantCard } from "../features/voice/VoiceBuiltinCard.jsx";
-import { MachineCheckupCard } from "../components/ai/MachineCheckupCard.jsx";
-import { TestCardCard } from "../components/ai/TestCardCard.jsx";
-import { CardReadCard } from "../components/ai/CardReadCard.jsx";
-import { HardwareAcceptanceCard } from "../components/ai/HardwareAcceptanceCard.jsx";
-import { AiTaskRecordsCard } from "../components/ai/AiTaskRecordsCard.jsx";
+import { MachineCheckupCard } from "../shared/ai/components/MachineCheckupCard.jsx";
+import { TestCardCard } from "../features/materials/TestCardCard.jsx";
+import { CardReadCard } from "../features/materials/CardReadCard.jsx";
+import { HardwareAcceptanceCard } from "../shared/ai/components/HardwareAcceptanceCard.jsx";
+import { AiTaskRecordsCard } from "../shared/ai/components/AiTaskRecordsCard.jsx";
 
 const NOOP_DIRTY_REPORT = () => {};
 

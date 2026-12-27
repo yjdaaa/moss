@@ -7,7 +7,7 @@ import { DEFAULT_FILL_SETTINGS } from "../src/shared/materials/fillOptions.js";
 
 // 2026-11-16：外框切割时显示“切割设置”，填充时显示按速度的扫描偏移表
 test("填充与走刀设置面板：切割设置只在外框切割时出现，偏移表随填充出现", async () => {
-  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/shared/engrave/components/FillOptionsPanel.jsx");
     const render = (props) =>
       renderToStaticMarkup(
         React.createElement(FillOptionsPanel, { idPrefix: "wb", settings: DEFAULT_FILL_SETTINGS, onChange: () => {}, ...props }),
@@ -51,7 +51,7 @@ test("填充与走刀设置面板：切割设置只在外框切割时出现，�
 });
 
 test("填充面板：沿轮廓填只留用得上的设置，自动选最快照常显示扫描设置", async () => {
-  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/shared/engrave/components/FillOptionsPanel.jsx");
   const render = (props) =>
     renderToStaticMarkup(
       React.createElement(FillOptionsPanel, { idPrefix: "wb", onChange: () => {}, ...props }),

@@ -6,7 +6,7 @@ import { ssrLoadModule } from "./_viteSsr.mjs";
 import { applyJobPoll, jobSafetyNotice } from "../src/shared/job/approvalJobMonitor.js";
 
 test("actual overlay keeps emergency control when polling fails or a backend terminal state is shown", async () => {
-  const { SendOverlay } = await ssrLoadModule("/src/components/SendOverlay.jsx");
+  const { SendOverlay } = await ssrLoadModule("/src/app/SendOverlay.jsx");
   let job = { id:"wf1", kind:"workflow", status:"sending", progress:null };
   for(let i=0;i<7;i++) job=applyJobPoll(job,"wf1","workflow",{ok:false});
   const view = (state) => renderToStaticMarkup(React.createElement(SendOverlay, {

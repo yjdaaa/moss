@@ -336,9 +336,9 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
 
   const homeSrc = readPageSource("pages/HomePage.jsx");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
-  const connModalSrc = readFileSync(new URL("../src/components/DeviceConnectionModal.jsx", import.meta.url), "utf8");
+  const connModalSrc = readFileSync(new URL("../src/app/DeviceConnectionModal.jsx", import.meta.url), "utf8");
   const labConnSrc = readFileSync(new URL("../src/features/materials/lab/LabConnectionBar.jsx", import.meta.url), "utf8");
-  const appDialogSrc = readFileSync(new URL("../src/components/AppDialog.jsx", import.meta.url), "utf8");
+  const appDialogSrc = readFileSync(new URL("../src/ui/AppDialog.jsx", import.meta.url), "utf8");
   // Colab 联动栏实现在 voice-builtin/ 下（2026-11-13 从 VoiceBuiltinCard.jsx 原样搬出）
   const voiceBuiltinSrc = readFileSync(new URL("../src/features/voice/builtin/ColabBridgeSection.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(homeSrc, /window\.prompt\b/, "工作台不得使用阻塞式 window.prompt");
@@ -385,7 +385,7 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   const framingHookSrc = readPageSource("engrave/useEngraveFraming.js");
   assert.match(sendHookSrc, /isApprovalRequiredResponse\(res\)/, "工作台发送与续雕必须拦截严格模式 202 待审批");
   assert.match(framingHookSrc, /isApprovalRequiredResponse\(res\)/, "工作台走边框必须拦截严格模式 202 待审批");
-  const aiPreviewSrc = readPageSource("components/AiPreviewCenter.jsx");
+  const aiPreviewSrc = readPageSource("app/AiPreviewCenter.jsx");
   assert.match(aiPreviewSrc, /isApprovalRequiredResponse\(res\)/, "AI 预览启动/走边框必须拦截严格模式 202 待审批");
 });
 
@@ -563,7 +563,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
 
   const ssrServer = await getViteSsrServer();
   const { WorkbenchMonitorCard } = await ssrServer.ssrLoadModule(
-      "/src/components/workbench/WorkbenchMonitorCard.jsx",
+      "/src/shared/workbench/WorkbenchMonitorCard.jsx",
     );
     const commonProps = {
       onNavigate: () => {},
@@ -729,7 +729,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
 
       // P0 懒加载回归：未提前下载 G-code 文本时，凭 artifacts.gcode_file 与 gcode_lines 仍可导出并显示总行数
       const { countNonEmptyLines, resolveArtifactGcodeLines } = await ssrServer.ssrLoadModule(
-        "/src/components/workbench/useWorkbenchAssets.js",
+        "/src/shared/workbench/useWorkbenchAssets.js",
       );
       assert.equal(countNonEmptyLines("G21\n\n  \nG1 X10\r\nM5"), 3);
       assert.equal(resolveArtifactGcodeLines({ gcode_lines: 720155 }), 720155);
@@ -746,7 +746,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
       assert.match(lazyExportHtml, /id="wb-btn-export-gcode"/);
       assert.doesNotMatch(lazyExportHtml, /id="wb-btn-export-gcode"[^>]*disabled/, "未拉取完整文本时只要有 gcode_file 仍应允许导出");
 
-      const { ConsoleDrawer } = await ssrServer.ssrLoadModule("/src/components/ConsoleDrawer.jsx");
+      const { ConsoleDrawer } = await ssrServer.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
       const lazyDrawerHtml = renderToStaticMarkup(
         React.createElement(ConsoleDrawer, {
           logs: [],

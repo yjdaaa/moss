@@ -7,22 +7,22 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { postJson } from "../api/client.js";
-import { MaterialModal } from "../components/MaterialModal.jsx";
-import { ConsoleDrawer } from "../components/ConsoleDrawer.jsx";
-import { FeedbackPanel } from "../components/FeedbackPanel.jsx";
+import { MaterialModal } from "../shared/materials/MaterialModal.jsx";
+import { ConsoleDrawer } from "../shared/workbench/ConsoleDrawer.jsx";
+import { FeedbackPanel } from "../shared/workbench/FeedbackPanel.jsx";
 import { showAlert } from "../ui/appDialog.js";
 import { pressEstop } from "../shared/job/usePageEstop.js";
-import { FoldHeader } from "../components/FoldHeader.jsx";
+import { FoldHeader } from "../ui/FoldHeader.jsx";
 import { writeMachineMotion } from "../shared/materials/fillOptions.js";
-import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
-import { WorkbenchLinkCard } from "../components/workbench/WorkbenchLinkCard.jsx";
-import { WorkbenchTextTool } from "../components/workbench/WorkbenchTextTool.jsx";
-import { WorkbenchRecentTasks } from "../components/workbench/WorkbenchRecentTasks.jsx";
-import { WorkbenchImageTool } from "../components/workbench/WorkbenchImageTool.jsx";
-import { WorkbenchGcodeTool } from "../components/workbench/WorkbenchGcodeTool.jsx";
-import { WorkbenchMaterialCard } from "../components/workbench/WorkbenchMaterialCard.jsx";
-import { WorkbenchMonitorCard } from "../components/workbench/WorkbenchMonitorCard.jsx";
-import { loadWorkbenchPreviewUrl } from "../components/workbench/useWorkbenchAssets.js";
+import { WbCard, WorkbenchCanvas } from "../shared/workbench/WorkbenchCanvas.jsx";
+import { WorkbenchLinkCard } from "../shared/workbench/WorkbenchLinkCard.jsx";
+import { WorkbenchTextTool } from "../shared/workbench/WorkbenchTextTool.jsx";
+import { WorkbenchRecentTasks } from "../shared/workbench/WorkbenchRecentTasks.jsx";
+import { WorkbenchImageTool } from "../shared/workbench/WorkbenchImageTool.jsx";
+import { WorkbenchGcodeTool } from "../shared/workbench/WorkbenchGcodeTool.jsx";
+import { WorkbenchMaterialCard } from "../shared/workbench/WorkbenchMaterialCard.jsx";
+import { WorkbenchMonitorCard } from "../shared/workbench/WorkbenchMonitorCard.jsx";
+import { loadWorkbenchPreviewUrl } from "../shared/workbench/useWorkbenchAssets.js";
 import { drawTargetLabel, drawTargetReady } from "../shared/engrave/drawConnection.js";
 import {
   DEVICE_LOG_EVENT,

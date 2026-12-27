@@ -113,7 +113,7 @@ test("读取雕刻路线：GET /api/engrave-route，读到新值时在本窗口�
 
 test("雕刻路线开关、工作台刻法与画板转图片界面", async () => {
   const server = await getViteSsrServer();
-  const { default: EngraveRouteSwitch } = await server.ssrLoadModule("/src/components/EngraveRouteSwitch.jsx");
+  const { default: EngraveRouteSwitch } = await server.ssrLoadModule("/src/shared/engrave/components/EngraveRouteSwitch.jsx");
     const sw = (props) => renderToStaticMarkup(React.createElement(EngraveRouteSwitch, { idPrefix: "wb", route: "vector", onChange: () => {}, ...props }));
     const vector = sw();
     assert.match(vector, /id="wb-engrave-route"/);
@@ -128,7 +128,7 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.equal((readOnly.match(/disabled=""/g) || []).length, 2, "连接电脑时两个选项都不可点");
     assert.match(readOnly, /只能查看雕刻路线/);
 
-    const { WorkbenchTextTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx");
+    const { WorkbenchTextTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchTextTool.jsx");
     const textTool = (props) => renderToStaticMarkup(React.createElement(WorkbenchTextTool, {
       textContent: "MOSS",
       setTextContent: () => {},
@@ -309,7 +309,7 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
     false,
     "独立 DrawDeviceCard 已合入画布底部连接条并删除",
   );
-  const monitor = read("components/workbench/WorkbenchMonitorCard.jsx");
+  const monitor = read("shared/workbench/WorkbenchMonitorCard.jsx");
   assert.doesNotMatch(monitor, />\s*(物理 SHA-256|刀路总行数)\s*</, "监视舱不再显示 SHA-256 与总行数");
   assert.match(monitor, /预估耗时/);
   const page = readPageSource("pages/DrawPage.jsx");

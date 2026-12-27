@@ -4,7 +4,7 @@ import { showAlert, showChoice, showConfirm } from "../../../ui/appDialog.js";
 import { PROCESS_TRACE_CHANGED_EVENT, dispatchProcessTraceChanged } from "../../../shared/lib/processTrace.js";
 import { exportFile, tauriInvoke } from "../../../shared/lib/saveFile.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { VoiceGroup, useVoiceSurfaceVisible } from "../../../components/VoiceLayout.jsx";
+import { VoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import { useUndoableDelete } from "../useUndoableDelete.js";
 import {
   CHAT_LOG_RETENTION_OPTIONS,

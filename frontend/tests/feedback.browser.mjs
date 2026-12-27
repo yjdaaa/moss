@@ -23,14 +23,14 @@ try {
         contentType: "text/html", body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/styles.css"></head><body><div id="root"></div><script type="module">
           const React = (await import("/@id/react")).default;
           const {createRoot} = (await import("/@id/react-dom/client")).default;
-          const {FeedbackPanel} = await import("/src/components/FeedbackPanel.jsx");
+          const {FeedbackPanel} = await import("/src/shared/workbench/FeedbackPanel.jsx");
           createRoot(document.getElementById("root")).render(React.createElement("main", {style:{maxWidth:640,padding:16,margin:"auto"}},
             React.createElement(FeedbackPanel,{workflowId:"wf-test",onAdopt:(workflow)=>{window.adopted=workflow;}})));
         </script></body></html>`,
       }));
     } else {
       await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-        const { FeedbackPanel } = await import("/src/components/FeedbackPanel.jsx");
+        const { FeedbackPanel } = await import("/src/shared/workbench/FeedbackPanel.jsx");
         createRoot(rootEl).render(React.createElement("main", { style: { maxWidth: 640, padding: 16, margin: "auto" } },
           React.createElement(FeedbackPanel, { workflowId: "wf-test", onAdopt: (workflow) => { window.adopted = workflow; } })));
       });

@@ -139,18 +139,18 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { LabMatrixSettings } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixSettings.jsx");
     const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
-    const { FoldHeader } = await server.ssrLoadModule("/src/components/FoldHeader.jsx");
-    const { ConsoleDrawer } = await server.ssrLoadModule("/src/components/ConsoleDrawer.jsx");
-    const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx");
-    const { WorkbenchHeadJogPanel } = await server.ssrLoadModule("/src/components/workbench/WorkbenchHeadJogPanel.jsx");
+    const { FoldHeader } = await server.ssrLoadModule("/src/ui/FoldHeader.jsx");
+    const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
+    const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx");
+    const { WorkbenchHeadJogPanel } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchHeadJogPanel.jsx");
     const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
-    const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
-    const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/components/FeedbackPanel.jsx");
-    const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/components/OriginBadge.jsx");
-    const { WorkbenchTextTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx");
-    const { WorkbenchImageTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchImageTool.jsx");
+    const { JevSettingsSection } = await server.ssrLoadModule("/src/shared/ai/components/JevSettingsSection.jsx");
+    const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/shared/workbench/FeedbackPanel.jsx");
+    const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/ui/OriginBadge.jsx");
+    const { WorkbenchTextTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchTextTool.jsx");
+    const { WorkbenchImageTool } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchImageTool.jsx");
     const { SendConfirmDialog } = await server.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");
-    const { AppDialogHost } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
+    const { AppDialogHost } = await server.ssrLoadModule("/src/ui/AppDialog.jsx");
     const { DEFAULT_IMAGE_EXTRAS, workbenchConfirmSendPrompt } = await server.ssrLoadModule("/src/shared/engrave/workbenchParams.js");
     const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/ui/appDialog.js");
 
@@ -560,7 +560,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       void showConfirm(promptCenter.message, { title: promptCenter.title, origin: promptCenter.origin });
       assert.equal(getCurrentDialog()?.origin, "center");
       assert.doesNotThrow(() => renderToStaticMarkup(React.createElement(AppDialogHost)));
-      const appDialogSrc = readFileSync(path.join(srcRoot, "components/AppDialog.jsx"), "utf8");
+      const appDialogSrc = readFileSync(path.join(srcRoot, "ui/AppDialog.jsx"), "utf8");
       assert.match(appDialogSrc, /app-dialog-origin-line[\s\S]*?<OriginBadge origin=\{dialog\.origin\}/);
       assert.doesNotMatch(appDialogSrc, /app-dialog-tag/, "提示框标题旁不再叠加重复的英文状态徽章");
     } finally {
@@ -574,10 +574,10 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const paramsHtml = getParamsHtml();
     const navHtml = getNavHtml();
     const twinHtml = getTwinHtml();
-    const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
-    const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
+    const { MaterialModal } = await server.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+    const { CloseConfirmModal } = await server.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
-    const { SendOverlay } = await server.ssrLoadModule("/src/components/SendOverlay.jsx");
+    const { SendOverlay } = await server.ssrLoadModule("/src/app/SendOverlay.jsx");
     const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
 
     // 1. MaterialModal 统一使用 mm/min，默认 1500 mm/min，附 mm/s 旁注
@@ -644,7 +644,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     // 5. 选择框、顶栏待审批提醒胶囊、底部抽屉可折叠与加工内容按钮对齐
     const localModelsSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LocalModelsGroup.jsx"), "utf8");
-    const consoleSrc = readFileSync(path.join(srcRoot, "components/ConsoleDrawer.jsx"), "utf8");
+    const consoleSrc = readFileSync(path.join(srcRoot, "shared/workbench/ConsoleDrawer.jsx"), "utf8");
 
     assert.match(localModelsSrc, /<SchemeCardsSection/, "本地模型顶部统一由 SchemeCardsSection 提供整套方案切换");
     assert.doesNotMatch(localModelsSrc, /ModelPairingGuide/, "旧版重复的按场景选模型折叠条已收口至一键套用方案");
@@ -719,7 +719,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(gridHtml, /<button type="button"[^>]*aria-pressed="true"[^>]*class="lab-matrix-cell is-selected"/);
 
     for (const rel of [
-      "components/FillOptionsPanel.jsx",
+      "shared/engrave/components/FillOptionsPanel.jsx",
       "features/voice/VoiceAgentCard.jsx",
       "features/voice/VoiceHomeCard.jsx",
       "features/voice/VoiceHomeApprovalCard.jsx",
@@ -735,7 +735,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 
     // 7. 2026-11-26 全站能力门禁：没有的功能不显示，有的才显示
-    const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMaterialCard.jsx");
+    const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMaterialCard.jsx");
     const cutParamsHtml = renderToStaticMarkup(
       React.createElement(LabParamsPanel, {
         materials: { 椴木: { thicknesses: { surface: {} } } },
@@ -875,7 +875,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const readyJogHtml = getReadyJogHtml();
     const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
     const { DrawSendCard } = await server.ssrLoadModule("/src/features/draw/DrawSendCard.jsx");
-    const { resolveModalTabWrap } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
+    const { resolveModalTabWrap } = await server.ssrLoadModule("/src/ui/useModalFocusTrap.js");
 
     const drawMat220Html = renderToStaticMarkup(
       React.createElement(DrawMaterialCard, {
@@ -1284,7 +1284,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinCss, /label\.twin-metric-box\s*>\s*span\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1/, "数字孪生参数标题独占首行全宽避免省略截断");
 
     // 11. 2026-12-02 前端交互打磨回归：可见性上下文、账本绑定、排障文案、功率映射与机械编号选择器清理
-    const { VoiceSurfaceVisibleContext, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
+    const { VoiceSurfaceVisibleContext, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/ui/VoiceLayout.jsx");
     function SurfaceProbe() {
       const vis = useVoiceSurfaceVisible();
       return React.createElement("span", { "data-vis": String(vis) });
@@ -1372,7 +1372,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       isExternalTextEntry,
       resolveModalInitialFocus,
       resolveModalCleanupFocus,
-    } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
+    } = await server.ssrLoadModule("/src/ui/useModalFocusTrap.js");
     const closeBtn = { id: "dismiss", focus: () => {} };
     const modalDialog = {
       contains: (el) => el === closeBtn,

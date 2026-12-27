@@ -652,6 +652,6 @@ test("USB 配网在写入与等待报到期间拦截离开和卸载", async () =
   assert.match(read("pages/VoicePage.jsx"), /usb: \["连接新的小智", UsbPage\]/);
   assert.match(read("features/voice/HardwarePages.jsx"), /<XiaozhiUsbProvisionCard/);
   assert.match(read("features/voice/builtin/XiaozhiUsbProvisionCard.jsx"), /useVoiceLeaveGuard\(busy === "write"[\s\S]+?: checkinPolling \?.*true\)/);
-  assert.match(read("features/voice/voiceLeave.js"), /addEventListener\("beforeunload"/);
+  assert.match(read("shared/voice/voiceLeave.js"), /addEventListener\("beforeunload"/);
   assert.match(read("app/useAppRouter.js"), /allowVoiceLeave\(\)/);
 });
