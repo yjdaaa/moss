@@ -259,7 +259,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
       dirty={groupDirty}
     >
       <p className="m-vc-muted">
-        仅在你让小智看东西时才拍一张，不会自己开摄像头，结果不能控制机器。
+        仅在你让小智看东西时拍一张，不会自己开摄像头，结果不能控制机器；选云端或对话模型会上传照片，选本地模型只在本机处理。
       </p>
       <details className="m-vc-fold m-vc-fold-flat">
         <summary>
@@ -268,7 +268,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
         </summary>
         <div className="m-vc-fold-body">
           <p className="m-vc-muted">
-            选云端或对话模型会上传照片，选本地模型只在本机处理。不想让小智看图，在「MOSS 内置工具」里取消「多源语音看图」。
+            不想让小智看图，在「MOSS 内置工具」里取消「多源语音看图」。
           </p>
         </div>
       </details>

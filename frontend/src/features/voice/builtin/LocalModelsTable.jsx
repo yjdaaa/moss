@@ -69,7 +69,7 @@ export function LocalModelsTable({
             const showInstalledPlain = !chosen && model.installed && !model.runtime_missing && view.percent === null;
 
             return (
-              <tr key={model.id} id={`voice-local-row-${model.id}`} className={chosen ? "is-chosen" : undefined}>
+              <tr key={model.id} id={`voice-local-row-${model.id}`} data-model-kind={model.kind} className={chosen ? "is-chosen" : undefined}>
                 <td>
                   <div className="m-vm-inline">
                     {isTts && !isAudioCppTtsModel(model) ? (

@@ -75,7 +75,7 @@ export function useLocalModelsManager(builtin) {
   const { busy } = builtin;
   const [pending, setPending] = useState({});
   const [kindFilter, setKindFilter] = useState("all");
-  const [availOpen, setAvailOpen] = useState(() => Boolean(consumeLocalMoreReveal()));
+  const [availRevealSeq, setAvailRevealSeq] = useState(() => (consumeLocalMoreReveal() ? 1 : 0));
   const [footerEditorOpen, setFooterEditorOpen] = useState(false);
   const [vadNote, setVadNote] = useState(null);
   const [vadInFlightPrev, setVadInFlightPrev] = useState(null);
@@ -85,7 +85,7 @@ export function useLocalModelsManager(builtin) {
     const reveal = () => {
       consumeLocalMoreReveal();
       setKindFilter("all");
-      setAvailOpen(true);
+      setAvailRevealSeq((n) => n + 1);
     };
     globalThis.addEventListener?.(LOCAL_MORE_REVEAL_EVENT, reveal);
     return () => globalThis.removeEventListener?.(LOCAL_MORE_REVEAL_EVENT, reveal);
@@ -385,11 +385,11 @@ export function useLocalModelsManager(builtin) {
     layaSetupLocked: modelLocked("laya-setup"),
     kindFilter,
     setKindFilter,
-    availOpen,
-    setAvailOpen,
+    availRevealSeq,
     footerEditorOpen,
     setFooterEditorOpen,
     showFooterEditor: footerEditorOpen || mirrorDirty,
+    mirrorDirty,
     vadNote,
     ttsVoicesModalModel,
     setTtsVoicesModalModel,

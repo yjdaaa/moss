@@ -34,10 +34,10 @@ function consumeLocalMoreReveal() {
 // 不再只展开整个本地模型分组让用户自己找。行或按钮暂不存在（如正在下载只剩“取消”）时退回到 `fallback`。
 const LOCAL_ROW_FLASH = "voice-local-row--flash";
 function focusLocalModel(id, fallback = "") {
-  if (isFoldedLocalModel(id)) revealLocalMore();
   const row = id ? document.getElementById(`voice-local-row-${id}`) : null;
+  if (!row || row.closest("#voice-local-avail-fold") || isFoldedLocalModel(id)) revealLocalMore();
   const button = id ? document.getElementById(`voice-local-download-${id}`) : null;
-  focusVoiceGroup("local-models", button?.id || row?.id || fallback);
+  focusVoiceGroup("local-models", button?.id || row?.id || (id ? `voice-local-row-${id}` : fallback));
   // 分组原本收起时按钮还在 hidden 里，focus 静默失败；展开渲染完成前多试几次，用户已把焦点移走就不再抢
   if (button) {
     let tries = 0;

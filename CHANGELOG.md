@@ -6,10 +6,10 @@
 
 ### 统一美化小智、AI 账号与模型、设置、高级工具与摄像头页面并清理 `.m-legacy` 过渡壳
 
-- **现象**：小智模型页仍套用全宽 `.m-legacy` 过渡壳且快捷方案卡在 720px 宽度下被挤高到 209px（导致 `voice-center.browser.mjs` 紧凑高度断言失败）；手机端槽位贴底状态条遮挡模型行、第三方 MCP 表格挤成竖条且「已连接」误显橙色；密钥总管按钮分散、多处折叠栏缺箭头、动作行像普通文字、配网向导与事件页存在重复元素、对话记录与声纹/记忆首屏过密。
-- **根因与修复**：移除 `VoicePage`、`VoiceHome`、`SettingsHome` 与 `AiGenerateModal`（347 行）的 `.m-legacy*` 容器及 `aiModels.css`/`builtinModels.css` 过渡规则，使模型页与其他小智页统一 720px 宽度、单层卡片与每行最多 2 个标签；重排 3 张快捷方案卡满足单卡 ≤110px、整块 ≤210px，官方链路 `JevSettingsSection` 恢复使用 `VoiceGroup`；手机端 `SlotAnchorBar` 改为自然流排版避免遮挡列表，密钥总管单卡收口为「查看模型 + 更多菜单 + 删除」并保留原地替换密钥与确认框；第三方 MCP 修复 `state === "connected"` 绿色状态并改为逐条卡片；补齐全部折叠箭头与可点动作行视觉反馈，精简 USB 配网步骤条、事件页空状态与手机时间换行、对话记录折叠管理栏及声纹/记忆/视觉首眼说明（安全与隐私提示保持首眼可见）。所有请求、安全门禁与确认流程不变。
-- **验证**：`check-frontend-layers.mjs`、`check-file-size.mjs`、`check-repo-hygiene.mjs`、ESLint、927/927 项前端单测、生产构建与 48/48 项全量浏览器测试（含 `voice-center.browser.mjs` 紧凑高度断言原值通过）全部通过，并核对 1440×900 与 390×844 浅深色改前后截图；未连实机与真实密钥（`unverified`）。
-- **关联**：`VoicePage.jsx`、`VoiceHome.jsx`、`SchemeCardsSection.jsx`、`LocalModelsTable.jsx`、`KeyManagerDrawer.jsx`、`KeyManagerProviderCard.jsx`、`JevSettingsSection.jsx`、`VoiceMcpCard.jsx`、`VoicePluginsCard.jsx`、`VoiceHomeCard.jsx`、`LiveDebugTraces.jsx`、`XiaozhiUsbProvisionCard.jsx`、`DiagnosticPages.jsx`、`VoiceSpeakerCard.jsx`、`VoiceContextCard.jsx`、`SettingsHome.jsx`、`AiGenerateModal.jsx`、`aiModels.css`、`builtinModels.css`。
+- **现象**：小智模型页套用全宽 `.m-legacy` 过渡壳、快捷方案卡挤高到 209px，「本地模型与磁盘」展开后一次平铺十来块；手机端槽位底栏遮挡列表、MCP 表格挤成竖条且「已连接」误显橙色；密钥总管分散、多处折叠缺箭头、动作行无点击反馈、配网向导与事件页有重复元素、视觉页隐私提示被收进「了解更多」、设置页仍残留 `m-settings-compat` 兼容壳。
+- **根因与修复**：移除 `.m-legacy*` 与 `m-settings-compat` 过渡壳，统一 720px 单层卡片与每行 ≤2 标签，快捷方案卡收口至 ≤110px/≤210px，官方链路 `JevSettingsSection` 恢复 `VoiceGroup`；「本地模型与磁盘」首眼只留推荐/方案与已装模型表，可下载/音色语速/判停插件/Jev 环境/Colab/磁盘下载位置统一为默认收起折叠行（异常、缺前提与未保存草稿收起态橙/红字直出，隐藏不卸载，跨处跳转等待分组展开后自动打开目标折叠）；手机端 `SlotAnchorBar` 改自然流，密钥总管收口，MCP 改卡片并修绿态，视觉页照片上传隐私提示移回首眼，补齐折叠箭头与动作行。安全门禁、确认框与请求逻辑不变。
+- **验证**：分层、文件大小、仓库规范、ESLint、927/927 项前端单测、生产构建通过；新增 `local-models-trim.browser.mjs` 及 `voice-center`、`ai-source-switch`、`ai-providers`、`enable-after-download`、`usability-layout`、`phone-*` 等 9/9 项浏览器测试全过（原 48/48 全量曾通过，本次收口交总控统一跑全量），并逐张核对电脑/手机浅深色截图；未连实机与真实密钥（`unverified`）。
+- **关联**：`VoicePage.jsx`、`VoiceHome.jsx`、`LocalModelsGroup.jsx`、`useLocalModelsManager.js`、`ColabBridgeSection.jsx`、`LocalTtsSettings.jsx`、`useVoiceNavigation.js`、`SchemeCardsSection.jsx`、`LocalModelsTable.jsx`、`KeyManagerDrawer.jsx`、`VoiceVisionCard.jsx`、`VoiceMcpCard.jsx`、`LiveDebugTraces.jsx`、`XiaozhiUsbProvisionCard.jsx`、`SettingsHome.jsx`、`advanced.css`、`aiModels.css`、`builtinModels.css`、`local-models-trim.browser.mjs`。
 
 ### 统一公共设计令牌并美化主流程页面与核心弹层
 

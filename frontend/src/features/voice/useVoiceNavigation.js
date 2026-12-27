@@ -1,28 +1,52 @@
 import { useEffect, useRef } from "react";
 import { VOICE_GOTO_EVENT, voicePathFor } from "./voiceRoutes.js";
 
+function resolveAnchor(anchor) {
+  const direct = document.getElementById(anchor);
+  if (direct) return direct;
+  if (anchor === "voice-local-group-speaker") {
+    return (
+      document.querySelector('#voice-group-local-models [data-model-kind="speaker"]')
+      || document.getElementById("voice-local-avail-fold")
+      || document.getElementById("voice-local-models")
+    );
+  }
+  return null;
+}
+
 function focusDestination({ group, anchor }) {
   let opened = false;
   const find = () => {
-    const panel = document.getElementById(`voice-group-${group}`);
+    const panel = group ? document.getElementById(`voice-group-${group}`) : null;
     const header = panel?.querySelector("[aria-expanded]");
-    if (!opened && header?.getAttribute("aria-expanded") === "false") {
-      opened = true;
-      header.click();
+    if (header?.getAttribute("aria-expanded") === "false") {
+      if (!opened) {
+        opened = true;
+        header.click();
+      }
+      return false;
     }
-    const el = document.getElementById(anchor);
-    if (!el) return false;
+    const el = resolveAnchor(anchor);
+    if (!el || el.closest("[hidden]")) return false;
     for (let node = el; node; node = node.parentElement) {
-      if (node.tagName === "DETAILS") node.open = true;
+      if (node.tagName === "DETAILS") {
+        if (!node.open) node.open = true;
+        node.dispatchEvent(new CustomEvent("moss:details-reveal"));
+      }
     }
     el.scrollIntoView({ block: "center" });
     el.focus({ preventScroll: true });
     return true;
   };
   if (find()) return;
-  // 路由模块、下载列表与折叠的模型配置都可能迟于导航挂载。
+  // 路由模块、下载列表与折叠的模型配置都可能迟于导航挂载或正在展开。
   const observer = new MutationObserver(() => { if (find()) observer.disconnect(); });
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden", "aria-expanded"],
+  });
   const timer = setTimeout(() => observer.disconnect(), 5000);
   return () => {
     clearTimeout(timer);
