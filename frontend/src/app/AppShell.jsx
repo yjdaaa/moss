@@ -33,9 +33,10 @@ import { SettingsHome } from "../features/settings/SettingsHome.jsx";
 import { TwinSheet } from "../features/twin/TwinSheet.jsx";
 import { useEngraveSession } from "../engrave/useEngraveSession.js";
 import { useActiveJobs } from "../jobs/useActiveJobs.js";
-import { useTheme } from "../ui/index.js";
+import { useTheme, ToastStack } from "../ui/index.js";
 import { pressEstop } from "../shared/job/usePageEstop.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
+import { HomeDropOverlay } from "./HomeDropOverlay.jsx";
 import { ShellAuxiliaryOverlays } from "./ShellAuxiliaryOverlays.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
 import { SplitTabView } from "./SplitTabView.jsx";
@@ -50,6 +51,7 @@ import {
   useAppRouter,
 } from "./useAppRouter.js";
 import { useConnectionLifecycle } from "./useConnectionLifecycle.js";
+import { useHomeFileDrop } from "./useHomeFileDrop.js";
 import { useShellSheets } from "./useShellSheets.js";
 import { useSystemInfo } from "./useSystemInfo.js";
 import { useWindowClose } from "./useWindowClose.js";
@@ -252,6 +254,37 @@ export function AppShell() {
   });
 
   const hasRunningJob = useMemo(() => activeJobs.some((j) => j && !j.stateUnknown), [activeJobs]);
+
+  const [dropNotice, setDropNotice] = useState(null);
+  const dropNoticeSeqRef = useRef(0);
+  const showDropNotice = useCallback((message) => {
+    if (!message) return;
+    const id = `drop-${++dropNoticeSeqRef.current}`;
+    setDropNotice({ id, tone: "warn", title: message, durationMs: 4500 });
+  }, []);
+  const clearDropNotice = useCallback(() => setDropNotice(null), []);
+
+  const homeDropBlocked =
+    sheets.makeSheet.open
+    || sheets.testBurnSheet.open
+    || sheets.twinSheetOpen
+    || (!split && twinRoute)
+    || sheets.showConnectionModal
+    || sheets.showAuthModal
+    || sheets.approvalOpen
+    || showCloseModal;
+
+  const homeDrop = useHomeFileDrop({
+    phone,
+    onHome: resolvedRoute.page === "home",
+    drawActive,
+    blocked: homeDropBlocked,
+    onOpenMakeWithFile: sheets.openMakeWithFile,
+    onNavigate: navigateTo,
+    onLog: emitDeviceLog,
+    onNotice: showDropNotice,
+  });
+
   const splitTab = split && ["device", "settings", "materials"].includes(resolvedRoute.tab)
     ? resolvedRoute.tab
     : "";
@@ -645,6 +678,14 @@ export function AppShell() {
             connectionStatus={connectionStatus}
             layer={sheets.makeSheet.open ? "sheet-2" : "sheet"}
           />
+          <HomeDropOverlay active={homeDrop.active} kind={homeDrop.kind} />
+          {dropNotice ? (
+            <ToastStack
+              items={[dropNotice]}
+              onDismiss={clearDropNotice}
+              data-testid="home-drop-toast"
+            />
+          ) : null}
           <DialogEstop />
           <ShellAuxiliaryOverlays
             showAuthModal={sheets.showAuthModal}
