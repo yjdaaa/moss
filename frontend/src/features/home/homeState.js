@@ -284,7 +284,7 @@ export function resolveHomeBanners({
       kind: "halt",
       bad: true,
       title: isEstop ? "已经按了急停" : "停机结果未确认",
-      detail: "请到机器旁看看，激光灭了、激光头停稳了，再点「已经停稳」。",
+      detail: "连接可能中断，机器可能仍在运行。请到机器旁确认激光已灭、激光头停稳（必要时按实体急停），再点「已经停稳」。",
       job: first,
       canAcknowledge: first.canAcknowledgeStop !== false,
     });

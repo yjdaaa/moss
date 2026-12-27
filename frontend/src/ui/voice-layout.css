@@ -9,13 +9,13 @@
 .m-vgroup-h {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--m-btn-gap);
   width: 100%;
   min-height: var(--m-h-row);
-  padding: 10px 16px;
+  padding: var(--m-row-py) var(--m-row-px);
   text-align: left;
   color: var(--m-ink);
-  transition: background var(--m-dur-fast);
+  transition: background var(--m-dur-fast) var(--m-ease);
 }
 
 @media (hover: hover) {
@@ -86,8 +86,8 @@
 .m-vgroup-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 4px 16px 16px;
+  gap: var(--m-sp-3);
+  padding: var(--m-sp-1) var(--m-row-px) var(--m-sp-4);
   border-top: 1px solid var(--m-line);
 }
 

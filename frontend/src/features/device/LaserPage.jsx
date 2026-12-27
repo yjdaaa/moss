@@ -63,7 +63,9 @@ export function LaserPage({ engrave, laserProbe, onOpenTask, onBack, onNavigate,
     <div className="m-page m-laser-page" data-page="laser">
       <div className="m-page-in">
         {!phone && <>
-          <LinkButton back onClick={onBack}>设备</LinkButton>
+          <div className="m-page-back">
+            <LinkButton back onClick={onBack}>设备</LinkButton>
+          </div>
           <h1 className="m-page-h1">雕刻机</h1>
         </>}
         <LaserConnectionCard {...connection} />
@@ -109,7 +111,7 @@ export function LaserPage({ engrave, laserProbe, onOpenTask, onBack, onNavigate,
       <Sheet open={["live", "air", "size"].includes(panel)} size="sm" className="m-laser-sheet" onClose={close}
         title={{ live: "机器实时状态", size: "能刻多大", air: "吹气泵" }[panel]} headerRight={null} closeLabel="完成">
         {panel === "live" && <Group note="没有读到的数据会显示为未知。">
-          <Row title="状态" subtitle={live?.label_zh || live?.state || "未知"} />
+          <Row title="状态" subtitle={live?.label_zh || "未知"} />
           <Row title="机器坐标" subtitle={positionText(live?.mpos)} />
           <Row title="工作坐标" subtitle={positionText(live?.wpos)} />
           <Row title="软限位" value={enabledLabel(verified ? current.softLimitsEnabled : null)} />

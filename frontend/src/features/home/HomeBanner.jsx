@@ -165,6 +165,7 @@ function DoneBannerCard({
         ) : null}
       </div>
       <IconButton
+        shape="square"
         size="sm"
         label="关掉提示"
         className="m-banner-close"
@@ -408,7 +409,14 @@ export function HomeBanner({
       {run && (
         <button type="button" className="m-banner m-banner-draft m-run-banner" data-testid="home-run" onClick={run.open}>
           {run.work ? (
-            <span className="m-banner-cover-sm"><WorkCover {...run.work} /></span>
+            <span className="m-banner-cover-sm">
+              <WorkCover
+                thumbPath={run.work.thumbPath}
+                material={run.work.material}
+                name={run.work.name}
+                sourceType={run.work.sourceType}
+              />
+            </span>
           ) : <Tile tone="blue" size="lg" icon={<Activity />} />}
           <span className="m-banner-body">
             <b className="m-banner-title">{run.title}</b>

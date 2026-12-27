@@ -131,8 +131,9 @@ export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky,
           active={type === "shape" ? shapes.some(([key]) => key === tool) : type === tool}
           onClick={() => pick(type)}><Icon /></IconButton>
       ))}
-      <IconButton label="让 AI 画" id="draw-ai-generate-btn" disabled={!api} onClick={onAi}><Sparkles /></IconButton>
-      <IconButton label="更多" id="draw-more" disabled={!api} onClick={() => open("more")}><Ellipsis /></IconButton>
+      <span className="m-draw-tools-sep" aria-hidden="true" />
+      <IconButton shape="square" label="让 AI 画" id="draw-ai-generate-btn" disabled={!api} onClick={onAi}><Sparkles /></IconButton>
+      <IconButton shape="square" label="更多" id="draw-more" disabled={!api} onClick={() => open("more")}><Ellipsis /></IconButton>
     </div>
     {empty && tool === "selection" && api ? <div className="m-draw-empty">
       <b>想画什么？</b>
@@ -145,14 +146,14 @@ export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky,
     <DrawStatus {...{ status, hint, warning, alert, undoClear }} sticky={statusSticky} onDismiss={onDismissStatus} />
     <div className="m-draw-bottom">
       <div className="m-draw-float">
-        <IconButton id="draw-undo" label="撤销" disabled={!history.undo} onClick={() => click('[data-testid="button-undo"]')}><Undo2 /></IconButton>
-        <IconButton id="draw-redo" label="重做" disabled={!history.redo} onClick={() => click('[data-testid="button-redo"]')}><Redo2 /></IconButton>
+        <IconButton shape="square" id="draw-undo" label="撤销" disabled={!history.undo} onClick={() => click('[data-testid="button-undo"]')}><Undo2 /></IconButton>
+        <IconButton shape="square" id="draw-redo" label="重做" disabled={!history.redo} onClick={() => click('[data-testid="button-redo"]')}><Redo2 /></IconButton>
       </div>
       {children}
       <div className="m-draw-float m-draw-zoom">
-        <IconButton label="缩小" onClick={() => click(".zoom-out-button")}><Minus /></IconButton>
+        <IconButton shape="square" label="缩小" onClick={() => click(".zoom-out-button")}><Minus /></IconButton>
         <button type="button" title="让图案回到画面中间" onClick={() => api && fitDrawContent(api)}>{zoom}%</button>
-        <IconButton label="放大" onClick={() => click(".zoom-in-button")}><Plus /></IconButton>
+        <IconButton shape="square" label="放大" onClick={() => click(".zoom-in-button")}><Plus /></IconButton>
       </div>
     </div>
   </>;

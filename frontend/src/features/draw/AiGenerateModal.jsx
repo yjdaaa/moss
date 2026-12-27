@@ -330,12 +330,14 @@ export function AiGenerateModal({
               </Chip>
             );
           })}
-          {canEditModels && activeChannelMeta ? (
+        </div>
+        {canEditModels && activeChannelMeta ? (
+          <div className="m-draw-ai-back-row">
             <Button id="draw-ai-config-collapse" size="sm" variant="sec" onClick={collapseChannelConfig}>
               回到画图
             </Button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
         {status && !canEditModels ? (
           <Warn tone="info" id="draw-ai-readonly-note" role="note">
             模型与密钥仅支持在电脑端主窗口修改。

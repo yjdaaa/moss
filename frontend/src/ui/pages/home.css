@@ -5,15 +5,15 @@
 
 /* ---------- 顶部状态横条 ---------- */
 .m-banner-wrap {
-  margin-bottom: 18px;
+  margin-bottom: var(--m-head-gap);
 }
 
 .m-banner {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 16px 18px;
+  gap: var(--m-sp-4);
+  padding: var(--m-sp-4) 18px;
   border-radius: var(--m-r-banner);
   background: var(--m-surface);
   box-shadow: var(--m-card-sh);
@@ -93,17 +93,27 @@
   box-shadow: var(--m-cover-sh);
 }
 
+.m-banner-cover-sm .m-cover-badge,
+.m-banner-cover-sm .m-cover-fallback-text {
+  display: none;
+}
+
+.m-banner-cover-sm .m-cover-fallback svg {
+  width: 22px;
+  height: 22px;
+}
+
 .m-banner-btns {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: var(--m-sp-2);
+  margin-top: var(--m-sp-3);
 }
 
 .m-banner-close {
   position: absolute;
-  right: 12px;
-  top: 12px;
+  right: 10px;
+  top: 10px;
 }
 
 .m-banner-more-row {
@@ -251,8 +261,8 @@ html:not(.is-phone) .m-makes.is-large .m-make-art {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  margin: 30px 2px 13px;
+  gap: var(--m-sp-3);
+  margin: 28px 2px 14px;
 }
 
 .m-sec-head h2 {
@@ -260,6 +270,10 @@ html:not(.is-phone) .m-makes.is-large .m-make-art {
   font-weight: 700;
   letter-spacing: -0.022em;
   color: var(--m-ink);
+}
+
+html[data-theme="dark"]:not(.is-phone) .m-sec-head h2 {
+  font-weight: 600;
 }
 
 .m-sec-head .m-link {
@@ -444,7 +458,24 @@ html.is-phone .m-banner-cover {
 }
 
 html.is-phone .m-banner-work .m-banner-title {
-  padding-right: 34px;
+  padding-right: 36px;
+}
+
+html.is-phone .m-banner-btns {
+  gap: 8px;
+}
+
+html.is-phone [data-banner-kind="done"] .m-banner-btns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html.is-phone [data-banner-kind="stopped"] .m-banner-btns .m-btn-sm {
+  flex: 1 1 0;
+}
+
+html.is-phone .m-banner-btns .m-btn-sm {
+  padding: 0 12px;
 }
 
 html.is-phone .m-makes {

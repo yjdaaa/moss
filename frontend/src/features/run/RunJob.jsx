@@ -1,12 +1,12 @@
 import React, { useState } from "react";
-import { Box, Camera, Download, Pause, Play, Scan, SlidersHorizontal, Square } from "lucide-react";
+import { Box, Camera, Download, Link2, Pause, Play, Scan, SlidersHorizontal, Square } from "lucide-react";
 import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import { useBurnArt } from "../../materials/useBurnArt.js";
 import { resolveLiveOverrideTarget, LIVE_OVERRIDE_ACTIONS } from "../../shared/device/registrationState.js";
 import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import { formatControllerOverrideText } from "../../shared/engrave/workbenchParams.js";
 import { workflowDetails } from "../../shared/job/approvalState.js";
-import { Button, PreviewBox, ProgressBar } from "../../ui/index.js";
+import { Button, Disclosure, PreviewBox, ProgressBar } from "../../ui/index.js";
 
 function WorkPicture({ work, details, onTwin, framing }) {
   const source = work?.thumbPath || details?.previewPath || "";
@@ -63,7 +63,7 @@ function FramingActions({ view, state, index }) {
   );
 }
 
-export function RunJob({ view, index, work, state, compact, shortId, send, dryRun, onCamera, onTwin, children }) {
+export function RunJob({ view, index, work, machineName = "", state, compact, shortId, send, dryRun, onCamera, onTwin, onOpenConnection, children }) {
   const [tuning, setTuning] = useState(false);
   const { jobId, workflowId, framing, stateUnknown } = view;
   const stale = Boolean(state.error || stateUnknown);
@@ -80,17 +80,24 @@ export function RunJob({ view, index, work, state, compact, shortId, send, dryRu
   const allowTune = !stale && !framing && override.canOverride && Boolean(view.mode);
   const twin = onTwin && workflowId && !framing
     ? () => onTwin(work?.workflow || { workflow_id: workflowId, status: "sending" }) : null;
-  const name = framing ? view.phaseText : work?.name || (workflowId ? shortId : "设备操作");
-  const info = [view.mode, view.target || "设备未知"].filter(Boolean).join(" · ");
+  const name = framing ? view.phaseText : work?.name || (workflowId ? "未命名任务" : "设备操作");
+  const machineDisplay = (compact ? [machineName, view.target].filter(Boolean).join(" · ") : machineName || view.target) || "设备未知";
+  const subtitleParts = framing
+    ? [machineDisplay]
+    : [details?.material, details?.size, machineDisplay].filter(Boolean);
+  const rawConnInfo = [view.mode, view.target || "设备未知"].filter(Boolean).join(" · ");
 
   return (
-    <section className={`m-run-card${compact ? " m-run-compact" : ""}`} id={`job-progress-item-${index}`}>
+    <section
+      className={`m-run-card${compact ? " m-run-compact" : ""}`}
+      id={`job-progress-item-${index}`}
+      title={`任务标识：${workflowId || jobId}`}
+    >
       {!compact && !stateUnknown && (workflowId || framing) && <WorkPicture work={work} details={details} framing={framing} onTwin={twin} />}
       <div className="m-run-name">
         <b>{stateUnknown ? "停机结果未确认" : stale && framing ? "走边框状态未知" : name}</b>
-        {framing && !stale && <div>激光没亮，只是走一圈给你看。</div>}
-        {!framing && workflowId && <div>{details?.material || "材料未知"} · {details?.size || "大小未知"}</div>}
-        <div title={`任务标识：${workflowId || jobId}`}>{info}{shortId !== name && ` · ${shortId}`}</div>
+        {framing && !stale && <div className="m-run-sub">激光没亮，只是走一圈给你看。</div>}
+        {subtitleParts.length > 0 && <div className="m-run-sub">{subtitleParts.join(" · ")}</div>}
       </div>
       {!dryRun && progress?.dry_run === true && <strong className="m-run-dry">空跑，不出光</strong>}
       {stateUnknown && <div role="alert" className="m-run-warning">
@@ -104,8 +111,7 @@ export function RunJob({ view, index, work, state, compact, shortId, send, dryRu
           <b id={`job-progress-percent-${index}`}>{stale ? "进度未知" : view.percentText}</b>
           {!stale && <span>{view.remainingText || "剩余时间未知"}</span>}
         </div>
-        {!stale && view.layerText && <div id={`job-progress-layer-${index}`}>{view.layerText}</div>}
-        {!stale && <div>{!framing && `${view.phaseText} · `}{view.linesText}</div>}
+        {!stale && view.layerText && <div className="m-run-layer" id={`job-progress-layer-${index}`}>{view.layerText}</div>}
       </div>
       {view.canControlFraming && <FramingActions view={view} state={state} index={index} />}
       {!framing && (
@@ -121,19 +127,52 @@ export function RunJob({ view, index, work, state, compact, shortId, send, dryRu
                 <Button variant="ghost" disabled={!onCamera} title={!onCamera ? "当前无法打开摄像头" : undefined}
                   icon={<Camera />} onClick={onCamera}>看画面</Button>
               </div>
-              <small>{sd ? "SD 卡任务停下后不能续刻" : "只停这条任务。停稳后会尝试记住刻到哪，材料别挪动。"}</small>
+              {(!compact || sd) && (
+                <small className="m-run-note">
+                  {sd ? "SD 卡任务停下后不能续刻" : "只停这条任务。停稳后会尝试记住刻到哪，材料别挪动。"}
+                </small>
+              )}
               {tuning && allowTune && <Tune override={override} />}
             </>
           )}
-          <div className="m-run-row">
-            {compact && twin && <Button size="sm" icon={<Box />} onClick={twin}>立体看看</Button>}
-            {workflowId && <Button size="sm" variant="ghost" disabled={state.busy || state.downloading}
-              onClick={() => state.downloadGcode(view)} id={`job-progress-gcode-${index}`} icon={<Download />}>G-code</Button>}
-          </div>
         </>
       )}
-      {view.cancelHint && <small>{view.cancelHint}</small>}
+      {view.cancelHint && <small className="m-run-note">{view.cancelHint}</small>}
       {children}
+      <div className="m-run-more">
+        <Disclosure
+          id={`job-progress-more-${index}`}
+          title="更多"
+          keepMounted
+        >
+          <dl className="m-run-more-kv">
+            {!stale && (
+              <>
+                <dt>进度细节</dt>
+                <dd className="m-num">{!framing ? `${view.phaseText} · ` : ""}{view.linesText}</dd>
+              </>
+            )}
+            <dt>设备地址</dt>
+            <dd className="m-num">{rawConnInfo}</dd>
+            <dt>任务编号</dt>
+            <dd className="m-mono">{shortId}</dd>
+          </dl>
+          <div className="m-run-more-actions">
+            {compact && twin && <Button size="sm" icon={<Box />} onClick={twin}>立体看看</Button>}
+            {!framing && workflowId && (
+              <Button size="sm" variant="sec" disabled={state.busy || state.downloading}
+                onClick={() => state.downloadGcode(view)} id={`job-progress-gcode-${index}`} icon={<Download />}>
+                下载 G-code
+              </Button>
+            )}
+            {onOpenConnection && (
+              <Button size="sm" variant="ghost" icon={<Link2 />} onClick={onOpenConnection}>
+                连接设置
+              </Button>
+            )}
+          </div>
+        </Disclosure>
+      </div>
     </section>
   );
 }

@@ -1,8 +1,15 @@
 import React from "react";
-import { ProgressBar } from "../../ui/index.js";
 import "./requests.css";
 
+function powerTone(pct) {
+  if (pct >= 80) return "high";
+  if (pct >= 50) return "mid";
+  return "low";
+}
+
 export function RequestDetails({ prefix, workflow = true, details, previewUrl, summary, target, children }) {
+  const pct = typeof details?.powerPercent === "number" ? Math.round(details.powerPercent) : null;
+  const powerLabel = details?.power ? `功率 ${details.power}` : null;
   return (
     <>
       {workflow && (
@@ -18,9 +25,9 @@ export function RequestDetails({ prefix, workflow = true, details, previewUrl, s
           <dt>材料</dt>
           <dd>{details?.material || "未知"}</dd>
           <dt>大小和时间</dt>
-          <dd>{[details?.size, details?.duration].filter(Boolean).join(" · ") || "未知"}</dd>
+          <dd className="m-num">{[details?.size, details?.duration].filter(Boolean).join(" · ") || "未知"}</dd>
           <dt>参数</dt>
-          <dd>
+          <dd className="m-num">
             {details?.layers?.length ? (
               <div id={`${prefix}-layers`}>
                 {details.layers.map(row => (
@@ -30,11 +37,16 @@ export function RequestDetails({ prefix, workflow = true, details, previewUrl, s
                   </div>
                 ))}
               </div>
-            ) : <>
-              {[details?.power && `功率 ${details.power}`, details?.feed, details?.passes].filter(Boolean).join(" · ") || "未知"}
-              {typeof details?.powerPercent === "number" &&
-                <ProgressBar value={details.powerPercent} label={`功率 ${Math.round(details.powerPercent)}%`} />}
-            </>}
+            ) : (
+              <div className="m-request-params" title={details?.power || undefined}>
+                <span>{[powerLabel, details?.feed, details?.passes].filter(Boolean).join(" · ") || "未知"}</span>
+                {pct !== null && (
+                  <span className="m-power-meter" data-tone={powerTone(pct)} role="img" aria-label={`功率 ${pct}%`}>
+                    <span className="m-power-meter-fill" style={{ width: `${Math.max(4, Math.min(100, pct))}%` }} />
+                  </span>
+                )}
+              </div>
+            )}
           </dd>
         </>}
         <dt>目标设备</dt><dd>{target}</dd>

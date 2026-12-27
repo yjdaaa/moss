@@ -335,6 +335,13 @@ export function AppShell() {
   const isDesktopWritable =
     hasDesktopSession() && !isReadOnlyReferenceClient() && dryRunStatus?.can_edit_operator_settings !== false;
 
+  // 只收起首页停稳横幅正在展示的那一条；另一台也没停稳时，它的红色提醒照常显示
+  const homeHaltSuppressKeys = useMemo(() => {
+    const primary = homeData.banners?.primary;
+    if (resolvedRoute.page !== "home" || run.expanded || primary?.kind !== "halt") return [];
+    return [primary.job.workflowId, primary.job.jobId].filter(Boolean).map((id) => `job-abnormal:${id}`);
+  }, [resolvedRoute.page, run.expanded, homeData.banners?.primary]);
+
   const alerts = useAlertNavigation({
     currentPath,
     mainRef,
@@ -344,6 +351,7 @@ export function AppShell() {
     openApprovals,
     setDrawAiSlotJump,
     approvalOpen,
+    suppressKeys: homeHaltSuppressKeys,
     approvalSig: sys.hints.pendingApprovalSig,
     activeJobs,
     manualAirOffAlerts: activeJobsState.airAlerts,

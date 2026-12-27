@@ -375,7 +375,8 @@ try {
   assert.deepEqual(writes(), [], "整个过程没有任何写请求");
 
   // 6b. 真实取消流程：后端把取消 / 失败任务以同一 id 移入 unknown 列表（不带 workflow_id），
-  // 先弹红卡“雕刻任务状态未知”并发一次通知，只读状态查询返回 cancelled 后同一张卡原地改为“雕刻被急停或取消”、不再发第二条通知
+  // 在首页时与首页停稳横幅合并为一条（保留原因与下一步，不重复叠卡）；切到其他页时顶部红卡“雕刻任务状态未知”立现，
+  // 只读状态查询返回 cancelled 后同一张卡原地改为“雕刻被急停或取消”、不再发第二条通知
   await page.evaluate(() => {
     window.__focused = false;
   });
@@ -385,13 +386,74 @@ try {
   await waitJobSeen("wf-3");
   state.jobs = [{ job_id: "wf-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" }];
   await page.clock.fastForward(1_100);
-  await abnormal.waitFor({ timeout: 15_000 });
-  assert.equal(await abnormal.count(), 1);
-  assert.match(await abnormal.innerText(), /雕刻任务状态未知/);
+  const homeHalt = page.locator('[data-banner-kind="halt"]');
+  await homeHalt.waitFor({ timeout: 15_000 });
+  assert.match(await homeHalt.innerText(), /连接可能中断.*已经停稳/s, "首页停稳横幅保留原因与下一步");
+  assert.equal(await abnormal.count(), 0, "首页停稳横幅可见时不重复叠放同一条顶部红卡");
   await waitUntil(() => notified.length > notifiedBeforeCancel);
   assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
   assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
-  // 首页本身在 1000px 高视口下短于一屏，这里撑高内容验证同页点击“去查看”只滚回顶部、不关闭粘滞红卡
+
+  // 切到其他页时顶部红卡立现，且状态查清后同一张卡原地改字、不再发第二条通知
+  await page.locator("nav.m-ftabs button", { hasText: "材料" }).click();
+  await abnormal.waitFor({ timeout: 15_000 });
+  assert.equal(await abnormal.count(), 1);
+  assert.match(await abnormal.innerText(), /雕刻任务状态未知/);
+
+  state.workflowStatus["wf-3"] = "cancelled";
+  await page.clock.fastForward(1_600);
+  await page.waitForFunction(
+    () => document.querySelector("#alert-stack [data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
+    null,
+    { timeout: 15_000 },
+  );
+  const stopHitsBeforeCancelCheck = stopTargetsHits;
+  const sysHitsBeforeCancelCheck = systemInfoHits;
+  await advanceClock(3_200);
+  await waitUntil(() => stopTargetsHits > stopHitsBeforeCancelCheck && systemInfoHits > sysHitsBeforeCancelCheck);
+  await flushUi();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(await abnormal.count(), 1, "同一张红卡原地改字不叠第二张");
+  assert.equal(notified.length, notifiedBeforeCancel + 1, "改口径后不再发第二条系统通知");
+  assert.deepEqual(writes(), [], "只读查询 workflow 状态，不发任何写请求");
+  // 点「去查看」回到首页，切回首页后与首页停稳横幅合并为一条
+  await abnormal.locator("button[data-testid=alert-action]").filter({ hasText: "去查看" }).click();
+  await homeHalt.waitFor({ timeout: 5_000 });
+  assert.equal(await abnormal.count(), 0);
+
+  state.jobs = [];
+  await page.clock.fastForward(1_100);
+  await homeHalt.waitFor({ state: "detached", timeout: 10_000 });
+
+  // 两台同时没停稳：首页横幅只说得了一台，另一台的红色提醒必须照常显示，不能一起收掉
+  const two = ["wf-5", "wf-6"].map((id, i) => ({ job_id: id, workflow_id: id, mode: "network", target: `127.0.0.${i + 1}:2301` }));
+  for (const job of two) state.workflowStatus[job.job_id] = "sending";
+  state.jobs = two.map((job) => ({ ...job, state: "running", phase: "streaming", lines_sent: 20, total_lines: 100, elapsed_ms: 6_000 }));
+  await waitJobSeen("wf-5");
+  state.jobs = two.map((job) => ({ ...job, state: "unknown" }));
+  await page.clock.fastForward(1_100);
+  await homeHalt.waitFor({ timeout: 15_000 });
+  await abnormal.first().waitFor({ timeout: 15_000 });
+  assert.equal(await abnormal.count(), 1, "横幅展示一台，另一台保留顶部红卡");
+  for (const job of two) state.workflowStatus[job.job_id] = "cancelled";
+  await page.clock.fastForward(1_600);
+  await flushUi();
+  state.jobs = [];
+  await page.clock.fastForward(1_100);
+  await homeHalt.waitFor({ state: "detached", timeout: 10_000 });
+  await abnormal.waitFor({ state: "detached", timeout: 10_000 });
+  await page.evaluate(() => {
+    window.__focused = true;
+  });
+
+  // 6c. 已离开列表的历史失败/取消红卡：同页点击「去查看」只滚回顶部不关闭粘滞红卡（F1），在发起新一单正常雕刻任务时自动退场；一次性准备失败黄卡点击「去语音中心」跳过去后自动收起
+  state.jobs = [{ job_id: "job-old", workflow_id: "wf-old", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 15, total_lines: 100, elapsed_ms: 4_000 }];
+  await waitJobSeen("wf-old");
+  state.jobs = [];
+  state.workflowStatus["wf-old"] = "failed";
+  await page.clock.fastForward(1_100);
+  await abnormal.waitFor({ timeout: 15_000 });
+  assert.match(await abnormal.innerText(), /雕刻异常停止/);
   const scrolled = await page.locator(".m-main").evaluate((el) => {
     const spacer = document.createElement("div");
     spacer.id = "alerts-scroll-spacer";
@@ -406,40 +468,6 @@ try {
   await page.evaluate(() => document.getElementById("alerts-scroll-spacer")?.remove());
   await flushUi();
   assert.equal(await abnormal.count(), 1, "同页点击去查看只滚回顶部，不关闭粘滞红色安全提示（F1）");
-
-  state.workflowStatus["wf-3"] = "cancelled";
-  await page.clock.fastForward(1_600);
-  await page.waitForFunction(
-    () => document.querySelector("#alert-stack [data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
-    null,
-    { timeout: 15_000 },
-  );
-  await abnormal.locator("button[data-testid=alert-action]").filter({ hasText: "去查看" }).click();
-  const stopHitsBeforeCancelCheck = stopTargetsHits;
-  const sysHitsBeforeCancelCheck = systemInfoHits;
-  await advanceClock(3_200);
-  await waitUntil(() => stopTargetsHits > stopHitsBeforeCancelCheck && systemInfoHits > sysHitsBeforeCancelCheck);
-  await flushUi();
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(await abnormal.count(), 1, "同一张红卡原地改字且同页点击去查看后仍在，不叠第二张");
-  assert.equal(notified.length, notifiedBeforeCancel + 1, "改口径后不再发第二条系统通知");
-  assert.deepEqual(writes(), [], "只读查询 workflow 状态，不发任何写请求");
-
-  state.jobs = [];
-  await page.clock.fastForward(1_100);
-  await abnormal.waitFor({ state: "detached", timeout: 10_000 });
-  await page.evaluate(() => {
-    window.__focused = true;
-  });
-
-  // 6c. 已离开列表的历史失败/取消红卡，在发起新一单正常雕刻任务时自动退场；一次性准备失败黄卡点击「去语音中心」跳过去后自动收起
-  state.jobs = [{ job_id: "job-old", workflow_id: "wf-old", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 15, total_lines: 100, elapsed_ms: 4_000 }];
-  await waitJobSeen("wf-old");
-  state.jobs = [];
-  state.workflowStatus["wf-old"] = "failed";
-  await page.clock.fastForward(1_100);
-  await abnormal.waitFor({ timeout: 15_000 });
-  assert.match(await abnormal.innerText(), /雕刻异常停止/);
   state.jobs = [{ job_id: "job-next", workflow_id: "wf-next", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 5, total_lines: 100, elapsed_ms: 1_000 }];
   await waitJobSeen("wf-next");
   await abnormal.waitFor({ state: "detached", timeout: 10_000 });

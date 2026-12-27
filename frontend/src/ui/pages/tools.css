@@ -40,40 +40,40 @@
 }
 
 .m-boot-error {
-  padding: 14px;
-  margin-bottom: 16px;
+  padding: 14px var(--m-card-px);
+  margin-bottom: var(--m-sp-4);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  background: var(--m-fill);
-  color: var(--m-ink);
-  border-radius: var(--m-r-ctl);
+  background: var(--m-surface);
+  color: var(--m-ink-2);
+  box-shadow: var(--m-card-sh);
+  font-family: var(--m-mono);
+  font-size: var(--m-fs-13);
+  line-height: 1.55;
+  border-radius: var(--m-r-card);
 }
 
 .m-close-choice,
 .m-close-remember {
   display: flex;
-  gap: 12px;
+  gap: var(--m-sp-3);
   align-items: center;
-  padding: 14px;
+  padding: 14px var(--m-card-px);
   cursor: pointer;
-  margin-block: 6px;
-  border-radius: var(--m-r-ctl);
+  margin-block: var(--m-sp-2);
+  border-radius: var(--m-r-card);
+  transition: background var(--m-dur-fast) var(--m-ease), box-shadow var(--m-dur-fast) var(--m-ease);
 }
 
 .m-close-choice {
-  background: var(--m-fill);
-  font-size: var(--m-fs-16);
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+  font-size: var(--m-fs-15);
+  font-weight: 500;
   color: var(--m-ink);
 }
-
-.m-close-choice small {
-  display: block;
-  margin-top: 4px;
-}
-
-.m-close-choice:has(:checked) {
-  box-shadow: inset 0 0 0 2px var(--m-acc);
-}
+.m-close-choice small { display: block; margin-top: 3px; font-weight: 400; }
+.m-close-choice:has(:checked) { background: var(--m-sel); box-shadow: inset 0 0 0 1.5px var(--m-acc); }
 
 .m-tools-dialog input:is([type="checkbox"], [type="radio"]) {
   width: 18px;

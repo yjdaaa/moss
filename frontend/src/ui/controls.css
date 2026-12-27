@@ -20,7 +20,7 @@
   white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
-  transition: background var(--m-dur-fast), box-shadow var(--m-dur-fast), transform 0.08s, color var(--m-dur-fast);
+  transition: background var(--m-dur-fast) var(--m-ease), box-shadow var(--m-dur-fast) var(--m-ease), transform var(--m-dur-fast) var(--m-ease), color var(--m-dur-fast) var(--m-ease);
 }
 
 .m-btn:active:not(:disabled) {
@@ -100,6 +100,10 @@
   box-shadow: none;
 }
 
+.m-btn-sec:disabled {
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+}
+
 @media (hover: hover) {
   .m-btn-pri:hover:not(:disabled) {
     background: var(--m-primary-h);
@@ -117,15 +121,17 @@
 }
 
 html.is-phone .m-btn {
-  font-size: var(--m-fs-17);
+  padding: 0 16px;
+  font-size: var(--m-fs-16);
 }
 
 html.is-phone .m-btn-sm {
-  font-size: var(--m-fs-15);
+  padding: 0 14px;
+  font-size: var(--m-fs-14);
 }
 
 html.is-phone .m-btn-big {
-  font-size: var(--m-fs-17);
+  font-size: var(--m-fs-16);
 }
 
 /* ---------- 图标按钮 ---------- */
@@ -136,7 +142,7 @@ html.is-phone .m-btn-big {
   height: 34px;
   flex: none;
   color: var(--m-ink-2);
-  transition: background var(--m-dur-fast), color var(--m-dur-fast), transform 0.08s;
+  transition: background var(--m-dur-fast) var(--m-ease), color var(--m-dur-fast) var(--m-ease), transform var(--m-dur-fast) var(--m-ease);
 }
 
 .m-iconbtn svg {
@@ -272,7 +278,7 @@ html.is-phone .m-link-back {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  transition: background var(--m-dur-fast), transform 0.08s;
+  transition: background var(--m-dur-fast) var(--m-ease), transform var(--m-dur-fast) var(--m-ease);
 }
 
 .m-estop svg {
@@ -297,17 +303,14 @@ html.is-phone .m-estop {
 
 /* ---------- 分组卡片与列表行 ---------- */
 .m-group + .m-group {
-  margin-top: 22px;
-}
-
-html.is-phone .m-group + .m-group {
-  margin-top: 24px;
+  margin-top: var(--m-group-gap);
 }
 
 .m-glabel {
-  padding: 0 16px 7px;
+  padding: 0 var(--m-row-px) 7px;
   font-size: var(--m-fs-13);
   font-weight: 500;
+  letter-spacing: 0.01em;
   color: var(--m-muted);
 }
 
@@ -316,7 +319,7 @@ html.is-phone .m-glabel {
 }
 
 .m-gnote {
-  padding: 7px 16px 0;
+  padding: var(--m-sp-2) var(--m-row-px) 0;
   font-size: var(--m-fs-13);
   line-height: 1.5;
   color: var(--m-muted);
@@ -333,16 +336,12 @@ html.is-phone .m-glabel {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--m-sp-3);
   width: 100%;
   min-height: var(--m-h-row);
-  padding: 8px 16px;
+  padding: var(--m-row-py) var(--m-row-px);
   text-align: left;
-  transition: background 0.1s;
-}
-
-html.is-phone .m-row {
-  padding: 7px 16px;
+  transition: background var(--m-dur-fast) var(--m-ease);
 }
 
 .m-row + .m-row::before,
@@ -451,8 +450,18 @@ html.is-phone .m-row-v {
 .m-row-ctrl {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: var(--m-sp-2);
   flex: none;
+  max-width: 100%;
+}
+
+html.is-phone .m-row-ctrl {
+  gap: 6px;
+}
+
+html.is-phone .m-row-ctrl .m-btn-sm {
+  padding: 0 12px;
 }
 
 .m-chev {
@@ -477,7 +486,7 @@ html.is-phone .m-chev {
 
 .m-block {
   position: relative;
-  padding: 12px 16px;
+  padding: var(--m-card-py) var(--m-card-px);
 }
 
 .m-block-flush {
@@ -495,7 +504,7 @@ html.is-phone .m-chev {
   background: var(--m-sw-off);
   flex: none;
   box-shadow: var(--m-sw-track-sh);
-  transition: background 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity var(--m-dur-fast);
+  transition: background var(--m-dur-mid) var(--m-ease), opacity var(--m-dur-fast) var(--m-ease);
 }
 
 .m-switch::after {
@@ -508,7 +517,7 @@ html.is-phone .m-chev {
   border-radius: 50%;
   background: var(--m-knob-bg);
   box-shadow: var(--m-knob-sh);
-  transition: transform 0.2s var(--m-ease-sheet);
+  transition: transform var(--m-dur-mid) var(--m-ease-sheet);
 }
 
 .m-switch[aria-checked="true"] {
@@ -1092,22 +1101,29 @@ html[data-theme="dark"]:not(.is-phone) .m-pill {
 .m-chip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 13px;
+  gap: var(--m-sp-2);
+  height: 36px;
+  padding: 0 12px;
   border-radius: var(--m-r-chip);
   background: var(--m-fill);
   color: var(--m-ink-2);
-  font-size: var(--m-fs-14);
+  font-size: var(--m-fs-13);
   font-weight: 500;
   white-space: nowrap;
   box-shadow: inset 0 0 0 0.5px var(--m-line);
-  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+  transition: background var(--m-dur-fast) var(--m-ease), color var(--m-dur-fast) var(--m-ease);
+}
+
+.m-chip > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .m-chip svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex: none;
 }
 
@@ -1278,7 +1294,7 @@ html.is-phone .m-sw-lg {
   height: 100%;
   border-radius: 999px;
   background: var(--m-green);
-  transition: width 0.2s linear;
+  transition: width var(--m-dur-mid) var(--m-ease);
 }
 
 .m-bar-paused .m-bar-fill {
@@ -1426,12 +1442,12 @@ html.is-phone .m-sw-lg {
 .m-disclosure-btn {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--m-sp-3);
   width: 100%;
   min-height: var(--m-h-row);
-  padding: 8px 16px;
+  padding: var(--m-row-py) var(--m-row-px);
   text-align: left;
-  transition: background var(--m-dur-fast);
+  transition: background var(--m-dur-fast) var(--m-ease);
 }
 
 .m-disclosure-title {
@@ -1461,7 +1477,11 @@ html.is-phone .m-sw-lg {
 }
 
 .m-disclosure-body {
-  padding: 4px 16px 14px;
+  padding: var(--m-sp-1) var(--m-row-px) var(--m-sp-4);
+}
+
+.m-disclosure-body[hidden] {
+  display: none;
 }
 
 @media (hover: hover) {

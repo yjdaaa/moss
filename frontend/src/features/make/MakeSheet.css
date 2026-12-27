@@ -29,7 +29,7 @@
 }
 
 .m-make-form .m-group + .m-group {
-  margin-top: 18px;
+  margin-top: var(--m-group-gap);
 }
 
 /* ---------- 左侧大预览画布与真材质木板 ---------- */
@@ -195,7 +195,7 @@ html[data-theme="dark"] .m-make-slab-wrap {
   font-weight: 500;
   cursor: pointer;
   box-shadow: var(--m-card-sh);
-  transition: transform 0.12s, background var(--m-dur-fast);
+  transition: transform var(--m-dur-fast) var(--m-ease), background var(--m-dur-fast) var(--m-ease);
 }
 
 .m-make-look svg {
@@ -288,6 +288,7 @@ html[data-theme="dark"] .m-make-slab-wrap {
   bottom: 12px;
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 6px;
   pointer-events: none;
 }
