@@ -1,0 +1,33 @@
+.m-laser-connect select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  background: var(--m-fill);
+  border: 0;
+  border-radius: var(--m-r-in);
+  color: var(--m-ink);
+  font: inherit;
+}
+
+.m-laser-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 94px;
+  gap: 12px;
+}
+
+.m-laser-address > * { min-width: 0; }
+.m-laser-notice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.m-laser-notice svg { flex: none; width: 20px; height: 20px; }
+.m-laser-notice.is-ok { color: var(--m-green-ink); }
+.m-laser-notice:is(.is-warn, .is-bad) { color: var(--m-red-ink); }
+.is-phone :is(.m-laser-connect, .m-laser-sheet, .m-laser-page) :is(button, input) {
+  min-height: 44px;
+  min-width: 44px;
+}

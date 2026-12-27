@@ -83,7 +83,7 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
 
 test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖拽安全背景点击", () => {
   for (const rel of [
-    "app/DeviceConnectionModal.jsx",
+
     "shared/materials/MaterialModal.jsx",
     "app/AuthModal.jsx",
     "app/CloseConfirmModal.jsx",
@@ -102,6 +102,13 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     assert.match(src, /aria-modal="true"/, `${rel} 对话框须标注 aria-modal="true"`);
   }
 
+  const conn = fs.readFileSync(path.join(SRC_DIR, "app/DeviceConnectionModal.jsx"), "utf8");
+  const sheet = fs.readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
+  assert.match(conn, /<Sheet open size="sm" layer="conn"[\s\S]*?canClose=\{!modalBusy\}/);
+  assert.match(sheet, /createPortal\(content,\s*document\.body\)/);
+  assert.match(sheet, /isEscapeKeyEvent\(event\)[\s\S]*isTopmostModalBackdrop\(backdropRef\.current\)/);
+  assert.match(sheet, /startedOnBackdrop && endedOnBackdrop && canClose/);
+  assert.match(sheet, /aria-modal="true"/);
   const selectSrc = fs.readFileSync(path.join(SRC_DIR, "app/ObsidianSelectHost.jsx"), "utf8");
   assert.match(
     selectSrc,
@@ -202,7 +209,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
       React.createElement(DeviceConnectionModal, { visible: true, onClose: () => {} }),
     );
     assert.match(connHtml, /id="device-connection-modal"/);
-    assert.match(connHtml, /设备连接/);
+    assert.match(connHtml, /连接雕刻机/);
 
     // 安卓手机浏览器访问电脑端 http://<device-ip>:<port> 时，保留串口选项且不覆盖已存的 serial 模式
     const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");

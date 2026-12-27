@@ -1378,7 +1378,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.equal(abortedSaveCalls.length, 1, "兜底拉取 export 失败时必须立即中止，绝不发起 /api/material-lab/manage");
   assert.match(abortedSaveCalls[0], /\/api\/material-lab\/export$/);
 
-  // 4. SSR + 行为测试：DeviceConnectionModal 串口下拉含「✎ 手动输入串口…」，刷新串口列表不覆盖已有非空串口、为空时才自动填充
+  // 4. SSR + 行为测试：DeviceConnectionModal 串口下拉含「手动输入串口…」，刷新串口列表不覆盖已有非空串口、为空时才自动填充
   const { DeviceConnectionModal } = await ssrServer.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
   const serialStorage = createMemoryStorage({
     "laser-forge-conn-mode": "serial",
@@ -1404,7 +1404,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
           setConnectionStatus: () => {},
         }),
       );
-      assert.match(connModalHtml, /<option value="__custom__">✎ 手动输入串口…<\/option>/, "统一设备连接弹窗串口下拉须支持手动输入串口号");
+      assert.match(connModalHtml, /<option value="__custom__">手动输入串口…<\/option>/, "统一设备连接弹窗串口下拉须支持手动输入串口号");
 
       const bodyEl = DeviceConnectionModal({
         visible: true,
