@@ -28,11 +28,11 @@
 
 - 确认发送前先调用 `/api/connection/check`，再调用 `/api/workflow` 的 `confirm_send` 并携带 `confirmed:true`、`workflow_id` 与连接参数；客户端不提交快照 SHA，由服务端重算。
 - 进度通过轮询 `/api/workflow {action:"status"}` 获得，显示 `send_result.lines_sent / total_lines`、`target` 与 `phase`；可信终态才停止轮询。2026-11-05：
-  - 工作台生成预览后读取 G-code 走 `api/client.js::fetchPreviewText`，非 2xx 时报错“刀路读取失败”而不把错误页当 G-code；日志里的物理 SHA-256 只显示后端返回的真实值，拿不到时写“摘要不可用”，不再伪造摘要或声称门禁已通过（发送时后端仍按物理文件重算）。
+  - 创作会话生成预览后读取 G-code 走 `api/client.js::fetchPreviewText`，非 2xx 时报错“刀路读取失败”而不把错误页当 G-code；日志里的物理 SHA-256 只显示后端返回的真实值，拿不到时写“摘要不可用”，不再伪造摘要或声称门禁已通过（发送时后端仍按物理文件重算）。
   - 顶栏状态（240 ms / 3 s）与内置语音状态（对话中 140 ms）轮询经 `pollGuard.js::createPollRunner` 保证同时最多一个请求、切换间隔或卸载后丢弃旧响应。
-  - 审批、工作台与标定轮询同时最多一个请求，每次 5 秒超时，结束后间隔 1 秒再查；取消后迟到结果不写入新任务。
+  - 审批、创作会话与标定轮询同时最多一个请求，每次 5 秒超时，结束后间隔 1 秒再查；取消后迟到结果不写入新任务。
   - 失败保留最后状态与进度，显示“状态未知、机器可能仍在运行”，继续重试，不伪造 failed。
-- 主页支持 `action:"resume"` 从指定行续传（HomePage 内存态路径）。
+- 首页和做作品弹层均经 `useEngraveSend` 调用 `action:"resume"`，只允许按已验证的断点续刻。
 
 ## 6. 其他必须保留的行为
 
@@ -50,18 +50,17 @@
 - 多设备实时状态与统一设备连接面板（`state/hardwareStatus.js`、`components/DeviceConnectionModal.jsx`）。
   - 设备页和控制台通过 `state/mcpStatus.js::mcpPillState` 区分官方桥连接和内置设备会话。
   - 外壳机械眼由 `ShellChrome` 调用 `globalEyeSensorView`，内置服务启动而小智尚未连接时显示等待状态。
-  - 工作台「通信链路」卡在已填有效目标时就地提供一键「连接」`#wb-quick-connect`、已连接时提供「断开」`#wb-quick-disconnect`（有本机在途或待确认停机任务时禁用）；
-  - r100 / r101 起连接在线与单字节 `?` 实时状态轮询完全由 Rust 后端 `moss-bg-guardian` 在长连接句柄上执行，前端在 `main.jsx` 的 `/api/system/info` 自适应轮询（语音活跃 `240 ms` / 激光机非空闲 `600 ms` / 已连接空闲 `1500 ms` / 未连接 `3000 ms`，并对 `laser_live_status` 按报文去重避免空闲期多余重渲染）中读取 `laser_connected`、`laser_live_status` 与 `laser_disconnect_{target_key,reason,at_ms}`——当另一台设备正在驱动同一台激光机（`!local_active` 且非 `Idle`）时，数字孪生页 `TwinPage` 自动映射实时坐标，工作台、画板与材料实验室自动锁住本机发送、走边框、两点对位与移头点动按钮（`isExternalMachineBusy`，`Alarm` 态仍放行「解除报警 `$X`」与「机械回零 `$H`」）；
+  - 雕刻机页显示实际连接和停机状态。已填有效目标时可点「连接已保存的雕刻机」，有在途或待停稳任务时锁定快捷连接与断开。旧页握手回调移到 `useLaserProbe`，仍由 `useEngraveSend` 在用户确认、连接缺失时调用。目标变化作废迟到的握手结果，急停后不得继续开刻或续雕。
+  - r100 / r101 起连接在线与单字节 `?` 实时状态轮询完全由 Rust 后端 `moss-bg-guardian` 在长连接句柄上执行，前端在 `useSystemInfo` 的 `/api/system/info` 自适应轮询（语音活跃 `240 ms` / 激光机非空闲 `600 ms` / 已连接空闲 `1500 ms` / 未连接 `3000 ms`，并对 `laser_live_status` 按报文去重避免空闲期多余重渲染）中读取 `laser_connected`、`laser_live_status` 与 `laser_disconnect_{target_key,reason,at_ms}`——当另一台设备正在驱动同一台激光机（`!local_active` 且非 `Idle`）时，数字孪生页 `TwinPage` 自动映射实时坐标，创作会话、画板与材料实验室自动锁住本机发送、走边框、两点对位与移头点动按钮（`isExternalMachineBusy`，`Alarm` 态仍放行「解除报警 `$X`」与「机械回零 `$H`」）；
   - 忙碌中途新接入返回 `deferred_handshake: true` 时保留本地已有固件幅面缓存不被空值覆盖，第 6 台设备超出 FluidNC `1 串口 + 4 Wi-Fi` 上限时直接展示“控制器连接数已满”提示，连接面板同步提示 USB 串口设备尽量在空闲时先连好保持长连接；应用首次启动后 600ms，若尚未连接、用户未打开连接面板且统一存储已有已保存目标，由 `main.jsx` 自动静默握手连接一次（切页不重复）；
-  - 点击连接入口（工作台 `#wb-open-connection`、画板 `#draw-open-connection` / `#draw-dock-connection`、材料实验室 `#lab-open-connection`、数字孪生 `#twin-open-connection`、AI 预览窗 `#ai-preview-open-conn` / `#ai-preview-alert-open-conn`、语音中心激光测试卡 `#voice-laser-connect-btn`）在当前页面打开统一的「设备连接」模态框 `#device-connection-modal`（`createPortal` 挂载至 `document.body`，层级 `126` 高于 AI 预览窗 `125` 以便就地配连接、低于严格模式审批卡 `128`，遵守 `isTopmostModalBackdrop` 的 `Escape` 关闭、防拖拽遮罩点击、统一 `useModalFocusTrap` Tab 焦点环与关闭后焦点还原）。
-  - 面板顶部并列展示「USB 串口（优先推荐）」`#conn-channel-serial` 与「Wi-Fi 网络（免插线）」`#conn-channel-network` 双通道选择卡（`dualChannelCardsView`，两套参数独立保存、同时可见，同一时刻仅单活连接一条链路，已连接通道亮绿色「已连接」胶囊，有在途任务时锁定切换与断开）；打开面板、切换通道或填写控制器 IP / 端口均只写本地统一连接存储并复位连通态（原已连接时同步通知 `/api/connection/disconnect`），绝不自动发起连接探测；
-  - 仅当用户显式点击「扫描局域网」`#conn-discover-btn`、「连接设备 / 重新检测」`#conn-probe-btn`、「断开连接」`#conn-disconnect-btn` 或在网络控制器 IP / Telnet 端口输入框按 `Enter` 回车（非输入法组合态且非忙碌）时才执行对应请求（连接成功提示写明“语音和 AI 发送时没指定串口或 IP 就用这个连接”，且连接/断开/扫描/刷新串口日志经 `DEVICE_LOG_EVENT` 同步写入工作台底部终端），不发 G-code、不触发运动。
-  - 底部控制台抽屉「小智网关」标签（`#drawer-mcp-panel`）在内置语音链路分两行展示「内置服务（运行中 / 未启动）」与「小智连接（未连接 / 已连接 N 台在线）」及桌面端「打开语音中心」入口；官方链路展示客户端标识、网关端点、协议版本与连接状态；控制台“AI 工具路由与安全门禁”卡中的发送门禁、急停方式、核心调度工具标“固定规则 / 固定”，是设计说明，不是检测结果。
+  - 顶栏、设备页、画板、材料、孪生、AI 预览和语音共用「连接雕刻机」弹层 `#device-connection-modal`。用 `Sheet` 的 `conn` 层、焦点循环和关闭后焦点还原，位于 AI 预览之上、审批卡之下。忙碌时不能误关。
+  - USB 串口与 Wi-Fi 各自保存参数，只有一条活动链路。本机安卓不显示宿主串口。切换选项不主动握手，只有改动已连接通道的目标时才按会话归属处理断开。在途任务锁定切换与断开。串口支持刷新、手填及速率选择，连接前提示可能重启控制板。
+  - 「找局域网里的雕刻机」由用户触发，保留多台选择、手填地址与端口、失败原因和排查提示。「连接设备 / 重新检测」、网络输入框非组合态回车、断开分别沿用原请求。连接、发现、刷新和断开日志经 `DEVICE_LOG_EVENT` 进入终端。
+  - 「查问题 → 发送记录和 G 码」提供终端、按需读取的 G 码行视图和小智网关。内置模式显示服务及设备会话数，官方链路显示客户端、端点、协议和连接状态。固定门禁与急停说明独立于实际检测结果。
 - **机器体检 · 测通信速度**（2026-12-13，融合技术书 r108，`src/linkCheck.js`、`components/ai/MachineCheckupCard.jsx`，单元测试 `tests/linkCheck.test.mjs`）：
-  - 测量卡片已独立放入左侧「AI 中心」的「AI 调机」分组（见第 12 节）。
-  - 设备连接面板里当前这台已连接时，在气泵 / 功率映射信息下方仅保留一行只读入口 `#conn-link-check`：打开面板且这台已连接时读一次 `GET /api/device/link-check`，按 `linkCheckTarget`（与后端 `ConnectionSpec::describe` 同格式）找记录，左侧 `#conn-link-check-result` 写“每秒约能送 N 行 · 照片（0.1 mm 行距）建议不超过 X mm/min”（串口实测高于波特率折算时加“受串口波特率限制”），没测过写“还没测过”；
-  - 右侧 `#conn-link-check-goto`「去 AI 中心体检」点击关闭面板并跳到 `/ai`，面板内不再直接发起测量。
-  - 生成照片位图时的“会走走停停”提示随 `artifacts.warnings` 显示在 `#wb-preview-warnings`。
+  - 雕刻机页和连接弹层只在连接目标匹配时读取 `GET /api/device/link-check`，按 `linkCheckTarget` 查本机记录并展示每秒行数及照片建议速度。测量仍由「设置 → 高级 → 机器体检」发起，两处入口都去 `/settings/advanced`。
+  - 行程、吹气泵、软限位和回零设置仅显示匹配设备的固件读数，读不到显示「未知」。手填幅面和默认尺寸不代替固件读数。吹气按画板图层设置。
+  - 生成照片位图时的“会走走停停”提示随 `artifacts.warnings` 显示在 `#laser-preview-warnings`。
 - 吸顶顶栏滚动避让与通用模态框层叠/键盘规范（2026-11-12，单元测试 `tests/uiModalAndScrollFixes.test.mjs`）：
   - ① 桌面外壳（≥ 901px）由 `.ob-main` 纵向滚动，固定背景铺到透明滚动轨道下方。
   - 全屏画板锁定主区滚动，窄屏（≤ 900px）及无外壳页面保留文档滚动。
@@ -100,7 +99,7 @@
   - 0.5 秒没回音先提示用实体急停；请求时限 12 秒，比后端最多 10 秒长。
   - 取消试刻与任务浮层的停止带 `job_id`，只停那一台。
   - `getJson` / `postJson` 可带 `{ timeoutMs }`，超时返回 `{ ok:false, timedOut:true }` 并说明“后端是否已处理未知”。
-- 数字孪生页的急停按钮与顶栏走同一入口（见上）。读取工作台连接参数时存储被禁用也不会中断急停。
+- 数字孪生页的急停按钮与顶栏走同一入口（见上）。读取统一连接参数时存储被禁用也不会中断急停。
 - 偏好设置“完整过程记录”分区（n105 / n106 / r55 / r56，2026-11-22 用户决定；`components/ProcessTraceSection.jsx`，文案与状态行在 `processTrace.js`）：
   - 放在“导出”之后，手机连电脑（`isRemoteMode()`）时不显示。
   - 打开时读 `POST /api/process-trace {action:"status"}`；
@@ -111,20 +110,20 @@
 - 完整过程记录的保存位置（2026-11-23 r62）：桌面版显示实际保存路径和“选择文件夹…” / “恢复默认” / “打开文件夹”，沿用系统文件夹选择框，不提供手输路径；普通浏览器与手机不提供这些目录操作。选择后使用 `moss-process-trace` 专用子目录，取消不改设置，恢复默认只改后续保存位置。目录操作后、设置页重新获得焦点时刷新状态；不可用时显示记录暂停及原因，恢复后继续，缺失期间不补写。旧记录留原位置、需自行清理，清空确认只针对当前文件夹的 MOSS 记录。
 - 视觉基线：`tests/visual-baseline/` 保存三个页面桌面与移动视口截图，用于人工核对布局，不做像素比对。
 - **空跑断点、外框切不透反馈与两点对位同步（2026-12-13，r112 第一档）**：
-  - ① `estopResumeState.js`（`sendProgressFromResult`、`canResumeJob`、`getDryRunResumeBlockedMessage`）同步消费后端 `send_result.dry_run` / `resume_blocked_code` / `resume_blocked_reason` 与系统 `dryRunStatus.enabled`，空跑断点在关闭空跑或到期后在工作台与画板均隐藏续雕入口并就地显示「这个断点是空跑时记的，请从头重新发送」（`#wb-dry-run-resume-notice` / `#draw-dry-run-resume-notice`），进度条状态随 `canResume` 区分「已暂停取消（可续雕）」与「已取消（不可续雕）」；
+  - ① `estopResumeState.js`（`sendProgressFromResult`、`canResumeJob`、`getDryRunResumeBlockedMessage`）同步消费后端 `send_result.dry_run` / `resume_blocked_code` / `resume_blocked_reason` 与系统 `dryRunStatus.enabled`，空跑断点在关闭空跑或到期后在创作会话与画板均隐藏续雕入口并就地显示「这个断点是空跑时记的，请从头重新发送」（`[data-testid="make-hint"]` / `#draw-dry-run-resume-notice`），进度条状态随 `canResume` 区分「已暂停取消（可续雕）」与「已取消（不可续雕）」；
   - ② `FeedbackPanel.jsx` 对 `target_stage === "border_cut"` 标注外框切割并在采用确认框写明内文雕刻不变，`workbenchFeedbackInputs` 不再反向打开左侧内文自定义参数；
   - ③ `RegistrationPanel.jsx`（`registrationState.js::registrationPreviewPayload`）在调 `/api/registration/preview` 时一并附带当前连接目标 `target` 与有效幅面 `work_area_width_mm` / `work_area_height_mm`。
 - **多图层扫描与切缝、跨页填充设置同步、线距签名、材料库轮询与目标键一致（2026-12-13，A2 同步修复）**：
   - ① 画板多图层（`drawLayers.js` / `DrawMaterialCard.jsx` / `useDrawMaterials.js`）在含图片层但无矢量填充层时并入 `rasterScanPayload` 并在界面显示独立扫描设置面板（`#draw-scan-fill-options`），多图层推荐经 `composeLayeredMaterialRecommendation` 合并 `fill_options` / `cut_options` 交给 `applyRecommendationLayer`，未改动默认切割项且未套用材料库切割项时省略 `cut_options` 以保留后端材料库切缝补偿；
-  - ② `fillOptions.js` 写入 `moss.fillSettings.v1` 时广播 `moss:fill-settings-updated` 并提供增量合并写入 `mergeWriteFillSettings` 与跨标签 `storage` 订阅 `subscribeFillSettingsUpdated`，工作台 / 常驻画板（`useLaserMachineCalibration.js`）与材料实验室（`MaterialLabPage.jsx`）同步刷新并不再用旧 state 整包覆盖；
-  - ③ 工作台、画板单模式与多图层预览签名纳入推荐线距 `pixel_size_mm`；
+  - ② `fillOptions.js` 写入 `moss.fillSettings.v1` 时广播 `moss:fill-settings-updated` 并提供增量合并写入 `mergeWriteFillSettings` 与跨标签 `storage` 订阅 `subscribeFillSettingsUpdated`，创作会话 / 常驻画板（`useLaserMachineCalibration.js`）与材料实验室（`MaterialLabPage.jsx`）同步刷新并不再用旧 state 整包覆盖；
+  - ③ 创作会话、画板单模式与多图层预览签名纳入推荐线距 `pixel_size_mm`；
   - ④ `main.jsx` 追踪 `/api/system/info` 的 `material_write_generation`（首轮仅记基线），变化时调用 `notifyMaterialsUpdated()` 同步语音 / MCP 改库；
   - ⑤ `deviceConnection.js`（`normalizeSerialPort` / `normalizeNetworkHost` / `normalizeTargetKey` / `connectionTargetKey`）与 `linkCheck.js`（`linkCheckTarget`）统一遵循与后端一致的目标规范化（仅剥 Windows `\\.\` 前缀并大写 `COMn`，保留 macOS/Linux 串口路径大小写，网络主机小写去方括号）并在加载旧本地缓存时合并等价键；
   - ⑥ 材料实验室 `matrixInputSignature` 与 `isWizardPatternStale` 纳入有效幅面、运动参数、填充设置与连接目标，`LabMatrixSettings` 展示当前生效幅面行（`#lab-matrix-work-area`）。
 - **预览与机器绑定、读卡跨机确认、未连机不用机器参数（2026-12-14，代码审查修复）**：
-  - ① 工作台与画板的预览过期签名纳入“生效的机器实测来源”（`drawConnection.js::machineParamSignature`，取推荐接口 `param_source.kind == "machine"` 的机器名，多图层合并各层来源），与后端 `machine_binding` 同一规则：预览用了某台机器的实测参数时换到另一台机器或断开即过期；没用机器参数的预览只改连接目标不必重新生成。
-  - 发送收到 409 `preview_machine_mismatch` 时工作台、画板、材料实验室与 AI 预览窗提示重新生成预览，`AiPreviewCenter` 切换连接目标后不能直接开刻。
-  - ② 工作台、画板与材料实验室只在当前连接目标已连上时才带 `target` 查推荐、显示“这台机器实测”与预设激光器类型；未连机一律通用推荐。
+  - ① 创作会话与画板的预览过期签名纳入“生效的机器实测来源”（`drawConnection.js::machineParamSignature`，取推荐接口 `param_source.kind == "machine"` 的机器名，多图层合并各层来源），与后端 `machine_binding` 同一规则：预览用了某台机器的实测参数时换到另一台机器或断开即过期；没用机器参数的预览只改连接目标不必重新生成。
+  - 发送收到 409 `preview_machine_mismatch` 时创作会话、画板、材料实验室与 AI 预览窗提示重新生成预览，`AiPreviewCenter` 切换连接目标后不能直接开刻。
+  - ② 创作会话、画板与材料实验室只在当前连接目标已连上时才带 `target` 查推荐、显示“这台机器实测”与预设激光器类型；未连机一律通用推荐。
   - ③ 拍照读卡下拉显示“材料 · 厚度 · 时间 · 机器名”，保存到另一台机器前收到 409 `card_machine_mismatch` 时弹确认，确认后带 `confirm_other_machine:true` 重发；读卡照片经 `/api/upload/raw?purpose=card` 上传（不进语音“最近上传图片”，HEIC 直接提示存成 JPG）。
   - ④ 材料管理弹窗打开时带上线距，选“只改这台机器”时预填这台机器当前生效值，改过厚度再选该项会提示而不静默丢弃。
 
@@ -142,7 +141,7 @@
 - 交互：必须勾选“我在机器旁，材料已放好、原点已确认，排风已开启”才能点“批准并开始”；批准时提交卡片上的 `digest`。`approval_mismatch` / `approval_expired` 等失败在卡内显示原因，按钮收起为“关闭”，不发送任何指令。倒计时归零自动关闭；“拒绝”立即生效；“稍后处理”只关闭卡片，请求仍在等待，可从顶栏“审批”重新打开。
 - 批准后：加工任务与标定矩阵进入 `SendOverlay`（`STAGE_MAP` 四步不变，标题旁标“桌面审批”），全程显示“取消后续发送”（标定矩阵为“停止”）与“急停 0x18”，并注明 0x18 不代替控制器硬件急停；设备动作与走边框执行后弹出结果提示。
 - 顶栏“审批”按钮：没有请求为灰色，有请求变红并显示数量；没有请求时点击提示“当前没有待批准的请求”。
-- 雕刻工作台预览完成后，在“几何轮廓包络”下方以琥珀色显示后端返回的 `origin_note`（`#wb-origin-note`，按本次实际对刀起点 `center` / `lower_left` 显示对应提示：文字默认跟随全局文字起点，图片与画板后端现已支持 `center` / `lower_left`、不传时默认左下角），并写一条日志；创作画板在「预览与任务」追加 `fit_note`（自动缩小时）。
+- 做作品弹层和设备页的当前作品摘要按本次实际对刀起点显示后端 `origin_note`。文字跟随全局起点，照片和画板使用明确的 `center` 或 `lower_left`。画板自动缩小时在「预览与任务」追加 `fit_note`。
 - **AI 生成任务的预览窗**（2026-11-06 用户决定，技术书 r18）：
   - 组件 `components/AiPreviewCenter.jsx` 挂在 `main.jsx` 的 `ApprovalCenter` 之后，只在桌面端工作；纯逻辑 `aiPreviewState.js`（单元测试 `tests/aiPreviewState.test.mjs`，浏览器测试 `tests/ai-preview.browser.mjs`）。
   - 每 3 秒请求 `POST /api/workflow {action:"recent"}` 与 `GET /v1/approvals?status=pending`；`origin` 为 `voice` / `mcp_bridge` / `gateway`、状态 `preview_ready`、生成于打开 MOSS 前 2 分钟之后、没被关掉且不在待审批列表里的任务自动弹出（最新的在前，多条时提示剩余数量）。

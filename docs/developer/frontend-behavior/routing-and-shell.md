@@ -6,7 +6,8 @@
 
 | 路径 | 页面 | 主要调用 |
 | --- | --- | --- |
-| `/` | `HomePage` | 见下方「`/`」详述 |
+| `/` | `HomePageV3`、`MakeSheet` | 见下方「`/`」详述。旧书签 `/?p=workbench` 替换为首页，附带 `tool=text`、`image`、`gcode` 时分别打开写字、照片、文件弹层。 |
+| `/device/laser` | `LaserPage` | `/api/connection/check`、`/api/connection/disconnect`、`/api/device/link-check`、`/api/device/framing`。子路径 `jog` 打开移动弹层（`/api/safe-action`），`fix` 进入校准。 |
 | `/draw` | `DrawPage` | `/api/draw/preview`、`/api/draw/state`、`/api/draw/local-op`、`/api/draw/ai-*`（`ai-settings` / `ai-generate` / `ai-edit` / `ai-parse-instruction` / `ai-cancel`）、`/api/ai/providers*`、`/api/ai/slots*`、`/api/ui/material-recommendation`（带 `target` 及图片层 `purpose=photo`）、`/api/upload/raw`（≥ 128 KiB 的导图，`purpose=draw`）、`/api/connection/check`、`/api/device/framing`、`/api/workflow` |
 | `/material-lab` | `MaterialLabPage` | `/v1/material-lab/bootstrap`（首屏一次）、`/api/material-lab/manage` / `recent` / `export` / `preview` / `send` / `status` / `select-cell`（支持 `save_to` 与 `target`）、`GET` / `POST /api/machines`（读写激光器类型及机器实测材料参数 `set_material_params` / `clear_material_params`） |
 | `/twin` | `TwinPage` | `/api/twin/bundle`、`/v1/events?stream=1`、`/api/workflow`（`recent` / `status`）、`/preview`、`/api/connection/check`、`/api/safe-action`（`status` / `emergency_stop`） |
@@ -51,10 +52,9 @@
 | `moss_close_action` | 全局 | 桌面端关闭行为（`ask` / `tray` / `exit`；存储不可用时按 `ask`，2026-11-05） |
 | `moss_desktop_notify` | 全局 | 「桌面通知」总开关（`0` / `false` 关闭，未设置或存储不可用时默认开启；`alertsState.js::readDesktopNotify` / `writeDesktopNotify`，写入后派发 `moss:alert-prefs`）。只存浏览器本机存储：它只决定前端要不要请求系统通知，后端不读，与 `moss_close_action`、`moss_hide_top_pills` 同属界面偏好，所以不进后端 `settings.json`（2026-12-05 r89） |
 | `moss_yisu_workspace_limits_v1`、`moss_yisu_material_config_v1`、`moss_yisu_hud_collapsed_v1`、`moss_yisu_stage_height_v1` | 数字孪生 | `moss_yisu_workspace_limits_v1` 在 r78 迁移后仅本地缓存各连接目标的固件握手 `hardware` / `identity` / `safety`（手填行程 `manual` 统一存后端 `laser_machine_profiles`，运行期动态合并）；其余三项为纯 3D 视口材料板尺寸与起点（材料内偏移控件已删除，读写恒置 0 并清理遗留偏移键）、浮层收起状态与视口高度 |
-| `moss_wb_layout_v3` | 主页 | 雕刻工作台五张卡片自由画布位置、宽高，以及手动调过高度的卡片 `manualHeights`（`{id: 行数}`，旧记录没有该字段按空处理）；不保存锁定状态 |
+| `moss_wb_layout_v3`、`moss_ui_fold_wb-head-jog`、`moss_ui_fold_wb-console-drawer` | 历史数据 | 旧工作台已移除，不再读写这些布局键。 |
 | `moss_job_dock_minimized` | 全局 | 激光任务进度浮层是否收成胶囊 |
 | `moss_voice_dismissed_hints` | 小智 | 已关闭的官方小智设备地址提示（`readDismissedVoiceHints` / `dismissVoiceHint`） |
-| `moss_ui_fold_wb-head-jog`、`moss_ui_fold_wb-console-drawer` | 主页 | 雕刻工作台加工监视舱内「现场移头与对刀原点」面板折叠状态（默认收起 `false`），以及底部控制台抽屉 `ConsoleDrawer` 展开/收起状态（默认展开 `true`，点 `#drawer-fold-toggle` 收成单行顶栏，点任一 `role="tab"` 标签自动重新展开；均经 `foldState.js` 读写 `open` / `closed`） |
 | `moss_ui_fold_lab-wizard` | 材料实验室 | 首次标定向导整体展开/收起偏好（`open` / `closed`；六步全完成时自动收起但不写全局 `closed`、回看展开显示「收起」，点未完成时的「稍后」才记 `closed`，切换未标定新材料仍自动展开，读写均 `try/catch`） |
 | `moss_camera_view_prefs_v2`（兼容迁移旧 `moss_camera_view_prefs`）、`moss_camera_source_v1`、`moss_camera_usb_prefs_v1` | 摄像头 | 三视频源各自独立的水平镜像 / 旋转 180° 偏好、上次视频源标签（`usb` / `mjpeg` / `xiaozhi`）及 USB 持久设备 `deviceId` / 分辨率（`480p` / 默认 `720p` / `1080p`，对应 `640×480` / `1280×720` / `1920×1080`）/ 帧率（`15` / `30`）偏好（均不保存手机分享开关、自动重连开关或摄像头密码） |
 | `moss_ai_hardware_acceptance_v1` | AI 中心 | 「待实机验收清单」各条目的本地勾选备忘（仅存已勾选条目 ID 的布尔映射，改动代码后需人工重验，后端不读） |
@@ -80,7 +80,7 @@
 - **导航**：`SideNav` 在手机上渲染 `.ob-phone-nav`，底部固定一排、短标签、最多 6 个；放不下的「语音中心」从顶栏语音胶囊进。偏好设置 `#nav-settings` 与配对 `#nav-auth` 在顶栏急停左侧，各页位置相同。高度变量 `--ob-bottom-nav-h` 含 `safe-area-inset-bottom`，浮层与页面末尾都按它让位；软键盘弹出时 `<html>` 加 `is-keyboard-open` 并收起导航。切页回到顶部，前进后退恢复原滚动位置。
 - **触屏画板**顶部八项工具打开形状等选项。双指平移和缩放，选中条横向滚动，底栏打开材料、怎么刻、大小和任务面板。返回键先关当前弹层，保留画布和撤销记录。
 - **手机横屏**压缩底栏，任务胶囊避开开刻按钮。选中条出现后延迟 0.35 秒才可点击，避免点选图形时误触。
-- **工作台 / 材料实验室**：连接卡收成一行；操作卡在宽 ≤ 760px 或手机横放时不吸底。手机横放时工作台两栏按内容高排，不沿用电脑画布的行高。材料页顺序为材料库、参数、矩阵、标定向导（默认收起），导出 / 导入在「更多」。
+- **雕刻机**使用单列分组，移头和连接在 `Sheet` 中进行。方向按钮显示单步距离，手机点击区域至少 44 × 44，顶栏急停保留。
 - **数字孪生**：画布 `touch-action: none`，单指旋转、双指缩放；画面高度有上限，外面始终留出可滚动的位置。
 - **任务浮层**：手机横放时默认是胶囊，带取消与急停，展开只管当次，不改 `moss_job_dock_minimized`。
 - **测试**：`tests/phone-layout.browser.mjs`、`tests/phone-twin.browser.mjs`，共用假后端 `tests/_appFixture.mjs`。比较截图或其他二进制一律用 `assert.ok(a.equals(b), 说明)`，不要用 `deepEqual` / `notDeepEqual`：断言失败时 Node 会逐字节生成差异文本，8 KB 数据就要约 2 GB 内存，整张截图会耗尽电脑内存。截图加 `animations: "disabled"`，避免状态灯闪烁被当成画面变化。

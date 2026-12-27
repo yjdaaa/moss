@@ -49,7 +49,11 @@ async function sendHandshake() {
   const late = await openApp(env, {
     kind: "desktop", viewport: { width: 1440, height: 900 }, connected: true,
     handler: async (p) => {
-      if (holding && p === "/api/system/info") return { mcp: { connected: false }, laser_connected: false, laser_disconnect_at_ms: Date.now() };
+      if (holding && p === "/api/system/info") return {
+        launch_generation: "a".repeat(32), mcp: { connected: false }, active_job_count: 0,
+        laser_engrave_route: "vector", laser_text_origin: "center", machine_profiles: { targets: {} },
+        laser_connected: false, laser_disconnect_at_ms: Date.now(),
+      };
       if (p !== "/api/connection/check") return null;
       if (!holding) return null;
       await probe;
@@ -66,8 +70,9 @@ async function sendHandshake() {
   holding = true;
   await late.page.locator("#nav-hardware-status", { hasText: "未连接" }).waitFor();
   const before = late.st.posts.length;
+  const checking = late.page.waitForRequest("**/api/connection/check", { timeout: 3000 });
   await dialog(late.page).locator('[data-dialog-action="confirm"]').click();
-  await late.page.waitForTimeout(200);
+  await checking;
   assert.ok(late.st.posts.slice(before).some((post) => post.path === "/api/connection/check"), "确认后正在自动握手");
   await late.page.locator("#nav-estop").click();
   releaseProbe();

@@ -66,6 +66,35 @@ try {
       }
     }
   }
+  const framing = await openApp(env, {
+    kind: "desktop", viewport: { width: 1440, height: 900 },
+    handler: (p) => p === "/api/device/framing"
+      ? { httpStatus: 202, body: { success: true, result: { status: "approval_required" } } }
+      : null,
+  });
+  try {
+    const { page, st, open } = framing;
+    const frames = () => st.posts.filter((p) => p.path === "/api/device/framing");
+    const dialog = page.getByTestId("app-dialog");
+    await open("/device/laser");
+    await page.getByRole("button", { name: /打开当前作品/ }).click();
+    await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("make-sheet").waitFor({ state: "detached" });
+    const frame = page.locator("#laser-frame").filter({ hasText: "激光不亮" });
+    await frame.click();
+    await dialog.locator('[data-dialog-action="cancel"]').click();
+    assert.equal(frames().length, 0);
+    await frame.click();
+    await dialog.locator('[data-dialog-action="confirm"]').click();
+    await dialog.filter({ hasText: "等待桌面审批" }).waitFor();
+    assert.equal(frames().length, 1);
+    assert.equal(frames()[0].body.power, 0);
+    assert.equal(st.posts.some((p) => ["confirm_send", "resume"].includes(p.body.action)), false);
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await framing.context.close();
+  }
   const offline = await openApp(env, {
     kind: "desktop", viewport: { width: 1440, height: 900 }, connected: false,
     handler: (p) => p === "/api/connection/check" ? { connected: false, summary: "未连接" } : null,
