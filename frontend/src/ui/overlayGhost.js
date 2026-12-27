@@ -6,8 +6,11 @@
  * - 禁止影子的场景：减少动态效果、因急停关闭（按下急停时立即清掉全部已有影子）、同刻换成另一弹层、含密钥/密码的弹层；
  * - 画布/视频取不到有效像素时替换为静态底色块，绝不闪黑；保留收起前的内部滚动位置。
  */
+import { useEffect, useLayoutEffect } from "react";
 import { estopPressCount, onEstopPressed } from "../shared/job/estopBus.js";
 import { SPRING_PRESETS, createSpring, prefersReducedMotion } from "./spring.js";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /** 永远低于顶栏急停 --m-z-nav-estop (200) 与补位急停 (2147483000)。 */
 const MAX_GHOST_Z_INDEX = 199;
@@ -362,7 +365,7 @@ export function spawnOverlayGhost({
   restoreScrollPositions(panelClone, scrollPositions);
 
   const isPhone = document.documentElement.classList.contains("is-phone");
-  const phoneDropPx = Math.min(Math.max(rect.height * 0.45, 96), 280);
+  const phoneDropPx = Math.min(Math.max(rect.height * 0.55, 120), 340);
   let alive = true;
   let fallbackTimer = 0;
 
@@ -384,7 +387,7 @@ export function spawnOverlayGhost({
       bg.style.opacity = String(clamped);
       if (isPhone) {
         panelClone.style.transform = `translate3d(0, ${(1 - clamped) * phoneDropPx}px, 0)`;
-        panelClone.style.opacity = String(Math.min(1, Math.max(0, clamped * 1.25 - 0.15)));
+        panelClone.style.opacity = String(Math.min(1, Math.max(0, clamped * 1.6)));
       } else {
         panelClone.style.transform = `translate3d(0, ${(1 - clamped) * 24}px, 0) scale(${0.93 + 0.07 * clamped})`;
         panelClone.style.opacity = String(Math.min(1, Math.max(0, clamped * 1.25 - 0.25)));
@@ -401,6 +404,40 @@ export function spawnOverlayGhost({
   fallbackTimer = window.setTimeout(destroy, MAX_GHOST_LIFETIME_MS);
   spring.go(0, SPRING_PRESETS.close);
   return handle;
+}
+
+/**
+ * 挂在随弹层一同挂载/卸载的内层 Portal 宿主组件（`SheetPortal` / `AppDialogPortal`）顶层：
+ * 因为宿主 FunctionComponent 是 Portal DOM 节点的父级 Fiber，React 18 在卸载它时
+ * 会先同步执行此 `useLayoutEffect` cleanup（此时 DOM 仍在 document.body 上，rect 与 scrollTop 完好），
+ * 随后立即移除真实弹层 DOM。
+ */
+export function useOverlayCloseGhost({
+  backdropRef,
+  panelRef,
+  active = true,
+  sensitive = false,
+  closedByEstopRef = null,
+  shouldSkip = null,
+}) {
+  useIsomorphicLayoutEffect(() => {
+    if (!active) return undefined;
+    const openedAtEstopCount = estopPressCount();
+    notifyOverlayOpened();
+    const backdropEl = backdropRef?.current;
+    const panelEl = panelRef?.current;
+    return () => {
+      if (shouldSkip?.()) return;
+      spawnOverlayGhost({
+        backdropEl,
+        panelEl,
+        sensitive,
+        closedByEstop: Boolean(closedByEstopRef?.current),
+        openedAtEstopCount,
+      });
+    };
+    // 仅在挂载/激活切换或卸载时记录与触发影子
+  }, [active, sensitive]);
 }
 
 /** 仅供测试重置模块内部时间戳状态。 */

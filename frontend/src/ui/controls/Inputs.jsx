@@ -272,6 +272,7 @@ export function Stepper({
           <input
             ref={inputRef}
             type="text"
+            size={1}
             inputMode="decimal"
             aria-label={label ? `${label}数值` : "直接输入数值"}
             className="m-stepper-input m-num"

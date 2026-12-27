@@ -1,18 +1,15 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, subscribe, trapTabTarget } from "./appDialog.js";
-import { estopPressCount } from "../shared/job/estopBus.js";
 import { useEstopAbandon } from "../shared/job/usePageEstop.js";
-import { notifyOverlayOpened, spawnOverlayGhost } from "./overlayGhost.js";
+import { useOverlayCloseGhost } from "./overlayGhost.js";
 import { Button } from "./controls/Button.jsx";
 import { Check, Field } from "./controls/Inputs.jsx";
 import { Warn } from "./controls/Display.jsx";
 import { OriginBadge } from "./OriginBadge.jsx";
 
 export { getTopmostModalContainer, isTopmostModalBackdrop } from "./modalStack.js";
-
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const TONE_META = {
   info: { Icon: Info, cls: "" },
@@ -31,9 +28,19 @@ const DIALOG_FOCUSABLE =
  */
 export function AppDialogHost() {
   const [dialog, setDialog] = useState(() => getCurrentDialog());
-  const [promptText, setPromptText] = useState("");
+
+  useEffect(() => subscribe(setDialog), []);
+  // 按下急停即放弃排队中等待确认的对话框（等同 Esc）；上一次的急停结果留着，直到新结果顶替
+  useEstopAbandon(abandonDialogs);
+
+  if (!dialog) return null;
+  return <AppDialogPortal key={dialog.id} dialog={dialog} />;
+}
+
+function AppDialogPortal({ dialog }) {
+  const [promptText, setPromptText] = useState(() => (dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : ""));
   const [checked, setChecked] = useState(false);
-  const promptTextRef = useRef("");
+  const promptTextRef = useRef(promptText);
   const checkedRef = useRef(false);
   const confirmRef = useRef(null);
   const cancelRef = useRef(null);
@@ -42,29 +49,12 @@ export function AppDialogHost() {
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
 
-  useEffect(() => subscribe(setDialog), []);
-  // 按下急停即放弃排队中等待确认的对话框（等同 Esc）；上一次的急停结果留着，直到新结果顶替
-  useEstopAbandon(abandonDialogs);
-
-  useIsomorphicLayoutEffect(() => {
-    if (!dialog) return undefined;
-    const openedAtEstopCount = estopPressCount();
-    notifyOverlayOpened();
-    const backdropEl = backdropRef.current;
-    const panelEl = dialogRef.current;
-    return () => {
-      spawnOverlayGhost({
-        backdropEl,
-        panelEl,
-        sensitive: false,
-        closedByEstop: false,
-        openedAtEstopCount,
-      });
-    };
-  }, [dialog]);
+  useOverlayCloseGhost({
+    backdropRef,
+    panelRef: dialogRef,
+  });
 
   useEffect(() => {
-    if (!dialog) return undefined;
     const previousFocus = typeof document !== "undefined" ? document.activeElement : null;
     const initialText = dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : "";
     setPromptText(initialText);
@@ -136,8 +126,6 @@ export function AppDialogHost() {
       }
     };
   }, [dialog]);
-
-  if (!dialog) return null;
 
   const meta = TONE_META[dialog.tone] || TONE_META.info;
   const { Icon, cls: iconToneClass } = meta;

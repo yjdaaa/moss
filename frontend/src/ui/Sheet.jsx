@@ -1,14 +1,13 @@
-import React, { useEffect, useId, useLayoutEffect, useRef } from "react";
+import React, { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { estopPressCount, onEstopPressed } from "../shared/job/estopBus.js";
+import { onEstopPressed } from "../shared/job/estopBus.js";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { isEscapeKeyEvent, isTopmostModalBackdrop } from "./modalStack.js";
-import { notifyOverlayOpened, spawnOverlayGhost } from "./overlayGhost.js";
+import { useOverlayCloseGhost } from "./overlayGhost.js";
 import { IconButton, LinkButton } from "./controls/Button.jsx";
 
 const cx = (...parts) => parts.filter(Boolean).join(" ");
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const SHEET_LAYER_VARS = {
   sheet: "var(--m-z-sheet)",
@@ -45,8 +44,13 @@ export function shouldCloseOnBackdropClick({ startedOnBackdrop = false, endedOnB
  * - 顶部始终让到 `--estop-safe-top` 以下，不压急停；
  * - `abandonOnEstop` 为真时，按下急停立即调用 `onClose("estop")` 收起。
  */
-export function Sheet({
-  open = false,
+export function Sheet({ open = false, ...props }) {
+  if (!open) return null;
+  return <SheetPortal open {...props} />;
+}
+
+function SheetPortal({
+  open = true,
   active = true,
   onClose = null,
   title = "",
@@ -75,33 +79,27 @@ export function Sheet({
   const onCloseRef = useRef(onClose);
   const escapeCheckRef = useRef(escapeCheck);
   const closedByEstopRef = useRef(false);
-  const latestVisRef = useRef({ open, active });
-  latestVisRef.current = { open, active };
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   useEffect(() => {
     onCloseRef.current = onClose;
     escapeCheckRef.current = escapeCheck;
   });
 
-  useIsomorphicLayoutEffect(() => {
-    if (!open || !active) return undefined;
-    closedByEstopRef.current = false;
-    const openedAtEstopCount = estopPressCount();
-    notifyOverlayOpened();
-    const backdropEl = backdropRef.current;
-    const panelEl = dialogRef.current;
-    return () => {
-      // 仅因切页隐藏（open 仍为 true 且 active 变 false）时不产生收起影子
-      if (latestVisRef.current.open && !latestVisRef.current.active) return;
-      spawnOverlayGhost({
-        backdropEl,
-        panelEl,
-        sensitive,
-        closedByEstop: closedByEstopRef.current,
-        openedAtEstopCount,
-      });
-    };
-  }, [open, active, sensitive]);
+  useEffect(() => {
+    if (open && active) closedByEstopRef.current = false;
+  }, [open, active]);
+
+  useOverlayCloseGhost({
+    backdropRef,
+    panelRef: dialogRef,
+    active,
+    sensitive,
+    closedByEstopRef,
+    // 仅因切页隐藏（Sheet 仍在挂载但 active 变 false）时不留收起影子
+    shouldSkip: () => !activeRef.current,
+  });
 
   useModalFocusTrap({
     backdropRef,
