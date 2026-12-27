@@ -1,0 +1,124 @@
+.m-tools-loading { display: grid; place-items: center; min-height: 40vh; }
+.m-tools-note, .m-close-choice small, .m-close-remember {
+  font-size: var(--m-fs-14);
+  color: var(--m-muted);
+  line-height: 1.55;
+}
+.m-tools-note { margin: 0 0 14px; }
+.m-tools-dialog .m-sb { grid-template-columns: 44px minmax(0,1fr) 44px; }
+.m-tools-dialog .m-sb-title { text-align: center; overflow-wrap: anywhere; }
+.m-tools-dialog .m-sb-right button { width: 44px; height: 44px; }
+.m-tools-dialog .m-sf .m-btn { min-height: 44px; }
+.m-boot-error {
+  padding: 14px;
+  margin-bottom: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--m-fill);
+  color: var(--m-ink);
+  border-radius: var(--m-r-ctl);
+}
+.m-close-choice, .m-close-remember {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px;
+  cursor: pointer;
+  margin-block: 6px;
+  border-radius: var(--m-r-ctl);
+}
+.m-close-choice { background: var(--m-fill); font-size: var(--m-fs-16); color: var(--m-ink); }
+.m-close-choice small { display: block; margin-top: 4px; }
+.m-close-choice:has(:checked) { box-shadow: inset 0 0 0 2px var(--m-acc); }
+.m-tools-dialog input:is([type="checkbox"],[type="radio"]) { width: 18px; height: 18px; flex: none; accent-color: var(--m-acc); }
+.m-allow-actions, .m-allow-body .voice-device-allow-queue-nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.m-allow-body { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.m-allow-body > * { min-width: 0; }
+.m-allow-body .m-tools-note { margin: 0; }
+.m-allow-body .voice-device-allow-queue {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  color: var(--m-ink);
+  background: var(--m-surface-2);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-ctl);
+}
+.m-allow-body .voice-device-allow-verify {
+  background: var(--m-amber-soft);
+  color: var(--m-amber-ink);
+  border: 1px solid var(--m-amber-line);
+  border-radius: var(--m-r-ctl);
+  padding: 12px;
+}
+.m-allow-body .voice-device-allow-kv {
+  background: var(--m-fill);
+  border: none;
+  border-radius: var(--m-r-card);
+  padding: 14px;
+  margin: 0;
+  color: var(--m-ink);
+}
+.m-allow-body .voice-device-allow-kv dd { min-width: 0; overflow-wrap: anywhere; color: var(--m-ink); }
+.m-allow-body .voice-device-allow-kv dt, .m-allow-body .voice-muted { color: var(--m-muted); }
+.m-allow-body .voice-device-allow-input {
+  width: 100%;
+  min-height: 44px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-fill);
+  color: var(--m-ink);
+}
+.m-allow-body .voice-device-allow-check { display: flex; min-height: 44px; gap: 10px; align-items: flex-start; }
+.m-allow-body .voice-device-allow-check-text { min-width: 0; white-space: normal; }
+.m-ui .m-allow-reject { background: transparent; color: var(--m-red-ink); border: 1px solid currentColor; }
+.m-device-request .m-sb-title span { display: block; line-height: 32px; overflow: hidden; text-overflow: ellipsis; }
+.m-device-request button { min-width: 44px; min-height: 44px; }
+.m-ui.m-select-menu {
+  position: fixed;
+  padding: 6px;
+  background: var(--m-surface);
+  color: var(--m-ink);
+  border: 1px solid var(--m-line);
+  box-shadow: var(--m-pop-sh);
+  border-radius: var(--m-r-pop);
+  z-index: var(--m-z-pop);
+  overflow-y: auto;
+}
+.m-select-menu .ob-select-option {
+  color: var(--m-ink);
+  font-size: var(--m-fs-15);
+  min-height: 44px;
+  background: transparent;
+  border-radius: var(--m-r-in);
+}
+.m-select-menu .ob-select-option:is(.is-active,:hover) { background: var(--m-fill); }
+.m-select-menu .ob-select-option.is-selected, .m-select-menu .ob-select-option-check { color: var(--m-acc); }
+.m-select-menu .ob-select-group-label { background: var(--m-surface); color: var(--m-muted); }
+html.is-phone .m-device-request .m-sf { padding: 12px; }
+html.is-phone .m-allow-actions .m-btn { padding-inline: 10px; }
+
+/* 复用的设备读数和表单仍引用旧色值，在各工具内跟随当前主题。 */
+:is(.m-advanced-detail, .m-camera, .m-twin-tools, .m-select-menu, .m-tools-dialog, .m-device-request) {
+  --ob-ink: var(--m-ink);
+  --ob-ink-2: var(--m-ink-2);
+  --ob-ink-3: var(--m-muted);
+  --ob-raise: var(--m-fill);
+  --ob-raise-2: var(--m-fill-2);
+  --ob-panel: var(--m-surface);
+  --ob-panel-2: var(--m-surface);
+  --ob-well: var(--m-surface-2);
+  --ob-line: var(--m-line);
+  --ob-line-2: var(--m-line);
+  --ob-accent-2: var(--m-acc);
+  --ob-accent-bg: var(--m-sel);
+  --ob-red: var(--m-red-ink);
+  --ob-amber: var(--m-amber-ink);
+  --ob-green: var(--m-green-ink);
+  --ink: var(--m-ink);
+  --ink-dim: var(--m-ink-2);
+  --ink-faint: var(--m-muted);
+}
+.m-ui.m-select-menu .ob-select-option.is-selected .ob-select-option-title { color: var(--m-acc); }

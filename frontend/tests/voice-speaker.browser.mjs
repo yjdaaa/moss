@@ -146,11 +146,11 @@ try{
   // 用户去把总开关打开后，声纹卡立刻恢复开关
   await noMem.evaluate(()=>window.__setMemory(true));
   await noMem.locator('#voice-speaker-memory-needed').waitFor({state:'detached'});
-  await noMem.locator('.voice-speaker-card').getByRole('checkbox').first().waitFor();
+  await noMem.locator('[data-speaker-card]').getByRole('checkbox').first().waitFor();
   // 总开关又被关掉，而按人记忆已经开着：开关保留（能关），并给一句提醒
   await noMem.evaluate(()=>{window.__personal=true;window.__setMemory(false);});
   await noMem.locator('#voice-speaker-memory-off-note').waitFor();
-  assert.equal(await noMem.locator('.voice-speaker-card').getByRole('checkbox').count(),1,'按人记忆已开着时仍能看到开关');
+  assert.equal(await noMem.locator('[data-speaker-card]').getByRole('checkbox').count(),1,'按人记忆已开着时仍能看到开关');
   await noMemCtx.close();
   assert.equal(errors.length,0,errors.join('\n'));
   console.log('NV16 actual React: confirmation, device/session binding, cancel, disabled identity, summary CAS conflict preserves draft/error across polls, reload/save, easy calibration gate PASS');

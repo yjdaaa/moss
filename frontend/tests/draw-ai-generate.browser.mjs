@@ -253,14 +253,14 @@ try {
   assert.equal(await page.locator("#draw-ai-modal").isVisible(), false, "别的页面上不能看见 AI 生图弹窗");
   const { width, height } = page.viewportSize();
   assert.equal(
-    await page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest(".modal-backdrop")), [width / 2, height / 2]),
+    await page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest(".m-scrim")), [width / 2, height / 2]),
     false,
     "不能挡住别的页面的点击",
   );
-  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest(".modal-backdrop"))), false, "不能占着焦点");
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest(".m-scrim"))), false, "不能占着焦点");
   const writesBefore = slotWrites.length;
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest(".modal-backdrop"))), false, "Tab 不能跳进看不见的弹窗");
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest(".m-scrim"))), false, "Tab 不能跳进看不见的弹窗");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+Enter");
   assert.equal(await page.evaluate(() => {
@@ -299,10 +299,10 @@ try {
   await goto("/");
   finishGenerate();
   generateGate = null;
-  await page.locator(".draw-ai-result").first().waitFor({ state: "attached" });
-  assert.equal(await page.locator(".draw-ai-result").first().isVisible(), false, "结果不能弹到别的页面上");
+  await page.locator("[data-result-id]").first().waitFor({ state: "attached" });
+  assert.equal(await page.locator("[data-result-id]").first().isVisible(), false, "结果不能弹到别的页面上");
   await goto("/draw");
-  await page.locator(".draw-ai-result").first().waitFor({ state: "visible" });
+  await page.locator("[data-result-id]").first().waitFor({ state: "visible" });
   assert.deepEqual(cancelRequests, [], "切页不能取消生成");
   assert.equal(generateRequests.length, 1);
   assert.deepEqual(
@@ -310,7 +310,7 @@ try {
     { preset: "line_art", prompt: "一只猫", long: 50 },
   );
   assert.ok(generateRequests[0].work_area?.width_mm > 0, "带上幅面供后端封顶");
-  await page.locator(".draw-ai-threshold").first().fill("90");
+  await page.locator("[data-draw-ai-threshold]").first().fill("90");
   const deadline = Date.now() + 4_000;
   while (localOps.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
   assert.equal(localOps.length, 1, "滑块防抖后调一次本地重调");
@@ -318,7 +318,7 @@ try {
   assert.equal(generateRequests.length, 1, "重调不再调用生图接口");
 
   // 3. 放到空画布 → 进图片雕刻层，尺寸 40×20 mm = 160×80 单位
-  await page.locator(".draw-ai-place").first().click();
+  await page.locator("[data-draw-ai-place]").first().click();
   let scene = await waitScene((s) => live(s).some((el) => el.type === "image"), "线稿落画布");
   const bitmap = live(scene).find((el) => el.type === "image");
   assert.deepEqual([bitmap.width, bitmap.height], [160, 80]);
@@ -329,9 +329,9 @@ try {
   await page.locator("#draw-ai-preset-cut_silhouette").click();
   assert.equal((await page.locator("#draw-ai-generate").innerText()).trim(), "再来一张");
   await page.locator("#draw-ai-generate").click();
-  await page.waitForFunction(() => document.querySelectorAll(".draw-ai-result").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("[data-result-id]").length === 2);
   assert.match(await page.locator("#draw-ai-message").innerText(), /掉出 1 块/);
-  await page.locator(".draw-ai-place").first().click();
+  await page.locator("[data-draw-ai-place]").first().click();
   scene = await waitScene((s) => live(s).length === 2, "剪影落画布");
   const vector = live(scene).find((el) => el.customData?.moss_vector);
   assert.ok(vector, "剪影作为导入矢量落画布");
@@ -341,7 +341,7 @@ try {
   assert.match(await page.locator("#draw-ai-message").innerText(), /画布改为分层加工/);
 
   // 原生撤销：只撤掉刚放的剪影（审查发现过撤成上一步的线稿）
-  await page.locator("#draw-ai-modal .icon-button").click();
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
   const canvasBox = await page.locator("#draw-keepalive canvas.interactive").boundingBox();
   await page.mouse.click(canvasBox.x + canvasBox.width - 60, canvasBox.y + canvasBox.height - 60);
@@ -352,9 +352,9 @@ try {
   // 再放一次剪影，用浮条撤回：剪影删除、图层还原到放之前
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
-  await page.locator(".draw-ai-place").first().click();
+  await page.locator("[data-draw-ai-place]").first().click();
   scene = await waitScene((s) => live(s).some((el) => el.customData?.moss_vector), "再次放剪影");
-  await page.locator("#draw-ai-modal .icon-button").click();
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
   await page.locator("#draw-ai-bar-undo").waitFor({ state: "visible" });
   assert.match(await page.locator("#draw-ai-bar-undo").innerText(), /AI 生图/);
@@ -376,7 +376,7 @@ try {
     await page.setViewportSize(size);
     const layout = await vendorPicker.evaluate((el) => ({
       hidden: el.scrollHeight - el.clientHeight,
-      sideways: document.querySelector(".draw-ai-modal").scrollWidth - document.querySelector(".draw-ai-modal").clientWidth,
+      sideways: document.querySelector("#draw-ai-modal").scrollWidth - document.querySelector("#draw-ai-modal").clientWidth,
     }));
     assert.ok(layout.hidden <= 1, `${size.width}px 宽：厂商列表有 ${layout.hidden}px 被截掉`);
     assert.ok(layout.sideways <= 1, `${size.width}px 宽：弹窗不能横向滚动`);

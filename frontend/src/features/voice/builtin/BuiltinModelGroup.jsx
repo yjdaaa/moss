@@ -19,10 +19,9 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
-import { focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import { DashscopeCloneCard } from "./DashscopeCloneCard.jsx";
 import { DownloadProgress, EnableStoppedNote, canEnableAfterDownload, downloadAndEnable, waitingEnable } from "./enableAfterDownload.jsx";
-import { ModelSectionGroup } from "./ModelSectionGroup.jsx";
 import { voiceIdleReason } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 import "./builtinModels.css";
@@ -339,7 +338,7 @@ export function BuiltinModelGroup({ section, builtin }) {
   }
 
   return (
-    <ModelSectionGroup
+    <VoiceGroup
       id={`builtin-model-${section}`}
       title={sectionLabel}
       summary={cleanSummary}
@@ -414,6 +413,6 @@ export function BuiltinModelGroup({ section, builtin }) {
           </LinkButton>
         </div>
       ) : null}
-    </ModelSectionGroup>
+    </VoiceGroup>
   );
 }

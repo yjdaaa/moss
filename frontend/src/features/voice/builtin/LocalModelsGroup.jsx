@@ -2,7 +2,7 @@ import React from "react";
 import { ChevronRight, Download, X } from "lucide-react";
 import { Button, Check, Chip, Field, LinkButton, Warn } from "../../../ui/index.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
-import { focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
 import { canEnableAfterDownload, downloadAndEnable, liveModel } from "./enableAfterDownload.jsx";
 import {
@@ -11,7 +11,6 @@ import {
   isSpeechTtsModel,
   localAddonPrereqNote,
 } from "../../../shared/voice/voiceState.js";
-import { ModelSaveBar, ModelSectionGroup } from "./ModelSectionGroup.jsx";
 import { ColabBridgeSection } from "./ColabBridgeSection.jsx";
 import { LocalTtsSettings } from "./LocalTtsSettings.jsx";
 import { SchemeCardsSection } from "./SchemeCardsSection.jsx";
@@ -69,7 +68,7 @@ export function LocalModelsGroup({ builtin }) {
   };
 
   return (
-    <ModelSectionGroup id="local-models" title="本地模型与磁盘" summary={groupSummary} dirty={m.groupDirty}>
+    <VoiceGroup id="local-models" title="本地模型与磁盘" summary={groupSummary} dirty={m.groupDirty}>
       <div className="m-vm-stack" id="voice-local-default">
         {!m.local.helper_found ? (
           <Warn tone="warn">
@@ -365,7 +364,7 @@ export function LocalModelsGroup({ builtin }) {
         <p className="m-vm-muted" id="voice-local-save-hint">
           判停附加插件、音色、备用模型点选即生效；语速和下载地址要点「保存本地模型设置」。
         </p>
-        <ModelSaveBar
+        <SaveBar
           id="voice-local-save"
           target="本地模型设置"
           dirty={m.groupDirty}
@@ -399,6 +398,6 @@ export function LocalModelsGroup({ builtin }) {
           : null}
         onClose={() => m.setTtsVoicesModalModel(null)}
       />
-    </ModelSectionGroup>
+    </VoiceGroup>
   );
 }

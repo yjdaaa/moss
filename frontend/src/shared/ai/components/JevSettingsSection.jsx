@@ -26,7 +26,7 @@ function VoiceJevFrame({ title, summary, dirty, visible, open, setOpen, children
           title={
             <>
               {title}
-              {dirty ? <>{" "}<Pill tone="warn" data-dirty-badge="true">未保存</Pill></> : null}
+              {dirty ? <>{" "}<Pill tone="warn" data-voice-dirty="true">未保存</Pill></> : null}
             </>
           }
           summary={summary}

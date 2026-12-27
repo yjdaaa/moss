@@ -1,122 +1,93 @@
-.m-voice .m-voice-actions,
-.m-voice .voice-actions,
-.m-voice .voice-form-actions {
+/* 小智页面新样式（全部使用 --m-* 令牌） */
+.m-voice {
+  overflow-wrap: anywhere;
+}
+
+.m-voice-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
 }
+
+.m-voice-embedded {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.m-voice-models-inner {
+  width: 100%;
+  max-width: var(--m-w-page);
+  margin: 0 auto;
+}
+
+.m-voice-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
 .m-voice-scenes {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(120px, 40%), 1fr));
   padding: 12px;
   gap: 8px;
 }
+
 .m-voice-scenes button {
+  width: 100%;
   height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   padding: 6px;
-  font-size: 14px;
+  font-size: var(--m-fs-14);
   white-space: normal;
+  text-align: center;
 }
+
+.m-voice-scenes button > span {
+  display: block;
+  width: 100%;
+}
+
 .m-voice-scenes img {
   display: block;
   width: 100%;
-  aspect-ratio: 4/3;
+  aspect-ratio: 4 / 3;
   object-fit: contain;
-  border-radius: 10px;
+  border-radius: var(--m-r-in);
   background: var(--m-surface-2);
   margin-bottom: 5px;
 }
-.m-voice {
-  overflow-wrap: anywhere;
-  /* 尚在复用的语音面板跟随外壳的三套配色。 */
-  --ob-ink: var(--m-ink);
-  --ob-ink-2: var(--m-ink-2);
-  --ob-ink-3: var(--m-muted);
-  --ob-raise: var(--m-fill);
-  --ob-raise-2: var(--m-fill-2);
-  --ob-panel: var(--m-surface);
-  --ob-panel-2: var(--m-surface);
-  --ob-well: var(--m-surface-2);
-  --ob-line: var(--m-line);
-  --ob-accent-2: var(--m-acc);
-  --ob-accent-bg: var(--m-sel);
-  --ob-red: var(--m-red-ink);
-  --ob-amber: var(--m-amber-ink);
-  --ob-green: var(--m-green-ink);
-}
-.m-voice-embedded {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-}
-.m-voice :is(.voice-card, .voice-group, .voice-form-group, .voice-stack, .voice-private-more) {
-  min-width: 0;
-  max-width: 100%;
-  color: var(--m-ink);
-  line-height: 1.55;
-}
-.m-voice :is(.voice-card, .voice-group, .voice-stack, .voice-form-group) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-}
-.m-voice :is(.voice-card, .voice-group) {
-  background: var(--m-surface);
-  border: none;
-  box-shadow: var(--m-card-sh);
-  border-radius: 18px;
-  padding: 18px;
-}
-.m-voice .voice-form-group {
-  background: var(--m-surface-2);
-  padding: 14px;
-  border-radius: 14px;
-}
-.m-voice :is(.voice-card, .voice-stack) :is(p, h3, h4) { margin: 0; }
-.m-voice :is(.voice-card, .voice-stack) :is(p, .voice-muted) { color: var(--m-muted); font-size: 14px; }
-.m-voice .voice-check { display: flex; gap: 8px; align-items: center; min-height: 44px; }
-.m-voice :is(.text-input, .btn, .voice-group-h) {
-  border: 0;
-  padding: 10px 14px;
-  min-height: 44px;
-  max-width: 100%;
-  min-width: 0;
-  border-radius: 12px;
-  background: var(--m-fill);
-  color: var(--m-acc);
-  font: inherit;
-  white-space: normal;
-}
-.m-voice .text-input {
-  width: 100%;
-  color: var(--m-ink);
-  border: 1px solid var(--m-line);
-  font-size: 16px;
-}
-.m-voice .voice-group-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; text-align: left; }
-.m-voice .voice-private-more > summary { cursor: pointer; padding: 12px 0; color: var(--m-acc); }
-.m-voice .voice-private-more[open] > * + * { margin-block: 12px; }
-.m-voice .btn-primary { color: var(--m-primary-ink); background: var(--m-primary); }
-.m-voice :is(.btn-danger, .voice-error, [role="alert"]) { color: var(--m-red-ink); }
-.m-voice .voice-warn { color: var(--m-amber-ink); }
-.m-voice .voice-ok { color: var(--m-green-ink); }
-.m-voice :is(.btn, .text-input):disabled { opacity: .52; }
-.m-voice button:enabled { cursor: pointer; }
-.m-voice :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }
-.m-voice .moss-eye { width: 44px; height: 44px; flex: 0 0 44px; }
 
-.m-voice .voice-event {
-  background: transparent;
-  border: none;
-  border-bottom: 1px solid var(--m-line);
-  border-radius: 0;
-  padding: 0;
+.m-voice .moss-eye {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
 }
-.m-voice .voice-private-more,
-.m-voice .xz-tabs { background: var(--m-surface-2); }
-.m-voice .xz-tab { min-height: 44px; }
-.m-voice .xz-tab.is-active { background: var(--m-sel); color: var(--m-sel-ink); }
-.m-voice .btn.btn-ghost { color: var(--m-acc); background: var(--m-fill); box-shadow: none; }
-.m-voice .btn.btn-danger { background: var(--m-red-soft); color: var(--m-red-ink); }
-.m-voice .voice-group-title { color: var(--m-ink); }
+
+.m-voice .m-voice-event {
+  border-bottom: 1px solid var(--m-line);
+}
+
+.m-voice .m-voice-event:last-child {
+  border-bottom: 0;
+}
+
+.m-voice .m-voice-event-source {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+}
+
+.m-voice :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

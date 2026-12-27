@@ -1,0 +1,187 @@
+/* 设置 → 高级及其二级页的新样式（仅引用 --m-* 令牌） */
+
+.m-advanced-alert {
+  color: var(--m-amber-ink);
+  font-weight: 600;
+}
+
+.m-advanced-detail,
+.m-advanced-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  color: var(--m-ink);
+}
+
+.m-advanced-detail > *,
+.m-advanced-stack > * {
+  min-width: 0;
+}
+
+.m-advanced-detail > .m-group + .m-group,
+.m-advanced-stack > .m-group + .m-group {
+  margin-top: 0;
+}
+
+.m-advanced-primary {
+  width: 100%;
+}
+
+.m-advanced-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-advanced-note {
+  margin: 0;
+  font-size: var(--m-fs-13);
+  line-height: 1.5;
+  color: var(--m-muted);
+  overflow-wrap: anywhere;
+}
+
+.m-advanced-mono {
+  font-family: var(--m-mono);
+  word-break: break-all;
+}
+
+.m-advanced-feed-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+}
+
+.m-advanced-feed-box:focus-within {
+  box-shadow: 0 0 0 2px var(--m-acc);
+}
+
+.m-advanced-feed-input {
+  width: 52px;
+  min-width: 0;
+  padding: 0;
+  font-family: var(--m-mono);
+  font-size: var(--m-fs-14);
+  font-weight: 600;
+  color: var(--m-ink);
+  text-align: right;
+  background: transparent;
+  border: 0;
+}
+
+.m-advanced-feed-input:focus-visible {
+  outline: none;
+}
+
+.m-advanced-feed-unit {
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  white-space: nowrap;
+}
+
+.m-advanced-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.m-advanced-switch-wrap.is-locked {
+  cursor: pointer;
+}
+
+.m-advanced-switch-wrap.is-locked .m-switch:disabled {
+  pointer-events: none;
+}
+
+.m-advanced-upload-btn {
+  position: relative;
+  cursor: pointer;
+}
+
+.m-advanced-upload-btn.is-disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+
+.m-advanced-hw-stage {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: var(--m-r-sw-sm);
+  background: var(--m-fill);
+  color: var(--m-muted);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+}
+
+.m-advanced-hw-item.is-done {
+  opacity: 0.72;
+}
+
+.m-advanced-sheet-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.m-advanced-sheet-foot .m-btn-pri {
+  flex: 1 1 200px;
+}
+
+/* Group 内 CardBlock 与 Disclosure 之间的细分隔线 */
+.m-block + .m-disclosure::before,
+.m-disclosure + .m-block::before,
+.m-advanced-item-wrap + .m-row::before,
+.m-row + .m-advanced-item-wrap::before,
+.m-advanced-hw-item + .m-advanced-hw-item::before {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: var(--m-line);
+  transform: scaleY(0.5);
+  transform-origin: top;
+}
+
+.m-advanced-item-wrap {
+  position: relative;
+}
+
+.m-advanced-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.m-advanced-list-plain {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+html.is-phone .m-advanced-feed-box {
+  min-height: 44px;
+}
+
+html.is-phone .m-advanced-actions .m-btn {
+  min-height: 44px;
+}
+
+html.is-phone .m-advanced-sheet-foot .m-btn {
+  min-height: 44px;
+}

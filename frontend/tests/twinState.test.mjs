@@ -1,9 +1,7 @@
+import { readPageSource } from "./pageSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ssrLoadModule } from "./_viteSsr.mjs";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import * as twinMod from "../src/features/twin/twinState.js";
 import {
   parseGcodeWords,
@@ -384,10 +382,7 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
   assert.equal(canResetTwinToDemo({ jobStatus: "cancelled", jobSendResult: { running: false } }), true);
   assert.equal(canResetTwinToDemo({ jobStatus: "completed", jobSendResult: { running: false } }), true);
 
-  const twinSource = readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/TwinPage.jsx"),
-    "utf8",
-  );
+  const twinSource = readPageSource("features/twin/DeviceTwin.jsx");
   assert.match(twinSource, /<option value="" disabled=\{isJobRunning\}>/);
   assert.match(twinSource, /if \(!canResetTwinToDemo\(\{ jobStatus, jobSendResult \}\)\) return false;/);
   assert.doesNotMatch(
@@ -480,7 +475,7 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
   assert.equal("textOffsetX" in savedRaw, false);
   assert.equal("textOffsetY" in savedRaw, false);
 
-  assert.doesNotMatch(twinSource, /\bnextTX\b|\bnextTY\b|\btextOffsetX\b|\btextOffsetY\b/, "TwinPage 不再读写材料内偏移");
+  assert.doesNotMatch(twinSource, /\bnextTX\b|\bnextTY\b|\btextOffsetX\b|\btextOffsetY\b/, "DeviceTwin 不再读写材料内偏移");
 });
 
 test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显示外设并禁用刷新与自动轮询", async () => {
@@ -532,12 +527,12 @@ test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显�
   assert.deepEqual(matched.liveFeatures, netStatus.features);
   assert.equal(matched.liveStatusRaw, "<Idle|MPos:42.000,18.000,0.000>");
 
-  // 4. SSR 验证 TwinPage 在跨通道不匹配时不渲染外设、禁用刷新/自动刷新并提示「所选通道未连接」
+  // 4. SSR 验证 DeviceTwin 在跨通道不匹配时不渲染外设、禁用刷新/自动刷新并提示「所选通道未连接」
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { TwinPage } = await ssrLoadModule("/src/pages/TwinPage.jsx");
+  const { default: DeviceTwin } = await ssrLoadModule("/src/features/twin/DeviceTwin.jsx");
     const mismatchHtml = renderToStaticMarkup(
-      React.createElement(TwinPage, {
+      React.createElement(DeviceTwin, {
         onNavigate: () => {},
         connectionStatus: {
           connected: true,
@@ -557,10 +552,7 @@ test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显�
     assert.doesNotMatch(mismatchHtml, /Z 轴/, "跨通道不匹配时不得串用另一通道的 Z 轴");
 
   // 5. 源码防呆：sampleControllerStatus 发请求前必先复核 resolveTwinChannelSyncState，避免打开未连接串口触发 DTR
-  const twinSource = readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/TwinPage.jsx"),
-    "utf8",
-  );
+  const twinSource = readPageSource("features/twin/DeviceTwin.jsx");
   const sampleBlock = twinSource.slice(
     twinSource.indexOf("const sampleControllerStatus"),
     twinSource.indexOf("// 周期只读遥测采样"),

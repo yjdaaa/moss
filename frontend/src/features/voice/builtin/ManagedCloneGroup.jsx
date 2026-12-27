@@ -8,7 +8,7 @@ import {
   managedCloneTranscriptHint,
   managedCloneVariantText,
 } from "../../../shared/voice/voiceState.js";
-import { ModelSectionGroup } from "./ModelSectionGroup.jsx";
+import { VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import {
   BACKENDS,
   CLONE_ENGINES,
@@ -349,13 +349,13 @@ export function ManagedCloneGroup({ builtin }) {
         ? "ok"
         : undefined;
   return (
-    <ModelSectionGroup
+    <VoiceGroup
       id="managed-clone"
       title="本机声音克隆"
       summary={summary}
       tone={tone}
     >
       <ManagedCloneSetup builtin={builtin} />
-    </ModelSectionGroup>
+    </VoiceGroup>
   );
 }

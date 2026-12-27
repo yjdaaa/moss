@@ -18,7 +18,9 @@ export function readPageSource(relPath) {
     const source = readFileSync(file, "utf8");
     const parts = [...source.matchAll(/^import\s[^;]*?from\s*["'](\.{1,2}\/[^"']+)["'];?\s*$/gm)]
       .map((match) => path.resolve(path.dirname(file), match[1]))
-      .filter((target) => PART_DIRS.some((dir) => target.startsWith(dir)));
+      .filter((target) => PART_DIRS.some((dir) => target.startsWith(dir))
+        || (path.dirname(target) === path.join(SRC_ROOT, "features/twin")
+          && /^(Twin(Sources|Monitor|Limits|PlaybackDetails)\.jsx|useTwinMachine\.js)$/.test(path.basename(target))));
     return [source, ...parts.flatMap(read)];
   };
   return read(path.join(SRC_ROOT, relPath)).join("\n");

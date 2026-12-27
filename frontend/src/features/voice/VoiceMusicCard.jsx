@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen } from "lucide-react";
+import { Button, Field, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
 import { SaveBar, VoiceGroup } from "../../ui/VoiceLayout.jsx";
 import { musicDirPlaceholder } from "../../shared/lib/platform.js";
+import "./voice-cards.css";
 
 const EMPTY = { enabled: false, directory: "" };
-// 选了目录就是启用、清空就是停用（n253）；以前停用却留着的目录按没选处理，不会自己变成启用
 const formOf = (settings) => (settings?.enabled ? { ...EMPTY, ...settings } : EMPTY);
 
 export function useMusic(immediate = false) {
@@ -87,29 +88,25 @@ export default function VoiceMusicCard() {
         : "未开启";
   return (
     <VoiceGroup id="music" title="本地音乐" label="本地音乐" summary={summary} tone={saved.enabled && !warning ? "ok" : undefined} dirty={dirty}>
-      <p className="voice-muted">选好目录并保存就能让小智放歌，清空目录即停用。只扫描你指定的本机目录，歌曲不上传给模型。歌名重复时先询问，不随机猜。</p>
-      {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
-      {warning && <div className="voice-hint voice-hint--warn" role="status">{warning}</div>}
-      <div className="voice-form-grid">
-        <label className="voice-wide">
-          <span>音乐目录（本机文件夹的完整路径，保存时才验证并建立索引）</span>
-          <span className="voice-inline">
-            <input className="text-input mono" value={config.directory} disabled={!loaded || busy} placeholder={musicDirPlaceholder()} autoComplete="off" onChange={(event) => changeDirectory(event.target.value)} id="voice-music-dir" />
-            <button type="button" className="btn btn-ghost" disabled={!loaded || busy} onClick={pick}>
-              <FolderOpen size={13} /> 选择…
-            </button>
-          </span>
-        </label>
+      <p className="m-vc-muted">选好目录并保存就能让小智放歌，清空目录即停用。只扫描你指定的本机目录，歌曲不上传给模型。歌名重复时先询问，不随机猜。</p>
+      {loadError && <Warn tone="error" role="alert">{loadError}</Warn>}
+      {warning && <Warn role="status">{warning}</Warn>}
+      <div className="m-vc-inline-form">
+        <Field
+          id="voice-music-dir"
+          label="音乐目录（本机文件夹的完整路径，保存时才验证并建立索引）"
+          inputClassName="m-mono"
+          value={config.directory}
+          disabled={!loaded || busy}
+          placeholder={musicDirPlaceholder()}
+          autoComplete="off"
+          onChange={changeDirectory}
+        />
+        <Button size="sm" variant="sec" disabled={!loaded || busy} icon={<FolderOpen size={14} />} onClick={pick}>
+          选择…
+        </Button>
       </div>
-      <SaveBar
-        id="voice-music-save"
-        target="音乐设置"
-        dirty={dirty}
-        busy={busy}
-        saving={saving}
-        result={result}
-        onSave={() => save()}
-      />
+      <SaveBar id="voice-music-save" target="音乐设置" dirty={dirty} busy={busy} saving={saving} result={result} onSave={() => save()} />
     </VoiceGroup>
   );
 }

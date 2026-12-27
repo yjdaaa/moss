@@ -109,10 +109,10 @@ test("单台硬件页带设备标识进入唤醒词、画风与固件，推送�
   assert.match(devices, /state\.sendDeviceControl\(device, "set_" \+ field/);
   assert.match(frontend("src/features/voice/VoiceBuiltinCard.jsx"), /export \{ BuiltinDevicesPanel \} from "\.\/builtin\/BuiltinDevicesPanel\.jsx"/);
   const builtinCard = frontend("src/features/voice/builtin/BuiltinDevicesPanel.jsx");
-  const devicesPanel =builtinCard.split("export function BuiltinDevicesPanel")[1].split("\nexport function ")[0];
-  assert.match(devicesPanel, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
-  assert.match(devicesPanel, /useVoiceDevice\(\{ builtin \}\)/);
-  assert.match(builtinCard.split("export function BuiltinDevicesPanel")[0], /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
+  const deviceHook = frontend("src/features/voice/builtin/useVoiceDevice.js");
+  assert.match(builtinCard, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
+  assert.match(builtinCard, /useVoiceDevice\(\{ builtin \}\)/);
+  assert.match(deviceHook, /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
   // n213 ④：推送入口收拢到 voice-builtin/devicePush.js：每台设备先弹自己的确认框，确认后才带 confirmed: true 调后端；
   // 唤醒词卡的“应用到设备”、行内“推送…”、副屏预览一键刷入、固件推送都只经这两个函数，不另写不确认的推送路径
   const push = frontend("src/features/voice/builtin/devicePush.js");
@@ -222,7 +222,10 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(aiHub, /<LaserBenchSection/, "LD：激光雕刻机测试子块接入 AI 联调与测试分组");
   assert.doesNotMatch(aiHub, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障，不在 AI 联调与测试单独展示");
 
-  const liveTraces = frontend("src/features/voice/builtin/LiveDebugTraces.jsx");
+  const liveTraces = frontend("src/features/voice/builtin/useChatLog.js")
+    + frontend("src/features/voice/builtin/useTraceTools.js")
+    + frontend("src/features/voice/builtin/ChatTraceItem.jsx")
+    + frontend("src/features/voice/builtin/LiveDebugTraces.jsx");
   assert.match(liveTraces, /voiceApi\.asrCorpusManage\(/, "对话记录与排障复用主窗口受控命令读写过程记录真值、问题标记与录音");
   assert.match(liveTraces, /action:\s*"trace_mark_issue"/, "n151：标问题经主窗口 ACL 命令 voice_asr_corpus_manage 落盘");
   assert.match(liveTraces, /action:\s*"trace_unmark_issue"/, "n151：取消标记经主窗口 ACL 命令 voice_asr_corpus_manage 处理");
@@ -239,7 +242,7 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
 
   const aiCenterPage = frontend("src/pages/AiCenterPage.jsx");
   assert.match(aiCenterPage, /id="ai-tuning"/, "AI 中心包含 AI 调机分组");
-  assert.match(aiCenterPage, /id="ai-testing"/, "AI 中心包含 AI 测试与验收分组");
+  assert.match(aiCenterPage, /id="voice-group-ai-testing"/, "AI 中心包含 AI 测试与验收分组");
   assert.match(aiCenterPage, /<MachineCheckupCard/, "AI 调机挂载机器体检卡片");
   assert.match(aiCenterPage, /<AiBenchAssistantCard/, "AI 测试与验收挂载原 AI 联调与测试卡片");
   assert.match(aiCenterPage, /const builtin = useVoiceBuiltin\(\)/);

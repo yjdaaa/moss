@@ -1,0 +1,282 @@
+/* 对话记录与排障（先看到对话气泡，技术细节点开再看）与真人录音台样式 */
+.m-chat-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.m-chat-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.m-chat-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink-2);
+}
+
+.m-chat-select {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  font-size: var(--m-fs-13);
+}
+
+.m-chat-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.m-chat-search-row .m-field {
+  max-width: 380px;
+}
+
+.m-chat-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.m-chat-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--m-r-card);
+  background: var(--m-surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+}
+
+.m-chat-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.m-chat-tag {
+  height: 24px;
+  padding: 0 9px;
+  font-size: var(--m-fs-12);
+}
+
+.m-chat-bubbles {
+  display: grid;
+  gap: 8px;
+}
+
+.m-chat-bubble {
+  display: grid;
+  gap: 4px;
+  max-width: min(92%, 620px);
+  padding: 10px 14px;
+  border-radius: var(--m-r-card);
+  font-size: var(--m-fs-14);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.m-chat-bubble-user {
+  justify-self: end;
+  background: var(--m-sel);
+  color: var(--m-ink);
+}
+
+.m-chat-bubble-bot {
+  justify-self: start;
+  background: var(--m-surface);
+  color: var(--m-ink);
+  box-shadow: var(--m-card-sh);
+}
+
+.m-chat-bubble-label {
+  font-size: var(--m-fs-12);
+  color: var(--m-muted);
+}
+
+.m-chat-bubble-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.m-chat-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.m-chat-sel-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: inset 0 0 0 1px var(--m-acc);
+}
+
+.m-chat-sel-bar .m-field {
+  flex: 1 1 160px;
+}
+
+.m-chat-issue-editor {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: inset 0 0 0 1px var(--m-amber-line);
+}
+
+.m-chat-issue-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.m-chat-issue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.m-chat-audio {
+  width: 100%;
+  max-width: 420px;
+  height: 36px;
+}
+
+.m-chat-tech {
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface);
+  box-shadow: inset 0 0 0 0.5px var(--m-line);
+}
+
+.m-chat-tech > summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+.m-chat-tech-body {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px;
+  font-size: var(--m-fs-13);
+}
+
+/* 录音台 */
+.m-bench-speaker-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.m-bench-speaker-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-bench-speaker-add .m-field {
+  width: 170px;
+}
+
+.m-bench-recorder {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+  outline: none;
+}
+
+.m-bench-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.m-bench-step {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  box-shadow: inset 0 0 0 1px var(--m-line);
+}
+
+.m-bench-step.is-recorded {
+  background: var(--m-green-soft);
+  color: var(--m-green-ink);
+  box-shadow: inset 0 0 0 1px var(--m-green-line);
+}
+
+.m-bench-step.is-stale {
+  background: var(--m-amber-soft);
+  color: var(--m-amber-ink);
+  box-shadow: inset 0 0 0 1px var(--m-amber-line);
+}
+
+.m-bench-step.is-cur {
+  background: var(--m-primary);
+  color: var(--m-primary-ink);
+  box-shadow: none;
+}
+
+.m-bench-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  font-size: var(--m-fs-18);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--m-ink);
+}
+
+.m-bench-dry-run-prompt .m-check-native {
+  pointer-events: none;
+}
+
+.m-bench-laser-feed {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink-2);
+}
+
+.m-bench-laser-feed .m-field {
+  width: 96px;
+}
+
+html.is-phone .m-chat-select {
+  min-height: 44px;
+  font-size: var(--m-fs-16);
+}

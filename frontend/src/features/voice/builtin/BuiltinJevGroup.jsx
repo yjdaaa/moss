@@ -15,8 +15,7 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
-import { focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
-import { ModelSectionGroup } from "./ModelSectionGroup.jsx";
+import { VoiceGroup, focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { FEEDBACK_IDLE_TEXT, voiceIdleReason, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 import "./builtinModels.css";
@@ -240,7 +239,7 @@ export function BuiltinJevGroup({ builtin }) {
   }];
 
   return (
-    <ModelSectionGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
+    <VoiceGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
       <div className="m-vm-jev-block" id="voice-builtin-jev-voice-block">
         <div className="m-vm-inline" id="voice-builtin-jev-voice-state">
           <b>语音前置粗筛</b>
@@ -320,6 +319,6 @@ export function BuiltinJevGroup({ builtin }) {
           {saveResult.text}
         </span>
       ) : null}
-    </ModelSectionGroup>
+    </VoiceGroup>
   );
 }

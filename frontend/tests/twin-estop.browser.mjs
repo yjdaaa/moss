@@ -97,7 +97,8 @@ try {
   };
 
   await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
-  const pageEstop = page.locator(".btn-estop-large");
+  await page.getByTestId("twin-sheet").getByRole("button", { name: "更多", exact: true }).click();
+  const pageEstop = page.getByRole("button", { name: "紧急停止（软件复位）" });
   await pageEstop.waitFor({ timeout: 20_000 });
 
   // 0. 还没读到控制器状态：限位与安全开关只能是灰色中性图标，不得绿字绿勾（r136）

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Grid } from "lucide-react";
+import { Button, CardBlock, Group, Picker, Row, Warn } from "../../ui/index.js";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import {
@@ -93,8 +93,10 @@ export function TestCardCard({
     };
   }, [isCurrentTargetConnected, linkTarget]);
 
-  const handleLaserClassChange = async (event) => {
-    const nextClass = normalizeLaserClass(event.target.value);
+  const anchor = useRef(null);
+  const [open, setOpen] = useState(false);
+  const handleLaserClassChange = async (value) => {
+    const nextClass = normalizeLaserClass(value);
     editedForTargetRef.current = true;
     setLaserClass(nextClass);
     setFeedback(null);
@@ -136,57 +138,38 @@ export function TestCardCard({
   };
 
   return (
-    <div className="voice-block ai-checkup-card ai-test-card" id="ai-test-card">
-      <div className="ai-checkup-row">
-        <div className="device-conn-checkup-text">
-          <div className="ai-checkup-head">
-            <strong>综合测试卡</strong>
-          </div>
-          <span id="ai-test-card-desc">
-            一次烧出功率×速度格子、灰阶条、四角定位标记，用来定这台机器的参数和中间调。
-          </span>
-          {!isCurrentTargetConnected ? (
-            <span className="wb-hint" id="ai-test-card-connect-hint">
-              还没连上雕刻机，先在上方连接设备再保存这台机器的激光器类型。
-            </span>
-          ) : null}
-        </div>
-        <div className="ai-test-card-actions">
-          <div className="ai-test-card-field">
-            <label className="lab-label-3" htmlFor="ai-laser-class">激光器类型</label>
-            <select
-              id="ai-laser-class"
-              className="select-input ai-laser-class-select"
-              value={laserClass}
-              onChange={handleLaserClassChange}
-              aria-label="激光器类型"
-            >
-              {LASER_CLASS_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="button"
-            id="ai-test-card-open"
-            className="btn btn-primary"
-            onClick={handleOpenMaterialLab}
-          >
-            <Grid size={13} className="wb-icon" aria-hidden="true" />
-            <span>去材料实验室生成并烧制</span>
-          </button>
-        </div>
-      </div>
-
-      {feedback ? (
-        <div
-          className={`voice-hint${feedback.tone && feedback.tone !== "info" ? ` voice-hint--${feedback.tone}` : ""}`}
-          role={feedback.tone === "bad" ? "alert" : "status"}
-        >
-          {feedback.text}
-        </div>
-      ) : null}
-    </div>
+    <Group id="ai-test-card" note={<span id="ai-test-card-desc">一次烧出功率×速度格子、灰阶条和定位标记，用来选加工参数和中间调。</span>}>
+      <Row
+        ref={anchor}
+        id="ai-laser-class"
+        title="激光器类型"
+        value={LASER_CLASS_OPTIONS.find((item) => item.id === laserClass)?.label}
+        chevron
+        onClick={() => setOpen(true)}
+      />
+      <Picker
+        open={open}
+        anchorRef={anchor}
+        title="激光器类型"
+        value={laserClass}
+        options={LASER_CLASS_OPTIONS.map((item) => ({ value: item.id, label: item.label }))}
+        onSelect={handleLaserClassChange}
+        onClose={() => setOpen(false)}
+      />
+      <CardBlock className="m-advanced-stack">
+        <Button id="ai-test-card-open" variant="pri" className="m-advanced-primary" onClick={handleOpenMaterialLab}>
+          去材料实验室生成并烧制
+        </Button>
+        {!isCurrentTargetConnected ? (
+          <p className="m-advanced-note" id="ai-test-card-connect-hint">
+            先连接雕刻机，再保存这台机器的激光器类型。
+          </p>
+        ) : null}
+        {feedback ? (
+          <Warn tone={feedback.tone === "bad" ? "error" : "info"}>{feedback.text}</Warn>
+        ) : null}
+      </CardBlock>
+    </Group>
   );
 }
 

@@ -38,6 +38,11 @@ const ROUTE_TITLES = Object.freeze({
   "/settings/out": "导出到哪里",
   "/settings/update": "软件更新",
   "/settings/advanced": "高级",
+  "/settings/advanced/checkup": "机器体检",
+  "/settings/advanced/card": "综合测试卡",
+  "/settings/advanced/read": "拍照读卡",
+  "/settings/advanced/testing": "AI 测试与验收",
+  "/settings/advanced/records": "AI 任务记录",
 });
 
 export function isAndroidClient() {

@@ -428,7 +428,7 @@ await scenario("视觉：没有看图模型时说明原因；看图工具被关�
   state.vision.status = { ready: false, resolved_target: { kind: "disabled" }, unavailable_reason: "看摄像头的工具已关闭" };
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await reason.filter({ hasText: "看摄像头的工具已关闭" }).waitFor();
-  assert.match(await page.locator("#voice-group-vision > .voice-group-h").innerText(), /看图工具已关闭/);
+  assert.match(await page.locator("#voice-group-vision > [data-voice-group-header]").innerText(), /看图工具已关闭/);
   assert.doesNotMatch(await cfgOf(page, "voice_vision").innerText(), /正在用/);
   state.vision.status = null;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -883,7 +883,7 @@ await scenario("不可用分支的旧读取不能盖住更新的来源", (state)
 // ── 供应商、模型和地址范围必须来自同一次语音状态 ────────────────
 
 const ensureJevOpen = async (page) => {
-  const header = page.locator("#voice-group-builtin-model-jev > [data-group-toggle]");
+  const header = page.locator("#voice-group-builtin-model-jev > [data-voice-group-header]");
   if (await header.getAttribute("aria-expanded") !== "true") await header.click();
 };
 const cloudTarget = (state, section, providerId, modelId) => ({

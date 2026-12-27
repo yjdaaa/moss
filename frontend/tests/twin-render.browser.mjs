@@ -43,7 +43,7 @@ try {
     return route.abort("blockedbyclient");
   });
 
-  const nav = page.getByRole("navigation", { name: "主导航" });
+  const sheet = page.getByTestId("twin-sheet");
   const gl = () => page.evaluate(() => ({ ...window.__gl }));
   const waitTwoFrames = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -78,14 +78,17 @@ try {
     await page.waitForTimeout(ms);
     return (await gl()).clears - before;
   };
-  const stage = page.locator("main canvas");
+  const stage = sheet.locator("canvas");
 
   await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   // Linux CI 无头 SwiftShader 并发下初次编译着色器较慢，放宽等待但不放宽渲染断言
   await stage.waitFor({ timeout: 45_000 });
-  // 进入孪生页默认播放离线推演（激光头在动，每帧都要画）；先暂停，再检查静止画面
+  await waitTwoFrames();
+  assert.match(await sheet.locator(".m-twin-caption").innerText(), /内置演示刀路/);
+  assert.ok(await sheet.getByTestId("twin-play-btn").isEnabled(), "空历史仍能播放内置演示刀路");
+  // 先暂停推演，再检查静止画面
   const pausePlayback = async () => {
-    const pause = page.getByRole("button", { name: "暂停推演" });
+    const pause = sheet.getByRole("button", { name: "暂停" });
     if (await pause.count()) await pause.click();
   };
   await pausePlayback();
@@ -97,7 +100,7 @@ try {
 
   // 推演播放时照常逐帧画（SwiftShader 软件渲染单帧可达 500–900ms，改用条件等待避免固定时间窗口误报）
   const clearsBeforePlay = (await gl()).clears;
-  await page.getByRole("button", { name: "播放推演" }).click();
+  await sheet.getByRole("button", { name: "播放" }).click();
   await page.waitForFunction(function playTriggersRedraws(before) {
     return window.__gl.clears - before >= 5;
   }, clearsBeforePlay, { timeout: 15_000 });
@@ -120,6 +123,7 @@ try {
   const box = await stage.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   const scrollPosition = () => page.evaluate(() => ({
+    sheet: document.querySelector(".m-twin-device").scrollTop,
     window: window.scrollY,
     main: document.querySelector("main").parentElement.scrollTop,
   }));
@@ -145,7 +149,7 @@ try {
 
   // 总则 §6 去掉了动态背景，十次切页只能创建一个三维上下文。
   for (let i = 0; i < 10; i += 1) {
-    await nav.getByRole("button", { name: "设备", exact: true }).click();
+    await sheet.getByRole("button", { name: "完成" }).click();
     await stage.waitFor({ state: "detached" });
     await waitTwoFrames();
     await page.getByTestId("device-entry-twin").click();
@@ -161,9 +165,9 @@ try {
 
   // 安卓无焦点启动也必须完整显示内容。
   await page.addInitScript(() => { document.hasFocus = () => false; });
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   await stage.waitFor({ timeout: 45_000 });
-  await page.waitForFunction(() => document.querySelector("main canvas")?.checkVisibility({ opacityProperty: true })
+  await page.waitForFunction(() => document.querySelector('[data-testid="twin-sheet"] canvas')?.checkVisibility({ opacityProperty: true })
     && getComputedStyle(document.querySelector("main")).opacity === "1", null, { timeout: 3_000 });
 
   assert.deepEqual(errors, [], "页面运行期无异常");

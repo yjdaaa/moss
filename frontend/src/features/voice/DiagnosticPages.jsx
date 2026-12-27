@@ -84,7 +84,7 @@ function Events() {
       <CardBlock>
         <div className="m-voice-actions" id="voice-events-source-filter">
           {Object.entries({ all: { label: "全部" }, ...VOICE_EVENT_SOURCES }).map(([key, entry]) => <Chip key={key}
-            id={`voice-events-source-${key}`} selected={key === source} onClick={() => { setSource(key); setLimit(30); }}>
+            id={`voice-events-source-${key}`} active={key === source} onClick={() => { setSource(key); setLimit(30); }}>
             {entry.label} {counts[key]?.total ?? events.length}{counts[key]?.problems > 0 && " · 问题 " + counts[key].problems}
           </Chip>)}
         </div>
@@ -95,11 +95,11 @@ function Events() {
     {[...(status?.warnings || []), ...voiceEventDropNotices(status?.events_dropped)].map((text) => <Warn key={text}>{text}</Warn>)}
     <Group id="voice-builtin-events">
       {!filtered.length && <Row title={onlyProblems ? "没有错误或警告" : "暂无事件"} id="voice-events-empty" />}
-      {filtered.slice(0, limit).map(voiceEventView).map((item) => <div key={item.key} className="voice-event" data-level={item.level} data-category={item.category} data-source={item.source}>
-        <Row title={<><span className="voice-event-source">{item.sourceLabel}</span> · {item.text}</>}
+      {filtered.slice(0, limit).map(voiceEventView).map((item) => <div key={item.key} className="m-voice-event" data-level={item.level} data-category={item.category} data-source={item.source}>
+        <Row title={<><span className="m-voice-event-source">{item.sourceLabel}</span> · {item.text}</>}
           subtitle={[item.levelText, item.categoryLabel, item.cause, item.hint && "怎么办：" + item.hint].filter(Boolean).join(" · ")}
           value={item.time} />
-        {item.detail && <Disclosure title="技术细节"><CardBlock><pre>{item.detail}</pre></CardBlock></Disclosure>}
+        {item.detail && <Disclosure title="技术细节"><CardBlock><pre className="m-log">{item.detail}</pre></CardBlock></Disclosure>}
       </div>)}
       {filtered.length > limit && <Row id="voice-events-show-more" title={`再看一些（还剩 ${filtered.length - limit} 条）`} onClick={() => setLimit(limit + 50)} />}
       <ExportButton />

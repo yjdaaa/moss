@@ -67,7 +67,7 @@ export const CASES = [
     open: async (page) => { await preview(page); await page.locator("#draw-frame").click(); },
   },
   {
-    name: "ai-generate", path: "/draw", box: "#draw-ai-modal", close: ".icon-button", after: "keep",
+    name: "ai-generate", path: "/draw", box: "#draw-ai-modal", close: 'button[aria-label="关闭 AI 生图"]', after: "keep",
     open: async (page) => { await page.locator("#draw-ai-generate-btn").click(); await page.locator("#draw-ai-prompt").fill("柴犬"); },
     kept: async (page) => assert.equal(await page.locator("#draw-ai-prompt").inputValue(), "柴犬"),
   },
@@ -139,7 +139,7 @@ export const CASES = [
     },
   },
   {
-    name: "auth", path: "/settings", kinds: ["local"], box: ".auth-box-2", close: ".mat-modal-close", after: "keep",
+    name: "auth", path: "/settings", kinds: ["local"], box: "#auth-modal", close: '[aria-label="关闭"]', after: "keep",
     open: async (page) => { await page.locator("#nav-auth").click(); await page.locator("#auth-code-input").fill("1234"); },
     kept: async (page) => assert.match(await page.locator("#auth-code-input").inputValue(), /1234/),
   },
@@ -158,7 +158,7 @@ export const CASES = [
     },
   },
   {
-    name: "close-window", path: "/", kinds: ["desktop"], box: ".close-confirm-box .mat-modal", close: ".mat-modal-close", after: "keep",
+    name: "close-window", path: "/", kinds: ["desktop"], box: "#close-confirm", close: '[aria-label="关闭"]', after: "keep",
     open: (page) => page.evaluate(() => window.dispatchEvent(new Event("moss:close-requested"))),
   },
   {

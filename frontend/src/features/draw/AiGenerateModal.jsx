@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { AlertTriangle, CheckCircle2, ChevronDown, ShieldAlert, Sparkles, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, X } from "lucide-react";
+import { Button, Check, Chip, Field, IconButton, Range, Sheet, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import {
@@ -12,8 +12,6 @@ import {
   drawAiReadiness,
 } from "./drawAiGenerate.js";
 import { useDrawAiGenerate } from "./useDrawAiGenerate.js";
-import { isTopmostModalBackdrop } from "../../ui/AppDialog.jsx";
-import { useModalFocusTrap } from "../../ui/useModalFocusTrap.js";
 import { InlineSlotConfigurator } from "../../shared/ai/components/InlineSlotConfigurator.jsx";
 
 const EMPTY_MODEL_DRAFT = Object.freeze({
@@ -49,9 +47,10 @@ function formatChannelPill(channel) {
 }
 
 /**
- * 创作画板「AI 生图」弹窗（DA-09b，设计 §2.1 / §2.2 / §2.6）：
- * 顶部紧凑展示「生图 / 改图 / 文字」当前模型状态条，点一下原地展开 InlineSlotConfigurator 选型，
- * 选完可一键收起回到画图；`active` 为假表示用户在别的页面，弹窗只隐藏不卸载（样式见 `data-draw-overlay`），填写与进行中的生成都保留；黑白预设支持本地阈值滑块重调（/api/draw/local-op，不再次调用云端模型）。
+ * 创作画板「AI 生图」弹层（DA-09b）：
+ * 顶部紧凑展示「生图 / 改图 / 文字」当前模型状态条，点一下原地展开 InlineSlotConfigurator 选型；
+ * `active` 为假表示用户在别的页面，弹层只隐藏不卸载，填写与进行中的生成都保留；
+ * 黑白预设支持本地阈值滑块重调（/api/draw/local-op，不再次调用云端模型）。
  */
 export function AiGenerateModal({
   open,
@@ -65,8 +64,6 @@ export function AiGenerateModal({
 }) {
   const [activeConfigSlot, setActiveConfigSlot] = useState("");
   const [pendingModelDraft, setPendingModelDraft] = useState(EMPTY_MODEL_DRAFT);
-  const backdropRef = useRef(null);
-  const dialogRef = useRef(null);
   const closeBtnRef = useRef(null);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
@@ -106,8 +103,6 @@ export function AiGenerateModal({
     },
   });
   canEditModelsRef.current = canEditModels;
-
-  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: closeBtnRef, enabled: open && active });
 
   const handleModelDraftChange = useCallback((draft) => {
     if (!draft?.dirty) {
@@ -240,150 +235,137 @@ export function AiGenerateModal({
     })();
   };
 
-  const modalNode = (
-    <div
-      ref={backdropRef}
-      className="modal-backdrop"
-      data-draw-overlay="true"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !running) requestClose();
-      }}
-    >
-      <div
-        ref={dialogRef}
-        className="send-confirm-dialog draw-ai-modal"
-        id="draw-ai-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="draw-ai-modal-title"
-        onKeyDown={(e) => {
-          if (
-            !e.defaultPrevented
-            && !e.isComposing
-            && e.keyCode !== 229
-            && e.key === "Escape"
-            && isTopmostModalBackdrop(backdropRef.current)
-            && !document.querySelector('[data-testid="key-manager-drawer-root"]')
-            && !running
-          ) {
-            e.preventDefault();
-            requestClose();
-          }
-        }}
-      >
-        <div className="confirm-heading">
-          <h3 id="draw-ai-modal-title">
-            <Sparkles size={16} aria-hidden="true" /> AI 生图
-          </h3>
-          <button ref={closeBtnRef} type="button" className="icon-button" onClick={requestClose} aria-label="关闭 AI 生图" disabled={running}>
-            <X size={16} />
-          </button>
-        </div>
-        <div className="send-confirm-body draw-ai-body">
-          {/* 顶部紧凑当前模型状态条：生图 / 改图 / 文字，点击原地展开选型 */}
-          <div className="ai-inline-extra-card" id="draw-ai-model-bar" style={{ padding: "8px 10px", gap: "8px" }}>
-            <div className="ai-inline-pills" role="group" aria-label="当前模型状态">
-              {CHANNEL_ITEMS.map((item) => {
-                const view = formatChannelPill(status?.[item.key]);
-                const expanded = canEditModels && activeConfigSlot === item.key;
-                if (!canEditModels) {
-                  return (
-                    <span
-                      key={item.key}
-                      id={`draw-ai-channel-${item.key}`}
-                      data-channel-key={item.key}
-                      data-channel-ready={view.ready ? "true" : "false"}
-                      className="ai-inline-pill"
-                      title={view.detail}
-                      style={{ cursor: "default", padding: "0 10px" }}
-                    >
-                      {view.ready ? (
-                        <CheckCircle2 size={13} className="ai-inline-ico-ok" aria-hidden="true" />
-                      ) : (
-                        <AlertTriangle size={13} className="ai-inline-ico-warn" aria-hidden="true" />
-                      )}
-                      <strong>{item.label}</strong>
-                      <span className="mono" style={{ fontSize: "var(--ob-text-caption)", opacity: 0.9 }}>
-                        {status ? view.text : "读取中…"}
-                      </span>
-                    </span>
-                  );
-                }
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    id={`draw-ai-channel-${item.key}`}
-                    data-channel-key={item.key}
-                    data-channel-ready={view.ready ? "true" : "false"}
-                    aria-expanded={expanded}
-                    className={`ai-inline-pill${expanded ? " is-on" : ""}`}
-                    title={`${view.detail}（点击原地调整）`}
-                    disabled={running}
-                    style={{ padding: "0 10px" }}
-                    onClick={() => toggleChannelConfig(item.key)}
-                  >
-                    {view.ready ? (
-                      <CheckCircle2 size={13} className="ai-inline-ico-ok" aria-hidden="true" />
-                    ) : (
-                      <AlertTriangle size={13} className="ai-inline-ico-warn" aria-hidden="true" />
-                    )}
-                    <strong>{item.label}</strong>
-                    <span className="mono" style={{ fontSize: "var(--ob-text-caption)", opacity: 0.9 }}>
-                      {status ? view.text : "读取中…"}
-                    </span>
-                    <ChevronDown
-                      size={13}
-                      aria-hidden="true"
-                      style={{ transform: expanded ? "rotate(180deg)" : undefined, transition: "transform 0.16s" }}
-                    />
-                  </button>
-                );
-              })}
-              {canEditModels && activeChannelMeta ? (
-                <button
-                  type="button"
-                  id="draw-ai-config-collapse"
-                  className="btn btn-ghost btn-sm"
-                  onClick={collapseChannelConfig}
-                >
-                  回到画图
-                </button>
-              ) : null}
-            </div>
-            {status && !canEditModels ? (
-              <div className="ai-inline-readonly-banner" id="draw-ai-readonly-note" role="note" style={{ padding: "6px 10px" }}>
-                <ShieldAlert size={14} aria-hidden="true" />
-                <span>模型与密钥仅支持在电脑端主窗口修改。</span>
-              </div>
-            ) : null}
-          </div>
+  const showForm = !(canEditModels && activeChannelMeta);
 
-          {/* 配置模型时整块换成配置器，画图表单先收起；填好的内容都还在 */}
+  return (
+    <Sheet
+      open={open}
+      active={active}
+      onClose={requestClose}
+      title="AI 生图"
+      size="md"
+      canClose={!running}
+      initialFocusRef={closeBtnRef}
+      backdropProps={{ "data-draw-overlay": "true" }}
+      escapeCheck={(e) => (
+        !e.defaultPrevented
+        && !document.querySelector('[data-testid="key-manager-drawer-root"]')
+      )}
+      headerLeft={null}
+      headerRight={
+        <IconButton
+          ref={closeBtnRef}
+          shape="square"
+          size="sm"
+          label="关闭 AI 生图"
+          disabled={running}
+          onClick={requestClose}
+        >
+          <X aria-hidden="true" />
+        </IconButton>
+      }
+      id="draw-ai-modal"
+      className="m-draw-sheet m-draw-ai-sheet"
+      bodyClassName="m-draw-ai-body"
+      footer={showForm ? (
+        <>
+          {running ? (
+            <Button id="draw-ai-cancel" variant="sec" onClick={cancel}>
+              取消
+            </Button>
+          ) : null}
+          <Button id="draw-ai-generate" variant="pri" busy={running} onClick={generate} disabled={running || !status}>
+            {running ? "生成中…" : results.length ? "再来一张" : "生成"}
+          </Button>
+        </>
+      ) : null}
+    >
+      <div className="m-draw-ai-model-bar" id="draw-ai-model-bar">
+        <div className="m-draw-ai-channels" role="group" aria-label="当前模型状态">
+          {CHANNEL_ITEMS.map((item) => {
+            const view = formatChannelPill(status?.[item.key]);
+            const expanded = canEditModels && activeConfigSlot === item.key;
+            const statusIcon = view.ready
+              ? <CheckCircle2 size={14} className="m-draw-ai-ok" aria-hidden="true" />
+              : <AlertTriangle size={14} className="m-draw-ai-warn" aria-hidden="true" />;
+            if (!canEditModels) {
+              return (
+                <Chip
+                  key={item.key}
+                  id={`draw-ai-channel-${item.key}`}
+                  data-channel-key={item.key}
+                  data-channel-ready={view.ready ? "true" : "false"}
+                  tone={view.ready ? "ok" : "warn"}
+                  icon={statusIcon}
+                  title={view.detail}
+                  className="m-draw-ai-channel"
+                >
+                  <strong>{item.label}</strong>
+                  <span className="m-mono m-draw-ai-channel-val">{status ? view.text : "读取中…"}</span>
+                </Chip>
+              );
+            }
+            return (
+              <Chip
+                key={item.key}
+                id={`draw-ai-channel-${item.key}`}
+                data-channel-key={item.key}
+                data-channel-ready={view.ready ? "true" : "false"}
+                aria-expanded={expanded}
+                active={expanded}
+                tone={!expanded ? (view.ready ? "neutral" : "warn") : "neutral"}
+                icon={statusIcon}
+                title={`${view.detail}（点击原地调整）`}
+                disabled={running}
+                className="m-draw-ai-channel"
+                onClick={() => toggleChannelConfig(item.key)}
+              >
+                <strong>{item.label}</strong>
+                <span className="m-mono m-draw-ai-channel-val">{status ? view.text : "读取中…"}</span>
+                <ChevronDown
+                  size={14}
+                  aria-hidden="true"
+                  className={`m-draw-ai-chev${expanded ? " is-open" : ""}`}
+                />
+              </Chip>
+            );
+          })}
           {canEditModels && activeChannelMeta ? (
-            <section id="draw-ai-inline-config" aria-label={activeChannelMeta.panelTitle}>
-              <InlineSlotConfigurator
-                key={activeConfigSlot}
-                slotId={configSlotId}
-                forEdit={editUsesDedicatedMode}
-                compact
-                disabled={!canEditModels}
-                onDraftChange={handleModelDraftChange}
-                runtimeBinding={configChannel?.binding_mode === "registry_ref" ? {
-                  valid: configChannel.readiness === "ready",
-                  reason: configChannel.reason,
-                  provider_id: configChannel.provider_id,
-                  // 改图通道报告的是改图模型，与主模型不是一回事
-                  model_id: activeConfigSlot === "draw_edit" ? undefined : configChannel.model,
-                } : null}
-                onChanged={() => {
-                  void loadStatus();
-                }}
-              />
-            </section>
-          ) : (
-          <>
-          <div className="draw-ai-presets" role="radiogroup" aria-label="工艺预设">
+            <Button id="draw-ai-config-collapse" size="sm" variant="sec" onClick={collapseChannelConfig}>
+              回到画图
+            </Button>
+          ) : null}
+        </div>
+        {status && !canEditModels ? (
+          <Warn tone="info" id="draw-ai-readonly-note" role="note">
+            模型与密钥仅支持在电脑端主窗口修改。
+          </Warn>
+        ) : null}
+      </div>
+
+      {canEditModels && activeChannelMeta ? (
+        <section id="draw-ai-inline-config" className="m-legacy m-draw-ai-config" aria-label={activeChannelMeta.panelTitle}>
+          <InlineSlotConfigurator
+            key={activeConfigSlot}
+            slotId={configSlotId}
+            forEdit={editUsesDedicatedMode}
+            compact
+            disabled={!canEditModels}
+            onDraftChange={handleModelDraftChange}
+            runtimeBinding={configChannel?.binding_mode === "registry_ref" ? {
+              valid: configChannel.readiness === "ready",
+              reason: configChannel.reason,
+              provider_id: configChannel.provider_id,
+              model_id: activeConfigSlot === "draw_edit" ? undefined : configChannel.model,
+            } : null}
+            onChanged={() => {
+              void loadStatus();
+            }}
+          />
+        </section>
+      ) : (
+        <div className="m-draw-ai-form">
+          <div className="m-draw-ai-presets" role="radiogroup" aria-label="工艺预设">
             {DRAW_AI_PRESETS.map((p) => (
               <button
                 key={p.id}
@@ -391,7 +373,8 @@ export function AiGenerateModal({
                 role="radio"
                 aria-checked={p.id === presetId}
                 id={`draw-ai-preset-${p.id}`}
-                className={`draw-ai-preset${p.id === presetId ? " is-active" : ""}`}
+                data-draw-ai-preset={p.id}
+                className={`m-draw-ai-preset${p.id === presetId ? " is-active" : ""}`}
                 onClick={() => setPresetId(p.id)}
                 disabled={running}
               >
@@ -401,117 +384,97 @@ export function AiGenerateModal({
               </button>
             ))}
           </div>
-          <label className="draw-ai-field">
-            <span>想要什么图案</span>
-            <textarea
-              id="draw-ai-prompt"
-              rows={2}
-              maxLength={DRAW_AI_PROMPT_MAX}
-              value={prompt}
-              placeholder="例如：一只坐着的柴犬，侧面"
-              onChange={(e) => setPrompt(e.target.value)}
-              disabled={running}
-            />
-          </label>
-          <label className="draw-ai-field draw-ai-field-inline">
-            <span>落画布长边（mm）</span>
-            <input
-              type="number"
-              id="draw-ai-long-side"
-              min="5"
-              max="1000"
-              value={longSide}
-              onChange={(e) => setLongSide(e.target.value)}
-              disabled={running}
-            />
-            <em>不超过幅面短边的 80%</em>
-          </label>
+
+          <Field
+            id="draw-ai-prompt"
+            type="textarea"
+            rows={2}
+            label="想要什么图案"
+            maxLength={DRAW_AI_PROMPT_MAX}
+            value={prompt}
+            placeholder="例如：一只坐着的柴犬，侧面"
+            onChange={setPrompt}
+            disabled={running}
+          />
+
+          <Field
+            id="draw-ai-long-side"
+            type="number"
+            label="落画布长边"
+            unit="mm"
+            hint="不超过幅面短边的 80%"
+            min={5}
+            max={1000}
+            value={longSide}
+            onChange={setLongSide}
+            disabled={running}
+          />
+
           {presetId === "line_art" ? (
-            <label className="checkbox-row draw-label">
-              <input
-                type="checkbox"
-                id="draw-ai-centerline"
-                checked={centerline}
-                onChange={(e) => setCenterline(e.target.checked)}
-                disabled={running}
-              />
-              转成单线矢量（放线条雕刻层，沿线条中间刻一遍，不会刻成双线）
-            </label>
+            <Check
+              id="draw-ai-centerline"
+              checked={centerline}
+              onChange={setCenterline}
+              disabled={running}
+              label="转成单线矢量（放线条雕刻层，沿线条中间刻一遍，不会刻成双线）"
+            />
           ) : null}
+
           {readiness.ready ? (
-            <p className="draw-ai-muted">描述会发送给绑定的模型，可能产生费用。</p>
+            <p className="m-draw-ai-muted">描述会发送给绑定的模型，可能产生费用。</p>
           ) : notReadyNotice ? (
-            <p className="wb-stale-notice" id="draw-ai-not-ready" role="note">{notReadyNotice}</p>
+            <Warn id="draw-ai-not-ready" role="note">{notReadyNotice}</Warn>
           ) : null}
-          <div className="draw-ai-actions">
-            <button type="button" id="draw-ai-generate" className="primary-button" onClick={generate} disabled={running || !status}>
-              {running ? "生成中…" : results.length ? "再来一张" : "生成"}
-            </button>
-            {running ? (
-              <button type="button" id="draw-ai-cancel" className="btn btn-ghost" onClick={cancel}>
-                取消
-              </button>
-            ) : null}
-          </div>
+
           {results.length ? (
-            <div className="draw-ai-results" id="draw-ai-results">
+            <div className="m-draw-ai-results" id="draw-ai-results">
               {results.map((item) => {
                 const p = drawAiPreset(item.result.preset);
                 const canReprocess = item.result.output.kind === "bitmap" && Boolean(item.result.output.original_data_url);
                 const displaySize = item.result.output.kind === "bitmap" ? drawAiBitmapSizeMm(item.result) : item.result.size;
                 return (
-                  <figure key={item.id} className="draw-ai-result" data-result-id={item.id}>
+                  <figure key={item.id} className="m-draw-ai-result" data-result-id={item.id}>
                     {item.preview.src ? (
                       <img src={item.preview.src} alt={`${p.label} 生成结果`} />
                     ) : (
-                      <p className="draw-ai-muted">SVG 无法使用：{item.preview.error}</p>
+                      <p className="m-draw-ai-muted">SVG 无法使用：{item.preview.error}</p>
                     )}
                     <figcaption>
                       {p.label} · {DRAW_AI_LAYER_LABELS[item.result.layer]}层 · {Number(displaySize.width_mm).toFixed(0)}×{Number(displaySize.height_mm).toFixed(0)} mm
                     </figcaption>
                     {canReprocess ? (
-                      <label className="draw-ai-field draw-ai-field-inline">
-                        <span>黑白阈值</span>
-                        <input
-                          type="range"
-                          className="draw-ai-threshold"
-                          min="1"
-                          max="254"
-                          value={item.threshold}
-                          onChange={(e) => reprocess(item, Number(e.target.value))}
-                        />
-                      </label>
+                      <Range
+                        label="黑白阈值"
+                        valueText={String(item.threshold)}
+                        data-draw-ai-threshold="true"
+                        min={1}
+                        max={254}
+                        value={item.threshold}
+                        onChange={(val) => reprocess(item, val)}
+                      />
                     ) : null}
-                    <button
-                      type="button"
-                      className="btn btn-ghost draw-ai-place"
+                    <Button
+                      size="sm"
+                      variant="sec"
+                      data-draw-ai-place="true"
                       disabled={Boolean(placing) || !item.preview.src || Boolean(item.pending)}
                       onClick={() => void place(item)}
                     >
                       {placing === item.id ? "放置中…" : item.pending ? "重新处理中…" : "放到画布"}
-                    </button>
+                    </Button>
                   </figure>
                 );
               })}
             </div>
           ) : null}
+
           {message ? (
-            <p
-              className="draw-ai-message"
-              id="draw-ai-message"
-              role="status"
-            >
+            <p className="m-draw-ai-message" id="draw-ai-message" role="status">
               {message}
             </p>
           ) : null}
-          </>
-          )}
         </div>
-      </div>
-    </div>
+      )}
+    </Sheet>
   );
-
-  return typeof document !== "undefined" && document.body
-    ? createPortal(modalNode, document.body)
-    : modalNode;
 }

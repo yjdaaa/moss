@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Button, Check, Field, IconButton, Warn } from "../../../ui/index.js";
 import { showConfirm } from "../../../ui/appDialog.js";
-import { ModelSaveBar } from "./ModelSectionGroup.jsx";
+import { SaveBar } from "../../../ui/VoiceLayout.jsx";
 import { useColabBridge } from "./useColabBridge.js";
 import "./builtinModels.css";
 
@@ -51,7 +51,7 @@ export function ColabBridgeSection({ builtin }) {
         >
           {statePillText}
         </span>
-        {c.dirty ? <span className="m-vm-tag is-warn" data-dirty-badge="true">未保存</span> : null}
+        {c.dirty ? <span className="m-vm-tag is-warn" data-voice-dirty="true">未保存</span> : null}
       </summary>
 
       <div className="m-vm-details-body">
@@ -339,7 +339,7 @@ export function ColabBridgeSection({ builtin }) {
           </Warn>
         ) : null}
 
-        <ModelSaveBar
+        <SaveBar
           id="voice-colab-save"
           target="Colab T4 专属联动"
           dirty={c.dirty}

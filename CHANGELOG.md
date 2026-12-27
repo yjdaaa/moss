@@ -11,6 +11,20 @@
 - **验证**：`check-frontend-layers.mjs`、`check-file-size.mjs`、`check-repo-hygiene.mjs`、ESLint、927/927 项前端单测、生产构建与 48/48 项全量浏览器测试（含修复 `_dialogEstop.mjs` 抽屉选择器后重跑 `dialog-estop-desktop` 36/36 场景）全部通过，并完成 32 张电脑/手机×浅色/深色模拟界面截图逐张核验；未连实机与真实密钥（`unverified`）。
 - **关联**：`shared/ai/components/{InlineSlotConfigurator,KeyManagerDrawer,SlotModelPicker,SlotAnchorBar,VendorConnectFlow,KeyManagerProviderCard,aiModels.css}`、`features/voice/builtin/{BuiltinModelGroups,BuiltinFlowOverview,BuiltinModelGroup,BuiltinJevGroup,SchemeCardsSection,LocalModelsGroup,LocalModelsTable,LocalTtsSettings,DashscopeCloneCard,ManagedCloneGroup,ColabBridgeSection,builtinModels.css}`、`features/voice/LocalTtsVoicesModal.jsx`、`scripts/file-size-baseline.json`、`docs/developer/frontend-behavior/voice.md`。
 
+### 小智里层页面、USB 配网、对话记录及画板 AI / 两点对位换用新版界面
+
+- **现象**：小智外层页面换新后，点进硬件、USB 配网、对话记录、隐私、家居、扩展插件与画板 AI 生图、两点对位仍是旧样式控件，一屏堆砌过多技术字段，手机端与浅深色观感不统一。
+- **根因与修复**：全量切换 31 个目标组件至 `ui/` 统一控件与 `m-*` 令牌样式并清零旧样式类名；将 1541 行 `XiaozhiUsbProvisionCard` 拆为 4 步一屏向导（插线读板→选 Wi-Fi→填密码写入→配好报到），将 `LiveDebugTraces` 拆分为对话气泡优先、技术细节折叠展开，并拆分 `BuiltinDevicesPanel`、`BenchRecordingsSection`、`VoiceHomeCard`、`VoiceVisionCard`（移出 4 条超长文件基线），同步移除 `voice.css` 旧 `--ob-*` 映射；原有安全门禁、默认关闭策略、逐台确认、离开拦截与后端协议一律不变。
+- **验证**：前端分层、文件大小、仓库规范、ESLint、927 项单测、生产构建与 48/48 项全量浏览器测试全部通过；电脑（1440×900）与手机（390×844）浅深色 4 套实拍截图逐张核对无横向溢出。未连接真实小智或激光机实测（`unverified`）。
+- **关联**：`XiaozhiUsbProvisionCard.jsx`、`LiveDebugTraces.jsx`、`BuiltinDevicesPanel.jsx`、`BenchRecordingsSection.jsx`、`VoiceHomeCard.jsx`、`VoiceVisionCard.jsx`、`VoiceMcpCard.jsx`、`VoiceAgentCard.jsx`、`VoicePluginsCard.jsx`、`AiGenerateModal.jsx`、`RegistrationPanel.jsx`、`VoiceLayout.jsx`、`FoldHeader.jsx`。
+
+### 摄像头、立体看看、高级二级页与全局弹层全部换用新界面
+
+- **现象**：设备和高级工具二级页仍混用旧卡片、嵌套折叠栏、黄色胶囊和虚线框，完整过程记录飘在卡片外，摄像头画面和设置紧贴且无画面时堆满不可用按钮，立体画面首次打开时可能只看到局部。
+- **根因与修复**：摄像头拆为点阵底预览块与设置分组，无画面时仅展示居中主按钮并隐藏不可用操作；高级首页把完整过程记录收进「服务与过程记录」分组；机器体检、综合测试卡、拍照读卡、AI 测试与验收、AI 任务记录全部平铺改用 `ui/` 控件与 `m-` 类名（实机验收清单改为单行入口点开浮层，拍照读卡空态改为可点行直达综合测试卡）；立体弹层首帧对准整机并保留空历史演示刀路；全局弹层与选择菜单统一跟随主题。空跑确认、摄像头权限与停流、只读记录和急停逻辑均保持不变。
+- **验证**：分层、文件大小、仓库规范、前端 lint、前端单测 942 项、前端构建与全量浏览器测试 46/46 通过；电脑 1440×900 与手机 390×844 浅深四套截图逐张核验无溢出；未连实机或真实摄像头（`unverified`）。
+- **关联**：`CameraPage.jsx`、`CameraViewport.jsx`、`CameraActions.jsx`、`TwinSheet.jsx`、`SettingsHome.jsx`、`ProcessTraceSection.jsx`、`AiCenterPage.jsx`、`MachineCheckupCard.jsx`、`TestCardCard.jsx`、`CardReadCard.jsx`、`AiTaskRecordsCard.jsx`、`HardwareAcceptanceCard.jsx`、`AiBenchAssistantCard.jsx`、`LaserBenchSection.jsx`。
+
 ### 清理旧材料实验室与工作台组件，补齐创作弹层预设与路线细节门禁
 
 - **现象**：旧材料实验室与旧工作台组件已无入口但仍残留在源码和文档中，雕刻机页与任务面板重复渲染实时微调；创作弹层改为自定义填充/照片细项时无提示，转图片路线下“纯文字整件切穿”未禁用。

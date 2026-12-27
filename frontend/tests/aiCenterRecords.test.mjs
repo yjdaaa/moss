@@ -220,20 +220,23 @@ test("AiCenterPage SSR：渲染待实机验收清单与 AI 任务记录分组，
     import("react-dom/server"),
   ]);
   const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
-    const html = renderToStaticMarkup(
-      React.createElement(AiCenterPage, {
+  const { HardwareAcceptanceCard } = await server.ssrLoadModule("/src/shared/ai/components/HardwareAcceptanceCard.jsx");
+    const renderTool = (tool) => renderToStaticMarkup(
+      React.createElement(AiCenterPage, { tool,
         voiceEnabled: false,
         voiceMode: null,
         connectionStatus: { connected: false },
         dryRunStatus: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
       }),
     );
-    assert.match(html, /id="ai-hardware-acceptance"/, "AI 测试与验收分组内挂载待实机验收清单");
-    assert.match(html, /id="ai-hw-copy-pending"/, "提供复制待验收提示语按钮");
-    assert.match(html, /id="voice-group-ai-records"/, "AI 中心包含第三分组「AI 任务记录」");
+    const html = renderTool("testing") + renderTool("records");
+    const hwOpenHtml = renderToStaticMarkup(React.createElement(HardwareAcceptanceCard, { defaultOpen: true }));
+    assert.match(html, /id="ai-hardware-acceptance"/, "AI 测试与验收分组内挂载实机验收清单入口行");
+    assert.match(hwOpenHtml, /id="ai-hw-copy-pending"/, "点开实机验收清单提供复制待验收提示语按钮");
+    assert.match(renderTool(""), /data-testid="advanced-records"/, "高级页包含 AI 任务记录入口");
     assert.match(html, /id="ai-task-records"/, "AI 任务记录卡片已挂载");
-    assert.match(html, /id="ai-records-source"/, "提供按 AI 来源筛选下拉");
-    assert.match(html, /class="ob-chip on"[^>]*id="ai-records-tab-all"|id="ai-records-tab-all"[^>]*class="ob-chip on"/, "默认选中的全部筛选标签使用全站高亮样式 .ob-chip.on");
+    assert.match(html, /id="ai-records-source"/, "提供按 AI 来源筛选入口");
+    assert.match(html, /role="radio"[^>]*aria-checked="true"[^>]*>[\s\S]*?id="ai-records-tab-all"/, "默认选中的全部筛选标签使用 Segmented 选中态");
     const recordsHtml = html.slice(html.indexOf('id="ai-task-records"'));
     assert.doesNotMatch(recordsHtml, /同意开刻|立即批准|确认发送|开始加工/, "AI 任务记录区严格只读，不放审批或下发按钮");
 });
