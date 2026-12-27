@@ -12,6 +12,8 @@ import { estopTargetFromDescription, estopTargetKey } from "../shared/job/global
 import { sendEstopRequest, trackEstop } from "../shared/job/usePageEstop.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { estopPayload } from "../shared/job/jobProgressState.js";
+import { isVoiceCenterAvailable } from "../shared/voice/voiceApi.js";
+import { detectCameraEnabled } from "./routes.js";
 
 function shortTaskId(id) {
   const raw = String(id || "");
@@ -82,9 +84,27 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
   }, []);
   const cycleSend = () => setTracking(prev => prev.length > 1 ? [...prev.slice(1), prev[0]] : prev);
   const [alarmOpen, setAlarmOpen] = useState(false);
+  const [tuneRequest, setTuneRequest] = useState({ key: "", nonce: 0 });
+  const [machines, setMachines] = useState([]);
   const lostSend = Boolean(send.isJobActive && send.pollSafetyNotice && send.activeWorkflowId
     && !jobs.some(job => job.workflowId === send.activeWorkflowId));
   const alarmOnly = external?.state === "Alarm" && !airAlerts.length && !tracking.length && !lostSend;
+  const needNames = jobs.length > 0 || Boolean(external);
+  useEffect(() => {
+    if (!needNames) return undefined;
+    let alive = true;
+    void getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS }).then((res) => {
+      if (alive && res.ok && res.data?.success) setMachines(res.data.result?.machines || []);
+    });
+    return () => { alive = false; };
+  }, [needNames]);
+
+  const machineNames = useMemo(() => buildMachineNameMap(machines), [machines]);
+  const resolveMachineName = useCallback((target) => {
+    const k = normalizeMachineKey(target);
+    return (k && machineNames.get(k)) || "";
+  }, [machineNames]);
+
   const lastIds = useRef(null);
   useEffect(() => {
     const ids = jobs.filter(j => !j.stateUnknown && (j.workflowId || j.framing)).map(j => j.jobId || j.workflowId);
@@ -94,16 +114,35 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
     if (!alarmOnly) setAlarmOpen(false);
   }, [jobs, tracking, activeJobCount, alarmOnly]);
 
-  const selectOpen = (open) => {
-    if (alarmOnly) setAlarmOpen(open);
-    if (short) setLandscapeOpen(open);
+  const selectOpen = useCallback((openNext) => {
+    if (alarmOnly) setAlarmOpen(openNext);
+    if (short) setLandscapeOpen(openNext);
     else {
-      setCollapsed(!open);
-      writeMinimized(!open);
+      setCollapsed(!openNext);
+      writeMinimized(!openNext);
     }
-  };
-  const open = () => selectOpen(true);
-  const hide = () => selectOpen(false);
+  }, [alarmOnly, short]);
+  const open = useCallback(() => selectOpen(true), [selectOpen]);
+  const hide = useCallback(() => {
+    setTuneRequest((prev) => (prev.key ? { key: "", nonce: prev.nonce } : prev));
+    selectOpen(false);
+  }, [selectOpen]);
+  const openTask = useCallback(() => {
+    setShowSend(false);
+    selectOpen(true);
+  }, [selectOpen]);
+  const openSend = useCallback(() => {
+    setShowSend(true);
+    selectOpen(true);
+  }, [selectOpen]);
+  const openTune = useCallback((view) => {
+    const key = view?.jobId || view?.workflowId || "";
+    if (key) {
+      setTuneRequest((prev) => ({ key, nonce: prev.nonce + 1 }));
+    }
+    setShowSend(false);
+    selectOpen(true);
+  }, [selectOpen]);
 
   // 面板收起后看不到提示，没停住必须弹出来
   const reportEstop = useCallback((res, run, target) => {
@@ -183,39 +222,45 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
                 : tracking.length ? "查看发送进度" : "已结束";
   const ongoing = jobs.some(job => !job.stateUnknown);
   const work = single && ongoing ? workFor(single) : null;
-  const banner = ongoing || stale || tracking.length ? {
+  const externalRunning = Boolean(external && external.state !== "Alarm");
+  const cameraEnabled = detectCameraEnabled(isVoiceCenterAvailable());
+  const banner = ongoing || stale || tracking.length || externalRunning ? {
     title: work ? `${text} · ${work.name}` : text,
     detail: stale ? "机器可能仍在运行，请到现场确认" : single?.remainingText || "查看进度和停止操作",
-    work, open,
+    work,
+    open,
+    openTask,
+    openSend,
+    openTune,
+    jobs,
+    external: externalRunning ? external : null,
+    stale,
+    error,
+    lostSend,
+    send,
+    tracking,
+    busy: state.busy,
+    note: state.note,
+    dryRun: Boolean(homeData?.dryRunEnabled),
+    cameraEnabled,
+    mustShowAir,
+    workFor,
+    resolveMachineName,
+    cancel: state.cancel,
+    controlFraming: state.controlFraming,
   } : null;
   return {
     state, available, expanded, open, hide, banner, single, workFor, external, text,
     estop, estopExternal, mustShowAir, stale, lostSend, send, tracking, register, cycleSend,
     showSend: showSend && !mustShowAir, setShowSend, hasDetail,
+    resolveMachineName, tuneRequest, openTask, openSend, openTune,
   };
 }
 
 export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, onOpenConnection, dryRunStatus }) {
-  const { state, external, single, mustShowAir, lostSend, send } = run;
+  const { state, external, single, mustShowAir, lostSend, send, resolveMachineName, tuneRequest } = run;
   const { jobs, busy, note, airAlerts, error, acknowledgeAirOff, acknowledgeStop } = state;
-  const [machines, setMachines] = useState([]);
   const visible = Boolean(run.expanded && !(run.tracking.length && run.showSend));
-  const needNames = visible && (jobs.length > 0 || Boolean(external));
-
-  useEffect(() => {
-    if (!needNames) return undefined;
-    let alive = true;
-    void getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS }).then((res) => {
-      if (alive && res.ok && res.data?.success) setMachines(res.data.result?.machines || []);
-    });
-    return () => { alive = false; };
-  }, [needNames]);
-
-  const machineNames = useMemo(() => buildMachineNameMap(machines), [machines]);
-  const resolveMachineName = (target) => {
-    const k = normalizeMachineKey(target);
-    return (k && machineNames.get(k)) || "";
-  };
 
   if (!visible) return null;
   const sd = Number.isFinite(external?.sd_percent) ? Math.max(0, Math.min(100, external.sd_percent)) : null;
@@ -283,6 +328,7 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
         {jobs.map((job, i) => (
           <RunJob key={job.jobId || job.workflowId} view={job} index={i} work={run.workFor(job)}
             machineName={resolveMachineName(job.target)}
+            autoTuneNonce={tuneRequest?.key && tuneRequest.key === (job.jobId || job.workflowId) ? tuneRequest.nonce : 0}
             state={state} compact={!single} shortId={shortTaskId(job.workflowId || job.jobId)}
             dryRun={dryRunStatus?.enabled} send={send}
             onOpenConnection={mustShowAir ? null : onOpenConnection}
