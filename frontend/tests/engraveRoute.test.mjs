@@ -279,7 +279,7 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
   assert.match(send, /取消任务/, "保留取消任务");
   assert.match(send, /tone="dark"/, "保留刀路预览（r49 深色底）");
   assert.match(send, /invert=\{result\?\.result\?\.artifacts\?\.mode === "raster"\}/, "只有光栅黑白图反色，矢量发光线原色显示");
-  const css = readFileSync(new URL("../src/styles/15-workbench-draw-lab.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/features/draw/PreviewImage.css", import.meta.url), "utf8");
   assert.match(css, /\.preview-box--dark img \{ background: transparent; max-height: 320px; filter: none; \}/);
   assert.match(send, /导出 G 码文件/, "保留导出 G 码文件");
   assert.equal(

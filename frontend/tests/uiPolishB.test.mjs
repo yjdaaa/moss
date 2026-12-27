@@ -156,7 +156,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const drawSrc = readPageSource("pages/DrawPage.jsx");
     const twinSrc = readPageSource("features/twin/DeviceTwin.jsx");
     const homeSrc = readFileSync(path.join(srcRoot, "features/home/HomePageV3.jsx"), "utf8");
-    const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
 
     const getParamsHtml = (props = {}) => renderToStaticMarkup(React.createElement(MaterialRecipeSheet, {
       open: true, materialName: "椴木", thicknessKey: "3", ...props,
@@ -940,14 +939,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     assert.equal(voiceBindingSummary({ binding_mode: "registry_ref", protocol: "dashscope", model_id: "qwen3-tts-flash", valid: true }), "qwen3-tts-flash");
 
-    assert.match(labCss, /\.lab-row-8\s*\{[^}]*flex-wrap:\s*wrap/, "材料参数底部操作栏允许换行，防止三列布局下截断还原按钮");
-
-    const voiceCss = readFileSync(path.join(srcRoot, "styles/09-voice-center.css"), "utf8");
-    assert.match(voiceCss, /\.voice-pagetabs\s*\{[\s\S]*?background:\s*rgba\(12,\s*12,\s*18,\s*0\.92\)/, "吸顶子标签栏提高底色不透明度防止滚动透字");
-    assert.match(voiceCss, /\.voice-page \[id\]\s*\{[\s\S]*?scroll-margin-top:\s*calc\(var\(--ob-top-h,\s*64px\)\s*\+\s*64px\)/, "语音中心锚点预留吸顶子标签栏高度");
-
-    const twinCss = readFileSync(path.join(srcRoot, "styles/11-twin.css"), "utf8");
-    assert.match(twinCss, /label\.twin-metric-box\s*>\s*span\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1/, "数字孪生参数标题独占首行全宽避免省略截断");
+    const twinCss = readFileSync(path.join(srcRoot, "features/twin/TwinSheet.css"), "utf8");
+    assert.match(twinCss, /label\.m-twin-metric-field\s*>\s*span\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1/, "数字孪生参数标题独占首行全宽避免省略截断");
 
     // 11. 2026-12-02 前端交互打磨回归：可见性上下文、账本绑定、排障文案、功率映射与机械编号选择器清理
     const { VoiceSurfaceVisibleContext, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/ui/VoiceLayout.jsx");

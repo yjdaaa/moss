@@ -10,75 +10,59 @@ import { getViteSsrServer } from "./_viteSsr.mjs";
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(TEST_DIR, "../src");
 
-// styles.css 是按层叠顺序 @import 各分片（src/styles/*.css）的入口：按同样顺序内联回完整样式表再断言。
+// ui/index.css 是按层叠顺序 @import 各基础分片的入口：按同样顺序内联回完整样式表再断言。
 function readStylesheet(file) {
   const css = fs.readFileSync(file, "utf8");
   return css.replace(/^@import\s+["']([^"']+)["'];[ \t]*\r?\n?/gm, (_, rel) => readStylesheet(path.resolve(path.dirname(file), rel)));
 }
 
 test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
-  const css = readStylesheet(path.join(SRC_DIR, "styles.css"));
+  const css = readStylesheet(path.join(SRC_DIR, "ui/index.css"));
   assert.match(
     css,
-    /html\s*\{[^}]*scroll-padding-top:\s*calc\(var\(--ob-top-h,\s*64px\)\s*\+\s*12px\)/,
-    "根滚动口必须按动态 --ob-top-h 预留 scroll-padding-top，避免吸顶顶栏遮挡滚入视口的按钮",
-  );
-  assert.match(
-    css,
-    /html:has\(\.ob-top--compact\)\s*\{[^}]*scroll-padding-top:\s*56px/,
-    "顶栏收起为右上角悬浮胶囊（--ob-top-h 为 0px）时仍须保留顶部安全滚动间距，防止右侧按钮滚到胶囊底下",
-  );
-  assert.doesNotMatch(
-    css,
-    /\.laser-app-root\s*\{[^}]*z-index\s*:/s,
-    ".laser-app-root 不得单独封死 z-index: 1 层叠上下文，否则会把 ApprovalCenter/AiPreviewCenter 压在 Portal 弹窗底下",
-  );
-  assert.doesNotMatch(
-    css,
-    /\.ob-main\s*\{[^}]*z-index\s*:/s,
-    ".ob-main 不得设置 z-index 锁死层叠上下文，否则窄屏侧栏会压住内部顶栏与急停按钮",
+    /html\s*\{[^}]*scroll-padding-top:\s*calc\(var\(--ob-top-h,\s*var\(--m-h-top\)\)\s*\+\s*12px\)/,
+    "根滚动口必须按动态 --ob-top-h 预留 scroll-padding-top，避免顶栏遮挡滚入视口的按钮",
   );
   assert.match(
     css,
-    /\.mat-modal,\s*\.send-confirm-dialog\s*\{[^}]*max-height:\s*calc\(100dvh\s*-\s*max\(20px,\s*var\(--estop-safe-top,\s*20px\)\)\s*-\s*20px\)[^}]*display:\s*flex[^}]*flex-direction:\s*column/s,
-    "所有 .mat-modal 弹窗须统一限制视口最大高度（顶部让开急停）并启用纵向弹性布局，防止矮窗口裁切右上角关闭与底部按钮",
+    /\.excalidraw\.excalidraw-modal-container\s+\.Modal\s*\{[^}]*padding-top:\s*max\(20px,\s*var\(--estop-safe-top,\s*20px\)\)/s,
+    "Excalidraw 自带弹窗顶部须让开右上角急停",
   );
   assert.match(
     css,
-    /\.send-confirm-dialog\s*\{[^}]*display:\s*block[^}]*overflow-y:\s*auto/s,
-    ".send-confirm-dialog 无 .mat-modal-body 包裹，须回退为块级纵向滚动以免矮窗口裁切底部发送按钮",
+    /body:has\(#draw-keepalive\[aria-hidden="true"\]\)\s*:is\(\[data-draw-overlay\],\s*\.excalidraw-modal-container\)\s*\{\s*display:\s*none\s*!important;\s*\}/s,
+    "画板隐藏时须连带隐藏挂在 body 上的画板与 Excalidraw 弹窗",
   );
   assert.match(
     css,
-    /\.mat-modal-body\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s,
-    ".mat-modal-body 须支持内部滚动",
-  );
-  assert.match(css, /#mat-modal\s*\{\s*z-index:\s*110;\s*\}/, "材料模态框层级应为 110");
-  assert.match(css, /\.device-conn-backdrop\s*\{\s*z-index:\s*126;\s*\}/, "统一设备连接弹窗层级应为 126，高于 AI 预览窗 (125) 以便就地配连接，低于严格模式审批卡 (128)");
-  assert.match(css, /\.voice-device-allow-backdrop\s*\{\s*z-index:\s*127;\s*\}/, "小智新设备接入居中弹窗层级应为 127");
-  assert.match(css, /\.tts-voices-backdrop\s*\{\s*z-index:\s*115;\s*\}/, "本地合成音色弹窗层级应与设置弹窗对齐为 115");
-  assert.match(css, /\.auth-box\s*\{\s*z-index:\s*132;\s*\}/, "局域网配对框层级应高于设置/材料/审批框");
-  assert.match(css, /\.close-confirm-box\s*\{\s*z-index:\s*140;\s*\}/, "关闭窗口确认框层级应高于普通业务弹窗");
-  assert.match(
-    css,
-    /\.app-dialog-backdrop\s*\{\s*z-index:\s*150;/,
-    "全局确认/提示对话框层级须高于所有模态框",
+    /\.m-sheet\s*\{[^}]*max-height:\s*calc\(100dvh\s*-\s*max\(20px,\s*var\(--estop-safe-top,\s*20px\)\)\s*-\s*20px\)/s,
+    "所有 .m-sheet 弹层须统一限制视口最大高度（顶部让开急停）",
   );
   assert.match(
     css,
-    /\.app-dialog-ext-box\s*\{\s*z-index:\s*150;\s*\}/,
-    ".app-dialog-ext-box 层级须与 .app-dialog-backdrop 对齐为 150，防止后置规则回退覆盖",
+    /\.m-dlg\s*\{[^}]*max-height:\s*calc\(100dvh\s*-\s*max\(20px,\s*var\(--estop-safe-top,\s*20px\)\)\s*-\s*20px\)/s,
+    "所有 .m-dlg 确认框须统一限制视口最大高度（顶部让开急停）",
   );
   assert.match(
     css,
-    /@media\s*\(min-width:\s*761px\)\s*and\s*\(min-height:\s*820px\)\s*\{[^}]*\.twin-left-col\s*\{[^}]*position:\s*sticky;[^}]*max-height:\s*calc\(100vh\s*-\s*var\(--ob-top-h,\s*64px\)\s*-\s*24px\);[^}]*overflow-y:\s*auto;/s,
-    "数字孪生左栏仅在高度足够时吸顶，并限制视口最大高度与纵向滚动，避免矮窗口遮住底部缩放手柄与时间轴（F8）",
+    /\.m-sheet-body\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s,
+    ".m-sheet-body 须支持内部滚动",
   );
-  assert.match(
-    css,
-    /\.twin-left-col\s*>\s*\.twin-viewport-card\s*\{\s*flex-shrink:\s*0;\s*\}/,
-    "数字孪生左栏滚动时视口卡片不得被 flex 压缩裁切",
-  );
+  const zOf = (name) => {
+    const m = css.match(new RegExp(`--m-z-${name}:\\s*(\\d+);`));
+    assert.ok(m, `缺少层级令牌 --m-z-${name}`);
+    return Number(m[1]);
+  };
+  assert.ok(zOf("sheet") < zOf("send"), "发送浮层高于普通面板");
+  assert.ok(zOf("send") < zOf("preview"), "AI 预览高于发送浮层");
+  assert.ok(zOf("preview") < zOf("conn"), "设备连接弹窗高于 AI 预览以便就地配连接");
+  assert.ok(zOf("conn") < zOf("allow"), "小智新设备接入弹窗高于设备连接弹窗");
+  assert.ok(zOf("allow") < zOf("approval"), "严格审批卡高于设备连接与接入弹窗");
+  assert.ok(zOf("approval") < zOf("auth"), "局域网配对框高于审批卡");
+  assert.ok(zOf("auth") < zOf("close"), "关闭窗口确认框高于配对框");
+  assert.ok(zOf("close") < zOf("dialog"), "全局确认/提示对话框高于关闭确认框");
+  assert.ok(zOf("dialog") < zOf("nav-estop"), "顶栏急停高于常规弹窗");
+  assert.ok(zOf("pop") < zOf("estop"), "补位急停层级永远最高");
 });
 
 test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖拽安全背景点击", () => {
@@ -582,20 +566,14 @@ test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按�
 });
 
 test("全站基础控件等高对齐与「对话记录与排障」样式回归守卫", () => {
-  const css = readStylesheet(path.join(SRC_DIR, "styles.css"));
+  const css = readStylesheet(path.join(SRC_DIR, "ui/index.css"));
   assert.doesNotMatch(
     css,
     /:has\(\s*>\s*svg:only-child\s*\)/,
-    ":only-child 忽略纯文本节点，会误伤 <Icon /> + 裸文本按钮；纯图标按钮须显式使用 .btn-icon",
+    ":only-child 忽略纯文本节点，会误伤 <Icon /> + 裸文本按钮；纯图标按钮须显式使用 .m-iconbtn",
   );
-  assert.match(css, /\.btn\s*\{[^}]*line-height:\s*20px;[^}]*padding:\s*8px 15px;/s, "标准 .btn 应为 38px 盒高");
-  assert.match(
-    css,
-    /select(?::where\([^{]*?\))?,\s*select\.text-input(?::where\([^{]*?\))?,\s*\.select-input(?::where\([^{]*?\))?\s*\{[^}]*padding:\s*8px 34px 8px 12px;\s*font-size:\s*var\(--ob-text-body\);\s*font-weight:\s*500;\s*line-height:\s*20px;/s,
-    "标准 select 应与 .btn / input 同为 38px，字号为正文 14px（--ob-text-body），且 padding 不加 !important 避免压死紧凑下拉框",
-  );
-  assert.match(css, /\.btn-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;[^}]*padding:\s*0;/s, "纯图标按钮应使用低权重 .btn-icon");
-  assert.match(css, /\.camera-banner\s*\{[^}]*flex-direction:\s*row;/s, ".camera-banner 须显式横排以免被 .ob-card 覆盖为纵排");
+  assert.match(css, /\.m-btn\s*\{[^}]*height:\s*var\(--m-h-btn\);/s, "标准 .m-btn 使用统一高度变量");
+  assert.match(css, /\.m-iconbtn\s*\{[^}]*width:\s*34px;[^}]*height:\s*34px;/s, "纯图标按钮应使用统一 .m-iconbtn");
 
   const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8")
     + fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/ChatTraceItem.jsx"), "utf8");

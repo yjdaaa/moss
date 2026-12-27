@@ -38,10 +38,10 @@
 
 - 主页文字输入上限 24 字（`maxLength={24}`）。
 - 串口下拉只显示 `/api/ui/serial-ports` 返回的真实串口，无结果时提示并允许手动输入；不再提供硬编码的 COM 预设。
-- Excalidraw 主题变量覆盖 `--color-primary`（`styles.css`），语言 `zh-CN`。
-- 样式文件布局（2026-11-13 纯搬移拆分；2026-12-01 n191 归位清理末尾日期补丁）：
-  - `src/styles.css` 只是入口，按自上而下的层叠顺序 `@import` `src/styles/01-base.css` … `16-voice-tts-bench.css` 共 16 个按职责命名的分片（其中 `15-workbench-draw-lab.css` 承载工作台/画板/材料实验室规则，`16-voice-tts-bench.css` 承载语音中心/本地音色/联调测评规则，原按月份追加的 `15-addenda-2026-11.css` 已归位删除；Vite 构建时内联成同一个样式表）；分片顺序不得调换，新规则按职责写进对应分片。
-  - 源码断言用 `tests/uiModalAndScrollFixes.test.mjs` 的 `readStylesheet` 按 `styles.css` 的 `@import` 顺序动态拼回完整样式表。
+- Excalidraw 主题变量覆盖 `--color-primary`（`src/ui/global.css`），语言 `zh-CN`。
+- 样式文件布局（2026-12-27 完成版本三清理，删除全部 `src/styles/01-*.css`…`19-*.css` 与 `src/styles.css`）：
+  - 全站基础样式入口为 `src/ui/index.css`，按固定顺序 `@import` `tokens.css`、`global.css`、`base.css`、`controls.css`、`overlays.css`、`shell.css`、`pages/home.css`；各业务功能与共享组件自带局部样式（`features/*/*.css`、`shared/*/*.css`、`ui/{moss-eye,origin-badge,fold,voice-layout}.css`、`ui/pages/tools.css`），统一使用 `m-` 类名与 `--m-*` 令牌。
+  - 源码断言用 `tests/uiModalAndScrollFixes.test.mjs` 的 `readStylesheet` 按 `src/ui/index.css` 的 `@import` 顺序动态拼回基础样式表。
 - 桌面端关闭窗口时先弹出"最小化到托盘 / 退出"选择（macOS 显示“隐藏到菜单栏图标”并支持点 Dock 重开窗口；平台自适应文案统一在 `src/shared/lib/platform.js`，单元测试 `tests/platform.test.mjs`，还覆盖手动串口提示、手机连接防火墙提示、音乐目录与 Agent 路径占位及非 Windows 系统的 Agent 沙箱不可用提示）；选择可被记住到 `moss_close_action`。非 Tauri 环境下"退出"只关闭页面并显示会话终止提示。
 - 关闭窗口退出、托盘/菜单栏“退出程序”与 macOS `Cmd+Q`（`RunEvent::Exit`）走同一安全收尾：先急停，再停止（或放开）语音服务端、内置语音服务与第三方 MCP 子进程，最后退出（2026-10-14 起托盘退出不再漏掉后两项）。
 - **画板发送与对刀**（r148）默认从图案中心开始，可选左下角，随签名校验。两点对位从第 2 个标记开始。未配置设备时主按钮打开连接面板。修改图形、材料、机器参数、图层或起点使刀路过期，更新时禁用开刻、续雕和走边框。走边框须确认，按预览的 `frame_mm` 相对激光头运动，固定 `power: 0`，中心及对位模式不得拿宽高推算左下范围。开刻确认默认聚焦取消，回车不发送，重复刻需重新勾选，SD 仅供非串口 FluidNC。确认前后复核目标与可用状态，急停作废等待中的确认。切页保留在途跟踪和原目标急停。

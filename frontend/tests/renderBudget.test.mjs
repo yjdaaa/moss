@@ -11,32 +11,23 @@ import { fileURLToPath } from "node:url";
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
 const REPO_DIR = path.resolve(SRC_DIR, "../..");
 
-/** backdrop-filter 规则上限（r85 起收紧至 19）。只给吸顶顶栏、弹窗、下拉菜单、固定浮层用；随页面滚动的大卡片与全高侧栏不得使用。 */
-export const BACKDROP_FILTER_RULE_BUDGET = 19;
-
-/** 新样式（src/ui/**）backdrop-filter 规则上限：遮罩、顶栏、底部导航、面板底栏、迷你条、.m-glass。 */
+/** 新样式全站 backdrop-filter 规则上限：遮罩、底部导航、面板底栏、迷你条、.m-glass。 */
 export const NEW_UI_BACKDROP_FILTER_BUDGET = 6;
 
-/** 随页面滚动的大块流式容器与全高侧栏：不得挂 backdrop-filter（滚轮每动 1px 都会相对固定背景失效并重算数百万像素模糊）。 */
+/** 随页面滚动的大块流式容器：不得挂 backdrop-filter。 */
 const FORBIDDEN_SCROLL_FLOW_BLUR = new Set([
-  ".hud-card",
-  ".ob-side",
-  ".bottom-drawer",
-  ".ob-rail .bottom-drawer",
-  ".control-panel",
-  ".result-panel",
-  ".ob-draw-page .control-panel",
-  ".ob-draw-page .result-panel",
-  ".twin-mode-tabs",
+  ".m-card",
+  ".m-twin-card",
+  ".m-page",
+  ".m-main",
 ]);
 
 /** 小控件或会成批重复出现的元素：不许单独做毛玻璃（每个实例一个模糊图层）。 */
 const REPEATED_SMALL_ELEMENT = /(?:^|[\s>+~,.#])(?:btn|button|chip|pill|badge|tag|th|td|tr|li)\b|-(?:btn|button|chip|pill|badge|tag|item|row|cell|box)\b/;
 
-/** 例外：单个实例、压在不透明的视频 / 3D 画布上，需要模糊才能看清文字。 */
+/** 例外：压在不透明视频流上的个别只读标签。 */
 const SMALL_ELEMENT_EXCEPTIONS = new Set([
-  ".twin-hud-collapse-btn", // 孪生 3D 视口上唯一的收起按钮
-  ".camera-meta-chip", // 摄像头画面上的几枚信息标签
+  ".camera-meta-chip",
 ]);
 
 /** 循环动画只允许动这些属性：交给合成器，不触发逐帧布局 / 重绘。 */
@@ -54,9 +45,9 @@ function walkCss(dir, acc = []) {
 
 function readCssFiles() {
   const files = [
-    path.join(SRC_DIR, "styles.css"),
-    ...walkCss(path.join(SRC_DIR, "styles")),
     ...walkCss(path.join(SRC_DIR, "ui")),
+    ...walkCss(path.join(SRC_DIR, "features")),
+    ...walkCss(path.join(SRC_DIR, "shared")),
   ];
   return files.map((file) => ({
     file: path.relative(SRC_DIR, file).replace(/\\/g, "/"),
@@ -88,18 +79,10 @@ const blurRules = rules.filter(({ body }) => {
 });
 
 test("backdrop-filter rules stay within the render budget", () => {
-  const legacyBlur = blurRules.filter((r) => !r.file.startsWith("ui/"));
-  const newUiBlur = blurRules.filter((r) => r.file.startsWith("ui/"));
-  const legacyList = legacyBlur.map((r) => `${r.file} ${r.selector}`).join("\n");
+  const list = blurRules.map((r) => `${r.file} ${r.selector}`).join("\n");
   assert.ok(
-    legacyBlur.length <= BACKDROP_FILTER_RULE_BUDGET,
-    `旧样式 backdrop-filter 规则 ${legacyBlur.length} 条，超过预算 ${BACKDROP_FILTER_RULE_BUDGET}。每条都是一个随动态背景逐帧重算的模糊图层，` +
-      `优先复用外层卡片 / 面板已有的模糊；确需新增再调高预算并写明原因：\n${legacyList}`,
-  );
-  const newUiList = newUiBlur.map((r) => `${r.file} ${r.selector}`).join("\n");
-  assert.ok(
-    newUiBlur.length <= NEW_UI_BACKDROP_FILTER_BUDGET,
-    `新样式 src/ui backdrop-filter 规则 ${newUiBlur.length} 条，超过预算 ${NEW_UI_BACKDROP_FILTER_BUDGET}：\n${newUiList}`,
+    blurRules.length <= NEW_UI_BACKDROP_FILTER_BUDGET,
+    `全站 backdrop-filter 规则 ${blurRules.length} 条，超过预算 ${NEW_UI_BACKDROP_FILTER_BUDGET}：\n${list}`,
   );
 });
 

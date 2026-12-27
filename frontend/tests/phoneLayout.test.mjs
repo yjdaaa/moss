@@ -24,7 +24,7 @@ test("手机布局只有一处判断：触屏加尺寸，横屏手机跨过 900 
 });
 
 test("样式不另写触屏加尺寸的条件", () => {
-  const files = [fileURLToPath(new URL("../src/styles/19-phone.css", import.meta.url))];
+  const files = [];
   const uiDir = fileURLToPath(new URL("../src/ui", import.meta.url));
   const walkCss = (dir) => {
     if (!existsSync(dir)) return;
@@ -35,6 +35,7 @@ test("样式不另写触屏加尺寸的条件", () => {
     }
   };
   walkCss(uiDir);
+  assert.ok(files.length > 0, "应扫描到 src/ui 样式文件");
   for (const file of files) {
     const css = readFileSync(file, "utf8");
     assert.doesNotMatch(css, /@media[^{]*pointer:\s*coarse[^{]*(width|height)/, `${file} 不得写触屏加尺寸媒体查询，改认 html.is-phone`);

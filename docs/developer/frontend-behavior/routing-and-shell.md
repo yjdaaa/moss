@@ -62,15 +62,12 @@
 | `moss_ai_hardware_acceptance_v1` | AI 中心 | 「待实机验收清单」各条目的本地勾选备忘（仅存已勾选条目 ID 的布尔映射，改动代码后需人工重验，后端不读） |
 | `moss.draw.aiEditConsent.v2:<provider_id>:<protocol>:<canonical_origin>:<approved_service_path_prefix>` | 画板 | 选中位图首次云端语义重绘外发确认记忆：使用四元组键并强制携带 `expected_target`，后端返回 `409 draw_ai_target_changed` 时前端刷新配置并重弹确认窗；一句话微调按“本地关键词 → `draw_text` 四态门禁（`disabled`/`invalid` 直接报错禁穿透）与 `POST /api/draw/ai-parse-instruction` → 位图云端语义重绘”三段分流（2026-12-16） |
 
-## 13. 全站字号阶梯与圆角令牌（2026-12-23，融合技术书 r132）
+## 13. 全站字号阶梯与圆角令牌（2026-12-23 r132；2026-12-27 统一迁入 `src/ui/tokens.css`）
 
-- 令牌定义在 `src/styles/01-base.css` 的 `:root`：`--ob-text-caption` 12px（小说明、辅助标签、图注、次要提示），`--ob-text-sub` 13px（状态行、副标题、中等说明、紧凑按钮与列表），`--ob-text-body` 14px（正文、标准表单与说明）。大于 14px 的页面主标题、卡片大标题和指标数字不进这三档。
-- 圆角：`--ob-radius-card` 12px，用于卡片、弹窗、抽屉、面板和大容器；既有 `--ob-radius` 指向它。`--ob-radius-control` 8px，用于按钮、输入框、下拉框、卡内小格、提示条和模型行。胶囊（`999px` / `9999px`）、正圆与开关滑块（`50%`）、进度条细轨和小勾选框（`2px` / `3px` / `4px`）保持原样。
-- 标准按钮、输入框和下拉框使用正文 14px 与控件圆角 8px。下拉框内边距仍是 `8px 34px 8px 12px`、字重 500、行高 20px，框高保持 38px。画板状态条仍是 13px。内边距、高度和间距不随字号一起改。
-- 静态门禁 `tests/designTokens.test.mjs` 扫描 `src/styles/*.css` 与 JSX：
-  - CSS 看 `font-size`（含 `font:` 简写中的字号）和 `border-radius`，JSX 同时校验 `fontSize` 与 `borderRadius`。
-  - 禁止 `10.5` / `11.5` / `12.5` / `13.5` / `14.5` 这类半像素，也禁止小于 12px 的可读文字（15px 及以上的标题和指标保留）。
-  - 圆角只允许 `var(--ob-radius)`、`var(--ob-radius-card)`、`var(--ob-radius-control)`、`12px`、`8px`、`999px`、`9999px`、`50%`、`0` / `0px`、`inherit` 和 `2–4px`。
+- 令牌定义在 `src/ui/tokens.css`：字号按 `--m-fs-12`（12px）、`--m-fs-13`（13px）、`--m-fs-14`（14px）至 `--m-fs-h1` 收口为 ≥ 12px 的整数档；圆角由 `--m-r-in`（8px）、`--m-r-ctl`（12px）、`--m-r-card`（13px / 深色 11px）等令牌统一定义，胶囊（`999px`）与正圆（`50%`）保持原样。
+- 静态门禁 `tests/designTokens.test.mjs` 扫描 `src/ui/**/*.css`、`src/features/**/*.css`、`src/shared/**/*.css` 与 JSX：
+  - `src/ui/**` 严格要求字号仅用 `var(--m-fs-*)`、圆角仅用 `var(--m-r-*)` / `0` / `50%` / `999px` / `inherit`，颜色字面量仅允许出现在 `src/ui/tokens.css`，并校验五套颜色主题的对比度 ≥ 4.5。
+  - 功能域与共享样式禁止半像素字号和小于 12px 的可读文字；JSX 内联样式同时校验字号与圆角白名单。
 
 ## 14. 手机布局（2026-12-24，融合技术书 r135）
 

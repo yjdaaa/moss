@@ -8,7 +8,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
-const STYLES_DIR = path.join(SRC_DIR, "styles");
 const UI_DIR = path.join(SRC_DIR, "ui");
 
 const FONT_TOKEN = /^var\(\s*(?:--ob-text-(?:caption|sub|body)|--m-fs-[a-z0-9-]+)\s*\)$/;
@@ -419,21 +418,26 @@ function contrastRatio(fgRaw, bgRaw, baseRaw) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-test("字号与圆角令牌定义在基础样式里", () => {
-  const css = fs.readFileSync(path.join(STYLES_DIR, "01-base.css"), "utf8");
-  assert.match(css, /--ob-text-caption:\s*12px;/);
-  assert.match(css, /--ob-text-sub:\s*13px;/);
-  assert.match(css, /--ob-text-body:\s*14px;/);
-  assert.match(css, /--ob-radius-card:\s*12px;/);
-  assert.match(css, /--ob-radius-control:\s*8px;/);
-  assert.match(css, /--ob-radius:\s*var\(--ob-radius-card\);/);
+test("字号与圆角令牌定义在 src/ui/tokens.css 里，旧 src/styles 分片已删除", () => {
+  assert.equal(fs.existsSync(path.join(SRC_DIR, "styles")), false, "旧样式分片目录 src/styles 已全部清理");
+  assert.equal(fs.existsSync(path.join(SRC_DIR, "styles.css")), false, "旧样式入口 src/styles.css 已删除");
+  const css = fs.readFileSync(path.join(UI_DIR, "tokens.css"), "utf8");
+  assert.match(css, /--m-fs-12:\s*12px;/);
+  assert.match(css, /--m-fs-13:\s*13px;/);
+  assert.match(css, /--m-fs-14:\s*14px;/);
+  assert.match(css, /--m-r-card:\s*13px;/);
+  assert.match(css, /--m-r-ctl:\s*12px;/);
+  assert.match(css, /--m-r-in:\s*8px;/);
 });
 
-test("样式分片不再出现碎字号和中间圆角", () => {
+test("功能域与共享样式不再出现碎字号或小于 12px 的可读文字", () => {
   const violations = [];
-  for (const name of fs.readdirSync(STYLES_DIR).filter((file) => file.endsWith(".css"))) {
-    const css = fs.readFileSync(path.join(STYLES_DIR, name), "utf8");
-    violations.push(...fontViolations(`styles/${name}`, css), ...radiusViolations(`styles/${name}`, css));
+  for (const dir of ["features", "shared"]) {
+    for (const file of walkCss(path.join(SRC_DIR, dir))) {
+      const rel = path.relative(SRC_DIR, file).replace(/\\/g, "/");
+      const css = fs.readFileSync(file, "utf8");
+      violations.push(...fontViolations(rel, css));
+    }
   }
   assert.deepEqual(violations, [], violations.join("\n"));
 });

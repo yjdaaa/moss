@@ -24,7 +24,6 @@ const FIXTURE_SHELL_HTML = `<!doctype html>
     <script type="module">
       import React from "react";
       import { createRoot } from "react-dom/client";
-      import "/src/styles.css";
       import "/src/ui/index.css";
       if (typeof window.__MOSS_FIXTURE_MOUNT__ === "function") {
         await window.__MOSS_FIXTURE_MOUNT__({

@@ -407,6 +407,7 @@ html[data-theme="dark"] .m-twin-stage-wrap.is-bright {
   align-items: center;
   justify-content: center;
   cursor: ns-resize;
+  touch-action: none;
 }
 
 .m-twin-stage-resize-grip {

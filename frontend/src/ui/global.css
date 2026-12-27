@@ -1,0 +1,163 @@
+/* ============================================================
+   MOSS 全局基础规则（由原 src/styles/01、04、06、08、14、15、19 必要规则迁入）
+   - 仅使用 --m-* 令牌，无颜色字面量、无非令牌字号或圆角、无 backdrop-filter；
+   - 涵盖文档重置、滚动条、焦点圈、滚动安全留白、画板常驻隐藏与急停避让、少量零散工具类。
+   ============================================================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* 顶栏动态写入 --ob-top-h；根滚动口预留顶部与手机底栏安全间距，防止焦点跳转时按钮被遮挡 */
+html {
+  scroll-padding-top: calc(var(--ob-top-h, var(--m-h-top)) + 12px);
+}
+
+html.is-phone {
+  scroll-padding-bottom: calc(var(--m-h-tabs) + 12px);
+}
+
+html.is-phone.is-keyboard-open {
+  scroll-padding-bottom: 12px;
+}
+
+body {
+  background: var(--m-bg);
+  color: var(--m-ink);
+  font-family: var(--m-font);
+  font-size: var(--m-fs-15);
+  line-height: 1.5;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: var(--m-sel);
+  color: var(--m-ink);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: var(--m-line-2) transparent;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--m-line-2);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--m-muted);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--m-acc);
+  outline-offset: 2px;
+}
+
+:where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+
+:where(a) {
+  color: var(--m-acc);
+  text-decoration: none;
+}
+
+:where(a:hover) {
+  text-decoration: underline;
+}
+
+/* ---------- 画板常驻层与 Excalidraw 弹层安全规则 ---------- */
+/* 画板切页只隐藏不卸载；挂在 body 上的画板弹窗（含 Excalidraw 自带的）同步隐藏 */
+body:has(#draw-keepalive[aria-hidden="true"]) :is([data-draw-overlay], .excalidraw-modal-container) {
+  display: none !important;
+}
+
+/* 【安全】Excalidraw 自带全屏弹窗（帮助等）在手机与桌面下均须让开右上角急停 */
+.excalidraw.excalidraw-modal-container .Modal {
+  padding-top: max(20px, var(--estop-safe-top, 20px));
+}
+
+.excalidraw.excalidraw-modal-container .Dialog--fullscreen .Modal__content {
+  top: var(--estop-safe-top, 0px);
+  height: auto;
+}
+
+/* Excalidraw 主强调色跟随当前主题变量 */
+.m-draw-stage .excalidraw {
+  --color-primary: var(--m-primary);
+  --color-primary-darker: var(--m-primary-h);
+  --color-primary-darkest: var(--m-acc);
+}
+
+/* 【安全】补位急停文字不折行 */
+.m-dialog-estop {
+  white-space: nowrap;
+}
+
+/* ---------- 零散通用工具类（供其他模块沿用，不改动对方正在编辑的文件） ---------- */
+.app-update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+.app-update-progress[data-phase="error"] {
+  color: var(--m-red-ink);
+}
+
+.sr-only-file {
+  display: none;
+}
+
+.mono {
+  font-family: var(--m-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.m-spin,
+.spin {
+  animation: mSpin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-spin,
+  .spin {
+    animation: none;
+  }
+}

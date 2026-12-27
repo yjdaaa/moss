@@ -8,7 +8,6 @@ import { AppShell } from "./app/AppShell.jsx";
 import { BootErrorView } from "./app/BootErrorView.jsx";
 import { canonicalRoutePath, detectCameraEnabled } from "./app/routes.js";
 import { preloadRoute } from "./app/useAppRouter.js";
-import "./styles.css";
 import "./ui/index.css";
 
 installErrorReporter();

@@ -20,7 +20,7 @@ try {
     page.on("dialog", (dialog) => dialog.accept());
     if (externalUrl) {
       await page.route("**/feedback-test", (route) => route.fulfill({
-        contentType: "text/html", body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/styles.css"></head><body><div id="root"></div><script type="module">
+        contentType: "text/html", body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/ui/index.css"></head><body><div id="root"></div><script type="module">
           const React = (await import("/@id/react")).default;
           const {createRoot} = (await import("/@id/react-dom/client")).default;
           const {FeedbackPanel} = await import("/src/shared/workbench/FeedbackPanel.jsx");

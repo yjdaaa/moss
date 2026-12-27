@@ -1,4 +1,4 @@
-// 新外壳移除了动态背景与卡片聚光；仍保留渲染性能守门：小控件与滚动卡片不单独做毛玻璃，MossEye 分层结构不变。
+// 新外壳移除了动态背景、卡片聚光与旧样式分片；保留渲染性能守门：小控件与滚动卡片不单独做毛玻璃，MossEye 分层结构不变。
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -27,34 +27,19 @@ test("small controls and scrolling cards do not stack backdrop-filter layers and
     assert.ok(match, `应找到 ${selector} 规则`);
     return match[1];
   };
-  const base = fs.readFileSync(path.join(SRC_DIR, "styles/01-base.css"), "utf8");
-  const controls = fs.readFileSync(path.join(SRC_DIR, "styles/02-controls.css"), "utf8");
-  const consoleCss = fs.readFileSync(path.join(SRC_DIR, "styles/05-console.css"), "utf8");
-  const shell = fs.readFileSync(path.join(SRC_DIR, "styles/06-shell.css"), "utf8");
-  const pages = fs.readFileSync(path.join(SRC_DIR, "styles/07-pages.css"), "utf8");
-  const inlineCss = fs.readFileSync(path.join(SRC_DIR, "styles/10-component-inline.css"), "utf8");
-  const twin = fs.readFileSync(path.join(SRC_DIR, "styles/11-twin.css"), "utf8");
+  const controls = fs.readFileSync(path.join(SRC_DIR, "ui/controls.css"), "utf8");
+  const twin = fs.readFileSync(path.join(SRC_DIR, "features/twin/TwinSheet.css"), "utf8");
+  const tools = fs.readFileSync(path.join(SRC_DIR, "ui/pages/tools.css"), "utf8");
   for (const [css, selector] of [
-    [base, ".hud-card"],
-    [shell, ".ob-side"],
-    [consoleCss, ".bottom-drawer"],
-    [pages, ".ob-rail .bottom-drawer"],
-    [controls, ".btn"],
-    [controls, ".ghost-button"],
-    [controls, ".chamber-viewport"],
-    [pages, ".ob-monitor .job-dispatch-card"],
-    [pages, ".ob-tbl"],
-    [pages, ".ob-tbl thead th"],
-    [pages, ".ob-chip"],
-    [inlineCss, ".voice-private-more"],
-    [twin, ".twin-mode-tabs"],
-    [twin, ".twin-metric-box"],
-    [twin, ".twin-pins-box"],
+    [controls, ".m-btn"],
+    [controls, ".m-iconbtn"],
+    [twin, ".m-twin-card"],
+    [twin, ".m-twin-readout"],
+    [twin, ".m-twin-hud-collapse-btn"],
+    [tools, ".m-ui.m-select-menu"],
   ]) {
-    assert.doesNotMatch(ruleBody(css, selector), /backdrop-filter\s*:/, `${selector} 不再单独做毛玻璃`);
+    assert.doesNotMatch(ruleBody(css, selector), /backdrop-filter\s*:/, `${selector} 不单独做毛玻璃`);
   }
-
-  assert.doesNotMatch(ruleBody(base, ".cyber-noise-overlay"), /feTurbulence|mix-blend-mode/, "噪点层不得使用实时 SVG 滤镜或 overlay 混合模式");
 
   // MossEye 将呼吸光晕、离线 z 漂浮与逐帧切换挂在 HTML <span> 层上，避免 SVG 子节点变换触发主线程重排
   const eyeSrc = fs.readFileSync(path.join(SRC_DIR, "ui/MossEye.jsx"), "utf8");
