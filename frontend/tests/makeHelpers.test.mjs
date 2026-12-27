@@ -5,6 +5,9 @@ import { ssrLoadModule } from "./_viteSsr.mjs";
 const { classifyMakeFile, handleMakeDxfFile, routeMakeFile } = await ssrLoadModule("/src/engrave/makeFileRouter.js");
 const { resolveMakeOriginPolicy } = await ssrLoadModule("/src/features/make/makeOriginPolicy.js");
 const { computeSlabLayout } = await ssrLoadModule("/src/features/make/MakePreviewStage.jsx");
+const { claimIncomingMakeFile } = await ssrLoadModule("/src/features/make/makeSheetHooks.js");
+const { isBitmapImagePath, resolveOriginalPhotoCandidates } = await ssrLoadModule("/src/features/make/useOriginalPhoto.js");
+const { clampSplit, splitValueText, computeBurnClipLeftPct } = await ssrLoadModule("/src/features/make/PhotoCompareOverlay.jsx");
 
 const SIMPLE_DXF = [
   "0", "SECTION",
@@ -349,4 +352,73 @@ test("computeSlabLayout：统一毫米坐标换算（居中、左下角含过扫
     isTransparent: true,
   });
   assert.equal(missingCoords.showOriginCrosshair, false, "缺 frame_mm 与 frame_hull_mm 时绝不猜红十字位置");
+
+  // 8) compareBox：光栅照片与 artBox 严格重合；线稿照片按整图对齐并给出刻痕相对偏移
+  assert.equal(photoLowerLeft.compareBox.leftPct, photoLowerLeft.leftPct);
+  assert.equal(photoLowerLeft.compareBox.topPct, photoLowerLeft.topPct);
+  assert.equal(photoLowerLeft.compareBox.widthPct, photoLowerLeft.artWidthPct);
+  assert.equal(photoLowerLeft.compareBox.heightPct, photoLowerLeft.artHeightPct);
+  assert.equal(photoLowerLeft.compareBox.burnLeftPct, 0);
+  assert.equal(photoLowerLeft.compareBox.burnWidthPct, 100);
+
+  // photoOutline：frame_mm [-30,30]×[-20,20]（宽 60），hull [0,25]×[-10,15]（左偏 30/60=50%，宽 25/60=41.67%）
+  assert.ok(Math.abs(photoOutline.compareBox.burnLeftPct - 50) < 0.1, `线稿刻痕左偏应为 50%，实际 ${photoOutline.compareBox.burnLeftPct}`);
+  assert.ok(Math.abs(photoOutline.compareBox.burnWidthPct - 41.67) < 0.1, `线稿刻痕宽度比应为 41.67%，实际 ${photoOutline.compareBox.burnWidthPct}`);
+  assert.ok(Math.abs(photoOutline.compareBox.burnTopPct - 12.5) < 0.1, `线稿刻痕上偏应为 12.5%，实际 ${photoOutline.compareBox.burnTopPct}`);
+  assert.ok(Math.abs(photoOutline.compareBox.burnHeightPct - 62.5) < 0.1, `线稿刻痕高度比应为 62.5%，实际 ${photoOutline.compareBox.burnHeightPct}`);
+});
+
+test("incomingFile 消费去重、原图候选解析与照片对比纯函数", () => {
+  const handled = new Set();
+  const fakeFile = { name: "sunset.jpg", size: 1024 };
+
+  // 未打开时不消费，打开后同一 seq 只消费一次，新 seq 正常消费
+  assert.equal(claimIncomingMakeFile(false, { seq: 0, file: fakeFile, mode: "image" }, handled), null);
+  assert.equal(handled.size, 0);
+
+  const first = claimIncomingMakeFile(true, { seq: 0, file: fakeFile, mode: "image" }, handled);
+  assert.deepEqual(first, { seq: 0, file: fakeFile, mode: "image" });
+  assert.equal(claimIncomingMakeFile(true, { seq: 0, file: fakeFile, mode: "image" }, handled), null, "同一 seq 绝不重复处理");
+
+  const second = claimIncomingMakeFile(true, { seq: 1, file: { name: "part.gcode" }, mode: "file" }, handled);
+  assert.equal(second?.seq, 1);
+  assert.equal(second?.mode, "file");
+  assert.equal(claimIncomingMakeFile(true, { seq: Number.NaN, file: fakeFile, mode: "image" }, handled), null);
+  assert.equal(claimIncomingMakeFile(true, null, handled), null);
+
+  // 原图候选解析：本地缩略图优先；历史回填跳过 latest_upload / svg / gcode 并去重
+  assert.equal(isBitmapImagePath("1735300000_cat.jpg"), true);
+  assert.equal(isBitmapImagePath("photo.WEBP"), true);
+  assert.equal(isBitmapImagePath("latest_upload"), false);
+  assert.equal(isBitmapImagePath("logo.svg"), false);
+  assert.equal(isBitmapImagePath("cut.gcode"), false);
+
+  assert.deepEqual(
+    resolveOriginalPhotoCandidates({ thumbUrl: "blob:local-1", filePath: "cat.jpg", fallbackPath: "img-src.png" }),
+    [{ key: "thumb:blob:local-1", kind: "direct", url: "blob:local-1" }],
+  );
+  assert.deepEqual(
+    resolveOriginalPhotoCandidates({ thumbUrl: "", filePath: "cat.jpg", fallbackPath: "img-src-1.png" }),
+    [
+      { key: "preview:cat.jpg", kind: "preview", path: "cat.jpg" },
+      { key: "preview:img-src-1.png", kind: "preview", path: "img-src-1.png" },
+    ],
+  );
+  assert.deepEqual(
+    resolveOriginalPhotoCandidates({ thumbUrl: "", filePath: "latest_upload", fallbackPath: "img-src-2.png" }),
+    [{ key: "preview:img-src-2.png", kind: "preview", path: "img-src-2.png" }],
+  );
+  assert.deepEqual(resolveOriginalPhotoCandidates({ thumbUrl: "", filePath: "latest_upload", fallbackPath: "" }), []);
+
+  // 分界夹紧、无障碍朗读文案与子区域刻痕裁切换算
+  assert.equal(clampSplit(-10), 0);
+  assert.equal(clampSplit(150), 100);
+  assert.equal(clampSplit("not-a-number"), 50);
+  assert.equal(splitValueText(0), "只看刻出来");
+  assert.equal(splitValueText(100), "只看原图");
+  assert.equal(splitValueText(35), "原图占 35%，刻出来占 65%");
+  assert.equal(computeBurnClipLeftPct(40, 0, 100), 40);
+  assert.equal(computeBurnClipLeftPct(25, 50, 50), 0);
+  assert.equal(computeBurnClipLeftPct(75, 50, 50), 50);
+  assert.equal(computeBurnClipLeftPct(100, 50, 50), 100);
 });

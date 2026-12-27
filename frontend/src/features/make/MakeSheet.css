@@ -102,6 +102,10 @@ html[data-theme="dark"]:not(.is-phone) .m-make-pv {
   padding: 58px 24px 24px;
 }
 
+.m-make-slab-stage.has-compare-modes .m-make-slab-wrap {
+  width: min(92cqw, calc(94cqh * var(--slab-ratio, 1.5)));
+}
+
 .m-make-slab-stage.is-updating {
   opacity: 0.58;
 }
@@ -701,7 +705,7 @@ html.is-phone .m-make-pv {
 }
 
 html.is-phone .m-make-pv.has-compare-modes {
-  height: 244px;
+  height: 260px;
 }
 
 html.is-phone .m-make-slab-stage {
@@ -710,6 +714,10 @@ html.is-phone .m-make-slab-stage {
 
 html.is-phone .m-make-slab-stage.has-compare-modes {
   padding: 50px 12px 14px;
+}
+
+html.is-phone .m-make-slab-stage.has-compare-modes .m-make-slab-wrap {
+  width: min(94cqw, calc(94cqh * var(--slab-ratio, 1.5)));
 }
 
 html.is-phone .m-make-cmp-modes {
@@ -732,9 +740,19 @@ html.is-phone .m-make-cmp-handle {
   touch-action: none;
 }
 
+html.is-phone .m-make-cmp-knob {
+  width: 36px;
+  height: 36px;
+}
+
+html.is-phone .m-make-cmp-knob svg {
+  width: 17px;
+  height: 17px;
+}
+
 html.is-phone .m-make-cmp-tag {
   bottom: 6px;
-  padding: 3px 8px;
+  padding: 2px 7px;
   font-size: var(--m-fs-12);
 }
 
