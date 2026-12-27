@@ -1,66 +1,23 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Camera,
-  RefreshCw,
-  FlipHorizontal2,
-  RotateCw,
-  Download,
-  Trash2,
-  ImagePlus,
-  Radio,
-  Play,
-  Pause,
-  Square,
-  AlertTriangle,
-  Sparkles,
-  ArrowUpRight,
-  Video,
-  Wifi,
-  Lock,
-  ChevronDown,
-  ChevronUp,
-  X,
-  Crosshair,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
-import { offerDrawReference } from "../shared/engrave/drawReference.js";
-import { exportFile } from "../shared/lib/saveFile.js";
-import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
-import {
-  formatBytes,
-  voiceErrorText,
-} from "../shared/voice/voiceState.js";
-import {
-  captureBlobReferenceDataUrl,
-  captureVideoReferenceDataUrl,
-  exportBlobFramePng,
-  exportImageFramePng,
-  exportVideoFramePng,
-} from "../features/camera/cameraFrame.js";
+import { useNetworkCameraForm } from "../features/camera/useNetworkCameraForm.js";
+import React, { useMemo, useState, useRef, useEffect, useCallback } from "react";
+import { CAMERA_VIEW_PREFS_V2_KEY, normalizeSourceViewPrefs, CAMERA_SOURCE_USB, CAMERA_SOURCE_MJPEG, CAMERA_SOURCE_XIAOZHI, mjpegCapabilitiesView, availableCameraSources, resolveInitialCameraSource, cameraDownloadFilename, cameraFrameSourceView, cameraTransformValue } from "../features/camera/cameraState.js";
+import { Video, Wifi, Camera } from "lucide-react";
 import { useUsbCamera } from "../features/camera/useUsbCamera.js";
 import { useMjpegCamera } from "../features/camera/useMjpegCamera.js";
+import { useXiaozhiCapture } from "../features/camera/useXiaozhiCapture.js";
 import { useVoiceCameraAccess } from "../features/camera/useVoiceCameraAccess.js";
 import { useVoiceUsbWatch } from "../features/camera/useVoiceUsbWatch.js";
-import { useXiaozhiCapture } from "../features/camera/useXiaozhiCapture.js";
-import { VoiceCameraPreferences, VoiceCameraSwitch } from "../features/camera/VoiceCameraAccess.jsx";
-import {
-  CAMERA_SOURCE_MJPEG,
-  CAMERA_SOURCE_USB,
-  CAMERA_SOURCE_XIAOZHI,
-  CAMERA_VIEW_PREFS_V2_KEY,
-  MJPEG_QUICK_PRESETS,
-  USB_FPS_PRESETS,
-  USB_RESOLUTION_PRESETS,
-  applyMjpegQuickPreset,
-  availableCameraSources,
-  cameraDownloadFilename,
-  cameraFrameSourceView,
-  cameraTransformValue,
-  mjpegCapabilitiesView,
-  normalizeSourceViewPrefs,
-  resolveInitialCameraSource,
-} from "../features/camera/cameraState.js";
+import { exportVideoFramePng, exportBlobFramePng, exportImageFramePng, captureVideoReferenceDataUrl, captureBlobReferenceDataUrl } from "../features/camera/cameraFrame.js";
+import { exportFile } from "../shared/lib/saveFile.js";
+import { voiceErrorText, voiceUsbBound } from "../shared/voice/voiceState.js";
+import { offerDrawReference } from "../shared/engrave/drawReference.js";
+import { VoiceCameraSwitch, VoiceCameraPreferences } from "../features/camera/VoiceCameraAccess.jsx";
+import { Group, LinkButton, Row, Switch } from "../ui/index.js";
+import { CameraViewport } from "../features/camera/CameraViewport.jsx";
+import { CameraActions } from "../features/camera/CameraActions.jsx";
+import { CameraNotices } from "../features/camera/CameraNotices.jsx";
+import { CameraSources } from "../features/camera/CameraSources.jsx";
+import "../features/camera/camera.css";
 
 const LEGACY_VIEW_PREFS_KEY = "moss_camera_view_prefs";
 const SOURCE_PREF_KEY = "moss_camera_source_v1";
@@ -71,12 +28,12 @@ const ZOOM_MIN = 1;
 const ZOOM_MAX = 4;
 const ZOOM_STEP = 0.25;
 const DEFAULT_ZOOM_STATE = Object.freeze({ scale: 1, x: 0, y: 0 });
-const TONE_CLASS = {
-  ok: "ob-pill--ok",
-  info: "ob-pill--info",
-  warn: "ob-pill--warn",
-  bad: "ob-pill--bad",
-  off: "ob-pill--off",
+const TONE_MAP = {
+  ok: "ok",
+  info: "neutral",
+  warn: "warn",
+  bad: "bad",
+  off: "neutral",
 };
 
 function readAllViewPrefs() {
@@ -119,69 +76,6 @@ function writeSavedSource(next) {
   }
 }
 
-function formatCaptureTime(seconds) {
-  if (!seconds) return "—";
-  return new Date(seconds * 1000).toLocaleTimeString("zh-CN", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-/**
- * 画面淡入切换（2026-11-09）：新图先在后台解码好再叠在旧图上淡入，换帧不闪不跳。
- * 最上面一层带 `#camera-frame-img`；淡入结束后只留这一层。
- */
-function CameraFrame({ src, alt, transform }) {
-  const [layers, setLayers] = useState(() => (src ? [{ src, key: 0 }] : []));
-  const keyRef = useRef(0);
-  useEffect(() => {
-    if (!src) {
-      setLayers([]);
-      return undefined;
-    }
-    let cancelled = false;
-    const show = () => {
-      if (cancelled) return;
-      const reducedMotion = Boolean(globalThis.window?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
-      setLayers((prev) => {
-        if (prev.length && prev[prev.length - 1].src === src) return prev;
-        keyRef.current += 1;
-        return reducedMotion ? [{ src, key: keyRef.current }] : [...prev.slice(-1), { src, key: keyRef.current }];
-      });
-    };
-    const img = new Image();
-    img.src = src;
-    if (typeof img.decode === "function") img.decode().then(show, show);
-    else show();
-    return () => {
-      cancelled = true;
-    };
-  }, [src]);
-  if (!layers.length) return null;
-  const front = layers[layers.length - 1];
-  return (
-    <div className="camera-frame-stack">
-      {layers.map((layer) => {
-        const isFront = layer.key === front.key;
-        return (
-          <img
-            key={layer.key}
-            id={isFront ? "camera-frame-img" : undefined}
-            src={layer.src}
-            alt={isFront ? alt : ""}
-            aria-hidden={isFront ? undefined : "true"}
-            className={`camera-frame-img${isFront && layers.length > 1 ? " is-entering" : ""}`}
-            style={transform ? { transform } : undefined}
-            onAnimationEnd={isFront ? () => setLayers((prev) => prev.slice(-1)) : undefined}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
 const SOURCE_TAB_META = {
   [CAMERA_SOURCE_USB]: {
     id: "camera-source-usb",
@@ -192,7 +86,7 @@ const SOURCE_TAB_META = {
   [CAMERA_SOURCE_MJPEG]: {
     id: "camera-source-mjpeg",
     panelId: "camera-source-panel-mjpeg",
-    label: "局域网视频",
+    label: "手机 / 网络",
     Icon: Wifi,
   },
   [CAMERA_SOURCE_XIAOZHI]: {
@@ -205,6 +99,8 @@ const SOURCE_TAB_META = {
 
 export function CameraPage({
   onNavigate,
+  onBack,
+  phone = false,
   voiceMode = null,
   isDesktop = undefined,
   hasXiaozhi = true,
@@ -253,17 +149,6 @@ export function CameraPage({
   const [isPanning, setIsPanning] = useState(false);
   const viewportRef = useRef(null);
   const dragPanRef = useRef(null);
-  const mjpegUrlInputRef = useRef(null);
-
-  // 局域网 MJPEG 表单受控状态（仅桌面主窗口可编辑；凭据保存后立即清空密码输入，地址变更清未存凭据）
-  const [mjpegUrlInput, setMjpegUrlInput] = useState("");
-  const [mjpegAuthOpen, setMjpegAuthOpen] = useState(false);
-  const [mjpegCredMode, setMjpegCredMode] = useState("clear"); // keep | set | clear | corrupt
-  const [mjpegUsername, setMjpegUsername] = useState("");
-  const [mjpegPassword, setMjpegPassword] = useState("");
-  const mjpegCredUrlRef = useRef("");
-  const syncedMjpegRevRef = useRef(null);
-
   const mountedRef = useRef(true);
 
   const usb = useUsbCamera({
@@ -283,25 +168,6 @@ export function CameraPage({
     hasXiaozhi: effectiveHasXiaozhi,
     voiceMode,
   });
-
-  useEffect(() => {
-    if (!mjpeg.settings) return;
-    if (syncedMjpegRevRef.current === mjpeg.settings.revision) return;
-    syncedMjpegRevRef.current = mjpeg.settings.revision;
-    setMjpegUrlInput(mjpeg.settings.url || "");
-    // 修复 I6：凭据损坏时进入显式 corrupt 态，禁止普通保存静默降级为匿名
-    setMjpegCredMode(
-      mjpeg.settings.corrupted
-        ? "corrupt"
-        : mjpeg.settings.has_credentials
-          ? "keep"
-          : "clear",
-    );
-    setMjpegUsername("");
-    setMjpegPassword("");
-    mjpegCredUrlRef.current = "";
-    setMjpegAuthOpen(false);
-  }, [mjpeg.settings]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -627,1322 +493,143 @@ export function CameraPage({
   const effectiveCanCapture = xiaozhi.captureState.canCapture;
   const disabledHint = xiaozhi.captureState.disabledReason;
 
-  const trimmedMjpegUrl = mjpegUrlInput.trim();
-  const mjpegIsHttpsUrl = /^https:\/\//i.test(trimmedMjpegUrl);
-  const mjpegHasSavedCreds = Boolean(mjpeg.settings?.has_credentials);
-  const mjpegUrlChanged = trimmedMjpegUrl !== (mjpeg.settings?.url || "");
-  const mjpegCorrupted = Boolean(mjpeg.settings?.corrupted);
-  const mjpegCorruptUnresolved = Boolean(mjpegCorrupted && mjpegCredMode === "corrupt");
-  const mjpegDirty = Boolean(
-    mjpegCaps.canConfigure && (
-      mjpegUrlChanged
-      || mjpegCredMode === "set"
-      || (mjpegCredMode === "clear" && (mjpegHasSavedCreds || mjpegCorrupted))
-    ),
-  );
-  const mjpegBusy = mjpeg.isConnecting || mjpeg.isStreaming || mjpeg.isReconnecting;
-  const mjpegCanConnect = mjpegCaps.canWatchShare
-    ? true
-    : Boolean(mjpeg.settings?.configured && !mjpegCorrupted && !mjpegDirty && !mjpeg.savingSettings);
-
-  const { setShareLan: setMjpegShareLan, cancelAutoReconnect: cancelMjpegAutoReconnect } = mjpeg;
-  const handleMjpegUrlChange = useCallback((value) => {
-    setMjpegUrlInput(value);
-    // 地址变化时立刻清空任何未保存账号密码并退出 set 态，同时清掉待使用手机分享授权与挂起自动重连（修复 B2 / B3）
-    setMjpegUsername("");
-    setMjpegPassword("");
-    mjpegCredUrlRef.current = "";
-    setMjpegShareLan(false);
-    cancelMjpegAutoReconnect();
-    const trimmed = value.trim();
-    const savedUrl = mjpeg.settings?.url || "";
-    const isHttps = /^https:\/\//i.test(trimmed);
-    if (!isHttps) {
-      setMjpegCredMode("clear");
-      setMjpegAuthOpen(false);
-      return;
-    }
-    if (trimmed !== savedUrl) {
-      setMjpegCredMode("clear");
-      return;
-    }
-    if (mjpegCorrupted) {
-      setMjpegCredMode("corrupt");
-    } else if (mjpegHasSavedCreds) {
-      setMjpegCredMode("keep");
-    } else {
-      setMjpegCredMode("clear");
-    }
-  }, [setMjpegShareLan, cancelMjpegAutoReconnect, mjpeg.settings?.url, mjpegCorrupted, mjpegHasSavedCreds]);
-
-  const handleApplyMjpegPreset = useCallback((preset) => {
-    const nextUrl = applyMjpegQuickPreset(mjpegUrlInput, preset);
-    handleMjpegUrlChange(nextUrl);
-    const placeholder = "<device-ip>";
-    const idx = nextUrl.indexOf(placeholder);
-    if (idx >= 0) {
-      setTimeout(() => {
-        const inputEl = mjpegUrlInputRef.current;
-        if (!inputEl) return;
-        inputEl.focus();
-        inputEl.setSelectionRange?.(idx, idx + placeholder.length);
-      }, 0);
-    }
-  }, [handleMjpegUrlChange, mjpegUrlInput]);
-
-  const saveMjpegFormConfig = useCallback(async () => {
-    setActionError("");
-    if (mjpegCredMode === "corrupt") {
-      setActionError("已保存的摄像头凭据已损坏，请先显式选择「重新填写凭据」或「改用匿名保存」，或点击「清除配置」。");
-      return null;
-    }
-    let credentials;
-    if (mjpegCredMode === "set") {
-      if (mjpegCredUrlRef.current !== trimmedMjpegUrl) {
-        setMjpegUsername("");
-        setMjpegPassword("");
-        mjpegCredUrlRef.current = "";
-        setMjpegCredMode(
-          mjpegCorrupted && !mjpegUrlChanged
-            ? "corrupt"
-            : mjpegHasSavedCreds && !mjpegUrlChanged
-              ? "keep"
-              : "clear",
-        );
-        setActionError("视频地址已变更，为防止凭据错发给其他设备，请重新输入新地址的账号密码。");
-        return null;
-      }
-      credentials = { action: "set", username: mjpegUsername, password: mjpegPassword };
-    } else if (mjpegCredMode === "clear") {
-      credentials = { action: "clear" };
-    } else {
-      credentials = { action: "keep" };
-    }
-    const saved = await mjpeg.saveConfig({
-      url: mjpegUrlInput,
-      credentials,
-    });
-    if (saved && mountedRef.current) {
-      syncedMjpegRevRef.current = saved.revision;
-      setMjpegUrlInput(saved.url || "");
-      setMjpegCredMode(saved.corrupted ? "corrupt" : saved.has_credentials ? "keep" : "clear");
-      setMjpegUsername("");
-      setMjpegPassword("");
-      mjpegCredUrlRef.current = "";
-      setMjpegAuthOpen(false);
-    }
-    return saved;
-  }, [
-    mjpeg,
-    mjpegUrlInput,
-    trimmedMjpegUrl,
-    mjpegCredMode,
-    mjpegUsername,
-    mjpegPassword,
-    mjpegCorrupted,
-    mjpegHasSavedCreds,
-    mjpegUrlChanged,
-  ]);
-
-  const handleSaveMjpegSettings = useCallback(async (event) => {
-    event.preventDefault();
-    await saveMjpegFormConfig();
-  }, [saveMjpegFormConfig]);
-
-  const handleSaveAndConnectMjpeg = useCallback(async () => {
-    const saved = await saveMjpegFormConfig();
-    if (saved && mountedRef.current) {
-      await mjpeg.connect({ settingsOverride: saved });
-    }
-  }, [mjpeg, saveMjpegFormConfig]);
-
-  const handleForgetMjpegSettings = useCallback(async () => {
-    setActionError("");
-    const saved = await mjpeg.forgetConfig();
-    if (saved && mountedRef.current) {
-      syncedMjpegRevRef.current = saved.revision;
-      setMjpegUrlInput("");
-      setMjpegCredMode("clear");
-      setMjpegUsername("");
-      setMjpegPassword("");
-      mjpegCredUrlRef.current = "";
-      setMjpegAuthOpen(false);
-    }
-  }, [mjpeg]);
-
+  const networkForm = useNetworkCameraForm(mjpeg, mjpegCaps, setActionError, mountedRef);
+  const { mjpegBusy, mjpegCanConnect, mjpegDirty, mjpegCorrupted } = networkForm;
   const usbStatusPill = !usb.support.supported
-    ? { label: "不支持", tone: TONE_CLASS.off }
+    ? { label: "不支持", tone: TONE_MAP.off }
     : usb.isLive
-      ? { label: "实时预览中", tone: TONE_CLASS.ok }
+      ? { label: "实时预览中", tone: TONE_MAP.ok }
       : usb.isStarting
-        ? { label: "正在打开…", tone: TONE_CLASS.info }
+        ? { label: "正在打开…", tone: TONE_MAP.info }
         : usb.status === "error"
-          ? { label: "连接异常", tone: TONE_CLASS.bad }
-          : { label: "未启动", tone: TONE_CLASS.off };
+          ? { label: "连接异常", tone: TONE_MAP.bad }
+          : { label: "未启动", tone: TONE_MAP.off };
 
   const mjpegStatusPill = mjpeg.isStreaming
-    ? { label: mjpegCaps.canWatchShare ? "观看分享中" : "实时流中", tone: TONE_CLASS.ok }
+    ? { label: mjpegCaps.canWatchShare ? "观看分享中" : "实时流中", tone: TONE_MAP.ok }
     : mjpeg.isConnecting
-      ? { label: "正在连接…", tone: TONE_CLASS.info }
+      ? { label: "正在连接…", tone: TONE_MAP.info }
       : mjpeg.isReconnecting
-        ? { label: `等待重连 (${mjpeg.reconnectAttempt}/${mjpeg.maxReconnectAttempts})`, tone: TONE_CLASS.warn }
+        ? { label: `等待重连 (${mjpeg.reconnectAttempt}/${mjpeg.maxReconnectAttempts})`, tone: TONE_MAP.warn }
         : mjpeg.isInterrupted
-          ? { label: "连接已中断", tone: TONE_CLASS.warn }
+          ? { label: "连接已中断", tone: TONE_MAP.warn }
           : mjpeg.status === "error"
-            ? { label: "连接异常", tone: TONE_CLASS.bad }
-            : { label: "未连接", tone: TONE_CLASS.off };
+            ? { label: "连接异常", tone: TONE_MAP.bad }
+            : { label: "未连接", tone: TONE_MAP.off };
 
   return (
-    <div className="ob-page camera-page" id="camera-page">
-      {isXiaozhiSource && xiaozhi.isOfficialMode && (
-        <section className="camera-banner ob-card" role="status" id="camera-official-banner">
-          <div className="camera-banner-text">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span>当前运行方式是「官方小智」，无法查看小智抓拍画面；切到「MOSS 内置服务」后可用，本机 USB 摄像头不受影响。</span>
-          </div>
-          {onNavigate && (
-            <button
-              type="button"
-              className="btn btn-hud-primary"
-              id="camera-switch-builtin-btn"
-              onClick={() => {
-                requestVoiceGoto({ tab: "service" });
-              }}
-            >
-              前往语音中心切换
-            </button>
-          )}
+    <div className="m-page m-camera" id="camera-page">
+      <div className="m-page-in">
+        {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>设备</LinkButton></div>}
+        <h1 className="m-page-h1">摄像头</h1>
+        <section className={`m-camera-stage${hasExportableFrame ? " is-live" : " is-empty"}`} aria-label="摄像头画面">
+          <CameraViewport
+            viewportRef={viewportRef}
+            zoomState={zoomState}
+            ZOOM_MIN={ZOOM_MIN}
+            hasExportableFrame={hasExportableFrame}
+            isPanning={isPanning}
+            handleViewportPointerDown={handleViewportPointerDown}
+            handleViewportPointerMove={handleViewportPointerMove}
+            handleViewportPointerEnd={handleViewportPointerEnd}
+            resetZoom={resetZoom}
+            isUsbSource={isUsbSource}
+            usb={usb}
+            imgTransform={imgTransform}
+            isMjpegSource={isMjpegSource}
+            mjpeg={mjpeg}
+            mjpegBusy={mjpegBusy}
+            mjpegCanConnect={mjpegCanConnect}
+            mjpegDirty={mjpegDirty}
+            mjpegCaps={mjpegCaps}
+            xiaozhi={xiaozhi}
+            effectiveCanCapture={effectiveCanCapture}
+            disabledHint={disabledHint}
+            setActionError={setActionError}
+            TONE_MAP={TONE_MAP}
+            sourceBadge={sourceBadge}
+            overlayMode={overlayMode}
+          />
+          <CameraActions
+            isUsbSource={isUsbSource}
+            usb={usb}
+            isMjpegSource={isMjpegSource}
+            mjpeg={mjpeg}
+            mjpegCaps={mjpegCaps}
+            xiaozhi={xiaozhi}
+            effectiveCanCapture={effectiveCanCapture}
+            setActionError={setActionError}
+            disabledHint={disabledHint}
+            overlayMode={overlayMode}
+            cycleOverlayMode={cycleOverlayMode}
+            OVERLAY_LABELS={OVERLAY_LABELS}
+            hasExportableFrame={hasExportableFrame}
+            zoomState={zoomState}
+            ZOOM_MIN={ZOOM_MIN}
+            adjustZoom={adjustZoom}
+            ZOOM_STEP={ZOOM_STEP}
+            resetZoom={resetZoom}
+            ZOOM_MAX={ZOOM_MAX}
+            savingFrame={savingFrame}
+            handleDownloadFrame={handleDownloadFrame}
+            isXiaozhiSource={isXiaozhiSource}
+            onNavigate={onNavigate}
+            handleOfferDrawReference={handleOfferDrawReference}
+          />
         </section>
-      )}
-
-      {isXiaozhiSource && !xiaozhi.isOfficialMode && !xiaozhi.view.running && xiaozhi.builtinStatus && (
-        <section className="camera-banner ob-card" role="status" id="camera-stopped-banner">
-          <div className="camera-banner-text">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span>内置语音服务没有运行，小智设备连不上本机，所以看不到画面。</span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-hud-primary"
-            id="camera-start-builtin-btn"
-            disabled={xiaozhi.startingServer}
-            onClick={() => {
-              setActionError("");
-              void xiaozhi.startBuiltin();
-            }}
-          >
-            {xiaozhi.startingServer ? "正在启动…" : "启动内置语音服务"}
-          </button>
-        </section>
-      )}
-
-      {isXiaozhiSource && !xiaozhi.isOfficialMode && xiaozhi.view.pendingCount > 0 && (
-        <section className="camera-banner camera-banner--info ob-card" role="status">
-          <div className="camera-banner-text">
-            <Sparkles size={16} aria-hidden="true" />
-            <span>有 {xiaozhi.view.pendingCount} 台新的小智设备在等你允许，允许后才能看它的摄像头。</span>
-          </div>
-          {onNavigate && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => {
-                requestVoiceGoto({ tab: "devices", group: "builtin-devices" });
-              }}
-            >
-              去允许设备
-            </button>
-          )}
-        </section>
-      )}
-
-      <div className="camera-grid">
-        <aside className="camera-sidebar hud-card ob-card" aria-label="摄像头来源与设备">
-          {showSourceTabs && (
-            <div
-              className="camera-source-tabs"
-              id="camera-source-tabs"
-              data-count={availableSources.length}
-              role="tablist"
-              aria-label="视频源"
-            >
-              {availableSources.map((srcKey) => {
-                const meta = SOURCE_TAB_META[srcKey];
-                const Icon = meta.Icon;
-                const activeTab = effectiveSource === srcKey;
-                return (
-                  <button
-                    key={srcKey}
-                    type="button"
-                    role="tab"
-                    id={meta.id}
-                    aria-selected={activeTab}
-                    aria-controls={meta.panelId}
-                    tabIndex={activeTab ? 0 : -1}
-                    className={`camera-source-tab${activeTab ? " is-active" : ""}`}
-                    onClick={() => handleSelectSource(srcKey)}
-                    onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
-                  >
-                    <Icon size={13} aria-hidden="true" />
-                    <span>{meta.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {isUsbSource ? (
-            <div
-              className="camera-usb-panel"
-              id={showSourceTabs ? "camera-source-panel-usb" : "camera-usb-panel"}
-              role={showSourceTabs ? "tabpanel" : undefined}
-              aria-labelledby={showSourceTabs ? "camera-source-usb" : undefined}
-            >
-              <div className="camera-usb-inner" id={showSourceTabs ? "camera-usb-panel" : undefined}>
-                <div className="camera-section-head">
-                  <h2>本机摄像头</h2>
-                  <span className={`ob-pill ${usbStatusPill.tone}`} id="camera-usb-status-pill">
-                    {usbStatusPill.label}
-                  </span>
-                </div>
-                <label className="camera-usb-field">
-                  <span>摄像头设备</span>
-                  <select
-                    id="camera-usb-device-select"
-                    className="text-input camera-usb-select"
-                    value={usb.selectedDeviceId}
-                    disabled={!usb.support.supported || usb.isStarting}
-                    onChange={(e) => usb.selectDevice(e.target.value)}
-                  >
-                    {selectedUsbDeviceMissing && (
-                      <option value={usb.selectedDeviceId} disabled>
-                        已断开的摄像头（请另选）
-                      </option>
-                    )}
-                    {selectedUsbDevicePending && (
-                      <option value={usb.selectedDeviceId}>
-                        上次使用的摄像头
-                      </option>
-                    )}
-                    {usb.devices.length === 0 ? (
-                      <option value="">{selectedUsbDeviceMissing ? "重新选择默认摄像头" : "默认摄像头"}</option>
-                    ) : (
-                      usb.devices.map((dev) => (
-                        <option key={dev.deviceId} value={dev.deviceId}>
-                          {dev.label}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </label>
-                <div className="camera-usb-preset-row">
-                  <label className="camera-usb-field">
-                    <span>分辨率</span>
-                    <select
-                      id="camera-usb-resolution-select"
-                      className="text-input camera-usb-select"
-                      value={usb.resolutionPreset}
-                      disabled={!usb.support.supported || usb.isStarting}
-                      onChange={(e) => usb.selectResolutionPreset(e.target.value)}
-                    >
-                      {USB_RESOLUTION_PRESETS.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="camera-usb-field">
-                    <span>帧率上限</span>
-                    <select
-                      id="camera-usb-fps-select"
-                      className="text-input camera-usb-select"
-                      value={String(usb.fpsPreset)}
-                      disabled={!usb.support.supported || usb.isStarting}
-                      onChange={(e) => usb.selectFpsPreset(Number(e.target.value))}
-                    >
-                      {USB_FPS_PRESETS.map((fpsVal) => (
-                        <option key={fpsVal} value={String(fpsVal)}>
-                          {fpsVal} FPS
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                {usb.isLive && (usb.hardwareControls.canLockFocus || usb.hardwareControls.canLockExposure) && (
-                  <div className="camera-usb-hw-row" id="camera-usb-hw-controls">
-                    {usb.hardwareControls.canLockFocus && (
-                      <button
-                        type="button"
-                        id="camera-usb-focus-lock"
-                        className={`camera-icon-btn camera-tool-chip${usb.hardwareControls.focusLocked ? " is-on" : ""}`}
-                        aria-pressed={usb.hardwareControls.focusLocked}
-                        onClick={() => void usb.toggleFocusLock()}
-                      >
-                        <Lock size={13} aria-hidden="true" />
-                        <span>{usb.hardwareControls.focusLocked ? "已锁对焦" : "锁定对焦"}</span>
-                      </button>
-                    )}
-                    {usb.hardwareControls.canLockExposure && (
-                      <button
-                        type="button"
-                        id="camera-usb-exposure-lock"
-                        className={`camera-icon-btn camera-tool-chip${usb.hardwareControls.exposureLocked ? " is-on" : ""}`}
-                        aria-pressed={usb.hardwareControls.exposureLocked}
-                        onClick={() => void usb.toggleExposureLock()}
-                      >
-                        <Lock size={13} aria-hidden="true" />
-                        <span>{usb.hardwareControls.exposureLocked ? "已锁曝光" : "锁定曝光"}</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-                <p className="camera-usb-note">
-                  {usb.support.supported
-                    ? "自动记住上次镜头、清晰度与翻转方向；不支持所选档位时自动退回相近规格，切页或收进托盘后自动停止释放。"
-                    : usb.support.reason}
-                </p>
-                {voiceAccess && (
-                  <VoiceCameraSwitch source="usb" access={voiceAccess} usbWatch={voiceUsb} usbLabel={usbVoiceLabel} onNavigate={onNavigate} />
-                )}
-              </div>
-            </div>
-          ) : isMjpegSource ? (
-            <div
-              className="camera-mjpeg-panel"
-              id={showSourceTabs ? "camera-source-panel-mjpeg" : "camera-mjpeg-panel"}
-              role={showSourceTabs ? "tabpanel" : undefined}
-              aria-labelledby={showSourceTabs ? "camera-source-mjpeg" : undefined}
-            >
-              <div id={showSourceTabs ? "camera-mjpeg-panel" : undefined} className="camera-mjpeg-inner">
-                <div className="camera-section-head">
-                  <h2>{mjpegCaps.canWatchShare ? "电脑分享画面" : "局域网视频"}</h2>
-                  <span className={`ob-pill ${mjpegStatusPill.tone}`} id="camera-mjpeg-status-pill">
-                    {mjpegStatusPill.label}
-                  </span>
-                </div>
-
-                {mjpegCaps.canWatchShare ? (
-                  <div className="camera-empty-devices" id="camera-mjpeg-remote-card">
-                    <p>观看电脑端分享的局域网视频</p>
-                    <small>
-                      请在电脑桌面端「摄像头 → 局域网视频」勾选「本次允许已配对手机观看」并点击连接后，再点右侧「观看分享」。同时仅允许 1 台已配对手机观看，手机端不显示摄像头地址与账号密码。
-                    </small>
-                  </div>
-                ) : (
-                  <form className="camera-mjpeg-form" onSubmit={handleSaveMjpegSettings} noValidate>
-                    <label className="camera-usb-field">
-                      <span>MJPEG 视频流地址</span>
-                      <input
-                        ref={mjpegUrlInputRef}
-                        id="camera-mjpeg-url"
-                        type="url"
-                        className="text-input camera-mjpeg-input"
-                        placeholder="http://<device-ip>:81/stream"
-                        value={mjpegUrlInput}
-                        disabled={mjpeg.savingSettings}
-                        autoComplete="off"
-                        spellCheck={false}
-                        onChange={(e) => handleMjpegUrlChange(e.target.value)}
-                      />
-                    </label>
-                    <div className="camera-mjpeg-presets" id="camera-mjpeg-presets" aria-label="常见设备地址模板">
-                      {MJPEG_QUICK_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          id={`camera-mjpeg-preset-${preset.id}`}
-                          className="camera-preset-chip"
-                          disabled={mjpeg.savingSettings}
-                          onClick={() => handleApplyMjpegPreset(preset)}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="camera-usb-note">
-                      仅限同局域网 IPv4，支持端口 80/81/8080/8081/443/8443 与路径 /video、/videofeed、/stream、/live、/mjpeg、/mjpeg/1、/cam.mjpeg（如闲置手机 IP Webcam、ESP32-CAM）。
-                    </p>
-
-                    <div className="camera-mjpeg-auth-box">
-                      <button
-                        type="button"
-                        id="camera-mjpeg-auth-toggle"
-                        className="camera-mjpeg-auth-toggle"
-                        aria-expanded={mjpegAuthOpen}
-                        onClick={() => setMjpegAuthOpen((prev) => !prev)}
-                      >
-                        <span className="camera-mjpeg-auth-title">
-                          <Lock size={13} aria-hidden="true" />
-                          <span>需要登录（仅 HTTPS）</span>
-                          {mjpegHasSavedCreds && mjpegCredMode === "keep" && !mjpegUrlChanged && (
-                            <span className="ob-pill ob-pill--ok" id="camera-mjpeg-cred-badge">已保存</span>
-                          )}
-                        </span>
-                        {mjpegAuthOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-                      </button>
-
-                      {mjpegAuthOpen && (
-                        <div className="camera-mjpeg-auth-fields" id="camera-mjpeg-auth-fields">
-                          {!mjpegIsHttpsUrl ? (
-                            <p className="camera-usb-note">
-                              明文 HTTP 视频流仅支持匿名访问；如需账号密码请把地址改为 https:// 开头。
-                            </p>
-                          ) : mjpegHasSavedCreds && mjpegCredMode === "keep" && !mjpegUrlChanged ? (
-                            <div className="camera-mjpeg-cred-actions">
-                              <span className="camera-usb-note">当前地址已安全保存登录凭据（不回显密码）。</span>
-                              <div className="camera-mjpeg-btn-row">
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost"
-                                  id="camera-mjpeg-cred-replace"
-                                  onClick={() => {
-                                    mjpegCredUrlRef.current = trimmedMjpegUrl;
-                                    setMjpegCredMode("set");
-                                  }}
-                                >
-                                  更换凭据
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost"
-                                  id="camera-mjpeg-cred-clear"
-                                  onClick={() => setMjpegCredMode("clear")}
-                                >
-                                  删除凭据
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              {mjpegHasSavedCreds && mjpegUrlChanged && (
-                                <p className="camera-usb-note">
-                                  更换视频地址后不会沿用旧凭据；留空保存将按匿名访问，如需登录请填写新账号密码。
-                                </p>
-                              )}
-                              <label className="camera-usb-field">
-                                <span>用户名</span>
-                                <input
-                                  id="camera-mjpeg-username"
-                                  type="text"
-                                  className="text-input camera-mjpeg-input"
-                                  value={mjpegUsername}
-                                  autoComplete="off"
-                                  onChange={(e) => {
-                                    setMjpegUsername(e.target.value);
-                                    mjpegCredUrlRef.current = trimmedMjpegUrl;
-                                    setMjpegCredMode("set");
-                                  }}
-                                />
-                              </label>
-                              <label className="camera-usb-field">
-                                <span>密码</span>
-                                <input
-                                  id="camera-mjpeg-password"
-                                  type="password"
-                                  className="text-input camera-mjpeg-input"
-                                  value={mjpegPassword}
-                                  autoComplete="new-password"
-                                  onChange={(e) => {
-                                    setMjpegPassword(e.target.value);
-                                    mjpegCredUrlRef.current = trimmedMjpegUrl;
-                                    setMjpegCredMode("set");
-                                  }}
-                                />
-                              </label>
-                              {mjpegCredMode === "set" && (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost"
-                                  onClick={() => {
-                                    setMjpegUsername("");
-                                    setMjpegPassword("");
-                                    mjpegCredUrlRef.current = "";
-                                    setMjpegCredMode(
-                                      mjpegCorrupted && !mjpegUrlChanged
-                                        ? "corrupt"
-                                        : mjpegHasSavedCreds && !mjpegUrlChanged
-                                          ? "keep"
-                                          : "clear",
-                                    );
-                                  }}
-                                >
-                                  取消填写（匿名/保留原设置）
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {mjpegCorruptUnresolved && (
-                      <div className="camera-mjpeg-corrupt-actions" id="camera-mjpeg-corrupt-actions">
-                        <p className="camera-usb-note">
-                          已保存的凭据缺失或损坏，请显式选择修复方式（不会在保存时静默改为匿名）：
-                        </p>
-                        <div className="camera-mjpeg-btn-row">
-                          {mjpegIsHttpsUrl && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              id="camera-mjpeg-corrupt-reenter"
-                              onClick={() => {
-                                setMjpegAuthOpen(true);
-                                mjpegCredUrlRef.current = trimmedMjpegUrl;
-                                setMjpegCredMode("set");
-                              }}
-                            >
-                              重新填写凭据
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            id="camera-mjpeg-corrupt-clear"
-                            onClick={() => setMjpegCredMode("clear")}
-                          >
-                            改用匿名保存
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="camera-mjpeg-btn-row">
-                      <button
-                        type="submit"
-                        className="btn btn-hud-primary"
-                        id="camera-mjpeg-save-btn"
-                        disabled={mjpeg.savingSettings || !trimmedMjpegUrl || mjpegCorruptUnresolved}
-                      >
-                        {mjpeg.savingSettings ? "保存中…" : "保存摄像头设置"}
-                      </button>
-                      {mjpegDirty && !mjpegCorruptUnresolved && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          id="camera-mjpeg-save-connect-btn"
-                          disabled={mjpeg.savingSettings || !trimmedMjpegUrl || mjpegBusy}
-                          onClick={() => void handleSaveAndConnectMjpeg()}
-                        >
-                          保存并连接
-                        </button>
-                      )}
-                      {(mjpeg.settings?.configured || mjpegCorrupted) && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          id="camera-mjpeg-forget-btn"
-                          disabled={mjpeg.savingSettings}
-                          onClick={() => void handleForgetMjpegSettings()}
-                        >
-                          清除配置
-                        </button>
-                      )}
-                    </div>
-
-                    <label
-                      className="camera-mjpeg-share-row"
-                      title={mjpegBusy ? "请先断开当前视频后再更改手机分享开关" : "勾选后仅本次连接允许 1 台已配对手机观看，断开或重连后自动重置"}
-                    >
-                      <input
-                        id="camera-mjpeg-share-lan"
-                        type="checkbox"
-                        checked={mjpeg.shareLan}
-                        disabled={mjpegBusy}
-                        onChange={(e) => mjpeg.setShareLan(e.target.checked)}
-                      />
-                      <span>本次允许已配对手机观看</span>
-                    </label>
-                    {(mjpeg.shareLan || mjpeg.activeShareLan) && (
-                      <p className="camera-usb-note" id="camera-mjpeg-share-note">
-                        仅本次连接生效，最多 1 台已配对手机可看（局域网明文 HTTP 传输）；电脑断开、重连、切页或收进托盘后自动停止分享。
-                      </p>
-                    )}
-                    <label
-                      className="camera-mjpeg-share-row"
-                      title="仅在已正常出图后意外断流时退避重连最多 3 次（2s / 4s / 8s），自动重连绝不续开手机分享"
-                    >
-                      <input
-                        id="camera-mjpeg-auto-reconnect"
-                        type="checkbox"
-                        checked={mjpeg.autoReconnect}
-                        onChange={(e) => mjpeg.setAutoReconnect(e.target.checked)}
-                      />
-                      <span>断流自动重连（最多 3 次）</span>
-                    </label>
-                    {voiceAccess && (
-                      <VoiceCameraSwitch
-                        source="lan"
-                        access={voiceAccess}
-                        lanConfigured={Boolean(mjpeg.settings?.configured)}
-                        onNavigate={onNavigate}
-                      />
-                    )}
-                  </form>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div
-              id="camera-source-panel-xiaozhi"
-              role={showSourceTabs ? "tabpanel" : undefined}
-              aria-labelledby={showSourceTabs ? "camera-source-xiaozhi" : undefined}
-            >
-              <div className="camera-section-head">
-                <h2>小智设备</h2>
-                <span className="ob-pill ob-pill--off">{xiaozhi.view.devices.length} 台已允许</span>
-              </div>
-              {xiaozhi.view.devices.length === 0 ? (
-                <div className="camera-empty-devices" id="camera-no-devices">
-                  <p>还没有已允许的小智设备。</p>
-                  <small>插上 USB 线在「语音中心 → 设备」一键配网并指向本机，开机后点一次允许即可。</small>
-                  {onNavigate && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost camera-empty-action"
-                      onClick={() => {
-                        requestVoiceGoto({ tab: "devices", group: "device-usb-provision" });
-                      }}
-                    >
-                      <span>去 USB 一键配网</span>
-                      <ArrowUpRight size={13} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="camera-device-list" role="listbox" aria-label="已允许的小智设备">
-                  {xiaozhi.view.devices.map((dev) => {
-                    const selected = dev.deviceId === xiaozhi.selectedDeviceId;
-                    const liveOnline = selected ? xiaozhi.captureState.online : dev.online;
-                    const liveCanCapture = selected ? xiaozhi.captureState.canCapture : dev.canCapture;
-                    const liveStateLabel = selected ? xiaozhi.captureState.sessionStateLabel : (dev.online ? dev.sessionStateLabel : "离线");
-                    const liveHasCamera = selected ? xiaozhi.captureState.hasCameraTool : dev.hasCameraTool;
-                    return (
-                      <button
-                        key={dev.deviceId}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        className={`camera-device-item${selected ? " is-selected" : ""}`}
-                        onClick={() => {
-                          setActionError("");
-                          xiaozhi.selectDevice(dev.deviceId);
-                        }}
-                      >
-                        <div className="camera-device-row">
-                          <strong>{dev.title}</strong>
-                          <span
-                            className={`ob-pill ${
-                              liveCanCapture ? TONE_CLASS.ok : liveOnline ? TONE_CLASS.warn : TONE_CLASS.off
-                            }`}
-                          >
-                            {liveOnline ? liveStateLabel : "离线"}
-                          </span>
-                        </div>
-                        <div className="camera-device-meta">
-                          {dev.ip && <span>{dev.ip}</span>}
-                          {dev.model && <span>{dev.model}</span>}
-                          {liveHasCamera === true && <span>支持拍照</span>}
-                          {liveHasCamera === false && <span>不支持拍照</span>}
-                          {liveOnline && liveHasCamera === null && <span>正在读取能力…</span>}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="camera-service-row">
-                <span
-                  className={`ob-pill ${!xiaozhi.isOfficialMode && xiaozhi.view.running ? TONE_CLASS.ok : TONE_CLASS.off}`}
-                  id="camera-service-pill"
-                  title={!xiaozhi.isOfficialMode && xiaozhi.view.running ? `内置语音端口 ${xiaozhi.view.httpPort}` : undefined}
-                >
-                  <Radio size={12} aria-hidden="true" />
-                  <span>
-                    {xiaozhi.isOfficialMode
-                      ? "当前运行方式是官方小智"
-                      : xiaozhi.view.running
-                        ? "内置语音运行中"
-                        : "内置语音未启动"}
-                  </span>
-                </span>
-                {onNavigate && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost camera-jump-voice"
-                    id="camera-open-voice-center"
-                    onClick={() => onNavigate("/device/voice")}
-                  >
-                    <span>语音中心</span>
-                    <ArrowUpRight size={13} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-          {voiceAccess && <VoiceCameraPreferences access={voiceAccess} />}
-        </aside>
-
-        <section className="camera-stage hud-card ob-card" aria-label="摄像头画面">
-          <div className="camera-toolbar" role="toolbar" aria-label="画面控制">
-            <div className="camera-toolbar-main">
-              {isUsbSource ? (
-                <button
-                  type="button"
-                  className={`btn ${usb.isLive || usb.isStarting ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
-                  id="camera-usb-toggle-btn"
-                  aria-pressed={usb.isLive || usb.isStarting}
-                  disabled={!usb.support.supported}
-                  onClick={() => {
-                    if (usb.isLive || usb.isStarting) usb.stop();
-                    else void usb.start();
-                  }}
-                  title={
-                    !usb.support.supported
-                      ? usb.support.reason
-                      : usb.isStarting
-                        ? "取消正在打开的摄像头预览"
-                        : usb.isLive
-                          ? "停止本机摄像头预览并释放设备"
-                          : "打开本机 USB 摄像头实时预览"
-                  }
-                >
-                  {usb.isStarting ? (
-                    <>
-                      <RefreshCw size={15} className="spin" aria-hidden="true" />
-                      <span>取消打开</span>
-                    </>
-                  ) : usb.isLive ? (
-                    <>
-                      <Square size={14} aria-hidden="true" />
-                      <span>停止预览</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play size={15} aria-hidden="true" />
-                      <span>开始预览</span>
-                    </>
-                  )}
-                </button>
-              ) : isMjpegSource ? (
-                <button
-                  type="button"
-                  className={`btn ${mjpegBusy ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
-                  id="camera-mjpeg-toggle-btn"
-                  aria-pressed={mjpegBusy}
-                  disabled={!mjpegBusy && !mjpegCanConnect}
-                  onClick={() => {
-                    if (mjpegBusy) mjpeg.stop();
-                    else void mjpeg.connect();
-                  }}
-                  title={
-                    mjpeg.isConnecting
-                      ? "取消正在建立的局域网视频连接"
-                      : mjpeg.isStreaming
-                        ? (mjpegCaps.canWatchShare ? "断开观看电脑分享画面" : "断开局域网视频并释放摄像头连接")
-                        : !mjpegCanConnect
-                          ? (mjpegDirty ? "地址或凭据有未保存改动，请先点击左侧「保存摄像头设置」" : "请先在左侧填写并保存局域网视频地址")
-                          : mjpegCaps.canWatchShare
-                            ? "观看电脑端当前分享的局域网视频流"
-                            : "连接已保存的局域网 MJPEG 视频流"
-                  }
-                >
-                  {mjpeg.isConnecting ? (
-                    <>
-                      <RefreshCw size={15} className="spin" aria-hidden="true" />
-                      <span>取消连接</span>
-                    </>
-                  ) : mjpeg.isReconnecting ? (
-                    <>
-                      <Square size={14} aria-hidden="true" />
-                      <span>取消重连</span>
-                    </>
-                  ) : mjpeg.isStreaming ? (
-                    <>
-                      <Square size={14} aria-hidden="true" />
-                      <span>{mjpegCaps.canWatchShare ? "断开观看" : "断开"}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play size={15} aria-hidden="true" />
-                      <span>
-                        {mjpegCaps.canWatchShare
-                          ? (mjpeg.isInterrupted ? "重新观看" : "观看分享")
-                          : (mjpeg.isInterrupted ? "重新连接" : "连接")}
-                      </span>
-                    </>
-                  )}
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className={`btn ${xiaozhi.isWaitingFrame ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
-                    id="camera-capture-btn"
-                    disabled={!xiaozhi.isWaitingFrame && !effectiveCanCapture}
-                    onClick={() => {
-                      setActionError("");
-                      if (xiaozhi.isWaitingFrame) void xiaozhi.clearFrame();
-                      else void xiaozhi.triggerCapture({ silent: false });
-                    }}
-                    title={
-                      xiaozhi.isWaitingFrame
-                        ? "取消当前等待中的抓拍请求并清除未完成票据"
-                        : !effectiveCanCapture
-                          ? disabledHint || "请先选择在线且支持拍照的小智设备"
-                          : xiaozhi.captureState.hasCameraTool === null
-                            ? "正在同步设备能力清单；点击抓拍会自动触发同步并拍照"
-                            : "让小智拍一张当前画面"
-                    }
-                  >
-                    {xiaozhi.isWaitingFrame ? (
-                      <>
-                        <X size={15} aria-hidden="true" />
-                        <span>取消等待</span>
-                      </>
-                    ) : (
-                      <>
-                        <Camera size={15} aria-hidden="true" />
-                        <span>抓拍</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn ${xiaozhi.autoRefresh ? "btn-hud-primary" : "btn-ghost"} camera-auto-btn`}
-                    id="camera-auto-toggle"
-                    aria-pressed={xiaozhi.autoRefresh}
-                    disabled={!effectiveCanCapture && !xiaozhi.autoRefresh}
-                    onClick={() => {
-                      if (!xiaozhi.autoRefresh) setActionError("");
-                      xiaozhi.toggleAuto();
-                    }}
-                    title={
-                      !effectiveCanCapture && !xiaozhi.autoRefresh
-                        ? disabledHint || "请先选择在线且支持拍照的小智设备"
-                        : "上一张传回后自动续拍；你和小智说话时会自动暂停"
-                    }
-                  >
-                    {xiaozhi.autoRefresh ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-                    <span>{xiaozhi.autoRefresh ? "停止连续刷新" : "连续刷新"}</span>
-                  </button>
-                </>
-              )}
-            </div>
-            <div className="camera-toolbar-tools">
-              <button
-                type="button"
-                className={`camera-icon-btn camera-tool-chip${overlayMode !== "off" ? " is-on" : ""}`}
-                id="camera-overlay-btn"
-                aria-pressed={overlayMode !== "off"}
-                aria-label="切换辅助线"
-                title="切换预览框辅助线（关 / 十字线 / 九宫格；基于预览框叠加，不影响保存与垫图）"
-                onClick={cycleOverlayMode}
-              >
-                <Crosshair size={14} aria-hidden="true" />
-                <span>{OVERLAY_LABELS[overlayMode]}</span>
-              </button>
-              <button
-                type="button"
-                className="camera-icon-btn"
-                id="camera-zoom-out"
-                aria-label="缩小预览"
-                title="缩小预览（滚轮也可缩放）"
-                disabled={!hasExportableFrame || zoomState.scale <= ZOOM_MIN}
-                onClick={() => adjustZoom(-ZOOM_STEP)}
-              >
-                <ZoomOut size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="camera-icon-btn camera-tool-chip camera-zoom-chip"
-                id="camera-zoom-reset"
-                aria-label="重置预览缩放"
-                title="双击画面或点击此处重置为 100%"
-                disabled={!hasExportableFrame || zoomState.scale === ZOOM_MIN}
-                onClick={resetZoom}
-              >
-                <span>{Math.round(zoomState.scale * 100)}%</span>
-              </button>
-              <button
-                type="button"
-                className="camera-icon-btn"
-                id="camera-zoom-in"
-                aria-label="放大预览"
-                title="放大预览（最高 400%，放大后可拖动画面；不影响保存与垫图）"
-                disabled={!hasExportableFrame || zoomState.scale >= ZOOM_MAX}
-                onClick={() => adjustZoom(ZOOM_STEP)}
-              >
-                <ZoomIn size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={`camera-icon-btn camera-tool-chip${viewPrefs.mirror ? " is-on" : ""}`}
-                id="camera-mirror-btn"
-                aria-pressed={viewPrefs.mirror}
-                aria-label="水平镜像"
-                title="水平镜像"
-                onClick={() => updateViewPref("mirror")}
-              >
-                <FlipHorizontal2 size={14} aria-hidden="true" />
-                <span>镜像</span>
-              </button>
-              <button
-                type="button"
-                className={`camera-icon-btn camera-tool-chip${viewPrefs.flip180 ? " is-on" : ""}`}
-                id="camera-flip-btn"
-                aria-pressed={viewPrefs.flip180}
-                aria-label="旋转 180°"
-                title="旋转 180°（摄像头倒装时用）"
-                onClick={() => updateViewPref("flip180")}
-              >
-                <RotateCw size={14} aria-hidden="true" />
-                <span>旋转</span>
-              </button>
-              <button
-                type="button"
-                className="camera-icon-btn camera-tool-chip"
-                id="camera-download-btn"
-                aria-label="保存图片"
-                title={
-                  !hasExportableFrame
-                    ? (isUsbSource ? "请先开始预览" : isMjpegSource ? "请先连接视频流" : "请先抓拍一张画面")
-                    : "保存当前画面为 PNG（含当前镜像与旋转方向）"
-                }
-                disabled={!hasExportableFrame || savingFrame}
-                onClick={() => void handleDownloadFrame()}
-              >
-                <Download size={14} aria-hidden="true" />
-                <span>保存图片</span>
-              </button>
-              {onNavigate && (
-                <button
-                  type="button"
-                  className="camera-icon-btn camera-tool-chip"
-                  id="camera-to-draw-btn"
-                  aria-label="设为画板参考底图"
-                  title={
-                    !hasExportableFrame
-                      ? (isUsbSource ? "请先开始预览，再垫入创作画板作摆位参考" : isMjpegSource ? "请先连接视频流，再垫入创作画板作摆位参考" : "请先抓拍一张画面，再垫入创作画板作摆位参考")
-                      : (isUsbSource || isMjpegSource)
-                        ? "设为创作画板的临时参考底图（不参与雕刻、不自动存盘；开刻前用“走边框”核对）"
-                        : "设为创作画板的参考底图（只作摆位参考、不参与雕刻；照片未与激光平台标定，开刻前用“走边框”核对）"
-                  }
-                  disabled={!hasExportableFrame || savingFrame}
-                  onClick={() => void handleOfferDrawReference()}
-                >
-                  <ImagePlus size={14} aria-hidden="true" />
-                  <span>垫入画板</span>
-                </button>
-              )}
-              {isXiaozhiSource && (
-                <button
-                  type="button"
-                  className="camera-icon-btn"
-                  id="camera-clear-btn"
-                  aria-label="清空画面"
-                  title={!xiaozhi.frame ? "当前没有画面需要清空" : "清空画面"}
-                  disabled={!xiaozhi.frame}
-                  onClick={() => {
-                    setActionError("");
-                    void xiaozhi.clearFrame();
-                  }}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {isUsbSource && usb.notice && !displayError && (
-            <p className="camera-hint camera-hint--info" id="camera-usb-notice">
-              {usb.notice}
-            </p>
-          )}
-          {isMjpegSource && mjpeg.notice && !displayError && (
-            <p className="camera-hint camera-hint--info" id="camera-mjpeg-notice">
-              {mjpeg.notice}
-            </p>
-          )}
-          {isMjpegSource && mjpegCaps.canConfigure && mjpegCorrupted && !displayError && (
-            <p className="camera-hint camera-hint--warn" id="camera-mjpeg-corrupt-hint">
-              {mjpeg.settings?.warning || "已保存的局域网摄像头配置或凭据已损坏，请重新保存或点击「清除配置」。"}
-            </p>
-          )}
-          {isMjpegSource && mjpegCaps.canConfigure && mjpegDirty && !displayError && (
-            <p className="camera-hint camera-hint--warn" id="camera-mjpeg-dirty-hint">
-              局域网视频设置已修改，请先点击左侧「保存摄像头设置」后再连接。
-            </p>
-          )}
-          {isXiaozhiSource && disabledHint && Boolean(xiaozhi.frame?.data_url) && !xiaozhi.isOfficialMode && xiaozhi.view.running && (
-            <p className="camera-hint camera-hint--warn" id="camera-disabled-reason">
-              {disabledHint}
-            </p>
-          )}
-          {isXiaozhiSource && xiaozhi.autoRefresh && xiaozhi.autoGate.pausedReason && (
-            <p className="camera-hint camera-hint--info" id="camera-auto-paused-reason">
-              {xiaozhi.autoGate.pausedReason}
-            </p>
-          )}
-          {displayError && (
-            <div className="camera-error" role="alert" id="camera-error-box">
-              <div className="camera-error-body">
-                <AlertTriangle size={15} aria-hidden="true" />
-                <span>{displayError}</span>
-              </div>
-              <button
-                type="button"
-                className="camera-error-dismiss"
-                id="camera-error-dismiss"
-                aria-label="关闭错误提示"
-                title="关闭错误提示"
-                onClick={handleDismissError}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
-          <div
-            ref={viewportRef}
-            className={`camera-viewport${zoomState.scale > ZOOM_MIN && hasExportableFrame ? " is-zoomed" : ""}${isPanning ? " is-panning" : ""}`}
-            id="camera-viewport"
-            onPointerDown={handleViewportPointerDown}
-            onPointerMove={handleViewportPointerMove}
-            onPointerUp={handleViewportPointerEnd}
-            onPointerCancel={handleViewportPointerEnd}
-            onLostPointerCapture={handleViewportPointerEnd}
-            onDoubleClick={resetZoom}
-          >
-            {isUsbSource ? (
-              <>
-                <div
-                  className="camera-stage-pan"
-                  style={
-                    zoomState.scale > ZOOM_MIN
-                      ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoomState.scale})` }
-                      : undefined
-                  }
-                >
-                  <video
-                    ref={usb.videoRef}
-                    id="camera-usb-video"
-                    className="camera-frame-img camera-usb-video"
-                    autoPlay
-                    muted
-                    playsInline
-                    hidden={!usb.isLive}
-                    style={imgTransform ? { transform: imgTransform } : undefined}
-                    onLoadedMetadata={usb.syncVideoMetadata}
-                    onResize={usb.syncVideoMetadata}
-                  />
-                </div>
-                {!usb.isLive && (
-                  <div className="camera-placeholder" id="camera-placeholder">
-                    <Video size={36} aria-hidden="true" />
-                    <strong>
-                      {usb.isStarting
-                        ? "正在打开本机摄像头…"
-                        : usb.support.supported
-                          ? "点上方「开始预览」查看本机摄像头"
-                          : "当前环境不支持本机摄像头"}
-                    </strong>
-                    <span>
-                      {usb.support.supported
-                        ? "支持 720p 流畅预览，无需启动内置语音服务；画面只在当前窗口显示，不会自动上传或留盘。"
-                        : usb.support.reason}
-                    </span>
-                  </div>
-                )}
-                {usb.isLive && (
-                  <div className="camera-overlay camera-overlay--top">
-                    <span className="ob-pill ob-pill--ok" id="camera-source-pill">
-                      本机摄像头
-                    </span>
-                    <span className="ob-pill ob-pill--ok" id="camera-live-pill">
-                      实时预览中{usb.fps ? ` · ${usb.fps} 帧/秒` : ""}
-                    </span>
-                  </div>
-                )}
-                {usb.isLive && (usb.resolution || usb.activeDeviceLabel) && (
-                  <div className="camera-overlay camera-overlay--bottom">
-                    {usb.resolution && (
-                      <span className="camera-meta-chip" id="camera-resolution">
-                        {usb.resolution.width} × {usb.resolution.height}
-                      </span>
-                    )}
-                    {usb.activeDeviceLabel && (
-                      <span className="camera-meta-chip" id="camera-usb-device-chip">
-                        {usb.activeDeviceLabel}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : isMjpegSource ? (
-              <>
-                <div
-                  className="camera-stage-pan"
-                  style={
-                    zoomState.scale > ZOOM_MIN
-                      ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoomState.scale})` }
-                      : undefined
-                  }
-                >
-                  <canvas
-                    ref={mjpeg.canvasRef}
-                    id="camera-mjpeg-canvas"
-                    className="camera-frame-img camera-usb-video"
-                    hidden={!(mjpeg.isStreaming && mjpeg.hasFrame)}
-                    style={imgTransform ? { transform: imgTransform } : undefined}
-                  />
-                </div>
-                {!(mjpeg.isStreaming && mjpeg.hasFrame) && (
-                  <div className="camera-placeholder" id="camera-placeholder">
-                    <Wifi size={36} aria-hidden="true" />
-                    <strong>
-                      {mjpeg.isConnecting
-                        ? "正在连接局域网视频并等待首帧…"
-                        : mjpegCaps.canWatchShare
-                          ? "点上方「观看分享」查看电脑分享画面"
-                          : mjpeg.settings?.configured
-                            ? "点上方「连接」查看局域网视频"
-                            : "请先在左侧保存局域网视频地址"}
-                    </strong>
-                    <span>
-                      {mjpegCaps.canWatchShare
-                        ? "需电脑桌面端主动开启分享且正在播放；打开本页不会自动拉流，离开页面立即断开。"
-                        : "全部流量由 MOSS 本机代理并校验帧格式，不放宽浏览器外链权限；切页或收进托盘后自动断流释放摄像头。"}
-                    </span>
-                  </div>
-                )}
-                {mjpeg.isStreaming && mjpeg.hasFrame && (
-                  <div className="camera-overlay camera-overlay--top">
-                    <span className="ob-pill ob-pill--ok" id="camera-source-pill">
-                      {mjpegCaps.canWatchShare ? "电脑分享画面" : "局域网视频"}
-                    </span>
-                    <span className="ob-pill ob-pill--ok" id="camera-live-pill">
-                      {mjpegCaps.canWatchShare ? "旁观中" : mjpeg.activeShareLan ? "实时流中 · 已分享给手机" : "实时流中"}
-                      {mjpeg.fps ? ` · ${mjpeg.fps} 帧/秒` : ""}
-                    </span>
-                  </div>
-                )}
-                {mjpeg.isStreaming && mjpeg.resolution && (
-                  <div className="camera-overlay camera-overlay--bottom">
-                    <span className="camera-meta-chip" id="camera-resolution">
-                      {mjpeg.resolution.width} × {mjpeg.resolution.height}
-                    </span>
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                {xiaozhi.frame?.data_url ? (
-                  <div
-                    className="camera-stage-pan"
-                    style={
-                      zoomState.scale > ZOOM_MIN
-                        ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoomState.scale})` }
-                        : undefined
-                    }
-                  >
-                    <CameraFrame
-                      src={xiaozhi.frame.data_url}
-                      alt={`${xiaozhi.activeDevice?.title || "小智设备"} 摄像头画面`}
-                      transform={imgTransform}
-                    />
-                  </div>
-                ) : (
-                  <div className="camera-placeholder" id="camera-placeholder">
-                    <Camera size={36} aria-hidden="true" />
-                    <strong>
-                      {xiaozhi.isWaitingFrame
-                        ? "正在等小智拍照并传回画面…"
-                        : effectiveCanCapture
-                          ? "点上方「抓拍」看当前画面"
-                          : "暂无摄像头画面"}
-                    </strong>
-                    <span>
-                      {effectiveCanCapture
-                        ? "画面只在局域网内传回本机，不用模型额度；进入本页不会自动开摄像头。对小智说「拍一下看看」时，照片和回答也会显示在这里。"
-                        : disabledHint || "请先连接带摄像头的小智设备（如立创实战派 ESP32-S3）。"}
-                    </span>
-                  </div>
-                )}
-                {(xiaozhi.frame || xiaozhi.autoRefresh) && (
-                  <div className="camera-overlay camera-overlay--top">
-                    {xiaozhi.frame ? (
-                      <span className={`ob-pill ${TONE_CLASS[sourceBadge.tone] || TONE_CLASS.off}`} id="camera-source-pill">
-                        {sourceBadge.label}
-                      </span>
-                    ) : <span />}
-                    {xiaozhi.autoRefresh && (
-                      <span
-                        className="ob-pill ob-pill--ok"
-                        id="camera-live-pill"
-                        title="小智固件只有拍照没有视频流：连续刷新是一张接一张抓拍，帧率取决于小智拍照和上传的速度"
-                      >
-                        连续刷新中{xiaozhi.fpsView ? ` · ${xiaozhi.fpsView.text}` : ""}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {xiaozhi.frame && (
-                  <div className="camera-overlay camera-overlay--bottom">
-                    <span className="camera-meta-chip" id="camera-resolution">
-                      {xiaozhi.frame.width} × {xiaozhi.frame.height}
-                    </span>
-                    <span className="camera-meta-chip">{formatBytes(xiaozhi.frame.size_bytes || 0)}</span>
-                    <span className="camera-meta-chip">抓拍于 {formatCaptureTime(xiaozhi.frame.captured_at)}</span>
-                  </div>
-                )}
-              </>
-            )}
-            {overlayMode !== "off" && (
-              <svg
-                className="camera-guide-overlay"
-                id="camera-guide-overlay"
-                data-mode={overlayMode}
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {overlayMode === "crosshair" ? (
-                  <>
-                    <line x1="50" y1="0" x2="50" y2="100" />
-                    <line x1="0" y1="50" x2="100" y2="50" />
-                  </>
-                ) : (
-                  <>
-                    <line x1="33.33" y1="0" x2="33.33" y2="100" />
-                    <line x1="66.67" y1="0" x2="66.67" y2="100" />
-                    <line x1="0" y1="33.33" x2="100" y2="33.33" />
-                    <line x1="0" y1="66.67" x2="100" y2="66.67" />
-                  </>
-                )}
-              </svg>
-            )}
-          </div>
-
-          {isXiaozhiSource && xiaozhi.frame?.source === "voice" && (xiaozhi.frame.question || xiaozhi.frame.summary) && (
-            <div className="camera-voice-qa" id="camera-voice-qa">
-              {xiaozhi.frame.question && (
-                <div className="camera-qa-row">
-                  <span className="camera-qa-label">语音提问</span>
-                  <p>{xiaozhi.frame.question}</p>
-                </div>
-              )}
-              {xiaozhi.frame.summary && (
-                <div className="camera-qa-row">
-                  <span className="camera-qa-label">视觉回答</span>
-                  <p>{xiaozhi.frame.summary}</p>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+        <CameraNotices
+          isXiaozhiSource={isXiaozhiSource}
+          xiaozhi={xiaozhi}
+          onNavigate={onNavigate}
+          setActionError={setActionError}
+          isUsbSource={isUsbSource}
+          usb={usb}
+          displayError={displayError}
+          isMjpegSource={isMjpegSource}
+          mjpeg={mjpeg}
+          mjpegCaps={mjpegCaps}
+          mjpegCorrupted={mjpegCorrupted}
+          mjpegDirty={mjpegDirty}
+          disabledHint={disabledHint}
+          handleDismissError={handleDismissError}
+        />
+        <Group
+          note={isUsbSource
+            ? (usb.support.supported ? "记住上次选择，清晰度以镜头支持为准。切页或收进托盘就停。" : usb.support.reason)
+            : null}
+        >
+          <CameraSources
+            showSourceTabs={showSourceTabs}
+            availableSources={availableSources}
+            SOURCE_TAB_META={SOURCE_TAB_META}
+            effectiveSource={effectiveSource}
+            handleSelectSource={handleSelectSource}
+            handleSourceTabKeyDown={handleSourceTabKeyDown}
+            isUsbSource={isUsbSource}
+            usbStatusPill={usbStatusPill}
+            usb={usb}
+            selectedUsbDeviceMissing={selectedUsbDeviceMissing}
+            selectedUsbDevicePending={selectedUsbDevicePending}
+            isMjpegSource={isMjpegSource}
+            mjpegCaps={mjpegCaps}
+            mjpegStatusPill={mjpegStatusPill}
+            networkForm={networkForm}
+            mjpeg={mjpeg}
+            voiceAccess={voiceAccess}
+            onNavigate={onNavigate}
+            xiaozhi={xiaozhi}
+            setActionError={setActionError}
+            TONE_MAP={TONE_MAP}
+          />
+          <Row title="左右翻过来" trailing={<Switch id="camera-mirror-btn" label="水平镜像" checked={viewPrefs.mirror} onChange={() => updateViewPref("mirror")} />} />
+          <Row title="上下颠倒" subtitle="摄像头倒着装时，旋转 180°" trailing={<Switch id="camera-flip-btn" label="旋转 180°" checked={viewPrefs.flip180} onChange={() => updateViewPref("flip180")} />} />
+        </Group>
+        {voiceAccess && (isUsbSource || voiceUsbBound(voiceAccess.cameras) || voiceAccess.cameras.lan_enabled) ? (
+          <Group label="让小智看" note={!isXiaozhiSource ? "电脑内置摄像头不会给小智用。" : null}>
+            {isUsbSource ? <VoiceCameraSwitch source="usb" access={voiceAccess} usbWatch={voiceUsb} usbLabel={usbVoiceLabel} onNavigate={onNavigate} /> : null}
+            <VoiceCameraPreferences access={voiceAccess} />
+          </Group>
+        ) : null}
       </div>
     </div>
   );

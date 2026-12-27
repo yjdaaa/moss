@@ -191,7 +191,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(connectedHtml, /id="ai-link-check-btn"/);
     assert.match(connectedHtml, /只发停顿 0 秒的指令（G4），激光头不动、不出光/);
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-history"/);
-    assert.doesNotMatch(connectedHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
+    assert.doesNotMatch(connectedHtml, /disabled=""[^>]*id="ai-link-check-btn"|id="ai-link-check-btn"[^>]*disabled=""/);
 
     const cardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/shared/ai/components/MachineCheckupCard.jsx"), "utf8");
     assert.match(cardSrc, /id="ai-link-check-history"/);
@@ -202,11 +202,11 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
         hasActiveJob: true,
       }),
     );
-    assert.match(busyHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
+    assert.match(busyHtml, /disabled=""[^>]*id="ai-link-check-btn"|id="ai-link-check-btn"[^>]*disabled=""/);
 
     // 3) AI 中心页包含 ai-tuning / ai-testing 两个分组；AI 调机顶部统一展示连接状态与唯一连接入口，无重复按钮
-    const webAiPageHtml = renderToStaticMarkup(
-      React.createElement(AiCenterPage, {
+    const renderTool = (tool) => renderToStaticMarkup(
+      React.createElement(AiCenterPage, { tool,
         voiceEnabled: false,
         voiceMode: null,
         connectionStatus: { connected: false },
@@ -214,42 +214,44 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
         onOpenConnection: () => {},
       }),
     );
+    const webAiPageHtml = renderTool("checkup");
+    const list = renderTool("");
+    const card = renderTool("card");
+    const testing = renderTool("testing");
     assert.doesNotMatch(webAiPageHtml, /ai-center-lead|AI 中心集中放/, "不放介绍空话（r136）");
     assert.equal((webAiPageHtml.match(/>连接设备</g) || []).length, 1, "整页只留一个连接设备按钮");
     assert.equal((webAiPageHtml.match(/>未连接</g) || []).length, 1, "整页只有一处未连接状态");
-    assert.match(webAiPageHtml, /id="voice-group-ai-tuning"/);
-    assert.match(webAiPageHtml, /id="voice-group-ai-testing"/);
+    assert.match(list, /advanced-checkup/);
+    assert.match(list, /advanced-testing/);
     assert.match(webAiPageHtml, /id="ai-tuning-connection-bar"/);
     assert.match(webAiPageHtml, /id="ai-tuning-machine"[^>]*>未连接</);
     assert.match(webAiPageHtml, /id="ai-tuning-connect"[\s\S]*?连接设备/);
     assert.match(webAiPageHtml, /id="ai-link-check"/);
-    assert.match(webAiPageHtml, /id="ai-test-card"/);
-    assert.match(webAiPageHtml, /id="ai-laser-class"/);
-    assert.match(webAiPageHtml, /id="ai-test-card-open"[\s\S]*?去材料实验室生成并烧制/);
-    const tuningSlice = webAiPageHtml.slice(
-      webAiPageHtml.indexOf('id="voice-group-ai-tuning"'),
-      webAiPageHtml.indexOf('id="voice-group-ai-testing"'),
-    );
-    assert.equal((tuningSlice.match(/>连接设备</g) || []).length, 1, "AI 调机分组内只能有 1 个连接设备按钮");
-    assert.equal((tuningSlice.match(/>未连接</g) || []).length, 1, "AI 调机分组内只能有 1 枚未连接徽章");
-    assert.equal((tuningSlice.match(/去材料实验室生成并烧制/g) || []).length, 1, "AI 调机分组内只能有 1 个去材料实验室生成并烧制按钮");
+    assert.match(card, /id="ai-test-card"/);
+    assert.match(card, /id="ai-laser-class"/);
+    assert.match(card, /id="ai-test-card-open"[\s\S]*?去材料实验室生成并烧制/);
+    assert.equal((card.match(/>连接设备</g) || []).length, 1);
+    assert.equal((card.match(/>未连接</g) || []).length, 1);
+    assert.equal((card.match(/去材料实验室生成并烧制/g) || []).length, 1);
     assert.ok(
       webAiPageHtml.indexOf('id="ai-tuning-connection-bar"') < webAiPageHtml.indexOf('id="ai-link-check"'),
       "统一连接状态栏必须位于 AI 调机顶部",
     );
     assert.ok(
-      webAiPageHtml.indexOf('id="ai-link-check"') < webAiPageHtml.indexOf('id="ai-test-card"'),
+      list.indexOf("advanced-checkup") < list.indexOf("advanced-card"),
       "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
     );
-    // 2026-12-23：联调内容直接平铺在「AI 测试与验收」内，不再套第二层分组框与重复标题；状态摘要显示在外层组头
-    assert.doesNotMatch(webAiPageHtml, /id="voice-group-ai-bench-hub"|AI 联调与测试/);
-    assert.match(webAiPageHtml, /id="voice-group-ai-testing"[\s\S]*?voice-group-summary">激光雕刻机测试 · 空跑关闭<[\s\S]*?id="voice-ai-bench-card"/);
-    assert.match(webAiPageHtml, /id="voice-laser-bench-box"/);
-    assert.doesNotMatch(webAiPageHtml, /voice-ai-bench-checklist|voice-debug-inject-switch/);
+    // 联调内容直接平铺在「AI 测试与验收」内，不再套外层折叠栏与重复页名
+    assert.doesNotMatch(testing, /id="voice-group-ai-bench-hub"|AI 联调与测试|voice-group-h/);
+    assert.match(testing, /id="voice-group-ai-testing"[\s\S]*?id="voice-ai-bench-card"[\s\S]*?id="voice-laser-bench-box"/);
+    assert.match(testing, /空跑/);
+    assert.match(testing, /复制测试说明/);
+    assert.match(testing, /id="ai-hardware-acceptance"/);
+    assert.doesNotMatch(testing, /voice-ai-bench-checklist|voice-debug-inject-switch/);
 
     // 已连接且带已登记机器名时，AI 调机顶部状态栏显示机器名并用 title 保留连接描述，且隐藏连接设备按钮
     const webAiConnectedHtml = renderToStaticMarkup(
-      React.createElement(AiCenterPage, {
+      React.createElement(AiCenterPage, { tool: "checkup",
         voiceEnabled: false,
         voiceMode: null,
         connectionStatus: {

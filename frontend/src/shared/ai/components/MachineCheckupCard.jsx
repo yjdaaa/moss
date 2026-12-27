@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Activity } from "lucide-react";
+import { Button, CardBlock, Group, Row, Warn } from "../../../ui/index.js";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../../api/client.js";
 import {
   backendTargetMatchesLocal,
@@ -24,6 +24,7 @@ export function MachineCheckupCard({
   connectionStatus = null,
   hasActiveJob = false,
   onLog = null,
+  leadingRow = null,
 }) {
   const {
     connectionMode,
@@ -83,6 +84,8 @@ export function MachineCheckupCard({
   const linkEntry = isCurrentTargetConnected ? findLinkCapacity(linkStatus, linkTarget) : null;
   const linkText = linkCapacityText(linkEntry);
   const historyText = isCurrentTargetConnected ? linkHistoryText(linkEntry) : null;
+  const resultText = isCurrentTargetConnected ? (linkText || "还没测过") : "先连接雕刻机再体检";
+  const hasLongResult = Boolean(isCurrentTargetConnected && linkText);
 
   const handleLinkCheck = async () => {
     if (checking || hasActiveJob || !isCurrentTargetConnected || !linkTarget) return;
@@ -118,53 +121,42 @@ export function MachineCheckupCard({
   };
 
   return (
-    <div className="voice-block ai-checkup-card" id="ai-link-check">
-      <div className="ai-checkup-row">
-        <div className="device-conn-checkup-text">
-          <div className="ai-checkup-head">
-            <strong>机器体检 · 通信速度</strong>
-          </div>
-          <span id="ai-link-check-result">
-            {isCurrentTargetConnected
-              ? linkText || "还没测过。测一下，生成照片时会按这台机器的通信能力提示合适的速度。"
-              : "先连接雕刻机再体检"}
-          </span>
-          {historyText ? (
-            <span className="wb-hint" id="ai-link-check-history">
-              {historyText}
-            </span>
-          ) : null}
-        </div>
-        {isCurrentTargetConnected ? (
-          <button
-            type="button"
+    <Group note="只测通信速度，激光头不动、不出光。生成照片刀路时会按结果建议合适的速度。">
+      {leadingRow}
+      <Row
+        id="ai-link-check"
+        title="上次结果"
+        value={!hasLongResult ? <span id="ai-link-check-result">{resultText}</span> : null}
+        subtitle={hasLongResult || historyText ? (
+          <>
+            {hasLongResult ? <span id="ai-link-check-result">{resultText}</span> : null}
+            {hasLongResult && historyText ? <br /> : null}
+            {historyText ? <span id="ai-link-check-history">{historyText}</span> : null}
+          </>
+        ) : null}
+      />
+      {isCurrentTargetConnected ? (
+        <CardBlock className="m-advanced-stack">
+          <Button
+            variant="pri"
             id="ai-link-check-btn"
-            className="btn btn-primary"
+            busy={checking}
+            disabled={Boolean(hasActiveJob)}
+            className="m-advanced-primary"
             onClick={handleLinkCheck}
-            disabled={checking || Boolean(hasActiveJob)}
             title="只发停顿 0 秒的指令（G4），激光头不动、不出光，几秒钟测完"
           >
-            <Activity size={13} className={`wb-icon${checking ? " spin" : ""}`} aria-hidden="true" />
-            <span>{checking ? "测量中…" : linkText ? "重新测" : "测通信速度"}</span>
-          </button>
-        ) : null}
-      </div>
-
-      {isCurrentTargetConnected && hasActiveJob ? (
-        <div className="wb-params-hint" role="note">
-          当前有进行中或待确认停机的任务，完工或确认停机前不能测通信速度。
-        </div>
+            {checking ? "测量中…" : "测通信速度"}
+          </Button>
+          {hasActiveJob ? (
+            <Warn tone="warn">当前有进行中或待确认停机的任务，完工或确认停机前不能测通信速度。</Warn>
+          ) : null}
+          {feedback ? (
+            <Warn tone={feedback.tone === "bad" ? "error" : "info"}>{feedback.text}</Warn>
+          ) : null}
+        </CardBlock>
       ) : null}
-
-      {feedback ? (
-        <div
-          className={`voice-hint${feedback.tone && feedback.tone !== "info" ? ` voice-hint--${feedback.tone}` : ""}`}
-          role={feedback.tone === "bad" ? "alert" : "status"}
-        >
-          {feedback.text}
-        </div>
-      ) : null}
-    </div>
+    </Group>
   );
 }
 

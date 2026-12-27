@@ -529,7 +529,7 @@ scenario("窄窗口不横向溢出", { viewport: { width: 420, height: 860 }, ca
 
 for (const [name, props] of [["手机", { isDesktop: false, hasXiaozhi: false, isAndroid: true }], ["远程页", { isRemote: true }]]) {
   scenario(`${name}看不到开关，也不去读设置`, { props, cameras: { usb_enabled: true, lan_enabled: true } }, async ({ page, count }) => {
-    await page.locator(".camera-stage").waitFor();
+    await page.locator("#camera-viewport").waitFor();
     await page.waitForTimeout(200);
     assert.equal(await page.locator(".camera-voice-access").count(), 0);
     assert.equal(count("voice_vision_status"), 0);

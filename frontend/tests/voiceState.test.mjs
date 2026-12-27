@@ -3066,7 +3066,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
 
   const aiCenterSrc = readFileSync(new URL("../src/pages/AiCenterPage.jsx", import.meta.url), "utf8");
   assert.match(aiCenterSrc, /<AiBenchAssistantCard/);
-  assert.match(aiCenterSrc, /id="ai-testing"/);
+  assert.match(aiCenterSrc, /id="voice-group-ai-testing"/);
 });
 
 test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/削顶校验、权限指引与删除前确认", async () => {

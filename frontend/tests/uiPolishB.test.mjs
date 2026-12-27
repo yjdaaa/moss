@@ -144,7 +144,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
     const { JogSheet } = await server.ssrLoadModule("/src/features/device/JogSheet.jsx");
     const renderMake = await makeRenderer(server);
-    const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
+    const { default: DeviceTwin } = await server.ssrLoadModule("/src/features/twin/DeviceTwin.jsx");
     const { JevSettingsSection } = await server.ssrLoadModule("/src/shared/ai/components/JevSettingsSection.jsx");
     const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/shared/workbench/FeedbackPanel.jsx");
     const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/ui/OriginBadge.jsx");
@@ -154,7 +154,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/ui/appDialog.js");
 
     const drawSrc = readPageSource("pages/DrawPage.jsx");
-    const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
+    const twinSrc = readPageSource("features/twin/DeviceTwin.jsx");
     const homeSrc = readFileSync(path.join(srcRoot, "features/home/HomePageV3.jsx"), "utf8");
     const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
 
@@ -183,7 +183,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     let twinHtmlCache;
     const getTwinHtml = () => (twinHtmlCache ??= renderToStaticMarkup(
-      React.createElement(TwinPage, {
+      React.createElement(DeviceTwin, {
         onNavigate: () => {},
         connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
         setConnectionStatus: () => {},
@@ -194,7 +194,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     let twinPeripheralsHtmlCache;
     const getTwinPeripheralsHtml = () => (twinPeripheralsHtmlCache ??= renderToStaticMarkup(
-      React.createElement(TwinPage, {
+      React.createElement(DeviceTwin, {
         onNavigate: () => {},
         connectionStatus: {
           connected: true,
@@ -279,7 +279,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinHtml, /id="twin-open-connection"[\s\S]*?修改连接/);
     assert.match(twinHtml, /已连接/);
     const shellSrc = readFileSync(path.join(srcRoot, "app/AppShell.jsx"), "utf8");
-    assert.match(shellSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
+    assert.match(shellSrc, /<TwinSheet[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
     });
 
     // ---------- B6 ----------
@@ -318,7 +318,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx", "features/settings/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
-      assert.match(src, /<FoldHeader[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
+      assert.match(src, /<(?:FoldHeader|Disclosure)[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }
     });
 
@@ -416,7 +416,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { SendOverlay } = await server.ssrLoadModule("/src/app/SendOverlay.jsx");
-    const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
+    const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/features/twin/DeviceTwin.jsx");
 
     const newMatHtml = renderToStaticMarkup(React.createElement(AddMaterialSheet, { open: true }));
     assert.match(newMatHtml, /data-testid="add-material-thickness"/);
@@ -444,13 +444,13 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       "画板图形 · 亚克力 2mm",
     );
 
-    // 3. 关闭窗口弹窗：去“杀死进程”黑话，偏好设置位置指明左侧栏底部
+    // 3. 关闭窗口弹窗：去“杀死进程”黑话，指出新的设置入口
     const closeModalHtml = renderToStaticMarkup(
       React.createElement(CloseConfirmModal, { visible: true, onClose: () => {}, onConfirm: () => {} }),
     );
     assert.doesNotMatch(closeModalHtml, /杀死进程|右上角设置/);
     assert.match(closeModalHtml, /停止激光任务与语音服务并直接退出程序/);
-    assert.match(closeModalHtml, /左侧栏底部的「偏好设置」/);
+    assert.match(closeModalHtml, /「设置 → 关窗口时」/);
     assert.doesNotMatch(navHtml, /窗口右上角/);
 
     // 4. 新外壳顶栏、实验室与发送覆盖层去掉重复英文小标，画板根节点不再嵌套 <main>
@@ -1016,7 +1016,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
     assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
     const aiBenchSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/AiBenchAssistantCard.jsx"), "utf8");
-    assert.match(aiBenchSrc, /onToggle=\{\(e\)\s*=>\s*setAdvancedOpen\(Boolean\(e\.currentTarget\.open\)\)\}/);
+    assert.match(aiBenchSrc, /onOpenChange=\{setAdvancedOpen\}/);
     assert.match(aiBenchSrc, /<BenchRecordingsSection builtin=\{builtin\} active=\{Boolean\(active && advancedOpen\)\} \/>/);
 
     const tracesSrc = readFileSync(path.join(srcRoot, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8");

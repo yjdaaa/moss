@@ -671,8 +671,10 @@ try {
   assert.ok(initialStats.enumerateCalls >= 1, "回归 I11：进入 USB 标签应主动 enumerateDevices 列出已授权镜头");
   assert.equal(initialStats.captureCount, 0, "打开页面严禁自动触发小智拍照");
   assert.equal(initialStats.framePollCount, 0, "在本机摄像头源下不得轮询小智 camera_frame");
-  assert.equal(await page.locator("#camera-download-btn").isDisabled(), true, "未预览时保存禁用");
-  assert.equal(await page.locator("#camera-to-draw-btn").isDisabled(), true, "未预览时垫入画板禁用");
+  assert.equal(await page.locator("#camera-download-btn").count(), 0, "未预览时不显示拍照保存按钮");
+  assert.equal(await page.locator("#camera-to-draw-btn").count(), 0, "未预览时不显示放进画板按钮");
+  assert.equal(await page.locator("#camera-zoom-in").count(), 0, "未预览时不显示放大按钮");
+  assert.equal((await page.locator("#camera-usb-toggle-btn").innerText()).trim(), "打开摄像头", "未预览时居中主按钮为打开摄像头");
   const preStartUsbOptions = await page.locator("#camera-usb-device-select option").allTextContents();
   assert.deepEqual(preStartUsbOptions, ["USB 激光台面镜头", "备用 USB 镜头"], "I11：启动前即应可选已授权 USB 镜头");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-1", "预枚举后受控下拉应自动对齐首项 deviceId");
@@ -910,7 +912,7 @@ try {
   await flushUi();
   assert.equal(await page.evaluate(() => window.__CAM_STATE__.captureCount), 0, "切到小智标签时严禁自动触发硬件拍照");
   assert.equal(await page.locator("#camera-placeholder").count(), 1);
-  assert.equal(await page.locator("#camera-download-btn").isDisabled(), true, "没有画面时保存按钮禁用");
+  assert.equal(await page.locator("#camera-download-btn").count(), 0, "没有画面时不显示保存按钮");
 
   // 2. 点击「抓拍」（真实 JPEG 数据）并验证无变换保存会真实转码为合法 PNG 且像素方向正确
   await page.locator("#camera-capture-btn").click();
@@ -1034,7 +1036,7 @@ try {
   });
   await page.clock.fastForward(1_600);
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
-  assert.equal(await page.locator("#camera-clear-btn").isDisabled(), true);
+  assert.equal(await page.locator("#camera-clear-btn").count(), 0, "无画面时不显示清空按钮");
   await page.locator("#camera-error-dismiss").click();
   await page.locator("#camera-error-box").waitFor({ state: "hidden", timeout: 5000 });
   assert.equal(await page.evaluate(() => window.__CAM_STATE__.clearCount), 1);
@@ -1081,7 +1083,7 @@ try {
   await page.clock.fastForward(4_100);
 
   // 6. 小智照片垫入创作画板（非临时兼容语义不变）
-  assert.equal(await page.locator("#camera-to-draw-btn").isDisabled(), true);
+  assert.equal(await page.locator("#camera-to-draw-btn").count(), 0, "无画面时不显示放进画板按钮");
   await page.locator("#camera-capture-btn").click();
   await page.locator("#camera-frame-img").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-to-draw-btn").click();

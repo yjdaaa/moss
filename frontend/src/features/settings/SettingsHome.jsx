@@ -50,6 +50,7 @@ import {
   Warn,
   useTheme,
 } from "../../ui/index.js";
+import "./advanced.css";
 import { version as packageVersion } from "../../../package.json";
 
 const FALLBACK_APP_VERSION =
@@ -426,11 +427,9 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
             </div>
           </CardBlock>
         ) : null}
-      </Group>
 
-      <div className="m-legacy m-legacy-embed">
         <ProcessTraceSection canEdit={canEdit} hasVoice={voiceEnabled} />
-      </div>
+      </Group>
     </>
   );
 }
@@ -448,7 +447,8 @@ export function SettingsHome({
   onNavigate,
   onBack,
   onOpenAuth,
-  advancedLegacyNode = null,
+  advancedTools = null,
+  advancedTitle = "",
 }) {
   const phone = usePhoneLayout();
   const { pref, setPref } = useTheme();
@@ -589,19 +589,17 @@ export function SettingsHome({
   if (section === "advanced") {
     return (
       <SubPageShell
-        title="高级"
-        subtitle="端口、过程记录、空跑测试、通信体检与 AI 联调工具。"
+        title={advancedTitle || "高级"}
+        parentLabel={advancedTitle ? "高级" : "设置"}
         onBack={onBack}
         phone={phone}
       >
-        <SettingsAdvancedExtras
+        {advancedTools}
+        {!advancedTitle && <SettingsAdvancedExtras
           systemInfo={systemInfo}
           voiceEnabled={voiceEnabled}
           canEdit={canEdit}
-        />
-        {advancedLegacyNode ? (
-          <div className="m-legacy m-legacy-embed">{advancedLegacyNode}</div>
-        ) : null}
+        />}
       </SubPageShell>
     );
   }

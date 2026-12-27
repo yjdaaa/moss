@@ -396,6 +396,34 @@ export function TwinStage3D({
     sceneRef.current?.requestRender?.();
   }, [xMax, yMax, matThick, minimal, getFocusBox, applyCameraOrbit]);
 
+  // 场景初始化的第一帧就要读到取景参数，否则相机会留在机台原点。
+  useEffect(() => {
+    latestRef.current = {
+      selectPreset,
+      activePreset,
+      offsetX,
+      offsetY,
+      matWidth,
+      matHeight,
+      toolpathOffsetX,
+      toolpathOffsetY,
+      toolpathScaleX,
+      toolpathScaleY,
+      xMax,
+      yMax,
+      matThick,
+      followHead,
+      showRapid,
+      minimal,
+      effectiveTheme,
+      brightMode,
+      syncInspectAttributes,
+    };
+    playbackRef.current = playback;
+    toolpathRef.current = toolpath;
+    poseRef.current = pose;
+  });
+
   // 初始化 Three.js 场景与渲染循环
   useEffect(() => {
     const container = mountRef.current;
@@ -866,35 +894,6 @@ export function TwinStage3D({
     if (sceneRef.current) sceneRef.current.shadowDirty = true;
     sceneRef.current?.requestRender?.();
   }, [showEnclosure]);
-
-  // 下面几个 effect 只在各自的触发条件变化时运行（换刀路、重建机台、重建刀路），运行时读这里的最新值，
-  // 不因这些值变化而重跑（换视角、平移板材、切换空移线显示各有自己的 effect）
-  useEffect(() => {
-    latestRef.current = {
-      selectPreset,
-      activePreset,
-      offsetX,
-      offsetY,
-      matWidth,
-      matHeight,
-      toolpathOffsetX,
-      toolpathOffsetY,
-      toolpathScaleX,
-      toolpathScaleY,
-      xMax,
-      yMax,
-      matThick,
-      followHead,
-      showRapid,
-      minimal,
-      effectiveTheme,
-      brightMode,
-      syncInspectAttributes,
-    };
-    playbackRef.current = playback;
-    toolpathRef.current = toolpath;
-    poseRef.current = pose;
-  });
 
   // 播放状态切为激活时立即启动 60fps 渲染循环；暂停时停帧并把当前进度精确落位
   const playbackActive = Boolean(playback?.active);

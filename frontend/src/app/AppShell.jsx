@@ -43,7 +43,7 @@ import { SettingsHome } from "../features/settings/SettingsHome.jsx";
 import { TwinSheet } from "../features/twin/TwinSheet.jsx";
 import { useEngraveSession } from "../engrave/useEngraveSession.js";
 import { useActiveJobs } from "../jobs/useActiveJobs.js";
-import { LinkButton, useTheme } from "../ui/index.js";
+import { useTheme } from "../ui/index.js";
 import { recentTaskRecall } from "../shared/engrave/workbenchParams.js";
 import { pressEstop } from "../shared/job/usePageEstop.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
@@ -55,7 +55,6 @@ import {
   AiCenterPage,
   CameraPage,
   DrawPage,
-  TwinPage,
   VoicePage,
   useAppRouter,
 } from "./useAppRouter.js";
@@ -78,22 +77,6 @@ function hasStoredActiveTestBurn() {
   } catch {
     return false;
   }
-}
-
-function LegacySubpageFrame({ backLabel, title, onBack, phone, children }) {
-  return (
-    <div className="m-legacy-frame">
-      {!phone ? (
-        <div className="m-legacy-bar">
-          <LinkButton back onClick={onBack}>
-            {backLabel}
-          </LinkButton>
-          <span className="m-legacy-bar-title">{title}</span>
-        </div>
-      ) : null}
-      <div className="m-legacy m-legacy-body">{children}</div>
-    </div>
-  );
 }
 
 /**
@@ -121,6 +104,7 @@ export function AppShell() {
     purpose: "raster",
   });
   const [twinSheetOpen, setTwinSheetOpen] = useState(false);
+  const [deviceTools, setDeviceTools] = useState(false);
   const [twinSheetSource, setTwinSheetSource] = useState(null);
   const openTwinWithLatestRef = useRef(null);
   const homeDataReloadRef = useRef(null);
@@ -323,8 +307,10 @@ export function AppShell() {
     [engrave.draft],
   );
 
+  const twinRoute = resolvedRoute.page.startsWith("device-twin");
   const openTwinFromMake = useCallback(
     (workflow) => {
+      setDeviceTools(false);
       setTwinSheetSource(workflow || engrave.preview.workflow || null);
       setTwinSheetOpen(true);
     },
@@ -332,6 +318,7 @@ export function AppShell() {
   );
 
   const openTwinWithLatest = useCallback(() => {
+    setDeviceTools(true);
     const running = activeJobs.find((j) => j && !j.stateUnknown && j.workflowId);
     const recent = homeData.recentWorks?.[0] || null;
     if (running) {
@@ -443,7 +430,7 @@ export function AppShell() {
       );
     }
 
-    if (page === "device") {
+    if (page === "device" || twinRoute) {
       return (
         <DeviceHome
           connectionStatus={connectionStatus}
@@ -504,49 +491,28 @@ export function AppShell() {
 
     if ((page === "device-camera" || page.startsWith("device-camera-")) && cameraEnabled) {
       return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="摄像头"
-          onBack={goUp}
-          phone={phone}
-        >
-          <VoiceErrorBoundary onBack={navigateTo}>
-            <CameraPage
-              onNavigate={navigateTo}
-              voiceMode={voiceStatus?.mode ?? null}
-              isDesktop={voiceEnabled}
-              hasXiaozhi={voiceEnabled}
-              isRemote={isReadOnlyReferenceClient()}
-              isAndroid={isAndroidClient()}
-            />
-          </VoiceErrorBoundary>
-        </LegacySubpageFrame>
-      );
-    }
-
-    if (page === "device-twin" || page.startsWith("device-twin-")) {
-      return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="数字孪生"
-          onBack={goUp}
-          phone={phone}
-        >
-          <TwinPage
+        <VoiceErrorBoundary onBack={navigateTo}>
+          <CameraPage
+            onBack={goUp}
+            phone={phone}
             onNavigate={navigateTo}
-            connectionStatus={connectionStatus}
-            setConnectionStatus={setConnectionStatus}
-            onOpenConnection={openConnectionModal}
+            voiceMode={voiceStatus?.mode ?? null}
+            isDesktop={voiceEnabled}
+            hasXiaozhi={voiceEnabled}
+            isRemote={isReadOnlyReferenceClient()}
+            isAndroid={isAndroidClient()}
           />
-        </LegacySubpageFrame>
+        </VoiceErrorBoundary>
       );
     }
 
     if (resolvedRoute.tab === "settings") {
       const section = params?.section || "";
-      const advancedLegacyNode = section === "advanced" ? (
+      const tool = params?.subpath && routeLabel(currentPath) !== "高级" ? params.subpath : "";
+      const advancedTools = section === "advanced" ? (
         <VoiceErrorBoundary onBack={navigateTo}>
           <AiCenterPage
+            tool={tool}
             onNavigate={navigateTo}
             voiceEnabled={voiceEnabled}
             voiceMode={voiceStatus?.mode ?? null}
@@ -569,7 +535,8 @@ export function AppShell() {
           onNavigate={navigateTo}
           onBack={goUp}
           onOpenAuth={() => setShowAuthModal(true)}
-          advancedLegacyNode={advancedLegacyNode}
+          advancedTitle={tool && routeLabel(currentPath)}
+          advancedTools={advancedTools}
         />
       );
     }
@@ -579,7 +546,8 @@ export function AppShell() {
 
   return (
     <HostPageContext.Provider value={currentPath}>
-      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath} navigate={navigateTo}>
+      {/* 语音联调的旧锚点都在高级页，保留同页聚焦和展开。 */}
+      <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath === "/settings/advanced/testing" ? "/settings/advanced" : currentPath} navigate={navigateTo}>
       <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
         <ShellTopBar run={run}
           activeTab={resolvedRoute.tab}
@@ -596,7 +564,7 @@ export function AppShell() {
           voiceStatus={voiceStatus}
           activeJobs={activeJobs}
           dryRunStatus={dryRunStatus}
-          onDryRunClick={() => navigateTo("/settings/advanced")}
+          onDryRunClick={() => navigateTo("/settings/advanced/testing")}
           approvalsEnabled={approvalsEnabled}
           approvalCount={approvalCount}
           onApprovalsClick={openApprovals}
@@ -662,7 +630,7 @@ export function AppShell() {
         <DeviceConnectionModal
           visible={showConnectionModal}
           onClose={() => setShowConnectionModal(false)}
-          onNavigate={navigateTo}
+          onNavigate={(path) => navigateTo(path === "/settings/advanced" ? "/settings/advanced/checkup" : path)}
           connectionStatus={connectionStatus}
           setConnectionStatus={setConnectionStatus}
           onLog={emitDeviceLog}
@@ -736,9 +704,15 @@ export function AppShell() {
           onUseMaterial={handleUseMaterial}
         />
         <TwinSheet
-          open={twinSheetOpen}
-          onClose={() => setTwinSheetOpen(false)}
-          source={twinSheetSource}
+          open={twinRoute || twinSheetOpen}
+          deviceTools={twinRoute || deviceTools}
+          onClose={() => {
+            setTwinSheetOpen(false);
+            if (twinRoute) goUp();
+          }}
+          source={twinRoute ? null : twinSheetSource}
+          setConnectionStatus={setConnectionStatus}
+          onOpenConnection={openConnectionModal}
           connectionStatus={connectionStatus}
           layer={makeSheet.open ? "sheet-2" : "sheet"}
         />

@@ -547,9 +547,9 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
     const refreshBefore = builtinRefreshes;
 
     // 1. 关闭过程记录开关 -> 派发 moss:process-trace-changed
-    const toggleInput = findElement(panelHost.tree(), (el) => el.type === "input" && el.props?.id === "settings-process-trace");
+    const toggleInput = findElement(panelHost.tree(), (el) => el.props?.id === "settings-process-trace");
     assert.ok(toggleInput, "应找到完整过程记录开关");
-    toggleInput.props.onChange({ target: { checked: false } });
+    toggleInput.props.onChange(false);
     await tick(40);
     assert.ok(dispatched.length >= 1, "切换过程记录开关后应派发 moss:process-trace-changed");
 

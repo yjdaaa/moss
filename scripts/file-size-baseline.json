@@ -603,10 +603,6 @@
       "kind": "prod",
       "max_lines": 1382
     },
-    "frontend/src/app/VoiceDeviceAllowModal.jsx": {
-      "kind": "prod",
-      "max_lines": 843
-    },
     "frontend/src/engrave/useEngraveSend.js": {
       "kind": "prod",
       "max_lines": 1389
@@ -625,7 +621,7 @@
     },
     "frontend/src/features/make/MakeSheet.jsx": {
       "kind": "prod",
-      "max_lines": 920
+      "max_lines": 913
     },
     "frontend/src/features/materials/TestBurnSheet.jsx": {
       "kind": "prod",
@@ -641,7 +637,7 @@
     },
     "frontend/src/features/twin/TwinStage3D.jsx": {
       "kind": "prod",
-      "max_lines": 1631
+      "max_lines": 1630
     },
     "frontend/src/features/twin/twinState.js": {
       "kind": "prod",
@@ -671,17 +667,9 @@
       "kind": "prod",
       "max_lines": 1541
     },
-    "frontend/src/pages/CameraPage.jsx": {
-      "kind": "prod",
-      "max_lines": 1951
-    },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
       "max_lines": 837
-    },
-    "frontend/src/pages/TwinPage.jsx": {
-      "kind": "prod",
-      "max_lines": 1772
     },
     "frontend/src/shared/ai/aiCatalog.js": {
       "kind": "prod",
@@ -765,7 +753,7 @@
     },
     "frontend/tests/voice-center.browser.mjs": {
       "kind": "test",
-      "max_lines": 3711
+      "max_lines": 3680
     },
     "frontend/tests/voiceState.test.mjs": {
       "kind": "test",

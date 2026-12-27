@@ -239,7 +239,7 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
 
   const aiCenterPage = frontend("src/pages/AiCenterPage.jsx");
   assert.match(aiCenterPage, /id="ai-tuning"/, "AI 中心包含 AI 调机分组");
-  assert.match(aiCenterPage, /id="ai-testing"/, "AI 中心包含 AI 测试与验收分组");
+  assert.match(aiCenterPage, /id="voice-group-ai-testing"/, "AI 中心包含 AI 测试与验收分组");
   assert.match(aiCenterPage, /<MachineCheckupCard/, "AI 调机挂载机器体检卡片");
   assert.match(aiCenterPage, /<AiBenchAssistantCard/, "AI 测试与验收挂载原 AI 联调与测试卡片");
   assert.match(aiCenterPage, /const builtin = useVoiceBuiltin\(\)/);

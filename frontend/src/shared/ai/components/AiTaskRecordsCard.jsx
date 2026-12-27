@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ChevronDown, History, RefreshCw } from "lucide-react";
+import { Button, CardBlock, Empty, Group, Picker, Pill, Row, Segmented, Spinner, Warn } from "../../../ui/index.js";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../../api/client.js";
 import { hasDesktopSession } from "../../api/authSession.js";
 import {
@@ -9,6 +10,11 @@ import {
   formatAiRecordTime,
 } from "../aiCenterState.js";
 import { useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+
+function recordTone(tone) {
+  if (tone === "ok" || tone === "warn" || tone === "bad") return tone;
+  return "neutral";
+}
 
 /**
  * AI 中心 · 「AI 任务记录」（r109 二期）：
@@ -113,126 +119,137 @@ export function AiTaskRecordsCard() {
     || (effectiveTab === "approvals" && desktopAvailable && Boolean(approvalsError))
     || (effectiveTab === "all" && (Boolean(workflowError) || (desktopAvailable && Boolean(approvalsError))));
 
+  const anchor = useRef(null);
+  const [open, setOpen] = useState(false);
+  const tabs = AI_RECORD_TABS.filter((item) => item.id !== "approvals" || desktopAvailable);
+  const hasRecords = view.counts.all > 0;
+  const filtered = effectiveSource !== "all" || effectiveTab !== "all";
+  const currentSourceLabel = visibleSources.find((item) => item.id === effectiveSource)?.label || "全部来源";
+
   return (
-    <div className="voice-block ai-records-card" id="ai-task-records">
-      <div className="ai-records-toolbar">
-        <div className="ai-records-tabs" role="tablist" aria-label="记录类型筛选">
-          {AI_RECORD_TABS.map((item) => {
-            if (item.id === "approvals" && !desktopAvailable) return null;
-            const count = item.id === "all"
-              ? view.counts.all
-              : item.id === "workflows"
-                ? view.counts.workflows
-                : view.counts.approvals;
-            const active = effectiveTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`ai-records-tab-${item.id}`}
-                aria-selected={active}
-                className={`ob-chip${active ? " on" : ""}`}
-                onClick={() => setTab(item.id)}
+    <div className="m-advanced-stack" id="ai-task-records">
+      <Segmented
+        label="记录类型筛选"
+        value={effectiveTab}
+        onChange={setTab}
+        options={tabs.map(({ id, label }) => ({
+          value: id,
+          label: (
+            <span id={`ai-records-tab-${id}`}>
+              {label}
+              {hasRecords ? ` ${view.counts[id]}` : ""}
+            </span>
+          ),
+        }))}
+      />
+
+      <Group>
+        <Row
+          title="来源"
+          trailing={(
+            <div className="m-advanced-actions">
+              <Button
+                ref={anchor}
+                size="sm"
+                variant="sec"
+                id="ai-records-source"
+                aria-haspopup="dialog"
+                onClick={() => setOpen(true)}
               >
-                <span>{item.label}</span>
-                <span className="mono">{count}</span>
-              </button>
-            );
-          })}
-        </div>
+                <span>{currentSourceLabel}</span>
+                <ChevronDown aria-hidden="true" />
+              </Button>
+              <Button
+                size="sm"
+                variant="sec"
+                id="ai-records-refresh"
+                icon={<RefreshCw aria-hidden="true" />}
+                busy={loading}
+                onClick={() => void refresh()}
+              >
+                刷新
+              </Button>
+            </div>
+          )}
+        />
+        <Picker
+          open={open}
+          onClose={() => setOpen(false)}
+          anchorRef={anchor}
+          title="按 AI 来源筛选"
+          value={effectiveSource}
+          onSelect={setSource}
+          options={visibleSources.map((item) => ({ value: item.id, label: item.label }))}
+        />
+      </Group>
 
-        <div className="ai-records-controls">
-          <select
-            id="ai-records-source"
-            className="select-input ai-records-source-select"
-            value={effectiveSource}
-            onChange={(event) => setSource(event.target.value)}
-            aria-label="按 AI 来源筛选"
-          >
-            {visibleSources.map((item) => (
-              <option key={item.id} value={item.id}>{item.label}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            id="ai-records-refresh"
-            className="btn btn-ghost"
-            onClick={() => void refresh()}
-            disabled={loading}
-          >
-            <RefreshCw size={13} className={loading ? "spin" : ""} aria-hidden="true" />
-            <span>{loading ? "刷新中…" : "刷新"}</span>
-          </button>
-        </div>
-      </div>
+      {(hasRecords || !desktopAvailable) ? (
+        <p className="m-advanced-note" id="ai-records-meta">
+          {hasRecords ? "最近 50 条 AI 任务 · " : ""}
+          {view.approvalNote}
+        </p>
+      ) : null}
 
-      <div className="ai-records-meta" id="ai-records-meta">
-        <span>AI 任务：最近 {view.counts.workflows} 条（最多 50 条）</span>
-        <span>·</span>
-        <span>审批记录：{view.approvalNote}</span>
-        {view.counts.pendingApprovals > 0 ? (
-          <span className="ob-pill ob-pill--sm ob-pill--warn">
-            {view.counts.pendingApprovals} 项待审批（截至上次刷新，请到对应审批处处理）
-          </span>
-        ) : null}
-      </div>
+      {view.counts.pendingApprovals > 0 ? (
+        <Warn tone="warn">
+          {view.counts.pendingApprovals} 项待审批（截至上次刷新，请到对应审批处处理）
+        </Warn>
+      ) : null}
 
       {workflowError ? (
-        <div className="voice-hint voice-hint--bad" role="alert" id="ai-records-wf-error">
+        <Warn tone="error" id="ai-records-wf-error">
           读取 AI 任务失败：{workflowError}
-        </div>
+        </Warn>
       ) : null}
+
       {desktopAvailable && approvalsError ? (
-        <div className="voice-hint voice-hint--bad" role="alert" id="ai-records-apr-error">
+        <Warn tone="error" id="ai-records-apr-error">
           读取审批记录失败：{approvalsError}
-        </div>
+        </Warn>
       ) : null}
 
       {!loadedOnce && loading ? (
-        <div className="ai-records-empty">正在读取最近的 AI 任务与审批记录…</div>
+        <Group>
+          <CardBlock>
+            <Spinner label="正在读取最近的 AI 任务与审批记录…" />
+          </CardBlock>
+        </Group>
       ) : view.items.length === 0 ? (
-        activeTabFailed ? null : (
-          <div className="ai-records-empty" id="ai-records-empty">
-            {effectiveSource !== "all" || effectiveTab !== "all"
-              ? "当前筛选条件下没有记录，可切回「全部来源」查看。"
-              : "还没有 AI 生成的任务或审批记录。通过小智或接入点下发任务后会显示在这里。"}
-          </div>
-        )
+        !activeTabFailed ? (
+          <Group>
+            <Empty
+              id="ai-records-empty"
+              icon={<History />}
+              title={filtered ? "没有符合条件的记录" : "还没有记录"}
+              detail={filtered ? "切回全部来源或全部类型查看。" : "通过小智或接入点下发任务后，记录会显示在这里。"}
+            />
+          </Group>
+        ) : null
       ) : (
-        <ul className="ai-records-list" id="ai-records-list">
+        <Group id="ai-records-list">
           {view.items.map((row) => (
-            <li key={row.id} className={`ai-record-row is-${row.recordType}`} data-record-type={row.recordType} data-source={row.source}>
-              <div className="ai-record-main">
-                <div className="ai-record-head">
-                  <span className="ai-record-type">{row.typeLabel}</span>
-                  <span className="ai-record-source">{row.sourceLabel}</span>
-                  <span className={`ob-pill ob-pill--sm ob-pill--${row.status.tone}`}>
-                    {row.status.label}
-                  </span>
-                  <span className="ai-record-time mono">{formatAiRecordTime(row.timestamp)}</span>
-                </div>
-                <div className="ai-record-title">{row.title}</div>
-                {row.materialText || row.targetLabel ? (
-                  <div className="ai-record-sub">
-                    {row.materialText ? <span>{row.materialText}</span> : null}
-                    {row.targetLabel ? <span>目标：{row.targetLabel}</span> : null}
-                    <span className="mono">{row.rawId}</span>
-                  </div>
-                ) : (
-                  <div className="ai-record-sub">
-                    <span className="mono">{row.rawId}</span>
-                  </div>
-                )}
-                {row.detailNote ? (
-                  <div className={`ai-record-note${row.status.tone === "bad" ? " is-bad" : ""}`}>
-                    {row.detailNote}
-                  </div>
-                ) : null}
-              </div>
-            </li>
+            <Row
+              key={row.id}
+              data-record-type={row.recordType}
+              data-source={row.source}
+              title={row.title}
+              trailing={<Pill tone={recordTone(row.status.tone)}>{row.status.label}</Pill>}
+              subtitle={(
+                <>
+                  {row.typeLabel} · {row.sourceLabel} · {formatAiRecordTime(row.timestamp)}
+                  <br />
+                  {[row.materialText, row.targetLabel && `目标：${row.targetLabel}`, row.rawId].filter(Boolean).join(" · ")}
+                  {row.detailNote ? (
+                    <span className={row.status.tone === "bad" ? "m-advanced-alert" : undefined}>
+                      <br />
+                      {row.detailNote}
+                    </span>
+                  ) : null}
+                </>
+              )}
+            />
           ))}
-        </ul>
+        </Group>
       )}
     </div>
   );

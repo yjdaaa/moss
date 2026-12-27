@@ -828,7 +828,7 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
     },
   );
 
-  // 行为与接线测试：useTwinToolpath（原 TwinPage.loadWorkflowToolpath）验证二进制优先、文本回退、序号守卫与原子提交
+  // 行为与接线测试：useTwinToolpath（原 DeviceTwin.loadWorkflowToolpath）验证二进制优先、文本回退、序号守卫与原子提交
   const { loadTwinToolpathSource } = await ssrServer.ssrLoadModule("/src/features/twin/useTwinToolpath.js");
   const sampleGcode = "G21 G90\nG0 X0 Y0\nM3 S500\nG1 X20 Y0 F1200\nM5 S0\n";
   const fakeDecoded = {
@@ -865,14 +865,14 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
   assert.equal(fallbackRes.loaded.gcodeText, sampleGcode);
   assert.ok(fallbackRes.loaded.prebuiltToolpath, "文本回退路径须与 workflow 原子产出已解析刀路");
 
-  const twin = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
+  const twin = readPageSource("features/twin/DeviceTwin.jsx");
   const hookSrc = readFileSync(path.join(srcRoot, "features/twin/useTwinToolpath.js"), "utf8");
-  assert.match(twin, /useTwinToolpath\(/, "TwinPage 须通过 useTwinToolpath 加载刀路");
+  assert.match(twin, /useTwinToolpath\(/, "DeviceTwin 须通过 useTwinToolpath 加载刀路");
   assert.match(hookSrc, /seq !== loadSeqRef\.current/, "旧任务刀路响应不得覆盖新选中的任务");
 });
 
 test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送先确认，急停路径不加确认", async () => {
-  for (const file of ["pages/TwinPage.jsx", "features/materials/useTestBurn.js", "jobs/useTrackedJob.js", "app/AppShell.jsx"]) {
+  for (const file of ["features/twin/DeviceTwin.jsx", "features/materials/useTestBurn.js", "jobs/useTrackedJob.js", "app/AppShell.jsx"]) {
     assert.match(readPageSource(file), /pressEstop/, `${file} 必须调共用的急停入口`);
   }
 
@@ -1182,7 +1182,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   const speakerCard = readFileSync(path.join(srcRoot, "features/voice/VoiceSpeakerCard.jsx"), "utf8");
   assert.match(speakerCard, /disabled=\{busy\|\|!activeTarget/, "声纹采集按钮须校验有效在线会话，防设备重连后假亮静默");
 
-  const cameraPage = readFileSync(path.join(srcRoot, "pages/CameraPage.jsx"), "utf8");
+  const cameraPage = readFileSync(path.join(srcRoot, "features/camera/CameraViewport.jsx"), "utf8");
   assert.match(cameraPage, /prefers-reduced-motion:\s*reduce/, "系统开启减弱动画时须单层替换画面，避免旧帧残留 DOM");
 
   // 1. SSR 行为测试：TwinStage3D 实机遥测 MPos/WPos 坐标不得二次叠加虚拟木牌偏置与缩放，离线推演才叠加
@@ -1707,14 +1707,14 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     },
   );
 
-  // 结构不变量：TwinPage 周期遥测轮询与 5 个语音卡的 useEffect 轮询防重入/防乱序守卫（依赖定时器与 visibilitychange 挂载周期）
-  const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
+  // 结构不变量：DeviceTwin 周期遥测轮询与 5 个语音卡的 useEffect 轮询防重入/防乱序守卫（依赖定时器与 visibilitychange 挂载周期）
+  const twinSrc = readPageSource("features/twin/DeviceTwin.jsx");
   assert.equal((twinSrc.match(/telemetryInFlightRef\.current = false;/g) || []).length >= 3, true);
   assert.match(twinSrc, /if \(telemetryInFlightRef\.current\)\s*\{\s*if \(!cancelled && !document\.hidden\)/);
   assert.match(
     twinSrc,
     /const committed = await loadWorkflowToolpath\(firstWithGcode\);\s*if \(committed && \(firstWithGcode\.status === "sending" \|\| firstWithGcode\.send_result\?\.running\)\) \{\s*setDriveMode\("job"\);\s*\}/,
-    "TwinPage 仅在最近任务刀路通过序号守卫并成功提交时才切入 job 模式",
+    "DeviceTwin 仅在最近任务刀路通过序号守卫并成功提交时才切入 job 模式",
   );
 
   for (const rel of [

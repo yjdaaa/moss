@@ -2282,7 +2282,7 @@ try {
     const putsBeforeScopeGuard = slotPutPayloads.length;
 
     await voiceTtsPage.locator("#fixture-open-close").click();
-    const closeDialog = voiceTtsPage.locator(".close-confirm-box");
+    const closeDialog = voiceTtsPage.locator("#close-confirm");
     await closeDialog.waitFor({ state: "visible" });
     await voiceTtsPage.keyboard.press("Escape");
     await closeDialog.waitFor({ state: "detached" });

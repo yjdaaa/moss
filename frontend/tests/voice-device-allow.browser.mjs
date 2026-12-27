@@ -144,7 +144,7 @@ try {
     const confirmEl = document.getElementById("voice-device-allow-confirm");
     const laterEl = document.getElementById("voice-device-allow-later");
     const inputEl = document.getElementById("voice-device-allow-name");
-    const bodyEl = document.querySelector("#voice-device-allow-modal .mat-modal-body");
+    const bodyEl = document.querySelector("#voice-device-allow-modal .m-sheet-body");
     const bodyStyle = getComputedStyle(bodyEl);
     const bodyContentWidth =
       bodyEl.clientWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight);
@@ -152,7 +152,7 @@ try {
     const verifyEl = document.getElementById("voice-device-allow-verify-tip");
     return {
       rejectBg: getComputedStyle(rejectEl).backgroundColor,
-      rejectHasDanger: rejectEl.classList.contains("btn-danger"),
+      rejectHasDanger: rejectEl.matches(".btn-danger, .m-btn-danger"),
       confirmRight: confirmEl.getBoundingClientRect().right,
       rejectRight: rejectEl.getBoundingClientRect().right,
       laterRight: laterEl.getBoundingClientRect().right,
@@ -191,7 +191,7 @@ try {
     const closeBtn = document.getElementById("voice-device-allow-close");
     const titleEl = document.getElementById("voice-device-allow-title");
     const inputEl = document.getElementById("voice-device-allow-name");
-    const bodyEl = document.querySelector("#voice-device-allow-modal .mat-modal-body");
+    const bodyEl = document.querySelector("#voice-device-allow-modal .m-sheet-body");
     const bodyStyle = getComputedStyle(bodyEl);
     const bodyContentWidth =
       bodyEl.clientWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight);

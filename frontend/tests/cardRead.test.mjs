@@ -459,20 +459,23 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     } = await server.ssrLoadModule("/src/features/materials/CardReadCard.jsx");
 
     // 1) AI 中心页：拍照读卡卡片排在综合测试卡卡片下面，空态提示先烧一张综合测试卡
-    const pageHtml = renderToStaticMarkup(
-      React.createElement(AiCenterPage, {
+    const renderTool = (tool) => renderToStaticMarkup(
+      React.createElement(AiCenterPage, { tool,
         voiceEnabled: false,
         connectionStatus: { connected: false },
         onOpenConnection: () => {},
         onNavigate: () => {},
       }),
     );
+    const pageHtml = renderTool("read");
+    const listHtml = renderTool("");
     assert.match(pageHtml, /id="ai-card-read"/);
+    assert.match(listHtml, /advanced-card/);
     assert.ok(
-      pageHtml.indexOf('id="ai-test-card"') < pageHtml.indexOf('id="ai-card-read"'),
+      listHtml.indexOf("advanced-card") < listHtml.indexOf("advanced-read"),
       "拍照读卡卡片必须排在综合测试卡卡片下面",
     );
-    assert.match(pageHtml, /id="ai-card-read-empty"[\s\S]*?先在上方烧一张综合测试卡/);
+    assert.match(pageHtml, /<button[^>]*id="ai-card-read-empty"[\s\S]*?先烧一张综合测试卡[\s\S]*?去综合测试卡/);
     assert.doesNotMatch(pageHtml, /id="ai-card-read-go-lab"/);
 
     // 2) 控制区：有服务端列表时显示选卡下拉、刷新按钮、选照片（桌面不带 capture、触屏带 capture）和拍摄小贴士
@@ -541,8 +544,8 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
       }),
     );
     assert.match(savableHtml, /id="ai-card-read-rectified-img"/);
-    assert.match(savableHtml, /ai-card-read-box--raster/);
-    assert.match(savableHtml, /ai-card-read-box--photo/);
+    assert.match(savableHtml, /data-kind="raster"/);
+    assert.match(savableHtml, /data-kind="photo"/);
     assert.match(savableHtml, /id="ai-card-read-raster-line"[^>]*>功率 40% · 速度 1400 mm\/min · 1 遍（深浅 0\.74）</);
     assert.match(savableHtml, /id="ai-card-read-photo-line"[^>]*>功率 50% · 速度 1100 mm\/min · 1 遍（深浅 0\.86） · 中间调 1\.18</);
     assert.match(savableHtml, /id="ai-card-read-warnings"/);
@@ -587,8 +590,8 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
       }),
     );
     assert.doesNotMatch(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*checked=""/);
-    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*disabled=""/);
-    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-btn"[^>]*disabled=""/);
+    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-photo"/);
+    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-btn"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-btn"/);
     assert.match(missingPhotoUncheckedHtml, /请至少勾选一项要保存的参数/);
 
     const neitherRecHtml = renderToStaticMarkup(
@@ -602,7 +605,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
         savePhoto: true,
       }),
     );
-    assert.match(neitherRecHtml, /id="ai-card-read-save-btn"[^>]*disabled=""/);
+    assert.match(neitherRecHtml, /id="ai-card-read-save-btn"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-btn"/);
     assert.match(neitherRecHtml, /请先在上方深浅表点选一格作为推荐/);
 
     // 保存进行中须锁定选卡、刷新与重选照片控件，防止切卡串写保存反馈（2026-12-15）
@@ -615,9 +618,9 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
         savingBusy: true,
       }),
     );
-    assert.match(savingLockedHtml, /id="ai-card-read-select"[^>]*disabled=""/);
-    assert.match(savingLockedHtml, /id="ai-card-read-refresh"[^>]*disabled=""/);
-    assert.match(savingLockedHtml, /id="ai-card-read-file"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /disabled=""[^>]*id="ai-card-read-select"|id="ai-card-read-select"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /disabled=""[^>]*id="ai-card-read-refresh"|id="ai-card-read-refresh"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /id="ai-card-read-file"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-file"/);
 
     const readOnlyHtml = renderToStaticMarkup(
       React.createElement(CardReadResultView, {
