@@ -335,6 +335,20 @@ export function AppShell() {
   const isDesktopWritable =
     hasDesktopSession() && !isReadOnlyReferenceClient() && dryRunStatus?.can_edit_operator_settings !== false;
 
+  const homeHaltSuppressKeys = useMemo(() => {
+    if (resolvedRoute.page !== "home" || run.expanded) return [];
+    const primary = homeData.banners?.primary;
+    if (primary?.kind !== "halt") return [];
+    const keys = [];
+    for (const job of activeJobs) {
+      if (!job?.stateUnknown) continue;
+      const primaryKey = job.workflowId || job.jobId;
+      if (primaryKey) keys.push(`job-abnormal:${primaryKey}`);
+      if (job.jobId && job.jobId !== primaryKey) keys.push(`job-abnormal:${job.jobId}`);
+    }
+    return keys;
+  }, [resolvedRoute.page, run.expanded, homeData.banners?.primary, activeJobs]);
+
   const alerts = useAlertNavigation({
     currentPath,
     mainRef,
@@ -344,6 +358,7 @@ export function AppShell() {
     openApprovals,
     setDrawAiSlotJump,
     approvalOpen,
+    suppressKeys: homeHaltSuppressKeys,
     approvalSig: sys.hints.pendingApprovalSig,
     activeJobs,
     manualAirOffAlerts: activeJobsState.airAlerts,

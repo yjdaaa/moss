@@ -39,6 +39,7 @@ export function useAlertNavigation({
   openApprovals,
   setDrawAiSlotJump,
   approvalOpen,
+  suppressKeys = [],
   approvalSig,
   activeJobs,
   manualAirOffAlerts,
@@ -118,9 +119,13 @@ export function useAlertNavigation({
     onNavigate: go,
   });
 
-  // 审批卡已经打开时，“有请求等待批准”的提示就是多余的，先收起；关掉审批卡后若仍有待批准会重新显示
+  // 审批卡已打开或首页横幅已在就地展示同一急停/停机未确认提醒时，收起重复提示条
+  const hideKeys = [
+    ...(approvalOpen ? ["approvals"] : []),
+    ...(Array.isArray(suppressKeys) ? suppressKeys : []),
+  ];
   const { shown: shownAlerts, more: moreAlerts } = visibleAlerts(alertStack, {
-    hideKeys: approvalOpen ? ["approvals"] : [],
+    hideKeys,
   });
 
   const onAction = useCallback(

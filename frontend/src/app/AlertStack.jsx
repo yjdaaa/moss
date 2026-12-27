@@ -80,6 +80,7 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
             <div className="m-notice-actions">
               {item.actionLabel && onAction ? (
                 <Button
+                  size="sm"
                   data-testid="alert-action"
                   id={item.category === "manual-air-off" ? "alert-manual-air-off-ack" : undefined}
                   onClick={() => onAction(item)}
@@ -89,6 +90,8 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
               ) : null}
               {!item.requireAck ? (
                 <IconButton
+                  shape="square"
+                  size="sm"
                   data-testid="alert-close"
                   label={`关闭提示：${item.title}`}
                   title="关闭（焦点在这条提示里时按 Esc）"
