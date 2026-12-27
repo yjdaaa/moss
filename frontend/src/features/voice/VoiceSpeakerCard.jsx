@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, CardBlock, Check, Field, Group, LinkButton, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
@@ -146,12 +147,22 @@ export default function VoiceSpeakerCard({ active = true }) {
       <Group>
         <CardBlock className="m-vc-stack">
           <div className="m-vc-head">
-            <h2>声纹登记</h2>
-            <p className="m-vc-muted">声纹只用来区分是谁在说话，让每个人的记忆各记各的；不能授权加工或家居动作，开启前不会生效。</p>
+            <h2 className="m-vc-subhead">声纹登记</h2>
+            <p className="m-vc-muted" id="voice-speaker-prereq">
+              声纹只用来区分是谁在说话，不能授权加工或家居动作；开启“按人记忆”需先打开“让小智记住我的习惯”、登记 2 人以上并标定。
+            </p>
           </div>
-          <p className="m-vc-muted" id="voice-speaker-prereq">
-            开启“按人记忆”前需要：① 在「记忆」里打开“让小智记住我的习惯”；② 登记 2 人以上并完成标定；③ 已在“模型 → 本地模型”下载 CampPlus 声纹模型。每人说三段不同句子，避开多人同时说话与噪声；删除声纹会一并删除其个人摘要。
-          </p>
+          <details className="m-vc-fold m-vc-fold-flat">
+            <summary>
+              <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+              <span>了解更多</span>
+            </summary>
+            <div className="m-vc-fold-body">
+              <p className="m-vc-muted">
+                开启前还需在“模型 → 本地模型”下载 CampPlus 声纹模型。每人说三段不同句子，避开多人同时说话与噪声；删除声纹会一并删除其个人摘要，开启前不会生效。
+              </p>
+            </div>
+          </details>
           {needMemory ? (
             <Warn
               id="voice-speaker-memory-needed"

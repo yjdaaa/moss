@@ -1,4 +1,5 @@
 import React from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, Field } from "../../../ui/index.js";
 import {
   allowedImageDialectsForProtocol,
@@ -120,7 +121,10 @@ export function SlotExtrasSection({
           </div>
           {allowedDialects.length > 1 ? (
             <details className="m-ai-advanced" data-image-dialect-details="true">
-              <summary>高级：出图方式</summary>
+              <summary>
+                <ChevronRight size={14} className="m-ai-fold-chev" aria-hidden="true" />
+                <span>高级：出图方式</span>
+              </summary>
               <label className="m-ai-field-label">
                 <span>接口方言</span>
                 <select

@@ -16,6 +16,7 @@ import {
   closeKeyManagerDrawer,
   useKeyManagerDrawerState,
 } from "../aiRegistryStore.js";
+import { usePhoneLayout } from "../../lib/phoneLayout.js";
 import { VendorConnectFlow } from "./VendorConnectFlow.jsx";
 import { KeyManagerProviderCard } from "./KeyManagerProviderCard.jsx";
 import { KeyManagerCatalogFooter } from "./KeyManagerCatalogFooter.jsx";
@@ -30,6 +31,7 @@ function KeyManagerDrawerBody({
   onJumpToSlot,
   onChanged,
 }) {
+  const phone = usePhoneLayout();
   const km = useKeyManager({ disabled, openAdd, onChanged });
   const closeBtnRef = useRef(null);
 
@@ -55,7 +57,7 @@ function KeyManagerDrawerBody({
     >
       返回
     </LinkButton>
-  ) : (
+  ) : phone ? null : (
     <span className="m-ai-note m-ai-km-count">
       {km.providers.length > 0
         ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥`
@@ -63,20 +65,22 @@ function KeyManagerDrawerBody({
     </span>
   );
 
+  const openAddProvider = () => {
+    km.setAddMode(true);
+    km.setErrorMsg("");
+    km.setStatusMsg("");
+  };
+
   const headerRight = (
     <>
-      {!km.effectiveAddMode && !km.isReadonly ? (
+      {!phone && !km.effectiveAddMode && !km.isReadonly ? (
         <Button
           variant="pri"
           size="sm"
           icon={<Plus size={14} aria-hidden="true" />}
           data-km-add-btn="true"
           disabled={Boolean(km.busyTag)}
-          onClick={() => {
-            km.setAddMode(true);
-            km.setErrorMsg("");
-            km.setStatusMsg("");
-          }}
+          onClick={openAddProvider}
         >
           添加服务商
         </Button>
@@ -161,10 +165,26 @@ function KeyManagerDrawerBody({
         />
       ) : (
         <>
+          {phone ? (
+            <div className="m-ai-km-phone-top">
+              <span className="m-ai-note m-ai-km-count-phone">
+                {km.providers.length > 0 ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥` : "暂未接入"}
+              </span>
+              {!km.isReadonly ? (
+                <Button
+                  variant="pri"
+                  size="sm"
+                  icon={<Plus size={14} aria-hidden="true" />}
+                  data-km-add-btn="true"
+                  disabled={Boolean(km.busyTag)}
+                  onClick={openAddProvider}
+                >
+                  添加服务商
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <p className="m-ai-note">
-            <span className="m-ai-km-count-phone">
-              {km.providers.length > 0 ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥 · ` : "暂未接入 · "}
-            </span>
             在这里统一维护全部密钥与模型能力；改动后语音中心、创作画板和加工反馈立即同步。
           </p>
 

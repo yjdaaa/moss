@@ -4,37 +4,7 @@
    - 兼顾浅色、电脑深色与手机深色；手机端按钮 ≥44px 且无横向溢出。
    ============================================================ */
 
-/* 过渡期：在 VoiceHome 的 .m-legacy 壳内透出当前深浅主题，保证未搬离卡片也同步可读 */
-.m-legacy:has(#voice-builtin-mix-bar),
-.m-legacy:has(> .ob-page > .m-ai-jev-root) {
-  background: var(--m-bg);
-  color: var(--m-ink);
-  color-scheme: light;
-  --ob-bg: var(--m-bg);
-  --ob-ink: var(--m-ink);
-  --ob-ink-2: var(--m-ink-2);
-  --ob-ink-3: var(--m-muted);
-  --ob-panel: var(--m-surface);
-  --ob-panel-2: var(--m-surface);
-  --ob-well: var(--m-surface-2);
-  --ob-raise: var(--m-fill);
-  --ob-raise-2: var(--m-fill-2);
-  --ob-line: var(--m-line);
-  --ob-line-2: var(--m-line-2);
-  --ob-accent: var(--m-acc);
-  --ob-accent-2: var(--m-acc);
-  --ob-accent-bg: var(--m-sel);
-  --ob-green: var(--m-green-ink);
-  --ob-amber: var(--m-amber-ink);
-  --ob-red: var(--m-red-ink);
-}
-
-html[data-theme="dark"] .m-legacy:has(#voice-builtin-mix-bar),
-html[data-theme="dark"] .m-legacy:has(> .ob-page > .m-ai-jev-root) {
-  color-scheme: dark;
-}
-
-#voice-builtin-models-panel > .voice-section-h,
+/* 过渡期旧规则已清退，所有小智模型与声音克隆样式直用 --m-* 令牌 */
 .m-vm-section-h {
   margin: 10px 4px 0;
   font-size: var(--m-fs-13);
@@ -43,49 +13,27 @@ html[data-theme="dark"] .m-legacy:has(> .ob-page > .m-ai-jev-root) {
   letter-spacing: 0;
 }
 
-#voice-builtin-models-panel > .voice-section-h::before {
-  display: none;
+.m-vm-group-h {
+  margin-top: 8px;
+  padding-bottom: 0;
 }
 
-#voice-builtin-models-panel > .voice-group {
-  background: var(--m-surface);
-  border: 0;
-  border-radius: var(--m-r-card);
-  box-shadow: inset 0 0 0 0.5px var(--m-line), var(--m-card-sh);
+.m-vm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
 }
 
-#voice-builtin-models-panel > .voice-group .voice-group-title {
-  color: var(--m-ink);
-  font-weight: 600;
+.m-vm-savebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-/* 隔离旧 02-controls.css 对 .m-legacy 内 input / textarea / select 的 !important 覆盖 */
-.m-legacy .m-field-box > input.m-field-input,
-.m-legacy .m-field-box > textarea.m-field-input {
-  background: transparent !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  padding: 0 !important;
-  color: var(--m-ink) !important;
-}
-
-.m-legacy select.m-vm-select,
-.m-legacy select.m-vm-select:hover:not(:disabled),
-.m-legacy select.m-vm-select[data-ob-open="true"] {
-  appearance: auto !important;
-  -webkit-appearance: auto !important;
-  background-color: var(--m-surface) !important;
-  background-image: none !important;
-  border: 0 !important;
-  border-radius: var(--m-r-ctl);
-  box-shadow: inset 0 0 0 1px var(--m-line-2) !important;
-  color: var(--m-ink) !important;
-  padding: 6px 10px !important;
-}
-
-.m-legacy select.m-vm-select:focus-visible {
-  box-shadow: 0 0 0 2px var(--m-acc) !important;
+.m-vm-progress-gap {
+  margin-top: 6px;
 }
 
 .m-vm-inline {
@@ -328,26 +276,25 @@ html.is-phone .m-vm-select {
 .m-vm-flow-list {
   display: flex;
   flex-direction: column;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
-  overflow: hidden;
+  margin: 0 -16px;
+  border-top: 1px solid var(--m-line);
 }
 
 .m-vm-flow-row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) minmax(180px, 1.3fr);
+  grid-template-columns: minmax(156px, 0.92fr) minmax(0, 1.35fr);
   align-items: center;
   gap: 8px 12px;
-  padding: 10px 12px;
+  padding: 10px 16px;
   min-height: 48px;
 }
 
 .m-vm-flow-row + .m-vm-flow-row::before {
   content: "";
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 16px;
+  right: 0;
   top: 0;
   height: 1px;
   background: var(--m-line);
@@ -420,13 +367,14 @@ html.is-phone .m-vm-select {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
-  padding: 8px 10px;
+  padding: 9px 12px;
   border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
+  background: transparent;
   box-shadow: inset 0 0 0 1px var(--m-line);
 }
 
 .m-vm-pick-row.is-selected {
+  background: var(--m-sel);
   box-shadow: inset 0 0 0 1.5px var(--m-green);
 }
 
@@ -505,9 +453,8 @@ html.is-phone .m-vm-select {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
+  padding-top: 12px;
+  border-top: 1px solid var(--m-line);
 }
 
 .m-vm-jev-block {
@@ -521,11 +468,11 @@ html.is-phone .m-vm-select {
   border-top: 1px solid var(--m-line);
 }
 
-/* ---------- 一键套用方案（大卡片 + 本机组合折叠） ---------- */
+/* ---------- 一键套用方案（紧凑 3 卡 + 本机组合折叠，单层无套灰卡） ---------- */
 .m-vm-scheme-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .m-vm-scheme-head {
@@ -544,10 +491,10 @@ html.is-phone .m-vm-select {
 .m-vm-scheme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 640px) {
   .m-vm-scheme-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -560,8 +507,13 @@ html.is-phone .m-vm-select {
   gap: 8px;
   padding: 12px 14px;
   border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
+  background: transparent;
   box-shadow: inset 0 0 0 1px var(--m-line);
+}
+
+.m-vm-scheme-card.m-vm-scheme-quick {
+  gap: 6px;
+  padding: 10px 12px;
 }
 
 .m-vm-scheme-card.is-active {
@@ -569,33 +521,50 @@ html.is-phone .m-vm-select {
   box-shadow: inset 0 0 0 1.5px var(--m-acc);
 }
 
+.m-vm-scheme-quick-head,
 .m-vm-scheme-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.m-vm-scheme-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .m-vm-scheme-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: var(--m-fs-14);
   font-weight: 600;
   color: var(--m-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .m-vm-scheme-desc {
   font-size: var(--m-fs-12);
   color: var(--m-muted);
-  line-height: 1.45;
+  line-height: 1.4;
+}
+
+.m-vm-scheme-desc.is-single {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .m-vm-scheme-local-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  padding: 10px 12px 12px;
+  padding: 10px 0 4px;
 }
 
 @media (max-width: 680px) {
@@ -632,11 +601,12 @@ html.is-phone .m-vm-select {
   font-weight: 600;
 }
 
-/* ---------- 原生 details 折叠（方案、可下载模型、测试统计、Colab） ---------- */
+/* ---------- 原生 details 折叠（方案、可下载模型、测试统计、Colab，单层细线分隔） ---------- */
 .m-vm-details {
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  box-shadow: inset 0 0 0 1px var(--m-line);
+  border-top: 1px solid var(--m-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -644,22 +614,45 @@ html.is-phone .m-vm-select {
   list-style: none;
   cursor: pointer;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 8px 14px;
+  min-height: 40px;
+  padding: 8px 2px;
   font-size: var(--m-fs-14);
   font-weight: 500;
   color: var(--m-ink);
   user-select: none;
 }
 
+.m-vm-summary-title {
+  flex: none;
+  white-space: nowrap;
+}
+
+.m-vm-summary-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .m-vm-details > summary {
+    flex-wrap: wrap;
+  }
+
+  .m-vm-summary-title {
+    white-space: normal;
+  }
+}
+
 .m-vm-details > summary::-webkit-details-marker {
   display: none;
 }
 
-.m-vm-details[open] .m-vm-details-chev {
+.m-vm-details[open] > summary .m-vm-details-chev {
   transform: rotate(90deg);
 }
 
@@ -673,7 +666,7 @@ html.is-phone .m-vm-select {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 4px 14px 14px;
+  padding: 4px 0 8px;
 }
 
 /* ---------- 表格（测试统计、本地模型列表） ---------- */
@@ -726,7 +719,7 @@ html.is-phone .m-vm-select {
     gap: 6px 10px;
     padding: 10px 12px;
     border-radius: var(--m-r-ctl);
-    background: var(--m-surface-2);
+    background: transparent;
     box-shadow: inset 0 0 0 1px var(--m-line);
   }
 
@@ -760,11 +753,20 @@ html.is-phone .m-vm-select {
   gap: 6px;
   font-size: var(--m-fs-14);
   font-weight: 600;
-  color: var(--m-acc);
+  color: var(--m-ink);
   text-align: left;
 }
 
-.m-vm-model-trigger:hover {
+.m-vm-voice-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  color: var(--m-acc);
+}
+
+.m-vm-model-trigger:hover .m-vm-voice-link {
   text-decoration: underline;
 }
 
@@ -837,9 +839,10 @@ html[data-theme="dark"]:not(.is-phone) .m-vm-disk-seg-jev { background: var(--m-
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
-  padding: 10px 12px;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
+  padding: 10px 0;
+  border-top: 1px solid var(--m-line);
+  border-bottom: 1px solid var(--m-line);
+  background: transparent;
 }
 
 .m-vm-flat-section {
@@ -854,9 +857,9 @@ html[data-theme="dark"]:not(.is-phone) .m-vm-disk-seg-jev { background: var(--m-
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
+  padding-top: 12px;
+  border-top: 1px solid var(--m-line);
+  background: transparent;
   font-size: var(--m-fs-13);
 }
 
@@ -893,9 +896,9 @@ html[data-theme="dark"]:not(.is-phone) .m-vm-disk-seg-jev { background: var(--m-
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
+  padding-top: 10px;
+  border-top: 1px solid var(--m-line);
+  background: transparent;
 }
 
 .m-vm-preview-bar audio {

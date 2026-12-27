@@ -40,23 +40,27 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                 ? "补配置并使用"
                 : info.missingLocal.length > 0
                   ? `下载 ${formatBytes(info.missingBytes)}`
-                  : "使用这套方案";
+                  : "套用方案";
           return (
             <div
               key={preset.id}
               id={`voice-scheme-quick-${preset.id}`}
-              className={`m-vm-scheme-card${info.active ? " is-active" : ""}`}
+              className={`m-vm-scheme-card m-vm-scheme-quick${info.active ? " is-active" : ""}`}
+              title={preset.summary}
             >
-              <div className="m-vm-scheme-top">
+              <div className="m-vm-scheme-quick-head">
                 <span className="m-vm-scheme-title">
                   <Icon size={14} className="m-acc" aria-hidden="true" />
                   <b>{preset.title}</b>
                 </span>
+              </div>
+              <div className="m-vm-scheme-desc is-single">{preset.shortDesc || preset.summary}</div>
+              <div className="m-vm-scheme-foot">
                 {info.active ? (
                   <span className="m-vm-tag is-ok">{selectedSourceLabel({ idle: Boolean(voiceIdleReason(status)) })}</span>
                 ) : (
                   <Button
-                    variant={info.missingSlots.length > 0 ? "sec" : "pri"}
+                    variant={preset.id === "balanced" && info.missingSlots.length === 0 ? "pri" : "sec"}
                     size="sm"
                     icon={info.missingLocal.length > 0 && info.missingSlots.length === 0 ? <Download size={12} aria-hidden="true" /> : null}
                     id={`voice-scheme-quick-apply-${preset.id}`}
@@ -67,7 +71,6 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                   </Button>
                 )}
               </div>
-              <div className="m-vm-scheme-desc">{preset.summary}</div>
             </div>
           );
         })}
@@ -120,12 +123,12 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
         </Warn>
       ) : null}
 
-      <details className="m-vm-details" id="voice-scheme-local-fold">
+      <details className="m-vm-details m-vm-scheme-local-fold" id="voice-scheme-local-fold">
         <summary>
           <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
-          <span>只换本机的判停、识别和合成（4 套）</span>
+          <span className="m-vm-summary-title">只换本机的判停、识别和合成（4 套）</span>
           {activeLocalScheme ? <span className="m-vm-tag is-ok">{activeLocalScheme.title}</span> : null}
-          <span className="m-vm-muted">沿用当前大模型，支持一键下载缺失模型与实测耗时</span>
+          <span className="m-vm-muted m-vm-summary-hint">沿用当前大模型，支持一键下载与实测耗时</span>
         </summary>
         <div className="m-vm-scheme-local-grid">
           {VOICE_SCHEME_CARDS.map((scheme, idx) => {
@@ -171,7 +174,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                 ) : null}
                 <div className="m-vm-actions">
                   <Button
-                    variant={view.primaryButton.state === "active" ? "ghost" : "pri"}
+                    variant={view.primaryButton.state === "active" ? "ghost" : "sec"}
                     size="sm"
                     id={`voice-scheme-apply-${view.id}`}
                     disabled={view.primaryButton.disabled}
@@ -180,7 +183,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                     {view.primaryButton.label}
                   </Button>
                   <Button
-                    variant="sec"
+                    variant="ghost"
                     size="sm"
                     id={`voice-scheme-test-${view.id}`}
                     disabled={view.testButton.disabled}

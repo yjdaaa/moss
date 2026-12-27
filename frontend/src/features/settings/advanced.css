@@ -185,3 +185,42 @@ html.is-phone .m-advanced-actions .m-btn {
 html.is-phone .m-advanced-sheet-foot .m-btn {
   min-height: 44px;
 }
+
+.m-settings-sub-gap {
+  margin-top: 18px;
+}
+
+/* 设置页嵌入未迁完的本机分区（PhoneLinkSection / ExportSettingsSection）时跟随当前主题，不用 .m-legacy 深色壳 */
+.m-settings-compat {
+  margin-bottom: 18px;
+  --ob-bg: var(--m-bg);
+  --ob-ink: var(--m-ink);
+  --ob-ink-2: var(--m-ink-2);
+  --ob-ink-3: var(--m-muted);
+  --ob-panel: var(--m-surface);
+  --ob-panel-2: var(--m-surface);
+  --ob-well: var(--m-surface-2);
+  --ob-raise: var(--m-fill);
+  --ob-raise-2: var(--m-fill-2);
+  --ob-line: var(--m-line);
+  --ob-line-2: var(--m-line-2);
+  --ob-accent: var(--m-acc);
+  --ob-accent-2: var(--m-acc);
+  --ob-accent-bg: var(--m-sel);
+  --ob-green: var(--m-green-ink);
+  --ob-amber: var(--m-amber-ink);
+  --ob-red: var(--m-red-ink);
+  --ink: var(--m-ink);
+  --ink-dim: var(--m-ink-2);
+  --ink-faint: var(--m-muted);
+  --green: var(--m-green-ink);
+  --gold: var(--m-amber-ink);
+}
+
+.m-settings-compat .ob-fold {
+  background: var(--m-surface);
+  border: 0;
+  border-radius: var(--m-r-card);
+  box-shadow: var(--m-card-sh);
+  padding: 14px 16px;
+}

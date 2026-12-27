@@ -219,14 +219,9 @@ function LocalTtsVoicesModalDialog({
                       <div className="m-vm-speaker-title">
                         <span className="m-mono m-vm-muted">#{sp.id}</span>
                         <b title={sp.code ? `音色代号：${sp.code}` : undefined}>{sp.name}</b>
-                        <span className={`m-vm-tag ${sp.gender === "female" ? "is-info" : ""}`}>
-                          {sp.gender_label}
+                        <span className="m-vm-muted">
+                          {[sp.gender_label, canFilterLang ? sp.lang_label : ""].filter(Boolean).join(" · ")}
                         </span>
-                        {canFilterLang ? (
-                          <span className={`m-vm-tag ${sp.recommended_for_zh ? "is-ok" : ""}`}>
-                            {sp.lang_label}
-                          </span>
-                        ) : null}
                         {!allCached && sp.cached ? (
                           <span className="m-vm-tag is-ok" title="试听语音已缓存在本机磁盘，点击秒播">
                             本机已缓存
@@ -235,7 +230,7 @@ function LocalTtsVoicesModalDialog({
                         {isActiveInMix ? (
                           <span className="m-vm-tag is-ok">当前启用</span>
                         ) : isCurrent ? (
-                          <span className="m-vm-tag is-info">当前本地默认</span>
+                          <span className="m-vm-tag is-info">本地默认</span>
                         ) : null}
                       </div>
                       {sp.sample_text && sp.sample_text !== langSampleByCode[sp.lang] ? (
@@ -259,7 +254,7 @@ function LocalTtsVoicesModalDialog({
 
                       {!installed && onDownloadAndEnable ? (
                         <Button
-                          variant="pri"
+                          variant="sec"
                           size="sm"
                           disabled={isWaitingThis}
                           onClick={() => onDownloadAndEnable(sp)}
@@ -269,7 +264,7 @@ function LocalTtsVoicesModalDialog({
                         </Button>
                       ) : onApplyVoice ? (
                         <Button
-                          variant={isActiveInMix ? "ghost" : "pri"}
+                          variant={isActiveInMix ? "ghost" : "sec"}
                           size="sm"
                           icon={isCurrent ? <Check size={13} aria-hidden="true" /> : null}
                           busy={isApplyingThis}

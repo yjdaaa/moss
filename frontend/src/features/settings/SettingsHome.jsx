@@ -502,7 +502,7 @@ export function SettingsHome({
         onBack={onBack}
         phone={phone}
       >
-        <div className="m-legacy m-legacy-embed">
+        <div className="m-settings-compat">
           <PhoneLinkSection canEdit={canEdit} onDraftChange={setPhonePinDirty} />
         </div>
         {!voiceEnabled ? (
@@ -551,7 +551,7 @@ export function SettingsHome({
           />
         </Group>
         {showJev && canEdit ? (
-          <div className="m-legacy m-legacy-embed">
+          <div className="m-settings-sub-gap">
             <JevSettingsSection frame="settings" />
           </div>
         ) : null}
@@ -567,7 +567,7 @@ export function SettingsHome({
         onBack={onBack}
         phone={phone}
       >
-        <div className="m-legacy m-legacy-embed">
+        <div className="m-settings-compat">
           <ExportSettingsSection />
         </div>
       </SubPageShell>

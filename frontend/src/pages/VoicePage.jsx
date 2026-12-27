@@ -86,8 +86,8 @@ export function VoicePage({ path, onBack, onNavigate, ...props }) {
   const go = (page, id) => onNavigate(`/device/voice${page ? "/" + page : ""}${id ? "?device=" + encodeURIComponent(id) : ""}`);
   const blocked = mode === "official" && !officialPages.has(section);
   return (
-    <div className={model ? "m-legacy-frame" : "m-page m-voice"} ref={surface} data-page="voice" data-voice-page={section || "start"}>
-      <div className={model ? "m-legacy-body" : "m-page-in"}>
+    <div className="m-page m-voice" ref={surface} data-page="voice" data-voice-page={section || "start"}>
+      <div className="m-page-in">
         {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>{parent}</LinkButton></div>}
         <h1 className="m-page-h1">{title}</h1>
         {loadError && <Warn tone="error">{loadError}{status && "，显示的是上次结果。"}</Warn>}

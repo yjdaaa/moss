@@ -1,4 +1,5 @@
 import React from "react";
+import { RefreshCw } from "lucide-react";
 import { Button, CardBlock, Field, Group, Row, Switch, Warn } from "../../ui/index.js";
 import { useMusic } from "./VoiceMusicCard.jsx";
 import { useKnowledge } from "./VoiceKnowledgeCard.jsx";
@@ -15,9 +16,9 @@ export function MusicPage() {
     <Row title="音乐文件夹" subtitle={loaded ? saved.directory || "还没选" : "正在读取…"}
       trailing={<Button disabled={!loaded || busy} onClick={pick}>选文件夹</Button>} />
     {saved.enabled && <Row danger title="关闭本机音乐" disabled={busy} onClick={() => save({ directory: "", enabled: false })} />}
-    <CardBlock>
+    <CardBlock className="m-voice-card-form">
       <Field label="手动填写目录" id="voice-music-dir" value={config.directory} onChange={changeDirectory} disabled={!loaded || busy} />
-      <Button disabled={!dirty || busy} onClick={() => save()}>保存目录</Button>
+      <div><Button size="sm" variant="pri" disabled={!dirty || busy} onClick={() => save()}>保存目录</Button></div>
       {warning && <Warn>{warning}</Warn>}
       {loadError && <Warn tone="error">{loadError}</Warn>}
       {result && <p role={result.ok ? "status" : "alert"}>{result.text}</p>}
@@ -39,7 +40,8 @@ export function DocsPage() {
       <Row title={root.label} subtitle={[`${root.files ?? 0} 个文件，${root.directories ?? 0} 个目录`,
         root.indexed_at && new Date(root.indexed_at * 1000).toLocaleString()].filter(Boolean).join(" · ")}
         trailing={<Switch label={`对话时启用 ${root.label}`} checked={root.enabled !== false} disabled={busy} onChange={(on) => toggleRoot(root, on)} />} />
-      <Row title="更新索引" disabled={busy} onClick={() => reindexRoot(root)} />
+      <Row className="m-voice-action-row" leading={<RefreshCw size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title="更新索引" disabled={busy} onClick={() => reindexRoot(root)} />
       <Row title="移除" danger disabled={busy} onClick={() => removeRoot(root)} />
     </Group>)}
   </>;

@@ -1,6 +1,6 @@
 import React from "react";
 import { Play } from "lucide-react";
-import { Button, Steps, Warn } from "../../../ui/index.js";
+import { Button, Warn } from "../../../ui/index.js";
 import { useVoiceLeaveGuard } from "../../../shared/voice/voiceLeave.js";
 import { UsbStepBoard } from "./UsbStepBoard.jsx";
 import { UsbStepWifi } from "./UsbStepWifi.jsx";
@@ -11,6 +11,12 @@ import "./usb.css";
 export { useUsbProvision, clearLastWrittenWifiSession };
 
 const STEP_LABELS = ["插线读板", "选 Wi-Fi", "填密码写入", "配好报到"];
+const STEP_INTROS = [
+  "插上 USB 线并读取板子配置（无法自动进下载模式时，按住板子 BOOT 键再点读取）。",
+  "选一个 2.4 GHz Wi-Fi，或调整板子里已保存的网络顺序。",
+  "填写 Wi-Fi 密码并核对本机语音地址；已存密码不回显，新密码只写入板子。",
+  "配置已写入，等待小智重启连网并向 MOSS 报到。",
+];
 
 /** 小智 USB 一键配网向导：插线 → 选 Wi-Fi → 填密码 → 配好，一步一屏。 */
 export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
@@ -35,28 +41,24 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
   return (
     <div className="m-usb" id="xiaozhi-usb-card" ref={cardRef} tabIndex={-1} data-usb-step={step}>
       <div className="m-usb-header">
-        <div className="m-usb-stepper">
-          <Steps total={4} current={step} label="插线读板、选 Wi-Fi、填密码写入、配好报到" />
-          <div className="m-usb-step-nav" role="tablist" aria-label="配网步骤">
-            {STEP_LABELS.map((label, idx) => (
-              <button
-                key={label}
-                type="button"
-                role="tab"
-                id={`xiaozhi-usb-step-${idx}`}
-                aria-selected={step === idx}
-                disabled={!canOpenStep(idx)}
-                className={`m-usb-step-pill${step === idx ? " is-active" : idx < step ? " is-done" : ""}`}
-                onClick={() => setStep(idx)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div className="m-usb-step-nav" role="tablist" aria-label="配网步骤">
+          {STEP_LABELS.map((label, idx) => (
+            <button
+              key={label}
+              type="button"
+              role="tab"
+              id={`xiaozhi-usb-step-${idx}`}
+              aria-selected={step === idx}
+              disabled={!canOpenStep(idx)}
+              className={`m-usb-step-pill${step === idx ? " is-active" : idx < step ? " is-done" : ""}`}
+              onClick={() => setStep(idx)}
+            >
+              <span className="m-usb-step-num m-num" aria-hidden="true">{idx + 1}</span>
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
-        <p className="m-usb-intro">
-          用 USB 线连上小智（无法自动进下载模式时，按住板子 BOOT 键再点“读取板子配置”），免开热点直接写入 Wi-Fi、本机语音地址与设备密钥；已存 Wi-Fi 密码不回显。
-        </p>
+        <p className="m-usb-intro">{STEP_INTROS[step] || STEP_INTROS[0]}</p>
       </div>
 
       {serviceStopped && (

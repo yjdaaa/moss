@@ -36,7 +36,8 @@ import { applyBuiltinSources } from "./sourceSwitch.js";
 export const QUICK_HYBRID_PRESETS = [
   {
     id: "offline",
-    title: "全本地离线",
+    title: "全在本机",
+    shortDesc: "断网可用 · 录音不出电脑",
     summary: "本机识别 · 本机网关对话 · 本机合成，录音不出电脑",
     Icon: Cpu,
     localTargets: { vad: "silero_vad_v6", asr: "sense_voice", tts: "kokoro" },
@@ -46,7 +47,8 @@ export const QUICK_HYBRID_PRESETS = [
   },
   {
     id: "balanced",
-    title: "本机识别 + 云端对话 + 免费朗读",
+    title: "本机听 · 云端想",
+    shortDesc: "推荐 · 录音留本机、免费朗读",
     summary: "录音留本机 · 云端对话 · Edge 免费朗读（推荐）",
     Icon: Sparkles,
     localTargets: { vad: "silero_vad_v6", asr: "sense_voice" },
@@ -56,7 +58,8 @@ export const QUICK_HYBRID_PRESETS = [
   },
   {
     id: "cloud",
-    title: "全云端低延迟",
+    title: "全在云端",
+    shortDesc: "不占电脑 · 云端识别对话合成",
     summary: "不占电脑算力 · 云端识别 + 对话 + 合成",
     Icon: Zap,
     localTargets: {},

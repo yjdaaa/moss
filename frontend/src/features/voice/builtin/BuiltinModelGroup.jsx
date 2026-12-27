@@ -207,9 +207,12 @@ export function BuiltinModelGroup({ section, builtin }) {
                       {isRecommendedLocalModel(section, model.id) ? (
                         <span className="m-vm-tag is-ok">推荐</span>
                       ) : null}
-                      {model.streaming ? <span className="m-vm-tag is-info">边说边识别</span> : null}
                     </span>
-                    {model.note ? <small className="m-vm-muted">{model.note}</small> : null}
+                    {(model.note || model.streaming) ? (
+                      <small className="m-vm-muted">
+                        {[model.note, model.streaming ? "边说边识别" : ""].filter(Boolean).join(" · ")}
+                      </small>
+                    ) : null}
                   </span>
                 </button>
                 <span className="m-mono m-vm-pick-size">{formatBytes(model.size)}</span>

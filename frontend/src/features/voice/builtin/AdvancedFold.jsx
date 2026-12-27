@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import "./builtin.css";
 
 /**
@@ -33,6 +34,7 @@ export function AdvancedFold({ id, label = "高级", hint = "", autoOpen = false
       }}
     >
       <summary>
+        <ChevronRight size={15} className="m-vb-fold-chev" aria-hidden="true" />
         <span>{label}</span>
         {hint ? <span className="m-vb-muted">{hint}</span> : null}
       </summary>

@@ -1,5 +1,6 @@
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, CardBlock, Check, Field, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
@@ -329,18 +330,21 @@ export default function VoicePluginsCard({ active = true, status = null }) {
       </div>
       {loading ? <p className="m-vc-muted">正在读取服务设置…</p> : (
         <>
-          <div className="m-vc-panel">
+          <div className="m-vc-section">
             {toggle("llm_web_search", "启用大模型原生联网搜索（推荐 · 免额外密钥）")}
             <p className="m-vc-muted">{describeLlmNativeSearch(llmNativeSearch)}</p>
           </div>
 
-          <div className="m-vc-panel">
+          <div className="m-vc-section">
             {toggle("lunar_enabled", "启用本机农历")}
             <details className="m-vc-fold">
               <summary>
-                时区（当前：{config.lunar_timezone_custom
-                  ? `手动固定 ${formatUtcOffset(config.lunar_utc_offset_minutes)}`
-                  : `跟随电脑系统 ${formatUtcOffset(systemOffset)}`}）
+                <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+                <span>
+                  时区（当前：{config.lunar_timezone_custom
+                    ? `手动固定 ${formatUtcOffset(config.lunar_utc_offset_minutes)}`
+                    : `跟随电脑系统 ${formatUtcOffset(systemOffset)}`}）
+                </span>
               </summary>
               <div className="m-vc-fold-body">
                 <div className="m-vc-field-group">
@@ -372,7 +376,10 @@ export default function VoicePluginsCard({ active = true, status = null }) {
 
           <details className="m-vc-fold" open={searchOpen} onToggle={(e) => setSearchOpen(Boolean(e.currentTarget.open))}>
             <summary>
-              第三方联网搜索补充（Tavily / 秘塔 / Exa / Keenable · 供无原生联网的大模型使用{config.search_enabled ? " · 已启用" : ""}）
+              <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+              <span>
+                第三方联网搜索补充（Tavily / 秘塔 / Exa / Keenable · 供无原生联网的大模型使用{config.search_enabled ? " · 已启用" : ""}）
+              </span>
             </summary>
             {searchOpen && (
               <div className="m-vc-fold-body">
@@ -407,11 +414,14 @@ export default function VoicePluginsCard({ active = true, status = null }) {
 
           {hasLegacyConfigured && (
             <details className="m-vc-fold" open={legacyOpen} onToggle={(e) => setLegacyOpen(Boolean(e.currentTarget.open))}>
-              <summary>已配置的旧版接口（天气 / 新闻 RSS / 外部 RAGFlow）</summary>
+              <summary>
+                <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+                <span>已配置的旧版接口（天气 / 新闻 RSS / 外部 RAGFlow）</span>
+              </summary>
               {legacyOpen && (
                 <div className="m-vc-fold-body">
                   {showLegacyWeather && (
-                    <div className="m-vc-panel">
+                    <div className="m-vc-section">
                       {toggle("weather_enabled", "启用实时天气")}
                       {field("weather_host", "和风天气专属 API 地址", "https://你的专属host")}
                       <div className="m-vc-grid2">
@@ -429,7 +439,7 @@ export default function VoicePluginsCard({ active = true, status = null }) {
                     </div>
                   )}
                   {showLegacyNews && (
-                    <div className="m-vc-panel">
+                    <div className="m-vc-section">
                       {toggle("news_enabled", "启用新闻 RSS")}
                       <Field
                         type="textarea"
@@ -443,7 +453,7 @@ export default function VoicePluginsCard({ active = true, status = null }) {
                     </div>
                   )}
                   {showLegacyRag && (
-                    <div className="m-vc-panel">
+                    <div className="m-vc-section">
                       <p className="m-vc-muted">连接外部部署的 RAGFlow 知识库服务器。若只需读取本机电脑文件夹，请前往「我的资料」。</p>
                       {toggle("rag_enabled", "启用外部 RAGFlow 知识库检索")}
                       {field("rag_host", "RAGFlow 服务地址", "https://rag.example.com")}

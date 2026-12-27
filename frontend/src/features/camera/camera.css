@@ -256,6 +256,12 @@
   gap: 8px;
 }
 
+.m-camera .m-camera-pill-sm {
+  height: 24px;
+  padding: 0 9px;
+  font-size: var(--m-fs-12);
+}
+
 .m-camera .m-camera-order {
   margin: 0;
   padding: 0;

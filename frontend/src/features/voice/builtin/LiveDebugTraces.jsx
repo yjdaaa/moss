@@ -1,11 +1,12 @@
 import React from "react";
-import { Download } from "lucide-react";
+import { ChevronRight, Download } from "lucide-react";
 import { Button, Check, Field, Warn } from "../../../ui/index.js";
 import { VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import {
   CHAT_LOG_RETENTION_OPTIONS,
   chatLogStatsDetail,
   chatLogStatsText,
+  retentionLabel,
 } from "../../../voiceState/chatLogHistory.js";
 import {
   VOICE_TIMING_STAGES,
@@ -105,92 +106,15 @@ function LiveDebugTracesInner({ builtin }) {
     </div>
   );
 
+  const manageSummary = [
+    enabled ? "记录已开" : "记录已停",
+    retentionLabel(retentionDays),
+    stats?.count ? `${stats.count} 条` : "",
+  ].filter(Boolean).join(" · ");
+
   return (
     <VoiceGroup id="live-debug-traces" title="对话记录与排障" summary={summaryParts.join(" · ")} defaultOpen>
       <div className="m-chat-stack" id="voice-live-debug">
-        <div className="m-chat-toolbar">
-          <Check
-            id="voice-debug-trace-switch"
-            checked={enabled}
-            disabled={saving}
-            onChange={toggleDebug}
-            label="保存语音对话记录（保存在本机，重启不丢失）"
-          />
-          <Check
-            id="voice-process-trace-switch"
-            checked={processTraceEnabled}
-            disabled={saving}
-            onChange={toggleProcessTrace}
-            label="同时保存完整过程记录与原始录音（按音源打标，供离线识别测评复用）"
-          />
-          <label className="m-chat-inline-field">
-            <span>保留时长</span>
-            <select
-              className="m-chat-select"
-              id="voice-chat-log-retention"
-              value={retentionDays}
-              disabled={saving}
-              onChange={(e) => void changeRetention(e.target.value)}
-              aria-label="对话记录与录音保留时长"
-            >
-              {CHAT_LOG_RETENTION_OPTIONS.map((option) => (
-                <option key={option.days} value={option.days}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {stats && (
-          <p className="m-vb-muted" id="voice-chat-log-stats" title={chatLogStatsDetail(stats)}>
-            {chatLogStatsText(stats)}
-            {stats.count > 0 && `（${chatLogStatsDetail(stats)}）`}
-          </p>
-        )}
-
-        {lowDisk && (
-          <Warn id="voice-trace-low-disk" role="status">
-            磁盘剩余不足 5 GB，已暂停保存录音（文字记录照常保存，不会自动删除已有记录）
-          </Warn>
-        )}
-
-        <div className="m-chat-toolbar">
-          <Button
-            size="sm"
-            variant="sec"
-            icon={<Download size={13} />}
-            disabled={exporting || saving || (stats?.count ?? items.length) === 0}
-            onClick={() => void exportHistory("json")}
-            id="voice-chat-log-export-json"
-          >
-            导出 JSON{appliedQuery ? "（当前搜索）" : ""}
-          </Button>
-          <Button
-            size="sm"
-            variant="sec"
-            icon={<Download size={13} />}
-            disabled={exporting || saving || (stats?.count ?? items.length) === 0}
-            onClick={() => void exportHistory("markdown")}
-            id="voice-chat-log-export-md"
-          >
-            导出 Markdown{appliedQuery ? "（当前搜索）" : ""}
-          </Button>
-          {(stats?.count ?? items.length) > 0 && (
-            <Button size="sm" variant="sec" disabled={saving} onClick={clearDebug} id="voice-debug-trace-clear">
-              清空对话记录
-            </Button>
-          )}
-          {(stats?.trace?.bytes ?? 0) > 0 && (
-            <Button size="sm" variant="sec" disabled={saving} onClick={clearProcessTrace} id="voice-trace-clear">
-              清空过程记录与录音
-            </Button>
-          )}
-          {timingItems.length > 0 && (
-            <Button size="sm" variant="sec" onClick={copyTimings} id="voice-timings-copy">
-              复制耗时数据（{timingItems.length} 轮）
-            </Button>
-          )}
-        </div>
-
         {(items.length > 0 || appliedQuery || query) && (
           <div className="m-chat-search-row">
             <Field
@@ -209,22 +133,117 @@ function LiveDebugTracesInner({ builtin }) {
           </div>
         )}
 
-        {items.length > 0 && (
-          <details
-            className="m-vb-fold"
-            id="voice-trace-advanced"
-            open={issueTools}
-            onToggle={(event) => {
-              setIssueTools(Boolean(event.currentTarget.open));
-            }}
-          >
-            <summary>高级：标记问题</summary>
-            <div className="m-vb-fold-body">
-              <p className="m-vb-muted">
-                展开后，有录音的每一轮会多出“这轮有问题”按钮：写下哪里不对，保存后自动加入回归集，供以后复测。平时用不到，收起即可。
-              </p>
+        <details className="m-vb-fold m-chat-manage" id="voice-chat-log-manage">
+          <summary>
+            <ChevronRight size={15} className="m-vb-fold-chev" aria-hidden="true" />
+            <span>记录设置与导出</span>
+            <span className="m-vb-muted m-vb-push">{manageSummary}</span>
+          </summary>
+          <div className="m-vb-fold-body">
+            <div className="m-chat-toolbar">
+              <Check
+                id="voice-debug-trace-switch"
+                checked={enabled}
+                disabled={saving}
+                onChange={toggleDebug}
+                label="保存语音对话记录（保存在本机，重启不丢失）"
+              />
+              <Check
+                id="voice-process-trace-switch"
+                checked={processTraceEnabled}
+                disabled={saving}
+                onChange={toggleProcessTrace}
+                label="同时保存完整过程记录与原始录音（按音源打标，供离线识别测评复用）"
+              />
+              <label className="m-chat-inline-field">
+                <span>保留时长</span>
+                <select
+                  className="m-chat-select"
+                  id="voice-chat-log-retention"
+                  value={retentionDays}
+                  disabled={saving}
+                  onChange={(e) => void changeRetention(e.target.value)}
+                  aria-label="对话记录与录音保留时长"
+                >
+                  {CHAT_LOG_RETENTION_OPTIONS.map((option) => (
+                    <option key={option.days} value={option.days}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
             </div>
-          </details>
+
+            {stats && (
+              <p className="m-vb-muted" id="voice-chat-log-stats" title={chatLogStatsDetail(stats)}>
+                {chatLogStatsText(stats)}
+                {stats.count > 0 && `（${chatLogStatsDetail(stats)}）`}
+              </p>
+            )}
+
+            <div className="m-chat-toolbar">
+              <Button
+                size="sm"
+                variant="sec"
+                icon={<Download size={13} />}
+                disabled={exporting || saving || (stats?.count ?? items.length) === 0}
+                onClick={() => void exportHistory("json")}
+                id="voice-chat-log-export-json"
+              >
+                导出 JSON{appliedQuery ? "（当前搜索）" : ""}
+              </Button>
+              <Button
+                size="sm"
+                variant="sec"
+                icon={<Download size={13} />}
+                disabled={exporting || saving || (stats?.count ?? items.length) === 0}
+                onClick={() => void exportHistory("markdown")}
+                id="voice-chat-log-export-md"
+              >
+                导出 Markdown{appliedQuery ? "（当前搜索）" : ""}
+              </Button>
+              {(stats?.count ?? items.length) > 0 && (
+                <Button size="sm" variant="sec" disabled={saving} onClick={clearDebug} id="voice-debug-trace-clear">
+                  清空对话记录
+                </Button>
+              )}
+              {(stats?.trace?.bytes ?? 0) > 0 && (
+                <Button size="sm" variant="sec" disabled={saving} onClick={clearProcessTrace} id="voice-trace-clear">
+                  清空过程记录与录音
+                </Button>
+              )}
+              {timingItems.length > 0 && (
+                <Button size="sm" variant="sec" onClick={copyTimings} id="voice-timings-copy">
+                  复制耗时数据（{timingItems.length} 轮）
+                </Button>
+              )}
+            </div>
+
+            {items.length > 0 && (
+              <details
+                className="m-vb-fold"
+                id="voice-trace-advanced"
+                open={issueTools}
+                onToggle={(event) => {
+                  setIssueTools(Boolean(event.currentTarget.open));
+                }}
+              >
+                <summary>
+                  <ChevronRight size={15} className="m-vb-fold-chev" aria-hidden="true" />
+                  <span>高级：标记问题</span>
+                </summary>
+                <div className="m-vb-fold-body">
+                  <p className="m-vb-muted">
+                    展开后，有录音的每一轮会多出“这轮有问题”按钮：写下哪里不对，保存后自动加入回归集，供以后复测。平时用不到，收起即可。
+                  </p>
+                </div>
+              </details>
+            )}
+          </div>
+        </details>
+
+        {lowDisk && (
+          <Warn id="voice-trace-low-disk" role="status">
+            磁盘剩余不足 5 GB，已暂停保存录音（文字记录照常保存，不会自动删除已有记录）
+          </Warn>
         )}
 
         {!enabled && (
@@ -301,13 +320,16 @@ function LiveDebugTracesInner({ builtin }) {
             {timingItems.map((item, index) => (
               <details key={index} className="m-vb-fold" open={index === 0}>
                 <summary>
-                  第 {item.turn} 轮 · {voiceOutcomeLabel(item.outcome).text} · {item.models.join(" / ")}{item.device_id ? ` · 设备 ${item.device_id}` : ""}
-                  {voiceTurnLatencyText(item.voice_to_voice_ms) ? (
-                    <>
-                      {" · "}
-                      <span title={VOICE_TURN_LATENCY_HINT}>{voiceTurnLatencyText(item.voice_to_voice_ms)}</span>
-                    </>
-                  ) : null}
+                  <ChevronRight size={15} className="m-vb-fold-chev" aria-hidden="true" />
+                  <span>
+                    第 {item.turn} 轮 · {voiceOutcomeLabel(item.outcome).text} · {item.models.join(" / ")}{item.device_id ? ` · 设备 ${item.device_id}` : ""}
+                    {voiceTurnLatencyText(item.voice_to_voice_ms) ? (
+                      <>
+                        {" · "}
+                        <span title={VOICE_TURN_LATENCY_HINT}>{voiceTurnLatencyText(item.voice_to_voice_ms)}</span>
+                      </>
+                    ) : null}
+                  </span>
                 </summary>
                 <div className="m-vb-fold-body">
                   <div className="m-vb-table-wrap">

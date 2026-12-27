@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Usb } from "lucide-react";
+import { Check, RefreshCw, RotateCcw, Send, Usb, VolumeX } from "lucide-react";
 import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Segmented, Switch, Tile, Warn } from "../../ui/index.js";
 import { useVoiceDevice } from "./builtin/BuiltinDevicesPanel.jsx";
 import { XiaozhiUsbProvisionCard } from "./builtin/XiaozhiUsbProvisionCard.jsx";
@@ -58,12 +58,12 @@ function DeviceRange({ device, state, controls, field, label }) {
   const commit = (next) => {
     if (!disabled && next !== known) void state.sendDeviceControl(device, "set_" + field, { [field]: next }, `${label}已设为 ${next}%`);
   };
-  return <CardBlock>
+  return <CardBlock className="m-voice-card-form">
     <Range step={5} label={label} value={value ?? 0} valueText={value == null ? "未知" : value + "%"} disabled={disabled}
       onChange={(next) => state.setControlDrafts((prev) => ({ ...prev, [id]: { ...prev[id], [field]: next } }))}
       onPointerUp={(e) => commit(Number(e.currentTarget.value))}
       onKeyUp={(e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) commit(Number(e.currentTarget.value)); }} />
-    {draft != null && draft !== known && <Button disabled={disabled} onClick={() => commit(draft)}>应用</Button>}
+    {draft != null && draft !== known && <div><Button size="sm" variant="pri" disabled={disabled} onClick={() => commit(draft)}>应用</Button></div>}
   </CardBlock>;
 }
 
@@ -98,10 +98,12 @@ export function DevicePage({ deviceId: id, go }) {
     <Group>
       <Row title={view.title} subtitle={[view.text, id, session && builtinDeviceLivePhaseView(session)?.text].filter(Boolean).join(" · ")}
         trailing={<Button disabled={busy} onClick={() => setEditing({ id, name: device.name || "" })}>改名</Button>} />
-      {editing.id === id && <CardBlock>
+      {editing.id === id && <CardBlock className="m-voice-card-form">
         <Field label="名字" maxLength={32} value={editing.name} onChange={(name) => setEditing({ id, name })} />
-        <Button disabled={busy} onClick={saveName}>保存名字</Button>
-        <Button onClick={() => setEditing({ id: "", name: "" })}>取消</Button>
+        <div className="m-voice-actions">
+          <Button size="sm" variant="pri" disabled={busy} onClick={saveName}>保存名字</Button>
+          <Button size="sm" variant="sec" onClick={() => setEditing({ id: "", name: "" })}>取消</Button>
+        </div>
       </CardBlock>}
       {bench && <Row id={`voice-device-bench-badge-${id}`} title={bench.text} data-confirmed={bench.confirmed}
         trailing={<Button disabled={busy} id={`voice-device-bench-stop-${id}`} onClick={() => state.closeBenchWindow(device)}>立即结束测试</Button>} />}
@@ -110,7 +112,8 @@ export function DevicePage({ deviceId: id, go }) {
       <Group note={!session ? "这台小智离线了，连上后才能调节。" : null}>
         {controls.showVolume && <>
           <DeviceRange device={device} controls={controls} state={state} field="volume" label="设备音量" />
-          <Row title="静音" disabled={offline || !controls.canVolume} onClick={() => sendDeviceControl(device, "set_volume", { volume: 0 }, "已静音，重启小智后仍会保持静音")} />
+          <Row className="m-voice-action-row" leading={<VolumeX size={16} className="m-voice-action-ic" aria-hidden="true" />}
+            title="静音" disabled={offline || !controls.canVolume} onClick={() => sendDeviceControl(device, "set_volume", { volume: 0 }, "已静音，重启小智后仍会保持静音")} />
         </>}
         {controls.showBrightness && <DeviceRange device={device} controls={controls} state={state} field="brightness" label="屏幕亮度" />}
         {controls.showTheme && <Row title="屏幕颜色" trailing={<Segmented aria-label="屏幕颜色" value={controls.theme}
@@ -119,10 +122,11 @@ export function DevicePage({ deviceId: id, go }) {
         {controls.showPressToTalk && <Row title="长按说话" subtitle="机器响时抗噪，关掉后单击唤醒"
           trailing={<Switch label="长按说话" checked={controls.talkMode === "press_to_talk"} disabled={offline || !controls.canPressToTalk}
             onChange={(on) => sendDeviceControl(device, "set_talk_mode", { mode: on ? "press_to_talk" : "click_to_talk" }, on ? "已切换为长按说话" : "已切换为单击唤醒")} />} />}
-        {controls.showPreview && <Row title="把雕刻预览推到小智" disabled={offline}
+        {controls.showPreview && <Row className="m-voice-action-row" leading={<Send size={16} className="m-voice-action-ic" aria-hidden="true" />}
+          title="把雕刻预览推到小智" disabled={offline}
           onClick={() => sendDeviceControl(device, "push_preview", undefined, (res) => formatPreviewDeliveryNotice(res?.delivery, controls))} />}
       </Group>
-      {state.controlNotice[id] && <p role="status">{state.controlNotice[id]}</p>}
+      {state.controlNotice[id] && <p className="m-voice-notice" role="status">{state.controlNotice[id]}</p>}
       <Group>
         <Row title="唤醒词" chevron onClick={() => go("wake", id)} />
         <Row title="屏幕画风" chevron onClick={() => go("face", id)} />
@@ -130,11 +134,11 @@ export function DevicePage({ deviceId: id, go }) {
       </Group>
     </>}
     {state.debugInject.showDeviceInput(device, Boolean(session)) && <Group label="模拟联调" note="跳过麦克风与识别，拒绝物理动作。">
-      <CardBlock>
+      <CardBlock className="m-voice-card-form">
         <Field label="测试文字" maxLength={500} disabled={busy} value={inject}
           onChange={(text) => state.setInjectDrafts({ [id]: text })}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) state.sendDebugInjectText(device); }} />
-        <Button disabled={busy || !inject.trim()} onClick={() => state.sendDebugInjectText(device)}>发送测试文字</Button>
+        <div><Button size="sm" variant="pri" disabled={busy || !inject.trim()} onClick={() => state.sendDebugInjectText(device)}>发送测试文字</Button></div>
         {state.injectNotice[id] && <p role="status">{state.injectNotice[id]}</p>}
       </CardBlock>
     </Group>}
@@ -142,11 +146,14 @@ export function DevicePage({ deviceId: id, go }) {
       <Disclosure title="硬件与协议详情">
         {controls.screenResolution && <Row title={controls.screenResolution + (controls.screenMonochrome === true ? " OLED" : " 彩屏")} />}
         {info.rows.map(([key, value]) => <Row key={key} title={key} subtitle={value} />)}</Disclosure>
-      <Row title="刷新信息" subtitle={state.infoNotice[id]} disabled={offline} onClick={() => refreshDeviceInfo(device)} />
-      <Row title="重启设备" disabled={offline} onClick={() => rebootDevice(device)} />
+      <Row className="m-voice-action-row" leading={<RefreshCw size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title="刷新信息" subtitle={state.infoNotice[id]} disabled={offline} onClick={() => refreshDeviceInfo(device)} />
+      <Row className="m-voice-action-row" leading={<RotateCcw size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title="重启设备" disabled={offline} onClick={() => rebootDevice(device)} />
     </Group>
     <Group>
-      {view.canAllow && <Row title={device.status === "revoked" ? "重新允许" : "允许接入"} disabled={busy} onClick={() => state.allow(device)} />}
+      {view.canAllow && <Row className="m-voice-action-row" leading={<Check size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title={device.status === "revoked" ? "重新允许" : "允许接入"} disabled={busy} onClick={() => state.allow(device)} />}
       {view.canRevoke && <Row title="撤销允许" danger disabled={busy} onClick={() => state.revoke(device)} />}
       {view.canRemove && <Row title="移除设备" danger disabled={busy} onClick={() => state.remove(device)} />}
     </Group>

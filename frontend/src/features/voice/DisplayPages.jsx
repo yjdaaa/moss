@@ -1,4 +1,5 @@
 import React from "react";
+import { RefreshCw, RotateCcw, Send, Upload } from "lucide-react";
 import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Switch, Warn } from "../../ui/index.js";
 import { useWakeWord } from "./VoiceWakeWordCard.jsx";
 import { useScreenPackPush, useScreenStyle } from "./builtin/BuiltinScreenPreview.jsx";
@@ -26,12 +27,12 @@ export function WakePage({ deviceId, go }) {
       {WAKE_WORD_PRESETS.map((preset) => <Row key={preset.command} title={preset.text} selected={normalizeWakeCommand(draft?.command) === preset.command}
         disabled={!draft || busy} onClick={() => setDraft({ ...draft, ...preset })} />)}
       {draft && <Disclosure id="voice-wakeword-advanced" title="自己写一个" open={advOpen} onOpenChange={setAdvOpen}>
-        <CardBlock>
+        <CardBlock className="m-voice-card-form">
           <Field id="voice-wakeword-text" label="显示文字" value={draft.text} disabled={busy}
             onChange={(text) => setDraft(applyWakeText(draft, text, toPinyin))} />
           <Field id="voice-wakeword-command" label="拼音（建议 3 到 6 个音节）" value={draft.command} disabled={busy}
             onChange={(command) => setDraft({ ...draft, command })} />
-          {suggested && suggested !== normalizeWakeCommand(draft.command) && <Button id="voice-wakeword-regenerate" disabled={busy} onClick={() => setDraft({ ...draft, command: suggested })}>重新生成拼音</Button>}
+          {suggested && suggested !== normalizeWakeCommand(draft.command) && <div><Button size="sm" variant="sec" id="voice-wakeword-regenerate" disabled={busy} onClick={() => setDraft({ ...draft, command: suggested })}>重新生成拼音</Button></div>}
         </CardBlock>
       </Disclosure>}
       {draft && <CardBlock><Range id="voice-wakeword-threshold" label="灵敏度阈值" min={0.05} max={0.95} step={0.01} disabled={busy}
@@ -42,13 +43,16 @@ export function WakePage({ deviceId, go }) {
     <Group label={pushable.length ? "推送给 " + pushable.map((d) => d.name || d.device_id).join("、") : "没有可以推送的在线设备"}>
       {targets.map((d) => <Row key={d.device_id} title={d.name || d.device_id}
         subtitle={d.supported ? screenPackDeviceView(d).text : d.tools_loading ? "正在读取设备能力…" : "固件不支持在线更新资源包"} />)}
-      <Row title={pushable.length ? dirty ? "保存并推送到小智" : "推送到小智" : "只保存"} id="voice-wakeword-apply"
+      <Row className="m-voice-action-row" leading={<Send size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title={pushable.length ? dirty ? "保存并推送到小智" : "推送到小智" : "只保存"} id="voice-wakeword-apply"
         disabled={busy || !draft || Boolean(draftError) || (!dirty && !pushable.length)} onClick={apply} />
-      <Row title="恢复“你好小智”" subtitle="只恢复设备上的官方唤醒词" id="voice-wakeword-restore" disabled={busy || !pushable.length} onClick={restoreDefault} />
+      <Row className="m-voice-action-row" leading={<RotateCcw size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title="恢复“你好小智”" subtitle="只恢复设备上的官方唤醒词" id="voice-wakeword-restore" disabled={busy || !pushable.length} onClick={restoreDefault} />
       <Row title="屏幕画风" value={withScreen ? "同时刷入" : "不刷入"} chevron onClick={() => go("face", deviceId)} />
     </Group>
     <Group label="基础资源包">
-      <Row title={base ? "更换资源包" : "导入资源包"} disabled={busy} onClick={importBase}
+      <Row className="m-voice-action-row" leading={<Upload size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title={base ? "更换资源包" : "导入资源包"} disabled={busy} onClick={importBase}
         subtitle={base && [base.files + " 个文件", (base.size / 1048576).toFixed(1) + " MB", base.text_font, base.emoji_count && base.emoji_count + " 个表情", base.wake_word].filter(Boolean).join(" · ")} />
       {base && <Row danger title="移除基础资源包" disabled={busy} onClick={clearBase} />}
     </Group>
@@ -110,8 +114,10 @@ export function FirmwarePage({ deviceId, go }) {
     <Group note="只选 ESP32 应用固件 .bin。一次推一台，别断电。设备下次开机检查更新，上报新版本后才算升级完成。">
       {device ? <Row title={builtinDeviceView(device).title} value={latest?.firmware_version || device.firmware_version || "未知"} />
         : <Row title="选择要更新的小智" chevron onClick={() => go("hw")} />}
-      <Row title="选择固件文件" disabled={busy} onClick={importFirmware} />
-      <Row title="刷新" disabled={busy} onClick={() => refresh(false)} />
+      <Row className="m-voice-action-row" leading={<Upload size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title="选择固件文件" disabled={busy} onClick={importFirmware} />
+      <Row className="m-voice-action-row" leading={<RefreshCw size={16} className="m-voice-action-ic" aria-hidden="true" />}
+        title="刷新" disabled={busy} onClick={() => refresh(false)} />
     </Group>
     {error && <Warn tone="error">{error}</Warn>}
     {message && <p role="status">{message}</p>}

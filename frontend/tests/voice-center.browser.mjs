@@ -2696,7 +2696,7 @@ try {
   assert.match(await page.locator("#voice-turn-timings").innerText(), /第 2 轮 · 没识别出文字，已忽略 · fake-asr · 设备 aa:bb:cc:11:22:33/);
   assert.equal(await page.locator("#voice-live-debug").getByText(/0ms|100% 生效/).count(), 0, "不再出现未测量的 0ms / 100% 说法");
   // 8b. n51 / n81：记录与诊断 -> 持久化对话记录与排障（默认开启、重启保留，支持关键词筛选、划词追加纠偏与确认清空）
-  await surface.locator("#voice-live-debug").waitFor();
+  await surface.locator("#voice-live-debug").waitFor(); await openFold("voice-chat-log-manage");
   assert.equal(await page.locator("#voice-debug-trace-switch").isChecked(), true, "语音对话记录默认开启");
   await page.locator("#voice-live-debug").getByText("帮我切椴木书签").waitFor();
   await page.locator("#voice-live-debug").getByText("屏幕已播：").waitFor();
@@ -2784,7 +2784,7 @@ try {
   await openVoice();
   await page.locator("#voice-mode-card").waitFor();
   await visit("chat", "记忆和隐私", "查看对话记录");
-  await surface.locator("#voice-live-debug").waitFor();
+  await surface.locator("#voice-live-debug").waitFor(); await openFold("voice-chat-log-manage");
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));
@@ -3006,7 +3006,7 @@ try {
   await page.waitForFunction((n) => document.querySelectorAll("#voice-live-debug [data-chat-trace-card]").length === n, 95, { timeout: 5000 });
   state.builtin.events = savedEvents;
   state.builtin.debug_traces = savedTraces;
-  await page.locator("#voice-debug-trace-switch").uncheck();
+  await openFold("voice-chat-log-manage"); await page.locator("#voice-debug-trace-switch").uncheck();
   await page.locator("#voice-debug-trace-switch").check();
 
   await visit("help", "没反应");

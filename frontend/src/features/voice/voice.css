@@ -3,11 +3,53 @@
   overflow-wrap: anywhere;
 }
 
+.m-voice .m-page-in > .m-warn {
+  margin-top: 14px;
+  margin-bottom: 14px;
+}
+
+.m-voice .m-page-in > .m-page-h1 + .m-warn {
+  margin-top: 0;
+}
+
 .m-voice-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
+}
+
+.m-voice-card-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.m-voice-notice {
+  margin: 10px 16px 0;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+/* 可点击动作行（静音、推送预览、刷新、推送到小智、选择固件等）：明确呈现可点态 */
+.m-voice-action-row .m-row-t {
+  color: var(--m-acc);
+  font-weight: 500;
+}
+
+.m-voice-action-row .m-row-t small {
+  color: var(--m-muted);
+  font-weight: 400;
+}
+
+.m-voice-action-ic {
+  color: var(--m-acc);
+  flex: none;
+}
+
+.m-voice-action-row:disabled .m-voice-action-ic,
+.m-voice-action-row.is-disabled .m-voice-action-ic {
+  opacity: 0.42;
 }
 
 .m-voice-embedded {
@@ -90,4 +132,22 @@
 .m-voice :is(pre, code) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 手机端事件与审批行：时间/状态换行不挤压正文 */
+@media (max-width: 640px) {
+  .m-voice .m-voice-event .m-row,
+  .m-voice .m-voice-approval-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .m-voice .m-voice-event .m-row-v,
+  .m-voice .m-voice-approval-row .m-row-v {
+    font-size: var(--m-fs-12);
+    color: var(--m-muted);
+  }
 }

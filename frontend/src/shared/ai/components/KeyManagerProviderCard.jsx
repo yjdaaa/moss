@@ -2,6 +2,7 @@ import React from "react";
 import {
   ChevronRight,
   Loader2,
+  MoreHorizontal,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
@@ -192,7 +193,7 @@ export function KeyManagerProviderCard({
 
       <div className="m-ai-km-card-actions">
         <Button
-          variant="ghost"
+          variant="sec"
           size="sm"
           aria-expanded={isModelsOpen}
           onClick={onToggleModels}
@@ -200,41 +201,65 @@ export function KeyManagerProviderCard({
           {isModelsOpen ? "收起模型" : `查看模型 / 改能力 (${models.length})`}
         </Button>
 
-        {!isReadonly ? (
+        {!isReadonly && testingProviderId === provider.id ? (
           <Button
             variant="ghost"
             size="sm"
-            busy={busyTag === `refresh-${provider.id}`}
-            icon={<RefreshCw size={13} aria-hidden="true" />}
-            disabled={Boolean(busyTag)}
-            title={isStaticPresets ? "读取内置预设模型，不发网络请求" : "仅发 1 次免费只读请求获取模型列表"}
-            onClick={() => void onRefreshModels(provider)}
-          >
-            {isStaticPresets ? "载入预设" : "刷新列表"}
-          </Button>
-        ) : null}
-
-        {!isReadonly && canHttpTest ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={testingProviderId === provider.id
-              ? <Loader2 size={13} className="m-spinner-ic" aria-hidden="true" />
-              : <Wifi size={13} aria-hidden="true" />}
-            disabled={testingProviderId === provider.id ? false : (Boolean(busyTag) || !provider.enabled)}
-            title={testingProviderId === provider.id
-              ? "停止这次检查"
-              : "仅发 1 次免费只读请求检查账号与密钥，不测试具体模型"}
+            icon={<Loader2 size={13} className="m-spinner-ic" aria-hidden="true" />}
+            title="停止这次检查"
             onClick={() => void onTestProvider(provider)}
           >
-            {testingProviderId === provider.id ? "停止检查" : "检查账号"}
+            停止检查
           </Button>
         ) : null}
 
-        {!isReadonly && !canHttpTest ? (
-          <span className="m-ai-note" data-km-no-probe="true">
-            无免费账号检查，请在语音中心测试模型
-          </span>
+        {!isReadonly ? (
+          <details className="m-ai-km-more" data-km-more="true">
+            <summary aria-label={`更多操作：${provider.name}`}>
+              <MoreHorizontal size={14} aria-hidden="true" />
+              <span>更多</span>
+            </summary>
+            <div className="m-ai-km-more-pop">
+              <Button
+                variant="ghost"
+                size="sm"
+                busy={busyTag === `refresh-${provider.id}`}
+                icon={<RefreshCw size={13} aria-hidden="true" />}
+                disabled={Boolean(busyTag)}
+                title={isStaticPresets ? "读取内置预设模型，不发网络请求" : "仅发 1 次免费只读请求获取模型列表"}
+                onClick={(e) => {
+                  e.currentTarget.closest("details")?.removeAttribute("open");
+                  void onRefreshModels(provider);
+                }}
+              >
+                {isStaticPresets ? "载入预设" : "刷新列表"}
+              </Button>
+
+              {canHttpTest ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={testingProviderId === provider.id
+                    ? <Loader2 size={13} className="m-spinner-ic" aria-hidden="true" />
+                    : <Wifi size={13} aria-hidden="true" />}
+                  disabled={testingProviderId === provider.id ? false : (Boolean(busyTag) || !provider.enabled)}
+                  title={testingProviderId === provider.id
+                    ? "停止这次检查"
+                    : "仅发 1 次免费只读请求检查账号与密钥，不测试具体模型"}
+                  onClick={(e) => {
+                    e.currentTarget.closest("details")?.removeAttribute("open");
+                    void onTestProvider(provider);
+                  }}
+                >
+                  {testingProviderId === provider.id ? "停止检查" : "检查账号"}
+                </Button>
+              ) : (
+                <span className="m-ai-note m-ai-km-more-note" data-km-no-probe="true">
+                  无免费账号检查，请在语音中心测试模型
+                </span>
+              )}
+            </div>
+          </details>
         ) : null}
 
         <span className="m-ai-grow" />
@@ -243,6 +268,7 @@ export function KeyManagerProviderCard({
           <Button
             variant="ghost"
             size="sm"
+            className="m-ai-km-del-btn"
             icon={<Trash2 size={13} aria-hidden="true" />}
             disabled={Boolean(busyTag)}
             title={`删除 ${provider.name}`}

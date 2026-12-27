@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, CardBlock, Check, Field, Group, Row, Switch, Warn } from "../../ui/index.js";
 import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
 import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
@@ -182,7 +183,10 @@ export default function VoiceHomeCard({ active = true, section, go }) {
 
       {(!section || section === "home/devices") && (
         <details className="m-vc-fold" open={Boolean(section) || Boolean(choices) || form.entities.length > 0 || voiceControlEnabled}>
-          <summary>选择设备并开启控制{form.entities.length ? `（已选 ${form.entities.length} 台）` : ""}</summary>
+          <summary>
+            <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+            <span>选择设备并开启控制{form.entities.length ? `（已选 ${form.entities.length} 台）` : ""}</span>
+          </summary>
           <div className="m-vc-fold-body">
             <p className="m-vc-muted">只允许所选设备；每次操作仍须在本机批准。请先用无害设备试用。</p>
             {choices ? (
@@ -199,7 +203,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
 
             {form.entities.length > 0 && <h4 className="m-vc-subhead">已选设备</h4>}
             {form.entities.map((entity, index) => (
-              <div className="m-vc-panel" key={entity.entity_id}>
+              <div className="m-vc-section" key={entity.entity_id}>
                 <div className="m-vc-between">
                   <strong className="m-mono">{entity.entity_id}</strong>
                   <Button size="sm" variant="ghost" disabled={!loaded || busy} onClick={() => remove(index)}>移除该项</Button>
@@ -230,14 +234,17 @@ export default function VoiceHomeCard({ active = true, section, go }) {
             ))}
 
             <div className="m-vc-row">
-              <Button variant="pri" id="voice-home-save-entities" disabled={!loaded || busy} onClick={save}>
+              <Button variant="sec" id="voice-home-save-entities" disabled={!loaded || busy} onClick={save}>
                 {busy ? "正在保存…" : "保存所选设备"}
               </Button>
               <Button variant="sec" disabled={busy} onClick={reload}>重新加载设备设置</Button>
             </div>
 
-            <details className="m-vc-fold" id="voice-home-manual">
-              <summary>高级：手动输入设备 ID</summary>
+            <details className="m-vc-fold m-vc-fold-flat" id="voice-home-manual">
+              <summary>
+                <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+                <span>高级：手动输入设备 ID</span>
+              </summary>
               <div className="m-vc-fold-body">
                 <p className="m-vc-muted">读取不到想要的设备时，可以手动补一个，形如 light.desk。</p>
                 <div className="m-vc-inline-form">
@@ -261,7 +268,10 @@ export default function VoiceHomeCard({ active = true, section, go }) {
 
       {(!section || section === "home/backup") && (
         <details className="m-vc-fold" open={recoveryOnly || Boolean(section)}>
-          <summary>备份与迁移</summary>
+          <summary>
+            <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+            <span>备份与迁移</span>
+          </summary>
           <div className="m-vc-fold-body">
             <p className="m-vc-muted">这里只导出已保存的 HTTPS 地址和白名单，不导出令牌、本机加密凭据、审批或设备授权；不要直接复制数据库文件当作凭据备份。</p>
             <div className="m-vc-row">
@@ -292,7 +302,10 @@ export default function VoiceHomeCard({ active = true, section, go }) {
 
       {(!section || section === "home/devices") && (
         <details className="m-vc-fold">
-          <summary>只读查询与同步</summary>
+          <summary>
+            <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+            <span>只读查询与同步</span>
+          </summary>
           <div className="m-vc-fold-body">
             <p className="m-vc-muted">只发送 GET 读取白名单设备的当前状态，不自动添加设备、不执行任何动作。</p>
             <p className="m-vc-item-text">小智查询家里状态：{voiceReadEnabled ? "已允许" : "未允许"}。该授权绑定当前白名单与令牌版本，任何变更都会使旧授权失效。</p>

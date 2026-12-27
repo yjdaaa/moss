@@ -1033,14 +1033,14 @@ try {
   for (const id of ["jev-latest", "jev-preview", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0"]) {
     assert.ok((await tsCard.textContent()).includes(id), `应展示 ${id}`);
   }
-  const tsRefresh = tsCard.getByRole("button", { name: "刷新列表", exact: true });
+  await tsCard.locator('[data-km-more="true"] > summary').click(); const tsRefresh = tsCard.getByRole("button", { name: "刷新列表", exact: true });
   assert.equal(await tsRefresh.getAttribute("title"), "仅发 1 次免费只读请求获取模型列表");
   typesafeFallback = false;
   await tsRefresh.click();
   await drawer.locator('[role="status"]', { hasText: "已刷新 1 个模型" }).waitFor({ state: "visible" });
   assert.equal(typesafeRefreshes, 2);
   assert.equal(testProviderPayloads.length, testHitsBeforeTypeSafe, "新增 TypeSafe 绝不得自动触发账号检查");
-  const tsCheckBtn = drawer.locator('[data-km-provider-id="p_3"] button', { hasText: "检查账号" });
+  await tsCard.locator('[data-km-more="true"] > summary').click(); const tsCheckBtn = drawer.locator('[data-km-provider-id="p_3"] button', { hasText: "检查账号" });
   assert.equal(
     await tsCheckBtn.getAttribute("title"),
     "仅发 1 次免费只读请求检查账号与密钥，不测试具体模型",
@@ -1743,7 +1743,7 @@ try {
   assert.doesNotMatch((await doubaoCard.textContent()) || "", /123456/, "豆包旧 APPID:Token 绝不得在界面回显数字 APPID");
   assert.equal(await doubaoCard.locator("button", { hasText: "检查账号" }).count(), 0, "doubao_ws 不得渲染死掉的检查账号按钮");
   assert.match((await doubaoCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
-  assert.equal(await doubaoCard.locator("button", { hasText: "载入预设" }).isVisible(), true);
+  await doubaoCard.locator('[data-km-more="true"] > summary').click(); assert.equal(await doubaoCard.locator("button", { hasText: "载入预设" }).isVisible(), true);
 
   // Edge 朗读：免密钥不显示密钥输入框，保存后免密且禁用 HTTP 测试
   await drawer.locator('[data-km-add-btn="true"]').click();
