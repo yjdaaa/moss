@@ -10,7 +10,7 @@ import {
   readAuthToken,
   resolveApiUrl,
   storeAuthToken,
-} from "../src/authSession.js";
+} from "../src/shared/api/authSession.js";
 
 function storage() {
   const values = new Map();
@@ -107,7 +107,7 @@ test("desktop session is memory-only, sent only to relative API paths, and refre
     fetchWithDesktopSession,
     hasDesktopSession,
     refreshDesktopSession,
-  } = await import("../src/authSession.js");
+  } = await import("../src/shared/api/authSession.js");
   const previousWindow = globalThis.window;
   const sessions = ["a".repeat(64), "b".repeat(64)];
   try {
@@ -168,7 +168,7 @@ test("desktop session is memory-only, sent only to relative API paths, and refre
 });
 
 test("会话失效重试期间按过急停：运动请求不再补发，急停自身与只读请求照常重试", async () => {
-  const { clearDesktopSession, fetchWithDesktopSession, refreshDesktopSession } = await import("../src/authSession.js");
+  const { clearDesktopSession, fetchWithDesktopSession, refreshDesktopSession } = await import("../src/shared/api/authSession.js");
   const { announceEstopPressed } = await import("../src/estopBus.js");
   const previousWindow = globalThis.window;
   const post = (body) => ({ method: "POST", body: JSON.stringify(body) });

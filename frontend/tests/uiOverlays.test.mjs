@@ -198,7 +198,7 @@ test("appDialog 新能力：清单、警告条、勾选后才能确认，未勾�
     resetDialogs,
     showConfirm,
     subscribe,
-  } = await server.ssrLoadModule("/src/appDialog.js");
+  } = await server.ssrLoadModule("/src/ui/appDialog.js");
   const { AppDialogHost } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
 
   resetDialogs();

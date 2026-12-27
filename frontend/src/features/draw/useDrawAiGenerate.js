@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { cancelDrawAiRequest, generateDrawAiRequestId } from "../../aiProviders.js";
-import { AI_REGISTRY_CHANGED_EVENT } from "../../aiRegistryStore.js";
+import { cancelDrawAiRequest, generateDrawAiRequestId } from "../../shared/ai/aiProviders.js";
+import { AI_REGISTRY_CHANGED_EVENT } from "../../shared/ai/aiRegistryStore.js";
 import { getJson, postJson } from "../../api/client.js";
-import { hasDesktopSession, isReadOnlyReferenceClient } from "../../authSession.js";
+import { hasDesktopSession, isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import {
   DRAW_AI_DEFAULT_LONG_SIDE_MM,
   DRAW_AI_MAX_RESULTS,
@@ -13,7 +13,7 @@ import {
   drawAiPreset,
   drawAiReadiness,
 } from "./drawAiGenerate.js";
-import { extractSvgVectors, svgDataUrl } from "../../svgImport.js";
+import { extractSvgVectors, svgDataUrl } from "../../shared/engrave/svgImport.js";
 
 let resultSeq = 0;
 

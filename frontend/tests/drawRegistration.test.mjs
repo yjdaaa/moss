@@ -24,7 +24,7 @@ import {
   buildDrawFramingPayload,
   drawFramingOutlineError,
   framingConfirmText,
-} from "../src/drawConnection.js";
+} from "../src/shared/engrave/drawConnection.js";
 import { readPageSource } from "./pageSource.mjs";
 
 const srcRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src");

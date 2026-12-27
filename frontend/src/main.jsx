@@ -1,9 +1,9 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { initializeBackendOrigin, refreshDesktopSession } from "./authSession.js";
+import { initializeBackendOrigin, refreshDesktopSession } from "./shared/api/authSession.js";
 import { installErrorReporter } from "./shared/lib/errorReport.js";
 import { installPhoneLayout } from "./shared/lib/phoneLayout.js";
-import { isVoiceCenterAvailable } from "./voiceApi.js";
+import { isVoiceCenterAvailable } from "./shared/voice/voiceApi.js";
 import { AppShell } from "./app/AppShell.jsx";
 import { BootErrorView } from "./app/BootErrorView.jsx";
 import { canonicalRoutePath, detectCameraEnabled } from "./app/routes.js";

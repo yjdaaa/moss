@@ -9,7 +9,7 @@
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-generate.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { openTestPage } from "./_harness.mjs";
-import { FALLBACK_AI_CATALOG } from "../src/aiCatalog.js";
+import { FALLBACK_AI_CATALOG } from "../src/shared/ai/aiCatalog.js";
 
 const PNG_8 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";

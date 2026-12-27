@@ -301,7 +301,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.match(embeddedHtml, /^<div class="voice-stack" id="voice-ai-bench-card">/);
     assert.match(embeddedHtml, /id="voice-laser-bench-box"/);
     assert.doesNotMatch(embeddedHtml, /class="voice-group|AI 联调与测试/);
-    const { aiBenchSummaryView } = await server.ssrLoadModule("/src/voiceState.js");
+    const { aiBenchSummaryView } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     assert.deepEqual(
       aiBenchSummaryView({ mode: "official", connectionStatus: { connected: false }, dryRunStatus: { enabled: false } }),
       { summary: "激光雕刻机测试 · 空跑关闭", tone: undefined, benchOrDryRunActive: false },
@@ -370,7 +370,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
 
 test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值、聚焦不吞远端同步、点射/走边框空跑回执", async () => {
   const promptMod = await import("../src/laserBenchPrompt.js");
-  const { workbenchConfirmSendPrompt } = await import("../src/workbenchParams.js");
+  const { workbenchConfirmSendPrompt } = await import("../src/shared/engrave/workbenchParams.js");
   const { buildMatrixConfirmPrompt } = await import("../src/features/materials/materialLabState.js");
 
   assert.equal(typeof promptMod.effectiveDryRunFeed, "function");

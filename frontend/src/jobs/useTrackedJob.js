@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { showAlert } from "../appDialog.js";
+import { showAlert } from "../ui/appDialog.js";
 import {
   applyJobPoll,
   launchIndeterminateMessage,

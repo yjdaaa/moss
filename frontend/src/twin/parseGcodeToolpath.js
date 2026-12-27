@@ -1,6 +1,6 @@
 // G-code 纯文本刀路解析（模态跟踪 G0/G1/G2/G3/G20/G21/G90/G91/G92/M3/M4/M5/M7/M8/M9/F/S）：
 // 位于 shared 层的 twin/ 下，供 gcodeWorkerClient.js 与 features/twin/twinState.js 共用。
-import { formatLayerSummaryRows } from "../jobSummaryView.js";
+import { formatLayerSummaryRows } from "../shared/engrave/jobSummaryView.js";
 import {
   TWIN_ARC_POINT_BUDGET,
   parseGcodeCompact,

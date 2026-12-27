@@ -2,7 +2,7 @@
 // 纯函数：选中判断、毫米与画布单位换算、切割外框路径落画布、位图换图后的几何、撤回快照与作废规则。
 // 画布约定沿用导入 SVG：1 mm 放成 SVG_CANVAS_PX_PER_MM 个画布单位（成品尺寸仍由「宽 / 高」决定）。
 
-import { isDrawReferenceElement } from "../../drawReference.js";
+import { isDrawReferenceElement } from "../../shared/engrave/drawReference.js";
 import {
   assignElementsToDrawLayer,
   computeDrawElementsBounds,
@@ -14,7 +14,7 @@ import {
   serializeDrawLayersState,
   SURFACE_CUT_DISABLED_REASON,
 } from "./drawLayers.js";
-import { isVectorImageElement, SVG_CANVAS_PX_PER_MM } from "../../svgImport.js";
+import { isVectorImageElement, SVG_CANVAS_PX_PER_MM } from "../../shared/engrave/svgImport.js";
 
 /** 画布单位 / mm。 */
 export const DRAW_AI_CANVAS_PX_PER_MM = SVG_CANVAS_PX_PER_MM;

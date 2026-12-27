@@ -1,4 +1,4 @@
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../../ui/appDialog.js";
 
 /** 删除供应商前确认；还有功能在用时写明哪些功能要重新选模型。 */
 export function confirmDeleteProvider(provider, usedSlots) {

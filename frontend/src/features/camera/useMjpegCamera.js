@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isTauriHost } from "../../authSession.js";
+import { isTauriHost } from "../../shared/api/authSession.js";
 import {
   createMjpegSession,
   forgetMjpegSettings,

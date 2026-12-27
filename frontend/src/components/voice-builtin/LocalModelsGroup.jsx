@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Download, Trash2, Volume2, X } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
 import { canEnableAfterDownload, downloadAndEnable, liveModel } from "./enableAfterDownload.jsx";
@@ -31,7 +31,7 @@ import {
   selectLocalModel,
   selectedVoices,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import {
   LAYA_HINT_CLASS,
   LOCAL_MORE_REVEAL_EVENT,

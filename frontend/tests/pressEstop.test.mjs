@@ -34,7 +34,7 @@ async function rig(run, { estop = () => reply(machine(A, true)), check = () => n
     ssrLoadModule("/src/app/useConnectionLifecycle.js"),
     ssrLoadModule("/src/usePageEstop.js"),
     ssrLoadModule("/src/deviceConnection.js"),
-    ssrLoadModule("/src/appDialog.js"),
+    ssrLoadModule("/src/ui/appDialog.js"),
     ssrLoadModule("/src/globalEstop.js"),
   ]);
   await withMockBrowser({}, async ({ win }) => {

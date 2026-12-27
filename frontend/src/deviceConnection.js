@@ -5,7 +5,7 @@
 // - 创作画板一组（`laserLab.*`）：画板自己的记忆，没填时回退工作台那一组（见 drawConnection.js）。
 // 存储被禁用或读写抛错时逐项退回默认值 / 静默跳过，页面照常工作，急停路径也不会因此中断。
 
-import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode, isTauriHost } from "./authSession.js";
+import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode, isTauriHost } from "./shared/api/authSession.js";
 import { detectClientOs } from "./shared/lib/platform.js";
 import { normalizeLiveMachineStatus } from "./state/hardwareStatus.js";
 

@@ -24,7 +24,7 @@ const ready = {
 };
 
 test("模型账号跨协议、源站、端口和租户路径不可复用旧密钥", async () => {
-  const { providerScopeMayHaveChanged } = await import("../src/aiProviders.js");
+  const { providerScopeMayHaveChanged } = await import("../src/shared/ai/aiProviders.js");
   const saved = { protocol: "openrouter", base_url: "https://proxy.example/v1" };
   assert.equal(providerScopeMayHaveChanged(saved, { ...saved, base_url: saved.base_url + "/" }), false);
   assert.equal(providerScopeMayHaveChanged(saved, { ...saved, protocol: "openai_compat" }), true);
@@ -519,7 +519,7 @@ test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlo
       throw new Error(`unexpected fetch: ${target}`);
     };
 
-    authMod = await server.ssrLoadModule("/src/authSession.js");
+    authMod = await server.ssrLoadModule("/src/shared/api/authSession.js");
     const { AiGenerateModal } = await server.ssrLoadModule("/src/components/draw/AiGenerateModal.jsx");
     const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
 

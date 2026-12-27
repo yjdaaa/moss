@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 
 /** ElevenLabs 音色：点「刷新音色」才拉取账号里的音色列表（免费，不合成），没拉取前可直接填音色 ID。 */
 export function ElevenLabsVoiceField({ providerId, value, disabled, onChange }) {

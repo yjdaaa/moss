@@ -15,7 +15,7 @@ import {
   isDashscopeTtsSpeedFixed,
   sectionFingerprint,
   ttsVoiceOptionsFor,
-} from "../src/voiceState.js";
+} from "../src/shared/voice/voiceState.js";
 
 test("sections.js：排除 z-image / *-realtime / *-filetrans / fun-asr / paraformer，并在非 dashscope 下过滤百炼专属 TTS", () => {
   // 1) 生图 z-image、纯 WebSocket realtime、异步长音频 filetrans 均返回空分区（不污染 llm / asr / tts）

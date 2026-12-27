@@ -12,7 +12,7 @@ import {
   framingConfirmText,
   readDrawDefaultForm,
   safeBrowserStorage,
-} from "../src/drawConnection.js";
+} from "../src/shared/engrave/drawConnection.js";
 import {
   buildMatrixConfirmPrompt,
   buildMatrixSendRequest,
@@ -23,7 +23,7 @@ import {
   runExclusive,
   sendProgressForUnknownResult,
   workbenchCanonicalTarget,
-} from "../src/workbenchParams.js";
+} from "../src/shared/engrave/workbenchParams.js";
 import {
   agentApprovalPreview,
   approvalCheckText,
@@ -892,7 +892,7 @@ test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送
   );
   const [{ pressEstop }, appDialog] = await Promise.all([
     ssrServer.ssrLoadModule("/src/usePageEstop.js"),
-    ssrServer.ssrLoadModule("/src/appDialog.js"),
+    ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const openedDialogs = [];
   const unsubscribeDialog = appDialog.subscribe((dlg) => {
@@ -1229,7 +1229,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   // 2. 行为测试：WorkbenchMaterialCard 点击「调整库内参数」真实拉取 /api/material-lab/export 并传入完整 existing_thicknesses
   const [{ WorkbenchMaterialCard }, appDialog] = await Promise.all([
     ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchMaterialCard.jsx"),
-    ssrServer.ssrLoadModule("/src/appDialog.js"),
+    ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const modalDataCalls = [];
   const modalOpenCalls = [];
@@ -1580,7 +1580,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   ] = await Promise.all([
     ssrServer.ssrLoadModule("/src/components/draw/PreviewImage.jsx"),
     ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx"),
-    ssrServer.ssrLoadModule("/src/authSession.js"),
+    ssrServer.ssrLoadModule("/src/shared/api/authSession.js"),
   ]);
   const pairedSessionStorage = createMemoryStorage();
   await withMockGlobals(
@@ -1705,7 +1705,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   // C-13 行为测试：LiveDebugTraces 点击「清空对话记录」实际弹出的确认框必须使用合法 warning + danger + defaultFocus=cancel
   const [{ LiveDebugTraces }, appDialog] = await Promise.all([
     ssrServer.ssrLoadModule("/src/components/voice-builtin/LiveDebugTraces.jsx"),
-    ssrServer.ssrLoadModule("/src/appDialog.js"),
+    ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const traceStatus = {
     debug_traces: [
@@ -2033,7 +2033,7 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   ] = await Promise.all([
     ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchImageTool.jsx"),
     ssrServer.ssrLoadModule("/src/components/workbench/WorkbenchGcodeTool.jsx"),
-    ssrServer.ssrLoadModule("/src/appDialog.js"),
+    ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
 
   const toolAlerts = [];

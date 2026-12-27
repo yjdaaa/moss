@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Grid } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import {
   backendTargetMatchesLocal,
   connectionTargetKey,

@@ -11,7 +11,7 @@
 // Run: node scripts/test-frontend-browser.mjs tests/ai-providers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount } from "./_harness.mjs";
-import { FALLBACK_AI_CATALOG } from "../src/aiCatalog.js";
+import { FALLBACK_AI_CATALOG } from "../src/shared/ai/aiCatalog.js";
 
 /** 从任意一层进到某家供应商的详情（第二层）。 */
 async function openProvider(cfg, name) {
@@ -1863,7 +1863,7 @@ try {
     }, registry.providers.find((item) => item.id === "p_2").binding_scope);
     await registerFixtureMount(voiceTtsPage, async ({ React, createRoot, rootEl }) => {
       const { useState } = React;
-      const { refreshDesktopSession } = await import("/src/authSession.js");
+      const { refreshDesktopSession } = await import("/src/shared/api/authSession.js");
       await refreshDesktopSession();
       const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
       const { BuiltinModelGroup } = await import("/src/components/voice-builtin/BuiltinModelGroup.jsx");
@@ -2591,7 +2591,7 @@ try {
     await registerFixtureMount(aggPage, async ({ React, createRoot, rootEl }) => {
       const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
       const { KeyManagerDrawer } = await import("/src/components/ai/KeyManagerDrawer.jsx");
-      const { openKeyManagerDrawer } = await import("/src/aiRegistryStore.js");
+      const { openKeyManagerDrawer } = await import("/src/shared/ai/aiRegistryStore.js");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
       createRoot(rootEl).render(
         React.createElement(

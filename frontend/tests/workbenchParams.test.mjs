@@ -25,8 +25,8 @@ import {
   workbenchInputSignature,
   workbenchResumeSendPrompt,
   workbenchStatusLabel,
-} from "../src/workbenchParams.js";
-import { getCurrentDialog, resetDialogs, resolveDialog, showPrompt, subscribe } from "../src/appDialog.js";
+} from "../src/shared/engrave/workbenchParams.js";
+import { getCurrentDialog, resetDialogs, resolveDialog, showPrompt, subscribe } from "../src/ui/appDialog.js";
 import { readFileSync } from "node:fs";
 import { readPageSource } from "./pageSource.mjs";
 
@@ -436,7 +436,7 @@ test("旧调参预览的低功率如实回填，后续生成走手动范围校�
 
 test("工作台连接字段、规范目标与结果未知时的进度保留", async () => {
   const { sendProgressForUnknownResult, workbenchCanonicalTarget, workbenchConnectionFields } = await import(
-    "../src/workbenchParams.js"
+    "../src/shared/engrave/workbenchParams.js"
   );
   const serial = { connectionMode: "serial", serialPort: "COM3", baudrate: "250000", networkHost: "", telnetPort: 23 };
   const network = { connectionMode: "network", serialPort: "", baudrate: 115200, networkHost: "<device-ip>", telnetPort: "" };
@@ -466,7 +466,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { resolveSoftLimitSendWarning, syncHardwareWorkspaceLimits } = await import("../src/deviceConnection.js");
   const { sendProgressFromResult } = await import("../src/estopResumeState.js");
-  const { workbenchPreviewWarnings, workbenchSendWarnings } = await import("../src/workbenchParams.js");
+  const { workbenchPreviewWarnings, workbenchSendWarnings } = await import("../src/shared/engrave/workbenchParams.js");
 
   const speedWarn = "雕刻速度 4500 mm/min 超过固件最大速度 3000 mm/min，固件会自动降速，工时与出光效果会偏离设定";
   const softOffWarn = "固件未报告行程且软限位未开启，越界不会被拦截";
@@ -627,7 +627,7 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
       parseControllerOverride,
       readControllerOverride,
       recordControllerOverride,
-    } = await import("../src/workbenchParams.js");
+    } = await import("../src/shared/engrave/workbenchParams.js");
     clearControllerOverridesForTest();
     try {
       const ov120 = parseControllerOverride("<Run|MPos:10,20,0|FS:1200,500|Ov:90,100,120>");
@@ -945,7 +945,7 @@ test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回�
   const fs = await import("node:fs");
   const path = (await import("node:path")).default;
   const { fileURLToPath } = await import("node:url");
-  const { recentTaskRecall, resolveImageMidtone } = await import("../src/workbenchParams.js");
+  const { recentTaskRecall, resolveImageMidtone } = await import("../src/shared/engrave/workbenchParams.js");
 
   // 1) 普通材料库参数任务（无 manual_params / regenerated_from）：即使有 actual_params 也不强开自定义
   const libraryText = {
@@ -1095,7 +1095,7 @@ test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回�
 });
 
 test("F2：工作台预览签名纳入生效的机器实测来源且处理 409 提示", async () => {
-  const { isWorkbenchPreviewStale, workbenchInputSignature } = await import("../src/workbenchParams.js");
+  const { isWorkbenchPreviewStale, workbenchInputSignature } = await import("../src/shared/engrave/workbenchParams.js");
   const sigA = workbenchInputSignature({
     activeTool: "text",
     textContent: "MOSS",

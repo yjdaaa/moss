@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Download, RotateCcw, Target } from "lucide-react";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import { FillFields } from "../../components/FillFields.jsx";
 import RegistrationPanel from "../../components/RegistrationPanel.jsx";
 import {
@@ -8,14 +8,14 @@ import {
   materialLayerHint,
   normalizeFillSettings,
   offsetTablePayload,
-} from "../../fillOptions.js";
+} from "../../shared/materials/fillOptions.js";
 import {
   IMAGE_INTERVAL_SCALE_LIMITS,
   IMAGE_MIDTONE_LIMITS,
   IMAGE_MODE_OPTIONS,
   midtoneLabel,
   resolveImageMidtone,
-} from "../../workbenchParams.js";
+} from "../../shared/engrave/workbenchParams.js";
 import {
   Button,
   CardBlock,

@@ -6,8 +6,8 @@ import {
   fillSettingsSummary,
   normalizeFillSettings,
   offsetTablePayload,
-} from "../fillOptions.js";
-import { FILL_PRESET_HINTS, applyFillPreset, detectFillPreset } from "../qualityPresets.js";
+} from "../shared/materials/fillOptions.js";
+import { FILL_PRESET_HINTS, applyFillPreset, detectFillPreset } from "../shared/materials/qualityPresets.js";
 import QualityPresetBar from "./QualityPresetBar.jsx";
 
 /**

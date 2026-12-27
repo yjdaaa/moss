@@ -1,4 +1,4 @@
-import { isTauriHost } from "../../authSession.js";
+import { isTauriHost } from "../api/authSession.js";
 
 export const CAMERA_WINDOW_HIDDEN_EVENT = "moss:window-hidden";
 

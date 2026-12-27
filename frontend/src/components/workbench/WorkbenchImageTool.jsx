@@ -1,9 +1,9 @@
 import React, { useEffect, useRef } from "react";
 import { Upload, X } from "lucide-react";
 import { uploadRawFile } from "../../api/client.js";
-import { showAlert } from "../../appDialog.js";
-import { IMAGE_PRESET_HINTS, detectImagePreset } from "../../qualityPresets.js";
-import { handleWorkbenchSvgFile, isSvgFile } from "../../svgImport.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { IMAGE_PRESET_HINTS, detectImagePreset } from "../../shared/materials/qualityPresets.js";
+import { handleWorkbenchSvgFile, isSvgFile } from "../../shared/engrave/svgImport.js";
 import {
   IMAGE_ENGRAVING_MODE_OPTIONS,
   IMAGE_INTERVAL_SCALE_LIMITS,
@@ -13,7 +13,7 @@ import {
   imageAdvancedSummary,
   midtoneLabel,
   resolveImageMidtone,
-} from "../../workbenchParams.js";
+} from "../../shared/engrave/workbenchParams.js";
 import QualityPresetBar from "../QualityPresetBar.jsx";
 import FillOptionsPanel from "../FillOptionsPanel.jsx";
 import { OriginBadge } from "../OriginBadge.jsx";

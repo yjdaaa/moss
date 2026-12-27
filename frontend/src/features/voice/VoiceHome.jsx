@@ -5,8 +5,8 @@ import { BuiltinModelGroups, BuiltinJevModelGroup, ExperienceGroup, LocalModelsG
 import VoiceVisionCard from "../../components/VoiceVisionCard.jsx";
 import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
 import { Button, Disclosure, Group, Row, Switch, Tile } from "../../ui/index.js";
-import { builtinDeviceView, builtinSetupChecklist, dismissVoiceHint, managedCloneLoadNotice, mossEyeTwinView, readDismissedVoiceHints, voiceDeviceHint, voiceTopbarTodo } from "../../voiceState.js";
-import { voiceApi } from "../../voiceApi.js";
+import { builtinDeviceView, builtinSetupChecklist, dismissVoiceHint, managedCloneLoadNotice, mossEyeTwinView, readDismissedVoiceHints, voiceDeviceHint, voiceTopbarTodo } from "../../shared/voice/voiceState.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { useVoiceBuiltin, useVoiceRuntime } from "./VoiceRuntimeProvider.jsx";
 import { requestVoiceGoto } from "./voiceRoutes.js";
 import { VolumeControl } from "./HardwarePages.jsx";

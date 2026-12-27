@@ -1,9 +1,9 @@
 import React, { useRef, useState } from "react";
 import { Upload, RefreshCw } from "lucide-react";
-import { aiProviderErrorMessage, bindingScopeStale, fetchAiProviders, selectProviderById, setAiSlotBinding } from "../../aiProviders.js";
-import { applyAiRegistryMutationResult } from "../../aiRegistryStore.js";
-import { voiceApi } from "../../voiceApi.js";
-import { inferDashscopeVoiceTargetModel, isDashscopeMultimodalTtsModel, voiceErrorText } from "../../voiceState.js";
+import { aiProviderErrorMessage, bindingScopeStale, fetchAiProviders, selectProviderById, setAiSlotBinding } from "../../shared/ai/aiProviders.js";
+import { applyAiRegistryMutationResult } from "../../shared/ai/aiRegistryStore.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { inferDashscopeVoiceTargetModel, isDashscopeMultimodalTtsModel, voiceErrorText } from "../../shared/voice/voiceState.js";
 
 async function bindVoice(binding, voice) {
   const res = await fetchAiProviders();

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from "react";
 import { Upload, X } from "lucide-react";
 import { uploadRawFile } from "../../api/client.js";
-import { showAlert } from "../../appDialog.js";
-import { beginOwnedUpload } from "../../workbenchParams.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { beginOwnedUpload } from "../../shared/engrave/workbenchParams.js";
 
 /** 雕刻工作台 ② 加工内容 · 已有 G 码：导入现有 .gcode / .nc 刀路文件。原样搬自 pages/HomePage.jsx（2026-11-16 按职责拆分） */
 export function WorkbenchGcodeTool({

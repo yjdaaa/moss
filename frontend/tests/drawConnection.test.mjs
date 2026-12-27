@@ -21,7 +21,7 @@ import {
   parseImportedSceneJson,
   readDrawDefaultForm,
   selectedElementIds,
-} from "../src/drawConnection.js";
+} from "../src/shared/engrave/drawConnection.js";
 
 test("画板连接：网口与串口各自只带本方式的字段", () => {
   const network = { connection_mode: "network", network_host: " laser.local ", network_telnet_port: "23", port: "COM3", baudrate: "115200" };
@@ -214,7 +214,7 @@ test("矢量刻法（r46 / r47）：轮廓 / 填充 / 切割、默认轮廓，�
     drawRecommendEngravingMode,
     normalizeDrawVectorStyle,
     readDrawDefaultForm,
-  } = await import("../src/drawConnection.js");
+  } = await import("../src/shared/engrave/drawConnection.js");
   assert.deepEqual(DRAW_VECTOR_STYLES.map((o) => o.value), ["outline", "fill", "cut"]);
   assert.equal(drawRecommendEngravingMode("vector", "cut"), "cut");
   assert.equal(drawIsCut("vector", "cut"), true);
@@ -299,7 +299,7 @@ test("画板矢量刻法不覆盖已保存切割选择：含位图或表面通�
   const {
     availableDrawVectorStyles,
     effectiveDrawVectorStyle,
-  } = await import("../src/drawConnection.js");
+  } = await import("../src/shared/engrave/drawConnection.js");
 
   assert.deepEqual(
     availableDrawVectorStyles({ hasSceneImages: false, surfaceOnly: false }).map((o) => o.value),
@@ -333,7 +333,7 @@ test("画板矢量刻法不覆盖已保存切割选择：含位图或表面通�
 });
 
 test("画板尺寸按雕刻机最大行程校验，且行程变化使旧预览签名过期", async () => {
-  const { drawGenerationSignature, validateDrawDimensions } = await import("../src/drawConnection.js");
+  const { drawGenerationSignature, validateDrawDimensions } = await import("../src/shared/engrave/drawConnection.js");
   assert.deepEqual(validateDrawDimensions({ width_mm: "", height_mm: "" }, { maxWidthMm: 100, maxHeightMm: 100 }), {
     widthMm: null,
     heightMm: null,
@@ -384,7 +384,7 @@ test("A2-3：画板单模式预览签名纳入材料库推荐线距 pixelSizeMm"
 });
 
 test("C1-4：画板采用反馈回填左侧自定义参数，工作台派生资产水合同步刷新 fillNote", async () => {
-  const dc = await import("../src/drawConnection.js");
+  const dc = await import("../src/shared/engrave/drawConnection.js");
   assert.equal(typeof dc.drawFeedbackInputs, "function");
 
   const mapped = dc.drawFeedbackInputs({
@@ -428,7 +428,7 @@ test("C1-4：画板采用反馈回填左侧自定义参数，工作台派生资�
 });
 
 test("F2：画板预览按“生效的机器实测来源”判过期：用了机器参数时换机器即过期，没用时换连接不过期", async () => {
-  const { drawGenerationSignature, isDrawPreviewStale, machineParamSignature } = await import("../src/drawConnection.js");
+  const { drawGenerationSignature, isDrawPreviewStale, machineParamSignature } = await import("../src/shared/engrave/drawConnection.js");
   const base = { material: "椴木", thickness_mm: "3", connection_mode: "network", network_host: "10.0.1.10", network_telnet_port: "23" };
   const machineA = { kind: "machine", machine_name: "Bench-A" };
   const machineB = { kind: "machine", machine_name: "Bench-B" };

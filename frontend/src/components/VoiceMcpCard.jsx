@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
-import { voiceApi } from "../voiceApi.js";
-import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../voiceState.js";
-import { showConfirm } from "../appDialog.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../shared/voice/voiceState.js";
+import { showConfirm } from "../ui/appDialog.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { MCP_POLICIES, mcpForm, mcpFormError, mcpSavePayload, mcpConfirmation, mcpConnectionText } from "../features/voice/voiceMcpState.js";
 

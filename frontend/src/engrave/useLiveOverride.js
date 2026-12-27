@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { showAlert } from "../appDialog.js";
+import { showAlert } from "../ui/appDialog.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import {
   LIVE_OVERRIDE_ACTIONS,
@@ -12,7 +12,7 @@ import {
   parseControllerOverride,
   readControllerOverride,
   recordControllerOverride,
-} from "../workbenchParams.js";
+} from "../shared/engrave/workbenchParams.js";
 
 /**
  * 加工中实时功率与速度倍率微调 Hook（r73）：

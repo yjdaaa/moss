@@ -10,21 +10,21 @@ import {
   parseDrawScene,
   readStored,
 } from "../features/draw/drawScenePersist.js";
-import { summaryAllowsConfirmSend } from "../jobSummaryView.js";
+import { summaryAllowsConfirmSend } from "../shared/engrave/jobSummaryView.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
 } from "../repeatSendGuard.js";
-import { applyImagePreset } from "../qualityPresets.js";
+import { applyImagePreset } from "../shared/materials/qualityPresets.js";
 import {
   MACHINE_FEATURES_EVENT,
   connectionSummaryView,
   resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
-import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
-import { isDrawReferenceElement } from "../drawReference.js";
+import { useLaserMachineCalibration } from "../shared/engrave/useLaserMachineCalibration.js";
+import { isDrawReferenceElement } from "../shared/engrave/drawReference.js";
 import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { DrawBoardCanvas } from "../components/draw/DrawBoardCanvas.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
@@ -64,7 +64,7 @@ import {
   hasSceneImageElements,
   isSerial,
   safeBrowserStorage,
-} from "../drawConnection.js";
+} from "../shared/engrave/drawConnection.js";
 
 export function DrawPage({
   onOpenTwin,

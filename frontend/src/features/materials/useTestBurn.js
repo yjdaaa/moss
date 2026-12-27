@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson as defaultPostJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
@@ -20,10 +20,10 @@ import {
   describeConnectedTargetKey,
   resolveSoftLimitSendWarning,
 } from "../../deviceConnection.js";
-import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../../drawConnection.js";
+import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../../shared/engrave/drawConnection.js";
 import { estopPressCount } from "../../estopBus.js";
 import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
-import { defaultSelectCellSaveTarget, machineMaterialModeLabel } from "../../machineMaterials.js";
+import { defaultSelectCellSaveTarget, machineMaterialModeLabel } from "../../shared/materials/machineMaterials.js";
 import {
   MATERIAL_LAB_INTENT_EVENT,
   buildMatrixConfirmPrompt,
@@ -44,11 +44,11 @@ import {
   takeMaterialLabIntent,
   wizardPatternContextSignature,
 } from "./materialLabState.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { pressEstop } from "../../usePageEstop.js";
-import { runExclusive } from "../../workbenchParams.js";
+import { runExclusive } from "../../shared/engrave/workbenchParams.js";
 
 export const ACTIVE_TEST_BURN_STORAGE_KEY = "moss.activeTestBurn.v1";
 

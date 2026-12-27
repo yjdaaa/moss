@@ -10,7 +10,7 @@ import {
   Wind,
 } from "lucide-react";
 import { postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { disconnectControllerConnection, emitDeviceLog } from "../../deviceConnection.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { mcpPillState } from "../../state/mcpStatus.js";

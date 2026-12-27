@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { machineParamSignature } from "../drawConnection.js";
+import { machineParamSignature } from "../shared/engrave/drawConnection.js";
 import {
   fillSettingsSignature,
   normalizeFillSettings,
   rasterScanSignature,
-} from "../fillOptions.js";
+} from "../shared/materials/fillOptions.js";
 import {
   normalizeNumericThickness,
   pickThicknessForMaterial,
-} from "../materialSelectState.js";
-import { applyImagePreset } from "../qualityPresets.js";
-import { useEngraveRoute } from "../useEngraveRoute.js";
-import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
-import { useTextOrigin } from "../useTextOrigin.js";
+} from "../shared/materials/materialSelectState.js";
+import { applyImagePreset } from "../shared/materials/qualityPresets.js";
+import { useEngraveRoute } from "../shared/engrave/useEngraveRoute.js";
+import { useLaserMachineCalibration } from "../shared/engrave/useLaserMachineCalibration.js";
+import { useTextOrigin } from "../shared/engrave/useTextOrigin.js";
 import {
   DEFAULT_IMAGE_EXTRAS,
   imageModeFields,
@@ -21,7 +21,7 @@ import {
   resolveTextStyle,
   textBorderCutAllowed,
   workbenchInputSignature,
-} from "../workbenchParams.js";
+} from "../shared/engrave/workbenchParams.js";
 import { useWorkbenchAssets } from "../components/workbench/useWorkbenchAssets.js";
 
 function readLocal(key, fallback) {

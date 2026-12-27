@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cpu, Download, Play, Square, UserRound, Volume2 } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
-import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { openKeyManagerDrawer } from "../../shared/ai/aiRegistryStore.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   MIX_SECTIONS,
   builtinSectionSourceView,
@@ -16,7 +16,7 @@ import {
   managedCloneActive,
   voiceBindingReady,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { DashscopeCloneCard } from "./DashscopeCloneCard.jsx";

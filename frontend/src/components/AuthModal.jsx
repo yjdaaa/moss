@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { KeyRound, X } from "lucide-react";
-import { storeAuthToken, clearAuthToken, readAuthToken, isRemoteMode } from "../authSession.js";
+import { storeAuthToken, clearAuthToken, readAuthToken, isRemoteMode } from "../shared/api/authSession.js";
 import { postJson } from "../api/client.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";

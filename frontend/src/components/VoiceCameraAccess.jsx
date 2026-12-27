@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
-import { showConfirm } from "../appDialog.js";
+import { showConfirm } from "../ui/appDialog.js";
 import { cameraDevicesView } from "../features/camera/cameraState.js";
-import { voiceApi } from "../voiceApi.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {
   VOICE_CAMERA_DEFAULT_OPTIONS,
@@ -15,7 +15,7 @@ import {
   voiceCameraPermissionView,
   voiceUsbBound,
   voiceErrorText,
-} from "../voiceState.js";
+} from "../shared/voice/voiceState.js";
 
 const FRAME_TAG = { usb: "voice_usb", lan: "voice_lan" };
 

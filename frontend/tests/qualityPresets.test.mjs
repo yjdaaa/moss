@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ssrLoadModule } from "./_viteSsr.mjs";
-import { DEFAULT_FILL_SETTINGS, fillSettingsPayload, fillSettingsSignature } from "../src/fillOptions.js";
+import { DEFAULT_FILL_SETTINGS, fillSettingsPayload, fillSettingsSignature } from "../src/shared/materials/fillOptions.js";
 import {
   CUSTOM_PRESET,
   FILL_QUALITY_PRESETS,
@@ -11,8 +11,8 @@ import {
   applyImagePreset,
   detectFillPreset,
   detectImagePreset,
-} from "../src/qualityPresets.js";
-import { DEFAULT_IMAGE_EXTRAS, imageParamsPayload, workbenchInputSignature } from "../src/workbenchParams.js";
+} from "../src/shared/materials/qualityPresets.js";
+import { DEFAULT_IMAGE_EXTRAS, imageParamsPayload, workbenchInputSignature } from "../src/shared/engrave/workbenchParams.js";
 
 // 2026-11-16（技术书 r41）质量预设：“均衡”等于原默认值，预设只填高级字段，改了预设字段就显示“自定义”
 

@@ -29,7 +29,7 @@ import {
   resolveLayerAssignmentButtons,
   validateLayerParams,
 } from "../src/features/draw/drawLayers.js";
-import { DEFAULT_FILL_SETTINGS, applyMaterialLayer } from "../src/fillOptions.js";
+import { DEFAULT_FILL_SETTINGS, applyMaterialLayer } from "../src/shared/materials/fillOptions.js";
 import { parseDrawScene, serializeDrawScene } from "../src/features/draw/drawScenePersist.js";
 import { DRY_RUN_CONFIRM_MESSAGE } from "../src/laserBenchPrompt.js";
 

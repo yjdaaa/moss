@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Square } from "lucide-react";
-import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
-import { agentErrorText, agentView, formDirty, savedNoteText } from "../voiceState.js";
-import { showConfirm } from "../appDialog.js";
+import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
+import { agentErrorText, agentView, formDirty, savedNoteText } from "../shared/voice/voiceState.js";
+import { showConfirm } from "../ui/appDialog.js";
 import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { agentPlatformCopy } from "../shared/lib/platform.js";
 

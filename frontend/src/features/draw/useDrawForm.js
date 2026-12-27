@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { drawRequestMode, readDrawDefaultForm } from "../../drawConnection.js";
+import { drawRequestMode, readDrawDefaultForm } from "../../shared/engrave/drawConnection.js";
 import { useDeviceConnection } from "../../useDeviceConnection.js";
-import { useEngraveRoute } from "../../useEngraveRoute.js";
+import { useEngraveRoute } from "../../shared/engrave/useEngraveRoute.js";
 
 /**
  * 创作画板表单、雕刻路线、自定义功率/速度/遍数、只刻选中开关与连接字段双向同步 Hook：

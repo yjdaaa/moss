@@ -14,7 +14,7 @@ import {
   slotAllowsFallbackFromCatalog,
   suggestVendorsByKeyPrefix,
   vendorsForSlot,
-} from "../src/aiCatalog.js";
+} from "../src/shared/ai/aiCatalog.js";
 
 function buildFullServerCatalogFixture() {
   return {

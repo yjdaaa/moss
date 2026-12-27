@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cpu, Download, SlidersHorizontal } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { openKeyManagerDrawer } from "../../shared/ai/aiRegistryStore.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   builtinSectionSourceView,
   canonicalLocalJevModel,
@@ -12,7 +12,7 @@ import {
   localSettingsForm,
   savedNoteText,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 import { VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
 import { FEEDBACK_IDLE_TEXT, voiceIdleReason, restartEffect } from "./shared.js";

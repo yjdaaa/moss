@@ -41,7 +41,7 @@ test("n247：语音中心不再重复显示服务 / 小智 / 雕刻机胶囊，A
 });
 
 test("语音中心状态舱：检测中、读取失败、已确认停止分开说，不把未知说成未启动", async () => {
-  const { mossEyeTwinView } = await import("../src/voiceState.js");
+  const { mossEyeTwinView } = await import("../src/shared/voice/voiceState.js");
   const cases = [
     ["检测中", { builtinStatus: null }, "loading", "检测中", /正在检测内置服务状态/],
     ["读取失败", { builtinStatus: null, builtinError: "IPC 超时" }, "error", "读取失败", /读取内置服务状态失败/],

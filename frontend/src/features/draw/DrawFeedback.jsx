@@ -5,7 +5,7 @@ import {
   formatFeedbackParamsText,
   useEngraveFeedback,
 } from "../../engrave/useEngraveFeedback.js";
-import { feedbackSourceLabel } from "../../feedbackView.js";
+import { feedbackSourceLabel } from "../../shared/engrave/feedbackView.js";
 import { Button, CardBlock, Chip, Disclosure, Field, Row } from "../../ui/index.js";
 
 /** 刻完觉得哪里不对：说一声就给出建议参数，采用前先看数字，只生成新预览，不会自己开刻。 */

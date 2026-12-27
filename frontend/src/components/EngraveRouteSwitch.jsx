@@ -5,7 +5,7 @@ import {
   ENGRAVE_ROUTE_SHARED_HINT,
   engraveRouteHint,
   normalizeEngraveRoute,
-} from "../engraveRoute.js";
+} from "../shared/engrave/engraveRoute.js";
 
 /**
  * 雕刻路线开关“矢量 / 转图片”（2026-11-17 用户决定，技术书 r45）：工作台与创作画板各放一个，

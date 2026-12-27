@@ -6,12 +6,12 @@
  * 2. 「AI 任务记录」：复用 `/api/workflow {action:"recent"}` 与桌面端 `/v1/approvals?status=all`，
  *    按 AI 来源统一整理最近生成的任务与审批记录（纯只读，不含批准或下发动作）。
  */
-import { aiOriginLabel, isAiOrigin } from "./aiPreviewState.js";
-import { kindLabel, sourceLabel, targetText } from "./approvalState.js";
-import { normalizeWorkflowStatus } from "./state/statusNormalize.js";
-import { stripSecretsAndPaths } from "./voiceState/aiBench.js";
-import { approvalHistoryStatus, approvalListSummary, approvalOutcomeReason } from "./voiceState/diagnostics.js";
-import { recentTaskLabel } from "./workbenchParams.js";
+import { aiOriginLabel, isAiOrigin } from "../../aiPreviewState.js";
+import { kindLabel, sourceLabel, targetText } from "../../approvalState.js";
+import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
+import { stripSecretsAndPaths } from "../../voiceState/aiBench.js";
+import { approvalHistoryStatus, approvalListSummary, approvalOutcomeReason } from "../../voiceState/diagnostics.js";
+import { recentTaskLabel } from "../engrave/workbenchParams.js";
 
 export const HARDWARE_ACCEPTANCE_STORAGE_KEY = "moss_ai_hardware_acceptance_v1";
 

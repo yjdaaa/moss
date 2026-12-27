@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ClipboardCheck, Copy, RotateCcw } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
+import { showAlert } from "../../ui/appDialog.js";
 import {
   HARDWARE_ACCEPTANCE_ITEMS,
   buildHardwareAcceptancePrompt,
   readHardwareAcceptanceChecks,
   summarizeHardwareAcceptance,
   writeHardwareAcceptanceChecks,
-} from "../../aiCenterState.js";
+} from "../../shared/ai/aiCenterState.js";
 
 /**
  * AI 中心 · AI 测试与验收 › 「待实机验收」清单与复制验收提示语（r109 二期）：

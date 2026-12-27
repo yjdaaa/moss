@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Activity, AlertTriangle, CheckCircle2, Link2, RefreshCw, Unlink, Usb, Wifi, X, Zap } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
-import { showPrompt } from "../appDialog.js";
+import { showPrompt } from "../ui/appDialog.js";
 import { controllerLabel, discoveryOutcome } from "../controllerDiscovery.js";
 import {
   MACHINE_FEATURES_EVENT,
@@ -20,7 +20,7 @@ import {
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
-import { writeMachineMotion } from "../fillOptions.js";
+import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../linkCheck.js";
 import {
   applyAuthoritativeMachineProfilesSnapshot,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { recentTaskRecall } from "../workbenchParams.js";
+import { recentTaskRecall } from "../shared/engrave/workbenchParams.js";
 
 export const ENGRAVED_STATUS_FILTER = Object.freeze(["sending", "completed", "cancelled", "failed"]);
 

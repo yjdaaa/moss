@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { postJson } from "./api/client.js";
-import { showAlert, showConfirm } from "./appDialog.js";
-import { readFramingShape } from "./aiPreviewState.js";
+import { postJson } from "../../api/client.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { readFramingShape } from "../../aiPreviewState.js";
 import {
   connectionTargetKey,
   MACHINE_MOTION_EVENT,
   readWorkspaceLimitsStore,
   resolveWorkspaceLimitsForTarget,
   WORKSPACE_LIMITS_EVENT,
-} from "./deviceConnection.js";
+} from "../../deviceConnection.js";
 import {
   applyMaterialLayer,
   diffFillSettingsPatch,
@@ -23,7 +23,7 @@ import {
   readMachineMotionStore,
   resolveMachineMotionForTarget,
   subscribeFillSettingsUpdated,
-} from "./fillOptions.js";
+} from "../materials/fillOptions.js";
 import {
   applyMachineCalibrationToFillSettings,
   canEditMachineProfiles,
@@ -36,8 +36,8 @@ import {
   resetManualWorkspaceLimits,
   saveFramingShapeSetting,
   saveTargetMachineCalibration,
-} from "./machineProfileSync.js";
-import { notifyMaterialsUpdated } from "./materialSelectState.js";
+} from "../../machineProfileSync.js";
+import { notifyMaterialsUpdated } from "../materials/materialSelectState.js";
 
 /**
  * 雕刻工作台（HomePage）与创作画板（DrawPage）共用的机器行程、运动参数、扫描校准、

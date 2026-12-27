@@ -7,7 +7,7 @@ import {
   localGroupPatch,
   localSettingsForm,
   recommendedInstallView,
-} from "../src/voiceState.js";
+} from "../src/shared/voice/voiceState.js";
 
 test("n213 ④⑤ 推荐方案安装状态：缺哪几个、下载中、已装好", () => {
   const rec = RECOMMENDED_LOCAL_MODELS;

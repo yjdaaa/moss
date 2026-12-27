@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { readFillSettings } from "../../fillOptions.js";
+import { readFillSettings } from "../../shared/materials/fillOptions.js";
 import { readFillSettingsWithMachineCalibration } from "../../machineProfileSync.js";
 import { isSurfaceKey, thicknessChipLabel } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";

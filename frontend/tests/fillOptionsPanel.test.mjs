@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ssrLoadModule } from "./_viteSsr.mjs";
-import { DEFAULT_FILL_SETTINGS } from "../src/fillOptions.js";
+import { DEFAULT_FILL_SETTINGS } from "../src/shared/materials/fillOptions.js";
 
 // 2026-11-16：外框切割时显示“切割设置”，填充时显示按速度的扫描偏移表
 test("填充与走刀设置面板：切割设置只在外框切割时出现，偏移表随填充出现", async () => {

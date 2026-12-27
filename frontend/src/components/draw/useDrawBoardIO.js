@@ -2,13 +2,13 @@ import { fitDrawContent } from "../../features/draw/fitDrawContent.js";
 import { useCallback, useEffect } from "react";
 import { convertToExcalidrawElements, exportToBlob, getCommonBounds, newElementWith, restoreElements } from "@excalidraw/excalidraw";
 import { apiFetch } from "../../api/client.js";
-import { showAlert } from "../../appDialog.js";
+import { showAlert } from "../../ui/appDialog.js";
 import {
   computeSceneRevision,
   drawInkExportMode,
   hasSceneImageElements,
   parseImportedSceneJson,
-} from "../../drawConnection.js";
+} from "../../shared/engrave/drawConnection.js";
 import {
   DRAW_REFERENCE_EVENT,
   drawReferenceSkeleton,
@@ -16,9 +16,9 @@ import {
   isTemporaryDrawReferenceElement,
   stripTemporaryDrawReferences,
   takeDrawReference,
-} from "../../drawReference.js";
+} from "../../shared/engrave/drawReference.js";
 import { computeDrawElementsBounds, needsDrawImageFrame, serializeDrawLayersState } from "../../features/draw/drawLayers.js";
-import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
+import { extractDxfVectors, ignoredDxfSummary } from "../../shared/engrave/dxfImport.js";
 import { getLaserExportDimensions } from "../../features/draw/laserExportDimensions.js";
 import { prepareRasterExportElements } from "../../features/draw/rasterInkElements.js";
 import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
@@ -31,7 +31,7 @@ import {
   svgDataUrl,
   svgImportNotice,
   takeDrawVector,
-} from "../../svgImport.js";
+} from "../../shared/engrave/svgImport.js";
 import { blobToDataUrl } from "../../features/draw/blobToDataUrl.js";
 
 export { blobToDataUrl };

@@ -590,7 +590,7 @@ test("安全行为测试：useTestBurn 过期拦截、确认期改参/急停拦�
   const server = await getViteSsrServer();
   const [{ useTestBurn }, appDialog, estopBus] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
-    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/ui/appDialog.js"),
     server.ssrLoadModule("/src/estopBus.js"),
   ]);
 
@@ -825,8 +825,8 @@ test("安全行为测试：useCardReading 上传带 purpose=card、409 跨机确
   const [{ useCardReading }, { useFineCalibration }, appDialog, fillOpts] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useCardReading.js"),
     server.ssrLoadModule("/src/features/materials/useFineCalibration.js"),
-    server.ssrLoadModule("/src/appDialog.js"),
-    server.ssrLoadModule("/src/fillOptions.js"),
+    server.ssrLoadModule("/src/ui/appDialog.js"),
+    server.ssrLoadModule("/src/shared/materials/fillOptions.js"),
   ]);
 
   const unsubDlg = appDialog.subscribe((dlg) => {
@@ -923,7 +923,7 @@ test("【安全】第 4 条回归：试刻确认框默认焦点在取消、handl
   const server = await getViteSsrServer();
   const [{ useTestBurn, buildTestBurnConfirmDialog: buildDlg }, appDialog] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
-    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
 
   // 1) buildTestBurnConfirmDialog 必须设 defaultFocus: "cancel"，防止回车直接出光，且不含行话 G92 / S / F
@@ -1289,7 +1289,7 @@ test("【安全】试刻空跑确认框防真出光：确认框开着期间空�
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const appDialog = await server.ssrLoadModule("/src/ui/appDialog.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
   const sendPosts = [];
@@ -1447,7 +1447,7 @@ test("【安全】试刻请求无回音时按 launch_id 核实：排队/建连/u
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const appDialog = await server.ssrLoadModule("/src/ui/appDialog.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
   let pollFetch = null;
@@ -1637,7 +1637,7 @@ test("A6 useTestBurn 停止：请求不带表单里的旧地址，失败提示�
   };
 
   const server = await getViteSsrServer();
-  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const appDialog = await server.ssrLoadModule("/src/ui/appDialog.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
   const dialogs = [];
@@ -1717,7 +1717,7 @@ test("A8 让它刻得更准换了材料也能发测试：外壳 shellTestBurn �
   globalThis.sessionStorage = win.sessionStorage;
 
   const server = await getViteSsrServer();
-  const appDialog = await server.ssrLoadModule("/src/appDialog.js");
+  const appDialog = await server.ssrLoadModule("/src/ui/appDialog.js");
   const { useTestBurn } = await server.ssrLoadModule("/src/features/materials/useTestBurn.js");
 
   const sentPayloads = [];
@@ -1857,7 +1857,7 @@ test("useTestBurn：试刻 50% 后 unknown 不作废不变 not_started；indeter
   const server = await getViteSsrServer();
   const [{ useTestBurn: ssrUseTestBurn }, appDialog] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
-    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
 
   const posts = [];
@@ -2053,7 +2053,7 @@ test("启动编号使用服务代次", async () => {
   const server = await getViteSsrServer();
   const [{ useTestBurn: ssrUseTestBurn }, appDialog, monitor] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
-    server.ssrLoadModule("/src/appDialog.js"),
+    server.ssrLoadModule("/src/ui/appDialog.js"),
     server.ssrLoadModule("/src/approvalJobMonitor.js"),
   ]);
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { fetchPreviewBlobUrl } from "../../api/client.js";
-import { isRemoteMode, readAuthToken, resolveApiUrl } from "../../authSession.js";
+import { isRemoteMode, readAuthToken, resolveApiUrl } from "../../shared/api/authSession.js";
 
 // 创意画板预览图。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）
 

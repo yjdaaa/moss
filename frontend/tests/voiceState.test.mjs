@@ -125,7 +125,7 @@ import {
   savedNoteText,
   preferencesShowJev,
   restartEffect,
-} from "../src/voiceState.js";
+} from "../src/shared/voice/voiceState.js";
 
 test("语音中心只在桌面端（有 invoke、有桌面会话、非手机远程模式）可用（A-69）", () => {
   assert.equal(voiceCenterAvailable({ hasInvoke: true, desktopSession: true, remote: false }), true);
@@ -624,7 +624,7 @@ test("UI-3 连接设置保存后，只有后端真的重新发起连接才说正
 });
 
 test("保存结果与模型绑定摘要", async () => {
-  const { voiceBindingSummary } = await import("../src/voiceState.js");
+  const { voiceBindingSummary } = await import("../src/shared/voice/voiceState.js");
   assert.equal(voiceBindingSummary(null), "未绑定");
   const binding = { binding_mode: "registry_ref", valid: true, provider_name: "主账号", model_id: "m1" };
   assert.equal(voiceBindingSummary(binding), "主账号 · m1");
@@ -635,7 +635,7 @@ test("保存结果与模型绑定摘要", async () => {
 });
 
 test("声纹简易标定：至少两人且每人三段测试音才能计算；名单变化提示重新标定", async () => {
-  const { speakerCalibrationView } = await import("../src/voiceState.js");
+  const { speakerCalibrationView } = await import("../src/shared/voice/voiceState.js");
   const speakers = [{ id: "a" }, { id: "b" }];
   const none = speakerCalibrationView({ speakers: [{ id: "a" }], test_clips: { a: 3 }, calibration: { state: "none" } });
   assert.equal(none.ready, false);
@@ -653,7 +653,7 @@ test("声纹简易标定：至少两人且每人三段测试音才能计算；�
 });
 
 test("固件推送记录：只有设备上报新版本才算升级；到期或取消后不能再取消", async () => {
-  const { firmwareDeliveryView } = await import("../src/voiceState.js");
+  const { firmwareDeliveryView } = await import("../src/shared/voice/voiceState.js");
   const base = { device_report_status: "not_reported", download_status: "pending", expires_at: 200 };
   assert.deepEqual(firmwareDeliveryView(base, 100), { text: "等待设备检查更新（重启设备即可）", cancellable: true });
   assert.match(firmwareDeliveryView({ ...base, download_status: "downloading" }, 100).text, /已开始下载/);
@@ -667,7 +667,7 @@ test("固件推送记录：只有设备上报新版本才算升级；到期或�
 });
 
 test("Agent 卡：严格模式未开时提示；CLI 不可用时给原因；运行记录可读", async () => {
-  const { agentView } = await import("../src/voiceState.js");
+  const { agentView } = await import("../src/shared/voice/voiceState.js");
   assert.equal(agentView({ configured: false }).summary, "未开启");
   const noStrict = agentView({ configured: true, strict_mode: false, providers: [{ provider: "codex", ready: false, error_code: "agent_strict_mode_required" }] });
   assert.equal(noStrict.summary, "已开启 · 需要严格模式");
@@ -696,7 +696,7 @@ test("内置云端模型：全量模型列表地址推导、自动拉取条件�
     modelsListError,
     modelsListKey,
     modelsListUrl,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
   assert.equal(modelsListUrl(" https://api.example.test/v1/ "), "https://api.example.test/v1/models");
   assert.equal(modelsListUrl("https://api.example.test/v1/chat/completions"), "https://api.example.test/v1/models");
   assert.equal(modelsListUrl("https://api.example.test/v1/audio/transcriptions/"), "https://api.example.test/v1/models");
@@ -760,7 +760,7 @@ test("内置云端模型：全量模型列表地址推导、自动拉取条件�
 });
 
 test("内置模型自由混搭视图与一键切换云端/本地载荷（云端配置保留备用）", async () => {
-  const { builtinSectionSourceView, builtinSourceSwitchPayload, recommendationState } = await import("../src/voiceState.js");
+  const { builtinSectionSourceView, builtinSourceSwitchPayload, recommendationState } = await import("../src/shared/voice/voiceState.js");
   const status = {
     registry_bindings: {
       voice_llm: bound("qwen-max"),
@@ -857,7 +857,7 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.equal(backToCloud.tts_model, "kokoro_v11");
 
   // 按真实语音执行链路排序：拾音判停(vad) -> 语音识别(asr) -> Jev 前置粗筛(jev) -> 大模型(llm) -> 语音合成(tts)
-  const { MIX_SECTIONS, jevModelError } = await import("../src/voiceState.js");
+  const { MIX_SECTIONS, jevModelError } = await import("../src/shared/voice/voiceState.js");
   assert.deepEqual(MIX_SECTIONS.map((s) => s.key), ["vad", "asr", "jev", "llm", "tts"]);
   const jevUnconfigured = builtinSectionSourceView("jev", status);
   assert.equal(jevUnconfigured.selectValue, "off");
@@ -896,7 +896,7 @@ test("服务端 model_sections 融合与 TTS 常用音色预设", async () => {
     finalUrl,
     sectionInputError,
     ttsVoiceOptionsFor,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
   assert.equal(finalUrl("asr", "https://api.cline.bot/api/v1", "openai"), "", "仅对话网关在 ASR 不拼凑虚假 /audio/transcriptions");
   assert.match(
     sectionInputError("asr", { url: "https://api.cline.bot/api/v1", api_key: "", model: "whisper-1" }),
@@ -932,7 +932,7 @@ test("服务端 model_sections 融合与 TTS 常用音色预设", async () => {
 });
 
 test("schema 14 设备信息快照：缺字段显示破折号，AEC 只认设备上报", async () => {
-  const { builtinDeviceInfoView } = await import("../src/voiceState.js");
+  const { builtinDeviceInfoView } = await import("../src/shared/voice/voiceState.js");
   const value = (view, label) => view.rows.find(([name]) => name === label)[1];
 
   const empty = builtinDeviceInfoView({});
@@ -1000,7 +1000,7 @@ test("顶部切换 Jev 开关后编辑并保存语音体验，不会把未手改
     localGroupPatch,
     localSettingsForm,
     syncLocalDraft,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
   const initialBaseline = localSettingsForm({ jev_filter_enabled: false, barge_in_ms: 400 });
   // 顶部切换仅生成最小增量补丁，不携带无关字段
   assert.deepEqual(
@@ -1033,7 +1033,7 @@ test("顶部切换 Jev 开关后编辑并保存语音体验，不会把未手改
 });
 
 test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪造音频振幅或泄漏密钥", async () => {
-  const { globalEyeSensorView, mossEyeCorePalette, mossEyeTwinView } = await import("../src/voiceState.js");
+  const { globalEyeSensorView, mossEyeCorePalette, mossEyeTwinView } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 内置服务链路：随真实 60ms 音频振幅驱动声波，记录识别字数、已播句数与工具名
   const builtinIdle = mossEyeTwinView({
@@ -1276,7 +1276,7 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   assert.equal(mossEyeCorePalette("engraving").accent, "#10b981");
 
   // 7. 内置语音三步配通清单（builtinSetupChecklist）：按真实状态勾选，三步全绿自动隐藏
-  const { builtinSetupChecklist } = await import("../src/voiceState.js");
+  const { builtinSetupChecklist } = await import("../src/shared/voice/voiceState.js");
   assert.equal(builtinSetupChecklist("official", { running: false }), null, "官方链路不显示内置三步清单");
   assert.equal(builtinSetupChecklist("builtin", null), null, "状态未就绪时不抢先假显");
 
@@ -1333,7 +1333,7 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
     isLocalLayaJevModel,
     isLocalOneJevModel,
     isSpecificLocalJevInstalled,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   assert.equal(canonicalLocalJevModel("onejev_1_6_0_8b"), "onejev_1_6_0_8b");
   assert.equal(canonicalLocalJevModel("OmniJev/OneJev1.6-0.8B"), "onejev_1_6_0_8b");
@@ -1524,7 +1524,7 @@ test("n51：助手风格安全校验、同音错词规则与小智硬件在线�
 });
 
 test("n61 wake word drafts are checked before saving", async () => {
-  const { WAKE_WORD_PRESETS, wakeWordDraftError } = await import("../src/voiceState.js");
+  const { WAKE_WORD_PRESETS, wakeWordDraftError } = await import("../src/shared/voice/voiceState.js");
   assert.equal(WAKE_WORD_PRESETS[0].command, "ni hao mo si");
   for (const preset of WAKE_WORD_PRESETS) assert.equal(wakeWordDraftError({ ...preset, threshold: 0.2 }), "");
   assert.match(wakeWordDraftError({ text: "", command: "mo si", threshold: 0.2 }), /填写/);
@@ -1536,7 +1536,7 @@ test("n61 wake word drafts are checked before saving", async () => {
 
 test("2026-11-23 唤醒词显示文字转拼音：按词组判断多音字，MOSS 读莫斯", async () => {
   const { wakeTextToPinyin } = await import("../src/features/voice/wakePinyin.js");
-  const { WAKE_WORD_PRESETS } = await import("../src/voiceState.js");
+  const { WAKE_WORD_PRESETS } = await import("../src/shared/voice/voiceState.js");
   for (const preset of WAKE_WORD_PRESETS) assert.equal(wakeTextToPinyin(preset.text), preset.command, preset.text);
   assert.equal(wakeTextToPinyin("你好小智"), "ni hao xiao zhi");
   assert.equal(wakeTextToPinyin("银行行长"), "yin hang hang zhang", "多音字按词组判断");
@@ -1549,7 +1549,7 @@ test("2026-11-23 唤醒词显示文字转拼音：按词组判断多音字，MOS
 });
 
 test("2026-11-23 改显示文字时拼音自动跟随，手动改过的拼音不覆盖", async () => {
-  const { applyWakeText, normalizeWakeCommand } = await import("../src/voiceState.js");
+  const { applyWakeText, normalizeWakeCommand } = await import("../src/shared/voice/voiceState.js");
   const { wakeTextToPinyin } = await import("../src/features/voice/wakePinyin.js");
   const base = { text: "你好小智", command: "ni hao xiao zhi", threshold: 0.2 };
   assert.deepEqual(applyWakeText(base, "你好小乐", wakeTextToPinyin), { ...base, text: "你好小乐", command: "ni hao xiao le" });
@@ -1582,7 +1582,7 @@ test("本地 Jev 运行状态：失败带原因、加载中说明会跳过、9B 
 });
 
 test("测试全部环节：按每个环节当前选用的来源决定怎么测，不通的给出下一步（2026-11-08）", async () => {
-  const { pipelineTestPlan, pipelineTestOutcome, pipelineTestSummary } = await import("../src/voiceState.js");
+  const { pipelineTestPlan, pipelineTestOutcome, pipelineTestSummary } = await import("../src/shared/voice/voiceState.js");
   const base = {
     registry_bindings: {
       voice_llm: bound("qwen-max"),
@@ -1703,7 +1703,7 @@ test("内置工具按用途分组、显示中文名与风险标签，未登记�
 });
 
 test("大模型结果自带分段耗时时不重复补总耗时（n73）", async () => {
-  const { pipelineTestOutcome } = await import("../src/voiceState.js");
+  const { pipelineTestOutcome } = await import("../src/shared/voice/voiceState.js");
   assert.deepEqual(
     pipelineTestOutcome({ ok: true, elapsed_ms: 1500, detail: "连接成功，模型返回了工具调用（tool_calls）；首次响应 0.4 秒，工具调用 1.5 秒" }),
     { ok: true, detail: "连接成功，模型返回了工具调用（tool_calls）；首次响应 0.4 秒，工具调用 1.5 秒" },
@@ -1721,7 +1721,7 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
     localSettingsPayload,
     normalizeWaitCueStyle,
     waitCueStylePatch,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   assert.deepEqual(WAIT_CUE_STYLE_OPTIONS, [
     { id: "tone", label: "轻提示音（默认）" },
@@ -1819,7 +1819,7 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
 });
 
 test("视觉理解看图来源：未配默认 auto，支持显式 dedicated / dialog_llm 迁移；切到本地优先选已下载的模型（n74 / n229 P1）", async () => {
-  const { visionSource, visionSourcePatch, visionRuntimeText } = await import("../src/voiceState.js");
+  const { visionSource, visionSourcePatch, visionRuntimeText } = await import("../src/shared/voice/voiceState.js");
   assert.equal(visionSource({}), "auto");
   assert.equal(visionSource({ source: "auto", local_model: "qwen3_vl_2b" }), "auto");
   assert.equal(visionSource({ source: "dedicated", local_model: "" }), "cloud");
@@ -1840,7 +1840,7 @@ test("视觉理解看图来源：未配默认 auto，支持显式 dedicated / di
 });
 
 test("事件来源：小智 / 激光雕刻 / MOSS 软件标签、按来源筛选与计数，旧记录按小智处理（2026-11-09）", async () => {
-  const { voiceEventView, filterVoiceEvents, voiceEventSourceCounts } = await import("../src/voiceState.js");
+  const { voiceEventView, filterVoiceEvents, voiceEventSourceCounts } = await import("../src/shared/voice/voiceState.js");
   const events = [
     { seq: 4, level: "error", category: "device", source: "laser", text: "加工失败" },
     { seq: 3, level: "warn", category: "model", source: "moss", text: "本地视觉模型启动失败" },
@@ -1863,7 +1863,7 @@ test("事件来源：小智 / 激光雕刻 / MOSS 软件标签、按来源筛选
 });
 
 test("全屏画风包状态以设备下载完为准，没装好时可一键刷入（2026-11-09）", async () => {
-  const { screenPackDeviceView } = await import("../src/voiceState.js");
+  const { screenPackDeviceView } = await import("../src/shared/voice/voiceState.js");
   const color = { supported: true, screen_pack_size: [320, 240] };
   assert.deepEqual(
     [screenPackDeviceView({ ...color, screen_pack_state: "none" })].map((v) => [v.state, v.canQuickPack, v.tone]),
@@ -1884,7 +1884,7 @@ test("全屏画风包状态以设备下载完为准，没装好时可一键刷�
 });
 
 test("换了画风后装的是旧画风：提示重刷并可一键重刷（2026-11-09）", async () => {
-  const { screenPackDeviceView } = await import("../src/voiceState.js");
+  const { screenPackDeviceView } = await import("../src/shared/voice/voiceState.js");
   const view = screenPackDeviceView({ supported: true, screen_pack_size: [320, 240], screen_pack: true, screen_pack_state: "style_outdated" });
   assert.equal(view.canQuickPack, true);
   assert.equal(view.quickLabel, "一键重刷全屏画风");
@@ -1910,7 +1910,7 @@ test("n80 Colab T4 专属联动：默认关闭不改原配置，开启只接管�
     colabSavePayload,
     builtinSectionSourceView,
     pipelineTestPlan,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   assert.equal(colabBridgeDefaultOpen(), false, "未开启时默认收起");
   assert.equal(
@@ -1989,7 +1989,7 @@ test("n80 Colab T4 专属联动：默认关闭不改原配置，开启只接管�
 });
 
 test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-11）", async () => {
-  const { chainTestPipelineView, encodeMonoWavDataUrl } = await import("../src/voiceState.js");
+  const { chainTestPipelineView, encodeMonoWavDataUrl } = await import("../src/shared/voice/voiceState.js");
 
   const wavUrl = encodeMonoWavDataUrl(new Float32Array([0, 0.5, -0.5, 1.5, -1.5]), 16000);
   assert.ok(wavUrl.startsWith("data:audio/wav;base64,"));
@@ -2048,7 +2048,7 @@ test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-1
 });
 
 test("pipelineTestPlan 检查 Qwen3-TTS 本地 speech_env 就绪状态（n93）", async () => {
-  const { pipelineTestPlan } = await import("../src/voiceState.js");
+  const { pipelineTestPlan } = await import("../src/shared/voice/voiceState.js");
   const baseStatus = {
     local: {
       helper_found: false,
@@ -2075,7 +2075,7 @@ test("pipelineTestPlan 检查 Qwen3-TTS 本地 speech_env 就绪状态（n93）"
 });
 
 test("按场景推荐的整套模型：一次保存、缺什么提示什么、正在用的那套标出来", async () => {
-  const { VOICE_SCHEME_CARDS, comboMissingModels, comboPatch, comboActive, LOCAL_KINDS } = await import("../src/voiceState.js");
+  const { VOICE_SCHEME_CARDS, comboMissingModels, comboPatch, comboActive, LOCAL_KINDS } = await import("../src/shared/voice/voiceState.js");
   assert.ok(VOICE_SCHEME_CARDS.length >= 4, "至少给出几种场景");
   assert.equal(new Set(VOICE_SCHEME_CARDS.map((combo) => combo.id)).size, VOICE_SCHEME_CARDS.length);
   for (const combo of VOICE_SCHEME_CARDS) {
@@ -2160,7 +2160,7 @@ test("千问开放平台 / 百炼 / Token Plan：折行地址自动清理、裸�
     presetModelOptionsFor,
     sectionPayload,
     tokenPlanEndpointMismatch,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 多行折行粘贴的地址自动清掉换行与缩进空白，占位符 `<host>` 仍拦截
   const wrapped = "https://maas.qianwenaiapi.com/compatible-mo\n  de/v1";
@@ -2217,7 +2217,7 @@ test("千问 / 百炼原生流式语音合成与声音克隆表单状态（n123�
     sectionPayload,
     switchKind,
     ttsVoiceOptionsFor,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. OpenAI 兼容模式下填千问/百炼地址时给出切换提示
   const hint = alibabaOpenaiTtsMismatch("tts", { url: "https://maas.qianwenaiapi.com/compatible-mode/v1", voice: "alloy" });
@@ -2270,7 +2270,7 @@ test("千问 / 百炼原生流式语音合成与声音克隆表单状态（n123�
   const payload = sectionPayload("tts", sameModelClone);
   assert.equal(payload.kind, "dashscope");
   assert.equal(payload.url, "https://maas.qianwenaiapi.com/api/v1");
-  const { dashscopeApiBaseUrl } = await import("../src/voiceState.js");
+  const { dashscopeApiBaseUrl } = await import("../src/shared/voice/voiceState.js");
   assert.equal(dashscopeApiBaseUrl("https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer"), payload.url);
 });
 
@@ -2322,7 +2322,7 @@ test("没有的功能不显示：设备没有的控制项隐藏，叠加功能�
 });
 
 test("本地离线声音克隆模型（qwen3_tts_1_7b_clone）：运行时区分、兜底门禁与一键测试计划校验（n131）", async () => {
-  const { isAudioCppTtsModel, isSpeechTtsModel, resolveFallbackTtsModel, pipelineTestPlan } = await import("../src/voiceState.js");
+  const { isAudioCppTtsModel, isSpeechTtsModel, resolveFallbackTtsModel, pipelineTestPlan } = await import("../src/shared/voice/voiceState.js");
   const cloneModel = {
     id: "qwen3_tts_1_7b_clone",
     kind: "tts",
@@ -2397,7 +2397,7 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、热词、小�
     builtinDeviceControlsView,
     hasColorScreenPreviewTarget,
     groupedTools,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 千问 / 百炼：qwen3-tts* 无克隆、给系统音色；qwen-audio-3.0 / cosyvoice 支持克隆、无 _v3.1 系统音色
   assert.equal(canCloneDashscopeModel({ kind: "dashscope", model: "qwen-audio-3.1-tts-flash" }), true);
@@ -2528,7 +2528,7 @@ test("Colab T4 固定模型归一：笔记本忽略请求模型字段，表单�
     colabSavePayload,
     colabSettingsError,
     colabSettingsForm,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   const form = colabSettingsForm({
     enabled: true,
@@ -2577,7 +2577,7 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
     DEBUG_TEXT_INJECT_CONFIRM_OPTIONS,
     DEBUG_TEXT_INJECT_CONFIRM_TEXT,
     debugInjectStateView,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 开启确认文案必须写明本机令牌、模型与整链测试、24 小时 100 次上限与禁止物理动作
   assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /debug\/voice-debug\.token/);
@@ -2653,7 +2653,7 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
 
 test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词脱敏与测试时间窗界面标记", async () => {
   const { readFileSync } = await import("node:fs");
-  const { aiBenchChecklistView, buildAiBenchPrompt, voiceInputSourceView } = await import("../src/voiceState.js");
+  const { aiBenchChecklistView, buildAiBenchPrompt, voiceInputSourceView } = await import("../src/shared/voice/voiceState.js");
 
   const fakeSecret = ["sk", "LeakTestKey0123456789ABCDEF"].join("-");
   const fakeToken = "debugtoken0123456789abcdef0123456789abcdef";
@@ -3085,7 +3085,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
     normalizeCorpusCompareText,
     resampleFloatTo16k,
     validateSpeakerLabel,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 说话人标签校验（拒绝空值与路径穿越）
   assert.equal(validateSpeakerLabel("我").ok, true);
@@ -3317,7 +3317,7 @@ test("云端模型预设与现行模型绑定显示", async () => {
     QWEN_MAAS_PRESET_MODELS,
     emptyForm,
     presetModelOptionsFor,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 阿里百炼与火山方舟预设包含测速报告对应模型，原有预设与默认模型不变；未建预设的服务商不新增
   for (const id of ["qwen3-8b", "qwen3.6-flash", "qwen-flash-2025-07-28"]) {
@@ -3415,7 +3415,7 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
     sectionPayload,
     switchKind,
     ttsVoiceOptionsFor,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   // 1. 常用中文音色列表与切换默认音色、免密钥表单校验、保存前后指纹一致
   assert.ok(EDGE_VOICE_PRESETS.length >= 4 && EDGE_VOICE_PRESETS.length <= 6);
@@ -3504,7 +3504,7 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
 });
 
 test("n168 本地流式 Paraformer 识别：本地模型分组、混搭来源选择与热词门禁对齐", async () => {
-  const { builtinSectionSourceView, isAsrHotwordsSupported } = await import("../src/voiceState.js");
+  const { builtinSectionSourceView, isAsrHotwordsSupported } = await import("../src/shared/voice/voiceState.js");
   const models = [
     { id: "sense_voice", kind: "asr", engine: "sense_voice", label: "SenseVoice 2024", installed: false, streaming: true },
     { id: "x_asr_streaming", kind: "asr", engine: "streaming_transducer", label: "X-ASR 流式识别", installed: false, streaming: true },
@@ -3543,7 +3543,7 @@ test("n168 本地流式 Paraformer 识别：本地模型分组、混搭来源选
 
 test("n169 本地 MeloTTS 中英合成：出现在本地合成列表、按单音色可调语速且不改方案卡片", async () => {
   const { builtinSectionSourceView, localTtsSpeedFixed, selectedVoices, VOICE_SCHEME_CARDS } =
-    await import("../src/voiceState.js");
+    await import("../src/shared/voice/voiceState.js");
   const models = [
     { id: "kokoro", kind: "tts", engine: "kokoro", label: "Kokoro 合成 v1.0", installed: false, voices: { default: 50, max: 53, hint: "" } },
     {
@@ -3620,7 +3620,7 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
 });
 
 test("账本绑定只读展示并按 valid 判断就绪，切换来源不再传档案编号", async () => {
-  const { builtinSectionSourceView, builtinSourceSwitchPatch, voiceBindingSummary } = await import("../src/voiceState.js");
+  const { builtinSectionSourceView, builtinSourceSwitchPatch, voiceBindingSummary } = await import("../src/shared/voice/voiceState.js");
   const status = { registry_bindings: {
     voice_llm: bound("m", "local_gateway", { provider_name: "本机", has_key: false }),
     voice_tts: bound("edge-tts", "edge_tts", { has_key: false }),
@@ -3639,7 +3639,7 @@ test("账本绑定只读展示并按 valid 判断就绪，切换来源不再传�
 });
 
 test("n247：已连接设备的测试标记到期或刷新失败后不再说「物理动作已锁定」", async () => {
-  const { deviceBenchBadge } = await import("../src/voiceState.js");
+  const { deviceBenchBadge } = await import("../src/shared/voice/voiceState.js");
   const now = 1_900_000_000_000;
   const session = { device_id: "d1", bench_window: { active: true, max_minutes: 30, expires_at: 1_900_000_060 } };
   assert.deepEqual(deviceBenchBadge(session, "", now), { confirmed: true, text: "整体测试中（物理动作已锁定）" });
@@ -3698,7 +3698,7 @@ test("n191 已存云端卡片默认收起（忽略历史 localStorage 展开记�
 });
 
 test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址规范化、参考原话指纹与免密下拉显示", async () => {
-  const mod = await import("../src/voiceState.js");
+  const mod = await import("../src/shared/voice/voiceState.js");
   // 从含未保存云端草稿密钥与公网地址切入 gpt_sovits 时清空草稿密钥、重置地址，且 gpt-sovits 不误填 default 音色
   const fromCloudDraft = {
     ...mod.emptyForm("tts"),
@@ -3791,7 +3791,7 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
 });
 
 test("推屏与副屏试看回执按固件能力区分设备已确认、已发送与对话中暂存", async () => {
-  const { formatPreviewDeliveryNotice, formatSceneDeliveryNotice } = await import("../src/voiceState.js");
+  const { formatPreviewDeliveryNotice, formatSceneDeliveryNotice } = await import("../src/shared/voice/voiceState.js");
 
   assert.match(
     formatPreviewDeliveryNotice("confirmed", { mcpSupported: true, screenMonochrome: false }),
@@ -3855,7 +3855,7 @@ test("GPT-SoVITS 手改参考音频路径、切 default 或切换到 IndexTTS �
     applyDefaultTtsVoice,
     applyTtsVoiceChange,
     sectionPayload,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   let form = {
     kind: "gpt_sovits",
@@ -4017,7 +4017,7 @@ test("本机声音克隆：v5 参考录音须 3～10 秒并带原话", () => {
 });
 
 test("识别准确度折叠只认自己字段的错误", async () => {
-  const { experienceAccuracyError } = await import("../src/voiceState.js");
+  const { experienceAccuracyError } = await import("../src/shared/voice/voiceState.js");
   assert.equal(experienceAccuracyError({ custom_hotwords: "", custom_asr_corrections: "", custom_tts_readings: "" }), "");
   assert.equal(experienceAccuracyError({}), "");
   assert.match(experienceAccuracyError({ custom_asr_corrections: "没有等号" }), /错词=正词/);
@@ -4136,7 +4136,7 @@ test("本机声音克隆：indextts / index_tts 映射、初始引擎选择与�
 });
 
 test("加工反馈独立显示 laser_feedback 的实际就绪状态，不借用语音 Jev 绑定", async () => {
-  const { jevFeedbackView } = await import("../src/voiceState.js");
+  const { jevFeedbackView } = await import("../src/shared/voice/voiceState.js");
   const status = { registry_bindings: { voice_jev: bound("jev-latest", "typesafe") },
     jev: { feedback_model: "typesafe/jev-1.13", feedback_source: "registry_openrouter", feedback_ready: true } };
   assert.deepEqual(jevFeedbackView(status), { ready: true, model: "typesafe/jev-1.13", source: "registry_openrouter", reason: "" });
@@ -4158,8 +4158,8 @@ test("n235 多源语音看图：工具开关、已保存设置读取、仅外置
     voiceCameraLastFrameText,
     voiceCameraPermissionView,
     voiceCamerasForm,
-  } = await import("../src/voiceState.js");
-  const { voiceApi } = await import("../src/voiceApi.js");
+  } = await import("../src/shared/voice/voiceState.js");
+  const { voiceApi } = await import("../src/shared/voice/voiceApi.js");
 
   // 1) voiceApi 导出 3 个多源摄像头命令封装
   assert.equal(typeof voiceApi.voiceCameraDevices, "function");
@@ -4232,7 +4232,7 @@ test("n235 多源语音看图：工具开关、已保存设置读取、仅外置
 });
 
 test("摄像头页选的那台与后台 USB 摄像头按名字对应：唯一对得上才用，内置不给用，其余让用户选", async () => {
-  const { matchVoiceUsbCamera, sameCameraName } = await import("../src/voiceState.js");
+  const { matchVoiceUsbCamera, sameCameraName } = await import("../src/shared/voice/voiceState.js");
   const match = (devices, label) => {
     const { device, reason } = matchVoiceUsbCamera(devices, label);
     return [device?.id ?? null, reason];
@@ -4257,7 +4257,7 @@ test("摄像头页选的那台与后台 USB 摄像头按名字对应：唯一对
 });
 
 test("voiceUsbPending：先打开的 USB 还差哪一步，权限问题不说成等待插入", async () => {
-  const { voiceUsbBound, voiceUsbPending } = await import("../src/voiceState.js");
+  const { voiceUsbBound, voiceUsbPending } = await import("../src/shared/voice/voiceState.js");
   const usb = (id, name) => ({ id, name, is_external_usb: true });
   const builtin = { id: "facetime", name: "FaceTime HD Camera", is_external_usb: false };
   const c920 = usb("logi", "Logitech C920");
@@ -4300,7 +4300,7 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
     jevPresetModelsForUrl,
     jevUrlError,
     pipelineTestPlan,
-  } = await import("../src/voiceState.js");
+  } = await import("../src/shared/voice/voiceState.js");
 
   assert.equal(TYPESAFE_SYSTEMONE_URL, "https://api.typesafe.ai/v1/systemone");
   assert.equal(DEFAULT_TYPESAFE_JEV_MODEL, "jev-latest");
@@ -4357,7 +4357,7 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
 });
 
 test("换成推荐模型：先看能不能用再看是否已选，已生效 / 待下载 / 缺推理组件 / 接管中四态分开，接管中绝不写入", async () => {
-  const { builtinSourceSwitchPatch, recommendedModelPlan, recommendedPlanTodoText } = await import("../src/voiceState.js");
+  const { builtinSourceSwitchPatch, recommendedModelPlan, recommendedPlanTodoText } = await import("../src/shared/voice/voiceState.js");
   const model = (kind, id, label, extra = {}) => ({ kind, id, label, installed: true, ...extra });
   const build = ({ settings = {}, over = {}, local = {} } = {}) => ({
     registry_bindings: { voice_llm: bound("qwen-max"), voice_asr: bound("asr-x"), voice_tts: bound("tts-x") },
@@ -4419,7 +4419,7 @@ test("换成推荐模型：先看能不能用再看是否已选，已生效 / �
 });
 
 test("试跑失败提示：后端原因原样展示", async () => {
-  const { chainTestPipelineView } = await import("../src/voiceState.js");
+  const { chainTestPipelineView } = await import("../src/shared/voice/voiceState.js");
   const raw = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点「更多 → 用麦克风试跑」测试前四步";
   assert.equal(chainTestPipelineView({ ok: false, detail: raw, steps: { tts: { ok: false, detail: raw } } }).summary.text, raw);
   assert.equal(chainTestPipelineView({ ok: false, steps: { tts: { ok: false, detail: raw } } }).results.tts.detail, raw);
@@ -4427,7 +4427,7 @@ test("试跑失败提示：后端原因原样展示", async () => {
 });
 
 test("立即结束测试：成功后本地立刻摘掉目标设备的锁定标记，其他设备不动", async () => {
-  const { deviceBenchBadge, reportedBenchWindows, withBenchWindowEnded } = await import("../src/voiceState.js");
+  const { deviceBenchBadge, reportedBenchWindows, withBenchWindowEnded } = await import("../src/shared/voice/voiceState.js");
   const active = { active: true, max_minutes: 30, expires_at: 1_900_000_060 };
   const status = { running: true, sessions: [{ device_id: "d1", bench_window: active }, { device_id: "d2", bench_window: active }, { device_id: "d3" }] };
   const next = withBenchWindowEnded(status, "d1");
@@ -4438,7 +4438,7 @@ test("立即结束测试：成功后本地立刻摘掉目标设备的锁定标�
 });
 
 test("一次性看图许可状态视图：仅在调试开关开启且许可有效时为 granted，关闭或缺失一律为 false", async () => {
-  const { debugInjectStateView } = await import("../src/voiceState.js");
+  const { debugInjectStateView } = await import("../src/shared/voice/voiceState.js");
   const granted = debugInjectStateView({
     debug_inject: {
       enabled: true,

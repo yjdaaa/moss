@@ -5,7 +5,7 @@ import { DrawJog } from "../../features/draw/DrawJog.jsx";
 import { DrawLiveOverride } from "../../features/draw/DrawLiveOverride.jsx";
 import { DrawRegistration } from "../../features/draw/DrawRegistration.jsx";
 import { ORIGIN_LABELS, drawOriginKind } from "../../features/draw/drawFormat.js";
-import { drawTargetMissingText } from "../../drawConnection.js";
+import { drawTargetMissingText } from "../../shared/engrave/drawConnection.js";
 import {
   canResumeJob,
   formatResumeActionLabel,

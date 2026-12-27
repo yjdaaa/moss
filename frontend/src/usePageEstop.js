@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { postJson } from "./api/client.js";
-import { clearEstopPending, showEstopResult } from "./appDialog.js";
+import { clearEstopPending, showEstopResult } from "./ui/appDialog.js";
 import { announceEstopPressed, beginEstopRun, currentEstopRun, onEstopPressed } from "./estopBus.js";
 import { ESTOP_SEND_TIMEOUT_MS, estopTargetKey, startupEstopCandidate } from "./globalEstop.js";
 

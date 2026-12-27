@@ -217,7 +217,7 @@ test("共享波特率常量、统一握手探测提示文案与终端日志缓�
 });
 
 test("串口可用性按后端宿主判定：仅 Tauri 安卓本地宿主隐藏串口，安卓浏览器访问电脑端保留串口", async () => {
-  const { isTauriHost } = await import("../src/authSession.js");
+  const { isTauriHost } = await import("../src/shared/api/authSession.js");
   const androidNav = {
     userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
     platform: "Linux armv81",
@@ -404,9 +404,9 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
     resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
   } = await import("../src/deviceConnection.js");
-  const { readMachineMotion, writeMachineMotion } = await import("../src/fillOptions.js");
+  const { readMachineMotion, writeMachineMotion } = await import("../src/shared/materials/fillOptions.js");
   const { aiPreviewNotes } = await import("../src/aiPreviewState.js");
-  const { summaryDisplayWarnings } = await import("../src/jobSummaryView.js");
+  const { summaryDisplayWarnings } = await import("../src/shared/engrave/jobSummaryView.js");
 
   const store = memoryStorage();
   const target = { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" };

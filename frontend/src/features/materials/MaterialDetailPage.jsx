@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Grid3X3, Layers, Plus, Trash2 } from "lucide-react";
 import { postJson } from "../../api/client.js";
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import { writeLocalSafe } from "../../components/material-lab/labStorage.js";
 import {
   LIBRARY_NOT_READY_REASON,
@@ -10,7 +10,7 @@ import {
   thicknessChipLabel,
 } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import {
   Button,
   CardBlock,

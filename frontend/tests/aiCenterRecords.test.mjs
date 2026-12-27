@@ -14,7 +14,7 @@ import {
   summarizeHardwareAcceptance,
   workflowRecordStatus,
   writeHardwareAcceptanceChecks,
-} from "../src/aiCenterState.js";
+} from "../src/shared/ai/aiCenterState.js";
 
 function memoryStorage(initial = {}) {
   const map = new Map(Object.entries(initial));

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
-import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
+import { showAlert, showChoice, showConfirm } from "../../ui/appDialog.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import { unwrapImportedMaterialLibrary } from "./materialLabState.js";
-import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { exportFile } from "../../shared/lib/saveFile.js";
 import { buildMaterialDeletePayload } from "./materialPayloads.js";
 

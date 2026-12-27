@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { FALLBACK_AI_CATALOG } from "../../frontend/src/aiCatalog.js";
+import { FALLBACK_AI_CATALOG } from "../../frontend/src/shared/ai/aiCatalog.js";
 import {
   CONTROLLED_VENDOR_HOSTS,
   EXPECTED_SLOT_COUNT,
@@ -147,7 +147,7 @@ test("跳过真源目录、契约层、测试目录/文件、注释与 Rust #[cf
     "crates/moss-ai-protocol/src/url.rs",
     "crates/moss-ai-protocol/src/registry.rs",
     "crates/laser-contracts/src/lib.rs",
-    "frontend/src/aiCatalog.js",
+    "frontend/src/shared/ai/aiCatalog.js",
     "crates/laser-api/tests/catalog_route.rs",
     "crates/laser-api/src/tests/ai_providers.rs",
     "crates/moss-voice-providers/src/openai/tests.rs",
@@ -221,13 +221,13 @@ test("跳过真源目录、契约层、测试目录/文件、注释与 Rust #[cf
   );
 
   // 历史白名单精确到域名：在仅允许 api.typesafe.ai 的历史文件中新塞入 api.x.ai 仍被拦截
-  assert.ok("frontend/src/aiProviders.js" in HISTORICAL_VENDOR_HOST_ALLOWLIST);
+  assert.ok("frontend/src/shared/ai/aiProviders.js" in HISTORICAL_VENDOR_HOST_ALLOWLIST);
   assert.deepEqual(
-    scanFileForVendorHosts("frontend/src/aiProviders.js", 'const A = "https://api.typesafe.ai/v1";\n'),
+    scanFileForVendorHosts("frontend/src/shared/ai/aiProviders.js", 'const A = "https://api.typesafe.ai/v1";\n'),
     [],
   );
   const sneakHits = scanFileForVendorHosts(
-    "frontend/src/aiProviders.js",
+    "frontend/src/shared/ai/aiProviders.js",
     'const A = "https://api.typesafe.ai/v1";\nconst B = "https://api.x.ai/v1";\n',
   );
   assert.equal(sneakHits.length, 1);

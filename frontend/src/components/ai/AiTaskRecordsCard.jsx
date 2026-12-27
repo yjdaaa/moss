@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
-import { hasDesktopSession } from "../../authSession.js";
+import { hasDesktopSession } from "../../shared/api/authSession.js";
 import {
   AI_RECORD_SOURCES,
   AI_RECORD_TABS,
   buildAiRecordsView,
   formatAiRecordTime,
-} from "../../aiCenterState.js";
+} from "../../shared/ai/aiCenterState.js";
 import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
 /**

@@ -30,8 +30,8 @@ import {
   splitAtJumps,
   svgUserUnitMm,
   takeDrawVector,
-} from "../src/svgImport.js";
-import { hasSceneImageElements } from "../src/drawConnection.js";
+} from "../src/shared/engrave/svgImport.js";
+import { hasSceneImageElements } from "../src/shared/engrave/drawConnection.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
@@ -565,7 +565,7 @@ test("带矢量轮廓的导入 SVG 不算位图，矢量模式照样可刻", () 
 });
 
 test("摄像头参考底图：默认可选中半透明垫底、按镜像 / 旋转摆正，不算位图", async () => {
-  const { drawReferenceSkeleton, isDrawReferenceElement, offerDrawReference, takeDrawReference } = await import("../src/drawReference.js");
+  const { drawReferenceSkeleton, isDrawReferenceElement, offerDrawReference, takeDrawReference } = await import("../src/shared/engrave/drawReference.js");
   const skeleton = drawReferenceSkeleton({ fileId: "f", naturalWidth: 640, naturalHeight: 480, mirror: true, flip180: true, device: "小智" });
   assert.equal(skeleton.width, 480);
   assert.equal(skeleton.height, 360);

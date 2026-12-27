@@ -1,6 +1,6 @@
 import React from "react";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
-import { CUSTOM_OPTION_VALUE, findMaterialOption } from "../../materialSelectState.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
+import { CUSTOM_OPTION_VALUE, findMaterialOption } from "../../shared/materials/materialSelectState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { Field, Group, Row, Swatch } from "../../ui/index.js";
 

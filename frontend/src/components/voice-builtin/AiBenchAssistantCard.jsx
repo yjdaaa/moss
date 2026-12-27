@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, OctagonX, X } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LaserBenchSection } from "../LaserBenchSection.jsx";
 import {
@@ -15,7 +15,7 @@ import {
   buildAiBenchPrompt,
   debugInjectStateView,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { BenchRecordingsSection } from "./BenchRecordingsSection.jsx";
 import { formatTime } from "./shared.js";
 

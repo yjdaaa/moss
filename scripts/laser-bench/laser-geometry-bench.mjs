@@ -47,7 +47,7 @@ import {
 } from "./geometry-compare.mjs";
 
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
-const SVG_IMPORT_FILE = join(FRONTEND_DIR, "src", "svgImport.js");
+const SVG_IMPORT_FILE = join(FRONTEND_DIR, "src", "shared", "engrave", "svgImport.js");
 const VALID_STYLES = new Set(["canvas", "outline", "fill", "cut"]);
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_WORK_AREA_W = 300;

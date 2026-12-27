@@ -1,6 +1,6 @@
 import { fitDrawContent } from "./fitDrawContent.js";
 import { convertToExcalidrawElements } from "@excalidraw/excalidraw";
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import { assignUnlayeredToDefaultLayers } from "./drawAiEdit.js";
 import {
   DRAW_AI_LAYER_LABELS,
@@ -10,9 +10,9 @@ import {
   drawAiPreset,
   planDrawAiLayerAssignment,
 } from "./drawAiGenerate.js";
-import { hasSceneImageElements } from "../../drawConnection.js";
+import { hasSceneImageElements } from "../../shared/engrave/drawConnection.js";
 import { assignElementsToDrawLayer, resolveDrawLayersMembership } from "./drawLayers.js";
-import { extractSvgVectors } from "../../svgImport.js";
+import { extractSvgVectors } from "../../shared/engrave/svgImport.js";
 
 /**
  * 将 AI 生图结果落到画布：

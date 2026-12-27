@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson } from "../../api/client.js";
 import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
-import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../drawConnection.js";
+import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../shared/engrave/drawConnection.js";
 import { composeLayeredMaterialRecommendation } from "../../features/draw/drawLayers.js";
 import { linkCheckTarget } from "../../linkCheck.js";
 import {
@@ -13,7 +13,7 @@ import {
   restoreMaterialSelectState,
   returnToLibrary,
   subscribeMaterialsUpdated,
-} from "../../materialSelectState.js";
+} from "../../shared/materials/materialSelectState.js";
 
 /**
  * 创作画板的材料库选项加载、窗口聚焦/跨页联动刷新、推荐功率速度查询与自填/库选切换。

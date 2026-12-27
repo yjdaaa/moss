@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
-import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
+import { showAlert, showChoice, showConfirm } from "../../ui/appDialog.js";
 import { PROCESS_TRACE_CHANGED_EVENT, dispatchProcessTraceChanged } from "../../features/voice/processTrace.js";
 import { exportFile, tauriInvoke } from "../../shared/lib/saveFile.js";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { useUndoableDelete } from "../useUndoableDelete.js";
 import {
@@ -45,7 +45,7 @@ import {
   voiceTurnLatencyText,
   VOICE_TIMING_STAGES,
   voiceTimingReport,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { formatTime } from "./shared.js";
 
 /**

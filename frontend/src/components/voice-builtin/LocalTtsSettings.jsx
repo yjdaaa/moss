@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   QWEN3_TTS_1_7B_SPEED_OPTIONS,
@@ -10,7 +10,7 @@ import {
   localTtsSpeakerGroups,
   normalizeQwen3Tts17bSpeed,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 
 /**
  * 5. 语音合成模型包下方的本地合成音色、离线克隆参考录音与语速（2026-11-25）。

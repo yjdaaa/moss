@@ -17,7 +17,7 @@ import {
   readMachineMotionStore,
   resolveMachineMotionForTarget,
   subscribeFillSettingsUpdated,
-} from "../../fillOptions.js";
+} from "../../shared/materials/fillOptions.js";
 import { findRegisteredMachine, linkCheckTarget, linkMachineName } from "../../linkCheck.js";
 import {
   MACHINE_PROFILE_EVENT,

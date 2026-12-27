@@ -5,7 +5,7 @@
  * total_lines / elapsed_ms / mode / target）。这里只做展示换算与载荷构造，不包含任何设备写入；
  * 停止动作一律走既有 `/api/workflow {action:"cancel"}` 与 `/api/safe-action {action:"emergency_stop"}`。
  */
-import { resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
+import { resolveActiveLayerAtPreparedLine } from "./shared/engrave/jobSummaryView.js";
 
 const DEFAULT_MANUAL_AIR_OFF_HINT =
   "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";

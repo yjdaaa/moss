@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertTriangle, Check, Link2, RefreshCw, RotateCcw, Save, Upload } from "lucide-react";
 import { fetchPreviewBlobUrl, previewResourcePath } from "../../api/client.js";
-import { isRemoteMode, readAuthToken, resolveApiUrl } from "../../authSession.js";
+import { isRemoteMode, readAuthToken, resolveApiUrl } from "../../shared/api/authSession.js";
 import {
   buildCardCellMatrix,
   buildCardHighlightOverlays,

@@ -1,5 +1,5 @@
 import React from "react";
-import { FILL_GROUPING_OPTIONS, MAX_SCAN_OFFSET_ROWS, TAB_MODE_OPTIONS, normalizeFillSettings } from "../fillOptions.js";
+import { FILL_GROUPING_OPTIONS, MAX_SCAN_OFFSET_ROWS, TAB_MODE_OPTIONS, normalizeFillSettings } from "../shared/materials/fillOptions.js";
 import { Button, CardBlock, Field, Row, Segmented, Switch } from "../ui/index.js";
 import "../features/make/MakeSheet.css";
 

@@ -14,7 +14,7 @@ import {
   readMachineMotion,
   readRawLocalMachineMotionStore,
   writeMachineMotion,
-} from "../src/fillOptions.js";
+} from "../src/shared/materials/fillOptions.js";
 import { FRAMING_SHAPE_KEY, readFramingShape } from "../src/aiPreviewState.js";
 import {
   applyMachineCalibrationToFillSettings,

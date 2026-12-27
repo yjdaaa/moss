@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson, uploadRawFile } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { blobToDataUrl } from "./blobToDataUrl.js";
 import {
   computeSceneRevision,
@@ -11,7 +11,7 @@ import {
   machineParamSignature,
   selectedElementIds,
   validateDrawDimensions,
-} from "../../drawConnection.js";
+} from "../../shared/engrave/drawConnection.js";
 import {
   buildDrawPreviewRequest,
   drawLayersFillSignature,
@@ -29,10 +29,10 @@ import {
   rasterScanSignature,
   stripTimeCalibrationFromDrawResult,
   stripTimeCalibrationFromStatus,
-} from "../../fillOptions.js";
+} from "../../shared/materials/fillOptions.js";
 import { applyPreviewFingerprintSuccess } from "../../repeatSendGuard.js";
 import { shouldRetryWithoutReplaceDraft } from "../../engrave/useEngravePreview.js";
-import { manualParamsPayload } from "../../workbenchParams.js";
+import { manualParamsPayload } from "../../shared/engrave/workbenchParams.js";
 
 const RAW_UPLOAD_THRESHOLD_BYTES = 128 * 1024;
 

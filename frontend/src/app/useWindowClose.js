@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
 
 /**
  * 桌面端关闭窗口请求监听、偏好读取与执行（shell.md 3.7）。

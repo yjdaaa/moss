@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
-import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
+import { hasDesktopSession, isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
 import { FEEDBACK_IDLE_TEXT } from "./voice-builtin/shared.js";
 import { FoldHeader } from "./FoldHeader.jsx";

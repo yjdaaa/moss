@@ -3,12 +3,12 @@ import { Button, CardBlock, Chip, Disclosure, Group, Row, Switch, Warn } from ".
 import { kindLabel, sourceLabel } from "../../approvalState.js";
 import { serviceActions } from "../../components/voice-builtin/BuiltinServicePanel.jsx";
 import { useDiagnosticsExport } from "../../components/voice-builtin/BuiltinEvents.jsx";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   VOICE_EVENT_SOURCES, approvalHistoryStatus, approvalListSummary, approvalOutcomeReason, builtinModeView,
   builtinSetupChecklist, filterVoiceEvents, isBuiltinModelSectionReady, managedCloneLoadNotice,
   voiceDeviceHint, voiceEventDropNotices, voiceEventSourceCounts, voiceEventView, voiceLatencySummaryView,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { useVoiceRuntime, useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
 import { requestVoiceGoto } from "./voiceRoutes.js";
 import { useApprovalHistory } from "./useApprovalHistory.js";

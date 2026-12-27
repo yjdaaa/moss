@@ -13,7 +13,7 @@ import {
   connectionTargetKey,
   normalizeTargetKey,
   overlayBackendManualMotion,
-} from "./deviceConnection.js";
+} from "../../deviceConnection.js";
 export { MACHINE_MOTION_KEY };
 
 export const FILL_SETTINGS_KEY = "moss.fillSettings.v1";

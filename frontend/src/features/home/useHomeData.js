@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { emitDeviceLog } from "../../deviceConnection.js";
 import { estopPressCount, onEstopPressed } from "../../estopBus.js";
 import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../registrationState.js";

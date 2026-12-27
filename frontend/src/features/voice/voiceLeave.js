@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 
 const guards = new Map();
 let asking = false;

@@ -17,8 +17,8 @@ import {
   isDrawReferenceElement,
   isTemporaryDrawReferenceElement,
   stripTemporaryDrawReferences,
-} from "../src/drawReference.js";
-import { computeSceneRevision } from "../src/drawConnection.js";
+} from "../src/shared/engrave/drawReference.js";
+import { computeSceneRevision } from "../src/shared/engrave/drawConnection.js";
 
 test("#23 画板恢复查询未落定前不清空指针，迟到响应不覆写用户新建/采纳的预览", () => {
   assert.equal(

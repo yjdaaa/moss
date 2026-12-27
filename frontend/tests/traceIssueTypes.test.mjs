@@ -9,7 +9,7 @@ import {
   inferIssueTypeFromNote,
   issueNoteExcerpt,
   traceIssueDisplayLabel,
-} from "../src/voiceState.js";
+} from "../src/shared/voice/voiceState.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 

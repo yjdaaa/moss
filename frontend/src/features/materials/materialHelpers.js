@@ -2,7 +2,7 @@
  * 新版材料、试刻与校准界面的纯展示/数据转换逻辑（零 React 依赖，便于单元测试）。
  */
 
-import { buildMaterialDualRows, findMachineMaterialEntry, MACHINE_MATERIAL_MODES } from "../../machineMaterials.js";
+import { buildMaterialDualRows, findMachineMaterialEntry, MACHINE_MATERIAL_MODES } from "../../shared/materials/machineMaterials.js";
 import { isSurfaceKey, powerScaleToPercent } from "./materialLabState.js";
 
 /** 材料详情四行用途定义（顺序严格对齐原型：描边、涂满、照片、切断）。 */

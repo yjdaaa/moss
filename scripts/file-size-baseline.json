@@ -603,18 +603,6 @@
       "kind": "prod",
       "max_lines": 1382
     },
-    "frontend/src/aiCatalog.js": {
-      "kind": "prod",
-      "max_lines": 1293
-    },
-    "frontend/src/aiProviders.js": {
-      "kind": "prod",
-      "max_lines": 1973
-    },
-    "frontend/src/aiRegistryStore.js": {
-      "kind": "prod",
-      "max_lines": 815
-    },
     "frontend/src/app/AppShell.jsx": {
       "kind": "prod",
       "max_lines": 806
@@ -693,7 +681,7 @@
     },
     "frontend/src/features/materials/materialLabState.js": {
       "kind": "prod",
-      "max_lines": 1101
+      "max_lines": 1092
     },
     "frontend/src/features/materials/useTestBurn.js": {
       "kind": "prod",
@@ -701,11 +689,7 @@
     },
     "frontend/src/features/twin/twinState.js": {
       "kind": "prod",
-      "max_lines": 1546
-    },
-    "frontend/src/fillOptions.js": {
-      "kind": "prod",
-      "max_lines": 913
+      "max_lines": 1353
     },
     "frontend/src/machineProfileSync.js": {
       "kind": "prod",
@@ -723,13 +707,33 @@
       "kind": "prod",
       "max_lines": 1772
     },
+    "frontend/src/shared/ai/aiCatalog.js": {
+      "kind": "prod",
+      "max_lines": 1293
+    },
+    "frontend/src/shared/ai/aiProviders.js": {
+      "kind": "prod",
+      "max_lines": 1973
+    },
+    "frontend/src/shared/ai/aiRegistryStore.js": {
+      "kind": "prod",
+      "max_lines": 815
+    },
     "frontend/src/shared/alerts/alertsState.js": {
       "kind": "prod",
       "max_lines": 1347
     },
-    "frontend/src/svgImport.js": {
+    "frontend/src/shared/engrave/svgImport.js": {
       "kind": "prod",
       "max_lines": 1243
+    },
+    "frontend/src/shared/engrave/workbenchParams.js": {
+      "kind": "prod",
+      "max_lines": 1249
+    },
+    "frontend/src/shared/materials/fillOptions.js": {
+      "kind": "prod",
+      "max_lines": 913
     },
     "frontend/src/twin/buildMachineScene.js": {
       "kind": "prod",
@@ -750,10 +754,6 @@
     "frontend/src/voiceState/sections.js": {
       "kind": "prod",
       "max_lines": 1400
-    },
-    "frontend/src/workbenchParams.js": {
-      "kind": "prod",
-      "max_lines": 1249
     },
     "frontend/tests/ai-providers.browser.mjs": {
       "kind": "test",

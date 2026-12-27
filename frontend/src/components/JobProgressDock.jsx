@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
-import { getCurrentDialog, showConfirm, showEstopResult } from "../appDialog.js";
+import { getCurrentDialog, showConfirm, showEstopResult } from "../ui/appDialog.js";
 import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
 import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
 import { estopTargetFromDescription, estopTargetKey } from "../globalEstop.js";

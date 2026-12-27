@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, ChevronDown, ShieldAlert, Sparkles, X } from "lucide-react";
-import { showConfirm } from "../../appDialog.js";
-import { hasDesktopSession, isReadOnlyReferenceClient } from "../../authSession.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { hasDesktopSession, isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import {
   DRAW_AI_LAYER_LABELS,
   DRAW_AI_PRESETS,

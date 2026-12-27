@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { aiProviderErrorMessage, fetchAiProviders, slotDisplayName } from "../../aiProviders.js";
-import { showConfirm } from "../../appDialog.js";
-import { batchTargets, measureModel, subscribeTests, summarizeTests, testHistory, testLabels, testsCsv } from "../../modelTestHistory.js";
+import { aiProviderErrorMessage, fetchAiProviders, slotDisplayName } from "../../shared/ai/aiProviders.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { batchTargets, measureModel, subscribeTests, summarizeTests, testHistory, testLabels, testsCsv } from "../../shared/ai/modelTestHistory.js";
 import { exportFile } from "../../shared/lib/saveFile.js";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 
 export function ModelTestHistory({ disabled }) {
   const [{ rows, error }, setData] = useState(testHistory);

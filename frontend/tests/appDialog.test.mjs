@@ -15,7 +15,7 @@ import {
   showConfirm,
   subscribe,
   trapTabTarget,
-} from "../src/appDialog.js";
+} from "../src/ui/appDialog.js";
 
 test("parseLegacyMessage 拆分【标题】与正文", () => {
   const parsed = parseLegacyMessage("【发送失败 · 设备未连接】\n\n未检测到网络控制器连接。");

@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
-import { hasDesktopSession } from "../authSession.js";
-import { showConfirm } from "../appDialog.js";
+import { hasDesktopSession } from "../shared/api/authSession.js";
+import { showConfirm } from "../ui/appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { estopPressCount } from "../estopBus.js";
@@ -35,7 +35,7 @@ import {
   strictHintText,
 } from "../aiPreviewState.js";
 import { createSigGatedPoller } from "../shared/lib/pollGuard.js";
-import { runExclusive } from "../workbenchParams.js";
+import { runExclusive } from "../shared/engrave/workbenchParams.js";
 import {
   DEVICE_CONNECTION_EVENT,
   resolveSoftLimitSendWarning,
@@ -44,7 +44,7 @@ import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardw
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
-import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
+import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
 import { createLaunchId, GENERATION_UNAVAILABLE, isLaunchResultUnsure, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
 import { freezeLaunchedDesign, isRepeatDesign, onLaunchedDesign } from "../repeatSendGuard.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";

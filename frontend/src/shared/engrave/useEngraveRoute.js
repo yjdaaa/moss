@@ -3,9 +3,9 @@
 // 工作台与创作画板各自用这个 hook，看到的始终是同一个值。纯逻辑见 engraveRoute.js。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getJson, postJson } from "./api/client.js";
-import { showAlert } from "./appDialog.js";
-import { isReadOnlyReferenceClient } from "./authSession.js";
+import { getJson, postJson } from "../../api/client.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { isReadOnlyReferenceClient } from "../api/authSession.js";
 import {
   DEFAULT_ENGRAVE_ROUTE,
   ENGRAVE_ROUTES,

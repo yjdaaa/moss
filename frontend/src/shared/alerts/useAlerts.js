@@ -34,7 +34,7 @@ import {
 } from "./alertsState.js";
 import { jobsView, manualAirOffAlertsView } from "../../jobProgressState.js";
 import { DRAW_LAST_PREVIEW_KEY } from "../lib/storageKeys.js";
-import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../voiceApi.js";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voice/voiceApi.js";
 
 // 全局醒目提示的数据汇集（融合技术书 r89）。只读：不发任何写请求，也不替用户做任何决定。
 //

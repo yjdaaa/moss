@@ -1,7 +1,7 @@
 import React from "react";
 import { Check, Play, Square, Copy, Usb } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import {
   builtinModeView,
@@ -9,7 +9,7 @@ import {
   managedCloneLoadNotice,
   voiceDeviceHint,
   voiceLatencySummaryView,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { TONE_CLASS } from "./shared.js";
 
 /** 没配通时的三步引导（n247 起从语音中心顶部移来）；点一步跳到对应设置。 */

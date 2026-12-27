@@ -1,5 +1,5 @@
-import { voiceApi } from "../../voiceApi.js";
-import { showConfirm } from "../../appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { showConfirm } from "../../ui/appDialog.js";
 
 const MAX_CLONE_WAV_BYTES = 7 * 1024 * 1024;
 

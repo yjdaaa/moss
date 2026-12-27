@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { framingOutline } from "../../aiPreviewState.js";
 import { postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { isApprovalRequiredResponse } from "../../approvalState.js";
 import { connectionTargetKey } from "../../deviceConnection.js";
 import {
@@ -11,10 +11,10 @@ import {
   drawTargetReady,
   formatFramingStatus,
   framingConfirmText,
-} from "../../drawConnection.js";
+} from "../../shared/engrave/drawConnection.js";
 import { drawFramingExtent } from "../../registrationState.js";
 import { estopPressCount } from "../../estopBus.js";
-import { runExclusive } from "../../workbenchParams.js";
+import { runExclusive } from "../../shared/engrave/workbenchParams.js";
 
 /**
  * 创作画板走边框 Hook：

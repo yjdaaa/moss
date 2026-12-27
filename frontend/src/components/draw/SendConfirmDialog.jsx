@@ -4,10 +4,10 @@ import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../device
 import { DRAW_LAYER_SPECS, layerModeReadonlyLabel } from "../../features/draw/drawLayers.js";
 import { buildMakeConfirmDialogOptions } from "../../engrave/makeConfirmPrompt.js";
 import { drawOriginKind } from "../../features/draw/drawFormat.js";
-import { extractUploadedAirAssistNotice, formatLayerSummaryRows, summaryDisplayWarnings } from "../../jobSummaryView.js";
+import { extractUploadedAirAssistNotice, formatLayerSummaryRows, summaryDisplayWarnings } from "../../shared/engrave/jobSummaryView.js";
 import { drawOriginNote } from "../../registrationState.js";
 import { useEstopAbandon } from "../../usePageEstop.js";
-import { readControllerOverride } from "../../workbenchParams.js";
+import { readControllerOverride } from "../../shared/engrave/workbenchParams.js";
 import { OriginBadge } from "../OriginBadge.jsx";
 
 const layerName = (row) => DRAW_LAYER_SPECS.find(({ kind }) => kind === row.kind)?.label || row.label;

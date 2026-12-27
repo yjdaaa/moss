@@ -513,7 +513,7 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
     const [{ ProcessTraceSection }, { LiveDebugTraces }, appDialog] = await Promise.all([
       server.ssrLoadModule("/src/components/ProcessTraceSection.jsx"),
       server.ssrLoadModule("/src/components/voice-builtin/LiveDebugTraces.jsx"),
-      server.ssrLoadModule("/src/appDialog.js"),
+      server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     // 自动确认弹窗，避免测试挂起
     const unsubDialog = appDialog.subscribe((req) => {
@@ -677,8 +677,8 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
     const [{ default: VoiceHomeApprovalCard }, { ApprovalCenter }, appDialog, authSession] = await Promise.all([
       server.ssrLoadModule("/src/components/VoiceHomeApprovalCard.jsx"),
       server.ssrLoadModule("/src/components/ApprovalCenter.jsx"),
-      server.ssrLoadModule("/src/appDialog.js"),
-      server.ssrLoadModule("/src/authSession.js"),
+      server.ssrLoadModule("/src/ui/appDialog.js"),
+      server.ssrLoadModule("/src/shared/api/authSession.js"),
     ]);
     await authSession.refreshDesktopSession();
     cleanups.push(() => authSession.clearDesktopSession?.());
@@ -806,10 +806,10 @@ test("D-3b: 严格模式切换广播事件，AiPreviewCenter 与 VoiceAgentCard�
   const cleanups = [];
   try {
     const [{ voiceApi }, { default: VoiceAgentCard }, { AiPreviewCenter }, authSession] = await Promise.all([
-      server.ssrLoadModule("/src/voiceApi.js"),
+      server.ssrLoadModule("/src/shared/voice/voiceApi.js"),
       server.ssrLoadModule("/src/components/VoiceAgentCard.jsx"),
       server.ssrLoadModule("/src/components/AiPreviewCenter.jsx"),
-      server.ssrLoadModule("/src/authSession.js"),
+      server.ssrLoadModule("/src/shared/api/authSession.js"),
     ]);
     await authSession.refreshDesktopSession();
     cleanups.push(() => authSession.clearDesktopSession?.());
@@ -1076,7 +1076,7 @@ test("F14: VoiceHomeCard 保存白名单 / 令牌 / 控制授权 / 恢复备份�
     const [{ default: VoiceHomeCard }, { JOB_WAKEUP_EVENT }, appDialog] = await Promise.all([
       server.ssrLoadModule("/src/components/VoiceHomeCard.jsx"),
       server.ssrLoadModule("/src/api/client.js"),
-      server.ssrLoadModule("/src/appDialog.js"),
+      server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     const onWakeup = (ev) => wakeupDetails.push(ev?.detail || {});
     mockWindow.addEventListener(JOB_WAKEUP_EVENT, onWakeup);
@@ -1237,8 +1237,8 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
   const cleanups = [];
   try {
     const [routeMod, originMod, { DrawSendCard }, { WorkbenchMonitorCard }, { WorkbenchTextTool }] = await Promise.all([
-      server.ssrLoadModule("/src/useEngraveRoute.js"),
-      server.ssrLoadModule("/src/useTextOrigin.js"),
+      server.ssrLoadModule("/src/shared/engrave/useEngraveRoute.js"),
+      server.ssrLoadModule("/src/shared/engrave/useTextOrigin.js"),
       server.ssrLoadModule("/src/components/draw/DrawSendCard.jsx"),
       server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx"),
       server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx"),
@@ -1361,7 +1361,7 @@ test("D-5b: 画板持久化补存自定义功率/速度/遍数开关与数值和
     drawGenerationSignature,
     isDrawPreviewStale,
     readDrawDefaultForm,
-  } = await import("../src/drawConnection.js");
+  } = await import("../src/shared/engrave/drawConnection.js");
   const { planDrawHydration } = await import("../src/features/draw/drawScenePersist.js");
 
   assert.ok(Array.isArray(DRAW_BACKEND_CONFIG_KEYS), "应导出 DRAW_BACKEND_CONFIG_KEYS");
@@ -1495,9 +1495,9 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
   const cleanups = [];
   try {
     const [fillOpts, { CalibrationWizard }, appDialog] = await Promise.all([
-      server.ssrLoadModule("/src/fillOptions.js"),
+      server.ssrLoadModule("/src/shared/materials/fillOptions.js"),
       server.ssrLoadModule("/src/components/CalibrationWizard.jsx"),
-      server.ssrLoadModule("/src/appDialog.js"),
+      server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     cleanups.push(appDialog.subscribe((req) => {
       if (req) appDialog.resolveDialog(req.id, true);

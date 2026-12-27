@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
@@ -16,7 +16,7 @@ import {
   savedNoteText,
   voiceErrorText,
   waitCueStylePatch,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { restartEffect } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ShieldCheck, ShieldOff, Trash2, Pencil, Check, X } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import {
   AUTO_ALLOW_DEVICES_CONFIRM_OPTIONS,
@@ -18,7 +18,7 @@ import {
   partitionBuiltinDevices,
   removeDeviceConfirmText,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { formatTime, TONE_CLASS } from "./shared.js";
 import { DevicePushPanel } from "./DevicePushPanel.jsx";
 

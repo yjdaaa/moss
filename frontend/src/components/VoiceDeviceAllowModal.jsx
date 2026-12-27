@@ -14,19 +14,19 @@ import {
   ShieldOff,
   X,
 } from "lucide-react";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { formatTime } from "./voice-builtin/shared.js";
 import { createPollRunner } from "../shared/lib/pollGuard.js";
-import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
 import {
   AUTO_ALLOW_DEVICES_CONFIRM_OPTIONS,
   AUTO_ALLOW_DEVICES_CONFIRM_TEXT,
   VOICE_POLL_MS,
   builtinDeviceView,
   voiceErrorText,
-} from "../voiceState.js";
+} from "../shared/voice/voiceState.js";
 
 /** 允许成功后在弹窗内停留展示反馈的时长（毫秒）。 */
 export const ALLOW_SUCCESS_FEEDBACK_MS = 1500;

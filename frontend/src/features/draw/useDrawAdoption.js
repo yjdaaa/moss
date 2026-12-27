@@ -1,6 +1,6 @@
 import { useRef } from "react";
-import { showAlert } from "../../appDialog.js";
-import { checkDerivedDrawAdoption, drawFeedbackInputs } from "../../drawConnection.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { checkDerivedDrawAdoption, drawFeedbackInputs } from "../../shared/engrave/drawConnection.js";
 import { adoptRegisteredDrawRecord } from "../../registrationState.js";
 import { applyPreviewFingerprintSuccess } from "../../repeatSendGuard.js";
 

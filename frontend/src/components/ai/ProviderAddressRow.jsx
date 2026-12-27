@@ -4,9 +4,9 @@ import {
   aiProviderErrorCode,
   aiProviderErrorMessage,
   validateCustomHttpsProviderUrl,
-} from "../../aiProviders.js";
-import { analyzePastedProviderUrl } from "../../aiCatalog.js";
-import { providerKeyTarget } from "../../slotSourceState.js";
+} from "../../shared/ai/aiProviders.js";
+import { analyzePastedProviderUrl } from "../../shared/ai/aiCatalog.js";
+import { providerKeyTarget } from "../../shared/ai/slotSourceState.js";
 import { validateRawApiKey } from "./InlineKeyReplaceRow.jsx";
 
 /** 自建中转、本机网关和自建声音克隆的地址由用户填写，可以改；官方服务商地址固定。 */

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { FolderOpen, RefreshCw, Trash2 } from "lucide-react";
-import { voiceApi } from "../voiceApi.js";
-import { showConfirm } from "../appDialog.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { showConfirm } from "../ui/appDialog.js";
 import { VoiceGroup } from "./VoiceLayout.jsx";
 
 export function useKnowledge() {

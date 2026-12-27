@@ -39,7 +39,7 @@ import {
 import {
   MATERIAL_LIBRARY_CHANNEL,
   notifyMaterialsUpdated,
-} from "../src/materialSelectState.js";
+} from "../src/shared/materials/materialSelectState.js";
 import { wizardProgress, wizardStepsForThickness } from "../src/features/materials/calibrationWizard.js";
 
 const SAMPLE_MATERIALS = {

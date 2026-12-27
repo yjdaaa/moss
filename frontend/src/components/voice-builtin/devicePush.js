@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 
 // 设备推送（唤醒词、全屏画风、固件）的共用逻辑（2026-12-04 n213 ④：推送入口收拢到“已连接设备”每台的操作里）。
 // 每台推送前仍弹出这一台自己的确认框（技术书 NV17 / safety.md §4：逐台确认，不批量静默推送）；

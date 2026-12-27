@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { History } from "lucide-react";
 import { useRecentWorks } from "../../engrave/useRecentWorks.js";
-import { recentTaskLabel, recentTaskRecall } from "../../workbenchParams.js";
+import { recentTaskLabel, recentTaskRecall } from "../../shared/engrave/workbenchParams.js";
 
 /**
  * 雕刻工作台 ② 加工内容 · 最近任务（2026-11-26）：展开时经 `useRecentWorks` 读一次 `/api/workflow {action:"recent"}`，

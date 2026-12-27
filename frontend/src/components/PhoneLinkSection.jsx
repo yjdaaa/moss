@@ -2,9 +2,9 @@ import React, { useEffect, useState } from "react";
 import { Smartphone, KeyRound, RefreshCw, Unlink } from "lucide-react";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { getJson, postJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
-import { clearAuthToken, isRemoteMode, remoteOriginLabel } from "../authSession.js";
-import { clearRemoteOrigin, isAndroidDevice, normalizeRemoteOrigin, probeRemoteOrigin, saveRemoteOrigin } from "../remoteHost.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
+import { clearAuthToken, isRemoteMode, remoteOriginLabel } from "../shared/api/authSession.js";
+import { clearRemoteOrigin, isAndroidDevice, normalizeRemoteOrigin, probeRemoteOrigin, saveRemoteOrigin } from "../shared/api/remoteHost.js";
 import { phoneLinkHostCopy } from "../shared/lib/platform.js";
 
 function formatRemainingTime(remainingMs) {

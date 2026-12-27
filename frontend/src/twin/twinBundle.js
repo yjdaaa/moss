@@ -2,7 +2,7 @@
 // - decodeTwinBundle: 零拷贝视图解析后端 /api/twin/bundle 返回的 MTPB v1 字节流（光栅位图掩码 / 矢量 SoA）。
 // - parseGcodeCompact: 纯 ASCII charCodeAt 单遍扫描，零正则、零整文 split("\n")，对高密度水平光栅自动折叠为紧凑掩码。
 
-import { formatLayerSummaryRows } from "../jobSummaryView.js";
+import { formatLayerSummaryRows } from "../shared/engrave/jobSummaryView.js";
 
 export const MTPB_VERSION = 1;
 export const MTPB_HEADER_BYTES = 96;

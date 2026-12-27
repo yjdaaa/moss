@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { newElementWith } from "@excalidraw/excalidraw";
-import { showConfirm } from "../../appDialog.js";
-import { hasSceneImageElements } from "../../drawConnection.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { hasSceneImageElements } from "../../shared/engrave/drawConnection.js";
 
 /**
  * 画板一键清空与撤销清空 Hook：

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { postJson } from "./api/client.js";
-import { showAlert, showConfirm } from "./appDialog.js";
+import { showAlert, showConfirm } from "./ui/appDialog.js";
 import { estopTargetArgs } from "./globalEstop.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
-import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "./drawConnection.js";
+import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "./shared/engrave/drawConnection.js";
 import { connectedTargetMismatch, connectionTargetKey, describeConnectedTargetKey } from "./deviceConnection.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "./state/hardwareStatus.js";
-import { runExclusive } from "./workbenchParams.js";
+import { runExclusive } from "./shared/engrave/workbenchParams.js";
 import {
   POINTER_MAX_POWER,
   REGISTRATION_SESSION_KEY,

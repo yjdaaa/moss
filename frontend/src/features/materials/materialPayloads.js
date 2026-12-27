@@ -3,7 +3,7 @@
  * 从 `components/MaterialModal.jsx` 抽离，供新旧材料界面与单元测试共用，零 React 依赖。
  */
 
-import { thicknessesEqual } from "../../materialSelectState.js";
+import { thicknessesEqual } from "../../shared/materials/materialSelectState.js";
 
 export function parseThicknessList(str) {
   return String(str || "")

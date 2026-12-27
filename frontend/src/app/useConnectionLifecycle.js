@@ -13,8 +13,8 @@ import {
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
-import { drawTargetReady } from "../drawConnection.js";
-import { writeMachineMotion } from "../fillOptions.js";
+import { drawTargetReady } from "../shared/engrave/drawConnection.js";
+import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,

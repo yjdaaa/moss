@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FolderOpen, FolderSearch, History, RotateCcw, Trash2 } from "lucide-react";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { postJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
-import { isReadOnlyReferenceClient } from "../authSession.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
+import { isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import { shouldShowExportSettings } from "../shared/lib/exportSettings.js";
 import { tauriInvoke } from "../shared/lib/saveFile.js";
 import {

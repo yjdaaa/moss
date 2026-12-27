@@ -6,7 +6,7 @@ import { apiFetch, getJson, postJson } from "../../api/client.js";
 import {
   isDrawReferenceElement,
   isTemporaryDrawReferenceElement,
-} from "../../drawReference.js";
+} from "../../shared/engrave/drawReference.js";
 import {
   DRAW_LAST_PREVIEW_KEY,
   DRAW_SCENE_KEY,
@@ -29,7 +29,7 @@ import {
   hasSceneImageElements,
   safeBrowserStorage,
   selectedElementIds,
-} from "../../drawConnection.js";
+} from "../../shared/engrave/drawConnection.js";
 import {
   normalizeDrawLayersState,
   pruneDeletedLayerElements,

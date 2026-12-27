@@ -1,9 +1,9 @@
 import React from "react";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
-import { formatParamSourceLabel } from "../../machineMaterials.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
+import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
 import { materialLook } from "../../materials/materialLook.js";
-import { pickThicknessForMaterial } from "../../materialSelectState.js";
-import { MANUAL_LIMITS, TEXT_BORDER_OPTIONS } from "../../workbenchParams.js";
+import { pickThicknessForMaterial } from "../../shared/materials/materialSelectState.js";
+import { MANUAL_LIMITS, TEXT_BORDER_OPTIONS } from "../../shared/engrave/workbenchParams.js";
 import { Field, Picker, Range, Row, Stepper, Swatch, Switch } from "../../ui/index.js";
 
 /** 材料与厚度挑选小窗：使用 materialLook 真实材质小样。 */

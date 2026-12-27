@@ -7,7 +7,7 @@
  * 避免隐藏安全门禁。
  */
 import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
-import { drawTargetLabel, drawTargetReady } from "./drawConnection.js";
+import { drawTargetLabel, drawTargetReady } from "./shared/engrave/drawConnection.js";
 
 export const PREVIEW_MACHINE_MISMATCH_CODE = "preview_machine_mismatch";
 export const PREVIEW_MACHINE_MISMATCH_TITLE = "目标机器不一致 · 请重新生成预览";

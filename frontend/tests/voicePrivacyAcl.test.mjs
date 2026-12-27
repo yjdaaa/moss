@@ -41,7 +41,7 @@ test("n67：独立安全窗口已取消，页面、入口与打开窗口的命�
   assert.equal(frontendExists("voice-private.html"), false);
   assert.equal(frontendExists("src/voicePrivate.jsx"), false);
   assert.doesNotMatch(frontend("vite.config.mjs"), /voice-private\.html/);
-  assert.doesNotMatch(frontend("src/voiceApi.js"), /open_voice_private|openPrivateSettings/);
+  assert.doesNotMatch(frontend("src/shared/voice/voiceApi.js"), /open_voice_private|openPrivateSettings/);
   const lib = desktop("src/lib.rs");
   assert.doesNotMatch(lib, /fn open_voice_private|WebviewUrl::App\("voice-private\.html"/);
   assert.doesNotMatch(desktop("build.rs"), /"open_voice_private"/);
@@ -151,7 +151,7 @@ test("n67：全局审批卡的家居控制改为跳到语音中心家居审批�
 test("NV15 historical file picker is native read-only", () => {
   const native = desktop("src/voice_builtin.rs");
   assert.match(desktop("src/lib.rs"), /voice_builtin::voice_home_backup_audit/);
-  assert.match(frontend("src/voiceApi.js"), /homeBackupAudit: \(\) => invokeVoice\("voice_home_backup_audit"\)/);
+  assert.match(frontend("src/shared/voice/voiceApi.js"), /homeBackupAudit: \(\) => invokeVoice\("voice_home_backup_audit"\)/);
   assert.match(frontend("src/components/VoiceHomeCard.jsx"), /选择历史备份文件并审计/);
   const fn = fnBody(native, "voice_home_backup_audit");
   assert.match(fn, /blocking_pick_file\(\)/);
@@ -168,7 +168,7 @@ test("NV13 agent stop is main-window-only and saving keeps the enable switch", (
   assert.ok(agent.permissions.includes("allow-voice-agent-stop"));
   assert.equal(fallback.permissions.includes("allow-voice-agent-stop"), false);
   assert.match(desktop("build.rs"), /"voice_agent_stop"/);
-  assert.match(frontend("src/voiceApi.js"), /agentStop: \(runId\) => invokeVoice\("voice_agent_stop", \{ runId \}\)/);
+  assert.match(frontend("src/shared/voice/voiceApi.js"), /agentStop: \(runId\) => invokeVoice\("voice_agent_stop", \{ runId \}\)/);
   const stop = fnBody(native, "voice_agent_stop");
   assert.match(stop, /require_main_window\(&window\)\?/);
   const voiceHostBuiltin = readFileSync(
@@ -207,7 +207,7 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>/, "macOS Info.plist 必须声明麦克风权限说明");
   assert.match(plist, /用于录制本机语音测试语料/);
 
-  assert.match(frontend("src/voiceApi.js"), /benchRecordingsManage: \(input\) => invokeVoice\("voice_bench_recordings_manage", \{ input \}\)/);
+  assert.match(frontend("src/shared/voice/voiceApi.js"), /benchRecordingsManage: \(input\) => invokeVoice\("voice_bench_recordings_manage", \{ input \}\)/);
 
   const servicePanel = frontend("src/components/voice-builtin/BuiltinServicePanel.jsx");
   assert.doesNotMatch(servicePanel, /voice-debug-inject-switch/, "VD6：调试注入开关不再显示在服务页");

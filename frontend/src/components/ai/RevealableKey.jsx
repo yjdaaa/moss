@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import { aiProviderErrorMessage, revealAiProviderKey } from "../../aiProviders.js";
+import { aiProviderErrorMessage, revealAiProviderKey } from "../../shared/ai/aiProviders.js";
 import { HostPageContext } from "../../shared/lib/hostPage.js";
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";

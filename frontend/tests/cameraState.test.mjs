@@ -31,7 +31,7 @@ import {
   usbCameraSupportView,
 } from "../src/features/camera/cameraState.js";
 import { orientPixelCoords } from "../src/features/camera/cameraFrame.js";
-import { isReadOnlyReferenceClient } from "../src/authSession.js";
+import { isReadOnlyReferenceClient } from "../src/shared/api/authSession.js";
 
 test("cameraDevicesView 按在线与拍照能力排序，并跳过未允许设备", () => {
   const view = cameraDevicesView({

@@ -2,7 +2,7 @@
 // 只在本机回环页面里跑，不发任何外部请求；密钥全部是假的。
 import assert from "node:assert/strict";
 import { openTestPage, registerFixtureMount } from "./_harness.mjs";
-import { FALLBACK_AI_CATALOG } from "../src/aiCatalog.js";
+import { FALLBACK_AI_CATALOG } from "../src/shared/ai/aiCatalog.js";
 
 export const FAKE_KEYS = Object.freeze({
   p_deepgram: "fakekey-deepgram-0123456789abcdef-tail",
@@ -550,7 +550,7 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
     };
   });
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }, { mountLocalModels }) => {
-    const { refreshDesktopSession } = await import("/src/authSession.js");
+    const { refreshDesktopSession } = await import("/src/shared/api/authSession.js");
     await refreshDesktopSession();
     const h = React.createElement;
     const { BuiltinModelGroups } = await import("/src/components/voice-builtin/BuiltinModelGroups.jsx");
@@ -602,7 +602,7 @@ export async function pickModel(cfg, providerId, modelId) {
 
 /** 让页面里的共享账本重新读一次后端，相当于“别的入口改过之后刷新到了”。 */
 export const refreshRegistry = (page) => page.evaluate(async () => {
-  const { refreshAiRegistry } = await import("/src/aiRegistryStore.js");
+  const { refreshAiRegistry } = await import("/src/shared/ai/aiRegistryStore.js");
   await refreshAiRegistry({ silent: true, force: true });
 });
 

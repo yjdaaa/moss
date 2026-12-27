@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
-import { partitionExternalUsbDevices, voiceCameraPermissionView, voiceErrorText, voiceUsbPending } from "../../voiceState.js";
+import { partitionExternalUsbDevices, voiceCameraPermissionView, voiceErrorText, voiceUsbPending } from "../../shared/voice/voiceState.js";
 
 const WATCH_MS = 2500;
 const DECLINED_KEY = "moss_voice_usb_declined";

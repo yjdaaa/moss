@@ -4,7 +4,7 @@
 
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
 import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
-import { drawTargetLabel } from "./drawConnection.js";
+import { drawTargetLabel } from "./shared/engrave/drawConnection.js";
 import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
 
 export const REGISTRATION_SESSION_KEY = "moss-registration-v1";

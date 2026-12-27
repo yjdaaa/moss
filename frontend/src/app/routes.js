@@ -1,4 +1,4 @@
-import { isReadOnlyReferenceClient } from "../authSession.js";
+import { isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import { cameraPageAvailable } from "../features/camera/cameraState.js";
 
 /** 新外壳顶层页签表（按 shell.md 3.1）。 */

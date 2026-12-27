@@ -35,7 +35,7 @@ export default [
   },
   {
     files: ["src/**/*.{js,jsx}"],
-    ignores: ["src/appDialog.js"],
+    ignores: ["src/ui/appDialog.js"],
     rules: {
       "no-restricted-globals": [
         "error",

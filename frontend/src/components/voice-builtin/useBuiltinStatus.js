@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { showAlert } from "../../appDialog.js";
-import { AI_REGISTRY_CHANGED_EVENT } from "../../aiRegistryStore.js";
-import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../voiceApi.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { AI_REGISTRY_CHANGED_EVENT } from "../../shared/ai/aiRegistryStore.js";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
 import { createPollRunner } from "../../shared/lib/pollGuard.js";
 import {
   VOICE_POLL_MS,
   reportedBenchWindows,
   voiceErrorText,
   withBenchWindowEnded,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 
 /** 内置服务状态：每 4 秒刷新（官方小智链路下暂停后台周期轮询，切回内置时立即刷新）；`busy` 在本服务的各部分之间共享，避免并发操作。 */
 export function useBuiltinStatus({ pollEnabled = true, initialRefresh = true } = {}) {

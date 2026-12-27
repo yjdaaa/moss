@@ -151,8 +151,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { WorkbenchImageTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchImageTool.jsx");
     const { SendConfirmDialog } = await server.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
     const { AppDialogHost } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
-    const { DEFAULT_IMAGE_EXTRAS, workbenchConfirmSendPrompt } = await server.ssrLoadModule("/src/workbenchParams.js");
-    const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/appDialog.js");
+    const { DEFAULT_IMAGE_EXTRAS, workbenchConfirmSendPrompt } = await server.ssrLoadModule("/src/shared/engrave/workbenchParams.js");
+    const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/ui/appDialog.js");
 
     const drawSrc = readPageSource("pages/DrawPage.jsx");
     const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
@@ -1317,7 +1317,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(active, /主账号 · deepseek-chat/);
     assert.match(active, /aria-expanded="false"/);
     // 备用模型名称显示在来源列表里正在绑定的那一行
-    const registryStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+    const registryStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
     const seed = (registry_revision, data, slot) => registryStore.applyAiRegistryMutationResult({ registry_revision, data }, { sync: false, slot });
     try {
       await seed(1, {

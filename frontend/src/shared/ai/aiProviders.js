@@ -1,5 +1,5 @@
 // 统一模型供应商账本（Provider Registry）前端协议元数据、纯逻辑校验与单项 API 客户端（PR-06）。
-import { deleteJson, getJson, postJson, putJson } from "./api/client.js";
+import { deleteJson, getJson, postJson, putJson } from "../../api/client.js";
 import {
   FALLBACK_AI_CATALOG,
   allowedProtocolsFromCatalog,

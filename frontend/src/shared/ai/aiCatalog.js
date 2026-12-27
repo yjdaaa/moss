@@ -1,5 +1,5 @@
 // AI 供应商、协议线型与用途槽位前端只读目录客户端及纯离线匹配函数（零盲发、零外泄 Key）。
-import { getJson } from "./api/client.js";
+import { getJson } from "../../api/client.js";
 
 const MIN_KEY_PREFIX_BYTES = 4;
 

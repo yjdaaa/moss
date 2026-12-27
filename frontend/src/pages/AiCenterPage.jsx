@@ -9,7 +9,7 @@ import {
 import { linkCheckTarget, linkMachineName } from "../linkCheck.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { useVoiceRuntime, useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
-import { aiBenchSummaryView } from "../voiceState.js";
+import { aiBenchSummaryView } from "../shared/voice/voiceState.js";
 import {
   VoiceDirtyProvider,
   VoiceGroup,

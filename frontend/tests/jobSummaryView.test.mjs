@@ -5,7 +5,7 @@ import {
   nearestThicknessWarning,
   summaryAllowsConfirmSend,
   summaryDisplayWarnings,
-} from "../src/jobSummaryView.js";
+} from "../src/shared/engrave/jobSummaryView.js";
 
 test("exact match gives no thickness warning", () => {
   const summary = {

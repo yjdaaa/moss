@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { showAlert } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
-import { screenPackDeviceView, voiceErrorText } from "../../voiceState.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { screenPackDeviceView, voiceErrorText } from "../../shared/voice/voiceState.js";
 import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   FIRMWARE_OFFERED_TEXT,

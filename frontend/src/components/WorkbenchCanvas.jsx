@@ -4,7 +4,7 @@ import { Lock, RotateCcw, Unlock } from "lucide-react";
 import {
   COL_GAP, COLS, DEFAULT_LAYOUT, MIN_COLS, MIN_ROWS, ROW_GAP, ROW_UNIT, ROWS_COLLAPSED, STORAGE_KEY,
   clearLayout, clamp, readLayout, reflowVertical, settle, stackTwoColumns, writeLayout,
-} from "../workbenchLayout.js";
+} from "../shared/engrave/workbenchLayout.js";
 
 /**
  * 工作台自由画布（2026-10-18 用户决定）：每张卡有独立的栅格位置与宽高，可拖动、可缩放、可跨列。

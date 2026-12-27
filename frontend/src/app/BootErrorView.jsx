@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { backendStartupErrorText, isRemoteMode } from "../authSession.js";
-import { clearRemoteOrigin } from "../remoteHost.js";
+import { backendStartupErrorText, isRemoteMode } from "../shared/api/authSession.js";
+import { clearRemoteOrigin } from "../shared/api/remoteHost.js";
 
 export function RouteLoadingCard() {
   return (

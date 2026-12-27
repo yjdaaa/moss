@@ -1,7 +1,7 @@
 import React from "react";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
-import { IMAGE_ROUTE_FILL_LABEL, IMAGE_ROUTE_TEXT_NOTE, textStyleAvailable } from "../../engraveRoute.js";
-import { materialLayerHint } from "../../fillOptions.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
+import { IMAGE_ROUTE_FILL_LABEL, IMAGE_ROUTE_TEXT_NOTE, textStyleAvailable } from "../../shared/engrave/engraveRoute.js";
+import { materialLayerHint } from "../../shared/materials/fillOptions.js";
 import {
   TEXT_BORDER_OPTIONS,
   TEXT_ORIGIN_OPTIONS,
@@ -11,12 +11,12 @@ import {
   normalizeWorkbenchText,
   textBorderCutAllowed,
   workbenchTextStats,
-} from "../../workbenchParams.js";
+} from "../../shared/engrave/workbenchParams.js";
 import EngraveRouteSwitch from "../EngraveRouteSwitch.jsx";
 import FillOptionsPanel from "../FillOptionsPanel.jsx";
 import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { OriginBadge } from "../OriginBadge.jsx";
-import { TEXT_ORIGIN_SHARED_HINT } from "../../textOrigin.js";
+import { TEXT_ORIGIN_SHARED_HINT } from "../../shared/engrave/textOrigin.js";
 
 /**
  * 雕刻工作台 ② 加工内容 · 矢量文字：文本、字高、刻法、对刀起点与填充 / 切割设置。原样搬自 pages/HomePage.jsx（2026-11-16 按职责拆分）。

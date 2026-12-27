@@ -6,7 +6,7 @@ import { XiaozhiUsbProvisionCard } from "../../components/voice-builtin/XiaozhiU
 import {
   builtinDeviceControlsView, builtinDeviceInfoView, builtinDeviceLivePhaseView, builtinDeviceView,
   deviceBenchBadge, formatPreviewDeliveryNotice,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
 import { useVoiceLeaveGuard } from "./voiceLeave.js";
 

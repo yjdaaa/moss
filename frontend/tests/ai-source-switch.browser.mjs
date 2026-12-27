@@ -691,7 +691,7 @@ await scenario("服务已停时保存成功仍停着，再启动才运行", (sta
   assert.equal(state.starts, 0);
   assert.equal(state.running, false, "保存成功不能把已停的服务标成运行中");
   await page.evaluate(async () => {
-    const { voiceApi } = await import("/src/voiceApi.js");
+    const { voiceApi } = await import("/src/shared/voice/voiceApi.js");
     await voiceApi.builtinStart();
   });
   assert.equal(state.running, true);
@@ -708,7 +708,7 @@ const holdSave = (state) => {
   return { release, wait: (page) => waitUntil(page, () => state.localSaveEntered > entered) };
 };
 const waitShownScope = (page, slot) => page.waitForFunction(async (name) => {
-  const { getAiRegistryState } = await import("/src/aiRegistryStore.js");
+  const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
   const saved = getAiRegistryState().snapshot?.slots?.[name];
   return Boolean(saved?.provider_id && saved?.model_id && saved?.expected_binding_scope);
 }, slot);
@@ -963,7 +963,7 @@ await scenario("轮询更新到新绑定后，混搭栏仍能切云端", readyLo
   await page.locator('#voice-builtin-mix-select-asr option[value="cloud"]', { hasText: "AssemblyAI" }).waitFor({ state: "attached", timeout: 8000 });
   await page.locator('#voice-builtin-mix-select-tts option[value="cloud"]', { hasText: "Deepgram" }).waitFor({ state: "attached", timeout: 8000 });
   const snap = await page.evaluate(async () => {
-    const { getAiRegistryState } = await import("/src/aiRegistryStore.js");
+    const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
     return getAiRegistryState().snapshot?.slots?.voice_asr?.provider_id ?? null;
   });
   assert.equal(snap, "p_deepgram", "轮询只刷新语音状态，账本快照仍是旧的一家");
@@ -991,7 +991,7 @@ await scenario("首次读账本失败后，混搭栏仍能切云端", (state) =>
 }, async ({ page, state }) => {
   await page.locator("#voice-builtin-mix-select-asr").waitFor();
   const snap = await page.evaluate(async () => {
-    const { getAiRegistryState } = await import("/src/aiRegistryStore.js");
+    const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
     return getAiRegistryState().snapshot?.slots?.voice_asr?.provider_id ?? null;
   });
   assert.equal(snap, null, "账本没读到，快照里没有识别供应商");
@@ -1020,7 +1020,7 @@ await scenario("别处改地址并重新确认后，混搭栏按新范围切云�
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("moss:ai-registry-changed")));
   await waitUntil(page, () => state.builtinStatusCalls > baseline, 4000);
   const snap = await page.evaluate(async () => {
-    const { getAiRegistryState } = await import("/src/aiRegistryStore.js");
+    const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
     const slots = getAiRegistryState().snapshot?.slots || {};
     return {
       voice_asr: slots.voice_asr?.expected_binding_scope ?? null,

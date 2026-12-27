@@ -1,7 +1,7 @@
 import { listenWindowHidden } from "../shared/lib/windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
-import { showConfirm } from "../appDialog.js";
-import { voiceApi } from "../voiceApi.js";
+import { showConfirm } from "../ui/appDialog.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
 
 const browserUtcOffsetMinutes = () => {

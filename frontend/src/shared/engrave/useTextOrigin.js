@@ -3,9 +3,9 @@
 // 局域网（手机连电脑）只读：改动只对本次生效，不保存、不弹窗。纯逻辑见 textOrigin.js。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getJson, postJson } from "./api/client.js";
-import { showAlert } from "./appDialog.js";
-import { isReadOnlyReferenceClient } from "./authSession.js";
+import { getJson, postJson } from "../../api/client.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { isReadOnlyReferenceClient } from "../api/authSession.js";
 import {
   DEFAULT_TEXT_ORIGIN,
   TEXT_ORIGINS,

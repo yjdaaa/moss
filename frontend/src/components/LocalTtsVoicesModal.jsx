@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Volume2, Play, Square, Check, X, Download, Sparkles } from "lucide-react";
-import { voiceApi } from "../voiceApi.js";
-import { localModelView, voiceErrorText } from "../voiceState.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { localModelView, voiceErrorText } from "../shared/voice/voiceState.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { DownloadProgress, EnableStoppedNote, waitingEnable } from "./voice-builtin/enableAfterDownload.jsx";

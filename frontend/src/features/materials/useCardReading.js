@@ -5,8 +5,8 @@ import {
   postJson,
   uploadRawFile,
 } from "../../api/client.js";
-import { showConfirm } from "../../appDialog.js";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import {
   CARD_CALIBRATIONS_LIST_URL,
   MAX_UPLOAD_PHOTO_BYTES,
@@ -24,7 +24,7 @@ import {
   isHostSerialAvailable,
 } from "../../deviceConnection.js";
 import { findRegisteredMachine, linkCheckTarget, linkMachineName } from "../../linkCheck.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { useDeviceConnection } from "../../useDeviceConnection.js";
 
 /**

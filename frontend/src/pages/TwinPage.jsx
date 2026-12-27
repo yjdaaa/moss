@@ -49,10 +49,10 @@ import {
   loadTwinMaterialConfig,
   saveTwinMaterialConfig,
 } from "../features/twin/twinState.js";
-import { recordControllerOverride } from "../workbenchParams.js";
+import { recordControllerOverride } from "../shared/engrave/workbenchParams.js";
 import { normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";
-import { showAlert } from "../appDialog.js";
+import { showAlert } from "../ui/appDialog.js";
 import { pressEstop } from "../usePageEstop.js";
 import {
   MACHINE_FEATURES_EVENT,
@@ -71,7 +71,7 @@ import {
   syncHardwareWorkspaceLimits,
   workspaceLimitsExceedsHardwareWarning,
 } from "../deviceConnection.js";
-import { writeMachineMotion } from "../fillOptions.js";
+import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import {
   MACHINE_PROFILE_EVENT,
   applyAuthoritativeMachineProfilesSnapshot,

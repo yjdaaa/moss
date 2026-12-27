@@ -95,7 +95,7 @@ try {
 
   // ---- 4. 语音首页机械眼 ----
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
-    const { mossEyeTwinView } = await import("/src/voiceState.js");
+    const { mossEyeTwinView } = await import("/src/shared/voice/voiceState.js");
     await import("/src/features/voice/voice.css");
     const { MossEye } = await import("/src/components/MossEye.jsx");
     const session = (state) => ({ running: true, sessions: [{ device_id: "d", state }], events: [] });

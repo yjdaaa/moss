@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, FlaskConical } from "lucide-react";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { getJson, postJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
-import { isReadOnlyReferenceClient } from "../authSession.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
+import { isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import {
   DRY_RUN_CONFIRM_MESSAGE,
   DRY_RUN_DEFAULT_MAX_FEED,

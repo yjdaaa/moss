@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, Play, RotateCcw, Save, SkipForward, Square, Trash2 } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   BENCH_REC_MAX_DURATION_MS,
   BENCH_REC_TARGET_RATE,
@@ -24,7 +24,7 @@ import {
   resampleFloatTo16k,
   validateSpeakerLabel,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 
 /** VD2 App 内“录制测试语料”引导子块（使用电脑麦克风录制 16 kHz 单声道 WAV，仅存本机主窗口管理）。 */
 export function BenchRecordingsSection({ builtin, active = true }) {

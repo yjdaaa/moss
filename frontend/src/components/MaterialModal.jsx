@@ -2,14 +2,14 @@ import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Layers, Trash2, X } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
-import { showConfirm } from "../appDialog.js";
+import { showConfirm } from "../ui/appDialog.js";
 import {
   buildMachineMaterialSetPayload,
   canSubmitMaterialModalSave,
   findMachineMaterialEntry,
   resolveMachineTargetMode,
-} from "../machineMaterials.js";
-import { notifyMaterialsUpdated } from "../materialSelectState.js";
+} from "../shared/materials/machineMaterials.js";
+import { notifyMaterialsUpdated } from "../shared/materials/materialSelectState.js";
 import {
   parseThicknessList,
   formatFeedRateHint,

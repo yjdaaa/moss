@@ -15,7 +15,7 @@ import {
   normalizeFillSettings,
   settingsFromMaterialLayer,
   timeEstimateNote,
-} from "../src/fillOptions.js";
+} from "../src/shared/materials/fillOptions.js";
 
 // r40：随材料保存的填充 / 切割设置（对齐 LightBurn 库条目）与工时自校准说明
 test("材料库条目的填充 / 切割设置载入面板：只盖条目里有的键，机器级设置保持本机值", () => {

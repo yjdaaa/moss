@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import {
   buildMachineMaterialClearPayload,
   buildMachineMaterialSetPayload,
   findMachineMaterialEntry,
   machineMaterialModeLabel,
-} from "../../machineMaterials.js";
+} from "../../shared/materials/machineMaterials.js";
 import {
   isCellEditorDirty,
   isSurfaceKey,
@@ -15,7 +15,7 @@ import {
   resolveCellEditorValues,
   thicknessChipLabel,
 } from "./materialLabState.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 
 /**
  * 单条材料参数的编辑、保存、清除机器实测、删除当前厚度与套用最近工作流 hook（material.md §3.4）。

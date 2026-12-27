@@ -1,4 +1,4 @@
-import { fetchWithDesktopSession, readAuthToken, storeAuthToken, clearAuthToken, resolveApiUrl, getApiBaseUrl } from "../authSession.js";
+import { fetchWithDesktopSession, readAuthToken, storeAuthToken, clearAuthToken, resolveApiUrl, getApiBaseUrl } from "../shared/api/authSession.js";
 
 export { readAuthToken, storeAuthToken, clearAuthToken, resolveApiUrl, getApiBaseUrl };
 

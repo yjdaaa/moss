@@ -1,10 +1,10 @@
 import React from "react";
 import { AlertTriangle, Box, Clock, Cpu, Download, Flame, PauseCircle, Ruler, Square } from "lucide-react";
 import { resolveApiUrl } from "../../api/client.js";
-import { isRemoteMode, readAuthToken } from "../../authSession.js";
+import { isRemoteMode, readAuthToken } from "../../shared/api/authSession.js";
 import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import { canResumeJob, formatResumeActionLabel, getDryRunResumeBlockedMessage } from "../../estopResumeState.js";
-import { timeEstimateNote } from "../../fillOptions.js";
+import { timeEstimateNote } from "../../shared/materials/fillOptions.js";
 import { resolveLiveOverrideTarget } from "../../registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {
@@ -17,7 +17,7 @@ import {
   workbenchPreviewWarnings,
   workbenchSendWarnings,
   workbenchStatusLabel,
-} from "../../workbenchParams.js";
+} from "../../shared/engrave/workbenchParams.js";
 import { FoldHeader } from "../FoldHeader.jsx";
 import RegistrationPanel from "../RegistrationPanel.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";

@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const RUST_CATALOG_REL_PATH = "crates/moss-ai-protocol/src/catalog.rs";
-export const FRONTEND_CATALOG_REL_PATH = "frontend/src/aiCatalog.js";
+export const FRONTEND_CATALOG_REL_PATH = "frontend/src/shared/ai/aiCatalog.js";
 export const EXPECTED_SLOT_COUNT = 8;
 
 /** 受控厂商官方主机名清单（禁止在 catalog 之外新增散落硬编码）。 */
@@ -52,7 +52,7 @@ export const HISTORICAL_VENDOR_HOST_ALLOWLIST = Object.freeze({
     reason: "账本请求校验层 TypeSafe 官方源站报错文案",
   }),
   // 前端协议族元数据表（AI_PROVIDER_PROTOCOLS）中 typesafe 协议默认基础地址兜底
-  "frontend/src/aiProviders.js": Object.freeze({
+  "frontend/src/shared/ai/aiProviders.js": Object.freeze({
     hosts: Object.freeze(["api.typesafe.ai"]),
     reason: "前端协议族元数据 typesafe 默认基础地址兜底",
   }),

@@ -18,7 +18,7 @@ import {
   formatShortMonthDay,
   parseMachineMaterialKey,
   resolveMachineTargetMode,
-} from "../src/machineMaterials.js";
+} from "../src/shared/materials/machineMaterials.js";
 
 const FRONTEND_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -283,7 +283,7 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMaterialCard.jsx");
     const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMonitorCard.jsx");
     const { WorkbenchImageTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchImageTool.jsx");
-    const { DEFAULT_IMAGE_EXTRAS } = await server.ssrLoadModule("/src/workbenchParams.js");
+    const { DEFAULT_IMAGE_EXTRAS } = await server.ssrLoadModule("/src/shared/engrave/workbenchParams.js");
 
     const ts = Math.floor(new Date(2026, 11, 13, 14, 0, 0).getTime() / 1000);
     const machine = {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ssrLoadModule } from "./_viteSsr.mjs";
-import * as materialSelectMod from "../src/materialSelectState.js";
+import * as materialSelectMod from "../src/shared/materials/materialSelectState.js";
 import { readPageSource } from "./pageSource.mjs";
 import {
   CUSTOM_OPTION_VALUE,
@@ -18,7 +18,7 @@ import {
   returnToLibrary,
   subscribeMaterialsUpdated,
   thicknessesEqual,
-} from "../src/materialSelectState.js";
+} from "../src/shared/materials/materialSelectState.js";
 
 test("extractUiMaterialOptions accepts success envelope only", () => {
   assert.deepEqual(
@@ -546,7 +546,7 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
   assert.equal(materialSelectMod.normalizeNumericThickness("", "3"), "3");
   assert.equal(materialSelectMod.normalizeNumericThickness("4.5", "3"), "4.5");
 
-  const { buildMaterialRecommendationQuery } = await import("../src/workbenchParams.js");
+  const { buildMaterialRecommendationQuery } = await import("../src/shared/engrave/workbenchParams.js");
   const q = buildMaterialRecommendationQuery({
     material: "阳极铝",
     thickness: "surface",

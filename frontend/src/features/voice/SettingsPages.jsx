@@ -1,12 +1,12 @@
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import React, { useEffect, useState } from "react";
 import { Button, CardBlock, Field, Group, Row, Switch, Warn } from "../../ui/index.js";
-import { voiceApi } from "../../voiceApi.js";
-import { showConfirm } from "../../appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import {
   endpointLabel, endpointView, extraEndpointError, groupedTools, identityView, settingsGroupDirty,
   SETTINGS_GROUPS, savedNoteText, settingsGroupPayload, settingsSaveEffect, toolStatText, toolSwitchPayload, voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { useVoiceRuntime } from "./VoiceRuntimeProvider.jsx";
 import { useVoiceLeaveGuard } from "./voiceLeave.js";
 

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildAiBenchPrompt } from "../src/voiceState.js";
+import { buildAiBenchPrompt } from "../src/shared/voice/voiceState.js";
 
 const recent = (n) =>
   Array.from({ length: n }, (_, i) => ({ id: i + 1, has_audio: true, reference_text: `正确文字${i}` }));
@@ -38,6 +38,6 @@ test("复制识别测评提示词前向后端要全部历史的已标注数（�
   const card = readFileSync(new URL("../src/components/voice-builtin/AiBenchAssistantCard.jsx", import.meta.url), "utf8");
   assert.match(card, /kind === "asr"[\s\S]{0,300}voiceApi\.chatLogStats\(undefined, \{ labels: true \}\)/);
   assert.match(card, /options\.labeledCount = /);
-  const api = readFileSync(new URL("../src/voiceApi.js", import.meta.url), "utf8");
+  const api = readFileSync(new URL("../src/shared/voice/voiceApi.js", import.meta.url), "utf8");
   assert.match(api, /chatLogStats: \(retentionDays, \{ labels = false \} = \{\}\)/);
 });

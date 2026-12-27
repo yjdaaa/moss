@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isVoiceCenterAvailable, voiceApi } from "../../voiceApi.js";
-import { extractVoiceCameraStatus, extractVoiceCamerasConfig, voiceCamerasForm } from "../../voiceState.js";
+import { isVoiceCenterAvailable, voiceApi } from "../../shared/voice/voiceApi.js";
+import { extractVoiceCameraStatus, extractVoiceCamerasConfig, voiceCamerasForm } from "../../shared/voice/voiceState.js";
 
 /**
  * 摄像头页上“给小智用”的设置（只在桌面主窗口可用，其余环境 `access` 为 null）。

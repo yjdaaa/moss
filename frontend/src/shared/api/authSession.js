@@ -1,4 +1,4 @@
-import { estopPressCount } from "./estopBus.js";
+import { estopPressCount } from "../../estopBus.js";
 import { probeRemoteOrigin, readRemoteOrigin } from "./remoteHost.js";
 
 export const AUTH_TOKEN_KEY = "laserLab.authToken";

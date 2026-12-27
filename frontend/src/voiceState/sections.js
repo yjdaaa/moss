@@ -1,5 +1,5 @@
 // 语音中心可用性、模型绑定摘要与协议工具。
-import { aiProtocolInfo } from "../aiProviders.js";
+import { aiProtocolInfo } from "../shared/ai/aiProviders.js";
 
 export function voiceBindingReady(binding) {
   return binding?.binding_mode === "registry_ref" && binding.valid === true;

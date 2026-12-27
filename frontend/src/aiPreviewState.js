@@ -7,8 +7,8 @@
  * - 严格模式关闭：用户也可以对小智说“确认”，AI 调 confirm_send 后预览窗切到发送进度。
  */
 import { connectionTargetKey, readUnifiedConnection } from "./deviceConnection.js";
-import { drawConnectionPayload, drawTargetLabel, drawTargetMissingText, drawTargetReady } from "./drawConnection.js";
-import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
+import { drawConnectionPayload, drawTargetLabel, drawTargetMissingText, drawTargetReady } from "./shared/engrave/drawConnection.js";
+import { extractUploadedAirAssistNotice } from "./shared/engrave/jobSummaryView.js";
 import { normalizeWorkflowStatus } from "./state/statusNormalize.js";
 
 export const AI_PREVIEW_POLL_MS = 3000;

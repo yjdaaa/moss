@@ -1,5 +1,5 @@
-import { mergeWriteFillSettings } from "../../fillOptions.js";
-import { recentTaskRecall } from "../../workbenchParams.js";
+import { mergeWriteFillSettings } from "../../shared/materials/fillOptions.js";
+import { recentTaskRecall } from "../../shared/engrave/workbenchParams.js";
 
 export const TOOL_BUTTON_LABELS = Object.freeze({
   text: "矢量文字",

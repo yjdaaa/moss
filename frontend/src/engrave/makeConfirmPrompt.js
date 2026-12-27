@@ -1,5 +1,5 @@
 import { framingShapeText } from "../aiPreviewState.js";
-import { formatLayerSummaryRows } from "../jobSummaryView.js";
+import { formatLayerSummaryRows } from "../shared/engrave/jobSummaryView.js";
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { freezeLaunchedDesign, isRepeatDesign, normalizeContentFingerprint } from "../repeatSendGuard.js";
 import {
@@ -7,7 +7,7 @@ import {
   controllerOverrideWarning,
   workbenchPreviewWarnings,
   workbenchSendWarnings,
-} from "../workbenchParams.js";
+} from "../shared/engrave/workbenchParams.js";
 
 /** 把预计秒数格式化为大白话时长，如“约 2 分 44 秒”或“约 35 秒”。 */
 export function formatEstimatedDuration(timeEstimate) {

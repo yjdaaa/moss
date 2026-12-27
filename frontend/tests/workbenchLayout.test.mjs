@@ -4,7 +4,7 @@ import {
   COLS, DEFAULT_LAYOUT, DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY, LAYOUT_VERSION, MIN_ROWS, ROWS_COLLAPSED, STORAGE_KEY,
   TWO_COLUMN_MIN, clearLayout, collides, normalizeLayout, readLayout, reflowVertical, settle, stackTwoColumns,
   writeLayout,
-} from "../src/workbenchLayout.js";
+} from "../src/shared/engrave/workbenchLayout.js";
 
 /** 画布上任意两张卡都不允许重叠。 */
 function assertNoOverlap(layout, label) {

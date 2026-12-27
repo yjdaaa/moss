@@ -8,7 +8,7 @@ import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approv
 import { wizardPatternMatchesSelection } from "./calibrationWizard.js";
 import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
 import { findRegisteredMachine } from "../../linkCheck.js";
-import { thicknessesEqual } from "../../materialSelectState.js";
+import { thicknessesEqual } from "../../shared/materials/materialSelectState.js";
 
 /** 材料库还没成功读到时，新建 / 导入 / 保存按钮的禁用原因。 */
 export const LIBRARY_NOT_READY_REASON = "材料库还没读到，先点「重试」读取成功后再改，避免盖掉已有参数";
@@ -23,11 +23,9 @@ export const MATRIX_MODE_OPTIONS = [
  * 后端 0–1000 功率值（S 值）换算为前端显示的 0–100% 数值（最多一位小数）。
  * 例：0 -> 0，420 -> 42，425 -> 42.5，1000 -> 100。
  */
-export function powerScaleToPercent(sValue) {
-  const num = Number(sValue);
-  if (!Number.isFinite(num)) return 0;
-  return Number((Math.round(num) / 10).toFixed(1));
-}
+import { SURFACE_THICKNESS_KEY, isSurfaceKey, powerScaleToPercent } from "../../shared/materials/materialUnits.js";
+
+export { SURFACE_THICKNESS_KEY, isSurfaceKey, powerScaleToPercent };
 
 /**
  * 前端输入的 0–100% 功率值换算为后端存储与接口使用的 0–1000 整数 S 值。
@@ -290,13 +288,6 @@ export function resolveMatrixModeParams(mode = "raster") {
     engraving_mode: "raster",
     matrix_kind: "engrave",
   };
-}
-
-/** 材料库里不分厚度的“表面通用”条目键（对齐 LightBurn No thickness 条目，只存雕刻参数）。 */
-export const SURFACE_THICKNESS_KEY = "surface";
-
-export function isSurfaceKey(key) {
-  return String(key ?? "").trim() === SURFACE_THICKNESS_KEY;
 }
 
 /** 表面通用条目只存雕刻参数，不显示“边缘切割”模式。 */

@@ -1,8 +1,8 @@
 // 创作画板导入 DXF（2026-11-26）：实体解析、单位、凸度圆弧、孔方向、忽略项与错误提示。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bulgePoints, dxfEntities, dxfPairs, dxfUnitMm, entityPolylines, extractDxfVectors, ignoredDxfSummary } from "../src/dxfImport.js";
-import { signedArea } from "../src/svgImport.js";
+import { bulgePoints, dxfEntities, dxfPairs, dxfUnitMm, entityPolylines, extractDxfVectors, ignoredDxfSummary } from "../src/shared/engrave/dxfImport.js";
+import { signedArea } from "../src/shared/engrave/svgImport.js";
 
 const dxf = (rows) => rows.flat().join("\n");
 const header = (units) => [["0", "SECTION"], ["2", "HEADER"], ["9", "$INSUNITS"], ["70", String(units)], ["0", "ENDSEC"]];

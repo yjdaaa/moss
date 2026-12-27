@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen } from "lucide-react";
-import { voiceApi } from "../voiceApi.js";
-import { formDirty, savedNoteText } from "../voiceState.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { formDirty, savedNoteText } from "../shared/voice/voiceState.js";
 import { SaveBar, VoiceGroup } from "./VoiceLayout.jsx";
 import { musicDirPlaceholder } from "../shared/lib/platform.js";
 

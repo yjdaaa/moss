@@ -10,7 +10,7 @@ import {
   textBorderPayload,
   workbenchTextPayload,
   workbenchTextStats,
-} from "../src/workbenchParams.js";
+} from "../src/shared/engrave/workbenchParams.js";
 
 test("工作台文字最多 3 行、72 字，统一换行符", () => {
   assert.equal(normalizeWorkbenchText("张三\r\n2026.11.26"), "张三\n2026.11.26");
@@ -81,7 +81,7 @@ test("外框 / 铭牌：无外框不带字段，有外框要木牌尺寸并校�
 });
 
 test("最近任务：文字任务回填文字、刻法、外框；仅含手动或反馈调参时回填自定义参数", async () => {
-  const { recentTaskLabel, recentTaskRecall, recentTextStyle } = await import("../src/workbenchParams.js");
+  const { recentTaskLabel, recentTaskRecall, recentTextStyle } = await import("../src/shared/engrave/workbenchParams.js");
   // 使用本地日历时间构造“前一天 06:05”与“次日 12:00”，确保在 UTC-12 ~ UTC+14 所有时区均跨日且日期前缀固定
   const sampleUpdatedAt = new Date(2026, 10, 25, 6, 5).getTime() / 1000;
   const sampleNow = new Date(2026, 10, 26, 12, 0).getTime();
@@ -171,7 +171,7 @@ test("最近任务：文字任务回填文字、刻法、外框；仅含手动�
     input: { ...text.input, border_cut: true },
   });
   assert.equal(cutBorderRecall.textBorder.cutBorder, true);
-  const { actualParamsText, materialRecommendationModes } = await import("../src/workbenchParams.js");
+  const { actualParamsText, materialRecommendationModes } = await import("../src/shared/engrave/workbenchParams.js");
   assert.deepEqual(
     materialRecommendationModes({ activeTool: "image", imageEngravingMode: "outline" }),
     { laserMode: "engrave", engravingMode: "outline" },

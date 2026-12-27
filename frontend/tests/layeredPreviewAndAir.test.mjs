@@ -11,7 +11,7 @@ import {
   formatLayerSummaryRows,
   resolveActiveLayerAtPreparedLine,
   summaryDisplayWarnings,
-} from "../src/jobSummaryView.js";
+} from "../src/shared/engrave/jobSummaryView.js";
 import { resolveApprovalWarnings, workflowDetails } from "../src/approvalState.js";
 import { aiPreviewNotes } from "../src/aiPreviewState.js";
 import {
@@ -40,7 +40,7 @@ import {
   workbenchConfirmSendPrompt,
   workbenchPreviewWarnings,
   workbenchSendWarnings,
-} from "../src/workbenchParams.js";
+} from "../src/shared/engrave/workbenchParams.js";
 
 const SAMPLE_LAYERS = [
   {

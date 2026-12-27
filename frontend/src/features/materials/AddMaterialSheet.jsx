@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Grid3X3, Layers } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { materialLook } from "../../materials/materialLook.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import {
   Button,
   CardBlock,

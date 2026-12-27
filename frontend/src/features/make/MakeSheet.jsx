@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FileCode, Image as ImageIcon, Move } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
+import { showAlert } from "../../ui/appDialog.js";
 import { formatEstimatedDuration } from "../../engrave/makeConfirmPrompt.js";
 import { routeMakeFile } from "../../engrave/makeFileRouter.js";
 import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
@@ -8,10 +8,10 @@ import {
   formatResumeActionLabel,
   getDryRunResumeBlockedMessage,
 } from "../../estopResumeState.js";
-import { formatParamSourceLabel } from "../../machineMaterials.js";
+import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
-import { applyFillPreset, detectFillPreset, detectImagePreset } from "../../qualityPresets.js";
+import { applyFillPreset, detectFillPreset, detectImagePreset } from "../../shared/materials/qualityPresets.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {
   WORKBENCH_TEXT_MAX_CHARS,
@@ -20,7 +20,7 @@ import {
   workflowMidtoneNote,
   workbenchPreviewWarnings,
   workbenchTextStats,
-} from "../../workbenchParams.js";
+} from "../../shared/engrave/workbenchParams.js";
 import { Button, Group, Row, Segmented, Sheet, Stepper, Swatch, Switch, Tile } from "../../ui/index.js";
 import { MakeMoreSheet } from "./MakeMoreSheet.jsx";
 import { BorderPicker, MaterialPicker, OriginPicker, PowerSpeedPicker } from "./MakePickers.jsx";

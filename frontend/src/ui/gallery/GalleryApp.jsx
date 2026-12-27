@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { announceEstopPressed } from "../../estopBus.js";
 import { pressEstop } from "../../usePageEstop.js";
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../appDialog.js";
 import { MakeDemoHost } from "../../features/make/MakeDemoHost.jsx";
 import { TwinSheet } from "../../features/twin/TwinSheet.jsx";
 import { TWIN_GALLERY_PRESETS } from "../../features/twin/twinDemoSources.js";

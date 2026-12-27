@@ -103,7 +103,7 @@ async function open({ cameras = {}, webDevices = [web("w-c920", "Logitech C920")
     };
   }, webDevices);
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }, pageProps) => {
-    const { refreshDesktopSession } = await import("/src/authSession.js");
+    const { refreshDesktopSession } = await import("/src/shared/api/authSession.js");
     await refreshDesktopSession();
     const h = React.createElement;
     const { default: CameraPage } = await import("/src/pages/CameraPage.jsx").then((m) => ({ default: m.default || m.CameraPage }));

@@ -1,8 +1,8 @@
 // 创作画板「AI 生图」弹窗的纯逻辑（设计文档 docs/integration/draw-ai-design.md §2.1 / §2.2 / §2.6，DA-09）。
 
-import { READINESS_LABELS } from "../../aiProviders.js";
+import { READINESS_LABELS } from "../../shared/ai/aiProviders.js";
 import { DRAW_AI_CANVAS_PX_PER_MM } from "./drawAiEdit.js";
-import { intervalScaleValue } from "../../qualityPresets.js";
+import { intervalScaleValue } from "../../shared/materials/qualityPresets.js";
 import {
   isBitmapDrawElement,
   isLaserCanvasElement,

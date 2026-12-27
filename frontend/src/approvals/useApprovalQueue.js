@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
-import { showAlert } from "../appDialog.js";
-import { hasDesktopSession } from "../authSession.js";
+import { showAlert } from "../ui/appDialog.js";
+import { hasDesktopSession } from "../shared/api/authSession.js";
 import { isDryRunEnabled } from "../confirmSend.js";
 import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
@@ -9,7 +9,7 @@ import { createSigGatedPoller } from "../shared/lib/pollGuard.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
 import { freezeLaunchedDesign } from "../repeatSendGuard.js";
 import { useEstopAbandon } from "../usePageEstop.js";
-import { voiceApi } from "../voiceApi.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
 import {
   APPROVAL_POLL_MS,
   approvedInPrivateWindow,

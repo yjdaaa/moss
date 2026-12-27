@@ -19,9 +19,9 @@ const {
   photoCenterOverscanNote,
 } = await ssrLoadModule("/src/engrave/index.js");
 
-const appDialog = await ssrLoadModule("/src/appDialog.js");
+const appDialog = await ssrLoadModule("/src/ui/appDialog.js");
 const estopBus = await ssrLoadModule("/src/estopBus.js");
-const { clearControllerOverridesForTest } = await ssrLoadModule("/src/workbenchParams.js");
+const { clearControllerOverridesForTest } = await ssrLoadModule("/src/shared/engrave/workbenchParams.js");
 
 function fakeCalibration(overrides = {}) {
   let fill = {
@@ -931,7 +931,7 @@ test("【安全】回归 1 & 3：A 正在刻时生成 B 预览不丢 A 跟踪（
 });
 
 test("【安全】回归 4：照片默认正中间显式传 origin 且进签名，走边框与开刻确认框按真实 overscan_mm 提示左右滑行", async () => {
-  const { workbenchInputSignature } = await ssrLoadModule("/src/workbenchParams.js");
+  const { workbenchInputSignature } = await ssrLoadModule("/src/shared/engrave/workbenchParams.js");
   // 照片正中间 vs 左下角必须改变签名；旧工作台不传 imageOrigin 签名不受影响
   const sigLegacy = workbenchInputSignature({ activeTool: "image", uploadedImagePath: "uploads/a.jpg" });
   const sigLower = workbenchInputSignature({ activeTool: "image", uploadedImagePath: "uploads/a.jpg", imageOrigin: "lower_left" });

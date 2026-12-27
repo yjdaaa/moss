@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "../api/client.js";
 import { syncLaunchGeneration } from "../approvalJobMonitor.js";
-import { isRemoteMode } from "../authSession.js";
+import { isRemoteMode } from "../shared/api/authSession.js";
 import { emitDeviceLog, syncVerifiedCapabilitiesFromSystemInfo } from "../deviceConnection.js";
-import { writeMachineMotion } from "../fillOptions.js";
+import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import { hydrateMachineProfilesFromSystemInfo } from "../machineProfileSync.js";
-import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "../materialSelectState.js";
+import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "../shared/materials/materialSelectState.js";
 import { createPollRunner } from "../shared/lib/pollGuard.js";
-import { syncEngraveRouteFromSystemInfo } from "../useEngraveRoute.js";
-import { syncTextOriginFromSystemInfo } from "../useTextOrigin.js";
+import { syncEngraveRouteFromSystemInfo } from "../shared/engrave/useEngraveRoute.js";
+import { syncTextOriginFromSystemInfo } from "../shared/engrave/useTextOrigin.js";
 import { derivePillStatus, reduceConnection } from "./connectionReducer.js";
 
 /**

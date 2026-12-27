@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Play, Square, Check, FlaskConical, Trash2, Download, Copy, RefreshCw, Volume2 } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { SaveBar, useVoiceDirty } from "../VoiceLayout.jsx";
 import {
   colabBridgeDefaultOpen,
@@ -11,7 +11,7 @@ import {
   parseColabPaste,
   savedNoteText,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { restartEffect } from "./shared.js";
 
 /**

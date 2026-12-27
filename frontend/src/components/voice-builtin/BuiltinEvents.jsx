@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Download } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { VoiceGroup } from "../VoiceLayout.jsx";
 import {
   filterVoiceEvents,
@@ -10,7 +10,7 @@ import {
   voiceErrorText,
   VOICE_EVENT_SOURCES,
   voiceEventSourceCounts,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 
 /**
  * 事件记录（小智 · 激光雕刻 · MOSS 软件，n76）与诊断包（2026-11-07 技术书 n68）：显示全部保留的事件（日常记录 ≤300、错误与警告 ≤200，

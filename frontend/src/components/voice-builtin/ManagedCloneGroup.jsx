@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, FlaskConical, RefreshCw, Trash2, Upload, X } from "lucide-react";
-import { voiceApi } from "../../voiceApi.js";
-import { showConfirm } from "../../appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import {
   activeManagedCloneEngine,
   gptSovitsV5ReferenceHint,
@@ -13,7 +13,7 @@ import {
   managedCloneVariantText,
   pickManagedCloneEngine,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { voiceApi } from "../voiceApi.js";
-import { showConfirm } from "../appDialog.js";
-import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../voiceState.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { showConfirm } from "../ui/appDialog.js";
+import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../shared/voice/voiceState.js";
 import { pushWakeWordToDevice, setWakeDraftPending, useWakeWithScreen } from "./voice-builtin/devicePush.js";
 import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 

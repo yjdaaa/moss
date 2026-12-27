@@ -8,7 +8,7 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(TEST_DIR, "../src");
 
 test("语音中心本地合成模型包名称可点击打开语言包与本机缓存音色试听弹窗", () => {
-  const apiSrc = fs.readFileSync(path.join(SRC_DIR, "voiceApi.js"), "utf8");
+  const apiSrc = fs.readFileSync(path.join(SRC_DIR, "shared/voice/voiceApi.js"), "utf8");
   assert.match(
     apiSrc,
     /localTtsVoices:\s*\(modelId\)\s*=>\s*invokeVoice\("voice_builtin_models_list",\s*\{\s*section:\s*"local_tts",\s*input:\s*\{\s*model_id:\s*modelId\s*\}\s*\}\)/,

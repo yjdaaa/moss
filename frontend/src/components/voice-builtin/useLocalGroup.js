@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   formDirty,
   localGroupPatch,
@@ -8,7 +8,7 @@ import {
   syncLocalDraft,
   savedNoteText,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { restartEffect } from "./shared.js";
 
 /**

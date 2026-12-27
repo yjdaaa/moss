@@ -23,7 +23,7 @@ const {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   setMovedMaterialAcknowledged,
 } = await ssrLoadModule("/src/repeatSendGuard.js");
-const { TIME_CALIBRATION_CHANGED_EVENT } = await ssrLoadModule("/src/fillOptions.js");
+const { TIME_CALIBRATION_CHANGED_EVENT } = await ssrLoadModule("/src/shared/materials/fillOptions.js");
 
 const FP_A = "a".repeat(64);
 const FP_B = "b".repeat(64);

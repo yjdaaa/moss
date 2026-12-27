@@ -1,4 +1,4 @@
-import { freezeLaunchedDesign, isRepeatDesign } from "./repeatSendGuard.js";
+import { freezeLaunchedDesign, isRepeatDesign } from "../../repeatSendGuard.js";
 // n73（2026-11-08 用户决定）：工作台“这次自定义功率和速度”。只影响这一次生成的刀路，不写回材料库；
 // 范围与后端 `manual_params` 校验一致（功率 1~100%、速度 100~6000 mm/min、遍数 1~5）。
 // 2026-11-11 增补：文字刻法映射（对齐后端 `text_fill`）、图片尺寸/算法校验、左侧参数改动后的预览过期判定与开刻前确认文案。
@@ -6,15 +6,15 @@ import { freezeLaunchedDesign, isRepeatDesign } from "./repeatSendGuard.js";
 // 2026-11-17（技术书 r45）：雕刻路线（矢量 / 转图片）进文字签名，图片扫描设置进图片签名。
 
 import { normalizeEngraveRoute } from "./engraveRoute.js";
-import { settingsFromWorkflowInput } from "./fillOptions.js";
-import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
+import { settingsFromWorkflowInput } from "../materials/fillOptions.js";
+import { estopTargetArgs, estopTargetFromDescription } from "../../globalEstop.js";
 import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
-import { formatDryRunConfirmNotice } from "./laserBenchPrompt.js";
-import { linkCheckTarget } from "./linkCheck.js";
-import { formatParamSourceLabel } from "./machineMaterials.js";
-import { normalizeNumericThickness } from "./materialSelectState.js";
-import { intervalScaleValue } from "./qualityPresets.js";
-import { parseGrblStatusReport } from "./features/twin/twinState.js";
+import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
+import { linkCheckTarget } from "../../linkCheck.js";
+import { formatParamSourceLabel } from "../materials/machineMaterials.js";
+import { normalizeNumericThickness } from "../materials/materialSelectState.js";
+import { intervalScaleValue } from "../materials/qualityPresets.js";
+import { parseGrblStatusReport } from "../lib/grblStatus.js";
 
 export const MANUAL_LIMITS = {
   power: { min: 1, max: 100 },

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { RotateCcw, Sparkles } from "lucide-react";
-import { findMachineMaterialEntry } from "../../machineMaterials.js";
+import { findMachineMaterialEntry } from "../../shared/materials/machineMaterials.js";
 import {
   LIBRARY_NOT_READY_REASON,
   formatPowerScaleHint,

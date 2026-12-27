@@ -1,18 +1,18 @@
 import React from "react";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
 import { FillFields } from "../../components/FillFields.jsx";
 import { DrawLayersPanel } from "../../components/draw/DrawLayersPanel.jsx";
-import { availableDrawVectorStyles, effectiveDrawVectorStyle, normalizeDrawImageStrategy } from "../../drawConnection.js";
+import { availableDrawVectorStyles, effectiveDrawVectorStyle, normalizeDrawImageStrategy } from "../../shared/engrave/drawConnection.js";
 import {
   CUT_MATERIAL_SETTING_KEYS,
   SCAN_MATERIAL_SETTING_KEYS,
   fillPanelShowsScan,
   resolveEngraveLayerVectorStyle,
 } from "./drawLayers.js";
-import { fillSettingsSummary, materialLayerHint } from "../../fillOptions.js";
-import { formatParamSourceLabel } from "../../machineMaterials.js";
-import { findMaterialOption } from "../../materialSelectState.js";
-import { CUSTOM_PRESET, QUALITY_PRESET_OPTIONS, applyFillPreset, detectFillPreset, detectImagePreset } from "../../qualityPresets.js";
+import { fillSettingsSummary, materialLayerHint } from "../../shared/materials/fillOptions.js";
+import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
+import { findMaterialOption } from "../../shared/materials/materialSelectState.js";
+import { CUSTOM_PRESET, QUALITY_PRESET_OPTIONS, applyFillPreset, detectFillPreset, detectImagePreset } from "../../shared/materials/qualityPresets.js";
 import { Button, CardBlock, Disclosure, Field, Group, Row, Segmented, Switch } from "../../ui/index.js";
 import {
   IMAGE_INTERVAL_SCALE_LIMITS,
@@ -20,7 +20,7 @@ import {
   MANUAL_LIMITS,
   imageModeFields,
   normalizeImageMode,
-} from "../../workbenchParams.js";
+} from "../../shared/engrave/workbenchParams.js";
 import { PickRow } from "./PickRow.jsx";
 
 const STYLE_LABELS = { outline: "只描边", fill: "涂满", cut: "切下来" };

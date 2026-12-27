@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from "react";
-import { voiceApi } from "../voiceApi.js";
-import { showConfirm } from "../appDialog.js";
-import { speakerCalibrationView } from "../voiceState.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { showConfirm } from "../ui/appDialog.js";
+import { speakerCalibrationView } from "../shared/voice/voiceState.js";
 import { VOICE_MEMORY_CHANGED_EVENT, gotoMemoryCard } from "../features/voice/voiceContextState.js";
 import { gotoVoiceGroup, useVoiceDirty } from "./VoiceLayout.jsx";
 

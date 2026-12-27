@@ -1,5 +1,5 @@
 // 本地 Jev 型号归一与账本模型校验。
-import { TYPESAFE_BUILTIN_JEV_MODELS, aiProtocolInfo } from "../aiProviders.js";
+import { TYPESAFE_BUILTIN_JEV_MODELS, aiProtocolInfo } from "../shared/ai/aiProviders.js";
 import {
   cleanUrlInput,
   isOfficialCloudJevUrl,

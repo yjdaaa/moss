@@ -1,8 +1,8 @@
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { showConfirm, showAlert } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
-import { SETTINGS_GROUPS, VOICE_POLL_MS, modeConfirmText, voiceErrorText } from "../../voiceState.js";
+import { showConfirm, showAlert } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { SETTINGS_GROUPS, VOICE_POLL_MS, modeConfirmText, voiceErrorText } from "../../shared/voice/voiceState.js";
 
 function settingsForm(status) {
   const settings = status?.settings || {};

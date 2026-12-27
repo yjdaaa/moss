@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { applyAiRegistryMutationResult, getAiRegistryState, refreshAiRegistry, resetAiRegistryStoreForTests } from "../src/aiRegistryStore.js";
+import { applyAiRegistryMutationResult, getAiRegistryState, refreshAiRegistry, resetAiRegistryStoreForTests } from "../src/shared/ai/aiRegistryStore.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {

@@ -9,7 +9,7 @@ import {
   validateLayerParams,
 } from "../../features/draw/drawLayers.js";
 import { Button, CardBlock, Disclosure, Field, LinkButton, Row, Switch } from "../../ui/index.js";
-import { MANUAL_LIMITS } from "../../workbenchParams.js";
+import { MANUAL_LIMITS } from "../../shared/engrave/workbenchParams.js";
 
 const AIR_NOTES = {
   present: "刻的时候吹气，少发黑；空跑时也会吹",

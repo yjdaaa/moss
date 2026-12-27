@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
 import { exportFile, savedMessage } from "../shared/lib/saveFile.js";
-import { runExclusive } from "../workbenchParams.js";
+import { runExclusive } from "../shared/engrave/workbenchParams.js";
 import {
   JOB_LINGER_MS,
   JOB_POLL_MS,

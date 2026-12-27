@@ -24,13 +24,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { offerDrawReference } from "../drawReference.js";
+import { offerDrawReference } from "../shared/engrave/drawReference.js";
 import { exportFile } from "../shared/lib/saveFile.js";
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {
   formatBytes,
   voiceErrorText,
-} from "../voiceState.js";
+} from "../shared/voice/voiceState.js";
 import {
   captureBlobReferenceDataUrl,
   captureVideoReferenceDataUrl,

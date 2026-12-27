@@ -1,5 +1,5 @@
 import React from "react";
-import { CUSTOM_PRESET, QUALITY_PRESET_OPTIONS } from "../qualityPresets.js";
+import { CUSTOM_PRESET, QUALITY_PRESET_OPTIONS } from "../shared/materials/qualityPresets.js";
 
 /**
  * 质量预设“快速 / 均衡 / 精细”（2026-11-16，技术书 r41）：点一下把高级设置填成预设值；

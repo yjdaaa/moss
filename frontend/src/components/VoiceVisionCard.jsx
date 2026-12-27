@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Cpu, Download, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
-import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
 import {
   VOICE_CAMERA_SOURCE_LABELS,
   extractVoiceCamerasConfig,
@@ -15,8 +15,8 @@ import {
   visionRuntimeText,
   voiceCamerasForm,
   voiceUsbBound,
-} from "../voiceState.js";
-import { AI_REGISTRY_CHANGED_EVENT, openKeyManagerDrawer } from "../aiRegistryStore.js";
+} from "../shared/voice/voiceState.js";
+import { AI_REGISTRY_CHANGED_EVENT, openKeyManagerDrawer } from "../shared/ai/aiRegistryStore.js";
 import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { DownloadProgress, EnableStoppedNote, downloadAndEnable, liveModel, waitingEnable } from "./voice-builtin/enableAfterDownload.jsx";

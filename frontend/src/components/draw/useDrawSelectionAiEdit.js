@@ -13,7 +13,7 @@ import {
   newElementWith,
 } from "@excalidraw/excalidraw";
 import { getJson, postJson } from "../../api/client.js";
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import {
   aiProviderErrorCode,
   buildExpectedEditTarget,
@@ -22,10 +22,10 @@ import {
   formatScopeDisplay,
   generateDrawAiRequestId,
   isDrawAiTargetChanged,
-} from "../../aiProviders.js";
+} from "../../shared/ai/aiProviders.js";
 import { drawAiErrorMessage, DRAW_AI_LAYER_LABELS } from "../../features/draw/drawAiGenerate.js";
 import { blobToDataUrl } from "./useDrawBoardIO.js";
-import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
+import { computeSceneRevision, selectedElementIds } from "../../shared/engrave/drawConnection.js";
 import {
   assignElementsToDrawLayer,
   resolveDrawLayersMembership,

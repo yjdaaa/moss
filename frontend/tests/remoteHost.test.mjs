@@ -8,7 +8,7 @@ import {
   probeRemoteOrigin,
   readRemoteOrigin,
   saveRemoteOrigin,
-} from "../src/remoteHost.js";
+} from "../src/shared/api/remoteHost.js";
 import {
   fetchWithAuth,
   getApiBaseUrl,
@@ -16,7 +16,7 @@ import {
   isRemoteMode,
   refreshDesktopSession,
   remoteOriginLabel,
-} from "../src/authSession.js";
+} from "../src/shared/api/authSession.js";
 
 function storage() {
   const values = new Map();

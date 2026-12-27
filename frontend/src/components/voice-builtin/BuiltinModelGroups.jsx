@@ -13,10 +13,10 @@ import {
   Square,
   Volume2,
 } from "lucide-react";
-import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
-import { showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
-import { chainSamples, saveTests } from "../../modelTestHistory.js";
+import { openKeyManagerDrawer } from "../../shared/ai/aiRegistryStore.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { chainSamples, saveTests } from "../../shared/ai/modelTestHistory.js";
 import { ModelTestHistory } from "./ModelTestHistory.jsx";
 import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
@@ -36,7 +36,7 @@ import {
   recommendedModelPlan,
   recommendedPlanTodoText,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { EnableWaitingLines, downloadAndEnable } from "./enableAfterDownload.jsx";
 import { focusLocalModel, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";

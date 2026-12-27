@@ -13,9 +13,9 @@ import {
   engraveRouteSaveOutcome,
   normalizeEngraveRoute,
   textStyleAvailable,
-} from "../src/engraveRoute.js";
-import { DEFAULT_FILL_SETTINGS } from "../src/fillOptions.js";
-import { workbenchInputSignature } from "../src/workbenchParams.js";
+} from "../src/shared/engrave/engraveRoute.js";
+import { DEFAULT_FILL_SETTINGS } from "../src/shared/materials/fillOptions.js";
+import { workbenchInputSignature } from "../src/shared/engrave/workbenchParams.js";
 import { readPageSource } from "./pageSource.mjs";
 
 // 2026-11-17（技术书 r45）：雕刻路线全局开关“矢量 / 转图片”，工作台、创作画板与语音共用后端同一个值
@@ -99,7 +99,7 @@ test("读取雕刻路线：GET /api/engrave-route，读到新值时在本窗口�
     return new Response(JSON.stringify({ success: true, result: { route: "image" } }), { status: 200 });
   };
   try {
-    const { fetchEngraveRoute } = await import("../src/useEngraveRoute.js");
+    const { fetchEngraveRoute } = await import("../src/shared/engrave/useEngraveRoute.js");
     assert.equal(await fetchEngraveRoute(), "image");
     assert.equal(await fetchEngraveRoute(), "image");
     assert.match(seen[0].url, /\/api\/engrave-route$/);
@@ -322,7 +322,7 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
 
 test("r48 对刀起点：后端一个值，工作台读写、默认木牌中心，保存失败回到原值", async () => {
   const { normalizeTextOrigin, textOriginFromResponse, textOriginSaveOutcome, TEXT_ORIGIN_SHARED_HINT } =
-    await import("../src/textOrigin.js");
+    await import("../src/shared/engrave/textOrigin.js");
   assert.equal(normalizeTextOrigin(undefined), "center");
   assert.equal(normalizeTextOrigin("top"), "center");
   assert.equal(normalizeTextOrigin("lower_left"), "lower_left");

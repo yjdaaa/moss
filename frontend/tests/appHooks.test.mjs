@@ -426,8 +426,8 @@ test("useSystemInfo：单次 system/info 完整喂齐全部同步项、空跑事
   const { useSystemInfo } = await ssrLoadModule("/src/app/useSystemInfo.js");
   const { JOB_WAKEUP_EVENT } = await ssrLoadModule("/src/api/client.js");
   const { resolveMachineFeaturesForTarget } = await ssrLoadModule("/src/deviceConnection.js");
-  const { ENGRAVE_ROUTE_EVENT } = await ssrLoadModule("/src/engraveRoute.js");
-  const { TEXT_ORIGIN_EVENT } = await ssrLoadModule("/src/textOrigin.js");
+  const { ENGRAVE_ROUTE_EVENT } = await ssrLoadModule("/src/shared/engrave/engraveRoute.js");
+  const { TEXT_ORIGIN_EVENT } = await ssrLoadModule("/src/shared/engrave/textOrigin.js");
 
   await withMockBrowser({}, async ({ win, storage }) => {
     const syncedRoutes = [];

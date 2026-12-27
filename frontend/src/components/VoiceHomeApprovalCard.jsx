@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { JOB_WAKEUP_EVENT } from "../api/client.js";
-import { voiceApi } from "../voiceApi.js";
-import { showConfirm } from "../appDialog.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { showConfirm } from "../ui/appDialog.js";
 
 function notifyHomeApprovalChanged(action) {
   if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;

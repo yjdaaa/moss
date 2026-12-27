@@ -10,10 +10,10 @@ import { postJson } from "../api/client.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { ConsoleDrawer } from "../components/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../components/FeedbackPanel.jsx";
-import { showAlert } from "../appDialog.js";
+import { showAlert } from "../ui/appDialog.js";
 import { pressEstop } from "../usePageEstop.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
-import { writeMachineMotion } from "../fillOptions.js";
+import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
 import { WorkbenchLinkCard } from "../components/workbench/WorkbenchLinkCard.jsx";
 import { WorkbenchTextTool } from "../components/workbench/WorkbenchTextTool.jsx";
@@ -23,7 +23,7 @@ import { WorkbenchGcodeTool } from "../components/workbench/WorkbenchGcodeTool.j
 import { WorkbenchMaterialCard } from "../components/workbench/WorkbenchMaterialCard.jsx";
 import { WorkbenchMonitorCard } from "../components/workbench/WorkbenchMonitorCard.jsx";
 import { loadWorkbenchPreviewUrl } from "../components/workbench/useWorkbenchAssets.js";
-import { drawTargetLabel, drawTargetReady } from "../drawConnection.js";
+import { drawTargetLabel, drawTargetReady } from "../shared/engrave/drawConnection.js";
 import {
   DEVICE_LOG_EVENT,
   disconnectControllerConnection,

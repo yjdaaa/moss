@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { X } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
-import { formatBytes, isAudioCppTtsModel, localModelView, voiceErrorText } from "../../voiceState.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { formatBytes, isAudioCppTtsModel, localModelView, voiceErrorText } from "../../shared/voice/voiceState.js";
 
 // 「下载并启用」（n254）：下完自动切换由后端负责，关掉弹窗或离开页面都不影响；这里只发起、显示和取消。
 

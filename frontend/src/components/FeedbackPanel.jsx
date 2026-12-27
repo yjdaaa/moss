@@ -7,7 +7,7 @@ import {
   formatFeedbackParamsText,
   useEngraveFeedback,
 } from "../engrave/useEngraveFeedback.js";
-import { feedbackSourceLabel } from "../feedbackView.js";
+import { feedbackSourceLabel } from "../shared/engrave/feedbackView.js";
 
 export { FEEDBACK_SYMPTOM_CHIPS, applyFeedbackChip };
 

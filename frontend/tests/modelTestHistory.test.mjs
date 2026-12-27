@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batchTargets, chainSamples, measureModel, saveTests, summarizeTests, testHistory, testsCsv } from "../src/modelTestHistory.js";
+import { batchTargets, chainSamples, measureModel, saveTests, summarizeTests, testHistory, testsCsv } from "../src/shared/ai/modelTestHistory.js";
 import { builtinSectionSourceView } from "../src/voiceState/modelSources.js";
 
 const sample = { mode: "single", slot: "voice_jev", provider: "TypeSafe", providerId: "p", model: "jev-latest", ok: true, ms: 15 };

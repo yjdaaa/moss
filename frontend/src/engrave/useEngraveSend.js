@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../appDialog.js";
+import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../ui/appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
@@ -22,7 +22,7 @@ import {
   parseConfirmSendError,
 } from "../confirmSend.js";
 import { connectionTargetKey, resolveSoftLimitSendWarning } from "../deviceConnection.js";
-import { drawTargetLabel, drawTargetReady } from "../drawConnection.js";
+import { drawTargetLabel, drawTargetReady } from "../shared/engrave/drawConnection.js";
 import { estopPressCount } from "../estopBus.js";
 import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import {
@@ -45,7 +45,7 @@ import {
   workbenchConfirmSendPrompt,
   workbenchConnectionFields,
   workbenchResumeSendPrompt,
-} from "../workbenchParams.js";
+} from "../shared/engrave/workbenchParams.js";
 import { buildMakeConfirmDialogOptions, buildMakeResumeDialogOptions } from "./makeConfirmPrompt.js";
 
 const ACTIVE_OVERLAY_STATUSES = new Set(["preparing", "running", "sending", "awaiting_completion"]);

@@ -532,7 +532,7 @@ try {
 
       // 手机连电脑时整个分区不挂载，也不会发起记录目录请求。
       await page.evaluate(async () => {
-        const { initializeBackendOrigin } = await import("/src/authSession.js");
+        const { initializeBackendOrigin } = await import("/src/shared/api/authSession.js");
         await initializeBackendOrigin({ readRemote: () => "http://moss-test.invalid:9666", probe: async () => {} });
         const [{ default: { createRoot } }, { default: React }, { ProcessTraceSection }] = await Promise.all([
           import("/@id/react-dom/client"),

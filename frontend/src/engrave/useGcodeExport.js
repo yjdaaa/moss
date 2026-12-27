@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { showAlert } from "../appDialog.js";
+import { showAlert } from "../ui/appDialog.js";
 import { exportFile } from "../shared/lib/saveFile.js";
 
 /**

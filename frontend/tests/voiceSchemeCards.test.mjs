@@ -19,7 +19,7 @@ import {
   schemeMeasuredText,
   syncSchemeLatenciesFromStatus,
   writeSchemeLatency,
-} from "../src/voiceState.js";
+} from "../src/shared/voice/voiceState.js";
 
 function extractCatalogIdsFromRust() {
   const rustPath = fileURLToPath(new URL("../../crates/moss-voice/src/local_models.rs", import.meta.url));

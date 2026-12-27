@@ -4,11 +4,11 @@ import { useWakeWord } from "../../components/VoiceWakeWordCard.jsx";
 import { useScreenPackPush, useScreenStyle } from "../../components/voice-builtin/BuiltinScreenPreview.jsx";
 import { FIRMWARE_OFFERED_TEXT, offerFirmwareToDevice } from "../../components/voice-builtin/devicePush.js";
 import { useFirmware } from "../../components/VoiceFirmwareCard.jsx";
-import { voiceApi } from "../../voiceApi.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   applyWakeText, builtinDeviceView, firmwareDeliveryView, GOGGLE_BOT_POSES, normalizeWakeCommand,
   SCREEN_CARD_STYLE_OPTIONS, screenPackDeviceView, WAKE_WORD_PRESETS,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
 import { useVoiceLeaveGuard } from "./voiceLeave.js";
 

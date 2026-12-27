@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
-import { showAlert, showConfirm } from "../appDialog.js";
-import { fillSettingsPayload, rasterScanPayload } from "../fillOptions.js";
+import { showAlert, showConfirm } from "../ui/appDialog.js";
+import { fillSettingsPayload, rasterScanPayload } from "../shared/materials/fillOptions.js";
 import {
   checkDerivedWorkbenchAdoption,
   imageParamsPayload,
@@ -12,7 +12,7 @@ import {
   workbenchConnectionFields,
   workbenchFeedbackInputs,
   workbenchTextPayload,
-} from "../workbenchParams.js";
+} from "../shared/engrave/workbenchParams.js";
 
 /**
  * 判定草稿替换失败时是否应丢弃旧 `replace_draft_id` 重建草稿（00-总则 #17）：

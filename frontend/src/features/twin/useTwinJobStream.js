@@ -3,7 +3,7 @@ import { openTwinEventStream, postJson } from "../../api/client.js";
 import { readUnifiedConnection } from "../../deviceConnection.js";
 import { TERMINAL_STATUSES } from "../../state/statusNormalize.js";
 import { parseGrblStatusReport, resolveTwinChannelSyncState } from "./twinState.js";
-import { recordControllerOverride } from "../../workbenchParams.js";
+import { recordControllerOverride } from "../../shared/engrave/workbenchParams.js";
 
 /**
  * 纯函数订阅控制器：管理单条任务的 SSE 实时流与 1 秒轮询降级。

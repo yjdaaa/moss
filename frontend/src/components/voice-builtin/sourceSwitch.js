@@ -1,5 +1,5 @@
-import { sameBindingScope } from "../../aiProviders.js";
-import { voiceApi } from "../../voiceApi.js";
+import { sameBindingScope } from "../../shared/ai/aiProviders.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   COLAB_TTS_LOCKED_TEXT,
   builtinSectionSourceView,
@@ -7,7 +7,7 @@ import {
   voiceBindingReady,
   voiceBindingSummary,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { restartEffect } from "./shared.js";
 
 /**

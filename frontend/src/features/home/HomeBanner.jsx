@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { Button, IconButton, Tile } from "../../ui/index.js";
 import { WorkCover } from "./WorkCover.jsx";
 

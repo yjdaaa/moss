@@ -10,11 +10,11 @@ import {
   refreshAiProviderModels,
   selectProviderById,
   setAiSlotBinding,
-} from "../../aiProviders.js";
-import { getAiRegistryState, openKeyManagerDrawer, useAiRegistry } from "../../aiRegistryStore.js";
-import { boundSlotState, providerNeedsKey, selectedSourceLabel } from "../../slotSourceState.js";
-import { voiceApi } from "../../voiceApi.js";
-import { chainSamples, saveTests } from "../../modelTestHistory.js";
+} from "../../shared/ai/aiProviders.js";
+import { getAiRegistryState, openKeyManagerDrawer, useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
+import { boundSlotState, providerNeedsKey, selectedSourceLabel } from "../../shared/ai/slotSourceState.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
+import { chainSamples, saveTests } from "../../shared/ai/modelTestHistory.js";
 import {
   COLAB_TTS_LOCKED_TEXT,
   SCHEME_NEED_DOWNLOAD_TEXT,
@@ -29,7 +29,7 @@ import {
   voiceBindingReady,
   voiceErrorText,
   writeSchemeLatency,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { restartEffect, voiceIdleReason } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";

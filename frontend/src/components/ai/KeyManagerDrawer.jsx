@@ -19,7 +19,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { showConfirm } from "../../appDialog.js";
+import { showConfirm } from "../../ui/appDialog.js";
 import {
   AI_CAPABILITY_KEYS,
   AI_CAPABILITY_LABELS,
@@ -52,14 +52,14 @@ import {
   testAiProvider,
   updateAiProvider,
   upsertAiProviderModel,
-} from "../../aiProviders.js";
-import { FALLBACK_AI_CATALOG } from "../../aiCatalog.js";
+} from "../../shared/ai/aiProviders.js";
+import { FALLBACK_AI_CATALOG } from "../../shared/ai/aiCatalog.js";
 import {
   closeKeyManagerDrawer,
   getAiRegistryState,
   useAiRegistry,
   useKeyManagerDrawerState,
-} from "../../aiRegistryStore.js";
+} from "../../shared/ai/aiRegistryStore.js";
 import {
   ModelCapabilityEditor,
   VendorConnectFlow,

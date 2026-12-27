@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import {
   applyJobPoll,
   createLaunchId,
@@ -31,7 +31,7 @@ import {
   drawTargetReady,
   isSerial,
   safeBrowserStorage,
-} from "../../drawConnection.js";
+} from "../../shared/engrave/drawConnection.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../../estopResumeState.js";
 import { estopPressCount } from "../../estopBus.js";
 import {
@@ -46,7 +46,7 @@ import {
 } from "../../repeatSendGuard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { TERMINAL_STATUSES } from "../../state/statusNormalize.js";
-import { runExclusive, workbenchResumeSendPrompt } from "../../workbenchParams.js";
+import { runExclusive, workbenchResumeSendPrompt } from "../../shared/engrave/workbenchParams.js";
 
 /**
  * 创作画板发送、断点续雕、取消与轮询跟踪 Hook：

@@ -2,8 +2,8 @@
 // 第一层是来源列表（选实际用哪一家），第二层自上而下是地址、密钥、模型；语音中心、创作画板与偏好设置共用。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OPEN_MENU_ATTR } from "../useMenuEscape.js";
-import { measureModel } from "../../modelTestHistory.js";
-import { isVoiceCenterAvailable, voiceApi } from "../../voiceApi.js";
+import { measureModel } from "../../shared/ai/modelTestHistory.js";
+import { isVoiceCenterAvailable, voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -24,8 +24,8 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { showConfirm } from "../../appDialog.js";
-import { boundSlotState, providerNeedsKey, selectedSourceLabel, slotChoiceProblem } from "../../slotSourceState.js";
+import { showConfirm } from "../../ui/appDialog.js";
+import { boundSlotState, providerNeedsKey, selectedSourceLabel, slotChoiceProblem } from "../../shared/ai/slotSourceState.js";
 import {
   AI_CAPABILITY_KEYS,
   AI_CAPABILITY_LABELS,
@@ -79,24 +79,24 @@ import {
   updateAiProvider,
   upsertAiProviderModel,
   validateCustomHttpsProviderUrl,
-} from "../../aiProviders.js";
+} from "../../shared/ai/aiProviders.js";
 import {
   FALLBACK_AI_CATALOG,
   analyzePastedProviderUrl,
   pickVendorDefaultBaseUrl,
   suggestVendorsByKeyPrefix,
   vendorsForSlot,
-} from "../../aiCatalog.js";
+} from "../../shared/ai/aiCatalog.js";
 import {
   openKeyManagerDrawer,
   refreshAiRegistry,
   useAiRegistry,
-} from "../../aiRegistryStore.js";
+} from "../../shared/ai/aiRegistryStore.js";
 import {
   isDashscopeMultimodalTtsModel,
   isTypeSafeHttpsUrl,
-} from "../../voiceState.js";
-import { readSlotModel, rememberSlotModel } from "../../slotModelMemory.js";
+} from "../../shared/voice/voiceState.js";
+import { readSlotModel, rememberSlotModel } from "../../shared/ai/slotModelMemory.js";
 import { ElevenLabsVoiceField } from "./ElevenLabsVoiceField.jsx";
 import { confirmDeleteProvider } from "./confirmDeleteProvider.js";
 import { InlineKeyReplaceRow, validateRawApiKey } from "./InlineKeyReplaceRow.jsx";

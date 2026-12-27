@@ -22,7 +22,7 @@ import {
   voiceOutcomeLabel,
   voiceTopbarTodo,
   voiceTurnLatencyText,
-} from "../src/voiceState.js";
+} from "../src/shared/voice/voiceState.js";
 
 test("诊断分类闭集与 Rust DiagCategory 一致，每类都有大白话原因；出问题的类有下一步", () => {
   assert.deepEqual(Object.keys(VOICE_DIAG_CATEGORIES), [

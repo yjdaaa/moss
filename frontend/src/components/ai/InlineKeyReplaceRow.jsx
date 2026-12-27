@@ -6,8 +6,8 @@ import {
   detectKeyVendorMismatch,
   protocolIsKeyless,
   resolveProviderVendorId,
-} from "../../aiProviders.js";
-import { providerKeyTarget } from "../../slotSourceState.js";
+} from "../../shared/ai/aiProviders.js";
+import { providerKeyTarget } from "../../shared/ai/slotSourceState.js";
 import { RevealableKey } from "./RevealableKey.jsx";
 
 /** 保存前的本地密钥格式检查（不发请求）。 */

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as fillOptionsMod from "../src/fillOptions.js";
+import * as fillOptionsMod from "../src/shared/materials/fillOptions.js";
 import {
   DEFAULT_FILL_SETTINGS,
   cutOptionsPayload,
@@ -22,9 +22,9 @@ import {
   readMachineMotion,
   timeEstimateNote,
   writeMachineMotion,
-} from "../src/fillOptions.js";
-import { workbenchInputSignature } from "../src/workbenchParams.js";
-import { drawGenerationSignature } from "../src/drawConnection.js";
+} from "../src/shared/materials/fillOptions.js";
+import { workbenchInputSignature } from "../src/shared/engrave/workbenchParams.js";
+import { drawGenerationSignature } from "../src/shared/engrave/drawConnection.js";
 
 const memoryStore = () => {
   const data = {};

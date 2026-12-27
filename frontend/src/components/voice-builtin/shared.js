@@ -1,5 +1,5 @@
 import { focusVoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
-import { isFoldedLocalModel, restartEffect } from "../../voiceState.js";
+import { isFoldedLocalModel, restartEffect } from "../../shared/voice/voiceState.js";
 
 /** 跳到“模型”标签顶部链路栏某一栏的下拉框（n213：来源只在那里选用，其他位置给跳转）。 */
 function focusMixSelect(key) {

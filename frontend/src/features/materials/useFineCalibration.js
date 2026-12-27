@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getJson, postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import {
   buildPatternPreviewPayload,
   kerfFromMeasurement,
@@ -26,14 +26,14 @@ import {
   rasterScanPayload,
   readFillSettings,
   readMachineMotion,
-} from "../../fillOptions.js";
+} from "../../shared/materials/fillOptions.js";
 import {
   canEditMachineProfiles,
   isMachineProfilesHydrated,
   readFillSettingsWithMachineCalibration,
   saveTargetMachineCalibration,
 } from "../../machineProfileSync.js";
-import { notifyMaterialsUpdated } from "../../materialSelectState.js";
+import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 
 /**
  * 精细校准（来回对齐 / 两头多走 / 切缝补偿 / 工时校准）业务逻辑 hook（material.md §3.7）。

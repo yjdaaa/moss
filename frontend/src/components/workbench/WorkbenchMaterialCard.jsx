@@ -1,11 +1,11 @@
 import React from "react";
 import { Sliders } from "lucide-react";
 import { getJson } from "../../api/client.js";
-import { isReadOnlyReferenceClient } from "../../authSession.js";
-import { showAlert } from "../../appDialog.js";
-import { formatParamSourceLabel } from "../../machineMaterials.js";
-import { pickThicknessForMaterial } from "../../materialSelectState.js";
-import { MANUAL_LIMITS, materialRecommendationModes } from "../../workbenchParams.js";
+import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
+import { showAlert } from "../../ui/appDialog.js";
+import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
+import { pickThicknessForMaterial } from "../../shared/materials/materialSelectState.js";
+import { MANUAL_LIMITS, materialRecommendationModes } from "../../shared/engrave/workbenchParams.js";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";
 

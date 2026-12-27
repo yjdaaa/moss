@@ -12,17 +12,17 @@ import {
   drawIsCut,
   drawSizeValue,
   normalizeDrawVectorStyle,
-} from "../../drawConnection.js";
-import { isDrawReferenceElement } from "../../drawReference.js";
+} from "../../shared/engrave/drawConnection.js";
+import { isDrawReferenceElement } from "../../shared/engrave/drawReference.js";
 import {
   fillSettingsPayload,
   fillSettingsSignature,
   normalizeFillSettings,
   rasterScanPayload,
   rasterScanSignature,
-} from "../../fillOptions.js";
-import { isVectorImageElement } from "../../svgImport.js";
-import { MANUAL_LIMITS } from "../../workbenchParams.js";
+} from "../../shared/materials/fillOptions.js";
+import { isVectorImageElement } from "../../shared/engrave/svgImport.js";
+import { MANUAL_LIMITS } from "../../shared/engrave/workbenchParams.js";
 
 export const DRAW_LAYER_KINDS = Object.freeze(["image", "engrave", "cut"]);
 

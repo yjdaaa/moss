@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Bot, Satellite, Send, Sparkles } from "lucide-react";
-import { showAlert, showConfirm } from "../../appDialog.js";
-import { voiceApi } from "../../voiceApi.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   GOGGLE_BOT_POSES,
@@ -12,7 +12,7 @@ import {
   hasColorScreenPreviewTarget,
   screenPackDeviceView,
   voiceErrorText,
-} from "../../voiceState.js";
+} from "../../shared/voice/voiceState.js";
 import { TONE_CLASS } from "./shared.js";
 import { pushWakeWordToDevice, quickPackTarget, useWakeWithScreen, useWakewordStatus } from "./devicePush.js";
 

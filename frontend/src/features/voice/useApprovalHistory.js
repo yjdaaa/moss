@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getJson } from "../../api/client.js";
-import { VOICE_POLL_MS, voiceErrorText } from "../../voiceState.js";
+import { VOICE_POLL_MS, voiceErrorText } from "../../shared/voice/voiceState.js";
 
 export function useApprovalHistory(active, approvalCount) {
   const [approvals, setApprovals] = useState([]);

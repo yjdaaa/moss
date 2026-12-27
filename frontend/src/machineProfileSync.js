@@ -17,7 +17,7 @@
  */
 
 import { postJson } from "./api/client.js";
-import { isReadOnlyReferenceClient } from "./authSession.js";
+import { isReadOnlyReferenceClient } from "./shared/api/authSession.js";
 import {
   MACHINE_MOTION_EVENT,
   MACHINE_MOTION_KEY,
@@ -43,7 +43,7 @@ import {
   offsetTablePayload,
   readRawLocalMachineMotionStore,
   registerBackendMotionManualReader,
-} from "./fillOptions.js";
+} from "./shared/materials/fillOptions.js";
 import {
   FRAMING_SHAPE_KEY,
   registerBackendFramingShapeReader,

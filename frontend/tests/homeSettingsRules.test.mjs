@@ -10,7 +10,7 @@ import {
   aliasLooksLikeEntityId,
   homeBaseUrlError,
   pickHomeAlias,
-} from "../src/homeSettingsRules.js";
+} from "../src/shared/engrave/homeSettingsRules.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -100,7 +100,7 @@ test("别名：控制字符被清掉，超长实体 ID 的兜底别名不像实�
 });
 
 test("VoiceHomeCard 保存白名单后须按后端返回值同步只读与控制开关状态", async () => {
-  const rules = await import("../src/homeSettingsRules.js");
+  const rules = await import("../src/shared/engrave/homeSettingsRules.js");
   assert.equal(typeof rules.homeSavePermissionState, "function", "须提供统一的保存回执开关状态解析函数");
   assert.deepEqual(
     rules.homeSavePermissionState({ voice_read_enabled: false, voice_control_enabled: false }),

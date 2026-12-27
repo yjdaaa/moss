@@ -9,11 +9,11 @@ const { local, page, close } = await openTestPage();
 try {
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(new URL("src/svgImport.js", local).href);
+  await page.goto(new URL("src/shared/engrave/svgImport.js", local).href);
 
   const run = (svg, limits = undefined) =>
     page.evaluate(async ({ text, opts }) => {
-      const mod = await import("/src/svgImport.js");
+      const mod = await import("/src/shared/engrave/svgImport.js");
       try {
         const out = mod.extractSvgVectors(text, opts ? { limits: opts } : undefined);
         const area = (ring) => mod.signedArea(ring.slice(0, -1));
@@ -103,7 +103,7 @@ try {
 
   // 4c. 线条有粗细：最外侧的线（含尖角）必须整条画在框里，否则画布上看着被切掉，转图片雕刻时会真少刻
   const inked = await page.evaluate(async () => {
-    const mod = await import("/src/svgImport.js");
+    const mod = await import("/src/shared/engrave/svgImport.js");
     const out = mod.extractSvgVectors(
       '<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="30mm" viewBox="0 0 60 30"><g fill="none" stroke="black" stroke-width="2"><path d="M10 20 Q 15 10 20 20 Q 25 10 30 20"/><path d="M35 20 L 40 8 L 45 20"/></g></svg>',
     );

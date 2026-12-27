@@ -1,9 +1,9 @@
 import { listenWindowHidden } from "../shared/lib/windowHidden.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { JOB_WAKEUP_EVENT } from "../api/client.js";
-import { voiceApi } from "../voiceApi.js";
-import { showConfirm } from "../appDialog.js";
-import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../homeSettingsRules.js";
+import { voiceApi } from "../shared/voice/voiceApi.js";
+import { showConfirm } from "../ui/appDialog.js";
+import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../shared/engrave/homeSettingsRules.js";
 import { Group, Row, Switch, Warn } from "../ui/index.js";
 import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
 import { useVoiceLeaveGuard } from "../features/voice/voiceLeave.js";

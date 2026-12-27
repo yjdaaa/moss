@@ -11,10 +11,10 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import { openKeyManagerDrawer, useAiRegistry } from "../../aiRegistryStore.js";
+import { openKeyManagerDrawer, useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
 import { readDesktopNotify, writeDesktopNotify } from "../../shared/alerts/alertsState.js";
 import { getJson, postJson } from "../../api/client.js";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import {
   appUpdateActionLabel,
   appUpdateAvailable,
@@ -24,7 +24,7 @@ import {
   appUpdateScopeProgress,
   appUpdateStatus,
 } from "../../shared/lib/appUpdate.js";
-import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../../authSession.js";
+import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../../shared/api/authSession.js";
 import { ExportSettingsSection } from "../../components/ExportSettingsSection.jsx";
 import { JevSettingsSection } from "../../components/JevSettingsSection.jsx";
 import { PhoneLinkSection } from "../../components/PhoneLinkSection.jsx";
@@ -33,7 +33,7 @@ import { shouldShowExportSettings } from "../../shared/lib/exportSettings.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { trayActionCopy } from "../../shared/lib/platform.js";
 import { useHasAuthToken } from "./useHasAuthToken.js";
-import { preferencesShowJev } from "../../voiceState.js";
+import { preferencesShowJev } from "../../shared/voice/voiceState.js";
 import { useVoiceLeaveGuard } from "../voice/voiceLeave.js";
 import {
   Button,

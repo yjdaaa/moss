@@ -1,5 +1,5 @@
 import React from "react";
-import { mossEyeCorePalette } from "../voiceState.js";
+import { mossEyeCorePalette } from "../shared/voice/voiceState.js";
 
 /** 7×7 点阵几何（viewBox 0..100）：点距 7.5、首点 27.5，四角距圆心约 31.8，落在外圈 r38 以内。 */
 const GRID = 7;

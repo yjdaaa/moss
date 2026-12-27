@@ -87,7 +87,7 @@ for (const [where, open] of [
   }],
   ["密钥总管", async (page) => {
     await page.evaluate(async () => {
-      const { openKeyManagerDrawer } = await import("/src/aiRegistryStore.js");
+      const { openKeyManagerDrawer } = await import("/src/shared/ai/aiRegistryStore.js");
       openKeyManagerDrawer({ openAdd: true });
     });
     return page.locator('[data-testid="key-manager-drawer-root"]');

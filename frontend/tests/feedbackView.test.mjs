@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { feedbackSourceLabel } from "../src/feedbackView.js";
+import { feedbackSourceLabel } from "../src/shared/engrave/feedbackView.js";
 
 test("加工反馈来源：区分 OpenRouter Jev、TypeSafe Jev、本机 Jev 与本地规则", () => {
   assert.equal(feedbackSourceLabel({ source: "openrouter" }), "OpenRouter Jev");

@@ -67,8 +67,8 @@ import {
   syncModelCatalogNow,
   updateAiProvider,
   validateCustomHttpsProviderUrl,
-} from "../src/aiProviders.js";
-import { FALLBACK_AI_CATALOG } from "../src/aiCatalog.js";
+} from "../src/shared/ai/aiProviders.js";
+import { FALLBACK_AI_CATALOG } from "../src/shared/ai/aiCatalog.js";
 import {
   applyAiRegistryMutationResult,
   closeKeyManagerDrawer,
@@ -82,7 +82,7 @@ import {
   subscribeAiRegistry,
   syncModelCatalogAndRefresh,
   updateModelCatalogAutoSync,
-} from "../src/aiRegistryStore.js";
+} from "../src/shared/ai/aiRegistryStore.js";
 import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/features/draw/drawAiGenerate.js";
 
 /** 静态渲染点不了按钮，直接打开某家供应商的第二层。 */
@@ -376,7 +376,7 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
   );
 
   const server = await getViteSsrServer();
-  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule(
     "/src/components/ai/InlineSlotConfigurator.jsx",
   );
@@ -492,7 +492,7 @@ test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百
 
   // InlineSlotConfigurator（draw_image）：绑定仅文生图模型 z-image-turbo 时，显式提示不支持参考改图并提供独立改图模型选择
   const server = await getViteSsrServer();
-  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule(
     "/src/components/ai/InlineSlotConfigurator.jsx",
   );
@@ -982,7 +982,7 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
 
   // 2) Vite SSR 模块图内同步验证 InlineSlotConfigurator 与 KeyManagerDrawer 渲染契约
   const server = await getViteSsrServer();
-  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
   const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
 
@@ -1172,7 +1172,7 @@ test("aiRegistryStore：voice_sync pending 持续轮询、满 60 秒超时停轮
 
     // 3) SSR 验证 InlineSlotConfigurator 在超时态明确展示「立即刷新」按钮
     const server = await getViteSsrServer();
-    const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+    const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
     const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
     let ssrNow = 1_000;
     ssrStore.resetAiRegistryStoreForTests({ pollIntervalMs: 5, pollTimeoutMs: 60_000, now: () => ssrNow });
@@ -1641,7 +1641,7 @@ test("Batch 1C：slotModelMatch 兼容 public_catalog、inferModelMaker、format
 
 test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名消歧+抽屉目录摘要", async () => {
   const server = await getViteSsrServer();
-  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
   const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
 
@@ -2042,7 +2042,7 @@ test("Batch 2C：model-catalog API 包装、aiRegistryStore 回退/开关/立即
 
     // 6) SSR 验证 KeyManagerDrawer 在在线已同步态与只读禁用态的精确渲染
     const server = await getViteSsrServer();
-    const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+    const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
     const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
     ssrStore.resetAiRegistryStoreForTests();
     try {
@@ -2492,7 +2492,7 @@ test("两层收起与先选后确认纯逻辑：-realtime/-filetrans 硬排除�
 
 test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlotConfigurator 本地/Colab runtimeOverride", async () => {
   const server = await getViteSsrServer();
-  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { ModelMakerGroups } = await server.ssrLoadModule("/src/components/ai/ModelMakerGroups.jsx");
   const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
 
@@ -2718,7 +2718,7 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
   }
 
   const server = await getViteSsrServer();
-  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const ssrStore = await server.ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
   const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
   const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
 

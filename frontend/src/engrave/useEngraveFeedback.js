@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getJson, postJson } from "../api/client.js";
-import { showConfirm } from "../appDialog.js";
+import { showConfirm } from "../ui/appDialog.js";
 
 export const FEEDBACK_TYPE_LABELS = {
   too_dark: "过焦或过深",

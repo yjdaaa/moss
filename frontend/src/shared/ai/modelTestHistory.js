@@ -1,5 +1,5 @@
 import { AI_SLOT_DEFS, bindingScopeStale, slotDisplayName, testAiSlotModel } from "./aiProviders.js";
-import { MIX_SECTIONS, builtinSectionSourceView, managedCloneActive } from "./voiceState/modelSources.js";
+import { MIX_SECTIONS, builtinSectionSourceView, managedCloneActive } from "../../voiceState/modelSources.js";
 
 const KEY = "moss_model_tests_v1";
 const LIMIT = 2000;

@@ -1,14 +1,14 @@
 import { uploadRawFile } from "../api/client.js";
-import { showAlert } from "../appDialog.js";
-import { extractDxfVectors, ignoredDxfSummary } from "../dxfImport.js";
+import { showAlert } from "../ui/appDialog.js";
+import { extractDxfVectors, ignoredDxfSummary } from "../shared/engrave/dxfImport.js";
 import {
   SVG_IMPORT_LIMITS,
   extractSvgVectors,
   handleWorkbenchSvgFile,
   isSvgFile,
   offerDrawVector,
-} from "../svgImport.js";
-import { beginOwnedUpload } from "../workbenchParams.js";
+} from "../shared/engrave/svgImport.js";
+import { beginOwnedUpload } from "../shared/engrave/workbenchParams.js";
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
