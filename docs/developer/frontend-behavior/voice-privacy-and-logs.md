@@ -9,7 +9,7 @@
   - “联网查询插件（可选）”（`VoicePluginsCard`）去掉旧版 5 项服务选择下拉，直接平铺「启用大模型原生联网搜索（推荐 · 免额外密钥）」（实时显示当前大模型是否自带联网）与「启用本机农历」（含默认跟随电脑系统的时区折叠栏），下方默认收起「第三方联网搜索补充（Tavily / 秘塔 / Exa / Keenable · 供无原生联网的大模型使用）」（Exa 与 Keenable 只填密钥、没有地址框，四家密钥各存各的），旧版和风坐标天气、RSS 新闻与外部 RAGFlow 仅在历史配置或密钥已存在时折叠显示供关闭清理；
   - n67（2026-11-07 用户决定）：打包私密窗口 `voicePrivate.jsx`、`voice-private.html` 与 `open_voice_private` 已删除；
   - 唤醒词卡 `VoiceWakeWordCard` 就地挂在“设备”标签的“唤醒词”组（n69 起；首次在该标签打开且展开本组时挂载，离开标签或收起分组后保持挂载保留草稿、不可见时暂停 5 秒轮询），固件卡 `VoiceFirmwareCard` 挂在“设备”标签的“固件升级（进阶）”组（`VoiceGroup lazy`，首次展开前不挂载、不轮询，首次展开后保持挂载并在收起或离开标签不可见时暂停轮询），推送前都逐台确认。
-  - 来源与 ACL 变化见 [`voice-private-acl.md`](../../integration/voice-private-acl.md) 的 n26 节。
+  - 来源与 ACL 变化见 [`voice-private-acl.md`](../../integration/voice-private-acl.md) 的 n26 / n67 节。
 - 隐私与家居里的声纹与家居（2026-12-04 n213 ⑤；`VoiceSpeakerCard` / `VoiceHomeCard`）：
   - 声纹卡“按人记忆”（`#voice-speaker-prereq` 写明前提：先开「记忆」里的“让小智记住我的习惯”、登记 2 人以上并标定、已下载 CampPlus 模型）。实际行为：
     - 声纹开关管按人隔离的历史与摘要；个人偏好 / 习惯的读写还要“让小智记住我的习惯”（`voice_context_manage` 状态里 `retrieval && extraction`）打开，关着时这部分不会按人记。

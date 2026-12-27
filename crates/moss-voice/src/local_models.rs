@@ -185,7 +185,7 @@ pub struct ModelSpec {
     pub kind: ModelKind,
     pub engine: Engine,
     pub label: &'static str,
-    /// 优缺点（一两句，显示在模型名下方；速度为本机实测，见技术书 §13.7）
+    /// 优缺点（一两句，显示在模型名下方；速度为本机实测，见内置语音技术书 §7）
     pub note: &'static str,
     /// 相对发布地址的路径
     pub path: &'static str,
