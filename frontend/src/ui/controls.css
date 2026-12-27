@@ -1554,6 +1554,7 @@ html.is-phone .m-sw-lg {
 .m-warn-body {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .m-warn-title {

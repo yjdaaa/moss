@@ -407,3 +407,18 @@ html[data-theme="dark"]:not(.is-phone) .m-split-h2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+@media (max-width: 899px) {
+  .m-split {
+    padding: var(--m-page-pt) var(--m-page-px) var(--m-page-pb);
+  }
+
+  .m-split-in {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .m-split-side {
+    display: none;
+  }
+}

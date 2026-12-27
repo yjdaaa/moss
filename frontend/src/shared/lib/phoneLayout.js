@@ -39,15 +39,21 @@ const DESKTOP_SPLIT_MIN_WIDTH = 900;
 const SPLIT_WIDTH_QUERY = `(min-width: ${DESKTOP_SPLIT_MIN_WIDTH}px)`;
 
 function subscribeSplitWidth(onChange) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const list = window.matchMedia(SPLIT_WIDTH_QUERY);
-  list.addEventListener("change", onChange);
-  return () => list.removeEventListener("change", onChange);
+  if (typeof window === "undefined") return () => {};
+  const list = typeof window.matchMedia === "function" ? window.matchMedia(SPLIT_WIDTH_QUERY) : null;
+  list?.addEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    list?.removeEventListener("change", onChange);
+    window.removeEventListener("resize", onChange);
+  };
 }
 
 function getSplitWidthSnapshot() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia(SPLIT_WIDTH_QUERY).matches;
+  if (typeof window === "undefined") return false;
+  const width = window.document?.documentElement?.clientWidth || window.innerWidth;
+  if (Number.isFinite(width) && width > 0) return width >= DESKTOP_SPLIT_MIN_WIDTH;
+  return typeof window.matchMedia === "function" ? window.matchMedia(SPLIT_WIDTH_QUERY).matches : false;
 }
 
 /** 电脑且视口宽度 ≥ 900 px 时启用左右两栏（触屏手机/横屏手机走单列，绝不误入两栏）。 */
