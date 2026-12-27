@@ -16,3 +16,4 @@
 - **SQLite 与 `settings.json` 唯一入口**：其他 crate 禁直接依赖 `rusqlite`；设置写盘必须走 `settings_store` 进程锁原子替换，密钥只存 `app_secrets` 或系统封存信封，绝不进 `settings.json` 或日志。
 - **账本锁序与实时范围核验**：严守 `registry_write_lock → RuntimeDb → settings_store` 锁序与 `BEGIN IMMEDIATE` 单事务；账本异常 fail-closed 阻断外发，发网前按最终 URL 重算核对 `CredentialBindingScope`。
 - **测试特性与分层隔离**：`test-memory-secret-store`、`test-sql-access` 严禁在正式依赖启用；仅可依赖第 0 层 crate。
+- 数据库迁移加在 `RuntimeDb::migrate`，事务内执行、可重跑，使用实际下一可用版本号。

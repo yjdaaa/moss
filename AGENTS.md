@@ -19,7 +19,7 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
   - 借鉴思路与复用代码分开：引入依赖或复用代码优先 MIT / Apache-2.0 / BSD 等宽松许可；GPL / AGPL / 非商用许可的代码不引入、不照搬进主仓（独立工作区 `apps/moss-voice-local` 可用 GPL）。新增第三方库、代码或数据，同一次改动更新 `THIRD_PARTY_NOTICES.md`。
 - 先分清是谁的问题（2026-12-23 用户确认）：第三方云端服务自身的生成慢、排队、限流或音质，实测确认耗时在对方后，报告里提一句即可，不为它改架构、加兜底或反复优化。MOSS 自己的问题必须修，例如协议没接对、多发请求白耗额度、无谓的串行等待、出错后不提示用户。分不清时，用过程记录的分段耗时或直连对方接口对比来判定，不凭感觉归因。
 - 不推送、重置或覆盖他人改动。一组改动通过收尾级验证后可以本地提交（2026-11-23 用户授权），只 `git add` 本会话改过的文件；推送仍需用户明确同意。提交信息格式由 `commit-msg` 钩子检查（`<类型>: <中文结论>`）。
-- 多会话并行：开工前看 `git status --short`。别的会话有未提交改动时，避开对方正在改的业务文件，范围重叠先问用户；写 `CHANGELOG.md`、`frontend/src/styles/` 分片、`docs/developer/*.md` 等共享文件前当场重读邻近行、只做局部编辑；只对本会话改过的 `.rs` 跑 `rustfmt`（`--fmt-write` 已是这样）。`verify.mjs` 会自动检测并发的构建 / 测试进程并拒绝开跑，等对方结束再试，不要用 `--force` 硬闯。
+- 多会话并行：开工前看 `git status --short`。别的会话有未提交改动时，避开对方正在改的业务文件，范围重叠先问用户；写 `CHANGELOG.md`、`frontend/src/ui/` 分片、`docs/developer/*.md` 等共享文件前当场重读邻近行、只做局部编辑；只对本会话改过的 `.rs` 跑 `rustfmt`（`--fmt-write` 已是这样）。`verify.mjs` 会自动检测并发的构建 / 测试进程并拒绝开跑，等对方结束再试，不要用 `--force` 硬闯。
 - 文档与代码里不写真实设备地址、凭据、令牌、串口号或本机绝对路径，用 `<device-ip>`、`<token>`、`<path>` 占位（`check-repo-hygiene.mjs` 会扫）。
 
 ## 安全边界
@@ -36,9 +36,8 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 
 ## 开发约束
 
-- 激光 MCP 工具在 `laser_tools::ToolCatalog` 登记，由 `laser_mcp::dispatch_tool_call_with` 分发；启动编排在 `laser-host`。
 - 行程、轴数、回零 / 软限位、急停引脚、`speed_map`、运动参数等机器能力，以 `laser-device` 从 FluidNC / GRBL 读回的字段为准（握手 `probe.rs`、解析 `protocol.rs`、发送前实时读 `connection.rs`），读不到按“未知”处理，不猜。界面行程按“手填 → 固件 → 默认 100 mm”取值，发送前仍按当场读到的固件行程复核（2026-11-26 用户确认，融合技术书 r65 / r68）。
-- crate 依赖只向下，激光域与语音域互不依赖（[`architecture.md`](docs/developer/architecture.md) §2）。脚本与文档按用途命名，任务代号只写正文。
+- crate 依赖遵守分层，激光域与语音域互不依赖（[`architecture.md`](docs/developer/architecture.md) §2）。脚本与文档按用途命名，任务代号只写正文。
 - 新增模块（crate、app）时，在同一次改动里一并完成：登记 `scripts/check-crate-layers.mjs`、补齐该模块的 `AGENTS.md`（≤ 20 行）和 `CLAUDE.md`、同步 [`architecture.md`](docs/developer/architecture.md) 的模块表；模块改名、搬家、删除时同样处理（2026-12-27 用户确认）。
 - 代码大小（`scripts/check-file-size.mjs`，2026-12-27 用户确认）：新文件争取 500 行内，超过 800 行（测试 2000 行）就按职责另开文件；基线里的老超限文件只许变小，不许为了通过检查抬高基线。
 - 文档大小（`scripts/check-file-size.mjs`，2026-12-27 用户确认）：新规则写进对应的业务分片，不写回总入口；`docs/developer/` 单文件超过 60 KB 就再拆新分片并在总入口加链接，老超限文档只许变小。
@@ -63,10 +62,9 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 | --- | --- | --- |
 | 迭代 | 任务中途每改完一处 | `node scripts/verify.mjs --affected --fmt-write`：静态门禁、格式化改动 `.rs`、改动 crate 的 clippy 与单测、前端 lint 与单测。要更快用 `--quick --fmt-write`（不跑测试） |
 | 收尾 | 一组改动全部完成、报告完成前，跑一次 | `node scripts/verify.mjs --finish`：全工作区 clippy / test、前端 lint / test / build，按改动路径自动追加浏览器测试与 E2E，通过后自动快更本机桌面程序 |
-| 交付 | 阶段收尾、发版 | `node scripts/verify.mjs --full --e2e`，本机构建当前平台（macOS 或 Windows）的安装包；其余平台的安装包以 CI（`ci.yml` / `release.yml`）结果为准。命令与产物见 [`packaging-install.md`](docs/developer/packaging-install.md) §0 |
+| 交付 | 阶段收尾、发版 | `node scripts/verify.mjs --full --e2e`，另行构建当前平台（macOS 或 Windows）的安装包；其余平台的安装包以 CI（`ci.yml` / `release.yml` / `release-macos.yml`）结果为准。命令与产物见 [`packaging-install.md`](docs/developer/packaging-install.md) §0 |
 
-- `--finish` 的自动规则在 `planFinish`（`scripts/verify.mjs`）：改 `frontend/src` 追加浏览器测试；改 `crates/laser-*`、`apps/moss-host`、前端 API / 急停 / 发送相关模块追加 E2E；改运行时代码才快更（文档、测试、脚本不快更），按路径自动带 `--with-host` / `--with-voice-helper`。你判断还需要更多时，手动加 `--browser` / `--e2e`。
-- `verify.mjs` 先串行跑静态门禁，再让 Rust 线与前端线并行（输出在 `target/verify-logs/`），最后串行跑前端生产构建、E2E 与快更；排查并发问题时加 `--serial`。装有 `cargo-nextest` 时 Rust 测试默认走 nextest，设 `MOSS_VERIFY_NEXTEST=0` 退回 `cargo test`（2026-12-11 用户确认提速）。
+- 收尾追加项与快更参数见 `scripts/verify.mjs` 的 `planFinish`；可加 `--browser` / `--e2e`。验证日志在 `target/verify-logs/`，并发排查用 `--serial`；装有 `cargo-nextest` 时默认用它，设 `MOSS_VERIFY_NEXTEST=0` 退回 `cargo test`（2026-12-11 用户确认提速）。
 - 收尾某项失败、修好后，只重跑失败项（直接跑对应命令）和 `--affected`；修复本身改到了新的触发路径时再跑 `--finish`。
 - 只想验证不想更新本机程序时加 `--no-update`。`--debug` 构建只用于临时调试，不算验证证据。
 - 新建 linked worktree 先运行 `node scripts/worktree-setup.mjs` 同卷 CoW 预热构建缓存与 `frontend/dist`；linked worktree 下 `--finish` 默认加 `--build-only`（`-BuildOnly`）避免覆盖本机正式版安装，确需覆盖时显式传 `--update`。每个工作树独占 `target/.verify.lock` 并按工作树过滤并发构建进程；收尾验收用 `node scripts/verify.mjs --check-receipt` 核验 `target/verify-logs/last-verify.json` 的等级与实时工作区 SHA-256 指纹。

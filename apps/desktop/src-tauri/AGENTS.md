@@ -26,3 +26,6 @@
 - **只开放自有展示通知命令**：绝不向前端授权 `tauri-plugin-notification` 的 `notification:*` 命令；`desktop_notify` 入参保持封闭枚举并由 Rust 生成固定文案。
 - **隐藏与退出先切设备与摄像头流**：关闭窗口、托盘退出与 macOS `Cmd+Q` 走同一急停与停服链路；`hide_main_window` 须先在 Rust 侧切断 MJPEG 摄像头流并派发 `moss:window-hidden` 再隐藏，发事件失败保持窗口可见。
 - **跨平台条件编译与包体红线**：Android 不编译 `moss-voice*` 与托盘/对话/更新插件，改一端 `cfg` 须检查另一端；禁止在发布包夹带未完成许可审计的语音 sidecar。
+- 新增 Tauri 命令：在 `build.rs` 的 `AppManifest::commands` 登记，并加入对应 capability（通用命令在 `default.json`，主窗口专属特权命令在 `voice-*.json` 并固定精确后端来源；系统通知命令 `desktop_notify` 在 `desktop-notify.json`，只授权这一条，不授权插件自带命令）。漏登记会在运行时被 ACL 拒绝，曾导致启动失败和黑屏。
+- 会创建窗口的 Tauri 命令必须写成 `async fn`：Windows 上在同步命令里建窗口会让主线程死锁（新窗口白屏、程序无响应），`moss-desktop` 的 `window_creating_commands_are_async` 会检查。
+- 桌面热重载（`scripts/dev-desktop.ps1`）：仅 debug 构建读取 `MOSS_DEV_UI_ORIGIN`（固定白名单 `http://127.0.0.1:5177` / `5173`）让主窗口连接 Vite 热更新；release 构建恒忽略该变量。
