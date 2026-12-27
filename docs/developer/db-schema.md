@@ -258,7 +258,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 | model / firmware_version | TEXT | OTA 上报的型号（`board.type`）与固件版本；空值不覆盖已有记录 |
 | last_ip | TEXT | 最近来访的局域网地址（只在本机显示） |
 | first_seen / last_seen / decided_at | REAL | Unix 秒；`decided_at` 为最近一次允许或撤销的时间，可空 |
-| info_json / info_at | TEXT / REAL | v14。开机 OTA 上报的原始 JSON（固件版本、芯片、flash/psram、MAC 等，单次 ≤ 8 KB）及记录时间，可空 |
+| info_json / info_at | TEXT / REAL | v14。设备信息原文（单次 ≤ 8 KiB）及上报时间，可空。绑定 OTA 正文为空或超限时只更新时间，免令牌会话在线刷新只更新正文，时间不代表正文新旧 |
 | hello_json / hello_at | TEXT / REAL | v14。WebSocket 连接握手 `hello` 快照（协议版本、传输方式、音频参数、`features.aec`）及记录时间，可空 |
 | status_json / status_at | TEXT / REAL | v14。设备自带 MCP `self.get_device_status` 最近一次返回（音量、屏幕、电池、网络）及记录时间，可空 |
 | listen_json / listen_at | TEXT / REAL | v15。最近一次实际拾音模式快照（如 `{"mode":"auto\|manual\|realtime"}`）及记录时间，可空 |

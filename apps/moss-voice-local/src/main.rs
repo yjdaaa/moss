@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! MOSS 本地模型辅助程序 `moss-voice-local`（内置语音技术书 §11.2，NV6；可选模型见 §13.7）。
+//! MOSS 本地模型辅助程序 `moss-voice-local`（内置语音技术书 §11.2，NV6；可选模型见 §7）。
 //!
 //! 由 MOSS 启动，经标准输入输出按 `moss-voice-local-proto` 的帧协议通信；标准输入关闭即退出。
 //! 判停（Silero / TEN-VAD）、命令词检测、识别（SenseVoice / 流式 Zipformer / 流式 Paraformer / Qwen3-ASR / FireRedASR2-CTC）

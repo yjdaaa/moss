@@ -27,7 +27,7 @@ pub(super) fn ensure_device_token_secret(db: &laser_runtime::RuntimeDb) -> Resul
 
 /// 允许设备后的免 token 直连宽限期（7 天，单位秒）。
 /// 设备在 `pending` 态跑过开机 OTA 未获发 token，用户在桌面端点击「允许」后无需按硬件重启键即可在宽限期内唤醒直连；
-/// 一旦设备在 `decided_at` 之后完成首次已绑定的开机 OTA（`ota.rs` 写入 `VOICE_SNAPSHOT_INFO` 快照并签发 token）或距 `decided_at` 超过 7 天，
+/// 一旦设备在 `decided_at` 之后完成首次已绑定的开机 OTA 并获发 token，或距 `decided_at` 超过 7 天，
 /// 宽限期自动关闭，防止无 token 连接长期绕过 HMAC token 与 30 天过期校验。
 pub(super) const TOKENLESS_GRACE_SECS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 
@@ -138,6 +138,18 @@ impl DeviceRegistry for DbRegistry {
     fn pulse_changed(&self, phase: Option<&str>, level: u8) {
         laser_host::set_voice_pulse(&self.host.api_service, phase, level);
     }
+    fn bound_ota(&self, visit: &DeviceVisit, grant: u64, body: &str) {
+        if let Ok(db) = self.db.lock() {
+            let _ = db.voice_device_bound_ota(
+                &visit.device_id,
+                &visit.client_id,
+                f64::from_bits(grant),
+                body,
+                now(),
+            );
+        }
+    }
+
     /// 2026-11-02：设备快照（开机 OTA 上报 / hello / 实时状态）只存原始 JSON，
     /// 固件字段变化时不改表结构。
     fn device_snapshot(&self, device: &str, kind: &str, json: &str) {
@@ -710,3 +722,6 @@ impl BuiltinVoice {
         Ok(self.status())
     }
 }
+
+#[cfg(test)]
+mod ota_grace_tests;

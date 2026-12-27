@@ -3,7 +3,7 @@
 //! 后端为官方参考实现 libopus（opus2 `backend-libopus` + `bundled`，构建需要 CMake）。小智固件用的也是 libopus，
 //! 两端必须逐位兼容：原用的纯 Rust 实现 mousiki 0.2.1 在语音模式下不兼容（技术书 n94），
 //! 本模块的 `*_matches_reference_libopus` 测试用参考 libopus 编出的包把关。
-//! 设备上行 16 kHz、下行 24 kHz，均为 60 ms 帧（技术书 §2.1）。
+//! 设备上行 16 kHz、下行 24 kHz，均为 60 ms 帧（内置语音技术书 §5.1）。
 
 use opus2::{Application, Channels, Decoder, Encoder};
 

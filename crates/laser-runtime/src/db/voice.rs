@@ -4,10 +4,9 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{
     RuntimeDb, SchemaError, VOICE_CHAT_LOGS_PAGE_MAX, VOICE_CHAT_LOGS_PRUNE_INTERVAL_MS,
-    VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING, VOICE_DEVICE_REVOKED, VOICE_SNAPSHOT_HELLO,
-    VOICE_SNAPSHOT_INFO, VOICE_SNAPSHOT_INFO_LIVE, VOICE_SNAPSHOT_LISTEN, VOICE_SNAPSHOT_STATUS,
-    VoiceChatLogQuery, VoiceChatLogRecord, VoiceChatLogStats, VoiceDeviceRecord,
-    VoiceFirmwareDeliveryRecord, VoiceMemoryRecord, VoiceSpeakerRecord, VoiceSpeakerTemplate,
+    VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING, VOICE_DEVICE_REVOKED, VoiceChatLogQuery,
+    VoiceChatLogRecord, VoiceChatLogStats, VoiceDeviceRecord, VoiceFirmwareDeliveryRecord,
+    VoiceMemoryRecord, VoiceSpeakerRecord, VoiceSpeakerTemplate,
 };
 
 const VOICE_CHAT_LOG_COLUMNS: &str = "id, at_ms, device_id, session_id, turn, raw_asr, corrected_asr, reply, spoken,
@@ -103,7 +102,7 @@ fn like_pattern(text: &str) -> String {
     out
 }
 
-const VOICE_SNAPSHOT_MAX_BYTES: usize = 8 * 1024;
+mod snapshot;
 
 /// `RuntimeDb::delete_voice_device` 的执行结果（n134）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -805,38 +804,6 @@ impl RuntimeDb {
         )?;
         tx.commit()?;
         Ok(Some(record))
-    }
-
-    /// 记录设备快照（schema 14）。未知种类或超长 JSON 返回 `false`，不写库也不报错。
-    pub fn voice_device_snapshot(
-        &self,
-        device_id: &str,
-        kind: &str,
-        json: &str,
-        now: f64,
-    ) -> Result<bool, SchemaError> {
-        if json.is_empty() || json.len() > VOICE_SNAPSHOT_MAX_BYTES {
-            return Ok(false);
-        }
-        if kind == VOICE_SNAPSHOT_INFO_LIVE {
-            let changed = self.connection.execute(
-                "UPDATE voice_devices SET info_json=?2 WHERE device_id=?1",
-                params![device_id, json],
-            )?;
-            return Ok(changed > 0);
-        }
-        let (column, at) = match kind {
-            VOICE_SNAPSHOT_INFO => ("info_json", "info_at"),
-            VOICE_SNAPSHOT_HELLO => ("hello_json", "hello_at"),
-            VOICE_SNAPSHOT_STATUS => ("status_json", "status_at"),
-            VOICE_SNAPSHOT_LISTEN => ("listen_json", "listen_at"),
-            _ => return Ok(false),
-        };
-        let changed = self.connection.execute(
-            &format!("UPDATE voice_devices SET {column}=?2, {at}=?3 WHERE device_id=?1"),
-            params![device_id, json, now],
-        )?;
-        Ok(changed > 0)
     }
 
     pub fn voice_device(&self, device_id: &str) -> Result<Option<VoiceDeviceRecord>, SchemaError> {

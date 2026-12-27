@@ -1,4 +1,4 @@
-//! NV19-08 desktop wiring for long-term context (内置语音技术书 §15, 实施细则 §11).
+//! NV19-08 desktop wiring for long-term context (内置语音技术书 §15；命令契约见 `docs/developer/api-contracts/desktop-commands.md` NV19).
 //!
 //! Two commands, both only from the trusted MOSS main window (Tauri ACL in
 //! `capabilities/voice-private-main.json` plus `require_private_settings_window`; the separate
