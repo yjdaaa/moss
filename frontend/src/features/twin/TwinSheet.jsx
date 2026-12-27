@@ -1,14 +1,10 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Box, FileWarning, Pause, Play } from "lucide-react";
+import { AlertTriangle, Box, FileWarning } from "lucide-react";
 import { onEstopPressed } from "../../shared/job/estopBus.js";
 import {
   Button,
-  Dot,
   Empty,
-  IconButton,
   Pill,
-  Range,
-  Segmented,
   Sheet,
   Spinner,
   useTheme,
@@ -27,15 +23,13 @@ import {
   resolveTwinLiveProgress,
   resolveTwinSheetWorkspace,
 } from "./twinSheetState.js";
+import { TwinControls } from "./TwinControls.jsx";
 import "./TwinSheet.css";
+
+const DeviceTwin = lazy(() => import("./DeviceTwin.jsx"));
 
 // 严格懒加载三维代码：未打开弹层前不下载 Three.js 与场景构建分片
 const LazyTwinCanvas = lazy(() => import("./TwinCanvas.jsx"));
-
-const VIEW_OPTIONS = [
-  { value: "machine", label: "看机器" },
-  { value: "art", label: "看图案" },
-];
 
 function TwinSheetContent({
   onClose,
@@ -314,63 +308,20 @@ function TwinSheetContent({
           ) : null}
         </div>
 
-        <div className="m-twin-controls" data-testid="twin-controls">
-          <Segmented
-            size="sm"
-            label="查看视角"
-            value={view}
-            onChange={setView}
-            disabled={stageDisabled}
-            options={VIEW_OPTIONS}
-            className="m-twin-view-seg"
-            data-testid="twin-view-segmented"
-          />
-
-          {liveActive ? (
-            <div className="m-twin-live-status" role="status" data-testid="twin-live-status">
-              <Dot tone={liveProgress.known ? "ok" : "warn"} />
-              <span className="m-num">{liveProgress.label}</span>
-            </div>
-          ) : (
-            <>
-              <IconButton
-                shape="round"
-                label={playbackPlaying ? "暂停" : "播放"}
-                disabled={!canControlPlayback}
-                onClick={togglePlayback}
-                className="m-twin-play-btn"
-                data-testid="twin-play-btn"
-              >
-                {playbackPlaying ? (
-                  <Pause aria-hidden="true" />
-                ) : (
-                  <Play aria-hidden="true" className="m-twin-play-icon" />
-                )}
-              </IconButton>
-
-              <Range
-                min={0}
-                max={1000}
-                step={1}
-                value={progressValue}
-                disabled={!canControlPlayback}
-                onChange={(val) => seekPlayback(val / 1000)}
-                aria-label="雕刻进度"
-                aria-valuetext={`${elapsedText} / ${totalText}`}
-                className="m-twin-scrubber"
-                data-testid="twin-scrubber"
-              />
-
-              <span
-                className="m-twin-time m-num"
-                data-testid="twin-elapsed-time"
-                title={canControlPlayback ? `预计总时长 ${totalText}` : undefined}
-              >
-                {elapsedText}
-              </span>
-            </>
-          )}
-        </div>
+        <TwinControls
+          view={view}
+          setView={setView}
+          stageDisabled={stageDisabled}
+          liveActive={liveActive}
+          liveProgress={liveProgress}
+          playbackPlaying={playbackPlaying}
+          canControlPlayback={canControlPlayback}
+          togglePlayback={togglePlayback}
+          progressValue={progressValue}
+          seekPlayback={seekPlayback}
+          elapsedText={elapsedText}
+          totalText={totalText}
+        />
       </div>
     </Sheet>
   );
@@ -391,6 +342,9 @@ function TwinSheetContent({
  */
 export function TwinSheet({
   open = false,
+  deviceTools = false,
+  setConnectionStatus,
+  onOpenConnection,
   onClose = null,
   source = null,
   title = "立体看看",
@@ -401,6 +355,19 @@ export function TwinSheet({
   layer = "sheet",
 }) {
   if (!open) return null;
+  if (deviceTools) {
+    return (
+      <Suspense fallback={<Spinner label="正在准备立体视图…" />}>
+        <DeviceTwin
+          onClose={onClose}
+          source={source}
+          connectionStatus={connectionStatus}
+          setConnectionStatus={setConnectionStatus}
+          onOpenConnection={onOpenConnection}
+        />
+      </Suspense>
+    );
+  }
   return (
     <TwinSheetContent
       onClose={onClose}

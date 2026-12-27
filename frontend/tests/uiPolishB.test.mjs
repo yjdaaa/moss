@@ -143,7 +143,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
     const { WorkbenchMonitorCard } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchMonitorCard.jsx");
     const { WorkbenchHeadJogPanel } = await server.ssrLoadModule("/src/shared/workbench/WorkbenchHeadJogPanel.jsx");
-    const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
+    const { default: DeviceTwin } = await server.ssrLoadModule("/src/features/twin/DeviceTwin.jsx");
     const { JevSettingsSection } = await server.ssrLoadModule("/src/shared/ai/components/JevSettingsSection.jsx");
     const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/shared/workbench/FeedbackPanel.jsx");
     const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/ui/OriginBadge.jsx");
@@ -155,7 +155,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/ui/appDialog.js");
 
     const drawSrc = readPageSource("pages/DrawPage.jsx");
-    const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
+    const twinSrc = readPageSource("features/twin/DeviceTwin.jsx");
     const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
     const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
 
@@ -250,7 +250,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     let twinHtmlCache;
     const getTwinHtml = () => (twinHtmlCache ??= renderToStaticMarkup(
-      React.createElement(TwinPage, {
+      React.createElement(DeviceTwin, {
         onNavigate: () => {},
         connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
         setConnectionStatus: () => {},
@@ -285,7 +285,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     let twinPeripheralsHtmlCache;
     const getTwinPeripheralsHtml = () => (twinPeripheralsHtmlCache ??= renderToStaticMarkup(
-      React.createElement(TwinPage, {
+      React.createElement(DeviceTwin, {
         onNavigate: () => {},
         connectionStatus: {
           connected: true,
@@ -421,7 +421,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinHtml, /id="twin-open-connection"[\s\S]*?修改连接/);
     assert.match(twinHtml, /已连接/);
     const shellSrc = readFileSync(path.join(srcRoot, "app/AppShell.jsx"), "utf8");
-    assert.match(shellSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
+    assert.match(shellSrc, /<TwinSheet[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
     });
 
     // ---------- B6 ----------
@@ -578,7 +578,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { SendOverlay } = await server.ssrLoadModule("/src/app/SendOverlay.jsx");
-    const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
+    const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/features/twin/DeviceTwin.jsx");
 
     // 1. MaterialModal 统一使用 mm/min，默认 1500 mm/min，附 mm/s 旁注
     const newMatHtml = renderToStaticMarkup(

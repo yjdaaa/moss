@@ -30,7 +30,7 @@ const ROUTE_LOADERS = {
     ),
   "/twin": () =>
     loadRouteModule("/twin", () =>
-      import("../pages/TwinPage.jsx").then((m) => ({ default: m.TwinPage })),
+      import("../features/twin/DeviceTwin.jsx"),
     ),
   "/ai": () =>
     loadRouteModule("/ai", () =>
@@ -48,7 +48,6 @@ const ROUTE_LOADERS = {
 
 export const MaterialLabPage = lazy(ROUTE_LOADERS["/material-lab"]);
 export const DrawPage = lazy(ROUTE_LOADERS["/draw"]);
-export const TwinPage = lazy(ROUTE_LOADERS["/twin"]);
 export const AiCenterPage = lazy(ROUTE_LOADERS["/ai"]);
 export const CameraPage = lazy(ROUTE_LOADERS["/camera"]);
 export const VoicePage = lazy(ROUTE_LOADERS["/voice"]);

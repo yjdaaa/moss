@@ -208,3 +208,60 @@ html[data-theme="dark"].is-phone .m-twin-sheet .m-twin-view-seg {
 html.is-phone .m-twin-live-status {
   min-height: 44px;
 }
+
+.m-sheet-body.m-twin-device { padding: 0 0 18px; overflow-y: auto; }
+.m-twin-device .m-twin-stage { flex: none; height: clamp(320px, 55vh, 620px); }
+.m-twin-inspect { margin: 0 16px; }
+.m-twin-caption, .m-twin-warning {
+  padding: 0 20px 10px;
+  font-size: var(--m-fs-14);
+  color: var(--m-muted);
+  overflow-wrap: anywhere;
+}
+.m-twin-warning { color: var(--m-amber-ink); }
+.m-twin-tools:not([hidden]) { display: grid; padding: 0 20px; gap: 12px; }
+.m-twin-group, .m-twin-playback-details {
+  border-radius: var(--m-r-card);
+  background: var(--m-surface-2);
+  min-width: 0;
+  padding: 16px;
+}
+.m-twin-group h3 { font-size: var(--m-fs-17); margin: 0 0 10px; color: var(--m-ink); }
+.m-twin-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.m-twin-tools .m-btn { min-height: 44px; min-width: 44px; gap: 5px; }
+.m-twin-tools .twin-metric-box, .m-twin-tools .twin-gcode-ticker {
+  background: var(--m-surface);
+  border: 0;
+  border-radius: var(--m-r-ctl);
+  color: var(--m-ink);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.m-twin-tools .twin-gcode-ticker { margin-top: 12px; display: flex; flex-wrap: wrap; }
+.m-twin-tools .twin-select { color: var(--m-ink); background-color: var(--m-surface); min-height: 44px; }
+html.is-phone .m-twin-device .m-twin-stage { height: min(47dvh, 420px); }
+html.is-phone .m-twin-tools { padding-inline: 12px; }
+html.is-phone .m-twin-group { padding: 12px; }
+html.is-phone .m-twin-tools .twin-row-actions { flex-wrap: wrap; }
+html.is-phone .m-twin-device :is(.m-seg-item,button,summary) { min-height: 44px; min-width: 44px; }
+html.is-phone .m-twin-tools .twin-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.m-twin-inspect .twin-stage-wrap { border-radius: var(--m-r-card); }
+html.is-phone .m-twin-inspect:has(.twin-view-rail) { padding-bottom: 154px; }
+html.is-phone .m-twin-inspect .twin-stage-wrap { overflow: visible; }
+html.is-phone .m-twin-inspect .twin-view-rail {
+  inset: calc(100% + 8px) 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
+  gap: 4px;
+  height: auto;
+  max-height: none;
+}
+html.is-phone .m-twin-inspect .twin-view-group { display: contents; }
+html.is-phone .m-twin-inspect .twin-view-rail .twin-rail-btn {
+  width: 100%;
+  height: 44px;
+  color: var(--m-ink);
+  background: var(--m-fill);
+  border-radius: var(--m-r-in);
+}
+html.is-phone .m-twin-inspect .twin-view-rail .twin-rail-btn.active { color: var(--m-primary-ink); background: var(--m-acc); }

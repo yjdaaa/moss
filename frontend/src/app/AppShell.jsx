@@ -57,7 +57,6 @@ import {
   AiCenterPage,
   CameraPage,
   DrawPage,
-  TwinPage,
   VoicePage,
   useAppRouter,
 } from "./useAppRouter.js";
@@ -123,6 +122,7 @@ export function AppShell() {
     purpose: "raster",
   });
   const [twinSheetOpen, setTwinSheetOpen] = useState(false);
+  const [deviceTools, setDeviceTools] = useState(false);
   const [twinSheetSource, setTwinSheetSource] = useState(null);
   const openTwinWithLatestRef = useRef(null);
   const homeDataReloadRef = useRef(null);
@@ -317,8 +317,10 @@ export function AppShell() {
     [engrave.draft],
   );
 
+  const twinRoute = resolvedRoute.page.startsWith("device-twin");
   const openTwinFromMake = useCallback(
     (workflow) => {
+      setDeviceTools(false);
       setTwinSheetSource(workflow || engrave.preview.workflow || null);
       setTwinSheetOpen(true);
     },
@@ -326,6 +328,7 @@ export function AppShell() {
   );
 
   const openTwinWithLatest = useCallback(() => {
+    setDeviceTools(true);
     const running = activeJobs.find((j) => j && !j.stateUnknown && j.workflowId);
     const recent = homeData.recentWorks?.[0] || null;
     if (running) {
@@ -469,7 +472,7 @@ export function AppShell() {
       );
     }
 
-    if (page === "device") {
+    if (page === "device" || twinRoute) {
       return (
         <DeviceHome
           connectionStatus={connectionStatus}
@@ -553,24 +556,6 @@ export function AppShell() {
             isAndroid={isAndroidClient()}
           />
         </VoiceErrorBoundary>
-      );
-    }
-
-    if (page === "device-twin" || page.startsWith("device-twin-")) {
-      return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="数字孪生"
-          onBack={goUp}
-          phone={phone}
-        >
-          <TwinPage
-            onNavigate={navigateTo}
-            connectionStatus={connectionStatus}
-            setConnectionStatus={setConnectionStatus}
-            onOpenConnection={openConnectionModal}
-          />
-        </LegacySubpageFrame>
       );
     }
 
@@ -768,9 +753,15 @@ export function AppShell() {
           onUseMaterial={handleUseMaterial}
         />
         <TwinSheet
-          open={twinSheetOpen}
-          onClose={() => setTwinSheetOpen(false)}
-          source={twinSheetSource}
+          open={twinRoute || twinSheetOpen}
+          deviceTools={twinRoute || deviceTools}
+          onClose={() => {
+            setTwinSheetOpen(false);
+            if (twinRoute) goUp();
+          }}
+          source={twinRoute ? null : twinSheetSource}
+          setConnectionStatus={setConnectionStatus}
+          onOpenConnection={openConnectionModal}
           connectionStatus={connectionStatus}
           layer={makeSheet.open ? "sheet-2" : "sheet"}
         />

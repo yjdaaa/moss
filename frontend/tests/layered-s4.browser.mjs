@@ -590,13 +590,14 @@ try {
   await page.click("#draw-more");
   await page.click("#draw-twin-history");
   await page.waitForURL("**/device/twin");
+  await page.getByTestId("twin-sheet").getByRole("button", { name: "更多", exact: true }).click();
   const twinLayerBox = page.locator("#twin-layer-status");
   // /device/twin 懒加载 Three.js + 回退 Worker 解析刀路；Linux CI 无头 SwiftShader 并发下 15s 易超
   await twinLayerBox.waitFor({ state: "visible", timeout: 45_000 });
   assert.match(await twinLayerBox.innerText(), /第 [123] \/ 3 层/);
   // 将推演时间进度拉到末尾切割层（触发 React 受控 range input 的原生 setter + input 事件）
   await page.evaluate(() => {
-    const slider = document.querySelector('input[aria-label="刀路仿真时间进度条"]');
+    const slider = document.querySelector('[data-testid="twin-scrubber"]');
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
     setter.call(slider, "900");
     slider.dispatchEvent(new Event("input", { bubbles: true }));

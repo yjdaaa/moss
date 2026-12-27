@@ -683,10 +683,6 @@
       "kind": "prod",
       "max_lines": 837
     },
-    "frontend/src/pages/TwinPage.jsx": {
-      "kind": "prod",
-      "max_lines": 1772
-    },
     "frontend/src/shared/ai/aiCatalog.js": {
       "kind": "prod",
       "max_lines": 1293

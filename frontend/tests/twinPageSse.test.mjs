@@ -77,7 +77,7 @@ test("useTwinJobStream SSE done 事件：作业未终态时转轮询，终态时
   assert.equal(terminalPolled, 0, "已终态 onDone 不应再发起兜底轮询");
   stop2();
 
-  // 3. 确认 TwinPage 已接入 useTwinJobStream
-  const pageSource = readFileSync(new URL("../src/pages/TwinPage.jsx", import.meta.url), "utf8");
-  assert.match(pageSource, /useTwinJobStream\(/, "TwinPage 须复用 useTwinJobStream");
+  // 3. 确认 DeviceTwin 已接入 useTwinJobStream
+  const pageSource = readFileSync(new URL("../src/features/twin/useTwinMachine.js", import.meta.url), "utf8");
+  assert.match(pageSource, /useTwinJobStream\(/, "DeviceTwin 须复用 useTwinJobStream");
 });
