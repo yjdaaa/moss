@@ -162,7 +162,7 @@ export const CASES = [
     open: (page) => page.evaluate(() => window.dispatchEvent(new Event("moss:close-requested"))),
   },
   {
-    name: "key-drawer", path: "/settings/ai", kinds: ["desktop"], box: ".ai-km-drawer", close: "header button, .ai-km-head button", after: "keep",
+    name: "key-drawer", path: "/settings/ai", kinds: ["desktop"], box: '[data-testid="key-manager-drawer-root"]', close: '[aria-label="关闭抽屉"]', after: "keep",
     open: async (page) => { await page.locator("#settings-open-key-manager-btn").click(); },
   },
   {

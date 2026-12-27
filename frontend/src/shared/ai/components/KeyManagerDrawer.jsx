@@ -56,7 +56,7 @@ function KeyManagerDrawerBody({
       返回
     </LinkButton>
   ) : (
-    <span className="m-ai-note">
+    <span className="m-ai-note m-ai-km-count">
       {km.providers.length > 0
         ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥`
         : "暂未接入"}
@@ -162,6 +162,9 @@ function KeyManagerDrawerBody({
       ) : (
         <>
           <p className="m-ai-note">
+            <span className="m-ai-km-count-phone">
+              {km.providers.length > 0 ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥 · ` : "暂未接入 · "}
+            </span>
             在这里统一维护全部密钥与模型能力；改动后语音中心、创作画板和加工反馈立即同步。
           </p>
 

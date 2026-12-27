@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### AI 账号、模型配置、本地模型与声音克隆里层页面全面换用版本三界面并拆分超长文件
+
+- **现象**：AI 账号与小智模型页外层已换新，但点进模型配置器、密钥总管抽屉、5 步对话流程、一键方案、本地模型、声音克隆、Colab 联动与本机音色试听弹层时仍为旧暗色控件与密集平铺布局，且 4 个前端核心文件超过 800 行基线。
+- **根因与修复**：全部切换为版本三 `ui/` 控件、`ui/Sheet` 弹层与 `m-` / `--m-*` 令牌样式（新增 `shared/ai/components/aiModels.css` 与 `features/voice/builtin/builtinModels.css`，兼容浅色、深色与 390px 手机端卡片化表格，零旧样式类名），原样保留所有密钥明文清除、来源绑定、付费确认、急停可达与离开防丢门禁；将 `InlineSlotConfigurator`（3909 行）、`KeyManagerDrawer`（1364 行）、`LocalModelsGroup`（982 行）、`BuiltinModelGroups`（911 行）及 `SchemeCardsSection`、`ManagedCloneGroup`、`ColabBridgeSection`、`LocalTtsVoicesModal` 按职责拆分为 ≤620 行模块，并从 `scripts/file-size-baseline.json` 移除上述 4 条旧基线。
+- **验证**：`check-frontend-layers.mjs`、`check-file-size.mjs`、`check-repo-hygiene.mjs`、ESLint、927/927 项前端单测、生产构建与 48/48 项全量浏览器测试（含修复 `_dialogEstop.mjs` 抽屉选择器后重跑 `dialog-estop-desktop` 36/36 场景）全部通过，并完成 32 张电脑/手机×浅色/深色模拟界面截图逐张核验；未连实机与真实密钥（`unverified`）。
+- **关联**：`shared/ai/components/{InlineSlotConfigurator,KeyManagerDrawer,SlotModelPicker,SlotAnchorBar,VendorConnectFlow,KeyManagerProviderCard,aiModels.css}`、`features/voice/builtin/{BuiltinModelGroups,BuiltinFlowOverview,BuiltinModelGroup,BuiltinJevGroup,SchemeCardsSection,LocalModelsGroup,LocalModelsTable,LocalTtsSettings,DashscopeCloneCard,ManagedCloneGroup,ColabBridgeSection,builtinModels.css}`、`features/voice/LocalTtsVoicesModal.jsx`、`scripts/file-size-baseline.json`、`docs/developer/frontend-behavior/voice.md`。
+
 ### 清理旧材料实验室与工作台组件，补齐创作弹层预设与路线细节门禁
 
 - **现象**：旧材料实验室与旧工作台组件已无入口但仍残留在源码和文档中，雕刻机页与任务面板重复渲染实时微调；创作弹层改为自定义填充/照片细项时无提示，转图片路线下“纯文字整件切穿”未禁用。
