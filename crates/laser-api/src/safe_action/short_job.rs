@@ -1,4 +1,57 @@
 use super::*;
+use std::sync::atomic::Ordering;
+
+pub(super) fn failed<T>(status: u16, message: String, code: &str) -> Result<T, Vec<u8>> {
+    Err(http_json(
+        status,
+        failure(message, Some(serde_json::json!({"error_code": code}))),
+    ))
+}
+
+struct ActivePreflightCleanup {
+    active_jobs: ActiveJobs,
+    uncertain_jobs: UncertainJobs,
+    job: std::sync::Arc<ActiveJob>,
+    spec: laser_device::ConnectionSpec,
+    armed: bool,
+}
+impl Drop for ActivePreflightCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self.job.cancel.is_cancelled() {
+            if let Ok(laser_device::PostResetBannerOutcome::Eof) =
+                crate::jobs::send_emergency_stop_and_await_reset(self.job.transport.as_ref())
+            {
+                self.job
+                    .progress
+                    .connection_lost
+                    .store(true, Ordering::Release);
+            }
+            let uncertain_entry = UncertainJob::from_active(&self.job, Some(self.spec.clone()));
+            let mut jobs = self
+                .active_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut uncertain = self
+                .uncertain_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            jobs.remove(&self.job.workflow_id);
+            uncertain.retain(|_, old| {
+                !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
+            });
+            uncertain.insert(self.job.workflow_id.clone(), uncertain_entry);
+        } else {
+            let mut jobs = self
+                .active_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            jobs.remove(&self.job.workflow_id);
+        }
+    }
+}
 
 impl ApiService {
     pub(crate) fn check_short_job_forbids_air_assist(
@@ -29,14 +82,7 @@ impl ApiService {
         short_job_watch: Option<&std::sync::Arc<crate::jobs::ShortJobWatch>>,
         mark_connected: bool,
     ) -> Result<ShortJobOutcome, Vec<u8>> {
-        use std::sync::atomic::Ordering;
         let label = job_spec.label;
-        let failed = |status: u16, message: String, code: &str| {
-            Err(http_json(
-                status,
-                failure(message, Some(serde_json::json!({"error_code": code}))),
-            ))
-        };
         if let Err(msg) = Self::check_short_job_forbids_air_assist(&lines, label) {
             return failed(400, msg, "framing_air_forbidden");
         }
@@ -125,127 +171,16 @@ impl ApiService {
         progress
             .zero_power
             .store(job_spec.zero_power, Ordering::Release);
-        let (transport, recyclable_raw, job) = {
-            let open_mutex = target_open_mutex(&self.target_open_locks, &target);
-            let _open_guard = open_mutex
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if self.is_shutdown_requested() {
-                return failed(
-                    503,
-                    "服务正在关闭，已拒绝建立新连接".into(),
-                    "host_shutting_down",
-                );
-            }
-            if cancel.is_cancelled()
-                || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
-                    != estop_epoch
-            {
-                cancel.cancel();
-                return failed(
-                    409,
-                    format!("{label}在连接前已取消"),
-                    job_spec.cancelled_code,
-                );
-            }
-            {
-                let jobs = self
-                    .active_jobs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(busy) = jobs
-                    .values()
-                    .find(|j| laser_device::targets_match_canonical(&j.target, &target))
-                {
-                    return failed(
-                        409,
-                        format!(
-                            "设备 {target} 正在执行 {}，请等待完成或先取消",
-                            busy.workflow_id
-                        ),
-                        "device_busy",
-                    );
-                }
-            }
-            if let Err(rejection) = self.check_bench_target(&target) {
-                return Err(rejection.into_http_response());
-            }
-            release_uncertain_target_handle(&self.uncertain_jobs, &target);
-            if crate::jobs::short_io_contains(&self.short_io_targets, &target) {
-                return failed(
-                    409,
-                    format!("设备 {target} 正在执行连接探测或状态查询，请稍后重试"),
-                    "device_busy",
-                );
-            }
-            let (transport, recyclable_raw): (
-                std::sync::Arc<dyn laser_device::DeviceTransport>,
-                Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
-            ) = match self.open_or_checkout_device_transport(&spec) {
-                Ok((t, raw)) => (std::sync::Arc::from(t), raw),
-                Err(e) if self.is_shutdown_requested() => {
-                    return failed(
-                        503,
-                        format!("服务正在关闭 ({target}): {e}"),
-                        "host_shutting_down",
-                    );
-                }
-                Err(e) => {
-                    return failed(
-                        400,
-                        format!("设备连接失败 ({target}): {e}"),
-                        "device_unreachable",
-                    );
-                }
-            };
-            let job = std::sync::Arc::new(ActiveJob {
-                workflow_id: job_id.clone(),
-                mode: spec.mode(),
-                target: target.clone(),
-                cancel: cancel.clone(),
-                progress: progress.clone(),
-                transport: transport.clone(),
-                started_at: std::time::Instant::now(),
-                spec: Some(spec.clone()),
-            });
-            {
-                let mut jobs = self
-                    .active_jobs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(busy) = jobs
-                    .values()
-                    .find(|j| laser_device::targets_match_canonical(&j.target, &target))
-                {
-                    return failed(
-                        409,
-                        format!(
-                            "设备 {target} 正在执行 {}，请等待完成或先取消",
-                            busy.workflow_id
-                        ),
-                        "device_busy",
-                    );
-                }
-                if self.is_shutdown_requested() {
-                    return failed(
-                        503,
-                        "服务正在关闭，已中止新任务预检".into(),
-                        "host_shutting_down",
-                    );
-                }
-                if let Err(rejection) = crate::access::verify_bench_transport_latched(
-                    bench_state,
-                    &self.bench_runs,
-                    &job,
-                    job_spec.id_prefix.trim_end_matches('-'),
-                    false,
-                ) {
-                    return Err(rejection.into_http_response());
-                }
-                jobs.insert(job_id.clone(), job.clone());
-            }
-            (transport, recyclable_raw, job)
-        };
+        let (transport, recyclable_raw, job) = self.open_short_job(
+            job_spec,
+            &spec,
+            &target,
+            estop_epoch,
+            &cancel,
+            &job_id,
+            &progress,
+            bench_state,
+        )?;
         let is_dry_run = transport.dry_run_policy().is_some();
         if require_dry_run && !transport.is_dry_run_latched() {
             if let Ok(mut jobs) = self.active_jobs.lock() {
@@ -257,53 +192,6 @@ impl ApiService {
                 crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
             );
         }
-        struct ActivePreflightCleanup {
-            active_jobs: ActiveJobs,
-            uncertain_jobs: UncertainJobs,
-            job: std::sync::Arc<ActiveJob>,
-            spec: laser_device::ConnectionSpec,
-            armed: bool,
-        }
-        impl Drop for ActivePreflightCleanup {
-            fn drop(&mut self) {
-                if !self.armed {
-                    return;
-                }
-                if self.job.cancel.is_cancelled() {
-                    if let Ok(laser_device::PostResetBannerOutcome::Eof) =
-                        crate::jobs::send_emergency_stop_and_await_reset(
-                            self.job.transport.as_ref(),
-                        )
-                    {
-                        self.job
-                            .progress
-                            .connection_lost
-                            .store(true, Ordering::Release);
-                    }
-                    let uncertain_entry =
-                        UncertainJob::from_active(&self.job, Some(self.spec.clone()));
-                    let mut jobs = self
-                        .active_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let mut uncertain = self
-                        .uncertain_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    jobs.remove(&self.job.workflow_id);
-                    uncertain.retain(|_, old| {
-                        !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
-                    });
-                    uncertain.insert(self.job.workflow_id.clone(), uncertain_entry);
-                } else {
-                    let mut jobs = self
-                        .active_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    jobs.remove(&self.job.workflow_id);
-                }
-            }
-        }
         let mut preflight_cleanup = ActivePreflightCleanup {
             active_jobs: self.active_jobs.clone(),
             uncertain_jobs: self.uncertain_jobs.clone(),
@@ -311,182 +199,22 @@ impl ApiService {
             spec: spec.clone(),
             armed: true,
         };
-        if cancel.is_cancelled()
-            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
-                != estop_epoch
-        {
-            cancel.cancel();
-            return failed(
-                409,
-                format!("{label}在预检前已取消，急停 0x18 已发送"),
-                job_spec.cancelled_code,
-            );
-        }
-        let mut device = laser_device::DeviceConnection::new(transport.clone());
-        if let Err(e) = device
-            .handshake_with_deadline_cancellable(std::time::Duration::from_secs(3), Some(&cancel))
-        {
-            if cancel.is_cancelled() {
-                return failed(
-                    409,
-                    format!("{label}在握手期间已取消，急停 0x18 已发送: {e}"),
-                    job_spec.cancelled_code,
-                );
-            }
-            return failed(
-                400,
-                format!("设备握手失败 ({target}): {e}"),
-                "device_not_ready",
-            );
-        }
-        if let Err(e) = device.load_features(std::time::Duration::from_secs(3)) {
-            if cancel.is_cancelled() {
-                return failed(
-                    409,
-                    format!("{label}在读取配置期间已取消，急停 0x18 已发送: {e}"),
-                    job_spec.cancelled_code,
-                );
-            }
-            return failed(
-                400,
-                format!("设备 $CD 配置读取异常 ({target}): {e}"),
-                "device_not_ready",
-            );
-        }
-        if cancel.is_cancelled()
-            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
-                != estop_epoch
-        {
-            cancel.cancel();
-            return failed(
-                409,
-                format!("{label}在就绪检查前收到急停/取消，急停 0x18 已发送"),
-                job_spec.cancelled_code,
-            );
-        }
-        let device_scale = match device
-            .verify_job_ready_adaptive_cancellable(std::time::Duration::from_secs(3), Some(&cancel))
-        {
-            Ok(scale) => scale,
-            Err(e) => {
-                if cancel.is_cancelled() {
-                    return failed(
-                        409,
-                        format!("{label}在预检期间已取消，急停 0x18 已发送: {e}"),
-                        job_spec.cancelled_code,
-                    );
-                }
-                return failed(
-                    400,
-                    format!("{label}前检查未通过 ({target}): {e}"),
-                    "device_preflight_failed",
-                );
-            }
-        };
-        if let Some(gcode) = job_spec.travel_check
-            && let Err(error) = check_job_fits_machine(gcode, &device.travel_limits)
-        {
-            return failed(400, format!("{error}（{target}）"), "job_exceeds_travel");
-        }
-        match self.preflight_query_and_register_identity(&mut device, &spec, &cancel, estop_epoch) {
-            crate::machine_registry::PreflightIdentityOutcome::Ok => {}
-            crate::machine_registry::PreflightIdentityOutcome::Cancelled => {
-                return failed(
-                    409,
-                    format!("{label}在读取机器身份期间已取消，急停 0x18 已发送"),
-                    job_spec.cancelled_code,
-                );
-            }
-            crate::machine_registry::PreflightIdentityOutcome::NotReady(msg) => {
-                return failed(400, msg, "device_not_ready");
-            }
-        }
-        if permit.as_ref().is_some_and(|p| !p.load(Ordering::Acquire)) {
-            return failed(
-                403,
-                format!("预检期间设备授权已撤销，未开始{label}"),
-                "voice_session_revoked",
-            );
-        }
-        if self.is_shutdown_requested() {
-            return failed(
-                503,
-                "服务正在关闭，已拒绝下发操作".into(),
-                "host_shutting_down",
-            );
-        }
-        if cancel.is_cancelled()
-            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
-                != estop_epoch
-        {
-            cancel.cancel();
-            return failed(
-                409,
-                format!("{label}在预检通过后取消，急停 0x18 已发送"),
-                job_spec.cancelled_code,
-            );
-        }
+        let (device, device_scale) = self.preflight_short_job(
+            job_spec,
+            &spec,
+            &target,
+            estop_epoch,
+            &cancel,
+            &transport,
+            permit.as_deref(),
+        )?;
 
-        let cleared_uncertain = {
-            let mut uncertain = self
-                .uncertain_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut dropped = Vec::new();
-            // 发起方放弃等待后禁止开走；预检已登记的作业在通过检查后才发布开始回执。
-            let mut watch_state = short_job_watch.map(|watch| watch.lock_state());
-            if watch_state
-                .as_deref()
-                .is_some_and(|state| *state == crate::jobs::ShortJobStart::Abandoned)
-            {
-                return failed(
-                    409,
-                    format!("语音那边已不再等待，未开始{label}"),
-                    "short_job_abandoned",
-                );
-            }
-            uncertain.retain(|_, old| {
-                if laser_device::targets_match_canonical(&old.target, &target) {
-                    dropped.push(old.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            progress.preflighting.store(false, Ordering::Release);
-            if let Some(state) = watch_state.as_deref_mut() {
-                *state = crate::jobs::ShortJobStart::Started(job_id.clone());
-            }
-            drop(watch_state);
-            if let Some(watch) = short_job_watch {
-                watch.notify_all();
-            }
-            dropped
-        };
+        let cleared_uncertain =
+            self.publish_short_job_start(short_job_watch, &target, &job_id, &progress, label)?;
         preflight_cleanup.armed = false;
         drop(cleared_uncertain);
-        // 预检已全部通过、开始运动之前写入连通态与记住的能力（与 send.rs 同一时机）：走边框可能持续数十秒，
-        // 完结时再写会把期间用户在工作台切到的另一台机器覆盖掉；此刻已连着别的目标时不写
         if mark_connected {
-            let our_key = crate::machine_profiles::connection_target_key(&spec);
-            let other_target_connected = self.is_laser_connected()
-                && self
-                    .laser_connected_target
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .as_ref()
-                    .is_some_and(|cur| cur.target_key != our_key);
-            if !other_target_connected {
-                let limits = crate::connection::machine_limits_to_json(&device.travel_limits);
-                let air =
-                    crate::connection::air_assist_capability_json(device.air_assist_capability());
-                self.set_laser_connected_spec(&spec);
-                self.remember_verified_connection_with_capabilities(
-                    &spec,
-                    limits.as_ref(),
-                    Some(&air),
-                );
-            }
+            self.remember_short_job_connection(&spec, &device);
         }
         let (outcome, channel_clean) = {
             let mut worker =
@@ -612,6 +340,73 @@ impl ApiService {
                     )),
                 }
             }
+        }
+    }
+
+    fn publish_short_job_start(
+        &self,
+        short_job_watch: Option<&std::sync::Arc<crate::jobs::ShortJobWatch>>,
+        target: &str,
+        job_id: &str,
+        progress: &laser_device::JobProgress,
+        label: &str,
+    ) -> Result<Vec<std::sync::Arc<UncertainJob>>, Vec<u8>> {
+        let mut uncertain = self
+            .uncertain_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut dropped = Vec::new();
+        // 发起方放弃等待后禁止开走；预检已登记的作业在通过检查后才发布开始回执。
+        let mut watch_state = short_job_watch.map(|watch| watch.lock_state());
+        if watch_state
+            .as_deref()
+            .is_some_and(|state| *state == crate::jobs::ShortJobStart::Abandoned)
+        {
+            return failed(
+                409,
+                format!("语音那边已不再等待，未开始{label}"),
+                "short_job_abandoned",
+            );
+        }
+        uncertain.retain(|_, old| {
+            if laser_device::targets_match_canonical(&old.target, target) {
+                dropped.push(old.clone());
+                false
+            } else {
+                true
+            }
+        });
+        progress.preflighting.store(false, Ordering::Release);
+        if let Some(state) = watch_state.as_deref_mut() {
+            *state = crate::jobs::ShortJobStart::Started(job_id.to_owned());
+        }
+        drop(watch_state);
+        if let Some(watch) = short_job_watch {
+            watch.notify_all();
+        }
+        Ok(dropped)
+    }
+
+    // 预检已全部通过、开始运动之前写入连通态与记住的能力（与 send.rs 同一时机）：走边框可能持续数十秒，
+    // 完结时再写会把期间用户在工作台切到的另一台机器覆盖掉；此刻已连着别的目标时不写
+    fn remember_short_job_connection(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        device: &laser_device::DeviceConnection<std::sync::Arc<dyn laser_device::DeviceTransport>>,
+    ) {
+        let our_key = crate::machine_profiles::connection_target_key(spec);
+        let other_target_connected = self.is_laser_connected()
+            && self
+                .laser_connected_target
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .is_some_and(|cur| cur.target_key != our_key);
+        if !other_target_connected {
+            let limits = crate::connection::machine_limits_to_json(&device.travel_limits);
+            let air = crate::connection::air_assist_capability_json(device.air_assist_capability());
+            self.set_laser_connected_spec(spec);
+            self.remember_verified_connection_with_capabilities(spec, limits.as_ref(), Some(&air));
         }
     }
 }
