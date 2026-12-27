@@ -32,8 +32,10 @@ jobs:
           cd frontend
           npm ci
           npm run lint
-          npm test
-          node --test ../scripts/tests/*.test.mjs
+          # 失败的用例同时写成页面标注，不登录也能看到原因
+          report=(--test-reporter=tap --test-reporter-destination=stdout --test-reporter=../scripts/github-annotations.mjs --test-reporter-destination=stdout)
+          node --test "${report[@]}" tests/*.test.mjs
+          node --test "${report[@]}" ../scripts/tests/*.test.mjs
           npm run build
       - name: Upload frontend assets
         uses: actions/upload-artifact@v4

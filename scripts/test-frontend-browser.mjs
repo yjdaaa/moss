@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { githubErrorAnnotation } from "./github-annotations.mjs";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
@@ -287,13 +288,6 @@ export function runBrowserTest(file, env, timeoutMs = BROWSER_TEST_TIMEOUT_MS) {
   });
 }
 
-/** GitHub Actions 错误标注：日志要登录才能看，标注在运行页面和公开接口里直接可见。保留错误输出开头，断言信息在那里。 */
-export function githubErrorAnnotation(rel, reason, output) {
-  const escape = (text) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-  const title = escape(`${rel} ${reason}`).replace(/:/g, "%3A").replace(/,/g, "%2C");
-  return `::error file=frontend/${rel},title=${title}::${escape(output.trim().slice(0, 3000) || reason)}`;
-}
-
 async function main() {
   let opts;
   try {
@@ -381,7 +375,7 @@ async function main() {
         if (res.stderr?.trim()) console.error(res.stderr.trim());
         else if (res.error) console.error(res.error.message);
         if (process.env.GITHUB_ACTIONS === "true") {
-          console.log(githubErrorAnnotation(rel, reason, res.stderr || res.stdout || res.error?.message || ""));
+          console.log(githubErrorAnnotation(`frontend/${rel}`, `${rel} ${reason}`, res.stderr || res.stdout || res.error?.message || ""));
         }
         failures.push(rel);
       }

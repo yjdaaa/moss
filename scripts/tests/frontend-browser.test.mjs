@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TEST_TIMEOUT_OVERRIDES, EXCLUSIVE_BROWSER_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, githubErrorAnnotation, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, EXCLUSIVE_BROWSER_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -238,12 +238,4 @@ test("Playwright 内置 Chromium 探测脚本显式声明 --input-type=module �
     { stdio: "ignore" },
   );
   assert.equal(res.status, 0);
-});
-
-test("GitHub 错误标注转义换行与分隔符，保留文件和断言信息", () => {
-  assert.equal(
-    githubErrorAnnotation("tests/a.browser.mjs", "超时，上限 300 秒", "AssertionError: 50%\n  at x:1\n"),
-    "::error file=frontend/tests/a.browser.mjs,title=tests/a.browser.mjs 超时，上限 300 秒::AssertionError: 50%25%0A  at x:1",
-  );
-  assert.ok(githubErrorAnnotation("tests/a.browser.mjs", "exit=1,a:b", "").endsWith("title=tests/a.browser.mjs exit=1%2Ca%3Ab::exit=1,a:b"));
 });
