@@ -187,7 +187,6 @@ export function mountTwinStageScene({
     color: 0xffffff,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.95,
     depthWrite: false,
   });
   const spotCenterMesh = new THREE.Mesh(spotCenterGeo, spotCenterMat);

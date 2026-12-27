@@ -352,12 +352,20 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   // 回车判定已抽到 appDialog.js 的 enterKeyOutcome（行为见 appDialog.test.mjs）：焦点在取消键 → "cancel"，不在任何按钮 → 危险框不确认
   assert.match(appDialogSrc, /enterKeyOutcome\(dialog, action\)/, "AppDialog 回车必须经 enterKeyOutcome 判定");
   assert.match(appDialogSrc, /outcome === "cancel"/, "AppDialog 聚焦取消按钮按回车不得误判为确认");
+  const resumeSrc = readPageSource("engrave/engraveSendResume.js");
   const sendHookSrc = [
     readPageSource("engrave/useEngraveSend.js"),
     readPageSource("engrave/engraveSendHelpers.js"),
-    readPageSource("engrave/engraveSendResume.js"),
+    resumeSrc,
   ].join("\n");
   assert.match(sendHookSrc, /workbenchResumeSendPrompt\(/, "断点续雕必须先经二次确认");
+  const confirmArgsIdx = resumeSrc.indexOf("buildResumeConfirmDialogArgs(");
+  const confirmShowIdx = resumeSrc.indexOf("showConfirmRef.current(confirmArgs.message");
+  const launchIdIdx = resumeSrc.indexOf("createLaunchId()");
+  assert.ok(
+    confirmArgsIdx >= 0 && confirmShowIdx > confirmArgsIdx && launchIdIdx > confirmShowIdx,
+    "断点续雕流程必须先构造并弹出二次确认，再申请 launch_id 发送",
+  );
   assert.match(voiceBuiltinSrc.split('id="voice-colab-cli-install"')[0].slice(-700), /showConfirm\(/, "安装外部 Colab CLI 必须先经二次确认");
 
   const staleAdopt = checkDerivedWorkbenchAdoption({
