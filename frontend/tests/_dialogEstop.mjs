@@ -539,7 +539,9 @@ export async function pressWhileStoppingJobIsResent() {
   const stops = () => st.posts.filter(isEstop).length;
   try {
     await open("/settings/advanced");
-    await deviceConnected(page);
+    // 夹具只给 job_id，无法断定是雕刻。等到这条设备操作出现再按急停。
+    await page.locator("#nav-hardware-status").filter({ hasText: "设备操作中" }).waitFor({ timeout: 8_000 });
+    await page.locator('#job-progress-dock [title="任务标识：job-1"]').waitFor();
     await page.locator("#nav-estop").click();
     await page.waitForTimeout(200);
     assert.equal(stops(), 1);

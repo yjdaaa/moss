@@ -31,7 +31,7 @@
   - 工作台生成预览后读取 G-code 走 `api/client.js::fetchPreviewText`，非 2xx 时报错“刀路读取失败”而不把错误页当 G-code；日志里的物理 SHA-256 只显示后端返回的真实值，拿不到时写“摘要不可用”，不再伪造摘要或声称门禁已通过（发送时后端仍按物理文件重算）。
   - 顶栏状态（240 ms / 3 s）与内置语音状态（对话中 140 ms）轮询经 `pollGuard.js::createPollRunner` 保证同时最多一个请求、切换间隔或卸载后丢弃旧响应。
   - 审批、工作台与标定轮询同时最多一个请求，每次 5 秒超时，结束后间隔 1 秒再查；取消后迟到结果不写入新任务。
-  - 失败保留最后状态与进度，显示“状态未知、机器可能仍在运行”，继续重试，不伪造 failed。
+  - 失败保留任务记录，界面隐藏旧百分比并显示“状态未知、机器可能仍在运行”，继续重试，不伪造 failed。
 - 主页支持 `action:"resume"` 从指定行续传（HomePage 内存态路径）。
 
 ## 6. 其他必须保留的行为
@@ -67,7 +67,7 @@
   - 全屏画板锁定主区滚动，窄屏（≤ 900px）及无外壳页面保留文档滚动。
   - 主区和根视口均按 `Navbar` 实测写入的 `--ob-top-h` 声明 `scroll-padding-top: calc(var(--ob-top-h, 64px) + 12px)`（宽屏收起为右上角悬浮胶囊 `.ob-top--compact` 时固定保底 `56px`；`≤ 900px` 窄屏自动退回常规顶栏并写入真实高度），防止页面滚动后焦点跳转或 `scrollIntoView` 将按钮停在吸顶顶栏下方；侧栏收起为纯图标栏（`#side-collapse-toggle`）时各导航项与底部设置/配对按钮保留 `aria-label` 无障碍名称；
   - ② `DeviceConnectionModal`、`SendConfirmDialog`、`MaterialModal`、`AuthModal`、`CloseConfirmModal`、`LocalTtsVoicesModal`、`ApprovalCenter`、`AiPreviewCenter`、`AppDialogHost` 与 `ObsidianSelectHost` 统一通过 `createPortal(..., document.body)` 挂载（无 `document` 的 SSR 静态渲染环境安全回退原地节点），`.laser-app-root` 与 `.ob-main` 均不设 `z-index` 锁死子层叠上下文，
-  - 层级固定为 `#mat-modal` (`110`) < `.tts-voices-backdrop` (`115`) < `.approval-center-box` (`125`，AI 预览窗) < `.device-conn-backdrop` (`126`，统一设备连接窗) < `.approval-center-modal` (`128`，严格模式审批卡，压在 AI 预览窗与连接窗之上) < `.auth-box` (`132`) < `.close-confirm-box` (`140`) < `AppDialog` (`150`) < `.ob-select-popover` (`9999`)；
+  - 层级固定为 `#mat-modal` (`110`) < `.tts-voices-backdrop` (`115`) < Sheet 的 `preview` 层 (`125`，AI 预览窗) < `.device-conn-backdrop` (`126`，统一设备连接窗) < Sheet 的 `approval` 层 (`128`，严格模式审批卡，压在 AI 预览窗与连接窗之上) < `.auth-box` (`132`) < `.close-confirm-box` (`140`) < `AppDialog` (`150`) < `.ob-select-popover` (`9999`)；
   - ③ 各模态框支持 `Escape` 关闭（`ApprovalCenter` 与 `AiPreviewCenter` 按 `Escape`、右上角关闭钮或遮罩点击时映射为「稍后处理 / 稍后再看」收起，不批准也不取消任务；忽略中文输入法组合态，经 `isTopmostModalBackdrop` 仅关闭当前栈顶弹窗，在弹窗内展开 `<select>` 浮层、打开 `DeviceConnectionModal` 或弹出 `AppDialog` 子确认框时按 `Escape` 只收起栈顶子层不误关下层弹窗，忙态下锁定关闭）与防拖拽误触遮罩点击（仅左键在遮罩自身按下并在遮罩自身抬起才关闭）；
   - `.mat-modal` 统一限制 `max-height: calc(100vh - 40px)` 并由 `.mat-modal-body` 纵向滚动，`.send-confirm-dialog` 保持块级纵向滚动，防止矮视口裁切右上角关闭与底部操作按钮。
   - 数字孪生页右侧卡片 1 的 3D 场景摆位控件收进默认收起的 `#twin-scene-layout`（标明仅影响本页仿真画面、不改实际 G-code），任务下拉与挂载标题经 `formatTwinWorkflowLabel` 展示内容与材质摘要而不裸露内部 `workflow_id`。
@@ -98,7 +98,7 @@
   - 唯一多带的是 `startup_candidate`：打开后保存的地址没改过时，附上启动时要自动连接的那台（`globalEstop.js::startupEstopCandidate`，改过一次就作废）。
   - 结果按后端 `targets` 逐台展示：没停住的各弹一条、排在前面，已写出的合成一条；同一台的新结果才能顶掉它的旧失败提示。
   - 0.5 秒没回音先提示用实体急停；请求时限 12 秒，比后端最多 10 秒长。
-  - 取消试刻与任务浮层的停止带 `job_id`，只停那一台。
+  - 取消试刻与任务面板的单台急停带 `job_id`。正式雕刻的「停下来」按 `workflow_id` 取消，走边框的停止按 `job_id` 发送 `stop_framing`。
   - `getJson` / `postJson` 可带 `{ timeoutMs }`，超时返回 `{ ok:false, timedOut:true }` 并说明“后端是否已处理未知”。
 - 数字孪生页的急停按钮与顶栏走同一入口（见上）。读取工作台连接参数时存储被禁用也不会中断急停。
 - 偏好设置“完整过程记录”分区（n105 / n106 / r55 / r56，2026-11-22 用户决定；`components/ProcessTraceSection.jsx`，文案与状态行在 `processTrace.js`）：
@@ -132,19 +132,19 @@
 
 2026-10-10 修补：审批与工作台覆盖层在通信未知或任务记录终态时仍保留急停，直到用户关闭该覆盖层。停止/取消的请求回复不直接将本地状态改成 cancelled，继续查询并明确提示物理停止未确认；急停绑定当前任务编号，旧请求返回不能修改后续任务。
 
-- 组件 `components/ApprovalCenter.jsx`，挂在 `main.jsx` 的 `App` 根组件，与 `AuthModal`、`CloseConfirmModal` 同级，任何页面都会弹出。纯逻辑在 `approvalState.js`（单元测试 `tests/approvalState.test.mjs`）。
+- 组件 `app/ApprovalCenter.jsx`，挂在 `AppShell`，与 `AuthModal`、`CloseConfirmModal` 同级，任何页面都会弹出。纯逻辑在 `approvalState.js`（单元测试 `tests/approvalState.test.mjs`）。
 - **只在桌面端工作**：没有桌面会话（浏览器、Android、手机连接电脑的远程模式）时不轮询、不显示，顶栏也不显示“审批”按钮。
 - 每 4 秒请求 `GET /v1/approvals?status=pending`；出现新的请求时自动弹出（批准后的发送覆盖层显示期间不打断）。多个请求按创建时间先后处理，卡片顶部提示“还有 N 个请求等待处理”。
 - 卡片内容：
-  - 刀路预览（深色底 `.approval-preview`，加工任务按 `artifacts.path_preview_file` → `preview_file` → `image_file` 优先级读取；无 `preview_file` 且为光栅位图——画板 `artifacts.mode === "raster"`，或非画板 `artifacts.raster` / `artifacts.engraving_mode === "raster"`——时加 `.is-invert` 反色显示，矢量与 `outline` 发光线条不反色）、内容、材料与厚度、功率（带标尺）/ 速度 / 遍数、尺寸与预计时长、目标设备（只显示连接方式与串口名，网络设备显示“网络设备”）、来源、摘要前后各 4 位、倒计时条（按服务端时间计算）；
-  - 底部请求摘要 `summary` 与“内容”字段相同时隐藏，避免重复。记录里没有的字段显示“—”，不编造。
+  - 刀路预览（`features/run/RequestDetails.jsx` 中的 `.m-request-picture`，加工任务按 `artifacts.path_preview_file` → `preview_file` → `image_file` 优先级读取；无 `preview_file` 且为光栅位图——画板 `artifacts.mode === "raster"`，或非画板 `artifacts.raster` / `artifacts.engraving_mode === "raster"`——时用 `data-invert="true"` 反色显示，矢量与 `outline` 发光线条不反色）、内容、材料与厚度、功率（带标尺）/ 速度 / 遍数、尺寸与预计时长、目标设备（只显示连接方式与串口名，网络设备显示“网络设备”）、来源、摘要前后各 4 位、倒计时条（按服务端时间计算）；
+  - 顶部请求摘要 `summary` 与“刻什么”相同时只显示一次。缺失的材料、尺寸或参数标为未知。
   - 审批卡与 `AiPreviewCenter` 自动弹出时若用户当前焦点在模态外的输入框 / 文本域中则不抢初始焦点；批准或同意开刻转入 `SendOverlay` 时聚焦浮层容器本身（`tabIndex=-1`）而非取消按钮。
-- 交互：必须勾选“我在机器旁，材料已放好、原点已确认，排风已开启”才能点“批准并开始”；批准时提交卡片上的 `digest`。`approval_mismatch` / `approval_expired` 等失败在卡内显示原因，按钮收起为“关闭”，不发送任何指令。倒计时归零自动关闭；“拒绝”立即生效；“稍后处理”只关闭卡片，请求仍在等待，可从顶栏“审批”重新打开。
+- 交互：必须勾选“我在机器旁，材料已放好、原点已确认，排风已开启”才能点“同意并开刻”。换卡或按急停后必须重新勾选；批准时提交卡片上的 `digest`。`approval_mismatch` / `approval_expired` 等失败在卡内显示原因，按钮收起为“关闭”，不发送任何指令。倒计时归零自动关闭；“拒绝”立即生效；“稍后处理”只关闭卡片，请求仍在等待，可从顶栏“审批”重新打开。
 - 批准后：加工任务与标定矩阵进入 `SendOverlay`（`STAGE_MAP` 四步不变，标题旁标“桌面审批”），全程显示“取消后续发送”（标定矩阵为“停止”）与“急停 0x18”，并注明 0x18 不代替控制器硬件急停；设备动作与走边框执行后弹出结果提示。
-- 顶栏“审批”按钮：没有请求为灰色，有请求变红并显示数量；没有请求时点击提示“当前没有待批准的请求”。
+- 桌面有待处理请求时，顶栏显示数量，点开可重新核对。没有请求时隐藏此入口。
 - 雕刻工作台预览完成后，在“几何轮廓包络”下方以琥珀色显示后端返回的 `origin_note`（`#wb-origin-note`，按本次实际对刀起点 `center` / `lower_left` 显示对应提示：文字默认跟随全局文字起点，图片与画板后端现已支持 `center` / `lower_left`、不传时默认左下角），并写一条日志；创作画板在「预览与任务」追加 `fit_note`（自动缩小时）。
 - **AI 生成任务的预览窗**（2026-11-06 用户决定，技术书 r18）：
-  - 组件 `components/AiPreviewCenter.jsx` 挂在 `main.jsx` 的 `ApprovalCenter` 之后，只在桌面端工作；纯逻辑 `aiPreviewState.js`（单元测试 `tests/aiPreviewState.test.mjs`，浏览器测试 `tests/ai-preview.browser.mjs`）。
+  - 组件 `app/AiPreviewCenter.jsx` 挂在 `AppShell` 的 `ApprovalCenter` 之后，只在桌面端工作；纯逻辑 `aiPreviewState.js`（单元测试 `tests/aiPreviewState.test.mjs`，浏览器测试 `tests/ai-preview.browser.mjs`）。
   - 每 3 秒请求 `POST /api/workflow {action:"recent"}` 与 `GET /v1/approvals?status=pending`；`origin` 为 `voice` / `mcp_bridge` / `gateway`、状态 `preview_ready`、生成于打开 MOSS 前 2 分钟之后、没被关掉且不在待审批列表里的任务自动弹出（最新的在前，多条时提示剩余数量）。
   - 卡片沿用审批卡样式：刀路预览、内容、材料、功率（带标尺）/ 速度 / 遍数、尺寸与时长、目标设备（读全站统一连接配置，未配置时就地提供 `#ai-preview-alert-open-conn`「配置设备连接」打开 `DeviceConnectionModal` 并禁用开刻，绝不猜设备；已配置时旁附 `#ai-preview-open-conn`「修改连接」）、自动缩放 / 抖动说明与严格模式提示。
   - 卡片醒目显示 `origin_note`（如“开刻前把激光头移到木牌中心”）与刻法；“先走边框”（`aiPreviewState.framingRequest`）确认后以 `relative_to_head:true` 沿预览返回的 `frame_mm` 不出光地绕一圈再回到起点，没有范围或设备目标时禁用。
@@ -154,20 +154,21 @@
   - 全局审批卡照常弹出并显示内容与倒计时，但不提供现场确认勾选与“批准并开始”，改为“去家居审批”与“拒绝”（优先调 `voice_home_approval_cancel` 同步清理协调器内存 `pending`）；“去家居审批”经 `requestVoiceGoto({ group: "home-approvals" })` 跳到 `/device/voice/home` 的“等我同意的”分组，由 `approvedInPrivateWindow` 判定，须在桌面家居审批卡核对参数后逐次批准。
   - 本机 Agent 请求（`kind=agent_run`）角标显示“本机 Agent · 本次批准”并展示 CLI 类型、工作目录名、任务摘要与读写/计费提示（后端 `agent.permission="workspace_write"`）。
   - 家居卡的“开启 / 关闭家居语音控制”按钮可双向切换（开启前确认）；声纹卡新增“简易标定”区（每人“录测试音”、“计算阈值并自检”、“清除标定”，`speakerCalibrationView`），标定通过前“按人使用对话记忆”不可勾选。
-- `SendOverlay` 新增可选属性 `onEmergencyStop`、`cancelLabel`、`badge`；不传时与原来完全一致（工作台发送不变）。通过 `createPortal(..., document.body)` 挂载并接入 `useModalFocusTrap`（初始焦点落在对话框容器 `tabIndex=-1` 上），进入终态后支持 `Escape` 关闭。
-- 激光任务进度浮层 `components/JobProgressDock.jsx`（2026-11-02 用户决定，App 级挂在 `main.jsx` 的 `ApprovalCenter` 之后，不在任何页面内）：
+- `app/SendOverlay.jsx` 通过 `ui/Sheet` 挂载。跟踪期间点「收起」只隐藏界面，顶栏能重新打开。任务详情与发送进度可互切，存在两条跟踪记录时可切换发送。终态支持 Esc 关闭。急停按钮保留发送跟踪的回调，由 `DialogEstop` 对齐顶栏原位。
+- 任务面板（2026-12-27，融合技术书 r151）。`AppShell` 只保留一份 `useActiveJobs`。`app/JobProgressDock.jsx` 管理展示与入口，`features/run/RunJob.jsx` 逐条展示，`tests/run-panel.browser.mjs` 用模拟接口验证。
   - **不管谁发起的雕刻**（工作台、画板、内置语音、官方接入点）都能在任何页面看到进度，解决语音发起的任务原先只有顶栏急停知道、看不到进度与内容的问题。
   - 数据只读 `GET /api/jobs/stop-targets`（后端已补 `workflow_id` / `phase` / `lines_sent` / `total_lines` / `elapsed_ms` / `mode`），运行中每 1 秒轮询一次，纯逻辑在 `jobProgressState.js`（`jobView` / `jobsView` / `jobPercent` / `jobRemainingText` / `jobPhaseText` / `dockPillText`，单元测试 `tests/jobProgressState.test.mjs`，浏览器测试 `tests/job-dock.browser.mjs`）。
-  - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足不显示）、设备与模式、任务标识；总行数未知或状态为 `unknown` 时明确显示“进度未知”，**不把旧百分比当成还在跑**，并提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。
-  - 动作分两个通道，都复用既有接口：`#job-progress-cancel-{i}` 走 `POST /api/workflow {action:"cancel", workflow_id}`（温和取消、记断点可续雕，兼容标定矩阵与活动走边框，需确认），`#job-progress-estop-{i}` 走 `POST /api/safe-action {action:"emergency_stop", confirmed:true, job_id}`（实时 0x18，危险确认，并注明请求成功不等于物理停机；急停按钮与胶囊急停不受 `busy` 禁用，取消 / 确认停稳请求挂起时仍可立即发出，2026-11-05）；
+  - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足显示剩余时间未知）、设备与模式、任务标识；总行数未知或状态为 `unknown` 时明确显示“进度未知”，**不把旧百分比当成还在跑**。仅当后端报告未知状态且允许当前会话确认时提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。
+  - 动作分两个通道，都复用既有接口：`#job-progress-cancel-{i}` 走 `POST /api/workflow {action:"cancel", workflow_id}`（「停下来」先确认，只取消所选任务。提醒不要移动材料，能否续刻以后端记录为准），`#job-progress-estop-{i}` 走 `POST /api/safe-action {action:"emergency_stop", confirmed:true, job_id}`（实时 0x18，危险确认，并注明请求成功不等于物理停机；急停按钮与胶囊急停不受 `busy` 禁用，取消 / 确认停稳请求挂起时仍可立即发出，2026-11-05）；
   - 缺少 `workflow_id` 时按钮说明只能急停，绝不猜任务。
   - 走边框作业（`framing-…`，2026-11-18 r52）不显示 G-code 与“取消（记断点）”，改为 `#job-progress-pause-{i}` / `#job-progress-resume-{i}`（按停止目标的 `paused` 切换）与 `#job-progress-stop-framing-{i}`，都走 `POST /api/safe-action {action, job_id}`：暂停与停止不弹确认（只会让机器停下），继续先确认再带 `confirmed:true`；阶段文案“正在走边框 / 走边框已暂停（不出光）”；状态未知时只剩急停与已确认停稳。
   - `#job-progress-gcode-{i}` 先取 `POST /api/workflow {action:"status"}` 的 `gcode_download_url` / `artifacts.gcode_file` 再下载（兼容标定矩阵），没有文件就提示而不是拼接假地址。
-  - 可收成胶囊（`#job-progress-pill`，记忆在 `localStorage` 的 `moss_job_dock_minimized`），胶囊显示百分比或任务数并提供急停，展开/收起不影响顶栏急停；任务从运行列表消失后只说“可能已完成、已取消或已失败”，保留 5 秒后隐藏，不冒充雕刻成功。
-  - r101（2026-12-08）起当本机无活动任务但已连接激光机的 `laser_live_status` 处于非空闲态（其他电脑或脱机 SD 正在驱动控制器）时，浮层自动展示 `#job-external-live-card` 旁观实时卡片（显示当前动作状态、实时 X/Y 坐标、进给速度、当前 S 功率或 SD 百分比，诚实说明逐行流式任务无刀路预览图，并提供 `#job-external-estop` 按当前连接目标经既有长会话/目标通道立即发送实时 `0x18` 急停）。
+  - 收起后进度或任务数留在顶栏 `#nav-hardware-status`，首页横幅可重新打开。设备连接入口在面板右上角。普通任务没有暂停，支持按原任务通道微调、查看摄像头和立体预览。预览、名称、材料和尺寸来自同一 `workflow_id` 的发送中作品，缺失时显示任务编号或未知。空跑明确提示「空跑，不出光」。
+  - 轮询断联时保留停止与急停。列表清空后仅显示「已结束」5 秒。只有可信完成记录才显示「刻好了」和反馈入口。首页按原规则显示停稳确认、机器报警及断点续刻，无法确认启动时沿用现场核实和再次开刻的换料确认。
+  - r101（2026-12-08）起当本机无活动任务但已连接激光机的 `laser_live_status` 处于非空闲态（其他电脑或脱机 SD 正在驱动控制器）时，面板展示 `#job-external-live-card` 旁观实时卡片（显示当前动作状态、实时 X/Y 坐标、进给速度、当前 S 功率或 SD 百分比，诚实说明逐行流式任务无刀路预览图，并提供 `#job-external-estop` 按当前连接目标经既有长会话/目标通道立即发送实时 `0x18` 急停）。
 - **审批卡、AI 预览窗、任务进度浮层与数字孪生的逐层显示及手动关气泵确认**（r95 / r96）：
-  - ① `approvalState.js::workflowDetails` 对多图层任务输出 `layers` 逐层摘要（`ApprovalCenter` `#approval-layers`、`AiPreviewCenter` `#ai-preview-layers`，切割层 `.is-cut` 醒目）并保持 `previewInvert: false`（只对单模式光栅位图反色，多图层合成预览永不反色）；
-  - ② `JobProgressDock` 按 `workflow_id` 单次缓存 `artifacts.layers`，经 `resolveActiveLayerAtPreparedLine` 在运行态显示 `#job-progress-layer-{i}`（当前第几层、刻法与气泵状态，未知态不猜测层号）；
+  - ① `approvalState.js::workflowDetails` 对多图层任务输出 `layers` 逐层摘要（`ApprovalCenter` `#approval-layers`、`AiPreviewCenter` `#ai-preview-layers`，切割层 `[data-cut=true]` 醒目）并保持 `previewInvert: false`（只对单模式光栅位图反色，多图层合成预览永不反色）；
+  - ② `useActiveJobs` 按 `workflow_id` 单次缓存 `artifacts.layers`，经 `resolveActiveLayerAtPreparedLine` 在运行态显示 `#job-progress-layer-{i}`（当前第几层、刻法与气泵状态，未知态不猜测层号）；
   - `TwinPage`（`twinState.js::parseGcodeToolpath` + `resolveTwinLayerStatus`）同时结合 `artifacts.layers`、G-code `; LAYER` 注释与 `M7/M8/M9` 模态，在 `#twin-layer-status` 与时间轴 `#twin-timeline-layer` 实时显示当前层号、刻法与气泵状态；
   - ③ 断线、结果未知或急停兜底失败触发后端 `manual_air_off_alerts` / `air_assist_manual_off_required` 时，`JobProgressDock`（`#job-air-off-alert-{i}`）与顶部全局醒目提示 `AlertStack`（`alertsState.js::detectManualAirOff`，`category="manual-air-off"`，`severity="action"`，`requireAck: true`）同时展示持续性“请手动关闭气泵”提醒（不随 5 秒终态淡出、不提供未确认关闭叉号、按 `Escape` 不消失），点击「我已关闭气泵」（`#job-air-off-ack-{i}` / `#alert-manual-air-off-ack`）调用 `POST /api/jobs/acknowledge-stop` `{job_id, confirmed:true}` 成功后两处同步清除。
 - **全局后台轮询减负与画板冗余包替换**（2026-11-30）：

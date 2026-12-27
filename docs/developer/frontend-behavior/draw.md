@@ -5,13 +5,13 @@
 ## 3.1 全局“小智 · 雕刻同步”小窗与画板矢量模式（2026-11-16，融合技术书 r33）
 
 - **全局“小智 · 雕刻同步”小窗**：
-  - App 级组件 `VoiceActivityDock`，与 `JobProgressDock` 同放在右下角 `.float-dock-stack`（z-index 60，低于审批卡、AI 预览和对话框）中，小窗在上，任务浮层在下。只读，不发写请求，不显示对话内容。
+  - `app/VoiceActivityDock.jsx` 显示右下角小智活动条，手机避开底栏。任务收回顶栏后，点活动条的进度可重新打开任务面板。活动条只读，不发写请求，不显示对话内容。
   - 语音部分只在 `isVoiceCenterAvailable()`、`voice.mode === "builtin"` 且 `device_sessions > 0` 时显示：阶段取自 `/api/system/info` 的 `voice.phase`；
   - 工具名只在非空闲时每 1.5 s 读一次 `voiceApi.builtinStatus({lite:true})` 的 `sessions[].active_tool`（n226 / r104 起后端在 `ToolsStarted` 瞬间即写入实时工具名，不再等到工具执行完毕），按 `voiceDockState.js` 的激光工具表译成中文，非激光工具不显示，一轮结束后“刚才调用”保留 20 s；
   - 多台小智同时在线且有会话处于非空闲对话态时，`voice.devicesText` 前置点名当前活跃设备名称（`activeVoiceDeviceTitle`，如 `<设备名> · 2 台小智在线`）。
-  - 雕刻进度复用 `JobProgressDock` 回传的 `activeJobs`。
+  - 雕刻进度复用外壳的 `activeJobs`，轮询失败显示状态未知。
   - 被“稍后再看”收起的 AI 预览（`AiPreviewCenter.onWaitingChange`）和未打开的待批准请求显示“查看”入口，只把既有窗口叫回前台（`reopenNonce` / `openApprovals`），确认、开刻、审批仍只在原窗口完成。
-  - 没有语音、没有待处理入口时整体隐藏（只有任务时由任务浮层显示）。
+  - 没有语音、没有待处理入口时整体隐藏（只有任务时由顶栏和任务面板显示）。
   - 折叠状态存 `localStorage` 的 `moss_voice_dock_collapsed`，存储不可用时不记忆。
   - 浏览器测试 `tests/voice-dock.browser.mjs`，单元测试 `tests/voiceDockState.test.mjs`。
 - **雕刻路线开关“矢量 / 转图片”**（r45，2026-11-17 用户决定）：

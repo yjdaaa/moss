@@ -52,7 +52,7 @@
 | `moss_desktop_notify` | 全局 | 「桌面通知」总开关（`0` / `false` 关闭，未设置或存储不可用时默认开启；`alertsState.js::readDesktopNotify` / `writeDesktopNotify`，写入后派发 `moss:alert-prefs`）。只存浏览器本机存储：它只决定前端要不要请求系统通知，后端不读，与 `moss_close_action`、`moss_hide_top_pills` 同属界面偏好，所以不进后端 `settings.json`（2026-12-05 r89） |
 | `moss_yisu_workspace_limits_v1`、`moss_yisu_material_config_v1`、`moss_yisu_hud_collapsed_v1`、`moss_yisu_stage_height_v1` | 数字孪生 | `moss_yisu_workspace_limits_v1` 在 r78 迁移后仅本地缓存各连接目标的固件握手 `hardware` / `identity` / `safety`（手填行程 `manual` 统一存后端 `laser_machine_profiles`，运行期动态合并）；其余三项为纯 3D 视口材料板尺寸与起点（材料内偏移控件已删除，读写恒置 0 并清理遗留偏移键）、浮层收起状态与视口高度 |
 | `moss_wb_layout_v3` | 主页 | 雕刻工作台五张卡片自由画布位置、宽高，以及手动调过高度的卡片 `manualHeights`（`{id: 行数}`，旧记录没有该字段按空处理）；不保存锁定状态 |
-| `moss_job_dock_minimized` | 全局 | 激光任务进度浮层是否收成胶囊 |
+| `moss_job_dock_minimized` | 全局 | 任务面板是否收回顶栏状态胶囊 |
 | `moss_voice_dismissed_hints` | 小智 | 已关闭的官方小智设备地址提示（`readDismissedVoiceHints` / `dismissVoiceHint`） |
 | `moss_ui_fold_wb-head-jog`、`moss_ui_fold_wb-console-drawer` | 主页 | 雕刻工作台加工监视舱内「现场移头与对刀原点」面板折叠状态（默认收起 `false`），以及底部控制台抽屉 `ConsoleDrawer` 展开/收起状态（默认展开 `true`，点 `#drawer-fold-toggle` 收成单行顶栏，点任一 `role="tab"` 标签自动重新展开；均经 `foldState.js` 读写 `open` / `closed`） |
 | `moss_ui_fold_lab-wizard` | 材料实验室 | 首次标定向导整体展开/收起偏好（`open` / `closed`；六步全完成时自动收起但不写全局 `closed`、回看展开显示「收起」，点未完成时的「稍后」才记 `closed`，切换未标定新材料仍自动展开，读写均 `try/catch`） |
@@ -82,5 +82,5 @@
 - **手机横屏**压缩底栏，任务胶囊避开开刻按钮。选中条出现后延迟 0.35 秒才可点击，避免点选图形时误触。
 - **工作台 / 材料实验室**：连接卡收成一行；操作卡在宽 ≤ 760px 或手机横放时不吸底。手机横放时工作台两栏按内容高排，不沿用电脑画布的行高。材料页顺序为材料库、参数、矩阵、标定向导（默认收起），导出 / 导入在「更多」。
 - **数字孪生**：画布 `touch-action: none`，单指旋转、双指缩放；画面高度有上限，外面始终留出可滚动的位置。
-- **任务浮层**：手机横放时默认是胶囊，带取消与急停，展开只管当次，不改 `moss_job_dock_minimized`。
+- **任务入口**随顶栏状态胶囊常驻。开刻后弹出任务面板，也能从首页横幅打开。手机横放默认收起，单任务按权限提供停止和单台急停，展开只管当次，不改 `moss_job_dock_minimized`。
 - **测试**：`tests/phone-layout.browser.mjs`、`tests/phone-twin.browser.mjs`，共用假后端 `tests/_appFixture.mjs`。比较截图或其他二进制一律用 `assert.ok(a.equals(b), 说明)`，不要用 `deepEqual` / `notDeepEqual`：断言失败时 Node 会逐字节生成差异文本，8 KB 数据就要约 2 GB 内存，整张截图会耗尽电脑内存。截图加 `animations: "disabled"`，避免状态灯闪烁被当成画面变化。

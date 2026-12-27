@@ -57,11 +57,11 @@
 只做展示与导航，不执行任何动作：提示卡和系统通知上的按钮只把用户带到现有界面（审批卡、工作台、语音中心某个分组），批准、开始、停止、急停、推送都仍在原处由用户自己操作。页面不会因为点提示发出任何写请求（`tests/alerts.browser.mjs` 断言）。
 
 - **结构**：
-  - 纯逻辑 `alertsState.js`（检测函数 `(记忆, 快照, 时间) → 事件`、提示栈归约、通知计划、「桌面通知」偏好；单元测试 `tests/alertsState.test.mjs`）；数据汇集 hook `useAlerts.js`；展示 `components/AlertStack.jsx`（挂在 `main.jsx` 顶栏之后，样式 `styles/17-alerts.css`）；系统通知发送方 `alertNotifier.js`（Tauri / 浏览器 `Notification` / 无操作三选一）；
+  - 纯逻辑 `alertsState.js`（检测函数 `(记忆, 快照, 时间) → 事件`、提示栈归约、通知计划、「桌面通知」偏好；单元测试 `tests/alertsState.test.mjs`）；数据汇集 hook `useAlerts.js`；展示 `app/AlertStack.jsx`（挂在 `AppShell` 顶栏之后，样式 `features/run/notices.css`）；系统通知发送方 `alertNotifier.js`（Tauri / 浏览器 `Notification` / 无操作三选一）；
   - 前端才知道的信号（用户点了停止、后台准备由谁发起）`alertSignals.js`，由 `voiceApi.js` 在调用前后记下。
 - **展示**：
-  - 2026-12-06（融合技术书 r92）起由右上角小卡升级为**屏幕顶部居中醒目横幅**（`left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 24px))`、`≤ 720px` 为 `width: calc(100vw - 16px)`，`z-index: 95`，不新增 `backdrop-filter`；`Navbar` 将头部实测视口底部 `getBoundingClientRect().bottom` 写入 `--ob-top-bottom` 并随 `ResizeObserver`、`resize`、`scroll` 同步，横幅按 `top: calc(var(--ob-top-bottom, var(--ob-top-h, 52px)) + 10px)` 定位在顶栏下方，宽屏精简顶栏 `.ob-top--compact` 与 `≤ 900px` 窄屏顶部静态导航条 / 双行折行顶栏下均自动避让 `#nav-estop` 急停按钮与状态胶囊），配 36×36 分级图标徽章、14.5–15px 加粗标题与高对比度操作按钮；
-  - 红 = 安全（`role="alert"`）、黄 = 需要处理、绿 = 完成（`role="status"`，底部带 8 秒 `scaleX` 进度条 `.alert-progress`，由 `alertProgressTiming` 按 `expiresAt` 剩余时间或暂停态 `fadeMs` 计算 `animationDuration` 与负 `animationDelay`，并随窗口可见性同步 `animationPlayState: running / paused`，与真实消失时刻一致）。
+  - 提示条在顶栏下方居中显示，跟随顶栏高度并让开急停区域。手机操作按钮至少 44 × 44 像素，长列表可滚动。
+  - 红 = 安全（`role="alert"`）、黄 = 需要处理、绿 = 完成（`role="status"`，底部带 8 秒 `scaleX` 进度条 `[data-testid=alert-progress]`，由 `alertProgressTiming` 按 `expiresAt` 剩余时间或暂停态 `fadeMs` 计算 `animationDuration` 与负 `animationDelay`，并随窗口可见性同步 `animationPlayState: running / paused`，与真实消失时刻一致）。
   - 黄红提示不自动消失，直到条件解除或用户点关闭（或在卡内按 Esc）；绿色约 8 秒后淡出。
   - 同一件事用稳定键去重：已显示只更新文字，用户关掉的需处理提示在条件解除前不再弹，出现新的一次才重新弹出（如新增的待批准请求）；完成类每个键只弹一次，且只在窗口可见时计时（隐藏时暂停，回到前台后走完剩余 / 完整的 8 秒）。同时最多展开 4 条，其余折叠为“另有 N 条提示”。
   - 容器 `#alert-stack` 始终渲染且带 `aria-live="polite"`（空时无高度、不拦截点击），屏幕阅读器才不会漏读第一条。出现时不抢焦点；卡片按钮在 Tab 顺序里紧跟顶栏。审批卡已打开时，“有请求等待批准”暂时收起。
@@ -95,7 +95,7 @@
   - 用户在固件卡里点「取消推送」（`voiceApi.firmwareManage` 的 `cancel`）会提前发 `firmware-cancel` 信号，之后不再盯这条（后端取消把 `expires_at` 设为当下，否则会被当成“没有确认结果”）；若取消调用失败（如后端返回 409 已完成），再补发 `firmware-uncancel` 信号撤回取消并恢复跟踪该推送
 
 - **请求成本**：
-  - 优先复用已有轮询——待批准数、任务进度、语音是否在运行分别来自 App 已有的系统信息轮询（每 3 秒，窗口隐藏时暂停）、任务浮层和 `VOICE_BUILTIN_STATUS_EVENT` 广播，没有新增高频请求。
+  - 优先复用已有轮询——待批准数、任务进度、语音是否在运行分别来自 App 已有的系统信息轮询（每 3 秒，窗口隐藏时暂停）、外壳中的 `useActiveJobs` 和 `VOICE_BUILTIN_STATUS_EVENT` 广播，没有新增高频请求。
   - 只有两种情况 `useAlerts` 自己补请求：有事要盯（已消失任务的最终状态每 1.5 秒、模型下载 / 环境准备每 3 秒、唤醒词推送每 10 秒、固件推送每 30 秒，各自有上限，盯完即停；语音关心 `last_error` 时每段“没在运行”只读一次，失败或返回无效状态时按 30 秒起指数退避至多 5 分钟，运行 / 停止切换或启动、重启、保存设置的生命周期信号后才再读），以及窗口被遮住或最小化（`document.hidden`）时已有轮询都暂停，系统通知恰好为这种时候准备，所以按慢节奏补一轮（空闲 20 秒、有事 8 秒）；
   - 「桌面通知」关闭、或发送方是无操作（Android `unsupported`、通知权限 `denied` 或没有 `Notification` 的浏览器）时发不出通知，这一轮直接跳过（`shouldPollWhileHidden`）。
   - 轮询循环由 `createAlertPollLoop` 单例调度，运行中收到可见性切换只置 `rerun` 标记由 `finally` 排期，避免分裂并行定时器。窗口可见且没有事要盯时不发任何请求。

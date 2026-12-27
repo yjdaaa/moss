@@ -651,6 +651,11 @@ try {
       await sendDlg.waitFor();
       await sendDlg.locator('[data-dialog-action="confirm"]').click();
       await page.locator('[data-testid="make-sheet"]').waitFor({ state: "detached" });
+      // 新任务面板自动打开，即便后台没有返回任务列表，也保留本次发送的停止操作。
+      const unknownPanel = page.locator("#job-progress-dock");
+      await unknownPanel.filter({ hasText: /状态未知.*机器可能仍在运行/ }).waitFor({ timeout: 6_000 });
+      assert.ok(await unknownPanel.getByRole("button", { name: /停下来/ }).isEnabled());
+      await page.locator("#job-progress-minimize").click();
       // 重新打开创作弹层：底栏必须展示 pollSafetyNotice
       await page.locator('[data-testid="home-make-text"]').click();
       await page.locator('[data-testid="make-sheet"]').waitFor();
