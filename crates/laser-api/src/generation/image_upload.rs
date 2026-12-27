@@ -186,7 +186,7 @@ pub(super) fn resolve_stage0_for_bytes(
         return Ok((raw_sha256, entry));
     }
     let decoded =
-        image::load_from_memory(image_bytes).map_err(|e| format!("解析图片格式失败: {e}"))?;
+        super::decode_upright(image_bytes).map_err(|e| format!("解析图片格式失败: {e}"))?;
     let has_alpha = decoded.color().has_alpha();
     let is_png = image_bytes.starts_with(b"\x89PNG\r\n\x1a\n");
     let luma_img = laser_core::image_job::flatten_on_white(&decoded);

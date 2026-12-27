@@ -180,6 +180,19 @@ pub(super) fn decode_image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String
         .map_err(|e| format!("图像加载失败: {e}"))
 }
 
+/// 解码并按照片自带的旋转标记（EXIF）摆正：手机竖拍的 JPEG 像素是横存的，
+/// 浏览器缩略图会自动摆正，这里不摆正就会刻成躺着的。
+pub(super) fn decode_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
 /// 为生成产物分配进程内唯一 ID（时间戳 + 纳秒 + PID + 单调序号，避免高并发或 Windows 粗粒度时钟文件名碰撞）。
 pub(super) fn next_artifact_id(prefix: &str) -> String {
     static ARTIFACT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -540,5 +553,45 @@ mod decode_dimensions_tests {
         assert!(image::load_from_memory(truncated).is_err());
         assert!(decode_image_dimensions(b"definitely not an image").is_err());
         assert_eq!(decode_image_dimensions(&png).unwrap(), (8, 4));
+    }
+}
+
+#[cfg(test)]
+mod decode_upright_tests {
+    use super::decode_upright;
+
+    /// 40×20 的 JPEG，左半黑右半白；`orientation` 非空时插入只含旋转标记的 EXIF 段。
+    fn jpeg(orientation: Option<u8>) -> Vec<u8> {
+        let img =
+            image::GrayImage::from_fn(40, 20, |x, _| image::Luma([if x < 20 { 0 } else { 255 }]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        if let Some(value) = orientation {
+            let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+            exif.extend_from_slice(&[value, 0, 0, 0, 0, 0, 0]);
+            let len = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
+            let mut segment = vec![0xff, 0xe1, len[0], len[1]];
+            segment.extend(exif);
+            out.splice(2..2, segment);
+        }
+        out
+    }
+
+    #[test]
+    fn phone_portrait_photo_is_rotated_upright_before_engraving() {
+        // 标记 6：显示时要顺时针转 90°，左半黑转到上半
+        let upright = decode_upright(&jpeg(Some(6))).unwrap().to_luma8();
+        assert_eq!(upright.dimensions(), (20, 40));
+        assert!(upright.get_pixel(10, 5).0[0] < 40);
+        assert!(upright.get_pixel(10, 35).0[0] > 215);
+
+        let plain = decode_upright(&jpeg(None)).unwrap().to_luma8();
+        assert_eq!(plain.dimensions(), (40, 20));
+        assert!(plain.get_pixel(5, 10).0[0] < 40);
     }
 }
