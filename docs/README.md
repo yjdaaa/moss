@@ -1,6 +1,6 @@
 # MOSS 文档索引
 
-文档与代码不一致时以代码和测试为准，并顺手修文档。仓库级规则在根目录 [`AGENTS.md`](../AGENTS.md)，8 个高风险模块另附本地 `AGENTS.md` / `CLAUDE.md`。
+文档与代码不一致时以代码和测试为准，并顺手修文档。仓库级规则在根目录 [`AGENTS.md`](../AGENTS.md)，每个 crate、应用与前端均有本地 `AGENTS.md` / `CLAUDE.md`，由 `scripts/check-repo-hygiene.mjs` 检查。
 
 ## 用户
 
@@ -16,7 +16,7 @@
 - [激光自主测试说明](../scripts/laser-bench/README.md)：L0 模拟机、图形几何比对（画板 / SVG / 文字 / 图片）、L1 真机只读核对与 L2 真机空跑边界及归档结构。
 - [构建回执](developer/build-receipts.md)：阶段收尾与交付构建的时间、大小、SHA-256。
 - [安全入口](developer/safety.md)：改高风险代码前必读。总入口保留 §1–§2、§5–§6 与全章节索引表，§3 与 §4（含 §4.1–§4.14）按业务域拆至 `developer/safety/`（`laser.md`、`voice.md`、`agent-home.md`、`desktop.md`、`camera.md`、`ai-providers.md`）。
-- [Web API 契约](developer/api-contracts.md)：总索引与路由映射表，正文按 8 个业务域拆至 `developer/api-contracts/`（通用约定、开刻与设备、材料与试刻、画板、模型供应商、小智语音、摄像头、桌面命令）。
+- [Web API 契约](developer/api-contracts.md)：总索引与路由映射表，正文按业务域拆至 `developer/api-contracts/`（通用约定、开刻与设备、材料与试刻、画板、模型供应商、小智语音、摄像头、桌面命令）。
 - [数据库结构](developer/db-schema.md)：SQLite 表、schema 版本与材料库 JSON 冻结格式。
 - [前端行为契约](developer/frontend-behavior.md)：总索引与章节映射表，正文按前端功能目录拆至 `developer/frontend-behavior/`（路由与外壳、开刻与审批、画板、材料实验室、数字孪生、小智、AI 中心、导出与全局提示）。
 - [功能字典](developer/feature-glossary.md)：面向非技术读者的功能白话说明，按模块列出用途、逻辑与风险。
@@ -44,8 +44,7 @@
 
 ### 专项设计与规划文档
 
-- [创作画板 AI 生图与局部微调设计](integration/draw-ai-design.md)：业界方案调研、方案 A（顶栏生图弹窗 + 选中底部浮条）、6 类工艺预设与分层落地记录（供应商配置与多协议扩展以统一账本为准）。
-- [统一模型供应商账本、能力标签与多协议适配规划](integration/model-provider-registry-plan.md)：跨画板与语音双域分层收口（`moss-ai-protocol` + `laser-runtime`）、统一供应商账本与源站密钥隔离、模型能力打标与多协议生图方案（Phase 1～4 已落地并完成 P0～P4 复审封板）。
+- [创作画板 AI 生图与局部微调设计](integration/draw-ai-design.md)：业界方案调研、方案 A（顶栏生图弹窗 + 选中底部浮条）、6 类工艺预设（供应商配置与多协议扩展见[账本契约](developer/api-contracts/ai-providers.md)和[安全边界](developer/safety/ai-providers.md)）。
 - [摄像头画板「透视 / 标定垫图」后续规划](integration/camera-calibration-plan.md)：面向固定机位 USB / 局域网摄像头的 ≥ 6 控制点归一化 DLT 单应性拟合 + 独立校验点（Phase A）与可选广角去畸变（Phase B）对位规划（暂未编码）。
 
 ### 修订记录与历史归档

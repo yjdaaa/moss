@@ -22,15 +22,15 @@
 
 改动命中以下路径时，先对照 [`docs/developer/safety.md`](docs/developer/safety.md) 逐条核验状态机、并发与安全边界：
 
-- `crates/laser-device/`、`crates/laser-api/`（发送门禁 / 审批 / CORS / `camera/` / `ai_providers.rs` / `draw_ai_cloud/`）、`crates/moss-lan-camera/`（地址白名单、凭据传输、取流与测试特性隔离）、`crates/laser-host/`
+- `crates/laser-device/`、`crates/laser-api/`（发送门禁 / 审批 / CORS / `camera/` / `ai_providers/` / `draw_ai_cloud/`）、`crates/moss-lan-camera/`（地址白名单、凭据传输、取流与测试特性隔离）、`crates/laser-host/`
 - `crates/moss-ai-protocol/`、`crates/laser-runtime/src/provider_registry/`
 - `crates/moss-voice-server/`、`crates/moss-voice-providers/`、`crates/moss-voice-host/src/builtin/{registry_bridge,vision}.rs`、`crates/moss-mcp-client/`、`apps/desktop/src-tauri/`
 
 ## 4. 高频漏改与运行时踩坑清单（细节见 [`docs/developer/standards.md`](docs/developer/standards.md)）
 
-- **工具注册五件套**：增删改工具须同步 `ToolCatalog`、`dispatch_tool_call_with`、`tool_risk`、`tests/golden/mcp_tools.json` 与 `jev.rs` 粗筛归组（严禁单工具平铺 `noul`）。
+- **工具注册**：增删改工具时逐项核对[工具同步清单](docs/developer/standards.md#代码约定)及 [Jev 分组规则](crates/moss-voice-server/AGENTS.md)。
 - **类型与分层边界**：`laser-core`、`laser-device`、`laser-tools` 严禁依赖 `serde_json` 或直连数据库/设备。
-- **契约、跨端与文档同步**：改路由、错误码、默认行为或小智提示词时，同批同步 `docs/` 与测试断言；改单平台 `#[cfg]` 或 `.sh`/`.ps1` 分支须同步核对兄弟平台；弹窗页面入口确保挂载 `<AppDialogHost />`。
+- **契约、跨端与文档同步**：改路由、错误码、默认行为或小智提示词时，同批同步 `docs/` 与测试断言；改单平台 `#[cfg]` 或 `.sh`/`.ps1` 分支须同步核对兄弟平台；弹窗按[前端规则](frontend/AGENTS.md)核对确认与宿主挂载。
 - **有界等待与容量上限**：外部 I/O（串口/TCP/HTTP/WS/子进程/DNS）、重试与轮询须有**总截止时间**或次数上限及取消出口；流式分包、队列、不可信结构递归（SVG/目录树）与 `useEffect`/事件联动须限容量/深度并防环，禁无界缓冲或 O(n^2) 拼接。
 - **禁静默吞错与越界降级**：严查静态门禁盲区——前端悬空 `Promise` 与空 `catch {}`、Rust `let _ =` / `.ok()` 吞状态或落盘错、丢弃 `JoinHandle` 异常、漏判子进程非零 `ExitStatus`；配置、凭据或上游输出损坏/异常须 fail-closed 直接报错，禁静默降级默认源站、匿名请求、未经显式配置的备用模型或付费重绘。
 - **锁边界、快路径与异步竞态**：禁持锁（含 `tokio::sync::Mutex`）或占连接槽等待慢 I/O，异步内重计算/同步 I/O 走 `spawn_blocking`，防阻塞 `0x18` 急停与语音 `FastStop`；跨 `.await`、审批/弹窗、重连或切换目标/协议后须复核代次（epoch/revision）与当前目标，能力缓存键须用 `credential_fingerprint`（不用账本内部递增的 `key_revision`），防乱序回包覆写或旧凭据串轮；只读探测与失败预检禁改状态、污染缓存或后台开未握手串口（防 DTR 复位）。

@@ -27,7 +27,7 @@ pub(super) fn percent_decode_segment(raw: &str) -> Result<String, String> {
 }
 
 impl ApiService {
-    /// 严格要求 `CallerContext::Desktop`（对齐 `camera/mod.rs:286-303` 与规划 §5.3 #1）：
+    /// 严格要求 `CallerContext::Desktop`（对齐 docs/developer/safety/ai-providers.md §4.14）：
     /// 局域网一律 403 `lan_read_only`；未启用桌面会话的普通回环、语音、MCP、网关一律 403 `desktop_session_required`。
     pub(crate) fn require_ai_provider_desktop_only(
         &self,

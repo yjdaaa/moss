@@ -7,7 +7,7 @@
 - URL 归一化、SSRF 与受限客户端：`src/url.rs`（`compute_effective_request_scope`）、`src/ssrf.rs`（`is_public_ip`、`validate_media_download_url`）、`src/http_client.rs`、`src/image_chat.rs`、`src/image_gemini.rs`、`src/image_async_task.rs`
 
 ## 2. 改前必读
-- 账本协议准入、单一鉴权头、URL 范围与媒体下载 SSRF 细则见 [`docs/developer/safety/ai-providers.md`](../../docs/developer/safety/ai-providers.md)（§4.11、§4.14）与 [`docs/integration/model-provider-registry-plan.md`](../../docs/integration/model-provider-registry-plan.md)。
+- 账本协议准入、单一鉴权头、URL 范围与媒体下载 SSRF 细则见 [`docs/developer/safety/ai-providers.md`](../../docs/developer/safety/ai-providers.md)（§4.11、§4.14）与 [`docs/developer/api-contracts/ai-providers.md`](../../docs/developer/api-contracts/ai-providers.md)。
 
 ## 3. 改后必跑
 - `cargo test -p moss-ai-protocol`、`node scripts/check-protocol-catalog.mjs` 与 `node scripts/verify.mjs --affected --fmt-write`

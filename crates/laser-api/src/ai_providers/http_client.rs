@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::ModelCatalogSyncError;
 use crate::{ApiService, read_runtime_settings};
 
-/// 构造发网客户端（§4.4 #1，I3）：
+/// 构造发网客户端（docs/developer/safety/ai-providers.md §4.14，I3）：
 /// - 遇 `localhost`（不区分大小写）在共享总截止时间内通过限时解析线程解析全部 IP，
 ///   确认 100% 属于回环地址后通过 `.resolve_to_addrs` 锁定，防 hosts 劫持、DNS 重绑定与阻塞无界等待；
 /// - 全部回环目标（`127.0.0.1` / `localhost` / `[::1]`）强制 `.no_proxy()` 与禁重定向。
@@ -71,7 +71,7 @@ pub(crate) fn build_pinned_blocking_client_for_url(
 }
 
 impl ApiService {
-    /// 供桌面/语音宿主注入当前内置语音服务的真实监听端口，实时纳入自环 SSRF 拦截集合（§4.4 #2）。
+    /// 供桌面/语音宿主注入当前内置语音服务的真实监听端口，实时纳入自环 SSRF 拦截集合（docs/developer/safety/ai-providers.md §4.14）。
     pub fn set_live_voice_ports(&self, ports: Vec<u16>) {
         if let Ok(mut slot) = self.live_voice_ports.write() {
             *slot = ports.into_iter().filter(|p| *p > 0).collect();

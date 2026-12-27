@@ -381,7 +381,7 @@ pub enum CacheRequestMode {
     DrawText,
 }
 
-/// 共享方言能力缓存的五维隔离键（规划 §4.1 B2 闭环）。
+/// 共享方言能力缓存的五维隔离键（docs/developer/safety/ai-providers.md §4.11）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DialectCacheKey {
     pub protocol: ProviderProtocolFamily,

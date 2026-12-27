@@ -276,7 +276,7 @@ pub struct FallbackSlotRef {
     pub provider_id: String,
     pub model_id: String,
     pub expected_binding_scope: CredentialBindingScope,
-    /// 本机模型（`LocalGateway`）配置云端备用时，须经用户显式确认外发范围方允许落库（§5.1）。
+    /// 本机模型（`LocalGateway`）配置云端备用时，须经用户显式确认外发范围方允许落库（docs/developer/safety/ai-providers.md §4.14）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub cloud_egress_confirmed: bool,
 }

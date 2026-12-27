@@ -1,4 +1,4 @@
-//! 慢 AI 通道有界许可池与可取消任务登记表（规划 §4.3，断言 A10 / A12 核心）。
+//! 慢 AI 通道有界许可池与可取消任务登记表（docs/developer/safety/ai-providers.md §4.14，断言 A10 / A12 核心）。
 //!
 //! 五条硬约束：
 //! 1. 按操作类型拆分独立非阻塞有界许可（`draw_ai_image = 1`、`draw_ai_text = 2`、`provider_admin_probe = 2`），

@@ -8,7 +8,7 @@
 - **按槽位授权**。画板按 `draw_image`、`draw_text` 分别判定，改图复用图像槽。未绑定返回 `409 draw_ai_not_configured`，不外发。桌面主窗口在账本管理账号、测试连接和绑定模型。已鉴权网页与配对手机可读取就绪度、生成、解析与改图。
 - **密钥、防静默付费重绘与外发内容**：
   - 密钥只取 `ai.provider.<id>.api_key`，可与其他用途槽位共用同一供应商凭据，并在发网前按 §4.14 实时核验 `CredentialBindingScope`。
-  - 密钥均不进 `settings.json`、接口与过程记录。
+  - 密钥不进 `settings.json`、画板接口与过程记录。桌面专用查看入口见 §4.14。
   - 生图只发用户写的描述加预设约束；浮条一句话输入先走本地规则（不联网），未命中且`draw_text` 就绪 时仅将指令文字与选区最小摘要（是否位图、当前毫米宽高、是否表面通用材料，不含图片或画布数据）发给 `ai-parse-instruction`（事先不弹窗确认，按文本模型计费；**仅显式返回 `{"route":"semantic_edit"}` 才路由语义重绘，任何空输出、思考截断、HTTP 200 内嵌错误、坏 JSON 或越界动作一律 502 `draw_ai_invalid_output` 中止提示，绝不静默升级为付费发图重绘**）；
   - 改图（`ai-edit`）另发选中图片的灰度 PNG，前端按供应商、协议、源站及租户路径确认外发与计费（`moss.draw.aiEditConsent.v2`），必传 `expected_target` 由后端复核防切换期间错发。
   - 过程记录对 `ai-parse-instruction` 只记指令字符数与解析动作类型，对 `ai-generate` / `ai-edit` 只记字节数，非 2xx 摘要记录仅附白名单 `error_code`，均不记提示词、指令原文、上游正文与图片。
@@ -22,21 +22,23 @@
 ### 4.14 统一模型供应商账本安全边界（第 6B 批，2026-12-21）
 
 - **调试模型测试（n262）**。整链定价和执行共用一份配置快照。离线合成断连即取消。云端识别默认槽和点名候选均在构造调试目标时脱敏显示名，费用拒绝、成功与失败响应都不回显原始敏感名称。识别对比逐条核对开跑时的供应商与模型，变化即停。归档命令行只保留白名单值，路径统一替换成 `<path>`。
-- **三态生命周期与事务**。
+- **职责与授权**。MOSS 只做模型客户端，不提供反向代理、网页登录抓包、Cookie 登录、多账号轮询、跨设备密钥云同步或内置充值计费。绑定或填密钥不得开启视觉、联网搜索、语音 Jev 或加工反馈。主备的工具调用与原生联网搜索都须经过 `Turn::wait_release`。账本不得接触设备层或放宽 CORS。新增账本请求 DTO 用 `#[serde(deny_unknown_fields)]`，单项写入限制见[接口契约 §3.2c](../api-contracts/ai-providers.md)。
+- **三态生命周期与事务（断言 A03 / A05）**。
   - SQLite v28 精确迁移旧槽位为 `{"mode":"unbound"}` 并删除导入回执表，账本内部版本仍为 1。
   - 元数据、供应商、8 个槽位与 `app_secrets` 中的凭据和范围在同一 `BEGIN IMMEDIATE` 事务提交。
-  - 锁序为 ① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`。
+  - 锁序为 ① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`。网络和热同步在释放全部存储锁后执行。注入写失败或崩溃后重启，不得出现半提交、旧配置配新密钥或从损坏账本回退旧供应商。
   - 未初始化为 `Uninitialized`，完整启用为 `RegistryActive`，残留孤儿密钥、缺行、损坏或悬空引用判为 `CorruptedOrInconsistent` 并阻断外发。`Unbound` 是槽位值，不使用旧密钥。
-- **启动迁移与清理**。
+- **启动迁移与清理（断言 A04）**。
   - 桌面、无桌面 `moss-host` 与 Android 统一在 `HostApplication::init_with_runtime_dir` 调用 `auto_migrate_legacy_to_registry`。
   - 仅 `Uninitialized` 且有可迁移配置时先原子备份 `settings.json.pre-registry-bak`（不覆盖已有备份），再单事务迁入供应商并绑定可用槽位，跳过 `local_*` 与 Colab。
   - 仅旧设置中已启用画板 AI 时绑定画板槽，否则只迁供应商。
-  - 迁移失败只记脱敏 warn，保持未初始化供下次启动重试。
+  - 备份失败不写库，成功后不重复迁移。迁移失败只记脱敏 warn，保持未初始化供下次启动重试。
   - `POST /api/ai/providers/cleanup-legacy` 仅保留一版，请求体只含 `{ expected_registry_revision }`。
   - 后端删除全部命中白名单的旧模型键（含精确名 `voice.tts.key_origin` 及其档案后缀键），跳过账本、Colab、插件和设备凭据，返回 `deleted_secret_names`、`registry_revision` 和 `voice_sync`，移除 `skipped_referenced_names`。
   - 6C 连同 `moss-voice` 旧设置类型和 `legacy_projection_parity` 一并删除。
 - **发网前实时范围核验与动态自环保护（断言 A01 / A02）**：
-  - 修改供应商协议或源站/租户路径时写门禁拒绝沿用旧密钥；每次发网前基于最终有效请求 URL 实时重算 `CredentialBindingScope` 并与供应商记录、槽位预期范围以及 `app_secrets` 绑定的范围指纹逐项比对（即便 `key_requirement=optional` 的本机网关若存有密钥亦须核验），任何失配立即 0 次外发；画板生图/改图/文本/百炼异步的每个真实发送点（含任务轮询）发送前再按最终 URL 重算范围并与已核验范围比对，失配或指向 MOSS 自身端口即拒发。
+  - 修改供应商协议或源站/租户路径时写门禁拒绝沿用旧密钥；业务请求须核对供应商启用态，每次发网前基于最终有效请求 URL 实时重算 `CredentialBindingScope` 并与供应商记录、槽位预期范围以及 `app_secrets` 绑定的范围指纹逐项比对（即便 `key_requirement=optional` 的本机网关若存有密钥亦须核验），任何失配立即 0 次外发；画板生图/改图/文本/百炼异步的每个真实发送点（含任务轮询）发送前再按最终 URL 重算范围并与已核验范围比对，失配或指向 MOSS 自身端口即拒发。
+  - 免密须同时满足 `Optional` 和[对应协议的地址策略](../../../crates/laser-runtime/src/provider_registry/verify.rs)（`is_anonymous_access_allowed`）。本机网关仅限回环，不能把范围失配当作免密。修改旧设置不能恢复已撤销配置；单机账本不防已取得系统账号及数据库任意读写权限的攻击者。
   - 回环请求统一允许 `127.0.0.1` / `localhost` / `[::1]`（遇 `localhost` 先 DNS 核验全回环并 `.resolve_to_addrs` 锁定 + `.no_proxy()` + 禁重定向），实时拦截指向 MOSS 自身 HTTP 与语音端口的请求，账本中凡指向回环地址的供应商（无论 `local_gateway` 还是其他协议族）返回的同源媒体下载链接均仅放行静态前缀白名单（`/files/`、`/images/`、`/outputs/`、`/v1/files/` 且无 `..`）。
 - **查看完整密钥只走一个桌面接口（2026-12-24 用户确认，n249 / r133）**：
   - `POST /api/ai/providers/{id}/key/reveal` 是供应商明文密钥唯一的读取出口，仅 `CallerContext::Desktop` 可用，响应 `no-store`，随 `/api/ai/providers*` 前缀整条排除 `ProcessTrace`，不写日志。
@@ -46,21 +48,21 @@
   - 收进托盘由 Rust 发 Tauri 事件，前端用 `windowHidden.js::listenWindowHidden` 监听；监听注册不上时不向后端请求明文，并提示原因。新建供应商时换到别的源站，已填的密钥同样清空。
   - 回归测试：`key_reveal_is_desktop_only_no_store_and_never_leaks_elsewhere`、`frontend/tests/{ai-provider-list,ai-source-switch,ai-config-honesty,draw-ai-generate}.browser.mjs`。
 - **地址改过要重新确认（n249 / r133）**：供应商换到别的源站后，只有「使用这个模型」能让槽位认下新地址；改音色、出图方式、改图模型或备用模型时发现地址已变，前端不发请求并提示先确认（后端同样拒绝旧范围）。备用供应商的地址变了，原来的出网许可不沿用，要单独点「重新确认备用」，换主模型时清掉备用并说明。回归测试：`frontend/tests/ai-source-switch.browser.mjs`、`frontend/tests/aiProviders.test.mjs`。
-- **桌面独占、零留痕与画板防静默漂移（断言 A04 / A06）**：
+- **桌面独占、零留痕与画板防静默漂移（断言 A06）**：
   - 全部 `/api/ai/providers*` 与 `/api/ai/slots*` 路由仅放行 `CallerContext::Desktop` 且在鉴权前按前缀整条排除 `ProcessTrace`；
   - 本机 AI 调试入口（§4.6）绝不经 `dispatch_json(..., Desktop)` 借用桌面身份调用通用路由，而是仅经 `ApiService::run_trusted_ai_slot_test` 窄进程内方法执行单槽测速（只接收 `slot`、`provider_id`、`model_id` 与取消信号，并由宿主先过令牌、配额、互斥与激光忙碌门禁），对外 HTTP `/api/ai/providers*` 与 `/api/ai/slots*` 仍只认 `CallerContext::Desktop`（`ai_providers_and_slots_http_routes_remain_desktop_only` 守卫）；
   - 画板 `draw_text` 停用或失效时禁止穿透至付费改图；`RegistryRef` 改图强制校验 `expected_target`（漂移 409 且 0 次上传，前端刷新重弹确认）；Jev 状态不返回密钥或掩码。
   - 旧 `POST /api/jev/reveal` 已于 2026-12-20 整体下线；供应商密钥的查看入口见上文“查看完整密钥只走一个桌面接口”，其他密钥仍只进不出。
   - **脱敏 `key_hint` 例外（2026-12-22 用户确认，n242 / r123）**：为支持原地换密钥辨识当前账号，`RegistryProviderView` 仅在桌面独占的 `/api/ai/providers*` 响应中返回后端实时计算的只读脱敏摘要 `key_hint`（绝不返回明文；长度 `<12` 字符恒返 `••••`，已知前缀白名单最长 ≤6 字符且强制 `head_len + 4 <= len / 2`、超半长退化只露末 4 位，豆包旧版 `APPID:Token` 绝不暴露开头数字 APPID；`GET /api/ai/readiness` 不包含 `key_hint`；读取 `app_secrets` 异常继续 fail-closed 向上传播）。
-- **多协议生图安全与慢 AI 急停隔离（PR-07 / PR-08 / PR-09，断言 A09 / A10 / A12）**：
+- **多协议生图安全与慢 AI 急停隔离（断言 A09 / A10 / A12）**：
   - Chat 多模态保留 OpenRouter 仅收内联图片禁令且默认关闭 Markdown 外链提取；`gemini_native` 仅经 `x-goog-api-key` 头鉴权（URL 永不含密钥）、强检 `model_id` 字符白名单防路径穿越、跳过 `part.thought == true` 中间图并按安全终止码拒收；
-  - 百炼异步按确切模型版本分流（`wan2.7-image*` 走异步 `image-generation/generation` 并在 PNG 编码前校验实际参考图 `240..=8000` 像素与 `1:8..=8:1` 比例；`z-image`/`z-image-*` 仅文生图且改图 0 次外发；文生图禁用于改图、未知 `wan*`/`flux*` 禁盲猜）、付费 POST 提交严格 ≤ 1 次（轮询超时或下载失败绝不重发或跨协议重试，断言 A09）且每轮复核 `output.task_id`；
-  - 全部慢 AI 路由在完成鉴权、有界非阻塞许可（`draw_ai_image=1` / `draw_ai_text=2` / `provider_admin_probe=2`）与取消句柄登记后**立即归还 HTTP `ConnPermit`**，由 `tokio::select!` 监听断连与停机信号（其中 `ai-generate` / `ai-edit` / `ai-parse-instruction` 另监听 `/api/draw/ai-cancel`，绑定 `caller + request_id + task_generation`，断言 A10），且忙锁仅在异步任务彻底退出 `Drop` 时释放，保证急停与控制通道零挤占（断言 A12）。
-- **语音 5 槽即时吊销、整轮切备账本与视觉单调代次门禁（PR-10 / PR-11 / PR-12，断言 A07 / A08 / A11）**：
+  - 百炼异步按确切模型版本分流（`wan2.7-image*` 走异步 `image-generation/generation` 并在 PNG 编码前校验实际参考图 `240..=8000` 像素与 `1:8..=8:1` 比例；`z-image`/`z-image-*` 仅文生图且改图 0 次外发；文生图禁用于改图、未知 `wan*`/`flux*` 禁盲猜）、付费 POST 提交严格 ≤ 1 次（轮询超时或下载失败绝不重发或跨协议重试，断言 A09）且每轮复核 `output.task_id`。仅在共享截止时间内查询原任务，按 `async_poll_interval` 退避；取消、失败、未知、过期、区域或 ID 不符、成功无图均中止并脱敏报错。
+  - 全部慢 AI 路由在完成鉴权、有界非阻塞许可（`draw_ai_image=1` / `draw_ai_text=2` / `provider_admin_probe=2`）与取消句柄登记后**立即归还 HTTP `ConnPermit`**，由 `tokio::select!` 监听断连与停机信号（其中 `ai-generate` / `ai-edit` / `ai-parse-instruction` 另监听 `/api/draw/ai-cancel`，绑定 `caller + request_id + task_generation`，断言 A10，旧取消迟到不得影响新任务），且忙锁仅在异步任务彻底退出 `Drop` 时释放，不得挤占控制和急停通道。慢请求期间用真实回环 TCP 并发验证控制与急停仍按时响应（断言 A12）。
+- **语音 5 槽即时吊销、整轮切备账本与视觉单调代次门禁（断言 A07 / A08 / A11）**：
   - 语音 5 槽（`voice_llm` / `voice_vision` / `voice_tts` / `voice_asr` / `voice_jev`）遵循「Colab / 本地 / 克隆优先 → 统一账本（异常即阻断外发）」优先级，停用供应商或删键后锁外经 `RegistrySyncNotifier` 立即向运行中 `VoiceServer` 注入 `RevokedLlm` / `RevokedAsr` / `RevokedTts`，确保下一轮 0 次使用旧凭据（“本地优先”按运行中的服务实际在用的合成与识别判断：所选本地模型在服务运行中才装好、服务仍用着云端时，照样立即热换或吊销）；
   - `draw_image` / `voice_tts` / `voice_asr` 统一按 `is_token_plan_host` 与 `sk-sp-` 禁用套餐凭据（读取密钥异常向上传播不吞错）；`voice_asr` 在保存与运行时对 `dashscope` 与百炼官方域名及 `*-realtime*`/`*-filetrans*` 模型 fail-closed 拒发（0 次错误录音外发）；
   - `DashscopeTts` 回落音频下载复用 `moss_ai_protocol::ssrf` 按下载 URL 自身来源校验 DNS 全量解析 IP（同源回环仅放行静态白名单路径，且绝不因回环 TTS 端点放行外部域名解析到回环 IP，已播 PCM 后不重播尾帧音频链接）；`OpenAiVision` 混合错误响应（`trusted_for_capability_probe = false`）在探针与实际留图入口均不写 `Supports`、不触发后台留图（n240）。
-  - 单层 `fallback` 仅开放 `voice_llm` 与 `draw_text`（本机网关切云端须显式勾选 `cloud_egress_confirmed`、Colab 接管不叠加二层），语音 `TurnFailoverLedger` 保证收到 HTTP 4xx 含错误体读超时（`FailureStage::ErrorBodyRead`，断言 A07）、首轮已执行工具（断言 A08）、已吐首字、已发原生联网搜索、含图轮次或已切一次后整轮永久禁切备，`draw_text` 主备严格共享 2 次总请求上限与单次截止预算。
+  - 单层 `fallback` 仅开放 `voice_llm` 与 `draw_text`（本机网关切云端须显式勾选 `cloud_egress_confirmed`、Colab 接管不叠加二层），语音 `TurnFailoverLedger` 保证收到 HTTP 4xx 含错误体读超时（`FailureStage::ErrorBodyRead`，断言 A07）、首轮已执行工具（断言 A08）、已发任意文本、思考或工具增量、已发原生联网搜索、含图轮次、已取消或被替代、已切一次后整轮永久禁切备和重放，`draw_text` 主备严格共享 2 次总请求上限与单次截止预算。
   - `VisionAuthTracker` 维护跨「视觉目标 / 对话目标 / 范围与密钥代次 / 总开关与留图开关」四维单调递增的 `vision_auth_generation`（即使 `A → B → A` 切回也不重用旧代次），并在写入 `VisionPhotos`、会话消费与发往 LLM 前历史门禁三点强制复核，阻断旧代次照片回写或泄漏至新供应商（断言 A11），`DialogVisionProbeCache` 同步纳入 `(origin_kind, url, model, binding_scope, credential_fingerprint)`（统一由实际密钥单向指纹计算，避免不同账本供应商 `key_revision=1` 撞号）防跨账号缓存串用。
 - **Jev 决策槽位协议准入、源站级密钥隔离与零授权红线（n238，2026-12-21）**：
   - 统一供应商账本中 `laser_feedback` 与 `voice_jev` 两个决策槽位允许绑定 `local_gateway`、`openrouter`、`typesafe` 三种协议；其余 6 个非决策槽位（`draw_image`、`draw_text`、`voice_llm`、`voice_vision`、`voice_tts`、`voice_asr`）以及画板生图/改图/指令解析显式拒绝 `typesafe`。

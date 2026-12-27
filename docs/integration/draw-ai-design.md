@@ -4,7 +4,7 @@
 
 > 备注：本设计仅作用于画布素材生成与编辑，不触碰发送链路；任何出光与运动仍须经现有预览、材料安全检查与 `confirm_send` 门禁。
 >
-> **2026-12-21 第 6B 批统一供应商账本扩展（以 `api-contracts.md` §3.2c / `safety.md` §4.11～§4.14 与 [`model-provider-registry-plan.md`](model-provider-registry-plan.md) 为准）**：画板只使用统一供应商账本（5 协议：`openrouter` / `openai_compat` / `local_gateway` / `gemini_native` / `dashscope`，密钥共享自 `ai.provider.<id>.api_key`，`draw_image` / `draw_text` 独立绑槽且仅 `draw_text` 支持单层备用槽）；慢 AI 通道改为有界并发（生图/改图 `image=1`、文本解析 `text=2`、测连/列模型 `probe=2`）并支持 `POST /api/draw/ai-cancel` 主动中断（后端释放 `ConnPermit` 后在独立 Tokio 运行时执行）。
+> **2026-12-21 第 6B 批统一供应商账本扩展（以 [账本契约 §3.2c](../developer/api-contracts/ai-providers.md) 与 [AI 安全规范 §4.11、§4.14](../developer/safety/ai-providers.md) 为准）**：画板只使用统一供应商账本（5 协议：`openrouter` / `openai_compat` / `local_gateway` / `gemini_native` / `dashscope`，密钥共享自 `ai.provider.<id>.api_key`，`draw_image` / `draw_text` 独立绑槽且仅 `draw_text` 支持单层备用槽）；慢 AI 通道改为有界并发（生图/改图 `image=1`、文本解析 `text=2`、测连/列模型 `probe=2`）并支持 `POST /api/draw/ai-cancel` 主动中断（后端释放 `ConnPermit` 后在独立 Tokio 运行时执行）。
 
 > `GET /api/draw/ai-settings` 仅返回 `{ can_edit, draw_image, draw_edit, draw_text, registry_revision }`。配置入口和协议以 r122 为准。
 
@@ -59,7 +59,7 @@
 | 加粗 / 变细、补断线、去毛刺 | `laser-core` 已依赖 `imageproc 0.25`：`morphology::{dilate, erode, open, close}`（L2 范数即圆形结构元） |
 | 去杂点、孤岛统计 | `imageproc::region_labelling::connected_components`（`card_reader.rs` 已在用） |
 | 加切割外框 | 不引入多边形偏置库：按外扩距离把前景 `dilate`（或 `distance_transform` 后取阈值），再用 `trace_binary` 取最外层轮廓、`simplify_closed` 简化，天然闭合 |
-| 镂空掉块提示 | `trace_binary` 已返回 `is_hole` 与 `parent` / `child`，可直接数出“切下来会掉的内部块”（实现用等价的“不接触边缘的白色 4 连通块”计数，免受描摹像素上限约束，见 DA-03b） |
+| 镂空掉块提示 | `trace_binary` 已返回 `is_hole` 与 `parent` / `child`，可直接数出“切下来会掉的内部块”（实现用等价的“不接触边缘的白色 4 连通块”计数，免受描摹像素上限约束，见 `craft_post::count_dropouts`） |
 | 线稿 / 中心线排序 | `laser_core::path_opt` 现有空程优化 |
 | 位图抖动、中间调 | 预览链路已做（`dither` / `jarvis`、`midtone_gamma`），`craft_post` 不重复做 |
 | 落 SVG 到画布 | `useDrawBoardIO.js` 的 `handleImportSvgFile`：拆出 `insertSvgText(svgText, name)`，导入文件与 AI 生成共用 |
@@ -69,8 +69,8 @@
 
 **GitHub / 社区做法（学习思路，按需移植，不直接加依赖）：**
 
-- [LingDong-/skeleton-tracing](https://github.com/LingDong-/skeleton-tracing)（MIT，含 Rust 实现，2022 年后未更新）：先 Zhang-Suen 细化，再分治递归把骨架追踪成折线。`imageproc` 没有细化算法，DA-13 按它移植细化与追踪两步。
-- [KDRAW](https://pypi.org/project/kdraw/)：把骨架看成“端点—交叉点”图，剪掉短毛刺再排序路径。DA-13 学它的**剪毛刺**，否则中心线会带大量小枝杈、雕出来全是碎线；排序用仓库现有 `path_opt`。
+- [LingDong-/skeleton-tracing](https://github.com/LingDong-/skeleton-tracing)（MIT，含 Rust 实现，2022 年后未更新）：先 Zhang-Suen 细化，再分治递归把骨架追踪成折线。`imageproc` 没有细化算法，`craft_post::centerline` 参考细化思路自写，再按端点和分叉点追踪。
+- [KDRAW](https://pypi.org/project/kdraw/)：把骨架看成“端点—交叉点”图，剪掉短毛刺再排序路径。中心线提取学它的**剪毛刺**，否则中心线会带大量小枝杈、雕出来全是碎线；排序用仓库现有 `path_opt`。
 - [inkscape-centerline-trace](https://github.com/fablabnbg/inkscape-centerline-trace)：自动挑阈值再提中心线，印证“阈值可在本地重调”（§2.2）的思路。
 - [Rayforge](https://pypi.org/project/rayforge/)：AI 只让 OpenAI 兼容模型直出 SVG 工件，印证 `simple_svg` 是最便宜、最稳的一条路。
 - [Sawmill Creek 讨论](https://sawmillcreek.org/threads/seeking-technical-feedback-true-centerline-tracing-algorithm-for-the-double-line-problem.317811/)：成熟软件的中心线描图也不理想，因此中心线保持“可选”，位图直刻始终是兜底。
@@ -151,7 +151,9 @@
 - **长请求与急停优先**。生图和改图共享一个许可，满额返回 `409 draw_ai_busy`。取消时中断后台等待，提示上游已受理的任务可能仍计费。慢请求不得占用急停连接。
 - **失败不破坏画布**：任何模型超时、额度不足或格式异常时保持原画布元素不变，给出简明中文提示，不写撤销快照。
 
-**新路由登记清单**（每个新路由都要逐项落实，DA-04 / DA-08 / DA-11 各自检查）：
+真模型联调要用真实密钥、会产生费用，**每次先征得用户同意**；没联调前结果状态写 `unverified`。
+
+**新路由登记清单**（每个新路由都要逐项落实）：
 
 | 登记点 | 要做什么 |
 | --- | --- |
@@ -178,110 +180,3 @@
 2. **局域网与手机可以调用**生图、改图与本地微调（包括局域网只读模式，因为不改设置）；单并发与超时限制照常。
 3. **落画布默认尺寸按 §2.6**：长边 50 mm、不超过幅面 80%、分辨率不够时提示。
 4. **一句话微调**可解析为 1～3 步确定性动作。解析报错直接中止，不能静默升级重绘。位图走语义重绘时在界面明示。
-
----
-
-## 3. 历史实施清单（按阶段小步定锚）
-
-标记：`[ ]` 未开始　`[~]` 进行中　`[x]` 完成　`[!]` 阻塞　`[-]` 不做。每一步都能单独验证；涉及新路由的步骤都要过 §2.5「新路由登记清单」。
-
-### 阶段 0：前置对齐与强类型契约
-- [x] **DA-01 补充技术书修订记录**（2026-12-13）
-  - 做：在 [融合技术书修订记录](revisions/fusion-technical-spec.md) 顶部追加 r113（方案 A 交互决策与本文链接）。
-  - 检查：不覆盖其他会话条目，`node scripts/check-repo-hygiene.mjs` 通过。
-- [x] **DA-02 在 `laser-contracts` 定义强类型契约**（2026-12-13）
-  - 做：新增 `crates/laser-contracts/src/draw_ai.rs`：`CraftStylePreset`（含 `default_layer` / `channel` / `is_binary`）、`DrawLayerTarget`、`DrawAiProviderKind`（仅 `openrouter`）、`DrawAiSettings`（默认关闭、未知字段拒绝、地址与模型名校验）、`DrawAiSettingsStatus`、`LocalEditAction`（只含需后端算的位图动作，含本地重调 `reprocess`；缩放、描边宽度、换图层留在前端）、`DrawLocalOpRequest/Result`、`DrawAiGenerateRequest`、`DrawAiEditRequest`、`DrawAiGenerateResult` + `DrawAiOutput`（`bitmap` / `svg`）、`CraftPostStats`、`DrawAiErrorCode`（字符串与 HTTP 状态固定）、上限常量与 `draw_ai_target_long_side_mm`；`api-contracts.md` §3.2b 写草案。
-  - 检查：`cargo test -p laser-contracts`（含 `type_boundary`）通过，draw_ai 单测 13 个；clippy 零警告。
-  - 备注：默认模型名未写死，DA-07 / DA-09a 用 OpenRouter 的图片模型列表接口给出可选项后再定默认值。
-- [x] **DA-02b 核实协议（只读调研）**（2026-12-13）
-  - 做：OpenRouter Images API 已对照官方 API 参考核实并写入 §1.5。
-
-### 阶段 1：画板底部选中浮条 + 本地确定性微调（零外部模型依赖）
-- [x] **DA-03a `craft_post.rs` 基础清理**（2026-12-13）
-  - 做：新增 `crates/laser-core/src/craft_post.rs`：
-    - `decode_limited`：只认 PNG / JPEG / WebP，先读头部、长边超 4096 直接拒绝，透明处按白色合成（复用 `image_job::flatten_on_white`）。
-    - `clean(gray, CleanOptions)`：裁白边 → 重采样 → （二值预设）二值化 → 去黑色小孤岛并填白色小针孔，返回处理后图、实际阈值与去杂点面积、是否裁边、分辨率是否不够、`CraftPostStats`。非二值预设（木刻、写实）只裁边和重采样，保留灰阶。
-    - 复用 `image::{otsu_threshold, threshold, resize_area, crop}` 与 `imageproc::region_labelling::connected_components`；黑色按 8 连通、白色按 4 连通，接触图片边缘的白色是背景，不当针孔填。
-  - 取舍：
-    - 裁白边只忽略不超过 4 像素的孤立小点，防止单个噪点撑大边界，又不会把“字母 i 的点”这类真实小细节裁掉；大图先缩到 1024 再找边界，四周留长边 2%（至少 2 像素）白边。
-    - 重采样只缩不放：长边取“落画布长边 × 每毫米像素数 × 2”，封顶 2048；原图不够时标 `low_resolution`，由界面提示。
-    - 默认去杂点面积按 0.2 mm² 换算成像素（至少 2 像素）；`reprocess` 可传入阈值与面积覆盖默认值。
-  - 检查：`craft_post` 单测 18 个（空白 / 米白底 / 全黑 / 角落噪点 / 远处小细节 / 针孔 / 环内大白洞 / 手动阈值 / 缩放与封顶 / 分辨率不足 / 灰阶保留 / 大图缩小检测 / 斜角连通 / 确定性 / 解码格式与超限）；clippy 零警告（含 Windows 目标），`type_boundary` 通过。
-- [x] **DA-03b `craft_post.rs` 形态学与切割框**（2026-12-13 完成）
-  - 做：在 `craft_post.rs` 新增：
-    - `morph(gray, MorphOp, radius_px)`：加粗 / 变细 / 补断线，半径 1～20 像素，欧氏距离（转角是圆的）。输入先按中灰分界当二值图读；`imageproc` 以白为前景，所以黑色加粗 = 白色 `erode`、变细 = `dilate`、补断线 = `open`。变细后整条消失的原有线条计入 `removed_island_count`，全部消失返回 `NothingLeft`。
-    - `count_dropouts`：沿剪影切割时会掉出来的内部块数 = 不接触边缘的白色 4 连通块，与 `trace_binary` 的 `is_hole` 一一对应（单测交叉核对），但不受描摹 400 万像素上限约束（2048×2048 输出会超）。`clean` 的二值结果同时带上该数。
-    - `cut_frame(gray, CutFrameOptions)`：内容（≤ 245 灰度）用 `resize_darkest` 保守缩到工作栅格（含余量长边 ≤ 1024），`euclidean_squared_distance_transform` 外扩 `offset_mm`，`trace_binary` 只取顶层外轮廓（内部镂空不切），超过 800 节点均匀抽稀；路径单位 mm、以元素左上角为原点，宽高分别换算，兼容非等比拉伸。内容离得比两倍外扩还远时分成多块，返回 `piece_count`。
-    - 挂孔：放在内容最高一行里离水平中心最近的像素正上方（DA-04 起改为优先挂在面积最大的一块上，见 DA-04）；孔边离内容 ≥ max(外扩, 1 mm)，挂耳圆壁厚 ≥ max(外扩, 1.5 mm)，且必与外扩区域相连，不会多出一块；挂孔圆作为最后一条闭合路径。
-  - 取舍：加粗时内容离边缘不足半径就四周等量补白边（`pad_px`），不截断；DA-04 返回新宽高，前端按新旧像素比例放大元素并保持中心不动。外框不用多边形偏置库，栅格误差约一个工作像素。
-  - 检查：`craft_post` 单测共 30 个，新增 12 个（字母 O / 8 / C 掉块数与 `is_hole` 一致、加粗半径与补边、变细丢细线与全消失、补断线不变粗、参数与空白拦截、灰度输入二值化、圆环外框闭合包住全部内容且半径误差 < 0.3 mm、挂孔位置与壁厚、远近两块分块、非等比拉伸、大外扩工作栅格与节点预算）；clippy 零警告（含 Windows 目标），`type_boundary` 通过。
-- [x] **DA-04 后端本地微调路由 `POST /api/draw/local-op`**（2026-12-13 完成）
-  - 做：新增 `crates/laser-api/src/draw_ai.rs`（`handle_local_op` / `run_local_op`），六个动作全部接通：`denoise`（新增 `craft_post::denoise`，尺寸不变、不裁边）、`thicken` / `thin` / `close_gaps`、`add_cut_frame`、`reprocess`（重跑 `clean`）。图片只收 `data:image/...;base64,`，先按编码长度和解码字节挡 20 MiB，再走 `decode_limited`；结果编码成黑白 PNG 数据 URL。契约 `DrawLocalOpRequest` 加 `raster_px_per_mm?`（默认 10，供 `reprocess` 重采样）与 `validate()`。
-  - §2.5 登记清单：`routes/workflow.rs` 分发；`routes.rs` `pre_parsed_limit` 按 20 MiB 档；`access.rs` 不进写入名单（局域网与配对手机可调，单测覆盖）；`process_trace.rs` 加中文标签并进 `SUMMARY_ONLY_ROUTES`，请求与响应只记字节数、不另存图片；`api-contracts.md` 路由总表、请求体上限与 §3.2b 改为正式契约。
-  - 取舍：
-    - 失败沿用全站 `{success:false, result, detail:{error_code}}`，不另起 `{code, message}` 格式；状态码由 `DrawAiErrorCode::http_status` 决定。
-    - 输入不是纯黑白时（例如用户对写实图点了加粗），先按中灰分界转黑白并在 `warnings` 提示，不拒绝。
-    - 切割框动作的 `stats` 全为 0，分块数放 `warnings`，不为此扩契约字段。
-    - 挂孔改为优先挂在面积最大的一块上：写路由测试时发现，角落一个离主体较远的杂点会单独成块，而它恰好是全图最高点，孔就挂到了杂点上。若大块上方的孔位离别的内容太近，退回全图最高点（那里上方一定没有内容），孔边离内容的保证不变。
-    - 本动作在 HTTP 处理线程同步执行；2048 像素以内的形态学 / 距离变换是亚秒级，不占急停通道（`server.rs` 每个连接一个线程，回环连接另有预留名额，急停在自己的连接上处理）。
-  - 检查：路由单测 5 个（三种位图动作与统计、灰度输入提示与重调低分辨率提示、切割框闭合 mm 路径与局域网放行与分块提示、8 类非法输入的状态码与错误码、过程记录只有字节数不含图片正文）；`craft_post` 单测 32 个（新增去杂点、挂孔挂大块与被挡回退）；契约单测新增请求校验。
-- [x] **DA-05a 撤销方案实测（小验证，先于浮条）**（2026-12-13 完成，结论见 §1.6）
-  - 做：在 `DrawPage.jsx` 试 `updateScene` 带 `captureUpdate: CaptureUpdateAction.IMMEDIATELY`，确认 Cmd/Ctrl+Z 能找回元素；图层归属另存快照；按 §1.6 实现“之后又改了画布就作废”。原生撤销不可用时退回全量外部快照，并更新本文 §1.6。
-  - 检查：浏览器测试覆盖“AI 改动 → 撤回 → 元素与图层逐项一致”“AI 改动 → 再画一笔 → 撤回按钮失效”。
-- [x] **DA-05b 底部选中浮条 `DrawSelectionAiBar.jsx`（3 个按钮）**（2026-12-13 完成）
-  - 实现：纯逻辑 `frontend/src/drawAiEdit.js`（选中判断、mm 换算、外框落画布、补边几何、撤回快照与作废），动作 `components/draw/useDrawSelectionAiEdit.js`，界面 `components/draw/DrawSelectionAiBar.jsx`。矢量加外框时先用 `exportToBlob` 按画布外观导出白底 PNG（包围盒由 `getCommonBounds` 给出，已含旋转），位图直接送原图、外框按元素旋转换回画布坐标；外框默认外扩 2 mm，进切割层，原来没分层时画布上所有未归层图形一并进各自默认的雕刻层（审查后修订：最初只放原图形，别的图形会变成“未归层、不雕刻”）。
-  - 检查：前端单测 8 个、浏览器测试 `tests/draw-ai-bar.browser.mjs`（未选 / 多选 / 单选、矢量加粗与原生撤销、浮条撤回与作废、位图加粗请求与补边几何、外框落画布与分层及撤回）；原有画板浏览器测试全部通过。
-  - 做：复用 `selectedElementIds` 实现单选亮起、多选提示、未选隐藏；按钮只做 `加粗线条`、`去杂点`、`加切割外框` + 「撤回本次修改」；矢量前端直改，位图走 `/api/draw/local-op`。
-  - 检查：前端单测与浏览器测试覆盖单选 / 多选 / 未选切换、三个按钮各一次、撤回，且现有预览与发送不受影响（改后预览自动标过期）。
-- [-] **DA-05c 浮条补充按钮（可选，暂不做）**：按“界面先简单”的原则先不加；移图层已有图层面板，后端已支持 `thin`，以后有需要再加按钮。
-  - 做：`变细线条`、`移到雕刻层 / 切割层`（复用图层面板逻辑）；先确认画板已有对齐能力，`居中幅面` 已有就不做。
-  - 检查：同 DA-05b；位图点“移到切割层”时给出与图层面板一致的提示。
-- [x] **DA-06 阶段 1 收尾与定锚**（2026-12-13 完成：`frontend-behavior.md` 与 `CHANGELOG.md` 已同步，`--finish` 通过）
-  - 做：同步 `api-contracts.md`、`frontend-behavior.md` 与 `CHANGELOG.md`，跑 `node scripts/verify.mjs --finish`。
-
-### 阶段 2：顶栏「AI 生图」弹窗 + 6 工艺预设 + 模型配置
-§2.7 各项决定已确认，按其实现。
-
-- [x] **DA-07 配置与密钥存储**。现行配置见 §2.4 和[统一供应商账本](model-provider-registry-plan.md)。
-  - 检查持久化重启、配置文件和设置响应不含密钥、局域网和 MCP 桥不得改配置。
-- [x] **DA-08a 生图适配层：OpenRouter Images + `simple_svg`**（2026-12-13 完成）
-  - 实现：`POST /api/draw/ai-generate` 在 `draw_ai_cloud.rs`；`post_process` 按预设清理后，线稿 / 木刻 / 写实出位图（黑白预设附长边 ≤ 1024 的灰度原图供本地重调），剪影 / 印章用 `trace_binary` 描成 mm 单位的闭合 `evenodd` SVG（剪影落切割层、印章落雕刻层，矢量层不能放位图），`simple_svg` 取回复里的 `<svg>`。单并发用 `ApiService::draw_ai_busy`（离开作用域自动释放）；登记清单：分发、`pre_parsed_limit` 64 KiB、不进局域网写入名单、过程记录 `SUMMARY_ONLY_ROUTES`、契约文档。
-  - 检查完成：本机回环 HTTP 桩覆盖成功（校验请求体与 Bearer）、剪影描边与掉块提示、`simple_svg`、401 / 402 / 500 / 302 不跟随 / 只给 URL / 超大图、超时 504、并发 409 且其他路由 0.5 秒内照常响应、未配置、局域网可调用。
-  - 做：`laser-api/src/draw_ai.rs` 适配 OpenRouter：`POST /api/v1/images`（`n: 1`、`response_format: "b64_json"`）生图，`/api/v1/chat/completions` 直出 SVG；内置 6 类预设的正 / 负向提示词模板；返回图经 `craft_post` 清理并重采样，同时返回原图供本地重调（§2.2）；超时、单并发（409 `draw_ai_busy`）、错误脱敏；新增 `POST /api/draw/ai-generate` 并完成 §2.5 登记清单。
-  - 检查：本地 mock HTTP 桩覆盖成功、超时、4xx / 5xx 脱敏、重定向不跟随、超大图拒绝；急停等路由在 AI 请求进行中仍即时响应。
-- [x] **DA-08b 国内双协议（OpenAI Images 兼容中转 + 阿里云百炼 DashScope Qwen-Image 同步）与一句话轻量模型确定性解析**（2026-12-15 完成，结果状态 `unverified`：未用真实密钥联调）
-  - 实现：独立无鉴权 SSRF 防护下载器（`no_proxy` + 禁重定向 + 禁私网/特殊段 IP + `resolve_to_addrs` 固定解析地址 + 共用 90 秒预算）、切换协议/源站防旧密钥泄露校验，以及 `POST /api/draw/ai-parse-instruction`（使用 `draw_text`，15 秒超时，最多 3 步确定性动作，r117 收紧为仅显式 `{"route":"semantic_edit"}` 才路由重绘，空输出/坏 JSON/越界一律 502 `draw_ai_invalid_output` 中止，过程记录只记指令字符数与动作类型）。
-  - 检查完成：回环桩覆盖 `openai_compat`（`b64_json` + URL 无鉴权下载 + multipart 改图 + SVG）、`dashscope`（源站规范化 + 同步多模态生图/改图 + 兼容文本）、SSRF 特殊 IP / 302 禁跳 / 20 MiB 截断 / 预算超时、切换协议时的密钥隔离与目标校验、`/api/draw/ai-parse-instruction` 复合动作与过程记录脱敏；前端单测与 `draw-ai-bar.browser.mjs` / `draw-ai-generate.browser.mjs` 浏览器实测全绿。
-- [x] **DA-09b 顶栏「AI 生图」弹窗**（2026-12-13 完成）
-  - 实现：`AiGenerateModal.jsx` + 纯逻辑 `drawAiGenerate.js`；落画布在 `DrawPage.jsx::placeAiResult`：位图按建议尺寸（1 mm = 4 单位）放在现有内容右侧，SVG 复用 `useDrawBoardIO.placeImportedVector`（导入 SVG 同一清洗链）；经浮条的 `commitWithUndo` 进原生撤销与「撤回本次修改（AI 生图）」。归层规则（审查后修订）：画布已分层时放进对应图层；没分层时只有切割结果要分层，并先把已有图形放进默认层；图片雕刻与矢量雕刻结果不强行分层（否则之后画的图形都会变成“未归层”）。原图只保存在弹窗里用于阈值滑块重调，不随元素存进画布（避免撑爆 `MAX_FILES_CHARS`）；关掉页面后要重调需重新生成。
-  - 检查完成：浏览器测试 `tests/draw-ai-generate.browser.mjs`（生成请求带幅面、滑块只调 `local-op`、空画布线稿进图片层且尺寸正确、剪影 SVG 进切割层、「再来一张」并排、撤回）。刷新后图片仍在由既有画布保存机制保证（位图为黑白 PNG，体积远低于上限）。
-  - 做：`DrawPage.jsx` 顶栏紧挨「导入 SVG/DXF」加按钮与 `AiGenerateModal.jsx`（6 预设卡 + 提示词 + 生成 1 张 / 「再来一张」并排比较 + 黑白阈值与去杂点滑块本地重调 + 取消 + 一键落画布）；按 §2.2 归入图层、按 §2.6 定尺寸并提示分辨率；落画布进撤销（§1.6）。
-  - 检查：浏览器测试覆盖未配置时进入模型设置页、mock 生图落画布、6 个预设各自落对图层、尺寸不超幅面、滑块重调不发网络请求、落画布后刷新页面图片仍在（未超 `MAX_FILES_CHARS`）、撤回。
-- [x] **DA-10 阶段 2 收尾与定锚**（2026-12-13 软件部分完成，结果状态 `unverified`：未用真实密钥联调）
-  - 检查完成：`every_image_preset_output_generates_gcode_through_draw_preview` 把 5 个图片预设的后处理产物送进 `/api/draw/preview`，剪影（切割）、印章（轮廓）走导入矢量链、位图走光栅链都能出 G-code，刀路落在建议尺寸内；`simple_svg` 的 SVG→矢量由前端「导入 SVG」测试覆盖。文档与 `CHANGELOG.md` 已同步。
-  - 做：每个预设的 mock 产物都走一遍 `/api/draw/preview` 能出 G-code（剪影、印章描出闭合轮廓，位图走光栅）；同步文档与 `CHANGELOG.md`，跑 `node scripts/verify.mjs --finish`。
-  - 真模型联调要用真实密钥、会产生费用，**每次先征得用户同意**；没联调前结果状态写 `unverified`。
-
-### 阶段 3：选中位图语义改图（B 路）+ 一句话输入 + 细线稿中心线
-- [x] **DA-11 后端语义改图路由 `POST /api/draw/ai-edit`**（2026-12-13 完成）
-  - 实现：`draw_ai_cloud.rs::handle_draw_ai_edit`。选中位图解码后转灰度 PNG（长边 ≤ 2048）作为 `input_references` 发给改图模型（`draw_image` 槽优先取 `extras.edit_model_id`），`aspect_ratio` 取 OpenRouter 枚举里最接近元素宽高比的一个；提示词要求“只改指令要求的部分、保持主体与构图”，并守住预设工艺约束。只接受落图片雕刻层的预设（不传按 `photo_engrave`），剪影 / 印章 / 几何标牌是矢量、不能走这条路。超大图在外发前拦下（413），失败只回错误、不回半成品，占用随请求结束释放。登记清单：分发、`pre_parsed_limit` 20 MiB、不进局域网写入名单、过程记录只记字节数、契约文档。
-  - 检查完成：回环桩校验 `input_references` 是 PNG 数据 URL、模型与比例正确、局域网可调；矢量预设 400；超大图 413 且未外发；上游 500 时 502 且不含结果、随后可再试。
-  - 做：在 `draw_ai.rs` 用 OpenRouter Images 的 `input_references`（选中图片转 data URL）做图生图；只接受位图；返回图经 `craft_post` 清理；完成 §2.5 登记清单。
-  - 检查：mock 桩覆盖成功、超大图拦截、失败时不返回半成品。
-- [x] **DA-12 前端 B 路原地替换 + 一句话输入框**（2026-12-13 完成；2026-12-15 r116 升级三段分流）
-  - 实现：浮条单选时提供输入框 `#draw-ai-bar-input`。本地规则（`drawAiEdit.js::parseDrawAiInstruction`）先命中常见短指令（加粗 / 变细 / 去杂点 / 外框 / 单步毫米尺寸 / 单步换层）；未命中且 `draw_text` 就绪 时先调 `POST /api/draw/ai-parse-instruction` 解析 1～3 步确定性动作并在单次原子 `commit()` 内执行（支持复合句如“缩到 80mm 宽并挪到切割层”，一次撤回还原尺寸与图层；解析接口报错直接提示失败，绝不静默发图重绘）；模型判定 `semantic_edit` 或未配文本模型时，仅对位图进入 `POST /api/draw/ai-edit`（矢量明确提示仅支持确定性操作）。第一次外发图片前按供应商、协议、规范化源站和已批准的服务路径前缀分别确认（`moss.draw.aiEditConsent.v2`），随请求带 `expected_target` 由后端复核目标及配置版本；完成后状态文案明示“已走云端语义重绘”，结果按宽高比放进原包围盒居中原位替换并进撤销。
-  - 检查完成：前端单测（规则命中与优先级、变细线宽、原位适配）；浏览器测试（“加粗一点”不调改图、矢量说语义指令被拦、第一次先确认且确认前不外发、原位替换几何、撤回、第二次不再询问）。
-  - 做：浮条加一句话输入框：本地关键词规则 → （可选）文本 LLM 受限枚举 `LocalEditAction` → 仍未命中且选中位图才走 B 路；B 路第一次上传前按 §2.5 弹确认；返回后按原包围盒原位替换并进撤销。
-  - 检查：浏览器测试验证“加粗一点”类指令走 A 路不调用 `ai-edit`、语义指令走 B 路、替换后位置 / 尺寸不变、撤回后元素与图层逐项一致。
-- [x] **DA-13 `craft_post.rs` 细线稿中心线骨架提取（消除双线陷阱）**（2026-12-13 完成）
-  - 实现：`craft_post::centerline`：Zhang-Suen 细化（按 skeleton-tracing 的思路自写，未引入依赖）→ 按交叉数（8 邻域 0→1 跳变次数）区分端点 / 线上 / 分叉，楼梯形斜线的拐角不会被误判为分叉 → 剪掉短于 0.6 mm、一端悬空一端接分叉的毛刺（KDRAW 思路，只剪一轮）→ 从端点 / 分叉点沿骨架走成折线、余下闭环单独成条 → Douglas-Peucker 简化（0.05 mm）、丢掉 0.3 mm 以下的碎段，总节点上限 40000。生成请求加 `centerline`（只对 `line_art`），结果是只描边的开放折线 SVG、落矢量雕刻层；弹窗线稿预设多一个“转成单线矢量”勾选。路径排序交给预览链路既有的空程优化，不在这里重复。
-  - 检查完成：粗横线 / 粗斜线 / L 形各出 1 条且沿中线、带毛刺仍 1 条、T 形 3 条、圆环 1 条闭环、空白与参数拦截；路由测试把 L 形线稿的中心线经 `/api/draw/preview` 出 G-code 且刀路落在建议尺寸内。
-  - 做：为 `line_art` 新增单线骨架提取：移植 skeleton-tracing 的 Zhang-Suen 细化与分治追踪（§1.7，MIT），学 KDRAW 剪掉短毛刺，再做节点简化、用 `path_opt` 排序；结果作为矢量落 `engrave` 层；`line_art` 预设在弹窗里多一个“转成单线矢量”选项。
-  - 检查：单测用合成细线图验证输出路径数为 1、带毛刺的线剪完仍为 1 条、节点数在预算内，且经 `/api/draw/preview` 正常出 G-code。
-- [x] **DA-14 阶段 3 收尾与交付验证**（2026-12-13 软件部分完成，结果状态 `unverified`：未用真实密钥联调、未实机出光）
-  - 收尾审查（2026-12-13，两个独立审查代理分别通读后端与前端，结论逐条复核后修复）：
-    - 后端：大图裁白边改用“区域最暗”缩小检测，细线不再被当成白边裁掉；纯黑白输入 Otsu 落到 0 / 255 时改用 191 分界，缩小后 1 像素细线不丢；补断线在内容贴边时补 `半径 + 1` 白边算完再裁回，不再把窄白边填黑；`simple_svg` 遇到弯引号的 `viewBox` 不再按字节切片崩溃，且只取第一段 `<svg>`；挂孔从最高格子的上边缘量起、去掉 1 像素宽限，另补一段竖颈保证低分辨率下挂耳不脱开；`target_long_side_mm` 上限 10000；密钥只收可见 ASCII；中心线遇到墨色过半的实心图直接拒绝；`local-op` 每个服务同时最多 4 个（409 `draw_ai_busy`）。
-    - 前端：AI 放 SVG 改为只建元素、经撤销入口一次写回（之前原生撤销会撤掉上一步）；切到分层时把已有图形放进默认层；撤回快照同时比较图层；阈值重调序号与置灰；外框导出倍数随尺寸收缩；一句话本地规则排除否定与复合句；AI 改图先查配置再问外发；请求回来重新取元素；裁剪 / 翻转图片限制；外框线宽高；取消文案；改图模型输入框。
-    - 已知限制（未改）：原生撤销撤掉新增元素后再重做，图层归属不会自动恢复；外扩距离按画布 1 mm = 4 单位算，成品若在「宽 / 高」里整体缩放，外扩距离随之等比变化。
-  - 文档与 `CHANGELOG.md` 已同步，`--finish` 通过。交付级验证（`--full --e2e` 与安装包）按 AGENTS.md 在阶段性发版时另跑。
-  - 做：同步文档与 `CHANGELOG.md`，跑 `node scripts/verify.mjs --finish`。
