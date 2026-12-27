@@ -166,6 +166,12 @@ export const CASES = [
     open: async (page) => { await page.locator("#settings-open-key-manager-btn").click(); },
   },
   {
+    name: "voice-device-allow", path: "/", kinds: ["desktop"], box: "#voice-device-allow-modal", close: "#voice-device-allow-close", after: "keep",
+    open: (page) => page.evaluate(() => window.dispatchEvent(new CustomEvent("moss:voice-builtin-status", {
+      detail: { status: { devices: [{ device_id: "aa:bb:01", status: "pending", name: "", model: "test-board", first_seen: 1, last_seen: Math.floor(Date.now() / 1000) }] } },
+    }))),
+  },
+  {
     name: "approval", path: "/", kinds: ["desktop"], approvals: () => [APPROVAL()], box: "#approval-card", close: "#approval-dismiss", after: "abandon",
     open: async (page) => { await page.locator('#approval-card input[type="checkbox"]').check(); },
   },
