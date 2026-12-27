@@ -345,7 +345,7 @@ html.is-phone .m-camera .m-camera-viewport {
   min-height: 230px;
 }
 
-html.is-phone .m-camera .m-camera-tab {
+html:is(.is-phone, .is-tablet) .m-camera .m-camera-tab {
   min-height: 44px;
   font-size: var(--m-fs-14);
 }
@@ -354,7 +354,7 @@ html.is-phone .m-camera .m-camera-tab svg {
   display: none;
 }
 
-html.is-phone .m-camera .m-camera-select {
+html:is(.is-phone, .is-tablet) .m-camera .m-camera-select {
   min-height: 44px;
   font-size: var(--m-fs-15);
 }
@@ -363,6 +363,6 @@ html.is-phone .m-camera .m-camera-toolbar {
   justify-content: center;
 }
 
-html.is-phone .m-camera .m-camera-toolbar .m-btn {
+html:is(.is-phone, .is-tablet) .m-camera .m-camera-toolbar .m-btn {
   min-height: 44px;
 }

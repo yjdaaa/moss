@@ -301,10 +301,10 @@ html:is(.is-phone, .is-tablet) .m-draw-status:has(#draw-board-overflow) #draw-st
 html:is(.is-phone, .is-tablet) .m-draw-board-handle { min-width: 44px; min-height: 44px; padding: 0 12px; font-size: var(--m-fs-13); }
 html:is(.is-phone, .is-tablet) .m-draw-board-lock { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 html:is(.is-phone, .is-tablet) .m-draw-board-resize {
-  right: -22px;
-  bottom: -22px;
-  width: 44px;
-  height: 44px;
+  right: -23px;
+  bottom: -23px;
+  width: 46px;
+  height: 46px;
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -364,4 +364,66 @@ html:is(.is-phone, .is-tablet) .m-draw-jog > div:first-child { grid-template-col
 #draw-return { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; min-height: 44px; }
 .m-shell.is-draw-active .float-dock-stack { bottom: 100px; }
 html.is-phone .m-shell.is-draw-active .float-dock-stack { bottom: calc(var(--m-h-tabs) + 190px); }
+html.is-tablet-portrait .m-shell.is-draw-active .float-dock-stack { bottom: calc(var(--m-h-tabs) + 132px); }
 html.is-phone-landscape .m-shell.is-draw-active .float-dock-stack { bottom: calc(124px + env(safe-area-inset-bottom, 0px)); }
+
+/* 竖放平板画板底栏：材料、工艺、尺寸与走边框/开刻合在一行，提示单行在下，为画布让出更大高度 */
+html.is-tablet-portrait .m-draw {
+  padding: 4px 16px 10px;
+  gap: 8px;
+}
+
+html.is-tablet-portrait .m-draw-bar {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "mat craft size actions"
+    "tip tip tip tip";
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 12px;
+}
+
+html.is-tablet-portrait #draw-dock-material {
+  grid-area: mat;
+  max-width: 168px;
+}
+
+html.is-tablet-portrait #draw-tab-craft-btn {
+  grid-area: craft;
+}
+
+html.is-tablet-portrait #draw-size {
+  grid-area: size;
+  justify-self: start;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+
+html.is-tablet-portrait .m-draw-actions {
+  grid-area: actions;
+  grid-column: auto;
+  justify-self: end;
+  width: auto;
+}
+
+html.is-tablet-portrait .m-draw-actions .m-btn-sec {
+  padding: 0 14px;
+}
+
+html.is-tablet-portrait .m-draw-actions .m-btn-pri {
+  flex: none;
+  padding: 0 18px;
+}
+
+html.is-tablet-portrait .m-draw-tip {
+  grid-area: tip;
+  justify-content: flex-start;
+  gap: 6px;
+  padding-left: 2px;
+}
+
+html.is-tablet-portrait .m-draw-tip:empty {
+  display: none;
+}

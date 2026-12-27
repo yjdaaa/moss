@@ -881,3 +881,215 @@ html.is-phone-landscape .m-make-btns {
   width: auto;
   flex: 0 0 46%;
 }
+
+/* ---------- 平板端：竖放预览放大（≥ 40%）+ 设置两列排组；横放右栏触控放大独立滚 ---------- */
+html.is-tablet .m-sheet-make .m-make-form .m-row {
+  min-height: 52px;
+}
+
+html.is-tablet .m-make-look {
+  height: 44px;
+  min-height: 44px;
+  min-width: 44px;
+}
+
+html.is-tablet .m-make-slab-stage.has-compare-modes {
+  padding: 66px 20px 18px;
+}
+
+html.is-tablet-landscape .m-make-cols {
+  grid-template-columns: minmax(0, 1fr) 428px;
+}
+
+html.is-tablet-landscape .m-make-art-box.m-make-cmp {
+  touch-action: pan-y;
+}
+
+html.is-tablet-landscape .m-make-cmp-handle {
+  touch-action: none;
+}
+
+@media (max-width: 1060px) {
+  html.is-tablet-landscape .m-make-cols {
+    grid-template-columns: minmax(0, 1fr) 412px;
+  }
+}
+
+html.is-tablet-portrait .m-sheet-make .m-sb {
+  min-height: 54px;
+  padding: 0 20px;
+}
+
+html.is-tablet-portrait .m-sheet-make .m-sf {
+  padding: 12px 20px;
+}
+
+html.is-tablet-portrait .m-make-cols {
+  display: grid;
+  grid-template-rows: minmax(260px, 44%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  overflow: hidden;
+  padding: 0 20px 14px;
+}
+
+html.is-tablet-portrait .m-make-pv,
+html.is-tablet-portrait .m-make-pv.has-compare-modes {
+  height: 100%;
+  min-height: 0;
+  border-radius: var(--m-r-big);
+}
+
+html.is-tablet-portrait .m-make-slab-stage {
+  padding: 18px;
+}
+
+html.is-tablet-portrait .m-make-slab-stage.has-compare-modes {
+  padding: 66px 18px 18px;
+}
+
+html.is-tablet-portrait .m-make-cmp-modes {
+  left: 12px;
+  top: 12px;
+  max-width: calc(100% - 136px);
+}
+
+html.is-tablet-portrait .m-make-cmp-knob {
+  width: 44px;
+  height: 44px;
+}
+
+html.is-tablet-portrait .m-make-cmp-knob svg {
+  width: 20px;
+  height: 20px;
+}
+
+html.is-tablet-portrait .m-make-look {
+  right: 12px;
+  top: 12px;
+  width: auto;
+  padding: 0 14px;
+}
+
+html.is-tablet-portrait .m-make-look-label {
+  display: inline;
+}
+
+html.is-tablet-portrait .m-make-form {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+  align-content: start;
+  align-items: start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 2px 12px;
+}
+
+html.is-tablet-portrait .m-make-form .m-group + .m-group {
+  margin-top: 0;
+}
+
+html.is-tablet-portrait .m-make-form > .m-group:not(:has(> .m-glabel)):not(:first-child) {
+  padding-top: 25px;
+}
+
+html.is-tablet-portrait .m-make-form .m-row {
+  padding-left: 14px;
+  padding-right: 14px;
+  gap: 10px;
+}
+
+html.is-tablet-portrait .m-make-form .m-stepper-sizer,
+html.is-tablet-portrait .m-make-form .m-stepper-val,
+html.is-tablet-portrait .m-make-form .m-stepper-input {
+  min-width: 50px;
+  padding: 0 8px;
+}
+
+html.is-tablet-portrait .m-make-form .m-seg-sm .m-seg-item {
+  padding: 0 11px;
+}
+
+@container (min-width: 581px) {
+  html.is-tablet-portrait .m-sheet-make[data-make-tool="image"] .m-make-form > .m-group:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+
+  html.is-tablet-portrait .m-sheet-make[data-make-tool="image"] .m-make-form > .m-group:nth-child(2) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  html.is-tablet-portrait .m-sheet-make[data-make-tool="image"] .m-make-form > .m-group:nth-child(3) {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  html.is-tablet-portrait .m-sheet-make[data-make-tool="image"] .m-make-form > .m-group:nth-child(4) {
+    grid-column: 1 / -1;
+    padding-top: 0;
+  }
+}
+
+@container (max-width: 580px) {
+  html.is-tablet-portrait .m-make-form > .m-group:first-child {
+    grid-column: 1 / -1;
+  }
+
+  html.is-tablet-portrait .m-make-form > .m-group:last-child:not(:first-child) {
+    grid-column: 1 / -1;
+    padding-top: 0;
+  }
+}
+
+html.is-tablet-portrait .m-make-foot {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+}
+
+html.is-tablet-portrait .m-make-inf {
+  flex: 1;
+  min-width: 0;
+}
+
+html.is-tablet-portrait .m-make-inf-top {
+  justify-content: flex-start;
+}
+
+html.is-tablet-portrait .m-make-btns {
+  width: auto;
+  flex: none;
+  gap: 10px;
+}
+
+html.is-tablet-portrait .m-make-btns .m-btn-pri {
+  flex: none;
+  min-width: 152px;
+  padding: 0 22px;
+}
+
+html.is-tablet-portrait .m-make-btns .m-btn-sec {
+  flex: none;
+  padding: 0 18px;
+}
+
+/* 竖放平板弹软键盘时压缩预览让出打字可视区，不跳布局、不丢内容 */
+html.is-tablet-portrait.is-keyboard-open .m-make-cols {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+html.is-tablet-portrait.is-keyboard-open .m-make-pv,
+html.is-tablet-portrait.is-keyboard-open .m-make-pv.has-compare-modes {
+  flex: none;
+  height: 180px;
+}
+
+html.is-tablet-portrait.is-keyboard-open .m-make-form {
+  overflow: visible;
+}

@@ -147,7 +147,7 @@
 .m-run-warning svg { vertical-align: middle; }
 html.is-phone .m-run .m-sheet-body { padding: 0; }
 html.is-phone .m-run-list { padding: 4px 16px 14px; }
-html.is-phone .m-run :is(button,.m-btn), html.is-phone .m-run-quick { min-height: 44px; min-width: 44px; }
+html:is(.is-phone, .is-tablet) .m-run :is(button,.m-btn), html:is(.is-phone, .is-tablet) .m-run-quick { min-height: 44px; min-width: 44px; }
 html.is-phone .m-run-compact .m-run-buttons .m-btn { flex: 1 1 0; }
 html.is-phone .m-run .m-run-estops .m-btn { flex: 1 1 140px; padding: 6px 10px; font-size: var(--m-fs-13); }
 /* 多台时一行一台：机器名和地址不能断开，否则容易按错 */
@@ -165,5 +165,5 @@ html.is-phone-landscape .m-run .m-sf { padding: 4px 14px; }
   border-radius: var(--m-r-in);
 }
 .m-run [data-estop], .m-run-quick { user-select: none; -webkit-user-select: none; touch-action: manipulation; }
-html.is-phone .m-banner-wrap button { min-width: 44px; min-height: 44px; }
+html:is(.is-phone, .is-tablet) .m-banner-wrap button { min-width: 44px; min-height: 44px; }
 html.is-phone .m-banner-work:has(.m-banner-close) .m-banner-title { padding-right: 44px; }

@@ -31,7 +31,7 @@
 .m-laser-notice.is-ok { background: var(--m-green-soft); color: var(--m-green-ink); }
 .m-laser-notice.is-warn { background: var(--m-amber-soft); color: var(--m-amber-ink); }
 .m-laser-notice.is-bad { background: var(--m-bad-bg); color: var(--m-red-ink); }
-.is-phone :is(.m-laser-connect, .m-laser-sheet, .m-laser-page) :is(button, input) {
+:is(.is-phone, .is-tablet) :is(.m-laser-connect, .m-laser-sheet, .m-laser-page) :is(button, input, select) {
   min-height: 44px;
   min-width: 44px;
 }
@@ -313,4 +313,14 @@
   .m-laser-info-val {
     font-size: var(--m-fs-16);
   }
+}
+
+html.is-tablet-portrait .m-laser-info-card {
+  display: block;
+}
+
+html.is-tablet-portrait .m-laser-info-row {
+  flex: 0 0 auto;
+  min-height: 68px;
+  padding: 12px 16px;
 }

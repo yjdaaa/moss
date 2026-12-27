@@ -318,6 +318,32 @@ html.is-phone .m-gsearch-safe {
   margin-left: 0;
 }
 
+/* 平板适配：竖放居中限宽、横放触控放大，不贴满整屏且严格避让急停 */
+html.is-tablet .m-gsearch-clear {
+  width: 44px;
+  height: 44px;
+}
+
+html.is-tablet .m-gsearch-item {
+  min-height: 52px;
+}
+
+html.is-tablet .m-gsearch-cancel {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+
+html.is-tablet-portrait .m-ui.m-scrim.m-gsearch-scrim {
+  place-items: start center;
+  padding: max(16px, var(--estop-safe-top, 16px)) 24px 24px;
+}
+
+html.is-tablet-portrait .m-gsearch {
+  width: min(580px, 100%);
+  max-height: calc(100dvh - max(16px, var(--estop-safe-top, 16px)) - 24px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m-gsearch {
     animation: none;

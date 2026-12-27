@@ -108,9 +108,11 @@ html.is-phone .m-mat-h1 {
   }
 }
 
-html.is-phone .m-mat-th-add {
+html:is(.is-phone, .is-tablet) .m-mat-th-add {
   min-width: 44px;
   min-height: 44px;
+  width: 44px;
+  height: 44px;
 }
 
 /* ---------- 表单排布与操作区 ---------- */
@@ -580,4 +582,8 @@ html.is-phone .m-test-board-pv {
 
 .m-mat-side-empty .m-mat-side-note {
   margin: 0;
+}
+
+html.is-tablet .m-card-table-btn {
+  min-height: 44px;
 }

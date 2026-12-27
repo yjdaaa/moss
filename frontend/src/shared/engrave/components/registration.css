@@ -132,7 +132,7 @@
   line-height: 1.55;
 }
 
-html.is-phone .m-reg-select {
+html:is(.is-phone, .is-tablet) .m-reg-select {
   min-height: 44px;
   font-size: var(--m-fs-16);
 }

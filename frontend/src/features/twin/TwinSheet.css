@@ -1116,17 +1116,17 @@ html.is-phone .m-twin-card {
   padding: 14px;
 }
 
-html.is-phone .m-twin-select {
+html:is(.is-phone, .is-tablet) .m-twin-select {
   min-height: 44px;
   font-size: var(--m-fs-16);
 }
 
-html.is-phone .m-twin-num-input {
+html:is(.is-phone, .is-tablet) .m-twin-num-input {
   min-height: 44px;
   font-size: var(--m-fs-16);
 }
 
-html.is-phone .m-twin-device :is(.m-seg-item, button, summary, .m-twin-upload-btn) {
+html:is(.is-phone, .is-tablet) .m-twin-device :is(.m-seg-item, button, summary, .m-twin-upload-btn) {
   min-height: 44px;
   min-width: 44px;
 }

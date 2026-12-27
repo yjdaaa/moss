@@ -602,3 +602,65 @@ html.is-phone-landscape .m-home-job:not(.is-compact) .m-home-job-acts {
   background-image: none;
   background-color: #f4f4f6;
 }
+
+/* ---------- 竖放平板：正在雕刻大卡片横向铺开，多台自动两列 ---------- */
+html.is-tablet-portrait .m-home-run-wrap {
+  margin-bottom: var(--m-sp-5);
+}
+
+html.is-tablet-portrait .m-home-jobs-grid {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+html.is-tablet-portrait .m-home-job:not(.is-compact) {
+  grid-template-columns: clamp(192px, 36vw, 310px) minmax(0, 1fr);
+  gap: 20px;
+  padding: 18px 20px;
+}
+
+html.is-tablet-portrait .m-home-job:not([data-material-tint="neutral"]) {
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--home-tint) 32%, var(--m-surface)) 0%,
+    color-mix(in srgb, var(--home-tint) 12%, var(--m-surface)) 52%,
+    var(--m-surface) 100%
+  );
+}
+
+html[data-theme="dark"].is-tablet-portrait .m-home-job:not([data-material-tint="neutral"]) {
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--home-tint) 24%, var(--m-surface)) 0%,
+    color-mix(in srgb, var(--home-tint) 8%, var(--m-surface)) 55%,
+    var(--m-surface) 100%
+  );
+}
+
+html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-media {
+  height: clamp(176px, 24vw, 224px);
+  border-radius: var(--m-r-cover);
+}
+
+html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-title {
+  font-size: var(--m-fs-22);
+}
+
+html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-pct {
+  font-size: 48px;
+}
+
+html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-pct i {
+  font-size: 24px;
+}
+
+html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-acts .m-btn {
+  flex: 0 1 auto;
+  min-width: 112px;
+  padding: 0 18px;
+}
+
+html.is-tablet-landscape .m-home-job-acts .m-btn {
+  min-height: 44px;
+  min-width: 44px;
+}

@@ -18,7 +18,7 @@
   padding: 0 0 var(--m-sp-6);
 }
 
-html.is-phone .m-matd-page {
+html.is-phone:not(.is-tablet) .m-matd-page {
   max-width: 100%;
   padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) var(--m-page-pb) max(var(--m-page-px), env(safe-area-inset-left, 0px));
 }
@@ -457,28 +457,49 @@ html[data-theme="dark"] .m-matd-sample.is-custom {
   }
 }
 
-/* ---------- 手机端单列布局（小图 + 紧凑列表，绝不溢出） ---------- */
-html.is-phone .m-matd-hero {
+@container (max-width: 420px) {
+  .m-matd-use {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .m-matd-sample {
+    height: 88px;
+  }
+
+  .m-matd-swatch {
+    width: 64px;
+    height: 64px;
+  }
+
+  .m-matd-name {
+    font-size: 22px;
+  }
+}
+
+/* ---------- 手机端单列布局（小图 + 紧凑列表，绝不溢出；竖放平板走两栏卡片容器自适应） ---------- */
+html.is-phone:not(.is-tablet) .m-matd-hero {
   padding: 14px 16px;
   gap: 12px;
   margin-bottom: 14px;
 }
 
-html.is-phone .m-matd-hero-id {
+html.is-phone:not(.is-tablet) .m-matd-hero-id {
   gap: 12px;
 }
 
-html.is-phone .m-matd-swatch {
+html.is-phone:not(.is-tablet) .m-matd-swatch {
   width: 60px;
   height: 60px;
   border-radius: var(--m-r-ctl);
 }
 
-html.is-phone .m-matd-name {
+html.is-phone:not(.is-tablet) .m-matd-name {
   font-size: var(--m-fs-22);
 }
 
-html.is-phone .m-matd-hero-ctrl {
+html.is-phone:not(.is-tablet) .m-matd-hero-ctrl {
   margin-left: 0;
   width: 100%;
   flex-direction: column;
@@ -486,15 +507,15 @@ html.is-phone .m-matd-hero-ctrl {
   gap: 10px;
 }
 
-html.is-phone .m-matd-th-wrap {
+html.is-phone:not(.is-tablet) .m-matd-th-wrap {
   width: 100%;
 }
 
-html.is-phone .m-matd-th-wrap .m-seg {
+html.is-phone:not(.is-tablet) .m-matd-th-wrap .m-seg {
   flex: 1;
 }
 
-html.is-phone .m-matd-uses {
+html.is-phone:not(.is-tablet) .m-matd-uses {
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -504,7 +525,7 @@ html.is-phone .m-matd-uses {
   overflow: hidden;
 }
 
-html.is-phone .m-matd-use {
+html.is-phone:not(.is-tablet) .m-matd-use {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -516,7 +537,7 @@ html.is-phone .m-matd-use {
   position: relative;
 }
 
-html.is-phone .m-matd-use + .m-matd-use::before {
+html.is-phone:not(.is-tablet) .m-matd-use + .m-matd-use::before {
   content: "";
   position: absolute;
   top: 0;
@@ -526,43 +547,43 @@ html.is-phone .m-matd-use + .m-matd-use::before {
   background: var(--m-line);
 }
 
-html.is-phone .m-matd-sample {
+html.is-phone:not(.is-tablet) .m-matd-sample {
   flex: none;
   width: 58px;
   height: 58px;
   border-radius: var(--m-r-in);
 }
 
-html.is-phone .m-matd-use-body {
+html.is-phone:not(.is-tablet) .m-matd-use-body {
   flex: 1;
   padding: 0;
   gap: 2px;
 }
 
-html.is-phone .m-matd-use-head {
+html.is-phone:not(.is-tablet) .m-matd-use-head {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 4px 8px;
 }
 
-html.is-phone .m-matd-use-title {
+html.is-phone:not(.is-tablet) .m-matd-use-title {
   font-size: var(--m-fs-15);
   font-weight: 600;
 }
 
-html.is-phone .m-matd-use-desc {
+html.is-phone:not(.is-tablet) .m-matd-use-desc {
   margin-top: 0;
   font-size: var(--m-fs-13);
 }
 
-html.is-phone .m-matd-use-vals {
+html.is-phone:not(.is-tablet) .m-matd-use-vals {
   margin-top: 3px;
   padding-top: 0;
   gap: 4px 12px;
 }
 
-html.is-phone .m-matd-metric {
+html.is-phone:not(.is-tablet) .m-matd-metric {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
@@ -571,36 +592,36 @@ html.is-phone .m-matd-metric {
   letter-spacing: -0.01em;
 }
 
-html.is-phone .m-matd-metric small {
+html.is-phone:not(.is-tablet) .m-matd-metric small {
   display: inline;
   margin-bottom: 0;
   font-size: var(--m-fs-12);
 }
 
-html.is-phone .m-matd-untested {
+html.is-phone:not(.is-tablet) .m-matd-untested {
   font-size: var(--m-fs-13);
 }
 
-html.is-phone .m-matd-src {
+html.is-phone:not(.is-tablet) .m-matd-src {
   margin-top: 2px;
   font-size: var(--m-fs-12);
 }
 
-html.is-phone .m-matd-src svg {
+html.is-phone:not(.is-tablet) .m-matd-src svg {
   width: 13px;
   height: 13px;
 }
 
-html.is-phone .m-matd-use-chev {
+html.is-phone:not(.is-tablet) .m-matd-use-chev {
   display: block;
 }
 
-html.is-phone .m-matd-foot {
+html.is-phone:not(.is-tablet) .m-matd-foot {
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin-top: 14px;
 }
 
-html.is-phone .m-matd-foot-btn {
+html.is-phone:not(.is-tablet) .m-matd-foot-btn {
   padding: 14px 16px;
 }

@@ -75,7 +75,7 @@
 #voice-dock-job .m-bar { width: 100%; }
 html.is-phone .m-activity { right: 14px; bottom: calc(var(--m-h-tabs) + 10px); }
 html.is-phone.is-keyboard-open .m-activity { bottom: 8px; }
-html.is-phone :is(.m-activity, .m-notice-actions) button { min-width: 44px; min-height: 44px; }
+html:is(.is-phone, .is-tablet) :is(.m-activity, .m-notice-actions) button { min-width: 44px; min-height: 44px; }
 @media (max-width: 720px) {
   .m-notice-stack { width: calc(100vw - 16px); }
   .m-notice-card { gap: 8px; padding: 10px 12px; }

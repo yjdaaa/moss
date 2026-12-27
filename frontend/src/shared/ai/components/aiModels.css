@@ -174,7 +174,7 @@
   cursor: default;
 }
 
-html.is-phone .m-ai-select {
+html:is(.is-phone, .is-tablet) .m-ai-select {
   min-height: 44px;
   font-size: var(--m-fs-16);
 }
@@ -1003,12 +1003,12 @@ html.is-phone .m-ai-src-radio.is-on::after {
   color: var(--m-sel-ink);
 }
 
-html.is-phone .m-ai-mpill-pick,
-html.is-phone .m-ai-mpill-cap-btn {
+html:is(.is-phone, .is-tablet) .m-ai-mpill-pick,
+html:is(.is-phone, .is-tablet) .m-ai-mpill-cap-btn {
   min-height: 44px;
 }
 
-html.is-phone .m-ai-mpill-cap-btn {
+html:is(.is-phone, .is-tablet) .m-ai-mpill-cap-btn {
   min-width: 44px;
 }
 
@@ -1498,6 +1498,11 @@ html.is-phone .m-ai-km-count-phone {
     background: var(--m-red-soft);
     color: var(--m-red-ink);
   }
+}
+
+html.is-tablet .m-ai-km-more > summary {
+  min-height: 44px;
+  padding: 0 12px;
 }
 
 html.is-phone .m-ai-km-more > summary {

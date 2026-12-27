@@ -124,11 +124,11 @@
   }
 }
 
-html.is-phone .m-settings-input {
+html:is(.is-phone, .is-tablet) .m-settings-input {
   min-height: 44px;
   font-size: var(--m-fs-16);
 }
 
-html.is-phone .m-settings-row .m-btn {
+html:is(.is-phone, .is-tablet) .m-settings-row .m-btn {
   min-height: 44px;
 }
