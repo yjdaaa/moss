@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { githubErrorAnnotation } from "./github-annotations.mjs";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
@@ -373,6 +374,9 @@ async function main() {
         if (res.stdout?.trim()) console.error(res.stdout.trim());
         if (res.stderr?.trim()) console.error(res.stderr.trim());
         else if (res.error) console.error(res.error.message);
+        if (process.env.GITHUB_ACTIONS === "true") {
+          console.log(githubErrorAnnotation(`frontend/${rel}`, `${rel} ${reason}`, res.stderr || res.stdout || res.error?.message || ""));
+        }
         failures.push(rel);
       }
     }, { isExclusive: (rel) => exclusiveTests.has(rel) });

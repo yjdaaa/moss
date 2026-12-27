@@ -181,7 +181,7 @@
 - **NV18 带 `moss-voice-local` 专用安装包与原生依赖许可（未闭环，不得标为完成或对外分发）**：`sherpa-onnx` 预编译静态库内 13 个静态链接目标（含 GPL-3.0 的 `espeak-ng` 及 ONNX Runtime 递归依赖）的原生二进制/源码对应独立审核与完整许可证文本闭环尚未通过，受管 GPT-SoVITS 上游权重/词典/Python 依赖许可亦仅完成初记而未经逐项审核；代码签名与干净 Windows 虚拟机安装/升级/卸载实测未做（2026-11-15 用户决定不再排期）。发布流水线在门禁未通过前自动扣留含 sidecar 安装包与 `darwin-*` 应用内整包更新目标，详见 [`packaging-install.md`](../developer/packaging-install.md) §2b～§2c、[`safety/desktop.md`](../developer/safety/desktop.md) §4.5 与 [`voice-helper-license-audit.md`](../developer/voice-helper-license-audit.md)。
 - **本地模型外部目录导入**：直接使用本机已下载好的外部模型目录尚未实施（当前统一按内置清单下载校验到运行目录 `models/`）。
 - **NV16 声纹扩展与生产级真人标定**：至少 3 人的同人/异人/噪声/距离/重放 FAR/FRR 真人标定报告及可信加载流程未做（`scripts/speaker/calibrate-speaker.mjs` 仅输出离线诊断报告，不直接开启生产识别）；早期规划的可选“仅已登记说话人可发起加工请求”限制（默认关闭）、姓名注入提示语、上传 WAV 登记与外部 `voiceprint-api` 兼容均未实施（详见 [`speaker-enrollment.md`](speaker-enrollment.md)）。
-- **受管 GPT-SoVITS 待确认取舍与未测平台**：配了国内镜像时准备阶段将 `uv.lock` 中的 `files.pythonhosted.org`、`download-r2.pytorch.org` 下载前缀替换为清华 PyPI 与南大 PyTorch 镜像同路径前缀（轮子 SHA-256 仍由 `uv.lock` 校验，失败回退官方源，见 [`safety/voice.md`](../developer/safety/voice.md) §4.9），属缓解官方源低速的实现取舍，**尚未经用户专门确认**；此外 GPT-SoVITS v5、Windows、Linux 与 CUDA 加速路径尚未完成实机实测。
+- **受管 GPT-SoVITS 国内镜像与未测平台**：配了国内镜像时准备阶段将 `uv.lock` 中的 `files.pythonhosted.org`、`download-r2.pytorch.org` 下载前缀替换为清华 PyPI 与南大 PyTorch 镜像同路径前缀（轮子 SHA-256 仍由 `uv.lock` 校验，失败回退官方源，见 [`safety/voice.md`](../developer/safety/voice.md) §4.9），属缓解官方源低速的取舍，2026-12-27 用户确认保留（n265）；此外 GPT-SoVITS v5、Windows、Linux 与 CUDA 加速路径尚未完成实机实测。
 - **其余待实机与真账号验收项**：真实小智设备 OTA 接入、回声/播放无断音与嘈杂环境判停（HW-08）、真人语音各环节耗时与停止快路径误触发率（HW-09）、开启固件 AEC 后的 `realtime` 自然打断（HW-10）、真实豆包流式账号首句延迟对比、真实官方小智接入点多地址在线与 JWT 载荷真实字段、第三方 MCP 真实下游服务联调、NV19 长期记忆真实 GUI/模型/设备/资料库端到端验收。
 
 ### 14.3 可选项（尚未决定是否实施）

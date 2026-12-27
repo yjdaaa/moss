@@ -833,7 +833,7 @@ fn median_pitch(pcm: &Pcm) -> f64 {
                     (0, f64::MIN),
                     |best, item| if item.1 > best.1 { item } else { best },
                 );
-            (score > 0.4).then(|| rate as f64 / lag as f64)
+            (score > 0.4).then_some(rate as f64 / lag as f64)
         })
         .collect();
     pitches.sort_by(|a, b| a.partial_cmp(b).unwrap());

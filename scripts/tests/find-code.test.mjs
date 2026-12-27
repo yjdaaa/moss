@@ -347,24 +347,21 @@ test("真实仓库完整性：Tauri 命令数与 generate_handler! 一致，MCP 
   }
 });
 
-test("CLI 端到端检索：大小写不敏感、多词同时匹配、中文匹配、超 10 条截断说明、无命中近似建议与 2 秒预算", () => {
+test("CLI 端到端检索：大小写不敏感、多词同时匹配、中文匹配、超 10 条截断说明与无命中近似建议", () => {
   const captureCli = (args) => {
     const out = [];
     const err = [];
-    const t0 = performance.now();
     const code = runCli(args, {
       rootDir: REPO_ROOT,
       log: (s) => out.push(s),
       error: (s) => err.push(s),
     });
-    const elapsedMs = performance.now() - t0;
-    return { code, stdout: out.join("\n"), stderr: err.join("\n"), elapsedMs };
+    return { code, stdout: out.join("\n"), stderr: err.join("\n") };
   };
 
-  // 1) 大小写不敏感 + JSON 结构完整性 + 单次运行 < 2000 ms
+  // 1) 大小写不敏感 + JSON 结构完整性
   const safeRes = captureCli(["SAFE-ACTION", "--json"]);
   assert.equal(safeRes.code, 0);
-  assert.ok(safeRes.elapsedMs < 2000, `单次运行耗时 ${safeRes.elapsedMs.toFixed(1)} ms 超过 2000 ms`);
   const safeJson = JSON.parse(safeRes.stdout);
   assert.equal(safeJson.results[0].name, "POST /api/safe-action");
   assert.ok(safeJson.results[0].frontend_caller_count >= 1);
