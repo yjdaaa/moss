@@ -603,10 +603,6 @@
       "kind": "prod",
       "max_lines": 1382
     },
-    "frontend/src/engrave/useEngraveSend.js": {
-      "kind": "prod",
-      "max_lines": 1389
-    },
     "frontend/src/features/camera/useMjpegCamera.js": {
       "kind": "prod",
       "max_lines": 842

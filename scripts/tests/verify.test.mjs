@@ -260,6 +260,9 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.equal(planFinish(["frontend/src/app/JobProgressDock.jsx"]).e2e, true);
   assert.equal(planFinish(["frontend/src/app/SendOverlay.jsx"]).e2e, true);
   assert.equal(planFinish(["frontend/src/engrave/useEngraveSend.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/engrave/engraveSendHelpers.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/engrave/engraveSendPolling.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/engrave/engraveSendResume.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/engrave/useEngraveFraming.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/features/draw/useDrawJob.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/features/draw/useDrawFraming.js"]).e2e, true);

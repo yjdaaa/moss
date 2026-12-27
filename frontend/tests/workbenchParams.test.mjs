@@ -352,7 +352,11 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   // 回车判定已抽到 appDialog.js 的 enterKeyOutcome（行为见 appDialog.test.mjs）：焦点在取消键 → "cancel"，不在任何按钮 → 危险框不确认
   assert.match(appDialogSrc, /enterKeyOutcome\(dialog, action\)/, "AppDialog 回车必须经 enterKeyOutcome 判定");
   assert.match(appDialogSrc, /outcome === "cancel"/, "AppDialog 聚焦取消按钮按回车不得误判为确认");
-  const sendHookSrc = readPageSource("engrave/useEngraveSend.js");
+  const sendHookSrc = [
+    readPageSource("engrave/useEngraveSend.js"),
+    readPageSource("engrave/engraveSendHelpers.js"),
+    readPageSource("engrave/engraveSendResume.js"),
+  ].join("\n");
   assert.match(sendHookSrc, /workbenchResumeSendPrompt\(/, "断点续雕必须先经二次确认");
   assert.match(voiceBuiltinSrc.split('id="voice-colab-cli-install"')[0].slice(-700), /showConfirm\(/, "安装外部 Colab CLI 必须先经二次确认");
 

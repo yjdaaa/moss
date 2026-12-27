@@ -1418,7 +1418,10 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.equal(defaultBaudUnknown.sendState.target, "COM6@115200");
 
   // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / useTestBurn / AiPreviewCenter 内部异步事件处理器）
-  const engraveSendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
+  const engraveSendSrc = [
+    readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8"),
+    readFileSync(path.join(srcRoot, "engrave/engraveSendResume.js"), "utf8"),
+  ].join("\n");
   const { isLaunchResultUnsure } = await ssrServer.ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   assert.equal(isLaunchResultUnsure({ status: 0 }), true, "没有回音必须按结果未知处理");
   for (const code of ["launch_before_restart", "launch_already_settled", "launch_in_progress"]) {

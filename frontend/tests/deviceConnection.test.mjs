@@ -901,7 +901,10 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   });
 
   const home = readPageSource("engrave/useEngraveSession.js");
-  const sendHook = readPageSource("engrave/useEngraveSend.js");
+  const sendHook = [
+    readPageSource("engrave/useEngraveSend.js"),
+    readPageSource("engrave/engraveSendResume.js"),
+  ].join("\n");
   const framingHook = readPageSource("engrave/useEngraveFraming.js");
   assert.doesNotMatch(home, /连接参数已更改，请点击「连接」重新连接设备/, "工作台不得绕过 main.jsx 的通道判断自行清掉连接状态");
   assert.match(home, /useEngraveSend\(/, "创作会话开刻与续雕委托给 useEngraveSend");
