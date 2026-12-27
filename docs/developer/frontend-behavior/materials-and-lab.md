@@ -1,0 +1,51 @@
+# 材料实验室、首次标定向导与机器实测参数行为契约
+
+> 所属总索引：[`frontend-behavior.md`](../frontend-behavior.md)（本文件收录原 `§6` 中材料实验室专用条目；对应 `frontend/src/features/materials/`、`shared/materials/`）。
+
+## 6. 材料实验室必须保留的行为（原 §6 分片）
+
+- 材料下拉来自 `/api/ui/material-options`，只暴露材料名与厚度，不暴露功率/速度。
+- 材料实验室与跨页联动闭环（2026-11-11）：
+  - ① `MaterialLabPage` 与 `MaterialModal` 在保存、删除、导入或选定标定格成功后统一通过 `materialSelectState.js::notifyMaterialsUpdated` 向 `BroadcastChannel`（`laser-material-library-v1`）广播 `materials-updated`，工作台、创作画板与材料实验室三端双向实时刷新并重新拉取推荐功率/速度/遍数；
+  - ② `materialLabState.js` 保持刷新后当前选中的材料与厚度不跳回首项，切换到未保存参数的模式时重置为干净初始值并标明“该模式未存”，提供材料别名输入、按名称/别名搜索、多厚度材料单厚度删除与「去工作台使用」直达入口；
+  - ③ 校准矩阵支持光栅雕刻 / 轮廓扫描 / 边缘切割三模式联动、参数改动过期拦截（`isMatrixStale`）、标定刀路导出、网络 Telnet 与 USB 串口双连接模式（共享工作台 `laser-forge-*` 存储键）及发送前 `showConfirm` 安全确认；
+  - ④ 材料库 JSON 导入先清空 `input.value` 支持重选同文件，自动解包 `{library}` 外层包装，并通过 `showChoice` 提供「合并到现有库（`import_mode:"merge"`）」与二次确认后的「替换整个库（`import_mode:"replace"`）」。
+- 多厚度保存由后端单次 `/api/material-lab/manage` 原子完成，前端不循环发送 N 次请求；`MaterialModal` 的推荐速度输入与全站统一为 `mm/min`（新建默认 `1500 mm/min`，旁附折算 `mm/s` 提示，直接写入 `feed_rate` 无取整漂移）；
+  - 编辑已有材料增删厚度规格时附带 `prune_missing_thicknesses:true` 保留各厚度既有精细参数并同步清理移除的厚度（`HomePage`「调整库内参数」打开弹窗前先读 `/api/material-lab/export` 传入 `existing_thicknesses`，`MaterialModal` 保存编辑态时若缺 `existing_thicknesses` 亦自动兜底补拉、拉取失败阻断保存，防止单厚度微调冲掉其余厚度参数；材料实验室连接条 `LabConnectionBar` 与工作台、画板一样展示紧凑连接摘要并经 `#lab-open-connection` 打开统一的 `DeviceConnectionModal`，挂载不自行枚举覆写全局已存串口，弹窗串口下拉提供 `__custom__` 手动输入项与唯一共享常量 `SERIAL_BAUDRATES`，刷新串口仅在尚未保存串口时填首项、绝不覆盖已存非空串口）。
+- **首次标定向导**（r40，2026-11-16 用户决定；r58，2026-11-23 可整体收起）：
+  - 材料实验室三栏上方的折叠卡 `#lab-wizard`（`components/CalibrationWizard.jsx`，状态函数在 `calibrationWizard.js`），切换左侧材料或厚度（`materialKey` 变化）时自动清空当前步骤未提交的测量与过扫描草稿、且过扫描保存区要求 `pattern && overscanAnswer === "dark"` 同时满足以防跨材料串台写入；
+  - 头部 `.lab-wizard-head` 为并排双按钮结构（左侧展开按钮 `#lab-wizard-toggle` + 右侧独立按钮 `#lab-wizard-defer`，不嵌套交互元素），还有没处理的步骤且未主动收起时默认展开，六步全部完成/跳过或用户点击右上「稍后」`#lab-wizard-defer` 后默认收成一行摘要（`首次标定向导 · 材料 · 厚度 · 已完成 x / 6 · 继续`），整体收起偏好记在 `localStorage` 的 `moss_ui_fold_lab-wizard`（`resolveWizardExpanded` / `readWizardFold` / `writeWizardFold`，读写 `try/catch`；6/6 全部完成时展开按钮文案为「收起」且收起不写全局 `closed`，切换到未标定新材料仍自动展开）；
+  - 每步只保留一句操作说明，且设置/完成与「跳过这一步 / 重做这一步」合并排在同一 `.lab-wizard-actions` 行内（窄屏自然换行）。
+  - 每一步的标题 `.lab-wizard-step-head` 都能单独展开 / 收起（r54，2026-11-22；`resolveOpenWizardStep` / `toggleWizardStep`）：六步标题并成一行，只写步骤名与完成状态（当前 / 待做 / 已完成 / 已跳过，窄屏自然换行），点开的那一步内容整行排在下面（2026-12-24 r136）；默认跟随当前该做的一步，点已展开的那步就全部收起、不会回落重新展开，点别的步骤换成那一步，一次只展开一步；完成或跳过一步后回到跟随下一步；标题带 `aria-expanded`。六步依次为
+  - ① 线距测试
+  - ② 功率 × 速度矩阵（两步只把右侧校准矩阵设好——光栅、线距测试 / 功率 × 速度轴——由用户照常生成、【发送测试】确认、点选格子；光栅选格写回成功即标记完成）
+  - ③ 双向扫描偏移（向导生成 `test_type=scan_offset` 方块，可填测试速度；刻完逐个速度填错位，“存进扫描偏移表”并进本机填充设置的速度表，同速度替换）
+  - ④ 过扫描检查（`overscan`，带当前填充设置；“均匀”即完成，“仍然发黑”给出填机器加速度或加大过扫描的建议并可把新过扫描存进光栅条目）
+  - ⑤ 切缝补偿（`kerf`，填切下方块边长，显示“切缝宽 w → 补偿 (20 − 实测) ÷ 2”，存进该厚度切割条目）
+  - ⑥ 工时校准（读 `GET /api/time-calibration` 说明各台机器状态，可清除）。
+  - 向导生成的图案显示在右侧矩阵面板（格子不可点选，提示回向导填结果，不受矩阵输入框的“已过期”判断），发送只能点【发送测试】并经 `buildMatrixConfirmPrompt` 确认框（`wizardPatternLine` 写明图案；切缝会切穿材料）；向导从不自动发送。
+  - 每步可跳过、可重做；进度存 `localStorage` 的 `moss.calibrationWizard.v1`：跟机器的步骤（③⑥）一份，跟材料的步骤按“材料|厚度”分开；测量结果写回生成测试时绑定的材料与参数来源条目（`patternSaveTarget`：记录的 `surface_entry` / `matched_thickness_mm`，参数回退到“表面通用”或最近厚度时写回那一条并在提示里写明，2026-11-17 技术书 r43）；光栅选格的完成标记按材料库原始厚度键记（如 `3.0`），与向导读取一致。局域网只读时只能查看。
+- **材料库没读到时停用写入**（2026-12-24，融合技术书 r136，`pages/MaterialLabPage.jsx`）：`libraryReady` = 已成功读到过且最近一次读取没失败。
+  - 不成立时不显示“共 N 种材料”和“材料库为空”，`#lab-load-error` 带「重试」`#lab-load-retry`；新建、导入、套用最近、保存、存为表面通用停用，管理材料与删厚度不显示，因为此时表单里是默认值，保存或新建同名材料会盖掉库里真实参数。
+  - 导出由后端当场重读、只读不写，仍可点；标定向导与矩阵选格写回的是实测值，后端写入前也会重读材料库、读不到就拒绝，不受影响。
+  - 浏览器测试 `tests/desktop-clarity.browser.mjs`。
+- 材料测试与材料库对齐 LightBurn（2026-11-16，技术书 r37；2026-11-23 r59 布局与功率百分比统一；2026-12-13 r108 第 2 步新增综合测试卡）：
+  - ① 校准矩阵在 `.lab-grid-2`（功率区间、速度区间、行列，6 个输入框顺序不变）下方新增 `.lab-test-axes`：测试类型（参数网格 / 线距测试 / 综合测试卡（功率×速度 + 灰阶条 + 定位标记），其中线距测试与综合测试卡只在光栅模式出现，由 `testTypeOptionsForMode` 过滤）、列参数与行参数（功率 / 速度 / 线距 / 遍数，线距只在光栅模式可选，默认列 = 功率、行 = 速度）、按需出现的线距区间与遍数区间、“刻行列标注”勾选（默认开），各轴 `<label>` 与 `<select>`/`<input>` 互为兄弟节点包裹在 `.lab-axis-field` 内以免被标签省略规则截断；
+  - 线距测试显示起止线距与方块数（默认 0.08 ~ 0.16 mm、9 块）；
+  - 综合测试卡显示「激光器类型」下拉 `#lab-laser-class`（`二极管 5–10W` / `二极管 20W 以上` / `CO2 激光管`，默认读 `GET /api/machines` 并经 `linkCheckTarget` / `findRegisteredMachine` 匹配当前连接机器的 `laser_class`，未登记或未设置时回落 `diode_low`；修改后同步发 `POST /api/machines {action:"set_laser_class", target, laser_class}` 写入名册，机器未登记或局域网只读时仅用于本次请求、不报错打扰）与行列输入（默认 5×5），请求体带 `test_type:"card"` 与 `laser_class`（不传手填功率/速度上下限，由后端按激光器类型、当前材料推荐与机器最大速度自动计算）。
+  - 离开光栅模式时自动把线距测试 / 综合测试卡 / 线距轴换回默认。
+  - ② **实验室功率统一为 `0–100%` 显示与输入**（`PowerPercentInput` + `materialLabState.js` 的 `powerScaleToPercent` / `percentToPowerScale` / `formatPowerScaleHint`）：前端以 `0–100%`（最多保留一位小数，`×10 / ÷10` 往返无漂移；越界输入不静默钳成 `100%`，由校验报错拦截）展示最小/最大激光功率与校准矩阵功率区间，输入框旁小字标注对应 S 值（如 `对应 S420 / 1000`、`对应 S100~S600`），**后端存储与 API 契约（`0–1000`）完全不变**；
+  - 请求体由 `materialLabState.js::buildMatrixPreviewPayload` 构造（默认请求只比旧版多 `x_axis`/`y_axis`/`labels`），两轴相同、线距或综合测试卡用于非光栅、功率越界等在前端先拦下；`matrixInputSignature` 纳入新字段（含综合测试卡的 `laserClass`），改任一项旧矩阵即过期。
+  - ③ 预览网格每格显示序号与列 / 行参数值（与刻在样板上的 `x_label`/`y_label` 一致），悬停显示百分比与 S 值、线距及“第 N 个加工”，上方说明列 / 行参数，综合测试卡在 `#lab-card-preview-summary`（`formatTestCardPreviewSummary`）写清卡上三部分（功率×速度格子、10 级抖动灰阶条、四角定位标记）与外框尺寸，生成成功提示区分“综合测试卡”，底部发送状态由 `LabMatrixGrid::matrixStatusLabel` 归一化显示中文（`pending` 等待中 / `preparing` 准备中 / `sending` 正在下发 / `running` 加工中 / `awaiting_completion` 等待落位 / `completed` 已完成 / `failed` 未完成 / 失败 / `cancelled` 已取消 / `unknown` 状态未知，不宣称硬件已停止）；
+  - 开刻确认（`buildMatrixConfirmPrompt`）写明功率百分比与 S 值、轴参数或线距区间（综合测试卡标题与正文均注明“综合测试卡”与三部分内容）、加工顺序与标注功率速度；发送、轮询与选格写回完全复用现有矩阵流程，不新增发送路径。
+  - ④ 跨页一次性跳转意图（`materialLabState.js::requestMaterialLabIntent` / `takeMaterialLabIntent`，`sessionStorage` 键 `moss_material_lab_intent` + 事件 `moss:material-lab-intent`）：从 AI 中心等处跳到材料实验室时自动选中综合测试卡并带入所选激光器类型，挂载读取一次后立即清除，绝不自动生成或自动发送。
+  - ⑤ 参数编辑器“材料别名”跨两列（`.lab-box-3`），新增“条目标题（可选）”、点距字段改名“线距 / 点距 (mm)”，雕刻模式下多一个“存为表面通用”按钮；厚度标签对表面条目显示“表面通用”（`thicknessChipLabel`），删除表面条目发送 `surface:true`，不会误删整材料。选格写回线距与遍数，表面条目矩阵写回表面条目。
+- **每台机器实测材料参数表与来源标识**（2026-12-13，融合技术书 r111，纯逻辑 `src/machineMaterials.js` + `src/workbenchParams.js`，单测 `tests/machineMaterials.test.mjs`、`tests/workbenchParams.test.mjs`）：
+  - ① **材料实验室两份参数展示（`LabParamsPanel` `#lab-dual-params-list`）**：按当前选中的材料与厚度列出光栅雕刻 / 轮廓扫描 / 边缘切割（表面通用条目不含切割）/ 照片四行（`photo` 行带中间调）；
+  - 连着且当前目标已在 `GET /api/machines` 名册里（经 `linkCheckTarget` / `findRegisteredMachine` 匹配，同时保留名册 `materials`）时，每行显示「当前生效：功率 X% · 速度 Y mm/min · N 遍」及来源标签（有机器实测为「这台机器实测 · `<机器名>` · 月/日」，无实测为「通用推荐」；照片未单独实测但光栅有实测时如实展示沿用光栅实测与中间调 1.00 并标未单独实测），有实测行下方附小字「通用推荐：…（没有实测值时才用）」并提供「清除实测值」按钮 `#lab-clear-machine-{mode}`（`showConfirm` 说明“清除后回到通用推荐”后调 `POST /api/machines {action:"clear_material_params"}`），没实测行显示「还没在这台机器上实测」；
+  - 没连机器或机器未登记时顶部显示 `#lab-dual-params-notice`（「连上机器后显示这台机器的实测参数」）并只显示通用推荐；局域网只读客户端隐藏清除与修改按钮。
+  - ② **手动修改与标定选格选存哪一份**：编辑已有材料的 `MaterialModal`（`#mat-save-target-group`）与材料实验室参数保存（`MaterialSaveTargetModal` `#mat-save-target-modal`）在连着已登记机器时要求用户单选「只改这台机器」或「改通用推荐」（复用 `.close-confirm-option` 样式，默认不预选，未选禁用保存按钮；选「只改这台机器」调 `POST /api/machines {action:"set_material_params", source:"manual"}` 并保留既有线距 / 照片中间调，选「改通用推荐」走原 `/api/material-lab/manage` 流程）；
+  - 材料实验室点选标定格（`handleSaveBestCell`）在连着已登记机器时先弹窗询问存到「这台机器 / 通用推荐 / 两边都存」（综合测试卡默认「这台机器」，普通矩阵与线距测试默认「通用推荐」，对应 `select-cell` 的 `save_to` 与 `target`）；未连机器或未登记时保持原通用库行为。
+  - ③ **工作台与画板来源标注**：`/api/ui/material-recommendation` 请求附带当前连接 `target`（图片位图另带 `purpose=photo`），工作台 `#wb-params-source` 与画板 `#draw-params-source` 显示「这台机器实测 · 月/日」或「通用推荐」；
+  - 生成预览后，加工监视舱 `#wb-actual-params` 旁同步显示 `artifacts.param_source`（`#wb-actual-params-source`）与非默认 `artifacts.midtone_gamma_source`（`#wb-actual-midtone-source`）。
+- **材料实验室「套用最近」参数回填与标题重置（2026-12-13，B 批同步修复）**：`MaterialLabPage.jsx::handleSaveRecent` 经纯函数 `materialLabState.js::recentWorkflowToEditorState` 消费 `/api/material-lab/recent` 返回的真实线距（`pixel_size_mm`）与阈值（`threshold`），并在套用时同步清空 `entryTitle` 与 `notes`，避免残留上一条目的标题误覆盖目标条目。

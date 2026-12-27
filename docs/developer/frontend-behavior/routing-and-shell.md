@@ -1,0 +1,86 @@
+# 前端路由、外壳、存储键、设计令牌与手机布局行为契约
+
+> 所属总索引：[`frontend-behavior.md`](../frontend-behavior.md)（本文件保留原 `§1`、`§5`、`§13`、`§14` 编号；对应 `frontend/src/main.jsx`、`app/`、`features/camera/`、`shared/lib/`）。
+
+## 1. 路由与 API 基址
+
+| 路径 | 页面 | 主要调用 |
+| --- | --- | --- |
+| `/` | `HomePage` | 见下方「`/`」详述 |
+| `/draw` | `DrawPage` | `/api/draw/preview`、`/api/draw/state`、`/api/draw/local-op`、`/api/draw/ai-*`（`ai-settings` / `ai-generate` / `ai-edit` / `ai-parse-instruction` / `ai-cancel`）、`/api/ai/providers*`、`/api/ai/slots*`、`/api/ui/material-recommendation`（带 `target` 及图片层 `purpose=photo`）、`/api/upload/raw`（≥ 128 KiB 的导图，`purpose=draw`）、`/api/connection/check`、`/api/device/framing`、`/api/workflow` |
+| `/material-lab` | `MaterialLabPage` | `/v1/material-lab/bootstrap`（首屏一次）、`/api/material-lab/manage` / `recent` / `export` / `preview` / `send` / `status` / `select-cell`（支持 `save_to` 与 `target`）、`GET` / `POST /api/machines`（读写激光器类型及机器实测材料参数 `set_material_params` / `clear_material_params`） |
+| `/twin` | `TwinPage` | `/api/twin/bundle`、`/v1/events?stream=1`、`/api/workflow`（`recent` / `status`）、`/preview`、`/api/connection/check`、`/api/safe-action`（`status` / `emergency_stop`） |
+| `/ai` | `AiCenterPage`（全环境） | 见下方「`/ai`」详述 |
+| `/camera` | `CameraPage`（桌面端、已配对远程端与本机安全浏览器；独立 Android 隐藏） | 见下方「`/camera`」详述 |
+| `/voice` | `VoicePage`（仅桌面端） | 见第 9 节 |
+
+- **`/`（主要调用）**：
+  - `/api/ui/runtime-config`、`/api/ui/serial-ports`、`POST /api/ui/discover-controllers`、`/api/ui/material-options`、`/api/ui/material-recommendation`（带 `target` 及图片光栅 `purpose=photo`）、`GET` / `POST /api/machines`（读当前机器名册与 `set_material_params`）、`/api/material-lab/export`（调整库内参数时读取各厚度既有配置）、`/api/connection/check`、`/api/text-task/generate`、`/api/upload`、`/api/upload/raw`（图片与 G-code 原始二进制上传）、`/api/workflow`、`/api/safe-action`（急停 `emergency_stop`、现场移头 `relative_move`、设为工作原点 `set_origin`、解锁 `unlock`）、`/api/system/info`
+- **`/ai`（主要调用）**：
+  - `GET` / `POST /api/device/link-check`、`GET` / `POST /api/machines`、`/api/upload`（或 `/api/upload/raw`）、`GET /api/material-lab/calibrations`、`POST /api/material-lab/status` / `read-card` / `select-cell`、`/preview`、`/api/system/info`、`/api/settings`（空跑开关与限速）、`POST /api/workflow {action:"recent"}`（AI 任务记录）；
+  - 桌面端另读 `GET /v1/approvals?status=all`（只读审批记录），桌面端且为内置语音链路时另经 Tauri 命令 `voice_status`、`voice_builtin_status`、`voice_local_save`、`voice_device_request`、`voice_bench_recordings_manage`、`voice_chat_log_stats`（见第 12 节）
+- **`/camera`（主要调用）**：
+  - 支持「本机摄像头（`#camera-source-usb`）」、「局域网视频（`#camera-source-mjpeg`）」与「小智抓拍（`#camera-source-xiaozhi`）」三视频源（符合 WAI-ARIA Tabs 键盘语义；仅 1 源可用时省略切换条直出面板），切源偏好存 `moss_camera_source_v1`、各源镜像/旋转 180° 分开存 `moss_camera_view_prefs_v2`（兼容迁移旧 `moss_camera_view_prefs`）、USB 镜头/分辨率/帧率偏好存 `moss_camera_usb_prefs_v1`（绝不存手机分享开关）。
+  - ① **本机 USB 实时预览（`useUsbCamera.js` / `cameraFrame.js`）**：按用户可选分辨率（`640×480` / 默认 `1280×720` / `1920×1080`）与帧率（`15` / 默认 `30` FPS，均用 `ideal` 兼容廉价摄像头降级）经 `getUserMedia` 本地直出，不走后端；进页不自动开启摄像头，切入 USB 标签或插拔设备时主动只读枚举设备列表（不弹权限框，代次锁防陈旧覆盖），记住持久 `deviceId` 绝不用序号绑定；
+  - 打开后若轨道 `getCapabilities()` 支持 `"manual"` 对焦/曝光则按需展示「锁定对焦 / 锁定曝光」按钮；桌面端通过 `isTauriHost()` 检测宿主并先确认 Tauri 托盘隐藏监听注册成功再允许采集（缺失或失败一律报错阻断），宿主 `hide_main_window` 先切后端 MJPEG 流再发 `moss:window-hidden` 再隐藏（发事件失败保持窗口可见）；
+  - 切设备先停旧流，设备拔出保留禁用占位不静默回退内置镜头、重插恢复，且 `requestVideoFrameCallback` 持续 3 秒无新帧时清空 FPS 并提示「画面已停住，请重新开始预览」（恢复出帧自动消除）；切源、离开页、`visibilitychange`/`pagehide` 及 `moss:window-hidden` 立即释放全部视频轨；macOS `Info.plist` 声明 `NSCameraUsageDescription`；
+  - ② **局域网 MJPEG 代理流（`cameraApi.js` / `useMjpegCamera.js`）**：桌面主窗口配置同局域网 IPv4 地址（提供 IP Webcam `:8080/video` / `:8080/videofeed`、ESP32-CAM `:81/stream`、iOS `:8080/live` 一键模板，支持保留已填完整 URL 或裸 IPv4 / `IPv4:port`（空白填 `<device-ip>` 并自动选中占位），地址或凭据未保存时额外提供一键「保存并连接」（先串行保存再建连）；与可选 HTTPS Basic Auth（不回显密码，改地址自动清空表单凭据并复位分享勾选，凭据损坏态显示显式「重新填写凭据 / 改用匿名保存」恢复操作）；进页绝不自动连摄像头；
+  - 点击「连接」消费一次性会话并**立即消耗复位**「本次允许已配对手机观看」勾选（`shareLan` 仅限本次，绝不跨连接延续），前端经 `O(n)` 流式帧解包器读取后端 `[4B BE 长度][JPEG]` 并直到首个有效帧真实绘制到 `#camera-mjpeg-canvas` 才进入 `live`（10 秒首绘超时、连续 5 帧解码失败停流报错）；提供可选「掉线自动重连」（默认关、不落盘，仅曾连上后异常断流时按 2s/4s/8s 最多重试 3 次，且强制 `share_lan: false`）；已配对远程/手机端（`isReadOnlyReferenceClient()`）仅显示只读「电脑分享画面」面板（不显示地址与凭据，只调 `GET /api/camera/mjpeg/stream`）；
+  - 切源、切后台、`pagehide`、`moss:window-hidden` 或卸载立即中止并发送 `POST /api/camera/mjpeg/stop`（非主动中断时读取可选 `last_error` 展示真实断流原因，且首帧/建连超时提示 ESP32-CAM 单观看端限制）；
+  - ③ **小智抓拍**：经 Tauri 命令 `voice_builtin_status`、`voice_builtin_start`、`voice_device_request`（`capture_photo` / `camera_frame` / `clear_camera_frame`）与 `save_export_file`，等待回传期间主按钮改为可点的「取消等待」（作废本地序号并调 `clear_camera_frame` 清票据与旧缓存帧）；切至本机或局域网源时摄像头页不再轮询小智状态与帧；官方小智链路下展示 `#camera-official-banner`、立即清空本地缓存画面并停止 `camera_frame` 轮询；
+  - ④ **共用工具栏与导出/垫图**：三源独立记忆镜像/旋转 180°、预览层支持辅助线（关 / 十字线 / 九宫格，仅叠加显示）与 1×～4× 滚轮/按钮缩放拖拽（双击重置，不影响导出与垫图）、统一「保存」为真实 PNG 字节（`exportVideoFramePng` / `exportBlobFramePng` / `exportImageFramePng`），「垫入画板」时 MJPEG 直接透传原始 JPEG data URL、USB 改为异步 JPEG `toBlob`，均附带宽高且按当前机器有效幅面宽度（`maxWidthMm * 4`，缺省 480 px）落位、带防重入锁，本机 USB 与局域网 MJPEG 帧均标记 `temporary: true` 仅留内存（不写入 `localStorage`、`/api/draw/state`、导出场景与预览 `scene_json`，排除出预览修订签名，且画板远端恢复到达时若已存在内存临时底图会自动过滤迟到的旧持久参考底图防叠加），小智参考底图保持既有持久化兼容（浏览器测试 `tests/camera.browser.mjs`，纯逻辑 `cameraState.js`） 给小智用哪些主机摄像头只在本页设置（n251，仅桌面主窗口，手机与远程页不显示）：「本机摄像头」「局域网视频」里各有一个「允许小智用这个摄像头」开关，点了就存，打开前弹一个确认框；
+  - USB 沿用本页选中的那台，按名字与后台设备对应，认不准让用户选，内置与虚拟摄像头拒绝。允许过任一主机摄像头后才显示「小智默认用哪个摄像头」与收起的「更多选项」（自动换下一个及顺序、哪些小智可以用）。没有看图模型或看图工具被关掉时照样能允许，下面写明后端给的 `unavailable_reason`，缺模型时带「去选看图模型」。语音中心「视觉理解」只留一行「小智可用的摄像头」与跳转。
+
+- 路由在 `main.jsx` 按 `pathname` 前缀切换，`popstate` 同步；`/ai`（左侧导航「AI 中心」，位于「数字孪生」之后、「摄像头」之前）在所有环境均显示与可访问，`/camera` 在桌面端（不区分内置语音或官方小智模式）、已配对远程/局域网客户端（只读观看桌面分享画面）及本机安全桌面浏览器（`cameraPageAvailable`，独立 Android 隐藏）显示与可进，`/voice` 只在桌面端（`isVoiceCenterAvailable`）可进，其他环境回到工作台。
+- 应用渲染前，Tauri 内嵌页通过 `get_backend_origin` 获取实际回环端口；获取失败显示错误与重试入口，不猜测 9666。
+- `authSession.getApiBaseUrl` 先用 Tauri 宿主或连接电脑模式给出的后端地址（`backendOrigin`，与页面端口无关）；没有时，在 `127.0.0.1` 或 `localhost` 且非 Vite 端口（5173/5177/5178）时同源；独立 Vite 开发页使用默认 `http://127.0.0.1:9666`。
+- 所有请求经 `apiFetch` 附加 Bearer token，收到 401 时派发 `laser-auth-required` 事件弹出配对窗口。
+- 桌面端在渲染前还通过 `get_desktop_session` 取得桌面会话（`authSession.refreshDesktopSession`，只存内存，取不到不影响启动），`apiFetch` 与画板的请求只对本机相对路径附加 `X-Moss-Desktop-Session`；收到 403 `desktop_session_invalid` 时重新取会话并只重试一次，其他 403 不重试。浏览器与 Android 没有桌面会话。
+
+## 5. `localStorage` 键
+
+| 键 | 页面 | 内容 |
+| --- | --- | --- |
+| `laser-forge-conn-mode`、`laser-forge-serial-port`、`laser-forge-baud`、`laser-forge-host`、`laser-forge-telnet-port` | 全局（顶栏设备连接面板、主页、创作画板、材料实验室、数字孪生、AI 预览） | 唯一持久化的设备连接方式与参数（2026-11-23 r58 起全站统一读写单一存储源，`readUnifiedConnection` 按模式校验非空目标，旧工作台无模式残留串口不会遮蔽画板 `laserLab.*` 已存网络 IP，`writeUnifiedConnection` 先合并完整五项字段写入 `laser-forge-*` 再清理旧 `laserLab.*` 连接键并通过 `moss:device-connection` 事件跨页实时同步） |
+| `laser-forge-mat`、`laser-forge-thick`、`laser-forge-text`、`laser-forge-font-size`、`laser-forge-text-style`、`laser-forge-last-sent-sha256` | 主页 | 文字任务表单、文字刻法（兼容旧值 `raster` 归一为 `fill`）与最近一次已下发刀路的物理 SHA-256（防原位重复烧穿提醒） |
+| `laserLab.origin` | 画板 | 本地起点偏好。默认 `center`，可选 `lower_left`。独立于全局文字起点 |
+| `laserLab.material`、`laserLab.thickness_mm`、`laserLab.width_mm`、`laserLab.height_mm`、`laserLab.image_strategy`、`laserLab.vector_style`、`laserLab.image_mode`、`laserLab.line_interval_scale`、`laserLab.vector_simplify_factor` | 画板 | 画板非连接表单（旧版 `laserLab.connection_mode` / `network_host` / `network_telnet_port` / `port` / `baudrate` 仅作升级回退读取，不再双写；存储被禁用时逐项用默认值） |
+| `laserLab.authToken` | 全局 | 局域网配对 token |
+| `laserLab.repeatSend.v1.lastAcceptedFingerprint` | 画板 | 重复发送防呆 |
+| `moss_draw_layout_v2` | 画板 | 创作画板三张卡片（`board` / `draw-material` / `draw-send`，原 `draw-device` 已并入画布底部常驻连接条）自由画布位置、宽高与锁定状态 |
+| `moss_close_action` | 全局 | 桌面端关闭行为（`ask` / `tray` / `exit`；存储不可用时按 `ask`，2026-11-05） |
+| `moss_desktop_notify` | 全局 | 「桌面通知」总开关（`0` / `false` 关闭，未设置或存储不可用时默认开启；`alertsState.js::readDesktopNotify` / `writeDesktopNotify`，写入后派发 `moss:alert-prefs`）。只存浏览器本机存储：它只决定前端要不要请求系统通知，后端不读，与 `moss_close_action`、`moss_hide_top_pills` 同属界面偏好，所以不进后端 `settings.json`（2026-12-05 r89） |
+| `moss_yisu_workspace_limits_v1`、`moss_yisu_material_config_v1`、`moss_yisu_hud_collapsed_v1`、`moss_yisu_stage_height_v1` | 数字孪生 | `moss_yisu_workspace_limits_v1` 在 r78 迁移后仅本地缓存各连接目标的固件握手 `hardware` / `identity` / `safety`（手填行程 `manual` 统一存后端 `laser_machine_profiles`，运行期动态合并）；其余三项为纯 3D 视口材料板尺寸与起点（材料内偏移控件已删除，读写恒置 0 并清理遗留偏移键）、浮层收起状态与视口高度 |
+| `moss_wb_layout_v3` | 主页 | 雕刻工作台五张卡片自由画布位置、宽高，以及手动调过高度的卡片 `manualHeights`（`{id: 行数}`，旧记录没有该字段按空处理）；不保存锁定状态 |
+| `moss_job_dock_minimized` | 全局 | 激光任务进度浮层是否收成胶囊 |
+| `moss_voice_dismissed_hints` | 小智 | 已关闭的官方小智设备地址提示（`readDismissedVoiceHints` / `dismissVoiceHint`） |
+| `moss_ui_fold_wb-head-jog`、`moss_ui_fold_wb-console-drawer` | 主页 | 雕刻工作台加工监视舱内「现场移头与对刀原点」面板折叠状态（默认收起 `false`），以及底部控制台抽屉 `ConsoleDrawer` 展开/收起状态（默认展开 `true`，点 `#drawer-fold-toggle` 收成单行顶栏，点任一 `role="tab"` 标签自动重新展开；均经 `foldState.js` 读写 `open` / `closed`） |
+| `moss_ui_fold_lab-wizard` | 材料实验室 | 首次标定向导整体展开/收起偏好（`open` / `closed`；六步全完成时自动收起但不写全局 `closed`、回看展开显示「收起」，点未完成时的「稍后」才记 `closed`，切换未标定新材料仍自动展开，读写均 `try/catch`） |
+| `moss_camera_view_prefs_v2`（兼容迁移旧 `moss_camera_view_prefs`）、`moss_camera_source_v1`、`moss_camera_usb_prefs_v1` | 摄像头 | 三视频源各自独立的水平镜像 / 旋转 180° 偏好、上次视频源标签（`usb` / `mjpeg` / `xiaozhi`）及 USB 持久设备 `deviceId` / 分辨率（`480p` / 默认 `720p` / `1080p`，对应 `640×480` / `1280×720` / `1920×1080`）/ 帧率（`15` / `30`）偏好（均不保存手机分享开关、自动重连开关或摄像头密码） |
+| `moss_ai_hardware_acceptance_v1` | AI 中心 | 「待实机验收清单」各条目的本地勾选备忘（仅存已勾选条目 ID 的布尔映射，改动代码后需人工重验，后端不读） |
+| `moss.draw.aiEditConsent.v2:<provider_id>:<protocol>:<canonical_origin>:<approved_service_path_prefix>` | 画板 | 选中位图首次云端语义重绘外发确认记忆：使用四元组键并强制携带 `expected_target`，后端返回 `409 draw_ai_target_changed` 时前端刷新配置并重弹确认窗；一句话微调按“本地关键词 → `draw_text` 四态门禁（`disabled`/`invalid` 直接报错禁穿透）与 `POST /api/draw/ai-parse-instruction` → 位图云端语义重绘”三段分流（2026-12-16） |
+
+## 13. 全站字号阶梯与圆角令牌（2026-12-23，融合技术书 r132）
+
+- 令牌定义在 `src/styles/01-base.css` 的 `:root`：`--ob-text-caption` 12px（小说明、辅助标签、图注、次要提示），`--ob-text-sub` 13px（状态行、副标题、中等说明、紧凑按钮与列表），`--ob-text-body` 14px（正文、标准表单与说明）。大于 14px 的页面主标题、卡片大标题和指标数字不进这三档。
+- 圆角：`--ob-radius-card` 12px，用于卡片、弹窗、抽屉、面板和大容器；既有 `--ob-radius` 指向它。`--ob-radius-control` 8px，用于按钮、输入框、下拉框、卡内小格、提示条和模型行。胶囊（`999px` / `9999px`）、正圆与开关滑块（`50%`）、进度条细轨和小勾选框（`2px` / `3px` / `4px`）保持原样。
+- 标准按钮、输入框和下拉框使用正文 14px 与控件圆角 8px。下拉框内边距仍是 `8px 34px 8px 12px`、字重 500、行高 20px，框高保持 38px。画板状态条仍是 13px。内边距、高度和间距不随字号一起改。
+- 静态门禁 `tests/designTokens.test.mjs` 扫描 `src/styles/*.css` 与 JSX：
+  - CSS 看 `font-size`（含 `font:` 简写中的字号）和 `border-radius`，JSX 同时校验 `fontSize` 与 `borderRadius`。
+  - 禁止 `10.5` / `11.5` / `12.5` / `13.5` / `14.5` 这类半像素，也禁止小于 12px 的可读文字（15px 及以上的标题和指标保留）。
+  - 圆角只允许 `var(--ob-radius)`、`var(--ob-radius-card)`、`var(--ob-radius-control)`、`12px`、`8px`、`999px`、`9999px`、`50%`、`0` / `0px`、`inherit` 和 `2–4px`。
+
+## 14. 手机布局（2026-12-24，融合技术书 r135）
+
+- **生效条件**：
+  - 只在 `phoneLayout.js::resolvePhoneLayout` 判断一次，写成 `<html>` 类名：`is-phone`（触屏且宽 ≤ 900px 或高 ≤ 500px，含竖放平板）、`is-handset`（其中的手机本身）、`is-phone-landscape`（手机横放）。
+  - 组件用 `usePhoneLayout` / `usePhoneLandscape`，样式只认类名，**不要再写“触屏加尺寸”的媒体条件**：横屏手机宽 850～960px，会跨过 900 断点混进电脑排版。
+  - 正在输入且宽度没变时不重新判断，软键盘把页面压矮不会切换布局。电脑窗口拉窄不算，仍是顶部横排导航。手机不要求与电脑布局一致，但功能不能丢。
+- **安卓返回键**：`MainActivity.kt` 接管返回，调用 `window.__mossHandleBack()`（`main.jsx`，关层逻辑在 `backNavigation.js`）。有弹窗、下拉、抽屉或画板菜单时只关最上层，走各弹窗自己的 Esc 逻辑，待确认的发送按取消处理；没有时回上一页；已在首页、最上层关不掉（正在发送或生成）或连着没有这个函数的旧版电脑时返回 `false`，外壳只把 App 退到后台，不结束进程。新弹窗要能用 Esc 关闭，并用现有遮罩类名。
+- **导航**：`SideNav` 在手机上渲染 `.ob-phone-nav`，底部固定一排、短标签、最多 6 个；放不下的「语音中心」从顶栏语音胶囊进。偏好设置 `#nav-settings` 与配对 `#nav-auth` 在顶栏急停左侧，各页位置相同。高度变量 `--ob-bottom-nav-h` 含 `safe-area-inset-bottom`，浮层与页面末尾都按它让位；软键盘弹出时 `<html>` 加 `is-keyboard-open` 并收起导航。切页回到顶部，前进后退恢复原滚动位置。
+- **触屏画板**顶部八项工具打开形状等选项。双指平移和缩放，选中条横向滚动，底栏打开材料、怎么刻、大小和任务面板。返回键先关当前弹层，保留画布和撤销记录。
+- **手机横屏**压缩底栏，任务胶囊避开开刻按钮。选中条出现后延迟 0.35 秒才可点击，避免点选图形时误触。
+- **工作台 / 材料实验室**：连接卡收成一行；操作卡在宽 ≤ 760px 或手机横放时不吸底。手机横放时工作台两栏按内容高排，不沿用电脑画布的行高。材料页顺序为材料库、参数、矩阵、标定向导（默认收起），导出 / 导入在「更多」。
+- **数字孪生**：画布 `touch-action: none`，单指旋转、双指缩放；画面高度有上限，外面始终留出可滚动的位置。
+- **任务浮层**：手机横放时默认是胶囊，带取消与急停，展开只管当次，不改 `moss_job_dock_minimized`。
+- **测试**：`tests/phone-layout.browser.mjs`、`tests/phone-twin.browser.mjs`，共用假后端 `tests/_appFixture.mjs`。比较截图或其他二进制一律用 `assert.ok(a.equals(b), 说明)`，不要用 `deepEqual` / `notDeepEqual`：断言失败时 Node 会逐字节生成差异文本，8 KB 数据就要约 2 GB 内存，整张截图会耗尽电脑内存。截图加 `animations: "disabled"`，避免状态灯闪烁被当成画面变化。
