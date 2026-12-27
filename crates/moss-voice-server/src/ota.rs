@@ -1,4 +1,4 @@
-//! OTA 接口：`GET/POST /xiaozhi/ota/`（技术书 §2.1、§5.10）。
+//! OTA 接口：`GET/POST /xiaozhi/ota/`（协议见 `docs/developer/api-contracts/voice-device-ota.md`，固件下发见内置语音技术书 §5.10）。
 //!
 //! 设备开机时请求一次：登记设备；已允许的设备拿到 WebSocket 地址与 token，未允许的设备拿到地址但 token 为空，
 //! 连接后会收到“请在电脑上允许”的提示。WebSocket 地址的主机名取自设备请求 OTA 时用的地址
