@@ -243,7 +243,7 @@ try {
       || url.pathname.startsWith("/api/ai-providers/")
       || url.pathname.startsWith("/api/draw/ai-")
       || url.pathname.startsWith("/api/jev/")
-      || url.pathname.startsWith("/v1/")
+      || (url.pathname.startsWith("/v1/") && url.pathname !== "/v1/approvals") // 定时读本机待批列表，不是模型请求
     ) {
       aiOutboundHits.push(`${req.method()} ${url.href}`);
     }

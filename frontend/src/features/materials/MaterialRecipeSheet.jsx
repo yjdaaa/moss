@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RotateCcw, Sparkles } from "lucide-react";
 import { findMachineMaterialEntry } from "../../shared/materials/machineMaterials.js";
 import {
@@ -77,9 +77,22 @@ export function MaterialRecipeSheet({
 
   const { applyFromLibrary, flashStatus } = cell;
 
-  // 打开或切换用途时在首帧绘制前同步灌入真实生效值，避免首帧闪旧值并清空保存位置（强制不预选）
+  // 打开或切换用途时在首帧绘制前同步灌入真实生效值，避免首帧闪旧值并清空保存位置（强制不预选）。
+  // 同一份配方开着时，后台刷新材料库或机器列表只换对象引用，不得冲掉用户已调的数值和已选的保存位置。
+  // 刚打开还没读到机器、或中途断线都不算换机器；真换成另一台才重来。
+  const touchedRef = useRef(false);
+  touchedRef.current = editedParams || Boolean(saveTarget);
+  const loadedRef = useRef({ key: "", target: "" });
   useIsomorphicLayoutEffect(() => {
-    if (!open || !materialName) return;
+    if (!open || !materialName) {
+      loadedRef.current = { key: "", target: "" };
+      return;
+    }
+    const key = JSON.stringify([materialName, thicknessKey, mode]);
+    const loaded = loadedRef.current;
+    const switchedMachine = Boolean(loaded.target && currentTarget && loaded.target !== currentTarget);
+    loadedRef.current = { key, target: currentTarget || (loaded.key === key ? loaded.target : "") };
+    if (loaded.key === key && !switchedMachine && touchedRef.current) return;
     applyFromLibrary(materials, materialName, thicknessKey, mode, {
       preferMachine: true,
       machine: registeredMachine,
@@ -87,7 +100,7 @@ export function MaterialRecipeSheet({
     setSaveTarget("");
     setEditedParams(false);
     flashStatus("");
-  }, [open, materialName, thicknessKey, mode, materials, registeredMachine, applyFromLibrary, flashStatus]);
+  }, [open, materialName, thicknessKey, mode, currentTarget, materials, registeredMachine, applyFromLibrary, flashStatus]);
 
   const matAliases = materials?.[materialName]?.aliases;
   const hasMachineOverride = Boolean(
@@ -428,28 +441,28 @@ export function MaterialRecipeSheet({
                       unit="mm/min"
                       value={String(cell.travelRate)}
                       readOnly={readOnly}
-                      onChange={(val) => cell.setTravelRate(Number(val))}
+                      onChange={(val) => { setEditedParams(true); cell.setTravelRate(Number(val)); }}
                     />
                     <Field
                       label="最小功率（S 值）"
                       type="number"
                       value={String(cell.minPower)}
                       readOnly={readOnly}
-                      onChange={(val) => cell.setMinPower(Number(val))}
+                      onChange={(val) => { setEditedParams(true); cell.setMinPower(Number(val)); }}
                     />
                   </div>
                   <Field
                     label="条目标题（仅通用库）"
                     value={cell.entryTitle}
                     readOnly={readOnly}
-                    onChange={cell.setEntryTitle}
+                    onChange={(val) => { setEditedParams(true); cell.setEntryTitle(val); }}
                     placeholder="例如：浅色文字、深色照片"
                   />
                   <Field
                     label="工艺备注（仅通用库）"
                     value={cell.notes}
                     readOnly={readOnly}
-                    onChange={cell.setNotes}
+                    onChange={(val) => { setEditedParams(true); cell.setNotes(val); }}
                     placeholder="例如：双面覆膜、浅色木纹"
                   />
                   {!readOnly && !isSurface && mode !== "cut" ? (

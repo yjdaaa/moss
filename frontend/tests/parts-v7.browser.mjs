@@ -126,6 +126,10 @@ const REGISTERED_MACHINES = {
 };
 
 // ========== 1. 粗滑杆全交互 + 材料详情全场景（电脑 1440/1920/960 & 深色 & 手机 390/360/横屏/只读） ==========
+/** 弹层打开后焦点会先落到弹层自身；等它落定再按键，免得按键丢在切换焦点的瞬间。 */
+const waitSheetFocused = (page) =>
+  page.waitForFunction(() => document.querySelector('[data-testid="material-recipe-sheet"]')?.contains(document.activeElement));
+
 const env = await openAppEnv();
 try {
   const materials = buildRichMaterials();
@@ -146,6 +150,34 @@ try {
   };
 
   // 1A) 电脑端 1440 浅色：材料详情各材质 + 粗滑杆鼠标吸附/键盘不吸附/超范围/保存请求体
+  // 参数面板开着时机器列表才读回来：已调的数值不得被冲回推荐值
+  {
+    const { context, page, open } = await openApp(env, {
+      kind: "desktop", connected: true, theme: "light", viewport: { width: 1440, height: 900 }, handler: makeHandler(),
+    });
+    let releaseMachines;
+    const held = new Promise((resolve) => { releaseMachines = resolve; });
+    await page.route("**/api/machines", async (route) => { await held; await route.fallback(); });
+    try {
+      await open("/material-lab?mat=%E6%A4%B4%E6%9C%A8");
+      await page.getByTestId("material-purpose-outline").click();
+      const power = page.getByTestId("recipe-power-range");
+      await waitSheetFocused(page);
+      await power.focus();
+      const before = Number(await power.inputValue());
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight");
+      assert.equal(Number(await power.inputValue()), before + 2);
+      const arrived = page.waitForResponse("**/api/machines");
+      releaseMachines();
+      await arrived;
+      await page.locator('[data-testid="material-purpose-outline"][data-source-kind="machine"]').waitFor({ state: "attached" });
+      assert.equal(Number(await power.inputValue()), before + 2, "后台读回机器列表时不得冲掉刚调的功率");
+    } finally {
+      releaseMachines();
+      await context.close();
+    }
+  }
   {
     const { context, page, st, open } = await openApp(env, {
       kind: "desktop",
@@ -167,6 +199,7 @@ try {
       // 点开「描边」：测试粗滑杆鼠标拖动吸附（推荐 42%，±2 吸附）+ 键盘逐格调不吸附 + 保存请求体
       await page.getByTestId("material-purpose-outline").click();
       await page.getByTestId("material-recipe-sheet").waitFor();
+      await waitSheetFocused(page);
       const powerInput = page.getByTestId("recipe-power-range");
       const speedInput = page.getByTestId("recipe-speed-range");
       const powerWrap = page.locator("[data-recipe-slider]").first();

@@ -115,6 +115,7 @@ try {
   {
     const recentRequests = [];
     let recentOverride = null;
+    let uploads = 0;
     const { context, page, st, open } = await openApp(env, {
       kind: "desktop",
       viewport: { width: 1440, height: 900 },
@@ -127,6 +128,10 @@ try {
           recentRequests.push({ limit: body.limit, include_drafts: body.include_drafts });
           if (recentOverride) return { workflows: recentOverride };
           return { workflows: state.recent || [] };
+        }
+        if (reqPath === "/api/upload/raw") {
+          uploads += 1;
+          return { file_path: `uploads/dropped-${uploads}` };
         }
         if (reqPath === "/api/machines") {
           return { machines: [] };
@@ -198,6 +203,8 @@ try {
       assert.equal(await overlay.count(), 0, "松手后遮罩消失");
       await page.getByTestId("make-sheet").waitFor();
       assert.match(await page.locator('[data-testid="make-sheet"] .m-sb-title').innerText(), /刻张照片/);
+      await page.getByTestId("make-sheet").getByText("sunset.jpg").waitFor();
+      assert.equal(uploads, 1, "拖入的照片应载入创作弹层，且只上传一次");
 
       // 1d. 有弹窗（MakeSheet）开着时：不接收文件且阻止浏览器跳页
       const blockedOver = await dispatchFileDrag(page, "dragover", [{ name: "blocked.png", type: "image/png" }]);
@@ -214,6 +221,8 @@ try {
       await dispatchFileDrag(page, "drop", [{ name: "wood.gcode", type: "", content: SAMPLE_GCODE }]);
       await page.getByTestId("make-sheet").waitFor();
       assert.match(await page.locator('[data-testid="make-sheet"] .m-sb-title').innerText(), /打开文件/);
+      await page.getByTestId("make-sheet").getByText("wood.gcode").first().waitFor();
+      assert.equal(uploads, 2, "弹窗开着时拖入的文件不上传，拖入的 G 码只上传一次");
       await page.keyboard.press("Escape");
       await page.getByTestId("make-sheet").waitFor({ state: "detached" });
 

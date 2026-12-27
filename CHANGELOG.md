@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+### 画板里的板子跟着画布动、按真实大小显示，没填大小时板上多大就刻多大
+
+- **现象**：画板的木板是固定背景图，移动或缩放画布时图案动、板子不动，看着像刻到板外；没填成品大小时，板上画 50 mm 会刻成约 93 mm。
+- **根因与修复**：板子改为跟随画布的底层，默认 100 × 80 mm，可填长宽、拖动、拖角改大小和锁住，图案超出时提醒但不拦开刻；它不进场景、导出、刀路和撤销。**行为变更**：宽高都留空时，成品统一按画板 1 mm = 4 单位换算，旧图案重新预览后尺寸会变，多数变小。填过宽高、导入 SVG/DXF 和不带画板场景的旧请求不变，超行程仍自动缩小或拒绝。
+- **验证**：前端单测、`draw-material-board` 等浏览器测试、Rust 全量测试与端到端测试通过；未连接真实设备（`unverified`）。
+- **关联**：`src/features/draw/{DrawMaterialBoard.jsx,useDrawBoard.js,drawBoard.js}`、`crates/laser-api/src/{sketch.rs,generation/}`
+
+### 创作窗口放大并能拖线对比照片，文件可直接拖进首页，新增作品与全局搜索
+
+- **现象**：刻照片只能看刻后预览，创作窗口窄、设置要来回滚；文件只能点进去选；作品和设置项多了难找。
+- **根因与修复**：电脑端创作窗口接近整屏，照片与 MOSS 实算的刻后预览同位叠放、拖线对比，取不到原图时只显示预览。首页接收拖入的照片、SVG、DXF 和 G 码，只打开、不自动开刻，SVG/DXF 不上传；桌面窗口 `dragDropEnabled` 设为 `false`，由网页接收拖放。作品页可搜最近 200 件，Ctrl/⌘ + K 或顶栏按钮打开全局搜索。急停、开刻、停止与审批逻辑不变。
+- **验证**：前端单测、`make-photo-compare`、`open-drop-search` 等全部浏览器测试与端到端测试通过；未在 Windows、Android 和真实设备上验证。
+- **关联**：`src/features/make/{PhotoCompareOverlay.jsx,useOriginalPhoto.js}`、`src/app/{useShellSheets.js,useHomeFileDrop.js,GlobalSearchModal.jsx}`、`src/features/home/WorksPage.jsx`、`tauri.conf.json`
+
+### 材料参数面板开着时，后台刷新不再冲掉刚调的功率和速度
+
+- **现象**：打开材料参数面板后，机器列表或材料库稍晚读回，刚调的数值和已选的保存位置会悄悄变回原值，容易存错。
+- **根因与修复**：灌入参数的副作用依赖对象引用，刷新一次就重来一次。现在同一份配方里用户已经改过或选过保存位置时不再重灌；换材料、厚度、用途或另一台机器仍重来，保存位置仍不预选。
+- **验证**：`parts-v7` 新增机器列表晚到的用例，修前 42 ≠ 44，修后连续通过；未连接真实设备。
+- **关联**：`src/features/materials/MaterialRecipeSheet.jsx`
+
+### 手机竖拍的照片先按旋转标记摆正再雕刻
+
+- **现象**：手机竖拍的 JPEG 带旋转标记，缩略图是正的，刻出来却是躺着的。
+- **根因与修复**：后端解码时没读 EXIF 旋转标记。`decode_upright` 现在先摆正再算尺寸和刀路，没有标记的图片不变。
+- **验证**：新增 `phone_portrait_photo_is_rotated_upright_before_engraving`；未实机雕刻。
+- **关联**：`crates/laser-api/src/generation/{mod.rs,image_upload.rs}`
+
 ### 小智绑定开机 OTA 即使正文为空或过大也会关闭免令牌宽限期
 
 - **现象**：已允许设备上报空正文或超过 8 KiB 时，拿到令牌后仍能在 7 天宽限期内免令牌直连。
