@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { SPRING_PRESETS, createSpring, prefersReducedMotion, stepSpring } from "../src/ui/spring.js";
 import { measureIndicatorBox } from "../src/ui/useSlidingIndicator.js";
 import {
@@ -7,6 +9,7 @@ import {
   resolveGhostZIndex,
   sanitizeGhostTree,
 } from "../src/ui/overlayGhost.js";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 function createFakeClock() {
   let now = 0;
@@ -247,4 +250,36 @@ test("overlayGhost 层级封顶、敏感内容拦截与 DOM 清洗", () => {
   assert.equal(pwdInput._attrs.has("data-testid"), false);
   assert.equal(pwdInput.value, "", "密码值必须被彻底清空");
   assert.equal(scriptEl.removed, true, "script 节点必须被移除");
+});
+
+test("RollingNumber diffRollingChars 只滚变化数字位，位数/文字变化直接换且 SSR 保留真实文本", async () => {
+  const server = await getViteSsrServer();
+  const { RollingNumber, diffRollingChars } = await server.ssrLoadModule("/src/ui/RollingNumber.jsx");
+
+  // 仅个位变：37% -> 38%
+  const pct = diffRollingChars("37%", "38%");
+  assert.equal(pct.length, 3);
+  assert.deepEqual(pct.map((s) => s.changed), [false, true, false]);
+  assert.equal(pct[1].prev, "7");
+  assert.equal(pct[1].next, "8");
+
+  // 剩余时间：01:00 -> 00:59，前缀和冒号静止
+  const rem = diffRollingChars("剩余约 01:00", "剩余约 00:59");
+  assert.ok(rem);
+  assert.deepEqual(
+    rem.filter((s) => s.changed).map((s) => `${s.prev}->${s.next}`),
+    ["1->0", "0->5", "0->9"],
+  );
+
+  // 位数变化或文字变化直接换（返回 null）
+  assert.equal(diffRollingChars("9%", "10%"), null, "位数变化直接换");
+  assert.equal(diffRollingChars("37%", "进度未知"), null, "切到进度未知直接换");
+  assert.equal(diffRollingChars("进度未知", "剩余时间"), null, "非数字等长文字也不滚");
+  assert.equal(diffRollingChars("37%", "37%"), null, "未变化不滚");
+
+  // SSR 输出只含一份真实文本
+  const html = renderToStaticMarkup(
+    React.createElement(RollingNumber, { as: "b", id: "p0", text: "37%", direction: "up" }),
+  );
+  assert.match(html, /^<b class="m-roll m-num" id="p0"><span class="m-roll-real">37%<\/span><\/b>$/);
 });

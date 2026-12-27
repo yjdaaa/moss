@@ -199,4 +199,110 @@ html.is-phone .m-stepper-input {
   display: block;
 }
 
+/* ---------- 4. 数字滚动（真实文字留底，伪元素逐位滚入滚出） ---------- */
+.m-roll {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  vertical-align: baseline;
+}
+
+.m-roll-real {
+  display: inline-block;
+}
+
+.m-roll.is-rolling .m-roll-real {
+  color: transparent;
+}
+
+.m-roll-track {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: baseline;
+  pointer-events: none;
+  white-space: pre;
+}
+
+.m-roll-ch {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  line-height: inherit;
+}
+
+.m-roll-ch::after {
+  content: attr(data-next);
+  display: block;
+}
+
+.m-roll-ch.is-up::before,
+.m-roll-ch.is-down::before {
+  content: attr(data-prev);
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+.m-roll-ch.is-up::after {
+  animation: mRollInUp 0.32s cubic-bezier(0.3, 1.35, 0.5, 1) both;
+}
+
+.m-roll-ch.is-up::before {
+  animation: mRollOutUp 0.32s cubic-bezier(0.3, 1.35, 0.5, 1) both;
+}
+
+.m-roll-ch.is-down::after {
+  animation: mRollInDown 0.32s cubic-bezier(0.3, 1.35, 0.5, 1) both;
+}
+
+.m-roll-ch.is-down::before {
+  animation: mRollOutDown 0.32s cubic-bezier(0.3, 1.35, 0.5, 1) both;
+}
+
+@keyframes mRollInUp {
+  from {
+    opacity: 0.2;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mRollOutUp {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+@keyframes mRollInDown {
+  from {
+    opacity: 0.2;
+    transform: translateY(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mRollOutDown {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+
 

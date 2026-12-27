@@ -6,7 +6,7 @@ import { resolveLiveOverrideTarget, LIVE_OVERRIDE_ACTIONS } from "../../shared/d
 import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import { formatControllerOverrideText } from "../../shared/engrave/workbenchParams.js";
 import { workflowDetails } from "../../shared/job/approvalState.js";
-import { Button, Disclosure, PreviewBox, ProgressBar } from "../../ui/index.js";
+import { Button, Disclosure, PreviewBox, ProgressBar, RollingNumber } from "../../ui/index.js";
 
 function WorkPicture({ work, details, onTwin, framing }) {
   const source = work?.thumbPath || details?.previewPath || "";
@@ -108,8 +108,21 @@ export function RunJob({ view, index, work, machineName = "", state, compact, sh
         {!stale && view.percent !== null && <ProgressBar value={view.percent} status={view.paused ? "paused" : "active"} />}
         <div className="m-run-times m-num">
           {!stale && <span>{view.elapsedText}</span>}
-          <b id={`job-progress-percent-${index}`}>{stale ? "进度未知" : view.percentText}</b>
-          {!stale && <span>{view.remainingText || "剩余时间未知"}</span>}
+          <RollingNumber
+            as="b"
+            id={`job-progress-percent-${index}`}
+            text={stale ? "进度未知" : view.percentText}
+            direction="up"
+            animate={!stale && view.percent !== null}
+          />
+          {!stale && (
+            <RollingNumber
+              as="span"
+              text={view.remainingText || "剩余时间未知"}
+              direction="down"
+              animate={!stale && Boolean(view.remainingText)}
+            />
+          )}
         </div>
         {!stale && view.layerText && <div className="m-run-layer" id={`job-progress-layer-${index}`}>{view.layerText}</div>}
       </div>

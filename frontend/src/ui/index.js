@@ -61,4 +61,5 @@ export {
   shouldCloseOnBackdropClick,
 } from "./Sheet.jsx";
 export { Picker, computePickerPosition } from "./Picker.jsx";
+export { RollingNumber, diffRollingChars } from "./RollingNumber.jsx";
 export { Toast, ToastStack } from "./Toast.jsx";
