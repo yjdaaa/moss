@@ -255,3 +255,35 @@ test("buildHomeRunItems 与 resolveHomeRunHeading：严格区分单台、多台�
   assert.equal(lost[0].kind, "lost-send");
   assert.equal(lost[0].stale, true);
 });
+
+test("searchHighlight 与 filterWorks：按名字与材料搜索、分类叠加及高亮切分", async () => {
+  const { splitHighlightParts, matchesSearchQuery } = await ssrLoadModule("/src/shared/lib/searchHighlight.js");
+  const { filterWorks, formatWorkCard } = await ssrLoadModule("/src/features/home/homeState.js");
+
+  assert.deepEqual(splitHighlightParts("小猫杯垫", "杯垫"), [
+    { text: "小猫", match: false },
+    { text: "杯垫", match: true },
+  ]);
+  assert.deepEqual(splitHighlightParts("COFFEE 招牌", "coffee"), [
+    { text: "COFFEE", match: true },
+    { text: " 招牌", match: false },
+  ]);
+  assert.deepEqual(splitHighlightParts("胡桃木门牌", "胡桃 牌"), [
+    { text: "胡桃", match: true },
+    { text: "木门", match: false },
+    { text: "牌", match: true },
+  ]);
+  assert.equal(matchesSearchQuery(["小猫杯垫", "竹板"], "杯垫 竹"), true);
+  assert.equal(matchesSearchQuery(["小猫杯垫", "竹板"], "杯垫 皮革"), false);
+
+  const cards = [
+    formatWorkCard({ workflow_id: "w1", status: "completed", display_name: "小猫杯垫", input: { material: "竹板" } }),
+    formatWorkCard({ workflow_id: "w2", status: "completed", origin: "voice", display_name: "小狗杯垫", input: { material: "椴木" } }),
+    formatWorkCard({ workflow_id: "w3", status: "cancelled", display_name: "客厅门牌", input: { material: "胡桃木" } }),
+  ];
+
+  assert.deepEqual(filterWorks(cards, { tab: "all", query: "杯垫" }).map((c) => c.id), ["w1", "w2"]);
+  assert.deepEqual(filterWorks(cards, { tab: "ai", query: "杯垫" }).map((c) => c.id), ["w2"]);
+  assert.deepEqual(filterWorks(cards, { tab: "incomplete", query: "胡桃木" }).map((c) => c.id), ["w3"]);
+  assert.deepEqual(filterWorks(cards, { tab: "completed", query: "胡桃木" }), []);
+});

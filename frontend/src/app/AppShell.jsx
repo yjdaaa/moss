@@ -1,32 +1,22 @@
 import { isModelPage } from "../features/voice/voiceRoutes.js";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../shared/api/authSession.js";
-import { showAlert } from "../ui/appDialog.js";
 import { emitDeviceLog } from "../shared/device/deviceConnection.js";
 import { HostPageContext } from "../shared/lib/hostPage.js";
 import { useDesktopSplitLayout, usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { isVoiceCenterAvailable } from "../shared/voice/voiceApi.js";
 import { AiPreviewCenter } from "./AiPreviewCenter.jsx";
 import { AlertStack } from "./AlertStack.jsx";
-import { AppDialogHost } from "../ui/AppDialog.jsx";
 import { ApprovalCenter } from "./ApprovalCenter.jsx";
-import { AuthModal } from "./AuthModal.jsx";
-import { CloseConfirmModal } from "./CloseConfirmModal.jsx";
-import { DeviceConnectionModal } from "./DeviceConnectionModal.jsx";
 import { DialogEstop } from "./DialogEstop.jsx";
-import { JobProgressDock, useRunPanel } from "./JobProgressDock.jsx";
-import { ObsidianSelectHost } from "./ObsidianSelectHost.jsx";
+import { useRunPanel } from "./JobProgressDock.jsx";
 import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx";
-import { VoiceActivityDock } from "./VoiceActivityDock.jsx";
-import { VoiceDeviceAllowModal } from "./VoiceDeviceAllowModal.jsx";
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
-import { KeyManagerDrawer } from "../shared/ai/components/KeyManagerDrawer.jsx";
 import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
 import { useLaserProbe } from "../features/device/useLaserProbe.js";
 import { LaserPage } from "../features/device/LaserPage.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
-import { normalizeMakeTool } from "../features/home/makeBridge.js";
 import { useHomeData } from "../features/home/useHomeData.js";
 import { MakeSheet } from "../features/make/MakeSheet.jsx";
 import {
@@ -43,10 +33,12 @@ import { SettingsHome } from "../features/settings/SettingsHome.jsx";
 import { TwinSheet } from "../features/twin/TwinSheet.jsx";
 import { useEngraveSession } from "../engrave/useEngraveSession.js";
 import { useActiveJobs } from "../jobs/useActiveJobs.js";
-import { useTheme } from "../ui/index.js";
-import { recentTaskRecall } from "../shared/engrave/workbenchParams.js";
+import { useTheme, ToastStack } from "../ui/index.js";
 import { pressEstop } from "../shared/job/usePageEstop.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
+import { GlobalSearchModal } from "./GlobalSearchModal.jsx";
+import { HomeDropOverlay } from "./HomeDropOverlay.jsx";
+import { ShellAuxiliaryOverlays } from "./ShellAuxiliaryOverlays.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
 import { SplitTabView } from "./SplitTabView.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
@@ -60,6 +52,9 @@ import {
   useAppRouter,
 } from "./useAppRouter.js";
 import { useConnectionLifecycle } from "./useConnectionLifecycle.js";
+import { useGlobalSearch } from "./useGlobalSearch.js";
+import { useHomeFileDrop } from "./useHomeFileDrop.js";
+import { useShellSheets } from "./useShellSheets.js";
 import { useSystemInfo } from "./useSystemInfo.js";
 import { useWindowClose } from "./useWindowClose.js";
 
@@ -94,30 +89,16 @@ export function AppShell() {
   const phone = usePhoneLayout();
   const split = useDesktopSplitLayout();
 
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [showConnectionModal, setShowConnectionModal] = useState(false);
-  const [drawAiSlotJump, setDrawAiSlotJump] = useState(null);
-  const clearDrawAiSlotJump = useCallback(() => setDrawAiSlotJump(null), []);
-  const [makeSheet, setMakeSheet] = useState({ open: false, tool: "text" });
-  const [testBurnSheet, setTestBurnSheet] = useState({
-    open: false,
-    material: "椴木",
-    thickness: "3",
-    purpose: "raster",
-  });
-  const [twinSheetOpen, setTwinSheetOpen] = useState(false);
-  const [deviceTools, setDeviceTools] = useState(false);
-  const [twinSheetSource, setTwinSheetSource] = useState(null);
-  const openTwinWithLatestRef = useRef(null);
   const homeDataReloadRef = useRef(null);
+  const engraveRef = useRef(null);
+  const activeJobsRef = useRef([]);
+  const recentWorksRef = useRef([]);
+  const navigateRef = useRef(null);
+  const cancelStartupProbeRef = useRef(null);
+  const legacyRedirectRef = useRef(null);
 
   const handleLegacyRedirect = useCallback((params) => {
-    if (params?.makeTool) {
-      setMakeSheet({ open: true, tool: params.makeTool === "gcode" ? "file" : params.makeTool });
-    }
-    if (params?.open3d) {
-      openTwinWithLatestRef.current?.();
-    }
+    legacyRedirectRef.current?.(params);
   }, []);
 
   const {
@@ -134,12 +115,15 @@ export function AppShell() {
     mainRef,
     onLegacyRedirect: handleLegacyRedirect,
   });
+  navigateRef.current = navigateTo;
 
   const connTargetKeyRef = useRef("");
   const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
   const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
   const activeJobsState = useActiveJobs({ activeJobCount: sys.hints.activeJobCount });
   const activeJobs = activeJobsState.jobs;
+  activeJobsRef.current = activeJobs;
+
   const { hasInflightJob, pillStatus } = derivePillStatus(connectionStatus, {
     activeJobCount: sys.hints.activeJobCount,
     activeJobsCount: activeJobs.length,
@@ -150,31 +134,9 @@ export function AppShell() {
     canEditOperatorSettingsRef: sys.canEditOperatorSettingsRef,
     targetKeyRef: connTargetKeyRef,
   });
-
-  const openConnectionModal = useCallback(() => {
-    cancelStartupProbe();
-    setShowConnectionModal(true);
-  }, [cancelStartupProbe]);
+  cancelStartupProbeRef.current = cancelStartupProbe;
 
   const { open: showCloseModal, close: closeWindowModal, confirm: handleCloseConfirm } = useWindowClose();
-
-  const [approvalOpen, setApprovalOpen] = useState(false);
-  const [approvalCount, setApprovalCount] = useState(0);
-  const [pendingApprovalTargets, setPendingApprovalTargets] = useState(null);
-  const approvalsEnabled = hasDesktopSession();
-  const [aiPreviewWaiting, setAiPreviewWaiting] = useState(0);
-  const [aiPreviewReopen, setAiPreviewReopen] = useState(0);
-  const reopenAiPreview = useCallback(() => setAiPreviewReopen((n) => n + 1), []);
-  const openApprovals = useCallback(() => {
-    if (approvalCount > 0) setApprovalOpen(true);
-    else void showAlert("当前没有待批准的请求。小智或局域网设备请求开始加工时，审批卡会自动弹出。", { title: "审批", tone: "info" });
-  }, [approvalCount]);
-
-  useEffect(() => {
-    const handleAuthRequired = () => setShowAuthModal(true);
-    window.addEventListener("laser-auth-required", handleAuthRequired);
-    return () => window.removeEventListener("laser-auth-required", handleAuthRequired);
-  }, []);
 
   // 画板常驻不卸载
   const drawActive = resolvedRoute.tab === "draw";
@@ -187,11 +149,25 @@ export function AppShell() {
   const [materialsActivated, setMaterialsActivated] = useState(
     () => resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix" || hasStoredActiveTestBurn(),
   );
+  const activateMaterials = useCallback(() => setMaterialsActivated(true), []);
   useEffect(() => {
     if (resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix") {
       setMaterialsActivated(true);
     }
   }, [resolvedRoute.tab, resolvedRoute.page]);
+
+  const sheets = useShellSheets({
+    engraveRef,
+    activeJobsRef,
+    recentWorksRef,
+    navigateRef,
+    cancelStartupProbeRef,
+    activateMaterials,
+  });
+  legacyRedirectRef.current = sheets.handleLegacyRedirect;
+
+  const approvalsEnabled = hasDesktopSession();
+  const { openConnectionModal, openMake, closeMakeSheet, openTestBurn, openTwinFromMake } = sheets;
 
   const materialsMachine = useCurrentMachine(connectionStatus, { autoFetchMachines: materialsActivated });
   const materialsLibrary = useMaterialLibrary({
@@ -205,12 +181,12 @@ export function AppShell() {
     connectionStatus,
     dryRunStatus,
     materials: materialsLibrary.materials,
-    material: testBurnSheet.material || "椴木",
-    thickness: testBurnSheet.thickness || "3",
+    material: sheets.testBurnSheet.material || "椴木",
+    thickness: sheets.testBurnSheet.thickness || "3",
     readOnly: materialsLibrary.readOnly,
     defaultTestType: "card",
     restoreActive: materialsActivated,
-    active: testBurnSheet.open || resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix",
+    active: sheets.testBurnSheet.open || resolvedRoute.tab === "materials" || resolvedRoute.page === "device-laser-fix",
     onReloadLibrary: materialsLibrary.reload,
   });
 
@@ -224,7 +200,7 @@ export function AppShell() {
     dryRunStatus,
     networkHost: connectionForm.network_host,
     externalMcpStatus: mcpStatus,
-    autoPreviewEnabled: makeSheet.open,
+    autoPreviewEnabled: sheets.makeSheet.open,
     debounceMs: 500,
     persist: true,
     storagePrefix: "moss-make-v3",
@@ -233,11 +209,12 @@ export function AppShell() {
     confirmStyle: "sheet",
     onSendAccepted: () => {
       run.open();
-      setMakeSheet((prev) => ({ ...prev, open: false }));
+      closeMakeSheet();
       void homeDataReloadRef.current?.({ silent: true });
     },
     onLog: emitDeviceLog,
   });
+  engraveRef.current = engrave;
 
   const homeData = useHomeData({
     connectionStatus,
@@ -247,93 +224,10 @@ export function AppShell() {
     enabled: true,
   });
   homeDataReloadRef.current = homeData.reload;
+  recentWorksRef.current = homeData.recentWorks;
   const run = useRunPanel(activeJobsState, connectionStatus, homeData, engrave.send, sys.hints.activeJobCount);
 
-  /**
-   * 全站统一创作入口：直接打开 MakeSheet；传入作品/草稿时走回填再打开，只出预览绝不重发；画板作品转 /draw。
-   */
-  const openMake = useCallback(
-    (tool, draft = null) => {
-      const normalized = normalizeMakeTool(tool || draft?.source_type);
-      if (normalized === "draw") {
-        navigateTo("/draw");
-        return;
-      }
-      let finalNorm = normalized;
-      if (draft) {
-        const recall = recentTaskRecall(draft);
-        if (recall) {
-          engrave.draft.recallFromWorkflow(recall, draft);
-          if (recall.tool) finalNorm = normalizeMakeTool(recall.tool);
-        }
-      }
-      const sheetTool = finalNorm === "gcode" ? "file" : finalNorm;
-      setMakeSheet({ open: true, tool: sheetTool });
-    },
-    [engrave.draft, navigateTo],
-  );
-
-  // 首页“接着刻”与创作弹层共用同一套 useEngraveSend 续刻门禁、确认框与在途跟踪
-  const handleResumeWork = useCallback(
-    (work, progress = null) => {
-      const wf = work?.workflow;
-      if (!wf?.workflow_id) return;
-      void engrave.send.resumeSend({
-        workflow: wf,
-        progress: progress || undefined,
-        status: wf.status,
-      });
-    },
-    [engrave.send],
-  );
-
-  const openTestBurn = useCallback(({ material = "椴木", thickness = "3", purpose = "raster" } = {}) => {
-    setMaterialsActivated(true);
-    setTestBurnSheet({
-      open: true,
-      material: material || "椴木",
-      thickness: String(thickness || "3"),
-      purpose: purpose || "raster",
-    });
-  }, []);
-
-  const handleUseMaterial = useCallback(
-    ({ material, thickness } = {}) => {
-      if (material) engrave.draft.setSelectedMaterial(material);
-      if (thickness && thickness !== "surface") {
-        engrave.draft.setSelectedThickness(String(thickness));
-      }
-      const curTool = engrave.draft.activeTool === "image" ? "image" : "text";
-      setMakeSheet({ open: true, tool: curTool });
-    },
-    [engrave.draft],
-  );
-
   const twinRoute = resolvedRoute.page.startsWith("device-twin");
-  const openTwinFromMake = useCallback(
-    (workflow) => {
-      setDeviceTools(false);
-      setTwinSheetSource(workflow || engrave.preview.workflow || null);
-      setTwinSheetOpen(true);
-    },
-    [engrave.preview.workflow],
-  );
-
-  const openTwinWithLatest = useCallback(() => {
-    setDeviceTools(true);
-    const running = activeJobs.find((j) => j && !j.stateUnknown && j.workflowId);
-    const recent = homeData.recentWorks?.[0] || null;
-    if (running) {
-      setTwinSheetSource({ workflow_id: running.workflowId, status: "sending" });
-    } else if (recent) {
-      setTwinSheetSource(recent);
-    } else {
-      setTwinSheetSource(null);
-    }
-    setTwinSheetOpen(true);
-  }, [activeJobs, homeData.recentWorks]);
-  openTwinWithLatestRef.current = openTwinWithLatest;
-
   const isDesktopWritable =
     hasDesktopSession() && !isReadOnlyReferenceClient() && dryRunStatus?.can_edit_operator_settings !== false;
 
@@ -350,9 +244,9 @@ export function AppShell() {
     voiceEnabled,
     voiceStatusRef: sys.voiceStatusRef,
     navigate: navigateTo,
-    openApprovals,
-    setDrawAiSlotJump,
-    approvalOpen,
+    openApprovals: sheets.openApprovals,
+    setDrawAiSlotJump: sheets.setDrawAiSlotJump,
+    approvalOpen: sheets.approvalOpen,
     suppressKeys: homeHaltSuppressKeys,
     approvalSig: sys.hints.pendingApprovalSig,
     activeJobs,
@@ -362,6 +256,46 @@ export function AppShell() {
   });
 
   const hasRunningJob = useMemo(() => activeJobs.some((j) => j && !j.stateUnknown), [activeJobs]);
+
+  const [dropNotice, setDropNotice] = useState(null);
+  const dropNoticeSeqRef = useRef(0);
+  const showDropNotice = useCallback((message) => {
+    if (!message) return;
+    const id = `drop-${++dropNoticeSeqRef.current}`;
+    setDropNotice({ id, tone: "warn", title: message, durationMs: 4500 });
+  }, []);
+  const clearDropNotice = useCallback(() => setDropNotice(null), []);
+
+  const modalBlocking =
+    sheets.makeSheet.open
+    || sheets.testBurnSheet.open
+    || sheets.twinSheetOpen
+    || (!split && twinRoute)
+    || sheets.showConnectionModal
+    || sheets.showAuthModal
+    || sheets.approvalOpen
+    || showCloseModal;
+
+  const globalSearch = useGlobalSearch({
+    voiceEnabled,
+    cameraEnabled,
+    canEditOperatorSettings: sys.canEditOperatorSettings,
+    recentWorks: homeData.recentWorks,
+    blocked: modalBlocking,
+    activateMaterials,
+  });
+
+  const homeDrop = useHomeFileDrop({
+    phone,
+    onHome: resolvedRoute.page === "home",
+    drawActive,
+    blocked: modalBlocking || globalSearch.open,
+    onOpenMakeWithFile: sheets.openMakeWithFile,
+    onNavigate: navigateTo,
+    onLog: emitDeviceLog,
+    onNotice: showDropNotice,
+  });
+
   const splitTab = split && ["device", "settings", "materials"].includes(resolvedRoute.tab)
     ? resolvedRoute.tab
     : "";
@@ -380,7 +314,7 @@ export function AppShell() {
           homeData={{ ...homeData, banners: { ...homeData.banners, run: run.banner } }}
           hasRunningJob={hasRunningJob}
           resumeBusy={engrave.send.isPreparing}
-          onResumeWork={handleResumeWork}
+          onResumeWork={sheets.handleResumeWork}
           onOpenMake={openMake}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
@@ -431,7 +365,7 @@ export function AppShell() {
             onBack={goUp}
             onDeleted={() => navigateTo("/material-lab")}
             onStartTestBurn={openTestBurn}
-            onUseMaterial={handleUseMaterial}
+            onUseMaterial={sheets.handleUseMaterial}
           />
         );
       }
@@ -501,7 +435,7 @@ export function AppShell() {
     if ((page === "device-voice" || page.startsWith("device-voice-")) && voiceEnabled) {
       return (
         <VoiceErrorBoundary onBack={goUp} backLabel="返回上一级">
-          <VoicePage path={currentPath} onBack={goUp} mcpStatus={mcpStatus} approvalCount={approvalCount} onNavigate={navigateTo} />
+          <VoicePage path={currentPath} onBack={goUp} mcpStatus={mcpStatus} approvalCount={sheets.approvalCount} onNavigate={navigateTo} />
         </VoiceErrorBoundary>
       );
     }
@@ -551,7 +485,7 @@ export function AppShell() {
           onUpdateReport={sys.setStartupUpdate}
           onNavigate={navigateTo}
           onBack={goUp}
-          onOpenAuth={() => setShowAuthModal(true)}
+          onOpenAuth={() => sheets.setShowAuthModal(true)}
           advancedTitle={tool && routeLabel(currentPath)}
           advancedTools={advancedTools}
         />
@@ -565,226 +499,252 @@ export function AppShell() {
     <HostPageContext.Provider value={currentPath}>
       {/* 语音联调的旧锚点都在高级页，保留同页聚焦和展开。 */}
       <VoiceRuntimeProvider enabled={voiceEnabled} path={currentPath === "/settings/advanced/testing" ? "/settings/advanced" : currentPath} navigate={navigateTo}>
-      <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
-        <ShellTopBar run={run}
-          activeTab={resolvedRoute.tab}
-          parentPath={parentPath}
-          phone={phone}
-          onNavigate={navigateTo}
-          onGoUp={goUp}
-          onPreload={preload}
-          onHardwareClick={openConnectionModal}
-          onEmergencyStop={() => void pressEstop()}
-          connectionStatus={connectionStatus}
-          pillStatus={pillStatus}
-          mcpStatus={mcpStatus}
-          voiceStatus={voiceStatus}
-          activeJobs={activeJobs}
-          dryRunStatus={dryRunStatus}
-          onDryRunClick={() => navigateTo("/settings/advanced/testing")}
-          approvalsEnabled={approvalsEnabled}
-          approvalCount={approvalCount}
-          onApprovalsClick={openApprovals}
-          aiPreviewWaiting={aiPreviewWaiting}
-          onOpenAiPreview={reopenAiPreview}
-          hasUpdate={Boolean(sys.startupUpdate?.has_update)}
-        />
-
-        <AlertStack
-          shown={alerts.shownAlerts}
-          more={alerts.moreAlerts}
-          onAction={alerts.onAction}
-          onDismiss={alerts.dismissAlert}
-        />
-
-        <div className="m-main" ref={mainRef} tabIndex={-1}>
-          {drawMounted ? (
-            <div
-              className="main-content-viewport m-draw-keepalive"
-              id="draw-keepalive"
-              role={drawActive ? "main" : undefined}
-              aria-hidden={drawActive ? undefined : true}
-              style={drawActive ? undefined : { display: "none" }}
-            >
-              <Suspense fallback={<RouteLoadingCard />}>
-                <DrawPage
-                  active={drawActive}
-                  onOpenTwin={openTwinFromMake}
-                  onOpenTwinHistory={() => navigateTo("/device/twin")}
-                  connectionStatus={connectionStatus}
-                  setConnectionStatus={setConnectionStatus}
-                  onOpenConnection={openConnectionModal}
-                  activeJobs={activeJobs}
-                  dryRunStatus={dryRunStatus}
-                  aiSlotJump={drawAiSlotJump}
-                  onAiSlotJumpHandled={clearDrawAiSlotJump}
-                />
-              </Suspense>
-            </div>
-          ) : null}
-
-          {drawActive ? null : splitTab ? (
-            <SplitTabView
-              key={`split-${splitTab}`}
-              tab={splitTab}
-              currentPath={currentPath}
-              resolvedRoute={resolvedRoute}
-              phone={phone}
-              voiceEnabled={voiceEnabled}
-              cameraEnabled={cameraEnabled}
-              sys={sys}
-              connectionStatus={connectionStatus}
-              setConnectionStatus={setConnectionStatus}
-              dryRunStatus={dryRunStatus}
-              mcpStatus={mcpStatus}
-              voiceStatus={voiceStatus}
-              activeJobs={activeJobs}
-              airAlerts={activeJobsState.airAlerts}
-              hasInflightJob={hasInflightJob}
-              homeData={homeData}
-              engrave={engrave}
-              laserProbe={laserProbe}
-              run={run}
-              approvalCount={approvalCount}
-              materialsLibrary={materialsLibrary}
-              materialsMachine={materialsMachine}
-              shellTestBurn={shellTestBurn}
-              navigateTo={navigateTo}
-              replacePath={replacePath}
-              goUp={goUp}
-              openMake={openMake}
-              openTestBurn={openTestBurn}
-              handleUseMaterial={handleUseMaterial}
-              openConnectionModal={openConnectionModal}
-              onOpenAuth={() => setShowAuthModal(true)}
-            />
-          ) : (
-            <main key={singlePaneKey}>
-              <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
-            </main>
-          )}
-        </div>
-
-        {phone ? (
-          <PhoneTabBar
+        <div className={`m-ui m-shell${drawActive ? " is-draw-active" : ""}`}>
+          <ShellTopBar
+            run={run}
             activeTab={resolvedRoute.tab}
+            parentPath={parentPath}
+            phone={phone}
             onNavigate={navigateTo}
+            onGoUp={goUp}
             onPreload={preload}
+            onHardwareClick={openConnectionModal}
+            onOpenSearch={globalSearch.openSearch}
+            onEmergencyStop={() => void pressEstop()}
+            connectionStatus={connectionStatus}
+            pillStatus={pillStatus}
+            mcpStatus={mcpStatus}
+            voiceStatus={voiceStatus}
+            activeJobs={activeJobs}
+            dryRunStatus={dryRunStatus}
+            onDryRunClick={() => navigateTo("/settings/advanced/testing")}
+            approvalsEnabled={approvalsEnabled}
+            approvalCount={sheets.approvalCount}
+            onApprovalsClick={sheets.openApprovals}
+            aiPreviewWaiting={sheets.aiPreviewWaiting}
+            onOpenAiPreview={sheets.reopenAiPreview}
             hasUpdate={Boolean(sys.startupUpdate?.has_update)}
           />
-        ) : null}
 
-        <AuthModal
-          visible={showAuthModal}
-          onClose={() => setShowAuthModal(false)}
-          onAuthenticated={() => setShowAuthModal(false)}
-        />
-        <DeviceConnectionModal
-          visible={showConnectionModal}
-          onClose={() => setShowConnectionModal(false)}
-          onNavigate={(path) => navigateTo(path === "/settings/advanced" ? "/settings/advanced/checkup" : path)}
-          connectionStatus={connectionStatus}
-          setConnectionStatus={setConnectionStatus}
-          onLog={emitDeviceLog}
-          hasActiveJob={hasInflightJob}
-        />
-        <KeyManagerDrawer disabled={!isDesktopWritable} onJumpToSlot={alerts.jumpToSlot} />
-        <CloseConfirmModal visible={showCloseModal} onClose={closeWindowModal} onConfirm={handleCloseConfirm} />
-        <ApprovalCenter run={run}
-          open={approvalOpen}
-          onOpenChange={setApprovalOpen}
-          onPendingCountChange={setApprovalCount}
-          onPendingTargetsChange={setPendingApprovalTargets}
-          pendingApprovalSig={sys.hints.pendingApprovalSig}
-          dryRunStatus={dryRunStatus}
-        />
-        <AiPreviewCenter run={run}
-          pendingApprovalTargets={pendingApprovalTargets}
-          onWaitingChange={setAiPreviewWaiting}
-          reopenNonce={aiPreviewReopen}
-          onOpenConnection={openConnectionModal}
-          aiPreviewSig={sys.hints.aiPreviewSig}
-          connectionStatus={connectionStatus}
-          dryRunStatus={dryRunStatus}
-        />
-        <VoiceDeviceAllowModal voiceEnabled={voiceEnabled} voiceStatus={voiceStatus} />
-        <MakeSheet
-          open={makeSheet.open}
-          tool={makeSheet.tool}
-          engrave={engrave}
-          onClose={() => setMakeSheet((prev) => ({ ...prev, open: false }))}
-          connectionForm={connectionForm}
-          connectionStatus={connectionStatus}
-          activeJobs={activeJobs}
-          dryRunStatus={dryRunStatus}
-          onNavigate={navigateTo}
-          onOpenConnect={openConnectionModal}
-          onOpenJog={() => {
-            setMakeSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/device/laser/jog");
-          }}
-          onOpenTwin={openTwinFromMake}
-          onOpenAddMaterial={() => {
-            setMakeSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/material-lab");
-          }}
-          onLog={emitDeviceLog}
-        />
-        <TestBurnSheet
-          open={testBurnSheet.open}
-          onClose={() => setTestBurnSheet((prev) => ({ ...prev, open: false }))}
-          material={testBurnSheet.material}
-          thickness={testBurnSheet.thickness}
-          purpose={testBurnSheet.purpose}
-          connectionStatus={connectionStatus}
-          dryRunStatus={dryRunStatus}
-          library={materialsLibrary}
-          machine={materialsMachine}
-          testBurn={shellTestBurn}
-          onSelectionChange={({ material, thickness }) =>
-            setTestBurnSheet((prev) => ({
-              ...prev,
-              material: material || prev.material,
-              thickness: thickness != null ? String(thickness) : prev.thickness,
-            }))
-          }
-          onOpenJog={() => {
-            setTestBurnSheet((prev) => ({ ...prev, open: false }));
-            navigateTo("/device/laser/jog");
-          }}
-          onOpenConnection={openConnectionModal}
-          onUseMaterial={handleUseMaterial}
-        />
-        <TwinSheet
-          open={(!split && twinRoute) || twinSheetOpen}
-          deviceTools={(!split && twinRoute) || deviceTools}
-          onClose={() => {
-            setTwinSheetOpen(false);
-            if (!split && twinRoute) goUp();
-          }}
-          source={!split && twinRoute ? null : twinSheetSource}
-          setConnectionStatus={setConnectionStatus}
-          onOpenConnection={openConnectionModal}
-          connectionStatus={connectionStatus}
-          layer={makeSheet.open ? "sheet-2" : "sheet"}
-        />
-        <DialogEstop />
+          <AlertStack
+            shown={alerts.shownAlerts}
+            more={alerts.moreAlerts}
+            onAction={alerts.onAction}
+            onDismiss={alerts.dismissAlert}
+          />
 
-        <VoiceActivityDock run={run}
-          voiceEnabled={voiceEnabled}
-          voiceStatus={voiceStatus}
-          jobs={activeJobs}
-          previewWaiting={aiPreviewWaiting}
-          onOpenPreview={reopenAiPreview}
-          approvalWaiting={approvalOpen ? 0 : approvalCount}
-          onOpenApprovals={openApprovals}
-        />
-        <JobProgressDock run={run} cameraEnabled={cameraEnabled} dryRunStatus={dryRunStatus}
-          onNavigate={navigateTo} onOpenTwin={openTwinFromMake} onOpenConnection={openConnectionModal} />
+          <div className="m-main" ref={mainRef} tabIndex={-1}>
+            {drawMounted ? (
+              <div
+                className="main-content-viewport m-draw-keepalive"
+                id="draw-keepalive"
+                role={drawActive ? "main" : undefined}
+                aria-hidden={drawActive ? undefined : true}
+                style={drawActive ? undefined : { display: "none" }}
+              >
+                <Suspense fallback={<RouteLoadingCard />}>
+                  <DrawPage
+                    active={drawActive}
+                    onOpenTwin={openTwinFromMake}
+                    onOpenTwinHistory={() => navigateTo("/device/twin")}
+                    connectionStatus={connectionStatus}
+                    setConnectionStatus={setConnectionStatus}
+                    onOpenConnection={openConnectionModal}
+                    activeJobs={activeJobs}
+                    dryRunStatus={dryRunStatus}
+                    aiSlotJump={sheets.drawAiSlotJump}
+                    onAiSlotJumpHandled={sheets.clearDrawAiSlotJump}
+                  />
+                </Suspense>
+              </div>
+            ) : null}
 
-        <ObsidianSelectHost />
-        <AppDialogHost />
-      </div>
+            {drawActive ? null : splitTab ? (
+              <SplitTabView
+                key={`split-${splitTab}`}
+                tab={splitTab}
+                currentPath={currentPath}
+                resolvedRoute={resolvedRoute}
+                phone={phone}
+                voiceEnabled={voiceEnabled}
+                cameraEnabled={cameraEnabled}
+                sys={sys}
+                connectionStatus={connectionStatus}
+                setConnectionStatus={setConnectionStatus}
+                dryRunStatus={dryRunStatus}
+                mcpStatus={mcpStatus}
+                voiceStatus={voiceStatus}
+                activeJobs={activeJobs}
+                airAlerts={activeJobsState.airAlerts}
+                hasInflightJob={hasInflightJob}
+                homeData={homeData}
+                engrave={engrave}
+                laserProbe={laserProbe}
+                run={run}
+                approvalCount={sheets.approvalCount}
+                materialsLibrary={materialsLibrary}
+                materialsMachine={materialsMachine}
+                shellTestBurn={shellTestBurn}
+                navigateTo={navigateTo}
+                replacePath={replacePath}
+                goUp={goUp}
+                openMake={openMake}
+                openTestBurn={openTestBurn}
+                handleUseMaterial={sheets.handleUseMaterial}
+                openConnectionModal={openConnectionModal}
+                onOpenAuth={() => sheets.setShowAuthModal(true)}
+              />
+            ) : (
+              <main key={singlePaneKey}>
+                <Suspense fallback={<RouteLoadingCard />}>{renderMainPage()}</Suspense>
+              </main>
+            )}
+          </div>
+
+          {phone ? (
+            <PhoneTabBar
+              activeTab={resolvedRoute.tab}
+              onNavigate={navigateTo}
+              onPreload={preload}
+              hasUpdate={Boolean(sys.startupUpdate?.has_update)}
+            />
+          ) : null}
+
+          <ApprovalCenter
+            run={run}
+            open={sheets.approvalOpen}
+            onOpenChange={sheets.setApprovalOpen}
+            onPendingCountChange={sheets.setApprovalCount}
+            onPendingTargetsChange={sheets.setPendingApprovalTargets}
+            pendingApprovalSig={sys.hints.pendingApprovalSig}
+            dryRunStatus={dryRunStatus}
+          />
+          <AiPreviewCenter
+            run={run}
+            pendingApprovalTargets={sheets.pendingApprovalTargets}
+            onWaitingChange={sheets.setAiPreviewWaiting}
+            reopenNonce={sheets.aiPreviewReopen}
+            onOpenConnection={openConnectionModal}
+            aiPreviewSig={sys.hints.aiPreviewSig}
+            connectionStatus={connectionStatus}
+            dryRunStatus={dryRunStatus}
+          />
+          <MakeSheet
+            open={sheets.makeSheet.open}
+            tool={sheets.makeSheet.tool}
+            incomingFile={sheets.incomingFile}
+            engrave={engrave}
+            onClose={closeMakeSheet}
+            connectionForm={connectionForm}
+            connectionStatus={connectionStatus}
+            activeJobs={activeJobs}
+            dryRunStatus={dryRunStatus}
+            onNavigate={navigateTo}
+            onOpenConnect={openConnectionModal}
+            onOpenJog={() => {
+              closeMakeSheet();
+              navigateTo("/device/laser/jog");
+            }}
+            onOpenTwin={openTwinFromMake}
+            onOpenAddMaterial={() => {
+              closeMakeSheet();
+              navigateTo("/material-lab");
+            }}
+            onLog={emitDeviceLog}
+          />
+          <TestBurnSheet
+            open={sheets.testBurnSheet.open}
+            onClose={() => sheets.setTestBurnSheet((prev) => ({ ...prev, open: false }))}
+            material={sheets.testBurnSheet.material}
+            thickness={sheets.testBurnSheet.thickness}
+            purpose={sheets.testBurnSheet.purpose}
+            connectionStatus={connectionStatus}
+            dryRunStatus={dryRunStatus}
+            library={materialsLibrary}
+            machine={materialsMachine}
+            testBurn={shellTestBurn}
+            onSelectionChange={({ material, thickness }) =>
+              sheets.setTestBurnSheet((prev) => ({
+                ...prev,
+                material: material || prev.material,
+                thickness: thickness != null ? String(thickness) : prev.thickness,
+              }))
+            }
+            onOpenJog={() => {
+              sheets.setTestBurnSheet((prev) => ({ ...prev, open: false }));
+              navigateTo("/device/laser/jog");
+            }}
+            onOpenConnection={openConnectionModal}
+            onUseMaterial={sheets.handleUseMaterial}
+          />
+          <TwinSheet
+            open={(!split && twinRoute) || sheets.twinSheetOpen}
+            deviceTools={(!split && twinRoute) || sheets.deviceTools}
+            onClose={() => {
+              sheets.setTwinSheetOpen(false);
+              if (!split && twinRoute) goUp();
+            }}
+            source={!split && twinRoute ? null : sheets.twinSheetSource}
+            setConnectionStatus={setConnectionStatus}
+            onOpenConnection={openConnectionModal}
+            connectionStatus={connectionStatus}
+            layer={sheets.makeSheet.open ? "sheet-2" : "sheet"}
+          />
+          <GlobalSearchModal
+            open={globalSearch.open}
+            works={globalSearch.works}
+            materials={materialsLibrary.materials}
+            pageEntries={globalSearch.pageEntries}
+            phone={phone}
+            onClose={globalSearch.closeSearch}
+            onSelectWork={(card) => {
+              if (card.sourceType === "draw") navigateTo("/draw");
+              else openMake(card.sourceType, card.workflow);
+            }}
+            onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}
+            onSelectPage={(entry) => {
+              if (entry.action === "connection") openConnectionModal();
+              else if (entry.path) navigateTo(entry.path);
+            }}
+          />
+          <HomeDropOverlay active={homeDrop.active} kind={homeDrop.kind} />
+          {dropNotice ? (
+            <ToastStack
+              items={[dropNotice]}
+              onDismiss={clearDropNotice}
+              data-testid="home-drop-toast"
+            />
+          ) : null}
+          <DialogEstop />
+          <ShellAuxiliaryOverlays
+            showAuthModal={sheets.showAuthModal}
+            onCloseAuth={() => sheets.setShowAuthModal(false)}
+            showConnectionModal={sheets.showConnectionModal}
+            onCloseConnection={() => sheets.setShowConnectionModal(false)}
+            onNavigate={navigateTo}
+            connectionStatus={connectionStatus}
+            setConnectionStatus={setConnectionStatus}
+            hasInflightJob={hasInflightJob}
+            isDesktopWritable={isDesktopWritable}
+            onJumpToSlot={alerts.jumpToSlot}
+            showCloseModal={showCloseModal}
+            onCloseWindowModal={closeWindowModal}
+            onConfirmWindowClose={handleCloseConfirm}
+            voiceEnabled={voiceEnabled}
+            voiceStatus={voiceStatus}
+            run={run}
+            activeJobs={activeJobs}
+            aiPreviewWaiting={sheets.aiPreviewWaiting}
+            onOpenAiPreview={sheets.reopenAiPreview}
+            approvalOpen={sheets.approvalOpen}
+            approvalCount={sheets.approvalCount}
+            onOpenApprovals={sheets.openApprovals}
+            cameraEnabled={cameraEnabled}
+            dryRunStatus={dryRunStatus}
+            onOpenTwin={openTwinFromMake}
+            onOpenConnection={openConnectionModal}
+          />
+        </div>
       </VoiceRuntimeProvider>
     </HostPageContext.Provider>
   );

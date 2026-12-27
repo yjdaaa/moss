@@ -11,12 +11,14 @@ import {
 import { beginOwnedUpload } from "../shared/engrave/workbenchParams.js";
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const SUPPORTED_DROP_FORMATS_TEXT = "照片（PNG、JPG 等）、SVG、DXF 和 G 码（.gcode、.nc）";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|bmp|gif|webp)$/i;
 const GCODE_EXT_RE = /\.(gcode|nc)$/i;
 const DXF_EXT_RE = /\.dxf$/i;
+const DXF_MIME_SET = new Set(["image/vnd.dxf", "application/dxf", "application/x-dxf"]);
 
-/** 按文件后缀与 MIME 分类，用于“打开文件”与“刻张照片”分流。 */
+/** 按文件后缀与 MIME 分类，用于“打开文件”、“刻张照片”与首页拖放分流。 */
 export function classifyMakeFile(file) {
   if (!file) return "unsupported";
   if (isSvgFile(file)) return "svg";
@@ -27,6 +29,30 @@ export function classifyMakeFile(file) {
   const mime = String(file.type || "").toLowerCase();
   if (mime.startsWith("image/") && mime !== "image/svg+xml") return "image";
   return "unsupported";
+}
+
+/**
+ * 拖动悬停期间探测文件类型：只认浏览器明确给出的文件名或 MIME，拿不到或不确定时返回 `"unknown"` 不猜。
+ */
+export function classifyDragItem(dataTransfer) {
+  if (!dataTransfer) return "unknown";
+  const files = dataTransfer.files ? Array.from(dataTransfer.files) : [];
+  if (files.length > 1) return "multiple";
+  if (files.length === 1 && files[0]?.name) {
+    return classifyMakeFile(files[0]);
+  }
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const fileItems = items.filter((item) => item && item.kind === "file");
+  if (fileItems.length > 1) return "multiple";
+  if (fileItems.length === 1) {
+    const mime = String(fileItems[0].type || "").toLowerCase().trim();
+    if (!mime) return "unknown";
+    if (mime === "image/svg+xml") return "svg";
+    if (DXF_MIME_SET.has(mime)) return "dxf";
+    if (mime.startsWith("image/")) return "image";
+    return "unknown";
+  }
+  return "unknown";
 }
 
 /**

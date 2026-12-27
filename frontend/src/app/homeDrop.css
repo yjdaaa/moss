@@ -1,0 +1,71 @@
+/* ============================================================
+   首页文件拖入提示遮罩（严格使用 --m-* 令牌，零 backdrop-filter，层级低于顶栏急停）
+   ============================================================ */
+
+.m-home-drop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--m-z-toast);
+  display: grid;
+  place-items: center;
+  padding: max(20px, var(--estop-safe-top, 20px)) 24px 24px;
+  background: color-mix(in srgb, var(--m-bg) 82%, transparent);
+  pointer-events: none;
+  animation: mFadeIn var(--m-dur-fast) ease-out;
+}
+
+.m-home-drop-box {
+  width: min(740px, calc(100vw - 48px));
+  min-height: min(380px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 48px));
+  padding: 32px;
+  border-radius: var(--m-r-sheet);
+  border: 3px dashed var(--m-status-on-bg);
+  background: color-mix(in srgb, var(--m-status-on-bg) 9%, var(--m-surface));
+  box-shadow: var(--m-pop-sh);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  animation: mPopIn var(--m-dur-mid) var(--m-ease);
+}
+
+.m-home-drop-box.is-warn {
+  border-color: var(--m-amber);
+  background: color-mix(in srgb, var(--m-amber) 10%, var(--m-surface));
+}
+
+.m-home-drop-ic {
+  width: 52px;
+  height: 52px;
+  color: var(--m-status-on-bg);
+  margin-bottom: 6px;
+  flex: none;
+}
+
+.m-home-drop-box.is-warn .m-home-drop-ic {
+  color: var(--m-amber-ink);
+}
+
+.m-home-drop-title {
+  font-size: var(--m-fs-26);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--m-ink);
+  line-height: 1.25;
+}
+
+.m-home-drop-sub {
+  font-size: var(--m-fs-16);
+  color: var(--m-muted);
+  line-height: 1.45;
+  max-width: 48ch;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-home-drop,
+  .m-home-drop-box {
+    animation: none;
+  }
+}

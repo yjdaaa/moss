@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef } from "react";
-import { Cpu, Home, Layers, OctagonX, PenTool, Settings } from "lucide-react";
+import { Cpu, Home, Layers, OctagonX, PenTool, Search, Settings } from "lucide-react";
 import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
 import { MossEye } from "../ui/MossEye.jsx";
 import { formatDryRunBannerText } from "../shared/device/laserBenchPrompt.js";
@@ -100,6 +100,7 @@ export function ShellTopBar({
   onGoUp,
   onPreload,
   onHardwareClick,
+  onOpenSearch = null,
   run = null,
   onEmergencyStop,
   connectionStatus,
@@ -183,6 +184,10 @@ export function ShellTopBar({
   const hardwareTitle = run?.available ? "查看任务和设备连接" : hardware.title;
   const dotTone = run?.stale || run?.mustShowAir ? "bad" : hardware.dotTone;
   const dryRunText = formatDryRunBannerText(dryRunStatus);
+  const searchShortcutLabel =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "")
+      ? "⌘ K"
+      : "Ctrl K";
 
   const flags = (
     <>
@@ -273,6 +278,17 @@ export function ShellTopBar({
           ) : (
             <h1 className="m-top-phone-title">{title}</h1>
           )}
+          {onOpenSearch ? (
+            <IconButton
+              id="nav-search"
+              data-testid="top-search-btn"
+              className="m-top-search-phone"
+              label="搜索"
+              onClick={onOpenSearch}
+            >
+              <Search aria-hidden="true" />
+            </IconButton>
+          ) : null}
           <EstopButton id="nav-estop" onClick={onEmergencyStop} />
         </header>
         <div className="m-phone-status" ref={statusRowRef}>
@@ -335,6 +351,21 @@ export function ShellTopBar({
       <div className="m-top-r">
         {dryRunText || (approvalsEnabled && (approvalCount > 0 || aiPreviewWaiting > 0)) ? (
           <div className="m-top-flags">{flags}</div>
+        ) : null}
+        {onOpenSearch ? (
+          <button
+            type="button"
+            id="nav-search"
+            data-testid="top-search-btn"
+            className="m-top-search"
+            onClick={onOpenSearch}
+            title={`搜索作品、材料与设置（${searchShortcutLabel}）`}
+            aria-label={`搜索（${searchShortcutLabel}）`}
+          >
+            <Search aria-hidden="true" />
+            <span>搜索</span>
+            <kbd>{searchShortcutLabel}</kbd>
+          </button>
         ) : null}
         <Pill
           id="nav-hardware-status"

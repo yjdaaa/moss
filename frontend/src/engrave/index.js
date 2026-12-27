@@ -10,7 +10,12 @@ export {
   formatFeedbackParamsText,
   useEngraveFeedback,
 } from "./useEngraveFeedback.js";
-export { ENGRAVED_STATUS_FILTER, filterEngravedWorks, useRecentWorks } from "./useRecentWorks.js";
+export {
+  ENGRAVED_STATUS_FILTER,
+  RECENT_WORKFLOWS_MAX_LIMIT,
+  filterEngravedWorks,
+  useRecentWorks,
+} from "./useRecentWorks.js";
 export { useGcodeExport } from "./useGcodeExport.js";
 export { useEngraveSession } from "./useEngraveSession.js";
 export {
@@ -20,4 +25,11 @@ export {
   formatEstimatedDuration,
   photoCenterOverscanNote,
 } from "./makeConfirmPrompt.js";
-export { MAX_UPLOAD_BYTES, classifyMakeFile, handleMakeDxfFile, routeMakeFile } from "./makeFileRouter.js";
+export {
+  MAX_UPLOAD_BYTES,
+  SUPPORTED_DROP_FORMATS_TEXT,
+  classifyDragItem,
+  classifyMakeFile,
+  handleMakeDxfFile,
+  routeMakeFile,
+} from "./makeFileRouter.js";
