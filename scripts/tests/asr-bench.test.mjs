@@ -906,8 +906,11 @@ test("补充任务 1 & 2 + 本地云端同一张对比表：点名缺失模型�
     mkdirSync(installedDir, { recursive: true });
     writeFileSync(join(installedDir, "model.int8.onnx"), "stub");
     writeFileSync(join(installedDir, "tokens.txt"), "stub");
+    const helperExe = join(tmp, "moss-voice-local-stub"); // 开跑前就因缺云端模型退出，不会执行；不依赖本机装过 MOSS
+    writeFileSync(helperExe, "stub");
     const missingCloudRes = await runAsrBench({
       runtimeDir: tmp,
+      helperExe,
       models: "sense_voice,cloud",
       acceptCost: true,
       noiseLevels: [0],

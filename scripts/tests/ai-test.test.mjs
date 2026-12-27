@@ -2502,13 +2502,12 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
     // 2b. 同时点名已装本地模型 + 未配置云端 -> 退出 3（绝不因只跑了本地就判通过），写明 cloud 未配置
     const installedDir = join(rtDir, "models", "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
     mkdirSync(installedDir, { recursive: true });
-    writeFileSync(join(installedDir, "model.int8.onnx"), "stub");
-    writeFileSync(join(installedDir, "tokens.txt"), "stub");
+    // 辅助程序也用假文件（开跑前就因缺云端模型退出，不会执行），不依赖本机装过 MOSS
+    process.env.MOSS_VOICE_LOCAL_EXE = join(rtDir, "moss-voice-local-stub");
+    for (const file of [join(installedDir, "model.int8.onnx"), join(installedDir, "tokens.txt"), process.env.MOSS_VOICE_LOCAL_EXE]) writeFileSync(file, "stub");
     asrBound = false;
-    const mixedMissing = await executeAiTest(
-      ["run", "voice.asr", "--models", "sense_voice,cloud", "--noise-levels", "0", "--limit", "1", "--accept-cost", "--runtime-dir", rtDir],
-      { silent: true },
-    );
+    const mixedArgs = ["run", "voice.asr", "--models", "sense_voice,cloud", "--noise-levels", "0", "--limit", "1", "--accept-cost", "--runtime-dir", rtDir];
+    const mixedMissing = await executeAiTest(mixedArgs, { silent: true });
     assert.equal(mixedMissing.exitCode, 3, "点名的云端未配置时绝不能算通过");
     assert.match(mixedMissing.payload.not_tested[0].reason, /cloud|voice_asr|云端/);
     assert.equal(transcribeHits, 0);
@@ -2523,6 +2522,7 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
     assert.equal(transcribeHits, 2);
     assert.equal(okRun.payload.results[0].evidence, "cloud_real");
   } finally {
+    delete process.env.MOSS_VOICE_LOCAL_EXE;
     await server.close();
     rmSync(rtDir, { recursive: true, force: true });
   }
