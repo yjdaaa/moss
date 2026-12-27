@@ -36,6 +36,7 @@ import { useActiveJobs } from "../jobs/useActiveJobs.js";
 import { useTheme, ToastStack } from "../ui/index.js";
 import { pressEstop } from "../shared/job/usePageEstop.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
+import { GlobalSearchModal } from "./GlobalSearchModal.jsx";
 import { HomeDropOverlay } from "./HomeDropOverlay.jsx";
 import { ShellAuxiliaryOverlays } from "./ShellAuxiliaryOverlays.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
@@ -51,6 +52,7 @@ import {
   useAppRouter,
 } from "./useAppRouter.js";
 import { useConnectionLifecycle } from "./useConnectionLifecycle.js";
+import { useGlobalSearch } from "./useGlobalSearch.js";
 import { useHomeFileDrop } from "./useHomeFileDrop.js";
 import { useShellSheets } from "./useShellSheets.js";
 import { useSystemInfo } from "./useSystemInfo.js";
@@ -264,7 +266,7 @@ export function AppShell() {
   }, []);
   const clearDropNotice = useCallback(() => setDropNotice(null), []);
 
-  const homeDropBlocked =
+  const modalBlocking =
     sheets.makeSheet.open
     || sheets.testBurnSheet.open
     || sheets.twinSheetOpen
@@ -274,11 +276,20 @@ export function AppShell() {
     || sheets.approvalOpen
     || showCloseModal;
 
+  const globalSearch = useGlobalSearch({
+    voiceEnabled,
+    cameraEnabled,
+    canEditOperatorSettings: sys.canEditOperatorSettings,
+    recentWorks: homeData.recentWorks,
+    blocked: modalBlocking,
+    activateMaterials,
+  });
+
   const homeDrop = useHomeFileDrop({
     phone,
     onHome: resolvedRoute.page === "home",
     drawActive,
-    blocked: homeDropBlocked,
+    blocked: modalBlocking || globalSearch.open,
     onOpenMakeWithFile: sheets.openMakeWithFile,
     onNavigate: navigateTo,
     onLog: emitDeviceLog,
@@ -498,6 +509,7 @@ export function AppShell() {
             onGoUp={goUp}
             onPreload={preload}
             onHardwareClick={openConnectionModal}
+            onOpenSearch={globalSearch.openSearch}
             onEmergencyStop={() => void pressEstop()}
             connectionStatus={connectionStatus}
             pillStatus={pillStatus}
@@ -677,6 +689,23 @@ export function AppShell() {
             onOpenConnection={openConnectionModal}
             connectionStatus={connectionStatus}
             layer={sheets.makeSheet.open ? "sheet-2" : "sheet"}
+          />
+          <GlobalSearchModal
+            open={globalSearch.open}
+            works={globalSearch.works}
+            materials={materialsLibrary.materials}
+            pageEntries={globalSearch.pageEntries}
+            phone={phone}
+            onClose={globalSearch.closeSearch}
+            onSelectWork={(card) => {
+              if (card.sourceType === "draw") navigateTo("/draw");
+              else openMake(card.sourceType, card.workflow);
+            }}
+            onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}
+            onSelectPage={(entry) => {
+              if (entry.action === "connection") openConnectionModal();
+              else if (entry.path) navigateTo(entry.path);
+            }}
           />
           <HomeDropOverlay active={homeDrop.active} kind={homeDrop.kind} />
           {dropNotice ? (

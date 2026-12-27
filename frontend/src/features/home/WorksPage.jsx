@@ -47,17 +47,21 @@ export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
     includeDrafts: false,
     autoLoad: true,
   });
+  const { reload: reloadFullWorks } = fullWorks;
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
     const onWake = () => {
-      void fullWorks.reload({ silent: true });
+      void reloadFullWorks({ silent: true });
     };
     window.addEventListener(JOB_WAKEUP_EVENT, onWake);
     return () => window.removeEventListener(JOB_WAKEUP_EVENT, onWake);
-  }, [fullWorks.reload]);
+  }, [reloadFullWorks]);
 
-  const rawList = fullWorks.status === "ready" ? fullWorks.items : (homeData.recentWorks || []);
+  const rawList = useMemo(
+    () => (fullWorks.status === "ready" ? fullWorks.items : (homeData.recentWorks || [])),
+    [fullWorks.status, fullWorks.items, homeData.recentWorks],
+  );
   const allCards = useMemo(() => rawList.map((wf) => formatWorkCard(wf)), [rawList]);
   const trimmedQuery = query.trim();
   const shownCards = useMemo(
@@ -70,10 +74,11 @@ export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
     inputRef.current?.focus();
   }, []);
 
+  const { reload: reloadHomeData } = homeData;
   const retryLoad = useCallback(() => {
-    void fullWorks.reload({ silent: false });
-    void homeData.reload({ silent: false });
-  }, [fullWorks, homeData]);
+    void reloadFullWorks({ silent: false });
+    void reloadHomeData({ silent: false });
+  }, [reloadFullWorks, reloadHomeData]);
 
   const activeFilterLabel = FILTER_OPTIONS.find((opt) => opt.value === filter)?.label || "全部";
   const showError = (fullWorks.status === "error" && rawList.length === 0) || (homeData.error && rawList.length === 0);

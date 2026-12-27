@@ -160,6 +160,49 @@ html[data-theme="dark"]:not(.is-phone) .m-ftab {
   min-width: 0;
 }
 
+.m-top-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 9px 0 13px;
+  border-radius: 999px;
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+  font-size: var(--m-fs-14);
+  color: var(--m-muted);
+  white-space: nowrap;
+  flex: none;
+  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+}
+
+.m-top-search svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.m-top-search kbd {
+  font-family: var(--m-font);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--m-r-check);
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+}
+
+@media (hover: hover) {
+  .m-top-search:hover {
+    background: var(--m-surface-2);
+    color: var(--m-ink);
+  }
+}
+
+.m-top-search-phone {
+  flex: none;
+}
+
 /* 顶栏急停始终位于常规弹层之上，且不因顶栏建立层叠上下文而被截断；
    当全屏发送进度浮层 #send-overlay.show 自带 #send-estop 露面时，让位给 #send-estop，保证屏幕有且只有一个可点急停。 */
 .m-top .m-estop {
@@ -193,6 +236,15 @@ body:has(#send-overlay.show) .m-top .m-estop {
   html:not(.is-phone) .m-top-r .m-pill {
     padding: 0 10px;
     font-size: var(--m-fs-12);
+  }
+
+  html:not(.is-phone) .m-top-search {
+    padding: 0 11px;
+    font-size: var(--m-fs-13);
+  }
+
+  html:not(.is-phone) .m-top-search kbd {
+    display: none;
   }
 }
 

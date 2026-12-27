@@ -1,0 +1,325 @@
+/* ============================================================
+   全局搜索浮层样式（严格使用 --m-* 令牌，复用 .m-scrim，零新增 backdrop-filter）
+   ============================================================ */
+
+.m-gsearch-scrim {
+  place-items: start center;
+  padding: max(84px, var(--estop-safe-top, 84px)) 20px 24px;
+}
+
+.m-gsearch {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  max-height: calc(100dvh - max(84px, var(--estop-safe-top, 84px)) - 24px);
+  border-radius: var(--m-r-big);
+  background: var(--m-bg);
+  color: var(--m-ink);
+  box-shadow: var(--m-pop-sh);
+  overflow: hidden;
+  outline: none;
+  animation: mPopIn var(--m-dur-mid) var(--m-ease);
+}
+
+.m-gsearch-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--m-line);
+  color: var(--m-muted);
+}
+
+.m-gsearch-head-ic {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--m-muted);
+}
+
+.m-gsearch-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--m-fs-18);
+  color: var(--m-ink);
+  line-height: 1.4;
+}
+
+.m-gsearch-input::placeholder {
+  color: var(--m-muted);
+}
+
+.m-gsearch-input:focus,
+.m-gsearch-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.m-gsearch-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--m-muted);
+  flex: none;
+  transition: color var(--m-dur-fast), background var(--m-dur-fast);
+}
+
+.m-gsearch-clear svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (hover: hover) {
+  .m-gsearch-clear:hover {
+    color: var(--m-ink);
+    background: var(--m-fill);
+  }
+}
+
+.m-gsearch-cancel {
+  flex: none;
+  font-size: var(--m-fs-15);
+}
+
+.m-gsearch-kbd {
+  display: inline-block;
+  font-family: var(--m-font);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 2px 7px;
+  border-radius: var(--m-r-check);
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  flex: none;
+}
+
+.m-gsearch-list {
+  flex: 1;
+  min-height: 0;
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.m-gsearch-group {
+  padding: 10px 12px 5px;
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  color: var(--m-muted);
+}
+
+.m-gsearch-group:first-child {
+  padding-top: 4px;
+}
+
+.m-gsearch-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--m-r-ctl);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-gsearch-item[aria-selected="true"] {
+  background: var(--m-status-on-bg);
+  color: var(--m-status-on-ink);
+}
+
+.m-gsearch-thumb,
+.m-gsearch-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--m-r-ic);
+  flex: none;
+  overflow: hidden;
+  position: relative;
+}
+
+.m-gsearch-swatch {
+  background-color: var(--m-fill);
+  background-position: center;
+  background-size: cover;
+  box-shadow: var(--m-sw-swatch-sh);
+}
+
+.m-gsearch-cover {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--m-r-ic);
+  aspect-ratio: 1;
+}
+
+.m-gsearch-cover .m-cover-fallback svg {
+  width: 18px;
+  height: 18px;
+}
+
+.m-gsearch-cover .m-cover-badge,
+.m-gsearch-cover .m-cover-fallback-text {
+  display: none;
+}
+
+.m-gsearch-ic {
+  display: grid;
+  place-items: center;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+}
+
+.m-gsearch-ic svg {
+  width: 19px;
+  height: 19px;
+}
+
+.m-gsearch-item[aria-selected="true"] .m-gsearch-ic {
+  background: color-mix(in srgb, var(--m-status-on-ink) 18%, transparent);
+  color: var(--m-status-on-ink);
+}
+
+.m-gsearch-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-gsearch-text b {
+  display: block;
+  font-size: var(--m-fs-15);
+  font-weight: 600;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-gsearch-text small {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-gsearch-go {
+  margin-left: auto;
+  padding-left: 8px;
+  font-style: normal;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.m-gsearch-item[aria-selected="true"] .m-gsearch-text small,
+.m-gsearch-item[aria-selected="true"] .m-gsearch-go {
+  color: color-mix(in srgb, var(--m-status-on-ink) 86%, transparent);
+}
+
+.m-gsearch-hl {
+  background: color-mix(in srgb, var(--m-amber) 38%, transparent);
+  color: inherit;
+  border-radius: var(--m-r-sw-sm);
+  padding: 0 1px;
+}
+
+.m-gsearch-item[aria-selected="true"] .m-gsearch-hl {
+  background: color-mix(in srgb, var(--m-status-on-ink) 26%, transparent);
+  color: inherit;
+}
+
+.m-gsearch-empty {
+  padding: 52px 16px;
+  text-align: center;
+  font-size: var(--m-fs-15);
+  color: var(--m-muted);
+}
+
+.m-gsearch-empty b {
+  display: block;
+  font-size: var(--m-fs-17);
+  font-weight: 600;
+  color: var(--m-ink);
+  margin-bottom: 6px;
+}
+
+.m-gsearch-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--m-line);
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+}
+
+.m-gsearch-foot .m-gsearch-kbd {
+  margin-right: 5px;
+}
+
+.m-gsearch-safe {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* 手机端适配：顶部紧接急停安全线下方，保留充足触摸目标，防缩放 */
+html.is-phone .m-gsearch-scrim {
+  place-items: start stretch;
+  padding: max(12px, var(--estop-safe-top, 12px)) 12px 16px;
+}
+
+html.is-phone .m-gsearch {
+  max-height: calc(100dvh - max(12px, var(--estop-safe-top, 12px)) - 16px);
+}
+
+html.is-phone .m-gsearch-head {
+  min-height: 54px;
+  padding: 0 14px;
+  gap: 10px;
+}
+
+html.is-phone .m-gsearch-input {
+  font-size: var(--m-fs-16);
+}
+
+html.is-phone .m-gsearch-clear {
+  width: 44px;
+  height: 44px;
+}
+
+html.is-phone .m-gsearch-item {
+  min-height: 54px;
+  padding: 8px 10px;
+}
+
+html.is-phone .m-gsearch-list {
+  max-height: none;
+}
+
+html.is-phone .m-gsearch-foot {
+  padding: 10px 14px;
+}
+
+html.is-phone .m-gsearch-safe {
+  margin-left: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-gsearch {
+    animation: none;
+  }
+}
