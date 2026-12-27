@@ -58,6 +58,10 @@
   - `save_export_file({filename,bytes,fallbackDefault?})` 支持导出模型测试明细 CSV，返回实际保存路径，“每次询问”模式下取消为 `null`；`open_export_dir()`、`reveal_exported_file({path})` 在系统文件管理器中打开。
   - 界面行为见 [前端行为](../frontend-behavior.md)。
 - **窗口与后端地址**：`get_backend_origin()` 返回本进程后端来源；`minimize_to_tray()` 把受信任窗口隐藏到托盘 / 菜单栏。
+- **系统通知（r89，2026-12-05）**：
+  - `desktop_notify({input:{category,count?}})`：仅做后台展示与点击唤醒主窗口（标题固定 `"MOSS"`，点击通知只恢复聚焦 `main` 主窗口并派发 `moss:notification-click` 事件 `{category}` 供前端导航，不执行任何批准、启停或设备命令）。
+  - **调用方与默认状态**：无 HTTP 路由，仅由 `capabilities/desktop-notify.json`（`windows:["main"]` + 回环 `remote`）向主窗口授权这一条自有命令（不开放 `tauri-plugin-notification` 自带命令），函数首行强制 `require_trusted_app_window` 固定本进程回环后端（或 debug 热重载白名单）上的 `main` 主窗口（非主窗口来源返回字符串错误 `"桌面通知只能在 MOSS 主窗口操作"`）；桌面端命令默认启用（前端偏好开关 `moss_desktop_notify` 默认开启，未授权时首次后台触发按需请求系统通知权限），移动端固定返回 `{shown:false, reason:"unsupported"}`。
+  - **参数、返回、错误与限制**：入参严格 `deny_unknown_fields`，拒绝传入标题、正文或未知键，因此绝不夹带对话原文、密钥、路径或审批细节；`category` 为封闭 12 值枚举（`"approvals"`、`"job-abnormal"`、`"job-done"`、`"voice-stopped"`、`"voice-start-failed"`、`"prep-done"`、`"prep-failed"`、`"device-access"`、`"low-disk"`、`"push-done"`、`"push-failed"`、`"voice-camera"`），可选 `count`（`u32`）仅用于 `"approvals"` 与 `"device-access"` 两类固定中文模板并钳制在 `1..=99`（缺省为 `1`，生成正文最长 ≤ 24 字）；成功展示返回 `{shown:true}`，窗口当前在前台（同时满足聚焦、可见且未最小化）、系统权限未授予、底层展示失败或移动端不报错，分别返回 `{shown:false, reason:"focused"|"denied"|"failed"|"unsupported"}`；未知 `category`、多余字段或非法类型直接反序列化失败；Rust 命令侧无额外超时或频率限流（门禁详见 [安全入口](../safety.md) §4.10）。
 
 ### 3.15 `/api/settings` 与 `/api/system/check-update`
 

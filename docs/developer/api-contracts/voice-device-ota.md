@@ -4,7 +4,21 @@
 
 ### NV17 固件 OTA（内置语音 HTTP 路由 + 主窗口 Tauri 命令）
 
-内置语音服务在 `POST /xiaozhi/ota/` 的回包里带 `firmware{version,url}`：只有设备已允许**且**存在用户确认过的有效推送、并且推送版本比设备上报版本新时才给出，否则 `firmware` 为空（`ServerConfig::firmware` 为 `None` 时也一律为空）。`url` 是 `http://<OTA 回包 Host 或本机地址>:<HTTP 端口>/xiaozhi/firmware/<token>.bin`。
+内置语音 HTTP/OTA 端口（`builtin_http_port`，默认 `8003`，生产监听 `0.0.0.0`）默认不开启：桌面端默认使用官方小智链路（`mode = "official"`），仅在用户切到「MOSS 内置服务」或启动 `VoiceServer` 时监听；命令行宿主 `moss-host` 与 Android 不提供该服务。同端口所有路由共享 `http_requests` 信号量 **64** 并发上限（满额 `try_acquire_owned` 立即返回 `503 Service Unavailable` 纯文本 `"并发请求过多，请稍后重试"`，不排队），无按 IP 请求频率限制。
+
+- **`GET /xiaozhi/ota`**（与 `GET /xiaozhi/ota/` 同路由处理器）：
+  - **用途**：内置语音 OTA 端口存活自检。
+  - **调用方与鉴权**：面向回环与局域网免鉴权开放，无来源 IP、桌面窗口或 `Origin` 限制。
+  - **参数**：无查询参数、无请求头要求、无请求体。
+  - **返回与错误**：成功返回 `200 OK` 纯文本 `"MOSS 内置语音服务：OTA 接口运行中"`；超出端口 64 并发上限时返回 `503`；无单独请求超时。
+- **`POST /xiaozhi/ota`**（与 `POST /xiaozhi/ota/` 同路由处理器）：
+  - **用途**：小智设备开机报到与登记，按设备授权及 `Client-Id` 绑定状态返回 WebSocket 连接地址与签名 token、服务器时间与时区偏移，以及可选的常连 MQTT 配置和用户逐台确认过的固件推送地址。
+  - **调用方与鉴权**：面向同局域网或回环的小智设备免 Bearer 鉴权开放（固件开机时尚无 token），无窗口或 `Origin` 限制；服务端按 `Device-Id` + `Client-Id` 核对本地 `voice_devices` 表，仅当状态为 `allowed` **且** `Client-Id` 与绑定记录一致（`bound == true`）时才签发非空 `websocket.token`、写入设备上报快照、下发 `mqtt` 与 `firmware`，未允许（`pending`）、已撤销（`revoked`）或同 `Device-Id` 但 `Client-Id` 不符的来访均返回空串 `token: ""` 且不写快照、不下发 `mqtt` 与 `firmware`。
+  - **参数**：
+    - 请求头：`Device-Id`（必填，去首尾空白后 `1..=128` 字节）、`Client-Id`（必填，去首尾空白后 `1..=128` 字节）；可选 `Device-Model`（`1..=128` 字节，优先于正文 `/board/type`，缺失或超长回退 `"default"`）、`Device-Version`（`1..=128` 字节，优先于正文 `/application/version`，缺失或超长回退 `"0.0.0"`）、`Host`（推导回包地址主机名：为空、含非法字符、`localhost`、`0.0.0.0`，或非回环对端请求 `*.local` 时按来访 `peer.ip()` 自动选取同网段真实物理网卡 IP，兜底 `"127.0.0.1"`）。
+    - 请求体：可选系统信息 JSON 字符串（非合法 JSON 按 `null` 解析，不报错），读取 `/board/type`、`/board/name`（`1..=128` 字节，否则空串）、`/application/version`、`/application/elf_sha256`（64 位十六进制且非全 `0`，转小写，否则忽略）；`bound == true` 时原始正文尝试落库 `voice_devices.info_json`。
+  - **返回**：`200 OK`（`application/json`），含 `server_time: {timestamp（Unix 毫秒）, timezone_offset（本机 UTC 偏移分钟）}`、`websocket: {url: "ws://<host>:<ws_port>/xiaozhi/v1/", token, version}`、`firmware: {version, url[, force: 1]}`（仅 `bound == true` 且存在用户确认过的有效推送、推送版本更新或 ELF 内容不同时给出 `http://<host>:<http_port>/xiaozhi/firmware/<token>.bin`，同版本重编或降级带 `force: 1`；无推送或 `ServerConfig::firmware` 为 `None` 时 `version` 原样回传设备当前版本、`url` 为 `""`），以及可选 `mqtt: {endpoint: "<host>:<mqtt_port>", client_id, username: <device_id>, password: <同一 token>, publish_topic: "device-server", keepalive: 30}`（仅常连模式已启动且 `bound == true`、`token` 非空时出现）。
+  - **错误与限制**：缺少 `Device-Id` / `Client-Id` 或去空白后为空 / 超 128 字节返回 `400 Bad Request` 纯文本错误并记 `Firmware` 警告事件；本地设备表读写异常返回 `500 Internal Server Error`（`"设备登记失败"`）；满 64 并发返回 `503`。请求体受 Axum `String` 默认 **2 MiB** 上限约束，设备快照 `info_json` 落库上限 **8 KiB**（为空或超 8192 字节时静默跳过写快照，不报错）；无单独单请求超时与按 IP 频率限制。
 
 - `GET /xiaozhi/firmware/{token}.bin`：令牌必须是 32 位十六进制（其他形式、包含 `../` 等一律 404）；令牌对应一条未取消、未到期、设备尚未上报新版本的推送；请求方地址必须等于这台设备最近一次 OTA 请求的来源地址，设备当前必须是已允许状态；发送前重新读文件并核对 SHA-256，不一致不发。
 - 首次下载把 `pending` 改为 `downloading`。
@@ -26,6 +40,21 @@
 - `GET /xiaozhi/notify/{token}.ogg`：令牌 32 位十六进制、对应内存里一段未过期（2 分钟）的待机通知音频，否则 404；成功返回 `audio/ogg`（单声道 Ogg Opus）、精确 `Content-Length` 与 `Cache-Control: no-store`，并记为“设备已来取”。
 - 只由会话在设备固件 ≥ 2.5.0、常连待机时随 `{"type":"notify","audio_url","subtitles"}` 下发；设备 8 秒内没来取会改发原 `alert`。
 - 合成读音纠正 `custom_tts_readings`（n164）经 `voice_local_save` 保存，非热生效。
+
+### 彩屏预览图与小机器人动图（内置语音 HTTP 路由）
+
+两条路由随桌面端「MOSS 内置服务」在内置语音 HTTP/OTA 端口（默认 `0.0.0.0:8003`）启动而开启（默认官方小智链路、`moss-host` 与 Android 不开启），共享端口全局 **64** 并发信号量（满额返回 `503`），无单独请求超时与按 IP 频率限制：
+
+- **`GET /mcp/preview/{file}`**：
+  - **用途**：按服务端内存 `PreviewStore` 的临时随机令牌向彩屏小智下发 1:1 点对点刀路缩略图、实时加工进度 HUD、待电脑审批警戒卡、完工/急停徽章或本地音乐卡 PNG（由会话调用设备 `self.screen.preview_image` 时生成 URL）。
+  - **调用方与鉴权**：免 Bearer / 设备 token 鉴权，无来源 IP、窗口或 `Origin` 限制（固件拉图不带鉴权头，靠 128 位 CSPRNG 随机令牌防枚举）。
+  - **参数**：路径 `{file}`，接受 `<32 位十六进制令牌>` 或 `<32 位十六进制令牌>.png`（去掉可选 `.png` 后缀后须恰好为 32 位 ASCII 十六进制字符，大小写不敏感）。
+  - **返回、错误与限制**：命中未过期条目返回 `200 OK`、`Content-Type: image/png`、精确 `Content-Length`、`Cache-Control: no-store` 与 PNG 字节（有效期内可重复读取）；令牌格式不符、不存在、已过期或已被淘汰均返回 `404 Not Found`（空响应体），并发满额返回 `503`。单张暂存 PNG 限制 `1 B ..= 128 KiB`（`MAX_THUMBNAIL_PNG_BYTES`，源图输入上限 `16 MiB`），内存队列最多保留 **12** 条（FIFO 淘汰最早项）、单条 TTL **300 秒**。
+- **`GET /mcp/preview/goggle-bot/{file}`**：
+  - **用途**：按姿势名返回服务端纯内存绘制并进程级缓存的「防激光护目镜小机器人」循环 `GIF89a` 动图（12 帧 × 90 ms），供桌面语音中心副屏预览面板及局域网设备读取。
+  - **调用方与鉴权**：免鉴权开放，无来源 IP、窗口或 `Origin` 限制。
+  - **参数**：路径 `{file}`，去掉可选 `.gif` 后缀（忽略首尾空白、大小写不敏感）后须为封闭 12 种姿势之一：`idle`、`engrave`、`approval`、`music`、`celebrate`、`halted`、`listen`、`think`、`talk`、`happy`、`sad`、`surprised`。
+  - **返回、错误与限制**：成功返回 `200 OK`、`Content-Type: image/gif`、精确 `Content-Length`、`Cache-Control: public, max-age=300` 与 `GIF89a` 字节（每个姿势首次请求在阻塞线程编码后驻留进程缓存）；未知姿势或非 `.gif` 后缀返回 `404 Not Found`，编码任务失败返回 `500 Internal Server Error`，并发满额返回 `503`。仅限封闭 12 个固定姿势，零磁盘读写。
 
 ### n61 设备唤醒词（内置语音 HTTP 路由 + 主窗口 Tauri 命令）
 

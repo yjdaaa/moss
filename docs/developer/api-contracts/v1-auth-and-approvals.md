@@ -76,7 +76,7 @@
 - `speech_env{installed,ready,binary_found,accelerator_label,summary}`、`audiocpp_env{installed,ready,binary_found,backend,accelerator_label,summary}`、`tts_clone_ref{configured,generation,file_name,sample_rate,duration_secs,transcript,mode}`、`laya_env`（另含 `managed`、`venv_dir`）、`laya_setup{state: idle/running/done/failed/cancelled, stage, step, steps, detail, elapsed_secs, summary, accelerator, message, log[]}`、
 - `jev_runtime{model, state: cloud/not_installed/idle/stopped/starting/ready/failed, accelerator, error, notice}`（所选本地 Jev 的实际运行情况：`failed` 时 `error` 为后台启动失败或推理进程意外退出的原因，可能附推理进程最后几行错误输出；`notice` 为 9B 自动关闭“没说完”判断、无显卡加速时 4B / 9B 偏慢等提示，2026-11-07）、`helper_found`、`helper_running`、`ready`）。
 - `voice_builtin_status` 返回 `mode`（`chat` / `echo`）、`link_mode`、`ota_url`、`ota_ip_url`、`ota_ip_urls`、`models`（只读摘要，不含密钥）、`last_error`；错误码另有 `builtin_start_failed`（409，端口被占用等）、`voice_device_revoked`（409，已撤销设备不可移除）、`voice_device_not_found`（404）、`voice_device_invalid`（400）。
-- 内置服务对设备开放的端口只提供小智协议：`GET/POST /xiaozhi/ota/`（OTA 端口，默认 8003）与任意路径的 WebSocket（设备端口，默认 8000），见内置语音技术书 §13。
+- 内置服务对设备开放的端口只提供小智协议：`GET/POST /xiaozhi/ota/`（及无尾斜杠 `/xiaozhi/ota`，OTA 端口，默认 8003；完整契约与同端口预览/下载路由见 [`voice-device-ota.md`](voice-device-ota.md)）与任意路径的 WebSocket（设备端口，默认 8000），见内置语音技术书 §13。
 - 失败统一为 `{code, message, status}`，常见 `code`：`voice_settings_invalid` / `voice_mode_invalid` / `model_input_invalid`（400）、`voice_mode_switch_failed`（已回滚）、`voice_desktop_only`（移动端）。返回内容中带令牌的地址均已脱敏，不含任何模型密钥。
 
 - 配对语义（`AuthManager`）：配对码按来源 IP 限流，连续错误 5 次锁定 15 分钟，锁定时返回 429 `配对请求过于频繁，请稍后重试` 并带 `Retry-After`；配对码无效、已使用或已过期统一返回 400 `配对码无效或已过期`，不通过文案区分原因。
