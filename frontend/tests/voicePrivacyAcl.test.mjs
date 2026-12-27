@@ -109,10 +109,10 @@ test("单台硬件页带设备标识进入唤醒词、画风与固件，推送�
   assert.match(devices, /state\.sendDeviceControl\(device, "set_" \+ field/);
   assert.match(frontend("src/features/voice/VoiceBuiltinCard.jsx"), /export \{ BuiltinDevicesPanel \} from "\.\/builtin\/BuiltinDevicesPanel\.jsx"/);
   const builtinCard = frontend("src/features/voice/builtin/BuiltinDevicesPanel.jsx");
-  const devicesPanel =builtinCard.split("export function BuiltinDevicesPanel")[1].split("\nexport function ")[0];
-  assert.match(devicesPanel, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
-  assert.match(devicesPanel, /useVoiceDevice\(\{ builtin \}\)/);
-  assert.match(builtinCard.split("export function BuiltinDevicesPanel")[0], /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
+  const deviceHook = frontend("src/features/voice/builtin/useVoiceDevice.js");
+  assert.match(builtinCard, /sendDeviceControl\(device, "set_volume", \{ volume: volVal \}/);
+  assert.match(builtinCard, /useVoiceDevice\(\{ builtin \}\)/);
+  assert.match(deviceHook, /voiceApi\.deviceRequest\(device\.device_id, request, value\)/);
   // n213 ④：推送入口收拢到 voice-builtin/devicePush.js：每台设备先弹自己的确认框，确认后才带 confirmed: true 调后端；
   // 唤醒词卡的“应用到设备”、行内“推送…”、副屏预览一键刷入、固件推送都只经这两个函数，不另写不确认的推送路径
   const push = frontend("src/features/voice/builtin/devicePush.js");

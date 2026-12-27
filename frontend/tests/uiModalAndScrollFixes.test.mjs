@@ -300,7 +300,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     } = await server.ssrLoadModule("/src/app/VoiceDeviceAllowModal.jsx");
     const { AUTO_ALLOW_DEVICES_CONFIRM_TEXT } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     const builtinDevicesSrc = fs.readFileSync(
-      path.join(SRC_DIR, "features/voice/builtin/BuiltinDevicesPanel.jsx"),
+      path.join(SRC_DIR, "features/voice/builtin/useVoiceDevice.js"),
       "utf8",
     );
     assert.match(

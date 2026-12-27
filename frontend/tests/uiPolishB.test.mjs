@@ -936,7 +936,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
         },
       }),
     );
-    assert.match(svcOtaHtml, /class="voice-ota-list"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
+    assert.match(svcOtaHtml, /data-ota-list="true"[\s\S]*?data-ota-row="primary"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?data-ota-row="fallback"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
 
     assert.equal(voiceBindingSummary({ binding_mode: "registry_ref", protocol: "dashscope", model_id: "qwen3-tts-flash", valid: true }), "qwen3-tts-flash");
 

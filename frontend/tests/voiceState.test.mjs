@@ -2636,10 +2636,7 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
   assert.match(aiHubSrc, /showConfirm\(\s*DEBUG_TEXT_INJECT_CONFIRM_TEXT/);
   assert.match(aiHubSrc, /debug_text_inject_enabled:\s*on/);
 
-  const devicesPanelSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url),
-    "utf8",
-  );
+  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
   assert.match(devicesPanelSrc, /debugInject\.showDeviceInput\(device,\s*online\)/);
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"inject_text"/);
 
@@ -3003,10 +3000,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.ok(!asrPrompt.includes(fakeToken));
 
   // 4. VD6 组件源码守卫：测试时间窗标记与“立即结束测试”按钮、AI 联调与测试四块顺序与唯一主按钮、对话记录“模拟（整体测试）”
-  const devicesPanelSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url),
-    "utf8",
-  );
+  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
   assert.match(devicesPanelSrc, /deviceBenchBadge\(/, "设备行的测试标记走统一判断，到期或刷新失败时改说待确认");
   assert.doesNotMatch(devicesPanelSrc, /物理动作已锁定/, "设备面板不得自己写死「已锁定」");
   assert.match(devicesPanelSrc, /立即结束测试/);

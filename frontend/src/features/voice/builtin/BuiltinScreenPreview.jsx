@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Bot, Satellite, Send, Sparkles } from "lucide-react";
+import { Bot, Satellite, Send } from "lucide-react";
+import { Button, Check, IconButton, LinkButton, Pill, Segmented, Warn } from "../../../ui/index.js";
 import { showAlert, showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
@@ -13,14 +14,12 @@ import {
   screenPackDeviceView,
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
-import { TONE_CLASS } from "./shared.js";
 import { pushWakeWordToDevice, quickPackTarget, useWakeWithScreen, useWakewordStatus } from "./devicePush.js";
+import "./builtin.css";
 
-/**
- * 全屏画风推送（n213 ④，2026-12-04 从唤醒词卡挪来）：“推送唤醒词时同时刷入全屏画风”开关（只存本机，唤醒词的「推送到小智」读它）
- * 与每台彩屏小智的“一键刷入 / 重刷全屏画风”。每台仍单独确认，沿用这台上次推送的唤醒词（没推过按“你好小智”）。
- * 放在分组内容里，分组收起或标签切走时不再轮询唤醒词状态。
- */
+const pillTone = (tone) => (tone === "ok" || tone === "warn" || tone === "bad" ? tone : "neutral");
+
+/** 全屏画风推送状态钩子。 */
 export function useScreenPackPush() {
   const visible = useVoiceSurfaceVisible();
   const { data, refresh } = useWakewordStatus(visible);
@@ -60,57 +59,48 @@ function ScreenPackPush() {
     data, withScreen, setWithScreen, pushing, notice, devices, quickPack,
   } = useScreenPackPush();
   return (
-    <div className="voice-pack-auto" id="voice-screen-pack-push">
-      <label className="voice-check">
-        <input
-          type="checkbox"
-          id="voice-screen-pack-with-wake"
-          checked={withScreen}
-          onChange={(event) => setWithScreen(event.target.checked)}
-        />
-        <span>
-          推送唤醒词时同时刷入全屏画风
-          <small>彩屏小智的对话、雕刻、审批、听歌画面铺满整屏、一直显示，按这里当前选的画风；单色屏或没报分辨率的设备自动只推唤醒词。不勾就是官方表情。</small>
-        </span>
-      </label>
+    <div className="m-vb-stack" id="voice-screen-pack-push">
+      <Check
+        id="voice-screen-pack-with-wake"
+        checked={withScreen}
+        onChange={setWithScreen}
+        label="推送唤醒词时同时刷入全屏画风"
+        description="彩屏小智的对话、雕刻、审批、听歌画面铺满整屏、一直显示，按这里当前选的画风；单色屏自动只推唤醒词。"
+      />
       {devices.length > 0 ? (
-        <ul className="voice-screen-pack-devices" id="voice-screen-pack-devices" aria-label="彩屏小智的全屏画风">
+        <div className="m-vb-stack" id="voice-screen-pack-devices" aria-label="彩屏小智的全屏画风">
           {devices.map((device) => {
             const view = screenPackDeviceView(device);
             return (
-              <li key={device.device_id} className="voice-actions" data-pack-device={device.device_id}>
+              <div key={device.device_id} className="m-vb-row" data-pack-device={device.device_id}>
                 <b>{device.name || device.device_id}</b>
-                <span className={`ob-pill ${TONE_CLASS[view.tone] || TONE_CLASS.off}`}>{view.text}</span>
+                <Pill tone={pillTone(view.tone)} className="m-vb-pill-sm">{view.text}</Pill>
                 {view.canQuickPack && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
+                  <Button
+                    size="sm"
+                    variant="sec"
                     data-quick-pack={device.device_id}
                     disabled={Boolean(pushing)}
                     onClick={() => void quickPack(device)}
                   >
                     {view.quickLabel}
-                  </button>
+                  </Button>
                 )}
-              </li>
+              </div>
             );
           })}
-        </ul>
+        </div>
       ) : (
-        <p className="voice-muted" id="voice-screen-pack-empty">
+        <p className="m-vb-muted" id="voice-screen-pack-empty">
           {data && !data.running ? "内置语音服务未运行。" : "现在没有在线的彩屏小智。上线后可以在这里一键刷入全屏画风（写一次资源分区并重启，不刷主程序）。"}
         </p>
       )}
-      {notice && <div className="voice-ok" id="voice-screen-pack-notice">{notice}</div>}
+      {notice && <div className="m-vb-ok" id="voice-screen-pack-notice">{notice}</div>}
     </div>
   );
 }
 
-/**
- * 副屏预览：小智屏幕的一切都在这里（n213 ④，雕刻同步自 n253 起固定开启）——彩屏画风（点选即存，在线设备不用重连）、
- * 全屏画风的推送、12 个全屏场景试看。n69 起是 `screen_card_style` 唯一的编辑处。
- * n70（2026-11-08）：刷了全屏画风包的小智按场景铺满整屏、一直显示；没刷的只能中央半屏试看 5 秒。
- */
+/** 副屏预览状态钩子。 */
 export function useScreenStyle({ builtin, deviceId }) {
   const { status, busy, act } = builtin;
   const [asking, setAsking] = useState("");
@@ -143,7 +133,6 @@ export function useScreenStyle({ builtin, deviceId }) {
   const autoKeep = status.local?.settings?.screen_pack_auto_keep === true;
   const alwaysOnline = status.mqtt_port != null;
 
-  // 2026-11-09 用户决定：自动保持全屏画风（默认关）。开启时确认一次，之后 MOSS 自动给没装好的彩屏小智推送画风包
   const toggleAutoKeep = async (on) => {
     if (on) {
       const ok = await showConfirm(
@@ -236,10 +225,9 @@ export function BuiltinScreenPreview({ builtin }) {
   } = useScreenStyle({ builtin });
   if (!status || status.error) return null;
   if (!colorTarget) {
-    // 已连的小智都是单色屏或没屏幕：没有画风和全屏场景可选，只说明会自动显示什么
     return (
       <VoiceGroup id="screen-preview" title="副屏预览（小智屏幕）" summary="开始雕刻后自动显示进度">
-        <p className="voice-muted" id="voice-screen-mono-note">开始雕刻后，单色屏会自动滚动显示加工参数和进度；换画风和全屏场景需要彩屏小智。</p>
+        <p className="m-vb-muted" id="voice-screen-mono-note">开始雕刻后，单色屏会自动滚动显示加工参数和进度；换画风和全屏场景需要彩屏小智。</p>
       </VoiceGroup>
     );
   }
@@ -250,134 +238,102 @@ export function BuiltinScreenPreview({ builtin }) {
       title="副屏预览（小智屏幕）"
       summary={`当前画风：${styleLabel} · 12 个全屏场景${onlineColorDevice ? (onlinePackReady ? " · 小智已刷全屏画风" : " · 可推到小智试看") : ""}`}
     >
-      <div
-        className={`voice-bot-showcase ${currentCardStyle === "goggle_bot" ? "voice-bot-showcase--bot" : "voice-bot-showcase--moss"}`}
-        id="voice-goggle-bot-card"
-        data-card-style={currentCardStyle}
-      >
-        <div className="voice-bot-showcase-head">
-          <div className="voice-bot-showcase-title">
-            <span className="voice-bot-showcase-mascot" aria-hidden="true">
-              {currentCardStyle === "goggle_bot" ? <Bot size={18} /> : <Satellite size={18} />}
-            </span>
-            <span>
-              <b>小智副屏预览</b>
-              <small>12 个全屏场景 · 这里缩小一半预览；刷进小智后铺满整屏、一直显示，固件的状态字和字幕叠在画面上</small>
-            </span>
+      <div className="m-vb-stack" id="voice-goggle-bot-card" data-card-style={currentCardStyle}>
+        <div className="m-vb-between">
+          <div>
+            <b>小智副屏预览</b>
+            <p className="m-vb-muted">12 个全屏场景 · 刷进小智后铺满整屏、一直显示</p>
           </div>
-          <div className="voice-bot-style-switch" role="radiogroup" aria-label="小智彩屏卡片画风">
-            {SCREEN_CARD_STYLE_OPTIONS.map((opt) => {
-              const active = currentCardStyle === opt.id;
-              const Icon = opt.id === "goggle_bot" ? Bot : Satellite;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={`voice-bot-style-opt${active ? " is-active" : ""}`}
-                  disabled={Boolean(busy)}
-                  title={opt.hint}
-                  id={`voice-card-style-${opt.id}`}
-                  onClick={() => switchCardStyle(opt.id)}
-                >
-                  <Icon size={14} aria-hidden="true" />
-                  {opt.shortLabel}
-                </button>
-              );
-            })}
-          </div>
+          <Segmented
+            size="sm"
+            label="小智彩屏卡片画风"
+            value={currentCardStyle}
+            disabled={Boolean(busy)}
+            options={SCREEN_CARD_STYLE_OPTIONS.map((opt) => ({
+              value: opt.id,
+              label: opt.shortLabel,
+              icon: opt.id === "goggle_bot" ? <Bot size={14} aria-hidden="true" /> : <Satellite size={14} aria-hidden="true" />,
+            }))}
+            onChange={switchCardStyle}
+          />
         </div>
-        {botNotice && <div className="voice-ok" id="voice-bot-showcase-notice" role="status">{botNotice}</div>}
-        {!onlineColorDevice && (
-          <div className="voice-bot-offline-tip" id="voice-bot-offline-tip">
-            <Sparkles size={13} aria-hidden="true" />
-            连上并允许一台彩屏小智（如立创·实战派 320×240）后，点画面右上角的小飞机就能推过去试看
-          </div>
-        )}
-        {onlineColorDevice && (
-          <div className={`voice-bot-pack-tip${onlinePackReady ? " is-ready" : ""}`} id="voice-bot-pack-tip">
-            <Sparkles size={13} aria-hidden="true" />
-            {onlinePackReady ? (
-              <span>{builtinDeviceView(onlineColorDevice).title} 已刷全屏画风：对话、雕刻、审批、听歌都铺满整屏一直显示；点小飞机直接切到那个画面。</span>
-            ) : (
-              <span>
-                {builtinDeviceView(onlineColorDevice).title} 还没刷全屏画风，现在只能在屏幕中央半屏试看 5 秒。
-                刷入后上电就是全屏画面、不用等 MOSS：在下面“全屏画风”点“一键刷入全屏画风”并确认一次（写一次资源分区并重启，不刷主程序；下载完会自动标为已刷）。
-              </span>
-            )}
-          </div>
+        {botNotice && <div className="m-vb-ok" id="voice-bot-showcase-notice" role="status">{botNotice}</div>}
+        {!onlineColorDevice ? (
+          <Warn tone="info" id="voice-bot-offline-tip">
+            连上并允许一台彩屏小智（如立创·实战派 320×240）后，点画面右上角的小飞机就能推过去试看。
+          </Warn>
+        ) : (
+          <Warn tone="info" id="voice-bot-pack-tip">
+            {onlinePackReady
+              ? `${builtinDeviceView(onlineColorDevice).title} 已刷全屏画风：对话、雕刻、审批、听歌都铺满整屏一直显示；点小飞机直接切到那个画面。`
+              : `${builtinDeviceView(onlineColorDevice).title} 还没刷全屏画风，现在只能在屏幕中央半屏试看 5 秒。在下面点“一键刷入全屏画风”并确认一次即可。`}
+          </Warn>
         )}
         <ScreenPackPush />
-        <div className="voice-pack-auto" id="voice-screen-pack-auto">
-          <label className="voice-check">
-            <input type="checkbox" id="voice-screen-pack-auto-keep" checked={autoKeep} disabled={busy} onChange={(e) => toggleAutoKeep(e.target.checked)} />
-            <span>
-              自动保持全屏画风
-              <small>按版本前缀 + 内容指纹自动检查：新接入、换画风、换底包或字库更新时，空闲自动同步到彩屏小智（开启时确认一次）</small>
-            </span>
-          </label>
+        <div className="m-vb-stack" id="voice-screen-pack-auto">
+          <Check
+            id="voice-screen-pack-auto-keep"
+            checked={autoKeep}
+            disabled={Boolean(busy)}
+            onChange={toggleAutoKeep}
+            label="自动保持全屏画风"
+            description="按版本前缀 + 内容指纹自动检查：新接入、换画风、换底包或字库更新时，空闲自动同步到彩屏小智（开启时确认一次）"
+          />
           {autoKeep && !alwaysOnline && (
-            <p className="voice-muted" id="voice-screen-pack-auto-mqtt-tip">
-              建议同时打开“服务 › 高级：端口与常连模式”里的常连模式：小智开机就连上 MOSS，不用先唤醒，打开 MOSS 后马上就能检查补刷。
-              <button type="button" className="voice-link-btn" onClick={() => gotoVoiceGroup("service", "settings-builtinAdvanced", "voice-builtin-mqtt-enabled")}>去打开</button>
-            </p>
+            <div className="m-vb-row" id="voice-screen-pack-auto-mqtt-tip">
+              <span className="m-vb-muted">建议同时打开常连模式，小智开机就能自动检查补刷。</span>
+              <LinkButton onClick={() => gotoVoiceGroup("service", "settings-builtinAdvanced", "voice-builtin-mqtt-enabled")}>去打开</LinkButton>
+            </div>
           )}
         </div>
-        <div className="voice-bot-gif-grid" id="voice-goggle-bot-gallery">
+        <div className="m-vb-scene-grid" id="voice-goggle-bot-gallery">
           {GOGGLE_BOT_POSES.map((pose) => {
             const gifSrc = activeSceneGifs[pose.id] || legacyBotGifs[pose.id];
             const sceneTitle = currentCardStyle === "goggle_bot" ? (pose.botLabel || pose.label) : (pose.mossLabel || pose.label);
             const sceneDesc = currentCardStyle === "goggle_bot" ? (pose.botDesc || pose.desc) : (pose.mossDesc || pose.desc);
-            // 只标记本页刚推送过的那一屏：固件会按工作状态自动换卡，这里不冒充“设备当前画面”。
             const pushed = Boolean(onlineColorDevice) && lastPushedPose === pose.id;
             return (
-              <div className={`voice-bot-gif-tile${pushed ? " is-pushed" : ""}`} key={pose.id} data-pose={pose.id}>
-                <div className="voice-bot-gif-frame">
+              <div className={`m-vb-scene-tile${pushed ? " is-pushed" : ""}`} key={pose.id} data-pose={pose.id}>
+                <div className="m-vb-scene-frame">
                   {gifSrc ? (
-                    <img
-                      key={`${currentCardStyle}-${pose.id}`}
-                      src={gifSrc}
-                      alt={`${sceneTitle}`}
-                      className="voice-bot-gif-img"
-                      width={160}
-                      height={120}
-                    />
+                    <img key={`${currentCardStyle}-${pose.id}`} src={gifSrc} alt={sceneTitle} width={160} height={120} />
                   ) : (
-                    <span className="voice-muted mono">160×120</span>
+                    <span className="m-vb-muted m-mono">160×120</span>
                   )}
-                  {pushed && <span className="voice-bot-gif-badge">刚推到小智</span>}
+                  {pushed && <Pill tone="ok" className="m-vb-pill-sm m-vb-scene-badge">刚推到小智</Pill>}
                   {onlineColorDevice && (
-                    <button
-                      type="button"
-                      className="voice-bot-push"
+                    <IconButton
+                      size="sm"
+                      className="m-vb-scene-push"
                       disabled={Boolean(asking) || Boolean(busy)}
                       title={`把「${sceneTitle}」推到 ${builtinDeviceView(onlineColorDevice).title} 的屏幕上试看`}
-                      aria-label={`把${sceneTitle}推到小智屏`}
+                      label={`把${sceneTitle}推到小智屏`}
                       id={`voice-push-bot-${pose.id}`}
                       onClick={() => pushBotPose(pose)}
                     >
                       <Send size={13} aria-hidden="true" />
-                    </button>
+                    </IconButton>
                   )}
                 </div>
-                <div className="voice-bot-gif-title">{sceneTitle}</div>
-                <div className="voice-bot-gif-desc" title={sceneDesc}>{sceneDesc}</div>
+                <div className="m-vb-scene-title">{sceneTitle}</div>
+                <div className="m-vb-scene-desc" title={sceneDesc}>{sceneDesc}</div>
               </div>
             );
           })}
         </div>
-        <details className="voice-bot-showcase-more">
+        <details className="m-vb-fold">
           <summary>这些画面什么时候出现？</summary>
-          <ul>
-            <li>待命：固件自己显示，跟随刷包时选的画风</li>
-            <li>对话：聆听 → 思考 → 说话；回复里带表情时换成开心 / 难过 / 惊讶</li>
-            <li>开始雕刻后：雕刻画面，中央叠这次的刀路和进度，字幕写百分比与剩余时间；生成预览时不推</li>
-            <li>等电脑点批准：警戒画面，倒计时写在字幕里</li>
-            <li>雕完或急停：完工 / 急停画面停约 10 秒后回到聆听</li>
-            <li>放本地音乐：唱机 / 听歌小机器人，停播为止</li>
-            <li>没刷全屏画风的小智：雕刻进度、审批、完工等仍在屏幕中央半屏显示，几秒后回到官方画面</li>
-          </ul>
+          <div className="m-vb-fold-body">
+            <ul className="m-vb-muted">
+              <li>待命：固件自己显示，跟随刷包时选的画风</li>
+              <li>对话：聆听 → 思考 → 说话；回复里带表情时换成开心 / 难过 / 惊讶</li>
+              <li>开始雕刻后：雕刻画面，中央叠这次的刀路和进度，字幕写百分比与剩余时间；生成预览时不推</li>
+              <li>等电脑点批准：警戒画面，倒计时写在字幕里</li>
+              <li>雕完或急停：完工 / 急停画面停约 10 秒后回到聆听</li>
+              <li>放本地音乐：唱机 / 听歌小机器人，停播为止</li>
+              <li>没刷全屏画风的小智：雕刻进度、审批、完工等仍在屏幕中央半屏显示，几秒后回到官方画面</li>
+            </ul>
+          </div>
         </details>
       </div>
     </VoiceGroup>
