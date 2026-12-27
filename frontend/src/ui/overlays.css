@@ -75,6 +75,17 @@ html.is-phone .m-ui .m-sheet[tabindex="-1"]:focus-visible {
   height: min(726px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px));
 }
 
+/* 创作弹层专属大窗口尺寸（不改动共用的 --m-w-sheet 与 .m-sheet-lg；手机端保持单列不变） */
+html:not(.is-phone) .m-scrim:has(.m-sheet-make) {
+  padding: max(74px, var(--estop-safe-top, 74px)) 36px 22px;
+}
+
+html:not(.is-phone) .m-sheet-make {
+  width: 100%;
+  height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 22px);
+  max-height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 22px);
+}
+
 .m-sb {
   flex: none;
   display: grid;
@@ -151,9 +162,30 @@ html:not(.is-phone) .m-sf .m-btn {
   font-size: var(--m-fs-15);
 }
 
+@media (max-width: 1020px) {
+  html:not(.is-phone) .m-scrim:has(.m-sheet-make) {
+    padding: max(74px, var(--estop-safe-top, 74px)) 20px 18px;
+  }
+
+  html:not(.is-phone) .m-sheet-make {
+    height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 18px);
+    max-height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 18px);
+  }
+}
+
 @media (max-width: 820px) {
   .m-sheet-lg {
     width: min(var(--m-w-sheet), calc(100vw - 32px));
+  }
+
+  html:not(.is-phone) .m-scrim:has(.m-sheet-make) {
+    padding: max(74px, var(--estop-safe-top, 74px)) 16px 16px;
+  }
+
+  html:not(.is-phone) .m-sheet-make {
+    width: 100%;
+    height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 16px);
+    max-height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 16px);
   }
 }
 

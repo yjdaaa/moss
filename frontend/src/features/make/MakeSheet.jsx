@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FileCode, Image as ImageIcon, Move } from "lucide-react";
 import { showAlert } from "../../ui/appDialog.js";
 import { formatEstimatedDuration } from "../../engrave/makeConfirmPrompt.js";
@@ -31,6 +31,7 @@ import { Button, Group, Row, Segmented, Sheet, Stepper, Swatch, Switch, Tile } f
 import { MakeMoreSheet } from "./MakeMoreSheet.jsx";
 import { BorderPicker, MaterialPicker, OriginPicker, PowerSpeedPicker } from "./MakePickers.jsx";
 import { MakePreviewStage } from "./MakePreviewStage.jsx";
+import { useIncomingMakeFile, usePhoneViewportHeight } from "./makeSheetHooks.js";
 import { resolveMakeOriginPolicy } from "./makeOriginPolicy.js";
 import "./MakeSheet.css";
 
@@ -71,6 +72,8 @@ function MakeSheetContent({
   tool = "text",
   onClose,
   engrave,
+  incomingFile = null,
+  handledIncomingSeqsRef,
   connectionForm: explicitConnectionForm = null,
   connectionStatus = null,
   activeJobs: propActiveJobs = null,
@@ -210,38 +213,7 @@ function MakeSheetContent({
     }
   }, [open, activeTool, mappedDraftTool, setActiveTool]);
 
-  // 手机软键盘弹出时，根据 visualViewport 收缩弹层高度并把聚焦输入框滚入可视区
-  const [vvHeight, setVvHeight] = useState(null);
-  useEffect(() => {
-    if (!open || !isPhone || typeof window === "undefined" || !window.visualViewport) {
-      setVvHeight(null);
-      return undefined;
-    }
-    const vv = window.visualViewport;
-    const sync = () => {
-      setVvHeight(vv.height > 0 && vv.height < window.innerHeight - 60 ? Math.round(vv.height) : null);
-      const active = document.activeElement;
-      if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
-        active.scrollIntoView?.({ block: "nearest" });
-      }
-    };
-    vv.addEventListener("resize", sync);
-    return () => {
-      vv.removeEventListener("resize", sync);
-      setVvHeight(null);
-    };
-  }, [open, isPhone]);
-
-  const handleInputFocus = useCallback(
-    (e) => {
-      if (!isPhone) return;
-      const target = e.currentTarget;
-      window.setTimeout(() => {
-        target?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-      }, 120);
-    },
-    [isPhone],
-  );
+  const { vvHeight, handleInputFocus } = usePhoneViewportHeight(open, isPhone);
 
   // 小窗与二级设置面板状态
   const [activePicker, setActivePicker] = useState(null); // "mat" | "pow" | "border" | "origin" | null
@@ -295,6 +267,13 @@ function MakeSheetContent({
       setUploadedGcodeName(result.fileName);
     }
   };
+
+  useIncomingMakeFile({
+    open,
+    incomingFile,
+    handledSeqsRef: handledIncomingSeqsRef,
+    onFile: handleFileChange,
+  });
 
   const handleSaveFillToMaterial = () =>
     saveLayerOptionsToMaterial({
@@ -516,6 +495,7 @@ function MakeSheetContent({
         headerRight={null}
         // 只有请求正在发出（preparing）时禁止关闭；running 和结果未知都允许收起，收起后跟踪照旧
         canClose={!isPreparing}
+        className="m-sheet-make"
         bodyClassName="m-make-sheet-body"
         footer={footer}
         style={sheetStyle}
@@ -907,7 +887,18 @@ function MakeSheetContent({
  * 只接收外壳层经 `useEngraveSession` 装配好的 `engrave`；
  * 弹层收起卸载后，草稿、在途发送跟踪与急停目标都完整保留在外壳层。
  */
-export function MakeSheet({ open = false, tool = "text", engrave = null, onClose = null, ...rest }) {
+export function MakeSheet({ open = false, tool = "text", engrave = null, onClose = null, incomingFile = null, ...rest }) {
+  const handledIncomingSeqsRef = useRef(null);
   if (!open || !engrave) return null;
-  return <MakeSheetContent open={open} tool={tool} engrave={engrave} onClose={onClose} {...rest} />;
+  return (
+    <MakeSheetContent
+      open={open}
+      tool={tool}
+      engrave={engrave}
+      onClose={onClose}
+      incomingFile={incomingFile}
+      handledIncomingSeqsRef={handledIncomingSeqsRef}
+      {...rest}
+    />
+  );
 }
