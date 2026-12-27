@@ -722,6 +722,25 @@ html.is-phone .m-covers.is-grid {
 }
 
 /* 手机横放：首页四卡一排更紧凑 */
+html.is-phone-landscape .m-covers.is-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+html.is-phone-landscape .m-works-tools {
+  flex-direction: row;
+  align-items: center;
+}
+
+html.is-phone-landscape .m-works-search {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+html.is-phone-landscape .m-works-filter {
+  flex: none;
+}
+
 html.is-phone-landscape .m-makes {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
