@@ -101,7 +101,7 @@ function Events() {
           value={item.time} />
         {item.detail && <Disclosure title="技术细节"><CardBlock><pre className="m-log">{item.detail}</pre></CardBlock></Disclosure>}
       </div>)}
-      {filtered.length > limit && <Row id="voice-events-show-more" title={`再看一些（还剩 ${filtered.length - limit} 条）`} onClick={() => setLimit(limit + 50)} />}
+      {filtered.length > limit && <Row className="m-voice-action-row" id="voice-events-show-more" title={`再看一些（还剩 ${filtered.length - limit} 条）`} onClick={() => setLimit(limit + 50)} />}
       <ExportButton />
     </Group>
   </>;
@@ -110,11 +110,12 @@ function Events() {
 export function EventsPage({ approvalCount }) {
   const { mode } = useVoiceRuntime();
   const { approvals, approvalsMeta: meta } = useApprovalHistory(true, approvalCount);
+  const approvalNote = approvals.length > 0 ? approvalListSummary(approvals.length, meta.limit, meta.error) : null;
   return <>
-    <Group label="审批记录" id="voice-approvals-card" note={approvalListSummary(approvals.length, meta.limit, meta.error)}>
+    <Group label="审批记录" id="voice-approvals-card" note={approvalNote}>
       {meta.error && <Warn id="voice-approvals-error">审批记录读取失败，{meta.error}{approvals.length ? "。下面是上次读到的记录。" : ""}</Warn>}
       {!meta.error && !approvals.length && <Row title="暂无审批记录" />}
-      {approvals.map((record) => <Row key={record.approval_id} title={kindLabel(record.kind) + " · " + (record.summary || "—")}
+      {approvals.map((record) => <Row key={record.approval_id} className="m-voice-approval-row" title={kindLabel(record.kind) + " · " + (record.summary || "—")}
         subtitle={[record.created_at && new Date(record.created_at * 1000).toLocaleString(), sourceLabel(record.source, record.session_id), approvalOutcomeReason(record) && "原因：" + approvalOutcomeReason(record)].filter(Boolean).join(" · ")}
         value={approvalHistoryStatus(record).text} />)}
     </Group>

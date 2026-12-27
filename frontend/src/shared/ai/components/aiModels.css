@@ -19,43 +19,7 @@
   gap: 10px;
 }
 
-/* 过渡期：设置页与旧容器嵌入时消掉深色旧壳底色，透出当前深浅主题 */
-.m-legacy.m-legacy-embed:has(> .m-ai-jev-root) {
-  background: transparent;
-  color: var(--m-ink);
-  color-scheme: light;
-  padding: 0;
-  border-radius: 0;
-  overflow: visible;
-}
-
-html[data-theme="dark"] .m-legacy.m-legacy-embed:has(> .m-ai-jev-root) {
-  color-scheme: dark;
-}
-
-/* 隔离旧 02-controls.css 对 .m-legacy 内 input / select 的 !important 覆盖 */
-.m-legacy .m-ai-root .m-field-box > input.m-field-input,
-.m-legacy .m-ai-root .m-field-box > textarea.m-field-input {
-  background: transparent !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  padding: 0 !important;
-  color: var(--m-ink) !important;
-}
-
-.m-legacy .m-ai-root select.m-ai-select,
-.m-legacy .m-ai-root select.m-ai-select:hover:not(:disabled),
-.m-legacy .m-ai-root select.m-ai-select[data-ob-open="true"] {
-  appearance: auto !important;
-  -webkit-appearance: auto !important;
-  background-color: var(--m-surface) !important;
-  background-image: none !important;
-  border: 0 !important;
-  box-shadow: inset 0 0 0 1px var(--m-line-2) !important;
-  color: var(--m-ink) !important;
-  padding: 6px 10px !important;
-}
+/* 过渡期旧壳规则已清退，直用 --m-* 令牌 */
 
 .m-ai-jev-root {
   display: flex;
@@ -791,6 +755,7 @@ html.is-phone .m-ai-src-radio.is-on::after {
   border-radius: var(--m-r-ctl);
   background: var(--m-surface);
   box-shadow: inset 0 0 0 1px var(--m-line);
+  scroll-margin-bottom: 120px;
   transition: background var(--m-dur-fast), box-shadow var(--m-dur-fast);
 }
 
@@ -948,6 +913,7 @@ html.is-phone .m-ai-src-radio.is-on::after {
   background: var(--m-surface);
   box-shadow: inset 0 0 0 1px var(--m-line);
   padding: 2px;
+  scroll-margin-bottom: 120px;
 }
 
 .m-ai-mpill.is-active {
@@ -1116,10 +1082,11 @@ html.is-phone .m-ai-mpill-cap-btn {
   font-size: var(--m-fs-13);
 }
 
-/* ---------- 折叠块（未标注 / 已隐藏）与置顶告警 ---------- */
+/* ---------- 折叠块（未标注 / 已隐藏）与置顶告警（单层细线分隔） ---------- */
 .m-ai-fold-block {
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface-2);
+  border-top: 1px solid var(--m-line);
+  border-radius: 0;
+  background: transparent;
   overflow: hidden;
 }
 
@@ -1129,7 +1096,7 @@ html.is-phone .m-ai-mpill-cap-btn {
   gap: 8px;
   width: 100%;
   min-height: 40px;
-  padding: 8px 12px;
+  padding: 8px 2px;
   font-size: var(--m-fs-13);
   font-weight: 500;
   color: var(--m-ink);
@@ -1220,18 +1187,32 @@ html.is-phone .m-ai-mpill-cap-btn {
 }
 
 .m-ai-advanced {
-  padding-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--m-line);
 }
 
 .m-ai-advanced > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
   font-size: var(--m-fs-13);
   font-weight: 500;
   color: var(--m-muted);
-  padding: 4px 0;
+  padding: 6px 0;
+  user-select: none;
 }
 
-/* ---------- 贴底状态条（保留清晰边框与主按钮） ---------- */
+.m-ai-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-ai-advanced[open] > summary .m-ai-fold-chev {
+  transform: rotate(90deg);
+}
+
+/* ---------- 贴底状态条（电脑吸底；手机常态随流不遮挡列表，待确认态吸底并给列表留白） ---------- */
 .m-ai-anchor-bar {
   position: sticky;
   bottom: 0;
@@ -1242,18 +1223,37 @@ html.is-phone .m-ai-mpill-cap-btn {
   padding: 12px 14px;
   border-radius: var(--m-r-card);
   background: var(--m-surface);
-  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  box-shadow: var(--m-pop-sh), inset 0 0 0 1px var(--m-line-2);
 }
 
 .m-ai-anchor-bar.is-pending {
-  box-shadow: inset 0 0 0 1.5px var(--m-acc);
+  box-shadow: var(--m-pop-sh), inset 0 0 0 1.5px var(--m-acc);
 }
 
 .m-ai-anchor-bar.is-active {
-  box-shadow: inset 0 0 0 1px var(--m-green-line);
+  box-shadow: var(--m-pop-sh), inset 0 0 0 1px var(--m-green-line);
 }
 
 .m-ai-anchor-bar.is-override {
+  box-shadow: var(--m-pop-sh), inset 0 0 0 1px var(--m-amber-line);
+}
+
+html.is-phone .m-ai-anchor-bar {
+  position: static;
+  padding: 10px 12px;
+  gap: 6px;
+  box-shadow: inset 0 0 0 1px var(--m-line);
+}
+
+html.is-phone .m-ai-anchor-bar.is-pending {
+  box-shadow: inset 0 0 0 1.5px var(--m-acc);
+}
+
+html.is-phone .m-ai-anchor-bar.is-active {
+  box-shadow: inset 0 0 0 1px var(--m-green-line);
+}
+
+html.is-phone .m-ai-anchor-bar.is-override {
   box-shadow: inset 0 0 0 1px var(--m-amber-line);
 }
 
@@ -1425,11 +1425,115 @@ html.is-phone .m-ai-km-count-phone {
   gap: 6px;
 }
 
+.m-ai-km-phone-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .m-ai-km-card-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-ai-km-more {
+  position: relative;
+}
+
+.m-ai-km-more > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--m-h-btn-sm);
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  font-size: var(--m-fs-13);
+  font-weight: 500;
+  user-select: none;
+}
+
+.m-ai-km-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-ai-km-more-pop {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: var(--m-z-sticky);
+  min-width: 196px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--m-r-pop);
+  background: var(--m-surface);
+  box-shadow: var(--m-pop-sh);
+}
+
+.m-ai-km-more-pop .m-btn {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.m-ai-km-more-note {
+  padding: 4px 8px;
+}
+
+.m-ai-km-del-btn {
+  color: var(--m-muted);
+}
+
+@media (hover: hover) {
+  .m-ai-km-del-btn:hover:not(:disabled) {
+    background: var(--m-red-soft);
+    color: var(--m-red-ink);
+  }
+}
+
+html.is-phone .m-ai-km-more > summary {
+  min-height: 36px;
+  padding: 0 10px;
+}
+
+html.is-phone .m-ai-km-card-actions {
   gap: 6px;
+}
+
+html.is-phone .m-ai-km-card-actions .m-btn-sm {
+  padding: 0 10px;
+  font-size: var(--m-fs-13);
+}
+
+html.is-phone .m-ai-km-more-pop {
+  left: auto;
+  right: 0;
+}
+
+html.is-phone .m-ai-km-foot {
+  gap: 6px;
+}
+
+@media (max-width: 560px) {
+  .m-ai-keybar-row .m-ai-key-share {
+    order: 3;
+    flex: 1 0 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .m-ai-keybar-row > .m-btn:last-of-type {
+    margin-left: auto;
+  }
 }
 
 .m-ai-km-models-pane {

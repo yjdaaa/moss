@@ -11,48 +11,74 @@
   gap: 10px;
 }
 
-.m-usb-stepper {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
 .m-usb-step-nav {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
 
 .m-usb-step-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: var(--m-fill);
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
   color: var(--m-muted);
   font-size: var(--m-fs-13);
   font-weight: 500;
-  transition: background var(--m-dur-fast), color var(--m-dur-fast);
+  white-space: nowrap;
+  transition: background var(--m-dur-fast), color var(--m-dur-fast), box-shadow var(--m-dur-fast);
+}
+
+.m-usb-step-num {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--m-fill);
+  color: var(--m-muted);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  flex: none;
 }
 
 .m-usb-step-pill.is-active {
   background: var(--m-sel);
   color: var(--m-sel-ink);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--m-acc);
+}
+
+.m-usb-step-pill.is-active .m-usb-step-num {
+  background: var(--m-primary);
+  color: var(--m-primary-ink);
 }
 
 .m-usb-step-pill.is-done {
   color: var(--m-green-ink);
   background: var(--m-green-soft);
+  box-shadow: inset 0 0 0 0.5px var(--m-green-line);
+}
+
+.m-usb-step-pill.is-done .m-usb-step-num {
+  background: var(--m-green);
+  color: var(--m-primary-ink);
 }
 
 .m-usb-step-pill:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+@media (max-width: 560px) {
+  .m-usb-step-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .m-usb-intro {

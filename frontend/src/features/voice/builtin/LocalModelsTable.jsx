@@ -61,6 +61,13 @@ export function LocalModelsTable({
               Boolean(model.installed && !model.runtime_missing && !chosen)
               && (model.kind === "asr" || model.kind === "tts" || model.kind === "jev");
 
+            const metaParts = [
+              model.note,
+              model.streaming ? "边说边识别" : "",
+              isJev ? (model.id === "laya_multilingual" ? "需 Python 环境" : "免 Python") : "",
+            ].filter(Boolean);
+            const showInstalledPlain = !chosen && model.installed && !model.runtime_missing && view.percent === null;
+
             return (
               <tr key={model.id} id={`voice-local-row-${model.id}`} className={chosen ? "is-chosen" : undefined}>
                 <td>
@@ -75,8 +82,9 @@ export function LocalModelsTable({
                         id={`voice-local-tts-open-${model.id}`}
                       >
                         <b>{model.label}</b>
-                        <span className="m-vm-tag is-info">
-                          <Volume2 size={12} aria-hidden="true" /> 语言包与试听
+                        <span className="m-vm-voice-link">
+                          <Volume2 size={12} aria-hidden="true" />
+                          试听音色
                         </span>
                       </button>
                     ) : (
@@ -86,29 +94,25 @@ export function LocalModelsTable({
                       <span className="m-vm-tag is-ok" id={`voice-local-recommended-${model.id}`}>
                         推荐
                       </span>
-                    ) : null}
-                    {chosen ? <span className="m-vm-tag is-ok">当前选用</span> : null}
-                    {isFallback ? <span className="m-vm-tag is-info">当前兜底</span> : null}
-                    {model.streaming ? <span className="m-vm-tag is-info">边说边识别</span> : null}
-                    {isJev ? (
-                      <span className="m-vm-tag is-info">
-                        {model.id === "laya_multilingual" ? "需 Python 环境" : "免 Python"}
-                      </span>
+                    ) : isFallback ? (
+                      <span className="m-vm-tag is-info">云端备用</span>
                     ) : null}
                   </div>
-                  {model.note ? <div className="m-vm-muted">{model.note}</div> : null}
+                  {metaParts.length > 0 ? <div className="m-vm-muted">{metaParts.join(" · ")}</div> : null}
                 </td>
-                <td>{kindLabel(model.kind)}</td>
-                <td className="m-mono">{formatBytes(model.size)}</td>
+                <td className="m-vm-muted">{kindLabel(model.kind)}</td>
+                <td className="m-mono m-vm-muted">{formatBytes(model.size)}</td>
                 <td>
                   {chosen && model.installed && !model.runtime_missing ? (
                     <span className="m-vm-tag is-ok">{kindLabel(model.kind)}在用</span>
+                  ) : showInstalledPlain ? (
+                    <span className="m-vm-muted">{view.text}</span>
                   ) : (
                     <span className={`m-vm-tag ${TONE_MAP[view.tone] || ""}`}>{view.text}</span>
                   )}
                   {view.detail ? <div className="m-vm-bad">{view.detail}</div> : null}
                   {view.percent !== null ? (
-                    <div style={{ marginTop: 6 }}>
+                    <div className="m-vm-progress-gap">
                       <ProgressBar value={view.percent} label={`${model.label} 下载进度`} />
                     </div>
                   ) : null}
@@ -126,7 +130,7 @@ export function LocalModelsTable({
                     ) : null}
                     {canActivate ? (
                       <Button
-                        variant="pri"
+                        variant="sec"
                         size="sm"
                         disabled={modelLocked(model.id)}
                         onClick={() => void onActivate(model)}
@@ -159,7 +163,7 @@ export function LocalModelsTable({
                     ) : null}
                     {view.canDownload ? (
                       <Button
-                        variant="pri"
+                        variant="sec"
                         size="sm"
                         icon={<Download size={12} aria-hidden="true" />}
                         disabled={modelLocked(model.id)}

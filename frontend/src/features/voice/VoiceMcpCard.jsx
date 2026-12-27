@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronRight, Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
 import { Button, Check, Field, Pill, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../../shared/voice/voiceState.js";
@@ -262,9 +262,10 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
         {servers.map((record) => {
           const config = record.config;
           const connection = connections.find((view) => view.name === config.name);
-          const pillTone = !config.enabled ? "neutral" : connection?.connected ? "ok" : "warn";
+          const isConnected = connection?.state === "connected" || Boolean(connection?.connected);
+          const pillTone = !config.enabled ? "neutral" : isConnected ? "ok" : "warn";
           return (
-            <div className="m-vc-panel" key={config.name} id={`voice-mcp-server-${config.name}`}>
+            <div className="m-vc-section" key={config.name} id={`voice-mcp-server-${config.name}`}>
               <div className="m-vc-between">
                 <div className="m-vc-row">
                   <h3 className="m-vc-subhead">{config.name}</h3>
@@ -279,7 +280,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
                   <Button size="sm" variant="sec" disabled={busy || !config.enabled} onClick={() => reconnect(config.name)} icon={<RefreshCw size={13} />}>
                     重新连接
                   </Button>
-                  <Button size="sm" variant="sec" disabled={busy} onClick={() => remove(record)} icon={<Trash2 size={13} />}>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => remove(record)} icon={<Trash2 size={13} />}>
                     移除
                   </Button>
                 </div>
@@ -290,47 +291,36 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
               </p>
               {connection?.last_error && <Warn>{connection.last_error}</Warn>}
               {Array.isArray(connection?.tools) && connection.tools.length > 0 && (
-                <div className="m-vb-table-wrap">
-                  <table className="m-vb-table">
-                    <thead>
-                      <tr>
-                        <th>工具</th>
-                        <th>权限</th>
-                        <th>本次运行</th>
-                        <th>最近调用</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {connection.tools.map((tool) => {
-                        const savedPolicy = Object.hasOwn(MCP_POLICIES, config.policies?.[tool.original]) ? config.policies[tool.original] : "ask";
-                        return (
-                          <tr key={tool.name}>
-                            <td>
-                              <b>{tool.name}</b>
-                              <div className="m-vc-muted">{tool.description}</div>
-                              {tool.blocked_reason && <div className="m-vc-bad">{tool.blocked_reason}</div>}
-                            </td>
-                            <td>
-                              <select
-                                className="m-vc-select"
-                                value={savedPolicy}
-                                disabled={busy || Boolean(form)}
-                                aria-label={`${tool.name} 权限`}
-                                onChange={(e) => policy(record, tool, e.target.value)}
-                              >
-                                {Object.entries(MCP_POLICIES).map(([k, label]) => (
-                                  <option value={k} key={k}>{label}</option>
-                                ))}
-                              </select>
-                              {!config.enabled && <div className="m-vc-muted">服务已停用</div>}
-                            </td>
-                            <td>调用 {tool.stats.calls} 次<br />失败 {tool.stats.failures} 次</td>
-                            <td className="m-num">{time(tool.stats.last_call_at)}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                <div className="m-vc-tool-list" role="list" aria-label={`${config.name} 工具列表`}>
+                  {connection.tools.map((tool) => {
+                    const savedPolicy = Object.hasOwn(MCP_POLICIES, config.policies?.[tool.original]) ? config.policies[tool.original] : "ask";
+                    return (
+                      <div className="m-vc-tool-item" role="listitem" key={tool.name}>
+                        <div className="m-vc-tool-main">
+                          <div className="m-vc-tool-name m-mono">{tool.name}</div>
+                          {tool.description && <div className="m-vc-muted">{tool.description}</div>}
+                          {tool.blocked_reason && <div className="m-vc-bad">{tool.blocked_reason}</div>}
+                          <div className="m-vc-tool-meta m-num">
+                            调用 {tool.stats.calls} 次 · 失败 {tool.stats.failures} 次 · 最近 {time(tool.stats.last_call_at)}
+                          </div>
+                        </div>
+                        <div className="m-vc-tool-ctrl">
+                          <select
+                            className="m-vc-select"
+                            value={savedPolicy}
+                            disabled={busy || Boolean(form)}
+                            aria-label={`${tool.name} 权限`}
+                            onChange={(e) => policy(record, tool, e.target.value)}
+                          >
+                            {Object.entries(MCP_POLICIES).map(([k, label]) => (
+                              <option value={k} key={k}>{label}</option>
+                            ))}
+                          </select>
+                          {!config.enabled && <div className="m-vc-muted">服务已停用</div>}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -338,33 +328,27 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
         })}
 
         {audit.length > 0 && (
-          <details className="m-vc-fold">
-            <summary>最近审批与审计（最多 50 条）</summary>
+          <details className="m-vc-fold m-vc-fold-flat">
+            <summary>
+              <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+              <span>最近审批与审计（最多 50 条）</span>
+            </summary>
             <div className="m-vc-fold-body">
-              <div className="m-vb-table-wrap">
-                <table className="m-vb-table">
-                  <thead>
-                    <tr>
-                      <th>时间</th>
-                      <th>操作</th>
-                      <th>工具／服务</th>
-                      <th>结果</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {audit.map((entry, index) => (
-                      <tr key={index}>
-                        <td className="m-num">{time(entry.at)}</td>
-                        <td>
-                          {AUDIT[entry.action] || entry.action}
-                          {entry.detail?.reason && <div className="m-vc-muted">{entry.detail.reason}</div>}
-                        </td>
-                        <td className="m-mono">{entry.target}</td>
-                        <td>{entry.result === "ok" ? "已记录" : entry.result === "denied" ? "已拒绝" : "未完成"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="m-vc-tool-list" role="list" aria-label="最近审批与审计">
+                {audit.map((entry, index) => (
+                  <div className="m-vc-audit-item" role="listitem" key={index}>
+                    <div className="m-vc-between">
+                      <b>{AUDIT[entry.action] || entry.action}</b>
+                      <span className="m-vc-muted m-num">{time(entry.at)}</span>
+                    </div>
+                    <div className="m-vc-muted">
+                      <span className="m-mono">{entry.target}</span>
+                      {" · "}
+                      {entry.result === "ok" ? "已记录" : entry.result === "denied" ? "已拒绝" : "未完成"}
+                      {entry.detail?.reason ? ` · ${entry.detail.reason}` : ""}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           </details>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, Check, Field, Warn } from "../../../ui/index.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { SaveBar, VoiceGroup } from "../../../ui/VoiceLayout.jsx";
@@ -222,7 +223,10 @@ export function ExperienceGroup({ builtin }) {
           </div>
         </div>
         <details className="m-vb-fold" id="voice-experience-accuracy" open={accuracyOpen} onToggle={(event) => setAccuracyOpen(event.currentTarget.open)}>
-          <summary>识别准确度：热词与同音纠偏</summary>
+          <summary>
+            <ChevronRight size={15} className="m-vb-fold-chev" aria-hidden="true" />
+            <span>识别准确度：热词与同音纠偏</span>
+          </summary>
           <div className="m-vb-fold-body">
             <Field
               id="voice-asr-corrections"

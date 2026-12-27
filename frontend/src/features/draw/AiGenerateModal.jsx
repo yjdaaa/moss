@@ -344,7 +344,7 @@ export function AiGenerateModal({
       </div>
 
       {canEditModels && activeChannelMeta ? (
-        <section id="draw-ai-inline-config" className="m-legacy m-draw-ai-config" aria-label={activeChannelMeta.panelTitle}>
+        <section id="draw-ai-inline-config" className="m-draw-ai-config" aria-label={activeChannelMeta.panelTitle}>
           <InlineSlotConfigurator
             key={activeConfigSlot}
             slotId={configSlotId}

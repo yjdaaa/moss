@@ -99,7 +99,7 @@ export function NetworkCameraSettings({
                     <Lock size={14} aria-hidden="true" />
                     <span>需要登录（仅 HTTPS）</span>
                     {mjpegHasSavedCreds && mjpegCredMode === "keep" && !mjpegUrlChanged ? (
-                      <Pill tone="ok" id="camera-mjpeg-cred-badge">已保存</Pill>
+                      <Pill tone="ok" className="m-camera-pill-sm" id="camera-mjpeg-cred-badge">已保存</Pill>
                     ) : null}
                   </span>
                 )}

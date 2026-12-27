@@ -192,10 +192,7 @@ export function LocalModelsGroup({ builtin }) {
         {m.layout.addons.length > 0 ? (
           <div className="m-vm-flat-section" id="voice-local-vad-addons">
             <div className="m-vm-field-head">
-              <span className="m-vm-inline">
-                <b>判停附加插件</b>
-                <span className="m-vm-tag is-ok" data-role="addon">可叠加</span>
-              </span>
+              <b>判停附加插件</b>
               <span className="m-vm-muted">挂在本地主判停上协同工作，勾选后自动保存</span>
             </div>
             {m.vadNote?.scope === "addon" ? (

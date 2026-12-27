@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowUpRight, Check as CheckIcon, Cpu, Download, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check as CheckIcon, ChevronRight, Cpu, Download, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
 import { Button, Check, LinkButton, Pill, Warn } from "../../ui/index.js";
 import {
   VOICE_CAMERA_SOURCE_LABELS,
@@ -259,8 +259,19 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
       dirty={groupDirty}
     >
       <p className="m-vc-muted">
-        你让小智看东西时，它才拍一张交给看图模型，不会自己开摄像头，结果也不能控制机器。选云端或对话模型会上传照片，选本地模型只在本机处理。不想让小智看图，在「MOSS 内置工具」里取消「多源语音看图」。
+        仅在你让小智看东西时才拍一张，不会自己开摄像头，结果不能控制机器。
       </p>
+      <details className="m-vc-fold m-vc-fold-flat">
+        <summary>
+          <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+          <span>了解更多</span>
+        </summary>
+        <div className="m-vc-fold-body">
+          <p className="m-vc-muted">
+            选云端或对话模型会上传照片，选本地模型只在本机处理。不想让小智看图，在「MOSS 内置工具」里取消「多源语音看图」。
+          </p>
+        </div>
+      </details>
       {colabOverride.active && (
         <Warn
           tone="info"

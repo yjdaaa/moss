@@ -1,4 +1,5 @@
 import React from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, Pill } from "../../../ui/index.js";
 import {
   VOICE_TURN_LATENCY_HINT,
@@ -57,12 +58,12 @@ export function ChatTraceItem({
         <b>第 {trace.turn} 轮</b>
         <span className="m-vb-muted m-mono">{formatTime(trace.at)}</span>
         {trace.device_id && <span className="m-vb-muted">{deviceLabel(trace.device_id)}</span>}
-        <Pill tone={pillTone(outcomeView.tone)} className="m-chat-tag">{outcomeView.text}</Pill>
         {v2vText && (
-          <Pill className="m-chat-tag" data-voice-to-voice-ms={v2vMs} title={VOICE_TURN_LATENCY_HINT}>
-            {v2vText}
-          </Pill>
+          <span className="m-vb-muted" data-voice-to-voice-ms={v2vMs} title={VOICE_TURN_LATENCY_HINT}>
+            · {v2vText}
+          </span>
         )}
+        <Pill tone={pillTone(outcomeView.tone)} className="m-chat-tag">{outcomeView.text}</Pill>
         {(trace.bench_window || trace.simulated) && (
           <Pill
             tone={trace.bench_window ? "warn" : "neutral"}
@@ -74,11 +75,6 @@ export function ChatTraceItem({
             }
           >
             {trace.bench_window ? "模拟（整体测试）" : "模拟"}
-          </Pill>
-        )}
-        {refText && (
-          <Pill tone="ok" className="m-chat-tag" title="已写入过程记录真值标注，可直接用于离线识别测评">
-            测评真值：{refText}
           </Pill>
         )}
         {issue && (
@@ -95,10 +91,15 @@ export function ChatTraceItem({
             问题：{traceIssueDisplayLabel(issue)} · 已入回归集
           </Pill>
         )}
+        {refText && (
+          <span className="m-vb-ok" title="已写入过程记录真值标注，可直接用于离线识别测评">
+            测评真值：{refText}
+          </span>
+        )}
         {trace.truncated && (
-          <Pill tone="warn" className="m-chat-tag" title="超长文本或过多工具调用已按上限裁剪">
+          <span className="m-vb-warn" title="超长文本或过多工具调用已按上限裁剪">
             已截断{trace.tools_dropped ? `（另有 ${trace.tools_dropped} 个工具调用未保留）` : ""}
-          </Pill>
+          </span>
         )}
       </div>
 
@@ -216,9 +217,12 @@ export function ChatTraceItem({
       {/* 技术细节默认折叠，点开再看 */}
       <details className="m-chat-tech">
         <summary>
-          技术细节 · 音源：{srcView.text}
-          {tools.length > 0 ? ` · ${tools.length} 个工具调用` : ""}
-          {cacheHitText ? ` · ${cacheHitText}` : ""}
+          <ChevronRight size={14} className="m-vb-fold-chev" aria-hidden="true" />
+          <span>
+            技术细节 · 音源：{srcView.text}
+            {tools.length > 0 ? ` · ${tools.length} 个工具调用` : ""}
+            {cacheHitText ? ` · ${cacheHitText}` : ""}
+          </span>
         </summary>
         <div className="m-chat-tech-body">
           <div className="m-chat-card-head">
@@ -233,6 +237,7 @@ export function ChatTraceItem({
               {tools.map((t, ti) => (
                 <details key={ti} className="m-vb-fold">
                   <summary className="m-mono">
+                    <ChevronRight size={14} className="m-vb-fold-chev" aria-hidden="true" />
                     <span>工具调用：{t.name}</span>
                     {t.blocked && <Pill tone="warn" className="m-chat-tag">模拟门禁已拒绝</Pill>}
                   </summary>

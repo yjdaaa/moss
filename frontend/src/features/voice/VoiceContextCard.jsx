@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button, CardBlock, Check, Field, Group, Warn } from "../../ui/index.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
@@ -309,11 +310,22 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
       <Group>
         <CardBlock className="m-vc-stack">
           <div className="m-vc-head">
-            <h3>对话记忆</h3>
+            <h3 className="m-vc-subhead">对话记忆</h3>
             <p className="m-vc-muted">
-              对小智说“记住我常切 3mm 椴木板”“以后回答简短点”即可实时记住，改口时会自动替换旧习惯。内容只保存在本机，自动拦截密码、密钥、网址、审批与 G-code，不能授权任何设备操作。
+              内容只保存在本机，自动拦截密码、密钥与 G-code，不能授权任何设备操作。
             </p>
           </div>
+          <details className="m-vc-fold m-vc-fold-flat">
+            <summary>
+              <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+              <span>了解更多</span>
+            </summary>
+            <div className="m-vc-fold-body">
+              <p className="m-vc-muted">
+                对小智说“记住我常切 3mm 椴木板”“以后回答简短点”即可实时记住，改口时会自动替换旧习惯；网址与审批记录也会被自动拦截。
+              </p>
+            </div>
+          </details>
           {error && <Warn tone="error" role="alert">{error}</Warn>}
           {status && (
             <>

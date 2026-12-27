@@ -45,16 +45,25 @@
 .m-chat-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 0;
 }
 
 .m-chat-card {
   display: grid;
   gap: 10px;
-  padding: 14px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  padding: 14px 0;
+  border-top: 1px solid var(--m-line);
+  background: transparent;
+}
+
+.m-chat-card:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.m-chat-manage {
+  border-top: 0;
+  border-bottom: 1px solid var(--m-line);
 }
 
 .m-chat-card-head {
@@ -94,9 +103,8 @@
 
 .m-chat-bubble-bot {
   justify-self: start;
-  background: var(--m-surface);
+  background: var(--m-fill);
   color: var(--m-ink);
-  box-shadow: var(--m-card-sh);
 }
 
 .m-chat-bubble-label {
@@ -159,22 +167,33 @@
 }
 
 .m-chat-tech {
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface);
-  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  border-top: 1px solid var(--m-line);
+  background: transparent;
 }
 
 .m-chat-tech > summary {
-  padding: 8px 12px;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0 4px;
   cursor: pointer;
   font-size: var(--m-fs-13);
   color: var(--m-muted);
 }
 
+.m-chat-tech > summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-chat-tech[open] > summary .m-vb-fold-chev {
+  transform: rotate(90deg);
+}
+
 .m-chat-tech-body {
   display: grid;
   gap: 8px;
-  padding: 0 12px 12px;
+  padding: 6px 0 4px;
   font-size: var(--m-fs-13);
 }
 
@@ -200,10 +219,9 @@
 .m-bench-recorder {
   display: grid;
   gap: 12px;
-  padding: 14px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface);
-  box-shadow: var(--m-card-sh);
+  padding: 12px 0 0;
+  border-top: 1px solid var(--m-line);
+  background: transparent;
   outline: none;
 }
 

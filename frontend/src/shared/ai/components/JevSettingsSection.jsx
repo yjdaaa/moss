@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getJson, postJson } from "../../../api/client.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../../api/authSession.js";
-import { Check, Disclosure, Group, Pill, Warn } from "../../../ui/index.js";
+import { Check, Disclosure, Group, Warn } from "../../../ui/index.js";
 import { InlineSlotConfigurator } from "./InlineSlotConfigurator.jsx";
-import { VoiceSurfaceVisibleContext, useVoiceDirty, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+import { VoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import "./aiModels.css";
 
 /** 加工反馈开关关着时，选好的模型只算“已选用”。 */
@@ -17,29 +17,11 @@ const sources = {
   unconfigured: "未配置",
 };
 
-function VoiceJevFrame({ title, summary, dirty, visible, open, setOpen, children }) {
-  useVoiceDirty(dirty);
+function VoiceJevFrame({ title, summary, dirty, children }) {
   return (
-    <div className="m-ai-jev-root" id="voice-group-official-jev">
-      <Group>
-        <Disclosure
-          title={
-            <>
-              {title}
-              {dirty ? <>{" "}<Pill tone="warn" data-voice-dirty="true">未保存</Pill></> : null}
-            </>
-          }
-          summary={summary}
-          open={open}
-          onOpenChange={setOpen}
-          keepMounted
-        >
-          <VoiceSurfaceVisibleContext.Provider value={visible}>
-            {children}
-          </VoiceSurfaceVisibleContext.Provider>
-        </Disclosure>
-      </Group>
-    </div>
+    <VoiceGroup id="official-jev" title={title} summary={summary} dirty={dirty} persistFold={false}>
+      {children}
+    </VoiceGroup>
   );
 }
 
@@ -47,7 +29,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
   const [status, setStatus] = useState(null);
   const [pending, setPending] = useState(null);
   const [slotDraftDirty, setSlotDraftDirty] = useState(false);
-  const [open, setOpen] = useState(false);
   const busy = pending !== null;
   const [error, setError] = useState("");
   const [readFailed, setReadFailed] = useState(false);
@@ -56,7 +37,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
   onDraftChangeRef.current = onDraftChange;
   const parentVisible = useVoiceSurfaceVisible();
   const visible = Boolean(parentVisible);
-  const bodyVisible = Boolean(parentVisible && (frame === "voice" ? open : true));
   const signal = JSON.stringify(builtin?.status?.jev);
   const canEditModels = hasDesktopSession() && !isReadOnlyReferenceClient();
 
@@ -159,9 +139,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftCh
         title={title}
         summary={summary}
         dirty={slotDraftDirty}
-        visible={bodyVisible}
-        open={open}
-        setOpen={setOpen}
       >
         {body}
       </VoiceJevFrame>

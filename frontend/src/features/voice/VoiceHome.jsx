@@ -101,7 +101,7 @@ export function ModelPage({ onNavigate }) {
   const { mode } = useVoiceRuntime();
   const builtin = useVoiceBuiltin();
   const data = builtin.status;
-  return <div className="m-legacy m-voice-models">
+  return <div className="m-voice-models">
     <div className="m-voice-models-inner">
       {mode === "official" ? <JevSettingsSection frame="voice" builtin={builtin} /> :
         <div className="m-voice-stack" id="voice-builtin-models-panel">
@@ -109,7 +109,7 @@ export function ModelPage({ onNavigate }) {
           <VoiceVisionCard status={data} onStatus={builtin.setStatus} onNavigate={onNavigate} />
           <BuiltinJevModelGroup builtin={builtin} />
           {data && !data.error && <>
-            <h3 className="m-glabel">本地模型与声音克隆（断网 / 本机推理）</h3>
+            <h3 className="m-glabel m-vm-group-h">本地模型与声音克隆（断网 / 本机推理）</h3>
             <LocalModelsGroup builtin={builtin} />
             <ManagedCloneGroup builtin={builtin} />
             <ExperienceGroup builtin={builtin} />

@@ -82,10 +82,10 @@ function Endpoints() {
         subtitle={[item.endpoint, identity.text, identity.expired && "已过期", view.detail, when].filter(Boolean).join(" · ")}
         trailing={item.id !== "primary" && <Button disabled={Boolean(busy)} onClick={() => remove(item)}>删除</Button>} />;
     })}
-    <CardBlock>
+    <CardBlock className="m-voice-card-form">
       <Field id="voice-extra-endpoint" label={`添加附加接入点（最多 ${max} 个）`} type="password" value={extra} autoComplete="off" onChange={setExtra} />
       {error && <Warn>{error}</Warn>}
-      <Button id="voice-extra-endpoint-add" disabled={Boolean(busy) || !extra.trim()} onClick={add}>添加并连接</Button>
+      <div><Button size="sm" variant="pri" id="voice-extra-endpoint-add" disabled={Boolean(busy) || !extra.trim()} onClick={add}>添加并连接</Button></div>
     </CardBlock>
   </Group>;
 }
@@ -104,10 +104,10 @@ export function OfficialPage() {
   return <>
     <Group note="在小智官方控制台打开智能体，复制 MCP 接入点。切换后要把小智的 OTA 地址改回官方服务器。">
       <Row title="当前接入点" subtitle={status.settings?.official_mcp_endpoint || "未设置"} />
-      <CardBlock>
+      <CardBlock className="m-voice-card-form">
         {field("official_mcp_endpoint", "粘贴官方接入点（wss://）", "voice-official-endpoint")}
-        <Button variant="pri" id="voice-settings-save-official" disabled={busy || (!dirty && (official || !configured))}
-          onClick={apply}>{official ? "保存" : dirty ? "保存并切过去" : "切到小智官方"}</Button>
+        <div><Button size="sm" variant="pri" id="voice-settings-save-official" disabled={busy || (!dirty && (official || !configured))}
+          onClick={apply}>{official ? "保存" : dirty ? "保存并切过去" : "切到小智官方"}</Button></div>
         {result && <p role={result.error ? "alert" : "status"}>{result.error ? result.text : official ? result.text : "接入点已保存。"}</p>}
         {stopped && !official && <Warn>没有切换运行方式，仍由 MOSS 回答。</Warn>}
       </CardBlock>
@@ -151,7 +151,7 @@ function Ports({ group }) {
     {mqtt && <Row title="一直在线" subtitle="小智开机就连接，不叫它也能调音量"
       trailing={<Switch id="voice-builtin-mqtt-enabled" label="一直在线" checked={form.builtin_mqtt_enabled === "true"}
         disabled={busy} onChange={(on) => changeSetting("builtin_mqtt_enabled", String(on))} />} />}
-    <CardBlock>
+    <CardBlock className="m-voice-card-form">
       {mqtt ? <>
         {field("builtin_mqtt_port", "MQTT 端口（不能用 8883）", "voice-builtin-mqtt-port")}
         {field("builtin_udp_port", "语音 UDP 端口", "voice-builtin-udp-port")}
@@ -159,7 +159,7 @@ function Ports({ group }) {
         {field("builtin_ws_port", "小智连电脑的端口", "voice-builtin-ws-port")}
         {field("builtin_http_port", "小智取地址的端口", "voice-builtin-http-port")}
       </>}
-      <Button id={`voice-settings-save-${group}`} disabled={!dirty || busy} onClick={save}>保存{mqtt ? "常连设置" : "端口"}</Button>
+      <div><Button size="sm" variant="pri" id={`voice-settings-save-${group}`} disabled={!dirty || busy} onClick={save}>保存{mqtt ? "常连设置" : "端口"}</Button></div>
       {result && <p role={result.error ? "alert" : "status"}>{result.text}</p>}
     </CardBlock>
   </Group>;

@@ -52,10 +52,14 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  padding: 14px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  padding: 12px 0 0;
+  border-top: 1px solid var(--m-line);
+  background: transparent;
+}
+
+.m-vb-block:first-child {
+  padding-top: 0;
+  border-top: 0;
 }
 
 .m-vb-block-head {
@@ -112,9 +116,10 @@
 }
 
 .m-vb-fold {
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--m-line);
+  border-top: 1px solid var(--m-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -122,9 +127,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  min-height: 44px;
-  padding: 8px 14px;
+  gap: 6px 8px;
+  min-height: 42px;
+  padding: 8px 0;
   cursor: pointer;
   font-size: var(--m-fs-14);
   font-weight: 500;
@@ -136,12 +141,21 @@
   display: none;
 }
 
+.m-vb-fold-chev {
+  color: var(--m-chev);
+  flex: none;
+  transition: transform var(--m-dur-mid) var(--m-ease);
+}
+
+.m-vb-fold[open] > summary .m-vb-fold-chev {
+  transform: rotate(90deg);
+}
+
 .m-vb-fold-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  padding: 4px 14px 14px;
-  border-top: 1px solid var(--m-line);
+  padding: 4px 0 12px;
 }
 
 /* 配通步骤条 */
