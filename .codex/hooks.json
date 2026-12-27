@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(apply_patch|Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"import(require('node:url').pathToFileURL(require('node:child_process').execFileSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8',timeout:1500}).trimEnd()+'/scripts/agent-hooks/module-rules.mjs'))\" Codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
