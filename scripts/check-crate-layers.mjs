@@ -18,8 +18,9 @@ export const LAYERS = {
   "moss-local-camera": { rank: 0 },
   "moss-mcp-client": { rank: 0 },
   "moss-process": { rank: 0 },
-  // 1 共享运行时：运行目录、配置、SQLite 与各类存储、密钥（激光和语音共用）
+  // 1 共享运行时与局域网摄像头：仅可依赖第 0 层
   "laser-runtime": { rank: 1 },
+  "moss-lan-camera": { rank: 1 },
   // 2 业务域：同域内可互相依赖，跨域禁止
   "laser-core": { rank: 2, domain: "laser" },
   "laser-device": { rank: 2, domain: "laser" },

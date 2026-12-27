@@ -9,6 +9,16 @@ test("当前仓库的 crate 依赖符合分层规则", () => {
   assert.deepEqual(checkLayers(), []);
 });
 
+test("局域网摄像头只向下依赖，模拟网络仅供测试", () => {
+  assert.equal(edgeViolation("laser-api", "moss-lan-camera", false), null);
+  assert.equal(edgeViolation("moss-lan-camera", "moss-local-camera", false), null);
+  assert.match(edgeViolation("moss-lan-camera", "laser-runtime", false), /同层依赖/);
+  assert.match(edgeViolation("moss-lan-camera", "laser-api", false), /向上依赖/);
+  const dep = 'moss-lan-camera = { path = "../moss-lan-camera", features = ["test-fixtures"] }';
+  assert.equal(parseManifest(`[dependencies]\n${dep}`, known).normalTestFixturesFeature, true);
+  assert.equal(parseManifest(`[dev-dependencies]\n${dep}`, known).normalTestFixturesFeature, false);
+});
+
 test("解析正式依赖、平台依赖、测试依赖和表头形式", () => {
   const parsed = parseManifest(
     `[package]

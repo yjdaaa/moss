@@ -2927,7 +2927,6 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "hex",
- "if-addrs",
  "image",
  "laser-contracts",
  "laser-core",
@@ -2935,7 +2934,7 @@ dependencies = [
  "laser-runtime",
  "laser-tools",
  "moss-ai-protocol",
- "moss-local-camera",
+ "moss-lan-camera",
  "rcgen",
  "reqwest",
  "ring",
@@ -2948,7 +2947,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3490,6 +3488,22 @@ dependencies = [
  "laser-host",
  "laser-mcp",
  "laser-runtime",
+]
+
+[[package]]
+name = "moss-lan-camera"
+version = "0.6.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "hex",
+ "if-addrs",
+ "image",
+ "moss-local-camera",
+ "reqwest",
+ "ring",
+ "tokio",
+ "url",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

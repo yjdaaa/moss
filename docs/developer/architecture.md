@@ -16,8 +16,8 @@
 
 | 层 | crate | 可依赖 |
 | --- | --- | --- |
-| 0 边界与通用库 | `laser-contracts`、`moss-ai-protocol`、`moss-xiaozhi-proto`、`moss-voice-local-proto`、`moss-mcp-client`、`moss-process` | 仓库内无（且禁止 `laser-core` / `laser-device` / `laser-tools` 依赖 `moss-ai-protocol`） |
-| 1 共享运行时 | `laser-runtime`（运行目录、配置、SQLite 与各类存储、密钥，激光与语音共用） | 第 0 层 |
+| 0 边界与通用库 | `laser-contracts`、`moss-ai-protocol`、`moss-xiaozhi-proto`、`moss-voice-local-proto`、`moss-local-camera`、`moss-mcp-client`、`moss-process` | 仓库内无（且禁止 `laser-core` / `laser-device` / `laser-tools` 依赖 `moss-ai-protocol`） |
+| 1 共享运行时 | `laser-runtime`（运行目录、配置、SQLite 与各类存储、密钥，激光与语音共用）、`moss-lan-camera`（局域网 MJPEG） | 第 0 层 |
 | 2 激光域 | `laser-core`、`laser-device`、`laser-tools`、`laser-mcp`、`laser-api` | 第 0、1 层与本域 |
 | 2 语音域 | `moss-voice`、`moss-voice-providers`、`moss-xiaozhi-display`、`moss-voice-server`、`moss-usb-provision` | 第 0、1 层与本域 |
 | 3 编排与跨域扩展 | `laser-host`（启动组装）；`moss-agent`、`moss-home`（同时用到激光审批与语音设置的扩展，彼此不互相依赖） | 以下各层；本层之间不互相依赖 |
@@ -44,7 +44,8 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 | `laser-runtime` | 配置与持久化：`.env` 读取、运行目录解析与实例锁、`settings.json` 唯一读写入口（进程内写锁 + 原子替换，激光后端、语音中心、启动编排与桌面壳导出设置共用）、SQLite schema 与迁移（`db/` 按域分文件）、统一供应商账本（`provider_registry/`）、Jev 反馈解析（`jev_feedback`）、`RuntimeStore` 抽象 | `LaserSettings`、`RuntimeRoot`、`settings_store::{update, lock, read}`、`RuntimeDb`、`RuntimeStore`（`SqliteStore` / `MemoryStore`） |
 | `laser-tools` | MCP 工具目录与不依赖宿主的工具实现：连接检查、安全动作、桌面应用与开发者命令 | `ToolCatalog`、`execute_check_laser_connection`、`execute_laser_safe_action`、`resolve_connection_spec`、`developer_mode_enabled` |
 | `laser-mcp` | JSON-RPC 2.0 MCP 服务：`initialize` / `ping` / `tools/list` / `tools/call`（`rpc.rs`），工具清单与裁剪（`schema.rs`），工具分发与门禁（`dispatch.rs`），连接小智控制台的 WebSocket 客户端（`bridge.rs`，`tungstenite` + `rustls`，同步实现） | `tools_list_json`、`dispatch_tool_call_with`、`HostBackend`、`run_bridge`、`endpoint_from_env` |
-| `laser-api` | HTTP 服务与业务编排：所有 `/api/*`、`/v1/*` 路由（按系统/设备/工作流/材料拆分子模块并暴露进程内类型化入口 `dispatch_json`），workflow 状态机，发送门禁与 `JobWorker` 调度，材料实验室，局域网配对，桌面会话、严格模式与桌面审批（`approval.rs`），统一供应商账本路由（`ai_providers.rs`）、慢 AI 异步任务隔离与取消（`ai_tasks.rs`、`draw_ai_cloud/`）、局域网 MJPEG 摄像头代理（`camera/`），前端静态资源 | `ApiService`、`dispatch_json`、`ShortJobWatch`、`AuthManager`、`abort_all_active_jobs`、`ApprovalService`、`require_r3_authority` |
+| `moss-lan-camera` | 局域网 MJPEG 地址与网卡校验、受限客户端、分片解析、JPEG 校验、单活取流与内存抓拍。仓库内只依赖 `moss-local-camera` 的帧质量算法 | `validate_camera_endpoint`、`CameraMjpegHub`、`VoiceCameraFrame`、`VoiceCameraError` |
+| `laser-api` | HTTP 服务与业务编排：所有 `/api/*`、`/v1/*` 路由（按系统/设备/工作流/材料拆分子模块并暴露进程内类型化入口 `dispatch_json`），workflow 状态机，发送门禁与 `JobWorker` 调度，材料实验室，局域网配对，桌面会话、严格模式与桌面审批（`approval.rs`），统一供应商账本路由（`ai_providers.rs`）、慢 AI 异步任务隔离与取消（`ai_tasks.rs`、`draw_ai_cloud/`）、局域网 MJPEG 摄像头设置、凭据读写、来源校验与浏览器推流（`camera/mod.rs` 调用 `moss-lan-camera`），前端静态资源 | `ApiService`、`dispatch_json`、`ShortJobWatch`、`AuthManager`、`abort_all_active_jobs`、`ApprovalService`、`require_r3_authority` |
 | `laser-host` | 组装层：初始化运行目录、配置、数据库、`ApiService`，启动 HTTP 与 MCP 桥，全局退出协调器，语音工具分发与第三方 MCP 接线（`external_mcp`） | `HostApplication`、`InProcessBackend`、`ShutdownCoordinator`、`voice_tool_call`、`external_mcp::ExternalMcp` |
 | `moss-agent` | 本机 Agent（NV13，Claude Code / Codex）：CLI 识别与参数校验、Windows Job Object / Unix 进程组受限运行器、桌面单次审批桥 | `AgentCoordinator`、`AgentRunner`、`detect_cli`、`Provider` |
 | `moss-home` | 家居控制与只读发现（NV15，Home Assistant）：只读实体发现（`home_readonly`）、历史备份只读审计（`home_backup_audit`）、实体白名单策略、逐次桌面审批、HTTPS 传输与结果核验；只持宿主弱引用 | `HomeControlCoordinator`、`home_readonly`、`home_backup_audit` |

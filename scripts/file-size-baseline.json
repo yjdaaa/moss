@@ -30,15 +30,7 @@
     },
     "crates/laser-api/src/camera/mod.rs": {
       "kind": "prod",
-      "max_lines": 1673
-    },
-    "crates/laser-api/src/camera/multipart.rs": {
-      "kind": "prod",
-      "max_lines": 827
-    },
-    "crates/laser-api/src/camera/stream.rs": {
-      "kind": "prod",
-      "max_lines": 2170
+      "max_lines": 1570
     },
     "crates/laser-api/src/connection/mod.rs": {
       "kind": "prod",
@@ -123,10 +115,6 @@
     "crates/laser-api/src/tests/bench_dry_run_gate.rs": {
       "kind": "test",
       "max_lines": 2271
-    },
-    "crates/laser-api/src/tests/camera.rs": {
-      "kind": "test",
-      "max_lines": 4389
     },
     "crates/laser-api/src/tests/draft_and_recent.rs": {
       "kind": "test",

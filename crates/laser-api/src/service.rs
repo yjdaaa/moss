@@ -456,14 +456,14 @@ impl ApiService {
     #[cfg(test)]
     pub(crate) fn with_camera_network_policy(
         mut self,
-        policy: camera::endpoint::CameraNetworkPolicy,
+        policy: moss_lan_camera::CameraNetworkPolicy,
     ) -> Self {
         self.camera_network_policy = policy;
         self
     }
 
     #[cfg(test)]
-    pub(crate) fn camera_mjpeg_hub(&self) -> &std::sync::Arc<camera::stream::CameraMjpegHub> {
+    pub(crate) fn camera_mjpeg_hub(&self) -> &std::sync::Arc<moss_lan_camera::CameraMjpegHub> {
         &self.camera_mjpeg
     }
 
