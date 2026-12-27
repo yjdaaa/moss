@@ -1190,7 +1190,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   const speakerCard = readFileSync(path.join(srcRoot, "features/voice/VoiceSpeakerCard.jsx"), "utf8");
   assert.match(speakerCard, /disabled=\{busy\|\|!activeTarget/, "声纹采集按钮须校验有效在线会话，防设备重连后假亮静默");
 
-  const cameraPage = readFileSync(path.join(srcRoot, "pages/CameraPage.jsx"), "utf8");
+  const cameraPage = readFileSync(path.join(srcRoot, "features/camera/CameraViewport.jsx"), "utf8");
   assert.match(cameraPage, /prefers-reduced-motion:\s*reduce/, "系统开启减弱动画时须单层替换画面，避免旧帧残留 DOM");
 
   // 1. SSR 行为测试：TwinStage3D 实机遥测 MPos/WPos 坐标不得二次叠加虚拟木牌偏置与缩放，离线推演才叠加

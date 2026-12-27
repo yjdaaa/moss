@@ -679,10 +679,6 @@
       "kind": "prod",
       "max_lines": 1541
     },
-    "frontend/src/pages/CameraPage.jsx": {
-      "kind": "prod",
-      "max_lines": 1951
-    },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
       "max_lines": 837

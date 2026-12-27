@@ -1,0 +1,119 @@
+.m-camera .m-camera-stage {
+  background: var(--m-surface);
+  border-radius: var(--m-r-big);
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--m-line);
+}
+
+.m-camera .camera-viewport {
+  height: clamp(300px, 43vh, 480px);
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  background: var(--m-fill);
+}
+.m-camera .camera-placeholder {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  max-width: 32em;
+  gap: 10px;
+  color: var(--m-muted);
+  font-size: var(--m-fs-14);
+}
+.m-camera .camera-placeholder strong {
+  color: var(--m-ink);
+  font-size: var(--m-fs-18);
+}
+.m-camera .camera-placeholder svg { color: var(--m-faint); }
+.m-camera-toolbar, .m-camera-toolbar-main, .m-camera-toolbar-tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.m-camera-toolbar { padding: 12px; }
+.m-camera .m-camera-toolbar button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: var(--m-fs-14);
+  border-radius: var(--m-r-ctl);
+}
+.m-camera .camera-source-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  grid-template-columns: none;
+  padding: 4px;
+  margin: 12px;
+  border: 0;
+  border-radius: var(--m-r-seg);
+  background: var(--m-fill);
+}
+.m-camera .camera-source-tab {
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 4px;
+  background: transparent;
+  border: 0;
+  color: var(--m-muted);
+  font-size: var(--m-fs-14);
+}
+.m-camera .camera-source-tab[aria-selected="true"] {
+  background: var(--m-surface);
+  box-shadow: var(--m-seg-on-sh);
+  border-radius: var(--m-r-in);
+  color: var(--m-ink);
+}
+.m-camera :is(.camera-usb-inner, .camera-usb-panel, .camera-usb-preset-row) {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+.m-camera .camera-usb-field, .m-camera .camera-voice-toggle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 5px;
+  border-bottom: 1px solid var(--m-line);
+  min-height: 54px;
+  font-size: var(--m-fs-16);
+  color: var(--m-ink);
+}
+.m-camera :is(.camera-usb-inner,.camera-mjpeg-inner,.camera-voice-access,[id="camera-source-panel-xiaozhi"]) {
+  margin: 0;
+  padding: 0 16px 12px;
+  color: var(--m-ink);
+  background: transparent;
+  border: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.m-camera .camera-mjpeg-inner .camera-voice-access { padding: 0; }
+.m-camera .camera-usb-select {
+  width: auto;
+  min-width: 0;
+  max-width: 60%;
+  min-height: 44px;
+  text-align: right;
+  color: var(--m-acc);
+  background-color: var(--m-surface);
+  border: 0;
+  box-shadow: none;
+  font-size: var(--m-fs-15);
+}
+.m-camera .camera-section-head { margin: 0; }
+.m-camera .camera-section-head h2 { color: var(--m-ink); font-size: var(--m-fs-16); }
+.m-camera .camera-usb-note { color: var(--m-muted); font-size: var(--m-fs-13); margin-top: 8px; }
+.m-camera .camera-overlay { pointer-events: none; }
+.m-camera .camera-banner { background: var(--m-surface); color: var(--m-ink); border-radius: var(--m-r-card); margin-top: 12px; }
+html.is-phone .m-camera .camera-viewport { height: 31dvh; min-height: 225px; }
+html.is-phone .m-camera button { min-height: 44px; min-width: 44px; }
+html.is-phone .m-camera .camera-source-tab svg { display: none; }
+html.is-phone .m-camera .camera-usb-field:has(input) { flex-direction: column; align-items: stretch; }
+html.is-phone .m-camera .camera-mjpeg-presets { flex-wrap: wrap; }

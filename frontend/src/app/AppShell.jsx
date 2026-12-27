@@ -541,23 +541,18 @@ export function AppShell() {
 
     if ((page === "device-camera" || page.startsWith("device-camera-")) && cameraEnabled) {
       return (
-        <LegacySubpageFrame
-          backLabel={routeLabel(parentPath || "/device")}
-          title="摄像头"
-          onBack={goUp}
-          phone={phone}
-        >
-          <VoiceErrorBoundary onBack={navigateTo}>
-            <CameraPage
-              onNavigate={navigateTo}
-              voiceMode={voiceStatus?.mode ?? null}
-              isDesktop={voiceEnabled}
-              hasXiaozhi={voiceEnabled}
-              isRemote={isReadOnlyReferenceClient()}
-              isAndroid={isAndroidClient()}
-            />
-          </VoiceErrorBoundary>
-        </LegacySubpageFrame>
+        <VoiceErrorBoundary onBack={navigateTo}>
+          <CameraPage
+            onBack={goUp}
+            phone={phone}
+            onNavigate={navigateTo}
+            voiceMode={voiceStatus?.mode ?? null}
+            isDesktop={voiceEnabled}
+            hasXiaozhi={voiceEnabled}
+            isRemote={isReadOnlyReferenceClient()}
+            isAndroid={isAndroidClient()}
+          />
+        </VoiceErrorBoundary>
       );
     }
 
