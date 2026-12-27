@@ -264,6 +264,11 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.equal(planFinish(["frontend/src/features/draw/useDrawJob.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/features/draw/useDrawFraming.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/features/materials/useTestBurn.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/materials/testBurnDialog.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/materials/testBurnSession.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/materials/testBurnPreview.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/materials/testBurnPolling.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/features/materials/testBurnCellSave.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/app/AppShell.jsx"]).e2e, false);
   assert.equal(planFinish(["frontend/src/engrave/useEngraveDraft.js"]).e2e, false);
   assert.equal(planFinish(["frontend/src/features/draw/DrawTools.jsx"]).e2e, false);

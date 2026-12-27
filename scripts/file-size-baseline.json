@@ -631,10 +631,6 @@
       "kind": "prod",
       "max_lines": 1092
     },
-    "frontend/src/features/materials/useTestBurn.js": {
-      "kind": "prod",
-      "max_lines": 1568
-    },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
       "max_lines": 837
