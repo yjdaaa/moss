@@ -146,7 +146,194 @@ pub(crate) struct PreparedAiProvidersTest {
     permit: crate::ai_tasks::SlowPermit,
 }
 
+struct ResolvedProviderProbeTarget {
+    protocol: ProviderProtocolFamily,
+    effective_url: String,
+    client: reqwest::Client,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<String>,
+    deadline: Instant,
+    timeout_secs: u64,
+}
+
 impl ApiService {
+    async fn resolve_saved_provider_probe_target(
+        &self,
+        pid: String,
+        started: Instant,
+        forbid_ports: &[u16],
+        transport_override: Option<&str>,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<ResolvedProviderProbeTarget, Vec<u8>> {
+        let Some(db_mutex) = self.runtime_db.as_ref() else {
+            return Err(http_json(503, failure("运行时数据库未启用", None)));
+        };
+        // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时异步 DNS 解析与固定客户端（I7）
+        let (url, protocol) = {
+            let db = db_mutex
+                .lock()
+                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+            let record = match read_provider_record(&db, &pid) {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    return Err(registry_error_json(
+                        &ProviderRegistryError::ProviderNotFound(pid),
+                    ));
+                }
+                Err(err) => return Err(registry_error_json(&err)),
+            };
+            let url = match provider_test_endpoint(
+                record.protocol,
+                record.gateway_preset,
+                &record.base_url,
+            ) {
+                Ok(url) => url,
+                Err(err) => {
+                    // 仍先核验账本完整性与绑定范围，确保 A01/A03 篡改或损坏优先 fail-closed（0 次发网）
+                    if let Err(registry_err) = verify_provider_outbound_target(
+                        &db,
+                        &pid,
+                        &record.base_url,
+                        forbid_ports,
+                        true,
+                    ) {
+                        return Err(registry_error_json(&registry_err));
+                    }
+                    return Err(provider_test_reject(err));
+                }
+            };
+            if let Err(err) = verify_provider_outbound_target(&db, &pid, &url, forbid_ports, true) {
+                return Err(registry_error_json(&err));
+            }
+            (url, record.protocol)
+        };
+        let (deadline, timeout_secs) = provider_probe_budget(protocol, started);
+        let send_url = probe_transport_url(&url, transport_override);
+        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx.clone(),
+            disconnect_rx.clone(),
+            std::sync::Arc::clone(shutdown),
+            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                &send_url,
+                deadline,
+                timeout_secs,
+                true,
+            ),
+        )
+        .await
+        .map_err(|err| {
+            http_json(
+                err.code.http_status(),
+                failure(err.message, Some(json!({"error_code": err.code.as_str()}))),
+            )
+        })?;
+        // 紧邻实际发送前再次核验启用态、密钥代次与实时自环端口（锁外发网）
+        let live_ports = self.self_forbid_loopback_ports();
+        let target = {
+            let db = db_mutex
+                .lock()
+                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+            verify_provider_outbound_target(&db, &pid, &url, &live_ports, true)
+                .map_err(|err| registry_error_json(&err))?
+        };
+        Ok(ResolvedProviderProbeTarget {
+            protocol: target.protocol,
+            effective_url: send_url,
+            client,
+            auth_scheme: target.auth_header_scheme,
+            api_key: target.api_key().map(str::to_owned),
+            deadline,
+            timeout_secs,
+        })
+    }
+
+    async fn resolve_draft_provider_probe_target(
+        &self,
+        draft: ProviderTestDraft,
+        started: Instant,
+        forbid_ports: &[u16],
+        transport_override: Option<&str>,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<ResolvedProviderProbeTarget, Vec<u8>> {
+        // I6：草稿测连同样受全局账本损坏门禁保护，账本异常时立即阻断（0 次外发请求）
+        if let Some(db_mutex) = self.runtime_db.as_ref() {
+            let db = db_mutex
+                .lock()
+                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+            if let Err(err) = evaluate_registry_lifecycle(&db) {
+                return Err(registry_error_json(&err));
+            }
+        }
+        let (deadline, timeout_secs) = provider_probe_budget(draft.protocol, started);
+        let url =
+            match provider_test_endpoint(draft.protocol, draft.gateway_preset, &draft.base_url) {
+                Ok(url) => url,
+                Err(err) => return Err(provider_test_reject(err)),
+            };
+        if draft.key_requirement == KeyRequirement::Optional
+            && !draft.protocol.allows_optional_key()
+        {
+            return Err(http_json(400, failure("当前协议不支持免密测试", None)));
+        }
+        if let Err(err) = verify_draft_outbound_url(draft.protocol, &url, forbid_ports) {
+            return Err(registry_error_json(&err));
+        }
+        let cleaned_key = draft
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned);
+        if draft.key_requirement == KeyRequirement::Required && cleaned_key.is_none() {
+            return Err(http_json(400, failure("请先填写 API Key 再测试连接", None)));
+        }
+        let send_url = probe_transport_url(&url, transport_override);
+        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx.clone(),
+            disconnect_rx.clone(),
+            std::sync::Arc::clone(shutdown),
+            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                &send_url,
+                deadline,
+                timeout_secs,
+                true,
+            ),
+        )
+        .await
+        .map_err(|err| {
+            http_json(
+                err.code.http_status(),
+                failure(err.message, Some(json!({"error_code": err.code.as_str()}))),
+            )
+        })?;
+        // 紧邻实际发送前再核验实时自环端口与账本状态
+        let live_ports = self.self_forbid_loopback_ports();
+        if let Err(err) = verify_draft_outbound_url(draft.protocol, &url, &live_ports) {
+            return Err(registry_error_json(&err));
+        }
+        if let Some(db_mutex) = self.runtime_db.as_ref() {
+            let db = db_mutex
+                .lock()
+                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+            if let Err(err) = evaluate_registry_lifecycle(&db) {
+                return Err(registry_error_json(&err));
+            }
+        }
+        Ok(ResolvedProviderProbeTarget {
+            protocol: draft.protocol,
+            effective_url: send_url,
+            client,
+            auth_scheme: draft.protocol.auth_header_scheme(),
+            api_key: cleaned_key,
+            deadline,
+            timeout_secs,
+        })
+    }
+
     /// 测连前置鉴权、字段校验与非阻塞慢探测许可抢占（`provider_admin_probe = 2`，满额立即 429）。
     pub(crate) fn prepare_ai_providers_test(
         &self,
@@ -194,193 +381,46 @@ impl ApiService {
 
         let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
             let _permit = permit;
-            let (deadline, timeout_secs);
-            let (protocol, effective_url, client, auth_scheme, api_key) =
-                match (req.provider_id, req.draft) {
-                    (Some(pid), None) => {
-                        let Some(db_mutex) = self.runtime_db.as_ref() else {
-                            return Err(http_json(503, failure("运行时数据库未启用", None)));
-                        };
-                        // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时异步 DNS 解析与固定客户端（I7）
-                        let (url, protocol) = {
-                            let db = db_mutex
-                                .lock()
-                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
-                            let record = match read_provider_record(&db, &pid) {
-                                Ok(Some(r)) => r,
-                                Ok(None) => {
-                                    return Err(registry_error_json(
-                                        &ProviderRegistryError::ProviderNotFound(pid),
-                                    ));
-                                }
-                                Err(err) => return Err(registry_error_json(&err)),
-                            };
-                            let url = match provider_test_endpoint(
-                                record.protocol,
-                                record.gateway_preset,
-                                &record.base_url,
-                            ) {
-                                Ok(url) => url,
-                                Err(err) => {
-                                    // 仍先核验账本完整性与绑定范围，确保 A01/A03 篡改或损坏优先 fail-closed（0 次发网）
-                                    if let Err(registry_err) = verify_provider_outbound_target(
-                                        &db,
-                                        &pid,
-                                        &record.base_url,
-                                        &forbid_ports,
-                                        true,
-                                    ) {
-                                        return Err(registry_error_json(&registry_err));
-                                    }
-                                    return Err(provider_test_reject(err));
-                                }
-                            };
-                            if let Err(err) = verify_provider_outbound_target(
-                                &db,
-                                &pid,
-                                &url,
-                                &forbid_ports,
-                                true,
-                            ) {
-                                return Err(registry_error_json(&err));
-                            }
-                            (url, record.protocol)
-                        };
-                        (deadline, timeout_secs) = provider_probe_budget(protocol, started);
-                        let send_url = probe_transport_url(&url, transport_override.as_deref());
-                        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
-                            cancel_rx.clone(),
-                            disconnect_rx.clone(),
-                            std::sync::Arc::clone(&shutdown),
-                            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
-                                &send_url,
-                                deadline,
-                                timeout_secs,
-                                true,
-                            ),
-                        )
-                        .await
-                        .map_err(|err| {
-                            http_json(
-                                err.code.http_status(),
-                                failure(
-                                    err.message,
-                                    Some(json!({"error_code": err.code.as_str()})),
-                                ),
-                            )
-                        })?;
-                        // 紧邻实际发送前再次核验启用态、密钥代次与实时自环端口（锁外发网）
-                        let live_ports = self.self_forbid_loopback_ports();
-                        let target = {
-                            let db = db_mutex
-                                .lock()
-                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
-                            verify_provider_outbound_target(&db, &pid, &url, &live_ports, true)
-                                .map_err(|err| registry_error_json(&err))?
-                        };
-                        (
-                            target.protocol,
-                            send_url,
-                            client,
-                            target.auth_header_scheme,
-                            target.api_key().map(str::to_owned),
-                        )
-                    }
-                    (None, Some(draft)) => {
-                        // I6：草稿测连同样受全局账本损坏门禁保护，账本异常时立即阻断（0 次外发请求）
-                        if let Some(db_mutex) = self.runtime_db.as_ref() {
-                            let db = db_mutex
-                                .lock()
-                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
-                            if let Err(err) = evaluate_registry_lifecycle(&db) {
-                                return Err(registry_error_json(&err));
-                            }
-                        }
-                        (deadline, timeout_secs) = provider_probe_budget(draft.protocol, started);
-                        let url = match provider_test_endpoint(
-                            draft.protocol,
-                            draft.gateway_preset,
-                            &draft.base_url,
-                        ) {
-                            Ok(url) => url,
-                            Err(err) => return Err(provider_test_reject(err)),
-                        };
-                        if draft.key_requirement == KeyRequirement::Optional
-                            && !draft.protocol.allows_optional_key()
-                        {
-                            return Err(http_json(400, failure("当前协议不支持免密测试", None)));
-                        }
-                        if let Err(err) =
-                            verify_draft_outbound_url(draft.protocol, &url, &forbid_ports)
-                        {
-                            return Err(registry_error_json(&err));
-                        }
-                        let cleaned_key = draft
-                            .api_key
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|k| !k.is_empty())
-                            .map(str::to_owned);
-                        if draft.key_requirement == KeyRequirement::Required
-                            && cleaned_key.is_none()
-                        {
-                            return Err(http_json(
-                                400,
-                                failure("请先填写 API Key 再测试连接", None),
-                            ));
-                        }
-                        let send_url = probe_transport_url(&url, transport_override.as_deref());
-                        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
-                            cancel_rx.clone(),
-                            disconnect_rx.clone(),
-                            std::sync::Arc::clone(&shutdown),
-                            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
-                                &send_url,
-                                deadline,
-                                timeout_secs,
-                                true,
-                            ),
-                        )
-                        .await
-                        .map_err(|err| {
-                            http_json(
-                                err.code.http_status(),
-                                failure(
-                                    err.message,
-                                    Some(json!({"error_code": err.code.as_str()})),
-                                ),
-                            )
-                        })?;
-                        // 紧邻实际发送前再核验实时自环端口与账本状态
-                        let live_ports = self.self_forbid_loopback_ports();
-                        if let Err(err) =
-                            verify_draft_outbound_url(draft.protocol, &url, &live_ports)
-                        {
-                            return Err(registry_error_json(&err));
-                        }
-                        if let Some(db_mutex) = self.runtime_db.as_ref() {
-                            let db = db_mutex
-                                .lock()
-                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
-                            if let Err(err) = evaluate_registry_lifecycle(&db) {
-                                return Err(registry_error_json(&err));
-                            }
-                        }
-                        (
-                            draft.protocol,
-                            send_url,
-                            client,
-                            draft.protocol.auth_header_scheme(),
-                            cleaned_key,
-                        )
-                    }
-                    _ => {
-                        return Err(http_json(
-                            400,
-                            failure("请仅提供 provider_id 或 draft 其中一项", None),
-                        ));
-                    }
-                };
+            let ResolvedProviderProbeTarget {
+                protocol,
+                effective_url,
+                client,
+                auth_scheme,
+                api_key,
+                deadline,
+                timeout_secs,
+            } = match (req.provider_id, req.draft) {
+                (Some(pid), None) => {
+                    self.resolve_saved_provider_probe_target(
+                        pid,
+                        started,
+                        &forbid_ports,
+                        transport_override.as_deref(),
+                        &cancel_rx,
+                        &disconnect_rx,
+                        &shutdown,
+                    )
+                    .await?
+                }
+                (None, Some(draft)) => {
+                    self.resolve_draft_provider_probe_target(
+                        draft,
+                        started,
+                        &forbid_ports,
+                        transport_override.as_deref(),
+                        &cancel_rx,
+                        &disconnect_rx,
+                        &shutdown,
+                    )
+                    .await?
+                }
+                _ => {
+                    return Err(http_json(
+                        400,
+                        failure("请仅提供 provider_id 或 draft 其中一项", None),
+                    ));
+                }
+            };
 
             let probe_res = crate::draw_ai_cloud::async_upstream::run_cancellable(
                 cancel_rx,
