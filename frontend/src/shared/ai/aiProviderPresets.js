@@ -97,7 +97,7 @@ export const AI_CAPABILITY_LABELS = Object.freeze({
 
 export const AI_CAPABILITY_KEYS = Object.freeze(Object.keys(AI_CAPABILITY_LABELS));
 
-/** 百炼 `/compatible-mode/v1/models` 不返回原生图片模型时的内置置顶预设（规划 §3.2）。 */
+/** 百炼 `/compatible-mode/v1/models` 不返回原生图片模型时的内置置顶预设（docs/developer/api-contracts/ai-providers.md §3.2c）。 */
 export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
   { id: "qwen-image-2.0-pro", display_name: "通义千问图像 2.0 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
   { id: "qwen-image-3.0-pro", display_name: "通义千问图像 3.0 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },

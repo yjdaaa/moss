@@ -1,6 +1,6 @@
 //! Chat 多模态出图协议（`POST <base_url>/chat/completions` + `modalities: ["image", "text"]`）。
 //!
-//! 安全红线（规划 §4.2 子通道 1A）：
+//! 安全红线（docs/developer/safety/ai-providers.md §4.14）：
 //! - 保留 OpenRouter 仅收内联图片禁令（绝不下载 OpenRouter 返回的外部 HTTP/HTTPS 链接）；
 //! - Markdown 外链提取默认关闭（消除模型提示注入触发的外链追踪与数据外发风险）；
 //! - 仅做有界 Base64 解码（≤ 20 MiB）与允许 MIME / 文件魔数校验，返回原始受限字节 `Vec<u8>`，不做图像解码。
@@ -25,7 +25,7 @@ pub enum ExtractedChatImage {
 pub struct ChatImageExtractOptions {
     /// 是否允许提取结构化图片字段中的 `http(s)://` 链接（OpenRouter 一律设为 `false`）。
     pub allow_external_structured_url: bool,
-    /// 是否允许从 Markdown 文本提取 `https://` 外链（规划 §4.2 强制默认 `false`）。
+    /// 是否允许从 Markdown 文本提取 `https://` 外链（docs/developer/safety/ai-providers.md §4.14 强制默认 `false`）。
     pub allow_markdown_external_url: bool,
 }
 

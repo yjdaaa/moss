@@ -166,7 +166,7 @@ struct Turn {
     simulated_camera_consent: Option<crate::SimulatedCameraConsentConsumer>,
 }
 
-/// Phase 4 / PR-11：语音整轮不可逆切备台账（§5.1）。
+/// Phase 4 / PR-11：语音整轮不可逆切备台账（docs/developer/safety/ai-providers.md §4.14）。
 /// 6 项中任意一项变为 `true` 后，本轮剩余阶段永久禁止切备或重放，杜绝工具执行后二轮重放、含图轮跨源或重复播报（断言 A08）。
 #[derive(Debug, Default)]
 pub(super) struct TurnFailoverLedger {

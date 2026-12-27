@@ -404,7 +404,7 @@ export function partitionSlotModels(slotId, provider, { forEdit = false, query =
 }
 
 /**
- * 按槽位用途与有效能力对模型候选排序并标注提示（规划 §3.2）：
+ * 按槽位用途与有效能力对模型候选排序并标注提示（docs/developer/api-contracts/ai-providers.md §3.2c）：
  * - `draw_image`（生图）：置顶 `image_gen`（兼含 `image_edit` 标「可改图」），百炼协议合并内置原生生图模型预设；
  * - `draw_image`（改图覆写 `forEdit=true`）：置顶 `image_edit`；
  * - `draw_text` / `laser_feedback`：置顶非 `reasoning` 的轻量 `chat` 模型，其次 `reasoning` 模型，其余靠后。

@@ -273,7 +273,7 @@ impl BuiltinVoice {
     }
 
     /// 同步当前运行中 `VoiceServer` 与宿主持有的调试入口全部实际监听端口到 `ApiService`，
-    /// 供统一供应商账本自环端口 SSRF 拦截实时复核（§4.4 #2 / I1）。
+    /// 供统一供应商账本自环端口 SSRF 拦截实时复核（docs/developer/safety/ai-providers.md §4.14 / I1）。
     /// 必须仅在持有 `self.server` 锁的前提下调用（未持锁时用 [`Self::sync_live_voice_ports_current`]），
     /// 保证「读取端口集合 + 写入 `api_service`」整体串行，防止旧监听退出用旧列表覆盖新端口。
     pub(super) fn sync_live_voice_ports_for(&self, server: Option<&VoiceServer>) {

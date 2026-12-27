@@ -51,7 +51,7 @@ pub use verify::{
     verify_provider_outbound_target, verify_request_url_in_scope,
 };
 
-/// 账本变更后同步到内置语音运行态的结构化结果（§5.2 #3，版本化热同步与撤销即阻断）。
+/// 账本变更后同步到内置语音运行态的结构化结果（docs/developer/api-contracts/ai-providers.md §3.2c，版本化热同步与撤销即阻断）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistrySyncOutcome {
     pub saved_registry_revision: u64,

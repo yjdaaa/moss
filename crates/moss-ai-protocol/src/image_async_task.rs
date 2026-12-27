@@ -1,4 +1,4 @@
-//! 阿里云百炼明确版本异步生图/改图协议（规划 §4.3，断言 A09 核心）。
+//! 阿里云百炼明确版本异步生图/改图协议（docs/developer/safety/ai-providers.md §4.14，断言 A09 核心）。
 //!
 //! 关键约束：
 //! - 严格按「确切模型版本 × 操作」建表分流，绝不对未知 `wan*` / `flux*` 盲猜端点；
@@ -287,7 +287,7 @@ pub enum AsyncTaskPollStep {
     Failed(String),
 }
 
-/// 轮询退避步长：`1.0s → 1.5s → 2.0s`（对齐规划 §4.3）。
+/// 轮询退避步长：`1.0s → 1.5s → 2.0s`（对齐docs/developer/safety/ai-providers.md §4.14）。
 pub const fn async_poll_interval(poll_index: usize) -> Duration {
     match poll_index {
         0 => Duration::from_millis(1000),

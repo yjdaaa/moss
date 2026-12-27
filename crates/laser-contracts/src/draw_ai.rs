@@ -128,7 +128,7 @@ impl CraftStylePreset {
     }
 }
 
-/// 画板按用途通道的四态就绪度（§5.3 #3）：显式区分未配置、就绪、已停用与失效，杜绝把停用/失效映射成未配置。
+/// 画板按用途通道的四态就绪度（docs/developer/api-contracts/ai-providers.md §3.2c）：显式区分未配置、就绪、已停用与失效，杜绝把停用/失效映射成未配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DrawAiChannelReadiness {

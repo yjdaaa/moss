@@ -838,7 +838,7 @@ pub fn update_provider(
     let prev_has_key =
         get_secret_conn(&tx, &key_secret_name)?.is_some_and(|v| !v.trim().is_empty());
 
-    // 写入时绑定范围围栏（§2.2 #1）：协议、源站或租户路径任一变更且当前存有密钥时，绝不允许 Keep
+    // 写入时绑定范围围栏（docs/developer/safety/ai-providers.md §4.14）：协议、源站或租户路径任一变更且当前存有密钥时，绝不允许 Keep
     if next_scope != prev.binding_scope
         && prev_has_key
         && matches!(input.key_action, KeyAction::Keep {})
@@ -1040,7 +1040,7 @@ fn bound_model_ids_for_provider(
     out
 }
 
-/// 并发安全的模型刷新写回（§3.1 第 ③ 级）：
+/// 并发安全的模型刷新写回（docs/developer/api-contracts/ai-providers.md §3.2c）：
 /// 在 `BEGIN IMMEDIATE` 事务内以最新库记录为基线核对供应商仍启用且目标/密钥代次未漂移，
 /// 再重新合并 `manual` 与 `capability_overrides`，
 /// 遵循 1000 条保留优先级（① 槽位引用 > ② 手填 > ③ 带能力覆写 > ④ 上游发现），并递进 `registry_revision`。

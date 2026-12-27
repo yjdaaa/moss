@@ -1,6 +1,6 @@
 //! Google Gemini 原生 `:generateContent` 协议（生图、单图参考改图与文本生成）。
 //!
-//! 安全与契约红线（规划 §4.2 子通道 1B）：
+//! 安全与契约红线（docs/developer/safety/ai-providers.md §4.14）：
 //! - API Key 一律由 `x-goog-api-key` 请求头传递，URL 永不包含任何凭据；
 //! - `model_id` 经 `validate_gemini_model_id` 严格白名单校验（剥离前导 `models/`，禁 `..` / `/` / `:`）；
 //! - 独立维护 Gemini 官方支持宽高比表（不含 OpenRouter 的 `1:2` / `9:21`）；

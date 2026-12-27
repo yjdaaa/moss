@@ -56,7 +56,7 @@ impl ApiService {
         })
     }
 
-    /// 三级模型发现刷新（§3.1 / I7 / PR-08）：每次发网前按最终有效 URL 实时复核启用态、绑定范围、密钥代次与动态自环端口，
+    /// 三级模型发现刷新（docs/developer/api-contracts/ai-providers.md §3.2c）：每次发网前按最终有效 URL 实时复核启用态、绑定范围、密钥代次与动态自环端口，
     /// 锁外经 Tokio 异步客户端在共享总截止时间（20 秒）内拉取，并由 `tokio::select!` 实时响应客户端 TCP 断连与停机取消，
     /// 事务内再次核对目标一致性后合并并保留手工条目与能力覆写。
     pub(crate) fn execute_ai_provider_models_refresh(

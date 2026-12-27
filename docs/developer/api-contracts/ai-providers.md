@@ -2,9 +2,13 @@
 
 > 所属总索引：[`api-contracts.md`](../api-contracts.md)（本文件保留原 `§3.2c`、`§3.14` 编号）。
 
-### 3.2c 统一模型供应商账本（PR-05～PR-12，Phase 2～4 完整收口）
+### 3.2c 统一模型供应商账本
 
-设计见 [统一模型供应商账本规划](../../integration/model-provider-registry-plan.md)。
+[协议类型](../../../crates/moss-ai-protocol/src/registry.rs)区分供应商记录、模型条目和用途绑定。供应商只记录凭据策略、范围和代次，槽位按供应商与模型 ID 引用，主备分别冻结预期范围。表结构见[数据库结构 §3.22](../db-schema.md)，密钥、迁移、切备与负向断言见[安全规范 §4.14](../safety/ai-providers.md)。
+
+- **模型发现与刷新**。能力按手工覆盖、上游元数据、确定性 ID 规则取值，未知留空。能力与可调用端点分开，音频模态不能证明支持转写或合成接口。公开目录仅叠加展示，不能扩大端点权限。
+  - 上游分页中断保留未覆盖的旧条目。写回时以事务内最新记录复核启用态、范围和密钥代次，再合并手填与覆盖项。超过目录上限按槽位引用（含改图与备用）、手填、能力覆盖、自动发现的顺序保留，见 [merge_model_catalog](../../../crates/moss-ai-protocol/src/capability.rs)。
+  - 允许手填合法模型 ID。生图和改图分别优先相应能力，百炼补充原生预设；文本优先轻量对话，语音对话提示工具能力与推理延迟风险，识图优先视觉能力。排序见 [rankSlotModelCandidates](../../../frontend/src/shared/ai/aiSlotMatching.js)，标签不能代替实际识图探针。
 
 - **权限与零留痕**：除 `GET /api/ai/readiness` 返回不含地址、密钥与模型目录的最小就绪态摘要（供 CLI / 局域网查询，附带 `voice_sync` 状态）外，全部 `/api/ai/providers*` 与 `/api/ai/slots/*` 路由强制要求 `CallerContext::Desktop`（局域网 `403 lan_read_only`，未带桌面会话的回环/语音/MCP 桥/网关 `403 desktop_session_required`），并在鉴权与 JSON 解析前按路径前缀整条排除 `ProcessTrace`。
 - **单项/增量端点（请求体 ≤ 64 KiB）**：
@@ -76,7 +80,11 @@
   - `voice_asr` / `voice_tts` 拒绝 `-realtime` / `-filetrans`，百炼 `sk-sp-` 套餐密钥发网前 `400 invalid_input`。
   - 取消为 `409 draw_ai_cancelled`，参数错误为 `400 invalid_input`，上游失败为 `502 slot_test_failed`（文案脱敏，不回显密钥）。
   - 四个语音槽（`voice_llm` / `voice_vision` / `voice_asr` / `voice_tts`）失败时，有上游状态码则在 `detail` 透出 `http_status`，没有状态码则省略该字段。
-- **语音 5 槽与热同步契约（PR-10～PR-12）**：
+- **语音来源**。按[宿主解析器](../../../crates/moss-voice-host/src/builtin/registry_bridge.rs)与[对话装配](../../../crates/moss-voice-host/src/builtin/conversation.rs)选择主来源，临时接管不写入永久账本。未绑定不读取旧配置，失配阻断，禁止静默转付费云端。
+  - 对话由 Colab 临时接管时只允许用原账本主模型作单层备用，否则解析 `voice_llm`。识图总开关、Colab、专用来源、跟随对话与自动选择顺序见[语音安全 §4.12](../safety/voice.md)。
+  - 合成依次考虑 Colab、已启用的受管克隆、就绪的本地合成、`voice_tts`。识别先用就绪的本地识别，再看 `voice_asr`。本地合成兜底与云端主备分开。
+  - 语音决策先看本地 OneJev / Laya，云端走 `voice_jev`；加工反馈见 §3.14。不得借用对话密钥。
+- **语音热同步契约**：
   - 账本写操作在释放全部数据库锁后经 `RegistrySyncNotifier` 同步至运行中内置语音服务并在响应中返回 `voice_sync`（`saved_registry_revision`、`applied_voice_registry_revision`、`applied_mode` 取值 `not_running` / `pending` / `unchanged` / `hot_swapped` / `hot_swapped_with_revoked` / `restarted` / `echo_mode` / `error`、`last_sync_error`、`revoked_slots`）；
   - 空闲可拿 `lifecycle` 锁时微秒级按 5 槽指纹选择性热换（仅重建变动槽位，合成与识别按服务实际在用的是云端还是本地判断、不看本地模型是否已装好，也不会顺手启用刚装好的本地模型；绝不无故清图或重复预热云端 TTS），锁忙或回声模式三槽补齐需整机重启时立刻返回 `pending` 并交后台合并线程完成后回写快照；对话服务启动成功时按启动前读到的账本版本写成 `restarted`，清掉上次的 `last_sync_error`（n249）；槽位因停用/删键/失配失效时立即注入 `Revoked*` 阻断下一轮出站；云端写入统一经账本，桌面命令见下文。
   - `voice_jev` 绑定 `typesafe` 时有效端点归一化至 `https://api.typesafe.ai/v1/systemone`（默认模型 `jev-latest`），本地 OneJev / Laya、OpenRouter 与 TypeSafe 承担完全相同的全量 `VoiceJevFilter` 任务（n238）。
