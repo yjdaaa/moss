@@ -137,7 +137,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
   await withSsrServer(async (server) => {
     const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
     const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
-    const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/materialLabState.js");
+    const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { FoldHeader } = await server.ssrLoadModule("/src/components/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/components/ConsoleDrawer.jsx");

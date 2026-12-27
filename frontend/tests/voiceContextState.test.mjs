@@ -1,7 +1,7 @@
 // NV19 / n50 memory scope & source helpers; synthetic values only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SOURCE_LABEL, scopeLabel, scopeOptions } from "../src/voiceContextState.js";
+import { SOURCE_LABEL, scopeLabel, scopeOptions } from "../src/features/voice/voiceContextState.js";
 
 test("NV19 记忆来源标签与范围选项", () => {
   assert.equal(SOURCE_LABEL.user_edit, "用户填写");

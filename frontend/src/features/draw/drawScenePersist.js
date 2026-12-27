@@ -1,6 +1,6 @@
-import { computeSceneRevision } from "./drawConnection.js";
+import { computeSceneRevision } from "../../drawConnection.js";
 import { normalizeDrawLayersState, serializeDrawLayersState } from "./drawLayers.js";
-import { isTemporaryDrawReferenceElement } from "./drawReference.js";
+import { isTemporaryDrawReferenceElement } from "../../drawReference.js";
 
 // 创作画板的画布与上次预览本机保存（2026-11-17 用户决定，技术书 r49：“我希望我做的这些设置以及画板文字这些东西
 // 都要保持上一次”）。切页面时画板常驻（main.jsx），这里负责关掉 MOSS 再打开也能接着画：
@@ -8,8 +8,10 @@ import { isTemporaryDrawReferenceElement } from "./drawReference.js";
 // - 上次预览：任务编号与生成那一刻的画布 / 参数签名，打开后按编号重新读任务，画布和参数没变就不算过期。
 // 存储不可用或内容损坏时返回 null，画板照常从空白开始。
 
+import { DRAW_LAST_PREVIEW_KEY } from "../../shared/lib/storageKeys.js";
+
 export const DRAW_SCENE_KEY = "moss.draw.scene.v1";
-export const DRAW_LAST_PREVIEW_KEY = "moss.draw.lastPreview.v1";
+export { DRAW_LAST_PREVIEW_KEY };
 
 /** 图片数据（data URL）总字符数上限，约 3 MB，避免撑满本机存储。 */
 export const MAX_FILES_CHARS = 3_000_000;

@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
-import { LIBRARY_NOT_READY_REASON, unwrapImportedMaterialLibrary } from "../../materialLabState.js";
+import { LIBRARY_NOT_READY_REASON, unwrapImportedMaterialLibrary } from "./materialLabState.js";
 import {
   Button,
   CardBlock,

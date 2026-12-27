@@ -8,7 +8,7 @@ import {
   percentToPowerScale,
   powerScaleToPercent,
   thicknessChipLabel,
-} from "../../materialLabState.js";
+} from "./materialLabState.js";
 import {
   Button,
   CardBlock,

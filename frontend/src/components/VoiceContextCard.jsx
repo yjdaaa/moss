@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
-import { SOURCE_LABEL, VOICE_MEMORY_CHANGED_EVENT, scopeLabel, scopeOptions } from "../voiceContextState.js";
+import { SOURCE_LABEL, VOICE_MEMORY_CHANGED_EVENT, scopeLabel, scopeOptions } from "../features/voice/voiceContextState.js";
 import { useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { useUndoableDelete } from "./useUndoableDelete.js";
 

@@ -9,7 +9,7 @@ import {
   formatRecommendationLine,
   formatTestCardOptionLabel,
   resolveEffectiveRecommendations,
-} from "../../cardRead.js";
+} from "../../features/materials/cardRead.js";
 import { useCardReading } from "../../features/materials/useCardReading.js";
 
 /** 摆正后的卡片图与推荐格描框（鉴权取图方式与画板 PreviewImage 一致）。 */

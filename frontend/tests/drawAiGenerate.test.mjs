@@ -12,7 +12,7 @@ import {
   drawAiReadiness,
   shouldAssignDrawAiLayer,
   drawAiBitmapSizeMm,
-} from "../src/drawAiGenerate.js";
+} from "../src/features/draw/drawAiGenerate.js";
 
 const unbound = { binding_mode: "unbound", readiness: "unconfigured" };
 const ready = {
@@ -157,8 +157,8 @@ test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢
   );
 
   // 5) DrawPage.placeAiResult 必须把 engraveRoute 与已有元素传给自动分层判断，并输出“已自动分层：”提示
-  const { planDrawAiLayerAssignment } = await import("../src/drawAiGenerate.js");
-  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
+  const { planDrawAiLayerAssignment } = await import("../src/features/draw/drawAiGenerate.js");
+  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/features/draw/drawLayers.js");
 
   const cutPlan = planDrawAiLayerAssignment({
     layered: false,
@@ -180,8 +180,8 @@ test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢
 });
 
 test("G3：表面通用材料放剪影切割不先开分层也不留未归层元素，先提示或经确认改放矢量雕刻层", async () => {
-  const { planDrawAiLayerAssignment } = await import("../src/drawAiGenerate.js");
-  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
+  const { planDrawAiLayerAssignment } = await import("../src/features/draw/drawAiGenerate.js");
+  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/features/draw/drawLayers.js");
 
   const cutPlan = planDrawAiLayerAssignment({
     layered: false,
@@ -327,7 +327,7 @@ function textContent(node) {
 
 test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图与 reprocess 都携带且 reprocess 展示 warnings 并更新卡片尺寸", async () => {
   const React = (await import("react")).default;
-  const mod = await import("../src/drawAiGenerate.js");
+  const mod = await import("../src/features/draw/drawAiGenerate.js");
 
   assert.equal(typeof mod.effectiveDrawAiRasterPxPerMm, "function", "应导出 effectiveDrawAiRasterPxPerMm 计算有效像素密度");
   assert.equal(mod.effectiveDrawAiRasterPxPerMm({}), 10, "缺省 0.1 mm → 10 px/mm");

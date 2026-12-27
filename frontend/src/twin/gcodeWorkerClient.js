@@ -1,6 +1,6 @@
 // 惰性复用的 G-code 解析 Web Worker 客户端封装（无 Worker 环境如 Node/SSR 时自动同步降级）。
 
-import { parseGcodeToolpath } from "../twinState.js";
+import { parseGcodeToolpath } from "./parseGcodeToolpath.js";
 
 let sharedWorker = null;
 let nextReqSeq = 1;

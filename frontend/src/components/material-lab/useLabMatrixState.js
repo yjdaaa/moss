@@ -4,7 +4,7 @@ import {
   matrixPollOutcome,
   normalizeLaserClass,
   takeMaterialLabIntent,
-} from "../../materialLabState.js";
+} from "../../features/materials/materialLabState.js";
 
 const EDITABLE_MATRIX_FIELDS = new Set([
   "matrixRows",

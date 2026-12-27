@@ -9,7 +9,7 @@ import {
   toggleWizardStep,
   wizardMaterialKey,
   writeWizardFold,
-} from "../calibrationWizard.js";
+} from "../features/materials/calibrationWizard.js";
 import { useFineCalibration } from "../features/materials/useFineCalibration.js";
 
 /**

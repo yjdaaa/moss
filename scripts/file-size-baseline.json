@@ -667,13 +667,21 @@
       "kind": "prod",
       "max_lines": 1469
     },
-    "frontend/src/drawLayers.js": {
-      "kind": "prod",
-      "max_lines": 960
-    },
     "frontend/src/engrave/useEngraveSend.js": {
       "kind": "prod",
       "max_lines": 1389
+    },
+    "frontend/src/features/camera/useMjpegCamera.js": {
+      "kind": "prod",
+      "max_lines": 842
+    },
+    "frontend/src/features/camera/useUsbCamera.js": {
+      "kind": "prod",
+      "max_lines": 807
+    },
+    "frontend/src/features/draw/drawLayers.js": {
+      "kind": "prod",
+      "max_lines": 960
     },
     "frontend/src/features/make/MakeSheet.jsx": {
       "kind": "prod",
@@ -683,9 +691,17 @@
       "kind": "prod",
       "max_lines": 1098
     },
+    "frontend/src/features/materials/materialLabState.js": {
+      "kind": "prod",
+      "max_lines": 1101
+    },
     "frontend/src/features/materials/useTestBurn.js": {
       "kind": "prod",
       "max_lines": 1568
+    },
+    "frontend/src/features/twin/twinState.js": {
+      "kind": "prod",
+      "max_lines": 1546
     },
     "frontend/src/fillOptions.js": {
       "kind": "prod",
@@ -694,10 +710,6 @@
     "frontend/src/machineProfileSync.js": {
       "kind": "prod",
       "max_lines": 878
-    },
-    "frontend/src/materialLabState.js": {
-      "kind": "prod",
-      "max_lines": 1101
     },
     "frontend/src/pages/CameraPage.jsx": {
       "kind": "prod",
@@ -727,21 +739,9 @@
       "kind": "prod",
       "max_lines": 1186
     },
-    "frontend/src/twinState.js": {
-      "kind": "prod",
-      "max_lines": 1978
-    },
     "frontend/src/ui/gallery/GalleryApp.jsx": {
       "kind": "prod",
       "max_lines": 1066
-    },
-    "frontend/src/useMjpegCamera.js": {
-      "kind": "prod",
-      "max_lines": 842
-    },
-    "frontend/src/useUsbCamera.js": {
-      "kind": "prod",
-      "max_lines": 807
     },
     "frontend/src/voiceState/aiBench.js": {
       "kind": "prod",

@@ -1362,7 +1362,7 @@ test("D-5b: 画板持久化补存自定义功率/速度/遍数开关与数值和
     isDrawPreviewStale,
     readDrawDefaultForm,
   } = await import("../src/drawConnection.js");
-  const { planDrawHydration } = await import("../src/drawScenePersist.js");
+  const { planDrawHydration } = await import("../src/features/draw/drawScenePersist.js");
 
   assert.ok(Array.isArray(DRAW_BACKEND_CONFIG_KEYS), "应导出 DRAW_BACKEND_CONFIG_KEYS");
   for (const key of ["custom_params", "custom_power", "custom_feed", "custom_passes", "selected_only"]) {
@@ -1436,7 +1436,7 @@ test("D-5b: 画板持久化补存自定义功率/速度/遍数开关与数值和
 });
 
 test("D-5c: TwinPage 手填行程 X/Y 连续输入合并防抖提交，小于 20 mm 给出明确提示而不静默回弹", async () => {
-  const twinState = await import("../src/twinState.js");
+  const twinState = await import("../src/features/twin/twinState.js");
   assert.equal(typeof twinState.validateManualTravelInput, "function", "应导出 validateManualTravelInput");
   assert.equal(typeof twinState.mergePendingTravelPatch, "function", "应导出 mergePendingTravelPatch");
   assert.equal(typeof twinState.removePendingTravelField, "function", "应导出 removePendingTravelField");
@@ -1568,7 +1568,7 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
     const wizardHost = createHookHost(CalibrationWizard);
     cleanups.push(() => wizardHost.unmount());
     // 前 5 步全标 done，自动落在第 6 步 "time"
-    const { markWizardStep, wizardMaterialKey } = await server.ssrLoadModule("/src/calibrationWizard.js");
+    const { markWizardStep, wizardMaterialKey } = await server.ssrLoadModule("/src/features/materials/calibrationWizard.js");
     const matKey = wizardMaterialKey("椴木", "3");
     let wizard = {};
     for (const id of ["interval", "matrix", "scan_offset", "overscan", "kerf"]) {

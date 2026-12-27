@@ -23,13 +23,13 @@ import {
   generateDrawAiRequestId,
   isDrawAiTargetChanged,
 } from "../../aiProviders.js";
-import { drawAiErrorMessage, DRAW_AI_LAYER_LABELS } from "../../drawAiGenerate.js";
+import { drawAiErrorMessage, DRAW_AI_LAYER_LABELS } from "../../features/draw/drawAiGenerate.js";
 import { blobToDataUrl } from "./useDrawBoardIO.js";
 import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
 import {
   assignElementsToDrawLayer,
   resolveDrawLayersMembership,
-} from "../../drawLayers.js";
+} from "../../features/draw/drawLayers.js";
 import {
   aiEditUndoValid,
   assignUnlayeredToDefaultLayers,
@@ -53,7 +53,7 @@ import {
   validateDrawEditReadiness,
   validatePostParseSelectionAndReadiness,
   vectorExportScale,
-} from "../../drawAiEdit.js";
+} from "../../features/draw/drawAiEdit.js";
 
 const ACTION_LABELS = {
   thicken: "加粗线条",

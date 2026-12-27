@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ssrLoadModule } from "./_viteSsr.mjs";
-import * as materialLabMod from "../src/materialLabState.js";
+import * as materialLabMod from "../src/features/materials/materialLabState.js";
 import { readPageSource } from "./pageSource.mjs";
 import {
   resolveMaterialLabSelection,
@@ -35,12 +35,12 @@ import {
   formatTestCardPreviewSummary,
   requestMaterialLabIntent,
   takeMaterialLabIntent,
-} from "../src/materialLabState.js";
+} from "../src/features/materials/materialLabState.js";
 import {
   MATERIAL_LIBRARY_CHANNEL,
   notifyMaterialsUpdated,
 } from "../src/materialSelectState.js";
-import { wizardProgress, wizardStepsForThickness } from "../src/calibrationWizard.js";
+import { wizardProgress, wizardStepsForThickness } from "../src/features/materials/calibrationWizard.js";
 
 const SAMPLE_MATERIALS = {
   亚克力: {
@@ -419,7 +419,7 @@ test("B2 实验室功率 0–100% 与后端 S 值 (0–1000) 换算、S 值提�
 });
 
 test("校准矩阵列参数与行参数选重自动互换，材料参数面板未保存修改脏状态精准检测", async () => {
-  const { isCellEditorDirty, swapMatrixAxis } = await import("../src/materialLabState.js");
+  const { isCellEditorDirty, swapMatrixAxis } = await import("../src/features/materials/materialLabState.js");
   assert.deepEqual(swapMatrixAxis("power", "speed", "x", "speed"), { xAxis: "speed", yAxis: "power" });
   assert.deepEqual(swapMatrixAxis("power", "speed", "y", "power"), { xAxis: "speed", yAxis: "power" });
   assert.deepEqual(swapMatrixAxis("power", "speed", "x", "passes"), { xAxis: "passes", yAxis: "speed" });
@@ -444,7 +444,7 @@ test("校准矩阵列参数与行参数选重自动互换，材料参数面板�
 });
 
 test("校准矩阵生成前按当前连接目标有效行程估算宽高并拦截超限", async () => {
-  const { checkMatrixFitsWorkspace, estimateMatrixDimensionsMm } = await import("../src/materialLabState.js");
+  const { checkMatrixFitsWorkspace, estimateMatrixDimensionsMm } = await import("../src/features/materials/materialLabState.js");
 
   const fiveByFive = estimateMatrixDimensionsMm({ testType: "matrix", rows: 5, cols: 5, yAxis: "speed", speedMax: 2500, labels: true });
   assert.equal(checkMatrixFitsWorkspace(fiveByFive, { x_travel_mm: 100, y_travel_mm: 100 }).ok, true);
@@ -507,7 +507,7 @@ test("校准矩阵生成前按当前连接目标有效行程估算宽高并拦�
 });
 
 test("综合测试卡（r108 2b）：激光器类型选项与默认值、请求构造、尺寸估算、确认文案与一次性跳转意图", async () => {
-  const { checkMatrixFitsWorkspace, estimateMatrixDimensionsMm } = await import("../src/materialLabState.js");
+  const { checkMatrixFitsWorkspace, estimateMatrixDimensionsMm } = await import("../src/features/materials/materialLabState.js");
 
   // 1. 激光器类型选项与名册默认值
   assert.equal(DEFAULT_LASER_CLASS, "diode_low");

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPollRunner } from "./shared/lib/pollGuard.js";
-import { voiceApi } from "./voiceApi.js";
-import { voiceErrorText } from "./voiceState.js";
+import { createPollRunner } from "../../shared/lib/pollGuard.js";
+import { voiceApi } from "../../voiceApi.js";
+import { voiceErrorText } from "../../voiceState.js";
 import {
   CAMERA_AUTO_GAP_MS,
   CAMERA_AUTO_INTERVAL_MS,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { readAuthToken } from "./api/client.js";
+import { readAuthToken } from "../../api/client.js";
 
 /** 是否已完成局域网配对（侧栏与手机顶栏的配对入口共用）。 */
 export function useHasAuthToken() {

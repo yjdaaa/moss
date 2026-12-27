@@ -1,4 +1,4 @@
-import { requestVoiceGoto } from "./features/voice/voiceRoutes.js";
+import { requestVoiceGoto } from "./voiceRoutes.js";
 /**
  * NV19 / n50 无感记忆面板的纯逻辑（技术书 §15）：来源标签与范围显示。
  * 不依赖 React，便于单元测试。

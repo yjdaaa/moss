@@ -14,7 +14,7 @@ import {
   recentWorkflowToEditorState,
   resolveCellEditorValues,
   thicknessChipLabel,
-} from "../../materialLabState.js";
+} from "./materialLabState.js";
 import { notifyMaterialsUpdated } from "../../materialSelectState.js";
 
 /**

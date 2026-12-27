@@ -83,7 +83,7 @@ import {
   syncModelCatalogAndRefresh,
   updateModelCatalogAutoSync,
 } from "../src/aiRegistryStore.js";
-import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/drawAiGenerate.js";
+import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/features/draw/drawAiGenerate.js";
 
 /** 静态渲染点不了按钮，直接打开某家供应商的第二层。 */
 const atProvider = (id) => ({ initialView: { kind: "provider", id } });

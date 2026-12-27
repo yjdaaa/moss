@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { prepareRasterExportElements } from "../src/rasterInkElements.js";
+import { prepareRasterExportElements } from "../src/features/draw/rasterInkElements.js";
 
 const blackLine = {
   type: "freedraw",

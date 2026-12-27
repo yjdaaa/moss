@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { clearAndDispose } from "../threeDispose.js";
+import { clearAndDispose } from "../shared/lib/threeDispose.js";
 import { burnStyleFor } from "./stageVisuals.js";
 import { stagePalette } from "./stagePalette.js";
 

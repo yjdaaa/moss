@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { disposeObjectResources } from "../threeDispose.js";
+import { disposeObjectResources } from "../features/twin/threeDispose.js";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { Route, RotateCcw, Crosshair, Sun, Box, EyeOff, Eye } from "lucide-react";
@@ -24,7 +24,7 @@ import {
 import { applyStagePalette, paintFloorDisc, stagePalette } from "../twin/stagePalette.js";
 import { rebuildMachineScene } from "../twin/buildMachineScene.js";
 import { rebuildToolpathLines } from "../twin/buildToolpathLines.js";
-import { isDirectHardwarePose, resolvePoseAtProgress } from "../twinState.js";
+import { isDirectHardwarePose, resolvePoseAtProgress } from "../features/twin/twinState.js";
 
 function resetBurnCanvasToBase(burn, key) {
   if (!burn?.g2d || !burn.base) return;

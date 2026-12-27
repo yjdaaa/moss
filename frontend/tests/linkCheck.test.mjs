@@ -166,7 +166,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const { MaterialLabPage } = await server.ssrLoadModule("/src/pages/MaterialLabPage.jsx");
     const { LabMatrixGrid } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
-    const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/materialLabState.js");
+    const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
     const { resolveRoute } = await server.ssrLoadModule("/src/app/routes.js");
 

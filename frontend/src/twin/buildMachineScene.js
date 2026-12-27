@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { clearAndDispose } from "../threeDispose.js";
+import { clearAndDispose } from "../shared/lib/threeDispose.js";
 import {
   addMeshWithEdges,
   applyCoverVisibility,

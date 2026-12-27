@@ -28,7 +28,7 @@ import {
 } from "../machineProfileSync.js";
 import { defaultSerialPortHint } from "../shared/lib/platform.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
-import { describeMachinePeripherals } from "../twinState.js";
+import { describeMachinePeripherals } from "../features/twin/twinState.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";

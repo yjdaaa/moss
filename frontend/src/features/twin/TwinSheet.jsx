@@ -17,7 +17,7 @@ import {
   resolvePoseAtLine,
   resolvePoseAtProgress,
   resolveTwinHeadPose,
-} from "../../twinState.js";
+} from "./twinState.js";
 import { useTwinToolpath } from "./useTwinToolpath.js";
 import { useTwinPlayback, prefersReducedMotion } from "./useTwinPlayback.js";
 import { useTwinJobStream } from "./useTwinJobStream.js";

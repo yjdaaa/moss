@@ -1,7 +1,7 @@
 import React, { useMemo, useRef } from "react";
 import { Square } from "lucide-react";
-import { kerfFromMeasurement, overscanSuggestion } from "../../calibrationWizard.js";
-import { isSurfaceKey, thicknessChipLabel } from "../../materialLabState.js";
+import { kerfFromMeasurement, overscanSuggestion } from "./calibrationWizard.js";
+import { isSurfaceKey, thicknessChipLabel } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {

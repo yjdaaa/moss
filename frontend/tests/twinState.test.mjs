@@ -4,7 +4,7 @@ import { ssrLoadModule } from "./_viteSsr.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as twinMod from "../src/twinState.js";
+import * as twinMod from "../src/features/twin/twinState.js";
 import {
   parseGcodeWords,
   parseGcodeToolpath,
@@ -25,7 +25,7 @@ import {
   TWIN_MATERIAL_STORAGE_KEY,
   loadTwinMaterialConfig,
   saveTwinMaterialConfig,
-} from "../src/twinState.js";
+} from "../src/features/twin/twinState.js";
 
 test("parseGcodeWords 忽略注释与系统指令并提取模态参数", () => {
   assert.deepEqual(parseGcodeWords("; header comment"), []);

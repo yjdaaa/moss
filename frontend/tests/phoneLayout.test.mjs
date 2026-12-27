@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { resolvePhoneLayout } from "../src/shared/lib/phoneLayout.js";
-import { DRAW_PAN_HINT_TOUCH, drawToolHint } from "../src/drawToolHints.js";
+import { DRAW_PAN_HINT_TOUCH, drawToolHint } from "../src/features/draw/drawToolHints.js";
 import { announceEstopPressed, estopPressCount, onEstopPressed } from "../src/estopBus.js";
 
 test("手机布局只有一处判断：触屏加尺寸，横屏手机跨过 900 宽也算手机", () => {

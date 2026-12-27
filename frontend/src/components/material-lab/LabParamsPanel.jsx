@@ -1,7 +1,7 @@
 import React from "react";
 import { RotateCcw, Save, Settings2, Trash2 } from "lucide-react";
 import { buildMaterialDualRows } from "../../machineMaterials.js";
-import { LIBRARY_NOT_READY_REASON, formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../../materialLabState.js";
+import { LIBRARY_NOT_READY_REASON, formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../../features/materials/materialLabState.js";
 import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";

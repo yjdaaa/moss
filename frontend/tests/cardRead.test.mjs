@@ -23,7 +23,7 @@ import {
   normalizeCalibrationSummaries,
   resolveEffectiveRecommendations,
   summarizeCardSaveOutcome,
-} from "../src/cardRead.js";
+} from "../src/features/materials/cardRead.js";
 
 const FRONTEND_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -669,7 +669,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     // 4) 安全守卫：拍照读卡组件与 hook 绝不调用发送或生成接口、不把照片参数同步进通用库
     const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
     const cardReadHookSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useCardReading.js"), "utf8");
-    const cardReadLogicSrc = readFileSync(path.join(FRONTEND_ROOT, "src/cardRead.js"), "utf8");
+    const cardReadLogicSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/cardRead.js"), "utf8");
     for (const [label, src] of [["CardReadCard", cardReadSrc], ["useCardReading", cardReadHookSrc]]) {
       assert.doesNotMatch(src, /\/api\/material-lab\/(?:send|preview)/, `${label} 不得直接生成或发送出光`);
       assert.doesNotMatch(src, /\/api\/workflow/, `${label} 不得直接调用工作流发送`);

@@ -8,7 +8,7 @@ import {
   isSurfaceKey,
   resolveCellEditorValues,
   thicknessChipLabel,
-} from "../../materialLabState.js";
+} from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { notifyMaterialsUpdated } from "../../materialSelectState.js";
 import {

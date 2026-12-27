@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewText, fetchTwinBundle } from "../../api/client.js";
 import { decodeTwinBundle } from "../../twin/twinBundle.js";
 import { parseGcodeAsync } from "../../twin/gcodeWorkerClient.js";
-import { hasToolpathGeometry, parseGcodeToolpath } from "../../twinState.js";
+import { hasToolpathGeometry, parseGcodeToolpath } from "./twinState.js";
 
 /** 文本回退解析体积上限：避免极大 G-code 在浏览器里撑爆内存。 */
 export const MAX_TWIN_GCODE_TEXT_BYTES = 32 * 1024 * 1024;

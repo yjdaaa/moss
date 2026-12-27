@@ -19,7 +19,7 @@ import {
   resolveDrawLayersMembership,
   resolveLayerRecommendation,
   validateLayerParams,
-} from "../../drawLayers.js";
+} from "./drawLayers.js";
 import {
   TIME_CALIBRATION_CHANGED_EVENT,
   fillResultNote,

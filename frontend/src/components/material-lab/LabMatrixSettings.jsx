@@ -8,7 +8,7 @@ import {
   swapMatrixAxis,
   testTypeOptionsForMode,
   thicknessChipLabel,
-} from "../../materialLabState.js";
+} from "../../features/materials/materialLabState.js";
 import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";
 

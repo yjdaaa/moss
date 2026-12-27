@@ -1535,7 +1535,7 @@ test("n61 wake word drafts are checked before saving", async () => {
 });
 
 test("2026-11-23 唤醒词显示文字转拼音：按词组判断多音字，MOSS 读莫斯", async () => {
-  const { wakeTextToPinyin } = await import("../src/wakePinyin.js");
+  const { wakeTextToPinyin } = await import("../src/features/voice/wakePinyin.js");
   const { WAKE_WORD_PRESETS } = await import("../src/voiceState.js");
   for (const preset of WAKE_WORD_PRESETS) assert.equal(wakeTextToPinyin(preset.text), preset.command, preset.text);
   assert.equal(wakeTextToPinyin("你好小智"), "ni hao xiao zhi");
@@ -1550,7 +1550,7 @@ test("2026-11-23 唤醒词显示文字转拼音：按词组判断多音字，MOS
 
 test("2026-11-23 改显示文字时拼音自动跟随，手动改过的拼音不覆盖", async () => {
   const { applyWakeText, normalizeWakeCommand } = await import("../src/voiceState.js");
-  const { wakeTextToPinyin } = await import("../src/wakePinyin.js");
+  const { wakeTextToPinyin } = await import("../src/features/voice/wakePinyin.js");
   const base = { text: "你好小智", command: "ni hao xiao zhi", threshold: 0.2 };
   assert.deepEqual(applyWakeText(base, "你好小乐", wakeTextToPinyin), { ...base, text: "你好小乐", command: "ni hao xiao le" });
   assert.equal(applyWakeText({ ...base, command: " Ni  hao xiao ZHI " }, "嘿小智", wakeTextToPinyin).command, "hei xiao zhi", "大小写与空格不同也算自动生成的");

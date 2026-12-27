@@ -13,7 +13,7 @@ import {
   shouldPollVoiceSessions,
   voiceDockView,
   writeVoiceDockCollapsed,
-} from "../voiceDockState.js";
+} from "../features/voice/voiceDockState.js";
 
 /**
  * 全局“小智 · 雕刻同步”悬浮小窗（2026-11-16 用户要求）：挂在 App 级，任何页面都能看到小智此刻在听 / 想 / 说、

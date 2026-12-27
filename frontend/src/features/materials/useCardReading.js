@@ -17,7 +17,7 @@ import {
   normalizeCalibrationSummaries,
   resolveEffectiveRecommendations,
   summarizeCardSaveOutcome,
-} from "../../cardRead.js";
+} from "./cardRead.js";
 import {
   backendTargetMatchesLocal,
   connectionTargetKey,

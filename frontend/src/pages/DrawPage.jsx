@@ -9,7 +9,7 @@ import {
   DRAW_SCENE_KEY,
   parseDrawScene,
   readStored,
-} from "../drawScenePersist.js";
+} from "../features/draw/drawScenePersist.js";
 import { summaryAllowsConfirmSend } from "../jobSummaryView.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
@@ -32,7 +32,7 @@ import { useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { useDrawScenePersistence } from "../components/draw/useDrawScenePersistence.js";
 import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
-import { effectiveDrawAiRasterPxPerMm } from "../drawAiGenerate.js";
+import { effectiveDrawAiRasterPxPerMm } from "../features/draw/drawAiGenerate.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
 import { useDrawStatus } from "../features/draw/useDrawStatus.js";
 import { useDrawForm } from "../features/draw/useDrawForm.js";
@@ -53,7 +53,7 @@ import {
   resolveDrawLayersMembership,
   resolveEngraveLayerVectorStyle,
   resolveLayerAssignmentButtons,
-} from "../drawLayers.js";
+} from "../features/draw/drawLayers.js";
 import {
   selectedElementIds,
   computeSceneRevision,

@@ -345,7 +345,7 @@ test("r48 对刀起点：后端一个值，工作台读写、默认木牌中心�
 test("r49 画板：画布与上次预览本机保存、切页面常驻、发送卡只显示一条最该看的提示", async () => {
   const {
     serializeDrawScene, parseDrawScene, serializeLastPreview, parseLastPreview, MAX_FILES_CHARS,
-  } = await import("../src/drawScenePersist.js");
+  } = await import("../src/features/draw/drawScenePersist.js");
   const elements = [
     { id: "a", type: "rectangle", version: 2, versionNonce: 7, fileId: null },
     { id: "b", type: "image", version: 1, versionNonce: 3, fileId: "f1" },

@@ -16,7 +16,7 @@ import {
   voicePhase,
   voiceSectionAvailable,
   writeVoiceDockCollapsed,
-} from "../src/voiceDockState.js";
+} from "../src/features/voice/voiceDockState.js";
 
 const builtinOnline = { mode: "builtin", device_sessions: 1, phase: "idle", level: 0 };
 

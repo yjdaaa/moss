@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import { showConfirm } from "../appDialog.js";
-import { cameraDevicesView } from "../cameraState.js";
+import { cameraDevicesView } from "../features/camera/cameraState.js";
 import { voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import {

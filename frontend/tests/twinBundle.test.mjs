@@ -23,9 +23,9 @@ import {
   resolvePoseAtProgress,
   resolveTwinLayerStatus,
   toolpathStepCount,
-} from "../src/twinState.js";
+} from "../src/features/twin/twinState.js";
 import { rebuildToolpathLines } from "../src/twin/buildToolpathLines.js";
-import { clearAndDispose } from "../src/threeDispose.js";
+import { clearAndDispose } from "../src/features/twin/threeDispose.js";
 
 function buildRasterMtpbBuffer({ width, height, encoding = MTPB_MASK_1BIT, powerRatio = 0.6 }) {
   const rowCount = height;

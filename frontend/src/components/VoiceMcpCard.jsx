@@ -4,7 +4,7 @@ import { voiceApi } from "../voiceApi.js";
 import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../voiceState.js";
 import { showConfirm } from "../appDialog.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
-import { MCP_POLICIES, mcpForm, mcpFormError, mcpSavePayload, mcpConfirmation, mcpConnectionText } from "../voiceMcpState.js";
+import { MCP_POLICIES, mcpForm, mcpFormError, mcpSavePayload, mcpConfirmation, mcpConnectionText } from "../features/voice/voiceMcpState.js";
 
 const time = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false }) : "未调用";
 const AUDIT = { external_mcp_config_changed: "配置更新", external_tool_requested: "开始调用", external_tool_completed: "调用返回", external_tool_denied: "调用被拒绝", approval_created: "生成审批", approval_approved: "已批准", approval_executed: "消费授权", approval_expired: "审批已过期", approval_rejected: "已拒绝", approval_failed: "执行未完成" };

@@ -12,14 +12,14 @@ import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { CalibrationWizard } from "../components/CalibrationWizard.jsx";
-import { readWizardState, writeWizardState } from "../calibrationWizard.js";
+import { readWizardState, writeWizardState } from "../features/materials/calibrationWizard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
   LIBRARY_NOT_READY_REASON,
   isSurfaceKey,
   resolveMaterialLabSelection,
   resolveMatrixModeParams,
-} from "../materialLabState.js";
+} from "../features/materials/materialLabState.js";
 import { readLocalSafe, writeLocalSafe } from "../components/material-lab/labStorage.js";
 import { LabLibraryPanel } from "../components/material-lab/LabLibraryPanel.jsx";
 import { LabParamsPanel } from "../components/material-lab/LabParamsPanel.jsx";

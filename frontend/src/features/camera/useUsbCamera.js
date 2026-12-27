@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isTauriHost } from "./authSession.js";
+import { isTauriHost } from "../../authSession.js";
 import {
   CAMERA_WINDOW_HIDDEN_EVENT,
   DEFAULT_USB_CAMERA_PREFS,

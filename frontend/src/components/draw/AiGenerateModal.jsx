@@ -10,7 +10,7 @@ import {
   drawAiBitmapSizeMm,
   drawAiPreset,
   drawAiReadiness,
-} from "../../drawAiGenerate.js";
+} from "../../features/draw/drawAiGenerate.js";
 import { useDrawAiGenerate } from "../../features/draw/useDrawAiGenerate.js";
 import { isTopmostModalBackdrop } from "../AppDialog.jsx";
 import { useModalFocusTrap } from "../useModalFocusTrap.js";

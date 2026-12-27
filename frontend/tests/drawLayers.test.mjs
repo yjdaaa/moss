@@ -9,7 +9,7 @@ import {
   resolveAirAssistCapability,
   syncHardwareMachineFeatures,
 } from "../src/deviceConnection.js";
-import * as drawLayersMod from "../src/drawLayers.js";
+import * as drawLayersMod from "../src/features/draw/drawLayers.js";
 import {
   DRAW_LAYER_KINDS,
   UNASSIGNED_ELEMENTS_NOTICE,
@@ -28,9 +28,9 @@ import {
   resolveDrawLayersMembership,
   resolveLayerAssignmentButtons,
   validateLayerParams,
-} from "../src/drawLayers.js";
+} from "../src/features/draw/drawLayers.js";
 import { DEFAULT_FILL_SETTINGS, applyMaterialLayer } from "../src/fillOptions.js";
-import { parseDrawScene, serializeDrawScene } from "../src/drawScenePersist.js";
+import { parseDrawScene, serializeDrawScene } from "../src/features/draw/drawScenePersist.js";
 import { DRY_RUN_CONFIRM_MESSAGE } from "../src/laserBenchPrompt.js";
 
 function memoryStorage() {
@@ -659,7 +659,7 @@ test("A2-3：多图层签名纳入各层推荐线距 pixelSizeMm", () => {
 });
 
 test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜底 80/400，手改图层可标已手动改并恢复推荐值", async () => {
-  const layersMod = await import("../src/drawLayers.js");
+  const layersMod = await import("../src/features/draw/drawLayers.js");
   assert.equal(typeof layersMod.hasLayerManualOverride, "function");
   assert.equal(typeof layersMod.resetDrawLayerParams, "function");
 

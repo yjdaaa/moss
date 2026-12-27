@@ -3,12 +3,12 @@
  * 不依赖 React，供页面与单元测试共用。
  */
 
-import { isLaunchResultUnsure } from "./approvalJobMonitor.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
+import { isLaunchResultUnsure } from "../../approvalJobMonitor.js";
+import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approvalState.js";
 import { wizardPatternMatchesSelection } from "./calibrationWizard.js";
-import { formatDryRunConfirmNotice } from "./laserBenchPrompt.js";
-import { findRegisteredMachine } from "./linkCheck.js";
-import { thicknessesEqual } from "./materialSelectState.js";
+import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
+import { findRegisteredMachine } from "../../linkCheck.js";
+import { thicknessesEqual } from "../../materialSelectState.js";
 
 /** 材料库还没成功读到时，新建 / 导入 / 保存按钮的禁用原因。 */
 export const LIBRARY_NOT_READY_REASON = "材料库还没读到，先点「重试」读取成功后再改，避免盖掉已有参数";

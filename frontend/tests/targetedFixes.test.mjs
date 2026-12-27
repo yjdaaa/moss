@@ -17,7 +17,7 @@ import {
   buildMatrixConfirmPrompt,
   buildMatrixSendRequest,
   matrixSendOutcome,
-} from "../src/materialLabState.js";
+} from "../src/features/materials/materialLabState.js";
 import {
   beginOwnedUpload,
   runExclusive,

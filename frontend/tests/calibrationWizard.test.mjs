@@ -25,8 +25,8 @@ import {
   wizardProgress,
   writeWizardFold,
   writeWizardState,
-} from "../src/calibrationWizard.js";
-import { wizardPatternLine } from "../src/materialLabState.js";
+} from "../src/features/materials/calibrationWizard.js";
+import { wizardPatternLine } from "../src/features/materials/materialLabState.js";
 
 function memoryStorage() {
   const map = new Map();

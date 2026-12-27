@@ -11,7 +11,7 @@ import {
   takePendingDrawScene,
   shouldApplyRestoredPreview,
   shouldPersistLastPreview,
-} from "../src/drawScenePersist.js";
+} from "../src/features/draw/drawScenePersist.js";
 import {
   drawReferenceSkeleton,
   isDrawReferenceElement,

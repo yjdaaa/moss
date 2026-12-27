@@ -11,7 +11,7 @@ import {
   PROCESS_TRACE_CONFIRM,
   dispatchProcessTraceChanged,
   processTraceSummary,
-} from "../processTrace.js";
+} from "../features/voice/processTrace.js";
 
 /**
  * 偏好设置 → “完整过程记录”（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）。2026-12-04（n213）起默认开启；关着时 MOSS

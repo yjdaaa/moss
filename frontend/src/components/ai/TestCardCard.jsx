@@ -14,7 +14,7 @@ import {
   defaultLaserClassForMachine,
   normalizeLaserClass,
   requestMaterialLabIntent,
-} from "../../materialLabState.js";
+} from "../../features/materials/materialLabState.js";
 import { useDeviceConnection } from "../../useDeviceConnection.js";
 
 /**

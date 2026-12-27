@@ -14,7 +14,7 @@ import { linkCheckTarget } from "./linkCheck.js";
 import { formatParamSourceLabel } from "./machineMaterials.js";
 import { normalizeNumericThickness } from "./materialSelectState.js";
 import { intervalScaleValue } from "./qualityPresets.js";
-import { parseGrblStatusReport } from "./twinState.js";
+import { parseGrblStatusReport } from "./features/twin/twinState.js";
 
 export const MANUAL_LIMITS = {
   power: { min: 1, max: 100 },

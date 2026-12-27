@@ -7,10 +7,10 @@
  * 3. 小智自动刷新为串行节拍（上一帧未回传前绝不叠发第二帧），且设备处于拾音/思考/播报时自动让路。
  */
 
+export { CAMERA_WINDOW_HIDDEN_EVENT } from "../../shared/lib/windowHidden.js";
 export const CAMERA_SOURCE_USB = "usb";
 export const CAMERA_SOURCE_MJPEG = "mjpeg";
 export const CAMERA_SOURCE_XIAOZHI = "xiaozhi";
-export const CAMERA_WINDOW_HIDDEN_EVENT = "moss:window-hidden";
 export const MJPEG_MAX_FRAME_BYTES = 2 * 1024 * 1024;
 export const USB_CAMERA_PREFS_KEY = "moss_camera_usb_prefs_v1";
 export const CAMERA_VIEW_PREFS_V2_KEY = "moss_camera_view_prefs_v2";

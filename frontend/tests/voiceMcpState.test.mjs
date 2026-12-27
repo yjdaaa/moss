@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mcpForm,mcpFormError,mcpSavePayload,mcpConfirmation,mcpConnectionText} from '../src/voiceMcpState.js';
+import {mcpForm,mcpFormError,mcpSavePayload,mcpConfirmation,mcpConnectionText} from '../src/features/voice/voiceMcpState.js';
 import {approvalCheckText,approvalErrorText,kindLabel} from '../src/approvalState.js';
 
 test('NV9 默认服务停用；凭据不会回填，密码只进入独立 secrets 字段',()=>{

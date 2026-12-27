@@ -11,7 +11,7 @@ import {
   startJobPolling,
   watchApprovedLaunch,
 } from "../../approvalJobMonitor.js";
-import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "../../calibrationWizard.js";
+import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "./calibrationWizard.js";
 import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../confirmSend.js";
 import { useLabMatrixState } from "../../components/material-lab/useLabMatrixState.js";
 import {
@@ -43,7 +43,7 @@ import {
   resolveMatrixModeParams,
   takeMaterialLabIntent,
   wizardPatternContextSignature,
-} from "../../materialLabState.js";
+} from "./materialLabState.js";
 import { notifyMaterialsUpdated } from "../../materialSelectState.js";
 import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";

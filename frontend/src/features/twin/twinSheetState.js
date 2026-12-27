@@ -3,7 +3,7 @@
 // - 用同一套无特判数学公式支持左下角起点和正中间（含负坐标）起点，确保图案完整居中落在木板上；
 // - 实时雕刻进度读不到时明确标为未知，绝不拿旧数字冒充实时。
 
-import { YISU_V1_PROFILE } from "../../twinState.js";
+import { YISU_V1_PROFILE } from "./twinState.js";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 
 function clamp(v, min, max) {

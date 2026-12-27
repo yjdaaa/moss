@@ -8,7 +8,7 @@ import {
   SCAN_MATERIAL_SETTING_KEYS,
   fillPanelShowsScan,
   resolveEngraveLayerVectorStyle,
-} from "../../drawLayers.js";
+} from "./drawLayers.js";
 import { fillSettingsSummary, materialLayerHint } from "../../fillOptions.js";
 import { formatParamSourceLabel } from "../../machineMaterials.js";
 import { findMaterialOption } from "../../materialSelectState.js";

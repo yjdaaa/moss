@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { computeStepTargetProgress } from "../../twinState.js";
+import { computeStepTargetProgress } from "./twinState.js";
 
 /** 读取系统“减少动态效果”偏好（安全兼容无 matchMedia 环境）。 */
 export function prefersReducedMotion(win = typeof window !== "undefined" ? window : null) {

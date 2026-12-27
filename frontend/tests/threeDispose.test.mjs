@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { clearAndDispose, disposeObjectResources } from "../src/threeDispose.js";
+import { clearAndDispose, disposeObjectResources } from "../src/features/twin/threeDispose.js";
 
 function resource(name, log) {
   return { name, dispose: () => log.push(name) };

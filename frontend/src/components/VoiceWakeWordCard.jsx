@@ -42,7 +42,7 @@ export function useWakeWord(deviceId) {
   }, []);
   useEffect(() => {
     let live = true;
-    import("../wakePinyin.js").then((mod) => { if (live) setToPinyin(() => mod.wakeTextToPinyin); }).catch(() => {});
+    import("../features/voice/wakePinyin.js").then((mod) => { if (live) setToPinyin(() => mod.wakeTextToPinyin); }).catch(() => {});
     return () => { live = false; };
   }, []);
   // 已保存的是预设与官方“你好小智”之外的自定义词时，默认就展开“高级”，免得看不到正在应用的是什么

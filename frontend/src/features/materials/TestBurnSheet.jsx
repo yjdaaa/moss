@@ -13,7 +13,7 @@ import {
   powerScaleToPercent,
   swapMatrixAxis,
   thicknessChipLabel,
-} from "../../materialLabState.js";
+} from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {

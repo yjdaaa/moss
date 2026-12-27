@@ -1,7 +1,7 @@
 import { fitDrawContent } from "./fitDrawContent.js";
 import { convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import { showConfirm } from "../../appDialog.js";
-import { assignUnlayeredToDefaultLayers } from "../../drawAiEdit.js";
+import { assignUnlayeredToDefaultLayers } from "./drawAiEdit.js";
 import {
   DRAW_AI_LAYER_LABELS,
   canvasSizeFromMm,
@@ -9,9 +9,9 @@ import {
   drawAiPlacementOrigin,
   drawAiPreset,
   planDrawAiLayerAssignment,
-} from "../../drawAiGenerate.js";
+} from "./drawAiGenerate.js";
 import { hasSceneImageElements } from "../../drawConnection.js";
-import { assignElementsToDrawLayer, resolveDrawLayersMembership } from "../../drawLayers.js";
+import { assignElementsToDrawLayer, resolveDrawLayersMembership } from "./drawLayers.js";
 import { extractSvgVectors } from "../../svgImport.js";
 
 /**

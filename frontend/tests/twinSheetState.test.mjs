@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseGcodeToolpath } from "../src/twinState.js";
+import { parseGcodeToolpath } from "../src/features/twin/twinState.js";
 import {
   detectToolpathOriginKind,
   formatTwinClock,

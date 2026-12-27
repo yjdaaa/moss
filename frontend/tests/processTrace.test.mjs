@@ -4,7 +4,7 @@ import {
   PROCESS_TRACE_CONFIRM,
   formatTraceBytes,
   processTraceSummary,
-} from "../src/processTrace.js";
+} from "../src/features/voice/processTrace.js";
 
 test("完整过程记录：占用显示与状态行", () => {
   assert.equal(formatTraceBytes(0), "0 B");

@@ -1,4 +1,7 @@
 /** 完整过程记录（n105 / r55；2026-12-04 n213 起默认开）设置页的纯逻辑与文案。 */
+import { formatTraceBytes } from "../../shared/lib/formatBytes.js";
+
+export { formatTraceBytes };
 
 /** 偏好设置或对话记录页修改过程记录开关 / 目录 / 清空后派发的同步事件名。 */
 export const PROCESS_TRACE_CHANGED_EVENT = "moss:process-trace-changed";
@@ -11,20 +14,6 @@ export function dispatchProcessTraceChanged(detail = {}) {
   } catch {
     // 非浏览器环境忽略
   }
-}
-
-/** 字节数 → “12.3 MB”这类短文本。 */
-export function formatTraceBytes(bytes) {
-  const value = Number(bytes) || 0;
-  if (value < 1024) return `${value} B`;
-  const units = ["KB", "MB", "GB"];
-  let size = value / 1024;
-  let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024;
-    unit += 1;
-  }
-  return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
 /** 保留规则文案：`retention_days` 为 0 表示永久（保留时长在语音中心“对话记录与排障”里统一选）。 */

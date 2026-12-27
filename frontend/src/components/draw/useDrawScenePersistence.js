@@ -23,7 +23,7 @@ import {
   snapshotDrawScene,
   takePendingDrawScene,
   writeStored,
-} from "../../drawScenePersist.js";
+} from "../../features/draw/drawScenePersist.js";
 import {
   DRAW_BACKEND_CONFIG_KEYS,
   hasSceneImageElements,
@@ -33,7 +33,7 @@ import {
 import {
   normalizeDrawLayersState,
   pruneDeletedLayerElements,
-} from "../../drawLayers.js";
+} from "../../features/draw/drawLayers.js";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyPreviewFingerprintSuccess,

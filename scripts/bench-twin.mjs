@@ -9,7 +9,7 @@ import { performance } from "node:perf_hooks";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const threeUrl = pathToFileURL(resolve(REPO_ROOT, "frontend/node_modules/three/build/three.module.js")).href;
-const twinStateUrl = pathToFileURL(resolve(REPO_ROOT, "frontend/src/twinState.js")).href;
+const twinStateUrl = pathToFileURL(resolve(REPO_ROOT, "frontend/src/features/twin/twinState.js")).href;
 const bundleUrl = pathToFileURL(resolve(REPO_ROOT, "frontend/src/twin/twinBundle.js")).href;
 const linesUrl = pathToFileURL(resolve(REPO_ROOT, "frontend/src/twin/buildToolpathLines.js")).href;
 

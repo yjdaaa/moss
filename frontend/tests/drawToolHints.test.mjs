@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DRAW_PAN_HINT, drawToolHint } from "../src/drawToolHints.js";
+import { DRAW_PAN_HINT, drawToolHint } from "../src/features/draw/drawToolHints.js";
 
 const tool = (type, extra = {}) => ({ activeTool: { type }, selectedElementIds: {}, ...extra });
 

@@ -371,7 +371,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
 test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值、聚焦不吞远端同步、点射/走边框空跑回执", async () => {
   const promptMod = await import("../src/laserBenchPrompt.js");
   const { workbenchConfirmSendPrompt } = await import("../src/workbenchParams.js");
-  const { buildMatrixConfirmPrompt } = await import("../src/materialLabState.js");
+  const { buildMatrixConfirmPrompt } = await import("../src/features/materials/materialLabState.js");
 
   assert.equal(typeof promptMod.effectiveDryRunFeed, "function");
   assert.equal(typeof promptMod.formatDryRunConfirmNotice, "function");

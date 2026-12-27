@@ -48,7 +48,7 @@ import {
   canResetTwinToDemo,
   loadTwinMaterialConfig,
   saveTwinMaterialConfig,
-} from "../twinState.js";
+} from "../features/twin/twinState.js";
 import { recordControllerOverride } from "../workbenchParams.js";
 import { normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";

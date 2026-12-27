@@ -12,7 +12,7 @@ import {
   drawAiErrorMessage,
   drawAiPreset,
   drawAiReadiness,
-} from "../../drawAiGenerate.js";
+} from "./drawAiGenerate.js";
 import { extractSvgVectors, svgDataUrl } from "../../svgImport.js";
 
 let resultSeq = 0;

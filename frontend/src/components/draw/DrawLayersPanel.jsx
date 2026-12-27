@@ -7,7 +7,7 @@ import {
   resolveAirAssistToggleView,
   resolveLayerRecommendation,
   validateLayerParams,
-} from "../../drawLayers.js";
+} from "../../features/draw/drawLayers.js";
 import { Button, CardBlock, Disclosure, Field, LinkButton, Row, Switch } from "../../ui/index.js";
 import { MANUAL_LIMITS } from "../../workbenchParams.js";
 

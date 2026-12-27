@@ -28,7 +28,7 @@ import {
   vectorExportScale,
   isTransformedBitmap,
   assignUnlayeredToDefaultLayers,
-} from "../src/drawAiEdit.js";
+} from "../src/features/draw/drawAiEdit.js";
 
 const rect = (id, extra = {}) => ({ id, type: "rectangle", x: 0, y: 0, width: 40, height: 20, strokeWidth: 2, ...extra });
 const bitmap = (id, extra = {}) => ({ id, type: "image", fileId: `f-${id}`, x: 10, y: 20, width: 200, height: 100, ...extra });
@@ -234,7 +234,7 @@ test("switching to layered mode puts every existing shape into its default layer
 test("G3：表面通用材料时浮条禁用“加切割外框”并说明原因，runCutFrame 不改动现有分层", async () => {
   const fs = await import("node:fs");
   const path = (await import("node:path")).default;
-  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
+  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/features/draw/drawLayers.js");
 
   const selBmp = resolveDrawAiSelection([bitmap("bmp")], ["bmp"], { surfaceOnlyMaterial: true });
   assert.equal(selBmp.actions.cut_frame, SURFACE_CUT_DISABLED_REASON, "表面通用材料时位图必须禁用加切割外框并复用标准原因");

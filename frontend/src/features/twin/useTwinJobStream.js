@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { openTwinEventStream, postJson } from "../../api/client.js";
 import { readUnifiedConnection } from "../../deviceConnection.js";
 import { TERMINAL_STATUSES } from "../../state/statusNormalize.js";
-import { parseGrblStatusReport, resolveTwinChannelSyncState } from "../../twinState.js";
+import { parseGrblStatusReport, resolveTwinChannelSyncState } from "./twinState.js";
 import { recordControllerOverride } from "../../workbenchParams.js";
 
 /**

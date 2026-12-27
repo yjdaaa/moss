@@ -17,10 +17,10 @@ import {
   stripTemporaryDrawReferences,
   takeDrawReference,
 } from "../../drawReference.js";
-import { computeDrawElementsBounds, needsDrawImageFrame, serializeDrawLayersState } from "../../drawLayers.js";
+import { computeDrawElementsBounds, needsDrawImageFrame, serializeDrawLayersState } from "../../features/draw/drawLayers.js";
 import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
-import { getLaserExportDimensions } from "../../laserExportDimensions.js";
-import { prepareRasterExportElements } from "../../rasterInkElements.js";
+import { getLaserExportDimensions } from "../../features/draw/laserExportDimensions.js";
+import { prepareRasterExportElements } from "../../features/draw/rasterInkElements.js";
 import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
 import {
   DRAW_VECTOR_EVENT,

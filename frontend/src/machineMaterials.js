@@ -5,7 +5,7 @@
  * 保持零 React 依赖，供材料实验室、工作台、弹窗与单元测试共用。
  */
 
-import { isSurfaceKey, powerScaleToPercent } from "./materialLabState.js";
+import { isSurfaceKey, powerScaleToPercent } from "./features/materials/materialLabState.js";
 import { thicknessesEqual } from "./materialSelectState.js";
 
 export const MACHINE_MATERIAL_MODES = [

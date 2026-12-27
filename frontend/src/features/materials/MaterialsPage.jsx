@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Folder, Layers, Plus, SlidersHorizontal } from "lucide-react";
-import { LIBRARY_NOT_READY_REASON } from "../../materialLabState.js";
+import { LIBRARY_NOT_READY_REASON } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import {
   Button,

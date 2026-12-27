@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { percentToPowerScale, powerScaleToPercent } from "../../materialLabState.js";
+import { percentToPowerScale, powerScaleToPercent } from "../../features/materials/materialLabState.js";
 
 /**
  * 材料实验室 0–100% 功率输入框：

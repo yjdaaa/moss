@@ -3,7 +3,7 @@
  */
 
 import { buildMaterialDualRows, findMachineMaterialEntry, MACHINE_MATERIAL_MODES } from "../../machineMaterials.js";
-import { isSurfaceKey, powerScaleToPercent } from "../../materialLabState.js";
+import { isSurfaceKey, powerScaleToPercent } from "./materialLabState.js";
 
 /** 材料详情四行用途定义（顺序严格对齐原型：描边、涂满、照片、切断）。 */
 export const MATERIAL_PURPOSE_LIST = Object.freeze([

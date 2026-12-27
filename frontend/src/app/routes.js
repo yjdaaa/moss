@@ -1,5 +1,5 @@
 import { isReadOnlyReferenceClient } from "../authSession.js";
-import { cameraPageAvailable } from "../cameraState.js";
+import { cameraPageAvailable } from "../features/camera/cameraState.js";
 
 /** 新外壳顶层页签表（按 shell.md 3.1）。 */
 export const TABS = Object.freeze([

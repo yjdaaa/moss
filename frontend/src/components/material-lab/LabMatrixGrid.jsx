@@ -5,7 +5,7 @@ import {
   cellAxisText,
   formatTestCardPreviewSummary,
   powerScaleToPercent,
-} from "../../materialLabState.js";
+} from "../../features/materials/materialLabState.js";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 
 const TEST_AXIS_LABELS = Object.fromEntries(TEST_AXIS_OPTIONS.map((a) => [a.id, `${a.label} ${a.unit}`]));

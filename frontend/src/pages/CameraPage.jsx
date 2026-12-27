@@ -37,12 +37,12 @@ import {
   exportBlobFramePng,
   exportImageFramePng,
   exportVideoFramePng,
-} from "../cameraFrame.js";
-import { useUsbCamera } from "../useUsbCamera.js";
-import { useMjpegCamera } from "../useMjpegCamera.js";
-import { useVoiceCameraAccess } from "../useVoiceCameraAccess.js";
-import { useVoiceUsbWatch } from "../useVoiceUsbWatch.js";
-import { useXiaozhiCapture } from "../useXiaozhiCapture.js";
+} from "../features/camera/cameraFrame.js";
+import { useUsbCamera } from "../features/camera/useUsbCamera.js";
+import { useMjpegCamera } from "../features/camera/useMjpegCamera.js";
+import { useVoiceCameraAccess } from "../features/camera/useVoiceCameraAccess.js";
+import { useVoiceUsbWatch } from "../features/camera/useVoiceUsbWatch.js";
+import { useXiaozhiCapture } from "../features/camera/useXiaozhiCapture.js";
 import { VoiceCameraPreferences, VoiceCameraSwitch } from "../components/VoiceCameraAccess.jsx";
 import {
   CAMERA_SOURCE_MJPEG,
@@ -60,7 +60,7 @@ import {
   mjpegCapabilitiesView,
   normalizeSourceViewPrefs,
   resolveInitialCameraSource,
-} from "../cameraState.js";
+} from "../features/camera/cameraState.js";
 
 const LEGACY_VIEW_PREFS_KEY = "moss_camera_view_prefs";
 const SOURCE_PREF_KEY = "moss_camera_source_v1";

@@ -32,7 +32,7 @@ import { ProcessTraceSection } from "../../components/ProcessTraceSection.jsx";
 import { shouldShowExportSettings } from "../../shared/lib/exportSettings.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { trayActionCopy } from "../../shared/lib/platform.js";
-import { useHasAuthToken } from "../../useHasAuthToken.js";
+import { useHasAuthToken } from "./useHasAuthToken.js";
 import { preferencesShowJev } from "../../voiceState.js";
 import { useVoiceLeaveGuard } from "../voice/voiceLeave.js";
 import {

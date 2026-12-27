@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { loadTwinToolpathSource, TWIN_TOOLPATH_ERRORS } from "../src/features/twin/useTwinToolpath.js";
 import { prefersReducedMotion } from "../src/features/twin/useTwinPlayback.js";
 import { startTwinJobStreamSubscription } from "../src/features/twin/useTwinJobStream.js";
-import { isDirectHardwarePose, resolveTwinHeadPose } from "../src/twinState.js";
+import { isDirectHardwarePose, resolveTwinHeadPose } from "../src/features/twin/twinState.js";
 
 const SIMPLE_GCODE = [
   "G21 G90",

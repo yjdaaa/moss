@@ -2,7 +2,7 @@
  * 语音对话记录的长期保存（2026-12-04 n213）：保留时长档位、占用与统计文案、导出（JSON / Markdown）、
  * 危险操作确认文案，以及“实时状态切片 + 后端分页”合并用的纯函数。组件 `LiveDebugTraces.jsx` 只管渲染与调用。
  */
-import { formatTraceBytes } from "../processTrace.js";
+import { formatTraceBytes } from "../shared/lib/formatBytes.js";
 
 /** 保留时长档位：`days` 为 0 表示永久（与 `settings.json` 的 `history_retention_days` 一致）。 */
 export const CHAT_LOG_RETENTION_OPTIONS = [

@@ -35,7 +35,7 @@ import {
   parseGcodeToolpath,
   resolvePoseAtLine,
   resolveTwinLayerStatus,
-} from "../src/twinState.js";
+} from "../src/features/twin/twinState.js";
 import {
   workbenchConfirmSendPrompt,
   workbenchPreviewWarnings,

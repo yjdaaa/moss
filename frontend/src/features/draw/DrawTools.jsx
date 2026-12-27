@@ -7,7 +7,7 @@ import {
   Redo2, Sparkles, Square, Star, Triangle, Type, Undo2,
 } from "lucide-react";
 import { Button, Group, IconButton, Row } from "../../ui/index.js";
-import { drawToolHint } from "../../drawToolHints.js";
+import { drawToolHint } from "./drawToolHints.js";
 import { useTouchPointer } from "../../shared/lib/phoneLayout.js";
 
 const shapes = [

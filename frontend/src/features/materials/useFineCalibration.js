@@ -17,7 +17,7 @@ import {
   wizardProgress,
   wizardStepsForThickness,
   writeWizardState,
-} from "../../calibrationWizard.js";
+} from "./calibrationWizard.js";
 import { readUnifiedConnection } from "../../deviceConnection.js";
 import {
   dispatchTimeCalibrationChanged,

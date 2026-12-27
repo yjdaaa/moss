@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { powerScaleToPercent } from "../../materialLabState.js";
+import { powerScaleToPercent } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { PreviewBox } from "../../ui/index.js";
 import { arrangeCellsForBoard } from "./materialHelpers.js";

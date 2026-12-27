@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson } from "../../api/client.js";
 import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
 import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../drawConnection.js";
-import { composeLayeredMaterialRecommendation } from "../../drawLayers.js";
+import { composeLayeredMaterialRecommendation } from "../../features/draw/drawLayers.js";
 import { linkCheckTarget } from "../../linkCheck.js";
 import {
   applyMaterialLibraryRefresh,

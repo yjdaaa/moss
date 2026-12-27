@@ -9,9 +9,9 @@
  * 保持零 React 依赖，供组件与单元测试共用。
  */
 
-import { formatLinkHistoryTime } from "./linkCheck.js";
+import { formatLinkHistoryTime } from "../../linkCheck.js";
 import { isSurfaceKey, powerScaleToPercent } from "./materialLabState.js";
-import { detectClientOs } from "./shared/lib/platform.js";
+import { detectClientOs } from "../../shared/lib/platform.js";
 
 /** 拉取最近综合测试卡摘要列表的默认查询路径。 */
 export const CARD_CALIBRATIONS_LIST_URL = "/api/material-lab/calibrations?test_type=card&limit=10";

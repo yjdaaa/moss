@@ -29,8 +29,8 @@ import {
   shouldAutoCaptureNext,
   usbCameraErrorText,
   usbCameraSupportView,
-} from "../src/cameraState.js";
-import { orientPixelCoords } from "../src/cameraFrame.js";
+} from "../src/features/camera/cameraState.js";
+import { orientPixelCoords } from "../src/features/camera/cameraFrame.js";
 import { isReadOnlyReferenceClient } from "../src/authSession.js";
 
 test("cameraDevicesView 按在线与拍照能力排序，并跳过未允许设备", () => {
@@ -141,7 +141,7 @@ test("cameraTransformValue 与 cameraFrameSourceView 输出准确", () => {
 });
 
 test("连续刷新按到达时间估算帧率，不足两张不显示（2026-11-09）", async () => {
-  const { cameraFpsView, CAMERA_AUTO_GAP_MS, CAMERA_AUTO_INTERVAL_MS, CAMERA_FRAME_POLL_MS } = await import("../src/cameraState.js");
+  const { cameraFpsView, CAMERA_AUTO_GAP_MS, CAMERA_AUTO_INTERVAL_MS, CAMERA_FRAME_POLL_MS } = await import("../src/features/camera/cameraState.js");
   assert.equal(cameraFpsView([]), null);
   assert.equal(cameraFpsView([1000]), null);
   assert.equal(cameraFpsView([1000, 1000]), null);

@@ -6,23 +6,23 @@
  * - 没有任何元素归层时不传 `layers`，旧单一刻法请求逐字节不变。
  */
 
-import { normalizeAirAssistCapability } from "./deviceConnection.js";
+import { normalizeAirAssistCapability } from "../../deviceConnection.js";
 import {
   drawConnectionPayload,
   drawIsCut,
   drawSizeValue,
   normalizeDrawVectorStyle,
-} from "./drawConnection.js";
-import { isDrawReferenceElement } from "./drawReference.js";
+} from "../../drawConnection.js";
+import { isDrawReferenceElement } from "../../drawReference.js";
 import {
   fillSettingsPayload,
   fillSettingsSignature,
   normalizeFillSettings,
   rasterScanPayload,
   rasterScanSignature,
-} from "./fillOptions.js";
-import { isVectorImageElement } from "./svgImport.js";
-import { MANUAL_LIMITS } from "./workbenchParams.js";
+} from "../../fillOptions.js";
+import { isVectorImageElement } from "../../svgImport.js";
+import { MANUAL_LIMITS } from "../../workbenchParams.js";
 
 export const DRAW_LAYER_KINDS = Object.freeze(["image", "engrave", "cut"]);
 

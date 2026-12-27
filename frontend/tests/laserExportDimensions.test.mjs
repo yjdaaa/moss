@@ -4,7 +4,7 @@ import {
   getLaserExportDimensions,
   LASER_EXPORT_MAX_EDGE,
   LASER_EXPORT_MAX_SCALE,
-} from "../src/laserExportDimensions.js";
+} from "../src/features/draw/laserExportDimensions.js";
 
 test("small canvas scales up to 4x", () => {
   const result = getLaserExportDimensions(100, 50);

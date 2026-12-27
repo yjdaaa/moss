@@ -9,7 +9,7 @@ import {
   formatRecommendationLine,
   formatTestCardOptionLabel,
   resolveEffectiveRecommendations,
-} from "../../cardRead.js";
+} from "./cardRead.js";
 import {
   Button,
   CardBlock,

@@ -1,4 +1,4 @@
-import { DEFAULT_READ_TIMEOUT_MS, apiFetch, getJson, postJson } from "./api/client.js";
+import { DEFAULT_READ_TIMEOUT_MS, apiFetch, getJson, postJson } from "../../api/client.js";
 import { MJPEG_MAX_FRAME_BYTES, createBinaryJpegFrameReader, mjpegErrorText } from "./cameraState.js";
 
 function extractApiError(status, data, fallback = "") {
