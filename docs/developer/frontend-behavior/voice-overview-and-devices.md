@@ -1,0 +1,101 @@
+# 小智页面外壳、链路切换、USB 配网与设备推送行为契约
+
+> 所属总索引：[`frontend-behavior.md`](../frontend-behavior.md)（本文件保留原 `§9` 编号；覆盖外壳、运行链路、USB 配网、内置服务设备控制与推送、对话体验）。
+
+## 9. 设备里的小智页面 `/device/voice`
+
+- 页面 `pages/VoicePage.jsx`；纯逻辑在 `voiceState.js`（2026-11-15 起只做汇总导出，实现按领域拆在 `voiceState/*.js`，导出名不变；单元测试 `tests/voiceState.test.mjs`）；命令封装在 `voiceApi.js`；
+  - 整页浏览器测试 `tests/voice-center.browser.mjs`（Vite 回环 + 有状态假 Tauri 桥：切换运行方式确认、顶栏各状态各标签单行、分组只提交本组字段、未保存标记跨标签保留、先测试后保存、窄屏无横向溢出；`--baseline` 重新生成 `tests/visual-baseline/voice-*.png`）。
+- **仅桌面端开放**。有 Tauri `invoke`、有效桌面会话且不处于手机远程模式时，从「设备 → 小智」进入。旧地址 `/voice` 转到 `/device/voice`，不支持的客户端回到首页。
+- `features/voice/VoiceHome.jsx` 的 `LiveSummary` 用 `mossEyeTwinView` 生成机械眼与状态文字，分别显示检测中、读取失败、已停止、等待小智连接和正在对话。展开「连接详情」可看链路、四项指标和具体原因。内置服务的配通提示来自 `builtinSetupChecklist`，按启动服务、配置模型、配网并允许设备的实际状态引导用户。
+- 与后端通信全部经 Tauri 命令（`voice_status`、`voice_save_settings`、`voice_mode_changes`、`voice_set_mode`、`voice_strict_set`，内置服务另有 `voice_builtin_*` 等），不走 HTTP；审批记录读 `GET /v1/approvals?status=all`。页面每 4 秒刷新语音状态；供应商账本一变（`moss:ai-registry-changed`）且页面可见时立刻再读语音状态和视觉状态，短时间里的重复变更合并成一次，页面隐藏或卡片卸掉时不额外请求。小智首页的待批准数由外壳传入。
+- 链路单选（2026-11-17 起只有官方小智 / MOSS 内置服务两项，自建服务端链路及其服务端卡、自建服务端程序 / 自建接入点设置组、外部模型向导 `ExternalModelGroup`、服务端日志、Python 自动探测一并删除）：先取 `voice_mode_changes` 的改动项显示确认框，确认后才切换。
+- [小智页面与回归核对表](../../integration/voice-pages.md)列出分层入口。运行方式切换前列出变化并确认，严格模式开关也要确认。官方链路不挂载内置服务的私密页面。旧入口由 `voiceRoutes.js` 映射到相应子页和锚点。
+- 「小智硬件」先选择设备，唤醒词、画风和固件推送逐台确认。常连模式改动需重启内置服务和小智。
+  - USB 配网在独立页面进行，写入和等待报到期间不能离开。
+  - 2026-12-27 起 `XiaozhiUsbProvisionCard.jsx` 拆为一步一屏的 4 步向导（`useUsbProvision.js` + `UsbStepBoard.jsx` / `UsbStepWifi.jsx` / `UsbStepWrite.jsx`，统一使用 `ui/` 控件与 `m-usb-*` 样式，仅保留四步胶囊导航并按当前步展示单句说明）：第 1 步插线读板 → 第 2 步选 Wi-Fi（含本机当前 / 附近扫描 / 已存列表）→ 第 3 步填密码与写入（含默认折叠的「高级选项」OTA / 功率 / 休眠及卡片内联确认条 `#xiaozhi-usb-confirm-box`，修改任意字段自动撤回待确认，全程无模态弹窗）→ 第 4 步等待小智重启报到；
+  - n103 起 SSID 输入框下有“用本机当前 Wi-Fi” `#xiaozhi-wifi-use-current` 与“扫描附近” `#xiaozhi-wifi-scan` 两个按钮，分别发 `voice_usb_provision` 的 `wifi_current` / `wifi_scan`，不占配网锁、与读板子 / 写入互不阻塞；填入或选中网络只改 SSID，名字变了就清空已填密码，结果与权限提示显示在 `#xiaozhi-wifi-notice`；
+  - 读不到是因为没给定位权限或电脑 Wi-Fi 开关关着时（`hostWifiProblem`），macOS / Windows 弹出应用内选择框（`showChoice`，2026-11-22 用户要求，是 USB 配网卡片“全程无弹窗”的唯一例外，写入确认仍走内联确认条）：“去系统设置打开”发 `open_wifi_settings` 跳定位权限页或 Wi-Fi 设置页，“手动输入”关闭并聚焦 SSID 输入框；之后提示行一直带“去系统设置打开” `#xiaozhi-wifi-open-settings` 与“重新检查” `#xiaozhi-wifi-recheck`，用户改主意随时能去开；
+  - 打开设置后窗口重新获得焦点或页面重新可见时自动重查一次，仍不行只更新提示、不再弹窗；macOS 第一次“还没问过”时系统会自己弹授权框，MOSS 不叠弹窗，只提示点“允许”并在切回时自动重查；
+  - Linux 没有可跳转的设置页，只给提示并聚焦输入框，读取板子后若板子里存的 OTA 地址不是 MOSS 当前的任何一个地址（`staleBoardOta` 比对 `ota_ip_url` / `ota_url` / `ota_ip_urls`，协议与主机不分大小写、末尾斜杠不计；2026-11-22 用户决定），Wi-Fi 标签的地址预览下方 `#xiaozhi-ota-stale` 与高级选项的 OTA 输入框下方 `#xiaozhi-ota-stale-advanced` 提醒“板子里存的是 X，MOSS 现在的地址是 Y”并给“换成 MOSS 当前地址”，默认保留板子原值不自动替换（也可能是故意指向别的服务器），输入框改掉后提醒消失；
+  - 读取前输入框随服务状态显示 MOSS 当前地址，读取后显示板子原值（没存过时填 MOSS 当前地址一次）；扫描列表 `#xiaozhi-wifi-scan-list` 按读到的芯片筛选（`filterScannedWifiForBoard`）：非 ESP32-C5 只显示 2.4 GHz，C5 显示 2.4 / 5 GHz，还没读板子时按 2.4 GHz；板子连不上的网络直接隐藏并在表头 `#xiaozhi-wifi-scan-filter` 写明隐藏了几个，双频同名网络只标板子支持的频段、信号按该频段（`band_signals`）计算，系统没给频率的网络保留并标“频段未知”；
+  - 排序为“电脑当前”在前、再按信号强弱，表头“重新扫描” `#xiaozhi-wifi-rescan` 再发一次 `wifi_scan` 刷新列表，若网络为纯 WPA3（`wpa3_only:true`）标“仅 WPA3”胶囊并在选中时预警；2026-11-22 体验补强：内置语音服务未运行时顶部显示 `#xiaozhi-usb-service-stopped` 与“启动内置服务”按钮 `#xiaozhi-usb-start-service`；
+  - 高级选项 `#xiaozhi-ota-quick-fills` 按 `mossOtaQuickFillOptions` 列出全部真实局域网 IP（首选标注）与 `moss.local`；未读取板子时切回窗口静默刷新串口列表，无串口时每 4 秒后台探测一次并优先自动选中新插上的乐鑫原生口；读写期间显示分阶段进度 `#xiaozhi-usb-progress`；
+  - 写完指向本机 MOSS 的地址后启动 20 秒报到跟踪 `#xiaozhi-usb-checkin`（`evaluateBoardCheckin`，每 2 秒轻查状态，区分上线 / OTA 已报到待允许 / 已撤销 / 服务未启动 / 超时重试）；同进程内存会话内保留最近一次成功写入的 Wi-Fi 供多台板子通过 `#xiaozhi-wifi-use-last` 一键复用、可经 `#xiaozhi-wifi-clear-last` 清除，永不落盘）；
+- 分组与保存（`ui/VoiceLayout.jsx`）：
+  - `VoiceGroup` 折叠时显示一行摘要，展开状态按 id 记在 `foldState`（默认收起；支持 `setVoiceGroupOpen` 在无未保存改动时联动收起闲置卡片）；`SaveBar` 的按钮文字为“保存{对象}”，没改动或有阻止原因（如“先测试连接，通过后才能保存”）时不可点，保存结果（`savedNoteText`：对象、时间、何时生效）显示在按钮旁，失败也显示在按钮旁。
+  - 分组通过 `useVoiceDirty` 上报未保存状态。
+  - 模型子页间定位保留草稿，离开有未保存修改的页面由 `useVoiceLeaveGuard` 拦截。
+  - 改动判断 `formDirty` 按去空白的字符串比较，缺省比较两边字段的并集（只出现在表单里的字段也算改动）；带令牌的字段填了才算改动（`settingsGroupDirty`）；第三方 MCP 表单只有内容与打开时不同才算未保存。
+  - 按钮旁的阻止原因不受“其他操作进行中”影响（进行中只禁用按钮，不改原因文字）。折叠摘要一律反映已保存的值，不反映草稿。
+  - 保存成功后若读回最新状态失败（视觉、Agent），仍显示已保存并附读取失败原因，按提交内容更新基线。
+- 降噪（n27/n28，2026-10-18）：
+  - `#voice-strict-state` 由状态胶囊改成可点开关（`toggleStrict`），点开经 `showConfirm` 二次确认后调用 `voiceApi.strictSet`；**开启与关闭都立即生效**（命令同时更新 `strict_from_env` 快照与运行时值，并按返回的 `needs_restart` 兜底提示；2026-11-17 起没有不可关闭的链路，`strict_mode_locked` 已删除）。
+  - 家居「只读查询与同步」把“授权 + 手动同步”合成一个「允许小智查询家里的状态（只读）」（`allowReadOnlyQuery`：授权成功后自动同步一次），已授权时显示「重新同步设备状态」与「撤销查询权限」。
+  - 固件入口从“服务与设备”移到“记录与诊断 → 设备维护（固件升级）”折叠组（`#voice-group-device-maintenance`；n69 起已改到「设备」标签的“固件升级” `#voice-group-device-firmware`，见下条）。
+- 内置链路的服务状态、缺项与连接地址见「没反应？查一查」。官方接入点在 `OfficialPage` 中先保存再切换，取消切换不会撤销已保存的接入点。
+- 链路设置（`SettingsPages.jsx`）拆成三组，各自只提交本组字段（`SETTINGS_GROUPS` / `settingsGroupPayload`，后端按字段合并）：
+  - 官方接入点（官方）、内置服务端口（内置）、常连模式（实验）（内置）；其中内置的两组自 2026-12-04（n213 ⑤）合并进服务标签里默认收起的一个分组“高级：端口与常连模式”（`BuiltinAdvancedSettings`，`#voice-group-settings-builtinAdvanced`，未保存标记与摘要汇总两块），组内两块（`SettingsGroup` 的 `bare` 形态，`#voice-settings-builtinPorts` / `#voice-settings-builtinMqtt`）各有自己的保存按钮与字段 id，保存载荷与生效说明不变；
+  - 副屏预览里“去打开常连模式”跳到这一组并聚焦 `#voice-builtin-mqtt-enabled`。
+  - 带令牌的官方接入点只显示脱敏后的当前值，输入框留空表示不改；保存一组后只重置这组的填写，其他组未保存的内容保留。
+  - 保存结果的生效说明由 `settingsSaveEffect` 按后端返回的 `reconnected` 决定：只有后端真的重新发起了连接才写“正在重新连接”（是否连上看页面顶部状态），地址未变时写“没有重新连接”。
+- `features/settings/SettingsHome.jsx` 负责设置首页与子页。「高级」中按数值比较端口，`09666` 与 `9666` 相同。端口、小智网关地址或固定配对码未保存时，离开前逐项提示名称，不展示输入内容，取消保留草稿，保存失败仍提示，改回原值或保存成功后可直接离开。桌面端「关窗口时」选择器提示完全退出会停止任务、向设备发送软件停止请求，紧急情况请用实体急停。「软件更新」显示版本和进度，外壳用 `hasUpdate` 提示更新。「AI 账号」提供密钥管理入口。无语音中心且允许编辑时显示 Jev 加工反馈，未确认的模型选择标记为“未保存”。
+- `CloseConfirmModal`：只选“最小化到托盘 / 完全退出”与“记住选择”；2026-11-17 起随自建链路删除“同时停止语音服务端”勾选，`exit_application` 不再带 `stopServer`，记住了“退出”时直接退出。
+- 内置语音服务由 `features/voice/VoiceBuiltinCard.jsx` 统一导出 `features/voice/builtin/` 的组件与状态钩子。配齐模型后进入对话模式。状态刷新失败时保留上次状态并提示，不卸载分组。
+  - 显示运行状态与模式胶囊（对话 / 回声测试，`builtinModeView`）、是否随 MOSS 自动启动、自动启动失败原因、两个端口与设备要填的 OTA 地址；启动 / 停止；设备列表（待允许 / 已允许 / 已撤销、在线标记、型号与固件、最近来访），“允许”前弹确认框说明需重启设备，“撤销”为危险确认；可改设备名；
+  - 展开已允许设备时提供小智硬件在线快捷控制条（`builtinDeviceControlsView`；n130 起设备在线且已上报工具清单时，它没有的音量 / 亮度 / 深浅色主题 / 按键拾音模式控制项不显示（`showVolume` / `showBrightness` / `showTheme` / `showPressToTalk`），离线或清单未读到时照旧置灰显示；
+  - 显示 `self.screen.get_info` 上报的屏幕分辨率胶囊如 `320×240 彩屏` / `128×64 OLED`，提供音量滑块与一键静音 `0%`、屏幕亮度滑块（滑块拖动过程仅更新草稿数值，松手 `onPointerUp` 或点击「应用」时才向设备发送请求，数值未变时「应用」置灰，且按 `device_id` 独立维护在途状态 `askingMap` 互不锁死其他设备；n198 / n205 起快捷控制、刷新信息与重启自入队起按统一截止时间等待设备回包确认后才落盘偏好并提示成功，下发前复核未取消与授权，推屏与副屏试看按返回的 `delivery` 区分「设备已确认」（`confirmed`）、「已发送，固件无回执」（`sent`）与「正在对话，已暂存」（`queued`），若设备已断电或掉线则在超时后立即断开死连接、前端自动调用 `builtin.refresh()` 切回离线态并回滚未生效滑块草稿；编辑设备名支持 `Enter` 保存与 `Escape` 取消）、深浅色主题切换、立创实战派等支持 `self.set_press_to_talk` 设备的「单击唤醒 / 长按说话（抗噪）」一键切换，以及自适应「投送雕刻预览 / 投送预览参数卡」按钮——彩屏按 `(width/2, height/2)` 推送 1:1 点对点加粗刀路 PNG + 底部参数栏并在确认窗口内 4s 无声续期；
+  - n70 起生成预览时不再自动推屏，开始雕刻（任务进入发送）后才自动推“刀路 + 进度条”卡（`make_engrave_progress_png`，每 4 秒刷新），严格模式待电脑批准、加工结束 / 急停、本地音乐播放也有对应画面——刷了全屏画风的小智按全屏场景显示，没刷的推半屏卡；普通单色 OLED 官方固件显示滚动文字卡；偏好保存在 `builtin_device_prefs` 并在设备重连时自动同步恢复）；
+  - 设备标签“副屏预览”组（n69 前在服务标签设备表下方）提供 `#voice-goggle-bot-card` 面板：`screen_card_style` 在「硬核太空舱（`moss_hud`）」与「可爱像素小机器人（`goggle_bot`，n226 起升级为 `12 帧 × 90ms` 丝滑像素动画，`<75%` 矮屏自动回退 `4 帧 × 300ms`）」间不断连热切换；
+  - 已连接设备列表（`BuiltinDevicesPanel`）同时按 `builtinDeviceLivePhaseView` 为在线设备展示实时阶段胶囊（区分 MQTT `常连在线 · 待唤醒`、`在线 · 待命` 与 `在听你说 / 思考中 / 正在调用工具 / 正在回答`）；
+  - n70 起展示全屏画风 12 个场景（`GOGGLE_BOT_POSES`：待命 / 聆听 / 思考 / 说话 / 开心 / 难过 / 惊讶 / 雕刻 / 待批准 / 听歌 / 完工 / 急停，取自状态的 `screen_style_gifs`，160×120 缩小完整场景预览；刷入设备资源包的默认画风动图自 n188 起仅保留避开上下各 ≥18% 安全区的中间动画段，上下静止条带由整屏 `moss_backdrop.raw` 承载，非默认画风仍打包整屏动图以支持在线免重刷切换）；
+  - `#voice-bot-pack-tip` 说明在线彩屏小智是否已刷全屏画风（会话视图 `screen_pack`；唤醒词卡 `screenPackDeviceView` 按 `installed` / `style_outdated`“一键重刷全屏画风” / `assets_outdated`“一键更新画风字库” / `font_outdated`“一键补齐中文字库” / `none` 区分状态，n84），没刷时提示到同组下方“全屏画风”刷入（n213 起不再跳去唤醒词卡），小智官方三层字库（内置 `basic` 890 字 + 资源包 `common` 6,845 字 + 服务端 `xiaozhi_noto_v1_full` 48,662 字动态补字）中第三层由内置服务启动时自动补齐，n111 起界面不再显示其状态（n83 曾有 `#voice-screen-full-font-tip` 与 `#voice-local-group-font`）；
+  - 小飞机 `push_bot_pose` 对已刷画风的小智直接切全屏场景、没刷的推中央半屏试看卡；服务事件放在“记录与诊断”标签（见上；“最近一次启动失败”只在服务标签的内置服务组显示，事件记录里不再重复）。
+  - **设备标签的推送与屏幕设置收拢（2026-12-04 n213 ④⑤，本条之前的描述中“唤醒词卡里的设备列表 / 一键刷入 / 同时刷入全屏画风”以此为准）**：
+  - ① 每台已允许设备的行有「推送…」（`DevicePushPanel`，`#voice-device-push-toggle-<id>` / `#voice-device-push-panel-<id>`）：展开时现读一次唤醒词与固件状态（只读），提供“推送‘X’”“恢复‘你好小智’”“一键刷入 / 重刷全屏画风”和每个已导入固件的“推送固件 x.y.z”；
+  - 每个按钮都先弹这一台自己的确认框（共用 `features/voice/builtin/devicePush.js` 的 `pushWakeWordToDevice` / `offerFirmwareToDevice`，固件确认框默认焦点在取消），不批量静默推送（safety.md §4 逐台确认不变）；设备不在线 / 固件不支持在线更新资源包时置灰并说明原因。
+  - ② 唤醒词卡（`VoiceWakeWordCard`）只管唤醒词：点选预设，一个「推送到小智」先保存（有改动时）再对每台在线可推送设备排队，**每台各弹一次确认，取消只跳过这一台，接口出错就停在这一台**，结束汇总“已发送给…/N 台没确认，已跳过”；「恢复‘你好小智’」同样逐台确认；显示文字 / 拼音 / 灵敏度阈值收进“高级：自定义文字、拼音与灵敏度”（默认收起，已保存的是预设与官方词之外的自定义词时自动展开）；卡内不再列设备清单，只有一句“将逐台确认推送到 N 台：…”与不能推送的原因。
+  - ③ 固件卡（`VoiceFirmwareCard`）只留导入、删除固件和推送记录（含取消推送），说明“推送在已连接设备每台的「推送…」里”（官方链路无设备表，提示先切到内置服务链路）。
+  - ④ 副屏预览组（`BuiltinScreenPreview`）收齐小智屏幕的设置（雕刻同步自 n253 起固定开启，没有开关）：画风、`#voice-screen-pack-with-wake`「推送唤醒词时同时刷入全屏画风」（只存本机 `localStorage` 键 `moss_voice_wake_with_screen`，默认开，唤醒词「推送到小智」与行内推送读它）、每台彩屏小智的状态与一键刷入（`[data-quick-pack]`，沿用上次唤醒词，分组展开且标签可见时每 5 秒读一次唤醒词状态）、自动保持全屏画风；
+  - 已连设备全是单色屏 / 无屏时只有一行说明 `#voice-screen-mono-note`。每 4 秒刷新。
+  - 纯逻辑 `builtinDeviceView`、`allowDeviceConfirmText` 在 `voiceState.js`。
+  - 服务标签的“内置服务端口”组可改两个端口（`builtin_ws_port`、`builtin_http_port`，不能相同）。
+  - 云端对话、识别、合成、视觉与 Jev 的供应商和模型在统一账本分配。语音中心保留本地模型、Colab、整链试跑与声音克隆。
+  - 千问复刻和读取音色传 DashScope 账号的 `provider_id`，不传密钥或旧档案编号。
+  - “运行方式”里有“MOSS 内置服务”（`builtin`）一项；顶栏小智胶囊在内置链路下只看内置服务上报的设备会话数（`mcpPillState`：未运行为“未连接”、0 为“等待设备”）。
+  - 本地模型（`LocalModelsGroup`，n93 / n184 / n185：判停 / 语音识别 / 语音合成 / 声纹 / 命令词抗噪 / Jev / 视觉理解 / 补字库分组：下载管理、音色、语速、下载地址与 `#voice-local-kws-toggle`（n101 命令词抗噪，键 `kws` / `kws_model`，需本地判停，默认关闭）；n130 起命令词抗噪缺本地判停或已开启插件尚未下载模型时，开关下方显示 `#voice-local-<kind>-prereq` 提示“勾上也不生效”（`localAddonPrereqNote`，与后端“没用上”原因一致）；
+  - 2026-11-23 n109 / 2026-11-30 n181 / 2026-12-01 n184–n185 起版面由 `localModelLayout` 决定：上半区为多选一的主判停引擎（`拾音判停（主引擎）` 主表展示 Silero v6.2，已下载行提供 `#voice-local-use-vad-<id>`「切换使用」立即局部调 `voice_local_save` 切换并同步顶部下拉，使用本地判停时标题栏提供 `#voice-local-vad-use-energy`「改用内置能量判停」；老版 Silero 与 TEN-VAD（`VAD_EXTRA_MODELS`）单独收进正下方 `#voice-local-vad-alt`「换用其他判停引擎」，由 `vadAltOpen` 在正使用或下载备选判停时自动展开，顶部判停下拉选了未下载备选判停时经 `revealLocalMore` 自动展开 `#voice-local-vad-alt` 并聚焦下载按钮）；
+  - 下半区为独立虚线框 `#voice-local-vad-addons`「判停附加插件（配合主判停一起用）」，只剩「命令词抗噪」直接显示（n184 已删除前端降噪，n185 已删除尾音语义判停及已空的 `#voice-local-vad-more` 折叠框与 `addonMoreOpen`），勾选附加插件开关立即局部调 `voice_local_save` 生效且在途不闪现整组未保存栏、不误提交同组未保存的 `tts_speed` / `mirror` 草稿（缺本地判停前提或模型尚未下载时，`#voice-local-vad-action-note` 与 `localAddonPrereqNote` 一致显示黄色 `voice-hint--warn`）；
+  - 2026-11-25 n121 起各分组按顶部“对话流程（5 步）”执行顺序排列（`#voice-local-group-vad`“拾音判停” → `asr`“语音识别” → `jev`“Jev 前置粗筛” → `#voice-local-colab-bridge`（第 4 栏大模型没有断网可用的本地模型，只放 Colab 联动）→ `tts`“语音合成” → 视觉理解 → 声纹；已去掉因大模型缺位造成的跳号前缀），表内模型行带 `#voice-local-row-<id>`；
+  - 顶部五栏下拉选了任一未下载的本地模型（判停 / 识别 / Jev / 合成）都经 `focusLocalModel`（`features/voice/builtin/shared.js`）展开本地模型分组、滚到该模型那一行并聚焦其 `#voice-local-download-<id>`“下载”按钮（正在下载没有下载按钮时退回该行或分组），该行用 `voice-local-row--flash` 高亮约 2.4 秒，提示改为“已跳到下方…它那一行”；本地合成音色与语速（`#voice-local-tts-settings`，`features/voice/builtin/LocalTtsSettings.jsx`）放在“语音合成模型包”表格下方，下载地址仍在卡片底部，三者都随“保存本地模型设置”提交；
+  - n124 起音色是按语种分组的名称下拉 `#voice-local-speaker`（读 `voice_builtin_models_list("local_tts")` 的音色表，`localTtsSpeakerGroups`；读不到时退回编号输入框，当前值不在音色表里时单列一项），所选模型不支持调语速时（`localTtsSpeedFixed`，以后端 `speed_adjustable` 为准，Qwen3-TTS 0.6B）不显示语速框 `#voice-local-speed`（n126 起，取代置灰），Qwen3-TTS 1.7B 显示语速框并靠说话指令粗调；
+  - n129 起单音色模型（Matcha、MOSS 原声）不显示音色栏，`#voice-local-speaker-browse`“查看语言包与试听”挪到试听那一行，`#voice-local-tts-try`“按当前音色和语速试一句”用未保存的草稿调 `localTtsPreview(model, speaker, speed)` 当场合成播放，保存后才影响对话与试跑整个流程；
+  - n131 起离线声音克隆模型 `qwen3_tts_1_7b_clone`（`isAudioCppTtsModel`）不显示预设语言包弹窗按钮、音色下拉与语速框，改为在 `#voice-local-clone-box` 提供参考 WAV 上传（`#voice-local-clone-upload-btn` / `#voice-local-clone-file`，3～30 秒、≥16 kHz、≤7 MB，留空原话上传时后端自动识别回填）与移除（`#voice-local-clone-clear-btn`）、`#voice-local-clone-transcript` 参考录音原话编辑与 `#voice-local-clone-save-transcript` 热保存，以及 `#voice-local-audiocpp-env-hint` 的 `audio.cpp` 硬件加速提示，`pipelineTestPlan` 在未上传参考录音时明确报错；
+  - 2026-12-27 起 `LocalModelsGroup` 展开后首眼只保留「推荐一行 + 一键套用方案」与「已安装模型（分类筛选 + 表）」及常显异常提醒（缺少 `moss-voice-local`、推荐安装失败与下载失败模型）；其余 6 块按序收为统一样式的默认收起折叠行（标题 + 右侧灰/橙/红当前值 + 箭头）：`#voice-local-avail-fold`（还可以下载的模型）→ `#voice-local-group-tts`（音色与语速）→ `#voice-local-vad-addons`（判停附加插件）→ `#voice-local-group-jev`（Jev 本机运行环境）→ `#voice-local-colab-bridge`（Colab 联动）→ `#voice-local-disk-fold`（磁盘与下载位置，合并磁盘条、下载源与存放目录），收起态始终挂载不丢草稿，Laya 未就绪、Jev 启动异常、插件缺前提与未保存语速/下载地址在收起行直接以橙/红字展示；经 `focusVoiceGroup` / `requestVoiceGoto`（含 `voice-local-vad-addons`、`voice-local-group-tts`、`voice-local-colab-bridge`、`voice-local-group-speaker` 及未下载模型行）跳转时，`useVoiceNavigation` 会等外层分组移除 `hidden` 后再自动展开目标折叠并滚到位。
+  - `ColabBridgeSection`（`#voice-local-colab-bridge`，业务逻辑在 `useColabBridge.js`）为 `<details class="m-vm-details m-vm-fold-row">` 折叠栏，标题行保留状态摘要 `#voice-colab-state-pill` 与未保存标记，未开启时默认收起，已开启、接管中、自动拉起 / 运行中或有拉起报错时由 `colabBridgeDefaultOpen` 自动展开（手动点开 / 收起后以用户为准），经 `focusVoiceGroup` 跳转定位时也会自动展开。
+  - 当前启用哪个模型由顶部下拉框控制（主判停引擎也可在 `#voice-local-group-vad` 行内就地切换并双向同步）；
+  - 点击合成模型包表格中的模型名 `#voice-local-tts-open-<id>` 或音色栏旁的 `#voice-local-speaker-browse` 弹出 `features/voice/LocalTtsVoicesModal.jsx`，展示支持的语言包、全部音色编号/代号/性别并支持筛选搜索（n130 起只有一种语言时语言卡只展示不做筛选、只有一种性别不显示性别筛选、只有一个音色不显示筛选栏）、直接秒播下载后自动缓存在 `<models_root>/.tts-previews/<id>/v1/` 的本机试听语音及一键「选用此音色」）与对话体验（n69 前叫“语音体验”：助手语气风格预设与工坊补充说明、自定义纠偏与读法、热词、插话；
+  - `EXPERIENCE_KEYS` 不含 `screen_card_style` 与 `jev_filter_enabled`）共用 `voice_local_save`，
+  - 但分两组保存：每组只取本组草稿（`LOCAL_MODEL_KEYS` / `EXPERIENCE_KEYS`，`mergeGroup`），另一组字段用已保存的值，不会顺带提交另一组未保存的改动；
+  - 每组也只检查本组字段（`localModelSettingsError` / `experienceSettingsError`），另一组已保存的值不挡本组保存，由后端最终校验；模型下载、取消、删除立即执行。
+- 扫描局域网（2026-11-09 用户要求）：
+  - `HomePage` 的“扫描局域网”调 `POST /api/ui/discover-controllers`，后端只返回按 GRBL / FluidNC 回应了只读查询的设备；`controllerDiscovery.js::discoveryOutcome` 决定界面动作——只有 1 台时填入 IP 与端口，多台时不替用户选、显示 `#wb-discovered-controllers` 选择框（`controllerLabel`：IP:端口 · 主机名 · 固件 · 状态），一台都没有时写出后端 `hint` 且不改已填的 IP；
+  - 串口模式显示 `#wb-serial-probe-hint`（握手探测会打开串口，部分板子会重启）。
+  - 浏览器测试 `tests/lan-discovery.browser.mjs`，单元测试 `tests/controllerDiscovery.test.mjs`。
+- 对话体验整理（n73，2026-11-08；2026-11-26 n132 按能力精确显隐；2026-11-29 n162 / 2026-11-30 n178 等待提示三档下拉热切换）：
+  - （n213
+  - ⑤ 起首屏只剩 `#voice-persona-style` 与 `#voice-barge-in`［开启后才显示 `#voice-barge-in-ms`］，其余全部收进默认收起的「更多设置」`#voice-experience-more`［`AdvancedFold`，保存出错时自动展开］；
+  - 下文各控件的 id 与行为不变，只是在折叠里）`ExperienceGroup` 的控件有（`#voice-persona-style`、自建角色、`#voice-persona-prompt`、`#voice-wait-cue`（「等待提示」三选一下拉框：`轻提示音（默认）` `tone` / `说一句“我想想”` `voice`［后端从预合成 `THINKING_WAIT_CUE` 多说法组随机挑一句且同会话连续不重复，n186］/ `不提示` `off`，下方附 `#voice-wait-cue-hint` 小字“说完约 3 秒还没开口时提示一次”，键 `wait_cue_style`［兼容旧 `wait_cue=false` → `off`］，选择后立即调用 `voice_local_save({wait_cue_style})` 热生效、无需重启服务，折叠摘要同步展示 `等待提示：轻提示音 / 等待提示：我想想 / 等待提示关`）、`#voice-persona-risk-notes`、`#voice-barge-in`，开启插话后才显示 `#voice-barge-in-ms`）；
+  - 「更多设置」里嵌套默认收起的 `#voice-experience-accuracy`（`#voice-asr-corrections`、`#voice-tts-readings`（n164 念错的词改读法，只改念法、字幕不变）、`#voice-hotwords` 仅在 `isAsrHotwordsSupported` 为真时出现——本地 SenseVoice / FireRedASR2 / Paraformer 流式及云端 SenseVoice / TeleSpeech 均直接隐藏热词框与对话记录划词栏的 `#voice-debug-add-hotword`）。
+  - Jev 粗筛在 Jev 卡片里选一家供应商或本地模型就开启，已开启时出现 `#voice-builtin-jev-filter-off`「关闭粗筛」；卡片里只有 `#voice-builtin-jev-feedback-enabled`「加工反馈判断」一个开关（会外发内容、可能计费）。
+  - 表单里「等待提示」选了就生效，其余点「保存对话体验设置」，旁有 `#voice-experience-save-hint` 说明。删去只读的画风行。
+  - `wait_cue_style` 归入 `EXPERIENCE_KEYS`。
+  - 「逐项检查」的 `pipelineTestPlan` 对本地 `qwen3_tts_0_6b` 校验 `local.speech_env.ready`，大模型结论自带分段耗时时 `pipelineTestOutcome` 不再追加总耗时。
+  - 浏览器测试 `tests/voice-center.browser.mjs` 第 6 步。
+- 设备推送面板与对话体验折叠的补充（2026-12-05）：
+  - ①「已连接设备」每台的推送面板（`features/voice/builtin/DevicePushPanel.jsx`）可见期间每 5 秒重读一次唤醒词与固件状态（`useVoiceSurfaceVisible` 为假即切走标签或收起分组时停止，页面隐藏、正在推送时跳过，卸载即停），设备上线或读完能力（`tools_loading` 结束）后状态自己更新；每个按钮仍先弹这一台自己的确认框再调后端。
+  - ②「唤醒词」卡有未保存的修改时，经 `devicePush.js::setWakeDraftPending` 广播“草稿待保存”，设备行的「推送“…”」禁用并提示“先保存唤醒词再推送”（它推的是上次保存的词，与卡里显示的不一致）；「恢复“你好小智”」与全屏画风不受影响。
+  - ③ 对话体验的「识别准确度」`#voice-experience-accuracy` 嵌在“更多设置”里，热词 / 同音纠偏 / 读音纠正自己的校验出错（`voiceState/experience.js::experienceAccuracyError`）时两层折叠都自动展开。
+  - 浏览器测试 `tests/voice-center.browser.mjs`、`tests/voice-home.browser.mjs`，单元测试 `tests/homeSettingsRules.test.mjs`、`tests/devicePush.test.mjs`。
+
+- `features/voice/SettingsPages.jsx` 中，官方链路的 `Endpoints` 展示接入点、重连与身份有效期。添加前用 `extraEndpointError` 校验，删除附加接入点需确认。`ToolsPage` 根据链路和严格模式筛选内置工具，显示说明与调用、失败、拒绝次数。开关提交整份关闭名单（`toolSwitchPayload`），不能关闭 `laser_safe_action_tool` 或后端标记不可关闭的工具。第三方 MCP 单独管理。

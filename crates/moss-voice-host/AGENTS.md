@@ -12,7 +12,7 @@
 
 - 安全总入口与语音/调试/克隆规范：[`docs/developer/safety.md`](../../docs/developer/safety.md)、[`docs/developer/safety/voice.md`](../../docs/developer/safety/voice.md)（§4.1、§4.6、§4.7、§4.9、§4.12）
 - 涉及 Agent / 音乐 / 家居 / 声纹、摄像头主机抓拍、供应商账本热换或桌面 ACL 时另读对应分片：[`agent-home.md`](../../docs/developer/safety/agent-home.md)、[`camera.md`](../../docs/developer/safety/camera.md)、[`ai-providers.md`](../../docs/developer/safety/ai-providers.md)、[`desktop.md`](../../docs/developer/safety/desktop.md)
-- 接口与命令契约：[`docs/developer/api-contracts/voice-xiaozhi.md`](../../docs/developer/api-contracts/voice-xiaozhi.md)、[`docs/developer/api-contracts/desktop-commands.md`](../../docs/developer/api-contracts/desktop-commands.md)
+- 接口与命令契约：[`voice-capabilities.md`](../../docs/developer/api-contracts/voice-capabilities.md)、[`voice-device-ota.md`](../../docs/developer/api-contracts/voice-device-ota.md)、[`v1-auth-and-approvals.md`](../../docs/developer/api-contracts/v1-auth-and-approvals.md)、[`voice-diagnostics.md`](../../docs/developer/api-contracts/voice-diagnostics.md)、[`voice-debug-api.md`](../../docs/developer/api-contracts/voice-debug-api.md)、[`desktop-commands.md`](../../docs/developer/api-contracts/desktop-commands.md)
 
 ## 3. 改后必跑验证
 

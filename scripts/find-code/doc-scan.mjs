@@ -8,6 +8,7 @@ import {
   extractMethodsFromCell,
   extractPathsFromCell,
   isMossDocRoutePath,
+  isTauriContractDocFile,
   lookupHttpContractDoc,
   lookupIdentContractDoc,
   normalizeRoutePattern,
@@ -31,6 +32,7 @@ export function scanContractDocs(rootDir) {
     ...(existsSync(join(rootDir, "docs/developer/feature-glossary.md"))
       ? ["docs/developer/feature-glossary.md"]
       : []),
+    ...walkFiles(rootDir, "docs/developer/feature-glossary", (rel) => rel.endsWith(".md")),
   ];
 
   const contractFiles = [
@@ -373,7 +375,7 @@ export function scanContractDocs(rootDir) {
           callMatch[1].includes("_") &&
           !NON_TAURI_CALL_NAMES.has(callMatch[1]) &&
           !callMatch[1].endsWith("_tool") &&
-          (rel.endsWith("/desktop-commands.md") || rel.endsWith("/voice-xiaozhi.md")) &&
+          isTauriContractDocFile(rel) &&
           !isRemovedLine
         ) {
           const cmdName = callMatch[1];

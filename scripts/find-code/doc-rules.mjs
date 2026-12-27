@@ -59,6 +59,13 @@ export const NON_TAURI_CALL_NAMES = new Set([
   "require_operator_settings_access",
 ]);
 
+/** 判断契约分片是否承载 Tauri 桌面命令定义（覆盖 desktop-commands 及拆分前后的语音契约分片）。 */
+export function isTauriContractDocFile(rel) {
+  return /\/(?:desktop-commands|voice-xiaozhi|voice-capabilities|voice-device-ota|v1-auth-and-approvals|voice-diagnostics|voice-debug-api)\.md$/.test(
+    rel,
+  );
+}
+
 /** 将路由路径规范化以便源码与文档比对（动态段 `{id}` / `{token}.bin` 归一为 `{*}`）。 */
 export function normalizeRoutePattern(rawPath) {
   const clean = String(rawPath).split("?")[0].trim();

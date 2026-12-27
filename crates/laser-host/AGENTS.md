@@ -11,7 +11,7 @@
 
 - 安全总入口与激光/退出门禁：[`docs/developer/safety.md`](../../docs/developer/safety.md)（§1–§2 退出路径）、[`docs/developer/safety/laser.md`](../../docs/developer/safety/laser.md)（§4 NV9 第三方 MCP、语音调用工具与 `always_deny_r4`）
 - 统一供应商账本启动迁移：[`docs/developer/safety/ai-providers.md`](../../docs/developer/safety/ai-providers.md)（§4.14）
-- 第三方 MCP 契约与接口：[`docs/integration/moss-external-mcp.md`](../../docs/integration/moss-external-mcp.md)、[`docs/developer/api-contracts/voice-xiaozhi.md`](../../docs/developer/api-contracts/voice-xiaozhi.md)（§5.1）
+- 第三方 MCP 契约与接口：[`docs/integration/moss-external-mcp.md`](../../docs/integration/moss-external-mcp.md)、[`docs/developer/api-contracts/voice-diagnostics.md`](../../docs/developer/api-contracts/voice-diagnostics.md)（§5.1）
 
 ## 3. 改后必跑验证
 

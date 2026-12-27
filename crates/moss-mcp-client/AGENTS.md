@@ -12,7 +12,7 @@
 
 - 安全总入口与第三方 MCP 边界：[`docs/developer/safety.md`](../../docs/developer/safety.md)、[`docs/developer/safety/laser.md`](../../docs/developer/safety/laser.md)（§4 首条 NV9 第三方 MCP 边界）
 - 专项设计规范：[`docs/integration/moss-external-mcp.md`](../../docs/integration/moss-external-mcp.md)
-- 对应接口契约：[`docs/developer/api-contracts/voice-xiaozhi.md`](../../docs/developer/api-contracts/voice-xiaozhi.md)（§5.1 第三方 MCP）
+- 对应接口契约：[`docs/developer/api-contracts/voice-diagnostics.md`](../../docs/developer/api-contracts/voice-diagnostics.md)（§5.1 第三方 MCP）
 
 ## 3. 改后必跑验证
 

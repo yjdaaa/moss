@@ -13,7 +13,7 @@
 
 - 安全总入口与激光发送门禁：[`docs/developer/safety.md`](../../docs/developer/safety.md) 与 [`docs/developer/safety/laser.md`](../../docs/developer/safety/laser.md)（§3 步骤 4–10、固定规则、§4.8 空跑）
 - 硬件协议与固件边界：[`docs/laser/fluidnc-setup.md`](../../docs/laser/fluidnc-setup.md)、[`docs/laser/grbl-esp32-network-commands.md`](../../docs/laser/grbl-esp32-network-commands.md)
-- 相关接口契约：[`docs/developer/api-contracts/engrave-device.md`](../../docs/developer/api-contracts/engrave-device.md)
+- 相关接口契约：[`device-connection-and-actions.md`](../../docs/developer/api-contracts/device-connection-and-actions.md)、[`workflow-and-launch.md`](../../docs/developer/api-contracts/workflow-and-launch.md)
 
 ## 3. 改后必跑验证
 

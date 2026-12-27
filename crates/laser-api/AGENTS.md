@@ -16,7 +16,7 @@
 - 激光发送 / 急停 / 审批 / 空跑：[`docs/developer/safety/laser.md`](../../docs/developer/safety/laser.md)（§3、§4 开头、§4.8）
 - 涉及 AI 供应商账本或画板生图另读：[`docs/developer/safety/ai-providers.md`](../../docs/developer/safety/ai-providers.md)（§4.11、§4.14）
 - 涉及局域网 MJPEG 摄像头代理另读：[`docs/developer/safety/camera.md`](../../docs/developer/safety/camera.md)（§4.13）
-- 对应 API 契约（按改动的子域选读）：[`api-contracts.md`](../../docs/developer/api-contracts.md) 及 [`general.md`](../../docs/developer/api-contracts/general.md)、[`engrave-device.md`](../../docs/developer/api-contracts/engrave-device.md)、[`materials.md`](../../docs/developer/api-contracts/materials.md)、[`draw.md`](../../docs/developer/api-contracts/draw.md)、[`ai-providers.md`](../../docs/developer/api-contracts/ai-providers.md)、[`camera.md`](../../docs/developer/api-contracts/camera.md)
+- 对应 API 契约（按改动的子域选读）：[`api-contracts.md`](../../docs/developer/api-contracts.md) 及 [`general.md`](../../docs/developer/api-contracts/general.md)、[`upload-and-text-task.md`](../../docs/developer/api-contracts/upload-and-text-task.md)、[`workflow-and-launch.md`](../../docs/developer/api-contracts/workflow-and-launch.md)、[`device-connection-and-actions.md`](../../docs/developer/api-contracts/device-connection-and-actions.md)、[`materials.md`](../../docs/developer/api-contracts/materials.md)、[`draw.md`](../../docs/developer/api-contracts/draw.md)、[`ai-providers.md`](../../docs/developer/api-contracts/ai-providers.md)、[`camera.md`](../../docs/developer/api-contracts/camera.md)
 
 ## 3. 改后必跑验证
 

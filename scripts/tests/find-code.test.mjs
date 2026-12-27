@@ -368,7 +368,7 @@ test("CLI 端到端检索：大小写不敏感、多词同时匹配、中文匹�
   const safeJson = JSON.parse(safeRes.stdout);
   assert.equal(safeJson.results[0].name, "POST /api/safe-action");
   assert.ok(safeJson.results[0].frontend_caller_count >= 1);
-  assert.ok(safeJson.results[0].contract_doc.file.endsWith("engrave-device.md"));
+  assert.ok(safeJson.results[0].contract_doc.file.endsWith("device-connection-and-actions.md"));
   assert.ok(safeJson.results[0].tests.length <= 5);
   assert.ok(safeJson.results[0].test_count >= safeJson.results[0].tests.length);
   assert.equal(safeJson.results[0].module_agents.file, "crates/laser-api/AGENTS.md");

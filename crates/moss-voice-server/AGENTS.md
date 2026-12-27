@@ -12,7 +12,7 @@
 
 - 安全总入口与语音安全规范：[`docs/developer/safety.md`](../../docs/developer/safety.md)、[`docs/developer/safety/voice.md`](../../docs/developer/safety/voice.md)（§4.1、§4.6、§4.7、§4.9、§4.12）
 - 涉及摄像头看图 / 供应商切备 / Agent·家居·声纹 / 固件 OTA 时另读对应分片：[`camera.md`](../../docs/developer/safety/camera.md)、[`ai-providers.md`](../../docs/developer/safety/ai-providers.md)、[`agent-home.md`](../../docs/developer/safety/agent-home.md)、[`desktop.md`](../../docs/developer/safety/desktop.md)
-- 协议与接口契约：[`docs/integration/moss-native-voice-spec.md`](../../docs/integration/moss-native-voice-spec.md)、[`docs/developer/api-contracts/voice-xiaozhi.md`](../../docs/developer/api-contracts/voice-xiaozhi.md)
+- 协议与接口契约：[`docs/integration/moss-native-voice-spec.md`](../../docs/integration/moss-native-voice-spec.md)、[`voice-capabilities.md`](../../docs/developer/api-contracts/voice-capabilities.md)、[`voice-device-ota.md`](../../docs/developer/api-contracts/voice-device-ota.md)、[`v1-auth-and-approvals.md`](../../docs/developer/api-contracts/v1-auth-and-approvals.md)、[`voice-diagnostics.md`](../../docs/developer/api-contracts/voice-diagnostics.md)、[`voice-debug-api.md`](../../docs/developer/api-contracts/voice-debug-api.md)
 
 ## 3. 改后必跑验证
 

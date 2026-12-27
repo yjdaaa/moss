@@ -1,6 +1,6 @@
 # 局域网 MJPEG 摄像头代理接口契约
 
-> 所属总索引：[`api-contracts.md`](../api-contracts.md)（本文件保留原 `§3.16` 编号；内置语音 8003 视觉图片接口 `NV12` 与语音多源看图命令见 [`voice-xiaozhi.md`](voice-xiaozhi.md)，安全门禁见 [`safety/camera.md`](../safety/camera.md) `§4.13`）。
+> 所属总索引：[`api-contracts.md`](../api-contracts.md)（本文件保留原 `§3.16` 编号；内置语音 8003 视觉图片接口 `NV12` 与语音多源看图命令见 [`voice-capabilities.md`](voice-capabilities.md)，安全门禁见 [`safety/camera.md`](../safety/camera.md) `§4.13`）。
 
 ### 3.16 局域网 MJPEG 摄像头代理（`/api/camera/mjpeg/*`，融合技术书 r118 / r119 / r120）
 
