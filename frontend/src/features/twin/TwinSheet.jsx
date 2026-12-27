@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Box, FileWarning, Pause, Play } from "lucide-react";
-import { onEstopPressed } from "../../estopBus.js";
+import { onEstopPressed } from "../../shared/job/estopBus.js";
 import {
   Button,
   Dot,

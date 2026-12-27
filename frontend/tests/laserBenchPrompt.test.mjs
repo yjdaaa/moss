@@ -17,7 +17,7 @@ import {
   formatDryRunBannerText,
   formatDryRunRemaining,
   formatLaserBenchStatusLine,
-} from "../src/laserBenchPrompt.js";
+} from "../src/shared/device/laserBenchPrompt.js";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_ROOT = path.resolve(TEST_DIR, "..");
@@ -369,7 +369,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
 });
 
 test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值、聚焦不吞远端同步、点射/走边框空跑回执", async () => {
-  const promptMod = await import("../src/laserBenchPrompt.js");
+  const promptMod = await import("../src/shared/device/laserBenchPrompt.js");
   const { workbenchConfirmSendPrompt } = await import("../src/shared/engrave/workbenchParams.js");
   const { buildMatrixConfirmPrompt } = await import("../src/features/materials/materialLabState.js");
 
@@ -469,6 +469,6 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
   assert.match(aiPreviewSrc, /id="ai-preview-dry-run-notice"/);
   const approvalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSrc, /id="approval-dry-run-notice"/);
-  const regSrc = readFileSync(path.join(FRONTEND_ROOT, "src/useRegistration.js"), "utf8");
+  const regSrc = readFileSync(path.join(FRONTEND_ROOT, "src/shared/device/useRegistration.js"), "utf8");
   assert.match(regSrc, /空跑模式已拦截出光/);
 });

@@ -22,7 +22,7 @@ const [
 const {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   setMovedMaterialAcknowledged,
-} = await ssrLoadModule("/src/repeatSendGuard.js");
+} = await ssrLoadModule("/src/shared/job/repeatSendGuard.js");
 const { TIME_CALIBRATION_CHANGED_EVENT } = await ssrLoadModule("/src/shared/materials/fillOptions.js");
 
 const FP_A = "a".repeat(64);
@@ -892,7 +892,7 @@ test("【安全】useDrawJob：说不准的任务重新开刻成功后，接着�
 });
 
 test("pollDisplayData：启动编号已确认结束时，展示状态与停止轮询用同一份，不再显示发送中", async () => {
-  const { applyJobPoll, pollDisplayData } = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const { applyJobPoll, pollDisplayData } = await ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   const { isDrawJobActive } = await ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
   const data = {
     success: true,

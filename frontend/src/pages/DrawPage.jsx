@@ -15,14 +15,14 @@ import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardw
 import {
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
-} from "../repeatSendGuard.js";
+} from "../shared/job/repeatSendGuard.js";
 import { applyImagePreset } from "../shared/materials/qualityPresets.js";
 import {
   MACHINE_FEATURES_EVENT,
   connectionSummaryView,
   resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
-} from "../deviceConnection.js";
+} from "../shared/device/deviceConnection.js";
 import { useLaserMachineCalibration } from "../shared/engrave/useLaserMachineCalibration.js";
 import { isDrawReferenceElement } from "../shared/engrave/drawReference.js";
 import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";

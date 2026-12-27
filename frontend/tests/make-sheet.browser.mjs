@@ -217,7 +217,7 @@ async function mountMakeShell(env, {
       const { EstopButton, Button } = await import("/src/ui/index.js");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
       const { DialogEstop } = await import("/src/components/DialogEstop.jsx");
-      const { pressEstop } = await import("/src/usePageEstop.js");
+      const { pressEstop } = await import("/src/shared/job/usePageEstop.js");
       const { useEngraveSession } = await import("/src/engrave/index.js");
       const { MakeSheet } = await import("/src/features/make/MakeSheet.jsx");
 

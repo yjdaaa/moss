@@ -16,8 +16,8 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { announceEstopPressed } from "../../estopBus.js";
-import { pressEstop } from "../../usePageEstop.js";
+import { announceEstopPressed } from "../../shared/job/estopBus.js";
+import { pressEstop } from "../../shared/job/usePageEstop.js";
 import { showConfirm } from "../appDialog.js";
 import { MakeDemoHost } from "../../features/make/MakeDemoHost.jsx";
 import { TwinSheet } from "../../features/twin/TwinSheet.jsx";

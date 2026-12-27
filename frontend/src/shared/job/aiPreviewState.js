@@ -6,10 +6,10 @@
  * - 严格模式开启：AI 口头“确认”只会生成审批，必须在预览窗（或审批卡）点同意才开刻；
  * - 严格模式关闭：用户也可以对小智说“确认”，AI 调 confirm_send 后预览窗切到发送进度。
  */
-import { connectionTargetKey, readUnifiedConnection } from "./deviceConnection.js";
-import { drawConnectionPayload, drawTargetLabel, drawTargetMissingText, drawTargetReady } from "./shared/engrave/drawConnection.js";
-import { extractUploadedAirAssistNotice } from "./shared/engrave/jobSummaryView.js";
-import { normalizeWorkflowStatus } from "./state/statusNormalize.js";
+import { connectionTargetKey, readUnifiedConnection } from "../device/deviceConnection.js";
+import { drawConnectionPayload, drawTargetLabel, drawTargetMissingText, drawTargetReady } from "../engrave/drawConnection.js";
+import { extractUploadedAirAssistNotice } from "../engrave/jobSummaryView.js";
+import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 
 export const AI_PREVIEW_POLL_MS = 3000;
 /** 打开 MOSS 前多久内生成的 AI 预览仍会弹出（秒）。 */

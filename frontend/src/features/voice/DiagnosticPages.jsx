@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Button, CardBlock, Chip, Disclosure, Group, Row, Switch, Warn } from "../../ui/index.js";
-import { kindLabel, sourceLabel } from "../../approvalState.js";
+import { kindLabel, sourceLabel } from "../../shared/job/approvalState.js";
 import { serviceActions } from "../../components/voice-builtin/BuiltinServicePanel.jsx";
 import { useDiagnosticsExport } from "../../components/voice-builtin/BuiltinEvents.jsx";
 import { voiceApi } from "../../shared/voice/voiceApi.js";

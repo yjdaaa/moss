@@ -51,9 +51,9 @@ import {
 } from "../features/twin/twinState.js";
 import { recordControllerOverride } from "../shared/engrave/workbenchParams.js";
 import { normalizeWorkflowStatus } from "../state/statusNormalize.js";
-import { workflowDetails } from "../approvalState.js";
+import { workflowDetails } from "../shared/job/approvalState.js";
 import { showAlert } from "../ui/appDialog.js";
-import { pressEstop } from "../usePageEstop.js";
+import { pressEstop } from "../shared/job/usePageEstop.js";
 import {
   MACHINE_FEATURES_EVENT,
   WORKSPACE_LIMITS_EVENT,
@@ -70,7 +70,7 @@ import {
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
   workspaceLimitsExceedsHardwareWarning,
-} from "../deviceConnection.js";
+} from "../shared/device/deviceConnection.js";
 import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import {
   MACHINE_PROFILE_EVENT,
@@ -79,8 +79,8 @@ import {
   clearTargetMachineProfile,
   resetManualWorkspaceLimits,
   saveManualWorkspaceLimits,
-} from "../machineProfileSync.js";
-import { useDeviceConnection } from "../useDeviceConnection.js";
+} from "../shared/device/machineProfileSync.js";
+import { useDeviceConnection } from "../shared/device/useDeviceConnection.js";
 
 const TWIN_STATUS_LABELS = {
   collecting: "准备中",

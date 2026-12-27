@@ -14,7 +14,7 @@ import {
   jobGcodeUrl,
   jobsView,
   manualAirOffAlertsView,
-} from "../jobProgressState.js";
+} from "../shared/job/jobProgressState.js";
 
 const JOB_WAKE_GRACE_MS = 3500;
 

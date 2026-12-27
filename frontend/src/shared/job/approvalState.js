@@ -2,7 +2,7 @@
  * 全局审批卡的纯逻辑（技术书 §9.5.2，实施清单 P1-09）：不依赖 React，便于单元测试。
  * 审批数据来自 `GET /v1/approvals?status=pending`；只有桌面会话能读取与批准。
  */
-import { extractUploadedAirAssistNotice, formatLayerSummaryRows } from "./shared/engrave/jobSummaryView.js";
+import { extractUploadedAirAssistNotice, formatLayerSummaryRows } from "../engrave/jobSummaryView.js";
 
 export const APPROVAL_POLL_MS = 4000;
 export const SITE_CHECK_TEXT = "我在机器旁，材料已放好、原点已确认，排风已开启";

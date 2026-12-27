@@ -6,8 +6,8 @@ import {
   REGISTRATION_ANCHORS,
   REGISTRATION_SESSION_KEY,
   registrationSummary,
-} from "../registrationState.js";
-import { useRegistration } from "../useRegistration.js";
+} from "../shared/device/registrationState.js";
+import { useRegistration } from "../shared/device/useRegistration.js";
 
 /**
  * 两点对位（2026-11-16，对齐 LightBurn Print and Cut，无摄像头）：默认收起。

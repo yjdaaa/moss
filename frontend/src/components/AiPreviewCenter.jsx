@@ -6,10 +6,10 @@ import { hasDesktopSession } from "../shared/api/authSession.js";
 import { showConfirm } from "../ui/appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
-import { estopPressCount } from "../estopBus.js";
-import { useEstopAbandon } from "../usePageEstop.js";
+import { estopPressCount } from "../shared/job/estopBus.js";
+import { useEstopAbandon } from "../shared/job/usePageEstop.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
-import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
+import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../shared/job/approvalState.js";
 import {
   buildConfirmSendPayload,
   connectedChannelMismatchReason,
@@ -17,7 +17,7 @@ import {
   extractConfirmSendWarnings,
   isDryRunEnabled,
   parseConfirmSendError,
-} from "../confirmSend.js";
+} from "../shared/job/confirmSend.js";
 import {
   AI_PREVIEW_LOOKBACK_SECONDS,
   AI_PREVIEW_POLL_MS,
@@ -33,20 +33,20 @@ import {
   pendingAiPreviews,
   savedConnectionForm,
   strictHintText,
-} from "../aiPreviewState.js";
+} from "../shared/job/aiPreviewState.js";
 import { createSigGatedPoller } from "../shared/lib/pollGuard.js";
 import { runExclusive } from "../shared/engrave/workbenchParams.js";
 import {
   DEVICE_CONNECTION_EVENT,
   resolveSoftLimitSendWarning,
-} from "../deviceConnection.js";
+} from "../shared/device/deviceConnection.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
-import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
+import { formatDryRunConfirmNotice } from "../shared/device/laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
-import { createLaunchId, GENERATION_UNAVAILABLE, isLaunchResultUnsure, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../approvalJobMonitor.js";
-import { freezeLaunchedDesign, isRepeatDesign, onLaunchedDesign } from "../repeatSendGuard.js";
+import { createLaunchId, GENERATION_UNAVAILABLE, isLaunchResultUnsure, jobSafetyNotice, REPEAT_MATERIAL_CHECK_LABEL, watchApprovedLaunch } from "../shared/job/approvalJobMonitor.js";
+import { freezeLaunchedDesign, isRepeatDesign, onLaunchedDesign } from "../shared/job/repeatSendGuard.js";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 
 /**

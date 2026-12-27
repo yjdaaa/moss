@@ -169,7 +169,7 @@ test("desktop session is memory-only, sent only to relative API paths, and refre
 
 test("会话失效重试期间按过急停：运动请求不再补发，急停自身与只读请求照常重试", async () => {
   const { clearDesktopSession, fetchWithDesktopSession, refreshDesktopSession } = await import("../src/shared/api/authSession.js");
-  const { announceEstopPressed } = await import("../src/estopBus.js");
+  const { announceEstopPressed } = await import("../src/shared/job/estopBus.js");
   const previousWindow = globalThis.window;
   const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
   const sent = [];

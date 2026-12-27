@@ -30,7 +30,7 @@ import {
   stripTimeCalibrationFromDrawResult,
   stripTimeCalibrationFromStatus,
 } from "../../shared/materials/fillOptions.js";
-import { applyPreviewFingerprintSuccess } from "../../repeatSendGuard.js";
+import { applyPreviewFingerprintSuccess } from "../../shared/job/repeatSendGuard.js";
 import { shouldRetryWithoutReplaceDraft } from "../../engrave/useEngravePreview.js";
 import { manualParamsPayload } from "../../shared/engrave/workbenchParams.js";
 

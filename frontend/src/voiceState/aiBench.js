@@ -6,7 +6,7 @@
 import { canonicalLocalJevModel } from "./jev.js";
 import { voiceBindingReady } from "./sections.js";
 import { debugInjectStateView } from "./devices.js";
-import { formatDryRunFeedSummary, formatLaserBenchStatusLine } from "../laserBenchPrompt.js";
+import { formatDryRunFeedSummary, formatLaserBenchStatusLine } from "../shared/device/laserBenchPrompt.js";
 
 /** 与 `scripts/voice-bench/asr-bench.mjs` 的 `LOCAL_ASR_CATALOG` 对齐的本地识别模型 ID 清单（传给 `--models` 可只测已安装本地模型、跳过计费云端模型）。 */
 export const LOCAL_ASR_BENCH_MODEL_IDS = [

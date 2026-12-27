@@ -651,10 +651,6 @@
       "kind": "prod",
       "max_lines": 1541
     },
-    "frontend/src/deviceConnection.js": {
-      "kind": "prod",
-      "max_lines": 1469
-    },
     "frontend/src/engrave/useEngraveSend.js": {
       "kind": "prod",
       "max_lines": 1389
@@ -691,10 +687,6 @@
       "kind": "prod",
       "max_lines": 1353
     },
-    "frontend/src/machineProfileSync.js": {
-      "kind": "prod",
-      "max_lines": 878
-    },
     "frontend/src/pages/CameraPage.jsx": {
       "kind": "prod",
       "max_lines": 1951
@@ -722,6 +714,14 @@
     "frontend/src/shared/alerts/alertsState.js": {
       "kind": "prod",
       "max_lines": 1347
+    },
+    "frontend/src/shared/device/deviceConnection.js": {
+      "kind": "prod",
+      "max_lines": 1469
+    },
+    "frontend/src/shared/device/machineProfileSync.js": {
+      "kind": "prod",
+      "max_lines": 878
     },
     "frontend/src/shared/engrave/svgImport.js": {
       "kind": "prod",

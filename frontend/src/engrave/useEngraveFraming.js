@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { framingRequest, framingShapeText } from "../aiPreviewState.js";
+import { framingRequest, framingShapeText } from "../shared/job/aiPreviewState.js";
 import { postJson } from "../api/client.js";
 import { getCurrentDialog, resolveDialog, showAlert, showConfirm } from "../ui/appDialog.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
-import { connectedChannelMismatchReason } from "../confirmSend.js";
-import { connectionTargetKey } from "../deviceConnection.js";
+import { approvalPendingMessage, isApprovalRequiredResponse } from "../shared/job/approvalState.js";
+import { connectedChannelMismatchReason } from "../shared/job/confirmSend.js";
+import { connectionTargetKey } from "../shared/device/deviceConnection.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../shared/engrave/drawConnection.js";
-import { estopPressCount } from "../estopBus.js";
+import { estopPressCount } from "../shared/job/estopBus.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { runExclusive } from "../shared/engrave/workbenchParams.js";
 import { buildMakeFramingDialogOptions } from "./makeConfirmPrompt.js";

@@ -7,7 +7,7 @@ import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
 import {
   formatResumeActionLabel,
   getDryRunResumeBlockedMessage,
-} from "../../estopResumeState.js";
+} from "../../shared/job/estopResumeState.js";
 import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";

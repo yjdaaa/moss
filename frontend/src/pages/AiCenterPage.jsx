@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { Link2 } from "lucide-react";
-import { emitDeviceLog } from "../deviceConnection.js";
+import { emitDeviceLog } from "../shared/device/deviceConnection.js";
 import {
   backendTargetMatchesLocal,
   connectionTargetKey,
   isHostSerialAvailable,
-} from "../deviceConnection.js";
-import { linkCheckTarget, linkMachineName } from "../linkCheck.js";
-import { useDeviceConnection } from "../useDeviceConnection.js";
+} from "../shared/device/deviceConnection.js";
+import { linkCheckTarget, linkMachineName } from "../shared/device/linkCheck.js";
+import { useDeviceConnection } from "../shared/device/useDeviceConnection.js";
 import { useVoiceRuntime, useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { aiBenchSummaryView } from "../shared/voice/voiceState.js";
 import {

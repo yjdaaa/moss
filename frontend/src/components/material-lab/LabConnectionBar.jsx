@@ -1,6 +1,6 @@
 import React from "react";
 import { Settings2 } from "lucide-react";
-import { connectionSummaryView } from "../../deviceConnection.js";
+import { connectionSummaryView } from "../../shared/device/deviceConnection.js";
 
 /**
  * 材料实验室 ③ 校准矩阵 · 设备连接摘要条（与工作台、创作画板、顶栏硬件胶囊共用同一份设备连接设置）：

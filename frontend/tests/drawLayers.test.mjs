@@ -8,7 +8,7 @@ import {
   probeControllerConnection,
   resolveAirAssistCapability,
   syncHardwareMachineFeatures,
-} from "../src/deviceConnection.js";
+} from "../src/shared/device/deviceConnection.js";
 import * as drawLayersMod from "../src/features/draw/drawLayers.js";
 import {
   DRAW_LAYER_KINDS,
@@ -31,7 +31,7 @@ import {
 } from "../src/features/draw/drawLayers.js";
 import { DEFAULT_FILL_SETTINGS, applyMaterialLayer } from "../src/shared/materials/fillOptions.js";
 import { parseDrawScene, serializeDrawScene } from "../src/features/draw/drawScenePersist.js";
-import { DRY_RUN_CONFIRM_MESSAGE } from "../src/laserBenchPrompt.js";
+import { DRY_RUN_CONFIRM_MESSAGE } from "../src/shared/device/laserBenchPrompt.js";
 
 function memoryStorage() {
   const map = new Map();

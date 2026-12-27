@@ -9,7 +9,7 @@
  * 保持零 React 依赖，供组件与单元测试共用。
  */
 
-import { formatLinkHistoryTime } from "../../linkCheck.js";
+import { formatLinkHistoryTime } from "../../shared/device/linkCheck.js";
 import { isSurfaceKey, powerScaleToPercent } from "./materialLabState.js";
 import { detectClientOs } from "../../shared/lib/platform.js";
 

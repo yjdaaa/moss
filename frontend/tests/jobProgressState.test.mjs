@@ -14,7 +14,7 @@ import {
   jobRemainingText,
   jobView,
   jobsView,
-} from "../src/jobProgressState.js";
+} from "../src/shared/job/jobProgressState.js";
 
 const liveJob = {
   job_id: "job-9",
@@ -113,7 +113,7 @@ test("激光任务浮层：接口载荷转视图，坏数据不炸也不编造",
 });
 
 test("走边框作业：暂停 / 继续 / 停止，没有温和取消与 G-code", async () => {
-  const { jobView, framingControlPayload } = await import("../src/jobProgressState.js");
+  const { jobView, framingControlPayload } = await import("../src/shared/job/jobProgressState.js");
   const running = jobView({ job_id: "framing-1", workflow_id: "framing-1", state: "running", lines_sent: 3, total_lines: 8 });
   assert.equal(running.framing, true);
   assert.equal(running.paused, false);
@@ -134,7 +134,7 @@ test("走边框作业：暂停 / 继续 / 停止，没有温和取消与 G-code"
 });
 
 test("走边框控制提示：202 待批准不能说成已经继续", async () => {
-  const { framingControlNote } = await import("../src/jobProgressState.js");
+  const { framingControlNote } = await import("../src/shared/job/jobProgressState.js");
   assert.match(
     framingControlNote("resume", { ok: true, status: 202, data: { success: true, result: { status: "approval_required" } } }),
     /等待批准/,

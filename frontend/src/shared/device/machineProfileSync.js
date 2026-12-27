@@ -16,8 +16,8 @@
  *   以及与机器无关的界面偏好/草稿），此后内存态严格以后端为准，不再写回 `localStorage`，避免多端漂移。
  */
 
-import { postJson } from "./api/client.js";
-import { isReadOnlyReferenceClient } from "./shared/api/authSession.js";
+import { postJson } from "../../api/client.js";
+import { isReadOnlyReferenceClient } from "../api/authSession.js";
 import {
   MACHINE_MOTION_EVENT,
   MACHINE_MOTION_KEY,
@@ -43,11 +43,11 @@ import {
   offsetTablePayload,
   readRawLocalMachineMotionStore,
   registerBackendMotionManualReader,
-} from "./shared/materials/fillOptions.js";
+} from "../materials/fillOptions.js";
 import {
   FRAMING_SHAPE_KEY,
   registerBackendFramingShapeReader,
-} from "./aiPreviewState.js";
+} from "../job/aiPreviewState.js";
 
 export const MACHINE_PROFILE_EVENT = "moss:machine-profile";
 export const FRAMING_SHAPE_EVENT = "moss:framing-shape";

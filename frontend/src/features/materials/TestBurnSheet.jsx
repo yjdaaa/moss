@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Check, Download, History, Move, SlidersHorizontal, Square } from "lucide-react";
 import { writeLocalSafe } from "../../components/material-lab/labStorage.js";
-import { formatWorkspaceLimitsLabel } from "../../deviceConnection.js";
+import { formatWorkspaceLimitsLabel } from "../../shared/device/deviceConnection.js";
 import { defaultSelectCellSaveTarget } from "../../shared/materials/machineMaterials.js";
 import {
   LASER_CLASS_OPTIONS,

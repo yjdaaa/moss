@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ssrLoadModule } from "./_viteSsr.mjs";
-import { applyJobPoll, jobSafetyNotice } from "../src/approvalJobMonitor.js";
+import { applyJobPoll, jobSafetyNotice } from "../src/shared/job/approvalJobMonitor.js";
 
 test("actual overlay keeps emergency control when polling fails or a backend terminal state is shown", async () => {
   const { SendOverlay } = await ssrLoadModule("/src/components/SendOverlay.jsx");

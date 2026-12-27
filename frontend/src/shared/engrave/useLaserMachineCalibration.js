@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
-import { readFramingShape } from "../../aiPreviewState.js";
+import { readFramingShape } from "../job/aiPreviewState.js";
 import {
   connectionTargetKey,
   MACHINE_MOTION_EVENT,
   readWorkspaceLimitsStore,
   resolveWorkspaceLimitsForTarget,
   WORKSPACE_LIMITS_EVENT,
-} from "../../deviceConnection.js";
+} from "../device/deviceConnection.js";
 import {
   applyMaterialLayer,
   diffFillSettingsPatch,
@@ -36,7 +36,7 @@ import {
   resetManualWorkspaceLimits,
   saveFramingShapeSetting,
   saveTargetMachineCalibration,
-} from "../../machineProfileSync.js";
+} from "../device/machineProfileSync.js";
 import { notifyMaterialsUpdated } from "../materials/materialSelectState.js";
 
 /**

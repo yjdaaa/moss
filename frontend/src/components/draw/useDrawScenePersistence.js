@@ -37,7 +37,7 @@ import {
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyPreviewFingerprintSuccess,
-} from "../../repeatSendGuard.js";
+} from "../../shared/job/repeatSendGuard.js";
 
 const BACKEND_CONFIG_KEYS = DRAW_BACKEND_CONFIG_KEYS;
 const CONFIG_KEYS = [...BACKEND_CONFIG_KEYS, "origin"];

@@ -13,8 +13,8 @@ import {
   shortDigest,
   sourceLabel,
   targetText,
-} from "../approvalState.js";
-import { jobSafetyNotice } from "../approvalJobMonitor.js";
+} from "../shared/job/approvalState.js";
+import { jobSafetyNotice } from "../shared/job/approvalJobMonitor.js";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { useTrackedJob } from "../jobs/useTrackedJob.js";
 import { startApprovalCenterPolling, useApprovalQueue } from "../approvals/useApprovalQueue.js";

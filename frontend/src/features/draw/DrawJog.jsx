@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
-import { WORKBENCH_JOG_STEPS_MM, createHeadSafeActionRunner, resolveHeadJogGuard } from "../../registrationState.js";
+import { WORKBENCH_JOG_STEPS_MM, createHeadSafeActionRunner, resolveHeadJogGuard } from "../../shared/device/registrationState.js";
 import { Button, CardBlock, Disclosure, Segmented } from "../../ui/index.js";
 
 const MOVES = [

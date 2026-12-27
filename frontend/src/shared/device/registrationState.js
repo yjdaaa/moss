@@ -2,10 +2,10 @@
 // 坐标约定与后端相同：设计参考点用“相对任务开始时激光头位置”的坐标（与预览的 frame_mm 相同），
 // 实测点是状态查询读到的机器坐标（MPos，固件只报 WPos 时用 WPos，两点必须同一种）。
 
-import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
+import { approvalPendingMessage, isApprovalRequiredResponse } from "../job/approvalState.js";
 import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
-import { drawTargetLabel } from "./shared/engrave/drawConnection.js";
-import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
+import { drawTargetLabel } from "../engrave/drawConnection.js";
+import { estopTargetArgs, estopTargetFromDescription } from "../job/globalEstop.js";
 
 export const REGISTRATION_SESSION_KEY = "moss-registration-v1";
 /** 画板的对位进度单独存，和工作台互不清掉对方的记录点。 */

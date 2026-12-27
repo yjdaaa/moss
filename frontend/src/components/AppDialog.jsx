@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, subscribe, trapTabTarget } from "../ui/appDialog.js";
-import { useEstopAbandon } from "../usePageEstop.js";
+import { useEstopAbandon } from "../shared/job/usePageEstop.js";
 import { Button } from "../ui/controls/Button.jsx";
 import { Check, Field } from "../ui/controls/Inputs.jsx";
 import { Warn } from "../ui/controls/Display.jsx";

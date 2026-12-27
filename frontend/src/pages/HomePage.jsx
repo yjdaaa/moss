@@ -11,7 +11,7 @@ import { MaterialModal } from "../components/MaterialModal.jsx";
 import { ConsoleDrawer } from "../components/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../components/FeedbackPanel.jsx";
 import { showAlert } from "../ui/appDialog.js";
-import { pressEstop } from "../usePageEstop.js";
+import { pressEstop } from "../shared/job/usePageEstop.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
@@ -33,12 +33,12 @@ import {
   readBufferedDeviceLogs,
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
-} from "../deviceConnection.js";
+} from "../shared/device/deviceConnection.js";
 import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,
-} from "../machineProfileSync.js";
-import { useDeviceConnection } from "../useDeviceConnection.js";
+} from "../shared/device/machineProfileSync.js";
+import { useDeviceConnection } from "../shared/device/useDeviceConnection.js";
 import { useEngraveDraft } from "../engrave/useEngraveDraft.js";
 import { useEngravePreview } from "../engrave/useEngravePreview.js";
 import { useEngraveFraming } from "../engrave/useEngraveFraming.js";

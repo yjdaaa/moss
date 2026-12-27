@@ -1,4 +1,4 @@
-import { connectedTargetMismatch, connectionTargetKey, describeConnectedTargetKey } from "../../deviceConnection.js";
+import { connectedTargetMismatch, connectionTargetKey, describeConnectedTargetKey } from "../../shared/device/deviceConnection.js";
 import { formatLayerSummaryRows, resolveActiveLayerAtPreparedLine } from "../../shared/engrave/jobSummaryView.js";
 import {
   DEFAULT_POWER_SCALE,

@@ -1,5 +1,5 @@
 import React from "react";
-import { formatWorkspaceLimitsLabel, workspaceLimitsExceedsHardwareWarning } from "../../deviceConnection.js";
+import { formatWorkspaceLimitsLabel, workspaceLimitsExceedsHardwareWarning } from "../../shared/device/deviceConnection.js";
 import { Button, CardBlock, Field, Group, Row, Segmented, Warn } from "../../ui/index.js";
 
 /** 大小和起点。留空就按图案原来的大小；起点决定开刻前激光头对准哪里。 */

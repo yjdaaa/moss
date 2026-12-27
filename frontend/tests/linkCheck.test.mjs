@@ -15,7 +15,7 @@ import {
   linkCheckTarget,
   linkHistoryText,
   linkMachineName,
-} from "../src/linkCheck.js";
+} from "../src/shared/device/linkCheck.js";
 
 const FRONTEND_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 

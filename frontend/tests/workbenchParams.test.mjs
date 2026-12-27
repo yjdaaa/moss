@@ -464,8 +464,8 @@ test("工作台连接字段、规范目标与结果未知时的进度保留", as
 test("工作台发送确认框与监视舱：超速提示、软限位风险预判、无提示干净态与发送后 warnings 展示", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { resolveSoftLimitSendWarning, syncHardwareWorkspaceLimits } = await import("../src/deviceConnection.js");
-  const { sendProgressFromResult } = await import("../src/estopResumeState.js");
+  const { resolveSoftLimitSendWarning, syncHardwareWorkspaceLimits } = await import("../src/shared/device/deviceConnection.js");
+  const { sendProgressFromResult } = await import("../src/shared/job/estopResumeState.js");
   const { workbenchPreviewWarnings, workbenchSendWarnings } = await import("../src/shared/engrave/workbenchParams.js");
 
   const speedWarn = "雕刻速度 4500 mm/min 超过固件最大速度 3000 mm/min，固件会自动降速，工时与出光效果会偏离设定";

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { showAlert } from "../ui/appDialog.js";
 import { hasDesktopSession } from "../shared/api/authSession.js";
-import { isDryRunEnabled } from "../confirmSend.js";
-import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
-import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
+import { isDryRunEnabled } from "../shared/job/confirmSend.js";
+import { resolveSoftLimitSendWarning } from "../shared/device/deviceConnection.js";
+import { formatDryRunConfirmNotice } from "../shared/device/laserBenchPrompt.js";
 import { createSigGatedPoller } from "../shared/lib/pollGuard.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
-import { freezeLaunchedDesign } from "../repeatSendGuard.js";
-import { useEstopAbandon } from "../usePageEstop.js";
+import { freezeLaunchedDesign } from "../shared/job/repeatSendGuard.js";
+import { useEstopAbandon } from "../shared/job/usePageEstop.js";
 import { voiceApi } from "../shared/voice/voiceApi.js";
 import {
   APPROVAL_POLL_MS,
@@ -24,7 +24,7 @@ import {
   resolveApprovalWarnings,
   secondsLeft,
   workflowDetails,
-} from "../approvalState.js";
+} from "../shared/job/approvalState.js";
 
 /**
  * 启动全局审批卡轮询控制器（导出供单测验证 sig 为 null / 空闲未变 / 变化立即唤醒三类行为）。

@@ -170,7 +170,7 @@ test("useActiveJobs：取消先确认、走边框暂停/停止免确认而继续
 
 test("useApprovalQueue：非桌面端零请求；勾选锁、换卡/急停清勾、E5 在途批准按急停补发、失败锁卡与家居拒绝", async () => {
   const { useApprovalQueue } = await ssrLoadModule("/src/approvals/useApprovalQueue.js");
-  const { announceEstopPressed } = await ssrLoadModule("/src/estopBus.js");
+  const { announceEstopPressed } = await ssrLoadModule("/src/shared/job/estopBus.js");
 
   // 2a. 非桌面端（enabledOverride: false）不发任何请求
   await withMockBrowser({}, async () => {
@@ -490,7 +490,7 @@ test("useTrackedJob：跟踪 workflow 与 calibration；急停按钮不指明机
 
 test("A3 useTrackedJob：接入 launch_id 轮询——未启动时保留状态未知提示，unknown 先作废确认后才解锁", async () => {
   const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
-  const { jobSafetyNotice } = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const { jobSafetyNotice } = await ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
 
   await withMockBrowser({}, async ({ win }) => {
     const calls = [];
@@ -586,7 +586,7 @@ test("A3 useTrackedJob：接入 launch_id 轮询——未启动时保留状态�
 
 test("useTrackedJob：AI 预览窗的开刻按冻结的图案登记，直接成功立即登记，回包丢失等轮询确认", async () => {
   const { useTrackedJob } = await ssrLoadModule("/src/jobs/useTrackedJob.js");
-  const { LAST_SENT_SHA_KEY, freezeLaunchedDesign } = await ssrLoadModule("/src/repeatSendGuard.js");
+  const { LAST_SENT_SHA_KEY, freezeLaunchedDesign } = await ssrLoadModule("/src/shared/job/repeatSendGuard.js");
   const sha = "5".repeat(64);
   for (const direct of [true, false]) {
     await withMockBrowser({}, async ({ win, storage }) => {

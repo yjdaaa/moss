@@ -19,7 +19,7 @@ import {
   safeOriginActionRequest,
   workbenchJogRequest,
   writeRegistrationSession,
-} from "../src/registrationState.js";
+} from "../src/shared/device/registrationState.js";
 
 test("任务范围优先用出光凸包（不含过扫描），否则用 frame_mm", () => {
   const artifacts = {
@@ -340,7 +340,7 @@ test("B3 工作台现场移头：每次动作先二次确认、在途防连点�
   assert.match(alerts[0].msg, /批准/);
 
   // 4. 回工作原点（absolute_move X0 Y0 · G1 控速）、机械回零（$H，固件未开回零时禁用）与加工中实时调参
-  const { liveOverrideRequest, resolveLiveOverrideTarget } = await import("../src/registrationState.js");
+  const { liveOverrideRequest, resolveLiveOverrideTarget } = await import("../src/shared/device/registrationState.js");
   const returnPlan = planHeadSafeAction({
     kind: "return_origin",
     target: readyGuard.stopTarget,

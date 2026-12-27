@@ -425,7 +425,7 @@ test("connectionReducer：历史掉线消化、真掉线、旧请求不覆盖、
 test("useSystemInfo：单次 system/info 完整喂齐全部同步项、空跑事件实时更新、更新检查只跑一次", async () => {
   const { useSystemInfo } = await ssrLoadModule("/src/app/useSystemInfo.js");
   const { JOB_WAKEUP_EVENT } = await ssrLoadModule("/src/api/client.js");
-  const { resolveMachineFeaturesForTarget } = await ssrLoadModule("/src/deviceConnection.js");
+  const { resolveMachineFeaturesForTarget } = await ssrLoadModule("/src/shared/device/deviceConnection.js");
   const { ENGRAVE_ROUTE_EVENT } = await ssrLoadModule("/src/shared/engrave/engraveRoute.js");
   const { TEXT_ORIGIN_EVENT } = await ssrLoadModule("/src/shared/engrave/textOrigin.js");
 
@@ -539,7 +539,7 @@ test("useSystemInfo：单次 system/info 完整喂齐全部同步项、空跑事
 
 test("useConnectionLifecycle：启动静默握手、打开连接弹窗即取消、探测中途换目标丢弃结果", async () => {
   const { useConnectionLifecycle } = await ssrLoadModule("/src/app/useConnectionLifecycle.js");
-  const { writeUnifiedConnection } = await ssrLoadModule("/src/deviceConnection.js");
+  const { writeUnifiedConnection } = await ssrLoadModule("/src/shared/device/deviceConnection.js");
 
   // 5a. 打开弹窗调用 cancelStartupProbe 后不再探测
   await withMockBrowser({}, async ({ storage }) => {

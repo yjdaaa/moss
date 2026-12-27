@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
 import { showAlert } from "../ui/appDialog.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
+import { approvalPendingMessage, isApprovalRequiredResponse } from "../shared/job/approvalState.js";
 import {
   LIVE_OVERRIDE_ACTIONS,
   liveOverrideRequest,
   resolveLiveOverrideTarget,
-} from "../registrationState.js";
+} from "../shared/device/registrationState.js";
 import {
   isControllerOverrideModified,
   parseControllerOverride,

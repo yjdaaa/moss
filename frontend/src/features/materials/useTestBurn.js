@@ -10,19 +10,19 @@ import {
   pollLaunchStatusAndVoid,
   startJobPolling,
   watchApprovedLaunch,
-} from "../../approvalJobMonitor.js";
+} from "../../shared/job/approvalJobMonitor.js";
 import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "./calibrationWizard.js";
-import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../confirmSend.js";
+import { dryRunChangedDuringConfirmReason, isDryRunEnabled } from "../../shared/job/confirmSend.js";
 import { useLabMatrixState } from "../../components/material-lab/useLabMatrixState.js";
 import {
   connectedTargetMismatch,
   connectionTargetKey,
   describeConnectedTargetKey,
   resolveSoftLimitSendWarning,
-} from "../../deviceConnection.js";
+} from "../../shared/device/deviceConnection.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../../shared/engrave/drawConnection.js";
-import { estopPressCount } from "../../estopBus.js";
-import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
+import { estopPressCount } from "../../shared/job/estopBus.js";
+import { formatDryRunConfirmNotice } from "../../shared/device/laserBenchPrompt.js";
 import { defaultSelectCellSaveTarget, machineMaterialModeLabel } from "../../shared/materials/machineMaterials.js";
 import {
   MATERIAL_LAB_INTENT_EVENT,
@@ -47,7 +47,7 @@ import {
 import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { exportFile, savedMessage } from "../../shared/lib/saveFile.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
-import { pressEstop } from "../../usePageEstop.js";
+import { pressEstop } from "../../shared/job/usePageEstop.js";
 import { runExclusive } from "../../shared/engrave/workbenchParams.js";
 
 export const ACTIVE_TEST_BURN_STORAGE_KEY = "moss.activeTestBurn.v1";

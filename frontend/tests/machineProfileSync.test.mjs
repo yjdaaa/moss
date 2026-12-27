@@ -7,7 +7,7 @@ import {
   resolveWorkspaceLimitsForTarget,
   syncHardwareWorkspaceLimits,
   syncVerifiedCapabilitiesFromSystemInfo,
-} from "../src/deviceConnection.js";
+} from "../src/shared/device/deviceConnection.js";
 import {
   FILL_SETTINGS_KEY,
   MACHINE_MOTION_KEY,
@@ -15,7 +15,7 @@ import {
   readRawLocalMachineMotionStore,
   writeMachineMotion,
 } from "../src/shared/materials/fillOptions.js";
-import { FRAMING_SHAPE_KEY, readFramingShape } from "../src/aiPreviewState.js";
+import { FRAMING_SHAPE_KEY, readFramingShape } from "../src/shared/job/aiPreviewState.js";
 import {
   applyMachineCalibrationToFillSettings,
   canEditMachineProfiles,
@@ -27,7 +27,7 @@ import {
   saveFramingShapeSetting,
   saveManualWorkspaceLimits,
   saveTargetMachineCalibration,
-} from "../src/machineProfileSync.js";
+} from "../src/shared/device/machineProfileSync.js";
 
 function memoryStorage(initial = {}) {
   const data = new Map(Object.entries(initial));

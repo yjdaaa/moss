@@ -8,10 +8,10 @@ import {
   markStopRequested,
   pollLaunchStatusAndVoid,
   startJobPolling,
-} from "../approvalJobMonitor.js";
-import { registerLaunchedDesign } from "../repeatSendGuard.js";
+} from "../shared/job/approvalJobMonitor.js";
+import { registerLaunchedDesign } from "../shared/job/repeatSendGuard.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
-import { pressEstop } from "../usePageEstop.js";
+import { pressEstop } from "../shared/job/usePageEstop.js";
 
 /**
  * 审批与 AI 预览共用的发送进度跟踪 hook（shell.md 3.9）。

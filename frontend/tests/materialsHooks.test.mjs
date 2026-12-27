@@ -229,7 +229,7 @@ const REGISTERED_MACHINE = {
 };
 
 test.beforeEach(async () => {
-  const monitor = await (await getViteSsrServer()).ssrLoadModule("/src/approvalJobMonitor.js");
+  const monitor = await (await getViteSsrServer()).ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   monitor.syncLaunchGeneration("a".repeat(32));
 });
 
@@ -591,7 +591,7 @@ test("安全行为测试：useTestBurn 过期拦截、确认期改参/急停拦�
   const [{ useTestBurn }, appDialog, estopBus] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
     server.ssrLoadModule("/src/ui/appDialog.js"),
-    server.ssrLoadModule("/src/estopBus.js"),
+    server.ssrLoadModule("/src/shared/job/estopBus.js"),
   ]);
 
   let pendingDialog = null;
@@ -2054,7 +2054,7 @@ test("启动编号使用服务代次", async () => {
   const [{ useTestBurn: ssrUseTestBurn }, appDialog, monitor] = await Promise.all([
     server.ssrLoadModule("/src/features/materials/useTestBurn.js"),
     server.ssrLoadModule("/src/ui/appDialog.js"),
-    server.ssrLoadModule("/src/approvalJobMonitor.js"),
+    server.ssrLoadModule("/src/shared/job/approvalJobMonitor.js"),
   ]);
 
   const sentPayloads = [];

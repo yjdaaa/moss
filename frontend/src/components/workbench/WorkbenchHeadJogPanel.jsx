@@ -7,7 +7,7 @@ import {
   WORKBENCH_JOG_STEPS_MM,
   createHeadSafeActionRunner,
   resolveHeadJogGuard,
-} from "../../registrationState.js";
+} from "../../shared/device/registrationState.js";
 
 const JOG_DIRECTIONS = [
   { key: "y-plus", area: "up", label: "↑ Y+", dx: 0, dy: 1, dirText: "Y+" },

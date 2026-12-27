@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { drawRequestMode, readDrawDefaultForm } from "../../shared/engrave/drawConnection.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
+import { useDeviceConnection } from "../../shared/device/useDeviceConnection.js";
 import { useEngraveRoute } from "../../shared/engrave/useEngraveRoute.js";
 
 /**

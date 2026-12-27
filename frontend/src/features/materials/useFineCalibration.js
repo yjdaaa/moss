@@ -18,7 +18,7 @@ import {
   wizardStepsForThickness,
   writeWizardState,
 } from "./calibrationWizard.js";
-import { readUnifiedConnection } from "../../deviceConnection.js";
+import { readUnifiedConnection } from "../../shared/device/deviceConnection.js";
 import {
   dispatchTimeCalibrationChanged,
   machineMotionPayload,
@@ -32,7 +32,7 @@ import {
   isMachineProfilesHydrated,
   readFillSettingsWithMachineCalibration,
   saveTargetMachineCalibration,
-} from "../../machineProfileSync.js";
+} from "../../shared/device/machineProfileSync.js";
 import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 
 /**

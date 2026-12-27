@@ -6,8 +6,8 @@
  * AI 预览窗有严格模式现场确认卡/目标漂移重置），各自保留在页面内，不做大一统 React Hook，
  * 避免隐藏安全门禁。
  */
-import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
-import { drawTargetLabel, drawTargetReady } from "./shared/engrave/drawConnection.js";
+import { connectedTargetMismatch, describeConnectedTargetKey } from "../device/deviceConnection.js";
+import { drawTargetLabel, drawTargetReady } from "../engrave/drawConnection.js";
 
 export const PREVIEW_MACHINE_MISMATCH_CODE = "preview_machine_mismatch";
 export const PREVIEW_MACHINE_MISMATCH_TITLE = "目标机器不一致 · 请重新生成预览";

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { controllerLabel, discoveryOutcome } from "../src/controllerDiscovery.js";
+import { controllerLabel, discoveryOutcome } from "../src/shared/device/controllerDiscovery.js";
 
 const fluidnc = { ip: "192.0.2.20", telnet_port: 23, hostname: "fluidnc", firmware: "FluidNC v3.7.8", state: "Idle" };
 const grbl = { ip: "192.0.2.31", telnet_port: 23, hostname: "", firmware: "Grbl 1.1h", state: "Alarm" };

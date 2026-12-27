@@ -1,8 +1,8 @@
 import { useRef } from "react";
 import { showAlert } from "../../ui/appDialog.js";
 import { checkDerivedDrawAdoption, drawFeedbackInputs } from "../../shared/engrave/drawConnection.js";
-import { adoptRegisteredDrawRecord } from "../../registrationState.js";
-import { applyPreviewFingerprintSuccess } from "../../repeatSendGuard.js";
+import { adoptRegisteredDrawRecord } from "../../shared/device/registrationState.js";
+import { applyPreviewFingerprintSuccess } from "../../shared/job/repeatSendGuard.js";
 
 /**
  * 画板派生预览采纳（两点对位 + 加工反馈调参）Hook：

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as monitor from "../src/approvalJobMonitor.js";
+import * as monitor from "../src/shared/job/approvalJobMonitor.js";
 const { applyJobPoll, markStopRequested, jobSafetyNotice, pollLaunchStatusAndVoid, startJobPolling } = monitor;
 
 const job = () => ({ id: "wf1", kind: "workflow", status: "sending", progress: { sent: 1, total: 10, target: "" } });

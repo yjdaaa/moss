@@ -3,8 +3,8 @@
 // 2026-11-17（技术书 r45）：“生成策略”不再有矢量一项，改由雕刻路线全局开关（矢量 / 转图片，与工作台、语音
 // 同一个值）决定；转图片时再选“转图片方式”：光栅扫描（默认，与工作台图片同一套引擎）或轮廓描边。
 
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approvalState.js";
-import { readUnifiedConnection } from "../../deviceConnection.js";
+import { approvalPendingMessage, isApprovalRequiredResponse } from "../job/approvalState.js";
+import { readUnifiedConnection } from "../device/deviceConnection.js";
 import { normalizeEngraveRoute } from "./engraveRoute.js";
 import { isTemporaryDrawReferenceElement } from "./drawReference.js";
 import { intervalScaleValue } from "../materials/qualityPresets.js";

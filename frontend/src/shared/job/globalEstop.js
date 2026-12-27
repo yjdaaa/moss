@@ -1,4 +1,4 @@
-import { connectionTargetKey, readUnifiedConnection } from "./deviceConnection.js";
+import { connectionTargetKey, readUnifiedConnection } from "../device/deviceConnection.js";
 
 /**
  * 急停请求的时限：后端各台最多等 4 秒，按启动地址去连时最多 10 秒，前端要等得比它久才拿得到逐台结果。

@@ -14,7 +14,7 @@ import {
   formatDryRunRemaining,
   formatLaserBenchStatusLine,
   resolveDryRunFeedSync,
-} from "../laserBenchPrompt.js";
+} from "../shared/device/laserBenchPrompt.js";
 
 export function extractDryRun(info) {
   if (!info || typeof info !== "object") return null;

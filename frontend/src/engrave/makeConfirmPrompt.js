@@ -1,7 +1,7 @@
-import { framingShapeText } from "../aiPreviewState.js";
+import { framingShapeText } from "../shared/job/aiPreviewState.js";
 import { formatLayerSummaryRows } from "../shared/engrave/jobSummaryView.js";
-import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
-import { freezeLaunchedDesign, isRepeatDesign, normalizeContentFingerprint } from "../repeatSendGuard.js";
+import { formatDryRunConfirmNotice } from "../shared/device/laserBenchPrompt.js";
+import { freezeLaunchedDesign, isRepeatDesign, normalizeContentFingerprint } from "../shared/job/repeatSendGuard.js";
 import {
   actualParamsText,
   controllerOverrideWarning,

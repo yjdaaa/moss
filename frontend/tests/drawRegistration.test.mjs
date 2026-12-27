@@ -18,7 +18,7 @@ import {
   pointerFireRequest,
   readRegistrationSession,
   writeRegistrationSession,
-} from "../src/registrationState.js";
+} from "../src/shared/device/registrationState.js";
 import {
   HULL_SCAN_OFFSET_SLACK_MM,
   buildDrawFramingPayload,
@@ -183,7 +183,7 @@ test("点射确认：第一次附护目镜与反光等安全提醒，之后每�
 });
 
 test("点射默认关闭、先确认再请求；画板复用对位面板并单独存进度", () => {
-  const panel = readFileSync(path.join(srcRoot, "useRegistration.js"), "utf8");
+  const panel = readFileSync(path.join(srcRoot, "shared/device/useRegistration.js"), "utf8");
   assert.match(panel, /const \[pointerEnabled, setPointerEnabled\] = useState\(false\)/, "点射默认关闭");
   const fire = panel.slice(panel.indexOf("const firePointer = async () =>"), panel.indexOf("const readPosition = async () =>"));
   assert.ok(

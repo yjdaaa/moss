@@ -1,4 +1,4 @@
-import { canResumeJob, sendProgressFromResult } from "../../estopResumeState.js";
+import { canResumeJob, sendProgressFromResult } from "../../shared/job/estopResumeState.js";
 import { materialLook } from "../../materials/materialLook.js";
 
 /** 总则第 18 条：「最近刻过」后端筛选请求体。 */

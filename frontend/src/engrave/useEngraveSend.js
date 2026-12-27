@@ -12,19 +12,19 @@ import {
   pollLaunchStatusAndVoid,
   startJobPolling,
   watchApprovedLaunch,
-} from "../approvalJobMonitor.js";
-import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
+} from "../shared/job/approvalJobMonitor.js";
+import { approvalPendingMessage, isApprovalRequiredResponse } from "../shared/job/approvalState.js";
 import {
   buildConfirmSendPayload,
   connectedChannelMismatchReason,
   dryRunChangedDuringConfirmReason,
   isDryRunEnabled,
   parseConfirmSendError,
-} from "../confirmSend.js";
-import { connectionTargetKey, resolveSoftLimitSendWarning } from "../deviceConnection.js";
+} from "../shared/job/confirmSend.js";
+import { connectionTargetKey, resolveSoftLimitSendWarning } from "../shared/device/deviceConnection.js";
 import { drawTargetLabel, drawTargetReady } from "../shared/engrave/drawConnection.js";
-import { estopPressCount } from "../estopBus.js";
-import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
+import { estopPressCount } from "../shared/job/estopBus.js";
+import { canResumeJob, getDryRunResumeBlockedMessage, getResumeStartLine, sendProgressFromResult } from "../shared/job/estopResumeState.js";
 import {
   LAST_SENT_SHA_KEY,
   freezeLaunchedDesign,
@@ -33,7 +33,7 @@ import {
   loadLastAcceptedFingerprint,
   onLaunchedDesign,
   registerLaunchedDesign,
-} from "../repeatSendGuard.js";
+} from "../shared/job/repeatSendGuard.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import {

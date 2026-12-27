@@ -6,7 +6,7 @@
  * - 没有任何元素归层时不传 `layers`，旧单一刻法请求逐字节不变。
  */
 
-import { normalizeAirAssistCapability } from "../../deviceConnection.js";
+import { normalizeAirAssistCapability } from "../../shared/device/deviceConnection.js";
 import {
   drawConnectionPayload,
   drawIsCut,

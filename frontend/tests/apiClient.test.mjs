@@ -9,7 +9,7 @@ import {
   postJson,
   previewResourcePath,
 } from "../src/api/client.js";
-import { ESTOP_SEND_TIMEOUT_MS } from "../src/globalEstop.js";
+import { ESTOP_SEND_TIMEOUT_MS } from "../src/shared/job/globalEstop.js";
 
 function withFetch(impl, run) {
   const original = globalThis.fetch;

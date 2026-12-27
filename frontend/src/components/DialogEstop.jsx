@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { OctagonAlert } from "lucide-react";
-import { installEstopTouch } from "../estopTouch.js";
+import { installEstopTouch } from "../shared/job/estopTouch.js";
 
 const PROXY_ID = "app-dialog-estop";
 const EDGE_INSET = 8;

@@ -32,10 +32,10 @@ const reply = (...targets) => {
 async function rig(run, { estop = () => reply(machine(A, true)), check = () => new Promise(() => {}), remember = true } = {}) {
   const [{ useConnectionLifecycle }, { pressEstop }, connection, dialogs, { rememberStartupAddress }] = await Promise.all([
     ssrLoadModule("/src/app/useConnectionLifecycle.js"),
-    ssrLoadModule("/src/usePageEstop.js"),
-    ssrLoadModule("/src/deviceConnection.js"),
+    ssrLoadModule("/src/shared/job/usePageEstop.js"),
+    ssrLoadModule("/src/shared/device/deviceConnection.js"),
     ssrLoadModule("/src/ui/appDialog.js"),
-    ssrLoadModule("/src/globalEstop.js"),
+    ssrLoadModule("/src/shared/job/globalEstop.js"),
   ]);
   await withMockBrowser({}, async ({ win }) => {
     const save = (host) => {
@@ -221,7 +221,7 @@ test("0.5 秒没回音先提示按实体急停，结果回来后撤掉", async (
 });
 
 test("按下时等待确认的弹窗立刻作废，结果按取消算", async () => {
-  const { announceEstopPressed, onEstopPressed, estopPressCount } = await ssrLoadModule("/src/estopBus.js");
+  const { announceEstopPressed, onEstopPressed, estopPressCount } = await ssrLoadModule("/src/shared/job/estopBus.js");
   await rig(async ({ press, dialogs }) => {
     const off = onEstopPressed(() => dialogs.abandonDialogs());
     const confirm = dialogs.showConfirm("开始刻？", { title: "确认开刻" });
@@ -248,14 +248,14 @@ test("不变量：不指明机器的急停只有一个入口，前端源码里�
   const read = (name) => readFileSync(new URL(name.replaceAll("\\", "/"), root), "utf8");
   const senders = files.filter((name) => /action:\s*"emergency_stop"/.test(read(name))).map((name) => name.replaceAll("\\", "/")).sort();
   // 浮层只停用户点的那一台：任务编号，或后端报告的正在运行的那台
-  assert.deepEqual(senders, ["components/JobProgressDock.jsx", "jobProgressState.js", "usePageEstop.js"]);
+  assert.deepEqual(senders, ["components/JobProgressDock.jsx", "shared/job/jobProgressState.js", "shared/job/usePageEstop.js"]);
   for (const name of files) {
     assert.doesNotMatch(read(name), /trackInFlight|claimTarget|startup_target|connectedEstopTarget|requestEmergencyStop/, name);
   }
 });
 
 test("设备地址文字解析成连接参数与设备键；空串口不是有效地址", async () => {
-  const { estopTargetArgs, estopTargetFromDescription, estopTargetKey } = await ssrLoadModule("/src/globalEstop.js");
+  const { estopTargetArgs, estopTargetFromDescription, estopTargetKey } = await ssrLoadModule("/src/shared/job/globalEstop.js");
   assert.deepEqual(estopTargetFromDescription("serial:COM3:115200"), { connection_mode: "serial", port: "COM3", baudrate: 115200 });
   assert.deepEqual(estopTargetFromDescription("serial:/dev/cu.usbserial-1410:115200"), {
     connection_mode: "serial", port: "/dev/cu.usbserial-1410", baudrate: 115200,

@@ -1,5 +1,5 @@
 import React from "react";
-import { formatWorkspaceLimitsLabel } from "../../deviceConnection.js";
+import { formatWorkspaceLimitsLabel } from "../../shared/device/deviceConnection.js";
 import {
   DEFAULT_LASER_CLASS,
   LASER_CLASS_OPTIONS,

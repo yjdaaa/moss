@@ -9,7 +9,7 @@ import {
   isHostSerialAvailable,
   readWorkspaceLimitsStore,
   resolveWorkspaceLimitsForTarget,
-} from "../../deviceConnection.js";
+} from "../../shared/device/deviceConnection.js";
 import {
   machineMotionPayload,
   rasterScanSignature,
@@ -18,12 +18,12 @@ import {
   resolveMachineMotionForTarget,
   subscribeFillSettingsUpdated,
 } from "../../shared/materials/fillOptions.js";
-import { findRegisteredMachine, linkCheckTarget, linkMachineName } from "../../linkCheck.js";
+import { findRegisteredMachine, linkCheckTarget, linkMachineName } from "../../shared/device/linkCheck.js";
 import {
   MACHINE_PROFILE_EVENT,
   readFillSettingsWithMachineCalibration,
-} from "../../machineProfileSync.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
+} from "../../shared/device/machineProfileSync.js";
+import { useDeviceConnection } from "../../shared/device/useDeviceConnection.js";
 
 /**
  * 当前选中/连接的机器上下文 hook（material.md §3.2）：

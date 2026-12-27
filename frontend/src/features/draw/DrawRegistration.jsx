@@ -4,9 +4,9 @@ import {
   POINTER_POWER_OPTIONS,
   REGISTRATION_ANCHORS,
   registrationSummary,
-} from "../../registrationState.js";
+} from "../../shared/device/registrationState.js";
 import { Button, CardBlock, Disclosure, Field, Row, Segmented, Switch } from "../../ui/index.js";
-import { useRegistration } from "../../useRegistration.js";
+import { useRegistration } from "../../shared/device/useRegistration.js";
 import { PickRow } from "./PickRow.jsx";
 
 const at = (point) => (point ? `已记下 ${point.x.toFixed(1)}, ${point.y.toFixed(1)}` : "还没记");

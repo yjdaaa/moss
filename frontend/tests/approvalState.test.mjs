@@ -15,7 +15,7 @@ import {
   sourceLabel,
   targetText,
   workflowDetails,
-} from "../src/approvalState.js";
+} from "../src/shared/job/approvalState.js";
 
 test("approve button needs the on-site check, time left, and no failure (A-71)", () => {
   assert.equal(canApprove({ checked: false, busy: false, failed: false, remaining: 100 }), false);
@@ -91,7 +91,7 @@ test("workflow details are read from the record without inventing values", () =>
 });
 
 test("家居控制要在语音中心家居审批里批准，全局审批卡只提醒并跳到那里（2026-10-14，n67 起不再开独立窗口）", async () => {
-  const { approvedInPrivateWindow, kindLabel } = await import("../src/approvalState.js");
+  const { approvedInPrivateWindow, kindLabel } = await import("../src/shared/job/approvalState.js");
   assert.equal(approvedInPrivateWindow("home_control"), true);
   for (const kind of ["workflow_confirm_send", "calibration_send", "safe_action", "framing", "external_tool"]) {
     assert.equal(approvedInPrivateWindow(kind), false, kind);
@@ -100,7 +100,7 @@ test("家居控制要在语音中心家居审批里批准，全局审批卡只�
 });
 
 test("Agent 审批卡用任务确认文案，不用加工现场确认文案（2026-10-15）", async () => {
-  const { approvalCheckText, approvalErrorText, approvedInPrivateWindow, kindLabel, SITE_CHECK_TEXT } = await import("../src/approvalState.js");
+  const { approvalCheckText, approvalErrorText, approvedInPrivateWindow, kindLabel, SITE_CHECK_TEXT } = await import("../src/shared/job/approvalState.js");
   assert.match(approvalCheckText("agent_run"), /同意在本机工作目录里运行 Agent/);
   assert.notEqual(approvalCheckText("agent_run"), SITE_CHECK_TEXT, "Agent 不是激光机现场作业");
   assert.match(approvalCheckText("workflow_confirm_send"), /材料已放好/);
@@ -111,7 +111,7 @@ test("Agent 审批卡用任务确认文案，不用加工现场确认文案（20
 });
 
 test("Agent 审批徽标与任务预览字段及家居审批拒绝优先撤销协调器挂起态", async () => {
-  const { approvalTagText, agentApprovalPreview, rejectApprovalRequest } = await import("../src/approvalState.js");
+  const { approvalTagText, agentApprovalPreview, rejectApprovalRequest } = await import("../src/shared/job/approvalState.js");
   assert.equal(approvalTagText("agent_run"), "本机 Agent · 本次批准");
   assert.equal(approvalTagText("external_tool"), "第三方工具 · 本次批准");
   assert.equal(approvalTagText("home_control"), "家居控制 · 在家居审批里批准");

@@ -246,10 +246,18 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.deepEqual(planFinish(["frontend/src/styles/06-shell.css"]), {
     browser: true, e2e: false, quickUpdate: true, withVoiceHelper: false, withHost: false,
   });
-  // 前端发送 / 急停相关模块与后端发送链路必跑 E2E
+  // 前端发送 / 急停相关模块（含迁入 shared/device、shared/job、shared/engrave 后路径及历史顶层路径）与后端发送链路必跑 E2E
+  assert.equal(planFinish(["frontend/src/shared/job/globalEstop.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/job/usePageEstop.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/job/repeatSendGuard.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/device/deviceConnection.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/device/useRegistration.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/engrave/drawConnection.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/engrave/engraveRoute.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/globalEstop.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/deviceConnection.js"]).e2e, true);
   assert.equal(planFinish(["frontend/src/api/client.js"]).e2e, true);
+  assert.equal(planFinish(["frontend/src/shared/engrave/workbenchLayout.js"]).e2e, false);
   const laser = planFinish(["crates/laser-device/src/worker.rs"]);
   assert.equal(laser.e2e, true);
   assert.equal(laser.withHost, true);

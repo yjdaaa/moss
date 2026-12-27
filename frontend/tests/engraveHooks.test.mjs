@@ -20,7 +20,7 @@ const {
 } = await ssrLoadModule("/src/engrave/index.js");
 
 const appDialog = await ssrLoadModule("/src/ui/appDialog.js");
-const estopBus = await ssrLoadModule("/src/estopBus.js");
+const estopBus = await ssrLoadModule("/src/shared/job/estopBus.js");
 const { clearControllerOverridesForTest } = await ssrLoadModule("/src/shared/engrave/workbenchParams.js");
 
 function fakeCalibration(overrides = {}) {
@@ -132,7 +132,7 @@ function sampleWorkflow(id = "wf-1", extra = {}) {
 }
 
 test.beforeEach(async () => {
-  const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const monitor = await ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   monitor.syncLaunchGeneration("a".repeat(32));
 });
 
@@ -1619,10 +1619,10 @@ test("A2 & A5 接着刻无回音时：不把旧 cancelled 当本次结果，不�
 });
 
 test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记点开刻时那份刀路，再刻必须勾选换料", async () => {
-  const { LAST_SENT_SHA_KEY } = await ssrLoadModule("/src/repeatSendGuard.js");
+  const { LAST_SENT_SHA_KEY } = await ssrLoadModule("/src/shared/job/repeatSendGuard.js");
   const SHA_X = "7".repeat(64);
   for (const mode of ["lost", "restarted", "approval"]) {
-    (await ssrLoadModule("/src/approvalJobMonitor.js")).syncLaunchGeneration("a".repeat(32));
+    (await ssrLoadModule("/src/shared/job/approvalJobMonitor.js")).syncLaunchGeneration("a".repeat(32));
     await withMockBrowser({}, async ({ storage }) => {
       const wf = sampleWorkflow("wf-x", {
         status: "preview_ready",
@@ -1698,7 +1698,7 @@ test("useEngraveSend：回包丢失、转桌面审批后，确认开刻即登记
         host.render({});
         assert.equal(host.current().lastSentSha256, SHA_X, mode);
         if (mode === "approval") {
-          const guard = await ssrLoadModule("/src/repeatSendGuard.js");
+          const guard = await ssrLoadModule("/src/shared/job/repeatSendGuard.js");
           const sending = host.current().startSend();
           await flushTick(10);
           const dialog = appDialog.getCurrentDialog();
@@ -1926,7 +1926,7 @@ test("useEngraveSend：50% 后 unknown 不变 not_started；indeterminate 结清
 });
 
 test("【安全】说不准的任务重新开刻成功后，取消再接着刻不得要求换料或挪位置", async () => {
-  const { syncLaunchGeneration } = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const { syncLaunchGeneration } = await ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   for (const mode of ["direct", "lost", "approval"]) {
     syncLaunchGeneration("a".repeat(32));
     await withMockBrowser({}, async () => {
@@ -2002,7 +2002,7 @@ test("【安全】说不准的任务重新开刻成功后，取消再接着刻�
 });
 
 test("启动编号使用服务代次", async () => {
-  const monitor = await ssrLoadModule("/src/approvalJobMonitor.js");
+  const monitor = await ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
 
   await withMockBrowser({}, async () => {
     const wf = sampleWorkflow("wf-clock-1", {

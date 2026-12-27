@@ -7,7 +7,7 @@ import {
   isExternalMachineBusy,
   normalizeLiveMachineStatus,
 } from "../src/state/hardwareStatus.js";
-import { resolveHeadJogGuard } from "../src/registrationState.js";
+import { resolveHeadJogGuard } from "../src/shared/device/registrationState.js";
 
 test("顶栏雕刻机胶囊：显示已连接/未连接状态与时间，尚未连接为中性灰 off 不误用故障红", () => {
   const unprobed = hardwarePillView({ connected: false, summary: "未连接" });

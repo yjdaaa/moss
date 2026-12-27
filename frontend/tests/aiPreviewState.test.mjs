@@ -17,7 +17,7 @@ import {
   pendingAiPreviews,
   savedConnectionForm,
   strictHintText,
-} from "../src/aiPreviewState.js";
+} from "../src/shared/job/aiPreviewState.js";
 
 const record = (id, overrides = {}) => ({ workflow_id: id, status: "preview_ready", origin: "voice", created_at: 1000, ...overrides });
 
@@ -182,7 +182,7 @@ test("橡皮筋走边框：选了沿外轮廓且预览给了轮廓才带 outline
 });
 
 test("F2：AiPreviewCenter 切换连接目标后禁止直接开刻并要求重新预览", async () => {
-  const { canStartAiPreview, connectionView } = await import("../src/aiPreviewState.js");
+  const { canStartAiPreview, connectionView } = await import("../src/shared/job/aiPreviewState.js");
   const vA = connectionView({ connection_mode: "network", network_host: "10.0.1.10", network_telnet_port: "23" });
   const vB = connectionView({ connection_mode: "network", network_host: "10.0.1.20", network_telnet_port: "23" });
   assert.equal(vA.targetKey, "network:10.0.1.10:23");

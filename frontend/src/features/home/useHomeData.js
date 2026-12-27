@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
-import { emitDeviceLog } from "../../deviceConnection.js";
-import { estopPressCount, onEstopPressed } from "../../estopBus.js";
-import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../registrationState.js";
+import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
+import { estopPressCount, onEstopPressed } from "../../shared/job/estopBus.js";
+import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../shared/device/registrationState.js";
 import {
   RECENT_DRAFTS_REQUEST,
   RECENT_WORKS_REQUEST,

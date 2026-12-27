@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { framingOutline } from "../../aiPreviewState.js";
+import { framingOutline } from "../../shared/job/aiPreviewState.js";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
-import { isApprovalRequiredResponse } from "../../approvalState.js";
-import { connectionTargetKey } from "../../deviceConnection.js";
+import { isApprovalRequiredResponse } from "../../shared/job/approvalState.js";
+import { connectionTargetKey } from "../../shared/device/deviceConnection.js";
 import {
   buildDrawFramingPayload,
   drawFramingOutlineError,
@@ -12,8 +12,8 @@ import {
   formatFramingStatus,
   framingConfirmText,
 } from "../../shared/engrave/drawConnection.js";
-import { drawFramingExtent } from "../../registrationState.js";
-import { estopPressCount } from "../../estopBus.js";
+import { drawFramingExtent } from "../../shared/device/registrationState.js";
+import { estopPressCount } from "../../shared/job/estopBus.js";
 import { runExclusive } from "../../shared/engrave/workbenchParams.js";
 
 /**

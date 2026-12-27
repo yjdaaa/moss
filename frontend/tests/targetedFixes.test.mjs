@@ -30,18 +30,18 @@ import {
   approvalTagText,
   canApprove,
   secondsLeft,
-} from "../src/approvalState.js";
+} from "../src/shared/job/approvalState.js";
 import {
   acknowledgeAirOffPayload,
   acknowledgeStopPayload,
   jobView,
   jobsView,
-} from "../src/jobProgressState.js";
+} from "../src/shared/job/jobProgressState.js";
 import {
   canStartAiPreview,
   connectionView,
   savedConnectionForm,
-} from "../src/aiPreviewState.js";
+} from "../src/shared/job/aiPreviewState.js";
 import { readPageSource } from "./pageSource.mjs";
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url));
@@ -886,12 +886,12 @@ test("各页面的急停按钮共用 pressEstop；走边框与标定矩阵发送
 
   // 1. 行为测试 + 全文件不变量：直接运行 pressEstop（零确认、立即下发），并保留全文件禁 showConfirm 静态护栏
   assert.doesNotMatch(
-    readFileSync(path.join(srcRoot, "usePageEstop.js"), "utf8"),
+    readFileSync(path.join(srcRoot, "shared/job/usePageEstop.js"), "utf8"),
     /showConfirm/,
     "急停路径不得增加确认框",
   );
   const [{ pressEstop }, appDialog] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/usePageEstop.js"),
+    ssrServer.ssrLoadModule("/src/shared/job/usePageEstop.js"),
     ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const openedDialogs = [];
@@ -1547,7 +1547,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
 
   // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
   const engraveSendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
-  const { isLaunchResultUnsure } = await ssrServer.ssrLoadModule("/src/approvalJobMonitor.js");
+  const { isLaunchResultUnsure } = await ssrServer.ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   assert.equal(isLaunchResultUnsure({ status: 0 }), true, "没有回音必须按结果未知处理");
   for (const code of ["launch_before_restart", "launch_already_settled", "launch_in_progress"]) {
     const res = { ok: false, status: 409, data: { success: false, result: "拒绝", detail: { error_code: code } } };

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "../api/client.js";
-import { syncLaunchGeneration } from "../approvalJobMonitor.js";
+import { syncLaunchGeneration } from "../shared/job/approvalJobMonitor.js";
 import { isRemoteMode } from "../shared/api/authSession.js";
-import { emitDeviceLog, syncVerifiedCapabilitiesFromSystemInfo } from "../deviceConnection.js";
+import { emitDeviceLog, syncVerifiedCapabilitiesFromSystemInfo } from "../shared/device/deviceConnection.js";
 import { writeMachineMotion } from "../shared/materials/fillOptions.js";
-import { hydrateMachineProfilesFromSystemInfo } from "../machineProfileSync.js";
+import { hydrateMachineProfilesFromSystemInfo } from "../shared/device/machineProfileSync.js";
 import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "../shared/materials/materialSelectState.js";
 import { createPollRunner } from "../shared/lib/pollGuard.js";
 import { syncEngraveRouteFromSystemInfo } from "../shared/engrave/useEngraveRoute.js";

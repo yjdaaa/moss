@@ -11,7 +11,7 @@ import {
   extractConfirmSendWarnings,
   isDryRunEnabled,
   parseConfirmSendError,
-} from "../src/confirmSend.js";
+} from "../src/shared/job/confirmSend.js";
 
 test("buildConfirmSendPayload 构造最小 confirm_send 载荷并锁定门禁字段不被覆盖", () => {
   assert.deepEqual(

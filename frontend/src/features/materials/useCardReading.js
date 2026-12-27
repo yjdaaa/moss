@@ -22,10 +22,10 @@ import {
   backendTargetMatchesLocal,
   connectionTargetKey,
   isHostSerialAvailable,
-} from "../../deviceConnection.js";
-import { findRegisteredMachine, linkCheckTarget, linkMachineName } from "../../linkCheck.js";
+} from "../../shared/device/deviceConnection.js";
+import { findRegisteredMachine, linkCheckTarget, linkMachineName } from "../../shared/device/linkCheck.js";
 import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
+import { useDeviceConnection } from "../../shared/device/useDeviceConnection.js";
 
 /**
  * 拍照读卡 hook（material.md §3.6）：

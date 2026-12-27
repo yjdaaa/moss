@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Activity, AlertTriangle, CheckCircle2, Link2, RefreshCw, Unlink, Usb, Wifi, X, Zap } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
 import { showPrompt } from "../ui/appDialog.js";
-import { controllerLabel, discoveryOutcome } from "../controllerDiscovery.js";
+import { controllerLabel, discoveryOutcome } from "../shared/device/controllerDiscovery.js";
 import {
   MACHINE_FEATURES_EVENT,
   SERIAL_BAUDRATES,
@@ -19,17 +19,17 @@ import {
   resolveMachineFeaturesForTarget,
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
-} from "../deviceConnection.js";
+} from "../shared/device/deviceConnection.js";
 import { writeMachineMotion } from "../shared/materials/fillOptions.js";
-import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../linkCheck.js";
+import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../shared/device/linkCheck.js";
 import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,
-} from "../machineProfileSync.js";
+} from "../shared/device/machineProfileSync.js";
 import { defaultSerialPortHint } from "../shared/lib/platform.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { describeMachinePeripherals } from "../features/twin/twinState.js";
-import { useDeviceConnection } from "../useDeviceConnection.js";
+import { useDeviceConnection } from "../shared/device/useDeviceConnection.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 

@@ -20,7 +20,7 @@ import {
   readWorkbenchConnection,
   writeUnifiedConnection,
   writeWorkbenchConnection,
-} from "../src/deviceConnection.js";
+} from "../src/shared/device/deviceConnection.js";
 
 function memoryStorage(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -264,7 +264,7 @@ test("雕刻机有效行程按连接目标分桶保存：localStorage 仅存硬�
     resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
     workspaceLimitsExceedsHardwareWarning,
-  } = await import("../src/deviceConnection.js");
+  } = await import("../src/shared/device/deviceConnection.js");
   const store = memoryStorage();
   const targetA = { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" };
   const targetB = { connection_mode: "serial", port: "COM3", baudrate: "115200" };
@@ -403,9 +403,9 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
     resolveSoftLimitSendWarning,
     resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
-  } = await import("../src/deviceConnection.js");
+  } = await import("../src/shared/device/deviceConnection.js");
   const { readMachineMotion, writeMachineMotion } = await import("../src/shared/materials/fillOptions.js");
-  const { aiPreviewNotes } = await import("../src/aiPreviewState.js");
+  const { aiPreviewNotes } = await import("../src/shared/job/aiPreviewState.js");
   const { summaryDisplayWarnings } = await import("../src/shared/engrave/jobSummaryView.js");
 
   const store = memoryStorage();
@@ -649,7 +649,7 @@ test("双通道并列视图（串口优先 + 单活连接标记）、主动断�
     backendTargetMatchesLocal,
     connectionSummaryView,
     shouldAutoDisconnectOnFormChange,
-  } = await import("../src/deviceConnection.js");
+  } = await import("../src/shared/device/deviceConnection.js");
   assert.equal(
     backendTargetMatchesLocal("serial:COM9:115200", "serial::115200", { allowEmptyLocalTarget: true }),
     true,
@@ -801,7 +801,7 @@ test("双通道并列视图（串口优先 + 单活连接标记）、主动断�
 });
 
 test("切换通道卡只是查看动作：已连接通道自身的目标没变就不清状态、不断开", async () => {
-  const { channelTargetKeys, connectedChannelTargetChanged } = await import("../src/deviceConnection.js");
+  const { channelTargetKeys, connectedChannelTargetChanged } = await import("../src/shared/device/deviceConnection.js");
   const keys = (over) => channelTargetKeys({
     mode: "serial",
     serialPort: "COM3",
@@ -861,7 +861,7 @@ test("切换通道卡只是查看动作：已连接通道自身的目标没变�
 });
 
 test("只点另一张通道卡：连接摘要如实显示后端仍连着的原通道，工作台不再自行把状态置成未连接，开刻 / 续雕前拦截所选通道", async () => {
-  const { connectedTargetMismatch, describeConnectedTargetKey } = await import("../src/deviceConnection.js");
+  const { connectedTargetMismatch, describeConnectedTargetKey } = await import("../src/shared/device/deviceConnection.js");
   const { readPageSource } = await import("./pageSource.mjs");
   const serialStatus = { connected: true, checkedAt: 1000, targetKey: "serial:COM3:115200", summary: "Idle" };
   const networkForm = { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" };
@@ -921,7 +921,7 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   assert.ok(frameStart > 0 && lastFrameGate > frameStart && lastFrameGate < framePost, "走边框的拦截要在发请求之前");
 
   // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
-  const registration = readPageSource("useRegistration.js");
+  const registration = readPageSource("shared/device/useRegistration.js");
   assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
   const monitor = readPageSource("components/workbench/WorkbenchMonitorCard.jsx");
   const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
@@ -938,7 +938,7 @@ test("useConnectionLifecycle 自动断开：只切另一张通道卡不断开；
   const { createHookHost, flushTick, withMockBrowser } = await import("./_hookHost.mjs");
   const [{ useConnectionLifecycle }, { DEVICE_LOG_EVENT }] = await Promise.all([
     ssrLoadModule("/src/app/useConnectionLifecycle.js"),
-    ssrLoadModule("/src/deviceConnection.js"),
+    ssrLoadModule("/src/shared/device/deviceConnection.js"),
   ]);
 
   await withMockBrowser({}, async ({ win, storage }) => {
@@ -1049,7 +1049,7 @@ test("useConnectionLifecycle 自动断开：只切另一张通道卡不断开；
 });
 
 test("dualChannelCardsView 与 connectedChannelTargetChanged 对大小写等价的 COM 口与主机名不误判脱敏或断连", async () => {
-  const { connectedChannelTargetChanged, dualChannelCardsView } = await import("../src/deviceConnection.js");
+  const { connectedChannelTargetChanged, dualChannelCardsView } = await import("../src/shared/device/deviceConnection.js");
   const cards = dualChannelCardsView(
     {
       connection_mode: "network",
@@ -1097,7 +1097,7 @@ test("开刻确认框的目标与确认后复核取自同一时刻；点动解�
     /const liveForm = connectionFormRef\?\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\?\.current\);/,
   );
 
-  const panel = readPageSource("useRegistration.js");
+  const panel = readPageSource("shared/device/useRegistration.js");
   assert.match(panel, /const jogArmed = Boolean\(jogArmedKey\) && jogArmedKey === currentTargetKey;/);
   assert.match(panel, /if \(jogArmedKey && jogArmedKey !== currentTargetKey\) setJogArmedKey\(""\);/);
   assert.doesNotMatch(panel, /useState\(false\);\s*\n\s*const \[step/, "不得退回与目标无关的布尔解锁状态");
@@ -1109,7 +1109,7 @@ test("A2-5：前后端 target_key 规范化一致（剥 \\\\.\\ 与大写 COMn�
     channelTargetKeys,
     connectionTargetKey,
     readRawLocalWorkspaceLimitsStore,
-  } = await import("../src/deviceConnection.js");
+  } = await import("../src/shared/device/deviceConnection.js");
 
   assert.equal(
     connectionTargetKey({ connection_mode: "serial", port: "\\\\.\\com10", baudrate: "115200" }),
@@ -1172,7 +1172,7 @@ test("F11：IPv6 目标键保留单层方括号，无括号多冒号旧键按无
     channelTargetKeys,
     connectionTargetKey,
     normalizeTargetKey,
-  } = await import("../src/deviceConnection.js");
+  } = await import("../src/shared/device/deviceConnection.js");
 
   assert.equal(
     connectionTargetKey({ connection_mode: "network", network_host: "[FE80::1]", network_telnet_port: "23" }),
@@ -1219,7 +1219,7 @@ test("F11：IPv6 目标键保留单层方括号，无括号多冒号旧键按无
 });
 
 test("C1-2：resolveAirAssistCapability 刷新后回退本地缓存、跨通道不串台，且 system/info 补握手回传刷新本地能力缓存", async () => {
-  const dc = await import("../src/deviceConnection.js");
+  const dc = await import("../src/shared/device/deviceConnection.js");
   const mem = {};
   const storage = {
     getItem: (k) => (k in mem ? mem[k] : null),
@@ -1344,8 +1344,8 @@ test("C1-2：resolveAirAssistCapability 刷新后回退本地缓存、跨通道�
 });
 
 test("C1-7：同址换机清运动参数广播时叠加后端手填运动参数，且 probeControllerConnection 透出后端换机清档案信号", async () => {
-  const dc = await import("../src/deviceConnection.js");
-  const { resetRuntimeMachineState } = await import("../src/machineProfileSync.js");
+  const dc = await import("../src/shared/device/deviceConnection.js");
+  const { resetRuntimeMachineState } = await import("../src/shared/device/machineProfileSync.js");
 
   const mem = {};
   const fakeLocalStorage = {
@@ -1454,7 +1454,7 @@ test("C1-7：同址换机清运动参数广播时叠加后端手填运动参数�
 });
 
 test("窄化 localStorage 与默认存储透传：syncVerifiedCapabilitiesFromSystemInfo 默认广播保留后端手填且不写 manual 进 localStorage", async () => {
-  const dc = await import("../src/deviceConnection.js");
+  const dc = await import("../src/shared/device/deviceConnection.js");
   const storage = memoryStorage({
     "laser-forge-conn-mode": "network",
     "laser-forge-host": "10.0.9.2",

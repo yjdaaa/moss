@@ -1,6 +1,6 @@
 import React from "react";
 import { Link2, Settings2, Unlink } from "lucide-react";
-import { connectedTargetMismatch, connectionSummaryView } from "../../deviceConnection.js";
+import { connectedTargetMismatch, connectionSummaryView } from "../../shared/device/deviceConnection.js";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";
 

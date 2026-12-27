@@ -3,9 +3,9 @@ import { AlertTriangle, Box, Clock, Cpu, Download, Flame, PauseCircle, Ruler, Sq
 import { resolveApiUrl } from "../../api/client.js";
 import { isRemoteMode, readAuthToken } from "../../shared/api/authSession.js";
 import { useLiveOverride } from "../../engrave/useLiveOverride.js";
-import { canResumeJob, formatResumeActionLabel, getDryRunResumeBlockedMessage } from "../../estopResumeState.js";
+import { canResumeJob, formatResumeActionLabel, getDryRunResumeBlockedMessage } from "../../shared/job/estopResumeState.js";
 import { timeEstimateNote } from "../../shared/materials/fillOptions.js";
-import { resolveLiveOverrideTarget } from "../../registrationState.js";
+import { resolveLiveOverrideTarget } from "../../shared/device/registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {
   actualParamsText,

@@ -13,7 +13,7 @@ import {
   registerLaunchedDesign,
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
-} from "../src/repeatSendGuard.js";
+} from "../src/shared/job/repeatSendGuard.js";
 
 const FP_A = "a".repeat(64);
 const FP_B = "b".repeat(64);
@@ -137,7 +137,7 @@ test("开刻登记：只认点开刻时冻结的那份，同一份只登记一�
 
 
 test("换任务号后图案指纹和刀路分别独立命中，交错执行不丢第一份", async () => {
-  const { isRepeatDesign } = await import("../src/repeatSendGuard.js");
+  const { isRepeatDesign } = await import("../src/shared/job/repeatSendGuard.js");
   const x = { workflowId: "x", fingerprint: FP_A, gcodeSha: FP_B };
   registerLaunchedDesign(x);
   registerLaunchedDesign({ workflowId: "y", fingerprint: "c".repeat(64), gcodeSha: "d".repeat(64) });
@@ -146,7 +146,7 @@ test("换任务号后图案指纹和刀路分别独立命中，交错执行不�
 });
 
 test("明确开刻成功后清掉这个任务的“说不准”，别的任务和图案指纹不动", async () => {
-  const { isRepeatDesign, isUncertainDesign } = await import("../src/repeatSendGuard.js");
+  const { isRepeatDesign, isUncertainDesign } = await import("../src/shared/job/repeatSendGuard.js");
   const unsure = { launch: { state: "indeterminate" } };
   const sha = "f".repeat(64);
   registerLaunchedDesign({ workflowId: "unsure-1", gcodeSha: sha }, unsure);
@@ -159,7 +159,7 @@ test("明确开刻成功后清掉这个任务的“说不准”，别的任务�
 });
 
 test("更早一次开刻的成功回音晚到，不清掉后一次的“说不准”", async () => {
-  const { isUncertainDesign } = await import("../src/repeatSendGuard.js");
+  const { isUncertainDesign } = await import("../src/shared/job/repeatSendGuard.js");
   const first = freezeLaunchedDesign({ launchId: "L1", workflowId: "wf-late" });
   const second = freezeLaunchedDesign({ launchId: "L2", workflowId: "wf-late" });
   registerLaunchedDesign(second, { launch: { state: "indeterminate" } });

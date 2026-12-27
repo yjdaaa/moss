@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
 import { getCurrentDialog, showConfirm, showEstopResult } from "../ui/appDialog.js";
-import { announceEstopPressed, beginEstopRun } from "../estopBus.js";
+import { announceEstopPressed, beginEstopRun } from "../shared/job/estopBus.js";
 import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
-import { estopTargetFromDescription, estopTargetKey } from "../globalEstop.js";
-import { sendEstopRequest, trackEstop } from "../usePageEstop.js";
+import { estopTargetFromDescription, estopTargetKey } from "../shared/job/globalEstop.js";
+import { sendEstopRequest, trackEstop } from "../shared/job/usePageEstop.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
-import { dockPillText, estopPayload } from "../jobProgressState.js";
+import { dockPillText, estopPayload } from "../shared/job/jobProgressState.js";
 import { useActiveJobs } from "../jobs/useActiveJobs.js";
 
 function shortTaskId(id) {

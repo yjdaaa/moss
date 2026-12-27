@@ -7,7 +7,7 @@ import {
   formatResumeActionLabel,
   formatResumePrompt,
   sendProgressFromResult,
-} from "../src/estopResumeState.js";
+} from "../src/shared/job/estopResumeState.js";
 
 test("急停断点续雕: 仅在 cancelled 且设备确认 Hold Ln 边界时允许续雕，起始行为 resumable_from_line + 1", () => {
   const progress = sendProgressFromResult({

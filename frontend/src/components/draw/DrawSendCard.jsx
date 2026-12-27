@@ -11,11 +11,11 @@ import {
   formatResumeActionLabel,
   getDryRunResumeBlockedMessage,
   sendProgressFromResult,
-} from "../../estopResumeState.js";
+} from "../../shared/job/estopResumeState.js";
 import { readFoldOpen, writeFoldOpen } from "../../shared/lib/foldState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { useBurnArt } from "../../materials/useBurnArt.js";
-import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../registrationState.js";
+import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../shared/device/registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { Button, CardBlock, Disclosure, Group, ProgressBar, Row, Switch, Warn } from "../../ui/index.js";
 import { OriginBadge } from "../OriginBadge.jsx";

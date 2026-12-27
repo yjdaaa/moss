@@ -8,14 +8,14 @@ import {
 } from "../../api/client.js";
 import { isRemoteMode, readAuthToken } from "../../shared/api/authSession.js";
 import { showAlert } from "../../ui/appDialog.js";
-import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
+import { backendTargetMatchesLocal, connectionTargetKey } from "../../shared/device/deviceConnection.js";
 import { effectiveTextStyle } from "../../shared/engrave/engraveRoute.js";
 import {
   TIME_CALIBRATION_CHANGED_EVENT,
   fillResultNote,
   stripTimeCalibrationFromEstimate,
 } from "../../shared/materials/fillOptions.js";
-import { findRegisteredMachine, linkCheckTarget } from "../../linkCheck.js";
+import { findRegisteredMachine, linkCheckTarget } from "../../shared/device/linkCheck.js";
 import { pickThicknessForMaterial, subscribeMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { extractWorkflowInfo } from "../../state/statusNormalize.js";
 import { buildMaterialRecommendationQuery } from "../../shared/engrave/workbenchParams.js";

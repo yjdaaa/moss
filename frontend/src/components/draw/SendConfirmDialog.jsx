@@ -1,12 +1,12 @@
 import React, { useRef, useState } from "react";
 import { Button, Check, Row, Sheet, Switch, Warn } from "../../ui/index.js";
-import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../deviceConnection.js";
+import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../shared/device/deviceConnection.js";
 import { DRAW_LAYER_SPECS, layerModeReadonlyLabel } from "../../features/draw/drawLayers.js";
 import { buildMakeConfirmDialogOptions } from "../../engrave/makeConfirmPrompt.js";
 import { drawOriginKind } from "../../features/draw/drawFormat.js";
 import { extractUploadedAirAssistNotice, formatLayerSummaryRows, summaryDisplayWarnings } from "../../shared/engrave/jobSummaryView.js";
-import { drawOriginNote } from "../../registrationState.js";
-import { useEstopAbandon } from "../../usePageEstop.js";
+import { drawOriginNote } from "../../shared/device/registrationState.js";
+import { useEstopAbandon } from "../../shared/job/usePageEstop.js";
 import { readControllerOverride } from "../../shared/engrave/workbenchParams.js";
 import { OriginBadge } from "../OriginBadge.jsx";
 

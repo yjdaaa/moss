@@ -51,7 +51,7 @@ import {
   writeDesktopNotify,
 } from "../src/shared/alerts/alertsState.js";
 import { createNotifier } from "../src/shared/alerts/alertNotifier.js";
-import { jobView } from "../src/jobProgressState.js";
+import { jobView } from "../src/shared/job/jobProgressState.js";
 
 const T0 = 1_000_000;
 

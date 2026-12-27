@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson } from "../../api/client.js";
-import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
+import { backendTargetMatchesLocal, connectionTargetKey } from "../../shared/device/deviceConnection.js";
 import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../shared/engrave/drawConnection.js";
 import { composeLayeredMaterialRecommendation } from "../../features/draw/drawLayers.js";
-import { linkCheckTarget } from "../../linkCheck.js";
+import { linkCheckTarget } from "../../shared/device/linkCheck.js";
 import {
   applyMaterialLibraryRefresh,
   applyMaterialSelectChange,

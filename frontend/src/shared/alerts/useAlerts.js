@@ -32,7 +32,7 @@ import {
   voiceRunFromSystemInfo,
   windowInFront,
 } from "./alertsState.js";
-import { jobsView, manualAirOffAlertsView } from "../../jobProgressState.js";
+import { jobsView, manualAirOffAlertsView } from "../job/jobProgressState.js";
 import { DRAW_LAST_PREVIEW_KEY } from "../lib/storageKeys.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voice/voiceApi.js";
 

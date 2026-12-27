@@ -5,15 +5,15 @@ import {
   backendTargetMatchesLocal,
   connectionTargetKey,
   isHostSerialAvailable,
-} from "../../deviceConnection.js";
+} from "../../shared/device/deviceConnection.js";
 import {
   findLinkCapacity,
   linkCapacityText,
   linkCheckBody,
   linkCheckTarget,
   linkHistoryText,
-} from "../../linkCheck.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
+} from "../../shared/device/linkCheck.js";
+import { useDeviceConnection } from "../../shared/device/useDeviceConnection.js";
 
 /**
  * AI 调机 · 机器体检（通信速度）：

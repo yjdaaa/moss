@@ -12,14 +12,14 @@ import {
   resolveActiveLayerAtPreparedLine,
   summaryDisplayWarnings,
 } from "../src/shared/engrave/jobSummaryView.js";
-import { resolveApprovalWarnings, workflowDetails } from "../src/approvalState.js";
-import { aiPreviewNotes } from "../src/aiPreviewState.js";
+import { resolveApprovalWarnings, workflowDetails } from "../src/shared/job/approvalState.js";
+import { aiPreviewNotes } from "../src/shared/job/aiPreviewState.js";
 import {
   acknowledgeAirOffPayload,
   dockPillText,
   jobsView,
   manualAirOffAlertsView,
-} from "../src/jobProgressState.js";
+} from "../src/shared/job/jobProgressState.js";
 import {
   SEVERITY,
   applyEvents,

@@ -12,15 +12,15 @@ import {
   shouldAutoDisconnectOnFormChange,
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
-} from "../deviceConnection.js";
+} from "../shared/device/deviceConnection.js";
 import { drawTargetReady } from "../shared/engrave/drawConnection.js";
 import { writeMachineMotion } from "../shared/materials/fillOptions.js";
 import {
   applyAuthoritativeMachineProfilesSnapshot,
   clearTargetMachineProfile,
-} from "../machineProfileSync.js";
-import { rememberStartupAddress, startupEstopCandidate } from "../globalEstop.js";
-import { useDeviceConnection } from "../useDeviceConnection.js";
+} from "../shared/device/machineProfileSync.js";
+import { rememberStartupAddress, startupEstopCandidate } from "../shared/job/globalEstop.js";
+import { useDeviceConnection } from "../shared/device/useDeviceConnection.js";
 
 /**
  * 启动静默握手 + 全局连接目标变更复位与按需断开（shell.md 3.3）。

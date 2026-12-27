@@ -6,8 +6,8 @@
  * 2. 「AI 任务记录」：复用 `/api/workflow {action:"recent"}` 与桌面端 `/v1/approvals?status=all`，
  *    按 AI 来源统一整理最近生成的任务与审批记录（纯只读，不含批准或下发动作）。
  */
-import { aiOriginLabel, isAiOrigin } from "../../aiPreviewState.js";
-import { kindLabel, sourceLabel, targetText } from "../../approvalState.js";
+import { aiOriginLabel, isAiOrigin } from "../job/aiPreviewState.js";
+import { kindLabel, sourceLabel, targetText } from "../job/approvalState.js";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 import { stripSecretsAndPaths } from "../../voiceState/aiBench.js";
 import { approvalHistoryStatus, approvalListSummary, approvalOutcomeReason } from "../../voiceState/diagnostics.js";

@@ -6,8 +6,8 @@ import {
   backendTargetMatchesLocal,
   connectionTargetKey,
   isHostSerialAvailable,
-} from "../../deviceConnection.js";
-import { linkCheckTarget } from "../../linkCheck.js";
+} from "../../shared/device/deviceConnection.js";
+import { linkCheckTarget } from "../../shared/device/linkCheck.js";
 import {
   DEFAULT_LASER_CLASS,
   LASER_CLASS_OPTIONS,
@@ -15,7 +15,7 @@ import {
   normalizeLaserClass,
   requestMaterialLabIntent,
 } from "../../features/materials/materialLabState.js";
-import { useDeviceConnection } from "../../useDeviceConnection.js";
+import { useDeviceConnection } from "../../shared/device/useDeviceConnection.js";
 
 /**
  * AI 调机 · 综合测试卡（融合技术书 r108 第 2 步）：

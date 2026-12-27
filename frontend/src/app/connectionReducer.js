@@ -1,4 +1,4 @@
-import { backendTargetMatchesLocal } from "../deviceConnection.js";
+import { backendTargetMatchesLocal } from "../shared/device/deviceConnection.js";
 import { normalizeLiveMachineStatus } from "../state/hardwareStatus.js";
 
 function sameLiveStatus(a, b) {
