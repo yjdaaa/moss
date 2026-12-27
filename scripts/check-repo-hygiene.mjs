@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -18,6 +18,20 @@ export const CHANGELOG_ITEM_LIMIT = 600;
 const CHANGELOG_LABELS = ["现象", "根因与修复", "验证", "关联"];
 export const CONSOLE_PROMPT_LIMIT = 2000;
 export const KB_PROMPT_LIMIT = 200;
+export const MODULE_AGENTS_LINE_LIMIT = 20;
+export const LEGACY_MODULE_AGENTS_LINE_LIMIT = 40;
+export const EXTRA_AGENT_MODULES = ["apps/moss-voice-local", "frontend"];
+export const LEGACY_40_LINE_AGENT_MODULES = new Set([
+  "apps/desktop/src-tauri",
+  "crates/laser-api",
+  "crates/laser-device",
+  "crates/laser-host",
+  "crates/moss-mcp-client",
+  "crates/moss-voice-host",
+  "crates/moss-voice-server",
+  "frontend",
+]);
+const AGENTS_BACKTICK_PREFIX_RE = /^(src|crates|apps|docs|scripts|frontend)\//;
 
 const BINARY_EXT_RE =
   /\.(png|jpg|jpeg|gif|webp|ico|svg|woff2?|ttf|otf|bin|wav|mp3|ogg|onnx|pdf|zip|gz|tar|exe|dll|so|dylib|pyc|pyo|pyd)$/i;
@@ -431,6 +445,181 @@ function committedChangelogHeadings(root) {
   }
 }
 
+function isWithinRoot(candidateAbs, rootAbs) {
+  const normRoot = resolve(rootAbs);
+  const normCand = resolve(candidateAbs);
+  if (process.platform === "win32") {
+    const r = normRoot.toLowerCase();
+    const c = normCand.toLowerCase();
+    return c === r || c.startsWith(`${r}${sep}`);
+  }
+  return normCand === normRoot || normCand.startsWith(`${normRoot}${sep}`);
+}
+
+function splitMarkdownLines(text) {
+  if (!text) return [];
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+/** 读取根 Cargo.toml 的全部 workspace 成员目录，并附带 apps/moss-voice-local 与 frontend。 */
+export function listRequiredAgentModules(root = REPO_ROOT) {
+  const cargoPath = join(root, "Cargo.toml");
+  const stripped = readFileSync(cargoPath, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, ""))
+    .join("\n");
+  const block = stripped.match(/^members\s*=\s*\[([\s\S]*?)\]/m);
+  if (!block) {
+    throw new Error("根 Cargo.toml 缺少 [workspace] members");
+  }
+  const seen = new Set();
+  const modules = [];
+  const pushMod = (raw) => {
+    const clean = normalizeRelPath(raw.trim()).replace(/\/+$/, "");
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      modules.push(clean);
+    }
+  };
+  for (const m of block[1].matchAll(/"([^"]+)"/g)) {
+    pushMod(m[1]);
+  }
+  for (const extra of EXTRA_AGENT_MODULES) {
+    pushMod(extra);
+  }
+  return modules;
+}
+
+/** 校验单个模块 AGENTS.md 的行数上限、Markdown 相对链接与反引号路径有效性。 */
+export function checkSingleModuleAgentsDoc(
+  modDir,
+  text,
+  { root = REPO_ROOT, legacyModules = LEGACY_40_LINE_AGENT_MODULES } = {},
+) {
+  const normMod = normalizeRelPath(modDir).replace(/\/+$/, "");
+  const agentsRelPath = `${normMod}/AGENTS.md`;
+  const absModuleDir = join(root, normMod);
+  const violations = [];
+  const lines = splitMarkdownLines(text);
+  const limit = legacyModules.has(normMod) ? LEGACY_MODULE_AGENTS_LINE_LIMIT : MODULE_AGENTS_LINE_LIMIT;
+
+  if (lines.length > limit) {
+    violations.push({
+      file: agentsRelPath,
+      line: limit + 1,
+      reason: `模块 AGENTS.md 共 ${lines.length} 行，超过上限 ${limit} 行（只写指路与核心红线，细则留在 docs/developer/safety/*.md）`,
+    });
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const codeSpans = [];
+    const backtickRe = /`([^`\n]+)`/g;
+    let bm;
+    while ((bm = backtickRe.exec(line)) !== null) {
+      codeSpans.push([bm.index, bm.index + bm[0].length]);
+      const token = bm[1].trim();
+      if (!AGENTS_BACKTICK_PREFIX_RE.test(token)) continue;
+      if (/[*{<]/.test(token)) continue;
+      const cleanPath = token.split("::")[0];
+      if (!cleanPath) continue;
+      const baseDir = cleanPath.startsWith("src/") ? absModuleDir : root;
+      const resolved = resolve(baseDir, cleanPath);
+      if (!isWithinRoot(resolved, root) || !existsSync(resolved)) {
+        violations.push({
+          file: agentsRelPath,
+          line: i + 1,
+          reason: `反引号路径不存在：${cleanPath}`,
+        });
+      }
+    }
+
+    const linkRe = /!?\[(?:[^\[\]]|`[^`\n]*`)*\]\(([^)\n]+)\)/g;
+    let lm;
+    while ((lm = linkRe.exec(line)) !== null) {
+      if (codeSpans.some(([s, e]) => lm.index >= s && lm.index < e)) continue;
+      const rawTarget = lm[1].trim();
+      const urlPart = rawTarget.replace(/^<|>$/g, "").split(/\s+/)[0];
+      if (!urlPart || urlPart.startsWith("#") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(urlPart)) continue;
+      const relTarget = urlPart.split("#")[0].split("?")[0];
+      if (!relTarget) continue;
+      if (relTarget.startsWith("/")) {
+        violations.push({
+          file: agentsRelPath,
+          line: i + 1,
+          reason: `相对链接目标不存在：${relTarget}`,
+        });
+        continue;
+      }
+      const resolved = resolve(absModuleDir, relTarget);
+      if (!isWithinRoot(resolved, root) || !existsSync(resolved)) {
+        violations.push({
+          file: agentsRelPath,
+          line: i + 1,
+          reason: `相对链接目标不存在：${relTarget}`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+/** 校验全部工作区成员（含 apps/moss-voice-local 与 frontend）均具备有效 AGENTS.md 与 CLAUDE.md。 */
+export function checkModuleAgentDocs({
+  root = REPO_ROOT,
+  legacyModules = LEGACY_40_LINE_AGENT_MODULES,
+} = {}) {
+  const violations = [];
+  let modules;
+  try {
+    modules = listRequiredAgentModules(root);
+  } catch (err) {
+    return [
+      {
+        file: "Cargo.toml",
+        reason: err instanceof Error ? err.message : String(err),
+      },
+    ];
+  }
+
+  for (const modDir of modules) {
+    const limit = legacyModules.has(modDir) ? LEGACY_MODULE_AGENTS_LINE_LIMIT : MODULE_AGENTS_LINE_LIMIT;
+    const agentsRel = `${modDir}/AGENTS.md`;
+    const claudeRel = `${modDir}/CLAUDE.md`;
+    const agentsAbs = join(root, agentsRel);
+    const claudeAbs = join(root, claudeRel);
+    const checklistHint = `新增或迁移模块须同批补齐：1) ${agentsRel}（≤ 20 行）与 ${claudeRel}；2) scripts/check-crate-layers.mjs 的 LAYERS 分层登记；3) docs/developer/architecture.md 模块表`;
+
+    const hasAgents = existsSync(agentsAbs) && statSync(agentsAbs).isFile();
+    if (!hasAgents) {
+      violations.push({
+        file: agentsRel,
+        reason: `缺少模块 AGENTS.md（上限 ${limit} 行）；${checklistHint}`,
+      });
+    } else {
+      violations.push(
+        ...checkSingleModuleAgentsDoc(modDir, readFileSync(agentsAbs, "utf8"), { root, legacyModules }),
+      );
+    }
+
+    const hasClaude = existsSync(claudeAbs) && statSync(claudeAbs).isFile();
+    if (!hasClaude) {
+      violations.push({
+        file: claudeRel,
+        reason: `缺少模块 CLAUDE.md（导入 @AGENTS.md）；${checklistHint}`,
+      });
+    }
+  }
+
+  return violations;
+}
+
 /** 校验提交标题格式：<类型>: <中文结论>。合规返回 null，否则返回原因字符串。 */
 export function checkCommitMessage(rawText) {
   const lines = rawText
@@ -517,6 +706,9 @@ export function checkRepoHygiene({ root = REPO_ROOT, files = null, stagedOnly = 
     if (existsSync(promptAbs)) {
       violations.push(...checkPromptBudget(readFileSync(promptAbs, "utf8"), PROMPT_DOC_PATH));
     }
+  }
+  if (!files && existsSync(join(root, "Cargo.toml"))) {
+    violations.push(...checkModuleAgentDocs({ root }));
   }
   return violations;
 }

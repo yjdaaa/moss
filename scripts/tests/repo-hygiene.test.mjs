@@ -6,8 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CHANGELOG_ITEM_LIMIT,
+  LEGACY_MODULE_AGENTS_LINE_LIMIT,
+  MODULE_AGENTS_LINE_LIMIT,
   checkChangelogEntries,
   checkCommitMessage,
+  checkModuleAgentDocs,
   checkPromptBudget,
   checkPs1Ascii,
   checkRepoHygiene,
@@ -15,6 +18,7 @@ import {
   checkRustNoEprintln,
   checkSensitiveContent,
   checkTrackedPathPolicy,
+  listRequiredAgentModules,
 } from "../check-repo-hygiene.mjs";
 
 test("当前仓库通过静态规范检查", () => {
@@ -233,4 +237,133 @@ test("CHANGELOG 根文件留有多个已发布版本段时提示运行归档脚�
   const violations = checkChangelogEntries(two);
   assert.equal(violations.length, 1);
   assert.match(violations[0].reason, /archive-changelog\.mjs/);
+});
+
+test("模块 AGENTS.md / CLAUDE.md 防过期检查：正常通过，缺文件、失效路径与超行数均可精确拦截", (t) => {
+  const realModules = listRequiredAgentModules();
+  assert.ok(realModules.includes("apps/moss-voice-local"));
+  assert.ok(realModules.includes("frontend"));
+  assert.deepEqual(checkModuleAgentDocs(), []);
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), "moss-agent-docs-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const writeFile = (rel, content) => {
+    const abs = join(tmpRoot, rel);
+    mkdirSync(join(abs, ".."), { recursive: true });
+    writeFileSync(abs, content, "utf8");
+  };
+
+  writeFile(
+    "Cargo.toml",
+    ['[workspace]', 'resolver = "2"', 'members = ["crates/new-mod", "crates/laser-api"]'].join("\n") + "\n",
+  );
+  writeFile("AGENTS.md", "# Root\n");
+  writeFile("docs/developer/safety.md", "# Safety\n");
+  writeFile("scripts/verify.mjs", "// verify\n");
+  writeFile("crates/new-mod/src/lib.rs", "pub fn run() {}\n");
+  writeFile("crates/laser-api/src/server.rs", "pub fn serve() {}\n");
+  writeFile("apps/moss-voice-local/src/main.rs", "fn main() {}\n");
+  writeFile("frontend/src/main.jsx", "// ui\n");
+
+  const validAgents = (modPath, srcFile) =>
+    [
+      `# ${modPath} 规则`,
+      "",
+      "全局规则见 [`AGENTS.md`](../../AGENTS.md)。",
+      "",
+      "## 1. 职责与核心入口",
+      `- 入口：\`${srcFile}::run\`、\`src/{a,b}.rs\`、\`frontend/tests/*.mjs\`、\`docs/developer/<模块>.md\``,
+      "",
+      "## 2. 改前必读",
+      "- 安全见 [`docs/developer/safety.md`](../../docs/developer/safety.md#s1)。",
+      "",
+      "## 3. 改后必跑",
+      "- `node scripts/verify.mjs --affected` 与 `scripts/verify.mjs`",
+      "",
+      "## 4. 红线",
+      "- 只有分层约束。",
+    ].join("\n") + "\n";
+
+  const claudeStub = "# Claude Code 入口\n\n@AGENTS.md\n";
+
+  for (const [mod, src] of [
+    ["crates/new-mod", "src/lib.rs"],
+    ["crates/laser-api", "src/server.rs"],
+    ["apps/moss-voice-local", "src/main.rs"],
+  ]) {
+    writeFile(`${mod}/AGENTS.md`, validAgents(mod, src));
+    writeFile(`${mod}/CLAUDE.md`, claudeStub);
+  }
+  writeFile(
+    "frontend/AGENTS.md",
+    [
+      "# frontend 规则",
+      "全局规则见 [`AGENTS.md`](../AGENTS.md)，安全见 [`safety.md`](../docs/developer/safety.md)。",
+      "- 入口：`src/main.jsx`、`scripts/verify.mjs`",
+    ].join("\n") + "\n",
+  );
+  writeFile("frontend/CLAUDE.md", claudeStub);
+
+  // 1. 正常情况全部通过（含 ::符号 剥离、#锚点 剥离与 * / { / < 通配占位跳过）
+  assert.deepEqual(checkModuleAgentDocs({ root: tmpRoot }), []);
+
+  // 2. 缺文件：移走 CLAUDE.md 与新增未建规则文件的成员均可拦住并提示补齐清单
+  rmSync(join(tmpRoot, "crates/new-mod/CLAUDE.md"));
+  rmSync(join(tmpRoot, "apps/moss-voice-local/AGENTS.md"));
+  const missingHits = checkModuleAgentDocs({ root: tmpRoot });
+  assert.equal(missingHits.length, 2);
+  assert.ok(missingHits.some((v) => v.file === "crates/new-mod/CLAUDE.md" && /check-crate-layers\.mjs/.test(v.reason)));
+  assert.ok(
+    missingHits.some((v) => v.file === "apps/moss-voice-local/AGENTS.md" && /architecture\.md/.test(v.reason)),
+  );
+  writeFile("crates/new-mod/CLAUDE.md", claudeStub);
+  writeFile("apps/moss-voice-local/AGENTS.md", validAgents("apps/moss-voice-local", "src/main.rs"));
+
+  // 3. 失效路径：反引号 src/ 路径、反引号 docs/ 路径、相对 Markdown 链接失效均精确报出行号与路径
+  writeFile(
+    "crates/new-mod/AGENTS.md",
+    [
+      "# new-mod",
+      "- 失效源码：`src/ghost.rs::missing_fn`",
+      "- 失效文档：`docs/developer/no-such-doc.md`",
+      "- 失效链接：[坏链接](../../docs/developer/broken-link.md#top)",
+    ].join("\n") + "\n",
+  );
+  const brokenHits = checkModuleAgentDocs({ root: tmpRoot });
+  assert.equal(brokenHits.length, 3);
+  assert.deepEqual(
+    brokenHits.map((v) => ({ file: v.file, line: v.line })),
+    [
+      { file: "crates/new-mod/AGENTS.md", line: 2 },
+      { file: "crates/new-mod/AGENTS.md", line: 3 },
+      { file: "crates/new-mod/AGENTS.md", line: 4 },
+    ],
+  );
+  assert.match(brokenHits[0].reason, /src\/ghost\.rs/);
+  assert.match(brokenHits[1].reason, /docs\/developer\/no-such-doc\.md/);
+  assert.match(brokenHits[2].reason, /broken-link\.md/);
+
+  // 4. 超行数：新增/常规模块 > 20 行拦截，既有 8 个模块 <= 40 行放行、> 40 行拦截
+  const lines21 = Array.from({ length: MODULE_AGENTS_LINE_LIMIT + 1 }, (_, i) => `- 行 ${i + 1}`).join("\n") + "\n";
+  writeFile("crates/new-mod/AGENTS.md", lines21);
+  const over20 = checkModuleAgentDocs({ root: tmpRoot });
+  assert.equal(over20.length, 1);
+  assert.equal(over20[0].file, "crates/new-mod/AGENTS.md");
+  assert.equal(over20[0].line, MODULE_AGENTS_LINE_LIMIT + 1);
+  assert.match(over20[0].reason, /超过上限 20 行/);
+
+  writeFile("crates/new-mod/AGENTS.md", validAgents("crates/new-mod", "src/lib.rs"));
+  const lines35 = Array.from({ length: 35 }, (_, i) => `- 既有模块行 ${i + 1}`).join("\n") + "\n";
+  writeFile("crates/laser-api/AGENTS.md", lines35);
+  assert.deepEqual(checkModuleAgentDocs({ root: tmpRoot }), []);
+
+  const lines41 =
+    Array.from({ length: LEGACY_MODULE_AGENTS_LINE_LIMIT + 1 }, (_, i) => `- 既有模块行 ${i + 1}`).join("\n") + "\n";
+  writeFile("crates/laser-api/AGENTS.md", lines41);
+  const over40 = checkModuleAgentDocs({ root: tmpRoot });
+  assert.equal(over40.length, 1);
+  assert.equal(over40[0].file, "crates/laser-api/AGENTS.md");
+  assert.equal(over40[0].line, LEGACY_MODULE_AGENTS_LINE_LIMIT + 1);
+  assert.match(over40[0].reason, /超过上限 40 行/);
 });

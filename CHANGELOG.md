@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 局域网 MJPEG 地址校验、解析与取流拆为独立库
+
+- **现象**：摄像头底层与 HTTP 业务同在 `laser-api`，取流和解析文件过长，难以单独验证。
+- **根因与修复**：第 1 层 `moss-lan-camera` 复用本机摄像头的帧质量算法。`laser-api` 保留密钥、权限、CORS 和浏览器写流，接口与安全规则不变，模拟网络仅供测试。
+- **验证**：新库 5 条单测与 `laser-api` 的 19 条摄像头相关测试通过，含 `endpoint_ssrf_and_allowlist_matrix`。两个宿主均未启用测试特性，Windows 和 Android 待 CI，未连接实机。
+- **关联**：`crates/moss-lan-camera/src/`、`CameraMjpegHub`、`crates/laser-api/src/camera/mod.rs`。
+
 ### 顶栏状态胶囊点开后原地长成“正在雕刻”面板，收起时缩回胶囊
 
 - **现象**：点顶栏“正在雕刻 37%”后，任务面板从屏幕另一处出现，看不出两者是同一件事；手机上多台任务的单台急停按钮挤在一行，地址显示不全。

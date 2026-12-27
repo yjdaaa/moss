@@ -5,9 +5,7 @@
 //! - 手机观看（`GET /api/camera/mjpeg/stream`）仅允许已配对 `CallerContext::Lan` 在桌面端显式开启本次分享且正在拉流时订阅（最多 1 台手机），绝不暴露地址与凭据，绝不自行启动上游；
 //! - 所有 `/api/camera/mjpeg/*` 路由拒绝查询参数并列入 `UNTRACED_ROUTES`，避免地址或凭据进入过程记录。
 
-pub(crate) mod endpoint;
-pub(crate) mod multipart;
-pub(crate) mod stream;
+pub use moss_lan_camera::{VoiceCameraError, VoiceCameraFrame};
 
 use std::io::Write;
 use std::sync::Arc;
@@ -15,19 +13,19 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use self::endpoint::{
-    CameraError, CameraNetworkPolicy, CameraScheme, ValidatedCameraEndpoint,
-    validate_camera_endpoint,
-};
-use self::stream::{
-    BasicCredentials, CameraMjpegHub, ClaimedDesktopStart, DESKTOP_MIN_FRAME_INTERVAL,
-    FrameWaitOutcome, LAN_MIN_FRAME_INTERVAL, LanStreamGuard, SLOW_CLIENT_WRITE_TIMEOUT,
-};
 use crate::http::{
     RawHttpResponse, failure, header_value, http_json, parse_content_length, request_head, success,
 };
 use crate::server::{is_tcp_peer_closed, missing_host_rejection, write_http_response_vectored};
 use crate::{ApiService, caller_context_for, is_allowed_loopback_host, is_allowed_origin};
+use moss_lan_camera::{
+    BasicCredentials, CameraMjpegHub, ClaimedDesktopStart, DESKTOP_MIN_FRAME_INTERVAL,
+    FrameWaitOutcome, LAN_MIN_FRAME_INTERVAL, LanStreamGuard, SLOW_CLIENT_WRITE_TIMEOUT,
+};
+use moss_lan_camera::{
+    CameraError, CameraNetworkPolicy, CameraScheme, ValidatedCameraEndpoint,
+    validate_camera_endpoint,
+};
 
 pub(crate) const CAMERA_MJPEG_SETTINGS_KEY: &str = "camera_mjpeg";
 pub(crate) const CAMERA_MJPEG_SECRET_KEY: &str = "camera.mjpeg.basic.v1";
@@ -47,107 +45,6 @@ pub struct VoiceCameraMjpegStatus {
     /// 当 `ready == false` 时的固定安全中文原因（绝不含 URL、IP、正文或凭据；`ready == true` 时为 `None`）。
     pub reason: Option<String>,
 }
-
-/// 局域网 MJPEG 摄像头单帧语音抓拍结果（纯内存完整校验 JPEG，零落盘）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VoiceCameraFrame {
-    pub jpeg_bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
-/// 局域网 MJPEG 摄像头语音抓拍封闭错误枚举（零动态字符串负载，绝不携带上游 URL、IP、响应正文或凭据）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VoiceCameraError {
-    /// 尚未配置局域网摄像头地址。
-    NotConfigured,
-    /// 本地摄像头配置或已保存凭据损坏、缺失或版本不匹配（拒绝降级匿名连接）。
-    InvalidConfig,
-    /// 目标地址未通过局域网直连子网、端口或路径白名单校验。
-    AddressBlocked,
-    /// 摄像头 HTTPS 证书不受本机系统信任（拒绝自签或 IP 不匹配证书）。
-    TlsUntrusted,
-    /// 摄像头拒绝访问或身份验证失败（HTTP 401 / 403）。
-    AuthFailed,
-    /// 连接摄像头或等待下一张新视频帧超时。
-    Timeout,
-    /// 调用方取消或宿主正在停机。
-    Cancelled,
-    /// 摄像头正忙（正在切换连接、另一路抓拍进行中，或桌面正在播放不同配置的视频流）。
-    Busy,
-    /// 空闲语音抓拍期间被桌面主动发起的视频预览抢占。
-    Preempted,
-    /// 上游返回的不是合法的 MJPEG 流或 JPEG 帧内容损坏。
-    InvalidStream,
-    /// 摄像头单帧体积超过 2 MiB 安全上限。
-    FrameTooLarge,
-    /// 无法连接摄像头或网络传输异常。
-    Unreachable,
-}
-
-impl VoiceCameraError {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::NotConfigured => "camera_not_configured",
-            Self::InvalidConfig => "camera_invalid_config",
-            Self::AddressBlocked => "camera_address_blocked",
-            Self::TlsUntrusted => "camera_tls_untrusted",
-            Self::AuthFailed => "camera_auth_failed",
-            Self::Timeout => "camera_timeout",
-            Self::Cancelled => "camera_cancelled",
-            Self::Busy => "camera_busy",
-            Self::Preempted => "camera_preempted",
-            Self::InvalidStream => "camera_invalid_stream",
-            Self::FrameTooLarge => "camera_frame_too_large",
-            Self::Unreachable => "camera_unreachable",
-        }
-    }
-
-    pub const fn message_zh(self) -> &'static str {
-        match self {
-            Self::NotConfigured => "尚未配置局域网摄像头地址，请先在桌面端保存设置",
-            Self::InvalidConfig => "局域网摄像头配置或登录凭据已损坏或不匹配，请在桌面端重新保存",
-            Self::AddressBlocked => {
-                "局域网摄像头地址不在当前直连局域网允许范围内，已按安全策略拦截"
-            }
-            Self::TlsUntrusted => "局域网摄像头 HTTPS 证书不受本机信任，已拒绝连接",
-            Self::AuthFailed => "局域网摄像头拒绝访问或登录凭据错误",
-            Self::Timeout => "等待局域网摄像头新画面超时，请确认设备在线且未被其他浏览器占用",
-            Self::Cancelled => "局域网摄像头抓拍已取消",
-            Self::Busy => "局域网摄像头正忙或正在切换连接，请稍后再试",
-            Self::Preempted => "局域网摄像头已被桌面实时预览接管，本次语音抓拍已中止",
-            Self::InvalidStream => "局域网摄像头返回的画面流格式无效或图片已损坏",
-            Self::FrameTooLarge => "局域网摄像头单帧超过 2 MiB 安全上限，已拒绝接收",
-            Self::Unreachable => "无法连接到局域网摄像头，请确认设备已开机且在同一局域网内",
-        }
-    }
-
-    pub(crate) fn from_camera_error(err: &CameraError) -> Self {
-        match err.code {
-            "camera_not_configured" => Self::NotConfigured,
-            "invalid_settings" | "camera_credentials_require_https" | "camera_config_changed" => {
-                Self::InvalidConfig
-            }
-            "camera_address_blocked" => Self::AddressBlocked,
-            "camera_tls_untrusted" => Self::TlsUntrusted,
-            "camera_auth_failed" => Self::AuthFailed,
-            "camera_timeout" => Self::Timeout,
-            "camera_busy" => Self::Busy,
-            "camera_frame_too_large" => Self::FrameTooLarge,
-            "camera_invalid_stream" => Self::InvalidStream,
-            "host_shutting_down" => Self::Cancelled,
-            _ => Self::Unreachable,
-        }
-    }
-}
-
-impl std::fmt::Display for VoiceCameraError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message_zh())
-    }
-}
-
-impl std::error::Error for VoiceCameraError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -434,7 +331,7 @@ impl ApiService {
             }
         };
         if cfg.auth == CameraAuthMode::Basic {
-            if validated.scheme != CameraScheme::Https {
+            if validated.scheme() != CameraScheme::Https {
                 return VoiceCameraMjpegStatus {
                     revision: None,
                     configured: true,
@@ -443,7 +340,7 @@ impl ApiService {
                 };
             }
             let secret_ok = self.read_camera_secret().ok().flatten().is_some_and(|s| {
-                s.endpoint_sha256 == validated.endpoint_sha256 && s.revision == cfg.revision
+                s.endpoint_sha256 == validated.endpoint_sha256() && s.revision == cfg.revision
             });
             if !secret_ok {
                 return VoiceCameraMjpegStatus {
@@ -871,13 +768,13 @@ impl ApiService {
                 let validated = validate_camera_endpoint(&url, &self.camera_network_policy)?;
                 let same_endpoint = prev_cfg
                     .as_ref()
-                    .is_some_and(|prev| prev.url == validated.canonical_url);
+                    .is_some_and(|prev| prev.url == validated.canonical_url());
 
                 let (next_auth, next_secret_creds): (CameraAuthMode, Option<BasicCredentials>) =
                     match credentials {
                         CredentialsAction::Clear => (CameraAuthMode::None, None),
                         CredentialsAction::Set { username, password } => {
-                            if validated.scheme != CameraScheme::Https {
+                            if validated.scheme() != CameraScheme::Https {
                                 return Err(CameraError::new(
                                     400,
                                     "camera_credentials_require_https",
@@ -913,7 +810,7 @@ impl ApiService {
                                 .as_ref()
                                 .is_some_and(|p| p.auth == CameraAuthMode::Basic)
                             {
-                                if validated.scheme != CameraScheme::Https {
+                                if validated.scheme() != CameraScheme::Https {
                                     return Err(CameraError::new(
                                         400,
                                         "camera_credentials_require_https",
@@ -923,7 +820,7 @@ impl ApiService {
                                 let existing = prev_secret
                                     .as_ref()
                                     .filter(|s| {
-                                        s.endpoint_sha256 == validated.endpoint_sha256
+                                        s.endpoint_sha256 == validated.endpoint_sha256()
                                             && s.revision == current_rev
                                     })
                                     .ok_or_else(|| {
@@ -950,11 +847,11 @@ impl ApiService {
                 let next_cfg = StoredCameraMjpegSettings {
                     version: 1,
                     revision: next_rev,
-                    url: validated.canonical_url.clone(),
+                    url: validated.canonical_url().to_owned(),
                     auth: next_auth,
                 };
                 let next_secret = next_secret_creds.map(|creds| StoredCameraBasicSecret {
-                    endpoint_sha256: validated.endpoint_sha256.clone(),
+                    endpoint_sha256: validated.endpoint_sha256().to_owned(),
                     revision: next_rev,
                     username: creds.username,
                     password: creds.password,
@@ -1021,7 +918,7 @@ impl ApiService {
         // 在发会话票据前再次核验端点合法性与凭据完整性（仍不连接设备）
         let validated = validate_camera_endpoint(&cfg.url, &self.camera_network_policy)?;
         if cfg.auth == CameraAuthMode::Basic {
-            if validated.scheme != CameraScheme::Https {
+            if validated.scheme() != CameraScheme::Https {
                 return Err(CameraError::new(
                     400,
                     "camera_credentials_require_https",
@@ -1034,7 +931,7 @@ impl ApiService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let secret = self.read_camera_secret()?;
             let ok = secret.is_some_and(|s| {
-                s.endpoint_sha256 == validated.endpoint_sha256 && s.revision == cfg.revision
+                s.endpoint_sha256 == validated.endpoint_sha256() && s.revision == cfg.revision
             });
             if !ok {
                 return Err(CameraError::new(
@@ -1086,7 +983,7 @@ impl ApiService {
         let creds = match cfg.auth {
             CameraAuthMode::None => None,
             CameraAuthMode::Basic => {
-                if validated.scheme != CameraScheme::Https {
+                if validated.scheme() != CameraScheme::Https {
                     return Err(CameraError::new(
                         400,
                         "camera_credentials_require_https",
@@ -1094,7 +991,7 @@ impl ApiService {
                     ));
                 }
                 let secret = self.read_camera_secret()?.filter(|s| {
-                    s.endpoint_sha256 == validated.endpoint_sha256 && s.revision == cfg.revision
+                    s.endpoint_sha256 == validated.endpoint_sha256() && s.revision == cfg.revision
                 });
                 let Some(secret) = secret else {
                     return Err(CameraError::new(

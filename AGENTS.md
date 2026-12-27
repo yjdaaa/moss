@@ -3,7 +3,7 @@
 仓库级唯一规则源，供 Antigravity (agy)、Codex、Claude Code、Cursor 等工具共用，其他文档只引用本文件。这里只写从代码里看不出来的约定；能由脚本保证的规则交给脚本（`scripts/verify.mjs`、`scripts/check-*.mjs`、`.githooks/`、CI），不在这里重复。
 
 - 增删改 MCP 工具、Tauri 命令、数据库迁移或前端弹窗前，先读 [`standards.md`](docs/developer/standards.md)。
-- 改 `laser-device`、`laser-api`（发送门禁 / 审批 / CORS）、`laser-host`、`moss-voice-server`、`moss-voice-host`、`moss-mcp-client`、`apps/desktop/src-tauri` 或 `frontend` 前，先读对应模块目录的 `AGENTS.md` 及对应 `docs/developer/safety/<模块>.md`（跨模块改动要把涉及的几份都读完）；总入口见 [`safety.md`](docs/developer/safety.md)。这些代码直接驱动激光机或涉及本地特权与隐私，出错会伤人、损坏设备或越权。
+- 改任何模块目录前，先读该目录的 `AGENTS.md`，并按指引读完涉及的 `docs/developer/safety/*.md`（跨模块改动要把涉及的几份都读完）；总入口见 [`safety.md`](docs/developer/safety.md)。直接驱动激光机、发送门禁 / 审批 / CORS、外发凭据或涉及本地特权与隐私的代码，出错会伤人、损坏设备或越权。
 - AI 自主测试模型、语音链路、激光或界面前，先读 [`moss-test`](.agents/skills/moss-test/SKILL.md) 并通过 `node scripts/ai-test.mjs` 执行（单测 / lint / 构建仍走 `scripts/verify.mjs`）。
 
 ## 项目
@@ -37,7 +37,11 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 
 - 激光 MCP 工具在 `laser_tools::ToolCatalog` 登记，由 `laser_mcp::dispatch_tool_call_with` 分发；启动编排在 `laser-host`。
 - 行程、轴数、回零 / 软限位、急停引脚、`speed_map`、运动参数等机器能力，以 `laser-device` 从 FluidNC / GRBL 读回的字段为准（握手 `probe.rs`、解析 `protocol.rs`、发送前实时读 `connection.rs`），读不到按“未知”处理，不猜。界面行程按“手填 → 固件 → 默认 100 mm”取值，发送前仍按当场读到的固件行程复核（2026-11-26 用户确认，融合技术书 r65 / r68）。
-- crate 依赖只向下，激光域与语音域互不依赖（[`architecture.md`](docs/developer/architecture.md) §2）；新增 crate 先在 `scripts/check-crate-layers.mjs` 登记。脚本与文档按用途命名，任务代号只写正文。
+- crate 依赖只向下，激光域与语音域互不依赖（[`architecture.md`](docs/developer/architecture.md) §2）。脚本与文档按用途命名，任务代号只写正文。
+- 新增模块（crate、app）时，在同一次改动里一并完成：登记 `scripts/check-crate-layers.mjs`、补齐该模块的 `AGENTS.md`（≤ 20 行）和 `CLAUDE.md`、同步 [`architecture.md`](docs/developer/architecture.md) 的模块表；模块改名、搬家、删除时同样处理（2026-12-27 用户确认）。
+- 代码大小（`scripts/check-file-size.mjs`，2026-12-27 用户确认）：新文件争取 500 行内，超过 800 行（测试 2000 行）就按职责另开文件；基线里的老超限文件只许变小，不许为了通过检查抬高基线。
+- 文档大小（`scripts/check-file-size.mjs`，2026-12-27 用户确认）：新规则写进对应的业务分片，不写回总入口；`docs/developer/` 单文件超过 60 KB 就再拆新分片并在总入口加链接，老超限文档只许变小。
+- 换新必删旧（2026-12-27 用户确认）：新实现、新页面或新方案取代旧的，同一次改动里删掉旧代码、旧测试和旧文档，历史看 git；一时不能删的，写明原因和什么时候删。
 - 改契约、默认值、工具注册、提示词或用户可见行为时，同一次改动里同步实现、测试和 `docs/`。
 - 用户在对话中确认的设计决定，写入对应技术书的修订记录（[`docs/integration/revisions/`](docs/integration/revisions/)）并注明日期，后续以此为准。
 

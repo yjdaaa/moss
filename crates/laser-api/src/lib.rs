@@ -254,9 +254,9 @@ pub struct ApiService {
     /// 局域网 MJPEG 摄像头配置与密钥短锁（与激光设备/作业锁完全隔离）。
     camera_config_lock: std::sync::Mutex<()>,
     /// 局域网 MJPEG 单活流与手机旁观代理枢纽（绝不占用激光/HTTP 急停槽）。
-    camera_mjpeg: std::sync::Arc<camera::stream::CameraMjpegHub>,
+    camera_mjpeg: std::sync::Arc<moss_lan_camera::CameraMjpegHub>,
     /// 局域网 MJPEG 目标网络白名单策略（生产固定为本机直连 RFC1918 子网，测试可注入）。
-    camera_network_policy: camera::endpoint::CameraNetworkPolicy,
+    camera_network_policy: moss_lan_camera::CameraNetworkPolicy,
     /// 当前内置语音服务动态监听端口集合（由桌面/语音宿主实时更新，防本机网关自环调用自身端口）。
     live_voice_ports: std::sync::RwLock<Vec<u16>>,
     /// Phase 4 / PR-10：账本写变更后的锁外语音热同步通知器（由 `moss-voice-host` 注入，保持零反向依赖）。
