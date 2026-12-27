@@ -1,0 +1,40 @@
+# 本机 Agent、本地音乐、家居控制与声纹安全规范
+
+> 所属总入口：[`safety.md`](../safety.md)（本文件保留原 `§4.2`、`§4.3`、`§4.4` 编号）。
+
+### 4.2 本机 Agent（NV13）执行与进程隔离边界
+
+- **开启与审批条件**：
+  - 生产使用 `production_runner()`。
+  - ① 用户在语音中心“扩展 → Claude Code / Codex”打开开关并填写专用工作目录（CLI 路径可手动填写或留空由 `detect_cli` 自动读取本机原生二进制，拒绝 `.cmd`/`.js`/`.sh`/`#!` 脚本；迁移后旧路径不存在时由 `resolve_with_detector` 重新适配，不合法文件仍严格拒绝）；
+  - ② 只在严格模式（`MOSS_FUSION_STRICT`）下暴露工具，未开启时 `agent_codex` / `agent_claude_code` 不出现在工具列表里且服务端拒绝；
+  - ③ 每次运行须在桌面审批卡单独批准，审批前不启动子进程，摘要绑定 provider、工作目录、实际规范化 CLI 路径与版本、配置 revision 与任务，批准时重算，不一致即拒绝。
+- **进程树隔离边界与剩余风险**：
+  - Windows 进程树受 Job Object 约束（挂起创建 → 加入 kill-on-close Job → 恢复），macOS / Linux 受独立进程组约束（`process_group(0)` / `setpgid(0, 0)` + `stdin` 下发前二次授权复核 + 环境变量白名单 `CLI_ENV_KEYS` + 结束/取消/超时时 `kill(-pgid, SIGKILL)` 轮询 `ESRCH` 整组回收），禁止自动启用提权沙箱或修改 OS ACL。
+  - **剩余风险**：CLI 自身与 OS 进程组均不限制读取工作目录外文件或网络，工作目录必须是可公开给模型看的目录，不得在文档或界面声称已实现机密文件隔离。
+- **CLI 能力探测**：探测用固定参数，两个输出管道共用一次探测预算。Windows 的探测进程如果仍在运行且无法加入 Job Object，会尝试终止探测并返回无结果。
+
+### 4.3 本地音乐（NV14）隔离边界
+
+- 音乐默认关闭且无目录，不自动扫描任何个人文件。
+- 只在用户显式启用并保存本地目录后，由桌面主窗口主进程按 8 层、10,000 曲目 / 5,000 目录 / 50,000 项限额扫描安全根，跳过敏感子目录（Windows `AppData`、macOS `Library`/`.Trash`/`.ssh` 等），拒绝 UNC、软链/reparse、敏感系统根（含 Windows 系统卷根与 macOS `/System`、`/Library`、`~/Library`、`/Applications`、`/Volumes` 顶层挂载根，仅豁免系统卷根 firmlink `/var`、`/tmp`）。
+- 受信索引生成 `track_id`，重名候选仅显示非路径索引 ID 与编号（不明确选择不播放），模型不得提供路径/URL 或与其他工具混用。
+- 读取前按打开文件实际句柄（`GetFinalPathNameByHandleW`、`O_NOFOLLOW` + `fcntl(F_GETPATH)`、`/proc/self/fd`）与 size/mtime 复检；`voice_music_status`/`save`/`pick_directory` 只授予桌面 `main` 窗口且不自动扫描。
+
+### 4.4 家居控制（NV15）、凭据备份脱敏与声纹识别（NV16）
+
+- **家居开启与审批（NV15）**：
+  - `HttpsHomeTransport::submit_once` 生产发送条件全部由用户在语音中心“隐私与家居 → 家居”完成（HTTPS 地址、令牌、勾选白名单实体、明确同意语音控制，`GRANT` 绑定白名单与凭据版本，改任一项失效；修改/撤销令牌、保存白名单 `voice_home_save` 与关闭语音控制 `consent(false)` 均在 `send_fence` 下同步将 SQLite `approvals` 表未结 `home_control` 审批置为 `expired`，消除不可批准的幽灵待批单，其中关闭语音控制保留只读查询授权）。
+  - 界面“连接并读取设备”只在用户点击时经 `voice_home_discover({input:{scope:"entities"}})` 只读一次 `/api/states` 取设备清单（实体 ID、名称、分类；仅限白名单允许的七类设备，不含状态与属性），沿用同一 `pinned_client` 出口与主窗口来源校验，用本机已保存的令牌但绝不回传页面，勾选只改草稿，写入白名单仍走 `voice_home_save`，不授予任何语音权限。
+  - 语音只能生成审批，每个动作须在“家居审批”逐次核对批准（通用审批接口按设计拒绝 HomeControl，只能走 `voice_home_approval_approve`）；未用真实 Home Assistant 验收。
+- **Schema 校验与单次提交闭环**：
+  - `moss-home::voice_home` 校验 HA 状态与服务 schema，拒绝未勾选实体、`unknown`/`unavailable`、模型篡改增加属性及高风险域自动放行；对外状态仅保留最少数值，丢弃 PIN/密码/token 与嵌套属性。
+  - 只读 GET 与控制 POST 共用 `moss_home::home_readonly::pinned_client`（私网 IP 检查、一次性固定解析、HTTPS、无代理、不跟随重定向）。
+  - 每个审批绑定 endpoint、凭据与策略 revision、设备许可、动作与参数摘要，消费后**至多一次 POST**；敏感改动、取消与 POST 共享 `send_fence` 及 `BEGIN IMMEDIATE` CAS 串行化，最终状态与审计同事务入库。
+  - 回读（最多 3 次 GET，总预算 3 秒、单次上限 900ms）期间超时、HTTP 错误、收到与否不明或设备许可撤销时，**一律持久记为 `result_unknown` 且绝不自动重发**。
+- **凭据封存、导出限制与日志审计**：
+  - Windows 用当前用户 DPAPI（`dpapi-user-v1:`），macOS 用登录钥匙串主密钥派生 Encrypt-then-HMAC-SHA256 信封（`keychain-user-v1:`）。
+  - 仅允许从经 `require_private_settings_window` 校验的主窗口导出/导入固定白名单 `moss-home-profile-v1`（不含 origin、媒体库 ID、许可或启用标志），禁止打包 SQLite/WAL/SHM 或迁移原始密文（`home_backup_audit` 对两类前缀标记不可分享）。
+  - 恢复须二次确认并先原子撤销旧 token、grants 与待审批并将实体置为禁用；遇到跨账户密文仅允许受限启动撤销迁移。
+  - 历史备份审计由 Rust 原生文件框选单个本地非链接普通文件（≤64MiB），只输出类别/字节数/禁分享标志；`moss_voice::redact::redact_line` 做重脱敏，不替代完整 DLP。
+- **声纹识别（NV16）**：至少两人各录三段测试音，`person_context::calibrate` 以跨人最高分 + 0.05（下限 0.5、上限 0.95）为阈值，要求测试集零误认且本人命中 ≥2/3；结果存于 `app_secrets`（`voice.speaker.calibration`），名单变化即失效；未标定返回 `Unknown`，`may_authorize_action` 恒 `false`。**声纹仅作候选身份提示，永远不能授权加工、家居或任何设备动作**。

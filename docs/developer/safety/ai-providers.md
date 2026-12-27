@@ -1,0 +1,91 @@
+# 创作画板 AI 与统一模型供应商账本安全规范
+
+> 所属总入口：[`safety.md`](../safety.md)（本文件保留原 `§4.11`、`§4.14` 编号）。
+
+### 4.11 创作画板 AI 生图与微调（联网生图 / 指令解析，r122，2026-12-21）
+
+- **只改画布，不出光**：`/api/draw/local-op`、`/api/draw/ai-generate`、`/api/draw/ai-parse-instruction`、`/api/draw/ai-edit` 只产生画布素材或解析确定性画布操作，不接触 `laser-device`、不创建发送任务；生成与微调结果落画布后仍走 `/api/draw/preview` → 材料安全校验 → 确认发送链。
+- **按槽位授权**。画板按 `draw_image`、`draw_text` 分别判定，改图复用图像槽。未绑定返回 `409 draw_ai_not_configured`，不外发。桌面主窗口在账本管理账号、测试连接和绑定模型。已鉴权网页与配对手机可读取就绪度、生成、解析与改图。
+- **密钥、防静默付费重绘与外发内容**：
+  - 密钥只取 `ai.provider.<id>.api_key`，可与其他用途槽位共用同一供应商凭据，并在发网前按 §4.14 实时核验 `CredentialBindingScope`。
+  - 密钥均不进 `settings.json`、接口与过程记录。
+  - 生图只发用户写的描述加预设约束；浮条一句话输入先走本地规则（不联网），未命中且`draw_text` 就绪 时仅将指令文字与选区最小摘要（是否位图、当前毫米宽高、是否表面通用材料，不含图片或画布数据）发给 `ai-parse-instruction`（事先不弹窗确认，按文本模型计费；**仅显式返回 `{"route":"semantic_edit"}` 才路由语义重绘，任何空输出、思考截断、HTTP 200 内嵌错误、坏 JSON 或越界动作一律 502 `draw_ai_invalid_output` 中止提示，绝不静默升级为付费发图重绘**）；
+  - 改图（`ai-edit`）另发选中图片的灰度 PNG，前端按供应商、协议、源站及租户路径确认外发与计费（`moss.draw.aiEditConsent.v2`），必传 `expected_target` 由后端复核防切换期间错发。
+  - 过程记录对 `ai-parse-instruction` 只记指令字符数与解析动作类型，对 `ai-generate` / `ai-edit` 只记字节数，非 2xx 摘要记录仅附白名单 `error_code`，均不记提示词、指令原文、上游正文与图片。
+- **网络、有界重试与临时图片下载边界**：
+  - 云端要求 HTTPS，账本 `local_gateway` 正式支持 `127.0.0.1` / `localhost` / `[::1]` 回环 HTTP，不带账号密码、查询参数；不跟随重定向；统一附 `User-Agent: moss/<ver>` 并拒收 HTTP 200 内嵌上游错误体；生图 / 改图上游共享 90 秒截止时刻、指令解析共享 15 秒截止时刻，按类型分独立慢许可池（`draw_ai_image = 1`、`draw_ai_text = 2`，详见 §4.14）；
+  - 画板与语音的五维方言能力缓存统一用 `moss_ai_protocol::dialect::credential_fingerprint`（实际密钥单向指纹，不用账本 `key_revision`）隔离；`openai_compat` 对 `gpt-image-*` 首包省略 `response_format`，其余兼容模型仅在 HTTP 400/422 明确拒收 `response_format` 时去参重试一次（超时/网络/5xx/下载失败绝不自动重试防重复扣费）；
+  - 文本调用（`ai-parse-instruction` / `simple_svg`）单次最多 2 次发送且仅重试成功后才更新能力缓存；
+  - OpenRouter 仅收 `b64_json` 不下载 URL，OpenAI 兼容与 DashScope 下载上游临时图片链接时使用独立客户端（不携带 `Authorization`、`.no_proxy()`、不跟随跳转、仅允许 HTTPS 公网地址［账本来源凡指向回环地址均强制同源静态路径前缀白名单，详见 §4.14］、DNS 有界超时解析后检查全部 IP 排除全部 IANA 特殊/私网/回环/映射地址并用 `resolve_to_addrs` 固定连接地址防 DNS 重绑定、共用 90 秒总预算与 20 MiB 上限）；返回图片解码前 ≤ 20 MiB、长边 ≤ 4096；错误只回简短中文，不回显上游正文、密钥或完整签名地址。
+  - SVG 结果在前端走「导入 SVG」同一套清洗（见上文 SVG 不可信输入边界）。
+
+### 4.14 统一模型供应商账本安全边界（第 6B 批，2026-12-21）
+
+- **调试模型测试（n262）**。整链定价和执行共用一份配置快照。离线合成断连即取消。云端识别默认槽和点名候选均在构造调试目标时脱敏显示名，费用拒绝、成功与失败响应都不回显原始敏感名称。识别对比逐条核对开跑时的供应商与模型，变化即停。归档命令行只保留白名单值，路径统一替换成 `<path>`。
+- **三态生命周期与事务**。
+  - SQLite v28 精确迁移旧槽位为 `{"mode":"unbound"}` 并删除导入回执表，账本内部版本仍为 1。
+  - 元数据、供应商、8 个槽位与 `app_secrets` 中的凭据和范围在同一 `BEGIN IMMEDIATE` 事务提交。
+  - 锁序为 ① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`。
+  - 未初始化为 `Uninitialized`，完整启用为 `RegistryActive`，残留孤儿密钥、缺行、损坏或悬空引用判为 `CorruptedOrInconsistent` 并阻断外发。`Unbound` 是槽位值，不使用旧密钥。
+- **启动迁移与清理**。
+  - 桌面、无桌面 `moss-host` 与 Android 统一在 `HostApplication::init_with_runtime_dir` 调用 `auto_migrate_legacy_to_registry`。
+  - 仅 `Uninitialized` 且有可迁移配置时先原子备份 `settings.json.pre-registry-bak`（不覆盖已有备份），再单事务迁入供应商并绑定可用槽位，跳过 `local_*` 与 Colab。
+  - 仅旧设置中已启用画板 AI 时绑定画板槽，否则只迁供应商。
+  - 迁移失败只记脱敏 warn，保持未初始化供下次启动重试。
+  - `POST /api/ai/providers/cleanup-legacy` 仅保留一版，请求体只含 `{ expected_registry_revision }`。
+  - 后端删除全部命中白名单的旧模型键（含精确名 `voice.tts.key_origin` 及其档案后缀键），跳过账本、Colab、插件和设备凭据，返回 `deleted_secret_names`、`registry_revision` 和 `voice_sync`，移除 `skipped_referenced_names`。
+  - 6C 连同 `moss-voice` 旧设置类型和 `legacy_projection_parity` 一并删除。
+- **发网前实时范围核验与动态自环保护（断言 A01 / A02）**：
+  - 修改供应商协议或源站/租户路径时写门禁拒绝沿用旧密钥；每次发网前基于最终有效请求 URL 实时重算 `CredentialBindingScope` 并与供应商记录、槽位预期范围以及 `app_secrets` 绑定的范围指纹逐项比对（即便 `key_requirement=optional` 的本机网关若存有密钥亦须核验），任何失配立即 0 次外发；画板生图/改图/文本/百炼异步的每个真实发送点（含任务轮询）发送前再按最终 URL 重算范围并与已核验范围比对，失配或指向 MOSS 自身端口即拒发。
+  - 回环请求统一允许 `127.0.0.1` / `localhost` / `[::1]`（遇 `localhost` 先 DNS 核验全回环并 `.resolve_to_addrs` 锁定 + `.no_proxy()` + 禁重定向），实时拦截指向 MOSS 自身 HTTP 与语音端口的请求，账本中凡指向回环地址的供应商（无论 `local_gateway` 还是其他协议族）返回的同源媒体下载链接均仅放行静态前缀白名单（`/files/`、`/images/`、`/outputs/`、`/v1/files/` 且无 `..`）。
+- **查看完整密钥只走一个桌面接口（2026-12-24 用户确认，n249 / r133）**：
+  - `POST /api/ai/providers/{id}/key/reveal` 是供应商明文密钥唯一的读取出口，仅 `CallerContext::Desktop` 可用，响应 `no-store`，随 `/api/ai/providers*` 前缀整条排除 `ProcessTrace`，不写日志。
+  - 账本快照、`/api/ai/readiness`、MCP、远程与局域网响应都不含明文。
+  - 前端只在用户点眼睛后请求，明文只放组件内存，不写浏览器存储；`RevealableKey` 一处负责清除：再点隐藏、返回、收起分组、切标签、切到别的页面（含仍开着的画板弹窗与密钥总管）、窗口收进托盘、页面隐藏，或供应商的地址、密钥变化时，立即清掉明文并作废没回来的请求。
+  - 没保存的新密钥草稿绑定开始填写时的供应商、地址范围与 `key_revision`，任一变化即清空，保存前再核对一次。
+  - 收进托盘由 Rust 发 Tauri 事件，前端用 `windowHidden.js::listenWindowHidden` 监听；监听注册不上时不向后端请求明文，并提示原因。新建供应商时换到别的源站，已填的密钥同样清空。
+  - 回归测试：`key_reveal_is_desktop_only_no_store_and_never_leaks_elsewhere`、`frontend/tests/{ai-provider-list,ai-source-switch,ai-config-honesty,draw-ai-generate}.browser.mjs`。
+- **地址改过要重新确认（n249 / r133）**：供应商换到别的源站后，只有「使用这个模型」能让槽位认下新地址；改音色、出图方式、改图模型或备用模型时发现地址已变，前端不发请求并提示先确认（后端同样拒绝旧范围）。备用供应商的地址变了，原来的出网许可不沿用，要单独点「重新确认备用」，换主模型时清掉备用并说明。回归测试：`frontend/tests/ai-source-switch.browser.mjs`、`frontend/tests/aiProviders.test.mjs`。
+- **桌面独占、零留痕与画板防静默漂移（断言 A04 / A06）**：
+  - 全部 `/api/ai/providers*` 与 `/api/ai/slots*` 路由仅放行 `CallerContext::Desktop` 且在鉴权前按前缀整条排除 `ProcessTrace`；
+  - 本机 AI 调试入口（§4.6）绝不经 `dispatch_json(..., Desktop)` 借用桌面身份调用通用路由，而是仅经 `ApiService::run_trusted_ai_slot_test` 窄进程内方法执行单槽测速（只接收 `slot`、`provider_id`、`model_id` 与取消信号，并由宿主先过令牌、配额、互斥与激光忙碌门禁），对外 HTTP `/api/ai/providers*` 与 `/api/ai/slots*` 仍只认 `CallerContext::Desktop`（`ai_providers_and_slots_http_routes_remain_desktop_only` 守卫）；
+  - 画板 `draw_text` 停用或失效时禁止穿透至付费改图；`RegistryRef` 改图强制校验 `expected_target`（漂移 409 且 0 次上传，前端刷新重弹确认）；Jev 状态不返回密钥或掩码。
+  - 旧 `POST /api/jev/reveal` 已于 2026-12-20 整体下线；供应商密钥的查看入口见上文“查看完整密钥只走一个桌面接口”，其他密钥仍只进不出。
+  - **脱敏 `key_hint` 例外（2026-12-22 用户确认，n242 / r123）**：为支持原地换密钥辨识当前账号，`RegistryProviderView` 仅在桌面独占的 `/api/ai/providers*` 响应中返回后端实时计算的只读脱敏摘要 `key_hint`（绝不返回明文；长度 `<12` 字符恒返 `••••`，已知前缀白名单最长 ≤6 字符且强制 `head_len + 4 <= len / 2`、超半长退化只露末 4 位，豆包旧版 `APPID:Token` 绝不暴露开头数字 APPID；`GET /api/ai/readiness` 不包含 `key_hint`；读取 `app_secrets` 异常继续 fail-closed 向上传播）。
+- **多协议生图安全与慢 AI 急停隔离（PR-07 / PR-08 / PR-09，断言 A09 / A10 / A12）**：
+  - Chat 多模态保留 OpenRouter 仅收内联图片禁令且默认关闭 Markdown 外链提取；`gemini_native` 仅经 `x-goog-api-key` 头鉴权（URL 永不含密钥）、强检 `model_id` 字符白名单防路径穿越、跳过 `part.thought == true` 中间图并按安全终止码拒收；
+  - 百炼异步按确切模型版本分流（`wan2.7-image*` 走异步 `image-generation/generation` 并在 PNG 编码前校验实际参考图 `240..=8000` 像素与 `1:8..=8:1` 比例；`z-image`/`z-image-*` 仅文生图且改图 0 次外发；文生图禁用于改图、未知 `wan*`/`flux*` 禁盲猜）、付费 POST 提交严格 ≤ 1 次（轮询超时或下载失败绝不重发或跨协议重试，断言 A09）且每轮复核 `output.task_id`；
+  - 全部慢 AI 路由在完成鉴权、有界非阻塞许可（`draw_ai_image=1` / `draw_ai_text=2` / `provider_admin_probe=2`）与取消句柄登记后**立即归还 HTTP `ConnPermit`**，由 `tokio::select!` 监听断连与停机信号（其中 `ai-generate` / `ai-edit` / `ai-parse-instruction` 另监听 `/api/draw/ai-cancel`，绑定 `caller + request_id + task_generation`，断言 A10），且忙锁仅在异步任务彻底退出 `Drop` 时释放，保证急停与控制通道零挤占（断言 A12）。
+- **语音 5 槽即时吊销、整轮切备账本与视觉单调代次门禁（PR-10 / PR-11 / PR-12，断言 A07 / A08 / A11）**：
+  - 语音 5 槽（`voice_llm` / `voice_vision` / `voice_tts` / `voice_asr` / `voice_jev`）遵循「Colab / 本地 / 克隆优先 → 统一账本（异常即阻断外发）」优先级，停用供应商或删键后锁外经 `RegistrySyncNotifier` 立即向运行中 `VoiceServer` 注入 `RevokedLlm` / `RevokedAsr` / `RevokedTts`，确保下一轮 0 次使用旧凭据（“本地优先”按运行中的服务实际在用的合成与识别判断：所选本地模型在服务运行中才装好、服务仍用着云端时，照样立即热换或吊销）；
+  - `draw_image` / `voice_tts` / `voice_asr` 统一按 `is_token_plan_host` 与 `sk-sp-` 禁用套餐凭据（读取密钥异常向上传播不吞错）；`voice_asr` 在保存与运行时对 `dashscope` 与百炼官方域名及 `*-realtime*`/`*-filetrans*` 模型 fail-closed 拒发（0 次错误录音外发）；
+  - `DashscopeTts` 回落音频下载复用 `moss_ai_protocol::ssrf` 按下载 URL 自身来源校验 DNS 全量解析 IP（同源回环仅放行静态白名单路径，且绝不因回环 TTS 端点放行外部域名解析到回环 IP，已播 PCM 后不重播尾帧音频链接）；`OpenAiVision` 混合错误响应（`trusted_for_capability_probe = false`）在探针与实际留图入口均不写 `Supports`、不触发后台留图（n240）。
+  - 单层 `fallback` 仅开放 `voice_llm` 与 `draw_text`（本机网关切云端须显式勾选 `cloud_egress_confirmed`、Colab 接管不叠加二层），语音 `TurnFailoverLedger` 保证收到 HTTP 4xx 含错误体读超时（`FailureStage::ErrorBodyRead`，断言 A07）、首轮已执行工具（断言 A08）、已吐首字、已发原生联网搜索、含图轮次或已切一次后整轮永久禁切备，`draw_text` 主备严格共享 2 次总请求上限与单次截止预算。
+  - `VisionAuthTracker` 维护跨「视觉目标 / 对话目标 / 范围与密钥代次 / 总开关与留图开关」四维单调递增的 `vision_auth_generation`（即使 `A → B → A` 切回也不重用旧代次），并在写入 `VisionPhotos`、会话消费与发往 LLM 前历史门禁三点强制复核，阻断旧代次照片回写或泄漏至新供应商（断言 A11），`DialogVisionProbeCache` 同步纳入 `(origin_kind, url, model, binding_scope, credential_fingerprint)`（统一由实际密钥单向指纹计算，避免不同账本供应商 `key_revision=1` 撞号）防跨账号缓存串用。
+- **Jev 决策槽位协议准入、源站级密钥隔离与零授权红线（n238，2026-12-21）**：
+  - 统一供应商账本中 `laser_feedback` 与 `voice_jev` 两个决策槽位允许绑定 `local_gateway`、`openrouter`、`typesafe` 三种协议；其余 6 个非决策槽位（`draw_image`、`draw_text`、`voice_llm`、`voice_vision`、`voice_tts`、`voice_asr`）以及画板生图/改图/指令解析显式拒绝 `typesafe`。
+  - `typesafe` 协议仅允许官方 `https://api.typesafe.ai:443`（预设决策端点 `https://api.typesafe.ai/v1/systemone`，禁止明文 HTTP、自定义端口、内嵌凭据、伪域名与重定向）配合合法 `jev-*` 模型（默认 `jev-latest`；`openrouter` 维持 `https://openrouter.ai:443` + `typesafe/jev-*`）。
+  - 账本按源站隔离 TypeSafe 与 OpenRouter 密钥，禁止跨源复用。加工反馈只通过 `jev_enabled` 控制启用。
+  - 本地 OneJev / Laya 与云端 Jev（OpenRouter / TypeSafe）承担完全相同的全量 `VoiceJevFilter` 筛选与加工反馈分类任务，不拆分职责；`authorizes_actions` 恒为 `false` 不变，绝不生成 `confirmed=true` 或替代急停实时通道、R0–R4、G-code SHA-256 与桌面审批门禁。
+- **专用语音协议边界、零自动付费探测与单一鉴权头（第 6A 批，2026-12-21）**：
+  - ① `doubao_ws`（仅 `voice_asr`/`voice_tts`，单框兼容 API Key 与旧版 `APPID:Token`）、`edge_tts`（仅 `voice_tts`，免密官方 `wss://` 且禁存密钥）、`gpt_sovits`（仅 `voice_tts`，可选 Bearer、仅私网/回环 `http://`［拦截 `169.254.0.0/16`、`fe80::/10`、`0.0.0.0`］或公网 `https://`、禁重定向）与 `SlotExtras.prompt_text`（仅 `voice_tts + gpt_sovits`、≤500 字、禁控制字符）与 `deepgram`（`voice_asr` + `voice_tts`，只准官方 `wss://api.deepgram.com` 与 `https://api.deepgram.com`，两条线路共用一个密钥范围，`Authorization: Token` 单头）、`elevenlabs`（仅 `voice_tts`，只准官方 `https://api.elevenlabs.io`，`xi-api-key` 单头，音色 ID 只收字母数字，音色列表只在用户点「刷新音色」时读一次）、`assemblyai`（仅 `voice_asr`，只准官方 `wss://streaming.assemblyai.com` 与 `https://api.assemblyai.com`，裸 `Authorization` 单头）、`fish_audio`（仅 `voice_tts`，只准官方 `https://api.fish.audio`，单个 Bearer；未知模型名会被对方按付费 `s3-pro` 扣费，保存与发送前都按白名单拦截，2026-12-23）统一受 `validate_protocol_origin_policy` 写入/加载/出站三重校验，`ws://` 仅放行回环测试，其余 6 个 HTTP 协议零放宽（注：域名形式的 `doubao_ws` / `gpt_sovits` 运行期客户端仅校验 IP 字面量、尚未做 DNS 固定，留待 6B 评估）；
+  - ② **不自动发付费探测**：创建/更新/粘贴/刷新绝不自动发付费推理请求或向多协议扇出，`doubao_ws`/`edge_tts`/`gpt_sovits`/`deepgram`/`fish_audio`/`elevenlabs`/`assemblyai` 刷新均 0 次外发读内置预设，这 7 个语音协议 HTTP 测连返回 `400 provider_test_unsupported_protocol`；
+  - ③ **不双头同时喷密钥**：`async_upstream.rs::apply_auth_header_scheme` 为 HTTP 鉴权头唯一入口，每种 `AuthHeaderScheme` 至多发 1 个头（`None` 零头、`DoubaoApiKeyOrPair` 拒绝走 HTTP 上游），`doubao.rs::auth_headers` 仅在 `X-Api-Key` 与 `X-Api-App-Key`+`X-Api-Access-Key` 间互斥二选一，并由 `scripts/check-protocol-catalog.mjs` 静态门禁强制守护。
+- **Jev 预连（n256）**。只对账本解析出的 TypeSafe 官方决策地址预连，最多每分钟一次。后台免费 GET 官方模型列表，不带密钥、语音或正文，不跟随重定向、不重试，5 秒、64 KiB 上限。即使匿名返回 403 也只读完响应复用连接，不作账号或模型判断。池内不存凭据，真实调用仍须现场核验，语音时限及所有授权边界不变。
+- **TypeSafe 列表与决策请求隔离（r127，2026-12-22）**。
+  - 桌面确认新增后和手动刷新时只发 1 次免费 `GET https://api.typesafe.ai/v1/models`（10 秒，响应 ≤4 MiB）。
+  - 发网前复核官方源站、精确路径、密钥范围和代次，只发单个 Bearer 头，禁重试和重定向。仅接纳合法 `jev-*`，忽略上游能力和端点声明。
+  - 401/403 显式报错，网络故障、5xx、非 JSON 或无合法模型时标记 `partial_refresh` 并提示已回退到 5 个内置预设。
+  - 账号检查是另一次免费只读 GET：TypeSafe 只访问 `GET https://api.typesafe.ai/v1/models`（10 秒，0 次 `POST /v1/systemone`，不重试、不跟随重定向、只带单个 Bearer），成功时 `mode` 为 `account_only`、文案为「账号检查通过，未测试具体模型」；上游 404 返回「这家不提供模型列表，请到具体功能里测试模型」；路径非法返回 `400 invalid_input` 且 0 次发网。
+  - 可能计费的决策探针只出现在用户显式测试的 `voice_jev`（极简 noul 是非题）和 `laser_feedback`（原有 7 分类题）槽位，云端总时限 20 秒、本机网关 30 秒、建连不超过 10 秒，超时、429 和 5xx 不自动重发。
+  - `draw_image` 只做免费列表核查，0 次出图。
+  - 日常加工反馈云端与本机均为 12 秒，语音判停预算不变。语音四槽真测走正式链路。对话与识图测试都附带日常关闭思考参数。
+  - 对话探针超时、429、5xx 与断连不重发，仅在 HTTP 400/422 明确拒绝 `max_tokens` 或关闭思考参数时改参再发 1 次；仅思考、无正文时通过并预警「通了，但思考占满输出（日常建议换轻量非思考模型）」。
+  - 识图真测通常发 1 次；仅遇 HTTP 400/422 明确要求流式或拒绝参数（如关闭思考、`max_tokens`）时改参重发，总计最多 2 次；超时/429/5xx/断连绝不重发，也不把日常看图的 512→2048 思考放宽带进这次测试。
+  - 四个语音槽失败响应在 `detail` 透出 `http_status`（没有状态码时省略）。
+  - 豆包与 Edge 走正式识别或合成，测试路径不再另加 HTTP 重试。错误文案和试听地址不回显密钥。
+- **公开模型能力目录同步边界（2026-12-22，n243 / r124）**：
+  - ① **纯展示叠加、零端点越权、零修改 SQLite**：内置精简快照（`anomalyco/models.dev` MIT）与本机缓存（`<runtime_root>/cache/model_catalog.json`）均仅包含能力、出品方、发布日期与无冲突上下文窗口，**绝不包含 `ModelEndpointKind`**；
+  - 仅在 `build_provider_view_conn` 读取视图时动态叠加，绝不写回 `ai_providers.models_json`，亦绝不篡改 `supported_endpoints`、`capability_overrides` 或 4 个专用协议（`doubao_ws`/`edge_tts`/`gpt_sovits`/`typesafe`）；
+  - ② **整包匿名流式拉取（零私钥、零私有模型名）**：手动 `POST /api/ai/providers/model-catalog/sync` 与满 24 小时后台静默同步（受 `settings.json::model_catalog_auto_sync` 默认 `true` 与 `MOSS_DISABLE_MODEL_CATALOG_AUTO_SYNC` 门禁控制，单测与 E2E 隔离零外网）均写死公网 `https://models.dev/api.json`、DNS 固定公网白名单、禁代理、禁重定向（仅认 `304 Not Modified` 与 `200 OK`）、不带 `Authorization`/API Key/Cookie/模型名，先检 `Content-Length` 并边读 chunk 边截断 `≤ 16 MiB`，校验有效条目 `≥ 50` 后原子替换（失败静默沿用旧缓存；若系统代理使用 `198.18.x.x` fake-ip，会被公网白名单拦截并安全回退沿用本地/内置目录）；
+  - ③ `/api/ai/providers/model-catalog*` 强制 `CallerContext::Desktop`、列入 `UNTRACED_ROUTES` 零留痕，同步慢路径走异步单飞分发（抢占单飞锁后立即归还 HTTP `ConnPermit`，并发返 `429 model_catalog_sync_busy`），绝不阻塞急停。
