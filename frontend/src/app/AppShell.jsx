@@ -485,6 +485,7 @@ export function AppShell() {
       return (
         <LaserPage key={page} initialPanel={params?.subpath} onReplace={replacePath} onBack={goUp} onNavigate={navigateTo}
           engrave={engrave} onOpenMake={openMake} laserProbe={laserProbe}
+          onOpenTask={activeJobs.length || run.lostSend ? () => { run.setShowSend(false); run.open(); } : null}
           connectionStatus={connectionStatus} setConnectionStatus={setConnectionStatus}
           activeJobs={activeJobs} airAlerts={activeJobsState.airAlerts} hasInflightJob={hasInflightJob}
           homeData={homeData} onOpenConnection={openConnectionModal}

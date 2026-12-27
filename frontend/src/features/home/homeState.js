@@ -26,7 +26,7 @@ const SOURCE_FALLBACK_NAME = Object.freeze({
 });
 
 const WEEKDAYS_ZH = Object.freeze(["周日", "周一", "周二", "周三", "周四", "周五", "周六"]);
-export const RECENT_DONE_WINDOW_MS = 30 * 60 * 1000;
+const RECENT_DONE_WINDOW_MS = 30 * 60 * 1000;
 
 export function isAiOrigin(workflow) {
   return AI_ORIGINS.has(String(workflow?.origin || "").toLowerCase());
@@ -72,7 +72,7 @@ function stripUploadPrefix(rawPath) {
   return stripped.trim();
 }
 
-export function cleanWorkName(workflow) {
+function cleanWorkName(workflow) {
   if (!workflow || typeof workflow !== "object") return "雕刻作品";
   if (typeof workflow.display_name === "string" && workflow.display_name.trim()) {
     return workflow.display_name.trim();
@@ -95,7 +95,7 @@ export function cleanWorkName(workflow) {
   return SOURCE_FALLBACK_NAME[sourceType] || "雕刻作品";
 }
 
-export function extractWorkMaterial(workflow) {
+function extractWorkMaterial(workflow) {
   if (!workflow || typeof workflow !== "object") return "";
   const raw =
     workflow.input?.material
@@ -106,7 +106,7 @@ export function extractWorkMaterial(workflow) {
   return typeof raw === "string" ? raw.trim() : "";
 }
 
-export function extractWorkThickness(workflow) {
+function extractWorkThickness(workflow) {
   if (!workflow || typeof workflow !== "object") return "";
   const raw = Number(
     workflow.input?.thickness_mm
@@ -133,7 +133,7 @@ export function extractWorkThumbPath(workflow) {
   return "";
 }
 
-export function formatRelativeTime(unixSec, nowMs = Date.now()) {
+function formatRelativeTime(unixSec, nowMs = Date.now()) {
   const sec = Number(unixSec);
   if (!Number.isFinite(sec) || sec <= 0) return "";
   const tsMs = sec * 1000;
@@ -153,7 +153,7 @@ export function formatRelativeTime(unixSec, nowMs = Date.now()) {
   return `${target.getMonth() + 1} 月 ${target.getDate()} 日`;
 }
 
-export function workBadge(workflow) {
+function workBadge(workflow) {
   const status = String(workflow?.status || "").toLowerCase();
   if (status === "sending") return "正在刻";
   if (status === "cancelled") return "没刻完";
@@ -192,7 +192,7 @@ export function filterWorksByTab(works, tab) {
 }
 
 /** 仅按控制器真实上报的 pins 推导报警线索；拿不到原因返回空串，绝不编造。 */
-export function resolveAlarmReason(liveStatus) {
+function resolveAlarmReason(liveStatus) {
   const pins = typeof liveStatus?.pins === "string" ? liveStatus.pins.toUpperCase() : "";
   if (pins.includes("E")) return "检测到急停信号";
   if (pins.includes("D")) return "检测到安全门打开";

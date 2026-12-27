@@ -68,7 +68,7 @@ async function exportFramedImage(options) {
 }
 
 /** 从 `/preview?path=...` 下载地址取出文件名；取不到时用默认名 */
-export function fileNameFromUrl(url, fallback) {
+function fileNameFromUrl(url, fallback) {
   try {
     const parsed = new URL(url, "http://localhost");
     const path = parsed.searchParams.get("path") || parsed.pathname;

@@ -17,7 +17,7 @@ export function dispatchProcessTraceChanged(detail = {}) {
 }
 
 /** 保留规则文案：`retention_days` 为 0 表示永久（保留时长在语音中心“对话记录与排障”里统一选）。 */
-export function processTraceKeepText(status) {
+function processTraceKeepText(status) {
   const days = Number(status?.retention_days) || 0;
   return days > 0 ? `只保留最近 ${days} 天，不限大小` : "不按天数删除，不限大小";
 }

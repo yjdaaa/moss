@@ -311,7 +311,7 @@ export function extractDxfVectors(text, { limits = SVG_IMPORT_LIMITS } = {}) {
 }
 
 /** 由矢量数据生成画布显示用的线稿 SVG（只有数字坐标，不含外部内容）。 */
-export function vectorDataSvg(data, stroke) {
+function vectorDataSvg(data, stroke) {
   // 与元素框同一个框（四周已含线条粗细），画布上的线稿与刀路轮廓对齐
   const w = Math.max(data.size[0], MIN_VECTOR_IMAGE_MM);
   const h = Math.max(data.size[1], MIN_VECTOR_IMAGE_MM);

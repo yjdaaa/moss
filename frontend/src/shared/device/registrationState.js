@@ -15,7 +15,7 @@ export const MIN_POINT_DISTANCE_MM = 10;
 /** 生成对位预览前复核：激光头离第 2 个标记点超过这个距离就拒绝（mm）。 */
 export const START_DRIFT_TOLERANCE_MM = 0.1;
 export const JOG_STEPS_MM = [0.1, 1, 10];
-export const JOG_FEED_MM_PER_MIN = 1000;
+const JOG_FEED_MM_PER_MIN = 1000;
 
 export const REGISTRATION_ANCHORS = [
   { value: "lower_left", label: "左下角" },
@@ -276,9 +276,6 @@ export function adoptRegisteredDrawRecord(record, sourceWorkflowId) {
   };
 }
 
-// ── 工作台“现场移头与对刀原点”（2026-11-23 r60 B3）：完全复用 `/api/safe-action` 与确认 / R3 审批门禁 ──
-
-export const HEAD_JOG_FOLD_ID = "wb-head-jog";
 export const WORKBENCH_JOG_STEPS_MM = Object.freeze([0.1, 0.5, 1, 5, 10]);
 export const WORKBENCH_MAX_JOG_STEP_MM = 10;
 

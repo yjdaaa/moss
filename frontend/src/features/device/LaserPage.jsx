@@ -10,7 +10,7 @@ import { isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { Group, LinkButton, Row, Sheet, Tile } from "../../ui/index.js";
 import { LaserConnectionCard } from "./DeviceHome.jsx";
 import { JogSheet, positionText } from "./JogSheet.jsx";
-import { LaserProgress, LaserRecords } from "./LaserRecords.jsx";
+import { LaserTaskLink, LaserRecords } from "./LaserRecords.jsx";
 import "./laser.css";
 
 function useLinkResult(target) {
@@ -31,7 +31,7 @@ function useLinkResult(target) {
 const enabledLabel = (value) => typeof value === "boolean" ? (value ? "已开启" : "已关闭") : "未知";
 const mm = (value) => Number.isFinite(value) ? `${value} mm` : "未知";
 
-export function LaserPage({ engrave, laserProbe, onBack, onNavigate, onOpenMake, onReplace, initialPanel, mcpStatus, voiceStatus, onOpenVoice, ...connection }) {
+export function LaserPage({ engrave, laserProbe, onOpenTask, onBack, onNavigate, onOpenMake, onReplace, initialPanel, mcpStatus, voiceStatus, onOpenVoice, ...connection }) {
   const [panel, setPanel] = useState(initialPanel);
   const close = () => {
     setPanel("");
@@ -73,7 +73,7 @@ export function LaserPage({ engrave, laserProbe, onBack, onNavigate, onOpenMake,
             disabled={laserProbe.connecting || frameBusy || Boolean(activeJobs?.length)}
             onClick={() => void laserProbe.quickConnect(engrave)} />
         </Group>}
-        <LaserProgress {...{ send, activeJobs, workflow, connectionForm }} />
+        <LaserTaskLink {...{ send, workflow, onOpenTask }} />
         <Group>
           <Row id="laser-open-jog" tile={<Tile tone="indigo" icon={<Move />} />} title="移动激光头"
             subtitle="对准开始的位置" onClick={() => setPanel("jog")} chevron />

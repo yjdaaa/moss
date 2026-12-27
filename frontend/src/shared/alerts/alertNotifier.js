@@ -6,7 +6,7 @@
 // - 其他环境（Android、不支持的浏览器）：静默不发，应用内提示照常显示。
 import { notifyBody } from "./alertsState.js";
 
-export const NOTIFICATION_CLICK_EVENT = "moss:notification-click";
+const NOTIFICATION_CLICK_EVENT = "moss:notification-click";
 
 function tauriInvoke(win) {
   return typeof win?.__TAURI__?.core?.invoke === "function" ? win.__TAURI__.core.invoke : null;

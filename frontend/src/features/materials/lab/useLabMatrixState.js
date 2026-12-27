@@ -62,7 +62,7 @@ export function createInitialLabMatrixState(intent = null) {
   };
 }
 
-export function labMatrixReducer(state, action) {
+function labMatrixReducer(state, action) {
   switch (action.type) {
     case "SET_FIELD": {
       if (!EDITABLE_MATRIX_FIELDS.has(action.field)) return state;

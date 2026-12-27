@@ -16,7 +16,7 @@ export const DONE_FADE_MS = 8000;
 /** 屏幕上同时最多展开的条数，其余折叠成一行“另有 N 条”。 */
 export const MAX_VISIBLE_ALERTS = 4;
 /** 记住已经弹过的完成类提示键，防止同一件事再弹。 */
-export const SEEN_LIMIT = 200;
+const SEEN_LIMIT = 200;
 /** 内置语音服务连续不在运行多久才算“意外停止”。 */
 export const UNEXPECTED_STOP_GRACE_MS = 12_000;
 /** 用户启动 / 重启 / 保存语音设置后，多久内服务暂时不在运行不提示（重启要加载模型）。 */
@@ -30,7 +30,7 @@ export const STATUS_RETRY_BASE_MS = 30_000;
 export const STATUS_RETRY_MAX_MS = 5 * 60_000;
 
 const DESKTOP_NOTIFY_KEY = "moss_desktop_notify";
-export const ALERT_PREFS_EVENT = "moss:alert-prefs";
+const ALERT_PREFS_EVENT = "moss:alert-prefs";
 
 /** 导航目标：只是“去哪个界面”，不带数据。 */
 export const TARGETS = Object.freeze({
@@ -47,7 +47,7 @@ export const TARGETS = Object.freeze({
 });
 
 /** 系统通知类别的默认点击跳转目标（事件自带 `notify.target` 时优先使用事件目标）。 */
-export const NOTIFY_TARGETS = Object.freeze({
+const NOTIFY_TARGETS = Object.freeze({
   "approvals": TARGETS.approvals,
   "job-abnormal": TARGETS.workbench,
   "job-done": TARGETS.workbench,
@@ -70,7 +70,7 @@ export function notifyTarget(category) {
  * 系统通知的类别与正文（浏览器回退用；桌面端同一份文字在 `apps/desktop/src-tauri/src/notify.rs`）。
  * 只写类别和数量。
  */
-export const NOTIFY_TEXT = Object.freeze({
+const NOTIFY_TEXT = Object.freeze({
   "approvals": (count) => `有 ${count} 个请求等待批准`,
   "job-abnormal": () => "雕刻异常停止，请到设备旁检查",
   "job-done": () => "雕刻已完成",
@@ -237,7 +237,7 @@ export function approvalIdsFromSig(sig) {
  * @param {object} memory
  * @param {number | string[] | null} input 待批准编号数组（按编号判断是否有新的一个）；只有数量时退回按数量判断
  */
-export function detectApprovals(memory, input, now) {
+function detectApprovals(memory, input, now) {
   const ids = Array.isArray(input) ? [...new Set(input.filter((id) => typeof id === "string" && id))] : null;
   const count = ids ? ids.length : input;
   if (!Number.isFinite(count) || count < 0) return [];
@@ -295,7 +295,7 @@ function isAlertTarget(value) {
 }
 
 /** 按任务编号前缀推断默认来源页面：标定矩阵回材料实验室，画板预览回创作画板，其余回工作台。 */
-export function jobTargetFromId(id) {
+function jobTargetFromId(id) {
   const text = typeof id === "string" ? id.trim() : "";
   if (text.startsWith("cal-")) return TARGETS.materialLab;
   if (text.startsWith("draw-")) return TARGETS.draw;
@@ -347,7 +347,7 @@ function resolveFinishedAbnormals(state, events, keepKeys) {
   }
 }
 
-export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
+function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
   const events = [];
   const state = memory.jobs;
   if (!state.listUnknown) state.listUnknown = {};
@@ -506,7 +506,7 @@ export function voiceRunFromSystemInfo(voice) {
   return { mode, running: mode === "builtin" ? voice.device_sessions != null : null };
 }
 
-export function detectVoiceService(memory, input, now) {
+function detectVoiceService(memory, input, now) {
   const state = memory.voice;
   const { mode, running, lastError, userStopSeq = 0, lifecycleAt = 0 } = input || {};
   const events = [];
@@ -652,7 +652,7 @@ function prepFailedAlert({ slot, title, detail, target, now }) {
   );
 }
 
-export function detectPreparations(memory, { cloneEvents = [], status = null } = {}, now) {
+function detectPreparations(memory, { cloneEvents = [], status = null } = {}, now) {
   const events = [];
   if (!memory.models.failed) memory.models.failed = {};
   for (const item of Array.isArray(cloneEvents) ? cloneEvents : []) {
@@ -775,7 +775,7 @@ export function pendingDeviceIds(status) {
     .map((device) => String(device.device_id));
 }
 
-export function detectDeviceAccess(memory, ids) {
+function detectDeviceAccess(memory, ids) {
   if (!Array.isArray(ids)) return [];
   const known = new Set(memory.devices.pending);
   const fresh = ids.filter((id) => !known.has(id));
@@ -856,7 +856,7 @@ function fwFailureKey(deviceId) {
 }
 
 /** 记下“刚给某台设备推了唤醒词 / 画风包”，之后看到它离开等待下载就出结果。 */
-export function markWakePushOpen(memory, deviceId, now) {
+function markWakePushOpen(memory, deviceId, now) {
   if (typeof deviceId !== "string" || !deviceId) return false;
   memory.push.wake[deviceId] = { since: now };
   if (memory.push.failed) delete memory.push.failed[`wake:${deviceId}`];
@@ -872,7 +872,7 @@ function markFirmwareOffered(memory, deviceId) {
 }
 
 /** 用户自己取消了固件推送：不再盯这条，也不把随后的“到期”当成没有确认结果（取消会把到期时间设为当下）。 */
-export function markFirmwareCancelled(memory, deliveryId) {
+function markFirmwareCancelled(memory, deliveryId) {
   if (typeof deliveryId !== "string" || !deliveryId) return;
   const prior = memory.push.firmware[deliveryId];
   delete memory.push.firmware[deliveryId];
@@ -881,7 +881,7 @@ export function markFirmwareCancelled(memory, deliveryId) {
 }
 
 /** 取消推送调用失败（如后端返回 409 已完成）：撤回提前记下的取消标记，恢复跟踪该推送的完成或超时。 */
-export function unmarkFirmwareCancelled(memory, deliveryId, now) {
+function unmarkFirmwareCancelled(memory, deliveryId, now) {
   if (typeof deliveryId !== "string" || !deliveryId) return;
   const entry = memory.push.cancelled?.[deliveryId];
   if (memory.push.cancelled) delete memory.push.cancelled[deliveryId];
@@ -894,7 +894,7 @@ export function hasOpenPushes(memory) {
   return Object.keys(memory.push.firmware).length > 0 || Object.keys(memory.push.wake).length > 0;
 }
 
-export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0, hadFailedBefore = false } = {}, now) {
+function detectPushes(memory, { firmware = null, wake = null, nowSec = 0, hadFailedBefore = false } = {}, now) {
   if (!memory.push.failed) memory.push.failed = {};
   const hadFailedPushes = Boolean(hadFailedBefore) || Object.keys(memory.push.failed).length > 0;
   let done = 0;
@@ -992,7 +992,7 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0,
  * S2 / r96 断线、结果未知或急停兜底失败后的手动关气泵提醒：
  * 作为需处理（黄色粘性）提示显示，不自动消失、不允许未经确认关闭，直到操作者点「我已关闭气泵」经后端确认清除。
  */
-export function detectManualAirOff(memory, airAlerts, now) {
+function detectManualAirOff(memory, airAlerts, now) {
   if (!Array.isArray(airAlerts)) return [];
   if (!memory.airOff) memory.airOff = { ids: [] };
   const list = airAlerts.filter((item) => item && typeof item.jobId === "string" && item.jobId.trim());

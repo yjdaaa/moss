@@ -398,7 +398,7 @@ export function applyMaterialLibraryRefresh({
   };
 }
 
-export function extractUiMaterialRecommendation(httpJson) {
+function extractUiMaterialRecommendation(httpJson) {
   if (!httpJson || httpJson.success !== true || !httpJson.result || typeof httpJson.result !== "object") {
     return null;
   }

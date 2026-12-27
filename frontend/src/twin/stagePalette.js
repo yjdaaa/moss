@@ -2,7 +2,7 @@
 // 切换浅色 / 深色主题时，原地更新灯光、地面阴影、地台渐变与刀路着色器颜色，绝不重建 Three.js 场景，
 // 以保留用户的观察视角与当前播放进度。
 
-export const STAGE_PALETTES = Object.freeze({
+const STAGE_PALETTES = Object.freeze({
   light: Object.freeze({
     theme: "light",
     hemiSky: 0xffffff,

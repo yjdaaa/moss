@@ -196,7 +196,7 @@ export function planChatLogHeadRefresh(items, page, deletedIds = null) {
 }
 
 /** 统计刷新的节流（毫秒）：距上次不足 `gapMs` 时返回还要等多久，可立即刷新返回 0。用户主动操作不走这里。 */
-export const CHAT_LOG_STATS_MIN_GAP_MS = 30_000;
+const CHAT_LOG_STATS_MIN_GAP_MS = 30_000;
 export function statsRefreshDelay(lastAtMs, nowMs, gapMs = CHAT_LOG_STATS_MIN_GAP_MS) {
   const last = Number(lastAtMs);
   if (!Number.isFinite(last) || last <= 0) return 0;

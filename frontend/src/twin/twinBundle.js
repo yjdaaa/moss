@@ -20,7 +20,7 @@ const DEFAULT_POWER_SCALE = 1000;
 const MAX_AUTO_RASTER_DIM = 4096;
 /** 头部光栅尺寸上限：单边与总像素，防止畸形 / 恶意包让 `new Uint8Array(w * h)` 吃光内存（u8 掩码每像素 1 字节）。 */
 export const MTPB_MAX_RASTER_SIDE = 16384;
-export const MTPB_MAX_RASTER_PIXELS = 1 << 27;
+const MTPB_MAX_RASTER_PIXELS = 1 << 27;
 
 /** 向上取整到 4 的倍数。头部字段是 u32，不能用 `(n + 3) & ~3`：32 位位运算在 n ≥ 2^31 - 3 时溢出成负数或 0，会让越界校验失效。 */
 export function align4(n) {

@@ -31,7 +31,7 @@ export function VoiceDirtyProvider({ report, children }) {
 }
 
 /** 页面内跳转事件（n69）：别的标签里的“去设置”按钮用它切标签并展开目标分组；只是导航，不改任何设置。 */
-export const VOICE_SET_GROUP_OPEN_EVENT = "moss:voice-set-group-open";
+const VOICE_SET_GROUP_OPEN_EVENT = "moss:voice-set-group-open";
 
 export function gotoVoiceGroup(tab, group, target = "") {
   requestVoiceGoto({ tab, group, target });

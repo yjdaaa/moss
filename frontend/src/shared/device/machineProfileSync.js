@@ -127,7 +127,7 @@ function normalizeTableRows(raw) {
   return rows.filter((row, idx) => idx === 0 || row[0] !== rows[idx - 1][0]);
 }
 
-export function normalizeBackendProfileEntry(raw) {
+function normalizeBackendProfileEntry(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const manual_travel = {};
   if (raw.manual_travel && typeof raw.manual_travel === "object") {
@@ -163,7 +163,7 @@ export function normalizeBackendProfileEntry(raw) {
   return out;
 }
 
-export function normalizeBackendProfilesStore(raw) {
+function normalizeBackendProfilesStore(raw) {
   const targetsObj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw.targets : null;
   if (!targetsObj || typeof targetsObj !== "object" || Array.isArray(targetsObj)) {
     return { targets: {} };
@@ -219,7 +219,7 @@ export function normalizeBackendProfilesStore(raw) {
 }
 
 /** 从后端机器档案取出指定目标的校准项（加速度、扫描偏移、速度偏移表）转为 FillOptionsPanel 字段。 */
-export function profileCalibrationForTarget(profilesStore, target) {
+function profileCalibrationForTarget(profilesStore, target) {
   const key = connectionTargetKey(target);
   const prof = key ? profilesStore?.targets?.[key] : null;
   if (!prof) {
@@ -255,7 +255,7 @@ export function applyMachineCalibrationToFillSettings(fillSettings, profilesStor
 }
 
 /** 把填充设置里的 3 个机器校准字段转成 `machine_profile_patch`（无目标或正在输入无效值时返回 null / error）。 */
-export function buildCalibrationPatchFromFillSettings(fillSettings, target) {
+function buildCalibrationPatchFromFillSettings(fillSettings, target) {
   const targetKey = connectionTargetKey(target);
   if (!targetKey) return null;
   const s = normalizeFillSettings(fillSettings);

@@ -28,7 +28,7 @@ export function nearestThicknessWarning(summary, formatWithUnit) {
 }
 
 /** Backend may emit the same nearest-thickness note; drop those synonyms once UI shows nearestWarning. */
-export function isNearestThicknessSynonymWarning(text) {
+function isNearestThicknessSynonymWarning(text) {
   const value = String(text || "");
   if (!value) return false;
   return (

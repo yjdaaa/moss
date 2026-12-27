@@ -487,7 +487,7 @@ export function resolveLayerRecommendation(kind, layerRecs = {}) {
 }
 
 /** 计算单行输入框当前显示值（`null` 跟随材料推荐，无推荐时留空不捏造兜底值，用户改动后保留输入原文以便即时越界提示）。 */
-export function resolveLayerParamInputs(layerEntry, rec) {
+function resolveLayerParamInputs(layerEntry, rec) {
   const hasRec = Boolean(rec?.hasRec);
   return {
     power: layerEntry?.power === null || layerEntry?.power === undefined

@@ -5,7 +5,7 @@
  * 所有请求发往这台电脑；电脑是唯一的数据源，手机上材料、校准参数与系统设置只读（后端强制）。
  */
 export const REMOTE_HOST_KEY = "moss.remoteHost";
-export const DEFAULT_PORT = 9666;
+const DEFAULT_PORT = 9666;
 
 function defaultStorage() {
   try {

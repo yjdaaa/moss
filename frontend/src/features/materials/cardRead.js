@@ -19,7 +19,7 @@ export const CARD_CALIBRATIONS_LIST_URL = "/api/material-lab/calibrations?test_t
 /** 与后端 `laser_core::card_reader` 一致的摆正图分辨率常数。 */
 export const DEFAULT_RECTIFIED_PX_PER_MM = 10;
 export const MAX_RECTIFIED_EDGE_PX = 1600;
-export const MIN_RECTIFIED_PX_PER_MM = 4;
+const MIN_RECTIFIED_PX_PER_MM = 4;
 export const MAX_UPLOAD_PHOTO_BYTES = 20 * 1024 * 1024;
 
 /** 后端 `/api/material-lab/read-card` 全部错误码对应的中文说明与重拍建议。 */

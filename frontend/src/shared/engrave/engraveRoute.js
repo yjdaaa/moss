@@ -11,19 +11,12 @@ export const DEFAULT_ENGRAVE_ROUTE = "vector";
 /** 本页内广播路线变化的 window 事件名（detail: `{ route }`）。 */
 export const ENGRAVE_ROUTE_EVENT = "moss:engrave-route";
 
-export const ENGRAVE_ROUTE_OPTIONS = Object.freeze([
+const ENGRAVE_ROUTE_OPTIONS = Object.freeze([
   { value: "vector", label: "矢量", hint: "直接用文字 / 图形的矢量规划路线（线条准、细）" },
   { value: "image", label: "转图片", hint: "先渲染成黑白图再逐行扫描（实心、适合要深浅效果）" },
 ]);
 
-export const ENGRAVE_ROUTE_SHARED_HINT = "工作台、创作画板与语音共用这一个开关";
 export const ENGRAVE_ROUTE_READONLY_HINT = "连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换";
-
-/** 转图片时文字刻法的说明（工作台刻法下方）。 */
-export const IMAGE_ROUTE_TEXT_NOTE = "转图片：文字渲染成黑白图逐行扫描；要描边、排线或外框切割请切回矢量";
-
-/** 转图片时“实心填充”在下拉里的名字。 */
-export const IMAGE_ROUTE_FILL_LABEL = "实心扫描（转图片逐行扫描）";
 
 /** 没设置过或值无效时按矢量。 */
 export function normalizeEngraveRoute(value) {

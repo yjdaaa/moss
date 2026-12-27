@@ -1,31 +1,10 @@
 /**
  * D10 状态词表规范与归一化映射器
  *
- * 涵盖三套系统状态词表：
- * 1. WORKFLOW_STATUSES: 工作流生命周期状态 (workflows 表与工作流接口)
- * 2. JOB_STATUSES: 底层硬件发送任务状态 (jobs 表与 GRBL worker)
- * 3. RUNTIME_STATUSES: 任务运行时状态 (旧 Python 兼容层对外暴露状态)
+ * 将旧运行时状态别名归一化到工作流 / 任务终态词表，并计算发送覆盖层阶段。
  */
 
-export const WORKFLOW_STATUSES = [
-  "collecting",
-  "preview_ready",
-  "sending",
-  "completed",
-  "failed",
-  "cancelled",
-  "feedback_recorded",
-];
-
-export const JOB_STATUSES = [
-  "pending",
-  "running",
-  "completed",
-  "failed",
-  "cancelled",
-];
-
-export const RUNTIME_STATUS_ALIASES = {
+const RUNTIME_STATUS_ALIASES = {
   queued: "pending",
   canceled: "cancelled",
 };
@@ -45,7 +24,7 @@ export function normalizeWorkflowStatus(value) {
   return raw || "pending";
 }
 
-export const STAGE_MAP = {
+const STAGE_MAP = {
   pending: { step: 0, label: "等待", title: "等待任务" },
   queued: { step: 0, label: "排队", title: "等待任务" },
   preparing: { step: 1, label: "准备", title: "准备发送" },

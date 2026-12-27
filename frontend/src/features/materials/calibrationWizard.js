@@ -3,8 +3,8 @@
 // 进度存在本机浏览器：跟机器走的步骤（双向扫描偏移、工时）一份，跟材料走的步骤按“材料|厚度”各一份；
 // 测出来的值存到该去的地方——线距、功率速度、过扫描、切缝补偿进材料库条目，扫描偏移表进本机填充设置。
 
-export const WIZARD_STORAGE_KEY = "moss.calibrationWizard.v1";
-export const WIZARD_FOLD_KEY = "moss_ui_fold_lab-wizard";
+const WIZARD_STORAGE_KEY = "moss.calibrationWizard.v1";
+const WIZARD_FOLD_KEY = "moss_ui_fold_lab-wizard";
 
 export const WIZARD_STEPS = Object.freeze([
   {

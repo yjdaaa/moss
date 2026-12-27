@@ -22,24 +22,7 @@ export const MANUAL_LIMITS = {
   passes: { min: 1, max: 5 },
 };
 
-export const IMAGE_DIMENSION_LIMIT_MM = 1000;
-
-export const TEXT_STYLE_OPTIONS = [
-  { value: "outline", label: "轮廓描边" },
-  { value: "fill", label: "实心填充（矢量密排线）" },
-  { value: "hatch", label: "排线填充（线距更宽、更快）" },
-  { value: "cut", label: "外框切割" },
-];
-
-export const TEXT_ORIGIN_OPTIONS = [
-  { value: "center", label: "木牌中心" },
-  { value: "lower_left", label: "左下角" },
-];
-
-export const IMAGE_ENGRAVING_MODE_OPTIONS = [
-  { value: "raster", label: "位图逐行扫描（照片 / 灰度）" },
-  { value: "outline", label: "矢量轮廓描边（黑白 Logo / 线稿）" },
-];
+const IMAGE_DIMENSION_LIMIT_MM = 1000;
 
 // 2026-11-16（技术书 r38）对齐 LightBurn Image Mode；值与后端 `laser_core::image_job::TONE_MODES` 一致。
 export const IMAGE_MODE_OPTIONS = [
@@ -75,10 +58,10 @@ export const IMAGE_INTERVAL_SCALE_LIMITS = { min: 0.5, max: 3 };
 
 /** 界面“中间调”滑块常用范围（0.5 ~ 2），校验与提交区间对齐后端与 MCP（0.4 ~ 2.5，C1-6）。 */
 export const IMAGE_MIDTONE_LIMITS = { min: 0.5, max: 2, step: 0.05 };
-export const IMAGE_MIDTONE_VALID_LIMITS = { min: 0.4, max: 2.5 };
+const IMAGE_MIDTONE_VALID_LIMITS = { min: 0.4, max: 2.5 };
 
 /** 中间调输入框原始值 → 数值；留空为 1（不改）。 */
-export function midtoneGammaValue(raw) {
+function midtoneGammaValue(raw) {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return 1;
   const val = Number(trimmed);

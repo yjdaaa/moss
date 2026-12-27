@@ -25,12 +25,6 @@ export const FILL_QUALITY_PRESETS = Object.freeze({
   fine: Object.freeze({ grouping: "all", bidirectional: false, crossHatch: true }),
 });
 
-export const FILL_PRESET_HINTS = {
-  fast: "自动选用时最短的填法，双向出光",
-  balanced: "一次填完、双向出光（默认）",
-  fine: "单向出光 + 交叉排线：更齐更实，约 3~4 倍时间",
-};
-
 /** 当前填充设置对应的预设；有任何一项与预设不同返回 "custom"。 */
 export function detectFillPreset(settings) {
   const s = settings && typeof settings === "object" ? settings : {};
@@ -55,17 +49,11 @@ export function applyFillPreset(settings, presetKey) {
  *   线距变密时同样功率会刻得更深，必要时用“这次自定义功率和速度”调低功率。
  * 行间距倍数提交为后端 `line_interval_scale`（为 1 时不提交，请求与以前完全相同）。
  */
-export const IMAGE_QUALITY_PRESETS = Object.freeze({
+const IMAGE_QUALITY_PRESETS = Object.freeze({
   fast: Object.freeze({ imageMode: "auto", intervalScale: 1.5 }),
   balanced: Object.freeze({ imageMode: "auto", intervalScale: 1 }),
   fine: Object.freeze({ imageMode: "jarvis", intervalScale: 0.8 }),
 });
-
-export const IMAGE_PRESET_HINTS = {
-  fast: "自动识别，行间距 ×1.5：更快、颗粒更粗",
-  balanced: "自动识别，按材料推荐行间距（默认）",
-  fine: "Jarvis 抖动，行间距 ×0.8：细节更多、更慢更深",
-};
 
 /** 行间距倍数输入框的原始值 → 数字；留空按 1。 */
 export function intervalScaleValue(raw) {

@@ -18,7 +18,7 @@ import { extractSvgVectors, svgDataUrl } from "../../shared/engrave/svgImport.js
 let resultSeq = 0;
 
 /** 结果卡片的预览图：位图直接显示，SVG 先走「导入 SVG」同一套清洗再显示。 */
-export function buildDrawAiResultPreview(result) {
+function buildDrawAiResultPreview(result) {
   const output = result?.output || {};
   if (output.kind === "bitmap") return { src: output.image_data_url, error: "" };
   try {

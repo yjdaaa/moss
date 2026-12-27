@@ -92,7 +92,7 @@ export function svgUserUnitMm({ width, height, viewBox }) {
 }
 
 const ALLOWED_ELEMENTS = new Set(["svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "defs", "style", "title", "desc"]);
-export const GEOMETRY_ELEMENTS = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
+const GEOMETRY_ELEMENTS = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
 const EXPANDABLE_USE_TARGETS = new Set(["g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "symbol", "svg", "use"]);
 const ALLOWED_ATTRS = new Set([
   "id", "class", "style", "transform", "d", "x", "y", "width", "height", "rx", "ry", "cx", "cy", "r",
@@ -900,7 +900,7 @@ export function shapesBounds(shapes) {
  * 描边往轮廓外多画多少（mm）。图片元素只显示框内的部分，框只贴着轮廓时，最外侧的线会被裁掉一半，
  * 转图片雕刻时也就真的少刻。尖角按 SVG 的斜接规则伸得更远，超过 `miterLimit` 时浏览器改成平角。
  */
-export function strokeMargins(shapes) {
+function strokeMargins(shapes) {
   const box = shapesBounds(shapes);
   const ink = { ...box };
   for (const shape of shapes) {
@@ -927,7 +927,7 @@ export function strokeMargins(shapes) {
 }
 
 /** 改写根元素的 viewBox / 宽高，让 SVG 正好显示给定的用户坐标框。 */
-export function cropSvgText(svgText, { x, y, w, h, widthMm, heightMm }, { DOMParserImpl = globalThis.DOMParser, XMLSerializerImpl = globalThis.XMLSerializer } = {}) {
+function cropSvgText(svgText, { x, y, w, h, widthMm, heightMm }, { DOMParserImpl = globalThis.DOMParser, XMLSerializerImpl = globalThis.XMLSerializer } = {}) {
   const doc = new DOMParserImpl().parseFromString(svgText, "image/svg+xml");
   const root = doc.documentElement;
   const fmt = (n) => String(Math.round(n * 1e6) / 1e6);

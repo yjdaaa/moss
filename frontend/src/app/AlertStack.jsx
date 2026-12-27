@@ -19,7 +19,7 @@ const ICONS = {
  * 按完成类提示的真实剩余停留时间计算进度条动画参数，使视觉进度与 expiresAt 消失时刻一致：
  * 已走过的时间以负 animationDelay 跳过（涵盖排在前 4 条之后延迟挂载，或窗口隐藏暂停后再恢复可见）。
  */
-export function alertProgressTiming(item, now = Date.now()) {
+function alertProgressTiming(item, now = Date.now()) {
   const remainingMs =
     item?.expiresAt != null
       ? Math.max(0, item.expiresAt - now)

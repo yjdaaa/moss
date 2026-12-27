@@ -1,7 +1,7 @@
 import { estopPressCount } from "../job/estopBus.js";
 import { probeRemoteOrigin, readRemoteOrigin } from "./remoteHost.js";
 
-export const AUTH_TOKEN_KEY = "laserLab.authToken";
+const AUTH_TOKEN_KEY = "laserLab.authToken";
 export const DESKTOP_SESSION_HEADER = "X-Moss-Desktop-Session";
 
 let backendOrigin = null;
@@ -48,7 +48,7 @@ export function isTauriHost(win = globalThis.window) {
 }
 
 /** 浏览器是否通过局域网 / 非回环地址访问（后端归为 `CallerContext::Lan`，参考数据与系统设置只读）。 */
-export function isNonLoopbackWebHost(win = globalThis.window) {
+function isNonLoopbackWebHost(win = globalThis.window) {
   const loc = win?.location;
   if (!loc) return false;
   if (loc.protocol === "tauri:") return false;

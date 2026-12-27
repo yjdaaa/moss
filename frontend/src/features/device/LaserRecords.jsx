@@ -1,43 +1,26 @@
 import React, { useEffect, useState } from "react";
-import { Button, CardBlock, Group, Row, Sheet } from "../../ui/index.js";
+import { CardBlock, Group, Row, Sheet } from "../../ui/index.js";
 import { useRecentWorks } from "../../engrave/useRecentWorks.js";
-import { useLiveOverride } from "../../engrave/useLiveOverride.js";
 import {
-  clearBufferedDeviceLogs, DEVICE_LOG_EVENT, emitDeviceLog, readBufferedDeviceLogs,
+  clearBufferedDeviceLogs, DEVICE_LOG_EVENT, readBufferedDeviceLogs,
 } from "../../shared/device/deviceConnection.js";
 import { ConsoleDrawer } from "../../shared/workbench/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../../shared/workbench/FeedbackPanel.jsx";
 import {
-  recentTaskLabel, actualParamsText, formatControllerOverrideText, workflowMidtoneNote, workflowParamSourceInfo,
+  recentTaskLabel, actualParamsText, workflowMidtoneNote, workflowParamSourceInfo,
   workbenchPreviewWarnings, workbenchSendWarnings,
 } from "../../shared/engrave/workbenchParams.js";
 import { timeEstimateNote } from "../../shared/materials/fillOptions.js";
 
-export function LaserProgress({ send, activeJobs, workflow, connectionForm }) {
-  const { sendProgress, overlayStatus, pollSafetyNotice } = send;
-  const { canOverride, liveOverrideState, overrideModified, busyAction, sendOverride, error } = useLiveOverride({
-    sendProgress, activeJobs, currentWorkflow: workflow, connectionTarget: connectionForm, overlayStatus, onLog: emitDeviceLog,
-  });
-  const warnings = workbenchSendWarnings(sendProgress, workflow);
-  if (!canOverride && !pollSafetyNotice && !warnings.length && !liveOverrideState) return null;
+export function LaserTaskLink({ send, workflow, onOpenTask }) {
+  const warnings = workbenchSendWarnings(send.sendProgress, workflow);
+  if (!onOpenTask && !send.pollSafetyNotice && !warnings.length) return null;
   return (
     <Group>
-      {pollSafetyNotice && <CardBlock role="alert">{pollSafetyNotice}</CardBlock>}
+      {send.pollSafetyNotice && <CardBlock role="alert">{send.pollSafetyNotice}</CardBlock>}
       {warnings.length > 0 && <CardBlock role="alert" id="laser-send-warnings">{warnings.join("；")}</CardBlock>}
-      {canOverride && (
-        <div id="laser-live-override-bar" role="group" aria-label="加工中实时功率与速度微调">
-          {[["power", "功率"], ["feed", "速度"]].map(([kind, label]) => (
-            <Row key={kind} title={label} trailing={
-              [["minus_10", "−10%"], ["reset", "100%"], ["plus_10", "+10%"]].map(([action, text]) => (
-                <Button key={action} size="sm" aria-label={`${label} ${text}`} disabled={Boolean(busyAction)}
-                  onClick={() => void sendOverride(`${kind}_override_${action}`)}>{text}</Button>
-              ))
-            } />
-          ))}
-          {error && <CardBlock role="alert">{error}</CardBlock>}
-        </div>
-      )}
-      {liveOverrideState && <Row id="laser-live-override-status" title={overrideModified ? "最近报告的倍率（非 100%）" : "最近报告的倍率"} subtitle={formatControllerOverrideText(liveOverrideState)} />}
+      {onOpenTask && <Row id="laser-open-task" title="查看当前任务" subtitle="查看进度，在任务里微调功率和速度"
+        onClick={onOpenTask} chevron />}
     </Group>
   );
 }

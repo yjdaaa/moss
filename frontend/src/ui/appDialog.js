@@ -26,7 +26,7 @@ function notify() {
   });
 }
 
-export function normalizeTone(tone) {
+function normalizeTone(tone) {
   return TONES.has(tone) ? tone : "info";
 }
 
@@ -119,7 +119,7 @@ function normalizeRequireCheck(requireCheck) {
  *  - warning: 警告条文字或 `{ text, tone?, title? }`
  *  - requireCheck: 勾选后才能确认的说明文字或 `{ label, description? }`
  */
-export function showDialog(options = {}) {
+function showDialog(options = {}) {
   const kind =
     options.kind === "confirm" || options.kind === "choice" || options.kind === "prompt"
       ? options.kind

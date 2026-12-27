@@ -62,8 +62,8 @@ export function stripTemporaryDrawReferences(elements, files = {}) {
 }
 
 /** 参考图在画布上的默认显示宽度（画布像素，对应 120 mm × 4 px/mm）。 */
-export const DRAW_REFERENCE_WIDTH = 480;
-export const DRAW_REFERENCE_PX_PER_MM = 4;
+const DRAW_REFERENCE_WIDTH = 480;
+const DRAW_REFERENCE_PX_PER_MM = 4;
 
 /**
  * 参考底图元素的骨架（交给 `convertToExcalidrawElements`）：按摄像头页的镜像 / 旋转 180° 摆正，

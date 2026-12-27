@@ -28,7 +28,7 @@ const PHONE_TOP_TITLES = Object.freeze({
  * 根据真实连接状态与在途任务列表推导顶栏状态胶囊文案与色阶。
  * 遵循安全诚实原则：状态未知绝不显示“已连接”，报警/待停稳/外部占用如实提示。
  */
-export function deriveShellHardwarePill({ connectionStatus, pillStatus, activeJobs = [] } = {}) {
+function deriveShellHardwarePill({ connectionStatus, pillStatus, activeJobs = [] } = {}) {
   const base = hardwarePillView(pillStatus ?? connectionStatus);
   const jobs = Array.isArray(activeJobs) ? activeJobs : [];
   const unknownJob = jobs.find((j) => j?.stateUnknown);

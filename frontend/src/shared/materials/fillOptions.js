@@ -693,7 +693,7 @@ export function stripTimeCalibrationFromDrawResult(resultEnvelope) {
 }
 
 /** 工时自校准说明（r40）：`time_estimate.calibration` 存在时返回“已按最近 N 次实际用时校准”。 */
-export function timeCalibrationNote(estimate) {
+function timeCalibrationNote(estimate) {
   const cal = estimate && typeof estimate === "object" ? estimate.calibration : null;
   const samples = Number(cal?.samples);
   const factor = Number(cal?.factor);

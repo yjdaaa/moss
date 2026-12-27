@@ -19,7 +19,7 @@ const JOB_TRIGGER_PATHS = new Set([
 ]);
 const APPROVAL_EXECUTE_PATH_RE = /^\/v1\/approvals\/[^/]+\/approve$/;
 
-export function shouldWakeJobDock(path, body) {
+function shouldWakeJobDock(path, body) {
   const route = String(path || "").split("?")[0];
   if (APPROVAL_EXECUTE_PATH_RE.test(route)) return true;
   if (!JOB_TRIGGER_PATHS.has(route)) return false;

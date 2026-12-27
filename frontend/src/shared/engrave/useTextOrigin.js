@@ -38,7 +38,7 @@ export function syncTextOriginFromSystemInfo(rawOrigin) {
 }
 
 /** 从后端读一次；读到新值时广播。失败返回 null。 */
-export async function fetchTextOrigin() {
+async function fetchTextOrigin() {
   const res = await getJson("/api/text-origin");
   const origin = textOriginFromResponse(res);
   if (origin && pendingSaves === 0 && origin !== lastKnownOrigin) broadcast(origin);

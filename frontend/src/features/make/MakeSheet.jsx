@@ -206,7 +206,7 @@ function MakeSheetContent({
       setVvHeight(vv.height > 0 && vv.height < window.innerHeight - 60 ? Math.round(vv.height) : null);
       const active = document.activeElement;
       if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
-        active.scrollIntoView?.({ block: "center", behavior: "nearest" });
+        active.scrollIntoView?.({ block: "nearest" });
       }
     };
     vv.addEventListener("resize", sync);

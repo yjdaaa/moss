@@ -20,10 +20,6 @@ export function loadRouteModule(path, factory) {
 }
 
 const ROUTE_LOADERS = {
-  "/material-lab": () =>
-    loadRouteModule("/material-lab", () =>
-      import("../pages/MaterialLabPage.jsx").then((m) => ({ default: m.MaterialLabPage })),
-    ),
   "/draw": () =>
     loadRouteModule("/draw", () =>
       import("../pages/DrawPage.jsx").then((m) => ({ default: m.DrawPage })),
@@ -46,7 +42,6 @@ const ROUTE_LOADERS = {
     ),
 };
 
-export const MaterialLabPage = lazy(ROUTE_LOADERS["/material-lab"]);
 export const DrawPage = lazy(ROUTE_LOADERS["/draw"]);
 export const TwinPage = lazy(ROUTE_LOADERS["/twin"]);
 export const AiCenterPage = lazy(ROUTE_LOADERS["/ai"]);
@@ -56,7 +51,6 @@ export const VoicePage = lazy(ROUTE_LOADERS["/voice"]);
 function loaderKeyForPath(path) {
   if (!path || typeof path !== "string") return "";
   const pathname = path.split("?")[0];
-  if (pathname === "/material-lab" || pathname.startsWith("/material-lab/")) return "/material-lab";
   if (pathname === "/draw" || pathname.startsWith("/draw/")) return "/draw";
   if (pathname === "/device/twin" || pathname.startsWith("/device/twin/") || pathname === "/twin") return "/twin";
   if (pathname === "/settings/advanced" || pathname.startsWith("/settings/advanced/") || pathname === "/ai") return "/ai";

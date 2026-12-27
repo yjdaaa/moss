@@ -152,7 +152,7 @@ export function paintMaterialBase(g2d, width, height, name, colorHex) {
 
 // 刀路 / 俯视视角下龙门与激光头半透明（2026-11-07 用户决定），透过它们看到落点与烧灼痕迹
 export const GHOST_PRESETS = new Set(["fit", "top"]);
-export const GHOST_FADE = 0.86;
+const GHOST_FADE = 0.86;
 
 /** level 0 = 实体，1 = 半透明；minimal 弹层的「看图案」完全隐去机台与龙门，只留真材木板与雕刻痕迹。 */
 export function applyGhost(ctx, level) {
@@ -207,7 +207,7 @@ export function applyCoverVisibility(ctx, visible) {
   });
 }
 
-export function burnStroke(burn, powerRatio) {
+function burnStroke(burn, powerRatio) {
   const p = Math.min(1, Math.max(0, Number(powerRatio) || 0.7));
   const alpha = Math.round((burn.style.base + burn.style.gain * p) * 20) / 20;
   return `rgba(${burn.style.rgb}, ${alpha})`;

@@ -27,8 +27,8 @@ export const DRAW_CONNECTION_KEYS = Object.freeze({
   baudrate: "laserLab.baudrate",
 });
 
-export const DEFAULT_TELNET_PORT = "23";
-export const DEFAULT_BAUDRATE = "115200";
+const DEFAULT_TELNET_PORT = "23";
+const DEFAULT_BAUDRATE = "115200";
 export const SERIAL_BAUDRATES = Object.freeze([
   9600,
   19200,
@@ -45,11 +45,11 @@ export const MACHINE_MOTION_KEY = "moss.machineMotion.v1";
 export const MACHINE_MOTION_EVENT = "moss:machine-motion";
 export const WORKSPACE_LIMITS_KEY = "moss_yisu_workspace_limits_v1";
 export const WORKSPACE_LIMITS_EVENT = "moss:workspace-limits";
-export const MACHINE_FEATURES_KEY = "moss.machineFeatures.v1";
+const MACHINE_FEATURES_KEY = "moss.machineFeatures.v1";
 export const MACHINE_FEATURES_EVENT = "moss:machine-features";
 export const MAX_SAVED_TARGETS = 16;
-export const DEFAULT_XY_TRAVEL_MM = 100;
-export const DEFAULT_Z_TRAVEL_MM = 20;
+const DEFAULT_XY_TRAVEL_MM = 100;
+const DEFAULT_Z_TRAVEL_MM = 20;
 export const MAX_XY_TRAVEL_MM = 2000;
 export const MAX_Z_TRAVEL_MM = 500;
 export const DEVICE_LOG_EVENT = "moss:device-log";
@@ -265,7 +265,7 @@ export function formatDeviceIdentity(identity) {
   return head || clean.machine_name || "";
 }
 
-export function isSameDeviceIdentity(a, b) {
+function isSameDeviceIdentity(a, b) {
   const ia = normalizeDeviceIdentity(a);
   const ib = normalizeDeviceIdentity(b);
   if (!ia || !ib) return true;
@@ -1052,7 +1052,7 @@ export function writeUnifiedConnection(partial, storage = undefined) {
 }
 
 /** 构造 `/api/connection/check` 握手请求载荷。 */
-export function buildConnectionCheckPayload(form) {
+function buildConnectionCheckPayload(form) {
   const mode = form?.connection_mode === "serial" ? "serial" : "network";
   if (mode === "serial") {
     return {

@@ -13,7 +13,7 @@ import { thicknessesEqual } from "../../shared/materials/materialSelectState.js"
 /** 材料库还没成功读到时，新建 / 导入 / 保存按钮的禁用原因。 */
 export const LIBRARY_NOT_READY_REASON = "材料库还没读到，先点「重试」读取成功后再改，避免盖掉已有参数";
 
-export const MATRIX_MODE_OPTIONS = [
+const MATRIX_MODE_OPTIONS = [
   { id: "raster", label: "光栅雕刻", code: "Raster" },
   { id: "outline", label: "轮廓扫描", code: "Outline" },
   { id: "cut", label: "边缘切割", code: "Cut" },
@@ -54,7 +54,7 @@ export function formatPowerScaleHint(sValue, { withScale = false } = {}) {
 }
 
 /** 默认未保存单元格的干净初始值，避免切材料或切模式时残留上一项脏数据。 */
-export function defaultCellValues(mode = "raster") {
+function defaultCellValues(mode = "raster") {
   if (mode === "cut") {
     return {
       minPower: 0,
@@ -301,7 +301,7 @@ export function thicknessChipLabel(key) {
 }
 
 /** 测试类型（2026-11-16 对齐 LightBurn Material Test / Interval Test；r108 新增综合测试卡 card）。 */
-export const TEST_TYPE_OPTIONS = [
+const TEST_TYPE_OPTIONS = [
   { id: "matrix", label: "参数网格" },
   { id: "interval", label: "线距测试" },
   { id: "card", label: "综合测试卡（功率×速度 + 灰阶条 + 定位标记）" },
@@ -381,7 +381,7 @@ export function takeMaterialLabIntent(storage = globalThis.sessionStorage) {
 }
 
 /** 网格轴可选参数；线距只对光栅 / 填充雕刻有意义。 */
-export const TEST_AXIS_OPTIONS = [
+const TEST_AXIS_OPTIONS = [
   { id: "power", label: "功率", unit: "%" },
   { id: "speed", label: "速度", unit: "mm/min" },
   { id: "interval", label: "线距", unit: "mm" },
