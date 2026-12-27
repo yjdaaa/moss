@@ -1,6 +1,7 @@
 import { canResumeJob, sendProgressFromResult } from "../../shared/job/estopResumeState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { resolveLiveOverrideTarget } from "../../shared/device/registrationState.js";
+import { matchesSearchQuery } from "../../shared/lib/searchHighlight.js";
 
 /** 总则第 18 条：「最近刻过」后端筛选请求体。 */
 export const RECENT_WORKS_REQUEST = Object.freeze({
@@ -177,6 +178,7 @@ export function formatWorkCard(workflow, nowMs = Date.now()) {
     isAi: isAiOrigin(workflow),
     material,
     thickness,
+    when,
     meta: [material, when].filter(Boolean).join(" · "),
     thumbPath: extractWorkThumbPath(workflow),
     badge: workBadge(workflow),
@@ -190,6 +192,18 @@ export function filterWorksByTab(works, tab) {
   if (tab === "incomplete") return works.filter((w) => w.status === "cancelled" || w.status === "failed");
   if (tab === "ai") return works.filter((w) => w.isAi);
   return works;
+}
+
+/** 按名字与材料筛选已格式化作品卡片（大小写不敏感，空格分隔多词同时匹配）。 */
+export function filterWorksByQuery(works, query) {
+  if (!Array.isArray(works)) return [];
+  if (!String(query ?? "").trim()) return works;
+  return works.filter((w) => matchesSearchQuery([w?.name, w?.material], query));
+}
+
+/** 分类筛选与关键词搜索叠加。 */
+export function filterWorks(works, { tab = "all", query = "" } = {}) {
+  return filterWorksByQuery(filterWorksByTab(works, tab), query);
 }
 
 /** 仅按控制器真实上报的 pins 推导报警线索；拿不到原因返回空串，绝不编造。 */

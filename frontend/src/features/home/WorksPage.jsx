@@ -1,9 +1,12 @@
-import React, { useMemo, useState } from "react";
-import { Layers } from "lucide-react";
-import { Button, Empty, LinkButton, Segmented, Spinner, Warn } from "../../ui/index.js";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CircleX, Layers, Search } from "lucide-react";
+import { JOB_WAKEUP_EVENT } from "../../api/client.js";
+import { RECENT_WORKFLOWS_MAX_LIMIT, useRecentWorks } from "../../engrave/useRecentWorks.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
+import { splitHighlightParts } from "../../shared/lib/searchHighlight.js";
+import { Button, Empty, LinkButton, Segmented, Spinner, Warn } from "../../ui/index.js";
 import { WorkCover } from "./WorkCover.jsx";
-import { filterWorksByTab, formatWorkCard } from "./homeState.js";
+import { filterWorks, formatWorkCard } from "./homeState.js";
 
 const FILTER_OPTIONS = Object.freeze([
   { value: "all", label: "全部" },
@@ -12,18 +15,70 @@ const FILTER_OPTIONS = Object.freeze([
   { value: "ai", label: "小智刻的" },
 ]);
 
+function renderHighlight(text, query) {
+  const parts = splitHighlightParts(text, query);
+  if (parts.length <= 1 && !parts[0]?.match) return text;
+  return parts.map((part, idx) =>
+    part.match ? (
+      <mark key={idx} className="m-hl">
+        {part.text}
+      </mark>
+    ) : (
+      <React.Fragment key={idx}>{part.text}</React.Fragment>
+    ),
+  );
+}
+
 /**
- * 全部作品页（`/?p=works`）：按状态/来源筛选已刻作品；点一件回填到工作台，绝不直接重发。
+ * 全部作品页（`/?p=works`）：
+ * - 按需拉取到接口上限 200 条（不影响首页首屏速度），达到上限时明确提示“只搜最近 200 件”；
+ * - 名字/材料关键词搜索与 4 个分类叠加，匹配字高亮；点一件只回填到工作台预览，绝不直接重发。
  */
 export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
   const phone = usePhoneLayout();
   const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const inputRef = useRef(null);
 
-  const allCards = useMemo(
-    () => (homeData.recentWorks || []).map((wf) => formatWorkCard(wf)),
-    [homeData.recentWorks],
+  const fullWorks = useRecentWorks({
+    limit: RECENT_WORKFLOWS_MAX_LIMIT,
+    engravedOnly: true,
+    recallableOnly: false,
+    includeDrafts: false,
+    autoLoad: true,
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onWake = () => {
+      void fullWorks.reload({ silent: true });
+    };
+    window.addEventListener(JOB_WAKEUP_EVENT, onWake);
+    return () => window.removeEventListener(JOB_WAKEUP_EVENT, onWake);
+  }, [fullWorks.reload]);
+
+  const rawList = fullWorks.status === "ready" ? fullWorks.items : (homeData.recentWorks || []);
+  const allCards = useMemo(() => rawList.map((wf) => formatWorkCard(wf)), [rawList]);
+  const trimmedQuery = query.trim();
+  const shownCards = useMemo(
+    () => filterWorks(allCards, { tab: filter, query: trimmedQuery }),
+    [allCards, filter, trimmedQuery],
   );
-  const shownCards = useMemo(() => filterWorksByTab(allCards, filter), [allCards, filter]);
+
+  const clearSearch = useCallback(() => {
+    setQuery("");
+    inputRef.current?.focus();
+  }, []);
+
+  const retryLoad = useCallback(() => {
+    void fullWorks.reload({ silent: false });
+    void homeData.reload({ silent: false });
+  }, [fullWorks, homeData]);
+
+  const activeFilterLabel = FILTER_OPTIONS.find((opt) => opt.value === filter)?.label || "全部";
+  const showError = (fullWorks.status === "error" && rawList.length === 0) || (homeData.error && rawList.length === 0);
+  const errorText = fullWorks.error || homeData.error;
+  const isInitialLoading = (fullWorks.loading || homeData.loading) && allCards.length === 0;
 
   return (
     <div className="m-page" data-page="works">
@@ -37,41 +92,113 @@ export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
         ) : null}
         <h1 className="m-page-h1">全部作品</h1>
 
-        <div className="m-works-filter">
-          <Segmented
-            size="sm"
-            label="筛选作品"
-            value={filter}
-            onChange={setFilter}
-            options={FILTER_OPTIONS}
-          />
+        <div className="m-works-tools">
+          <div className="m-works-search">
+            <Search className="m-works-search-ic" aria-hidden="true" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.isComposing || e.keyCode === 229) return;
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              placeholder="搜名字或材料，比如 杯垫、胡桃木"
+              aria-label="搜作品"
+              data-testid="works-search-input"
+            />
+            {query ? (
+              <button
+                type="button"
+                className="m-works-search-clear"
+                aria-label="清空搜索"
+                data-testid="works-search-clear"
+                onClick={clearSearch}
+              >
+                <CircleX aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="m-works-filter">
+            <Segmented
+              size="sm"
+              label="筛选作品"
+              value={filter}
+              onChange={setFilter}
+              options={FILTER_OPTIONS}
+            />
+          </div>
+
+          <div className="m-works-count" data-testid="works-count" role="status" aria-live="polite">
+            <span className="m-num">{shownCards.length} 件</span>
+            {fullWorks.reachedLimit ? (
+              <span className="m-works-limit" data-testid="works-limit-note">
+                只搜最近 {RECENT_WORKFLOWS_MAX_LIMIT} 件
+              </span>
+            ) : null}
+          </div>
         </div>
 
-        {homeData.error ? (
+        {showError ? (
           <Warn
             tone="warn"
             title="读取作品列表失败"
             action={
-              <Button size="sm" variant="sec" onClick={() => void homeData.reload({ silent: false })}>
+              <Button size="sm" variant="sec" onClick={retryLoad}>
                 重试
               </Button>
             }
           >
-            {homeData.error}
+            {errorText}
           </Warn>
-        ) : homeData.loading && allCards.length === 0 ? (
+        ) : isInitialLoading ? (
           <Spinner label="正在读取作品记录" />
         ) : shownCards.length === 0 ? (
-          <Empty
-            icon={<Layers />}
-            title={filter === "all" ? "还没有刻过的作品" : "这个分类里还没有作品"}
-            detail={filter === "all" ? "回到首页选一种方式开始第一次雕刻。" : "切换其他分类看看，或回到首页开始新作品。"}
-            actions={
-              <Button variant="sec" size="sm" onClick={() => (filter === "all" ? onNavigate("/") : setFilter("all"))}>
-                {filter === "all" ? "回到首页" : "看全部"}
-              </Button>
-            }
-          />
+          trimmedQuery ? (
+            <Empty
+              icon={<Search />}
+              title={`没有找到“${trimmedQuery}”`}
+              detail={
+                filter !== "all"
+                  ? `当前在「${activeFilterLabel}」里没有匹配${fullWorks.reachedLimit ? `（只搜最近 ${RECENT_WORKFLOWS_MAX_LIMIT} 件）` : ""}，可以清空搜索或看看「全部」。`
+                  : `${fullWorks.reachedLimit ? `只搜最近 ${RECENT_WORKFLOWS_MAX_LIMIT} 件，` : ""}换个词试试，或清空搜索查看全部作品。`
+              }
+              actions={
+                <>
+                  <Button
+                    variant="sec"
+                    size="sm"
+                    data-testid="works-empty-clear-search"
+                    onClick={clearSearch}
+                  >
+                    清空搜索
+                  </Button>
+                  {filter !== "all" ? (
+                    <Button variant="sec" size="sm" onClick={() => setFilter("all")}>
+                      看全部
+                    </Button>
+                  ) : null}
+                </>
+              }
+            />
+          ) : (
+            <Empty
+              icon={<Layers />}
+              title={filter === "all" ? "还没有刻过的作品" : "这个分类里还没有作品"}
+              detail={filter === "all" ? "回到首页选一种方式开始第一次雕刻。" : "切换其他分类看看，或回到首页开始新作品。"}
+              actions={
+                <Button variant="sec" size="sm" onClick={() => (filter === "all" ? onNavigate("/") : setFilter("all"))}>
+                  {filter === "all" ? "回到首页" : "看全部"}
+                </Button>
+              }
+            />
+          )
         ) : (
           <div className="m-covers is-grid" data-testid="works-grid">
             {shownCards.map((item) => (
@@ -94,8 +221,14 @@ export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
                   sourceType={item.sourceType}
                   badge={item.badge}
                 />
-                <b className="m-work-name">{item.name}</b>
-                {item.meta ? <small className="m-work-meta">{item.meta}</small> : null}
+                <b className="m-work-name">{renderHighlight(item.name, trimmedQuery)}</b>
+                {item.material || item.when ? (
+                  <small className="m-work-meta">
+                    {item.material ? renderHighlight(item.material, trimmedQuery) : null}
+                    {item.material && item.when ? " · " : null}
+                    {item.when || null}
+                  </small>
+                ) : null}
               </button>
             ))}
           </div>
