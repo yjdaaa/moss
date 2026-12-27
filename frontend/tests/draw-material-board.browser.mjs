@@ -472,7 +472,226 @@ try {
   );
 
   assert.deepEqual(st.errors, []);
-  console.log("✓ 画板材料板浏览器验收全部通过");
+  console.log("✓ 画板材料板桌面端验收通过");
+
+  // 11. 手机端真实触控验收（CDP Input.dispatchTouchEvent）：390×844、360×740、844×390
+  const touchTap = async (cdp, x, y) => {
+    const pt = [{ x: Math.round(x), y: Math.round(y), id: 1 }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  const touchDrag = async (cdp, x0, y0, x1, y1, steps = 8) => {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: Math.round(x0), y: Math.round(y0), id: 1 }],
+    });
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: Math.round(x0 + (x1 - x0) * t), y: Math.round(y0 + (y1 - y0) * t), id: 1 }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  const touchPinch = async (cdp, cx, cy, r0, r1, steps = 8) => {
+    const pts = (r) => [
+      { x: Math.round(cx - r), y: Math.round(cy), id: 1 },
+      { x: Math.round(cx + r), y: Math.round(cy), id: 2 },
+    ];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pts(r0) });
+    for (let i = 1; i <= steps; i += 1) {
+      const r = r0 + ((r1 - r0) * i) / steps;
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: pts(r) });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  const hitsSelf = (pg, selector) =>
+    pg.locator(selector).first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const target = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return Boolean(target && (el === target || el.contains(target)));
+    });
+  const rectsOverlap = (a, b) =>
+    Boolean(a && b && a.x < b.x + b.width - 1 && a.x + a.width > b.x + 1 && a.y < b.y + b.height - 1 && a.y + a.height > b.y + 1);
+
+  for (const vp of [
+    { name: "390x844", width: 390, height: 844, fullInteraction: true },
+    { name: "360x740", width: 360, height: 740, fullInteraction: false },
+    { name: "844x390", width: 844, height: 390, fullInteraction: false },
+  ]) {
+    // 模拟电脑大屏存下的偏远视口，验证手机首次进入自动把图案和板子一起放进画面
+    const desktopScene = makeScene([INIT_RECT], { scrollX: -950, scrollY: -720, zoom: { value: 1.6 } });
+    const mob = await openApp(env, {
+      kind: "local",
+      touch: true,
+      viewport: { width: vp.width, height: vp.height },
+      theme: "light",
+      handler: async (path, body, state) => {
+        if (path === "/api/draw/state") return { exists: true, scene: desktopScene };
+        if (path === "/api/draw/preview") {
+          const rec = state.workflow(`mob-${vp.name}`);
+          return {
+            ...rec,
+            draft: true,
+            source_type: "draw",
+            artifacts: { ...rec.artifacts, origin: "center", width_mm: 50, height_mm: 25, canvas_mm_per_unit: 0.25 },
+            draw_lab: {
+              content_fingerprint: "m".repeat(64),
+              job_summary: {
+                can_send: true,
+                mode: "vector",
+                material: "椴木",
+                requested_thickness_mm: 3,
+                actual_width_mm: 50,
+                actual_height_mm: 25,
+                estimated_seconds: 12,
+              },
+            },
+          };
+        }
+      },
+    });
+    const mp = mob.page;
+    mp.setDefaultTimeout(10000);
+    try {
+      await mob.open("/draw");
+      await mp.locator("#draw-dock-send-btn:enabled").waitFor();
+      await mp.waitForTimeout(250);
+      const cdp = await mob.context.newCDPSession(mp);
+
+      // 11a. 首次进入自动放进画面：整块板子落在画布区域内
+      const mStage = await mp.locator('[data-testid="draw-stage"]').boundingBox();
+      const mBoard = await mp.locator("#draw-material-board").boundingBox();
+      assert.ok(
+        mBoard.x >= mStage.x - 1 && mBoard.x + mBoard.width <= mStage.x + mStage.width + 1
+          && mBoard.y >= mStage.y - 1 && mBoard.y + mBoard.height <= mStage.y + mStage.height + 1,
+        `${vp.name} 首次进入应完整看到整块板: board=${JSON.stringify(mBoard)}, stage=${JSON.stringify(mStage)}`,
+      );
+
+      // 11b. 触控把手 ≥ 44 px、中心命中自己、不压急停/工具条/走边框/开始雕刻
+      const mHandle = await mp.locator("#draw-board-handle").boundingBox();
+      const mLock = await mp.locator("#draw-board-lock-btn").boundingBox();
+      const mResize = await mp.locator("#draw-board-resize-handle").boundingBox();
+      assert.ok(mHandle.height >= 44, `${vp.name} 标签高应 ≥44，实测 ${mHandle.height}`);
+      assert.ok(mLock.width >= 44 && mLock.height >= 44, `${vp.name} 锁按钮应 ≥44×44`);
+      assert.ok(mResize.width >= 44 && mResize.height >= 44, `${vp.name} 角把手应 ≥44×44`);
+      assert.ok(await hitsSelf(mp, "#draw-board-handle"), `${vp.name} 标签中心应命中自身`);
+      assert.ok(await hitsSelf(mp, "#draw-board-lock-btn"), `${vp.name} 锁按钮中心应命中自身`);
+      assert.ok(await hitsSelf(mp, "#nav-estop"), `${vp.name} 急停可点`);
+      assert.ok(await hitsSelf(mp, "#draw-frame"), `${vp.name} 走边框可点`);
+      assert.ok(await hitsSelf(mp, "#draw-dock-send-btn"), `${vp.name} 开始雕刻可点`);
+      const mBar = await mp.locator(".m-draw-board-bar").boundingBox();
+      const mTools = await mp.locator(".m-draw-tools").boundingBox();
+      const mFrame = await mp.locator("#draw-frame").boundingBox();
+      const mSend = await mp.locator("#draw-dock-send-btn").boundingBox();
+      assert.equal(rectsOverlap(mBar, mTools), false, `${vp.name} 标签不得与顶部工具条重叠`);
+      assert.equal(rectsOverlap(mBar, mFrame), false, `${vp.name} 标签不得压住走边框`);
+      assert.equal(rectsOverlap(mBar, mSend), false, `${vp.name} 标签不得压住开始雕刻`);
+
+      // 11c. 把板子往上拖靠近顶栏：标签自动夹进安全区，依然居中命中自己且不被工具条或状态条盖住
+      await touchDrag(
+        cdp,
+        mHandle.x + mHandle.width / 2,
+        mHandle.y + mHandle.height / 2,
+        mHandle.x + mHandle.width / 2,
+        mStage.y + 8,
+        8,
+      );
+      await mp.waitForTimeout(120);
+      assert.ok(await hitsSelf(mp, "#draw-board-handle"), `${vp.name} 板子贴近上沿后标签仍应夹在可见区且点得到`);
+      const clampedBar = await mp.locator(".m-draw-board-bar").boundingBox();
+      const clampedTools = await mp.locator(".m-draw-tools").boundingBox();
+      assert.equal(rectsOverlap(clampedBar, clampedTools), false, `${vp.name} 夹住后的标签不得被工具条盖住`);
+      // 拖偏后越界提醒应完整可见、不被省略号截断
+      await mp.locator("#draw-board-overflow").waitFor({ state: "visible" });
+      const overflowOk = await mp.locator("#draw-board-overflow").evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && el.scrollWidth <= el.clientWidth + 1 && el.textContent.includes("图案有一部分在板子外面");
+      });
+      assert.ok(overflowOk, `${vp.name} 越界提醒应完整显示不被省略号截断`);
+
+      if (vp.fullInteraction) {
+        // 先居中再逐项测真实触摸拖动、改大小、锁定解锁、双指缩放与单指画图
+        await mp.click("#draw-more");
+        await mp.click("#draw-fit-view-menu");
+        await mp.waitForTimeout(150);
+
+        const b0 = await mp.locator("#draw-material-board").boundingBox();
+        const h0 = await mp.locator("#draw-board-handle").boundingBox();
+        await touchDrag(cdp, h0.x + h0.width / 2, h0.y + h0.height / 2, h0.x + h0.width / 2 + 45, h0.y + h0.height / 2 + 25, 8);
+        await mp.waitForTimeout(100);
+        const bMoved = await mp.locator("#draw-material-board").boundingBox();
+        assert.ok(bMoved.x - b0.x > 30, "手机真实触摸拖动标签应移动板子");
+
+        // 真实触摸拖右下角改大小
+        const wBefore = Number(await mp.locator("#draw-material-board").getAttribute("data-width-mm"));
+        const r0 = await mp.locator("#draw-board-resize-handle").boundingBox();
+        await touchDrag(cdp, r0.x + r0.width / 2, r0.y + r0.height / 2, r0.x + r0.width / 2 + 36, r0.y + r0.height / 2 + 24, 8);
+        await mp.waitForTimeout(100);
+        const wAfter = Number(await mp.locator("#draw-material-board").getAttribute("data-width-mm"));
+        assert.ok(wAfter > wBefore, `手机拖角把手应增大板子宽度: ${wBefore} -> ${wAfter}`);
+
+        // 真实触摸锁住 -> 拖不动 -> 解锁
+        const lk = await mp.locator("#draw-board-lock-btn").boundingBox();
+        await touchTap(cdp, lk.x + lk.width / 2, lk.y + lk.height / 2);
+        await mp.waitForTimeout(80);
+        assert.equal(await mp.locator("#draw-material-board").getAttribute("data-locked"), "true");
+        const bLocked = await mp.locator("#draw-material-board").boundingBox();
+        const hLocked = await mp.locator("#draw-board-handle").boundingBox();
+        await touchDrag(cdp, hLocked.x + hLocked.width / 2, hLocked.y + hLocked.height / 2, hLocked.x + hLocked.width / 2 + 60, hLocked.y + hLocked.height / 2 + 40, 6);
+        await mp.waitForTimeout(80);
+        if (await mp.locator("#draw-panel-close").isVisible()) await mp.click("#draw-panel-close");
+        const bAfterLocked = await mp.locator("#draw-material-board").boundingBox();
+        assert.ok(Math.abs(bAfterLocked.x - bLocked.x) < 1 && Math.abs(bAfterLocked.y - bLocked.y) < 1, "手机锁住后触摸拖不动");
+        const lk2 = await mp.locator("#draw-board-lock-btn").boundingBox();
+        await touchTap(cdp, lk2.x + lk2.width / 2, lk2.y + lk2.height / 2);
+        await mp.waitForTimeout(80);
+        assert.equal(await mp.locator("#draw-material-board").getAttribute("data-locked"), "false");
+
+        // 双指缩放：验证缩放后板子与图案相对屏幕位置误差 ≤ 1 px
+        const readMobGeometry = async () => {
+          await mp.waitForTimeout(120);
+          await mp.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+          const stBox = await mp.locator('[data-testid="draw-stage"]').boundingBox();
+          const bdBox = await mp.locator("#draw-material-board").boundingBox();
+          const sc = await mp.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
+          const el = (sc.elements || []).find((e) => e.id === RECT_ID);
+          const z = sc.appState.zoom.value;
+          const rx = stBox.x + (el.x + sc.appState.scrollX) * z;
+          const ry = stBox.y + (el.y + sc.appState.scrollY) * z;
+          return { zoom: z, bdBox, rx, ry, dx: (rx - bdBox.x) / z, dy: (ry - bdBox.y) / z };
+        };
+        const p0 = await readMobGeometry();
+        await touchPinch(cdp, mStage.x + mStage.width / 2, mStage.y + mStage.height * 0.58, 35, 95, 10);
+        const p1 = await readMobGeometry();
+        assert.ok(Math.abs(p1.zoom - p0.zoom) > 0.05, `双指捏合应改变缩放倍率: ${p0.zoom} -> ${p1.zoom}`);
+        const pErrX = Math.abs((p1.rx - p1.bdBox.x) - p0.dx * p1.zoom);
+        const pErrY = Math.abs((p1.ry - p1.bdBox.y) - p0.dy * p1.zoom);
+        assert.ok(pErrX <= 1 && pErrY <= 1, `双指缩放后相对位置误差应 ≤ 1px: dx=${pErrX}, dy=${pErrY}`);
+
+        // 单指在板子上画图不会误拖板子
+        await mp.click("#draw-more");
+        await mp.click("#draw-fit-view-menu");
+        await mp.waitForTimeout(150);
+        const bdStay = await mp.locator("#draw-material-board").boundingBox();
+        await mp.click("#draw-tool-shape");
+        await mp.click("#draw-tool-rectangle");
+        await touchDrag(cdp, bdStay.x + 28, bdStay.y + 28, bdStay.x + 88, bdStay.y + 72, 6);
+        await mp.waitForTimeout(150);
+        const bdAfterDraw = await mp.locator("#draw-material-board").boundingBox();
+        assert.ok(Math.abs(bdAfterDraw.x - bdStay.x) < 1 && Math.abs(bdAfterDraw.y - bdStay.y) < 1, "单指在板子上画图不得误拖板子");
+        await mp.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+        const drawnCount = await mp.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}").elements?.filter((e) => !e.isDeleted).length || 0);
+        assert.ok(drawnCount >= 2, "手机单指在板子上应正常画出新图形");
+      }
+
+      assert.deepEqual(mob.st.errors, [], `${vp.name} 页面无异常`);
+    } finally {
+      await mob.context.close();
+    }
+  }
+  console.log("✓ 画板材料板桌面 + 手机端真实触摸验收全部通过");
 } finally {
   await context.close();
   await env.close();

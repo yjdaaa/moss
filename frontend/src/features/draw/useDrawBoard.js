@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { safeBrowserStorage } from "../../shared/engrave/drawConnection.js";
+import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import {
   BOARD_OVERFLOW_MESSAGE,
   boardSceneRect,
@@ -21,6 +22,8 @@ import { fitDrawContent } from "./fitDrawContent.js";
  * - 换材料只换样图和名字，不改尺寸和位置。
  */
 export function useDrawBoard({
+  active = true,
+  lastPreviewHydrated = false,
   excalidrawAPI,
   canvasElements,
   hasAssignedLayers,
@@ -34,9 +37,11 @@ export function useDrawBoard({
   result,
   sceneDirtyRef,
 }) {
+  const phoneLayout = usePhoneLayout();
   const initialRecord = useMemo(() => readDrawBoard(safeBrowserStorage()), []);
   const userTouchedRef = useRef(initialRecord.saved);
   const alignedToEmptyRef = useRef(false);
+  const phoneInitialFitDoneRef = useRef(false);
 
   const previewReady = Boolean(workflowId && !previewStale);
   const rawPreviewW = previewReady
@@ -233,6 +238,34 @@ export function useDrawBoard({
     },
     [excalidrawAPI],
   );
+
+  // 手机布局下首次进入画板且场景恢复完成后，自动将图案与材料板一起放进画面一次（避免沿用电脑大屏视图看不到板子）；
+  // 之后用户自行缩放平移不再干预，电脑端行为不变。
+  useEffect(() => {
+    if (
+      !phoneLayout
+      || !active
+      || !excalidrawAPI
+      || !lastPreviewHydrated
+      || !boardRect
+      || phoneInitialFitDoneRef.current
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const raf = window.requestAnimationFrame(() => {
+      if (cancelled || phoneInitialFitDoneRef.current) return;
+      const appState = excalidrawAPI.getAppState?.();
+      if (!(appState?.width > 0 && appState?.height > 0)) return;
+      if (fitDrawContent(excalidrawAPI, null, boardRectRef.current)) {
+        phoneInitialFitDoneRef.current = true;
+      }
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+    };
+  }, [phoneLayout, active, excalidrawAPI, lastPreviewHydrated, boardRect]);
 
   return {
     board,

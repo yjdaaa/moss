@@ -322,6 +322,64 @@ export function boardScreenRect(sceneRect, view) {
   };
 }
 
+/**
+ * 计算板子外沿标签条在 `.m-draw-stage` 内的最终屏幕位置：
+ * - 板子完全离开画面时隐藏；
+ * - 平时贴在板子左上外沿，放不下时自动夹到可见安全区 `[padX, stageW - padX] × [safeTop, safeBottom]`，
+ *   避免被顶部工具条、状态条、底部撤销/缩放条或左右边缘遮挡。
+ */
+export function computeBoardBarLayout({
+  boardScreen,
+  stageWidth,
+  stageHeight,
+  barWidth,
+  barHeight,
+  safeTop = 8,
+  safeBottom = stageHeight - 8,
+  padX = 8,
+  gap = 6,
+}) {
+  if (!boardScreen) return { visible: false, left: 0, top: 0 };
+  const sw = Number(stageWidth);
+  const sh = Number(stageHeight);
+  if (!Number.isFinite(sw) || sw <= 0 || !Number.isFinite(sh) || sh <= 0) {
+    return { visible: false, left: 0, top: 0 };
+  }
+  const offScreen =
+    boardScreen.left + boardScreen.width <= 0
+    || boardScreen.left >= sw
+    || boardScreen.top + boardScreen.height <= 0
+    || boardScreen.top >= sh;
+  if (offScreen) {
+    return { visible: false, left: 0, top: 0 };
+  }
+  const bw = Math.max(0, Number(barWidth) || 0);
+  const bh = Math.max(0, Number(barHeight) || 0);
+  const minLeft = Math.max(0, Number(padX) || 0);
+  const maxLeft = Math.max(minLeft, sw - minLeft - bw);
+  const minTop = Math.max(0, Number(safeTop) || 0);
+  const maxTop = Math.max(minTop, Math.min(sh, Number(safeBottom) || sh) - bh);
+  const idealLeft = boardScreen.left;
+  const idealTop = boardScreen.top - bh - gap;
+  // 矮横屏等上方放不下标签但左右宽裕时，顺延贴在板子右侧（优先，让出左侧拇指平移区）或左侧外沿，不盖住板子中央。
+  if (idealTop < minTop) {
+    const sideTop = Math.min(maxTop, Math.max(minTop, boardScreen.top));
+    const rightSide = boardScreen.left + boardScreen.width + gap;
+    if (rightSide <= sw - minLeft - bw) {
+      return { visible: true, left: rightSide, top: sideTop };
+    }
+    const leftSide = boardScreen.left - bw - gap;
+    if (leftSide >= minLeft) {
+      return { visible: true, left: leftSide, top: sideTop };
+    }
+  }
+  return {
+    visible: true,
+    left: Math.min(maxLeft, Math.max(minLeft, idealLeft)),
+    top: Math.min(maxTop, Math.max(minTop, idealTop)),
+  };
+}
+
 /** 判断图案是否有一部分超出材料板；保留 0.1 mm / 0.5 场景单位容差避免浮点抖动误报。 */
 export function isPatternOutsideBoard(patternBounds, sceneRect, pxPerMm = SVG_CANVAS_PX_PER_MM) {
   if (!patternBounds || !sceneRect) return false;

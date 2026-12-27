@@ -31,12 +31,22 @@ export function computeFitViewport({
     return null;
   }
 
-  // 顶部留出工具条、状态条与板子外沿标签高度；底部留出撤销与缩放条高度。
-  const padX = Math.min(36, width * 0.08);
-  const padTop = Math.min(138, height * 0.28);
-  const padBottom = Math.min(76, height * 0.16);
+  // 顶部留出工具条、状态条与板子外沿标签高度；矮横屏保持上下对称留白让图案居中、标签顺延放板子侧沿。
+  const isShortLandscape = height <= 300;
+  const isCompactPortrait = !isShortLandscape && height <= 520 && width <= 760;
+  const padX = Math.min(isShortLandscape ? 48 : 36, width * 0.08);
+  const padTop = isShortLandscape
+    ? Math.min(58, height * 0.26)
+    : isCompactPortrait
+      ? Math.min(156, height * 0.37)
+      : Math.min(144, height * 0.28);
+  const padBottom = isShortLandscape
+    ? Math.min(58, height * 0.26)
+    : isCompactPortrait
+      ? Math.min(72, height * 0.17)
+      : Math.min(76, height * 0.16);
   const availW = Math.max(width - padX * 2, width * 0.5);
-  const availH = Math.max(height - padTop - padBottom, height * 0.45);
+  const availH = Math.max(height - padTop - padBottom, height * 0.42);
   const boxW = Math.max(maxX - minX, 1);
   const boxH = Math.max(maxY - minY, 1);
 
