@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Sparkles, X } from "lucide-react";
+import { X } from "lucide-react";
+import { Button, Check, IconButton, LinkButton, Sheet } from "../ui/index.js";
+import { RequestDetails } from "../features/run/RequestDetails.jsx";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../shared/api/authSession.js";
 import { showConfirm } from "../ui/appDialog.js";
-import { isTopmostModalBackdrop } from "../ui/AppDialog.jsx";
-import { useModalFocusTrap } from "../ui/useModalFocusTrap.js";
 import { estopPressCount } from "../shared/job/estopBus.js";
 import { useEstopAbandon } from "../shared/job/usePageEstop.js";
 import { extractWorkflowInfo } from "../state/statusNormalize.js";
@@ -161,6 +160,7 @@ export function startAiPreviewCenterPolling({
 // `onWaitingChange(n)`：被“稍后再看”收起、当前不在屏幕上的待确认预览数（供全局悬浮小窗显示入口）；
 // `reopenNonce` 变化时重新弹出被收起的预览。确认与发送仍只在本窗口完成。
 export function AiPreviewCenter({
+  run,
   pendingApprovalTargets = null,
   onWaitingChange = null,
   reopenNonce = 0,
@@ -217,9 +217,6 @@ export function AiPreviewCenter({
   const sinceRef = useRef(Math.floor(Date.now() / 1000) - AI_PREVIEW_LOOKBACK_SECONDS);
   const externalTargetsRef = useRef(pendingApprovalTargets);
   externalTargetsRef.current = pendingApprovalTargets;
-  const backdropRef = useRef(null);
-  const dialogRef = useRef(null);
-  const backdropPressRef = useRef(false);
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
   const dryRunStatusRef = useRef(dryRunStatus);
@@ -662,22 +659,6 @@ export function AiPreviewCenter({
   }, [checked, dryRunEnabled]);
 
   const visible = enabled && Boolean(shown) && !hidden && !job;
-  useModalFocusTrap({ backdropRef, dialogRef, enabled: visible, preserveInputFocus: true });
-  useEffect(() => {
-    if (!visible) return undefined;
-    const onKey = (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") {
-        if (!isTopmostModalBackdrop(backdropRef.current)) return;
-        e.preventDefault();
-        if (busy) return;
-        setHidden(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [visible, busy]);
-
   if (!enabled) return null;
   const details = shown ? workflowDetails(shown) : null;
   const notes = shown ? aiPreviewNotes(shown, { safetyWarning: resolveSoftLimitSendWarning(savedConnectionForm()) }) : [];
@@ -689,245 +670,77 @@ export function AiPreviewCenter({
   const targetChanged = Boolean(previewTargetKey && connection.targetKey !== previewTargetKey);
   const requireRepeatAck = requiresRepeat();
 
-  const content = visible ? (
-    <div
-      ref={backdropRef}
-      className="mat-modal-backdrop approval-backdrop approval-center-box"
-      onMouseDown={(e) => {
-        backdropPressRef.current = e.button === 0 && e.target === e.currentTarget;
-      }}
-      onMouseUp={(e) => {
-        if (e.target !== e.currentTarget) backdropPressRef.current = false;
-      }}
-      onClick={(e) => {
-        if (backdropPressRef.current && e.target === e.currentTarget && !busy) {
-          setHidden(true);
-        }
-        backdropPressRef.current = false;
-      }}
-    >
-      <div ref={dialogRef} className="mat-modal approval-card" role="dialog" aria-modal="true" aria-labelledby="ai-preview-title" id="ai-preview-card">
-        <div className="mat-modal-head">
-          <h3 id="ai-preview-title" className="approval-title">
-            <Sparkles size={18} aria-hidden="true" />
-            <span>{aiOriginLabel(shown.origin)}生成了雕刻预览</span>
-          </h3>
-          <div className="approval-head-actions">
-            <span className="approval-tag">AI 生成 · 待你确认</span>
-            <button
-              type="button"
-              className="mat-modal-close"
-              id="ai-preview-close"
-              onClick={() => setHidden(true)}
-              disabled={busy}
-              title="稍后再看"
-              aria-label="稍后再看"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-            <div className="mat-modal-body">
-              {dryRunNotice && (
-                <div className="wb-stale-notice" id="ai-preview-dry-run-notice" role="status">
-                  {dryRunNotice}
-                </div>
-              )}
-              {pending.length > 1 && <div className="approval-queue">还有 {pending.length - 1} 个 AI 预览等待处理</div>}
-              <div className="approval-grid">
-                <div className={`approval-preview${details?.previewInvert ? " is-invert" : ""}`} aria-label="刀路预览">
-                  {previewUrl ? <img src={previewUrl} alt="刀路预览" /> : <span>{details?.previewPath ? "正在读取…" : "无预览图"}</span>}
-                </div>
-                <dl className="approval-kv">
-                  <dt>内容</dt>
-                  <dd>{details?.content || "—"}</dd>
-                  <dt>材料</dt>
-                  <dd>{details?.material || "—"}</dd>
-                  <dt>参数</dt>
-                  <dd>
-                    {details?.layers?.length > 0 ? (
-                      <div className="layer-summary-list is-compact" id="ai-preview-layers">
-                        {details.layers.map((row) => (
-                          <div
-                            key={`${row.index}-${row.kind}`}
-                            className={`layer-summary-row${row.isCut ? " is-cut" : ""}`}
-                            data-layer-kind={row.kind}
-                          >
-                            <div className="layer-summary-head">
-                              <span className="layer-summary-order mono">{row.index}.</span>
-                              <strong className="layer-summary-name">{row.label}</strong>
-                              {row.isCut ? <span className="layer-summary-cut-badge">切穿</span> : null}
-                              <span className="layer-summary-craft">{row.craftLabel}</span>
-                            </div>
-                            <div className="layer-summary-params mono">{row.paramsText}</div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <>
-                        <span className="mono">
-                          {[details?.power && `功率 ${details.power}`, details?.feed, details?.passes].filter(Boolean).join(" · ") || "—"}
-                        </span>
-                        {typeof details?.powerPercent === "number" && (
-                          <span className="approval-ruler" aria-label={`功率 ${Math.round(details.powerPercent)}%`}>
-                            <i style={{ width: `${details.powerPercent}%` }} />
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </dd>
-                  <dt>尺寸 / 时长</dt>
-                  <dd>{[details?.size, details?.duration].filter(Boolean).join(" · ") || "—"}</dd>
-                  <dt>目标设备</dt>
-                  <dd className="ai-preview-target-dd">
-                    <span id="ai-preview-target">{connection.label}</span>
-                    {onOpenConnection ? (
-                      <button
-                        type="button"
-                        className="btn btn-ghost ai-preview-conn-btn"
-                        id="ai-preview-open-conn"
-                        onClick={onOpenConnection}
-                        disabled={busy}
-                      >
-                        {connection.ready ? "修改连接" : "配置设备连接"}
-                      </button>
-                    ) : null}
-                  </dd>
-                </dl>
-              </div>
-              {origin && (
-                <div className="voice-hint ai-preview-origin wb-origin-inline" id="ai-preview-origin">
-                  <OriginBadge origin={inferOriginKind(origin)} />
-                  <b>{origin}</b>
-                </div>
-              )}
-              {notes.length > 0 && <p className="approval-summary" id="ai-preview-notes">{notes.join("；")}</p>}
-              {framingStatus && <p className="approval-summary" id="ai-preview-framing-status" aria-live="polite">{framingStatus}</p>}
-              <p className="voice-hint" id="ai-preview-strict-hint">{strictHintText(strict)}</p>
-              {!connection.ready && (
-                <div className="approval-error ai-preview-missing-conn" role="alert">
-                  <span>还没有配置设备地址：请先设置雕刻机 IP 或选择串口，核对后再勾选同意开刻。</span>
-                  {onOpenConnection ? (
-                    <button
-                      type="button"
-                      className="btn btn-ghost ai-preview-conn-btn"
-                      id="ai-preview-alert-open-conn"
-                      onClick={onOpenConnection}
-                      disabled={busy}
-                    >
-                      配置设备连接
-                    </button>
-                  ) : null}
-                </div>
-              )}
-              {targetChanged && (
-                <div className="approval-error" role="alert" id="ai-preview-target-changed">
-                  连接目标已切换，当前预览可能使用了旧设备的实测参数，请取消任务后重新生成预览（或切回原设备）。
-                </div>
-              )}
-              <label className="approval-check">
-                <input
-                  type="checkbox"
-                  id="ai-preview-site-check"
-                  checked={checked}
-                  disabled={busy || targetChanged}
-                  onChange={(event) => {
-                    const nextChecked = event.target.checked;
-                    checkedDryRunRef.current = nextChecked ? isDryRunEnabled(dryRunStatusRef.current) : null;
-                    setChecked(nextChecked);
-                  }}
-                />
-                <span>{SITE_CHECK_TEXT}</span>
-              </label>
-              {requireRepeatAck && (
-                <label className="approval-check">
-                  <input
-                    type="checkbox"
-                    id="ai-preview-repeat-check"
-                    checked={repeatAck}
-                    disabled={busy || targetChanged}
-                    onChange={(event) => setRepeatAck(event.target.checked)}
-                  />
-                  <span>上次无法确认是否已开始。{REPEAT_MATERIAL_CHECK_LABEL}</span>
-                </label>
-              )}
-              {externalBusy && !failure && (
-                <div className="approval-error" role="status" id="ai-preview-external-busy">{externalReason}</div>
-              )}
-              {failure && <div className="approval-error" role="alert" id="ai-preview-error">{failure}</div>}
-            </div>
-            <div className="mat-modal-foot">
-              <button type="button" className="btn btn-ghost" id="ai-preview-later" onClick={() => setHidden(true)} disabled={busy}>
-                稍后再看
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                id="ai-preview-frame"
-                onClick={handleFraming}
-                disabled={busy || !canFrame || externalBusy}
-                title={
-                  externalBusy
-                    ? externalReason
-                    : !connection.ready
-                      ? "请先配置目标设备连接"
-                      : !canFrame
-                        ? "当前预览没有可走的边框范围"
-                        : undefined
-                }
-              >
-                先走边框
-              </button>
-              <button type="button" className="btn btn-danger" id="ai-preview-discard" onClick={handleDiscard} disabled={busy}>
-                取消这个任务
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                id="ai-preview-start"
-                onClick={handleStart}
-                disabled={externalBusy || !canStartAiPreview({
-                  checked,
-                  busy,
-                  targetReady: connection.ready,
-                  targetChanged,
-                  requireRepeatAck,
-                  repeatAck,
-                })}
-                title={
-                  externalBusy
-                    ? externalReason
-                    : targetChanged
-                      ? "连接目标已切换，请取消后重新生成预览"
-                      : !connection.ready
-                        ? "请先配置目标设备连接"
-                        : !checked
-                          ? "请先勾选上方现场安全确认"
-                          : requireRepeatAck && !repeatAck
-                            ? `请先勾选“${REPEAT_MATERIAL_CHECK_LABEL}”`
-                            : undefined
-                }
-              >
-                {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}
-              </button>
-            </div>
-      </div>
-    </div>
-  ) : null;
-
+  const later = () => setHidden(true);
   return (
     <>
-      {content
-        ? typeof document !== "undefined" && document.body
-          ? createPortal(content, document.body)
-          : content
-        : null}
-      <SendOverlay
+      {visible && (
+        <Sheet open id="ai-preview-card" layer="preview" size="md" className="m-request" preserveInputFocus
+          title={<span id="ai-preview-title">{aiOriginLabel(shown.origin)}生成了雕刻预览</span>}
+          onClose={later} canClose={!busy}
+          headerLeft={<LinkButton id="ai-preview-later" onClick={later} disabled={busy}>稍后再看</LinkButton>}
+          headerRight={<IconButton id="ai-preview-close" label="稍后再看" disabled={busy} onClick={later}><X /></IconButton>}
+          footer={<>
+            <Button id="ai-preview-frame" onClick={handleFraming} disabled={busy || !canFrame || externalBusy}
+              title={externalBusy ? externalReason : !connection.ready ? "请先配置目标设备连接"
+                : !canFrame ? "当前预览没有可走的边框范围" : undefined}>先走边框</Button>
+            <Button variant="pri" id="ai-preview-start" onClick={handleStart}
+              disabled={externalBusy || !canStartAiPreview({
+                checked, busy, targetReady: connection.ready, targetChanged, requireRepeatAck, repeatAck,
+              })}
+              title={externalBusy ? externalReason : targetChanged ? "连接目标已切换，请取消后重新生成预览"
+                : !connection.ready ? "请先配置目标设备连接" : !checked ? "请先勾选上方现场安全确认"
+                  : requireRepeatAck && !repeatAck ? `请先勾选“${REPEAT_MATERIAL_CHECK_LABEL}”` : undefined}>
+              {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}
+            </Button>
+          </>}>
+          {dryRunNotice && <div className="m-run-dry" id="ai-preview-dry-run-notice" role="status">{dryRunNotice}</div>}
+          {pending.length > 1 && <p>还有 {pending.length - 1} 个 AI 预览等待处理</p>}
+          <RequestDetails prefix="ai-preview" details={details} previewUrl={previewUrl} target={<>
+            <span id="ai-preview-target">{connection.label}</span>
+            {onOpenConnection && (
+              <LinkButton id="ai-preview-open-conn" onClick={onOpenConnection} disabled={busy}>
+                {connection.ready ? "修改连接" : "配置设备连接"}
+              </LinkButton>
+            )}
+          </>} />
+          {origin && <div className="m-request-intro" id="ai-preview-origin">
+            <OriginBadge origin={inferOriginKind(origin)} /><b>{origin}</b>
+          </div>}
+          {notes.length > 0 && <p id="ai-preview-notes">{notes.join("；")}</p>}
+          {framingStatus && <p id="ai-preview-framing-status" aria-live="polite">{framingStatus}</p>}
+          <p id="ai-preview-strict-hint">{strictHintText(strict)}</p>
+          {!connection.ready && (
+            <div className="m-run-warning" role="alert">
+              还没有配置设备地址：请先设置雕刻机 IP 或选择串口，核对后再勾选同意开刻。
+              {onOpenConnection && <Button id="ai-preview-alert-open-conn" onClick={onOpenConnection} disabled={busy}>配置设备连接</Button>}
+            </div>
+          )}
+          {targetChanged && (
+            <div className="m-run-warning" role="alert" id="ai-preview-target-changed">
+              连接目标已切换，当前预览可能使用了旧设备的实测参数，请取消任务后重新生成预览（或切回原设备）。
+            </div>
+          )}
+          <Check id="ai-preview-site-check" checked={checked} disabled={busy || targetChanged} label={SITE_CHECK_TEXT}
+            onChange={(nextChecked) => {
+              checkedDryRunRef.current = nextChecked ? isDryRunEnabled(dryRunStatusRef.current) : null;
+              setChecked(nextChecked);
+            }} />
+          {requireRepeatAck && (
+            <Check id="ai-preview-repeat-check" checked={repeatAck} disabled={busy || targetChanged}
+              onChange={setRepeatAck} label={`上次无法确认是否已开始。${REPEAT_MATERIAL_CHECK_LABEL}`} />
+          )}
+          {externalBusy && !failure && <div className="m-run-warning" role="status" id="ai-preview-external-busy">{externalReason}</div>}
+          {failure && <div className="m-run-warning" role="alert" id="ai-preview-error">{failure}</div>}
+          <Button variant="ghost" id="ai-preview-discard" onClick={handleDiscard} disabled={busy}>取消这个任务</Button>
+        </Sheet>
+      )}
+      <SendOverlay run={run} taskId={job?.id} target={job?.target} dryRunStatus={dryRunStatus}
         visible={Boolean(job)}
         status={job?.status}
         progress={job?.progress}
         badge="AI 任务"
         safetyNotice={jobSafetyNotice(job)}
+        unknown={job?.connectionLost || job?.awaitingLaunch}
         keepEmergencyStop={Boolean(job)}
         cancelLabel="取消后续发送"
         onCancel={trackedJob.cancel}

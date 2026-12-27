@@ -725,8 +725,8 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
     centerHost.render({ enabled: true, open: true, pendingApprovalSig: "sig-1", onOpenChange: () => {}, onPendingCountChange: () => {} });
     await tick(40);
     const rejectBtn = findElement(
-      centerHost.tree(),
-      (el) => el.type === "button" && JSON.stringify(el.props?.children || "").includes("拒绝"),
+      findElement(centerHost.tree(), (el) => el.props?.id === "approval-card")?.props.footer,
+      (el) => el.props?.id === "approval-reject" && el.props.children === "拒绝",
     );
     assert.ok(rejectBtn, "审批中心应显示拒绝按钮");
     rejectBtn.props.onClick();

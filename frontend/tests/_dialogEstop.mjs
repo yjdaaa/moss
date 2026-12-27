@@ -175,7 +175,7 @@ export const CASES = [
     open: async (page) => { await page.locator("#settings-open-key-manager-btn").click(); },
   },
   {
-    name: "approval", path: "/", kinds: ["desktop"], approvals: () => [APPROVAL()], box: "#approval-card", close: ".mat-modal-close", after: "abandon",
+    name: "approval", path: "/", kinds: ["desktop"], approvals: () => [APPROVAL()], box: "#approval-card", close: "#approval-dismiss", after: "abandon",
     open: async (page) => { await page.locator('#approval-card input[type="checkbox"]').check(); },
   },
   {

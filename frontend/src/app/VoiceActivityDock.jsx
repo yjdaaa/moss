@@ -1,4 +1,6 @@
 import { useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
+import { Button, Dot, IconButton, ProgressBar } from "../ui/index.js";
+import "../features/run/notices.css";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Mic, ShieldAlert, Sparkles } from "lucide-react";
 import { createPollRunner } from "../shared/lib/pollGuard.js";
@@ -24,6 +26,7 @@ export function VoiceActivityDock({
   voiceEnabled = false,
   voiceStatus = null,
   jobs = [],
+  run,
   previewWaiting = 0,
   onOpenPreview = null,
   approvalWaiting = 0,
@@ -123,77 +126,39 @@ export function VoiceActivityDock({
 
   if (collapsed) {
     return (
-      <div className="voice-dock voice-dock--pill" id="voice-dock-pill" data-phase={phase} data-attention={view.attention ? "true" : "false"}>
-        <button type="button" className="voice-dock-pill-main" onClick={toggle} id="voice-dock-pill-open" title="展开小智雕刻同步">
-          <span className="voice-dock-dot" aria-hidden="true" />
-          <span className="voice-dock-pill-text" id="voice-dock-pill-text">{view.pillText}</span>
-        </button>
-      </div>
+      <aside className="m-activity" id="voice-dock-pill" data-phase={phase} data-attention={view.attention}>
+        <Button id="voice-dock-pill-open" variant="ghost" onClick={toggle} title="展开小智雕刻同步" icon={<Mic />}>
+          <span id="voice-dock-pill-text">{run?.stale && view.job ? "小智 · 任务状态未知" : view.pillText}</span>
+        </Button>
+      </aside>
     );
   }
-
   return (
-    <div className="voice-dock" id="voice-dock" role="region" aria-label="小智雕刻同步" data-phase={phase}>
-      <div className="voice-dock-h">
-        <span className="voice-dock-title">
-          <Mic size={13} aria-hidden="true" />
-          小智 · 雕刻同步
-        </span>
-        <button type="button" className="voice-dock-icon" onClick={toggle} id="voice-dock-collapse" title="收成小胶囊">
-          <ChevronDown size={14} />
-        </button>
+    <section className="m-activity" id="voice-dock" aria-label="小智雕刻同步" data-phase={phase}>
+      <div className="m-activity-head">
+        <Mic size={18} aria-hidden="true" /><b>小智</b>
+        {view.voice && <span id="voice-dock-voice">
+          <Dot tone="ok" /><span id="voice-dock-phase">{view.voice.phaseText}</span> {view.voice.devicesText}
+        </span>}
+        <IconButton id="voice-dock-collapse" onClick={toggle} label="收起小智活动"><ChevronDown /></IconButton>
       </div>
-
-      {view.voice && (
-        <div className="voice-dock-row" id="voice-dock-voice">
-          <span className="voice-dock-dot" aria-hidden="true" />
-          <span className="voice-dock-phase" id="voice-dock-phase">{view.voice.phaseText}</span>
-          <span className="voice-dock-meta">{view.voice.devicesText}</span>
-        </div>
-      )}
-
-      {view.tool && (
-        <div className={`voice-dock-tool${view.tool.active ? " is-active" : ""}`} id="voice-dock-tool">
-          {view.tool.text}
-        </div>
-      )}
-
+      {view.tool && <div id="voice-dock-tool" data-active={view.tool.active}>{view.tool.text}</div>}
       {view.job && (
-        <div className="voice-dock-job" id="voice-dock-job" title="停止与急停在下方雕刻任务浮层">
-          <span id="voice-dock-job-text">{view.job.text}</span>
-          {view.job.percent !== null && (
-            <span className="voice-dock-bar" aria-hidden="true">
-              <i style={{ width: `${view.job.percent}%` }} />
-            </span>
-          )}
-        </div>
+        <Button id="voice-dock-job" onClick={run?.open} title="打开任务面板">
+          <span id="voice-dock-job-text">{run?.stale ? "任务状态未知" : view.job.text}</span>
+          {!run?.stale && view.job.percent !== null && <ProgressBar value={view.job.percent} />}
+        </Button>
       )}
-
       {view.previewText && (
-        <button
-          type="button"
-          className="voice-dock-link"
-          id="voice-dock-preview"
-          onClick={() => typeof onOpenPreview === "function" && onOpenPreview()}
-        >
-          <Sparkles size={13} aria-hidden="true" />
-          <span>{view.previewText}</span>
-          <b>查看</b>
-        </button>
+        <Button icon={<Sparkles />} id="voice-dock-preview" onClick={() => typeof onOpenPreview === "function" && onOpenPreview()}>
+          {view.previewText} · 查看
+        </Button>
       )}
-
       {view.approvalText && (
-        <button
-          type="button"
-          className="voice-dock-link"
-          id="voice-dock-approval"
-          onClick={() => typeof onOpenApprovals === "function" && onOpenApprovals()}
-        >
-          <ShieldAlert size={13} aria-hidden="true" />
-          <span>{view.approvalText}</span>
-          <b>查看</b>
-        </button>
+        <Button icon={<ShieldAlert />} id="voice-dock-approval" onClick={() => typeof onOpenApprovals === "function" && onOpenApprovals()}>
+          {view.approvalText} · 查看
+        </Button>
       )}
-    </div>
+    </section>
   );
 }

@@ -29,9 +29,16 @@ function measure() {
   // 没有顶栏（配对页、单组件夹具）
   if (!rect?.width || !rect.height) return null;
   document.documentElement.style.setProperty("--estop-safe-top", `${Math.ceil(rect.bottom) + SAFE_GAP}px`);
-  if (isReachable(button, rect)) return null;
-  // 发送进度浮层自带急停；它自己露着时不再补第二个
+  // 发送面板沿用自己的急停回调，在顶栏原位显示，保持触屏与键盘只有一个可点入口。
   const overlayEstop = document.getElementById("send-estop");
+  if (overlayEstop) {
+    const style = overlayEstop.style;
+    for (const key of ["left", "top", "width", "height"]) {
+      const value = `${rect[key]}px`;
+      if (style[key] !== value) style[key] = value;
+    }
+  }
+  if (isReachable(button, rect)) return null;
   if (overlayEstop && isReachable(overlayEstop, overlayEstop.getBoundingClientRect())) return null;
   return {
     left: rect.left,

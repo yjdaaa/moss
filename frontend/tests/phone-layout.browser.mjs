@@ -260,9 +260,9 @@ const labScene = () => scene("新材料页与 360 宽试刻停止按钮", { view
 
 const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], jobs: [JOB] }, async ({ page, st, open }) => {
   for (const url of ["/", "/draw"]) {
-    await page.addInitScript(() => localStorage.removeItem("moss_job_dock_minimized"));
     await open(url);
     if (vp === "portrait") {
+      if (url === "/draw") await page.locator("#nav-hardware-status").filter({ hasText: "正在雕刻" }).click();
       await page.locator("#job-progress-dock").waitFor();
       assert.ok(await hit(page, "#nav-estop"), "弹层中急停可点");
       await page.locator("#job-progress-minimize").click();

@@ -1,180 +1,64 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useId } from "react";
 import { createPortal } from "react-dom";
-import { Check, Cpu, Flame, UploadCloud } from "lucide-react";
+import { Check, CircleAlert, Cpu, Flame, UploadCloud } from "lucide-react";
 import { getSendOverlayStage } from "../state/statusNormalize.js";
-import { isTopmostModalBackdrop } from "../ui/AppDialog.jsx";
-import { useModalFocusTrap } from "../ui/useModalFocusTrap.js";
+import { Button, EstopButton, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
 
-/**
- * 发送覆盖层（STAGE_MAP 四步映射见 statusNormalize.js，前端行为契约 §2）。
- * 可选 `onEmergencyStop`：发送全程显示“急停 0x18”（审批执行时使用，技术书 §9.5.2）；
- * 可选 `cancelLabel` / `badge`：取消按钮文字与标题旁标签。不传时与原来完全一致。
- */
+const steps = [["校验", Check], ["生成", Cpu], ["传输", UploadCloud], ["执行", Flame]];
+
 export function SendOverlay(props) {
-  if (!props.visible) return null;
-  return <SendOverlayDialog {...props} />;
+  return props.visible ? <SendOverlayDialog {...props} /> : null;
 }
 
 function SendOverlayDialog({
-  visible,
-  status,
-  onCancel,
-  onClose,
-  progress = null,
-  onEmergencyStop = null,
-  cancelLabel = "取消任务",
-  badge = "",
-  safetyNotice = "",
-  keepEmergencyStop = false,
+  run, taskId, status, onCancel, onClose, progress, target, dryRunStatus,
+  onEmergencyStop, cancelLabel = "取消任务", badge, safetyNotice, keepEmergencyStop, unknown,
 }) {
   const stage = getSendOverlayStage(status);
-  const overlayRef = useRef(null);
-  const C = 402.12; // 2 * PI * 64
+  const id = useId();
+  const register = run?.register;
+  useEffect(() => register?.(id), [id, register]);
+  if (run && (!run.expanded || !run.showSend || run.tracking.at(-1) !== id)) return null;
 
-  useModalFocusTrap({
-    backdropRef: overlayRef,
-    dialogRef: overlayRef,
-    initialFocusRef: overlayRef,
-  });
-
-  useEffect(() => {
-    if (!stage.terminal || !onClose) return undefined;
-    const onKey = (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") {
-        if (!isTopmostModalBackdrop(overlayRef.current)) return;
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [stage.terminal, onClose]);
-
-  // Arc stroke offset calculation
-  let strokeDashoffset = "0";
-  if (stage.terminal) {
-    strokeDashoffset = stage.isSuccess ? "0" : String(C * 0.75);
-  }
-
-  const steps = [
-    { label: "校验", icon: Check },
-    { label: "生成", icon: Cpu },
-    { label: "传输", icon: UploadCloud },
-    { label: "执行", icon: Flame },
-  ];
-
-  const content = (
-    <div
-      ref={overlayRef}
-      tabIndex={-1}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="send-title"
-      className={`send-overlay ${visible ? "show" : ""}`}
-      id="send-overlay"
-    >
-      <div className="send-ring">
-        <svg viewBox="0 0 150 150">
-          <circle className="track" cx="75" cy="75" r="64" fill="none" strokeWidth="3" />
-          <circle
-            className={`arc ${!stage.terminal ? "indeterminate" : ""}`}
-            id="send-arc"
-            cx="75"
-            cy="75"
-            r="64"
-            fill="none"
-            strokeWidth="3"
-            style={{ strokeDashoffset }}
-          />
-        </svg>
-        <div className="core" id="send-core">
-          {stage.label}
+  const emergency = onEmergencyStop && (!stage.terminal || keepEmergencyStop);
+  const estop = emergency && <EstopButton className="m-ui m-send-estop" id="send-estop" onClick={() => onEmergencyStop()} />;
+  const canHide = Boolean(run) && !stage.terminal;
+  const pct = !unknown && progress?.total > 0 && Number.isFinite(progress.sent) ? Math.min(100, Math.round(progress.sent / progress.total * 100)) : null;
+  return (
+    <>
+      <Sheet open id="send-overlay" layer="send" size="sm" className="m-request m-send show"
+        canClose={canHide || stage.terminal} onClose={stage.terminal ? onClose : run?.hide}
+        headerLeft={canHide ? <LinkButton onClick={run.hide}>收起</LinkButton> : null}
+        headerRight={null} title={<span id="send-title">{badge ? `${badge} · ` : ""}{unknown ? "状态未知" : stage.title}</span>}
+        footer={<>
+          {run?.hasDetail && <Button onClick={() => run.setShowSend(false)}>查看任务</Button>}
+          {stage.terminal ? <Button variant="pri" onClick={onClose}>关闭窗口</Button>
+            : <Button id="send-cancel" onClick={onCancel}>{cancelLabel}</Button>}
+        </>}>
+        {dryRunStatus?.enabled && <strong className="m-run-dry">空跑，不出光</strong>}
+        {safetyNotice && <div className="m-run-warning" role="alert">{safetyNotice}</div>}
+        <div className="m-send-progress">
+          <b id="send-core">{unknown ? "进度未知" : stage.label}{pct !== null && ` · ${pct}%`}</b>
+          <ProgressBar value={pct} indeterminate={pct === null && !stage.terminal}
+            status={stage.isError ? "error" : "active"} />
+          <span>{[progress?.target || target, taskId].filter(Boolean).join(" · ")}</span>
+          {pct !== null && <span>已确认 {progress.sent} / {progress.total} 行</span>}
         </div>
-      </div>
-
-      <div className="send-title" id="send-title">
-        {stage.title}
-        {badge && <span className="send-badge">{badge}</span>}
-      </div>
-
-      <div className="send-desc" id="send-status-desc" data-status={stage.normalized}>
-        {stage.terminal
-          ? stage.isSuccess
-            ? "本次刀路已全部下发完成"
-            : "下发已停止，请在机器旁核实实际状态"
-          : "正在与控制器通信，请勿关闭页面"}
-      </div>
-      {progress && progress.total > 0 && (
-        <div className="send-desc send-overlay-box">
-          {progress.target ? `${progress.target} · ` : ""}
-          已确认 <span className="pct">{progress.sent}</span> / {progress.total} 行
-          {" "}({Math.min(100, Math.round((progress.sent / progress.total) * 100))}%)
+        <div className="m-send-stages">
+          {steps.map(([label, Icon], i) => {
+            const failed = stage.isError && i === stage.step;
+            const Symbol = failed ? CircleAlert : Icon;
+            return <div id={`st-${i}`} key={label} data-active={stage.isSuccess || i <= stage.step}
+              data-failed={failed}><Symbol />{label}</div>;
+          })}
         </div>
-      )}
-
-      <div className="send-stage">
-        {steps.map((s, i) => {
-          const Icon = s.icon;
-          let cls = "st";
-          if (stage.isSuccess) {
-            cls += " done";
-          } else if (i < stage.step) {
-            cls += " done";
-          } else if (i === stage.step) {
-            cls += stage.terminal ? " failed" : " active";
-          }
-
-          let lineDone = false;
-          if (i < steps.length - 1) {
-            lineDone = stage.isSuccess || i < stage.step;
-          }
-
-          return (
-            <React.Fragment key={s.label}>
-              <div className={cls} id={`st-${i}`}>
-                <Icon size={14} />
-                <span>{s.label}</span>
-              </div>
-              {i < steps.length - 1 && (
-                <div
-                  className={`st-line ${lineDone ? "done" : ""}`}
-                  id={`stl-${i}`}
-                />
-              )}
-            </React.Fragment>
-          );
-        })}
-      </div>
-
-      <div className="send-overlay-row">
-        {!stage.terminal ? (
-          <button type="button" className="send-cancel" id="send-cancel" onClick={onCancel}>
-            {cancelLabel}
-          </button>
-        ) : (
-          <button type="button" className="send-cancel send-overlay-btn" onClick={onClose}>
-            关闭窗口
-          </button>
-        )}
-        {onEmergencyStop && (!stage.terminal || keepEmergencyStop) && (
-          <button
-            type="button"
-            className="ob-estop"
-            id="send-estop"
-            onClick={() => onEmergencyStop()}
-          >
-            急停 0x18
-          </button>
-        )}
-      </div>
-      {safetyNotice && <div className="send-desc" role="alert">{safetyNotice}</div>}
-      {onEmergencyStop && (!stage.terminal || keepEmergencyStop) && (
-        <div className="send-desc send-estop-note">0x18 走实时通道立即复位控制器，不代替控制器上的硬件急停按钮。</div>
-      )}
-    </div>
+        <p id="send-status-desc" data-status={stage.normalized}>
+          {unknown ? "请到机器旁核实实际状态" : stage.terminal ? stage.isSuccess ? "本次刀路已全部下发完成" : "请在机器旁核实实际状态"
+            : "正在与控制器通信，请勿关闭页面"}
+        </p>
+        {emergency && <p>右上角急停通过实时通道发送 0x18，不能替代机器上的实体急停。</p>}
+      </Sheet>
+      {estop && (typeof document !== "undefined" && document.body ? createPortal(estop, document.body) : estop)}
+    </>
   );
-  return typeof document !== "undefined" && document.body
-    ? createPortal(content, document.body)
-    : content;
 }

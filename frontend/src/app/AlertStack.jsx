@@ -1,3 +1,5 @@
+import { Button, IconButton } from "../ui/index.js";
+import "../features/run/notices.css";
 import React, { useState } from "react";
 import { AlertTriangle, CheckCircle2, ShieldAlert, X } from "lucide-react";
 import { DONE_FADE_MS, SEVERITY } from "../shared/alerts/alertsState.js";
@@ -35,7 +37,7 @@ function DoneProgress({ item }) {
   const [timing] = useState(() => alertProgressTiming(item, Date.now()));
   return (
     <span
-      className="alert-progress"
+      className="m-notice-progress" data-testid="alert-progress"
       aria-hidden="true"
       style={{
         animationDuration: `${timing.durationMs}ms`,
@@ -50,13 +52,13 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
   // 空时也渲染容器：屏幕阅读器只会播报“已存在的 live 区域里新增的内容”，容器随第一条提示一起出现会被漏读。
   // 空容器没有内容、不占位、不拦截点击（样式 pointer-events: none）。
   return (
-    <div className="alert-stack" id="alert-stack" aria-label="提示" aria-live="polite" aria-relevant="additions text">
+    <div className="m-notice-stack" id="alert-stack" aria-label="提示" aria-live="polite" aria-relevant="additions text">
       {shown.map((item) => {
         const Icon = ICONS[item.severity] || AlertTriangle;
         return (
           <div
             key={item.key}
-            className="alert-card"
+            className="m-notice-card"
             data-severity={item.severity}
             data-category={item.category}
             role={item.severity === SEVERITY.SAFETY ? "alert" : "status"}
@@ -68,34 +70,32 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
               }
             }}
           >
-            <span className="alert-icon-wrap" aria-hidden="true">
-              <Icon className="alert-icon" size={20} />
+            <span className="m-notice-icon-wrap" aria-hidden="true">
+              <Icon className="m-notice-icon" size={20} />
             </span>
-            <div className="alert-body">
-              <div className="alert-title">{item.title}</div>
-              {item.detail ? <div className="alert-detail">{item.detail}</div> : null}
+            <div className="m-notice-body">
+              <div className="m-notice-title">{item.title}</div>
+              {item.detail ? <div className="m-notice-detail">{item.detail}</div> : null}
             </div>
-            <div className="alert-actions">
+            <div className="m-notice-actions">
               {item.actionLabel && onAction ? (
-                <button
-                  type="button"
-                  className="alert-action"
+                <Button
+                  data-testid="alert-action"
                   id={item.category === "manual-air-off" ? "alert-manual-air-off-ack" : undefined}
                   onClick={() => onAction(item)}
                 >
                   {item.actionLabel}
-                </button>
+                </Button>
               ) : null}
               {!item.requireAck ? (
-                <button
-                  type="button"
-                  className="alert-close"
-                  aria-label={`关闭提示：${item.title}`}
+                <IconButton
+                  data-testid="alert-close"
+                  label={`关闭提示：${item.title}`}
                   title="关闭（焦点在这条提示里时按 Esc）"
                   onClick={() => onDismiss?.(item.key)}
                 >
                   <X size={15} aria-hidden="true" />
-                </button>
+                </IconButton>
               ) : null}
             </div>
             {item.severity === SEVERITY.DONE ? (
@@ -108,7 +108,7 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
         );
       })}
       {more > 0 ? (
-        <div className="alert-more" role="status">
+        <div className="m-notice-more" data-testid="alert-more" role="status">
           另有 {more} 条提示，处理上面的后会显示
         </div>
       ) : null}

@@ -108,6 +108,7 @@ try {
   const waitJobSeen = async (taskId) => {
     await page.clock.fastForward(1_100);
     await page.locator(`#job-progress-dock [title="任务标识：${taskId}"]`).waitFor({ timeout: 15_000 });
+    await page.locator("#job-progress-minimize").click();
     await flushUi();
   };
 
@@ -118,11 +119,11 @@ try {
   // 空的 live 区域要一直在（屏幕阅读器才会播报第一条），但没有卡片、不占位、不拦截点击
   assert.equal(await page.locator("#alert-stack").count(), 1, "提示栈容器始终存在");
   assert.equal(await page.locator("#alert-stack").getAttribute("aria-live"), "polite", "容器是 live 区域");
-  assert.equal(await page.locator("#alert-stack .alert-card").count(), 0, "没有事情时没有任何提示卡");
+  assert.equal(await page.locator("#alert-stack [data-category]").count(), 0, "没有事情时没有任何提示卡");
   assert.equal(await page.locator("#alert-stack").evaluate((el) => el.getBoundingClientRect().height), 0, "空容器不占位");
 
   const focusInsideStack = () => page.evaluate(() => Boolean(document.activeElement?.closest("#alert-stack")));
-  const approvalAlert = page.locator("#alert-stack .alert-card[data-category='approvals']");
+  const approvalAlert = page.locator("#alert-stack [data-category='approvals']");
   const writes = () =>
     posts.filter((item) => /\/approve|\/reject/.test(item.path) || ["cancel", "confirm_send", "emergency_stop", "stop"].includes(item.body?.action));
 
@@ -153,7 +154,7 @@ try {
     await page.waitForFunction(
       (expectedWidth) => {
         const topEl = document.querySelector("header.m-top");
-        const alertEl = document.querySelector("#alert-stack .alert-card");
+        const alertEl = document.querySelector("#alert-stack [data-category]");
         if (!topEl || !alertEl || window.innerWidth !== expectedWidth) return false;
         const runningAnims = alertEl
           .getAnimations()
@@ -171,7 +172,7 @@ try {
     );
     const narrowCheck = await page.evaluate(() => {
       const topEl = document.querySelector("header.m-top");
-      const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();
+      const alertRect = document.querySelector("#alert-stack [data-category]")?.getBoundingClientRect();
       const estopRect = document.getElementById("nav-estop")?.getBoundingClientRect();
       const topRect = topEl?.getBoundingClientRect();
       const overlap =
@@ -208,7 +209,7 @@ try {
   // 2. 粘住：远超淡出时间也还在；点「去批准」只是把审批卡叫回来，不批准、不拒绝
   await advanceClock(9_500);
   assert.equal(await approvalAlert.count(), 1, "需要处理的提示不会自己消失");
-  await approvalAlert.locator("button.alert-action").filter({ hasText: "去批准" }).click();
+  await approvalAlert.locator("button[data-testid=alert-action]").filter({ hasText: "去批准" }).click();
   await page.locator("#approval-card").waitFor({ timeout: 5_000 });
   assert.equal(await approvalAlert.count(), 0, "审批卡再次打开后提示收起");
   assert.deepEqual(writes(), [], "点提示不发批准 / 拒绝 / 取消等写请求");
@@ -232,7 +233,7 @@ try {
   await page.locator("#approval-card").waitFor({ timeout: 4_000 });
   await page.locator("#approval-later").click();
   await page.locator("#approval-card").waitFor({ state: "detached", timeout: 5_000 });
-  await page.waitForFunction(() => document.querySelector("#alert-stack .alert-card[data-category='approvals']")?.textContent?.includes("2 个请求"), null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector("#alert-stack [data-category='approvals']")?.textContent?.includes("2 个请求"), null, { timeout: 10_000 });
   await page.evaluate(() => window.__emitTauri("moss:notification-click", { category: "approvals" }));
   await page.locator("#approval-card").waitFor({ timeout: 5_000 });
   assert.deepEqual(writes(), [], "点系统通知同样只导航");
@@ -253,12 +254,12 @@ try {
   state.jobs = [];
   state.workflowStatus["wf-1"] = "completed";
   await page.clock.fastForward(1_100);
-  const doneAlert = page.locator("#alert-stack .alert-card[data-category='job-done']");
+  const doneAlert = page.locator("#alert-stack [data-category='job-done']");
   await doneAlert.waitFor({ timeout: 15_000 });
   assert.equal(await doneAlert.getAttribute("data-severity"), "done");
   assert.match(await doneAlert.innerText(), /雕刻已完成/);
   assert.equal(
-    await doneAlert.locator(".alert-progress").evaluate((el) => getComputedStyle(el).animationPlayState),
+    await doneAlert.locator("[data-testid=alert-progress]").evaluate((el) => getComputedStyle(el).animationPlayState),
     "running",
     "窗口可见时完成进度条正常播放",
   );
@@ -268,7 +269,7 @@ try {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  const pausedProgress = await doneAlert.locator(".alert-progress").evaluate((el) => {
+  const pausedProgress = await doneAlert.locator("[data-testid=alert-progress]").evaluate((el) => {
     const cs = getComputedStyle(el);
     return { playState: cs.animationPlayState, delaySec: parseFloat(cs.animationDelay) };
   });
@@ -282,7 +283,7 @@ try {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  const resumedProgress = await doneAlert.locator(".alert-progress").evaluate((el) => {
+  const resumedProgress = await doneAlert.locator("[data-testid=alert-progress]").evaluate((el) => {
     const cs = getComputedStyle(el);
     return { playState: cs.animationPlayState, delaySec: parseFloat(cs.animationDelay) };
   });
@@ -302,9 +303,9 @@ try {
   await waitUntil(() => stopTargetsHits > stopHitsBeforeFadeCheck && systemInfoHits > sysHitsBeforeFadeCheck);
   await flushUi();
   await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(await page.locator("#alert-stack .alert-card[data-category='job-done']").count(), 0, "淡出后不会再弹");
+  assert.equal(await page.locator("#alert-stack [data-category='job-done']").count(), 0, "淡出后不会再弹");
 
-  // 5b. 排在前 4 条粘性提示后（折叠在 .alert-more 中）延迟挂载的完成提示：露出时进度条按 expiresAt 剩余时间负延迟对齐，不重算满 8 秒
+  // 5b. 排在前 4 条粘性提示后（折叠在 [data-testid=alert-more] 中）延迟挂载的完成提示：露出时进度条按 expiresAt 剩余时间负延迟对齐，不重算满 8 秒
   state.jobs = [
     { job_id: "u-1", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
     { job_id: "u-2", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
@@ -313,19 +314,19 @@ try {
     { job_id: "job-late", workflow_id: "wf-late", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 80, total_lines: 100, elapsed_ms: 10_000 },
   ];
   await page.clock.fastForward(1_100);
-  await page.waitForFunction(() => document.querySelectorAll("#alert-stack .alert-card").length === 4, null, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll("#alert-stack [data-category]").length === 4, null, { timeout: 15_000 });
   await page.locator('#job-progress-dock [title="任务标识：wf-late"]').waitFor({ timeout: 5_000 });
   await flushUi();
   state.workflowStatus["wf-late"] = "completed";
   state.jobs = state.jobs.filter((j) => j.job_id !== "job-late");
   await page.clock.fastForward(1_100);
-  await page.locator("#alert-stack .alert-more").waitFor({ timeout: 15_000 });
+  await page.locator("#alert-stack [data-testid=alert-more]").waitFor({ timeout: 15_000 });
   assert.equal(await doneAlert.count(), 0, "前 4 条满额时完成提示暂在折叠区尚未挂载");
   await page.clock.fastForward(2_200);
   state.jobs = [];
   await page.clock.fastForward(1_100);
   await doneAlert.waitFor({ timeout: 10_000 });
-  const lateMountDelaySec = await doneAlert.locator(".alert-progress").evaluate((el) => parseFloat(getComputedStyle(el).animationDelay));
+  const lateMountDelaySec = await doneAlert.locator("[data-testid=alert-progress]").evaluate((el) => parseFloat(getComputedStyle(el).animationDelay));
   assert.ok(
     lateMountDelaySec <= -1.8 && lateMountDelaySec >= -6.5,
     `延迟挂载的完成提示进度条应跳过已等待秒数（animationDelay=${lateMountDelaySec}s）`,
@@ -356,12 +357,12 @@ try {
   state.jobs = [];
   state.workflowStatus["wf-2"] = "failed";
   await page.clock.fastForward(1_100);
-  const abnormal = page.locator("#alert-stack .alert-card[data-category='job-abnormal']");
+  const abnormal = page.locator("#alert-stack [data-category='job-abnormal']");
   await abnormal.waitFor({ timeout: 15_000 });
   assert.equal(await abnormal.getAttribute("data-severity"), "safety");
   assert.equal(await abnormal.getAttribute("role"), "alert");
   assert.equal(await focusInsideStack(), false);
-  await abnormal.locator("button.alert-action").focus();
+  await abnormal.locator("button[data-testid=alert-action]").focus();
   await page.keyboard.press("Escape");
   await abnormal.waitFor({ state: "detached", timeout: 5_000 });
   const stopHitsBeforeEscCheck = stopTargetsHits;
@@ -370,7 +371,7 @@ try {
   await waitUntil(() => stopTargetsHits > stopHitsBeforeEscCheck && systemInfoHits > sysHitsBeforeEscCheck);
   await flushUi();
   await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(await page.locator("#alert-stack .alert-card[data-category='job-abnormal']").count(), 0, "关掉的提示不会因下一次轮询又弹出");
+  assert.equal(await page.locator("#alert-stack [data-category='job-abnormal']").count(), 0, "关掉的提示不会因下一次轮询又弹出");
   assert.deepEqual(writes(), [], "整个过程没有任何写请求");
 
   // 6b. 真实取消流程：后端把取消 / 失败任务以同一 id 移入 unknown 列表（不带 workflow_id），
@@ -400,7 +401,7 @@ try {
     return el.scrollTop;
   });
   assert.ok(scrolled > 0, "点击前主区已滚离顶部");
-  await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
+  await abnormal.locator("button[data-testid=alert-action]").filter({ hasText: "去查看" }).click();
   await page.waitForFunction(() => document.querySelector(".m-main").scrollTop === 0, null, { timeout: 5_000 });
   await page.evaluate(() => document.getElementById("alerts-scroll-spacer")?.remove());
   await flushUi();
@@ -409,11 +410,11 @@ try {
   state.workflowStatus["wf-3"] = "cancelled";
   await page.clock.fastForward(1_600);
   await page.waitForFunction(
-    () => document.querySelector("#alert-stack .alert-card[data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
+    () => document.querySelector("#alert-stack [data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
     null,
     { timeout: 15_000 },
   );
-  await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
+  await abnormal.locator("button[data-testid=alert-action]").filter({ hasText: "去查看" }).click();
   const stopHitsBeforeCancelCheck = stopTargetsHits;
   const sysHitsBeforeCancelCheck = systemInfoHits;
   await advanceClock(3_200);
@@ -446,7 +447,7 @@ try {
   state.jobs = [];
   await page.clock.fastForward(1_100);
   await doneAlert.waitFor({ timeout: 15_000 });
-  await doneAlert.locator("button.alert-close").click();
+  await doneAlert.locator("button[data-testid=alert-close]").click();
   await doneAlert.waitFor({ state: "detached", timeout: 5_000 });
 
   await page.evaluate(() => {
@@ -467,9 +468,9 @@ try {
       }),
     );
   });
-  const prepFailedAlert = page.locator("#alert-stack .alert-card[data-category='prep-failed']");
+  const prepFailedAlert = page.locator("#alert-stack [data-category='prep-failed']");
   await prepFailedAlert.waitFor({ timeout: 5_000 });
-  await prepFailedAlert.locator("button.alert-action").filter({ hasText: "去语音中心" }).click();
+  await prepFailedAlert.locator("button[data-testid=alert-action]").filter({ hasText: "去语音中心" }).click();
   await prepFailedAlert.waitFor({ state: "detached", timeout: 5_000 });
   await page.locator("nav.m-ftabs button", { hasText: "首页" }).click();
   assert.deepEqual(writes(), [], "点击去语音中心收起失败通知后同样零写请求");

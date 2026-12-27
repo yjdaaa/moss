@@ -75,9 +75,9 @@ export function RunJob({ view, index, work, state, compact, shortId, send, dryRu
     activeJobs: [view], currentWorkflow: view, requireWorkflowMatch: true,
   });
   const override = useLiveOverride({
-    explicitTarget: target, sendProgress: progress, overlayStatus: "running", onLog: emitDeviceLog,
+    explicitTarget: target, sendProgress: progress, overlayStatus: stale || !view.canCancel ? "pending" : "running", onLog: emitDeviceLog,
   });
-  const allowTune = !stale && !framing && override.canOverride && Boolean(view.mode || progress?.mode);
+  const allowTune = !stale && !framing && override.canOverride && Boolean(view.mode);
   const twin = onTwin && workflowId && !framing
     ? () => onTwin(work?.workflow || { workflow_id: workflowId, status: "sending" }) : null;
   const name = framing ? view.phaseText : work?.name || (workflowId ? shortId : "设备操作");

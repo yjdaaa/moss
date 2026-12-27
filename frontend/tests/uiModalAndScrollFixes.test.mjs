@@ -93,6 +93,23 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
     "app/VoiceDeviceAllowModal.jsx",
   ]) {
     const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    if (["app/ApprovalCenter.jsx", "app/AiPreviewCenter.jsx"].includes(rel)) {
+      assert.match(src, /<Sheet open/);
+      assert.match(src, /preserveInputFocus/);
+      assert.match(src, /onClose=.*canClose=\{!busy\}/);
+      const sheet = fs.readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
+      const stack = fs.readFileSync(path.join(SRC_DIR, "ui/modalStack.js"), "utf8");
+      assert.match(sheet, /createPortal\(content, document.body\)/);
+      assert.match(sheet, /isEscapeKeyEvent\(event\)/);
+      assert.match(stack, /event.key === "Escape"/);
+      assert.match(stack, /!event.isComposing/);
+      assert.match(sheet, /isTopmostModalBackdrop\(backdropRef.current\)/);
+      assert.match(sheet, /e.button === 0 && e.target === e.currentTarget/);
+      assert.match(sheet, /startedOnBackdrop && endedOnBackdrop && canClose/);
+      assert.match(sheet, /endedOnBackdrop: e.target === e.currentTarget/);
+      assert.match(sheet, /aria-modal="true"/);
+      continue;
+    }
     assert.match(src, /createPortal\(content,\s*document\.body\)/, `${rel} 须通过 createPortal 挂载到 document.body，逃逸 .main-content-viewport 层叠上下文`);
     assert.match(src, /e\.key === "Escape"/, `${rel} 须支持 Escape 键关闭`);
     assert.match(src, /e\.isComposing/, `${rel} 须忽略中文输入法组合态按键`);
@@ -562,4 +579,12 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
   assert.match(tracesSrc, /<label className="voice-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的 .voice-check 中");
   assert.match(tracesSrc, /className="voice-debug-text"/, "对话正文须包裹 .voice-debug-text 防长文折行错位");
   assert.match(tracesSrc, /voice-tag/, "对话记录标题栏胶囊须使用统一高度 .voice-tag");
+});
+
+test("C-4 审批卡层级始终高于 AI 预览", () => {
+  const approvalSrc = fs.readFileSync(path.join(SRC_DIR, "app/ApprovalCenter.jsx"), "utf8");
+  assert.match(approvalSrc, /layer="approval"/);
+  assert.match(fs.readFileSync(path.join(SRC_DIR, "app/AiPreviewCenter.jsx"), "utf8"), /layer="preview"/);
+  const tokens = fs.readFileSync(path.join(SRC_DIR, "ui/tokens.css"), "utf8");
+  assert.ok(Number(tokens.match(/--m-z-approval: (\d+)/)[1]) > Number(tokens.match(/--m-z-preview: (\d+)/)[1]));
 });

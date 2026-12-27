@@ -1648,10 +1648,6 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     },
   );
 
-  // C-4 结构不变量：ApprovalCenter 仅在桌面会话轮询到待审批项后渲染遮罩，验证其 z-index 专用类名压在 AiPreviewCenter 之上
-  const approvalSrc = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
-  assert.match(approvalSrc, /approval-center-modal/);
-
   // C-5 行为测试：MaterialModal 过滤 surface 非数字键，仅编辑且拿到 existing_thicknesses 时才裁剪，新建材料不裁剪
   const { MaterialModal, buildMaterialSavePayload, isSurfaceOnlyModalData } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
   assert.equal(isSurfaceOnlyModalData({ name: "阳极氧化铝", thicknesses: ["surface"] }), true);

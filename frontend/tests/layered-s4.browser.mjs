@@ -484,10 +484,10 @@ try {
   assert.match(approvalLayersText, /图片雕刻.*光栅扫描.*气泵 关/s);
   assert.match(approvalLayersText, /矢量雕刻.*矢量轮廓.*气泵 开\(M7\)/s);
   assert.match(approvalLayersText, /切割.*切穿.*轮廓切割.*气泵 开\(M8\)/s);
-  assert.equal(await page.locator("#approval-layers .layer-summary-row.is-cut").count(), 1);
+  assert.equal(await page.locator("#approval-layers [data-cut=true]").count(), 1);
   assert.equal(
-    await approvalCard.locator(".approval-preview.is-invert").count(),
-    0,
+    await approvalCard.getByTestId("approval-picture").getAttribute("data-invert"),
+    "false",
     "审批卡多图层合成预览不得反色",
   );
   await page.locator("#approval-later").click();
@@ -557,13 +557,13 @@ try {
     },
   ];
   const dockAirAlert = page.locator("#job-air-off-alert-0");
-  const topAirAlert = page.locator("#alert-stack .alert-card[data-category='manual-air-off']");
+  const topAirAlert = page.locator("#alert-stack [data-category='manual-air-off']");
   await dockAirAlert.waitFor({ state: "visible", timeout: 8_000 });
   await topAirAlert.waitFor({ state: "visible", timeout: 8_000 });
   assert.match(await dockAirAlert.innerText(), /请手动关闭气泵/);
   assert.match(await dockAirAlert.innerText(), /软件无法确保已发送 M9 关闭气泵/);
   assert.equal(await topAirAlert.getAttribute("data-severity"), "action");
-  assert.equal(await topAirAlert.locator(".alert-close").count(), 0, "手动关气泵提醒在确认前不提供跳过关闭按钮");
+  assert.equal(await topAirAlert.locator("[data-testid=alert-close]").count(), 0, "手动关气泵提醒在确认前不提供跳过关闭按钮");
 
   // 等待并按 Escape：提示不自动消失
   await page.keyboard.press("Escape");

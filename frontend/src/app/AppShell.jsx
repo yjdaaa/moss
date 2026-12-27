@@ -777,7 +777,7 @@ export function AppShell() {
         />
         <DialogEstop />
 
-        <VoiceActivityDock
+        <VoiceActivityDock run={run}
           voiceEnabled={voiceEnabled}
           voiceStatus={voiceStatus}
           jobs={activeJobs}

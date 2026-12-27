@@ -82,11 +82,14 @@ try {
   await page.locator("#voice-dock-job-text").filter({ hasText: "雕刻 37% · 正在发送 G-code" }).waitFor({ timeout: 10_000 });
   assert.ok(!(await page.locator("body").innerText()).includes(secretTranscript), "不得显示识别原文或回复");
 
-  // 2. 与雕刻任务浮层上下排开、不重叠
-  await page.locator("#job-progress-dock").waitFor({ timeout: 10_000 });
+  // 2. 任务收起后保留顶栏入口，小智活动条不遮挡入口，也能重新打开任务
+  await page.locator("#job-progress-minimize").click();
+  await page.locator("#job-progress-dock").waitFor({ state: "detached" });
   const voiceBox = await dock.boundingBox();
-  const jobBox = await page.locator("#job-progress-dock").boundingBox();
-  assert.ok(voiceBox.y + voiceBox.height <= jobBox.y + 0.5, `小窗应在任务浮层上方：${JSON.stringify({ voiceBox, jobBox })}`);
+  const jobBox = await page.locator("#nav-hardware-status").boundingBox();
+  assert.ok(jobBox.y + jobBox.height <= voiceBox.y + 0.5);
+  await page.locator("#voice-dock-job").click();
+  await page.locator("#job-progress-minimize").click();
 
   // 3. 收成小胶囊，折叠状态记在本机，刷新后仍是胶囊
   await page.locator("#voice-dock-collapse").click();

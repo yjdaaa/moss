@@ -281,7 +281,7 @@ function BannerItem({
         </div>
         <div className="m-banner-body">
           <b className="m-banner-title">{banner.title}</b>
-          <small className="m-banner-sub">{banner.detail} 要续刻，材料别挪动。</small>
+          <small className="m-banner-sub">{banner.detail}</small>
           <div className="m-banner-btns">
             <Button
               size="sm"

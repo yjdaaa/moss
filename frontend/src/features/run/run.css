@@ -95,5 +95,5 @@ html.is-phone .m-run .m-sheet-body { padding: 0; }
 html.is-phone .m-run-list { padding: 4px 14px 12px; }
 html.is-phone .m-run :is(button,.m-btn), html.is-phone .m-run-quick { min-height: 44px; min-width: 44px; }
 html.is-phone .m-run .m-run-estops .m-btn { flex: 1 1 135px; padding: 4px; font-size: var(--m-fs-13); }
-html.is-phone-landscape .m-run-picture { display: none; }
+html.is-phone-landscape .m-run-picture { flex-basis: 110px; min-height: 110px; }
 html.is-phone-landscape .m-run .m-sf { padding: 4px 14px; }
