@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check as CheckIcon, Eye, EyeOff, Loader2, Minus, Plus, Search, X } from "lucide-react";
+import { useStepperHold } from "../useStepperHold.js";
 
 const cx = (...parts) => parts.filter(Boolean).join(" ");
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -33,6 +34,51 @@ export function stepStepperValue(current, direction, { min = -Infinity, max = In
   const base = Number.isFinite(current) ? current : 0;
   const next = roundToStep(base + direction * step, step);
   return Math.min(max, Math.max(min, next));
+}
+
+function estimateDisplayWeight(text) {
+  let weight = 0;
+  for (const ch of String(text)) {
+    if (ch === "." || ch === "," || ch === ":" || ch === " ") weight += 0.55;
+    else if (ch.charCodeAt(0) > 0x2e7f) weight += 1.9;
+    else weight += 1;
+  }
+  return weight;
+}
+
+/** 步进器纯函数：按 [min, max] 与 step 推算最长可能展示文本，用于预留固定宽度避免长按时按钮左右晃动。 */
+export function stepperLongestDisplayText({
+  value,
+  min = -Infinity,
+  max = Infinity,
+  step = 1,
+  unit = "",
+  formatValue = null,
+} = {}) {
+  const format = (v) => (formatValue ? formatValue(v) : unit ? `${v} ${unit}` : String(v));
+  // 边界候选排在 value 之前，保证只要数值在 [min, max] 内变化，占位文本始终稳定不变
+  const candidates = [];
+  const decimals = stepDecimals(step);
+  if (Number.isFinite(max)) {
+    candidates.push(max);
+    if (decimals > 0) candidates.push(stepStepperValue(max, -1, { min, max, step }));
+  }
+  if (Number.isFinite(min)) {
+    candidates.push(min);
+    if (decimals > 0) candidates.push(stepStepperValue(min, 1, { min, max, step }));
+  }
+  if (Number.isFinite(value)) candidates.push(value);
+  let best = candidates.length > 0 ? format(candidates[0]) : format(value);
+  let bestWeight = estimateDisplayWeight(best);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const text = format(candidates[i]);
+    const weight = estimateDisplayWeight(text);
+    if (weight > bestWeight) {
+      best = text;
+      bestWeight = weight;
+    }
+  }
+  return best;
 }
 
 /** 分段选择器键盘导航纯函数：跳过禁用项，支持左右/上下/Home/End 循环。 */
@@ -167,6 +213,16 @@ export function Stepper({
   const atMin = disabled || value <= min;
   const atMax = disabled || value >= max;
   const displayText = formatValue ? formatValue(value) : unit ? `${value} ${unit}` : String(value);
+  const sizerText = stepperLongestDisplayText({ value, min, max, step, unit, formatValue });
+  const { bindButton } = useStepperHold({
+    value,
+    min,
+    max,
+    step,
+    disabled,
+    onChange,
+    stepValue: stepStepperValue,
+  });
 
   const enterEdit = () => {
     if (disabled) return;
@@ -193,62 +249,67 @@ export function Stepper({
         className="m-stepper-btn"
         aria-label={label ? `${label}：${decrementLabel}` : decrementLabel}
         disabled={atMin}
-        onClick={() => onChange?.(stepStepperValue(value, -1, { min, max, step }))}
+        {...bindButton(-1)}
       >
         <Minus aria-hidden="true" />
       </button>
-      {editing ? (
-        <input
-          ref={inputRef}
-          type="text"
-          inputMode="decimal"
-          aria-label={label ? `${label}数值` : "直接输入数值"}
-          className="m-stepper-input m-num"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => commitDraft(false)}
-          onKeyDown={(e) => {
-            if (e.isComposing || e.keyCode === 229) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.stopPropagation();
-              commitDraft(true);
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              cancelEdit();
-            }
-          }}
-        />
-      ) : (
-        <button
-          ref={valBtnRef}
-          type="button"
-          disabled={disabled}
-          className="m-stepper-val m-num"
-          aria-label={label ? `${label} ${displayText}，点击可直接输入` : `${displayText}，点击可直接输入`}
-          title="点击直接输入数字"
-          onClick={enterEdit}
-          onKeyDown={(e) => {
-            if (disabled) return;
-            if (e.key === "ArrowUp") {
-              e.preventDefault();
-              if (!atMax) onChange?.(stepStepperValue(value, 1, { min, max, step }));
-            } else if (e.key === "ArrowDown") {
-              e.preventDefault();
-              if (!atMin) onChange?.(stepStepperValue(value, -1, { min, max, step }));
-            }
-          }}
-        >
-          {displayText}
-        </button>
-      )}
+      <span className="m-stepper-mid">
+        <span className="m-stepper-sizer m-num" aria-hidden="true">
+          {sizerText}
+        </span>
+        {editing ? (
+          <input
+            ref={inputRef}
+            type="text"
+            inputMode="decimal"
+            aria-label={label ? `${label}数值` : "直接输入数值"}
+            className="m-stepper-input m-num"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => commitDraft(false)}
+            onKeyDown={(e) => {
+              if (e.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                commitDraft(true);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelEdit();
+              }
+            }}
+          />
+        ) : (
+          <button
+            ref={valBtnRef}
+            type="button"
+            disabled={disabled}
+            className="m-stepper-val m-num"
+            aria-label={label ? `${label} ${displayText}，点击可直接输入` : `${displayText}，点击可直接输入`}
+            title="点击直接输入数字"
+            onClick={enterEdit}
+            onKeyDown={(e) => {
+              if (disabled) return;
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                if (!atMax) onChange?.(stepStepperValue(value, 1, { min, max, step }));
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                if (!atMin) onChange?.(stepStepperValue(value, -1, { min, max, step }));
+              }
+            }}
+          >
+            {displayText}
+          </button>
+        )}
+      </span>
       <button
         type="button"
         className="m-stepper-btn"
         aria-label={label ? `${label}：${incrementLabel}` : incrementLabel}
         disabled={atMax}
-        onClick={() => onChange?.(stepStepperValue(value, 1, { min, max, step }))}
+        {...bindButton(1)}
       >
         <Plus aria-hidden="true" />
       </button>
@@ -388,6 +449,7 @@ export const Field = React.forwardRef(function Field(
             aria-invalid={error ? true : undefined}
             aria-busy={busy || undefined}
             aria-describedby={describedBy}
+            data-secret-input={isPassword ? "true" : undefined}
             onChange={(e) => onChange?.(e.target.value, e)}
             className={cx("m-field-input", type === "number" && "m-num", inputClassName)}
             {...rest}

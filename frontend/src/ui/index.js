@@ -22,7 +22,15 @@ export {
   clampStepperValue,
   nextSegmentedIndex,
   stepStepperValue,
+  stepperLongestDisplayText,
 } from "./controls/Inputs.jsx";
+export {
+  ROLLING_NUMBER_DURATION_MS,
+  SPRING_PRESETS,
+  createSpring,
+  prefersReducedMotion,
+  stepSpring,
+} from "./spring.js";
 export {
   Chip,
   Disclosure,
