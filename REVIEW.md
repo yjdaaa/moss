@@ -22,7 +22,7 @@
 
 改动命中以下路径时，先对照 [`docs/developer/safety.md`](docs/developer/safety.md) 逐条核验状态机、并发与安全边界：
 
-- `crates/laser-device/`、`crates/laser-api/`（发送门禁 / 审批 / CORS / `camera/` / `ai_providers.rs` / `draw_ai_cloud/`）、`crates/laser-host/`
+- `crates/laser-device/`、`crates/laser-api/`（发送门禁 / 审批 / CORS / `camera/` / `ai_providers.rs` / `draw_ai_cloud/`）、`crates/moss-lan-camera/`（地址白名单、凭据传输、取流与测试特性隔离）、`crates/laser-host/`
 - `crates/moss-ai-protocol/`、`crates/laser-runtime/src/provider_registry/`
 - `crates/moss-voice-server/`、`crates/moss-voice-providers/`、`crates/moss-voice-host/src/builtin/{registry_bridge,vision}.rs`、`crates/moss-mcp-client/`、`apps/desktop/src-tauri/`
 

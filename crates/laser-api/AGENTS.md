@@ -7,7 +7,8 @@
 - HTTP/SSE 服务、路由与来源校验：`src/server.rs`、`src/routes.rs`、`src/routes/`、`src/http.rs`、`src/access.rs`、`src/auth.rs`
 - 激光发送、急停与运动控制：`src/send/`（`send/launch.rs::launch_send_job_for`、`send/outcome.rs::save_sending_record`）、`src/estop.rs`（`machines_to_stop`）、`src/jobs/`（`launch_estop_epoch`、`launching_workflows`）、`src/safe_action/`（`safe_action.rs`、`framing.rs`、`short_job.rs`）、`src/registration.rs`、`src/bench_run.rs`
 - 审批与严格模式：`src/approval.rs`、`src/approval/strict.rs`（`require_r3_authority`、`require_desktop_when_strict`）
-- 业务子域：`src/workflow/`、`src/generation/`、`src/material_lab/`、`src/materials.rs`、`src/draw_ai.rs`、`src/draw_ai_cloud.rs`、`src/ai_providers/`、`src/camera/`、`src/guardian.rs`、`src/process_trace.rs`
+- 业务子域：`src/workflow/`、`src/generation/`、`src/material_lab/`、`src/materials.rs`、`src/draw_ai.rs`、`src/draw_ai_cloud.rs`、`src/ai_providers/`、`src/guardian.rs`、`src/process_trace.rs`
+- 局域网 MJPEG 设置、密钥、权限和浏览器写流见 `src/camera/mod.rs`，地址校验、解析和取流见 [`moss-lan-camera`](../moss-lan-camera/AGENTS.md)。
 
 ## 2. 改前必读文档
 
