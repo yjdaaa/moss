@@ -1,0 +1,131 @@
+/* 两点对位面板（工作台更多设置与画板共用） */
+.m-reg {
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  box-shadow: var(--m-card-sh);
+  overflow: hidden;
+}
+
+.m-reg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: var(--m-h-row);
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--m-ink);
+}
+
+.m-reg-head::-webkit-details-marker {
+  display: none;
+}
+
+.m-reg-title {
+  font-size: var(--m-fs-15);
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+.m-reg-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  line-height: 1.45;
+}
+
+.m-reg-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 14px 16px;
+  border-top: 1px solid var(--m-line);
+}
+
+.m-reg-note {
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  line-height: 1.5;
+}
+
+.m-reg-anchors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.m-reg-field {
+  display: grid;
+  gap: 6px;
+  font-size: var(--m-fs-13);
+  color: var(--m-ink-2);
+}
+
+.m-reg-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  font-size: var(--m-fs-14);
+}
+
+.m-reg-custom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.m-reg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.m-reg-jog-pad {
+  display: grid;
+  grid-template-areas: ". up ." "left . right" ". down .";
+  grid-template-columns: repeat(3, 44px);
+  gap: 6px;
+}
+
+.m-reg-jog-up { grid-area: up; }
+.m-reg-jog-left { grid-area: left; }
+.m-reg-jog-right { grid-area: right; }
+.m-reg-jog-down { grid-area: down; }
+
+.m-reg-jog-pad .m-btn {
+  min-width: 44px;
+  padding: 0;
+}
+
+.m-reg-points {
+  display: grid;
+  gap: 8px;
+}
+
+.m-reg-point {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.m-reg-result {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--m-fs-13);
+  color: var(--m-muted);
+  line-height: 1.55;
+}
+
+html.is-phone .m-reg-select {
+  min-height: 44px;
+  font-size: var(--m-fs-16);
+}

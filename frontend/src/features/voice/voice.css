@@ -106,6 +106,31 @@
 .m-voice :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .m-voice .moss-eye { width: 44px; height: 44px; flex: 0 0 44px; }
 
+.m-voice-models-inner {
+  width: 100%;
+  max-width: var(--m-w-page);
+  margin: 0 auto;
+}
+.m-voice-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.m-voice .m-voice-event {
+  border-bottom: 1px solid var(--m-line);
+}
+.m-voice .m-voice-event:last-child {
+  border-bottom: 0;
+}
+.m-voice .m-voice-event-source {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--m-fill);
+  color: var(--m-ink-2);
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+}
 .m-voice .voice-event {
   background: transparent;
   border: none;

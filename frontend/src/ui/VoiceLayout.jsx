@@ -1,7 +1,10 @@
 import { requestVoiceGoto } from "../shared/lib/voiceRoutePaths.js";
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
-import { ChevronDown, Save } from "lucide-react";
+import { ChevronRight, Save } from "lucide-react";
 import { readFoldOpen, writeFoldOpen } from "../shared/lib/foldState.js";
+import { Button } from "./controls/Button.jsx";
+import { Pill } from "./controls/Display.jsx";
+import "./voice-layout.css";
 
 // 语音中心的分组与保存栏（UI-3，技术书 §9.5.1 r15）：
 // 每个分组折叠时只显示一行摘要，展开后填写；每组一个保存按钮，按钮写明保存对象；
@@ -103,16 +106,28 @@ export function VoiceGroup({
       return !current;
     });
   };
+  const sumTone = tone === "ok" || tone === "warn" || tone === "bad" ? ` is-${tone}` : "";
   return (
-    <section className={`voice-group${open ? " open" : ""}`} id={`voice-group-${id}`} aria-label={label || title}>
-      <button type="button" className="voice-group-h" onClick={toggle} aria-expanded={open}>
-        <ChevronDown size={15} className="voice-group-chevron" aria-hidden="true" />
-        <span className="voice-group-title">{title}</span>
-        {dirty && <span className="ob-pill ob-pill--warn voice-dirty">未保存</span>}
-        {summary ? <span className={`voice-group-summary${tone ? ` voice-${tone}` : ""}`}>{summary}</span> : null}
-        {!open && actionLabel ? <span className="voice-group-action" aria-hidden="true">{actionLabel}</span> : null}
+    <section
+      className={`m-vgroup${open ? " is-open" : ""}`}
+      id={`voice-group-${id}`}
+      data-voice-group={id}
+      aria-label={label || title}
+    >
+      <button
+        type="button"
+        className="m-vgroup-h"
+        data-voice-group-header="true"
+        onClick={toggle}
+        aria-expanded={open}
+      >
+        <ChevronRight className="m-vgroup-chev" aria-hidden="true" />
+        <span className="m-vgroup-title">{title}</span>
+        {dirty && <Pill tone="warn" className="m-vgroup-dirty" data-voice-dirty="true">未保存</Pill>}
+        {summary ? <span className={`m-vgroup-sum${sumTone}`} data-voice-group-summary="true">{summary}</span> : null}
+        {!open && actionLabel ? <span className="m-vgroup-action" aria-hidden="true">{actionLabel}</span> : null}
       </button>
-      <div ref={bodyRef} className="voice-group-body" hidden={!open}>
+      <div ref={bodyRef} className="m-vgroup-body" hidden={!open}>
         <VoiceSurfaceVisibleContext.Provider value={visible}>
           {/* lazy：首次展开前不挂载内容；展开过一次后收起只隐藏不卸载（借助 VoiceSurfaceVisibleContext 停轮询且保留未保存草稿） */}
           {(!lazy || everOpenedRef.current) && !(unmountOnClose && !open) && children}
@@ -130,22 +145,29 @@ export function SaveBar({ id, target, dirty, busy = false, saving = false, block
   const disabled = busy || saving || !dirty || Boolean(blocked);
   const reason = blocked || (!dirty ? "没有需要保存的修改" : "");
   return (
-    <div className="voice-savebar" data-dirty={dirty ? "true" : "false"}>
+    <div className="m-vsave" data-voice-savebar="true" data-dirty={dirty ? "true" : "false"}>
       {primaryOverride || (
-        <button type="button" className="btn btn-primary" onClick={onSave} disabled={disabled} id={id} title={reason || `保存${target}`}>
-          <Save size={13} /> {saving ? "保存中…" : saveLabel || `保存${target}`}
-        </button>
+        <Button
+          variant="pri"
+          onClick={onSave}
+          disabled={disabled}
+          id={id}
+          icon={<Save size={15} aria-hidden="true" />}
+          title={reason || `保存${target}`}
+        >
+          {saving ? "保存中…" : saveLabel || `保存${target}`}
+        </Button>
       )}
       {extra}
-      {!primaryOverride && dirty && blocked ? <span className="voice-muted">{blocked}</span> : null}
+      {!primaryOverride && dirty && blocked ? <span className="m-vsave-muted">{blocked}</span> : null}
       {result ? (
-        <span className={result.ok ? "voice-ok" : "voice-bad"} role={result.ok ? "status" : "alert"}>
+        <span className={result.ok ? "m-vsave-ok" : "m-vsave-bad"} role={result.ok ? "status" : "alert"}>
           {result.ok ? "✓ " : ""}
           {result.text}
           {result.action ? (
-            <button type="button" className="btn btn-ghost voice-inline-btn" onClick={result.action.onClick} disabled={busy}>
+            <Button variant="sec" size="sm" onClick={result.action.onClick} disabled={busy}>
               {result.action.label}
-            </button>
+            </Button>
           ) : null}
         </span>
       ) : null}

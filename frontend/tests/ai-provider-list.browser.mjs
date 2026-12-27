@@ -142,9 +142,9 @@ await withFixture("完整密钥只在点眼睛后出现，离开、替换、收�
   // 收起分组
   await eye.click();
   await cfg.locator('[data-key-value="plain"]').waitFor();
-  await group.locator("> .voice-group-h").click();
+  await group.locator("> [data-voice-group-header]").click();
   await page.waitForFunction(() => !document.querySelector('[data-key-value="plain"]'));
-  await group.locator("> .voice-group-h").click();
+  await group.locator("> [data-voice-group-header]").click();
   // 替换密钥
   await eye.click();
   await cfg.locator('[data-key-value="plain"]').waitFor();
@@ -255,7 +255,7 @@ for (const [name, viewport] of [["宽窗口", { width: 1280, height: 900 }], ["�
         assert.ok(overflow <= 0, `${slot} ${layer} 横向溢出 ${overflow}px`);
         if (shotDir) await el.screenshot({ path: path.join(shotDir, `${slot}-${layer}-${viewport.width}.png`) });
       }
-      await el.locator("> .voice-group-h").click();
+      await el.locator("> [data-voice-group-header]").click();
     }
   });
 }

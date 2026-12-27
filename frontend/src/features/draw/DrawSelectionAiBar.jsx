@@ -47,7 +47,7 @@ export function DrawSelectionAiBar({
   const layerPicker = layerAssignButtons && onAssignLayer && mode !== "none" ? (
     <select
       id="draw-ai-bar-layer"
-      className="select-input draw-ai-bar-layer-select"
+      className="m-draw-layer-select"
       value={selectedLayerKind}
       disabled={Boolean(working)}
       aria-label="将选中图形归入图层"
@@ -80,7 +80,7 @@ export function DrawSelectionAiBar({
     <div className="m-draw-float m-draw-selection" id="draw-ai-bar" role="toolbar" aria-label="选中图形快捷修改">
       {mode === "multi" ? (
         <>
-          <span className="draw-ai-bar-hint" id="draw-ai-bar-hint">请单选 1 个图形再微调</span>
+          <span className="m-draw-bar-hint" id="draw-ai-bar-hint">请单选 1 个图形再微调</span>
           {layerPicker}
         </>
       ) : null}
@@ -95,7 +95,7 @@ export function DrawSelectionAiBar({
           <Sheet open={active && editing} onClose={() => setEditing(false)} title="说一句话改它"
             size="sm" canClose={!working} className="m-draw-sheet">
           <form
-            className="draw-ai-bar-form"
+            className="m-draw-bar-form"
             onSubmit={(e) => {
               e.preventDefault();
               if (!text.trim() || working) return;

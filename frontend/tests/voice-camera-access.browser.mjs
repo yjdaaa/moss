@@ -254,7 +254,7 @@ scenario("USB：拒绝后不绑定，重插和重进页面都不再问，仍能�
   await readAgain();
   assert.equal(await dialog.count(), 0, "同一台重插不再问");
   await page.evaluate(() => window.__GOTO__("/voice"));
-  await page.locator("#voice-group-vision > .voice-group-h").click();
+  await page.locator("#voice-group-vision > [data-voice-group-header]").click();
   assert.doesNotMatch(await page.locator("#voice-vision-cameras").innerText(), /USB/, "没确认的不算小智可用");
   await page.evaluate(() => window.__GOTO__("/camera"));
   await page.locator("#camera-usb-voice-choice").waitFor();
@@ -509,7 +509,7 @@ scenario("默认项与更多选项：每次只存改动的那项，名单最后�
 scenario("语音中心只剩一行，点了去摄像头页", { cameras: { usb_enabled: true, usb_device_id: "sys-c920", usb_device_name: "Logitech C920" } }, async ({ page, shot }) => {
   await page.locator(usbSwitch).waitFor();
   await page.evaluate(() => window.__GOTO__("/voice"));
-  await page.locator("#voice-group-vision > .voice-group-h").click();
+  await page.locator("#voice-group-vision > [data-voice-group-header]").click();
   const line = page.locator("#voice-vision-cameras");
   await line.waitFor();
   assert.match(await line.innerText(), /小智可用的摄像头：.*USB/);

@@ -45,6 +45,7 @@ export function shouldCloseOnBackdropClick({ startedOnBackdrop = false, endedOnB
  */
 export function Sheet({
   open = false,
+  active = true,
   onClose = null,
   title = "",
   size = "lg",
@@ -56,6 +57,8 @@ export function Sheet({
   headerRight = undefined,
   closeLabel = "取消",
   preserveInputFocus = false,
+  backdropProps = null,
+  escapeCheck = null,
   className = "",
   bodyClassName = "",
   children = null,
@@ -67,9 +70,11 @@ export function Sheet({
   const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
   const onCloseRef = useRef(onClose);
+  const escapeCheckRef = useRef(escapeCheck);
 
   useEffect(() => {
     onCloseRef.current = onClose;
+    escapeCheckRef.current = escapeCheck;
   });
 
   useModalFocusTrap({
@@ -77,14 +82,15 @@ export function Sheet({
     dialogRef,
     // 未显式指定初始焦点控件时，聚焦面板容器（tabIndex=-1，无蓝圈），按 Tab 后进入内部控件并显示焦点圈
     initialFocusRef: initialFocusRef || dialogRef,
-    enabled: Boolean(open),
+    enabled: Boolean(open && active),
     preserveInputFocus,
   });
 
   useEffect(() => {
-    if (!open || typeof window === "undefined") return undefined;
+    if (!open || !active || typeof window === "undefined") return undefined;
     const onKeyDown = (event) => {
       if (!isEscapeKeyEvent(event)) return;
+      if (escapeCheckRef.current && !escapeCheckRef.current(event)) return;
       if (!isTopmostModalBackdrop(backdropRef.current)) return;
       if (!canClose) {
         // 忙时不可关：阻止传给下层弹窗，同时不调用 preventDefault，以便 backNavigation 准确识别为 blocked
@@ -97,7 +103,7 @@ export function Sheet({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, canClose]);
+  }, [open, active, canClose]);
 
   useEffect(() => {
     if (!open || !abandonOnEstop) return undefined;
@@ -147,7 +153,9 @@ export function Sheet({
       ref={backdropRef}
       className="m-ui m-scrim"
       data-modal-layer="sheet"
+      hidden={!active || undefined}
       style={{ zIndex }}
+      {...(backdropProps || {})}
       onMouseDown={(e) => {
         backdropPressRef.current = e.button === 0 && e.target === e.currentTarget;
       }}

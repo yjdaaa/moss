@@ -589,7 +589,7 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
 /** 展开某张卡片，返回它的分组容器。 */
 export async function openGroup(page, section) {
   const group = page.locator(`#voice-group-${section}`);
-  await group.locator("> .voice-group-h").click();
+  await group.locator("> [data-voice-group-header]").click();
   return group;
 }
 

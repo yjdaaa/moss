@@ -3690,8 +3690,8 @@ test("n191 已存云端卡片默认收起（忽略历史 localStorage 展开记�
       ),
     );
     assert.match(html, /aria-expanded="false"/, "persistFold=false 忽略历史 localStorage open 记忆");
-    assert.match(html, /class="voice-group-action"[^>]*>新增 \/ 修改</, "收起态标题右侧展示新增 / 修改入口提示");
-    assert.match(html, /class="voice-group-body" hidden=""/, "收起态隐藏内部表单且保留草稿容器");
+    assert.match(html, /class="m-vgroup-action"[^>]*>新增 \/ 修改</, "收起态标题右侧展示新增 / 修改入口提示");
+    assert.match(html, /class="m-vgroup-body" hidden=""/, "收起态隐藏内部表单且保留草稿容器");
   } finally {
     globalThis.window = prevWindow;
   }
