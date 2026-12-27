@@ -16,7 +16,7 @@
   - 浏览器测试 `tests/voice-dock.browser.mjs`，单元测试 `tests/voiceDockState.test.mjs`。
 - **雕刻路线开关“矢量 / 转图片”**（r45，2026-11-17 用户决定）：
   - 一个全局值存在后端（`GET/POST /api/engrave-route`，`settings.json` 的 `laser_engrave_route`），前端只读写它、不存本地。
-  - 组件 `shared/engrave/components/EngraveRouteSwitch.jsx`（`ob-chip` 两选一，下方 `-hint` 写“工作台、创作画板与语音共用这一个开关”），工作台 `#wb-engrave-route`（文字工具字高 / 刻法行上方）与画板「怎么刻 → 更多设置」里的“处理方式” `#draw-engrave-route`（写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
+  - 创作弹层「更多设置」（`MakeMoreSheet.jsx` 里的“线条画法”，手机只读禁用）与画板「怎么刻 → 更多设置」（`DrawCraftPanel.jsx` 里的“处理方式” `#draw-engrave-route`，写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
   - `useEngraveRoute.js` 在挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_engrave_route`（`syncEngraveRouteFromSystemInfo`）跨窗口联动，切换时立即生效并以 window 事件 `moss:engrave-route` 广播给另一页，保存失败回到原值并弹提示（403 时“连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换”）；局域网（手机）模式禁用。
   - 纯逻辑在 `engraveRoute.js`（`normalizeEngraveRoute`、`engraveRouteSaveOutcome`、`textStyleAvailable`、`effectiveTextStyle` 等，单元测试 `tests/engraveRoute.test.mjs`）。
   - 语音 / AI 生成的文字任务在后端按同一个值生成，AI 预览窗注明“雕刻路线：转图片（文字渲染成位图逐行扫描）”与后端的 `route_note`。
@@ -28,7 +28,7 @@
 - **只显示当前模式能用的选项**（r46，2026-11-17 用户决定：“就像语音中心的 moss 内置服务只显示他有的功能”）：
   - 不能用的选项不列出，而不是置灰。
   - **工作台文字**：矢量时刻法四项（轮廓描边 / 实心填充 / 排线填充 / 外框切割）；
-  - 转图片时 `#wb-text-style` 只有“实心扫描（转图片逐行扫描）”（`engraveRoute.js::textStyleAvailable`，已选的其他刻法按实心发送、原选择保留，切回矢量恢复），刻法行下方 `#wb-text-route-note` 写“转图片：文字渲染成黑白图逐行扫描；要描边、排线或外框切割请切回矢量”，下面的设置只剩扫描设置（`FillOptionsPanel` `scanOnly`：双向、扫描偏移与速度表、过扫描；不显示分组、角度、交叉排线、走刀、质量预设与“保存到材料库”）。
+  - 转图片时创作弹层文字样式固定为实心扫描（`engraveRoute.js::textStyleAvailable`，描边、排线填充与纯文字整件切穿均禁用；已选的其他刻法按实心发送、原选择保留，切回矢量恢复），「更多设置」下的设置只剩扫描设置（`FillFields` `scanOnly`：双向、扫描偏移与速度表、过扫描；不显示分组、角度、交叉排线、走刀、精细程度与“保存到材料库”）。
   - 文字请求不带 `engrave_route`（始终跟开关），开关值计入预览签名；结果的 `route_note` 显示在监控卡 `#wb-route-note`。
   - **工作台照片**：图片工具下方显示同一份扫描设置 `#wb-img-fill-options`（`scanOnly`），上传图片时作为 `fill_options` 发送（`fillOptions.js::rasterScanPayload`，计入图片预览签名 `rasterScanSignature`）。
 - **画板刻法**（r45 去掉“生成策略”里的矢量，r46 统一成“刻法”并按路线只列能用的；r63 补齐位图/表面材料与光栅细项门禁）：
@@ -82,7 +82,7 @@
   - 请求回来后按 id 重新校验元素未删未改，只是挪了位置就跟着新位置走；裁剪或翻转过的图片只允许加外框；云端重绘结果按宽高比放进原包围盒居中原位替换，状态文案明示“已走云端语义重绘”，元素 `customData.moss_ai.preset` 记下预设，进原生撤销与「撤回本次修改」。
   - 「AI 生图」弹窗选「黑白线稿」时多一个 `#draw-ai-centerline`“转成单线矢量”，勾选后请求带 `centerline: true`，结果作为矢量落矢量雕刻层。
 - **填充与走刀设置**（2026-11-16，对齐 LightBurn，融合技术书 r34）：
-  - 组件 `FillOptionsPanel`（默认折叠，摘要一行），工作台“矢量文字”（`#wb-fill-options`；只描轮廓 / 外框切割时只显示走刀两项）与画板 `vector` 模式（`#draw-fill-options`）共用。
+  - 组件 `shared/engrave/components/FillFields.jsx`（默认收在 `Disclosure` 折叠行，摘要一行，`keepMounted` 保留未提交输入），创作弹层「更多设置」（`MakeMoreSheet.jsx`；只描轮廓 / 纯文字切穿时只显示对应项）与画板 `vector` 模式（`DrawCraftPanel.jsx`）共用。
   - 字段：填充分组（`-fill-grouping`：一次填完 `all` / 自动选最快 `auto` / 沿轮廓填 `contour` / 逐块填充 `individual`，2026-12-25 加中间两项）、扫描角度（`-fill-angle`）、双向扫描偏移（`-fill-offset`）、双向扫描、交叉排线、过扫描按速度自动（开时填机器加速度 `-fill-accel`，留空按 1000；关时填过扫描距离 `-fill-overscan`）、起刀点放尖角（`-path-corners`）、重复线只刻一遍（`-path-overlaps`）。
   - 设置存 `localStorage` 的 `moss.fillSettings.v1`（两处共用，存储不可用时用默认值），提交时由 `fillOptions.js::fillSettingsPayload` 转成 `fill_options` / `path_options`，填错时弹窗不提交；任何一项改动计入预览签名（工作台 `workbenchInputSignature.fillSignature`、画板 `drawGenerationSignature` 的 `fill`），旧预览立即过期。
   - 预览成功后显示实际设置（工作台 `#wb-fill-note`，画板写进状态栏），如“一次填完，双向，过扫描 1.3 mm（按速度自动）；去掉 2 条重复线”。
@@ -96,9 +96,9 @@
   - 预览后 `#wb-fill-note` 追加实际切割结果（`fillOptions.js::cutResultNote`，如“切缝外扩 0.10 mm，桥位 4 个，引线 2 条”与后端提示）。画板只生成雕刻任务，不显示切割设置。
   - 单元测试 `tests/fillOptions.test.mjs`、`tests/fillOptionsPanel.test.mjs`。
 - **质量预设“快速 / 均衡 / 精细”**（2026-11-16 用户决定，融合技术书 r41）：
-  - 组件 `shared/engrave/components/QualityPresetBar.jsx`（复用 `ob-chip`），预设定义与识别在 `qualityPresets.js`（单元测试 `tests/qualityPresets.test.mjs`）。
-  - 预设只把高级字段填成固定值，不另存状态：当前字段与哪个预设一致就高亮哪个，改了预设字段就多显示“自定义”；“均衡”等于原默认值，不点预设时请求与以前完全相同。
-  - ① 填充：`FillOptionsPanel` 有扫描填充时先显示 `#<前缀>-fill-preset`（工作台 `wb`、画板 `draw`），原折叠框标题改为“高级设置 · 填充与走刀设置”；快速 = 自动选最快 + 双向（2026-12-25 起，原为逐块填充；本机存着旧“快速”的由 `readFillSettings` 换成自动选最快，写回时带 `fastIsAuto` 标记，之后手动选的逐块填充不再改，材料库里存的不动），均衡 = 一次填完 + 双向，精细 = 一次填完 + 单向 + 交叉排线；
+  - 预设定义与识别在 `shared/materials/qualityPresets.js`（单元测试 `tests/qualityPresets.test.mjs`），创作弹层（`MakeSheet.jsx`）与画板（`DrawCraftPanel.jsx`）统一用 `Segmented` 渲染「精细程度」行。
+  - 预设只把高级字段填成固定值，不另存状态：当前字段与哪个预设一致就高亮哪个，改了预设字段就取消三档选中并在副标题标明自定义；“均衡”等于原默认值，不点预设时请求与以前完全相同。
+  - ① 填充：创作弹层（矢量填实）与画板（`#draw-fill-preset`）有扫描填充时显示「精细程度」，细项收在折叠行；快速 = 自动选最快 + 双向（2026-12-25 起，原为逐块填充；本机存着旧“快速”的由 `readFillSettings` 换成自动选最快，写回时带 `fastIsAuto` 标记，之后手动选的逐块填充不再改，材料库里存的不动），均衡 = 一次填完 + 双向，精细 = 一次填完 + 单向 + 交叉排线；
   - 过扫描、角度、扫描偏移 / 偏移表、机器加速度、走刀两项与切割设置不受预设影响（2026-11-17 技术书 r43：材料库 / 标定向导给的固定过扫描点预设后保留）。只描轮廓 / 外框切割不显示预设。
   - ② 图片：工作台 `#wb-image-preset` 在成品宽高之前，转换方式、行间距倍数（`#wb-image-interval-scale`，0.5～3，留空 = 1）、网点 / 灰度项、点宽补偿、反相、直通收进默认折叠的 `#wb-image-advanced`（摘要 `imageAdvancedSummary`）；快速 = 自动识别 + 行间距 ×1.5，均衡 = 自动识别 + ×1，精细 = Jarvis + ×0.8。
   - 倍数 ≠ 1 且未开直通时提交 `line_interval_scale`，计入预览签名（留空与 1 视为相同）。
@@ -117,8 +117,8 @@
 - **“跟机器走”的设置统一存后端与一次性迁移**（r78，2026-11-28 用户决定，`src/shared/device/machineProfileSync.js`，单元测试 `tests/machineProfileSync.test.mjs`）：
   - 以下四项均以运行目录 `settings.json` 为唯一权威源，由 `main.jsx` 轮询 `GET /api/system/info` 同步到内存态并经 `POST /api/settings` 写入（复用操作者设置门禁，桌面主窗口可写、局域网只读客户端只读不可写，写入失败自动回滚并弹窗提示）：
   - ① 按连接目标 `target_key` 分桶的**手填行程**（`TwinPage` 预设/输入框/恢复固件值与 `DrawPage` 恢复固件值均调用 `saveManualWorkspaceLimits` / `resetManualWorkspaceLimits`，只读客户端禁用对应按钮与输入；`TwinPage` 手填 X/Y 行程连续输入合并防抖提交，小于 20 mm 或越界时就地显示 `#twin-travel-input-error` 提示而不静默回弹；握手发现换机时同步 `clearTargetMachineProfile`）；
-  - ② 按目标分桶的**手填运动参数 / 手填加速度**（`FillOptionsPanel` 的 `accelerationMmS2`）；
-  - ③ 按目标分桶的**双向扫描偏移与速度偏移表**（`FillOptionsPanel` 与 `CalibrationWizard` 保存扫描偏移均同步写入后端，切换连接目标自动切到对应机器的校准值）；
+  - ② 按目标分桶的**手填运动参数 / 手填加速度**（`FillFields` 的 `accelerationMmS2`）；
+  - ③ 按目标分桶的**双向扫描偏移与速度偏移表**（`FillFields` 与 `FineCalibrationPage` 保存扫描偏移均同步写入后端，切换连接目标自动切到对应机器的校准值）；
   - ④ 全局**走边框形状** `laser_framing_shape`（`box` / `hull`，工作台 `#wb-framing-hull`、画板 `#draw-framing-hull`、AI 预览窗与语音 `workflow(action=frame)` 共用，经 `moss:framing-shape` 事件跨页实时联动；局域网只读客户端禁用 `#wb-framing-hull` 与 `#draw-framing-hull` 控件）。
   - 首次在可写主窗口收到 `/api/system/info` 时，`hydrateMachineProfilesFromSystemInfo` 一次性把旧浏览器 `localStorage` 里遗留的上述手填值经 `machine_profiles_migrate` / `laser_framing_shape_migrate` 迁入后端（后端已有值时不覆盖，且绝不把硬件握手缓存 `hardware` 或固件 `machineMotion` 当手填上传），迁移成功后立即从 `localStorage` 清除已迁移字段、此后不再写回 `localStorage`，消除多窗口 / 语音 / MCP 之间的本地漂移；
   - 硬件握手缓存（`moss_yisu_workspace_limits_v1` 的 `hardware`/`identity`/`safety`、`moss.machineMotion.v1` 固件运动参数、`moss.machineFeatures.v1`）与单窗口界面偏好（如 `moss_yisu_material_config_v1`、`moss.fillSettings.v1` 中与机器无关的填充/切割草稿）继续保留本地。

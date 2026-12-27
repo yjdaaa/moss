@@ -540,7 +540,7 @@ test("A2-4：轮询 material_write_generation 首轮记基线不触发，代数�
   }
 });
 
-test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，MaterialModal 原位编辑 surface 条目不新建 3mm 档", async () => {
+test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，材料配方原位编辑 surface 条目不新建 3mm 档", async () => {
   assert.equal(typeof materialSelectMod.normalizeNumericThickness, "function");
   assert.equal(materialSelectMod.normalizeNumericThickness("surface", "3"), "3");
   assert.equal(materialSelectMod.normalizeNumericThickness("", "3"), "3");
@@ -561,10 +561,9 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const {
-    MaterialModal,
     buildMaterialSavePayload,
     isSurfaceOnlyModalData,
-  } = await ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+  } = await ssrLoadModule("/src/shared/materials/materialPayloads.js");
 
     assert.equal(typeof isSurfaceOnlyModalData, "function");
     const surfaceInitial = {
@@ -610,14 +609,10 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
     assert.equal(payload.thicknesses.surface.engrave.raster.laser_max_power, 650);
     assert.equal(payload.thicknesses.surface.engrave.raster.pixel_size_mm, 0.08, "保留既有线距");
 
-    const html = renderToStaticMarkup(
-      React.createElement(MaterialModal, {
-        visible: true,
-        initialData: surfaceInitial,
-        onClose: () => {},
-      }),
-    );
-    assert.match(html, /id="mat-f-surface-hint"/);
+    const { MaterialRecipeSheet } = await ssrLoadModule("/src/features/materials/MaterialRecipeSheet.jsx");
+    const html = renderToStaticMarkup(React.createElement(MaterialRecipeSheet, {
+      open: true, materialName: surfaceInitial.name, thicknessKey: "surface", mode: "raster",
+    }));
     assert.match(html, /表面通用/);
-    assert.doesNotMatch(html, /id="mat-f-thick"[^>]*value="3"/, "表面通用材料不得把厚度输入框默认填成 3");
+    assert.doesNotMatch(html, /3 ?mm 厚|recipe-save-surface-btn/);
 });

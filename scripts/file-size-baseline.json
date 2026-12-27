@@ -721,7 +721,7 @@
     },
     "frontend/src/shared/engrave/workbenchParams.js": {
       "kind": "prod",
-      "max_lines": 1249
+      "max_lines": 1232
     },
     "frontend/src/shared/materials/fillOptions.js": {
       "kind": "prod",
@@ -761,11 +761,7 @@
     },
     "frontend/tests/materialsHooks.test.mjs": {
       "kind": "test",
-      "max_lines": 2153
-    },
-    "frontend/tests/targetedFixes.test.mjs": {
-      "kind": "test",
-      "max_lines": 2077
+      "max_lines": 2016
     },
     "frontend/tests/voice-center.browser.mjs": {
       "kind": "test",

@@ -120,43 +120,15 @@ test("resolveHomeBanners 严格按 7 级优先级排序，并且结合记录状�
   assert.equal(stacked.rest.length, 4);
 });
 
-test("makeBridge.applyDraftToLegacyWorkbenchStorage 只回填表单参数且识别需要 DOM 回填的图片/G码任务", async () => {
-  const { applyDraftToLegacyWorkbenchStorage, normalizeMakeTool } = await ssrLoadModule(
+test("首页打开创作工具时规整文件与图片别名", async () => {
+  const { normalizeMakeTool } = await ssrLoadModule(
     "/src/features/home/makeBridge.js",
   );
 
   assert.equal(normalizeMakeTool("file"), "gcode");
   assert.equal(normalizeMakeTool("photo"), "image");
   assert.equal(normalizeMakeTool("draw"), "draw");
-
-  const mem = new Map();
-  const fakeStorage = {
-    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
-    setItem: (k, v) => { mem.set(k, String(v)); },
-  };
-  const textRes = applyDraftToLegacyWorkbenchStorage(
-    {
-      workflow_id: "wf-t1",
-      source_type: "text",
-      input: { text: "你好", font_size_mm: 18, material: "椴木", thickness_mm: 3 },
-    },
-    fakeStorage,
-  );
-  assert.equal(textRes.tool, "text");
-  assert.equal(textRes.needsDomRecall, false);
-  assert.equal(mem.get("laser-forge-text"), "你好");
-  assert.equal(mem.get("laser-forge-mat"), "椴木");
-
-  const imgRes = applyDraftToLegacyWorkbenchStorage(
-    {
-      workflow_id: "wf-i1",
-      source_type: "image",
-      input: { image_file: "uploads/snow.jpg", material: "椴木", thickness_mm: 3 },
-    },
-    fakeStorage,
-  );
-  assert.equal(imgRes.tool, "image");
-  assert.equal(imgRes.needsDomRecall, true);
+  assert.equal(normalizeMakeTool("text"), "text");
 });
 
 test("extractWorkThumbPath：画板作品优先取 path_preview_file，文字/照片回落 image_file", async () => {

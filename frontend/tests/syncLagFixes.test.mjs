@@ -1451,9 +1451,9 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
 
   const cleanups = [];
   try {
-    const [fillOpts, { CalibrationWizard }, appDialog] = await Promise.all([
+    const [fillOpts, { useFineCalibration }, appDialog] = await Promise.all([
       server.ssrLoadModule("/src/shared/materials/fillOptions.js"),
-      server.ssrLoadModule("/src/features/materials/CalibrationWizard.jsx"),
+      server.ssrLoadModule("/src/features/materials/useFineCalibration.js"),
       server.ssrLoadModule("/src/ui/appDialog.js"),
     ]);
     cleanups.push(appDialog.subscribe((req) => {
@@ -1522,33 +1522,15 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
     await tick(20);
     assert.match(fillOpts.timeEstimateNote(wbAssets.timeEstimate), /已按最近 3 次实际用时校准/, "清除前工作台显示已校准说明");
 
-    const wizardHost = createHookHost(CalibrationWizard);
-    cleanups.push(() => wizardHost.unmount());
-    // 前 5 步全标 done，自动落在第 6 步 "time"
-    const { markWizardStep, wizardMaterialKey } = await server.ssrLoadModule("/src/features/materials/calibrationWizard.js");
-    const matKey = wizardMaterialKey("椴木", "3");
-    let wizard = {};
-    for (const id of ["interval", "matrix", "scan_offset", "overscan", "kerf"]) {
-      wizard = markWizardStep(wizard, id, "done", { materialKey: matKey });
+    let calibration;
+    function CalProbe() {
+      calibration = useFineCalibration({ material: "椴木", thickness: "3", readOnly: false });
+      return null;
     }
-    wizardHost.render({
-      wizard,
-      onWizardChange: () => {},
-      material: "椴木",
-      thickness: "3",
-      readOnly: false,
-      onPrepareMatrix: () => {},
-      onGeneratePattern: () => {},
-      patternPreview: null,
-      onSend: () => {},
-    });
-    await tick(30);
-    const resetBtn = findElement(
-      wizardHost.tree(),
-      (el) => el.type === "button" && JSON.stringify(el.props?.children || "").includes("清除校准记录"),
-    );
-    assert.ok(resetBtn, "第 6 步有校准样本时应显示清除校准记录按钮");
-    resetBtn.props.onClick();
+    const wizardHost = createHookHost(CalProbe);
+    cleanups.push(() => wizardHost.unmount());
+    wizardHost.render({});
+    assert.equal(await calibration.resetTime(), true);
     await tick(40);
     assert.equal(calEvents.length, 1, "清除工时校准后应派发 moss:time-calibration-changed");
     assert.doesNotMatch(

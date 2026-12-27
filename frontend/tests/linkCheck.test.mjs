@@ -164,9 +164,9 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     const { MachineCheckupCard } = await server.ssrLoadModule("/src/shared/ai/components/MachineCheckupCard.jsx");
     const { TestCardCard } = await server.ssrLoadModule("/src/features/materials/TestCardCard.jsx");
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
-    const { MaterialLabPage } = await server.ssrLoadModule("/src/pages/MaterialLabPage.jsx");
-    const { LabMatrixGrid } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixGrid.jsx");
-    const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
+    const { createInitialLabMatrixState } = await server.ssrLoadModule("/src/features/materials/lab/useLabMatrixState.js");
+    const { TestBurnBoard } = await server.ssrLoadModule("/src/features/materials/TestBurnBoard.jsx");
+    const { requestMaterialLabIntent, takeMaterialLabIntent, formatTestCardPreviewSummary } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
     const { resolveRoute } = await server.ssrLoadModule("/src/app/routes.js");
 
@@ -301,33 +301,19 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     };
     try {
       requestMaterialLabIntent({ testType: "card", laserClass: "co2" });
-      const firstLabHtml = renderToStaticMarkup(
-        React.createElement(MaterialLabPage, {
-          onNavigate: () => {},
-          connectionStatus: { connected: false },
-        }),
-      );
-      assert.match(firstLabHtml, /<option value="card" selected="">综合测试卡（功率×速度 \+ 灰阶条 \+ 定位标记）<\/option>/);
-      assert.match(firstLabHtml, /id="lab-laser-class"/);
-      assert.match(firstLabHtml, /<option value="co2" selected="">CO2 激光管<\/option>/);
-      assert.equal(takeMaterialLabIntent(), null, "材料实验室读取一次后跳转意图必须清除");
-
-      const secondLabHtml = renderToStaticMarkup(
-        React.createElement(MaterialLabPage, {
-          onNavigate: () => {},
-          connectionStatus: { connected: false },
-        }),
-      );
-      assert.match(secondLabHtml, /<option value="matrix" selected="">参数网格<\/option>/);
-      assert.doesNotMatch(secondLabHtml, /id="lab-laser-class"/);
+      const first = createInitialLabMatrixState(takeMaterialLabIntent());
+      assert.equal(first.matrixTestType, "card");
+      assert.equal(first.matrixLaserClass, "co2");
+      assert.equal(takeMaterialLabIntent(), null, "试刻只消耗一次跳转意图");
+      const second = createInitialLabMatrixState(takeMaterialLabIntent());
+      assert.equal(second.matrixTestType, "matrix");
+      assert.equal(second.initialIntent, null);
     } finally {
       globalThis.sessionStorage = prevSession;
     }
 
     // 3d) 综合测试卡预览说明写清尺寸与三部分内容
-    const cardGridHtml = renderToStaticMarkup(
-      React.createElement(LabMatrixGrid, {
-        matrixPreview: {
+    const preview = {
           test_type: "card",
           laser_class: "diode_high",
           material: "椴木",
@@ -340,21 +326,20 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
           y_axis: "speed",
           cells: [],
           card_layout: { width_mm: 81, height_mm: 84, gray_strip: { steps: new Array(10).fill(0) } },
-        },
-        matrixCols: 5,
-        readOnly: false,
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        selectedCellNum: null,
-        handleSaveBestCell: () => {},
-        matrixSendState: null,
+    };
+    const cardGridHtml = renderToStaticMarkup(
+      React.createElement(TestBurnBoard, {
+        preview,
+        cols: 5,
       }),
     );
-    assert.match(cardGridHtml, /id="lab-card-preview-summary"/);
-    assert.match(cardGridHtml, /81\.0 × 84\.0 mm/);
-    assert.match(cardGridHtml, /二极管 20W 以上/);
-    assert.match(cardGridHtml, /10 级抖动灰阶条/);
-    assert.match(cardGridHtml, /四角定位标记/);
+    assert.match(cardGridHtml, /data-testid="test-burn-dims-meta"/);
+    assert.match(cardGridHtml, /81 × 84 mm/);
+    assert.equal((cardGridHtml.match(/data-testid="test-burn-cell"/g) || []).length, 25);
+    const summary = formatTestCardPreviewSummary(preview);
+    assert.match(summary, /二极管 20W 以上/);
+    assert.match(summary, /10 级抖动灰阶条/);
+    assert.match(summary, /四角定位标记/);
 
     // 4) 设备连接面板只保留结果与「去机器体检测一下」入口，不再内置测量逻辑
     const modalHtml = renderToStaticMarkup(

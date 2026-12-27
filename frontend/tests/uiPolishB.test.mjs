@@ -136,9 +136,9 @@ async function renderJevAfterStatus(JevSettingsSection, props, statusPayload) {
 
 test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t) => {
   await withSsrServer(async (server) => {
-    const { LabParamsPanel } = await server.ssrLoadModule("/src/features/materials/lab/LabParamsPanel.jsx");
-    const { LabMatrixSettings } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixSettings.jsx");
-    const { resolveMatrixModeParams } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
+    const { MaterialRecipeSheet } = await server.ssrLoadModule("/src/features/materials/MaterialRecipeSheet.jsx");
+    const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
+    const { TestBurnBoard } = await server.ssrLoadModule("/src/features/materials/TestBurnBoard.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { FoldHeader } = await server.ssrLoadModule("/src/ui/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
@@ -158,44 +158,9 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const homeSrc = readFileSync(path.join(srcRoot, "features/home/HomePageV3.jsx"), "utf8");
     const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
 
-    let paramsHtmlCache;
-    const getParamsHtml = () => (paramsHtmlCache ??= renderToStaticMarkup(
-      React.createElement(LabParamsPanel, {
-        materials: { 椴木: { thicknesses: { "3": {} } } },
-        readOnly: false,
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        currentMatThicknesses: ["3"],
-        hasSavedCell: true,
-        editorStatus: "",
-        activeMode: "raster",
-        handleModeChange: () => {},
-        handleDeleteCurrentThickness: () => {},
-        handleSaveParams: () => {},
-        setMaterialModalData: () => {},
-        setShowMaterialModal: () => {},
-        minPower: 0,
-        setMinPower: () => {},
-        maxPower: 425,
-        setMaxPower: () => {},
-        feedRate: 1800,
-        setFeedRate: () => {},
-        travelRate: 3000,
-        setTravelRate: () => {},
-        passes: 1,
-        setPasses: () => {},
-        pixelSize: 0.1,
-        setPixelSize: () => {},
-        threshold: -1,
-        setThreshold: () => {},
-        aliases: "木牌, basswood",
-        setAliases: () => {},
-        entryTitle: "",
-        setEntryTitle: () => {},
-        notes: "",
-        setNotes: () => {},
-      }),
-    ));
+    const getParamsHtml = (props = {}) => renderToStaticMarkup(React.createElement(MaterialRecipeSheet, {
+      open: true, materialName: "椴木", thicknessKey: "3", ...props,
+    }));
 
     let navHtmlCache;
     const getNavHtml = () => (navHtmlCache ??= renderToStaticMarkup(
@@ -247,65 +212,16 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     ));
 
     // ---------- B1 & B2 ----------
-    await t.test("B1 & B2：材料实验室参数面板与矩阵设置 SSR 契约", () => {
-    const paramsHtml = getParamsHtml();
-    assert.doesNotMatch(paramsHtml, /最小激光功率|空移速度|二值阈值/);
-    assert.match(paramsHtml, /最大激光功率 \(0–100%\)/);
-    assert.doesNotMatch(paramsHtml, /0-1000/);
-    assert.match(paramsHtml, /id="lab-max-power"[^>]*value="42\.5"/);
-    assert.match(paramsHtml, /对应 S425 \/ 1000/);
-    assert.match(paramsHtml, /线距 \/ 点距 \(mm\)/, "光栅模式显示线距 / 点距");
-    assert.match(paramsHtml, /<div class="lab-box-3"><label class="lab-label-2">材料别名 \(逗号分隔\)<\/label>/);
-    assert.doesNotMatch(paramsHtml, /class="ob-k"/);
-
-    const matrixHtml = renderToStaticMarkup(
-      React.createElement(LabMatrixSettings, {
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        matrixMode: "raster",
-        matrixModeInfo: resolveMatrixModeParams("raster"),
-        changeMatrixMode: () => {},
-        matrixStatus: "",
-        matrixPowerMin: 100,
-        setMatrixPowerMin: () => {},
-        matrixPowerMax: 600,
-        setMatrixPowerMax: () => {},
-        matrixSpeedMin: 500,
-        setMatrixSpeedMin: () => {},
-        matrixSpeedMax: 2500,
-        setMatrixSpeedMax: () => {},
-        matrixRows: 5,
-        setMatrixRows: () => {},
-        matrixCols: 5,
-        setMatrixCols: () => {},
-        matrixTestType: "matrix",
-        setMatrixTestType: () => {},
-        matrixIntervalMin: 0.08,
-        setMatrixIntervalMin: () => {},
-        matrixIntervalMax: 0.16,
-        setMatrixIntervalMax: () => {},
-        matrixIntervalCount: 9,
-        setMatrixIntervalCount: () => {},
-        matrixXAxis: "power",
-        setMatrixXAxis: () => {},
-        matrixYAxis: "speed",
-        setMatrixYAxis: () => {},
-        matrixPassesMin: 1,
-        setMatrixPassesMin: () => {},
-        matrixPassesMax: 3,
-        setMatrixPassesMax: () => {},
-        matrixLabels: true,
-        setMatrixLabels: () => {},
-      }),
-    );
-    assert.match(matrixHtml, /功率区间 \(0–100%\)/);
-    assert.match(matrixHtml, /对应 S100~S600/);
-    assert.match(matrixHtml, /aria-label="最小功率百分比"[^>]*value="10"/);
-    assert.match(matrixHtml, /aria-label="最大功率百分比"[^>]*value="60"/);
-    assert.doesNotMatch(matrixHtml, /<label[^>]*class="lab-label-3"[^>]*>[^<]*<select/);
-    assert.match(matrixHtml, /<div class="lab-axis-field"><label class="lab-label-3" for="lab-test-type">测试类型<\/label><select id="lab-test-type"/);
-    assert.match(matrixHtml, /<div class="lab-axis-field"><label class="lab-label-3" for="lab-x-axis">列参数<\/label><select id="lab-x-axis"/);
-    assert.match(matrixHtml, /<div class="lab-axis-field"><label class="lab-label-3" for="lab-y-axis">行参数<\/label><select id="lab-y-axis"/);
+    await t.test("B1 & B2：材料配方与试刻设置 SSR 契约", () => {
+      const recipe = getParamsHtml();
+      assert.match(recipe, /功率.*%/s);
+      assert.match(recipe, /recipe-power-range/);
+      assert.match(recipe, /recipe-speed-range/);
+      assert.match(recipe, /recipe-interval-stepper/);
+      const matrix = renderToStaticMarkup(React.createElement(TestBurnSheet, { open: true }));
+      assert.match(matrix, /test-burn-jog-or-connect/);
+      assert.match(matrix, /test-burn-start-btn/);
+      assert.match(matrix, /test-burn-board/);
     });
 
     // ---------- B4 ----------
@@ -496,30 +412,18 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const paramsHtml = getParamsHtml();
     const navHtml = getNavHtml();
     const twinHtml = getTwinHtml();
-    const { MaterialModal } = await server.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+    const { AddMaterialSheet } = await server.ssrLoadModule("/src/features/materials/AddMaterialSheet.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
     const { SendOverlay } = await server.ssrLoadModule("/src/app/SendOverlay.jsx");
     const { formatTwinWorkflowLabel } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
 
-    // 1. MaterialModal 统一使用 mm/min，默认 1500 mm/min，附 mm/s 旁注
-    const newMatHtml = renderToStaticMarkup(
-      React.createElement(MaterialModal, { visible: true, initialData: null, onClose: () => {} }),
-    );
-    assert.match(newMatHtml, /推荐速度（mm\/min）/);
-    assert.doesNotMatch(newMatHtml, /推荐速度（mm\/s）/);
-    assert.match(newMatHtml, /id="mat-f-speed"[^>]*value="1500"/);
-    assert.match(newMatHtml, /id="mat-f-speed-hint"[^>]*>约 25 mm\/s</);
-
-    const editMatHtml = renderToStaticMarkup(
-      React.createElement(MaterialModal, {
-        visible: true,
-        initialData: { name: "椴木", thicknesses: ["3"], power_percent: 42, feed_rate: 1000 },
-        onClose: () => {},
-      }),
-    );
-    assert.match(editMatHtml, /id="mat-f-speed"[^>]*value="1000"/, "非 60 整倍数的进给速度直接无损回显");
-    assert.match(editMatHtml, /约 16\.7 mm\/s/);
+    const newMatHtml = renderToStaticMarkup(React.createElement(AddMaterialSheet, { open: true }));
+    assert.match(newMatHtml, /data-testid="add-material-thickness"/);
+    assert.match(paramsHtml, /mm\/min/);
+    const { formatFeedRateHint } = await server.ssrLoadModule("/src/shared/materials/materialPayloads.js");
+    assert.equal(formatFeedRateHint(1500), "约 25 mm/s");
+    assert.equal(formatFeedRateHint(1000), "约 16.7 mm/s");
 
     // 2. 数字孪生：3D 摆位默认收起并注明不影响实际 G-code；任务标签展示内容摘要且不裸露 workflow_id；无 $CD 与 LINE 残留
     assert.match(twinHtml, /<details class="fill-options twin-layout-fold" id="twin-scene-layout">/);
@@ -556,7 +460,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(topHtml, /id="nav-estop"/);
     assert.doesNotMatch(topHtml, /DIGITAL TWIN 3D|LASER FORGE/);
     assert.doesNotMatch(paramsHtml, />(Raster|Outline|Cut)<\/small>|Passes/);
-    assert.match(paramsHtml, /加工遍数/);
+    assert.match(paramsHtml, /走几遍/);
     const overlaySendingHtml = renderToStaticMarkup(
       React.createElement(SendOverlay, { visible: true, status: "sending", onCancel: () => {}, onClose: () => {} }),
     );
@@ -595,52 +499,23 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
     await t.test("回归 6–7：校准矩阵状态与全站能力门禁", async () => {
     const twinHtml = getTwinHtml();
-    const { LabMatrixGrid, matrixStatusLabel } = await server.ssrLoadModule("/src/features/materials/lab/LabMatrixGrid.jsx");
-    assert.equal(matrixStatusLabel("cancelled"), "已取消", "F3：cancelled 仅显示已取消，不宣称硬件已停止");
-    assert.equal(matrixStatusLabel("canceled"), "已取消");
-    assert.equal(matrixStatusLabel("failed"), "未完成 / 失败", "F3：failed 显示未完成 / 失败");
-    assert.equal(matrixStatusLabel("unknown"), "状态未知");
-    const cancelledMatrixHtml = renderToStaticMarkup(
-      React.createElement(LabMatrixGrid, {
-        matrixPreview: { material: "椴木", thickness_mm: 3, columns: 1, cells: [{ id: "A1", power: 200, speed: 1200, passes: 1 }] },
-        matrixCols: 1,
-        readOnly: false,
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        selectedCellNum: null,
-        handleSaveBestCell: () => {},
-        matrixSendState: { status: "cancelled", lines_sent: 10, total_lines: 30 },
-      }),
-    );
-    assert.match(cancelledMatrixHtml, /发送状态：已取消 · 10\/30 行/);
-    assert.doesNotMatch(cancelledMatrixHtml, /发送状态：已停止/);
-    const gridHtml = renderToStaticMarkup(
-      React.createElement(LabMatrixGrid, {
-        matrixPreview: {
-          material: "椴木",
-          thickness_mm: 3,
-          columns: 2,
-          x_axis: "power",
-          y_axis: "speed",
-          cells: [
-            { id: "A1", power: 200, speed: 1200, passes: 1 },
-            { id: "A2", power: 400, speed: 1200, passes: 1 },
-          ],
-        },
-        matrixCols: 2,
-        readOnly: false,
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        selectedCellNum: 2,
-        handleSaveBestCell: () => {},
-        matrixSendState: null,
-      }),
-    );
-    assert.match(gridHtml, /class="lab-matrix-grid-scroll"/);
-    assert.match(gridHtml, /<button type="button"[^>]*aria-pressed="true"[^>]*class="lab-matrix-cell is-selected"/);
+    const { matrixPollOutcome } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
+    const cancelled = matrixPollOutcome(null, { status: "cancelled", progress: { sent: 10, total: 30 } });
+    assert.match(cancelled.status, /已取消.*请确认设备状态/);
+    assert.doesNotMatch(cancelled.status, /已停止/);
+    assert.equal(cancelled.sendState.lines_sent, 10);
+    assert.equal(cancelled.sendState.total_lines, 30);
+    assert.match(matrixPollOutcome(null, { status: "failed" }).status, /发送失败/);
+    assert.match(matrixPollOutcome(null, { connectionLost: true }).status, /状态未知/);
+    const gridHtml = renderToStaticMarkup(React.createElement(TestBurnBoard, {
+      mode: "pick", selectedCellNumber: 1, onSelectCell() {},
+      preview: { rows: 1, columns: 1, cells: [{ cell_number: 1, speed: 1500, power: 400 }] },
+    }));
+    assert.match(gridHtml, /aria-pressed="true"[^>]*is-selected/);
+    assert.match(gridHtml, /已选第 1 格/);
 
     for (const rel of [
-      "shared/engrave/components/FillOptionsPanel.jsx",
+      "shared/engrave/components/FillFields.jsx",
       "features/voice/VoiceAgentCard.jsx",
       "features/voice/VoiceHomeCard.jsx",
       "features/voice/VoiceHomeApprovalCard.jsx",
@@ -656,81 +531,32 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 
     // 7. 2026-11-26 全站能力门禁：没有的功能不显示，有的才显示
-    const cutParamsHtml = renderToStaticMarkup(
-      React.createElement(LabParamsPanel, {
-        materials: { 椴木: { thicknesses: { surface: {} } } },
-        readOnly: false,
-        selectedMaterial: "椴木",
-        selectedThickness: "surface",
-        currentMatThicknesses: ["surface"],
-        hasSavedCell: false,
-        editorStatus: "",
-        activeMode: "outline",
-        handleModeChange: () => {},
-        handleDeleteCurrentThickness: () => {},
-        handleSaveParams: () => {},
-        setMaterialModalData: () => {},
-        setShowMaterialModal: () => {},
-        maxPower: 300,
-        setMaxPower: () => {},
-        feedRate: 1200,
-        setFeedRate: () => {},
-        passes: 1,
-        setPasses: () => {},
-        pixelSize: 0.1,
-        setPixelSize: () => {},
-        aliases: "",
-        setAliases: () => {},
-        entryTitle: "",
-        setEntryTitle: () => {},
-        notes: "",
-        setNotes: () => {},
-      }),
-    );
-    assert.doesNotMatch(cutParamsHtml, /线距 \/ 点距/, "非光栅模式隐藏线距 / 点距");
-    assert.doesNotMatch(cutParamsHtml, /边缘切割/, "表面通用条目隐藏边缘切割页签");
-
-    const intervalMatrixHtml = renderToStaticMarkup(
-      React.createElement(LabMatrixSettings, {
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        matrixMode: "raster",
-        matrixModeInfo: resolveMatrixModeParams("raster"),
-        changeMatrixMode: () => {},
-        matrixStatus: "",
-        matrixPowerMin: 100,
-        setMatrixPowerMin: () => {},
-        matrixPowerMax: 600,
-        setMatrixPowerMax: () => {},
-        matrixSpeedMin: 500,
-        setMatrixSpeedMin: () => {},
-        matrixSpeedMax: 2500,
-        setMatrixSpeedMax: () => {},
-        matrixRows: 5,
-        setMatrixRows: () => {},
-        matrixCols: 5,
-        setMatrixCols: () => {},
-        matrixTestType: "interval",
-        setMatrixTestType: () => {},
-        matrixIntervalMin: 0.08,
-        setMatrixIntervalMin: () => {},
-        matrixIntervalMax: 0.16,
-        setMatrixIntervalMax: () => {},
-        matrixIntervalCount: 9,
-        setMatrixIntervalCount: () => {},
-        matrixXAxis: "power",
-        setMatrixXAxis: () => {},
-        matrixYAxis: "speed",
-        setMatrixYAxis: () => {},
-        matrixPassesMin: 1,
-        setMatrixPassesMin: () => {},
-        matrixPassesMax: 3,
-        setMatrixPassesMax: () => {},
-        matrixLabels: true,
-        setMatrixLabels: () => {},
-      }),
-    );
-    assert.doesNotMatch(intervalMatrixHtml, /功率区间|速度区间|矩阵行数|矩阵列数/, "线距测试隐藏功率/速度区间与矩阵行列数");
+    const cutParamsHtml = getParamsHtml({ mode: "cut" });
+    assert.doesNotMatch(cutParamsHtml, /recipe-interval-stepper/, "非光栅模式隐藏线距");
+    const { buildDetailPurposeRows } = await server.ssrLoadModule("/src/features/materials/materialHelpers.js");
+    const { modeOptionsForThickness } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
+    const surface = buildDetailPurposeRows({ thicknessKey: "surface", materialName: "椴木" });
+    assert.deepEqual(surface.rows.map((item) => item.mode), ["outline", "raster", "photo"], "表面通用条目隐藏切断");
+    assert.ok(!modeOptionsForThickness("surface").some((item) => item.id === "cut"), "表面通用试刻不列出切断模式");
+    const intervalSheet = renderToStaticMarkup(React.createElement(TestBurnSheet, {
+      open: true,
+      material: "椴木",
+      thickness: "3",
+      library: { materials: { 椴木: { thicknesses: { 3: {} } } }, readOnly: false },
+      machine: { connected: false, registeredMachine: null, target: "", limits: {} },
+      testBurn: {
+        running: false, matrixTestType: "interval", matrixMode: "raster",
+        matrixRows: 5, matrixCols: 5, matrixIntervalCount: 9, matrixIntervalMin: 0.08, matrixIntervalMax: 0.16,
+        estimate: { widthMm: 60, heightMm: 20 },
+      },
+    }));
+    assert.match(intervalSheet, /线距测试/);
+    assert.equal((intervalSheet.match(/data-testid="test-burn-cell"/g) || []).length, 9);
+    assert.doesNotMatch(intervalSheet, /最小功率|最小速度|行数|列数/, "线距测试隐藏功率/速度区间与矩阵行列数");
+    const interval = renderToStaticMarkup(React.createElement(TestBurnBoard, {
+      testType: "interval", intervalCount: 9,
+    }));
+    assert.equal((interval.match(/data-testid="test-burn-cell"/g) || []).length, 9);
 
     const file = renderMake("file", { uploadedGcodePath: "sample.nc" });
     assert.match(file, /按 G 码文件内参数执行/);
@@ -1021,41 +847,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.doesNotMatch(explicitUnknownSendHtml, /<b>正在刻<\/b>/);
     assert.match(runningSendHtml, /<b>正在刻<\/b>/);
 
-    const dirtyParamsHtml = renderToStaticMarkup(
-      React.createElement(LabParamsPanel, {
-        materials: { 椴木: { thicknesses: { "3": {} } } },
-        readOnly: false,
-        selectedMaterial: "椴木",
-        selectedThickness: "3",
-        currentMatThicknesses: ["3"],
-        hasSavedCell: true,
-        isDirty: true,
-        handleResetParams: () => {},
-        editorStatus: "",
-        activeMode: "raster",
-        handleModeChange: () => {},
-        handleDeleteCurrentThickness: () => {},
-        handleSaveParams: () => {},
-        setMaterialModalData: () => {},
-        setShowMaterialModal: () => {},
-        maxPower: 500,
-        setMaxPower: () => {},
-        feedRate: 1800,
-        setFeedRate: () => {},
-        passes: 1,
-        setPasses: () => {},
-        pixelSize: 0.1,
-        setPixelSize: () => {},
-        aliases: "",
-        setAliases: () => {},
-        entryTitle: "",
-        setEntryTitle: () => {},
-        notes: "",
-        setNotes: () => {},
-      }),
-    );
-    assert.match(dirtyParamsHtml, /id="lab-params-state-tag"[^>]*>● 未保存修改</);
-    assert.match(dirtyParamsHtml, /id="lab-reset-params"[\s\S]*?还原修改/);
+    const recipeSource = readFileSync(path.join(srcRoot, "features/materials/MaterialRecipeSheet.jsx"), "utf8");
+    assert.match(recipeSource, /if \(!editedParams\)\s*\{\s*applyFromLibrary/, "切换保存位置不得覆盖已手调参数");
 
     const btnA = { id: "a" };
     const btnB = { id: "b" };

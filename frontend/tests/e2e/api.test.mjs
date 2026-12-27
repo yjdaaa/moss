@@ -255,7 +255,7 @@ test("[BTN-10] 雕刻工作台: 已全量完成的任务「取消加工」必须
 });
 
 // -----------------------------------------------------------------------------
-// 模块 2: 材料实验室 (MaterialLabPage / 路径 `/material-lab`)
+// 模块 2: 材料页与试刻 (MaterialsPage / 路径 `/material-lab`)
 // -----------------------------------------------------------------------------
 
 test("[BTN-12] 材料实验室: Bootstrap 数据加载 /v1/material-lab/bootstrap 返回完整材料库", async () => {
@@ -633,7 +633,7 @@ test("[BTN-40] 材料实验室: 「新建材料」与「删除材料」全生命
   assert.equal(recRes.status, 200, "新建材料必须可通过推荐接口实时命中");
   assert.equal(recRes.data?.result?.laser_max_power, 750);
 
-  // 3. 先按单厚度删除 2mm（4mm 保留），再按整材料删除（thickness_mm: 0，与 MaterialModal 一致）
+  // 3. 先按单厚度删除 2mm（4mm 保留），再按整材料删除（thickness_mm: 0，与材料管理一致）
   const delSingle = await apiPost("/api/material-lab/manage", {
     action: "delete",
     material: "E2E测试碳纤维",

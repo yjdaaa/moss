@@ -1,8 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { ssrLoadModule } from "./_viteSsr.mjs";
 import * as materialLabMod from "../src/features/materials/materialLabState.js";
 import { readPageSource } from "./pageSource.mjs";
 import {
@@ -666,7 +663,7 @@ test("综合测试卡（r108 2b）：激光器类型选项与默认值、请求�
   assert.equal(takeMaterialLabIntent(fakeStorage), null);
 });
 
-test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数、填充设置与连接目标，矩阵设置区显示当前生效幅面", async () => {
+test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数、填充设置与连接目标，试刻按有效幅面复核", async () => {
   const baseCtx = {
     workArea: "100x100",
     motionSig: '{"machine_motion":{"x_accel_mm_s2":1000}}',
@@ -732,71 +729,13 @@ test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数�
     );
   }
 
-  // 矩阵设置区 SSR 显示当前生效幅面一行
-  const { LabMatrixSettings } = await ssrLoadModule("/src/features/materials/lab/LabMatrixSettings.jsx");
-    const render = (workspaceLimits) =>
-      renderToStaticMarkup(
-        React.createElement(LabMatrixSettings, {
-          selectedMaterial: "椴木",
-          selectedThickness: "3",
-          matrixMode: "raster",
-          matrixModeInfo: { id: "raster", label: "光栅雕刻" },
-          changeMatrixMode: () => {},
-          matrixStatus: "",
-          matrixPowerMin: 100,
-          setMatrixPowerMin: () => {},
-          matrixPowerMax: 600,
-          setMatrixPowerMax: () => {},
-          matrixSpeedMin: 500,
-          setMatrixSpeedMin: () => {},
-          matrixSpeedMax: 2500,
-          setMatrixSpeedMax: () => {},
-          matrixRows: 5,
-          setMatrixRows: () => {},
-          matrixCols: 5,
-          setMatrixCols: () => {},
-          matrixTestType: "matrix",
-          setMatrixTestType: () => {},
-          matrixIntervalMin: 0.08,
-          setMatrixIntervalMin: () => {},
-          matrixIntervalMax: 0.16,
-          setMatrixIntervalMax: () => {},
-          matrixIntervalCount: 9,
-          setMatrixIntervalCount: () => {},
-          matrixXAxis: "power",
-          setMatrixXAxis: () => {},
-          matrixYAxis: "speed",
-          setMatrixYAxis: () => {},
-          matrixPassesMin: 1,
-          setMatrixPassesMin: () => {},
-          matrixPassesMax: 3,
-          setMatrixPassesMax: () => {},
-          matrixLabels: true,
-          setMatrixLabels: () => {},
-          workspaceLimits,
-        }),
-      );
-    const hwHtml = render({
-      x_travel_mm: 300,
-      y_travel_mm: 200,
-      sources: { x: "hardware", y: "hardware", z: "default" },
-    });
-    assert.match(hwHtml, /id="lab-matrix-work-area"/);
-    assert.match(hwHtml, /当前生效幅面：固件 300×200 mm/);
-
-    const manualHtml = render({
-      x_travel_mm: 250,
-      y_travel_mm: 180,
-      sources: { x: "manual", y: "manual", z: "default" },
-    });
-    assert.match(manualHtml, /当前生效幅面：手填 250×180 mm/);
-
-  // 页面与试刻 hook 接线检查
-  const pageSrc = readPageSource("pages/MaterialLabPage.jsx");
   const testBurnSrc = readPageSource("features/materials/useTestBurn.js");
   assert.match(testBurnSrc, /wizardPatternContextSignature/);
   assert.match(testBurnSrc, /isWizardPatternStale/);
-  assert.match(pageSrc, /workspaceLimits=\{effectiveWorkspaceLimits\}/);
+  assert.match(testBurnSrc, /checkMatrixFitsWorkspace\(estimatedDims, effectiveWorkspaceLimits/);
+  assert.match(testBurnSrc, /work_area_width_mm: effectiveWorkspaceLimits\.x_travel_mm/);
+  assert.match(testBurnSrc, /work_area_height_mm: effectiveWorkspaceLimits\.y_travel_mm/);
+  assert.match(testBurnSrc, /if \(isCurrentSendStale\(\)\)/, "确认后需再次核对当前参数");
 });
 
 test("B-3：套用最近工作流映射真实线距/阈值并清空条目标题与备注", () => {

@@ -114,24 +114,16 @@ test("读取雕刻路线：GET /api/engrave-route，读到新值时在本窗口�
 
 test("雕刻路线开关、工作台刻法与画板转图片界面", async () => {
   const server = await getViteSsrServer();
-  const { default: EngraveRouteSwitch } = await server.ssrLoadModule("/src/shared/engrave/components/EngraveRouteSwitch.jsx");
-    const sw = (props) => renderToStaticMarkup(React.createElement(EngraveRouteSwitch, { idPrefix: "wb", route: "vector", onChange: () => {}, ...props }));
-    const vector = sw();
-    assert.match(vector, /id="wb-engrave-route"/);
-    assert.match(vector, /id="wb-engrave-route-vector"[^>]*class="ob-chip on"[^>]*>矢量</);
-    assert.match(vector, /id="wb-engrave-route-image"[^>]*class="ob-chip"[^>]*>转图片</);
-    assert.match(vector, /工作台、创作画板与语音共用/);
-    assert.doesNotMatch(vector, /disabled/);
-    const image = sw({ idPrefix: "draw", route: "image" });
-    assert.match(image, /id="draw-engrave-route"/);
-    assert.match(image, /aria-checked="true" id="draw-engrave-route-image" class="ob-chip on"/);
-    const readOnly = sw({ readOnly: true });
-    assert.equal((readOnly.match(/disabled=""/g) || []).length, 2, "连接电脑时两个选项都不可点");
-    assert.match(readOnly, /只能查看雕刻路线/);
-
     const renderMake = await makeRenderer(server);
+    const readOnly = renderMake("text", { engraveRouteReadOnly: true }, true);
+    assert.match(readOnly, /手机只读，请在电脑上修改/);
+    assert.match(readOnly, /disabled=""[^>]*><span>矢量<\/span>/);
+    assert.match(readOnly, /disabled=""[^>]*><span>转图片<\/span>/);
     const vectorMore = renderMake("text", {}, true);
     assert.match(vectorMore, /线条画法/);
+    assert.match(vectorMore, /矢量更细更准，与画板和小智共用/);
+    assert.match(vectorMore, /aria-checked="true"[^>]*><span>矢量<\/span>/);
+    assert.match(vectorMore, /aria-checked="false"[^>]*><span>转图片<\/span>/);
     assert.match(vectorMore, /纯文字整件切穿/);
     assert.match(vectorMore, /排线填充/);
     const asImage = { engraveRoute: "image", textStyleEffective: "fill", textUsesFill: true };
@@ -141,8 +133,11 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(imageText, /精细程度/);
     const scan = renderMake("text", asImage, true);
     assert.match(scan, /aria-label="排线填充"[^>]*disabled/);
-    assert.doesNotMatch(scan, /分组|交叉排线|走刀顺序/);
-    assert.match(scan, /扫描/);
+    assert.match(scan, /aria-label="纯文字整件切穿"[^>]*disabled/);
+    assert.doesNotMatch(scan, /make-fill-grouping|make-fill-angle|make-fill-cross|make-path-corners|make-path-overlaps/);
+    assert.match(scan, /id="make-fill-bidirectional"/);
+    assert.match(scan, /id="make-fill-offset"/);
+    assert.match(scan, /id="make-fill-overscan-auto"/);
 
     const { DrawMaterialCard } = await server.ssrLoadModule("/src/features/draw/DrawMaterialCard.jsx");
     const card = (form, drawMode, route, extraProps = {}) => renderToStaticMarkup(React.createElement(DrawMaterialCard, {

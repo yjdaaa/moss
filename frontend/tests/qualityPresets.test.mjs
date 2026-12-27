@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { ssrLoadModule } from "./_viteSsr.mjs";
+import { getViteSsrServer } from "./_viteSsr.mjs";
+import { makeRenderer } from "./_makeRender.mjs";
 import { DEFAULT_FILL_SETTINGS, fillSettingsPayload, fillSettingsSignature } from "../src/shared/materials/fillOptions.js";
 import {
   CUSTOM_PRESET,
@@ -100,15 +99,27 @@ test("图片预设：均衡请求与原来相同，快速 / 精细换行间距�
   assert.equal(applyImagePreset("bogus"), null);
 });
 
-test("预设条：当前预设高亮，与三个预设都不同时显示“自定义”", async () => {
-  const { default: FillOptionsPanel } = await ssrLoadModule("/src/shared/engrave/components/FillOptionsPanel.jsx");
-    const render = (settings) =>
-      renderToStaticMarkup(React.createElement(FillOptionsPanel, { idPrefix: "draw", settings, onChange: () => {} }));
-    const balanced = render(DEFAULT_FILL_SETTINGS);
-    assert.match(balanced, /id="draw-fill-preset-balanced"[^>]*class="ob-chip on"/);
-    assert.match(balanced, /id="draw-fill-preset-fast"[^>]*class="ob-chip"/);
-    assert.doesNotMatch(balanced, /自定义/);
-    const custom = render({ ...DEFAULT_FILL_SETTINGS, crossHatch: true });
-    assert.match(custom, /quality-preset-custom[^>]*>自定义/);
-    assert.doesNotMatch(custom, /class="ob-chip on"[^>]*>(快速|均衡|精细)/);
+test("创作弹层高亮当前填充预设，自定义时不误选预设", async () => {
+  const make = await makeRenderer(await getViteSsrServer());
+  const render = (fillSettings) => make("text", {
+    textStyleEffective: "fill", textUsesFill: true, calibration: { fillSettings },
+  });
+  const balanced = render(DEFAULT_FILL_SETTINGS);
+  assert.match(balanced, /aria-checked="true"[^>]*><span>均衡<\/span>/);
+  assert.match(balanced, /aria-checked="false"[^>]*><span>快速<\/span>/);
+  assert.doesNotMatch(balanced, /自定义：更多设置里改过细项/);
+  const custom = render({ ...DEFAULT_FILL_SETTINGS, crossHatch: true });
+  assert.match(custom, /精细程度/);
+  assert.match(custom, /自定义：更多设置里改过细项/);
+  assert.doesNotMatch(custom, /aria-checked="true"[^>]*><span>(快速|均衡|精细)<\/span>/);
+
+  const imgBalanced = make("image", { imageMode: "auto", imageExtras: DEFAULT_IMAGE_EXTRAS });
+  assert.match(imgBalanced, /aria-checked="true"[^>]*><span>均衡<\/span>/);
+  assert.doesNotMatch(imgBalanced, /自定义：更多设置里改过细项/);
+  const imgCustom = make("image", {
+    imageMode: "jarvis",
+    imageExtras: { ...DEFAULT_IMAGE_EXTRAS, intervalScale: "1.2" },
+  });
+  assert.match(imgCustom, /自定义：更多设置里改过细项/);
+  assert.doesNotMatch(imgCustom, /aria-checked="true"[^>]*><span>(快速|均衡|精细)<\/span>/);
 });

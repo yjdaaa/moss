@@ -88,14 +88,6 @@ function findElement(node, predicate) {
   return findElement(node.props?.children, predicate);
 }
 
-function elementText(node) {
-  if (node == null || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(elementText).join("");
-  if (typeof node === "object" && node.props) return elementText(node.props.children);
-  return "";
-}
-
 function createMemoryStorage(initial = {}) {
   const store = new Map(Object.entries(initial).map(([k, v]) => [k, String(v)]));
   return {
@@ -435,7 +427,7 @@ test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误
   );
 });
 
-test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作会话 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
+test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作会话 预览不漏 Blob、材料库多厚度保存与整材删除", async () => {
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
   const voicePageSource = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
@@ -519,7 +511,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
     formatFeedRateHint,
     buildMaterialSavePayload,
     buildMaterialDeletePayload,
-  } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+  } = await ssrServer.ssrLoadModule("/src/shared/materials/materialPayloads.js");
 
   const saved = { enabled: false, workspace: "", codex_executable: "", claude_executable: "" };
   assert.equal(
@@ -1255,77 +1247,17 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   });
   assert.equal(snapshots.length, 1, "失败时不得用空规格覆盖其他厚度");
 
-  // 3. 行为测试：MaterialModal 编辑缺省 existing_thicknesses 时自动兜底拉取 /api/material-lab/export；拉取失败时中止保存
-  const { MaterialModal } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
-  const editInnerEl = MaterialModal({
-    visible: true,
-    initialData: {
-      name: "胡桃木",
-      thicknesses: [2, 4],
-      power_percent: 50,
-      feed_rate: 1200,
-      laser_mode: "cut",
-      engraving_mode: "cut",
-      target_thickness: "2",
-      // 故意不传 existing_thicknesses，验证弹窗内兜底拉取
-    },
-    onClose: () => {},
-    onSaved: () => {},
-    onDeleted: () => {},
-  });
-  const editModalTree = captureElementTree(editInnerEl.type, editInnerEl.props);
-  const saveEditBtn = findElement(
-    editModalTree,
-    (el) => el.type === "button" && elementText(el).includes("保存材料"),
+  // 材料库读取失败时禁止写入，防止在缺失原始厚度信息时覆盖已有记录。
+  const { AddMaterialSheet } = await ssrServer.ssrLoadModule("/src/features/materials/AddMaterialSheet.jsx");
+  const addMaterial = (libraryReady) => renderToStaticMarkup(
+    React.createElement(AddMaterialSheet, { open: true, libraryReady }),
   );
-  assert.ok(saveEditBtn?.props?.onClick);
-
-  const fallbackSaveCalls = [];
-  await withLocalFetch(
-    async (url, init) => {
-      fallbackSaveCalls.push({ url: String(url), method: init?.method || "GET", body: init?.body ? JSON.parse(init.body) : null });
-      if (String(url).endsWith("/api/material-lab/export")) {
-        return jsonResponse({
-          success: true,
-          result: {
-            library: {
-              materials: {
-                胡桃木: {
-                  thicknesses: {
-                    "2": { cut: { laser_min_power: 0, laser_max_power: 720, feed_rate: 410, travel_rate: 3000, threshold: -1, passes: 3, pixel_size_mm: 0.1 } },
-                    "4": { cut: { laser_min_power: 0, laser_max_power: 850, feed_rate: 300, travel_rate: 3000, threshold: -1, passes: 2, pixel_size_mm: 0.1 } },
-                  },
-                },
-              },
-            },
-          },
-        });
-      }
-      return jsonResponse({ success: true, result: { name: "胡桃木" } });
-    },
-    async () => {
-      await saveEditBtn.props.onClick();
-    },
-  );
-  assert.equal(fallbackSaveCalls.length, 2, "缺省 existing_thicknesses 编辑保存前须先拉取 export 再提交 manage");
-  assert.match(fallbackSaveCalls[0].url, /\/api\/material-lab\/export$/);
-  assert.match(fallbackSaveCalls[1].url, /\/api\/material-lab\/manage$/);
-  assert.equal(fallbackSaveCalls[1].body.prune_missing_thicknesses, true, "拿到完整既有厚度后才允许标记 prune_missing_thicknesses");
-  assert.equal(fallbackSaveCalls[1].body.thicknesses["2"].cut.passes, 3, "兜底拉取应保留 2mm 原有精细遍数");
-  assert.equal(fallbackSaveCalls[1].body.thicknesses["4"].cut.laser_max_power, 850, "兜底拉取应保留 4mm 原有功率");
-
-  const abortedSaveCalls = [];
-  await withLocalFetch(
-    async (url) => {
-      abortedSaveCalls.push(String(url));
-      return new Response("export unavailable", { status: 503 });
-    },
-    async () => {
-      await saveEditBtn.props.onClick();
-    },
-  );
-  assert.equal(abortedSaveCalls.length, 1, "兜底拉取 export 失败时必须立即中止，绝不发起 /api/material-lab/manage");
-  assert.match(abortedSaveCalls[0], /\/api\/material-lab\/export$/);
+  const testButton = (html) => html.match(/<button[^>]+data-testid="add-material-test-btn"[^>]*>/)?.[0];
+  assert.match(testButton(addMaterial(false)), /disabled/);
+  assert.doesNotMatch(testButton(addMaterial(true)), /disabled/);
+  const librarySource = readPageSource("features/materials/useMaterialLibrary.js");
+  assert.match(librarySource, /const ready = loaded && !error/);
+  assert.match(librarySource, /!ready \|\| readOnly/);
 
   // 4. SSR + 行为测试：DeviceConnectionModal 串口下拉含「手动输入串口…」，刷新串口列表不覆盖已有非空串口、为空时才自动填充
   const { DeviceConnectionModal } = await ssrServer.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
@@ -1382,19 +1314,9 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
     },
   );
 
-  // 5. SSR 行为测试：MaterialLabPage 接入统一连接按钮 #lab-open-connection；并保留“绝不自行枚举 /api/ui/serial-ports”负面不变量
-  const { MaterialLabPage } = await ssrServer.ssrLoadModule("/src/pages/MaterialLabPage.jsx");
-  const labHtml = renderToStaticMarkup(
-    React.createElement(MaterialLabPage, {
-      onNavigate: () => {},
-      connectionStatus: null,
-      setConnectionStatus: () => {},
-      onOpenConnection: () => {},
-    }),
-  );
-  assert.match(labHtml, /id="lab-open-connection"/, "材料实验室连接条须接入统一设备连接弹窗");
-  // 负面结构不变量：确保材料实验室及其分片绝不自行请求 /api/ui/serial-ports 覆写全局串口
-  const matLab = readPageSource("pages/MaterialLabPage.jsx");
+  const matLab = readPageSource("features/materials/TestBurnSheet.jsx");
+  assert.match(matLab, /data-testid="test-burn-jog-or-connect"/);
+  assert.match(matLab, /onOpenConnection\?\./);
   assert.doesNotMatch(matLab, /\/api\/ui\/serial-ports/, "材料实验室挂载不得自行拉取串口列表覆写全局已存串口");
 
   // 6. SSR 行为测试 + 浏览器 Web Audio / 麦克风生命周期结构不变量：BuiltinModelGroups
@@ -1494,7 +1416,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
   assert.equal(defaultBaudUnknown.sendState.target, "COM6@115200");
 
-  // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / MaterialLabPage / AiPreviewCenter 内部异步事件处理器）
+  // 结构不变量：页面级发送/续雕断连分支与目标拼装调用点（useEngraveSend / useTestBurn / AiPreviewCenter 内部异步事件处理器）
   const engraveSendSrc = readFileSync(path.join(srcRoot, "engrave/useEngraveSend.js"), "utf8");
   const { isLaunchResultUnsure } = await ssrServer.ssrLoadModule("/src/shared/job/approvalJobMonitor.js");
   assert.equal(isLaunchResultUnsure({ status: 0 }), true, "没有回音必须按结果未知处理");
@@ -1567,34 +1489,12 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     },
   );
 
-  // C-5 行为测试：MaterialModal 过滤 surface 非数字键，仅编辑且拿到 existing_thicknesses 时才裁剪，新建材料不裁剪
-  const { MaterialModal, buildMaterialSavePayload, isSurfaceOnlyModalData } = await ssrServer.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+  // 材料库过滤非数字厚度，新增材料不裁剪其他厚度。
+  const { parseThicknessList, buildMaterialSavePayload, isSurfaceOnlyModalData } =
+    await ssrServer.ssrLoadModule("/src/shared/materials/materialPayloads.js");
   assert.equal(isSurfaceOnlyModalData({ name: "阳极氧化铝", thicknesses: ["surface"] }), true);
   assert.equal(isSurfaceOnlyModalData({ name: "椴木", thicknesses: ["surface", 3, 5] }), false);
-  const mixedSurfaceHtml = renderToStaticMarkup(
-    React.createElement(MaterialModal, {
-      visible: true,
-      initialData: {
-        name: "椴木",
-        thicknesses: ["surface", 3, 5],
-        power_percent: 50,
-        feed_rate: 1500,
-      },
-      onClose: () => {},
-      onSaved: () => {},
-    }),
-  );
-  assert.match(mixedSurfaceHtml, /value="3, 5"/, "MaterialModal 须过滤掉 'surface' 非数字键避免阻塞数字厚度校验");
-  assert.doesNotMatch(mixedSurfaceHtml, /value="[^"]*surface[^"]*"/);
-
-  const createInnerEl = MaterialModal({
-    visible: true,
-    initialData: null,
-    onClose: () => {},
-    onSaved: () => {},
-  });
-  const createTree = captureElementTree(createInnerEl.type, createInnerEl.props);
-  assert.ok(findElement(createTree, (el) => el.type === "button" && elementText(el).includes("添加材料")));
+  assert.deepEqual(parseThicknessList("surface, 3, 5"), [3, 5]);
   const createPayload = buildMaterialSavePayload({
     material: "新木板",
     thickList: [3],

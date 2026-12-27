@@ -84,7 +84,6 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
 test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖拽安全背景点击", () => {
   for (const rel of [
 
-    "shared/materials/MaterialModal.jsx",
     "app/AuthModal.jsx",
     "app/CloseConfirmModal.jsx",
     "features/voice/LocalTtsVoicesModal.jsx",
@@ -159,7 +158,7 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
 test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTopmostModalBackdrop 按真实层级栈判定", async () => {
   const server = await getViteSsrServer();
   const { isTopmostModalBackdrop } = await server.ssrLoadModule("/src/ui/AppDialog.jsx");
-    const { MaterialModal } = await server.ssrLoadModule("/src/shared/materials/MaterialModal.jsx");
+    const { AddMaterialSheet } = await server.ssrLoadModule("/src/features/materials/AddMaterialSheet.jsx");
     const { AuthModal } = await server.ssrLoadModule("/src/app/AuthModal.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/app/CloseConfirmModal.jsx");
     const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
@@ -191,9 +190,9 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.equal(isTopmostModalBackdrop(authBackdrop, mockDoc([authBackdrop], true), mockWin), false);
 
     const matHtml = renderToStaticMarkup(
-      React.createElement(MaterialModal, { visible: true, initialData: null, onClose: () => {} }),
+      React.createElement(AddMaterialSheet, { open: true, onClose: () => {} }),
     );
-    assert.match(matHtml, /id="mat-modal"/);
+    assert.match(matHtml, /data-testid="add-material-sheet"/);
 
     const authHtml = renderToStaticMarkup(
       React.createElement(AuthModal, { visible: true, onClose: () => {} }),

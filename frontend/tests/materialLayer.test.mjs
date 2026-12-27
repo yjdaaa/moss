@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { ssrLoadModule } from "./_viteSsr.mjs";
+import { getViteSsrServer } from "./_viteSsr.mjs";
+import { makeRenderer } from "./_makeRender.mjs";
 import {
   DEFAULT_FILL_SETTINGS,
   applyMaterialLayer,
@@ -101,19 +100,19 @@ test("结果说明：取自材料库的设置与工时校准都写明", () => {
   );
 });
 
-test("填充面板：来自材料库提示与保存按钮", async () => {
-  const { default: FillOptionsPanel } = await ssrLoadModule("/src/shared/engrave/components/FillOptionsPanel.jsx");
-    const render = (props) =>
-      renderToStaticMarkup(
-        React.createElement(FillOptionsPanel, { idPrefix: "wb", settings: DEFAULT_FILL_SETTINGS, onChange: () => {}, ...props }),
-      );
-    const plain = render({});
-    assert.doesNotMatch(plain, /wb-material-layer/);
-    const loaded = render({ materialHint: "来自材料库「椴木 3mm 光栅」：扫描角度", onSaveToMaterial: () => {} });
-    assert.match(loaded, /来自材料库「椴木 3mm 光栅」：扫描角度/);
-    assert.match(loaded, /· 来自材料库/);
-    assert.match(loaded, /id="wb-material-save"/);
-    const empty = render({ materialEntryLabel: "椴木 3mm 光栅", onSaveToMaterial: () => {} });
-    assert.match(empty, /还没有存这组设置/);
-    assert.match(empty, /保存到材料库/);
+test("更多设置展示已载入的材料参数，并只在可写的填充模式下提供保存", async () => {
+  const make = await makeRenderer(await getViteSsrServer());
+  const render = (materialApplied, overrides = {}) => make("text", {
+    textUsesFill: true, engraveRoute: "vector", ...overrides,
+    calibration: { materialLayer: { label: "椴木 3mm 光栅" }, materialApplied },
+  }, true, { onSaveFillToMaterial() {} });
+  const loaded = render(["angleDeg"]);
+  assert.match(loaded, /来自材料库「椴木 3mm 光栅」：扫描角度/);
+  assert.match(loaded, /· 来自材料库/);
+  const empty = render([]);
+  assert.match(empty, /当前材料条目未存这组设置/);
+  assert.match(empty, /保存到材料库/);
+  assert.doesNotMatch(render([], { engraveRoute: "image" }), /保存到材料库/);
+  assert.doesNotMatch(render([], { textUsesFill: false, textIsCut: false }), /保存到材料库/);
+  assert.match(render([], { textUsesFill: false, textIsCut: true }), /保存到材料库/);
 });

@@ -337,7 +337,7 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   const homeSrc = readPageSource("features/make/MakeSheet.jsx");
   const drawSrc = readPageSource("pages/DrawPage.jsx");
   const connModalSrc = readFileSync(new URL("../src/app/DeviceConnectionModal.jsx", import.meta.url), "utf8");
-  const labConnSrc = readFileSync(new URL("../src/features/materials/lab/LabConnectionBar.jsx", import.meta.url), "utf8");
+  const labConnSrc = readFileSync(new URL("../src/features/materials/TestBurnSheet.jsx", import.meta.url), "utf8");
   const appDialogSrc = readFileSync(new URL("../src/ui/AppDialog.jsx", import.meta.url), "utf8");
   // Colab 联动栏实现在 voice-builtin/ 下（2026-11-13 从 VoiceBuiltinCard.jsx 原样搬出）
   const voiceBuiltinSrc = readFileSync(new URL("../src/features/voice/builtin/ColabBridgeSection.jsx", import.meta.url), "utf8");
@@ -346,7 +346,7 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   assert.doesNotMatch(connModalSrc, /window\.prompt\b/, "统一设备连接面板不得使用阻塞式 window.prompt");
   assert.match(connModalSrc, /selectEl\.value = serialPort \|\| ""/, "统一连接面板取消手动输入串口后原生 select 必须立即回退避免卡在 __custom__");
   assert.match(connModalSrc, /SERIAL_BAUDRATES\.map\(/, "统一连接面板波特率下拉须复用共享常量 SERIAL_BAUDRATES");
-  assert.match(labConnSrc, /connectionSummaryView\(/, "材料实验室连接条须收口为共享紧凑连接摘要");
+  assert.match(labConnSrc, /onOpenConnection\?\./, "试刻复用全局连接面板");
   assert.doesNotMatch(labConnSrc, /<select\b/, "材料实验室连接条不得再维护分叉串口或残缺波特率下拉");
   assert.match(appDialogSrc, /e\.isComposing/, "AppDialog 输入框必须忽略中文输入法组合键回车");
   // 回车判定已抽到 appDialog.js 的 enterKeyOutcome（行为见 appDialog.test.mjs）：焦点在取消键 → "cancel"，不在任何按钮 → 危险框不确认
@@ -563,10 +563,10 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
   assert.deepEqual(workbenchSendWarnings(progressWithWarnings, baseWorkflow), [softOffWarn, mposWarn]);
 
   const ssrServer = await getViteSsrServer();
-  const { LaserSummary, LaserProgress } = await ssrServer.ssrLoadModule("/src/features/device/LaserRecords.jsx");
-  function Records({ currentWorkflow: workflow, activeJobs, connectionForm, gcodeText, ...send }) {
+  const { LaserSummary, LaserTaskLink } = await ssrServer.ssrLoadModule("/src/features/device/LaserRecords.jsx");
+  function Records({ currentWorkflow: workflow, onOpenTask, gcodeText, ...send }) {
     return React.createElement(React.Fragment, null,
-      React.createElement(LaserProgress, { workflow, send, activeJobs, connectionForm }),
+      React.createElement(LaserTaskLink, { workflow, send, onOpenTask }),
       React.createElement(LaserSummary, { workflow, assets: { gcodeText }, gcodeExport: {} }),
     );
   }
@@ -663,33 +663,24 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
       });
       assert.equal(progressWithOv.last_status_report, "<Run|MPos:1,2,0|FS:1200,500|Ov:90,100,120>");
 
-      // 监视区 SSR：显示 Ov: 倍率；即使连接表单改成另一台或留空，只要运行任务有原通道，实时调参条仍按原通道可用
-      const ovHtml = renderToStaticMarkup(
-        React.createElement(Records, {
-          ...commonProps,
-          connectionForm: { connection_mode: "network", network_host: "", network_telnet_port: "23" },
-          currentWorkflow: baseWorkflow,
-          overlayStatus: "running",
-          sendProgress: progressWithOv,
-        }),
-      );
-      assert.match(ovHtml, /laser-live-override-bar/, "运行中任务具备原通道时实时调参条可见，不依赖连接表单");
-      assert.match(ovHtml, /laser-live-override-status/);
-      assert.match(ovHtml, /进给 90% · 快移 100% · 主轴 120%/);
-      assert.match(ovHtml, /非 100%/);
-
-      // 监视区无运行中任务通道时：即使连接表单有填，也不渲染实时调参按钮（N1）
-      const noTargetHtml = renderToStaticMarkup(
-        React.createElement(Records, {
-          ...commonProps,
-          connectionForm: targetForm,
-          currentWorkflow: baseWorkflow,
-          overlayStatus: "running",
-          sendProgress: { sent: 1, total: 10, target: "" },
-          activeJobs: [],
-        }),
-      );
-      assert.doesNotMatch(noTargetHtml, /laser-live-override-bar/, "N1：无运行中任务通道时不得退回 connectionForm 显示调参条");
+      // 设备页只保留任务入口。微调由任务面板按当前任务的原通道决定，不从连接表单取目标。
+      const link = renderToStaticMarkup(React.createElement(Records, {
+        ...commonProps, currentWorkflow: baseWorkflow, sendProgress: progressWithOv, onOpenTask: () => {},
+      }));
+      assert.match(link, /id="laser-open-task"/);
+      assert.doesNotMatch(link, /laser-live-override-bar|实时功率与速度|−10%/);
+      const { RunJob } = await ssrServer.ssrLoadModule("/src/features/run/RunJob.jsx");
+      const tuneButton = (target) => {
+        const html = renderToStaticMarkup(React.createElement(RunJob, {
+          compact: true, index: 0, shortId: "wf-a", state: {}, send: {},
+          view: { workflowId: "wf-a", jobId: "job-a", canCancel: true, mode: "network", target, percent: 25 },
+        }));
+        const button = html.match(/<button[^>]*aria-expanded="false"[^>]*>/);
+        assert.ok(button && html.includes("微调"));
+        return button[0];
+      };
+      assert.doesNotMatch(tuneButton(progressWithOv.target), /disabled/, "原任务通道有效，允许微调");
+      assert.match(tuneButton(""), /disabled/, "无原通道时不能退到连接表单");
 
       // 画板发送确认框同样在倍率非 100% 时显示提示
       const { SendConfirmDialog } = await ssrServer.ssrLoadModule("/src/features/draw/SendConfirmDialog.jsx");

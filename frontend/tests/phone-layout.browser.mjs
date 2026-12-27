@@ -209,6 +209,14 @@ const keyboardScene = () => scene("软键盘", { viewport: PHONES.portrait }, as
   await page.locator(TABBAR).waitFor({ state: "hidden" });
   await page.setViewportSize(PHONES.portrait);
   await page.locator(TABBAR).waitFor({ state: "visible" });
+
+  await open("/?p=workbench&tool=text");
+  const text = page.getByTestId("make-text-input");
+  await text.focus();
+  await page.setViewportSize({ width: 390, height: 500 });
+  await page.waitForFunction(() => document.documentElement.classList.contains("is-keyboard-open"));
+  assert.equal(await text.evaluate(el => el === document.activeElement), true);
+  await page.locator("#nav-estop").click({ trial: true });
 });
 
 const homeScene = () => scene("新首页、创作弹层与移头", { viewport: PHONES.small }, async ({ page, open }) => {

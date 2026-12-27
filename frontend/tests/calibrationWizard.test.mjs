@@ -152,80 +152,24 @@ test("确认框里说明向导测试图案（切缝会切穿材料）", () => {
   );
 });
 
-test("标定向导面板：列出六步、当前步骤展开、只读时不给操作按钮", async () => {
-  const { CalibrationWizard } = await ssrLoadModule("/src/features/materials/CalibrationWizard.jsx");
-    const render = (props) =>
-      renderToStaticMarkup(
-        React.createElement(CalibrationWizard, {
-          wizard: normalizeWizardState(null),
-          onWizardChange: () => {},
-          material: "椴木",
-          thickness: "3",
-          onPrepareMatrix: () => {},
-          onGeneratePattern: async () => null,
-          onSend: () => {},
-          ...props,
-        }),
-      );
-    const html = render({});
-    assert.match(html, /首次标定向导/);
-    assert.match(html, /椴木 · 3mm · 已完成 0 \/ 6/);
-    for (const title of ["线距测试", "功率 × 速度矩阵", "双向扫描偏移", "过扫描检查", "切缝补偿", "工时校准"]) {
-      assert.match(html, new RegExp(title));
-    }
-    assert.match(html, /设置线距测试/);
-    assert.match(html, /跳过这一步/);
-    assert.doesNotMatch(html, /发送测试/, "没有生成测试图案时不出现发送按钮");
-    // 每一步的标题都是可展开 / 收起的按钮，当前步骤（线距测试）展开
-    assert.equal((html.match(/class="lab-wizard-step-head"/g) || []).length, 6);
-    assert.match(html, /aria-expanded="true" aria-controls="lab-wizard-body-interval"/);
-    assert.equal((html.match(/aria-expanded="false"/g) || []).length, 5);
-    assert.match(html, /id="lab-wizard-body-interval"/);
-    assert.equal((html.match(/<span>待做<\/span>/g) || []).length, 5, "其余步骤只显示名称与完成状态");
-
-    // 当前步骤是切缝且已生成切缝图案：出现发送（先确认）与测量输入
-    let state = normalizeWizardState(null);
-    const key = wizardMaterialKey("椴木", "3");
-    for (const id of ["interval", "matrix", "scan_offset", "overscan"]) {
-      state = markWizardStep(state, id, "skipped", { materialKey: key });
-    }
-    const kerf = render({
-      wizard: state,
-      patternPreview: { wizard_pattern: true, test_type: "kerf", square_mm: 20, material: "椴木", thickness_mm: 3, cells: [] },
-    });
-    assert.match(kerf, /发送测试（先确认）/);
-    assert.match(kerf, /量得的方块边长/);
-    assert.match(kerf, /\(20 − 实测\) ÷ 2/);
-
-    // 切换左侧材料或厚度后，旧材料的切透标定刀路不得继续显示发送与测量入口
-    const mismatchedKerf = render({
-      wizard: state,
-      material: "牛皮纸",
-      thickness: "0.2",
-      patternPreview: { wizard_pattern: true, test_type: "kerf", square_mm: 20, material: "椴木", thickness_mm: 3, cells: [] },
-    });
-    assert.doesNotMatch(mismatchedKerf, /发送测试/);
-
-    const readOnly = render({ readOnly: true });
-    assert.match(readOnly, /只能查看/);
-    assert.doesNotMatch(readOnly, /跳过这一步/);
-
-    // r58：去掉每步重复说明句（不再渲染 .lab-wizard-summary），且当前步骤三个操作按钮排在同一行容器内；
-    // 头部为独立双按钮容器，不存在违规的 <summary> 内嵌 <button>
-    assert.doesNotMatch(html, /lab-wizard-summary/);
-    assert.doesNotMatch(html, /<summary[\s\S]*?<button/, "禁止在 <summary> 内部嵌套 <button>");
-    assert.equal((html.match(/class="lab-wizard-actions"/g) || []).length, 1, "单步操作按钮应合并进同一行容器");
-    assert.match(html, /id="lab-wizard-defer"[^>]*>稍后</);
-
-    // 6/6 全部完成时初始自动收起为单行摘要且不显示“继续”
-    let doneState = normalizeWizardState(null);
-    for (const s of WIZARD_STEPS) {
-      doneState = markWizardStep(doneState, s.id, "done", { materialKey: key });
-    }
-    const doneHtml = render({ wizard: doneState });
-    assert.match(doneHtml, /data-open="false"/);
-    assert.doesNotMatch(doneHtml, /lab-wizard-continue/);
-    assert.doesNotMatch(doneHtml, /lab-wizard-steps/);
+test("精细校准列出六项，只读时不能保存，切换材料或厚度后旧切缝图案失效", async () => {
+  const { FineCalibrationPage } = await ssrLoadModule("/src/features/materials/FineCalibrationPage.jsx");
+  const { wizardPatternMatchesSelection } = await ssrLoadModule("/src/features/materials/calibrationWizard.js");
+  const render = (readOnly) => renderToStaticMarkup(React.createElement(FineCalibrationPage, {
+    library: { materials: { 椴木: { thicknesses: { 3: {} } } }, ready: true, readOnly },
+  }));
+  const html = render(false);
+  for (const step of ["matrix", "interval", "scan-offset", "overscan", "kerf", "time"]) {
+    assert.ok(html.includes('data-testid="fine-cal-item-' + step + '"'), step);
+  }
+  assert.doesNotMatch(html, /发送测试|test-burn-start-btn/);
+  const readOnly = render(true);
+  assert.match(readOnly, /只能查看/);
+  assert.doesNotMatch(readOnly, /fine-cal-manual-save-btn/);
+  const pattern = { wizard_pattern: true, test_type: "kerf", material: "椴木", thickness_mm: 3 };
+  assert.equal(wizardPatternMatchesSelection(pattern, "椴木", "3"), true);
+  assert.equal(wizardPatternMatchesSelection(pattern, "牛皮纸", "3"), false);
+  assert.equal(wizardPatternMatchesSelection(pattern, "椴木", "0.2"), false);
 });
 
 test("向导结果写回测试参数所在的材料库条目（r43）", () => {

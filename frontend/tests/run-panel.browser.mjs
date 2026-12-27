@@ -53,7 +53,7 @@ async function runScene(env, opts, label) {
     },
   });
   try {
-    st.recent = [st.workflow("wf-a", { status: "sending", display_name: "山野木牌", send_result: job })];
+    st.recent = [st.workflow("wf-a", { status: "sending", display_name: "山野木牌", send_result: { ...job, last_status_report: "<Run|Ov:90,100,120>" } })];
     await open("/");
     const panel = page.locator("#job-progress-dock");
     await panel.getByText("山野木牌", { exact: true }).waitFor();
@@ -64,11 +64,20 @@ async function runScene(env, opts, label) {
     await checkLayout(page, panel, "run-" + label);
     await panel.getByRole("button", { name: "微调" }).click();
     await panel.getByRole("group", { name: "实时功率与速度" }).waitFor();
+    assert.match(await panel.innerText(), /进给 90% · 快移 100% · 主轴 120%/);
     await page.locator("#job-progress-minimize").click();
     await page.getByTestId("home-run").click();
     await page.locator("#job-progress-minimize").click();
     await page.locator("#nav-hardware-status").click();
     await panel.waitFor();
+    await page.locator("#job-progress-minimize").click();
+    await open("/device/laser");
+    assert.equal(await page.getByRole("group", { name: "实时功率与速度" }).count(), 0);
+    await page.locator("#laser-open-task").click();
+    await panel.getByRole("button", { name: "微调" }).waitFor();
+    assert.equal(st.posts.some(p => p.path === "/api/safe-action"), false);
+    await open("/");
+    await panel.getByText("山野木牌", { exact: true }).waitFor();
     st.jobs = [job, other];
     await wake(page);
     await page.locator("#job-progress-cancel-1").waitFor();

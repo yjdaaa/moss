@@ -65,7 +65,7 @@
   - ① 桌面外壳（≥ 901px）由 `.ob-main` 纵向滚动，固定背景铺到透明滚动轨道下方。
   - 全屏画板锁定主区滚动，窄屏（≤ 900px）及无外壳页面保留文档滚动。
   - 主区和根视口均按 `Navbar` 实测写入的 `--ob-top-h` 声明 `scroll-padding-top: calc(var(--ob-top-h, 64px) + 12px)`（宽屏收起为右上角悬浮胶囊 `.ob-top--compact` 时固定保底 `56px`；`≤ 900px` 窄屏自动退回常规顶栏并写入真实高度），防止页面滚动后焦点跳转或 `scrollIntoView` 将按钮停在吸顶顶栏下方；侧栏收起为纯图标栏（`#side-collapse-toggle`）时各导航项与底部设置/配对按钮保留 `aria-label` 无障碍名称；
-  - ② `DeviceConnectionModal`、`SendConfirmDialog`、`MaterialModal`、`AuthModal`、`CloseConfirmModal`、`LocalTtsVoicesModal`、`ApprovalCenter`、`AiPreviewCenter`、`AppDialogHost` 与 `ObsidianSelectHost` 统一通过 `createPortal(..., document.body)` 挂载（无 `document` 的 SSR 静态渲染环境安全回退原地节点），`.laser-app-root` 与 `.ob-main` 均不设 `z-index` 锁死子层叠上下文，
+  - ② `DeviceConnectionModal`、`SendConfirmDialog`、`AddMaterialSheet`、`AuthModal`、`CloseConfirmModal`、`LocalTtsVoicesModal`、`ApprovalCenter`、`AiPreviewCenter`、`AppDialogHost` 与 `ObsidianSelectHost` 统一通过 `createPortal(..., document.body)` 挂载（无 `document` 的 SSR 静态渲染环境安全回退原地节点），`.laser-app-root` 与 `.ob-main` 均不设 `z-index` 锁死子层叠上下文，
   - 层级固定为 `#mat-modal` (`110`) < `.tts-voices-backdrop` (`115`) < Sheet 的 `preview` 层 (`125`，AI 预览窗) < Sheet 的 `conn` 层 (`126`，统一设备连接窗) < Sheet 的 `approval` 层 (`128`，严格模式审批卡，压在 AI 预览窗与连接窗之上) < `.auth-box` (`132`) < `.close-confirm-box` (`140`) < `AppDialog` (`150`) < `.ob-select-popover` (`9999`)；
   - ③ 各模态框支持 `Escape` 关闭（`ApprovalCenter` 与 `AiPreviewCenter` 按 `Escape`、右上角关闭钮或遮罩点击时映射为「稍后处理 / 稍后再看」收起，不批准也不取消任务；忽略中文输入法组合态，经 `isTopmostModalBackdrop` 仅关闭当前栈顶弹窗，在弹窗内展开 `<select>` 浮层、打开 `DeviceConnectionModal` 或弹出 `AppDialog` 子确认框时按 `Escape` 只收起栈顶子层不误关下层弹窗，忙态下锁定关闭）与防拖拽误触遮罩点击（仅左键在遮罩自身按下并在遮罩自身抬起才关闭）；
   - `.mat-modal` 统一限制 `max-height: calc(100vh - 40px)` 并由 `.mat-modal-body` 纵向滚动，`.send-confirm-dialog` 保持块级纵向滚动，防止矮视口裁切右上角关闭与底部操作按钮。
@@ -115,11 +115,11 @@
   - ③ `RegistrationPanel.jsx`（`registrationState.js::registrationPreviewPayload`）在调 `/api/registration/preview` 时一并附带当前连接目标 `target` 与有效幅面 `work_area_width_mm` / `work_area_height_mm`。
 - **多图层扫描与切缝、跨页填充设置同步、线距签名、材料库轮询与目标键一致（2026-12-13，A2 同步修复）**：
   - ① 画板多图层（`drawLayers.js` / `DrawMaterialCard.jsx` / `useDrawMaterials.js`）在含图片层但无矢量填充层时并入 `rasterScanPayload` 并在界面显示独立扫描设置面板（`#draw-scan-fill-options`），多图层推荐经 `composeLayeredMaterialRecommendation` 合并 `fill_options` / `cut_options` 交给 `applyRecommendationLayer`，未改动默认切割项且未套用材料库切割项时省略 `cut_options` 以保留后端材料库切缝补偿；
-  - ② `fillOptions.js` 写入 `moss.fillSettings.v1` 时广播 `moss:fill-settings-updated` 并提供增量合并写入 `mergeWriteFillSettings` 与跨标签 `storage` 订阅 `subscribeFillSettingsUpdated`，创作会话 / 常驻画板（`useLaserMachineCalibration.js`）与材料实验室（`MaterialLabPage.jsx`）同步刷新并不再用旧 state 整包覆盖；
+  - ② `fillOptions.js` 写入 `moss.fillSettings.v1` 时广播 `moss:fill-settings-updated` 并提供增量合并写入 `mergeWriteFillSettings` 与跨标签 `storage` 订阅 `subscribeFillSettingsUpdated`，创作会话 / 常驻画板（`useLaserMachineCalibration.js`）与材料试刻（`useTestBurn.js`）同步刷新并不再用旧 state 整包覆盖；
   - ③ 创作会话、画板单模式与多图层预览签名纳入推荐线距 `pixel_size_mm`；
   - ④ `main.jsx` 追踪 `/api/system/info` 的 `material_write_generation`（首轮仅记基线），变化时调用 `notifyMaterialsUpdated()` 同步语音 / MCP 改库；
   - ⑤ `deviceConnection.js`（`normalizeSerialPort` / `normalizeNetworkHost` / `normalizeTargetKey` / `connectionTargetKey`）与 `linkCheck.js`（`linkCheckTarget`）统一遵循与后端一致的目标规范化（仅剥 Windows `\\.\` 前缀并大写 `COMn`，保留 macOS/Linux 串口路径大小写，网络主机小写去方括号）并在加载旧本地缓存时合并等价键；
-  - ⑥ 材料实验室 `matrixInputSignature` 与 `isWizardPatternStale` 纳入有效幅面、运动参数、填充设置与连接目标，`LabMatrixSettings` 展示当前生效幅面行（`#lab-matrix-work-area`）。
+  - ⑥ 材料试刻 `matrixInputSignature` 与 `isWizardPatternStale` 纳入有效幅面、运动参数、填充设置与连接目标，`TestBurnSheet` 在「更多」内展示当前生效幅面。
 - **预览与机器绑定、读卡跨机确认、未连机不用机器参数（2026-12-14，代码审查修复）**：
   - ① 创作会话与画板的预览过期签名纳入“生效的机器实测来源”（`drawConnection.js::machineParamSignature`，取推荐接口 `param_source.kind == "machine"` 的机器名，多图层合并各层来源），与后端 `machine_binding` 同一规则：预览用了某台机器的实测参数时换到另一台机器或断开即过期；没用机器参数的预览只改连接目标不必重新生成。
   - 发送收到 409 `preview_machine_mismatch` 时创作会话、画板、材料实验室与 AI 预览窗提示重新生成预览，`AiPreviewCenter` 切换连接目标后不能直接开刻。

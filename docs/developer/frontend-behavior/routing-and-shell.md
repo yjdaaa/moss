@@ -9,7 +9,7 @@
 | `/` | `HomePageV3`、`MakeSheet` | 见下方「`/`」详述。旧书签 `/?p=workbench` 替换为首页，附带 `tool=text`、`image`、`gcode` 时分别打开写字、照片、文件弹层。 |
 | `/device/laser` | `LaserPage` | `/api/connection/check`、`/api/connection/disconnect`、`/api/device/link-check`、`/api/device/framing`。子路径 `jog` 打开移动弹层（`/api/safe-action`），`fix` 进入校准。 |
 | `/draw` | `DrawPage` | `/api/draw/preview`、`/api/draw/state`、`/api/draw/local-op`、`/api/draw/ai-*`（`ai-settings` / `ai-generate` / `ai-edit` / `ai-parse-instruction` / `ai-cancel`）、`/api/ai/providers*`、`/api/ai/slots*`、`/api/ui/material-recommendation`（带 `target` 及图片层 `purpose=photo`）、`/api/upload/raw`（≥ 128 KiB 的导图，`purpose=draw`）、`/api/connection/check`、`/api/device/framing`、`/api/workflow` |
-| `/material-lab` | `MaterialLabPage` | `/v1/material-lab/bootstrap`（首屏一次）、`/api/material-lab/manage` / `recent` / `export` / `preview` / `send` / `status` / `select-cell`（支持 `save_to` 与 `target`）、`GET` / `POST /api/machines`（读写激光器类型及机器实测材料参数 `set_material_params` / `clear_material_params`） |
+| `/material-lab` | `MaterialsPage`、`MaterialDetailPage`、`FineCalibrationPage`、`TestBurnSheet` | `/v1/material-lab/bootstrap`（首屏一次）、`/api/material-lab/manage` / `recent` / `export` / `preview` / `send` / `status` / `select-cell`（支持 `save_to` 与 `target`）、`GET` / `POST /api/machines`（读写激光器类型及机器实测材料参数 `set_material_params` / `clear_material_params`） |
 | `/twin` | `TwinPage` | `/api/twin/bundle`、`/v1/events?stream=1`、`/api/workflow`（`recent` / `status`）、`/preview`、`/api/connection/check`、`/api/safe-action`（`status` / `emergency_stop`） |
 | `/ai` | `AiCenterPage`（全环境） | 见下方「`/ai`」详述 |
 | `/camera` | `CameraPage`（桌面端、已配对远程端与本机安全浏览器；独立 Android 隐藏） | 见下方「`/camera`」详述 |
