@@ -166,11 +166,13 @@ export function MakeMoreSheet({
           {!surfaceOnlyMaterial ? (
             <Row
               title="纯文字整件切穿"
-              subtitle="把每个字的外轮廓直接切穿（区别于切下外框）"
+              subtitle={engraveRoute === "image" ? "转图片路线固定为实心扫描" : "把每个字的外轮廓直接切穿（区别于切下外框）"}
+              disabled={engraveRoute === "image"}
               trailing={
                 <Switch
                   label="纯文字整件切穿"
                   checked={textStyleEffective === "cut"}
+                  disabled={engraveRoute === "image"}
                   onChange={(on) => setTextStyle(on ? "cut" : "outline")}
                 />
               }
@@ -320,7 +322,7 @@ export function MakeMoreSheet({
 
       {isText || isImage ? (
         <Group label={scanOnly ? "扫描细节" : "走刀、填充与切割细节"}>
-          <Disclosure title={scanOnly ? "扫描参数" : "走刀与填充细项"} summary={fillSummaryText}>
+          <Disclosure title={scanOnly ? "扫描参数" : "走刀与填充细项"} summary={fillSummaryText} keepMounted>
             {matHint || (!readOnly && materialLayer && !scanOnly && (textUsesFill || textIsCut) && onSaveFillToMaterial) ? (
               <Row
                 title={matHint || `当前材料条目未存这组设置`}

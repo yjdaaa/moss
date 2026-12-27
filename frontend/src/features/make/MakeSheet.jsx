@@ -11,7 +11,13 @@ import {
 import { formatParamSourceLabel } from "../../shared/materials/machineMaterials.js";
 import { materialLook } from "../../materials/materialLook.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
-import { applyFillPreset, detectFillPreset, detectImagePreset } from "../../shared/materials/qualityPresets.js";
+import {
+  CUSTOM_PRESET,
+  QUALITY_PRESET_OPTIONS,
+  applyFillPreset,
+  detectFillPreset,
+  detectImagePreset,
+} from "../../shared/materials/qualityPresets.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {
   WORKBENCH_TEXT_MAX_CHARS,
@@ -48,6 +54,16 @@ function formatDimensions(dimensions, workflow) {
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return "";
   const fmt = (n) => (Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1));
   return `${fmt(w)} × ${fmt(h)} mm`;
+}
+
+function MakePresetRow({ label = "精细程度", value, onChange }) {
+  return (
+    <Row
+      title="精细程度"
+      subtitle={value === CUSTOM_PRESET ? "自定义：更多设置里改过细项" : null}
+      trailing={<Segmented size="sm" label={label} value={value} onChange={onChange} options={QUALITY_PRESET_OPTIONS} />}
+    />
+  );
 }
 
 function MakeSheetContent({
@@ -589,21 +605,9 @@ function MakeSheetContent({
                     }
                   />
                   {textStyleEffective === "fill" && engraveRoute !== "image" ? (
-                    <Row
-                      title="精细程度"
-                      trailing={
-                        <Segmented
-                          size="sm"
-                          label="精细程度"
-                          value={detectFillPreset(fillSettings)}
-                          onChange={(key) => handleFillSettingsChange(applyFillPreset(fillSettings, key))}
-                          options={[
-                            { value: "fast", label: "快速" },
-                            { value: "balanced", label: "均衡" },
-                            { value: "fine", label: "精细" },
-                          ]}
-                        />
-                      }
+                    <MakePresetRow
+                      value={detectFillPreset(fillSettings)}
+                      onChange={(key) => handleFillSettingsChange(applyFillPreset(fillSettings, key))}
                     />
                   ) : null}
                 </>
@@ -673,21 +677,10 @@ function MakeSheetContent({
                     }
                   />
                   {imageEngravingMode !== "outline" && !imageExtras.passThrough ? (
-                    <Row
-                      title="精细程度"
-                      trailing={
-                        <Segmented
-                          size="sm"
-                          label="照片精细程度"
-                          value={detectImagePreset(imageMode, imageExtras.intervalScale)}
-                          onChange={applyImageQualityPreset}
-                          options={[
-                            { value: "fast", label: "快速" },
-                            { value: "balanced", label: "均衡" },
-                            { value: "fine", label: "精细" },
-                          ]}
-                        />
-                      }
+                    <MakePresetRow
+                      label="照片精细程度"
+                      value={detectImagePreset(imageMode, imageExtras.intervalScale)}
+                      onChange={applyImageQualityPreset}
                     />
                   ) : null}
                   {imageEngravingMode !== "outline" ? (
