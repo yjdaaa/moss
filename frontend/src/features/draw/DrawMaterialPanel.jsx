@@ -50,7 +50,7 @@ function DrawBoardSizeGroup({ boardState }) {
     const isWidth = axis === "width";
     const raw = isWidth ? widthDraft : heightDraft;
     const check = validateBoardDimensionMm(raw, isWidth ? "材料宽" : "材料高");
-    if (!check.valid) {
+    if (check.empty) {
       if (isWidth) {
         setWidthDraft(formatBoardMm(board.widthMm));
         setWidthError("");
