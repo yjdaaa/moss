@@ -319,6 +319,10 @@ html.is-phone .m-gsearch-safe {
 }
 
 /* 平板适配：竖放居中限宽、横放触控放大，不贴满整屏且严格避让急停 */
+html.is-tablet .m-gsearch-input {
+  min-height: 44px;
+}
+
 html.is-tablet .m-gsearch-clear {
   width: 44px;
   height: 44px;

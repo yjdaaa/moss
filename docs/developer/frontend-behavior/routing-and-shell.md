@@ -35,7 +35,7 @@
   - USB 沿用本页选中的那台，按名字与后台设备对应，认不准让用户选，内置与虚拟摄像头拒绝。允许过任一主机摄像头后才显示「小智默认用哪个摄像头」与收起的「更多选项」（自动换下一个及顺序、哪些小智可以用）。没有看图模型或看图工具被关掉时照样能允许，下面写明后端给的 `unavailable_reason`，缺模型时带「去选看图模型」。语音中心「视觉理解」只留一行「小智可用的摄像头」与跳转。
 
 - 路由在 `main.jsx` 按 `pathname` 前缀切换，`popstate` 同步；`/ai`（左侧导航「AI 中心」，位于「数字孪生」之后、「摄像头」之前）在所有环境均显示与可访问，`/camera` 在桌面端（不区分内置语音或官方小智模式）、已配对远程/局域网客户端（只读观看桌面分享画面）及本机安全桌面浏览器（`cameraPageAvailable`，独立 Android 隐藏）显示与可进，`/voice` 只在桌面端（`isVoiceCenterAvailable`）可进，其他环境回到工作台。
-- **电脑端左右两栏骨架**（2026-12-27，`ui/SplitLayout.jsx`、`app/SplitTabView.jsx`、`shared/lib/phoneLayout.js::useDesktopSplitLayout`）：电脑且视口宽 ≥ 900 px（非触屏手机/横屏）时，设备、设置、材料三个页签采用左右两栏（总宽上限 1240 px；左栏 292 px，≤ 1120 px 缩至 232 px，粘滞独立滚动且放在带 `key` 的右栏 `<main>` 之外，切换条目不重建并保留搜索词、焦点与滚动位置）。`/device`、`/settings`、`/material-lab` 在电脑端右栏直接呈现雕刻机、常用、首个材料（空库展示添加引导，读库失败绝不渲染保存入口），不改写地址历史；第二层隐藏返回链接改用 26 号右栏标题，第三层及以上保留返回链接且左栏维持高亮；`/device/twin` 内嵌右栏并支持占满整宽切换；左栏支持 `ArrowUp/ArrowDown/Home/End` 键盘导航与 `aria-current="page"`。手机与 `< 900` 窄窗口保持单列；回归见 `tests/split-layout.browser.mjs`。
+- **电脑端与平板左右两栏骨架**（2026-12-27，`ui/SplitLayout.jsx`、`app/SplitTabView.jsx`、`shared/lib/phoneLayout.js::useDesktopSplitLayout`）：电脑且视口宽 ≥ 900 px、横放平板以及竖放平板（短边 ≥ 600 px 且非手机横放）下，设备、设置、材料三个页签采用左右两栏（电脑总宽上限 1240 px，左栏 292 px、≤ 1120 px 缩至 232 px；竖放平板保留底部导航与顶栏页标题，左栏按视口平滑落在 196～232 px 且不重复渲染左侧大标题；左栏粘滞独立滚动且放在带 `key` 的右栏 `<main>` 之外，切换条目不重建并保留搜索词、焦点与滚动位置）。`/device`、`/settings`、`/material-lab` 在两栏下右栏直接呈现雕刻机、常用、首个材料（空库展示添加引导，读库失败绝不渲染保存入口），不改写地址历史；第二层隐藏返回链接改用 26 号右栏标题，第三层及以上保留右栏返回链接且左栏维持高亮；`/device/twin` 内嵌右栏并支持占满整宽切换；左栏支持 `ArrowUp/ArrowDown/Home/End` 键盘导航与 `aria-current="page"`。手机（含横屏手机）与电脑 `< 900` 窄窗口保持单列；回归见 `tests/split-layout.browser.mjs`、`tests/tablet-layout.browser.mjs`。
 - **首页整页拖入文件**（2026-12-27，`app/useHomeFileDrop.js`、`app/HomeDropOverlay.jsx`、`app/homeDropState.js`、`engrave/makeFileRouter.js`、`apps/desktop/src-tauri/tauri.conf.json`）：
   - 桌面主窗口 `tauri.conf.json` 显式设 `dragDropEnabled: false` 关闭 Tauri 原生拖放截获，让 WebView 正常接收 HTML5 拖放（Android 继承该窗口配置且仅覆盖 CSP，移动端不启用拖放遮罩与提示）。
   - 仅桌面端、位于首页且无弹窗/抽屉/审批窗时接收文件拖放（忽略纯文字或页面元素拖动）；悬停期以浅色半透明遮罩与虚线框展示松手结果，只认浏览器明确给出的文件名或 MIME（拿不到类型时给通用文案不猜），经过子元素不闪，拖出窗口、按 `Escape`、窗口失焦或松手立即收起；层级低于 `#nav-estop`（`--m-z-toast`）且 `pointer-events: none`。
@@ -84,12 +84,16 @@
   - `Sheet` 与 `AppDialog` 在支持 CSS `linear()` 的浏览器使用带轻微回弹的打开动画（旧浏览器退回现有曲线）；关闭/卸载时真实弹层立刻卸载，焦点、Esc、`abandonOnEstop` 与发送确认时序不变，另挂视觉影子（`aria-hidden="true"`、`inert`、`pointer-events: none`，剥除全部 `id`/`data-*`/`name`/`role`/`tabindex` 与旧遮罩类名，层级不高于原弹层且 ≤199 永远低于急停，保留内部滚动位置，手机底部向下收）约 0.2 s 收完即删；减少动态效果、因急停关闭（按急停同时清掉已有影子）、同刻换弹层、含密钥弹层（`KeyManagerDrawer`、`AuthModal`、`AiGenerateModal` 及任何密码框/`data-secret-input`/`RevealableKey`）一律不做影子；画布与视频无法拷贝有效像素时替换为静态主题底色不闪黑。急停按钮不加任何动画或延迟。
   - `Sheet` 可选 `originSelector`（仅 `JobProgressDock` 传入 `#nav-hardware-status`）：电脑端停靠于胶囊右缘与上缘（不压右侧急停，极窄窗口自动往里收或下移到急停安全线下方），手机竖屏从状态行往下展开并左右各留 14 px，手机横屏与胶囊不可见时退回普通打开方式；展开由 15/0.78 弹簧驱动外壳位置/宽/高/圆角与内容等比缩放（到位后清空全部行内尺寸交回自然排版，动画中按下面板内按钮立即暂停弹簧防按钮逃逸、松手继续走完，保证展开后 50 ms 内停下来与单台急停随时点得中）；收起由影子按 19/1 从当前位置和速度缩回胶囊，缩到一半再打开由新面板无缝接力；全程 `#nav-estop` 中心与四角直接可达。
 
-## 14. 手机布局（2026-12-24，融合技术书 r135）
+## 14. 手机与平板布局（2026-12-24，融合技术书 r135；2026-12-27 补齐平板竖放宽幅排版与横放触控放大）
 
 - **生效条件**：
-  - 只在 `phoneLayout.js::resolvePhoneLayout` 判断一次，写成 `<html>` 类名：`is-phone`（触屏且宽 ≤ 900px 或高 ≤ 500px，含竖放平板）、`is-handset`（其中的手机本身）、`is-phone-landscape`（手机横放）。
-  - 组件用 `usePhoneLayout` / `usePhoneLandscape`，样式只认类名，**不要再写“触屏加尺寸”的媒体条件**：横屏手机宽 850～960px，会跨过 900 断点混进电脑排版。
-  - 正在输入且宽度没变时不重新判断，软键盘把页面压矮不会切换布局。电脑窗口拉窄不算，仍是顶部横排导航。手机不要求与电脑布局一致，但功能不能丢。
+  - 只在 `phoneLayout.js::resolvePhoneLayout` 判断一次，写成 `<html>` 类名：`is-phone`（触屏且宽 ≤ 900px 或高 ≤ 500px，含竖放平板底栏壳）、`is-handset`（其中的手机本身，不含平板）、`is-phone-landscape`（手机横放）、`is-tablet`（触屏、短边 ≥ 600px 且非手机横放）、`is-tablet-portrait`（竖放平板与展开折叠屏，如 600×960、673×841、768×1024、820×1180、884×1104）、`is-tablet-landscape`（横放平板，如 1024×768、1180×820、1366×1024）。
+  - 组件用 `usePhoneLayout` / `usePhoneLandscape` / `useHandsetLayout` / `useTabletLayout` / `useTabletPortrait` / `useTabletLandscape` / `useDesktopSplitLayout`，全站样式（含 `ui/tablet.css` 与各页 CSS）只认类名，**不写“触屏加尺寸”的媒体条件**（`tests/phoneLayout.test.mjs` 全仓扫描门禁）。
+  - 正在输入且宽度没变时不重新判断，软键盘把页面压矮不会切换布局；旋转屏幕（竖放 ↔ 横放）保持两栏容器、弹层、输入内容与画布不重建不丢失。电脑窗口拉窄不算，仍是顶部横排导航。手机与电脑尺寸排版均保持不变。
+- **平板竖放与横放适配**（`ui/tablet.css` 及对应页面 CSS）：
+  - **竖放平板**：保留底部五格导航；设备、设置、材料走 `SplitLayout` / `SplitTabView` 左右两栏（路由、高亮与返回规则同电脑两栏，顶栏不重复大标题与二级返回）；首页四入口 2×2 完整样图、正在雕刻大卡片横向铺开、最近刻过 3～4 列网格；全部作品页搜索与分类同一行、3～4 列网格；创作窗口预览高度放大至可用高度 40% 以上、设置两列排组（照片模式首组跨两行右列叠放材料与起点，小平板 ≤ 580px 容器自动首组通栏防挤压）、底栏按钮不超宽拉满、软键盘弹出自动压缩预览保输入可见；画板底栏精简为两行释放更大画布；常规弹层、挑选卡、搜索、确认框与正在雕刻面板（`capsuleMorph.js`）均限宽居中或贴胶囊展开，严格避让 `--estop-safe-top` 不遮挡急停。
+  - **横放平板**：保持电脑顶栏与左右两栏；所有可点控件（顶栏页签、搜索、状态胶囊、分段、54×44 触控热区开关、步进、列表行、关闭、画板缩放/手柄）均按 `is-tablet*` 规则放大至 ≥ 44px，电脑鼠标端尺寸不变；顶栏搜索与全局搜索隐藏键盘快捷键提示；首次进画板复用 `useDrawBoard` 自动将图案与材料板居中放进画面；创作窗口右栏独立滚动且底栏按钮常驻可见。
+  - 浏览器验收见 `tests/tablet-layout.browser.mjs`。
 - **安卓返回键**：`MainActivity.kt` 接管返回，调用 `window.__mossHandleBack()`（`main.jsx`，关层逻辑在 `backNavigation.js`）。有弹窗、下拉、抽屉或画板菜单时只关最上层，走各弹窗自己的 Esc 逻辑，待确认的发送按取消处理；没有时回上一页；已在首页、最上层关不掉（正在发送或生成）或连着没有这个函数的旧版电脑时返回 `false`，外壳只把 App 退到后台，不结束进程。新弹窗要能用 Esc 关闭，并用现有遮罩类名。
 - **导航**：`SideNav` 在手机上渲染 `.ob-phone-nav`，底部固定一排、短标签、最多 6 个；放不下的「语音中心」从顶栏语音胶囊进。偏好设置 `#nav-settings` 与配对 `#nav-auth` 在顶栏急停左侧，各页位置相同。高度变量 `--ob-bottom-nav-h` 含 `safe-area-inset-bottom`，浮层与页面末尾都按它让位；软键盘弹出时 `<html>` 加 `is-keyboard-open` 并收起导航。切页回到顶部，前进后退恢复原滚动位置。
 - **触屏画板**顶部八项工具打开形状等选项。双指平移和缩放，选中条横向滚动，底栏打开材料、怎么刻、大小和任务面板。返回键先关当前弹层，保留画布和撤销记录。

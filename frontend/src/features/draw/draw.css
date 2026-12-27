@@ -289,18 +289,18 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 .m-draw-confirm #job-summary-layers .m-row-t { color: var(--m-ink); }
 .m-draw-confirm #job-summary-layers .is-cut .m-row-t { color: var(--m-red-ink); }
 .m-draw-confirm .m-warn-body { white-space: pre-line; }
-html:is(.is-phone, .is-tablet) .m-draw { padding: 4px 12px 10px; gap: 10px; }
-html:is(.is-phone, .is-tablet) :is(.m-draw-float .m-iconbtn, .m-draw-selection > :is(button, select), .m-draw-zoom > button, .m-draw :is(.m-btn, .m-draw-chip, .m-draw-size), .m-draw-tip button, .m-draw-status button) { min-width: 44px; min-height: 44px; }
-html:is(.is-phone, .is-tablet) .m-draw-tools { top: 10px; gap: 0; }
-html:is(.is-phone, .is-tablet) .m-draw-tools-sep { display: none; }
-html:is(.is-phone, .is-tablet) .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
-html:is(.is-phone, .is-tablet) .m-draw-selection { animation: m-draw-arm .35s step-end; }
-html:is(.is-phone, .is-tablet) .m-draw-status:has(#draw-sync-warning, #draw-board-overflow) #draw-tool-hint { display: none; }
-html:is(.is-phone, .is-tablet) .m-draw-status:has(#draw-board-overflow) { max-width: calc(100% - 16px); }
-html:is(.is-phone, .is-tablet) .m-draw-status:has(#draw-board-overflow) #draw-status-text { min-width: 0; flex: 0 1 auto; }
-html:is(.is-phone, .is-tablet) .m-draw-board-handle { min-width: 44px; min-height: 44px; padding: 0 12px; font-size: var(--m-fs-13); }
-html:is(.is-phone, .is-tablet) .m-draw-board-lock { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-html:is(.is-phone, .is-tablet) .m-draw-board-resize {
+:where(html.is-phone, html.is-tablet) .m-draw { padding: 4px 12px 10px; gap: 10px; }
+:where(html.is-phone, html.is-tablet) :is(.m-draw-float .m-iconbtn, .m-draw-selection > :is(button, select), .m-draw-zoom > button:not(.m-iconbtn), .m-draw :is(.m-btn, .m-draw-chip, .m-draw-size), .m-draw-tip button, .m-draw-status button) { min-width: 44px; min-height: 44px; }
+:where(html.is-phone, html.is-tablet) .m-draw-tools { top: 10px; gap: 0; }
+:where(html.is-phone, html.is-tablet) .m-draw-tools-sep { display: none; }
+:where(html.is-phone, html.is-tablet) .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
+:where(html.is-phone, html.is-tablet) .m-draw-selection { animation: m-draw-arm .35s step-end; }
+:where(html.is-phone, html.is-tablet) .m-draw-status:has(#draw-sync-warning, #draw-board-overflow) #draw-tool-hint { display: none; }
+:where(html.is-phone, html.is-tablet) .m-draw-status:has(#draw-board-overflow) { max-width: calc(100% - 16px); }
+:where(html.is-phone, html.is-tablet) .m-draw-status:has(#draw-board-overflow) #draw-status-text { min-width: 0; flex: 0 1 auto; }
+:where(html.is-phone, html.is-tablet) .m-draw-board-handle { min-width: 44px; min-height: 44px; padding: 0 12px; font-size: var(--m-fs-13); }
+:where(html.is-phone, html.is-tablet) .m-draw-board-lock { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+:where(html.is-phone, html.is-tablet) .m-draw-board-resize {
   right: -23px;
   bottom: -23px;
   width: 46px;
@@ -311,7 +311,7 @@ html:is(.is-phone, .is-tablet) .m-draw-board-resize {
   display: grid;
   place-items: center;
 }
-html:is(.is-phone, .is-tablet) .m-draw-board-resize::before {
+:where(html.is-phone, html.is-tablet) .m-draw-board-resize::before {
   content: "";
   width: 20px;
   height: 20px;
@@ -320,11 +320,20 @@ html:is(.is-phone, .is-tablet) .m-draw-board-resize::before {
   background: var(--m-surface);
   box-shadow: var(--m-card-sh);
 }
-html:is(.is-phone, .is-tablet) .m-draw-board-resize::after { inset: 0; }
-html:is(.is-phone, .is-tablet) .m-draw-board-resize:hover { background: transparent; }
-html:is(.is-phone, .is-tablet) .m-draw-board-resize:hover::before { background: var(--m-sel); }
-html:is(.is-phone, .is-tablet) .m-draw-sheet :is(.m-btn, .m-link, .m-chip) { min-height: 44px; }
-html:is(.is-phone, .is-tablet) .m-draw-jog > div:first-child { grid-template-columns: repeat(3, 96px); }
+:where(html.is-phone, html.is-tablet) .m-draw-board-resize::after { inset: 0; }
+:where(html.is-phone, html.is-tablet) .m-draw-board-resize:hover { background: transparent; }
+:where(html.is-phone, html.is-tablet) .m-draw-board-resize:hover::before { background: var(--m-sel); }
+:where(html.is-phone, html.is-tablet) .m-draw-sheet :is(.m-btn, .m-link, .m-chip) { min-height: 44px; }
+:where(html.is-phone, html.is-tablet) .m-draw-jog > div:first-child { grid-template-columns: repeat(3, 96px); }
+@media (max-width: 760px) {
+  .m-draw { padding: 4px 12px 10px; gap: 10px; }
+  .m-draw-tools { top: 10px; gap: 0; }
+  .m-draw-tools-sep { display: none; }
+  .m-draw-bottom { width: calc(100% - 16px); bottom: 8px; }
+  .m-draw-status:has(#draw-sync-warning, #draw-board-overflow) #draw-tool-hint { display: none; }
+  .m-draw-status:has(#draw-board-overflow) { max-width: calc(100% - 16px); }
+  .m-draw-status:has(#draw-board-overflow) #draw-status-text { min-width: 0; flex: 0 1 auto; }
+}
 @keyframes m-draw-arm { from { visibility: hidden; } }
 @container (max-width: 730px) { .m-draw-zoom { display: none; } }
 @container (max-height: 300px) {

@@ -496,20 +496,20 @@ html.is-tablet-portrait .m-ui .m-sheet[tabindex="-1"]:focus-visible {
   border-radius: var(--m-r-sheet);
 }
 
-html.is-tablet-portrait .m-sheet-lg {
+html.is-tablet-portrait .m-sheet.m-sheet-lg {
   width: min(var(--m-w-sheet), 100%);
   height: min(780px, calc(100dvh - max(16px, var(--estop-safe-top, 16px)) - 24px));
 }
 
-html.is-tablet-portrait .m-sheet-md {
+html.is-tablet-portrait .m-sheet.m-sheet-md {
   width: min(var(--m-w-sheet-md), 100%);
 }
 
-html.is-tablet-portrait .m-sheet-sm {
+html.is-tablet-portrait .m-sheet.m-sheet-sm {
   width: min(var(--m-w-sheet-sm), 100%);
 }
 
-html.is-tablet-portrait .m-sheet-np {
+html.is-tablet-portrait .m-sheet.m-sheet-np:not(.m-sheet-capsule) {
   width: min(var(--m-w-sheet-np), 100%);
   height: min(726px, calc(100dvh - max(16px, var(--estop-safe-top, 16px)) - 24px));
 }
@@ -519,7 +519,7 @@ html.is-tablet-portrait .m-scrim:has(.m-sheet-make) {
   padding: max(14px, var(--estop-safe-top, 14px)) 18px 18px;
 }
 
-html.is-tablet-portrait .m-sheet-make {
+html.is-tablet-portrait .m-sheet.m-sheet-make {
   width: min(840px, 100%);
   height: calc(100dvh - max(14px, var(--estop-safe-top, 14px)) - 18px);
   max-height: calc(100dvh - max(14px, var(--estop-safe-top, 14px)) - 18px);
