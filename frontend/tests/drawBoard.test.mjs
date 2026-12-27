@@ -9,6 +9,7 @@ import {
   MIN_DRAG_BOARD_MM,
   boardSceneRect,
   boardScreenRect,
+  computeBoardBarLayout,
   computeInitialBoardCenter,
   defaultDrawBoard,
   formatBoardMm,
@@ -441,4 +442,51 @@ test("让图案回到画面中间：同时放进图案与板子；空画布只�
   assert.ok(bScreen.top >= 0 && bScreen.top + bScreen.height <= 700);
   assert.equal(DEFAULT_BOARD_WIDTH_MM, 100);
   assert.equal(DEFAULT_BOARD_HEIGHT_MM, 80);
+});
+
+test("标签条自动夹进安全区：平时在板子左上外沿，靠近顶栏/底栏/边缘时夹住，板子完全出画才隐藏", () => {
+  const base = { stageWidth: 390, stageHeight: 460, barWidth: 180, barHeight: 44, safeTop: 100, safeBottom: 400 };
+  // 平时在板子左上外沿
+  assert.deepEqual(
+    computeBoardBarLayout({ ...base, boardScreen: { left: 60, top: 180, width: 240, height: 192 } }),
+    { visible: true, left: 60, top: 130 },
+  );
+  // 板子靠近顶部工具条/状态条：夹在 safeTop 下方，不被盖住
+  assert.deepEqual(
+    computeBoardBarLayout({ ...base, boardScreen: { left: 60, top: 30, width: 240, height: 192 } }),
+    { visible: true, left: 60, top: 100 },
+  );
+  // 板子偏左/偏右/偏下：分别夹到 padX、右沿与 safeBottom
+  assert.deepEqual(
+    computeBoardBarLayout({ ...base, boardScreen: { left: -50, top: 430, width: 240, height: 192 } }),
+    { visible: true, left: 8, top: 356 },
+  );
+  assert.deepEqual(
+    computeBoardBarLayout({ ...base, boardScreen: { left: 310, top: 200, width: 240, height: 192 } }),
+    { visible: true, left: 202, top: 150 },
+  );
+  // 矮横屏上方放不下但左右宽裕时，优先顺延贴在板子右侧外沿（右侧放不下再贴左侧），不盖住板子中央
+  assert.deepEqual(
+    computeBoardBarLayout({
+      stageWidth: 820, stageHeight: 220, barWidth: 190, barHeight: 48, safeTop: 58, safeBottom: 162,
+      boardScreen: { left: 340, top: 64, width: 140, height: 112 },
+    }),
+    { visible: true, left: 486, top: 64 },
+  );
+  assert.deepEqual(
+    computeBoardBarLayout({
+      stageWidth: 820, stageHeight: 220, barWidth: 190, barHeight: 48, safeTop: 58, safeBottom: 162,
+      boardScreen: { left: 600, top: 64, width: 140, height: 112 },
+    }),
+    { visible: true, left: 404, top: 64 },
+  );
+  // 板子完全离开画面时隐藏
+  for (const off of [
+    { left: -250, top: 150, width: 240, height: 192 },
+    { left: 395, top: 150, width: 240, height: 192 },
+    { left: 60, top: -200, width: 240, height: 192 },
+    { left: 60, top: 465, width: 240, height: 192 },
+  ]) {
+    assert.equal(computeBoardBarLayout({ ...base, boardScreen: off }).visible, false);
+  }
 });

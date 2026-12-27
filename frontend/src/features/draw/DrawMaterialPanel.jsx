@@ -64,7 +64,7 @@ function DrawBoardSizeGroup({ boardState }) {
   return (
     <Group
       label="材料板大小"
-      note="板子只用来对照摆放，不参与雕刻；实际刻在哪里由「大小和起点」里的起点决定。"
+      note="板子只用来对照摆放，不参与雕刻；实际刻在哪里由「大小和起点」里的起点决定。右下角把手滑出画面时，也可以直接在这里改宽和高。"
     >
       <div className="m-make-inline-grid" id="draw-board-size-fields">
         <Field

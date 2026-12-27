@@ -515,8 +515,8 @@ export function DrawPage({
 
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
   const board = useDrawBoard({
-    excalidrawAPI, canvasElements, hasAssignedLayers, assignedElements: layersMembership.assignedElements,
-    form, maxWidthMm, maxHeightMm, workflowId, previewStale, jobSummary, result, sceneDirtyRef,
+    active, lastPreviewHydrated, excalidrawAPI, canvasElements, hasAssignedLayers,
+    assignedElements: layersMembership.assignedElements, form, maxWidthMm, maxHeightMm, workflowId, previewStale, jobSummary, result, sceneDirtyRef,
   });
   useAutoDrawDraft({
     enabled: Boolean(active && excalidrawAPI && lastPreviewHydrated && !busy && !confirmOpen && !localDrawJobActive),
