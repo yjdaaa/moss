@@ -9,6 +9,7 @@ import {
   resolveGhostZIndex,
   sanitizeGhostTree,
 } from "../src/ui/overlayGhost.js";
+import { computeCapsuleDockLayout, computeCapsuleMorphFrame } from "../src/ui/capsuleMorph.js";
 import { getViteSsrServer } from "./_viteSsr.mjs";
 
 function createFakeClock() {
@@ -38,6 +39,8 @@ function createFakeClock() {
 test("SPRING_PRESETS 集中声明演示拍板参数", () => {
   assert.deepEqual(SPRING_PRESETS.open, { omega: 17, zeta: 0.76 });
   assert.deepEqual(SPRING_PRESETS.close, { omega: 24, zeta: 1 });
+  assert.deepEqual(SPRING_PRESETS.capsuleOpen, { omega: 15, zeta: 0.78 });
+  assert.deepEqual(SPRING_PRESETS.capsuleClose, { omega: 19, zeta: 1 });
   assert.deepEqual(SPRING_PRESETS.indicator, { omega: 22, zeta: 0.82 });
 });
 
@@ -282,4 +285,106 @@ test("RollingNumber diffRollingChars 只滚变化数字位，位数/文字变化
     React.createElement(RollingNumber, { as: "b", id: "p0", text: "37%", direction: "up" }),
   );
   assert.match(html, /^<b class="m-roll m-num" id="p0"><span class="m-roll-real">37%<\/span><\/b>$/);
+});
+
+test("createSpring 支持继承初速度掉头，且胶囊停靠布局在各视口不出屏不压急停", () => {
+  // 带负向初速度掉头展开：先平滑刹住收起惯性再回升到 1
+  const clock = createFakeClock();
+  const values = [];
+  const s = createSpring({
+    initial: 0.5,
+    initialVelocity: -4.5,
+    onUpdate: (v) => values.push(v),
+    raf: clock.raf,
+    caf: clock.caf,
+    now: clock.now,
+    isReducedMotion: () => false,
+  });
+  s.go(1, SPRING_PRESETS.capsuleOpen);
+  clock.stepFrame(16);
+  assert.ok(values[0] < 0.5 && values[0] > 0.35, `负初速度首帧应先顺势略降再刹车 (${values[0]})`);
+  for (let i = 0; i < 90 && s.isRunning(); i += 1) clock.stepFrame(16);
+  assert.equal(s.getValue(), 1, "最终应精确落位到 1");
+
+  // 1. 电脑 1440×900：右缘、上缘对齐胶囊，不压右侧急停
+  const estopDesk = { left: 1328, top: 13, right: 1416, bottom: 51, width: 88, height: 38 };
+  const capDesk = { left: 1180, top: 13, right: 1318, bottom: 47, width: 138, height: 34, radius: 17 };
+  const desk1440 = computeCapsuleDockLayout({
+    originRect: capDesk,
+    estopRect: estopDesk,
+    viewport: { width: 1440, height: 900 },
+    isPhone: false,
+    isPhoneLandscape: false,
+    size: "np",
+  });
+  assert.equal(desk1440.mode, "desktop");
+  assert.equal(desk1440.width, 454);
+  assert.equal(desk1440.top, 13);
+  assert.equal(desk1440.left + desk1440.width, 1318, "右缘应精准对齐胶囊右缘");
+  assert.ok(desk1440.left + desk1440.width <= estopDesk.left - 8, "电脑端不得压到右侧急停");
+
+  // 2. 电脑 960×640 双任务（md=568）：放得下且不出左屏、不压急停
+  const estop960 = { left: 856, top: 13, right: 944, bottom: 51, width: 88, height: 38 };
+  const cap960 = { left: 710, top: 13, right: 848, bottom: 47, width: 138, height: 34, radius: 17 };
+  const desk960 = computeCapsuleDockLayout({
+    originRect: cap960,
+    estopRect: estop960,
+    viewport: { width: 960, height: 640 },
+    size: "md",
+  });
+  assert.ok(desk960.left >= 14 && desk960.left + desk960.width <= estop960.left - 8);
+  assert.ok(desk960.top + desk960.maxHeight <= 640 - 14);
+
+  // 3. 电脑极窄 520×640：急停左边放不下整宽，自动退到急停下方且不越界
+  const estopNarrow = { left: 416, top: 13, right: 504, bottom: 51, width: 88, height: 38 };
+  const capNarrow = { left: 270, top: 13, right: 408, bottom: 47, width: 138, height: 34, radius: 17 };
+  const deskNarrow = computeCapsuleDockLayout({
+    originRect: capNarrow,
+    estopRect: estopNarrow,
+    viewport: { width: 520, height: 640 },
+    size: "md",
+  });
+  assert.ok(deskNarrow.top >= estopNarrow.bottom + 8, "放不下时必须下移到急停安全线下方");
+  assert.ok(deskNarrow.left >= 14 && deskNarrow.left + deskNarrow.width <= 520 - 14, "不得越出左右视口");
+
+  // 4. 手机竖屏 390 / 360：左右各留 14px，严格低于急停
+  for (const vw of [390, 360]) {
+    const estopPhone = { left: vw - 104, top: 6, right: vw - 16, bottom: 50, width: 88, height: 44 };
+    const capPhone = { left: 16, top: 54, right: 150, bottom: 84, width: 134, height: 30, radius: 15 };
+    const phoneLayout = computeCapsuleDockLayout({
+      originRect: capPhone,
+      estopRect: estopPhone,
+      viewport: { width: vw, height: 844 },
+      isPhone: true,
+      isPhoneLandscape: false,
+      size: "np",
+    });
+    assert.equal(phoneLayout.mode, "phone");
+    assert.equal(phoneLayout.left, 14);
+    assert.equal(phoneLayout.width, vw - 28);
+    assert.ok(phoneLayout.top >= estopPhone.bottom + 8, "手机竖屏顶部不得压到急停");
+  }
+
+  // 5. 手机横屏与不可见胶囊均返回 null（退回普通弹层）
+  assert.equal(computeCapsuleDockLayout({
+    originRect: capDesk,
+    viewport: { width: 844, height: 390 },
+    isPhone: true,
+    isPhoneLandscape: true,
+  }), null);
+  assert.equal(computeCapsuleDockLayout({
+    originRect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+    viewport: { width: 1440, height: 900 },
+  }), null);
+
+  // 6. 帧插值在过冲（v=1.02）时亦绝不向右压急停，且内容完整落入外壳框内
+  const overFrame = computeCapsuleMorphFrame({
+    from: capDesk,
+    to: { left: desk1440.left, top: desk1440.top, width: desk1440.width, height: 640, radius: 22 },
+    v: 1.02,
+    viewport: { width: 1440, height: 900 },
+    estopRect: estopDesk,
+  });
+  assert.ok(overFrame.left + overFrame.width <= estopDesk.left - 8, "弹性过冲瞬间右缘也不得侵入急停");
+  assert.ok(overFrame.contentScale * 640 <= overFrame.height + 0.5, "内容缩放后高度绝不超过外壳框");
 });

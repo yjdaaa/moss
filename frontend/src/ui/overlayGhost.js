@@ -9,6 +9,7 @@
 import { useEffect, useLayoutEffect } from "react";
 import { estopPressCount, onEstopPressed } from "../shared/job/estopBus.js";
 import { SPRING_PRESETS, createSpring, prefersReducedMotion } from "./spring.js";
+import { computeCapsuleMorphFrame, measureNavEstopRect, measureOriginCapsule } from "./capsuleMorph.js";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -20,6 +21,8 @@ const REPLACE_WINDOW_MS = 80;
 const ESTOP_SUPPRESS_MS = 160;
 /** 即使后台页 RAF 被节流，最晚 420ms 必删（远小于 0.6s 上限）。 */
 const MAX_GHOST_LIFETIME_MS = 420;
+/** 胶囊收起（19/1，可能带展开正向初速度先刹车）最长保底寿命（毫秒）。 */
+const MAX_CAPSULE_GHOST_LIFETIME_MS = 560;
 const SNAPSHOT_MAX_SIDE = 1024;
 
 const SENSITIVE_SELECTORS = [
@@ -59,6 +62,7 @@ const STRIP_CLASSES = [
 ];
 
 const activeGhosts = new Set();
+const activeCapsuleGhosts = new Map();
 let estopInstalled = false;
 let lastEstopAt = -Infinity;
 
@@ -66,12 +70,27 @@ function nowMs() {
   return globalThis.performance?.now ? globalThis.performance.now() : Date.now();
 }
 
-/** 立刻销毁并移除所有当前在屏的收起影子。 */
+/** 立刻销毁并移除所有当前在屏的收起影子（含胶囊缩回影子）。 */
 export function clearAllOverlayGhosts() {
+  activeCapsuleGhosts.clear();
   for (const ghost of [...activeGhosts]) {
     ghost.destroy();
   }
   activeGhosts.clear();
+}
+
+/**
+ * 若存在正在缩回指定状态胶囊的活跃影子，取出其当前瞬时位置与速度并同步移除该影子，
+ * 供重新展开的面板无缝接力（缩到一半又点开不闪不跳）。
+ */
+export function takeActiveCapsuleGhost(originSelector) {
+  if (!originSelector) return null;
+  const entry = activeCapsuleGhosts.get(originSelector);
+  if (!entry) return null;
+  activeCapsuleGhosts.delete(originSelector);
+  const snapshot = entry.getState();
+  entry.destroy();
+  return snapshot;
 }
 
 function ensureEstopListener() {
@@ -84,10 +103,11 @@ function ensureEstopListener() {
 }
 
 /** 新弹层打开时调用：若同一刻刚生成旧弹层影子，立即静默取消以免双影重叠。 */
-export function notifyOverlayOpened() {
+export function notifyOverlayOpened(excludeOriginSelector = "") {
   ensureEstopListener();
   const current = nowMs();
   for (const ghost of [...activeGhosts]) {
+    if (excludeOriginSelector && ghost.originSelector === excludeOriginSelector) continue;
     if (current - ghost.createdAt <= REPLACE_WINDOW_MS) {
       ghost.destroy();
     }
@@ -312,6 +332,7 @@ export function spawnOverlayGhost({
   sensitive = false,
   closedByEstop = false,
   openedAtEstopCount = null,
+  capsule = null,
 } = {}) {
   if (typeof document === "undefined" || typeof window === "undefined") return null;
   ensureEstopListener();
@@ -319,10 +340,11 @@ export function spawnOverlayGhost({
   if (sensitive || closedByEstop) return null;
   if (prefersReducedMotion(window)) return null;
   const now = nowMs();
-  if (now - lastEstopAt <= ESTOP_SUPPRESS_MS) return null;
-  if (openedAtEstopCount !== null && estopPressCount() !== openedAtEstopCount && now - lastEstopAt <= 500) {
-    return null;
-  }
+  // 只有自本弹层打开以来确实按过急停，才视为急停相关关闭并跳过影子；急停之后新开的弹层手动关闭照常收起
+  const estopHappenedWhileOpen = openedAtEstopCount === null
+    ? now - lastEstopAt <= ESTOP_SUPPRESS_MS
+    : estopPressCount() !== openedAtEstopCount && now - lastEstopAt <= 500;
+  if (estopHappenedWhileOpen) return null;
   if (!backdropEl || !panelEl || !backdropEl.isConnected || !panelEl.isConnected) return null;
   if (backdropEl.hidden) return null;
 
@@ -336,6 +358,139 @@ export function spawnOverlayGhost({
 
   const rect = panelEl.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
+
+  // 胶囊缩回影子：从当前位置与当前速度缩回状态胶囊（19 / 1，不回弹），并支持半途再点开接力
+  if (capsule?.originSelector) {
+    const measuredOrigin = measureOriginCapsule(capsule.originSelector, document, window);
+    const originRect = measuredOrigin?.rect || capsule.originRect;
+    if (originRect && originRect.width > 0 && originRect.height > 0) {
+      const targetRect = capsule.targetRect || {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        radius: Number.parseFloat(window.getComputedStyle(panelEl).borderTopLeftRadius) || 22,
+      };
+      const startV = Number.isFinite(capsule.v) ? capsule.v : 1;
+      const startVel = Number.isFinite(capsule.velocity) ? capsule.velocity : 0;
+
+      const scrollPositions = collectScrollPositions(panelEl);
+      const panelClone = panelEl.cloneNode(true);
+      syncNonSensitiveFormValues(panelEl, panelClone);
+      snapshotMediaElements(document, panelEl, panelClone, window);
+      sanitizeGhostTree(panelClone);
+
+      // 剥除源面板展开期可能残留的行内动画尺寸，由影子外壳统一驱动等比缩放
+      panelClone.classList.remove("is-capsule-morphing", "m-sheet-capsule", "m-sheet-capsule-phone");
+      panelClone.classList.add("m-ghost-capsule-content");
+      panelClone.style.cssText = `width:${targetRect.width}px;height:${targetRect.height}px;`;
+      const innerClone = panelClone.querySelector(".m-sheet-inner");
+      if (innerClone) {
+        innerClone.style.cssText = "";
+      }
+
+      // 若同一胶囊已有旧缩回影子，先清掉避免双影
+      const prevCap = activeCapsuleGhosts.get(capsule.originSelector);
+      if (prevCap) {
+        activeCapsuleGhosts.delete(capsule.originSelector);
+        prevCap.destroy();
+      }
+
+      const host = document.createElement("div");
+      host.className = "m-ui m-ghost-layer";
+      host.setAttribute("aria-hidden", "true");
+      host.setAttribute("inert", "");
+      host.inert = true;
+      host.style.zIndex = String(resolveGhostZIndex(backdropStyle.zIndex));
+
+      const bg = document.createElement("div");
+      bg.className = "m-ghost-bg";
+      const shell = document.createElement("div");
+      shell.className = "m-ghost-capsule-shell m-raised";
+      shell.appendChild(panelClone);
+      host.appendChild(bg);
+      host.appendChild(shell);
+      document.body.appendChild(host);
+
+      restoreScrollPositions(panelClone, scrollPositions);
+
+      let alive = true;
+      let fallbackTimer = 0;
+      let latestState = {
+        v: startV,
+        velocity: startVel,
+        currentRect: capsule.currentRect || { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        currentRadius: capsule.currentRadius ?? targetRect.radius,
+        originRect,
+        targetRect,
+      };
+
+      const renderFrame = (v, vel) => {
+        const liveOrigin = measureOriginCapsule(capsule.originSelector, document, window)?.rect || originRect;
+        const estopRect = measureNavEstopRect(document);
+        const f = computeCapsuleMorphFrame({
+          from: liveOrigin,
+          to: targetRect,
+          v,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          estopRect,
+          closing: true,
+        });
+        bg.style.opacity = String(f.scrimOpacity);
+        shell.style.left = `${f.left}px`;
+        shell.style.top = `${f.top}px`;
+        shell.style.width = `${f.width}px`;
+        shell.style.height = `${f.height}px`;
+        shell.style.borderRadius = `${f.radius}px`;
+        panelClone.style.left = `${f.contentOffsetX}px`;
+        panelClone.style.transform = `scale(${f.contentScale})`;
+        panelClone.style.opacity = String(f.contentOpacity);
+        latestState = {
+          v,
+          velocity: vel,
+          currentRect: { left: f.left, top: f.top, width: f.width, height: f.height },
+          currentRadius: f.radius,
+          originRect: liveOrigin,
+          targetRect,
+        };
+      };
+
+      const destroy = () => {
+        if (!alive) return;
+        alive = false;
+        window.clearTimeout(fallbackTimer);
+        spring.destroy();
+        activeGhosts.delete(handle);
+        if (activeCapsuleGhosts.get(capsule.originSelector) === capsuleEntry) {
+          activeCapsuleGhosts.delete(capsule.originSelector);
+        }
+        host.remove();
+      };
+
+      const spring = createSpring({
+        initial: startV,
+        initialVelocity: startVel,
+        eps: 0.004,
+        onUpdate: (v, vel) => {
+          if (!alive) return;
+          renderFrame(v, vel);
+          if (v <= 0.02 && vel <= 0) {
+            destroy();
+          }
+        },
+        onSettled: destroy,
+      });
+
+      const handle = { createdAt: now, originSelector: capsule.originSelector, destroy };
+      const capsuleEntry = { getState: () => latestState, destroy };
+      activeGhosts.add(handle);
+      activeCapsuleGhosts.set(capsule.originSelector, capsuleEntry);
+      renderFrame(startV, startVel);
+      fallbackTimer = window.setTimeout(destroy, MAX_CAPSULE_GHOST_LIFETIME_MS);
+      spring.go(0, SPRING_PRESETS.capsuleClose);
+      return handle;
+    }
+  }
 
   const scrollPositions = collectScrollPositions(panelEl);
   const panelClone = panelEl.cloneNode(true);
@@ -419,25 +574,29 @@ export function useOverlayCloseGhost({
   sensitive = false,
   closedByEstopRef = null,
   shouldSkip = null,
+  originSelector = "",
+  getCapsuleSnapshot = null,
 }) {
   useIsomorphicLayoutEffect(() => {
     if (!active) return undefined;
     const openedAtEstopCount = estopPressCount();
-    notifyOverlayOpened();
+    notifyOverlayOpened(originSelector);
     const backdropEl = backdropRef?.current;
     const panelEl = panelRef?.current;
     return () => {
       if (shouldSkip?.()) return;
+      const capsule = getCapsuleSnapshot?.() || null;
       spawnOverlayGhost({
         backdropEl,
         panelEl,
         sensitive,
         closedByEstop: Boolean(closedByEstopRef?.current),
         openedAtEstopCount,
+        capsule,
       });
     };
     // 仅在挂载/激活切换或卸载时记录与触发影子
-  }, [active, sensitive]);
+  }, [active, sensitive, originSelector]);
 }
 
 /** 仅供测试重置模块内部时间戳状态。 */

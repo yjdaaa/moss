@@ -10,6 +10,10 @@ export const SPRING_PRESETS = Object.freeze({
   open: Object.freeze({ omega: 17, zeta: 0.76 }),
   /** 弹层收起：临界阻尼不回弹，约 0.2s 收完。 */
   close: Object.freeze({ omega: 24, zeta: 1 }),
+  /** 状态胶囊展开成任务面板：与演示第 5 项一致，柔和弹性。 */
+  capsuleOpen: Object.freeze({ omega: 15, zeta: 0.78 }),
+  /** 任务面板缩回状态胶囊：临界阻尼不回弹。 */
+  capsuleClose: Object.freeze({ omega: 19, zeta: 1 }),
   /** 选中块位移动效：轻快利落，略带弹性。 */
   indicator: Object.freeze({ omega: 22, zeta: 0.82 }),
   /** 选中块宽度动效：更稳，少晃动。 */
@@ -80,6 +84,7 @@ export function stepSpring(
  */
 export function createSpring({
   initial = 0,
+  initialVelocity = 0,
   eps = DEFAULT_EPS,
   onUpdate = null,
   onSettled = null,
@@ -94,7 +99,7 @@ export function createSpring({
   const checkReduced = isReducedMotion || (() => prefersReducedMotion());
 
   let value = Number.isFinite(initial) ? initial : 0;
-  let velocity = 0;
+  let velocity = Number.isFinite(initialVelocity) ? initialVelocity : 0;
   let target = value;
   let omega = SPRING_PRESETS.indicator.omega;
   let zeta = SPRING_PRESETS.indicator.zeta;

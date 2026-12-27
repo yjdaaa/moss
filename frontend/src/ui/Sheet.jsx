@@ -5,6 +5,7 @@ import { onEstopPressed } from "../shared/job/estopBus.js";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { isEscapeKeyEvent, isTopmostModalBackdrop } from "./modalStack.js";
 import { useOverlayCloseGhost } from "./overlayGhost.js";
+import { useCapsuleSheet } from "./useCapsuleSheet.js";
 import { IconButton, LinkButton } from "./controls/Button.jsx";
 
 const cx = (...parts) => parts.filter(Boolean).join(" ");
@@ -60,6 +61,7 @@ function SheetPortal({
   layer = "sheet",
   abandonOnEstop = false,
   sensitive = false,
+  originSelector = "",
   headerLeft = undefined,
   headerRight = undefined,
   closeLabel = "取消",
@@ -75,12 +77,14 @@ function SheetPortal({
   const titleId = useId();
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
+  const innerRef = useRef(null);
   const backdropPressRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const escapeCheckRef = useRef(escapeCheck);
   const closedByEstopRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const capsuleSnapshotFnRef = useRef(null);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -91,15 +95,28 @@ function SheetPortal({
     if (open && active) closedByEstopRef.current = false;
   }, [open, active]);
 
+  // 注意顺序：收起影子必须在 useCapsuleSheet 之前登记，以便卸载时先读取展开弹簧的实时位置和速度
   useOverlayCloseGhost({
     backdropRef,
     panelRef: dialogRef,
     active,
     sensitive,
     closedByEstopRef,
+    originSelector,
+    getCapsuleSnapshot: () => capsuleSnapshotFnRef.current?.() || null,
     // 仅因切页隐藏（Sheet 仍在挂载但 active 变 false）时不留收起影子
     shouldSkip: () => !activeRef.current,
   });
+
+  const { getCapsuleSnapshot, pressedWhileOpeningRef } = useCapsuleSheet({
+    backdropRef,
+    panelRef: dialogRef,
+    innerRef,
+    originSelector,
+    active,
+    size: SHEET_SIZES.has(size) ? size : "lg",
+  });
+  capsuleSnapshotFnRef.current = getCapsuleSnapshot;
 
   useModalFocusTrap({
     backdropRef,
@@ -183,7 +200,7 @@ function SheetPortal({
       style={{ zIndex }}
       {...(backdropProps || {})}
       onMouseDown={(e) => {
-        backdropPressRef.current = e.button === 0 && e.target === e.currentTarget;
+        backdropPressRef.current = e.button === 0 && e.target === e.currentTarget && !pressedWhileOpeningRef.current;
       }}
       onMouseUp={(e) => {
         const started = backdropPressRef.current;
@@ -208,19 +225,21 @@ function SheetPortal({
         className={cx("m-sheet", `m-sheet-${resolvedSize}`, "m-raised", className)}
         {...rest}
       >
-        <div className="m-sb">
-          <div className="m-sb-left">{leftNode}</div>
-          {title ? (
-            <b id={titleId} className="m-sb-title">
-              {title}
-            </b>
-          ) : (
-            <span />
-          )}
-          <div className="m-sb-right">{rightNode}</div>
+        <div ref={innerRef} className="m-sheet-inner">
+          <div className="m-sb">
+            <div className="m-sb-left">{leftNode}</div>
+            {title ? (
+              <b id={titleId} className="m-sb-title">
+                {title}
+              </b>
+            ) : (
+              <span />
+            )}
+            <div className="m-sb-right">{rightNode}</div>
+          </div>
+          <div className={cx("m-sheet-body", bodyClassName)}>{children}</div>
+          {footer ? <div className="m-sf">{footer}</div> : null}
         </div>
-        <div className={cx("m-sheet-body", bodyClassName)}>{children}</div>
-        {footer ? <div className="m-sf">{footer}</div> : null}
       </div>
     </div>
   );

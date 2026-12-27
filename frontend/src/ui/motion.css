@@ -308,5 +308,92 @@ html.is-phone .m-stepper-input {
   }
 }
 
+/* ---------- 5. 状态胶囊原地展开成任务面板 ---------- */
+.m-sheet-inner {
+  display: contents;
+}
 
+.m-scrim.m-scrim-capsule {
+  display: block;
+  padding: 0;
+  animation: none !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--m-scrim) calc(var(--m-cap-scrim-a, 1) * 100%), transparent);
+}
 
+.m-sheet.m-sheet-capsule {
+  position: fixed;
+  top: var(--m-cap-top, 14px);
+  right: var(--m-cap-right, 14px);
+  left: auto;
+  width: var(--m-cap-w, min(var(--m-w-sheet-np), calc(100vw - 28px)));
+  height: auto;
+  max-height: var(--m-cap-max-h, calc(100dvh - 28px));
+  border-radius: var(--m-r-sheet);
+  animation: none !important;
+}
+
+html.is-phone .m-sheet.m-sheet-capsule.m-sheet-capsule-phone {
+  top: var(--m-cap-top, max(12px, var(--estop-safe-top, 12px)));
+  left: var(--m-cap-left, 14px);
+  right: auto;
+  width: var(--m-cap-w, calc(100vw - 28px));
+  height: auto;
+  max-height: var(--m-cap-max-h, calc(100dvh - max(12px, var(--estop-safe-top, 12px)) - 14px));
+  border-radius: var(--m-r-sheet);
+  animation: none !important;
+}
+
+/* 面板刚打开就有焦点；普通手机弹层的焦点样式会把下面两个角改成直角 */
+html.is-phone .m-ui .m-sheet.m-sheet-capsule-phone[tabindex="-1"]:focus {
+  border-radius: var(--m-r-sheet);
+}
+
+html.is-phone .m-sheet.m-sheet-capsule.m-sheet-capsule-phone::before {
+  display: none;
+}
+
+.m-sheet.m-sheet-capsule.is-capsule-morphing,
+html.is-phone .m-sheet.m-sheet-capsule.m-sheet-capsule-phone.is-capsule-morphing {
+  right: auto;
+  max-height: none;
+  overflow: hidden;
+  will-change: left, top, width, height, border-radius;
+}
+
+.m-sheet.m-sheet-capsule.is-capsule-morphing > .m-sheet-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  transform-origin: top left;
+  will-change: transform, opacity;
+}
+
+.m-ghost-capsule-shell {
+  position: fixed;
+  overflow: hidden;
+  background: var(--m-bg);
+  color: var(--m-ink);
+  box-shadow: var(--m-pop-sh);
+  will-change: left, top, width, height, border-radius;
+}
+
+.m-ghost-capsule-content {
+  position: relative !important;
+  top: 0 !important;
+  right: auto !important;
+  margin: 0 !important;
+  max-height: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  animation: none !important;
+  transition: none !important;
+  transform-origin: top left;
+  will-change: transform, opacity;
+}
+
+.m-ghost-capsule-content::before {
+  display: none !important;
+}

@@ -154,7 +154,7 @@
   - 本机 Agent 请求（`kind=agent_run`）角标显示“本机 Agent · 本次批准”并展示 CLI 类型、工作目录名、任务摘要与读写/计费提示（后端 `agent.permission="workspace_write"`）。
   - 家居卡的“开启 / 关闭家居语音控制”按钮可双向切换（开启前确认）；声纹卡新增“简易标定”区（每人“录测试音”、“计算阈值并自检”、“清除标定”，`speakerCalibrationView`），标定通过前“按人使用对话记忆”不可勾选。
 - `app/SendOverlay.jsx` 通过 `ui/Sheet` 挂载。跟踪期间点「收起」只隐藏界面，顶栏能重新打开。任务详情与发送进度可互切，存在两条跟踪记录时可切换发送。终态支持 Esc 关闭。急停按钮保留发送跟踪的回调，由 `DialogEstop` 对齐顶栏原位。
-- 任务面板（2026-12-27，融合技术书 r151）。`AppShell` 只保留一份 `useActiveJobs`。`app/JobProgressDock.jsx` 管理展示与入口，`features/run/RunJob.jsx` 逐条展示，`tests/run-panel.browser.mjs` 用模拟接口验证。
+- 任务面板（2026-12-27，融合技术书 r151）。`AppShell` 只保留一份 `useActiveJobs`。`app/JobProgressDock.jsx` 管理展示与入口（通过 `Sheet` 的 `originSelector="#nav-hardware-status"` 从顶栏状态胶囊原地展开/缩回，手机横屏与减少动态效果直达，仅加外观不改逻辑与确认），`features/run/RunJob.jsx` 逐条展示，`tests/run-panel.browser.mjs`、`tests/run-capsule.browser.mjs` 用模拟接口验证。
   - **不管谁发起的雕刻**（做作品弹层、画板、内置语音、官方接入点）都能在任何页面看到进度，解决语音发起的任务原先只有顶栏急停知道、看不到进度与内容的问题。
   - 数据只读 `GET /api/jobs/stop-targets`（后端已补 `workflow_id` / `phase` / `lines_sent` / `total_lines` / `elapsed_ms` / `mode`），运行中每 1 秒轮询一次，纯逻辑在 `jobProgressState.js`（`jobView` / `jobsView` / `jobPercent` / `jobRemainingText` / `jobPhaseText` / `dockPillText`，单元测试 `tests/jobProgressState.test.mjs`，浏览器测试 `tests/job-dock.browser.mjs`）。
   - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足显示剩余时间未知）、设备与模式、任务标识；百分比与剩余时间经 `ui/RollingNumber.jsx` 只对变化数字位用伪元素滚动（百分比往上、剩余时间往下，真实文字保留给读屏与测试读取），位数变化、总行数未知、轮询失败或状态为 `unknown` 时直接换字且清空旧基线，明确显示“进度未知”，**不把旧百分比当成还在跑或滚出假进度**。仅当后端报告未知状态且允许当前会话确认时提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。

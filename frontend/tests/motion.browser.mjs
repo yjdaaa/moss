@@ -367,6 +367,22 @@ async function measureStepperGaps(page, testId) {
 }
 
 /** 检查滑块与当前选中按钮的几何重合误差。 */
+/** 弹簧会冲过头再回来，经过目标的一瞬间不算到位：连续 4 帧不动且重合才算。 */
+const waitIndicatorSettled = (page, container, active) => page.evaluate(([c, a]) => new Promise((resolve, reject) => {
+  const started = performance.now();
+  let still = 0;
+  const tick = () => {
+    const root = document.querySelector(c);
+    const ind = root?.querySelector(".m-slide-ind")?.getBoundingClientRect();
+    const act = root?.querySelector(a)?.getBoundingClientRect();
+    still = ind && act && Math.abs(ind.left - act.left) < 0.1 && Math.abs(ind.width - act.width) < 0.1 ? still + 1 : 0;
+    if (still >= 4) return resolve();
+    if (performance.now() - started > 3000) return reject(new Error(`${c} 选中块 3 秒内没有停稳`));
+    return requestAnimationFrame(tick);
+  };
+  tick();
+}), [container, active]);
+
 async function measureIndicatorDelta(page, containerSel, activeSel) {
   return page.evaluate(({ cSel, aSel }) => {
     const container = document.querySelector(cSel);
@@ -501,6 +517,7 @@ try {
       const act = c.querySelector('[aria-checked="true"]').getBoundingClientRect();
       return Math.abs(ind.left - act.left) < 0.8 && Math.abs(ind.width - act.width) < 0.8;
     }, null, { timeout: 2000 });
+    await waitIndicatorSettled(page, '[data-testid="seg-normal"]', '[aria-checked="true"]');
     const afterSeg = await measureIndicatorDelta(page, '[data-testid="seg-normal"]', '[aria-checked="true"]');
     assert.ok(afterSeg.dx < 0.8 && afterSeg.dw < 0.8, `切换后选中块须完全重合 (${JSON.stringify(afterSeg)})`);
 
@@ -899,6 +916,7 @@ try {
         const act = nav?.querySelector('[aria-current="page"]')?.getBoundingClientRect();
         return Boolean(ind && act && Math.abs(ind.left - act.left) < 0.8 && Math.abs(ind.width - act.width) < 0.8);
       }, null, { timeout: 2000 });
+      await waitIndicatorSettled(page, "nav.m-ftabs", '[aria-current="page"]');
       const tabDelta = await measureIndicatorDelta(page, "nav.m-ftabs", '[aria-current="page"]');
       assert.ok(tabDelta.dx < 0.8 && tabDelta.dw < 0.8, `顶栏页签选中块应完全重合 (${JSON.stringify(tabDelta)})`);
       await saveShot(page, "sliding-ftabs-light.png", page.locator("header.m-top"));

@@ -150,6 +150,8 @@ html.is-phone .m-run-list { padding: 4px 16px 14px; }
 html.is-phone .m-run :is(button,.m-btn), html.is-phone .m-run-quick { min-height: 44px; min-width: 44px; }
 html.is-phone .m-run-compact .m-run-buttons .m-btn { flex: 1 1 0; }
 html.is-phone .m-run .m-run-estops .m-btn { flex: 1 1 140px; padding: 6px 10px; font-size: var(--m-fs-13); }
+/* 多台时一行一台：机器名和地址不能断开，否则容易按错 */
+html.is-phone .m-run .m-run-estops:has(.m-btn + .m-btn) .m-btn { flex-basis: 100%; }
 html.is-phone-landscape .m-run-picture { flex-basis: 110px; min-height: 110px; }
 html.is-phone-landscape .m-run .m-sf { padding: 4px 14px; }
 .m-run-frame {

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 顶栏状态胶囊点开后原地长成“正在雕刻”面板，收起时缩回胶囊
+
+- **现象**：点顶栏“正在雕刻 37%”后，任务面板从屏幕另一处出现，看不出两者是同一件事；手机上多台任务的单台急停按钮挤在一行，地址显示不全。
+- **根因与修复**：`Sheet` 新增可选 `originSelector`，只有任务面板传入。`useCapsuleSheet.js` 用弹簧把面板从胶囊位置展开，收起时真面板立刻卸载，只留点不到的影子缩回胶囊，层级低于急停。展开途中按住按钮时面板停住不滑走，按到按钮外则立刻到位且不会误关。手机横屏、胶囊不可见、减少动态效果时直接打开。手机多台急停按钮改为一行一台。急停、停下来与确认步骤不变，急停按钮不加动画。
+- **验证**：前端 lint、单测、生产构建、全部浏览器测试（含新增 `run-capsule.browser.mjs`，与其他测试并发连跑 3 轮）通过；未连接真实设备（`unverified`）。
+- **关联**：`src/ui/{capsuleMorph.js,useCapsuleSheet.js,Sheet.jsx,overlayGhost.js,spring.js,motion.css}`、`src/app/JobProgressDock.jsx`、`src/features/run/run.css`、`tests/{run-capsule.browser.mjs,motion.browser.mjs,spring.test.mjs}`
+
 ### 新增四项界面动效（步进器长按、选中块滑动、弹层弹性开合、进度数字滚动）并修复步进器宽数值拥挤
 
 - **现象**：步进器只支持逐次点击且显示“1900 mm/min”等长数值时文字与两侧分隔线紧贴，长按或切输入态时按钮宽度抖动；分段选择器与电脑顶栏页签选中底色生硬切换；`Sheet` 与 `AppDialog` 关闭直接消失缺少过渡；任务面板进度百分比与剩余时间跳变生硬。

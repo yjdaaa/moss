@@ -249,7 +249,7 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
     </div>
   );
   return (
-    <Sheet open id="job-progress-dock" className="m-run" size={single?.workflowId && !single.framing && !single.stateUnknown ? "np" : "md"}
+    <Sheet open id="job-progress-dock" originSelector="#nav-hardware-status" className="m-run" size={single?.workflowId && !single.framing && !single.stateUnknown ? "np" : "md"}
       layer={single?.framing ? "preview" : "sheet-2"} preserveInputFocus title={title} onClose={run.hide} canClose={!mustShowAir}
       headerLeft={mustShowAir ? null : <LinkButton id="job-progress-minimize" onClick={run.hide}>收起</LinkButton>}
       headerRight={null}
