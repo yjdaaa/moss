@@ -97,6 +97,11 @@ html[data-theme="dark"]:not(.is-phone) .m-make-pv {
   transition: opacity var(--m-dur-fast);
 }
 
+/* 有顶部对比切换条时为竖图预留净空，避免板面或原图压住左上按钮与右上“立体看看” */
+.m-make-slab-stage.has-compare-modes {
+  padding: 58px 24px 24px;
+}
+
 .m-make-slab-stage.is-updating {
   opacity: 0.58;
 }
@@ -129,7 +134,6 @@ html[data-theme="dark"] .m-make-slab-wrap {
   border-radius: var(--m-r-ctl);
   background-size: cover;
   background-position: center;
-  overflow: hidden;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.40),
     inset 0 0 0 1px rgba(0, 0, 0, 0.14);
@@ -138,6 +142,7 @@ html[data-theme="dark"] .m-make-slab-wrap {
 .m-make-slab-sheen {
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   pointer-events: none;
   background: linear-gradient(
     135deg,
@@ -195,6 +200,176 @@ html[data-theme="dark"] .m-make-slab-wrap {
   mix-blend-mode: normal;
 }
 
+/* ---------- 照片「原图 / 刻出来」拖线对比 ---------- */
+.m-make-cmp-modes {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: 5;
+  max-width: calc(100% - 136px);
+}
+
+.m-make-cmp-modes .m-seg-item {
+  padding: 0 12px;
+}
+
+.m-make-art-box.m-make-cmp {
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-make-art-box.m-make-cmp.is-solo {
+  cursor: default;
+}
+
+.m-make-orig-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  display: block;
+  border-radius: 3px;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  clip-path: inset(0 calc(100% - var(--cmp-x, 50%)) 0 0);
+}
+
+.m-make-burn-cmp {
+  object-fit: fill;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  clip-path: inset(0 0 0 var(--cmp-burn-x, var(--cmp-x, 50%)));
+}
+
+.m-make-burn-cmp.is-subrect {
+  object-fit: contain;
+}
+
+.m-make-cmp-handle {
+  position: absolute;
+  top: -10px;
+  bottom: -10px;
+  left: var(--cmp-x, 50%);
+  width: 46px;
+  transform: translateX(-50%);
+  z-index: 3;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.m-make-cmp.is-solo .m-make-cmp-handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.m-make-cmp.is-solo:focus-within .m-make-cmp-handle {
+  opacity: 1;
+}
+
+.m-make-cmp-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.25), 0 0 12px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.m-make-cmp-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 46px;
+  height: 46px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--m-knob-bg);
+  color: #1c1c1e;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.m-make-cmp-knob svg {
+  width: 20px;
+  height: 20px;
+}
+
+.m-make-cmp.is-dragging .m-make-cmp-knob {
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+.m-make-cmp:focus-within .m-make-cmp-knob {
+  outline: 3px solid var(--m-primary);
+  outline-offset: 2px;
+}
+
+.m-make-cmp-tag {
+  position: absolute;
+  bottom: 10px;
+  z-index: 2;
+  padding: 4px 10px;
+  border-radius: var(--m-r-in);
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  line-height: 1.2;
+  background: var(--m-cover-badge-bg);
+  color: var(--m-cover-badge-ink);
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity var(--m-dur-fast) var(--m-ease);
+}
+
+.m-make-cmp-tag-l {
+  left: 10px;
+}
+
+.m-make-cmp-tag-r {
+  right: 10px;
+}
+
+.m-make-cmp-tag.is-hidden {
+  opacity: 0;
+}
+
+.m-make-cmp-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.m-make-cmp.is-easing .m-make-orig-img,
+.m-make-cmp.is-easing .m-make-burn-cmp {
+  transition: clip-path 0.34s var(--m-ease);
+}
+
+.m-make-cmp.is-easing .m-make-cmp-handle {
+  transition: left 0.34s var(--m-ease), opacity 0.2s var(--m-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-make-cmp.is-easing .m-make-orig-img,
+  .m-make-cmp.is-easing .m-make-burn-cmp,
+  .m-make-cmp.is-easing .m-make-cmp-handle,
+  .m-make-cmp-knob {
+    transition: none;
+  }
+}
+
 /* 起点红十字（中心留空 + 白边托底，放在板面外层避免左下角起刻被圆角裁切） */
 .m-make-origin {
   position: absolute;
@@ -216,6 +391,7 @@ html[data-theme="dark"] .m-make-slab-wrap {
   position: absolute;
   right: 12px;
   top: 12px;
+  z-index: 5;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -524,8 +700,50 @@ html.is-phone .m-make-pv {
   border-radius: var(--m-r-card);
 }
 
+html.is-phone .m-make-pv.has-compare-modes {
+  height: 244px;
+}
+
 html.is-phone .m-make-slab-stage {
   padding: 12px;
+}
+
+html.is-phone .m-make-slab-stage.has-compare-modes {
+  padding: 50px 12px 14px;
+}
+
+html.is-phone .m-make-cmp-modes {
+  left: 8px;
+  top: 8px;
+  max-width: calc(100% - 64px);
+}
+
+html.is-phone .m-make-cmp-modes .m-seg-item {
+  padding: 0 10px;
+}
+
+/* 手机端图面保留纵向滚页，仅分界线与圆钮热区禁用默认滚动以便顺手左右拖线 */
+html.is-phone .m-make-art-box.m-make-cmp {
+  touch-action: pan-y;
+  cursor: default;
+}
+
+html.is-phone .m-make-cmp-handle {
+  touch-action: none;
+}
+
+html.is-phone .m-make-cmp-tag {
+  bottom: 6px;
+  padding: 3px 8px;
+  font-size: var(--m-fs-12);
+}
+
+html.is-phone .m-make-cmp-tag-l {
+  left: 6px;
+}
+
+html.is-phone .m-make-cmp-tag-r {
+  right: 6px;
 }
 
 html.is-phone .m-make-slab-wrap {

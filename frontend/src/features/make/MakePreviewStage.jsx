@@ -3,7 +3,9 @@ import { AlertTriangle, Box, FileCode, Image as ImageIcon, RefreshCw, Type } fro
 import { materialLook } from "../../materials/materialLook.js";
 import { useBurnArt } from "../../materials/useBurnArt.js";
 import { Button, Empty, Pill, Spinner } from "../../ui/index.js";
+import { PhotoCompareArtBox, PhotoCompareModes, usePhotoCompare } from "./PhotoCompareOverlay.jsx";
 import { computeSlabLayout } from "./slabLayout.js";
+import { useOriginalPhoto } from "./useOriginalPhoto.js";
 
 export { computeSlabLayout };
 
@@ -57,6 +59,8 @@ export function MakePreviewStage({
   hasContent = false,
   material = "椴木",
   previewUrl = "",
+  originalPhotoThumb = "",
+  originalPhotoPath = "",
   workflow = null,
   dimensions = null,
   origin = "center",
@@ -71,6 +75,13 @@ export function MakePreviewStage({
   const burnSource = hasContent ? (previewUrl || workflow?.artifacts?.image_file || "") : "";
   const burn = useBurnArt({ source: burnSource, material, maxSize: 1024 });
 
+  const originalPhoto = useOriginalPhoto({
+    enabled: tool === "image" && hasContent,
+    thumbUrl: originalPhotoThumb,
+    filePath: originalPhotoPath,
+    fallbackPath: workflow?.artifacts?.source_image_file || "",
+  });
+
   const layout = computeSlabLayout({
     workflow,
     dimensions,
@@ -81,6 +92,13 @@ export function MakePreviewStage({
   const isUpdating = previewStatus === "pending" || previewStatus === "updating";
   const isError = previewStatus === "error";
   const showBoard = Boolean(hasContent && burnSource && (burn.url || burn.loading));
+  const compareActive = Boolean(
+    tool === "image" && hasContent && showBoard && originalPhoto.ready && originalPhoto.url,
+  );
+  const compare = usePhotoCompare({
+    enabled: compareActive,
+    photoKey: originalPhoto.photoKey,
+  });
 
   const stageState = !hasContent
     ? "empty"
@@ -123,7 +141,7 @@ export function MakePreviewStage({
 
   return (
     <div
-      className="m-make-pv"
+      className={`m-make-pv${compareActive ? " has-compare-modes" : ""}`}
       data-testid="make-preview"
       data-preview-state={stageState}
       data-material-kind={look.kind}
@@ -145,7 +163,13 @@ export function MakePreviewStage({
         </div>
       ) : showBoard ? (
         <>
-          <div className={`m-make-slab-stage${isUpdating ? " is-updating" : ""}`}>
+          {compareActive ? (
+            <PhotoCompareModes mode={compare.mode} onChange={compare.selectMode} />
+          ) : null}
+
+          <div
+            className={`m-make-slab-stage${isUpdating ? " is-updating" : ""}${compareActive ? " has-compare-modes" : ""}`}
+          >
             <div
               className="m-make-slab-wrap"
               style={{
@@ -159,24 +183,41 @@ export function MakePreviewStage({
                   style={{ backgroundImage: `url("${look.texture}")` }}
                 >
                   <span className="m-make-slab-sheen" aria-hidden="true" />
-                  <div
-                    className="m-make-art-box"
-                    style={{
-                      left: `${layout.leftPct}%`,
-                      top: `${layout.topPct}%`,
-                      width: `${layout.artWidthPct}%`,
-                      height: `${layout.artHeightPct}%`,
-                    }}
-                  >
-                    {burn.url ? (
-                      <img
-                        src={burn.url}
-                        alt="雕刻效果预览"
-                        className={`m-make-burn-img ${inkBlendClass}`}
-                        draggable="false"
-                      />
-                    ) : null}
-                  </div>
+                  {compareActive ? (
+                    <PhotoCompareArtBox
+                      boxStyle={{
+                        left: `${layout.compareBox.leftPct}%`,
+                        top: `${layout.compareBox.topPct}%`,
+                        width: `${layout.compareBox.widthPct}%`,
+                        height: `${layout.compareBox.heightPct}%`,
+                      }}
+                      compareBox={layout.compareBox}
+                      originalUrl={originalPhoto.url}
+                      burnUrl={burn.url}
+                      inkBlendClass={inkBlendClass}
+                      compare={compare}
+                      onOriginalError={originalPhoto.markBroken}
+                    />
+                  ) : (
+                    <div
+                      className="m-make-art-box"
+                      style={{
+                        left: `${layout.leftPct}%`,
+                        top: `${layout.topPct}%`,
+                        width: `${layout.artWidthPct}%`,
+                        height: `${layout.artHeightPct}%`,
+                      }}
+                    >
+                      {burn.url ? (
+                        <img
+                          src={burn.url}
+                          alt="雕刻效果预览"
+                          className={`m-make-burn-img ${inkBlendClass}`}
+                          draggable="false"
+                        />
+                      ) : null}
+                    </div>
+                  )}
                 </div>
                 {layout.showOriginCrosshair ? (
                   <OriginCrosshair xPct={layout.originXPct} yPct={layout.originYPct} origin={origin} />

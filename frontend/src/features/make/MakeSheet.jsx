@@ -508,6 +508,8 @@ function MakeSheetContent({
             hasContent={hasDraftContent}
             material={selectedMaterial}
             previewUrl={previewUrl}
+            originalPhotoThumb={uploadedImageThumb}
+            originalPhotoPath={uploadedImagePath}
             workflow={workflow}
             dimensions={dimensions}
             origin={originPolicy.origin}

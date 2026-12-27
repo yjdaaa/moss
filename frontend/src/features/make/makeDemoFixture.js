@@ -94,6 +94,30 @@ function buildTextPreviewSvg(body) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${(-viewW / 2).toFixed(1)} ${(-viewH / 2).toFixed(1)} ${viewW.toFixed(1)} ${viewH.toFixed(1)}" width="640" height="${Math.round((640 * viewH) / viewW)}"><rect x="${(-viewW / 2).toFixed(1)}" y="${(-viewH / 2).toFixed(1)}" width="${viewW.toFixed(1)}" height="${viewH.toFixed(1)}" fill="#ffffff"/>${borderSvg}${textEls}</svg>`;
 }
 
+function buildDemoOriginalPhotoSvg() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" width="600" height="450">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#3c6ea8"/>
+        <stop offset="68%" stop-color="#f2b279"/>
+        <stop offset="100%" stop-color="#f8d8a8"/>
+      </linearGradient>
+      <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#5d86b2"/>
+        <stop offset="100%" stop-color="#2c496b"/>
+      </linearGradient>
+    </defs>
+    <rect width="240" height="132" fill="url(#sky)"/>
+    <rect y="132" width="240" height="48" fill="url(#lake)"/>
+    <circle cx="192" cy="40" r="12" fill="#ffe9b0"/>
+    <path d="M12 132 L64 62 L96 98 L138 38 L184 96 L206 72 L228 132 Z" fill="#415268"/>
+    <path d="M138 38 L152 68 L136 60 L122 72 Z" fill="#f4f6fa"/>
+    <path d="M64 62 L76 84 L62 78 L50 86 Z" fill="#eef2f8"/>
+    <path d="M16 144 Q72 136 120 144 T224 142" fill="none" stroke="#f3d2a4" stroke-width="2" opacity="0.72"/>
+    <path d="M24 156 Q88 148 140 156 T218 154" fill="none" stroke="#c7d8ea" stroke-width="1.5" opacity="0.55"/>
+  </svg>`;
+}
+
 function buildPhotoPreviewSvg(body) {
   const neg = Boolean(body.negative);
   const outline = body.engraving_mode === "outline";
@@ -425,7 +449,13 @@ export function installMakeDemoFetch(configRef) {
       if (key.endsWith(".gcode")) {
         return new Response(DEMO_GCODE, { status: 200, headers: { "Content-Type": "text/plain;charset=utf-8" } });
       }
-      const svg = previewSvgs.get(key) || buildTextPreviewSvg({ text: "MOSS" });
+      if (key === "uploads/demo-snow.jpg") {
+        return new Response(buildDemoOriginalPhotoSvg(), { status: 200, headers: { "Content-Type": "image/svg+xml" } });
+      }
+      const svg = previewSvgs.get(key);
+      if (!svg) {
+        return jsonResponse("文件不存在", 404);
+      }
       return new Response(svg, { status: 200, headers: { "Content-Type": "image/svg+xml" } });
     }
 

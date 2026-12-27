@@ -74,6 +74,34 @@ function inferTransparentPreview(workflow) {
   return true;
 }
 
+function resolveFullPatternBox(frameBox, hullBox, safeArtW, safeArtH, hasRealArt, artifacts) {
+  if (frameBox) {
+    const overscan = Number(artifacts.scan_options?.overscan_mm);
+    const frameW = frameBox.maxX - frameBox.minX;
+    const hasOverscanInFrame =
+      Number.isFinite(overscan)
+      && overscan > 0
+      && hasRealArt
+      && Math.abs(frameW - (safeArtW + 2 * overscan)) <= Math.max(0.25, overscan * 0.15)
+      && frameW > 2 * overscan + 0.05;
+    return hasOverscanInFrame
+      ? {
+          minX: frameBox.minX + overscan,
+          maxX: frameBox.maxX - overscan,
+          minY: frameBox.minY,
+          maxY: frameBox.maxY,
+        }
+      : frameBox;
+  }
+  if (hullBox) return hullBox;
+  return {
+    minX: -safeArtW / 2,
+    maxX: safeArtW / 2,
+    minY: -safeArtH / 2,
+    maxY: safeArtH / 2,
+  };
+}
+
 /**
  * 统一毫米坐标系换算（激光头起点为 (0, 0)，X 向右、Y 向上）：
  * - 木板、图案、红十字全部从同一套毫米框线性映射到木板 CSS 百分比；
@@ -99,38 +127,13 @@ export function computeSlabLayout({
   const hullBox = parseHullBox(artifacts.frame_hull_mm, frameBox);
   const hasOriginCoords = Boolean(frameBox || hullBox);
   const transparent = typeof isTransparent === "boolean" ? isTransparent : inferTransparentPreview(workflow);
+  const fullPatternBox = resolveFullPatternBox(frameBox, hullBox, safeArtW, safeArtH, hasRealArt, artifacts);
 
   let artBox;
   if (hasOriginCoords) {
-    if (transparent) {
-      artBox = hullBox || frameBox;
-    } else if (frameBox) {
-      const overscan = Number(artifacts.scan_options?.overscan_mm);
-      const frameW = frameBox.maxX - frameBox.minX;
-      const hasOverscanInFrame =
-        Number.isFinite(overscan)
-        && overscan > 0
-        && hasRealArt
-        && Math.abs(frameW - (safeArtW + 2 * overscan)) <= Math.max(0.25, overscan * 0.15)
-        && frameW > 2 * overscan + 0.05;
-      artBox = hasOverscanInFrame
-        ? {
-            minX: frameBox.minX + overscan,
-            maxX: frameBox.maxX - overscan,
-            minY: frameBox.minY,
-            maxY: frameBox.maxY,
-          }
-        : frameBox;
-    } else {
-      artBox = hullBox;
-    }
+    artBox = transparent ? hullBox || frameBox : fullPatternBox;
   } else {
-    artBox = {
-      minX: -safeArtW / 2,
-      maxX: safeArtW / 2,
-      minY: -safeArtH / 2,
-      maxY: safeArtH / 2,
-    };
+    artBox = fullPatternBox;
   }
 
   const rawBoardW = Number(artifacts.board_width_mm);
@@ -215,6 +218,21 @@ export function computeSlabLayout({
   const artWidthPct = ((artBox.maxX - artBox.minX) / boardW) * 100;
   const artHeightPct = ((artBox.maxY - artBox.minY) / boardH) * 100;
 
+  // 照片对比容器坐标：光栅模式与 artBox 重合；线稿模式按完整照片幅面对齐，并给出刻痕相对偏移
+  const fullBox = unionBoxes(fullPatternBox, artBox) || artBox;
+  const fullW = Math.max(1e-6, fullBox.maxX - fullBox.minX);
+  const fullH = Math.max(1e-6, fullBox.maxY - fullBox.minY);
+  const compareBox = {
+    leftPct: Math.round(toXPct(fullBox.minX) * 100) / 100,
+    topPct: Math.round(toYPct(fullBox.maxY) * 100) / 100,
+    widthPct: Math.round((fullW / boardW) * 10000) / 100,
+    heightPct: Math.round((fullH / boardH) * 10000) / 100,
+    burnLeftPct: Math.round(((artBox.minX - fullBox.minX) / fullW) * 10000) / 100,
+    burnTopPct: Math.round(((fullBox.maxY - artBox.maxY) / fullH) * 10000) / 100,
+    burnWidthPct: Math.round(((artBox.maxX - artBox.minX) / fullW) * 10000) / 100,
+    burnHeightPct: Math.round(((artBox.maxY - artBox.minY) / fullH) * 10000) / 100,
+  };
+
   let showOriginCrosshair = false;
   let originXPct = 50;
   let originYPct = 50;
@@ -237,6 +255,7 @@ export function computeSlabLayout({
     artHeightPct: Math.round(artHeightPct * 100) / 100,
     leftPct: Math.round(leftPct * 100) / 100,
     topPct: Math.round(topPct * 100) / 100,
+    compareBox,
     originXPct: Math.round(originXPct * 100) / 100,
     originYPct: Math.round(originYPct * 100) / 100,
     showOriginCrosshair,
