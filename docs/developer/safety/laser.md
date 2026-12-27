@@ -69,6 +69,7 @@
     - 写字照片、画板与 AI 预览窗在确认与提交时均核对图案指纹和刀路 SHA，正常续雕仍要求原位确认。
     - 不带 `launch_id` 的语音、MCP 与旧调用行为不变。
     - 激光类审批批准时前端携带卡片显示的 `expected_dry_run`，空跑变化立即清空现场确认勾选；后端在批准前与重算摘要后均核对当前空跑态，不符返 409 `dry_run_required_but_disabled`/`dry_run_state_mismatch` 且保持 `pending`、零写入，`expected_dry_run=true` 执行重放注入 `require_dry_run: true` 防 TOCTOU（覆盖发送、试刻、走边框与安全动作）；
+    - 安全动作要求空跑时，实时倍率写入前核对原任务的 `is_dry_run_latched()`，中途打开空跑不能替代锁存。移动、回零、解锁、设原点在新建或借用连接并包装后、登记任务和握手前复核锁存。失败时零写入，返回 400 `dry_run_required_but_disabled`，已消费的安全动作与走边框审批记为执行失败并保留该错误码。急停、软复位、关光、查询、暂停与停止走边框不受此限制。
     - 同一审批并发批准且关联登记已处于 `Connecting` 时第二次批准直接返 409 `launch_in_progress` 不执行；审批与启动编号一对一（第二个编号 409 `approval_launch_conflict`），批准失败按数据库真实状态恢复等待，先查审批记录，已执行的返回 409 `approval_consumed` 和原结果，无法确认的标 `indeterminate`。
     - 仅待批且启动绑定已失效时才拒绝审批并返回 409 `launch_not_pending`，不得退回无编号执行。
     - 继续走边框时若空跑开着或带 `require_dry_run`，须证明启动时传输层已锁定空跑（`is_dry_run_latched()`，不能用 `dry_run_policy()`）或整段功率为 0，否则拒绝（`framing_resume_not_dark`）并提示停下重走。
