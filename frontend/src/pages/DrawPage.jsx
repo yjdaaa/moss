@@ -264,9 +264,7 @@ export function DrawPage({
     },
   });
 
-  useEffect(() => {
-    excalidrawApiRef.current = excalidrawAPI;
-  }, [excalidrawAPI]);
+  excalidrawApiRef.current = excalidrawAPI;
 
   const effectiveVectorStyle = effectiveDrawVectorStyle(form.vector_style, {
     hasSceneImages,
@@ -417,12 +415,7 @@ export function DrawPage({
     else if (drawJobUnknown) setPanel("send");
   }, [active, drawJobUnknown]);
 
-  const {
-    lastPreviewHydrated,
-    syncDrawStateToBackend,
-    persistLayersWithScene,
-    handleExcalidrawChange,
-  } = useDrawScenePersistence({
+  const { lastPreviewHydrated, sceneHydrated, syncDrawStateToBackend, persistLayersWithScene, handleExcalidrawChange } = useDrawScenePersistence({
     initialScene,
     excalidrawAPI,
     excalidrawApiRef,
@@ -515,7 +508,7 @@ export function DrawPage({
 
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
   const board = useDrawBoard({
-    active, lastPreviewHydrated, excalidrawAPI, canvasElements, hasAssignedLayers,
+    active, lastPreviewHydrated, sceneHydrated, stageRef: boardStageRef, excalidrawAPI, canvasElements, hasAssignedLayers,
     assignedElements: layersMembership.assignedElements, form, maxWidthMm, maxHeightMm, workflowId, previewStale, jobSummary, result, sceneDirtyRef,
   });
   useAutoDrawDraft({
@@ -631,7 +624,7 @@ export function DrawPage({
 
       <section className="m-draw-stage" ref={boardStageRef} data-testid="draw-stage">
         <DrawMaterialBoard api={excalidrawAPI} material={form.material} boardState={board} onOpenMaterial={() => setPanel("material")} />
-        <DrawBoardCanvas setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} />
+        <DrawBoardCanvas stageRef={boardStageRef} setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} />
         <DrawTools api={excalidrawAPI} stage={boardStageRef} open={setPanel} empty={empty && !hasReferenceBackdrop}
           onAi={() => setAiGenerateOpen(true)} warning={panel ? "" : drawSyncWarning} undoClear={canUndoClear ? undoClearCanvas : null}
           status={status} statusSticky={statusSticky} onDismissStatus={() => setStatus("")}

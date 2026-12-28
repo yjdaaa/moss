@@ -50,6 +50,7 @@ export function DrawMaterialBoard({ api, material, boardState, onOpenMaterial })
     board,
     scale,
     boardRect,
+    viewReady = Boolean(boardRect),
     overflowing,
     updateBoard,
     persistBoard,
@@ -108,8 +109,17 @@ export function DrawMaterialBoard({ api, material, boardState, onOpenMaterial })
     if (!dragRef.current) {
       sceneRectRef.current = boardRect;
     }
+    const appState = api?.getAppState?.();
+    if (appState) {
+      const zoom = Number(appState.zoom?.value);
+      const scrollX = Number(appState.scrollX);
+      const scrollY = Number(appState.scrollY);
+      if (Number.isFinite(zoom) && zoom > 0 && Number.isFinite(scrollX) && Number.isFinite(scrollY)) {
+        viewRef.current = { scrollX, scrollY, zoom };
+      }
+    }
     applyDomTransform(sceneRectRef.current);
-  }, [boardRect, board.locked, material, overflowing, applyDomTransform]);
+  }, [api, boardRect, viewReady, board.locked, material, overflowing, applyDomTransform]);
 
   useEffect(() => {
     const stageEl = surfaceRef.current?.parentElement;
@@ -285,7 +295,7 @@ export function DrawMaterialBoard({ api, material, boardState, onOpenMaterial })
   const look = materialLook(material);
   const materialLabel = String(material || "材料").trim() || "材料";
   const sizeLabel = `${formatBoardMm(board.widthMm)} × ${formatBoardMm(board.heightMm)} mm`;
-  const ready = Boolean(boardRect);
+  const ready = Boolean(boardRect && viewReady);
 
   return (
     <>

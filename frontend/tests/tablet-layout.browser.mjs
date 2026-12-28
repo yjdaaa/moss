@@ -730,6 +730,225 @@ try {
     }
   }
 
+  // ========== 6. 慢速平板（1/4/8/14 倍 CPU 限速 × 各 5 次）首次进画板居中、用户平移后不拉回与电脑端不自动居中 ==========
+  for (const rate of [1, 4, 8, 14]) {
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const { context, page, st, open } = await openApp(env, {
+        kind: "local",
+        viewport: { width: 1024, height: 768 },
+        touch: true,
+        theme: "light",
+      });
+      try {
+        page.setDefaultTimeout(20_000);
+        await open("/settings");
+        const cdp = await context.newCDPSession(page);
+        if (rate > 1) {
+          await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+        }
+        await open("/draw");
+        await page.locator('[data-testid="draw-board"][data-ready="true"]').waitFor({ timeout: 20_000 });
+        const label = `慢平板 ${rate}x #${attempt}`;
+        const firstReady = await readDrawBoardGeometry(page);
+        const firstDiag = formatDrawGeometry(firstReady);
+        assert.equal(firstReady.inStage, true, `${label}：data-ready=true 首帧整块材料板须已在画面内（${firstDiag}）`);
+        assert.ok(
+          firstReady.centerDx <= firstReady.stageW * 0.12,
+          `${label}：data-ready=true 首帧材料板须居中而非偏左（dx=${firstReady.centerDx.toFixed(1)}，${firstDiag}）`,
+        );
+        const settled = await waitForDrawBoardInStageAndStable(page, label, { timeoutMs: 12_000 });
+        const settledDiag = formatDrawGeometry(settled);
+        assert.ok(
+          settled.centerDx <= settled.stageW * 0.12,
+          `${label}：稳定后材料板仍须保持居中（dx=${settled.centerDx.toFixed(1)}，${settledDiag}）`,
+        );
+
+        // 在 8x 最后一轮顺带验证：用户主动平移画布后，后续预览落定、切走再回来、旋转屏幕均绝不再把视图抢回中心
+        if (rate === 8 && attempt === 5) {
+          const stBox = settled.stage;
+          await page.mouse.move(stBox.left + stBox.width / 2, stBox.top + stBox.height / 2);
+          await page.mouse.wheel(320, 140);
+          await page.waitForTimeout(200);
+          const panned = await readDrawBoardGeometry(page);
+          assert.ok(
+            panned.centerDx > panned.stageW * 0.22,
+            `用户主动平移后材料板应离开画面中心（实测 dx=${panned.centerDx.toFixed(1)}）`,
+          );
+          const pannedCenterX = (panned.board.left + panned.board.right) / 2;
+          await page.evaluate(() => {
+            history.pushState({}, "", "/settings");
+            dispatchEvent(new PopStateEvent("popstate"));
+          });
+          await page.locator("#draw-keepalive").waitFor({ state: "hidden" });
+          await page.evaluate(() => {
+            history.pushState({}, "", "/draw");
+            dispatchEvent(new PopStateEvent("popstate"));
+          });
+          await page.locator("#draw-keepalive").waitFor({ state: "visible" });
+          await page.waitForTimeout(200);
+          const afterSwitch = await readDrawBoardGeometry(page);
+          const afterSwitchCenterX = (afterSwitch.board.left + afterSwitch.board.right) / 2;
+          assert.ok(
+            Math.abs(afterSwitchCenterX - pannedCenterX) <= 4,
+            `切页再回画板不得把用户平移过的画布拉回中心（beforeCenterX=${pannedCenterX.toFixed(1)}, afterCenterX=${afterSwitchCenterX.toFixed(1)}）`,
+          );
+          await page.setViewportSize({ width: 820, height: 1180 });
+          await page.waitForFunction(() => document.documentElement.classList.contains("is-tablet-portrait"));
+          await page.setViewportSize({ width: 1024, height: 768 });
+          await page.waitForFunction(() => document.documentElement.classList.contains("is-tablet-landscape"));
+          await page.waitForTimeout(200);
+          const afterRotate = await readDrawBoardGeometry(page);
+          assert.ok(
+            afterRotate.centerDx > afterRotate.stageW * 0.2,
+            `旋转屏幕后仍保留用户平移后的视图，不得重跑首次居中（dx=${afterRotate.centerDx.toFixed(1)}）`,
+          );
+        }
+
+        if (rate > 1) {
+          await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+        }
+        assert.deepEqual(st.errors, [], `${label} 无页面异常`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+
+  // 6b. 远端场景尚在恢复途中用户已主动平移画布时，恢复完成后绝不再抢回中心
+  {
+    let releaseState = null;
+    const stateGate = new Promise((resolve) => {
+      releaseState = resolve;
+    });
+    const delayedScene = JSON.stringify({
+      version: 1,
+      elements: [{
+        id: "rect-delayed",
+        type: "rectangle",
+        x: 100,
+        y: 200,
+        width: 140,
+        height: 90,
+        angle: 0,
+        strokeColor: "#1971c2",
+        backgroundColor: "#1971c2",
+        fillStyle: "solid",
+        strokeWidth: 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        groupIds: [],
+        frameId: null,
+        roundness: null,
+        seed: 11,
+        version: 1,
+        versionNonce: 1,
+        isDeleted: false,
+        boundElements: null,
+        updated: 1,
+        link: null,
+        locked: false,
+      }],
+      appState: { viewBackgroundColor: "transparent" },
+      files: {},
+      filesDropped: false,
+    });
+    const { context, page, st, open } = await openApp(env, {
+      kind: "local",
+      viewport: { width: 1024, height: 768 },
+      touch: true,
+      theme: "light",
+      handler: async (p) => {
+        if (p === "/api/draw/state") {
+          await stateGate;
+          return { exists: true, scene: delayedScene, last_preview: null, form: { material: "椴木", thickness_mm: "3" } };
+        }
+        return null;
+      },
+    });
+    try {
+      await open("/draw");
+      await page.locator(".excalidraw canvas.interactive").waitFor({ timeout: 15_000 });
+      const stageRect = await page.getByTestId("draw-stage").boundingBox();
+      await page.mouse.move(stageRect.x + stageRect.width / 2, stageRect.y + stageRect.height / 2);
+      await page.mouse.wheel(220, 120);
+      await page.waitForTimeout(120);
+      releaseState();
+      await page.locator('[data-testid="draw-board"][data-ready="true"]').waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(250);
+      const afterHydrate = await readDrawBoardGeometry(page);
+      assert.ok(
+        afterHydrate.centerDx > afterHydrate.stageW * 0.25,
+        `恢复途中用户已平移画布后，远端恢复完成不得再把视图抢回中心（实测 dx=${afterHydrate.centerDx.toFixed(1)}）`,
+      );
+      assert.deepEqual(st.errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 6c. 电脑鼠标端保持原有视图位置，不执行触屏首次自动居中
+  {
+    const offCenterDesktopScene = JSON.stringify({
+      version: 1,
+      elements: [{
+        id: "rect-desk",
+        type: "rectangle",
+        x: 100,
+        y: 200,
+        width: 140,
+        height: 90,
+        angle: 0,
+        strokeColor: "#1971c2",
+        backgroundColor: "#1971c2",
+        fillStyle: "solid",
+        strokeWidth: 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        groupIds: [],
+        frameId: null,
+        roundness: null,
+        seed: 11,
+        version: 1,
+        versionNonce: 1,
+        isDeleted: false,
+        boundElements: null,
+        updated: 1,
+        link: null,
+        locked: false,
+      }],
+      appState: { viewBackgroundColor: "transparent", scrollX: -260, scrollY: -120, zoom: { value: 1 } },
+      files: {},
+      filesDropped: false,
+    });
+    const { context, page, st, open } = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1280, height: 800 },
+      touch: false,
+      theme: "light",
+      handler: (p) => {
+        if (p === "/api/draw/state") {
+          return { exists: true, scene: offCenterDesktopScene, last_preview: null, form: { material: "椴木", thickness_mm: "3" } };
+        }
+        return null;
+      },
+    });
+    try {
+      await open("/draw");
+      await page.locator('[data-testid="draw-board"][data-ready="true"]').waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(300);
+      const deskGeom = await readDrawBoardGeometry(page);
+      assert.ok(
+        deskGeom.centerDx > 400,
+        `电脑鼠标端首次进入画板应保留存档视口，不得自动居中（实测 dx=${deskGeom.centerDx.toFixed(1)}）`,
+      );
+      assert.deepEqual(st.errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
   console.log("TABLET_LAYOUT_BROWSER_TEST=PASS");
 } finally {
   await env.close();

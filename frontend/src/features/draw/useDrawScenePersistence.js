@@ -75,6 +75,7 @@ export function useDrawScenePersistence({
   applyHydratedMaterialForm,
 }) {
   const [lastPreviewHydrated, setLastPreviewHydrated] = useState(false);
+  const [sceneHydrated, setSceneHydrated] = useState(false);
   const appliedSceneRef = useRef(null);
   if (!appliedSceneRef.current) {
     appliedSceneRef.current = snapshotDrawScene(
@@ -86,9 +87,16 @@ export function useDrawScenePersistence({
   }
   const applyingRemoteSceneRef = useRef(false);
   const canvasReadyRef = useRef(false);
+  const remoteHydratedRef = useRef(false);
   const pendingRemoteSceneRef = useRef(null);
   const formHydratedRef = useRef(false);
   const lastPersistedPreviewRef = useRef(undefined);
+
+  const syncSceneHydrated = useCallback(() => {
+    if (canvasReadyRef.current && remoteHydratedRef.current && !pendingRemoteSceneRef.current) {
+      setSceneHydrated(true);
+    }
+  }, []);
 
   const syncDrawStateToBackend = (patch, { keepalive = false } = {}) => {
     if (!patch || typeof patch !== "object" || Object.keys(patch).length === 0) return;
@@ -233,6 +241,7 @@ export function useDrawScenePersistence({
   const applyPendingRemoteScene = useCallback((api) => {
     if (sceneDirtyRef.current) {
       pendingRemoteSceneRef.current = null;
+      syncSceneHydrated();
       return false;
     }
     const pending = takePendingDrawScene(pendingRemoteSceneRef.current, {
@@ -240,8 +249,10 @@ export function useDrawScenePersistence({
     });
     if (!pending) return false;
     pendingRemoteSceneRef.current = null;
-    return applyRemoteSceneToBoard(api, pending);
-  }, [applyRemoteSceneToBoard, sceneDirtyRef]);
+    const applied = applyRemoteSceneToBoard(api, pending);
+    syncSceneHydrated();
+    return applied;
+  }, [applyRemoteSceneToBoard, sceneDirtyRef, syncSceneHydrated]);
 
   useEffect(() => {
     applyPendingRemoteScene(excalidrawAPI);
@@ -384,7 +395,9 @@ export function useDrawScenePersistence({
 
       await restoreWorkflow(plan.lastPreviewRaw);
       if (!cancelled) {
+        remoteHydratedRef.current = true;
         setLastPreviewHydrated(true);
+        syncSceneHydrated();
       }
     })();
 
@@ -448,6 +461,7 @@ export function useDrawScenePersistence({
       appliedSceneRef.current = next;
       setCanvasElements(elements);
       if (applyPendingRemoteScene(excalidrawApiRef.current)) return;
+      syncSceneHydrated();
     }
     if (pendingRemoteSceneRef.current) return;
     const prevScene = appliedSceneRef.current;
@@ -489,6 +503,7 @@ export function useDrawScenePersistence({
 
   return {
     lastPreviewHydrated,
+    sceneHydrated,
     syncDrawStateToBackend,
     persistLayersWithScene,
     handleExcalidrawChange,
