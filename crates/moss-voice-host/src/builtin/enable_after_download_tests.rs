@@ -279,6 +279,7 @@ fn unrelated_saves_keep_waiting_and_colab_takeover_is_respected() {
     f.voice.stop();
 }
 
+#[cfg(unix)]
 const QWEN: &str = "qwen3_tts_0_6b";
 
 /// 三个槽位都绑好云端、服务已在对话模式运行；本地合成设置由 `tts` 决定，端口随机。

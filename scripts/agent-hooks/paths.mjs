@@ -224,12 +224,6 @@ function reader(cwd, claude, locate) {
   return { consume, seen };
 }
 
-export function readModules(transcript, root, cwd, modules, claude) {
-  const { consume, seen } = reader(cwd, claude, moduleLocator(root, modules));
-  consume(transcript);
-  return seen;
-}
-
 // 按完整 JSONL 行解码，避免 UTF-8 字符在块边界被截断。只保留当前未结束的一行。
 export function scanTranscript(path, root, cwd, modules, claude, wanted = [], locate = moduleLocator(root, modules)) {
   const { consume, seen } = reader(cwd, claude, locate);

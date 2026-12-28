@@ -230,16 +230,6 @@ export async function openTestEnv(options = {}) {
   };
 }
 
-/** 托管执行测试环境，退出时自动关闭上下文并断开/清理资源。 */
-export async function withTestEnv(fn, options = {}) {
-  const env = await openTestEnv(options);
-  try {
-    return await fn(env);
-  } finally {
-    await env.close();
-  }
-}
-
 /**
  * 便捷入口：在 openTestEnv 基础上自动创建一个独立隔离的 BrowserContext 与 Page。
  * 返回 `{ local, base, fixtureUrl, browser, context, page, sharedVite, sharedBrowser, newContext, newPage, close }`。
@@ -259,15 +249,5 @@ export async function openTestPage(options = {}) {
   } catch (err) {
     await env.close();
     throw err;
-  }
-}
-
-/** 托管执行单页测试环境，退出时自动清理上下文、断开浏览器连接并按需关闭独立 Vite。 */
-export async function withTestPage(fn, options = {}) {
-  const env = await openTestPage(options);
-  try {
-    return await fn(env);
-  } finally {
-    await env.close();
   }
 }

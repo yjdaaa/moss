@@ -88,7 +88,7 @@
 
 - **生效条件**：
   - 只在 `phoneLayout.js::resolvePhoneLayout` 判断一次，写成 `<html>` 类名：`is-phone`（触屏且宽 ≤ 900px 或高 ≤ 500px，含竖放平板底栏壳）、`is-handset`（其中的手机本身，不含平板）、`is-phone-landscape`（手机横放）、`is-tablet`（触屏、短边 ≥ 600px 且非手机横放）、`is-tablet-portrait`（竖放平板与展开折叠屏，如 600×960、673×841、768×1024、820×1180、884×1104）、`is-tablet-landscape`（横放平板，如 1024×768、1180×820、1366×1024）。
-  - 组件用 `usePhoneLayout` / `usePhoneLandscape` / `useHandsetLayout` / `useTabletLayout` / `useTabletPortrait` / `useTabletLandscape` / `useDesktopSplitLayout`，全站样式（含 `ui/tablet.css` 与各页 CSS）只认类名，**不写“触屏加尺寸”的媒体条件**（`tests/phoneLayout.test.mjs` 全仓扫描门禁）。
+  - 组件用 `usePhoneLayout` / `usePhoneLandscape` / `useTabletLayout` / `useTabletPortrait` / `useDesktopSplitLayout`，全站样式（含 `ui/tablet.css` 与各页 CSS）只认类名，**不写“触屏加尺寸”的媒体条件**（`tests/phoneLayout.test.mjs` 全仓扫描门禁）。
   - 正在输入且宽度没变时不重新判断，软键盘把页面压矮不会切换布局；旋转屏幕（竖放 ↔ 横放）保持两栏容器、弹层、输入内容与画布不重建不丢失。电脑窗口拉窄不算，仍是顶部横排导航。手机与电脑尺寸排版均保持不变。
 - **平板竖放与横放适配**（`ui/tablet.css` 及对应页面 CSS）：
   - **竖放平板**：保留底部五格导航；设备、设置、材料走 `SplitLayout` / `SplitTabView` 左右两栏（路由、高亮与返回规则同电脑两栏，顶栏不重复大标题与二级返回）；首页四入口 2×2 完整样图、正在雕刻大卡片横向铺开、最近刻过 3～4 列网格；全部作品页搜索与分类同一行、3～4 列网格；创作窗口预览高度放大至可用高度 40% 以上、设置两列排组（照片模式首组跨两行右列叠放材料与起点，小平板 ≤ 580px 容器自动首组通栏防挤压）、底栏按钮不超宽拉满、软键盘弹出自动压缩预览保输入可见；画板底栏精简为两行释放更大画布；常规弹层、挑选卡、搜索、确认框与正在雕刻面板（`capsuleMorph.js`）均限宽居中或贴胶囊展开，严格避让 `--estop-safe-top` 不遮挡急停。

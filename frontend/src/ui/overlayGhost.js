@@ -599,9 +599,3 @@ export function useOverlayCloseGhost({
     // 仅在挂载/激活切换或卸载时记录与触发影子
   }, [active, sensitive, originSelector]);
 }
-
-/** 仅供测试重置模块内部时间戳状态。 */
-export function _resetOverlayGhostStateForTest() {
-  clearAllOverlayGhosts();
-  lastEstopAt = -Infinity;
-}

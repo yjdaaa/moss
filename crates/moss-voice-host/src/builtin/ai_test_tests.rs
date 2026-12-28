@@ -2613,7 +2613,7 @@ fn round2_m2_reopen_switch_does_not_permanently_break_heavy_local_tts() {
         .unwrap();
     let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
     let token = read_debug_token(temp.path());
-
+    assert!(port > 0 && !token.is_empty(), "重开后应有调试端口和令牌");
     // 跨平台校验 stopping 标志未被关开关永久置真
     let bench_ctrl = builtin
         .debug_tts_bench
@@ -3661,7 +3661,7 @@ fn round3_item3_disable_switch_still_reaps_worker_and_syncs_ports_when_settings_
         .unwrap();
     let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
     let token = read_debug_token(temp.path());
-
+    assert!(!token.is_empty(), "关闭前应已生成调试令牌");
     // 启动一个存活的假重型子进程放入横评缓存
     #[cfg(unix)]
     {

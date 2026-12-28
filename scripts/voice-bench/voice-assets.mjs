@@ -38,7 +38,6 @@ import { listDebugDevices, mdCell, sleep } from "./bench-common.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const NOISE_MIX_SCRIPT = join(SCRIPT_DIR, "asr_noise_mix.py");
-export const TARGET_SAMPLE_RATE = 16_000;
 export const BENCH_RECORDINGS_DIR_REL = "voice-bench/recordings";
 export const ONLINE_DIR_NAME = "online";
 export const ONLINE_ROTATION_FILE = ".rotation.json";

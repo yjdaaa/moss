@@ -112,12 +112,6 @@ export function mmToGrid(grid, xMm, yMm) {
   return [col, row];
 }
 
-export function gridToMm(grid, col, row) {
-  const xMm = grid.minX + (col + 0.5) * grid.pixelMm;
-  const yMm = grid.maxY - (row + 0.5) * grid.pixelMm;
-  return [xMm, yMm];
-}
-
 /** 将线段数组光栅化到 1px 中心线二值掩码（步长 0.35 px，避免漏像素）。 */
 export function rasterizeSegmentsToMask(segments, grid) {
   const { width, height, pxPerMm } = grid;

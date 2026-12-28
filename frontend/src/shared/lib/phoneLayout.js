@@ -51,10 +51,8 @@ function subscribe(listener) {
 const useLayoutFlag = (key) => useSyncExternalStore(subscribe, () => layout[key], () => DESKTOP[key]);
 export const usePhoneLayout = () => useLayoutFlag("phone");
 export const usePhoneLandscape = () => useLayoutFlag("landscape");
-export const useHandsetLayout = () => useLayoutFlag("handset");
 export const useTabletLayout = () => useLayoutFlag("tablet");
 export const useTabletPortrait = () => useLayoutFlag("tabletPortrait");
-export const useTabletLandscape = () => useLayoutFlag("tabletLandscape");
 
 const DESKTOP_SPLIT_MIN_WIDTH = 900;
 const SPLIT_WIDTH_QUERY = `(min-width: ${DESKTOP_SPLIT_MIN_WIDTH}px)`;
