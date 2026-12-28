@@ -3,7 +3,7 @@
   "body": {
     "success": true,
     "result": {
-      "params_file": "C:\\Users\\19454\\AppData\\Local\\Temp\\moss-web-golden-runtime\\missing-materials.json",
+      "params_file": "<path>\\moss-web-golden-runtime\\missing-materials.json",
       "library": {
         "version": 1,
         "materials": {

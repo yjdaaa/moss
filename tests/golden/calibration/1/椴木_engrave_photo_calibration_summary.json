@@ -10,9 +10,9 @@
   "next_action": "run_sample_test",
   "message": "校准矩阵仅用于小样测试，请观察结果后显式保存成功参数。",
   "files": {
-    "gcode": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration.gcode",
-    "preview": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_preview.png",
-    "summary": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_summary.json"
+    "gcode": "tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration.gcode",
+    "preview": "tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_preview.png",
+    "summary": "tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_summary.json"
   },
   "calibration_matrix": {
     "rows": 3,

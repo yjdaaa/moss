@@ -5,10 +5,10 @@
         "success": true,
         "result": {
           "task_id": "8a8df5f18d00412f9d862caa95eba59c",
-          "task_file": "C:\\Users\\19454\\Desktop\\流浪地球\\开源项目资料\\moss-xiaozhi-mcp-main（框架待修改版本）\\.runtime\\lasergrbl_text_tasks\\8a8df5f18d00412f9d862caa95eba59c\\task.json",
+          "task_file": "<path>\\.runtime\\lasergrbl_text_tasks\\8a8df5f18d00412f9d862caa95eba59c\\task.json",
           "attempt_no": 1,
-          "image_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\text\\text-1.png",
-          "gcode_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\text\\text-1.gcode",
+          "image_file": "tests\\golden\\text\\text-1.png",
+          "gcode_file": "tests\\golden\\text\\text-1.gcode",
           "params": {
             "laser_min_power": 0,
             "laser_max_power": 420,
@@ -128,10 +128,10 @@
         "success": true,
         "result": {
           "task_id": "956b111e8c1c42dc9a05a98b711480d7",
-          "task_file": "C:\\Users\\19454\\Desktop\\流浪地球\\开源项目资料\\moss-xiaozhi-mcp-main（框架待修改版本）\\.runtime\\lasergrbl_text_tasks\\956b111e8c1c42dc9a05a98b711480d7\\task.json",
+          "task_file": "<path>\\.runtime\\lasergrbl_text_tasks\\956b111e8c1c42dc9a05a98b711480d7\\task.json",
           "attempt_no": 1,
-          "image_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\text\\text-2.png",
-          "gcode_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\text\\text-2.gcode",
+          "image_file": "tests\\golden\\text\\text-2.png",
+          "gcode_file": "tests\\golden\\text\\text-2.gcode",
           "params": {
             "laser_min_power": 0,
             "laser_max_power": 420,
@@ -251,10 +251,10 @@
         "success": true,
         "result": {
           "task_id": "e9b4263507eb4fc483da4c18730e80a3",
-          "task_file": "C:\\Users\\19454\\Desktop\\流浪地球\\开源项目资料\\moss-xiaozhi-mcp-main（框架待修改版本）\\.runtime\\lasergrbl_text_tasks\\e9b4263507eb4fc483da4c18730e80a3\\task.json",
+          "task_file": "<path>\\.runtime\\lasergrbl_text_tasks\\e9b4263507eb4fc483da4c18730e80a3\\task.json",
           "attempt_no": 1,
-          "image_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\text\\text-3.png",
-          "gcode_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\text\\text-3.gcode",
+          "image_file": "tests\\golden\\text\\text-3.png",
+          "gcode_file": "tests\\golden\\text\\text-3.gcode",
           "params": {
             "laser_min_power": 0,
             "laser_max_power": 420,
@@ -386,9 +386,9 @@
         "next_action": "run_sample_test",
         "message": "校准矩阵仅用于小样测试，请观察结果后显式保存成功参数。",
         "files": {
-          "gcode": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration.gcode",
-          "preview": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_preview.png",
-          "summary": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_summary.json"
+          "gcode": "tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration.gcode",
+          "preview": "tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_preview.png",
+          "summary": "tests\\golden\\calibration\\1\\椴木_engrave_photo_calibration_summary.json"
         },
         "calibration_matrix": {
           "rows": 3,
@@ -476,9 +476,9 @@
         "next_action": "run_sample_test",
         "message": "校准矩阵仅用于小样测试，请观察结果后显式保存成功参数。",
         "files": {
-          "gcode": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\2\\椴木_engrave_logo_calibration.gcode",
-          "preview": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\2\\椴木_engrave_logo_calibration_preview.png",
-          "summary": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\2\\椴木_engrave_logo_calibration_summary.json"
+          "gcode": "tests\\golden\\calibration\\2\\椴木_engrave_logo_calibration.gcode",
+          "preview": "tests\\golden\\calibration\\2\\椴木_engrave_logo_calibration_preview.png",
+          "summary": "tests\\golden\\calibration\\2\\椴木_engrave_logo_calibration_summary.json"
         },
         "calibration_matrix": {
           "rows": 3,
@@ -566,9 +566,9 @@
         "next_action": "run_sample_test",
         "message": "校准矩阵仅用于小样测试，请观察结果后显式保存成功参数。",
         "files": {
-          "gcode": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\3\\椴木_cut_contour_calibration.gcode",
-          "preview": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\3\\椴木_cut_contour_calibration_preview.png",
-          "summary": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\calibration\\3\\椴木_cut_contour_calibration_summary.json"
+          "gcode": "tests\\golden\\calibration\\3\\椴木_cut_contour_calibration.gcode",
+          "preview": "tests\\golden\\calibration\\3\\椴木_cut_contour_calibration_preview.png",
+          "summary": "tests\\golden\\calibration\\3\\椴木_cut_contour_calibration_summary.json"
         },
         "calibration_matrix": {
           "rows": 3,
@@ -696,7 +696,7 @@
       "success": true,
       "result": {
         "prepared": {
-          "gcode_file": "C:\\Users\\19454\\Desktop\\moss-rust\\tests\\golden\\prepared\\prepared-1.gcode"
+          "gcode_file": "tests\\golden\\prepared\\prepared-1.gcode"
         },
         "confirmation_required": true,
         "result": "雕刻文件已准备，但未发送。确认文件、材料/参数和设备安全后，才可用 confirmed=true 启动。"

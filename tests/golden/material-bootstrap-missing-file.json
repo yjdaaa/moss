@@ -1,5 +1,5 @@
 {
-  "backup_path": "C:\\Users\\19454\\AppData\\Local\\Temp\\moss-golden-runtime-pbhj_k33\\missing-materials.json.bak",
+  "backup_path": "<path>\\moss-golden-runtime-pbhj_k33\\missing-materials.json.bak",
   "defaults": {
     "network_host": "",
     "network_telnet_port": 23
@@ -175,6 +175,6 @@
     }
   },
   "prototype": false,
-  "source_path": "C:\\Users\\19454\\AppData\\Local\\Temp\\moss-golden-runtime-pbhj_k33\\missing-materials.json",
+  "source_path": "<path>\\moss-golden-runtime-pbhj_k33\\missing-materials.json",
   "version": 1
 }
