@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 慢平板首次进画板稳定居中，同意开刻后焦点立即落在发送浮层
+
+- **现象**：电脑或平板繁忙时，触屏端首次打开画板的材料板会永久偏左（偏移约 -246 px）；同意开刻切到发送浮层时，焦点偶尔落回背后页面容器或按钮，期间按回车可能误触背后按钮。
+- **根因与修复**：画板恢复接口先于画布首次 `onChange` 返回时提前标为已就绪，材料板先按空画布中心暂对齐并排入首次居中帧，慢速下用旧板子框算完居中就锁死；现改为等画布首次 `onChange`、远端场景注入与材料板对齐全部完成后再居中一次并置 `data-ready="true"`，用户主动平移或缩放后不再抢视口，电脑鼠标端不变。`SendOverlay` 首帧因等待被动 `useEffect` 登记而返回空，旧弹窗卸载先把焦点退回背后页面、新浮层再用 `setTimeout(0)` 异步聚焦；现改为同次提交直接挂载并在布局阶段同步聚焦 `#send-overlay` 容器，同时兼容 `Sheet` 外层遮罩的上层弹窗退回聚焦。开刻、取消与急停逻辑不变。
+- **验证**：`tablet-layout` 新增 1/4/8/14 倍 CPU 限速各 5 次居中、平移后不拉回与电脑端不自动居中用例，`ai-preview` 新增 8 倍限速挂载首帧焦点与回车防误触用例，修前必败、修后全套浏览器测试连续两遍通过；未在真实平板与雕刻机上验证（`unverified`）。
+- **关联**：`frontend/src/features/draw/{useDrawScenePersistence.js,useDrawBoard.js,DrawMaterialBoard.jsx,DrawBoardCanvas.jsx}`、`frontend/src/app/SendOverlay.jsx`、`frontend/src/ui/useModalFocusTrap.js`
+
 ### 桌面快速检查跳过脚本单测，语音中心和模型切换可分组并行回归
 
 - **现象**：快速检查仍要等整套脚本单测，两个长浏览器用例拖慢回归，平板首次进入画板偶尔在布局完成前就测量。

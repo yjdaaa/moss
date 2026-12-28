@@ -1073,6 +1073,32 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.equal(cleanupTarget, sendOverlayEl, "转入 SendOverlay 时聚焦浮层容器本身而非取消按钮");
     assert.equal(attrs.get("tabindex"), "-1", "SendOverlay 容器自动补齐 tabindex=-1");
 
+    // Sheet 版 SendOverlay 的外层遮罩为 .m-scrim[data-modal-layer="sheet"]、内层才是 #send-overlay，上层弹窗收起时仍须聚焦内层 #send-overlay 容器而非内部按钮
+    const innerAttrs = new Map([["tabindex", "-1"]]);
+    const innerSendDialog = {
+      id: "send-overlay",
+      classList: { contains: () => false },
+      contains: (el) => el === cancelSendBtn,
+      getAttribute: (name) => (innerAttrs.has(name) ? innerAttrs.get(name) : null),
+      setAttribute: (name, val) => innerAttrs.set(name, String(val)),
+      focus: () => {},
+    };
+    const sheetSendScrim = {
+      id: "",
+      classList: { contains: (cls) => cls === "m-scrim" },
+      contains: (el) => el === innerSendDialog || el === cancelSendBtn,
+      querySelector: (sel) => (sel.includes("#send-overlay") ? innerSendDialog : cancelSendBtn),
+    };
+    assert.equal(
+      resolveModalCleanupFocus({
+        topModal: sheetSendScrim,
+        previousFocus: extInput,
+        activeElement: {},
+      }),
+      innerSendDialog,
+      "Sheet 包裹的 #send-overlay 作为栈顶时同样聚焦 #send-overlay 容器而非收起或取消按钮",
+    );
+
     const { SettingsHome } = await server.ssrLoadModule("/src/features/settings/SettingsHome.jsx");
     const prevTauri = globalThis.window;
     Object.defineProperty(globalThis, "window", {

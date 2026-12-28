@@ -141,7 +141,7 @@
 - 卡片内容：
   - 刀路预览（`features/run/RequestDetails.jsx` 中的 `.m-request-picture`，点阵预览底、无黑边；加工任务按 `artifacts.path_preview_file` → `preview_file` → `image_file` 优先级读取；无 `preview_file` 且为光栅位图——画板 `artifacts.mode === "raster"`，或非画板 `artifacts.raster` / `artifacts.engraving_mode === "raster"`——时用 `data-invert="true"` 反色显示，矢量与 `outline` 发光线条不反色）、白话风险提示、内容、材料与厚度、功率（带标尺与细条刻度）/ 速度 / 遍数、尺寸与预计时长、目标设备、倒计时条（按服务端时间计算）与现场安全勾选留在首眼；风险级别（`R3` 等）、来源、校验摘要（`sha256` 前后各 4 位）收进可展开核对的「详细」折叠区；
   - 顶部请求摘要 `summary` 与“刻什么”相同时只显示一次。缺失的材料、尺寸或参数标为未知。
-  - 审批卡与 `AiPreviewCenter` 自动弹出时若用户当前焦点在模态外的输入框 / 文本域中则不抢初始焦点；批准或同意开刻转入 `SendOverlay` 时聚焦浮层容器本身（`tabIndex=-1`）而非取消按钮。
+  - 审批卡与 `AiPreviewCenter` 自动弹出时若用户当前焦点在模态外的输入框 / 文本域中则不抢初始焦点；批准或同意开刻转入 `SendOverlay`（以及从 `SendOverlay` 上层弹窗收起退回）时，`SendOverlay` 在同一渲染提交内直接挂载并由 `useModalFocusTrap` 在布局阶段同步聚焦 `#send-overlay` 容器本身（`tabIndex=-1`），不退回背后页面也不落到收起或取消按钮。
 - 交互：必须勾选“我在机器旁，材料已放好、原点已确认，排风已开启”才能点“同意并开刻”。换卡或按急停后必须重新勾选；批准时提交卡片上的 `digest`。`approval_mismatch` / `approval_expired` 等失败在卡内显示原因，按钮收起为“关闭”，不发送任何指令。倒计时归零自动关闭；“拒绝”立即生效；“稍后处理”只关闭卡片，请求仍在等待，可从顶栏“审批”重新打开。
 - 批准后：加工任务与标定矩阵进入 `SendOverlay`（`STAGE_MAP` 四步状态区分已完成 / 当前 / 待执行 / 失败，桌面审批使用简明状态标题，AI 任务保留「AI 任务」前缀），全程显示“取消后续发送”（标定矩阵为“停止”）与“急停 0x18”，并注明 0x18 不代替控制器硬件急停；设备动作与走边框执行后弹出结果提示。
 - 桌面有待处理请求时，顶栏显示数量，点开可重新核对。没有请求时隐藏此入口。

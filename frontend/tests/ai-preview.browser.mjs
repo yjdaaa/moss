@@ -305,6 +305,126 @@ try {
     "急停之后不得再开刻",
   );
 
+  // 8. 慢速设备（8 倍 CPU 限速）同意开刻转入 #send-overlay.show：挂载首帧与上层弹窗收起后焦点均立即落在 #send-overlay，回车不误触背景按钮也不取消任务
+  state.infoGate = null;
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+  try {
+    // 关闭上一节急停留下的回执对话框并回到首页，模拟弹窗弹出前用户焦点在首页按钮（及默认 .m-main）上的真实场景
+    const estopDlg = page.locator('[data-testid="app-dialog"]');
+    if (await estopDlg.count()) {
+      await page.keyboard.press("Escape");
+      await estopDlg.waitFor({ state: "detached", timeout: 10_000 });
+    }
+    await page.locator("#ai-preview-card").waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+    await page.locator("nav.m-ftabs button", { hasText: "首页" }).click();
+    await page.getByTestId("home-make-text").waitFor({ timeout: 10_000 });
+
+    for (const [wid, focusBgButton] of [["wf-ai-8", false], ["wf-ai-9", true]]) {
+      if (focusBgButton) {
+        await page.getByTestId("home-make-text").focus();
+      } else {
+        await page.locator(".m-main").focus();
+      }
+      state.workflows = [
+        aiRecord(wid, {
+          origin: "voice",
+          created_at: now + (focusBgButton ? 8 : 7),
+          artifacts: { ...aiRecord(wid).artifacts, gcode_sha256: (focusBgButton ? "9" : "8").repeat(64) },
+        }),
+        ...state.workflows,
+      ];
+      await page.clock.fastForward(3_100);
+      await page.locator("#ai-preview-card").waitFor({ timeout: 15_000 });
+      await page.evaluate(() => {
+        window.__sendOverlayFocusTrace = { atMount: null, atFirstFrame: null };
+        const snap = () => ({
+          id: document.activeElement?.id ?? "",
+          tabIndex: document.activeElement?.getAttribute?.("tabindex") ?? null,
+        });
+        const obs = new MutationObserver(() => {
+          const el = document.querySelector("#send-overlay.show");
+          if (!el || window.__sendOverlayFocusTrace.atMount) return;
+          obs.disconnect();
+          window.__sendOverlayFocusTrace.atMount = snap();
+          requestAnimationFrame(() => {
+            window.__sendOverlayFocusTrace.atFirstFrame = snap();
+          });
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+      });
+      await page.locator("#ai-preview-site-check").check();
+      await page.locator("#ai-preview-start").click();
+      await page.locator("#send-overlay.show").waitFor({ timeout: 15_000 });
+      const immediateFocus = await page.evaluate(() => ({
+        id: document.activeElement?.id ?? "",
+        tabIndex: document.activeElement?.getAttribute?.("tabindex") ?? null,
+      }));
+      const trace = await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => resolve(window.__sendOverlayFocusTrace))),
+      );
+      assert.deepEqual(
+        trace.atMount,
+        { id: "send-overlay", tabIndex: "-1" },
+        `${wid}：慢速设备下 #send-overlay.show 挂载瞬间焦点须立即落在浮层容器本身，不得滞留在背景容器或按钮上`,
+      );
+      assert.deepEqual(
+        trace.atFirstFrame,
+        { id: "send-overlay", tabIndex: "-1" },
+        `${wid}：慢速设备下 #send-overlay.show 首帧绘制时焦点须已在浮层容器上`,
+      );
+      assert.deepEqual(immediateFocus, { id: "send-overlay", tabIndex: "-1" });
+      await page.keyboard.press("Enter");
+      assert.equal(
+        posts.filter((item) => item.body.action === "cancel" && item.body.workflow_id === wid).length,
+        0,
+        `${wid}：在发送浮层按回车不得取消刚开刻的任务`,
+      );
+      assert.equal(await page.getByTestId("make-sheet").count(), 0, `${wid}：按回车不得误触背后首页按钮打开创作弹层`);
+
+      if (focusBgButton) {
+        // 发送浮层上叠出更高层审批卡并点“稍后处理”收起后，焦点同样须回到 #send-overlay 容器而非“收起/取消”按钮
+        state.approvals = [{
+          approval_id: "ap-over-send",
+          status: "pending",
+          created_at: now + 9,
+          kind: "framing",
+          source: "gateway",
+          digest: "e".repeat(64),
+          summary: "走边框",
+          expires_at: now + 120,
+          target: {},
+        }];
+        await page.clock.fastForward(4_100);
+        await page.locator("#approval-card").waitFor({ timeout: 15_000 });
+        await page.locator("#approval-later").click();
+        await page.locator("#approval-card").waitFor({ state: "detached", timeout: 10_000 });
+        assert.deepEqual(
+          await page.evaluate(() => ({
+            id: document.activeElement?.id ?? "",
+            tabIndex: document.activeElement?.getAttribute?.("tabindex") ?? null,
+          })),
+          { id: "send-overlay", tabIndex: "-1" },
+          "上层弹窗收起退回发送浮层时，焦点须回到 #send-overlay 容器而非内部按钮",
+        );
+        await page.keyboard.press("Enter");
+        assert.equal(await page.locator("#send-overlay.show").count(), 1, "上层弹窗收起后按回车不得误收起发送浮层");
+        assert.equal(
+          posts.filter((item) => item.body.action === "cancel" && item.body.workflow_id === wid).length,
+          0,
+          "上层弹窗收起后按回车不得误取消正在发送的任务",
+        );
+        state.approvals = [];
+      }
+
+      setStatus(wid, "completed");
+      await page.clock.fastForward(1_100);
+      await waitSendCompletedAndClose();
+    }
+  } finally {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  }
+
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`AI_PREVIEW_BROWSER_TEST=PASS posts=${posts.length}`);
 } finally {

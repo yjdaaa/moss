@@ -1,8 +1,10 @@
-import React, { useEffect, useId } from "react";
+import React, { useEffect, useId, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { Check, CircleAlert, Cpu, Flame, UploadCloud } from "lucide-react";
 import { getSendOverlayStage } from "../state/statusNormalize.js";
 import { Button, EstopButton, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const steps = [["校验", Check], ["生成", Cpu], ["传输", UploadCloud], ["执行", Flame]];
 
@@ -23,8 +25,9 @@ function SendOverlayDialog({
   const stage = getSendOverlayStage(status);
   const id = useId();
   const register = run?.register;
-  useEffect(() => register?.(id), [id, register]);
-  if (run && (!run.expanded || !run.showSend || run.tracking.at(-1) !== id)) return null;
+  useIsomorphicLayoutEffect(() => register?.(id), [id, register]);
+  const isRegistered = Boolean(run?.tracking?.includes(id));
+  if (run && (isRegistered ? (!run.expanded || !run.showSend || run.tracking.at(-1) !== id) : Boolean(run.mustShowAir))) return null;
 
   const emergency = onEmergencyStop && (!stage.terminal || keepEmergencyStop);
   const estop = emergency && <EstopButton className="m-ui m-send-estop" id="send-estop" onClick={() => onEmergencyStop()} />;

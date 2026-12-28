@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { getTopmostModalContainer, isTopmostModalBackdrop } from "./AppDialog.jsx";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export const MODAL_FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -35,10 +37,14 @@ export function isExternalTextEntry(el, dialogEl = null) {
   return ce === "" || ce === "true" || ce === "plaintext-only";
 }
 
-function isSendOverlayModal(el) {
-  if (!el || typeof el !== "object") return false;
-  if (typeof el.classList?.contains === "function" && el.classList.contains("send-overlay")) return true;
-  return el.id === "send-overlay";
+function resolveSendOverlayTarget(el) {
+  if (!el || typeof el !== "object") return null;
+  if (typeof el.classList?.contains === "function" && el.classList.contains("send-overlay")) return el;
+  if (el.id === "send-overlay") return el;
+  const nested = typeof el.querySelector === "function"
+    ? el.querySelector("#send-overlay, .send-overlay")
+    : null;
+  return nested && typeof nested === "object" ? nested : null;
 }
 
 /**
@@ -78,13 +84,14 @@ export function resolveModalCleanupFocus({ topModal, previousFocus, activeElemen
       return previousFocus;
     }
     if (typeof topModal.contains === "function" && !topModal.contains(activeElement)) {
-      if (isSendOverlayModal(topModal)) {
-        if (typeof topModal.getAttribute === "function" && topModal.getAttribute("tabindex") === null) {
-          topModal.setAttribute?.("tabindex", "-1");
-        } else if (!topModal.getAttribute && (typeof topModal.tabIndex !== "number" || topModal.tabIndex >= 0)) {
-          topModal.tabIndex = -1;
+      const sendOverlayEl = resolveSendOverlayTarget(topModal);
+      if (sendOverlayEl) {
+        if (typeof sendOverlayEl.getAttribute === "function" && sendOverlayEl.getAttribute("tabindex") === null) {
+          sendOverlayEl.setAttribute?.("tabindex", "-1");
+        } else if (!sendOverlayEl.getAttribute && (typeof sendOverlayEl.tabIndex !== "number" || sendOverlayEl.tabIndex >= 0)) {
+          sendOverlayEl.tabIndex = -1;
         }
-        return typeof topModal.focus === "function" ? topModal : null;
+        return typeof sendOverlayEl.focus === "function" ? sendOverlayEl : null;
       }
       const fallback = topModal.querySelector?.(MODAL_FOCUSABLE_SELECTOR);
       return fallback && typeof fallback.focus === "function" ? fallback : null;
@@ -138,12 +145,11 @@ export function useModalFocusTrap({
   enabled = true,
   preserveInputFocus = false,
 }) {
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!enabled || typeof document === "undefined" || typeof window === "undefined") return undefined;
     const previousFocus = document.activeElement;
     const backdropEl = backdropRef?.current || null;
-    const focusTimer = window.setTimeout(() => {
-      if (backdropRef?.current && !isTopmostModalBackdrop(backdropRef.current)) return;
+    if (!backdropEl || isTopmostModalBackdrop(backdropEl)) {
       const target = resolveModalInitialFocus({
         dialogEl: dialogRef?.current,
         preferredEl: initialFocusRef?.current,
@@ -151,12 +157,11 @@ export function useModalFocusTrap({
         previousFocus,
         preserveInputFocus,
       });
-      if (target) {
+      if (target && target !== document.activeElement) {
         target.focus();
       }
-    }, 0);
+    }
     return () => {
-      window.clearTimeout(focusTimer);
       const topModal = getTopmostModalContainer(document, window, backdropEl);
       const target = resolveModalCleanupFocus({
         topModal,
@@ -169,7 +174,6 @@ export function useModalFocusTrap({
       }
     };
     // 仅在弹窗打开与关闭/卸载时捕获/还原焦点
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
 
   useEffect(() => {
