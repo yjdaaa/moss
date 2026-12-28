@@ -280,7 +280,9 @@ try {
     await flushUi();
     assert.equal(await locked.count(), 0, "旧响应不得把锁定标记写回");
   };
+  // 改窗口宽度会换布局并重建横幅；量到已移除的旧元素时颜色全为空，返回 null 由调用方重取
   const bannerColors = () => activeBanner.evaluate((el) => {
+    if (!el.isConnected) return null;
     const probe = document.createElement("i");
     el.parentElement.append(probe);
     const resolve = (name) => {
@@ -292,7 +294,11 @@ try {
     return colors;
   });
   const assertAmber = async (label) => {
-    const { actual, amber, gray } = await bannerColors();
+    const deadline = performance.now() + 10_000;
+    let colors;
+    while (!(colors = await bannerColors())) assert.ok(performance.now() < deadline, `${label}：警告条一直没有重建完成`);
+    const { actual, amber, gray } = colors;
+    assert.ok(actual && amber && gray, `${label}：必须读到实际颜色`);
     assert.equal(actual, amber, `${label}：警告条必须是琥珀警告色`);
     assert.notEqual(actual, gray, `${label}：不得被普通文字灰色盖掉`);
   };
