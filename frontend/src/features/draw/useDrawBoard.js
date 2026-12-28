@@ -15,6 +15,9 @@ import {
 } from "./drawBoard.js";
 import { fitDrawContent } from "./fitDrawContent.js";
 
+/** 触屏端画布已挂载但 /api/draw/state 迟迟未返回时，超过此上限先按当前画布暂对齐并显示材料板（不锁死恢复后的正式重居中）。 */
+const PROVISIONAL_BOARD_FALLBACK_MS = 600;
+
 /**
  * 画板材料板状态与真实毫米比例换算 Hook：
  * - 板子不是 Excalidraw 元素，位置、尺寸、锁定状态只存本机 localStorage（不发请求、不改 sceneRev、不让预览过期）；
@@ -23,9 +26,10 @@ import { fitDrawContent } from "./fitDrawContent.js";
  */
 export function useDrawBoard({
   active = true,
-  lastPreviewHydrated = false,
+  canvasReady = false,
   sceneHydrated = false,
   stageRef = null,
+  userViewportTouchedRef = null,
   excalidrawAPI,
   canvasElements,
   hasAssignedLayers,
@@ -44,9 +48,17 @@ export function useDrawBoard({
   const autoFitInitial = phoneLayout || tabletLayout;
   const initialRecord = useMemo(() => readDrawBoard(safeBrowserStorage()), []);
   const userTouchedRef = useRef(initialRecord.saved);
-  const alignedToEmptyRef = useRef(false);
-  const phoneInitialFitDoneRef = useRef(false);
-  const [initialFitSettled, setInitialFitSettled] = useState(() => !autoFitInitial);
+  const localViewportTouchedRef = useRef(false);
+  const viewportTouchedRef = userViewportTouchedRef || localViewportTouchedRef;
+  const programmaticFitCountRef = useRef(0);
+  const alignedProvisionalRef = useRef(
+    !initialRecord.saved && Boolean(computeInitialBoardCenter({ patternBounds: null })),
+  );
+  const provisionalFitDoneRef = useRef(false);
+  const hydratedFitDoneRef = useRef(false);
+  const [provisionalReady, setProvisionalReady] = useState(() => !autoFitInitial);
+  const [provisionalFitSettled, setProvisionalFitSettled] = useState(false);
+  const [hydratedFitSettled, setHydratedFitSettled] = useState(() => !autoFitInitial);
 
   const previewReady = Boolean(workflowId && !previewStale);
   const rawPreviewW = previewReady
@@ -100,6 +112,7 @@ export function useDrawBoard({
 
   const [board, setBoard] = useState(() => {
     if (initialRecord.cx !== null && initialRecord.cy !== null) {
+      alignedProvisionalRef.current = false;
       return {
         widthMm: initialRecord.widthMm,
         heightMm: initialRecord.heightMm,
@@ -109,6 +122,7 @@ export function useDrawBoard({
       };
     }
     const center = computeInitialBoardCenter({ patternBounds: scale.patternBounds });
+    alignedProvisionalRef.current = Boolean(center);
     return {
       widthMm: initialRecord.widthMm,
       heightMm: initialRecord.heightMm,
@@ -123,27 +137,40 @@ export function useDrawBoard({
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
+  // 触屏端画布已出现但后端 /api/draw/state 超过封顶时间仍未返回时，允许先按当前画布暂对齐并显示材料板。
+  useEffect(() => {
+    if (!autoFitInitial || sceneHydrated || provisionalReady) return undefined;
+    if (!active || !canvasReady || !excalidrawAPI) return undefined;
+    const timer = window.setTimeout(() => {
+      setProvisionalReady(true);
+    }, PROVISIONAL_BOARD_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [autoFitInitial, active, canvasReady, sceneHydrated, provisionalReady, excalidrawAPI]);
+
   const needsPosition = !Number.isFinite(board.cx) || !Number.isFinite(board.cy);
-  const shouldAlignRestored =
+  const restoredTargetCenter =
     !userTouchedRef.current
-    && alignedToEmptyRef.current
+    && alignedProvisionalRef.current
     && !sceneDirtyRef?.current
-    && Boolean(scale.patternBounds);
+    && scale.patternBounds
+      ? computeInitialBoardCenter({ patternBounds: scale.patternBounds })
+      : null;
+  const shouldAlignRestored = Boolean(
+    restoredTargetCenter
+    && (board.cx !== restoredTargetCenter.cx || board.cy !== restoredTargetCenter.cy),
+  );
   const boardAligned = !needsPosition && !shouldAlignRestored;
 
-  // 没有保存过位置时：等画布就绪或远端场景恢复后对齐一次（用户自己画新图或移动过板子后不再自动跳位）。
-  // 空画布必须等 sceneHydrated（首次 onChange 与 /api/draw/state 均已落定）后再按视口中心对齐，
-  // 避免远端有图形但尚未注入画布前先按空白画布中心暂对齐、引发慢设备首次居中取到旧板子框。
+  // 没有保存过位置时：
+  // - 电脑端立即可按当前画布（已有图案或空画布中心）暂对齐并显示，不等 /api/draw/state；
+  // - 触屏端在 /api/draw/state 正常快速返回时直接对齐恢复后的场景，若后端迟迟不回则在封顶时间后先按当前画布暂对齐；
+  // - 远端场景随后真正恢复完成时，只要用户未拖改过板子或画过新图，均重新对齐到恢复后的图案中心并结束暂对齐态。
   useEffect(() => {
-    const cur = boardRef.current;
-    const curNeedsPosition = !Number.isFinite(cur.cx) || !Number.isFinite(cur.cy);
-    const curShouldAlignRestored =
-      !userTouchedRef.current
-      && alignedToEmptyRef.current
-      && !sceneDirtyRef?.current
-      && Boolean(scale.patternBounds);
-
-    if (!curNeedsPosition && !curShouldAlignRestored) return undefined;
+    if (sceneHydrated && !shouldAlignRestored && !needsPosition) {
+      alignedProvisionalRef.current = false;
+      return undefined;
+    }
+    if (!needsPosition && !shouldAlignRestored) return undefined;
 
     const tryAlign = (appState) => {
       const center = computeInitialBoardCenter({
@@ -151,7 +178,7 @@ export function useDrawBoard({
         appState,
       });
       if (!center) return false;
-      alignedToEmptyRef.current = !scaleRef.current.patternBounds;
+      alignedProvisionalRef.current = !sceneHydrated;
       setBoard((prev) => {
         if (prev.cx === center.cx && prev.cy === center.cy) return prev;
         return { ...prev, cx: center.cx, cy: center.cy };
@@ -163,17 +190,18 @@ export function useDrawBoard({
       tryAlign(null);
       return undefined;
     }
-    if (!active || !sceneHydrated || !excalidrawAPI) return undefined;
+    const canAlignEmpty = !autoFitInitial || sceneHydrated || provisionalReady;
+    if (!active || !canAlignEmpty || !excalidrawAPI) return undefined;
     if (tryAlign(excalidrawAPI.getAppState?.())) return undefined;
     return excalidrawAPI.onChange?.((_elements, appState) => {
       if (Number.isFinite(boardRef.current.cx) && Number.isFinite(boardRef.current.cy)) return;
       tryAlign(appState);
     });
-  }, [active, sceneHydrated, excalidrawAPI, scale.patternBounds, sceneDirtyRef]);
+  }, [active, autoFitInitial, sceneHydrated, provisionalReady, needsPosition, shouldAlignRestored, excalidrawAPI, scale.patternBounds, sceneDirtyRef]);
 
   const persistBoard = useCallback((next) => {
     userTouchedRef.current = true;
-    alignedToEmptyRef.current = false;
+    alignedProvisionalRef.current = false;
     writeDrawBoard(safeBrowserStorage(), next);
   }, []);
 
@@ -246,65 +274,107 @@ export function useDrawBoard({
     [scale.patternBounds, boardRect, scale.pxPerMm],
   );
 
-  const fitView = useCallback(
+  const markUserViewportTouched = useCallback(() => {
+    viewportTouchedRef.current = true;
+    provisionalFitDoneRef.current = true;
+    hydratedFitDoneRef.current = true;
+    setProvisionalFitSettled(true);
+    setHydratedFitSettled(true);
+  }, [viewportTouchedRef]);
+
+  const runProgrammaticFit = useCallback(
     (elements = null) => {
       if (!excalidrawAPI) return false;
-      return fitDrawContent(excalidrawAPI, elements, boardRectRef.current);
+      programmaticFitCountRef.current += 1;
+      let ok = false;
+      try {
+        ok = fitDrawContent(excalidrawAPI, elements, boardRectRef.current);
+      } finally {
+        window.setTimeout(() => {
+          programmaticFitCountRef.current = Math.max(0, programmaticFitCountRef.current - 1);
+        }, 0);
+      }
+      return ok;
     },
     [excalidrawAPI],
   );
 
-  // 用户在首次自动居中完成前已主动平移或缩放画布时，立即视为已接管视口，恢复完成后绝不再抢回中心。
+  const fitView = useCallback(
+    (elements = null) => {
+      if (!excalidrawAPI) return false;
+      markUserViewportTouched();
+      return runProgrammaticFit(elements);
+    },
+    [excalidrawAPI, markUserViewportTouched, runProgrammaticFit],
+  );
+
+  // 用户主动在画布上滚轮或触摸平移/缩放后立即记为已接管视口：暂显后及远端迟到恢复完成时均不再强拉视口。
   useEffect(() => {
-    if (!autoFitInitial || !excalidrawAPI || phoneInitialFitDoneRef.current) return undefined;
+    if (!excalidrawAPI) return undefined;
     const stageEl = stageRef?.current;
     if (!stageEl) return undefined;
-    let userGestureArmed = false;
-    const arm = (event) => {
-      if (event.type === "wheel" || event.target?.closest?.(".excalidraw")) {
-        userGestureArmed = true;
+    let activePointers = 0;
+    let wheelArmedUntil = -Infinity;
+    const onWheel = () => {
+      wheelArmedUntil = performance.now() + 150;
+    };
+    const onDown = (event) => {
+      if (event.target?.closest?.(".excalidraw")) {
+        activePointers += 1;
       }
     };
-    stageEl.addEventListener("wheel", arm, { passive: true });
-    stageEl.addEventListener("touchstart", arm, { passive: true });
-    stageEl.addEventListener("pointerdown", arm, { passive: true });
+    const onUp = () => {
+      if (activePointers > 0) activePointers -= 1;
+    };
+    stageEl.addEventListener("wheel", onWheel, { passive: true });
+    stageEl.addEventListener("touchstart", onDown, { passive: true });
+    stageEl.addEventListener("touchend", onUp, { passive: true });
+    stageEl.addEventListener("touchcancel", onUp, { passive: true });
+    stageEl.addEventListener("pointerdown", onDown, { passive: true });
+    window.addEventListener("pointerup", onUp, { passive: true });
+    window.addEventListener("pointercancel", onUp, { passive: true });
     const offScroll = excalidrawAPI.onScrollChange?.(() => {
-      if (!userGestureArmed || phoneInitialFitDoneRef.current) return;
-      phoneInitialFitDoneRef.current = true;
-      setInitialFitSettled(true);
+      if (programmaticFitCountRef.current > 0) return;
+      if (activePointers > 0 || performance.now() <= wheelArmedUntil) {
+        markUserViewportTouched();
+      }
     });
     return () => {
-      stageEl.removeEventListener("wheel", arm);
-      stageEl.removeEventListener("touchstart", arm);
-      stageEl.removeEventListener("pointerdown", arm);
+      stageEl.removeEventListener("wheel", onWheel);
+      stageEl.removeEventListener("touchstart", onDown);
+      stageEl.removeEventListener("touchend", onUp);
+      stageEl.removeEventListener("touchcancel", onUp);
+      stageEl.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       offScroll?.();
     };
-  }, [autoFitInitial, excalidrawAPI, stageRef]);
+  }, [excalidrawAPI, stageRef, markUserViewportTouched]);
 
-  // 手机与平板首次进入画板且画布初始化、远端场景恢复及材料板对齐全部完成后，自动将图案与材料板一起放进画面一次；
-  // 等 Excalidraw 实际提交新的 scroll / zoom 后再放行 viewReady（data-ready="true"），之后用户自行缩放平移不再干预，电脑鼠标端行为不变。
+  // 手机与平板首次居中分两阶段且互不锁死：
+  // 1. 若 /api/draw/state 超过封顶时间未回（provisionalReady），先对暂显板子居中一次并放行显示，但不置位 hydratedFitDoneRef；
+  // 2. 当 /api/draw/state 真正恢复且材料板完成对齐（sceneHydrated && boardAligned）后，只要用户未主动平移/缩放/拖板子/画图，再正式居中一次。
   useEffect(() => {
     if (!autoFitInitial) {
-      setInitialFitSettled(true);
+      setHydratedFitSettled(true);
       return undefined;
     }
-    if (phoneInitialFitDoneRef.current) {
-      setInitialFitSettled(true);
+    const stage = sceneHydrated ? "hydrated" : provisionalReady ? "provisional" : "";
+    if (!stage) return undefined;
+    const doneRef = stage === "hydrated" ? hydratedFitDoneRef : provisionalFitDoneRef;
+    const setSettled = stage === "hydrated" ? setHydratedFitSettled : setProvisionalFitSettled;
+    if (doneRef.current) {
+      setSettled(true);
       return undefined;
     }
-    if (
-      !active
-      || !excalidrawAPI
-      || !lastPreviewHydrated
-      || !sceneHydrated
-      || !boardAligned
-      || !boardRect
-    ) {
+    if (viewportTouchedRef.current || userTouchedRef.current || sceneDirtyRef?.current) {
+      provisionalFitDoneRef.current = true;
+      hydratedFitDoneRef.current = true;
+      setProvisionalFitSettled(true);
+      setHydratedFitSettled(true);
       return undefined;
     }
-    if (sceneDirtyRef?.current) {
-      phoneInitialFitDoneRef.current = true;
-      setInitialFitSettled(true);
+    if (!active || !excalidrawAPI || !boardAligned || !boardRect) {
       return undefined;
     }
 
@@ -325,11 +395,11 @@ export function useDrawBoard({
         window.cancelAnimationFrame(settleRaf);
         settleRaf = 0;
       }
-      setInitialFitSettled(true);
+      setSettled(true);
     };
 
-    const tryRunInitialFit = () => {
-      if (cancelled || fitIssued || phoneInitialFitDoneRef.current) return true;
+    const tryRunFit = () => {
+      if (cancelled || fitIssued || doneRef.current) return true;
       const appState = excalidrawAPI.getAppState?.();
       if (!(appState?.width > 0 && appState?.height > 0)) return false;
       offFitScroll = excalidrawAPI.onScrollChange?.(() => {
@@ -339,7 +409,7 @@ export function useDrawBoard({
         if (fitIssued) markSettled();
       }) || null;
       fitIssued = true;
-      if (!fitDrawContent(excalidrawAPI, null, boardRectRef.current)) {
+      if (!runProgrammaticFit(null)) {
         fitIssued = false;
         offFitScroll?.();
         offFitChange?.();
@@ -347,7 +417,7 @@ export function useDrawBoard({
         offFitChange = null;
         return false;
       }
-      phoneInitialFitDoneRef.current = true;
+      doneRef.current = true;
       offResizeChange?.();
       offResizeChange = null;
       settleRaf = window.requestAnimationFrame(() => {
@@ -356,9 +426,9 @@ export function useDrawBoard({
       return true;
     };
 
-    if (!tryRunInitialFit()) {
+    if (!tryRunFit()) {
       offResizeChange = excalidrawAPI.onChange?.(() => {
-        tryRunInitialFit();
+        tryRunFit();
       }) || null;
     }
 
@@ -369,13 +439,17 @@ export function useDrawBoard({
       offResizeChange?.();
       if (settleRaf) window.cancelAnimationFrame(settleRaf);
     };
-  }, [autoFitInitial, active, excalidrawAPI, lastPreviewHydrated, sceneHydrated, boardAligned, boardRect, sceneDirtyRef]);
+  }, [autoFitInitial, active, excalidrawAPI, sceneHydrated, provisionalReady, boardAligned, boardRect, runProgrammaticFit, viewportTouchedRef, sceneDirtyRef]);
+
+  const touchFitSettled = sceneHydrated
+    ? hydratedFitSettled || provisionalFitSettled
+    : provisionalFitSettled;
 
   return {
     board,
     scale,
     boardRect,
-    viewReady: Boolean(boardRect) && (!autoFitInitial || initialFitSettled),
+    viewReady: Boolean(boardRect) && (!autoFitInitial || touchFitSettled),
     overflowing,
     overflowMessage: overflowing ? BOARD_OVERFLOW_MESSAGE : "",
     updateBoard,

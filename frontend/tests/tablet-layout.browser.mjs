@@ -949,6 +949,169 @@ try {
     }
   }
 
+  // 6d. /api/draw/state 迟迟不响应时，电脑端与触屏端均在 2 秒内暂对齐显示材料板；
+  // 随后接口返回偏离中心的远端图形（即使旧预览 /api/workflow status 一直挂起），触屏端仍重新对齐并居中一次
+  {
+    const makeLateOffCenterScene = (id) =>
+      JSON.stringify({
+        version: 1,
+        elements: [{
+          id,
+          type: "rectangle",
+          x: 1400,
+          y: 950,
+          width: 160,
+          height: 100,
+          angle: 0,
+          strokeColor: "#1971c2",
+          backgroundColor: "#1971c2",
+          fillStyle: "solid",
+          strokeWidth: 2,
+          strokeStyle: "solid",
+          roughness: 0,
+          opacity: 100,
+          groupIds: [],
+          frameId: null,
+          roundness: null,
+          seed: 19,
+          version: 1,
+          versionNonce: 1,
+          isDeleted: false,
+          boundElements: null,
+          updated: 1,
+          link: null,
+          locked: false,
+        }],
+        appState: { viewBackgroundColor: "transparent", scrollX: 0, scrollY: 0, zoom: { value: 1 } },
+        files: {},
+        filesDropped: false,
+      });
+
+    // 电脑端：/api/draw/state 挂起时 2 秒内出现材料板且在画面内；放行后板子对齐新图形且不强拉视口
+    let releaseDeskState = null;
+    const deskStateGate = new Promise((resolve) => {
+      releaseDeskState = resolve;
+    });
+    const deskApp = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1280, height: 800 },
+      touch: false,
+      theme: "light",
+      handler: async (p) => {
+        if (p === "/api/draw/state") {
+          await deskStateGate;
+          return {
+            exists: true,
+            scene: makeLateOffCenterScene("rect-late-desk"),
+            last_preview: null,
+            form: { material: "椴木", thickness_mm: "3" },
+          };
+        }
+        return null;
+      },
+    });
+    try {
+      await deskApp.open("/draw");
+      await deskApp.page.locator(".excalidraw canvas.interactive").waitFor({ timeout: 15_000 });
+      const t0Desk = Date.now();
+      await deskApp.page.locator('[data-testid="draw-board"][data-ready="true"]').waitFor({ timeout: 2000 });
+      const deskAppearMs = Date.now() - t0Desk;
+      const deskProv = await readDrawBoardGeometry(deskApp.page);
+      assert.equal(deskProv.inStage, true, `电脑端 /api/draw/state 挂起时暂显板子须在画面内（${formatDrawGeometry(deskProv)}）`);
+      assert.ok(deskAppearMs <= 2000, `电脑端材料板须在 2s 内出现（实际 ${deskAppearMs}ms）`);
+
+      releaseDeskState();
+      await deskApp.page.waitForFunction(
+        () => (localStorage.getItem("moss.draw.scene.v1") || "").includes("rect-late-desk"),
+        null,
+        { timeout: 5000 },
+      );
+      await deskApp.page.waitForTimeout(150);
+      const deskAfter = await readDrawBoardGeometry(deskApp.page);
+      assert.ok(
+        deskAfter.centerDx > 400,
+        `电脑端迟到场景恢复后保持原视口不自动居中（实测 dx=${deskAfter.centerDx.toFixed(1)}）`,
+      );
+      assert.deepEqual(deskApp.st.errors, []);
+    } finally {
+      releaseDeskState?.();
+      await deskApp.context.close();
+    }
+
+    // 触屏端：/api/draw/state 挂起时 2 秒内出现材料板且居中；放行偏心图形（且 /api/workflow status 挂起不回）后须重新居中并与图案对齐
+    let releaseTouchState = null;
+    const touchStateGate = new Promise((resolve) => {
+      releaseTouchState = resolve;
+    });
+    let releaseHangWorkflow = null;
+    const hangWorkflowGate = new Promise((resolve) => {
+      releaseHangWorkflow = resolve;
+    });
+    const touchApp = await openApp(env, {
+      kind: "local",
+      viewport: { width: 1024, height: 768 },
+      touch: true,
+      theme: "light",
+      handler: async (p, body) => {
+        if (p === "/api/draw/state") {
+          await touchStateGate;
+          return {
+            exists: true,
+            scene: makeLateOffCenterScene("rect-late-touch"),
+            last_preview: JSON.stringify({ workflowId: "wf-hang-1", sceneRev: "rect-late-touch:1:1", formSig: "{}" }),
+            form: { material: "椴木", thickness_mm: "3" },
+          };
+        }
+        if (p === "/api/workflow" && body?.action === "status" && body?.workflow_id === "wf-hang-1") {
+          await hangWorkflowGate;
+          return null;
+        }
+        return null;
+      },
+    });
+    try {
+      await touchApp.open("/draw");
+      await touchApp.page.locator(".excalidraw canvas.interactive").waitFor({ timeout: 15_000 });
+      const t0Touch = Date.now();
+      await touchApp.page.locator('[data-testid="draw-board"][data-ready="true"]').waitFor({ timeout: 2000 });
+      const touchAppearMs = Date.now() - t0Touch;
+      const touchProv = await readDrawBoardGeometry(touchApp.page);
+      assert.equal(touchProv.inStage, true, `触屏端 /api/draw/state 挂起时暂显板子须在画面内（${formatDrawGeometry(touchProv)}）`);
+      assert.ok(touchAppearMs <= 2000, `触屏端材料板须在 2s 内出现（实际 ${touchAppearMs}ms）`);
+
+      releaseTouchState();
+      await touchApp.page.waitForFunction(
+        () => (localStorage.getItem("moss.draw.scene.v1") || "").includes("rect-late-touch"),
+        null,
+        { timeout: 5000 },
+      );
+      const touchRestored = await waitForDrawBoardInStageAndStable(touchApp.page, "触屏迟到场景重居中", { timeoutMs: 5000 });
+      assert.ok(
+        touchRestored.centerDx <= touchRestored.stageW * 0.12,
+        `触屏端迟到偏心图形恢复后须重新居中（dx=${touchRestored.centerDx.toFixed(1)}，${formatDrawGeometry(touchRestored)}）`,
+      );
+      await touchApp.page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+      const alignDiff = await touchApp.page.evaluate(() => {
+        const stage = document.querySelector('[data-testid="draw-stage"]').getBoundingClientRect();
+        const board = document.querySelector('[data-testid="draw-board"]').getBoundingClientRect();
+        const scene = JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}");
+        const el = (scene.elements || []).find((item) => item.id === "rect-late-touch");
+        const z = scene.appState.zoom.value;
+        const rectCx = stage.left + (el.x + el.width / 2 + scene.appState.scrollX) * z;
+        const rectCy = stage.top + (el.y + el.height / 2 + scene.appState.scrollY) * z;
+        const boardCx = (board.left + board.right) / 2;
+        const boardCy = (board.top + board.bottom) / 2;
+        return Math.hypot(rectCx - boardCx, rectCy - boardCy);
+      });
+      assert.ok(alignDiff <= 2, `触屏端迟到图形恢复后图案中心须与材料板中心对齐（误差 ${alignDiff.toFixed(2)}px）`);
+      assert.deepEqual(touchApp.st.errors, []);
+    } finally {
+      releaseTouchState?.();
+      releaseHangWorkflow?.();
+      await touchApp.context.close();
+    }
+  }
+
   console.log("TABLET_LAYOUT_BROWSER_TEST=PASS");
 } finally {
   await env.close();

@@ -168,6 +168,7 @@ export function DrawPage({
   const importSvgInputRef = useRef(null);
   const boardStageRef = useRef(null);
   const sceneDirtyRef = useRef(false);
+  const userViewportTouchedRef = useRef(false);
   const localSessionAcceptedRef = useRef(false);
   const {
     clearedSceneRef,
@@ -415,7 +416,7 @@ export function DrawPage({
     else if (drawJobUnknown) setPanel("send");
   }, [active, drawJobUnknown]);
 
-  const { lastPreviewHydrated, sceneHydrated, syncDrawStateToBackend, persistLayersWithScene, handleExcalidrawChange } = useDrawScenePersistence({
+  const { lastPreviewHydrated, canvasReady, sceneHydrated, syncDrawStateToBackend, persistLayersWithScene, handleExcalidrawChange } = useDrawScenePersistence({
     initialScene,
     excalidrawAPI,
     excalidrawApiRef,
@@ -445,6 +446,7 @@ export function DrawPage({
     setStatus,
     setDrawSyncWarning,
     sceneDirtyRef,
+    userViewportTouchedRef,
     applyHydratedMaterialForm,
   });
   syncDrawStateToBackendRef.current = syncDrawStateToBackend;
@@ -508,7 +510,7 @@ export function DrawPage({
 
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
   const board = useDrawBoard({
-    active, lastPreviewHydrated, sceneHydrated, stageRef: boardStageRef, excalidrawAPI, canvasElements, hasAssignedLayers,
+    active, canvasReady, sceneHydrated, stageRef: boardStageRef, userViewportTouchedRef, excalidrawAPI, canvasElements, hasAssignedLayers,
     assignedElements: layersMembership.assignedElements, form, maxWidthMm, maxHeightMm, workflowId, previewStale, jobSummary, result, sceneDirtyRef,
   });
   useAutoDrawDraft({

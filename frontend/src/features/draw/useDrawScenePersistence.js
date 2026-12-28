@@ -72,9 +72,11 @@ export function useDrawScenePersistence({
   setStatus,
   setDrawSyncWarning,
   sceneDirtyRef,
+  userViewportTouchedRef = null,
   applyHydratedMaterialForm,
 }) {
   const [lastPreviewHydrated, setLastPreviewHydrated] = useState(false);
+  const [canvasReady, setCanvasReady] = useState(false);
   const [sceneHydrated, setSceneHydrated] = useState(false);
   const appliedSceneRef = useRef(null);
   if (!appliedSceneRef.current) {
@@ -154,7 +156,13 @@ export function useDrawScenePersistence({
     applyingRemoteSceneRef.current = true;
     try {
       if (fileEntries.length > 0) api.addFiles?.(fileEntries);
-      api.updateScene({ elements: mergedElements, appState: { ...parsed.appState, viewBackgroundColor: "transparent" } });
+      const nextAppState = { ...parsed.appState, viewBackgroundColor: "transparent" };
+      if (userViewportTouchedRef?.current) {
+        delete nextAppState.scrollX;
+        delete nextAppState.scrollY;
+        delete nextAppState.zoom;
+      }
+      api.updateScene({ elements: mergedElements, appState: nextAppState });
       appliedSceneRef.current = snapshotDrawScene(
         api.getSceneElements(),
         api.getAppState(),
@@ -174,7 +182,7 @@ export function useDrawScenePersistence({
         : "已恢复上次的画布",
     );
     return true;
-  }, [layersStateRef, setCanvasElements, setHasSceneImages, setLayersState, setSceneRev, setStatus]);
+  }, [layersStateRef, setCanvasElements, setHasSceneImages, setLayersState, setSceneRev, setStatus, userViewportTouchedRef]);
 
   // 画布保存：内容变化后 0.6 秒写入本机并同步后端；关窗口 / 页面隐藏前把还没写的补上
   const pendingSceneRef = useRef(null);
@@ -393,11 +401,12 @@ export function useDrawScenePersistence({
         syncDrawStateToBackend(initialPatch);
       }
 
+      remoteHydratedRef.current = true;
+      syncSceneHydrated();
+
       await restoreWorkflow(plan.lastPreviewRaw);
       if (!cancelled) {
-        remoteHydratedRef.current = true;
         setLastPreviewHydrated(true);
-        syncSceneHydrated();
       }
     })();
 
@@ -458,6 +467,7 @@ export function useDrawScenePersistence({
     // Excalidraw 先给 API，initialData 恢复后才发第一次 onChange。
     if (!canvasReadyRef.current) {
       canvasReadyRef.current = true;
+      setCanvasReady(true);
       appliedSceneRef.current = next;
       setCanvasElements(elements);
       if (applyPendingRemoteScene(excalidrawApiRef.current)) return;
@@ -503,6 +513,7 @@ export function useDrawScenePersistence({
 
   return {
     lastPreviewHydrated,
+    canvasReady,
     sceneHydrated,
     syncDrawStateToBackend,
     persistLayersWithScene,
