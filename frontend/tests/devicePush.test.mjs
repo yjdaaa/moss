@@ -1,4 +1,4 @@
-// 设备推送共用逻辑（n213 ④）：确认框正文、画风包目标、本机偏好。逐台确认的流程由 voice-center.browser.mjs 覆盖。
+// 设备推送共用逻辑（n213 ④）：确认框正文、画风包目标、本机偏好。逐台确认的流程由 voice-center-devices.browser.mjs 覆盖。
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getViteSsrServer } from "./_viteSsr.mjs";

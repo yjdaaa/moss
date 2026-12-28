@@ -1,5 +1,5 @@
 // 「对话记录与排障」面板（LiveDebugTraces.jsx）的几处防护。纯逻辑部分的单测在 chatLogHistory.test.mjs，
-// 这里只守住组件里把它们接上的关键写法（浏览器交互见 voice-center.browser.mjs）。
+// 这里只守住组件里把它们接上的关键写法（浏览器交互见 voice-center-devices.browser.mjs）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

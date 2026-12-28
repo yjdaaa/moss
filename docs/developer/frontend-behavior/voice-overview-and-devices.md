@@ -5,7 +5,7 @@
 ## 9. 设备里的小智页面 `/device/voice`
 
 - 页面 `pages/VoicePage.jsx`；纯逻辑在 `voiceState.js`（2026-11-15 起只做汇总导出，实现按领域拆在 `voiceState/*.js`，导出名不变；单元测试 `tests/voiceState.test.mjs`）；命令封装在 `voiceApi.js`；
-  - 整页浏览器测试 `tests/voice-center.browser.mjs`（Vite 回环 + 有状态假 Tauri 桥：切换运行方式确认、顶栏各状态各标签单行、分组只提交本组字段、未保存标记跨标签保留、先测试后保存、窄屏无横向溢出；`--baseline` 重新生成 `tests/visual-baseline/voice-*.png`）。
+  - 整页浏览器测试分为 `tests/voice-center.browser.mjs`（链路、模型、方案）与 `tests/voice-center-devices.browser.mjs`（权限、诊断、设备与布局）。两组各自使用独立上下文（Vite 回环 + 有状态假 Tauri 桥：切换运行方式确认、顶栏各状态各标签单行、分组只提交本组字段、未保存标记跨标签保留、先测试后保存、窄屏无横向溢出；`--baseline` 重新生成 `tests/visual-baseline/voice-*.png`）。
 - **仅桌面端开放**。有 Tauri `invoke`、有效桌面会话且不处于手机远程模式时，从「设备 → 小智」进入。旧地址 `/voice` 转到 `/device/voice`，不支持的客户端回到首页。
 - `features/voice/VoiceHome.jsx` 的 `LiveSummary` 用 `mossEyeTwinView` 生成机械眼与状态文字，分别显示检测中、读取失败、已停止、等待小智连接和正在对话。展开「连接详情」可看链路、四项指标和具体原因。内置服务的配通提示来自 `builtinSetupChecklist`，按启动服务、配置模型、配网并允许设备的实际状态引导用户。
 - 与后端通信全部经 Tauri 命令（`voice_status`、`voice_save_settings`、`voice_mode_changes`、`voice_set_mode`、`voice_strict_set`，内置服务另有 `voice_builtin_*` 等），不走 HTTP；审批记录读 `GET /v1/approvals?status=all`。页面每 4 秒刷新语音状态；供应商账本一变（`moss:ai-registry-changed`）且页面可见时立刻再读语音状态和视觉状态，短时间里的重复变更合并成一次，页面隐藏或卡片卸掉时不额外请求。小智首页的待批准数由外壳传入。
@@ -96,6 +96,6 @@
   - ①「已连接设备」每台的推送面板（`features/voice/builtin/DevicePushPanel.jsx`）可见期间每 5 秒重读一次唤醒词与固件状态（`useVoiceSurfaceVisible` 为假即切走标签或收起分组时停止，页面隐藏、正在推送时跳过，卸载即停），设备上线或读完能力（`tools_loading` 结束）后状态自己更新；每个按钮仍先弹这一台自己的确认框再调后端。
   - ②「唤醒词」卡有未保存的修改时，经 `devicePush.js::setWakeDraftPending` 广播“草稿待保存”，设备行的「推送“…”」禁用并提示“先保存唤醒词再推送”（它推的是上次保存的词，与卡里显示的不一致）；「恢复“你好小智”」与全屏画风不受影响。
   - ③ 对话体验的「识别准确度」`#voice-experience-accuracy` 嵌在“更多设置”里，热词 / 同音纠偏 / 读音纠正自己的校验出错（`voiceState/experience.js::experienceAccuracyError`）时两层折叠都自动展开。
-  - 浏览器测试 `tests/voice-center.browser.mjs`、`tests/voice-home.browser.mjs`，单元测试 `tests/homeSettingsRules.test.mjs`、`tests/devicePush.test.mjs`。
+  - 浏览器测试 `tests/voice-center-devices.browser.mjs`、`tests/voice-center.browser.mjs`、`tests/voice-home.browser.mjs`，单元测试 `tests/homeSettingsRules.test.mjs`、`tests/devicePush.test.mjs`。
 
 - `features/voice/SettingsPages.jsx` 中，官方链路的 `Endpoints` 展示接入点、重连与身份有效期。添加前用 `extraEndpointError` 校验，删除附加接入点需确认。`ToolsPage` 根据链路和严格模式筛选内置工具，显示说明与调用、失败、拒绝次数。开关提交整份关闭名单（`toolSwitchPayload`），不能关闭 `laser_safe_action_tool` 或后端标记不可关闭的工具。第三方 MCP 单独管理。

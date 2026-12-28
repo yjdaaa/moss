@@ -46,7 +46,7 @@
   - 前端只在用户点眼睛后请求，明文只放组件内存，不写浏览器存储；`RevealableKey` 一处负责清除：再点隐藏、返回、收起分组、切标签、切到别的页面（含仍开着的画板弹窗与密钥总管）、窗口收进托盘、页面隐藏，或供应商的地址、密钥变化时，立即清掉明文并作废没回来的请求。
   - 没保存的新密钥草稿绑定开始填写时的供应商、地址范围与 `key_revision`，任一变化即清空，保存前再核对一次。
   - 收进托盘由 Rust 发 Tauri 事件，前端用 `windowHidden.js::listenWindowHidden` 监听；监听注册不上时不向后端请求明文，并提示原因。新建供应商时换到别的源站，已填的密钥同样清空。
-  - 回归测试：`key_reveal_is_desktop_only_no_store_and_never_leaks_elsewhere`、`frontend/tests/{ai-provider-list,ai-source-switch,ai-config-honesty,draw-ai-generate}.browser.mjs`。
+  - 回归测试：`key_reveal_is_desktop_only_no_store_and_never_leaks_elsewhere`、`frontend/tests/{ai-provider-list,ai-source-switch,ai-source-switch-vision,ai-source-switch-mix,ai-config-honesty,draw-ai-generate}.browser.mjs`。
 - **地址改过要重新确认（n249 / r133）**：供应商换到别的源站后，只有「使用这个模型」能让槽位认下新地址；改音色、出图方式、改图模型或备用模型时发现地址已变，前端不发请求并提示先确认（后端同样拒绝旧范围）。备用供应商的地址变了，原来的出网许可不沿用，要单独点「重新确认备用」，换主模型时清掉备用并说明。回归测试：`frontend/tests/ai-source-switch.browser.mjs`、`frontend/tests/aiProviders.test.mjs`。
 - **桌面独占、零留痕与画板防静默漂移（断言 A06）**：
   - 全部 `/api/ai/providers*` 与 `/api/ai/slots*` 路由仅放行 `CallerContext::Desktop` 且在鉴权前按前缀整条排除 `ProcessTrace`；

@@ -72,6 +72,25 @@ const layoutScene = (vp) => scene(`布局 ${vp}`, { kind: "remote", viewport: PH
   assert.equal(await page.evaluate(() => document.querySelector(".m-main")?.scrollTop ?? document.scrollingElement.scrollTop), 0, `${vp}：切页回到顶部`);
 });
 
+// 假场景的单个实心矩形与材料板同心。回到内容后，上下工具栏预留不同，
+// 画面中心可能落在图形外。等板子回到画面且触点未被遮挡，再真实点选一次。
+async function tapRestoredShape(page) {
+  const point = await page.waitForFunction(() => {
+    const board = document.querySelector('[data-testid="draw-board"][data-ready="true"]')?.getBoundingClientRect();
+    const stage = document.querySelector('[data-testid="draw-stage"]')?.getBoundingClientRect();
+    if (!board?.width || !board.height || !stage) return false;
+    if (board.left < stage.left - 2 || board.right > stage.right + 2 ||
+        board.top < stage.top - 2 || board.bottom > stage.bottom + 2) return false;
+    const x = board.left + board.width / 2;
+    const y = board.top + board.height / 2;
+    return document.elementFromPoint(x, y)?.matches(".excalidraw canvas.interactive") && { x, y };
+  });
+  const { x, y } = await point.jsonValue();
+  await point.dispose();
+  await page.touchscreen.tap(x, y);
+  await page.locator("#draw-ai-bar").waitFor();
+}
+
 const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async ({ page, open }) => {
   await open("/draw");
   await page.waitForTimeout(900);
@@ -157,10 +176,7 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
     await page.click("#draw-tool-selection");
     await backTo.click();
     await backTo.waitFor({ state: "detached" });
-    await page.waitForTimeout(400);
-    const stage = await box(page, "[data-testid=draw-stage]");
-    await page.touchscreen.tap(stage.x + stage.width / 2, stage.y + stage.height / 2);
-    await page.locator("#draw-ai-bar").waitFor();
+    await tapRestoredShape(page);
     await page.waitForTimeout(500);
     await shot(page, `draw-tapped-${vp}`);
     for (const id of ["#draw-tab-craft-btn", "#draw-dock-preview-summary"]) assert.ok(await hit(page, id), `${vp}：选中图形时 ${id} 可点`);
@@ -337,12 +353,9 @@ const landscapeScene = (vp) => scene(`横屏 ${vp}`, { viewport: PHONES[vp] }, a
   for (const item of [gen, craft]) assert.ok(item.y >= bar.y - 1 && item.y + item.height <= bar.y + bar.height + 1, "入口与生成按钮并进菜单栏");
   await shot(page, `draw-${vp}`);
   // 选中图形：微调条浮在菜单栏上方，不压菜单栏里的按钮
-  const stage = await box(page, "[data-testid=draw-stage]");
   await page.click("#draw-more");
   await page.getByText("让图案回到画面中间").click();
-  await page.waitForTimeout(350);
-  await page.touchscreen.tap(stage.x + stage.width / 2, stage.y + stage.height / 2);
-  await page.locator("#draw-ai-bar").waitFor();
+  await tapRestoredShape(page);
   await page.waitForTimeout(200);
   assert.doesNotMatch(await page.locator("#draw-status-bar").innerText(), /加粗/, "点选图形的同一次点击不误触微调条");
   const sel = await box(page, "#draw-ai-bar");

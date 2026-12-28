@@ -3,7 +3,7 @@
 // 用法：
 //   node scripts/test-frontend-browser.mjs [--jobs N] [--filter <子串>] [测试文件名...]
 // 环境变量：
-//   MOSS_BROWSER_JOBS=N               并发数（默认 4；--jobs 优先）
+//   MOSS_BROWSER_JOBS=N               并发数（本地非 CI macOS 单独跑默认 6，verify/CI/非 Mac 默认 4；--jobs 优先）
 //   MOSS_BROWSER_SHARED=0             关闭共享 Vite+Chromium 服务（默认开启）
 //   PLAYWRIGHT_CHANNEL=chrome|msedge  显式指定浏览器通道；未设置时 Windows 用 msedge，
 //                                     macOS 若未安装 Playwright 内置 Chromium 则自动回退本机 Chrome。
@@ -18,13 +18,14 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
 const TESTS_DIR = join(FRONTEND_DIR, "tests");
 const BROWSER_TEST_TIMEOUT_MS = 300_000;
-// voice-center.browser.mjs 是 4000+ 行全链路回归套件（500+ 次状态化 IPC、多段 5s+ 定时器与多次重载），
-// 本机独占耗时约 156–182s；单独放宽其超时上限，避免放宽其他测试的 300s 门槛。
+// 模型配置仍有多次重载和计时器，保留原超时上限。拆出的设备组使用普通测试的上限。
 export const BROWSER_TEST_TIMEOUT_OVERRIDES = new Map([
   ["tests/voice-center.browser.mjs", 420_000],
 ]);
 const BROWSER_CLEANUP_GRACE_MS = 2000;
-const DEFAULT_BROWSER_JOBS = 4;
+export const DEFAULT_BROWSER_JOBS = 4;
+export const MACOS_STANDALONE_BROWSER_JOBS = 6;
+export const VERIFY_BROWSER_ENV_KEY = "MOSS_VERIFY_BROWSER";
 // 上次各测试耗时，用来让慢测试先起跑（最长任务优先），避免最慢的一项排在末尾拖长总时长。
 const DURATIONS_FILE = join(REPO_ROOT, "target", "verify-logs", "browser-durations.json");
 // 共享 Vite 与每条执行线回退用的依赖缓存根目录（frontend/vite.config.mjs 读 MOSS_VITE_CACHE_DIR）：
@@ -40,10 +41,10 @@ export const WEBGL_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/phone-twin.browser.mjs",
   "tests/twin-sheet.browser.mjs",
 ]);
-// voice-center.browser.mjs 不使用 WebGL，但在 2-vCPU CI（jobs <= 2）下会与 WebGL 争抢 CPU；
-// 高并发本机（jobs >= 4）下允许它与 WebGL/普通测试并行，消除阻塞队尾造成的空等。
+// 在 2-vCPU CI（jobs <= 2）上，语音中心的两个分组都要避开 WebGL 渲染高峰。
 export const LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/voice-center.browser.mjs",
+  "tests/voice-center-devices.browser.mjs",
 ]);
 // 保留完整低并发互斥集合导出，维持既有测试契约。
 export const EXCLUSIVE_BROWSER_TESTS = new Set([
@@ -184,12 +185,29 @@ function checkBundledChromium(env) {
   }
 }
 
-/** 并发数：--jobs 优先，其次 MOSS_BROWSER_JOBS，默认 4（每个测试各起独立 Vite 端口 0 与浏览器上下文，互不共享状态）。 */
-export function resolveJobs(cliJobs, env = process.env) {
+function isTruthyFlag(val) {
+  const s = String(val ?? "").trim().toLowerCase();
+  return s !== "" && s !== "0" && s !== "false";
+}
+
+export function isCiEnv(env = process.env) {
+  return isTruthyFlag(env.CI) || isTruthyFlag(env.GITHUB_ACTIONS);
+}
+
+/** 并发数：CLI --jobs > MOSS_BROWSER_JOBS > 默认（本地非 CI macOS 单独运行默认 6，verify 调起、非 Mac 与 CI 默认 4）。 */
+export function resolveJobs(cliJobs, env = process.env, platform = process.platform) {
   const raw = cliJobs ?? env.MOSS_BROWSER_JOBS;
-  if (raw === undefined || raw === "") return DEFAULT_BROWSER_JOBS;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1) throw new Error(`并发数必须是正整数: ${raw}`);
+  if (raw === undefined || String(raw).trim() === "") {
+    if (platform === "darwin" && !isCiEnv(env) && !isTruthyFlag(env[VERIFY_BROWSER_ENV_KEY])) {
+      return MACOS_STANDALONE_BROWSER_JOBS;
+    }
+    return DEFAULT_BROWSER_JOBS;
+  }
+  const trimmed = String(raw).trim();
+  const n = Number(trimmed);
+  if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`并发数必须是正整数: ${raw}`);
+  }
   return n;
 }
 
@@ -203,8 +221,16 @@ export function parseArgs(argv) {
       const val = argv[++i];
       if (!val) throw new Error("--filter 需要提供匹配子串");
       filters.push(val);
+    } else if (arg.startsWith("--filter=")) {
+      const val = arg.slice("--filter=".length);
+      if (!val) throw new Error("--filter 需要提供匹配子串");
+      filters.push(val);
     } else if (arg === "--jobs" || arg === "-j") {
       const val = argv[++i];
+      if (!val) throw new Error("--jobs 需要提供并发数");
+      jobs = val;
+    } else if (arg.startsWith("--jobs=")) {
+      const val = arg.slice("--jobs=".length);
       if (!val) throw new Error("--jobs 需要提供并发数");
       jobs = val;
     } else if (arg === "--list") {
@@ -303,7 +329,7 @@ async function main() {
   }
   let jobs;
   try {
-    jobs = resolveJobs(opts.jobs);
+    jobs = resolveJobs(opts.jobs, process.env, process.platform);
   } catch (err) {
     console.error(err.message);
     process.exitCode = 2;

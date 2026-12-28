@@ -211,7 +211,7 @@ export function localReleaseEnv(platform = process.platform, options = {}) {
 }
 
 // 收尾级自动追加规则：命中即必跑，模型仍可手动再加 --browser / --e2e。
-const BROWSER_TRIGGER_RE = /^(frontend\/src\/|frontend\/index\.html$|frontend\/tests\/[^/]+\.browser\.mjs$|scripts\/test-frontend-browser\.mjs$)/;
+const BROWSER_TRIGGER_RE = /^(frontend\/src\/|frontend\/index\.html$|frontend\/tests\/(?:[^/]+\.(?:browser|smoke)|_(?:harness|ai-registry-fixture|ai-source-switch|voice-center-fixture))\.mjs$|scripts\/test-frontend-browser\.mjs$)/;
 // 发送链路、设备层、HTTP 宿主与前端调后端 / 急停 / 发送相关模块（对应 safety.md §2 高风险类别）
 const E2E_TRIGGER_RE = /^(crates\/laser-[^/]+\/src\/|apps\/moss-host\/src\/|frontend\/src\/api\/|frontend\/src\/shared\/(device|job)\/|frontend\/tests\/e2e\/|scripts\/test_e2e\.mjs$|frontend\/src\/(?:engrave\/(?:useEngrave(?:Send|Framing)|engraveSend[^/]*)\.js|features\/draw\/useDraw(?:Job|Framing)\.js|features\/materials\/(?:use)?testBurn[^/]*\.js|app\/SendOverlay\.jsx)$|frontend\/src\/(?:app\/|shared\/(?:device|job|engrave)(?:\/components)?\/)?[^/]*(estop|deviceConnection|drawConnection|engraveRoute|repeatSend|approval|jobProgress|registration|safeAction|confirmSend|aiPreview)[^/]*$)/i;
 const DESKTOP_RUNTIME_RE = /^(crates\/[^/]+\/(src|build\.rs|Cargo\.toml)|apps\/desktop\/src-tauri\/(src|build\.rs|Cargo\.toml|tauri\.conf\.json|Info\.plist|capabilities)|apps\/moss-host\/src\/|apps\/moss-voice-local\/src\/|frontend\/(src\/|index\.html$|package\.json$|vite\.config)|Cargo\.(toml|lock)$)/;
@@ -409,22 +409,9 @@ export function affectedCrates(files, crates) {
 /** 解析命令行参数。 */
 export function parseArgs(argv) {
   const known = new Set([
-    "--quick",
-    "--affected",
-    "--finish",
-    "--update",
-    "--no-update",
-    "--check-receipt",
-    "--full",
-    "--browser",
-    "--e2e",
-    "--fmt-write",
-    "--install-hooks",
-    "--dry-run",
-    "--force",
-    "--serial",
-    "--help",
-    "-h",
+    "--quick", "--affected", "--finish", "--update", "--no-update", "--check-receipt",
+    "--full", "--browser", "--e2e", "--fmt-write", "--install-hooks", "--dry-run",
+    "--force", "--serial", "--help", "-h",
   ]);
   for (const arg of argv) {
     if (!known.has(arg)) {
@@ -436,7 +423,7 @@ export function parseArgs(argv) {
   if (update && noUpdate) {
     throw new Error("--update 与 --no-update 不能同时使用");
   }
-  return {
+  const opts = {
     quick: argv.includes("--quick"),
     affected: argv.includes("--affected"),
     finish: argv.includes("--finish"),
@@ -453,6 +440,13 @@ export function parseArgs(argv) {
     serial: argv.includes("--serial"),
     help: argv.includes("--help") || argv.includes("-h"),
   };
+  // 混用时保留更完整的验证，执行计划与回执使用同一组参数。
+  opts.quick = isQuickOnly(opts);
+  return opts;
+}
+
+function isQuickOnly({ quick, finish, affected, full, browser, e2e, update }) {
+  return Boolean(quick && !finish && !affected && !full && !browser && !e2e && !update);
 }
 
 /** 计算本次实际运行对应的验证等级。 */
@@ -467,7 +461,6 @@ export function resolveVerifyLevel(opts = {}) {
 /** 按改动路径列表与运行选项生成验证步骤计划（纯函数）。 */
 export function planVerification(changedFiles, options = {}) {
   const {
-    quick = false,
     affected = false,
     full = false,
     browser = false,
@@ -479,6 +472,7 @@ export function planVerification(changedFiles, options = {}) {
     macosMinVersion,
     baseEnv = process.env,
   } = options;
+  const pureQuick = isQuickOnly(options);
   const files = [...new Set(changedFiles.map(normalizeRelPath).filter(Boolean))];
   const steps = [
     { id: "check-crate-layers", label: "crate 分层与清单检查", cmd: process.execPath, args: ["scripts/check-crate-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
@@ -486,8 +480,10 @@ export function planVerification(changedFiles, options = {}) {
     { id: "check-file-size", label: "文件大小基线检查", cmd: process.execPath, args: ["scripts/check-file-size.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
     { id: "check-frontend-layers", label: "前端单向引用层级检查", cmd: process.execPath, args: ["scripts/check-frontend-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
     { id: "check-repo-hygiene", label: "仓库静态规范检查", cmd: process.execPath, args: ["scripts/check-repo-hygiene.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
-    { id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/file-size.test.mjs", "scripts/tests/frontend-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs", "scripts/tests/worktree-setup.test.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
   ];
+  if (!pureQuick) {
+    steps.push({ id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/file-size.test.mjs", "scripts/tests/frontend-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs", "scripts/tests/worktree-setup.test.mjs"], cwd: ".", locksBuild: false, stage: "pre" });
+  }
 
   const changedRootRs = files.filter((p) => p.endsWith(".rs") && !p.startsWith("apps/moss-voice-local/") && !p.startsWith("apps/desktop/src-tauri/gen/"));
   const changedHelperRs = files.filter((p) => p.endsWith(".rs") && p.startsWith("apps/moss-voice-local/"));
@@ -514,7 +510,7 @@ export function planVerification(changedFiles, options = {}) {
       steps.push({ id: "root-fmt", label: "根工作区 rustfmt 检查", cmd: "cargo", args: ["fmt", "--all", "--", "--check"], cwd: ".", locksBuild: false, stage: "pre" });
     }
     steps.push({ id: "root-clippy", label: `${scopeLabel} clippy 检查`, cmd: "cargo", args: ["clippy", ...cargoScope, "--all-targets", "--", "-D", "warnings"], cwd: ".", locksBuild: true, stage: "rust" });
-    if (!quick && touchRootRust) {
+    if (!pureQuick && touchRootRust) {
       if (nextest) {
         steps.push({ id: "root-test", label: `${scopeLabel} Rust 测试（nextest）`, cmd: "cargo", args: ["nextest", "run", ...cargoScope, "--no-tests=pass", "--status-level=fail", "--final-status-level=slow"], cwd: ".", locksBuild: true, stage: "rust" });
       } else {
@@ -531,7 +527,7 @@ export function planVerification(changedFiles, options = {}) {
       steps.push({ id: "helper-fmt", label: "moss-voice-local rustfmt 检查", cmd: "cargo", args: ["fmt", "--all", "--", "--check"], cwd: HELPER_DIR, locksBuild: false, stage: "pre" });
     }
     steps.push({ id: "helper-clippy", label: "moss-voice-local clippy 检查", cmd: "cargo", args: ["clippy", "--all-targets", "--", "-D", "warnings"], cwd: HELPER_DIR, locksBuild: true, stage: "rust" });
-    if (!quick) {
+    if (!pureQuick) {
       steps.push({ id: "helper-test", label: "moss-voice-local 测试", cmd: "cargo", args: ["test"], cwd: HELPER_DIR, locksBuild: true, stage: "rust" });
     }
   }
@@ -539,7 +535,7 @@ export function planVerification(changedFiles, options = {}) {
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   if (touchFrontend || fallbackQuickRoot) {
     steps.push({ id: "frontend-lint", label: "前端 ESLint 检查", cmd: npmCmd, args: ["--prefix", "frontend", "run", "lint"], cwd: ".", locksBuild: false, stage: "frontend" });
-    if (!quick && touchFrontend) {
+    if (!pureQuick && touchFrontend) {
       steps.push({ id: "frontend-test", label: "前端单元测试", cmd: npmCmd, args: ["--prefix", "frontend", "test"], cwd: ".", locksBuild: false, stage: "frontend" });
       if (!affected || full) {
         steps.push({ id: "frontend-build", label: "前端生产构建", cmd: npmCmd, args: ["--prefix", "frontend", "run", "build"], cwd: ".", locksBuild: true, stage: "post" });
@@ -548,7 +544,7 @@ export function planVerification(changedFiles, options = {}) {
   }
 
   if (browser || e2e) {
-    steps.push({ id: "frontend-browser", label: "前端 Playwright 浏览器交互测试", cmd: process.execPath, args: ["scripts/test-frontend-browser.mjs"], cwd: ".", locksBuild: true, stage: "frontend" });
+    steps.push({ id: "frontend-browser", label: "前端 Playwright 浏览器交互测试", cmd: process.execPath, args: ["scripts/test-frontend-browser.mjs"], cwd: ".", locksBuild: true, stage: "frontend", env: { MOSS_VERIFY_BROWSER: "1" } });
   }
 
   if (e2e) {
@@ -1370,6 +1366,7 @@ function resolveRequiredReceiptLevel(opts = {}) {
   if (opts.full) return "full";
   if (opts.finish) return "finish";
   if (opts.affected) return "affected";
+  if (opts.browser || opts.e2e) return "finish";
   if (opts.quick) return "quick";
   return "finish";
 }

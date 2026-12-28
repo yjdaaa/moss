@@ -10,7 +10,7 @@
 
 ## 行为与守护测试
 
-实现位于 `frontend/src`，测试位于 `frontend/tests`。表中省略文件后缀，中心指 `voice-center.browser.mjs`，渲染指 `voice-center-render.smoke.mjs`。列出的是覆盖位置，不能据此推断当次运行结果。标为部分的条目还需要额外回归。
+实现位于 `frontend/src`，测试位于 `frontend/tests`。表中省略文件后缀，中心指 `voice-center.browser.mjs` 和 `voice-center-devices.browser.mjs`，ai-source-switch 包含同名前缀的来源切换、视觉和混搭测试，渲染指 `voice-center-render.smoke.mjs`。列出的是覆盖位置，不能据此推断当次运行结果。标为部分的条目还需要额外回归。
 
 | 项 | 现所在文件 | 守护测试与范围 |
 | --- | --- | --- |

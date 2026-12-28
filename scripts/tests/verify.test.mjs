@@ -285,6 +285,12 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.equal(laser.withHost, true);
   assert.equal(laser.browser, false);
   // 只改测试不快更
+  for (const name of ["_voice-center-fixture", "_ai-source-switch", "_ai-registry-fixture", "_harness", "voice-center-render.smoke"]) {
+    const plan = planFinish([`frontend/tests/${name}.mjs`]);
+    assert.equal(plan.browser, true, name);
+    assert.equal(plan.quickUpdate, false, name);
+  }
+  assert.equal(planFinish(["frontend/tests/workbenchParams.test.mjs"]).browser, false);
   assert.equal(planFinish(["frontend/tests/workbenchParams.test.mjs", "crates/laser-core/tests/gcode.rs"]).quickUpdate, false);
   const helper = planFinish(["apps/moss-voice-local/src/main.rs"]);
   assert.equal(helper.withVoiceHelper, true);
@@ -1225,4 +1231,111 @@ test("改动桌面端 Rust 测试 include_str! 读取的 5 个前端文件时触
     assert.ok(!ids.includes("root-test"), `${ordinary} 不应触发 root-test`);
     assert.deepEqual(affectedCrates([ordinary], CRATES), []);
   }
+});
+
+test("纯 --quick 跳过 scripts-tests，保留静态门禁、格式检查与 lint；其他级别均保留 scripts-tests", () => {
+  const staticGates = [
+    "check-crate-layers",
+    "check-protocol-catalog",
+    "check-file-size",
+    "check-frontend-layers",
+    "check-repo-hygiene",
+  ];
+  const quickIds = planVerification(
+    ["crates/laser-core/src/lib.rs", "apps/moss-voice-local/src/main.rs", "frontend/src/main.jsx"],
+    { quick: true, fmtWrite: true },
+  ).map((s) => s.id);
+  for (const gate of staticGates) {
+    assert.ok(quickIds.includes(gate), `--quick 必须保留静态门禁 ${gate}`);
+  }
+  assert.ok(quickIds.includes("rustfmt-write"));
+  assert.ok(quickIds.includes("root-clippy"));
+  assert.ok(quickIds.includes("helper-clippy"));
+  assert.ok(quickIds.includes("frontend-lint"));
+  assert.ok(!quickIds.includes("scripts-tests"), "纯 --quick 不得跑 scripts-tests");
+  assert.ok(!quickIds.includes("root-test"));
+  assert.ok(!quickIds.includes("helper-test"));
+  assert.ok(!quickIds.includes("frontend-test"));
+  assert.ok(!quickIds.includes("frontend-build"));
+
+  for (const modeOpts of [
+    {},
+    { affected: true, crates: CRATES },
+    { finish: true },
+    { full: true },
+    { browser: true },
+    { e2e: true },
+  ]) {
+    const ids = planVerification(["crates/laser-core/src/lib.rs"], modeOpts).map((s) => s.id);
+    assert.ok(ids.includes("scripts-tests"), `${JSON.stringify(modeOpts)} 必须包含 scripts-tests`);
+  }
+});
+
+test("--quick 可与格式化同用，混用其他级别时按更完整的验证执行和校验回执", () => {
+  const compat = parseArgs(["--quick", "--fmt-write", "--dry-run", "--serial", "--force", "--no-update"]);
+  assert.equal(compat.quick, true);
+  assert.equal(compat.fmtWrite, true);
+  assert.equal(compat.noUpdate, true);
+  assert.equal(parseArgs(["--check-receipt", "--quick"]).quick, true);
+
+  for (const conflict of ["--finish", "--affected", "--full", "--browser", "--e2e", "--update"]) {
+    assert.deepEqual(parseArgs(["--quick", conflict]), parseArgs([conflict]));
+    assert.deepEqual(parseArgs(["--check-receipt", "--quick", conflict]), parseArgs(["--check-receipt", conflict]));
+  }
+
+  // 编程调用 planVerification 混传 quick 时，决不绕过更高模式的单测/构建/浏览器/E2E
+  for (const mixed of [
+    { quick: true, affected: true, crates: CRATES },
+    { quick: true, finish: true },
+    { quick: true, full: true },
+    { quick: true, browser: true },
+    { quick: true, e2e: true },
+  ]) {
+    const ids = planVerification(["crates/laser-core/src/lib.rs", "frontend/src/main.jsx"], mixed).map((s) => s.id);
+    assert.ok(ids.includes("scripts-tests"), `混传 ${JSON.stringify(mixed)} 不得跳过 scripts-tests`);
+    assert.ok(ids.includes("root-test"), `混传 ${JSON.stringify(mixed)} 不得跳过 root-test`);
+    assert.ok(ids.includes("frontend-test"), `混传 ${JSON.stringify(mixed)} 不得跳过 frontend-test`);
+  }
+
+});
+
+test("quick 回执只能满足显式 --check-receipt --quick", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-receipt-quick-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  initTempGitRepo(tmpDir);
+  writeFileSync(join(tmpDir, "README.md"), "ok\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: tmpDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "chore: init"], { cwd: tmpDir, stdio: "ignore" });
+  const snap = computeWorktreeFingerprint(tmpDir);
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, snap, {
+    level: "quick",
+    quickUpdateMode: "not-needed",
+    e2eIncluded: false,
+    steps: [{ id: "check-repo-hygiene", status: "passed" }],
+  }));
+  assert.equal(checkVerifyReceipt(tmpDir, { quick: true }).status, "PASS");
+  for (const req of [
+    {},
+    { affected: true },
+    { finish: true },
+    { full: true },
+    { browser: true },
+    { e2e: true },
+    { quick: true, affected: true },
+    { quick: true, finish: true },
+    { quick: true, full: true },
+    { quick: true, browser: true },
+    { quick: true, e2e: true },
+  ]) {
+    const res = checkVerifyReceipt(tmpDir, req);
+    assert.equal(res.ok, false, `quick 回执不得通过 ${JSON.stringify(req)}`);
+    assert.equal(res.status, "INSUFFICIENT_LEVEL");
+  }
+
+});
+
+test("verify 调起浏览器测试时不覆盖用户指定的并发数", () => {
+  const browserStep = planVerification([], { browser: true }).find((s) => s.id === "frontend-browser");
+  assert.deepEqual(browserStep.args, ["scripts/test-frontend-browser.mjs"]);
+  assert.deepEqual(browserStep.env, { MOSS_VERIFY_BROWSER: "1" });
 });

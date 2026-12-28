@@ -664,10 +664,6 @@
       "kind": "test",
       "max_lines": 2016
     },
-    "frontend/tests/voice-center.browser.mjs": {
-      "kind": "test",
-      "max_lines": 3670
-    },
     "frontend/tests/voiceState.test.mjs": {
       "kind": "test",
       "max_lines": 4446

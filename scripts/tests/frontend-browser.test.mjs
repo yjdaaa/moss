@@ -6,12 +6,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TEST_TIMEOUT_OVERRIDES, EXCLUSIVE_BROWSER_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
   assert.ok(files.length >= 17, `预期至少 17 个前端浏览器测试，实际 ${files.length}`);
   assert.ok(files.includes("tests/voice-center.browser.mjs"));
+  assert.ok(files.includes("tests/voice-center-devices.browser.mjs"));
   assert.ok(files.includes("tests/voice-center-render.smoke.mjs"));
   assert.ok(files.includes("tests/twin-render.browser.mjs"));
   assert.ok(!files.includes("tests/_harness.mjs"), "共用助手 _harness.mjs 不应被当成浏览器测试文件");
@@ -19,6 +20,11 @@ test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows
 
   const filtered = discoverBrowserTests(undefined, ["voice-center-render"]);
   assert.deepEqual(filtered, ["tests/voice-center-render.smoke.mjs"]);
+  assert.deepEqual(discoverBrowserTests(undefined, ["ai-source-switch"]), [
+    "tests/ai-source-switch-mix.browser.mjs",
+    "tests/ai-source-switch-vision.browser.mjs",
+    "tests/ai-source-switch.browser.mjs",
+  ]);
 });
 
 test("浏览器通道选择遵循显式环境变量优先，按平台安全回退", () => {
@@ -39,7 +45,7 @@ test("浏览器通道选择遵循显式环境变量优先，按平台安全回�
   );
 });
 
-test("解析 --list、--filter 与 --jobs 参数", () => {
+test("解析 --list、--filter 与 --jobs 参数（含等号形式）", () => {
   assert.deepEqual(parseArgs(["--list", "--filter", "twin"]), {
     help: false,
     filters: ["twin"],
@@ -47,15 +53,52 @@ test("解析 --list、--filter 与 --jobs 参数", () => {
     jobs: undefined,
   });
   assert.equal(parseArgs(["--jobs", "2"]).jobs, "2");
+  assert.equal(parseArgs(["-j", "6"]).jobs, "6");
+  assert.deepEqual(parseArgs(["--jobs=6", "--filter=tablet"]), {
+    help: false,
+    filters: ["tablet"],
+    listOnly: false,
+    jobs: "6",
+  });
   assert.throws(() => parseArgs(["--unknown"]), /未知参数/);
   assert.throws(() => parseArgs(["--jobs"]), /并发数/);
+  assert.throws(() => parseArgs(["--jobs="]), /并发数/);
+  assert.throws(() => parseArgs(["--filter="]), /匹配子串/);
 });
 
-test("并发数默认 4，--jobs 优先于 MOSS_BROWSER_JOBS，非法值报错", () => {
-  assert.equal(resolveJobs(undefined, {}), 4);
-  assert.equal(resolveJobs(undefined, { MOSS_BROWSER_JOBS: "6" }), 6);
-  assert.equal(resolveJobs("1", { MOSS_BROWSER_JOBS: "6" }), 1);
+test("并发数：本地非 CI 的 macOS 单独跑默认 6，verify/CI/非 Mac 默认 4，CLI --jobs > MOSS_BROWSER_JOBS > 默认", () => {
+  assert.equal(DEFAULT_BROWSER_JOBS, 4);
+  assert.equal(MACOS_STANDALONE_BROWSER_JOBS, 6);
+  assert.equal(isCiEnv({}), false);
+  assert.equal(isCiEnv({ CI: "0", GITHUB_ACTIONS: "false" }), false);
+  assert.equal(isCiEnv({ CI: "true" }), true);
+  assert.equal(isCiEnv({ CI: "1" }), true);
+  assert.equal(isCiEnv({ GITHUB_ACTIONS: "true" }), true);
+
+  // 非 Mac 默认 4
+  assert.equal(resolveJobs(undefined, {}, "linux"), 4);
+  assert.equal(resolveJobs(undefined, {}, "win32"), 4);
+  // 本地非 CI macOS 单独跑（含 ai-test ui.browser 继承环境）自动 6 路
+  assert.equal(resolveJobs(undefined, {}, "darwin"), 6);
+  assert.equal(resolveJobs(undefined, { CI: "", MOSS_BROWSER_JOBS: "" }, "darwin"), 6);
+  assert.equal(resolveJobs(undefined, { CI: "0", [VERIFY_BROWSER_ENV_KEY]: "0" }, "darwin"), 6);
+  // CI 或 verify 调起默认回退 4
+  assert.equal(resolveJobs(undefined, { CI: "true" }, "darwin"), 4);
+  assert.equal(resolveJobs(undefined, { CI: "1" }, "darwin"), 4);
+  assert.equal(resolveJobs(undefined, { GITHUB_ACTIONS: "true" }, "darwin"), 4);
+  assert.equal(resolveJobs(undefined, { [VERIFY_BROWSER_ENV_KEY]: "1" }, "darwin"), 4);
+
+  // 显式配置优先级：CLI --jobs > MOSS_BROWSER_JOBS > 默认（verify/CI 均不覆盖用户显式配置）
+  assert.equal(resolveJobs(undefined, { MOSS_BROWSER_JOBS: "6" }, "linux"), 6);
+  assert.equal(resolveJobs(undefined, { [VERIFY_BROWSER_ENV_KEY]: "1", MOSS_BROWSER_JOBS: "8" }, "darwin"), 8);
+  assert.equal(resolveJobs(undefined, { CI: "true", MOSS_BROWSER_JOBS: "5" }, "darwin"), 5);
+  assert.equal(resolveJobs("1", { MOSS_BROWSER_JOBS: "6" }, "darwin"), 1);
+  assert.equal(resolveJobs("3", { [VERIFY_BROWSER_ENV_KEY]: "1", MOSS_BROWSER_JOBS: "8" }, "darwin"), 3);
+
+  // 非法值报错
   assert.throws(() => resolveJobs("0", {}), /正整数/);
+  assert.throws(() => resolveJobs("-2", {}), /正整数/);
+  assert.throws(() => resolveJobs("1.5", {}), /正整数/);
   assert.throws(() => resolveJobs("abc", {}), /正整数/);
 });
 
@@ -155,7 +198,7 @@ test("runPool 的互斥集合保证 /twin WebGL 与 voice-center 测试不并发
   assert.deepEqual(seqOut, ["a", "b", "c"]);
 });
 
-test("resolveExclusiveBrowserTests 在低并发（jobs <= 2）包含 voice-center，高并发仅保持 3 个 WebGL 测试互斥", () => {
+test("resolveExclusiveBrowserTests 在低并发（jobs <= 2）包含语音中心两组，高并发仅保持 WebGL 测试互斥", () => {
   for (const rel of [
     "tests/twin-render.browser.mjs",
     "tests/layered-s4.browser.mjs",
@@ -168,12 +211,14 @@ test("resolveExclusiveBrowserTests 在低并发（jobs <= 2）包含 voice-cente
   for (const lowJobs of [1, 2]) {
     const low = resolveExclusiveBrowserTests(lowJobs);
     assert.deepEqual(low, EXCLUSIVE_BROWSER_TESTS);
+    assert.ok(low.has("tests/voice-center-devices.browser.mjs"));
     assert.ok(low.has("tests/voice-center.browser.mjs"), `jobs=${lowJobs} 时 voice-center 须保持互斥`);
     assert.ok(low.has("tests/twin-estop.browser.mjs"));
   }
-  for (const highJobs of [3, 4, 8]) {
+  for (const highJobs of [3, 4, 6, 8]) {
     const high = resolveExclusiveBrowserTests(highJobs);
     assert.deepEqual(high, WEBGL_EXCLUSIVE_BROWSER_TESTS);
+    assert.ok(!high.has("tests/voice-center-devices.browser.mjs"));
     assert.ok(!high.has("tests/voice-center.browser.mjs"), `jobs=${highJobs} 时 voice-center 应允许与 WebGL 并行`);
     assert.ok(high.has("tests/twin-render.browser.mjs"));
     assert.ok(high.has("tests/layered-s4.browser.mjs"));

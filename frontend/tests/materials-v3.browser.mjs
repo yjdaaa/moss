@@ -739,8 +739,11 @@ try {
         buffer: TINY_PNG_BYTES,
       });
       await page.locator('[data-testid="card-read-panel"]').waitFor({ timeout: 10_000 });
+      // 面板在上传前就能显示，读卡结果返回后才有保存按钮。
+      const saveReading = page.locator('[data-testid="card-read-save-btn"]');
+      await saveReading.waitFor({ timeout: 10_000 });
       assert.ok(backend.state.uploads.some((q) => q.includes("purpose=card")), "读卡照片上传必须带 purpose=card");
-      await page.locator('[data-testid="card-read-save-btn"]').click();
+      await saveReading.click();
 
       // 第 4 步存好了：只列实际更新项（涂满、照片），不说描边/切断
       await page.locator('[data-testid="test-burn-sheet"][data-test-step="3"]').waitFor({ timeout: 10_000 });

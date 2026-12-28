@@ -45,6 +45,12 @@ Claude Code、Codex 与 Antigravity 的 PreToolUse 通过 `scripts/agent-hooks/m
 - 测试等异步结果（事件写入、后台任务、超时触发）时，带截止时间轮询到条件成立再断言，不要固定 sleep 后直接断言；超时窗口按满载留足。nextest 下各测试并行跑，固定等待在满载时会偶发失败（2026-12-11 修过 4 处）。
 - FakeGrbl 端到端调度器只探测本轮启动的宿主报告的回环端口。宿主提前退出、启动超时或进程收到中断时，按失败收尾，等待所启动的子进程退出后再清理临时目录。
 
+### 桌面测试提速
+
+- 迭代时用 `node scripts/verify.mjs --quick --fmt-write` 做静态检查。与 `--affected`、`--finish`、`--full`、`--browser`、`--e2e` 或 `--update` 同用时忽略 `--quick`，保留脚本单测。快速检查的回执不能用于收尾。
+- 单独运行 `node scripts/ai-test.mjs run ui.browser` 时，本地 macOS 默认并发 6，其他平台、CI 和 verify 调用默认 4。显式指定的 `--jobs` 优先于 `MOSS_BROWSER_JOBS`，两者都优先于默认值。
+- 语音中心按模型与设备分组，模型来源切换按通用、视觉、混搭分组。各组独立创建浏览器上下文和模拟状态。定向回归在上述浏览器命令后加 `--filter voice-center` 或 `--filter ai-source-switch`，使用公共前缀覆盖全部相关分组。
+
 ## 平台差异
 
 跨平台交付与报告要求见 [仓库总则](../../AGENTS.md#跨平台)。
