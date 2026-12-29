@@ -1,11 +1,87 @@
 //! NV15 Home Assistant voice tools: reserved namespace, strict schemas, live
 //! session checks and no arbitrary URL/service/device fallback. Read-only voice
-//! access is an explicit desktop opt-in; production home control stays disabled.
+//! access is an explicit desktop opt-in; control follows the device policy.
+use crate::conversation::ToolLatch;
 use crate::conversation::{ToolContext, ToolExecutor, ToolOutcome};
 use crate::tools::ToolHostResult;
 use moss_voice_providers::{BoxFuture, ToolSpec};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
+
+// This scope is installed only by the released conversation tool batch.
+// The worker can outlive its async caller (spawn_blocking cannot be aborted).
+tokio::task_local! {
+    pub(crate) static HOME_TURN: Arc<HomeTurn>;
+}
+
+pub struct HomeTurn {
+    targets: Vec<String>,
+    fingerprint: OnceLock<String>,
+    release: tokio::sync::watch::Receiver<bool>,
+    latch: Arc<ToolLatch>,
+    bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl HomeTurn {
+    pub(crate) fn batch(
+        calls: &[moss_voice_providers::ToolCall],
+        gate: Option<&crate::conversation::TurnGate>,
+        simulated: bool,
+        bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Option<Arc<Self>> {
+        let gate = gate?;
+        if simulated || !calls.iter().any(|c| is_control(&c.function.name)) {
+            return None;
+        }
+        let targets = calls
+            .iter()
+            .filter(|c| is_control(&c.function.name))
+            .map(|c| {
+                let args = parse_arguments(&c.function.name, &c.function.arguments).ok()?;
+                Some(args["entity"].as_str()?.to_owned())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // Snapshot this release. A pause followed by resume invalidates old workers too.
+        let mut release = gate.release.clone();
+        if !*release.borrow_and_update() || !gate.tool_latch.tools_started() {
+            return None;
+        }
+        Some(Arc::new(Self {
+            targets,
+            fingerprint: OnceLock::new(),
+            release,
+            latch: gate.tool_latch.clone(),
+            bench,
+        }))
+    }
+
+    fn live(&self) -> bool {
+        self.latch.tools_started()
+            && matches!(self.release.has_changed(), Ok(false))
+            && !self.bench.as_ref().is_some_and(|check| check())
+    }
+}
+
+pub struct HomeCall {
+    turn: Arc<HomeTurn>,
+    running: Weak<()>,
+}
+
+impl HomeCall {
+    pub fn targets(&self) -> &[String] {
+        &self.turn.targets
+    }
+
+    pub fn valid(&self, fingerprint: &str) -> bool {
+        self.turn.fingerprint.get_or_init(|| fingerprint.to_owned()) == fingerprint
+            && self.turn.live()
+            && self.running.upgrade().is_some()
+    }
+}
+
+pub(crate) fn is_control(name: &str) -> bool {
+    matches!(name, "hass_set_state" | "hass_play_music")
+}
 
 pub const HOME_NAMES: [&str; 3] = ["hass_get_state", "hass_set_state", "hass_play_music"];
 pub fn is_home_tool(name: &str) -> bool {
@@ -24,7 +100,13 @@ pub trait HomeHost: Send + Sync {
     /// Caller has already validated the model-supplied shape and session.
     /// The host must independently check live allowlist, revision, credential,
     /// service availability and caller permission before returning any data.
-    fn invoke(&self, context: &ToolContext, name: &str, arguments: &Value) -> Value;
+    fn invoke(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: &Value,
+        call: Option<&HomeCall>,
+    ) -> Value;
 }
 
 pub struct HomeTools {
@@ -44,7 +126,7 @@ fn schema(name: &str) -> ToolSpec {
         },
         "hass_set_state"=>ToolSpec {
             name:name.into(),
-            description:"仅为已授权的家居实体申请独立 HomeControl 桌面审批，不直接执行；门锁和报警等每次都须独立确认。".into(),
+            description:"控制已授权的家居设备。多台设备须同一批调用，有一台需批准则整批申请。门锁、报警器和窗帘每次都要批准。结果不明禁止重试。".into(),
             parameters:json!({"type":"object","properties":{
                 "entity":{"type":"string","minLength":1,"maxLength":128},
                 "action":{"type":"string","enum":["turn_on","turn_off","set_temperature","lock","unlock","arm_home","arm_away","disarm","open_cover","close_cover","stop_cover"]},
@@ -54,7 +136,7 @@ fn schema(name: &str) -> ToolSpec {
         },
         "hass_play_music"=>ToolSpec {
             name:name.into(),
-            description:"只能为白名单播放器和用户允许的本地音乐库资源申请专用 HomeControl 审批，禁止任何媒体 URL。".into(),
+            description:"在白名单播放器播放用户允许的本地音乐库资源，按设备设置执行或申请批准。多台设备须同一批调用，禁止媒体 URL 和重试。".into(),
             parameters:json!({"type":"object","properties":{
                 "entity":{"type":"string","minLength":1,"maxLength":128},
                 "library_id":{"type":"string","minLength":1,"maxLength":100}
@@ -210,6 +292,21 @@ impl ToolExecutor for HomeTools {
                 Ok(a) => a,
                 Err(err) => return ToolOutcome::Reply(err.to_string()),
             };
+            let running = Arc::new(());
+            let call = if is_control(name) {
+                let Ok(turn) = HOME_TURN.try_with(Arc::clone) else {
+                    return ToolOutcome::Reply(denied("home_turn_cancelled").to_string());
+                };
+                if !turn.live() {
+                    return ToolOutcome::Reply(denied("home_turn_cancelled").to_string());
+                }
+                Some(HomeCall {
+                    turn,
+                    running: Arc::downgrade(&running),
+                })
+            } else {
+                None
+            };
             let host = self.home.clone();
             let context = ctx.clone();
             let name = name.to_owned();
@@ -218,10 +315,26 @@ impl ToolExecutor for HomeTools {
                 if !host.permitted(&context) {
                     return denied("voice_session_revoked");
                 }
-                host.invoke(&context, &name_for_worker, &parsed)
+                host.invoke(&context, &name_for_worker, &parsed, call.as_ref())
             })
             .await
             .unwrap_or_else(|_| denied("home_unavailable"));
+            drop(running);
+            // Never send an uncertain delivery back through another model tool round.
+            if is_control(&name)
+                && (reply.get("outcome").is_some()
+                    || matches!(
+                        reply["error"]["code"].as_str(),
+                        Some("home_approval_failed" | "home_unavailable")
+                    ))
+            {
+                return ToolOutcome::Speak(
+                    reply["outcome"]["message"]
+                        .as_str()
+                        .unwrap_or("家居执行结果不明，请检查设备，不会自动重发。")
+                        .into(),
+                );
+            }
             if !self.home.permitted(ctx) {
                 return ToolOutcome::Reply(denied("voice_session_revoked").to_string());
             }
@@ -234,9 +347,7 @@ impl ToolExecutor for HomeTools {
                 return ToolOutcome::Reply(denied("home_disabled").to_string());
             }
             if reply["approval_required"] == true {
-                ToolOutcome::Speak(
-                    "家居控制审批已发送到电脑，尚未执行，请在 HomeControl 审批卡中核对。".into(),
-                )
+                ToolOutcome::Speak("家居操作还没执行，请在电脑上批准。".into())
             } else {
                 ToolOutcome::Reply(reply.to_string())
             }
@@ -261,6 +372,70 @@ impl ToolExecutor for HomeTools {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    #[test]
+    fn home_call_requires_a_live_released_batch() {
+        let (tx, release) = tokio::sync::watch::channel(false);
+        let gate = crate::conversation::TurnGate {
+            release,
+            tool_latch: Default::default(),
+            speculative: true,
+            hold_llm: false,
+            fresh_history: Default::default(),
+            allow_silent: false,
+            allow_background: false,
+            command_hint: Default::default(),
+            command_hint_until: None,
+            far_field_reference_peak: None,
+        };
+        let calls = ["light.desk", "lock.front"].map(|entity| moss_voice_providers::ToolCall {
+            id: entity.into(),
+            kind: "function".into(),
+            function: moss_voice_providers::FunctionCall {
+                name: "hass_set_state".into(),
+                arguments: json!({"entity":entity,"action":"turn_on"}).to_string(),
+            },
+        });
+        let bench = Arc::new(AtomicBool::new(false));
+        let batch = |simulated| {
+            let bench = bench.clone();
+            HomeTurn::batch(
+                &calls,
+                Some(&gate),
+                simulated,
+                Some(Arc::new(move || bench.load(Ordering::Acquire))),
+            )
+        };
+        assert!(batch(false).is_none());
+        tx.send(true).unwrap();
+        assert!(batch(false).is_none());
+        assert!(gate.tool_latch.enter_tools());
+        assert!(batch(true).is_none());
+        let running = Arc::new(());
+        let call = HomeCall {
+            turn: batch(false).unwrap(),
+            running: Arc::downgrade(&running),
+        };
+        assert_eq!(call.targets(), ["light.desk", "lock.front"]);
+        assert!(call.valid("original"));
+        assert!(!call.valid("changed"));
+        bench.store(true, Ordering::Release);
+        assert!(!call.valid("original"));
+        bench.store(false, Ordering::Release);
+        tx.send(false).unwrap();
+        assert!(batch(false).is_none());
+        tx.send(true).unwrap();
+        assert!(!call.valid("original"));
+        let next = HomeCall {
+            turn: batch(false).unwrap(),
+            running: Arc::downgrade(&running),
+        };
+        assert!(next.valid("original"));
+        drop(running);
+        assert!(!next.valid("original"));
+        drop(tx);
+        assert!(!next.turn.live());
+    }
+
     struct FakeHome {
         read: bool,
         control: bool,
@@ -276,7 +451,7 @@ mod tests {
         fn permitted(&self, _: &ToolContext) -> bool {
             self.allowed.load(Ordering::Acquire)
         }
-        fn invoke(&self, _: &ToolContext, name: &str, args: &Value) -> Value {
+        fn invoke(&self, _: &ToolContext, name: &str, args: &Value, _: Option<&HomeCall>) -> Value {
             if name == "hass_get_state" {
                 json!({"ok":true,"entity_id":args["entity"],"state":"off"})
             } else {
@@ -367,7 +542,7 @@ mod tests {
                 r#"{"entity":"light.desk","action":"turn_on"}"#
             )
             .await,
-            ToolOutcome::Speak(_)
+            ToolOutcome::Reply(s) if s.contains("home_turn_cancelled")
         ));
         assert!(
             matches!(tool.call(&ctx,"hass_play_music",r#"{"entity":"media_player.room","library_id":"https://untrusted"}"#).await,ToolOutcome::Reply(s) if s.contains("home_invalid_parameters"))

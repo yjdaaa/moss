@@ -26,6 +26,7 @@ pub(super) fn sanitize(mut home: BuiltinHomeAssistant) -> BuiltinHomeAssistant {
     for item in &mut home.entities {
         item.enabled = false;
         item.policy = HomeApprovalPreference::Ask;
+        item.direct_confirmed = false;
         // Avoid transferring private media-library identifiers as part of
         // a credentials migration. They can be selected again locally.
         item.media.clear();
@@ -97,6 +98,7 @@ mod tests {
                     alias: "书桌灯".into(),
                     enabled: true,
                     policy: HomeApprovalPreference::Ask,
+                    direct_confirmed: false,
                     media: vec![],
                 },
                 BuiltinHomeEntity {
@@ -104,6 +106,7 @@ mod tests {
                     alias: "客厅音响".into(),
                     enabled: true,
                     policy: HomeApprovalPreference::Allow,
+                    direct_confirmed: true,
                     media: vec![BuiltinHomeMedia {
                         id: "library_private_playlist".into(),
                         media_type: "playlist".into(),

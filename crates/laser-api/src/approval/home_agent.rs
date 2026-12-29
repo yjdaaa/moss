@@ -4,9 +4,7 @@ use super::*;
 
 impl ApprovalService {
     /// NV15 only: atomic consumption of a dedicated HA approval.
-    /// This method is NOT registered to any production voice tool or POST
-    /// sender. The caller must revalidate live permit immediately before
-    /// any future network send, and may never retry an uncertain send.
+    /// The coordinator revalidates the live permit immediately before POST.
     pub fn consume_home_control(
         &self,
         approval_id: &str,
@@ -77,11 +75,96 @@ impl ApprovalService {
             )?;
             db.append_audit(&audit_entry(
                 now,
-                DESKTOP_CLIENT,
+                if record
+                    .request
+                    .as_ref()
+                    .and_then(|r| r.get("approved_by"))
+                    .and_then(Value::as_str)
+                    == Some("policy")
+                {
+                    "home_policy"
+                } else {
+                    DESKTOP_CLIENT
+                },
                 AuditAction::ApprovalExecuted,
                 AuditResult::Ok,
                 &record,
                 AuditDetail::default(),
+            ))
+            .map_err(audit_failed)?;
+            Ok(())
+        })?;
+        db.get_approval(approval_id)?.ok_or(ApprovalError::NotFound)
+    }
+
+    pub(super) fn record_home_outcome(
+        db: &RuntimeDb,
+        record: &ApprovalRecord,
+        outcome: ApprovalOutcome,
+        now: f64,
+    ) -> Result<ApprovalRecord, ApprovalError> {
+        let approval_id = &record.approval_id;
+        if record.status != ApprovalStatus::Executed
+            || record.outcome.as_ref().and_then(|value| value.phase) != Some(ApprovalPhase::Running)
+        {
+            return Err(ApprovalError::Consumed);
+        }
+        // A fake "running"/"completed but failed" outcome must never
+        // extend a one-shot HA approval's lifetime or mask uncertainty.
+        let terminal = matches!(
+            (outcome.success, outcome.phase),
+            (true, Some(ApprovalPhase::Completed))
+                | (
+                    false,
+                    Some(ApprovalPhase::Unknown | ApprovalPhase::Failed | ApprovalPhase::Cancelled),
+                )
+        );
+        if !terminal {
+            return Err(ApprovalError::Mismatch);
+        }
+        // Record the HA terminal outcome and its fixed-code audit in ONE
+        // SQLite transaction. If audit insertion fails, the terminal
+        // outcome rolls back: an already-consumed control remains Running,
+        // and restart recovery makes it result_unknown (never resends).
+        db.with_transaction(|db| -> Result<(), ApprovalError> {
+            let recorded = if outcome.success {
+                db.set_approval_outcome(approval_id, &outcome, now)?
+            } else {
+                db.transition_approval(
+                    approval_id,
+                    ApprovalStatus::Executed,
+                    ApprovalStatus::Failed,
+                    now,
+                    Some(&outcome),
+                )?
+            };
+            if !recorded {
+                return Err(ApprovalError::Consumed);
+            }
+            let (action, result, reason) = if outcome.success {
+                (
+                    AuditAction::ApprovalExecuted,
+                    AuditResult::Ok,
+                    "home_confirmed",
+                )
+            } else {
+                (
+                    AuditAction::ApprovalFailed,
+                    AuditResult::Failed,
+                    "home_result_unknown",
+                )
+            };
+            db.append_audit(&audit_entry(
+                now,
+                SYSTEM_CLIENT,
+                action,
+                result,
+                record,
+                AuditDetail {
+                    error_code: outcome.error_code.clone(),
+                    reason: Some(reason.into()),
+                    ..AuditDetail::default()
+                },
             ))
             .map_err(audit_failed)?;
             Ok(())

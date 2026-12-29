@@ -108,6 +108,12 @@ impl Turn {
     ) -> impl std::future::Future<Output = Vec<(ToolCall, ToolOutcome)>> + Send + 'static {
         let mut set = tokio::task::JoinSet::new();
         let trace_on = self.trace_on();
+        let home_batch = crate::home_tools::HomeTurn::batch(
+            &calls,
+            self.gate.as_ref(),
+            self.simulated,
+            self.live_bench_window.clone(),
+        );
         for (index, call) in calls.iter().cloned().enumerate() {
             let description = if trace_on {
                 self.tool_descriptions
@@ -117,6 +123,7 @@ impl Turn {
             } else {
                 None
             };
+            let home_turn = home_batch.clone();
             let tools = self.conversation.tools.clone();
             let device = self.device.clone();
             let context = self.context.clone();
@@ -258,6 +265,14 @@ impl Turn {
                             Some((device, original)) => {
                                 device.call(original, &call.function.arguments, effective_simulated).await
                             }
+                            None if crate::home_tools::is_control(&call.function.name) => {
+                                if let Some(turn) = home_turn {
+                                    crate::home_tools::HOME_TURN.scope(turn, tools.call(&context,
+                                        &call.function.name, &call.function.arguments)).await
+                                } else {
+                                    ToolOutcome::Speak("家居请求未通过检查，没有执行。".into())
+                                }
+                            }
                             None => {
                                 tools
                                     .call(&context, &call.function.name, &call.function.arguments)
@@ -268,7 +283,9 @@ impl Turn {
                     tokio::time::timeout(call_timeout, work)
                         .await
                         .unwrap_or_else(|_| {
-                            if is_camera_look {
+                            if crate::home_tools::is_control(&call.function.name) {
+                                ToolOutcome::Speak("家居操作超时，请检查设备，不会自动重发。".into())
+                            } else if is_camera_look {
                                 ToolOutcome::Speak("拍照看图超时，请稍后再试。".to_owned())
                             } else {
                                 ToolOutcome::Reply(format!("工具 {} 执行超时", call.function.name))
