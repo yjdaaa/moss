@@ -13,7 +13,6 @@ use std::time::Instant;
 use moss_voice::local_models::{self, ModelKind, ModelSpec};
 use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppWorker};
 use moss_voice_providers::local::{LocalHelper, LocalTts};
-use moss_voice_providers::openai::OpenAiTts;
 use moss_voice_providers::speech_cpp::{SpeechCppTts, SpeechCppWorker};
 use moss_voice_providers::{Pcm, Tts};
 use moss_voice_server::{
@@ -217,60 +216,6 @@ impl DesktopTtsBenchControl {
             FallbackTtsBackend::Mock(_) => true,
         })
         .map(|cand| cand.id)
-    }
-
-    /// 返回 `(tts, label, kind, voice, speed, is_free)`。
-    /// 其中 `is_free` 仅在明确免费协议（`EdgeTts`）时为 `true`，`LocalGateway` 等无法确认计费的协议按收费处理。
-    fn build_cloud_tts(
-        builtin: &BuiltinVoice,
-        settings: &moss_voice::settings::VoiceSettings,
-        speed_override: Option<f32>,
-    ) -> Result<(Arc<dyn Tts>, String, String, String, f32, bool), DebugTtsBenchError> {
-        let colab = builtin.active_colab(settings).map_err(|e| {
-            DebugTtsBenchError::new(
-                400,
-                "cloud_tts_invalid",
-                format!("Colab 配置无效：{}", e.message),
-            )
-        })?;
-        if let Some((c, c_key)) = colab {
-            let speed = speed_override.unwrap_or(c.tts_speed).clamp(0.5, 2.0);
-            let tts = OpenAiTts::new(&c.url, &c_key, &c.tts_model, &c.tts_voice, speed)
-                .and_then(OpenAiTts::without_http_retries)
-                .map_err(|e| {
-                    DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
-                        .with_category(classify_tts_failure(&e).as_str())
-                })?;
-            return Ok((
-                Arc::new(tts),
-                format!("Colab 合成（{}）", c.tts_model),
-                "colab".to_owned(),
-                c.tts_voice,
-                speed,
-                false,
-            ));
-        }
-        match builtin.resolve_cloud_voice_tts_detailed(speed_override, true) {
-            Ok(Some(resolved)) => {
-                // 使用同一次账本解析结果判断免计费，彻底消除两次读库之间的 TOCTOU
-                let is_free = resolved.protocol
-                    == moss_ai_protocol::registry::ProviderProtocolFamily::EdgeTts;
-                Ok((
-                    resolved.tts,
-                    resolved.bench_label,
-                    "cloud".to_owned(),
-                    resolved.voice,
-                    resolved.speed,
-                    is_free,
-                ))
-            }
-            Ok(None) => Err(DebugTtsBenchError::new(
-                404,
-                "cloud_tts_unconfigured",
-                "未配置云端语音合成模型",
-            )),
-            Err(err) => Err(DebugTtsBenchError::new(err.status, err.code, err.message)),
-        }
     }
 
     fn build_tts_from_runner(
@@ -943,10 +888,16 @@ impl DesktopTtsBenchControl {
             ));
         }
 
-        if resolved_id == "cloud" {
+        let fish_override = super::tts_bench_fish::parse_fish_bench_model_id(&resolved_id)?;
+        if resolved_id == "cloud" || fish_override.is_some() {
             // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
             let (tts, label, kind, voice, speed, is_free) =
-                Self::build_cloud_tts(&builtin, &settings, req.speed)?;
+                super::tts_bench_fish::build_cloud_tts_for_bench(
+                    &builtin,
+                    &settings,
+                    req.speed,
+                    fish_override,
+                )?;
             if *cancel_rx.borrow() {
                 return Err(DebugTtsBenchError::new(
                     409,
@@ -981,7 +932,7 @@ impl DesktopTtsBenchControl {
             let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) =
                 Self::run_stream_synth(tts, &req.text, cancel_rx)?;
             return Ok(DebugTtsSynthOutput {
-                model_id: "cloud".to_owned(),
+                model_id: resolved_id,
                 label,
                 kind,
                 voice,

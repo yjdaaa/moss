@@ -589,6 +589,16 @@ fn on_hello(ctx: &ReaderCtx, text: &str) {
     ctx.shared
         .state
         .set_audio_channel_open(&ctx.session_id, true);
+    // MQTT 常连设备唤醒开 UDP 语音通道时同步预连云端 Jev（复用 60 秒节流、零密钥、零重试）。
+    if let Some(filter) = ctx
+        .shared
+        .config
+        .conversation
+        .as_ref()
+        .and_then(|conversation| conversation.snapshot_pipeline().jev_filter.clone())
+    {
+        filter.preconnect();
+    }
     let reply = json!({
         "type": "hello",
         "transport": "udp",

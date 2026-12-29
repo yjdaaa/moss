@@ -991,3 +991,121 @@ fn probe_llm_slot_structured_cancellable_stops_before_400_retry() {
     );
     let _ = handle.join();
 }
+
+#[test]
+fn probe_llm_slot_reuses_keepalive_connection_without_caching_api_key() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_bg = accepts.clone();
+    let auth_headers = Arc::new(Mutex::new(Vec::<String>::new()));
+    let auth_bg = auth_headers.clone();
+
+    let server = std::thread::spawn(move || {
+        let sse_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut total_handled = 0usize;
+        while total_handled < 2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            while total_handled < 2 {
+                let Some(header_end) = (loop {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }) else {
+                    break;
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let auth = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.trim().to_owned())
+                    })
+                    .unwrap_or_default();
+                auth_bg.lock().unwrap().push(auth);
+                while buf.len() < header_end + content_len {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                buf.drain(..header_end + content_len);
+                total_handled += 1;
+                let conn_hdr = if total_handled == 1 {
+                    "keep-alive"
+                } else {
+                    "close"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n{sse_body}",
+                    sse_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let url = format!("http://{addr}/v1/chat/completions");
+    let first = probe_llm_slot(
+        &url,
+        "sk-reuse-key-1",
+        "fast-model",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect("第 1 次探针应成功");
+    // 给 reqwest::blocking 后台 tokio 线程短暂时间将已排空的 Keep-Alive 连接归还连接池。
+    std::thread::sleep(Duration::from_millis(20));
+    let second = probe_llm_slot(
+        &url,
+        "sk-reuse-key-2",
+        "fast-model",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect("第 2 次探针应成功");
+    server.join().unwrap();
+
+    assert_eq!(first.message, "模型可用");
+    assert_eq!(second.message, "模型可用");
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "连续两次单槽大模型探针必须复用同一条 Keep-Alive TCP 连接"
+    );
+    assert_eq!(
+        *auth_headers.lock().unwrap(),
+        vec!["Bearer sk-reuse-key-1", "Bearer sk-reuse-key-2"],
+        "连接池绝不得缓存密钥，每次请求必须携带各自最新 Authorization"
+    );
+}

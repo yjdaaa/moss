@@ -1065,3 +1065,123 @@ fn check_jev_interim_reuse(manual: bool) {
         "连说退出词不得落入大模型"
     );
 }
+
+#[test]
+fn jev_preconnect_triggers_on_ws_connect_detect_and_mqtt_connect_hello_wake() {
+    use crate::jev::{DecisionClient, DecisionError, JevFilterOptions, VoiceJevFilter};
+    use crate::mqtt::codec;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PreconnectCountingJev {
+        preconnect_hits: Arc<AtomicUsize>,
+    }
+    impl DecisionClient for PreconnectCountingJev {
+        fn preconnect(&self) {
+            self.preconnect_hits.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn decide<'a>(
+            &'a self,
+            _payload: &'a Value,
+            _timeout: Duration,
+        ) -> BoxFuture<'a, Result<Value, DecisionError>> {
+            Box::pin(async { Err(DecisionError::Failed) })
+        }
+    }
+
+    let preconnect_hits = Arc::new(AtomicUsize::new(0));
+    let filter = Arc::new(VoiceJevFilter::new(
+        Arc::new(PreconnectCountingJev {
+            preconnect_hits: preconnect_hits.clone(),
+        }),
+        JevFilterOptions {
+            enabled: true,
+            ..Default::default()
+        },
+    ));
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wake_reply: None,
+            ..Default::default()
+        },
+    )
+    .with_jev_filter(filter);
+
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..Default::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    // 1. WebSocket 设备上线立即预连（不等 listen start）
+    let mut ws_device = chat_device(&server, &registry, 1);
+    wait_until("WS 设备上线触发 Jev 预连", || {
+        preconnect_hits.load(Ordering::SeqCst) >= 1
+    });
+    let after_ws_connect = preconnect_hits.load(Ordering::SeqCst);
+
+    // 2. WebSocket 唤醒词 detect 立即触发预连
+    send_json(
+        &mut ws_device,
+        r#"{"type":"listen","state":"detect","text":"你好小智"}"#,
+    );
+    wait_until("WS detect 唤醒触发 Jev 预连", || {
+        preconnect_hits.load(Ordering::SeqCst) > after_ws_connect
+    });
+    // 3. MQTT 常连设备上线上报后立即触发预连，随后 hello 唤醒再触发一次
+    let _ = ws_device.close(None);
+    wait_until("WS 会话已下线", || server.status().sessions.is_empty());
+    let after_ws_detect = preconnect_hits.load(Ordering::SeqCst);
+    let ports = server.mqtt_ports().expect("MQTT 已启动");
+    let token = TokenSigner::new(SECRET.to_vec()).issue(CLIENT, DEVICE, unix_now());
+    let mut stream = TcpStream::connect(("127.0.0.1", ports.port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(&codec::connect(CLIENT, DEVICE, &token, 240))
+        .unwrap();
+    let mut connack = [0u8; 4];
+    stream.read_exact(&mut connack).unwrap();
+    assert_eq!(connack[0], 0x20);
+    assert_eq!(connack[3], 0);
+    wait_until("MQTT 设备上线触发 Jev 预连", || {
+        preconnect_hits.load(Ordering::SeqCst) > after_ws_detect
+    });
+    let after_mqtt_connect = preconnect_hits.load(Ordering::SeqCst);
+
+    let hello_wake = serde_json::json!({
+        "type": "hello",
+        "version": 3,
+        "transport": "udp",
+        "audio_params": {"format": "opus", "sample_rate": 16000, "channels": 1, "frame_duration": 60}
+    });
+    stream
+        .write_all(&codec::publish_qos1(
+            crate::mqtt::PUBLISH_TOPIC,
+            1,
+            hello_wake.to_string().as_bytes(),
+        ))
+        .unwrap();
+    wait_until("MQTT hello 唤醒触发 Jev 预连", || {
+        preconnect_hits.load(Ordering::SeqCst) > after_mqtt_connect
+    });
+    server.stop();
+}

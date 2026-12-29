@@ -98,6 +98,43 @@ pub(super) fn blocking_client_with_timeout(
     .map_err(|_| "无法创建网络客户端".to_owned())
 }
 
+/// 供连续单槽大模型探针复用的共享阻塞客户端池（按 `(no_proxy, connect_timeout)` 分池，不保存任何密钥；每次请求仍独立携带鉴权头与总超时）。
+pub(super) fn pooled_blocking_client_with_connect_timeout(
+    no_proxy: bool,
+    connect_timeout: Duration,
+) -> Result<reqwest::blocking::Client, String> {
+    const MAX_POOLED_CLIENTS: usize = 16;
+    static POOL: OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<(bool, Duration), reqwest::blocking::Client>>,
+    > = OnceLock::new();
+    let cache = POOL.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let key = (no_proxy, connect_timeout);
+    if let Ok(guard) = cache.lock()
+        && let Some(existing) = guard.get(&key)
+    {
+        return Ok(existing.clone());
+    }
+    let built = moss_ai_protocol::http_client::blocking_client_builder(
+        moss_ai_protocol::http_client::HttpClientOptions {
+            connect_timeout,
+            no_proxy,
+            disable_retries: true,
+        },
+    )
+    .tcp_nodelay(true)
+    .pool_max_idle_per_host(8)
+    .pool_idle_timeout(Duration::from_secs(90))
+    .build()
+    .map_err(|_| "无法创建网络客户端".to_owned())?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_POOLED_CLIENTS && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        return Ok(guard.entry(key).or_insert(built).clone());
+    }
+    Ok(built)
+}
+
 pub(super) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT
@@ -325,4 +362,63 @@ pub(super) fn error_hint(bytes: &[u8], secret: Option<&str>) -> String {
     } else {
         sanitize_and_bound_error_text(&text, secret)
     }
+}
+
+/// 仅当上游返回 HTTP/1.1 且未声明 `Connection: close` 时，流式提前命中 `tool_calls` 后尝试排空极短尾帧以复用 TCP 连接。
+pub(super) fn response_allows_http11_keepalive(response: &reqwest::blocking::Response) -> bool {
+    response.version() == reqwest::Version::HTTP_11
+        && !response
+            .headers()
+            .get_all(reqwest::header::CONNECTION)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("close")))
+}
+
+/// 在已确认 `tool_calls` 后排空 HTTP/1.1 Keep-Alive 剩余尾字节至 EOF（忽略排空异常，不影响已成功判定）。
+pub(super) fn drain_sse_tail_for_keepalive<R: BufRead>(
+    reader: &mut R,
+    mut total_bytes: u64,
+    deadline: Option<Instant>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) {
+    let mut line = String::new();
+    while total_bytes <= MAX_RESPONSE_BYTES {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
+            || deadline.is_some_and(|dl| Instant::now() >= dl)
+        {
+            break;
+        }
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => total_bytes += count as u64,
+        }
+    }
+}
+
+/// 内置的一段短音频（1 秒、16 kHz、16 位单声道的低音量 440 Hz 正弦波 WAV）。
+pub fn test_wav() -> Vec<u8> {
+    let rate: u32 = 16_000;
+    let samples = rate as usize;
+    let data_len = (samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // 单声道
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for index in 0..samples {
+        let t = index as f64 / rate as f64;
+        let value = ((t * 440.0 * std::f64::consts::TAU).sin() * 1200.0) as i16;
+        wav.extend_from_slice(&value.to_le_bytes());
+    }
+    wav
 }

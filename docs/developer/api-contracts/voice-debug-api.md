@@ -81,7 +81,7 @@
   - 不存在 404 `turn_not_found`
 - **`/debug/v1/tts/synthesize`（响应与错误）**：
   - 语音未启动返 503；
-  - n147 / n150 / n259 只读离线合成接口（由宿主 `moss-debug-api` 运行时执行，不再阻塞语音服务线程）：经统一 `DebugTestSession` 核对令牌代次与激光/对话互斥，按指定模型（具体本地模型 id、`primary`［仅当前主合成为本地模型时允许，主合成为付费云端或 Colab 时返 403 `cloud_tts_requires_explicit_model`］、`fallback` 或显式 `cloud`）在独立单槽缓存进程中合成 `text`（最长 **500 字符**），返回 200 `{model_id, label, kind, voice, speed, sample_rate, channels:1, format, first_chunk_ms, total_ms, duration_ms, rate_changed, audio_base64}`；
+  - n147 / n150 / n259 只读离线合成接口（由宿主 `moss-debug-api` 运行时执行，不再阻塞语音服务线程）：经统一 `DebugTestSession` 核对令牌代次与激光/对话互斥，按指定模型（具体本地模型 id、`primary`［仅当前主合成为本地模型时允许，主合成为付费云端或 Colab 时返 403 `cloud_tts_requires_explicit_model`］、`fallback`、显式 `cloud`，或在 `voice_tts` 绑定 Fish Audio 且未启用 Colab 时传入只读对照编号 `cloud:fish:s3-pro-free` / `cloud:fish:s3-pro:balanced` / `cloud:fish:s3-pro:low`［拒绝给 `s3-pro-free` 传 `low`］）在独立单槽缓存进程中合成 `text`（最长 **500 字符**），返回 200 `{model_id, label, kind, voice, speed, sample_rate, channels:1, format, first_chunk_ms, total_ms, duration_ms, rate_changed, audio_base64}`；
   - 测付费云端模型时（非 `edge_tts`）要求 `accept_cost: true`（缺则 403 `cost_not_accepted`）并在外发前核对令牌代次后原子预扣 1 次调试配额；报错信息统一脱敏截短。
   - **不改用户设置、不影响在线会话、不向小智设备下发音频**，关闭调试开关仅清缓存不置服务停机标志（重开开关可继续加载重型合成），停止内置服务时彻底回收缓存进程。
   - 空文本/超长/非法语速或格式返回 400，模型未装或不存在 404，推理引擎缺失、显存冲突或正在卸载 409，空音频 502，超 **4 MiB** 返回 413 `audio_too_large`

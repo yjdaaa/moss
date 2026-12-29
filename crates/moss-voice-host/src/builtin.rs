@@ -81,6 +81,7 @@ mod speaker;
 mod status;
 mod tool_host;
 mod tts_bench;
+mod tts_bench_fish;
 mod tts_preview;
 mod usb_provision;
 mod vision;

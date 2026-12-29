@@ -58,11 +58,11 @@
     },
     "crates/laser-api/src/generation/draw.rs": {
       "kind": "prod",
-      "max_lines": 1577
+      "max_lines": 1567
     },
     "crates/laser-api/src/generation/draw_layers.rs": {
       "kind": "prod",
-      "max_lines": 1195
+      "max_lines": 1193
     },
     "crates/laser-api/src/generation/image_upload.rs": {
       "kind": "prod",
@@ -234,7 +234,7 @@
     },
     "crates/laser-runtime/src/db/voice.rs": {
       "kind": "prod",
-      "max_lines": 946
+      "max_lines": 913
     },
     "crates/laser-runtime/src/process_trace.rs": {
       "kind": "prod",
@@ -378,7 +378,7 @@
     },
     "crates/moss-voice-host/src/builtin/tts_bench.rs": {
       "kind": "prod",
-      "max_lines": 1049
+      "max_lines": 1000
     },
     "crates/moss-voice-host/src/builtin/tts_preview.rs": {
       "kind": "prod",
@@ -470,7 +470,7 @@
     },
     "crates/moss-voice-server/src/lib.rs": {
       "kind": "prod",
-      "max_lines": 2699
+      "max_lines": 2696
     },
     "crates/moss-voice-server/src/session.rs": {
       "kind": "prod",
@@ -480,17 +480,13 @@
       "kind": "prod",
       "max_lines": 2832
     },
-    "crates/moss-voice-server/src/session/input.rs": {
-      "kind": "prod",
-      "max_lines": 801
-    },
     "crates/moss-voice-server/src/session/lifecycle.rs": {
       "kind": "prod",
       "max_lines": 1561
     },
     "crates/moss-voice-server/src/session/listen.rs": {
       "kind": "prod",
-      "max_lines": 1061
+      "max_lines": 1059
     },
     "crates/moss-voice-server/src/session/trace.rs": {
       "kind": "prod",
@@ -546,7 +542,7 @@
     },
     "crates/moss-voice/src/models/probe.rs": {
       "kind": "prod",
-      "max_lines": 992
+      "max_lines": 979
     },
     "crates/moss-voice/src/onejev/gateway.rs": {
       "kind": "prod",
@@ -582,11 +578,11 @@
     },
     "frontend/src/features/draw/drawLayers.js": {
       "kind": "prod",
-      "max_lines": 960
+      "max_lines": 959
     },
     "frontend/src/features/make/MakeSheet.jsx": {
       "kind": "prod",
-      "max_lines": 913
+      "max_lines": 907
     },
     "frontend/src/features/materials/TestBurnSheet.jsx": {
       "kind": "prod",
@@ -598,7 +594,7 @@
     },
     "frontend/src/pages/DrawPage.jsx": {
       "kind": "prod",
-      "max_lines": 837
+      "max_lines": 826
     },
     "frontend/src/shared/ai/aiCatalog.js": {
       "kind": "prod",
@@ -722,7 +718,7 @@
     },
     "scripts/verify.mjs": {
       "kind": "prod",
-      "max_lines": 1924
+      "max_lines": 1921
     },
     "scripts/voice-bench/asr-bench.mjs": {
       "kind": "prod",

@@ -645,31 +645,7 @@ impl<'a> Session<'a> {
                 state: ListenState::Detect,
                 text,
                 ..
-            }) => {
-                self.event(format!("唤醒：{}", text.unwrap_or_default()));
-                if self.digital_feed.is_some()
-                    || self.next_turn_is_digital
-                    || self.pending_digital_ack.is_some()
-                    || (self.mqtt && !socket.audio_open())
-                {
-                    return Ok(());
-                }
-                let reply = self
-                    .conversation
-                    .as_ref()
-                    .and_then(|conversation| conversation.settings.wake_reply.clone());
-                if let Some(reply) = reply
-                    && !self.busy()
-                {
-                    self.start_turn(
-                        TurnInput::Say {
-                            text: reply,
-                            close: false,
-                        },
-                        TurnKind::Greeting,
-                    );
-                }
-            }
+            }) => self.handle_listen_detect(socket.audio_open(), text),
             Ok(ClientMessage::Abort { reason }) => {
                 let reason = reason.unwrap_or_else(|| "设备打断".into());
                 self.cancel_digital_feed("数字音频注入因设备打断而取消");

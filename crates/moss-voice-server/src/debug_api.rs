@@ -1887,7 +1887,7 @@ async fn synthesize_tts_bench(
         || model_id.len() > 64
         || !model_id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
         || model_id.contains("..")
     {
         return json_error(

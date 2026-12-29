@@ -14,6 +14,23 @@ use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
 const LABEL: &str = "Fish Audio 合成";
 const SAMPLE_RATE: u32 = 24_000;
 
+/// Fish Audio `POST /v1/tts` 的 `latency` 档位（仅对收费模型 `s3-pro` 有效；`s3-pro-free` 官方忽略 `low` 按 `balanced` 运行，MOSS 不发送该字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FishLatency {
+    #[default]
+    Balanced,
+    Low,
+}
+
+impl FishLatency {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::Low => "low",
+        }
+    }
+}
+
 pub struct FishTts {
     client: reqwest::Client,
     url: String,
@@ -21,6 +38,7 @@ pub struct FishTts {
     model: String,
     voice: Option<String>,
     speed: f32,
+    latency: Option<FishLatency>,
 }
 
 impl std::fmt::Debug for FishTts {
@@ -29,12 +47,14 @@ impl std::fmt::Debug for FishTts {
             .field("url", &self.url)
             .field("model", &self.model)
             .field("voice", &self.voice)
+            .field("latency", &self.latency)
             .finish_non_exhaustive()
     }
 }
 
 impl FishTts {
     /// `url` 为完整的 `/v1/tts` 地址；`voice` 是 Fish 音色 ID，留空用模型默认音色。
+    /// 收费模型 `s3-pro` 默认走低延迟档位（`latency: "low"`），`s3-pro-free` 恒不传 `latency`。
     pub fn new(
         url: &str,
         api_key: &str,
@@ -53,6 +73,7 @@ impl FishTts {
         validate_fish_audio_model(model)
             .map_err(|message| ProviderError::with_category(DiagCategory::Config, message))?;
         let voice = voice.trim();
+        let latency = (model == "s3-pro").then_some(FishLatency::Low);
         Ok(Self {
             client: no_retry_client_for_url(url)?,
             url: url.trim().to_owned(),
@@ -61,7 +82,14 @@ impl FishTts {
             voice: (!voice.is_empty()).then(|| voice.to_owned()),
             // 官方范围 0.5–2.0
             speed: speed.clamp(0.5, 2.0),
+            latency,
         })
+    }
+
+    /// 显式设置延迟档位：仅对 `s3-pro` 生效，`s3-pro-free` 强制忽略（绝不发送 `latency`）。
+    pub fn with_latency(mut self, latency: FishLatency) -> Self {
+        self.latency = (self.model == "s3-pro").then_some(latency);
+        self
     }
 
     async fn speak(
@@ -77,6 +105,9 @@ impl FishTts {
         });
         if let Some(voice) = &self.voice {
             body["reference_id"] = json!(voice);
+        }
+        if let Some(latency) = self.latency {
+            body["latency"] = json!(latency.as_str());
         }
         let request = self
             .client
@@ -105,7 +136,11 @@ impl FishTts {
 impl Tts for FishTts {
     fn voice_identity(&self) -> Option<String> {
         let voice = self.voice.as_deref().unwrap_or_default();
-        crate::cloud_voice_identity(&self.url, &self.model, voice, self.speed)
+        let model_key = match self.latency {
+            Some(latency) => format!("{}:{}", self.model, latency.as_str()),
+            None => self.model.clone(),
+        };
+        crate::cloud_voice_identity(&self.url, &model_key, voice, self.speed)
     }
 
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {

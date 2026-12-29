@@ -35,6 +35,58 @@ async fn streams_pcm_and_rejoins_split_samples() {
     assert_eq!(body["reference_id"], "voice-1");
     assert_eq!(body["prosody"]["speed"], 2.0, "语速超范围时取官方上限");
     assert_eq!(body["format"], "pcm");
+    assert!(
+        body.get("latency").is_none(),
+        "s3-pro-free 不应发送 latency 字段"
+    );
+}
+
+#[tokio::test]
+async fn s3_pro_sends_low_latency_by_default_and_free_never_sends_latency() {
+    // 1. s3-pro 默认发送 latency="low"
+    let (url, server) =
+        fake_server("200 OK", "content-type: audio/pcm\r\n", vec![vec![1, 0]]).await;
+    FishTts::new(&url, "fish-key", "s3-pro", "v1", 1.0)
+        .unwrap()
+        .synthesize("你好")
+        .await
+        .unwrap();
+    let req = server.await.unwrap();
+    let (head, body) = req.split_once("\r\n\r\n").unwrap();
+    assert!(head.to_ascii_lowercase().contains("\r\nmodel: s3-pro\r\n"));
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["latency"], "low");
+
+    // 2. s3-pro 显式指定 balanced 时发送 latency="balanced"
+    let (url, server) =
+        fake_server("200 OK", "content-type: audio/pcm\r\n", vec![vec![1, 0]]).await;
+    FishTts::new(&url, "fish-key", "s3-pro", "v1", 1.0)
+        .unwrap()
+        .with_latency(FishLatency::Balanced)
+        .synthesize("你好")
+        .await
+        .unwrap();
+    let req = server.await.unwrap();
+    let (_, body) = req.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["latency"], "balanced");
+
+    // 3. s3-pro-free 即使显式调用 with_latency(Low) 也绝不发送 latency 字段
+    let (url, server) =
+        fake_server("200 OK", "content-type: audio/pcm\r\n", vec![vec![1, 0]]).await;
+    FishTts::new(&url, "fish-key", "s3-pro-free", "v1", 1.0)
+        .unwrap()
+        .with_latency(FishLatency::Low)
+        .synthesize("你好")
+        .await
+        .unwrap();
+    let req = server.await.unwrap();
+    let (_, body) = req.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert!(
+        body.get("latency").is_none(),
+        "s3-pro-free 必须忽略 latency 参数，实际：{body}"
+    );
 }
 
 #[tokio::test]

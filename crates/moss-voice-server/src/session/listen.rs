@@ -11,9 +11,7 @@ impl<'a> Session<'a> {
     pub(super) fn open_stream(&self) -> Option<(AsrStream, Option<Resampler>)> {
         let pipeline = self.conversation.as_ref()?.snapshot_pipeline();
         // 与说话和识别并行。离线识别没有流式 ASR，也需要给云端 Jev 留出建连时间。
-        if let Some(filter) = &pipeline.jev_filter {
-            filter.preconnect();
-        }
+        self.preconnect_jev();
         let streaming = pipeline.streaming_asr.as_ref()?;
         let resampler = (self.uplink_rate != STREAM_ASR_RATE)
             .then(|| Resampler::new(self.uplink_rate, STREAM_ASR_RATE));

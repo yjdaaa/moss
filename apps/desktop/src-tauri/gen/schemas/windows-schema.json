@@ -327,12 +327,6 @@
           "markdownDescription": "Enables the voice_builtin_models_list command without any pre-configured scope."
         },
         {
-          "description": "Enables the voice_builtin_models_save command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-voice-builtin-models-save",
-          "markdownDescription": "Enables the voice_builtin_models_save command without any pre-configured scope."
-        },
-        {
           "description": "Enables the voice_builtin_models_test command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-builtin-models-test",
@@ -397,6 +391,12 @@
           "type": "string",
           "const": "allow-voice-context-pick-folder",
           "markdownDescription": "Enables the voice_context_pick_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_debug_camera_view_grant command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-debug-camera-view-grant",
+          "markdownDescription": "Enables the voice_debug_camera_view_grant command without any pre-configured scope."
         },
         {
           "description": "Enables the voice_device_remove command without any pre-configured scope.",
@@ -837,12 +837,6 @@
           "markdownDescription": "Denies the voice_builtin_models_list command without any pre-configured scope."
         },
         {
-          "description": "Denies the voice_builtin_models_save command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-voice-builtin-models-save",
-          "markdownDescription": "Denies the voice_builtin_models_save command without any pre-configured scope."
-        },
-        {
           "description": "Denies the voice_builtin_models_test command without any pre-configured scope.",
           "type": "string",
           "const": "deny-voice-builtin-models-test",
@@ -907,6 +901,12 @@
           "type": "string",
           "const": "deny-voice-context-pick-folder",
           "markdownDescription": "Denies the voice_context_pick_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_debug_camera_view_grant command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-debug-camera-view-grant",
+          "markdownDescription": "Denies the voice_debug_camera_view_grant command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_device_remove command without any pre-configured scope.",

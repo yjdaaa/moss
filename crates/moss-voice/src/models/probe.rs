@@ -178,6 +178,7 @@ fn parse_sse_lines_structured<R: BufRead>(
     stats: &mut ProbeStats,
     deadline: Option<Instant>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    drain_keepalive_tail: bool,
 ) -> Result<LlmProbeOutcome, ReadStreamError> {
     let mut total_bytes: u64 = 0;
     let mut line = String::new();
@@ -228,8 +229,15 @@ fn parse_sse_lines_structured<R: BufRead>(
                 }
                 let now = started.elapsed().as_millis() as u64;
                 if has_tool_call {
-                    // 首包见到 tool_calls 立即返回，不再等待后续分片与流结束
                     stats.tool_call_ms = Some(now);
+                    if drain_keepalive_tail {
+                        http::drain_sse_tail_for_keepalive(
+                            &mut reader,
+                            total_bytes,
+                            deadline,
+                            cancel,
+                        );
+                    }
                     return Ok(LlmProbeOutcome::ToolCall);
                 }
                 let (reasoning, content) = chunk_texts(&value);
@@ -304,6 +312,7 @@ fn probe_llm_response_structured(
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<LlmProbeOutcome, ReadStreamError> {
     if content_type.contains("text/event-stream") {
+        let drain_keepalive_tail = http::response_allows_http11_keepalive(&response);
         return parse_sse_lines_structured(
             BufReader::new(response.take(MAX_RESPONSE_BYTES + 1)),
             secret,
@@ -311,6 +320,7 @@ fn probe_llm_response_structured(
             stats,
             deadline,
             cancel,
+            drain_keepalive_tail,
         );
     }
     let bytes = read_limited_bytes_structured(response, MAX_RESPONSE_BYTES, deadline)?;
@@ -328,6 +338,7 @@ fn probe_llm_response_structured(
             stats,
             deadline,
             cancel,
+            false,
         );
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -346,31 +357,7 @@ fn probe_llm_response_structured(
     }
 }
 
-/// 内置的一段短音频（1 秒、16 kHz、16 位单声道的低音量 440 Hz 正弦波 WAV）。
-pub fn test_wav() -> Vec<u8> {
-    let rate: u32 = 16_000;
-    let samples = rate as usize;
-    let data_len = (samples * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + data_len as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&1u16.to_le_bytes()); // 单声道
-    wav.extend_from_slice(&rate.to_le_bytes());
-    wav.extend_from_slice(&(rate * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    for index in 0..samples {
-        let t = index as f64 / rate as f64;
-        let value = ((t * 440.0 * std::f64::consts::TAU).sin() * 1200.0) as i16;
-        wav.extend_from_slice(&value.to_le_bytes());
-    }
-    wav
-}
+pub use super::http::test_wav;
 
 pub(super) fn with_auth(
     builder: reqwest::blocking::RequestBuilder,
@@ -801,7 +788,7 @@ pub fn probe_llm_slot_structured_cancellable(
                 .map(moss_ai_protocol::ssrf::is_loopback_host)
         })
         .unwrap_or(false);
-    let client = blocking_client_with_timeout(no_proxy, connect_timeout, timeout)
+    let client = http::pooled_blocking_client_with_connect_timeout(no_proxy, connect_timeout)
         .map_err(|detail| fail(None, LlmSlotProbeErrorKind::Setting, detail))?;
     let deadline = started + timeout;
     let send =

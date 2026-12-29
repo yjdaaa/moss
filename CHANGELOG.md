@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Fish 合成支持低延迟，Jev 提前建连，模型测试复用连接
+
+- **现象**：设备空闲后唤醒，首次建连可能耗尽 Jev 的判断时间。连续测试同一服务也会重复建连。
+- **根因与修复**：设备上线和唤醒时提前连接 Jev，单槽模型测试复用连接并逐次鉴权。Fish 的 `s3-pro` 默认低延迟，免费模型不传延迟参数，云端对照测试仍须确认费用并预扣配额。
+- **验证**：5 项回归覆盖 Fish 档位与绑定校验、WebSocket 和 MQTT 预连、不同密钥下的连接复用。未复测真实云端延迟。
+- **关联**：`tts_bench_fish.rs`、`FishTts`、`preconnect_jev`、`probe_llm_slot_structured_cancellable`。
+
 ### 回环 E2E 报告兼容 Node 的两种测试摘要
 
 - **现象**：Node 输出 spec 摘要时，41 项回环测试全部通过，AI 测试报告却显示零样本。

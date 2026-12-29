@@ -472,6 +472,8 @@ pub(crate) async fn serve_session(
                     shared.config.downlink_sample_rate
                 )
             }, flow.clone());
+            // 设备上线即提前预连云端 Jev（复用 60 秒节流、不带密钥、不重试、无定时保活），避免空闲超 90 秒后首句短话冷建连撞 750 ms 上限。
+            session.preconnect_jev();
             (session, requests_rx)
         }
         Err(error) => {
@@ -592,6 +594,47 @@ pub(crate) async fn serve_session(
     session.fail_pending_confirmed_on_close(&mut requests_rx, &reason);
     drop(session);
     let _ = socket.send(Message::Close(None)).await;
+}
+
+impl<'a> Session<'a> {
+    /// 仅在已配置云端 Jev 时异步预连（复用 `jev::preconnect` 的 60 秒节流、零密钥、零重试）。
+    pub(super) fn preconnect_jev(&self) {
+        if let Some(filter) = self
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.snapshot_pipeline().jev_filter.clone())
+        {
+            filter.preconnect();
+        }
+    }
+
+    pub(super) fn handle_listen_detect(&mut self, audio_open: bool, text: Option<String>) {
+        self.event(format!("唤醒：{}", text.unwrap_or_default()));
+        // 唤醒瞬间即预连云端 Jev（复用 60 秒节流），利用问候语播报与用户开口窗口完成 TLS 握手。
+        self.preconnect_jev();
+        if self.digital_feed.is_some()
+            || self.next_turn_is_digital
+            || self.pending_digital_ack.is_some()
+            || (self.mqtt && !audio_open)
+        {
+            return;
+        }
+        let reply = self
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.settings.wake_reply.clone());
+        if let Some(reply) = reply
+            && !self.busy()
+        {
+            self.start_turn(
+                TurnInput::Say {
+                    text: reply,
+                    close: false,
+                },
+                TurnKind::Greeting,
+            );
+        }
+    }
 }
 
 /// 断开原因 → 大白话事件：正常结束记为日常记录，异常断线记为警告并说明最可能的原因。
