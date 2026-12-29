@@ -537,11 +537,9 @@ impl ApiService {
             None
         };
         let is_desktop = matches!(ctx, laser_contracts::CallerContext::Desktop);
-        let process_trace_low_disk = if is_desktop {
-            self.is_process_trace_low_disk()
-        } else {
-            None
-        };
+        let process_trace_low_disk = is_desktop
+            .then(|| self.is_process_trace_low_disk())
+            .flatten();
         let pending_approval_sig = Self::compute_pending_approval_sig(
             is_desktop,
             self.approvals.as_ref().map(|svc| {
@@ -589,6 +587,7 @@ impl ApiService {
                 "laser_disconnect_at_ms": last_disconnect.as_ref().map(|d| d.at_ms),
                 "active_job_count": active_job_count,
                 "pending_approval_sig": pending_approval_sig,
+                "agent_activity": self.agent_runs.get().filter(|_| is_desktop).and_then(|agent| agent.activity()),
                 "ai_preview_sig": ai_preview_sig,
                 "material_write_generation": material_write_generation,
                 "actual_port": actual,

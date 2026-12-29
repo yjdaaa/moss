@@ -2,11 +2,16 @@ import React, { useEffect, useRef, useState } from "react";
 import { Square } from "lucide-react";
 import { Button, Check, Field, LinkButton, Warn } from "../../ui/index.js";
 import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
-import { agentErrorText, agentView, formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
+import { agentErrorText, agentMode, agentView, formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 import { agentPlatformCopy } from "../../shared/lib/platform.js";
+import { AgentModePicker } from "./AgentModePicker.jsx";
 import "./voice-cards.css";
+
+function formSettings(data) {
+  return Object.fromEntries(Object.keys(EMPTY).map((key) => [key, data?.settings?.[key] ?? EMPTY[key]]));
+}
 
 const EMPTY = { enabled: false, workspace: "", codex_executable: "", claude_executable: "" };
 
@@ -48,7 +53,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
 
   const apply = (data) => {
     epochRef.current += 1;
-    const next = { ...EMPTY, ...((data || {}).settings || {}) };
+    const next = formSettings(data);
     savedRef.current = next;
     configRef.current = next;
     loadedRef.current = true;
@@ -59,7 +64,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
   };
   const applyPoll = (data, pollEpoch = epochRef.current) => {
     if (pollEpoch < epochRef.current) return;
-    const next = { ...EMPTY, ...((data || {}).settings || {}) };
+    const next = formSettings(data);
     setInfo(data || {});
     if (
       shouldSyncAgentFormOnPoll({
@@ -155,6 +160,24 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
     setResult(null);
   };
 
+  const saveMode = async (input) => {
+    epochRef.current += 1;
+    savingRef.current = true;
+    setSaving(true);
+    setResult(null);
+    try {
+      const response = await voiceApi.agentSave(input);
+      if (response?.settings?.permission_mode !== input.permission_mode) throw new Error("未能确认权限模式");
+      setInfo(response);
+    } catch (e) {
+      setResult({ ok: false, text: `保存权限模式失败：${e.message || "请重试"}` });
+    } finally {
+      epochRef.current += 1;
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
   const save = async () => {
     epochRef.current += 1;
     savingRef.current = true;
@@ -163,7 +186,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       const response = await voiceApi.agentSave({ ...config });
       apply(response);
       const effect = config.enabled
-        ? "小智可以发起本机 Agent 任务，每次仍要在电脑批准"
+        ? `小智可以发起本机 Agent 任务 · ${agentMode(response.settings?.permission_mode).label}`
         : "已停止提供 Agent 工具";
       setResult({ ok: true, text: savedNoteText("Agent 设置", effect) });
     } catch (e) {
@@ -228,7 +251,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       dirty={dirty}
     >
       <p className="m-vc-muted">
-        让小智调用本机官方 Codex / Claude Code 在指定工作目录里写代码。默认关闭，CLI 路径留空会自动检测，每次运行仍需本机审批。
+        让小智调用本机官方 Codex / Claude Code 在指定工作目录里写代码。默认关闭，CLI 路径留空会自动检测。
       </p>
       {!platformCopy.sandboxSupported && (
         <Warn role="note">当前系统暂未启用本机 Agent 进程树沙箱，发起任务会按安全策略拒绝运行。</Warn>
@@ -250,17 +273,21 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
           checked={Boolean(config.enabled)}
           disabled={!loaded || busy}
           onChange={(checked) => change("enabled", checked)}
-          label="允许小智发起本机 Agent 任务（每次运行仍需在电脑批准）"
+          label="允许小智发起任务"
         />
+        <AgentModePicker mode={info.settings?.permission_mode} disabled={!loaded || busy} onSave={saveMode} />
         {[
-          ["workspace", "专用工作目录（仅允许在此读写，勿指向 MOSS 数据或密钥目录）", platformCopy.workspacePlaceholder],
+          ["workspace", "专用工作目录", platformCopy.workspacePlaceholder],
           ["codex_executable", platformCopy.codexLabel, platformCopy.codexPlaceholder],
           ["claude_executable", platformCopy.claudeLabel, platformCopy.claudePlaceholder],
         ].map(([name, label, hint]) => {
           const autoPath = name !== "workspace" ? detected[name] : "";
           const manualValue = String(config[name] || "").trim();
           return (
-            <div className="m-vc-field-group" key={name}>
+            <details className="m-agent-path" key={name}>
+              <summary>{name === "workspace" ? "工作目录" : name === "codex_executable" ? "Codex 程序位置" : "Claude Code 程序位置"}
+                <span className="m-vc-muted"> · {manualValue ? (name === "workspace" ? manualValue : "已手动指定") : autoPath ? "已自动找到" : "未设置"}</span>
+              </summary>
               <Field
                 label={label}
                 inputClassName="m-mono"
@@ -279,7 +306,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
                   <LinkButton disabled={!loaded || busy} onClick={() => change(name, "")}>改用自动读取</LinkButton>
                 </div>
               )}
-            </div>
+            </details>
           );
         })}
       </div>
@@ -308,7 +335,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
               <div className="m-vc-between">
                 <div>
                   <strong>{item.provider === "codex" ? "Codex" : "Claude Code"}</strong>
-                  <span className="m-vc-muted"> · {item.statusText} · {item.workspace_name || "未知工作区"}</span>
+                  <span className="m-vc-muted"> · {agentMode(item.permission_mode).label} · {item.statusText} · {item.workspace_name || "未知工作区"}</span>
                 </div>
                 {item.stoppable && (
                   <Button size="sm" variant="sec" disabled={busy} icon={<Square size={12} />} onClick={() => stop(item)}>

@@ -467,6 +467,7 @@ test("useSystemInfo：单次 system/info 完整喂齐全部同步项、空跑事
                 laser_dry_run_effective_max_feed_mm_min: 900,
                 laser_dry_run_remaining_seconds: 120,
                 active_job_count: 1,
+                agent_activity: "running",
                 pending_approval_sig: "apr-1,apr-2",
                 ai_preview_sig: "ai-9",
                 process_trace_low_disk: true,
@@ -509,6 +510,7 @@ test("useSystemInfo：单次 system/info 完整喂齐全部同步项、空跑事
       assert.equal(state.dryRunStatus.effective_max_feed_mm_min, 900);
       assert.deepEqual(state.hints, {
         activeJobCount: 1,
+        agentActivity: "running",
         pendingApprovalSig: "apr-1,apr-2",
         aiPreviewSig: "ai-9",
         processTraceLowDisk: true,

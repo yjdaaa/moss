@@ -408,3 +408,13 @@ html.is-phone .m-vc-select {
   min-height: 44px;
   font-size: var(--m-fs-16);
 }
+
+.m-agent-mode > div { flex: 1 1 8em; min-width: 0; }
+.m-agent-mode button, .m-agent-options .m-row, .m-agent-path summary { min-height: 44px; }
+.m-agent-mode button { flex-shrink: 0; }
+.m-agent-options .m-row:last-child { border-top: 1px solid var(--m-line); margin-top: 5px; }
+.m-agent-options .m-row:last-child,
+.m-agent-options .m-row:last-child .m-row-t,
+.m-agent-options .m-row:last-child small { color: var(--m-red-ink); }
+.m-agent-path { min-width: 0; overflow-wrap: anywhere; }
+.m-agent-path summary { padding-block: 10px; cursor: pointer; }

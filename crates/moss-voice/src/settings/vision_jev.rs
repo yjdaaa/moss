@@ -1,10 +1,11 @@
 use super::*;
 
 /// NV13: 本机 Claude Code / Codex 的工作目录与可执行文件（2026-10-15 起用户开启后可用）。
-/// 每次运行都要桌面单独批准，且只在严格模式（`MOSS_FUSION_STRICT=1`）下运行。
+/// 只在严格模式下运行，权限模式只由桌面主窗口设置。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuiltinAgents {
+    pub permission_mode: laser_runtime::agent_store::AgentPermissionMode,
     pub enabled: bool,
     pub workspace: String,
     pub codex_executable: String,

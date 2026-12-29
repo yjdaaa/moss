@@ -10,12 +10,16 @@
 #[cfg(test)]
 mod tests;
 
-use super::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINE_BYTES, MAX_RUN_SECONDS};
+#[cfg(test)]
+use super::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINE_BYTES};
+use super::{
+    MAX_RUN_SECONDS,
+    cli_io::{Input, Output, drain},
+};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, c_void},
     fs::File,
-    io::{self, Read, Write},
     os::windows::{ffi::OsStrExt, io::FromRawHandle},
     path::Path,
     ptr,
@@ -58,6 +62,7 @@ pub(super) enum Finish {
     ExitFailure(u32),
     Cancelled,
     TimedOut,
+    AutoUnavailable,
 }
 
 #[derive(Debug)]
@@ -382,104 +387,6 @@ impl Drop for Attributes<'_> {
     }
 }
 
-#[derive(Default)]
-struct Output {
-    buffer: String,
-    truncated: bool,
-}
-impl Output {
-    fn add_line(&mut self, bytes: &[u8], too_long: bool) {
-        if too_long {
-            self.truncated = true;
-        }
-        let message = String::from_utf8_lossy(bytes);
-        // An intentionally conservative redact filter. Do not log raw command
-        // output anywhere. This does not purport to detect *all* secrets.
-        let lowered = message.to_ascii_lowercase();
-        let denied = [
-            "authorization",
-            "bearer ",
-            "token",
-            "password",
-            "secret",
-            "api_key",
-            "apikey",
-            "sk-",
-            "cookie",
-            ".env",
-        ];
-        let line = if denied.iter().any(|word| lowered.contains(word)) {
-            "[redacted]".to_owned()
-        } else {
-            message
-                .chars()
-                .filter(|c| *c == '\t' || !c.is_control())
-                .collect::<String>()
-        };
-        let space = MAX_OUTPUT_BYTES.saturating_sub(self.buffer.len());
-        if space == 0 {
-            self.truncated = true;
-            return;
-        }
-        let mut append = line;
-        append.push('\n');
-        if append.len() > space {
-            self.truncated = true;
-            let end = append
-                .char_indices()
-                .map(|(offset, _)| offset)
-                .take_while(|offset| *offset <= space)
-                .last()
-                .unwrap_or(0);
-            self.buffer.push_str(&append[..end]);
-        } else {
-            self.buffer.push_str(&append);
-        }
-    }
-}
-fn drain(
-    mut input: File,
-    collector: Arc<Mutex<Output>>,
-    progress: Option<Arc<super::AgentLiveProgress>>,
-) -> io::Result<()> {
-    let mut buffer = [0u8; 8192];
-    let mut line = Vec::with_capacity(4096);
-    let mut too_long = false;
-    loop {
-        let n = input.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        let mut chunk_lines = 0u64;
-        for &byte in &buffer[..n] {
-            if byte == b'\n' {
-                chunk_lines += 1;
-                let mut out = collector.lock().unwrap_or_else(|e| e.into_inner());
-                out.add_line(&line, too_long);
-                line.clear();
-                too_long = false;
-            } else if line.len() < MAX_OUTPUT_LINE_BYTES {
-                line.push(byte);
-            } else {
-                too_long = true;
-            }
-        }
-        if let Some(progress) = &progress {
-            progress.record_chunk(chunk_lines);
-        }
-    }
-    if !line.is_empty() || too_long {
-        collector
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .add_line(&line, too_long);
-        if let Some(progress) = &progress {
-            progress.record_chunk(1);
-        }
-    }
-    Ok(())
-}
-
 /// Suspended launch -> atomically inherited pipe-handle list -> Job assignment
 /// -> resumed main thread. No child instruction runs before the Job is active.
 /// Used by the production JobRunner (voice_agent.rs) and by tests.
@@ -501,7 +408,7 @@ pub(super) fn run_fixture_process(
     timeout: Duration,
 ) -> Result<ProcessResult, ProcessFailure> {
     run_fixture_process_with_progress(
-        executable, args, cwd, env, stdin, alive, cancel, timeout, None,
+        executable, args, cwd, env, stdin, alive, cancel, timeout, None, false,
     )
 }
 
@@ -515,6 +422,7 @@ pub(super) fn run_fixture_process_with_progress(
     cancel: &AtomicBool,
     timeout: Duration,
     progress: Option<Arc<super::AgentLiveProgress>>,
+    auto: bool,
 ) -> Result<ProcessResult, ProcessFailure> {
     if !executable.is_absolute()
         || !executable.is_file()
@@ -603,18 +511,22 @@ pub(super) fn run_fixture_process_with_progress(
     // to threads. Raw Windows HANDLE pointers themselves are not Send.
     let stdout_file = stdout_read.file();
     let stderr_file = stderr_read.file();
-    let mut stdin_file = stdin_write.file();
+    let stdin_file = stdin_write.file();
+    let mut input = Input::new(stdin_file, stdin, auto);
+    let check = input.auto.clone();
     let out_progress = progress.clone();
     let err_progress = progress;
-    let stdout = thread::spawn(move || drain(stdout_file, out, out_progress));
-    let stderr = thread::spawn(move || drain(stderr_file, err, err_progress));
-    let input = stdin.to_vec();
-    let writer = thread::spawn(move || stdin_file.write_all(&input));
+    let stdout = thread::spawn(move || drain(stdout_file, check, out, out_progress));
+    let stderr = thread::spawn(move || drain(stderr_file, None, err, err_progress));
+    let initialized = input.start().is_ok();
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
     let finish = loop {
         if cancel.load(std::sync::atomic::Ordering::Acquire) || !alive() {
             break Finish::Cancelled;
+        }
+        if !initialized || !input.advance() {
+            break Finish::AutoUnavailable;
         }
         if started.elapsed() >= deadline {
             break Finish::TimedOut;
@@ -643,13 +555,17 @@ pub(super) fn run_fixture_process_with_progress(
     // Even when the parent exits normally, descendants must not survive.
     // This also ensures that inherited stdout/stderr pipes eventually close.
     job.reap()?;
-    let wrote = writer.join().map_err(|_| ProcessFailure::PipeFailed)?;
     let read_out = stdout.join().map_err(|_| ProcessFailure::ReadFailed)?;
     let read_err = stderr.join().map_err(|_| ProcessFailure::ReadFailed)?;
     if read_out.is_err() || read_err.is_err() {
         return Err(ProcessFailure::ReadFailed);
     }
-    if wrote.is_err() && finish == Finish::Completed {
+    let finish = if !input.confirmed() && !matches!(finish, Finish::TimedOut | Finish::Cancelled) {
+        Finish::AutoUnavailable
+    } else {
+        finish
+    };
+    if !input.wrote() && finish == Finish::Completed {
         return Err(ProcessFailure::PipeFailed);
     }
     let collected = collector.lock().unwrap_or_else(|e| e.into_inner());

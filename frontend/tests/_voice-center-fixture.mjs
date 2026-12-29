@@ -14,8 +14,8 @@ export function bindLocalLlm(state) {
   };
 }
 
-export async function openVoiceCenter({ local, newContext }) {
-  const context = await newContext({ viewport: { width: 1440, height: 1000 } });
+export async function openVoiceCenter({ local, newContext }, hasTouch = false) {
+  const context = await newContext({ hasTouch, viewport: { width: 1440, height: 1000 } });
   await context.clock.install();
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
@@ -374,7 +374,12 @@ export async function openVoiceCenter({ local, newContext }) {
     }),
     get_export_settings: () => ({ dir: "", effective_dir: "C:\\moss\\exports", available: true, ask_each_time: false }),
     voice_agent_save: ({ input }) => {
-      state.agent.settings = structuredClone(input);
+      if (input.permission_mode) {
+        if (state.agent.failSave) throw new Error("写入失败");
+        state.agent.settings.permission_mode = input.permission_mode;
+        return handlers.voice_agent_status();
+      }
+      Object.assign(state.agent.settings, structuredClone(input));
       state.agent.providers = input.codex_executable
         ? [{ provider: "codex", ready: true, version: "codex-cli 0.157.1" }, { provider: "claude_code", ready: false, error_code: "agent_capability_missing" }]
         : [];

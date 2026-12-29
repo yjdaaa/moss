@@ -43,6 +43,7 @@ fn nv13_agent_run_approval_consumed_once_with_durable_record_and_revoke_gate() {
     let base = laser_runtime::AgentRunRecord {
         id: "run-nv13".into(),
         approval_id: created.approval_id.clone(),
+        permission_mode: Default::default(),
         provider: "codex".into(),
         workspace: "fake-workspace".into(),
         task_digest: "a".repeat(64),

@@ -19,6 +19,7 @@ const groups = {
   "wake-word": "wake",
   "device-firmware": "fw",
   "live-debug-traces": "chat",
+  agent: "adv/developer",
   "home-approvals": "home",
   memory: "priv",
 };

@@ -1124,6 +1124,7 @@ mod resume_sqlite {
         let run = AgentRunRecord {
             id: "run-9".into(),
             approval_id: "apr-agent".into(),
+            permission_mode: Default::default(),
             provider: "codex".into(),
             workspace: "w".into(),
             task_digest: "a".repeat(64),

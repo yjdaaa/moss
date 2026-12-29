@@ -88,6 +88,8 @@ mod vision;
 mod wakeword;
 
 #[cfg(test)]
+mod agent_tests;
+#[cfg(test)]
 mod binding_switch_tests;
 #[cfg(test)]
 mod device_switch_tests;
@@ -133,6 +135,7 @@ pub struct BuiltinVoice {
     /// 串行化启停与重启编排，避免加载本地模型/扫描音乐时长时间阻塞 `self.server` 状态轮询。
     lifecycle: Mutex<()>,
     server: Arc<Mutex<Option<VoiceServer>>>,
+    agent_epoch: Arc<Mutex<moss_agent::engine::AgentSettingsEpoch>>,
     /// 仅内存、重启即清的实时对话调试流总开关（与持久配置同步，并与 DbRegistry 共享）
     debug_trace_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// 大模型服务端原生联网搜索实时开关（随 `voice_plugins_save` 即时更新，无需重启服务断连小智）
@@ -306,8 +309,6 @@ impl BuiltinVoice {
         })
     }
 
-    /// NV13 desktop-only inert configuration. Live execution remains locked
-    /// until separately authorized real CLI sandbox-negative tests succeed.
     pub fn agent_stop(&self, run_id: &str) -> Value {
         let stopped = self.host.api_service.agent_stop(run_id);
         let mut status = self.agent_status();
@@ -321,18 +322,43 @@ impl BuiltinVoice {
         status
     }
     /// NV13 Agent 配置（2026-10-15 起可开启；2026-10-25 支持留空自动读取本机 CLI 与换机自动适配）：
-    /// 开启时必须有工作目录，且本机至少有一个手动填写或自动检测到的 CLI；每次运行仍要桌面批准并要求严格模式。
+    /// 开启时必须有工作目录，且本机至少有一个手动填写或自动检测到的 CLI；始终要求严格模式。
     pub fn agent_save(&self, input: &Value) -> Result<Value, CenterError> {
         use moss_agent::detect_cli;
         use moss_voice::settings::BuiltinAgents;
         let invalid = |message: &str| CenterError::new("agent_config_invalid", 400, message);
-        let raw: BuiltinAgents =
+        let mut raw: BuiltinAgents =
             serde_json::from_value(input.clone()).map_err(|_| invalid("Agent 配置格式无效"))?;
         let sensitive = [self.host.runtime_root.path.clone()];
         let mut validation_err: Option<CenterError> = None;
+        let mut epoch = self
+            .agent_epoch
+            .lock()
+            .map_err(|_| invalid("无法锁定 Agent 设置"))?;
+        let mut changed = false;
         moss_voice::settings::update_voice(&self.settings_file(), |settings| {
+            let previous = &settings.builtin_agents;
+            let has_mode = input.get("permission_mode").is_some();
+            if has_mode
+                && raw.permission_mode == moss_agent::Mode::FullAccess
+                && previous.permission_mode != raw.permission_mode
+                && input["confirm_full_access"] != true
+            {
+                validation_err = Some(invalid("开启完全访问需要再次确认"));
+                return Err(String::new());
+            }
+            if has_mode && input.get("enabled").is_none() {
+                // 单独切档不提交表单里的未保存路径，也不因旧目录失效而阻止收回权限。
+                changed = raw.permission_mode != previous.permission_mode;
+                settings.builtin_agents.permission_mode = raw.permission_mode;
+                return Ok(());
+            }
+            if !has_mode {
+                raw.permission_mode = previous.permission_mode;
+            }
             match normalize_agent_save(raw, &settings.builtin_agents, &sensitive, detect_cli) {
                 Ok(config) => {
+                    changed = config != settings.builtin_agents;
                     settings.builtin_agents = config;
                     Ok(())
                 }
@@ -346,6 +372,19 @@ impl BuiltinVoice {
             validation_err
                 .unwrap_or_else(|| CenterError::new("agent_save_failed", 500, "Agent 配置保存失败"))
         })?;
+        if changed {
+            epoch.invalidate();
+        }
+        if changed
+            && let Some(approvals) = self.host.api_service.agent_approvals()
+            && let Err(error) = approvals.expire_agent_requests()
+        {
+            laser_runtime::app_log::warn(
+                "voice",
+                format!("旧 Agent 审批已失效，清理待批记录失败：{}", error.code()),
+            );
+        }
+        drop(epoch);
         Ok(self.agent_status())
     }
 }
@@ -476,6 +515,48 @@ fn doubao_defaults_match_the_provider() {
             moss_voice::models::is_cline_api_url(sample),
             moss_voice_providers::openai::is_cline_api_url(sample),
             "Cline URL 判定须在 moss-voice 与 moss-voice-providers 间保持一致: {sample}"
+        );
+    }
+}
+
+fn attach_agent(
+    host: &laser_host::HostApplication,
+    setting_path: &std::path::Path,
+    server: &Arc<Mutex<Option<VoiceServer>>>,
+    epoch: &Arc<Mutex<moss_agent::engine::AgentSettingsEpoch>>,
+    diagnostics: &moss_voice_server::DiagnosticsLog,
+) {
+    let weak = Arc::downgrade(server);
+    if let Err(error) = moss_agent::AgentCoordinator::attach(
+        &host.api_service,
+        host.db.clone(),
+        setting_path.to_owned(),
+        vec![host.runtime_root.path.clone()],
+        epoch.clone(),
+        move |device| {
+            let Some(server) = weak.upgrade() else {
+                return true;
+            };
+            let Ok(guard) = server.try_lock() else {
+                return true;
+            };
+            guard.as_ref().is_none_or(|server| {
+                server
+                    .bench_windows()
+                    .iter()
+                    .any(|w| w.active && w.device_id == device)
+            })
+        },
+    ) {
+        laser_runtime::app_log::warn("voice", format!("AgentRun 工具不可用：{error}"));
+        diagnostics.push_from(
+            moss_voice_server::DiagSource::Moss,
+            EventRecord::warn(
+                DiagCategory::Internal,
+                "本机 Agent 工具未能启动，语音暂时无法发起任务",
+            )
+            .hint("重启 MOSS 再试；不用 Agent 功能可以忽略")
+            .detail(&error),
         );
     }
 }

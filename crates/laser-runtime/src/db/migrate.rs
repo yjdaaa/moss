@@ -538,16 +538,16 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(20,unixepoch());",
             )?;
         }
+        let has_column = |table: &str, column: &str| -> rusqlite::Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, column],
+                |row| row.get(0),
+            )
+        };
         if current.unwrap_or(0) < 21 {
             // 2026-11-27（VA）：voice_chat_logs 增加模拟轮次标记 simulated，对话记录面板据此区分真实语音与调试文字注入。
-            let existing = {
-                let mut statement =
-                    tx.prepare("SELECT name FROM pragma_table_info('voice_chat_logs')")?;
-                statement
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if !existing.iter().any(|name| name == "simulated") {
+            if !has_column("voice_chat_logs", "simulated")? {
                 tx.execute_batch(
                     "ALTER TABLE voice_chat_logs ADD COLUMN simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0, 1));",
                 )?;
@@ -558,14 +558,7 @@ impl RuntimeDb {
         }
         if current.unwrap_or(0) < 22 {
             // 2026-11-27（VC1）：voice_chat_logs 增加 bench_window 列，标识在测试时间窗内按模拟处理的真实音频轮次（界面标“模拟（整体测试）”）。
-            let existing = {
-                let mut statement =
-                    tx.prepare("SELECT name FROM pragma_table_info('voice_chat_logs')")?;
-                statement
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if !existing.iter().any(|name| name == "bench_window") {
+            if !has_column("voice_chat_logs", "bench_window")? {
                 tx.execute_batch(
                     "ALTER TABLE voice_chat_logs ADD COLUMN bench_window INTEGER NOT NULL DEFAULT 0 CHECK(bench_window IN (0, 1));",
                 )?;
@@ -576,14 +569,7 @@ impl RuntimeDb {
         }
         if current.unwrap_or(0) < 23 {
             // 2026-11-29（n159）：voice_chat_logs 增加可空 voice_to_voice_ms 列，记录单轮“说完→首帧下发”毫秒数（未出声或旧记录为 NULL）。
-            let existing = {
-                let mut statement =
-                    tx.prepare("SELECT name FROM pragma_table_info('voice_chat_logs')")?;
-                statement
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if !existing.iter().any(|name| name == "voice_to_voice_ms") {
+            if !has_column("voice_chat_logs", "voice_to_voice_ms")? {
                 tx.execute_batch(
                     "ALTER TABLE voice_chat_logs ADD COLUMN voice_to_voice_ms INTEGER;",
                 )?;
@@ -594,14 +580,7 @@ impl RuntimeDb {
         }
         if current.unwrap_or(0) < 24 {
             // 2026-11-29（n173）：voice_chat_logs 增加可空 audio_expected 列，记录单轮是否本应向设备出声（1=是、0=否；旧记录为 NULL）。
-            let existing = {
-                let mut statement =
-                    tx.prepare("SELECT name FROM pragma_table_info('voice_chat_logs')")?;
-                statement
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if !existing.iter().any(|name| name == "audio_expected") {
+            if !has_column("voice_chat_logs", "audio_expected")? {
                 tx.execute_batch(
                     "ALTER TABLE voice_chat_logs ADD COLUMN audio_expected INTEGER CHECK(audio_expected IS NULL OR audio_expected IN (0, 1));",
                 )?;
@@ -730,14 +709,7 @@ impl RuntimeDb {
         if current.unwrap_or(0) < 29 {
             // 2026-12-25：workflows 增量新增 is_draft 列（0/1）并建立仅覆盖草稿行的部分索引，
             // 使草稿过期检查、超额统计与清理只扫极少量草稿行，不扫全表正式记录。
-            let existing = {
-                let mut statement =
-                    tx.prepare("SELECT name FROM pragma_table_info('workflows')")?;
-                statement
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if !existing.iter().any(|name| name == "is_draft") {
+            if !has_column("workflows", "is_draft")? {
                 tx.execute_batch(
                     "ALTER TABLE workflows ADD COLUMN is_draft INTEGER NOT NULL DEFAULT 0;",
                 )?;
@@ -752,6 +724,14 @@ impl RuntimeDb {
                      ON workflows(updated_at DESC, workflow_id ASC)
                      WHERE is_draft = 1;
                  INSERT INTO schema_version(version,applied_at) VALUES(29,unixepoch());",
+            )?;
+        }
+        if current.unwrap_or(0) < 30 {
+            if !has_column("voice_agent_runs", "permission_mode")? {
+                tx.execute_batch("ALTER TABLE voice_agent_runs ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask';")?;
+            }
+            tx.execute_batch(
+                "INSERT INTO schema_version(version,applied_at) VALUES(30,unixepoch());",
             )?;
         }
         tx.commit()?;

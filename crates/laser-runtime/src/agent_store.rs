@@ -5,11 +5,45 @@ use crate::db::{RuntimeDb, SchemaError};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+/// 未识别的设置或旧记录一律需要逐次桌面批准。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", from = "serde_json::Value")]
+pub enum AgentPermissionMode {
+    #[default]
+    Ask,
+    AcceptEdits,
+    Plan,
+    Auto,
+    FullAccess,
+}
+
+impl AgentPermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AcceptEdits => "accept_edits",
+            Self::Plan => "plan",
+            Self::Auto => "auto",
+            Self::FullAccess => "full_access",
+        }
+    }
+}
+
+impl From<serde_json::Value> for AgentPermissionMode {
+    fn from(value: serde_json::Value) -> Self {
+        [Self::AcceptEdits, Self::Plan, Self::Auto, Self::FullAccess]
+            .into_iter()
+            .find(|mode| value.as_str() == Some(mode.as_str()))
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentRunRecord {
     pub id: String,
     pub approval_id: String,
     pub provider: String,
+    pub permission_mode: AgentPermissionMode,
     pub workspace: String,
     pub task_digest: String,
     pub config_revision: String,
@@ -20,7 +54,7 @@ pub struct AgentRunRecord {
     pub finished_at: Option<f64>,
     pub error_code: Option<String>,
 }
-const COLUMNS: &str = "id,approval_id,provider,workspace,task_digest,config_revision,status,output,truncated,started_at,finished_at,error_code";
+const COLUMNS: &str = "id,approval_id,provider,workspace,task_digest,config_revision,status,output,truncated,started_at,finished_at,error_code,permission_mode";
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRunRecord> {
     Ok(AgentRunRecord {
         id: row.get(0)?,
@@ -35,6 +69,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRunRecord> {
         started_at: row.get(9)?,
         finished_at: row.get(10)?,
         error_code: row.get(11)?,
+        permission_mode: serde_json::Value::String(row.get(12)?).into(),
     })
 }
 impl RuntimeDb {
@@ -51,9 +86,9 @@ impl RuntimeDb {
             return Err(SchemaError::InvalidRecord("AgentRun 记录无效".into()));
         }
         self.connection.execute(
-         "INSERT INTO voice_agent_runs(id,approval_id,provider,workspace,task_digest,config_revision,status,output,truncated,started_at,finished_at,error_code)
-          VALUES(?1,?2,?3,?4,?5,?6,'running','',0,?7,NULL,NULL)",
-         params![run.id,run.approval_id,run.provider,run.workspace,run.task_digest,run.config_revision,run.started_at],
+         "INSERT INTO voice_agent_runs(id,approval_id,provider,workspace,task_digest,config_revision,status,output,truncated,started_at,finished_at,error_code,permission_mode)
+          VALUES(?1,?2,?3,?4,?5,?6,'running','',0,?7,NULL,NULL,?8)",
+         params![run.id,run.approval_id,run.provider,run.workspace,run.task_digest,run.config_revision,run.started_at,run.permission_mode.as_str()],
         )?;
         // Only prune TERMINAL runs; active ones must never disappear.
         self.connection.execute(
@@ -117,6 +152,7 @@ mod tests {
         AgentRunRecord {
             id: format!("run-{idx}"),
             approval_id: format!("approval-{idx}"),
+            permission_mode: Default::default(),
             provider: "codex".into(),
             workspace: "fake-workspace".into(),
             task_digest: "a".repeat(64),

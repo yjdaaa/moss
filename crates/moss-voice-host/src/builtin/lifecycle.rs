@@ -247,26 +247,9 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                     }));
             }
             let setting_path = host.runtime_root.path.join("settings.json");
-            if let Err(error) = moss_agent::AgentCoordinator::attach(
-                &host.api_service,
-                host.db.clone(),
-                setting_path.clone(),
-                vec![host.runtime_root.path.clone()],
-            ) {
-                laser_runtime::app_log::warn(
-                    "voice",
-                    format!("AgentRun 只读工具不可用：{error}"),
-                );
-                diagnostics.push_from(
-                    moss_voice_server::DiagSource::Moss,
-                    EventRecord::warn(
-                        DiagCategory::Internal,
-                        "本机 Agent 的只读工具没能挂上，语音里暂时用不了 Agent 查询",
-                    )
-                    .hint("重启 MOSS 再试；不用 Agent 功能可以忽略")
-                    .detail(&error),
-                );
-            }
+            let server = Arc::new(Mutex::new(None));
+            let agent_epoch = Arc::default();
+            attach_agent(&host, &setting_path, &server, &agent_epoch, &diagnostics);
             let (default_models_dir, fallback_models_dirs) =
                 resolve_model_roots(&host.runtime_root.path);
             let mut models = ModelManager::new(default_models_dir)
@@ -470,7 +453,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 identity,
                 home_control,
                 lifecycle: Mutex::new(()),
-                server: Arc::new(Mutex::new(None)),
+                server,
+                agent_epoch,
                 debug_trace_enabled: Arc::new(std::sync::atomic::AtomicBool::new(initial_chat_log)),
                 llm_web_search_enabled: Arc::new(std::sync::atomic::AtomicBool::new(
                     initial_llm_web_search,

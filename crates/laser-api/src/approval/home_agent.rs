@@ -158,6 +158,41 @@ impl ApprovalService {
         db.get_approval(approval_id)?.ok_or(ApprovalError::NotFound)
     }
 
+    /// 模式、路径或启用状态改变后从待批列表移除旧请求。执行前仍独立重算配置代次。
+    pub fn expire_agent_requests(&self) -> Result<(), ApprovalError> {
+        let db = self.lock()?;
+        let now = self.now();
+        for record in db
+            .approvals_due_for_expiry(now, true)?
+            .into_iter()
+            .filter(|r| r.kind == ApprovalKind::AgentRun)
+        {
+            if db.transition_approval(
+                &record.approval_id,
+                record.status,
+                ApprovalStatus::Expired,
+                now,
+                None,
+            )? {
+                audit_best_effort(
+                    &db,
+                    &audit_entry(
+                        now,
+                        SYSTEM_CLIENT,
+                        AuditAction::ApprovalExpired,
+                        AuditResult::Ok,
+                        &record,
+                        AuditDetail {
+                            reason: Some("本机 Agent 配置已更改".into()),
+                            ..AuditDetail::default()
+                        },
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// NV13: consume a single AgentRun approval AND create the durable running
     /// record within one SQLite transaction. Does not launch a process.
     pub fn consume_agent_run(
@@ -173,7 +208,15 @@ impl ApprovalService {
         let record = db
             .get_approval(approval_id)?
             .ok_or(ApprovalError::NotFound)?;
-        if record.kind != ApprovalKind::AgentRun
+        let mode = record
+            .request
+            .as_ref()
+            .and_then(|r| r.get("permission_mode"))
+            .cloned()
+            .map(laser_runtime::agent_store::AgentPermissionMode::from)
+            .unwrap_or_default();
+        if mode != run.permission_mode
+            || record.kind != ApprovalKind::AgentRun
             || record.source != ApprovalSource::Voice
             || !matches!(record.connection, Some(ApprovalConnection::Agent { .. }))
             || record.approval_id != run.approval_id
@@ -225,7 +268,11 @@ impl ApprovalService {
             )?;
             db.append_audit(&audit_entry(
                 now,
-                DESKTOP_CLIENT,
+                if mode == laser_runtime::agent_store::AgentPermissionMode::Ask {
+                    DESKTOP_CLIENT
+                } else {
+                    SYSTEM_CLIENT
+                },
                 AuditAction::ApprovalExecuted,
                 AuditResult::Ok,
                 &record,

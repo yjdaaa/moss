@@ -1,4 +1,4 @@
-import { isModelPage } from "../features/voice/voiceRoutes.js";
+import { isModelPage, requestVoiceGoto } from "../features/voice/voiceRoutes.js";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import { emitDeviceLog } from "../shared/device/deviceConnection.js";
@@ -610,6 +610,11 @@ export function AppShell() {
             />
           ) : null}
 
+          {sys.hints.agentActivity && (
+            <button className="m-agent-notice" onClick={() => requestVoiceGoto({ group: "agent" })}>
+              {sys.hints.agentActivity === "running" ? "本机 Agent 运行中 · 查看或停止" : "本机 Agent 已结束 · 查看记录"}
+            </button>
+          )}
           <ApprovalCenter
             run={run}
             open={sheets.approvalOpen}

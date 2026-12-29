@@ -12,6 +12,7 @@ pub trait AgentRuns: Send + Sync {
     fn current_digest(&self, record: &ApprovalRecord) -> Result<String, ApprovalError>;
     fn execute(&self, record: &ApprovalRecord) -> (u16, Value);
     fn status(&self) -> Value;
+    fn activity(&self) -> Option<&'static str>;
     /// 只读 Agent 运行活跃度摘要（仅返回运行号/提供方/状态/耗时/静默秒数/输出行数；绝不返回原文）。
     fn voice_digest(&self) -> Value {
         Value::Null

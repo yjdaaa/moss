@@ -30,6 +30,7 @@ export function useSystemInfo({
   const [dryRunStatus, setDryRunStatus] = useState(null);
   const [hints, setHints] = useState({
     activeJobCount: null,
+    agentActivity: null,
     pendingApprovalSig: null,
     aiPreviewSig: null,
     processTraceLowDisk: null,
@@ -135,6 +136,7 @@ export function useSystemInfo({
         };
         const nextHints = {
           activeJobCount: typeof result.active_job_count === "number" ? result.active_job_count : null,
+          agentActivity: result.agent_activity || null,
           pendingApprovalSig: typeof result.pending_approval_sig === "string" ? result.pending_approval_sig : null,
           aiPreviewSig: typeof result.ai_preview_sig === "string" ? result.ai_preview_sig : null,
           processTraceLowDisk: typeof result.process_trace_low_disk === "boolean" ? result.process_trace_low_disk : null,
@@ -144,6 +146,7 @@ export function useSystemInfo({
         setDryRunStatus((prev) => (JSON.stringify(prev) === JSON.stringify(nextDryRun) ? prev : nextDryRun));
         setHints((prev) =>
           prev.activeJobCount === nextHints.activeJobCount &&
+          prev.agentActivity === nextHints.agentActivity &&
           prev.pendingApprovalSig === nextHints.pendingApprovalSig &&
           prev.aiPreviewSig === nextHints.aiPreviewSig &&
           prev.processTraceLowDisk === nextHints.processTraceLowDisk

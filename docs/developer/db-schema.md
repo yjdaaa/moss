@@ -284,6 +284,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 | 列 | 类型 | 含义 |
 |---|---|---|
 | id | TEXT PK | 独立 AgentRun 编号 |
+| permission_mode | TEXT NOT NULL DEFAULT 'ask' | v30 起记录当次权限模式，旧记录按逐次批准展示 |
 | approval_id | TEXT UNIQUE NOT NULL | 对应的唯一审批 |
 | provider / workspace | TEXT | codex/claude_code，本地隐蔽路径；桌面返回目录名 |
 | task_digest / config_revision | TEXT | 任务及当前配置指纹 |

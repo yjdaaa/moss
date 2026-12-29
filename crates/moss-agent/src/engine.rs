@@ -1,9 +1,9 @@
 //! NV13 host-owned approval bridge（2026-10-15 起生产启用；2026-10-25 开通 macOS / Unix 并支持本机自动读取 CLI）。
-//! 每次运行都要桌面批准；只在严格模式开启时运行（Agent 即使调用本机 MOSS 接口也动不了激光机）；
+//! 仅严格模式。默认逐次批准，其余档位由已核验的本机配置放行。
 //! 批准后在后台线程运行，进程树受系统级隔离（Windows Job Object / Unix 独立进程组）、有时长与输出上限，可随时停止。
 //! 剩余风险（已告知用户）：CLI 自身的沙箱不能阻止读取工作目录外的文件。
 use super::{
-    AgentError, AgentPlan, MAX_RUN_RECORDS, Provider, build_plan, intent_digest,
+    AgentError, AgentPlan, MAX_RUN_RECORDS, Mode, Provider, build_plan, intent_digest,
     resolve_with_detector, workspace,
 };
 use laser_api::{
@@ -30,7 +30,7 @@ pub struct CapabilitySnapshot {
     pub help: String,
 }
 pub trait AgentRunner: Send + Sync {
-    /// Only called after atomic desktop approval consumption. `alive` turns false on
+    /// Only called after atomic AgentRun approval consumption. `alive` turns false on
     /// stop, revocation, strict-mode off or configuration change. Err carries output so far.
     fn run(
         &self,
@@ -65,7 +65,24 @@ struct RunningAgent {
     progress: Arc<super::AgentLiveProgress>,
 }
 
+mod preparation;
+
+#[derive(Default)]
+pub struct AgentSettingsEpoch {
+    generation: u64,
+    changed_at: Option<std::time::Instant>,
+}
+impl AgentSettingsEpoch {
+    pub fn invalidate(&mut self) {
+        self.generation += 1;
+        self.changed_at = Some(std::time::Instant::now());
+    }
+}
+
 pub struct AgentCoordinator {
+    epoch: Arc<Mutex<AgentSettingsEpoch>>,
+    bench_active: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    last_finish: Mutex<Option<std::time::Instant>>,
     api: Weak<ApiService>,
     db: Arc<Mutex<RuntimeDb>>,
     settings_file: PathBuf,
@@ -87,8 +104,13 @@ impl AgentCoordinator {
         db: Arc<Mutex<RuntimeDb>>,
         settings_file: PathBuf,
         sensitive: Vec<PathBuf>,
+        epoch: Arc<Mutex<AgentSettingsEpoch>>,
+        bench_active: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Result<Arc<Self>, String> {
         let manager = Arc::new_cyclic(|me| Self {
+            epoch,
+            bench_active: Arc::new(bench_active),
+            last_finish: Mutex::new(None),
             api: Arc::downgrade(api),
             db,
             settings_file,
@@ -103,219 +125,6 @@ impl AgentCoordinator {
         });
         api.set_agent_runs(manager.clone())?;
         Ok(manager)
-    }
-    fn configuration(&self) -> moss_voice::settings::BuiltinAgents {
-        moss_voice::settings::load(&self.settings_file).builtin_agents
-    }
-    fn cached_snapshot_entry(
-        &self,
-        exe: &Path,
-        ignore_negative_ttl: bool,
-    ) -> Result<Option<Option<CapabilitySnapshot>>, AgentError> {
-        let meta = std::fs::metadata(exe).map_err(|_| AgentError::CapabilityMissing)?;
-        let key = (meta.modified().ok(), meta.len());
-        let cache = self
-            .snapshots
-            .lock()
-            .map_err(|_| AgentError::CapabilityMissing)?;
-        if let Some((modified, len, cached_at, snapshot)) = cache.get(exe)
-            && (*modified, *len) == key
-        {
-            match snapshot {
-                Some(snap) => return Ok(Some(Some(snap.clone()))),
-                None if ignore_negative_ttl
-                    || cached_at.elapsed() < std::time::Duration::from_secs(5) =>
-                {
-                    return Ok(Some(None));
-                }
-                None => {}
-            }
-        }
-        Ok(None)
-    }
-
-    fn snapshot(&self, kind: Provider, exe: &Path) -> Result<CapabilitySnapshot, AgentError> {
-        match self.cached_snapshot_entry(exe, false)? {
-            Some(Some(snap)) => return Ok(snap),
-            Some(None) => return Err(AgentError::CapabilityMissing),
-            None => {}
-        }
-        let meta = std::fs::metadata(exe).map_err(|_| AgentError::CapabilityMissing)?;
-        let key = (meta.modified().ok(), meta.len());
-        let probed = (self.probe)(kind, exe);
-        if let Ok(after) = std::fs::metadata(exe)
-            && (after.modified().ok(), after.len()) == key
-            && let Ok(mut cache) = self.snapshots.lock()
-        {
-            cache.insert(
-                exe.to_path_buf(),
-                (key.0, key.1, std::time::Instant::now(), probed.clone()),
-            );
-        }
-        probed.ok_or(AgentError::CapabilityMissing)
-    }
-
-    fn prepare_with_version(
-        &self,
-        kind: Provider,
-        task: &str,
-    ) -> Result<(AgentPlan, String), AgentError> {
-        let config = self.configuration();
-        if !config.enabled {
-            return Err(AgentError::Disabled);
-        }
-        let api = self.api.upgrade().ok_or(AgentError::Disabled)?;
-        if !api.strict_mode() {
-            return Err(AgentError::StrictModeRequired);
-        }
-        let cli = match kind {
-            Provider::Codex => &config.codex_executable,
-            Provider::ClaudeCode => &config.claude_executable,
-        };
-        let (executable, _source) = resolve_with_detector(cli, kind, &*self.detector)?;
-        let workspace = workspace(Path::new(&config.workspace), &self.sensitive)?;
-        let snapshot = self.snapshot(kind, &executable)?;
-        let plan = build_plan(
-            kind,
-            executable,
-            workspace,
-            task,
-            &snapshot.version,
-            &snapshot.help,
-        )?;
-        Ok((plan, snapshot.version))
-    }
-
-    fn prepare(&self, kind: Provider, task: &str) -> Result<AgentPlan, AgentError> {
-        self.prepare_with_version(kind, task).map(|(plan, _)| plan)
-    }
-
-    /// 仅基于配置、路径检查和内存快照缓存构造计划，绝不启动外部 CLI 探测进程（用于运行中轮询等热路径）。
-    fn prepare_cached(&self, kind: Provider, task: &str) -> Result<AgentPlan, AgentError> {
-        let config = self.configuration();
-        if !config.enabled {
-            return Err(AgentError::Disabled);
-        }
-        let api = self.api.upgrade().ok_or(AgentError::Disabled)?;
-        if !api.strict_mode() {
-            return Err(AgentError::StrictModeRequired);
-        }
-        let cli = match kind {
-            Provider::Codex => &config.codex_executable,
-            Provider::ClaudeCode => &config.claude_executable,
-        };
-        let (executable, _source) = resolve_with_detector(cli, kind, &*self.detector)?;
-        let workspace = workspace(Path::new(&config.workspace), &self.sensitive)?;
-        let Some(Some(snapshot)) = self.cached_snapshot_entry(&executable, true)? else {
-            return Err(AgentError::CapabilityMissing);
-        };
-        build_plan(
-            kind,
-            executable,
-            workspace,
-            task,
-            &snapshot.version,
-            &snapshot.help,
-        )
-    }
-
-    /// 组装语音工具清单前的只读前置判定：TurnGate 放行与审批前禁止启动同步冷 CLI 探测。
-    /// 若缓存已有有效快照则校验参数，缓存明确失败则隐藏；冷未命中只校验配置、路径与工作目录。
-    fn tool_ready_without_probe(&self, kind: Provider) -> bool {
-        let config = self.configuration();
-        if !config.enabled {
-            return false;
-        }
-        let Some(api) = self.api.upgrade() else {
-            return false;
-        };
-        if !api.strict_mode() {
-            return false;
-        }
-        let cli = match kind {
-            Provider::Codex => &config.codex_executable,
-            Provider::ClaudeCode => &config.claude_executable,
-        };
-        let Ok((executable, _)) = resolve_with_detector(cli, kind, &*self.detector) else {
-            return false;
-        };
-        let Ok(workspace) = workspace(Path::new(&config.workspace), &self.sensitive) else {
-            return false;
-        };
-        match self.cached_snapshot_entry(&executable, true) {
-            Ok(Some(Some(snapshot))) => build_plan(
-                kind,
-                executable,
-                workspace,
-                "测试",
-                &snapshot.version,
-                &snapshot.help,
-            )
-            .is_ok(),
-            Ok(Some(None)) | Err(_) => false,
-            Ok(None) => true,
-        }
-    }
-    fn kind_from(name: &str) -> Result<Provider, AgentError> {
-        match name {
-            "agent_codex" => Ok(Provider::Codex),
-            "agent_claude_code" => Ok(Provider::ClaudeCode),
-            _ => Err(AgentError::Disabled),
-        }
-    }
-    fn err_code(error: AgentError) -> String {
-        error.code().to_owned()
-    }
-    fn prepare_record(
-        &self,
-        record: &ApprovalRecord,
-    ) -> Result<(AgentPlan, CallerContext, Arc<AtomicBool>), ApprovalError> {
-        if record.kind != ApprovalKind::AgentRun || record.source != ApprovalSource::Voice {
-            return Err(ApprovalError::Mismatch);
-        }
-        let hidden = record.request.as_ref().ok_or(ApprovalError::Mismatch)?;
-        let device = hidden
-            .get("device_id")
-            .and_then(Value::as_str)
-            .ok_or(ApprovalError::Mismatch)?;
-        let session = hidden
-            .get("voice_session_id")
-            .and_then(Value::as_str)
-            .ok_or(ApprovalError::Mismatch)?;
-        let task = hidden
-            .get("task")
-            .and_then(Value::as_str)
-            .ok_or(ApprovalError::Mismatch)?;
-        let provider =
-            Self::kind_from(&record.target_record).map_err(|_| ApprovalError::Mismatch)?;
-        if record.session_id.as_deref() != Some(device) {
-            return Err(ApprovalError::Mismatch);
-        }
-        let ctx = CallerContext::Voice {
-            device_id: device.into(),
-            session_id: session.into(),
-        };
-        let api = self.api.upgrade().ok_or(ApprovalError::Mismatch)?;
-        let permit = api.agent_voice_permit(&ctx)?;
-        if !permit.load(Ordering::Acquire) {
-            return Err(ApprovalError::Expired);
-        }
-        let plan = self
-            .prepare(provider, task)
-            .map_err(|_| ApprovalError::Mismatch)?;
-        let expected = ApprovalConnection::Agent {
-            provider: provider.as_str().into(),
-            fingerprint: plan.config_revision.clone(),
-        };
-        if record.connection.as_ref() != Some(&expected)
-            || hidden.get("config_revision").and_then(Value::as_str)
-                != Some(plan.config_revision.as_str())
-            || hidden.get("task_digest").and_then(Value::as_str)
-                != Some(intent_digest(&plan).as_str())
-        {
-            return Err(ApprovalError::Mismatch);
-        }
-        Ok((plan, ctx, permit))
     }
     fn response(status: u16, message: &str, code: &str) -> (u16, Value) {
         (
@@ -367,7 +176,7 @@ impl AgentCoordinator {
                     "error_code": AgentError::StrictModeRequired.code(),
                 });
             }
-            match self.prepare_with_version(kind, "检测") {
+            match self.prepare_with_version(kind, "检测", false) {
                 Ok((_, version)) => json!({
                     "provider": kind.as_str(),
                     "ready": true,
@@ -431,6 +240,9 @@ impl AgentCoordinator {
             .clone()
         });
         Arc::new_cyclic(|me| Self {
+            epoch: Default::default(),
+            bench_active: Arc::new(|_| false),
+            last_finish: Mutex::new(None),
             api: Arc::downgrade(api),
             db,
             settings_file,
@@ -451,11 +263,18 @@ impl AgentRuns for AgentCoordinator {
             ("agent_codex", Provider::Codex),
             ("agent_claude_code", Provider::ClaudeCode),
         ];
+        let description = match self.configuration().permission_mode {
+            Mode::Ask => "可编辑文件，每次先到电脑批准",
+            Mode::Plan => "只读，直接给出方案",
+            Mode::AcceptEdits => "直接编辑工作区文件，Codex 还能在沙箱中执行命令",
+            Mode::Auto => "直接执行命令，Claude 自动检查，Codex 使用工作区沙箱",
+            Mode::FullAccess => "完全访问，直接运行命令，可修改工作区外文件",
+        };
         let tools = names
             .iter()
             .filter(|(_, kind)| self.tool_ready_without_probe(*kind))
             .map(|(name, _)| {
-                json!({"name":name,"description":"让本机 Agent 在选定的工作目录里完成任务（可以读写该目录的文件），每次都要在电脑上批准；使用已安装 CLI 的账户，可能产生模型费用。",
+                json!({"name":name,"description":format!("让本机 Agent 完成任务。{description}。使用本机 CLI 账户，可能产生模型费用。"),
                     "inputSchema":{"type":"object","properties":{"task":{"type":"string","maxLength":4000}},"required":["task"],"additionalProperties":false}})
             })
             .collect::<Vec<_>>();
@@ -476,16 +295,22 @@ impl AgentRuns for AgentCoordinator {
         let Some(task) = arguments.get("task").and_then(Value::as_str) else {
             return ToolCallResult::err("请提供 Agent 任务描述");
         };
-        let plan = match self.prepare(provider, task) {
-            Ok(plan) => plan,
-            Err(e) => return ToolCallResult::err(Self::err_code(e)),
-        };
         let CallerContext::Voice {
             device_id,
             session_id,
         } = context
         else {
             return ToolCallResult::err("必须来自授权的语音设备");
+        };
+        if (self.bench_active)(device_id) {
+            return ToolCallResult::err("测试时间窗内不运行本机 Agent");
+        }
+        if arguments.as_object().is_none_or(|object| object.len() != 1) {
+            return ToolCallResult::err("Agent 只接受任务描述");
+        }
+        let (plan, snapshot_version) = match self.prepare_with_version(provider, task, false) {
+            Ok(value) => value,
+            Err(e) => return ToolCallResult::err(Self::err_code(e)),
         };
         let Some(service) = api.agent_approvals() else {
             return ToolCallResult::err("桌面审批服务不可用");
@@ -505,47 +330,61 @@ impl AgentRuns for AgentCoordinator {
         {
             return ToolCallResult::err("待审批队列已满");
         }
-        let snapshot_version = self
-            .snapshot(provider, &plan.executable)
-            .map(|s| s.version)
-            .unwrap_or_default();
         let request = json!({"device_id":device_id,"voice_session_id":session_id,"task":task,
         "workspace":plan.workspace.to_string_lossy(),"executable":plan.executable.to_string_lossy(),
-        "version":snapshot_version,
+        "version":snapshot_version,"permission_mode":plan.mode,"provider":provider.as_str(),
         "config_revision":plan.config_revision,"task_digest":intent_digest(&plan)})
         .as_object()
         .cloned()
         .unwrap_or_default();
         let summary = format!(
-            "请求 {} 在工作目录 {} 执行任务（可修改该目录的文件）：{}；使用本机 CLI 账户，可能产生费用",
+            "请求 {} 在工作目录 {} 执行任务（{}）：{}；使用本机 CLI 账户，可能产生费用",
             provider.as_str(),
             plan.workspace
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(""),
+            plan.mode.as_str(),
             task.chars().take(110).collect::<String>()
         );
-        let record = match service.create(NewApproval {
-            owner: Some(json!([device_id, session_id]).to_string()),
-            voice_permit: Some(permit),
-            kind: ApprovalKind::AgentRun,
-            target_record: name.into(),
-            source: ApprovalSource::Voice,
-            session_id: Some(device_id.clone()),
-            request_id: None,
-            summary,
-            facts: request.clone(),
-            connection: ApprovalConnection::Agent {
-                provider: provider.as_str().into(),
-                fingerprint: plan.config_revision.clone(),
+        let record = match service.create_agent_run(
+            NewApproval {
+                owner: Some(json!([device_id, session_id]).to_string()),
+                voice_permit: Some(permit),
+                kind: ApprovalKind::AgentRun,
+                target_record: name.into(),
+                source: ApprovalSource::Voice,
+                session_id: Some(device_id.clone()),
+                request_id: None,
+                summary,
+                facts: request.clone(),
+                connection: ApprovalConnection::Agent {
+                    provider: provider.as_str().into(),
+                    fingerprint: plan.config_revision.clone(),
+                },
+                request,
+                client: audit_client(context),
+                removed_fields: Vec::new(),
             },
-            request,
-            client: audit_client(context),
-            removed_fields: Vec::new(),
-        }) {
+            plan.mode,
+        ) {
             Ok(r) => r,
             Err(e) => return ToolCallResult::err(e.message()),
         };
+        if plan.mode != Mode::Ask {
+            let (status, response) = self.execute(&record);
+            let text = response["result"].as_str().unwrap_or("Agent 任务未启动");
+            if status != 200 {
+                return ToolCallResult::err(text);
+            }
+            return ToolCallResult::with_detail(
+                true,
+                text,
+                json!({"result":{"status":"running",
+                "permission_mode":plan.mode,"approval_id":record.approval_id}})
+                .to_string(),
+            );
+        }
         let speech = "已发送到电脑待批准，批准前不会执行 Agent 任务。";
         ToolCallResult::with_detail(true,speech,json!({"result":{"status":"approval_required","approval_id":record.approval_id,"speech":speech}}).to_string())
     }
@@ -593,6 +432,7 @@ impl AgentRuns for AgentCoordinator {
             id: id.clone(),
             approval_id: record.approval_id.clone(),
             provider: plan.provider.as_str().into(),
+            permission_mode: plan.mode,
             workspace: plan.workspace.to_string_lossy().into_owned(),
             task_digest: intent_digest(&plan),
             config_revision: plan.config_revision.clone(),
@@ -637,27 +477,37 @@ impl AgentRuns for AgentCoordinator {
                 // （2026-10-17 审查发现；首次调用立即做全套核对）。
                 let checked_at = std::cell::Cell::new(None::<std::time::Instant>);
                 let checks_ok = std::cell::Cell::new(false);
+                let startup_checks = std::cell::Cell::new(0);
                 let alive = || {
                     if stop.load(Ordering::Acquire) || !permit.load(Ordering::Acquire) {
                         return false;
                     }
-                    if checked_at.get().is_some_and(|checked| {
-                        checked.elapsed() < std::time::Duration::from_secs(1)
-                    }) {
+                    // 进程创建前及提交 stdin 前都重新核对，启动阶段不复用 1 秒缓存。
+                    let checks = startup_checks.get();
+                    startup_checks.set(checks + 1);
+                    if checks >= 4
+                        && checked_at.get().is_some_and(|checked| {
+                            checked.elapsed() < std::time::Duration::from_secs(1)
+                        })
+                    {
                         return checks_ok.get();
                     }
                     checked_at.set(Some(std::time::Instant::now()));
                     let ok = api.voice_session_allowed(&ctx_device(&ctx), &ctx_session(&ctx))
                         && api.strict_mode()
+                        && !(me.bench_active)(&ctx_device(&ctx))
                         && me
                             .prepare_cached(plan.provider, &plan.stdin)
                             .is_ok_and(|current| current.config_revision == plan.config_revision);
                     checks_ok.set(ok);
                     ok
                 };
-                let result = me
-                    .runner
-                    .run_with_progress(&plan, &alive, Some(progress.clone()));
+                let result = if alive() {
+                    me.runner
+                        .run_with_progress(&plan, &alive, Some(progress.clone()))
+                } else {
+                    Err((AgentError::PermissionExpired, String::new()))
+                };
                 let stopped = stop.load(Ordering::Acquire);
                 let (status, output, code) = match result {
                     Ok(output) if alive() => ("completed", output, None),
@@ -671,7 +521,13 @@ impl AgentRuns for AgentCoordinator {
                         }),
                     ),
                     Err((error, output)) => (
-                        if stopped { "cancelled" } else { "failed" },
+                        if stopped {
+                            "cancelled"
+                        } else if error == AgentError::TimedOut {
+                            "timed_out"
+                        } else {
+                            "failed"
+                        },
                         output,
                         Some(if stopped {
                             "agent_stopped"
@@ -693,6 +549,9 @@ impl AgentRuns for AgentCoordinator {
                 }
                 if let Some(approvals) = api.agent_approvals() {
                     let _ = approvals.finish_agent_run(&id, status, &output, truncated, code);
+                }
+                if let Ok(mut last) = me.last_finish.lock() {
+                    *last = Some(std::time::Instant::now());
                 }
                 if let Ok(mut running) = me.running.lock() {
                     running.remove(&id);
@@ -727,6 +586,16 @@ impl AgentRuns for AgentCoordinator {
     fn stop(&self, run_id: &str) -> bool {
         AgentCoordinator::stop(self, run_id)
     }
+    fn activity(&self) -> Option<&'static str> {
+        if !self.running.lock().ok()?.is_empty() {
+            return Some("running");
+        }
+        self.last_finish
+            .lock()
+            .ok()?
+            .filter(|at| at.elapsed().as_secs() < 15)
+            .map(|_| "finished")
+    }
     fn status(&self) -> Value {
         let config = self.configuration();
         let strict = self.api.upgrade().is_some_and(|api| api.strict_mode());
@@ -746,7 +615,7 @@ impl AgentRuns for AgentCoordinator {
             .map(|r| {
                 json!({"id":r.id,"approval_id":r.approval_id,"provider":r.provider,
         "workspace_name":Path::new(&r.workspace).file_name().and_then(|s|s.to_str()).unwrap_or(""),
-        "status":r.status,"output":r.output,"truncated":r.truncated,"started_at":r.started_at,
+        "status":r.status,"permission_mode":r.permission_mode,"output":r.output,"truncated":r.truncated,"started_at":r.started_at,
         "finished_at":r.finished_at,"error_code":r.error_code,"stoppable":running.contains(&r.id)})
             })
             .collect::<Vec<_>>();
@@ -936,6 +805,7 @@ mod tests {
         std::fs::write(&binary, b"fixture").unwrap();
         let mut settings = moss_voice::settings::VoiceSettings::default();
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: true,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: binary.to_string_lossy().into_owned(),
@@ -943,7 +813,7 @@ mod tests {
         };
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
-        let help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let manager = AgentCoordinator::fake_for_tests(
             &api,
             db.clone(),
@@ -1032,6 +902,7 @@ mod tests {
         std::fs::write(&binary, b"fixture").unwrap();
         let mut settings = moss_voice::settings::VoiceSettings::default();
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: true,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: binary.to_string_lossy().into_owned(),
@@ -1039,7 +910,7 @@ mod tests {
         };
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
-        let help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let manager = AgentCoordinator::fake_for_tests(
             &api,
             db.clone(),
@@ -1134,6 +1005,7 @@ mod tests {
         std::fs::write(&binary, b"not-executed-fixture").unwrap();
         let mut settings = moss_voice::settings::VoiceSettings::default();
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: true,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: binary.to_string_lossy().into_owned(),
@@ -1141,7 +1013,7 @@ mod tests {
         };
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
-        let help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let fake = Arc::new(FakeRunner {
             calls: AtomicUsize::new(0),
         });
@@ -1218,6 +1090,32 @@ mod tests {
         );
         assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), 1);
 
+        // An elevated mode cannot inherit an older human approval.
+        assert!(
+            api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"stale"}))
+                .success
+        );
+        let old = approvals
+            .list(Some(ApprovalStatus::Pending), 5)
+            .unwrap()
+            .pop()
+            .unwrap();
+        settings.builtin_agents.permission_mode = Mode::Plan;
+        moss_voice::settings::save(&path, &settings).unwrap();
+        assert_ne!(
+            approval_http(
+                &api,
+                &format!("/v1/approvals/{}/approve", old.approval_id),
+                &old.digest
+            )
+            .0,
+            200
+        );
+        approvals.expire_agent_requests().unwrap();
+        settings.builtin_agents.permission_mode = Mode::Ask;
+        moss_voice::settings::save(&path, &settings).unwrap();
+        assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), 1);
+
         // Change configuration between preparing and approval: digest recalculation must fail.
         let pending2 =
             api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"read another file"}));
@@ -1241,13 +1139,45 @@ mod tests {
         );
         assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), 1);
 
+        settings.builtin_agents.workspace = workdir.to_string_lossy().into_owned();
+        for (index, mode) in [Mode::Plan, Mode::AcceptEdits, Mode::Auto, Mode::FullAccess]
+            .into_iter()
+            .enumerate()
+        {
+            settings.builtin_agents.permission_mode = mode;
+            moss_voice::settings::save(&path, &settings).unwrap();
+            assert!(
+                !api.call_agent_tool(
+                    &ctx,
+                    "agent_codex",
+                    &json!({"task":"invalid","permission_mode":"full_access"})
+                )
+                .success
+            );
+            let sent = api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"inspect"}));
+            assert!(sent.success, "{}", sent.result);
+            let start = std::time::Instant::now();
+            loop {
+                let records = db.lock().unwrap().agent_runs(50).unwrap();
+                if records
+                    .iter()
+                    .any(|run| run.permission_mode == mode && run.status == "completed")
+                {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 5, "{records:?}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), index + 2);
+        }
+        let before_revoke = fake.calls.load(AtomicOrdering::SeqCst);
         permit.store(false, AtomicOrdering::Release);
         assert!(!api.voice_session_allowed(device, session));
         assert!(
             !api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"should be denied"}))
                 .success
         );
-        assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), before_revoke);
     }
 
     #[test]
@@ -1292,6 +1222,7 @@ mod tests {
             r"C:\Users\alice\.local\bin\claude.exe"
         };
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: true,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: String::new(),
@@ -1299,8 +1230,8 @@ mod tests {
         };
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
-        let codex_help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
-        let claude_help = "--print --restricted --permission-mode --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
+        let codex_help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let claude_help = "--print --restricted --permission-mode acceptEdits plan auto bypassPermissions --input-format --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
         let detector_codex = auto_codex.clone();
         let detector_claude = auto_claude.clone();
         let detector: CliDetector = Arc::new(move |kind| match kind {
@@ -1400,6 +1331,7 @@ mod tests {
         std::fs::write(&binary, b"broken-v1").unwrap();
         let mut settings = moss_voice::settings::VoiceSettings::default();
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: true,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: binary.to_string_lossy().into_owned(),
@@ -1414,7 +1346,7 @@ mod tests {
         let calls_ref = probe_calls.clone();
         let allow_ref = allow_success.clone();
         let weak_ref = weak_holder.clone();
-        let codex_help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let codex_help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let probe: CapabilityProbe = Arc::new(move |_, _| {
             calls_ref.fetch_add(1, AtomicOrdering::SeqCst);
             if let Some(coord) = weak_ref.lock().unwrap().as_ref().and_then(Weak::upgrade) {
@@ -1437,6 +1369,9 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         let manager = Arc::new_cyclic(|me| AgentCoordinator {
+            epoch: Default::default(),
+            bench_active: Arc::new(|_| false),
+            last_finish: Mutex::new(None),
             api: Arc::downgrade(&api),
             db: db.clone(),
             settings_file: path,
@@ -1515,6 +1450,7 @@ mod tests {
         std::fs::write(&binary, b"fixture").unwrap();
         let mut settings = moss_voice::settings::VoiceSettings::default();
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: true,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: binary.to_string_lossy().into_owned(),
@@ -1522,7 +1458,7 @@ mod tests {
         };
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
-        let help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
 
         struct SecretOutputRunner;
         impl AgentRunner for SecretOutputRunner {
@@ -1632,6 +1568,7 @@ mod tests {
         std::fs::write(&binary, b"fake-codex-v1").unwrap();
         let mut settings = moss_voice::settings::VoiceSettings::default();
         settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Default::default(),
             enabled: false,
             workspace: workdir.to_string_lossy().into_owned(),
             codex_executable: binary.to_string_lossy().into_owned(),
@@ -1642,7 +1579,7 @@ mod tests {
 
         let probe_calls = Arc::new(AtomicUsize::new(0));
         let calls_ref = probe_calls.clone();
-        let help = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let probe: CapabilityProbe = Arc::new(move |_, _| {
             calls_ref.fetch_add(1, AtomicOrdering::SeqCst);
             Some(CapabilitySnapshot {
@@ -1662,7 +1599,12 @@ mod tests {
                 Ok("ok".into())
             }
         }
+        let bench = Arc::new(AtomicBool::new(false));
+        let bench_flag = bench.clone();
         let manager = Arc::new_cyclic(|me| AgentCoordinator {
+            epoch: Default::default(),
+            bench_active: Arc::new(move |_| bench_flag.load(Ordering::Acquire)),
+            last_finish: Mutex::new(None),
             api: Arc::downgrade(&api),
             db: db.clone(),
             settings_file: settings_path.clone(),
@@ -1708,6 +1650,26 @@ mod tests {
             device_id: "d".into(),
             session_id: "s".into(),
         };
+        let queued_at = std::time::Instant::now();
+        settings.builtin_agents.permission_mode = Mode::Auto;
+        moss_voice::settings::save(&settings_path, &settings).unwrap();
+        manager.epoch.lock().unwrap().invalidate();
+        {
+            let _scope = laser_contracts::request_scope::enter(queued_at);
+            let stale = api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"queued"}));
+            assert!(!stale.success);
+            assert!(stale.result.contains("agent_config_changed"));
+        }
+        bench.store(true, Ordering::Release);
+        assert!(
+            !api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"bench"}))
+                .success
+        );
+        assert_eq!(probe_calls.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(runner_calls.load(AtomicOrdering::SeqCst), 0);
+        bench.store(false, Ordering::Release);
+        settings.builtin_agents.permission_mode = Mode::Ask;
+        moss_voice::settings::save(&settings_path, &settings).unwrap();
         let call_res = api.call_agent_tool(&ctx, "agent_codex", &json!({"task": "check logs"}));
         assert!(call_res.success, "{}", call_res.result);
         assert_eq!(probe_calls.load(AtomicOrdering::SeqCst), 1);

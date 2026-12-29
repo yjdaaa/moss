@@ -73,8 +73,11 @@
 - AgentRun 是独立 ApprovalKind，和原有 ExternalTool、激光动作分开。
 - 语音调用只有已授权设备及有效 voice session 可以准备任务；模型不能通过参数指定 executable、工作目录、shell、凭据、MCP 配置或者 confirmed。
 - 任务为最多 4000 字符的 task，全部经 stdin 传递，不由 cmd/PowerShell 解释。
-- argv 由实现固定：Codex 为 `exec --sandbox workspace-write --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd <工作目录> --json --color never -`；
-- Claude Code 为 `--print --restricted --permission-mode acceptEdits --permission-prompts none --tools Read,Glob,Grep,Edit,Write --strict-mcp-config --mcp-config {"mcpServers":{}} --setting-sources "" --no-session-persistence --output-format stream-json --verbose`（不开放 Bash 与网络工具）。
+- 两个 CLI 共用 `settings.permission_mode`，任务记录的 `permission_mode` 固定为当次模式。主窗口调用 `voice_agent_save({input:{permission_mode}})` 即时切换，进入 `full_access` 须同时提交 `confirm_full_access:true`。普通表单不传模式时保留原值，旧设置和未知模式均按 `ask`。仅桌面系统信息提供 `agent_activity`（运行中 running、结束后短时 finished、其余 null）。
+- 默认 `ask` 逐次人工批准，其他模式由系统在创建审批事务内按模式放行，仍统一消费。任务必须通过语音放行、设备授权及配置复验。
+- `ask` 与 `accept_edits` 的 Codex 参数为 `--ask-for-approval never exec --sandbox workspace-write --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd <工作目录> --json --color never -`；
+- Claude Code 为 `--print --restricted --permission-mode acceptEdits --permission-prompts none --tools Read,Glob,Grep,Edit,Write --strict-mcp-config --mcp-config {"mcpServers":{}} --setting-sources "" --no-session-persistence --output-format stream-json --verbose`（不开放 Bash 与网络工具）。Codex 的工作区沙箱可运行命令。
+- `plan` 使用 Codex `read-only` 或 Claude `plan` 加仅 Read、Glob、Grep。以下两档 Claude 不传 `--restricted` 和工具白名单。自动档 `auto` 下 Codex 仍用 `workspace-write`，Claude 用 `auto` 和双向 stream-json，任务正文在初始化和 set_permission_mode 明确确认 auto 后才写入，否则报 `agent_auto_unavailable`。完全访问档分别使用 `danger-full-access` 与 `bypassPermissions`。
 - CLI 版本不再锁死，但 `--version`/`--help` 必须能识别且列出全部安全参数，否则返回 `agent_capability_missing`；探测按可执行文件的大小与修改时间缓存，文件变了会重新探测。
 
 - 审批摘要绑定 provider、工作目录、executable、CLI 版本、argv/配置版本和任务；批准时按当前设置重新计算，不一致拒绝。
@@ -84,7 +87,7 @@
 - 门禁：`prepare` 要求 `ApiService::strict_mode()`（`.env` 的 `MOSS_FUSION_STRICT=1`），未开启返回 `agent_strict_mode_required`，工具列表里也不出现 `agent_codex` / `agent_claude_code`；Windows 与 macOS / Linux（2026-10-25 起）之外的平台没有验证过的进程树约束，返回 `agent_sandbox_unavailable`。
 - 批准后在后台线程运行，进程树在 Windows 上受 Job Object 约束、在 macOS / Linux 上受独立进程组约束（见 [安全入口](../safety.md) §4.2），运行中可停止。
 
-schema v8 的 voice_agent_runs 最近 50 条记录包含 run id、approval id、提供者、工作目录（桌面状态仅目录名）、摘要指纹、状态、最多 256 KiB 输出、时间和短错误码；启动后 running -> result_unknown，不能自动重新执行。
+schema v30 增加权限模式，voice_agent_runs 最近 50 条记录包含 run id、approval id、提供者、工作目录（桌面状态仅目录名）、摘要指纹、状态、最多 256 KiB 输出、时间和短错误码；启动后 running -> result_unknown，不能自动重新执行。
 
 - 桌面 Tauri：`voice_agent_status()` 返回 `configured`（配置里的开关）、`enabled`（配置开启**且**严格模式开启）、`strict_mode`、`providers`（每个已填 CLI 现在能不能用及原因码）与 `runs`（最多 50 条，运行中的带 `stoppable`）；
 - `voice_agent_save({input:{enabled,workspace,codex_executable,claude_executable}})` 保存本机已有路径并验证敏感目录和明确的 exe，**开启时必须有工作目录和至少一个 CLI**，否则 `agent_config_invalid`；`voice_agent_stop({runId})` 停止正在运行的任务（进程树一起结束），返回状态并带 `stopped`，任务已结束时为 false。
@@ -92,4 +95,4 @@ schema v8 的 voice_agent_runs 最近 50 条记录包含 run id、approval id、
 - 短错误码：`agent_disabled`、`agent_strict_mode_required`、`agent_path_denied`、`agent_capability_missing`、`agent_task_invalid`、`agent_run_failed`、`agent_timeout`、`agent_stopped`、`agent_permission_expired`、`agent_config_changed`、`agent_approval_consumed`、`agent_result_unknown`、`agent_unavailable`、`agent_thread_spawn_failed`（2026-10-17 新增：批准后任务线程起不来时当场把运行记录收口为 failed，不再永远停在运行中）。
 - 探测（`--version` / `--help`）的 stdout / stderr 并发读取且进程受 kill-on-close Job Object 约束。
 
-**剩余风险（已告知用户）**：CLI 自身的沙箱在 Windows 上不能阻止读取工作目录以外的文件；工作目录必须选成可公开给模型看的目录，界面上已写明。不得声称已实现机密文件隔离。
+**剩余风险（已告知用户）**：运行进程不继承 MOSS 密钥或桌面会话环境变量，但仍可能读取目录外文件，完全访问还可改写当前用户有权访问的 MOSS 设置和密钥文件；工作目录必须选成可公开给模型看的目录，界面上已写明。不得声称已实现机密文件隔离。

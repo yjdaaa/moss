@@ -15,6 +15,7 @@ use laser_runtime::{RuntimeDb, SchemaError};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+mod create;
 mod desktop;
 mod home_agent;
 mod lifecycle;

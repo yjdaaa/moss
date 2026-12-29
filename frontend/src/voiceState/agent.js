@@ -3,6 +3,8 @@
 // ---------- Agent（Claude Code / Codex，2026-10-15 起可用） ----------
 
 const AGENT_ERROR_TEXT = {
+  agent_auto_unavailable: "Claude Code 版本或账号未能确认自动模式，任务已拒绝",
+  agent_config_changed: "配置已更改，请重新发起任务",
   agent_disabled: "未开启",
   agent_strict_mode_required: "需要先开启严格模式",
   agent_path_denied: "路径不可用（工作目录或程序路径不符合要求）",
@@ -46,4 +48,25 @@ export function agentView(info) {
     detail: run.output ? String(run.output) : agentErrorText(run.error_code) || "无结果",
   }));
   return { summary, providers, runs, strictMissing: Boolean(info?.configured) && !info?.strict_mode };
+}
+
+export const agentModes = [
+  ["ask", "编辑前询问", "每次运行先到电脑上批准"],
+  ["accept_edits", "接受编辑", "直接编辑工作目录，Codex 也能在沙箱里执行命令"],
+  ["plan", "仅计划", "直接运行，只看不改，给出方案"],
+  ["auto", "自动", "直接执行命令。Claude 自动检查风险，Codex 仅用工作区沙箱"],
+  ["full_access", "完全访问", "直接运行，能以当前账户权限操作整台电脑"],
+].map(([value, label, subtitle]) => ({ value, label, subtitle }));
+
+export function agentMode(value) {
+  return agentModes.find((mode) => mode.value === value) || agentModes[0];
+}
+
+export async function selectAgentMode(current, value, confirmFull, save) {
+  if (current === value || agentMode(value).value !== value) return;
+  if (value === "full_access") {
+    if (!await confirmFull()) return;
+    return save({ permission_mode: value, confirm_full_access: true });
+  }
+  return save({ permission_mode: value });
 }

@@ -24,10 +24,6 @@
       "kind": "prod",
       "max_lines": 1843
     },
-    "crates/laser-api/src/approval/lifecycle.rs": {
-      "kind": "prod",
-      "max_lines": 869
-    },
     "crates/laser-api/src/camera/mod.rs": {
       "kind": "prod",
       "max_lines": 1570
@@ -90,7 +86,7 @@
     },
     "crates/laser-api/src/routes/system.rs": {
       "kind": "prod",
-      "max_lines": 1583
+      "max_lines": 1582
     },
     "crates/laser-api/src/routes/workflow.rs": {
       "kind": "prod",
@@ -228,10 +224,6 @@
       "kind": "test",
       "max_lines": 2129
     },
-    "crates/laser-runtime/src/db/migrate.rs": {
-      "kind": "prod",
-      "max_lines": 816
-    },
     "crates/laser-runtime/src/db/voice.rs": {
       "kind": "prod",
       "max_lines": 913
@@ -264,13 +256,9 @@
       "kind": "prod",
       "max_lines": 1380
     },
-    "crates/moss-agent/src/engine.rs": {
-      "kind": "prod",
-      "max_lines": 843
-    },
     "crates/moss-agent/src/lib.rs": {
       "kind": "prod",
-      "max_lines": 1129
+      "max_lines": 1038
     },
     "crates/moss-ai-protocol/src/capability.rs": {
       "kind": "prod",
@@ -350,7 +338,7 @@
     },
     "crates/moss-voice-host/src/builtin/device_switch_tests.rs": {
       "kind": "test",
-      "max_lines": 4797
+      "max_lines": 4720
     },
     "crates/moss-voice-host/src/builtin/laya_jev.rs": {
       "kind": "prod",
@@ -358,7 +346,7 @@
     },
     "crates/moss-voice-host/src/builtin/lifecycle.rs": {
       "kind": "prod",
-      "max_lines": 2745
+      "max_lines": 2729
     },
     "crates/moss-voice-host/src/builtin/local_runtime_tests.rs": {
       "kind": "test",

@@ -1,9 +1,12 @@
 //! NV13 Agent CLI policy, cross-platform CLI auto-discovery, and execution plan.
-//! 2026-10-15 用户决定：允许在选定工作目录内修改文件；只在严格模式开启时运行（Agent 即使调用
-//! 本机 MOSS 接口也动不了激光机），每次运行都要桌面批准。CLI 版本不再锁死，但必须具备下列安全参数。
+//! 默认逐次批准，免批档位仍须严格模式、语音授权及单次审计。
 //! 2026-10-25 用户决定：开通 macOS / Unix 进程组隔离运行器，并支持本机自动读取已安装的 Codex / Claude Code（换设备或升级版本自动适配）。
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+mod plan;
+pub use laser_runtime::agent_store::AgentPermissionMode as Mode;
+pub use plan::{AgentPlan, build_plan, intent_digest};
+#[cfg(any(unix, windows))]
+mod cli_io;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -123,6 +126,7 @@ pub enum AgentError {
     StrictModeRequired,
     RunFailed,
     TimedOut,
+    AutoUnavailable,
 }
 impl AgentError {
     pub fn code(self) -> &'static str {
@@ -138,6 +142,7 @@ impl AgentError {
             Self::StrictModeRequired => "agent_strict_mode_required",
             Self::RunFailed => "agent_run_failed",
             Self::TimedOut => "agent_timeout",
+            Self::AutoUnavailable => "agent_auto_unavailable",
         }
     }
 }
@@ -682,110 +687,6 @@ pub(crate) fn resolve_with_detector(
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct AgentPlan {
-    pub provider: Provider,
-    pub executable: PathBuf,
-    pub workspace: PathBuf,
-    pub argv: Vec<String>,
-    pub stdin: String,
-    pub env: BTreeMap<String, String>,
-    pub config_revision: String,
-}
-/// 运行参数：Codex 用 workspace-write 沙箱（只允许写工作目录）；Claude Code 用 --restricted
-/// （去掉 Bash 等执行命令的工具，文件工具限制在工作目录）且只开放读写文件的工具。
-pub fn build_plan(
-    provider: Provider,
-    binary: PathBuf,
-    workdir: PathBuf,
-    task: &str,
-    version: &str,
-    help: &str,
-) -> Result<AgentPlan, AgentError> {
-    if task.trim().is_empty() || task.chars().count() > MAX_TASK_CHARS {
-        return Err(AgentError::TaskInvalid);
-    }
-    parse_help(provider, version, help)?;
-    let argv: Vec<String> = match provider {
-        Provider::Codex => vec![
-            "--ask-for-approval",
-            "never",
-            "exec",
-            "--sandbox",
-            "workspace-write",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--cd",
-            workdir.to_str().ok_or(AgentError::PathRejected)?,
-            "--json",
-            "--color",
-            "never",
-            "-",
-        ],
-        Provider::ClaudeCode => vec![
-            "--print",
-            "--restricted",
-            "--permission-mode",
-            "acceptEdits",
-            "--permission-prompts",
-            "none",
-            "--tools",
-            "Read,Glob,Grep,Edit,Write",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "{\"mcpServers\":{}}",
-            "--setting-sources",
-            "",
-            "--no-session-persistence",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-        ],
-    }
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    // The eventual runner must clear inherited env and set ONLY these explicitly.
-    let env = minimal_env();
-    let mut hash = Sha256::new();
-    for value in [
-        provider.as_str(),
-        binary.to_string_lossy().as_ref(),
-        workdir.to_string_lossy().as_ref(),
-        version,
-    ] {
-        hash.update(value.as_bytes());
-        hash.update([0]);
-    }
-    for value in &argv {
-        hash.update(value.as_bytes());
-        hash.update([0]);
-    }
-    Ok(AgentPlan {
-        provider,
-        executable: binary,
-        workspace: workdir,
-        argv,
-        stdin: task.to_owned(),
-        env,
-        config_revision: format!("{:x}", hash.finalize()),
-    })
-}
-pub fn intent_digest(plan: &AgentPlan) -> String {
-    let mut sha = Sha256::new();
-    for value in [
-        plan.provider.as_str(),
-        plan.config_revision.as_str(),
-        plan.stdin.as_str(),
-    ] {
-        sha.update(value.as_bytes());
-        sha.update([0]);
-    }
-    format!("{:x}", sha.finalize())
-}
-
 /// 传给本机 CLI 的最小环境变量集合：只够系统与 CLI 自己启动（Codex 在沙箱里执行命令需要
 /// PATH / PATHEXT / ComSpec / SHELL / TMPDIR），不含任何 MOSS / MCP / 会话 / 云账号变量。
 /// 运行器的环境白名单直接引用本常量，避免两边漂移。
@@ -1051,10 +952,14 @@ impl engine::AgentRunner for JobRunner {
             &never,
             std::time::Duration::from_secs(MAX_RUN_SECONDS),
             progress,
+            plan.provider == Provider::ClaudeCode && plan.mode == Mode::Auto,
         )
         .map_err(|_| (AgentError::RunFailed, String::new()))?;
         let output = final_answer(plan.provider, &result.output);
         match result.finish {
+            windows_process::Finish::AutoUnavailable => {
+                Err((AgentError::AutoUnavailable, String::new()))
+            }
             windows_process::Finish::Completed => Ok(output),
             windows_process::Finish::Cancelled => Err((AgentError::PermissionExpired, output)),
             windows_process::Finish::TimedOut => Err((AgentError::TimedOut, output)),
@@ -1092,10 +997,14 @@ impl engine::AgentRunner for UnixGroupRunner {
             &never,
             std::time::Duration::from_secs(MAX_RUN_SECONDS),
             progress,
+            plan.provider == Provider::ClaudeCode && plan.mode == Mode::Auto,
         )
         .map_err(|_| (AgentError::RunFailed, String::new()))?;
         let output = final_answer(plan.provider, &result.output);
         match result.finish {
+            unix_process::Finish::AutoUnavailable => {
+                Err((AgentError::AutoUnavailable, String::new()))
+            }
             unix_process::Finish::Completed => Ok(output),
             unix_process::Finish::Cancelled => Err((AgentError::PermissionExpired, output)),
             unix_process::Finish::TimedOut => Err((AgentError::TimedOut, output)),
@@ -1132,7 +1041,7 @@ mod tests {
     use super::*;
     #[test]
     fn cli_must_list_every_safety_flag_but_version_is_not_pinned() {
-        let flags = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let flags = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         assert!(parse_help(Provider::Codex, "codex-cli 0.157.1", flags).is_ok());
         assert!(
             parse_help(Provider::Codex, "codex-cli 0.158.0", flags).is_ok(),
@@ -1146,7 +1055,7 @@ mod tests {
             parse_help(Provider::Codex, "something else", flags),
             Err(AgentError::CapabilityMissing)
         );
-        let claude = "--print --restricted --permission-mode --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
+        let claude = "--print --restricted --permission-mode acceptEdits plan auto bypassPermissions --input-format --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
         assert!(parse_help(Provider::ClaudeCode, "2.1.283 (Claude Code)", claude).is_ok());
         assert_eq!(
             parse_help(Provider::ClaudeCode, "2.1.283 (Claude Code)", "--print"),
@@ -1168,9 +1077,10 @@ mod tests {
     }
     #[test]
     fn write_mode_stays_inside_workspace() {
-        let codex = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let codex = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let plan = build_plan(
             Provider::Codex,
+            Mode::Ask,
             "C:/tmp/codex.exe".into(),
             "C:/tmp/isolated".into(),
             "fix",
@@ -1184,9 +1094,10 @@ mod tests {
                 .any(|w| w == ["--sandbox", "workspace-write"])
         );
         assert!(!plan.argv.iter().any(|a| a.contains("danger")));
-        let claude = "--print --restricted --permission-mode --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
+        let claude = "--print --restricted --permission-mode acceptEdits plan auto bypassPermissions --input-format --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
         let plan = build_plan(
             Provider::ClaudeCode,
+            Mode::Ask,
             "C:/tmp/claude.exe".into(),
             "C:/tmp/isolated".into(),
             "fix",
@@ -1204,10 +1115,11 @@ mod tests {
     }
     #[test]
     fn task_is_stdin_never_shell_argument() {
-        let flags = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let flags = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let task = "say \"hello\"\n$(Remove-Item *)\n'.exe -evil";
         let plan = build_plan(
             Provider::Codex,
+            Mode::Ask,
             "C:/tmp/codex.exe".into(),
             "C:/tmp/isolated".into(),
             task,
@@ -1247,9 +1159,10 @@ mod tests {
     }
     #[test]
     fn runner_environment_whitelist_accepts_every_key_the_plan_sets() {
-        let flags = "--ask-for-approval --sandbox --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let flags = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
         let plan = build_plan(
             Provider::Codex,
+            Mode::Ask,
             "C:/tmp/codex.exe".into(),
             "C:/tmp/isolated".into(),
             "fix",
@@ -1438,7 +1351,7 @@ mod tests {
     #[test]
     fn help_flags_match_on_token_boundaries_not_substrings() {
         // CLI 把安全参数改名后（如 --tools → --tools-legacy），子串匹配会冒名通过，token 匹配必须拒绝
-        let renamed = "--print --restricted --permission-mode --permission-prompts --tools-legacy --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
+        let renamed = "--print --restricted --permission-mode acceptEdits plan auto bypassPermissions --input-format --permission-prompts --tools-legacy --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
         assert_eq!(
             parse_help(Provider::ClaudeCode, "2.1.283 (Claude Code)", renamed),
             Err(AgentError::CapabilityMissing),
@@ -1573,6 +1486,7 @@ mod tests {
         );
         let plan = build_plan(
             provider,
+            Mode::Ask,
             binary,
             dir,
             &task,
