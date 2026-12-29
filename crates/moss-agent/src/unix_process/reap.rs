@@ -2,7 +2,7 @@
 //!
 //! Claude Code 等 CLI 会为每条子命令新建进程组或会话（`setpgid` / `setsid`），仅靠
 //! `kill(-root_pgid, SIGKILL)` 无法命中脱离根进程组的后代。本模块按操作系统原生进程表
-//! （macOS `sysctl KERN_PROC_ALL` / Linux `/proc/<pid>/stat`）持续跟踪从根进程派生的全部后代，
+//! （macOS `libproc` / Linux `/proc/<pid>/stat`）持续跟踪从根进程派生的全部后代，
 //! 每次发信号前按内核进程启动时间核验 PID 归属以防 PID 复用误杀，并硬排除 MOSS 自身及全部祖先进程。
 //! 已知边界：若后代刻意双 fork 且中间父进程在两次扫描间隔内提前退出并另建会话，按父子链可能无法追溯到该孤儿。
 
@@ -115,8 +115,8 @@ fn process_info(pid: libc::pid_t) -> Option<ProcInfo> {
     if pid <= 1 {
         return None;
     }
-    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    parse_linux_stat(pid, &raw)
+    let raw = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    parse_linux_stat(pid, &String::from_utf8_lossy(&raw))
 }
 
 #[cfg(target_os = "linux")]
@@ -220,10 +220,10 @@ impl ProcessTreeTracker {
     }
 
     fn refresh_from(&mut self, all: &[ProcInfo]) {
-        if self.root_pid <= 1 {
+        if self.protected_pids.contains(&self.root_pid) || self.root_pid <= 1 {
             return;
         }
-        if self.root_start.is_none() {
+        if !self.root_reaped && self.root_start.is_none() {
             self.root_start = all.iter().find(|p| p.pid == self.root_pid).map(|p| p.start);
         }
         let by_pid: HashMap<libc::pid_t, &ProcInfo> = all.iter().map(|p| (p.pid, p)).collect();
@@ -254,7 +254,11 @@ impl ProcessTreeTracker {
                     continue;
                 }
                 let by_root_parent = root_still_ours && info.ppid == self.root_pid;
-                let by_root_group = root_still_ours && info.pgid == self.root_pgid;
+                // The session ID stays pinned until try_wait, even when libproc
+                // no longer lists the zombie leader. Orphans can retain this session.
+                let by_root_group = !self.root_reaped
+                    && (info.pgid == self.root_pgid
+                        || (info.ppid == 1 && unsafe { libc::getsid(info.pid) } == self.root_pid));
                 let by_tracked_parent = self.tracked.contains_key(&info.ppid);
                 let by_tracked_group = tracked_groups.contains(&info.pgid);
                 if by_root_parent || by_root_group || by_tracked_parent || by_tracked_group {
@@ -278,13 +282,6 @@ impl ProcessTreeTracker {
         if live.start != expected || live.is_zombie {
             return;
         }
-        // 若该后代是自建进程组组长且非受保护组，连同该组一起发信号覆盖组内瞬时孙进程
-        if live.pgid == pid && !self.protected_pgids.contains(&live.pgid) {
-            // SAFETY: pgid equals verified descendant pid and is not protected.
-            unsafe {
-                let _ = libc::kill(-live.pgid, sig);
-            }
-        }
         // SAFETY: pid verified against kernel start time right before signaling.
         unsafe {
             let _ = libc::kill(pid, sig);
@@ -297,12 +294,14 @@ impl ProcessTreeTracker {
             && self.root_pgid > 1
             && !self.protected_pgids.contains(&self.root_pgid)
         {
-            // SAFETY: root has not been waitpid-reaped yet, so root_pgid cannot be recycled.
-            unsafe {
-                let _ = libc::kill(-self.root_pgid, sig);
-            }
-            if let Some(start) = self.root_start {
-                self.signal_verified_pid(self.root_pid, start, sig);
+            // The child is still ours and unreaped. Only the private root
+            // group is signalled collectively, never a descendant's mutable PGID.
+            if wait_exited_without_reaping(self.root_pid, true).is_ok()
+                && process_info(self.root_pid).is_none_or(|p| Some(p.start) == self.root_start)
+            {
+                unsafe {
+                    let _ = libc::kill(-self.root_pgid, sig);
+                }
             }
         }
         let snapshot: Vec<(libc::pid_t, ProcStart)> = self
@@ -337,12 +336,14 @@ impl ProcessTreeTracker {
     /// - `graceful == true`（停止/超时/切档等提前中止）先发 `SIGTERM` 给 CLI 极短收尾时间；
     /// - 再进入 `SIGKILL` 收敛循环，持续扫描回收过程中新冒出的后代，直到全部退出或达到 `REAP_DEADLINE`。
     pub(super) fn reap(&mut self, child: &mut Child, graceful: bool) -> (Option<ExitStatus>, bool) {
-        if self.root_pid <= 1 {
+        if self.protected_pids.contains(&self.root_pid) || self.root_pid <= 1 {
             return (None, false);
         }
         self.refresh();
         if graceful {
-            self.signal_tree(libc::SIGTERM);
+            if let Some(start) = self.root_start {
+                self.signal_verified_pid(self.root_pid, start, libc::SIGTERM);
+            }
             let grace_start = Instant::now();
             while grace_start.elapsed() < GRACEFUL_DEADLINE {
                 self.refresh();
@@ -363,6 +364,8 @@ impl ProcessTreeTracker {
         let mut clean_scans = 0u8;
 
         loop {
+            // Suspend known parents before the last scan so late forks stay attributable.
+            self.signal_tree(libc::SIGSTOP);
             self.signal_tree(libc::SIGKILL);
             if !self.root_reaped {
                 match child.try_wait() {

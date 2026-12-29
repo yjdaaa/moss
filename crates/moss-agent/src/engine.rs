@@ -657,7 +657,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     /// 运行到被停止为止的假执行器：验证“停止”能让正在运行的任务结束并记为已停止。
-    struct BlockingRunner;
+    struct BlockingRunner(std::sync::mpsc::SyncSender<()>);
     impl AgentRunner for BlockingRunner {
         fn run(
             &self,
@@ -665,6 +665,7 @@ mod tests {
             alive: &dyn Fn() -> bool,
         ) -> Result<String, (AgentError, String)> {
             let started = std::time::Instant::now();
+            self.0.send(()).unwrap();
             while alive() && started.elapsed() < std::time::Duration::from_secs(5) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -753,6 +754,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
         let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
         let manager = AgentCoordinator::fake_for_tests(
             &api,
             db.clone(),
@@ -765,7 +767,7 @@ mod tests {
                 }),
                 None,
             ],
-            Arc::new(BlockingRunner),
+            Arc::new(BlockingRunner(started_tx)),
         );
         api.set_agent_runs(manager.clone()).unwrap();
         let ctx = CallerContext::Voice {
@@ -788,6 +790,9 @@ mod tests {
         );
         let run_id = format!("agentrun-{}", pending[0].approval_id);
         assert_eq!(manager.status()["runs"][0]["stoppable"], true);
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("假执行器必须先进入运行态");
         assert!(manager.stop(&run_id));
         let started = std::time::Instant::now();
         while db.lock().unwrap().agent_runs(50).unwrap()[0].status == "running" {
@@ -850,6 +855,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
         let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
         let manager = AgentCoordinator::fake_for_tests(
             &api,
             db.clone(),
@@ -862,7 +868,7 @@ mod tests {
                 }),
                 None,
             ],
-            Arc::new(BlockingRunner),
+            Arc::new(BlockingRunner(started_tx)),
         );
         api.set_agent_runs(manager.clone()).unwrap();
         let ctx = CallerContext::Voice {
@@ -887,6 +893,9 @@ mod tests {
             db.lock().unwrap().agent_runs(50).unwrap()[0].status,
             "running"
         );
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("假执行器必须先进入运行态");
         // 运行中撤销设备授权：不碰停止位与语音原子位，只有 DB 状态变化
         api.set_voice_device_status("d", laser_runtime::VOICE_DEVICE_REVOKED, 150.0)
             .unwrap();
@@ -948,6 +957,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         moss_voice::settings::save(&path, &settings).unwrap();
         let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
         let manager = AgentCoordinator::fake_for_tests(
             &api,
             db.clone(),
@@ -960,7 +970,7 @@ mod tests {
                 }),
                 None,
             ],
-            Arc::new(BlockingRunner),
+            Arc::new(BlockingRunner(started_tx)),
         );
         api.set_agent_runs(manager.clone()).unwrap();
         let ctx = CallerContext::Voice {
@@ -969,6 +979,9 @@ mod tests {
         };
         let sent = api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"long task"}));
         assert!(sent.success, "{}", sent.result);
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("假执行器必须先进入运行态");
         assert_eq!(manager.activity(), Some("running"));
         settings.builtin_agents.permission_mode = Mode::Plan;
         moss_voice::settings::save(&path, &settings).unwrap();

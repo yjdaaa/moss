@@ -15,7 +15,6 @@ struct TestFixture {
     api: Arc<ApiService>,
     settings_path: PathBuf,
     workdir: PathBuf,
-    binary: PathBuf,
 }
 
 impl TestFixture {
@@ -73,7 +72,6 @@ impl TestFixture {
             api,
             settings_path,
             workdir,
-            binary,
         }
     }
 
@@ -408,6 +406,19 @@ fn slot_is_released_after_launch_failure_panic_and_restart_recovery() {
     let mode_switch = Arc::new(AtomicUsize::new(0));
     struct FlakyRunner(Arc<AtomicUsize>);
     impl AgentRunner for FlakyRunner {
+        fn run_with_hooks(
+            &self,
+            plan: &AgentPlan,
+            alive: &dyn Fn(bool) -> bool,
+            _: Option<Arc<crate::AgentLiveProgress>>,
+            on_launched: Option<&dyn Fn(Result<(), AgentError>)>,
+        ) -> Result<String, (AgentError, String)> {
+            if plan.stdin == "spawn-failure" {
+                return Err((AgentError::RunFailed, String::new()));
+            }
+            on_launched.unwrap()(Ok(()));
+            self.run(plan, &|| alive(false))
+        }
         fn run(&self, _: &AgentPlan, _: &dyn Fn() -> bool) -> Result<String, (AgentError, String)> {
             match self.0.fetch_add(1, AtomicOrdering::SeqCst) {
                 0 => Err((AgentError::RunFailed, String::new())),
@@ -432,7 +443,22 @@ fn slot_is_released_after_launch_failure_panic_and_restart_recovery() {
     );
     fx.api.set_agent_runs(manager).unwrap();
 
-    // 1. 普通启动/运行失败后名额释放
+    // Failure before confirming launch must fail the call and release its slot.
+    let failed =
+        fx.api
+            .call_agent_tool(&fx.ctx(), "agent_codex", &json!({"task": "spawn-failure"}));
+    assert!(!failed.success);
+    let t0 = std::time::Instant::now();
+    while fx.db.lock().unwrap().has_running_agent_run().unwrap() {
+        assert!(t0.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        fx.db.lock().unwrap().agent_runs(1).unwrap()[0].status,
+        "failed"
+    );
+
+    // 1. 普通运行失败后名额释放
     let r1 = fx
         .api
         .call_agent_tool(&fx.ctx(), "agent_codex", &json!({"task": "fail-once"}));

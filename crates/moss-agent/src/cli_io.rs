@@ -34,6 +34,7 @@ enum Stage {
 pub(super) enum Advance {
     Continue,
     Sent,
+    WriteFailed,
     Cancelled,
     AutoUnavailable,
 }
@@ -97,7 +98,7 @@ fn write_all_bounded<W: PipeWrite>(
     abort: &AtomicBool,
 ) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
-    let _ = set_nonblocking(fd);
+    set_nonblocking(fd)?;
     let mut written = 0usize;
     while written < data.len() {
         if abort.load(Ordering::Acquire) {
@@ -155,11 +156,12 @@ pub(super) struct Input<W> {
     sent_mode: bool,
     started: Instant,
     abort_write: Arc<AtomicBool>,
+    written: bool,
     writer: Option<thread::JoinHandle<io::Result<()>>>,
 }
 impl<W: PipeWrite> Input<W> {
     pub fn new(pipe: W, bytes: &[u8], auto: bool) -> Self {
-        let mut input = Self {
+        Self {
             pipe: Some(pipe),
             bytes: bytes.to_vec(),
             auto: auto.then(|| Arc::new(AutoCheck(Mutex::new(Stage::Initialize)))),
@@ -167,11 +169,8 @@ impl<W: PipeWrite> Input<W> {
             started: Instant::now(),
             abort_write: Arc::new(AtomicBool::new(false)),
             writer: None,
-        };
-        if !auto {
-            input.send_task();
+            written: false,
         }
-        input
     }
 
     fn send_task(&mut self) {
@@ -199,7 +198,9 @@ impl<W: PipeWrite> Input<W> {
     }
 
     pub fn start(&mut self) -> io::Result<()> {
-        if let Some(pipe) = &mut self.pipe {
+        if self.auto.is_some()
+            && let Some(pipe) = &mut self.pipe
+        {
             writeln!(
                 pipe,
                 "{}",
@@ -214,7 +215,25 @@ impl<W: PipeWrite> Input<W> {
     // Right before emitting the task body in auto mode, `live_check` must run a
     // fresh uncached permission/config/turn verification.
     pub fn advance(&mut self, live_check: &dyn Fn() -> bool) -> Advance {
+        if self.written {
+            return Advance::Continue;
+        }
+        if let Some(writer) = &self.writer {
+            if !writer.is_finished() {
+                return Advance::Continue;
+            }
+            self.written = matches!(self.writer.take().unwrap().join(), Ok(Ok(())));
+            return if self.written {
+                Advance::Sent
+            } else {
+                Advance::WriteFailed
+            };
+        }
         let Some(auto) = self.auto.clone() else {
+            if !live_check() {
+                return Advance::Cancelled;
+            }
+            self.send_task();
             return Advance::Continue;
         };
         let mut state = auto.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -250,7 +269,7 @@ impl<W: PipeWrite> Input<W> {
                 *state = Stage::Sent;
                 drop(state);
                 self.send_task();
-                Advance::Sent
+                Advance::Continue
             }
             _ => Advance::Continue,
         }
@@ -267,7 +286,7 @@ impl<W: PipeWrite> Input<W> {
     }
 
     pub fn wrote(self) -> bool {
-        self.writer.is_some_and(|w| matches!(w.join(), Ok(Ok(()))))
+        self.written || self.writer.is_some_and(|w| matches!(w.join(), Ok(Ok(()))))
     }
 }
 
@@ -384,7 +403,7 @@ pub(super) fn drain_unix<R: Read + std::os::fd::AsRawFd>(
     stop_at: Arc<Mutex<Option<Instant>>>,
 ) -> io::Result<bool> {
     let fd = input.as_raw_fd();
-    let _ = set_nonblocking(fd);
+    set_nonblocking(fd)?;
     let mut buffer = [0u8; 8192];
     let mut line = Vec::with_capacity(4096);
     let mut too_long = false;
@@ -421,6 +440,15 @@ pub(super) fn drain_unix<R: Read + std::os::fd::AsRawFd>(
             continue;
         }
         loop {
+            // A continuously writing orphan might never yield WouldBlock.
+            if stop_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|end| Instant::now() >= end)
+            {
+                timed_out = true;
+                break 'outer;
+            }
             match input.read(&mut buffer) {
                 Ok(0) => break 'outer,
                 Ok(n) => {

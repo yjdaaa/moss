@@ -90,13 +90,14 @@ pub(super) fn spawn_worker(launch: WorkerLaunch) -> (u16, Value) {
             let checks_ok = std::cell::Cell::new(false);
             // 停止、语音授权与启动前轮次有效性每次立即检查；`fresh == true`（进程启动前与写入
             // 任务正文前，含自动档握手后）强制绕过 1 秒缓存做实时核对。
+            let authorized = || {
+                !stop.load(Ordering::Acquire)
+                    && permit.load(Ordering::Acquire)
+                    && (launched.load(Ordering::Acquire)
+                        || launch_live.as_ref().is_none_or(|check| check()))
+            };
             let alive = |fresh: bool| {
-                if stop.load(Ordering::Acquire) || !permit.load(Ordering::Acquire) {
-                    return false;
-                }
-                if !launched.load(Ordering::Acquire)
-                    && launch_live.as_ref().is_some_and(|check| !check())
-                {
+                if !authorized() {
                     return false;
                 }
                 if !fresh
@@ -114,7 +115,8 @@ pub(super) fn spawn_worker(launch: WorkerLaunch) -> (u16, Value) {
                         .prepare_cached(plan.provider, &plan.stdin)
                         .is_ok_and(|current| current.config_revision == plan.config_revision);
                 checks_ok.set(ok);
-                ok
+                // Configuration and permit checks can block on disk or database locks.
+                ok && authorized()
             };
             let result = if alive(true) {
                 me.runner.run_with_hooks(
@@ -169,14 +171,14 @@ pub(super) fn spawn_worker(launch: WorkerLaunch) -> (u16, Value) {
                 }
                 metrics.insert(id.clone(), (final_elapsed, final_lines));
             }
-            if let Some(approvals) = api.agent_approvals() {
-                let _ = approvals.finish_agent_run(&id, status, &output, truncated, code);
-            }
             if let Ok(mut last) = me.last_finish.lock() {
                 *last = Some(std::time::Instant::now());
             }
             if let Ok(mut running) = me.running.lock() {
                 running.remove(&id);
+            }
+            if let Some(approvals) = api.agent_approvals() {
+                let _ = approvals.finish_agent_run(&id, status, &output, truncated, code);
             }
             slot_guard.finished = true;
         });

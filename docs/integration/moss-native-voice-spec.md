@@ -76,7 +76,7 @@
 
 ### 5.8 Claude Code / Codex 调用
 
-仅在桌面主窗口显式开启、配置专用工作目录且全局严格模式（`MOSS_FUSION_STRICT`）开启时暴露 `agent_claude_code` / `agent_codex`，每次调用生成 `agent_run`。n269 起默认编辑前询问，逐次桌面批准；接受编辑、仅计划、自动与二次确认后的完全访问按模式直接运行。子进程不继承桌面凭据或 MCP 连接，但完全访问能以当前账户权限改写磁盘上的配置和密钥；NV19 跨会话恢复仅为只读回忆，不自动重启 CLI 或继承旧审批。进程树隔离、剩余风险与命令契约见 [`safety/agent-home.md`](../developer/safety/agent-home.md) §4.2 与 [`voice-capabilities.md`](../developer/api-contracts/voice-capabilities.md)（NV13）。
+仅在桌面主窗口显式开启、配置专用工作目录且全局严格模式（`MOSS_FUSION_STRICT`）开启时暴露 `agent_claude_code` / `agent_codex`，每次调用生成 `agent_run`。n269 起默认编辑前询问，逐次桌面批准；接受编辑、仅计划、自动与二次确认后的完全访问按模式直接运行。两种 CLI 全局同时最多运行一个任务，忙时拒绝并作废本次批准。直接运行在探测后、进程启动前和正文写入前复核，打断后不再提交任务。子进程不继承桌面凭据或 MCP 连接，但完全访问能以当前账户权限改写磁盘上的配置和密钥；NV19 跨会话恢复仅为只读回忆，不自动重启 CLI 或继承旧审批。进程树隔离、剩余风险与命令契约见 [`safety/agent-home.md`](../developer/safety/agent-home.md) §4.2 与 [`voice-capabilities.md`](../developer/api-contracts/voice-capabilities.md)（NV13）。
 
 ### 5.9 声纹
 

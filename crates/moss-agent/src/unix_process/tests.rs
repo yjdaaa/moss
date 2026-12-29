@@ -97,16 +97,19 @@ fn fixture_worker() {
             println!("NV13_GRANDCHILD_PID={}", child.id());
             std::thread::sleep(Duration::from_secs(18));
         }
-        "detached_wait" | "detached_exit" => {
+        "detached_wait" | "detached_exit" | "broken_input" => {
             // 模拟 Claude Code 为 Bash 命令另建独立会话/进程组（setsid），并继承输出管道持续写文件。
             let mut cmd = Command::new(self_executable());
             cmd.args(command_args("unix_process::tests::fixture_grandchild"))
                 .env("NV13_PROCESS_FIXTURE", "detached_tick")
                 .env("NV13_FIXTURE_MARKER", &marker);
+            cmd.stdin(Stdio::null());
             // SAFETY: pre_exec runs only async-signal-safe setsid() before exec.
             unsafe {
                 cmd.pre_exec(|| {
-                    let _ = libc::setsid();
+                    if libc::setsid() < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                     Ok(())
                 });
             }
@@ -117,6 +120,13 @@ fn fixture_worker() {
             let child = cmd.spawn().unwrap();
             std::fs::write(format!("{marker}.pid"), child.id().to_string()).unwrap();
             println!("NV13_DETACHED_PID={}", child.id());
+            if mode == "broken_input" {
+                std::thread::sleep(Duration::from_millis(200));
+                // SAFETY: only the isolated fixture closes its own stdin.
+                unsafe {
+                    libc::close(libc::STDIN_FILENO);
+                }
+            }
             if mode == "detached_exit" {
                 // 等待短暂时间让孙进程启动并被父跟踪器观测到，再让 CLI 正常退出 0。
                 std::thread::sleep(Duration::from_millis(120));
@@ -127,12 +137,18 @@ fn fixture_worker() {
         "pipe_holder" => {
             // 模拟刻意双 fork 且中间父进程立刻退出的极端场景：孤儿进程继续占着 stdout 写端。
             // 回收可能无法追溯该孤儿，但输出管道必须在有限时限内结束等待且不泄漏读线程。
-            let script = format!(
-                "python3 -c 'import os,time,sys; pid=os.fork()\nif pid>0: os._exit(0)\nos.setsid()\npid2=os.fork()\nif pid2>0: os._exit(0)\nopen(sys.argv[1],\"w\").write(str(os.getpid()))\ntime.sleep(8)\n' {}",
-                marker
-            );
-            let status = Command::new("/bin/sh")
-                .args(["-c", &script])
+            let status = Command::new("/usr/bin/python3")
+                .args([
+                    "-c",
+                    r#"import os,time,sys
+if os.fork(): os._exit(0)
+os.setsid()
+if os.fork(): os._exit(0)
+for _ in range(160):
+    if os.path.exists(sys.argv[1]): break
+    time.sleep(.05)"#,
+                    &marker,
+                ])
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -414,15 +430,9 @@ fn lingering_pipe_holder_finishes_within_drain_deadline_without_hanging() {
     )
     .unwrap();
     let elapsed = started.elapsed();
-    // 清理测试中刻意构造的双 fork 孤儿，避免测试残留后台进程
-    if let Ok(raw) = std::fs::read_to_string(&marker)
-        && let Ok(pid) = raw.trim().parse::<libc::pid_t>()
-        && pid > 1
-    {
-        unsafe {
-            let _ = libc::kill(pid, libc::SIGKILL);
-        }
-    }
+    // Ask the temporary orphan to exit without ever signalling a PID read from disk.
+    std::fs::write(&marker, b"done").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
     assert!(
         elapsed < Duration::from_secs(4),
         "孤儿占着输出管道时任务必须按时限结束，实际耗时 {elapsed:?}"
@@ -431,4 +441,43 @@ fn lingering_pipe_holder_finishes_within_drain_deadline_without_hanging() {
     assert!(result.pipe_timed_out, "必须如实标记输出管道等待超时");
     assert!(result.truncated);
     assert!(result.output.contains("输出管道在结束时限内未关闭"));
+}
+
+#[test]
+fn detached_command_reaped_on_write_failure_and_revocation() {
+    for broken in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("command");
+        let ticks = root.path().join("command.ticks");
+        let mode = if broken {
+            "broken_input"
+        } else {
+            "detached_wait"
+        };
+        let started = Instant::now();
+        let result = run_fixture_process(
+            &self_executable(),
+            &worker_args(),
+            root.path(),
+            &fixture_environment(root.path(), &marker, mode),
+            &[42; 128 * 1024],
+            &|| broken || !ticks.exists(),
+            &AtomicBool::new(false),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(6));
+        assert!(ticks.exists() && result.children_reaped && !result.pipe_timed_out);
+        assert_eq!(
+            result.finish,
+            if broken {
+                Finish::ExitFailure(1)
+            } else {
+                Finish::Cancelled
+            }
+        );
+        let before = std::fs::read(&ticks).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(before, std::fs::read(&ticks).unwrap());
+    }
 }

@@ -34,7 +34,10 @@ try {
   await options.first().waitFor();
   assert.equal(await options.count(), 5);
   assert.equal(await options.first().getAttribute("aria-selected"), "true");
+  // Picker 在菜单挂载后异步聚焦当前项。先确认键盘焦点就绪，再验证 End 跳到完全访问。
+  await page.locator('.m-agent-options [role=option][aria-selected="true"]:focus').waitFor();
   await page.keyboard.press("End");
+  assert.equal(await options.last().evaluate(item => item === document.activeElement), true);
   await page.keyboard.press("Enter");
   await page.getByRole("alertdialog").getByText(/小智听错话/).waitFor();
   await cancel();

@@ -111,6 +111,18 @@ impl engine::AgentRunner for UnixGroupRunner {
         )
         .map_err(|_| (AgentError::RunFailed, String::new()))?;
         let output = final_answer(plan.provider, &result.output);
+        if result.pipe_timed_out {
+            return Err((
+                AgentError::RunFailed,
+                format!("[输出管道在结束时限内未关闭，已强制结束读取]\n{output}"),
+            ));
+        }
+        if !result.children_reaped {
+            return Err((
+                AgentError::RunFailed,
+                format!("[未能确认所有已跟踪进程退出]\n{output}"),
+            ));
+        }
         match result.finish {
             unix_process::Finish::AutoUnavailable => {
                 Err((AgentError::AutoUnavailable, String::new()))

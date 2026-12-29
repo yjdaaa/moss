@@ -447,7 +447,6 @@ pub(super) fn run_process(
         || stdin.len() > 128 * 1024
         || args.len() > 64
         || cancel.load(std::sync::atomic::Ordering::Acquire)
-        || !alive(true)
     {
         return Err(ProcessFailure::InvalidInput);
     }
@@ -461,6 +460,9 @@ pub(super) fn run_process(
     let (stderr_read, stderr_write) = pipe(true)?;
     let mut inherited = [stdin_read.0, stdout_write.0, stderr_write.0];
     let mut attributes = Attributes::new(&mut inherited)?;
+    if cancel.load(std::sync::atomic::Ordering::Acquire) || !alive(true) {
+        return Err(ProcessFailure::InvalidInput);
+    }
     // SAFETY: all fields are initialized and all pointers remain valid through
     // CreateProcessW. The child is SUSPENDED until Job assignment succeeds.
     let (process, main_thread) = unsafe {
@@ -533,11 +535,6 @@ pub(super) fn run_process(
     let err_progress = options.progress;
     let stdout = thread::spawn(move || drain(stdout_file, check, out, out_progress));
     let stderr = thread::spawn(move || drain(stderr_file, None, err, err_progress));
-    if !options.auto
-        && let Some(notify) = options.on_launched
-    {
-        notify(Ok(()));
-    }
     let initialized = input.start().is_ok();
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
@@ -555,6 +552,7 @@ pub(super) fn run_process(
                     notify(Ok(()));
                 }
             }
+            Advance::WriteFailed => break Finish::ExitFailure(1),
             Advance::Cancelled => break Finish::Cancelled,
             Advance::AutoUnavailable => break Finish::AutoUnavailable,
         }

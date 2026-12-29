@@ -1,6 +1,6 @@
 //! NV13 Unix / macOS process-lifetime harness.
 //!
-//! Spawns the CLI inside a dedicated process group (`process_group(0)` / `setpgid(0, 0)`),
+//! Spawns the CLI inside a dedicated session and process group (setsid),
 //! tracks all descendant processes (including commands spawned in their own process group or
 //! session), verifies kernel start time before signaling to avoid PID-reuse mis-kills, drains
 //! `stdout`/`stderr` with bounded non-blocking `poll` so orphaned pipe holders never hang or
@@ -54,15 +54,7 @@ pub(super) struct ProcessResult {
         expect(dead_code, reason = "audited by process-harness unit tests")
     )]
     pub truncated: bool,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "audited by process-harness unit tests")
-    )]
     pub children_reaped: bool,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "audited by process-harness unit tests")
-    )]
     pub pipe_timed_out: bool,
 }
 
@@ -209,7 +201,6 @@ pub(super) fn run_process(
         || args.len() > 64
         || args.iter().any(|arg| arg.contains('\0'))
         || cancel.load(Ordering::Acquire)
-        || !alive(true)
     {
         return Err(ProcessFailure::InvalidInput);
     }
@@ -223,8 +214,20 @@ pub(super) fn run_process(
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    // SAFETY: setsid is async-signal-safe. Keep unrelated processes from
+    // joining the CLI's process groups.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    if cancel.load(Ordering::Acquire) || !alive(true) {
+        return Err(ProcessFailure::InvalidInput);
+    }
 
     let mut child = command.spawn().map_err(|_| ProcessFailure::StartFailed)?;
     let root_pid = i32::try_from(child.id()).map_err(|_| ProcessFailure::StartFailed)?;
@@ -266,12 +269,6 @@ pub(super) fn run_process(
         thread::spawn(move || drain_unix(child_stdout, check, out, out_progress, out_stop));
     let stderr = thread::spawn(move || drain_unix(child_stderr, None, err, err_progress, err_stop));
 
-    if !options.auto
-        && let Some(notify) = options.on_launched
-    {
-        notify(Ok(()));
-    }
-
     let initialized = input.start().is_ok();
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
@@ -292,6 +289,7 @@ pub(super) fn run_process(
                     notify(Ok(()));
                 }
             }
+            Advance::WriteFailed => break Some(Finish::ExitFailure(1)),
             Advance::Cancelled => break Some(Finish::Cancelled),
             Advance::AutoUnavailable => break Some(Finish::AutoUnavailable),
         }
