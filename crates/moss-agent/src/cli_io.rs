@@ -215,6 +215,14 @@ impl<W: PipeWrite> Input<W> {
     // Right before emitting the task body in auto mode, `live_check` must run a
     // fresh uncached permission/config/turn verification.
     pub fn advance(&mut self, live_check: &dyn Fn() -> bool) -> Advance {
+        // stdout can revoke auto while the writer is active or after stdin closes.
+        if self
+            .auto
+            .as_ref()
+            .is_some_and(|auto| *auto.0.lock().unwrap_or_else(|e| e.into_inner()) == Stage::Denied)
+        {
+            return Advance::AutoUnavailable;
+        }
         if self.written {
             return Advance::Continue;
         }
@@ -494,4 +502,26 @@ pub(super) fn drain_unix<R: Read + std::os::fd::AsRawFd>(
         out.truncated = true;
     }
     Ok(timed_out)
+}
+
+#[test]
+fn auto_revocation_takes_priority_over_completed_writer() {
+    let mut input = Input::new(tempfile::tempfile().unwrap(), b"fixture", true);
+    let auto = input.auto.clone().unwrap();
+    input.start().unwrap();
+    auto.observe(
+        br#"{"type":"control_response","response":{"request_id":"moss-init","subtype":"success"}}"#,
+        false,
+    );
+    assert_eq!(input.advance(&|| true), Advance::Continue);
+    auto.observe(br#"{"type":"control_response","response":{"request_id":"moss-auto","subtype":"success","response":{"mode":"auto"}}}"#, false);
+    assert_eq!(input.advance(&|| true), Advance::Continue);
+    let began = Instant::now();
+    while input.advance(&|| true) == Advance::Continue {
+        assert!(began.elapsed() < Duration::from_secs(2));
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(input.written);
+    auto.observe(br#"{"type":"system","permissionMode":"plan"}"#, false);
+    assert_eq!(input.advance(&|| true), Advance::AutoUnavailable);
 }

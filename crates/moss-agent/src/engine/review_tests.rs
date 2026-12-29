@@ -109,6 +109,15 @@ fn approval_http(api: &ApiService, path: &str, digest: &str) -> (u16, Value) {
 
 #[test]
 fn forty_concurrent_calls_only_launch_one_and_leave_no_reusable_approvals() {
+    concurrent_calls(false);
+}
+
+#[test]
+fn failed_terminal_write_releases_only_ended_worker_before_forty_calls() {
+    concurrent_calls(true);
+}
+
+fn concurrent_calls(fail_finish: bool) {
     let fx = TestFixture::new(Provider::Codex, Mode::AcceptEdits);
     let _permit = fx.api.register_voice_session("d", "c", "s").unwrap();
     let started = Arc::new(AtomicUsize::new(0));
@@ -120,9 +129,12 @@ fn forty_concurrent_calls_only_launch_one_and_leave_no_reusable_approvals() {
     impl AgentRunner for HeldRunner {
         fn run(
             &self,
-            _: &AgentPlan,
+            plan: &AgentPlan,
             alive: &dyn Fn() -> bool,
         ) -> Result<String, (AgentError, String)> {
+            if plan.stdin == "fail-finish" {
+                return Ok("lost-result".into());
+            }
             self.started.fetch_add(1, AtomicOrdering::SeqCst);
             let t0 = std::time::Instant::now();
             while alive() && !self.release.load(Ordering::Acquire) && t0.elapsed().as_secs() < 5 {
@@ -149,6 +161,31 @@ fn forty_concurrent_calls_only_launch_one_and_leave_no_reusable_approvals() {
         }),
     );
     fx.api.set_agent_runs(manager).unwrap();
+
+    if fail_finish {
+        fx.db
+            .lock()
+            .unwrap()
+            .test_execute_batch(
+                "CREATE TEMP TRIGGER fail_finish BEFORE UPDATE ON voice_agent_runs
+             WHEN NEW.output='lost-result' BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+            )
+            .unwrap();
+        let first =
+            fx.api
+                .call_agent_tool(&fx.ctx(), "agent_codex", &json!({"task":"fail-finish"}));
+        assert!(first.success);
+        let since = std::time::Instant::now();
+        while fx.db.lock().unwrap().has_running_agent_run().unwrap() {
+            assert!(
+                since.elapsed().as_secs() < 3,
+                "failed finish left a permanent running slot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let runs = fx.db.lock().unwrap().agent_runs(1).unwrap();
+        assert_eq!(runs[0].status, "result_unknown");
+    }
 
     let barrier = Arc::new(Barrier::new(40));
     let results: Vec<ToolCallResult> = std::thread::scope(|scope| {

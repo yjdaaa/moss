@@ -175,8 +175,10 @@ pub(super) struct ProcessTreeTracker {
     root_start: Option<ProcStart>,
     protected_pids: HashSet<libc::pid_t>,
     protected_pgids: HashSet<libc::pid_t>,
-    /// 跟踪到的全部后代（含已脱离根进程组的子/孙进程）：pid -> (内核启动时间, pgid)
-    tracked: HashMap<libc::pid_t, (ProcStart, libc::pid_t)>,
+    /// 跟踪到的全部后代（含已脱离根进程组的子/孙进程）：pid -> 内核启动时间
+    tracked: HashMap<libc::pid_t, ProcStart>,
+    // 只从已确认的后代组长登记。组长先退出时，后台命令仍持有这个组号。
+    private_groups: HashMap<libc::pid_t, ProcStart>,
     root_reaped: bool,
     all_reaped: bool,
 }
@@ -201,6 +203,7 @@ impl ProcessTreeTracker {
             protected_pids,
             protected_pgids,
             tracked: HashMap::new(),
+            private_groups: HashMap::new(),
             root_reaped: protected_root,
             all_reaped: protected_root,
         };
@@ -229,22 +232,32 @@ impl ProcessTreeTracker {
         let by_pid: HashMap<libc::pid_t, &ProcInfo> = all.iter().map(|p| (p.pid, p)).collect();
         // 清理已退出或 PID 已被无关进程复用的历史条目
         self.tracked
-            .retain(|pid, (start, _)| by_pid.get(pid).is_some_and(|info| info.start == *start));
+            .retain(|pid, start| by_pid.get(pid).is_some_and(|info| info.start == *start));
         let root_still_ours = !self.root_reaped
             && by_pid
                 .get(&self.root_pid)
                 .is_some_and(|info| self.root_start.is_none_or(|start| info.start == start));
 
-        // 不动点展开：捕获新派生的子/孙进程以及仍留在根进程组或后代自建进程组里的成员
+        // 先核对整张快照，避免先看到新组成员、后看到复用编号的新组长时误认。
+        let occupied: HashSet<_> = all.iter().map(|p| p.pgid).collect();
+        self.private_groups.retain(|group, birth| {
+            occupied.contains(group)
+                && by_pid
+                    .get(group)
+                    .is_none_or(|leader| leader.start == *birth && leader.pgid == *group)
+        });
+        // 已经跟踪的后代也可能稍后才 setsid/setpgid。
+        for info in all {
+            if self.tracked.contains_key(&info.pid)
+                && info.pid == info.pgid
+                && !self.protected_pgids.contains(&info.pgid)
+            {
+                self.private_groups.insert(info.pid, info.start);
+            }
+        }
+
         loop {
             let mut added = false;
-            let tracked_groups: HashSet<libc::pid_t> = self
-                .tracked
-                .iter()
-                .filter_map(|(&pid, &(_, pgid))| {
-                    (pgid == pid && !self.protected_pgids.contains(&pgid)).then_some(pgid)
-                })
-                .collect();
             for info in all {
                 if info.pid <= 1
                     || info.pid == self.root_pid
@@ -260,9 +273,12 @@ impl ProcessTreeTracker {
                     && (info.pgid == self.root_pgid
                         || (info.ppid == 1 && unsafe { libc::getsid(info.pid) } == self.root_pid));
                 let by_tracked_parent = self.tracked.contains_key(&info.ppid);
-                let by_tracked_group = tracked_groups.contains(&info.pgid);
+                let by_tracked_group = self.private_groups.contains_key(&info.pgid);
                 if by_root_parent || by_root_group || by_tracked_parent || by_tracked_group {
-                    self.tracked.insert(info.pid, (info.start, info.pgid));
+                    self.tracked.insert(info.pid, info.start);
+                    if info.pid == info.pgid && !self.protected_pgids.contains(&info.pgid) {
+                        self.private_groups.insert(info.pid, info.start);
+                    }
                     added = true;
                 }
             }
@@ -304,18 +320,13 @@ impl ProcessTreeTracker {
                 }
             }
         }
-        let snapshot: Vec<(libc::pid_t, ProcStart)> = self
-            .tracked
-            .iter()
-            .map(|(&pid, &(start, _))| (pid, start))
-            .collect();
-        for (pid, start) in snapshot {
+        for (&pid, &start) in &self.tracked {
             self.signal_verified_pid(pid, start, sig);
         }
     }
 
     fn has_living_tracked(&self) -> bool {
-        self.tracked.iter().any(|(&pid, &(start, _))| {
+        self.tracked.iter().any(|(&pid, &start)| {
             process_info(pid).is_some_and(|live| live.start == start && !live.is_zombie)
         })
     }
@@ -465,5 +476,43 @@ mod tests {
         );
         let _ = bystander.kill();
         let _ = bystander.wait();
+    }
+
+    #[test]
+    fn private_group_survives_leader_but_not_reuse_or_empty_snapshot() {
+        let info = |pid, ppid, pgid, sec| ProcInfo {
+            pid,
+            ppid,
+            pgid,
+            start: ProcStart { sec, sub: 0 },
+            is_zombie: false,
+        };
+        let root = info(900001, 100, 900001, 1);
+        let leader = info(900002, root.pid, 900002, 2);
+        let orphan = info(900003, 1, leader.pid, 3);
+        let later = info(900004, 1, leader.pid, 4);
+        // Synthetic snapshots only. No signals, including on drop.
+        let mut t = ProcessTreeTracker::new(1);
+        t.root_pid = root.pid;
+        t.root_pgid = root.pid;
+        t.root_reaped = false;
+        let protected = info(900006, root.pid, 900006, 2);
+        let bystander = info(900007, 1, protected.pid, 3);
+        t.protected_pgids.insert(protected.pgid);
+        t.refresh_from(&[root, leader, protected, bystander]);
+        assert!(!t.tracked.contains_key(&bystander.pid));
+        t.refresh_from(&[root, orphan, bystander]);
+        assert!(!t.tracked.contains_key(&bystander.pid));
+        assert!(t.tracked.contains_key(&orphan.pid));
+        t.refresh_from(&[root, later]);
+        assert!(t.tracked.contains_key(&later.pid));
+        let reused = info(leader.pid, 1, leader.pid, 5);
+        let unrelated = info(900005, 1, reused.pid, 6);
+        t.refresh_from(&[root, unrelated, reused]);
+        assert!(t.tracked.is_empty());
+        t.refresh_from(&[root, leader]);
+        t.refresh_from(&[root]);
+        t.refresh_from(&[root, unrelated]);
+        assert!(t.tracked.is_empty());
     }
 }

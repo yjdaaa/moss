@@ -228,6 +228,8 @@ impl From<serde_json::Error> for SchemaError {
 
 pub struct RuntimeDb {
     pub(crate) connection: Connection,
+    /// 仅限本进程已确认结束、但终态事务失败的任务。重启走原有恢复流程。
+    pub(crate) ended_agent_runs: std::collections::HashSet<String>,
     path: Option<std::path::PathBuf>,
     /// 上次检查对话记录到期的时刻（毫秒；0 表示本进程还没检查过）。
     chat_log_pruned_at_ms: std::sync::atomic::AtomicI64,
@@ -252,6 +254,7 @@ impl RuntimeDb {
             path: Some(db_path),
             chat_log_pruned_at_ms: Default::default(),
             draft_pruned_at_secs: Default::default(),
+            ended_agent_runs: Default::default(),
         };
         db.migrate()?;
         db.migrate_legacy_home_token(chrono::Utc::now().timestamp_millis() as f64 / 1000.0)?;
@@ -266,6 +269,7 @@ impl RuntimeDb {
             path: None,
             chat_log_pruned_at_ms: Default::default(),
             draft_pruned_at_secs: Default::default(),
+            ended_agent_runs: Default::default(),
         };
         db.migrate()?;
         Ok(db)
@@ -288,6 +292,7 @@ impl RuntimeDb {
             path: Some(db_path.clone()),
             chat_log_pruned_at_ms: Default::default(),
             draft_pruned_at_secs: Default::default(),
+            ended_agent_runs: Default::default(),
         }))
     }
 

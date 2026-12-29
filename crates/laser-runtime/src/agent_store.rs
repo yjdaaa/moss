@@ -98,13 +98,32 @@ impl RuntimeDb {
         )?;
         Ok(())
     }
-    pub fn has_running_agent_run(&self) -> Result<bool, SchemaError> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM voice_agent_runs WHERE status='running')",
-            [],
-            |row| row.get::<_, i64>(0),
-        )? != 0)
+    /// 只有工作线程退出且终态事务重试耗尽才登记。未登记的 running 行仍一律占用名额。
+    pub fn note_agent_finish_failure(&mut self, id: &str) {
+        self.ended_agent_runs.insert(id.to_owned());
     }
+
+    pub fn has_running_agent_run(&self) -> Result<bool, SchemaError> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT id FROM voice_agent_runs WHERE status='running'")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if !self.ended_agent_runs.contains(&row.get::<_, String>(0)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn visible_agent_run(&self, mut run: AgentRunRecord) -> AgentRunRecord {
+        if run.status == "running" && self.ended_agent_runs.contains(&run.id) {
+            run.status = "result_unknown".into();
+            run.error_code = Some("result_unknown".into());
+        }
+        run
+    }
+
     pub fn find_agent_run(&self, id: &str) -> Result<Option<AgentRunRecord>, SchemaError> {
         self.connection
             .query_row(
@@ -113,6 +132,7 @@ impl RuntimeDb {
                 from_row,
             )
             .optional()
+            .map(|row| row.map(|r| self.visible_agent_run(r)))
             .map_err(SchemaError::from)
     }
     pub fn finish_agent_run(
@@ -143,7 +163,9 @@ impl RuntimeDb {
             "SELECT {COLUMNS} FROM voice_agent_runs ORDER BY started_at DESC,id DESC LIMIT ?1"
         ))?;
         let rows = statement.query_map([limit.min(50) as i64], from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        Ok(rows
+            .map(|row| row.map(|r| self.visible_agent_run(r)))
+            .collect::<Result<Vec<_>, _>>()?)
     }
     pub fn recover_agent_runs(&self, now: f64) -> Result<usize, SchemaError> {
         Ok(self.connection.execute(

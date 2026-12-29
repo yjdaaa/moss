@@ -134,6 +134,29 @@ fn fixture_worker() {
                 std::thread::sleep(Duration::from_secs(18));
             }
         }
+        "background" | "wrapped" => {
+            let body = if mode == "background" {
+                r#"sleep .15; sleep 3 >/dev/null 2>&1 & echo $! > child"#
+            } else {
+                r#"sleep .15; /bin/sh -c 'sleep 3 >/dev/null 2>&1 & echo $! > child'; exit 0"#
+            };
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", body]);
+            // SAFETY: only the async-signal-safe setsid runs after fork.
+            unsafe {
+                shell.pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            assert!(shell.status().unwrap().success());
+            std::fs::write(&marker, "shell exited").unwrap();
+            if !Path::new("normal").exists() {
+                thread::sleep(Duration::from_secs(5));
+            }
+        }
         "pipe_holder" => {
             // 模拟刻意双 fork 且中间父进程立刻退出的极端场景：孤儿进程继续占着 stdout 写端。
             // 回收可能无法追溯该孤儿，但输出管道必须在有限时限内结束等待且不泄漏读线程。
@@ -480,4 +503,92 @@ fn detached_command_reaped_on_write_failure_and_revocation() {
         thread::sleep(Duration::from_millis(150));
         assert_eq!(before, std::fs::read(&ticks).unwrap());
     }
+}
+
+#[test]
+fn background_shell_reaped_after_leader_exit() {
+    let mut survivors = vec![];
+    for mode in ["background", "wrapped"] {
+        for finish in [Finish::Cancelled, Finish::TimedOut, Finish::Completed] {
+            for i in 0..10 {
+                let dir = tempfile::tempdir().unwrap();
+                let cwd = dir.path();
+                let marker = cwd.join("exited");
+                if finish == Finish::Completed {
+                    std::fs::write(cwd.join("normal"), "").unwrap();
+                }
+                let result = run_fixture_process(
+                    &self_executable(),
+                    &worker_args(),
+                    cwd,
+                    &fixture_environment(cwd, &marker, mode),
+                    b"",
+                    &|| finish != Finish::Cancelled || !marker.exists(),
+                    &AtomicBool::new(false),
+                    if finish == Finish::TimedOut {
+                        Duration::from_millis(1000)
+                    } else {
+                        Duration::from_secs(4)
+                    },
+                )
+                .unwrap();
+                assert!(marker.exists(), "{mode} {finish:?} #{i}: {result:?}");
+                assert_eq!(result.finish, finish);
+                assert!(result.children_reaped);
+                let pid = std::fs::read_to_string(cwd.join("child"))
+                    .unwrap()
+                    .trim()
+                    .parse::<i32>()
+                    .unwrap();
+                // Probe only. Any survivor of the broken implementation exits on its own.
+                if unsafe { libc::kill(pid, 0) } == 0 {
+                    survivors.push((mode, finish, i));
+                }
+            }
+        }
+    }
+    assert!(
+        survivors.is_empty(),
+        "{} survivors: {survivors:?}",
+        survivors.len()
+    );
+}
+
+#[test]
+fn auto_downgrade_after_prompt_stops_before_cli_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"moss-init"}}'
+read -r mode
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"moss-auto","response":{"mode":"auto"}}}'
+read -r prompt || exit 1
+echo "$prompt" > prompt
+sleep .2
+echo '{"type":"system","permissionMode":"default"}'
+sleep 3
+touch survived"#;
+    let started = Instant::now();
+    let result = run_process(
+        Path::new("/bin/sh"),
+        &["-c".into(), script.into()],
+        dir.path(),
+        &BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        b"test task",
+        &|_| true,
+        &AtomicBool::new(false),
+        Duration::from_secs(6),
+        RunOptions {
+            auto: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        std::fs::read_to_string(dir.path().join("prompt"))
+            .unwrap()
+            .contains("test task")
+    );
+    assert_eq!(result.finish, Finish::AutoUnavailable);
+    assert!(result.children_reaped && !dir.path().join("survived").exists());
+    assert!(started.elapsed() < Duration::from_secs(2));
 }

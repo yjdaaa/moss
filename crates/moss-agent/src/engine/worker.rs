@@ -8,24 +8,52 @@ struct RunSlotGuard {
     finished: bool,
 }
 
+impl RunSlotGuard {
+    fn finish(&mut self, status: &str, output: &str, truncated: bool, code: Option<&str>) {
+        self.finished = true;
+        if let Ok(mut last) = self.me.last_finish.lock() {
+            *last = Some(std::time::Instant::now());
+        }
+        let ended = self
+            .me
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id)
+            .is_some();
+        // No locks across sleeps. Until commit or explicit release the running row
+        // still protects the slot, including the consume -> register interval.
+        if let Some(approvals) = self.api.agent_approvals() {
+            for delay in [0, 25, 75] {
+                if delay != 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                if matches!(
+                    approvals.finish_agent_run(&self.id, status, output, truncated, code),
+                    Ok(true)
+                ) {
+                    return;
+                }
+            }
+        }
+        laser_runtime::app_log::error(
+            "moss-agent",
+            format!("任务 {} 终态写入失败，结果未知", self.id),
+        );
+        if ended {
+            self.me
+                .db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note_agent_finish_failure(&self.id);
+        }
+    }
+}
+
 impl Drop for RunSlotGuard {
     fn drop(&mut self) {
         if !self.finished {
-            if let Some(approvals) = self.api.agent_approvals() {
-                let _ = approvals.finish_agent_run(
-                    &self.id,
-                    "failed",
-                    "",
-                    false,
-                    Some("agent_run_failed"),
-                );
-            }
-            if let Ok(mut last) = self.me.last_finish.lock() {
-                *last = Some(std::time::Instant::now());
-            }
-            if let Ok(mut running) = self.me.running.lock() {
-                running.remove(&self.id);
-            }
+            self.finish("failed", "", false, Some("agent_run_failed"));
         }
     }
 }
@@ -171,31 +199,16 @@ pub(super) fn spawn_worker(launch: WorkerLaunch) -> (u16, Value) {
                 }
                 metrics.insert(id.clone(), (final_elapsed, final_lines));
             }
-            if let Ok(mut last) = me.last_finish.lock() {
-                *last = Some(std::time::Instant::now());
-            }
-            if let Ok(mut running) = me.running.lock() {
-                running.remove(&id);
-            }
-            if let Some(approvals) = api.agent_approvals() {
-                let _ = approvals.finish_agent_run(&id, status, &output, truncated, code);
-            }
-            slot_guard.finished = true;
+            slot_guard.finish(status, &output, truncated, code);
         });
     if spawned.is_err() {
-        // 运行记录已经以 running 写入：必须当场收口，否则名额会被永久占住。
-        if let Ok(mut running) = me_on_spawn_failure.running.lock() {
-            running.remove(&id_on_spawn_failure);
+        RunSlotGuard {
+            me: me_on_spawn_failure,
+            api: api_on_spawn_failure,
+            id: id_on_spawn_failure,
+            finished: false,
         }
-        if let Some(approvals) = api_on_spawn_failure.agent_approvals() {
-            let _ = approvals.finish_agent_run(
-                &id_on_spawn_failure,
-                "failed",
-                "",
-                false,
-                Some("agent_thread_spawn_failed"),
-            );
-        }
+        .finish("failed", "", false, Some("agent_thread_spawn_failed"));
         return AgentCoordinator::response(
             500,
             "无法启动 Agent 任务线程，已记为失败",
